@@ -17,7 +17,8 @@ Run it
    -> Echo cancellation), and while it runs also does the noise suppression; without it voice works
    without echo cancellation. While either is on, HayChat asks Windows for the microphone's
    raw signal, without Windows' own processing, so a laptop's built-in microphones can sound
-   quieter: raise Input gain if they do.
+   quieter: raise Input gain if they do. haychat-video.dll is the video codec for camera
+   video and screen sharing in voice rooms; without it chat and voice work without video.
 2. Double-click haychat-client.exe. Windows SmartScreen may warn that the app is from an
    unknown publisher, because test builds are not signed: choose "More info", then
    "Run anyway".
@@ -54,8 +55,10 @@ licences, and their copyright lines; the licence texts are in licenses\. They co
 SDL3_ttf (zlib licence), the HIDAPI, yuv2rgb and fdlibm code inside SDL3.dll, the FreeType,
 HarfBuzz, PlutoSVG and PlutoVG code inside SDL3_ttf.dll, libopus (BSD licence), RNNoise in
 rnnoise.dll (BSD licence), WebRTC audio processing (BSD licence and Google's patent grant)
-and Abseil (Apache licence 2.0) in haychat-webrtc-apm.dll, the ENet library, the Odin core
-library, and the embedded Inter and Twemoji fonts.
+and Abseil (Apache licence 2.0) in haychat-webrtc-apm.dll, libvpx and libyuv (BSD licences
+and Google's patent grants) and the MinGW-w64 runtime (Zope Public License 2.1) in
+haychat-video.dll, the ENet library, the Odin core library, and the embedded Inter and
+Twemoji fonts.
 
 This software is based in part on the work of the FreeType Team.
 Portions of this software are copyright © 2023 The FreeType Project (www.freetype.org).

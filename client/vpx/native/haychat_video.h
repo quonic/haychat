@@ -1,0 +1,174 @@
+/*
+ * haychat_video: a small, fixed C API over libvpx's VP9 encoder and decoder and libyuv's
+ * conversion and scaling, for HayChat's video engine (#89, #206). libvpx's configuration
+ * structs change between versions and its control calls are variadic, so the client binds this
+ * wrapper (client/vpx) rather than libvpx itself, and loads it at runtime like libopus.
+ *
+ * Pictures are 8-bit I420 (planar Y, then U and V at half width and height, rounded up).
+ * Timestamps are on a 90 kHz clock. Nothing here locks: one encoder or decoder is used by one
+ * thread at a time; different ones may run on different threads.
+ *
+ * Copyright (c) 2026 the HayChat authors. Same licence as HayChat (see LICENSE).
+ */
+#ifndef HAYCHAT_VIDEO_H
+#define HAYCHAT_VIDEO_H
+
+#include <stdint.h>
+
+#ifdef _WIN32
+#define HCV_EXPORT __declspec(dllexport)
+#else
+#define HCV_EXPORT __attribute__((visibility("default")))
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Bumped on any change to the functions, structs or constants below; the client refuses
+ * another. */
+#define HCV_ABI_VERSION 1
+
+/* What an encoder is tuned for. */
+#define HCV_KIND_CAMERA 0
+#define HCV_KIND_SCREEN 1
+
+/* Source pixel formats, named by their byte order in memory. BGRA is DXGI's B8G8R8A8,
+ * SDL's ARGB8888 and PipeWire's BGRA on little-endian machines (libyuv calls it ARGB); the
+ * X forms ignore the fourth byte. */
+#define HCV_FORMAT_I420 0
+#define HCV_FORMAT_NV12 1
+#define HCV_FORMAT_YUY2 2
+#define HCV_FORMAT_BGRA 3
+#define HCV_FORMAT_RGBA 4
+#define HCV_FORMAT_BGRX 5
+#define HCV_FORMAT_RGBX 6
+
+/* HcvEncodedFrame.flags; the same bits as the video fragment header's flags. */
+#define HCV_FRAME_KEYFRAME 1u
+/* The frame depends only on the base temporal layer: a viewer may move up a layer here. */
+#define HCV_FRAME_LAYER_SYNC 2u
+/* No later frame references this one. */
+#define HCV_FRAME_DISCARDABLE 4u
+
+#define HCV_MAX_TEMPORAL_LAYERS 3
+
+/* Return values; anything below zero is an error. */
+#define HCV_OK 0
+#define HCV_ERROR_ARGUMENT (-1)
+#define HCV_ERROR_CODEC (-2)
+#define HCV_ERROR_MEMORY (-3)
+#define HCV_ERROR_FORMAT (-4)
+
+typedef struct HcvEncoder HcvEncoder;
+typedef struct HcvDecoder HcvDecoder;
+
+typedef struct HcvEncoderConfig {
+	/* HCV_KIND_CAMERA or HCV_KIND_SCREEN (VP9's screen content tuning). */
+	int32_t kind;
+	/* Picture size, 16..8192 (odd sizes are allowed). */
+	int32_t width;
+	int32_t height;
+	/* Frames per second the rate control plans for, 1..120. */
+	int32_t fps;
+	/* Constant bitrate target, 20..100000 kbps. */
+	int32_t targetKbps;
+	/* 1..HCV_MAX_TEMPORAL_LAYERS: 3 is L1T3 (base at a quarter of the rate, middle at half,
+	 * top at all), 2 is L1T2, 1 has no layering. */
+	int32_t temporalLayers;
+	/* Encoder threads; 0 is min(cores, 4). */
+	int32_t threads;
+	/* libvpx's cpu-used, -9..9; 0 takes the kind's default (7 camera, 8 screen). */
+	int32_t cpuUsed;
+} HcvEncoderConfig;
+
+/* An I420 picture the caller owns (encoder input) or the decoder owns (decoder output). */
+typedef struct HcvImage {
+	const uint8_t *planes[3];
+	int32_t strides[3];
+	int32_t width;
+	int32_t height;
+	int32_t reserved;
+} HcvImage;
+
+/* An I420 picture to write into. */
+typedef struct HcvI420Buffer {
+	uint8_t *planes[3];
+	int32_t strides[3];
+	int32_t width;
+	int32_t height;
+	int32_t reserved;
+} HcvI420Buffer;
+
+/* A source picture in any HCV_FORMAT_*: planes[0] only for packed formats, Y and UV for NV12,
+ * Y, U and V for I420. */
+typedef struct HcvSourceImage {
+	int32_t format;
+	int32_t width;
+	int32_t height;
+	int32_t reserved;
+	const uint8_t *planes[3];
+	int32_t strides[3];
+	int32_t reserved2;
+} HcvSourceImage;
+
+/* One encoded frame, borrowed for the duration of the callback. */
+typedef struct HcvEncodedFrame {
+	const uint8_t *data;
+	int32_t size;
+	/* HCV_FRAME_* bits. */
+	uint32_t flags;
+	/* 0 for the base layer. */
+	int32_t temporalID;
+	int32_t reserved;
+	/* The pts passed to hcv_encoder_encode. */
+	int64_t pts;
+} HcvEncodedFrame;
+
+typedef void (*HcvEncodedFrameCallback)(void *userdata, const HcvEncodedFrame *frame);
+
+HCV_EXPORT int32_t hcv_abi_version(void);
+/* libvpx's version string, such as "v1.17.0". */
+HCV_EXPORT const char *hcv_vpx_version(void);
+/* LIBYUV_VERSION of the headers the wrapper was built with, such as 1922. */
+HCV_EXPORT int32_t hcv_yuv_version(void);
+
+/* NULL on failure, with the reason in error (always NUL-terminated when errorSize > 0). */
+HCV_EXPORT HcvEncoder *hcv_encoder_create(const HcvEncoderConfig *config, char *error,
+	int32_t errorSize);
+/* Applies a new configuration. A change of kind, size, layers, threads or cpu-used starts the
+ * encoder again (the next frame is a keyframe); fps and bitrate change in place. */
+HCV_EXPORT int32_t hcv_encoder_reconfigure(HcvEncoder *encoder, const HcvEncoderConfig *config);
+/* Changes the target bitrate from the next frame on. */
+HCV_EXPORT int32_t hcv_encoder_set_bitrate(HcvEncoder *encoder, int32_t targetKbps);
+/* Encodes one picture of the configured size. Calls callback for each frame the encoder puts
+ * out (at most one per call) and returns how many, or an error. pts must increase. */
+HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image, int64_t pts,
+	int32_t forceKeyframe, HcvEncodedFrameCallback callback, void *userdata);
+/* The last error's text; valid until the next call on this encoder. */
+HCV_EXPORT const char *hcv_encoder_error(const HcvEncoder *encoder);
+HCV_EXPORT void hcv_encoder_destroy(HcvEncoder *encoder);
+
+/* threads: 0 is min(cores, 4). NULL on failure, with the reason in error. */
+HCV_EXPORT HcvDecoder *hcv_decoder_create(int32_t threads, char *error, int32_t errorSize);
+/* Decodes one whole frame. Returns 1 with the picture in out (valid until the next decode or
+ * destroy), 0 when the frame shows no picture, or an error. corrupted (may be NULL) is set
+ * when the decoder reports the picture as corrupt (a missing reference). */
+HCV_EXPORT int32_t hcv_decoder_decode(HcvDecoder *decoder, const uint8_t *data, int32_t size,
+	HcvImage *out, int32_t *corrupted);
+HCV_EXPORT const char *hcv_decoder_error(const HcvDecoder *decoder);
+HCV_EXPORT void hcv_decoder_destroy(HcvDecoder *decoder);
+
+/* Bytes of scratch hcv_convert_to_i420 needs for a source of this size that it must scale. */
+HCV_EXPORT int64_t hcv_convert_scratch_size(int32_t sourceWidth, int32_t sourceHeight);
+/* Converts source to I420 at destination's size, scaling with libyuv's box filter when the
+ * sizes differ (through scratch, at least hcv_convert_scratch_size bytes, unless the source is
+ * I420 already). No allocation. */
+HCV_EXPORT int32_t hcv_convert_to_i420(const HcvSourceImage *source,
+	const HcvI420Buffer *destination, uint8_t *scratch, int64_t scratchSize);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
