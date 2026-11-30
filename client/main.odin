@@ -114,6 +114,9 @@ State :: struct {
 	// Video in voice rooms (video_state.odin, #207): the video session while voice is joined,
 	// local streams, the room's streams and this client's subscriptions, the frame store.
 	video:                          ClientVideoState,
+	// The video UI (video_ui.odin, #208): the call area's layout, the windows' surface caches,
+	// the monitor picker, Settings → Video and the Admin → Video form.
+	videoUI:                        VideoUIState,
 	// The Settings → Voice section (voice_settings.odin): device lists and the microphone
 	// test, held only while the section is shown.
 	voicePanel:                     VoiceSettingsPanel,
@@ -321,6 +324,8 @@ State_deinit :: proc(state: ^State) {
 	State_deinitRegistration(state)
 	ServerSettingsForm_deinit(&state.serverSettings)
 	ClientVoiceState_deinit(&state.voice)
+	// The preview writes to the video state's frame store, so it stops first.
+	State_videoUIDeinit(state)
 	ClientVideoState_deinit(&state.video)
 	VoiceSettingsPanel_deinit(&state.voicePanel)
 	ContextMenuState_deinit(&state.contextMenu)

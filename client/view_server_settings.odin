@@ -32,7 +32,9 @@ import "ui"
 // admin-removals-more (server ID). Member logs (protocol 35, #196; admins), after Removed
 // files: admin-room-logs-check (server ID), and per damaged room admin-room-log-truncate,
 // then in its confirmation admin-room-log-truncate-confirm and admin-room-log-truncate-cancel
-// (server and room ID).
+// (server and room ID). Video (#208; admins), after Member logs: admin-video-camera,
+// admin-video-screen, admin-video-field (server ID, then the VideoAdminField value),
+// admin-video-save and admin-video-revert (server ID), in view_video.odin.
 
 SERVER_SETTINGS_COLUMN_WIDTH :: 520
 SERVER_SETTINGS_SHORT_WIDTH :: 96
@@ -394,6 +396,7 @@ viewServerSettings :: proc(
 	storageRefresh := false
 	removalsAction := AttachmentRemovalsAction.None
 	roomLogAction: RoomLogRepairAction
+	videoAdminAction := VideoAdminAction.None
 	if view.admin.visible {
 		adminAction = viewAdminSection(state, ctx, &column, view.admin, serverID, area, scrollID)
 		_ = ui.cutTop(&column, sectionGap)
@@ -406,6 +409,9 @@ viewServerSettings :: proc(
 			_ = ui.cutTop(&column, sectionGap)
 			// Member logs (protocol 35, #196): damaged encrypted rooms and their repair.
 			roomLogAction = viewRoomLogRepair(state, ctx, &column, serverID)
+			_ = ui.cutTop(&column, sectionGap)
+			// Video (#208, design 4.1): the switches and limits of camera and screen sharing.
+			videoAdminAction = viewAdminVideo(state, ctx, &column, serverID)
 			_ = ui.cutTop(&column, sectionGap)
 		}
 	}
@@ -505,6 +511,7 @@ viewServerSettings :: proc(
 		delete(state.serverSettings.error)
 		state.serverSettings.error = strings.clone(roomLogError)
 	}
+	runVideoAdminAction(state, videoAdminAction)
 	if adminAction.registration.kind != .None {
 		runRegistrationAdminAction(
 			state,

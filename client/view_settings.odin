@@ -65,12 +65,13 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 	title := firstRun ? "Welcome to HayChat" : "Settings"
 	ui.label(ctx, ui.cutTop(&column, ui.lineHeight(ctx, .Bold) * 1.5), title, ctx.theme.fg, .Bold)
 	if !firstRun {
-		// Tabs: General (name and servers) and Voice. Voice settings apply as they change.
+		// Tabs: General (name and servers), Voice and Video. Voice and video settings apply as
+		// they change.
 		tabs := ui.cutTop(&column, rowH)
 		tabW := ui.dp(ctx, 112)
 		clickedTab := form.tab
 		for tab in SettingsTab {
-			text := tab == .General ? "General" : "Voice"
+			text := SETTINGS_TAB_LABELS[tab]
 			tabOptions := ui.ButtonOptions {
 				align    = .Center,
 				selected = form.tab == tab,
@@ -90,6 +91,10 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 		}
 		if form.tab == .Voice {
 			viewVoiceSettings(state, ctx, column)
+			return
+		}
+		if form.tab == .Video {
+			viewVideoSettings(state, ctx, State_videoMainCache(state), column)
 			return
 		}
 	}

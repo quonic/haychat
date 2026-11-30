@@ -84,6 +84,15 @@ set -euo pipefail
 #      server", and bob prints both tombstones (removedByServer false, then true). Last she
 #      edits and deletes a message in her encrypted conversation with bob, who prints the
 #      verified edit and the signed tombstone.
+#  16. video (#208): alice joins #general's voice again, where bob is; bob shares a pattern
+#      camera and alice's grid shows his tile with pictures. She turns her own (pattern) camera
+#      on from the voice bar (her self view joins the grid), focuses bob's tile and returns to
+#      the grid with Esc. bob shares a pattern screen: its tile offers Watch, which focuses it.
+#      Settings → Video shows her camera's self view. In Server settings → Admin → Video she
+#      saves a lower streams-per-room limit (bob hears video_settings) and then the old one.
+#      Last she looks at another room and back: bob's camera is paused while nobody watches it
+#      (V11, his video_bitrate) and resumed when she returns. The window's camera driver is
+#      SDL's dummy one, so no camera is ever opened.
 #
 # Under --all the server holds every earlier proof's accounts, so the Admin section is several
 # screens long: the script reaches each control with `scroll-until`, never by a fixed scroll.
@@ -157,6 +166,8 @@ odin build client -out:"$client_bin"
 # The echo canceller's wrapper (#171) next to the client, as the release ships it, so the GUI's
 # defaults (echo cancellation and WebRTC's noise suppression on) run on the dummy audio driver.
 deploy/build-linux-webrtc-apm.sh "$(dirname -- "$client_bin")"
+# The video wrapper (#206) too, for step 16's pattern camera and screen in both clients.
+deploy/build-linux-video.sh "$(dirname -- "$client_bin")" >/dev/null
 
 nickname_alice="ui-alice-$run_tag"
 nickname_bob="ui-bob-$run_tag"
@@ -196,6 +207,9 @@ edit_second="ui smoke edited twice $run_tag"
 bob_doomed="ui smoke bob says $run_tag"
 dm_edit_target="ui smoke dm edit me $run_tag"
 dm_edited="ui smoke dm edited $run_tag"
+# Step 16's streams-per-room limit: the server's, and the one alice saves for a moment.
+video_limit_original=""
+video_limit=""
 # The registration mode the server had, restored on exit whatever happens (step 13 changes it).
 original_mode=""
 
@@ -282,6 +296,11 @@ mode_texts=(
 	"This server needs an invite code and approval to sign up"
 )
 mode_words=("" open invite approval)
+# Step 16 lowers the streams-per-room limit for a moment and puts the server's back.
+video_limit_original=$(run_sql "SELECT video_max_streams_per_room FROM server_settings")
+[[ "$video_limit_original" =~ ^[0-9]+$ ]] ||
+	fail "unexpected video_max_streams_per_room '$video_limit_original'"
+video_limit=$((video_limit_original > 5 ? video_limit_original - 1 : video_limit_original + 1))
 if ((pending_before == 0)); then
 	badge_after_approval="wait-gone \"1 pending\" 10000"
 else
@@ -717,6 +736,78 @@ click-id message-delete-confirm 1
 wait-text "Message deleted" 10000
 wait-gone "$dm_edited" 5000
 screenshot $screenshot_dir/64-dm-deleted.bmp
+# Video (#208). The camera is a test pattern (video-source), never a real one. bob is still in
+# #general's voice (step 7); alice joins, and bob shares his camera once 65 is taken.
+video-source camera pattern:640x360@15
+click "# general"
+click-id room-voice 1 1
+wait-text "Voice connected: #general on $server_address" 15000
+screenshot $screenshot_dir/65-video-voice.bmp
+# bob's tile (video-tile SERVER ROOM USER KIND, 0 a camera) shows pictures, not a note.
+wait-id 60000 video-tile 1 1 $user_bob 0
+wait-gone "Waiting for video" 30000
+screenshot $screenshot_dir/66-video-grid.bmp
+# Her own camera from the voice bar: her self view joins the grid.
+click-id voice-camera
+wait-text "Camera on" 30000
+wait-id 10000 video-tile 1 1 $user_alice_for_dave 0
+wait-gone "Waiting for video" 30000
+screenshot $screenshot_dir/67-video-self-view.bmp
+# A click focuses bob's tile on the stage; Esc returns to the grid.
+click-id video-tile 1 1 $user_bob 0
+wait-text "Click or press Esc for the grid" 5000
+screenshot $screenshot_dir/68-video-focus.bmp
+key Escape
+wait-gone "Click or press Esc for the grid" 5000
+screenshot $screenshot_dir/69-video-grid-again.bmp
+# bob shares a pattern screen: a Watch tile (V5), and watching focuses it.
+wait-id 60000 video-watch 1 1 $user_bob 1
+screenshot $screenshot_dir/70-video-watch.bmp
+click-id video-watch 1 1 $user_bob 1
+wait-text "Click or press Esc for the grid" 5000
+wait-gone "Waiting for video" 30000
+screenshot $screenshot_dir/71-video-screen.bmp
+key Escape
+wait-gone "Click or press Esc for the grid" 5000
+# Settings → Video while her camera is on shows its self view.
+click-id rail-settings
+click-id settings-tab 2
+wait-text "Your camera is on in voice: this is what others see." 5000
+screenshot $screenshot_dir/72-video-settings.bmp
+click-id rail-settings
+# Admin → Video (after Member logs): a lower streams-per-room limit, saved, then the old one.
+click-id server-settings 1
+wait-text "Display name on this server" 5000
+scroll-until "Streams per room" 760 400 3 60000
+click-id admin-video-field 1 0
+key Ctrl+A
+type "$video_limit"
+scroll-until "Server key" 760 400 2 30000
+click-id admin-video-save 1
+wait-text "Saved." 10000
+screenshot $screenshot_dir/73-admin-video.bmp
+scroll-until "Streams per room" 760 400 -2 30000
+click-id admin-video-field 1 0
+key Ctrl+A
+type "$video_limit_original"
+scroll-until "Server key" 760 400 2 30000
+click-id admin-video-save 1
+wait-text "Saved." 10000
+click-id server-settings-close 1
+# V11: another room pauses the video she watches; back in #general it resumes.
+click "# general"
+wait-id 10000 video-tile 1 1 $user_bob 0
+wait 3000
+screenshot $screenshot_dir/73b-video-general.bmp
+click "# $admin_room"
+wait 3000
+screenshot $screenshot_dir/74-video-away.bmp
+click "# general"
+wait-id 10000 video-tile 1 1 $user_bob 0
+wait 3000
+screenshot $screenshot_dir/75-video-back.bmp
+click-id voice-leave
+wait-text "Join voice" 5000
 quit
 EOF
 
@@ -734,7 +825,9 @@ rm -f -- "${expected_shots[@]}"
 # Anything bob printed before the window opens cannot be about alice's new room.
 admin_start=$(wc -l <"$work_dir/bob.out")
 echo "==> [ui] starting the GUI as alice (SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen})"
+# SDL's dummy camera driver: Settings → Video lists cameras, and no real one is ever opened.
 SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen} SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-dummy} \
+	SDL_CAMERA_DRIVER=dummy \
 	"$client_bin" --ui-script "$script" \
 	--name "$nickname_alice" --server "$server_address" \
 	--config-dir "$work_dir/profile-alice" --window 1280x800 \
@@ -894,6 +987,44 @@ expect_ok bob dm "$user_alice" --attach "${BASH_REMATCH[1]}" "$bob_file_message"
 echo "==> [ui] bob posts in #general for alice to delete as an admin (#76 M3)"
 edits_start=$(wc -l <"$work_dir/bob.out")
 expect_ok bob send 1 "$bob_doomed"
+
+echo "==> [ui] video (#208): bob shares a pattern camera, then a pattern screen, in voice"
+wait_for_shot 65-video-voice.bmp
+video_start=$(wc -l <"$work_dir/bob.out")
+expect_ok bob video-source camera pattern:640x360@15
+expect_ok bob video-start camera
+wait_for_shot 69-video-grid-again.bmp
+expect_ok bob video-source screen pattern:1280x720@5
+expect_ok bob video-start screen
+wait_for_shot 73-admin-video.bmp
+limit_pattern="^\\{\"event\":\"video_settings\",\"serverID\":1,.*"
+limit_pattern+="\"maxStreamsPerRoom\":$video_limit,"
+limit_line=$(wait_for_match bob "$limit_pattern" "$video_start") ||
+	fail "[video] bob never heard the streams-per-room limit alice saved"
+echo "    bob< $limit_line"
+limit_at=$(grep -nE -m1 "$limit_pattern" "$work_dir/bob.out" | cut -d: -f1)
+restore_pattern="^\\{\"event\":\"video_settings\",\"serverID\":1,.*"
+restore_pattern+="\"maxStreamsPerRoom\":$video_limit_original,"
+restore_line=$(wait_for_match bob "$restore_pattern" "$limit_at") ||
+	fail "[video] bob never heard the limit put back"
+echo "    bob< $restore_line"
+
+echo "==> [ui] alice looks at another room: bob's camera pauses (V11), and resumes"
+# Matched in order from 73b on (back in #general, everything resumed): a pause while she looks
+# away, then a resume. Leaving voice right after 75 pauses the camera again.
+wait_for_shot 73b-video-general.bmp
+away_start=$(wc -l <"$work_dir/bob.out")
+camera_bitrate='^\{"event":"video_bitrate","serverID":1,"roomID":1,"kind":"camera",'
+paused_line=$(wait_for_match bob "$camera_bitrate.*\"paused\":true\}$" "$away_start") ||
+	fail "[video] bob's camera was not paused while alice looked at another room"
+echo "    bob< $paused_line"
+paused_at=$(tail -n "+$((away_start + 1))" "$work_dir/bob.out" |
+	grep -nE -m1 "$camera_bitrate.*\"paused\":true\}$" | cut -d: -f1)
+resumed_line=$(wait_for_match bob "$camera_bitrate.*\"paused\":false\}$" \
+	"$((away_start + paused_at))") ||
+	fail "[video] bob's camera was not resumed when alice came back"
+echo "    bob< $resumed_line"
+wait_for_shot 75-video-back.bmp
 
 gui_status=0
 wait "$gui_pid" || gui_status=$?

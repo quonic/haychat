@@ -1,0 +1,672 @@
+package client
+
+// The video UI's state and actions (#89 design 9, V5, V7, V11, #208): the layout, the surfaces
+// the windows draw with, wanted quality from drawn sizes, the monitor picker, the camera preview
+// and device list of Settings → Video, the Admin → Video form, and redraw pacing (9.3). The
+// network side is video_state.odin (V-D); this file only calls its actions.
+
+import "../common"
+import "core:fmt"
+import "core:strconv"
+import "core:strings"
+
+// The settings preview and the call area redraw at most this often (one frame per display
+// refresh at 60 Hz) and never faster than the fastest stream on screen (design 9.3).
+VIDEO_REDRAW_MAX_FPS :: 60
+// The rate assumed for a stream whose rate is unknown.
+VIDEO_REDRAW_DEFAULT_FPS :: 30
+
+// One subscription the placement layer follows: when it appeared, so a stream never drawn is
+// paused VIDEO_UNDRAWN_PAUSE_MS after it appeared.
+VideoStreamTrack :: struct {
+	key:     VideoStreamKey,
+	sinceMS: u64,
+}
+
+// The Admin → Video form's number fields (design 4.1), in the order they are shown.
+VideoAdminField :: enum u8 {
+	MaxStreamsPerRoom,
+	MaxStreamsPerServer,
+	MaxTotalKbps,
+	CameraKbps,
+	CameraWidth,
+	CameraHeight,
+	CameraFps,
+	ScreenKbps,
+	ScreenWidth,
+	ScreenHeight,
+	ScreenFps,
+}
+
+VideoAdminForm :: struct {
+	serverID:      int,
+	loaded:        bool,
+	// The user changed something since the form was loaded: a new ServerVideoSettings does not
+	// replace the edits.
+	dirty:         bool,
+	cameraEnabled: bool,
+	screenEnabled: bool,
+	fields:        [VideoAdminField][dynamic]u8,
+	// What the form was loaded from, and what the last Save sent (hasSent until the server's
+	// ServerVideoSettings brings it back).
+	base:          common.VideoSettings,
+	sent:          common.VideoSettings,
+	hasSent:       bool,
+	// Owned: why the last Save was refused before sending, or "".
+	error:         string,
+}
+
+VideoAdminForm_deinit :: proc(form: ^VideoAdminForm) {
+	for &field in form.fields {
+		delete(field)
+	}
+	delete(form.error)
+	form^ = {}
+}
+
+VideoUIState :: struct {
+	layout:              VideoLayoutState,
+	// The surfaces of the open windows (the main window's, from runApp; borrowed).
+	caches:              [dynamic]^VideoTextureCache,
+	// Drawn with when no window registered one (no renderer: placeholders only).
+	fallbackCache:       VideoTextureCache,
+	tracks:              [dynamic]VideoStreamTrack,
+	// The monitor picker of Share screen (X11 and Windows).
+	pickerOpen:          bool,
+	monitors:            [dynamic]VideoScreenMonitor,
+	monitorsDriver:      string, // SDL's static string
+	// Settings → Video.
+	settingsVisible:     bool,
+	previewWanted:       bool,
+	previewRunning:      bool,
+	preview:             VideoPreview,
+	previewError:        string, // owned
+	cameraDevices:       []VideoCameraDevice,
+	cameraListVersion:   u64,
+	cameraListed:        bool,
+	cameraNote:          string, // owned
+	settingsContentH:    f32,
+	admin:               VideoAdminForm,
+	// Redraw pacing (app.odin): a frame store wake is waiting for its redraw.
+	framePending:        bool,
+	lastVideoFrameMS:    u64,
+	// What the latest frame drew (VideoTextureCache_visible of every cache).
+	drawnVisible:        bool,
+	drawnMaxFps:         int,
+}
+
+State_videoUIDeinit :: proc(state: ^State) {
+	ui := &state.videoUI
+	State_videoPreviewStop(state)
+	VideoLayoutState_deinit(&ui.layout)
+	delete(ui.caches)
+	delete(ui.fallbackCache.entries)
+	delete(ui.tracks)
+	delete(ui.monitors)
+	delete(ui.previewError)
+	videoCameraDevicesDestroy(ui.cameraDevices)
+	delete(ui.cameraNote)
+	VideoAdminForm_deinit(&ui.admin)
+	ui^ = {}
+}
+
+// Registers a window's surface cache (runApp for the main window). A pop-out window will add
+// its own and remove it when it closes.
+State_videoAddCache :: proc(state: ^State, cache: ^VideoTextureCache) {
+	append(&state.videoUI.caches, cache)
+}
+
+// The main window's surface cache (the first registered), for the views it draws.
+State_videoMainCache :: proc(state: ^State) -> ^VideoTextureCache {
+	if len(state.videoUI.caches) > 0 {
+		return state.videoUI.caches[0]
+	}
+	return &state.videoUI.fallbackCache
+}
+
+State_videoRemoveCache :: proc(state: ^State, cache: ^VideoTextureCache) {
+	for candidate, index in state.videoUI.caches {
+		if candidate == cache {
+			ordered_remove(&state.videoUI.caches, index)
+			return
+		}
+	}
+}
+
+// ── Layout actions ────────────────────────────────────────────────
+
+// Shows key large on the stage, the others in the strip.
+State_videoFocus :: proc(state: ^State, key: VideoStreamKey) {
+	state.videoUI.layout.mode = .Focus
+	state.videoUI.layout.focused = key
+}
+
+// Back to the grid.
+State_videoUnfocus :: proc(state: ^State) {
+	state.videoUI.layout.mode = .Grid
+	state.videoUI.layout.focused = {}
+}
+
+State_videoIsFocused :: proc(state: ^State, key: VideoStreamKey) -> bool {
+	layout := &state.videoUI.layout
+	return layout.mode == .Focus && layout.focused == key
+}
+
+// A click on a tile: focus it, or back to the grid when it is the focused one (design 9.1).
+State_videoTileClicked :: proc(state: ^State, key: VideoStreamKey) {
+	if State_videoIsFocused(state, key) {
+		State_videoUnfocus(state)
+	} else {
+		State_videoFocus(state, key)
+	}
+}
+
+// Watch on a screen's tile (or Show video on a camera with video_receive_cameras off): the
+// stream at Full, and focused (design 9.1: watching a screen share focuses it).
+State_videoWatchTile :: proc(state: ^State, key: VideoStreamKey) -> bool {
+	if !State_videoWatch(state, key, .Full) {
+		return false
+	}
+	if key.kind == .Screen {
+		State_videoFocus(state, key)
+	}
+	return true
+}
+
+// Stop watching from a tile's menu: Off at once, and back to the grid if it was focused.
+State_videoStopWatchingTile :: proc(state: ^State, key: VideoStreamKey) -> bool {
+	if State_videoIsFocused(state, key) {
+		State_videoUnfocus(state)
+	}
+	return State_videoStopWatching(state, key)
+}
+
+// ── Voice bar toggles ─────────────────────────────────────────────
+
+// Whether Share screen asks which monitor first: the client captures a monitor it names (X11,
+// and Windows' DXGI, both by SDL's display order). The Wayland portal shows the desktop's own
+// picker instead.
+videoScreenBackendListsMonitors :: proc(backend: VideoScreenBackend) -> bool {
+	switch backend {
+	case .X11, .DXGI:
+		return true
+	case .Portal, .None:
+	}
+	return false
+}
+
+State_videoToggleCamera :: proc(state: ^State) {
+	if state.video.local[.Camera].status != .Off {
+		State_videoStop(state, .Camera)
+		return
+	}
+	// The settings preview holds the camera only while Settings is open; never two opens.
+	State_videoPreviewStop(state)
+	_ = State_videoStartCamera(state)
+}
+
+// Share screen: stop when sharing; otherwise the monitor picker where the client lists
+// monitors, or straight to the source (the portal's picker, or the harness's spec).
+State_videoToggleScreen :: proc(state: ^State) {
+	if state.video.local[.Screen].status != .Off {
+		State_videoStop(state, .Screen)
+		return
+	}
+	ok, reason := State_videoCanStart(state, .Screen)
+	if !ok {
+		State_videoSetError(state, reason)
+		return
+	}
+	if len(state.video.local[.Screen].spec) == 0 &&
+	   videoScreenBackendListsMonitors(videoScreenDefaultBackend()) {
+		State_videoOpenMonitorPicker(state)
+		return
+	}
+	State_videoClearScreenDisplay(state)
+	_ = State_videoStartScreen(state)
+}
+
+// Lists the monitors (SDL's displays: main thread) for the picker.
+State_videoOpenMonitorPicker :: proc(state: ^State) {
+	ui := &state.videoUI
+	delete(ui.monitors)
+	monitors, driver, ok := videoScreenMonitors()
+	ui.monitors = monitors
+	ui.monitorsDriver = driver
+	if !ok || len(monitors) == 0 {
+		delete(ui.monitors)
+		ui.monitors = nil
+		State_videoSetError(state, "No monitor to share was found")
+		return
+	}
+	ui.pickerOpen = true
+}
+
+State_videoCloseMonitorPicker :: proc(state: ^State) {
+	state.videoUI.pickerOpen = false
+	delete(state.videoUI.monitors)
+	state.videoUI.monitors = nil
+}
+
+// The picker's choice: share monitor index (an index into videoScreenMonitors).
+State_videoShareMonitor :: proc(state: ^State, index: int) -> bool {
+	State_videoCloseMonitorPicker(state)
+	State_videoSetScreenDisplay(state, index)
+	return State_videoStartScreen(state)
+}
+
+// ── Wanted quality and pacing ─────────────────────────────────────
+
+@(private = "file")
+State_videoTrack :: proc(state: ^State, key: VideoStreamKey, nowMS: u64) -> ^VideoStreamTrack {
+	for &track in state.videoUI.tracks {
+		if track.key == key {
+			return &track
+		}
+	}
+	append(&state.videoUI.tracks, VideoStreamTrack{key = key, sinceMS = nowMS})
+	return &state.videoUI.tracks[len(state.videoUI.tracks) - 1]
+}
+
+// Turns what every surface drew into each subscription's wanted quality (design 9.2):
+// State_videoSetWanted for each change (it debounces). Call it after every frame and loop pass;
+// returns how long until a stream that left the screen pauses (ms), or -1.
+State_videoUpdateWanted :: proc(state: ^State, nowMS: u64) -> i64 {
+	ui := &state.videoUI
+	ui.drawnVisible = false
+	ui.drawnMaxFps = 0
+	for cache in ui.caches {
+		visible, fps := VideoTextureCache_visible(cache)
+		ui.drawnVisible ||= visible
+		ui.drawnMaxFps = max(ui.drawnMaxFps, fps)
+	}
+	// Forget the tracks of streams that left.
+	for index := len(ui.tracks) - 1; index >= 0; index -= 1 {
+		if State_videoSubscription(state, ui.tracks[index].key) == nil {
+			unordered_remove(&ui.tracks, index)
+		}
+	}
+	receiveCameras := Config_videoReceiveCameras(state.config)
+	deadline := i64(-1)
+	for index in 0 ..< len(state.video.subscriptions) {
+		sub := state.video.subscriptions[index]
+		key := VideoStreamKey{sub.serverID, sub.roomID, sub.userID, sub.kind}
+		track := State_videoTrack(state, key, nowMS)
+		width := f32(0)
+		lastDrawnMS := u64(0)
+		everDrawn := false
+		for cache in ui.caches {
+			drawnWidth, drawnAt, ok := VideoTextureCache_drawn(cache, key)
+			if ok {
+				width = max(width, drawnWidth)
+				lastDrawnMS = max(lastDrawnMS, drawnAt)
+				everDrawn = true
+			}
+		}
+		since := everDrawn ? lastDrawnMS : track.sinceMS
+		sinceDrawn := nowMS > since ? i64(nowMS - since) : 0
+		quality, change := videoWantedQuality(
+			sub.kind,
+			sub.watched,
+			receiveCameras,
+			width,
+			sinceDrawn,
+		)
+		if change {
+			State_videoSetWanted(state, key, quality)
+			continue
+		}
+		due := VIDEO_UNDRAWN_PAUSE_MS - sinceDrawn
+		deadline = deadline < 0 ? due : min(deadline, due)
+	}
+	return deadline
+}
+
+// The shortest time between two video redraws: the fastest visible stream's frame interval,
+// never below one 60 Hz display frame (design 9.3).
+videoRedrawIntervalMS :: proc(maxFps: int) -> u64 {
+	fps := maxFps > 0 ? maxFps : VIDEO_REDRAW_DEFAULT_FPS
+	fps = clamp(fps, 1, VIDEO_REDRAW_MAX_FPS)
+	return u64(1000 / fps)
+}
+
+// A frame store wake arrived (app.odin): whether to redraw now, and otherwise how long until it
+// may (ms, -1: never, the video is hidden). Hidden video never causes a redraw.
+videoRedrawDecision :: proc(
+	pending, visible: bool,
+	maxFps: int,
+	lastFrameMS, nowMS: u64,
+) -> (
+	redraw: bool,
+	waitMS: i64,
+) {
+	if !pending || !visible {
+		return false, -1
+	}
+	interval := videoRedrawIntervalMS(maxFps)
+	if nowMS >= lastFrameMS + interval {
+		return true, 0
+	}
+	return false, i64(lastFrameMS + interval - nowMS)
+}
+
+// ── Settings → Video ──────────────────────────────────────────────
+
+// viewApp calls it every frame: the section's camera list and preview live only while it is
+// shown.
+State_setVideoSettingsVisible :: proc(state: ^State, visible: bool) {
+	ui := &state.videoUI
+	if !visible {
+		if ui.settingsVisible {
+			State_videoPreviewStop(state)
+			ui.previewWanted = false
+		}
+		ui.settingsVisible = false
+		return
+	}
+	ui.settingsVisible = true
+	if !ui.cameraListed || ui.cameraListVersion != videoCameraDeviceListVersion() {
+		State_videoListCameras(state)
+	}
+	if ui.previewRunning && VideoPreview_hasEnded(&ui.preview) {
+		reason := VideoPreview_error(&ui.preview)
+		State_videoPreviewStop(state)
+		delete(ui.previewError)
+		ui.previewError = strings.clone(reason)
+		ui.previewWanted = false
+	}
+}
+
+// Lists the cameras for the settings (starts SDL's camera subsystem; main thread).
+State_videoListCameras :: proc(state: ^State) {
+	ui := &state.videoUI
+	videoCameraDevicesDestroy(ui.cameraDevices)
+	ui.cameraDevices = nil
+	delete(ui.cameraNote)
+	ui.cameraNote = ""
+	ui.cameraListed = true
+	ui.cameraListVersion = videoCameraDeviceListVersion()
+	if started, errorText := videoCameraInit(); !started {
+		ui.cameraNote = strings.clone(errorText)
+		return
+	}
+	devices, ok, errorText := videoCameraListDevices()
+	if !ok {
+		ui.cameraNote = strings.clone(errorText)
+		return
+	}
+	ui.cameraDevices = devices
+	if len(devices) == 0 {
+		ui.cameraNote = strings.clone(VIDEO_CAMERA_NONE_MESSAGE)
+	}
+}
+
+// Whether the preview shows the running camera stream's self view instead of its own source.
+State_videoPreviewUsesSelfView :: proc(state: ^State) -> (key: VideoStreamKey, ok: bool) {
+	session := state.video.session
+	if session == nil || state.video.local[.Camera].status == .Off {
+		return {}, false
+	}
+	return VideoStreamKey{session.serverID, session.roomID, session.selfUserID, .Camera}, true
+}
+
+// Starts the preview: the harness's camera spec when set (pattern sources in tests), else the
+// camera settings. Returns false with previewError set when it cannot.
+State_videoPreviewStart :: proc(state: ^State) -> bool {
+	ui := &state.videoUI
+	ui.previewWanted = true
+	delete(ui.previewError)
+	ui.previewError = ""
+	if ui.previewRunning {
+		return true
+	}
+	if _, selfView := State_videoPreviewUsesSelfView(state); selfView {
+		return true
+	}
+	spec: VideoSourceSpec
+	if text := state.video.local[.Camera].spec; len(text) > 0 {
+		parsed, ok := videoParseSourceSpec(text)
+		if !ok {
+			ui.previewError = strings.clone("Invalid video source")
+			ui.previewWanted = false
+			return false
+		}
+		spec = parsed
+	} else {
+		spec = videoCameraSettingsSourceSpec(Config_videoCameraSettings(state.config))
+	}
+	if spec.kind == .Camera {
+		if started, errorText := videoCameraInit(); !started {
+			ui.previewError = strings.clone(errorText)
+			ui.previewWanted = false
+			return false
+		}
+	}
+	source, opened, errorText := videoOpenSource(spec, paced = true)
+	if !opened {
+		ui.previewError = strings.clone(len(errorText) > 0 ? errorText : "The camera did not open")
+		ui.previewWanted = false
+		return false
+	}
+	if !VideoPreview_start(&ui.preview, State_videoStore(state), source) {
+		ui.previewError = strings.clone("The preview did not start")
+		ui.previewWanted = false
+		return false
+	}
+	ui.previewRunning = true
+	return true
+}
+
+State_videoPreviewStop :: proc(state: ^State) {
+	ui := &state.videoUI
+	ui.previewWanted = false
+	if ui.previewRunning {
+		VideoPreview_stop(&ui.preview)
+		ui.previewRunning = false
+	}
+}
+
+// A camera setting changed: a running preview reopens with it.
+State_videoCameraSettingsChanged :: proc(state: ^State, settings: VideoCameraSettings) {
+	Config_setVideoCameraSettings(&state.config, settings)
+	State_saveConfig(state)
+	if state.videoUI.previewRunning {
+		State_videoPreviewStop(state)
+		_ = State_videoPreviewStart(state)
+	}
+}
+
+State_videoScreenSettingsChanged :: proc(state: ^State, settings: VideoScreenSettings) {
+	Config_setVideoScreenSettings(&state.config, settings)
+	State_saveConfig(state)
+}
+
+State_videoSetReceiveCameras :: proc(state: ^State, on: bool) {
+	Config_setVideoReceiveCameras(&state.config, on)
+	State_saveConfig(state)
+}
+
+// ── Admin → Video ─────────────────────────────────────────────────
+
+VIDEO_ADMIN_FIELD_LABELS := [VideoAdminField]string {
+	.MaxStreamsPerRoom   = "Streams per room",
+	.MaxStreamsPerServer = "Streams on the server",
+	.MaxTotalKbps        = "Total video (kbit/s, 0: no limit)",
+	.CameraKbps          = "Camera bitrate (kbit/s)",
+	.CameraWidth         = "Camera width",
+	.CameraHeight        = "Camera height",
+	.CameraFps           = "Camera frames per second",
+	.ScreenKbps          = "Screen bitrate (kbit/s)",
+	.ScreenWidth         = "Screen width",
+	.ScreenHeight        = "Screen height",
+	.ScreenFps           = "Screen frames per second",
+}
+
+// The bounds design 4.1's CHECK constraints hold, inclusive.
+videoAdminFieldBounds :: proc(field: VideoAdminField) -> (low, high: int) {
+	switch field {
+	case .MaxStreamsPerRoom, .MaxStreamsPerServer:
+		return 0, common.VIDEO_SETTINGS_STREAMS_MAX
+	case .MaxTotalKbps:
+		return 0, common.VIDEO_SETTINGS_TOTAL_KBPS_MAX
+	case .CameraKbps, .ScreenKbps:
+		return common.VIDEO_SETTINGS_STREAM_KBPS_MIN, common.VIDEO_SETTINGS_STREAM_KBPS_MAX
+	case .CameraWidth, .ScreenWidth:
+		return common.VIDEO_SETTINGS_WIDTH_MIN, common.VIDEO_SETTINGS_WIDTH_MAX
+	case .CameraHeight, .ScreenHeight:
+		return common.VIDEO_SETTINGS_HEIGHT_MIN, common.VIDEO_SETTINGS_HEIGHT_MAX
+	case .CameraFps, .ScreenFps:
+		return common.VIDEO_SETTINGS_FPS_MIN, common.VIDEO_SETTINGS_FPS_MAX
+	}
+	return 0, 0
+}
+
+// A field's value in settings.
+videoAdminFieldValue :: proc(settings: common.VideoSettings, field: VideoAdminField) -> int {
+	switch field {
+	case .MaxStreamsPerRoom:
+		return settings.maxStreamsPerRoom
+	case .MaxStreamsPerServer:
+		return settings.maxStreamsPerServer
+	case .MaxTotalKbps:
+		return settings.maxTotalKbps
+	case .CameraKbps:
+		return settings.camera.maxKbps
+	case .CameraWidth:
+		return settings.camera.maxWidth
+	case .CameraHeight:
+		return settings.camera.maxHeight
+	case .CameraFps:
+		return settings.camera.maxFps
+	case .ScreenKbps:
+		return settings.screen.maxKbps
+	case .ScreenWidth:
+		return settings.screen.maxWidth
+	case .ScreenHeight:
+		return settings.screen.maxHeight
+	case .ScreenFps:
+		return settings.screen.maxFps
+	}
+	return 0
+}
+
+@(private = "file")
+videoAdminSetFieldValue :: proc(
+	settings: ^common.VideoSettings,
+	field: VideoAdminField,
+	value: int,
+) {
+	switch field {
+	case .MaxStreamsPerRoom:
+		settings.maxStreamsPerRoom = value
+	case .MaxStreamsPerServer:
+		settings.maxStreamsPerServer = value
+	case .MaxTotalKbps:
+		settings.maxTotalKbps = value
+	case .CameraKbps:
+		settings.camera.maxKbps = value
+	case .CameraWidth:
+		settings.camera.maxWidth = value
+	case .CameraHeight:
+		settings.camera.maxHeight = value
+	case .CameraFps:
+		settings.camera.maxFps = value
+	case .ScreenKbps:
+		settings.screen.maxKbps = value
+	case .ScreenWidth:
+		settings.screen.maxWidth = value
+	case .ScreenHeight:
+		settings.screen.maxHeight = value
+	case .ScreenFps:
+		settings.screen.maxFps = value
+	}
+}
+
+// Fills the form from settings (the server's current ones).
+VideoAdminForm_load :: proc(form: ^VideoAdminForm, serverID: int, settings: common.VideoSettings) {
+	form.serverID = serverID
+	form.loaded = true
+	form.dirty = false
+	form.hasSent = false
+	form.base = settings
+	form.cameraEnabled = settings.cameraEnabled
+	form.screenEnabled = settings.screenEnabled
+	for field in VideoAdminField {
+		clear(&form.fields[field])
+		append(&form.fields[field], fmt.tprintf("%d", videoAdminFieldValue(settings, field)))
+	}
+	delete(form.error)
+	form.error = ""
+}
+
+// The form's settings, or the first field that is not a whole number within its bounds (the
+// sentence in the temp allocator).
+videoAdminParse :: proc(
+	form: ^VideoAdminForm,
+) -> (
+	settings: common.VideoSettings,
+	errorText: string,
+) {
+	settings = form.base
+	settings.cameraEnabled = form.cameraEnabled
+	settings.screenEnabled = form.screenEnabled
+	for field in VideoAdminField {
+		text := strings.trim_space(string(form.fields[field][:]))
+		low, high := videoAdminFieldBounds(field)
+		value, ok := strconv.parse_int(text, 10)
+		if !ok || len(text) == 0 || value < low || value > high {
+			return settings, fmt.tprintf(
+				"%s must be a whole number from %d to %d.",
+				VIDEO_ADMIN_FIELD_LABELS[field],
+				low,
+				high,
+			)
+		}
+		videoAdminSetFieldValue(&settings, field, value)
+	}
+	if !common.videoSettingsAreValid(settings) {
+		return settings, "Those video settings are outside the allowed ranges."
+	}
+	return settings, ""
+}
+
+// Keeps the form on serverID's settings: loaded once, reloaded when the server's settings
+// changed while the form holds no edits, and when the server took what Save sent.
+State_videoAdminSync :: proc(state: ^State, serverID: int) {
+	form := &state.videoUI.admin
+	current := State_videoSettings(state, serverID)
+	switch {
+	case !form.loaded || form.serverID != serverID:
+		VideoAdminForm_load(form, serverID, current)
+	case form.hasSent && current == form.sent:
+		VideoAdminForm_load(form, serverID, current)
+	case !form.dirty && current != form.base:
+		VideoAdminForm_load(form, serverID, current)
+	}
+}
+
+// Save: validates and sends ClientAdminSetVideoSettings. Returns "" when sent.
+State_videoAdminSave :: proc(state: ^State) -> string {
+	form := &state.videoUI.admin
+	delete(form.error)
+	form.error = ""
+	settings, errorText := videoAdminParse(form)
+	if len(errorText) == 0 {
+		errorText = State_sendAdminSetVideoSettings(state, form.serverID, settings)
+	}
+	if len(errorText) > 0 {
+		form.error = strings.clone(errorText)
+		return form.error
+	}
+	// The answer is ServerVideoSettings; the form keeps the edits until it arrives.
+	form.dirty = true
+	form.sent = settings
+	form.hasSent = true
+	return ""
+}
+
+// Revert: back to the server's current settings.
+State_videoAdminRevert :: proc(state: ^State) {
+	form := &state.videoUI.admin
+	VideoAdminForm_load(form, form.serverID, State_videoSettings(state, form.serverID))
+}

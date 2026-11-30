@@ -19,6 +19,14 @@ SERVER_PORT_MAX_BYTES :: 5
 SettingsTab :: enum u8 {
 	General,
 	Voice,
+	// #208: camera, preview, screen sharing and receiving (view_video.odin).
+	Video,
+}
+
+SETTINGS_TAB_LABELS := [SettingsTab]string {
+	.General = "General",
+	.Voice   = "Voice",
+	.Video   = "Video",
 }
 
 SettingsForm :: struct {

@@ -111,6 +111,13 @@ voiceBarHeight :: proc(ctx: ^ui.Context, view: ^VoiceBarView, width: f32) -> f32
 	if len(view.note) > 0 {
 		height += ui.wrappedTextHeight(ctx, view.note, width) + padding
 	}
+	if view.showVideo {
+		// #208: Camera and Share screen under Mute, Deafen and Leave, and the last video error.
+		height += ui.dp(ctx, ROW_HEIGHT) + ui.dp(ctx, 4)
+		if len(view.videoError) > 0 {
+			height += ui.wrappedTextHeight(ctx, view.videoError, width) + padding
+		}
+	}
 	return height + ui.dp(ctx, ROW_HEIGHT)
 }
 
@@ -220,7 +227,23 @@ viewVoiceBar :: proc(state: ^State, ctx: ^ui.Context, area: ^ui.Rect) {
 		)
 	}
 
+	cameraClicked, screenClicked := false, false
+	if view.showVideo {
+		_ = ui.cutTop(&content, ui.dp(ctx, 4))
+		videoRow := ui.cutTop(&content, ui.dp(ctx, ROW_HEIGHT))
+		cameraClicked, screenClicked = viewVoiceBarVideoButtons(state, ctx, videoRow)
+		if len(view.videoError) > 0 {
+			_ = ui.cutTop(&content, padding)
+			errorH := ui.wrappedTextHeight(ctx, view.videoError, content.w)
+			ui.wrappedLabel(ctx, ui.cutTop(&content, errorH), view.videoError, ctx.theme.warning)
+		}
+	}
+
 	switch {
+	case cameraClicked:
+		State_videoToggleCamera(state)
+	case screenClicked:
+		State_videoToggleScreen(state)
 	case muteClicked:
 		State_setVoiceMuted(state, !state.voice.muted)
 	case deafenClicked:
