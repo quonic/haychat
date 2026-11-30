@@ -24,11 +24,16 @@ Encoder :: struct {}
 Decoder :: struct {}
 
 // HCV_ABI_VERSION in native/haychat_video.h.
-ABI_VERSION :: 1
+ABI_VERSION :: 2
 MAX_TEMPORAL_LAYERS :: 3
 // Pictures are 16..MAX_SIZE pixels on each side.
 MIN_SIZE :: 16
 MAX_SIZE :: 8192
+// The decoder's default size limit: the largest picture a server lets a stream send
+// (common.VIDEO_SETTINGS_WIDTH_MAX and VIDEO_SETTINGS_HEIGHT_MAX; this package must not import
+// HayChat types, so client/video_test.odin checks that they agree).
+DECODE_DEFAULT_MAX_WIDTH :: 3840
+DECODE_DEFAULT_MAX_HEIGHT :: 2160
 // The encoder's bitrate range, in kbps.
 MIN_KBPS :: 20
 MAX_KBPS :: 100000
@@ -148,7 +153,13 @@ Symbols :: struct {
 	) -> i32,
 	encoder_error:        proc "c" (encoder: ^Encoder) -> cstring,
 	encoder_destroy:      proc "c" (encoder: ^Encoder),
-	decoder_create:       proc "c" (threads: i32, error: [^]u8, errorSize: i32) -> ^Decoder,
+	decoder_create:       proc "c" (
+		threads: i32,
+		maxWidth: i32,
+		maxHeight: i32,
+		error: [^]u8,
+		errorSize: i32,
+	) -> ^Decoder,
 	decoder_decode:       proc "c" (
 		decoder: ^Decoder,
 		data: [^]u8,
@@ -457,15 +468,26 @@ encoderError :: proc(encoder: ^Encoder) -> string {
 
 // ── Decoder ───────────────────────────────────────────────────────
 
+// HCV_ERROR_TOO_LARGE.
+@(private)
+ERROR_TOO_LARGE :: -5
+
 DecodeResult :: enum {
 	Picture,
 	NoPicture,
 	Error,
+	// The frame declares a picture above the decoder's limit; libvpx never saw it.
+	TooLarge,
 }
 
+// decoderCreate makes a VP9 decoder that refuses any frame wider than maxWidth or taller than
+// maxHeight (MIN_SIZE..MAX_SIZE) before libvpx reads it: frames come from other peers, and
+// VP9 lets one declare 65536x65536, which libvpx would allocate for.
 decoderCreate :: proc(
 	threads: int,
 	errorBuffer: []u8,
+	maxWidth := DECODE_DEFAULT_MAX_WIDTH,
+	maxHeight := DECODE_DEFAULT_MAX_HEIGHT,
 ) -> (
 	decoder: ^Decoder,
 	errorText: string,
@@ -475,6 +497,8 @@ decoderCreate :: proc(
 	}
 	decoder = defaultLibrary.decoder_create(
 		i32(threads),
+		i32(maxWidth),
+		i32(maxHeight),
 		raw_data(errorBuffer),
 		i32(len(errorBuffer)),
 	)
@@ -490,9 +514,10 @@ decoderDestroy :: proc(decoder: ^Decoder) {
 	}
 }
 
-// decoderDecode decodes one whole frame. On .Picture, image points into the decoder's own
-// buffers, valid until the next decode or decoderDestroy. corrupted is libvpx's report of a
-// picture decoded against a missing reference.
+// decoderDecode decodes one whole frame (or superframe). On .Picture, image points into the
+// decoder's own buffers, valid until the next decode or decoderDestroy. corrupted is libvpx's
+// report of a picture decoded against a missing reference. .TooLarge: a frame in data declares
+// a picture above the decoder's limit, refused before libvpx saw it.
 decoderDecode :: proc(
 	decoder: ^Decoder,
 	data: []u8,
@@ -513,6 +538,8 @@ decoderDecode :: proc(
 		&corruptedFlag,
 	)
 	switch {
+	case status == ERROR_TOO_LARGE:
+		result = .TooLarge
 	case status < 0:
 		result = .Error
 	case status == 0:

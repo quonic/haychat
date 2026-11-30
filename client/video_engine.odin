@@ -22,6 +22,7 @@ import "base:runtime"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "../common"
 import "vpx"
 
 VIDEO_DEFAULT_TEMPORAL_LAYERS :: 3
@@ -34,7 +35,7 @@ VIDEO_ERROR_TEXT_SIZE :: 256
 
 // One encoded frame, borrowed for the duration of the onEncoded call.
 VideoEncodedFrame :: struct {
-	kind:        VideoStreamKind,
+	kind:        common.VideoStreamKind,
 	// Counts the stream run's encoded frames from 0.
 	frameNumber: u32,
 	// The capture clock at 90 kHz (wraps).
@@ -45,6 +46,14 @@ VideoEncodedFrame :: struct {
 	height:      int,
 	data:        []u8,
 }
+
+// vpx.FrameFlags are the fragment header's flag bits 0..2, so a frame's flags go on the wire
+// as they are; the decoder's default limit is the largest size a server lets a stream send.
+#assert(u8(1) << u8(vpx.FrameFlag.Keyframe) == common.VIDEO_FRAGMENT_FLAG_KEYFRAME)
+#assert(u8(1) << u8(vpx.FrameFlag.LayerSync) == common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC)
+#assert(u8(1) << u8(vpx.FrameFlag.Discardable) == common.VIDEO_FRAGMENT_FLAG_DISCARDABLE)
+#assert(vpx.DECODE_DEFAULT_MAX_WIDTH == common.VIDEO_SETTINGS_WIDTH_MAX)
+#assert(vpx.DECODE_DEFAULT_MAX_HEIGHT == common.VIDEO_SETTINGS_HEIGHT_MAX)
 
 // Called on the encode thread (or the thread calling VideoSender_step) for each frame.
 VideoEncodedFrameProc :: #type proc(userdata: rawptr, frame: ^VideoEncodedFrame)
@@ -66,7 +75,7 @@ VideoRateLimiter_accept :: proc(limiter: ^VideoRateLimiter, timestamp: i64, maxF
 	if maxFps != limiter.maxFps {
 		limiter^ = {maxFps = maxFps}
 	}
-	interval := i64(VIDEO_CLOCK_RATE / maxFps)
+	interval := i64(common.VIDEO_TIMESTAMP_RATE / maxFps)
 	if !limiter.started {
 		limiter.started = true
 		limiter.next = timestamp + interval
@@ -143,7 +152,7 @@ VideoCaptureMailbox_destroy :: proc(mailbox: ^VideoCaptureMailbox) {
 // ── Sender ────────────────────────────────────────────────────────
 
 VideoSenderConfig :: struct {
-	kind:                    VideoStreamKind,
+	kind:                    common.VideoStreamKind,
 	// Caps from the server (ServerVideoBitrate) and the user's settings; 0 is the source's own.
 	maxWidth:                int,
 	maxHeight:               int,
@@ -252,7 +261,7 @@ VideoSender_lastError :: proc(sender: ^VideoSender, allocator := context.temp_al
 	return string(text)
 }
 
-videoKindDefaultKeyframeInterval :: proc(kind: VideoStreamKind) -> int {
+videoKindDefaultKeyframeInterval :: proc(kind: common.VideoStreamKind) -> int {
 	if kind == .Screen {
 		return VIDEO_SCREEN_KEYFRAME_INTERVAL_SECONDS
 	}
@@ -260,7 +269,7 @@ videoKindDefaultKeyframeInterval :: proc(kind: VideoStreamKind) -> int {
 }
 
 @(private = "file")
-videoVpxKind :: proc(kind: VideoStreamKind) -> vpx.Kind {
+videoVpxKind :: proc(kind: common.VideoStreamKind) -> vpx.Kind {
 	return kind == .Screen ? .Screen : .Camera
 }
 
@@ -568,7 +577,8 @@ VideoSender_encodePicture :: proc(sender: ^VideoSender) -> VideoStepResult {
 	interval := sender.config.keyframeIntervalSeconds
 	if interval > 0 &&
 	   sender.hasKeyframe &&
-	   picture.timestamp - sender.lastKeyframeAt >= i64(interval) * VIDEO_CLOCK_RATE {
+	   picture.timestamp - sender.lastKeyframeAt >=
+		   i64(interval) * common.VIDEO_TIMESTAMP_RATE {
 		forceKeyframe = true
 	}
 	sender.pendingTimestamp = picture.timestamp
@@ -692,6 +702,10 @@ VideoDecodeOutcome :: enum {
 	Corrupted,
 	// The decoder refused the frame: ask for a keyframe.
 	Error,
+	// The frame declares a picture above the stage's size limit and was refused before libvpx
+	// read it (design 7: frames come from other peers). Not published; a keyframe request
+	// would bring the same size again, so the stream is the sender's problem.
+	TooLarge,
 }
 
 VideoDecoderStats :: struct {
@@ -699,6 +713,7 @@ VideoDecoderStats :: struct {
 	noPicture:     u64,
 	corrupted:     u64,
 	errors:        u64,
+	tooLarge:      u64,
 	decodeTotalUS: u64,
 	decodeMaxUS:   u64,
 	width:         int,
@@ -714,6 +729,9 @@ VideoPictureProc :: #type proc(userdata: rawptr, key: VideoStreamKey, picture: ^
 VideoDecoderStage :: struct {
 	key:               VideoStreamKey,
 	decoder:           ^vpx.Decoder,
+	// The largest picture the stage accepts (VideoDecoderStage_open).
+	maxWidth:          int,
+	maxHeight:         int,
 	slot:              ^VideoFrameSlot,
 	// Without a store, pictures land here.
 	picture:           VideoPicture,
@@ -726,23 +744,29 @@ VideoDecoderStage :: struct {
 }
 
 // VideoDecoderStage_open makes the decoder; with store set it opens the stream's writer there
-// (false when the stream already has one).
+// (false when the stream already has one). The decoder refuses any frame wider than maxWidth or
+// taller than maxHeight before libvpx reads it; the default is the largest size a server lets a
+// stream send (common.VIDEO_SETTINGS_WIDTH_MAX x VIDEO_SETTINGS_HEIGHT_MAX).
 VideoDecoderStage_open :: proc(
 	stage: ^VideoDecoderStage,
 	key: VideoStreamKey,
 	store: ^VideoFrameStore,
 	threads := 0,
 	allocator := context.allocator,
+	maxWidth := common.VIDEO_SETTINGS_WIDTH_MAX,
+	maxHeight := common.VIDEO_SETTINGS_HEIGHT_MAX,
 ) -> bool {
 	stage^ = {}
 	stage.key = key
 	stage.allocator = allocator
+	stage.maxWidth = maxWidth
+	stage.maxHeight = maxHeight
 	if !vpx.load() {
 		stage.errorLength = copy(stage.errorBuffer[:], vpx.loadError())
 		return false
 	}
 	errorBuffer: [VIDEO_ERROR_TEXT_SIZE]u8
-	decoder, errorText := vpx.decoderCreate(threads, errorBuffer[:])
+	decoder, errorText := vpx.decoderCreate(threads, errorBuffer[:], maxWidth, maxHeight)
 	if decoder == nil {
 		stage.errorLength = copy(stage.errorBuffer[:], errorText)
 		return false
@@ -796,10 +820,24 @@ VideoDecoderStage_decode :: proc(
 		stage.stats.errors += 1
 		stage.errorLength = copy(stage.errorBuffer[:], vpx.decoderError(stage.decoder))
 		return .Error
+	case .TooLarge:
+		stage.stats.tooLarge += 1
+		stage.errorLength = copy(stage.errorBuffer[:], vpx.decoderError(stage.decoder))
+		return .TooLarge
 	case .NoPicture:
 		stage.stats.noPicture += 1
 		return .NoPicture
 	case .Picture:
+	}
+	// The wrapper checked every header, so this cannot happen; a picture above the limit still
+	// never reaches the frame store.
+	if image.width <= 0 ||
+	   image.height <= 0 ||
+	   int(image.width) > stage.maxWidth ||
+	   int(image.height) > stage.maxHeight {
+		stage.stats.tooLarge += 1
+		stage.errorLength = copy(stage.errorBuffer[:], "the decoded picture is above the limit")
+		return .TooLarge
 	}
 	if corrupted {
 		stage.stats.corrupted += 1
@@ -864,7 +902,9 @@ videoLoopbackOnEncoded :: proc(userdata: rawptr, frame: ^VideoEncodedFrame) {
 		u64(frame.frameNumber),
 		i64(frame.timestamp),
 	)
-	if loopback.lastOutcome == .Error || loopback.lastOutcome == .Corrupted {
+	if loopback.lastOutcome == .Error ||
+	   loopback.lastOutcome == .Corrupted ||
+	   loopback.lastOutcome == .TooLarge {
 		loopback.decodeErrors += 1
 	}
 }

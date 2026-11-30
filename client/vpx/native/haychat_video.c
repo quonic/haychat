@@ -54,8 +54,35 @@ struct HcvEncoder {
 	char error[HCV_ERROR_SIZE];
 };
 
+/* libvpx's decoder holds at most 12 frame buffers (FRAME_BUFFERS: 8 references, the frame
+ * being decoded and 3 more); a few spare. */
+#define HCV_DECODER_FRAME_BUFFERS 16
+/* The frame buffer bound uses the largest border libvpx uses (the encoder's 160; the decoder's
+ * is 32 in 1.15 and 1.17), so a later libvpx with a wider border still decodes. */
+#define HCV_DECODER_BORDER_ALLOWANCE 160
+/* The superframe index hcv_decoder_decode appends to a single frame: 4-byte size, one frame. */
+#define HCV_SUPERFRAME_MARKER_ONE_FRAME 0xd8u
+#define HCV_SUPERFRAME_ONE_FRAME_INDEX_SIZE 6
+
+typedef struct HcvFrameBuffer {
+	uint8_t *data;
+	size_t size;
+	int inUse;
+} HcvFrameBuffer;
+
 struct HcvDecoder {
 	vpx_codec_ctx_t codec;
+	int initialised;
+	int32_t maxWidth;
+	int32_t maxHeight;
+	/* The largest frame buffer the limit implies; libvpx asks for no more for a picture
+	 * within it. */
+	size_t maxFrameBufferSize;
+	HcvFrameBuffer frameBuffers[HCV_DECODER_FRAME_BUFFERS];
+	/* A single frame copied with a one-frame superframe index after it (see
+	 * hcv_decoder_decode); grows, never shrinks. */
+	uint8_t *wrapped;
+	size_t wrappedCapacity;
 	char error[HCV_ERROR_SIZE];
 };
 
@@ -481,13 +508,291 @@ HCV_EXPORT void hcv_encoder_destroy(HcvEncoder *encoder) {
 	}
 }
 
-HCV_EXPORT HcvDecoder *hcv_decoder_create(int32_t threads, char *error, int32_t errorSize) {
+/* ── Decoder size limit ─────────────────────────────────────────────
+ *
+ * Frames come from other peers, and a VP9 frame may declare any size up to 65536x65536; libvpx
+ * allocates its context and frame buffers for that size while it reads the header, before the
+ * caller could look. So every frame's uncompressed header (VP9 bitstream specification 6.2) is
+ * read here first, and libvpx only sees data whose every frame is within the limit:
+ *
+ * - keyframes and intra-only frames carry their size: checked against the limit;
+ * - inter frames carry it in frame_size_with_refs: a found_ref bit per reference, and an
+ *   explicit size (checked) only when none is set. A reference's size is trusted, because every
+ *   picture in a reference slot was decoded from a frame that passed this check;
+ * - show_existing_frame shows a reference: nothing to check;
+ * - a superframe (an index at the end, listing up to 8 frames) is checked frame by frame, at
+ *   the offsets and sizes libvpx will decode;
+ * - without an index libvpx decodes frame after frame until the data ends, and where one frame
+ *   ends is known only after decoding it. So a single frame is copied and given a one-frame
+ *   superframe index, which makes libvpx decode exactly the frame that was checked.
+ *
+ * The frame buffer callbacks are a second guard: they refuse a buffer larger than a picture at
+ * the limit needs. */
+
+typedef struct HcvBitReader {
+	const uint8_t *data;
+	size_t size;
+	size_t bit;
+	int overrun;
+} HcvBitReader;
+
+static uint32_t readBits(HcvBitReader *reader, int count) {
+	uint32_t value = 0;
+	for (int i = 0; i < count; i++) {
+		if (reader->bit >= reader->size * 8) {
+			reader->overrun = 1;
+			return 0;
+		}
+		uint32_t bit = (reader->data[reader->bit >> 3] >> (7 - (reader->bit & 7))) & 1u;
+		value = (value << 1) | bit;
+		reader->bit++;
+	}
+	return value;
+}
+
+#define HCV_VP9_FRAME_MARKER 2u
+#define HCV_VP9_SYNC_CODE 0x498342u
+#define HCV_VP9_CS_RGB 7u
+
+/* color_config(): only reads past it; libvpx refuses the combinations it does not support. */
+static int readColorConfig(HcvBitReader *reader, uint32_t profile) {
+	if (profile >= 2) {
+		(void)readBits(reader, 1); /* ten_or_twelve_bit */
+	}
+	uint32_t colorSpace = readBits(reader, 3);
+	if (colorSpace != HCV_VP9_CS_RGB) {
+		(void)readBits(reader, 1); /* color_range */
+		if (profile == 1 || profile == 3) {
+			(void)readBits(reader, 2); /* subsampling_x, subsampling_y */
+			if (readBits(reader, 1) != 0) {
+				return 0;
+			}
+		}
+	} else if (profile == 1 || profile == 3) {
+		if (readBits(reader, 1) != 0) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+static int sizeError(HcvDecoder *decoder, uint32_t width, uint32_t height) {
+	snprintf(decoder->error, sizeof(decoder->error),
+		"the frame is %ux%u, larger than the decoder's limit of %dx%d", width, height,
+		decoder->maxWidth, decoder->maxHeight);
+	return HCV_ERROR_TOO_LARGE;
+}
+
+static int headerError(HcvDecoder *decoder, const char *what) {
+	snprintf(decoder->error, sizeof(decoder->error), "unreadable VP9 frame header: %s", what);
+	return HCV_ERROR_CODEC;
+}
+
+/* Reads one frame's uncompressed header up to its size and checks the size. */
+static int checkFrameHeader(HcvDecoder *decoder, const uint8_t *data, size_t size) {
+	HcvBitReader reader = {data, size, 0, 0};
+	if (size == 0) {
+		return headerError(decoder, "empty frame");
+	}
+	if (readBits(&reader, 2) != HCV_VP9_FRAME_MARKER) {
+		return headerError(decoder, "no frame marker");
+	}
+	uint32_t profile = readBits(&reader, 1);
+	profile |= readBits(&reader, 1) << 1;
+	if (profile == 3 && readBits(&reader, 1) != 0) {
+		return headerError(decoder, "reserved profile");
+	}
+	uint32_t showExistingFrame = readBits(&reader, 1);
+	if (reader.overrun) {
+		return headerError(decoder, "truncated");
+	}
+	if (profile != 0) {
+		snprintf(decoder->error, sizeof(decoder->error),
+			"VP9 profile %u is not supported (only profile 0, 8-bit 4:2:0)", profile);
+		return HCV_ERROR_FORMAT;
+	}
+	if (showExistingFrame) {
+		(void)readBits(&reader, 3); /* frame_to_show_map_idx */
+		return reader.overrun ? headerError(decoder, "truncated") : HCV_OK;
+	}
+	uint32_t frameType = readBits(&reader, 1);
+	uint32_t showFrame = readBits(&reader, 1);
+	uint32_t errorResilient = readBits(&reader, 1);
+	int explicitSize = 0;
+	if (frameType == 0) {
+		/* A keyframe. */
+		if (readBits(&reader, 24) != HCV_VP9_SYNC_CODE) {
+			return headerError(decoder, reader.overrun ? "truncated" : "bad sync code");
+		}
+		if (!readColorConfig(&reader, profile)) {
+			return headerError(decoder, "reserved bit set");
+		}
+		explicitSize = 1;
+	} else {
+		uint32_t intraOnly = showFrame ? 0 : readBits(&reader, 1);
+		if (!errorResilient) {
+			(void)readBits(&reader, 2); /* reset_frame_context */
+		}
+		if (intraOnly) {
+			if (readBits(&reader, 24) != HCV_VP9_SYNC_CODE) {
+				return headerError(decoder, reader.overrun ? "truncated" : "bad sync code");
+			}
+			if (profile > 0 && !readColorConfig(&reader, profile)) {
+				return headerError(decoder, "reserved bit set");
+			}
+			(void)readBits(&reader, 8); /* refresh_frame_flags */
+			explicitSize = 1;
+		} else {
+			(void)readBits(&reader, 8); /* refresh_frame_flags */
+			for (int i = 0; i < 3; i++) {
+				(void)readBits(&reader, 3); /* ref_frame_idx */
+				(void)readBits(&reader, 1); /* ref_frame_sign_bias */
+			}
+			/* frame_size_with_refs(): the size of the first reference whose found_ref is
+			 * set, or an explicit size when none is. */
+			explicitSize = 1;
+			for (int i = 0; i < 3; i++) {
+				if (readBits(&reader, 1)) {
+					explicitSize = 0;
+					break;
+				}
+			}
+		}
+	}
+	if (explicitSize) {
+		uint32_t width = readBits(&reader, 16) + 1;
+		uint32_t height = readBits(&reader, 16) + 1;
+		if (reader.overrun) {
+			return headerError(decoder, "truncated");
+		}
+		if (width > (uint32_t)decoder->maxWidth || height > (uint32_t)decoder->maxHeight) {
+			return sizeError(decoder, width, height);
+		}
+	}
+	return reader.overrun ? headerError(decoder, "truncated") : HCV_OK;
+}
+
+/* Checks every frame in data the way libvpx will split it (vp9_parse_superframe_index and
+ * decoder_decode). *superframe is set when data carries an index. */
+static int checkFrames(HcvDecoder *decoder, const uint8_t *data, size_t size, int *superframe) {
+	*superframe = 0;
+	uint8_t marker = data[size - 1];
+	if ((marker & 0xe0u) != 0xc0u) {
+		return checkFrameHeader(decoder, data, size);
+	}
+	size_t frames = (size_t)(marker & 0x7u) + 1;
+	size_t bytesPerSize = (size_t)((marker >> 3) & 0x3u) + 1;
+	size_t indexSize = 2 + bytesPerSize * frames;
+	if (size < indexSize || data[size - indexSize] != marker) {
+		return headerError(decoder, "bad superframe index");
+	}
+	*superframe = 1;
+	const uint8_t *sizes = data + size - indexSize + 1;
+	size_t offset = 0;
+	for (size_t frame = 0; frame < frames; frame++) {
+		size_t frameSize = 0;
+		for (size_t byte = 0; byte < bytesPerSize; byte++) {
+			frameSize |= (size_t)sizes[frame * bytesPerSize + byte] << (byte * 8);
+		}
+		/* libvpx bounds each frame by the end of the data (index included). */
+		if (frameSize == 0 || frameSize > size - offset) {
+			return headerError(decoder, "bad superframe frame size");
+		}
+		int result = checkFrameHeader(decoder, data + offset, frameSize);
+		if (result != HCV_OK) {
+			return result;
+		}
+		offset += frameSize;
+	}
+	return HCV_OK;
+}
+
+/* The bytes libvpx's vpx_realloc_frame_buffer asks for an 8-bit 4:2:0 picture of this size,
+ * with a border of HCV_DECODER_BORDER_ALLOWANCE and the address alignment's 31 bytes. */
+static size_t frameBufferBound(int32_t width, int32_t height) {
+	const uint64_t border = HCV_DECODER_BORDER_ALLOWANCE;
+	uint64_t alignedWidth = ((uint64_t)width + 7) & ~(uint64_t)7;
+	uint64_t alignedHeight = ((uint64_t)height + 7) & ~(uint64_t)7;
+	uint64_t yStride = (alignedWidth + 2 * border + 31) & ~(uint64_t)31;
+	uint64_t ySize = (alignedHeight + 2 * border) * yStride + 32;
+	uint64_t uvSize = (alignedHeight / 2 + border) * (yStride / 2) + 32;
+	return (size_t)(ySize + 2 * uvSize + 31);
+}
+
+static int getFrameBuffer(void *priv, size_t minSize, vpx_codec_frame_buffer_t *fb) {
+	HcvDecoder *decoder = (HcvDecoder *)priv;
+	if (minSize > decoder->maxFrameBufferSize) {
+		return -1;
+	}
+	HcvFrameBuffer *chosen = NULL;
+	for (int i = 0; i < HCV_DECODER_FRAME_BUFFERS; i++) {
+		HcvFrameBuffer *buffer = &decoder->frameBuffers[i];
+		if (buffer->inUse) {
+			continue;
+		}
+		if (buffer->size >= minSize) {
+			chosen = buffer;
+			break;
+		}
+		if (chosen == NULL) {
+			chosen = buffer;
+		}
+	}
+	if (chosen == NULL) {
+		return -1;
+	}
+	if (chosen->size < minSize) {
+		/* libvpx wants new buffers zeroed (vpx_frame_buffer.h), as its own pool does. */
+		free(chosen->data);
+		chosen->data = (uint8_t *)calloc(1, minSize);
+		chosen->size = chosen->data != NULL ? minSize : 0;
+		if (chosen->data == NULL) {
+			return -1;
+		}
+	}
+	chosen->inUse = 1;
+	fb->data = chosen->data;
+	fb->size = chosen->size;
+	fb->priv = chosen;
+	return 0;
+}
+
+static int releaseFrameBuffer(void *priv, vpx_codec_frame_buffer_t *fb) {
+	(void)priv;
+	HcvFrameBuffer *buffer = (HcvFrameBuffer *)fb->priv;
+	if (buffer != NULL) {
+		buffer->inUse = 0;
+	}
+	return 0;
+}
+
+static void freeDecoder(HcvDecoder *decoder) {
+	if (decoder->initialised) {
+		vpx_codec_destroy(&decoder->codec);
+	}
+	for (int i = 0; i < HCV_DECODER_FRAME_BUFFERS; i++) {
+		free(decoder->frameBuffers[i].data);
+	}
+	free(decoder->wrapped);
+	free(decoder);
+}
+
+HCV_EXPORT HcvDecoder *hcv_decoder_create(int32_t threads, int32_t maxWidth, int32_t maxHeight,
+	char *error, int32_t errorSize) {
 	copyError(error, errorSize, "");
+	if (maxWidth < HCV_MIN_SIZE || maxWidth > HCV_MAX_SIZE || maxHeight < HCV_MIN_SIZE ||
+		maxHeight > HCV_MAX_SIZE) {
+		copyError(error, errorSize, "invalid decoder size limit");
+		return NULL;
+	}
 	HcvDecoder *decoder = (HcvDecoder *)calloc(1, sizeof(HcvDecoder));
 	if (decoder == NULL) {
 		copyError(error, errorSize, "out of memory");
 		return NULL;
 	}
+	decoder->maxWidth = maxWidth;
+	decoder->maxHeight = maxHeight;
+	decoder->maxFrameBufferSize = frameBufferBound(maxWidth, maxHeight);
 	vpx_codec_dec_cfg_t cfg;
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.threads = (unsigned int)threadCount(threads);
@@ -495,7 +800,18 @@ HCV_EXPORT HcvDecoder *hcv_decoder_create(int32_t threads, char *error, int32_t 
 		char text[HCV_ERROR_SIZE];
 		snprintf(text, sizeof(text), "vpx_codec_dec_init: %s", vpx_codec_error(&decoder->codec));
 		copyError(error, errorSize, text);
-		free(decoder);
+		freeDecoder(decoder);
+		return NULL;
+	}
+	decoder->initialised = 1;
+	/* Before the first decode: libvpx refuses a change once it has decoded. */
+	if (vpx_codec_set_frame_buffer_functions(&decoder->codec, getFrameBuffer,
+		releaseFrameBuffer, decoder) != VPX_CODEC_OK) {
+		char text[HCV_ERROR_SIZE];
+		snprintf(text, sizeof(text), "vpx_codec_set_frame_buffer_functions: %s",
+			vpx_codec_error(&decoder->codec));
+		copyError(error, errorSize, text);
+		freeDecoder(decoder);
 		return NULL;
 	}
 	return decoder;
@@ -510,7 +826,36 @@ HCV_EXPORT int32_t hcv_decoder_decode(HcvDecoder *decoder, const uint8_t *data, 
 		return HCV_ERROR_ARGUMENT;
 	}
 	memset(out, 0, sizeof(*out));
-	if (vpx_codec_decode(&decoder->codec, data, (unsigned int)size, NULL, 0) != VPX_CODEC_OK) {
+	int superframe = 0;
+	int checked = checkFrames(decoder, data, (size_t)size, &superframe);
+	if (checked != HCV_OK) {
+		return checked;
+	}
+	const uint8_t *input = data;
+	size_t inputSize = (size_t)size;
+	if (!superframe) {
+		size_t needed = (size_t)size + HCV_SUPERFRAME_ONE_FRAME_INDEX_SIZE;
+		if (needed > decoder->wrappedCapacity) {
+			uint8_t *grown = (uint8_t *)realloc(decoder->wrapped, needed);
+			if (grown == NULL) {
+				snprintf(decoder->error, sizeof(decoder->error), "out of memory");
+				return HCV_ERROR_MEMORY;
+			}
+			decoder->wrapped = grown;
+			decoder->wrappedCapacity = needed;
+		}
+		memcpy(decoder->wrapped, data, (size_t)size);
+		uint8_t *index = decoder->wrapped + size;
+		index[0] = HCV_SUPERFRAME_MARKER_ONE_FRAME;
+		for (int byte = 0; byte < 4; byte++) {
+			index[1 + byte] = (uint8_t)(((uint32_t)size >> (byte * 8)) & 0xffu);
+		}
+		index[5] = HCV_SUPERFRAME_MARKER_ONE_FRAME;
+		input = decoder->wrapped;
+		inputSize = needed;
+	}
+	if (vpx_codec_decode(&decoder->codec, input, (unsigned int)inputSize, NULL, 0) !=
+		VPX_CODEC_OK) {
 		const char *detail = vpx_codec_error_detail(&decoder->codec);
 		snprintf(decoder->error, sizeof(decoder->error), "vpx_codec_decode: %s%s%s",
 			vpx_codec_error(&decoder->codec), detail != NULL ? ": " : "",
@@ -530,6 +875,11 @@ HCV_EXPORT int32_t hcv_decoder_decode(HcvDecoder *decoder, const uint8_t *data, 
 		snprintf(decoder->error, sizeof(decoder->error), "unsupported picture format %d",
 			(int)image->fmt);
 		return HCV_ERROR_FORMAT;
+	}
+	/* Cannot happen after the header check; never hand out a picture above the limit. */
+	if (image->d_w > (unsigned int)decoder->maxWidth ||
+		image->d_h > (unsigned int)decoder->maxHeight) {
+		return sizeError(decoder, image->d_w, image->d_h);
 	}
 	if (corrupted != NULL) {
 		int flag = 0;
@@ -553,8 +903,7 @@ HCV_EXPORT const char *hcv_decoder_error(const HcvDecoder *decoder) {
 
 HCV_EXPORT void hcv_decoder_destroy(HcvDecoder *decoder) {
 	if (decoder != NULL) {
-		vpx_codec_destroy(&decoder->codec);
-		free(decoder);
+		freeDecoder(decoder);
 	}
 }
 

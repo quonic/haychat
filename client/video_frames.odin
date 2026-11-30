@@ -10,13 +10,9 @@ package client
 
 import "core:mem"
 import "core:sync"
+import "../common"
 import "vpx"
 import SDL "vendor:sdl3"
-
-VideoStreamKind :: enum u8 {
-	Camera = 0,
-	Screen = 1,
-}
 
 // One stream as the UI names it. serverID is the configured server's index (as in State), so
 // equal room and user IDs on two servers stay apart.
@@ -24,7 +20,7 @@ VideoStreamKey :: struct {
 	serverID: int,
 	roomID:   int,
 	userID:   int,
-	kind:     VideoStreamKind,
+	kind:     common.VideoStreamKind,
 }
 
 // An owned I420 picture: Y at width × height, U and V at half the size rounded up, packed in

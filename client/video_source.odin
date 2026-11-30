@@ -18,14 +18,13 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import "../common"
 import "vpx"
 
 VIDEO_PATTERN_DEFAULT_WIDTH :: 1280
 VIDEO_PATTERN_DEFAULT_HEIGHT :: 720
 VIDEO_SOURCE_DEFAULT_FPS :: 30
 VIDEO_SOURCE_MAX_FPS :: 120
-// The capture clock: 90 kHz, as on the wire.
-VIDEO_CLOCK_RATE :: 90000
 
 VideoSourceKind :: enum {
 	Pattern,
@@ -48,7 +47,7 @@ VideoSourceFrame :: struct {
 	height:    int,
 	planes:    [3][^]u8,
 	strides:   [3]int,
-	// The capture clock at VIDEO_CLOCK_RATE, from the start of the source.
+	// The capture clock at common.VIDEO_TIMESTAMP_RATE, from the start of the source.
 	timestamp: i64,
 	// Counts the source's pictures from 0.
 	index:     u64,
@@ -185,7 +184,7 @@ VideoSourceClock :: struct {
 
 @(private = "file")
 VideoSourceClock_timestamp :: proc(clock: ^VideoSourceClock, index: u64) -> i64 {
-	return i64(index) * VIDEO_CLOCK_RATE / i64(clock.fps)
+	return i64(index) * common.VIDEO_TIMESTAMP_RATE / i64(clock.fps)
 }
 
 // Waits until frame index is due; false when it is not due within timeoutMS.

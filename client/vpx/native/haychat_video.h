@@ -27,7 +27,7 @@ extern "C" {
 
 /* Bumped on any change to the functions, structs or constants below; the client refuses
  * another. */
-#define HCV_ABI_VERSION 1
+#define HCV_ABI_VERSION 2
 
 /* What an encoder is tuned for. */
 #define HCV_KIND_CAMERA 0
@@ -59,6 +59,8 @@ extern "C" {
 #define HCV_ERROR_CODEC (-2)
 #define HCV_ERROR_MEMORY (-3)
 #define HCV_ERROR_FORMAT (-4)
+/* A frame declares a picture larger than the decoder's limit (hcv_decoder_create). */
+#define HCV_ERROR_TOO_LARGE (-5)
 
 typedef struct HcvEncoder HcvEncoder;
 typedef struct HcvDecoder HcvDecoder;
@@ -149,11 +151,20 @@ HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image
 HCV_EXPORT const char *hcv_encoder_error(const HcvEncoder *encoder);
 HCV_EXPORT void hcv_encoder_destroy(HcvEncoder *encoder);
 
-/* threads: 0 is min(cores, 4). NULL on failure, with the reason in error. */
-HCV_EXPORT HcvDecoder *hcv_decoder_create(int32_t threads, char *error, int32_t errorSize);
-/* Decodes one whole frame. Returns 1 with the picture in out (valid until the next decode or
- * destroy), 0 when the frame shows no picture, or an error. corrupted (may be NULL) is set
- * when the decoder reports the picture as corrupt (a missing reference). */
+/* threads: 0 is min(cores, 4). maxWidth and maxHeight (16..8192 each) are the largest
+ * picture the decoder accepts: frames come from other peers, and VP9 lets a frame declare any
+ * size up to 65536x65536, which libvpx would allocate for before anyone saw it. NULL on
+ * failure, with the reason in error. */
+HCV_EXPORT HcvDecoder *hcv_decoder_create(int32_t threads, int32_t maxWidth, int32_t maxHeight,
+	char *error, int32_t errorSize);
+/* Decodes one whole frame (or a VP9 superframe). Before libvpx sees it, the uncompressed header
+ * of every frame in it is read: one that declares a picture wider or taller than the limit is
+ * refused with HCV_ERROR_TOO_LARGE, one that cannot be read (truncated, a bad marker or sync
+ * code, a reserved bit) with HCV_ERROR_CODEC, and a profile other than 0 (8-bit 4:2:0) with
+ * HCV_ERROR_FORMAT; libvpx's frame buffers are also refused above the limit's size. Returns 1
+ * with the picture in out (valid until the next decode or destroy), 0 when the frame shows no
+ * picture, or an error. corrupted (may be NULL) is set when the decoder reports the picture as
+ * corrupt (a missing reference). */
 HCV_EXPORT int32_t hcv_decoder_decode(HcvDecoder *decoder, const uint8_t *data, int32_t size,
 	HcvImage *out, int32_t *corrupted);
 HCV_EXPORT const char *hcv_decoder_error(const HcvDecoder *decoder);

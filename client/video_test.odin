@@ -7,6 +7,7 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "../common"
 import "vpx"
 
 VIDEO_TEST_REQUIRE_ENV :: "HAYCHAT_REQUIRE_VIDEO_TESTS"
@@ -420,7 +421,7 @@ videoTestOpenLoopback :: proc(
 	encoded: ^VideoTestEncoded,
 	decoded: ^VideoTestDecoded,
 	width, height, kbps: int,
-	kind := VideoStreamKind.Camera,
+	kind := common.VideoStreamKind.Camera,
 	threads := 2,
 ) -> bool {
 	source, ok, errorText := videoOpenPatternSource(width, height, 30, false)
@@ -774,6 +775,74 @@ testVideoLoopbackThreadsPublishIntoTheFrameStore :: proc(t: ^testing.T) {
 	assert(stats.framesEncoded >= 10 && stats.encodeErrors == 0, "expected frames encoded")
 }
 
+// A decode stage refuses a stream above its size limit before libvpx reads it: nothing reaches
+// the frame store, the outcome is TooLarge (not an error that would ask for a keyframe), and a
+// stream within the limit decodes in the same stage afterwards.
+@(test)
+testVideoDecoderStageKeepsOversizePicturesOutOfTheStore :: proc(t: ^testing.T) {
+	if !videoTestRequireLibrary(t) {
+		return
+	}
+	store: VideoFrameStore
+	VideoFrameStore_init(&store)
+	defer VideoFrameStore_destroy(&store)
+	source, ok, errorText := videoOpenPatternSource(640, 480, 30, false)
+	assert(ok, fmt.tprintf("expected a pattern, got %q", errorText))
+	key := VideoStreamKey{serverID = 0, roomID = 3, userID = 4, kind = .Screen}
+	loopback: VideoLoopback
+	config := VideoSenderConfig {
+		kind       = .Screen,
+		targetKbps = 800,
+	}
+	assert(VideoLoopback_open(&loopback, config, source, nil, key), "expected the loopback")
+	defer VideoLoopback_close(&loopback)
+	// The loopback's decoder again, with a limit below the stream and the store as its output.
+	VideoDecoderStage_close(&loopback.decoder)
+	assert(
+		VideoDecoderStage_open(&loopback.decoder, key, &store, maxWidth = 320, maxHeight = 240),
+		"expected a limited decoder stage",
+	)
+	reader := VideoFrameStore_acquire(&store, key)
+	assert(reader != nil, "expected the stream's slot")
+	defer VideoFrameSlot_release(reader)
+	FRAMES :: 4
+	for _ in 0 ..< FRAMES {
+		result := VideoLoopback_step(&loopback)
+		assert(result == .Encoded, fmt.tprintf("expected a frame encoded, got %v", result))
+		assert(
+			loopback.lastOutcome == .TooLarge,
+			fmt.tprintf("expected 640x480 refused at 320x240, got %v", loopback.lastOutcome),
+		)
+	}
+	stats := loopback.decoder.stats
+	assert(
+		stats.tooLarge == FRAMES && stats.framesDecoded == 0 && stats.errors == 0,
+		fmt.tprintf("expected %d refusals and nothing decoded, got %v", FRAMES, stats),
+	)
+	picture, version := VideoFrameSlot_latest(reader)
+	assert(picture == nil && version == 0, "expected nothing published to the store")
+	assert(
+		len(VideoDecoderStage_lastError(&loopback.decoder)) > 0,
+		"expected the refusal's reason",
+	)
+
+	// Within the limit the same stage decodes and publishes (the next frame is a keyframe).
+	VideoSender_setLimits(&loopback.sender, 320, 240, 0)
+	VideoSender_requestKeyframe(&loopback.sender)
+	for _ in 0 ..< FRAMES {
+		_ = VideoLoopback_step(&loopback)
+	}
+	assert(
+		loopback.lastOutcome == .Picture,
+		fmt.tprintf("expected 320x240 to decode, got %v", loopback.lastOutcome),
+	)
+	picture, version = VideoFrameSlot_latest(reader)
+	assert(
+		picture != nil && version > 0 && picture.width == 320 && picture.height == 240,
+		"expected a 320x240 picture in the store",
+	)
+}
+
 // ── Conversion ────────────────────────────────────────────────────
 
 // Each source format converts to the BT.601 limited-range value of a known colour, at the
@@ -997,7 +1066,7 @@ testVideoReportEncodeAndDecodeTimes :: proc(t: ^testing.T) {
 	}
 	Case :: struct {
 		width, height, kbps: int,
-		kind:                VideoStreamKind,
+		kind:                common.VideoStreamKind,
 		detail:              bool,
 	}
 	cases := [?]Case {
