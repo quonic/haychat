@@ -28,6 +28,7 @@
 | [server-networking.md](server-networking.md) | The server's threads, IPC queues, and network loop |
 | [testing-harness.md](testing-harness.md) | The headless client (`client --headless`), voice and attachment test commands, GUI automation (`client --ui-script`), and the live proofs (`./dev.sh live --admin`, `--registration`, `--attachments`, …) |
 | [voice-manual-test.md](voice-manual-test.md) | Measuring voice on real audio devices with PipeWire, and the Windows voice, link hand-off and URL scheme checklist |
+| [video-manual-test.md](video-manual-test.md) | Manual video checks on real devices: screen capture on Windows (DXGI) with `client --video-capture-check` |
 | [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) | Third-party code, libraries and fonts in each release artifact, with their licences |
 
 ## Plans and History

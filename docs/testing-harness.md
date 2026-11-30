@@ -1570,3 +1570,35 @@ virtual devices without touching your real ones, create a PipeWire null sink
 (`pactl load-module module-null-sink sink_name=hc_test sink_properties=device.description=HC-Test`),
 pass `--sink device:HC-Test`, record it with `pw-record --target hc_test -P
 stream.capture.sink=true out.wav`, and unload the module afterwards.
+
+## Video Capture Check
+
+`client --video-capture-check` is a hidden diagnostic for video sources
+(`client/video_capture_check.odin`, #211). It opens no window, no server connection and no
+network: it lists the monitors, opens one source spec (the specs of `client/video_source.odin`:
+`pattern`, `file:`, `screen:dxgi` on Windows), grabs frames from it on its own thread, converts
+each one to I420 with `libhaychat-video` when that loads (the conversion the capture thread
+does), prints one line per frame and a JSON summary, and can write the last frame as a BMP.
+
+```sh
+./haychat-client --video-capture-check --list --sdl
+./haychat-client --video-capture-check --source pattern:640x360@30 --frames 30 --bmp pattern.bmp
+haychat-client.exe --video-capture-check --source screen:dxgi:1@15 --frames 60 --bmp screen.bmp
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--list` | List SDL's displays (`sdl-display INDEX "NAME" WxH at X,Y`, the index is the `DISPLAY_INDEX` of a screen spec), and on Windows the monitors in SDL's order and the DXGI outputs (`dxgi-output adapter A output O`) with their HMONITORs |
+| `--source SPEC` | The source to open, paced as the capture thread would |
+| `--frames N` | Frames to grab (default 60) |
+| `--seconds N` | Give up after this long (default 30) |
+| `--bmp PATH` | Write the last frame as a 32-bit BMP (BGRx, RGBx and I420 frames) |
+| `--sdl` | Start SDL's video subsystem first, as the window does; `screen:dxgi` then finds its display through SDL's HMONITOR instead of Windows' own list in SDL's order |
+
+The summary has the frame count, size and format, the frame rate between the first and last
+frame, the gaps between frames, the longest `nextFrame` wait, the conversion times and the
+source's error, and for `screen:dxgi` a `dxgi` object: the adapter and output, whether
+`DuplicateOutput1` and system memory were used, the rotation, acquired frames, desktop and
+pointer updates, timeouts, delivered and repeated frames, `accessLost` and `recreated`, and the
+desktop copy's mean and longest time. It exits 1 when the source fails or gives no frame.
+
