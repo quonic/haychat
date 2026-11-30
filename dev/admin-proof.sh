@@ -164,8 +164,7 @@ expect_ok b sleep 2000
 expect_ok b status
 [[ "$last_result" == *'"connection":"failed"'* ]] ||
 	fail "client b reconnected by itself after a kick: $last_result"
-expect_ok b reconnect
-expect_ok b wait connected 8000
+reconnect_client b
 echo "==> [admin] kick passed"
 
 echo "==> [admin] ban: B's session ends and its reconnect is refused; an unban lets it back"
@@ -190,8 +189,7 @@ start_a=$(lines a)
 expect_ok a admin-unban "$user_b"
 expect_event a "^\\{\"event\":\"user_updated\",.*\"id\":$user_b,.*\"isBanned\":false," \
 	"$start_a" "client a did not see user_updated with b unbanned"
-expect_ok b reconnect
-expect_ok b wait connected 8000
+reconnect_client b
 echo "==> [admin] ban passed"
 
 echo "==> [admin] room types: a room made text-only ends its voice and refuses joins"

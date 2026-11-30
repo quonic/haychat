@@ -428,13 +428,11 @@ room_carol="e2rc-$run_tag"
 start_client ra "$room_alice"
 expect_connected ra
 make_admin "$room_alice"
-expect_ok ra reconnect
-expect_ok ra wait connected 8000
+reconnect_client ra
 start_client re "$room_erin"
 expect_connected re
 make_admin "$room_erin"
-expect_ok re reconnect
-expect_ok re wait connected 8000
+reconnect_client re
 start_client rb "$room_bob"
 expect_connected rb
 start_client rc "$room_carol"
@@ -906,8 +904,7 @@ astart=$(lines ra3)
 expect_ok ra3 admin-unban "$rd_id"
 expect_event ra3 "^\\{\"event\":\"user_updated\",.*\"id\":$rd_id,.*\"isBanned\":false," \
 	"$astart" "ra did not see rd unbanned" >/dev/null
-expect_ok rd reconnect
-expect_ok rd wait connected 8000
+reconnect_client rd
 members=$(run_sql "SELECT count(*) FILTER (WHERE room_id = $ban_id) || '/' ||
 	count(*) FILTER (WHERE room_id = $damaged_id)
 	FROM room_members WHERE user_id = $rd_id")

@@ -3,7 +3,7 @@ package server
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "shared:pg"
+import "pg"
 
 // Account encryption keys (protocol 16, migration 5, e2ee-design.md 3.1-3.2). The router
 // verifies a published bundle against the session's identity key before it reaches the

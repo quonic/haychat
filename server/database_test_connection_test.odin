@@ -5,7 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
-import "shared:pg"
+import "pg"
 
 // HAYCHAT_DATABASE_SQL_TEST_FAIL=1 makes testAbandonedSQLTestReleasesItsConnectionAgainstPostgreSQL
 // fail on purpose (dev/live-proof.sh --sql runs it that way once, #80).

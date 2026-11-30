@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
-import "shared:pg"
+import "pg"
 
 // The edit, delete and edit fetch statements (protocol 30, #76, database_message_edits.odin)
 // against a migrated schema of their own (HAYCHAT_DATABASE_SQL_TEST=1): every refusal, the

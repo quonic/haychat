@@ -4,7 +4,7 @@ import "../common"
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
-import "shared:pg"
+import "pg"
 
 // Room permissions and role rooms (protocol 24, migration 12, #96, plan 2026-11-18 D5-D6).
 //

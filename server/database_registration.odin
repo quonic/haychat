@@ -2,7 +2,7 @@ package server
 
 import "../common"
 import "core:strings"
-import "shared:pg"
+import "pg"
 
 // Registration (protocol 25, migration 13, #43 G1, plan D7-D17). Like every other client
 // action, each request is one statement that checks the requester's permission and every

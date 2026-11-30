@@ -2,7 +2,7 @@ package server
 
 import "../common"
 import "core:strings"
-import "shared:pg"
+import "pg"
 
 // Sender chains in encrypted rooms (protocol 19, migration 8, e2ee-design.md 6.4): storing and
 // fetching SenderKey envelopes, and the check behind a key request. Protocol 20 (migration 9,

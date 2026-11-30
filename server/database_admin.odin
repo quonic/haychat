@@ -2,7 +2,7 @@ package server
 
 import "../common"
 import "core:strings"
-import "shared:pg"
+import "pg"
 
 // Admin actions on accounts (protocol 14, migration 3): grant or revoke the admin role, rename
 // an account and lock its name, kick, and ban or unban. Each action is one statement that

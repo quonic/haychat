@@ -7,7 +7,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
-import "shared:pg"
+import "pg"
 
 // Runs the protocol 18 member log statements against a real PostgreSQL when
 // HAYCHAT_DATABASE_SQL_TEST=1 (dev/live-proof.sh --all and --sql): creating an encrypted room

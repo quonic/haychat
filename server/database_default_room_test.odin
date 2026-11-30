@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:testing"
 import "core:time"
-import "shared:pg"
+import "pg"
 
 // Runs the default room statement against a real PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1
 // (dev/live-proof.sh --all and --sql). Everything happens inside one transaction in a schema of

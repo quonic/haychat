@@ -4,7 +4,7 @@ import "../common"
 import "core:fmt"
 import "core:os"
 import "core:testing"
-import "shared:pg"
+import "pg"
 
 // Runs the read-state statements (the room and conversation lists and mark-read) against a
 // real PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1. Each test migrates a schema of its own

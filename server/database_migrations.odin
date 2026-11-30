@@ -2,7 +2,7 @@ package server
 
 import "core:fmt"
 import "core:strings"
-import "shared:pg"
+import "pg"
 
 // Schema migrations. The database process runs them at startup (databaseMigrateSchema), before
 // it reports readiness, and records each applied one in schema_migrations, so upgrading a server

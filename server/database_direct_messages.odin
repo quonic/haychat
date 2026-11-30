@@ -2,7 +2,7 @@ package server
 
 import "../common"
 import "core:strings"
-import "shared:pg"
+import "pg"
 
 // Direct message statements. Like the room statements, each client action is one SQL
 // statement, so a check (does the recipient exist?) and the action it guards cannot race.

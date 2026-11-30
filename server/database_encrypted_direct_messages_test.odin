@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
-import "shared:pg"
+import "pg"
 
 // Runs the protocol 17 direct message statements against a real PostgreSQL when
 // HAYCHAT_DATABASE_SQL_TEST=1 (dev/live-proof.sh --all and --sql): an envelope stored byte for

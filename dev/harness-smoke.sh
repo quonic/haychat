@@ -156,8 +156,7 @@ nickname_a="harness-a-$run_tag"
 expect_ok a status
 [[ "$last_result" == *'"isAdmin":false,'* ]] || fail "[admin] client a is an admin already"
 make_admin "$nickname_a"
-expect_ok a reconnect
-expect_ok a wait connected 8000
+reconnect_client a
 expect_ok a status
 [[ "$last_result" == *'"isAdmin":true,'* ]] ||
 	fail "[admin] client a does not report isAdmin after reconnecting"

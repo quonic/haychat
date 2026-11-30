@@ -353,8 +353,7 @@ for client in a b c d; do
 	connect "$client"
 done
 make_admin "measure-a-$run_tag" >/dev/null
-quiet a reconnect
-quiet a wait connected 8000
+reconnect_client a >/dev/null
 quiet a video-settings
 initial_settings=$last_result
 echo "==> [measure] server settings: $(settings_command "$initial_settings")"

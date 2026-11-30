@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds Odin and installs the shared libraries HayChat uses, pinned to known-good commits so
-# CI matches the toolchain developers validate against. Update the pins together.
+# Builds Odin, pinned to a known-good commit so CI matches the toolchain developers validate
+# against. The PostgreSQL bindings are HayChat's own package in server/pg, not a pin here.
 #
 # Used by dev/Containerfile and the Forgejo CI job. Bumping a pin changes the dev image tag,
 # so `./dev.sh` rebuilds the image on its next run.
@@ -10,7 +10,6 @@ set -euo pipefail
 # Usage: bootstrap-odin.sh [odin_root]   (default: $HOME/Odin)
 
 ODIN_COMMIT=b76605be90bb7dceb0a17d93d2e1bfd430a25d92
-PG_COMMIT=9d82bb88e99fd2d47aac57c00e9e6f9aabf48238
 
 odin_root=${1:-$HOME/Odin}
 
@@ -34,8 +33,5 @@ checkout_pinned https://github.com/odin-lang/Odin.git "$odin_root" "$ODIN_COMMIT
 if [[ ! -x "$odin_root/odin" ]]; then
 	(cd "$odin_root" && ./build_odin.sh release)
 fi
-
-mkdir -p "$odin_root/shared"
-checkout_pinned https://github.com/laytan/odin-postgresql.git "$odin_root/shared/pg" "$PG_COMMIT"
 
 "$odin_root/odin" version

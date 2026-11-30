@@ -3,7 +3,7 @@ package server
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "shared:pg"
+import "pg"
 
 // Roles and server permissions (protocol 23, migration 11, #95, plan 2026-11-18 D1-D4).
 //

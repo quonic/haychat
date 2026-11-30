@@ -91,7 +91,7 @@ SERVER_LICENCES=(
 	repo:THIRD_PARTY_NOTICES.md:THIRD_PARTY_NOTICES.txt
 	odin:LICENSE:licenses/Odin-LICENSE.txt
 	odin:base/runtime/LICENSE-compiler-rt.txt:licenses/compiler-rt-LICENSE.txt
-	odin:shared/pg/LICENSE:licenses/pg-LICENSE.txt
+	repo:server/pg/LICENSE:licenses/pg-LICENSE.txt
 )
 LINUX_CLIENT_LICENCES=(
 	repo:LICENSE:LICENSE.txt

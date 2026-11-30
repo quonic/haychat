@@ -7,7 +7,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
-import "shared:pg"
+import "pg"
 
 // Runs the user identity statement against a real PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1
 // (dev/live-proof.sh --all and --sql). Like the default room test, everything happens inside

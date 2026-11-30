@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
-import "shared:pg"
+import "pg"
 
 // Runs the protocol 16 statements against a real PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1
 // (dev/live-proof.sh --all and --sql): publishing, replacing and fetching encryption key

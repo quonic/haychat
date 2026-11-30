@@ -4,7 +4,7 @@ import "../common"
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
-import "shared:pg"
+import "pg"
 
 // Attachment statements (protocol 26, migration 14, attachments plan F1). The router
 // orchestrates, the database decides, and the storage worker (storage.odin) writes: no file

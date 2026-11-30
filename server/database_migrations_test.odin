@@ -6,7 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:time"
-import "shared:pg"
+import "pg"
 
 // Tests for the schema migration runner. The pure tests always run. The SQL tests run against
 // a real PostgreSQL only when HAYCHAT_DATABASE_SQL_TEST=1 (dev/live-proof.sh --all and --sql).

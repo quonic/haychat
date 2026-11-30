@@ -6,7 +6,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
-import "shared:pg"
+import "pg"
 
 // Registration statements (protocol 25, #43 G1) against a real PostgreSQL when
 // HAYCHAT_DATABASE_SQL_TEST=1, each in a schema of its own that is rolled back

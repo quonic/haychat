@@ -4,9 +4,9 @@ set -euo pipefail
 # dev.sh — the HayChat development environment, run in podman containers.
 #
 # The host needs only podman. Every command runs in the dev image (dev/Containerfile: Fedora 44,
-# pinned Odin, shared libraries) and works on a snapshot of the working tree: tracked files plus
-# untracked files that are not ignored. Host leftovers such as logs/, storage/, built binaries,
-# and ~/.config/haychat never reach a container, and no command touches them.
+# pinned Odin) and works on a snapshot of the working tree: tracked files plus untracked files
+# that are not ignored. Host leftovers such as logs/, storage/, built binaries, and
+# ~/.config/haychat never reach a container, and no command touches them.
 #
 # Run `./dev.sh help` for the command list.
 
