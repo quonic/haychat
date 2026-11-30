@@ -228,6 +228,46 @@ State_videoRemoveRoomStreams :: proc(state: ^State, serverID, roomID: int) {
 	}
 }
 
+// What the receive thread last published about the stream key names (for the tile's state:
+// waitingForKey shows "Waiting for key", waitingForKeyframe a placeholder). ok is false when the
+// stream is not being received in the joined voice room.
+State_videoReceiveStats :: proc(
+	state: ^State,
+	key: VideoStreamKey,
+) -> (
+	stats: VideoReceiveStreamStats,
+	ok: bool,
+) {
+	session := state.video.session
+	if session == nil || session.serverID != key.serverID || session.roomID != key.roomID {
+		return {}, false
+	}
+	snapshot: [VIDEO_RECEIVE_STREAMS_MAX]VideoReceiveStreamStats
+	count, _, _ := VideoReceiver_snapshot(&session.receiver, snapshot[:])
+	for entry in snapshot[:count] {
+		if entry.userID == key.userID && entry.kind == key.kind {
+			return entry, true
+		}
+	}
+	return {}, false
+}
+
+// The note a tile of a remote stream shows instead of a picture, or "" (static strings).
+VIDEO_WAITING_FOR_KEY_NOTE :: "Waiting for key"
+VIDEO_WAITING_FOR_PICTURE_NOTE :: "Waiting for video"
+State_videoStreamNote :: proc(state: ^State, key: VideoStreamKey) -> string {
+	stats, ok := State_videoReceiveStats(state, key)
+	switch {
+	case !ok:
+		return ""
+	case stats.waitingForKey:
+		return VIDEO_WAITING_FOR_KEY_NOTE
+	case stats.waitingForKeyframe || stats.framesDecoded == 0:
+		return VIDEO_WAITING_FOR_PICTURE_NOTE
+	}
+	return ""
+}
+
 // ── Gates ─────────────────────────────────────────────────────────
 
 // Whether this client could start sharing kind now, and why not (a static or temp string):
@@ -250,8 +290,10 @@ State_videoCanStart :: proc(
 	}
 	permission := common.videoStreamKindPermission(kind)
 	if !State_hasRoomPermission(state, voice.serverID, voice.roomID, permission) {
-		return false,
-			kind == .Screen ? VIDEO_NO_SCREEN_PERMISSION_MESSAGE : VIDEO_NO_CAMERA_PERMISSION_MESSAGE
+		if kind == .Screen {
+			return false, VIDEO_NO_SCREEN_PERMISSION_MESSAGE
+		}
+		return false, VIDEO_NO_CAMERA_PERMISSION_MESSAGE
 	}
 	if !vpx.load() {
 		return false, fmt.tprintf("Video unavailable: %s", vpx.loadError())
@@ -486,7 +528,10 @@ State_videoBeginStream :: proc(
 	}
 	if !VideoStreamSender_open(sender, session, kind, source, config) {
 		reason := VideoStreamSender_lastError(sender)
-		ClientVideoState_setError(&state.video, len(reason) > 0 ? reason : "The video encoder did not open")
+		if len(reason) == 0 {
+			reason = "The video encoder did not open"
+		}
+		ClientVideoState_setError(&state.video, reason)
 		VideoStreamSender_close(sender)
 		free(sender)
 		local.wanted = false
@@ -533,7 +578,11 @@ State_videoSessionIs :: proc(state: ^State, serverID, roomID: int) -> bool {
 
 // ServerVideoBitrate: the sender's target and caps (design 4.3). The first one lets the stream
 // send.
-State_videoBitrate :: proc(state: ^State, serverID: int, payload: common.ServerVideoBitratePayload) {
+State_videoBitrate :: proc(
+	state: ^State,
+	serverID: int,
+	payload: common.ServerVideoBitratePayload,
+) {
 	if !State_videoSessionIs(state, serverID, payload.roomId) ||
 	   !common.videoStreamKindIsKnown(payload.kind) {
 		return
@@ -680,7 +729,8 @@ State_videoSyncStreams :: proc(state: ^State) {
 	}
 	nowMS := State_videoNowMS(state)
 	for config in configs[:count] {
-		if State_videoFindSubscription(state, session.serverID, session.roomID, config.userID, config.kind) != nil {
+		key := VideoStreamKey{session.serverID, session.roomID, config.userID, config.kind}
+		if State_videoSubscription(state, key) != nil {
 			continue
 		}
 		wanted := common.VideoQuality.Off
@@ -717,7 +767,10 @@ State_videoFindSubscription :: proc(
 	kind: common.VideoStreamKind,
 ) -> ^VideoSubscription {
 	for &sub in state.video.subscriptions {
-		if sub.serverID == serverID && sub.roomID == roomID && sub.userID == userID && sub.kind == kind {
+		if sub.serverID == serverID &&
+		   sub.roomID == roomID &&
+		   sub.userID == userID &&
+		   sub.kind == kind {
 			return &sub
 		}
 	}
@@ -786,7 +839,11 @@ State_videoSetWanted :: proc(state: ^State, key: VideoStreamKey, quality: common
 }
 
 // Watch (design 9.1): the stream at Full, sent at once.
-State_videoWatch :: proc(state: ^State, key: VideoStreamKey, quality := common.VideoQuality.Full) -> bool {
+State_videoWatch :: proc(
+	state: ^State,
+	key: VideoStreamKey,
+	quality := common.VideoQuality.Full,
+) -> bool {
 	sub := State_videoSubscription(state, key)
 	if sub == nil {
 		return false
@@ -961,8 +1018,9 @@ State_videoTick :: proc(state: ^State) {
 			local.status = .Off
 			result := &opener.result
 			if opener.ok {
+				token := VideoScreenOpenResult_restoreToken(result)
 				if server, ok := State_serverConfig(state, opener.serverID); ok {
-					if Server_setVideoScreenRestoreToken(server, VideoScreenOpenResult_restoreToken(result)) {
+					if Server_setVideoScreenRestoreToken(server, token) {
 						State_saveConfig(state)
 					}
 				}

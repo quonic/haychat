@@ -60,7 +60,8 @@ testVideoControlRequests :: proc(
 	sync.mutex_lock(&videoControlTestLock)
 	defer sync.mutex_unlock(&videoControlTestLock)
 	found := make([dynamic]VideoControlRequest, 0, 8, allocator)
-	for request in videoControlTestRequests[:min(videoControlTestCount, VIDEO_CONTROL_TEST_CAPACITY)] {
+	count := min(videoControlTestCount, VIDEO_CONTROL_TEST_CAPACITY)
+	for request in videoControlTestRequests[:count] {
 		if request.kind == kind {
 			append(&found, request)
 		}
@@ -124,16 +125,22 @@ testVideoReassemblerPlacesFragmentsInAnyOrder :: proc(t: ^testing.T) {
 	first := testVideoFragment(5, 0, 3, common.VIDEO_FRAGMENT_PAYLOAD_MAX, fill = 10)
 	assert(VideoReassembler_add(&assembler, &first, 1, &out) == .Accepted, "expected the first")
 	duplicate := first
-	assert(VideoReassembler_add(&assembler, &duplicate, 2, &out) == .Duplicate, "expected a duplicate")
+	outcome := VideoReassembler_add(&assembler, &duplicate, 2, &out)
+	assert(outcome == .Duplicate, "expected a duplicate")
 	other := testVideoFragment(5, 1, 3, common.VIDEO_FRAGMENT_PAYLOAD_MAX, flags = 1, fill = 10)
-	assert(VideoReassembler_add(&assembler, &other, 3, &out) == .Mismatched, "expected flags to differ")
+	outcome = VideoReassembler_add(&assembler, &other, 3, &out)
+	assert(outcome == .Mismatched, "expected flags to differ")
 	short := testVideoFragment(5, 1, 3, 10, fill = 10)
-	assert(VideoReassembler_add(&assembler, &short, 3, &out) == .Mismatched, "expected short refused")
+	outcome = VideoReassembler_add(&assembler, &short, 3, &out)
+	assert(outcome == .Mismatched, "expected a short fragment refused")
 	middle := testVideoFragment(5, 1, 3, common.VIDEO_FRAGMENT_PAYLOAD_MAX, fill = 10)
 	assert(VideoReassembler_add(&assembler, &middle, 4, &out) == .Completed, "expected the frame")
 	assert(out.complete && out.droppedCount == 0, "expected one complete frame")
 	total := 2 * common.VIDEO_FRAGMENT_PAYLOAD_MAX + 100
-	assert(len(out.frame.data) == total, fmt.tprintf("expected %d bytes, got %d", total, len(out.frame.data)))
+	assert(
+		len(out.frame.data) == total,
+		fmt.tprintf("expected %d bytes, got %d", total, len(out.frame.data)),
+	)
 	assert(
 		out.frame.data[0] == 10 &&
 		out.frame.data[common.VIDEO_FRAGMENT_PAYLOAD_MAX] == 11 &&
@@ -145,7 +152,10 @@ testVideoReassemblerPlacesFragmentsInAnyOrder :: proc(t: ^testing.T) {
 	assert(VideoReassembler_add(&assembler, &again, 5, &out) == .Late, "expected a late fragment")
 	stats := assembler.stats
 	assert(
-		stats.duplicates == 1 && stats.mismatched == 2 && stats.late == 1 && stats.framesComplete == 1,
+		stats.duplicates == 1 &&
+		stats.mismatched == 2 &&
+		stats.late == 1 &&
+		stats.framesComplete == 1,
 		fmt.tprintf("unexpected counters %v", stats),
 	)
 }
@@ -258,7 +268,10 @@ testVideoFrameTrackerFollowsTheLayers :: proc(t: ^testing.T) {
 	assert(VideoFrameTracker_resolve(&tracker, next) == .Decode, "21 decodes in the new pattern")
 	complete, lostAfter := VideoFrameTracker_take(&tracker)
 	// 10, 14, 16 (and 18, 19 of the old pattern's base before the keyframe only counts 16).
-	assert(lostAfter >= 3, fmt.tprintf("expected the TL1 and TL0 losses counted, got %d", lostAfter))
+	assert(
+		lostAfter >= 3,
+		fmt.tprintf("expected the TL1 and TL0 losses counted, got %d", lostAfter),
+	)
 	assert(complete > 0, "expected complete frames counted")
 }
 
@@ -353,9 +366,15 @@ testVideoPacerHoldsToTheRate :: proc(t: ^testing.T) {
 	for VideoPacer_take(&pacer, 0, rate, 1200) {
 		sent += 1200
 	}
-	assert(sent == 150_000 - 150_000 % 1200, fmt.tprintf("expected one second's burst, got %d", sent))
+	assert(
+		sent == 150_000 - 150_000 % 1200,
+		fmt.tprintf("expected one second's burst, got %d", sent),
+	)
 	wait := VideoPacer_waitNS(&pacer, 0, rate, 1200)
-	assert(wait > 0 && wait <= 8_000_000 + 1, fmt.tprintf("expected under 8 ms to wait, got %d", wait))
+	assert(
+		wait > 0 && wait <= 8_000_000 + 1,
+		fmt.tprintf("expected under 8 ms to wait, got %d", wait),
+	)
 	assert(VideoPacer_take(&pacer, wait, rate, 1200), "expected the fragment after the wait")
 	// A lower rate shrinks what is saved up at once.
 	later := i64(2_000_000_000)
@@ -530,32 +549,48 @@ testVideoChannelSendsAndReceivesFragments :: proc(t: ^testing.T) {
 	assert(openResult == .Ok, fmt.tprintf("expected the server to open it, got %v", openResult))
 	decoded, decodeResult := common.decodeClientVideoFragment(opened[:length])
 	assert(
-		decodeResult == .Ok && decoded.frameNumber == 3 && string(decoded.payload) == string(payload[:]),
+		decodeResult == .Ok &&
+		decoded.frameNumber == 3 &&
+		string(decoded.payload) == string(payload[:]),
 		"expected the fragment back",
 	)
 
 	// Receive: not bound, then bound, then another room and a replay.
 	serverFragment := common.serverVideoFragmentFromClient(fragment, 9)
-	sealFor :: proc(server: ^common.TransportState, fragment: common.ServerVideoFragment, dst: []u8) -> []u8 {
+	sealFor :: proc(
+		server: ^common.TransportState,
+		fragment: common.ServerVideoFragment,
+		dst: []u8,
+	) -> []u8 {
 		plain: [common.SERVER_VIDEO_FRAGMENT_MAX_SIZE]u8
 		n, ok := common.encodeServerVideoFragment(fragment, plain[:])
 		assert(ok, "expected the server fragment to encode")
-		sealed, sealOK := common.sealVideoDatagram(&server.videoSend, server.sessionID, plain[:n], dst)
+		sealed, sealOK := common.sealVideoDatagram(
+			&server.videoSend,
+			server.sessionID,
+			plain[:n],
+			dst,
+		)
 		assert(sealOK, "expected the server seal")
 		return dst[:sealed]
 	}
 	buffer: [common.VIDEO_DATAGRAM_MAX_SIZE]u8
-	ClientServerTransport_receiveVideoDatagram(&transport, sealFor(&serverTransport, serverFragment, buffer[:]))
+	early := sealFor(&serverTransport, serverFragment, buffer[:])
+	ClientServerTransport_receiveVideoDatagram(&transport, early)
 	transport.video = {session = session, roomID = 6, sessionGeneration = 1}
 	inbound := sealFor(&serverTransport, serverFragment, buffer[:])
 	ClientServerTransport_receiveVideoDatagram(&transport, inbound)
 	ClientServerTransport_receiveVideoDatagram(&transport, inbound)
 	otherRoom := serverFragment
 	otherRoom.roomId = 7
-	ClientServerTransport_receiveVideoDatagram(&transport, sealFor(&serverTransport, otherRoom, buffer[:]))
+	misrouted := sealFor(&serverTransport, otherRoom, buffer[:])
+	ClientServerTransport_receiveVideoDatagram(&transport, misrouted)
 	ClientServerTransport_receiveVideoDatagram(&transport, {0x02, 0x01})
 	stats := transport.videoStats
-	assert(stats.fragmentsDelivered == 1, fmt.tprintf("expected one delivered, got %d", stats.fragmentsDelivered))
+	assert(
+		stats.fragmentsDelivered == 1,
+		fmt.tprintf("expected one delivered, got %d", stats.fragmentsDelivered),
+	)
 	assert(
 		stats.receiveDropped[.NotJoined] == 1 &&
 		stats.receiveDropped[.Replayed] == 1 &&
@@ -620,7 +655,8 @@ testVideoReceiverRequestsKeyframesAndReports :: proc(t: ^testing.T) {
 		VideoReceiver_pushFragment(receiver, &server)
 	}
 	keyflags := common.VIDEO_FRAGMENT_FLAG_KEYFRAME | common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC
-	push(&session.receiver, testVideoFragment(0, 0, 2, common.VIDEO_FRAGMENT_PAYLOAD_MAX, flags = keyflags))
+	full := common.VIDEO_FRAGMENT_PAYLOAD_MAX
+	push(&session.receiver, testVideoFragment(0, 0, 2, full, flags = keyflags))
 	push(&session.receiver, testVideoFragment(0, 1, 2, 40, flags = keyflags))
 	for n in u32(1) ..= 9 {
 		if n == 5 || n == 8 {
@@ -686,7 +722,11 @@ testVideoState :: proc(serverID, roomID: int) -> State {
 }
 
 @(private = "file")
-testApplyVideoStreams :: proc(state: ^State, serverID, roomID: int, streams: ..common.VideoStreamInfo) {
+testApplyVideoStreams :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	streams: ..common.VideoStreamInfo,
+) {
 	event := ClientTransportRuntimeEvent {
 		kind     = .VideoStreamsReceived,
 		serverID = serverID,
@@ -712,8 +752,16 @@ testVideoSubscriptionsFollowTheStreamsAndDebounce :: proc(t: ^testing.T) {
 	defer State_deinit(&state)
 	state.video.nowOverrideMS = 1000
 
-	camera := common.VideoStreamInfo{userId = 7, kind = .Camera, codec = .VP9, width = 640, height = 360, fps = 15}
-	screen := common.VideoStreamInfo{userId = 7, kind = .Screen, codec = .VP9, width = 640, height = 360, fps = 15}
+	camera := common.VideoStreamInfo {
+		userId = 7,
+		kind   = .Camera,
+		codec  = .VP9,
+		width  = 640,
+		height = 360,
+		fps    = 15,
+	}
+	screen := camera
+	screen.kind = .Screen
 	own := common.VideoStreamInfo{userId = TEST_VIDEO_SELF_USER_ID, kind = .Camera, codec = .VP9}
 	testApplyVideoStreams(&state, 410, 2, camera, screen, own)
 	assert(len(state.video.subscriptions) == 2, "expected two subscriptions, none to my own stream")
@@ -724,7 +772,10 @@ testVideoSubscriptionsFollowTheStreamsAndDebounce :: proc(t: ^testing.T) {
 	assert(State_videoWatch(&state, screenKey), "expected Watch")
 	sent := testVideoControlRequests(.Subscribe)
 	assert(
-		len(sent) == 1 && sent[0].quality == .Full && sent[0].streamKind == .Screen && sent[0].userID == 7,
+		len(sent) == 1 &&
+		sent[0].quality == .Full &&
+		sent[0].streamKind == .Screen &&
+		sent[0].userID == 7,
 		"expected Watch sent at Full at once",
 	)
 
@@ -737,7 +788,10 @@ testVideoSubscriptionsFollowTheStreamsAndDebounce :: proc(t: ^testing.T) {
 	state.video.nowOverrideMS += 1
 	State_videoTick(&state)
 	sent = testVideoControlRequests(.Subscribe)
-	assert(len(sent) == 2 && sent[1].quality == .Full && sent[1].streamKind == .Camera, "camera Full")
+	assert(
+		len(sent) == 2 && sent[1].quality == .Full && sent[1].streamKind == .Camera,
+		"expected the camera at Full after the debounce",
+	)
 
 	// Looking at another room pauses both once the debounce passed; coming back resumes.
 	State_videoSetViewing(&state, 410, 9)
@@ -785,7 +839,10 @@ testVideoCanStartNamesTheReason :: proc(t: ^testing.T) {
 	state := testVideoState(412, 2)
 	defer State_deinit(&state)
 	ok, reason := State_videoCanStart(&state, .Camera)
-	assert(!ok && reason == VIDEO_NOT_IN_VOICE_MESSAGE, fmt.tprintf("expected not in voice, got %q", reason))
+	assert(
+		!ok && reason == VIDEO_NOT_IN_VOICE_MESSAGE,
+		fmt.tprintf("expected not in voice, got %q", reason),
+	)
 	state.voice.status = .Joined
 	state.voice.serverID = 412
 	state.voice.roomID = 2
@@ -793,7 +850,10 @@ testVideoCanStartNamesTheReason :: proc(t: ^testing.T) {
 	settings.screenEnabled = false
 	State_videoSettingsChanged(&state, 412, settings)
 	ok, reason = State_videoCanStart(&state, .Screen)
-	assert(!ok && reason == VIDEO_SCREEN_OFF_MESSAGE, fmt.tprintf("expected screen off, got %q", reason))
+	assert(
+		!ok && reason == VIDEO_SCREEN_OFF_MESSAGE,
+		fmt.tprintf("expected screen off, got %q", reason),
+	)
 	state.voice.status = .Idle
 	state.voice.serverID = 0
 	state.voice.roomID = 0

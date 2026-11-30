@@ -352,7 +352,8 @@ VideoStreamSender_sendFrame :: proc(
 		nowNS := time.tick_now()._nsec
 		dueNS := videoFragmentDueNS(startNS, frameIntervalNS, index, count)
 		fragment, _ := videoFrameFragment(header, data, index)
-		waitNS := max(dueNS - nowNS, VideoPacer_waitNS(&stream.pacer, nowNS, rate, len(fragment.payload)))
+		bucketNS := VideoPacer_waitNS(&stream.pacer, nowNS, rate, len(fragment.payload))
+		waitNS := max(dueNS - nowNS, bucketNS)
 		if waitNS > 0 {
 			videoPaceSleep(stream, waitNS)
 			continue
@@ -414,7 +415,10 @@ videoStreamOnEncoded :: proc(userdata: rawptr, frame: ^VideoEncodedFrame) {
 		roomID      = stream.session.roomID,
 		kind        = stream.kind,
 		flags       = videoFrameFlags(frame, encrypted),
-		layer       = common.makeVideoLayer(u8(clamp(frame.temporalID, 0, common.VIDEO_LAYER_ID_MAX)), 0),
+		layer       = common.makeVideoLayer(
+			u8(clamp(frame.temporalID, 0, common.VIDEO_LAYER_ID_MAX)),
+			0,
+		),
 		codec       = .VP9,
 		frameNumber = frame.frameNumber,
 		timestamp   = frame.timestamp,

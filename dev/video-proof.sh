@@ -151,7 +151,8 @@ join_voice() {
 	local client=$1 room=$2 start
 	start=$(lines "$client")
 	expect_ok "$client" voice-join "$room"
-	expect_event "$client" "^\\{\"event\":\"voice_status\",.*\"roomID\":$room,.*\"status\":\"joined\"," \
+	expect_event "$client" \
+		"^\\{\"event\":\"voice_status\",.*\"roomID\":$room,.*\"status\":\"joined\"," \
 		"$start" "voice never reached joined in room $room"
 }
 
@@ -226,8 +227,8 @@ initial_settings=$last_result
 
 start=$(lines a)
 expect_ok a room-create "both,public" "video-$run_tag"
-created=$(wait_for_match a "^\\{\"event\":\"room_created\",.*\"name\":\"video-$run_tag\"" "$start") ||
-	fail "A never got room_created"
+created=$(wait_for_match a "^\\{\"event\":\"room_created\",.*\"name\":\"video-$run_tag\"" \
+	"$start") || fail "A never got room_created"
 [[ "$created" =~ \"roomID\":([0-9]+) ]] || fail "no roomID in: $created"
 room=${BASH_REMATCH[1]}
 echo "==> [video] room $room"
@@ -244,7 +245,8 @@ bstart=$(lines b)
 expect_ok a video-start camera
 expect_event a '^\{"event":"video_bitrate",.*"kind":"camera",.*"paused":false\}' "$astart" \
 	"A's camera never got a target"
-expect_event b "^\\{\"event\":\"video_streams\",.*\"roomID\":$room,.*\"userID\":$user_a,\"kind\":\"camera\"" \
+expect_event b \
+	"^\\{\"event\":\"video_streams\",.*\"roomID\":$room,.*\"userID\":$user_a,\"kind\":\"camera\"" \
 	"$bstart" "B never listed A's camera"
 sleep 4
 sent_line=$(local_stats a camera)
@@ -267,9 +269,11 @@ echo "==> [video] 1. B decoded $decoded base-layer frames of the $sent_frames A 
 expect_ok b video-watch "$user_a" camera full
 sleep 3
 full_line=$(remote_stats b "$user_a" camera)
-(($(json_number "$full_line" layer) == 2)) || fail "[1] B never got the top layer at Full: $full_line"
+(($(json_number "$full_line" layer) == 2)) ||
+	fail "[1] B never got the top layer at Full: $full_line"
 (($(json_number "$full_line" decodeErrors) == 0)) || fail "[1] decode errors at Full"
-echo "==> [video] 1. at Full B gets layer 2: $(json_number "$full_line" framesDecoded) frames decoded"
+echo "==> [video] 1. at Full B gets layer 2:" \
+	"$(json_number "$full_line" framesDecoded) frames decoded"
 
 # ── 2. screen: opt-in ───────────────────────────────────────────────
 echo "==> [video] 2. A's screen reaches B only after video-watch, from a keyframe"
@@ -292,10 +296,12 @@ sleep 3
 watched=$(remote_stats b "$user_a" screen)
 echo "    B screen: $watched"
 (($(json_number "$watched" framesDecoded) >= 10)) || fail "[2] B decoded too few screen frames"
-(($(json_number "$watched" framesSkipped) == 0)) || fail "[2] the first screen frame was no keyframe"
+(($(json_number "$watched" framesSkipped) == 0)) ||
+	fail "[2] the first screen frame was no keyframe"
 (($(json_number "$watched" decodeErrors) == 0)) || fail "[2] screen decode errors"
 (($(json_number "$watched" keyframes) >= 1)) || fail "[2] no keyframe counted"
-echo "==> [video] 2. B decoded $(json_number "$watched" framesDecoded) screen frames from a keyframe"
+echo "==> [video] 2. B decoded $(json_number "$watched" framesDecoded) screen frames" \
+	"from a keyframe"
 
 # ── 3. loss ─────────────────────────────────────────────────────────
 echo "==> [video] 3. B under ${loss} loss keeps decoding, drops a layer, recovers"
@@ -320,7 +326,8 @@ decoded_lossy=$(($(json_number "$lossy" framesDecoded) - $(json_number "$before"
 ((lowest < 2)) || fail "[3] B's layer never fell under loss"
 (($(json_number "$lossy" framesLost) > $(json_number "$before" framesLost))) ||
 	fail "[3] no frame counted lost"
-requests_sent=$(($(json_number "$lossy" keyframeRequests) - $(json_number "$before" keyframeRequests)))
+requests_sent=$(($(json_number "$lossy" keyframeRequests) -
+	$(json_number "$before" keyframeRequests)))
 requests_heard=$(tail -n "+$((astart + 1))" "$work_dir/a.out" |
 	grep -c '^{"event":"video_keyframe_request",.*"kind":"camera"' || true)
 ((requests_heard <= 2 * loss_seconds + 2)) ||
@@ -332,7 +339,8 @@ recovered=false
 for _ in $(seq 1 30); do
 	sleep 1
 	line=$(remote_stats b "$user_a" camera)
-	if (($(json_number "$line" layer) == 2)) && [[ "$line" == *'"waitingForKeyframe":false'* ]]; then
+	if (($(json_number "$line" layer) == 2)) &&
+		[[ "$line" == *'"waitingForKeyframe":false'* ]]; then
 		recovered=true
 		break
 	fi
@@ -346,17 +354,19 @@ expect_ok a video-stop screen
 set_video_settings room-streams=1
 astart=$(lines a)
 expect_ok a video-start screen
-expect_event a '^\{"event":"video_rejected",.*"kind":"screen",.*"reason":"This room has as many video streams as it allows"' \
+full_room='"reason":"This room has as many video streams as it allows"'
+expect_event a "^\\{\"event\":\"video_rejected\",.*\"kind\":\"screen\",.*$full_room" \
 	"$astart" "a second stream was not refused at one per room"
 restore_video_settings
 
 astart=$(lines a)
 bstart=$(lines b)
 set_video_settings camera=off
-expect_event a '^\{"event":"video_ended",.*"kind":"camera",.*"reason":"Camera video is turned off on this server"' \
+camera_off='"reason":"Camera video is turned off on this server"'
+expect_event a "^\\{\"event\":\"video_ended\",.*\"kind\":\"camera\",.*$camera_off" \
 	"$astart" "turning camera video off did not end A's camera"
-expect_event b "^\\{\"event\":\"video_streams\",.*\"roomID\":$room,\"streams\":\\[\\]\\}" "$bstart" \
-	"B still lists A's camera"
+expect_event b "^\\{\"event\":\"video_streams\",.*\"roomID\":$room,\"streams\":\\[\\]\\}" \
+	"$bstart" "B still lists A's camera"
 restore_video_settings
 
 astart=$(lines a)
@@ -417,7 +427,8 @@ expect_event b '^\{"event":"video_bitrate",.*"kind":"screen",' "$bstart" \
 	"B's screen never got a target"
 bstart=$(lines b)
 expect_ok a room-permissions-set "$room" send,speak,attach-files,share-camera
-expect_event b '^\{"event":"video_ended",.*"kind":"screen",.*"reason":"You may no longer share your screen in this room"' \
+no_longer='"reason":"You may no longer share your screen in this room"'
+expect_event b "^\\{\"event\":\"video_ended\",.*\"kind\":\"screen\",.*$no_longer" \
 	"$bstart" "losing ShareScreen did not end B's screen"
 expect_event b "^\\{\"event\":\"room_list\"," "$bstart" "B got no new room list"
 bstart=$(lines b)
@@ -425,7 +436,8 @@ result=$(client_command b video-start screen) || fail "[5] no result for B's vid
 echo "    b> video-start screen"
 echo "    b< $result"
 if [[ "$result" == '{"ok":true,'* ]]; then
-	expect_event b '^\{"event":"video_rejected",.*"kind":"screen",.*"reason":"You may not share your screen in this room"' \
+	no_grant='"reason":"You may not share your screen in this room"'
+	expect_event b "^\\{\"event\":\"video_rejected\",.*\"kind\":\"screen\",.*$no_grant" \
 		"$bstart" "a screen start without ShareScreen was not refused"
 else
 	[[ "$result" == *'You may not share your screen in this room'* ]] ||
@@ -438,8 +450,8 @@ echo "==> [video] 5. without ShareScreen B's share ended and a new one was refus
 echo "==> [video] 6. A leaves voice; its streams end for B"
 bstart=$(lines b)
 expect_ok a voice-leave
-expect_event b "^\\{\"event\":\"video_streams\",.*\"roomID\":$room,\"streams\":\\[\\]\\}" "$bstart" \
-	"B still lists A's streams after A left voice"
+expect_event b "^\\{\"event\":\"video_streams\",.*\"roomID\":$room,\"streams\":\\[\\]\\}" \
+	"$bstart" "B still lists A's streams after A left voice"
 expect_ok b voice-leave
 
 # ── 7. encrypted ────────────────────────────────────────────────────
@@ -508,7 +520,8 @@ if [[ "$run_encrypted" == 1 ]]; then
 		# A forged frame that fails to open breaks what depends on it: those wait for the next
 		# keyframe unopened, so at least one of the three fails and the rest may be skipped.
 		((failed >= 1)) || fail "[7] $client opened frames whose header A forged: $line"
-		(($(json_number "$line" patternOutOfOrder) == 0)) || fail "[7] $client showed a forged frame"
+		(($(json_number "$line" patternOutOfOrder) == 0)) ||
+			fail "[7] $client showed a forged frame"
 		[[ "$line" == *'"waitingForKeyframe":false'* ]] ||
 			fail "[7] $client did not recover from the forged frames: $line"
 		echo "    [7] $client: $failed forged frames failed to open, $skipped skipped after them"
@@ -521,7 +534,8 @@ if [[ "$run_encrypted" == 1 ]]; then
 		"C stayed in the encrypted room's voice after its removal"
 	sleep 4
 	after_b=$(remote_stats b "$user_a" camera)
-	decoded_after=$(($(json_number "$after_b" framesDecoded) - $(json_number "$before_b" framesDecoded)))
+	decoded_after=$(($(json_number "$after_b" framesDecoded) -
+		$(json_number "$before_b" framesDecoded)))
 	((decoded_after >= 20)) || fail "[7] B decoded only $decoded_after frames after C's removal"
 	expect_ok c video-stats
 	[[ "$last_result" == *'"remote":[]'* ]] || fail "[7] C still receives video: $last_result"

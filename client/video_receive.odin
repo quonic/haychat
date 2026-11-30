@@ -474,7 +474,8 @@ videoLayerFramesBetween :: proc(after, before, base: u32, layer: int) -> int {
 	if last < first {
 		return 0
 	}
-	count := videoFloorDiv(last - remainder, spacing) - videoFloorDiv(first - 1 - remainder, spacing)
+	count :=
+		videoFloorDiv(last - remainder, spacing) - videoFloorDiv(first - 1 - remainder, spacing)
 	return int(max(count, 0))
 }
 
@@ -546,7 +547,11 @@ VideoFrameTracker_markLost :: proc(tracker: ^VideoFrameTracker, layer: int, coun
 // Whether a layer above the base still reaches this viewer: its newest frame is within two of
 // its periods, so a layer the relay stopped forwarding stops counting as lost at once.
 @(private = "file")
-VideoFrameTracker_layerActive :: proc(tracker: ^VideoFrameTracker, layer: int, frameNumber: u32) -> bool {
+VideoFrameTracker_layerActive :: proc(
+	tracker: ^VideoFrameTracker,
+	layer: int,
+	frameNumber: u32,
+) -> bool {
 	if layer == 0 {
 		return true
 	}
@@ -849,7 +854,10 @@ VideoReceiver_snapshot :: proc(
 	return count, receiver.publishedReports, receiver.publishedUnknown
 }
 
-VideoReceiver_pushFragment :: proc(receiver: ^VideoReceiver, fragment: ^common.ServerVideoFragment) {
+VideoReceiver_pushFragment :: proc(
+	receiver: ^VideoReceiver,
+	fragment: ^common.ServerVideoFragment,
+) {
 	VideoInboundRing_push(&receiver.ring, fragment)
 }
 
@@ -983,8 +991,9 @@ VideoReceiver_applyControl :: proc(receiver: ^VideoReceiver) {
 				next = sink
 			}
 		}
+		nextPath := string(next.path[:next.pathLength])
 		if next.mode != stream.sink.mode ||
-		   string(next.path[:next.pathLength]) != string(stream.sink.path[:stream.sink.pathLength]) {
+		   nextPath != string(stream.sink.path[:stream.sink.pathLength]) {
 			VideoReceiveStream_closeSink(&stream)
 		}
 		stream.sink = next

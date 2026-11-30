@@ -566,6 +566,99 @@ relay, ENet on loopback, the inbound queue and the jitter buffer. Mouth-to-ear a
 framing and the audio devices' buffers. The test logs p50, p95 and the maximum and fails if
 p95 reaches 300 ms; on loopback it measures about 65 ms at p50 and 69 ms at p95 (target 150 ms).
 
+## Video
+
+Protocol 36 (#89, #207): camera video and screen sharing in the joined voice room
+(`client/headless_video.odin`). Join voice first; `video-source` and `video-sink` may come
+before. Every stream belongs to the voice room this client is in: leaving voice ends this
+client's streams and its subscriptions, and a reconnect's automatic re-join starts the streams
+it shared again with new `streamSessionId`s. Streams need the video wrapper
+(`libhaychat-video.so` next to the client, or `HAYCHAT_VIDEO_LIBRARY`); without it
+`video-start` refuses with the reason.
+
+### Commands
+
+| Command | Result |
+| --- | --- |
+| `video-source camera\|screen SPEC` | What the next start of that kind opens: `pattern[:WxH[@FPS]]` (the test pattern, frame number readable after compression), `file:WxH[@FPS]:PATH` (raw I420, looped), `camera[:NAME]` (SDL's camera; never in scripts that run on a host with a real one), `screen:portal[@FPS]`, `screen:x11[:INDEX][@FPS]`. Any spec works for either kind (a pattern screen is how the proof shares a screen). Without one the GUI's settings decide (camera: `video_camera_*`; screen: the desktop's backend at `video_screen_fps`). The result echoes `kind` and `value`. |
+| `video-start camera\|screen` | Starts sharing in the voice room: the source opens, the stream is offered with `ClientVideoStart`, and it sends nothing until `video_bitrate` arrives (paused or not). `status` is `starting` (or `opening` while the portal's picker is open); a refusal arrives as `video_rejected`. Refused at once (`ok:false`) when not in voice, the server turned the kind off, the room's `share-camera`/`share-screen` grant is missing, the wrapper is not there, or the source does not open. |
+| `video-stop camera\|screen` | Stops sharing that kind (`ClientVideoStop`); the room's other voice sessions get `video_streams` without it. |
+| `video-watch USER_ID camera\|screen [low\|full]` | Watch: subscribes to that stream at once, `full` by default (cameras already arrive at `low` without asking, unless `video_receive_cameras` is off). The sender gets a keyframe request and the first frame this client receives is a keyframe. |
+| `video-unwatch USER_ID camera\|screen` | Stops receiving that stream (`off`). A stream nobody watches makes its sender pause (`video_bitrate` with `"paused":true`). |
+| `video-sink USER_ID camera\|screen pattern\|count\|file:PATH` | What that stream's decoded pictures are used for besides the frame store: `count` (the default), `pattern` (read the test pattern's frame number from each picture: `patternFirst`, `patternLast`, `patternCount`, `patternGaps`, `patternMissing`, `patternOutOfOrder`, `patternUnreadable` in `video-stats`), or `file:PATH` (append every picture as raw I420; the size is in `video-stats`). Kept for later voice sessions. |
+| `video-viewing ROOM_ID` | The room the main pane would show (0: none, such as a direct conversation). While it is not the voice room every subscription is sent as `paused` (V11), 500 ms after the change; the GUI's call area (V-E) calls the same action. |
+| `video-stats` | See [Video Stats](#video-stats). |
+| `video-settings [KEY=VALUE...]` | The server's video settings as this client last heard them (`settings`: `cameraEnabled`, `screenEnabled`, `maxStreamsPerRoom`, `maxStreamsPerServer`, `maxTotalKbps`, and per kind `maxKbps`, `maxWidth`, `maxHeight`, `maxFps`). With changes it sends the whole settings as an admin (`ClientAdminSetVideoSettings`): keys `camera`, `screen` (`on`/`off`), `room-streams`, `server-streams`, `total-kbps`, `camera-kbps`, `camera-width`, `camera-height`, `camera-fps`, `screen-kbps`, `screen-width`, `screen-height`, `screen-fps`. Values outside the server's bounds are an `ok:false` result; the answer is `admin_result` `video-settings`, and every session gets `video_settings`. A non-admin gets `protocol_error "Admin permission required"`. |
+| `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. |
+| `video-loss FRACTION` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened; see [Video Loss Injection](#video-loss-injection). |
+
+### Video Events
+
+| Event | Example |
+| --- | --- |
+| `video_streams` | `{"event":"video_streams","serverID":1,"roomID":2,"streams":[{"userID":3,"kind":"camera","streamSessionID":"0e2d…","codec":1,"width":640,"height":360,"fps":15,"startedAt":1796004947689}]}`: the voice room's complete list (this client's own streams included), on every start and end. |
+| `video_rejected` | `{"event":"video_rejected","serverID":1,"roomID":2,"kind":"screen","reason":"This room has as many video streams as it allows","local":false}` |
+| `video_ended` | `{"event":"video_ended","serverID":1,"roomID":2,"kind":"camera","reason":"Camera video is turned off on this server","local":false}`: the server ended this client's stream; with `"local":true` this client ended it itself (its source stopped: "The video source stopped" or the source's error). |
+| `video_bitrate` | `{"event":"video_bitrate","serverID":1,"roomID":2,"kind":"camera","targetKbps":1500,"maxWidth":1280,"maxHeight":720,"maxFps":30,"paused":false}`: the server's target and caps for this client's stream; the first one lets it send. |
+| `video_keyframe_request` | `{"event":"video_keyframe_request","serverID":1,"roomID":2,"kind":"screen"}`: a viewer needs a keyframe (coalesced by the server to one per stream every 500 ms); the encoder makes the next frame one. |
+| `video_settings` | `{"event":"video_settings","serverID":1,"settings":{…}}`: the server's settings changed (the same shape as `video-settings`). |
+
+### Video Stats
+
+`video-stats` prints `serverID`, `roomID`, `encrypted` (the voice room is encrypted: every frame
+sealed and opened), `error` (why the last stream failed or ended), and:
+
+- `local`: per kind, `status` (`off`, `opening`, `starting`, `live`), `wanted`,
+  `streamSessionID`, the server's `targetKbps`, `maxWidth`, `maxHeight`, `maxFps`, `paused`; the
+  encoder's `width`, `height`, `encoderKbps` (the target it uses), `framesCaptured`,
+  `framesEncoded`, `keyframes`, `encodeErrors`; the network half's `framesSent`,
+  `keyframesSent`, `fragmentsSent`, `bytesSent`, `sentKbps` (payload over the last second),
+  `framesNoKey` (an encrypted room without a send key), `framesTooLarge`, `framesSealFailed`,
+  `framesNotJoined`, `fragmentsFailed`, `paceWaits` and `paceWaitTotalMS` (the pacer held the
+  encode thread back).
+- `remote`: per received stream, `userID`, `kind`, `streamSessionID`, `wanted` and `sent` (the
+  subscription), `fragments`, `bytes`, `kbps`, `layer` (the highest temporal layer received in
+  the last second, -1 for none), the reassembly counters `duplicates`, `late`, `mismatched`,
+  `framesComplete`, `framesIncomplete`, `framesLost` (frames of the layers received that never
+  came or stayed incomplete: the base layer always, a higher one while its frames keep coming),
+  `keyframes`, `framesDecoded`, `framesSkipped` (complete but not decodable: waiting for a
+  keyframe, or after a lost layer 1 frame), `decodeErrors`, `tooLarge`, `openFailures`,
+  `notSealed`, `noKey`, `keyframeRequests`, `width`, `height`, `waitingForKeyframe`,
+  `waitingForKey` (the sender's voice key is not held yet), `decoderUnavailable`, the pattern
+  sink's numbers and `sinkErrors`.
+- `network`: channel 3's `datagramsReceived`, `fragmentsDelivered`, `dropped` (by reason:
+  `Malformed`, `Replayed`, `TooOld`, `BadTag`, `Inactive`, `FragmentMalformed`, `NotJoined`,
+  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `sendFailed`,
+  `inboundOverflow` (the receive thread fell behind), `unknownStream` (fragments of no listed
+  stream) and `reportsSent` (receiver reports). The relay's own drop counters stay on the
+  server (its `[Status]` line); nothing reports them to clients.
+
+### Video Loss Injection
+
+A client built with `-define:HAYCHAT_TEST_FAULTS=true` drops a share of the video datagrams its
+network worker opened, before they reach the receive thread, as a lossy network would:
+`HAYCHAT_TEST_VIDEO_LOSS` sets the share at start (0 to 1) and `HAYCHAT_TEST_VIDEO_SEED` the
+splitmix64 seed (default 1); `video-loss FRACTION` changes it while the client runs (a normal
+build refuses it). The drops are counted in `video-stats` as `network.dropped.FaultDropped`. A
+normal build compiles none of it.
+
+### Video Proof
+
+`dev/video-proof.sh` (`./dev.sh live --video`, and `--all`) drives headless clients through a
+real server with a 640x360@15 pattern camera and screen: B receives A's camera at Low without
+asking (base layer only, increasing pattern numbers, no decode error) and every layer at Full;
+A's screen reaches B only after `video-watch`, from a keyframe; under 5 % injected loss B keeps
+decoding, its layer falls to the base, the server coalesces its keyframe requests, and its layer
+is back at the top about 12 s after the loss stops; as an admin A refuses a second stream at one
+per room, ends the camera by turning camera video off, lowers the camera bitrate (the target
+reaches A and its sent rate follows within seconds: from a few hundred kbps to under 100), scales both
+targets into a 600 kbps budget and pauses the screen nobody watches; taking `share-screen` from
+the room ends B's share and refuses a new one; A leaving voice empties B's list; and in an
+encrypted room A's camera opens for B and C, frames with a forged header fail to open at both,
+and after A removes C only B keeps decoding. It restores the server's video settings, also after
+a failure, and takes about 60 s. `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and
+`HAYCHAT_VIDEO_PROOF_LOSS` sets the injected loss.
+
 ## Encryption Keys
 
 Protocol 16 gives every profile an encryption key and lets clients pin each other's keys

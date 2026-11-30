@@ -318,7 +318,10 @@ headlessCommandVideoStart :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 	}
 	if !State_videoStartStream(&harness.state, kind) {
 		message := harness.state.video.lastError
-		headlessWriteError(harness, command.name, len(message) > 0 ? message : "video did not start")
+		if len(message) == 0 {
+			message = "video did not start"
+		}
+		headlessWriteError(harness, command.name, message)
 		return
 	}
 	headlessVideoWriteResult(harness, command, kind, command.args[0])
@@ -385,7 +388,8 @@ headlessCommandVideoWatch :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 		headlessWriteError(harness, command.name, "no such stream in the voice room")
 		return
 	}
-	headlessVideoWriteResult(harness, command, key.kind, HEADLESS_VIDEO_QUALITY_NAMES[quality], key.userID)
+	qualityName := HEADLESS_VIDEO_QUALITY_NAMES[quality]
+	headlessVideoWriteResult(harness, command, key.kind, qualityName, key.userID)
 }
 
 headlessCommandVideoUnwatch :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
