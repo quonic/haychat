@@ -40,6 +40,12 @@ Config :: struct {
 	// Echo cancellation of what HayChat plays (#171, AEC3 in client/webrtcapm); on when unset.
 	// It only works when WebRTC audio processing loads; the voice settings say why otherwise.
 	voice_echo_cancellation: Maybe(bool) `json:"voice_echo_cancellation,omitempty"`,
+	// Screen sharing (#210, video_screen_settings.odin, read through
+	// Config_videoScreenSettings): the largest picture sent ("720p", "1080p" or "native";
+	// "1080p" when unset or unknown) and the frame rate (5, 15 or 30; 15 when unset or not one
+	// of those). The server's caps always win.
+	video_screen_resolution: string `json:"video_screen_resolution,omitempty"`,
+	video_screen_fps:        Maybe(int) `json:"video_screen_fps,omitempty"`,
 	// Whether the window registers this executable as the haychat:// link handler when it
 	// starts and the handler points elsewhere (#169, mime-handler.odin); on when unset.
 	register_url_handler:    Maybe(bool) `json:"register_url_handler,omitempty"`,
@@ -89,6 +95,11 @@ Server :: struct {
 	// changes nothing for a key that already has an account. Never holds the code itself.
 	// (Odin's JSON writer may still write false despite omitempty.)
 	use_invite_code:           bool `json:"use_invite_code,omitempty"`,
+	// The Wayland screen sharing portal's restore token from the last share on this server
+	// (#210, Server_videoScreenRestoreToken): passed to the next share so the desktop can
+	// offer the same monitor or window without asking again, and replaced by the new token
+	// every share hands out (tokens are single use). Empty asks. Only the portal can use it.
+	video_screen_restore_token: string `json:"video_screen_restore_token,omitempty"`,
 }
 
 // One user's voice playback on one server, as only this client hears it. user_id is the
@@ -479,6 +490,7 @@ Server_clone :: proc(server: Server) -> Server {
 		pinned_server_fingerprint = strings.clone(server.pinned_server_fingerprint),
 		display_name = strings.clone(server.display_name),
 		use_invite_code = server.use_invite_code,
+		video_screen_restore_token = strings.clone(server.video_screen_restore_token),
 	}
 	if len(server.user_voice) > 0 {
 		clone.user_voice = make([dynamic]ServerUserVoice, 0, len(server.user_voice))
@@ -495,6 +507,7 @@ Server_deinit :: proc(server: ^Server) {
 	delete(server.pinned_server_fingerprint)
 	delete(server.display_name)
 	delete(server.user_voice)
+	delete(server.video_screen_restore_token)
 	server^ = {}
 }
 
@@ -637,6 +650,8 @@ Config_clone :: proc(config: Config) -> Config {
 		voice_bitrate = config.voice_bitrate,
 		voice_noise_suppression = config.voice_noise_suppression,
 		voice_echo_cancellation = config.voice_echo_cancellation,
+		video_screen_resolution = strings.clone(config.video_screen_resolution),
+		video_screen_fps = config.video_screen_fps,
 		register_url_handler = config.register_url_handler,
 		video_camera_device = strings.clone(config.video_camera_device),
 		video_camera_resolution = strings.clone(config.video_camera_resolution),
@@ -670,6 +685,7 @@ Config_deinit :: proc(config: ^Config) {
 	delete(config.voice_output_device)
 	delete(config.voice_mode)
 	delete(config.voice_ptt_key)
+	delete(config.video_screen_resolution)
 	delete(config.video_camera_device)
 	delete(config.video_camera_resolution)
 	delete(config.device_id)

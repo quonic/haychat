@@ -50,6 +50,10 @@ main :: proc() {
 	if voiceLoopbackRequested(os.args[1:]) {
 		os.exit(voiceLoopbackMain(os.args[1:]))
 	}
+	// A screen capture diagnostic (video_screen_check.odin): no window, no server.
+	if videoScreenCheckRequested(os.args[1:]) {
+		os.exit(videoScreenCheckMain(os.args[1:]))
+	}
 	// Lists cameras and grabs frames from one (video_camera_probe.odin), no window.
 	if cameraProbeRequested(os.args[1:]) {
 		os.exit(cameraProbeMain(os.args[1:]))
