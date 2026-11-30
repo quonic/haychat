@@ -653,8 +653,7 @@ if [[ "$run_encrypted" == 1 ]]; then
 	user_eb=$(connected_user_id eb)
 	user_ec=$(connected_user_id ec)
 	make_admin "voice-ea-$run_tag"
-	expect_ok ea reconnect
-	expect_ok ea wait connected 8000
+	reconnect_client ea
 	for client in ea eb ec; do
 		expect_ok "$client" wait room_list 5000
 	done

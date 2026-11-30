@@ -418,8 +418,7 @@ room_log_at() {
 		"$4" "client $1 did not verify room $2's log at version $3"
 }
 # Step 4 removed B's encryption key: B publishes it again on a new session, and A and C pin it.
-expect_ok b reconnect
-expect_ok b wait connected 8000
+reconnect_client b
 for ((attempt = 0; attempt < 50; attempt++)); do
 	[[ $(run_sql "SELECT count(*) FROM user_encryption_keys WHERE user_id = $user_b") == 1 ]] &&
 		break

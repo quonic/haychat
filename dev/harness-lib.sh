@@ -191,6 +191,21 @@ expect_connected() {
 	echo "    $client< $line"
 }
 
+# reconnect_client CLIENT: runs `reconnect` and waits for the `connected` line printed after
+# it. A bare `wait connected` is not enough: it counts every `connected` event since the client
+# started, and the first sign-in's (which expect_connected only reads) can still be counted, so
+# it may return at once and the next command fails with "Not connected to the server". The
+# last `wait connected 0` takes this session's event off the count, leaving it as it was.
+reconnect_client() {
+	local client=$1 start line
+	start=$(wc -l <"$work_dir/$client.out")
+	expect_ok "$client" reconnect
+	line=$(wait_for_line "$client" '{"event":"connected",' "$start") ||
+		fail "client $client did not connect again after \`reconnect\`"
+	echo "    $client< $line"
+	expect_ok "$client" wait connected 0
+}
+
 # make_admin NICKNAME: gives an existing account the admin role by running
 # deploy/sql/make-admin.sql with psql against the database named by HAYCHAT_DATABASE_* (the
 # same variables, and defaults, the server and dev/live-proof.sh use). The account must exist,

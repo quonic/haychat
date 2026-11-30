@@ -448,8 +448,7 @@ same_file "$work_dir/b-secret.txt"
 
 echo "==> [attachments] 9. an encrypted file in an encrypted room"
 make_admin "att-a-$run_tag"
-expect_ok a reconnect
-expect_ok a wait connected 8000
+reconnect_client a
 expect_ok a wait room_list 5000
 astart=$(lines a)
 expect_ok a room-create "text,admin-invite,encrypted,managers=none" "files-$run_tag"
@@ -728,8 +727,7 @@ expect_connected d
 expect_connected c
 expect_connected k
 HAYCHAT_DATABASE_NAME=$limits_db make_admin "$nick_d"
-expect_ok d reconnect
-expect_ok d wait connected 8000
+reconnect_client d
 expect_ok d wait room_list 5000
 c_id=$(user_id d "$nick_c")
 

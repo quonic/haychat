@@ -220,8 +220,7 @@ expect_connected b
 user_a=$(connected_user_id a)
 user_b=$(connected_user_id b)
 make_admin "video-a-$run_tag"
-expect_ok a reconnect
-expect_ok a wait connected 8000
+reconnect_client a
 expect_ok a video-settings
 initial_settings=$last_result
 
