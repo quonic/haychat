@@ -57,6 +57,10 @@ newest release for your system:
   | Ubuntu 25.04+, Debian 13+ | `sudo apt install libsdl3-0 libsdl3-ttf0 libenet7 libopus0` |
   | Arch Linux                | `sudo pacman -S sdl3 sdl3_ttf enet opus`                    |
 
+  For camera video and screen sharing also install libvpx and libyuv (`sudo dnf install libvpx
+  libyuv`, `sudo apt install libvpx9 libyuv0`, `sudo pacman -S libvpx libyuv`); without them
+  chat and voice work and video says it is unavailable.
+
   Then extract the archive and start `./haychat-client` from the extracted folder. Older
   distributions such as Ubuntu 24.04 do not have SDL3 yet; build from source instead, or ask
   the maintainer.
@@ -247,6 +251,65 @@ When you report a voice problem, include a screenshot of **Settings → Voice** 
 threshold and the meter while you talk), the text of the voice bar, and the client log. If you
 run the headless client, the output of its `voice-stats` command helps too.
 
+## Video and Screen Sharing
+
+In a room's voice you can turn on your camera and share a screen. The
+[user guide](user-guide.md#video-and-screen-sharing) describes every control; this is what to
+try and what to tell us.
+
+- **Camera:** join voice with another tester and press **Camera** in the voice bar (under Mute,
+  Deafen and Leave). Both of you should see it in the call area at the top of the room within a
+  second or two, and "You" for your own. Try **Settings → Video** first: pick your camera,
+  **Show preview**, and try 360p, 480p and 720p at 15 and 30 fps.
+- **Screen:** press **Share screen**. On Wayland your desktop asks what to share (a monitor or
+  a window); on X11 and Windows HayChat lists your monitors. The others see a **Watch** button
+  and nothing is sent to them until they press it. Try a window with small text (a code editor,
+  a document) and scroll it, then a video playing.
+- **Grid and focus:** click a tile to show it large, click again or press Esc for the grid;
+  right-click a tile for its menu. With three or more people sharing, check the grid stays
+  readable as people start and stop.
+- **Looking away:** while you are in voice, open another room or a direct message: video
+  pauses for you and voice keeps playing; coming back brings the pictures back within a second
+  or two.
+- **Encrypted rooms (🔒):** the same in an encrypted room, and when someone is removed from it
+  while video runs.
+- **A long call:** keep a camera and a screen share running for 20 minutes or more, on a laptop
+  if you have one. Watch the CPU (Task Manager, `top`) and the fan.
+- **A worse network:** share or watch over Wi-Fi far from the router, or a phone hotspot.
+
+What to tell us:
+
+- What you shared: the camera's name, or the desktop (Windows version, or GNOME, KDE, Sway,
+  Hyprland, an X11 desktop) and your monitors' resolutions and scaling.
+- The text under the voice bar's buttons when a share fails or ends, a greyed button's tooltip,
+  and anything a tile says instead of a picture ("Waiting for video", "Waiting for key",
+  "Choose what to share in your desktop's dialog").
+- How the picture looks to the others: sharp or blurry, blocky, smooth or jerky, how long it
+  takes to appear after **Camera** or **Watch**, whether it freezes and for how long, and
+  whether lips match the voice.
+- How busy your computer is while you share (the CPU in Task Manager or `top`), and your
+  network (Wi-Fi or cable).
+
+The window shows no video statistics. If you can run the client headless as well (see
+[testing-harness.md](testing-harness.md#video)), its `video-stats` command prints the frame
+rates, bitrates, lost frames and keyframe requests of every stream; attach its output.
+
+Known limits of this test build:
+
+- Automatic tests send only generated test pictures between clients on one machine. Real
+  cameras, the Wayland portals of each desktop, X11 and Windows are checked by hand, so your
+  reports are how we find what differs between them.
+- Camera and screen sharing on **Windows** have not been tried on a real Windows desktop yet
+  (#220). Windows testers: please tell us whether they work at all.
+- No sound from a shared screen or app; videos you share play only on your computer.
+- Single windows can be shared only through the Wayland portal; on Windows and X11 you share a
+  whole monitor.
+- Screens are sent at 15 frames a second by default (Settings → Video, up to 30) and cameras at
+  720p and 30 fps, within the limits the server's admin sets.
+- On a network that loses packets, a picture freezes until the next full picture arrives;
+  more on this in [video-manual-test.md](video-manual-test.md#measurements).
+- No pop-out windows or picture-in-picture yet.
+
 ## What to Test
 
 Use HayChat as you would use any chat app, and keep an eye on these:
@@ -292,6 +355,7 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   **(edited)**, that resting on **(edited)** lists every version, that Esc cancels and your
   half-typed message comes back, and that **Delete message…** leaves "Message deleted" for
   everyone. Tell us if an edit or a delete ever shows on one computer and not on another.
+- **Video and screen sharing:** see [Video and Screen Sharing](#video-and-screen-sharing).
 - **Right-click menus:** right-click rooms, people, messages, the server buttons and the message
   box. Try copy, quote, mark as read and send message, and moving through a menu with the arrow
   keys, Enter and Esc.

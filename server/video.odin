@@ -596,8 +596,11 @@ videoMaybeSendBitrate :: proc(
 // ── The allocator (design 4.3) ───────────────────────────────────
 
 // One second of stream's ingress from the relay's published counters, then the loss ceiling:
-// above 5% lost over two seconds it falls by 15%, below 1% for five seconds it rises by 5%, each
-// step starting the windows over.
+// above 5% lost over two seconds it falls by 15% of what the stream may send now, below 1% for
+// five seconds it rises by 5%, each step starting the windows over. The ceiling is the loss's
+// limit only: the admin's cap limits the target (MainRouterState_videoAllocate), so a cap
+// lowered and raised again brings the target straight back (#212: it used to climb back 5% per
+// five seconds, over a minute from half the cap).
 @(private = "file")
 videoUpdateLossCeiling :: proc(stream: ^VideoStreamState, limits: common.VideoKindLimits) {
 	sample: VideoLossSample
@@ -630,7 +633,7 @@ videoUpdateLossCeiling :: proc(stream: ^VideoStreamState, limits: common.VideoKi
 		received, lost := window(stream, VIDEO_LOSS_DECREASE_WINDOW_SECONDS)
 		total := received + lost
 		if total > 0 && lost * 100 > total * VIDEO_LOSS_DECREASE_PERCENT {
-			stream.ceilingKbps = max(floor, stream.ceilingKbps * 85 / 100)
+			stream.ceilingKbps = max(floor, min(stream.ceilingKbps, limits.maxKbps) * 85 / 100)
 			stream.lossSamples = 0
 			return
 		}
@@ -669,8 +672,8 @@ MainRouterState_videoAllocate :: proc(
 			if readCounters {
 				videoUpdateLossCeiling(&stream, limits)
 			}
-			stream.ceilingKbps = clamp(stream.ceilingKbps, floor, limits.maxKbps)
-			stream.targetKbps = min(limits.maxKbps, stream.ceilingKbps)
+			stream.ceilingKbps = max(stream.ceilingKbps, floor)
+			stream.targetKbps = clamp(stream.ceilingKbps, floor, limits.maxKbps)
 			stream.paused = videoForwardedViewers(stream) == 0
 			if !stream.paused {
 				append(&active, &stream)

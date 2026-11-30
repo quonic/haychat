@@ -864,3 +864,29 @@ testVideoCanStartNamesTheReason :: proc(t: ^testing.T) {
 	state.voice.serverID = 0
 	state.voice.roomID = 0
 }
+
+// The screen settings cap a screen the settings open; a spec set with video-source (the
+// harness, a UI script) replaces them and is sent at its own size and rate (#212).
+@(test)
+testVideoUserLimitsYieldToASourceSpec :: proc(t: ^testing.T) {
+	state := testVideoState(413, 2)
+	defer State_deinit(&state)
+	maxWidth, maxHeight, maxFps := State_videoUserLimits(&state, .Screen)
+	assert(
+		maxWidth == 1920 && maxHeight == 1080 && maxFps == VIDEO_SCREEN_FPS_DEFAULT,
+		fmt.tprintf("expected the settings' 1080p at the default rate, got %dx%d@%d",
+			maxWidth, maxHeight, maxFps),
+	)
+	assert(
+		State_videoSetSourceSpec(&state, .Screen, "synthetic:screen:1920x1080@30"),
+		"expected the spec to parse",
+	)
+	maxWidth, maxHeight, maxFps = State_videoUserLimits(&state, .Screen)
+	assert(
+		maxWidth == 0 && maxHeight == 0 && maxFps == 0,
+		fmt.tprintf("expected no caps of the user's with a spec, got %dx%d@%d",
+			maxWidth, maxHeight, maxFps),
+	)
+	maxWidth, maxHeight, maxFps = State_videoUserLimits(&state, .Camera)
+	assert(maxWidth == 0 && maxFps == 0, "expected cameras never capped by the user here")
+}

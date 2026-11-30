@@ -643,6 +643,7 @@ VideoSender_step :: proc(sender: ^VideoSender) -> VideoStepResult {
 @(private = "file")
 videoSenderCaptureThread :: proc(data: rawptr) {
 	sender := (^VideoSender)(data)
+	common.setThreadName("hc-vcapture")
 	for !sync.atomic_load(&sender.stopping) {
 		switch VideoSender_captureOnce(sender, VIDEO_THREAD_POLL_MS) {
 		case .Captured, .RateLimited, .Paused, .NoFrame:
@@ -662,6 +663,7 @@ videoSenderCaptureThread :: proc(data: rawptr) {
 @(private = "file")
 videoSenderEncodeThread :: proc(data: rawptr) {
 	sender := (^VideoSender)(data)
+	common.setThreadName("hc-vencode")
 	for !sync.atomic_load(&sender.stopping) {
 		if !VideoCaptureMailbox_take(&sender.mailbox, &sender.encodePicture, VIDEO_THREAD_POLL_MS) {
 			continue

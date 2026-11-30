@@ -1264,8 +1264,10 @@ camera and one screen stream.
   The relay moves a viewer up only at a `LAYER_SYNC` frame and down at once.
 - **Targets.** Once a second and on every change, each stream's target starts at its kind's
   `maxKbps`; the stream's loss at the server (fragments missing from gaps in `frameNumber` and
-  `fragmentIndex`) lowers its ceiling by 15% above 5% over two seconds and raises it by 5% below
-  1% for five seconds; while `Σ target × viewers` (Low and Full) exceeds `maxTotalKbps`, every
+  `fragmentIndex`) lowers its ceiling to 85% of what the stream may send above 5% over two
+  seconds and raises it by 5% below 1% for five seconds, and the target is the lower of the
+  ceiling and the kind's cap (so a cap lowered and raised again brings the target straight
+  back); while `Σ target × viewers` (Low and Full) exceeds `maxTotalKbps`, every
   watched stream is scaled by one factor, never below its floor (camera 150 kbps, screen 300 kbps,
   or the kind's cap if lower). A sender hears a new `ServerVideoBitrate` when its target moves by
   more than 10%, `paused` flips or the caps change, at most once per 500 ms per stream.

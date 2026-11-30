@@ -526,15 +526,17 @@ State_videoOpenLocal :: proc(state: ^State, kind: common.VideoStreamKind) -> boo
 	return State_videoBeginStream(state, kind, source)
 }
 
-// The user's own caps for kind (0: none); the server's caps come with ServerVideoBitrate.
-@(private = "file")
+// The user's own caps for kind (0: none); the server's caps come with ServerVideoBitrate. A
+// source spec set with video-source (the harness, a UI script) replaces the screen settings
+// these come from, so its size and rate are sent as given (dev/video-measure.sh shares a
+// 30 fps screen whatever the profile's video_screen_fps says).
 State_videoUserLimits :: proc(
 	state: ^State,
 	kind: common.VideoStreamKind,
 ) -> (
 	maxWidth, maxHeight, maxFps: int,
 ) {
-	if kind == .Screen {
+	if kind == .Screen && len(state.video.local[kind].spec) == 0 {
 		settings := Config_videoScreenSettings(state.config)
 		maxWidth, maxHeight = videoScreenResolutionLimits(settings.resolution)
 		return maxWidth, maxHeight, settings.fps

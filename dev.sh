@@ -60,12 +60,13 @@ Usage: ./dev.sh <command> [args]
 Checks (each run uses fresh containers and a throwaway database):
   check                 compile checks and leak-checked test suites (./check.sh)
   live [--all|--harness|--admin|--access|--e2ee|--registration|--attachments|--edits|
-        --voice|--video|--ui|--sql|NAME...]
+        --voice|--video|--ui|--sql|--measure|NAME...]
                         live server + client proof against a throwaway database; --admin
                         runs the two-client admin proof, --access the room access proof,
                         --e2ee the encryption key proof, --registration the sign-up proof,
                         --attachments the file proof, --edits the message edit proof,
                         --voice the two-process voice proof, --video the video proof,
+                        --measure the video measurements (manual, never in ci),
                         --ui drives the real window offscreen (screenshots: see below)
   ci                    check, then live: exactly what Forgejo CI runs
 
@@ -338,6 +339,13 @@ run_snapshot_in_pod() {
 	if [[ -n "${HAYCHAT_LIVE_STEP_TIMEOUT_SECS:-}" ]]; then
 		run_args+=(-e "HAYCHAT_LIVE_STEP_TIMEOUT_SECS=$HAYCHAT_LIVE_STEP_TIMEOUT_SECS")
 	fi
+	# dev/video-measure.sh's window and relay viewer count (`live --measure`).
+	local name
+	for name in HAYCHAT_VIDEO_MEASURE_SECONDS HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS; do
+		if [[ -n "${!name:-}" ]]; then
+			run_args+=(-e "$name=${!name}")
+		fi
+	done
 
 	source_snapshot | podman run --rm -i --init --pod "$pod" \
 		"${db_args[@]}" "${run_args[@]}" "$(image_ref)" \

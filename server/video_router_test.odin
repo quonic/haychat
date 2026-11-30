@@ -1122,6 +1122,30 @@ testVideoRouterLossCeilingAndHysteresis :: proc(t: ^testing.T) {
 	defer VideoRouterTestDrain_deinit(&drain)
 	bitrate, _ = videoRouterTestBitrate(drain, 1)
 	assert(bitrate.targetKbps == 500, fmt.tprintf("expected the held cap sent, got %v", bitrate))
+	// The cap raised again brings back the loss ceiling at once, not 5% per five seconds (#212).
+	videoRouterTestAdvance(&h, 500 * time.Millisecond)
+	settings.camera.maxKbps = 1500
+	MainRouterState_videoApplySettings(&h.pm, &h.state, settings)
+	{
+		raised := videoRouterTestDrain(&h, two)
+		defer VideoRouterTestDrain_deinit(&raised)
+		bitrate, _ = videoRouterTestBitrate(raised, 1)
+		assert(
+			bitrate.targetKbps == 1338,
+			fmt.tprintf("expected the loss ceiling 1338 back at once, got %v", bitrate),
+		)
+	}
+	// Loss under a lower cap falls from what the stream may send, not from the ceiling above it.
+	videoRouterTestAdvance(&h, 500 * time.Millisecond)
+	settings.camera.maxKbps = 800
+	MainRouterState_videoApplySettings(&h.pm, &h.state, settings)
+	_, _ = second(&h, two, slot, &counters, 1000, 0)
+	bitrate, sentNow = second(&h, two, slot, &counters, 900, 150)
+	stream = &h.state.video.rooms[VIDEO_ROUTER_TEST_ROOM].streams[0]
+	assert(
+		stream.ceilingKbps == 680 && sentNow && bitrate.targetKbps == 680,
+		fmt.tprintf("expected 800 * 0.85 under the cap, got %d (%v)", stream.ceilingKbps, bitrate),
+	)
 }
 
 // ClientAdminSetVideoSettings: the shape checked by the router, the admin by the statement, then

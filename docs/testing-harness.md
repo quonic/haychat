@@ -580,12 +580,12 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 
 | Command | Result |
 | --- | --- |
-| `video-source camera\|screen SPEC` | What the next start of that kind opens: `pattern[:WxH[@FPS]]` (the test pattern, frame number readable after compression), `file:WxH[@FPS]:PATH` (raw I420, looped), `camera[:NAME]` (SDL's camera; never in scripts that run on a host with a real one), `screen:portal[@FPS]`, `screen:x11[:INDEX][@FPS]`, `screen:dxgi[:INDEX][@FPS]` (Windows; INDEX as in `--screen-check --list`, default the primary display). Any spec works for either kind (a pattern screen is how the proof shares a screen). Without one the GUI's settings decide (camera: `video_camera_*`; screen: the desktop's backend at `video_screen_fps`). The result echoes `kind` and `value`. |
+| `video-source camera\|screen SPEC` | What the next start of that kind opens: `pattern[:WxH[@FPS]]` (the test pattern, frame number readable after compression), `synthetic:camera\|screen[:WxH[@FPS]]` (measurement content: a webcam-like YUY2 picture with grain and a moving figure, default 1280x720, or a desktop-like BGRx picture with text, a scrolling terminal and a pointer, default 1920x1080; both carry the frame number and the capture time, see [Video Measurements](#video-measurements)), `file:WxH[@FPS]:PATH` (raw I420, looped), `camera[:NAME]` (SDL's camera; never in scripts that run on a host with a real one), `screen:portal[@FPS]`, `screen:x11[:INDEX][@FPS]`, `screen:dxgi[:INDEX][@FPS]` (Windows; INDEX as in `--screen-check --list`, default the primary display). Any spec works for either kind (a pattern screen is how the proof shares a screen). Without one the GUI's settings decide (camera: `video_camera_*`; screen: the desktop's backend at `video_screen_fps`); with one, the screen settings' resolution and rate caps do not apply either, so the spec's size and rate are sent as given (within the server's caps). The result echoes `kind` and `value`. |
 | `video-start camera\|screen` | Starts sharing in the voice room: the source opens, the stream is offered with `ClientVideoStart`, and it sends nothing until `video_bitrate` arrives (paused or not). `status` is `starting` (or `opening` while the portal's picker is open); a refusal arrives as `video_rejected`. Refused at once (`ok:false`) when not in voice, the server turned the kind off, the room's `share-camera`/`share-screen` grant is missing, the wrapper is not there, or the source does not open. |
 | `video-stop camera\|screen` | Stops sharing that kind (`ClientVideoStop`); the room's other voice sessions get `video_streams` without it. |
 | `video-watch USER_ID camera\|screen [low\|full]` | Watch: subscribes to that stream at once, `full` by default (cameras already arrive at `low` without asking, unless `video_receive_cameras` is off). The sender gets a keyframe request and the first frame this client receives is a keyframe. |
 | `video-unwatch USER_ID camera\|screen` | Stops receiving that stream (`off`). A stream nobody watches makes its sender pause (`video_bitrate` with `"paused":true`). |
-| `video-sink USER_ID camera\|screen pattern\|count\|file:PATH` | What that stream's decoded pictures are used for besides the frame store: `count` (the default), `pattern` (read the test pattern's frame number from each picture: `patternFirst`, `patternLast`, `patternCount`, `patternGaps`, `patternMissing`, `patternOutOfOrder`, `patternUnreadable` in `video-stats`), or `file:PATH` (append every picture as raw I420; the size is in `video-stats`). Kept for later voice sessions. |
+| `video-sink USER_ID camera\|screen pattern\|synthetic\|count\|file:PATH` | What that stream's decoded pictures are used for besides the frame store: `count` (the default), `pattern` (read the test pattern's frame number from each picture: `patternFirst`, `patternLast`, `patternCount`, `patternGaps`, `patternMissing`, `patternOutOfOrder`, `patternUnreadable` in `video-stats`), `synthetic` (a synthetic source's frame number into the same counters, and its capture time into the latency figures; setting it again starts the latency over), or `file:PATH` (append every picture as raw I420; the size is in `video-stats`). Kept for later voice sessions. |
 | `video-viewing ROOM_ID` | The room the main pane would show (0: none, such as a direct conversation). While it is not the voice room every subscription is sent as `paused` (V11), 500 ms after the change; the GUI's call area (V-E) calls the same action. |
 | `video-stats` | See [Video Stats](#video-stats). |
 | `video-settings [KEY=VALUE...]` | The server's video settings as this client last heard them (`settings`: `cameraEnabled`, `screenEnabled`, `maxStreamsPerRoom`, `maxStreamsPerServer`, `maxTotalKbps`, and per kind `maxKbps`, `maxWidth`, `maxHeight`, `maxFps`). With changes it sends the whole settings as an admin (`ClientAdminSetVideoSettings`): keys `camera`, `screen` (`on`/`off`), `room-streams`, `server-streams`, `total-kbps`, `camera-kbps`, `camera-width`, `camera-height`, `camera-fps`, `screen-kbps`, `screen-width`, `screen-height`, `screen-fps`. Values outside the server's bounds are an `ok:false` result; the answer is `admin_result` `video-settings`, and every session gets `video_settings`. A non-admin gets `protocol_error "Admin permission required"`. |
@@ -611,7 +611,10 @@ sealed and opened), `error` (why the last stream failed or ended), and:
 - `local`: per kind, `status` (`off`, `opening`, `starting`, `live`), `wanted`,
   `streamSessionID`, the server's `targetKbps`, `maxWidth`, `maxHeight`, `maxFps`, `paused`; the
   encoder's `width`, `height`, `encoderKbps` (the target it uses), `framesCaptured`,
-  `framesEncoded`, `keyframes`, `encodeErrors`; the network half's `framesSent`,
+  `framesEncoded`, `keyframes`, `encodeErrors`, `convertTotalUS` (the capture thread's
+  conversions to I420), `encodeTotalUS` and `encodeMaxUS` (wall-clock time of the encode
+  calls, libvpx's own threads working inside them), `framesReplaced` (captured pictures a
+  newer one replaced before the encoder took them); the network half's `framesSent`,
   `keyframesSent`, `fragmentsSent`, `bytesSent`, `sentKbps` (payload over the last second),
   `framesNoKey` (an encrypted room without a send key), `framesTooLarge`, `framesSealFailed`,
   `framesNotJoined`, `fragmentsFailed`, `paceWaits` and `paceWaitTotalMS` (the pacer held the
@@ -625,7 +628,10 @@ sealed and opened), `error` (why the last stream failed or ended), and:
   keyframe, or after a lost layer 1 frame), `decodeErrors`, `tooLarge`, `openFailures`,
   `notSealed`, `noKey`, `keyframeRequests`, `width`, `height`, `waitingForKeyframe`,
   `waitingForKey` (the sender's voice key is not held yet), `decoderUnavailable`, the pattern
-  sink's numbers and `sinkErrors`.
+  sink's numbers and `sinkErrors`, `decodeTotalUS` and `decodeMaxUS` (wall-clock time of the
+  decode calls), and with a `synthetic` sink `latencyCount`, `latencyMeanUS`, `latencyP50US`,
+  `latencyP95US` and `latencyMaxUS` (capture to decoded picture, in buckets of 250 µs; only on
+  one host, whose monotonic clock both clients read).
 - `network`: channel 3's `datagramsReceived`, `fragmentsDelivered`, `dropped` (by reason:
   `Malformed`, `Replayed`, `TooOld`, `BadTag`, `Inactive`, `FragmentMalformed`, `NotJoined`,
   `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `sendFailed`,
@@ -658,6 +664,20 @@ encrypted room A's camera opens for B and C, frames with a forged header fail to
 and after A removes C only B keeps decoding. It restores the server's video settings, also after
 a failure, and takes about 60 s. `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and
 `HAYCHAT_VIDEO_PROOF_LOSS` sets the injected loss.
+
+### Video Measurements
+
+`dev/video-measure.sh` (`./dev.sh live --measure`, #212; manual, never in CI) measures video
+between headless clients on one host with the synthetic sources: CPU per stream (per thread
+name from `/proc`: `hc-vcapture`, `hc-vencode` and libvpx's `vpx_enc_worker` at the sender,
+`hc-vreceive` and `vpx_tile_worker` at a viewer, `hc-network` in both and in the server, where
+it carries the relay), capture-to-decode latency from the marks, loss at 1, 5 and 10 %, the
+sent bitrate across a cap change, and the server at the default 100 Mbps budget with viewers
+that have no video library (they reassemble and report but decode nothing). The client threads
+are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s) and
+`HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS` the relay's viewers (12); `dev/tools/video-measure-report.py`
+works out the numbers. The results and what they say about the defaults are in
+[video-manual-test.md](video-manual-test.md#measurements).
 
 ## Encryption Keys
 
