@@ -54,6 +54,10 @@ main :: proc() {
 	if videoScreenCheckRequested(os.args[1:]) {
 		os.exit(videoScreenCheckMain(os.args[1:]))
 	}
+	// Any video source's capture check (video_capture_check.odin): no window, no server.
+	if videoCaptureCheckRequested(os.args[1:]) {
+		os.exit(videoCaptureCheckMain(os.args[1:]))
+	}
 	// Lists cameras and grabs frames from one (video_camera_probe.odin), no window.
 	if cameraProbeRequested(os.args[1:]) {
 		os.exit(cameraProbeMain(os.args[1:]))

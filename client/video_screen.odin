@@ -1,19 +1,25 @@
 package client
 
-// Screen sources (#89 design 8.2, #210): what the platform can share and the monitors SDL
-// knows, for the voice bar's Share screen button and its monitor picker (V-E), and the
+// Screen sources (#89 design 8.2, #210, #211): what the platform can share and the monitors
+// SDL knows, for the voice bar's Share screen button and its monitor picker (V-E), and the
 // screen:* specs of video_source.odin. The Linux backends are in video_screen_linux.odin
-// (screen:portal through the Wayland portal and PipeWire, screen:x11 through XShm);
-// elsewhere video_screen_other.odin refuses them.
+// (screen:portal through the Wayland portal and PipeWire, screen:x11 through XShm), the
+// Windows one in video_screen_dxgi.odin (screen:dxgi through DXGI Desktop Duplication, with
+// its platform-neutral parts in video_screen_dxgi_logic.odin); each refuses the others'
+// backends, and video_screen_other.odin refuses all of them elsewhere.
 //
-// Specs: screen:portal[@FPS] and screen:x11[:INDEX][@FPS], INDEX being the position in
-// videoScreenMonitors (default: the primary display), FPS the capture rate (default
-// VIDEO_SCREEN_FPS_DEFAULT; the user's video_screen_fps is what V-D passes).
+// Specs: screen:portal[@FPS], screen:x11[:INDEX][@FPS] and screen:dxgi[:INDEX][@FPS], INDEX
+// being the position in videoScreenMonitors on every platform (default: the primary display),
+// FPS the capture rate (default VIDEO_SCREEN_FPS_DEFAULT; the user's video_screen_fps is what
+// V-D passes).
 
 import "core:strconv"
 import "core:strings"
 import "vpx"
 import SDL "vendor:sdl3"
+
+// Why screen:dxgi does not open outside Windows.
+VIDEO_SCREEN_DXGI_WINDOWS_ONLY :: "screen:dxgi captures the screen on Windows only"
 
 // How this client shares a screen.
 VideoScreenBackend :: enum {
@@ -23,9 +29,12 @@ VideoScreenBackend :: enum {
 	Portal,
 	// X11: the client lists the monitors (videoScreenMonitors) and captures one.
 	X11,
+	// Windows: DXGI Desktop Duplication of one monitor (videoScreenMonitors), as for X11.
+	DXGI,
 }
 
-// One display as SDL reports it. On X11 the bounds are root window pixels.
+// One display as SDL reports it. On X11 the bounds are root window pixels; on Windows
+// desktop pixels, and handle is its HMONITOR (nil elsewhere), which screen:dxgi opens by.
 VideoScreenMonitor :: struct {
 	index:      int,
 	id:         SDL.DisplayID,
@@ -34,6 +43,7 @@ VideoScreenMonitor :: struct {
 	width:      int,
 	height:     int,
 	primary:    bool,
+	handle:     rawptr,
 	nameBuffer: [128]u8,
 	nameLength: int,
 }
@@ -48,30 +58,36 @@ videoParseScreenSpec :: proc(rest: string) -> (spec: VideoSourceSpec, ok: bool) 
 	fps := VIDEO_SCREEN_FPS_DEFAULT
 	if hasFPS != "" {
 		value, valueOK := strconv.parse_int(fpsText, 10)
-		if !valueOK || value < 1 || value > VIDEO_SOURCE_MAX_FPS {
+		if !valueOK || value < 1 || value > VIDEO_SOURCE_MAX_FPS || fpsText[0] == '+' {
 			return {}, false
 		}
 		fps = value
 	}
 	backend, colon, indexText := strings.partition(body, ":")
+	kind: VideoSourceKind
 	switch backend {
 	case "portal":
+		// The desktop's picker chooses: no index.
 		if colon != "" {
 			return {}, false
 		}
 		return {kind = .ScreenPortal, fps = fps, display = -1}, true
 	case "x11":
-		display := -1
-		if colon != "" {
-			value, valueOK := strconv.parse_int(indexText, 10)
-			if !valueOK || value < 0 || value > 63 {
-				return {}, false
-			}
-			display = value
-		}
-		return {kind = .ScreenX11, fps = fps, display = display}, true
+		kind = .ScreenX11
+	case "dxgi":
+		kind = .ScreenDXGI
+	case:
+		return {}, false
 	}
-	return {}, false
+	display := -1
+	if colon != "" {
+		value, valueOK := strconv.parse_int(indexText, 10)
+		if !valueOK || value < 0 || value > 63 || indexText[0] == '+' {
+			return {}, false
+		}
+		display = value
+	}
+	return {kind = kind, fps = fps, display = display}, true
 }
 
 // videoScreenMonitors lists SDL's displays in SDL's order, and names SDL's video driver
@@ -122,6 +138,13 @@ videoScreenMonitors :: proc(
 		if name := SDL.GetDisplayName(ids[index]); name != nil {
 			monitor.nameLength = copy(monitor.nameBuffer[:], string(name))
 		}
+		when ODIN_OS == .Windows {
+			monitor.handle = SDL.GetPointerProperty(
+				SDL.GetDisplayProperties(ids[index]),
+				SDL.PROP_DISPLAY_WINDOWS_HMONITOR_POINTER,
+				nil,
+			)
+		}
 		append(&monitors, monitor)
 	}
 	return monitors, driver, true
@@ -153,9 +176,10 @@ videoScreenPickMonitor :: proc(
 }
 
 // videoOpenScreenSpec opens a screen:* spec with the default options (the session bus, no
-// restore token, the cursor drawn in). V-D opens the portal through videoOpenScreenPortal
-// instead, to pass the profile's restore token and keep the new one. errorText is in the
-// temp allocator when it is not a literal.
+// restore token, the cursor drawn in). Call it on the thread that owns SDL's video (the
+// window's, or the harness's main thread): X11 and DXGI find their monitor through SDL. V-D
+// opens the portal through videoOpenScreenPortal instead, to pass the profile's restore token
+// and keep the new one. errorText is in the temp allocator when it is not a literal.
 videoOpenScreenSpec :: proc(
 	spec: VideoSourceSpec,
 	paced: bool,
@@ -184,20 +208,32 @@ videoOpenScreenSpec :: proc(
 			errorText = strings.clone(VideoScreenOpenResult_error(&result), context.temp_allocator)
 		}
 		return
+	case .ScreenDXGI:
+		result: VideoScreenOpenResult
+		source, ok = videoOpenScreenDXGI(
+			{display = spec.display, fps = spec.fps, paced = paced},
+			&result,
+			allocator,
+		)
+		if !ok {
+			errorText = strings.clone(VideoScreenOpenResult_error(&result), context.temp_allocator)
+		}
+		return
 	}
 	return {}, false, "not a screen source"
 }
 
 VideoScreenOpenStatus :: enum {
 	Opened,
-	// This system cannot share that way (no portal, no PipeWire, no X11, another platform).
+	// This system cannot share that way (no portal, no PipeWire, no X11, no DXGI output,
+	// another platform).
 	Unavailable,
 	// The user closed the desktop's picker, or the open was cancelled: not an error to show.
 	Cancelled,
 	Failed,
 }
 
-// What a screen source is showing (the portal says; X11 always shares a monitor).
+// What a screen source is showing (the portal says; X11 and DXGI always share a monitor).
 VideoScreenSourceType :: enum {
 	Monitor,
 	Window,
@@ -268,6 +304,15 @@ VideoScreenX11Options :: struct {
 	drawCursor:  bool,
 }
 
+VideoScreenDXGIOptions :: struct {
+	// The index in videoScreenMonitors (-1: the primary display).
+	display: int,
+	// The most pictures a second (an unchanged desktop is repeated every
+	// VIDEO_DXGI_IDLE_REPEAT_MS instead); 0 is VIDEO_SCREEN_FPS_DEFAULT.
+	fps:     int,
+	paced:   bool,
+}
+
 VideoScreenRect :: struct {
 	x:      int,
 	y:      int,
@@ -281,7 +326,7 @@ VideoScreenStats :: struct {
 	// change in time).
 	frames:           u64,
 	repeated:         u64,
-	// New pictures captured (X11: grabs; portal: copied out of PipeWire).
+	// New pictures captured (X11: grabs; portal: copied out of PipeWire; DXGI: desktop updates).
 	captured:         u64,
 	width:            int,
 	height:           int,

@@ -69,6 +69,24 @@ videoScreenX11Available :: proc() -> (available: bool, reason: string) {
 	return true, ""
 }
 
+// screen:dxgi is Windows only (video_screen_dxgi.odin).
+videoScreenDXGIAvailable :: proc() -> (available: bool, reason: string) {
+	return false, VIDEO_SCREEN_DXGI_WINDOWS_ONLY
+}
+
+videoOpenScreenDXGI :: proc(
+	options: VideoScreenDXGIOptions,
+	result: ^VideoScreenOpenResult,
+	allocator := context.allocator,
+) -> (
+	source: VideoSource,
+	ok: bool,
+) {
+	result^ = {}
+	VideoScreenOpenResult_fail(result, .Unavailable, VIDEO_SCREEN_DXGI_WINDOWS_ONLY)
+	return {}, false
+}
+
 @(private = "file")
 cloneTemp :: proc(text: string) -> string {
 	copied := make([]u8, len(text), context.temp_allocator)
