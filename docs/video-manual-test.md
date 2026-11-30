@@ -2,15 +2,15 @@
 
 For maintainers. What CI cannot cover of video (#89): real cameras, screens, desktops and
 compositors, monitors and display modes, the Windows secure desktop, SDL's camera drivers, and
-(later, V-I) CPU per stream and glass-to-glass latency. CI covers the codec, the engine and
+the measurements (CPU per stream, latency, loss, bitrate, the relay) behind the defaults. CI covers the codec, the engine and
 the sources' logic without devices (`client/video_test.odin`, `client/video_camera_test.odin`,
 `client/vpx/vpx_test.odin`, `client/screencast`, `client/video_screen_test.odin`,
 `client/video_screen_dxgi_test.odin`), and `odin check client -target:windows_amd64` in
 `./check.sh` builds the Windows sources. The design is
 `docs/plan/2026-11-29-video-and-screen-sharing.md`, sections 7, 8 and 11.3.
 
-This page has the camera (V-F, #209), the screen diagnostics, and screen sharing on Linux
-(V-G, #210) and on Windows (V-H, #211). The measurements (V-I, #212) add their section. Every
+This page has the camera (V-F, #209), the screen diagnostics, screen sharing on Linux
+(V-G, #210) and on Windows (V-H, #211), and the [measurements](#measurements) (V-I, #212). Every
 check here runs without a server; sharing through one is `dev/video-proof.sh` with a pattern
 source (`./dev.sh live --video`).
 
@@ -314,3 +314,157 @@ checks done and what differed from the table.
   sender's `maxWidth`/`maxHeight`, `fps` the source's rate; the server's caps win.
 - A source that ends returns `EndOfStream` (the user stopped sharing; the reason is in
   `VideoSource_lastError`) or `Error`; V-D sends `ClientVideoStop` and shows the reason.
+
+## Measurements
+
+`./dev.sh live --measure` (`dev/video-measure.sh`, #212; manual, never in CI) measures video
+between headless clients through a real server on one host, with the server and the clients
+built `-o:speed` as released. It needs only podman and takes about ten minutes, most of it
+building. Run it after changing the codec wrapper, the engine, the relay or a video default,
+and add a row here.
+
+What it sends: the synthetic sources (`client/video_synthetic.odin`), not the flat test
+pattern, which VP9 codes in a few hundred bytes a frame.
+
+- `synthetic:camera:1280x720@30` is YUY2 like a webcam: a detailed background, a textured
+  figure drifting across it, and grain on every pixel of every frame.
+- `synthetic:screen:1920x1080@15` and `@30` are BGRx like a desktop capture: windows of
+  text-like glyphs, a terminal scrolling four lines a second, and a moving pointer.
+
+Both carry their frame index and the capture time (the host's monotonic clock) in luma marks.
+The viewer's `video-sink … synthetic` reads them back from each decoded picture.
+
+How to read the numbers:
+
+- **CPU** is in % of one core over a 20 s window, from `/proc/PID/task/*/stat` grouped by
+  thread name. At the sender, *capture* is `hc-vcapture`. With the synthetic sources this is
+  mostly drawing the picture, so *convert* (libyuv's conversion to I420, timed on that thread)
+  is the part a real source shares. *Encode* is `hc-vencode` plus libvpx's `vpx_enc_worker`
+  threads; sealing, fragmenting and pacing are on the encode thread too. At a viewer, *receive*
+  is `hc-vreceive` (reassembly, decode) plus libvpx's `vpx_tile_worker` threads. *Network* is
+  the network worker's increase over the idle window; it opens the datagrams.
+- **Latency** runs from the moment the source drew the picture to the moment the viewer's
+  decoder put it out: p50 / p95 / max over the window. It leaves out a real camera's exposure
+  and transfer, the GUI's redraw (up to one frame at the stream's rate) and the display.
+- **Encode** is the wall-clock time of one encode call, libvpx's threads working inside it.
+
+### 2026-11-30, `video-measure` branch (main 7fa6c1a plus #212)
+
+Machine: AMD Ryzen Threadripper 7960X (24 cores, 48 threads, up to 5.3 GHz, frequency scaling
+on), 125 GiB, Fedora 45 host on Linux 7.3.6, clients and server in the Fedora 44 dev image
+(libvpx 1.15.0, libyuv from 2026-02-13, Odin dev-2026-10:b76605b). Server and clients ran on
+the host's loopback in one podman pod. Server settings were the V12 defaults.
+
+**Streams** (one sender, one viewer; the camera also with three viewers):
+
+| Stream | Sent | Encode | Convert | Sender CPU: capture / encode | Decode | Viewer CPU: receive | Latency p50 / p95 / max | Server network thread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Camera 1280x720@30, 1 viewer | 29.9 fps, 1494 kbps (target 1500) | 15.6 ms | 0.12 ms | 4.4 / 20.4 % | 0.75 ms | 6.8 % | 20 / 24 / 27 ms | +0.2 % |
+| Camera 1280x720@30, 3 viewers | 30.0 fps, 1504 kbps | 15.7 ms | 0.12 ms | 4.5 / 20.9 % | 0.76 · 0.82 · 0.84 ms | 7.0 · 7.2 · 7.3 % | 20 / 24 / 30 · 20 / 23 / 28 · 20 / 23 / 27 ms | +0.3 % |
+| Screen 1920x1080@15, 1 viewer | 15.0 fps, 2651 kbps (target 3000) | 23.5 ms | 0.67 ms | 1.1 / 13.3 % | 1.65 ms | 6.6 % | 39 / 46 / 48 ms | +0.3 % |
+| Screen 1920x1080@30, 1 viewer | 29.9 fps, 2952 kbps (target 3000) | 8.1 ms | 0.69 ms | 2.2 / 20.3 % | 1.25 ms | 10.6 % | 8 / 28 / 32 ms | +0.4 % |
+
+- A 720p camera costs its sender about a fifth of a core to encode. Each viewer needs about 7 %
+  to receive and decode it at Full, and three viewers cost the sender nothing more. The
+  network workers stay under 0.2 % at both ends.
+- The encode call's wall-clock time, not the encoder's CPU, sets the latency. In a tight loop
+  a 720p frame takes 2 ms (the sweep below); in a call it takes 15.6 ms at 30 fps and 23.5 ms
+  for a 1080p screen at 15 fps. Between frames, libvpx's four threads sleep and wake on
+  down-clocked cores. The busier 30 fps screen has 8.1 ms calls and the lowest latency.
+  Capture to decoded picture is about 20 ms for the camera and 40 ms for a 15 fps screen.
+- A screen at 15 fps leaves part of its 3000 kbps unused on this content (2651 kbps).
+
+**cpu-used** (`HAYCHAT_VIDEO_SWEEP=1 odin test client -o:speed
+-define:ODIN_TEST_NAMES=client.testVideoSweepCpuUsed` with `HAYCHAT_VIDEO_LIBRARY` set,
+`client/video_sweep_test.odin`): six seconds of each synthetic source encoded in a loop.
+Encoder CPU per frame is the process's time minus what drawing the source takes; PSNR is
+luma, decoded against the source, the marks left out.
+
+| Content, target | cpu-used 5 | 6 | **7** | **8** | 9 |
+| --- | --- | --- | --- | --- | --- |
+| Camera 720p30, 1500 kbps | 12.6 ms, 41.42 dB | 8.1 ms, 41.33 dB | **6.4 ms, 41.31 dB**, keyframe 14.3 KB | 5.6 ms, 41.15 dB, keyframe 17.6 KB | 4.5 ms, 41.08 dB |
+| Camera 720p30, 750 kbps | 9.2 ms, 39.63 dB | 6.9 ms, 39.52 dB | **4.9 ms, 39.41 dB**, keyframe 11.2 KB | 3.8 ms, 39.08 dB, keyframe 13.5 KB | 3.3 ms, 39.08 dB |
+| Screen 1080p15, 3000 kbps | 18.8 ms, 33.89 dB | 13.5 ms, 33.13 dB | 10.8 ms, 32.16 dB | **9.9 ms, 32.23 dB** | 8.9 ms, 31.60 dB |
+| Screen 1080p30, 3000 kbps | 18.7 ms, 34.21 dB | 11.4 ms, 33.57 dB | 8.6 ms, 33.08 dB | **8.1 ms, 32.88 dB** | 7.2 ms, 32.27 dB |
+
+**Loss** (the camera and the 15 fps screen to viewer B, which drops that share of its video
+datagrams, uniformly, for 20 s; then none):
+
+| Stream | Loss | Decoded | Frames lost | Keyframes received | Keyframe requests sent / heard | Mean layer | Waiting for a keyframe | Longest freeze | Back at the top layer |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Camera 720p30 | 1 % | 8.3 fps | 25 | 10 | 11 / 11 | 0.4 | 20 % | 1 s | 10 s |
+| Camera 720p30 | 5 % | 1.3 fps | 76 | 4 | 21 / 22 | 0.2 | 90 % | 5 s | 11 s |
+| Camera 720p30 | 10 % | 0.3 fps | 98 | 0 | 22 / 23 | 0.1 | 100 % | 19 s | 13 s |
+| Screen 1080p15 | 1 % | 1.5 fps | 25 | 4 | 16 / 18 | 0.1 | 60 % | 7 s | 12 s |
+| Screen 1080p15 | 5 % | 0.1 fps | 71 | 0 | 21 / 23 | 0.2 | 100 % | 19 s | 12 s |
+| Screen 1080p15 | 10 % | 0.2 fps | 85 | 0 | 21 / 23 | 0.2 | 100 % | 19 s | 11 s |
+
+- Keyframe requests alone do not carry video over a lossy link. Losing one fragment of a base
+  layer frame loses every frame until the next keyframe, and the keyframe must arrive whole:
+  about 12 fragments for the camera and about 100 for a screen. At 1 % the camera falls from 30
+  to 8 fps. At 5 % it is frozen 90 % of the time. A screen is mostly frozen already at 1 %. The server's
+  coalescing works (one request a second per stream). After the loss stops, the picture
+  returns at the next keyframe and the top layer about 10 to 13 s later (two 5 s steps of the
+  router's layer choice). This is the case for NACK (the follow-up in design 13).
+- The loss is uniform. Real Wi-Fi loss comes in bursts, which may hurt less per lost packet
+  and more per burst.
+
+**Bitrate** (an admin sets the kind's cap to half for 15 s, then back; `sentKbps` once a second):
+
+| Stream | Target | Within 15 % after | Sent afterwards: mean (min–max) |
+| --- | --- | --- | --- |
+| Camera 720p30 | 1500 kbps | 0 s | 1506 (1096–1958) kbps |
+| Camera 720p30 | 750 kbps | 2 s | 763 (561–1029) kbps |
+| Camera 720p30 | 1500 kbps again | 2 s | 1511 (1379–1691) kbps |
+| Screen 1080p30 | 3000 kbps | 1 s | 2899 (1870–3789) kbps |
+| Screen 1080p30 | 1500 kbps | 2 s | 1941 (1526–3127) kbps |
+| Screen 1080p30 | 3000 kbps again | 2 s | 3000 (2156–4346) kbps |
+
+- The camera follows its target within 2 s and holds it within 2 % on average. A screen at half
+  its cap overshoots by about 30 %: scrolling text at 1080p30 needs more than 1500 kbps, and
+  libvpx's screen mode lets frames run over. The relay's per-stream bucket (1.5 × the target)
+  allowed it here (no drops).
+- The first run found a bug. The allocator clamped the loss ceiling to the cap, so after the
+  cap went back up the target climbed 5 % every five seconds: the camera was still at 789 kbps
+  15 s after its 1500 kbps cap returned. Since #212 the cap limits the target, not the loss
+  ceiling, and the target comes straight back (`server/video.odin`, the third row).
+
+**Relay** (A and B each share a 720p30 camera and a 1080p30 screen. Twelve viewers without the
+video library watch all four at Full: they reassemble and report but decode nothing, so one
+host can run them. Requested egress is 108 Mbps against the 100 Mbps budget.)
+
+- The viewers received 11,596 datagrams and 104.6 Mbps of payload a second, and every stream
+  stayed at the top layer. The server's network thread (ENet, the voice and video relays) used
+  6.1 % of a core, and the whole process 0.2 % more. V-B's relay benchmark (about 686,000
+  datagrams a second at `-o:speed`) puts the forwarding itself under 2 % of a core; ENet's
+  sends are the rest.
+- The budget was exceeded by about 5 %. Scaling 108 Mbps into 100 lowers each target by 7.4 %.
+  The allocator tells a sender only when its target moves by more than 10 % (design 4.3,
+  step 5), so the senders kept 1500 and 3000 kbps. A budget is therefore held to within 10 %.
+
+### What the numbers say about the defaults
+
+No default changes; the measurements support all of them.
+
+- **Camera 1280×720, 30 fps, 1500 kbps** (V12, and the client's 720p30): sent at the target with
+  a fifth of a fast core to encode and 7 % per viewer to decode. A laptop core is two to three
+  times slower, which still leaves room for a camera and a screen together.
+- **Screen 1920×1080, 30 fps, 3000 kbps** (V12) with the client's `video_screen_fps` 15: at 15 fps
+  the encoder needs two thirds of the 30 fps CPU (13 % against 20 %) and gives each frame twice
+  the bits, which suits text. 30 fps stays available in Settings → Video and within the
+  server's cap.
+- **cpu-used 7 for cameras, 8 for screens**: for the camera, 7 is the knee. 6 costs 27 % more
+  CPU for 0.02 dB, and 8 saves 13 % but makes keyframes 24 % larger, which hurts under loss
+  (above). For screens, 7 and 8 are within 0.2 dB, with 8 slightly cheaper. 6 gains 0.7 to
+  0.9 dB for 35 to 40 % more CPU, which is worth trying with real desktops before changing.
+- **10 streams per room, 32 per server, 100 Mbps total**: 100 Mbps cost the relay 6 % of a core
+  here. Ten 720p cameras at Full would cost a viewer about 70 % of a core to decode. The grid
+  shows small tiles at Low (the base layer, a quarter of the frames), so ten cameras are
+  realistic.
+
+What the numbers leave open (follow-ups listed in #212's pull request):
+
+- recovery from loss (NACK);
+- the encode call's wall-clock time on lightly loaded cores (fewer encoder threads);
+- the budget's 10 % slack;
+- the same runs on a laptop and on Windows (#220).

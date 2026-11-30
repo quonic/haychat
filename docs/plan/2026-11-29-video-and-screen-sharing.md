@@ -1,5 +1,17 @@
 # HayChat: video and screen sharing in voice rooms (#89) (2026-11-29)
 
+> **Status (2026-11-30).** This is the design as written before the round; it is a historical
+> record and is not kept up to date. Every package has merged: V-A wire and transport #213
+> (protocol 36), V-B server #218 (migration 20: the settings took the number after V-A's
+> migration 19), V-C codec and engine #214, V-D client networking and harness #219, V-E UI
+> #221, V-F camera #216, V-G Linux screen capture #217, V-H Windows screen capture #215, and
+> V-I measurements and docs (#212, its pull request). The measurements and the defaults they
+> support are in `docs/video-manual-test.md` (Measurements). Section 13's follow-ups, and those
+> the packages found, are filed as issues from the list in V-I's pull request; the Windows
+> runs still to do are #220. The behaviour as built is described in `docs/protocol.md`
+> (Video), `client/AGENTS.md` (Video Engine, Video Networking and State, Video UI),
+> `server/AGENTS.md` (Video) and `docs/user-guide.md`.
+
 `main` is at protocol 35 and schema migration 18. Voice rooms carry Opus audio on ENet channel 2
 through the server's network-thread relay, end-to-end encrypted in encrypted rooms (protocol
 21). This document designs camera video and screen sharing on top of voice: wire format and

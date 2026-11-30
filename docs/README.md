@@ -4,8 +4,8 @@
 
 | Document | For |
 | --- | --- |
-| [tester-guide.md](tester-guide.md) | Testers: getting the client, connecting, what to try, and reporting problems |
-| [user-guide.md](user-guide.md) | Every screen and control of the client: settings, server settings, connection status, context menus, files (attaching, saving, encryption), voice, and administration (removing files, storage) |
+| [tester-guide.md](tester-guide.md) | Testers: getting the client, connecting, voice, video and screen sharing, what to try, and reporting problems |
+| [user-guide.md](user-guide.md) | Every screen and control of the client: settings, server settings, connection status, context menus, files (attaching, saving, encryption), voice, video and screen sharing, and administration (removing files, storage) |
 | [client-configuration.md](client-configuration.md) | The client's `config.json`: where it lives and every key |
 | [voice-linux-audio.md](voice-linux-audio.md) | Linux: echo cancellation and noise suppression for voice through PipeWire (WebRTC echo canceller, WirePlumber smart filters, RNNoise, DeepFilterNet, EasyEffects) |
 
@@ -26,9 +26,9 @@
 | [AGENTS.md](../AGENTS.md), [client/AGENTS.md](../client/AGENTS.md), [server/AGENTS.md](../server/AGENTS.md) | Project conventions and component internals, written for coding agents and useful to anyone changing the code |
 | [protocol.md](protocol.md) | Transport encryption, what each protocol version added, attachments (transfers, files on messages, the encrypted file format, moderation, lifecycle), and the end-to-end encryption primitives in `common/e2ee.odin` |
 | [server-networking.md](server-networking.md) | The server's threads, IPC queues, and network loop |
-| [testing-harness.md](testing-harness.md) | The headless client (`client --headless`), voice and attachment test commands, GUI automation (`client --ui-script`), and the live proofs (`./dev.sh live --admin`, `--registration`, `--attachments`, …) |
+| [testing-harness.md](testing-harness.md) | The headless client (`client --headless`), voice, video and attachment test commands, GUI automation (`client --ui-script`), and the live proofs (`./dev.sh live --admin`, `--registration`, `--attachments`, …) |
 | [voice-manual-test.md](voice-manual-test.md) | Measuring voice on real audio devices with PipeWire, and the Windows voice, link hand-off and URL scheme checklist |
-| [video-manual-test.md](video-manual-test.md) | Video on real devices and desktops: the camera probe (`client --camera-probe`) and virtual PipeWire cameras (`dev/video-camera-check.sh`), screen sharing through the Wayland portal (GNOME, KDE, wlroots), on X11 and on Windows through DXGI (`client --screen-check`, `client --video-capture-check`, the private-PipeWire container check), and the checklists for each |
+| [video-manual-test.md](video-manual-test.md) | Video on real devices and desktops: the camera probe (`client --camera-probe`) and virtual PipeWire cameras (`dev/video-camera-check.sh`), screen sharing through the Wayland portal (GNOME, KDE, wlroots), on X11 and on Windows through DXGI (`client --screen-check`, `client --video-capture-check`, the private-PipeWire container check), the checklists for each, and the measurements (`dev/video-measure.sh`: CPU per stream, latency, loss, bitrate and the relay) with the numbers behind the defaults |
 | [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) | Third-party code, libraries and fonts in each release artifact, with their licences |
 
 ## Plans and History
@@ -50,4 +50,4 @@ describe the current state.
 | [plan/2026-11-19-file-attachments.md](plan/2026-11-19-file-attachments.md) | File attachments design: storage, transfer, access checks, client-side encryption, moderation (#118; F1-F5, protocols 26-28), with the round's status and follow-ups |
 | [plan/2026-11-19-message-edit-delete.md](plan/2026-11-19-message-edit-delete.md) | Editing and deleting messages: signed edits and deletes, tombstones, edit history, admin moderation (#76; M1-M3) |
 | [plan/2026-11-25-wasapi-communications-capture.md](plan/2026-11-25-wasapi-communications-capture.md) | Spike: Windows capture in the communications category (WASAPI), the `wasapi-probe` tool, and the no double processing rules for the in-app noise suppression and echo canceller (#172) |
-| [plan/2026-11-29-video-and-screen-sharing.md](plan/2026-11-29-video-and-screen-sharing.md) | Video and screen sharing in voice rooms: wire and transport, the SFU relay, admin limits and bandwidth adaptation, encryption, capture, the VP9 codec wrapper, the client engine and placements-based UI (#89; V-A to V-I) |
+| [plan/2026-11-29-video-and-screen-sharing.md](plan/2026-11-29-video-and-screen-sharing.md) | Video and screen sharing in voice rooms: wire and transport, the SFU relay, admin limits and bandwidth adaptation, encryption, capture, the VP9 codec wrapper, the client engine and placements-based UI (#89; V-A to V-I, all merged: see its status note) |
