@@ -673,3 +673,25 @@ testUIScriptParsesVideoCommands :: proc(t: ^testing.T) {
 	assert(!State_videoSetSourceSpec(&state, .Camera, "bogus"), "expected a bad spec refused")
 	assert(state.video.local[.Camera].spec == "pattern:320x180@10", "expected the old one kept")
 }
+
+// The caption and the stage's hint sit on the picture as drawn (#212): a letterboxed picture's
+// own rectangle, the tile when the picture is too narrow for a name, never outside the tile.
+@(test)
+testVideoCaptionAreaFollowsTheDrawnPicture :: proc(t: ^testing.T) {
+	tile := ui.Rect{0, 0, 1000, 400}
+	// A 16:9 picture fitted into a wide stage: pillarboxed, 711 wide.
+	drawn := ui.Rect{144, 0, 711, 400}
+	area := videoCaptionArea(tile, drawn, 120)
+	assert(area == drawn, fmt.tprintf("expected the drawn picture, got %v", area))
+	// A tall picture narrower than the minimum: the tile's width, the picture's height.
+	tall := ui.Rect{460, 0, 80, 400}
+	area = videoCaptionArea(tile, tall, 120)
+	assert(area == ui.Rect{0, 0, 1000, 400}, fmt.tprintf("expected the tile's width, got %v", area))
+	// Rounding past the tile is cut off.
+	over := ui.Rect{-1, 50, 1002, 300}
+	area = videoCaptionArea(tile, over, 120)
+	assert(area == ui.Rect{0, 50, 1000, 300}, fmt.tprintf("expected it in the tile, got %v", area))
+	// Nothing left: the tile.
+	area = videoCaptionArea(tile, ui.Rect{2000, 0, 10, 10}, 0)
+	assert(area == tile, fmt.tprintf("expected the tile for a picture outside it, got %v", area))
+}

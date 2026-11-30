@@ -30,6 +30,8 @@ VIDEO_PICKER_WIDTH :: 420
 VIDEO_PREVIEW_WIDTH :: 360
 // Drawn on the focused stage, so the way back is visible.
 VIDEO_STAGE_HINT :: "Click or press Esc for the grid"
+// Behind text drawn over a picture: the caption bar, and on the stage the hint.
+VIDEO_LABEL_BACKDROP :: ui.Color{0, 0, 0, 150}
 
 // Draws the call area into area for roomID: the room's tiles in the layout the user chose.
 viewCallArea :: proc(
@@ -112,6 +114,10 @@ viewVideoTile :: proc(
 	radius := ui.dp(ctx, ctx.theme.cornerRadius)
 	ui.fillRoundedRect(ctx, r, radius, ctx.theme.surface)
 	picture := ui.shrink(r, ui.dp(ctx, 1))
+	// Where the caption and the hint go: the picture as drawn. A letterboxed picture (the
+	// stage, a screen) is narrower or shorter than its tile, and text in the black bars beside
+	// it would sit on no backdrop while the picture's own edge runs under it.
+	shown := picture
 	if tile.needsWatch {
 		ui.fillRect(ctx, picture, ctx.theme.elevated)
 		buttonW := min(ui.dp(ctx, VIDEO_WATCH_BUTTON_WIDTH), picture.w - ui.dp(ctx, 8))
@@ -139,13 +145,16 @@ viewVideoTile :: proc(
 		if key.kind == .Screen || placement.kind == .Stage {
 			fit = .Fit
 		}
-		_ = viewVideoSurface(ctx, cache, picture, key, fit, tile.note, tile.fps)
+		surface := viewVideoSurface(ctx, cache, picture, key, fit, tile.note, tile.fps)
+		if surface.hasPicture && fit == .Fit {
+			shown = videoCaptionArea(picture, surface.target, ui.dp(ctx, VIDEO_WATCH_BUTTON_WIDTH))
+		}
 	}
 
-	// The caption along the bottom: name, then mute or deafen.
-	captionH := min(ui.dp(ctx, VIDEO_TILE_CAPTION_HEIGHT), r.h / 3)
-	caption := ui.Rect{picture.x, picture.y + picture.h - captionH, picture.w, captionH}
-	ui.fillRect(ctx, caption, ui.Color{0, 0, 0, 150})
+	// The caption along the bottom of the picture: name, then mute or deafen.
+	captionH := min(ui.dp(ctx, VIDEO_TILE_CAPTION_HEIGHT), shown.h / 3)
+	caption := ui.Rect{shown.x, shown.y + shown.h - captionH, shown.w, captionH}
+	ui.fillRect(ctx, caption, VIDEO_LABEL_BACKDROP)
 	text := ui.shrinkXY(caption, ui.dp(ctx, 6), 0)
 	marks := ""
 	if tile.deafened {
@@ -163,10 +172,10 @@ viewVideoTile :: proc(
 		hintW := ui.textSize(ui.textGet(ctx, 0, .Regular, VIDEO_STAGE_HINT)).x
 		hintW += ui.dp(ctx, 12)
 		hintH := ui.lineHeight(ctx) + ui.dp(ctx, 4)
-		hint := ui.Rect{picture.x + ui.dp(ctx, 6), picture.y + ui.dp(ctx, 6), hintW, hintH}
-		if hint.w < picture.w && hint.h * 3 < picture.h {
-			ui.fillRoundedRect(ctx, hint, ui.dp(ctx, 4), ui.Color{0, 0, 0, 150})
-			ui.label(ctx, hint, VIDEO_STAGE_HINT, ctx.theme.fgMuted, align = .Center)
+		hint := ui.Rect{shown.x + ui.dp(ctx, 6), shown.y + ui.dp(ctx, 6), hintW, hintH}
+		if hint.w < shown.w && hint.h * 3 < shown.h {
+			ui.fillRoundedRect(ctx, hint, ui.dp(ctx, 4), VIDEO_LABEL_BACKDROP)
+			ui.label(ctx, hint, VIDEO_STAGE_HINT, ctx.theme.fg, align = .Center)
 		}
 	}
 	if tile.speaking {
@@ -191,6 +200,26 @@ viewVideoTile :: proc(
 		)
 	}
 	return
+}
+
+// Where a tile's caption and hint go when its picture is letterboxed into picture at drawn:
+// the drawn picture, unless it is narrower than minWidth (a tall picture on a wide stage),
+// when the caption keeps the tile's width so the name still fits. Pure.
+videoCaptionArea :: proc(picture, drawn: ui.Rect, minWidth: f32) -> ui.Rect {
+	shown := drawn
+	if shown.w < minWidth {
+		shown.x = picture.x
+		shown.w = picture.w
+	}
+	// Never outside the tile (rounding).
+	left := max(shown.x, picture.x)
+	top := max(shown.y, picture.y)
+	right := min(shown.x + shown.w, picture.x + picture.w)
+	bottom := min(shown.y + shown.h, picture.y + picture.h)
+	if right - left < 1 || bottom - top < 1 {
+		return picture
+	}
+	return ui.Rect{left, top, right - left, bottom - top}
 }
 
 // The Share screen monitor picker (X11 and Windows): a dialog listing videoScreenMonitors.
