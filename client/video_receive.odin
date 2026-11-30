@@ -38,6 +38,7 @@ package client
 import "../common"
 import "base:runtime"
 import "core:crypto"
+import "core:math"
 import "core:os"
 import "core:sync"
 import "core:thread"
@@ -62,6 +63,50 @@ VideoSinkMode :: enum u8 {
 	Count, // only count (the default)
 	Pattern, // read the test pattern's frame number back (video_source.odin)
 	File, // append the raw I420 picture to a file
+	// Read a synthetic source's marks (video_synthetic.odin): the frame index into the
+	// pattern counters and the capture time into the latency histogram (#212).
+	Synthetic,
+}
+
+// Capture-to-decode latency of a synthetic sink, in buckets of VIDEO_LATENCY_BUCKET_US up to
+// VIDEO_LATENCY_BUCKETS of them (the last bucket takes everything longer). Allocated by the
+// receive thread at the sink's first picture; setting the sink again starts it over.
+VIDEO_LATENCY_BUCKET_US :: 250
+VIDEO_LATENCY_BUCKETS :: 4000
+// Marks further apart than this are not a latency (another host's clock, a wrapped stamp).
+VIDEO_LATENCY_MAX_US :: 10_000_000
+
+VideoLatencyHistogram :: struct {
+	buckets: [VIDEO_LATENCY_BUCKETS]u32,
+	count:   u64,
+	totalUS: u64,
+	maxUS:   u32,
+}
+
+VideoLatencyHistogram_add :: proc(histogram: ^VideoLatencyHistogram, latencyUS: u32) {
+	bucket := min(int(latencyUS / VIDEO_LATENCY_BUCKET_US), VIDEO_LATENCY_BUCKETS - 1)
+	histogram.buckets[bucket] += 1
+	histogram.count += 1
+	histogram.totalUS += u64(latencyUS)
+	histogram.maxUS = max(histogram.maxUS, latencyUS)
+}
+
+// The latency at or below which share (0..1) of the samples lie: the upper edge of the bucket
+// that holds it, at most the largest sample. 0 without samples.
+videoLatencyPercentileUS :: proc(histogram: ^VideoLatencyHistogram, share: f64) -> u32 {
+	if histogram.count == 0 {
+		return 0
+	}
+	wanted := u64(math.ceil(share * f64(histogram.count)))
+	wanted = clamp(wanted, 1, histogram.count)
+	seen: u64
+	for count, bucket in histogram.buckets {
+		seen += u64(count)
+		if seen >= wanted {
+			return min(u32(bucket + 1) * VIDEO_LATENCY_BUCKET_US, histogram.maxUS)
+		}
+	}
+	return histogram.maxUS
 }
 
 // ── Inbound ring (worker → receive thread) ────────────────────────
@@ -682,6 +727,8 @@ VideoSinkConfig :: struct {
 	mode:       VideoSinkMode,
 	path:       [VIDEO_SINK_PATH_MAX]u8,
 	pathLength: int,
+	// Counts VideoReceiver_setSink calls: a new one starts a synthetic sink's latency over.
+	generation: u64,
 }
 
 // What one received stream did, published by the receive thread for the UI and the harness.
@@ -725,6 +772,15 @@ VideoReceiveStreamStats :: struct {
 	patternOutOfOrder:  u64,
 	patternUnreadable:  u64,
 	sinkErrors:         u64,
+	// Synthetic sinks: capture-to-decode latency since the sink was set (microseconds).
+	latencyCount:       u64,
+	latencyMeanUS:      u32,
+	latencyP50US:       u32,
+	latencyP95US:       u32,
+	latencyMaxUS:       u32,
+	// The decoder's time (wall clock of the decode calls, libvpx's threads included).
+	decodeTotalUS:      u64,
+	decodeMaxUS:        u64,
 }
 
 // The receive thread's own state of one stream.
@@ -752,6 +808,9 @@ VideoReceiveStream :: struct {
 	lastFragmentMS:  i64,
 	sink:            VideoSinkConfig,
 	sinkFile:        ^os.File,
+	latency:         ^VideoLatencyHistogram,
+	// latency.count when the published percentiles were last worked out.
+	latencyPublished: u64,
 	stats:           VideoReceiveStreamStats,
 	receiver:        ^VideoReceiver,
 }
@@ -769,6 +828,7 @@ VideoReceiver :: struct {
 	streamCount:    int,
 	sinks:          [VIDEO_RECEIVE_STREAMS_MAX]VideoSinkConfig,
 	sinkCount:      int,
+	sinkGeneration: u64,
 	// Receive thread only.
 	appliedVersion: u64,
 	streams:        [VIDEO_RECEIVE_STREAMS_MAX]VideoReceiveStream,
@@ -833,7 +893,8 @@ VideoReceiver_setSink :: proc(
 		receiver.sinkCount += 1
 	}
 	sink := &receiver.sinks[index]
-	sink^ = {userID = userID, kind = kind, mode = mode}
+	receiver.sinkGeneration += 1
+	sink^ = {userID = userID, kind = kind, mode = mode, generation = receiver.sinkGeneration}
 	sink.pathLength = copy(sink.path[:], path)
 	receiver.controlVersion += 1
 	return true
@@ -876,6 +937,16 @@ VideoReceiveStream_closeSink :: proc(stream: ^VideoReceiveStream) {
 		_ = os.close(stream.sinkFile)
 		stream.sinkFile = nil
 	}
+	if stream.latency != nil {
+		free(stream.latency, stream.receiver.allocator)
+		stream.latency = nil
+	}
+	stream.latencyPublished = 0
+	stream.stats.latencyCount = 0
+	stream.stats.latencyMeanUS = 0
+	stream.stats.latencyP50US = 0
+	stream.stats.latencyP95US = 0
+	stream.stats.latencyMaxUS = 0
 }
 
 @(private = "file")
@@ -994,7 +1065,8 @@ VideoReceiver_applyControl :: proc(receiver: ^VideoReceiver) {
 		}
 		nextPath := string(next.path[:next.pathLength])
 		if next.mode != stream.sink.mode ||
-		   nextPath != string(stream.sink.path[:stream.sink.pathLength]) {
+		   nextPath != string(stream.sink.path[:stream.sink.pathLength]) ||
+		   (next.mode == .Synthetic && next.generation != stream.sink.generation) {
 			VideoReceiveStream_closeSink(&stream)
 		}
 		stream.sink = next
@@ -1067,8 +1139,18 @@ videoReceivePicture :: proc(userdata: rawptr, key: VideoStreamKey, picture: ^Vid
 	stream := (^VideoReceiveStream)(userdata)
 	switch stream.sink.mode {
 	case .Count:
-	case .Pattern:
-		number, ok := videoPatternReadPicture(picture)
+	case .Pattern, .Synthetic:
+		number: u32
+		ok: bool
+		if stream.sink.mode == .Pattern {
+			number, ok = videoPatternReadPicture(picture)
+		} else {
+			captureUS: u32
+			number, captureUS, ok = videoSyntheticReadPicture(picture)
+			if ok {
+				videoReceiveAddLatency(stream, videoSyntheticClockUS() - captureUS)
+			}
+		}
 		if !ok {
 			stream.stats.patternUnreadable += 1
 			return
@@ -1100,6 +1182,21 @@ videoReceivePicture :: proc(userdata: rawptr, key: VideoStreamKey, picture: ^Vid
 			stream.stats.sinkErrors += 1
 		}
 	}
+}
+
+@(private = "file")
+videoReceiveAddLatency :: proc(stream: ^VideoReceiveStream, latencyUS: u32) {
+	if latencyUS > VIDEO_LATENCY_MAX_US {
+		return
+	}
+	if stream.latency == nil {
+		stream.latency = new(VideoLatencyHistogram, stream.receiver.allocator)
+		if stream.latency == nil {
+			stream.stats.sinkErrors += 1
+			return
+		}
+	}
+	VideoLatencyHistogram_add(stream.latency, latencyUS)
 }
 
 // Opens a sealed frame in place of decoding it raw. Returns the encoded frame (a slice of the
@@ -1387,6 +1484,23 @@ VideoReceiver_publish :: proc(receiver: ^VideoReceiver) {
 		stats.framesComplete = stream.assembler.stats.framesComplete
 		stats.framesIncomplete = stream.assembler.stats.framesIncomplete
 		stats.framesLost += u64(stream.tracker.lost)
+		stats.decodeTotalUS = stream.decoder.stats.decodeTotalUS
+		stats.decodeMaxUS = stream.decoder.stats.decodeMaxUS
+		histogram := stream.latency
+		if histogram != nil && histogram.count != stream.latencyPublished {
+			// Worked out once per new sample, not on every pass.
+			stream.latencyPublished = histogram.count
+			stream.stats.latencyCount = histogram.count
+			stream.stats.latencyMeanUS = u32(histogram.totalUS / histogram.count)
+			stream.stats.latencyP50US = videoLatencyPercentileUS(histogram, 0.5)
+			stream.stats.latencyP95US = videoLatencyPercentileUS(histogram, 0.95)
+			stream.stats.latencyMaxUS = histogram.maxUS
+			stats.latencyCount = stream.stats.latencyCount
+			stats.latencyMeanUS = stream.stats.latencyMeanUS
+			stats.latencyP50US = stream.stats.latencyP50US
+			stats.latencyP95US = stream.stats.latencyP95US
+			stats.latencyMaxUS = stream.stats.latencyMaxUS
+		}
 		receiver.published[count] = stats
 		count += 1
 	}
@@ -1398,6 +1512,7 @@ VideoReceiver_publish :: proc(receiver: ^VideoReceiver) {
 @(private = "file")
 videoReceiveThread :: proc(data: rawptr) {
 	receiver := (^VideoReceiver)(data)
+	common.setThreadName("hc-vreceive")
 	defer if context.temp_allocator.procedure == runtime.default_temp_allocator_proc {
 		runtime.default_temp_allocator_destroy(
 			(^runtime.Default_Temp_Allocator)(context.temp_allocator.data),

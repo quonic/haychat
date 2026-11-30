@@ -17,6 +17,9 @@ package client
 //                           the primary one; video_screen_dxgi.odin)
 //   camera[:NAME]           an SDL camera by name, the default one without (video_camera.odin);
 //                           the wanted size and rate come from the settings, not the spec
+//   synthetic:camera|screen[:WxH[@FPS]]  measurement content in a camera's or a desktop's
+//                           pixel format, with the frame index and capture time readable back
+//                           (video_synthetic.odin)
 // Strings in a parsed spec are borrowed from the spec text.
 
 import "core:mem"
@@ -39,6 +42,9 @@ VideoSourceKind :: enum {
 	ScreenX11,
 	Camera,
 	ScreenDXGI,
+	// synthetic:camera and synthetic:screen (video_synthetic.odin, #212).
+	SyntheticCamera,
+	SyntheticScreen,
 }
 
 VideoSourceSpec :: struct {
@@ -164,6 +170,8 @@ videoParseSourceSpec :: proc(spec: string) -> (source: VideoSourceSpec, ok: bool
 		return {kind = .File, width = width, height = height, fps = fps, path = path}, true
 	case "screen":
 		return videoParseScreenSpec(rest)
+	case VIDEO_SYNTHETIC_SPEC_KIND:
+		return videoParseSyntheticSpec(rest)
 	case VIDEO_CAMERA_SPEC_KIND:
 		return {kind = .Camera, device = rest}, true
 	}
@@ -191,6 +199,8 @@ videoOpenSource :: proc(
 	case .Camera:
 		// Always live; videoCameraInit first, on the main thread.
 		return videoOpenCameraSource(spec, allocator)
+	case .SyntheticCamera, .SyntheticScreen:
+		return videoOpenSyntheticSource(spec, paced, allocator)
 	}
 	return {}, false, "unknown video source"
 }
@@ -198,20 +208,17 @@ videoOpenSource :: proc(
 // ── Pacing ────────────────────────────────────────────────────────
 
 // Frame times for a paced or unpaced source: frame N is due N/fps seconds after the start.
-@(private = "file")
 VideoSourceClock :: struct {
 	paced: bool,
 	fps:   int,
 	start: time.Tick,
 }
 
-@(private = "file")
 VideoSourceClock_timestamp :: proc(clock: ^VideoSourceClock, index: u64) -> i64 {
 	return i64(index) * common.VIDEO_TIMESTAMP_RATE / i64(clock.fps)
 }
 
 // Waits until frame index is due; false when it is not due within timeoutMS.
-@(private = "file")
 VideoSourceClock_wait :: proc(clock: ^VideoSourceClock, index: u64, timeoutMS: int) -> bool {
 	if !clock.paced {
 		return true
@@ -241,11 +248,8 @@ VideoSourceClock_wait :: proc(clock: ^VideoSourceClock, index: u64, timeoutMS: i
 // same. 32 bits of the number, then 16 check bits.
 VIDEO_PATTERN_COLUMNS :: 8
 VIDEO_PATTERN_ROWS :: 6
-@(private = "file")
 VIDEO_PATTERN_NUMBER_BITS :: 32
-@(private = "file")
 VIDEO_PATTERN_LUMA_ONE :: 235
-@(private = "file")
 VIDEO_PATTERN_LUMA_ZERO :: 16
 
 // The grid covers half the width and 40% of the height.
@@ -256,12 +260,11 @@ videoPatternGrid :: proc(width, height: int) -> (blockWidth, blockHeight: int) {
 	return
 }
 
-@(private = "file")
 videoPatternCheck :: proc(number: u32) -> u16 {
 	return ~(u16(number) ~ u16(number >> 16)) ~ 0x5a3c
 }
 
-@(private = "file")
+// Bit of a grid: the number's 32 bits, then its 16 check bits (the synthetic sources' marks too).
 videoPatternBit :: proc(number: u32, bit: int) -> bool {
 	if bit < VIDEO_PATTERN_NUMBER_BITS {
 		return number & (1 << uint(bit)) != 0
@@ -345,14 +348,28 @@ videoPatternReadFrameNumber :: proc(
 		return 0, false
 	}
 	blockWidth, blockHeight := videoPatternGrid(width, height)
+	return videoPatternReadGrid(luma, stride, 0, 0, blockWidth, blockHeight)
+}
+
+// videoPatternReadGrid reads one grid of VIDEO_PATTERN_COLUMNS × VIDEO_PATTERN_ROWS blocks of
+// blockWidth × blockHeight luma samples whose top-left corner is at (originX, originY): the
+// average of each block's middle half, against mid grey, and the check bits must match. The
+// caller keeps the grid inside the picture.
+videoPatternReadGrid :: proc(
+	luma: [^]u8,
+	stride, originX, originY, blockWidth, blockHeight: int,
+) -> (
+	number: u32,
+	ok: bool,
+) {
 	check: u16
 	for bit in 0 ..< VIDEO_PATTERN_COLUMNS * VIDEO_PATTERN_ROWS {
 		row := bit / VIDEO_PATTERN_COLUMNS
 		column := bit % VIDEO_PATTERN_COLUMNS
-		x0 := column * blockWidth + blockWidth / 4
-		y0 := row * blockHeight + blockHeight / 4
-		x1 := max(column * blockWidth + blockWidth * 3 / 4, x0 + 1)
-		y1 := max(row * blockHeight + blockHeight * 3 / 4, y0 + 1)
+		x0 := originX + column * blockWidth + blockWidth / 4
+		y0 := originY + row * blockHeight + blockHeight / 4
+		x1 := max(originX + column * blockWidth + blockWidth * 3 / 4, x0 + 1)
+		y1 := max(originY + row * blockHeight + blockHeight * 3 / 4, y0 + 1)
 		sum, count: int
 		for y in y0 ..< y1 {
 			for x in x0 ..< x1 {

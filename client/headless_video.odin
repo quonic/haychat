@@ -401,7 +401,7 @@ headlessCommandVideoUnwatch :: proc(harness: ^HeadlessHarness, command: ^Headles
 	headlessVideoWriteResult(harness, command, key.kind, "off", key.userID)
 }
 
-// video-sink USER camera|screen pattern|count|file:PATH.
+// video-sink USER camera|screen pattern|synthetic|count|file:PATH.
 headlessCommandVideoSink :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
 	userID, userOK := headlessParseNumber(command.args[0])
 	kind, kindOK := headlessParseVideoKind(command.args[1])
@@ -411,6 +411,8 @@ headlessCommandVideoSink :: proc(harness: ^HeadlessHarness, command: ^HeadlessPa
 	switch {
 	case value == "pattern":
 		mode = .Pattern
+	case value == "synthetic":
+		mode = .Synthetic
 	case value == "count":
 		mode = .Count
 	case strings.has_prefix(value, "file:") && len(value) > len("file:"):
@@ -608,6 +610,12 @@ HeadlessVideoLocalJSON :: struct {
 	framesEncoded:    u64,
 	keyframes:        u64,
 	encodeErrors:     u64,
+	// Wall-clock time of the capture thread's conversions and of the encode calls (libvpx's
+	// threads included), and frames a newer capture replaced before they were encoded.
+	convertTotalUS:   u64,
+	encodeTotalUS:    u64,
+	encodeMaxUS:      u64,
+	framesReplaced:   u64,
 	// The network half.
 	framesSent:       u64,
 	keyframesSent:    u64,
@@ -662,6 +670,13 @@ HeadlessVideoRemoteJSON :: struct {
 	patternOutOfOrder:  u64,
 	patternUnreadable:  u64,
 	sinkErrors:         u64,
+	latencyCount:       u64,
+	latencyMeanUS:      u32,
+	latencyP50US:       u32,
+	latencyP95US:       u32,
+	latencyMaxUS:       u32,
+	decodeTotalUS:      u64,
+	decodeMaxUS:        u64,
 }
 
 HeadlessVideoNetworkJSON :: struct {
@@ -721,6 +736,10 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 			entry.framesEncoded = engine.framesEncoded
 			entry.keyframes = engine.keyframes
 			entry.encodeErrors = engine.encodeErrors
+			entry.convertTotalUS = engine.convertTotalUS
+			entry.encodeTotalUS = engine.encodeTotalUS
+			entry.encodeMaxUS = engine.encodeMaxUS
+			entry.framesReplaced = engine.framesReplaced
 			network := VideoStreamSender_stats(sender)
 			entry.framesSent = network.framesSent
 			entry.keyframesSent = network.keyframesSent
@@ -788,6 +807,13 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 				patternOutOfOrder  = stats.patternOutOfOrder,
 				patternUnreadable  = stats.patternUnreadable,
 				sinkErrors         = stats.sinkErrors,
+				latencyCount       = stats.latencyCount,
+				latencyMeanUS      = stats.latencyMeanUS,
+				latencyP50US       = stats.latencyP50US,
+				latencyP95US       = stats.latencyP95US,
+				latencyMaxUS       = stats.latencyMaxUS,
+				decodeTotalUS      = stats.decodeTotalUS,
+				decodeMaxUS        = stats.decodeMaxUS,
 			}
 			key := VideoStreamKey{session.serverID, session.roomID, stats.userID, stats.kind}
 			if sub := State_videoSubscription(state, key); sub != nil {

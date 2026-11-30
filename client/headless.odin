@@ -2172,9 +2172,11 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		headlessCommandVideoWatch},
 	{"video-unwatch", 2, 0, .None, "video-unwatch USER_ID camera|screen",
 		"stops receiving that stream (off)", headlessCommandVideoUnwatch},
-	{"video-sink", 3, 0, .None, "video-sink USER_ID camera|screen pattern|count|file:PATH",
+	{"video-sink", 3, 0, .None,
+		"video-sink USER_ID camera|screen pattern|synthetic|count|file:PATH",
 		"what that stream's decoded pictures are used for: read the test pattern's frame " +
-		"numbers, only count, or append raw I420 to PATH", headlessCommandVideoSink},
+		"numbers, read a synthetic source's frame numbers and capture times (latency), only " +
+		"count, or append raw I420 to PATH", headlessCommandVideoSink},
 	{"video-viewing", 1, 0, .None, "video-viewing ROOM_ID",
 		"the room the main pane shows (0: none); while it is not the voice room every " +
 		"subscription is sent paused (V11)", headlessCommandVideoViewing},
