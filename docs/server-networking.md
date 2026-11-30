@@ -12,7 +12,8 @@ clients ◄─ENet/UDP─► network thread ◄─IPC─► main thread ◄─IP
 
 - network → main: `NetworkPeerConnected`, `NetworkDataReceived`, `NetworkPeerDisconnected`.
 - main → network: `NetworkSendData`, `NetworkBroadcast`, `NetworkDisconnectPeer`, the voice
-  commands `NetworkVoiceSessionOpen`, `NetworkVoiceRoute` and `NetworkVoiceReset`, and the
+  commands `NetworkVoiceSessionOpen`, `NetworkVoiceRoute` and `NetworkVoiceReset` (which also
+  clears video), the video commands `NetworkVideoSessionOpen` and `NetworkVideoRoute`, and the
   `ProcessShutdown` / `ProcessRestart` signals.
 - main ↔ database: `DatabaseQuery` / `DatabaseQueryResult`.
 - database listener → main (#116): `DatabaseChangeNotification` (a channel and the IDs it
@@ -102,6 +103,33 @@ and the router gets `NetworkPeerDisconnected`, when ENet reports the disconnect.
 `NetworkVoiceSessionOpen` for a peer that already disconnected is dropped and wiped. The
 counters are published with atomic stores (`voiceRelayPublishedStats`) for the main thread's
 periodic `[Status]` log line (`server/status.odin`).
+
+## Video channel (ENet channel 3)
+
+Video fragments (protocol 36) never leave the network thread either. `networkServerLoop` also
+owns a `VideoRelay` (`server/video_relay.odin`) with each peer's video keys and every room's video
+route, which the router replaces whole on every change (`NetworkVideoRoute`: the voice
+participants, the active streams, and each viewer with its temporal layer):
+
+```text
+client ─ch3─► handlePeerData ─► VideoRelay_handleDatagram ─► peer_send(ch3, UNSEQUENCED) × viewers
+                                  │                                      ▲
+router ─NetworkVideoSessionOpen──►┤ (keys, once, at auth success)        │ one host_flush
+       ─NetworkVideoRoute────────►┤ (full room video route per change)   │ per loop pass
+       ─NetworkVoiceReset────────►┘ (network service stop)
+```
+
+Per datagram: unknown peer or no route; the peer's packet and byte buckets
+(`HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND`, `HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION`, one second's burst)
+before any AEAD; `openVideoDatagram`; `decodeClientVideoFragment`; the sender's room, an active
+stream of its kind, its codec; the sealed rule; the stream's byte bucket; ingress loss accounting;
+then for each viewer the keyframe gate and the layer filter (decided once per frame) and
+`sealVideoDatagram` with that viewer's keys. Fixed scratch buffers, nothing allocated or logged
+per packet, every drop counted by reason (`video_drops_*` on the `[Status]` line). A disconnect
+removes the peer from the video relay right after the voice relay. The relay publishes its totals
+and per-stream counters (`videoRelayPublishedStreams`) with atomic stores after each pass; the
+router's allocator reads the stream counters once a second. `testVideoRelayThroughputBenchmark`
+measures the resealing rate.
 
 ## Logging
 

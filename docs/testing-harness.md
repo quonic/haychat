@@ -566,6 +566,99 @@ relay, ENet on loopback, the inbound queue and the jitter buffer. Mouth-to-ear a
 framing and the audio devices' buffers. The test logs p50, p95 and the maximum and fails if
 p95 reaches 300 ms; on loopback it measures about 65 ms at p50 and 69 ms at p95 (target 150 ms).
 
+## Video
+
+Protocol 36 (#89, #207): camera video and screen sharing in the joined voice room
+(`client/headless_video.odin`). Join voice first; `video-source` and `video-sink` may come
+before. Every stream belongs to the voice room this client is in: leaving voice ends this
+client's streams and its subscriptions, and a reconnect's automatic re-join starts the streams
+it shared again with new `streamSessionId`s. Streams need the video wrapper
+(`libhaychat-video.so` next to the client, or `HAYCHAT_VIDEO_LIBRARY`); without it
+`video-start` refuses with the reason.
+
+### Commands
+
+| Command | Result |
+| --- | --- |
+| `video-source camera\|screen SPEC` | What the next start of that kind opens: `pattern[:WxH[@FPS]]` (the test pattern, frame number readable after compression), `file:WxH[@FPS]:PATH` (raw I420, looped), `camera[:NAME]` (SDL's camera; never in scripts that run on a host with a real one), `screen:portal[@FPS]`, `screen:x11[:INDEX][@FPS]`, `screen:dxgi[:INDEX][@FPS]` (Windows; INDEX as in `--screen-check --list`, default the primary display). Any spec works for either kind (a pattern screen is how the proof shares a screen). Without one the GUI's settings decide (camera: `video_camera_*`; screen: the desktop's backend at `video_screen_fps`). The result echoes `kind` and `value`. |
+| `video-start camera\|screen` | Starts sharing in the voice room: the source opens, the stream is offered with `ClientVideoStart`, and it sends nothing until `video_bitrate` arrives (paused or not). `status` is `starting` (or `opening` while the portal's picker is open); a refusal arrives as `video_rejected`. Refused at once (`ok:false`) when not in voice, the server turned the kind off, the room's `share-camera`/`share-screen` grant is missing, the wrapper is not there, or the source does not open. |
+| `video-stop camera\|screen` | Stops sharing that kind (`ClientVideoStop`); the room's other voice sessions get `video_streams` without it. |
+| `video-watch USER_ID camera\|screen [low\|full]` | Watch: subscribes to that stream at once, `full` by default (cameras already arrive at `low` without asking, unless `video_receive_cameras` is off). The sender gets a keyframe request and the first frame this client receives is a keyframe. |
+| `video-unwatch USER_ID camera\|screen` | Stops receiving that stream (`off`). A stream nobody watches makes its sender pause (`video_bitrate` with `"paused":true`). |
+| `video-sink USER_ID camera\|screen pattern\|count\|file:PATH` | What that stream's decoded pictures are used for besides the frame store: `count` (the default), `pattern` (read the test pattern's frame number from each picture: `patternFirst`, `patternLast`, `patternCount`, `patternGaps`, `patternMissing`, `patternOutOfOrder`, `patternUnreadable` in `video-stats`), or `file:PATH` (append every picture as raw I420; the size is in `video-stats`). Kept for later voice sessions. |
+| `video-viewing ROOM_ID` | The room the main pane would show (0: none, such as a direct conversation). While it is not the voice room every subscription is sent as `paused` (V11), 500 ms after the change; the GUI's call area (V-E) calls the same action. |
+| `video-stats` | See [Video Stats](#video-stats). |
+| `video-settings [KEY=VALUE...]` | The server's video settings as this client last heard them (`settings`: `cameraEnabled`, `screenEnabled`, `maxStreamsPerRoom`, `maxStreamsPerServer`, `maxTotalKbps`, and per kind `maxKbps`, `maxWidth`, `maxHeight`, `maxFps`). With changes it sends the whole settings as an admin (`ClientAdminSetVideoSettings`): keys `camera`, `screen` (`on`/`off`), `room-streams`, `server-streams`, `total-kbps`, `camera-kbps`, `camera-width`, `camera-height`, `camera-fps`, `screen-kbps`, `screen-width`, `screen-height`, `screen-fps`. Values outside the server's bounds are an `ok:false` result; the answer is `admin_result` `video-settings`, and every session gets `video_settings`. A non-admin gets `protocol_error "Admin permission required"`. |
+| `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. |
+| `video-loss FRACTION` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened; see [Video Loss Injection](#video-loss-injection). |
+
+### Video Events
+
+| Event | Example |
+| --- | --- |
+| `video_streams` | `{"event":"video_streams","serverID":1,"roomID":2,"streams":[{"userID":3,"kind":"camera","streamSessionID":"0e2d…","codec":1,"width":640,"height":360,"fps":15,"startedAt":1796004947689}]}`: the voice room's complete list (this client's own streams included), on every start and end. |
+| `video_rejected` | `{"event":"video_rejected","serverID":1,"roomID":2,"kind":"screen","reason":"This room has as many video streams as it allows","local":false}` |
+| `video_ended` | `{"event":"video_ended","serverID":1,"roomID":2,"kind":"camera","reason":"Camera video is turned off on this server","local":false}`: the server ended this client's stream; with `"local":true` this client ended it itself (its source stopped: "The video source stopped" or the source's error). |
+| `video_bitrate` | `{"event":"video_bitrate","serverID":1,"roomID":2,"kind":"camera","targetKbps":1500,"maxWidth":1280,"maxHeight":720,"maxFps":30,"paused":false}`: the server's target and caps for this client's stream; the first one lets it send. |
+| `video_keyframe_request` | `{"event":"video_keyframe_request","serverID":1,"roomID":2,"kind":"screen"}`: a viewer needs a keyframe (coalesced by the server to one per stream every 500 ms); the encoder makes the next frame one. |
+| `video_settings` | `{"event":"video_settings","serverID":1,"settings":{…}}`: the server's settings changed (the same shape as `video-settings`). |
+
+### Video Stats
+
+`video-stats` prints `serverID`, `roomID`, `encrypted` (the voice room is encrypted: every frame
+sealed and opened), `error` (why the last stream failed or ended), and:
+
+- `local`: per kind, `status` (`off`, `opening`, `starting`, `live`), `wanted`,
+  `streamSessionID`, the server's `targetKbps`, `maxWidth`, `maxHeight`, `maxFps`, `paused`; the
+  encoder's `width`, `height`, `encoderKbps` (the target it uses), `framesCaptured`,
+  `framesEncoded`, `keyframes`, `encodeErrors`; the network half's `framesSent`,
+  `keyframesSent`, `fragmentsSent`, `bytesSent`, `sentKbps` (payload over the last second),
+  `framesNoKey` (an encrypted room without a send key), `framesTooLarge`, `framesSealFailed`,
+  `framesNotJoined`, `fragmentsFailed`, `paceWaits` and `paceWaitTotalMS` (the pacer held the
+  encode thread back).
+- `remote`: per received stream, `userID`, `kind`, `streamSessionID`, `wanted` and `sent` (the
+  subscription), `fragments`, `bytes`, `kbps`, `layer` (the highest temporal layer received in
+  the last second, -1 for none), the reassembly counters `duplicates`, `late`, `mismatched`,
+  `framesComplete`, `framesIncomplete`, `framesLost` (frames of the layers received that never
+  came or stayed incomplete: the base layer always, a higher one while its frames keep coming),
+  `keyframes`, `framesDecoded`, `framesSkipped` (complete but not decodable: waiting for a
+  keyframe, or after a lost layer 1 frame), `decodeErrors`, `tooLarge`, `openFailures`,
+  `notSealed`, `noKey`, `keyframeRequests`, `width`, `height`, `waitingForKeyframe`,
+  `waitingForKey` (the sender's voice key is not held yet), `decoderUnavailable`, the pattern
+  sink's numbers and `sinkErrors`.
+- `network`: channel 3's `datagramsReceived`, `fragmentsDelivered`, `dropped` (by reason:
+  `Malformed`, `Replayed`, `TooOld`, `BadTag`, `Inactive`, `FragmentMalformed`, `NotJoined`,
+  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `sendFailed`,
+  `inboundOverflow` (the receive thread fell behind), `unknownStream` (fragments of no listed
+  stream) and `reportsSent` (receiver reports). The relay's own drop counters stay on the
+  server (its `[Status]` line); nothing reports them to clients.
+
+### Video Loss Injection
+
+A client built with `-define:HAYCHAT_TEST_FAULTS=true` drops a share of the video datagrams its
+network worker opened, before they reach the receive thread, as a lossy network would:
+`HAYCHAT_TEST_VIDEO_LOSS` sets the share at start (0 to 1) and `HAYCHAT_TEST_VIDEO_SEED` the
+splitmix64 seed (default 1); `video-loss FRACTION` changes it while the client runs (a normal
+build refuses it). The drops are counted in `video-stats` as `network.dropped.FaultDropped`. A
+normal build compiles none of it.
+
+### Video Proof
+
+`dev/video-proof.sh` (`./dev.sh live --video`, and `--all`) drives headless clients through a
+real server with a 640x360@15 pattern camera and screen: B receives A's camera at Low without
+asking (base layer only, increasing pattern numbers, no decode error) and every layer at Full;
+A's screen reaches B only after `video-watch`, from a keyframe; under 5 % injected loss B keeps
+decoding, its layer falls to the base, the server coalesces its keyframe requests, and its layer
+is back at the top about 12 s after the loss stops; as an admin A refuses a second stream at one
+per room, ends the camera by turning camera video off, lowers the camera bitrate (the target
+reaches A and its sent rate follows within seconds: from a few hundred kbps to under 100), scales both
+targets into a 600 kbps budget and pauses the screen nobody watches; taking `share-screen` from
+the room ends B's share and refuses a new one; A leaving voice empties B's list; and in an
+encrypted room A's camera opens for B and C, frames with a forged header fail to open at both,
+and after A removes C only B keeps decoding. It restores the server's video settings, also after
+a failure, and takes about 60 s. `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and
+`HAYCHAT_VIDEO_PROOF_LOSS` sets the injected loss.
+
 ## Encryption Keys
 
 Protocol 16 gives every profile an encryption key and lets clients pin each other's keys
@@ -1571,29 +1664,86 @@ virtual devices without touching your real ones, create a PipeWire null sink
 pass `--sink device:HC-Test`, record it with `pw-record --target hc_test -P
 stream.capture.sink=true out.wav`, and unload the module afterwards.
 
-## Video Capture Check
+## Video Source Checks
 
-`client --video-capture-check` is a hidden diagnostic for video sources
-(`client/video_capture_check.odin`, #211). It opens no window, no server connection and no
-network: it lists the monitors, opens one source spec (the specs of `client/video_source.odin`:
-`pattern`, `file:`, `screen:dxgi` on Windows), grabs frames from it on its own thread, converts
-each one to I420 with `libhaychat-video` when that loads (the conversion the capture thread
-does), prints one line per frame and a JSON summary, and can write the last frame as a BMP.
+Two diagnostics open a video source with no window, no server connection and no network, and
+never read or write `config.json`. `client --screen-check` is the screen sources' own check
+(`screen:portal`, `screen:x11`, `screen:dxgi`): the portal's options, pixel probes and exit
+statuses that `dev/screencast-pipewire-check.sh` relies on. `client --video-capture-check`
+takes any source spec and measures it: one line per frame with its timing, the cost of the
+conversion to I420, and DXGI's own counters. Both print the same `--list` and write the same
+32-bit BMP (from BGRA, BGRx, RGBA, RGBx, I420 or NV12 frames). The checklists that use them
+on real desktops are in `docs/video-manual-test.md`; the camera has its own probe
+(`client --camera-probe`, there too).
+
+### Listing the backends and monitors
+
+`--screen-check --list` and `--video-capture-check --list` print JSON lines
+(`videoScreenPrintList`, `client/video_screen_check.odin`):
+
+| Line | Fields |
+| --- | --- |
+| backends | `backend` (`Portal`, `X11`, `DXGI` or `None`: what sharing uses by default), `portal`, `x11`, `dxgi` (whether each can work here) and `portalReason`, `x11Reason`, `dxgiReason` |
+| `sdlVideoDriver` | SDL's video driver (`wayland`, `x11`, `windows`, …) |
+| displays | `index`, `name`, `x`, `y`, `width`, `height`, `primary`: SDL's displays in SDL's order. `index` is the INDEX of `screen:x11:INDEX` and `screen:dxgi:INDEX`, and what the monitor picker shows |
+| `windowsMonitor` (Windows) | Windows' monitors in SDL's order (primary first), with their GDI `device` and HMONITOR `handle` |
+| `dxgiAdapter`, `dxgiOutput` (Windows) | Every DXGI output attached to the desktop, with its `device` and `handle` |
+
+### `client --screen-check`
+
+`client/video_screen_check.odin` (#210, #211). It opens a screen spec (the session's backend at
+15 fps without one), grabs frames at the spec's rate and prints a line per size change on
+stderr and a JSON summary on stdout.
 
 ```sh
-./haychat-client --video-capture-check --list --sdl
+./haychat-client --screen-check --list
+./haychat-client --screen-check screen:portal --frames 60 --persist --bmp /tmp/share.bmp
+./haychat-client --screen-check screen:x11:0@30 --frames 90 --probe 10,10 --bmp /tmp/monitor.bmp
+haychat-client.exe --screen-check screen:dxgi@30 --frames 90 --bmp primary.bmp
+```
+
+| Option | Meaning |
+| --- | --- |
+| `SPEC` | `screen:portal[@FPS]`, `screen:x11[:INDEX][@FPS]` or `screen:dxgi[:INDEX][@FPS]` |
+| `--frames N` | Stop after N frames (default 30) |
+| `--seconds S` | Give up after S seconds without them (default 30; the portal's picker is not counted) |
+| `--bmp PATH` | Write the last frame as a BMP |
+| `--probe X,Y` | Print the last frame's pixel at X,Y as `RRGGBB` (NV12: its luma as grey); up to 8 |
+| `--bus ADDRESS` | The portal's D-Bus address (default: the session bus) |
+| `--restore-token TOKEN`, `--persist` | Pass the portal an earlier token; ask it to remember the choice and print the new one |
+| `--monitors-only` | Offer only monitors in the portal's picker |
+| `--no-cursor` | X11: leave the cursor out (the portal and DXGI always draw it in) |
+| `--list` | Print the backends and monitors (above), then exit |
+
+The summary has `frames`, `repeated` and `captured` (pictures handed out, repeats of an
+unchanged screen, new pictures), `width`, `height`, `format`, `fps`, `sourceType`, `cursor`,
+PipeWire's `formatChanges`, `buffers` and `skipped`, `usesShm` (X11), the portal's new
+`restoreToken`, every size seen (`sizes`), the probes, and `ended` (why the share ended
+early). Exit status 0 means the frames came, 2 that the picker was cancelled, 3 that the share
+ended early, 1 anything else.
+
+### `client --video-capture-check`
+
+`client/video_capture_check.odin` (#211). It opens any source spec of
+`client/video_source.odin` (`pattern`, `file:`, `camera`, `screen:*`), grabs frames from it on
+its own thread, converts each one to I420 with `libhaychat-video` when that loads (the
+conversion the capture thread does), prints one line per frame and a JSON summary, and can
+write the last frame as a BMP.
+
+```sh
+./haychat-client --video-capture-check --list
 ./haychat-client --video-capture-check --source pattern:640x360@30 --frames 30 --bmp pattern.bmp
 haychat-client.exe --video-capture-check --source screen:dxgi:1@15 --frames 60 --bmp screen.bmp
 ```
 
 | Option | Meaning |
 | --- | --- |
-| `--list` | List SDL's displays (`sdl-display INDEX "NAME" WxH at X,Y`, the index is the `DISPLAY_INDEX` of a screen spec), and on Windows the monitors in SDL's order and the DXGI outputs (`dxgi-output adapter A output O`) with their HMONITORs |
+| `--list` | Print the backends and monitors (above) |
 | `--source SPEC` | The source to open, paced as the capture thread would |
 | `--frames N` | Frames to grab (default 60) |
 | `--seconds N` | Give up after this long (default 30) |
-| `--bmp PATH` | Write the last frame as a 32-bit BMP (BGRx, RGBx and I420 frames) |
-| `--sdl` | Start SDL's video subsystem first, as the window does; `screen:dxgi` then finds its display through SDL's HMONITOR instead of Windows' own list in SDL's order |
+| `--bmp PATH` | Write the last frame as a BMP |
+| `--sdl` | Keep SDL's video subsystem running, as the window does; without it, opening `screen:x11` or `screen:dxgi` starts it only to list the monitors |
 
 The summary has the frame count, size and format, the frame rate between the first and last
 frame, the gaps between frames, the longest `nextFrame` wait, the conversion times and the

@@ -2,103 +2,17 @@ package client
 
 // Screen capture on Windows (#89 design 8.2, V8, #211): the parts of the `screen:dxgi` source
 // (video_screen_dxgi.odin, Windows only) that need no Windows API, so they build and are
-// tested everywhere: the spec, the monitor list the UI's picker shows, matching a display to
-// a DXGI output, rotating the duplicated image and drawing the mouse pointer into it.
-//
-// Spec: screen:dxgi[:DISPLAY_INDEX][@FPS]. DISPLAY_INDEX counts SDL's displays
-// (SDL_GetDisplays, from 0, default 0, the primary display first), so the monitor picker and
-// the source agree; FPS (1..VIDEO_SOURCE_MAX_FPS, default VIDEO_SOURCE_DEFAULT_FPS) is the
-// most the source delivers.
+// tested everywhere: matching a display to a DXGI output, rotating the duplicated image and
+// drawing the mouse pointer into it. The spec (screen:dxgi[:INDEX][@FPS]) and the monitor
+// list are video_screen.odin's, shared with screen:x11.
 
 import "core:mem"
-import "core:strconv"
-import "core:strings"
-import sdl "vendor:sdl3"
 
 // How long an unchanged desktop waits before its last picture is delivered again, so a
 // viewer who joins (or asks for a keyframe) gets a picture without the screen changing.
 VIDEO_DXGI_IDLE_REPEAT_MS :: 500
 
-// videoParseDXGIScreenSpec parses what follows "screen:" when it is the dxgi source.
-videoParseDXGIScreenSpec :: proc(rest: string) -> (source: VideoSourceSpec, ok: bool) {
-	body, hasFPS, fpsText := strings.partition(rest, "@")
-	backend, colon, indexText := strings.partition(body, ":")
-	if backend != "dxgi" {
-		return {}, false
-	}
-	source = {kind = .ScreenDXGI, fps = VIDEO_SOURCE_DEFAULT_FPS}
-	if colon != "" {
-		index, indexOK := strconv.parse_int(indexText, 10)
-		if !indexOK || index < 0 || index > 63 || len(indexText) == 0 || indexText[0] == '+' {
-			return {}, false
-		}
-		source.displayIndex = index
-	}
-	if hasFPS != "" {
-		fps, fpsOK := strconv.parse_int(fpsText, 10)
-		if !fpsOK || fps < 1 || fps > VIDEO_SOURCE_MAX_FPS || fpsText[0] == '+' {
-			return {}, false
-		}
-		source.fps = fps
-	}
-	return source, true
-}
-
-// ── Monitors ──────────────────────────────────────────────────────
-
-VideoScreenRect :: struct {
-	x, y, width, height: int,
-}
-
-// One display as the UI's monitor picker lists it. index is the DISPLAY_INDEX of the
-// screen:dxgi (and screen:x11) spec. name is owned by the list.
-VideoScreenMonitor :: struct {
-	index:   int,
-	name:    string,
-	// SDL's display bounds (desktop coordinates; pixels on Windows).
-	bounds:  VideoScreenRect,
-	primary: bool,
-}
-
-// videoListScreenMonitors lists SDL's displays in SDL's order, for the monitor picker (V-E).
-// It needs SDL's video subsystem (the window's thread); false without it.
-videoListScreenMonitors :: proc(
-	allocator := context.allocator,
-) -> (
-	monitors: []VideoScreenMonitor,
-	ok: bool,
-) {
-	if sdl.WasInit({.VIDEO}) == {} {
-		return nil, false
-	}
-	count: i32
-	displays := sdl.GetDisplays(&count)
-	if displays == nil {
-		return nil, false
-	}
-	defer sdl.free(displays)
-	primary := sdl.GetPrimaryDisplay()
-	monitors = make([]VideoScreenMonitor, int(count), allocator)
-	for index in 0 ..< int(count) {
-		id := displays[index]
-		rect: sdl.Rect
-		_ = sdl.GetDisplayBounds(id, &rect)
-		monitors[index] = {
-			index = index,
-			name = strings.clone_from_cstring(sdl.GetDisplayName(id), allocator),
-			bounds = {int(rect.x), int(rect.y), int(rect.w), int(rect.h)},
-			primary = id == primary,
-		}
-	}
-	return monitors, true
-}
-
-videoScreenMonitorsDestroy :: proc(monitors: []VideoScreenMonitor, allocator := context.allocator) {
-	for monitor in monitors {
-		delete(monitor.name, allocator)
-	}
-	delete(monitors, allocator)
-}
+// ── Displays ──────────────────────────────────────────────────────
 
 // A display as Windows enumerates it (EnumDisplayMonitors and GetMonitorInfoW), or as a DXGI
 // output describes it (IDXGIOutput::GetDesc). handle is the HMONITOR; deviceName the GDI
@@ -115,9 +29,8 @@ VideoDXGIDisplay :: struct {
 
 // videoDXGIOrderLikeSDL puts displays listed in EnumDisplayMonitors order into SDL3's order:
 // the primary display first, then the others in enumeration order (WIN_AddDisplays). Used
-// only when SDL's video subsystem is not running (the headless harness, the capture check);
-// with it the source asks SDL for the display's HMONITOR instead, which also holds after
-// displays came and went.
+// only when SDL's video subsystem cannot start; otherwise the source takes the display's
+// HMONITOR from videoScreenMonitors, which also holds after displays came and went.
 videoDXGIOrderLikeSDL :: proc(displays: []VideoDXGIDisplay) {
 	ordered := 0
 	for index in 0 ..< len(displays) {
@@ -400,21 +313,5 @@ videoPointerMonochromePixel :: proc(
 		pixel[0], pixel[1], pixel[2] = 255, 255, 255
 	case andBit && xorBit:
 		pixel[0], pixel[1], pixel[2] = ~pixel[0], ~pixel[1], ~pixel[2]
-	}
-}
-
-// ── Other systems ─────────────────────────────────────────────────
-
-when ODIN_OS != .Windows {
-	videoOpenDXGISource :: proc(
-		spec: VideoSourceSpec,
-		paced: bool,
-		allocator := context.allocator,
-	) -> (
-		source: VideoSource,
-		ok: bool,
-		errorText: string,
-	) {
-		return {}, false, "screen:dxgi captures the screen on Windows only"
 	}
 }

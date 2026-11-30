@@ -783,6 +783,16 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_voiceE2EEReceiveKey(state, event.serverID, &event.voiceKey)
 	case .VoiceKeyRequested:
 		State_voiceE2EEReceiveRequest(state, event.serverID, event.roomID, event.peerUserID)
+	case .VideoStreamsReceived:
+		State_videoReceiveStreams(state, event.serverID, event.roomID, &event.videoStreams)
+	case .VideoStartRejected, .VideoStreamEnded:
+		State_videoStreamOver(state, event.serverID, event.roomID, event.videoKind, &event.message)
+	case .VideoKeyframeRequested:
+		State_videoKeyframeRequested(state, event.serverID, event.roomID, event.videoKind)
+	case .VideoBitrateReceived:
+		State_videoBitrate(state, event.serverID, event.videoBitrate)
+	case .VideoSettingsChanged:
+		State_videoSettingsChanged(state, event.serverID, event.videoSettings)
 	case .UserUpdated:
 		// The entry carries the account's identity key and bundle flag (protocol 15).
 		summary := event.user

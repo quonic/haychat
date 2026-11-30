@@ -6,7 +6,7 @@ import "core:sync"
 import "core:time"
 
 // The main thread logs one [Status] line this often, and once more when it shuts down. It is
-// the operator's view of the service states and the voice relay counters.
+// the operator's view of the service states and the voice and video relay counters.
 SERVER_STATUS_LOG_INTERVAL :: 5 * time.Minute
 
 // What the [Status] line reports. Rooms and participants come from the router, which owns the
@@ -29,6 +29,13 @@ ServerStatusSnapshot :: struct {
 	attachmentUploads:      int,
 	attachmentDownloads:    int,
 	attachments:            AttachmentRouterStats,
+	// Protocol 36: active streams and forwarded viewers from the router, its control counters,
+	// and the video relay's published counters.
+	videoStreams:           int,
+	videoViewers:           int,
+	videoRouter:            VideoRouterStats,
+	videoRelay:             VideoRelayStats,
+	unexpectedVideo:        u64,
 }
 
 // Takes a snapshot on the main thread, which owns routerState.
@@ -44,7 +51,11 @@ MainRouterState_statusSnapshot :: proc(
 		voiceParticipants = voiceParticipants,
 		voiceRelay        = VoiceRelayStats_load(&voiceRelayPublishedStats),
 		attachments       = state.attachments.stats,
+		videoRouter       = state.video.stats,
+		videoRelay        = VideoRelayStats_load(&videoRelayPublishedStats),
+		unexpectedVideo   = state.unexpectedVideoDatagrams,
 	}
+	snapshot.videoStreams, snapshot.videoViewers = MainRouterState_videoCounts(state)
 	snapshot.attachmentUploads, snapshot.attachmentDownloads = MainRouterState_attachmentCounts(
 		state,
 	)
@@ -117,7 +128,67 @@ formatServerStatus :: proc(
 		snapshot.attachments.orphansFound,
 		snapshot.attachments.orphansKept,
 	)
+	// Video (protocol 36): streams and forwarded viewers now, the router's control counters,
+	// then the relay's (fragments in, accepted and resealed out, bytes out, skips at the
+	// keyframe gate and the layer filter), one pair per VideoRelayDropReason named
+	// video_drops_<reason in snake case>.
+	fmt.sbprintf(
+		&builder,
+		" video_streams=%d video_viewers=%d video_streams_started=%d video_starts_rejected=%d " +
+		"video_streams_ended=%d video_keyframe_requests=%d video_keyframe_requests_dropped=%d " +
+		"video_bitrate_updates=%d video_reports_ignored=%d video_routes=%d " +
+		"video_datagrams_in=%d video_fragments_accepted=%d video_datagrams_out=%d " +
+		"video_bytes_out=%d video_send_failures=%d video_gate_skips=%d video_layer_skips=%d " +
+		"video_unexpected_at_router=%d",
+		snapshot.videoStreams,
+		snapshot.videoViewers,
+		snapshot.videoRouter.streamsStarted,
+		snapshot.videoRouter.startsRejected,
+		snapshot.videoRouter.streamsEnded,
+		snapshot.videoRouter.keyframeRequestsForwarded,
+		snapshot.videoRouter.keyframeRequestsDropped,
+		snapshot.videoRouter.bitrateUpdates,
+		snapshot.videoRouter.reportsIgnored,
+		snapshot.videoRouter.routesSent,
+		snapshot.videoRelay.datagramsIn,
+		snapshot.videoRelay.fragmentsAccepted,
+		snapshot.videoRelay.datagramsOut,
+		snapshot.videoRelay.bytesOut,
+		snapshot.videoRelay.sendFailures,
+		snapshot.videoRelay.gateSkips,
+		snapshot.videoRelay.layerSkips,
+		snapshot.unexpectedVideo,
+	)
+	for reason in VideoRelayDropReason {
+		fmt.sbprintf(
+			&builder,
+			" video_drops_%s=%d",
+			SERVER_STATUS_VIDEO_DROP_NAMES[reason],
+			snapshot.videoRelay.drops[reason],
+		)
+	}
 	return strings.to_string(builder)
+}
+
+SERVER_STATUS_VIDEO_DROP_NAMES := [VideoRelayDropReason]string {
+	.UnknownPeer       = "unknown_peer",
+	.NotInRoom         = "not_in_room",
+	.RateLimited       = "rate_limited",
+	.ByteLimited       = "byte_limited",
+	.Malformed         = "malformed",
+	.Replayed          = "replayed",
+	.TooOld            = "too_old",
+	.BadTag            = "bad_tag",
+	.Inactive          = "inactive",
+	.MalformedFragment = "malformed_fragment",
+	.UnknownKind       = "unknown_kind",
+	.UnknownCodec      = "unknown_codec",
+	.WrongRoom         = "wrong_room",
+	.NoStream          = "no_stream",
+	.WrongCodec        = "wrong_codec",
+	.NotSealed         = "not_sealed",
+	.UnexpectedSeal    = "unexpected_seal",
+	.StreamRateLimited = "stream_rate_limited",
 }
 
 SERVER_STATUS_VOICE_DROP_NAMES := [VoiceRelayDropReason]string {

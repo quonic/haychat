@@ -570,7 +570,7 @@ MainRouterState_handleAdminUserResult :: proc(
 	// Role actions are DatabaseRoleRequests (router_roles.odin), registration ones
 	// router_registration.odin's, attachment removal router_attachment_moderation.odin's,
 	// (protocol 35) a member log truncation router_room_log_repair.odin's, and (protocol 36)
-	// the video settings will be the server video package's (V-B).
+	// the video settings video.odin's.
 	}
 }
 

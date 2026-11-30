@@ -48,6 +48,9 @@ ServerConnection :: struct {
 	// sign-in, the stored bytes then counted up by this client's own uploads
 	// (State_attachmentLimits, attachments.odin).
 	attachmentLimits:         common.AttachmentLimits,
+	// Protocol 36 (#207, video_state.odin): the server's video settings from sign-in, then
+	// ServerVideoSettings.
+	videoSettings:            common.VideoSettings,
 	// Protocol 28 (attachment_moderation.odin): the last ServerAdminAttachmentUsage (accounts
 	// owned), whether one arrived, and whether a request waits for its answer.
 	attachmentUsage:          common.ServerAdminAttachmentUsagePayload,

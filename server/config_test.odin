@@ -422,3 +422,69 @@ testConfigRegistrationLimitKeysDefaultParseAndClamp :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+testConfigVideoKeysDefaultParseAndClamp :: proc(t: ^testing.T) {
+	// ServerConfig is process-lifetime and never freed, so config tests run on the temp allocator.
+	context.allocator = context.temp_allocator
+	_ = t
+	keys := [?]string {
+		"HAYCHAT_VIDEO_ENABLED",
+		"HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND",
+		"HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION",
+	}
+	saved: [len(keys)]string
+	for key, index in keys {
+		saved[index] = os.get_env(key, context.temp_allocator)
+	}
+	defer for key, index in keys {
+		if len(saved[index]) > 0 {
+			os.set_env(key, saved[index])
+		} else {
+			os.unset_env(key)
+		}
+	}
+
+	for key in keys {
+		os.unset_env(key)
+	}
+	config: ServerConfig
+	loadVideoConfig(&config)
+	assert(
+		config.videoEnabled &&
+		config.videoMaxPacketsPerSecond == 3000 &&
+		config.videoMaxKbpsPerSession == 20_000,
+		fmt.tprintf("expected the video defaults true/3000/20000, got %v", config),
+	)
+
+	os.set_env("HAYCHAT_VIDEO_ENABLED", "off")
+	os.set_env("HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND", "4500")
+	os.set_env("HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION", "8000")
+	loadVideoConfig(&config)
+	assert(
+		!config.videoEnabled &&
+		config.videoMaxPacketsPerSecond == 4500 &&
+		config.videoMaxKbpsPerSession == 8000,
+		fmt.tprintf("expected false/4500/8000 from the environment, got %v", config),
+	)
+
+	// Out of range values clamp; an unparsable one falls back to the default.
+	os.set_env("HAYCHAT_VIDEO_ENABLED", "maybe")
+	os.set_env("HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND", "0")
+	os.set_env("HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION", "99999999")
+	loadVideoConfig(&config)
+	assert(
+		config.videoEnabled &&
+		config.videoMaxPacketsPerSecond == VIDEO_MAX_PACKETS_PER_SECOND_MIN &&
+		config.videoMaxKbpsPerSession == VIDEO_MAX_KBPS_PER_SESSION_MAX,
+		fmt.tprintf("expected default/100/1000000 after clamping, got %v", config),
+	)
+	os.set_env("HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND", "1000000")
+	os.set_env("HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION", "-5")
+	loadVideoConfig(&config)
+	assert(
+		config.videoMaxPacketsPerSecond == VIDEO_MAX_PACKETS_PER_SECOND_MAX &&
+		config.videoMaxKbpsPerSession == VIDEO_MAX_KBPS_PER_SESSION_MIN,
+		fmt.tprintf("expected 100000/500 after clamping, got %v", config),
+	)
+}

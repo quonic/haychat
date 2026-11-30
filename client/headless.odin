@@ -330,6 +330,14 @@ HeadlessEventKind :: enum {
 	MessageEdits,
 	AdminRoomChanged,
 	RoomLogStatus,
+	// Video (protocol 36, #207, headless_video.odin): the server's video messages, and
+	// video_ended with local true for a stream this client ended.
+	VideoStreams,
+	VideoRejected,
+	VideoEnded,
+	VideoBitrate,
+	VideoKeyframeRequest,
+	VideoSettings,
 }
 
 HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
@@ -395,6 +403,12 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.MessageEdits   = "message_edits",
 	.AdminRoomChanged = "admin_room_changed",
 	.RoomLogStatus  = "room_log_status",
+	.VideoStreams   = "video_streams",
+	.VideoRejected  = "video_rejected",
+	.VideoEnded     = "video_ended",
+	.VideoBitrate   = "video_bitrate",
+	.VideoKeyframeRequest = "video_keyframe_request",
+	.VideoSettings  = "video_settings",
 }
 
 headlessEventKindFromName :: proc(name: string) -> (HeadlessEventKind, bool) {
@@ -1328,6 +1342,13 @@ headlessRenderRuntimeEvent :: proc(
 	case .VoiceKeyReceived, .VoiceKeyRequested:
 		// Printed as voice_key after State handled them (headlessPollVoice).
 		return "", {}, false
+	case .VideoStreamsReceived,
+	     .VideoStartRejected,
+	     .VideoStreamEnded,
+	     .VideoKeyframeRequested,
+	     .VideoBitrateReceived,
+	     .VideoSettingsChanged:
+		return headlessRenderVideoEvent(event, allocator)
 	case .RoomChatReceived:
 		// The harness prints room messages after State opened them (headlessWriteRoomChat).
 		if info.state != nil {
@@ -2137,6 +2158,39 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"voice-key-rotate", 1, 0, .None, "voice-key-rotate SECONDS",
 		"rotates this client's voice key in encrypted rooms every SECONDS (default 1800)",
 		headlessCommandVoiceKeyRotate},
+	{"video-source", 2, 0, .None, "video-source camera|screen SPEC",
+		"what the next start of that kind opens: pattern[:WxH[@FPS]], file:WxH[@FPS]:PATH, " +
+		"camera[:NAME], screen:portal[@FPS], screen:x11[:INDEX][@FPS]",
+		headlessCommandVideoSource},
+	{"video-start", 1, 0, .None, "video-start camera|screen",
+		"shares in the joined voice room; live at video_bitrate (refused: video_rejected)",
+		headlessCommandVideoStart},
+	{"video-stop", 1, 0, .None, "video-stop camera|screen", "stops sharing that kind",
+		headlessCommandVideoStop},
+	{"video-watch", 2, 1, .None, "video-watch USER_ID camera|screen [low|full]",
+		"receives that stream (Watch: full by default); cameras start at low by themselves",
+		headlessCommandVideoWatch},
+	{"video-unwatch", 2, 0, .None, "video-unwatch USER_ID camera|screen",
+		"stops receiving that stream (off)", headlessCommandVideoUnwatch},
+	{"video-sink", 3, 0, .None, "video-sink USER_ID camera|screen pattern|count|file:PATH",
+		"what that stream's decoded pictures are used for: read the test pattern's frame " +
+		"numbers, only count, or append raw I420 to PATH", headlessCommandVideoSink},
+	{"video-viewing", 1, 0, .None, "video-viewing ROOM_ID",
+		"the room the main pane shows (0: none); while it is not the voice room every " +
+		"subscription is sent paused (V11)", headlessCommandVideoViewing},
+	{"video-stats", 0, 0, .None, "video-stats",
+		"local streams (encoder, network, server target), received streams (frames, loss, " +
+		"layer, decoder, pattern numbers) and channel 3 counters", headlessCommandVideoStats},
+	{"video-settings", 0, 0, .Optional, "video-settings [KEY=VALUE...]",
+		"the server's video settings; with changes (camera|screen=on|off, room-streams, " +
+		"server-streams, total-kbps, camera-|screen-kbps|width|height|fps) admins set them " +
+		"(admin_result video-settings, then video_settings)", headlessCommandVideoSettings},
+	{"video-forge", 2, 0, .None, "video-forge camera|screen COUNT",
+		"the next COUNT frames of that stream go out with a clear header field changed after " +
+		"sealing (encrypted rooms: receivers must fail to open them)", headlessCommandVideoForge},
+	{"video-loss", 1, 0, .None, "video-loss FRACTION",
+		"drops that share of received video datagrams (a -define:HAYCHAT_TEST_FAULTS=true " +
+		"build, whose environment can set it at start)", headlessCommandVideoLoss},
 	{"attach-upload", 1, 0, .Required, "attach-upload ROOM_ID|@USER_ID [--unchecked] FILE...",
 		"uploads a file to a room or a direct conversation; attachment_progress, then " +
 		"attachment_done with its blobID (or attachment_error); --unchecked leaves the size " +
@@ -2429,6 +2483,7 @@ headlessHandleRuntimeEvent :: proc(harness: ^HeadlessHarness, event: ^ClientTran
 	headlessWriteRoomChainNotes(harness)
 	// Applying a voice event can start or stop the engine; report that right after it.
 	headlessPollVoice(harness)
+	headlessPollVideo(harness)
 }
 
 // A live direct message, once it is open: one still waiting for its sender's key is owed and
@@ -2723,6 +2778,7 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	}
 	// Speaking changes without any event, and commands change the voice status.
 	headlessPollVoice(harness)
+	headlessPollVideo(harness)
 	headlessDrainTransferEvents(harness)
 	// #78: chain retries whose back-off passed, and what they changed.
 	State_roomChainsTick(&harness.state)

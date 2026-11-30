@@ -44,6 +44,8 @@ AdminRequest :: struct {
 	// Protocol 35 (room_log_repair.odin). TruncateRoomLog: roomID and toVersion.
 	roomID:      int,
 	toVersion:   int,
+	// Protocol 36 (video_state.odin). SetVideoSettings: the whole settings.
+	videoSettings: common.VideoSettings,
 }
 
 AdminSendBridge :: #type proc(transport: ^ClientServerTransport, request: AdminRequest) -> bool
@@ -109,9 +111,12 @@ ClientServerTransport_sendAdminRequest :: proc(
 	case .TruncateRoomLog:
 		return ClientServerTransport_truncateRoomLog(transport, request.roomID, request.toVersion)
 	case .SetVideoSettings:
-		// Protocol 36 (#89): reserved until the server stores video settings (V-B) and the
-		// Admin → Video section (V-E) sends ClientAdminSetVideoSettings.
-		return false
+		// Protocol 36 (#207): admins replace the whole settings; the server checks the admin.
+		return ClientServerTransport_sendEncryptedRuntimeMessage(
+			transport,
+			.ClientAdminSetVideoSettings,
+			common.ClientAdminSetVideoSettingsPayload{settings = request.videoSettings},
+		)
 	}
 	return false
 }
@@ -208,6 +213,11 @@ validateAdminRequest :: proc(request: AdminRequest) -> string {
 			return "The reason must be at most 500 bytes long, without control characters."
 		}
 		return ""
+	case .SetVideoSettings:
+		if !common.videoSettingsAreValid(request.videoSettings) {
+			return "Those video settings are outside the allowed ranges."
+		}
+		return ""
 	case .TruncateRoomLog:
 		if request.roomID <= 0 {
 			return "No room selected."
@@ -288,6 +298,20 @@ State_sendAdminRequest :: proc(state: ^State, serverID: int, request: AdminReque
 	AdminRequestState_setText(&tracked.error, "")
 	AdminRequestState_setFailedRooms(tracked, nil)
 	return ""
+}
+
+// Replaces the server's video settings (protocol 36, #207). Answered by admin_result
+// SetVideoSettings; every session then hears ServerVideoSettings.
+State_sendAdminSetVideoSettings :: proc(
+	state: ^State,
+	serverID: int,
+	settings: common.VideoSettings,
+) -> string {
+	return State_sendAdminRequest(
+		state,
+		serverID,
+		AdminRequest{action = .SetVideoSettings, videoSettings = settings},
+	)
 }
 
 // Grants (isAdmin true) or revokes the admin role. The target's sessions get

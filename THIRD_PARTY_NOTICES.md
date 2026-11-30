@@ -53,6 +53,8 @@ the copy installed on the machine, which comes with its own licence from the dis
 | x86inc.asm (inside libvpx)            | ISC                         | -              | -              | system, at runtime         | in `haychat-video.dll`      |
 | libyuv (LIBYUV_VERSION 1922)          | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-video.dll`      |
 | MinGW-w64 runtime and winpthreads     | ZPL-2.1                     | -              | -              | -                          | in `haychat-video.dll`      |
+| HayChat's PipeWire wrapper (#210)     | AGPL-3.0 (HayChat)          | -              | -              | `libhaychat-screencast.so` | -                           |
+| PipeWire (libpipewire, SPA headers)   | MIT                         | -              | -              | system, at runtime         | -                           |
 | Inter fonts                           | SIL OFL 1.1                 | -              | -              | embedded                   | embedded                    |
 | Twemoji-Mozilla font                  | CC BY 4.0                   | -              | -              | embedded                   | embedded                    |
 | Microsoft C runtime                   | Visual Studio licence       | -              | -              | -                          | compiled in                 |
@@ -243,6 +245,18 @@ and pictures are converted and scaled with libyuv, behind HayChat's own small C 
   distribution's libvpx and libyuv headers; it compiles in their header code (so the Linux
   archive carries the four files above) and loads the system's `libvpx.so.9` and
   `libyuv.so.0` at runtime, when they are installed.
+
+### PipeWire (Linux client: `libhaychat-screencast.so`)
+
+Screen sharing on Wayland (#210) reads the desktop's screen cast stream through PipeWire,
+behind HayChat's own small C wrapper (`client/screencast/native`, under HayChat's licence).
+
+- Licence: MIT (`licenses/pipewire-COPYING.txt`); Copyright © 2018 Wim Taymans.
+- Required in binaries: the copyright notice and permission notice.
+- The Linux archive's `libhaychat-screencast.so` is only the wrapper, built against the
+  distribution's PipeWire headers; it compiles in their SPA header code (so the Linux archive
+  carries the licence above) and loads the system's `libpipewire-0.3.so.0` at runtime, when it
+  is installed. The Windows client has no PipeWire part.
 
 ### MinGW-w64 Runtime (Windows client, inside `haychat-video.dll`)
 

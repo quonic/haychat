@@ -1282,6 +1282,62 @@ DATABASE_VIDEO_ROOM_PERMISSIONS_CHECKS ::
 	"AND table_name = 'rooms' AND column_name = 'everyone_permissions' " +
 	"AND column_default = '115'))"
 
+// Migration 20 (video settings, protocol 36, video design 4.1, V4, V12, V20).
+//
+// - server_settings gains the admin's video settings with V12's defaults: camera and screen
+//   sharing on, 10 streams per room, 32 per server, 100000 kbps of video egress in total, and
+//   per kind the bitrate, width, height and frame rate caps (camera 1500 kbps at 1280x720 and 30
+//   fps, screen 3000 kbps at 1920x1080 and 30 fps). CHECK constraints bound them: streams
+//   0..1000 (0 means none may start), total 0..10000000 kbps (0 means no limit), a stream's
+//   bitrate 100..50000 kbps, width 160..3840, height 120..2160, frame rate 1..60
+//   (common.videoSettingsAreValid holds the same bounds).
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_20_VIDEO_SETTINGS_SQL ::
+	"ALTER TABLE server_settings " +
+	"ADD COLUMN video_camera_enabled BOOLEAN NOT NULL DEFAULT true, " +
+	"ADD COLUMN video_screen_enabled BOOLEAN NOT NULL DEFAULT true, " +
+	"ADD COLUMN video_max_streams_per_room INTEGER NOT NULL DEFAULT 10, " +
+	"ADD COLUMN video_max_streams_per_server INTEGER NOT NULL DEFAULT 32, " +
+	"ADD COLUMN video_max_total_kbps INTEGER NOT NULL DEFAULT 100000, " +
+	"ADD COLUMN video_camera_max_kbps INTEGER NOT NULL DEFAULT 1500, " +
+	"ADD COLUMN video_camera_max_width INTEGER NOT NULL DEFAULT 1280, " +
+	"ADD COLUMN video_camera_max_height INTEGER NOT NULL DEFAULT 720, " +
+	"ADD COLUMN video_camera_max_fps INTEGER NOT NULL DEFAULT 30, " +
+	"ADD COLUMN video_screen_max_kbps INTEGER NOT NULL DEFAULT 3000, " +
+	"ADD COLUMN video_screen_max_width INTEGER NOT NULL DEFAULT 1920, " +
+	"ADD COLUMN video_screen_max_height INTEGER NOT NULL DEFAULT 1080, " +
+	"ADD COLUMN video_screen_max_fps INTEGER NOT NULL DEFAULT 30, " +
+	"ADD CONSTRAINT server_settings_video_streams_check " +
+	"CHECK (video_max_streams_per_room BETWEEN 0 AND 1000 " +
+	"AND video_max_streams_per_server BETWEEN 0 AND 1000), " +
+	"ADD CONSTRAINT server_settings_video_total_kbps_check " +
+	"CHECK (video_max_total_kbps BETWEEN 0 AND 10000000), " +
+	"ADD CONSTRAINT server_settings_video_camera_check " +
+	"CHECK (video_camera_max_kbps BETWEEN 100 AND 50000 " +
+	"AND video_camera_max_width BETWEEN 160 AND 3840 " +
+	"AND video_camera_max_height BETWEEN 120 AND 2160 " +
+	"AND video_camera_max_fps BETWEEN 1 AND 60), " +
+	"ADD CONSTRAINT server_settings_video_screen_check " +
+	"CHECK (video_screen_max_kbps BETWEEN 100 AND 50000 " +
+	"AND video_screen_max_width BETWEEN 160 AND 3840 " +
+	"AND video_screen_max_height BETWEEN 120 AND 2160 " +
+	"AND video_screen_max_fps BETWEEN 1 AND 60);"
+
+// What migration 20 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_VIDEO_SETTINGS_CHECKS ::
+	"('server settings video columns', (SELECT count(*) = 13 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'server_settings' " +
+	"AND is_nullable = 'NO' AND column_name IN ('video_camera_enabled', " +
+	"'video_screen_enabled', 'video_max_streams_per_room', 'video_max_streams_per_server', " +
+	"'video_max_total_kbps', 'video_camera_max_kbps', 'video_camera_max_width', " +
+	"'video_camera_max_height', 'video_camera_max_fps', 'video_screen_max_kbps', " +
+	"'video_screen_max_width', 'video_screen_max_height', 'video_screen_max_fps'))), " +
+	"('server settings video checks', (SELECT count(*) = 4 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('server_settings') AND contype = 'c' AND conname IN " +
+	"('server_settings_video_streams_check', 'server_settings_video_total_kbps_check', " +
+	"'server_settings_video_camera_check', 'server_settings_video_screen_check')))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -1392,6 +1448,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		name = "video room permissions",
 		sql = DATABASE_MIGRATION_19_VIDEO_ROOM_PERMISSIONS_SQL,
 		checks = DATABASE_VIDEO_ROOM_PERMISSIONS_CHECKS,
+	},
+	{
+		version = 20,
+		name = "video settings",
+		sql = DATABASE_MIGRATION_20_VIDEO_SETTINGS_SQL,
+		checks = DATABASE_VIDEO_SETTINGS_CHECKS,
 	},
 }
 
@@ -1529,6 +1591,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_CHANGE_NOTIFICATIONS_CHECKS +
 	", " +
 	DATABASE_VIDEO_ROOM_PERMISSIONS_CHECKS +
+	", " +
+	DATABASE_VIDEO_SETTINGS_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

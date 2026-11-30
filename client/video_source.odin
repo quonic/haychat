@@ -11,7 +11,12 @@ package client
 //                           blocks that survive compression (videoPatternReadFrameNumber reads
 //                           it back from a decoded picture); default 1280x720@30
 //   file:WxH[@FPS]:PATH     raw I420 frames of that size, looped
-//   screen:dxgi[:N][@FPS]   Windows: display N in SDL's order (video_screen_dxgi.odin)
+//   screen:portal[@FPS]     Linux: the Wayland screen sharing portal (video_screen_linux.odin)
+//   screen:x11[:INDEX][@FPS]  Linux: XShm of SDL display INDEX (default the primary one)
+//   screen:dxgi[:INDEX][@FPS] Windows: DXGI Desktop Duplication of SDL display INDEX (default
+//                           the primary one; video_screen_dxgi.odin)
+//   camera[:NAME]           an SDL camera by name, the default one without (video_camera.odin);
+//                           the wanted size and rate come from the settings, not the spec
 // Strings in a parsed spec are borrowed from the spec text.
 
 import "core:mem"
@@ -30,18 +35,23 @@ VIDEO_SOURCE_MAX_FPS :: 120
 VideoSourceKind :: enum {
 	Pattern,
 	File,
+	ScreenPortal,
+	ScreenX11,
+	Camera,
 	ScreenDXGI,
 }
 
 VideoSourceSpec :: struct {
-	kind:         VideoSourceKind,
-	width:        int,
-	height:       int,
-	fps:          int,
+	kind:    VideoSourceKind,
+	width:   int,
+	height:  int,
+	fps:     int,
 	// File sources: borrowed from the spec text.
-	path:         string,
-	// Screen sources: the display, in SDL's order.
-	displayIndex: int,
+	path:    string,
+	// Screen sources: the index in videoScreenMonitors, SDL's order (-1: the primary display).
+	display: int,
+	// Camera sources: the device name, empty for the default; borrowed from the spec text.
+	device:  string,
 }
 
 // One captured picture, borrowed from the source until its next nextFrame or close.
@@ -153,9 +163,9 @@ videoParseSourceSpec :: proc(spec: string) -> (source: VideoSourceSpec, ok: bool
 		width, height, fps := videoParseSize(sizeText) or_return
 		return {kind = .File, width = width, height = height, fps = fps, path = path}, true
 	case "screen":
-		if dxgiSpec, dxgiOK := videoParseDXGIScreenSpec(rest); dxgiOK {
-			return dxgiSpec, true
-		}
+		return videoParseScreenSpec(rest)
+	case VIDEO_CAMERA_SPEC_KIND:
+		return {kind = .Camera, device = rest}, true
 	}
 	return {}, false
 }
@@ -176,8 +186,11 @@ videoOpenSource :: proc(
 		return videoOpenPatternSource(spec.width, spec.height, spec.fps, paced, allocator)
 	case .File:
 		return videoOpenFileSource(spec.path, spec.width, spec.height, spec.fps, paced, allocator)
-	case .ScreenDXGI:
-		return videoOpenDXGISource(spec, paced, allocator)
+	case .ScreenPortal, .ScreenX11, .ScreenDXGI:
+		return videoOpenScreenSpec(spec, paced, allocator)
+	case .Camera:
+		// Always live; videoCameraInit first, on the main thread.
+		return videoOpenCameraSource(spec, allocator)
 	}
 	return {}, false, "unknown video source"
 }

@@ -1,13 +1,16 @@
 #+build windows
 package client
 
-// `screen:dxgi[:DISPLAY_INDEX][@FPS]` (#89 design 8.2, V8, #211): a whole monitor through DXGI
-// Desktop Duplication. The parts without Windows calls (spec, display order and matching,
-// rotation, the pointer) are in video_screen_dxgi_logic.odin.
+// Screen sources on Windows (#89 design 8.2, V8, #211): `screen:dxgi[:INDEX][@FPS]`, a whole
+// monitor through DXGI Desktop Duplication, and the Windows answers to video_screen.odin's
+// platform calls (the backend, availability, stats; the Linux-only portal and X11 refused).
+// The parts without Windows calls (display order and matching, rotation, the pointer) are in
+// video_screen_dxgi_logic.odin.
 //
-// Opening finds the display (SDL's HMONITOR for DISPLAY_INDEX while SDL's video subsystem
-// runs, else Windows' monitors in SDL's order), the DXGI output showing it and the adapter that
-// owns that output, makes a D3D11 device on that adapter and duplicates the output
+// Opening finds the display (the HMONITOR of videoScreenMonitors' entry for INDEX, -1 the
+// primary one; Windows' own monitors in SDL's order only when SDL's video cannot start), the
+// DXGI output showing it and the adapter that owns that output, makes a D3D11 device on that
+// adapter and duplicates the output
 // (IDXGIOutput5::DuplicateOutput1 asking for B8G8R8A8, else IDXGIOutput1::DuplicateOutput),
 // with the thread per-monitor DPI aware so DXGI never scales. nextFrame (the capture thread)
 // waits in AcquireNextFrame for the next desktop update, copies the desktop image through a
@@ -29,7 +32,6 @@ import win32 "core:sys/windows"
 import "core:time"
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
-import sdl "vendor:sdl3"
 import "../common"
 import "vpx"
 
@@ -41,6 +43,83 @@ VIDEO_DXGI_MAX_DISPLAYS :: 64
 // MONITORINFOF_PRIMARY (winuser.h), which the pinned toolchain's core:sys/windows lacks.
 @(private = "file")
 VIDEO_DXGI_MONITORINFOF_PRIMARY :: 0x1
+
+// ── Platform ──────────────────────────────────────────────────────
+
+videoScreenDefaultBackend :: proc() -> VideoScreenBackend {
+	return .DXGI
+}
+
+videoScreenPortalAvailable :: proc(busAddress := "") -> (available: bool, reason: string) {
+	return false, "the screen sharing portal exists only on Linux"
+}
+
+videoScreenX11Available :: proc() -> (available: bool, reason: string) {
+	return false, "X11 screen capture exists only on Linux"
+}
+
+// videoScreenDXGIAvailable says whether DXGI duplication can work here: a DXGI factory and at
+// least one output attached to the desktop. It enumerates the adapters, so the UI calls it
+// once, not per frame; opening can still fail (the secure desktop, too many duplications).
+// reason is in the temp allocator when it is not a literal.
+videoScreenDXGIAvailable :: proc() -> (available: bool, reason: string) {
+	list: VideoDXGIDisplayList
+	if hr := videoDXGIOutputs(&list); win32.FAILED(hr) {
+		return false, fmt.tprintf("DXGI is not available (0x%08X)", u32(hr))
+	}
+	if list.count == 0 {
+		return false, "no display is attached to the desktop"
+	}
+	return true, ""
+}
+
+videoOpenScreenPortal :: proc(
+	options: VideoScreenPortalOptions,
+	result: ^VideoScreenOpenResult,
+	allocator := context.allocator,
+) -> (
+	source: VideoSource,
+	ok: bool,
+) {
+	result^ = {}
+	VideoScreenOpenResult_fail(
+		result,
+		.Unavailable,
+		"the screen sharing portal exists only on Linux",
+	)
+	return {}, false
+}
+
+videoOpenScreenX11 :: proc(
+	options: VideoScreenX11Options,
+	result: ^VideoScreenOpenResult,
+	allocator := context.allocator,
+) -> (
+	source: VideoSource,
+	ok: bool,
+) {
+	result^ = {}
+	VideoScreenOpenResult_fail(result, .Unavailable, "X11 screen capture exists only on Linux")
+	return {}, false
+}
+
+// videoScreenSourceStats reads a screen:dxgi source's counters in the shared shape
+// (videoDXGISourceStats has DXGI's own).
+videoScreenSourceStats :: proc(source: ^VideoSource) -> (stats: VideoScreenStats, ok: bool) {
+	dxgiStats := videoDXGISourceStats(source) or_return
+	return {
+			frames = dxgiStats.framesDelivered,
+			repeated = dxgiStats.framesRepeated,
+			captured = dxgiStats.desktopUpdates,
+			width = dxgiStats.width,
+			height = dxgiStats.height,
+			format = .BGRX,
+			cursorDrawn = true,
+		},
+		true
+}
+
+// ── Source ────────────────────────────────────────────────────────
 
 @(private = "file")
 VideoDXGISource :: struct {
@@ -220,27 +299,22 @@ videoDXGIOutputs :: proc(list: ^VideoDXGIDisplayList) -> win32.HRESULT {
 	return 0
 }
 
-// videoDXGIResolveDisplay names the display DISPLAY_INDEX means: SDL's display of that index
-// while SDL's video subsystem runs (its HMONITOR property), else Windows' monitor in SDL's
-// order. Call it on the thread that owns SDL's video (the window's), as videoOpenSource is.
+// videoDXGIResolveDisplay names the display index means (-1: the primary one): the HMONITOR
+// of videoScreenMonitors' entry, so the monitor picker, screen:x11 and screen:dxgi agree; only
+// when SDL's video cannot start, Windows' monitors in SDL's order. Call it on the thread that
+// owns SDL's video (the window's), as videoOpenSource is.
 @(private = "file")
 videoDXGIResolveDisplay :: proc(index: int) -> (display: VideoDXGIDisplay, errorText: string) {
-	if sdl.WasInit({.VIDEO}) != {} {
-		count: i32
-		displays := sdl.GetDisplays(&count)
-		if displays == nil {
-			return {}, "SDL lists no displays"
+	monitors, _, listed := videoScreenMonitors(context.temp_allocator)
+	if listed {
+		monitor, found := videoScreenPickMonitor(monitors[:], index)
+		if !found {
+			return {}, fmt.tprintf("there is no display %d (%d displays)", index, len(monitors))
 		}
-		defer sdl.free(displays)
-		if index >= int(count) {
-			return {}, fmt.tprintf("there is no display %d (%d displays)", index, count)
-		}
-		props := sdl.GetDisplayProperties(displays[index])
-		monitor := sdl.GetPointerProperty(props, sdl.PROP_DISPLAY_WINDOWS_HMONITOR_POINTER, nil)
-		if monitor == nil {
+		if monitor.handle == nil {
 			return {}, "SDL does not say which monitor the display is"
 		}
-		info, ok := videoDXGIMonitorInfo(win32.HMONITOR(monitor))
+		info, ok := videoDXGIMonitorInfo(win32.HMONITOR(monitor.handle))
 		if !ok {
 			return {}, "the display's monitor is gone"
 		}
@@ -248,10 +322,11 @@ videoDXGIResolveDisplay :: proc(index: int) -> (display: VideoDXGIDisplay, error
 	}
 	list: VideoDXGIDisplayList
 	videoDXGIMonitorsLikeSDL(&list)
-	if index >= list.count {
+	if index >= list.count || list.count == 0 {
 		return {}, fmt.tprintf("there is no display %d (%d displays)", index, list.count)
 	}
-	return list.items[index], ""
+	// SDL's order puts the primary display first.
+	return list.items[max(index, 0)], ""
 }
 
 // videoDXGIListDisplays lists Windows' monitors in SDL's order and the DXGI outputs, for the
@@ -453,34 +528,42 @@ VideoDXGISource_openDuplication :: proc(state: ^VideoDXGISource) -> VideoDXGIOpe
 	return .Opened
 }
 
-videoOpenDXGISource :: proc(
-	spec: VideoSourceSpec,
-	paced: bool,
+// videoOpenScreenDXGI opens screen:dxgi. A display that is not there is Unavailable, any
+// other failure Failed, with the reason in result.
+videoOpenScreenDXGI :: proc(
+	options: VideoScreenDXGIOptions,
+	result: ^VideoScreenOpenResult,
 	allocator := context.allocator,
 ) -> (
 	source: VideoSource,
 	ok: bool,
-	errorText: string,
 ) {
-	if spec.fps < 1 || spec.fps > VIDEO_SOURCE_MAX_FPS {
-		return {}, false, "invalid screen frame rate"
+	result^ = {sourceType = .Monitor, cursorEmbedded = true}
+	fps := options.fps == 0 ? VIDEO_SCREEN_FPS_DEFAULT : options.fps
+	if fps < 1 || fps > VIDEO_SOURCE_MAX_FPS {
+		VideoScreenOpenResult_fail(result, .Failed, "invalid screen frame rate")
+		return {}, false
 	}
-	target, resolveError := videoDXGIResolveDisplay(spec.displayIndex)
+	target, resolveError := videoDXGIResolveDisplay(options.display)
 	if resolveError != "" {
-		return {}, false, resolveError
+		VideoScreenOpenResult_fail(result, .Unavailable, resolveError)
+		return {}, false
 	}
 	state := new(VideoDXGISource, allocator)
 	state.allocator = allocator
 	state.target = target
-	state.fps = spec.fps
-	state.paced = paced
+	state.fps = fps
+	state.paced = options.paced
 	state.shapeBuffer = make([dynamic]u8, allocator)
 	state.overlay.saved = make([dynamic]u8, allocator)
-	if VideoDXGISource_openDuplication(state) != .Opened {
-		// The caller's thread: its temp allocator keeps the text past the close.
-		openError := fmt.tprint(videoDXGILastError(state))
+	if opened := VideoDXGISource_openDuplication(state); opened != .Opened {
+		VideoScreenOpenResult_fail(
+			result,
+			opened == .DisplayMissing ? .Unavailable : .Failed,
+			videoDXGILastError(state),
+		)
 		videoDXGIClose(state)
-		return {}, false, openError
+		return {}, false
 	}
 	state.start = time.tick_now()
 	state.nextDue = state.start
@@ -492,9 +575,9 @@ videoOpenDXGISource :: proc(
 		lastError = videoDXGILastError,
 		width     = width,
 		height    = height,
-		fps       = spec.fps,
+		fps       = fps,
 	}
-	return source, true, ""
+	return source, true
 }
 
 // videoDXGISourceStats reads a screen:dxgi source's counters (false for other sources).

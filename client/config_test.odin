@@ -1067,3 +1067,138 @@ testUseInviteCodeConfigKeyRoundTrips :: proc(t: ^testing.T) {
 	)
 	_ = t
 }
+
+// Camera video keys (#209): defaults when missing, validation (an unknown resolution is the
+// default, a rate other than 15 or 30 the nearest), and a round trip that stores defaults as
+// unset and survives the clone.
+@(test)
+testVideoCameraConfigKeysDefaultValidateAndRoundTrip :: proc(t: ^testing.T) {
+	empty: Config
+	defaults := Config_videoCameraSettings(empty)
+	assert(
+		defaults.device == "" && defaults.resolution == .P720 && defaults.fps == 30,
+		fmt.tprintf("expected the default camera at 720p and 30 fps, got %v", defaults),
+	)
+
+	data := `{"video_camera_device":"USB Camera","video_camera_resolution":"480p",` +
+		`"video_camera_fps":15}`
+	loaded: Config
+	defer Config_deinit(&loaded)
+	err := json.unmarshal(transmute([]u8)data, &loaded)
+	assert(err == nil, fmt.tprintf("expected the camera keys to load, got %v", err))
+	settings := Config_videoCameraSettings(loaded)
+	assert(
+		settings.device == "USB Camera" && settings.resolution == .P480 && settings.fps == 15,
+		fmt.tprintf("expected USB Camera at 480p and 15 fps, got %v", settings),
+	)
+
+	bad := Config {
+		video_camera_resolution = "1080p",
+		video_camera_fps        = 60,
+	}
+	badSettings := Config_videoCameraSettings(bad)
+	assert(
+		badSettings.resolution == .P720 && badSettings.fps == 30,
+		fmt.tprintf("expected 1080p and 60 fps to read as 720p and 30, got %v", badSettings),
+	)
+	lowRates := [?][2]int{{0, 15}, {1, 15}, {20, 15}, {22, 15}, {23, 30}, {29, 30}, {-5, 15}}
+	for pair in lowRates {
+		rateConfig := Config {
+			video_camera_fps = pair[0],
+		}
+		got := Config_videoCameraSettings(rateConfig).fps
+		assert(got == pair[1], fmt.tprintf("expected %d fps to read as %d, got %d", pair[0],
+			pair[1], got))
+	}
+	for value in ([?]string{"360P", " 720p", "720", "4k"}) {
+		resolution, known := videoCameraResolutionFromConfigValue(value)
+		assert(!known && resolution == .P720, fmt.tprintf("expected %q refused", value))
+	}
+
+	config: Config
+	defer Config_deinit(&config)
+	Config_setVideoCameraSettings(&config, VIDEO_CAMERA_DEFAULT_SETTINGS)
+	defaultJSON, defaultErr := json.marshal(config)
+	defer delete(defaultJSON)
+	assert(defaultErr == nil, "expected the default config to marshal")
+	assert(
+		!strings.contains(string(defaultJSON), "video_camera"),
+		fmt.tprintf("expected no camera keys for the defaults, got %s", defaultJSON),
+	)
+
+	Config_setVideoCameraSettings(&config, {device = "Integrated Camera", resolution = .P360,
+		fps = 15})
+	// Setting the settings it holds again must not free the name it borrows.
+	Config_setVideoCameraSettings(&config, Config_videoCameraSettings(config))
+	saved, savedErr := json.marshal(config)
+	defer delete(saved)
+	assert(savedErr == nil, "expected the camera config to marshal")
+	for key in ([?]string {
+			`"video_camera_device":"Integrated Camera"`,
+			`"video_camera_resolution":"360p"`,
+			`"video_camera_fps":15`,
+		}) {
+		assert(strings.contains(string(saved), key), fmt.tprintf("expected %s in %s", key, saved))
+	}
+	reloaded: Config
+	defer Config_deinit(&reloaded)
+	assert(json.unmarshal(saved, &reloaded) == nil, fmt.tprintf("expected %s to load", saved))
+	clone := Config_clone(reloaded)
+	defer Config_deinit(&clone)
+	for copyConfig in ([?]Config{reloaded, clone}) {
+		back := Config_videoCameraSettings(copyConfig)
+		assert(
+			back.device == "Integrated Camera" && back.resolution == .P360 && back.fps == 15,
+			fmt.tprintf("expected the saved camera settings back, got %v", back),
+		)
+	}
+
+	spec := videoCameraSettingsSourceSpec(Config_videoCameraSettings(clone))
+	assert(
+		spec.kind == .Camera && spec.device == "Integrated Camera" && spec.width == 640 &&
+		spec.height == 360 && spec.fps == 15,
+		fmt.tprintf("expected a 640x360@15 camera spec, got %v", spec),
+	)
+	_ = t
+}
+
+// video_receive_cameras (#207): on when unset, only off is stored, and it survives a load and a
+// clone.
+@(test)
+testVideoReceiveCamerasConfigKeyDefaultsOnAndRoundTrips :: proc(t: ^testing.T) {
+	empty: Config
+	assert(Config_videoReceiveCameras(empty), "expected cameras received by default")
+
+	config: Config
+	defer Config_deinit(&config)
+	Config_setVideoReceiveCameras(&config, true)
+	defaultJSON, defaultErr := json.marshal(config)
+	defer delete(defaultJSON)
+	assert(defaultErr == nil, "expected the default config to marshal")
+	assert(
+		!strings.contains(string(defaultJSON), "video_receive_cameras"),
+		fmt.tprintf("expected the default left unset, got %s", defaultJSON),
+	)
+
+	Config_setVideoReceiveCameras(&config, false)
+	saved, savedErr := json.marshal(config)
+	defer delete(saved)
+	assert(savedErr == nil, "expected the config to marshal")
+	assert(
+		strings.contains(string(saved), `"video_receive_cameras":false`),
+		fmt.tprintf("expected video_receive_cameras false in %s", saved),
+	)
+	reloaded: Config
+	defer Config_deinit(&reloaded)
+	assert(json.unmarshal(saved, &reloaded) == nil, fmt.tprintf("expected %s to load", saved))
+	clone := Config_clone(reloaded)
+	defer Config_deinit(&clone)
+	assert(
+		!Config_videoReceiveCameras(reloaded) && !Config_videoReceiveCameras(clone),
+		"expected off to survive the load and the clone",
+	)
+	on: Config
+	defer Config_deinit(&on)
+	assert(json.unmarshal(transmute([]u8)string(`{"video_receive_cameras":true}`), &on) == nil, "on")
+	assert(Config_videoReceiveCameras(on), "expected an explicit true read as on")
+}

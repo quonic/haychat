@@ -1,12 +1,14 @@
 package client
 
-// `client --video-capture-check`: a hidden diagnostic for video sources (#211), with no
-// window, no server and no network. It lists the monitors (SDL's displays, and on Windows the
-// DXGI outputs in SDL's order), opens a source spec (screen:dxgi:N, or any other spec
-// videoParseSourceSpec takes), grabs frames from it on this thread and prints their size,
-// format, frame rate and timings, with each frame converted to I420 by libhaychat-video when
-// it loads (the capture thread's conversion), and can write the last frame as a BMP. See
-// "Screen capture on Windows" in docs/video-manual-test.md.
+// `client --video-capture-check`: a hidden diagnostic for any video source (#211), with no
+// window, no server and no network. It opens a source spec (pattern, file:, camera, any
+// screen:* spec videoParseSourceSpec takes), grabs frames from it on this thread and prints
+// each frame's size, format and timing, with each frame converted to I420 by libhaychat-video
+// when it loads (the capture thread's conversion) and timed, a JSON summary (with DXGI's
+// counters for screen:dxgi), and can write the last frame as a BMP. `--list` prints the same
+// backends and monitors as `--screen-check --list` (videoScreenPrintList). `--screen-check`
+// (video_screen_check.odin) is the screen sources' own check: the portal's options, pixel
+// probes and exit statuses. See docs/testing-harness.md and docs/video-manual-test.md.
 
 import "core:fmt"
 import "core:os"
@@ -22,13 +24,13 @@ VIDEO_CAPTURE_CHECK_DEFAULT_SECONDS :: 30
 VIDEO_CAPTURE_CHECK_USAGE ::
 	"usage: client --video-capture-check [--list] [--source SPEC] [--frames N] [--seconds N]\n" +
 	"                                    [--bmp PATH] [--sdl]\n" +
-	"  --list         list the monitors (SDL's displays; on Windows also the DXGI outputs)\n" +
+	"  --list         print the screen backends and monitors (as --screen-check --list)\n" +
 	"  --source SPEC  a video source spec, e.g. screen:dxgi:1@30 or pattern:640x360@30\n" +
 	"  --frames N     how many frames to grab (default 60)\n" +
 	"  --seconds N    give up after this long (default 30)\n" +
-	"  --bmp PATH     write the last frame as a 32-bit BMP (BGRx, RGBx and I420 frames)\n" +
-	"  --sdl          start SDL's video subsystem first, as the window does (screen:dxgi then\n" +
-	"                 finds the display through SDL instead of Windows' own list)\n" +
+	"  --bmp PATH     write the last frame as a 32-bit BMP (BGRx, RGBx, I420 and NV12)\n" +
+	"  --sdl          keep SDL's video subsystem running, as the window does (without it a\n" +
+	"                 screen:x11 or screen:dxgi open starts it for the monitor list only)\n" +
 	"Prints one line per frame and a JSON summary on stdout; exits 1 when the source fails."
 
 videoCaptureCheckRequested :: proc(args: []string) -> bool {
@@ -97,86 +99,20 @@ videoCaptureCheckParse :: proc(args: []string) -> (options: VideoCaptureCheckOpt
 	return options, options.list || options.spec != ""
 }
 
-@(private = "file")
-videoCaptureCheckListMonitors :: proc() {
-	if monitors, ok := videoListScreenMonitors(); ok {
-		defer videoScreenMonitorsDestroy(monitors)
-		for monitor in monitors {
-			fmt.printfln(
-				"sdl-display %d %q %dx%d at %d,%d%s",
-				monitor.index,
-				monitor.name,
-				monitor.bounds.width,
-				monitor.bounds.height,
-				monitor.bounds.x,
-				monitor.bounds.y,
-				monitor.primary ? " primary" : "",
-			)
-		}
-	} else {
-		fmt.println("sdl-display none (SDL's video subsystem is not running; pass --sdl)")
-	}
-	when ODIN_OS == .Windows {
-		monitors, outputs := videoDXGIListDisplays()
-		defer delete(monitors)
-		defer delete(outputs)
-		for monitor, index in monitors {
-			fmt.printfln(
-				"windows-monitor %d %s %dx%d at %d,%d%s handle %p",
-				index,
-				videoCaptureCheckDeviceName(monitor.deviceName),
-				monitor.bounds.width,
-				monitor.bounds.height,
-				monitor.bounds.x,
-				monitor.bounds.y,
-				monitor.primary ? " primary" : "",
-				monitor.handle,
-			)
-		}
-		for output in outputs {
-			fmt.printfln(
-				"dxgi-output adapter %d output %d %s %dx%d at %d,%d handle %p",
-				output.adapter,
-				output.output,
-				videoCaptureCheckDeviceName(output.deviceName),
-				output.bounds.width,
-				output.bounds.height,
-				output.bounds.x,
-				output.bounds.y,
-				output.handle,
-			)
-		}
-	}
-}
-
-@(private = "file")
-videoCaptureCheckDeviceName :: proc(name: [32]u16) -> string {
-	buffer := make([]u8, 32, context.temp_allocator)
-	count := 0
-	for character in name {
-		if character == 0 {
-			break
-		}
-		buffer[count] = character < 0x80 ? u8(character) : '?'
-		count += 1
-	}
-	return string(buffer[:count])
-}
-
 videoCaptureCheckMain :: proc(args: []string) -> int {
 	options, ok := videoCaptureCheckParse(args)
 	if !ok {
 		fmt.eprintln(VIDEO_CAPTURE_CHECK_USAGE)
 		return 2
 	}
-	if options.sdl || options.list {
+	if options.sdl {
 		if !sdl.Init({.VIDEO}) {
 			fmt.eprintfln("[Warn] SDL video did not start: %s", sdl.GetError())
 		}
 	}
 	defer sdl.Quit()
 	if options.list {
-		videoCaptureCheckListMonitors()
+		videoScreenPrintList()
 	}
 	if options.spec == "" {
 		return 0
@@ -357,7 +293,7 @@ videoCaptureCheckMain :: proc(args: []string) -> int {
 // ── BMP ───────────────────────────────────────────────────────────
 
 // videoEncodeFrameBMP writes a frame as a bottom-up 32-bit BMP (BI_RGB, BGRx), from BGRA,
-// BGRx, RGBA, RGBx or I420 (BT.601 limited range); false for other formats.
+// BGRx, RGBA, RGBx, I420 or NV12 (BT.601 limited range); false for other formats.
 videoEncodeFrameBMP :: proc(
 	frame: VideoSourceFrame,
 	allocator := context.allocator,
@@ -366,7 +302,7 @@ videoEncodeFrameBMP :: proc(
 	ok: bool,
 ) {
 	#partial switch frame.format {
-	case .BGRA, .BGRX, .RGBA, .RGBX, .I420:
+	case .BGRA, .BGRX, .RGBA, .RGBX, .I420, .NV12:
 	case:
 		return nil, false
 	}
@@ -404,10 +340,17 @@ videoEncodeFrameBMP :: proc(
 			case .RGBA, .RGBX:
 				source := frame.planes[0][y * frame.strides[0] + x * 4:]
 				pixel[0], pixel[1], pixel[2] = source[2], source[1], source[0]
-			case .I420:
+			case .I420, .NV12:
 				luma := f32(frame.planes[0][y * frame.strides[0] + x]) - 16
-				u := f32(frame.planes[1][(y / 2) * frame.strides[1] + x / 2]) - 128
-				v := f32(frame.planes[2][(y / 2) * frame.strides[2] + x / 2]) - 128
+				u, v: f32
+				if frame.format == .I420 {
+					u = f32(frame.planes[1][(y / 2) * frame.strides[1] + x / 2]) - 128
+					v = f32(frame.planes[2][(y / 2) * frame.strides[2] + x / 2]) - 128
+				} else {
+					chroma := frame.planes[1][(y / 2) * frame.strides[1] + (x / 2) * 2:]
+					u = f32(chroma[0]) - 128
+					v = f32(chroma[1]) - 128
+				}
 				pixel[0] = videoBMPChannel(1.164 * luma + 2.018 * u)
 				pixel[1] = videoBMPChannel(1.164 * luma - 0.391 * u - 0.813 * v)
 				pixel[2] = videoBMPChannel(1.164 * luma + 1.596 * v)
@@ -423,7 +366,7 @@ videoBMPChannel :: proc(value: f32) -> u8 {
 	return u8(clamp(value + 0.5, 0, 255))
 }
 
-@(private = "file")
+// videoWriteFrameBMP writes videoEncodeFrameBMP's file (both capture checks' --bmp).
 videoWriteFrameBMP :: proc(path: string, frame: VideoSourceFrame) -> bool {
 	bytes, ok := videoEncodeFrameBMP(frame)
 	if !ok {

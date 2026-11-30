@@ -373,6 +373,7 @@ State_voiceE2EERotate :: proc(state: ^State, rotation: VoiceKeyRotation) {
 	log := State_findRoomLog(state, serverID, roomID)
 	if log != nil && log.status == .Failed {
 		VoiceEngine_clearSendKey(engine)
+		State_videoKeysClearSend(state)
 		e2ee.hasSendKey = false
 		e2ee.rotatePending = false
 		return
@@ -388,6 +389,7 @@ State_voiceE2EERotate :: proc(state: ^State, rotation: VoiceKeyRotation) {
 	if verified.version == 0 || !common.RoomLogState_isMember(verified^, selfUserID) {
 		// Not a member of the epoch: nobody may get a key from this account.
 		VoiceEngine_clearSendKey(engine)
+		State_videoKeysClearSend(state)
 		e2ee.hasSendKey = false
 		e2ee.rotatePending = false
 		return
@@ -421,6 +423,7 @@ State_voiceE2EERotate :: proc(state: ^State, rotation: VoiceKeyRotation) {
 	if len(recipients) == 0 {
 		// Nobody else can hear this room: no key to send.
 		VoiceEngine_clearSendKey(engine)
+		State_videoKeysClearSend(state)
 		e2ee.hasSendKey = false
 		e2ee.sendEpoch = epoch
 		return
@@ -469,19 +472,21 @@ State_voiceE2EERotate :: proc(state: ^State, rotation: VoiceKeyRotation) {
 	if !sent {
 		// Not connected: the engine stops with the session, and the next one starts over.
 		VoiceEngine_clearSendKey(engine)
+		State_videoKeysClearSend(state)
 		e2ee.hasSendKey = false
 		return
 	}
-	VoiceEngine_setSendKey(
-		engine,
-		VoiceEngineKey {
-			set = true,
-			epoch = epoch,
-			voiceSessionID = e2ee.voiceSessionID,
-			generation = generation,
-			key = voiceKey,
-		},
-	)
+	sendKey := VoiceEngineKey {
+		set            = true,
+		epoch          = epoch,
+		voiceSessionID = e2ee.voiceSessionID,
+		generation     = generation,
+		key            = voiceKey,
+	}
+	defer crypto.zero_explicit(&sendKey, size_of(sendKey))
+	VoiceEngine_setSendKey(engine, sendKey)
+	// The video streams (#207) derive their keys from this one, from their next frame.
+	State_videoKeysSetSend(state, sendKey)
 	e2ee.hasSendKey = true
 	e2ee.sendEpoch = epoch
 	e2ee.sendGeneration = generation
@@ -581,6 +586,8 @@ State_voiceE2EEPushSpeaker :: proc(state: ^State, speaker: ^VoiceE2EESpeaker) {
 	defer crypto.zero_explicit(&current, size_of(current))
 	defer crypto.zero_explicit(&previous, size_of(previous))
 	_ = VoiceEngine_setSpeakerKeys(engine, u32(speaker.userID), current, previous)
+	// The speaker's video (#207) opens with keys derived from these.
+	State_videoKeysSetSpeaker(state, u32(speaker.userID), current, previous)
 }
 
 @(private = "file")
@@ -800,7 +807,9 @@ State_voiceE2EELogChanged :: proc(state: ^State, serverID, roomID: int) {
 		// Nothing of this room can be trusted any more: no key is used either way.
 		if engine != nil {
 			VoiceEngine_clearSendKey(engine)
+			State_videoKeysClearSend(state)
 			VoiceEngine_clearSpeakerKeys(engine)
+			State_videoKeysClearSpeakers(state)
 		}
 		for &speaker in e2ee.speakers {
 			VoiceE2EESpeaker_wipe(&speaker)
@@ -826,6 +835,7 @@ State_voiceE2EELogChanged :: proc(state: ^State, serverID, roomID: int) {
 		if engine != nil && e2ee.hasSendKey && verified.version != e2ee.sendEpoch {
 			// Frames of the new epoch wait for its key; the old one is never used again.
 			VoiceEngine_clearSendKey(engine)
+			State_videoKeysClearSend(state)
 			e2ee.hasSendKey = false
 		}
 		rotation := e2ee.rotatePending ? e2ee.pendingRotation : VoiceKeyRotation.Epoch
@@ -859,6 +869,7 @@ State_voiceE2EEProtocolError :: proc(state: ^State, serverID: int, message: stri
 	if message == common.VOICE_KEY_OUT_OF_DATE_MESSAGE {
 		if engine := state.voice.engine; engine != nil {
 			VoiceEngine_clearSendKey(engine)
+			State_videoKeysClearSend(state)
 		}
 		e2ee.hasSendKey = false
 		e2ee.rotatePending = true

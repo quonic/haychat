@@ -11,7 +11,8 @@ set -euo pipefail
 # storage, and identity key live in a throwaway directory, so every run starts from scratch.
 #
 # Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --registration |
-#                          --attachments | --edits | --voice | --ui | --sql | test_name...]
+#                          --attachments | --edits | --voice | --video | --ui | --sql |
+#                          test_name...]
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
@@ -57,6 +58,11 @@ set -euo pipefail
 #                   one identity key and different device IDs: the second join takes over),
 #                   then encrypted voice in an encrypted room (three clients, a removal and
 #                   timed key rotations)
+#   --video         only the video proof (dev/video-proof.sh, protocol 36, #207): a pattern
+#                   camera and screen between headless clients (Low without asking, Watch,
+#                   injected loss and recovery, the admin's limits, ShareScreen taken away,
+#                   leaving voice), then an encrypted room's sealed video with a forged header
+#                   and a removed member
 #   --ui            only the GUI automation smoke test (dev/ui-smoke.sh): the real window on
 #                   SDL's offscreen video driver, driven by --ui-script; screenshots go to
 #                   HAYCHAT_UI_SCREENSHOT_DIR when it is set
@@ -70,7 +76,7 @@ set -euo pipefail
 # Every step runs under `timeout` (run_step below), so a hung client, proof or test binary fails
 # the run within minutes instead of using up CI's job limit. The limits are generous (several
 # times a normal run, compile included): client tests 20 minutes, the harness, admin, access,
-# edit and registration proofs 10, the voice, GUI and attachment proofs 15, the encryption proof 20, the SQL proof
+# edit and registration proofs 10, the voice, video, GUI and attachment proofs 15, the encryption proof 20, the SQL proof
 # 20, its failing run 2, and the failed startup check 1. HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit
 # (for a slow machine, or a short one while debugging). A step that times out prints "[live]
 # STEP timed out after N s" and the run fails; timeout signals the step's whole process group,
@@ -167,6 +173,8 @@ SQL_TESTS+=,server.testDirectMessageEditsAndDeletesAgainstPostgreSQL
 SQL_TESTS+=,server.testChangeNotificationsMigrationUpgradesVersion17AgainstPostgreSQL
 SQL_TESTS+=,server.testRestrictedChangeInTheDatabaseReachesSessionsAgainstPostgreSQL
 SQL_TESTS+=,server.testVideoRoomPermissionsMigrationUpgradesVersion18AgainstPostgreSQL
+SQL_TESTS+=,server.testVideoSettingsMigrationUpgradesVersion19AgainstPostgreSQL
+SQL_TESTS+=,server.testVideoSettingsStatementsAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false
@@ -177,6 +185,7 @@ run_registration=false
 run_attachments=false
 run_edits=false
 run_voice=false
+run_video=false
 run_ui=false
 run_sql=false
 run_startup_failure=false
@@ -192,6 +201,7 @@ if [[ $# -gt 0 ]]; then
 			run_attachments=true
 			run_edits=true
 			run_voice=true
+			run_video=true
 			run_ui=true
 			run_sql=true
 			run_startup_failure=true
@@ -227,6 +237,10 @@ if [[ $# -gt 0 ]]; then
 		--voice)
 			tests=()
 			run_voice=true
+			;;
+		--video)
+			tests=()
+			run_video=true
 			;;
 		--ui)
 			tests=()
@@ -426,6 +440,13 @@ fi
 if [[ "$run_edits" == true ]]; then
 	echo "==> [live] running dev/message-edit-proof.sh"
 	run_step 600 "dev/message-edit-proof.sh" dev/message-edit-proof.sh 127.0.0.1:12345
+fi
+
+# After the GUI proof (its rooms stay out of the Admin section it scrolls through). It changes
+# the server's video settings and restores them, also when it fails.
+if [[ "$run_video" == true ]]; then
+	echo "==> [live] running dev/video-proof.sh"
+	run_step 900 "dev/video-proof.sh" dev/video-proof.sh 127.0.0.1:12345
 fi
 
 # Runs last so its accounts (which it deletes again) never meet the client proofs. It shares

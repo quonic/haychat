@@ -54,6 +54,13 @@ build_packages=(
 	nasm
 	perl-interpreter
 	make
+	# Screen sharing on Linux (#210): deploy/build-linux-screencast.sh builds HayChat's
+	# PipeWire wrapper (libhaychat-screencast.so, loaded at runtime by client/screencast)
+	# against libpipewire-0.3, and the X11 capture tests read the Xvfb root window through
+	# MIT-SHM (libXext) with the cursor from XFixes (libXfixes), both loaded at runtime.
+	pipewire-devel
+	libXext
+	libXfixes
 	libX11-devel
 	# Global push-to-talk tests (client/hotkey): a private D-Bus daemon for the mock
 	# GlobalShortcuts portal (libdbus-1.so.3 is loaded at runtime), and an Xvfb display with

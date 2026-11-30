@@ -600,16 +600,21 @@ testHandshakeReceiveDropsPacketsOutsideTheControlChannel :: proc(t: ^testing.T) 
 	dropped := transport.voiceStats.receiveDropped
 	testing.expectf(
 		t,
-		dropped[.BeforeSession] == 1 && dropped[.WrongChannel] == 3,
-		"expected 1 early voice datagram and 3 wrong-channel packets, got %d and %d",
+		dropped[.BeforeSession] == 1 &&
+		dropped[.WrongChannel] == 2 &&
+		transport.videoStats.receiveDropped[.BeforeSession] == 1,
+		"expected 1 early voice datagram, 1 early video datagram and 2 wrong-channel packets, " +
+		"got %d, %d and %d",
 		dropped[.BeforeSession],
+		transport.videoStats.receiveDropped[.BeforeSession],
 		dropped[.WrongChannel],
 	)
 	testing.expect(
 		t,
 		clientReceiveChannel(STARTUP_AUTH_CHANNEL_VOICE) == .Voice &&
 		clientReceiveChannel(STARTUP_AUTH_CHANNEL_CHAT) == .Control &&
-		clientReceiveChannel(3) == .Other,
-		"expected an established session to route channel 2 to voice and drop the rest",
+		clientReceiveChannel(STARTUP_AUTH_CHANNEL_VIDEO) == .Video &&
+		clientReceiveChannel(4) == .Other,
+		"expected an established session to route channel 2 to voice, 3 to video and drop the rest",
 	)
 }

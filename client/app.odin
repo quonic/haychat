@@ -50,9 +50,17 @@ main :: proc() {
 	if voiceLoopbackRequested(os.args[1:]) {
 		os.exit(voiceLoopbackMain(os.args[1:]))
 	}
-	// A hidden video source diagnostic (video_capture_check.odin): no window, no server.
+	// A screen capture diagnostic (video_screen_check.odin): no window, no server.
+	if videoScreenCheckRequested(os.args[1:]) {
+		os.exit(videoScreenCheckMain(os.args[1:]))
+	}
+	// Any video source's capture check (video_capture_check.odin): no window, no server.
 	if videoCaptureCheckRequested(os.args[1:]) {
 		os.exit(videoCaptureCheckMain(os.args[1:]))
+	}
+	// Lists cameras and grabs frames from one (video_camera_probe.odin), no window.
+	if cameraProbeRequested(os.args[1:]) {
+		os.exit(cameraProbeMain(os.args[1:]))
 	}
 	// UI script mode (ui_script.odin) drives this same window from a script.
 	if uiScriptRequested(os.args[1:]) {
@@ -110,6 +118,8 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		return false
 	}
 	defer SDL.Quit()
+	// The camera subsystem starts only when something uses a camera (video_camera.odin).
+	defer videoCameraShutdown()
 	if !ttf.Init() {
 		fmt.eprintln("[Error] Failed to initialize SDL_ttf:", SDL.GetError())
 		return false
@@ -231,6 +241,10 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			if state.linkHandoffWatch {
 				waitMS = min(waitMS, LINK_HANDOFF_POLL_MS)
 			}
+			// Video (#207): a debounced subscription or a local stream to look after.
+			if videoWait := State_videoNextDeadlineMS(&state); videoWait >= 0 {
+				waitMS = min(waitMS, u64(videoWait))
+			}
 			if State_voiceNeedsRedraws(&state) {
 				now := u64(SDL.GetTicks())
 				waitMS = voicePollAtMS > now ? min(waitMS, voicePollAtMS - now) : 0
@@ -246,6 +260,10 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 					redraw = true
 				}
 				if appHandleDropEvent(&state, &event) {
+					redraw = true
+				}
+				// Camera hotplug and permission: a removed camera ends its source.
+				if videoCameraHandleEvent(&event) {
 					redraw = true
 				}
 				if handleAppEvent(&ctx, &event, &wake, &running) {
@@ -276,6 +294,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		}
 		// Encrypted voice (voice_e2ee.odin): timed rotations, epoch grace and key requests.
 		State_voiceE2EETick(&state)
+		// Video (video_state.odin): a portal share that opened, streams whose source ended, and
+		// subscriptions whose debounce passed.
+		State_videoTick(&state)
 		// Encrypted rooms (room_chains.odin, #78): chain retries whose back-off passed.
 		State_roomChainsTick(&state)
 		// After the events and the network: both the window's key and a voice join or leave

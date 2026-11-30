@@ -10,18 +10,20 @@ testVideoDXGISpecParsing :: proc(t: ^testing.T) {
 	spec, ok := videoParseSourceSpec("screen:dxgi")
 	assert(ok, "expected screen:dxgi to parse")
 	assert(spec.kind == .ScreenDXGI, fmt.tprintf("expected ScreenDXGI, got %v", spec.kind))
-	assert(spec.displayIndex == 0, fmt.tprintf("expected display 0, got %d", spec.displayIndex))
+	assert(spec.display == -1, fmt.tprintf("expected the primary display, got %d", spec.display))
 	assert(
-		spec.fps == VIDEO_SOURCE_DEFAULT_FPS,
+		spec.fps == VIDEO_SCREEN_FPS_DEFAULT,
 		fmt.tprintf("expected the default fps, got %d", spec.fps),
 	)
 
 	spec, ok = videoParseSourceSpec("screen:dxgi:2")
-	assert(ok && spec.displayIndex == 2, fmt.tprintf("expected display 2, got %v %v", ok, spec))
+	assert(ok && spec.display == 2, fmt.tprintf("expected display 2, got %v %v", ok, spec))
+	spec, ok = videoParseSourceSpec("screen:dxgi:0")
+	assert(ok && spec.display == 0, fmt.tprintf("expected display 0, got %v %v", ok, spec))
 	spec, ok = videoParseSourceSpec("screen:dxgi:1@15")
-	assert(ok && spec.displayIndex == 1 && spec.fps == 15, fmt.tprintf("got %v %v", ok, spec))
+	assert(ok && spec.display == 1 && spec.fps == 15, fmt.tprintf("got %v %v", ok, spec))
 	spec, ok = videoParseSourceSpec("screen:dxgi@5")
-	assert(ok && spec.displayIndex == 0 && spec.fps == 5, fmt.tprintf("got %v %v", ok, spec))
+	assert(ok && spec.display == -1 && spec.fps == 5, fmt.tprintf("got %v %v", ok, spec))
 
 	bad := []string {
 		"screen",
@@ -51,7 +53,16 @@ testVideoDXGISourceOpensOnlyOnWindows :: proc(t: ^testing.T) {
 		spec, _ := videoParseSourceSpec("screen:dxgi:0")
 		_, ok, errorText := videoOpenSource(spec, true)
 		assert(!ok, "expected screen:dxgi to refuse to open outside Windows")
-		assert(errorText != "", "expected a reason")
+		assert(
+			errorText == VIDEO_SCREEN_DXGI_WINDOWS_ONLY,
+			fmt.tprintf("expected the Windows-only reason, got %q", errorText),
+		)
+		available, reason := videoScreenDXGIAvailable()
+		assert(!available && reason != "", "expected DXGI unavailable, with a reason")
+		assert(
+			videoScreenDefaultBackend() != .DXGI,
+			"expected another backend than DXGI outside Windows",
+		)
 	}
 }
 
@@ -376,7 +387,7 @@ testVideoPointerShapeValidation :: proc(t: ^testing.T) {
 	assert(intact, "expected the picture intact")
 }
 
-// ── Capture check ─────────────────────────────────────────────────
+// ── Capture checks' BMP ─────────────────────────────────────────────
 
 @(test)
 testVideoEncodeFrameBMP :: proc(t: ^testing.T) {
@@ -399,12 +410,37 @@ testVideoEncodeFrameBMP :: proc(t: ^testing.T) {
 	first := [4]u8{bytes[54], bytes[55], bytes[56], bytes[57]}
 	assert(first == {7, 8, 9, 255}, fmt.tprintf("expected the bottom row first, got %v", first))
 
-	// RGBx swaps to BGR; NV12 is refused.
+	// RGBx swaps to BGR.
 	frame.format = .RGBX
 	swapped, swappedOK := videoEncodeFrameBMP(frame)
 	defer delete(swapped)
 	assert(swappedOK && swapped[54] == 9 && swapped[56] == 7, "expected red and blue swapped")
-	frame.format = .NV12
-	_, nv12OK := videoEncodeFrameBMP(frame)
-	assert(!nv12OK, "expected NV12 refused")
+
+	// NV12 (the portal's, for --screen-check): limited-range white, then pure blue's chroma.
+	luma := [4]u8{235, 235, 235, 235}
+	chroma := [2]u8{128, 128}
+	nv12 := VideoSourceFrame {
+		format  = .NV12,
+		width   = 2,
+		height  = 2,
+		planes  = {&luma[0], &chroma[0], nil},
+		strides = {2, 2, 0},
+	}
+	white, whiteOK := videoEncodeFrameBMP(nv12)
+	defer delete(white)
+	assert(whiteOK, "expected NV12 to convert")
+	whitePixel := [4]u8{white[54], white[55], white[56], white[57]}
+	assert(whitePixel == {255, 255, 255, 255}, fmt.tprintf("expected white, got %v", whitePixel))
+	luma = {41, 41, 41, 41}
+	chroma = {240, 110}
+	blue, blueOK := videoEncodeFrameBMP(nv12)
+	defer delete(blue)
+	bluePixel := [3]u8{blue[54], blue[55], blue[56]}
+	assert(
+		blueOK && bluePixel[0] > 230 && bluePixel[1] < 30 && bluePixel[2] < 30,
+		fmt.tprintf("expected blue (BGR), got %v", bluePixel),
+	)
+	frame.format = .YUY2
+	_, unknownOK := videoEncodeFrameBMP(frame)
+	assert(!unknownOK, "expected YUY2 refused")
 }

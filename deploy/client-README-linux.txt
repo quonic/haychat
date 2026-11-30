@@ -47,6 +47,12 @@ conversion for camera video and screen sharing in voice rooms. The client reache
 through libhaychat-video.so, which is in this folder: keep it next to haychat-client.
 Without them chat and voice work, and video says that it is unavailable.
 
+Optional: PipeWire (libpipewire-0.3.so.0) carries a shared screen on Wayland, where the
+desktop's screen sharing portal (xdg-desktop-portal with your desktop's backend) asks which
+monitor or window to share. The client reaches it through libhaychat-screencast.so, which is
+in this folder: keep it next to haychat-client. Every Wayland desktop has both. On X11 the
+client captures a monitor itself with libX11 and libXext.
+
   Fedora 44:                      sudo dnf install libvpx libyuv
   Ubuntu 25.04+ / Debian 13+:     sudo apt install libvpx9 libyuv0
   Arch Linux:                     sudo pacman -S libvpx libyuv
@@ -89,8 +95,9 @@ https://git.spyingwind.com/quonic/haychat (this build is tag @VERSION@).
 THIRD_PARTY_NOTICES.txt lists the third-party code and fonts in this download, their
 licences, and their copyright lines; the licence texts are in licenses/. They cover the
 Odin core library, the ENet library, the WebRTC header code in libhaychat-webrtc-apm.so, the
-libvpx and libyuv header code in libhaychat-video.so, and the embedded Inter and Twemoji
-fonts. SDL3, SDL3_ttf, ENet, libopus, RNNoise, webrtc-audio-processing, libvpx and libyuv
-themselves come from your distribution, with its licences.
+libvpx and libyuv header code in libhaychat-video.so, the PipeWire header code in
+libhaychat-screencast.so, and the embedded Inter and Twemoji fonts. SDL3, SDL3_ttf, ENet,
+libopus, RNNoise, webrtc-audio-processing, libvpx, libyuv and PipeWire themselves come from
+your distribution, with its licences.
 
 Emoji: Twemoji by Twitter, Inc. and contributors — CC-BY 4.0 — https://twemoji.twitter.com
