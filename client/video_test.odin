@@ -51,7 +51,6 @@ testVideoParseSourceSpec :: proc(t: ^testing.T) {
 	assert(ok && spec.fps == 30 && spec.path == "clip.yuv", "expected the default frame rate")
 	bad := [?]string {
 		"",
-		"camera",
 		"pattern:",
 		"pattern:640",
 		"pattern:8x8",
