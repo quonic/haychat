@@ -363,9 +363,8 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			ui.beginFrame(&ctx)
 			viewApp(&state, &ctx)
 			ui.endFrame(&ctx)
-			if state.videoUI.framePending {
-				state.videoUI.framePending = false
-			}
+			// The frame drew every new picture.
+			state.videoUI.framePending = false
 			state.videoUI.lastVideoFrameMS = ctx.nowMS
 		}
 		// What the frame drew becomes the quality each stream is asked for (design 9.2).

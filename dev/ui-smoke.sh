@@ -798,6 +798,7 @@ click-id server-settings-close 1
 click "# general"
 wait-id 10000 video-tile 1 1 $user_bob 0
 wait 3000
+screenshot $screenshot_dir/73b-video-general.bmp
 click "# $admin_room"
 wait 3000
 screenshot $screenshot_dir/74-video-away.bmp
@@ -1008,26 +1009,22 @@ restore_line=$(wait_for_match bob "$restore_pattern" "$limit_at") ||
 	fail "[video] bob never heard the limit put back"
 echo "    bob< $restore_line"
 
-# latest_camera_bitrate: bob's newest video_bitrate for his camera.
-latest_camera_bitrate() {
-	grep -E '^\{"event":"video_bitrate",.*"kind":"camera",' "$work_dir/bob.out" | tail -n 1
-}
-# wait_camera_paused true|false: until bob's newest camera bitrate says paused so (10 s).
-wait_camera_paused() {
-	local attempt
-	for ((attempt = 0; attempt < 50; attempt++)); do
-		[[ "$(latest_camera_bitrate)" == *"\"paused\":$1}" ]] && return 0
-		sleep 0.2
-	done
-	fail "[video] bob's camera was not paused=$1: $(latest_camera_bitrate)"
-}
 echo "==> [ui] alice looks at another room: bob's camera pauses (V11), and resumes"
-wait_for_shot 74-video-away.bmp
-wait_camera_paused true
-echo "    bob< $(latest_camera_bitrate)"
+# Matched in order from 73b on (back in #general, everything resumed): a pause while she looks
+# away, then a resume. Leaving voice right after 75 pauses the camera again.
+wait_for_shot 73b-video-general.bmp
+away_start=$(wc -l <"$work_dir/bob.out")
+camera_bitrate='^\{"event":"video_bitrate","serverID":1,"roomID":1,"kind":"camera",'
+paused_line=$(wait_for_match bob "$camera_bitrate.*\"paused\":true\}$" "$away_start") ||
+	fail "[video] bob's camera was not paused while alice looked at another room"
+echo "    bob< $paused_line"
+paused_at=$(tail -n "+$((away_start + 1))" "$work_dir/bob.out" |
+	grep -nE -m1 "$camera_bitrate.*\"paused\":true\}$" | cut -d: -f1)
+resumed_line=$(wait_for_match bob "$camera_bitrate.*\"paused\":false\}$" \
+	"$((away_start + paused_at))") ||
+	fail "[video] bob's camera was not resumed when alice came back"
+echo "    bob< $resumed_line"
 wait_for_shot 75-video-back.bmp
-wait_camera_paused false
-echo "    bob< $(latest_camera_bitrate)"
 
 gui_status=0
 wait "$gui_pid" || gui_status=$?

@@ -1647,7 +1647,8 @@ Video she saves a streams-per-room limit one lower (bob must print `video_settin
 then the server's own again (bob prints it too); last she looks at her other room for three
 seconds and comes back, and bob's newest camera `video_bitrate` must say `"paused":true` and
 then `"paused":false` (V11).
-alice takes 76 screenshots on the way (`01-…` to `75-…` and `06b-server-settings.bmp`). The script reads their names from the `screenshot`
+alice takes 77 screenshots on the way (`01-…` to `75-…`, `06b-server-settings.bmp` and
+`73b-video-general.bmp`). The script reads their names from the `screenshot`
 lines of the GUI script it generates, deletes any files with those names before the window
 opens, and at the end prints every path and fails naming each one that was not written, so a
 new shot needs no count to update and leftovers from an earlier run never count. They stay in
