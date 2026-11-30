@@ -341,7 +341,8 @@ MainRouterState_adminSuccessMessage :: proc(
 	     .SetRegistrationMode,
 	     .DecideRegistration,
 	     .RemoveAttachment,
-	     .TruncateRoomLog:
+	     .TruncateRoomLog,
+	     .SetVideoSettings:
 	}
 	return strings.clone("Done")
 }
@@ -564,10 +565,12 @@ MainRouterState_handleAdminUserResult :: proc(
 	     .SetRegistrationMode,
 	     .DecideRegistration,
 	     .RemoveAttachment,
-	     .TruncateRoomLog:
+	     .TruncateRoomLog,
+	     .SetVideoSettings:
 	// Role actions are DatabaseRoleRequests (router_roles.odin), registration ones
-	// router_registration.odin's, attachment removal router_attachment_moderation.odin's, and
-	// (protocol 35) a member log truncation router_room_log_repair.odin's.
+	// router_registration.odin's, attachment removal router_attachment_moderation.odin's,
+	// (protocol 35) a member log truncation router_room_log_repair.odin's, and (protocol 36)
+	// the video settings will be the server video package's (V-B).
 	}
 }
 

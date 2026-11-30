@@ -108,6 +108,10 @@ ClientServerTransport_sendAdminRequest :: proc(
 		return ClientServerTransport_removeAttachment(transport, request.blobID, request.reason)
 	case .TruncateRoomLog:
 		return ClientServerTransport_truncateRoomLog(transport, request.roomID, request.toVersion)
+	case .SetVideoSettings:
+		// Protocol 36 (#89): reserved until the server stores video settings (V-B) and the
+		// Admin → Video section (V-E) sends ClientAdminSetVideoSettings.
+		return false
 	}
 	return false
 }

@@ -162,6 +162,19 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ClientAdminRoomLogStatus, 230},
 	{.ServerAdminRoomLogStatus, 231},
 	{.ClientAdminTruncateRoomLog, 232},
+	// Protocol 36 (#89: video and screen sharing; reserved until the video packages land).
+	{.ClientVideoStart, 233},
+	{.ClientVideoStop, 234},
+	{.ServerVideoStartRejected, 235},
+	{.ServerVideoStreams, 236},
+	{.ServerVideoStreamEnded, 237},
+	{.ClientVideoSubscribe, 238},
+	{.ClientVideoKeyframeRequest, 239},
+	{.ServerVideoKeyframeRequest, 240},
+	{.ServerVideoBitrate, 241},
+	{.ClientVideoReceiverReport, 242},
+	{.ClientAdminSetVideoSettings, 243},
+	{.ServerVideoSettings, 244},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -196,6 +209,26 @@ testPayloadEnumWireValuesArePinned :: proc(t: ^testing.T) {
 		int(AdminAction.TruncateRoomLog) == 12,
 		fmt.tprintf("expected AdminAction TruncateRoomLog 12, got %d", int(AdminAction.TruncateRoomLog)),
 	)
+	assert(
+		int(AdminAction.SetVideoSettings) == 13,
+		fmt.tprintf(
+			"expected AdminAction SetVideoSettings 13, got %d",
+			int(AdminAction.SetVideoSettings),
+		),
+	)
+	// Protocol 36 (#89): the video enums carried as numbers in payloads and fragments.
+	assert(
+		int(VideoQuality.Off) == 0 &&
+		int(VideoQuality.Paused) == 1 &&
+		int(VideoQuality.Low) == 2 &&
+		int(VideoQuality.Full) == 3,
+		"expected VideoQuality to stay Off 0, Paused 1, Low 2, Full 3",
+	)
+	assert(
+		int(VideoStreamKind.Camera) == 0 && int(VideoStreamKind.Screen) == 1,
+		"expected VideoStreamKind to stay Camera 0, Screen 1",
+	)
+	assert(int(VideoCodec.VP9) == 1, "expected VideoCodec VP9 to stay 1")
 	// Protocol 35 (#196): RoomLogStatus.error carries a RoomLogError as a number. Append new
 	// errors at the end of the enum.
 	assert(
@@ -594,13 +627,13 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// ClientRejectRoomKeyEnvelope (#78), so a newcomer drops a forward that does not open and
 	// the next one is stored; 35 added repairing a damaged member log (#196:
 	// ClientAdminRoomLogStatus, ServerAdminRoomLogStatus, ClientAdminTruncateRoomLog,
-	// AdminAction.TruncateRoomLog and ServerAdminActionResult.roomId).
+	// AdminAction.TruncateRoomLog and ServerAdminActionResult.roomId); 36 added the video wire
+	// (#89, V-A: transport v4 with the video channel's keys, ENet channel 3 fragments,
+	// ClientVideoStart ... ServerVideoSettings, RoomPermission.ShareCamera and ShareScreen,
+	// AdminAction.SetVideoSettings and ServerAuthSuccess.video).
 	assert(
-		protocolVersion == 35,
-		fmt.tprintf(
-			"expected protocol version 35 for member log repair, got %d",
-			protocolVersion,
-		),
+		protocolVersion == 36,
+		fmt.tprintf("expected protocol version 36 for the video wire, got %d", protocolVersion),
 	)
 }
 
@@ -1762,15 +1795,17 @@ testRoomPermissionWireValuesArePinned :: proc(t: ^testing.T) {
 		int(RoomPermission.SpeakInVoice) == 1 &&
 		int(RoomPermission.ManageMembers) == 2 &&
 		int(RoomPermission.EditRoom) == 3 &&
-		int(RoomPermission.AttachFiles) == 4,
+		int(RoomPermission.AttachFiles) == 4 &&
+		int(RoomPermission.ShareCamera) == 5 &&
+		int(RoomPermission.ShareScreen) == 6,
 		"expected RoomPermission to stay SendMessages 0, SpeakInVoice 1, ManageMembers 2, " +
-		"EditRoom 3, AttachFiles 4",
+		"EditRoom 3, AttachFiles 4, ShareCamera 5, ShareScreen 6",
 	)
 	assert(
-		roomPermissionsMask(ROOM_PERMISSIONS_ALL) == 31 &&
-		roomPermissionsMask(ROOM_PERMISSIONS_DEFAULT) == 19,
-		"expected every room permission to be mask 31 and the default (send, speak, attach) " +
-		"mask 19",
+		roomPermissionsMask(ROOM_PERMISSIONS_ALL) == 127 &&
+		roomPermissionsMask(ROOM_PERMISSIONS_DEFAULT) == 115,
+		"expected every room permission to be mask 127 and the default (send, speak, attach, " +
+		"share camera, share screen) mask 115",
 	)
 	assert(
 		roomPermissionsFromMask(-1) == ROOM_PERMISSIONS_ALL &&
@@ -2088,4 +2123,205 @@ testRejectRoomKeyEnvelopePayloadRoundTrips :: proc(t: ^testing.T) {
 		decoded.envelopeId == 4242,
 		fmt.tprintf("expected envelope 4242, got %d", decoded.envelopeId),
 	)
+}
+
+// Protocol 36 (#89): the video control payloads and ServerAuthSuccess.video survive CBOR.
+@(test)
+testVideoPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
+	_ = t
+	assert(videoSettingsAreValid(VIDEO_SETTINGS_DEFAULT), "expected V12's defaults to be valid")
+	assert(
+		VIDEO_SETTINGS_DEFAULT.cameraEnabled &&
+		VIDEO_SETTINGS_DEFAULT.screenEnabled &&
+		VIDEO_SETTINGS_DEFAULT.maxStreamsPerRoom == 10 &&
+		VIDEO_SETTINGS_DEFAULT.maxStreamsPerServer == 32 &&
+		VIDEO_SETTINGS_DEFAULT.maxTotalKbps == 100_000 &&
+		VIDEO_SETTINGS_DEFAULT.camera ==
+			VideoKindLimits{maxKbps = 1500, maxWidth = 1280, maxHeight = 720, maxFps = 30} &&
+		VIDEO_SETTINGS_DEFAULT.screen ==
+			VideoKindLimits{maxKbps = 3000, maxWidth = 1920, maxHeight = 1080, maxFps = 30},
+		"expected V12's default limits",
+	)
+	invalid := VIDEO_SETTINGS_DEFAULT
+	invalid.camera.maxFps = 61
+	assert(!videoSettingsAreValid(invalid), "expected 61 fps refused")
+	invalid = VIDEO_SETTINGS_DEFAULT
+	invalid.screen.maxKbps = 99
+	assert(!videoSettingsAreValid(invalid), "expected 99 kbps refused")
+	invalid = VIDEO_SETTINGS_DEFAULT
+	invalid.maxStreamsPerRoom = 1001
+	assert(!videoSettingsAreValid(invalid), "expected 1001 streams refused")
+	invalid = VIDEO_SETTINGS_DEFAULT
+	invalid.maxTotalKbps = -1
+	assert(!videoSettingsAreValid(invalid), "expected a negative budget refused")
+	edge := VIDEO_SETTINGS_DEFAULT
+	edge.maxStreamsPerRoom = 0
+	edge.maxTotalKbps = 0
+	edge.camera = VideoKindLimits{maxKbps = 100, maxWidth = 160, maxHeight = 120, maxFps = 1}
+	edge.screen = VideoKindLimits{maxKbps = 50_000, maxWidth = 3840, maxHeight = 2160, maxFps = 60}
+	assert(videoSettingsAreValid(edge), "expected the inclusive bounds accepted")
+	assert(
+		videoStreamKindPermission(.Camera) == .ShareCamera &&
+		videoStreamKindPermission(.Screen) == .ShareScreen,
+		"expected each kind's room permission",
+	)
+	assert(
+		videoSettingsLimitsFor(VIDEO_SETTINGS_DEFAULT, .Screen).maxKbps == 3000 &&
+		videoSettingsKindEnabled(VIDEO_SETTINGS_DEFAULT, .Camera),
+		"expected the per-kind helpers",
+	)
+
+	session: VideoStreamSessionID
+	for &value, index in session {
+		value = u8(index + 1)
+	}
+	{
+		original := ClientVideoStartPayload {
+			roomId          = 5,
+			kind            = .Screen,
+			streamSessionId = session,
+			codec           = .VP9,
+			width           = 1920,
+			height          = 1080,
+			fps             = 15,
+			temporalLayers  = 3,
+		}
+		encoded, err := cbor.marshal(original)
+		assert(err == nil, "expected ClientVideoStart to encode")
+		defer delete(encoded)
+		decoded: ClientVideoStartPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected ClientVideoStart to decode")
+		assert(decoded == original, fmt.tprintf("expected the start back, got %v", decoded))
+	}
+	{
+		streams := make([dynamic]VideoStreamInfo, context.temp_allocator)
+		append(
+			&streams,
+			VideoStreamInfo {
+				userId = 7,
+				kind = .Camera,
+				streamSessionId = session,
+				codec = .VP9,
+				width = 1280,
+				height = 720,
+				fps = 30,
+				startedAt = 1_800_000_000_000,
+			},
+		)
+		encoded, err := cbor.marshal(ServerVideoStreamsPayload{roomId = 5, streams = streams})
+		assert(err == nil, "expected ServerVideoStreams to encode")
+		defer delete(encoded)
+		decoded: ServerVideoStreamsPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected ServerVideoStreams to decode")
+		defer ServerVideoStreamsPayload_deinit(&decoded)
+		assert(
+			decoded.roomId == 5 && len(decoded.streams) == 1 && decoded.streams[0] == streams[0],
+			fmt.tprintf("expected the stream list back, got %v", decoded),
+		)
+	}
+	{
+		encoded, err := cbor.marshal(
+			ServerVideoStartRejectedPayload{roomId = 5, kind = .Screen, reason = "no"},
+		)
+		assert(err == nil, "expected ServerVideoStartRejected to encode")
+		defer delete(encoded)
+		decoded: ServerVideoStartRejectedPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected the rejection to decode")
+		defer ServerVideoStartRejectedPayload_deinit(&decoded)
+		assert(
+			decoded.kind == .Screen && decoded.reason == "no",
+			"expected the rejection back",
+		)
+	}
+	{
+		encoded, err := cbor.marshal(
+			ServerVideoStreamEndedPayload{roomId = 5, kind = .Camera, reason = "off"},
+		)
+		assert(err == nil, "expected ServerVideoStreamEnded to encode")
+		defer delete(encoded)
+		decoded: ServerVideoStreamEndedPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected the end to decode")
+		defer ServerVideoStreamEndedPayload_deinit(&decoded)
+		assert(decoded.reason == "off", "expected the end reason back")
+	}
+	{
+		original := ServerVideoBitratePayload {
+			roomId     = 5,
+			kind       = .Camera,
+			targetKbps = 900,
+			maxWidth   = 1280,
+			maxHeight  = 720,
+			maxFps     = 30,
+			paused     = true,
+		}
+		encoded, err := cbor.marshal(original)
+		assert(err == nil, "expected ServerVideoBitrate to encode")
+		defer delete(encoded)
+		decoded: ServerVideoBitratePayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected the bitrate to decode")
+		assert(decoded == original, "expected the bitrate back")
+	}
+	{
+		original := ClientVideoSubscribePayload {
+			roomId  = 5,
+			userId  = 7,
+			kind    = .Screen,
+			quality = .Full,
+		}
+		encoded, err := cbor.marshal(original)
+		assert(err == nil, "expected ClientVideoSubscribe to encode")
+		defer delete(encoded)
+		decoded: ClientVideoSubscribePayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected the subscribe to decode")
+		assert(decoded == original, "expected the subscribe back")
+	}
+	{
+		entries := make([dynamic]VideoReceiverReportEntry, context.temp_allocator)
+		append(
+			&entries,
+			VideoReceiverReportEntry {
+				userId = 7,
+				kind = .Camera,
+				framesComplete = 29,
+				framesLost = 1,
+				bytes = 180_000,
+				intervalMs = 1000,
+			},
+		)
+		report := ClientVideoReceiverReportPayload {
+			roomId  = 5,
+			entries = entries,
+		}
+		encoded, err := cbor.marshal(report)
+		assert(err == nil, "expected ClientVideoReceiverReport to encode")
+		defer delete(encoded)
+		decoded: ClientVideoReceiverReportPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected the report to decode")
+		defer ClientVideoReceiverReportPayload_deinit(&decoded)
+		assert(
+			len(decoded.entries) == 1 && decoded.entries[0] == entries[0],
+			"expected the report back",
+		)
+	}
+	{
+		encoded, err := cbor.marshal(
+			ClientAdminSetVideoSettingsPayload{settings = edge},
+		)
+		assert(err == nil, "expected ClientAdminSetVideoSettings to encode")
+		defer delete(encoded)
+		decoded: ServerVideoSettingsPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected the settings to decode")
+		assert(decoded.settings == edge, "expected the settings back")
+	}
+	{
+		encoded, err := cbor.marshal(
+			ServerAuthSuccessPayload{userId = 3, message = "hi", video = VIDEO_SETTINGS_DEFAULT},
+		)
+		assert(err == nil, "expected ServerAuthSuccess to encode")
+		defer delete(encoded)
+		decoded: ServerAuthSuccessPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected ServerAuthSuccess to decode")
+		defer ServerAuthSuccessPayload_deinit(&decoded)
+		assert(decoded.video == VIDEO_SETTINGS_DEFAULT, "expected the video settings back")
+	}
 }

@@ -9,15 +9,18 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
 - **Identities.** Every client and server has an Ed25519 identity key. The client pins the
   server's key on its first connection and refuses a different one later (see "Failures that
   stop retrying" in the [user guide](user-guide.md#connection-status-and-reconnecting)).
-- **Key exchange and packets.** The handshake uses X25519 and derives six keys with HKDF
-  (`"haychat transport v3"` since protocol 26): control, voice and file, one per direction.
-  Packets are sealed with XChaCha20-Poly1305.
+- **Key exchange and packets.** The handshake uses X25519 and derives eight keys with HKDF
+  (`"haychat transport v4"` since protocol 36): control, voice, file and video, one per
+  direction, in that order. Packets are sealed with XChaCha20-Poly1305.
 - **Channels.** Everything runs over ENet on one UDP port. The control channel (ENet channel 1)
   carries CBOR packets and keeps a strict sequence counter; the voice channel (ENet channel 2)
   carries binary voice datagrams with a 64-packet replay window, and each datagram's kind byte
   is bound into its authentication tag. The file channel (ENet channel 5, protocol 26) carries
   binary attachment chunks and acknowledgements, reliable and ordered, with a strict sequence
-  counter like control ([below](#attachment-transfers-protocol-26)).
+  counter like control ([below](#attachment-transfers-protocol-26)). The video channel (ENet
+  channel 3, protocol 36) carries binary video fragments, camera and screen alike, as voice-style
+  datagrams with a 1024-packet replay window ([below](#video-protocol-36)); nothing sends them
+  yet. Channel 4 stays reserved and unused.
 - **End-to-end for direct messages and encrypted rooms.** Since protocol 17 a direct message is
   end-to-end encrypted whenever both sides can: the sender's client seals it to the recipient's
   pinned key, and the server stores and forwards an envelope it cannot open
@@ -80,6 +83,7 @@ version below therefore needs clients and servers rebuilt together.
 | 33 | Bans and log managers (#195, [below](#bans-and-log-managers-protocol-33)): the member log accepts the server's unsigned `RemoveManager` of an account that is no longer a member, which `LastManager` never refuses, and a ban writes it into every encrypted room whose log names the account as a manager, also the last one (the room is left with no manager). Only the log's validation rules change: no entry layout, label, message type or schema migration |
 | 34 | Rejecting a key envelope that does not open (#78, [below](#rejecting-a-key-envelope-protocol-34)): `ClientRejectRoomKeyEnvelope{envelopeId}` (wire value 229) and the refusal "Too many room key rejections". A client keeps another member's chain key only after a message of the chain opens with it, and rejects a copy that does not; the server then stores the next forward. A wrap stored before the recipient's current encryption key no longer counts as held. No schema migration and no envelope layout change |
 | 35 | Repairing a damaged member log (#196, [below](#repairing-a-damaged-member-log-protocol-35)): `ClientAdminRoomLogStatus{roomId}`, `ServerAdminRoomLogStatus{roomId, rooms, checkedRooms, damagedRooms}` and `ClientAdminTruncateRoomLog{roomId, toVersion}` (wire values 230 to 232), `RoomLogStatus` (with a `RoomLogError` as a number), `AdminAction.TruncateRoomLog` (12) and `ServerAdminActionResult.roomId`. Admins see which encrypted rooms' logs do not replay and why, and truncate one to the last version that does; clients fail a room whose head goes below the version they verified. No schema migration |
+| 36 | Video wire (#89 V-A, [below](#video-protocol-36)): the transport key schedule `"haychat transport v4"` (eight keys, adding the video channel's pair), ENet channel 3 video datagrams (kind `0x02`) and fragments (`common/video_wire.odin`), the video frame seal (`common/video_e2ee.odin`), `ClientVideoStart` … `ServerVideoSettings` (wire values 233 to 244, reserved: the server answers the client ones with "Unsupported message type" and sends none of its own yet), `RoomPermission.ShareCamera` (5) and `ShareScreen` (6) in the default everyone grant (schema migration 19 adds both to every room), `AdminAction.SetVideoSettings` (13) and `ServerAuthSuccess.video` (the default video settings) |
 
 Wire values 120 and 121 (`ClientStoreFile`, `ServerStoreFileResponse`) are retired placeholders
 (#31): no client sent them, and the server answers `ClientStoreFile` with "Unsupported message
@@ -463,9 +467,11 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#room-permissions)
 - **Room permissions** are `common.RoomPermission` bit numbers carried as one unsigned integer,
   the `RoomPermissions` `bit_set` (u64), and stored as `rooms.everyone_permissions` and
   `room_role_permissions.permissions` (BIGINT). Pinned values: SendMessages 0, SpeakInVoice 1,
-  ManageMembers 2, EditRoom 3, and (protocol 27) AttachFiles 4. The default everyone grant is
-  SendMessages + SpeakInVoice + AttachFiles (migration 15 added AttachFiles to every room).
-  Receivers drop unknown bits.
+  ManageMembers 2, EditRoom 3, (protocol 27) AttachFiles 4, and (protocol 36) ShareCamera 5 and
+  ShareScreen 6. The default everyone grant is SendMessages + SpeakInVoice + AttachFiles +
+  ShareCamera + ShareScreen (migration 15 added AttachFiles to every room, migration 19 the two
+  share bits). Nothing checks the share bits until video streams exist (#89). Receivers drop
+  unknown bits.
 - `RoomSummary.myPermissions` is the receiving account's set in the room (server permissions
   included: ManageRoomMembers gives ManageMembers, ManageRooms EditRoom, an admin every bit). It
   is filled in `ServerListRooms`, `ServerAdminRooms` and the creator's `ServerCreateRoom`; other
@@ -478,7 +484,7 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#room-permissions)
   permissions loses its grant), refuses a grant to an unknown or the built-in role ("Invalid
   role request") and any bit added or taken away that the requester may not grant ("You cannot
   grant a room permission you do not hold"; ManageRooms may grant SendMessages, SpeakInVoice,
-  EditRoom and AttachFiles). Both are answered by `ServerAdminRoomPermissions{roomId, everyone, roles,
+  EditRoom, AttachFiles, ShareCamera and ShareScreen). Both are answered by `ServerAdminRoomPermissions{roomId, everyone, roles,
   accessRoleIds, myPermissions}`.
 - Checks: a message (plaintext or sealed) needs SendMessages ("You cannot send messages in this
   room"). A voice join needs only membership; without SpeakInVoice the relay drops the session's
@@ -1125,6 +1131,80 @@ rooms keep their voice exactly as before.
   another member's key (there are no per-frame signatures), and the server can replay a
   recording less than an hour old to a listener that has not seen a newer key from that
   speaker. See section 1 of the design note.
+
+## Video (protocol 36)
+
+Camera video and screen sharing in voice rooms (#89, design
+[plan/2026-11-29-video-and-screen-sharing.md](plan/2026-11-29-video-and-screen-sharing.md)).
+Protocol 36 fixes the wire; the server relays nothing yet and the client sends nothing yet
+(the later video packages do). Only voice participants send and watch; a participant sends at
+most one camera and one screen stream.
+
+- **Transport.** ENet channel 3 (`TransportChannel.Video`) carries every video datagram, camera
+  and screen alike, unreliable and unsequenced; channel 4 stays reserved. A video datagram has
+  the voice datagram's layout, `kind ‖ sequence u64 LE ‖ ciphertext ‖ tag (16)`, with kind
+  `VIDEO_DATAGRAM_KIND_FRAGMENT` (`0x02`), the nonce `channel (3) ‖ sequence LE ‖ zeros` and the
+  AAD `sessionID ‖ channel ‖ sequence ‖ kind`, under the video keys (the last two of the eight)
+  with their own send counter and a 1024-packet replay window. `openVideoDatagram` accepts only
+  kind `0x02` and `openVoiceDatagram` only `0x01`. A datagram older than the window, a replay or
+  a bad tag is dropped and counted, never a reason to end the session. The server's router
+  hands each session's video halves to the network thread at sign-in
+  (`NetworkVideoSessionOpen`, after the voice halves) and keeps no copy; until the relay exists,
+  channel 3 traffic is dropped (the client counts it as `WrongChannel`).
+- **Fragments** (`common/video_wire.odin`, little-endian, decoded without allocating). An encoded
+  frame (sealed first in an encrypted room) is cut into fragments of at most 1200 bytes, each its
+  own datagram, so a server datagram is at most 1249 bytes and ENet never fragments it. The
+  server forwards fragments without reassembling them.
+
+  | Field | `ClientVideoFragment` | `ServerVideoFragment` |
+  | --- | --- | --- |
+  | `roomId` u32 | 0 | 0 |
+  | `senderUserId` u32 | – | 4 |
+  | `kind` u8 (Camera 0, Screen 1) | 4 | 8 |
+  | `flags` u8 | 5 | 9 |
+  | `layer` u8 (temporal ID bits 0-2, spatial ID bits 3-5) | 6 | 10 |
+  | `codec` u8 (VP9 1) | 7 | 11 |
+  | `frameNumber` u32 | 8 | 12 |
+  | `fragmentIndex` u16 | 12 | 16 |
+  | `fragmentCount` u16 | 14 | 18 |
+  | `timestamp` u32 (90 kHz) | 16 | 20 |
+  | payload (1..1200 bytes) | 20 | 24 |
+
+  Flags: `KEYFRAME` 1, `LAYER_SYNC` 2, `DISCARDABLE` 4, `SEALED` 8 (every fragment in an
+  encrypted room, never in others); readers ignore unknown bits. `frameNumber` counts one stream
+  run's frames from 0 and never wraps; `fragmentCount` is 1..874 (a frame is at most 1 MiB),
+  `fragmentIndex` is below it, and every fragment of a frame repeats the header but its index.
+  A fragment that is too short, has no or too much payload, a bad index or count, or an unknown
+  kind or codec does not decode.
+- **Encryption in encrypted rooms** (`common/video_e2ee.odin`). No key of its own: the sender
+  derives each stream's key from its current voice key (protocol 21),
+  `HKDF-SHA256(ikm = voice key, salt = streamSessionId, info = "haychat-video-key-v1" ‖ kind)`,
+  where `streamSessionId` is 16 random bytes picked at every start. The whole frame is sealed
+  once as `version (1) ‖ keyId (1, the voice generation's low byte) ‖ ciphertext ‖ tag (16)`,
+  XChaCha20-Poly1305 with the nonce `frameNumber u32 LE ‖ 20 zero bytes` and the AAD
+  `"haychat-video-frame-v1" ‖ server identity key ‖ roomId ‖ senderUserId ‖ epoch (i64 each) ‖
+  voiceSessionId ‖ generation ‖ streamSessionId ‖ kind ‖ codec ‖ frameNumber ‖ timestamp ‖ flags
+  without SEALED ‖ layer ‖ version ‖ keyId` (128 bytes). A changed kind, codec, layer, flag,
+  frame number, timestamp or stream run fails to open. The server still sees frame sizes,
+  keyframes, layers and timing.
+- **Control messages** (CBOR, wire values 233 to 244, reserved in protocol 36):
+  `ClientVideoStart{roomId, kind, streamSessionId, codec, width, height, fps, temporalLayers}`,
+  `ClientVideoStop{roomId, kind}`, `ServerVideoStartRejected{roomId, kind, reason}`,
+  `ServerVideoStreams{roomId, streams: [{userId, kind, streamSessionId, codec, width, height,
+  fps, startedAt}]}`, `ServerVideoStreamEnded{roomId, kind, reason}`,
+  `ClientVideoSubscribe{roomId, userId, kind, quality}` (`VideoQuality` Off 0, Paused 1, Low 2,
+  Full 3), `ClientVideoKeyframeRequest{roomId, userId, kind}`,
+  `ServerVideoKeyframeRequest{roomId, kind}`, `ServerVideoBitrate{roomId, kind, targetKbps,
+  maxWidth, maxHeight, maxFps, paused}`, `ClientVideoReceiverReport{roomId, entries: [{userId,
+  kind, framesComplete, framesLost, bytes, intervalMs}]}`,
+  `ClientAdminSetVideoSettings{settings}` (answered by `ServerAdminActionResult{SetVideoSettings}`)
+  and `ServerVideoSettings{settings}`. The server answers every client message with "Unsupported
+  message type" until the server video package lands.
+- **Settings.** `VideoSettings{cameraEnabled, screenEnabled, maxStreamsPerRoom,
+  maxStreamsPerServer, maxTotalKbps, camera, screen}` with `VideoKindLimits{maxKbps, maxWidth,
+  maxHeight, maxFps}` per kind. `ServerAuthSuccess.video` carries the defaults for now: both
+  kinds on, 10 streams per room, 32 per server, 100000 kbps in all, camera 1500 kbps at
+  1280×720 and 30 fps, screen 3000 kbps at 1920×1080 and 30 fps.
 
 ## End-to-end encryption primitives
 

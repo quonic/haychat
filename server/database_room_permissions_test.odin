@@ -28,6 +28,8 @@ testRoomPermissionBitsMatchTheEnum :: proc(t: ^testing.T) {
 			{DATABASE_ROOM_PERMISSION_MANAGE_MEMBERS_SQL, .ManageMembers},
 			{DATABASE_ROOM_PERMISSION_EDIT_ROOM_SQL, .EditRoom},
 			{DATABASE_ROOM_PERMISSION_ATTACH_FILES_SQL, .AttachFiles},
+			{DATABASE_ROOM_PERMISSION_SHARE_CAMERA_SQL, .ShareCamera},
+			{DATABASE_ROOM_PERMISSION_SHARE_SCREEN_SQL, .ShareScreen},
 		}) {
 		expected := fmt.tprintf("%d", common.roomPermissionsMask({bit.permission}))
 		assert(
@@ -45,11 +47,13 @@ testRoomPermissionBitsMatchTheEnum :: proc(t: ^testing.T) {
 		fmt.tprintf("%d", common.roomPermissionsMask(common.ROOM_PERMISSIONS_ALL)),
 		"expected the every-permission literal to be ROOM_PERMISSIONS_ALL",
 	)
-	// What migration 12 gave every room (send and speak), and what migration 15 makes the
-	// default grant (protocol 27: attach files too).
+	// What migration 12 gave every room (send and speak), what migration 15 made the default
+	// grant (protocol 27: attach files too), and what migration 19 makes it (protocol 36: share
+	// camera and screen too).
 	assert(
 		strings.contains(DATABASE_MIGRATION_12_ROOM_PERMISSIONS_SQL, "DEFAULT 3;") &&
 		strings.contains(DATABASE_MIGRATION_15_ATTACHMENTS_ON_MESSAGES_SQL, "SET DEFAULT 19;") &&
+		strings.contains(DATABASE_MIGRATION_19_VIDEO_ROOM_PERMISSIONS_SQL, "SET DEFAULT 115;") &&
 		DATABASE_ROOM_PERMISSIONS_DEFAULT_SQL ==
 			fmt.tprintf("%d", common.roomPermissionsMask(common.ROOM_PERMISSIONS_DEFAULT)),
 		"expected rooms.everyone_permissions to default to ROOM_PERMISSIONS_DEFAULT",

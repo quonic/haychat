@@ -162,6 +162,32 @@ routerPollVoiceSessionOpen :: proc(h: ^RouterTestHarness) -> NetworkVoiceSession
 	return {}
 }
 
+// Pops the NetworkVideoSessionOpen that follows NetworkVoiceSessionOpen (protocol 36). The
+// caller wipes its keys.
+routerPollVideoSessionOpen :: proc(h: ^RouterTestHarness) -> NetworkVideoSessionOpen {
+	msg, err := IPC_Client_poll(h.networkFd)
+	assert(err == nil, "expected queued NetworkVideoSessionOpen after the voice session open")
+	defer IPC__message_deinit(&msg)
+
+	#partial switch m in msg {
+	case NetworkVideoSessionOpen:
+		return m
+	case:
+		assert(false, fmt.tprintf("expected NetworkVideoSessionOpen, got %v", msg))
+	}
+	return {}
+}
+
+// Pops the voice and video session opens that follow ServerAuthSuccess and wipes their keys.
+routerPollSessionOpens :: proc(h: ^RouterTestHarness) {
+	voice := routerPollVoiceSessionOpen(h)
+	common.ChannelSendState_wipe(&voice.send)
+	common.VoiceReceiveState_wipe(&voice.receive)
+	video := routerPollVideoSessionOpen(h)
+	common.ChannelSendState_wipe(&video.send)
+	common.VideoReceiveState_wipe(&video.receive)
+}
+
 routerPollDatabaseQuery :: proc(h: ^RouterTestHarness) -> DatabaseQuery {
 	msg, err := IPC_Client_poll(h.databaseFd)
 	assert(err == nil, "expected queued database IPC message")
@@ -257,6 +283,8 @@ routerCompleteHandshake :: proc(
 	renamed := false,
 	isAdmin := false,
 	voiceOpen: ^NetworkVoiceSessionOpen = nil,
+	// Protocol 36: like voiceOpen, for the video halves.
+	videoOpen: ^NetworkVideoSessionOpen = nil,
 	accountNickname := "",
 	nicknameLocked := false,
 	// When set, receives the client's identity private key (tests that sign as the client).
@@ -419,6 +447,20 @@ routerCompleteHandshake :: proc(
 	}
 	common.ChannelSendState_wipe(&voiceSessionOpen.send)
 	common.VoiceReceiveState_wipe(&voiceSessionOpen.receive)
+	// Protocol 36: the video halves follow the voice ones.
+	videoSessionOpen := routerPollVideoSessionOpen(h)
+	assert(
+		videoSessionOpen.peerId == peerID &&
+		videoSessionOpen.userId == userID &&
+		videoSessionOpen.send.active &&
+		videoSessionOpen.receive.active,
+		"expected NetworkVideoSessionOpen to carry the session's active video halves",
+	)
+	if videoOpen != nil {
+		videoOpen^ = videoSessionOpen
+	}
+	common.ChannelSendState_wipe(&videoSessionOpen.send)
+	common.VideoReceiveState_wipe(&videoSessionOpen.receive)
 
 	authSuccess: common.ServerAuthSuccessPayload
 	authSuccessErr := cbor.unmarshal(authSuccessPacket.payload, &authSuccess)
@@ -427,6 +469,10 @@ routerCompleteHandshake :: proc(
 	if attachmentLimitsOut != nil {
 		attachmentLimitsOut^ = authSuccess.attachments
 	}
+	assert(
+		authSuccess.video == common.VIDEO_SETTINGS_DEFAULT,
+		"expected ServerAuthSuccess.video to carry the default video settings (protocol 36)",
+	)
 	assert(
 		authSuccess.userId == userID,
 		"expected authenticated user ID from database resolution",
@@ -489,6 +535,12 @@ routerCompleteHandshake :: proc(
 	assert(
 		session.transport.voiceSend == zeroSend && session.transport.voiceReceive == zeroReceive,
 		"expected the router's copy of the voice halves to be zero after the hand-off",
+	)
+	zeroVideoReceive: common.VideoReceiveState
+	assert(
+		session.transport.videoSend == zeroSend &&
+		session.transport.videoReceive == zeroVideoReceive,
+		"expected the router's copy of the video halves to be zero after the hand-off",
 	)
 
 	return clientTransport

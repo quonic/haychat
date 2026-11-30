@@ -29,10 +29,11 @@ TRANSPORT_AAD_SIZE :: SESSION_ID_SIZE + 1 + 8
 FINGERPRINT_SIZE :: 32
 
 // HKDF info for the transport key schedule. Protocol 9 changed the key schedule from two keys
-// (no info) to four, and protocol 26 to six (the file channel's pair), so the label names the
-// version; a peer on an older schedule derives different keys and cannot open anything.
-TRANSPORT_HKDF_INFO :: "haychat transport v3"
-TRANSPORT_KEY_COUNT :: 6
+// (no info) to four, protocol 26 to six (the file channel's pair) and protocol 36 to eight (the
+// video channel's pair), so the label names the version; a peer on an older schedule derives
+// different keys and cannot open anything.
+TRANSPORT_HKDF_INFO :: "haychat transport v4"
+TRANSPORT_KEY_COUNT :: 8
 
 // How far behind the highest accepted voice sequence a datagram may arrive. 64 frames are
 // 1.28 s of voice at 50 packets per second, longer than any jitter buffer waits.
@@ -46,6 +47,19 @@ VOICE_DATAGRAM_OVERHEAD :: VOICE_DATAGRAM_HEADER_SIZE + TRANSPORT_TAG_SIZE
 // Voice datagrams only: the transport AAD followed by the datagram's kind byte (makeVoiceAAD).
 // Control packets keep TRANSPORT_AAD_SIZE.
 VOICE_AAD_SIZE :: TRANSPORT_AAD_SIZE + 1
+
+// Video datagram envelope (protocol 36, video design 2.1): the voice datagram's layout, nonce
+// scheme and AAD (makeVoiceNonce and makeVoiceAAD with TransportChannel.Video), under the video
+// keys, with their own send counter and replay window. The plaintext is a ClientVideoFragment
+// or ServerVideoFragment (video_wire.odin).
+VIDEO_DATAGRAM_KIND_FRAGMENT :: u8(0x02)
+VIDEO_DATAGRAM_HEADER_SIZE :: VOICE_DATAGRAM_HEADER_SIZE
+VIDEO_DATAGRAM_OVERHEAD :: VOICE_DATAGRAM_OVERHEAD
+// How far behind the highest accepted video sequence a datagram may arrive. A keyframe is
+// hundreds of datagrams and the server interleaves several streams to one viewer, so the video
+// window is far wider than voice's.
+VIDEO_REPLAY_WINDOW_SIZE :: 1024
+VIDEO_REPLAY_WINDOW_WORDS :: VIDEO_REPLAY_WINDOW_SIZE / 64
 
 // File packet envelope (protocol 26, attachments plan D6-D7): kind (1) || sequence LE (8) ||
 // ciphertext (n) || tag (16). The plaintext is an attachment packet (attachment_wire.odin)
@@ -95,17 +109,18 @@ PeerTrustState :: enum u8 {
 }
 
 // The transport channels that carry encrypted traffic. The values are the ENet channel IDs:
-// the server's NetworkChannel.Chat and NetworkChannel.Voice and the client's
-// STARTUP_AUTH_CHANNEL_CHAT use the same numbers (both sides assert it at compile time).
+// the server's NetworkChannel and the client's STARTUP_AUTH_CHANNEL_* constants use the same
+// numbers (both sides assert it at compile time).
 TransportChannel :: enum u8 {
 	Control = 1, // reliable and ordered; every CBOR packet
 	Voice   = 2, // unsequenced datagrams; voice frames only
+	Video   = 3, // unsequenced datagrams; video fragments only, camera and screen (protocol 36)
 	File    = 5, // reliable and ordered; attachment chunks and acks only (protocol 26)
 }
 
 // One key per channel and direction. Separate keys per channel give domain separation: the
-// voice and file channels' deterministic nonces and the control channel's random nonces never
-// share a key, so they cannot collide.
+// voice, video and file channels' deterministic nonces and the control channel's random nonces
+// never share a key, so they cannot collide.
 TransportKeySet :: struct {
 	clientToServer: #sparse[TransportChannel]TransportKey,
 	serverToClient: #sparse[TransportChannel]TransportKey,
@@ -171,6 +186,26 @@ VoiceReceiveState :: struct {
 	active: bool,
 }
 
+// The video replay window (protocol 36): VIDEO_REPLAY_WINDOW_SIZE sequences in a bitmap of
+// VIDEO_REPLAY_WINDOW_WORDS words. Bit i (word i / 64, bit i % 64) set: sequence (highest - i)
+// was accepted.
+VideoReplayWindow :: struct {
+	highest: u64,
+	bitmap:  [VIDEO_REPLAY_WINDOW_WORDS]u64,
+	hasAny:  bool,
+}
+
+// Video datagrams are dropped and counted for the same reasons as voice ones, never fatal.
+VideoOpenResult :: VoiceOpenResult
+VideoReceiveStats :: VoiceReceiveStats
+
+VideoReceiveState :: struct {
+	key:    TransportKey,
+	window: VideoReplayWindow,
+	stats:  VideoReceiveStats,
+	active: bool,
+}
+
 // Each channel half is its own struct so that different threads can own them: the control
 // halves stay with the code that runs the handshake (the server router, the client network
 // worker), and the voice halves move to whoever handles voice (TransportState_takeVoiceState).
@@ -191,6 +226,10 @@ TransportState :: struct {
 	// under the worker lock.
 	fileSend:       ChannelSendState,
 	fileReceive:    ControlReceiveState,
+	// Protocol 36: the video channel (ENet channel 3). Moved out like the voice halves; see
+	// TransportState_takeVideoState.
+	videoSend:      ChannelSendState,
+	videoReceive:   VideoReceiveState,
 }
 
 HandshakeTranscript :: struct {
@@ -606,10 +645,10 @@ identityPublicKeyFromHex :: proc(hexValue: string) -> (IdentityPublicKeyBytes, b
 	return publicKeyBytes, true
 }
 
-// Expands the handshake secret into six keys, in this fixed order: control client→server,
+// Expands the handshake secret into eight keys, in this fixed order: control client→server,
 // control server→client, voice client→server, voice server→client, file client→server, file
-// server→client. Client and server must agree on the order byte for byte;
-// testTransportKeyDerivationVector pins it.
+// server→client, video client→server, video server→client. Client and server must agree on the
+// order byte for byte; testTransportKeyDerivationVector pins it.
 deriveTransportKeySet :: proc(
 	sessionID: SessionID,
 	sharedSecret: SharedSecretBytes,
@@ -643,6 +682,8 @@ deriveTransportKeySet :: proc(
 	copy(keySet.serverToClient[.Voice][:], okm[3 * TRANSPORT_KEY_SIZE:4 * TRANSPORT_KEY_SIZE])
 	copy(keySet.clientToServer[.File][:], okm[4 * TRANSPORT_KEY_SIZE:5 * TRANSPORT_KEY_SIZE])
 	copy(keySet.serverToClient[.File][:], okm[5 * TRANSPORT_KEY_SIZE:6 * TRANSPORT_KEY_SIZE])
+	copy(keySet.clientToServer[.Video][:], okm[6 * TRANSPORT_KEY_SIZE:7 * TRANSPORT_KEY_SIZE])
+	copy(keySet.serverToClient[.Video][:], okm[7 * TRANSPORT_KEY_SIZE:8 * TRANSPORT_KEY_SIZE])
 	return keySet
 }
 
@@ -854,6 +895,72 @@ VoiceReceiveState_wipe :: proc(receive: ^VoiceReceiveState) {
 	crypto.zero_explicit(receive, size_of(receive^))
 }
 
+VideoReceiveState_wipe :: proc(receive: ^VideoReceiveState) {
+	crypto.zero_explicit(receive, size_of(receive^))
+}
+
+// Pure check of the video window: never mutates it, so a datagram whose tag later fails cannot
+// move it.
+VideoReplayWindow_check :: proc(window: ^VideoReplayWindow, sequence: u64) -> ReplayCheckResult {
+	if !window.hasAny || sequence > window.highest {
+		return .Fresh
+	}
+
+	behind := window.highest - sequence
+	if behind >= VIDEO_REPLAY_WINDOW_SIZE {
+		return .TooOld
+	}
+	if window.bitmap[behind / 64] & (u64(1) << (behind % 64)) != 0 {
+		return .Duplicate
+	}
+	return .Fresh
+}
+
+// Records an accepted video sequence. Call it only after the AEAD open succeeded, and only for a
+// sequence VideoReplayWindow_check called Fresh; anything else is ignored.
+VideoReplayWindow_commit :: proc(window: ^VideoReplayWindow, sequence: u64) {
+	if VideoReplayWindow_check(window, sequence) != .Fresh {
+		return
+	}
+
+	if !window.hasAny {
+		window.highest = sequence
+		window.bitmap = {}
+		window.bitmap[0] = 1
+		window.hasAny = true
+		return
+	}
+
+	if sequence > window.highest {
+		shift := sequence - window.highest
+		if shift >= VIDEO_REPLAY_WINDOW_SIZE {
+			window.bitmap = {}
+		} else {
+			// Moves bit i to bit i + shift across the words, from the top word down so every
+			// source word is read before it is overwritten.
+			wordShift := int(shift / 64)
+			bitShift := shift % 64
+			for word := VIDEO_REPLAY_WINDOW_WORDS - 1; word >= 0; word -= 1 {
+				source := word - wordShift
+				value: u64
+				if source >= 0 {
+					value = window.bitmap[source] << bitShift
+					if bitShift > 0 && source > 0 {
+						value |= window.bitmap[source - 1] >> (64 - bitShift)
+					}
+				}
+				window.bitmap[word] = value
+			}
+		}
+		window.bitmap[0] |= 1
+		window.highest = sequence
+		return
+	}
+
+	behind := window.highest - sequence
+	window.bitmap[behind / 64] |= u64(1) << (behind % 64)
+}
+
 // Reports whether two byte slices share any memory. The AEAD needs its input and output to
 // alias exactly or not at all, and the voice procedures never want them to alias.
 @(private = "file")
@@ -883,8 +990,9 @@ sealVoiceDatagram :: proc(
 }
 
 // sealVoiceDatagram with an explicit kind byte, written at offset 0 and bound into the AAD.
-// Package-private: only VOICE_DATAGRAM_KIND_FRAME exists, and the tests use another kind to
-// prove that relabelling a datagram breaks its tag.
+// Package-private: sealVoiceDatagram and sealVideoDatagram are its only callers outside the
+// tests, which use other kinds to prove that relabelling a datagram breaks its tag. channel
+// picks the nonce and AAD channel byte (Voice, or Video for sealVideoDatagram).
 @(private)
 sealVoiceDatagramOfKind :: proc(
 	send: ^ChannelSendState,
@@ -892,6 +1000,7 @@ sealVoiceDatagramOfKind :: proc(
 	kind: u8,
 	plaintext: []u8,
 	dst: []u8,
+	channel := TransportChannel.Voice,
 ) -> (
 	n: int,
 	ok: bool,
@@ -913,8 +1022,8 @@ sealVoiceDatagramOfKind :: proc(
 	dst[0] = kind
 	endian.unchecked_put_u64le(dst[1:VOICE_DATAGRAM_HEADER_SIZE], sequence)
 
-	nonce := makeVoiceNonce(.Voice, sequence)
-	aad := makeVoiceAAD(sessionID, .Voice, sequence, kind)
+	nonce := makeVoiceNonce(channel, sequence)
+	aad := makeVoiceAAD(sessionID, channel, sequence, kind)
 	ctx: chacha20poly1305.Context
 	chacha20poly1305.init_xchacha(&ctx, send.key[:])
 	defer chacha20poly1305.reset(&ctx)
@@ -1010,6 +1119,118 @@ voiceOpenDatagramUncounted :: proc(
 	}
 
 	ReplayWindow_commit(&receive.window, sequence)
+	return ciphertextLength, .Ok
+}
+
+// Seals plaintext (a ClientVideoFragment or ServerVideoFragment) into dst as a video datagram
+// (protocol 36): VIDEO_DATAGRAM_KIND_FRAGMENT || sequence LE || ciphertext || tag, with the voice
+// datagram's nonce and AAD scheme on TransportChannel.Video, under the video send key. The same
+// rules as sealVoiceDatagram: allocates nothing, dst needs len(plaintext) +
+// VIDEO_DATAGRAM_OVERHEAD bytes and must not overlap plaintext, and a failure consumes no
+// sequence unless the counter is exhausted.
+//
+// The nonce never repeats under a key for the reason makeVoiceNonce gives: the video keys belong
+// to one session and direction, and only that direction's ChannelSendState seals under them.
+sealVideoDatagram :: proc(
+	send: ^ChannelSendState,
+	sessionID: SessionID,
+	plaintext: []u8,
+	dst: []u8,
+) -> (
+	n: int,
+	ok: bool,
+) {
+	return sealVoiceDatagramOfKind(
+		send,
+		sessionID,
+		VIDEO_DATAGRAM_KIND_FRAGMENT,
+		plaintext,
+		dst,
+		.Video,
+	)
+}
+
+// Opens a video datagram into dst: the kind must be VIDEO_DATAGRAM_KIND_FRAGMENT, the 1024-entry
+// window is checked first and committed only after the tag verifies, and every outcome is
+// counted in receive.stats. A datagram older than the window is TooOld, a counted drop like any
+// other; none of them should end the session. Allocates nothing.
+openVideoDatagram :: proc(
+	receive: ^VideoReceiveState,
+	sessionID: SessionID,
+	datagram: []u8,
+	dst: []u8,
+) -> (
+	n: int,
+	result: VideoOpenResult,
+) {
+	n, result = videoOpenDatagramUncounted(receive, sessionID, datagram, dst)
+	switch result {
+	case .Ok:
+		receive.stats.accepted += 1
+	case .Malformed:
+		receive.stats.malformed += 1
+	case .Replayed:
+		receive.stats.replayed += 1
+	case .TooOld:
+		receive.stats.tooOld += 1
+	case .BadTag:
+		receive.stats.badTag += 1
+	case .Inactive:
+		receive.stats.inactive += 1
+	}
+	return n, result
+}
+
+@(private = "file")
+videoOpenDatagramUncounted :: proc(
+	receive: ^VideoReceiveState,
+	sessionID: SessionID,
+	datagram: []u8,
+	dst: []u8,
+) -> (
+	int,
+	VideoOpenResult,
+) {
+	if !receive.active {
+		return 0, .Inactive
+	}
+	if len(datagram) < VIDEO_DATAGRAM_OVERHEAD || datagram[0] != VIDEO_DATAGRAM_KIND_FRAGMENT {
+		return 0, .Malformed
+	}
+
+	ciphertextLength := len(datagram) - VIDEO_DATAGRAM_OVERHEAD
+	if len(dst) < ciphertextLength || bytesOverlap(datagram, dst[:ciphertextLength]) {
+		return 0, .Malformed
+	}
+
+	sequence := endian.unchecked_get_u64le(datagram[1:VIDEO_DATAGRAM_HEADER_SIZE])
+	switch VideoReplayWindow_check(&receive.window, sequence) {
+	case .Fresh:
+	case .Duplicate:
+		return 0, .Replayed
+	case .TooOld:
+		return 0, .TooOld
+	}
+
+	ciphertextEnd := VIDEO_DATAGRAM_HEADER_SIZE + ciphertextLength
+	nonce := makeVoiceNonce(.Video, sequence)
+	aad := makeVoiceAAD(sessionID, .Video, sequence, datagram[0])
+	ctx: chacha20poly1305.Context
+	chacha20poly1305.init_xchacha(&ctx, receive.key[:])
+	defer chacha20poly1305.reset(&ctx)
+
+	if !chacha20poly1305.open(
+		&ctx,
+		dst[:ciphertextLength],
+		nonce[:],
+		aad[:],
+		datagram[VIDEO_DATAGRAM_HEADER_SIZE:ciphertextEnd],
+		datagram[ciphertextEnd:],
+	) {
+		return 0, .BadTag
+	}
+
+	VideoReplayWindow_commit(&receive.window, sequence)
 	return ciphertextLength, .Ok
 }
 
@@ -1133,7 +1354,7 @@ TransportState_init :: proc(role: SessionRole) -> TransportState {
 	return TransportState{role = role, phase = .Disconnected, peerTrustState = .Unknown}
 }
 
-// Fills all six channel halves from the derived keys and starts every counter at zero.
+// Fills all eight channel halves from the derived keys and starts every counter at zero.
 TransportState_activate :: proc(
 	state: ^TransportState,
 	sessionID: SessionID,
@@ -1171,6 +1392,14 @@ TransportState_activate :: proc(
 		key    = keysCopy.receiveKey[.File],
 		active = true,
 	}
+	state.videoSend = ChannelSendState {
+		key    = keysCopy.sendKey[.Video],
+		active = true,
+	}
+	state.videoReceive = VideoReceiveState {
+		key    = keysCopy.receiveKey[.Video],
+		active = true,
+	}
 }
 
 // Moves the voice halves out to the thread that will own them and zeroes them here, so the
@@ -1186,6 +1415,22 @@ TransportState_takeVoiceState :: proc(
 	receive = state.voiceReceive
 	ChannelSendState_wipe(&state.voiceSend)
 	VoiceReceiveState_wipe(&state.voiceReceive)
+	return send, receive
+}
+
+// Moves the video halves out to the thread that will own them (protocol 36: the server's network
+// thread, NetworkVideoSessionOpen) and zeroes them here, for the same reason as
+// TransportState_takeVoiceState: only one copy of a video send counter may ever be in use.
+TransportState_takeVideoState :: proc(
+	state: ^TransportState,
+) -> (
+	send: ChannelSendState,
+	receive: VideoReceiveState,
+) {
+	send = state.videoSend
+	receive = state.videoReceive
+	ChannelSendState_wipe(&state.videoSend)
+	VideoReceiveState_wipe(&state.videoReceive)
 	return send, receive
 }
 
@@ -1213,6 +1458,8 @@ TransportState_wipeKeys :: proc(state: ^TransportState) {
 	VoiceReceiveState_wipe(&state.voiceReceive)
 	ChannelSendState_wipe(&state.fileSend)
 	ControlReceiveState_wipe(&state.fileReceive)
+	ChannelSendState_wipe(&state.videoSend)
+	VideoReceiveState_wipe(&state.videoReceive)
 }
 
 // Wipes every key and counter and returns to Disconnected, keeping only the role.
