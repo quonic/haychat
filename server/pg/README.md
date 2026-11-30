@@ -10,8 +10,11 @@ This package is a fork of [odin-postgresql](https://github.com/laytan/odin-postg
 (15 May 2025). Upstream has had no changes since then, so HayChat maintains its own copy here
 instead of pinning the upstream repository in `dev/bootstrap-odin.sh` as `shared:pg`.
 
-The original is MIT licensed; its licence is kept in [`LICENSE`](LICENSE) and ships with the
-server as `licenses/pg-LICENSE.txt` (see `THIRD_PARTY_NOTICES.md`).
+## Licence
+
+This package stays under the MIT licence of the original, in [`LICENSE`](LICENSE), including
+HayChat's changes to it; the rest of HayChat is under its own licence. The licence ships with
+the server as `licenses/pg-LICENSE.txt` (see `THIRD_PARTY_NOTICES.md`).
 
 ## Changes from upstream
 

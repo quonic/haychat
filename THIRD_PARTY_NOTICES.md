@@ -103,7 +103,8 @@ notices are kept for all of them.
 - Licence: MIT (`licenses/pg-LICENSE.txt`, from `server/pg/LICENSE`)
 - Copyright (c) 2024 Laytan (https://github.com/laytan)
 - HayChat keeps its own copy in `server/pg`, forked from
-  https://github.com/laytan/odin-postgresql at commit 9d82bb8.
+  https://github.com/laytan/odin-postgresql at commit 9d82bb8. HayChat's changes to it are
+  under the same MIT licence.
 - Required in binaries: the copyright and permission notice.
 
 ### ENet
