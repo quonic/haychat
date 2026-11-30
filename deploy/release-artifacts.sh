@@ -37,15 +37,16 @@ set -euo pipefail
 # runs it first. --stage-licences copies one artifact's notices and
 # licences into DIR, which is what the builds below and deploy/Containerfile use.
 #
-# --windows needs two things the dev image does not have:
-#   - git-lfs: the pinned Odin checkout holds vendor/sdl3/SDL3.dll, SDL3.lib, the SDL3_ttf
-#     files and vendor/sdl3/mixer/libopus-0.dll as Git LFS pointers; they are fetched on first
-#     use (dnf install git-lfs).
-#   - A Windows SDK and MSVC CRT in "winsysroot" layout. Set HAYCHAT_WINDOWS_SDK_ROOT to one,
-#     or set HAYCHAT_ACCEPT_MSVC_LICENSE=1 to download them with xwin
-#     (https://github.com/Jake-Shadle/xwin), which accepts Microsoft's licence terms for the
-#     Visual Studio build tools and Windows SDK on your behalf. The download is about 1 GB
-#     and is cached in HAYCHAT_XWIN_CACHE (default ~/.cache/haychat-xwin).
+# --windows needs two things:
+#   - The Odin root's Windows files (vendor/sdl3/SDL3.dll, SDL3.lib, the SDL3_ttf files,
+#     vendor/sdl3/mixer/libopus-0.dll, vendor/ENet/lib/enet64.lib), which only the Windows
+#     release archive has: dev/bootstrap-odin.sh --windows installs them, as the dev image and
+#     CI do.
+#   - A Windows SDK and MSVC CRT in "winsysroot" layout, from deploy/windows-sdk-root.sh: set
+#     HAYCHAT_WINDOWS_SDK_ROOT to one, or set HAYCHAT_ACCEPT_MSVC_LICENSE=1 to download them
+#     with xwin, which accepts Microsoft's licence terms for the Visual Studio build tools and
+#     Windows SDK on your behalf. The download is about 1 GB and is cached in
+#     HAYCHAT_XWIN_CACHE (default ~/.cache/haychat-xwin).
 # It also downloads the pinned RNNoise source release (deploy/build-windows-rnnoise.sh, cached in
 # HAYCHAT_RNNOISE_CACHE) and the pinned webrtc-audio-processing and abseil releases
 # (deploy/build-windows-webrtc-apm.sh, cached in HAYCHAT_WEBRTC_APM_CACHE), and builds
@@ -59,9 +60,6 @@ set -euo pipefail
 # The same for libhaychat-video.so (#206) and libvpx and libyuv (deploy/build-linux-video.sh;
 # libvpx-devel and libyuv-devel), and libhaychat-screencast.so (#210) and libpipewire-0.3
 # (deploy/build-linux-screencast.sh; pipewire-devel).
-
-XWIN_VERSION=0.10.0
-XWIN_SHA256=d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88
 
 # The FreeType credit names the year of the FreeType inside SDL3_ttf.dll (FreeType 2.13.2,
 # 2023, read with TTF_GetFreeTypeVersion under Wine). A different DLL may carry a different
@@ -389,63 +387,22 @@ tar -C "$work_dir" -czf "$out_dir/haychat-client-$version-linux-x86_64.tar.gz" \
 
 # ── Windows client ────────────────────────────────────────────────
 
-fetch_sdl_lfs_files() {
-	local sdl_dir="$odin_root/vendor/sdl3"
-	if ! is_lfs_pointer "$sdl_dir/SDL3.dll" && ! is_lfs_pointer "$sdl_dir/SDL3.lib" \
-		&& ! is_lfs_pointer "$sdl_dir/ttf/SDL3_ttf.dll" \
-		&& ! is_lfs_pointer "$sdl_dir/ttf/SDL3_ttf.lib" \
-		&& ! is_lfs_pointer "$sdl_dir/mixer/libopus-0.dll"; then
-		return 0
-	fi
-	command -v git-lfs >/dev/null 2>&1 \
-		|| die "$sdl_dir holds Git LFS pointers; install git-lfs (dnf install git-lfs)"
-	log_step "Fetching SDL3 and libopus Windows libraries from Git LFS"
-	git -C "$odin_root" lfs install --local >/dev/null
-	local include="vendor/sdl3/SDL3.dll,vendor/sdl3/SDL3.lib"
-	include+=",vendor/sdl3/ttf/SDL3_ttf.dll,vendor/sdl3/ttf/SDL3_ttf.lib"
-	include+=",vendor/sdl3/mixer/libopus-0.dll"
-	git -C "$odin_root" lfs pull --include "$include"
-}
-
-windows_sdk_root() {
-	if [[ -n "${HAYCHAT_WINDOWS_SDK_ROOT:-}" ]]; then
-		[[ -d "$HAYCHAT_WINDOWS_SDK_ROOT/VC" ]] \
-			|| die "HAYCHAT_WINDOWS_SDK_ROOT has no VC directory: $HAYCHAT_WINDOWS_SDK_ROOT"
-		echo "$HAYCHAT_WINDOWS_SDK_ROOT"
-		return 0
-	fi
-	[[ "${HAYCHAT_ACCEPT_MSVC_LICENSE:-}" == "1" ]] \
-		|| die "--windows needs HAYCHAT_WINDOWS_SDK_ROOT, or HAYCHAT_ACCEPT_MSVC_LICENSE=1" \
-			"to download the Windows SDK and MSVC CRT with xwin (see the header of this script)"
-
-	local cache=${HAYCHAT_XWIN_CACHE:-$HOME/.cache/haychat-xwin}
-	local xwin="$cache/xwin-$XWIN_VERSION/xwin"
-	local sysroot="$cache/winsysroot"
-	mkdir -p "$cache"
-	if [[ ! -x "$xwin" ]]; then
-		local name="xwin-$XWIN_VERSION-x86_64-unknown-linux-musl"
-		local url="https://github.com/Jake-Shadle/xwin/releases/download/$XWIN_VERSION/$name.tar.gz"
-		curl -fsSL -o "$cache/xwin.tar.gz" "$url" >&2
-		echo "$XWIN_SHA256  $cache/xwin.tar.gz" | sha256sum -c --quiet - >&2 \
-			|| die "xwin download does not match the pinned checksum"
-		mkdir -p "$cache/xwin-$XWIN_VERSION"
-		tar -xzf "$cache/xwin.tar.gz" -C "$cache/xwin-$XWIN_VERSION" --strip-components=1
-		rm -f "$cache/xwin.tar.gz"
-	fi
-	if [[ ! -d "$sysroot/VC" ]]; then
-		echo "==> Downloading the Windows SDK and MSVC CRT with xwin $XWIN_VERSION" >&2
-		# lld-link's /winsysroot expects Microsoft's "x64" directory names.
-		"$xwin" --accept-license --cache-dir "$cache/downloads" --arch x86_64 \
-			splat --use-winsysroot-style --preserve-ms-arch-notation --output "$sysroot" >&2
-		rm -rf "$cache/downloads"
-	fi
-	echo "$sysroot"
+# The Windows libraries the client links and ships come from the Odin root's Windows files.
+check_windows_odin_files() {
+	local file
+	for file in vendor/sdl3/SDL3.dll vendor/sdl3/SDL3.lib vendor/sdl3/ttf/SDL3_ttf.dll \
+		vendor/sdl3/ttf/SDL3_ttf.lib vendor/sdl3/mixer/libopus-0.dll vendor/ENet/lib/enet64.lib; do
+		if [[ ! -f "$odin_root/$file" ]] || is_lfs_pointer "$odin_root/$file"; then
+			die "$odin_root has no $file; install the Windows files with" \
+				"dev/bootstrap-odin.sh --windows $odin_root"
+		fi
+	done
 }
 
 if $build_windows; then
 	log_step "Building the Windows client"
-	fetch_sdl_lfs_files
-	sysroot=$(windows_sdk_root)
+	check_windows_odin_files
+	sysroot=$("$repo_dir/deploy/windows-sdk-root.sh")
 	windows_dir="$work_dir/haychat-$version-windows"
 	mkdir -p "$windows_dir"
 	odin build client -target:windows_amd64 -o:speed -linker:lld \

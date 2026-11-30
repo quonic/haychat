@@ -13,7 +13,6 @@ build_packages=(
 	git-core
 	clang
 	llvm
-	llvm-devel
 	lld
 	pkgconf-pkg-config
 	libpq-devel
@@ -74,6 +73,9 @@ build_packages=(
 	findutils
 	procps-ng
 	tar
+	# dev/bootstrap-odin.sh downloads the pinned Odin release and unpacks its Windows zip.
+	curl
+	unzip
 )
 
 gui_packages=(

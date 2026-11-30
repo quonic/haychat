@@ -47,10 +47,10 @@ podman build -f deploy/Containerfile -t haychat-server .
 ./dev.sh release-image --smoke    # also run it against a throwaway database and connect a client
 ```
 
-The first build compiles the pinned Odin toolchain and takes several minutes; later builds
-reuse that layer until `dev/install-packages.sh` or `dev/bootstrap-odin.sh` changes. The build
-stage uses those two scripts, so the image is built with exactly the packages and Odin commits
-the dev image and CI use.
+The first build installs the packages and downloads the pinned Odin release, which takes a few
+minutes; later builds reuse those layers until `dev/install-packages.sh`, `dev/toolchain.env`
+or `dev/bootstrap-odin.sh` changes. The build stage uses those files, so the image is built
+with exactly the packages and Odin release the dev image and CI use.
 
 | Property          | Value                                                                                                                                                                                                                                                                          |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -676,9 +676,10 @@ downloads, splatted into `winsysroot` layout and cached by the workflow) and bui
 `odin build client -target:windows_amd64 -linker:lld -windows-sdk-root:...`. The workflow sets
 `HAYCHAT_ACCEPT_MSVC_LICENSE=1`, which accepts Microsoft's licence terms for those libraries on
 the maintainer's behalf; remove `--windows` from the `archives` job if you do not want that.
-The script also fetches `SDL3.dll`, `SDL3.lib`, the SDL3_ttf files, and
-`vendor/sdl3/mixer/libopus-0.dll` with `git lfs`: the pinned Odin checkout stores them as
-Git LFS pointers, so a plain clone has 130-byte placeholders. The zip ships `SDL3.dll` and
+The xwin download is `deploy/windows-sdk-root.sh`, which `./build.sh windows` uses too.
+`SDL3.dll`, `SDL3.lib`, the SDL3_ttf files, `vendor/sdl3/mixer/libopus-0.dll` and
+`vendor/ENet/lib/enet64.lib` come from the Odin release's Windows archive, which
+`dev/bootstrap-odin.sh --windows` adds to the Odin root (the job does). The zip ships `SDL3.dll` and
 `SDL3_ttf.dll` with their licences (zlib; SDL3.dll also contains HIDAPI, yuv2rgb, and fdlibm
 code, and SDL3_ttf.dll FreeType, HarfBuzz, PlutoSVG, and PlutoVG, whose licences and notices
 are included, and its `README.txt` carries the FreeType credit), and `libopus-0.dll` (the copy Odin ships for SDL3_mixer, which the client loads at
@@ -703,7 +704,6 @@ excludes):
 
 ```sh
 ./dev.sh shell
-dnf install -y git-lfs
 HAYCHAT_ACCEPT_MSVC_LICENSE=1 HAYCHAT_XWIN_CACHE=/src/.cache/xwin \
 	deploy/release-artifacts.sh v0.0.0-local dist --windows
 ```
@@ -712,31 +712,11 @@ Leave out `--windows` (and the variables) for the server and Linux client only.
 
 ### Building the Windows Client on Windows
 
-Without the cross-build, build on a Windows machine with the same Odin commit as
-`dev/bootstrap-odin.sh` (`ODIN_COMMIT`):
-
-1. Install the Visual Studio Build Tools with the "Desktop development with C++" workload, and
-   Git for Windows (it includes Git LFS).
-2. In an "x64 Native Tools Command Prompt":
-
-   ```bat
-   git clone https://github.com/odin-lang/Odin.git C:\Odin
-   cd C:\Odin
-   git checkout <ODIN_COMMIT from dev\bootstrap-odin.sh>
-   git lfs pull --include "vendor/sdl3/*"
-   build.bat release
-   ```
-
-3. From the HayChat checkout:
-
-   ```bat
-   C:\Odin\odin.exe build client -o:speed -out:haychat-client.exe
-   copy C:\Odin\vendor\sdl3\SDL3.dll .
-   copy C:\Odin\vendor\sdl3\ttf\SDL3_ttf.dll .
-   copy C:\Odin\vendor\sdl3\mixer\libopus-0.dll .
-   ```
-
-   Ship `haychat-client.exe` with the three DLLs and everything the release zip carries
-   besides them: `LICENSE`, `THIRD_PARTY_NOTICES.md`, `deploy/client-README-windows.txt` (it
-   holds the FreeType credit), and the licence files that `WINDOWS_CLIENT_LICENCES` in
-   `deploy/release-artifacts.sh` lists, from the repository and `C:\Odin`.
+`build.ps1` builds the client on Windows with the pinned Odin release, the Visual Studio C++
+build tools and the Windows SDK; see [docs/building.md](../docs/building.md#windows). Its
+`rnnoise.dll`, `haychat-webrtc-apm.dll` and `haychat-video.dll` come from the HayChat release
+pinned in `dev/toolchain.env`, not from source, and `build\windows\` holds no licences. To
+ship such a build, add everything the release zip carries besides the binaries: `LICENSE`,
+`THIRD_PARTY_NOTICES.md`, `deploy/client-README-windows.txt` (it holds the FreeType credit), and
+the licence files that `WINDOWS_CLIENT_LICENCES` in `deploy/release-artifacts.sh` lists, from
+the repository and `odin\`.

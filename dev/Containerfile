@@ -1,4 +1,4 @@
-# HayChat development image: Fedora 44 with the system libraries and the pinned Odin toolchain.
+# HayChat development image: Fedora 44 with the system libraries and the pinned Odin release.
 # It holds no HayChat source; `./dev.sh` copies a snapshot of the working tree into each
 # container it starts.
 #
@@ -9,8 +9,10 @@ FROM registry.fedoraproject.org/fedora:44
 COPY install-packages.sh /usr/local/lib/haychat/install-packages.sh
 RUN /usr/local/lib/haychat/install-packages.sh --gui
 
-COPY bootstrap-odin.sh /usr/local/lib/haychat/bootstrap-odin.sh
-RUN /usr/local/lib/haychat/bootstrap-odin.sh /opt/Odin
+# The Odin release pinned in toolchain.env, with its Windows files for the Windows client's
+# cross-build and licence check.
+COPY toolchain.env bootstrap-odin.sh /usr/local/lib/haychat/
+RUN /usr/local/lib/haychat/bootstrap-odin.sh --windows /opt/Odin
 
 ENV ODIN_ROOT=/opt/Odin \
 	PATH=/opt/Odin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin

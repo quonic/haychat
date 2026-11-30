@@ -15,7 +15,7 @@
 
 FROM registry.fedoraproject.org/fedora:44 AS build
 
-COPY dev/install-packages.sh dev/bootstrap-odin.sh /usr/local/lib/haychat/
+COPY dev/install-packages.sh dev/toolchain.env dev/bootstrap-odin.sh /usr/local/lib/haychat/
 RUN /usr/local/lib/haychat/install-packages.sh
 RUN /usr/local/lib/haychat/bootstrap-odin.sh /opt/Odin
 

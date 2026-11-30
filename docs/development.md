@@ -18,8 +18,9 @@ the protocol rules are in [AGENTS.md](../AGENTS.md) and [CONTRIBUTING.md](../CON
 ## The Dev Image
 
 Every container uses the dev image built from `dev/Containerfile`: Fedora 44, the system
-libraries HayChat links against, and the Odin toolchain and shared libraries at the commits
-pinned in `dev/bootstrap-odin.sh`. The image tag is a hash of those inputs. Changing a package
+libraries HayChat links against, and the Odin release pinned in `dev/toolchain.env` (its Linux
+and Windows archives, installed by `dev/bootstrap-odin.sh --windows`). The image tag is a hash
+of those inputs. Changing a package
 (`dev/install-packages.sh`) or a pin produces a new tag, and the next `./dev.sh` command rebuilds
 the image; the first build takes a few minutes.
 
@@ -135,9 +136,13 @@ once to create the profile (it cannot claim `admin` yet) and close it. Put the o
 
 ## Without Containers
 
+To build and run HayChat on your machine without podman, see [building.md](building.md)
+(`./build.sh` on Linux, `build.ps1` on Windows).
+
 `./check.sh` and `dev/live-proof.sh` also run directly on a host that has `odin` on `PATH`. On
 Fedora 44, `sudo dev/install-packages.sh` installs the system packages and
-`dev/bootstrap-odin.sh [odin_root]` builds the pinned Odin toolchain and shared libraries.
+`dev/bootstrap-odin.sh --windows [odin_root]` installs the pinned Odin release (default
+`odin/` in the repository; `./check.sh`'s licence check needs the Windows files).
 `dev/live-proof.sh` expects a PostgreSQL it can reach through `HAYCHAT_DATABASE_*`, and that role
 must be able to create and alter objects in `public` and to create and drop schemas (the SQL
 proofs run in schemas of their own).
@@ -154,17 +159,17 @@ collection. No other GUI library is needed.
 - **Windows:** Odin's vendor collection ships the import libraries. To run the client, copy
   `SDL3.dll` from `%ODIN_ROOT%\vendor\sdl3\` and `SDL3_ttf.dll` from
   `%ODIN_ROOT%\vendor\sdl3\ttf\` next to `client.exe`. `./check.sh` type-checks the Windows client
-  from Linux, but CI does not build or run it on Windows. Building on Windows is described in
-  [deploy/README.md](../deploy/README.md#building-the-windows-client-on-windows).
+  from Linux, but CI does not build or run it on Windows. Building on Windows (`build.ps1`) is
+  described in [building.md](building.md#windows).
 - **Voice codec (libopus):** the client loads libopus at runtime with `core:dynlib`
   (`client/opus`) and never links it, so building needs no Opus headers or import library, and a
   client without libopus still starts and chats; voice then reports "libopus not found".
   - On Linux it opens `libopus.so.0` from the runtime package (`opus` on Fedora and Arch,
     `libopus0` on Debian/Ubuntu; not `opus-devel`), which the dev image and CI install.
   - On Windows it opens `libopus-0.dll` next to `client.exe` first, then the DLL search path:
-    copy it from `%ODIN_ROOT%\vendor\sdl3\mixer\` (Odin ships it for SDL3_mixer; in a fresh Odin
-    checkout it is a Git LFS file), with its licence `LICENSE.opus.txt` from the same folder. The
-    release archive includes both.
+    copy it from `%ODIN_ROOT%\vendor\sdl3\mixer\` (Odin's Windows release ships it for
+    SDL3_mixer), with its licence `LICENSE.opus.txt` from the same folder. The release archive
+    includes both.
   - `./check.sh` sets `HAYCHAT_REQUIRE_OPUS=1`, so the Opus and voice engine tests fail instead
     of skipping when libopus is missing; set `HAYCHAT_REQUIRE_OPUS=0` to let them skip on a host
     without it.
@@ -196,8 +201,9 @@ into the client binary from `client/assets/fonts/`, where their license files li
 HayChat is developed on Forgejo, and `.forgejo/workflows/ci.yml` runs on every push to `main` and
 on every pull request. The Linux runner uses a Fedora 44 job container with a PostgreSQL 17
 service. It runs `dev/install-packages.sh`, `dev/bootstrap-odin.sh`, `./check.sh`, and
-`dev/live-proof.sh --all`, the same steps as `./dev.sh ci`. The Odin toolchain is cached under
-`/opt/Odin` when the runner's cache is enabled; the cache is saved only after a successful run.
+`dev/live-proof.sh --all`, the same steps as `./dev.sh ci`. The Odin release is cached under
+`/opt/Odin` when the runner's cache is enabled (keyed on `dev/toolchain.env`); the cache is saved
+only after a successful run.
 
 The job container needs no special seccomp or SELinux settings. A runner host set up for the old
 web admin (an io_uring seccomp profile in `containers.conf.d/` and `--security-opt

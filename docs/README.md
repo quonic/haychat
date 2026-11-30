@@ -21,6 +21,7 @@
 
 | Document | For |
 | --- | --- |
+| [building.md](building.md) | Building from source without containers: `./build.sh` (Linux, and the Windows client cross-built) and `build.ps1` (Windows), the pinned Odin release in `odin/`, the packages each distribution needs, and running the result |
 | [development.md](development.md) | The podman dev environment (`./dev.sh`), checks, the dev pod, client dependencies, and CI |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | How to contribute: branches, code style, pull requests |
 | [AGENTS.md](../AGENTS.md), [client/AGENTS.md](../client/AGENTS.md), [server/AGENTS.md](../server/AGENTS.md) | Project conventions and component internals, written for coding agents and useful to anyone changing the code |

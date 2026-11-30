@@ -45,8 +45,9 @@ Making breaking changes to the project is currently allowed, but it is recommend
 
 ## Development Environment
 
-- Development runs in podman containers through `./dev.sh` (`./dev.sh help` lists commands). The dev image (`dev/Containerfile`) holds Fedora 44, the system libraries, and the Odin toolchain pinned in `dev/bootstrap-odin.sh`; containers get a snapshot of the working tree, never the host's `logs/`, `storage/`, or `~/.config/haychat`.
-- Package and pin changes go in `dev/install-packages.sh` and `dev/bootstrap-odin.sh`. Both the dev image and Forgejo CI (`.forgejo/workflows/ci.yml`) use them, and the image tag is a hash of those files.
+- Development runs in podman containers through `./dev.sh` (`./dev.sh help` lists commands). The dev image (`dev/Containerfile`) holds Fedora 44, the system libraries, and the Odin release pinned in `dev/toolchain.env` (installed from its GitHub release archives by `dev/bootstrap-odin.sh`); containers get a snapshot of the working tree, never the host's `logs/`, `storage/`, or `~/.config/haychat`.
+- Package and pin changes go in `dev/install-packages.sh` and `dev/toolchain.env` (Odin release, commit and archive checksums; `./build.sh odin-latest` prints the newest). The dev image, the server image, Forgejo CI (`.forgejo/workflows/ci.yml`), the release workflow and the source builds use them, and the image tag is a hash of those files and `dev/bootstrap-odin.sh`.
+- Building from source without containers (docs/building.md): `./build.sh` (Linux: dependency check with per-distribution package hints, server, client and wrapper libraries into `build/linux/`, `windows` cross-builds into `build/windows/`) and `build.ps1` (Windows client). Both install the pinned Odin into the git-ignored `odin/`, one root shared by the Linux and Windows archives (`odin/.haychat-odin` records which), and take the Windows wrapper DLLs from the HayChat release pinned as `HAYCHAT_DLL_RELEASE` in `dev/toolchain.env`.
 - `./dev.sh up` / `restart` / `down` / `reset` manage the dev pod (PostgreSQL + server). `./dev.sh reset` deletes only the dev pod's volumes; no command touches the host's client config.
 - The forge is Forgejo with a Linux-only runner. Windows is covered by `odin check client -target:windows_amd64` in `./check.sh`.
 

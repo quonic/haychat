@@ -33,7 +33,7 @@ runHost() {
 	# the hash dev.sh uses, and dev.sh builds it when it is missing.
 	local image tag
 	tag=$(cat "$repoDir/dev/Containerfile" "$repoDir/dev/install-packages.sh" \
-		"$repoDir/dev/bootstrap-odin.sh" | sha256sum | cut -c1-12)
+		"$repoDir/dev/toolchain.env" "$repoDir/dev/bootstrap-odin.sh" | sha256sum | cut -c1-12)
 	image=localhost/haychat-dev:$tag
 	if ! podman image exists "$image"; then
 		"$repoDir/dev.sh" image
