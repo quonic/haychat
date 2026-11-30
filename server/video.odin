@@ -192,12 +192,17 @@ VideoRouterState_deinit :: proc(video: ^VideoRouterState) {
 // Forgets every stream without telling anyone, when the network service stops: every peer goes
 // with it, and NetworkVoiceReset clears the relay's routes.
 MainRouterState_videoReset :: proc(state: ^MainRouterState) {
-	settings := state.video.settings
-	stats := state.video.stats
+	previous := state.video
 	VideoRouterState_deinit(&state.video)
 	state.video = VideoRouterState_init()
-	state.video.settings = settings
-	state.video.stats = stats
+	state.video.settings = previous.settings
+	state.video.settingsLoaded = previous.settingsLoaded
+	state.video.loadPending = previous.loadPending
+	state.video.clockOverride = previous.clockOverride
+	state.video.stats = previous.stats
+	// Generations keep counting: the old relay's last published counters stay in their slots,
+	// and a new stream must never read them as its own.
+	state.video.nextGeneration = previous.nextGeneration
 }
 
 MainRouterState_videoNow :: proc(state: ^MainRouterState) -> time.Tick {

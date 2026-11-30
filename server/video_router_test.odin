@@ -59,6 +59,7 @@ videoRouterTestDrain :: proc(
 		case NetworkVoiceRoute:
 			drain.voiceRoutes += 1
 			IPC__message_deinit(&msg)
+		case NetworkVoiceReset:
 		case:
 			assert(false, fmt.tprintf("expected no other network message, got %v", msg))
 		}
@@ -1325,4 +1326,34 @@ testNetworkDrainHandsVideoRoutesToTheRelay :: proc(t: ^testing.T) {
 	assert(result.processed == 1, fmt.tprintf("expected one command, got %v", result))
 	room, ok := relay.rooms[3]
 	assert(ok && len(room.streams) == 1 && relay.peers[1].roomId == 3, "expected the route applied")
+}
+
+// A network service restart drops every stream without a message, frees the slots and keeps
+// the settings, and the next stream takes a new generation, so it never reads the old relay's
+// counters as its own.
+@(test)
+testVideoRouterResetKeepsSettingsAndGenerations :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := videoRouterTestClients()
+	defer routerVoiceTestDisconnectAll(clients[:])
+	videoRouterTestSetup(&h, clients[:2])
+	videoRouterTestStartOK(&h, clients[:2], &clients[0])
+	generation := h.state.video.rooms[VIDEO_ROUTER_TEST_ROOM].streams[0].statsGeneration
+	h.state.video.settings.maxStreamsPerRoom = 3
+	h.state.video.settingsLoaded = true
+
+	MainRouterState_voiceReset(&h.pm, &h.state)
+	videoRouterTestDiscard(&h, clients[:2])
+	assert(
+		len(h.state.video.rooms) == 0 &&
+		videoRouterTestUsedSlots(&h) == 0 &&
+		h.state.video.settings.maxStreamsPerRoom == 3 &&
+		h.state.video.settingsLoaded &&
+		h.state.video.nextGeneration > generation,
+		"expected the streams gone and the settings and generations kept",
+	)
 }
