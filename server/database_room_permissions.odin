@@ -65,15 +65,18 @@ DATABASE_ROOM_PERMISSION_MANAGE_MEMBERS_SQL :: "4"
 DATABASE_ROOM_PERMISSION_EDIT_ROOM_SQL :: "8"
 // Protocol 27 (attachments plan D20).
 DATABASE_ROOM_PERMISSION_ATTACH_FILES_SQL :: "16"
+// Protocol 36 (video design V4).
+DATABASE_ROOM_PERMISSION_SHARE_CAMERA_SQL :: "32"
+DATABASE_ROOM_PERMISSION_SHARE_SCREEN_SQL :: "64"
 // Every room permission, what a grant may hold.
-DATABASE_ROOM_PERMISSIONS_ALL_SQL :: "31"
+DATABASE_ROOM_PERMISSIONS_ALL_SQL :: "127"
 // What rooms.everyone_permissions starts at (common.ROOM_PERMISSIONS_DEFAULT): SendMessages,
-// SpeakInVoice and, since migration 15, AttachFiles.
-DATABASE_ROOM_PERMISSIONS_DEFAULT_SQL :: "19"
-// What ManageRooms lets its holder grant in any room: SendMessages, SpeakInVoice, EditRoom
-// and (protocol 27) AttachFiles.
-@(private = "file")
-DATABASE_ROOM_PERMISSIONS_ROOM_MANAGER_GRANTS_SQL :: "27"
+// SpeakInVoice, since migration 15 AttachFiles and since migration 19 ShareCamera and
+// ShareScreen.
+DATABASE_ROOM_PERMISSIONS_DEFAULT_SQL :: "115"
+// What ManageRooms lets its holder grant in any room: SendMessages, SpeakInVoice, EditRoom,
+// (protocol 27) AttachFiles and (protocol 36) ShareCamera and ShareScreen.
+DATABASE_ROOM_PERMISSIONS_ROOM_MANAGER_GRANTS_SQL :: "123"
 
 // The requester's ($1) permissions in the room $2.
 DATABASE_ACTOR_ROOM_PERMISSIONS_SQL ::

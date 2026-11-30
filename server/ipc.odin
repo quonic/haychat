@@ -20,6 +20,7 @@ Message :: union {
 	NetworkBroadcast,
 	NetworkDisconnectPeer,
 	NetworkVoiceSessionOpen,
+	NetworkVideoSessionOpen,
 	NetworkVoiceRoute,
 	NetworkVoiceReset,
 	// Database messages
@@ -60,9 +61,12 @@ NetworkChannel :: enum u8 {
 
 // The transport keys are per channel (common.TransportChannel), numbered as the ENet channels
 // these values name, so both enums must agree. The ENet host allocates channels
-// 0..FileTransfer (network.odin, NETWORK_CHANNEL_COUNT), which includes Voice.
+// 0..FileTransfer (network.odin, NETWORK_CHANNEL_COUNT), which includes Voice and Video.
+// Video (protocol 36) carries camera and screen fragments alike; Screenshare stays reserved and
+// unused (video design V13).
 #assert(u8(NetworkChannel.Chat) == u8(common.TransportChannel.Control))
 #assert(u8(NetworkChannel.Voice) == u8(common.TransportChannel.Voice))
+#assert(u8(NetworkChannel.Video) == u8(common.TransportChannel.Video))
 #assert(u8(NetworkChannel.FileTransfer) == u8(common.TransportChannel.File))
 
 NetworkDataReceived :: struct {
@@ -103,6 +107,18 @@ NetworkVoiceSessionOpen :: struct {
 	receive:   common.VoiceReceiveState,
 }
 
+// Router -> network thread, right after NetworkVoiceSessionOpen (protocol 36): the video halves
+// of the session's transport, taken out with common.TransportState_takeVideoState. From here on
+// only the network thread's VideoRelay (video_relay.odin) may seal and open this peer's video
+// datagrams. Wiped wherever it is freed (IPC__message_deinit), like NetworkVoiceSessionOpen.
+NetworkVideoSessionOpen :: struct {
+	peerId:    u32,
+	userId:    int,
+	sessionID: common.SessionID,
+	send:      common.ChannelSendState,
+	receive:   common.VideoReceiveState,
+}
+
 NetworkVoiceRouteMember :: struct {
 	peerId:   u32,
 	muted:       bool, // the relay drops this peer's frames
@@ -122,9 +138,9 @@ NetworkVoiceRoute :: struct {
 	encrypted: bool,
 }
 
-// Router -> network thread: forget every voice session and route. Sent when the network
-// service is stopped or restarted, so commands still queued from before the stop cannot
-// attach old keys or routes to peers of the new service, whose peer IDs start over.
+// Router -> network thread: forget every voice and (protocol 36) video session and route. Sent
+// when the network service is stopped or restarted, so commands still queued from before the
+// stop cannot attach old keys or routes to peers of the new service, whose peer IDs start over.
 NetworkVoiceReset :: struct {}
 
 DatabaseQuery :: struct {
@@ -593,6 +609,9 @@ IPC__message_deinit :: proc(msg: ^Message) {
 		// m is a reference into msg, so this wipes the queued copy itself.
 		common.ChannelSendState_wipe(&m.send)
 		common.VoiceReceiveState_wipe(&m.receive)
+	case NetworkVideoSessionOpen:
+		common.ChannelSendState_wipe(&m.send)
+		common.VideoReceiveState_wipe(&m.receive)
 	case NetworkVoiceRoute:
 		delete(m.members)
 	case DatabaseQuery:
@@ -692,6 +711,7 @@ IPC__route_to :: proc(sender: IPC_Endpoint_Kind, msg: Message) -> IPC_Endpoint_K
 		     NetworkBroadcast,
 		     NetworkDisconnectPeer,
 		     NetworkVoiceSessionOpen,
+		     NetworkVideoSessionOpen,
 		     NetworkVoiceRoute,
 		     NetworkVoiceReset:
 			return .Network

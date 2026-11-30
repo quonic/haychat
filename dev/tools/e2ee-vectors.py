@@ -8,10 +8,11 @@ plaintext room message, the safety number, a RoomKeyForward envelope, and, for e
 a VoiceKey envelope and a sealed voice payload; for attachments (protocol 27) the v2 plaintext
 signatures, the sealed plaintext with an "attachments" array, Padme and the encrypted file
 format; for protocol 30 the signed edits and deletes and the sealed plaintext of an edit, with
-"replaces") with Python's `cryptography` package (OpenSSL), not with the Odin code.
-The Odin tests (common/e2ee_test.odin, common/voice_e2ee_test.odin and
-common/attachment_e2ee_test.odin) compare their own output byte for byte with the values
-printed here.
+"replaces"; for video (protocol 36) the video key derivation and a sealed video frame) with
+Python's `cryptography` package (OpenSSL), not with the Odin code.
+The Odin tests (common/e2ee_test.odin, common/voice_e2ee_test.odin,
+common/video_e2ee_test.odin and common/attachment_e2ee_test.odin) compare their own output
+byte for byte with the values printed here.
 
 `cryptography` has no XChaCha20-Poly1305, so HChaCha20 (draft-irtf-cfrg-xchacha-03,
 section 2.2) is written out below and checked against the draft's test vector; the AEAD is
@@ -422,6 +423,62 @@ def voice_payload_vector():
     show("KAT_VOICE_PAYLOAD", payload)
 
 
+# Video (protocol 36, docs/plan/2026-11-29-video-and-screen-sharing.md 6, V16) -------------
+
+VIDEO_STREAM_SESSION = label_bytes("haychat-e2ee-test-video-stream-session", 16)
+VIDEO_KIND_CAMERA, VIDEO_KIND_SCREEN = 0, 1
+VIDEO_CODEC_VP9 = 1
+VIDEO_FLAG_SEALED = 0x08
+
+
+def video_key(voice_key, stream_session, kind):
+    return hkdf_sha256(voice_key, stream_session, b"haychat-video-key-v1" + bytes([kind]))
+
+
+def video_key_vectors():
+    """alice's camera and screen keys for one stream run, from the voice key above."""
+    voice_key = label_bytes("haychat-e2ee-test-voice-key")
+    show("KAT_VIDEO_KEY_CAMERA", video_key(voice_key, VIDEO_STREAM_SESSION, VIDEO_KIND_CAMERA))
+    show("KAT_VIDEO_KEY_SCREEN", video_key(voice_key, VIDEO_STREAM_SESSION, VIDEO_KIND_SCREEN))
+
+
+def video_frame_vector():
+    """One 100-byte VP9 frame of alice's camera, sealed under the camera key above."""
+    voice_session = label_bytes("haychat-e2ee-test-voice-session", 16)
+    key = video_key(label_bytes("haychat-e2ee-test-voice-key"), VIDEO_STREAM_SESSION, 0)
+    frame = (
+        label_bytes("haychat-e2ee-test-video-frame")
+        + label_bytes("haychat-e2ee-test-video-frame-2")
+        + label_bytes("haychat-e2ee-test-video-frame-3")
+        + label_bytes("haychat-e2ee-test-video-frame-4", 4)
+    )
+    assert len(frame) == 100
+    frame_number, timestamp, layer = 4321, 270000, 0x01
+    # KEYFRAME | LAYER_SYNC, and SEALED, which the AAD leaves out.
+    flags = 0x01 | 0x02 | VIDEO_FLAG_SEALED
+    key_id = VOICE_GENERATION & 0xFF
+    aad = (
+        b"haychat-video-frame-v1"
+        + SERVER_PUBLIC
+        + i64(ROOM_ID)
+        + i64(ALICE_ID)
+        + i64(VOICE_EPOCH)
+        + voice_session
+        + u32(VOICE_GENERATION)
+        + VIDEO_STREAM_SESSION
+        + bytes([VIDEO_KIND_CAMERA, VIDEO_CODEC_VP9])
+        + u32(frame_number)
+        + u32(timestamp)
+        + bytes([flags & ~VIDEO_FLAG_SEALED, layer, 1, key_id])
+    )
+    assert len(aad) == 128
+    nonce = u32(frame_number) + b"\0" * 20
+    sealed = bytes([1, key_id]) + xchacha_seal(key, nonce, frame, aad)
+    assert len(sealed) == len(frame) + 18
+    show("KAT_VIDEO_FRAME_AAD", aad)
+    show("KAT_VIDEO_FRAME", sealed)
+
+
 # Attachments (protocol 27, docs/plan/2026-11-19-file-attachments.md D12-D16) ---------------
 
 ATTACHMENTS = [
@@ -587,6 +644,8 @@ def main():
     room_key_forward_vector()
     voice_key_vector()
     voice_payload_vector()
+    video_key_vectors()
+    video_frame_vector()
     plain_v2_vectors()
     sealed_attachments_vector()
     attachment_vectors()

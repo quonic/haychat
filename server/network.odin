@@ -46,6 +46,8 @@ NetworkIPCHandlers :: struct {
 	voiceSessionOpen: proc(userData: rawptr, msg: ^NetworkVoiceSessionOpen),
 	voiceRoute:       proc(userData: rawptr, msg: NetworkVoiceRoute),
 	voiceReset:       proc(userData: rawptr),
+	// Protocol 36: like voiceSessionOpen, for the video halves.
+	videoSessionOpen: proc(userData: rawptr, msg: ^NetworkVideoSessionOpen),
 }
 
 NetworkIPCDrainResult :: struct {
@@ -61,6 +63,7 @@ NetworkLoopState :: struct {
 	enetHost:    ^ENet.Host,
 	ipcFd:       linux.Fd,
 	voiceRelay:  ^VoiceRelay,
+	videoRelay:  ^VideoRelay,
 }
 
 // networkDrainIPC pops every pending message for the network endpoint, up to limit, and hands
@@ -104,6 +107,13 @@ networkDrainIPC :: proc(
 		case NetworkVoiceSessionOpen:
 			if handlers.voiceSessionOpen != nil {
 				handlers.voiceSessionOpen(handlers.userData, &msg)
+			}
+			// Wipes the keys whether or not a handler took them.
+			IPC__message_deinit(&ipcMsg)
+
+		case NetworkVideoSessionOpen:
+			if handlers.videoSessionOpen != nil {
+				handlers.videoSessionOpen(handlers.userData, &msg)
 			}
 			// Wipes the keys whether or not a handler took them.
 			IPC__message_deinit(&ipcMsg)
@@ -225,6 +235,11 @@ networkServerLoop :: proc(pm: ^ProcessManager) {
 	)
 	defer VoiceRelay_deinit(&voiceRelay)
 	loopState.voiceRelay = &voiceRelay
+	// Protocol 36: each peer's video keys, wiped like the voice ones.
+	videoRelay: VideoRelay
+	VideoRelay_init(&videoRelay)
+	defer VideoRelay_deinit(&videoRelay)
+	loopState.videoRelay = &videoRelay
 	// Counters start over with the service; publish the zeros so /status does not keep
 	// showing the previous run's numbers.
 	VoiceRelayStats_publish(&voiceRelayPublishedStats, voiceRelay.stats)
@@ -237,6 +252,7 @@ networkServerLoop :: proc(pm: ^ProcessManager) {
 		voiceSessionOpen = networkLoop__voiceSessionOpen,
 		voiceRoute       = networkLoop__voiceRoute,
 		voiceReset       = networkLoop__voiceReset,
+		videoSessionOpen = networkLoop__videoSessionOpen,
 	}
 
 	serviceFailing := false
@@ -311,6 +327,7 @@ networkServiceENet :: proc(state: ^NetworkLoopState, timeoutMS: u32) -> bool {
 				enetEvent.peer,
 				int(state.ipcFd),
 				state.voiceRelay,
+				state.videoRelay,
 			)
 		case .NONE:
 		}
@@ -334,6 +351,9 @@ networkLoop__disconnectPeer :: proc(userData: rawptr, msg: NetworkDisconnectPeer
 	if state.voiceRelay != nil {
 		VoiceRelay_removePeer(state.voiceRelay, msg.peerId)
 	}
+	if state.videoRelay != nil {
+		VideoRelay_removePeer(state.videoRelay, msg.peerId)
+	}
 	handleNetworkDisconnectPeer(state.peerManager, msg)
 }
 
@@ -348,6 +368,17 @@ networkLoop__voiceSessionOpen :: proc(userData: rawptr, msg: ^NetworkVoiceSessio
 	VoiceRelay_openSession(state.voiceRelay, msg)
 }
 
+// Protocol 36: installs a peer's video keys, with the same disconnect check as voice.
+networkLoop__videoSessionOpen :: proc(userData: rawptr, msg: ^NetworkVideoSessionOpen) {
+	state := cast(^NetworkLoopState)userData
+	if _, connected := PeerManager_getPeer(state.peerManager, msg.peerId); !connected {
+		return
+	}
+	if state.videoRelay != nil {
+		VideoRelay_openSession(state.videoRelay, msg)
+	}
+}
+
 networkLoop__voiceRoute :: proc(userData: rawptr, msg: NetworkVoiceRoute) {
 	state := cast(^NetworkLoopState)userData
 	VoiceRelay_applyRoute(state.voiceRelay, msg.roomId, msg.members, msg.encrypted)
@@ -356,6 +387,9 @@ networkLoop__voiceRoute :: proc(userData: rawptr, msg: NetworkVoiceRoute) {
 networkLoop__voiceReset :: proc(userData: rawptr) {
 	state := cast(^NetworkLoopState)userData
 	VoiceRelay_reset(state.voiceRelay)
+	if state.videoRelay != nil {
+		VideoRelay_reset(state.videoRelay)
+	}
 }
 
 // Queues one relayed voice datagram: unreliable and unsequenced on the voice channel, so a
@@ -480,6 +514,7 @@ handlePeerDisconnect :: proc(
 	enetPeer: ^ENet.Peer,
 	ipcFd: int,
 	voiceRelay: ^VoiceRelay,
+	videoRelay: ^VideoRelay = nil,
 ) {
 	peerId := u32(uintptr(enetPeer.data))
 
@@ -489,6 +524,9 @@ handlePeerDisconnect :: proc(
 
 	if voiceRelay != nil {
 		VoiceRelay_removePeer(voiceRelay, peerId)
+	}
+	if videoRelay != nil {
+		VideoRelay_removePeer(videoRelay, peerId)
 	}
 	PeerManager_removePeer(peerManager, peerId)
 

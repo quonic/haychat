@@ -348,6 +348,9 @@ testE2EEConstants :: proc(t: ^testing.T) {
 		ROOM_MESSAGE_AAD_DOMAIN,
 		VOICE_KEY_AAD_DOMAIN,
 		VOICE_FRAME_AAD_DOMAIN,
+		// Protocol 36: the video key info and frame AAD.
+		VIDEO_KEY_INFO,
+		VIDEO_FRAME_AAD_DOMAIN,
 		// And the signature domains and HKDF labels, so a voice label is never read as one.
 		ENCRYPTION_KEY_BUNDLE_DOMAIN,
 		ENVELOPE_SIGNATURE_DOMAIN,

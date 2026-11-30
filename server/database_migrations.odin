@@ -964,7 +964,9 @@ DATABASE_MIGRATION_15_ATTACHMENTS_ON_MESSAGES_SQL ::
 	"UPDATE rooms SET everyone_permissions = everyone_permissions | 16; " +
 	"ALTER TABLE rooms ALTER COLUMN everyone_permissions SET DEFAULT 19;"
 
-// What migration 15 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+// What migration 15 adds, for DATABASE_SCHEMA_VALIDATION_SQL. Its default check accepts 115 too
+// since migration 19 moved the default on (protocol 36): every migration's checks run against the
+// newest schema. Only this check changed; the migration's SQL did not.
 DATABASE_ATTACHMENTS_ON_MESSAGES_CHECKS ::
 	"('message attachment counts', (SELECT count(*) = 2 FROM information_schema.columns " +
 	"WHERE table_schema = current_schema() AND table_name IN ('chat_messages', " +
@@ -990,7 +992,7 @@ DATABASE_ATTACHMENTS_ON_MESSAGES_CHECKS ::
 	"'attachments_media_type_size'))), " +
 	"('rooms everyone permissions default', EXISTS (SELECT 1 FROM information_schema.columns " +
 	"WHERE table_schema = current_schema() AND table_name = 'rooms' " +
-	"AND column_name = 'everyone_permissions' AND column_default = '19'))"
+	"AND column_name = 'everyone_permissions' AND column_default IN ('19', '115')))"
 
 // Migration 16 (the attachment removal log, protocol 29, #138). attachment_removals keeps one
 // row per removal: the blob, its owner, the removing admin (NULL for deploy/sql/
@@ -1261,6 +1263,25 @@ DATABASE_CHANGE_NOTIFICATIONS_CHECKS ::
 	"AND NOT tgisinternal AND tgenabled <> 'D' " +
 	"AND tgfoid = to_regprocedure('haychat_notify_row_id()')))"
 
+// Migration 19 (video room permissions, protocol 36, video design V4 and V10).
+//
+// - rooms.everyone_permissions gains ShareCamera (32) and ShareScreen (64) in every existing
+//   room, and its default becomes 115 (common.ROOM_PERMISSIONS_DEFAULT), so every member may
+//   share until a manager takes a bit away, as migration 15 did for AttachFiles. Role grants
+//   (room_role_permissions) are unchanged.
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_19_VIDEO_ROOM_PERMISSIONS_SQL ::
+	"UPDATE rooms SET everyone_permissions = everyone_permissions | 96; " +
+	"ALTER TABLE rooms ALTER COLUMN everyone_permissions SET DEFAULT 115;"
+
+// What migration 19 changes, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_VIDEO_ROOM_PERMISSIONS_CHECKS ::
+	"('rooms everyone permissions video default', EXISTS (SELECT 1 " +
+	"FROM information_schema.columns WHERE table_schema = current_schema() " +
+	"AND table_name = 'rooms' AND column_name = 'everyone_permissions' " +
+	"AND column_default = '115'))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -1365,6 +1386,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		name = "change notifications",
 		sql = DATABASE_MIGRATION_18_CHANGE_NOTIFICATIONS_SQL,
 		checks = DATABASE_CHANGE_NOTIFICATIONS_CHECKS,
+	},
+	{
+		version = 19,
+		name = "video room permissions",
+		sql = DATABASE_MIGRATION_19_VIDEO_ROOM_PERMISSIONS_SQL,
+		checks = DATABASE_VIDEO_ROOM_PERMISSIONS_CHECKS,
 	},
 }
 
@@ -1500,6 +1527,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_MESSAGE_EDITS_CHECKS +
 	", " +
 	DATABASE_CHANGE_NOTIFICATIONS_CHECKS +
+	", " +
+	DATABASE_VIDEO_ROOM_PERMISSIONS_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

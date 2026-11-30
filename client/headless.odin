@@ -596,6 +596,7 @@ HEADLESS_ADMIN_ACTION_NAMES := [common.AdminAction]string {
 	.SetRestricted = "restricted",
 	.RemoveAttachment = "attachment-remove",
 	.TruncateRoomLog = "room-log-truncate",
+	.SetVideoSettings = "video-settings",
 }
 
 // The words room-create and room-edit take for a room type, and what room_created,
@@ -2010,7 +2011,8 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"room-permissions-set", 2, 0, .Optional,
 		"room-permissions-set ROOM_ID EVERYONE|none [ROLE_ID=PERMISSIONS...]",
 		"replaces a room's grants; PERMISSIONS is a comma list of send, speak, " +
-		"manage-members, edit-room, attach-files; answered by room_permissions",
+		"manage-members, edit-room, attach-files, share-camera, share-screen; answered " +
+		"by room_permissions",
 		headlessCommandRoomPermissionsSet},
 	{"admin-rooms", 0, 0, .None, "admin-rooms",
 		"admins: every room, joined or not; it arrives as admin_rooms",

@@ -300,34 +300,40 @@ testTransportKeyDerivationVector :: proc(t: ^testing.T) {
 	keySet := deriveTransportKeySet(sessionID, sharedSecret, transcriptHash)
 
 	// HKDF-SHA256(salt = sessionID || transcriptHash, ikm = sharedSecret,
-	// info = "haychat transport v3", 192 bytes), computed independently of this code (Python's
+	// info = "haychat transport v4", 256 bytes), computed independently of this code (Python's
 	// hmac and hashlib). If this changes, clients and servers built before and after cannot
 	// talk to each other.
-	expected := [6]string {
-		"ac8c04801934c525b03cc933da6082f38380e78d7f5d4f5ed5085ed663f12fa9",
-		"490aa61ea9f54fc1efef07fcdef27942a203b513e8cd1aff8afe215c71ef91b9",
-		"dd4e7a761ee9980b0e4dde204ccb52300af2a168d296a76b4d24c5702420e40e",
-		"1be76e224af069e980f865e6f79787159266cab2f81ff018a82acb75ce76a827",
-		"334b0de6946d057b3108c01a4d681f0ecfa9920c58da94e3698ef90626e812b6",
-		"a226197fafebea7aa895818b20672f9378d58f753eb31dfcebe4c476377c391a",
+	expected := [8]string {
+		"adcea29fa05eb696a2a4c9ae3b3cf269b50ca8324b5f049269823be084e8211d",
+		"7b1c004b4a867297bd57b52d0d4bb641caeb8ab64f5cb68daf2d4139782babfa",
+		"72d489c335bae785edebebdab1fd76925fadd5b893c6c55d14f03d56050a10ce",
+		"a01913e58a1784e0c585d7ee5f5907de39dd96b0926e300c4f921425f08ad319",
+		"947b804ded1df6dd7536e40102efefa084715d4dc4935a0d3d2260972da88ef0",
+		"d32754ed7d69816f4304461852931908ad514c15261e5355f0d2e75afc783d84",
+		"1c376aa292264fa0a025766a11b4a7c1451432634a2cd83dbf987c7c35900141",
+		"70a23fed9fde16ae4fae5ae038ced140f711d0ef350a88527ca2a4a9e73b9627",
 	}
-	derived := [6]TransportKey {
+	derived := [8]TransportKey {
 		keySet.clientToServer[.Control],
 		keySet.serverToClient[.Control],
 		keySet.clientToServer[.Voice],
 		keySet.serverToClient[.Voice],
 		keySet.clientToServer[.File],
 		keySet.serverToClient[.File],
+		keySet.clientToServer[.Video],
+		keySet.serverToClient[.Video],
 	}
-	names := [6]string {
+	names := [8]string {
 		"control client->server",
 		"control server->client",
 		"voice client->server",
 		"voice server->client",
 		"file client->server",
 		"file server->client",
+		"video client->server",
+		"video server->client",
 	}
-	for index in 0 ..< 6 {
+	for index in 0 ..< 8 {
 		assert(
 			testKeysEqual(derived[index], testKeyFromHex(expected[index])),
 			fmt.tprintf("expected the %s key to match the fixed test vector", names[index]),
@@ -365,17 +371,19 @@ testTransportKeysAreDistinct :: proc(t: ^testing.T) {
 
 	for id in ([]SessionID{sessionID, randomSessionID}) {
 		keySet := deriveTransportKeySet(id, sharedSecret, transcriptHash)
-		keys := [6]TransportKey {
+		keys := [8]TransportKey {
 			keySet.clientToServer[.Control],
 			keySet.serverToClient[.Control],
 			keySet.clientToServer[.Voice],
 			keySet.serverToClient[.Voice],
 			keySet.clientToServer[.File],
 			keySet.serverToClient[.File],
+			keySet.clientToServer[.Video],
+			keySet.serverToClient[.Video],
 		}
-		for a in 0 ..< 6 {
+		for a in 0 ..< 8 {
 			assert(!testBytesAreZero(keys[a][:]), fmt.tprintf("expected key %d to be non-zero", a))
-			for b in a + 1 ..< 6 {
+			for b in a + 1 ..< 8 {
 				assert(
 					!testKeysEqual(keys[a], keys[b]),
 					fmt.tprintf("expected derived keys %d and %d to differ", a, b),
@@ -397,6 +405,9 @@ testTransportNonceAndAADLayout :: proc(t: ^testing.T) {
 	_ = t
 	assert(u8(TransportChannel.Control) == 1, "expected the control channel to be ENet channel 1")
 	assert(u8(TransportChannel.Voice) == 2, "expected the voice channel to be ENet channel 2")
+	assert(u8(TransportChannel.Video) == 3, "expected the video channel to be ENet channel 3")
+	assert(TRANSPORT_HKDF_INFO == "haychat transport v4", "expected key schedule v4")
+	assert(TRANSPORT_KEY_COUNT == 8, "expected eight transport keys")
 	assert(TRANSPORT_NONCE_SIZE == 24, "expected a 24-byte XChaCha20 nonce")
 	assert(TRANSPORT_AAD_SIZE == 25, "expected a 25-byte AAD (session, channel, sequence)")
 	assert(VOICE_DATAGRAM_OVERHEAD == 25, "expected 25 bytes of voice envelope overhead")
@@ -1111,6 +1122,10 @@ testTransportResetWipesEveryChannel :: proc(t: ^testing.T) {
 	assert(testStructIsZero(&client.controlReceive), "expected the control receive half wiped")
 	assert(testStructIsZero(&client.voiceSend), "expected the voice send half wiped")
 	assert(testStructIsZero(&client.voiceReceive), "expected the voice receive half wiped")
+	assert(testStructIsZero(&client.fileSend), "expected the file send half wiped")
+	assert(testStructIsZero(&client.fileReceive), "expected the file receive half wiped")
+	assert(testStructIsZero(&client.videoSend), "expected the video send half wiped")
+	assert(testStructIsZero(&client.videoReceive), "expected the video receive half wiped")
 	assert(testBytesAreZero(client.sessionID[:]), "expected the session ID cleared")
 
 	_, sealOK := sealPacketForSession(&client, .ClientListRooms, ClientListRoomsPayload{})
@@ -1222,4 +1237,317 @@ testFilePacketTamperingIsRefused :: proc(t: ^testing.T) {
 	TransportState_deinit(&server)
 	_, inactive := openFilePacket(&server.fileReceive, server.sessionID, sealed[:], opened[:])
 	assert(inactive == .Inactive, "expected a wiped state refused as inactive")
+}
+
+// ── Video datagrams (protocol 36) ─────────────────────────────────
+
+// Seals one video datagram from send and returns it in a fixed buffer.
+@(private = "file")
+testSealVideo :: proc(
+	send: ^ChannelSendState,
+	sessionID: SessionID,
+	plaintext: []u8,
+) -> (
+	datagram: [128]u8,
+	length: int,
+) {
+	n, ok := sealVideoDatagram(send, sessionID, plaintext, datagram[:])
+	assert(ok, "expected sealing a video datagram to succeed")
+	return datagram, n
+}
+
+@(test)
+testVideoDatagramLayoutAndRoundTripBothDirections :: proc(t: ^testing.T) {
+	_ = t
+	assert(VIDEO_DATAGRAM_KIND_FRAGMENT == 0x02, "expected video datagram kind 0x02")
+	assert(VIDEO_DATAGRAM_OVERHEAD == 25, "expected 25 bytes of video envelope overhead")
+	assert(VIDEO_REPLAY_WINDOW_SIZE == 1024, "expected a 1024-entry video replay window")
+	client, server := testActivatedTransportPair()
+	assert(client.videoSend.active && server.videoReceive.active, "expected video halves active")
+	assert(
+		testKeysEqual(client.videoSend.key, server.videoReceive.key) &&
+		testKeysEqual(server.videoSend.key, client.videoReceive.key),
+		"expected each side's video send key to be the other's receive key",
+	)
+	assert(
+		!testKeysEqual(client.videoSend.key, client.voiceSend.key),
+		"expected the video key to differ from the voice key",
+	)
+
+	payload := []u8{9, 8, 7, 6, 5}
+	datagram, n := testSealVideo(&client.videoSend, client.sessionID, payload)
+	assert(n == len(payload) + VIDEO_DATAGRAM_OVERHEAD, "expected payload plus 25 bytes")
+	assert(datagram[0] == VIDEO_DATAGRAM_KIND_FRAGMENT, "expected the kind byte first")
+	assert(datagram[1] == 0, "expected the first video sequence to be 0")
+
+	// The layout is the voice datagram's under the video channel: rebuild nonce and AAD.
+	nonce := makeVoiceNonce(.Video, 0)
+	aad := makeVoiceAAD(client.sessionID, .Video, 0, VIDEO_DATAGRAM_KIND_FRAGMENT)
+	assert(nonce[0] == 3, "expected the video nonce to start with channel 3")
+	assert(
+		testOpenVoiceRaw(
+			client.videoSend.key,
+			nonce,
+			aad[:],
+			datagram[VIDEO_DATAGRAM_HEADER_SIZE:n - TRANSPORT_TAG_SIZE],
+			datagram[n - TRANSPORT_TAG_SIZE:n],
+		),
+		"expected the datagram to open with the channel-3 nonce and voice-style AAD",
+	)
+
+	opened: [128]u8
+	length, result := openVideoDatagram(
+		&server.videoReceive,
+		server.sessionID,
+		datagram[:n],
+		opened[:],
+	)
+	assert(result == .Ok, fmt.tprintf("expected the video datagram to open, got %v", result))
+	assert(string(opened[:length]) == string(payload), "expected the payload back")
+	assert(server.videoReceive.stats.accepted == 1, "expected one accepted datagram counted")
+
+	back, backN := testSealVideo(&server.videoSend, server.sessionID, payload)
+	length, result = openVideoDatagram(
+		&client.videoReceive,
+		client.sessionID,
+		back[:backN],
+		opened[:],
+	)
+	assert(result == .Ok, fmt.tprintf("expected server->client video to open, got %v", result))
+	assert(string(opened[:length]) == string(payload), "expected the payload back")
+}
+
+// Voice and video openers accept only their own kind, and the channel byte in nonce and AAD
+// keeps a datagram sealed for one channel from opening on the other.
+@(test)
+testVideoAndVoiceDatagramKindsAreSeparate :: proc(t: ^testing.T) {
+	_ = t
+	client, server := testActivatedTransportPair()
+	payload := []u8{1, 2, 3}
+	opened: [128]u8
+
+	video, videoN := testSealVideo(&client.videoSend, client.sessionID, payload)
+	_, result := openVoiceDatagram(
+		&server.voiceReceive,
+		server.sessionID,
+		video[:videoN],
+		opened[:],
+	)
+	assert(result == .Malformed, fmt.tprintf("expected voice to refuse kind 0x02, got %v", result))
+
+	voice, voiceN := testSealVoice(&client.voiceSend, client.sessionID, payload)
+	_, result = openVideoDatagram(
+		&server.videoReceive,
+		server.sessionID,
+		voice[:voiceN],
+		opened[:],
+	)
+	assert(result == .Malformed, fmt.tprintf("expected video to refuse kind 0x01, got %v", result))
+
+	// Sealed under the video key with kind 0x01, then relabelled 0x02: the tag binds the kind.
+	relabel: [128]u8
+	relabelN, ok := sealVoiceDatagramOfKind(
+		&client.videoSend,
+		client.sessionID,
+		VOICE_DATAGRAM_KIND_FRAME,
+		payload,
+		relabel[:],
+		.Video,
+	)
+	assert(ok, "expected the test sealer to seal kind 0x01 on the video channel")
+	relabel[0] = VIDEO_DATAGRAM_KIND_FRAGMENT
+	_, result = openVideoDatagram(
+		&server.videoReceive,
+		server.sessionID,
+		relabel[:relabelN],
+		opened[:],
+	)
+	assert(result == .BadTag, fmt.tprintf("expected a relabelled kind to fail, got %v", result))
+
+	// Sealed with kind 0x02 under the video key but the voice channel byte: the tag binds the
+	// channel too.
+	wrongChannel: [128]u8
+	wrongN, wrongOK := sealVoiceDatagramOfKind(
+		&client.videoSend,
+		client.sessionID,
+		VIDEO_DATAGRAM_KIND_FRAGMENT,
+		payload,
+		wrongChannel[:],
+		.Voice,
+	)
+	assert(wrongOK, "expected the test sealer to seal on the voice channel byte")
+	_, result = openVideoDatagram(
+		&server.videoReceive,
+		server.sessionID,
+		wrongChannel[:wrongN],
+		opened[:],
+	)
+	assert(result == .BadTag, fmt.tprintf("expected the channel byte to be bound, got %v", result))
+	assert(server.videoReceive.stats.badTag == 2, "expected both bad tags counted")
+	assert(server.videoReceive.stats.malformed == 1, "expected the voice datagram counted")
+}
+
+@(test)
+testVideoReplayWindowCheckAndCommit :: proc(t: ^testing.T) {
+	_ = t
+	window: VideoReplayWindow
+	assert(VideoReplayWindow_check(&window, 0) == .Fresh, "expected an empty window to be fresh")
+	VideoReplayWindow_commit(&window, 0)
+	assert(VideoReplayWindow_check(&window, 0) == .Duplicate, "expected 0 to be a duplicate")
+
+	// Every sequence up to 1500, then a few gaps filled late, out of order.
+	for sequence in u64(1) ..= 1500 {
+		if sequence % 97 == 0 {
+			continue
+		}
+		VideoReplayWindow_commit(&window, sequence)
+	}
+	assert(window.highest == 1500, fmt.tprintf("expected highest 1500, got %d", window.highest))
+	// 1455 (15 * 97) is inside the window (45 behind) and was skipped: still fresh.
+	assert(VideoReplayWindow_check(&window, 1455) == .Fresh, "expected a skipped one fresh")
+	VideoReplayWindow_commit(&window, 1455)
+	assert(VideoReplayWindow_check(&window, 1455) == .Duplicate, "expected it accepted once")
+	// 485 (5 * 97) is 1015 behind, the last word of the window, also skipped.
+	assert(VideoReplayWindow_check(&window, 485) == .Fresh, "expected 1015 behind to be fresh")
+	assert(VideoReplayWindow_check(&window, 486) == .Duplicate, "expected 486 recorded")
+	// Exactly 1023 behind is the oldest slot; 1024 behind is too old.
+	assert(VideoReplayWindow_check(&window, 1500 - 1023) == .Duplicate, "expected 477 recorded")
+	assert(VideoReplayWindow_check(&window, 1500 - 1024) == .TooOld, "expected 476 too old")
+	assert(VideoReplayWindow_check(&window, 0) == .TooOld, "expected 0 too old")
+
+	// A jump of 70 moves every bit across a word boundary.
+	VideoReplayWindow_commit(&window, 1570)
+	assert(VideoReplayWindow_check(&window, 1500) == .Duplicate, "expected 1500 kept after a jump")
+	assert(VideoReplayWindow_check(&window, 1455) == .Duplicate, "expected 1455 kept after a jump")
+	assert(VideoReplayWindow_check(&window, 1552) == .Fresh, "expected the gap to be fresh")
+	assert(VideoReplayWindow_check(&window, 1552 - 97) == .Duplicate, "expected 1455 still")
+	assert(VideoReplayWindow_check(&window, 1358) == .Fresh, "expected 1358 (14 * 97) fresh")
+	assert(VideoReplayWindow_check(&window, 1570 - 1024) == .TooOld, "expected 546 too old")
+
+	// A jump past the whole window clears it.
+	VideoReplayWindow_commit(&window, 1570 + 5000)
+	assert(VideoReplayWindow_check(&window, 1570) == .TooOld, "expected the old range too old")
+	assert(VideoReplayWindow_check(&window, 6569) == .Fresh, "expected 1 behind fresh")
+	assert(window.bitmap[0] == 1, "expected only the new highest recorded")
+	for word in 1 ..< VIDEO_REPLAY_WINDOW_WORDS {
+		assert(window.bitmap[word] == 0, "expected every other word cleared")
+	}
+}
+
+@(test)
+testVideoReplayWindowThroughTheOpener :: proc(t: ^testing.T) {
+	_ = t
+	client, server := testActivatedTransportPair()
+	payload := []u8{0x42}
+	opened: [128]u8
+	datagrams: [1100][32]u8
+	lengths: [1100]int
+	for index in 0 ..< len(datagrams) {
+		n, ok := sealVideoDatagram(
+			&client.videoSend,
+			client.sessionID,
+			payload,
+			datagrams[index][:],
+		)
+		assert(ok, "expected sealing a video datagram to succeed")
+		lengths[index] = n
+	}
+
+	// The newest first, then the rest backwards: 1023 behind still opens, older is TooOld.
+	for index := len(datagrams) - 1; index >= 0; index -= 1 {
+		_, result := openVideoDatagram(
+			&server.videoReceive,
+			server.sessionID,
+			datagrams[index][:lengths[index]],
+			opened[:],
+		)
+		behind := len(datagrams) - 1 - index
+		if behind < VIDEO_REPLAY_WINDOW_SIZE {
+			assert(result == .Ok, fmt.tprintf("expected %d behind to open, got %v", behind, result))
+		} else {
+			assert(
+				result == .TooOld,
+				fmt.tprintf("expected %d behind to be TooOld, got %v", behind, result),
+			)
+		}
+	}
+	stats := server.videoReceive.stats
+	assert(stats.accepted == VIDEO_REPLAY_WINDOW_SIZE, "expected 1024 accepted")
+	assert(stats.tooOld == u64(len(datagrams) - VIDEO_REPLAY_WINDOW_SIZE), "expected 76 too old")
+
+	last := len(datagrams) - 1
+	_, result := openVideoDatagram(
+		&server.videoReceive,
+		server.sessionID,
+		datagrams[last][:lengths[last]],
+		opened[:],
+	)
+	assert(result == .Replayed, fmt.tprintf("expected a replay to be refused, got %v", result))
+	assert(server.videoReceive.stats.replayed == 1, "expected the replay counted")
+}
+
+@(test)
+testForgedVideoSequenceDoesNotMoveWindow :: proc(t: ^testing.T) {
+	_ = t
+	client, server := testActivatedTransportPair()
+	payload := []u8{1, 2, 3, 4}
+	opened: [128]u8
+	datagram, n := testSealVideo(&client.videoSend, client.sessionID, payload)
+
+	forged := datagram
+	forged[1] = 0xFF // sequence 255: the tag no longer matches
+	_, result := openVideoDatagram(&server.videoReceive, server.sessionID, forged[:n], opened[:])
+	assert(result == .BadTag, fmt.tprintf("expected a forged sequence to fail, got %v", result))
+	assert(!server.videoReceive.window.hasAny, "expected the forged datagram to move nothing")
+
+	_, result = openVideoDatagram(&server.videoReceive, server.sessionID, datagram[:n], opened[:])
+	assert(result == .Ok, fmt.tprintf("expected the real datagram to open, got %v", result))
+}
+
+@(test)
+testVideoDatagramMalformedAndInactive :: proc(t: ^testing.T) {
+	_ = t
+	client, server := testActivatedTransportPair()
+	opened: [128]u8
+	short := [VIDEO_DATAGRAM_OVERHEAD - 1]u8{0 = VIDEO_DATAGRAM_KIND_FRAGMENT}
+	_, result := openVideoDatagram(&server.videoReceive, server.sessionID, short[:], opened[:])
+	assert(result == .Malformed, fmt.tprintf("expected a short datagram refused, got %v", result))
+
+	datagram, n := testSealVideo(&client.videoSend, client.sessionID, []u8{1, 2, 3})
+	tiny: [2]u8
+	_, result = openVideoDatagram(&server.videoReceive, server.sessionID, datagram[:n], tiny[:])
+	assert(result == .Malformed, fmt.tprintf("expected a small dst refused, got %v", result))
+
+	small: [VIDEO_DATAGRAM_OVERHEAD + 2]u8
+	_, ok := sealVideoDatagram(&client.videoSend, client.sessionID, []u8{1, 2, 3}, small[:])
+	assert(!ok, "expected sealing into a small buffer to fail")
+	assert(client.videoSend.nextSequence == 1, "expected a failed seal to consume no sequence")
+
+	send, receive := TransportState_takeVideoState(&server)
+	_ = send
+	_, result = openVideoDatagram(&server.videoReceive, server.sessionID, datagram[:n], opened[:])
+	assert(result == .Inactive, fmt.tprintf("expected a taken state inactive, got %v", result))
+	_, ok = sealVideoDatagram(&server.videoSend, server.sessionID, []u8{1}, opened[:])
+	assert(!ok, "expected a taken send state to refuse to seal")
+
+	_, result = openVideoDatagram(&receive, server.sessionID, datagram[:n], opened[:])
+	assert(result == .Ok, fmt.tprintf("expected the moved state to open, got %v", result))
+	ChannelSendState_wipe(&send)
+	VideoReceiveState_wipe(&receive)
+}
+
+@(test)
+testTakeVideoStateZeroesTheSource :: proc(t: ^testing.T) {
+	_ = t
+	client, _ := testActivatedTransportPair()
+	expectedKey := client.videoSend.key
+	send, receive := TransportState_takeVideoState(&client)
+	assert(testKeysEqual(send.key, expectedKey), "expected the moved send key")
+	assert(send.active && receive.active, "expected the moved halves active")
+	assert(testStructIsZero(&client.videoSend), "expected the source send half zeroed")
+	assert(testStructIsZero(&client.videoReceive), "expected the source receive half zeroed")
+	assert(client.voiceSend.active, "expected the voice halves untouched")
+	ChannelSendState_wipe(&send)
+	VideoReceiveState_wipe(&receive)
+	assert(testStructIsZero(&send) && testStructIsZero(&receive), "expected wipes to zero")
 }

@@ -345,9 +345,7 @@ testRegistrationCreatedAuthenticatesTheSession :: proc(t: ^testing.T) {
 		.CreateInvites in response.auth.permissions,
 		fmt.tprintf("expected Created with the sign-in fields, got %v", response),
 	)
-	voice := routerPollVoiceSessionOpen(&h)
-	common.ChannelSendState_wipe(&voice.send)
-	common.VoiceReceiveState_wipe(&voice.receive)
+	routerPollSessionOpens(&h)
 	session, _ := MainRouterState_getPeerSession(&h.state, 1)
 	assert(
 		session.isAuthenticated && !session.isRegistering && session.authenticatedUserID == 77,
@@ -567,9 +565,7 @@ testRegistrationApprovalCompletesTheApplicantLive :: proc(t: ^testing.T) {
 	created := routerRegistrationTestResponse(&h, &client)
 	defer common.ServerRegisterResponsePayload_deinit(&created)
 	assert(created.status == .Created && created.auth.userId == 88, "expected dave completed")
-	voice := routerPollVoiceSessionOpen(&h)
-	common.ChannelSendState_wipe(&voice.send)
-	common.VoiceReceiveState_wipe(&voice.receive)
+	routerPollSessionOpens(&h)
 	presence := routerTestOpenInnerPacket(&h, &approverTransport)
 	delete(presence.payload)
 	assert(presence.messageType == .ServerUserPresence, "expected dave announced online")

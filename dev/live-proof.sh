@@ -166,6 +166,7 @@ SQL_TESTS+=,server.testMessageDeleteRemovesItsFilesAgainstPostgreSQL
 SQL_TESTS+=,server.testDirectMessageEditsAndDeletesAgainstPostgreSQL
 SQL_TESTS+=,server.testChangeNotificationsMigrationUpgradesVersion17AgainstPostgreSQL
 SQL_TESTS+=,server.testRestrictedChangeInTheDatabaseReachesSessionsAgainstPostgreSQL
+SQL_TESTS+=,server.testVideoRoomPermissionsMigrationUpgradesVersion18AgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

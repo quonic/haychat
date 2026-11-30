@@ -272,6 +272,10 @@ SAFETY_NUMBER_DOMAIN :: "haychat-safety-number-v1"
 // AAD (common/voice_e2ee.odin). Prefix-free against every label above.
 VOICE_KEY_AAD_DOMAIN :: "haychat-voice-key-v1"
 VOICE_FRAME_AAD_DOMAIN :: "haychat-voice-frame-v1"
+// Protocol 36 (video design 6): the video key derivation's HKDF info (followed by the stream
+// kind) and the video frame AAD (common/video_e2ee.odin). Prefix-free against every label.
+VIDEO_KEY_INFO :: "haychat-video-key-v1"
+VIDEO_FRAME_AAD_DOMAIN :: "haychat-video-frame-v1"
 // Protocol 30 (#76): signed edits and deletes. Prefix-free against every label above.
 ROOM_MESSAGE_EDIT_DOMAIN :: "haychat-room-edit-v1"
 DIRECT_MESSAGE_EDIT_DOMAIN :: "haychat-dm-edit-v1"

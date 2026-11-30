@@ -374,6 +374,8 @@ grant or the grant of any of their roles allows. Membership still decides who se
 | **Manage members** | Add and remove members (not in Public or Role rooms) | No |
 | **Edit room** | Change the name, description and type, and the room's permissions | No |
 | **Attach files** | Upload files to the room and send them with messages, together with Send messages (protocol 27) | Yes |
+| **Share camera** | Send a camera stream in the room's voice (protocol 36; video is not available yet) | Yes |
+| **Share screen** | Share a screen in the room's voice (protocol 36; video is not available yet) | Yes |
 
 - Server permissions count in every room, member or not: **Manage room members** gives Manage
   members, **Manage rooms** gives Edit room, and admins hold every room permission.
@@ -381,7 +383,7 @@ grant or the grant of any of their roles allows. Membership still decides who se
   the room: those stay with **Manage rooms**.
 - A room's permissions are changed by holders of Manage rooms or the room's Edit room, and no one
   can add or take away a bit they do not hold themselves (Manage rooms counts as holding Send
-  messages, Speak in voice, Edit room and Attach files). Only roles other than admin get grants.
+  messages, Speak in voice, Edit room, Attach files, Share camera and Share screen). Only roles other than admin get grants.
 - A grant counts only while its holder is a member: a member who leaves keeps the role but loses
   what the room granted it.
 - The server checks every permission in the same statement as the change (a post, a voice join,
@@ -393,7 +395,7 @@ grant or the grant of any of their roles allows. Membership still decides who se
   follow without a reconnect. A room that existed before the migration grants everyone Send
   messages and Speak in voice, so nothing changed for it. Schema migration 15 (protocol 27) gave
   every existing room's Everyone grant Attach files too, so files work everywhere until a
-  manager takes it away.
+  manager takes it away, and schema migration 19 (protocol 36) Share camera and Share screen.
 
 ## Attachments
 
