@@ -1,5 +1,6 @@
 package server
 
+import "../common"
 import "core:fmt"
 import "core:math/rand"
 import "core:sync"
@@ -81,6 +82,15 @@ ProcessManager__serviceThreadEntry :: proc(startDataRaw: rawptr) {
 	pm := startData.pm
 	procType := startData.procType
 	free(startData)
+	// Thread names for `top -H` and dev/video-measure.sh (the relay is on hc-network).
+	switch procType {
+	case .Network:
+		common.setThreadName("hc-network")
+	case .Database:
+		common.setThreadName("hc-database")
+	case .Storage:
+		common.setThreadName("hc-storage")
+	}
 
 	sync.mutex_lock(&pm.processMutex)
 	procInfo := ProcessManager_getProcessInfo(pm, procType)

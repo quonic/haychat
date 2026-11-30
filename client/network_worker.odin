@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "base:runtime"
 import "core:strings"
 import "core:sync"
@@ -179,6 +180,7 @@ ClientNetworkWorker_popEvent :: proc(
 @(private = "file")
 ClientNetworkWorker_run :: proc(data: rawptr) {
 	worker := cast(^ClientNetworkWorker)data
+	common.setThreadName("hc-network")
 	// The thread package gives this thread its own default temp allocator, but because the
 	// thread starts with an explicit context it leaves destroying it to us. Without this every
 	// worker restart (a settings change) would leak the arena.

@@ -665,6 +665,7 @@ VoiceEngine_isRunning :: proc(engine: ^VoiceEngine) -> bool {
 @(private = "file")
 VoiceEngine_run :: proc(data: rawptr) {
 	engine := (^VoiceEngine)(data)
+	common.setThreadName("hc-voice")
 	for !sync.atomic_load(&engine.stopRequested) {
 		VoiceEngine_step(engine)
 		if engine.config.unpaced {
