@@ -31,12 +31,14 @@ ROOM_PERMISSIONS_CHANGED_ELSEWHERE_NOTE ::
 	"Someone else changed these permissions. Saving replaces their change with yours."
 
 // Every room permission in the order forms and the harness list them.
-ROOM_PERMISSION_ORDER := [5]common.RoomPermission {
+ROOM_PERMISSION_ORDER := [7]common.RoomPermission {
 	.SendMessages,
 	.SpeakInVoice,
 	.ManageMembers,
 	.EditRoom,
 	.AttachFiles,
+	.ShareCamera,
+	.ShareScreen,
 }
 
 roomPermissionLabel :: proc(permission: common.RoomPermission) -> string {
@@ -51,6 +53,10 @@ roomPermissionLabel :: proc(permission: common.RoomPermission) -> string {
 		return "Edit room"
 	case .AttachFiles:
 		return "Attach files"
+	case .ShareCamera:
+		return "Share camera"
+	case .ShareScreen:
+		return "Share screen"
 	}
 	return ""
 }
@@ -68,6 +74,10 @@ roomPermissionWord :: proc(permission: common.RoomPermission) -> string {
 		return "edit-room"
 	case .AttachFiles:
 		return "attach-files"
+	case .ShareCamera:
+		return "share-camera"
+	case .ShareScreen:
+		return "share-screen"
 	}
 	return ""
 }
@@ -149,11 +159,19 @@ State_canEditRoom :: proc(state: ^State, serverID, roomID: int) -> bool {
 }
 
 // The bits this account may add to or take away from roomID's grants, as the server rules:
-// its own room permissions, plus SendMessages, SpeakInVoice and EditRoom with ManageRooms.
+// its own room permissions, plus SendMessages, SpeakInVoice, EditRoom, AttachFiles and (protocol
+// 36) ShareCamera and ShareScreen with ManageRooms.
 State_roomGrantable :: proc(state: ^State, serverID, roomID: int) -> common.RoomPermissions {
 	grantable := State_roomPermissions(state, serverID, roomID)
 	if State_hasPermission(state, serverID, .ManageRooms) {
-		grantable += {.SendMessages, .SpeakInVoice, .EditRoom, .AttachFiles}
+		grantable += {
+			.SendMessages,
+			.SpeakInVoice,
+			.EditRoom,
+			.AttachFiles,
+			.ShareCamera,
+			.ShareScreen,
+		}
 	}
 	return grantable
 }

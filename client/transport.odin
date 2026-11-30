@@ -9,15 +9,18 @@ import "core:time"
 import "vendor:ENet"
 
 // ENet channel 1 carries every control packet (the handshake and all CBOR traffic); channel
-// 2 is reserved for voice datagrams and channel 5 for attachment chunks (protocol 26). The host
-// allocates channels 0..5, matching the server.
+// 2 is reserved for voice datagrams, channel 3 for video fragments (protocol 36, nothing sends
+// or reads them yet: they are counted as WrongChannel) and channel 5 for attachment chunks
+// (protocol 26). The host allocates channels 0..5, matching the server.
 STARTUP_AUTH_CHANNEL_CHAT :: u8(1)
 STARTUP_AUTH_CHANNEL_VOICE :: u8(2)
+STARTUP_AUTH_CHANNEL_VIDEO :: u8(3)
 STARTUP_AUTH_CHANNEL_FILE :: u8(5)
 STARTUP_AUTH_CHANNEL_COUNT :: uint(6)
 
 #assert(STARTUP_AUTH_CHANNEL_CHAT == u8(common.TransportChannel.Control))
 #assert(STARTUP_AUTH_CHANNEL_VOICE == u8(common.TransportChannel.Voice))
+#assert(STARTUP_AUTH_CHANNEL_VIDEO == u8(common.TransportChannel.Video))
 #assert(STARTUP_AUTH_CHANNEL_FILE == u8(common.TransportChannel.File))
 #assert(uint(STARTUP_AUTH_CHANNEL_FILE) < STARTUP_AUTH_CHANNEL_COUNT)
 

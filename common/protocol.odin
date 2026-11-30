@@ -9,7 +9,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 35
+protocolVersion: ProtocolVersion = 36
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -164,6 +164,10 @@ ServerAuthSuccessPayload :: struct {
 	registrationMode: RegistrationMode,
 	isRestricted:     bool,
 	attachments:      AttachmentLimits,
+	// Protocol 36 (video design 2.3, V4, V12): the server's video settings, which
+	// ServerVideoSettings keeps current. Until the settings are stored (V-B) the server sends
+	// VIDEO_SETTINGS_DEFAULT.
+	video:            VideoSettings,
 }
 
 ServerAuthFailurePayload :: struct {
@@ -496,6 +500,22 @@ MessageType :: enum {
 	ClientAdminRoomLogStatus, // ClientAdminRoomLogStatusPayload: replay a room's stored log
 	ServerAdminRoomLogStatus, // ServerAdminRoomLogStatusPayload: what the replay found
 	ClientAdminTruncateRoomLog, // ClientAdminTruncateRoomLogPayload: drop the entries after
+	// Video and screen sharing in voice rooms (protocol 36, #89, video_protocol.odin), appended
+	// so no existing wire value moves. The frames are binary fragments on ENet channel 3
+	// (video_wire.odin). Reserved: the server answers the client messages with "Unsupported
+	// message type" and sends none of the server messages until the video packages land.
+	ClientVideoStart, // ClientVideoStartPayload: start a camera or screen stream in my voice room
+	ClientVideoStop, // ClientVideoStopPayload: stop it
+	ServerVideoStartRejected, // ServerVideoStartRejectedPayload: a refused start, to the sender
+	ServerVideoStreams, // ServerVideoStreamsPayload: a room's streams, to its voice sessions
+	ServerVideoStreamEnded, // ServerVideoStreamEndedPayload: the server ended my stream
+	ClientVideoSubscribe, // ClientVideoSubscribePayload: the quality I want of one stream
+	ClientVideoKeyframeRequest, // ClientVideoKeyframeRequestPayload: I need a keyframe
+	ServerVideoKeyframeRequest, // ServerVideoKeyframeRequestPayload: to the sender, coalesced
+	ServerVideoBitrate, // ServerVideoBitratePayload: the sender's target and caps
+	ClientVideoReceiverReport, // ClientVideoReceiverReportPayload: what I received, each second
+	ClientAdminSetVideoSettings, // ClientAdminSetVideoSettingsPayload: admins
+	ServerVideoSettings, // ServerVideoSettingsPayload: the settings changed, to every session
 }
 
 // Room types on the wire since protocol 14 (RoomSummary.roomType, ClientCreateRoom,
@@ -572,6 +592,11 @@ RoomPermission :: enum u8 {
 	// Protocol 27 (attachments plan D20): attach files to messages, together with SendMessages.
 	// In the default everyone grant; migration 15 added it to every existing room.
 	AttachFiles   = 4,
+	// Protocol 36 (video design V4, V10): send a camera stream, or share a screen, in the
+	// room's voice. In the default everyone grant; migration 19 added both to every existing
+	// room. Losing one ends that kind of stream.
+	ShareCamera   = 5,
+	ShareScreen   = 6,
 }
 
 RoomPermissions :: bit_set[RoomPermission;u64]
@@ -582,9 +607,18 @@ ROOM_PERMISSIONS_ALL :: RoomPermissions {
 	.ManageMembers,
 	.EditRoom,
 	.AttachFiles,
+	.ShareCamera,
+	.ShareScreen,
 }
-// What rooms.everyone_permissions starts at: every member may send, speak and attach files.
-ROOM_PERMISSIONS_DEFAULT :: RoomPermissions{.SendMessages, .SpeakInVoice, .AttachFiles}
+// What rooms.everyone_permissions starts at: every member may send, speak, attach files and
+// (protocol 36) share a camera and a screen.
+ROOM_PERMISSIONS_DEFAULT :: RoomPermissions {
+	.SendMessages,
+	.SpeakInVoice,
+	.AttachFiles,
+	.ShareCamera,
+	.ShareScreen,
+}
 
 // The set a database mask stands for: bits outside ROOM_PERMISSIONS_ALL are dropped, so -1 (an
 // admin) is every permission.
@@ -1820,6 +1854,8 @@ AdminAction :: enum u8 {
 	RemoveAttachment    = 11,
 	// Protocol 35 (#196): ClientAdminTruncateRoomLog.
 	TruncateRoomLog     = 12,
+	// Protocol 36 (#89): ClientAdminSetVideoSettings.
+	SetVideoSettings    = 13,
 }
 
 // ClientAdminSetRole: grant (isAdmin true) or revoke the admin role.

@@ -2018,3 +2018,89 @@ testChangeNotificationsMigrationUpgradesVersion17AgainstPostgreSQL :: proc(t: ^t
 	assert(got == 1, fmt.tprintf("expected one notification for one transaction, got %d", got))
 	databaseDefaultRoomTestExec(conn, "unlisten", "UNLISTEN *")
 }
+
+// Migration 19 (protocol 36, video design V10) from version 18 with rows: every room's everyone
+// grant gains ShareCamera and ShareScreen (a grant without speak keeps its other bits), role
+// grants stay, a new room takes the 115 default, and nothing else changes.
+@(test)
+testVideoRoomPermissionsMigrationUpgradesVersion18AgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "video_room_permissions_v18")
+	_ = schema
+
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:18])
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill version 18 schema",
+		DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL +
+		"; UPDATE rooms SET everyone_permissions = 2 WHERE name = 'lounge'",
+	)
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_KEPT_FINGERPRINT_SQL)
+	ROLE_GRANTS_SQL :: "SELECT COALESCE(string_agg(room_id || ':' || role_id || '=' || " +
+		"permissions, ',' ORDER BY room_id, role_id), '') FROM room_role_permissions"
+	roleGrants := databaseMigrationTestValue(conn, ROLE_GRANTS_SQL)
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:19])
+	assert(
+		outcome == DatabaseMigrationOutcome{previousVersion = 18, version = 19},
+		fmt.tprintf("expected only migration 19 to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:19])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_KEPT_FINGERPRINT_SQL) == kept &&
+		databaseMigrationTestValue(conn, ROLE_GRANTS_SQL) == roleGrants,
+		"expected every account, room, membership and role grant intact",
+	)
+	grants := databaseMigrationTestValue(
+		conn,
+		"SELECT string_agg(name || '=' || everyone_permissions, ',' ORDER BY id) FROM rooms",
+	)
+	assert(
+		grants == "general=115,lounge=98",
+		fmt.tprintf("expected ShareCamera and ShareScreen added to every room, got %s", grants),
+	)
+	created := databaseMigrationTestValue(
+		conn,
+		"INSERT INTO rooms (name) VALUES ('after') RETURNING everyone_permissions::text",
+	)
+	assert(created == "115", fmt.tprintf("expected the new default grant, got %s", created))
+	assert(
+		created == DATABASE_ROOM_PERMISSIONS_DEFAULT_SQL,
+		"expected the column default to be ROOM_PERMISSIONS_DEFAULT",
+	)
+}
+
+@(test)
+testVideoRoomPermissionsMigrationKeepsItsShape :: proc(t: ^testing.T) {
+	_ = t
+	migration := DATABASE_MIGRATIONS[18]
+	assert(
+		migration.version == 19 && migration.name == "video room permissions",
+		fmt.tprintf("expected migration 19 to be video room permissions, got %v", migration),
+	)
+	assert(
+		!strings.contains(migration.sql, "DROP TABLE") &&
+		!strings.contains(migration.sql, "DROP COLUMN"),
+		"expected migration 19 to drop no table or column",
+	)
+	assert(
+		strings.contains(
+			DATABASE_SCHEMA_VALIDATION_SQL,
+			"rooms everyone permissions video default",
+		),
+		"expected schema validation to require migration 19's checks",
+	)
+	assert(
+		DATABASE_ROOM_PERMISSIONS_ROOM_MANAGER_GRANTS_SQL ==
+		fmt.tprintf(
+			"%d",
+			common.roomPermissionsMask(
+				{.SendMessages, .SpeakInVoice, .EditRoom, .AttachFiles, .ShareCamera, .ShareScreen},
+			),
+		),
+		"expected ManageRooms to grant every room bit but ManageMembers",
+	)
+}

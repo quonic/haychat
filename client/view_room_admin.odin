@@ -520,7 +520,8 @@ viewRoomPermissions :: proc(
 	viewConnectionBanner(state, ctx, &area, banner)
 
 	padding := ui.dp(ctx, 24)
-	width := min(area.w - padding * 2, ui.dp(ctx, ROOM_EDITOR_COLUMN_WIDTH + 160))
+	// Wider than the other room pages: a column per permission (seven since protocol 36).
+	width := min(area.w - padding * 2, ui.dp(ctx, ROOM_EDITOR_COLUMN_WIDTH + 320))
 	scrollID := ui.idOf("room-permissions-scroll", editor.serverID, editor.roomID)
 	offset := ui.scrollBegin(ctx, scrollID, area, editor.contentH)
 	column := ui.Rect {
