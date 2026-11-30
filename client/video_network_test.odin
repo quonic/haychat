@@ -11,6 +11,7 @@ import "core:fmt"
 import "core:sync"
 import "core:testing"
 import "core:time"
+import "vpx"
 
 // ── Helpers ───────────────────────────────────────────────────────
 
@@ -683,6 +684,11 @@ testVideoReceiverRequestsKeyframesAndReports :: proc(t: ^testing.T) {
 	assert(complete == 8, fmt.tprintf("expected 8 complete frames reported, got %d", complete))
 	assert(lost == 2, fmt.tprintf("expected frames 5 and 8 reported lost, got %d", lost))
 	requests := testVideoControlRequests(.KeyframeRequest)
+	if !vpx.load() {
+		// Without the video library nothing decodes, so nothing is asked for.
+		assert(len(requests) == 0, "expected no keyframe request without the video library")
+		return
+	}
 	assert(len(requests) >= 1, "expected a keyframe request after the lost base frame")
 	assert(
 		requests[0].userID == 7 && requests[0].streamKind == .Camera && requests[0].roomID == 6,

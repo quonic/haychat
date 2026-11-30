@@ -52,6 +52,9 @@ VideoSession :: struct {
 	// The frame store pictures go to (State.video.store, which outlives the session).
 	store:      ^VideoFrameStore,
 	receiver:   VideoReceiver,
+	// The relay's per-session caps, shared by the session's streams; under the worker lock.
+	packetPacer: VideoPacer,
+	bytePacer:   VideoPacer,
 	allocator:  runtime.Allocator,
 }
 

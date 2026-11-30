@@ -26,8 +26,9 @@ package client
 // Keyframe requests (design 3): when a stream needs a keyframe, at once and then every
 // VIDEO_KEYFRAME_RETRY_MS while it still needs one, at most VIDEO_KEYFRAME_REQUESTS_PER_SECOND a
 // second for the whole session (the server's limit per viewer), and never for a picture above
-// the size limit (a keyframe would be as large) or while the sender's voice key is missing (the
-// voice e2ee code asks for that key; the request follows once it arrived).
+// the size limit (a keyframe would be as large), while the sender's voice key is missing (the
+// voice e2ee code asks for that key; the request follows once it arrived), or without the video
+// library (nothing would decode it).
 //
 // Threads: the worker pushes under the ring's mutex (lock order: worker mutex, then the ring's);
 // the UI thread changes the stream list and the sinks under controlMutex and reads the published
@@ -1029,7 +1030,8 @@ VideoReceiver_maybeRequestKeyframe :: proc(
 		stream.requestNeeded = false
 		return
 	}
-	if !stream.requestNeeded || stream.tooLargeHold {
+	// Without the video library nothing decodes, whatever the sender sends.
+	if !stream.requestNeeded || stream.tooLargeHold || stream.stats.decoderUnavailable {
 		return
 	}
 	if stream.stats.waitingForKey &&
@@ -1187,6 +1189,9 @@ VideoReceiver_useFrame :: proc(
 		return
 	}
 	if !stream.decoderOpen {
+		if stream.stats.decoderUnavailable {
+			return
+		}
 		store := receiver.session.store
 		if !VideoDecoderStage_open(&stream.decoder, stream.key, store, 0, receiver.allocator) {
 			stream.stats.decoderUnavailable = true

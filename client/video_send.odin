@@ -10,7 +10,8 @@ package client
 // Pacing (V22, VideoPacer, pure): a frame's fragments are spread over half its frame interval,
 // and a token bucket at VIDEO_PACE_RATE_FACTOR times the server's target (payload bytes, a
 // burst of one second, the relay's own stream bucket) holds them back further when a keyframe
-// would exceed it. The encode thread waits; the capture mailbox meanwhile keeps only the newest
+// would exceed it; two buckets the session's streams share keep them all under the relay's
+// per-session caps (VIDEO_SESSION_PACKETS_PER_SECOND, VIDEO_SESSION_BYTES_PER_SECOND). The encode thread waits; the capture mailbox meanwhile keeps only the newest
 // picture, so a slow link drops frames instead of queueing them.
 //
 // What the server says rules (ServerVideoBitrate, State_videoBitrate): the encoder's target,
@@ -42,6 +43,11 @@ VIDEO_PACE_SPREAD_DENOMINATOR :: 2
 VIDEO_PACE_SLEEP_MAX_MS :: 20
 // The rate before the server's first target (paused until then anyway).
 VIDEO_PACE_DEFAULT_KBPS :: 1000
+// The relay's per-session caps (server HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND and
+// HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION, their defaults; the server does not announce them): all of
+// a session's streams together stay under them, over whole datagrams, with one second's burst.
+VIDEO_SESSION_PACKETS_PER_SECOND :: 3000.0
+VIDEO_SESSION_BYTES_PER_SECOND :: 20_000.0 * 1000 / 8
 // The send rate statistics' window.
 VIDEO_SEND_RATE_WINDOW_MS :: 1000
 
@@ -326,7 +332,34 @@ videoPaceSleep :: proc(stream: ^VideoStreamSender, waitNS: i64) {
 	videoSendAdd(&stream.stats.paceWaitTotalUS, u64(sleepNS / 1000))
 }
 
-// Sends one frame's fragments, paced, on the encode thread.
+// How long fragment index of a frame must wait, at nowNS, for its time in the frame's spread,
+// the stream's bucket and the session's two buckets (0: it may go now). The session's buckets
+// are shared by the session's streams and need the worker lock.
+@(private = "file")
+VideoStreamSender_fragmentWait :: proc(
+	stream: ^VideoStreamSender,
+	nowNS, startNS, frameIntervalNS: i64,
+	index, count, payloadBytes: int,
+	rate: f64,
+) -> i64 {
+	session := stream.session
+	dueNS := videoFragmentDueNS(startNS, frameIntervalNS, index, count)
+	wait := max(dueNS - nowNS, VideoPacer_waitNS(&stream.pacer, nowNS, rate, payloadBytes))
+	wait = max(
+		wait,
+		VideoPacer_waitNS(&session.packetPacer, nowNS, VIDEO_SESSION_PACKETS_PER_SECOND, 1),
+	)
+	datagramBytes := payloadBytes + common.CLIENT_VIDEO_FRAGMENT_HEADER_SIZE +
+		common.VIDEO_DATAGRAM_OVERHEAD
+	return max(
+		wait,
+		VideoPacer_waitNS(&session.bytePacer, nowNS, VIDEO_SESSION_BYTES_PER_SECOND, datagramBytes),
+	)
+}
+
+// Sends one frame's fragments, paced, on the encode thread: everything due and within the
+// buckets goes out under one worker lock and one flush, then the thread sleeps until the next
+// fragment may go.
 @(private = "file")
 VideoStreamSender_sendFrame :: proc(
 	stream: ^VideoStreamSender,
@@ -349,16 +382,6 @@ VideoStreamSender_sendFrame :: proc(
 			return false
 		}
 		rate := videoPaceRateBytes(sync.atomic_load(&stream.targetKbps))
-		nowNS := time.tick_now()._nsec
-		dueNS := videoFragmentDueNS(startNS, frameIntervalNS, index, count)
-		fragment, _ := videoFrameFragment(header, data, index)
-		bucketNS := VideoPacer_waitNS(&stream.pacer, nowNS, rate, len(fragment.payload))
-		waitNS := max(dueNS - nowNS, bucketNS)
-		if waitNS > 0 {
-			videoPaceSleep(stream, waitNS)
-			continue
-		}
-		// Everything due now and within the bucket goes out under one lock and one flush.
 		ClientNetworkWorker_lock(session.worker)
 		transport := session.transport
 		if !ClientServerTransport_videoBindingIsLive(transport) ||
@@ -367,15 +390,34 @@ VideoStreamSender_sendFrame :: proc(
 			videoSendAdd(&stream.stats.framesNotJoined, 1)
 			return false
 		}
+		nowNS := time.tick_now()._nsec
+		waitNS := i64(0)
 		sentAny := false
 		for index < count {
-			if videoFragmentDueNS(startNS, frameIntervalNS, index, count) > nowNS {
+			fragment, _ := videoFrameFragment(header, data, index)
+			payloadBytes := len(fragment.payload)
+			waitNS = VideoStreamSender_fragmentWait(
+				stream,
+				nowNS,
+				startNS,
+				frameIntervalNS,
+				index,
+				count,
+				payloadBytes,
+				rate,
+			)
+			if waitNS > 0 {
 				break
 			}
-			fragment, _ = videoFrameFragment(header, data, index)
-			if !VideoPacer_take(&stream.pacer, nowNS, rate, len(fragment.payload)) {
-				break
-			}
+			_ = VideoPacer_take(&stream.pacer, nowNS, rate, payloadBytes)
+			_ = VideoPacer_take(&session.packetPacer, nowNS, VIDEO_SESSION_PACKETS_PER_SECOND, 1)
+			_ = VideoPacer_take(
+				&session.bytePacer,
+				nowNS,
+				VIDEO_SESSION_BYTES_PER_SECOND,
+				payloadBytes + common.CLIENT_VIDEO_FRAGMENT_HEADER_SIZE +
+				common.VIDEO_DATAGRAM_OVERHEAD,
+			)
 			if ClientServerTransport_sendVideoFragment(
 				transport,
 				fragment,
@@ -383,8 +425,8 @@ VideoStreamSender_sendFrame :: proc(
 				stream.datagram[:],
 			) {
 				videoSendAdd(&stream.stats.fragmentsSent, 1)
-				videoSendAdd(&stream.stats.bytesSent, u64(len(fragment.payload)))
-				stream.rateWindowBytes += u64(len(fragment.payload))
+				videoSendAdd(&stream.stats.bytesSent, u64(payloadBytes))
+				stream.rateWindowBytes += u64(payloadBytes)
 				sentAny = true
 			} else {
 				videoSendAdd(&stream.stats.fragmentsFailed, 1)
@@ -395,6 +437,9 @@ VideoStreamSender_sendFrame :: proc(
 			ClientServerTransport_flushVideo(transport)
 		}
 		ClientNetworkWorker_unlock(session.worker)
+		if waitNS > 0 {
+			videoPaceSleep(stream, waitNS)
+		}
 	}
 	return true
 }
