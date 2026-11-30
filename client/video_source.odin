@@ -13,6 +13,8 @@ package client
 //   file:WxH[@FPS]:PATH     raw I420 frames of that size, looped
 //   screen:portal[@FPS]     Linux: the Wayland screen sharing portal (video_screen_linux.odin)
 //   screen:x11[:INDEX][@FPS]  Linux: XShm of SDL display INDEX (default the primary one)
+//   camera[:NAME]           an SDL camera by name, the default one without (video_camera.odin);
+//                           the wanted size and rate come from the settings, not the spec
 // Strings in a parsed spec are borrowed from the spec text.
 
 import "core:mem"
@@ -33,6 +35,7 @@ VideoSourceKind :: enum {
 	File,
 	ScreenPortal,
 	ScreenX11,
+	Camera,
 }
 
 VideoSourceSpec :: struct {
@@ -44,6 +47,8 @@ VideoSourceSpec :: struct {
 	path:   string,
 	// Screen sources: the SDL display index (-1: the primary display).
 	display: int,
+	// Camera sources: the device name, empty for the default; borrowed from the spec text.
+	device: string,
 }
 
 // One captured picture, borrowed from the source until its next nextFrame or close.
@@ -156,6 +161,8 @@ videoParseSourceSpec :: proc(spec: string) -> (source: VideoSourceSpec, ok: bool
 		return {kind = .File, width = width, height = height, fps = fps, path = path}, true
 	case "screen":
 		return videoParseScreenSpec(rest)
+	case VIDEO_CAMERA_SPEC_KIND:
+		return {kind = .Camera, device = rest}, true
 	}
 	return {}, false
 }
@@ -178,6 +185,9 @@ videoOpenSource :: proc(
 		return videoOpenFileSource(spec.path, spec.width, spec.height, spec.fps, paced, allocator)
 	case .ScreenPortal, .ScreenX11:
 		return videoOpenScreenSpec(spec, paced, allocator)
+	case .Camera:
+		// Always live; videoCameraInit first, on the main thread.
+		return videoOpenCameraSource(spec, allocator)
 	}
 	return {}, false, "unknown video source"
 }

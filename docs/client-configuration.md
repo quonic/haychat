@@ -48,11 +48,28 @@ to the right place.
 | `voice_echo_cancellation` | `true` (default: WebRTC's AEC3 removes the voices HayChat plays from the microphone, so others do not hear themselves; see [Echo cancellation](user-guide.md#echo-cancellation)) or `false` (for headphones). It takes effect only when WebRTC audio processing loads (`libhaychat-webrtc-apm.so` next to the executable plus the system's `libwebrtc-audio-processing-2.so.1` on Linux, `haychat-webrtc-apm.dll` next to the executable on Windows); otherwise voice works without it. On Windows, while this or noise suppression is on, the audio devices open in raw mode (no Windows processing) |
 | `video_screen_resolution` | The largest picture a screen share sends (#210): `"720p"` (at most 1280×720), `"1080p"` (default, at most 1920×1080) or `"native"` (the monitor's or window's own size). The aspect ratio is kept, and the server's limits always win. An unknown value is the default |
 | `video_screen_fps` | The frame rate a screen share captures at: `5`, `15` (default) or `30`. Another number is the default; the server's limit always wins |
+| `video_camera_device` | The camera for video in voice rooms (#89), by SDL camera name. Default `""`: the default camera (the first front-facing one, else the first SDL lists). A name that differs only in case matches; a name that is not connected refuses to start the camera with "No camera is named …" |
+| `video_camera_resolution` | The largest camera picture to capture: `"360p"` (640×360), `"480p"` (854×480, so a 4:3 camera's 640×480 fits) or `"720p"` (default, 1280×720). The camera's own mode nearest to it that does not exceed it is used where the camera has one (see [Camera](#camera)); the server's video caps always win |
+| `video_camera_fps` | The camera's frame rate: `15` or `30` (default). Another number reads as the nearer of the two |
 | `register_url_handler` | `true` (default: the window registers this executable as the handler for `haychat://` links when it starts, unless it already is; see [`haychat://` links](#haychat-links)) or `false` (leave the handler as it is; `--register-url-handler` still registers) |
 
 Settings → Voice writes the voice keys only when they differ from the default, so a later change
 of a default reaches everyone who did not choose otherwise. When the config is read,
 out-of-range numbers are clamped and invalid strings fall back to the default.
+
+Video settings follow the same rule: defaults are left unset, an unknown `video_camera_resolution`
+reads as `"720p"` and a rate other than 15 or 30 as the nearer of the two.
+
+### Camera
+
+The camera starts only when something uses it (SDL's camera subsystem is not started with the
+window). Among the modes the camera offers, HayChat never takes MJPG (SDL does not decode it)
+and prefers, in this order: a mode within `video_camera_resolution` that reaches two thirds of
+`video_camera_fps` (the largest such size), then a larger one at that rate (scaled down), then
+a slower one; at the same mode NV12, YUY2 and I420 before RGB, and those before a format SDL
+has to convert. A camera with only MJPG modes cannot be used. `client --camera-probe` lists
+what a camera offers and which mode HayChat picks ([video-manual-test.md](video-manual-test.md)).
+`SDL_CAMERA_DRIVER` (`v4l2`, `pipewire`, `mediafoundation`) picks SDL's camera driver.
 
 Server settings (`servers[].display_name`, labels, `servers[].user_voice[]`,
 `servers[].use_invite_code`, `servers[].video_screen_restore_token`) live in this one profile

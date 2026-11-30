@@ -49,6 +49,14 @@ Config :: struct {
 	// Whether the window registers this executable as the haychat:// link handler when it
 	// starts and the handler points elsewhere (#169, mime-handler.odin); on when unset.
 	register_url_handler:    Maybe(bool) `json:"register_url_handler,omitempty"`,
+	// Camera video (#209, video_camera.odin). Read them through Config_videoCameraSettings,
+	// which validates them and fills in the defaults; Config_setVideoCameraSettings leaves a
+	// default unset. video_camera_device is an SDL camera name, empty for the default camera;
+	// video_camera_resolution is "360p", "480p" or "720p" (default); video_camera_fps is 15 or
+	// 30 (default). The server's caps always win.
+	video_camera_device:     string `json:"video_camera_device,omitempty"`,
+	video_camera_resolution: string `json:"video_camera_resolution,omitempty"`,
+	video_camera_fps:        Maybe(int) `json:"video_camera_fps,omitempty"`,
 	// This profile's voice device ID (protocol 13, common/voice_device.odin): 32 lowercase hex
 	// characters, random, generated on first use and sent with every voice join so the server
 	// can tell this device's stale voice session from another device's. loadConfig replaces a
@@ -645,6 +653,9 @@ Config_clone :: proc(config: Config) -> Config {
 		video_screen_resolution = strings.clone(config.video_screen_resolution),
 		video_screen_fps = config.video_screen_fps,
 		register_url_handler = config.register_url_handler,
+		video_camera_device = strings.clone(config.video_camera_device),
+		video_camera_resolution = strings.clone(config.video_camera_resolution),
+		video_camera_fps = config.video_camera_fps,
 		device_id = strings.clone(config.device_id),
 		encryption_private_key = strings.clone(config.encryption_private_key),
 		encryption_public_key = strings.clone(config.encryption_public_key),
@@ -675,6 +686,8 @@ Config_deinit :: proc(config: ^Config) {
 	delete(config.voice_mode)
 	delete(config.voice_ptt_key)
 	delete(config.video_screen_resolution)
+	delete(config.video_camera_device)
+	delete(config.video_camera_resolution)
 	delete(config.device_id)
 	delete(config.encryption_private_key)
 	delete(config.encryption_public_key)

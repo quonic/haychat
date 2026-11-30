@@ -28,7 +28,7 @@
 | [server-networking.md](server-networking.md) | The server's threads, IPC queues, and network loop |
 | [testing-harness.md](testing-harness.md) | The headless client (`client --headless`), voice and attachment test commands, GUI automation (`client --ui-script`), and the live proofs (`./dev.sh live --admin`, `--registration`, `--attachments`, …) |
 | [voice-manual-test.md](voice-manual-test.md) | Measuring voice on real audio devices with PipeWire, and the Windows voice, link hand-off and URL scheme checklist |
-| [video-manual-test.md](video-manual-test.md) | Video checks on real desktops: screen sharing through the Wayland portal (GNOME, KDE, wlroots) and on X11, the `client --screen-check` diagnostic, and the private-PipeWire container check |
+| [video-manual-test.md](video-manual-test.md) | Video on real devices and desktops: the camera probe (`client --camera-probe`) and virtual PipeWire cameras (`dev/video-camera-check.sh`), screen sharing through the Wayland portal (GNOME, KDE, wlroots) and on X11 (`client --screen-check`, the private-PipeWire container check), and the checklists for each |
 | [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) | Third-party code, libraries and fonts in each release artifact, with their licences |
 
 ## Plans and History
