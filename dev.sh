@@ -122,7 +122,8 @@ require_podman() {
 # The image tag is a hash of everything that goes into the image, so changing a package or
 # an Odin pin produces a new tag and the next command rebuilds.
 image_tag() {
-	cat "$dev_dir/Containerfile" "$dev_dir/install-packages.sh" "$dev_dir/bootstrap-odin.sh" \
+	cat "$dev_dir/Containerfile" "$dev_dir/install-packages.sh" "$dev_dir/toolchain.env" \
+		"$dev_dir/bootstrap-odin.sh" \
 		| sha256sum | cut -c1-12
 }
 

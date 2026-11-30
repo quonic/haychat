@@ -139,6 +139,10 @@ Temporary Items
 apm_modules/
 .vscode/settings.json
 
-# Release archives and the xwin cache from deploy/release-artifacts.sh.
+# Release archives and the xwin cache from deploy/release-artifacts.sh, and the Windows DLL
+# downloads from build.sh and build.ps1 (.cache/haychat-dlls).
 /dist/
 /.cache/
+# The Odin release build.sh and build.ps1 install (dev/toolchain.env). Their builds go to
+# build/, which the xmake section above already ignores.
+/odin/

@@ -42,6 +42,9 @@ Windows and Linux are supported; macOS is planned.
 
 - **Testing HayChat?** Read the [tester guide](docs/tester-guide.md): download the client,
   connect, and report problems.
+- **Building from source?** Run `./build.sh` on Linux or `build.ps1` on Windows: they download
+  the Odin release the project uses and build into `build/`. See
+  [docs/building.md](docs/building.md).
 - **Running a server?** Follow [deploy/README.md](deploy/README.md) to run the server image with
   PostgreSQL under podman, then [give yourself the admin
   role](deploy/README.md#first-time-setup).
@@ -66,6 +69,7 @@ Windows and Linux are supported; macOS is planned.
 | [Server configuration](docs/server-configuration.md) | Environment variables, migrations, status log |
 | [Rooms and accounts](docs/rooms-and-accounts.md) | Server rules for accounts, sign-up, roles, rooms, admins, direct messages, unread counts |
 | [Voice on Linux](docs/voice-linux-audio.md) | Echo cancellation and noise suppression through PipeWire |
+| [Building from source](docs/building.md) | `./build.sh` and `build.ps1`: the pinned Odin, dependencies, running what you built |
 | [Development](docs/development.md) | `./dev.sh`, checks, the dev pod, dependencies, CI |
 | [Protocol](docs/protocol.md) | Transport encryption and protocol versions |
 

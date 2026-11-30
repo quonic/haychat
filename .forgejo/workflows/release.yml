@@ -54,24 +54,24 @@ jobs:
       - name: Install build packages
         run: |
           dev/install-packages.sh
-          # git-lfs fetches the pinned Odin's SDL3 Windows DLLs; python3 writes the zip.
-          dnf install -y --setopt=install_weak_deps=False git-lfs python3
+          # python3 writes the zip.
+          dnf install -y --setopt=install_weak_deps=False python3
 
       - name: Cache Odin toolchain
         uses: actions/cache@v4
         with:
           path: /opt/Odin
-          key: odin-fedora44-${{ hashFiles('dev/bootstrap-odin.sh', 'dev/install-packages.sh') }}
+          key: odin-fedora44-${{ hashFiles('dev/toolchain.env', 'dev/bootstrap-odin.sh', 'dev/install-packages.sh') }}
 
       - name: Cache Windows SDK
         uses: actions/cache@v4
         with:
           path: /opt/xwin
-          key: xwin-${{ hashFiles('deploy/release-artifacts.sh') }}
+          key: xwin-${{ hashFiles('deploy/windows-sdk-root.sh') }}
 
       - name: Bootstrap Odin
         run: |
-          dev/bootstrap-odin.sh /opt/Odin
+          dev/bootstrap-odin.sh --windows /opt/Odin
           echo "/opt/Odin" >> "$GITHUB_PATH"
 
       - name: Pick the version

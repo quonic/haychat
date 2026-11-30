@@ -9,6 +9,7 @@
 # Built binaries left in the tree by `odin build server`.
 server/server
 !dev/install-packages.sh
+!dev/toolchain.env
 !dev/bootstrap-odin.sh
 !deploy/sql/
 !deploy/release-artifacts.sh
