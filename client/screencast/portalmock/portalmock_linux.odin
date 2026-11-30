@@ -377,7 +377,11 @@ sendResponse :: proc(
 @(private)
 writeSession :: proc(mock: ^Mock, writer: ^dbusload.DBusWriter) {
 	// The real portal sends the session handle as a string.
-	dbusload.DBusWriter_entryString(writer, "session_handle", string(mock.session[:mock.sessionLen]))
+	dbusload.DBusWriter_entryString(
+		writer,
+		"session_handle",
+		string(mock.session[:mock.sessionLen]),
+	)
 }
 
 @(private)
@@ -414,7 +418,11 @@ writeStart :: proc(mock: ^Mock, writer: ^dbusload.DBusWriter) {
 	sync.mutex_unlock(&mock.mutex)
 	if persist {
 		token: [64]u8
-		dbusload.DBusWriter_entryString(writer, "restore_token", fmt.bprintf(token[:], "token-%d", issued))
+		dbusload.DBusWriter_entryString(
+			writer,
+			"restore_token",
+			fmt.bprintf(token[:], "token-%d", issued),
+		)
 	}
 }
 
@@ -491,7 +499,12 @@ handleCall :: proc(mock: ^Mock, call: ^dbusload.DBusMessage) {
 			return
 		}
 		if config.version == 0 {
-			replyError(mock, call, "org.freedesktop.DBus.Error.UnknownInterface", "No such interface")
+			replyError(
+				mock,
+				call,
+				"org.freedesktop.DBus.Error.UnknownInterface",
+				"No such interface",
+			)
 			return
 		}
 		reply := dbus.message_new_method_return(call)
@@ -515,7 +528,13 @@ handleCall :: proc(mock: ^Mock, call: ^dbusload.DBusMessage) {
 			fmt.bprintf(mock.session[:], "/org/freedesktop/portal/desktop/session/1_1/%s", token),
 		)
 		sync.mutex_unlock(&mock.mutex)
-		respond(mock, call, nextRequestPath(mock, pathBuffer[:]), config.createResponse, writeSession)
+		respond(
+			mock,
+			call,
+			nextRequestPath(mock, pathBuffer[:]),
+			config.createResponse,
+			writeSession,
+		)
 	case iface == PORTAL_SCREENCAST && member == "SelectSources":
 		count(mock, &mock.record.selectCalls)
 		if hasArgs && dbus.message_iter_next(&args) {

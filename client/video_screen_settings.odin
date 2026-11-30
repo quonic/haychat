@@ -60,7 +60,11 @@ videoScreenResolutionParse :: proc(text: string) -> (VideoScreenResolution, bool
 
 // The largest picture a resolution sends (VideoSenderConfig.maxWidth/maxHeight); 0 is no
 // limit of the client's own.
-videoScreenResolutionLimits :: proc(resolution: VideoScreenResolution) -> (maxWidth, maxHeight: int) {
+videoScreenResolutionLimits :: proc(
+	resolution: VideoScreenResolution,
+) -> (
+	maxWidth, maxHeight: int,
+) {
 	switch resolution {
 	case .P720:
 		return 1280, 720
@@ -99,7 +103,8 @@ Config_setVideoScreenSettings :: proc(config: ^Config, settings: VideoScreenSett
 	delete(config.video_screen_resolution)
 	config.video_screen_resolution = ""
 	if settings.resolution != VIDEO_SCREEN_RESOLUTION_DEFAULT {
-		config.video_screen_resolution = strings.clone(videoScreenResolutionName(settings.resolution))
+		name := videoScreenResolutionName(settings.resolution)
+		config.video_screen_resolution = strings.clone(name)
 	}
 	config.video_screen_fps = nil
 	if videoScreenFpsIsValid(settings.fps) && settings.fps != VIDEO_SCREEN_FPS_DEFAULT {

@@ -317,7 +317,9 @@ x11Open :: proc(
 	capture^ = {}
 	_, x11OK := dynlib.initialize_symbols(&capture.x11, X11_LIBRARY, "X")
 	if !x11OK || !x11SymbolsComplete(&capture.x11, size_of(capture.x11)) {
-		length = len(dbusload.bprint(message, "%s not found (%s)", X11_LIBRARY, dynlib.last_error()))
+		length = len(
+			dbusload.bprint(message, "%s not found (%s)", X11_LIBRARY, dynlib.last_error()),
+		)
 		x11Close(capture)
 		return length, false
 	}
@@ -362,8 +364,8 @@ x11Open :: proc(
 	}
 	if capture.depth != 24 && capture.depth != 32 {
 		x11Close(capture)
-		return len(dbusload.bprint(message, "the X screen's depth %d is not supported", capture.depth)),
-			false
+		text := dbusload.bprint(message, "the X screen's depth %d is not supported", capture.depth)
+		return len(text), false
 	}
 	if capture.xshm.__handle != nil && capture.xshm.ShmQueryExtension(capture.display) {
 		capture.usesShm = x11CreateShmImage(capture)

@@ -67,14 +67,20 @@ testPortalOpensASourceAndHandsOverThePipeWireRemote :: proc(t: ^testing.T) {
 	defer portalmock.stop(&bus)
 
 	info := portalQuery(bus.address)
-	assert(info.available, fmt.tprintf("the mock portal is available: %s", PortalInfo_message(&info)))
+	assert(
+		info.available,
+		fmt.tprintf("the mock portal is available: %s", PortalInfo_message(&info)),
+	)
 	assert(info.version == 5, fmt.tprintf("want version 5, got %d", info.version))
 	assert(info.availableSources == {.Monitor, .Window}, "monitors and windows are offered")
 	assert(.Embedded in info.availableCursors, "an embedded cursor is offered")
 
 	session: PortalSession
 	status := portalOpen(&session, {busAddress = bus.address, persist = true})
-	assert(status == .Ok, fmt.tprintf("want Ok, got %v (%s)", status, PortalSession_message(&session)))
+	assert(
+		status == .Ok,
+		fmt.tprintf("want Ok, got %v (%s)", status, PortalSession_message(&session)),
+	)
 	assert(session.nodeID == 42, fmt.tprintf("want node 42, got %d", session.nodeID))
 	assert(session.sourceType == .Monitor, "the mock shares a monitor")
 	assert(
@@ -109,9 +115,15 @@ testPortalOpensASourceAndHandsOverThePipeWireRemote :: proc(t: ^testing.T) {
 
 	// The second share passes the token and gets a new one (tokens are single use).
 	second: PortalSession
-	status = portalOpen(&second, {busAddress = bus.address, persist = true, restoreToken = "token-1"})
+	status = portalOpen(
+		&second,
+		{busAddress = bus.address, persist = true, restoreToken = "token-1"},
+	)
 	defer portalClose(&second)
-	assert(status == .Ok, fmt.tprintf("want Ok, got %v (%s)", status, PortalSession_message(&second)))
+	assert(
+		status == .Ok,
+		fmt.tprintf("want Ok, got %v (%s)", status, PortalSession_message(&second)),
+	)
 	record = portalmock.snapshot(&bus)
 	assert(
 		Record_restoreTokenText(&record) == "token-1",
@@ -135,7 +147,10 @@ testPortalWithoutPersistAsksForNoToken :: proc(t: ^testing.T) {
 	session: PortalSession
 	defer portalClose(&session)
 	status := portalOpen(&session, {busAddress = bus.address, sourceTypes = {.Monitor}})
-	assert(status == .Ok, fmt.tprintf("want Ok, got %v (%s)", status, PortalSession_message(&session)))
+	assert(
+		status == .Ok,
+		fmt.tprintf("want Ok, got %v (%s)", status, PortalSession_message(&session)),
+	)
 	record := portalmock.snapshot(&bus)
 	assert(!record.hasPersistMode, "no persist_mode unless asked")
 	assert(record.types == 1, fmt.tprintf("want monitors only (1), got %d", record.types))
@@ -158,7 +173,10 @@ testPortalVersionOneSendsNeitherCursorNorRestore :: proc(t: ^testing.T) {
 		&session,
 		{busAddress = bus.address, persist = true, restoreToken = "stale-token"},
 	)
-	assert(status == .Ok, fmt.tprintf("want Ok, got %v (%s)", status, PortalSession_message(&session)))
+	assert(
+		status == .Ok,
+		fmt.tprintf("want Ok, got %v (%s)", status, PortalSession_message(&session)),
+	)
 	record := portalmock.snapshot(&bus)
 	assert(record.types == 1, "a portal without windows gets monitors only")
 	assert(!record.hasCursorMode, "cursor_mode needs version 2")
@@ -285,7 +303,10 @@ testPortalSeesTheSessionClosedFromTheDesktop :: proc(t: ^testing.T) {
 	session: PortalSession
 	defer portalClose(&session)
 	status := portalOpen(&session, {busAddress = bus.address})
-	assert(status == .Ok, fmt.tprintf("want Ok, got %v (%s)", status, PortalSession_message(&session)))
+	assert(
+		status == .Ok,
+		fmt.tprintf("want Ok, got %v (%s)", status, PortalSession_message(&session)),
+	)
 	assert(PortalSession_poll(&session, 10), "open before the desktop closes it")
 	portalmock.emitClosed(&bus)
 	start := time.tick_now()
@@ -294,7 +315,10 @@ testPortalSeesTheSessionClosedFromTheDesktop :: proc(t: ^testing.T) {
 	assert(session.closed, "the Closed signal ends the session")
 	assert(
 		strings.contains(PortalSession_message(&session), "stopped from the desktop"),
-		fmt.tprintf("want the desktop's stop as the reason, got %q", PortalSession_message(&session)),
+		fmt.tprintf(
+			"want the desktop's stop as the reason, got %q",
+			PortalSession_message(&session),
+		),
 	)
 	portalClose(&session)
 	time.sleep(30 * time.Millisecond)

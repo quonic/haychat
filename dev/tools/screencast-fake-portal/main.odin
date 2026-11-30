@@ -55,7 +55,9 @@ main :: proc() {
 		index += 1
 	}
 	if config.nodeID == 0 || len(config.remotePath) == 0 {
-		fmt.eprintln("usage: screencast-fake-portal --node ID --remote PATH [--size WxH] [--dir DIR]")
+		fmt.eprintln(
+			"usage: screencast-fake-portal --node ID --remote PATH [--size WxH] [--dir DIR]",
+		)
 		os.exit(2)
 	}
 	bus: portalmock.Bus

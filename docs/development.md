@@ -57,7 +57,10 @@ Linux host with PipeWire, using virtual devices only; see
 [voice-manual-test.md](voice-manual-test.md), which also has the Windows voice checklist.
 `dev/pipewire-docs-check.sh` (manual too, needs only podman) loads every PipeWire configuration
 block in [voice-linux-audio.md](voice-linux-audio.md) into a private PipeWire in a container and
-checks the devices and links; run it after changing that page.
+checks the devices and links; run it after changing that page. `dev/screencast-pipewire-check.sh`
+(manual, needs only podman) runs the Wayland screen share source against a private PipeWire
+and a fake portal in a dev container; run it after changing `client/screencast`. Screen
+sharing on real desktops is in [video-manual-test.md](video-manual-test.md).
 
 While editing, component-scoped tests are faster. Inside `./dev.sh shell`, or on a host with
 `odin`: `odin test common`, `odin test client`, or `odin test server

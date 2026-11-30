@@ -236,8 +236,7 @@ pipewireVersion :: proc() -> string {
 }
 
 // pipewireStreamOpen connects to config.fd (taking it, also on failure) and starts the stream
-// to config.nodeID. Nil on failure with the reason in errorBuffer's returned text. Needs
-// pipewireLoad.
+// to config.nodeID. Nil on failure, with the reason in errorText (borrowing errorBuffer).
 pipewireStreamOpen :: proc(
 	config: PipeWireStreamConfig,
 	errorBuffer: []u8,
@@ -252,12 +251,10 @@ pipewireStreamOpen :: proc(
 		return nil, string(errorBuffer[:copy(errorBuffer, pipewireLoadError())])
 	}
 	config := config
-	if len(errorBuffer) == 0 {
-		scratch: [256]u8
-		return pipewireLibrary.symbols.stream_open(&config, &scratch[0], len(scratch)), ""
-	}
-	stream = pipewireLibrary.symbols.stream_open(&config, &errorBuffer[0], i32(len(errorBuffer)))
-	if stream == nil {
+	scratch: [256]u8
+	buffer := errorBuffer if len(errorBuffer) > 0 else scratch[:]
+	stream = pipewireLibrary.symbols.stream_open(&config, &buffer[0], i32(len(buffer)))
+	if stream == nil && len(errorBuffer) > 0 {
 		errorText = string(errorBuffer[:cstringLength(errorBuffer)])
 	}
 	return

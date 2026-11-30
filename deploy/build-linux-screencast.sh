@@ -47,7 +47,8 @@ fi
 [[ -n "$cc" ]] || die "no C compiler (clang, gcc or cc) on PATH"
 command -v pkg-config >/dev/null 2>&1 || die "pkg-config is not on PATH"
 pkg-config --exists 'libpipewire-0.3 >= 0.3.40' \
-	|| die "libpipewire (>= 0.3.40) development files are missing (Fedora: dnf install pipewire-devel)"
+	|| die "libpipewire (>= 0.3.40) development files are missing" \
+		"(Fedora: dnf install pipewire-devel)"
 pipewire_version=$(pkg-config --modversion libpipewire-0.3)
 # PipeWire's headers as system headers, so their warnings stay out of ours.
 read -r -a cflags <<<"$(pkg-config --cflags libpipewire-0.3 | sed 's/-I/-isystem /g')"

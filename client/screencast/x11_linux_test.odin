@@ -21,7 +21,12 @@ XDrawSymbols :: struct {
 	CloseDisplay:    proc "c" (display: rawptr) -> c.int,
 	DefaultScreen:   proc "c" (display: rawptr) -> c.int,
 	RootWindow:      proc "c" (display: rawptr, screen: c.int) -> c.ulong,
-	CreateGC:        proc "c" (display: rawptr, drawable: c.ulong, mask: c.ulong, values: rawptr) -> rawptr,
+	CreateGC:        proc "c" (
+		display: rawptr,
+		drawable: c.ulong,
+		mask: c.ulong,
+		values: rawptr,
+	) -> rawptr,
 	FreeGC:          proc "c" (display: rawptr, gc: rawptr) -> c.int,
 	SetForeground:   proc "c" (display: rawptr, gc: rawptr, pixel: c.ulong) -> c.int,
 	FillRectangle:   proc "c" (
@@ -56,7 +61,8 @@ TestDisplay :: struct {
 startXvfb :: proc(t: ^testing.T, test: ^TestDisplay) -> bool {
 	xvfbFound := os.exists("/usr/bin/Xvfb")
 	_, x11OK := dynlib.initialize_symbols(&test.x, X11_LIBRARY, "X")
-	if !screencastTestPrerequisite(t, xvfbFound && x11OK && x11Available(), "Xvfb with libX11 and libXext") {
+	available := xvfbFound && x11OK && x11Available()
+	if !screencastTestPrerequisite(t, available, "Xvfb with libX11 and libXext") {
 		if test.x.__handle != nil {
 			_ = dynlib.unload_library(test.x.__handle)
 		}
@@ -124,7 +130,15 @@ stopXvfb :: proc(test: ^TestDisplay) {
 fill :: proc(test: ^TestDisplay, color: c.ulong, x, y, width, height: int) {
 	gc := test.x.CreateGC(test.display, test.root, 0, nil)
 	_ = test.x.SetForeground(test.display, gc, color)
-	_ = test.x.FillRectangle(test.display, test.root, gc, c.int(x), c.int(y), c.uint(width), c.uint(height))
+	_ = test.x.FillRectangle(
+		test.display,
+		test.root,
+		gc,
+		c.int(x),
+		c.int(y),
+		c.uint(width),
+		c.uint(height),
+	)
 	_ = test.x.FreeGC(test.display, gc)
 	_ = test.x.Sync(test.display, false)
 }
@@ -164,23 +178,38 @@ testX11CapturesAMonitorOfTheRootWindowWithXShm :: proc(t: ^testing.T) {
 	frame: X11Frame
 	assert(x11Grab(&capture, &frame) == .Frame, "a frame of the right monitor")
 	assert(frame.format == .BGRX, fmt.tprintf("want BGRx, got %v", frame.format))
-	assert(frame.width == 640 && frame.height == 480, fmt.tprintf("want 640x480, got %dx%d", frame.width, frame.height))
+	assert(
+		frame.width == 640 && frame.height == 480,
+		fmt.tprintf("want 640x480, got %dx%d", frame.width, frame.height),
+	)
 	assert(frame.stride >= 640 * 4, "the stride covers a row")
-	assert(pixelAt(frame, 10, 10) == BLUE, fmt.tprintf("want blue, got %06x", pixelAt(frame, 10, 10)))
-	assert(pixelAt(frame, 60 + 25, 100 + 20) == GREEN, fmt.tprintf("want the green square, got %06x", pixelAt(frame, 85, 120)))
+	assert(
+		pixelAt(frame, 10, 10) == BLUE,
+		fmt.tprintf("want blue, got %06x", pixelAt(frame, 10, 10)),
+	)
+	assert(
+		pixelAt(frame, 60 + 25, 100 + 20) == GREEN,
+		fmt.tprintf("want the green square, got %06x", pixelAt(frame, 85, 120)),
+	)
 	assert(pixelAt(frame, 639, 479) == BLUE, "the last pixel is the right monitor's")
 
 	// A change on screen shows in the next grab.
 	fill(&test, RED, 640, 0, 20, 20)
 	assert(x11Grab(&capture, &frame) == .Frame, "a second frame")
-	assert(pixelAt(frame, 5, 5) == RED, fmt.tprintf("want the new red corner, got %06x", pixelAt(frame, 5, 5)))
+	assert(
+		pixelAt(frame, 5, 5) == RED,
+		fmt.tprintf("want the new red corner, got %06x", pixelAt(frame, 5, 5)),
+	)
 
 	// The whole root.
 	whole: X11Capture
 	length, ok = x11Open(&whole, test.name, {}, false, message[:])
 	assert(ok, fmt.tprintf("x11Open of the root failed: %s", string(message[:length])))
 	defer x11Close(&whole)
-	assert(x11Rect(&whole) == X11Rect{0, 0, 1280, 480}, fmt.tprintf("want the root, got %v", x11Rect(&whole)))
+	assert(
+		x11Rect(&whole) == X11Rect{0, 0, 1280, 480},
+		fmt.tprintf("want the root, got %v", x11Rect(&whole)),
+	)
 	assert(x11Grab(&whole, &frame) == .Frame, "a frame of the root")
 	assert(pixelAt(frame, 100, 100) == RED && pixelAt(frame, 1000, 300) == BLUE, "both monitors")
 }

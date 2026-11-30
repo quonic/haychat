@@ -48,11 +48,11 @@ videoScreenDefaultBackend :: proc() -> VideoScreenBackend {
 // frame. reason is in the temp allocator.
 videoScreenPortalAvailable :: proc(busAddress := "") -> (available: bool, reason: string) {
 	if !screencast.pipewireLoad() {
-		return false, strings_clone_temp(screencast.pipewireLoadError())
+		return false, cloneTemp(screencast.pipewireLoadError())
 	}
 	info := screencast.portalQuery(busAddress)
 	if !info.available {
-		return false, strings_clone_temp(screencast.PortalInfo_message(&info))
+		return false, cloneTemp(screencast.PortalInfo_message(&info))
 	}
 	return true, ""
 }
@@ -70,7 +70,7 @@ videoScreenX11Available :: proc() -> (available: bool, reason: string) {
 }
 
 @(private = "file")
-strings_clone_temp :: proc(text: string) -> string {
+cloneTemp :: proc(text: string) -> string {
 	copied := make([]u8, len(text), context.temp_allocator)
 	copy(copied, text)
 	return string(copied)
@@ -220,15 +220,20 @@ videoOpenScreenPortal :: proc(
 		case .Cancelled:
 			openStatus = .Cancelled
 		}
-		VideoScreenOpenResult_fail(result, openStatus, screencast.PortalSession_message(&state.session))
+		VideoScreenOpenResult_fail(
+			result,
+			openStatus,
+			screencast.PortalSession_message(&state.session),
+		)
 		screencast.portalClose(&state.session)
 		free(state, allocator)
 		return {}, false
 	}
-	result.restoreLength = copy(
-		result.restoreBuffer[:],
-		screencast.PortalSession_restoreToken(&state.session),
-	)
+	// A token too long to keep is dropped whole, never truncated.
+	if token := screencast.PortalSession_restoreToken(&state.session);
+	   len(token) <= VIDEO_SCREEN_RESTORE_TOKEN_MAX {
+		result.restoreLength = copy(result.restoreBuffer[:], token)
+	}
 	switch state.session.sourceType {
 	case .Monitor:
 		result.sourceType = .Monitor
@@ -259,7 +264,10 @@ videoOpenScreenPortal :: proc(
 	state.stream = stream
 
 	// The first picture, so the encoder opens at the stream's size.
-	timeout := options.firstFrameTimeoutMS > 0 ? options.firstFrameTimeoutMS : VIDEO_SCREEN_FIRST_FRAME_TIMEOUT_MS
+	timeout := options.firstFrameTimeoutMS
+	if timeout <= 0 {
+		timeout = VIDEO_SCREEN_FIRST_FRAME_TIMEOUT_MS
+	}
 	started := time.tick_now()
 	for !state.hasFrame {
 		if time.duration_milliseconds(time.tick_since(started)) >= f64(timeout) {
@@ -273,7 +281,11 @@ videoOpenScreenPortal :: proc(
 			return {}, false
 		}
 		if !screencast.PortalSession_poll(&state.session, 0) {
-			VideoScreenOpenResult_fail(result, .Failed, screencast.PortalSession_message(&state.session))
+			VideoScreenOpenResult_fail(
+				result,
+				.Failed,
+				screencast.PortalSession_message(&state.session),
+			)
 			videoScreenPortalClose(state)
 			return {}, false
 		}
@@ -285,7 +297,11 @@ videoOpenScreenPortal :: proc(
 		case .NoFrame:
 		case .Ended:
 			_ = VideoScreenPortalSource_streamEnded(state)
-			VideoScreenOpenResult_fail(result, .Failed, string(state.errorBuffer[:state.errorLength]))
+			VideoScreenOpenResult_fail(
+				result,
+				.Failed,
+				string(state.errorBuffer[:state.errorLength]),
+			)
 			videoScreenPortalClose(state)
 			return {}, false
 		}

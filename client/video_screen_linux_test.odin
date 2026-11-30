@@ -34,7 +34,11 @@ screenTestPrerequisite :: proc(t: ^testing.T, available: bool, what: string) -> 
 	if os.get_env(SCREEN_TEST_REQUIRE_ENV, context.temp_allocator) == "1" {
 		testing.fail_now(t, fmt.tprintf("%s is required (%s=1)", what, SCREEN_TEST_REQUIRE_ENV))
 	}
-	log.warnf("skipped: %s is not available (set %s=1 to require it)", what, SCREEN_TEST_REQUIRE_ENV)
+	log.warnf(
+		"skipped: %s is not available (set %s=1 to require it)",
+		what,
+		SCREEN_TEST_REQUIRE_ENV,
+	)
 	return false
 }
 
@@ -44,7 +48,12 @@ ScreenTestX :: struct {
 	CloseDisplay:  proc "c" (display: rawptr) -> c.int,
 	DefaultScreen: proc "c" (display: rawptr) -> c.int,
 	RootWindow:    proc "c" (display: rawptr, screen: c.int) -> c.ulong,
-	CreateGC:      proc "c" (display: rawptr, drawable: c.ulong, mask: c.ulong, values: rawptr) -> rawptr,
+	CreateGC:      proc "c" (
+		display: rawptr,
+		drawable: c.ulong,
+		mask: c.ulong,
+		values: rawptr,
+	) -> rawptr,
 	FreeGC:        proc "c" (display: rawptr, gc: rawptr) -> c.int,
 	SetForeground: proc "c" (display: rawptr, gc: rawptr, pixel: c.ulong) -> c.int,
 	FillRectangle: proc "c" (
@@ -90,7 +99,18 @@ screenTestStartXvfb :: proc(t: ^testing.T, test: ^ScreenTestDisplay) -> bool {
 	assert(number != 0, "no free X display number between :200 and :248")
 	test.name = fmt.aprintf(":%d", number)
 	process, err := os.process_start(
-		{command = {"/usr/bin/Xvfb", test.name, "-screen", "0", "640x480x24", "-nolisten", "tcp", "-noreset"}},
+		{
+			command = {
+				"/usr/bin/Xvfb",
+				test.name,
+				"-screen",
+				"0",
+				"640x480x24",
+				"-nolisten",
+				"tcp",
+				"-noreset",
+			},
+		},
 	)
 	assert(err == nil, "Xvfb did not start")
 	test.xvfb = process
@@ -126,7 +146,15 @@ screenTestStopXvfb :: proc(test: ^ScreenTestDisplay) {
 screenTestFill :: proc(test: ^ScreenTestDisplay, color: c.ulong, x, y, width, height: int) {
 	gc := test.x.CreateGC(test.display, test.root, 0, nil)
 	_ = test.x.SetForeground(test.display, gc, color)
-	_ = test.x.FillRectangle(test.display, test.root, gc, c.int(x), c.int(y), c.uint(width), c.uint(height))
+	_ = test.x.FillRectangle(
+		test.display,
+		test.root,
+		gc,
+		c.int(x),
+		c.int(y),
+		c.uint(width),
+		c.uint(height),
+	)
 	_ = test.x.FreeGC(test.display, gc)
 	_ = test.x.Sync(test.display, false)
 }
@@ -150,8 +178,18 @@ testVideoScreenX11SourceFeedsTheEncoder :: proc(t: ^testing.T) {
 		{displayName = test.name, rect = {320, 0, 320, 480}, fps = 30, paced = true},
 		&result,
 	)
-	assert(ok, fmt.tprintf("expected the X11 source, got %v: %s", result.status, VideoScreenOpenResult_error(&result)))
-	assert(source.width == 320 && source.height == 480 && source.fps == 30, "the monitor's size and rate")
+	assert(
+		ok,
+		fmt.tprintf(
+			"expected the X11 source, got %v: %s",
+			result.status,
+			VideoScreenOpenResult_error(&result),
+		),
+	)
+	assert(
+		source.width == 320 && source.height == 480 && source.fps == 30,
+		"the monitor's size and rate",
+	)
 	assert(result.sourceType == .Monitor && !result.cursorEmbedded, "a monitor, no cursor asked")
 
 	frame: VideoSourceFrame
@@ -203,14 +241,23 @@ testVideoScreenX11SourceFeedsTheEncoder :: proc(t: ^testing.T) {
 		{displayName = test.name, rect = {320, 0, 320, 480}, fps = 30},
 		&result,
 	)
-	assert(unpacedOK, fmt.tprintf("expected the unpaced source: %s", VideoScreenOpenResult_error(&result)))
+	assert(
+		unpacedOK,
+		fmt.tprintf("expected the unpaced source: %s", VideoScreenOpenResult_error(&result)),
+	)
 	store: VideoFrameStore
 	VideoFrameStore_init(&store)
 	defer VideoFrameStore_destroy(&store)
 	key := VideoStreamKey{roomID = 1, userID = 1, kind = .Screen}
 	loopback: VideoLoopback
 	assert(
-		VideoLoopback_open(&loopback, {kind = .Screen, targetKbps = 800, threads = 1}, unpaced, &store, key),
+		VideoLoopback_open(
+			&loopback,
+			{kind = .Screen, targetKbps = 800, threads = 1},
+			unpaced,
+			&store,
+			key,
+		),
 		"expected the loopback",
 	)
 	defer VideoLoopback_close(&loopback)
@@ -225,9 +272,15 @@ testVideoScreenX11SourceFeedsTheEncoder :: proc(t: ^testing.T) {
 	assert(reader != nil, "a decoded picture in the store")
 	defer VideoFrameSlot_release(reader)
 	decoded, _ := VideoFrameSlot_latest(reader)
-	assert(decoded != nil && decoded.width == 320 && decoded.height == 480, "decoded at the monitor's size")
+	assert(
+		decoded != nil && decoded.width == 320 && decoded.height == 480,
+		"decoded at the monitor's size",
+	)
 	decodedBlue := int(decoded.planes[0][300 * decoded.strides[0] + 100])
-	assert(abs(decodedBlue - 41) <= 8, fmt.tprintf("want blue through VP9, got luma %d", decodedBlue))
+	assert(
+		abs(decodedBlue - 41) <= 8,
+		fmt.tprintf("want blue through VP9, got luma %d", decodedBlue),
+	)
 }
 
 @(test)
@@ -238,7 +291,10 @@ testVideoScreenX11SourceRefusesAMonitorOffTheScreen :: proc(t: ^testing.T) {
 	}
 	defer screenTestStopXvfb(&test)
 	result: VideoScreenOpenResult
-	_, ok := videoOpenScreenX11({displayName = test.name, rect = {400, 0, 640, 480}, fps = 15}, &result)
+	_, ok := videoOpenScreenX11(
+		{displayName = test.name, rect = {400, 0, 640, 480}, fps = 15},
+		&result,
+	)
 	assert(!ok && result.status == .Failed, "a rectangle past the screen is refused")
 	assert(
 		strings.contains(VideoScreenOpenResult_error(&result), "outside"),
@@ -255,7 +311,8 @@ screenTestPortalReady :: proc(t: ^testing.T) -> bool {
 	if !loaded {
 		log.warnf("screen capture wrapper: %s", screencast.pipewireLoadError())
 	}
-	return screenTestPrerequisite(t, loaded, "libhaychat-screencast.so (HAYCHAT_SCREENCAST_LIBRARY)")
+	what := "libhaychat-screencast.so (HAYCHAT_SCREENCAST_LIBRARY)"
+	return screenTestPrerequisite(t, loaded, what)
 }
 
 // screen:portal's open: the portal's answers reach the result (restore token, source type,
@@ -275,13 +332,23 @@ testVideoScreenPortalOpenReportsThePortalAndAStreamWithoutPictures :: proc(t: ^t
 
 	result: VideoScreenOpenResult
 	_, opened := videoOpenScreenPortal(
-		{busAddress = bus.address, persist = true, restoreToken = "old-token", fps = 15, paced = true, firstFrameTimeoutMS = 300},
+		{
+			busAddress = bus.address,
+			persist = true,
+			restoreToken = "old-token",
+			fps = 15,
+			paced = true,
+			firstFrameTimeoutMS = 300,
+		},
 		&result,
 	)
 	assert(!opened && result.status == .Failed, fmt.tprintf("want Failed, got %v", result.status))
 	assert(
 		strings.contains(VideoScreenOpenResult_error(&result), "no picture"),
-		fmt.tprintf("want the missing picture as the reason, got %q", VideoScreenOpenResult_error(&result)),
+		fmt.tprintf(
+			"want the missing picture as the reason, got %q",
+			VideoScreenOpenResult_error(&result),
+		),
 	)
 	assert(VideoScreenOpenResult_restoreToken(&result) == "token-1", "the new token is reported")
 	assert(result.sourceType == .Window && result.cursorEmbedded, "a window, cursor embedded")
@@ -289,7 +356,8 @@ testVideoScreenPortalOpenReportsThePortalAndAStreamWithoutPictures :: proc(t: ^t
 	assert(portalmock.Record_restoreToken(&record) == "old-token", "the saved token was sent")
 	assert(record.openRemoteCalls == 1, "the remote went to the stream")
 	start := time.tick_now()
-	for portalmock.snapshot(&bus).sessionCloseCalls == 0 && time.tick_since(start) < 3 * time.Second {
+	for portalmock.snapshot(&bus).sessionCloseCalls == 0 &&
+	    time.tick_since(start) < 3 * time.Second {
 		time.sleep(5 * time.Millisecond)
 	}
 	assert(portalmock.snapshot(&bus).sessionCloseCalls == 1, "the failed share closes its session")
@@ -308,7 +376,10 @@ testVideoScreenPortalOpenReportsACancelledPicker :: proc(t: ^testing.T) {
 	defer portalmock.stop(&bus)
 	result: VideoScreenOpenResult
 	_, opened := videoOpenScreenPortal({busAddress = bus.address, persist = true}, &result)
-	assert(!opened && result.status == .Cancelled, fmt.tprintf("want Cancelled, got %v", result.status))
+	assert(
+		!opened && result.status == .Cancelled,
+		fmt.tprintf("want Cancelled, got %v", result.status),
+	)
 	assert(VideoScreenOpenResult_restoreToken(&result) == "", "no token from a cancelled share")
 }
 
@@ -328,7 +399,10 @@ screenTestCancelOpen :: proc(data: rawptr) {
 	context.temp_allocator = runtime.default_temp_allocator(&temp)
 	run := (^ScreenTestCancel)(data)
 	source: VideoSource
-	source, run.opened = videoOpenScreenPortal({busAddress = run.address, cancel = &run.cancel}, &run.result)
+	source, run.opened = videoOpenScreenPortal(
+		{busAddress = run.address, cancel = &run.cancel},
+		&run.result,
+	)
 	if run.opened {
 		VideoSource_close(&source)
 	}
@@ -356,5 +430,8 @@ testVideoScreenPortalOpenCancelsWhileWaitingForThePicture :: proc(t: ^testing.T)
 	sync.atomic_store(&run.cancel, true)
 	thread.join(worker)
 	thread.destroy(worker)
-	assert(!run.opened && run.result.status == .Cancelled, fmt.tprintf("want Cancelled, got %v", run.result.status))
+	assert(
+		!run.opened && run.result.status == .Cancelled,
+		fmt.tprintf("want Cancelled, got %v", run.result.status),
+	)
 }

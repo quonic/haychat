@@ -25,7 +25,11 @@ videoOpenScreenPortal :: proc(
 	ok: bool,
 ) {
 	result^ = {}
-	VideoScreenOpenResult_fail(result, .Unavailable, "the screen sharing portal exists only on Linux")
+	VideoScreenOpenResult_fail(
+		result,
+		.Unavailable,
+		"the screen sharing portal exists only on Linux",
+	)
 	return {}, false
 }
 

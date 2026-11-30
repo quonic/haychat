@@ -15,8 +15,9 @@ import "core:time"
 
 VIDEO_SCREEN_CHECK_FLAG :: "--screen-check"
 VIDEO_SCREEN_CHECK_USAGE ::
-	"usage: client --screen-check [SPEC] [--frames N] [--seconds S] [--bmp PATH] [--probe X,Y]...\n" +
-	"                             [--bus ADDRESS] [--restore-token TOKEN] [--persist]\n" +
+	"usage: client --screen-check [SPEC] [--frames N] [--seconds S] [--bmp PATH]\n" +
+	"                             [--probe X,Y]... [--bus ADDRESS] [--restore-token TOKEN]\n" +
+	"                             [--persist]\n" +
 	"                             [--monitors-only] [--no-cursor] [--list]\n" +
 	"  SPEC             screen:portal[@FPS] or screen:x11[:INDEX][@FPS] (default: this\n" +
 	"                   session's backend at 15 fps)\n" +
@@ -271,7 +272,14 @@ videoScreenCheckMain :: proc(args: []string) -> int {
 	strings.write_string(&builder, `],"probes":[`)
 	for probe, index in probes[:probeCount] {
 		rgb := probe.found ? fmt.tprintf(`"%06x"`, probe.rgb) : "null"
-		fmt.sbprintf(&builder, `%s{{"x":%d,"y":%d,"rgb":%s}}`, index > 0 ? "," : "", probe.x, probe.y, rgb)
+		fmt.sbprintf(
+			&builder,
+			`%s{{"x":%d,"y":%d,"rgb":%s}}`,
+			index > 0 ? "," : "",
+			probe.x,
+			probe.y,
+			rgb,
+		)
 	}
 	fmt.sbprintf(&builder, `],"ended":%q}}`, endReason)
 	fmt.println(strings.to_string(builder))

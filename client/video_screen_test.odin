@@ -12,11 +12,17 @@ import "core:testing"
 testVideoParseScreenSpecs :: proc(t: ^testing.T) {
 	spec, ok := videoParseSourceSpec("screen:portal")
 	assert(ok && spec.kind == .ScreenPortal, "expected the portal spec")
-	assert(spec.fps == VIDEO_SCREEN_FPS_DEFAULT, fmt.tprintf("want the default rate, got %d", spec.fps))
+	assert(
+		spec.fps == VIDEO_SCREEN_FPS_DEFAULT,
+		fmt.tprintf("want the default rate, got %d", spec.fps),
+	)
 	spec, ok = videoParseSourceSpec("screen:portal@30")
 	assert(ok && spec.kind == .ScreenPortal && spec.fps == 30, "expected the portal at 30 fps")
 	spec, ok = videoParseSourceSpec("screen:x11")
-	assert(ok && spec.kind == .ScreenX11 && spec.display == -1, "expected X11 on the primary display")
+	assert(
+		ok && spec.kind == .ScreenX11 && spec.display == -1,
+		"expected X11 on the primary display",
+	)
 	spec, ok = videoParseSourceSpec("screen:x11:1@5")
 	assert(
 		ok && spec.kind == .ScreenX11 && spec.display == 1 && spec.fps == 5,
@@ -62,7 +68,10 @@ testVideoScreenPickMonitor :: proc(t: ^testing.T) {
 testVideoScreenConfigKeysDefaultAndValidate :: proc(t: ^testing.T) {
 	config: Config
 	settings := Config_videoScreenSettings(config)
-	assert(settings == VIDEO_SCREEN_DEFAULT_SETTINGS, fmt.tprintf("want the defaults, got %v", settings))
+	assert(
+		settings == VIDEO_SCREEN_DEFAULT_SETTINGS,
+		fmt.tprintf("want the defaults, got %v", settings),
+	)
 	assert(settings.resolution == .P1080 && settings.fps == 15, "1080p at 15 fps by default")
 
 	data := `{"video_screen_resolution": "4k", "video_screen_fps": 7}`
@@ -70,9 +79,17 @@ testVideoScreenConfigKeysDefaultAndValidate :: proc(t: ^testing.T) {
 	defer Config_deinit(&config)
 	assert(err == nil, fmt.tprintf("expected the config to load, got %v", err))
 	settings = Config_videoScreenSettings(config)
-	assert(settings == VIDEO_SCREEN_DEFAULT_SETTINGS, fmt.tprintf("unknown values are the defaults, got %v", settings))
+	assert(
+		settings == VIDEO_SCREEN_DEFAULT_SETTINGS,
+		fmt.tprintf("unknown values are the defaults, got %v", settings),
+	)
 
-	for name, resolution in ([VideoScreenResolution]string{.P720 = "720p", .P1080 = "1080p", .Native = "native"}) {
+	names := [VideoScreenResolution]string {
+		.P720   = "720p",
+		.P1080  = "1080p",
+		.Native = "native",
+	}
+	for name, resolution in names {
 		parsed, ok := videoScreenResolutionParse(name)
 		assert(ok && parsed == resolution, fmt.tprintf("expected %q to parse", name))
 		assert(videoScreenResolutionName(resolution) == name, "names round trip")
@@ -140,7 +157,10 @@ testVideoScreenRestoreTokenIsKeptPerServer :: proc(t: ^testing.T) {
 	data, marshalErr := json.marshal(config)
 	defer delete(data)
 	assert(marshalErr == nil, "expected the config to marshal")
-	assert(strings.contains(string(data), `"video_screen_restore_token":"3f2c-77aa-token"`), string(data))
+	assert(
+		strings.contains(string(data), `"video_screen_restore_token":"3f2c-77aa-token"`),
+		string(data),
+	)
 	loaded: Config
 	defer Config_deinit(&loaded)
 	assert(json.unmarshal(data, &loaded) == nil, "expected the config to load")
