@@ -111,6 +111,9 @@ State :: struct {
 	// Voice rooms (voice_state.odin): the session status, the participant lists, and the
 	// running engine.
 	voice:                          ClientVoiceState,
+	// Video in voice rooms (video_state.odin, #207): the video session while voice is joined,
+	// local streams, the room's streams and this client's subscriptions, the frame store.
+	video:                          ClientVideoState,
 	// The Settings → Voice section (voice_settings.odin): device lists and the microphone
 	// test, held only while the section is shown.
 	voicePanel:                     VoiceSettingsPanel,
@@ -318,6 +321,7 @@ State_deinit :: proc(state: ^State) {
 	State_deinitRegistration(state)
 	ServerSettingsForm_deinit(&state.serverSettings)
 	ClientVoiceState_deinit(&state.voice)
+	ClientVideoState_deinit(&state.video)
 	VoiceSettingsPanel_deinit(&state.voicePanel)
 	ContextMenuState_deinit(&state.contextMenu)
 	State_e2eeDeinit(state)

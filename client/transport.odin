@@ -9,9 +9,9 @@ import "core:time"
 import "vendor:ENet"
 
 // ENet channel 1 carries every control packet (the handshake and all CBOR traffic); channel
-// 2 is reserved for voice datagrams, channel 3 for video fragments (protocol 36, nothing sends
-// or reads them yet: they are counted as WrongChannel) and channel 5 for attachment chunks
-// (protocol 26). The host allocates channels 0..5, matching the server.
+// 2 is reserved for voice datagrams, channel 3 for video fragments (protocol 36,
+// video_network.odin) and channel 5 for attachment chunks (protocol 26). The host allocates
+// channels 0..5, matching the server.
 STARTUP_AUTH_CHANNEL_CHAT :: u8(1)
 STARTUP_AUTH_CHANNEL_VOICE :: u8(2)
 STARTUP_AUTH_CHANNEL_VIDEO :: u8(3)
@@ -160,6 +160,18 @@ ClientTransportRuntimeEventKind :: enum {
 	// ServerAdminRoomLogStatus (roomLogStatus, rooms owned). AdminActionResult carries roomID
 	// for a TruncateRoomLog.
 	RoomLogStatusReceived,
+	// Video (protocol 36, #207, video_state.odin). VideoStreamsReceived is ServerVideoStreams:
+	// roomID and the full list in videoStreams (owned). VideoStartRejected and VideoStreamEnded
+	// carry roomID, videoKind and the server's reason in message. VideoKeyframeRequested is
+	// ServerVideoKeyframeRequest (roomID, videoKind). VideoBitrateReceived is ServerVideoBitrate
+	// in videoBitrate. VideoSettingsChanged is ServerVideoSettings in videoSettings, which
+	// Connected also carries (ServerAuthSuccess.video). Fragments are never runtime events.
+	VideoStreamsReceived,
+	VideoStartRejected,
+	VideoStreamEnded,
+	VideoKeyframeRequested,
+	VideoBitrateReceived,
+	VideoSettingsChanged,
 }
 
 ClientTransportRuntimeEvent :: struct {
@@ -283,6 +295,11 @@ ClientTransportRuntimeEvent :: struct {
 	adminRoomChange:           common.AdminRoomChange,
 	// Protocol 35.
 	roomLogStatus:             common.ServerAdminRoomLogStatusPayload,
+	// Protocol 36.
+	videoStreams:              [dynamic]common.VideoStreamInfo,
+	videoKind:                 common.VideoStreamKind,
+	videoBitrate:              common.ServerVideoBitratePayload,
+	videoSettings:             common.VideoSettings,
 }
 
 ClientServerTransport :: struct {
@@ -354,6 +371,14 @@ ClientServerTransport :: struct {
 	// Protocol 26 (attachment_transfer.odin): the transfer worker this server's attachment
 	// answers and chunks go to, set and cleared under the worker lock; nil drops them.
 	transfers:                 ^ClientTransferWorker,
+	// Protocol 36 (video_network.odin): the video session that receives this server's channel 3
+	// fragments and sends on it, set and cleared by the UI thread under the worker lock; its
+	// datagram counters (never reset); the test fault hook (HAYCHAT_TEST_FAULTS builds).
+	video:                     ClientTransportVideoBinding,
+	videoStats:                ClientVideoNetworkStats,
+	videoFaults:               ClientVideoFaults,
+	// The server's video settings from ServerAuthSuccess (protocol 36).
+	authenticatedVideo:        common.VideoSettings,
 }
 
 ClientServerTransport_setLastError :: proc(transport: ^ClientServerTransport, message: string) {
@@ -402,6 +427,7 @@ ClientServerTransport_clearSessionRuntimeState :: proc(transport: ^ClientServerT
 	transport.authenticatedRegistrationMode = {}
 	transport.authenticatedIsRestricted = false
 	transport.authenticatedAttachments = {}
+	transport.authenticatedVideo = {}
 	transport.registerInFlight = false
 	transport.registrationPending = false
 	delete(transport.registrationRefusal)
@@ -517,6 +543,7 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	common.ServerAdminAttachmentUsagePayload_deinit(&event.attachmentUsage)
 	common.ServerAdminAttachmentRemovalsPayload_deinit(&event.attachmentRemovals)
 	common.ServerAdminRoomLogStatusPayload_deinit(&event.roomLogStatus)
+	delete(event.videoStreams)
 	wipeString(event.messageEdit.content)
 	common.MessageEdit_deinit(&event.messageEdit)
 	common.MessageDeletion_deinit(&event.messageDeletion)
@@ -986,6 +1013,7 @@ ClientServerTransport_takeAuthSuccess :: proc(
 	transport.authenticatedRegistrationMode = authSuccess.registrationMode
 	transport.authenticatedIsRestricted = authSuccess.isRestricted
 	transport.authenticatedAttachments = authSuccess.attachments
+	transport.authenticatedVideo = authSuccess.video
 }
 
 ClientServerTransport_buildEncryptedPacketBytes :: proc(
@@ -1701,6 +1729,119 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				roomID = payload.roomId,
 				senderID = payload.senderId,
 				voiceKey = payload,
+			},
+			true
+
+	// Protocol 36: video control (video_state.odin).
+	case .ServerVideoStreams:
+		payload: common.ServerVideoStreamsPayload
+		// Fixed-size byte fields decode through CBOR's temporary allocator: the heap here, as on
+		// the server.
+		valid :=
+			cbor.unmarshal(innerPacket.payload, &payload, temp_allocator = context.allocator) ==
+			nil
+		valid = valid && payload.roomId > 0
+		for stream in payload.streams {
+			valid =
+				valid &&
+				stream.userId > 0 &&
+				common.videoStreamKindIsKnown(stream.kind) &&
+				common.videoCodecIsKnown(stream.codec)
+		}
+		if !valid {
+			common.ServerVideoStreamsPayload_deinit(&payload)
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid video streams payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .VideoStreamsReceived,
+				serverID = transport.serverID,
+				roomID = payload.roomId,
+				videoStreams = payload.streams,
+			},
+			true
+
+	case .ServerVideoStartRejected, .ServerVideoStreamEnded:
+		payload: common.ServerVideoStartRejectedPayload
+		#assert(
+			size_of(common.ServerVideoStartRejectedPayload) ==
+			size_of(common.ServerVideoStreamEndedPayload),
+		)
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil ||
+		   !common.videoStreamKindIsKnown(payload.kind) {
+			common.ServerVideoStartRejectedPayload_deinit(&payload)
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid video stream end payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = innerPacket.messageType == .ServerVideoStreamEnded \
+					? .VideoStreamEnded \
+					: .VideoStartRejected,
+				serverID = transport.serverID,
+				roomID = payload.roomId,
+				videoKind = payload.kind,
+				message = payload.reason,
+			},
+			true
+
+	case .ServerVideoKeyframeRequest:
+		payload: common.ServerVideoKeyframeRequestPayload
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil ||
+		   !common.videoStreamKindIsKnown(payload.kind) {
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid video keyframe request payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .VideoKeyframeRequested,
+				serverID = transport.serverID,
+				roomID = payload.roomId,
+				videoKind = payload.kind,
+			},
+			true
+
+	case .ServerVideoBitrate:
+		payload: common.ServerVideoBitratePayload
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil ||
+		   !common.videoStreamKindIsKnown(payload.kind) ||
+		   payload.targetKbps < 0 {
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid video bitrate payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .VideoBitrateReceived,
+				serverID = transport.serverID,
+				roomID = payload.roomId,
+				videoKind = payload.kind,
+				videoBitrate = payload,
+			},
+			true
+
+	case .ServerVideoSettings:
+		payload: common.ServerVideoSettingsPayload
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil ||
+		   !common.videoSettingsAreValid(payload.settings) {
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid video settings payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .VideoSettingsChanged,
+				serverID = transport.serverID,
+				videoSettings = payload.settings,
 			},
 			true
 
@@ -2494,7 +2635,7 @@ ClientServerTransport_serviceEstablishedSession :: proc(
 	ClientTransportRuntimeEvent,
 	bool,
 ) {
-	for _ in 0 ..< CLIENT_VOICE_DATAGRAMS_PER_SERVICE {
+	for _ in 0 ..< CLIENT_VOICE_DATAGRAMS_PER_SERVICE + CLIENT_VIDEO_DATAGRAMS_PER_SERVICE {
 		event: ENet.Event
 		eventResult := ENet.host_service(transport.enetHost, &event, 0)
 		if eventResult < 0 {
@@ -2509,6 +2650,13 @@ ClientServerTransport_serviceEstablishedSession :: proc(
 			switch clientReceiveChannel(event.channelID) {
 			case .Voice:
 				ClientServerTransport_receiveVoiceDatagram(
+					transport,
+					event.packet.data[:event.packet.dataLength],
+				)
+				ENet.packet_destroy(event.packet)
+				continue
+			case .Video:
+				ClientServerTransport_receiveVideoDatagram(
 					transport,
 					event.packet.data[:event.packet.dataLength],
 				)
@@ -2566,6 +2714,7 @@ ClientServerTransport_serviceEstablishedSession :: proc(
 ClientReceiveChannel :: enum u8 {
 	Control,
 	Voice,
+	Video,
 	File,
 	Other,
 }
@@ -2576,6 +2725,8 @@ clientReceiveChannel :: proc(channelID: u8) -> ClientReceiveChannel {
 		return .Control
 	case STARTUP_AUTH_CHANNEL_VOICE:
 		return .Voice
+	case STARTUP_AUTH_CHANNEL_VIDEO:
+		return .Video
 	case STARTUP_AUTH_CHANNEL_FILE:
 		return .File
 	}
@@ -2595,6 +2746,8 @@ ClientServerTransport_acceptReceiveChannel :: proc(
 		return true
 	case .Voice, .File:
 		transport.voiceStats.receiveDropped[.BeforeSession] += 1
+	case .Video:
+		transport.videoStats.receiveDropped[.BeforeSession] += 1
 	case .Other:
 		transport.voiceStats.receiveDropped[.WrongChannel] += 1
 	}

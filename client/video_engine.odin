@@ -231,6 +231,10 @@ VideoSender :: struct {
 	paused:           bool,
 	keyframeWanted:   bool,
 	stopping:         bool,
+	// Set by the capture thread when the source ended (EndOfStream) or failed (Error); the
+	// owner ends the stream (VideoSender_captureEnded).
+	captureEnded:     bool,
+	captureFailed:    bool,
 	stats:            VideoSenderStats,
 	captureThread:    ^thread.Thread,
 	encodeThread:     ^thread.Thread,
@@ -383,6 +387,12 @@ VideoSender_setPaused :: proc(sender: ^VideoSender, paused: bool) {
 
 VideoSender_requestKeyframe :: proc(sender: ^VideoSender) {
 	sync.atomic_store(&sender.keyframeWanted, true)
+}
+
+// Whether the capture thread stopped because its source ended or failed (the reason of a
+// failure is VideoSender_lastError). Any thread.
+VideoSender_captureEnded :: proc(sender: ^VideoSender) -> (ended: bool, failed: bool) {
+	return sync.atomic_load(&sender.captureEnded), sync.atomic_load(&sender.captureFailed)
 }
 
 VideoSender_stats :: proc(sender: ^VideoSender) -> VideoSenderStats {
@@ -636,9 +646,14 @@ videoSenderCaptureThread :: proc(data: rawptr) {
 	for !sync.atomic_load(&sender.stopping) {
 		switch VideoSender_captureOnce(sender, VIDEO_THREAD_POLL_MS) {
 		case .Captured, .RateLimited, .Paused, .NoFrame:
-		case .EndOfStream, .Error:
+		case .EndOfStream:
 			// The encode thread drains what is in the mailbox; the stream stays open until
-			// stopped (V-D ends it and says why).
+			// stopped (the owner ends it and says why: VideoSender_captureEnded).
+			sync.atomic_store(&sender.captureEnded, true)
+			return
+		case .Error:
+			sync.atomic_store(&sender.captureFailed, true)
+			sync.atomic_store(&sender.captureEnded, true)
 			return
 		}
 	}

@@ -1,0 +1,1080 @@
+package client
+
+// Video state and actions (#89 design 1, 3, 8.3, 9.2, V5, V9, V11, #207). The UI thread owns
+// all of it. Video lives inside voice (V9): the video session (video_network.odin) exists while
+// this client is joined to a room's voice, and only voice participants send or watch.
+//
+//   Local streams (camera, screen), per kind:
+//     Off ──State_videoStart*──▶ (no voice yet: wanted, opens on the join)
+//         ──source opened──▶ Starting (ClientVideoStart sent, the sender paused)
+//         ──ServerVideoBitrate──▶ Live (target, caps, paused as the server says)
+//     Starting/Live ──State_videoStop / ServerVideoStreamEnded / StartRejected / the source
+//         ended──▶ Off (wanted cleared; the server's reason in lastError)
+//     Starting/Live ──voice lost (a reconnect)──▶ wanted, reopened with a new streamSessionId
+//         after the re-join (design 1); leaving voice clears the wants.
+//   A screen share on the Wayland portal opens off the UI thread (Opening) because the desktop's
+//   picker blocks; a cancelled picker is not an error.
+//
+//   Remote streams: ServerVideoStreams is the full list of the voice room's streams and the
+//   source of truth; this client's subscriptions follow it. Cameras start at Low (V5, the
+//   server's default; with video_receive_cameras off this client asks for Off), screens at Off
+//   until State_videoWatch. State_videoSetWanted (the placement layer, V-E) is debounced
+//   VIDEO_WANTED_DEBOUNCE_MS before it reaches the server; while State_videoSetViewing names
+//   another room than the voice room, every Low or Full subscription is sent as Paused (V11).
+
+import "../common"
+import "core:fmt"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "vpx"
+
+VIDEO_WANTED_DEBOUNCE_MS :: 500
+VIDEO_TEMPORAL_LAYERS_SENT :: VIDEO_DEFAULT_TEMPORAL_LAYERS
+
+VIDEO_NOT_IN_VOICE_MESSAGE :: "Join this room's voice to share video"
+VIDEO_SCREEN_UNAVAILABLE_MESSAGE :: "Screen sharing is not available on this system"
+VIDEO_SOURCE_ENDED_MESSAGE :: "The video source stopped"
+VIDEO_EXHAUSTED_MESSAGE :: "The stream ran out of frame numbers"
+VIDEO_CAMERA_OFF_MESSAGE :: "Camera video is turned off on this server"
+VIDEO_SCREEN_OFF_MESSAGE :: "Screen sharing is turned off on this server"
+VIDEO_NO_CAMERA_PERMISSION_MESSAGE :: "You may not share your camera in this room"
+VIDEO_NO_SCREEN_PERMISSION_MESSAGE :: "You may not share your screen in this room"
+
+VideoLocalStatus :: enum u8 {
+	Off,
+	Opening, // the screen portal's picker is open (a thread waits for it)
+	Starting, // ClientVideoStart sent; nothing goes out before ServerVideoBitrate
+	Live,
+}
+
+// A screen source opened off the UI thread (the portal blocks while its picker is open).
+VideoScreenOpener :: struct {
+	thread:       ^thread.Thread,
+	done:         bool,
+	cancel:       bool,
+	serverID:     int,
+	restoreToken: string, // owned
+	fps:          int,
+	result:       VideoScreenOpenResult,
+	source:       VideoSource,
+	ok:           bool,
+}
+
+// One local stream kind.
+VideoLocalStream :: struct {
+	kind:       common.VideoStreamKind,
+	// The user wants this kind shared; kept through a reconnect's re-join.
+	wanted:     bool,
+	status:     VideoLocalStatus,
+	sender:     ^VideoStreamSender,
+	opener:     ^VideoScreenOpener,
+	// The last ServerVideoBitrate for it.
+	hasBitrate: bool,
+	bitrate:    common.ServerVideoBitratePayload,
+	// The harness's video-source spec (owned); empty uses the settings.
+	spec:       string,
+}
+
+// What this client asks the server for of one remote stream.
+VideoSubscription :: struct {
+	serverID:        int,
+	roomID:          int,
+	userID:          int,
+	kind:            common.VideoStreamKind,
+	streamSessionID: common.VideoStreamSessionID,
+	// The placement layer's or the user's choice, and when it last changed (monotonic ms).
+	wanted:          common.VideoQuality,
+	wantedAtMS:      i64,
+	// Send without the debounce (Watch, Stop watching, a new stream).
+	immediate:       bool,
+	// What the server has: its default for a new stream, then what this client sent.
+	sent:            common.VideoQuality,
+	// Screens: the user clicked Watch.
+	watched:         bool,
+}
+
+// What decoded pictures of one remote stream are also used for (the harness's video-sink).
+VideoStateSink :: struct {
+	userID: int,
+	kind:   common.VideoStreamKind,
+	mode:   VideoSinkMode,
+	path:   string, // owned
+}
+
+// One room's streams as the server last listed them. Owned.
+VideoRoomStreams :: struct {
+	serverID: int,
+	roomID:   int,
+	streams:  [dynamic]common.VideoStreamInfo,
+}
+
+VideoNoteKind :: enum u8 {
+	// A local stream ended on this client's side (its source stopped, frame numbers ran out).
+	LocalEnded,
+}
+
+VideoNote :: struct {
+	kind:     VideoNoteKind,
+	serverID: int,
+	roomID:   int,
+	stream:   common.VideoStreamKind,
+	message:  string, // owned
+}
+
+ClientVideoState :: struct {
+	// Non-nil while voice is joined: the video side of that voice session.
+	session:       ^VideoSession,
+	// Decoded pictures and self views, by VideoStreamKey; lives as long as State (V-E draws it).
+	store:         ^VideoFrameStore,
+	local:         [common.VideoStreamKind]VideoLocalStream,
+	roomStreams:   [dynamic]VideoRoomStreams,
+	subscriptions: [dynamic]VideoSubscription,
+	// V11: the room the main pane shows (State_videoSetViewing); unset means "the voice room".
+	viewingSet:    bool,
+	viewingServer: int,
+	viewingRoom:   int,
+	// Owned. Why the last stream failed or ended, for the UI; empty after a start.
+	lastError:     string,
+	// Sinks by sender and kind, given to every video session's receiver.
+	sinks:         [dynamic]VideoStateSink,
+	// The harness records notes and prints them (headless_video.odin).
+	recordNotes:   bool,
+	notes:         [dynamic]VideoNote,
+	// Tests: a fixed monotonic clock in ms (0: the real one).
+	nowOverrideMS: i64,
+}
+
+VideoRoomStreams_deinit :: proc(entry: ^VideoRoomStreams) {
+	delete(entry.streams)
+	entry^ = {}
+}
+
+@(private = "file")
+ClientVideoState_setError :: proc(video: ^ClientVideoState, message: string) {
+	delete(video.lastError)
+	video.lastError = strings.clone(message)
+}
+
+// Everything but the session and the senders, which State_videoStopSession stops first.
+ClientVideoState_deinit :: proc(video: ^ClientVideoState) {
+	for &local in video.local {
+		delete(local.spec)
+	}
+	for &entry in video.roomStreams {
+		VideoRoomStreams_deinit(&entry)
+	}
+	delete(video.roomStreams)
+	delete(video.subscriptions)
+	delete(video.lastError)
+	for &note in video.notes {
+		delete(note.message)
+	}
+	delete(video.notes)
+	for &sink in video.sinks {
+		delete(sink.path)
+	}
+	delete(video.sinks)
+	if video.store != nil {
+		VideoFrameStore_destroy(video.store)
+		free(video.store)
+	}
+	video^ = {}
+}
+
+State_videoNowMS :: proc(state: ^State) -> i64 {
+	if state.video.nowOverrideMS != 0 {
+		return state.video.nowOverrideMS
+	}
+	return videoMonotonicMS()
+}
+
+// The frame store pictures go to; made on first use. V-E sets its wake before drawing.
+State_videoStore :: proc(state: ^State) -> ^VideoFrameStore {
+	if state.video.store == nil {
+		state.video.store = new(VideoFrameStore)
+		VideoFrameStore_init(state.video.store)
+	}
+	return state.video.store
+}
+
+// The server's video settings (ServerAuthSuccess.video, then ServerVideoSettings).
+State_videoSettings :: proc(state: ^State, serverID: int) -> common.VideoSettings {
+	if index := State_serverConnectionIndex(state^, serverID); index >= 0 {
+		return state.serverConnections[index].videoSettings
+	}
+	return common.VIDEO_SETTINGS_DEFAULT
+}
+
+// The streams the server last listed for a room (only while this client is in its voice).
+// Borrowed until the next video event.
+State_videoRoomStreams :: proc(state: ^State, serverID, roomID: int) -> []common.VideoStreamInfo {
+	for &entry in state.video.roomStreams {
+		if entry.serverID == serverID && entry.roomID == roomID {
+			return entry.streams[:]
+		}
+	}
+	return nil
+}
+
+@(private = "file")
+State_videoRemoveRoomStreams :: proc(state: ^State, serverID, roomID: int) {
+	for index := len(state.video.roomStreams) - 1; index >= 0; index -= 1 {
+		entry := &state.video.roomStreams[index]
+		if entry.serverID == serverID && (roomID == 0 || entry.roomID == roomID) {
+			VideoRoomStreams_deinit(entry)
+			ordered_remove(&state.video.roomStreams, index)
+		}
+	}
+}
+
+// What the receive thread last published about the stream key names (for the tile's state:
+// waitingForKey shows "Waiting for key", waitingForKeyframe a placeholder). ok is false when the
+// stream is not being received in the joined voice room.
+State_videoReceiveStats :: proc(
+	state: ^State,
+	key: VideoStreamKey,
+) -> (
+	stats: VideoReceiveStreamStats,
+	ok: bool,
+) {
+	session := state.video.session
+	if session == nil || session.serverID != key.serverID || session.roomID != key.roomID {
+		return {}, false
+	}
+	snapshot: [VIDEO_RECEIVE_STREAMS_MAX]VideoReceiveStreamStats
+	count, _, _ := VideoReceiver_snapshot(&session.receiver, snapshot[:])
+	for entry in snapshot[:count] {
+		if entry.userID == key.userID && entry.kind == key.kind {
+			return entry, true
+		}
+	}
+	return {}, false
+}
+
+// The note a tile of a remote stream shows instead of a picture, or "" (static strings).
+VIDEO_WAITING_FOR_KEY_NOTE :: "Waiting for key"
+VIDEO_WAITING_FOR_PICTURE_NOTE :: "Waiting for video"
+State_videoStreamNote :: proc(state: ^State, key: VideoStreamKey) -> string {
+	stats, ok := State_videoReceiveStats(state, key)
+	switch {
+	case !ok:
+		return ""
+	case stats.waitingForKey:
+		return VIDEO_WAITING_FOR_KEY_NOTE
+	case stats.waitingForKeyframe || stats.framesDecoded == 0:
+		return VIDEO_WAITING_FOR_PICTURE_NOTE
+	}
+	return ""
+}
+
+// ── Gates ─────────────────────────────────────────────────────────
+
+// Whether this client could start sharing kind now, and why not (a static or temp string):
+// joined voice, the server's setting, the room's ShareCamera/ShareScreen bit, the video library,
+// and a screen backend for screens. The UI greys the buttons with the reason.
+State_videoCanStart :: proc(
+	state: ^State,
+	kind: common.VideoStreamKind,
+) -> (
+	ok: bool,
+	reason: string,
+) {
+	voice := &state.voice
+	if voice.status != .Joined || voice.roomID == 0 {
+		return false, VIDEO_NOT_IN_VOICE_MESSAGE
+	}
+	settings := State_videoSettings(state, voice.serverID)
+	if !common.videoSettingsKindEnabled(settings, kind) {
+		return false, kind == .Screen ? VIDEO_SCREEN_OFF_MESSAGE : VIDEO_CAMERA_OFF_MESSAGE
+	}
+	permission := common.videoStreamKindPermission(kind)
+	if !State_hasRoomPermission(state, voice.serverID, voice.roomID, permission) {
+		if kind == .Screen {
+			return false, VIDEO_NO_SCREEN_PERMISSION_MESSAGE
+		}
+		return false, VIDEO_NO_CAMERA_PERMISSION_MESSAGE
+	}
+	if !vpx.load() {
+		return false, fmt.tprintf("Video unavailable: %s", vpx.loadError())
+	}
+	if kind == .Screen && len(state.video.local[kind].spec) == 0 {
+		if _, specOK := State_videoDefaultScreenSpec(state); !specOK {
+			return false, VIDEO_SCREEN_UNAVAILABLE_MESSAGE
+		}
+	}
+	return true, ""
+}
+
+// The screen spec the settings ask for, from the desktop's backend. V-H adds Windows.
+@(private = "file")
+State_videoDefaultScreenSpec :: proc(state: ^State) -> (spec: VideoSourceSpec, ok: bool) {
+	settings := Config_videoScreenSettings(state.config)
+	#partial switch videoScreenDefaultBackend() {
+	case .Portal:
+		return {kind = .ScreenPortal, fps = settings.fps, display = -1}, true
+	case .X11:
+		return {kind = .ScreenX11, fps = settings.fps, display = -1}, true
+	}
+	return {}, false
+}
+
+// ── Local streams ─────────────────────────────────────────────────
+
+State_videoStartCamera :: proc(state: ^State) -> bool {
+	return State_videoStartStream(state, .Camera)
+}
+
+State_videoStartScreen :: proc(state: ^State) -> bool {
+	return State_videoStartStream(state, .Screen)
+}
+
+// Starts sharing kind in the joined voice room. Returns false with lastError set when it cannot
+// (State_videoCanStart) or the source does not open.
+State_videoStartStream :: proc(state: ^State, kind: common.VideoStreamKind) -> bool {
+	ok, reason := State_videoCanStart(state, kind)
+	if !ok {
+		ClientVideoState_setError(&state.video, reason)
+		return false
+	}
+	local := &state.video.local[kind]
+	if local.status != .Off {
+		return true
+	}
+	local.wanted = true
+	ClientVideoState_setError(&state.video, "")
+	return State_videoOpenLocal(state, kind)
+}
+
+// Stops sharing kind: tells the server, stops the sender and forgets the want.
+State_videoStop :: proc(state: ^State, kind: common.VideoStreamKind) {
+	local := &state.video.local[kind]
+	local.wanted = false
+	if local.status == .Starting || local.status == .Live {
+		if session := state.video.session; session != nil {
+			_ = VideoSession_sendControl(
+				session,
+				VideoControlRequest{kind = .Stop, roomID = session.roomID, streamKind = kind},
+			)
+		}
+	}
+	State_videoCloseLocal(state, kind)
+}
+
+// Closes kind's sender or opener without telling the server.
+@(private = "file")
+State_videoCloseLocal :: proc(state: ^State, kind: common.VideoStreamKind) {
+	local := &state.video.local[kind]
+	if opener := local.opener; opener != nil {
+		sync.atomic_store(&opener.cancel, true)
+		thread.join(opener.thread)
+		thread.destroy(opener.thread)
+		if opener.ok {
+			VideoSource_close(&opener.source)
+		}
+		delete(opener.restoreToken)
+		free(opener)
+		local.opener = nil
+	}
+	if sender := local.sender; sender != nil {
+		VideoStreamSender_close(sender)
+		free(sender)
+		local.sender = nil
+	}
+	local.status = .Off
+	local.hasBitrate = false
+	local.bitrate = {}
+}
+
+// Ends kind's stream from this side with a reason: the server is told, the want goes.
+@(private = "file")
+State_videoEndLocal :: proc(state: ^State, kind: common.VideoStreamKind, reason: string) {
+	serverID, roomID := 0, 0
+	if session := state.video.session; session != nil {
+		serverID, roomID = session.serverID, session.roomID
+	}
+	State_videoStop(state, kind)
+	ClientVideoState_setError(&state.video, reason)
+	if state.video.recordNotes {
+		append(
+			&state.video.notes,
+			VideoNote {
+				kind = .LocalEnded,
+				serverID = serverID,
+				roomID = roomID,
+				stream = kind,
+				message = strings.clone(reason),
+			},
+		)
+	}
+}
+
+@(private = "file")
+videoScreenOpenerThread :: proc(data: rawptr) {
+	opener := (^VideoScreenOpener)(data)
+	opener.source, opener.ok = videoOpenScreenPortal(
+		VideoScreenPortalOptions {
+			restoreToken = opener.restoreToken,
+			persist = true,
+			fps = opener.fps,
+			paced = true,
+			cancel = &opener.cancel,
+		},
+		&opener.result,
+	)
+	sync.atomic_store(&opener.done, true)
+}
+
+// Opens kind's source (the harness's spec, or the settings) and starts the stream. The portal
+// opens on a thread; State_videoTick finishes it.
+@(private = "file")
+State_videoOpenLocal :: proc(state: ^State, kind: common.VideoStreamKind) -> bool {
+	local := &state.video.local[kind]
+	if state.video.session == nil || local.status != .Off {
+		// Opens when voice is joined (State_videoVoiceJoined).
+		return true
+	}
+	spec: VideoSourceSpec
+	if len(local.spec) > 0 {
+		parsed, ok := videoParseSourceSpec(local.spec)
+		if !ok {
+			local.wanted = false
+			ClientVideoState_setError(&state.video, "Invalid video source")
+			return false
+		}
+		spec = parsed
+	} else if kind == .Camera {
+		spec = videoCameraSettingsSourceSpec(Config_videoCameraSettings(state.config))
+	} else {
+		parsed, ok := State_videoDefaultScreenSpec(state)
+		if !ok {
+			local.wanted = false
+			ClientVideoState_setError(&state.video, VIDEO_SCREEN_UNAVAILABLE_MESSAGE)
+			return false
+		}
+		spec = parsed
+	}
+	if spec.kind == .ScreenPortal {
+		opener := new(VideoScreenOpener)
+		opener.serverID = state.video.session.serverID
+		opener.fps = spec.fps
+		if server, ok := State_serverConfig(state, opener.serverID); ok {
+			opener.restoreToken = strings.clone(Server_videoScreenRestoreToken(server^))
+		}
+		opener.thread = thread.create_and_start_with_data(opener, videoScreenOpenerThread, context)
+		local.opener = opener
+		local.status = .Opening
+		return true
+	}
+	if spec.kind == .Camera {
+		if started, errorText := videoCameraInit(); !started {
+			local.wanted = false
+			ClientVideoState_setError(&state.video, errorText)
+			return false
+		}
+	}
+	source, opened, errorText := videoOpenSource(spec, paced = true)
+	if !opened {
+		local.wanted = false
+		ClientVideoState_setError(&state.video, errorText)
+		return false
+	}
+	return State_videoBeginStream(state, kind, source)
+}
+
+// The user's own caps for kind (0: none); the server's caps come with ServerVideoBitrate.
+@(private = "file")
+State_videoUserLimits :: proc(
+	state: ^State,
+	kind: common.VideoStreamKind,
+) -> (
+	maxWidth, maxHeight, maxFps: int,
+) {
+	if kind == .Screen {
+		settings := Config_videoScreenSettings(state.config)
+		maxWidth, maxHeight = videoScreenResolutionLimits(settings.resolution)
+		return maxWidth, maxHeight, settings.fps
+	}
+	return 0, 0, 0
+}
+
+// Starts a stream on an opened source (taken): the sender paused, ClientVideoStart sent.
+@(private = "file")
+State_videoBeginStream :: proc(
+	state: ^State,
+	kind: common.VideoStreamKind,
+	source: VideoSource,
+) -> bool {
+	local := &state.video.local[kind]
+	session := state.video.session
+	if session == nil {
+		source := source
+		VideoSource_close(&source)
+		return false
+	}
+	maxWidth, maxHeight, maxFps := State_videoUserLimits(state, kind)
+	sender := new(VideoStreamSender)
+	config := VideoSenderConfig {
+		maxWidth     = maxWidth,
+		maxHeight    = maxHeight,
+		maxFps       = maxFps,
+		previewStore = session.store,
+		previewKey   = VideoStreamKey {
+			serverID = session.serverID,
+			roomID = session.roomID,
+			userID = session.selfUserID,
+			kind = kind,
+		},
+	}
+	if !VideoStreamSender_open(sender, session, kind, source, config) {
+		reason := VideoStreamSender_lastError(sender)
+		if len(reason) == 0 {
+			reason = "The video encoder did not open"
+		}
+		ClientVideoState_setError(&state.video, reason)
+		VideoStreamSender_close(sender)
+		free(sender)
+		local.wanted = false
+		return false
+	}
+	if !VideoStreamSender_start(sender) {
+		ClientVideoState_setError(&state.video, "The video threads did not start")
+		VideoStreamSender_close(sender)
+		free(sender)
+		local.wanted = false
+		return false
+	}
+	local.sender = sender
+	encoder := sender.sender.encoderConfig
+	sent := VideoSession_sendControl(
+		session,
+		VideoControlRequest {
+			kind = .Start,
+			roomID = session.roomID,
+			streamKind = kind,
+			streamSessionID = sender.streamSessionID,
+			width = int(encoder.width),
+			height = int(encoder.height),
+			fps = int(encoder.fps),
+			temporalLayers = VIDEO_TEMPORAL_LAYERS_SENT,
+		},
+	)
+	if !sent {
+		State_videoCloseLocal(state, kind)
+		ClientVideoState_setError(&state.video, NOT_CONNECTED_MESSAGE)
+		return false
+	}
+	local.status = .Starting
+	return true
+}
+
+// ── Server messages ───────────────────────────────────────────────
+
+@(private = "file")
+State_videoSessionIs :: proc(state: ^State, serverID, roomID: int) -> bool {
+	session := state.video.session
+	return session != nil && session.serverID == serverID && session.roomID == roomID
+}
+
+// ServerVideoBitrate: the sender's target and caps (design 4.3). The first one lets the stream
+// send.
+State_videoBitrate :: proc(
+	state: ^State,
+	serverID: int,
+	payload: common.ServerVideoBitratePayload,
+) {
+	if !State_videoSessionIs(state, serverID, payload.roomId) ||
+	   !common.videoStreamKindIsKnown(payload.kind) {
+		return
+	}
+	local := &state.video.local[payload.kind]
+	sender := local.sender
+	if sender == nil {
+		return
+	}
+	local.hasBitrate = true
+	local.bitrate = payload
+	userWidth, userHeight, userFps := State_videoUserLimits(state, payload.kind)
+	videoMinCap :: proc(a, b: int) -> int {
+		if a <= 0 {
+			return max(b, 0)
+		}
+		if b <= 0 {
+			return a
+		}
+		return min(a, b)
+	}
+	VideoStreamSender_setTarget(sender, payload.targetKbps)
+	VideoSender_setLimits(
+		&sender.sender,
+		videoMinCap(payload.maxWidth, userWidth),
+		videoMinCap(payload.maxHeight, userHeight),
+		videoMinCap(payload.maxFps, userFps),
+	)
+	VideoSender_setPaused(&sender.sender, payload.paused)
+	local.status = .Live
+}
+
+// ServerVideoKeyframeRequest: a viewer needs a keyframe of kind.
+State_videoKeyframeRequested :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	kind: common.VideoStreamKind,
+) {
+	if !State_videoSessionIs(state, serverID, roomID) || !common.videoStreamKindIsKnown(kind) {
+		return
+	}
+	if sender := state.video.local[kind].sender; sender != nil {
+		VideoSender_requestKeyframe(&sender.sender)
+	}
+}
+
+// ServerVideoStartRejected and ServerVideoStreamEnded: kind's stream is over, with the server's
+// reason (taken from reason^ when it applies).
+State_videoStreamOver :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	kind: common.VideoStreamKind,
+	reason: ^string,
+) {
+	if !State_videoSessionIs(state, serverID, roomID) || !common.videoStreamKindIsKnown(kind) {
+		return
+	}
+	local := &state.video.local[kind]
+	if local.status == .Off && !local.wanted {
+		return
+	}
+	local.wanted = false
+	State_videoCloseLocal(state, kind)
+	delete(state.video.lastError)
+	state.video.lastError = reason^
+	reason^ = ""
+}
+
+// ServerVideoSettings: the server's video settings changed.
+State_videoSettingsChanged :: proc(state: ^State, serverID: int, settings: common.VideoSettings) {
+	if index := State_serverConnectionIndex(state^, serverID); index >= 0 {
+		state.serverConnections[index].videoSettings = settings
+	}
+}
+
+// ServerVideoStreams: takes streams^ (cleared) as roomID's full list. The video session's
+// receiver and this client's subscriptions follow it.
+State_videoReceiveStreams :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	streams: ^[dynamic]common.VideoStreamInfo,
+) {
+	State_videoRemoveRoomStreams(state, serverID, roomID)
+	if !State_videoSessionIs(state, serverID, roomID) {
+		// Sent only to voice participants; a late list after leaving is stale.
+		delete(streams^)
+		streams^ = nil
+		return
+	}
+	append(
+		&state.video.roomStreams,
+		VideoRoomStreams{serverID = serverID, roomID = roomID, streams = streams^},
+	)
+	streams^ = nil
+	State_videoSyncStreams(state)
+}
+
+// Brings the receiver's stream list and the subscriptions in line with the session room's list.
+@(private = "file")
+State_videoSyncStreams :: proc(state: ^State) {
+	session := state.video.session
+	if session == nil {
+		clear(&state.video.subscriptions)
+		return
+	}
+	streams := State_videoRoomStreams(state, session.serverID, session.roomID)
+	configs: [VIDEO_RECEIVE_STREAMS_MAX]VideoReceiveStreamConfig
+	count := 0
+	for stream in streams {
+		if stream.userId == session.selfUserID || count == VIDEO_RECEIVE_STREAMS_MAX {
+			continue
+		}
+		configs[count] = VideoReceiveStreamConfig {
+			userID          = stream.userId,
+			kind            = stream.kind,
+			streamSessionID = stream.streamSessionId,
+			codec           = stream.codec,
+		}
+		count += 1
+	}
+	VideoReceiver_setStreams(&session.receiver, configs[:count])
+
+	// Subscriptions: drop the gone, start over for a new run, add the new.
+	for index := len(state.video.subscriptions) - 1; index >= 0; index -= 1 {
+		sub := &state.video.subscriptions[index]
+		found := false
+		for config in configs[:count] {
+			if sub.serverID == session.serverID &&
+			   sub.roomID == session.roomID &&
+			   sub.userID == config.userID &&
+			   sub.kind == config.kind {
+				found = true
+				if sub.streamSessionID != config.streamSessionID {
+					// A new run: the server starts it at its default again.
+					sub.streamSessionID = config.streamSessionID
+					sub.sent = State_videoServerDefault(config.kind)
+					sub.immediate = true
+				}
+			}
+		}
+		if !found {
+			ordered_remove(&state.video.subscriptions, index)
+		}
+	}
+	nowMS := State_videoNowMS(state)
+	for config in configs[:count] {
+		key := VideoStreamKey{session.serverID, session.roomID, config.userID, config.kind}
+		if State_videoSubscription(state, key) != nil {
+			continue
+		}
+		wanted := common.VideoQuality.Off
+		if config.kind == .Camera && Config_videoReceiveCameras(state.config) {
+			wanted = .Low
+		}
+		append(
+			&state.video.subscriptions,
+			VideoSubscription {
+				serverID = session.serverID,
+				roomID = session.roomID,
+				userID = config.userID,
+				kind = config.kind,
+				streamSessionID = config.streamSessionID,
+				wanted = wanted,
+				wantedAtMS = nowMS,
+				immediate = true,
+				sent = State_videoServerDefault(config.kind),
+			},
+		)
+	}
+	State_videoFlushSubscriptions(state)
+}
+
+// What the server starts a new viewer at (design 3, V5).
+State_videoServerDefault :: proc(kind: common.VideoStreamKind) -> common.VideoQuality {
+	return kind == .Camera ? .Low : .Off
+}
+
+@(private = "file")
+State_videoFindSubscription :: proc(
+	state: ^State,
+	serverID, roomID, userID: int,
+	kind: common.VideoStreamKind,
+) -> ^VideoSubscription {
+	for &sub in state.video.subscriptions {
+		if sub.serverID == serverID &&
+		   sub.roomID == roomID &&
+		   sub.userID == userID &&
+		   sub.kind == kind {
+			return &sub
+		}
+	}
+	return nil
+}
+
+// The quality a subscription is sent as: Paused while the main pane shows another room (V11).
+State_videoEffectiveQuality :: proc(state: ^State, sub: ^VideoSubscription) -> common.VideoQuality {
+	quality := sub.wanted
+	if common.videoQualityForwards(quality) &&
+	   state.video.viewingSet &&
+	   (state.video.viewingServer != sub.serverID || state.video.viewingRoom != sub.roomID) {
+		return .Paused
+	}
+	return quality
+}
+
+// Sends every subscription whose effective quality differs from what the server has, once its
+// debounce passed (or at once when immediate).
+@(private = "file")
+State_videoFlushSubscriptions :: proc(state: ^State) {
+	session := state.video.session
+	if session == nil {
+		return
+	}
+	nowMS := State_videoNowMS(state)
+	for &sub in state.video.subscriptions {
+		quality := State_videoEffectiveQuality(state, &sub)
+		if quality == sub.sent {
+			sub.immediate = false
+			continue
+		}
+		if !sub.immediate && nowMS - sub.wantedAtMS < VIDEO_WANTED_DEBOUNCE_MS {
+			continue
+		}
+		if VideoSession_sendControl(
+			session,
+			VideoControlRequest {
+				kind = .Subscribe,
+				roomID = sub.roomID,
+				userID = sub.userID,
+				streamKind = sub.kind,
+				quality = quality,
+			},
+		) {
+			sub.sent = quality
+			sub.immediate = false
+		}
+	}
+}
+
+// The key's subscription, or nil when the server lists no such stream in the voice room.
+State_videoSubscription :: proc(state: ^State, key: VideoStreamKey) -> ^VideoSubscription {
+	return State_videoFindSubscription(state, key.serverID, key.roomID, key.userID, key.kind)
+}
+
+// The placement layer's wish for one stream (V-E: from the sizes it drew), debounced.
+State_videoSetWanted :: proc(state: ^State, key: VideoStreamKey, quality: common.VideoQuality) {
+	sub := State_videoSubscription(state, key)
+	if sub == nil || sub.wanted == quality {
+		return
+	}
+	sub.wanted = quality
+	sub.wantedAtMS = State_videoNowMS(state)
+	State_videoFlushSubscriptions(state)
+}
+
+// Watch (design 9.1): the stream at Full, sent at once.
+State_videoWatch :: proc(
+	state: ^State,
+	key: VideoStreamKey,
+	quality := common.VideoQuality.Full,
+) -> bool {
+	sub := State_videoSubscription(state, key)
+	if sub == nil {
+		return false
+	}
+	sub.watched = true
+	sub.wanted = quality
+	sub.wantedAtMS = State_videoNowMS(state)
+	sub.immediate = true
+	State_videoFlushSubscriptions(state)
+	return true
+}
+
+// Stop watching: Off, sent at once.
+State_videoStopWatching :: proc(state: ^State, key: VideoStreamKey) -> bool {
+	sub := State_videoSubscription(state, key)
+	if sub == nil {
+		return false
+	}
+	sub.watched = false
+	sub.wanted = .Off
+	sub.wantedAtMS = State_videoNowMS(state)
+	sub.immediate = true
+	State_videoFlushSubscriptions(state)
+	return true
+}
+
+// V11: the room the main pane shows (roomID 0: none, such as a DM). While it is not the voice
+// room, subscriptions go out as Paused; voice keeps playing.
+State_videoSetViewing :: proc(state: ^State, serverID, roomID: int) {
+	video := &state.video
+	if video.viewingSet && video.viewingServer == serverID && video.viewingRoom == roomID {
+		return
+	}
+	video.viewingSet = true
+	video.viewingServer = serverID
+	video.viewingRoom = roomID
+	nowMS := State_videoNowMS(state)
+	for &sub in video.subscriptions {
+		sub.wantedAtMS = nowMS
+	}
+	State_videoFlushSubscriptions(state)
+}
+
+// Sets what userID's stream of kind does with its pictures besides the frame store (any time;
+// kept for later sessions). path is copied. false when the path is too long.
+State_videoSetSink :: proc(
+	state: ^State,
+	userID: int,
+	kind: common.VideoStreamKind,
+	mode: VideoSinkMode,
+	path: string,
+) -> bool {
+	if len(path) > VIDEO_SINK_PATH_MAX {
+		return false
+	}
+	entry: ^VideoStateSink
+	for &sink in state.video.sinks {
+		if sink.userID == userID && sink.kind == kind {
+			entry = &sink
+		}
+	}
+	if entry == nil {
+		append(&state.video.sinks, VideoStateSink{userID = userID, kind = kind})
+		entry = &state.video.sinks[len(state.video.sinks) - 1]
+	}
+	delete(entry.path)
+	entry.mode = mode
+	entry.path = strings.clone(path)
+	if session := state.video.session; session != nil {
+		return VideoReceiver_setSink(&session.receiver, userID, kind, mode, path)
+	}
+	return true
+}
+
+// ── Voice session hooks (voice_state.odin) ────────────────────────
+
+// Voice was joined and its engine bound (not a restart): the video session starts, bound to the
+// same transport session, and the wanted local streams open with new streamSessionIds.
+State_videoVoiceJoined :: proc(
+	state: ^State,
+	transport: ^ClientServerTransport,
+	sessionGeneration: u64,
+	encryption: VoiceEngineEncryption,
+) {
+	State_videoStopSession(state)
+	serverID := state.voice.serverID
+	roomID := state.voice.roomID
+	session := new(VideoSession)
+	session.worker = state.networkWorker
+	session.transport = transport
+	session.serverID = serverID
+	session.roomID = roomID
+	session.selfUserID = State_selfUserID(state, serverID)
+	session.encryption = encryption
+	session.store = State_videoStore(state)
+	session.allocator = context.allocator
+	if !VideoReceiver_start(&session.receiver, session) {
+		free(session)
+		ClientVideoState_setError(&state.video, "The video receive thread did not start")
+		return
+	}
+	ClientNetworkWorker_lock(state.networkWorker)
+	transport.video = ClientTransportVideoBinding {
+		session           = session,
+		roomID            = roomID,
+		sessionGeneration = sessionGeneration,
+	}
+	ClientNetworkWorker_unlock(state.networkWorker)
+	state.video.session = session
+	for sink in state.video.sinks {
+		_ = VideoReceiver_setSink(&session.receiver, sink.userID, sink.kind, sink.mode, sink.path)
+	}
+	for kind in common.VideoStreamKind {
+		if state.video.local[kind].wanted {
+			_ = State_videoOpenLocal(state, kind)
+		}
+	}
+}
+
+// Voice stopped (left, lost, refused, shut down): every local stream stops (the server ends
+// them with the voice session) and the session goes. The wants stay for a re-join; the voice
+// code clears them when the user or the server ended voice (State_videoForgetWants).
+State_videoVoiceStopped :: proc(state: ^State) {
+	for kind in common.VideoStreamKind {
+		State_videoCloseLocal(state, kind)
+	}
+	State_videoStopSession(state)
+}
+
+// Unbinds and frees the session: the binding is cleared under the worker lock first, then the
+// receive thread is joined (which closes its decoders and their frame store writers).
+State_videoStopSession :: proc(state: ^State) {
+	session := state.video.session
+	if session == nil {
+		return
+	}
+	for kind in common.VideoStreamKind {
+		State_videoCloseLocal(state, kind)
+	}
+	ClientNetworkWorker_lock(session.worker)
+	if session.transport.video.session == session {
+		session.transport.video = {}
+	}
+	ClientNetworkWorker_unlock(session.worker)
+	VideoReceiver_stop(&session.receiver)
+	VideoKeyTable_wipe(&session.keys)
+	State_videoRemoveRoomStreams(state, session.serverID, session.roomID)
+	clear(&state.video.subscriptions)
+	free(session)
+	state.video.session = nil
+}
+
+// Voice ended for good (the user left, the server refused or removed this session, an admin
+// kicked or banned it): no stream comes back on a later join.
+State_videoForgetWants :: proc(state: ^State) {
+	for kind in common.VideoStreamKind {
+		state.video.local[kind].wanted = false
+	}
+}
+
+// ── Periodic work ─────────────────────────────────────────────────
+
+// The frame loop and the harness call this: finishes a portal open, ends streams whose source
+// stopped, and sends debounced subscriptions.
+State_videoTick :: proc(state: ^State) {
+	for kind in common.VideoStreamKind {
+		local := &state.video.local[kind]
+		if opener := local.opener; opener != nil && sync.atomic_load(&opener.done) {
+			thread.join(opener.thread)
+			thread.destroy(opener.thread)
+			local.opener = nil
+			local.status = .Off
+			result := &opener.result
+			if opener.ok {
+				token := VideoScreenOpenResult_restoreToken(result)
+				if server, ok := State_serverConfig(state, opener.serverID); ok {
+					if Server_setVideoScreenRestoreToken(server, token) {
+						State_saveConfig(state)
+					}
+				}
+				if local.wanted {
+					_ = State_videoBeginStream(state, kind, opener.source)
+				} else {
+					VideoSource_close(&opener.source)
+				}
+			} else {
+				local.wanted = false
+				if result.status != .Cancelled {
+					ClientVideoState_setError(&state.video, VideoScreenOpenResult_error(result))
+				}
+			}
+			delete(opener.restoreToken)
+			free(opener)
+		}
+		if sender := local.sender; sender != nil {
+			if sync.atomic_load(&sender.exhausted) {
+				State_videoEndLocal(state, kind, VIDEO_EXHAUSTED_MESSAGE)
+				continue
+			}
+			if ended, failed := VideoSender_captureEnded(&sender.sender); ended {
+				reason := VIDEO_SOURCE_ENDED_MESSAGE
+				if failed {
+					if text := VideoStreamSender_lastError(sender); len(text) > 0 {
+						reason = text
+					}
+				}
+				State_videoEndLocal(state, kind, reason)
+			}
+		}
+	}
+	State_videoFlushSubscriptions(state)
+}
+
+// How long until State_videoTick has work (a debounced subscription), or -1.
+State_videoNextDeadlineMS :: proc(state: ^State) -> i64 {
+	if state.video.session == nil {
+		return -1
+	}
+	wait := i64(-1)
+	for kind in common.VideoStreamKind {
+		if state.video.local[kind].sender != nil || state.video.local[kind].opener != nil {
+			wait = VIDEO_RECEIVE_POLL_MS * 10
+		}
+	}
+	nowMS := State_videoNowMS(state)
+	for &sub in state.video.subscriptions {
+		if State_videoEffectiveQuality(state, &sub) == sub.sent {
+			continue
+		}
+		due := max(sub.wantedAtMS + VIDEO_WANTED_DEBOUNCE_MS - nowMS, 0)
+		wait = wait < 0 ? due : min(wait, due)
+	}
+	return wait
+}

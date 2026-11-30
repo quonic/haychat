@@ -236,8 +236,8 @@ testVoiceReceivePathDeliversServerFramesAndCountsDrops :: proc(t: ^testing.T) {
 
 // Runs the established-session service loop over a real ENet connection on the loopback
 // interface: a voice datagram on channel 2 goes to the engine and never becomes a runtime
-// event, a packet on channel 3 is counted and dropped, and the control packet sent with them
-// still comes out as the only event.
+// event, a packet on channel 4 (unused) is counted and dropped, a malformed one on channel 3 is
+// counted as video, and the control packet sent with them still comes out as the only event.
 @(test)
 testEstablishedSessionRoutesVoiceDatagramsWithoutEvents :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
@@ -309,7 +309,9 @@ testEstablishedSessionRoutesVoiceDatagramsWithoutEvents :: proc(t: ^testing.T) {
 	assert(ENet.peer_send(serverPeer, STARTUP_AUTH_CHANNEL_VOICE, voicePacket) == 0, "voice")
 	junk := [?]u8{0xA1, 0x00}
 	junkPacket := ENet.packet_create(raw_data(junk[:]), len(junk), {.RELIABLE})
-	assert(ENet.peer_send(serverPeer, 3, junkPacket) == 0, "expected channel 3 to send")
+	assert(ENet.peer_send(serverPeer, 4, junkPacket) == 0, "expected channel 4 to send")
+	videoJunk := ENet.packet_create(raw_data(junk[:]), len(junk), {.RELIABLE})
+	assert(ENet.peer_send(serverPeer, STARTUP_AUTH_CHANNEL_VIDEO, videoJunk) == 0, "video")
 	sealed, sealOK := common.sealPacketForSession(
 		&serverTransport,
 		.ServerVoiceLeft,
@@ -345,7 +347,8 @@ testEstablishedSessionRoutesVoiceDatagramsWithoutEvents :: proc(t: ^testing.T) {
 		}
 		if gotVoiceLeft &&
 		   transport.voiceStats.framesDelivered == 1 &&
-		   transport.voiceStats.receiveDropped[.WrongChannel] == 1 {
+		   transport.voiceStats.receiveDropped[.WrongChannel] == 1 &&
+		   transport.videoStats.receiveDropped[.Malformed] == 1 {
 			break
 		}
 		time.sleep(time.Millisecond)
@@ -366,9 +369,11 @@ testEstablishedSessionRoutesVoiceDatagramsWithoutEvents :: proc(t: ^testing.T) {
 	)
 	testing.expectf(
 		t,
-		transport.voiceStats.receiveDropped[.WrongChannel] == 1,
-		"expected the channel 3 packet counted, got %d",
+		transport.voiceStats.receiveDropped[.WrongChannel] == 1 &&
+		transport.videoStats.receiveDropped[.Malformed] == 1,
+		"expected the channel 4 and channel 3 packets counted, got %d and %d",
 		transport.voiceStats.receiveDropped[.WrongChannel],
+		transport.videoStats.receiveDropped[.Malformed],
 	)
 	testing.expect(
 		t,

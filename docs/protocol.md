@@ -1137,9 +1137,10 @@ rooms keep their voice exactly as before.
 Camera video and screen sharing in voice rooms (#89, design
 [plan/2026-11-29-video-and-screen-sharing.md](plan/2026-11-29-video-and-screen-sharing.md)).
 Protocol 36 fixes the wire (V-A); the server's control plane and relay (V-B, #205,
-`server/video.odin`, `server/video_relay.odin`) are live with no wire change; the client side
-comes with V-D. Only voice participants send and watch; a participant sends at most one camera
-and one screen stream.
+`server/video.odin`, `server/video_relay.odin`) and the client's networking (V-D, #207,
+`client/video_network.odin`, `video_send.odin`, `video_receive.odin`, `video_state.odin`) are
+live with no wire change. Only voice participants send and watch; a participant sends at most one
+camera and one screen stream.
 
 - **Transport.** ENet channel 3 (`TransportChannel.Video`) carries every video datagram, camera
   and screen alike, unreliable and unsequenced; channel 4 stays reserved. A video datagram has
@@ -1279,6 +1280,28 @@ and one screen stream.
   all (fragments of a frame whose first fragment arrives after a newer frame's go to nobody).
   Every drop is counted by reason and none ends a session. Fragments go to each viewer unchanged
   but for `senderUserId`, never back to the sender.
+- **What a HayChat client does** (V-D). *Sending:* `ClientVideoStart` only after its own voice
+  join was acknowledged, with a fresh `streamSessionId`, the encoder's size and rate and three
+  temporal layers (L1T3); nothing is sent before the first `ServerVideoBitrate`, which sets the
+  encoder's target, the caps (with the user's own, the smaller wins) and `paused`; every run and
+  every resumption begins with a keyframe, as does the answer to a `ServerVideoKeyframeRequest`.
+  A frame's fragments go out before the next frame's, spread over half a frame interval and held
+  to 1.5 × the target by a token bucket with one second's burst (the relay's own). In an
+  encrypted room every frame is sealed under the key derived from the sender's current voice key
+  (a new voice key switches at the next frame), and a frame without a key is dropped, never sent
+  unsealed. A source that ends or fails ends the stream with `ClientVideoStop`; a voice re-join
+  after a reconnect starts the wanted streams again with new `streamSessionId`s, and leaving
+  voice drops them. *Receiving:* fragments are reassembled per stream (a frame still incomplete
+  500 ms after its first fragment, or older than a frame that completed, is given up). From the
+  L1T3 period since the last keyframe a client knows each frame number's layer, so frames of the
+  layers it receives that never came count as lost and the layers the relay filters do not; a
+  lost base frame (or one that does not decode or open) stops decoding until a keyframe, which
+  it asks for at once and then once a second while it waits, at most four a second in all, but
+  never for a picture above the size limit or while the sender's voice key is missing (the voice
+  key request covers that). Once a second it reports every stream that sent or lost anything.
+  Cameras are left at the server's Low unless `video_receive_cameras` is off (then Off); screens
+  stay Off until the user watches; while the main pane shows another room every subscription is
+  sent as Paused (V11), and a placement layer's wish waits 500 ms before it is sent.
 
 ## End-to-end encryption primitives
 

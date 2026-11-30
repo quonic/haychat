@@ -1161,3 +1161,44 @@ testVideoCameraConfigKeysDefaultValidateAndRoundTrip :: proc(t: ^testing.T) {
 	)
 	_ = t
 }
+
+// video_receive_cameras (#207): on when unset, only off is stored, and it survives a load and a
+// clone.
+@(test)
+testVideoReceiveCamerasConfigKeyDefaultsOnAndRoundTrips :: proc(t: ^testing.T) {
+	empty: Config
+	assert(Config_videoReceiveCameras(empty), "expected cameras received by default")
+
+	config: Config
+	defer Config_deinit(&config)
+	Config_setVideoReceiveCameras(&config, true)
+	defaultJSON, defaultErr := json.marshal(config)
+	defer delete(defaultJSON)
+	assert(defaultErr == nil, "expected the default config to marshal")
+	assert(
+		!strings.contains(string(defaultJSON), "video_receive_cameras"),
+		fmt.tprintf("expected the default left unset, got %s", defaultJSON),
+	)
+
+	Config_setVideoReceiveCameras(&config, false)
+	saved, savedErr := json.marshal(config)
+	defer delete(saved)
+	assert(savedErr == nil, "expected the config to marshal")
+	assert(
+		strings.contains(string(saved), `"video_receive_cameras":false`),
+		fmt.tprintf("expected video_receive_cameras false in %s", saved),
+	)
+	reloaded: Config
+	defer Config_deinit(&reloaded)
+	assert(json.unmarshal(saved, &reloaded) == nil, fmt.tprintf("expected %s to load", saved))
+	clone := Config_clone(reloaded)
+	defer Config_deinit(&clone)
+	assert(
+		!Config_videoReceiveCameras(reloaded) && !Config_videoReceiveCameras(clone),
+		"expected off to survive the load and the clone",
+	)
+	on: Config
+	defer Config_deinit(&on)
+	assert(json.unmarshal(transmute([]u8)string(`{"video_receive_cameras":true}`), &on) == nil, "on")
+	assert(Config_videoReceiveCameras(on), "expected an explicit true read as on")
+}

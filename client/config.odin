@@ -57,6 +57,9 @@ Config :: struct {
 	video_camera_device:     string `json:"video_camera_device,omitempty"`,
 	video_camera_resolution: string `json:"video_camera_resolution,omitempty"`,
 	video_camera_fps:        Maybe(int) `json:"video_camera_fps,omitempty"`,
+	// Whether cameras in the joined voice room play at once (#207, V5; on when unset). Off
+	// subscribes to no camera until the user asks for one (Config_videoReceiveCameras).
+	video_receive_cameras:   Maybe(bool) `json:"video_receive_cameras,omitempty"`,
 	// This profile's voice device ID (protocol 13, common/voice_device.odin): 32 lowercase hex
 	// characters, random, generated on first use and sent with every voice join so the server
 	// can tell this device's stale voice session from another device's. loadConfig replaces a
@@ -656,6 +659,7 @@ Config_clone :: proc(config: Config) -> Config {
 		video_camera_device = strings.clone(config.video_camera_device),
 		video_camera_resolution = strings.clone(config.video_camera_resolution),
 		video_camera_fps = config.video_camera_fps,
+		video_receive_cameras = config.video_receive_cameras,
 		device_id = strings.clone(config.device_id),
 		encryption_private_key = strings.clone(config.encryption_private_key),
 		encryption_public_key = strings.clone(config.encryption_public_key),
@@ -718,5 +722,21 @@ Config_fillLocalDefaults :: proc(config: ^Config) {
 				port = common.DEFAULT_SERVER_PORT,
 			},
 		)
+	}
+}
+
+// Config_videoReceiveCameras reads video_receive_cameras: on when unset (#207, V5).
+Config_videoReceiveCameras :: proc(config: Config) -> bool {
+	if value, ok := config.video_receive_cameras.?; ok {
+		return value
+	}
+	return true
+}
+
+// Config_setVideoReceiveCameras stores the choice, leaving the default (on) unset.
+Config_setVideoReceiveCameras :: proc(config: ^Config, on: bool) {
+	config.video_receive_cameras = nil
+	if !on {
+		config.video_receive_cameras = false
 	}
 }

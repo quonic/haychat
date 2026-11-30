@@ -237,6 +237,10 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			if state.linkHandoffWatch {
 				waitMS = min(waitMS, LINK_HANDOFF_POLL_MS)
 			}
+			// Video (#207): a debounced subscription or a local stream to look after.
+			if videoWait := State_videoNextDeadlineMS(&state); videoWait >= 0 {
+				waitMS = min(waitMS, u64(videoWait))
+			}
 			if State_voiceNeedsRedraws(&state) {
 				now := u64(SDL.GetTicks())
 				waitMS = voicePollAtMS > now ? min(waitMS, voicePollAtMS - now) : 0
@@ -286,6 +290,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		}
 		// Encrypted voice (voice_e2ee.odin): timed rotations, epoch grace and key requests.
 		State_voiceE2EETick(&state)
+		// Video (video_state.odin): a portal share that opened, streams whose source ended, and
+		// subscriptions whose debounce passed.
+		State_videoTick(&state)
 		// Encrypted rooms (room_chains.odin, #78): chain retries whose back-off passed.
 		State_roomChainsTick(&state)
 		// After the events and the network: both the window's key and a voice join or leave
