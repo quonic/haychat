@@ -1,15 +1,14 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 import "core:fmt"
 import "core:sync"
 import "core:testing"
 
-// Protocol 36 (#89, V-A): the video wire exists but nothing sends or relays video yet. These
-// tests pin what V-A does: the video halves move to the network thread at auth success, the
-// router keeps no copy, ServerAuthSuccess carries the default settings, the video control
-// messages are unsupported, and the VideoRelay wipes every key it held.
+// Protocol 36 (#89): the video halves move to the network thread at auth success and the router
+// keeps no copy, ServerAuthSuccess carries the default settings until the stored ones load, and
+// the VideoRelay wipes every key it held. The control plane is in video_router_test.odin, the
+// relay in video_relay_test.odin, the settings statement in database_video_test.odin.
 
 @(test)
 testVideoRouterAuthSuccessHandsTheVideoHalvesToTheNetworkThread :: proc(t: ^testing.T) {
@@ -79,69 +78,6 @@ testVideoRouterAuthSuccessHandsTheVideoHalvesToTheNetworkThread :: proc(t: ^test
 	assert(result == .Malformed, fmt.tprintf("expected voice refused as video, got %v", result))
 }
 
-// V-A reserves the client video messages: each is refused like any message without a handler,
-// the session stays up, and a channel 3 datagram is dropped without a protocol violation.
-@(test)
-testVideoRouterControlMessagesAreUnsupportedForNow :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
-	h := routerTestHarness_init()
-	defer routerTestHarness_deinit(&h)
-
-	peerID := u32(1)
-	clientTransport := routerCompleteHandshake(&h, peerID)
-	defer common.TransportState_deinit(&clientTransport)
-
-	Request :: struct {
-		messageType: common.MessageType,
-		payload:     any,
-	}
-	requests := [?]Request {
-		{.ClientVideoStart, common.ClientVideoStartPayload{roomId = 1, codec = .VP9}},
-		{.ClientVideoStop, common.ClientVideoStopPayload{roomId = 1}},
-		{.ClientVideoSubscribe, common.ClientVideoSubscribePayload{roomId = 1, userId = 2}},
-		{.ClientVideoKeyframeRequest, common.ClientVideoKeyframeRequestPayload{roomId = 1}},
-		{.ClientVideoReceiverReport, common.ClientVideoReceiverReportPayload{roomId = 1}},
-		{
-			.ClientAdminSetVideoSettings,
-			common.ClientAdminSetVideoSettingsPayload{settings = common.VIDEO_SETTINGS_DEFAULT},
-		},
-	}
-	for request in requests {
-		routerTestSendSealed(&h, &clientTransport, peerID, request.messageType, request.payload)
-		response := routerTestOpenInnerPacket(&h, &clientTransport)
-		defer delete(response.payload)
-		assert(
-			response.messageType == .ServerProtocolError,
-			fmt.tprintf(
-				"expected ServerProtocolError for %v, got %v",
-				request.messageType,
-				response.messageType,
-			),
-		)
-		refusal: common.ProtocolErrorResponse
-		assert(cbor.unmarshal(response.payload, &refusal) == nil, "expected the refusal to decode")
-		defer delete(refusal.message)
-		assert(
-			refusal.message == "Unsupported message type",
-			fmt.tprintf("expected %v unsupported, got %q", request.messageType, refusal.message),
-		)
-	}
-
-	datagram := make([]u8, 40)
-	defer delete(datagram)
-	datagram[0] = common.VIDEO_DATAGRAM_KIND_FRAGMENT
-	MainRouterState_handleNetworkDataReceived(
-		&h.pm,
-		&h.state,
-		NetworkDataReceived{peerId = peerID, channel = .Video, data = datagram},
-	)
-	routerTestExpectNoNetworkMessage(&h, "expected a channel 3 datagram to be dropped quietly")
-	session, ok := MainRouterState_getPeerSession(&h.state, peerID)
-	assert(ok && session.isAuthenticated, "expected the session to stay up")
-}
-
 @(test)
 testVideoRouterAuthSuccessCarriesTheDefaultSettings :: proc(t: ^testing.T) {
 	_ = t
@@ -151,7 +87,7 @@ testVideoRouterAuthSuccessCarriesTheDefaultSettings :: proc(t: ^testing.T) {
 	defer routerTestHarness_deinit(&h)
 	assert(
 		MainRouterState_videoSettings(&h.state) == common.VIDEO_SETTINGS_DEFAULT,
-		"expected the router to announce V12's defaults until V-B stores settings",
+		"expected the router to announce V12's defaults until the stored settings load",
 	)
 	clientTransport := routerCompleteHandshake(&h, 1)
 	defer common.TransportState_deinit(&clientTransport)

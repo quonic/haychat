@@ -67,6 +67,12 @@ ServerConfig :: struct {
 	voiceMaxPacketsPerSecond: int, // per-peer relay rate limit; the burst is a third of it
 	voiceMaxFrameBytes:       int, // largest Opus payload the relay forwards
 
+	// Video relay safety caps (protocol 36, video design 4.2; loadVideoConfig). Operator-only:
+	// the admin's video settings live in server_settings and cannot raise these.
+	videoEnabled:             bool, // false refuses every ClientVideoStart
+	videoMaxPacketsPerSecond: int, // per-session packet bucket; the burst is one second's worth
+	videoMaxKbpsPerSession:   int, // per-session byte bucket over datagrams; one second's burst
+
 	// Attachments (protocol 26, attachments plan D4, D21; loadAttachmentConfig). Byte limits
 	// are i64; 0 means none for the quota, the hourly rate and the capacity.
 	attachmentsEnabled:              bool, // false refuses every upload begin
@@ -111,6 +117,17 @@ VOICE_MAX_PACKETS_PER_SECOND_MAX :: 1000
 DEFAULT_VOICE_MAX_FRAME_BYTES :: 512
 VOICE_MAX_FRAME_BYTES_MIN :: 64
 VOICE_MAX_FRAME_BYTES_MAX :: common.VOICE_OPUS_MAX_BYTES
+
+// Video relay defaults (video design 4.2) and the ranges validateVideoConfig clamps to. A 30 fps
+// 3000 kbps screen share is about 330 datagrams a second, and a keyframe a few hundred more in
+// one frame interval, so 3000 leaves room for both kinds at once.
+DEFAULT_VIDEO_ENABLED :: true
+DEFAULT_VIDEO_MAX_PACKETS_PER_SECOND :: 3000
+VIDEO_MAX_PACKETS_PER_SECOND_MIN :: 100
+VIDEO_MAX_PACKETS_PER_SECOND_MAX :: 100_000
+DEFAULT_VIDEO_MAX_KBPS_PER_SESSION :: 20_000
+VIDEO_MAX_KBPS_PER_SESSION_MIN :: 500
+VIDEO_MAX_KBPS_PER_SESSION_MAX :: 1_000_000
 
 // Attachment defaults (attachments plan D21) and the ranges validateAttachmentConfig clamps to.
 // Limits whose default is "none" take 0 for none.
@@ -200,6 +217,7 @@ loadConfig :: proc() -> (ServerConfig, string) {
 		adminPublicKey         = getEnvOr("HAYCHAT_ADMIN_PUBLIC_KEY", ""),
 	}
 	loadVoiceConfig(&config)
+	loadVideoConfig(&config)
 	loadAttachmentConfig(&config)
 	loadRegistrationLimitConfig(&config)
 
@@ -267,6 +285,36 @@ validateVoiceConfig :: proc(config: ^ServerConfig) {
 		config.voiceMaxFrameBytes,
 		VOICE_MAX_FRAME_BYTES_MIN,
 		VOICE_MAX_FRAME_BYTES_MAX,
+	)
+}
+
+// Reads the HAYCHAT_VIDEO_* keys and clamps them to their ranges. A value that does not parse
+// falls back to the default.
+loadVideoConfig :: proc(config: ^ServerConfig) {
+	config.videoEnabled = parseBoolOr("HAYCHAT_VIDEO_ENABLED", DEFAULT_VIDEO_ENABLED)
+	config.videoMaxPacketsPerSecond = parseOr(
+		"HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND",
+		int(DEFAULT_VIDEO_MAX_PACKETS_PER_SECOND),
+	)
+	config.videoMaxKbpsPerSession = parseOr(
+		"HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION",
+		int(DEFAULT_VIDEO_MAX_KBPS_PER_SESSION),
+	)
+	validateVideoConfig(config)
+}
+
+// Clamps the video relay caps into their ranges, so a typo cannot turn the relay off or let one
+// session flood the network thread.
+validateVideoConfig :: proc(config: ^ServerConfig) {
+	config.videoMaxPacketsPerSecond = clamp(
+		config.videoMaxPacketsPerSecond,
+		VIDEO_MAX_PACKETS_PER_SECOND_MIN,
+		VIDEO_MAX_PACKETS_PER_SECOND_MAX,
+	)
+	config.videoMaxKbpsPerSession = clamp(
+		config.videoMaxKbpsPerSession,
+		VIDEO_MAX_KBPS_PER_SESSION_MIN,
+		VIDEO_MAX_KBPS_PER_SESSION_MAX,
 	)
 }
 

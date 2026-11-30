@@ -63,6 +63,10 @@ VoiceParticipantState :: struct {
 	// check and from every ServerListRooms the router sends the account
 	// (MainRouterState_voiceUpdateSpeakPermissions), so it follows grant and role changes.
 	speakDenied: bool,
+	// Protocol 36 (video): the account's room permissions from the same sources as speakDenied,
+	// which decide ShareCamera and ShareScreen, and the session's video request limits.
+	permissions: common.RoomPermissions,
+	video:       VideoParticipantLimits,
 }
 
 // A participant's current voice key envelope (protocol 21), as the router accepted it.
@@ -91,6 +95,8 @@ VoiceRoomState :: struct {
 	// participants' current keys and the key requests' rate limit.
 	encrypted:     bool,
 	logVersion:    int,
+	// Protocol 36: the room type from the latest join check, for ClientVideoStart.
+	roomType:      common.RoomType,
 	keys:          [dynamic]VoiceStoredKey,
 	requestStamps: [dynamic]VoiceKeyRequestStamp,
 	// Who hears about this room's participant changes. Leaves, mute changes and disconnects
@@ -166,6 +172,7 @@ MainRouterState_voiceFreeState :: proc(state: ^MainRouterState) {
 // there is nobody to tell. NetworkVoiceReset makes the network thread forget its sessions and
 // routes too, including any that are still queued from before the stop.
 MainRouterState_voiceReset :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
+	MainRouterState_videoReset(state)
 	MainRouterState_voiceFreeState(state)
 	state.voiceRooms = make(map[int]VoiceRoomState)
 	state.peerVoiceRoom = make(map[u32]int)
@@ -279,6 +286,7 @@ MainRouterState_voiceRoomChanged :: proc(
 	MainRouterState_voiceSendRoute(pm, state, roomID)
 	room, ok := &state.voiceRooms[roomID]
 	if !ok {
+		MainRouterState_videoRoomSync(pm, state, roomID, skipPeerID)
 		return
 	}
 	VoiceRoomState_pruneKeys(room)
@@ -311,6 +319,8 @@ MainRouterState_voiceRoomChanged :: proc(
 		VoiceRoomState_deinit(room)
 		delete_key(&state.voiceRooms, roomID)
 	}
+	// Protocol 36: streams of sessions that left end, and viewers follow the participants.
+	MainRouterState_videoRoomSync(pm, state, roomID, skipPeerID)
 }
 
 // peerID's participant entry, if it is in voice.
@@ -573,6 +583,12 @@ MainRouterState_handleJoinVoiceMemberCheckResult :: proc(
 	// participant update unless it is the room being joined, whose update below already shows
 	// the replacement, so the user never shows twice or drops out of the list in between.
 	for otherPeerID in otherPeerIDs {
+		MainRouterState_videoEndPeerStreams(
+			pm,
+			state,
+			otherPeerID,
+			VOICE_LEFT_JOINED_ON_OTHER_DEVICE,
+		)
 		otherRoomID, _ := MainRouterState_voiceRemoveParticipant(state, otherPeerID)
 		MainRouterState_sendVoiceLeft(
 			pm,
@@ -614,6 +630,7 @@ MainRouterState_handleJoinVoiceMemberCheckResult :: proc(
 			participant.deafened = request.voiceDeafened
 			participant.deviceID = request.voiceDeviceID
 			participant.speakDenied = speakDenied
+			participant.permissions = members.permissions
 			found = true
 		}
 	}
@@ -627,6 +644,7 @@ MainRouterState_handleJoinVoiceMemberCheckResult :: proc(
 				deafened = request.voiceDeafened,
 				deviceID = request.voiceDeviceID,
 				speakDenied = speakDenied,
+				permissions = members.permissions,
 			},
 		)
 		state.peerVoiceRoom[peerID] = roomID
@@ -634,6 +652,7 @@ MainRouterState_handleJoinVoiceMemberCheckResult :: proc(
 	clear(&room.memberUserIDs)
 	append(&room.memberUserIDs, ..members.userIDs[:])
 	room.encrypted = members.encrypted
+	room.roomType = members.roomType
 	// The join check read the log version before any append the router applied since, so
 	// take the newest of the two (#77): a key at the epoch the members have seen must pass.
 	logVersion := max(members.logVersion, state.roomLogVersions[roomID])
@@ -642,8 +661,10 @@ MainRouterState_handleJoinVoiceMemberCheckResult :: proc(
 		VoiceRoomState_dropStaleKeys(room)
 	}
 	MainRouterState_voiceRoomChanged(pm, state, roomID)
-	// Right after the list that acknowledges the join: every other participant's current key.
+	// Right after the list that acknowledges the join: every other participant's current key,
+	// then (protocol 36) the room's video streams, if it has any.
 	MainRouterState_voiceSendStoredKeys(pm, state, roomID, peerID)
+	MainRouterState_videoSendStreamsTo(pm, state, peerID, roomID)
 }
 
 MainRouterState_handleClientLeaveVoice :: proc(
@@ -712,14 +733,27 @@ MainRouterState_voiceUpdateSpeakPermissions :: proc(
 		}
 		speakDenied := .SpeakInVoice not_in summary.myPermissions
 		changed := false
+		sharingLost := false
 		for &participant in room.participants {
-			if participant.userID == userID && participant.speakDenied != speakDenied {
+			if participant.userID != userID {
+				continue
+			}
+			if participant.speakDenied != speakDenied {
 				participant.speakDenied = speakDenied
 				changed = true
 			}
+			// Protocol 36: ShareCamera and ShareScreen follow the same grants (V21).
+			lost := participant.permissions - summary.myPermissions
+			if .ShareCamera in lost || .ShareScreen in lost {
+				sharingLost = true
+			}
+			participant.permissions = summary.myPermissions
 		}
 		if changed {
 			MainRouterState_voiceSendRoute(pm, state, summary.id)
+		}
+		if sharingLost {
+			MainRouterState_videoCheckPermissions(pm, state, summary.id)
 		}
 	}
 }
@@ -737,6 +771,7 @@ MainRouterState_voiceEvictUser :: proc(
 	if !ok {
 		return
 	}
+	MainRouterState_videoEndUserStreams(pm, state, roomID, userID, reason)
 	for index := 0; index < len(room.memberUserIDs); index += 1 {
 		if room.memberUserIDs[index] == userID {
 			unordered_remove(&room.memberUserIDs, index)
@@ -796,6 +831,7 @@ MainRouterState_voiceDisableRoom :: proc(
 	if !ok {
 		return
 	}
+	MainRouterState_videoEndRoomStreams(pm, state, roomID, reason)
 	for participant in room.participants {
 		delete_key(&state.peerVoiceRoom, participant.peerID)
 		MainRouterState_sendVoiceLeft(pm, state, participant.peerID, roomID, reason)
@@ -816,6 +852,7 @@ MainRouterState_voiceEvictRoom :: proc(
 	if !ok {
 		return
 	}
+	MainRouterState_videoEvictRoom(pm, state, roomID, reason)
 	for participant in room.participants {
 		delete_key(&state.peerVoiceRoom, participant.peerID)
 		MainRouterState_sendVoiceLeft(pm, state, participant.peerID, roomID, reason)

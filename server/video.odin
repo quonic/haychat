@@ -1,18 +1,234 @@
 package server
 
 import "../common"
+import "core:encoding/cbor"
+import "core:fmt"
+import "core:time"
 
-// The router's side of video (protocol 36, docs/plan/2026-11-29-video-and-screen-sharing.md
-// 5.1). For now (V-A) it hands each session's video keys to the network thread and announces
-// the default settings; the video control messages are answered "Unsupported message type" by
-// the dispatch's default case. V-B adds streams, subscriptions, the allocator and the stored
-// settings (MainRouterState.videoSettings).
+// The video control plane (protocol 36, docs/plan/2026-11-29-video-and-screen-sharing.md 1, 3,
+// 4 and 5.1; V3, V9, V19-V21). The router decides and the network thread's VideoRelay forwards
+// (video_relay.odin), as for voice: the router keeps every room's streams, each viewer's
+// subscription and temporal layer, the keyframe request timers, the per-stream loss ceilings
+// and the bitrate allocator, and sends the relay each room's complete NetworkVideoRoute on
+// every change. It never sees a fragment.
+//
+// Only voice participants send or watch (V9): a stream belongs to a voice session, every other
+// participant of the room is one of its viewers, and the stream ends with the session's voice
+// (leave, eviction, disconnect, a kick or ban, a take-over by another device, a room switch, a
+// text-only edit, the room's deletion). Cameras start at Low for every viewer (V5) and screens
+// at Off until a viewer watches.
+//
+// Messages, in order, for a start the router accepts: the sender's ServerVideoBitrate (its first
+// target and the kind's caps; paused while nobody watches), then ServerVideoStreams with the
+// room's complete list to every participant session. A refusal is ServerVideoStartRejected. An
+// end the sender did not ask for sends it ServerVideoStreamEnded first; ClientVideoStop does not.
+//
+// The admin's video settings (migration 20) are loaded once at startup and kept in memory
+// (V20); ClientAdminSetVideoSettings changes them through one statement that checks the admin,
+// then V21 applies: a kind turned off ends its streams, lower caps reach running senders as a
+// new ServerVideoBitrate, and lower stream limits refuse only new starts.
 
-// The settings ServerAuthSuccess.video announces. V-B loads them from server_settings; until
-// then every server runs on V12's defaults.
+// Reasons sent in ServerVideoStartRejected and ServerVideoStreamEnded.
+VIDEO_REJECT_NOT_AUTHENTICATED :: "Not authenticated"
+VIDEO_REJECT_INVALID :: "Invalid video stream"
+VIDEO_REJECT_NOT_IN_VOICE :: "Join this room's voice to share video"
+VIDEO_REJECT_TEXT_ONLY :: "Voice is disabled in this room"
+VIDEO_REJECT_DISABLED :: "Video is disabled on this server"
+VIDEO_REJECT_CAMERA_OFF :: "Camera video is turned off on this server"
+VIDEO_REJECT_SCREEN_OFF :: "Screen sharing is turned off on this server"
+VIDEO_REJECT_NO_CAMERA_PERMISSION :: "You may not share your camera in this room"
+VIDEO_REJECT_NO_SCREEN_PERMISSION :: "You may not share your screen in this room"
+VIDEO_REJECT_ROOM_FULL :: "This room has as many video streams as it allows"
+VIDEO_REJECT_SERVER_FULL :: "This server has as many video streams as it allows"
+VIDEO_REJECT_BANDWIDTH :: "Server video bandwidth is full"
+VIDEO_REJECT_UNAVAILABLE :: "Video is unavailable, try again"
+VIDEO_ENDED_LEFT_VOICE :: "You left voice"
+VIDEO_ENDED_NO_CAMERA_PERMISSION :: "You may no longer share your camera in this room"
+VIDEO_ENDED_NO_SCREEN_PERMISSION :: "You may no longer share your screen in this room"
+
+VIDEO_SETTINGS_INVALID_MESSAGE :: "Invalid video settings"
+VIDEO_RECEIVER_REPORT_INVALID_MESSAGE :: "Invalid video receiver report"
+
+// The allocator runs this often (design 4.3), and on every stream or subscription change.
+VIDEO_ALLOCATOR_INTERVAL :: time.Second
+// Design 4.3 step 2: the loss ceiling's windows and steps.
+VIDEO_LOSS_HISTORY_SECONDS :: 5
+VIDEO_LOSS_DECREASE_WINDOW_SECONDS :: 2
+VIDEO_LOSS_DECREASE_PERCENT :: 5 // above this over two seconds, the ceiling falls 15%
+VIDEO_LOSS_INCREASE_PERCENT :: 1 // below this for five seconds, it rises 5%
+// Design 4.4: per-viewer temporal layer choice.
+VIDEO_LAYER_DOWN_LOSS_PERCENT :: 10
+VIDEO_LAYER_UP_LOSS_PERCENT :: 2
+VIDEO_LAYER_UP_AFTER_MS :: 5000
+// One report's interval counts at most this much toward a layer increase.
+VIDEO_LAYER_REPORT_INTERVAL_MAX_MS :: 5000
+VIDEO_RECEIVER_REPORT_INTERVAL_LIMIT_MS :: 60_000
+
+// What one voice session may do (kept on VoiceParticipantState, so it goes with the session).
+VideoParticipantLimits :: struct {
+	keyframeWindowStart: time.Tick,
+	keyframeCount:       int,
+	lastReportAt:        time.Tick,
+	hasReport:           bool,
+}
+
+// One viewer of one stream: a voice participant other than the sender.
+VideoViewerState :: struct {
+	peerID:   u32,
+	quality:  common.VideoQuality,
+	maxLayer: u8, // the highest temporal layer its loss allows (design 4.4); Low forwards only 0
+	goodMs:   int, // time below 2% loss since the layer last changed
+}
+
+// One second of a stream's ingress, from the relay's counters.
+VideoLossSample :: struct {
+	received: u64,
+	lost:     u64,
+}
+
+VideoStreamState :: struct {
+	senderPeerID:    u32,
+	senderUserID:    int,
+	kind:            common.VideoStreamKind,
+	streamSessionID: common.VideoStreamSessionID,
+	codec:           common.VideoCodec,
+	// What the sender asked for, and what it was told after the caps (VideoStreamInfo).
+	requestedWidth:  int,
+	requestedHeight: int,
+	requestedFps:    int,
+	width:           int,
+	height:          int,
+	fps:             int,
+	temporalLayers:  int,
+	startedAt:       i64, // Unix milliseconds
+	// Where the relay publishes this stream's counters, and the last values read.
+	statsSlot:       int,
+	statsGeneration: u64,
+	lastCounters:    VideoRelayStreamCounters,
+	lossHistory:     [VIDEO_LOSS_HISTORY_SECONDS]VideoLossSample, // newest first
+	lossSamples:     int,
+	// The allocator: the loss ceiling, the latest target and pause, and what the sender was
+	// last told (ServerVideoBitrate), when, and whether a change waits for the rate limit.
+	ceilingKbps:     int,
+	targetKbps:      int,
+	paused:          bool,
+	sent:            bool,
+	sentTargetKbps:  int,
+	sentPaused:      bool,
+	sentLimits:      common.VideoKindLimits,
+	lastSentAt:      time.Tick,
+	bitratePending:  bool,
+	// Keyframe requests to the sender, at most one per VIDEO_KEYFRAME_REQUEST_MIN_INTERVAL_MS;
+	// a request inside the interval waits (keyframePending) instead of being lost.
+	keyframeAsked:   bool,
+	lastKeyframeAt:  time.Tick,
+	keyframePending: bool,
+	viewers:         [dynamic]VideoViewerState,
+}
+
+VideoRoomState :: struct {
+	roomID:       int,
+	encrypted:    bool,
+	streams:      [dynamic]VideoStreamState,
+	// The relay's route must be sent again; the participants must hear the stream list again.
+	routeDirty:   bool,
+	streamsDirty: bool,
+}
+
+VideoRouterStats :: struct {
+	streamsStarted:            u64,
+	startsRejected:            u64,
+	streamsEnded:              u64,
+	keyframeRequestsForwarded: u64,
+	keyframeRequestsDropped:   u64,
+	bitrateUpdates:            u64,
+	reportsIgnored:            u64,
+	routesSent:                u64,
+}
+
+VideoRouterState :: struct {
+	// The admin's settings, loaded at startup (V20) and changed by ClientAdminSetVideoSettings.
+	settings:       common.VideoSettings,
+	rooms:          map[int]VideoRoomState,
+	// Which relay counter slots streams hold, and the generation the next stream takes.
+	slotUsed:       [VIDEO_RELAY_STREAM_SLOTS]bool,
+	nextGeneration: u64,
+	lastAllocateAt: time.Tick,
+	// A bitrate or keyframe request waits for its rate limit somewhere.
+	pending:        bool,
+	// The startup load (V20): asked once, and again by the tick until one answer arrives.
+	settingsLoaded: bool,
+	loadPending:    bool,
+	// Tests set a fixed clock; zero means time.tick_now().
+	clockOverride:  time.Tick,
+	stats:          VideoRouterStats,
+}
+
+VideoRouterState_init :: proc() -> VideoRouterState {
+	return VideoRouterState {
+		settings = common.VIDEO_SETTINGS_DEFAULT,
+		rooms = make(map[int]VideoRoomState),
+		nextGeneration = 1,
+	}
+}
+
+@(private = "file")
+VideoRoomState_deinit :: proc(room: ^VideoRoomState) {
+	for &stream in room.streams {
+		delete(stream.viewers)
+	}
+	delete(room.streams)
+	room^ = {}
+}
+
+VideoRouterState_deinit :: proc(video: ^VideoRouterState) {
+	for _, &room in video.rooms {
+		VideoRoomState_deinit(&room)
+	}
+	delete(video.rooms)
+	video.rooms = nil
+}
+
+// Forgets every stream without telling anyone, when the network service stops: every peer goes
+// with it, and NetworkVoiceReset clears the relay's routes.
+MainRouterState_videoReset :: proc(state: ^MainRouterState) {
+	previous := state.video
+	VideoRouterState_deinit(&state.video)
+	state.video = VideoRouterState_init()
+	state.video.settings = previous.settings
+	state.video.settingsLoaded = previous.settingsLoaded
+	state.video.loadPending = previous.loadPending
+	state.video.clockOverride = previous.clockOverride
+	state.video.stats = previous.stats
+	// Generations keep counting: the old relay's last published counters stay in their slots,
+	// and a new stream must never read them as its own.
+	state.video.nextGeneration = previous.nextGeneration
+}
+
+MainRouterState_videoNow :: proc(state: ^MainRouterState) -> time.Tick {
+	if state.video.clockOverride._nsec != 0 {
+		return state.video.clockOverride
+	}
+	return time.tick_now()
+}
+
+// The settings ServerAuthSuccess.video announces: the stored ones (V20).
 MainRouterState_videoSettings :: proc(state: ^MainRouterState) -> common.VideoSettings {
-	_ = state
-	return common.VIDEO_SETTINGS_DEFAULT
+	return state.video.settings
+}
+
+MainRouterState_videoCounts :: proc(state: ^MainRouterState) -> (streams: int, viewers: int) {
+	for _, room in state.video.rooms {
+		streams += len(room.streams)
+		for stream in room.streams {
+			for viewer in stream.viewers {
+				if common.videoQualityForwards(viewer.quality) {
+					viewers += 1
+				}
+			}
+		}
+	}
+	return
 }
 
 // Moves a session's video halves to the network thread right after its NetworkVoiceSessionOpen.
@@ -38,4 +254,1288 @@ MainRouterState_sendVideoSessionOpen :: proc(
 	IPC_Server_send(&pm.config.networkSocket, pm.config.networkFd, msg)
 	common.ChannelSendState_wipe(&msg.send)
 	common.VideoReceiveState_wipe(&msg.receive)
+}
+
+// ── Helpers ───────────────────────────────────────────────────────
+
+@(private = "file")
+videoDefaultQuality :: proc(kind: common.VideoStreamKind) -> common.VideoQuality {
+	return .Off if kind == .Screen else .Low // V5
+}
+
+@(private = "file")
+videoTopLayer :: proc(stream: VideoStreamState) -> u8 {
+	return u8(clamp(stream.temporalLayers, 1, common.VIDEO_TEMPORAL_LAYERS_MAX) - 1)
+}
+
+// The temporal layer the relay forwards to viewer: 0 at Low, its loss-chosen layer at Full.
+@(private = "file")
+videoViewerLayer :: proc(stream: VideoStreamState, viewer: VideoViewerState) -> u8 {
+	if viewer.quality != .Full {
+		return 0
+	}
+	return min(viewer.maxLayer, videoTopLayer(stream))
+}
+
+@(private = "file")
+videoForwardedViewers :: proc(stream: VideoStreamState) -> int {
+	count := 0
+	for viewer in stream.viewers {
+		if common.videoQualityForwards(viewer.quality) {
+			count += 1
+		}
+	}
+	return count
+}
+
+// The relay's byte cap for stream: 1.5 x the target the sender was last told (design 4.3).
+@(private = "file")
+videoStreamMaxBytesPerSecond :: proc(stream: VideoStreamState) -> int {
+	kbps := stream.sentTargetKbps if stream.sent else stream.targetKbps
+	return max(kbps, 1) * 1000 / 8 * 3 / 2
+}
+
+@(private = "file")
+videoParticipant :: proc(
+	state: ^MainRouterState,
+	roomID: int,
+	peerID: u32,
+) -> ^VoiceParticipantState {
+	room, ok := &state.voiceRooms[roomID]
+	if !ok {
+		return nil
+	}
+	for &participant in room.participants {
+		if participant.peerID == peerID {
+			return &participant
+		}
+	}
+	return nil
+}
+
+@(private = "file")
+videoFindStream :: proc(
+	room: ^VideoRoomState,
+	senderUserID: int,
+	kind: common.VideoStreamKind,
+) -> (
+	^VideoStreamState,
+	int,
+) {
+	for &stream, index in room.streams {
+		if stream.senderUserID == senderUserID && stream.kind == kind {
+			return &stream, index
+		}
+	}
+	return nil, -1
+}
+
+@(private = "file")
+videoFindViewer :: proc(stream: ^VideoStreamState, peerID: u32) -> ^VideoViewerState {
+	for &viewer in stream.viewers {
+		if viewer.peerID == peerID {
+			return &viewer
+		}
+	}
+	return nil
+}
+
+@(private = "file")
+videoAllocateSlot :: proc(state: ^MainRouterState) -> (slot: int, generation: u64, ok: bool) {
+	for used, index in state.video.slotUsed {
+		if !used {
+			state.video.slotUsed[index] = true
+			generation = state.video.nextGeneration
+			state.video.nextGeneration += 1
+			return index, generation, true
+		}
+	}
+	return -1, 0, false
+}
+
+@(private = "file")
+videoFreeSlot :: proc(state: ^MainRouterState, slot: int) {
+	if slot >= 0 && slot < VIDEO_RELAY_STREAM_SLOTS {
+		state.video.slotUsed[slot] = false
+	}
+}
+
+// ── Messages ─────────────────────────────────────────────────────
+
+MainRouterState_sendVideoStartRejected :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	roomID: int,
+	kind: common.VideoStreamKind,
+	reason: string,
+) {
+	state.video.stats.startsRejected += 1
+	MainRouterState_sendPeerMessage(
+		pm,
+		state,
+		peerID,
+		.ServerVideoStartRejected,
+		common.ServerVideoStartRejectedPayload{roomId = roomID, kind = kind, reason = reason},
+	)
+}
+
+// roomID's complete stream list. The caller deletes payload.streams.
+@(private = "file")
+videoBuildStreams :: proc(room: VideoRoomState) -> common.ServerVideoStreamsPayload {
+	payload := common.ServerVideoStreamsPayload {
+		roomId  = room.roomID,
+		streams = make([dynamic]common.VideoStreamInfo, 0, len(room.streams)),
+	}
+	for stream in room.streams {
+		append(
+			&payload.streams,
+			common.VideoStreamInfo {
+				userId = stream.senderUserID,
+				kind = stream.kind,
+				streamSessionId = stream.streamSessionID,
+				codec = stream.codec,
+				width = stream.width,
+				height = stream.height,
+				fps = stream.fps,
+				startedAt = stream.startedAt,
+			},
+		)
+	}
+	return payload
+}
+
+// Sends roomID's complete stream list to every session in its voice but skipPeerID.
+@(private = "file")
+videoBroadcastStreams :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	roomID: int,
+	skipPeerID: u32,
+) {
+	room, ok := state.video.rooms[roomID]
+	voiceRoom, voiceOK := state.voiceRooms[roomID]
+	if !voiceOK {
+		return
+	}
+	payload: common.ServerVideoStreamsPayload
+	if ok {
+		payload = videoBuildStreams(room)
+	} else {
+		payload = common.ServerVideoStreamsPayload {
+			roomId = roomID,
+		}
+	}
+	defer delete(payload.streams)
+	for participant in voiceRoom.participants {
+		if participant.peerID != skipPeerID {
+			MainRouterState_sendPeerMessage(
+				pm,
+				state,
+				participant.peerID,
+				.ServerVideoStreams,
+				payload,
+			)
+		}
+	}
+}
+
+// A voice joiner's view of the room's video, right after its acknowledging
+// ServerVoiceParticipants (and its voice keys). Rooms without streams send nothing.
+MainRouterState_videoSendStreamsTo :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	roomID: int,
+) {
+	room, ok := state.video.rooms[roomID]
+	if !ok || len(room.streams) == 0 || !MainRouterState_voicePeerIsInRoom(state, peerID, roomID) {
+		return
+	}
+	payload := videoBuildStreams(room)
+	defer delete(payload.streams)
+	MainRouterState_sendPeerMessage(pm, state, peerID, .ServerVideoStreams, payload)
+}
+
+// Sends the network thread roomID's complete video route; a room without video state removes
+// it there.
+MainRouterState_videoSendRoute :: proc(pm: ^ProcessManager, state: ^MainRouterState, roomID: int) {
+	route := NetworkVideoRoute {
+		roomId = roomID,
+	}
+	room, ok := &state.video.rooms[roomID]
+	voiceRoom, voiceOK := state.voiceRooms[roomID]
+	if ok && voiceOK && len(room.streams) > 0 {
+		route.encrypted = room.encrypted
+		route.members = make([]u32, len(voiceRoom.participants))
+		for participant, index in voiceRoom.participants {
+			route.members[index] = participant.peerID
+		}
+		route.streams = make([]NetworkVideoRouteStream, len(room.streams))
+		viewerCount := 0
+		for stream, index in room.streams {
+			route.streams[index] = NetworkVideoRouteStream {
+				senderPeerId      = stream.senderPeerID,
+				senderUserId      = stream.senderUserID,
+				kind              = stream.kind,
+				codec             = stream.codec,
+				streamSessionId   = stream.streamSessionID,
+				maxBytesPerSecond = videoStreamMaxBytesPerSecond(stream),
+				statsSlot         = stream.statsSlot,
+				statsGeneration   = stream.statsGeneration,
+			}
+			viewerCount += videoForwardedViewers(stream)
+		}
+		route.viewers = make([]NetworkVideoRouteViewer, viewerCount)
+		next := 0
+		for stream, index in room.streams {
+			for viewer in stream.viewers {
+				if common.videoQualityForwards(viewer.quality) {
+					route.viewers[next] = NetworkVideoRouteViewer {
+						stream           = index,
+						peerId           = viewer.peerID,
+						maxTemporalLayer = videoViewerLayer(stream, viewer),
+					}
+					next += 1
+				}
+			}
+		}
+	}
+	if ok {
+		room.routeDirty = false
+	}
+	state.video.stats.routesSent += 1
+	IPC_Server_send(&pm.config.networkSocket, pm.config.networkFd, route)
+}
+
+// Sends the sender of stream a ServerVideoKeyframeRequest now, or marks one pending when the
+// last one went out less than VIDEO_KEYFRAME_REQUEST_MIN_INTERVAL_MS ago (design 3). Returns
+// whether one went out now.
+@(private = "file")
+videoRequestKeyframe :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	roomID: int,
+	stream: ^VideoStreamState,
+	now: time.Tick,
+) -> bool {
+	interval := common.VIDEO_KEYFRAME_REQUEST_MIN_INTERVAL_MS * time.Millisecond
+	if stream.keyframeAsked && time.tick_diff(stream.lastKeyframeAt, now) < interval {
+		stream.keyframePending = true
+		state.video.pending = true
+		return false
+	}
+	stream.keyframeAsked = true
+	stream.lastKeyframeAt = now
+	stream.keyframePending = false
+	state.video.stats.keyframeRequestsForwarded += 1
+	MainRouterState_sendPeerMessage(
+		pm,
+		state,
+		stream.senderPeerID,
+		.ServerVideoKeyframeRequest,
+		common.ServerVideoKeyframeRequestPayload{roomId = roomID, kind = stream.kind},
+	)
+	return true
+}
+
+// Tells stream's sender its target and caps when they moved enough (design 4.3 step 5): the
+// first time, when paused flips or the caps change, or when the target moved by more than 10%;
+// at most once per VIDEO_BITRATE_MIN_INTERVAL_MS, a change inside it waits (bitratePending).
+@(private = "file")
+videoMaybeSendBitrate :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	room: ^VideoRoomState,
+	stream: ^VideoStreamState,
+	now: time.Tick,
+) {
+	limits := common.videoSettingsLimitsFor(state.video.settings, stream.kind)
+	changed :=
+		!stream.sent ||
+		stream.paused != stream.sentPaused ||
+		limits != stream.sentLimits ||
+		abs(stream.targetKbps - stream.sentTargetKbps) * 10 > stream.sentTargetKbps
+	if !changed {
+		stream.bitratePending = false
+		return
+	}
+	interval := common.VIDEO_BITRATE_MIN_INTERVAL_MS * time.Millisecond
+	if stream.sent && time.tick_diff(stream.lastSentAt, now) < interval {
+		stream.bitratePending = true
+		state.video.pending = true
+		return
+	}
+	if stream.sentTargetKbps != stream.targetKbps || !stream.sent {
+		room.routeDirty = true // the relay's byte cap follows the target
+	}
+	stream.sent = true
+	stream.sentTargetKbps = stream.targetKbps
+	stream.sentPaused = stream.paused
+	stream.sentLimits = limits
+	stream.lastSentAt = now
+	stream.bitratePending = false
+	state.video.stats.bitrateUpdates += 1
+	MainRouterState_sendPeerMessage(
+		pm,
+		state,
+		stream.senderPeerID,
+		.ServerVideoBitrate,
+		common.ServerVideoBitratePayload {
+			roomId = room.roomID,
+			kind = stream.kind,
+			targetKbps = stream.targetKbps,
+			maxWidth = limits.maxWidth,
+			maxHeight = limits.maxHeight,
+			maxFps = limits.maxFps,
+			paused = stream.paused,
+		},
+	)
+}
+
+// ── The allocator (design 4.3) ───────────────────────────────────
+
+// One second of stream's ingress from the relay's published counters, then the loss ceiling:
+// above 5% lost over two seconds it falls by 15%, below 1% for five seconds it rises by 5%, each
+// step starting the windows over.
+@(private = "file")
+videoUpdateLossCeiling :: proc(stream: ^VideoStreamState, limits: common.VideoKindLimits) {
+	sample: VideoLossSample
+	if counters, ok := VideoRelayStreamCounters_load(
+		&videoRelayPublishedStreams[stream.statsSlot],
+		stream.statsGeneration,
+	); ok {
+		if counters.fragmentsIn >= stream.lastCounters.fragmentsIn &&
+		   counters.fragmentsLost >= stream.lastCounters.fragmentsLost {
+			sample.received = counters.fragmentsIn - stream.lastCounters.fragmentsIn
+			sample.lost = counters.fragmentsLost - stream.lastCounters.fragmentsLost
+		}
+		stream.lastCounters = counters
+	}
+	for index := VIDEO_LOSS_HISTORY_SECONDS - 1; index > 0; index -= 1 {
+		stream.lossHistory[index] = stream.lossHistory[index - 1]
+	}
+	stream.lossHistory[0] = sample
+	stream.lossSamples = min(stream.lossSamples + 1, VIDEO_LOSS_HISTORY_SECONDS)
+
+	floor := common.videoKindMinKbps(stream.kind, limits)
+	window :: proc(stream: ^VideoStreamState, seconds: int) -> (received: u64, lost: u64) {
+		for index in 0 ..< seconds {
+			received += stream.lossHistory[index].received
+			lost += stream.lossHistory[index].lost
+		}
+		return
+	}
+	if stream.lossSamples >= VIDEO_LOSS_DECREASE_WINDOW_SECONDS {
+		received, lost := window(stream, VIDEO_LOSS_DECREASE_WINDOW_SECONDS)
+		total := received + lost
+		if total > 0 && lost * 100 > total * VIDEO_LOSS_DECREASE_PERCENT {
+			stream.ceilingKbps = max(floor, stream.ceilingKbps * 85 / 100)
+			stream.lossSamples = 0
+			return
+		}
+	}
+	if stream.lossSamples >= VIDEO_LOSS_HISTORY_SECONDS {
+		received, lost := window(stream, VIDEO_LOSS_HISTORY_SECONDS)
+		total := received + lost
+		if total > 0 && lost * 100 < total * VIDEO_LOSS_INCREASE_PERCENT {
+			if stream.ceilingKbps < limits.maxKbps {
+				stream.ceilingKbps = min(
+					limits.maxKbps,
+					max(stream.ceilingKbps + 1, stream.ceilingKbps * 105 / 100),
+				)
+			}
+			stream.lossSamples = 0
+		}
+	}
+}
+
+// Computes every stream's target and pause and tells senders what moved, then sends the relay
+// every route that changed. readCounters runs the once-a-second loss step first.
+MainRouterState_videoAllocate :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	now: time.Tick,
+	readCounters := false,
+) {
+	settings := state.video.settings
+	// Heap scratch: the router loop never frees the temporary allocator.
+	active := make([dynamic]^VideoStreamState, 0, 8)
+	defer delete(active)
+	for _, &room in state.video.rooms {
+		for &stream in room.streams {
+			limits := common.videoSettingsLimitsFor(settings, stream.kind)
+			floor := common.videoKindMinKbps(stream.kind, limits)
+			if readCounters {
+				videoUpdateLossCeiling(&stream, limits)
+			}
+			stream.ceilingKbps = clamp(stream.ceilingKbps, floor, limits.maxKbps)
+			stream.targetKbps = min(limits.maxKbps, stream.ceilingKbps)
+			stream.paused = videoForwardedViewers(stream) == 0
+			if !stream.paused {
+				append(&active, &stream)
+			}
+		}
+	}
+
+	// Step 3: scale every stream with viewers by one factor until egress fits, never below its
+	// floor; streams held at their floor leave the rest of the budget to the others.
+	if settings.maxTotalKbps > 0 {
+		egress := 0
+		for stream in active {
+			egress += stream.targetKbps * videoForwardedViewers(stream^)
+		}
+		if egress > settings.maxTotalKbps {
+			atFloor := make([]bool, len(active))
+			defer delete(atFloor)
+			factor := 1.0
+			for _ in 0 ..= len(active) {
+				fixedEgress, flexibleEgress := 0, 0
+				for stream, index in active {
+					viewers := videoForwardedViewers(stream^)
+					if atFloor[index] {
+						limits := common.videoSettingsLimitsFor(settings, stream.kind)
+						fixedEgress += common.videoKindMinKbps(stream.kind, limits) * viewers
+					} else {
+						flexibleEgress += stream.targetKbps * viewers
+					}
+				}
+				if flexibleEgress == 0 {
+					break
+				}
+				remaining := max(0, f64(settings.maxTotalKbps - fixedEgress))
+				factor = min(1, remaining / f64(flexibleEgress))
+				newlyFixed := false
+				for stream, index in active {
+					limits := common.videoSettingsLimitsFor(settings, stream.kind)
+					floor := common.videoKindMinKbps(stream.kind, limits)
+					if !atFloor[index] && f64(stream.targetKbps) * factor < f64(floor) {
+						atFloor[index] = true
+						newlyFixed = true
+					}
+				}
+				if !newlyFixed {
+					break
+				}
+			}
+			for stream, index in active {
+				limits := common.videoSettingsLimitsFor(settings, stream.kind)
+				floor := common.videoKindMinKbps(stream.kind, limits)
+				if atFloor[index] {
+					stream.targetKbps = floor
+				} else {
+					stream.targetKbps = max(floor, int(f64(stream.targetKbps) * factor))
+				}
+			}
+		}
+	}
+
+	state.video.pending = false
+	for _, &room in state.video.rooms {
+		for &stream in room.streams {
+			videoMaybeSendBitrate(pm, state, &room, &stream, now)
+			if stream.keyframePending {
+				videoRequestKeyframe(pm, state, room.roomID, &stream, now)
+			}
+		}
+	}
+	MainRouterState_videoFlushRooms(pm, state)
+}
+
+// Sends every changed stream list and route, and drops rooms left without streams (after
+// telling the relay).
+MainRouterState_videoFlushRooms :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
+	empty := make([dynamic]int, 0, 1)
+	defer delete(empty)
+	dirtyRoutes := make([dynamic]int, 0, 1)
+	defer delete(dirtyRoutes)
+	for roomID, &room in state.video.rooms {
+		if room.streamsDirty {
+			room.streamsDirty = false
+			videoBroadcastStreams(pm, state, roomID, 0)
+		}
+		if len(room.streams) == 0 {
+			append(&empty, roomID)
+		} else if room.routeDirty {
+			append(&dirtyRoutes, roomID)
+		}
+	}
+	for roomID in dirtyRoutes {
+		MainRouterState_videoSendRoute(pm, state, roomID)
+	}
+	for roomID in empty {
+		if room, ok := &state.video.rooms[roomID]; ok {
+			VideoRoomState_deinit(room)
+			delete_key(&state.video.rooms, roomID)
+		}
+		MainRouterState_videoSendRoute(pm, state, roomID)
+	}
+}
+
+// Called by the main loop every pass: once a second the allocator with the relay's counters,
+// and in between the bitrate updates and keyframe requests that waited for their rate limit.
+MainRouterState_videoTick :: proc(pm: ^ProcessManager, state: ^MainRouterState, now: time.Tick) {
+	if time.tick_diff(state.video.lastAllocateAt, now) >= VIDEO_ALLOCATOR_INTERVAL {
+		state.video.lastAllocateAt = now
+		// A failed startup load (the database restarted) is asked again once a second.
+		if !state.video.settingsLoaded && !state.video.loadPending {
+			MainRouterState_videoLoadSettings(pm, state)
+		}
+		if len(state.video.rooms) > 0 {
+			MainRouterState_videoAllocate(pm, state, now, readCounters = true)
+		}
+		return
+	}
+	if !state.video.pending {
+		return
+	}
+	state.video.pending = false
+	for _, &room in state.video.rooms {
+		for &stream in room.streams {
+			if stream.bitratePending {
+				videoMaybeSendBitrate(pm, state, &room, &stream, now)
+			}
+			if stream.keyframePending {
+				videoRequestKeyframe(pm, state, room.roomID, &stream, now)
+			}
+		}
+	}
+	MainRouterState_videoFlushRooms(pm, state)
+}
+
+// ── Ending streams ───────────────────────────────────────────────
+
+// Ends room.streams[index]. The sender hears ServerVideoStreamEnded{reason} when notify is set
+// and it is still connected; the room's stream list and route go out at the next flush.
+@(private = "file")
+videoEndStreamAt :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	room: ^VideoRoomState,
+	index: int,
+	reason: string,
+	notify: bool,
+) {
+	stream := room.streams[index]
+	if notify {
+		MainRouterState_sendPeerMessage(
+			pm,
+			state,
+			stream.senderPeerID,
+			.ServerVideoStreamEnded,
+			common.ServerVideoStreamEndedPayload {
+				roomId = room.roomID,
+				kind = stream.kind,
+				reason = reason,
+			},
+		)
+	}
+	videoFreeSlot(state, stream.statsSlot)
+	delete(stream.viewers)
+	ordered_remove(&room.streams, index)
+	room.routeDirty = true
+	room.streamsDirty = true
+	state.video.stats.streamsEnded += 1
+}
+
+// Ends every stream peerID sends, telling it why. The stream list and route go out when the
+// caller's voice change runs MainRouterState_videoRoomSync (or MainRouterState_videoFinish).
+MainRouterState_videoEndPeerStreams :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	reason: string,
+) {
+	roomID, inVoice := state.peerVoiceRoom[peerID]
+	if !inVoice {
+		return
+	}
+	room, ok := &state.video.rooms[roomID]
+	if !ok {
+		return
+	}
+	for index := 0; index < len(room.streams); index += 1 {
+		if room.streams[index].senderPeerID == peerID {
+			videoEndStreamAt(pm, state, room, index, reason, true)
+			index -= 1
+		}
+	}
+}
+
+// Ends every stream userID's sessions send in roomID (a member removal), telling them why.
+MainRouterState_videoEndUserStreams :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	roomID: int,
+	userID: int,
+	reason: string,
+) {
+	room, ok := &state.video.rooms[roomID]
+	if !ok {
+		return
+	}
+	for index := 0; index < len(room.streams); index += 1 {
+		if room.streams[index].senderUserID == userID {
+			videoEndStreamAt(pm, state, room, index, reason, true)
+			index -= 1
+		}
+	}
+}
+
+// Ends every stream in roomID, telling each sender why (a text-only edit).
+MainRouterState_videoEndRoomStreams :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	roomID: int,
+	reason: string,
+) {
+	room, ok := &state.video.rooms[roomID]
+	if !ok {
+		return
+	}
+	for len(room.streams) > 0 {
+		videoEndStreamAt(pm, state, room, 0, reason, true)
+	}
+}
+
+// roomID was deleted: every sender is told why, and the room's video state and route go.
+// Nobody gets a stream list, because the room is gone.
+MainRouterState_videoEvictRoom :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	roomID: int,
+	reason: string,
+) {
+	room, ok := &state.video.rooms[roomID]
+	if !ok {
+		return
+	}
+	for len(room.streams) > 0 {
+		videoEndStreamAt(pm, state, room, 0, reason, true)
+	}
+	VideoRoomState_deinit(room)
+	delete_key(&state.video.rooms, roomID)
+	MainRouterState_videoSendRoute(pm, state, roomID)
+	MainRouterState_videoAllocate(pm, state, MainRouterState_videoNow(state))
+}
+
+// roomID's voice participants changed (MainRouterState_voiceRoomChanged): streams whose sender
+// left voice end (its session, unless it is skipPeerID, which is going away, hears "You left
+// voice"), viewers follow the participants (a new one gets each stream at its kind's default
+// quality, and a camera asks its sender for a keyframe), and the lists, the route and the
+// allocator follow. skipPeerID is sent nothing.
+MainRouterState_videoRoomSync :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	roomID: int,
+	skipPeerID: u32 = 0,
+) {
+	room, ok := &state.video.rooms[roomID]
+	if !ok {
+		return
+	}
+	voiceRoom, voiceOK := state.voiceRooms[roomID]
+	for index := 0; index < len(room.streams); index += 1 {
+		sender := room.streams[index].senderPeerID
+		if !voiceOK || !VoiceRoomState_hasParticipant(voiceRoom, sender) {
+			videoEndStreamAt(
+				pm,
+				state,
+				room,
+				index,
+				VIDEO_ENDED_LEFT_VOICE,
+				sender != skipPeerID,
+			)
+			index -= 1
+		}
+	}
+	now := MainRouterState_videoNow(state)
+	if voiceOK {
+		room.encrypted = voiceRoom.encrypted
+		for &stream in room.streams {
+			for index := 0; index < len(stream.viewers); index += 1 {
+				if !VoiceRoomState_hasParticipant(voiceRoom, stream.viewers[index].peerID) {
+					ordered_remove(&stream.viewers, index)
+					index -= 1
+					room.routeDirty = true
+				}
+			}
+			for participant in voiceRoom.participants {
+				if participant.peerID == stream.senderPeerID ||
+				   videoFindViewer(&stream, participant.peerID) != nil {
+					continue
+				}
+				quality := videoDefaultQuality(stream.kind)
+				append(
+					&stream.viewers,
+					VideoViewerState {
+						peerID = participant.peerID,
+						quality = quality,
+						maxLayer = videoTopLayer(stream),
+					},
+				)
+				room.routeDirty = true
+				if common.videoQualityForwards(quality) {
+					videoRequestKeyframe(pm, state, roomID, &stream, now)
+				}
+			}
+		}
+	}
+	if room.streamsDirty {
+		room.streamsDirty = false
+		videoBroadcastStreams(pm, state, roomID, skipPeerID)
+	}
+	if room.routeDirty {
+		MainRouterState_videoAllocate(pm, state, now)
+	}
+}
+
+// Protocol 24 grants changed for roomID's participants
+// (MainRouterState_voiceUpdateSpeakPermissions): a sender without its kind's room bit loses that
+// stream (V21).
+MainRouterState_videoCheckPermissions :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	roomID: int,
+) {
+	room, ok := &state.video.rooms[roomID]
+	if !ok {
+		return
+	}
+	ended := false
+	for index := 0; index < len(room.streams); index += 1 {
+		stream := room.streams[index]
+		participant := videoParticipant(state, roomID, stream.senderPeerID)
+		if participant == nil {
+			continue // the voice change that removed it ends the stream
+		}
+		if common.videoStreamKindPermission(stream.kind) not_in participant.permissions {
+			reason := VIDEO_ENDED_NO_CAMERA_PERMISSION
+			if stream.kind == .Screen {
+				reason = VIDEO_ENDED_NO_SCREEN_PERMISSION
+			}
+			videoEndStreamAt(pm, state, room, index, reason, true)
+			index -= 1
+			ended = true
+		}
+	}
+	if ended {
+		MainRouterState_videoAllocate(pm, state, MainRouterState_videoNow(state))
+	}
+}
+
+// ── Client messages ──────────────────────────────────────────────
+
+// ClientVideoStart: the checks of design 1 step 2, in its order, then the stream joins the
+// route (replacing the session's earlier stream of the same kind, if any).
+MainRouterState_handleClientVideoStart :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	payload: []u8,
+) {
+	req: common.ClientVideoStartPayload
+	// Fixed-size byte fields decode through CBOR's temporary allocator, so it is the heap here.
+	if cbor.unmarshal(payload, &req, temp_allocator = context.allocator) != nil {
+		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientVideoStart payload")
+		return
+	}
+	session, ok := MainRouterState_getPeerSession(state, peerID)
+	if !ok || !session.isAuthenticated {
+		MainRouterState_sendVideoStartRejected(
+			pm,
+			state,
+			peerID,
+			req.roomId,
+			req.kind,
+			VIDEO_REJECT_NOT_AUTHENTICATED,
+		)
+		return
+	}
+	reject :: proc(
+		pm: ^ProcessManager,
+		state: ^MainRouterState,
+		peerID: u32,
+		req: common.ClientVideoStartPayload,
+		reason: string,
+	) {
+		MainRouterState_sendVideoStartRejected(pm, state, peerID, req.roomId, req.kind, reason)
+	}
+	if !common.videoStartPayloadIsValid(req) {
+		reject(pm, state, peerID, req, VIDEO_REJECT_INVALID)
+		return
+	}
+	roomID := req.roomId
+	participant := videoParticipant(state, roomID, peerID)
+	if !MainRouterState_voicePeerIsInRoom(state, peerID, roomID) || participant == nil {
+		reject(pm, state, peerID, req, VIDEO_REJECT_NOT_IN_VOICE)
+		return
+	}
+	voiceRoom := state.voiceRooms[roomID]
+	if !common.roomTypeAllowsVoice(voiceRoom.roomType) {
+		reject(pm, state, peerID, req, VIDEO_REJECT_TEXT_ONLY)
+		return
+	}
+	if !pm.config.videoEnabled {
+		reject(pm, state, peerID, req, VIDEO_REJECT_DISABLED)
+		return
+	}
+	settings := state.video.settings
+	if !common.videoSettingsKindEnabled(settings, req.kind) {
+		reason := VIDEO_REJECT_SCREEN_OFF if req.kind == .Screen else VIDEO_REJECT_CAMERA_OFF
+		reject(pm, state, peerID, req, reason)
+		return
+	}
+	if common.videoStreamKindPermission(req.kind) not_in participant.permissions {
+		reason := VIDEO_REJECT_NO_CAMERA_PERMISSION
+		if req.kind == .Screen {
+			reason = VIDEO_REJECT_NO_SCREEN_PERMISSION
+		}
+		reject(pm, state, peerID, req, reason)
+		return
+	}
+
+	// Counts and the bandwidth floor leave out the stream this start replaces.
+	userID := session.authenticatedUserID
+	roomCount, serverCount, floorEgress := 0, 0, 0
+	for otherRoomID, room in state.video.rooms {
+		for stream in room.streams {
+			if otherRoomID == roomID && stream.senderUserID == userID && stream.kind == req.kind {
+				continue
+			}
+			serverCount += 1
+			if otherRoomID == roomID {
+				roomCount += 1
+			}
+			limits := common.videoSettingsLimitsFor(settings, stream.kind)
+			floor := common.videoKindMinKbps(stream.kind, limits)
+			floorEgress += floor * videoForwardedViewers(stream)
+		}
+	}
+	if roomCount >= settings.maxStreamsPerRoom {
+		reject(pm, state, peerID, req, VIDEO_REJECT_ROOM_FULL)
+		return
+	}
+	if serverCount >= settings.maxStreamsPerServer {
+		reject(pm, state, peerID, req, VIDEO_REJECT_SERVER_FULL)
+		return
+	}
+	limits := common.videoSettingsLimitsFor(settings, req.kind)
+	floor := common.videoKindMinKbps(req.kind, limits)
+	if settings.maxTotalKbps > 0 &&
+	   floorEgress + floor * (len(voiceRoom.participants) - 1) > settings.maxTotalKbps {
+		reject(pm, state, peerID, req, VIDEO_REJECT_BANDWIDTH)
+		return
+	}
+	slot, generation, slotOK := videoAllocateSlot(state)
+	if !slotOK {
+		reject(pm, state, peerID, req, VIDEO_REJECT_UNAVAILABLE)
+		return
+	}
+
+	if roomID not_in state.video.rooms {
+		state.video.rooms[roomID] = VideoRoomState {
+			roomID = roomID,
+		}
+	}
+	room := &state.video.rooms[roomID]
+	room.encrypted = voiceRoom.encrypted
+	if _, index := videoFindStream(room, userID, req.kind); index >= 0 {
+		videoEndStreamAt(pm, state, room, index, "", false)
+	}
+	width, height := common.videoClampSize(req.width, req.height, limits.maxWidth, limits.maxHeight)
+	stream := VideoStreamState {
+		senderPeerID    = peerID,
+		senderUserID    = userID,
+		kind            = req.kind,
+		streamSessionID = req.streamSessionId,
+		codec           = req.codec,
+		requestedWidth  = req.width,
+		requestedHeight = req.height,
+		requestedFps    = req.fps,
+		width           = width,
+		height          = height,
+		fps             = min(req.fps, limits.maxFps),
+		temporalLayers  = req.temporalLayers,
+		startedAt       = time.time_to_unix_nano(time.now()) / 1_000_000,
+		statsSlot       = slot,
+		statsGeneration = generation,
+		ceilingKbps     = limits.maxKbps,
+		targetKbps      = limits.maxKbps,
+		viewers         = make([dynamic]VideoViewerState, 0, len(voiceRoom.participants)),
+	}
+	quality := videoDefaultQuality(req.kind)
+	for other in voiceRoom.participants {
+		if other.peerID != peerID {
+			append(
+				&stream.viewers,
+				VideoViewerState {
+					peerID = other.peerID,
+					quality = quality,
+					maxLayer = videoTopLayer(stream),
+				},
+			)
+		}
+	}
+	append(&room.streams, stream)
+	room.routeDirty = true
+	room.streamsDirty = true
+	state.video.stats.streamsStarted += 1
+	// The sender starts with a keyframe, so no request is needed now. The allocator tells it
+	// its first target (and the clamped caps) and sends the route, then the stream list goes to
+	// every participant.
+	MainRouterState_videoAllocate(pm, state, MainRouterState_videoNow(state))
+}
+
+// ClientVideoStop: ends this session's stream of kind in roomId. Nothing to stop is a no-op;
+// the client may race a server-side end.
+MainRouterState_handleClientVideoStop :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	payload: []u8,
+) {
+	req: common.ClientVideoStopPayload
+	if cbor.unmarshal(payload, &req) != nil {
+		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientVideoStop payload")
+		return
+	}
+	room, ok := &state.video.rooms[req.roomId]
+	if !ok || !common.videoStreamKindIsKnown(req.kind) {
+		return
+	}
+	for index := 0; index < len(room.streams); index += 1 {
+		if room.streams[index].senderPeerID == peerID && room.streams[index].kind == req.kind {
+			videoEndStreamAt(pm, state, room, index, "", false)
+			MainRouterState_videoAllocate(pm, state, MainRouterState_videoNow(state))
+			return
+		}
+	}
+}
+
+// ClientVideoSubscribe: the quality this session wants of a stream in the room whose voice it
+// is in. A stream that is gone (a race with its end) or the session's own is ignored. Starting
+// to forward (from Off or Paused to Low or Full) asks the sender for a keyframe, and the relay
+// holds the viewer back until one begins.
+MainRouterState_handleClientVideoSubscribe :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	payload: []u8,
+) {
+	req: common.ClientVideoSubscribePayload
+	if cbor.unmarshal(payload, &req) != nil ||
+	   !common.videoStreamKindIsKnown(req.kind) ||
+	   !common.videoQualityIsKnown(req.quality) {
+		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientVideoSubscribe payload")
+		return
+	}
+	if !MainRouterState_voicePeerIsInRoom(state, peerID, req.roomId) {
+		return
+	}
+	room, ok := &state.video.rooms[req.roomId]
+	if !ok {
+		return
+	}
+	stream, _ := videoFindStream(room, req.userId, req.kind)
+	if stream == nil || stream.senderPeerID == peerID {
+		return
+	}
+	viewer := videoFindViewer(stream, peerID)
+	if viewer == nil || viewer.quality == req.quality {
+		return
+	}
+	starting :=
+		!common.videoQualityForwards(viewer.quality) && common.videoQualityForwards(req.quality)
+	before := videoViewerLayer(stream^, viewer^)
+	wasForwarding := common.videoQualityForwards(viewer.quality)
+	viewer.quality = req.quality
+	if starting {
+		viewer.maxLayer = videoTopLayer(stream^)
+		viewer.goodMs = 0
+	}
+	if starting ||
+	   wasForwarding != common.videoQualityForwards(req.quality) ||
+	   before != videoViewerLayer(stream^, viewer^) {
+		room.routeDirty = true
+	}
+	now := MainRouterState_videoNow(state)
+	if starting {
+		videoRequestKeyframe(pm, state, req.roomId, stream, now)
+	}
+	MainRouterState_videoAllocate(pm, state, now)
+}
+
+// ClientVideoKeyframeRequest: a viewer lost a base-layer frame or its decoder failed. Passed
+// to the sender as ServerVideoKeyframeRequest, at most once per stream per 500 ms (one waits
+// when it comes sooner); each viewer session may ask VIDEO_KEYFRAME_REQUESTS_PER_SECOND times a
+// second and the rest are dropped.
+MainRouterState_handleClientVideoKeyframeRequest :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	payload: []u8,
+) {
+	req: common.ClientVideoKeyframeRequestPayload
+	if cbor.unmarshal(payload, &req) != nil || !common.videoStreamKindIsKnown(req.kind) {
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			"Invalid ClientVideoKeyframeRequest payload",
+		)
+		return
+	}
+	participant := videoParticipant(state, req.roomId, peerID)
+	room, ok := &state.video.rooms[req.roomId]
+	if participant == nil || !ok || !MainRouterState_voicePeerIsInRoom(state, peerID, req.roomId) {
+		return
+	}
+	stream, _ := videoFindStream(room, req.userId, req.kind)
+	if stream == nil || stream.senderPeerID == peerID {
+		return
+	}
+	now := MainRouterState_videoNow(state)
+	limits := &participant.video
+	if time.tick_diff(limits.keyframeWindowStart, now) >= time.Second ||
+	   limits.keyframeCount == 0 {
+		limits.keyframeWindowStart = now
+		limits.keyframeCount = 0
+	}
+	if limits.keyframeCount >= common.VIDEO_KEYFRAME_REQUESTS_PER_SECOND {
+		state.video.stats.keyframeRequestsDropped += 1
+		return
+	}
+	limits.keyframeCount += 1
+	if !videoRequestKeyframe(pm, state, req.roomId, stream, now) {
+		state.video.stats.keyframeRequestsDropped += 1
+	}
+}
+
+// ClientVideoReceiverReport: what this viewer received of each stream over the last interval
+// (design 4.4). At most one a second per session counts; each entry moves that viewer's
+// temporal layer: above 10% of frames lost it drops one, below 2% for five seconds it adds one
+// back. The relay hears only layer changes.
+MainRouterState_handleClientVideoReceiverReport :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	payload: []u8,
+) {
+	req: common.ClientVideoReceiverReportPayload
+	defer common.ClientVideoReceiverReportPayload_deinit(&req)
+	valid := cbor.unmarshal(payload, &req) == nil
+	valid = valid && len(req.entries) <= common.VIDEO_RECEIVER_REPORT_ENTRIES_MAX
+	for entry in req.entries {
+		valid =
+			valid &&
+			common.videoStreamKindIsKnown(entry.kind) &&
+			entry.framesComplete >= 0 &&
+			entry.framesLost >= 0 &&
+			entry.intervalMs > 0 &&
+			entry.intervalMs <= VIDEO_RECEIVER_REPORT_INTERVAL_LIMIT_MS
+	}
+	if !valid {
+		MainRouterState_sendProtocolError(pm, state, peerID, VIDEO_RECEIVER_REPORT_INVALID_MESSAGE)
+		return
+	}
+	participant := videoParticipant(state, req.roomId, peerID)
+	room, ok := &state.video.rooms[req.roomId]
+	if participant == nil || !ok || !MainRouterState_voicePeerIsInRoom(state, peerID, req.roomId) {
+		return
+	}
+	now := MainRouterState_videoNow(state)
+	minimum := common.VIDEO_RECEIVER_REPORT_MIN_INTERVAL_MS * time.Millisecond
+	if participant.video.hasReport &&
+	   time.tick_diff(participant.video.lastReportAt, now) < minimum {
+		state.video.stats.reportsIgnored += 1
+		return
+	}
+	participant.video.hasReport = true
+	participant.video.lastReportAt = now
+
+	for entry in req.entries {
+		stream, _ := videoFindStream(room, entry.userId, entry.kind)
+		if stream == nil {
+			continue
+		}
+		viewer := videoFindViewer(stream, peerID)
+		total := entry.framesComplete + entry.framesLost
+		if viewer == nil || total == 0 {
+			continue
+		}
+		before := videoViewerLayer(stream^, viewer^)
+		top := videoTopLayer(stream^)
+		switch {
+		case entry.framesLost * 100 > total * VIDEO_LAYER_DOWN_LOSS_PERCENT:
+			if viewer.maxLayer > 0 {
+				viewer.maxLayer -= 1
+			}
+			viewer.goodMs = 0
+		case entry.framesLost * 100 < total * VIDEO_LAYER_UP_LOSS_PERCENT:
+			viewer.goodMs += min(entry.intervalMs, VIDEO_LAYER_REPORT_INTERVAL_MAX_MS)
+			if viewer.goodMs >= VIDEO_LAYER_UP_AFTER_MS {
+				viewer.goodMs = 0
+				if viewer.maxLayer < top {
+					viewer.maxLayer += 1
+				}
+			}
+		case:
+			viewer.goodMs = 0
+		}
+		if before != videoViewerLayer(stream^, viewer^) {
+			room.routeDirty = true
+		}
+	}
+	if room.routeDirty {
+		MainRouterState_videoSendRoute(pm, state, req.roomId)
+	}
+}
+
+// ── Settings ─────────────────────────────────────────────────────
+
+// The startup load (V20). Until it answers every sign-in gets V12's defaults; the database
+// worker answers it before any sign-in queued after it.
+MainRouterState_videoLoadSettings :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
+	state.video.loadPending = true
+	MainRouterState_enqueueChannelDatabaseRequest(
+		pm,
+		state,
+		0,
+		common.DatabaseVideoSettingsRequest{},
+		PendingDBRequest{requestType = .LoadVideoSettings},
+	)
+}
+
+MainRouterState_handleLoadVideoSettingsResult :: proc(
+	state: ^MainRouterState,
+	response: common.DatabaseQueryResponse,
+) {
+	state.video.loadPending = false
+	loaded, loadedOK := response.result.(common.DatabaseVideoSettingsResult)
+	if !response.success || !loadedOK {
+		fmt.printfln("[Main] Could not load the video settings: %s", response.message)
+		return
+	}
+	state.video.settingsLoaded = true
+	if !loaded.found || !common.videoSettingsAreValid(loaded.settings) {
+		return // keep the defaults
+	}
+	state.video.settings = loaded.settings
+}
+
+// ClientAdminSetVideoSettings: the shape is checked here, the admin in the statement.
+MainRouterState_handleClientAdminSetVideoSettings :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	payload: []u8,
+) {
+	userID, ok := MainRouterState_authenticatedUserID(
+		pm,
+		state,
+		peerID,
+		"Unauthenticated admin request",
+	)
+	if !ok {
+		return
+	}
+	req: common.ClientAdminSetVideoSettingsPayload
+	if cbor.unmarshal(payload, &req) != nil || !common.videoSettingsAreValid(req.settings) {
+		MainRouterState_sendProtocolError(pm, state, peerID, VIDEO_SETTINGS_INVALID_MESSAGE)
+		return
+	}
+	MainRouterState_enqueueChannelDatabaseRequest(
+		pm,
+		state,
+		peerID,
+		common.DatabaseVideoSettingsRequest {
+			set = true,
+			actorUserId = userID,
+			settings = req.settings,
+		},
+		PendingDBRequest{requestType = .VideoSettings},
+	)
+}
+
+MainRouterState_handleVideoSettingsResult :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	request: PendingDBRequest,
+	response: common.DatabaseQueryResponse,
+) {
+	result, resultOK := response.result.(common.DatabaseVideoSettingsResult)
+	if MainRouterState_databaseFailed(pm, state, request.peerID, response, resultOK) {
+		return
+	}
+	if !result.allowed {
+		MainRouterState_sendAdminRequired(pm, state, request.peerID)
+		return
+	}
+	MainRouterState_sendPeerMessage(
+		pm,
+		state,
+		request.peerID,
+		.ServerAdminActionResult,
+		common.ServerAdminActionResultPayload {
+			action = .SetVideoSettings,
+			message = "Saved the video settings" if result.changed else "Kept the video settings",
+		},
+	)
+	if !result.changed || !result.found {
+		return
+	}
+	MainRouterState_videoApplySettings(pm, state, result.settings)
+}
+
+// Takes new settings (V21) and tells every authenticated session: a kind turned off ends its
+// streams, a stream larger than its kind's new caps is listed at the clamped size, and the
+// allocator sends running senders their new targets and caps. Lower stream limits refuse only
+// new starts.
+MainRouterState_videoApplySettings :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	settings: common.VideoSettings,
+) {
+	state.video.settings = settings
+	for recipientPeerID, recipientSession in state.peerSessions {
+		if recipientSession.isAuthenticated {
+			MainRouterState_sendPeerMessage(
+				pm,
+				state,
+				recipientPeerID,
+				.ServerVideoSettings,
+				common.ServerVideoSettingsPayload{settings = settings},
+			)
+		}
+	}
+	for _, &room in state.video.rooms {
+		for index := 0; index < len(room.streams); index += 1 {
+			stream := &room.streams[index]
+			if !common.videoSettingsKindEnabled(settings, stream.kind) {
+				reason := VIDEO_REJECT_CAMERA_OFF
+				if stream.kind == .Screen {
+					reason = VIDEO_REJECT_SCREEN_OFF
+				}
+				videoEndStreamAt(pm, state, &room, index, reason, true)
+				index -= 1
+				continue
+			}
+			limits := common.videoSettingsLimitsFor(settings, stream.kind)
+			width, height := common.videoClampSize(
+				stream.requestedWidth,
+				stream.requestedHeight,
+				limits.maxWidth,
+				limits.maxHeight,
+			)
+			fps := min(stream.requestedFps, limits.maxFps)
+			if width != stream.width || height != stream.height || fps != stream.fps {
+				stream.width = width
+				stream.height = height
+				stream.fps = fps
+				room.streamsDirty = true
+			}
+		}
+	}
+	MainRouterState_videoAllocate(pm, state, MainRouterState_videoNow(state))
 }

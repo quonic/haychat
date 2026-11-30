@@ -74,6 +74,27 @@ range; a value that does not parse uses the default.
 | `HAYCHAT_VOICE_MAX_PACKETS_PER_SECOND` | `60` (1 to 1000) | Per-connection rate limit for voice datagrams, as a token bucket with a burst of a third of the rate. A client sends 50 per second while talking, so values below 50 cut speech up |
 | `HAYCHAT_VOICE_MAX_FRAME_BYTES` | `512` (64 to 512) | The largest Opus payload the server forwards; 512 is the wire format's limit. A 24 kbit/s voice frame is about 60 bytes. In an encrypted room it counts the Opus bytes inside the sealed payload, without its 18 bytes of overhead |
 
+### Video
+
+Camera video and screen sharing (protocol 36) ride the same UDP port (ENet channel 3). The server
+forwards encoded fragments to the room's other voice participants on its network thread and never
+decodes, stores or logs video. These variables are operator-only safety caps that protect the
+network thread whatever the admin's video settings say; the admin settings themselves (camera and
+screen sharing on or off, streams per room and per server, the total video bandwidth and each
+kind's bitrate, size and frame rate caps) are in the database (`server_settings`, migration 20)
+and changed from Server settings → Admin, and an SQL change to them applies at the next server
+start. Out-of-range values are clamped to the range; a value that does not parse uses the default.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `HAYCHAT_VIDEO_ENABLED` | `true` | `false` (or `0`, `no`, `off`) refuses every camera and screen share start with "Video is disabled on this server", whatever the admin settings say |
+| `HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND` | `3000` (100 to 100000) | Per-connection rate limit for video datagrams, a token bucket with a burst of one second's worth so a keyframe fits. A 30 fps 3000 kbit/s screen share is about 330 datagrams a second |
+| `HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION` | `20000` (500 to 1000000) | Per-connection video bandwidth in kbit/s, counted over whole datagrams before decryption, with a burst of one second's worth |
+
+The `[Status]` line reports `video_streams`, `video_viewers`, the router's start, end, keyframe
+request and bitrate counters and the relay's datagram counters with one `video_drops_<reason>`
+pair per drop reason.
+
 ### Attachments
 
 Attachment files (protocols 26-28) are uploaded and downloaded over the same UDP port (ENet

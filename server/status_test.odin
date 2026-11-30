@@ -20,6 +20,9 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 	snapshot.voiceRelay.datagramsOut = 360
 	snapshot.voiceRelay.drops[.RateLimited] = 7
 	snapshot.voiceRelay.drops[.BadTag] = 3
+	snapshot.videoStreams = 2
+	snapshot.videoRelay.datagramsOut = 1234
+	snapshot.videoRelay.drops[.StreamRateLimited] = 4
 	text := formatServerStatus(snapshot)
 	defer delete(text)
 
@@ -55,6 +58,10 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 			"attachment_uploads=0",
 			"attachment_crypto_ms=0",
 			"attachment_orphans_kept=0",
+			"video_streams=2",
+			"video_datagrams_out=1234",
+			"video_drops_stream_rate_limited=4",
+			"video_drops_not_sealed=0",
 		}) {
 		found := false
 		for candidate in pairs {
@@ -70,9 +77,10 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 		fmt.tprintf("expected no web admin keys in the status, got %q", text),
 	)
 	assert(
-		len(pairs) == 13 + len(VoiceRelayDropReason) + 10,
+		len(pairs) == 13 + len(VoiceRelayDropReason) + 10 + 18 + len(VideoRelayDropReason),
 		fmt.tprintf(
-			"expected 13 process and voice pairs, one per drop reason and 10 attachment pairs, " +
+			"expected 13 process and voice pairs, one per voice drop reason, 10 attachment " +
+			"pairs, 18 video pairs and one per video drop reason, " +
 			"got %d in %q",
 			len(pairs),
 			text,
