@@ -200,6 +200,24 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 	if script != nil {
 		script.dialogs = dialogs
 	}
+	// Video (#208): the frame store wakes the loop through its own SDL event (coalesced by the
+	// store), set before any writer opens, so before voice is joined. The window draws streams
+	// through its texture cache, freed before the renderer.
+	videoWake: VideoSDLWake
+	if VideoSDLWake_init(&videoWake) {
+		VideoFrameStore_setWake(State_videoStore(&state), videoSDLWakePush, &videoWake)
+	} else {
+		fmt.eprintln("[Warning] No SDL user event for video; video redraws with other events")
+	}
+	videoCache: VideoTextureCache
+	VideoTextureCache_init(&videoCache, renderer, State_videoStore(&state))
+	State_videoAddCache(&state, &videoCache)
+	defer {
+		State_videoRemoveCache(&state, &videoCache)
+		VideoTextureCache_destroy(&videoCache)
+	}
+	// How long until a stream that left the screen is paused (State_videoUpdateWanted), or -1.
+	videoWantedWait := i64(-1)
 	// How long until a throttled mark-read may go out (State_updateReadMarkers), or -1.
 	readMarkerWait := time.Duration(-1)
 	// Voice meters and speaking dots change with no event. While they are on screen the loop
@@ -211,7 +229,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 	for running {
 		if script != nil {
 			// Between frames, so pushed input reaches the next frame like real input.
-			UIScriptRunner_step(script, &ctx, window)
+			UIScriptRunner_step(script, &ctx, window, &state)
 			if script.finished {
 				break
 			}
@@ -241,6 +259,21 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			if videoWait := State_videoNextDeadlineMS(&state); videoWait >= 0 {
 				waitMS = min(waitMS, u64(videoWait))
 			}
+			// #208: a stream that left the screen pauses on time, and a picture that arrived
+			// sooner than the pacing allows is drawn when it may be.
+			if videoWantedWait >= 0 {
+				waitMS = min(waitMS, u64(videoWantedWait))
+			}
+			_, videoRedrawWait := videoRedrawDecision(
+				state.videoUI.framePending,
+				state.videoUI.drawnVisible,
+				state.videoUI.drawnMaxFps,
+				state.videoUI.lastVideoFrameMS,
+				u64(SDL.GetTicks()),
+			)
+			if videoRedrawWait >= 0 {
+				waitMS = min(waitMS, u64(videoRedrawWait))
+			}
 			if State_voiceNeedsRedraws(&state) {
 				now := u64(SDL.GetTicks())
 				waitMS = voicePollAtMS > now ? min(waitMS, voicePollAtMS - now) : 0
@@ -261,6 +294,11 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 				// Camera hotplug and permission: a removed camera ends its source.
 				if videoCameraHandleEvent(&event) {
 					redraw = true
+				}
+				// A new picture in the frame store (#208): drawn below, paced.
+				if videoWake.eventType != 0 && u32(event.type) == videoWake.eventType {
+					_ = VideoFrameStore_takeWake(State_videoStore(&state))
+					state.videoUI.framePending = true
 				}
 				if handleAppEvent(&ctx, &event, &wake, &running) {
 					redraw = true
@@ -306,11 +344,32 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_voiceRedrawDue(&state, u64(SDL.GetTicks()), &voicePollAtMS) {
 			redraw = true
 		}
+		// Video on screen redraws on the frame store's wake, at most at the fastest visible
+		// stream's rate (design 9.3); hidden video never redraws.
+		videoRedrawNow, _ := videoRedrawDecision(
+			state.videoUI.framePending,
+			state.videoUI.drawnVisible,
+			state.videoUI.drawnMaxFps,
+			state.videoUI.lastVideoFrameMS,
+			u64(SDL.GetTicks()),
+		)
+		if videoRedrawNow {
+			redraw = true
+		}
+		if !state.videoUI.drawnVisible {
+			state.videoUI.framePending = false
+		}
 		if redraw {
 			ui.beginFrame(&ctx)
 			viewApp(&state, &ctx)
 			ui.endFrame(&ctx)
+			if state.videoUI.framePending {
+				state.videoUI.framePending = false
+			}
+			state.videoUI.lastVideoFrameMS = ctx.nowMS
 		}
+		// What the frame drew becomes the quality each stream is asked for (design 9.2).
+		videoWantedWait = State_videoUpdateWanted(&state, u64(SDL.GetTicks()))
 		// After the events and the frame's actions, so a conversation just opened or a message
 		// just arrived in the open one is marked read without waiting for another event.
 		readMarkerWait = State_updateReadMarkers(&state, time.tick_now())

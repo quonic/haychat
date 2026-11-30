@@ -21,6 +21,8 @@ PANEL_PADDING :: 8
 viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	// Last, on top of whichever screen is drawn, after it recorded its right-clicks.
 	defer viewContextMenu(state, ctx)
+	// Share screen's monitor picker (#208), under the context menu.
+	defer viewMonitorPicker(state, ctx)
 	// Under the context menu: the Remove attachment confirmation (F4).
 	defer viewAttachmentRemoveDialog(state, ctx)
 	// #76 M3: the Delete message… confirmation, and under it a message's edit history, which
@@ -40,6 +42,18 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 		state.settings.tab == .Voice
 	State_setVoiceSettingsVisible(state, voicePanelVisible)
 	State_voiceSettingsFrame(state)
+	// Settings → Video (#208) lists cameras and runs its preview only while shown.
+	State_setVideoSettingsVisible(
+		state,
+		state.settingsOpen &&
+		!State_needsFirstRunSetup(state.config) &&
+		state.settings.tab == .Video,
+	)
+	// The window's video surfaces start their frame; streams not drawn for a while lose their
+	// textures (video_surface.odin).
+	VideoTextureCache_beginFrame(State_videoMainCache(state), ctx.frame, ctx.nowMS)
+	// V11: video pauses while the main pane shows anything but the voice room.
+	viewSetVideoViewing(state)
 	// Meters and speaking indicators change without any event. The frame loop polls them
 	// (app.odin) and redraws only when they would look different from this frame.
 	state.voice.drawnVisual = State_voiceVisualKey(state)
@@ -75,6 +89,24 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 		viewDirectChat(state, ctx, root, &banner)
 	} else {
 		viewRoomChat(state, ctx, root, &banner)
+	}
+}
+
+// Tells the video state what the main pane shows (V11): the selected room, or nothing (a
+// direct conversation, a settings screen, a form), so video pauses while the user looks away.
+@(private = "file")
+viewSetVideoViewing :: proc(state: ^State) {
+	serverID := state.selected_server_id
+	switch {
+	case state.settingsOpen,
+	     State_serverSettingsVisible(state),
+	     State_roomEditorVisible(state),
+	     State_signUpVisible(state):
+		State_videoSetViewing(state, -1, 0)
+	case state.selected_dm_peer_id != 0:
+		State_videoSetViewing(state, serverID, 0)
+	case:
+		State_videoSetViewing(state, serverID, state.selected_channel_id)
 	}
 }
 
@@ -683,6 +715,32 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 
 	serverID := state.selected_server_id
 	roomID := state.selected_channel_id
+	// #208: while this client is in the room's voice and anyone shares video, the call area
+	// takes the top of the pane (all of it in a voice-only room).
+	if hasRoom && videoCallAreaVisible(state, serverID, roomID) {
+		cache := State_videoMainCache(state)
+		if !view.allowsChat {
+			if State_messageEditIn(state, serverID, .Room, roomID) != nil {
+				State_cancelMessageEdit(state)
+			}
+			if len(view.status) > 0 {
+				viewComposerStatusOnly(ctx, &area, view.status)
+			}
+			viewCallArea(state, ctx, cache, area, serverID, roomID)
+			viewRoomChatRunHeaderActions(
+				state,
+				serverID,
+				roomID,
+				editClicked,
+				joinVoiceClicked,
+				leaveVoiceClicked,
+			)
+			return
+		}
+		callArea := ui.cutTop(&area, videoCallAreaHeight(area.h, true))
+		viewCallArea(state, ctx, cache, callArea, serverID, roomID)
+		ui.divider(ctx, ui.cutTop(&area, max(1, ui.dp(ctx, 1))))
+	}
 	if !view.allowsChat {
 		// A voice-only room takes no messages: a note sits where the composer would. An edit
 		// needs what a new message needs (D10), so one open here ends.
@@ -763,6 +821,22 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 	viewTranscriptEditMarker(state, ctx, transcript, serverID, .Room, roomID)
 
 	// Last, so the form replaces the room only from the next frame on.
+	viewRoomChatRunHeaderActions(
+		state,
+		serverID,
+		roomID,
+		editClicked,
+		joinVoiceClicked,
+		leaveVoiceClicked,
+	)
+}
+
+@(private = "file")
+viewRoomChatRunHeaderActions :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	editClicked, joinVoiceClicked, leaveVoiceClicked: bool,
+) {
 	switch {
 	case editClicked:
 		State_openRoomEditor(state, roomID)

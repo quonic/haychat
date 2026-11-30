@@ -1282,6 +1282,8 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `attach-file PATH` | Adds PATH to the composer on screen as if it was picked in the paperclip's open dialog (automation cannot drive a native dialog): its chip appears and its upload starts, or it is a failed chip saying why. See [File Attachments](#file-attachments). |
 | `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. |
 | `drop-file PATH` | Pushes an `SDL_EVENT_DROP_FILE` for PATH, as when a file is dragged onto the window: it goes to the composer on screen. |
+| `video-source camera\|screen SPEC` | The source the window's next camera or screen start opens, as the harness's `video-source` (for example `pattern:640x360@15`): the voice bar's **Camera** then sends a test pattern and no real camera is opened, and **Share screen** skips the monitor picker. Settings → Video's preview uses the camera spec too. See [Video](#video-1). |
+| `wait-id TIMEOUT_MS NAME [INT...]` | Waits until the widget `ui.idOf(NAME, INT...)` is drawn in view (the timeout comes first, since the IDs are integers), e.g. `wait-id 30000 video-tile 1 1 7 0` for user 7's camera tile. |
 | `quit` | Ends the script and closes the window. Reaching the end of the file does the same. |
 
 After every click, right-click and hover command (by text, ID or coordinates), `scroll`, `type`,
@@ -1484,6 +1486,40 @@ click-id message-delete-confirm 1
 wait-text "Message deleted" 10000
 ```
 
+### Video
+
+The video UI (#208, `client/view_video.odin`). While the window shows a room whose voice it is
+in and the room has a stream (or the window shares one), the top of the room is the call area:
+a tile per stream, `video-tile SERVER ROOM USER KIND` (KIND 0 a camera, 1 a screen; your own
+streams under your user ID), whose picture is drawn from the frame store or "Waiting for video"
+/ "Waiting for key" until one arrives. A screen nobody watched yet (and a camera while Show
+cameras automatically is off) shows `video-watch SERVER ROOM USER KIND` ("Watch", "Show video")
+instead. A click on a tile focuses it: the stage reads "Click or press Esc for the grid" until
+a click on it, Escape or **Back to grid** in its menu returns to the grid; Watch focuses the
+screen it watches. A tile's right-click menu is `menu-item` with the `ContextMenuAction` value
+(`VideoFocus`, `VideoUnfocus`, `VideoWatch`, `VideoStopWatching`, then `MuteForMe` and the
+volume slider). The voice bar's toggles are `voice-camera` and `voice-screen` ("Camera", "Camera
+on", "Share screen", "Sharing"); on X11 **Share screen** opens a monitor picker
+(`video-monitor INDEX`, `video-monitor-cancel`), which a `video-source screen` spec skips.
+Settings → Video is `settings-tab 2`, and Server settings → Admin → Video's controls are
+`admin-video-camera`, `admin-video-screen`, `admin-video-field SERVER FIELD` (the
+`VideoAdminField` value, 0 Streams per room … 10 Screen frames per second), `admin-video-save`
+and `admin-video-revert`; "Saved." follows the server's answer. Give the window
+`SDL_CAMERA_DRIVER=dummy` so Settings → Video lists no real camera.
+
+```text
+video-source camera pattern:640x360@15
+click-id room-voice 1 1
+wait-text "Voice connected: #general on 127.0.0.1:12345" 15000
+click-id voice-camera
+wait-text "Camera on" 30000
+wait-id 30000 video-tile 1 1 7 0
+wait-gone "Waiting for video" 30000
+click-id video-tile 1 1 7 0
+wait-text "Click or press Esc for the grid" 5000
+key Escape
+```
+
 ### Output and Exit Codes
 
 stdout carries one JSON line per command and a final summary; diagnostics go to stderr.
@@ -1601,7 +1637,17 @@ hovers "(edited)" and the history shows the original and both edits, deletes it 
 just posted ("Removed by the server"; bob prints `removedByServer` true). In her encrypted
 conversation with bob she opens an edit with Up and cancels it with Escape, then sends, edits
 (sealed) and deletes a message; bob prints the edit verified and the signed tombstone.
-alice takes 65 screenshots on the way (`01-…` to `64-…` and `06b-server-settings.bmp`). The script reads their names from the `screenshot`
+Step 16 (#208) is video, on pattern sources only (`video-source`; the window's camera driver is
+SDL's dummy one): alice joins `#general`'s voice, where bob still is; bob starts a 640x360
+pattern camera and her grid shows his tile with pictures; she turns on her own camera from the
+voice bar (her self view joins the grid), focuses bob's tile and goes back with Escape; bob
+shares a 1280x720 pattern screen, whose tile offers Watch, which she clicks (the screen is
+focused and drawn); Settings → Video shows her camera's self view; in Server settings → Admin →
+Video she saves a streams-per-room limit one lower (bob must print `video_settings` with it) and
+then the server's own again (bob prints it too); last she looks at her other room for three
+seconds and comes back, and bob's newest camera `video_bitrate` must say `"paused":true` and
+then `"paused":false` (V11).
+alice takes 76 screenshots on the way (`01-…` to `75-…` and `06b-server-settings.bmp`). The script reads their names from the `screenshot`
 lines of the GUI script it generates, deletes any files with those names before the window
 opens, and at the end prints every path and fails naming each one that was not written, so a
 new shot needs no count to update and leftovers from an earlier run never count. They stay in

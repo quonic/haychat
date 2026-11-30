@@ -300,13 +300,10 @@ headlessVideoWriteResult :: proc(
 headlessCommandVideoSource :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
 	kind, kindOK := headlessParseVideoKind(command.args[0])
 	spec := command.args[1]
-	if _, specOK := videoParseSourceSpec(spec); !kindOK || !specOK {
+	if !kindOK || len(spec) == 0 || !State_videoSetSourceSpec(&harness.state, kind, spec) {
 		headlessVideoUsage(harness, command)
 		return
 	}
-	local := &harness.state.video.local[kind]
-	delete(local.spec)
-	local.spec = strings.clone(spec)
 	headlessVideoWriteResult(harness, command, kind, spec)
 }
 

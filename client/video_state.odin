@@ -143,6 +143,9 @@ ClientVideoState :: struct {
 	notes:         [dynamic]VideoNote,
 	// Tests: a fixed monotonic clock in ms (0: the real one).
 	nowOverrideMS: i64,
+	// The monitor the next screen share captures (the UI's picker, #208), else the primary.
+	screenDisplaySet: bool,
+	screenDisplay:    int,
 }
 
 VideoRoomStreams_deinit :: proc(entry: ^VideoRoomStreams) {
@@ -306,17 +309,54 @@ State_videoCanStart :: proc(
 	return true, ""
 }
 
-// The screen spec the settings ask for, from the desktop's backend. V-H adds Windows.
+// The screen spec the settings ask for, from the desktop's backend, on the monitor the picker
+// chose (State_videoSetScreenDisplay). V-H adds Windows.
 @(private = "file")
 State_videoDefaultScreenSpec :: proc(state: ^State) -> (spec: VideoSourceSpec, ok: bool) {
 	settings := Config_videoScreenSettings(state.config)
+	display := state.video.screenDisplaySet ? state.video.screenDisplay : -1
 	#partial switch videoScreenDefaultBackend() {
 	case .Portal:
 		return {kind = .ScreenPortal, fps = settings.fps, display = -1}, true
 	case .X11:
-		return {kind = .ScreenX11, fps = settings.fps, display = -1}, true
+		return {kind = .ScreenX11, fps = settings.fps, display = display}, true
 	}
 	return {}, false
+}
+
+// The monitor (an index into videoScreenMonitors) the next screen share captures.
+State_videoSetScreenDisplay :: proc(state: ^State, display: int) {
+	state.video.screenDisplaySet = display >= 0
+	state.video.screenDisplay = display
+}
+
+// The next screen share captures the primary monitor (or the portal's choice).
+State_videoClearScreenDisplay :: proc(state: ^State) {
+	state.video.screenDisplaySet = false
+	state.video.screenDisplay = 0
+}
+
+// The source the next start of kind opens (the harness's and the UI script's video-source);
+// empty uses the settings. false when spec does not parse.
+State_videoSetSourceSpec :: proc(
+	state: ^State,
+	kind: common.VideoStreamKind,
+	spec: string,
+) -> bool {
+	if len(spec) > 0 {
+		if _, ok := videoParseSourceSpec(spec); !ok {
+			return false
+		}
+	}
+	local := &state.video.local[kind]
+	delete(local.spec)
+	local.spec = strings.clone(spec)
+	return true
+}
+
+// Shows message as the video UI's last error (a refused start from the UI).
+State_videoSetError :: proc(state: ^State, message: string) {
+	ClientVideoState_setError(&state.video, message)
 }
 
 // ── Local streams ─────────────────────────────────────────────────

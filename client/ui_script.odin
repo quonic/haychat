@@ -8,6 +8,7 @@ package client
 // while automation is enabled (client/ui/automation.odin). Results leave as one JSON line per
 // command on stdout, like the headless harness (headless.odin). See docs/testing-harness.md.
 
+import "../common"
 import "core:encoding/json"
 import "core:fmt"
 import "core:io"
@@ -164,6 +165,11 @@ UIScriptCommandKind :: enum u8 {
 	Hover,
 	HoverAt,
 	HoverID,
+	// Video (#208): the source the next camera or screen start opens, like the harness's
+	// video-source (pattern sources, so no real camera or screen is used), and a wait for a
+	// widget (a stream's tile) to be drawn.
+	VideoSource,
+	WaitID,
 }
 
 UI_SCRIPT_COMMAND_NAMES := [UIScriptCommandKind]string {
@@ -190,6 +196,8 @@ UI_SCRIPT_COMMAND_NAMES := [UIScriptCommandKind]string {
 	.Hover        = "hover",
 	.HoverAt      = "hover",
 	.HoverID      = "hover-id",
+	.VideoSource  = "video-source",
+	.WaitID       = "wait-id",
 }
 
 UIScriptKey :: struct {
@@ -201,13 +209,15 @@ UIScriptKey :: struct {
 UIScriptCommand :: struct {
 	kind:      UIScriptCommandKind,
 	line:      int, // 1-based line in the script file
-	text:      string, // Owned: the TEXT, NAME, or FILE argument, or the key's name
+	text:      string, // Owned: the TEXT, NAME, FILE or SPEC argument, or the key's name
 	count:     int, // wait-count: how many times the text must be drawn; scroll: the notches
 	timeoutMS: int, // wait: the duration; wait-text, wait-count, scroll-until: the timeout
 	x, y:      f32, // click X Y, right-click X Y and scroll(-until) X Y N, in window coordinates
 	ids:       [UI_SCRIPT_MAX_IDS]int, // click-id, right-click-id: the integers after the name
 	idCount:   int,
 	key:       UIScriptKey,
+	// video-source: the stream kind.
+	videoKind: common.VideoStreamKind,
 }
 
 uiScriptDeleteCommands :: proc(commands: ^[dynamic]UIScriptCommand) {
@@ -525,6 +535,37 @@ uiScriptParseLine :: proc(
 			return {}, false, fmt.tprintf("usage: %s PATH", tokens[0].text)
 		}
 		text = args[0].text
+	case "video-source":
+		command.kind = .VideoSource
+		ok = len(args) == 2 && !args[0].quoted
+		if ok {
+			command.videoKind, ok = headlessParseVideoKind(args[0].text)
+		}
+		if ok {
+			_, ok = videoParseSourceSpec(args[1].text)
+		}
+		if !ok {
+			return {}, false, "usage: video-source camera|screen SPEC (see the harness's specs)"
+		}
+		text = args[1].text
+	case "wait-id":
+		// wait-id TIMEOUT_MS NAME [INTEGER...]: the timeout first, since the IDs are integers.
+		command.kind = .WaitID
+		ok = len(args) >= 2 && len(args) <= 2 + UI_SCRIPT_MAX_IDS && !args[0].quoted
+		if ok {
+			command.timeoutMS, ok = headlessParseNumber(args[0].text, HEADLESS_MAX_WAIT_MS)
+		}
+		ok &&= len(args[1].text) > 0
+		for index := 2; ok && index < len(args); index += 1 {
+			value, valueOK := strconv.parse_int(args[index].text, 10)
+			ok = valueOK && !args[index].quoted
+			command.ids[command.idCount] = value
+			command.idCount += 1
+		}
+		if !ok {
+			return {}, false, "usage: wait-id TIMEOUT_MS NAME [INTEGER...] (at most 4 integers)"
+		}
+		text = args[1].text
 	case "quit":
 		command.kind = .Quit
 		if len(args) != 0 {
@@ -682,6 +723,8 @@ UIScriptRunner :: struct {
 	pendingDrop:      cstring,
 	// Where attach-file and save-path answer the file dialogs (set by runApp; borrowed).
 	dialogs:          ^FileDialogQueue,
+	// The window's state during a step, for video-source (UIScriptRunner_step's; borrowed).
+	state:            ^State,
 	failed:           int,
 	skipped:          int,
 	finished:         bool,
@@ -729,8 +772,10 @@ uiScriptResult :: proc(command: ^UIScriptCommand) -> UIScriptResultJSON {
 	     .ScrollUntil,
 	     .Hover:
 		result.text = command.text
-	case .ClickID, .RightClickID, .HoverID:
+	case .ClickID, .RightClickID, .HoverID, .WaitID:
 		result.name = command.text
+	case .VideoSource:
+		result.text = command.text
 	case .Key:
 		result.key = command.text
 	case .Screenshot, .AttachFile, .SavePath, .DropFile:
@@ -929,7 +974,14 @@ uiScriptWindowPoint :: proc(ctx: ^ui.Context, r: ui.Rect) -> ui.Vec2 {
 
 // Runs the current command as far as it can go without blocking. Called by the UI loop once
 // per iteration, between frames; it never draws.
-UIScriptRunner_step :: proc(runner: ^UIScriptRunner, ctx: ^ui.Context, window: ^SDL.Window) {
+UIScriptRunner_step :: proc(
+	runner: ^UIScriptRunner,
+	ctx: ^ui.Context,
+	window: ^SDL.Window,
+	state: ^State = nil,
+) {
+	runner.state = state
+	defer runner.state = nil
 	if runner.finished {
 		return
 	}
@@ -1119,6 +1171,31 @@ UIScriptRunner_step :: proc(runner: ^UIScriptRunner, ctx: ^ui.Context, window: ^
 	case .DropFile:
 		pushOK = uiScriptPushDrop(runner, window, command.text)
 		pushed = true
+	case .VideoSource:
+		if runner.state == nil {
+			uiScriptFail(runner, result, "the window has no state")
+			return
+		}
+		if !State_videoSetSourceSpec(runner.state, command.videoKind, command.text) {
+			uiScriptFail(runner, result, "the video source spec does not parse")
+			return
+		}
+		uiScriptAdvance(runner, result)
+	case .WaitID:
+		id := ui.idOf(command.text, ..command.ids[:command.idCount])
+		if _, found := ui.Automation_findWidget(automation, id); found {
+			result.waitedMS = elapsed
+			uiScriptAdvance(runner, result)
+		} else if elapsed >= command.timeoutMS {
+			uiScriptFail(
+				runner,
+				result,
+				fmt.tprintf(
+					"timed out after %d ms: no widget with that ID was drawn",
+					command.timeoutMS,
+				),
+			)
+		}
 	case .Quit:
 		uiScriptAdvance(runner, result)
 		runner.skipped = len(runner.commands) - runner.index

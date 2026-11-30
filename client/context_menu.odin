@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:mem"
 import "core:strings"
 import "core:time"
 import "ui"
@@ -75,6 +76,14 @@ TextFieldMenuTarget :: struct {
 	inputID: ui.ID,
 }
 
+// A stream's tile in the call area (#208): its VideoStreamKey.
+VideoTileMenuTarget :: struct {
+	serverID: int,
+	roomID:   int,
+	userID:   int,
+	kind:     common.VideoStreamKind,
+}
+
 ContextMenuTarget :: union {
 	ChannelMenuTarget,
 	ConversationMenuTarget,
@@ -85,6 +94,7 @@ ContextMenuTarget :: union {
 	ServerMenuTarget,
 	TextFieldMenuTarget,
 	AttachmentMenuTarget,
+	VideoTileMenuTarget,
 }
 
 ContextMenuState :: struct {
@@ -206,6 +216,12 @@ ContextMenuAction :: enum u8 {
 	EditMessage,
 	DeleteMessage,
 	AdminDeleteMessage,
+	// Video (#208): a tile's Focus or Back to grid, Watch and Stop watching. (Pop out and
+	// Picture-in-picture come with their follow-ups.)
+	VideoFocus,
+	VideoUnfocus,
+	VideoWatch,
+	VideoStopWatching,
 }
 
 // Item keys of the Invite to room… list: this plus the room ID, above every action's value.
@@ -540,6 +556,10 @@ buildContextMenu :: proc(
 					separatorBefore = true,
 				},
 			)
+		}
+	case VideoTileMenuTarget:
+		if !contextMenuAppendVideoTileEntries(state, &entries, target, allocator) {
+			return
 		}
 	case TextFieldMenuTarget:
 		if !facts.textFieldDrawn {
@@ -1069,6 +1089,28 @@ State_runContextMenuAction :: proc(
 		case .RemoveAttachment:
 			State_openAttachmentRemoveDialog(state, ref)
 		}
+	case VideoTileMenuTarget:
+		key := VideoStreamKey{target.serverID, target.roomID, target.userID, target.kind}
+		#partial switch action {
+		case .VideoFocus:
+			State_videoFocus(state, key)
+		case .VideoUnfocus:
+			State_videoUnfocus(state)
+		case .VideoWatch:
+			_ = State_videoWatchTile(state, key)
+		case .VideoStopWatching:
+			_ = State_videoStopWatchingTile(state, key)
+		case:
+			effect = State_runUserMenuAction(
+				state,
+				action,
+				target.serverID,
+				target.userID,
+				"",
+				now,
+				roomID,
+			)
+		}
 	case TextFieldMenuTarget:
 		effect.textInputID = target.inputID
 		#partial switch action {
@@ -1141,11 +1183,89 @@ State_runUserMenuAction :: proc(
 // The voice participant menu's volume slider moved (persist false while it is dragged) or was
 // let go (persist true, which saves the config). The menu stays open.
 State_setContextMenuVolume :: proc(state: ^State, volume: f32, persist: bool) -> bool {
-	target, isParticipant := state.contextMenu.target.(VoiceParticipantMenuTarget)
-	if !isParticipant || target.userID == State_selfUserID(state, target.serverID) {
+	serverID, userID := 0, 0
+	#partial switch target in state.contextMenu.target {
+	case VoiceParticipantMenuTarget:
+		serverID, userID = target.serverID, target.userID
+	case VideoTileMenuTarget:
+		serverID, userID = target.serverID, target.userID
+	case:
 		return false
 	}
-	return State_setUserVoiceVolume(state, target.serverID, target.userID, volume, persist)
+	if userID == State_selfUserID(state, serverID) {
+		return false
+	}
+	return State_setUserVoiceVolume(state, serverID, userID, volume, persist)
+}
+
+// A call area tile's entries (#208): Focus or Back to grid, Watch or Stop watching for a
+// screen (and for a camera while cameras are not received automatically), then for someone
+// else the voice participant's Mute for me and Volume. false when the stream is gone.
+@(private = "file")
+contextMenuAppendVideoTileEntries :: proc(
+	state: ^State,
+	entries: ^[dynamic]ContextMenuEntry,
+	target: VideoTileMenuTarget,
+	allocator: mem.Allocator,
+) -> bool {
+	key := VideoStreamKey{target.serverID, target.roomID, target.userID, target.kind}
+	found := false
+	for tile in buildVideoTiles(state, target.serverID, target.roomID) {
+		if tile.key != key {
+			continue
+		}
+		found = true
+		if State_videoIsFocused(state, key) {
+			append(
+				entries,
+				ContextMenuEntry{action = .VideoUnfocus, label = "Back to grid", enabled = true},
+			)
+		} else {
+			append(entries, ContextMenuEntry{action = .VideoFocus, label = "Focus", enabled = true})
+		}
+		optIn := key.kind == .Screen || !Config_videoReceiveCameras(state.config)
+		if !tile.isSelf && optIn {
+			if tile.watched {
+				append(
+					entries,
+					ContextMenuEntry {
+						action = .VideoStopWatching,
+						label = "Stop watching",
+						enabled = true,
+					},
+				)
+			} else {
+				append(
+					entries,
+					ContextMenuEntry{action = .VideoWatch, label = "Watch", enabled = true},
+				)
+			}
+		}
+		if !tile.isSelf {
+			volume, muted := State_userVoice(state, target.serverID, target.userID)
+			append(
+				entries,
+				ContextMenuEntry {
+					action = muted ? .UnmuteForMe : .MuteForMe,
+					label = muted ? "Unmute for me" : "Mute for me",
+					enabled = true,
+					separatorBefore = true,
+				},
+				ContextMenuEntry {
+					action = .Volume,
+					label = fmt.aprintf(
+						"Volume: %d %%",
+						int(volume * 100 + 0.5),
+						allocator = allocator,
+					),
+					enabled = true,
+					slider = true,
+					value = volume,
+				},
+			)
+		}
+	}
+	return found
 }
 
 // Marks a whole conversation read, including messages that are not loaded: up to its newest

@@ -469,6 +469,55 @@ before that.
 - Where none of these is available (a Wayland desktop without the portal, or an unmapped key),
   Settings → Voice says why, and push-to-talk works while the window has focus.
 
+## Video and Screen Sharing
+
+Anyone in a room's voice can turn on their camera, share a screen (or, on Wayland, a window),
+or both, and everyone else in that voice sees it. Video needs you to be in the room's voice (you
+may join muted), and it ends when you leave voice. The server relays video without decoding it;
+in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
+
+- **Voice bar:** **Camera** and **Share screen** under Mute, Deafen and Leave. They read
+  **Camera on** and **Sharing** while your stream runs, and **Camera…** or **Share screen…** while
+  it starts; click again to stop. A greyed button says why when you hover it: you are not in
+  voice, the server turned that kind off, the room does not let you share it (the **Share
+  camera** and **Share screen** room permissions), or the video library is missing. Why a stream
+  failed or ended ("Camera video is turned off on this server", "The camera was disconnected",
+  …) is shown under the buttons until your next start.
+- **Choosing a screen:** on Wayland, **Share screen** opens your desktop's own dialog, where you
+  pick a monitor or a window; cancelling it shares nothing. On X11 HayChat lists your monitors
+  and shares the one you click. The desktop may remember your choice for the next share on
+  this server.
+- **The call area:** while you are in a room's voice and anyone shares video there (you
+  included), the top of that room becomes the call area: all of it in a voice-only room, a
+  little over half of it above the messages otherwise. Without video the room looks as it
+  always does. Each stream is a tile with the person's name, "muted" or "deafened", and a green
+  ring while they speak; your own camera and screen appear last ("You", "Your screen").
+- **Cameras play at once; screens wait for you.** A screen share shows a **Watch** button
+  instead of the picture, and nothing of it is sent to you before you click it; watching focuses
+  it. With **Show cameras automatically** off (Settings → Video), a camera tile shows **Show
+  video** the same way.
+- **Grid and focus:** tiles share the call area as a grid. Click a tile (or **Focus** in its
+  menu) to show it large with the others in a row under it; click it again, press Esc, or
+  choose **Back to grid** to return.
+- **Tile menu** (right-click): **Focus** or **Back to grid**, **Watch** or **Stop watching** for a
+  screen, and for others **Mute for me** and their volume, as on their voice row.
+- **Looking away pauses video.** While the window shows another room, a direct conversation or
+  a settings screen, your client asks the server to stop sending you video; voice keeps playing,
+  and the pictures come back when you return. A small tile is sent fewer frames than a large one.
+- **What the server sees:** who shares, when, the size and frame rate of each stream and the
+  size of every frame, also in encrypted rooms; not the pictures there.
+
+### Settings → Video
+
+- **Camera:** the camera to use ("System default" first) and **Show preview**, a live picture of
+  it that runs only while the section is open (while your camera is on in voice, the section
+  shows what others see instead). **Camera resolution** (360p, 480p, 720p) and **Camera frame
+  rate** (15 or 30 fps).
+- **Screen sharing resolution** (720p, 1080p or Native) and **frame rate** (5, 15 or 30 fps).
+- **Show cameras automatically** (on by default).
+- Changes apply the next time you turn your camera on or share your screen. The server's limits
+  always win.
+
 ## Encryption Keys
 
 Direct messages are end-to-end encrypted whenever both people can receive encrypted messages
@@ -591,7 +640,7 @@ revoked). Clients whose selected room was deleted move to `#general`, or to the 
 
 The Edit room form's **Permissions…** opens the room's **Permissions** page: a row for
 **Everyone** and one per role, each with **Send messages**, **Speak in voice**, **Manage
-members** and **Edit room**. A member may do what the Everyone row or any of their roles allows;
+members**, **Edit room**, **Attach files**, **Share camera** and **Share screen**. A member may do what the Everyone row or any of their roles allows;
 nothing takes a permission away. **Save** stores the page and everyone in the room gets the change
 at once; **Back** returns to the form.
 
@@ -659,6 +708,19 @@ stores.
   remove a file. The server keeps these entries indefinitely.
 - Operators without a client can do the same with SQL; see
   [deploy/README.md](../deploy/README.md#attachment-storage-and-removing-files).
+
+### Video Limits
+
+Admins find **Video** at the end of Server settings → Admin (after Member logs): **Allow camera
+video** and **Allow screen sharing**, and the limits: streams per room and on the server (0 lets
+nobody start one), the server's total video bandwidth (0 for no limit), and for cameras and
+screens the largest bitrate, width, height and frame rate. **Save** checks every value against
+the server's bounds first (streams 0 to 1000, total 0 to 10,000,000 kbit/s, each stream 100 to
+50,000 kbit/s, width 160 to 3840, height 120 to 2160, 1 to 60 fps) and says which is out of
+range; **Revert** goes back to the server's values. Every client hears the change at once.
+Running streams keep going under a lower stream limit; turning a kind off ends its streams, and
+a lower bitrate, size or frame rate reaches running senders at once. Who may share in a room is
+the room's **Share camera** and **Share screen** permissions.
 
 ### Roles
 
