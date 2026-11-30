@@ -16,7 +16,9 @@ set -euo pipefail
 #   haychat-client-VERSION-linux-x86_64.tar.gz    client binary, the echo canceller wrapper
 #                                                 (libhaychat-webrtc-apm.so), the video
 #                                                 codec wrapper (libhaychat-video.so),
-#                                                 README.txt, notices, licences
+#                                                 the PipeWire screen capture wrapper
+#                                                 (libhaychat-screencast.so), README.txt,
+#                                                 notices, licences
 #   haychat-client-VERSION-windows-x86_64.zip     client.exe, SDL3, libopus, RNNoise,
 #                                                 WebRTC audio processing and video
 #                                                 (haychat-video.dll) DLLs, README.txt,
@@ -55,7 +57,8 @@ set -euo pipefail
 # webrtc-audio-processing 2.x headers (deploy/build-linux-webrtc-apm.sh; the dev image's
 # webrtc-audio-processing-devel), so building needs those, and running needs that library.
 # The same for libhaychat-video.so (#206) and libvpx and libyuv (deploy/build-linux-video.sh;
-# libvpx-devel and libyuv-devel).
+# libvpx-devel and libyuv-devel), and libhaychat-screencast.so (#210) and libpipewire-0.3
+# (deploy/build-linux-screencast.sh; pipewire-devel).
 
 XWIN_VERSION=0.10.0
 XWIN_SHA256=d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88
@@ -109,6 +112,11 @@ LINUX_CLIENT_LICENCES=(
 	repo:deploy/licenses/libyuv-LICENSE.txt:licenses/libyuv-LICENSE.txt
 	repo:deploy/licenses/libyuv-PATENTS.txt:licenses/libyuv-PATENTS.txt
 )
+# Only the Linux archive: libhaychat-screencast.so (#210) compiles in PipeWire's SPA header
+# code; libpipewire itself is the system's. Windows has no PipeWire.
+LINUX_ONLY_CLIENT_LICENCES=(
+	repo:deploy/licenses/pipewire-COPYING.txt:licenses/pipewire-COPYING.txt
+)
 # The Windows client also ships the DLLs (and the code inside them) and links ENet statically.
 WINDOWS_CLIENT_LICENCES=(
 	"${LINUX_CLIENT_LICENCES[@]}"
@@ -161,7 +169,7 @@ is_lfs_pointer() {
 licence_table() {
 	case "$1" in
 		server) printf '%s\n' "${SERVER_LICENCES[@]}" ;;
-		linux) printf '%s\n' "${LINUX_CLIENT_LICENCES[@]}" ;;
+		linux) printf '%s\n' "${LINUX_CLIENT_LICENCES[@]}" "${LINUX_ONLY_CLIENT_LICENCES[@]}" ;;
 		windows) printf '%s\n' "${WINDOWS_CLIENT_LICENCES[@]}" ;;
 		*) die "unknown artifact: $1 (server, linux, or windows)" ;;
 	esac
@@ -262,6 +270,8 @@ check_licences() {
 			|| problems+=("$file does not name libhaychat-webrtc-apm.so (#171)")
 		grep -qF "libhaychat-video.so" "$repo_dir/$file" \
 			|| problems+=("$file does not name libhaychat-video.so (#206)")
+		grep -qF "libhaychat-screencast.so" "$repo_dir/$file" \
+			|| problems+=("$file does not name libhaychat-screencast.so (#210)")
 	done
 	for file in THIRD_PARTY_NOTICES.md deploy/client-README-windows.txt \
 		deploy/client-README-linux.txt; do
@@ -367,10 +377,11 @@ log_step "Building the Linux client"
 linux_dir="$work_dir/haychat-$version-linux"
 mkdir -p "$linux_dir"
 odin build client -o:speed -out:"$linux_dir/haychat-client"
-# The echo canceller's wrapper (#171) and the video codec's (#206), next to the client, which
-# loads them from there.
+# The echo canceller's wrapper (#171), the video codec's (#206) and the PipeWire screen
+# capture's (#210), next to the client, which loads them from there.
 "$repo_dir/deploy/build-linux-webrtc-apm.sh" "$linux_dir"
 "$repo_dir/deploy/build-linux-video.sh" "$linux_dir"
+"$repo_dir/deploy/build-linux-screencast.sh" "$linux_dir"
 stage_licences linux "$linux_dir"
 sed "s/@VERSION@/$version/g" deploy/client-README-linux.txt >"$linux_dir/README.txt"
 tar -C "$work_dir" -czf "$out_dir/haychat-client-$version-linux-x86_64.tar.gz" \

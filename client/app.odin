@@ -50,6 +50,10 @@ main :: proc() {
 	if voiceLoopbackRequested(os.args[1:]) {
 		os.exit(voiceLoopbackMain(os.args[1:]))
 	}
+	// A screen capture diagnostic (video_screen_check.odin): no window, no server.
+	if videoScreenCheckRequested(os.args[1:]) {
+		os.exit(videoScreenCheckMain(os.args[1:]))
+	}
 	// UI script mode (ui_script.odin) drives this same window from a script.
 	if uiScriptRequested(os.args[1:]) {
 		os.exit(uiScriptMain(os.args[1:]))

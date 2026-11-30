@@ -1,0 +1,651 @@
+#+build linux
+package screencast
+
+// X11 screen capture: one rectangle of the root window (a monitor's, from SDL's display
+// bounds), read with MIT-SHM's XShmGetImage into a shared memory segment, or with XGetImage
+// when the X server is not local. libX11 and libXext are loaded at runtime, so a Wayland-only
+// system never needs them; XFixes (libXfixes, optional) gives the cursor's image, which is
+// drawn into the picture. The capture opens its own display connection and is used by one
+// thread at a time. Pictures are 32-bit BGRx (or RGBx, by the visual's masks).
+
+import "core:c"
+import "core:dynlib"
+import "core:sync"
+import "core:sys/posix"
+import "../dbusload"
+
+@(private)
+X11_LIBRARY :: "libX11.so.6"
+@(private)
+XEXT_LIBRARY :: "libXext.so.6"
+@(private)
+XFIXES_LIBRARY :: "libXfixes.so.3"
+@(private)
+X11_ZPIXMAP :: 2
+@(private)
+X11_ALL_PLANES :: ~c.ulong(0)
+
+X11Rect :: struct {
+	x:      int,
+	y:      int,
+	width:  int,
+	height: int,
+}
+
+// Layout of Xlib's XImage; only the fields before f are read, and f.destroy_image frees it
+// (XDestroyImage is a macro).
+@(private)
+XImage :: struct {
+	width:            c.int,
+	height:           c.int,
+	xoffset:          c.int,
+	format:           c.int,
+	data:             [^]u8,
+	byte_order:       c.int,
+	bitmap_unit:      c.int,
+	bitmap_bit_order: c.int,
+	bitmap_pad:       c.int,
+	depth:            c.int,
+	bytes_per_line:   c.int,
+	bits_per_pixel:   c.int,
+	red_mask:         c.ulong,
+	green_mask:       c.ulong,
+	blue_mask:        c.ulong,
+	obdata:           rawptr,
+	f:                struct {
+		create_image:  rawptr,
+		destroy_image: proc "c" (image: ^XImage) -> c.int,
+		get_pixel:     rawptr,
+		put_pixel:     rawptr,
+		sub_image:     rawptr,
+		add_pixel:     rawptr,
+	},
+}
+
+@(private)
+XShmSegmentInfo :: struct {
+	shmseg:   c.ulong,
+	shmid:    c.int,
+	shmaddr:  [^]u8,
+	readOnly: b32,
+}
+
+// Layout of XFixesCursorImage: pixels are premultiplied ARGB, one per unsigned long.
+@(private)
+XFixesCursorImage :: struct {
+	x:             c.short,
+	y:             c.short,
+	width:         c.ushort,
+	height:        c.ushort,
+	xhot:          c.ushort,
+	yhot:          c.ushort,
+	cursor_serial: c.ulong,
+	pixels:        [^]c.ulong,
+	atom:          c.ulong,
+	name:          cstring,
+}
+
+@(private)
+XErrorHandler :: #type proc "c" (display: rawptr, event: rawptr) -> c.int
+
+// Field names are the C names without the "X" prefix (dynlib.initialize_symbols).
+@(private)
+X11CaptureSymbols :: struct {
+	OpenDisplay:     proc "c" (name: cstring) -> rawptr,
+	CloseDisplay:    proc "c" (display: rawptr) -> c.int,
+	DefaultScreen:   proc "c" (display: rawptr) -> c.int,
+	RootWindow:      proc "c" (display: rawptr, screen: c.int) -> c.ulong,
+	DefaultVisual:   proc "c" (display: rawptr, screen: c.int) -> rawptr,
+	DefaultDepth:    proc "c" (display: rawptr, screen: c.int) -> c.int,
+	DisplayString:   proc "c" (display: rawptr) -> cstring,
+	GetGeometry:     proc "c" (
+		display: rawptr,
+		drawable: c.ulong,
+		root: ^c.ulong,
+		x, y: ^c.int,
+		width, height, border, depth: ^c.uint,
+	) -> c.int,
+	GetImage:        proc "c" (
+		display: rawptr,
+		drawable: c.ulong,
+		x, y: c.int,
+		width, height: c.uint,
+		planeMask: c.ulong,
+		format: c.int,
+	) -> ^XImage,
+	Sync:            proc "c" (display: rawptr, discard: b32) -> c.int,
+	Free:            proc "c" (data: rawptr) -> c.int,
+	SetErrorHandler: proc "c" (handler: XErrorHandler) -> XErrorHandler,
+	__handle:        dynlib.Library,
+}
+
+@(private)
+XShmSymbols :: struct {
+	ShmQueryExtension: proc "c" (display: rawptr) -> b32,
+	ShmCreateImage:    proc "c" (
+		display: rawptr,
+		visual: rawptr,
+		depth: c.uint,
+		format: c.int,
+		data: rawptr,
+		info: ^XShmSegmentInfo,
+		width, height: c.uint,
+	) -> ^XImage,
+	ShmAttach:         proc "c" (display: rawptr, info: ^XShmSegmentInfo) -> b32,
+	ShmDetach:         proc "c" (display: rawptr, info: ^XShmSegmentInfo) -> b32,
+	ShmGetImage:       proc "c" (
+		display: rawptr,
+		drawable: c.ulong,
+		image: ^XImage,
+		x, y: c.int,
+		planeMask: c.ulong,
+	) -> b32,
+	__handle:          dynlib.Library,
+}
+
+@(private)
+XFixesSymbols :: struct {
+	FixesQueryExtension:  proc "c" (display: rawptr, eventBase, errorBase: ^c.int) -> b32,
+	FixesGetCursorImage:  proc "c" (display: rawptr) -> ^XFixesCursorImage,
+	__handle:             dynlib.Library,
+}
+
+X11Capture :: struct {
+	x11:            X11CaptureSymbols,
+	xshm:           XShmSymbols,
+	xfixes:         XFixesSymbols,
+	display:        rawptr,
+	root:           c.ulong,
+	visual:         rawptr,
+	depth:          c.int,
+	rect:           X11Rect,
+	format:         PixelFormat,
+	usesShm:        bool,
+	hasCursor:      bool,
+	drawCursor:     bool,
+	shmImage:       ^XImage,
+	shmInfo:        XShmSegmentInfo,
+	shmAttached:    bool,
+	// The fallback's last image (freed at the next grab).
+	plainImage:     ^XImage,
+	previousHandler: XErrorHandler,
+	handlerSet:     bool,
+}
+
+// One captured picture, borrowed until the next x11Grab or x11Close.
+X11Frame :: struct {
+	format: PixelFormat,
+	data:   [^]u8,
+	stride: int,
+	width:  int,
+	height: int,
+}
+
+// The error handler: Xlib's default one exits the process, and a capture must never take the
+// client down (an X error on another connection goes to the handler that was installed
+// before ours). Errors on capture connections are counted and the grab fails.
+@(private)
+x11ErrorState: struct {
+	mutex:    sync.Mutex,
+	displays: [8]rawptr,
+	errors:   [8]int,
+	previous: XErrorHandler,
+	users:    int,
+}
+
+@(private)
+x11HandleError :: proc "c" (display: rawptr, event: rawptr) -> c.int {
+	sync.mutex_lock(&x11ErrorState.mutex)
+	previous := x11ErrorState.previous
+	for candidate, index in x11ErrorState.displays {
+		if candidate == display && display != nil {
+			x11ErrorState.errors[index] += 1
+			sync.mutex_unlock(&x11ErrorState.mutex)
+			return 0
+		}
+	}
+	sync.mutex_unlock(&x11ErrorState.mutex)
+	if previous != nil {
+		return previous(display, event)
+	}
+	return 0
+}
+
+@(private)
+x11TrackDisplay :: proc(capture: ^X11Capture) -> bool {
+	sync.mutex_lock(&x11ErrorState.mutex)
+	defer sync.mutex_unlock(&x11ErrorState.mutex)
+	for candidate, index in x11ErrorState.displays {
+		if candidate == nil {
+			x11ErrorState.displays[index] = capture.display
+			x11ErrorState.errors[index] = 0
+			if x11ErrorState.users == 0 {
+				x11ErrorState.previous = capture.x11.SetErrorHandler(x11HandleError)
+			}
+			x11ErrorState.users += 1
+			capture.handlerSet = true
+			return true
+		}
+	}
+	return false
+}
+
+@(private)
+x11UntrackDisplay :: proc(capture: ^X11Capture) {
+	if !capture.handlerSet {
+		return
+	}
+	sync.mutex_lock(&x11ErrorState.mutex)
+	defer sync.mutex_unlock(&x11ErrorState.mutex)
+	for candidate, index in x11ErrorState.displays {
+		if candidate == capture.display {
+			x11ErrorState.displays[index] = nil
+		}
+	}
+	x11ErrorState.users -= 1
+	if x11ErrorState.users == 0 {
+		// Put the earlier handler back only when ours is still the installed one.
+		current := capture.x11.SetErrorHandler(x11ErrorState.previous)
+		if current != x11HandleError {
+			_ = capture.x11.SetErrorHandler(current)
+		}
+		x11ErrorState.previous = nil
+	}
+	capture.handlerSet = false
+}
+
+// Takes the error count of the capture's display (since the last call).
+@(private)
+x11TakeErrors :: proc(capture: ^X11Capture) -> int {
+	sync.mutex_lock(&x11ErrorState.mutex)
+	defer sync.mutex_unlock(&x11ErrorState.mutex)
+	for candidate, index in x11ErrorState.displays {
+		if candidate == capture.display {
+			count := x11ErrorState.errors[index]
+			x11ErrorState.errors[index] = 0
+			return count
+		}
+	}
+	return 0
+}
+
+@(private)
+x11SymbolsComplete :: proc(symbols: rawptr, size: int) -> bool {
+	count := (size - size_of(dynlib.Library)) / size_of(rawptr)
+	pointers := cast([^]rawptr)symbols
+	for index in 0 ..< count {
+		if pointers[index] == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// x11Available reports whether libX11 and libXext load (not whether a display is reachable).
+x11Available :: proc() -> bool {
+	x11: X11CaptureSymbols
+	xshm: XShmSymbols
+	_, x11OK := dynlib.initialize_symbols(&x11, X11_LIBRARY, "X")
+	_, xshmOK := dynlib.initialize_symbols(&xshm, XEXT_LIBRARY, "X")
+	defer if x11.__handle != nil {
+		_ = dynlib.unload_library(x11.__handle)
+	}
+	defer if xshm.__handle != nil {
+		_ = dynlib.unload_library(xshm.__handle)
+	}
+	return(
+		x11OK &&
+		xshmOK &&
+		x11SymbolsComplete(&x11, size_of(x11)) &&
+		x11SymbolsComplete(&xshm, size_of(xshm)) \
+	)
+}
+
+// x11Open opens displayName (empty: $DISPLAY) and prepares to capture rect of its root window
+// (a zero rect is the whole root). drawCursor draws the pointer in when XFixes is there.
+// message gets the reason on failure.
+x11Open :: proc(
+	capture: ^X11Capture,
+	displayName: string,
+	rect: X11Rect,
+	drawCursor: bool,
+	message: []u8,
+) -> (
+	length: int,
+	ok: bool,
+) {
+	capture^ = {}
+	_, x11OK := dynlib.initialize_symbols(&capture.x11, X11_LIBRARY, "X")
+	if !x11OK || !x11SymbolsComplete(&capture.x11, size_of(capture.x11)) {
+		length = len(dbusload.bprint(message, "%s not found (%s)", X11_LIBRARY, dynlib.last_error()))
+		x11Close(capture)
+		return length, false
+	}
+	_, xshmOK := dynlib.initialize_symbols(&capture.xshm, XEXT_LIBRARY, "X")
+	if !xshmOK || !x11SymbolsComplete(&capture.xshm, size_of(capture.xshm)) {
+		// Without libXext the slower XGetImage still works.
+		if capture.xshm.__handle != nil {
+			_ = dynlib.unload_library(capture.xshm.__handle)
+		}
+		capture.xshm = {}
+	}
+	nameBuffer: [256]u8
+	name: cstring = nil
+	if len(displayName) > 0 {
+		name = dbusload.cstringIn(nameBuffer[:], displayName)
+	}
+	capture.display = capture.x11.OpenDisplay(name)
+	if capture.display == nil {
+		x11Close(capture)
+		return len(dbusload.bprint(message, "cannot open the X display")), false
+	}
+	if !x11TrackDisplay(capture) {
+		x11Close(capture)
+		return len(dbusload.bprint(message, "too many X11 screen captures at once")), false
+	}
+	screen := capture.x11.DefaultScreen(capture.display)
+	capture.root = capture.x11.RootWindow(capture.display, screen)
+	capture.visual = capture.x11.DefaultVisual(capture.display, screen)
+	capture.depth = capture.x11.DefaultDepth(capture.display, screen)
+	rootWidth, rootHeight, geometryOK := x11RootSize(capture)
+	if !geometryOK {
+		x11Close(capture)
+		return len(dbusload.bprint(message, "cannot read the X screen's size")), false
+	}
+	capture.rect = rect
+	if rect.width <= 0 || rect.height <= 0 {
+		capture.rect = {0, 0, rootWidth, rootHeight}
+	}
+	if !x11RectInside(capture.rect, rootWidth, rootHeight) {
+		x11Close(capture)
+		return len(dbusload.bprint(message, "the monitor is outside the X screen")), false
+	}
+	if capture.depth != 24 && capture.depth != 32 {
+		x11Close(capture)
+		return len(dbusload.bprint(message, "the X screen's depth %d is not supported", capture.depth)),
+			false
+	}
+	if capture.xshm.__handle != nil && capture.xshm.ShmQueryExtension(capture.display) {
+		capture.usesShm = x11CreateShmImage(capture)
+	}
+	capture.drawCursor = drawCursor
+	if drawCursor {
+		_, fixesOK := dynlib.initialize_symbols(&capture.xfixes, XFIXES_LIBRARY, "X")
+		eventBase, errorBase: c.int
+		if fixesOK &&
+		   x11SymbolsComplete(&capture.xfixes, size_of(capture.xfixes)) &&
+		   capture.xfixes.FixesQueryExtension(capture.display, &eventBase, &errorBase) {
+			capture.hasCursor = true
+		} else if capture.xfixes.__handle != nil {
+			_ = dynlib.unload_library(capture.xfixes.__handle)
+			capture.xfixes = {}
+		}
+	}
+	return 0, true
+}
+
+@(private)
+x11RectInside :: proc(rect: X11Rect, rootWidth, rootHeight: int) -> bool {
+	return(
+		rect.x >= 0 &&
+		rect.y >= 0 &&
+		rect.width > 0 &&
+		rect.height > 0 &&
+		rect.x + rect.width <= rootWidth &&
+		rect.y + rect.height <= rootHeight \
+	)
+}
+
+@(private)
+x11RootSize :: proc(capture: ^X11Capture) -> (width, height: int, ok: bool) {
+	root: c.ulong
+	x, y: c.int
+	rootWidth, rootHeight, border, depth: c.uint
+	if capture.x11.GetGeometry(
+		   capture.display,
+		   capture.root,
+		   &root,
+		   &x,
+		   &y,
+		   &rootWidth,
+		   &rootHeight,
+		   &border,
+		   &depth,
+	   ) ==
+	   0 {
+		return 0, 0, false
+	}
+	return int(rootWidth), int(rootHeight), true
+}
+
+@(private)
+x11CreateShmImage :: proc(capture: ^X11Capture) -> bool {
+	image := capture.xshm.ShmCreateImage(
+		capture.display,
+		capture.visual,
+		c.uint(capture.depth),
+		X11_ZPIXMAP,
+		nil,
+		&capture.shmInfo,
+		c.uint(capture.rect.width),
+		c.uint(capture.rect.height),
+	)
+	if image == nil {
+		return false
+	}
+	size := uint(image.bytes_per_line) * uint(image.height)
+	// posix.SHM_Flags names only shmat's bits; shmget takes IPC_CREAT and the mode too.
+	flags := transmute(posix.SHM_Flags)c.int(posix.IPC_CREAT | 0o600)
+	id := posix.shmget(posix.IPC_PRIVATE, c.size_t(size), flags)
+	if id < 0 {
+		_ = image.f.destroy_image(image)
+		return false
+	}
+	address := posix.shmat(id, nil, {})
+	if address == rawptr(~uintptr(0)) {
+		_ = posix.shmctl(id, .RMID, nil)
+		_ = image.f.destroy_image(image)
+		return false
+	}
+	capture.shmInfo.shmid = c.int(id)
+	capture.shmInfo.shmaddr = cast([^]u8)address
+	capture.shmInfo.readOnly = false
+	image.data = capture.shmInfo.shmaddr
+	attached := capture.xshm.ShmAttach(capture.display, &capture.shmInfo)
+	_ = capture.x11.Sync(capture.display, false)
+	// Marked for removal now: it goes away when both sides detach, also after a crash.
+	_ = posix.shmctl(id, .RMID, nil)
+	if !attached || x11TakeErrors(capture) > 0 {
+		image.data = nil
+		_ = image.f.destroy_image(image)
+		_ = posix.shmdt(address)
+		capture.shmInfo = {}
+		return false
+	}
+	capture.shmImage = image
+	capture.shmAttached = true
+	return true
+}
+
+@(private)
+x11ImageFormat :: proc(image: ^XImage) -> PixelFormat {
+	if image.bits_per_pixel != 32 {
+		return .None
+	}
+	switch {
+	case image.red_mask == 0xff0000 && image.green_mask == 0xff00 && image.blue_mask == 0xff:
+		return .BGRX
+	case image.red_mask == 0xff && image.green_mask == 0xff00 && image.blue_mask == 0xff0000:
+		return .RGBX
+	}
+	return .None
+}
+
+X11GrabResult :: enum {
+	Frame,
+	// The monitor no longer fits the X screen (a mode change): reopen with new bounds.
+	Moved,
+	Error,
+}
+
+// x11Grab captures the rectangle now. The frame borrows the capture's image.
+x11Grab :: proc(capture: ^X11Capture, frame: ^X11Frame) -> X11GrabResult {
+	rootWidth, rootHeight, geometryOK := x11RootSize(capture)
+	if !geometryOK {
+		return .Error
+	}
+	if !x11RectInside(capture.rect, rootWidth, rootHeight) {
+		return .Moved
+	}
+	image: ^XImage
+	if capture.usesShm {
+		image = capture.shmImage
+		if !capture.xshm.ShmGetImage(
+			capture.display,
+			capture.root,
+			image,
+			c.int(capture.rect.x),
+			c.int(capture.rect.y),
+			X11_ALL_PLANES,
+		) {
+			_ = x11TakeErrors(capture)
+			return .Error
+		}
+	} else {
+		if capture.plainImage != nil {
+			_ = capture.plainImage.f.destroy_image(capture.plainImage)
+			capture.plainImage = nil
+		}
+		image = capture.x11.GetImage(
+			capture.display,
+			capture.root,
+			c.int(capture.rect.x),
+			c.int(capture.rect.y),
+			c.uint(capture.rect.width),
+			c.uint(capture.rect.height),
+			X11_ALL_PLANES,
+			X11_ZPIXMAP,
+		)
+		if image == nil {
+			_ = x11TakeErrors(capture)
+			return .Error
+		}
+		capture.plainImage = image
+	}
+	if x11TakeErrors(capture) > 0 {
+		return .Error
+	}
+	format := x11ImageFormat(image)
+	if format == .None {
+		return .Error
+	}
+	capture.format = format
+	frame^ = {
+		format = format,
+		data   = image.data,
+		stride = int(image.bytes_per_line),
+		width  = int(image.width),
+		height = int(image.height),
+	}
+	if capture.hasCursor {
+		x11DrawCursor(capture, frame)
+	}
+	return .Frame
+}
+
+// Blends the pointer's image (premultiplied ARGB) into the frame.
+@(private)
+x11DrawCursor :: proc(capture: ^X11Capture, frame: ^X11Frame) {
+	cursor := capture.xfixes.FixesGetCursorImage(capture.display)
+	if cursor == nil {
+		return
+	}
+	defer _ = capture.x11.Free(cursor)
+	left := int(cursor.x) - int(cursor.xhot) - capture.rect.x
+	top := int(cursor.y) - int(cursor.yhot) - capture.rect.y
+	redShift, blueShift: uint = 16, 0
+	if frame.format == .RGBX {
+		redShift, blueShift = 0, 16
+	}
+	for row in 0 ..< int(cursor.height) {
+		y := top + row
+		if y < 0 || y >= frame.height {
+			continue
+		}
+		line := cast([^]u32)rawptr(&frame.data[y * frame.stride])
+		for column in 0 ..< int(cursor.width) {
+			x := left + column
+			if x < 0 || x >= frame.width {
+				continue
+			}
+			argb := u32(cursor.pixels[row * int(cursor.width) + column])
+			alpha := argb >> 24
+			if alpha == 0 {
+				continue
+			}
+			pixel := line[x]
+			inverse := 255 - alpha
+			out: u32
+			// Premultiplied: out = cursor + destination × (1 − alpha), per channel.
+			for shift, index in ([3]uint{16, 8, 0}) {
+				source := (argb >> shift) & 0xff
+				destinationShift := shift
+				if index == 0 {
+					destinationShift = redShift
+				} else if index == 2 {
+					destinationShift = blueShift
+				}
+				destination := (pixel >> destinationShift) & 0xff
+				value := min(source + destination * inverse / 255, 255)
+				out |= value << destinationShift
+			}
+			line[x] = out | (pixel & 0xff000000)
+		}
+	}
+}
+
+// Whether frames come through MIT-SHM (false: the slower XGetImage).
+x11UsesShm :: proc(capture: ^X11Capture) -> bool {
+	return capture.usesShm
+}
+
+// Whether the pointer is drawn into the frames.
+x11DrawsCursor :: proc(capture: ^X11Capture) -> bool {
+	return capture.hasCursor
+}
+
+// The rectangle being captured.
+x11Rect :: proc(capture: ^X11Capture) -> X11Rect {
+	return capture.rect
+}
+
+x11Close :: proc(capture: ^X11Capture) {
+	if capture.display != nil {
+		if capture.shmAttached {
+			_ = capture.xshm.ShmDetach(capture.display, &capture.shmInfo)
+			_ = capture.x11.Sync(capture.display, false)
+		}
+		if capture.shmImage != nil {
+			capture.shmImage.data = nil
+			_ = capture.shmImage.f.destroy_image(capture.shmImage)
+		}
+		if capture.shmInfo.shmaddr != nil {
+			_ = posix.shmdt(capture.shmInfo.shmaddr)
+		}
+		if capture.plainImage != nil {
+			_ = capture.plainImage.f.destroy_image(capture.plainImage)
+		}
+		x11UntrackDisplay(capture)
+		_ = capture.x11.CloseDisplay(capture.display)
+	}
+	if capture.xfixes.__handle != nil {
+		_ = dynlib.unload_library(capture.xfixes.__handle)
+	}
+	if capture.xshm.__handle != nil {
+		_ = dynlib.unload_library(capture.xshm.__handle)
+	}
+	if capture.x11.__handle != nil {
+		_ = dynlib.unload_library(capture.x11.__handle)
+	}
+	capture^ = {}
+}
