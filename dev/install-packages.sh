@@ -39,6 +39,21 @@ build_packages=(
 	# the Windows client with their own Meson build.
 	meson
 	ninja-build
+	# Video (#206): deploy/build-linux-video.sh builds HayChat's C wrapper
+	# (libhaychat-video.so, loaded at runtime by client/vpx) against the system's libvpx (VP9)
+	# and libyuv, so the video tests and the release need their headers and runtime libraries.
+	libvpx
+	libvpx-devel
+	libyuv
+	libyuv-devel
+	# deploy/build-windows-video.sh cross-builds libvpx (with its x86 assembly, hence nasm) and
+	# libyuv for the Windows client with the MinGW-w64 UCRT toolchain.
+	ucrt64-gcc
+	ucrt64-gcc-c++
+	ucrt64-winpthreads-static
+	nasm
+	perl-interpreter
+	make
 	libX11-devel
 	# Global push-to-talk tests (client/hotkey): a private D-Bus daemon for the mock
 	# GlobalShortcuts portal (libdbus-1.so.3 is loaded at runtime), and an Xvfb display with

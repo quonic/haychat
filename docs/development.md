@@ -172,6 +172,14 @@ collection. No other GUI library is needed.
   `HAYCHAT_REQUIRE_RNNOISE=1` and `HAYCHAT_REQUIRE_WEBRTC_APM=1`; set either to `0` to let its
   tests skip. To run a client you built with echo cancellation, put `libhaychat-webrtc-apm.so`
   next to it or set `HAYCHAT_WEBRTC_APM_LIBRARY`.
+- **Video codec** (`client/vpx`, #206) loads HayChat's wrapper around libvpx (VP9) and libyuv
+  (`libhaychat-video.so`, `haychat-video.dll`) at runtime the same way, so the client starts and
+  chat and voice work without it. `./check.sh` builds it (`deploy/build-linux-video.sh`, which
+  needs `libvpx-devel` and `libyuv-devel`, both in the dev image), points
+  `HAYCHAT_VIDEO_LIBRARY` at it, and sets `HAYCHAT_REQUIRE_VIDEO_TESTS=1`; set it to `0` to let
+  the codec tests skip. To run a client you built with video, put `libhaychat-video.so` next to
+  it or set `HAYCHAT_VIDEO_LIBRARY`. `deploy/build-windows-video.sh` cross-builds
+  `haychat-video.dll` in the dev image with no Windows SDK (see `deploy/README.md`).
 - **Push-to-talk hotkeys** (`client/hotkey`) load libX11 and libdbus-1 at runtime. Their tests
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
   `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them.

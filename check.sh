@@ -22,11 +22,22 @@ export HAYCHAT_REQUIRE_RNNOISE=${HAYCHAT_REQUIRE_RNNOISE:-1}
 # HAYCHAT_REQUIRE_WEBRTC_APM=0 allows the skip (and the build to fail).
 export HAYCHAT_REQUIRE_WEBRTC_APM=${HAYCHAT_REQUIRE_WEBRTC_APM:-1}
 apm_dir=$(mktemp -d -t haychat-webrtc-apm.XXXXXX)
-trap 'rm -rf "$apm_dir"' EXIT
+video_dir=$(mktemp -d -t haychat-video.XXXXXX)
+trap 'rm -rf "$apm_dir" "$video_dir"' EXIT
 echo "==> deploy/build-linux-webrtc-apm.sh"
 if deploy/build-linux-webrtc-apm.sh "$apm_dir"; then
 	export HAYCHAT_WEBRTC_APM_LIBRARY="$apm_dir/libhaychat-webrtc-apm.so"
 elif [[ "$HAYCHAT_REQUIRE_WEBRTC_APM" == "1" ]]; then
+	exit 1
+fi
+# The same for video (#206): the wrapper around the system's libvpx and libyuv is built here,
+# and the codec and engine tests load it from HAYCHAT_VIDEO_LIBRARY.
+# HAYCHAT_REQUIRE_VIDEO_TESTS=0 allows the skip (and the build to fail).
+export HAYCHAT_REQUIRE_VIDEO_TESTS=${HAYCHAT_REQUIRE_VIDEO_TESTS:-1}
+echo "==> deploy/build-linux-video.sh"
+if deploy/build-linux-video.sh "$video_dir"; then
+	export HAYCHAT_VIDEO_LIBRARY="$video_dir/libhaychat-video.so"
+elif [[ "$HAYCHAT_REQUIRE_VIDEO_TESTS" == "1" ]]; then
 	exit 1
 fi
 
@@ -73,6 +84,9 @@ odin test client/rnnoise "${test_flags[@]}" -vet -strict-style
 
 echo "==> odin test client/webrtcapm"
 odin test client/webrtcapm "${test_flags[@]}" -vet -strict-style
+
+echo "==> odin test client/vpx"
+odin test client/vpx "${test_flags[@]}" -vet -strict-style
 
 echo "==> odin test client/toneanalysis"
 odin test client/toneanalysis "${test_flags[@]}"

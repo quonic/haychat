@@ -962,8 +962,8 @@ VideoReplayWindow_commit :: proc(window: ^VideoReplayWindow, sequence: u64) {
 }
 
 // Reports whether two byte slices share any memory. The AEAD needs its input and output to
-// alias exactly or not at all, and the voice procedures never want them to alias.
-@(private = "file")
+// alias exactly or not at all, and the voice and video procedures never want them to alias.
+@(private)
 bytesOverlap :: proc(a, b: []u8) -> bool {
 	if len(a) == 0 || len(b) == 0 {
 		return false
