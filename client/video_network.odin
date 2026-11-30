@@ -1,0 +1,386 @@
+package client
+
+// Video networking (#89 design 2.1, 3, 8.1, V13-V15, #207): the video session of one voice
+// session, the network worker's channel 3 receive path into its receive thread, the encode
+// threads' send path, and the video control messages. State and actions are in
+// video_state.odin; reassembly and decoding in video_receive.odin; fragmenting, pacing and
+// sealing in video_send.odin.
+//
+// Threads and ownership follow voice (voice_network.odin), all under ClientNetworkWorker_lock:
+//   - transport.video (ClientTransportVideoBinding) is written only by the UI thread, with the
+//     lock held: the session that may receive this server's fragments and send on channel 3, its
+//     room, and the transport session it was made for.
+//   - transport.transport.videoReceive is used only by the network worker, in
+//     ClientServerTransport_receiveVideoDatagram (inside its service pass, lock held).
+//   - transport.transport.videoSend is used by the encode threads of this session's streams,
+//     each sealing and sending with the lock held (ClientServerTransport_sendVideoFragment), so
+//     there is one live send counter and no video nonce is ever reused. The worker rewrites it on
+//     a reconnect and wipes it when a session ends, also under the lock.
+//   - The session pointer in the binding is safe to use while holding the lock: the UI thread
+//     clears the binding under the lock before it stops the session's threads and frees it
+//     (State_videoStopSession).
+// Lock order: worker mutex, then the receiver's ring mutex (VideoReceiver_pushFragment). The
+// video threads never hold a lock of their own while they wait for the worker mutex.
+
+import "../common"
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:sync"
+import "vendor:ENet"
+
+_ :: fmt
+_ :: os
+_ :: strconv
+_ :: sync
+
+// Video datagrams one ClientServerTransport_serviceEstablishedSession call handles on top of
+// the voice budget (a keyframe of a few streams per pass).
+CLIENT_VIDEO_DATAGRAMS_PER_SERVICE :: 512
+
+// The video side of one voice session. Heap allocated by State_videoStartSession; must not move.
+VideoSession :: struct {
+	worker:     ^ClientNetworkWorker,
+	transport:  ^ClientServerTransport,
+	serverID:   int,
+	roomID:     int,
+	selfUserID: int,
+	// Fixed for the session: an encrypted room's frames are sealed and opened, never plaintext.
+	encryption: VoiceEngineEncryption,
+	keys:       VideoKeyTable,
+	// The frame store pictures go to (State.video.store, which outlives the session).
+	store:      ^VideoFrameStore,
+	receiver:   VideoReceiver,
+	allocator:  runtime.Allocator,
+}
+
+// The session that owns this server's video traffic, and what it was made for.
+ClientTransportVideoBinding :: struct {
+	session:           ^VideoSession,
+	roomID:            int,
+	sessionGeneration: u64,
+}
+
+// Why a video datagram was not delivered to the receive thread.
+ClientVideoReceiveDropReason :: enum u8 {
+	Malformed, // short datagram, unknown kind, or larger than any video datagram
+	Replayed,
+	TooOld,
+	BadTag,
+	Inactive, // no video key in this session
+	FragmentMalformed, // opened, but not a valid ServerVideoFragment
+	NotJoined, // no video session bound for this transport session
+	WrongRoom, // a fragment for a room other than the session's
+	FaultDropped, // the test fault hook dropped it (HAYCHAT_TEST_FAULTS builds only)
+	BeforeSession, // channel 3 during the handshake
+}
+
+ClientVideoNetworkStats :: struct {
+	datagramsReceived:  u64,
+	fragmentsDelivered: u64,
+	receiveDropped:     [ClientVideoReceiveDropReason]u64,
+	datagramsSent:      u64,
+	sendFailed:         u64,
+}
+
+// Whether transport.video names a session made in the current transport session. Needs the lock.
+ClientServerTransport_videoBindingIsLive :: proc(transport: ^ClientServerTransport) -> bool {
+	return(
+		transport.video.session != nil &&
+		transport.video.sessionGeneration == transport.sessionGeneration &&
+		transport.connection.status == .Established &&
+		transport.transport.phase == .Established \
+	)
+}
+
+@(private = "file")
+videoReceiveDropReasonForOpen :: proc(
+	result: common.VideoOpenResult,
+) -> ClientVideoReceiveDropReason {
+	switch result {
+	case .Ok, .Malformed:
+		return .Malformed
+	case .Replayed:
+		return .Replayed
+	case .TooOld:
+		return .TooOld
+	case .BadTag:
+		return .BadTag
+	case .Inactive:
+		return .Inactive
+	}
+	return .Malformed
+}
+
+// Handles one channel 3 datagram of the established session, on the network worker with the
+// lock held: open it with the session's video receive state, decode the ServerVideoFragment,
+// check the binding and the room, and copy it into the session's inbound ring. Every drop is
+// counted and none ends the session. Allocates nothing.
+ClientServerTransport_receiveVideoDatagram :: proc(
+	transport: ^ClientServerTransport,
+	datagram: []u8,
+) {
+	stats := &transport.videoStats
+	stats.datagramsReceived += 1
+	plaintext: [common.SERVER_VIDEO_FRAGMENT_MAX_SIZE]u8
+	length, openResult := common.openVideoDatagram(
+		&transport.transport.videoReceive,
+		transport.transport.sessionID,
+		datagram,
+		plaintext[:],
+	)
+	if openResult != .Ok {
+		stats.receiveDropped[videoReceiveDropReasonForOpen(openResult)] += 1
+		return
+	}
+	fragment, decodeResult := common.decodeServerVideoFragment(plaintext[:length])
+	if decodeResult != .Ok {
+		stats.receiveDropped[.FragmentMalformed] += 1
+		return
+	}
+	if !ClientServerTransport_videoBindingIsLive(transport) {
+		stats.receiveDropped[.NotJoined] += 1
+		return
+	}
+	if int(fragment.roomId) != transport.video.roomID {
+		stats.receiveDropped[.WrongRoom] += 1
+		return
+	}
+	when HAYCHAT_TEST_FAULTS {
+		if videoFaultsDrop(&transport.videoFaults) {
+			stats.receiveDropped[.FaultDropped] += 1
+			return
+		}
+	}
+	VideoReceiver_pushFragment(&transport.video.session.receiver, &fragment)
+	stats.fragmentsDelivered += 1
+}
+
+// Hands one sealed datagram to ENet (queued, flushed by ClientServerTransport_flushVideo).
+// Tests swap it (under videoDatagramSendBridgeTestMutex) to capture datagrams without ENet.
+VideoDatagramSendBridge :: #type proc(transport: ^ClientServerTransport, datagram: []u8) -> bool
+
+videoDatagramSendBridge: VideoDatagramSendBridge = ClientServerTransport_sendVideoDatagram
+
+// Queues a sealed datagram on channel 3, unsequenced: a late fragment is worth nothing, so ENet
+// must neither retransmit nor reorder it. Every datagram fits one ENet MTU, so ENet never
+// fragments it (which would make it reliable). Needs the lock.
+ClientServerTransport_sendVideoDatagram :: proc(
+	transport: ^ClientServerTransport,
+	datagram: []u8,
+) -> bool {
+	if !ClientServerTransport_hasLiveENetSession(transport) || len(datagram) == 0 {
+		return false
+	}
+	packet := ENet.packet_create(raw_data(datagram), uint(len(datagram)), {.UNSEQUENCED})
+	if packet == nil {
+		return false
+	}
+	if ENet.peer_send(transport.enetPeer, STARTUP_AUTH_CHANNEL_VIDEO, packet) != 0 {
+		ENet.packet_destroy(packet)
+		return false
+	}
+	return true
+}
+
+// Sends what the encode thread queued. Needs the lock.
+ClientServerTransport_flushVideo :: proc(transport: ^ClientServerTransport) {
+	if transport.enetHost != nil {
+		ENet.host_flush(transport.enetHost)
+	}
+}
+
+// Encodes, seals and queues one fragment with the session's videoSend, into the caller's
+// buffers. The caller holds the lock and checked the binding. Allocates nothing.
+ClientServerTransport_sendVideoFragment :: proc(
+	transport: ^ClientServerTransport,
+	fragment: common.ClientVideoFragment,
+	plaintext: []u8,
+	datagram: []u8,
+) -> bool {
+	stats := &transport.videoStats
+	plaintextLength, encodeOK := common.encodeClientVideoFragment(fragment, plaintext)
+	if !encodeOK {
+		stats.sendFailed += 1
+		return false
+	}
+	sealedLength, sealOK := common.sealVideoDatagram(
+		&transport.transport.videoSend,
+		transport.transport.sessionID,
+		plaintext[:plaintextLength],
+		datagram,
+	)
+	if !sealOK || !videoDatagramSendBridge(transport, datagram[:sealedLength]) {
+		stats.sendFailed += 1
+		return false
+	}
+	stats.datagramsSent += 1
+	return true
+}
+
+// ── Test faults (HAYCHAT_TEST_FAULTS builds only) ─────────────────
+
+// HAYCHAT_TEST_VIDEO_LOSS=0.05 drops that share of the video datagrams the network worker
+// receives (after they opened), as a lossy network would; the harness's `video-loss FRACTION`
+// changes it at run time. HAYCHAT_TEST_VIDEO_SEED sets the generator's seed (default 1). Without
+// the define none of it is compiled and ClientVideoFaults is empty.
+when HAYCHAT_TEST_FAULTS {
+	ClientVideoFaults :: struct {
+		initialized: bool,
+		// Parts per million, atomic.
+		lossPPM:     u64,
+		random:      u64,
+	}
+
+	videoFaultsInit :: proc(faults: ^ClientVideoFaults) {
+		faults.initialized = true
+		faults.random = 1
+		if text := os.get_env("HAYCHAT_TEST_VIDEO_SEED", context.temp_allocator); len(text) > 0 {
+			if value, ok := strconv.parse_u64(text); ok {
+				faults.random = value
+			} else {
+				fmt.eprintfln("video faults: ignoring HAYCHAT_TEST_VIDEO_SEED=%q", text)
+			}
+		}
+		if text := os.get_env("HAYCHAT_TEST_VIDEO_LOSS", context.temp_allocator); len(text) > 0 {
+			if value, ok := strconv.parse_f64(text); ok && value >= 0 && value <= 1 {
+				sync.atomic_store(&faults.lossPPM, u64(value * 1_000_000))
+			} else {
+				fmt.eprintfln("video faults: ignoring HAYCHAT_TEST_VIDEO_LOSS=%q", text)
+			}
+		}
+	}
+
+	videoFaultsSetLoss :: proc(faults: ^ClientVideoFaults, fraction: f64) {
+		sync.atomic_store(&faults.lossPPM, u64(clamp(fraction, 0, 1) * 1_000_000))
+	}
+
+	// Network worker, lock held.
+	videoFaultsDrop :: proc(faults: ^ClientVideoFaults) -> bool {
+		if !faults.initialized {
+			videoFaultsInit(faults)
+		}
+		loss := sync.atomic_load(&faults.lossPPM)
+		if loss == 0 {
+			return false
+		}
+		// splitmix64, as voice_faults.odin.
+		faults.random += 0x9E3779B97F4A7C15
+		z := faults.random
+		z = (z ~ (z >> 30)) * 0xBF58476D1CE4E5B9
+		z = (z ~ (z >> 27)) * 0x94D049BB133111EB
+		z = z ~ (z >> 31)
+		return z % 1_000_000 < loss
+	}
+} else {
+	ClientVideoFaults :: struct {}
+}
+
+// ── Video control messages (CBOR, control channel) ─────────────────
+
+VideoControlRequestKind :: enum u8 {
+	Start, // ClientVideoStart
+	Stop, // ClientVideoStop
+	Subscribe, // ClientVideoSubscribe
+	KeyframeRequest, // ClientVideoKeyframeRequest
+	ReceiverReport, // ClientVideoReceiverReport
+}
+
+VideoControlRequest :: struct {
+	kind:            VideoControlRequestKind,
+	roomID:          int,
+	streamKind:      common.VideoStreamKind,
+	// Start.
+	streamSessionID: common.VideoStreamSessionID,
+	width:           int,
+	height:          int,
+	fps:             int,
+	temporalLayers:  int,
+	// Subscribe and KeyframeRequest: the stream's sender.
+	userID:          int,
+	quality:         common.VideoQuality,
+	// ReceiverReport: borrowed for the call.
+	reportEntries:   []common.VideoReceiverReportEntry,
+}
+
+VideoControlSendBridge :: #type proc(
+	transport: ^ClientServerTransport,
+	request: VideoControlRequest,
+) -> bool
+
+// Tests swap this (under videoControlSendBridgeTestMutex) to observe requests without a live
+// session. It runs with the worker lock held, on the UI thread or the receive thread.
+videoControlSendBridge: VideoControlSendBridge = ClientServerTransport_sendVideoControl
+
+ClientServerTransport_sendVideoControl :: proc(
+	transport: ^ClientServerTransport,
+	request: VideoControlRequest,
+) -> bool {
+	switch request.kind {
+	case .Start:
+		return ClientServerTransport_sendEncryptedRuntimeMessage(
+			transport,
+			.ClientVideoStart,
+			common.ClientVideoStartPayload {
+				roomId = request.roomID,
+				kind = request.streamKind,
+				streamSessionId = request.streamSessionID,
+				codec = .VP9,
+				width = request.width,
+				height = request.height,
+				fps = request.fps,
+				temporalLayers = request.temporalLayers,
+			},
+		)
+	case .Stop:
+		return ClientServerTransport_sendEncryptedRuntimeMessage(
+			transport,
+			.ClientVideoStop,
+			common.ClientVideoStopPayload{roomId = request.roomID, kind = request.streamKind},
+		)
+	case .Subscribe:
+		return ClientServerTransport_sendEncryptedRuntimeMessage(
+			transport,
+			.ClientVideoSubscribe,
+			common.ClientVideoSubscribePayload {
+				roomId = request.roomID,
+				userId = request.userID,
+				kind = request.streamKind,
+				quality = request.quality,
+			},
+		)
+	case .KeyframeRequest:
+		return ClientServerTransport_sendEncryptedRuntimeMessage(
+			transport,
+			.ClientVideoKeyframeRequest,
+			common.ClientVideoKeyframeRequestPayload {
+				roomId = request.roomID,
+				userId = request.userID,
+				kind = request.streamKind,
+			},
+		)
+	case .ReceiverReport:
+		entries := make([dynamic]common.VideoReceiverReportEntry, 0, len(request.reportEntries))
+		defer delete(entries)
+		append(&entries, ..request.reportEntries)
+		return ClientServerTransport_sendEncryptedRuntimeMessage(
+			transport,
+			.ClientVideoReceiverReport,
+			common.ClientVideoReceiverReportPayload{roomId = request.roomID, entries = entries},
+		)
+	}
+	return false
+}
+
+// Sends request through session's transport while the binding is still this session's, under
+// the worker lock. Any thread that holds no other video lock.
+VideoSession_sendControl :: proc(session: ^VideoSession, request: VideoControlRequest) -> bool {
+	ClientNetworkWorker_lock(session.worker)
+	defer ClientNetworkWorker_unlock(session.worker)
+	transport := session.transport
+	if !ClientServerTransport_videoBindingIsLive(transport) || transport.video.session != session {
+		return false
+	}
+	return videoControlSendBridge(transport, request)
+}

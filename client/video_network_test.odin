@@ -1,0 +1,800 @@
+#+feature dynamic-literals
+package client
+
+// Video networking and state (#207): reassembly, loss tracking, fragmenting, pacing, the
+// derived keys, channel 3 send and receive against a server-side TransportState, the receive
+// thread's keyframe requests and receiver report, and State.video's subscriptions.
+
+import "../common"
+import "core:crypto"
+import "core:fmt"
+import "core:sync"
+import "core:testing"
+import "core:time"
+
+// ── Helpers ───────────────────────────────────────────────────────
+
+videoControlSendBridgeTestMutex: sync.Mutex
+VIDEO_CONTROL_TEST_CAPACITY :: 64
+videoControlTestRequests: [VIDEO_CONTROL_TEST_CAPACITY]VideoControlRequest
+// Receiver report entries copied out of the borrowed request.
+videoControlTestEntries: [VIDEO_CONTROL_TEST_CAPACITY][4]common.VideoReceiverReportEntry
+videoControlTestCount: int
+videoControlTestLock: sync.Mutex
+
+videoControlSendBridgeTestStub :: proc(
+	transport: ^ClientServerTransport,
+	request: VideoControlRequest,
+) -> bool {
+	sync.mutex_lock(&videoControlTestLock)
+	defer sync.mutex_unlock(&videoControlTestLock)
+	if videoControlTestCount < VIDEO_CONTROL_TEST_CAPACITY {
+		stored := request
+		count := copy(videoControlTestEntries[videoControlTestCount][:], request.reportEntries)
+		stored.reportEntries = videoControlTestEntries[videoControlTestCount][:count]
+		videoControlTestRequests[videoControlTestCount] = stored
+	}
+	videoControlTestCount += 1
+	return true
+}
+
+@(private = "file")
+testVideoControlUseStub :: proc() {
+	sync.mutex_lock(&videoControlTestLock)
+	videoControlTestCount = 0
+	sync.mutex_unlock(&videoControlTestLock)
+	videoControlSendBridge = videoControlSendBridgeTestStub
+}
+
+@(private = "file")
+testVideoControlRestore :: proc() {
+	videoControlSendBridge = ClientServerTransport_sendVideoControl
+}
+
+// The requests of kind sent so far (copies).
+@(private = "file")
+testVideoControlRequests :: proc(
+	kind: VideoControlRequestKind,
+	allocator := context.temp_allocator,
+) -> []VideoControlRequest {
+	sync.mutex_lock(&videoControlTestLock)
+	defer sync.mutex_unlock(&videoControlTestLock)
+	found := make([dynamic]VideoControlRequest, 0, 8, allocator)
+	for request in videoControlTestRequests[:min(videoControlTestCount, VIDEO_CONTROL_TEST_CAPACITY)] {
+		if request.kind == kind {
+			append(&found, request)
+		}
+	}
+	return found[:]
+}
+
+@(private = "file")
+testVideoFragment :: proc(
+	frameNumber: u32,
+	index, count: int,
+	length: int,
+	flags: u8 = 0,
+	layer: u8 = 0,
+	senderUserID: u32 = 7,
+	kind := common.VideoStreamKind.Camera,
+	fill: u8 = 0,
+) -> VideoInboundFragment {
+	fragment := VideoInboundFragment {
+		senderUserID  = senderUserID,
+		kind          = kind,
+		flags         = flags,
+		layer         = layer,
+		codec         = .VP9,
+		frameNumber   = frameNumber,
+		fragmentIndex = u16(index),
+		fragmentCount = u16(count),
+		timestamp     = frameNumber * 6000,
+		length        = u16(length),
+	}
+	for at in 0 ..< length {
+		fragment.payload[at] = fill + u8(index)
+	}
+	return fragment
+}
+
+// The L1T3 frame of number n after a keyframe at 0: its layer and flags.
+@(private = "file")
+testL1T3Frame :: proc(n: u32, complete := true) -> VideoResolvedFrame {
+	layer := u8(videoL1T3Layer(i64(n)))
+	flags: u8
+	if n == 0 {
+		flags = common.VIDEO_FRAGMENT_FLAG_KEYFRAME | common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC
+	}
+	return {frameNumber = n, flags = flags, layer = layer, complete = complete}
+}
+
+// ── Reassembly ────────────────────────────────────────────────────
+
+// Fragments in any order make the frame, byte for byte; a duplicate, a fragment whose header
+// differs and a short fragment before the last are dropped.
+@(test)
+testVideoReassemblerPlacesFragmentsInAnyOrder :: proc(t: ^testing.T) {
+	assembler: VideoReassembler
+	VideoReassembler_init(&assembler)
+	defer VideoReassembler_destroy(&assembler)
+	out: VideoReassemblyOutput
+
+	last := testVideoFragment(5, 2, 3, 100, fill = 10)
+	assert(VideoReassembler_add(&assembler, &last, 0, &out) == .Accepted, "expected the last first")
+	first := testVideoFragment(5, 0, 3, common.VIDEO_FRAGMENT_PAYLOAD_MAX, fill = 10)
+	assert(VideoReassembler_add(&assembler, &first, 1, &out) == .Accepted, "expected the first")
+	duplicate := first
+	assert(VideoReassembler_add(&assembler, &duplicate, 2, &out) == .Duplicate, "expected a duplicate")
+	other := testVideoFragment(5, 1, 3, common.VIDEO_FRAGMENT_PAYLOAD_MAX, flags = 1, fill = 10)
+	assert(VideoReassembler_add(&assembler, &other, 3, &out) == .Mismatched, "expected flags to differ")
+	short := testVideoFragment(5, 1, 3, 10, fill = 10)
+	assert(VideoReassembler_add(&assembler, &short, 3, &out) == .Mismatched, "expected short refused")
+	middle := testVideoFragment(5, 1, 3, common.VIDEO_FRAGMENT_PAYLOAD_MAX, fill = 10)
+	assert(VideoReassembler_add(&assembler, &middle, 4, &out) == .Completed, "expected the frame")
+	assert(out.complete && out.droppedCount == 0, "expected one complete frame")
+	total := 2 * common.VIDEO_FRAGMENT_PAYLOAD_MAX + 100
+	assert(len(out.frame.data) == total, fmt.tprintf("expected %d bytes, got %d", total, len(out.frame.data)))
+	assert(
+		out.frame.data[0] == 10 &&
+		out.frame.data[common.VIDEO_FRAGMENT_PAYLOAD_MAX] == 11 &&
+		out.frame.data[total - 1] == 12,
+		"expected each fragment at its index",
+	)
+	// The frame is done: another fragment of it is late.
+	again := testVideoFragment(5, 0, 3, common.VIDEO_FRAGMENT_PAYLOAD_MAX)
+	assert(VideoReassembler_add(&assembler, &again, 5, &out) == .Late, "expected a late fragment")
+	stats := assembler.stats
+	assert(
+		stats.duplicates == 1 && stats.mismatched == 2 && stats.late == 1 && stats.framesComplete == 1,
+		fmt.tprintf("unexpected counters %v", stats),
+	)
+}
+
+// A frame still incomplete when a newer one completes is given up, and one still incomplete
+// VIDEO_REASSEMBLY_TIMEOUT_MS after its first fragment too; later fragments of either are late.
+@(test)
+testVideoReassemblerGivesUpIncompleteFrames :: proc(t: ^testing.T) {
+	assembler: VideoReassembler
+	VideoReassembler_init(&assembler)
+	defer VideoReassembler_destroy(&assembler)
+	out: VideoReassemblyOutput
+
+	partial := testVideoFragment(1, 0, 2, common.VIDEO_FRAGMENT_PAYLOAD_MAX)
+	_ = VideoReassembler_add(&assembler, &partial, 0, &out)
+	whole := testVideoFragment(2, 0, 1, 50, layer = 2)
+	assert(VideoReassembler_add(&assembler, &whole, 10, &out) == .Completed, "expected frame 2")
+	assert(
+		out.droppedCount == 1 && out.dropped[0].frameNumber == 1 && !out.dropped[0].complete,
+		"expected frame 1 given up before frame 2",
+	)
+	rest := testVideoFragment(1, 1, 2, 30)
+	assert(VideoReassembler_add(&assembler, &rest, 20, &out) == .Late, "expected frame 1 late")
+
+	stuck := testVideoFragment(3, 0, 2, common.VIDEO_FRAGMENT_PAYLOAD_MAX, layer = 1)
+	_ = VideoReassembler_add(&assembler, &stuck, 100, &out)
+	VideoReassembler_expire(&assembler, 100 + VIDEO_REASSEMBLY_TIMEOUT_MS - 1, &out)
+	assert(out.droppedCount == 0, "expected frame 3 kept before the timeout")
+	VideoReassembler_expire(&assembler, 100 + VIDEO_REASSEMBLY_TIMEOUT_MS, &out)
+	assert(
+		out.droppedCount == 1 && out.dropped[0].frameNumber == 3 && out.dropped[0].layer == 1,
+		"expected frame 3 given up at the timeout with its layer",
+	)
+	assert(assembler.stats.framesIncomplete == 2, "expected two frames given up")
+}
+
+// With every slot in use the oldest frame goes for a newer one, and a fragment older than every
+// frame in progress is late rather than resolving frames out of order.
+@(test)
+testVideoReassemblerEvictsTheOldestFrame :: proc(t: ^testing.T) {
+	assembler: VideoReassembler
+	VideoReassembler_init(&assembler)
+	defer VideoReassembler_destroy(&assembler)
+	out: VideoReassemblyOutput
+	for n in 0 ..< VIDEO_REASSEMBLY_SLOTS {
+		fragment := testVideoFragment(u32(10 + n), 0, 2, common.VIDEO_FRAGMENT_PAYLOAD_MAX)
+		_ = VideoReassembler_add(&assembler, &fragment, 0, &out)
+	}
+	older := testVideoFragment(9, 0, 2, common.VIDEO_FRAGMENT_PAYLOAD_MAX)
+	assert(VideoReassembler_add(&assembler, &older, 0, &out) == .Late, "expected frame 9 late")
+	newer := testVideoFragment(20, 0, 2, common.VIDEO_FRAGMENT_PAYLOAD_MAX)
+	assert(VideoReassembler_add(&assembler, &newer, 0, &out) == .Accepted, "expected frame 20")
+	assert(out.droppedCount == 1 && out.dropped[0].frameNumber == 10, "expected frame 10 evicted")
+}
+
+// ── Loss and decodability ─────────────────────────────────────────
+
+@(test)
+testVideoLayerArithmetic :: proc(t: ^testing.T) {
+	// L1T3 after a keyframe at 100: 100 TL0, 101 TL2, 102 TL1, 103 TL2, 104 TL0 ...
+	assert(videoL1T3Layer(0) == 0 && videoL1T3Layer(1) == 2 && videoL1T3Layer(2) == 1, "L1T3")
+	assert(videoLayerFramesBetween(100, 112, 100, 0) == 2, "expected TL0 104 and 108")
+	assert(videoLayerFramesBetween(100, 112, 100, 1) == 3, "expected TL1 102, 106, 110")
+	assert(videoLayerFramesBetween(101, 105, 100, 2) == 1, "expected TL2 103")
+	assert(videoLayerFramesBetween(104, 105, 100, 2) == 0, "expected nothing between neighbours")
+	last, ok := videoLayerLastBefore(107, 100, 1)
+	assert(ok && last == 106, fmt.tprintf("expected TL1 106 before 107, got %d", last))
+	_, ok = videoLayerLastBefore(102, 100, 1)
+	assert(!ok, "expected no TL1 before 102")
+	last, ok = videoLayerLastBefore(105, 100, 0)
+	assert(ok && last == 104, "expected TL0 104 before 105")
+}
+
+// At Full: a lost layer 2 frame costs nothing else; a lost layer 1 frame breaks the layer 2
+// frame after it until the next base frame; a lost base frame stops decoding until a keyframe.
+@(test)
+testVideoFrameTrackerFollowsTheLayers :: proc(t: ^testing.T) {
+	tracker: VideoFrameTracker
+	VideoFrameTracker_init(&tracker)
+	assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(0)) == .Decode, "keyframe decodes")
+	for n in u32(1) ..= 4 {
+		assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(n)) == .Decode, "in order")
+	}
+	// 5 (TL2) never arrives: 6 (TL1) still decodes, the loss counts.
+	assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(6)) == .Decode, "TL1 after a lost TL2")
+	_, lost := VideoFrameTracker_take(&tracker)
+	assert(lost == 1, fmt.tprintf("expected one TL2 lost, got %d", lost))
+	// 7, 8 fine; 10 (TL1) lost: 11 (TL2, references it) is broken, 12 (TL0) repairs.
+	assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(7)) == .Decode, "7")
+	assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(8)) == .Decode, "8")
+	assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(9)) == .Decode, "9")
+	assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(11)) == .Broken, "11 broken")
+	assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(12)) == .Decode, "12 repairs")
+	assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(13)) == .Decode, "13")
+	// 14 (TL1) arrives incomplete: dropped, 15 broken.
+	assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(14, false)) == .Dropped, "14 dropped")
+	assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(15)) == .Broken, "15 broken")
+	// 16 (TL0) never arrives: everything waits for a keyframe.
+	assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(17)) == .WaitingKeyframe, "17 waits")
+	assert(tracker.needKeyframe, "expected a keyframe needed after a lost base frame")
+	keyframe := VideoResolvedFrame {
+		frameNumber = 20,
+		flags       = common.VIDEO_FRAGMENT_FLAG_KEYFRAME,
+		complete    = true,
+	}
+	assert(VideoFrameTracker_resolve(&tracker, keyframe) == .Decode, "a keyframe decodes")
+	assert(!tracker.needKeyframe, "expected the keyframe to end the wait")
+	// The new pattern starts at 20: 21 is TL2.
+	next := VideoResolvedFrame{frameNumber = 21, layer = 2, complete = true}
+	assert(VideoFrameTracker_resolve(&tracker, next) == .Decode, "21 decodes in the new pattern")
+	complete, lostAfter := VideoFrameTracker_take(&tracker)
+	// 10, 14, 16 (and 18, 19 of the old pattern's base before the keyframe only counts 16).
+	assert(lostAfter >= 3, fmt.tprintf("expected the TL1 and TL0 losses counted, got %d", lostAfter))
+	assert(complete > 0, "expected complete frames counted")
+}
+
+// At Low the relay sends only the base layer: the missing layers are not loss. A layer the relay
+// stops forwarding counts at most one frame lost.
+@(test)
+testVideoFrameTrackerIgnoresLayersNotForwarded :: proc(t: ^testing.T) {
+	tracker: VideoFrameTracker
+	VideoFrameTracker_init(&tracker)
+	for n := u32(0); n <= 40; n += 4 {
+		assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(n)) == .Decode, "base frames")
+	}
+	_, lost := VideoFrameTracker_take(&tracker)
+	assert(lost == 0, fmt.tprintf("expected no loss at Low, got %d", lost))
+
+	// Every layer up to 48, then layer 2 stops (the viewer's layer fell).
+	for n in u32(41) ..= 48 {
+		_ = VideoFrameTracker_resolve(&tracker, testL1T3Frame(n))
+	}
+	for n in u32(49) ..= 80 {
+		if videoL1T3Layer(i64(n)) < 2 {
+			assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(n)) == .Decode, "TL0/TL1")
+		}
+	}
+	_, lost = VideoFrameTracker_take(&tracker)
+	assert(lost <= 1, fmt.tprintf("expected at most one frame lost when TL2 stopped, got %d", lost))
+
+	// A frame whose layer is not the one its number has means a missed keyframe.
+	odd := VideoResolvedFrame{frameNumber = 82, layer = 0, complete = true}
+	assert(VideoFrameTracker_resolve(&tracker, odd) == .WaitingKeyframe, "expected a resync")
+}
+
+// ── Fragmenting and pacing ────────────────────────────────────────
+
+@(test)
+testVideoFrameFragmentCutsAFrame :: proc(t: ^testing.T) {
+	data := make([]u8, 2 * common.VIDEO_FRAGMENT_PAYLOAD_MAX + 100, context.temp_allocator)
+	header := VideoFrameHeader {
+		roomID      = 4,
+		kind        = .Screen,
+		flags       = common.VIDEO_FRAGMENT_FLAG_KEYFRAME,
+		layer       = common.makeVideoLayer(0, 0),
+		codec       = .VP9,
+		frameNumber = 77,
+		timestamp   = 9000,
+	}
+	sizes := [3]int{common.VIDEO_FRAGMENT_PAYLOAD_MAX, common.VIDEO_FRAGMENT_PAYLOAD_MAX, 100}
+	for index in 0 ..< 3 {
+		fragment, ok := videoFrameFragment(header, data, index)
+		assert(ok, "expected a fragment")
+		assert(
+			fragment.roomId == 4 &&
+			fragment.kind == .Screen &&
+			fragment.frameNumber == 77 &&
+			fragment.fragmentIndex == u16(index) &&
+			fragment.fragmentCount == 3 &&
+			fragment.timestamp == 9000 &&
+			len(fragment.payload) == sizes[index],
+			fmt.tprintf("unexpected fragment %d: %v", index, fragment),
+		)
+		buffer: [common.CLIENT_VIDEO_FRAGMENT_MAX_SIZE]u8
+		_, encoded := common.encodeClientVideoFragment(fragment, buffer[:])
+		assert(encoded, "expected every fragment to encode")
+	}
+	_, past := videoFrameFragment(header, data, 3)
+	assert(!past, "expected no fourth fragment")
+	_, empty := videoFrameFragment(header, nil, 0)
+	assert(!empty, "expected no fragment of an empty frame")
+
+	encodedFrame := VideoEncodedFrame{flags = {.Keyframe, .LayerSync}}
+	assert(
+		videoFrameFlags(&encodedFrame, true) ==
+		common.VIDEO_FRAGMENT_FLAG_KEYFRAME |
+			common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC |
+			common.VIDEO_FRAGMENT_FLAG_SEALED,
+		"expected the encoder's flags and SEALED",
+	)
+	assert(
+		videoFrameFlags(&encodedFrame, false) & common.VIDEO_FRAGMENT_FLAG_SEALED == 0,
+		"expected no SEALED in a plaintext room",
+	)
+}
+
+// The pacer allows one second's worth at once, then the rate; a frame's fragments spread over
+// half its interval.
+@(test)
+testVideoPacerHoldsToTheRate :: proc(t: ^testing.T) {
+	pacer: VideoPacer
+	rate := videoPaceRateBytes(800) // 150 000 bytes a second
+	assert(rate == 150_000, fmt.tprintf("expected 1.5 x 800 kbps in bytes, got %f", rate))
+	sent := 0
+	for VideoPacer_take(&pacer, 0, rate, 1200) {
+		sent += 1200
+	}
+	assert(sent == 150_000 - 150_000 % 1200, fmt.tprintf("expected one second's burst, got %d", sent))
+	wait := VideoPacer_waitNS(&pacer, 0, rate, 1200)
+	assert(wait > 0 && wait <= 8_000_000 + 1, fmt.tprintf("expected under 8 ms to wait, got %d", wait))
+	assert(VideoPacer_take(&pacer, wait, rate, 1200), "expected the fragment after the wait")
+	// A lower rate shrinks what is saved up at once.
+	later := i64(2_000_000_000)
+	_ = VideoPacer_waitNS(&pacer, later, rate, 0)
+	assert(pacer.tokens <= rate, "expected at most one second saved")
+	_ = VideoPacer_waitNS(&pacer, later, rate / 10, 0)
+	assert(pacer.tokens <= rate / 10, "expected the burst to follow a lower rate")
+
+	interval := i64(66_000_000)
+	assert(videoFragmentDueNS(1000, interval, 0, 10) == 1000, "the first at once")
+	assert(videoFragmentDueNS(1000, interval, 5, 10) == 1000 + interval / 4, "the middle")
+	assert(videoFragmentDueNS(1000, interval, 9, 10) < 1000 + interval / 2, "all within half")
+	assert(videoFragmentDueNS(1000, interval, 0, 1) == 1000, "a one-fragment frame at once")
+}
+
+// ── Keys ──────────────────────────────────────────────────────────
+
+@(private = "file")
+testVideoVoiceKey :: proc(generation: u32, fill: u8, epoch := 2) -> VoiceEngineKey {
+	key := VoiceEngineKey {
+		set        = true,
+		epoch      = epoch,
+		generation = generation,
+	}
+	for &b in key.key {
+		b = fill
+	}
+	for &b in key.voiceSessionID {
+		b = 0x40
+	}
+	return key
+}
+
+// A stream key is derived once per voice key; a new voice key (generation) switches to a new
+// derived key, the previous one stays usable for frames in flight, and a frame's keyId picks
+// the speaker's matching voice key.
+@(test)
+testVideoDerivedKeysFollowTheVoiceKey :: proc(t: ^testing.T) {
+	keys: VideoDerivedKeys
+	defer VideoDerivedKeys_wipe(&keys)
+	sessionID: common.VideoStreamSessionID
+	sessionID[0] = 9
+	first := testVideoVoiceKey(1, 0x11)
+	second := testVideoVoiceKey(2, 0x22)
+	third := testVideoVoiceKey(3, 0x33)
+	derived := VideoDerivedKeys_get(&keys, &first, sessionID, .Camera)
+	expected := common.deriveVideoKey(&first.key, sessionID, .Camera)
+	assert(derived.key == expected, "expected the design's derivation")
+	again := VideoDerivedKeys_get(&keys, &first, sessionID, .Camera)
+	assert(again == derived, "expected the same slot for the same voice key")
+	next := VideoDerivedKeys_get(&keys, &second, sessionID, .Camera)
+	assert(next.key != expected && next.generation == 2, "expected a new key for generation 2")
+	assert(VideoDerivedKeys_get(&keys, &first, sessionID, .Camera).key == expected, "previous kept")
+	_ = VideoDerivedKeys_get(&keys, &third, sessionID, .Camera)
+	// Generation 3 pushes out the oldest derived (1); 2 stays as the previous one.
+	for slot in keys.slots {
+		assert(slot.generation == 2 || slot.generation == 3, "expected the oldest pushed out")
+	}
+	screenKey := common.deriveVideoKey(&first.key, sessionID, .Screen)
+	assert(screenKey != expected, "expected camera and screen keys to differ")
+
+	speaker := VoiceEngineSpeakerKeys{userID = 5, current = second, previous = first}
+	assert(videoSpeakerKeyForKeyID(&speaker, 2) == &speaker.current, "keyId 2 is current")
+	assert(videoSpeakerKeyForKeyID(&speaker, 1) == &speaker.previous, "keyId 1 is previous")
+	assert(videoSpeakerKeyForKeyID(&speaker, 3) == nil, "keyId 3 is unknown")
+	crypto.zero_explicit(&speaker, size_of(speaker))
+}
+
+@(test)
+testVideoKeyTableTracksTheVoiceKeys :: proc(t: ^testing.T) {
+	table: VideoKeyTable
+	defer VideoKeyTable_wipe(&table)
+	start := VideoKeyTable_version(&table)
+	VideoKeyTable_setSendKey(&table, testVideoVoiceKey(4, 0x44))
+	key, version := VideoKeyTable_copySendKey(&table)
+	assert(key.set && key.generation == 4 && version > start, "expected the send key")
+	VideoKeyTable_clearSendKey(&table)
+	key, _ = VideoKeyTable_copySendKey(&table)
+	assert(!key.set, "expected no send key after a clear")
+	assert(
+		VideoKeyTable_setSpeakerKeys(&table, 8, testVideoVoiceKey(1, 1), {}),
+		"expected a speaker",
+	)
+	speaker, _ := VideoKeyTable_copySpeakerKeys(&table, 8)
+	assert(speaker.current.set && speaker.current.generation == 1, "expected speaker 8's key")
+	_ = VideoKeyTable_setSpeakerKeys(&table, 8, {}, {})
+	speaker, _ = VideoKeyTable_copySpeakerKeys(&table, 8)
+	assert(!speaker.current.set && table.speakerCount == 0, "expected speaker 8 removed")
+	crypto.zero_explicit(&key, size_of(key))
+}
+
+// ── Channel 3 ─────────────────────────────────────────────────────
+
+videoDatagramSendBridgeTestMutex: sync.Mutex
+videoDatagramTestCaptured: [4][common.VIDEO_DATAGRAM_MAX_SIZE]u8
+videoDatagramTestLengths: [4]int
+videoDatagramTestCount: int
+
+videoDatagramSendBridgeTestStub :: proc(transport: ^ClientServerTransport, datagram: []u8) -> bool {
+	if videoDatagramTestCount < len(videoDatagramTestCaptured) {
+		videoDatagramTestLengths[videoDatagramTestCount] = copy(
+			videoDatagramTestCaptured[videoDatagramTestCount][:],
+			datagram,
+		)
+	}
+	videoDatagramTestCount += 1
+	return true
+}
+
+@(private = "file")
+testVideoTransportPair :: proc(
+	serverID: int,
+) -> (
+	config: Config,
+	transport: ClientServerTransport,
+	serverTransport: common.TransportState,
+) {
+	server := Server {
+		id   = serverID,
+		name = "Video Net",
+		host = "localhost",
+		port = common.DEFAULT_SERVER_PORT,
+	}
+	config = testConfigWithServers({server})
+	ok: bool
+	transport, serverTransport, ok = buildEstablishedTransportPair(server, config)
+	assert(ok, "expected transport pair setup to succeed")
+	transport.connection.status = .Established
+	transport.sessionGeneration = 1
+	return
+}
+
+// A fragment the client seals opens with the server's video receive state; a fragment the
+// server seals reaches the bound session's ring, and drops are counted by reason.
+@(test)
+testVideoChannelSendsAndReceivesFragments :: proc(t: ^testing.T) {
+	config, transport, serverTransport := testVideoTransportPair(401)
+	defer Config_deinit(&config)
+	defer ClientServerTransport_deinit(&transport)
+	session := new(VideoSession)
+	defer free(session)
+	session.transport = &transport
+	session.roomID = 6
+
+	sync.mutex_lock(&videoDatagramSendBridgeTestMutex)
+	videoDatagramTestCount = 0
+	videoDatagramSendBridge = videoDatagramSendBridgeTestStub
+	payload := [5]u8{1, 2, 3, 4, 5}
+	fragment := common.ClientVideoFragment {
+		roomId        = 6,
+		kind          = .Camera,
+		flags         = common.VIDEO_FRAGMENT_FLAG_KEYFRAME,
+		codec         = .VP9,
+		frameNumber   = 3,
+		fragmentCount = 1,
+		payload       = payload[:],
+	}
+	plaintext: [common.CLIENT_VIDEO_FRAGMENT_MAX_SIZE]u8
+	datagram: [common.VIDEO_DATAGRAM_MAX_SIZE]u8
+	sent := ClientServerTransport_sendVideoFragment(&transport, fragment, plaintext[:], datagram[:])
+	videoDatagramSendBridge = ClientServerTransport_sendVideoDatagram
+	captured := videoDatagramTestCaptured[0][:videoDatagramTestLengths[0]]
+	sync.mutex_unlock(&videoDatagramSendBridgeTestMutex)
+	assert(sent && videoDatagramTestCount == 1, "expected one datagram sent")
+	opened: [common.CLIENT_VIDEO_FRAGMENT_MAX_SIZE]u8
+	length, openResult := common.openVideoDatagram(
+		&serverTransport.videoReceive,
+		serverTransport.sessionID,
+		captured,
+		opened[:],
+	)
+	assert(openResult == .Ok, fmt.tprintf("expected the server to open it, got %v", openResult))
+	decoded, decodeResult := common.decodeClientVideoFragment(opened[:length])
+	assert(
+		decodeResult == .Ok && decoded.frameNumber == 3 && string(decoded.payload) == string(payload[:]),
+		"expected the fragment back",
+	)
+
+	// Receive: not bound, then bound, then another room and a replay.
+	serverFragment := common.serverVideoFragmentFromClient(fragment, 9)
+	sealFor :: proc(server: ^common.TransportState, fragment: common.ServerVideoFragment, dst: []u8) -> []u8 {
+		plain: [common.SERVER_VIDEO_FRAGMENT_MAX_SIZE]u8
+		n, ok := common.encodeServerVideoFragment(fragment, plain[:])
+		assert(ok, "expected the server fragment to encode")
+		sealed, sealOK := common.sealVideoDatagram(&server.videoSend, server.sessionID, plain[:n], dst)
+		assert(sealOK, "expected the server seal")
+		return dst[:sealed]
+	}
+	buffer: [common.VIDEO_DATAGRAM_MAX_SIZE]u8
+	ClientServerTransport_receiveVideoDatagram(&transport, sealFor(&serverTransport, serverFragment, buffer[:]))
+	transport.video = {session = session, roomID = 6, sessionGeneration = 1}
+	inbound := sealFor(&serverTransport, serverFragment, buffer[:])
+	ClientServerTransport_receiveVideoDatagram(&transport, inbound)
+	ClientServerTransport_receiveVideoDatagram(&transport, inbound)
+	otherRoom := serverFragment
+	otherRoom.roomId = 7
+	ClientServerTransport_receiveVideoDatagram(&transport, sealFor(&serverTransport, otherRoom, buffer[:]))
+	ClientServerTransport_receiveVideoDatagram(&transport, {0x02, 0x01})
+	stats := transport.videoStats
+	assert(stats.fragmentsDelivered == 1, fmt.tprintf("expected one delivered, got %d", stats.fragmentsDelivered))
+	assert(
+		stats.receiveDropped[.NotJoined] == 1 &&
+		stats.receiveDropped[.Replayed] == 1 &&
+		stats.receiveDropped[.WrongRoom] == 1 &&
+		stats.receiveDropped[.Malformed] == 1,
+		fmt.tprintf("unexpected drops %v", stats.receiveDropped),
+	)
+	queued: VideoInboundFragment
+	assert(VideoInboundRing_pop(&session.receiver.ring, &queued, 0), "expected the fragment queued")
+	assert(
+		queued.senderUserID == 9 && queued.frameNumber == 3 && queued.length == 5,
+		"expected the queued copy to keep the sender, number and payload",
+	)
+	transport.video = {}
+}
+
+// ── The receive thread ────────────────────────────────────────────
+
+// Frames of a listed stream are reassembled and accounted: a lost base frame (or one that
+// cannot be decoded) asks the sender for a keyframe through the server, and once a second the
+// thread reports what it received and lost.
+@(test)
+testVideoReceiverRequestsKeyframesAndReports :: proc(t: ^testing.T) {
+	config, transport, serverTransport := testVideoTransportPair(402)
+	defer Config_deinit(&config)
+	defer ClientServerTransport_deinit(&transport)
+	_ = serverTransport
+	session := new(VideoSession)
+	defer free(session)
+	session.transport = &transport
+	session.serverID = 402
+	session.roomID = 6
+	session.selfUserID = 1
+	session.allocator = context.allocator
+	transport.video = {session = session, roomID = 6, sessionGeneration = 1}
+
+	sync.mutex_lock(&videoControlSendBridgeTestMutex)
+	defer sync.mutex_unlock(&videoControlSendBridgeTestMutex)
+	testVideoControlUseStub()
+	defer testVideoControlRestore()
+	assert(VideoReceiver_start(&session.receiver, session), "expected the receive thread")
+	streams := [1]VideoReceiveStreamConfig{{userID = 7, kind = .Camera, codec = .VP9}}
+	VideoReceiver_setStreams(&session.receiver, streams[:])
+	time.sleep(50 * time.Millisecond)
+
+	// 0 keyframe (2 fragments), 1..4 whole, 5 lost, 6 whole, 8 (TL0) lost, 9 whole.
+	push :: proc(receiver: ^VideoReceiver, fragment: VideoInboundFragment) {
+		server := common.ServerVideoFragment {
+			roomId        = 6,
+			senderUserId  = fragment.senderUserID,
+			kind          = fragment.kind,
+			flags         = fragment.flags,
+			layer         = fragment.layer,
+			codec         = fragment.codec,
+			frameNumber   = fragment.frameNumber,
+			fragmentIndex = fragment.fragmentIndex,
+			fragmentCount = fragment.fragmentCount,
+			timestamp     = fragment.timestamp,
+		}
+		fragment := fragment
+		server.payload = fragment.payload[:fragment.length]
+		VideoReceiver_pushFragment(receiver, &server)
+	}
+	keyflags := common.VIDEO_FRAGMENT_FLAG_KEYFRAME | common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC
+	push(&session.receiver, testVideoFragment(0, 0, 2, common.VIDEO_FRAGMENT_PAYLOAD_MAX, flags = keyflags))
+	push(&session.receiver, testVideoFragment(0, 1, 2, 40, flags = keyflags))
+	for n in u32(1) ..= 9 {
+		if n == 5 || n == 8 {
+			continue
+		}
+		layer := u8(videoL1T3Layer(i64(n)))
+		push(&session.receiver, testVideoFragment(n, 0, 1, 64, layer = layer))
+	}
+	time.sleep(1300 * time.Millisecond)
+	VideoReceiver_stop(&session.receiver)
+	transport.video = {}
+
+	reports := testVideoControlRequests(.ReceiverReport)
+	assert(len(reports) >= 1, "expected a receiver report within a second")
+	complete, lost := 0, 0
+	for report in reports {
+		assert(report.roomID == 6, "expected the session's room")
+		for entry in report.reportEntries {
+			assert(entry.userId == 7 && entry.kind == .Camera && entry.intervalMs > 0, "entry")
+			complete += entry.framesComplete
+			lost += entry.framesLost
+		}
+	}
+	assert(complete == 8, fmt.tprintf("expected 8 complete frames reported, got %d", complete))
+	assert(lost == 2, fmt.tprintf("expected frames 5 and 8 reported lost, got %d", lost))
+	requests := testVideoControlRequests(.KeyframeRequest)
+	assert(len(requests) >= 1, "expected a keyframe request after the lost base frame")
+	assert(
+		requests[0].userID == 7 && requests[0].streamKind == .Camera && requests[0].roomID == 6,
+		"expected the request to name the stream",
+	)
+}
+
+// ── State ─────────────────────────────────────────────────────────
+
+TEST_VIDEO_SELF_USER_ID :: 3
+
+// A state signed in on serverID with a video session bound (no threads) to room roomID.
+@(private = "file")
+testVideoState :: proc(serverID, roomID: int) -> State {
+	server := Server {
+		id   = serverID,
+		name = fmt.tprintf("Video %d", serverID),
+		host = "localhost",
+		port = 1,
+	}
+	state := testUpdateStateForServer(server)
+	testApplyConnected(&state, serverID, TEST_VIDEO_SELF_USER_ID)
+	index := State_selectedTransportIndexForServerID(state, serverID)
+	transport := &state.serverTransports[index]
+	transport.connection.status = .Established
+	transport.transport.phase = .Established
+	transport.sessionGeneration = 1
+	session := new(VideoSession)
+	session.transport = transport
+	session.serverID = serverID
+	session.roomID = roomID
+	session.selfUserID = TEST_VIDEO_SELF_USER_ID
+	session.allocator = context.allocator
+	transport.video = {session = session, roomID = roomID, sessionGeneration = 1}
+	state.video.session = session
+	return state
+}
+
+@(private = "file")
+testApplyVideoStreams :: proc(state: ^State, serverID, roomID: int, streams: ..common.VideoStreamInfo) {
+	event := ClientTransportRuntimeEvent {
+		kind     = .VideoStreamsReceived,
+		serverID = serverID,
+		roomID   = roomID,
+	}
+	for stream in streams {
+		append(&event.videoStreams, stream)
+	}
+	State_applyRuntimeEvent(state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+// Cameras start at Low as the server does (nothing to send), screens at Off; Watch goes out at
+// once; the placement layer's wish waits VIDEO_WANTED_DEBOUNCE_MS; looking at another room
+// sends Paused (V11); a stream's new run starts over from the server's default.
+@(test)
+testVideoSubscriptionsFollowTheStreamsAndDebounce :: proc(t: ^testing.T) {
+	sync.mutex_lock(&videoControlSendBridgeTestMutex)
+	defer sync.mutex_unlock(&videoControlSendBridgeTestMutex)
+	testVideoControlUseStub()
+	defer testVideoControlRestore()
+	state := testVideoState(410, 2)
+	defer State_deinit(&state)
+	state.video.nowOverrideMS = 1000
+
+	camera := common.VideoStreamInfo{userId = 7, kind = .Camera, codec = .VP9, width = 640, height = 360, fps = 15}
+	screen := common.VideoStreamInfo{userId = 7, kind = .Screen, codec = .VP9, width = 640, height = 360, fps = 15}
+	own := common.VideoStreamInfo{userId = TEST_VIDEO_SELF_USER_ID, kind = .Camera, codec = .VP9}
+	testApplyVideoStreams(&state, 410, 2, camera, screen, own)
+	assert(len(state.video.subscriptions) == 2, "expected two subscriptions, none to my own stream")
+	assert(len(testVideoControlRequests(.Subscribe)) == 0, "expected nothing sent for the defaults")
+
+	screenKey := VideoStreamKey{410, 2, 7, .Screen}
+	cameraKey := VideoStreamKey{410, 2, 7, .Camera}
+	assert(State_videoWatch(&state, screenKey), "expected Watch")
+	sent := testVideoControlRequests(.Subscribe)
+	assert(
+		len(sent) == 1 && sent[0].quality == .Full && sent[0].streamKind == .Screen && sent[0].userID == 7,
+		"expected Watch sent at Full at once",
+	)
+
+	State_videoSetWanted(&state, cameraKey, .Full)
+	assert(len(testVideoControlRequests(.Subscribe)) == 1, "expected the wish to wait")
+	state.video.nowOverrideMS += VIDEO_WANTED_DEBOUNCE_MS - 1
+	State_videoTick(&state)
+	assert(len(testVideoControlRequests(.Subscribe)) == 1, "expected it still waiting")
+	assert(State_videoNextDeadlineMS(&state) == 1, "expected the tick due in 1 ms")
+	state.video.nowOverrideMS += 1
+	State_videoTick(&state)
+	sent = testVideoControlRequests(.Subscribe)
+	assert(len(sent) == 2 && sent[1].quality == .Full && sent[1].streamKind == .Camera, "camera Full")
+
+	// Looking at another room pauses both once the debounce passed; coming back resumes.
+	State_videoSetViewing(&state, 410, 9)
+	state.video.nowOverrideMS += VIDEO_WANTED_DEBOUNCE_MS
+	State_videoTick(&state)
+	sent = testVideoControlRequests(.Subscribe)
+	assert(len(sent) == 4 && sent[2].quality == .Paused && sent[3].quality == .Paused, "paused")
+	State_videoSetViewing(&state, 410, 2)
+	state.video.nowOverrideMS += VIDEO_WANTED_DEBOUNCE_MS
+	State_videoTick(&state)
+	sent = testVideoControlRequests(.Subscribe)
+	assert(len(sent) == 6 && sent[4].quality == .Full && sent[5].quality == .Full, "resumed")
+
+	// A new run of the screen: the server has it at Off again, so Watch is sent again.
+	restarted := screen
+	restarted.streamSessionId[0] = 1
+	testApplyVideoStreams(&state, 410, 2, camera, restarted)
+	sent = testVideoControlRequests(.Subscribe)
+	assert(len(sent) == 7 && sent[6].quality == .Full && sent[6].streamKind == .Screen, "rewatched")
+	// The camera's stream ended: its subscription goes.
+	testApplyVideoStreams(&state, 410, 2, restarted)
+	assert(len(state.video.subscriptions) == 1, "expected the camera's subscription gone")
+	assert(State_videoSubscription(&state, cameraKey) == nil, "expected no camera subscription")
+}
+
+// With video_receive_cameras off a new camera is asked for Off at once.
+@(test)
+testVideoReceiveCamerasOffUnsubscribes :: proc(t: ^testing.T) {
+	sync.mutex_lock(&videoControlSendBridgeTestMutex)
+	defer sync.mutex_unlock(&videoControlSendBridgeTestMutex)
+	testVideoControlUseStub()
+	defer testVideoControlRestore()
+	state := testVideoState(411, 2)
+	defer State_deinit(&state)
+	Config_setVideoReceiveCameras(&state.config, false)
+	camera := common.VideoStreamInfo{userId = 7, kind = .Camera, codec = .VP9}
+	testApplyVideoStreams(&state, 411, 2, camera)
+	sent := testVideoControlRequests(.Subscribe)
+	assert(len(sent) == 1 && sent[0].quality == .Off, "expected the camera turned Off")
+}
+
+// The gates: not in voice, the server's switch, the room's bit.
+@(test)
+testVideoCanStartNamesTheReason :: proc(t: ^testing.T) {
+	state := testVideoState(412, 2)
+	defer State_deinit(&state)
+	ok, reason := State_videoCanStart(&state, .Camera)
+	assert(!ok && reason == VIDEO_NOT_IN_VOICE_MESSAGE, fmt.tprintf("expected not in voice, got %q", reason))
+	state.voice.status = .Joined
+	state.voice.serverID = 412
+	state.voice.roomID = 2
+	settings := common.VIDEO_SETTINGS_DEFAULT
+	settings.screenEnabled = false
+	State_videoSettingsChanged(&state, 412, settings)
+	ok, reason = State_videoCanStart(&state, .Screen)
+	assert(!ok && reason == VIDEO_SCREEN_OFF_MESSAGE, fmt.tprintf("expected screen off, got %q", reason))
+	state.voice.status = .Idle
+	state.voice.serverID = 0
+	state.voice.roomID = 0
+}

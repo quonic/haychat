@@ -553,6 +553,7 @@ ClientServerTransport_connected :: proc(
 		registrationMode  = transport.authenticatedRegistrationMode,
 		isRestricted      = transport.authenticatedIsRestricted,
 		attachmentLimits  = transport.authenticatedAttachments,
+		videoSettings     = transport.authenticatedVideo,
 	}
 	if transport.connection.newlyPinned {
 		event.serverPublicKey = strings.clone(transport.pinnedServerPublicKey)

@@ -393,6 +393,7 @@ State_registrationConnectionChanged :: proc(state: ^State, event: ^ClientTranspo
 		connection.registrationMode = event.registrationMode
 		connection.isRestricted = event.isRestricted
 		connection.attachmentLimits = event.attachmentLimits
+		connection.videoSettings = event.videoSettings
 		connection.signUpRequestStatus = .None
 		ServerConnection_setSignUp(connection, .None, "")
 		State_wipeSignUpFormFor(state, event.serverID)

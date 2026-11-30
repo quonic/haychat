@@ -329,6 +329,7 @@ State_leaveVoice :: proc(state: ^State) {
 		_, _ = State_voiceSendControl(state, state.voice.serverID, {kind = .Leave})
 	}
 	State_voiceStopEngine(state)
+	State_videoForgetWants(state)
 	state.voice.status = .Idle
 	state.voice.serverID = 0
 	state.voice.roomID = 0
@@ -472,6 +473,16 @@ State_voiceStartEngine :: proc(
 	ClientNetworkWorker_unlock(state.networkWorker)
 	state.voice.engine = engine
 	state.voice.link = link
+	// Video (#207) lives inside voice: its session binds to the same transport session, before
+	// the voice keys are made, so it sees every key the engine gets. A restart keeps it.
+	if !restart {
+		State_videoVoiceJoined(
+			state,
+			transport,
+			state.serverConnections[connectionIndex].sessionGeneration,
+			config.encryption,
+		)
+	}
 	if config.encryption.enabled {
 		State_voiceE2EEEngineStarted(state, restart)
 	}
@@ -493,6 +504,8 @@ State_voiceStopEngine :: proc(
 	engine := state.voice.engine
 	link := state.voice.link
 	if !keepE2EE {
+		// The video session goes with the voice session (#207); a restart keeps both.
+		State_videoVoiceStopped(state)
 		State_voiceE2EEEnd(state)
 	}
 	if engine == nil {
@@ -617,6 +630,7 @@ State_voiceJoinRejected :: proc(state: ^State, serverID, roomID: int, reason: ^s
 		return
 	}
 	State_voiceStopEngine(state)
+	State_videoForgetWants(state)
 	state.voice.status = .Idle
 	state.voice.serverID = 0
 	state.voice.roomID = 0
@@ -636,6 +650,7 @@ State_voiceLeft :: proc(state: ^State, serverID, roomID: int, reason: ^string) {
 		return
 	}
 	State_voiceStopEngine(state)
+	State_videoForgetWants(state)
 	state.voice.status = .Idle
 	state.voice.serverID = 0
 	state.voice.roomID = 0
@@ -675,6 +690,7 @@ State_voiceEndedByAdmin :: proc(state: ^State, serverID: int) {
 		return
 	}
 	State_voiceStopEngine(state)
+	State_videoForgetWants(state)
 	state.voice.status = .Idle
 	state.voice.serverID = 0
 	state.voice.roomID = 0
