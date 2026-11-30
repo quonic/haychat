@@ -12,7 +12,7 @@ set -euo pipefail
 #
 # Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --registration |
 #                          --attachments | --edits | --voice | --video | --ui | --sql |
-#                          test_name...]
+#                          --measure | test_name...]
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
@@ -63,6 +63,9 @@ set -euo pipefail
 #                   injected loss and recovery, the admin's limits, ShareScreen taken away,
 #                   leaving voice), then an encrypted room's sealed video with a forged header
 #                   and a removed member
+#   --measure       only the video measurements (dev/video-measure.sh, #212; manual, never in
+#                   --all or CI): CPU, latency, loss, bitrate and relay numbers from synthetic
+#                   sources between headless clients, with the server built -o:speed
 #   --ui            only the GUI automation smoke test (dev/ui-smoke.sh): the real window on
 #                   SDL's offscreen video driver, driven by --ui-script; screenshots go to
 #                   HAYCHAT_UI_SCREENSHOT_DIR when it is set
@@ -77,7 +80,7 @@ set -euo pipefail
 # the run within minutes instead of using up CI's job limit. The limits are generous (several
 # times a normal run, compile included): client tests 20 minutes, the harness, admin, access,
 # edit and registration proofs 10, the voice, video, GUI and attachment proofs 15, the encryption proof 20, the SQL proof
-# 20, its failing run 2, and the failed startup check 1. HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit
+# 20, its failing run 2, the failed startup check 1, and the video measurements 30. HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit
 # (for a slow machine, or a short one while debugging). A step that times out prints "[live]
 # STEP timed out after N s" and the run fails; timeout signals the step's whole process group,
 # then kills it 30 seconds later if it is still there.
@@ -186,6 +189,7 @@ run_attachments=false
 run_edits=false
 run_voice=false
 run_video=false
+run_measure=false
 run_ui=false
 run_sql=false
 run_startup_failure=false
@@ -242,6 +246,10 @@ if [[ $# -gt 0 ]]; then
 			tests=()
 			run_video=true
 			;;
+		--measure)
+			tests=()
+			run_measure=true
+			;;
 		--ui)
 			tests=()
 			run_ui=true
@@ -294,6 +302,11 @@ on_exit() {
 	stop_server
 	if [[ $status -ne 0 ]]; then
 		print_server_log
+	elif [[ "${run_measure:-false}" == true ]]; then
+		# The shutdown [Status] line's video relay pairs over the whole measurement.
+		echo "==> [live] video relay counters at shutdown:"
+		grep -F '[Status]' "$server_log" | tail -n 1 | tr ' ' '\n' |
+			grep -E '^video_' | sed 's/^/    /' || true
 	elif [[ "${run_attachments:-false}" == true ]]; then
 		# The shutdown [Status] line's attachment pairs: the router thread's time in file
 		# crypto (attachment_crypto_ms) for the bytes it sealed and opened.
@@ -343,7 +356,10 @@ run_step() {
 cd "$repo_dir"
 
 echo "==> [live] building server"
-odin build server -out:"$server_bin"
+server_build_flags=()
+# The measurements time the relay as released.
+[[ "$run_measure" == true ]] && server_build_flags=(-o:speed)
+odin build server "${server_build_flags[@]}" -out:"$server_bin"
 
 database_target="${HAYCHAT_DATABASE_USER:-haychat}@${HAYCHAT_DATABASE_URL:-localhost}"
 database_target+=":${HAYCHAT_DATABASE_PORT:-5432}/${HAYCHAT_DATABASE_NAME:-haychat}"
@@ -447,6 +463,12 @@ fi
 if [[ "$run_video" == true ]]; then
 	echo "==> [live] running dev/video-proof.sh"
 	run_step 900 "dev/video-proof.sh" dev/video-proof.sh 127.0.0.1:12345
+fi
+
+if [[ "$run_measure" == true ]]; then
+	echo "==> [live] running dev/video-measure.sh"
+	run_step 1800 "dev/video-measure.sh" env HAYCHAT_MEASURE_SERVER_PID="$server_pid" \
+		dev/video-measure.sh 127.0.0.1:12345
 fi
 
 # Runs last so its accounts (which it deletes again) never meet the client proofs. It shares
