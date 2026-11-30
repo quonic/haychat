@@ -11,6 +11,8 @@ package client
 //                           blocks that survive compression (videoPatternReadFrameNumber reads
 //                           it back from a decoded picture); default 1280x720@30
 //   file:WxH[@FPS]:PATH     raw I420 frames of that size, looped
+//   camera[:NAME]           an SDL camera by name, the default one without (video_camera.odin);
+//                           the wanted size and rate come from the settings, not the spec
 // Strings in a parsed spec are borrowed from the spec text.
 
 import "core:mem"
@@ -29,6 +31,7 @@ VIDEO_SOURCE_MAX_FPS :: 120
 VideoSourceKind :: enum {
 	Pattern,
 	File,
+	Camera,
 }
 
 VideoSourceSpec :: struct {
@@ -38,6 +41,8 @@ VideoSourceSpec :: struct {
 	fps:    int,
 	// File sources: borrowed from the spec text.
 	path:   string,
+	// Camera sources: the device name, empty for the default; borrowed from the spec text.
+	device: string,
 }
 
 // One captured picture, borrowed from the source until its next nextFrame or close.
@@ -148,6 +153,8 @@ videoParseSourceSpec :: proc(spec: string) -> (source: VideoSourceSpec, ok: bool
 		}
 		width, height, fps := videoParseSize(sizeText) or_return
 		return {kind = .File, width = width, height = height, fps = fps, path = path}, true
+	case VIDEO_CAMERA_SPEC_KIND:
+		return {kind = .Camera, device = rest}, true
 	}
 	return {}, false
 }
@@ -168,6 +175,9 @@ videoOpenSource :: proc(
 		return videoOpenPatternSource(spec.width, spec.height, spec.fps, paced, allocator)
 	case .File:
 		return videoOpenFileSource(spec.path, spec.width, spec.height, spec.fps, paced, allocator)
+	case .Camera:
+		// Always live; videoCameraInit first, on the main thread.
+		return videoOpenCameraSource(spec, allocator)
 	}
 	return {}, false, "unknown video source"
 }

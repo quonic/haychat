@@ -50,6 +50,10 @@ main :: proc() {
 	if voiceLoopbackRequested(os.args[1:]) {
 		os.exit(voiceLoopbackMain(os.args[1:]))
 	}
+	// Lists cameras and grabs frames from one (video_camera_probe.odin), no window.
+	if cameraProbeRequested(os.args[1:]) {
+		os.exit(cameraProbeMain(os.args[1:]))
+	}
 	// UI script mode (ui_script.odin) drives this same window from a script.
 	if uiScriptRequested(os.args[1:]) {
 		os.exit(uiScriptMain(os.args[1:]))
@@ -106,6 +110,8 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		return false
 	}
 	defer SDL.Quit()
+	// The camera subsystem starts only when something uses a camera (video_camera.odin).
+	defer videoCameraShutdown()
 	if !ttf.Init() {
 		fmt.eprintln("[Error] Failed to initialize SDL_ttf:", SDL.GetError())
 		return false
@@ -242,6 +248,10 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 					redraw = true
 				}
 				if appHandleDropEvent(&state, &event) {
+					redraw = true
+				}
+				// Camera hotplug and permission: a removed camera ends its source.
+				if videoCameraHandleEvent(&event) {
 					redraw = true
 				}
 				if handleAppEvent(&ctx, &event, &wake, &running) {
