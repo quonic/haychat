@@ -235,6 +235,17 @@ below in the database for every request, in the same statement as the change.
   later version see "This room's member list was changed on the server" for the room; the
   others carry on after restarting their app. Operators without an admin can run
   `deploy/sql/truncate-room-log.sql` (see [deploy/README.md](../deploy/README.md)).
+- **Video settings** (protocol 36, schema migration 20): admins switch camera video and screen
+  sharing on and off for the whole server and set how many streams a room and the server may
+  have (0 allows none), the total video bandwidth the server sends (0 for no limit), and each
+  kind's bitrate, width, height and frame rate caps (defaults: both on, 10 per room, 32 per
+  server, 100 Mbit/s in all, camera 1500 kbit/s at 1280×720 and 30 fps, screen 3000 kbit/s at
+  1920×1080 and 30 fps). Turning a kind off ends its running streams at once; lower caps reach
+  running senders within a second; lower stream limits refuse only new starts. The settings are
+  stored in the database; a change made there with SQL applies at the next server start. The
+  operator's `HAYCHAT_VIDEO_*` variables ([server-configuration.md](server-configuration.md))
+  cap what the admin settings can allow. The Admin section's Video controls come with the video
+  UI (V-E).
 
 ## Roles and Permissions
 
@@ -374,8 +385,8 @@ grant or the grant of any of their roles allows. Membership still decides who se
 | **Manage members** | Add and remove members (not in Public or Role rooms) | No |
 | **Edit room** | Change the name, description and type, and the room's permissions | No |
 | **Attach files** | Upload files to the room and send them with messages, together with Send messages (protocol 27) | Yes |
-| **Share camera** | Send a camera stream in the room's voice (protocol 36; video is not available yet) | Yes |
-| **Share screen** | Share a screen in the room's voice (protocol 36; video is not available yet) | Yes |
+| **Share camera** | Send a camera stream in the room's voice (protocol 36; the server relays video since V-B, the app's video comes later) | Yes |
+| **Share screen** | Share a screen in the room's voice (protocol 36; the server relays video since V-B, the app's video comes later) | Yes |
 
 - Server permissions count in every room, member or not: **Manage room members** gives Manage
   members, **Manage rooms** gives Edit room, and admins hold every room permission.

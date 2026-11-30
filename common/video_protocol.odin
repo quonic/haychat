@@ -5,10 +5,10 @@ package common
 // other payload; the frames themselves are binary fragments on ENet channel 3 (video_wire.odin),
 // sealed end to end in encrypted rooms (video_e2ee.odin).
 //
-// Reserved in protocol 36: the types, payloads and wire values are fixed, but the server answers
-// every client message here with "Unsupported message type" and sends none of the server ones
-// until the server video package (V-B) lands, except ServerAuthSuccess.video, which carries
-// VIDEO_SETTINGS_DEFAULT.
+// Live since V-B (#205, still protocol 36: the wire did not change): the server's router
+// (server/video.odin) handles every client message here and sends the server ones, and its
+// network thread relays the fragments (server/video_relay.odin). ServerAuthSuccess.video carries
+// the stored settings (server_settings, migration 20).
 //
 // A stream is (roomId, sender, kind): at most one camera and one screen stream per sender, and
 // only voice participants send or watch (V9).
@@ -252,3 +252,95 @@ ServerVideoSettingsPayload :: struct {
 
 // Design 3: the server forwards at most one keyframe request per stream in this interval.
 VIDEO_KEYFRAME_REQUEST_MIN_INTERVAL_MS :: 500
+
+// ── Limits the server holds senders and viewers to (design 3, 4.3, 4.4; V-B) ──
+
+// The allocator never sets a stream's target below its kind's floor (design 4.3), or below the
+// kind's maxKbps when an admin set that lower.
+VIDEO_CAMERA_MIN_KBPS :: 150
+VIDEO_SCREEN_MIN_KBPS :: 300
+
+// The most temporal layers a stream may announce in ClientVideoStart (L1T3).
+VIDEO_TEMPORAL_LAYERS_MAX :: 3
+// The largest width or height a ClientVideoStart may name, and the highest frame rate, before the
+// server clamps them to the kind's caps. Anything outside 1..these is refused as invalid.
+VIDEO_START_DIMENSION_MAX :: 8192
+VIDEO_START_FPS_MAX :: 240
+
+// Design 3: each viewer session may send this many ClientVideoKeyframeRequests a second; the
+// rest are dropped.
+VIDEO_KEYFRAME_REQUESTS_PER_SECOND :: 4
+// Design 4.4: one ClientVideoReceiverReport a second per session. The server ignores a report
+// that comes sooner than this after the last one it used (a little under a second, for jitter).
+VIDEO_RECEIVER_REPORT_MIN_INTERVAL_MS :: 900
+// The most entries one report may carry; a longer report is refused as invalid.
+VIDEO_RECEIVER_REPORT_ENTRIES_MAX :: 64
+// Design 4.3 step 5: a sender hears a new ServerVideoBitrate at most this often per stream.
+VIDEO_BITRATE_MIN_INTERVAL_MS :: 500
+
+// The floor of one kind's target (design 4.3), never above the kind's cap.
+videoKindMinKbps :: proc(kind: VideoStreamKind, limits: VideoKindLimits) -> int {
+	floor := VIDEO_SCREEN_MIN_KBPS if kind == .Screen else VIDEO_CAMERA_MIN_KBPS
+	return min(floor, limits.maxKbps)
+}
+
+videoQualityIsKnown :: proc(quality: VideoQuality) -> bool {
+	return quality >= .Off && quality <= .Full
+}
+
+// Whether a viewer at quality receives anything (Low or Full; Off and Paused forward nothing).
+videoQualityForwards :: proc(quality: VideoQuality) -> bool {
+	return quality == .Low || quality == .Full
+}
+
+// The shape a ClientVideoStart must have before any check that needs the server's state: a room,
+// a known kind, VP9, 1..VIDEO_START_DIMENSION_MAX pixels each way, 1..VIDEO_START_FPS_MAX frames a
+// second and 1..VIDEO_TEMPORAL_LAYERS_MAX temporal layers.
+videoStartPayloadIsValid :: proc(payload: ClientVideoStartPayload) -> bool {
+	return(
+		payload.roomId > 0 &&
+		videoStreamKindIsKnown(payload.kind) &&
+		videoCodecIsKnown(payload.codec) &&
+		payload.width >= 1 &&
+		payload.width <= VIDEO_START_DIMENSION_MAX &&
+		payload.height >= 1 &&
+		payload.height <= VIDEO_START_DIMENSION_MAX &&
+		payload.fps >= 1 &&
+		payload.fps <= VIDEO_START_FPS_MAX &&
+		payload.temporalLayers >= 1 &&
+		payload.temporalLayers <= VIDEO_TEMPORAL_LAYERS_MAX \
+	)
+}
+
+// The size a sender's width × height becomes under the caps: scaled down by one factor, so the
+// aspect ratio is kept, to fit maxWidth × maxHeight, each side rounded down to an even number of
+// at least 2 (I420 halves both). A size that fits is returned unchanged.
+videoClampSize :: proc(width, height, maxWidth, maxHeight: int) -> (int, int) {
+	if width <= maxWidth && height <= maxHeight {
+		return width, height
+	}
+	scale := min(f64(maxWidth) / f64(width), f64(maxHeight) / f64(height))
+	clampedWidth := max(2, int(f64(width) * scale) &~ 1)
+	clampedHeight := max(2, int(f64(height) * scale) &~ 1)
+	return min(clampedWidth, maxWidth), min(clampedHeight, maxHeight)
+}
+
+// ── Database IPC (server only) ──
+
+// The video settings row: with set false, the startup load (no actor); with set true, an admin's
+// change (actorUserId, checked in the statement) to settings.
+DatabaseVideoSettingsRequest :: struct {
+	set:         bool,
+	actorUserId: int,
+	settings:    VideoSettings,
+}
+
+// allowed: the actor is an admin (always true for a load). changed: the row changed. found: the
+// row exists (a load of a database without it keeps the defaults). settings: the row after the
+// statement.
+DatabaseVideoSettingsResult :: struct {
+	allowed:  bool,
+	changed:  bool,
+	found:    bool,
+	settings: VideoSettings,
+}

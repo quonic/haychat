@@ -167,6 +167,8 @@ SQL_TESTS+=,server.testDirectMessageEditsAndDeletesAgainstPostgreSQL
 SQL_TESTS+=,server.testChangeNotificationsMigrationUpgradesVersion17AgainstPostgreSQL
 SQL_TESTS+=,server.testRestrictedChangeInTheDatabaseReachesSessionsAgainstPostgreSQL
 SQL_TESTS+=,server.testVideoRoomPermissionsMigrationUpgradesVersion18AgainstPostgreSQL
+SQL_TESTS+=,server.testVideoSettingsMigrationUpgradesVersion19AgainstPostgreSQL
+SQL_TESTS+=,server.testVideoSettingsStatementsAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

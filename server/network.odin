@@ -46,8 +46,9 @@ NetworkIPCHandlers :: struct {
 	voiceSessionOpen: proc(userData: rawptr, msg: ^NetworkVoiceSessionOpen),
 	voiceRoute:       proc(userData: rawptr, msg: NetworkVoiceRoute),
 	voiceReset:       proc(userData: rawptr),
-	// Protocol 36: like voiceSessionOpen, for the video halves.
+	// Protocol 36: like voiceSessionOpen, for the video halves, and a room's video route.
 	videoSessionOpen: proc(userData: rawptr, msg: ^NetworkVideoSessionOpen),
+	videoRoute:       proc(userData: rawptr, msg: NetworkVideoRoute),
 }
 
 NetworkIPCDrainResult :: struct {
@@ -128,6 +129,12 @@ networkDrainIPC :: proc(
 			if handlers.voiceReset != nil {
 				handlers.voiceReset(handlers.userData)
 			}
+
+		case NetworkVideoRoute:
+			if handlers.videoRoute != nil {
+				handlers.videoRoute(handlers.userData, msg)
+			}
+			IPC__message_deinit(&ipcMsg)
 
 		case ProcessShutdown:
 			fmt.println("[Network] Received shutdown signal from main process")
@@ -235,14 +242,24 @@ networkServerLoop :: proc(pm: ^ProcessManager) {
 	)
 	defer VoiceRelay_deinit(&voiceRelay)
 	loopState.voiceRelay = &voiceRelay
-	// Protocol 36: each peer's video keys, wiped like the voice ones.
+	// Protocol 36: each peer's video keys and every room's video route (video_relay.odin).
 	videoRelay: VideoRelay
-	VideoRelay_init(&videoRelay)
+	VideoRelay_init(
+		&videoRelay,
+		VideoRelayConfig {
+			maxPacketsPerSecond = pm.config.videoMaxPacketsPerSecond,
+			maxKbpsPerSession = pm.config.videoMaxKbpsPerSession,
+		},
+		networkLoop__videoSend,
+		networkLoop__voiceClock,
+		&loopState,
+	)
 	defer VideoRelay_deinit(&videoRelay)
 	loopState.videoRelay = &videoRelay
 	// Counters start over with the service; publish the zeros so /status does not keep
 	// showing the previous run's numbers.
 	VoiceRelayStats_publish(&voiceRelayPublishedStats, voiceRelay.stats)
+	VideoRelayStats_publish(&videoRelayPublishedStats, videoRelay.stats)
 
 	handlers := NetworkIPCHandlers {
 		userData         = &loopState,
@@ -253,6 +270,7 @@ networkServerLoop :: proc(pm: ^ProcessManager) {
 		voiceRoute       = networkLoop__voiceRoute,
 		voiceReset       = networkLoop__voiceReset,
 		videoSessionOpen = networkLoop__videoSessionOpen,
+		videoRoute       = networkLoop__videoRoute,
 	}
 
 	serviceFailing := false
@@ -273,12 +291,15 @@ networkServerLoop :: proc(pm: ^ProcessManager) {
 			timeout = 0
 		}
 		voiceSentBefore := voiceRelay.stats.datagramsOut
+		videoSentBefore := videoRelay.stats.datagramsOut
 		serviceOK := networkServiceENet(&loopState, timeout)
-		// Relayed voice is queued in ENet during the pass; push it out in one flush.
-		if voiceRelay.stats.datagramsOut != voiceSentBefore {
+		// Relayed voice and video are queued in ENet during the pass; push them out in one flush.
+		if voiceRelay.stats.datagramsOut != voiceSentBefore ||
+		   videoRelay.stats.datagramsOut != videoSentBefore {
 			ENet.host_flush(enetHost)
 		}
 		VoiceRelay_publishStats(&voiceRelay, &voiceRelayPublishedStats)
+		VideoRelay_publishStats(&videoRelay, &videoRelayPublishedStats, &videoRelayPublishedStreams)
 		if !serviceOK {
 			if !serviceFailing {
 				fmt.eprintln("[Network] ENet host_service failed")
@@ -320,6 +341,7 @@ networkServiceENet :: proc(state: ^NetworkLoopState, timeoutMS: u32) -> bool {
 				enetEvent.channelID,
 				int(state.ipcFd),
 				state.voiceRelay,
+				state.videoRelay,
 			)
 		case .DISCONNECT:
 			handlePeerDisconnect(
@@ -379,6 +401,14 @@ networkLoop__videoSessionOpen :: proc(userData: rawptr, msg: ^NetworkVideoSessio
 	}
 }
 
+// Protocol 36: replaces one room's video route.
+networkLoop__videoRoute :: proc(userData: rawptr, msg: NetworkVideoRoute) {
+	state := cast(^NetworkLoopState)userData
+	if state.videoRelay != nil {
+		VideoRelay_applyRoute(state.videoRelay, msg)
+	}
+}
+
 networkLoop__voiceRoute :: proc(userData: rawptr, msg: NetworkVoiceRoute) {
 	state := cast(^NetworkLoopState)userData
 	VoiceRelay_applyRoute(state.voiceRelay, msg.roomId, msg.members, msg.encrypted)
@@ -406,6 +436,26 @@ networkLoop__voiceSend :: proc(userData: rawptr, peerId: u32, datagram: []u8) ->
 		return false
 	}
 	if ENet.peer_send(peer.enetPeer, u8(NetworkChannel.Voice), packet) != 0 {
+		ENet.packet_destroy(packet)
+		return false
+	}
+	return true
+}
+
+// Queues one relayed video fragment: unreliable and unsequenced on channel 3 (video design
+// 2.1). Every datagram fits one MTU, so ENet never fragments it or makes it reliable.
+// packet_create copies the relay's scratch buffer; the loop flushes once after the ENet pass.
+networkLoop__videoSend :: proc(userData: rawptr, peerId: u32, datagram: []u8) -> bool {
+	state := cast(^NetworkLoopState)userData
+	peer, ok := PeerManager_getPeer(state.peerManager, peerId)
+	if !ok || peer.enetPeer == nil || len(datagram) == 0 {
+		return false
+	}
+	packet := ENet.packet_create(raw_data(datagram), uint(len(datagram)), {.UNSEQUENCED})
+	if packet == nil {
+		return false
+	}
+	if ENet.peer_send(peer.enetPeer, u8(NetworkChannel.Video), packet) != 0 {
 		ENet.packet_destroy(packet)
 		return false
 	}
@@ -455,10 +505,10 @@ handlePeerConnect :: proc(peerManager: ^PeerManager, enetPeer: ^ENet.Peer, ipcFd
 	fmt.printfln("[Network] New peer connected: ID=%d", peerId)
 }
 
-// handlePeerData releases the ENet packet after handling it. Voice datagrams (channel 2) go to
-// the relay on this thread and never reach the router: no IPC, no copy, no log line. Every other
-// packet is copied into an IPC message for the router, which owns control decryption and
-// routing.
+// handlePeerData releases the ENet packet after handling it. Voice datagrams (channel 2) and
+// (protocol 36) video fragments (channel 3) go to their relays on this thread and never reach
+// the router: no IPC, no copy, no log line. Every other packet is copied into an IPC message for
+// the router, which owns control decryption and routing.
 handlePeerData :: proc(
 	peerManager: ^PeerManager,
 	enetPeer: ^ENet.Peer,
@@ -466,6 +516,7 @@ handlePeerData :: proc(
 	channelID: u8,
 	ipcFd: int,
 	voiceRelay: ^VoiceRelay,
+	videoRelay: ^VideoRelay = nil,
 ) {
 	_ = peerManager
 	defer ENet.packet_destroy(packet)
@@ -475,6 +526,12 @@ handlePeerData :: proc(
 		// The relay counts a peer it does not know, peer ID 0 included.
 		if voiceRelay != nil {
 			VoiceRelay_handleDatagram(voiceRelay, peerId, packet.data[:packet.dataLength])
+		}
+		return
+	}
+	if NetworkChannel(channelID) == .Video {
+		if videoRelay != nil {
+			VideoRelay_handleDatagram(videoRelay, peerId, packet.data[:packet.dataLength])
 		}
 		return
 	}

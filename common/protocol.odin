@@ -165,8 +165,8 @@ ServerAuthSuccessPayload :: struct {
 	isRestricted:     bool,
 	attachments:      AttachmentLimits,
 	// Protocol 36 (video design 2.3, V4, V12): the server's video settings, which
-	// ServerVideoSettings keeps current. Until the settings are stored (V-B) the server sends
-	// VIDEO_SETTINGS_DEFAULT.
+	// ServerVideoSettings keeps current: the stored ones (server_settings, migration 20), or
+	// VIDEO_SETTINGS_DEFAULT before the server has loaded them.
 	video:            VideoSettings,
 }
 
@@ -2323,6 +2323,9 @@ DatabaseQueryRequest :: union {
 	DatabaseRejectRoomKeyEnvelopeRequest,
 	// Member log repair (protocol 35, common/room_log_repair.odin).
 	DatabaseRoomLogRepairRequest,
+	// Video settings (protocol 36, common/video_protocol.odin): the startup load and an admin's
+	// change.
+	DatabaseVideoSettingsRequest,
 }
 
 DatabaseUserIdentityRequest :: struct {
@@ -2646,6 +2649,7 @@ DatabaseQueryResult :: union {
 	DatabaseMessageChangeResult,
 	DatabaseRejectRoomKeyEnvelopeResult,
 	DatabaseRoomLogRepairResult,
+	DatabaseVideoSettingsResult,
 }
 
 // userId is 0 when the identity could not be resolved, for example when the nickname is bound

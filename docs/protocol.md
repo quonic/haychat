@@ -83,7 +83,7 @@ version below therefore needs clients and servers rebuilt together.
 | 33 | Bans and log managers (#195, [below](#bans-and-log-managers-protocol-33)): the member log accepts the server's unsigned `RemoveManager` of an account that is no longer a member, which `LastManager` never refuses, and a ban writes it into every encrypted room whose log names the account as a manager, also the last one (the room is left with no manager). Only the log's validation rules change: no entry layout, label, message type or schema migration |
 | 34 | Rejecting a key envelope that does not open (#78, [below](#rejecting-a-key-envelope-protocol-34)): `ClientRejectRoomKeyEnvelope{envelopeId}` (wire value 229) and the refusal "Too many room key rejections". A client keeps another member's chain key only after a message of the chain opens with it, and rejects a copy that does not; the server then stores the next forward. A wrap stored before the recipient's current encryption key no longer counts as held. No schema migration and no envelope layout change |
 | 35 | Repairing a damaged member log (#196, [below](#repairing-a-damaged-member-log-protocol-35)): `ClientAdminRoomLogStatus{roomId}`, `ServerAdminRoomLogStatus{roomId, rooms, checkedRooms, damagedRooms}` and `ClientAdminTruncateRoomLog{roomId, toVersion}` (wire values 230 to 232), `RoomLogStatus` (with a `RoomLogError` as a number), `AdminAction.TruncateRoomLog` (12) and `ServerAdminActionResult.roomId`. Admins see which encrypted rooms' logs do not replay and why, and truncate one to the last version that does; clients fail a room whose head goes below the version they verified. No schema migration |
-| 36 | Video wire (#89 V-A, [below](#video-protocol-36)): the transport key schedule `"haychat transport v4"` (eight keys, adding the video channel's pair), ENet channel 3 video datagrams (kind `0x02`) and fragments (`common/video_wire.odin`), the video frame seal (`common/video_e2ee.odin`), `ClientVideoStart` … `ServerVideoSettings` (wire values 233 to 244, reserved: the server answers the client ones with "Unsupported message type" and sends none of its own yet), `RoomPermission.ShareCamera` (5) and `ShareScreen` (6) in the default everyone grant (schema migration 19 adds both to every room), `AdminAction.SetVideoSettings` (13) and `ServerAuthSuccess.video` (the default video settings) |
+| 36 | Video wire (#89 V-A, [below](#video-protocol-36)): the transport key schedule `"haychat transport v4"` (eight keys, adding the video channel's pair), ENet channel 3 video datagrams (kind `0x02`) and fragments (`common/video_wire.odin`), the video frame seal (`common/video_e2ee.odin`), `ClientVideoStart` … `ServerVideoSettings` (wire values 233 to 244; reserved in V-A, live since V-B #205 with no wire change: the server relays channel 3 and handles every video control message, and schema migration 20 stores the admin's video settings), `RoomPermission.ShareCamera` (5) and `ShareScreen` (6) in the default everyone grant (schema migration 19 adds both to every room), `AdminAction.SetVideoSettings` (13) and `ServerAuthSuccess.video` (the stored video settings since migration 20) |
 
 Wire values 120 and 121 (`ClientStoreFile`, `ServerStoreFileResponse`) are retired placeholders
 (#31): no client sent them, and the server answers `ClientStoreFile` with "Unsupported message
@@ -1136,9 +1136,10 @@ rooms keep their voice exactly as before.
 
 Camera video and screen sharing in voice rooms (#89, design
 [plan/2026-11-29-video-and-screen-sharing.md](plan/2026-11-29-video-and-screen-sharing.md)).
-Protocol 36 fixes the wire; the server relays nothing yet and the client sends nothing yet
-(the later video packages do). Only voice participants send and watch; a participant sends at
-most one camera and one screen stream.
+Protocol 36 fixes the wire (V-A); the server's control plane and relay (V-B, #205,
+`server/video.odin`, `server/video_relay.odin`) are live with no wire change; the client side
+comes with V-D. Only voice participants send and watch; a participant sends at most one camera
+and one screen stream.
 
 - **Transport.** ENet channel 3 (`TransportChannel.Video`) carries every video datagram, camera
   and screen alike, unreliable and unsequenced; channel 4 stays reserved. A video datagram has
@@ -1149,8 +1150,9 @@ most one camera and one screen stream.
   kind `0x02` and `openVoiceDatagram` only `0x01`. A datagram older than the window, a replay or
   a bad tag is dropped and counted, never a reason to end the session. The server's router
   hands each session's video halves to the network thread at sign-in
-  (`NetworkVideoSessionOpen`, after the voice halves) and keeps no copy; until the relay exists,
-  channel 3 traffic is dropped (the client counts it as `WrongChannel`).
+  (`NetworkVideoSessionOpen`, after the voice halves) and keeps no copy; the network thread's
+  relay opens each channel 3 datagram and reseals it for every viewer (below). Clients before
+  V-D count server video as `WrongChannel`.
 - **Fragments** (`common/video_wire.odin`, little-endian, decoded without allocating). An encoded
   frame (sealed first in an encrypted room) is cut into fragments of at most 1200 bytes, each its
   own datagram, so a server datagram is at most 1249 bytes and ENet never fragments it. The
@@ -1187,7 +1189,7 @@ most one camera and one screen stream.
   without SEALED ‖ layer ‖ version ‖ keyId` (128 bytes). A changed kind, codec, layer, flag,
   frame number, timestamp or stream run fails to open. The server still sees frame sizes,
   keyframes, layers and timing.
-- **Control messages** (CBOR, wire values 233 to 244, reserved in protocol 36):
+- **Control messages** (CBOR, wire values 233 to 244):
   `ClientVideoStart{roomId, kind, streamSessionId, codec, width, height, fps, temporalLayers}`,
   `ClientVideoStop{roomId, kind}`, `ServerVideoStartRejected{roomId, kind, reason}`,
   `ServerVideoStreams{roomId, streams: [{userId, kind, streamSessionId, codec, width, height,
@@ -1198,13 +1200,85 @@ most one camera and one screen stream.
   maxWidth, maxHeight, maxFps, paused}`, `ClientVideoReceiverReport{roomId, entries: [{userId,
   kind, framesComplete, framesLost, bytes, intervalMs}]}`,
   `ClientAdminSetVideoSettings{settings}` (answered by `ServerAdminActionResult{SetVideoSettings}`)
-  and `ServerVideoSettings{settings}`. The server answers every client message with "Unsupported
-  message type" until the server video package lands.
+  and `ServerVideoSettings{settings}`.
 - **Settings.** `VideoSettings{cameraEnabled, screenEnabled, maxStreamsPerRoom,
   maxStreamsPerServer, maxTotalKbps, camera, screen}` with `VideoKindLimits{maxKbps, maxWidth,
-  maxHeight, maxFps}` per kind. `ServerAuthSuccess.video` carries the defaults for now: both
-  kinds on, 10 streams per room, 32 per server, 100000 kbps in all, camera 1500 kbps at
-  1280×720 and 30 fps, screen 3000 kbps at 1920×1080 and 30 fps.
+  maxHeight, maxFps}` per kind, stored in `server_settings` (migration 20) with the defaults
+  both kinds on, 10 streams per room, 32 per server, 100000 kbps in all, camera 1500 kbps at
+  1280×720 and 30 fps, screen 3000 kbps at 1920×1080 and 30 fps, and bounded (by the router and
+  by CHECK constraints) to streams 0..1000 (0: none may start), total 0..10000000 kbps (0: no
+  limit), per-kind bitrate 100..50000 kbps, width 160..3840, height 120..2160, frame rate 1..60.
+  The server loads them at startup and sends them in `ServerAuthSuccess.video`; an admin's
+  `ClientAdminSetVideoSettings` (the shape checked by the router, refused with "Invalid video
+  settings"; the admin checked in the statement, refused with "Admin permission required") is
+  answered by `ServerAdminActionResult{SetVideoSettings}` ("Saved the video settings" or "Kept
+  the video settings") and, when the row changed, `ServerVideoSettings` to every signed-in
+  session. A change made in SQL applies at the next start. On a change, a kind turned off ends
+  its streams ("Camera video is turned off on this server", "Screen sharing is turned off on this
+  server"), lower caps reach running senders as a new `ServerVideoBitrate` (and a stream listed
+  larger than the new caps is listed again at the clamped size), and lower stream limits refuse
+  only new starts.
+- **Starting a stream.** `ClientVideoStart` must name a room, a known kind, VP9, 1..8192 pixels
+  each way, 1..240 fps and 1..3 temporal layers (else "Invalid video stream"). The checks, in
+  order, each refused with `ServerVideoStartRejected{reason}` to the sender only: the session is
+  in that room's voice ("Join this room's voice to share video"); the room allows voice ("Voice is
+  disabled in this room"); `HAYCHAT_VIDEO_ENABLED` ("Video is disabled on this server"); the kind
+  is on (above); the sender holds ShareCamera or ShareScreen in the room ("You may not share your
+  camera in this room", "... your screen ..."); fewer than `maxStreamsPerRoom` streams in the room
+  ("This room has as many video streams as it allows") and `maxStreamsPerServer` on the server
+  ("This server has as many video streams as it allows"); and, with a budget, the floors of every
+  watched stream plus the new stream's floor times the room's other voice participants within
+  `maxTotalKbps` ("Server video bandwidth is full"). A start of a kind the session already sends
+  replaces that stream (it does not count against the limits) and gates every viewer on the new
+  run's keyframe. The size and rate are clamped to the kind's caps, keeping the aspect ratio
+  with even sides. An accepted start sends the sender `ServerVideoBitrate` (its first target, the
+  kind's caps, and `paused` while nobody watches) and then every session in the room's voice
+  `ServerVideoStreams` with the room's complete list (the clamped size); a session that joins the
+  room's voice later gets the list right after its acknowledging `ServerVoiceParticipants` (and
+  its voice keys), when the room has streams. A voice re-join never restarts streams.
+- **Ending a stream.** `ClientVideoStop` ends it quietly (nothing to stop is a no-op). The server
+  ends it, and tells the sender with `ServerVideoStreamEnded{reason}` first, when the session
+  leaves voice ("You left voice", also on `ClientLeaveVoice` or a switch to another room), is
+  removed from the room or the room is deleted or made text-only (the voice reason), joins voice
+  on another device ("joined voice on another device"), loses the kind's room bit ("You may no
+  longer share your camera in this room", "... your screen ...") or the kind is turned off. A
+  disconnect ends it with no message. Every end sends the room's voice sessions the list again.
+- **Watching.** Every other session in the room's voice is a viewer of each stream: cameras start
+  at Low, screens at Off. `ClientVideoSubscribe{quality}` changes this session's quality of one
+  stream (its own and missing streams are ignored; an unknown quality is a protocol error); Off
+  and Paused forward nothing, Low the base temporal layer, Full every layer the viewer's reports
+  allow. A viewer that starts receiving (from Off or Paused, or by joining voice while a camera
+  runs) makes the server ask the sender for a keyframe, and the relay forwards that viewer
+  nothing of the stream until a `KEYFRAME` frame begins. A stream with no viewer at Low or Full
+  is `paused`: the sender should stop encoding until a `ServerVideoBitrate` says otherwise.
+- **Keyframe requests.** `ClientVideoKeyframeRequest` reaches the sender as
+  `ServerVideoKeyframeRequest{roomId, kind}`: at most one per stream every 500 ms (a request in
+  between waits for the interval, so the sender gets one, not none), and each viewer session may
+  ask 4 times a second; the rest are dropped. A sender should still send a keyframe every 10 s
+  (camera) or 30 s (screen).
+- **Receiver reports.** `ClientVideoReceiverReport` (at most 64 entries, counts not negative,
+  `intervalMs` 1..60000, else "Invalid video receiver report"; one a second per session counts, a
+  report sooner than 900 ms after the last is ignored) moves each Full viewer's highest temporal
+  layer: above 10% of frames lost it drops a layer, below 2% for five seconds it adds one back.
+  The relay moves a viewer up only at a `LAYER_SYNC` frame and down at once.
+- **Targets.** Once a second and on every change, each stream's target starts at its kind's
+  `maxKbps`; the stream's loss at the server (fragments missing from gaps in `frameNumber` and
+  `fragmentIndex`) lowers its ceiling by 15% above 5% over two seconds and raises it by 5% below
+  1% for five seconds; while `Σ target × viewers` (Low and Full) exceeds `maxTotalKbps`, every
+  watched stream is scaled by one factor, never below its floor (camera 150 kbps, screen 300 kbps,
+  or the kind's cap if lower). A sender hears a new `ServerVideoBitrate` when its target moves by
+  more than 10%, `paused` flips or the caps change, at most once per 500 ms per stream.
+- **What the relay forwards.** Per datagram: a known peer in a room with streams, its packet and
+  byte buckets (`HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND`, `HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION`,
+  each with one second's burst), the video key and replay window, a fragment that decodes, names
+  the sender's voice room and an active stream of the sender with its codec; `SEALED` on every
+  fragment in an encrypted room, with a first fragment (index 0) starting with the sealed version
+  byte, and never in a plaintext room; the stream's byte bucket of 1.5 × the target the sender was
+  last told (payload bytes, one second's burst); then each viewer's keyframe gate and layer
+  filter, decided once per frame at its first fragment so a frame is forwarded whole or not at
+  all (fragments of a frame whose first fragment arrives after a newer frame's go to nobody).
+  Every drop is counted by reason and none ends a session. Fragments go to each viewer unchanged
+  but for `senderUserId`, never back to the sender.
 
 ## End-to-end encryption primitives
 

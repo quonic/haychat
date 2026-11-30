@@ -23,6 +23,7 @@ Message :: union {
 	NetworkVideoSessionOpen,
 	NetworkVoiceRoute,
 	NetworkVoiceReset,
+	NetworkVideoRoute,
 	// Database messages
 	DatabaseQuery,
 	DatabaseQueryResult,
@@ -136,6 +137,45 @@ NetworkVoiceRoute :: struct {
 	// Protocol 21: the room is encrypted, so its frames carry sealed payloads the relay checks
 	// for shape only (voice_relay.odin).
 	encrypted: bool,
+}
+
+// One active stream of a room's video route (protocol 36, video_relay.odin). The relay
+// forwards fragments only for streams listed here. streamSessionId names the run: a stream
+// listed again with the same sender, kind and run keeps its relay state (byte bucket, ingress
+// accounting, each viewer's keyframe gate), and a new run starts over. maxBytesPerSecond is the
+// stream byte bucket's rate and burst (1.5 x the target the sender was last told). statsSlot
+// and statsGeneration name where the relay publishes the stream's counters
+// (videoRelayPublishedStreams).
+NetworkVideoRouteStream :: struct {
+	senderPeerId:      u32,
+	senderUserId:      int,
+	kind:              common.VideoStreamKind,
+	codec:             common.VideoCodec,
+	streamSessionId:   common.VideoStreamSessionID,
+	maxBytesPerSecond: int,
+	statsSlot:         int,
+	statsGeneration:   u64,
+}
+
+// One viewer that receives a stream: stream is an index into NetworkVideoRoute.streams. Only
+// viewers at Low or Full are listed; maxTemporalLayer is 0 for Low.
+NetworkVideoRouteViewer :: struct {
+	stream:           int,
+	peerId:           u32,
+	maxTemporalLayer: u8,
+}
+
+// Router -> network thread (protocol 36): the complete video route of one room's voice, sent on
+// every stream start or end, subscription change, layer change and byte cap change. It replaces
+// the relay's previous route for roomId whole, like NetworkVoiceRoute; an empty members list
+// removes the room. members are the room's voice participants (the peers that may send),
+// streams and viewers as above. All three slices are owned.
+NetworkVideoRoute :: struct {
+	roomId:    int,
+	encrypted: bool, // fragments must be end-to-end sealed (VIDEO_FRAGMENT_FLAG_SEALED)
+	members:   []u32,
+	streams:   []NetworkVideoRouteStream,
+	viewers:   []NetworkVideoRouteViewer,
 }
 
 // Router -> network thread: forget every voice and (protocol 36) video session and route. Sent
@@ -371,7 +411,9 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	case common.DatabaseRestrictedChangesRequest:
 		delete(r.userIds)
 		delete(r.restrictedUserIds)
-	case common.DatabaseRegistrationModeRequest, common.DatabaseRestrictedUsersRequest:
+	case common.DatabaseRegistrationModeRequest,
+	     common.DatabaseRestrictedUsersRequest,
+	     common.DatabaseVideoSettingsRequest:
 	case common.DatabaseRoomListRequest,
 	     common.DatabaseRoomMemberListRequest,
 	     common.DatabaseRoomHistoryRequest,
@@ -531,7 +573,7 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		delete(r.accounts)
 		removals := r.removals
 		common.AttachmentRemovalEntries_deinit(&removals)
-	case common.DatabaseRegistrationModeResult:
+	case common.DatabaseRegistrationModeResult, common.DatabaseVideoSettingsResult:
 	case common.DatabaseRoleResult:
 		for &role in r.roles {
 			common.RoleSummary_deinit(&role)
@@ -614,6 +656,10 @@ IPC__message_deinit :: proc(msg: ^Message) {
 		common.VideoReceiveState_wipe(&m.receive)
 	case NetworkVoiceRoute:
 		delete(m.members)
+	case NetworkVideoRoute:
+		delete(m.members)
+		delete(m.streams)
+		delete(m.viewers)
 	case DatabaseQuery:
 		IPC__database_query_request_deinit(m.request)
 	case DatabaseQueryResult:
@@ -713,7 +759,8 @@ IPC__route_to :: proc(sender: IPC_Endpoint_Kind, msg: Message) -> IPC_Endpoint_K
 		     NetworkVoiceSessionOpen,
 		     NetworkVideoSessionOpen,
 		     NetworkVoiceRoute,
-		     NetworkVoiceReset:
+		     NetworkVoiceReset,
+		     NetworkVideoRoute:
 			return .Network
 		case DatabaseQuery:
 			return .Database

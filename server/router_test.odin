@@ -100,6 +100,10 @@ routerTestHarness_init :: proc() -> RouterTestHarness {
 	config.voiceMaxParticipants = DEFAULT_VOICE_MAX_PARTICIPANTS
 	config.voiceMaxPacketsPerSecond = DEFAULT_VOICE_MAX_PACKETS_PER_SECOND
 	config.voiceMaxFrameBytes = DEFAULT_VOICE_MAX_FRAME_BYTES
+	// Protocol 36: the defaults loadVideoConfig would give.
+	config.videoEnabled = DEFAULT_VIDEO_ENABLED
+	config.videoMaxPacketsPerSecond = DEFAULT_VIDEO_MAX_PACKETS_PER_SECOND
+	config.videoMaxKbpsPerSession = DEFAULT_VIDEO_MAX_KBPS_PER_SESSION
 
 	pm := initProcessManager(config)
 	pm.config.networkFd, _ = IPC_Client_init(&pm.config.networkSocket)
@@ -470,8 +474,8 @@ routerCompleteHandshake :: proc(
 		attachmentLimitsOut^ = authSuccess.attachments
 	}
 	assert(
-		authSuccess.video == common.VIDEO_SETTINGS_DEFAULT,
-		"expected ServerAuthSuccess.video to carry the default video settings (protocol 36)",
+		authSuccess.video == h.state.video.settings,
+		"expected ServerAuthSuccess.video to carry the router's video settings (protocol 36)",
 	)
 	assert(
 		authSuccess.userId == userID,

@@ -80,6 +80,9 @@ PendingDBRequestType :: enum {
 	// It outlives its peer's disconnect like MessageChange, so an applied truncation is always
 	// fanned out. adminAction is TruncateRoomLog for a truncation.
 	RoomLogRepair,
+	// Video settings (video.odin, protocol 36): the startup load (no peer) and an admin's change.
+	LoadVideoSettings,
+	VideoSettings,
 }
 
 PendingDBRequest :: struct {
@@ -267,6 +270,11 @@ MainRouterState :: struct {
 	attachments:              RouterAttachmentState,
 	// #105 (router_registration_limits.odin): each address's sign-up buckets, in memory only.
 	registrationAddresses:    map[RegistrationAddress]RegistrationAddressEntry,
+	// Protocol 36 (video.odin): the video settings, streams, subscriptions and the allocator.
+	video:                    VideoRouterState,
+	// Video datagrams that reached the router. The network thread's relay consumes channel 3,
+	// so this stays 0 unless something routes video here by mistake.
+	unexpectedVideoDatagrams: u64,
 }
 
 MainRouterState_init :: proc(pm: ^ProcessManager) -> MainRouterState {
@@ -282,6 +290,7 @@ MainRouterState_init :: proc(pm: ^ProcessManager) -> MainRouterState {
 		pendingInviteCodes      = make(map[u64]common.InviteCodeBytes),
 		attachments             = RouterAttachmentState_init(),
 		registrationAddresses   = make(map[RegistrationAddress]RegistrationAddressEntry),
+		video                   = VideoRouterState_init(),
 	}
 
 	serverPrivateKey, privateKeyOK := common.identityPrivateKeyFromHex(pm.config.serverPrivateKey)
@@ -320,6 +329,7 @@ MainRouterState_deinit :: proc(state: ^MainRouterState) {
 	delete(state.pendingInviteCodes)
 	delete(state.registrationAddresses)
 	MainRouterState_voiceFreeState(state)
+	VideoRouterState_deinit(&state.video)
 	RouterAttachmentState_deinit(&state.attachments)
 }
 
@@ -418,6 +428,7 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.
 		if request.peerID == peerID &&
 		   request.requestType != .LoadRestrictedUsers &&
+		   request.requestType != .LoadVideoSettings &&
 		   request.requestType != .RestrictedChanges &&
 		   request.requestType != .Register &&
 		   request.requestType != .ResolveUserIdentity &&
@@ -863,7 +874,8 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .FetchRoomKeys,
 		     .InviteAction,
 		     .RegistrationRequests,
-		     .RegistrationMode:
+		     .RegistrationMode,
+		     .VideoSettings:
 			MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			MainRouterState_forgetInviteCode(state, requestID)
 		case .Register:
@@ -884,6 +896,9 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 				)
 			}
 		case .VisibleRecipients, .LoadRestrictedUsers, .RestrictedChanges:
+		case .LoadVideoSettings:
+			// The video tick asks again (MainRouterState_videoTick).
+			state.video.loadPending = false
 		case .Attachment:
 			MainRouterState_attachmentDatabaseFailed(pm, state, request)
 		case .MessageChange, .RoomLogRepair:
@@ -1675,6 +1690,18 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientAdminRoomLogStatus(pm, state, peerID, packet.payload)
 	case .ClientAdminTruncateRoomLog:
 		MainRouterState_handleClientAdminTruncateRoomLog(pm, state, peerID, packet.payload)
+	case .ClientVideoStart:
+		MainRouterState_handleClientVideoStart(pm, state, peerID, packet.payload)
+	case .ClientVideoStop:
+		MainRouterState_handleClientVideoStop(pm, state, peerID, packet.payload)
+	case .ClientVideoSubscribe:
+		MainRouterState_handleClientVideoSubscribe(pm, state, peerID, packet.payload)
+	case .ClientVideoKeyframeRequest:
+		MainRouterState_handleClientVideoKeyframeRequest(pm, state, peerID, packet.payload)
+	case .ClientVideoReceiverReport:
+		MainRouterState_handleClientVideoReceiverReport(pm, state, peerID, packet.payload)
+	case .ClientAdminSetVideoSettings:
+		MainRouterState_handleClientAdminSetVideoSettings(pm, state, peerID, packet.payload)
 	case:
 		MainRouterState_sendProtocolError(pm, state, peerID, "Unsupported message type")
 	}
@@ -1758,7 +1785,11 @@ MainRouterState_handleNetworkDataReceived :: proc(
 		// The network thread's VoiceRelay consumes channel 2; count anything that slips by.
 		state.unexpectedVoiceDatagrams += 1
 		return
-	case .None, .Video, .Screenshare:
+	case .Video:
+		// Protocol 36: the network thread's VideoRelay consumes channel 3; count what slips by.
+		state.unexpectedVideoDatagrams += 1
+		return
+	case .None, .Screenshare:
 		return
 	}
 	if len(msg.data) == 0 {
@@ -2330,6 +2361,10 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handleMessageChangeResult(pm, state, request, response)
 	case .RoomLogRepair:
 		MainRouterState_handleRoomLogRepairResult(pm, state, request, response)
+	case .LoadVideoSettings:
+		MainRouterState_handleLoadVideoSettingsResult(state, response)
+	case .VideoSettings:
+		MainRouterState_handleVideoSettingsResult(pm, state, request, response)
 	}
 }
 
@@ -2486,6 +2521,9 @@ mainLoop :: proc(pm: ^ProcessManager) {
 	defer MainRouterState_deinit(&routerState)
 	// Protocol 25 (D17): which accounts are restricted, before presence goes out.
 	MainRouterState_loadRestrictedUsers(pm, &routerState)
+	// Protocol 36 (V20): the stored video settings, before any sign-in is answered (the
+	// database worker answers in order).
+	MainRouterState_videoLoadSettings(pm, &routerState)
 
 	lastStatusLog := time.now()
 	lastRegistrationSweep := time.tick_now()
@@ -2551,6 +2589,8 @@ mainLoop :: proc(pm: ^ProcessManager) {
 
 		// Attachments (protocol 26): paced transfers, progress, the sweeper and the startup scan.
 		MainRouterState_attachmentsTick(pm, &routerState, time.tick_now())
+		// Video (protocol 36): the allocator once a second, rate-limited sends in between.
+		MainRouterState_videoTick(pm, &routerState, MainRouterState_videoNow(&routerState))
 
 		if time.since(lastStatusLog) >= SERVER_STATUS_LOG_INTERVAL {
 			mainLogStatus(pm, &routerState)
@@ -2581,7 +2621,7 @@ mainLoopHandleMessage :: proc(
 	     NetworkVoiceRoute,
 	     NetworkVoiceReset:
 	// Commands are generated by main and should not loop back here.
-	case NetworkVoiceSessionOpen, NetworkVideoSessionOpen, StorageCommand:
+	case NetworkVoiceSessionOpen, NetworkVideoSessionOpen, NetworkVideoRoute, StorageCommand:
 		// Never addressed to main; wipe the keys rather than drop them as they are.
 		stray := msg
 		IPC__message_deinit(&stray)
