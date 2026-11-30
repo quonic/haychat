@@ -534,10 +534,11 @@ testVoiceBarVideoButtonStates :: proc(t: ^testing.T) {
 	state.voice.status = .Joined
 }
 
-// The picker lists monitors only where the client names them (X11), not on the portal.
+// The picker lists monitors only where the client names them (X11, DXGI), not on the portal.
 @(test)
 testVideoScreenBackendListsMonitors :: proc(t: ^testing.T) {
 	assert(videoScreenBackendListsMonitors(.X11), "expected X11 to list monitors")
+	assert(videoScreenBackendListsMonitors(.DXGI), "expected Windows to list monitors")
 	assert(!videoScreenBackendListsMonitors(.Portal), "expected the portal's own picker")
 	assert(!videoScreenBackendListsMonitors(.None), "expected nothing without a backend")
 }

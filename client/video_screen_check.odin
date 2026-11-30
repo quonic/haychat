@@ -1,14 +1,16 @@
 package client
 
-// `client --screen-check`: a diagnostic for screen sources (#210), with no window and no
-// server. It opens a screen spec (screen:portal shows the desktop's picker), grabs frames at
-// the spec's rate, and prints what came: size, format, rate, size changes, repeats, the
-// portal's restore token, and optionally pixels and one frame as a BMP. See
+// `client --screen-check`: a diagnostic for screen sources (#210, #211), with no window and no
+// server. It opens a screen spec (screen:portal shows the desktop's picker; screen:x11 and
+// screen:dxgi take a display index), grabs frames at the spec's rate, and prints what came:
+// size, format, rate, size changes, repeats, the portal's restore token, and optionally pixels
+// and one frame as a BMP. `--list` (videoScreenPrintList, also `--video-capture-check --list`)
+// prints the backends and the monitors. For any other source, per-frame timings and the
+// conversion's cost, see `--video-capture-check` (video_capture_check.odin). See
 // docs/video-manual-test.md; dev/screencast-pipewire-check.sh runs it against a private
 // PipeWire.
 
 import "core:fmt"
-import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -19,19 +21,20 @@ VIDEO_SCREEN_CHECK_USAGE ::
 	"                             [--probe X,Y]... [--bus ADDRESS] [--restore-token TOKEN]\n" +
 	"                             [--persist]\n" +
 	"                             [--monitors-only] [--no-cursor] [--list]\n" +
-	"  SPEC             screen:portal[@FPS] or screen:x11[:INDEX][@FPS] (default: this\n" +
-	"                   session's backend at 15 fps)\n" +
+	"  SPEC             screen:portal[@FPS], screen:x11[:INDEX][@FPS] or\n" +
+	"                   screen:dxgi[:INDEX][@FPS] (default: this session's backend at 15 fps)\n" +
 	"  --frames N       stop after N frames (default 30)\n" +
 	"  --seconds S      give up after S seconds without the frames (default 30; the portal's\n" +
 	"                   picker is not counted)\n" +
-	"  --bmp PATH       write the last frame as a 24-bit BMP\n" +
+	"  --bmp PATH       write the last frame as a 32-bit BMP\n" +
 	"  --probe X,Y      print the last frame's pixel at X,Y as RRGGBB (repeatable)\n" +
 	"  --bus ADDRESS    the portal's D-Bus address (default: the session bus)\n" +
 	"  --restore-token TOKEN  the portal's restore token from an earlier --persist run\n" +
 	"  --persist        ask the portal to remember the choice and print the new token\n" +
 	"  --monitors-only  offer monitors only in the portal's picker\n" +
 	"  --no-cursor      X11: leave the cursor out\n" +
-	"  --list           print the backend, its availability and SDL's displays, then exit\n" +
+	"  --list           print the backends, their availability and SDL's displays (on Windows\n" +
+	"                   also its monitors and DXGI outputs), then exit\n" +
 	"Prints a line per size change on stderr and a JSON summary on stdout. Exit status: 0 with\n" +
 	"the frames, 2 cancelled, 3 the share ended early, 1 any other failure."
 
@@ -126,7 +129,8 @@ videoScreenCheckMain :: proc(args: []string) -> int {
 	}
 
 	if list {
-		return videoScreenCheckList()
+		videoScreenPrintList()
+		return 0
 	}
 	if specText == "" {
 		switch videoScreenDefaultBackend() {
@@ -134,13 +138,16 @@ videoScreenCheckMain :: proc(args: []string) -> int {
 			specText = "screen:portal"
 		case .X11:
 			specText = "screen:x11"
+		case .DXGI:
+			specText = "screen:dxgi"
 		case .None:
 			fmt.eprintln("screen-check: no Wayland or X11 session here; pass a SPEC")
 			return 1
 		}
 	}
 	spec, specOK := videoParseSourceSpec(specText)
-	if !specOK || (spec.kind != .ScreenPortal && spec.kind != .ScreenX11) {
+	isScreen := spec.kind == .ScreenPortal || spec.kind == .ScreenX11 || spec.kind == .ScreenDXGI
+	if !specOK || !isScreen {
 		fmt.eprintfln("screen-check: not a screen spec: %q", specText)
 		return 1
 	}
@@ -148,14 +155,21 @@ videoScreenCheckMain :: proc(args: []string) -> int {
 	result: VideoScreenOpenResult
 	source: VideoSource
 	opened: bool
-	if spec.kind == .ScreenPortal {
+	#partial switch spec.kind {
+	case .ScreenPortal:
 		portal.fps = spec.fps
 		fmt.eprintln("screen-check: asking the desktop's portal (choose a screen or window)")
 		source, opened = videoOpenScreenPortal(portal, &result)
-	} else {
+	case .ScreenX11:
 		x11.fps = spec.fps
 		x11.display = spec.display
 		source, opened = videoOpenScreenX11(x11, &result)
+	case .ScreenDXGI:
+		// The pointer is always drawn in; --no-cursor is X11's.
+		source, opened = videoOpenScreenDXGI(
+			{display = spec.display, fps = spec.fps, paced = true},
+			&result,
+		)
 	}
 	if !opened {
 		fmt.eprintfln("screen-check: %v: %s", result.status, VideoScreenOpenResult_error(&result))
@@ -235,7 +249,7 @@ videoScreenCheckMain :: proc(args: []string) -> int {
 			probe.rgb, probe.found = videoScreenCheckPixel(&frame, probe.x, probe.y)
 		}
 		if len(bmpPath) > 0 {
-			if !videoScreenCheckWriteBMP(&frame, bmpPath) {
+			if !videoWriteFrameBMP(bmpPath, frame) {
 				fmt.eprintfln("screen-check: cannot write %s", bmpPath)
 				exitCode = 1
 			}
@@ -289,32 +303,90 @@ videoScreenCheckMain :: proc(args: []string) -> int {
 	return exitCode
 }
 
-@(private = "file")
-videoScreenCheckList :: proc() -> int {
+// videoScreenPrintList prints, as JSON lines on stdout, the screen backends and whether each
+// can work here, SDL's displays (videoScreenMonitors: the INDEX of screen:x11 and screen:dxgi)
+// and on Windows its own monitors in SDL's order and the DXGI outputs. `--screen-check --list`
+// and `--video-capture-check --list` print it.
+videoScreenPrintList :: proc() {
 	backend := videoScreenDefaultBackend()
 	portalOK, portalReason := videoScreenPortalAvailable()
 	x11OK, x11Reason := videoScreenX11Available()
-	fmt.printfln(`{{"backend":"%v","portal":%v,"portalReason":%q,"x11":%v,"x11Reason":%q}}`,
-		backend, portalOK, portalReason, x11OK, x11Reason)
+	dxgiOK, dxgiReason := videoScreenDXGIAvailable()
+	fmt.printfln(
+		`{{"backend":"%v","portal":%v,"portalReason":%q,"x11":%v,"x11Reason":%q,` +
+		`"dxgi":%v,"dxgiReason":%q}}`,
+		backend,
+		portalOK,
+		portalReason,
+		x11OK,
+		x11Reason,
+		dxgiOK,
+		dxgiReason,
+	)
 	monitors, driver, listed := videoScreenMonitors(context.temp_allocator)
 	if !listed {
 		fmt.eprintln("screen-check: SDL lists no displays")
-		return 0
+	} else {
+		fmt.printfln(`{{"sdlVideoDriver":%q}}`, driver)
+		for &monitor in monitors {
+			fmt.printfln(
+				`{{"index":%d,"name":%q,"x":%d,"y":%d,"width":%d,"height":%d,"primary":%v}}`,
+				monitor.index,
+				VideoScreenMonitor_name(&monitor),
+				monitor.x,
+				monitor.y,
+				monitor.width,
+				monitor.height,
+				monitor.primary,
+			)
+		}
 	}
-	fmt.printfln(`{{"sdlVideoDriver":%q}}`, driver)
-	for &monitor in monitors {
-		fmt.printfln(
-			`{{"index":%d,"name":%q,"x":%d,"y":%d,"width":%d,"height":%d,"primary":%v}}`,
-			monitor.index,
-			VideoScreenMonitor_name(&monitor),
-			monitor.x,
-			monitor.y,
-			monitor.width,
-			monitor.height,
-			monitor.primary,
-		)
+	when ODIN_OS == .Windows {
+		windowsMonitors, outputs := videoDXGIListDisplays(context.temp_allocator)
+		for monitor, index in windowsMonitors {
+			fmt.printfln(
+				`{{"windowsMonitor":%d,"device":%q,"x":%d,"y":%d,"width":%d,"height":%d,` +
+				`"primary":%v,"handle":"%p"}}`,
+				index,
+				videoScreenDeviceName(monitor.deviceName),
+				monitor.bounds.x,
+				monitor.bounds.y,
+				monitor.bounds.width,
+				monitor.bounds.height,
+				monitor.primary,
+				monitor.handle,
+			)
+		}
+		for output in outputs {
+			fmt.printfln(
+				`{{"dxgiAdapter":%d,"dxgiOutput":%d,"device":%q,"x":%d,"y":%d,"width":%d,` +
+				`"height":%d,"handle":"%p"}}`,
+				output.adapter,
+				output.output,
+				videoScreenDeviceName(output.deviceName),
+				output.bounds.x,
+				output.bounds.y,
+				output.bounds.width,
+				output.bounds.height,
+				output.handle,
+			)
+		}
 	}
-	return 0
+}
+
+// A GDI device name (\\.\DISPLAY1, NUL-terminated UTF-16) as ASCII, in the temp allocator.
+@(private = "file")
+videoScreenDeviceName :: proc(name: [32]u16) -> string {
+	buffer := make([]u8, len(name), context.temp_allocator)
+	count := 0
+	for character in name {
+		if character == 0 {
+			break
+		}
+		buffer[count] = character < 0x80 ? u8(character) : '?'
+		count += 1
+	}
+	return string(buffer[:count])
 }
 
 // The pixel at x, y of a packed or NV12 frame as 0xRRGGBB (NV12: luma as grey).
@@ -335,39 +407,4 @@ videoScreenCheckPixel :: proc(frame: ^VideoSourceFrame, x, y: int) -> (u32, bool
 		return luma << 16 | luma << 8 | luma, true
 	}
 	return 0, false
-}
-
-// Writes the frame as a bottom-up 24-bit BMP.
-@(private = "file")
-videoScreenCheckWriteBMP :: proc(frame: ^VideoSourceFrame, path: string) -> bool {
-	rowBytes := (frame.width * 3 + 3) &~ 3
-	imageSize := rowBytes * frame.height
-	data := make([]u8, 54 + imageSize)
-	defer delete(data)
-	putU32 :: proc(buffer: []u8, offset: int, value: u32) {
-		buffer[offset] = u8(value)
-		buffer[offset + 1] = u8(value >> 8)
-		buffer[offset + 2] = u8(value >> 16)
-		buffer[offset + 3] = u8(value >> 24)
-	}
-	data[0] = 'B'
-	data[1] = 'M'
-	putU32(data, 2, u32(len(data)))
-	putU32(data, 10, 54)
-	putU32(data, 14, 40)
-	putU32(data, 18, u32(frame.width))
-	putU32(data, 22, u32(frame.height))
-	data[26] = 1
-	data[28] = 24
-	putU32(data, 34, u32(imageSize))
-	for y in 0 ..< frame.height {
-		row := data[54 + (frame.height - 1 - y) * rowBytes:]
-		for x in 0 ..< frame.width {
-			rgb, _ := videoScreenCheckPixel(frame, x, y)
-			row[x * 3] = u8(rgb)
-			row[x * 3 + 1] = u8(rgb >> 8)
-			row[x * 3 + 2] = u8(rgb >> 16)
-		}
-	}
-	return os.write_entire_file(path, data) == nil
 }

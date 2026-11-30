@@ -484,8 +484,8 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   failed or ended ("Camera video is turned off on this server", "The camera was disconnected",
   …) is shown under the buttons until your next start.
 - **Choosing a screen:** on Wayland, **Share screen** opens your desktop's own dialog, where you
-  pick a monitor or a window; cancelling it shares nothing. On X11 HayChat lists your monitors
-  and shares the one you click. The desktop may remember your choice for the next share on
+  pick a monitor or a window; cancelling it shares nothing. On X11 and Windows HayChat lists your
+  monitors and shares the one you click. The desktop may remember your choice for the next share on
   this server.
 - **The call area:** while you are in a room's voice and anyone shares video there (you
   included), the top of that room becomes the call area: all of it in a voice-only room, a

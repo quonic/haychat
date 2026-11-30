@@ -71,7 +71,7 @@ VideoUIState :: struct {
 	// Drawn with when no window registered one (no renderer: placeholders only).
 	fallbackCache:       VideoTextureCache,
 	tracks:              [dynamic]VideoStreamTrack,
-	// The monitor picker of Share screen (X11; V-H adds Windows).
+	// The monitor picker of Share screen (X11 and Windows).
 	pickerOpen:          bool,
 	monitors:            [dynamic]VideoScreenMonitor,
 	monitorsDriver:      string, // SDL's static string
@@ -183,12 +183,14 @@ State_videoStopWatchingTile :: proc(state: ^State, key: VideoStreamKey) -> bool 
 
 // ── Voice bar toggles ─────────────────────────────────────────────
 
-// Whether Share screen asks which monitor first: the client captures a monitor it names (X11;
-// V-H adds Windows' DXGI here). The Wayland portal shows the desktop's own picker instead.
+// Whether Share screen asks which monitor first: the client captures a monitor it names (X11,
+// and Windows' DXGI, both by SDL's display order). The Wayland portal shows the desktop's own
+// picker instead.
 videoScreenBackendListsMonitors :: proc(backend: VideoScreenBackend) -> bool {
-	#partial switch backend {
-	case .X11:
+	switch backend {
+	case .X11, .DXGI:
 		return true
+	case .Portal, .None:
 	}
 	return false
 }

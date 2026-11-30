@@ -580,7 +580,7 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 
 | Command | Result |
 | --- | --- |
-| `video-source camera\|screen SPEC` | What the next start of that kind opens: `pattern[:WxH[@FPS]]` (the test pattern, frame number readable after compression), `file:WxH[@FPS]:PATH` (raw I420, looped), `camera[:NAME]` (SDL's camera; never in scripts that run on a host with a real one), `screen:portal[@FPS]`, `screen:x11[:INDEX][@FPS]`. Any spec works for either kind (a pattern screen is how the proof shares a screen). Without one the GUI's settings decide (camera: `video_camera_*`; screen: the desktop's backend at `video_screen_fps`). The result echoes `kind` and `value`. |
+| `video-source camera\|screen SPEC` | What the next start of that kind opens: `pattern[:WxH[@FPS]]` (the test pattern, frame number readable after compression), `file:WxH[@FPS]:PATH` (raw I420, looped), `camera[:NAME]` (SDL's camera; never in scripts that run on a host with a real one), `screen:portal[@FPS]`, `screen:x11[:INDEX][@FPS]`, `screen:dxgi[:INDEX][@FPS]` (Windows; INDEX as in `--screen-check --list`, default the primary display). Any spec works for either kind (a pattern screen is how the proof shares a screen). Without one the GUI's settings decide (camera: `video_camera_*`; screen: the desktop's backend at `video_screen_fps`). The result echoes `kind` and `value`. |
 | `video-start camera\|screen` | Starts sharing in the voice room: the source opens, the stream is offered with `ClientVideoStart`, and it sends nothing until `video_bitrate` arrives (paused or not). `status` is `starting` (or `opening` while the portal's picker is open); a refusal arrives as `video_rejected`. Refused at once (`ok:false`) when not in voice, the server turned the kind off, the room's `share-camera`/`share-screen` grant is missing, the wrapper is not there, or the source does not open. |
 | `video-stop camera\|screen` | Stops sharing that kind (`ClientVideoStop`); the room's other voice sessions get `video_streams` without it. |
 | `video-watch USER_ID camera\|screen [low\|full]` | Watch: subscribes to that stream at once, `full` by default (cameras already arrive at `low` without asking, unless `video_receive_cameras` is off). The sender gets a keyframe request and the first frame this client receives is a keyframe. |
@@ -1499,7 +1499,7 @@ a click on it, Escape or **Back to grid** in its menu returns to the grid; Watch
 screen it watches. A tile's right-click menu is `menu-item` with the `ContextMenuAction` value
 (`VideoFocus`, `VideoUnfocus`, `VideoWatch`, `VideoStopWatching`, then `MuteForMe` and the
 volume slider). The voice bar's toggles are `voice-camera` and `voice-screen` ("Camera", "Camera
-on", "Share screen", "Sharing"); on X11 **Share screen** opens a monitor picker
+on", "Share screen", "Sharing"); on X11 and Windows **Share screen** opens a monitor picker
 (`video-monitor INDEX`, `video-monitor-cancel`), which a `video-source screen` spec skips.
 Settings → Video is `settings-tab 2`, and Server settings → Admin → Video's controls are
 `admin-video-camera`, `admin-video-screen`, `admin-video-field SERVER FIELD` (the
@@ -1710,3 +1710,92 @@ virtual devices without touching your real ones, create a PipeWire null sink
 (`pactl load-module module-null-sink sink_name=hc_test sink_properties=device.description=HC-Test`),
 pass `--sink device:HC-Test`, record it with `pw-record --target hc_test -P
 stream.capture.sink=true out.wav`, and unload the module afterwards.
+
+## Video Source Checks
+
+Two diagnostics open a video source with no window, no server connection and no network, and
+never read or write `config.json`. `client --screen-check` is the screen sources' own check
+(`screen:portal`, `screen:x11`, `screen:dxgi`): the portal's options, pixel probes and exit
+statuses that `dev/screencast-pipewire-check.sh` relies on. `client --video-capture-check`
+takes any source spec and measures it: one line per frame with its timing, the cost of the
+conversion to I420, and DXGI's own counters. Both print the same `--list` and write the same
+32-bit BMP (from BGRA, BGRx, RGBA, RGBx, I420 or NV12 frames). The checklists that use them
+on real desktops are in `docs/video-manual-test.md`; the camera has its own probe
+(`client --camera-probe`, there too).
+
+### Listing the backends and monitors
+
+`--screen-check --list` and `--video-capture-check --list` print JSON lines
+(`videoScreenPrintList`, `client/video_screen_check.odin`):
+
+| Line | Fields |
+| --- | --- |
+| backends | `backend` (`Portal`, `X11`, `DXGI` or `None`: what sharing uses by default), `portal`, `x11`, `dxgi` (whether each can work here) and `portalReason`, `x11Reason`, `dxgiReason` |
+| `sdlVideoDriver` | SDL's video driver (`wayland`, `x11`, `windows`, …) |
+| displays | `index`, `name`, `x`, `y`, `width`, `height`, `primary`: SDL's displays in SDL's order. `index` is the INDEX of `screen:x11:INDEX` and `screen:dxgi:INDEX`, and what the monitor picker shows |
+| `windowsMonitor` (Windows) | Windows' monitors in SDL's order (primary first), with their GDI `device` and HMONITOR `handle` |
+| `dxgiAdapter`, `dxgiOutput` (Windows) | Every DXGI output attached to the desktop, with its `device` and `handle` |
+
+### `client --screen-check`
+
+`client/video_screen_check.odin` (#210, #211). It opens a screen spec (the session's backend at
+15 fps without one), grabs frames at the spec's rate and prints a line per size change on
+stderr and a JSON summary on stdout.
+
+```sh
+./haychat-client --screen-check --list
+./haychat-client --screen-check screen:portal --frames 60 --persist --bmp /tmp/share.bmp
+./haychat-client --screen-check screen:x11:0@30 --frames 90 --probe 10,10 --bmp /tmp/monitor.bmp
+haychat-client.exe --screen-check screen:dxgi@30 --frames 90 --bmp primary.bmp
+```
+
+| Option | Meaning |
+| --- | --- |
+| `SPEC` | `screen:portal[@FPS]`, `screen:x11[:INDEX][@FPS]` or `screen:dxgi[:INDEX][@FPS]` |
+| `--frames N` | Stop after N frames (default 30) |
+| `--seconds S` | Give up after S seconds without them (default 30; the portal's picker is not counted) |
+| `--bmp PATH` | Write the last frame as a BMP |
+| `--probe X,Y` | Print the last frame's pixel at X,Y as `RRGGBB` (NV12: its luma as grey); up to 8 |
+| `--bus ADDRESS` | The portal's D-Bus address (default: the session bus) |
+| `--restore-token TOKEN`, `--persist` | Pass the portal an earlier token; ask it to remember the choice and print the new one |
+| `--monitors-only` | Offer only monitors in the portal's picker |
+| `--no-cursor` | X11: leave the cursor out (the portal and DXGI always draw it in) |
+| `--list` | Print the backends and monitors (above), then exit |
+
+The summary has `frames`, `repeated` and `captured` (pictures handed out, repeats of an
+unchanged screen, new pictures), `width`, `height`, `format`, `fps`, `sourceType`, `cursor`,
+PipeWire's `formatChanges`, `buffers` and `skipped`, `usesShm` (X11), the portal's new
+`restoreToken`, every size seen (`sizes`), the probes, and `ended` (why the share ended
+early). Exit status 0 means the frames came, 2 that the picker was cancelled, 3 that the share
+ended early, 1 anything else.
+
+### `client --video-capture-check`
+
+`client/video_capture_check.odin` (#211). It opens any source spec of
+`client/video_source.odin` (`pattern`, `file:`, `camera`, `screen:*`), grabs frames from it on
+its own thread, converts each one to I420 with `libhaychat-video` when that loads (the
+conversion the capture thread does), prints one line per frame and a JSON summary, and can
+write the last frame as a BMP.
+
+```sh
+./haychat-client --video-capture-check --list
+./haychat-client --video-capture-check --source pattern:640x360@30 --frames 30 --bmp pattern.bmp
+haychat-client.exe --video-capture-check --source screen:dxgi:1@15 --frames 60 --bmp screen.bmp
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--list` | Print the backends and monitors (above) |
+| `--source SPEC` | The source to open, paced as the capture thread would |
+| `--frames N` | Frames to grab (default 60) |
+| `--seconds N` | Give up after this long (default 30) |
+| `--bmp PATH` | Write the last frame as a BMP |
+| `--sdl` | Keep SDL's video subsystem running, as the window does; without it, opening `screen:x11` or `screen:dxgi` starts it only to list the monitors |
+
+The summary has the frame count, size and format, the frame rate between the first and last
+frame, the gaps between frames, the longest `nextFrame` wait, the conversion times and the
+source's error, and for `screen:dxgi` a `dxgi` object: the adapter and output, whether
+`DuplicateOutput1` and system memory were used, the rotation, acquired frames, desktop and
+pointer updates, timeouts, delivered and repeated frames, `accessLost` and `recreated`, and the
+desktop copy's mean and longest time. It exits 1 when the source fails or gives no frame.
+

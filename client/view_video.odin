@@ -193,8 +193,8 @@ viewVideoTile :: proc(
 	return
 }
 
-// The Share screen monitor picker (X11; V-H's Windows capture lists monitors the same way):
-// a dialog listing videoScreenMonitors. Drawn last, over everything.
+// The Share screen monitor picker (X11 and Windows): a dialog listing videoScreenMonitors.
+// Drawn last, over everything.
 viewMonitorPicker :: proc(state: ^State, ctx: ^ui.Context) {
 	videoUI := &state.videoUI
 	if !videoUI.pickerOpen {
