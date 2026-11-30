@@ -320,3 +320,41 @@ testVideoFrameSizes :: proc(t: ^testing.T) {
 	plain := [3]u8{0x82, 0x49, 0x83} // a VP9 frame header starts with the frame marker bits
 	assert(!videoFragmentLooksSealed(plain[:]), "expected a VP9 frame not to look sealed")
 }
+
+// Sealing or opening in place (or into any overlapping dst) is refused before anything is
+// written, as the voice datagram procedures do.
+@(test)
+testVideoFrameRefusesOverlappingBuffers :: proc(t: ^testing.T) {
+	_ = t
+	voiceKey := videoTestVoiceKey()
+	fields := videoTestFields()
+	key := deriveVideoKey(&voiceKey, fields.streamSessionID, fields.kind)
+	buffer: [128]u8
+	for &b, i in buffer {
+		b = u8(i)
+	}
+	before := buffer
+	_, result := sealVideoFrame(&key, fields, buffer[:32], buffer[:])
+	assert(result == .BuffersOverlap, fmt.tprintf("expected in-place seal refused, got %v", result))
+	_, result = sealVideoFrame(&key, fields, buffer[40:72], buffer[:64])
+	assert(result == .BuffersOverlap, fmt.tprintf("expected an overlap refused, got %v", result))
+	assert(buffer == before, "expected a refused seal to leave the buffer unchanged")
+
+	sealed: [64]u8
+	n, sealResult := sealVideoFrame(&key, fields, buffer[:32], sealed[:])
+	assert(sealResult == .Ok, fmt.tprintf("expected a separate dst to seal, got %v", sealResult))
+	copy(buffer[:], sealed[:n])
+	_, result = openVideoFrame(&key, fields, buffer[:n], buffer[:])
+	assert(result == .BuffersOverlap, fmt.tprintf("expected in-place open refused, got %v", result))
+	_, result = openVideoFrame(&key, fields, buffer[:n], buffer[n - 1:])
+	assert(result == .BuffersOverlap, fmt.tprintf("expected an overlap refused, got %v", result))
+	opened: [64]u8
+	frame, openResult := openVideoFrame(&key, fields, buffer[:n], opened[:])
+	assert(
+		openResult == .Ok && len(frame) == 32,
+		fmt.tprintf("expected a separate dst to open, got %v", openResult),
+	)
+	// Adjacent but not overlapping buffers are fine.
+	frame, openResult = openVideoFrame(&key, fields, buffer[:n], buffer[n:])
+	assert(openResult == .Ok, fmt.tprintf("expected an adjacent dst to open, got %v", openResult))
+}

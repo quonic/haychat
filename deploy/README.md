@@ -619,8 +619,8 @@ Release assets:
 | Asset                                    | Contents                                                                                                                                                                                                                |
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `haychat-server-TAG-linux-x86_64.tar.gz` | Server binary, SQL helpers, `DEPLOY.md`, `env.example`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (Odin, compiler-rt, pg)                                                                                       |
-| `haychat-client-TAG-linux-x86_64.tar.gz` | `haychat-client`, `libhaychat-webrtc-apm.so` (#171), `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (Odin, compiler-rt, ENet, Inter, Twemoji, WebRTC)                                         |
-| `haychat-client-TAG-windows-x86_64.zip`  | `haychat-client.exe`, `SDL3.dll`, `SDL3_ttf.dll`, `libopus-0.dll`, `rnnoise.dll`, `haychat-webrtc-apm.dll`, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (the Linux set plus SDL3, SDL3_ttf, FreeType, HarfBuzz, PlutoSVG, PlutoVG, Opus, RNNoise, WebRTC's third-party code, Abseil) |
+| `haychat-client-TAG-linux-x86_64.tar.gz` | `haychat-client`, `libhaychat-webrtc-apm.so` (#171), `libhaychat-video.so` (#206), `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (Odin, compiler-rt, ENet, Inter, Twemoji, WebRTC, libvpx, libyuv) |
+| `haychat-client-TAG-windows-x86_64.zip`  | `haychat-client.exe`, `SDL3.dll`, `SDL3_ttf.dll`, `libopus-0.dll`, `rnnoise.dll`, `haychat-webrtc-apm.dll`, `haychat-video.dll`, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (the Linux set plus SDL3, SDL3_ttf, FreeType, HarfBuzz, PlutoSVG, PlutoVG, Opus, RNNoise, WebRTC's third-party code, Abseil, x86inc, MinGW-w64) |
 | `SHA256SUMS`                             | Checksums of the three archives                                                                                                                                                                                         |
 
 **Licences.** [THIRD_PARTY_NOTICES.md](https://git.spyingwind.com/quonic/haychat/src/branch/main/THIRD_PARTY_NOTICES.md)
@@ -663,6 +663,10 @@ binary, built by `deploy/build-linux-webrtc-apm.sh` against the build host's
 `webrtc-audio-processing-devel` (2.x); at runtime it needs the distribution's
 `libwebrtc-audio-processing-2.so.1` (Fedora and Arch `webrtc-audio-processing`; Debian 13 and
 Ubuntu have only 1.3), and without it the client runs without echo cancellation.
+Video (#206) ships the same way as `libhaychat-video.so`, built by `deploy/build-linux-video.sh`
+against the build host's `libvpx-devel` and `libyuv-devel`; at runtime it needs the
+distribution's `libvpx.so.9` and `libyuv.so.0` (Fedora and Arch `libvpx libyuv`, Debian 13 and
+Ubuntu 25.04+ `libvpx9 libyuv0`), and without them the client runs without video.
 
 **The Windows client is cross-compiled on Linux.** The pinned Odin refuses a Windows target
 without `-windows-sdk-root:PATH` and links it with `lld-link`, which needs the MSVC CRT and
@@ -683,7 +687,14 @@ runtime for voice) with its BSD licence as `licenses/opus-LICENSE.txt`. It also 
 (`deploy/build-windows-webrtc-apm.sh`: webrtc-audio-processing 2.1 and abseil 20240722.0 from
 their pinned, checksummed source releases with Meson, clang-cl and lld-link against the same
 sysroot, linked statically with HayChat's wrapper, static CRT, `/Brepro`; about 1 MB, importing
-only `KERNEL32.dll` and `WINMM.dll`, and about 3.5 CPU-minutes to build). The cross-built
+only `KERNEL32.dll` and `WINMM.dll`, and about 3.5 CPU-minutes to build), and
+`haychat-video.dll` (`deploy/build-windows-video.sh`: libvpx 1.17.0 with its nasm assembly and
+the libyuv commit Fedora 44 packages, pinned by SHA-256, built and linked statically with
+HayChat's wrapper by the dev image's MinGW-w64 UCRT toolchain rather than clang-cl, because
+libvpx's own configure supports that target and it needs no Windows SDK; reproducible
+(`--no-insert-timestamp`, `--disable-auto-image-base`, `-ffile-prefix-map`), about 2 MB,
+importing only `KERNEL32.dll` and the Universal CRT's `api-ms-win-crt-*` sets, and about 15
+seconds to build). The cross-built
 client was run under Wine in headless mode against the release image and connected and
 chatted; it has not been run on a real Windows machine yet.
 

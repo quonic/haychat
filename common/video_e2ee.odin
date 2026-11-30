@@ -95,6 +95,7 @@ VideoFrameSealResult :: enum u8 {
 	UnsupportedVersion, // open: a version byte other than VIDEO_E2EE_VERSION
 	WrongKeyID, // open: the keyId byte does not match the key's generation
 	BadTag, // open: authentication failed
+	BuffersOverlap, // dst overlaps the input
 }
 
 // Derives a stream's video key from the sender's voice key (V16). Allocates nothing.
@@ -177,8 +178,9 @@ makeVideoFrameNonce :: proc(frameNumber: u32) -> [VIDEO_E2EE_NONCE_SIZE]u8 {
 }
 
 // Seals an encoded frame into dst as a SealedVideoFrame under key and the AAD built from fields,
-// and returns its length (len(frame) + VIDEO_E2EE_OVERHEAD). dst must not overlap frame.
-// Allocates nothing. The caller guarantees that (key, fields.frameNumber) is never sealed twice.
+// and returns its length (len(frame) + VIDEO_E2EE_OVERHEAD). dst must not overlap frame
+// (.BuffersOverlap). Allocates nothing. The caller guarantees that (key, fields.frameNumber) is
+// never sealed twice.
 sealVideoFrame :: proc(
 	key: ^VideoKey,
 	fields: VideoFrameAADFields,
@@ -198,6 +200,9 @@ sealVideoFrame :: proc(
 	if len(dst) < total {
 		return 0, .BufferTooSmall
 	}
+	if bytesOverlap(frame, dst[:total]) {
+		return 0, .BuffersOverlap
+	}
 	aad := makeVideoFrameAAD(fields)
 	nonce := makeVideoFrameNonce(fields.frameNumber)
 	dst[0] = VIDEO_E2EE_VERSION
@@ -212,8 +217,8 @@ sealVideoFrame :: proc(
 }
 
 // Opens a reassembled SealedVideoFrame sealed under key and the AAD built from fields, writing
-// the encoded frame into dst and returning it as a slice of dst. dst must not overlap sealed. On
-// failure dst holds no plaintext. Allocates nothing.
+// the encoded frame into dst and returning it as a slice of dst. dst must not overlap sealed
+// (.BuffersOverlap). On failure dst holds no plaintext. Allocates nothing.
 openVideoFrame :: proc(
 	key: ^VideoKey,
 	fields: VideoFrameAADFields,
@@ -235,6 +240,9 @@ openVideoFrame :: proc(
 	length := len(sealed) - VIDEO_E2EE_OVERHEAD
 	if len(dst) < length {
 		return nil, .BufferTooSmall
+	}
+	if bytesOverlap(sealed, dst[:length]) {
+		return nil, .BuffersOverlap
 	}
 	aad := makeVideoFrameAAD(fields)
 	nonce := makeVideoFrameNonce(fields.frameNumber)

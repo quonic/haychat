@@ -48,6 +48,13 @@ the copy installed on the machine, which comes with its own licence from the dis
 | webrtc-audio-processing 2.1 (WebRTC)  | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-webrtc-apm.dll` |
 | Third-party code in WebRTC (below)    | various                     | -              | -              | system, at runtime         | in `haychat-webrtc-apm.dll` |
 | Abseil 20240722.0                     | Apache-2.0                  | -              | -              | system, at runtime         | in `haychat-webrtc-apm.dll` |
+| HayChat's video wrapper (#206)        | AGPL-3.0 (HayChat)          | -              | -              | `libhaychat-video.so`      | in `haychat-video.dll`      |
+| libvpx 1.17.0 (VP9)                   | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-video.dll`      |
+| x86inc.asm (inside libvpx)            | ISC                         | -              | -              | system, at runtime         | in `haychat-video.dll`      |
+| libyuv (LIBYUV_VERSION 1922)          | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-video.dll`      |
+| MinGW-w64 runtime and winpthreads     | ZPL-2.1                     | -              | -              | -                          | in `haychat-video.dll`      |
+| HayChat's PipeWire wrapper (#210)     | AGPL-3.0 (HayChat)          | -              | -              | `libhaychat-screencast.so` | -                           |
+| PipeWire (libpipewire, SPA headers)   | MIT                         | -              | -              | system, at runtime         | -                           |
 | Inter fonts                           | SIL OFL 1.1                 | -              | -              | embedded                   | embedded                    |
 | Twemoji-Mozilla font                  | CC BY 4.0                   | -              | -              | embedded                   | embedded                    |
 | Microsoft C runtime                   | Visual Studio licence       | -              | -              | -                          | compiled in                 |
@@ -217,6 +224,50 @@ texts are in `licenses/webrtc-third-party.txt`:
 - Copyright The Abseil Authors
 - Required in binaries: a copy of the licence. Abseil ships no NOTICE file.
 
+### libvpx and libyuv (Windows client: `haychat-video.dll`; Linux client: `libhaychat-video.so`)
+
+Camera video and screen sharing (#89, #206) are encoded and decoded with libvpx's VP9 codec,
+and pictures are converted and scaled with libyuv, behind HayChat's own small C wrapper
+(`client/vpx/native`, under HayChat's licence).
+
+- libvpx: BSD-3-Clause (`licenses/libvpx-LICENSE.txt`), with the WebM project's additional IP
+  rights grant (`licenses/libvpx-PATENTS.txt`); Copyright (c) 2010, The WebM Project authors.
+  Its x86 assembly uses `x86inc.asm` from the x264 project: ISC
+  (`licenses/libvpx-x86inc-LICENSE.txt`), Copyright (C) 2005-2012 x264 project.
+- libyuv: BSD-3-Clause (`licenses/libyuv-LICENSE.txt`), with Google's additional IP rights
+  grant (`licenses/libyuv-PATENTS.txt`); Copyright 2011 The LibYuv Project Authors.
+- Required in binaries: the copyright notices, conditions and disclaimers; the grants travel
+  with them.
+- `haychat-video.dll` is built from the libvpx 1.17.0 release tag and the libyuv commit
+  Fedora 44 packages (both pinned by SHA-256) by `deploy/build-windows-video.sh`, with the
+  MinGW-w64 UCRT toolchain, and contains both, linked statically.
+- The Linux archive's `libhaychat-video.so` is only the wrapper, built against the
+  distribution's libvpx and libyuv headers; it compiles in their header code (so the Linux
+  archive carries the four files above) and loads the system's `libvpx.so.9` and
+  `libyuv.so.0` at runtime, when they are installed.
+
+### PipeWire (Linux client: `libhaychat-screencast.so`)
+
+Screen sharing on Wayland (#210) reads the desktop's screen cast stream through PipeWire,
+behind HayChat's own small C wrapper (`client/screencast/native`, under HayChat's licence).
+
+- Licence: MIT (`licenses/pipewire-COPYING.txt`); Copyright © 2018 Wim Taymans.
+- Required in binaries: the copyright notice and permission notice.
+- The Linux archive's `libhaychat-screencast.so` is only the wrapper, built against the
+  distribution's PipeWire headers; it compiles in their SPA header code (so the Linux archive
+  carries the licence above) and loads the system's `libpipewire-0.3.so.0` at runtime, when it
+  is installed. The Windows client has no PipeWire part.
+
+### MinGW-w64 Runtime (Windows client, inside `haychat-video.dll`)
+
+`haychat-video.dll` is linked by the MinGW-w64 toolchain, which puts its runtime start-up code
+and winpthreads (the POSIX threads libvpx uses) into the DLL. libgcc is linked too, under the
+GCC Runtime Library Exception, which asks for no notice.
+
+- Licence: Zope Public License 2.1 (`licenses/mingw-w64-COPYING.txt`, the same text for both)
+- Copyright (c) 2009 - 2013 by the mingw-w64 project
+- Required in binaries: the copyright notice, conditions and disclaimer.
+
 ### Inter (both clients, embedded)
 
 - Licence: SIL Open Font License 1.1 (`licenses/InterVariable-OFL.txt`), for both
@@ -242,8 +293,9 @@ distributing it inside an application. They ask for no notice.
 The server, the server archive, and the Linux client link these at runtime and do not
 include them: glibc, libpq (PostgreSQL licence), libenet (MIT), SDL3 and SDL3_ttf (zlib)
 with the FreeType, HarfBuzz and PlutoSVG they use, libopus (BSD-3-Clause), RNNoise
-(BSD-3-Clause) when it is installed, and webrtc-audio-processing 2.x (BSD-3-Clause) with its
-Abseil (Apache-2.0) when it is installed. The distribution's packages carry their licences.
+(BSD-3-Clause) when it is installed, webrtc-audio-processing 2.x (BSD-3-Clause) with its
+Abseil (Apache-2.0) when it is installed, and libvpx and libyuv (BSD-3-Clause) when they are
+installed. The distribution's packages carry their licences.
 
 ## Notice Texts
 
