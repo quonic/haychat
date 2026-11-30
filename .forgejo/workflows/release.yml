@@ -69,7 +69,7 @@ jobs:
           path: /opt/xwin
           key: xwin-${{ hashFiles('deploy/release-artifacts.sh') }}
 
-      - name: Bootstrap Odin and shared libraries
+      - name: Bootstrap Odin
         run: |
           dev/bootstrap-odin.sh /opt/Odin
           echo "/opt/Odin" >> "$GITHUB_PATH"

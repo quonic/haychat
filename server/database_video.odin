@@ -2,7 +2,7 @@ package server
 
 import "../common"
 import "core:fmt"
-import "shared:pg"
+import "pg"
 
 // The video settings row (protocol 36, migration 20, video design 4.1, V4, V20). The router
 // loads it once at startup and keeps it in memory (MainRouterState.video.settings); an admin's

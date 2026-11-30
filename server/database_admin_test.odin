@@ -6,7 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:time"
-import "shared:pg"
+import "pg"
 
 // Runs the protocol 14 statements against a real PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1
 // (dev/live-proof.sh --all and --sql): the identity statement with a locked name and a ban, the

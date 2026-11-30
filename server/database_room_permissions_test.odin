@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
-import "shared:pg"
+import "pg"
 
 // Runs the protocol 24 statements (database_room_permissions.odin and the room statements that
 // read them) against a real PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1 (dev/live-proof.sh

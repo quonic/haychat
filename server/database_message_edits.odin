@@ -2,7 +2,7 @@ package server
 
 import "../common"
 import "core:strings"
-import "shared:pg"
+import "pg"
 
 // Editing and deleting messages (protocol 30, #76, migration 17,
 // docs/plan/2026-11-19-message-edit-delete.md). Every check is in the statement that makes the

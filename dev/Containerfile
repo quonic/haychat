@@ -1,6 +1,6 @@
-# HayChat development image: Fedora 44 with the system libraries, the pinned Odin toolchain,
-# and the Odin shared libraries. It holds no HayChat source; `./dev.sh` copies a snapshot of
-# the working tree into each container it starts.
+# HayChat development image: Fedora 44 with the system libraries and the pinned Odin toolchain.
+# It holds no HayChat source; `./dev.sh` copies a snapshot of the working tree into each
+# container it starts.
 #
 # Build it with `./dev.sh image`. The build context is the dev/ directory.
 

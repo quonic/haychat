@@ -6,7 +6,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:time"
-import "shared:pg"
+import "pg"
 
 DATABASE_CONNECT_TIMEOUT_SECONDS :: 5
 

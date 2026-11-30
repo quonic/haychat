@@ -2,7 +2,7 @@ package server
 
 import "../common"
 import "core:strings"
-import "shared:pg"
+import "pg"
 
 // Read markers (migration 2). A mark-read is one statement per kind, like the other client
 // actions: the access check (room membership, or an existing peer who is not the requester),

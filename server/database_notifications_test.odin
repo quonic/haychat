@@ -8,7 +8,7 @@ import "core:slice"
 import "core:sync"
 import "core:testing"
 import "core:time"
-import "shared:pg"
+import "pg"
 
 // Database change notifications (#116, database_notifications.odin). The pure tests always
 // run. testRestrictedChangeInTheDatabaseReachesSessionsAgainstPostgreSQL runs when

@@ -2,7 +2,7 @@ package server
 
 import "../common"
 import "core:strings"
-import "shared:pg"
+import "pg"
 
 // Room access modes (protocol 15, migration 4): who may add, remove, leave, and list a room's
 // members, and the admin's list of every room. Like the admin actions (database_admin.odin),

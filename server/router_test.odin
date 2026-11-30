@@ -12,7 +12,7 @@ import "core:sync"
 import "core:sys/linux"
 import "core:testing"
 import "core:time"
-import "shared:pg"
+import "pg"
 
 RouterTestHarness :: struct {
 	config:     ^ServerConfig,

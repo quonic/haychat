@@ -8,7 +8,7 @@ import "core:sync"
 import "core:sys/linux"
 import "core:thread"
 import "core:time"
-import "shared:pg"
+import "pg"
 
 // Database change notifications (#116; #75 is meant to add a channel). A change an operator
 // makes with SQL, which the router's in-memory state would otherwise miss until a restart,

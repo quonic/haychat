@@ -4,7 +4,7 @@ import "../common"
 import "core:fmt"
 import "core:strings"
 import "core:time"
-import "shared:pg"
+import "pg"
 
 // Encrypted rooms' member logs (protocol 18, migration 7, e2ee-design.md 6.1, 6.2).
 //

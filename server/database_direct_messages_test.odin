@@ -7,7 +7,7 @@ import "core:strconv"
 import "core:strings"
 import "core:testing"
 import "core:time"
-import "shared:pg"
+import "pg"
 
 // Runs the direct message statements against a real PostgreSQL. It writes accounts and
 // messages (and removes them afterwards), so it only runs when HAYCHAT_DATABASE_SQL_TEST=1 and

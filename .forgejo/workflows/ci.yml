@@ -50,7 +50,7 @@ jobs:
           path: /opt/Odin
           key: odin-fedora44-${{ hashFiles('dev/bootstrap-odin.sh', 'dev/install-packages.sh') }}
 
-      - name: Bootstrap Odin and shared libraries
+      - name: Bootstrap Odin
         run: |
           dev/bootstrap-odin.sh /opt/Odin
           echo "/opt/Odin" >> "$GITHUB_PATH"
