@@ -566,6 +566,9 @@ click-id admin-role-permission 1 0 2
 scroll-until "Create" 760 400 2 10000
 screenshot $screenshot_dir/39-role-form.bmp
 click-id admin-role-save 1 0
+# The form closes on the server's answer and the role takes its place; scrolling before then
+# (a slow runner) moves past where the role appears.
+wait-gone "New role" 10000
 scroll-until "$gui_role" 760 400 2 10000
 screenshot $screenshot_dir/40-role-created.bmp
 # Registration (protocol 25): the mode picker, there and back.
