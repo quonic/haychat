@@ -132,6 +132,13 @@ headlessVideoSettingsBody :: proc(settings: common.VideoSettings) -> HeadlessVid
 	}
 }
 
+// video_load (protocol 37, #237): the server's video load, as ServerAdminVideoLoad carries it.
+HeadlessVideoLoadJSON :: struct {
+	event:    string,
+	serverID: int,
+	load:     common.VideoLoad,
+}
+
 // Renders the video runtime events; headlessRenderRuntimeEvent calls it for their kinds.
 headlessRenderVideoEvent :: proc(
 	event: ^ClientTransportRuntimeEvent,
@@ -214,6 +221,16 @@ headlessRenderVideoEvent :: proc(
 				event = HEADLESS_EVENT_NAMES[kind],
 				serverID = event.serverID,
 				settings = headlessVideoSettingsBody(event.videoSettings),
+			},
+			allocator,
+		)
+	case .VideoLoadReceived:
+		kind = .VideoLoad
+		line = headlessMarshal(
+			HeadlessVideoLoadJSON {
+				event = HEADLESS_EVENT_NAMES[kind],
+				serverID = event.serverID,
+				load = event.videoLoad,
 			},
 			allocator,
 		)
@@ -586,6 +603,29 @@ headlessCommandVideoSettings :: proc(harness: ^HeadlessHarness, command: ^Headle
 			sent = len(changes) > 0,
 			settings = headlessVideoSettingsBody(settings),
 		},
+	)
+}
+
+// ── video-load ────────────────────────────────────────────────────
+
+HeadlessVideoLoadRequestJSON :: struct {
+	ok:       bool,
+	cmd:      string,
+	serverID: int,
+}
+
+// video-load: asks for the server's video load; the answer is video_load (or protocol_error
+// "Admin permission required" for a non-admin).
+headlessCommandVideoLoad :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	state := &harness.state
+	serverID := state.selected_server_id
+	if message := State_requestVideoLoad(state, serverID); len(message) > 0 {
+		headlessWriteError(harness, command.name, message)
+		return
+	}
+	headlessWriteJSON(
+		harness,
+		HeadlessVideoLoadRequestJSON{ok = true, cmd = command.name, serverID = serverID},
 	)
 }
 

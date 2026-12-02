@@ -175,6 +175,9 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ClientVideoReceiverReport, 242},
 	{.ClientAdminSetVideoSettings, 243},
 	{.ServerVideoSettings, 244},
+	// Protocol 37 (#237: the server's video load in Admin → Video).
+	{.ClientAdminVideoLoad, 245},
+	{.ServerAdminVideoLoad, 246},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -630,10 +633,11 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// AdminAction.TruncateRoomLog and ServerAdminActionResult.roomId); 36 added the video wire
 	// (#89, V-A: transport v4 with the video channel's keys, ENet channel 3 fragments,
 	// ClientVideoStart ... ServerVideoSettings, RoomPermission.ShareCamera and ShareScreen,
-	// AdminAction.SetVideoSettings and ServerAuthSuccess.video).
+	// AdminAction.SetVideoSettings and ServerAuthSuccess.video); 37 added the server's video
+	// load for admins (#237: ClientAdminVideoLoad and ServerAdminVideoLoad with VideoLoad).
 	assert(
-		protocolVersion == 36,
-		fmt.tprintf("expected protocol version 36 for the video wire, got %d", protocolVersion),
+		protocolVersion == 37,
+		fmt.tprintf("expected protocol version 37 for the video load, got %d", protocolVersion),
 	)
 }
 

@@ -1,5 +1,6 @@
 package common
 
+import "core:encoding/cbor"
 import "core:fmt"
 import "core:testing"
 
@@ -113,4 +114,52 @@ testVideoKindFloorsAndQualities :: proc(t: ^testing.T) {
 		!videoQualityIsKnown(VideoQuality(4)),
 		"expected Low and Full to forward and only the four qualities known",
 	)
+}
+
+// Protocol 37 (#237): the load survives CBOR, and only a consistent one is valid.
+@(test)
+testVideoLoadRoundTripAndValidation :: proc(t: ^testing.T) {
+	_ = t
+	load := VideoLoad {
+		rooms         = 2,
+		cameraStreams = 3,
+		screenStreams = 1,
+		pausedStreams = 1,
+		viewers       = 7,
+		maxTotalKbps  = 5000,
+		demandKbps    = 9000,
+		allocatedKbps = 5000,
+		scaledStreams = 3,
+		floorStreams  = 1,
+		measuredKbps  = 4870,
+	}
+	assert(videoLoadIsValid(load), "expected a consistent load to be valid")
+	encoded, err := cbor.marshal(ServerAdminVideoLoadPayload{load = load})
+	assert(err == nil, "expected ServerAdminVideoLoad to encode")
+	defer delete(encoded)
+	decoded: ServerAdminVideoLoadPayload
+	assert(cbor.unmarshal(encoded, &decoded) == nil, "expected ServerAdminVideoLoad to decode")
+	assert(decoded.load == load, "expected the load back")
+	request, requestErr := cbor.marshal(ClientAdminVideoLoadPayload{})
+	assert(requestErr == nil, "expected ClientAdminVideoLoad to encode")
+	defer delete(request)
+	empty: ClientAdminVideoLoadPayload
+	assert(cbor.unmarshal(request, &empty) == nil, "expected ClientAdminVideoLoad to decode")
+	assert(videoLoadIsValid({}), "expected an idle server's load to be valid")
+
+	invalid := [?]VideoLoad {
+		{cameraStreams = -1},
+		{measuredKbps = -1},
+		{rooms = 1},
+		{cameraStreams = 1, pausedStreams = 2},
+		{cameraStreams = 2, pausedStreams = 1, scaledStreams = 2},
+		{cameraStreams = 1, scaledStreams = 1, floorStreams = 2},
+		{cameraStreams = 1, demandKbps = 100, allocatedKbps = 200},
+	}
+	for candidate, index in invalid {
+		assert(
+			!videoLoadIsValid(candidate),
+			fmt.tprintf("expected invalid load %d to be refused: %v", index, candidate),
+		)
+	}
 }

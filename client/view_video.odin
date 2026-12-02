@@ -638,7 +638,34 @@ viewAdminVideo :: proc(
 	   serverSettingsButton(ctx, &row, ui.idOf("admin-video-revert", serverID), "Revert", .Plain) {
 		action = .Revert
 	}
+	viewAdminVideoLoad(state, ctx, column, serverID)
 	return action
+}
+
+// Admin → Video's current load (protocol 37, #237): streams, viewers, the budget in use, what
+// the relay sent, and whether the budget lowers targets. Refreshed by State_videoLoadTick.
+@(private = "file")
+viewAdminVideoLoad :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect, serverID: int) {
+	view := buildAdminVideoLoadView(state, serverID)
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
+	ui.label(ctx, ui.cutTop(column, ui.lineHeight(ctx)), "Current load", ctx.theme.fgMuted, .Bold)
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	if !view.hasLoad {
+		text := view.pending ? "Asking the server…" : "The server has not reported its load yet."
+		serverSettingsWrapped(ctx, column, text, ctx.theme.fgMuted)
+		return
+	}
+	labelW := min(column.w * 0.35, ui.dp(ctx, 140))
+	for fact in view.facts {
+		line := ui.cutTop(column, ui.lineHeight(ctx) + ui.dp(ctx, 4))
+		ui.label(ctx, ui.cutLeft(&line, labelW), fact[0], ctx.theme.fgMuted)
+		ui.pushClip(ctx, line)
+		ui.label(ctx, line, fact[1], ctx.theme.fg)
+		ui.popClip(ctx)
+	}
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	color := view.scaling ? ctx.theme.warning : ctx.theme.fgMuted
+	serverSettingsWrapped(ctx, column, view.scalingText, color)
 }
 
 // Runs Admin → Video's action after the screen was drawn.

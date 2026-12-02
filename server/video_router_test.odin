@@ -1381,3 +1381,148 @@ testVideoRouterResetKeepsSettingsAndGenerations :: proc(t: ^testing.T) {
 		"expected the streams gone and the settings and generations kept",
 	)
 }
+
+// Asks for the video load as client and returns the answer, or the refusal's message.
+@(private = "file")
+videoRouterTestLoad :: proc(
+	h: ^RouterTestHarness,
+	clients: []RouterVoiceTestClient,
+	client: ^RouterVoiceTestClient,
+) -> (
+	load: common.VideoLoad,
+	answered: bool,
+	refusal: string,
+) {
+	videoRouterTestSend(h, client, .ClientAdminVideoLoad, common.ClientAdminVideoLoadPayload{})
+	drain := videoRouterTestDrain(h, clients)
+	defer VideoRouterTestDrain_deinit(&drain)
+	payload: common.ServerAdminVideoLoadPayload
+	if videoRouterTestDecode(drain, client.peerID, .ServerAdminVideoLoad, &payload) {
+		return payload.load, true, ""
+	}
+	failure: common.ProtocolErrorResponse
+	if videoRouterTestDecode(drain, client.peerID, .ServerProtocolError, &failure) {
+		refusal = fmt.tprintf("%s", failure.message)
+		delete(failure.message)
+	}
+	return {}, false, refusal
+}
+
+// Protocol 37 (#237): ClientAdminVideoLoad answers admins only, with the streams, the viewers,
+// the allocator's egress before and after the budget, and the relay's measured egress.
+@(test)
+testVideoRouterAdminVideoLoad :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := videoRouterTestClients()
+	defer routerVoiceTestDisconnectAll(clients[:])
+	videoRouterTestSetup(&h, clients[:])
+	h.state.video.settings.maxTotalKbps = 3000
+	admin := &clients[0]
+	if session, ok := &h.state.peerSessions[admin.peerID]; ok {
+		session.permissions = common.SERVER_PERMISSIONS_ALL
+	}
+	// Every permission a role other than admin may hold is still not enough.
+	if session, ok := &h.state.peerSessions[clients[1].peerID]; ok {
+		session.permissions = common.SERVER_PERMISSIONS_ASSIGNABLE
+	}
+
+	{
+		_, answered, refusal := videoRouterTestLoad(&h, clients[:], &clients[1])
+		assert(
+			!answered && refusal == "Admin permission required",
+			fmt.tprintf("expected a non-admin refused, got %v %q", answered, refusal),
+		)
+	}
+	{
+		load, answered, _ := videoRouterTestLoad(&h, clients[:], admin)
+		assert(
+			answered && load == common.VideoLoad{maxTotalKbps = 3000},
+			fmt.tprintf("expected an idle load against the budget, got %v", load),
+		)
+	}
+
+	// A's camera to B and C at its 1500 cap: exactly the budget, nothing scaled.
+	videoRouterTestStartOK(&h, clients[:], &clients[0])
+	{
+		load, _, _ := videoRouterTestLoad(&h, clients[:], admin)
+		expected := common.VideoLoad {
+			rooms         = 1,
+			cameraStreams = 1,
+			viewers       = 2,
+			maxTotalKbps  = 3000,
+			demandKbps    = 3000,
+			allocatedKbps = 3000,
+		}
+		assert(load == expected, fmt.tprintf("expected %v, got %v", expected, load))
+		assert(common.videoLoadIsValid(load), "expected the load to be valid")
+	}
+
+	// B's camera doubles the demand: both scaled to 750, neither at its floor.
+	videoRouterTestAdvance(&h, 600 * time.Millisecond)
+	videoRouterTestStartOK(&h, clients[:], &clients[1])
+	// B's screen nobody watches yet: paused, outside the egress.
+	videoRouterTestAdvance(&h, 600 * time.Millisecond)
+	videoRouterTestStartOK(&h, clients[:], &clients[1], .Screen)
+	{
+		load, _, _ := videoRouterTestLoad(&h, clients[:], admin)
+		expected := common.VideoLoad {
+			rooms         = 1,
+			cameraStreams = 2,
+			screenStreams = 1,
+			pausedStreams = 1,
+			viewers       = 4,
+			maxTotalKbps  = 3000,
+			demandKbps    = 6000,
+			allocatedKbps = 3000,
+			scaledStreams = 2,
+		}
+		assert(load == expected, fmt.tprintf("expected %v, got %v", expected, load))
+		assert(common.videoLoadIsValid(load), "expected the load to be valid")
+	}
+
+	// A budget below the floors: both cameras held at theirs.
+	videoRouterTestAdvance(&h, 600 * time.Millisecond)
+	settings := h.state.video.settings
+	settings.maxTotalKbps = 400
+	MainRouterState_videoApplySettings(&h.pm, &h.state, settings)
+	videoRouterTestDiscard(&h, clients[:])
+	{
+		load, _, _ := videoRouterTestLoad(&h, clients[:], admin)
+		assert(
+			load.scaledStreams == 2 &&
+			load.floorStreams == 2 &&
+			load.maxTotalKbps == 400 &&
+			load.allocatedKbps == 4 * common.VIDEO_CAMERA_MIN_KBPS,
+			fmt.tprintf("expected both cameras at their floors, got %v", load),
+		)
+		assert(common.videoLoadIsValid(load), "expected the load to be valid")
+	}
+
+	// The relay's egress: the first reading is the baseline, then bytes a second, and a counter
+	// that went back (a new relay) starts again.
+	now := h.state.video.clockOverride
+	MainRouterState_videoMeasureEgress(&h.state, 1_000_000, now)
+	assert(h.state.video.measuredKbps == 0, "expected the first measurement to be a baseline")
+	now._nsec += i64(time.Second)
+	MainRouterState_videoMeasureEgress(&h.state, 1_250_000, now)
+	{
+		load, _, _ := videoRouterTestLoad(&h, clients[:], admin)
+		assert(
+			load.measuredKbps == 2000,
+			fmt.tprintf("expected 250000 bytes in a second as 2000 kbps, got %v", load),
+		)
+	}
+	now._nsec += i64(2 * time.Second)
+	MainRouterState_videoMeasureEgress(&h.state, 1_750_000, now)
+	assert(
+		h.state.video.measuredKbps == 2000,
+		fmt.tprintf("expected the rate over two seconds, got %d", h.state.video.measuredKbps),
+	)
+	now._nsec += i64(time.Second)
+	MainRouterState_videoMeasureEgress(&h.state, 10, now)
+	assert(h.state.video.measuredKbps == 0, "expected a counter that went back to restart")
+}

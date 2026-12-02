@@ -793,6 +793,8 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_videoBitrate(state, event.serverID, event.videoBitrate)
 	case .VideoSettingsChanged:
 		State_videoSettingsChanged(state, event.serverID, event.videoSettings)
+	case .VideoLoadReceived:
+		State_videoLoadReceived(state, event.serverID, event.videoLoad)
 	case .UserUpdated:
 		// The entry carries the account's identity key and bundle flag (protocol 15).
 		summary := event.user

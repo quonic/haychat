@@ -250,6 +250,59 @@ ServerVideoSettingsPayload :: struct {
 	settings: VideoSettings,
 }
 
+// The server's video load right now (protocol 37, #237), for Admin → Video. Every count is the
+// router's own state at the moment it answers; measuredKbps is the relay's egress over the last
+// second the router measured.
+VideoLoad :: struct {
+	rooms:         int, // rooms with at least one stream
+	cameraStreams: int,
+	screenStreams: int,
+	pausedStreams: int, // streams no viewer watches at Low or Full, so nothing is forwarded
+	viewers:       int, // forwarded (stream, viewer) pairs: what the budget is spent on
+	maxTotalKbps:  int, // the budget the targets were fitted to (VideoSettings); 0 means no limit
+	// The allocator's egress: every watched stream's target times its forwarded viewers, before
+	// (demandKbps) and after (allocatedKbps) the budget scaled the targets down (design 4.3
+	// step 3). They differ only while scaledStreams > 0.
+	demandKbps:    int,
+	allocatedKbps: int,
+	scaledStreams: int, // streams whose target the budget lowered
+	floorStreams:  int, // of those, the streams held at their kind's floor
+	measuredKbps:  int, // video bytes the relay sent in the last measured second, in kbps
+}
+
+// ClientAdminVideoLoad: admins ask for the server's video load; answered by
+// ServerAdminVideoLoad, or a ServerProtocolError "Admin permission required".
+ClientAdminVideoLoadPayload :: struct {}
+
+// ServerAdminVideoLoad: the load, to the asking session only.
+ServerAdminVideoLoadPayload :: struct {
+	load: VideoLoad,
+}
+
+// A load whose counts are non-negative and consistent: paused streams and streams scaled down
+// are among the streams, held-at-floor among the scaled, and the budget only lowers egress.
+videoLoadIsValid :: proc(load: VideoLoad) -> bool {
+	streams := load.cameraStreams + load.screenStreams
+	return(
+		load.rooms >= 0 &&
+		load.cameraStreams >= 0 &&
+		load.screenStreams >= 0 &&
+		load.pausedStreams >= 0 &&
+		load.viewers >= 0 &&
+		load.maxTotalKbps >= 0 &&
+		load.demandKbps >= 0 &&
+		load.allocatedKbps >= 0 &&
+		load.scaledStreams >= 0 &&
+		load.floorStreams >= 0 &&
+		load.measuredKbps >= 0 &&
+		load.rooms <= streams &&
+		load.pausedStreams <= streams &&
+		load.scaledStreams <= streams - load.pausedStreams &&
+		load.floorStreams <= load.scaledStreams &&
+		load.allocatedKbps <= load.demandKbps \
+	)
+}
+
 // Design 3: the server forwards at most one keyframe request per stream in this interval.
 VIDEO_KEYFRAME_REQUEST_MIN_INTERVAL_MS :: 500
 

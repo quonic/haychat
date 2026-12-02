@@ -140,6 +140,8 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 	if State_isServerAdmin(state, serverID) && State_isServerConnected(state, serverID) {
 		_ = State_requestAttachmentUsage(state, serverID)
 		_ = State_requestAttachmentRemovals(state, serverID)
+		// Admin → Video's load (#237): now, then every VIDEO_LOAD_REFRESH_MS while open.
+		_ = State_requestVideoLoad(state, serverID)
 	}
 	return true
 }

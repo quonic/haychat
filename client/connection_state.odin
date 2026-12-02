@@ -51,6 +51,13 @@ ServerConnection :: struct {
 	// Protocol 36 (#207, video_state.odin): the server's video settings from sign-in, then
 	// ServerVideoSettings.
 	videoSettings:            common.VideoSettings,
+	// Protocol 37 (#237, video_load.odin): the last ServerAdminVideoLoad, whether one arrived,
+	// whether a request waits for its answer, and when the last one was asked for.
+	videoLoad:                common.VideoLoad,
+	hasVideoLoad:             bool,
+	videoLoadPending:         bool,
+	videoLoadAsked:           bool,
+	videoLoadAskedMS:         i64,
 	// Protocol 28 (attachment_moderation.odin): the last ServerAdminAttachmentUsage (accounts
 	// owned), whether one arrived, and whether a request waits for its answer.
 	attachmentUsage:          common.ServerAdminAttachmentUsagePayload,
@@ -308,6 +315,9 @@ State_connectionFailed :: proc(state: ^State, event: ^ClientTransportRuntimeEven
 	connection.attachmentUsagePending = false
 	connection.attachmentRemovalsPending = false
 	connection.roomLogStatusPending = false
+	connection.videoLoadPending = false
+	connection.videoLoadAsked = false
+	connection.hasVideoLoad = false
 	connection.userID = 0
 	connection.isAdmin = false
 	connection.permissions = {}
@@ -341,6 +351,9 @@ State_connectionLost :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	connection.attachmentUsagePending = false
 	connection.attachmentRemovalsPending = false
 	connection.roomLogStatusPending = false
+	connection.videoLoadPending = false
+	connection.videoLoadAsked = false
+	connection.hasVideoLoad = false
 	connection.userID = 0
 	connection.isAdmin = false
 	connection.permissions = {}

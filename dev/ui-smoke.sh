@@ -89,7 +89,8 @@ set -euo pipefail
 #      on from the voice bar (her self view joins the grid), focuses bob's tile and returns to
 #      the grid with Esc. bob shares a pattern screen: its tile offers Watch, which focuses it.
 #      Settings → Video shows her camera's self view. In Server settings → Admin → Video she
-#      saves a lower streams-per-room limit (bob hears video_settings) and then the old one.
+#      saves a lower streams-per-room limit (bob hears video_settings) and then the old one,
+#      and Current load (protocol 37, #237) shows the server's video load.
 #      Last she looks at another room and back: bob's camera is paused while nobody watches it
 #      (V11, his video_bitrate) and resumed when she returns. The window's camera driver is
 #      SDL's dummy one, so no camera is ever opened.
@@ -565,6 +566,9 @@ click-id admin-role-permission 1 0 2
 scroll-until "Create" 760 400 2 10000
 screenshot $screenshot_dir/39-role-form.bmp
 click-id admin-role-save 1 0
+# The form closes on the server's answer and the role takes its place; scrolling before then
+# (a slow runner) moves past where the role appears.
+wait-gone "New role" 10000
 scroll-until "$gui_role" 760 400 2 10000
 screenshot $screenshot_dir/40-role-created.bmp
 # Registration (protocol 25): the mode picker, there and back.
@@ -785,6 +789,8 @@ type "$video_limit"
 scroll-until "Server key" 760 400 2 30000
 click-id admin-video-save 1
 wait-text "Saved." 10000
+# Current load (protocol 37, #237): bob's camera and screen, asked for while the screen is open.
+wait-text "Budget in use" 10000
 screenshot $screenshot_dir/73-admin-video.bmp
 scroll-until "Streams per room" 760 400 -2 30000
 click-id admin-video-field 1 0

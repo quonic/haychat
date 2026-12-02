@@ -48,6 +48,7 @@ VIDEO_ENDED_NO_SCREEN_PERMISSION :: "You may no longer share your screen in this
 
 VIDEO_SETTINGS_INVALID_MESSAGE :: "Invalid video settings"
 VIDEO_RECEIVER_REPORT_INVALID_MESSAGE :: "Invalid video receiver report"
+VIDEO_LOAD_INVALID_MESSAGE :: "Invalid video load request"
 
 // The allocator runs this often (design 4.3), and on every stream or subscription change.
 VIDEO_ALLOCATOR_INTERVAL :: time.Second
@@ -111,6 +112,8 @@ VideoStreamState :: struct {
 	// last told (ServerVideoBitrate), when, and whether a change waits for the rate limit.
 	ceilingKbps:     int,
 	targetKbps:      int,
+	// The target before the budget scaled it (design 4.3 step 3), for the admin's load (#237).
+	unscaledKbps:    int,
 	paused:          bool,
 	sent:            bool,
 	sentTargetKbps:  int,
@@ -162,6 +165,12 @@ VideoRouterState :: struct {
 	// Tests set a fixed clock; zero means time.tick_now().
 	clockOverride:  time.Tick,
 	stats:          VideoRouterStats,
+	// The relay's egress (#237): its published bytesOut at the last measurement, when, and the
+	// rate between the last two (MainRouterState_videoMeasureEgress, once a second).
+	egressBytesOut: u64,
+	egressAt:       time.Tick,
+	egressMeasured: bool,
+	measuredKbps:   int,
 }
 
 VideoRouterState_init :: proc() -> VideoRouterState {
@@ -200,6 +209,12 @@ MainRouterState_videoReset :: proc(state: ^MainRouterState) {
 	state.video.loadPending = previous.loadPending
 	state.video.clockOverride = previous.clockOverride
 	state.video.stats = previous.stats
+	// The egress measurement goes on; a new relay's counters start again from zero, which
+	// MainRouterState_videoMeasureEgress takes as a new baseline.
+	state.video.egressBytesOut = previous.egressBytesOut
+	state.video.egressAt = previous.egressAt
+	state.video.egressMeasured = previous.egressMeasured
+	state.video.measuredKbps = previous.measuredKbps
 	// Generations keep counting: the old relay's last published counters stay in their slots,
 	// and a new stream must never read them as its own.
 	state.video.nextGeneration = previous.nextGeneration
@@ -229,6 +244,100 @@ MainRouterState_videoCounts :: proc(state: ^MainRouterState) -> (streams: int, v
 		}
 	}
 	return
+}
+
+// ── The admin's load (protocol 37, #237) ─────────────────────────
+
+// Takes the relay's published bytesOut once a second (the tick): measuredKbps is the rate since
+// the previous measurement. The first measurement and a counter that went back (a new relay
+// after a network restart) only set the baseline.
+MainRouterState_videoMeasureEgress :: proc(state: ^MainRouterState, bytesOut: u64, now: time.Tick) {
+	video := &state.video
+	elapsed := time.tick_diff(video.egressAt, now)
+	if video.egressMeasured && bytesOut >= video.egressBytesOut && elapsed > 0 {
+		bits := f64(bytesOut - video.egressBytesOut) * 8
+		video.measuredKbps = int(bits / 1000 / time.duration_seconds(elapsed))
+	} else {
+		video.measuredKbps = 0
+	}
+	video.egressBytesOut = bytesOut
+	video.egressAt = now
+	video.egressMeasured = true
+}
+
+// The server's video load now (ServerAdminVideoLoad): the streams and viewers, and the
+// allocator's egress before and after the budget, from the targets it last computed (it runs
+// on every change, so they are current).
+MainRouterState_videoLoad :: proc(state: ^MainRouterState) -> common.VideoLoad {
+	settings := state.video.settings
+	load := common.VideoLoad {
+		maxTotalKbps = settings.maxTotalKbps,
+		measuredKbps = max(state.video.measuredKbps, 0),
+	}
+	for _, room in state.video.rooms {
+		if len(room.streams) == 0 {
+			continue
+		}
+		load.rooms += 1
+		for stream in room.streams {
+			switch stream.kind {
+			case .Camera:
+				load.cameraStreams += 1
+			case .Screen:
+				load.screenStreams += 1
+			}
+			viewers := videoForwardedViewers(stream)
+			if viewers == 0 {
+				load.pausedStreams += 1
+				continue
+			}
+			load.viewers += viewers
+			unscaled := max(stream.unscaledKbps, stream.targetKbps)
+			load.demandKbps += unscaled * viewers
+			load.allocatedKbps += stream.targetKbps * viewers
+			if stream.targetKbps < unscaled {
+				load.scaledStreams += 1
+				limits := common.videoSettingsLimitsFor(settings, stream.kind)
+				if stream.targetKbps <= common.videoKindMinKbps(stream.kind, limits) {
+					load.floorStreams += 1
+				}
+			}
+		}
+	}
+	return load
+}
+
+// ClientAdminVideoLoad: answered from the router's memory, so the admin check is the session's
+// permissions (every bit only the admin role holds), which ServerAccountUpdated keeps current;
+// an admin role taken away in SQL counts from the next sign-in, as for every permission the
+// router reads.
+MainRouterState_handleClientAdminVideoLoad :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	payload: []u8,
+) {
+	session, ok := MainRouterState_getPeerSession(state, peerID)
+	if !ok || !session.isAuthenticated {
+		MainRouterState_sendProtocolError(pm, state, peerID, "Unauthenticated admin request")
+		return
+	}
+	req: common.ClientAdminVideoLoadPayload
+	if cbor.unmarshal(payload, &req) != nil {
+		MainRouterState_sendProtocolError(pm, state, peerID, VIDEO_LOAD_INVALID_MESSAGE)
+		return
+	}
+	if !(common.SERVER_PERMISSIONS_ALL <= session.permissions) {
+		MainRouterState_sendAdminRequired(pm, state, peerID)
+		return
+	}
+	MainRouterState_sendPeerMessage(
+		pm,
+		state,
+		peerID,
+		.ServerAdminVideoLoad,
+		common.ServerAdminVideoLoadPayload{load = MainRouterState_videoLoad(state)},
+	)
 }
 
 // Moves a session's video halves to the network thread right after its NetworkVoiceSessionOpen.
@@ -674,6 +783,7 @@ MainRouterState_videoAllocate :: proc(
 			}
 			stream.ceilingKbps = max(stream.ceilingKbps, floor)
 			stream.targetKbps = clamp(stream.ceilingKbps, floor, limits.maxKbps)
+			stream.unscaledKbps = stream.targetKbps
 			stream.paused = videoForwardedViewers(stream) == 0
 			if !stream.paused {
 				append(&active, &stream)
@@ -780,6 +890,11 @@ MainRouterState_videoFlushRooms :: proc(pm: ^ProcessManager, state: ^MainRouterS
 MainRouterState_videoTick :: proc(pm: ^ProcessManager, state: ^MainRouterState, now: time.Tick) {
 	if time.tick_diff(state.video.lastAllocateAt, now) >= VIDEO_ALLOCATOR_INTERVAL {
 		state.video.lastAllocateAt = now
+		MainRouterState_videoMeasureEgress(
+			state,
+			VideoRelayStats_load(&videoRelayPublishedStats).bytesOut,
+			now,
+		)
 		// A failed startup load (the database restarted) is asked again once a second.
 		if !state.video.settingsLoaded && !state.video.loadPending {
 			MainRouterState_videoLoadSettings(pm, state)

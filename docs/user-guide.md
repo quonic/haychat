@@ -722,6 +722,14 @@ Running streams keep going under a lower stream limit; turning a kind off ends i
 a lower bitrate, size or frame rate reaches running senders at once. Who may share in a room is
 the room's **Share camera** and **Share screen** permissions.
 
+Under the limits, **Current load** shows what the server is doing now, refreshed every 2 seconds
+while Server settings is open: the streams running (cameras and screens, and in how many
+rooms), how many viewers they reach and how many streams nobody watches (those are paused and
+cost nothing), how much of the total bandwidth the streams' targets use, what the server
+actually sent in the last second, and whether the budget is lowering streams to fit, with what
+they would send without it. When it lowers streams often, raise the total bandwidth (if the
+server's connection allows) or lower the per-stream bitrates.
+
 ### Roles
 
 Under the accounts, admins see **Roles**: every role with what it allows and how many accounts

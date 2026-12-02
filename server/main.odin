@@ -1702,6 +1702,8 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientVideoReceiverReport(pm, state, peerID, packet.payload)
 	case .ClientAdminSetVideoSettings:
 		MainRouterState_handleClientAdminSetVideoSettings(pm, state, peerID, packet.payload)
+	case .ClientAdminVideoLoad:
+		MainRouterState_handleClientAdminVideoLoad(pm, state, peerID, packet.payload)
 	case:
 		MainRouterState_sendProtocolError(pm, state, peerID, "Unsupported message type")
 	}
