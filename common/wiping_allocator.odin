@@ -159,20 +159,20 @@ wipingAllocatorRebind :: proc(v: any, wiping: ^WipingAllocator) {
 	}
 	ti := reflect.type_info_base(type_info_of(v.id))
 	#partial switch info in ti.variant {
-	case reflect.Type_Info_Struct:
+	case ^reflect.Type_Info_Struct:
 		for i in 0 ..< int(info.field_count) {
 			wipingAllocatorRebind(at(v.data, info.offsets[i], info.types[i]), wiping)
 		}
-	case reflect.Type_Info_Array:
+	case ^reflect.Type_Info_Array:
 		for i in 0 ..< info.count {
 			wipingAllocatorRebind(at(v.data, uintptr(i * info.elem_size), info.elem), wiping)
 		}
-	case reflect.Type_Info_Slice:
+	case ^reflect.Type_Info_Slice:
 		raw := (^mem.Raw_Slice)(v.data)
 		for i in 0 ..< raw.len {
 			wipingAllocatorRebind(at(raw.data, uintptr(i * info.elem_size), info.elem), wiping)
 		}
-	case reflect.Type_Info_Dynamic_Array:
+	case ^reflect.Type_Info_Dynamic_Array:
 		raw := (^mem.Raw_Dynamic_Array)(v.data)
 		if isWiping(raw.allocator, wiping) {
 			raw.allocator = wiping.backing
@@ -180,7 +180,7 @@ wipingAllocatorRebind :: proc(v: any, wiping: ^WipingAllocator) {
 		for i in 0 ..< raw.len {
 			wipingAllocatorRebind(at(raw.data, uintptr(i * info.elem_size), info.elem), wiping)
 		}
-	case reflect.Type_Info_Map:
+	case ^reflect.Type_Info_Map:
 		// The map itself only: no secret payload decodes a map of owned values.
 		raw := (^runtime.Raw_Map)(v.data)
 		if isWiping(raw.allocator, wiping) {

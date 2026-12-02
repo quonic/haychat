@@ -857,7 +857,7 @@ VoiceEngine_wipeKeys :: proc(engine: ^VoiceEngine) {
 // `media.role`, whose standard value is "Communication", while the WASAPI backend
 // (src/audio/wasapi/SDL_wasapi.c, WASAPI_PrepDevice) compares it with "Communications" to
 // choose AudioCategory_Communications. That WASAPI code is under `#if 0` from SDL 3.4.0
-// through 3.4.18 (which we ship) and main, because a category broke some USB microphones,
+// through 3.4.20 (which we ship), because a category broke some USB microphones,
 // so on Windows the role does nothing yet; it is passed so the category applies once SDL
 // turns the code back on (#172, docs/plan/2026-11-25-wasapi-communications-capture.md).
 voiceSDLStreamRole :: proc(os: runtime.Odin_OS_Type) -> cstring {

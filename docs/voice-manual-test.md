@@ -394,7 +394,7 @@ the DLLs copied as the README says.
 
 Whether Windows' own echo cancellation and noise suppression (the communications category,
 Voice Clarity) can replace or must stay out of the way of HayChat's is measured with
-`dev/tools/wasapi-probe`, not with the client: SDL 3.4.18 does not pass the category on
+`dev/tools/wasapi-probe`, not with the client: SDL 3.4.20 does not pass the category on
 (#172). The steps are the Desktop Checklist in
 [plan/2026-11-25-wasapi-communications-capture.md](plan/2026-11-25-wasapi-communications-capture.md#desktop-checklist);
 run them on desktop Windows 10 or 11 with a real microphone and speakers, and report on #172.

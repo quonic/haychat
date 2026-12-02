@@ -83,20 +83,21 @@ These parts of `base` and `core` come from other projects and reach HayChat bina
 optimiser inlines or drops much of it, so not every routine below is in every binary; the
 notices are kept for all of them.
 
-| Code                                | Origin                                      | Licence                        | Required in binaries                                                 |
-| ----------------------------------- | ------------------------------------------- | ------------------------------ | -------------------------------------------------------------------- |
-| `runtime.fixuint`, `runtime.fixint` | LLVM compiler-rt                            | Apache-2.0 WITH LLVM-exception | nothing (LLVM exception); text in `licenses/compiler-rt-LICENSE.txt` |
-| `core:math` rounding                | Go (`src/math/floor.go`)                    | BSD-3-Clause                   | the notice ([Go](#go-bsd-3-clause))                                  |
-| `core:math` elementary functions    | fdlibm (Sun Microsystems), via FreeBSD msun | fdlibm notice                  | the notice ([fdlibm](#fdlibm))                                       |
-| `core:math` gamma, sine and cosine  | Cephes Math Library (Stephen L. Moshier)    | Cephes terms                   | none stated ([Cephes](#cephes))                                      |
-| `core:unicode` tables               | Unicode Character Database                  | Unicode License V3             | the notice ([Unicode](#unicode-license-v3))                          |
-| `core:crypto` field arithmetic      | fiat-crypto                                 | BSD-1-Clause                   | nothing (source only) ([fiat-crypto](#fiat-crypto-bsd-1-clause))     |
-| `core:crypto` constant-time helpers | BearSSL (Thomas Pornin)                     | BSD-style, source clause only  | nothing (source only) ([BearSSL](#bearssl))                          |
-| `core:strconv` float parsing        | fast_float, ffc.h                           | BSL-1.0                        | nothing for object code                                              |
-| `core:strconv` float printing       | Żmij (Victor Zverovich)                     | BSL-1.0                        | nothing for object code                                              |
-| `core:hash` CRC-64 (server)         | Mark Adler                                  | zlib                           | nothing                                                              |
-| `core:math/big`                     | LibTomMath; BPSW test by Thomas R. Nicely   | public domain                  | nothing                                                              |
-| ChaCha20 SIMD, SHA-256 (Intel SHA)  | Ted Krovetz; Jeffrey Walton                 | public domain                  | nothing                                                              |
+| Code                                         | Origin                                            | Licence                        | Required in binaries                                                 |
+| -------------------------------------------- | ------------------------------------------------- | ------------------------------ | -------------------------------------------------------------------- |
+| `runtime.fixuint`, `runtime.fixint`          | LLVM compiler-rt                                  | Apache-2.0 WITH LLVM-exception | nothing (LLVM exception); text in `licenses/compiler-rt-LICENSE.txt` |
+| `core:math` rounding                         | Go (`src/math/floor.go`)                          | BSD-3-Clause                   | the notice ([Go](#go-bsd-3-clause))                                  |
+| `core:math` elementary functions             | fdlibm (Sun Microsystems), via FreeBSD msun       | fdlibm notice                  | the notice ([fdlibm](#fdlibm))                                       |
+| `core:math` gamma, sine and cosine           | Cephes Math Library (Stephen L. Moshier)          | Cephes terms                   | none stated ([Cephes](#cephes))                                      |
+| `core:unicode` tables                        | Unicode Character Database                        | Unicode License V3             | the notice ([Unicode](#unicode-license-v3))                          |
+| `core:crypto` field arithmetic               | fiat-crypto                                       | BSD-1-Clause                   | nothing (source only) ([fiat-crypto](#fiat-crypto-bsd-1-clause))     |
+| `core:crypto` constant-time helpers          | BearSSL (Thomas Pornin)                           | BSD-style, source clause only  | nothing (source only) ([BearSSL](#bearssl))                          |
+| `core:strconv` float parsing                 | fast_float, ffc.h                                 | BSL-1.0                        | nothing for object code                                              |
+| `core:strconv` float printing                | Żmij (Victor Zverovich)                           | BSL-1.0                        | nothing for object code                                              |
+| `core:hash` CRC-64 (server)                  | Mark Adler                                        | zlib                           | nothing                                                              |
+| `core:math/big`                              | LibTomMath; BPSW test by Thomas R. Nicely         | public domain                  | nothing                                                              |
+| ChaCha20 SIMD, SHA-1 and SHA-256 (Intel SHA) | Ted Krovetz; Jeffrey Walton                       | public domain                  | nothing                                                              |
+| `core:slice` sorting                         | blitsort, quadsort, fluxsort (Igor van den Hoven) | public domain (Unlicense)      | nothing                                                              |
 
 ### odin-postgresql, `pg` (server)
 
@@ -124,8 +125,8 @@ notices are kept for all of them.
 
 ### Third-Party Code in SDL3 (Windows client, inside `SDL3.dll`)
 
-`SDL3.dll` is SDL 3.4.18, the version in the pinned Odin `vendor/sdl3`. SDL compiles these
-parts of other projects into it (read from SDL 3.4.18's source and `VisualC/SDL/SDL.vcxproj`,
+`SDL3.dll` is SDL 3.4.20, the version in the pinned Odin `vendor/sdl3`. SDL compiles these
+parts of other projects into it (read from SDL 3.4.20's source and `VisualC/SDL/SDL.vcxproj`,
 the project SDL builds its Windows release with). The licence texts SDL keeps beside them are
 copied unchanged into this repository's `deploy/licenses/`.
 
