@@ -68,7 +68,7 @@ set -euo pipefail
 # the new hash here.
 SDL3_TTF_DLL_SHA256=95a20af07f194f057b6e778bee0ce608d3c90c3dbd64a4b5120dc4879f43a6be
 
-# THIRD_PARTY_NOTICES.md lists the third-party code inside SDL3.dll (SDL 3.4.18: HIDAPI,
+# THIRD_PARTY_NOTICES.md lists the third-party code inside SDL3.dll (SDL 3.4.20: HIDAPI,
 # yuv2rgb, fdlibm and others), read from that SDL's source and the VisualC/SDL/SDL.vcxproj
 # that builds the release DLL. A new SDL may bundle other code, so a change of the DLL's hash
 # fails --check-licences until someone re-checks that list and the licence texts in
@@ -77,7 +77,7 @@ SDL3_TTF_DLL_SHA256=95a20af07f194f057b6e778bee0ce608d3c90c3dbd64a4b5120dc4879f43
 # role (voiceSDLStreamRole) does nothing on Windows; once it is live, SDL's capture gets
 # Windows' communications processing and the in-app noise suppression and echo canceller must
 # not run on top of it (docs/plan/2026-11-25-wasapi-communications-capture.md).
-SDL3_DLL_SHA256=2b4b128d8d510cc2d442693cf848c050d700d43dc667afe9e5fd82b0570d667e
+SDL3_DLL_SHA256=66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40
 FREETYPE_CREDIT="Portions of this software are copyright © 2023 The FreeType Project"
 TWEMOJI_CREDIT="Twemoji by Twitter, Inc. and contributors"
 

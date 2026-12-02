@@ -599,10 +599,11 @@ encodeBytesToHex :: proc(data: []u8) -> string {
 }
 
 decodeHexIntoBuffer :: proc(hexValue: string, dst: []u8) -> bool {
-	// decode allocates its output even when the input turns out to be invalid hex.
-	decoded, ok := encoding_hex.decode(transmute([]u8)hexValue)
+	// decode frees its output itself and returns nil on any error, so the delete is safe.
+	// dst stays untouched unless the whole value is valid hex of exactly its length.
+	decoded, decodeErr := encoding_hex.decode(transmute([]u8)hexValue)
 	defer delete(decoded)
-	if !ok {
+	if decodeErr != nil {
 		return false
 	}
 

@@ -881,7 +881,7 @@ osBuild :: proc() -> (major, minor, build: u32) {
 }
 
 PROBE_SETUPS := [?]StreamSetup {
-	{label = "Other (what SDL 3.4.18 sets today)", category = .Other},
+	{label = "Other (what SDL 3.4.20 sets today)", category = .Other},
 	{label = "Other + RAW (SDL_HINT_AUDIO_DEVICE_RAW_STREAM)", category = .Other, raw = true},
 	{label = "Communications", category = .Communications},
 	{label = "Communications + RAW", category = .Communications, raw = true},
