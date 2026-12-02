@@ -84,6 +84,7 @@ version below therefore needs clients and servers rebuilt together.
 | 34 | Rejecting a key envelope that does not open (#78, [below](#rejecting-a-key-envelope-protocol-34)): `ClientRejectRoomKeyEnvelope{envelopeId}` (wire value 229) and the refusal "Too many room key rejections". A client keeps another member's chain key only after a message of the chain opens with it, and rejects a copy that does not; the server then stores the next forward. A wrap stored before the recipient's current encryption key no longer counts as held. No schema migration and no envelope layout change |
 | 35 | Repairing a damaged member log (#196, [below](#repairing-a-damaged-member-log-protocol-35)): `ClientAdminRoomLogStatus{roomId}`, `ServerAdminRoomLogStatus{roomId, rooms, checkedRooms, damagedRooms}` and `ClientAdminTruncateRoomLog{roomId, toVersion}` (wire values 230 to 232), `RoomLogStatus` (with a `RoomLogError` as a number), `AdminAction.TruncateRoomLog` (12) and `ServerAdminActionResult.roomId`. Admins see which encrypted rooms' logs do not replay and why, and truncate one to the last version that does; clients fail a room whose head goes below the version they verified. No schema migration |
 | 36 | Video wire (#89 V-A, [below](#video-protocol-36)): the transport key schedule `"haychat transport v4"` (eight keys, adding the video channel's pair), ENet channel 3 video datagrams (kind `0x02`) and fragments (`common/video_wire.odin`), the video frame seal (`common/video_e2ee.odin`), `ClientVideoStart` … `ServerVideoSettings` (wire values 233 to 244; reserved in V-A, live since V-B #205 with no wire change: the server relays channel 3 and handles every video control message, and schema migration 20 stores the admin's video settings), `RoomPermission.ShareCamera` (5) and `ShareScreen` (6) in the default everyone grant (schema migration 19 adds both to every room), `AdminAction.SetVideoSettings` (13) and `ServerAuthSuccess.video` (the stored video settings since migration 20) |
+| 37 | The server's video load for admins (#237, in [Video](#video-protocol-36)): `ClientAdminVideoLoad` and `ServerAdminVideoLoad{load}` (wire values 245 and 246) with `VideoLoad` |
 
 Wire values 120 and 121 (`ClientStoreFile`, `ServerStoreFileResponse`) are retired placeholders
 (#31): no client sent them, and the server answers `ClientStoreFile` with "Unsupported message
@@ -1190,7 +1191,7 @@ camera and one screen stream.
   without SEALED ‖ layer ‖ version ‖ keyId` (128 bytes). A changed kind, codec, layer, flag,
   frame number, timestamp or stream run fails to open. The server still sees frame sizes,
   keyframes, layers and timing.
-- **Control messages** (CBOR, wire values 233 to 244):
+- **Control messages** (CBOR, wire values 233 to 244; 245 and 246 since protocol 37, below):
   `ClientVideoStart{roomId, kind, streamSessionId, codec, width, height, fps, temporalLayers}`,
   `ClientVideoStop{roomId, kind}`, `ServerVideoStartRejected{roomId, kind, reason}`,
   `ServerVideoStreams{roomId, streams: [{userId, kind, streamSessionId, codec, width, height,
@@ -1271,6 +1272,21 @@ camera and one screen stream.
   watched stream is scaled by one factor, never below its floor (camera 150 kbps, screen 300 kbps,
   or the kind's cap if lower). A sender hears a new `ServerVideoBitrate` when its target moves by
   more than 10%, `paused` flips or the caps change, at most once per 500 ms per stream.
+- **The admin's video load** (protocol 37, #237).
+  `ClientAdminVideoLoad{}` asks for the server's video load right now; the server answers the
+  asking session alone with `ServerAdminVideoLoad{load}`, `VideoLoad{rooms, cameraStreams,
+  screenStreams, pausedStreams, viewers, maxTotalKbps, demandKbps, allocatedKbps, scaledStreams,
+  floorStreams, measuredKbps}`: the rooms with streams, the streams of each kind, those no viewer
+  watches at Low or Full (paused, outside the budget), the forwarded (stream, viewer) pairs, the
+  budget, `Σ target × viewers` before (`demandKbps`) and after (`allocatedKbps`) the budget
+  scaled the targets, the streams the budget lowered and how many of them sit at their floor,
+  and the video bytes the relay sent in the last second the router measured, in kbps. Only
+  admins may ask (refused with "Admin permission required"); the answer comes from the router's
+  memory, so the check is the session's permissions, which a role change made from a client
+  updates at once and one made in SQL at the next sign-in. A client checks the counts are
+  consistent (`common.videoLoadIsValid`) and treats anything else as a protocol error. HayChat
+  clients ask when Server settings opens on an admin's server and every 2 seconds while it stays
+  open.
 - **What the relay forwards.** Per datagram: a known peer in a room with streams, its packet and
   byte buckets (`HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND`, `HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION`,
   each with one second's burst), the video key and replay window, a fragment that decodes, names

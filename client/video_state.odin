@@ -1055,6 +1055,8 @@ State_videoForgetWants :: proc(state: ^State) {
 // The frame loop and the harness call this: finishes a portal open, ends streams whose source
 // stopped, and sends debounced subscriptions.
 State_videoTick :: proc(state: ^State) {
+	// Admin → Video's load (#237), while Server settings is open on an admin's server.
+	State_videoLoadTick(state)
 	for kind in common.VideoStreamKind {
 		local := &state.video.local[kind]
 		if opener := local.opener; opener != nil && sync.atomic_load(&opener.done) {
@@ -1103,15 +1105,18 @@ State_videoTick :: proc(state: ^State) {
 	State_videoFlushSubscriptions(state)
 }
 
-// How long until State_videoTick has work (a debounced subscription), or -1.
+// How long until State_videoTick has work (a debounced subscription, a local stream, or
+// Admin → Video's load), or -1.
 State_videoNextDeadlineMS :: proc(state: ^State) -> i64 {
+	// Admin → Video's load refresh (#237) needs no voice session.
+	wait := State_videoLoadNextDeadlineMS(state)
 	if state.video.session == nil {
-		return -1
+		return wait
 	}
-	wait := i64(-1)
 	for kind in common.VideoStreamKind {
 		if state.video.local[kind].sender != nil || state.video.local[kind].opener != nil {
-			wait = VIDEO_RECEIVE_POLL_MS * 10
+			poll := i64(VIDEO_RECEIVE_POLL_MS * 10)
+			wait = wait < 0 ? poll : min(wait, poll)
 		}
 	}
 	nowMS := State_videoNowMS(state)

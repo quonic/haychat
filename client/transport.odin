@@ -172,6 +172,8 @@ ClientTransportRuntimeEventKind :: enum {
 	VideoKeyframeRequested,
 	VideoBitrateReceived,
 	VideoSettingsChanged,
+	// Protocol 37 (#237, video_load.odin): ServerAdminVideoLoad in videoLoad.
+	VideoLoadReceived,
 }
 
 ClientTransportRuntimeEvent :: struct {
@@ -300,6 +302,8 @@ ClientTransportRuntimeEvent :: struct {
 	videoKind:                 common.VideoStreamKind,
 	videoBitrate:              common.ServerVideoBitratePayload,
 	videoSettings:             common.VideoSettings,
+	// Protocol 37.
+	videoLoad:                 common.VideoLoad,
 }
 
 ClientServerTransport :: struct {
@@ -1842,6 +1846,23 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				kind = .VideoSettingsChanged,
 				serverID = transport.serverID,
 				videoSettings = payload.settings,
+			},
+			true
+
+	case .ServerAdminVideoLoad:
+		payload: common.ServerAdminVideoLoadPayload
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil ||
+		   !common.videoLoadIsValid(payload.load) {
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid video load payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .VideoLoadReceived,
+				serverID = transport.serverID,
+				videoLoad = payload.load,
 			},
 			true
 

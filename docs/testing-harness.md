@@ -589,6 +589,7 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video-viewing ROOM_ID` | The room the main pane would show (0: none, such as a direct conversation). While it is not the voice room every subscription is sent as `paused` (V11), 500 ms after the change; the GUI's call area (V-E) calls the same action. |
 | `video-stats` | See [Video Stats](#video-stats). |
 | `video-settings [KEY=VALUE...]` | The server's video settings as this client last heard them (`settings`: `cameraEnabled`, `screenEnabled`, `maxStreamsPerRoom`, `maxStreamsPerServer`, `maxTotalKbps`, and per kind `maxKbps`, `maxWidth`, `maxHeight`, `maxFps`). With changes it sends the whole settings as an admin (`ClientAdminSetVideoSettings`): keys `camera`, `screen` (`on`/`off`), `room-streams`, `server-streams`, `total-kbps`, `camera-kbps`, `camera-width`, `camera-height`, `camera-fps`, `screen-kbps`, `screen-width`, `screen-height`, `screen-fps`. Values outside the server's bounds are an `ok:false` result; the answer is `admin_result` `video-settings`, and every session gets `video_settings`. A non-admin gets `protocol_error "Admin permission required"`. |
+| `video-load` | Asks for the server's video load as an admin (`ClientAdminVideoLoad`, protocol 37): `ok` at once, then `video_load`. A non-admin gets `protocol_error "Admin permission required"`. |
 | `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. |
 | `video-loss FRACTION` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened; see [Video Loss Injection](#video-loss-injection). |
 
@@ -602,6 +603,7 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video_bitrate` | `{"event":"video_bitrate","serverID":1,"roomID":2,"kind":"camera","targetKbps":1500,"maxWidth":1280,"maxHeight":720,"maxFps":30,"paused":false}`: the server's target and caps for this client's stream; the first one lets it send. |
 | `video_keyframe_request` | `{"event":"video_keyframe_request","serverID":1,"roomID":2,"kind":"screen"}`: a viewer needs a keyframe (coalesced by the server to one per stream every 500 ms); the encoder makes the next frame one. |
 | `video_settings` | `{"event":"video_settings","serverID":1,"settings":{…}}`: the server's settings changed (the same shape as `video-settings`). |
+| `video_load` | `{"event":"video_load","serverID":1,"load":{"rooms":1,"cameraStreams":1,"screenStreams":1,"pausedStreams":0,"viewers":2,"maxTotalKbps":600,"demandKbps":4500,"allocatedKbps":600,"scaledStreams":2,"floorStreams":0,"measuredKbps":540}}`: the answer to `video-load` (`common.VideoLoad`): streams of each kind and the rooms they are in, paused streams (no viewer at Low or Full), forwarded viewers, the budget, the targets' egress before and after the budget, the streams it lowered (and those at their floor), and what the relay sent in the last second. |
 
 ### Video Stats
 
@@ -650,19 +652,20 @@ normal build compiles none of it.
 
 ### Video Proof
 
-`dev/video-proof.sh` (`./dev.sh live --video`, and `--all`) drives headless clients through a
-real server with a 640x360@15 pattern camera and screen: B receives A's camera at Low without
-asking (base layer only, increasing pattern numbers, no decode error) and every layer at Full;
-A's screen reaches B only after `video-watch`, from a keyframe; under 5 % injected loss B keeps
-decoding, its layer falls to the base, the server coalesces its keyframe requests, and its layer
-is back at the top about 12 s after the loss stops; as an admin A refuses a second stream at one
-per room, ends the camera by turning camera video off, lowers the camera bitrate (the target
-reaches A and its sent rate follows within seconds: from a few hundred kbps to under 100), scales both
-targets into a 600 kbps budget and pauses the screen nobody watches; taking `share-screen` from
-the room ends B's share and refuses a new one; A leaving voice empties B's list; and in an
-encrypted room A's camera opens for B and C, frames with a forged header fail to open at both,
-and after A removes C only B keeps decoding. It restores the server's video settings, also after
-a failure, and takes about 60 s. `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and
+`dev/video-proof.sh` (`./dev.sh live --video`, and `--all`) drives headless clients through a real
+server with a 640x360@15 pattern camera and screen: B receives A's camera at Low without asking
+(base layer only, increasing pattern numbers, no decode error) and every layer at Full; A's screen
+reaches B only after `video-watch`, from a keyframe; under 5 % injected loss B keeps decoding, its
+layer falls to the base, the server coalesces its keyframe requests, and its layer is back at the
+top about 12 s after the loss stops; as an admin A refuses a second stream at one per room, ends the
+camera by turning camera video off, lowers the camera bitrate (the target reaches A and its sent
+rate follows within seconds: from a few hundred kbps to under 100), scales both targets into a 600
+kbps budget (and `video-load` shows A both streams lowered, the budget in use and measured egress,
+while B, no admin, is refused) and pauses the screen nobody watches; taking `share-screen` from the
+room ends B's share and refuses a new one; A leaving voice empties B's list; and in an encrypted
+room A's camera opens for B and C, frames with a forged header fail to open at both, and after A
+removes C only B keeps decoding. It restores the server's video settings, also after a failure, and
+takes about 60 s. `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and
 `HAYCHAT_VIDEO_PROOF_LOSS` sets the injected loss.
 
 ### Video Measurements
@@ -1524,7 +1527,9 @@ on", "Share screen", "Sharing"); on X11 and Windows **Share screen** opens a mon
 Settings → Video is `settings-tab 2`, and Server settings → Admin → Video's controls are
 `admin-video-camera`, `admin-video-screen`, `admin-video-field SERVER FIELD` (the
 `VideoAdminField` value, 0 Streams per room … 10 Screen frames per second), `admin-video-save`
-and `admin-video-revert`; "Saved." follows the server's answer. Give the window
+and `admin-video-revert`; "Saved." follows the server's answer. **Current load** below them
+(protocol 37, #237) is plain text ("Streams", "Viewers", "Budget in use", "Sent" and a sentence
+on scaling), asked for when Server settings opens and every 2 s while it stays open. Give the window
 `SDL_CAMERA_DRIVER=dummy` so Settings → Video lists no real camera.
 
 ```text

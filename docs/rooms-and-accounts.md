@@ -244,8 +244,9 @@ below in the database for every request, in the same statement as the change.
   running senders within a second; lower stream limits refuse only new starts. The settings are
   stored in the database; a change made there with SQL applies at the next server start. The
   operator's `HAYCHAT_VIDEO_*` variables ([server-configuration.md](server-configuration.md))
-  cap what the admin settings can allow. The Admin section's Video controls come with the video
-  UI (V-E).
+  cap what the admin settings can allow. Admins see the server's current video load (streams,
+  viewers, the bandwidth in use against the total, and whether the total lowers streams) under
+  the Video settings (protocol 37, #237); nobody else can ask for it.
 
 ## Roles and Permissions
 

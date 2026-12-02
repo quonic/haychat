@@ -338,6 +338,8 @@ HeadlessEventKind :: enum {
 	VideoBitrate,
 	VideoKeyframeRequest,
 	VideoSettings,
+	// Protocol 37 (#237): the server's video load, for admins.
+	VideoLoad,
 }
 
 HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
@@ -409,6 +411,7 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.VideoBitrate   = "video_bitrate",
 	.VideoKeyframeRequest = "video_keyframe_request",
 	.VideoSettings  = "video_settings",
+	.VideoLoad      = "video_load",
 }
 
 headlessEventKindFromName :: proc(name: string) -> (HeadlessEventKind, bool) {
@@ -1347,7 +1350,8 @@ headlessRenderRuntimeEvent :: proc(
 	     .VideoStreamEnded,
 	     .VideoKeyframeRequested,
 	     .VideoBitrateReceived,
-	     .VideoSettingsChanged:
+	     .VideoSettingsChanged,
+	     .VideoLoadReceived:
 		return headlessRenderVideoEvent(event, allocator)
 	case .RoomChatReceived:
 		// The harness prints room messages after State opened them (headlessWriteRoomChat).
@@ -2187,6 +2191,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"the server's video settings; with changes (camera|screen=on|off, room-streams, " +
 		"server-streams, total-kbps, camera-|screen-kbps|width|height|fps) admins set them " +
 		"(admin_result video-settings, then video_settings)", headlessCommandVideoSettings},
+	{"video-load", 0, 0, .None, "video-load",
+		"asks for the server's video load (admins): video_load with its streams, viewers, " +
+		"budget in use, scaling and measured egress", headlessCommandVideoLoad},
 	{"video-forge", 2, 0, .None, "video-forge camera|screen COUNT",
 		"the next COUNT frames of that stream go out with a clear header field changed after " +
 		"sealing (encrypted rooms: receivers must fail to open them)", headlessCommandVideoForge},

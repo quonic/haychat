@@ -21,7 +21,9 @@ set -euo pipefail
 #   4. limits (video-settings as an admin, restored on exit, also after a failure): one stream per
 #      room refuses a second start; turning camera video off ends the camera stream; a lower
 #      camera bitrate reaches A as video_bitrate and A's sent bitrate follows; a small total
-#      budget scales the targets, and a stream nobody watches is paused.
+#      budget scales the targets (and the admin's video-load shows the two streams, the
+#      scaling and measured egress, while B, no admin, is refused), and a stream nobody watches
+#      is paused.
 #   5. permissions: taking ShareScreen from the room's everyone grants ends the running share and
 #      refuses a new one; the grant comes back.
 #   6. leaving voice: A leaves; B's stream list empties.
@@ -409,6 +411,29 @@ budget_camera=$(local_stats a camera)
 	fail "[4] the targets exceed the 600 kbps budget: $budget $budget_camera"
 echo "==> [video] 4. at 600 kbps total: camera $(json_number "$budget_camera" targetKbps)," \
 	"screen $(json_number "$budget" targetKbps) kbps"
+# The admin's load (protocol 37, #237): both streams watched, lowered to fit the budget, and
+# video on the wire; B, no admin, is refused.
+astart=$(lines a)
+expect_ok a video-load
+load_line=$(wait_for_match a '^\{"event":"video_load",' "$astart") || fail "[4] A got no video_load"
+echo "    a< $load_line"
+(($(json_number "$load_line" cameraStreams) == 1 &&
+	$(json_number "$load_line" screenStreams) == 1 &&
+	$(json_number "$load_line" pausedStreams) == 0 &&
+	$(json_number "$load_line" viewers) == 2 &&
+	$(json_number "$load_line" maxTotalKbps) == 600)) ||
+	fail "[4] the video load does not list the two watched streams: $load_line"
+(($(json_number "$load_line" scaledStreams) >= 1 &&
+	$(json_number "$load_line" allocatedKbps) <= 600 &&
+	$(json_number "$load_line" demandKbps) > 600)) ||
+	fail "[4] the video load does not show the budget scaling: $load_line"
+(($(json_number "$load_line" measuredKbps) > 0)) ||
+	fail "[4] the video load measured no egress: $load_line"
+bstart=$(lines b)
+expect_ok b video-load
+expect_event b '^\{"event":"protocol_error",.*"message":"Admin permission required"' "$bstart" \
+	"B's video-load was not refused"
+echo "==> [video] 4. the admin's video load shows the streams, the scaling and the egress"
 astart=$(lines a)
 expect_ok b video-unwatch "$user_a" screen
 expect_event a '^\{"event":"video_bitrate",.*"kind":"screen",.*"paused":true\}' "$astart" \

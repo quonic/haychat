@@ -9,7 +9,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 36
+protocolVersion: ProtocolVersion = 37
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -516,6 +516,9 @@ MessageType :: enum {
 	ClientVideoReceiverReport, // ClientVideoReceiverReportPayload: what I received, each second
 	ClientAdminSetVideoSettings, // ClientAdminSetVideoSettingsPayload: admins
 	ServerVideoSettings, // ServerVideoSettingsPayload: the settings changed, to every session
+	// Protocol 37 (#237): the server's current video load, admins only.
+	ClientAdminVideoLoad, // ClientAdminVideoLoadPayload: admins ask for it
+	ServerAdminVideoLoad, // ServerAdminVideoLoadPayload: the answer, to the asking session
 }
 
 // Room types on the wire since protocol 14 (RoomSummary.roomType, ClientCreateRoom,
