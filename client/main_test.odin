@@ -2,6 +2,8 @@
 package client
 
 import "../common"
+import "core:crypto/ecdh"
+import "core:crypto/mlkem"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:os"
@@ -45,14 +47,23 @@ buildServerHelloPacketBytes :: proc(
 		nickname                 = transport.nickname,
 		clientIdentityPublicKey  = transport.clientIdentityPublicKey,
 		clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
+		clientKemPublicKey       = transport.clientKemPublicKey,
+	}
+	// Protocol 38: the server encapsulates to the client's ML-KEM key; these tests do not
+	// compare the server's keys, so its secret is dropped.
+	kemCiphertext, _, kemOK := common.transportKemEncapsulate(clientHello.clientKemPublicKey)
+	if !kemOK {
+		return nil, false
 	}
 	serverHelloProof := common.buildServerHelloProof(
 		sessionID,
 		clientHello.nickname,
 		clientHello.clientIdentityPublicKey,
 		clientHello.clientEphemeralPublicKey,
+		clientHello.clientKemPublicKey,
 		serverIdentityPublicKey,
 		serverEphemeralPublicKey,
+		kemCiphertext,
 	)
 	serverHello, signOK := common.signServerHello(serverIdentityPrivateKey, serverHelloProof)
 	if !signOK {
@@ -126,12 +137,14 @@ buildEstablishedTransportPair :: proc(
 	clientKeys := common.deriveDirectionalTransportKeys(
 		.Client,
 		sessionID,
+		{},
 		clientSharedSecret,
 		transcriptHash,
 	)
 	serverKeys := common.deriveDirectionalTransportKeys(
 		.Server,
 		sessionID,
+		{},
 		serverSharedSecret,
 		transcriptHash,
 	)
@@ -1380,6 +1393,15 @@ testHandshakePacketsEstablishTransportAndPinServerKeyOnFirstUse :: proc(t: ^test
 		"expected the handshake to establish the transport",
 	)
 	testing.expect(t, transport.authenticatedUserID == 77, "expected the server's user ID")
+	// Protocol 38: both ephemeral private keys are cleared once the challenge derived the keys.
+	zeroKem: mlkem.Decapsulation_Key
+	zeroEphemeral: ecdh.Private_Key
+	testing.expect(
+		t,
+		transport.clientKemPrivateKey == zeroKem &&
+		transport.clientEphemeralPrivateKey == zeroEphemeral,
+		"expected the ML-KEM decapsulation key and the X25519 private key to be cleared",
+	)
 	expectedKey := common.identityPublicKeyToHex(serverPublicKey)
 	defer delete(expectedKey)
 	testing.expect(

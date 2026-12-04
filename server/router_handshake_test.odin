@@ -1,0 +1,139 @@
+package server
+
+import "../common"
+import "core:crypto/ecdh"
+import "core:encoding/cbor"
+import "core:fmt"
+import "core:sync"
+import "core:testing"
+
+// Transport v5 (protocol 38, #245): what the router refuses before a session has keys.
+
+// Reads the next message to the peer as a plaintext ServerProtocolError with this message,
+// followed by the peer's disconnect.
+@(private = "file")
+routerHandshakeExpectRefusal :: proc(h: ^RouterTestHarness, peerID: u32, expected: string) {
+	send := routerPollNetworkSend(h)
+	defer delete(send.data)
+	packet := routerDecodePacketBytes(send.data)
+	defer delete(packet.payload)
+	assert(
+		packet.messageType == .ServerProtocolError,
+		fmt.tprintf("expected a plaintext ServerProtocolError, got %v", packet.messageType),
+	)
+	payload: common.ProtocolErrorResponse
+	assert(cbor.unmarshal(packet.payload, &payload) == nil, "expected the error payload")
+	defer delete(payload.message)
+	assert(
+		payload.message == expected,
+		fmt.tprintf("expected the refusal %q, got %q", expected, payload.message),
+	)
+	disconnect := routerPollDisconnect(h)
+	assert(
+		disconnect.peerId == peerID,
+		fmt.tprintf("expected peer %d to be disconnected, got %d", peerID, disconnect.peerId),
+	)
+}
+
+// A hello whose ML-KEM key fails FIPS 203's modulus check is refused before ServerHello.
+@(test)
+testMainRouterRefusesMalformedKemKey :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	_, identityPublic, identityOK := common.generateIdentityKeyPair()
+	assert(identityOK, "expected a client identity key")
+	ephemeral, ephemeralPublic, ephemeralOK := common.generateKeyExchangeKeyPair()
+	assert(ephemeralOK, "expected a client ephemeral key")
+	defer ecdh.private_key_clear(&ephemeral)
+	hello := common.ClientHello {
+		version                  = common.protocolVersion,
+		nickname                 = "router-tester",
+		clientIdentityPublicKey  = identityPublic,
+		clientEphemeralPublicKey = ephemeralPublic,
+	}
+	for index in 0 ..< len(hello.clientKemPublicKey) {
+		hello.clientKemPublicKey[index] = 0xff
+	}
+	helloBytes, helloOK := common.buildPacketBytes(.ClientHello, hello)
+	assert(helloOK, "expected ClientHello to encode")
+	defer delete(helloBytes)
+
+	peerID := u32(1)
+	MainRouterState_handleNetworkDataReceived(
+		&h.pm,
+		&h.state,
+		NetworkDataReceived{peerId = peerID, channel = .Chat, data = helloBytes},
+	)
+	routerHandshakeExpectRefusal(&h, peerID, "Invalid key exchange key")
+	session, _ := MainRouterState_getPeerSession(&h.state, peerID)
+	assert(
+		session.transport.phase == .Failed && !session.isAuthenticated,
+		fmt.tprintf("expected the session to have failed, got phase %v", session.transport.phase),
+	)
+}
+
+// A peer without session keys cannot hand the router more than PRE_AUTH_PACKET_MAX_BYTES; the
+// router refuses it before decoding. An authenticated session's packets are not bound by it.
+@(test)
+testMainRouterBoundsPreAuthPackets :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	oversized := make([]u8, common.PRE_AUTH_PACKET_MAX_BYTES + 1)
+	defer delete(oversized)
+	peerID := u32(1)
+	MainRouterState_handleNetworkDataReceived(
+		&h.pm,
+		&h.state,
+		NetworkDataReceived{peerId = peerID, channel = .Chat, data = oversized},
+	)
+	routerHandshakeExpectRefusal(&h, peerID, "Handshake packet too large")
+
+	// A peer the router has never seen is held to the same bound.
+	unknownPeerID := u32(7)
+	h.state.connectedPeers[unknownPeerID] = true
+	MainRouterState_handleNetworkDataReceived(
+		&h.pm,
+		&h.state,
+		NetworkDataReceived{peerId = unknownPeerID, channel = .Chat, data = oversized},
+	)
+	routerHandshakeExpectRefusal(&h, unknownPeerID, "Handshake packet too large")
+
+	// After the handshake the same bytes reach the decoder (and fail as CBOR there).
+	authenticatedPeerID := u32(2)
+	h.state.connectedPeers[authenticatedPeerID] = true
+	MainRouterState_setPeerSession(&h.state, authenticatedPeerID, RouterPeerSession_init())
+	clientTransport := routerCompleteHandshake(&h, authenticatedPeerID)
+	defer common.TransportState_deinit(&clientTransport)
+	MainRouterState_handleNetworkDataReceived(
+		&h.pm,
+		&h.state,
+		NetworkDataReceived{peerId = authenticatedPeerID, channel = .Chat, data = oversized},
+	)
+	routerHandshakeExpectRefusalSealed(&h, authenticatedPeerID)
+}
+
+// The authenticated session's refusal is sealed; only its type and the disconnect matter here.
+@(private = "file")
+routerHandshakeExpectRefusalSealed :: proc(h: ^RouterTestHarness, peerID: u32) {
+	send := routerPollNetworkSend(h)
+	defer delete(send.data)
+	packet := routerDecodePacketBytes(send.data)
+	defer delete(packet.payload)
+	assert(
+		packet.messageType == .EncryptedPacket,
+		fmt.tprintf("expected a sealed refusal after auth, got %v", packet.messageType),
+	)
+	disconnect := routerPollDisconnect(h)
+	assert(
+		disconnect.peerId == peerID,
+		fmt.tprintf("expected peer %d to be disconnected, got %d", peerID, disconnect.peerId),
+	)
+}

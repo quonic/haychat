@@ -95,12 +95,14 @@ routerSecretWipeTestSession :: proc(
 	clientKeys := common.deriveDirectionalTransportKeys(
 		.Client,
 		sessionID,
+		{},
 		sharedSecret,
 		transcriptHash,
 	)
 	serverKeys := common.deriveDirectionalTransportKeys(
 		.Server,
 		sessionID,
+		{},
 		sharedSecret,
 		transcriptHash,
 	)

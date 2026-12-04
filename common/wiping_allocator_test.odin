@@ -281,13 +281,13 @@ testWipingAllocatorIsTransparentToTheContextAllocator :: proc(t: ^testing.T) {
 	TransportState_activate(
 		&client,
 		sessionID,
-		deriveDirectionalTransportKeys(.Client, sessionID, sharedSecret, transcriptHash),
+		deriveDirectionalTransportKeys(.Client, sessionID, {}, sharedSecret, transcriptHash),
 		.Trusted,
 	)
 	TransportState_activate(
 		&server,
 		sessionID,
-		deriveDirectionalTransportKeys(.Server, sessionID, sharedSecret, transcriptHash),
+		deriveDirectionalTransportKeys(.Server, sessionID, {}, sharedSecret, transcriptHash),
 		.Trusted,
 	)
 	defer TransportState_deinit(&client)

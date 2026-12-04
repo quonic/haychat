@@ -2,6 +2,7 @@ package server
 
 import "../common"
 import "core:crypto/ecdh"
+import "core:crypto/mlkem"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:os"
@@ -313,12 +314,18 @@ routerCompleteHandshake :: proc(
 		common.generateKeyExchangeKeyPair()
 	assert(clientEphemeralOK, "expected client ephemeral key generation to succeed")
 	defer ecdh.private_key_clear(&clientEphemeralPrivateKey)
+	clientKemPrivateKey := new(mlkem.Decapsulation_Key)
+	defer free(clientKemPrivateKey)
+	defer mlkem.decapsulation_key_clear(clientKemPrivateKey)
+	clientKemPublicKey, clientKemOK := common.generateTransportKemKeyPair(clientKemPrivateKey)
+	assert(clientKemOK, "expected client ML-KEM key generation to succeed")
 
 	clientHello := common.ClientHello {
 			version                  = common.protocolVersion,
 			nickname                 = nickname,
 			clientIdentityPublicKey  = clientPublicKey,
 			clientEphemeralPublicKey = clientEphemeralPublicKey,
+			clientKemPublicKey       = clientKemPublicKey,
 		}
 	clientHelloBytes, clientHelloOK := common.buildPacketBytes(.ClientHello, clientHello)
 	assert(clientHelloOK, "expected ClientHello packet encoding to succeed")
@@ -366,8 +373,10 @@ routerCompleteHandshake :: proc(
 		clientHello.nickname,
 		clientPublicKey,
 		clientEphemeralPublicKey,
+		clientKemPublicKey,
 		serverHello.serverIdentityPublicKey,
 		serverHello.serverEphemeralPublicKey,
+		serverHello.serverKemCiphertext,
 	)
 	clientAuthRequest, clientAuthRequestOK := common.signClientAuthRequest(
 		clientPrivateKey,
@@ -507,14 +516,21 @@ routerCompleteHandshake :: proc(
 		serverHello.serverEphemeralPublicKey,
 	)
 	assert(sharedSecretOK, "expected client shared secret derivation to succeed")
+	kemSharedSecret, kemSharedSecretOK := common.transportKemDecapsulate(
+		clientKemPrivateKey,
+		serverHello.serverKemCiphertext,
+	)
+	assert(kemSharedSecretOK, "expected client ML-KEM decapsulation to succeed")
 
 	serverHelloProof := common.buildServerHelloProof(
 		authChallenge.sessionID,
 		clientHello.nickname,
 		clientPublicKey,
 		clientEphemeralPublicKey,
+		clientKemPublicKey,
 		serverHello.serverIdentityPublicKey,
 		serverHello.serverEphemeralPublicKey,
+		serverHello.serverKemCiphertext,
 	)
 	transcriptHash, transcriptHashOK := common.deriveHandshakeTranscriptHash(
 		serverHelloProof,
@@ -525,6 +541,7 @@ routerCompleteHandshake :: proc(
 	clientKeys := common.deriveDirectionalTransportKeys(
 		.Client,
 		authChallenge.sessionID,
+		kemSharedSecret,
 		sharedSecret,
 		transcriptHash,
 	)
@@ -534,6 +551,14 @@ routerCompleteHandshake :: proc(
 	session, ok := MainRouterState_getPeerSession(&h.state, peerID)
 	assert(ok, "expected router peer session to exist")
 	assert(session.isAuthenticated, "expected router peer session to be authenticated")
+	// Protocol 38: the handshake's secrets are gone once the keys are derived.
+	zeroKemSecret: common.TransportKemSharedSecretBytes
+	zeroEphemeral: ecdh.Private_Key
+	assert(
+		session.kemSharedSecret == zeroKemSecret &&
+		session.serverEphemeralPrivateKey == zeroEphemeral,
+		"expected the router to clear the ML-KEM secret and the X25519 private key after auth",
+	)
 	zeroSend: common.ChannelSendState
 	zeroReceive: common.VoiceReceiveState
 	assert(
