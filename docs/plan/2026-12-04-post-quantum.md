@@ -1,5 +1,27 @@
 # HayChat: post-quantum key agreement (2026-12-04)
 
+> **Status (2026-12-04).** This is the design as written before the round; it is a historical
+> record and is not kept up to date. Every package has merged: Q0 baseline #244 (PR #250, no
+> protocol change), Q1 hybrid transport #245 (PR #251, protocol 38), Q2 key bundle v2 #246
+> (PR #252, protocol 39, migration 21; PQ6's fallback: the key store pins the ML-KEM key's
+> SHA-256), Q3 envelope v2 #247 (PR #253, protocol 40, migration 22), and Q4 measurements and
+> docs #248 (its pull request, no protocol change). Budgets (7.1), Linux workstation only
+> (Windows was not measured; runepad-win was off): handshake CPU +72 µs client, +30 µs server,
+> met; connect time unchanged, met; direct message seal +91 µs and open +40 µs, met; a
+> 50-message history page +2.0 ms to open, met (its live load grew by 12 to 14 ms, from 27.9 to
+> about 41 ms p50, mostly the 2.8 KB envelopes on the wire); a 100-wrap seal 7.6 to 7.8 ms, met (sealing stays on
+> the UI thread); what one recipient downloads per chain or voice key 0.92 × v1 at 100 wraps
+> but 2.0 × at 10 and 3.2 × at 2, **missed for small rooms and accepted by the lead** (one
+> ML-KEM ciphertext outweighs a whole small v1 envelope, as section 2's table predicted);
+> encrypted voice join unchanged, met; key store save with 1000 pins 6.3 ms, met. The numbers
+> are in `docs/e2ee-measurements.md` (After (protocol 40)). Section 10's follow-ups, and those
+> the packages found (a per-address limit on `ClientHello`, the sign-in refetch of every pinned
+> bundle, the "key problem" shown for contacts who have not updated, Windows measurements), are
+> filed as issues from the list in Q4's pull request. The behaviour as built is described in
+> `docs/protocol.md` (Transport Encryption, Encryption key bundle version 2, Sealed envelope
+> version 2), `docs/plan/e2ee-design.md` (sections 1, 2.2, 3.3, 4.1), `client/AGENTS.md`,
+> `server/AGENTS.md` and `docs/user-guide.md` (Encryption Keys).
+
 `main` is at protocol 37 and schema migration 20. Every key agreement in HayChat is X25519: the
 transport handshake (`common/auth.odin`) and the key wrap of every end-to-end encrypted envelope
 (`common/e2ee.odin`, design `docs/plan/e2ee-design.md` 4.1). This document adds ML-KEM-768

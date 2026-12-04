@@ -31,10 +31,13 @@ What works today:
 > [!IMPORTANT]
 > Messages are encrypted between your computer and the server. Direct messages are also
 > **end-to-end encrypted** when both of you can receive encrypted messages (a 🔒 on each
-> message); room messages are **not**: the server stores them in plain text, and the maintainer
-> can read them, like any direct message marked "Unencrypted". Do not send anything in a room
-> you would not want the maintainer to see. Every message is signed by its sender, so the
-> server cannot make one up in your name.
+> message), and so are encrypted rooms (a 🔒 before the room's name). Other rooms are **not**:
+> the server stores their messages in plain text, and the maintainer can read them, like any
+> direct message marked "Unencrypted". Do not send anything in such a room you would not want
+> the maintainer to see. Every message is signed by its sender, so the server cannot make one
+> up in your name. End-to-end encryption and the connection also resist future quantum
+> computers; someone who has not updated their client yet cannot get encrypted messages until
+> they do (see [Encryption keys](user-guide.md#encryption-keys)).
 
 ## Getting the Client
 

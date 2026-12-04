@@ -115,7 +115,11 @@ Public room cannot be encrypted, and the choice never changes afterwards. Since 
 (schema migration 8) its messages are end-to-end encrypted with each sender's chain key, which
 only the members its signed member list names receive (see
 [protocol.md](protocol.md#sender-chains-in-encrypted-rooms-protocol-19)); the server refuses
-plaintext there and never stores anything readable in one. It takes no voice yet.
+plaintext there and never stores anything readable in one. Its voice and video are end-to-end
+encrypted too (protocols 21 and 36). Since protocol 40 the keys are sealed with ML-KEM-768 and
+X25519 together, only to members whose client has published a post-quantum key: a member who
+has not signed in with an updated client since protocol 39 gets no keys for new messages, and
+asks for them once it has (see [protocol.md](protocol.md#sealed-envelope-version-2-protocol-40)).
 
 What an encrypted room adds is a **signed member list**. The server's `room_members` still
 decides who may send and read history, but the clients decide who the room's keys will go to,

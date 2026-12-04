@@ -4,6 +4,10 @@
 **Base:** `main` at `8fcc63b`
 **Status:** Design. Nothing is implemented. Every open question was decided by the maintainer on
 2026-11-14 (section 10).
+**Post-quantum (2026-12-04):** the transport (protocol 38), the key bundle (protocol 39) and the
+sealed envelope (protocol 40) are hybrid X25519 + ML-KEM-768 since round #243; signatures stay
+Ed25519. Sections 1, 2.2, 3.3 and 4.1 note what changed; the design is
+`docs/plan/2026-12-04-post-quantum.md`.
 **Audience:** HayChat maintainers and the agents that will implement package E2EE
 
 This document designs end-to-end encryption (E2EE) for HayChat's direct messages and rooms:
@@ -89,6 +93,14 @@ sealed envelope in section 4 is built from the primitives directly.
   can read it but cannot forge or change it.
 - **Removed members.** A member removed from an encrypted room gets no key for anything sent after
   every remaining client has seen the removal.
+- **A recording opened later (since protocols 38 and 40, 2026-12-04).** Someone who records the
+  traffic or copies the database, its backups or its logs today, and gets a cryptographically
+  relevant quantum computer later, reads no envelope sealed with version 2 (protocol 40: every
+  direct message, sealed edit, sender chain, forwarded room key and voice key sealed since) and
+  no session whose handshake was transport v5 (protocol 38). Both wrap or derive their keys from
+  ML-KEM-768 and X25519 together, so they stay closed while either holds
+  (`docs/plan/2026-12-04-post-quantum.md` section 1, `docs/protocol.md` "Transport Encryption"
+  and "Sealed envelope version 2").
 
 ### 1.2 Does not protect against
 
@@ -110,6 +122,17 @@ sealed envelope in section 4 is built from the primitives directly.
   room from the server, not from its own managers. Every addition shows in the room (6.2).
 - **Messages sent without encryption.** The plaintext fallback (4.6) is readable by the server by
   design; the warning on each such message is the protection.
+- **An active attacker with a quantum computer at the time (2026-12-04).** Signatures are not
+  post-quantum: identity keys, the server's pinned key, every message, edit, delete and member
+  log signature and the key bundles are Ed25519 only. Harvest now, decrypt later is covered for
+  envelopes and the transport, not for signatures: someone who can break Ed25519 when a
+  signature is checked could forge a server's handshake, a message, a log entry or a bundle for
+  a peer who is not pinned yet. Pins made before then still catch a changed key. A recording
+  gives nothing to forge later, which is why hybrid signatures are a later step
+  (`docs/plan/2026-12-04-post-quantum.md` section 10).
+- **History sealed before protocol 40.** Version 1 envelopes, stored before the upgrade, are
+  X25519 only and stay so: nothing re-seals them. A recording or database copy holding them can
+  be opened by a later quantum computer.
 
 ### 1.3 Non-goals for this design
 
@@ -153,10 +176,23 @@ can be replaced later without changing the account.
 Rotation is out of scope: a profile has one encryption key for its life. Section 10, Q5
 records why.
 
-**Changed in protocol 39 (#246, 2026-12-04):** the bundle is version 2
-(`"haychat-e2ee-encryption-key-v2"`) and adds an ML-KEM-768 public key from a seed in
-`encryption_kem_seed`; see `docs/plan/2026-12-04-post-quantum.md` section 4 and
-`docs/protocol.md` (Encryption key bundle version 2).
+**Changed in protocol 39 (#246, 2026-12-04):** each profile also holds an ML-KEM-768 key
+(FIPS 203), kept as its 64-byte seed in `encryption_kem_seed` (secret, like
+`encryption_private_key`) and expanded once at start. The bundle is version 2, one signature over
+both keys:
+
+```
+"haychat-e2ee-encryption-key-v2" || identityPublicKey (32) || encryptionPublicKey (32)
+|| kemAlgorithm (1, 1 = ML-KEM-768) || kemPublicKey (1184) || createdAtUnixSeconds (u64 LE)
+```
+
+A profile from before makes the seed at its first start, keeps its X25519 key and signs a
+version 2 bundle with a newer `createdAt`, which peers accept without the "set up encryption
+again" notice. The server refuses a bundle without an ML-KEM key and serves only version 2
+bundles: an account that has not signed in since reads as one with no key. The key store pins
+the ML-KEM key's SHA-256, not the key (3.3). Envelopes wrap message keys to both keys since
+protocol 40 (4.1). See `docs/plan/2026-12-04-post-quantum.md` section 4 and `docs/protocol.md`
+(Encryption key bundle version 2).
 
 **Changed in protocol 40 (#247, 2026-12-04):** new sealed envelopes are version 2: a signed
 core and one hybrid ML-KEM-768 + X25519 wrap per recipient, delivered split (each recipient
@@ -215,6 +251,12 @@ Pins and room key material live in a per-server file next to `config.json`:
   `firstSeen`), `rooms` (room ID → verified member log head, section 6.2, and the chain keys the
   client holds, section 6.3), and `directConversations` (peer ID → `encrypted` flag, 4.5).
 
+**Changed in protocol 39 (#246):** key store format 5 adds each pin's ML-KEM algorithm and the
+SHA-256 of its ML-KEM public key. The key itself is kept in memory only, taken from
+`ServerUserKeys` once it hashes to the pinned digest (a save with 1000 full keys took 38 ms, over
+the 20 ms budget; see `docs/e2ee-measurements.md`). A pin with an ML-KEM key is never replaced
+by a bundle without one.
+
 Two parts of the store behave differently:
 
 - **Pins are security state.** If they are lost, the next contact is a new first contact.
@@ -263,9 +305,20 @@ unverified (pinned on first use), verified, and key changed (sending blocked).
 
 ### 4.1 Envelope
 
-**Changed in protocol 40 (#247):** this is version 1, which stored history keeps; new envelopes
-are version 2 (hybrid ML-KEM-768 + X25519 wraps, split delivery), described in
-`docs/plan/2026-12-04-post-quantum.md` section 5 and `docs/protocol.md` (Sealed envelope version 2).
+**Changed in protocol 40 (#247):** this is version 1, which stored history keeps and clients
+still open; no client seals it any more, and the server refuses version 1 uploads. Every new
+envelope is version 2: a signed **core** (version, kind, `kemAlgorithm`, the ephemeral X25519
+key, a directory naming each recipient's user ID and the SHA-256 of its wrap, the nonce, the
+ciphertext and the Ed25519 signature over the AAD and the core) followed by one 1144-byte
+**wrap** per recipient (its user ID, an ML-KEM-768 ciphertext and the wrapped message key). The
+wrap key is HKDF-SHA256 over `ss_mlkem || ss_x25519`, binding the ciphertext's and the
+recipient's ML-KEM key's hashes, so a wrap holds while either X25519 or ML-KEM-768 does. Only
+members whose pin has an ML-KEM key get a wrap (never an X25519-only one); the others ask for
+the key later. The server stores room key envelopes split and sends each recipient the core and
+its own wrap; direct messages travel whole. The layout byte for byte is at the top of
+`common/e2ee.odin`; the rules are in `docs/protocol.md` (Sealed envelope version 2) and
+`docs/plan/2026-12-04-post-quantum.md` sections 2 and 5, the costs in
+`docs/e2ee-measurements.md`.
 
 One envelope format carries direct messages, sender-key distributions and forwarded room keys:
 
