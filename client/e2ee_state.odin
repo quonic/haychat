@@ -1,6 +1,7 @@
 package client
 
 import "../common"
+import "core:crypto/mlkem"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
@@ -23,6 +24,15 @@ import "core:time"
 //   pinned one, replaces the pinned encryption key, clears verified and shows a notice ("<name>
 //   set up encryption again"). An older one is refused (no rollback).
 // - This account itself is never pinned or fetched; its own keys come from config.json.
+// - Protocol 39 (#246, post-quantum design 4.4): every bundle is version 2 and carries an
+//   ML-KEM-768 key. A pin holds the key's SHA-256 digest (key store format 5) and, in memory
+//   only, the parsed key (KeyPin.kemKey), filled from a fetched bundle whose key hashes to the
+//   digest. A version 2 bundle with the pinned identity and X25519 keys and a newer createdAt
+//   upgrades a version 1 pin (format 4) without a notice; a different ML-KEM key under the
+//   pinned identity key is a new encryption key like a different X25519 key (newer: replaces
+//   the pin with the notice; not newer: refused). A pin with a digest is never replaced by a
+//   bundle without an ML-KEM key: such a bundle does not verify at all. State_e2eePeerKEMKey
+//   is how the envelope v2 code (Q3) gets a peer's key.
 
 // What the client knows about a peer's key on one server.
 E2EEKeyState :: enum u8 {
@@ -75,6 +85,10 @@ E2EEPeerKeyInfo :: struct {
 	// KeyChanged: whether the server sent a valid bundle under the new identity key, which
 	// Trust the new key would pin.
 	hasOfferedKey:       bool,
+	// Protocol 39: the pin's ML-KEM algorithm (None for a version 1 pin) and whether its key
+	// is in memory (State_e2eePeerKEMKey).
+	kemAlgorithm:        common.KEMAlgorithm,
+	kemKeyLoaded:        bool,
 }
 
 E2EEUser :: struct {
@@ -323,28 +337,43 @@ E2EEBundleVerdict :: enum u8 {
 	Inconsistent, // No pin, and the bundle's identity key is not the directory's
 	FirstUse, // No pin: pin it, unverified
 	Same, // The pinned keys
-	NewEncryptionKey, // A newer encryption key under the pinned identity key
+	NewEncryptionKey, // A newer encryption key (X25519 or ML-KEM) under the pinned identity key
 	IdentityChanged, // Another identity key than the pin
+	// Protocol 39: a version 2 bundle with a version 1 pin's identity and X25519 keys and a newer
+	// createdAt: the pin gains the ML-KEM digest, without a notice.
+	KEMKeyAdded,
 }
 
-// directoryIdentity is the directory's identity key for the account, zero when unknown.
+// directoryIdentity is the directory's identity key for the account, zero when unknown. Only
+// version 2 bundles verify (a bundle without an ML-KEM key is Invalid), so a pin with an ML-KEM
+// digest is never downgraded.
 e2eeEvaluateBundle :: proc(
-	pin: Maybe(KeyPin),
+	pin: ^KeyPin,
 	directoryIdentity: common.IdentityPublicKeyBytes,
-	bundle: common.UserKeyBundle,
+	bundle: ^common.UserKeyBundle,
 ) -> E2EEBundleVerdict {
 	if bundle.identityPublicKey == {} ||
-	   !common.verifyEncryptionKeyBundle(common.UserKeyBundle_toEncryptionKeyBundle(bundle)) {
+	   !common.verifyEncryptionKeyBundle(common.UserKeyBundle_toEncryptionKeyBundle(bundle^)) {
 		return .Invalid
 	}
-	if pinned, hasPin := pin.?; hasPin {
-		if bundle.identityPublicKey != pinned.identityPublicKey {
+	if pin != nil {
+		if bundle.identityPublicKey != pin.identityPublicKey {
 			return .IdentityChanged
 		}
-		if bundle.encryptionPublicKey == pinned.encryptionPublicKey {
+		sameEncryptionKey := bundle.encryptionPublicKey == pin.encryptionPublicKey
+		if !KeyPin_hasKEM(pin^) {
+			// A version 1 pin: the same X25519 key, newer, only adds the ML-KEM key.
+			if bundle.createdAt <= pin.createdAt {
+				return .Rollback
+			}
+			return sameEncryptionKey ? .KEMKeyAdded : .NewEncryptionKey
+		}
+		if sameEncryptionKey &&
+		   bundle.kemAlgorithm == pin.kemAlgorithm &&
+		   common.kemPublicKeyDigest(bundle.kemPublicKey) == pin.kemDigest {
 			return .Same
 		}
-		if bundle.createdAt <= pinned.createdAt {
+		if bundle.createdAt <= pin.createdAt {
 			return .Rollback
 		}
 		return .NewEncryptionKey
@@ -388,40 +417,49 @@ State_e2eeApplyBundle :: proc(
 	}
 	user := ServerE2EEState_user(e2ee, bundle.userId)
 	user.fetching = false
-	pin: Maybe(KeyPin)
-	if pinned, hasPin := KeyStore_pin(&e2ee.store, bundle.userId); hasPin {
-		pin = pinned^
-	}
+	bundleCopy := bundle
+	pinned, hasPin := KeyStore_pin(&e2ee.store, bundle.userId)
 	verdict := e2eeEvaluateBundle(
-		pin,
+		hasPin ? pinned : nil,
 		State_e2eeDirectoryIdentity(state, serverID, bundle.userId),
-		bundle,
+		&bundleCopy,
 	)
 	switch verdict {
 	case .Invalid, .Rollback, .Inconsistent:
 		user.status = .Invalid
 	case .FirstUse:
-		KeyStore_setPin(
-			&e2ee.store,
-			KeyPin {
-				userID = bundle.userId,
-				identityPublicKey = bundle.identityPublicKey,
-				encryptionPublicKey = bundle.encryptionPublicKey,
-				createdAt = bundle.createdAt,
-				firstSeen = e2eeNowUnix(),
-			},
-		)
+		pin := KeyPin {
+			userID              = bundle.userId,
+			identityPublicKey   = bundle.identityPublicKey,
+			encryptionPublicKey = bundle.encryptionPublicKey,
+			createdAt           = bundle.createdAt,
+			firstSeen           = e2eeNowUnix(),
+		}
+		keyPinTakeKEMKey(&pin, &bundleCopy)
+		KeyStore_setPin(&e2ee.store, pin)
 		State_e2eeSaveStore(state, e2ee)
 		user.status = .Matches
 		user.hasOffered = false
 	case .Same:
+		// The digest matched: the key may be kept in memory.
+		if !pinned.kemKeyLoaded {
+			keyPinTakeKEMKey(pinned, &bundleCopy)
+		}
+		user.status = .Matches
+		user.hasOffered = false
+	case .KEMKeyAdded:
+		// A version 1 pin upgraded to the same keys plus the ML-KEM key: no notice, and a
+		// verified pin stays verified (the safety number is the identity keys').
+		pinned.createdAt = bundle.createdAt
+		keyPinTakeKEMKey(pinned, &bundleCopy)
+		State_e2eeSaveStore(state, e2ee)
 		user.status = .Matches
 		user.hasOffered = false
 	case .NewEncryptionKey:
-		pinned, _ := KeyStore_pin(&e2ee.store, bundle.userId)
 		pinned.encryptionPublicKey = bundle.encryptionPublicKey
 		pinned.createdAt = bundle.createdAt
 		pinned.verified = false
+		keyPinTakeKEMKey(pinned, &bundleCopy)
 		State_e2eeSaveStore(state, e2ee)
 		user.status = .Matches
 		user.hasOffered = false
@@ -432,6 +470,16 @@ State_e2eeApplyBundle :: proc(
 		user.hasOffered = true
 	}
 	return verdict
+}
+
+// Pins bundle's ML-KEM key on pin: its algorithm and digest, and the parsed key in memory. The
+// bundle verified (e2eeEvaluateBundle), so its key passed the same parse already.
+@(private = "file")
+keyPinTakeKEMKey :: proc(pin: ^KeyPin, bundle: ^common.UserKeyBundle) {
+	pin.kemAlgorithm = bundle.kemAlgorithm
+	pin.kemDigest = common.kemPublicKeyDigest(bundle.kemPublicKey)
+	pin.kemKeyLoaded = common.kemPublicKeyParse(bundle.kemAlgorithm, bundle.kemPublicKey,
+		&pin.kemKey)
 }
 
 // ServerUserKeys: applies every bundle, and marks the requested users without one.
@@ -594,6 +642,8 @@ State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2
 			info.encryptionPublicKey = pin.encryptionPublicKey
 			info.createdAt = pin.createdAt
 			info.verified = pin.verified
+			info.kemAlgorithm = pin.kemAlgorithm
+			info.kemKeyLoaded = pin.kemKeyLoaded
 		}
 		if user, found := ServerE2EEState_findUser(e2ee, userID); found {
 			status = user.status
@@ -671,17 +721,16 @@ State_e2eeTrustNewKey :: proc(state: ^State, serverID, userID: int, verified := 
 		State_e2eeRequestUserKeys(state, serverID, ids[:])
 		return false
 	}
-	KeyStore_setPin(
-		&e2ee.store,
-		KeyPin {
-			userID = userID,
-			identityPublicKey = user.offered.identityPublicKey,
-			encryptionPublicKey = user.offered.encryptionPublicKey,
-			createdAt = user.offered.createdAt,
-			verified = verified,
-			firstSeen = e2eeNowUnix(),
-		},
-	)
+	pin := KeyPin {
+		userID              = userID,
+		identityPublicKey   = user.offered.identityPublicKey,
+		encryptionPublicKey = user.offered.encryptionPublicKey,
+		createdAt           = user.offered.createdAt,
+		verified            = verified,
+		firstSeen           = e2eeNowUnix(),
+	}
+	keyPinTakeKEMKey(&pin, &user.offered)
+	KeyStore_setPin(&e2ee.store, pin)
 	user.status = .Matches
 	user.hasOffered = false
 	user.notice = .None
@@ -727,6 +776,72 @@ State_e2eeDismissNotice :: proc(state: ^State, serverID, userID: int) {
 	if user, found := ServerE2EEState_findUser(&state.e2ee[index], userID); found {
 		user.notice = .None
 	}
+}
+
+// What State_e2eePeerKEMKey found (protocol 39, post-quantum design 4.4).
+E2EEKEMKeyStatus :: enum u8 {
+	Loaded, // the pinned ML-KEM key is in memory: seal to it
+	// The pin has an ML-KEM digest but the key is not in memory yet: a ClientFetchUserKeys
+	// went out (or was already on its way). Wait for .UserKeysReceived and ask again.
+	NotLoaded,
+	// A version 1 pin (no ML-KEM key): the peer's client has not published a version 2 bundle.
+	// Leave it out (PQ1); its upgrade arrives as ServerUserKeyChanged.
+	NoKEMKey,
+	// Nothing pinned: State_e2eePeerKeyInfo and State_e2eeRequestUserKeys come first.
+	NoPin,
+}
+
+// A peer's pinned ML-KEM-768 key, parsed, for sealing (envelope v2, Q3). Only the key the pin's
+// digest names is ever loaded. Check State_e2eePeerKeyInfo(...).canEncrypt as for X25519: this
+// reports only whether the key is in memory, and fetches it (batched with any other fetch in
+// flight) when it is not. The pointer is valid until the key store changes (the next bundle
+// applied, store reload); copy the key to keep it. Callers with several peers use
+// State_e2eeRequestPeerKEMKeys first, so the fetches go out as one request.
+State_e2eePeerKEMKey :: proc(
+	state: ^State,
+	serverID, userID: int,
+) -> (
+	key: ^mlkem.Encapsulation_Key,
+	status: E2EEKEMKeyStatus,
+) {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return nil, .NoPin
+	}
+	pin, hasPin := KeyStore_pin(&state.e2ee[index].store, userID)
+	switch {
+	case !hasPin:
+		return nil, .NoPin
+	case !KeyPin_hasKEM(pin^):
+		return nil, .NoKEMKey
+	case pin.kemKeyLoaded:
+		return &pin.kemKey, .Loaded
+	}
+	ids := [1]int{userID}
+	State_e2eeRequestPeerKEMKeys(state, serverID, ids[:])
+	return nil, .NotLoaded
+}
+
+// Fetches, in batches of USER_KEYS_FETCH_MAX, the bundles of every peer in userIDs whose pin
+// has an ML-KEM digest but whose key is not in memory (State_e2eeRequestUserKeys skips those
+// already on their way). Returns how many of userIDs are still not loaded.
+State_e2eeRequestPeerKEMKeys :: proc(state: ^State, serverID: int, userIDs: []int) -> int {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return 0
+	}
+	wanted := make([dynamic]int, 0, len(userIDs))
+	defer delete(wanted)
+	for userID in userIDs {
+		if pin, ok := KeyStore_pin(&state.e2ee[index].store, userID);
+		   ok && KeyPin_hasKEM(pin^) && !pin.kemKeyLoaded {
+			append(&wanted, userID)
+		}
+	}
+	if len(wanted) > 0 {
+		State_e2eeRequestUserKeys(state, serverID, wanted[:])
+	}
+	return len(wanted)
 }
 
 // The safety number between this profile and userID (design 3.5), as "12345 67890 ...", for

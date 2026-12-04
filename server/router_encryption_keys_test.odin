@@ -54,12 +54,15 @@ routerKeysTestBundle :: proc(
 	keyPair, keyOK := common.generateEncryptionKeyPair()
 	assert(keyOK, "expected an encryption key pair")
 	defer common.EncryptionKeyPair_wipe(&keyPair)
-	bundle, signOK := common.signEncryptionKeyBundle(
+	seed, seedOK := common.generateKEMSeed()
+	assert(seedOK, "expected an ML-KEM seed")
+	bundle, signErr := common.signEncryptionKeyBundleFromSeed(
 		identityPrivateKey,
 		keyPair.publicKey,
+		seed,
 		createdAt,
 	)
-	assert(signOK, "expected the bundle to be signed")
+	assert(signErr == .None, fmt.tprintf("expected the bundle to be signed, got %v", signErr))
 	return bundle
 }
 
@@ -71,6 +74,8 @@ routerKeysTestPublishPayload :: proc(
 		encryptionPublicKey = bundle.encryptionPublicKey,
 		createdAt = bundle.createdAt,
 		signature = bundle.signature,
+		kemAlgorithm = bundle.kemAlgorithm,
+		kemPublicKey = bundle.kemPublicKey,
 	}
 }
 
@@ -119,8 +124,10 @@ testMainRouterPublishEncryptionKeyStoresAVerifiedBundleAndAnnouncesIt :: proc(t:
 		request.userId == ROUTER_KEYS_TEST_ALICE &&
 		request.encryptionPublicKey == bundle.encryptionPublicKey &&
 		request.createdAt == bundle.createdAt &&
-		request.signature == bundle.signature,
-		fmt.tprintf("expected alice's bundle under her own account, got %v", request),
+		request.signature == bundle.signature &&
+		request.kemAlgorithm == .MLKEM768 &&
+		request.kemPublicKey == bundle.kemPublicKey,
+		"expected alice's bundle, with its ML-KEM key, under her own account",
 	)
 
 	stored := common.UserKeyBundle {
@@ -129,6 +136,8 @@ testMainRouterPublishEncryptionKeyStoresAVerifiedBundleAndAnnouncesIt :: proc(t:
 		encryptionPublicKey = bundle.encryptionPublicKey,
 		createdAt           = bundle.createdAt,
 		signature           = bundle.signature,
+		kemAlgorithm        = bundle.kemAlgorithm,
+		kemPublicKey        = bundle.kemPublicKey,
 	}
 	MainRouterState_handleDatabaseResult(
 		&h.pm,
@@ -154,7 +163,7 @@ testMainRouterPublishEncryptionKeyStoresAVerifiedBundleAndAnnouncesIt :: proc(t:
 		)
 		assert(
 			changed.bundle == stored,
-			fmt.tprintf("expected peer %d to get alice's new bundle, got %v", peerID, changed),
+			fmt.tprintf("expected peer %d to get alice's new bundle", peerID),
 		)
 	}
 	assert(len(drain.packets) == 2, fmt.tprintf("expected 2 packets, got %d", len(drain.packets)))
@@ -201,12 +210,40 @@ testMainRouterPublishEncryptionKeyRefusesBundlesTheSessionDidNotSign :: proc(t: 
 	smallOrder := valid
 	smallOrder.encryptionPublicKey = {}
 	tooLate := routerKeysTestBundle(alicePrivateKey, u64(max(i64)) + 1)
+	// Protocol 39: a version 1 bundle (no ML-KEM key), validly signed by alice.
+	keyPair, keyOK := common.generateEncryptionKeyPair()
+	assert(keyOK, "expected an encryption key pair")
+	versionOne, versionOneOK := common.signEncryptionKeyBundleV1(
+		alicePrivateKey,
+		keyPair.publicKey,
+		1_700_000_000,
+	)
+	assert(versionOneOK, "expected a version 1 bundle")
+	// A version 2 bundle whose ML-KEM key fails its encoding check (a coefficient of 0xFFF),
+	// with alice's signature over it: refused for the key, not the signature.
+	badKEM := valid
+	badKEM.kemPublicKey[0] = 0xff
+	badKEM.kemPublicKey[1] = 0xff
+	signed: common.EncryptionKeyBundleV2SignedBytes
+	common.makeEncryptionKeyBundleV2SignedBytes(&badKEM, &signed)
+	badSignature, badSignOK := common.signBytes(alicePrivateKey, signed[:])
+	assert(badSignOK, "expected the bad key's bundle to be signed")
+	badKEM.signature = badSignature
+	assert(
+		common.checkEncryptionKeyBundle(badKEM) == .BadKEMPublicKey,
+		"expected the bad ML-KEM key to be the only fault",
+	)
+	unknownAlgorithm := valid
+	unknownAlgorithm.kemAlgorithm = common.KEMAlgorithm(2)
 	cases := [?]common.EncryptionKeyBundle {
 		// Signed by someone else: valid on its own, but not by this session's identity key.
 		routerKeysTestBundle(otherPrivateKey),
 		tampered,
 		smallOrder,
 		tooLate,
+		versionOne,
+		badKEM,
+		unknownAlgorithm,
 	}
 	for bundle, index in cases {
 		routerTestSendSealed(
@@ -266,13 +303,7 @@ testMainRouterFetchUserKeysAnswersOnlyTheRequester :: proc(t: ^testing.T) {
 	keys := make([dynamic]common.UserKeyBundle, 0, 1)
 	append(
 		&keys,
-		common.UserKeyBundle {
-			userId = ROUTER_KEYS_TEST_ALICE,
-			identityPublicKey = bundle.identityPublicKey,
-			encryptionPublicKey = bundle.encryptionPublicKey,
-			createdAt = bundle.createdAt,
-			signature = bundle.signature,
-		},
+		common.UserKeyBundle_fromEncryptionKeyBundle(bundle, ROUTER_KEYS_TEST_ALICE),
 	)
 	missing := make([dynamic]int, 0, 1)
 	append(&missing, 99)

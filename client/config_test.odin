@@ -1,6 +1,7 @@
 package client
 
 import "../common"
+import "core:crypto/mlkem"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -885,6 +886,17 @@ configTestEditStored :: proc(configHome: string, edit: proc(config: ^Config)) {
 	assert(os.write_entire_file_from_bytes(path, encoded) == nil, "expected the config written")
 }
 
+// configHome's config.json as stored, without loadConfig's repairs. The caller frees it.
+@(private = "file")
+configTestReadStored :: proc(configHome: string) -> Config {
+	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	data, readErr := os.read_entire_file_from_path(path, context.temp_allocator)
+	assert(readErr == nil, "expected the saved config to be readable")
+	stored: Config
+	assert(json.unmarshal(data, &stored) == nil, "expected the saved config to parse")
+	return stored
+}
+
 // The encryption key (e2ee-design.md 2.2, 9.3) is generated once, signed by the identity key,
 // kept across a save and a load, and replaced when it is missing, damaged, does not match its
 // private key, or does not verify against the profile's identity key.
@@ -930,36 +942,60 @@ testEncryptionKeyIsGeneratedOnceAndReplacedWhenInvalid :: proc(t: ^testing.T) {
 	)
 	assert(!os.exists(fmt.tprintf("%s.tmp", path)), "expected no temporary file left")
 
+	// Protocol 39 (#246): the bundle is version 2, with the ML-KEM key of the saved seed,
+	// expanded once into memory.
+	assert(
+		len(first.encryption_kem_seed) == 2 * common.KEM_SEED_SIZE &&
+		bundle.kemAlgorithm == .MLKEM768,
+		"expected a 64-byte ML-KEM seed and a version 2 bundle",
+	)
+	decapsulationKey, kemOK := Config_kemDecapsulationKey(first)
+	assert(kemOK, "expected the ML-KEM key expanded at load")
+	ownKEM: common.KEMPublicKeyBytes
+	mlkem.decapsulation_key_encaps_bytes(decapsulationKey, ownKEM[:])
+	assert(ownKEM == bundle.kemPublicKey, "expected the bundle to sign the seed's ML-KEM key")
+	raw, _ := os.read_entire_file_from_path(path, context.temp_allocator)
+	assert(
+		strings.contains(string(raw), `"encryption_kem_seed"`) &&
+		!strings.contains(string(raw), `"kem"`),
+		"expected the seed saved and the expanded key kept out of config.json",
+	)
+
 	second := configTestLoadFrom(configHome)
 	defer Config_deinit(&second)
 	assert(
 		second.encryption_private_key == first.encryption_private_key &&
 		second.encryption_public_key == first.encryption_public_key &&
 		second.encryption_key_signature == first.encryption_key_signature &&
-		second.encryption_key_created_at == first.encryption_key_created_at,
-		"expected the same encryption key after a load",
+		second.encryption_key_created_at == first.encryption_key_created_at &&
+		second.encryption_kem_seed == first.encryption_kem_seed,
+		"expected the same encryption key and ML-KEM seed after a load",
 	)
 
 	Case :: struct {
-		label: string,
-		edit:  proc(config: ^Config),
+		label:     string,
+		edit:      proc(config: ^Config),
+		// Whether the X25519 key and the ML-KEM seed survive the repair: a valid key is kept
+		// and only the bundle is signed again, newer.
+		keepsKey:  bool,
+		keepsSeed: bool,
 	}
 	cases := [?]Case {
 		{"a missing key", proc(config: ^Config) {
 				delete(config.encryption_private_key)
 				config.encryption_private_key = ""
-			}},
+			}, false, true},
 		{"a signature that does not verify", proc(config: ^Config) {
 				config.encryption_key_created_at += 1
-			}},
+			}, true, true},
 		{"a public key that is not the private key's", proc(config: ^Config) {
 				delete(config.encryption_public_key)
 				config.encryption_public_key = strings.repeat("09", 32)
-			}},
+			}, false, true},
 		{"bad hex", proc(config: ^Config) {
 				delete(config.encryption_key_signature)
 				config.encryption_key_signature = strings.clone("zz")
-			}},
+			}, true, true},
 		// A key signed by another identity (a profile whose identity key was replaced).
 		{"a key for another identity", proc(config: ^Config) {
 				privateKey, publicKey, _ := common.generateIdentityKeyPair()
@@ -967,32 +1003,70 @@ testEncryptionKeyIsGeneratedOnceAndReplacedWhenInvalid :: proc(t: ^testing.T) {
 				delete(config.public_key)
 				config.private_key = common.identityPrivateKeyToHex(privateKey)
 				config.public_key = common.identityPublicKeyToHex(publicKey)
-			}},
+			}, true, true},
+		// A profile from before protocol 39: a version 1 bundle and no seed.
+		{"a version 1 profile", proc(config: ^Config) {
+				identity, _ := common.identityPrivateKeyFromHex(config.private_key)
+				encryption: common.EncryptionPublicKeyBytes
+				common.decodeHexIntoBuffer(config.encryption_public_key, encryption[:])
+				v1, _ := common.signEncryptionKeyBundleV1(identity, encryption,
+					config.encryption_key_created_at)
+				delete(config.encryption_key_signature)
+				config.encryption_key_signature = common.encodeBytesToHex(v1.signature[:])
+				delete(config.encryption_kem_seed)
+				config.encryption_kem_seed = ""
+			}, true, false},
+		{"a bad seed", proc(config: ^Config) {
+				delete(config.encryption_kem_seed)
+				config.encryption_kem_seed = strings.repeat("ab", 63)
+			}, true, false},
 	}
-	previous := strings.clone(first.encryption_public_key)
-	defer delete(previous)
+	previous := Config_clone(first)
+	defer Config_deinit(&previous)
 	for testCase in cases {
 		configTestEditStored(configHome, testCase.edit)
+		edited := configTestReadStored(configHome)
+		defer Config_deinit(&edited)
 		repaired := configTestLoadFrom(configHome)
 		defer Config_deinit(&repaired)
 		repairedPair, repairedBundle, repairedOK := Config_encryptionKey(repaired)
 		common.EncryptionKeyPair_wipe(&repairedPair)
 		repairedIdentity, _ := common.identityPublicKeyFromHex(repaired.public_key)
+		_, repairedKEM := Config_kemDecapsulationKey(repaired)
 		assert(
 			repairedOK &&
+			repairedKEM &&
 			repairedBundle.identityPublicKey == repairedIdentity &&
-			repaired.encryption_public_key != previous,
-			fmt.tprintf("expected %s to be replaced by a new valid key", testCase.label),
+			repairedBundle.kemAlgorithm == .MLKEM768 &&
+			(repaired.encryption_public_key == previous.encryption_public_key) ==
+				testCase.keepsKey &&
+			(repaired.encryption_kem_seed == previous.encryption_kem_seed) == testCase.keepsSeed,
+			fmt.tprintf(
+				"expected %s to be repaired with a valid bundle (key kept %v, seed kept %v)",
+				testCase.label,
+				testCase.keepsKey,
+				testCase.keepsSeed,
+			),
 		)
+		if testCase.keepsKey {
+			// Peers upgrade or replace their pin only for a newer bundle.
+			assert(
+				repaired.encryption_key_created_at > edited.encryption_key_created_at,
+				fmt.tprintf("expected %s's new bundle to be newer than the stored one",
+					testCase.label),
+			)
+		}
 		// The replacement was saved: the next load keeps it.
 		again := configTestLoadFrom(configHome)
 		defer Config_deinit(&again)
 		assert(
-			again.encryption_public_key == repaired.encryption_public_key,
+			again.encryption_public_key == repaired.encryption_public_key &&
+			again.encryption_kem_seed == repaired.encryption_kem_seed &&
+			again.encryption_key_signature == repaired.encryption_key_signature,
 			fmt.tprintf("expected the key that replaced %s to be saved", testCase.label),
 		)
-		delete(previous)
-		previous = strings.clone(repaired.encryption_public_key)
+		Config_deinit(&previous)
+		previous = Config_clone(repaired)
 	}
 }
 
@@ -1019,11 +1093,19 @@ testEncryptionKeyNeedsAnIdentityKeyAndIsCloned :: proc(t: ^testing.T) {
 		clone.encryption_private_key == config.encryption_private_key &&
 		clone.encryption_public_key == config.encryption_public_key &&
 		clone.encryption_key_signature == config.encryption_key_signature &&
-		clone.encryption_key_created_at == config.encryption_key_created_at,
+		clone.encryption_key_created_at == config.encryption_key_created_at &&
+		clone.encryption_kem_seed == config.encryption_kem_seed,
 		"expected the clone to keep the encryption key",
 	)
 	_, _, cloneOK := Config_encryptionKey(clone)
 	assert(cloneOK, "expected the cloned key to be valid")
+	// The clone owns its own expanded ML-KEM key.
+	original, originalOK := Config_kemDecapsulationKey(config)
+	cloned, clonedOK := Config_kemDecapsulationKey(clone)
+	assert(
+		originalOK && clonedOK && original != cloned,
+		"expected the clone to hold its own copy of the ML-KEM key",
+	)
 }
 
 // Protocol 25 (#43 G2): Use an invite code is stored per server as use_invite_code (false or

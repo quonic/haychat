@@ -6,8 +6,10 @@ import "core:encoding/cbor"
 // Account encryption keys (protocol 16, e2ee-design.md 3.1-3.2):
 //
 // - ClientPublishEncryptionKey: the bundle is verified against the session's own identity key
-//   (verifyEncryptionKeyBundle on a bundle whose identity key is the session's), so an account
-//   can only publish a key signed by itself. Then it is stored (database_encryption_keys.odin):
+//   (checkEncryptionKeyBundle on a bundle whose identity key is the session's), so an account
+//   can only publish a key signed by itself. Protocol 39 (#246): the bundle is version 2, with
+//   an ML-KEM-768 key that passes its encoding check; one without (kemAlgorithm None, a version
+//   1 bundle) is refused like a bad signature. Then it is stored (database_encryption_keys.odin):
 //   an identical bundle changes nothing, and a first or different bundle is sent to every
 //   authenticated session as ServerUserKeyChanged.
 // - ClientFetchUserKeys: 1..USER_KEYS_FETCH_MAX distinct positive IDs, answered with
@@ -48,10 +50,12 @@ MainRouterState_handleClientPublishEncryptionKey :: proc(
 	bundle := common.EncryptionKeyBundle {
 		identityPublicKey   = session.clientIdentityPublicKey,
 		encryptionPublicKey = req.encryptionPublicKey,
+		kemAlgorithm        = req.kemAlgorithm,
+		kemPublicKey        = req.kemPublicKey,
 		createdAt           = req.createdAt,
 		signature           = req.signature,
 	}
-	if !common.verifyEncryptionKeyBundle(bundle) {
+	if common.checkEncryptionKeyBundle(bundle) != .None {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.ENCRYPTION_KEY_INVALID_MESSAGE)
 		return
 	}
@@ -64,6 +68,8 @@ MainRouterState_handleClientPublishEncryptionKey :: proc(
 			encryptionPublicKey = req.encryptionPublicKey,
 			createdAt = req.createdAt,
 			signature = req.signature,
+			kemAlgorithm = req.kemAlgorithm,
+			kemPublicKey = req.kemPublicKey,
 		},
 		PendingDBRequest{requestType = .PublishEncryptionKey},
 	)

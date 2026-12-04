@@ -10,7 +10,9 @@ import "pg"
 // Runs the protocol 16 statements against a real PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1
 // (dev/live-proof.sh --all and --sql): publishing, replacing and fetching encryption key
 // bundles, the key columns of the user list and the admin statements, and migration 5 from a
-// version 4 database with rows. Each runs in a schema of its own that is rolled back.
+// version 4 database with rows; protocol 39 (#246, migration 21): version 1 rows (no ML-KEM
+// key) read as no bundle, and migration 21 from a version 20 database. Each runs in a schema of
+// its own that is rolled back.
 
 // A publish request with recognisable bytes; nothing here checks signatures.
 @(private = "file")
@@ -20,14 +22,18 @@ databaseKeysTestRequest :: proc(
 	createdAt: u64,
 ) -> common.DatabasePublishEncryptionKeyRequest {
 	request := common.DatabasePublishEncryptionKeyRequest {
-		userId    = userID,
-		createdAt = createdAt,
+		userId       = userID,
+		createdAt    = createdAt,
+		kemAlgorithm = .MLKEM768,
 	}
 	for index in 0 ..< len(request.encryptionPublicKey) {
 		request.encryptionPublicKey[index] = fill
 	}
 	for index in 0 ..< len(request.signature) {
 		request.signature[index] = fill + 1
+	}
+	for index in 0 ..< len(request.kemPublicKey) {
+		request.kemPublicKey[index] = fill + u8(index)
 	}
 	return request
 }
@@ -89,8 +95,10 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		stored.bundle.identityPublicKey == aliceKey &&
 		stored.bundle.encryptionPublicKey == first.encryptionPublicKey &&
 		stored.bundle.createdAt == first.createdAt &&
-		stored.bundle.signature == first.signature,
-		fmt.tprintf("expected alice's first bundle stored, got %v", stored),
+		stored.bundle.signature == first.signature &&
+		stored.bundle.kemAlgorithm == .MLKEM768 &&
+		stored.bundle.kemPublicKey == first.kemPublicKey,
+		"expected alice's first bundle stored with its ML-KEM key",
 	)
 	// The identical bundle again changes nothing.
 	again := databaseKeysTestPublish(conn, first)
@@ -103,13 +111,52 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		replaced.replaced &&
 		replaced.bundle.encryptionPublicKey == second.encryptionPublicKey &&
 		replaced.bundle.createdAt == second.createdAt,
-		fmt.tprintf("expected the new bundle to replace the old one, got %v", replaced),
+		"expected the new bundle to replace the old one",
 	)
+	// Only the ML-KEM key differs: still another bundle.
+	third := second
+	third.kemPublicKey[0] ~= 0xff
+	kemChanged := databaseKeysTestPublish(conn, third)
+	assert(
+		kemChanged.stored &&
+		kemChanged.replaced &&
+		kemChanged.bundle.kemPublicKey == third.kemPublicKey,
+		"expected a changed ML-KEM key to replace the bundle",
+	)
+	second = third
 	count := databaseAdminTestValue(
 		conn,
 		"SELECT count(*)::text FROM user_encryption_keys",
 	)
 	assert(count == "1", fmt.tprintf("expected one row per account, got %s", count))
+
+	// Protocol 39: bob's version 1 row (stored before migration 21, no ML-KEM key) is no bundle,
+	// in the fetch and in the directory.
+	databaseDefaultRoomTestExec(
+		conn,
+		"insert bob's version 1 bundle",
+		fmt.tprintf(
+			"INSERT INTO user_encryption_keys (user_id, encryption_public_key, " +
+			"created_at_unix, signature) VALUES (%d, decode(repeat('cc', 32), 'hex'), 1, " +
+			"decode(repeat('dd', 64), 'hex'))",
+			bob.userId,
+		),
+	)
+	// The ML-KEM columns hold both or neither, of the right size.
+	for values in ([]string{"1, NULL", "NULL, decode(repeat('ee', 1184), 'hex')",
+		"1, decode(repeat('ee', 1183), 'hex')", "2, decode(repeat('ee', 1184), 'hex')"}) {
+		databaseDefaultRoomTestExec(
+			conn,
+			"probe the ML-KEM column check",
+			fmt.tprintf(
+				"DO $$ BEGIN UPDATE user_encryption_keys SET (kem_algorithm, kem_public_key) = " +
+				"(%s) WHERE user_id = %d; RAISE EXCEPTION 'bad ML-KEM key accepted'; " +
+				"EXCEPTION WHEN check_violation THEN NULL; END $$",
+				values,
+				bob.userId,
+			),
+		)
+	}
 
 	// A keyless account's row (a seeded account) is never served: it has no identity key.
 	databaseDefaultRoomTestExec(
@@ -132,16 +179,18 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		fetched.keys[0].identityPublicKey == aliceKey &&
 		fetched.keys[0].encryptionPublicKey == second.encryptionPublicKey &&
 		fetched.keys[0].createdAt == second.createdAt &&
-		fetched.keys[0].signature == second.signature,
-		fmt.tprintf("expected only alice's current bundle, got %v", fetched.keys),
+		fetched.keys[0].signature == second.signature &&
+		fetched.keys[0].kemAlgorithm == .MLKEM768 &&
+		fetched.keys[0].kemPublicKey == second.kemPublicKey,
+		fmt.tprintf("expected only alice's current bundle, got %d bundles", len(fetched.keys)),
 	)
 	assert(
 		len(fetched.missingUserIds) == 3 &&
 		fetched.missingUserIds[0] == bob.userId &&
 		fetched.missingUserIds[1] == 999_999 &&
 		fetched.missingUserIds[2] == keyless,
-		fmt.tprintf("expected bob, the unknown ID and the keyless account missing, got %v",
-			fetched.missingUserIds),
+		fmt.tprintf("expected bob (version 1), the unknown ID and the keyless account " +
+			"missing, got %v", fetched.missingUserIds),
 	)
 
 	// The directory carries each account's identity key and whether it has a bundle.
@@ -164,7 +213,7 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		case bob.userId:
 			assert(
 				user.identityPublicKey == bobKey && !user.hasEncryptionKey,
-				fmt.tprintf("expected bob's key and no bundle, got %v", user),
+				fmt.tprintf("expected bob's key and no bundle (version 1), got %v", user),
 			)
 			seen += 1
 		case keyless:
@@ -208,6 +257,24 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	assert(
 		kicked.user.identityPublicKey == {} && !kicked.user.hasEncryptionKey,
 		fmt.tprintf("expected a zero key for the keyless account, got %v", kicked.user),
+	)
+
+	// bob's client publishes a version 2 bundle: it replaces the version 1 row and is served.
+	bobBundle := databaseKeysTestRequest(bob.userId, 0x31, 1_700_000_200)
+	upgraded := databaseKeysTestPublish(conn, bobBundle)
+	assert(
+		upgraded.stored &&
+		upgraded.replaced &&
+		upgraded.bundle.kemPublicKey == bobBundle.kemPublicKey,
+		"expected bob's version 2 bundle to replace his version 1 row",
+	)
+	bobFetch := databaseKeysTestFetch(conn, bob.userId)
+	defer IPC__database_query_response_deinit(bobFetch)
+	bobKeys := bobFetch.result.(common.DatabaseFetchUserKeysResult)
+	assert(
+		len(bobKeys.keys) == 1 && len(bobKeys.missingUserIds) == 0 &&
+		bobKeys.keys[0].kemPublicKey == bobBundle.kemPublicKey,
+		"expected bob's version 2 bundle served",
 	)
 
 	// Deleting an account deletes its bundle.
@@ -307,5 +374,82 @@ testUserEncryptionKeysMigrationKeepsItsShape :: proc(t: ^testing.T) {
 	assert(
 		common.ENCRYPTION_PUBLIC_KEY_SIZE == 32 && common.AUTH_SIGNATURE_SIZE == 64,
 		"expected the column checks to match the key and signature sizes",
+	)
+}
+
+// Migration 21 (#246): a version 20 database's bundles stay as version 1 rows (NULL ML-KEM
+// columns), which read as no bundle.
+@(test)
+testEncryptionKeyBundleV2MigrationUpgradesVersion20AgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "keys_v20")
+	_ = schema
+
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:20])
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill version 20 schema",
+		DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL +
+		"; INSERT INTO user_encryption_keys (user_id, encryption_public_key, created_at_unix, " +
+		"signature) SELECT id, decode(repeat('aa', 32), 'hex'), 1, " +
+		"decode(repeat('bb', 64), 'hex') FROM users",
+	)
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_KEPT_FINGERPRINT_SQL)
+	rows := databaseMigrationTestValue(conn, "SELECT count(*)::text FROM user_encryption_keys")
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:21])
+	assert(
+		outcome == DatabaseMigrationOutcome{previousVersion = 20, version = 21},
+		fmt.tprintf("expected only migration 21 to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:21])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_KEPT_FINGERPRINT_SQL) == kept,
+		"expected every account, room and membership intact",
+	)
+	versionOne := databaseMigrationTestValue(
+		conn,
+		"SELECT count(*)::text FROM user_encryption_keys " +
+		"WHERE kem_algorithm IS NULL AND kem_public_key IS NULL",
+	)
+	assert(
+		rows != "0" && versionOne == rows,
+		fmt.tprintf("expected all %s bundles kept as version 1, got %s", rows, versionOne),
+	)
+	hasKey := databaseMigrationTestValue(
+		conn,
+		"SELECT count(*)::text FROM users u WHERE " + DATABASE_HAS_ENCRYPTION_KEY_OPEN_SQL +
+		"u.id" + DATABASE_HAS_ENCRYPTION_KEY_CLOSE_SQL,
+	)
+	assert(hasKey == "0", fmt.tprintf("expected no version 2 bundle yet, got %s", hasKey))
+}
+
+@(test)
+testEncryptionKeyBundleV2MigrationKeepsItsShape :: proc(t: ^testing.T) {
+	_ = t
+	migration := DATABASE_MIGRATIONS[20]
+	assert(
+		migration.version == 21 && migration.name == "encryption key bundle v2",
+		fmt.tprintf("expected migration 21 to be the bundle v2, got %v", migration),
+	)
+	assert(!strings.contains(migration.sql, "DROP "), "expected migration 21 to drop nothing")
+	for required in ([]string {
+			"ADD COLUMN kem_algorithm SMALLINT NULL",
+			"ADD COLUMN kem_public_key BYTEA NULL",
+			fmt.tprintf("kem_algorithm = %d", int(common.KEMAlgorithm.MLKEM768)),
+			fmt.tprintf("octet_length(kem_public_key) = %d", common.KEM_PUBLIC_KEY_SIZE),
+		}) {
+		assert(
+			strings.contains(migration.sql, required),
+			fmt.tprintf("expected migration 21 to contain %q", required),
+		)
+	}
+	assert(
+		strings.contains(DATABASE_SCHEMA_VALIDATION_SQL, "user encryption keys kem columns") &&
+		strings.contains(DATABASE_SCHEMA_VALIDATION_SQL, "user encryption keys kem check"),
+		"expected schema validation to require migration 21's checks",
 	)
 }

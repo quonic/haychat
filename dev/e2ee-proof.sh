@@ -210,6 +210,12 @@ bob_encryption_key=$(config_value b encryption_public_key)
 	fail "alice pinned another encryption key than bob's"
 [[ $(field "$b_sees_a" encryptionPublicKey) == "$(config_value a encryption_public_key)" ]] ||
 	fail "bob pinned another encryption key than alice's"
+# Protocol 39: every bundle carries an ML-KEM-768 key, held in memory once fetched.
+[[ $(field "$a_sees_b" kemAlgorithm) == ml-kem-768 ]] ||
+	fail "alice's pin for bob has no ML-KEM key"
+[[ $(field "$a_sees_b" kemKeyLoaded) == true ]] || fail "alice did not load bob's ML-KEM key"
+bob_kem_seed=$(config_value b encryption_kem_seed)
+[[ "$bob_kem_seed" =~ ^[0-9a-f]{128}$ ]] || fail "bob's profile has no ML-KEM seed"
 number_a=$(field "$a_sees_b" safetyNumber)
 number_b=$(field "$b_sees_a" safetyNumber)
 [[ "$number_a" =~ ^([0-9]{5}\ ){11}[0-9]{5}$ ]] || fail "not a safety number: $number_a"
@@ -225,6 +231,8 @@ expect_connected b2
 expect_ok b2 wait room_list 5000
 [[ $(config_value b encryption_public_key) == "$bob_encryption_key" ]] ||
 	fail "bob's encryption key changed across a restart"
+[[ $(config_value b encryption_kem_seed) == "$bob_kem_seed" ]] ||
+	fail "bob's ML-KEM seed changed across a restart"
 again=$(fetch_keys a "$bob_id")
 [[ $(field "$again" keyState) == verified ]] || fail "alice lost bob's verified pin"
 [[ $(field "$again" notice) == "" ]] || fail "alice saw a key notice for an unchanged key"
@@ -232,6 +240,9 @@ store_files=("$work_dir"/profile-a/haychat/keys/*.json)
 [[ -f "${store_files[0]}" ]] || fail "alice has no key store file"
 grep -Eq "\"user_id\": ?$bob_id," "${store_files[0]}" ||
 	fail "alice's key store has no pin for bob"
+grep -Eq '"format": ?5' "${store_files[0]}" || fail "alice's key store is not format 5"
+grep -Eq '"kem_public_key_sha256": ?"[0-9a-f]{64}"' "${store_files[0]}" ||
+	fail "alice's key store has no ML-KEM digest for bob"
 mode=$(stat -c %a "${store_files[0]}")
 [[ "$mode" == 600 ]] || fail "alice's key store is mode $mode, not 600"
 stop_client b2
@@ -245,12 +256,13 @@ mallory_identity=$(config_value m public_key)
 stop_client m
 run_sql "BEGIN;
 CREATE TEMP TABLE swap AS SELECT u.public_key, k.encryption_public_key, k.created_at_unix,
-	k.signature FROM users u JOIN user_encryption_keys k ON k.user_id = u.id
-	WHERE u.id = $mallory_id;
+	k.signature, k.kem_algorithm, k.kem_public_key FROM users u
+	JOIN user_encryption_keys k ON k.user_id = u.id WHERE u.id = $mallory_id;
 UPDATE users SET public_key = NULL WHERE id = $mallory_id;
 UPDATE users SET public_key = (SELECT public_key FROM swap) WHERE id = $bob_id;
 UPDATE user_encryption_keys k SET encryption_public_key = s.encryption_public_key,
-	created_at_unix = s.created_at_unix, signature = s.signature FROM swap s
+	created_at_unix = s.created_at_unix, signature = s.signature,
+	kem_algorithm = s.kem_algorithm, kem_public_key = s.kem_public_key FROM swap s
 	WHERE k.user_id = $bob_id;
 COMMIT;" >/dev/null
 swapped=$(fetch_keys a "$bob_id")

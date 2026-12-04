@@ -145,13 +145,7 @@ roomChainTestBundle :: proc(state: ^State, userID: int) -> common.UserKeyBundle 
 	keyPair, bundle, ok := Config_encryptionKey(state.config)
 	common.EncryptionKeyPair_wipe(&keyPair)
 	assert(ok, "expected the test profile to have an encryption key")
-	return common.UserKeyBundle {
-		userId = userID,
-		identityPublicKey = bundle.identityPublicKey,
-		encryptionPublicKey = bundle.encryptionPublicKey,
-		createdAt = bundle.createdAt,
-		signature = bundle.signature,
-	}
+	return common.UserKeyBundle_fromEncryptionKeyBundle(bundle, userID)
 }
 
 @(private = "file")
@@ -777,7 +771,7 @@ testKeyStoreKeepsRoomChains :: proc(t: ^testing.T) {
 	data, ok := keyStoreEncode(store)
 	assert(ok, "expected the store to encode")
 	defer delete(data)
-	assert(strings.contains(string(data), `"format": 4`), "expected format 4")
+	assert(strings.contains(string(data), `"format": 5`), "expected format 5")
 	parsed := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&parsed)
 	got, found := KeyStore_roomChain(&parsed, 5, 3, 2, chain.chainID)

@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:crypto"
+import "core:crypto/mlkem"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -15,17 +16,18 @@ import "core:strings"
 // atomically (writeFileAtomically). The fingerprint is the server's pinned key's, so a server
 // whose key changed and was trusted again gets a fresh store and its users are pinned again.
 //
-// Format 4, JSON (format 1 is the same without direct_conversations, rooms and room_chains
-// entries, format 2 without rooms and room_chains, format 3 without room_chains; an older file
-// loads as is and is written back as format 4, which an older build reads only read-only, so
-// it never drops what it does not know):
+// Format 5, JSON (format 1 is the same without direct_conversations, rooms and room_chains
+// entries, format 2 without rooms and room_chains, format 3 without room_chains, format 4
+// without the users' kem_* fields; an older file loads as is and is written back as format 5,
+// which an older build reads only read-only, so it never drops what it does not know):
 //
 //   {
-//     "format": 4,
+//     "format": 5,
 //     "server_public_key": "<hex identity key of the server>",
 //     "users": [{"user_id": 2, "identity_public_key": "<hex>", "encryption_public_key": "<hex>",
-//                "encryption_key_created_at": 1731600000, "verified": false,
-//                "first_seen": 1731600000}],
+//                "encryption_key_created_at": 1731600000, "kem_algorithm": 1,
+//                "kem_public_key_sha256": "<hex SHA-256 of the ML-KEM key>",
+//                "verified": false, "first_seen": 1731600000}],
 //     "rooms": [{"room_id": 5, "log_version": 3, "log_head_hash": "<hex SHA-256>"}],
 //     "room_chains": [{"room_id": 5, "epoch": 3, "sender_user_id": 2, "chain_id": "<hex 16>",
 //                      "start_index": 0, "chain_key": "<hex 32>"}],
@@ -46,6 +48,14 @@ import "core:strings"
 // never removed, not even when the room is deleted, so a server that presents a deleted room's
 // ID again cannot start its log over.
 //
+// users (design 3.4): one pin per account. Since format 5 (protocol 39, #246, post-quantum
+// design 4.4 and PQ6) a pin made from a version 2 bundle also holds kem_algorithm (1,
+// ML-KEM-768) and kem_public_key_sha256, the SHA-256 of the account's ML-KEM public key, not
+// the 1184-byte key itself: Q0 measured a save of 1000 pins with full keys at 38 ms, over the
+// 20 ms budget. The keys live in memory only (KeyPin.kemKey), filled from fetched bundles
+// whose key hashes to the pinned digest; a pin without the fields is a version 1 pin (format 4
+// files have only those), which the next version 2 bundle with the same keys upgrades.
+//
 // direct_conversations (E2, design 4.5) lists the peers with whom an encrypted message was
 // sent or opened on this server. It only ever gains entries: once a conversation is encrypted
 // the client never treats a plaintext message in it as normal (no silent downgrade).
@@ -58,7 +68,7 @@ import "core:strings"
 //
 // The GUI and the headless harness both write it (State.keyStoreDir); tests keep it in memory.
 
-KEY_STORE_FORMAT :: 4
+KEY_STORE_FORMAT :: 5
 KEY_STORE_DIR_NAME :: "keys"
 
 // One pinned account (design 3.4): first seen with these keys, verified by comparing safety
@@ -71,6 +81,19 @@ KeyPin :: struct {
 	createdAt:           u64,
 	verified:            bool,
 	firstSeen:           i64, // Unix seconds
+	// Format 5 (protocol 39): the pinned ML-KEM key's algorithm and SHA-256 digest. None for a
+	// version 1 pin, which has no digest.
+	kemAlgorithm:        common.KEMAlgorithm,
+	kemDigest:           common.KEMPublicKeyDigest,
+	// In memory only: the ML-KEM key itself, parsed once from a fetched bundle whose key hashes
+	// to kemDigest (e2ee_state.odin). kemKeyLoaded is false until then, and after a load.
+	kemKey:              mlkem.Encapsulation_Key,
+	kemKeyLoaded:        bool,
+}
+
+// Whether the pin holds an ML-KEM key digest (made from a version 2 bundle).
+KeyPin_hasKEM :: proc(pin: KeyPin) -> bool {
+	return pin.kemAlgorithm != .None
 }
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.
@@ -79,6 +102,10 @@ KeyStoreFileUser :: struct {
 	identity_public_key:       string,
 	encryption_public_key:     string,
 	encryption_key_created_at: u64,
+	// Format 5: absent (0, "") for a version 1 pin.
+	// Maybe so that a version 1 pin leaves the key out: omitempty never omits a number.
+	kem_algorithm:             Maybe(int) `json:"kem_algorithm,omitempty"`,
+	kem_public_key_sha256:     string `json:"kem_public_key_sha256,omitempty"`,
 	verified:                  bool,
 	first_seen:                i64,
 }
@@ -151,6 +178,7 @@ KeyStoreFile_deinit :: proc(file: ^KeyStoreFile) {
 	for user in file.users {
 		delete(user.identity_public_key)
 		delete(user.encryption_public_key)
+		delete(user.kem_public_key_sha256)
 	}
 	delete(file.users)
 	for room in file.rooms {
@@ -210,7 +238,7 @@ KeyStore_pin :: proc(store: ^KeyStore, userID: int) -> (^KeyPin, bool) {
 }
 
 // Adds or replaces userID's pin. Callers decide when a replacement is allowed (design 3.4);
-// this only stores it.
+// this only stores it, with whatever in-memory ML-KEM key the given pin carries.
 KeyStore_setPin :: proc(store: ^KeyStore, pin: KeyPin) {
 	if existing, ok := KeyStore_pin(store, pin.userID); ok {
 		existing^ = pin
@@ -436,9 +464,17 @@ keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes
 			user.encryption_public_key,
 			pin.encryptionPublicKey[:],
 		)
+		// Format 5: both kem fields or neither, the algorithm one this build knows.
+		kemAlgorithm, hasKEMAlgorithm := user.kem_algorithm.?
+		kemOK := !hasKEMAlgorithm && len(user.kem_public_key_sha256) == 0
+		if hasKEMAlgorithm && kemAlgorithm == int(common.KEMAlgorithm.MLKEM768) {
+			pin.kemAlgorithm = .MLKEM768
+			kemOK = common.decodeHexIntoBuffer(user.kem_public_key_sha256, pin.kemDigest[:])
+		}
 		if user.user_id <= 0 ||
 		   !identityOK ||
 		   !encryptionOK ||
+		   !kemOK ||
 		   KeyStore_pinIndex(store, user.user_id) >= 0 {
 			KeyStore_refuseWrites(&store, "the key store file has an invalid user entry")
 			continue
@@ -542,20 +578,20 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 		),
 	}
 	defer KeyStoreFile_deinit(&file)
-	for pin in store.pins {
-		identity := pin.identityPublicKey
-		encryption := pin.encryptionPublicKey
-		append(
-			&file.users,
-			KeyStoreFileUser {
-				user_id = pin.userID,
-				identity_public_key = common.encodeBytesToHex(identity[:]),
-				encryption_public_key = common.encodeBytesToHex(encryption[:]),
-				encryption_key_created_at = pin.createdAt,
-				verified = pin.verified,
-				first_seen = pin.firstSeen,
-			},
-		)
+	for &pin in store.pins {
+		user := KeyStoreFileUser {
+			user_id                   = pin.userID,
+			identity_public_key       = common.encodeBytesToHex(pin.identityPublicKey[:]),
+			encryption_public_key     = common.encodeBytesToHex(pin.encryptionPublicKey[:]),
+			encryption_key_created_at = pin.createdAt,
+			verified                  = pin.verified,
+			first_seen                = pin.firstSeen,
+		}
+		if KeyPin_hasKEM(pin) {
+			user.kem_algorithm = int(pin.kemAlgorithm)
+			user.kem_public_key_sha256 = common.encodeBytesToHex(pin.kemDigest[:])
+		}
+		append(&file.users, user)
 	}
 	for room in store.rooms {
 		hash := room.head.hash

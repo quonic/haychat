@@ -85,6 +85,7 @@ version below therefore needs clients and servers rebuilt together.
 | 35 | Repairing a damaged member log (#196, [below](#repairing-a-damaged-member-log-protocol-35)): `ClientAdminRoomLogStatus{roomId}`, `ServerAdminRoomLogStatus{roomId, rooms, checkedRooms, damagedRooms}` and `ClientAdminTruncateRoomLog{roomId, toVersion}` (wire values 230 to 232), `RoomLogStatus` (with a `RoomLogError` as a number), `AdminAction.TruncateRoomLog` (12) and `ServerAdminActionResult.roomId`. Admins see which encrypted rooms' logs do not replay and why, and truncate one to the last version that does; clients fail a room whose head goes below the version they verified. No schema migration |
 | 36 | Video wire (#89 V-A, [below](#video-protocol-36)): the transport key schedule `"haychat transport v4"` (eight keys, adding the video channel's pair), ENet channel 3 video datagrams (kind `0x02`) and fragments (`common/video_wire.odin`), the video frame seal (`common/video_e2ee.odin`), `ClientVideoStart` … `ServerVideoSettings` (wire values 233 to 244; reserved in V-A, live since V-B #205 with no wire change: the server relays channel 3 and handles every video control message, and schema migration 20 stores the admin's video settings), `RoomPermission.ShareCamera` (5) and `ShareScreen` (6) in the default everyone grant (schema migration 19 adds both to every room), `AdminAction.SetVideoSettings` (13) and `ServerAuthSuccess.video` (the stored video settings since migration 20) |
 | 37 | The server's video load for admins (#237, in [Video](#video-protocol-36)): `ClientAdminVideoLoad` and `ServerAdminVideoLoad{load}` (wire values 245 and 246) with `VideoLoad` |
+| 39 | Encryption key bundle version 2 (#246, post-quantum plan Q2, [below](#encryption-key-bundle-version-2-protocol-39)): `ClientPublishEncryptionKey` and `UserKeyBundle` carry `kemAlgorithm` (1, ML-KEM-768) and `kemPublicKey` (1184 bytes) beside the X25519 key, under one signature (domain `"haychat-e2ee-encryption-key-v2"`); the server refuses a bundle without an ML-KEM key ("Invalid encryption key") and serves only version 2 bundles (a version 1 row reads as no key), with schema migration 21 (`user_encryption_keys.kem_algorithm`, `kem_public_key`). Nothing is sealed with ML-KEM yet. Version 38 is the hybrid transport (Q1) |
 
 Wire values 120 and 121 (`ClientStoreFile`, `ServerStoreFileResponse`) are retired placeholders
 (#31): no client sent them, and the server answers `ClientStoreFile` with "Unsupported message
@@ -682,6 +683,43 @@ The first part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design.
 - **Verification.** Two people compare a safety number (12 groups of 5 digits, the same for both
   and on every server) from **Verify encryption…** in the account's menu; see the
   [user guide](user-guide.md#encryption-keys).
+
+Since protocol 39 the bundle also carries an ML-KEM-768 key
+([below](#encryption-key-bundle-version-2-protocol-39)).
+
+### Encryption key bundle version 2 (protocol 39)
+
+The second part of the post-quantum plan ([plan/2026-12-04-post-quantum.md](plan/2026-12-04-post-quantum.md),
+section 4, #246). Every account publishes an ML-KEM-768 public key next to its X25519 key, so a
+later protocol can wrap message keys with both (hybrid). Nothing is sealed with ML-KEM yet:
+direct messages, room chains and voice keys are still wrapped with X25519 only.
+
+- **The bundle.** One signature covers both keys: `"haychat-e2ee-encryption-key-v2" ‖ identity
+  key (32) ‖ X25519 key (32) ‖ kemAlgorithm (1 byte, 1 = ML-KEM-768) ‖ ML-KEM public key (1184) ‖
+  createdAt (u64 LE)`, signed with Ed25519 by the identity key (the layout is at the top of
+  `common/e2ee.odin`). `ClientPublishEncryptionKey` and `UserKeyBundle` gain `kemAlgorithm` and
+  `kemPublicKey` (a CBOR byte string of 1184 bytes); a published bundle is 1360 bytes of CBOR, a
+  fetched one 1420 (146 and 206 before).
+- **Publishing.** The server verifies the version 2 signature against the session's identity
+  key, checks the ML-KEM key's encoding (FIPS 203's modulus check) and refuses a bundle without
+  an ML-KEM key, with an unknown algorithm or with a bad key ("Invalid encryption key"). Schema
+  migration 21 adds `user_encryption_keys.kem_algorithm` and `kem_public_key` (both NULL, or
+  algorithm 1 and 1184 bytes). A bundle that differs only in its ML-KEM key replaces the stored
+  one and is announced like any other change.
+- **Version 1 reads as no key.** A row without an ML-KEM key (published before protocol 39) is
+  never served: `ServerUserKeys` lists the account in `missingUserIds` and
+  `UserSummary.hasEncryptionKey` is false, until its client signs in with protocol 39 and
+  publishes a version 2 bundle. Clients need no state of their own for it.
+- **Making the key.** Each profile keeps a 64-byte ML-KEM seed (`encryption_kem_seed`,
+  [client configuration](client-configuration.md#keys)). A profile without one makes it at
+  start, keeps its X25519 key and signs a version 2 bundle with a newer `createdAt`.
+- **Pinning.** The [key store](client-configuration.md#key-store) (format 5) pins the ML-KEM
+  key's algorithm and SHA-256, not the key; the key itself is kept in memory only, taken from
+  `ServerUserKeys` once its digest matches the pin. A version 2 bundle with the pinned identity
+  and X25519 keys and a newer `createdAt` upgrades a version 1 pin with no notice and keeps it
+  verified. Another ML-KEM key under the same keys follows the encryption key rules (newer:
+  accepted with the notice; not newer: refused). A pin with an ML-KEM key never goes back to a
+  bundle without one. The safety number covers the identity key only and does not change.
 
 ## Encrypted direct messages (protocol 17)
 
@@ -1328,10 +1366,11 @@ camera and one screen stream.
 safety numbers, protocol 17 the direct message envelopes and the signed plaintext fallback,
 protocol 18 the member log, protocol 19 the sender chains, their distributions and sealed
 room messages, protocol 20 the forwarded chains of Full history rooms, protocol 21 the
-voice key envelopes (sealed voice payloads are in `common/voice_e2ee.odin`), and protocol 22
-the signed plaintext room messages.
+voice key envelopes (sealed voice payloads are in `common/voice_e2ee.odin`), protocol 22
+the signed plaintext room messages, and protocol 39 the version 2 encryption key bundle.
 
-- **What is there.** The signed encryption key bundle (X25519 key, signed by the identity key),
+- **What is there.** The signed encryption key bundle (version 2: the X25519 and ML-KEM-768
+  keys, signed by the identity key; version 1, X25519 only, is kept for measurements),
   sealed envelopes (one random message key wrapped per recipient, the body sealed with
   XChaCha20-Poly1305, the whole envelope signed with Ed25519), the AAD builders for direct
   messages, room key distributions and room messages, the signed plaintext fallback and signed

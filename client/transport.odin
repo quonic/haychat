@@ -1253,6 +1253,8 @@ ClientServerTransport_publishEncryptionKey :: proc(
 			encryptionPublicKey = bundle.encryptionPublicKey,
 			createdAt = bundle.createdAt,
 			signature = bundle.signature,
+			kemAlgorithm = bundle.kemAlgorithm,
+			kemPublicKey = bundle.kemPublicKey,
 		},
 	)
 }

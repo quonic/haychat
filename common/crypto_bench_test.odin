@@ -1,6 +1,7 @@
 package common
 
 import "core:crypto/ecdh"
+import "core:crypto/mlkem"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:os"
@@ -60,7 +61,11 @@ CryptoBenchFixture :: struct {
 	identityPublic:  [CRYPTO_BENCH_MAX_WRAPS + 1]IdentityPublicKeyBytes,
 	encryption:      [CRYPTO_BENCH_MAX_WRAPS + 1]EncryptionKeyPair,
 	recipients:      [CRYPTO_BENCH_MAX_WRAPS + 1]EnvelopeRecipient,
+	// Version 1 bundles (X25519 only) and, protocol 39, version 2 bundles with each account's
+	// ML-KEM-768 key, made from kemSeeds.
+	bundlesV1:       [CRYPTO_BENCH_MAX_WRAPS + 1]EncryptionKeyBundle,
 	bundles:         [CRYPTO_BENCH_MAX_WRAPS + 1]EncryptionKeyBundle,
+	kemSeeds:        [CRYPTO_BENCH_MAX_WRAPS + 1]KEMSeedBytes,
 	envelope:        [SEALED_ENVELOPE_MAX_BYTES]u8,
 	plaintext:       [SEALED_ENVELOPE_MAX_BYTES]u8,
 	// A direct message history page: envelopes between accounts 1 and 2, alternately sent by
@@ -73,8 +78,15 @@ CryptoBenchFixture :: struct {
 CRYPTO_BENCH_ROWS := [?]CryptoBenchRow {
 	{"handshake", "client half", "v4", 0, 2000, cryptoBenchHandshakeClient, 0, 0},
 	{"handshake", "server half", "v4", 0, 2000, cryptoBenchHandshakeServer, 0, 0},
-	{"bundle", "sign", "v1", 0, 2000, cryptoBenchBundleSign, 0, 0},
-	{"bundle", "verify", "v1", 0, 2000, cryptoBenchBundleVerify, 0, 0},
+	{"bundle", "sign", "v1", 0, 2000, cryptoBenchBundleSignV1, 0, 0},
+	{"bundle", "verify", "v1", 0, 2000, cryptoBenchBundleVerifyV1, 0, 0},
+	// Protocol 39 (#246): the bundle with an ML-KEM-768 key. "ML-KEM key from seed" is what a
+	// client does once at start (config.json keeps the seed); "pin ML-KEM key" what it does for
+	// every fetched bundle it keeps in memory (parse with the modulus check, SHA-256 digest).
+	{"bundle", "sign", "v2", 0, 2000, cryptoBenchBundleSign, 0, 0},
+	{"bundle", "verify", "v2", 0, 2000, cryptoBenchBundleVerify, 0, 0},
+	{"bundle", "ML-KEM key from seed", "v2", 0, 2000, cryptoBenchKEMFromSeed, 0, 0},
+	{"bundle", "pin ML-KEM key", "v2", 0, 2000, cryptoBenchKEMPin, 0, 0},
 	{"envelope DirectMessage", "seal", "v1", 2, 2000, cryptoBenchDirectSeal, 0, 0},
 	{"envelope DirectMessage", "open", "v1", 2, 2000, cryptoBenchDirectOpen, 0, 0},
 	{"envelope DirectMessage", "server check", "v1", 2, 2000, cryptoBenchDirectCheck, 0, 0},
@@ -150,12 +162,26 @@ cryptoBenchFixtureInit :: proc(fixture: ^CryptoBenchFixture) {
 			userID              = index + 1,
 			encryptionPublicKey = fixture.encryption[index].publicKey,
 		}
-		fixture.bundles[index], ok = signEncryptionKeyBundle(
+		fixture.bundlesV1[index], ok = signEncryptionKeyBundleV1(
 			fixture.identityPrivate[index],
 			fixture.encryption[index].publicKey,
 			1_764_806_400,
 		)
 		assert(ok, "expected a signed bundle")
+		fixture.kemSeeds[index], ok = generateKEMSeed()
+		assert(ok, "expected an ML-KEM seed")
+		decapsulationKey: mlkem.Decapsulation_Key
+		kemPublic, kemOK := kemKeyPairFromSeed(fixture.kemSeeds[index], &decapsulationKey)
+		mlkem.decapsulation_key_clear(&decapsulationKey)
+		assert(kemOK, "expected an ML-KEM key")
+		signErr: EncryptionKeyBundleError
+		fixture.bundles[index], signErr = signEncryptionKeyBundle(
+			fixture.identityPrivate[index],
+			fixture.encryption[index].publicKey,
+			kemPublic,
+			1_764_806_400,
+		)
+		assert(signErr == .None, fmt.tprintf("expected a signed v2 bundle, got %v", signErr))
 	}
 	fixture.history = make([][SEALED_ENVELOPE_MAX_BYTES]u8, CRYPTO_BENCH_HISTORY_PAGE)
 	for index in 0 ..< CRYPTO_BENCH_HISTORY_PAGE {
@@ -446,13 +472,30 @@ cryptoBenchHandshakeServer :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBen
 
 // ── Encryption key bundle ─────────────────────────────────────────
 
-// Signing happens once per profile key; bytes are ClientPublishEncryptionKey's payload.
+// Signing happens once per profile key; bytes are ClientPublishEncryptionKey's payload (for
+// v1 the protocol 38 payload, without the ML-KEM fields).
 @(private = "file")
-cryptoBenchBundleSign :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
+CryptoBenchPublishV1 :: struct {
+	encryptionPublicKey: EncryptionPublicKeyBytes,
+	createdAt:           u64,
+	signature:           SignatureBytes,
+}
+
+@(private = "file")
+CryptoBenchUserKeyBundleV1 :: struct {
+	userId:              int,
+	identityPublicKey:   IdentityPublicKeyBytes,
+	encryptionPublicKey: EncryptionPublicKeyBytes,
+	createdAt:           u64,
+	signature:           SignatureBytes,
+}
+
+@(private = "file")
+cryptoBenchBundleSignV1 :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
 	bundle: EncryptionKeyBundle
 	ok: bool
 	for _ in 0 ..< cryptoBenchWarmup(row) {
-		bundle, ok = signEncryptionKeyBundle(
+		bundle, ok = signEncryptionKeyBundleV1(
 			fixture.identityPrivate[0],
 			fixture.encryption[0].publicKey,
 			1_764_806_400,
@@ -460,7 +503,7 @@ cryptoBenchBundleSign :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow
 	}
 	started := time.tick_now()
 	for _ in 0 ..< row.iterations {
-		bundle, ok = signEncryptionKeyBundle(
+		bundle, ok = signEncryptionKeyBundleV1(
 			fixture.identityPrivate[0],
 			fixture.encryption[0].publicKey,
 			1_764_806_400,
@@ -469,7 +512,7 @@ cryptoBenchBundleSign :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow
 	}
 	elapsed := time.tick_since(started)
 	payload, payloadOK := marshalCborValue(
-		ClientPublishEncryptionKeyPayload {
+		CryptoBenchPublishV1 {
 			encryptionPublicKey = bundle.encryptionPublicKey,
 			createdAt = bundle.createdAt,
 			signature = bundle.signature,
@@ -480,8 +523,93 @@ cryptoBenchBundleSign :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow
 	cryptoBenchFinish(row, elapsed, len(payload))
 }
 
-// What a client does for every fetched bundle and the server for every published one; bytes
-// are one UserKeyBundle as ServerUserKeys carries it.
+// What a client did for every fetched bundle and the server for every published one before
+// protocol 39; bytes are one UserKeyBundle as ServerUserKeys carried it.
+@(private = "file")
+cryptoBenchBundleVerifyV1 :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
+	for index in 0 ..< cryptoBenchWarmup(row) {
+		_ = verifyEncryptionKeyBundleV1(fixture.bundlesV1[index % len(fixture.bundlesV1)])
+	}
+	started := time.tick_now()
+	for index in 0 ..< row.iterations {
+		ok := verifyEncryptionKeyBundleV1(fixture.bundlesV1[index % len(fixture.bundlesV1)])
+		assert(ok, "expected the bundle to verify")
+	}
+	elapsed := time.tick_since(started)
+	bundle := fixture.bundlesV1[1]
+	encoded, encodedOK := marshalCborValue(
+		CryptoBenchUserKeyBundleV1 {
+			userId = 2,
+			identityPublicKey = bundle.identityPublicKey,
+			encryptionPublicKey = bundle.encryptionPublicKey,
+			createdAt = bundle.createdAt,
+			signature = bundle.signature,
+		},
+	)
+	assert(encodedOK, "expected the bundle to encode")
+	defer delete(encoded)
+	cryptoBenchFinish(row, elapsed, len(encoded))
+}
+
+// The publish payload of a version 2 bundle.
+@(private = "file")
+cryptoBenchPublishPayload :: proc(
+	bundle: EncryptionKeyBundle,
+) -> ClientPublishEncryptionKeyPayload {
+	return ClientPublishEncryptionKeyPayload {
+		encryptionPublicKey = bundle.encryptionPublicKey,
+		createdAt = bundle.createdAt,
+		signature = bundle.signature,
+		kemAlgorithm = bundle.kemAlgorithm,
+		kemPublicKey = bundle.kemPublicKey,
+	}
+}
+
+// A version 2 bundle as ServerUserKeys carries it.
+@(private = "file")
+cryptoBenchUserKeyBundle :: proc(bundle: EncryptionKeyBundle, userID: int) -> UserKeyBundle {
+	return UserKeyBundle {
+		userId = userID,
+		identityPublicKey = bundle.identityPublicKey,
+		encryptionPublicKey = bundle.encryptionPublicKey,
+		createdAt = bundle.createdAt,
+		signature = bundle.signature,
+		kemAlgorithm = bundle.kemAlgorithm,
+		kemPublicKey = bundle.kemPublicKey,
+	}
+}
+
+// Version 2: the ML-KEM key's encoding check and the longer signed bytes on top of v1.
+@(private = "file")
+cryptoBenchBundleSign :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
+	bundle: EncryptionKeyBundle
+	err: EncryptionKeyBundleError
+	kemPublic := fixture.bundles[0].kemPublicKey
+	for _ in 0 ..< cryptoBenchWarmup(row) {
+		bundle, err = signEncryptionKeyBundle(
+			fixture.identityPrivate[0],
+			fixture.encryption[0].publicKey,
+			kemPublic,
+			1_764_806_400,
+		)
+	}
+	started := time.tick_now()
+	for _ in 0 ..< row.iterations {
+		bundle, err = signEncryptionKeyBundle(
+			fixture.identityPrivate[0],
+			fixture.encryption[0].publicKey,
+			kemPublic,
+			1_764_806_400,
+		)
+		assert(err == .None, "expected a signed bundle")
+	}
+	elapsed := time.tick_since(started)
+	payload, payloadOK := marshalCborValue(cryptoBenchPublishPayload(bundle))
+	assert(payloadOK, "expected the publish payload to encode")
+	defer delete(payload)
+	cryptoBenchFinish(row, elapsed, len(payload))
+}
+
 @(private = "file")
 cryptoBenchBundleVerify :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
 	for index in 0 ..< cryptoBenchWarmup(row) {
@@ -493,19 +621,48 @@ cryptoBenchBundleVerify :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchR
 		assert(ok, "expected the bundle to verify")
 	}
 	elapsed := time.tick_since(started)
-	bundle := fixture.bundles[1]
-	encoded, encodedOK := marshalCborValue(
-		UserKeyBundle {
-			userId = 2,
-			identityPublicKey = bundle.identityPublicKey,
-			encryptionPublicKey = bundle.encryptionPublicKey,
-			createdAt = bundle.createdAt,
-			signature = bundle.signature,
-		},
-	)
+	encoded, encodedOK := marshalCborValue(cryptoBenchUserKeyBundle(fixture.bundles[1], 2))
 	assert(encodedOK, "expected the bundle to encode")
 	defer delete(encoded)
 	cryptoBenchFinish(row, elapsed, len(encoded))
+}
+
+// A profile's ML-KEM decapsulation key from config.json's 64-byte seed; bytes are the seed.
+@(private = "file")
+cryptoBenchKEMFromSeed :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
+	decapsulationKey: mlkem.Decapsulation_Key
+	defer mlkem.decapsulation_key_clear(&decapsulationKey)
+	for index in 0 ..< cryptoBenchWarmup(row) {
+		_, _ = kemKeyPairFromSeed(fixture.kemSeeds[index % len(fixture.kemSeeds)],
+			&decapsulationKey)
+	}
+	started := time.tick_now()
+	for index in 0 ..< row.iterations {
+		_, ok := kemKeyPairFromSeed(fixture.kemSeeds[index % len(fixture.kemSeeds)],
+			&decapsulationKey)
+		assert(ok, "expected an ML-KEM key from its seed")
+	}
+	cryptoBenchFinish(row, time.tick_since(started), KEM_SEED_SIZE)
+}
+
+// A pinned peer's ML-KEM key kept in memory: parsed once (with its modulus check) and checked
+// against the pinned digest. Bytes are the key.
+@(private = "file")
+cryptoBenchKEMPin :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
+	parsed: mlkem.Encapsulation_Key
+	for index in 0 ..< cryptoBenchWarmup(row) {
+		bundle := &fixture.bundles[index % len(fixture.bundles)]
+		_ = kemPublicKeyParse(bundle.kemAlgorithm, bundle.kemPublicKey, &parsed)
+		_ = kemPublicKeyDigest(bundle.kemPublicKey)
+	}
+	started := time.tick_now()
+	for index in 0 ..< row.iterations {
+		bundle := &fixture.bundles[index % len(fixture.bundles)]
+		ok := kemPublicKeyParse(bundle.kemAlgorithm, bundle.kemPublicKey, &parsed)
+		digest := kemPublicKeyDigest(bundle.kemPublicKey)
+		assert(ok && digest != {}, "expected the ML-KEM key to parse")
+	}
+	cryptoBenchFinish(row, time.tick_since(started), KEM_PUBLIC_KEY_SIZE)
 }
 
 // ── Envelopes ─────────────────────────────────────────────────────
@@ -818,6 +975,10 @@ cryptoBenchHistoryOpen :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRo
 
 // ── Encoded sizes (7.3, in CI) ────────────────────────────────────
 
+// Protocol 39: the bundle v2 payloads (v1: 146 and 206 bytes).
+CRYPTO_SIZE_PUBLISH_V2 :: 1360
+CRYPTO_SIZE_USER_KEY_BUNDLE_V2 :: 1420
+
 // One pinned size: what was measured and what this layout must produce.
 @(private = "file")
 CryptoSizeCheck :: struct {
@@ -872,36 +1033,30 @@ testCryptoSizes :: proc(t: ^testing.T) {
 		),
 	)
 
-	// Encryption key bundle v1.
+	// Encryption key bundle v1 (signed bytes only: nothing sends it since protocol 39) and v2.
 	append(
 		&checks,
-		CryptoSizeCheck{"bundle signed bytes", ENCRYPTION_KEY_BUNDLE_SIGNED_SIZE, 102},
+		CryptoSizeCheck{"bundle signed bytes v1", ENCRYPTION_KEY_BUNDLE_SIGNED_SIZE, 102},
+	)
+	append(
+		&checks,
+		CryptoSizeCheck{"bundle signed bytes v2", ENCRYPTION_KEY_BUNDLE_V2_SIGNED_SIZE, 1287},
 	)
 	bundle := fixture.bundles[0]
 	append(
 		&checks,
 		cryptoSizeValue(
 			"ClientPublishEncryptionKey payload",
-			ClientPublishEncryptionKeyPayload {
-				encryptionPublicKey = bundle.encryptionPublicKey,
-				createdAt = bundle.createdAt,
-				signature = bundle.signature,
-			},
-			146,
+			cryptoBenchPublishPayload(bundle),
+			CRYPTO_SIZE_PUBLISH_V2,
 		),
 	)
 	append(
 		&checks,
 		cryptoSizeValue(
 			"UserKeyBundle",
-			UserKeyBundle {
-				userId = 2,
-				identityPublicKey = bundle.identityPublicKey,
-				encryptionPublicKey = bundle.encryptionPublicKey,
-				createdAt = bundle.createdAt,
-				signature = bundle.signature,
-			},
-			206,
+			cryptoBenchUserKeyBundle(bundle, 2),
+			CRYPTO_SIZE_USER_KEY_BUNDLE_V2,
 		),
 	)
 
