@@ -23,9 +23,9 @@ a server you run yourself, with a lightweight native client for Windows and Linu
 - **Open or invite-only sign-up:** anyone may join, or only with an invite code (optionally
   approved by a person), with invite links, codes that give roles or a single room, and
   accounts restricted to that room.
-- **Encrypted transport:** Ed25519 identities, X25519 key exchange and XChaCha20-Poly1305, with
-  the server's key pinned on first connect. No passwords: your identity key is your account.
-  Direct messages are end-to-end encrypted. (see
+- **Encrypted transport:** Ed25519 identities, a hybrid X25519 + ML-KEM-768 (post-quantum) key
+  exchange and XChaCha20-Poly1305, with the server's key pinned on first connect. No passwords:
+  your identity key is your account. Direct messages are end-to-end encrypted. (see
   [docs/protocol.md](docs/protocol.md)).
 - **Small footprint:** written in [Odin](https://odin-lang.org/), with its own immediate-mode UI
   on SDL3, a single-process server, and PostgreSQL for storage.

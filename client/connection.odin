@@ -339,17 +339,14 @@ ClientServerTransport_startConnect :: proc(
 	transport.connection.newlyPinned = false
 	transport.hasRejectedServerKey = false
 
-	// A fresh ephemeral key per attempt keeps sessions independent.
-	ephemeralPrivate, ephemeralPublic, ephemeralOK := common.generateKeyExchangeKeyPair()
-	if !ephemeralOK {
+	// Fresh ephemeral X25519 and ML-KEM-768 keys per attempt keep sessions independent.
+	if !ClientServerTransport_newEphemeralKeys(transport) {
 		return ClientServerTransport_connectFailed(
 			transport,
 			now,
 			"failed to generate client ephemeral key pair",
 		)
 	}
-	transport.clientEphemeralPrivateKey = ephemeralPrivate
-	transport.clientEphemeralPublicKey = ephemeralPublic
 
 	if !clientEnsureENetInitialized() {
 		return ClientServerTransport_connectFailed(transport, now, "failed to initialize ENet")

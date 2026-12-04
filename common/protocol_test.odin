@@ -634,10 +634,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// (#89, V-A: transport v4 with the video channel's keys, ENet channel 3 fragments,
 	// ClientVideoStart ... ServerVideoSettings, RoomPermission.ShareCamera and ShareScreen,
 	// AdminAction.SetVideoSettings and ServerAuthSuccess.video); 37 added the server's video
-	// load for admins (#237: ClientAdminVideoLoad and ServerAdminVideoLoad with VideoLoad).
+	// load for admins (#237: ClientAdminVideoLoad and ServerAdminVideoLoad with VideoLoad); 38
+	// made the transport handshake hybrid (#245: transport v5, ClientHello.clientKemPublicKey,
+	// ServerHello.serverKemCiphertext and both in ServerHelloProof and ClientAuthProof).
 	assert(
-		protocolVersion == 37,
-		fmt.tprintf("expected protocol version 37 for the video load, got %d", protocolVersion),
+		protocolVersion == 38,
+		fmt.tprintf("expected protocol version 38 for transport v5, got %d", protocolVersion),
 	)
 }
 

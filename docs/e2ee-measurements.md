@@ -197,7 +197,8 @@ A VoiceKey for 4 recipients is a 624-byte envelope; the rest is the control pack
 
 ### For the post-quantum packages
 
-- **Q1 (transport v5):** nothing limits the size of the first packet. The ClientHello travels as
+- **Q1 (transport v5):** nothing limits the size of the first packet (Q1 added the bound: see
+  [Q1 (transport v5)](#q1-transport-v5) below). The ClientHello travels as
   a reliable ENet packet on the control channel after ENet's own connect; ENet fragments a
   reliable packet larger than its MTU (1392 bytes, so a ClientHello of about 1.36 KB becomes two
   fragments) up to its 32 MiB maximum, and the server's network thread copies any packet into
@@ -206,3 +207,65 @@ A VoiceKey for 4 recipients is a 624-byte envelope; the rest is the control pack
 - **Q3 (envelope v2):** SenderKey and VoiceKey envelopes are sealed on the client's UI thread;
   100 wraps take 4.2 ms today, against the 16 ms budget for v2.
 - **Q2 (bundle v2):** see PQ6 above.
+
+## Q1 (transport v5)
+
+Protocol 38 (#245): the hybrid X25519 + ML-KEM-768 handshake, 2026-12-04, on the same machine
+and Odin as the baseline. The v4 handshake's code is gone, so the v4 numbers below come from
+running the baseline commit (`pq-baseline`, 33a0e4c) again in the same session, one run after
+the other: the bench twice each, the live reconnects once each.
+
+### Handshake CPU
+
+`common.testCryptoBench`, 2000 iterations per row, two runs each. Bytes are the packets that
+side sends (ClientHello and ClientAuthRequest; ServerHello and ServerAuthChallenge).
+
+| Operation | v4 µs/op (runs 1, 2) | v5 µs/op (runs 1, 2) | Change | v4 bytes | v5 bytes |
+| --- | --- | --- | --- | --- | --- |
+| handshake client half | 185.0, 186.0 | 274.9, 273.0 | +88 µs | 314 | 1521 |
+| handshake server half | 189.6, 187.8 | 230.5, 232.9 | +43 µs | 352 | 1464 |
+
+The client adds an ML-KEM-768 key generation (about 37 µs) and a decapsulation (about 44 µs),
+the server a key parse and an encapsulation (about 39 µs), as the design's section 3 estimated.
+The bench's other rows (bundles, envelopes, history) do not touch the transport and stayed
+within 6 % of the same session's v4 run (run to run noise; the baseline saw up to 8 %).
+
+**Budget (at most +0.5 ms per side): holds**, with +0.09 ms on the client and +0.04 ms on the
+server.
+
+### Sizes
+
+`common.testCryptoSizes`:
+
+| What | v4 bytes | v5 bytes |
+| --- | --- | --- |
+| ClientHello packet | 173 | 1380 |
+| ServerHello packet | 256 | 1368 |
+| ServerAuthChallenge packet | 96 | 96 |
+| ClientAuthRequest packet | 141 | 141 |
+
+Each grows by its ML-KEM field (1184 or 1088 bytes), the field's CBOR name and byte string
+header, and one byte of the outer packet's length. With a 32-byte name the ClientHello is under
+1.5 KB; the router now refuses any packet over `PRE_AUTH_PACKET_MAX_BYTES` (4096 bytes) from a
+peer that has no session keys, before decoding it.
+
+### Reconnects
+
+`dev/e2ee-measure.sh`'s reconnect step (50 reconnects of A; the other steps shrunk with
+`HAYCHAT_E2EE_MEASURE_DMS=5`, `_MEMBERS=3`, `_VOICE=2`), v4 and v5 in the same session:
+
+| What | v4 | v5 |
+| --- | --- | --- |
+| Request to `connected` | p50 30.97 ms, p95 36.43 ms, max 38.32 ms, mean 32.19 ms | p50 30.86 ms, p95 30.99 ms, max 36.32 ms, mean 30.98 ms |
+| Control bytes of one sign-in (2 s) | sent 1586 in 9 packets, received 2570 in 9 packets | sent 2793 in 9 packets, received 3682 in 9 packets |
+| On the wire (ENet's host totals) | sent 1906 in 23 packets, received 2872 in 24 packets | sent 3169 in 25 packets, received 4038 in 25 packets |
+
+The baseline's run earlier that day had a p50 of 30.88 ms. The connect time is the ENet connect
+and both sides' polling; the handshake's extra 0.13 ms of CPU does not show in it. ENet sends
+the ClientHello and the ServerHello as two fragments each, one more datagram per direction.
+
+**Budget (connect to `ServerAuthSuccess` within +5 %): holds**: the p50 moved by −0.4 %
+against the same session's v4 run and −0.1 % against the baseline.
+
+The live run's other steps (direct messages, the room, voice) do not use the handshake and are
+not compared here; Q4 measures them again at full size.

@@ -9,9 +9,23 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
 - **Identities.** Every client and server has an Ed25519 identity key. The client pins the
   server's key on its first connection and refuses a different one later (see "Failures that
   stop retrying" in the [user guide](user-guide.md#connection-status-and-reconnecting)).
-- **Key exchange and packets.** The handshake uses X25519 and derives eight keys with HKDF
-  (`"haychat transport v4"` since protocol 36): control, voice, file and video, one per
-  direction, in that order. Packets are sealed with XChaCha20-Poly1305.
+- **Key exchange and packets.** Since protocol 38 the handshake is hybrid: X25519 and
+  ML-KEM-768 (FIPS 203) together, so a recording of a session stays secret while either one
+  holds, also against someone who has a quantum computer later. `ClientHello` carries an
+  ephemeral X25519 key and a fresh ML-KEM-768 encapsulation key (1184 bytes), both made for
+  this connection only; the server refuses a hello whose ML-KEM key fails FIPS 203's modulus
+  check ("Invalid key exchange key"), encapsulates to it and returns the ciphertext (1088 bytes)
+  in `ServerHello` with its own ephemeral X25519 key. The server's signature on `ServerHello`,
+  the client's signature on its auth request and the transcript hash cover both X25519 keys,
+  the ML-KEM key and the ciphertext. Both sides then derive eight keys with HKDF-SHA256 (salt:
+  session ID and transcript hash; input: the ML-KEM secret followed by the X25519 secret; info
+  `"haychat transport v5"`): control, voice, file and video, one per direction, in that order.
+  Each side clears its ephemeral private keys and both secrets as soon as the keys are derived.
+  Packets are sealed with XChaCha20-Poly1305. Identities and signatures stay Ed25519.
+- **Handshake packet size.** Until a session has keys, the server reads no packet larger than
+  `PRE_AUTH_PACKET_MAX_BYTES` (4096 bytes) and drops the peer with "Handshake packet too
+  large". A `ClientHello` is about 1.4 KB (1380 bytes with a 10-byte name), so ENet sends it,
+  and the 1.37 KB `ServerHello`, as two fragments.
 - **Channels.** Everything runs over ENet on one UDP port. The control channel (ENet channel 1)
   carries CBOR packets and keeps a strict sequence counter; the voice channel (ENet channel 2)
   carries binary voice datagrams with a 64-packet replay window, and each datagram's kind byte
@@ -85,6 +99,7 @@ version below therefore needs clients and servers rebuilt together.
 | 35 | Repairing a damaged member log (#196, [below](#repairing-a-damaged-member-log-protocol-35)): `ClientAdminRoomLogStatus{roomId}`, `ServerAdminRoomLogStatus{roomId, rooms, checkedRooms, damagedRooms}` and `ClientAdminTruncateRoomLog{roomId, toVersion}` (wire values 230 to 232), `RoomLogStatus` (with a `RoomLogError` as a number), `AdminAction.TruncateRoomLog` (12) and `ServerAdminActionResult.roomId`. Admins see which encrypted rooms' logs do not replay and why, and truncate one to the last version that does; clients fail a room whose head goes below the version they verified. No schema migration |
 | 36 | Video wire (#89 V-A, [below](#video-protocol-36)): the transport key schedule `"haychat transport v4"` (eight keys, adding the video channel's pair), ENet channel 3 video datagrams (kind `0x02`) and fragments (`common/video_wire.odin`), the video frame seal (`common/video_e2ee.odin`), `ClientVideoStart` … `ServerVideoSettings` (wire values 233 to 244; reserved in V-A, live since V-B #205 with no wire change: the server relays channel 3 and handles every video control message, and schema migration 20 stores the admin's video settings), `RoomPermission.ShareCamera` (5) and `ShareScreen` (6) in the default everyone grant (schema migration 19 adds both to every room), `AdminAction.SetVideoSettings` (13) and `ServerAuthSuccess.video` (the stored video settings since migration 20) |
 | 37 | The server's video load for admins (#237, in [Video](#video-protocol-36)): `ClientAdminVideoLoad` and `ServerAdminVideoLoad{load}` (wire values 245 and 246) with `VideoLoad` |
+| 38 | Hybrid post-quantum transport handshake (#245, [above](#transport-encryption)): `ClientHello.clientKemPublicKey` (ML-KEM-768) and `ServerHello.serverKemCiphertext`, both also in `ServerHelloProof` and `ClientAuthProof`, and the key schedule `"haychat transport v5"` (the ML-KEM secret and the X25519 secret as its input; the same eight keys in the same order). The server refuses a malformed ML-KEM key and any handshake packet over 4096 bytes. No new message type and no schema migration |
 
 Wire values 120 and 121 (`ClientStoreFile`, `ServerStoreFileResponse`) are retired placeholders
 (#31): no client sent them, and the server answers `ClientStoreFile` with "Unsupported message
