@@ -44,7 +44,7 @@ CryptoBenchMeasure :: #type proc(fixture: ^CryptoBenchFixture, row: ^CryptoBench
 CryptoBenchRow :: struct {
 	group:      string,
 	operation:  string,
-	version:    string, // the layout: "v4" (transport), "v1" (bundle, envelope)
+	version:    string, // the layout: "v5" (transport), "v1" (bundle, envelope)
 	wraps:      int, // 0 when wraps do not apply
 	iterations: int,
 	measure:    CryptoBenchMeasure,
@@ -76,8 +76,10 @@ CryptoBenchFixture :: struct {
 }
 
 CRYPTO_BENCH_ROWS := [?]CryptoBenchRow {
-	{"handshake", "client half", "v4", 0, 2000, cryptoBenchHandshakeClient, 0, 0},
-	{"handshake", "server half", "v4", 0, 2000, cryptoBenchHandshakeServer, 0, 0},
+	// Transport v5 (protocol 38, #245). The v4 rows are gone with v4's code; the baseline's
+	// numbers are in docs/e2ee-measurements.md.
+	{"handshake", "client half", "v5", 0, 2000, cryptoBenchHandshakeClient, 0, 0},
+	{"handshake", "server half", "v5", 0, 2000, cryptoBenchHandshakeServer, 0, 0},
 	{"bundle", "sign", "v1", 0, 2000, cryptoBenchBundleSignV1, 0, 0},
 	{"bundle", "verify", "v1", 0, 2000, cryptoBenchBundleVerifyV1, 0, 0},
 	// Protocol 39 (#246): the bundle with an ML-KEM-768 key. "ML-KEM key from seed" is what a
@@ -286,16 +288,21 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 	clientIdentityPrivate := fixture.identityPrivate[0]
 	clientIdentityPublic := fixture.identityPublic[0]
 
-	// Client: a fresh ephemeral key per connection, then ClientHello.
+	// Client: fresh ephemeral X25519 and ML-KEM-768 keys per connection, then ClientHello.
 	started := time.tick_now()
 	clientEphemeral, clientEphemeralPublic, ok := generateKeyExchangeKeyPair()
 	assert(ok, "expected a client ephemeral key")
 	defer ecdh.private_key_clear(&clientEphemeral)
+	clientKem: mlkem.Decapsulation_Key
+	defer mlkem.decapsulation_key_clear(&clientKem)
+	clientKemPublic, clientKemOK := generateTransportKemKeyPair(&clientKem)
+	assert(clientKemOK, "expected a client ML-KEM key")
 	clientHello := ClientHello {
 		version                  = protocolVersion,
 		nickname                 = CRYPTO_BENCH_NICKNAME,
 		clientIdentityPublicKey  = clientIdentityPublic,
 		clientEphemeralPublicKey = clientEphemeralPublic,
+		clientKemPublicKey       = clientKemPublic,
 	}
 	helloBytes, helloOK := buildPacketBytes(.ClientHello, clientHello)
 	assert(helloOK, "expected a ClientHello packet")
@@ -303,7 +310,8 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 	result.client += time.tick_since(started)
 	result.clientBytes += len(helloBytes)
 
-	// Server: decode the hello, make the session and its ephemeral key, sign ServerHello.
+	// Server: decode the hello, make the session and its ephemeral key, encapsulate to the
+	// client's ML-KEM key, sign ServerHello.
 	started = time.tick_now()
 	helloPacket: Packet
 	assert(cbor.unmarshal(helloBytes, &helloPacket) == nil, "expected the hello packet to decode")
@@ -316,13 +324,19 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 	serverEphemeral, serverEphemeralPublic, serverEphemeralOK := generateKeyExchangeKeyPair()
 	assert(sessionOK && challengeOK && serverEphemeralOK, "expected the server's session values")
 	defer ecdh.private_key_clear(&serverEphemeral)
+	serverKemCiphertext, serverKemSecret, encapsulateOK := transportKemEncapsulate(
+		received.clientKemPublicKey,
+	)
+	assert(encapsulateOK, "expected the server to encapsulate")
 	serverProof := buildServerHelloProof(
 		sessionID,
 		received.nickname,
 		received.clientIdentityPublicKey,
 		received.clientEphemeralPublicKey,
+		received.clientKemPublicKey,
 		fixture.serverPublic,
 		serverEphemeralPublic,
+		serverKemCiphertext,
 	)
 	serverHello, signOK := signServerHello(fixture.serverPrivate, serverProof)
 	assert(signOK, "expected a signed ServerHello")
@@ -359,8 +373,10 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 		clientHello.nickname,
 		clientIdentityPublic,
 		clientEphemeralPublic,
+		clientKemPublic,
 		clientSeen.serverIdentityPublicKey,
 		clientSeen.serverEphemeralPublicKey,
+		clientSeen.serverKemCiphertext,
 	)
 	authRequest, authOK := signClientAuthRequest(clientIdentityPrivate, clientProof)
 	assert(authOK, "expected a signed auth request")
@@ -369,14 +385,21 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 		clientSeen.serverEphemeralPublicKey,
 	)
 	assert(clientSecretOK, "expected the client's shared secret")
+	clientKemSecret, clientKemSecretOK := transportKemDecapsulate(
+		&clientKem,
+		clientSeen.serverKemCiphertext,
+	)
+	assert(clientKemSecretOK, "expected the client to decapsulate")
 	clientTranscript, clientTranscriptOK := deriveHandshakeTranscriptHash(
 		buildServerHelloProof(
 			challengeSeen.sessionID,
 			clientHello.nickname,
 			clientIdentityPublic,
 			clientEphemeralPublic,
+			clientKemPublic,
 			clientSeen.serverIdentityPublicKey,
 			clientSeen.serverEphemeralPublicKey,
+			clientSeen.serverKemCiphertext,
 		),
 		clientProof,
 	)
@@ -384,6 +407,7 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 	clientKeys := deriveDirectionalTransportKeys(
 		.Client,
 		challengeSeen.sessionID,
+		clientKemSecret,
 		clientSecret,
 		clientTranscript,
 	)
@@ -407,8 +431,10 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 		received.nickname,
 		received.clientIdentityPublicKey,
 		received.clientEphemeralPublicKey,
+		received.clientKemPublicKey,
 		fixture.serverPublic,
 		serverEphemeralPublic,
+		serverKemCiphertext,
 	)
 	assert(
 		verifyClientAuthRequestSignature(
@@ -428,7 +454,13 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 		serverClientProof,
 	)
 	assert(serverTranscriptOK, "expected the server's transcript hash")
-	serverKeys := deriveDirectionalTransportKeys(.Server, sessionID, serverSecret, serverTranscript)
+	serverKeys := deriveDirectionalTransportKeys(
+		.Server,
+		sessionID,
+		serverKemSecret,
+		serverSecret,
+		serverTranscript,
+	)
 	transport := TransportState_init(.Server)
 	TransportState_activate(&transport, sessionID, serverKeys, .Trusted)
 	TransportState_deinit(&transport)
@@ -998,22 +1030,32 @@ testCryptoSizes :: proc(t: ^testing.T) {
 	defer delete(fixture.history)
 	checks := make([dynamic]CryptoSizeCheck, context.temp_allocator)
 
-	// Handshake (transport v4).
+	// Handshake (transport v5, protocol 38). v4's ClientHello was 173 bytes and its ServerHello
+	// 256: v5 adds the ML-KEM-768 key (1184 bytes) and ciphertext (1088 bytes), each with its
+	// CBOR field name and byte string header, and one byte of the outer packet's length.
 	_, ephemeralPublic, ok := generateKeyExchangeKeyPair()
 	assert(ok, "expected an ephemeral key")
+	kemKey: mlkem.Decapsulation_Key
+	defer mlkem.decapsulation_key_clear(&kemKey)
+	kemPublic, kemOK := generateTransportKemKeyPair(&kemKey)
+	assert(kemOK, "expected an ML-KEM key")
+	kemCiphertext, _, encapsulateOK := transportKemEncapsulate(kemPublic)
+	assert(encapsulateOK, "expected an ML-KEM ciphertext")
 	hello := ClientHello {
 		version                  = protocolVersion,
 		nickname                 = CRYPTO_BENCH_NICKNAME,
 		clientIdentityPublicKey  = fixture.identityPublic[0],
 		clientEphemeralPublicKey = ephemeralPublic,
+		clientKemPublicKey       = kemPublic,
 	}
 	serverHello := ServerHello {
 		version                  = protocolVersion,
 		serverIdentityPublicKey  = fixture.serverPublic,
 		serverEphemeralPublicKey = ephemeralPublic,
+		serverKemCiphertext      = kemCiphertext,
 	}
-	append(&checks, cryptoSizePacket("ClientHello packet", .ClientHello, hello, 173))
-	append(&checks, cryptoSizePacket("ServerHello packet", .ServerHello, serverHello, 256))
+	append(&checks, cryptoSizePacket("ClientHello packet", .ClientHello, hello, 1380))
+	append(&checks, cryptoSizePacket("ServerHello packet", .ServerHello, serverHello, 1368))
 	append(
 		&checks,
 		cryptoSizePacket(

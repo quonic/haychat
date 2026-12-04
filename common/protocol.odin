@@ -24,6 +24,10 @@ ROOM_DESCRIPTION_MAX_BYTES :: 256
 // Unread counts are capped: a room or conversation with this many unread messages or more may
 // report exactly this many, and clients show it as "99+". It keeps the list queries cheap.
 UNREAD_COUNT_CAP :: 100
+// The largest packet the server reads from a peer that has not authenticated yet (no session
+// keys: ClientHello and ClientAuthRequest), in bytes as ENet delivers it. The router drops the
+// peer for anything larger before decoding it. Protocol 38's ClientHello is about 1.4 KB.
+PRE_AUTH_PACKET_MAX_BYTES :: 4096
 // Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) are 3..32 bytes.
 NICKNAME_MIN_BYTES :: 3
 NICKNAME_MAX_BYTES :: 32
@@ -48,11 +52,17 @@ EncryptedPacket :: struct {
 	ciphertext: []u8,
 }
 
+// Protocol 38 (#245, transport v5): clientKemPublicKey is a fresh ML-KEM-768 encapsulation key
+// per connection, made with the ephemeral X25519 key; the server encapsulates to it and sends
+// serverKemCiphertext in ServerHello. Both proofs carry both, so the server's signature, the
+// client's signature and the transcript hash cover them. A hello is at most
+// PRE_AUTH_PACKET_MAX_BYTES as a packet.
 ClientHello :: struct {
 	version:                  ProtocolVersion,
 	nickname:                 string,
 	clientIdentityPublicKey:  IdentityPublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
+	clientKemPublicKey:       TransportKemPublicKeyBytes,
 }
 
 ServerHelloProof :: struct {
@@ -61,8 +71,10 @@ ServerHelloProof :: struct {
 	nickname:                 string,
 	clientIdentityPublicKey:  IdentityPublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
+	clientKemPublicKey:       TransportKemPublicKeyBytes,
 	serverIdentityPublicKey:  IdentityPublicKeyBytes,
 	serverEphemeralPublicKey: KeyExchangePublicKeyBytes,
+	serverKemCiphertext:      TransportKemCiphertextBytes,
 }
 
 ServerHello :: struct {
@@ -70,6 +82,7 @@ ServerHello :: struct {
 	sessionID:                SessionID,
 	serverIdentityPublicKey:  IdentityPublicKeyBytes,
 	serverEphemeralPublicKey: KeyExchangePublicKeyBytes,
+	serverKemCiphertext:      TransportKemCiphertextBytes,
 	signature:                SignatureBytes,
 }
 
@@ -116,8 +129,10 @@ ClientAuthProof :: struct {
 	nickname:                 string,
 	clientIdentityPublicKey:  IdentityPublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
+	clientKemPublicKey:       TransportKemPublicKeyBytes,
 	serverIdentityPublicKey:  IdentityPublicKeyBytes,
 	serverEphemeralPublicKey: KeyExchangePublicKeyBytes,
+	serverKemCiphertext:      TransportKemCiphertextBytes,
 }
 
 ServerAuthChallengePayload :: struct {

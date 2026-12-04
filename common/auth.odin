@@ -6,6 +6,7 @@ import "core:crypto/ecdh"
 import "core:crypto/ed25519"
 import crypto_hash "core:crypto/hash"
 import "core:crypto/hkdf"
+import "core:crypto/mlkem"
 import "core:crypto/x25519"
 import "core:encoding/cbor"
 import "core:encoding/endian"
@@ -27,12 +28,22 @@ TRANSPORT_TAG_SIZE :: chacha20poly1305.TAG_SIZE
 // channel can never be opened as a packet of another, even with the same sequence.
 TRANSPORT_AAD_SIZE :: SESSION_ID_SIZE + 1 + 8
 FINGERPRINT_SIZE :: 32
+// Protocol 38 (#245, docs/plan/2026-12-04-post-quantum.md 3): the handshake's ML-KEM-768
+// (FIPS 203) half. The client sends a fresh encapsulation key in ClientHello, the server
+// encapsulates to it and sends the ciphertext in ServerHello, and both secrets go into the key
+// schedule (deriveTransportKeySet), so a session stays secret while either X25519 or ML-KEM-768
+// holds.
+TRANSPORT_KEM_PARAMETERS :: mlkem.Parameters.ML_KEM_768
+TRANSPORT_KEM_PUBLIC_KEY_SIZE :: 1184
+TRANSPORT_KEM_CIPHERTEXT_SIZE :: 1088
+TRANSPORT_KEM_SHARED_SECRET_SIZE :: mlkem.SHARED_SECRET_SIZE
 
 // HKDF info for the transport key schedule. Protocol 9 changed the key schedule from two keys
-// (no info) to four, protocol 26 to six (the file channel's pair) and protocol 36 to eight (the
-// video channel's pair), so the label names the version; a peer on an older schedule derives
-// different keys and cannot open anything.
-TRANSPORT_HKDF_INFO :: "haychat transport v4"
+// (no info) to four, protocol 26 to six (the file channel's pair), protocol 36 to eight (the
+// video channel's pair) and protocol 38 to the hybrid IKM (ML-KEM-768 and X25519), so the label
+// names the version; a peer on an older schedule derives different keys and cannot open
+// anything.
+TRANSPORT_HKDF_INFO :: "haychat transport v5"
 TRANSPORT_KEY_COUNT :: 8
 
 // How far behind the highest accepted voice sequence a datagram may arrive. 64 frames are
@@ -86,6 +97,9 @@ TransportAAD :: [TRANSPORT_AAD_SIZE]u8
 VoiceAAD :: [VOICE_AAD_SIZE]u8
 FileAAD :: [FILE_AAD_SIZE]u8
 FingerprintBytes :: [FINGERPRINT_SIZE]u8
+TransportKemPublicKeyBytes :: [TRANSPORT_KEM_PUBLIC_KEY_SIZE]u8
+TransportKemCiphertextBytes :: [TRANSPORT_KEM_CIPHERTEXT_SIZE]u8
+TransportKemSharedSecretBytes :: [TRANSPORT_KEM_SHARED_SECRET_SIZE]u8
 
 SessionRole :: enum u8 {
 	Client,
@@ -405,6 +419,66 @@ deriveSharedSecret :: proc(
 	return sharedSecret, true
 }
 
+// Client: a fresh ML-KEM-768 key pair for one handshake. The decapsulation key goes into dk,
+// which transportKemDecapsulate clears once it has used it; the caller clears it on any other
+// path.
+generateTransportKemKeyPair :: proc(
+	dk: ^mlkem.Decapsulation_Key,
+) -> (
+	TransportKemPublicKeyBytes,
+	bool,
+) {
+	if !mlkem.decapsulation_key_generate(dk, TRANSPORT_KEM_PARAMETERS) {
+		return {}, false
+	}
+	publicKeyBytes: TransportKemPublicKeyBytes
+	mlkem.decapsulation_key_encaps_bytes(dk, publicKeyBytes[:])
+	return publicKeyBytes, true
+}
+
+// Server: parses the client's encapsulation key and encapsulates to it. A key that fails
+// FIPS 203's modulus check is refused (false), as a bad X25519 key is.
+transportKemEncapsulate :: proc(
+	publicKeyBytes: TransportKemPublicKeyBytes,
+) -> (
+	ciphertext: TransportKemCiphertextBytes,
+	sharedSecret: TransportKemSharedSecretBytes,
+	ok: bool,
+) {
+	publicKeyCopy := publicKeyBytes
+	publicKey: mlkem.Encapsulation_Key
+	if !mlkem.encapsulation_key_set_bytes(&publicKey, TRANSPORT_KEM_PARAMETERS, publicKeyCopy[:]) {
+		return {}, {}, false
+	}
+	defer mlkem.encapsulation_key_clear(&publicKey)
+
+	if !mlkem.encaps_ek(&publicKey, sharedSecret[:], ciphertext[:]) {
+		crypto.zero_explicit(&sharedSecret, size_of(sharedSecret))
+		return {}, {}, false
+	}
+	return ciphertext, sharedSecret, true
+}
+
+// Client: decapsulates the server's ciphertext and clears dk, used or not, so the decapsulation
+// key never outlives the handshake. ML-KEM rejects implicitly: a changed ciphertext yields a
+// different secret, not an error, and the keys then differ from the server's.
+transportKemDecapsulate :: proc(
+	dk: ^mlkem.Decapsulation_Key,
+	ciphertext: TransportKemCiphertextBytes,
+) -> (
+	TransportKemSharedSecretBytes,
+	bool,
+) {
+	defer mlkem.decapsulation_key_clear(dk)
+	ciphertextCopy := ciphertext
+	sharedSecret: TransportKemSharedSecretBytes
+	if !mlkem.decaps(dk, ciphertextCopy[:], sharedSecret[:]) {
+		crypto.zero_explicit(&sharedSecret, size_of(sharedSecret))
+		return {}, false
+	}
+	return sharedSecret, true
+}
+
 hashBytes :: proc(data: []u8) -> FingerprintBytes {
 	digest: FingerprintBytes
 	crypto_hash.hash_bytes_to_buffer(.SHA256, data, digest[:])
@@ -426,8 +500,10 @@ buildServerHelloProof :: proc(
 	nickname: string,
 	clientIdentityPublicKey: IdentityPublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
+	clientKemPublicKey: TransportKemPublicKeyBytes,
 	serverIdentityPublicKey: IdentityPublicKeyBytes,
 	serverEphemeralPublicKey: KeyExchangePublicKeyBytes,
+	serverKemCiphertext: TransportKemCiphertextBytes,
 ) -> ServerHelloProof {
 	return ServerHelloProof {
 		version = protocolVersion,
@@ -435,8 +511,10 @@ buildServerHelloProof :: proc(
 		nickname = nickname,
 		clientIdentityPublicKey = clientIdentityPublicKey,
 		clientEphemeralPublicKey = clientEphemeralPublicKey,
+		clientKemPublicKey = clientKemPublicKey,
 		serverIdentityPublicKey = serverIdentityPublicKey,
 		serverEphemeralPublicKey = serverEphemeralPublicKey,
+		serverKemCiphertext = serverKemCiphertext,
 	}
 }
 
@@ -462,6 +540,7 @@ signServerHello :: proc(
 			sessionID = proof.sessionID,
 			serverIdentityPublicKey = proof.serverIdentityPublicKey,
 			serverEphemeralPublicKey = proof.serverEphemeralPublicKey,
+			serverKemCiphertext = proof.serverKemCiphertext,
 			signature = signature,
 		},
 		true
@@ -473,8 +552,10 @@ verifyServerHello :: proc(serverHello: ServerHello, clientHello: ClientHello) ->
 		clientHello.nickname,
 		clientHello.clientIdentityPublicKey,
 		clientHello.clientEphemeralPublicKey,
+		clientHello.clientKemPublicKey,
 		serverHello.serverIdentityPublicKey,
 		serverHello.serverEphemeralPublicKey,
+		serverHello.serverKemCiphertext,
 	)
 	proof.version = serverHello.version
 
@@ -496,8 +577,10 @@ buildClientAuthProof :: proc(
 	nickname: string,
 	clientIdentityPublicKey: IdentityPublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
+	clientKemPublicKey: TransportKemPublicKeyBytes,
 	serverIdentityPublicKey: IdentityPublicKeyBytes,
 	serverEphemeralPublicKey: KeyExchangePublicKeyBytes,
+	serverKemCiphertext: TransportKemCiphertextBytes,
 ) -> ClientAuthProof {
 	return ClientAuthProof {
 		sessionID = sessionID,
@@ -505,8 +588,10 @@ buildClientAuthProof :: proc(
 		nickname = nickname,
 		clientIdentityPublicKey = clientIdentityPublicKey,
 		clientEphemeralPublicKey = clientEphemeralPublicKey,
+		clientKemPublicKey = clientKemPublicKey,
 		serverIdentityPublicKey = serverIdentityPublicKey,
 		serverEphemeralPublicKey = serverEphemeralPublicKey,
+		serverKemCiphertext = serverKemCiphertext,
 	}
 }
 
@@ -646,19 +731,30 @@ identityPublicKeyFromHex :: proc(hexValue: string) -> (IdentityPublicKeyBytes, b
 	return publicKeyBytes, true
 }
 
-// Expands the handshake secret into eight keys, in this fixed order: control client→server,
+// Expands the handshake secrets into eight keys, in this fixed order: control client→server,
 // control server→client, voice client→server, voice server→client, file client→server, file
 // server→client, video client→server, video server→client. Client and server must agree on the
 // order byte for byte; testTransportKeyDerivationVector pins it.
+//
+// Protocol 38 (transport v5): the IKM is the ML-KEM-768 secret followed by the X25519 secret
+// (64 bytes, design 2), and the salt binds both through the transcript hash, which covers the
+// X25519 keys, the ML-KEM key and its ciphertext.
 deriveTransportKeySet :: proc(
 	sessionID: SessionID,
+	kemSharedSecret: TransportKemSharedSecretBytes,
 	sharedSecret: SharedSecretBytes,
 	transcriptHash: FingerprintBytes,
 ) -> TransportKeySet {
 	sessionIDCopy := sessionID
-	sharedSecretCopy := sharedSecret
 	transcriptHashCopy := transcriptHash
-	defer crypto.zero_explicit(&sharedSecretCopy, size_of(sharedSecretCopy))
+	ikm: [TRANSPORT_KEM_SHARED_SECRET_SIZE + SHARED_SECRET_SIZE]u8
+	defer crypto.zero_explicit(&ikm, size_of(ikm))
+	kemSharedSecretCopy := kemSharedSecret
+	sharedSecretCopy := sharedSecret
+	copy(ikm[:TRANSPORT_KEM_SHARED_SECRET_SIZE], kemSharedSecretCopy[:])
+	copy(ikm[TRANSPORT_KEM_SHARED_SECRET_SIZE:], sharedSecretCopy[:])
+	crypto.zero_explicit(&kemSharedSecretCopy, size_of(kemSharedSecretCopy))
+	crypto.zero_explicit(&sharedSecretCopy, size_of(sharedSecretCopy))
 
 	salt: [SESSION_ID_SIZE + FINGERPRINT_SIZE]u8
 	copy(salt[:SESSION_ID_SIZE], sessionIDCopy[:])
@@ -671,7 +767,7 @@ deriveTransportKeySet :: proc(
 	hkdf.extract_and_expand(
 		.SHA256,
 		salt[:],
-		sharedSecretCopy[:],
+		ikm[:],
 		transmute([]u8)info,
 		okm[:],
 	)
@@ -691,10 +787,11 @@ deriveTransportKeySet :: proc(
 deriveDirectionalTransportKeys :: proc(
 	role: SessionRole,
 	sessionID: SessionID,
+	kemSharedSecret: TransportKemSharedSecretBytes,
 	sharedSecret: SharedSecretBytes,
 	transcriptHash: FingerprintBytes,
 ) -> DirectionalTransportKeys {
-	keySet := deriveTransportKeySet(sessionID, sharedSecret, transcriptHash)
+	keySet := deriveTransportKeySet(sessionID, kemSharedSecret, sharedSecret, transcriptHash)
 	defer crypto.zero_explicit(&keySet, size_of(keySet))
 	keys: DirectionalTransportKeys
 

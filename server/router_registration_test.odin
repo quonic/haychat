@@ -2,6 +2,7 @@ package server
 
 import "../common"
 import "core:crypto/ecdh"
+import "core:crypto/mlkem"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:slice"
@@ -58,12 +59,18 @@ routerRegistrationTestBegin :: proc(
 	ephemeralPrivate, ephemeralPublic, ephemeralOK := common.generateKeyExchangeKeyPair()
 	assert(ephemeralOK, "expected a client ephemeral key")
 	defer ecdh.private_key_clear(&ephemeralPrivate)
+	kemPrivate := new(mlkem.Decapsulation_Key)
+	defer free(kemPrivate)
+	defer mlkem.decapsulation_key_clear(kemPrivate)
+	kemPublic, kemOK := common.generateTransportKemKeyPair(kemPrivate)
+	assert(kemOK, "expected a client ML-KEM key")
 
 	hello := common.ClientHello {
 		version                  = common.protocolVersion,
 		nickname                 = nickname,
 		clientIdentityPublicKey  = clientPublicKey,
 		clientEphemeralPublicKey = ephemeralPublic,
+		clientKemPublicKey       = kemPublic,
 	}
 	helloBytes, helloOK := common.buildPacketBytes(.ClientHello, hello)
 	assert(helloOK, "expected ClientHello to encode")
@@ -92,8 +99,10 @@ routerRegistrationTestBegin :: proc(
 		nickname,
 		clientPublicKey,
 		ephemeralPublic,
+		kemPublic,
 		serverHello.serverIdentityPublicKey,
 		serverHello.serverEphemeralPublicKey,
+		serverHello.serverKemCiphertext,
 	)
 	authRequest, signOK := common.signClientAuthRequest(clientPrivateKey, proof)
 	assert(signOK, "expected ClientAuthRequest to sign")
@@ -167,19 +176,27 @@ routerRegistrationTestBegin :: proc(
 		serverHello.serverEphemeralPublicKey,
 	)
 	assert(secretOK, "expected a shared secret")
+	kemSecret, kemSecretOK := common.transportKemDecapsulate(
+		kemPrivate,
+		serverHello.serverKemCiphertext,
+	)
+	assert(kemSecretOK, "expected an ML-KEM shared secret")
 	serverProof := common.buildServerHelloProof(
 		challenge.sessionID,
 		nickname,
 		clientPublicKey,
 		ephemeralPublic,
+		kemPublic,
 		serverHello.serverIdentityPublicKey,
 		serverHello.serverEphemeralPublicKey,
+		serverHello.serverKemCiphertext,
 	)
 	transcript, transcriptOK := common.deriveHandshakeTranscriptHash(serverProof, proof)
 	assert(transcriptOK, "expected a transcript hash")
 	keys := common.deriveDirectionalTransportKeys(
 		.Client,
 		challenge.sessionID,
+		kemSecret,
 		sharedSecret,
 		transcript,
 	)

@@ -100,12 +100,14 @@ videoRelayTestOpenPeer :: proc(
 	serverKeys := common.deriveDirectionalTransportKeys(
 		.Server,
 		sessionID,
+		{},
 		sharedSecret,
 		transcriptHash,
 	)
 	clientKeys := common.deriveDirectionalTransportKeys(
 		.Client,
 		sessionID,
+		{},
 		sharedSecret,
 		transcriptHash,
 	)

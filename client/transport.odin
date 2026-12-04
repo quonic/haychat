@@ -1,7 +1,9 @@
 package client
 
 import "../common"
+import "core:crypto"
 import "core:crypto/ecdh"
+import "core:crypto/mlkem"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
@@ -316,8 +318,14 @@ ClientServerTransport :: struct {
 	clientIdentityPublicKey:   common.IdentityPublicKeyBytes,
 	clientEphemeralPrivateKey: ecdh.Private_Key,
 	clientEphemeralPublicKey:  common.KeyExchangePublicKeyBytes,
+	// Protocol 38 (transport v5): this attempt's ML-KEM-768 key pair, made with the X25519 key
+	// (ClientServerTransport_newEphemeralKeys); the decapsulation key and the X25519 private
+	// key are cleared as soon as the auth challenge has derived the keys.
+	clientKemPrivateKey:       mlkem.Decapsulation_Key,
+	clientKemPublicKey:        common.TransportKemPublicKeyBytes,
 	serverIdentityPublicKey:   common.IdentityPublicKeyBytes,
 	serverEphemeralPublicKey:  common.KeyExchangePublicKeyBytes,
+	serverKemCiphertext:       common.TransportKemCiphertextBytes,
 	sessionID:                 common.SessionID,
 	authChallenge:             common.AuthChallengeBytes,
 	pendingKeys:               common.DirectionalTransportKeys,
@@ -421,6 +429,8 @@ ClientServerTransport_clearSessionRuntimeState :: proc(transport: ^ClientServerT
 	transport.transport.peerTrustState = peerTrustState
 	transport.serverIdentityPublicKey = {}
 	transport.serverEphemeralPublicKey = {}
+	transport.serverKemCiphertext = {}
+	ClientServerTransport_wipeEphemeralKeys(transport)
 	transport.sessionID = {}
 	transport.authChallenge = {}
 	common.DirectionalTransportKeys_wipe(&transport.pendingKeys)
@@ -454,7 +464,34 @@ ClientServerTransport_deinit :: proc(transport: ^ClientServerTransport) {
 	delete(transport.pinnedServerFingerprint)
 	common.TransportState_deinit(&transport.transport)
 	common.DirectionalTransportKeys_wipe(&transport.pendingKeys)
+	ClientServerTransport_wipeEphemeralKeys(transport)
 	transport^ = {}
+}
+
+// Makes this connection attempt's ephemeral X25519 and ML-KEM-768 keys; a fresh pair per attempt
+// keeps sessions independent.
+ClientServerTransport_newEphemeralKeys :: proc(transport: ^ClientServerTransport) -> bool {
+	ClientServerTransport_wipeEphemeralKeys(transport)
+	privateKey, publicKey, ok := common.generateKeyExchangeKeyPair()
+	if !ok {
+		return false
+	}
+	transport.clientEphemeralPrivateKey = privateKey
+	ecdh.private_key_clear(&privateKey)
+	transport.clientEphemeralPublicKey = publicKey
+	kemPublicKey, kemOK := common.generateTransportKemKeyPair(&transport.clientKemPrivateKey)
+	if !kemOK {
+		ClientServerTransport_wipeEphemeralKeys(transport)
+		return false
+	}
+	transport.clientKemPublicKey = kemPublicKey
+	return true
+}
+
+// Clears the attempt's ephemeral private keys (the public halves stay for the transcript).
+ClientServerTransport_wipeEphemeralKeys :: proc(transport: ^ClientServerTransport) {
+	ecdh.private_key_clear(&transport.clientEphemeralPrivateKey)
+	mlkem.decapsulation_key_clear(&transport.clientKemPrivateKey)
 }
 
 ClientTransportCatalog_deinit :: proc(catalog: ^[dynamic]ClientServerTransport) {
@@ -679,27 +716,23 @@ ClientServerTransport_init :: proc(
 		return {}, CLIENT_INVALID_IDENTITY_MESSAGE, false
 	}
 
-	clientEphemeralPrivateKey, clientEphemeralPublicKey, clientEphemeralOK :=
-		common.generateKeyExchangeKeyPair()
-	if !clientEphemeralOK {
+	transport := ClientServerTransport {
+			serverID                 = server.id,
+			serverName               = strings.clone(server.name),
+			serverHost               = strings.clone(server.host),
+			serverPort               = server.port,
+			nickname                 = strings.clone(nickname),
+			clientIdentityPrivateKey = clientPrivateKey,
+			clientIdentityPublicKey  = clientPublicKey,
+			transport                = common.TransportState_init(.Client),
+			pinnedServerPublicKey    = strings.clone(server.pinned_server_public_key),
+			pinnedServerFingerprint  = strings.clone(server.pinned_server_fingerprint),
+			registering              = server.use_invite_code,
+		}
+	if !ClientServerTransport_newEphemeralKeys(&transport) {
+		ClientServerTransport_deinit(&transport)
 		return {}, "failed to generate client ephemeral key pair", false
 	}
-
-	transport := ClientServerTransport {
-			serverID                  = server.id,
-			serverName                = strings.clone(server.name),
-			serverHost                = strings.clone(server.host),
-			serverPort                = server.port,
-			nickname                  = strings.clone(nickname),
-			clientIdentityPrivateKey  = clientPrivateKey,
-			clientIdentityPublicKey   = clientPublicKey,
-			clientEphemeralPrivateKey = clientEphemeralPrivateKey,
-			clientEphemeralPublicKey  = clientEphemeralPublicKey,
-			transport                 = common.TransportState_init(.Client),
-			pinnedServerPublicKey     = strings.clone(server.pinned_server_public_key),
-			pinnedServerFingerprint   = strings.clone(server.pinned_server_fingerprint),
-			registering               = server.use_invite_code,
-		}
 	return transport, "", true
 }
 
@@ -758,6 +791,7 @@ ClientServerTransport_beginHandshake :: proc(transport: ^ClientServerTransport) 
 		nickname                 = transport.nickname,
 		clientIdentityPublicKey  = transport.clientIdentityPublicKey,
 		clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
+		clientKemPublicKey       = transport.clientKemPublicKey,
 	}
 	return common.buildPacketBytes(.ClientHello, clientHello)
 }
@@ -798,6 +832,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 			nickname                 = transport.nickname,
 			clientIdentityPublicKey  = transport.clientIdentityPublicKey,
 			clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
+			clientKemPublicKey       = transport.clientKemPublicKey,
 		}
 		if !common.verifyServerHello(serverHello, clientHello) {
 			ClientServerTransport_fail(transport, "server hello signature verification failed")
@@ -813,6 +848,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		}
 		transport.serverIdentityPublicKey = serverHello.serverIdentityPublicKey
 		transport.serverEphemeralPublicKey = serverHello.serverEphemeralPublicKey
+		transport.serverKemCiphertext = serverHello.serverKemCiphertext
 		transport.sessionID = serverHello.sessionID
 		transport.transport.phase = .ServerHelloSent
 		return result, true
@@ -843,8 +879,10 @@ ClientServerTransport_handleIncomingPacket :: proc(
 			transport.nickname,
 			transport.clientIdentityPublicKey,
 			transport.clientEphemeralPublicKey,
+			transport.clientKemPublicKey,
 			transport.serverIdentityPublicKey,
 			transport.serverEphemeralPublicKey,
+			transport.serverKemCiphertext,
 		)
 		clientAuthRequest, clientAuthRequestOK := common.signClientAuthRequest(
 			transport.clientIdentityPrivateKey,
@@ -857,11 +895,19 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		// Protocol 25 (D12): ask to sign up with an invite code even on an Open server.
 		clientAuthRequest.registering = transport.registering
 
+		// Both secrets, then both private keys are gone: nothing after this needs them.
 		sharedSecret, sharedSecretOK := common.deriveSharedSecret(
 			&transport.clientEphemeralPrivateKey,
 			transport.serverEphemeralPublicKey,
 		)
-		if !sharedSecretOK {
+		defer crypto.zero_explicit(&sharedSecret, size_of(sharedSecret))
+		kemSharedSecret, kemSharedSecretOK := common.transportKemDecapsulate(
+			&transport.clientKemPrivateKey,
+			transport.serverKemCiphertext,
+		)
+		defer crypto.zero_explicit(&kemSharedSecret, size_of(kemSharedSecret))
+		ClientServerTransport_wipeEphemeralKeys(transport)
+		if !sharedSecretOK || !kemSharedSecretOK {
 			ClientServerTransport_fail(transport, "failed to derive shared secret")
 			return result, false
 		}
@@ -871,8 +917,10 @@ ClientServerTransport_handleIncomingPacket :: proc(
 			transport.nickname,
 			transport.clientIdentityPublicKey,
 			transport.clientEphemeralPublicKey,
+			transport.clientKemPublicKey,
 			transport.serverIdentityPublicKey,
 			transport.serverEphemeralPublicKey,
+			transport.serverKemCiphertext,
 		)
 		transcriptHash, transcriptHashOK := common.deriveHandshakeTranscriptHash(
 			serverHelloProof,
@@ -886,6 +934,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		transport.pendingKeys = common.deriveDirectionalTransportKeys(
 			.Client,
 			transport.sessionID,
+			kemSharedSecret,
 			sharedSecret,
 			transcriptHash,
 		)

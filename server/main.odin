@@ -168,6 +168,13 @@ RouterPeerSession :: struct {
 	serverIdentityPublicKey:   common.IdentityPublicKeyBytes,
 	serverEphemeralPrivateKey: ecdh.Private_Key,
 	serverEphemeralPublicKey:  common.KeyExchangePublicKeyBytes,
+	// Protocol 38 (transport v5): the client's ML-KEM-768 key and the ciphertext the hello
+	// encapsulated to it, which both proofs name, and the ML-KEM secret, kept with the X25519
+	// key until ClientAuthRequest derives the transport keys
+	// (RouterPeerSession_wipeHandshakeSecrets).
+	clientKemPublicKey:        common.TransportKemPublicKeyBytes,
+	serverKemCiphertext:       common.TransportKemCiphertextBytes,
+	kemSharedSecret:           common.TransportKemSharedSecretBytes,
 	sessionID:                 common.SessionID,
 	authChallenge:             common.AuthChallengeBytes,
 	isAuthenticated:           bool,
@@ -233,7 +240,15 @@ RouterPeerSession_init :: proc() -> RouterPeerSession {
 RouterPeerSession_deinit :: proc(session: ^RouterPeerSession) {
 	delete(session.clientNickname)
 	common.TransportState_deinit(&session.transport)
+	RouterPeerSession_wipeHandshakeSecrets(session)
 	session^ = {}
+}
+
+// Clears the handshake's ephemeral X25519 private key and ML-KEM secret, once the transport
+// keys are derived or the session ends.
+RouterPeerSession_wipeHandshakeSecrets :: proc(session: ^RouterPeerSession) {
+	ecdh.private_key_clear(&session.serverEphemeralPrivateKey)
+	crypto.zero_explicit(&session.kemSharedSecret, size_of(session.kemSharedSecret))
 }
 
 MainRouterState :: struct {
@@ -982,9 +997,26 @@ MainRouterState_handleClientHello :: proc(
 	}
 	session = RouterPeerSession_init()
 	session.peerAddress = peerAddress
+	// The map keeps its own copy (MainRouterState_setPeerSession); this one is wiped on return.
+	defer RouterPeerSession_wipeHandshakeSecrets(&session)
+
+	// Protocol 38 (transport v5): encapsulate to the client's ML-KEM-768 key. A key that fails
+	// its modulus check ends the session here, before the server makes anything else for it.
+	kemCiphertext, kemSharedSecret, kemOK := common.transportKemEncapsulate(
+		req.clientKemPublicKey,
+	)
+	defer crypto.zero_explicit(&kemSharedSecret, size_of(kemSharedSecret))
+	if !kemOK {
+		MainRouterState_protocolViolation(pm, state, peerID, "Invalid key exchange key")
+		return
+	}
+
 	session.clientNickname = strings.clone(req.nickname)
 	session.clientIdentityPublicKey = req.clientIdentityPublicKey
 	session.clientEphemeralPublicKey = req.clientEphemeralPublicKey
+	session.clientKemPublicKey = req.clientKemPublicKey
+	session.serverKemCiphertext = kemCiphertext
+	session.kemSharedSecret = kemSharedSecret
 	session.serverIdentityPublicKey = state.serverIdentityPublicKey
 
 	sessionID, sessionIDOK := common.generateSessionID()
@@ -1021,8 +1053,10 @@ MainRouterState_handleClientHello :: proc(
 		session.clientNickname,
 		session.clientIdentityPublicKey,
 		session.clientEphemeralPublicKey,
+		session.clientKemPublicKey,
 		session.serverIdentityPublicKey,
 		session.serverEphemeralPublicKey,
+		session.serverKemCiphertext,
 	)
 	serverHello, serverHelloOK := common.signServerHello(
 		state.serverIdentityPrivateKey,
@@ -1084,8 +1118,10 @@ MainRouterState_handleClientAuthRequest :: proc(
 		session.clientNickname,
 		session.clientIdentityPublicKey,
 		session.clientEphemeralPublicKey,
+		session.clientKemPublicKey,
 		session.serverIdentityPublicKey,
 		session.serverEphemeralPublicKey,
+		session.serverKemCiphertext,
 	)
 	if !common.verifyClientAuthRequestSignature(
 		session.clientIdentityPublicKey,
@@ -1101,6 +1137,7 @@ MainRouterState_handleClientAuthRequest :: proc(
 		&session.serverEphemeralPrivateKey,
 		session.clientEphemeralPublicKey,
 	)
+	defer crypto.zero_explicit(&sharedSecret, size_of(sharedSecret))
 	if !sharedSecretOK {
 		MainRouterState_sendAuthFailure(pm, state, peerID, "failed to derive transport keys")
 		MainRouterState_disconnectPeer(pm, peerID)
@@ -1112,8 +1149,10 @@ MainRouterState_handleClientAuthRequest :: proc(
 		session.clientNickname,
 		session.clientIdentityPublicKey,
 		session.clientEphemeralPublicKey,
+		session.clientKemPublicKey,
 		session.serverIdentityPublicKey,
 		session.serverEphemeralPublicKey,
+		session.serverKemCiphertext,
 	)
 	transcriptHash, transcriptHashOK := common.deriveHandshakeTranscriptHash(
 		serverHelloProof,
@@ -1128,11 +1167,13 @@ MainRouterState_handleClientAuthRequest :: proc(
 	keys := common.deriveDirectionalTransportKeys(
 		.Server,
 		session.sessionID,
+		session.kemSharedSecret,
 		sharedSecret,
 		transcriptHash,
 	)
 	common.TransportState_activate(&session.transport, session.sessionID, keys, .Trusted)
 	common.DirectionalTransportKeys_wipe(&keys)
+	RouterPeerSession_wipeHandshakeSecrets(&session)
 	MainRouterState_setPeerSession(state, peerID, session)
 	MainRouterState_enqueueChannelDatabaseRequest(
 		pm,
@@ -1798,6 +1839,16 @@ MainRouterState_handleNetworkDataReceived :: proc(
 		return
 	}
 
+	// A peer still in the handshake (ClientHello, ClientAuthRequest: no session keys yet)
+	// sends nothing larger than PRE_AUTH_PACKET_MAX_BYTES; refuse more before decoding it.
+	// ENet reassembles fragments up to its own much larger limit, so this is the bound.
+	session, ok := MainRouterState_getPeerSession(state, msg.peerId)
+	inHandshake := !ok || (!session.isAuthenticated && !session.isRegistering)
+	if inHandshake && len(msg.data) > common.PRE_AUTH_PACKET_MAX_BYTES {
+		MainRouterState_protocolViolation(pm, state, msg.peerId, "Handshake packet too large")
+		return
+	}
+
 	packet: common.Packet
 	packetErr := cbor.unmarshal(msg.data, &packet)
 	if packetErr != nil {
@@ -1806,7 +1857,6 @@ MainRouterState_handleNetworkDataReceived :: proc(
 	}
 	defer delete(packet.payload)
 
-	session, ok := MainRouterState_getPeerSession(state, msg.peerId)
 	if !ok {
 		session = MainRouterState_ensurePeerSession(state, msg.peerId)
 	}

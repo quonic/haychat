@@ -2,6 +2,7 @@ package common
 
 import "core:crypto/chacha20poly1305"
 import "core:crypto/ecdh"
+import "core:crypto/mlkem"
 import "core:encoding/endian"
 import "core:encoding/cbor"
 import "core:fmt"
@@ -64,7 +65,9 @@ testClientAuthProofBindsNickname :: proc(t: ^testing.T) {
 		publicKey,
 		ephemeralPublicKey,
 		{},
+		{},
 		serverEphemeralPublicKey,
+		{},
 	)
 	request, requestOK := signClientAuthRequest(privateKey, proof)
 	assert(requestOK, "expected client auth request signing to succeed")
@@ -137,15 +140,19 @@ testEncryptedPacketRoundTripAndReplayProtection :: proc(t: ^testing.T) {
 
 	transcriptText := "transport-transcript"
 	transcriptHash := hashBytes(transmute([]u8)(transcriptText))
+	kemSharedSecret: TransportKemSharedSecretBytes
+	kemSharedSecret[0] = 1
 	clientKeys := deriveDirectionalTransportKeys(
 		.Client,
 		sessionID,
+		kemSharedSecret,
 		clientSharedSecret,
 		transcriptHash,
 	)
 	serverKeys := deriveDirectionalTransportKeys(
 		.Server,
 		sessionID,
+		kemSharedSecret,
 		serverSharedSecret,
 		transcriptHash,
 	)
@@ -186,15 +193,24 @@ testEncryptedPacketRoundTripAndReplayProtection :: proc(t: ^testing.T) {
 	assert(!replayOK, "expected replayed packet to be rejected by sequence checks")
 }
 
-// Fixed handshake outputs for the transport key tests: session ID 00..0f, shared secret
-// 20..3f, transcript hash 40..5f.
+// Fixed handshake outputs for the transport key tests: session ID 00..0f, ML-KEM shared secret
+// 60..7f, X25519 shared secret 20..3f, transcript hash 40..5f.
 @(private = "file")
-testFixedKeyInputs :: proc() -> (SessionID, SharedSecretBytes, FingerprintBytes) {
+testFixedKeyInputs :: proc() -> (
+	SessionID,
+	TransportKemSharedSecretBytes,
+	SharedSecretBytes,
+	FingerprintBytes,
+) {
 	sessionID: SessionID
+	kemSharedSecret: TransportKemSharedSecretBytes
 	sharedSecret: SharedSecretBytes
 	transcriptHash: FingerprintBytes
 	for index in 0 ..< SESSION_ID_SIZE {
 		sessionID[index] = u8(index)
+	}
+	for index in 0 ..< TRANSPORT_KEM_SHARED_SECRET_SIZE {
+		kemSharedSecret[index] = u8(0x60 + index)
 	}
 	for index in 0 ..< SHARED_SECRET_SIZE {
 		sharedSecret[index] = u8(0x20 + index)
@@ -202,15 +218,27 @@ testFixedKeyInputs :: proc() -> (SessionID, SharedSecretBytes, FingerprintBytes)
 	for index in 0 ..< FINGERPRINT_SIZE {
 		transcriptHash[index] = u8(0x40 + index)
 	}
-	return sessionID, sharedSecret, transcriptHash
+	return sessionID, kemSharedSecret, sharedSecret, transcriptHash
 }
 
 // A client and a server transport activated from the fixed inputs, as after a handshake.
 @(private = "file")
 testActivatedTransportPair :: proc() -> (client: TransportState, server: TransportState) {
-	sessionID, sharedSecret, transcriptHash := testFixedKeyInputs()
-	clientKeys := deriveDirectionalTransportKeys(.Client, sessionID, sharedSecret, transcriptHash)
-	serverKeys := deriveDirectionalTransportKeys(.Server, sessionID, sharedSecret, transcriptHash)
+	sessionID, kemSharedSecret, sharedSecret, transcriptHash := testFixedKeyInputs()
+	clientKeys := deriveDirectionalTransportKeys(
+		.Client,
+		sessionID,
+		kemSharedSecret,
+		sharedSecret,
+		transcriptHash,
+	)
+	serverKeys := deriveDirectionalTransportKeys(
+		.Server,
+		sessionID,
+		kemSharedSecret,
+		sharedSecret,
+		transcriptHash,
+	)
 	client = TransportState_init(.Client)
 	server = TransportState_init(.Server)
 	TransportState_activate(&client, sessionID, clientKeys, .Trusted)
@@ -296,22 +324,22 @@ testOpenVoiceRaw :: proc(
 @(test)
 testTransportKeyDerivationVector :: proc(t: ^testing.T) {
 	_ = t
-	sessionID, sharedSecret, transcriptHash := testFixedKeyInputs()
-	keySet := deriveTransportKeySet(sessionID, sharedSecret, transcriptHash)
+	sessionID, kemSharedSecret, sharedSecret, transcriptHash := testFixedKeyInputs()
+	keySet := deriveTransportKeySet(sessionID, kemSharedSecret, sharedSecret, transcriptHash)
 
-	// HKDF-SHA256(salt = sessionID || transcriptHash, ikm = sharedSecret,
-	// info = "haychat transport v4", 256 bytes), computed independently of this code (Python's
+	// HKDF-SHA256(salt = sessionID || transcriptHash, ikm = kemSharedSecret || sharedSecret,
+	// info = "haychat transport v5", 256 bytes), computed independently of this code (Python's
 	// hmac and hashlib). If this changes, clients and servers built before and after cannot
 	// talk to each other.
 	expected := [8]string {
-		"adcea29fa05eb696a2a4c9ae3b3cf269b50ca8324b5f049269823be084e8211d",
-		"7b1c004b4a867297bd57b52d0d4bb641caeb8ab64f5cb68daf2d4139782babfa",
-		"72d489c335bae785edebebdab1fd76925fadd5b893c6c55d14f03d56050a10ce",
-		"a01913e58a1784e0c585d7ee5f5907de39dd96b0926e300c4f921425f08ad319",
-		"947b804ded1df6dd7536e40102efefa084715d4dc4935a0d3d2260972da88ef0",
-		"d32754ed7d69816f4304461852931908ad514c15261e5355f0d2e75afc783d84",
-		"1c376aa292264fa0a025766a11b4a7c1451432634a2cd83dbf987c7c35900141",
-		"70a23fed9fde16ae4fae5ae038ced140f711d0ef350a88527ca2a4a9e73b9627",
+		"f9e2d7045cd3cb56cca726684af6fc661d90307471ff3f3e79aeea173d30bc09",
+		"da87a9c30ce67cc53e3df5146363f8afc4857a7da3f44c833a457f2c820c3d45",
+		"5970033536b8a5f9653c0fd3b30ce2b8f6e0930677660e3832618315808bb150",
+		"e6881534da788a2dba3b09886d405841d7ad52ebd3c87820f2e71cdca1835f2e",
+		"6d2064079293243285bafc514a701aeca3aa1cea255d8841d5b2ccc04a274b8c",
+		"f7153ed59755a01e685ebed9345caf856419a410b551ad1334bd74bc429a81ff",
+		"2b8d429b62b9bfa5d69473dd94ae644337f707b2adb3702d38453f97262b1dce",
+		"9d2f4dc29ced1f9224e7838c23c4e9e20091a8995b23338bc24cec7a22778bb3",
 	}
 	derived := [8]TransportKey {
 		keySet.clientToServer[.Control],
@@ -340,8 +368,20 @@ testTransportKeyDerivationVector :: proc(t: ^testing.T) {
 		)
 	}
 
-	clientKeys := deriveDirectionalTransportKeys(.Client, sessionID, sharedSecret, transcriptHash)
-	serverKeys := deriveDirectionalTransportKeys(.Server, sessionID, sharedSecret, transcriptHash)
+	clientKeys := deriveDirectionalTransportKeys(
+		.Client,
+		sessionID,
+		kemSharedSecret,
+		sharedSecret,
+		transcriptHash,
+	)
+	serverKeys := deriveDirectionalTransportKeys(
+		.Server,
+		sessionID,
+		kemSharedSecret,
+		sharedSecret,
+		transcriptHash,
+	)
 	for channel in TransportChannel {
 		assert(
 			testKeysEqual(clientKeys.sendKey[channel], keySet.clientToServer[channel]),
@@ -365,12 +405,12 @@ testTransportKeyDerivationVector :: proc(t: ^testing.T) {
 @(test)
 testTransportKeysAreDistinct :: proc(t: ^testing.T) {
 	_ = t
-	sessionID, sharedSecret, transcriptHash := testFixedKeyInputs()
+	sessionID, kemSharedSecret, sharedSecret, transcriptHash := testFixedKeyInputs()
 	randomSessionID, sessionIDOK := generateSessionID()
 	assert(sessionIDOK, "expected session ID generation to succeed")
 
 	for id in ([]SessionID{sessionID, randomSessionID}) {
-		keySet := deriveTransportKeySet(id, sharedSecret, transcriptHash)
+		keySet := deriveTransportKeySet(id, kemSharedSecret, sharedSecret, transcriptHash)
 		keys := [8]TransportKey {
 			keySet.clientToServer[.Control],
 			keySet.serverToClient[.Control],
@@ -392,8 +432,13 @@ testTransportKeysAreDistinct :: proc(t: ^testing.T) {
 		}
 	}
 
-	otherSessionKeys := deriveTransportKeySet(randomSessionID, sharedSecret, transcriptHash)
-	fixedKeys := deriveTransportKeySet(sessionID, sharedSecret, transcriptHash)
+	otherSessionKeys := deriveTransportKeySet(
+		randomSessionID,
+		kemSharedSecret,
+		sharedSecret,
+		transcriptHash,
+	)
+	fixedKeys := deriveTransportKeySet(sessionID, kemSharedSecret, sharedSecret, transcriptHash)
 	assert(
 		!testKeysEqual(otherSessionKeys.clientToServer[.Voice], fixedKeys.clientToServer[.Voice]),
 		"expected a different session ID to derive a different voice key",
@@ -406,7 +451,10 @@ testTransportNonceAndAADLayout :: proc(t: ^testing.T) {
 	assert(u8(TransportChannel.Control) == 1, "expected the control channel to be ENet channel 1")
 	assert(u8(TransportChannel.Voice) == 2, "expected the voice channel to be ENet channel 2")
 	assert(u8(TransportChannel.Video) == 3, "expected the video channel to be ENet channel 3")
-	assert(TRANSPORT_HKDF_INFO == "haychat transport v4", "expected key schedule v4")
+	assert(
+		TRANSPORT_HKDF_INFO == "haychat transport v5",
+		fmt.tprintf("expected key schedule v5, got %q", TRANSPORT_HKDF_INFO),
+	)
 	assert(TRANSPORT_KEY_COUNT == 8, "expected eight transport keys")
 	assert(TRANSPORT_NONCE_SIZE == 24, "expected a 24-byte XChaCha20 nonce")
 	assert(TRANSPORT_AAD_SIZE == 25, "expected a 25-byte AAD (session, channel, sequence)")
@@ -421,7 +469,7 @@ testTransportNonceAndAADLayout :: proc(t: ^testing.T) {
 	controlNonce := makeVoiceNonce(.Control, 0x0807060504030201)
 	assert(controlNonce[0] == 1, "expected the nonce to start with the channel byte")
 
-	sessionID, _, _ := testFixedKeyInputs()
+	sessionID, _, _, _ := testFixedKeyInputs()
 	aad := makeTransportAAD(sessionID, .Voice, 0x0807060504030201)
 	for index in 0 ..< SESSION_ID_SIZE {
 		assert(
@@ -1145,7 +1193,7 @@ testFilePacketLayoutIsPinned :: proc(t: ^testing.T) {
 	assert(u8(TransportChannel.File) == 5, "expected the file channel to be ENet channel 5")
 	assert(FILE_PACKET_HEADER_SIZE == 9, "expected kind || sequence as the file packet header")
 	assert(FILE_PACKET_OVERHEAD == 24, "expected a sealed file packet to add 24 bytes")
-	sessionID, _, _ := testFixedKeyInputs()
+	sessionID, _, _, _ := testFixedKeyInputs()
 	aad := makeFileAAD(sessionID, 0x0807060504030201, 3)
 	transportAAD := makeTransportAAD(sessionID, .File, 0x0807060504030201)
 	for index in 0 ..< TRANSPORT_AAD_SIZE {
@@ -1550,4 +1598,393 @@ testTakeVideoStateZeroesTheSource :: proc(t: ^testing.T) {
 	ChannelSendState_wipe(&send)
 	VideoReceiveState_wipe(&receive)
 	assert(testStructIsZero(&send) && testStructIsZero(&receive), "expected wipes to zero")
+}
+
+// ── Transport v5: the hybrid handshake (protocol 38, #245) ─────────
+
+// Both halves of one handshake as client/transport.odin and server/main.odin run them, with
+// the values each side saw. A test changes what one side sees between the steps.
+@(private = "file")
+TestHandshakeV5 :: struct {
+	serverIdentityPrivate: IdentityPrivateKeyBytes,
+	serverIdentityPublic:  IdentityPublicKeyBytes,
+	clientIdentityPrivate: IdentityPrivateKeyBytes,
+	clientIdentityPublic:  IdentityPublicKeyBytes,
+	clientEphemeral:       ecdh.Private_Key,
+	clientKem:             mlkem.Decapsulation_Key,
+	serverEphemeral:       ecdh.Private_Key,
+	clientHello:           ClientHello,
+	// What the server received: clientHello unless a test changes it.
+	serverSeenHello:       ClientHello,
+	serverHello:           ServerHello,
+	serverKemSecret:       TransportKemSharedSecretBytes,
+	sessionID:             SessionID,
+	challenge:             AuthChallengeBytes,
+}
+
+@(private = "file")
+testHandshakeV5Begin :: proc(handshake: ^TestHandshakeV5) {
+	ok: bool
+	handshake.serverIdentityPrivate, handshake.serverIdentityPublic, ok = generateIdentityKeyPair()
+	assert(ok, "expected a server identity key")
+	handshake.clientIdentityPrivate, handshake.clientIdentityPublic, ok = generateIdentityKeyPair()
+	assert(ok, "expected a client identity key")
+
+	clientEphemeralPublic: KeyExchangePublicKeyBytes
+	handshake.clientEphemeral, clientEphemeralPublic, ok = generateKeyExchangeKeyPair()
+	assert(ok, "expected a client ephemeral key")
+	clientKemPublic, kemOK := generateTransportKemKeyPair(&handshake.clientKem)
+	assert(kemOK, "expected a client ML-KEM key")
+	handshake.clientHello = ClientHello {
+		version                  = protocolVersion,
+		nickname                 = "hayseed",
+		clientIdentityPublicKey  = handshake.clientIdentityPublic,
+		clientEphemeralPublicKey = clientEphemeralPublic,
+		clientKemPublicKey       = clientKemPublic,
+	}
+	handshake.serverSeenHello = handshake.clientHello
+	handshake.sessionID, ok = generateSessionID()
+	assert(ok, "expected a session ID")
+	handshake.challenge, ok = generateAuthChallenge()
+	assert(ok, "expected a challenge")
+}
+
+// The server's half up to ServerHello, from serverSeenHello.
+@(private = "file")
+testHandshakeV5ServerHello :: proc(handshake: ^TestHandshakeV5) {
+	serverEphemeralPublic: KeyExchangePublicKeyBytes
+	ok: bool
+	handshake.serverEphemeral, serverEphemeralPublic, ok = generateKeyExchangeKeyPair()
+	assert(ok, "expected a server ephemeral key")
+	kemCiphertext: TransportKemCiphertextBytes
+	kemCiphertext, handshake.serverKemSecret, ok = transportKemEncapsulate(
+		handshake.serverSeenHello.clientKemPublicKey,
+	)
+	assert(ok, "expected the server to encapsulate to the client's ML-KEM key")
+	hello := handshake.serverSeenHello
+	handshake.serverHello, ok = signServerHello(
+		handshake.serverIdentityPrivate,
+		buildServerHelloProof(
+			handshake.sessionID,
+			hello.nickname,
+			hello.clientIdentityPublicKey,
+			hello.clientEphemeralPublicKey,
+			hello.clientKemPublicKey,
+			handshake.serverIdentityPublic,
+			serverEphemeralPublic,
+			kemCiphertext,
+		),
+	)
+	assert(ok, "expected a signed ServerHello")
+}
+
+// The client's proof and keys from the ServerHello it received.
+@(private = "file")
+testHandshakeV5Client :: proc(
+	handshake: ^TestHandshakeV5,
+	serverHello: ServerHello,
+) -> (
+	ClientAuthRequestPayload,
+	DirectionalTransportKeys,
+) {
+	hello := handshake.clientHello
+	proof := buildClientAuthProof(
+		handshake.sessionID,
+		handshake.challenge,
+		hello.nickname,
+		hello.clientIdentityPublicKey,
+		hello.clientEphemeralPublicKey,
+		hello.clientKemPublicKey,
+		serverHello.serverIdentityPublicKey,
+		serverHello.serverEphemeralPublicKey,
+		serverHello.serverKemCiphertext,
+	)
+	request, signOK := signClientAuthRequest(handshake.clientIdentityPrivate, proof)
+	assert(signOK, "expected a signed auth request")
+	secret, secretOK := deriveSharedSecret(
+		&handshake.clientEphemeral,
+		serverHello.serverEphemeralPublicKey,
+	)
+	assert(secretOK, "expected the client's X25519 secret")
+	kemSecret, kemOK := transportKemDecapsulate(
+		&handshake.clientKem,
+		serverHello.serverKemCiphertext,
+	)
+	assert(kemOK, "expected the client to decapsulate")
+	transcript, transcriptOK := deriveHandshakeTranscriptHash(
+		buildServerHelloProof(
+			handshake.sessionID,
+			hello.nickname,
+			hello.clientIdentityPublicKey,
+			hello.clientEphemeralPublicKey,
+			hello.clientKemPublicKey,
+			serverHello.serverIdentityPublicKey,
+			serverHello.serverEphemeralPublicKey,
+			serverHello.serverKemCiphertext,
+		),
+		proof,
+	)
+	assert(transcriptOK, "expected the client's transcript hash")
+	return request,
+		deriveDirectionalTransportKeys(
+			.Client,
+			handshake.sessionID,
+			kemSecret,
+			secret,
+			transcript,
+		)
+}
+
+// The server's half after ClientAuthRequest: whether the client's signature verified, and the
+// keys it derives either way.
+@(private = "file")
+testHandshakeV5Server :: proc(
+	handshake: ^TestHandshakeV5,
+	request: ClientAuthRequestPayload,
+) -> (
+	bool,
+	DirectionalTransportKeys,
+) {
+	hello := handshake.serverSeenHello
+	serverHello := handshake.serverHello
+	serverProof := buildServerHelloProof(
+		handshake.sessionID,
+		hello.nickname,
+		hello.clientIdentityPublicKey,
+		hello.clientEphemeralPublicKey,
+		hello.clientKemPublicKey,
+		serverHello.serverIdentityPublicKey,
+		serverHello.serverEphemeralPublicKey,
+		serverHello.serverKemCiphertext,
+	)
+	clientProof := buildClientAuthProof(
+		handshake.sessionID,
+		handshake.challenge,
+		hello.nickname,
+		hello.clientIdentityPublicKey,
+		hello.clientEphemeralPublicKey,
+		hello.clientKemPublicKey,
+		serverHello.serverIdentityPublicKey,
+		serverHello.serverEphemeralPublicKey,
+		serverHello.serverKemCiphertext,
+	)
+	verified := verifyClientAuthRequestSignature(
+		hello.clientIdentityPublicKey,
+		clientProof,
+		request,
+	)
+	secret, secretOK := deriveSharedSecret(
+		&handshake.serverEphemeral,
+		hello.clientEphemeralPublicKey,
+	)
+	assert(secretOK, "expected the server's X25519 secret")
+	transcript, transcriptOK := deriveHandshakeTranscriptHash(serverProof, clientProof)
+	assert(transcriptOK, "expected the server's transcript hash")
+	return verified,
+		deriveDirectionalTransportKeys(
+			.Server,
+			handshake.sessionID,
+			handshake.serverKemSecret,
+			secret,
+			transcript,
+		)
+}
+
+@(private = "file")
+testHandshakeV5End :: proc(handshake: ^TestHandshakeV5) {
+	ecdh.private_key_clear(&handshake.clientEphemeral)
+	ecdh.private_key_clear(&handshake.serverEphemeral)
+	mlkem.decapsulation_key_clear(&handshake.clientKem)
+}
+
+@(private = "file")
+testDirectionalKeysMatch :: proc(client, server: DirectionalTransportKeys) -> bool {
+	return client.sendKey == server.receiveKey && client.receiveKey == server.sendKey
+}
+
+@(test)
+testTransportHandshakeV5DerivesEqualKeys :: proc(t: ^testing.T) {
+	_ = t
+	handshake := new(TestHandshakeV5)
+	defer free(handshake)
+	testHandshakeV5Begin(handshake)
+	defer testHandshakeV5End(handshake)
+	testHandshakeV5ServerHello(handshake)
+
+	assert(
+		verifyServerHello(handshake.serverHello, handshake.clientHello),
+		"expected the client to verify the server's v5 hello",
+	)
+	request, clientKeys := testHandshakeV5Client(handshake, handshake.serverHello)
+	defer DirectionalTransportKeys_wipe(&clientKeys)
+	verified, serverKeys := testHandshakeV5Server(handshake, request)
+	defer DirectionalTransportKeys_wipe(&serverKeys)
+	assert(verified, "expected the server to verify the client's v5 auth request")
+	assert(
+		testDirectionalKeysMatch(clientKeys, serverKeys),
+		"expected both halves of a v5 handshake to derive the same keys",
+	)
+	assert(
+		testStructIsZero(&handshake.clientKem),
+		"expected decapsulation to clear the client's ML-KEM decapsulation key",
+	)
+	_, again := transportKemDecapsulate(
+		&handshake.clientKem,
+		handshake.serverHello.serverKemCiphertext,
+	)
+	assert(!again, "expected a cleared decapsulation key to refuse a second decapsulation")
+}
+
+// A server (or anyone between) that swaps the client's ML-KEM key fails the server's signature
+// at the client and the client's signature at the server, and the keys differ.
+@(test)
+testTransportHandshakeV5BindsKemPublicKey :: proc(t: ^testing.T) {
+	_ = t
+	handshake := new(TestHandshakeV5)
+	defer free(handshake)
+	testHandshakeV5Begin(handshake)
+	defer testHandshakeV5End(handshake)
+
+	substitute: mlkem.Decapsulation_Key
+	defer mlkem.decapsulation_key_clear(&substitute)
+	substitutePublic, ok := generateTransportKemKeyPair(&substitute)
+	assert(ok, "expected a substitute ML-KEM key")
+	handshake.serverSeenHello.clientKemPublicKey = substitutePublic
+	testHandshakeV5ServerHello(handshake)
+
+	assert(
+		!verifyServerHello(handshake.serverHello, handshake.clientHello),
+		"expected a ServerHello signed over another ML-KEM key to fail at the client",
+	)
+	request, clientKeys := testHandshakeV5Client(handshake, handshake.serverHello)
+	defer DirectionalTransportKeys_wipe(&clientKeys)
+	verified, serverKeys := testHandshakeV5Server(handshake, request)
+	defer DirectionalTransportKeys_wipe(&serverKeys)
+	assert(!verified, "expected the client's signature to fail over a swapped ML-KEM key")
+	assert(
+		!testDirectionalKeysMatch(clientKeys, serverKeys),
+		"expected a swapped ML-KEM key to give the two sides different keys",
+	)
+}
+
+// A changed ciphertext fails the server's signature, the client's signature and the keys
+// (ML-KEM's implicit rejection gives the client a different secret, not an error).
+@(test)
+testTransportHandshakeV5BindsKemCiphertext :: proc(t: ^testing.T) {
+	_ = t
+	handshake := new(TestHandshakeV5)
+	defer free(handshake)
+	testHandshakeV5Begin(handshake)
+	defer testHandshakeV5End(handshake)
+	testHandshakeV5ServerHello(handshake)
+
+	tampered := handshake.serverHello
+	tampered.serverKemCiphertext[100] ~= 0x01
+	assert(
+		!verifyServerHello(tampered, handshake.clientHello),
+		"expected a changed ML-KEM ciphertext to fail the server's signature",
+	)
+	request, clientKeys := testHandshakeV5Client(handshake, tampered)
+	defer DirectionalTransportKeys_wipe(&clientKeys)
+	verified, serverKeys := testHandshakeV5Server(handshake, request)
+	defer DirectionalTransportKeys_wipe(&serverKeys)
+	assert(!verified, "expected the client's signature over a changed ciphertext to fail")
+	assert(
+		!testDirectionalKeysMatch(clientKeys, serverKeys),
+		"expected a changed ML-KEM ciphertext to give the two sides different keys",
+	)
+
+	// The transcript itself covers both fields.
+	hello := handshake.clientHello
+	proof := buildServerHelloProof(
+		handshake.sessionID,
+		hello.nickname,
+		hello.clientIdentityPublicKey,
+		hello.clientEphemeralPublicKey,
+		hello.clientKemPublicKey,
+		handshake.serverIdentityPublic,
+		handshake.serverHello.serverEphemeralPublicKey,
+		handshake.serverHello.serverKemCiphertext,
+	)
+	authProof: ClientAuthProof
+	original, originalOK := deriveHandshakeTranscriptHash(proof, authProof)
+	changedKey := proof
+	changedKey.clientKemPublicKey[0] ~= 0x01
+	withKey, keyOK := deriveHandshakeTranscriptHash(changedKey, authProof)
+	changedCiphertext := proof
+	changedCiphertext.serverKemCiphertext[0] ~= 0x01
+	withCiphertext, ciphertextOK := deriveHandshakeTranscriptHash(changedCiphertext, authProof)
+	assert(originalOK && keyOK && ciphertextOK, "expected every transcript hash to encode")
+	assert(original != withKey, "expected the transcript hash to cover the ML-KEM key")
+	assert(original != withCiphertext, "expected the transcript hash to cover the ciphertext")
+}
+
+// An encapsulation key whose coefficients are not below the modulus (FIPS 203 7.2) is refused
+// before anything is encapsulated, as the server refuses such a hello.
+@(test)
+testTransportKemRefusesMalformedKey :: proc(t: ^testing.T) {
+	_ = t
+	malformed: TransportKemPublicKeyBytes
+	for index in 0 ..< len(malformed) {
+		malformed[index] = 0xff
+	}
+	ciphertext, secret, ok := transportKemEncapsulate(malformed)
+	assert(!ok, "expected an encapsulation key with coefficients of 4095 to be refused")
+	assert(
+		testBytesAreZero(ciphertext[:]) && testBytesAreZero(secret[:]),
+		"expected a refused key to return no ciphertext and no secret",
+	)
+
+	// One coefficient out of range is enough: 0xff 0x0f encodes 4095 in the first one.
+	key: mlkem.Decapsulation_Key
+	defer mlkem.decapsulation_key_clear(&key)
+	valid, validOK := generateTransportKemKeyPair(&key)
+	assert(validOK, "expected an ML-KEM key")
+	_, _, encapsulateOK := transportKemEncapsulate(valid)
+	assert(encapsulateOK, "expected a generated ML-KEM key to be accepted")
+	valid[0] = 0xff
+	valid[1] |= 0x0f
+	_, _, oneOK := transportKemEncapsulate(valid)
+	assert(!oneOK, "expected a key with one coefficient above the modulus to be refused")
+}
+
+@(test)
+testTransportKemSizes :: proc(t: ^testing.T) {
+	_ = t
+	assert(
+		TRANSPORT_KEM_PUBLIC_KEY_SIZE == mlkem.ENCAPSULATION_KEY_SIZES[.ML_KEM_768],
+		fmt.tprintf(
+			"expected the ML-KEM-768 key size %d, got %d",
+			mlkem.ENCAPSULATION_KEY_SIZES[.ML_KEM_768],
+			TRANSPORT_KEM_PUBLIC_KEY_SIZE,
+		),
+	)
+	assert(
+		TRANSPORT_KEM_CIPHERTEXT_SIZE == mlkem.CIPHERTEXT_SIZES[.ML_KEM_768],
+		fmt.tprintf(
+			"expected the ML-KEM-768 ciphertext size %d, got %d",
+			mlkem.CIPHERTEXT_SIZES[.ML_KEM_768],
+			TRANSPORT_KEM_CIPHERTEXT_SIZE,
+		),
+	)
+
+	// The largest ClientHello (a 32-byte nickname) fits the server's pre-auth packet bound.
+	hello := ClientHello {
+		version  = protocolVersion,
+		nickname = "abcdefghijklmnopqrstuvwxyz012345",
+	}
+	for index in 0 ..< len(hello.clientKemPublicKey) {
+		hello.clientKemPublicKey[index] = 0xff
+	}
+	bytes, ok := buildPacketBytes(.ClientHello, hello)
+	assert(ok, "expected the ClientHello packet to encode")
+	defer delete(bytes)
+	assert(
+		len(bytes) <= PRE_AUTH_PACKET_MAX_BYTES,
+		fmt.tprintf(
+			"expected a ClientHello of at most %d bytes, got %d",
+			PRE_AUTH_PACKET_MAX_BYTES,
+			len(bytes),
+		),
+	)
 }
