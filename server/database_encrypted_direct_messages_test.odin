@@ -53,7 +53,7 @@ sealedTestEnvelope :: proc(
 	clientMessageID: common.ClientMessageID,
 	content: string,
 ) -> []u8 {
-	buffer: [common.SEALED_ENVELOPE_MAX_BYTES]u8
+	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
 	n, err := common.sealDirectMessage(
 		common.DirectMessageAADFields {
 			serverIdentityPublicKey = serverKey,
@@ -65,7 +65,9 @@ sealedTestEnvelope :: proc(
 		},
 		content,
 		sender.encryption.publicKey,
+		serverTestKEMKey(),
 		recipient.encryption.publicKey,
+		serverTestKEMKey(),
 		sender.identityPrivateKey,
 		buffer[:],
 	)
@@ -452,7 +454,7 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 			"'both', decode('01', 'hex'), decode(repeat('aa', 16), 'hex'), NULL",
 			"'', NULL, NULL, NULL",
 			"'', decode('01', 'hex'), NULL, NULL",
-			"'', decode(repeat('01', 8193), 'hex'), decode(repeat('aa', 16), 'hex'), NULL",
+			"'', decode(repeat('01', 16385), 'hex'), decode(repeat('aa', 16), 'hex'), NULL",
 			"'x', NULL, decode(repeat('aa', 15), 'hex'), NULL",
 			"'x', NULL, decode(repeat('ab', 16), 'hex'), decode(repeat('bb', 63), 'hex')",
 			"'', decode('01', 'hex'), decode(repeat('ac', 16), 'hex'), " +
@@ -566,7 +568,7 @@ testEncryptedDirectMessagesMigrationKeepsItsShape :: proc(t: ^testing.T) {
 		"expected migration 6 to drop no table or column",
 	)
 	assert(
-		common.SEALED_ENVELOPE_MAX_BYTES == 8192 && common.CLIENT_MESSAGE_ID_SIZE == 16,
+		common.SEALED_ENVELOPE_V1_MAX_BYTES == 8192 && common.CLIENT_MESSAGE_ID_SIZE == 16,
 		"expected the column checks to match the envelope and ID sizes",
 	)
 	assert(

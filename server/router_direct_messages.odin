@@ -242,7 +242,7 @@ MainRouterState_handleClientSealedDirectMessage :: proc(
 	if req.recipientUserId <= 0 ||
 	   !common.clientMessageIDIsSet(req.clientMessageId) ||
 	   len(req.envelope) == 0 ||
-	   len(req.envelope) > common.SEALED_ENVELOPE_MAX_BYTES {
+	   len(req.envelope) > common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -264,8 +264,10 @@ MainRouterState_handleClientSealedDirectMessage :: proc(
 		)
 		return
 	}
-	if envelope, decodeErr := common.decodeSealedEnvelope(req.envelope);
-	   decodeErr != .None || envelope.kind != .DirectMessage || envelope.wrapCount != 2 {
+	// Protocol 40: a version 2 envelope only, its two wraps matching the signed directory. The
+	// database worker checks the signature with the recipient's key.
+	if envelope, _, structureErr := common.checkEnvelopeV2Structure(req.envelope);
+	   structureErr != .None || envelope.kind != .DirectMessage || envelope.wrapCount != 2 {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,

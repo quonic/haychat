@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:crypto"
+import "core:crypto/mlkem"
 import "core:fmt"
 import "core:slice"
 import "core:strconv"
@@ -565,6 +566,8 @@ RoomChainKeys :: struct {
 	ownIdentityPublicKey:    common.IdentityPublicKeyBytes,
 	ownKeyPair:              common.EncryptionKeyPair,
 	hasOwnKeyPair:           bool,
+	// Protocol 40: opens version 2 envelopes (DirectOpenKeys.ownKEMKey).
+	ownKEMKey:               ^mlkem.Decapsulation_Key,
 }
 
 RoomChainKeys_wipe :: proc(keys: ^RoomChainKeys) {
@@ -581,6 +584,7 @@ State_roomChainKeys :: proc(state: ^State, serverID: int) -> (keys: RoomChainKey
 		ownIdentityPublicKey    = direct.ownIdentityPublicKey,
 		ownKeyPair              = direct.ownKeyPair,
 		hasOwnKeyPair           = direct.hasOwnKeyPair,
+		ownKEMKey               = direct.ownKEMKey,
 	}
 	direct.ownKeyPair = {}
 	DirectOpenKeys_wipe(&direct)
@@ -1584,6 +1588,8 @@ State_roomChainsTakeEnvelope :: proc(
 			},
 			signerIdentity,
 			keys.ownKeyPair,
+			envelope.wrap,
+			keys.ownKEMKey,
 		)
 	} else {
 		distribution, err = common.openSenderKeyDistribution(
@@ -1598,6 +1604,8 @@ State_roomChainsTakeEnvelope :: proc(
 			signerIdentity,
 			keys.ownUserID,
 			keys.ownKeyPair,
+			envelope.wrap,
+			keys.ownKEMKey,
 		)
 	}
 	defer crypto.zero_explicit(&distribution, size_of(distribution))
@@ -1950,12 +1958,19 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 		State_roomChainNote(state, note)
 		return
 	}
-	buffer: [common.SEALED_ENVELOPE_MAX_BYTES]u8
+	// canEncrypt says the requester's ML-KEM key is in memory (protocol 40).
+	requesterKEMKey := State_e2eePeerKEMKeyLoaded(state, serverID, answer.requesterUserID)
+	if requesterKEMKey == nil {
+		State_roomChainNote(state, note)
+		return
+	}
+	buffer := e2eeEnvelopeBufferMake(1, common.SENDER_KEY_DISTRIBUTION_SIZE)
+	defer e2eeEnvelopeBufferFree(buffer)
 	n: int
 	err: common.E2EEError
 	if own {
 		recipients := [1]common.EnvelopeRecipient {
-			{answer.requesterUserID, info.encryptionPublicKey},
+			{answer.requesterUserID, info.encryptionPublicKey, requesterKEMKey},
 		}
 		n, err = common.sealSenderKeyDistribution(
 			common.RoomKeyAADFields {
@@ -1985,12 +2000,12 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 			startIndex,
 			chainKey,
 			info.encryptionPublicKey,
+			requesterKEMKey,
 			identityPrivateKey,
 			buffer[:],
 		)
 		note.forwarderID = selfUserID
 	}
-	defer crypto.zero_explicit(&buffer, size_of(buffer))
 	if err != .None {
 		note.error = err
 		State_roomChainNote(state, note)
@@ -2228,10 +2243,11 @@ State_roomChainsDistribute :: proc(state: ^State, serverID, roomID: int) {
 	selfUserID := State_selfUserID(state, serverID)
 	keyPair, _, keyOK := Config_encryptionKey(state.config)
 	defer common.EncryptionKeyPair_wipe(&keyPair)
+	ownKEMKey, ownKEMOK := Config_kemEncapsulationKey(state.config)
 	identityPrivateKey, privateOK := common.identityPrivateKeyFromHex(state.config.private_key)
 	defer crypto.zero_explicit(&identityPrivateKey, size_of(identityPrivateKey))
 	e2ee, storeOK := State_e2eeEnsureStore(state, serverID)
-	if !keyOK || !privateOK || !storeOK {
+	if !keyOK || !ownKEMOK || !privateOK || !storeOK {
 		State_roomChainsRefuseQueue(state, serverID, roomID, ROOM_NO_ENCRYPTION_KEY_NOTE)
 		return
 	}
@@ -2245,23 +2261,30 @@ State_roomChainsDistribute :: proc(state: ^State, serverID, roomID: int) {
 	fetch := make([dynamic]int, 0, 4, context.temp_allocator)
 	for userID in members {
 		if userID == selfUserID {
-			append(&recipients, common.EnvelopeRecipient{userID, keyPair.publicKey})
+			append(&recipients, common.EnvelopeRecipient{userID, keyPair.publicKey, ownKEMKey})
 			continue
 		}
 		info := State_e2eePeerKeyInfo(state, serverID, userID)
-		if info.canEncrypt && info.identityPublicKey == verified.members[userID] {
-			append(&recipients, common.EnvelopeRecipient{userID, info.encryptionPublicKey})
+		kemKey := State_e2eePeerKEMKeyLoaded(state, serverID, userID)
+		if info.canEncrypt && kemKey != nil &&
+		   info.identityPublicKey == verified.members[userID] {
+			append(
+				&recipients,
+				common.EnvelopeRecipient{userID, info.encryptionPublicKey, kemKey},
+			)
 		} else if info.blockReason == .Pending {
 			append(&fetch, userID)
 		}
-		// Anyone else (no key, a changed key) gets no wrap and can ask for the chain later.
+		// Anyone else (no key, no ML-KEM key (PQ1), a changed key) gets no wrap and can ask
+		// for the chain later.
 	}
 	if len(fetch) > 0 {
 		State_e2eeRequestUserKeys(state, serverID, fetch[:])
 		return
 	}
 	room = State_findRoomChains(state, serverID, roomID)
-	buffer: [common.SEALED_ENVELOPE_MAX_BYTES]u8
+	buffer := e2eeEnvelopeBufferMake(len(recipients), common.SENDER_KEY_DISTRIBUTION_SIZE)
+	defer e2eeEnvelopeBufferFree(buffer)
 	n, err := common.sealSenderKeyDistribution(
 		common.RoomKeyAADFields {
 			serverIdentityPublicKey = e2ee.store.serverPublicKey,

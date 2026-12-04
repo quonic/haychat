@@ -95,6 +95,9 @@ ConfigKEMKey :: struct {
 	seed:             common.KEMSeedBytes,
 	decapsulationKey: mlkem.Decapsulation_Key,
 	publicKey:        common.KEMPublicKeyBytes,
+	// The public key parsed, for the wrap a v2 envelope (protocol 40) seals to this profile
+	// itself (a SenderKey distribution's own copy, the sender's side of a direct message).
+	encapsulationKey: mlkem.Encapsulation_Key,
 }
 
 Server :: struct {
@@ -442,6 +445,7 @@ Config_ensureKEMKey :: proc(config: ^Config) -> bool {
 	}
 	key.seed = seed
 	key.publicKey = publicKey
+	mlkem.encapsulation_key_set_decaps(&key.encapsulationKey, &key.decapsulationKey)
 	config.kem = key
 	return true
 }
@@ -482,6 +486,16 @@ Config_kemDecapsulationKey :: proc(config: Config) -> (^mlkem.Decapsulation_Key,
 		return nil, false
 	}
 	return &key.decapsulationKey, true
+}
+
+// The profile's own ML-KEM-768 encapsulation key, for the wrap a v2 envelope seals to this
+// profile. Valid while Config_kemDecapsulationKey's is.
+Config_kemEncapsulationKey :: proc(config: Config) -> (^mlkem.Encapsulation_Key, bool) {
+	key, ok := Config_kemKey(config)
+	if !ok {
+		return nil, false
+	}
+	return &key.encapsulationKey, true
 }
 
 // The profile's X25519 key pair when encryption_private_key and encryption_public_key hold a

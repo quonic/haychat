@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:crypto"
+import "core:crypto/mlkem"
 import "core:strings"
 
 // Encrypted direct messages on the client (protocol 17, e2ee-design.md 4.5, 4.6, 7.2-7.4).
@@ -47,6 +48,9 @@ DirectOpenKeys :: struct {
 	ownIdentityPublicKey:    common.IdentityPublicKeyBytes,
 	ownKeyPair:              common.EncryptionKeyPair,
 	hasOwnKeyPair:           bool,
+	// Protocol 40: this profile's ML-KEM-768 decapsulation key (config.kem, never copied),
+	// which opens version 2 envelopes; nil without one (version 1 envelopes still open).
+	ownKEMKey:               ^mlkem.Decapsulation_Key,
 }
 
 DirectOpenKeys_wipe :: proc(keys: ^DirectOpenKeys) {
@@ -68,6 +72,7 @@ State_directOpenKeys :: proc(state: ^State, serverID: int) -> (keys: DirectOpenK
 	keyPair, _, keyOK := Config_encryptionKey(state.config)
 	keys.ownKeyPair = keyPair
 	keys.hasOwnKeyPair = keyOK
+	keys.ownKEMKey, _ = Config_kemDecapsulationKey(state.config)
 	return
 }
 
@@ -149,6 +154,7 @@ openDirectMessageContent :: proc(
 			keys.ownUserID,
 			keys.ownKeyPair,
 			allocator,
+			keys.ownKEMKey,
 		)
 		if err == .None && plaintext.hasReplaces {
 			// #76 M2: an edit's envelope presented as a new message is not a message.
@@ -565,7 +571,7 @@ State_directSend :: proc(
 	if !common.generateRandomBytes(send.clientMessageID[:]) {
 		return false, "Could not prepare the message"
 	}
-	envelope: [common.SEALED_ENVELOPE_MAX_BYTES]u8
+	envelope: [common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
 	defer crypto.zero_explicit(&envelope, size_of(envelope))
 	refs, entries, attachError := State_attachmentsForMessage(
 		state,
@@ -583,8 +589,14 @@ State_directSend :: proc(
 	if info.canEncrypt {
 		keyPair, _, keyOK := Config_encryptionKey(state.config)
 		defer common.EncryptionKeyPair_wipe(&keyPair)
-		if !keyOK {
+		ownKEMKey, ownKEMOK := Config_kemEncapsulationKey(state.config)
+		// canEncrypt says the pin's ML-KEM key is in memory (protocol 40).
+		peerKEMKey := State_e2eePeerKEMKeyLoaded(state, serverID, peerUserID)
+		if !keyOK || !ownKEMOK {
 			return false, "This profile has no valid encryption key"
+		}
+		if peerKEMKey == nil {
+			return false, "Could not encrypt the message"
 		}
 		n, err := common.sealDirectMessage(
 			common.DirectMessageAADFields {
@@ -597,7 +609,9 @@ State_directSend :: proc(
 			},
 			content,
 			keyPair.publicKey,
+			ownKEMKey,
 			info.encryptionPublicKey,
+			peerKEMKey,
 			identityPrivateKey,
 			envelope[:],
 			entries,

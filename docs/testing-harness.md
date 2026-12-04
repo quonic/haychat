@@ -709,6 +709,9 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   `kemAlgorithm` (protocol 39) is `ml-kem-768` for a pin made from a version 2 bundle, empty for
   a version 1 pin or none; `kemKeyLoaded` says whether that ML-KEM key is in memory (the key
   store keeps only its SHA-256, so it is false after a restart until the account is fetched).
+  Since protocol 40 `canEncrypt` needs it too: envelopes are version 2 and wrap to the pinned
+  ML-KEM key, so a version 1 pin, or one whose key is not loaded after the server answered,
+  reads `canEncrypt` false (the account gets no wrap, PQ1).
 - **When they arrive.** A `user_keys` event follows every account in a `ServerUserKeys` (the
   answer to `user-keys`, to opening a conversation, and to the fetch of every pinned account a
   new session makes) and every `ServerUserKeyChanged` (an account published a key it did not

@@ -319,8 +319,11 @@ roomChainTestDeliverEnvelope :: proc(state: ^State, sent: RoomChainTestSent, id:
 		serverID = ROOM_CHAIN_TEST_SERVER,
 		roomID   = sent.request.roomID,
 	}
-	envelope := make([]u8, len(sent.request.bytes))
-	copy(envelope, sent.request.bytes)
+	// The server splits a version 2 envelope: the core and this account's own wrap.
+	envelope, wrap := testEnvelopeSplitFor(
+		sent.request.bytes,
+		State_selfUserID(state, ROOM_CHAIN_TEST_SERVER),
+	)
 	append(
 		&event.roomKeyEnvelopes,
 		common.RoomKeyEnvelope {
@@ -330,6 +333,7 @@ roomChainTestDeliverEnvelope :: proc(state: ^State, sent: RoomChainTestSent, id:
 			senderId = sent.request.senderUserID > 0 ? sent.request.senderUserID : sent.userID,
 			chainId = sent.request.chainID,
 			envelope = envelope,
+			wrap = wrap,
 			forwarderId = sent.request.senderUserID > 0 ? sent.userID : 0,
 		},
 	)
@@ -406,13 +410,13 @@ testRoomChainsFirstMessageWaitsForItsDistributionThenOpens :: proc(t: ^testing.T
 		distribution.request.roomID == ROOM_CHAIN_TEST_ROOM && distribution.request.epoch == 2,
 		"expected the distribution for epoch 2",
 	)
-	decoded, decodeErr := common.decodeSealedEnvelope(distribution.request.bytes)
+	decoded, _, decodeErr := common.checkEnvelopeV2Structure(distribution.request.bytes)
 	assert(
 		decodeErr == .None &&
 		decoded.kind == .SenderKey &&
 		decoded.wrapCount == 2 &&
-		common.SealedEnvelope_wrap(decoded, 0).recipientUserID == ROOM_CHAIN_TEST_ALICE &&
-		common.SealedEnvelope_wrap(decoded, 1).recipientUserID == ROOM_CHAIN_TEST_BOB,
+		common.SealedEnvelope_recipientUserID(decoded, 0) == ROOM_CHAIN_TEST_ALICE &&
+		common.SealedEnvelope_recipientUserID(decoded, 1) == ROOM_CHAIN_TEST_BOB,
 		"expected one SenderKey envelope with a wrap for each member, the sender included",
 	)
 
@@ -571,7 +575,7 @@ testRoomChainsStaleEpochSendsAgainWithANewChain :: proc(t: ^testing.T) {
 		"expected alice at epoch 3",
 	)
 	second := roomChainTestLast(.KeyEnvelope)
-	decoded, _ := common.decodeSealedEnvelope(second.request.bytes)
+	decoded, _, _ := common.checkEnvelopeV2Structure(second.request.bytes)
 	assert(
 		second.request.epoch == 3 &&
 		second.request.chainID != first.request.chainID &&
@@ -640,13 +644,13 @@ testRoomChainsMissingKeyIsFetchedThenRequestedAndAnsweredForMembersOnly :: proc(
 	}
 	roomChainTestApply(alice, &asked)
 	answer := roomChainTestLast(.KeyEnvelope)
-	decoded, _ := common.decodeSealedEnvelope(answer.request.bytes)
+	decoded, _, _ := common.checkEnvelopeV2Structure(answer.request.bytes)
 	assert(
 		answer.userID == ROOM_CHAIN_TEST_ALICE &&
 		answer.request.epoch == 2 &&
 		answer.request.chainID == distribution.request.chainID &&
 		decoded.wrapCount == 1 &&
-		common.SealedEnvelope_wrap(decoded, 0).recipientUserID == ROOM_CHAIN_TEST_BOB,
+		common.SealedEnvelope_recipientUserID(decoded, 0) == ROOM_CHAIN_TEST_BOB,
 		"expected alice to re-seal her chain for bob only",
 	)
 	roomChainTestDeliverEnvelope(bob, answer, 2)
@@ -673,6 +677,80 @@ testRoomChainsMissingKeyIsFetchedThenRequestedAndAnsweredForMembersOnly :: proc(
 	assert(
 		len(roomChainTestOfKind(.KeyEnvelope)) == envelopesBefore,
 		"expected no envelope for someone who was not a member of that epoch",
+	)
+}
+
+// Protocol 40 (PQ1): a member whose pin has no ML-KEM key (its client has not published a
+// version 2 bundle yet) gets no wrap, never an X25519-only one, and no answer to a request
+// while that lasts. Once its version 2 bundle is pinned, its next request is answered.
+@(test)
+testRoomChainsLeaveOutMembersWithoutAnMLKEMKeyUntilTheyPublish :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+
+	// alice's pin of bob as it was before bob's client published version 2: no ML-KEM key.
+	pin, pinned := KeyStore_pin(&alice.e2ee[0].store, ROOM_CHAIN_TEST_BOB)
+	assert(pinned && pin.kemKeyLoaded, "expected alice to hold bob's ML-KEM key")
+	pin.kemAlgorithm = .None
+	pin.kemDigest = {}
+	pin.kemKeyLoaded = false
+	pin.kemKey = {}
+	pin.createdAt -= 1
+	info := State_e2eePeerKeyInfo(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_BOB)
+	assert(
+		!info.canEncrypt && info.blockReason == .NotSetUp,
+		fmt.tprintf("expected a version 1 pin to be like no key, got %v", info.blockReason),
+	)
+
+	// alice's chain goes out at once, with her own wrap only.
+	roomChainTestSend(alice, "before bob's upgrade")
+	distribution := roomChainTestLast(.KeyEnvelope)
+	decoded, wraps, decodeErr := common.checkEnvelopeV2Structure(distribution.request.bytes)
+	assert(
+		decodeErr == .None &&
+		decoded.kind == .SenderKey &&
+		decoded.wrapCount == 1 &&
+		len(wraps) == common.ENVELOPE_V2_WRAP_SIZE &&
+		common.SealedEnvelope_recipientUserID(decoded, 0) == ROOM_CHAIN_TEST_ALICE,
+		fmt.tprintf("expected only alice's wrap, got %v wraps", decoded.wrapCount),
+	)
+	roomChainTestDeliverEnvelope(alice, distribution, 1)
+	message := roomChainTestLast(.SealedMessage)
+
+	// bob's request finds no key to seal to: no answer.
+	envelopesBefore := len(roomChainTestOfKind(.KeyEnvelope))
+	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, distribution.request.chainID)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == envelopesBefore,
+		"expected no envelope for a member without an ML-KEM key",
+	)
+
+	// bob publishes his version 2 bundle (ServerUserKeyChanged): the pin gains the key with no
+	// notice, and bob's next request is answered with his wrap.
+	roomChainTestPin(alice, roomChainTestBundle(bob, ROOM_CHAIN_TEST_BOB))
+	info = State_e2eePeerKeyInfo(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_BOB)
+	assert(
+		info.canEncrypt && info.kemAlgorithm == .MLKEM768 && info.notice == .None,
+		fmt.tprintf("expected bob's pin upgraded quietly, got %v", info),
+	)
+	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, distribution.request.chainID)
+	answer := roomChainTestLast(.KeyEnvelope)
+	answered, _, _ := common.checkEnvelopeV2Structure(answer.request.bytes)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == envelopesBefore + 1 &&
+		answered.wrapCount == 1 &&
+		common.SealedEnvelope_recipientUserID(answered, 0) == ROOM_CHAIN_TEST_BOB,
+		"expected alice to answer bob with his wrap once he published",
+	)
+	roomChainTestDeliverEnvelope(bob, answer, 2)
+	roomChainTestDeliverMessage(bob, message, 300)
+	assert(
+		roomChainTestEntry(bob, 300).content == "before bob's upgrade",
+		"expected bob's message to open with the answer",
 	)
 }
 
@@ -912,7 +990,8 @@ roomChainTestForge :: proc(
 ) -> RoomChainTestSent {
 	privateKey, _ := common.identityPrivateKeyFromHex(signer.config.private_key)
 	bundle := roomChainTestBundle(recipient, recipientID)
-	buffer: [common.SEALED_ENVELOPE_MAX_BYTES]u8
+	recipientKEM, _ := Config_kemEncapsulationKey(recipient.config)
+	buffer: [common.SEALED_ENVELOPE_V1_MAX_BYTES]u8
 	n, err := common.sealRoomKeyForward(
 		common.RoomKeyForwardAADFields {
 			serverIdentityPublicKey = serverKey,
@@ -926,6 +1005,7 @@ roomChainTestForge :: proc(
 		startIndex,
 		chainKey,
 		bundle.encryptionPublicKey,
+		recipientKEM,
 		privateKey,
 		buffer[:],
 	)
@@ -990,8 +1070,8 @@ testRoomChainsFullHistoryInviterForwardsWhatItHolds :: proc(t: ^testing.T) {
 	roomChainTestDeliverLog(alice, 2, 3, trio.log[2])
 	forwards := roomChainTestOfKind(.KeyEnvelope)[before:]
 	assert(len(forwards) == 2, fmt.tprintf("expected two chains forwarded, got %d", len(forwards)))
-	own, _ := common.decodeSealedEnvelope(forwards[0].request.bytes)
-	other, _ := common.decodeSealedEnvelope(forwards[1].request.bytes)
+	own, _, _ := common.checkEnvelopeV2Structure(forwards[0].request.bytes)
+	other, _, _ := common.checkEnvelopeV2Structure(forwards[1].request.bytes)
 	assert(
 		forwards[0].userID == ROOM_CHAIN_TEST_ALICE &&
 		forwards[0].request.senderUserID == 0 &&
@@ -999,7 +1079,7 @@ testRoomChainsFullHistoryInviterForwardsWhatItHolds :: proc(t: ^testing.T) {
 		forwards[0].request.epoch == 2 &&
 		own.kind == .SenderKey &&
 		own.wrapCount == 1 &&
-		common.SealedEnvelope_wrap(own, 0).recipientUserID == ROOM_CHAIN_TEST_CAROL,
+		common.SealedEnvelope_recipientUserID(own, 0) == ROOM_CHAIN_TEST_CAROL,
 		"expected alice's own chain re-sealed to carol as a SenderKey envelope",
 	)
 	assert(
@@ -1008,7 +1088,7 @@ testRoomChainsFullHistoryInviterForwardsWhatItHolds :: proc(t: ^testing.T) {
 		forwards[1].request.chainID == trio.beta.request.chainID &&
 		other.kind == .RoomKeyForward &&
 		other.wrapCount == 1 &&
-		common.SealedEnvelope_wrap(other, 0).recipientUserID == ROOM_CHAIN_TEST_CAROL,
+		common.SealedEnvelope_recipientUserID(other, 0) == ROOM_CHAIN_TEST_CAROL,
 		"expected bob's chain forwarded to carol as a RoomKeyForward",
 	)
 	note := roomChainTestLastNote(alice, .Answered)
@@ -1145,7 +1225,7 @@ testRoomChainsFullHistoryAnyMemberAnswersKeyRequests :: proc(t: ^testing.T) {
 	// alice, not the sender, answers with a RoomKeyForward of bob's chain to carol.
 	roomChainTestAsk(&again, ROOM_CHAIN_TEST_BOB, ROOM_CHAIN_TEST_CAROL, trio.beta.request.chainID)
 	answer := roomChainTestLast(.KeyEnvelope)
-	decoded, _ := common.decodeSealedEnvelope(answer.request.bytes)
+	decoded, _, _ := common.checkEnvelopeV2Structure(answer.request.bytes)
 	assert(
 		answer.userID == ROOM_CHAIN_TEST_ALICE &&
 		answer.request.senderUserID == ROOM_CHAIN_TEST_BOB &&

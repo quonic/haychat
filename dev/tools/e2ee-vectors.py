@@ -8,8 +8,10 @@ plaintext room message, the safety number, a RoomKeyForward envelope, and, for e
 a VoiceKey envelope and a sealed voice payload; for attachments (protocol 27) the v2 plaintext
 signatures, the sealed plaintext with an "attachments" array, Padme and the encrypted file
 format; for protocol 30 the signed edits and deletes and the sealed plaintext of an edit, with
-"replaces"; for video (protocol 36) the video key derivation and a sealed video frame) with
-Python's `cryptography` package (OpenSSL), not with the Odin code.
+"replaces"; for video (protocol 36) the video key derivation and a sealed video frame; for
+protocol 40 a version 2 direct message envelope with hybrid ML-KEM-768 + X25519 wraps) with
+Python's `cryptography` package (OpenSSL), not with the Odin code. ML-KEM-768 is written out
+below from FIPS 203 and checked against NIST ACVP vectors (dev/tools/acvp-ml-kem-768.json).
 The Odin tests (common/e2ee_test.odin, common/voice_e2ee_test.odin,
 common/video_e2ee_test.odin and common/attachment_e2ee_test.odin) compare their own output
 byte for byte with the values printed here.
@@ -27,6 +29,8 @@ Every input is derived from a label with SHA-256, so the vectors need no randomn
 """
 
 import hashlib
+import json
+import os
 import struct
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -106,6 +110,275 @@ def check_hchacha20():
         "82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc"
     )
     assert hchacha20(key, nonce) == expected, "HChaCha20 test vector failed"
+
+
+# ML-KEM-768 (FIPS 203) ---------------------------------------------------------------------
+#
+# Protocol 40's envelope version 2 wraps every message key with ML-KEM-768 and X25519. Neither
+# OpenSSL through `cryptography` nor Python's standard library has ML-KEM, so it is written out
+# here from FIPS 203 (August 2024), with only hashlib's SHA-3 and SHAKE, and checked against
+# NIST ACVP vectors kept in dev/tools/acvp-ml-kem-768.json (check_mlkem) before any envelope
+# vector is printed. It is slow and not constant time: a test tool only.
+
+MLKEM_Q = 3329
+MLKEM_N = 256
+MLKEM_K = 3
+MLKEM_ETA1 = 2
+MLKEM_ETA2 = 2
+MLKEM_DU = 10
+MLKEM_DV = 4
+
+
+def bitrev7(value):
+    return int(f"{value:07b}"[::-1], 2)
+
+
+MLKEM_ZETAS = [pow(17, bitrev7(i), MLKEM_Q) for i in range(128)]
+MLKEM_GAMMAS = [pow(17, 2 * bitrev7(i) + 1, MLKEM_Q) for i in range(128)]
+
+
+def mlkem_h(data):
+    return hashlib.sha3_256(data).digest()
+
+
+def mlkem_g(data):
+    digest = hashlib.sha3_512(data).digest()
+    return digest[:32], digest[32:]
+
+
+def mlkem_j(data):
+    return hashlib.shake_256(data).digest(32)
+
+
+def mlkem_prf(eta, seed, counter):
+    return hashlib.shake_256(seed + bytes([counter])).digest(64 * eta)
+
+
+def bytes_to_bits(data):
+    return [(byte >> bit) & 1 for byte in data for bit in range(8)]
+
+
+def bits_to_bytes(bits):
+    return bytes(
+        sum(bits[8 * i + bit] << bit for bit in range(8)) for i in range(len(bits) // 8)
+    )
+
+
+def byte_encode(d, coefficients):
+    bits = []
+    for value in coefficients:
+        bits.extend((value >> bit) & 1 for bit in range(d))
+    return bits_to_bytes(bits)
+
+
+def byte_decode(d, data):
+    bits = bytes_to_bits(data)
+    modulus = MLKEM_Q if d == 12 else 1 << d
+    return [
+        sum(bits[i * d + bit] << bit for bit in range(d)) % modulus for i in range(MLKEM_N)
+    ]
+
+
+def compress(d, value):
+    return ((value << d) + MLKEM_Q // 2) // MLKEM_Q % (1 << d)
+
+
+def decompress(d, value):
+    return (value * MLKEM_Q + (1 << (d - 1))) >> d
+
+
+def sample_ntt(seed34):
+    # Algorithm 7: rejection sampling from SHAKE128; 840 bytes suffice with overwhelming
+    # probability, and the stream is extended (it is a prefix of any longer one) if not.
+    length = 840
+    while True:
+        stream = hashlib.shake_128(seed34).digest(length)
+        coefficients = []
+        for offset in range(0, length - 2, 3):
+            c0, c1, c2 = stream[offset], stream[offset + 1], stream[offset + 2]
+            d1 = c0 + 256 * (c1 % 16)
+            d2 = c1 // 16 + 16 * c2
+            if d1 < MLKEM_Q:
+                coefficients.append(d1)
+            if d2 < MLKEM_Q and len(coefficients) < MLKEM_N:
+                coefficients.append(d2)
+            if len(coefficients) == MLKEM_N:
+                return coefficients
+        length *= 2
+
+
+def sample_poly_cbd(eta, data):
+    bits = bytes_to_bits(data)
+    coefficients = []
+    for i in range(MLKEM_N):
+        x = sum(bits[2 * i * eta + j] for j in range(eta))
+        y = sum(bits[2 * i * eta + eta + j] for j in range(eta))
+        coefficients.append((x - y) % MLKEM_Q)
+    return coefficients
+
+
+def ntt(polynomial):
+    f = list(polynomial)
+    i = 1
+    length = 128
+    while length >= 2:
+        for start in range(0, MLKEM_N, 2 * length):
+            zeta = MLKEM_ZETAS[i]
+            i += 1
+            for j in range(start, start + length):
+                t = zeta * f[j + length] % MLKEM_Q
+                f[j + length] = (f[j] - t) % MLKEM_Q
+                f[j] = (f[j] + t) % MLKEM_Q
+        length //= 2
+    return f
+
+
+def ntt_inverse(polynomial):
+    f = list(polynomial)
+    i = 127
+    length = 2
+    while length <= 128:
+        for start in range(0, MLKEM_N, 2 * length):
+            zeta = MLKEM_ZETAS[i]
+            i -= 1
+            for j in range(start, start + length):
+                t = f[j]
+                f[j] = (t + f[j + length]) % MLKEM_Q
+                f[j + length] = zeta * (f[j + length] - t) % MLKEM_Q
+        length *= 2
+    return [value * 3303 % MLKEM_Q for value in f]
+
+
+def multiply_ntts(f, g):
+    h = [0] * MLKEM_N
+    for i in range(128):
+        a0, a1, b0, b1 = f[2 * i], f[2 * i + 1], g[2 * i], g[2 * i + 1]
+        h[2 * i] = (a0 * b0 + a1 * b1 * MLKEM_GAMMAS[i]) % MLKEM_Q
+        h[2 * i + 1] = (a0 * b1 + a1 * b0) % MLKEM_Q
+    return h
+
+
+def poly_add(f, g):
+    return [(a + b) % MLKEM_Q for a, b in zip(f, g)]
+
+
+def mlkem_matrix(rho):
+    # A_hat[i][j] = SampleNTT(rho || j || i) (Algorithm 13).
+    return [[sample_ntt(rho + bytes([j, i])) for j in range(MLKEM_K)] for i in range(MLKEM_K)]
+
+
+def kpke_keygen(d):
+    rho, sigma = mlkem_g(d + bytes([MLKEM_K]))
+    a_hat = mlkem_matrix(rho)
+    counter = 0
+    s = []
+    for _ in range(MLKEM_K):
+        s.append(sample_poly_cbd(MLKEM_ETA1, mlkem_prf(MLKEM_ETA1, sigma, counter)))
+        counter += 1
+    e = []
+    for _ in range(MLKEM_K):
+        e.append(sample_poly_cbd(MLKEM_ETA1, mlkem_prf(MLKEM_ETA1, sigma, counter)))
+        counter += 1
+    s_hat = [ntt(p) for p in s]
+    e_hat = [ntt(p) for p in e]
+    t_hat = []
+    for i in range(MLKEM_K):
+        row = e_hat[i]
+        for j in range(MLKEM_K):
+            row = poly_add(row, multiply_ntts(a_hat[i][j], s_hat[j]))
+        t_hat.append(row)
+    ek = b"".join(byte_encode(12, p) for p in t_hat) + rho
+    dk = b"".join(byte_encode(12, p) for p in s_hat)
+    return ek, dk
+
+
+def kpke_encrypt(ek, m, r):
+    t_hat = [byte_decode(12, ek[384 * i : 384 * (i + 1)]) for i in range(MLKEM_K)]
+    rho = ek[384 * MLKEM_K :]
+    a_hat = mlkem_matrix(rho)
+    counter = 0
+    y = []
+    for _ in range(MLKEM_K):
+        y.append(sample_poly_cbd(MLKEM_ETA1, mlkem_prf(MLKEM_ETA1, r, counter)))
+        counter += 1
+    e1 = []
+    for _ in range(MLKEM_K):
+        e1.append(sample_poly_cbd(MLKEM_ETA2, mlkem_prf(MLKEM_ETA2, r, counter)))
+        counter += 1
+    e2 = sample_poly_cbd(MLKEM_ETA2, mlkem_prf(MLKEM_ETA2, r, counter))
+    y_hat = [ntt(p) for p in y]
+    u = []
+    for i in range(MLKEM_K):
+        accumulator = [0] * MLKEM_N
+        for j in range(MLKEM_K):
+            accumulator = poly_add(accumulator, multiply_ntts(a_hat[j][i], y_hat[j]))
+        u.append(poly_add(ntt_inverse(accumulator), e1[i]))
+    mu = [decompress(1, bit) for bit in byte_decode(1, m)]
+    accumulator = [0] * MLKEM_N
+    for i in range(MLKEM_K):
+        accumulator = poly_add(accumulator, multiply_ntts(t_hat[i], y_hat[i]))
+    v = poly_add(poly_add(ntt_inverse(accumulator), e2), mu)
+    c1 = b"".join(byte_encode(MLKEM_DU, [compress(MLKEM_DU, x) for x in p]) for p in u)
+    c2 = byte_encode(MLKEM_DV, [compress(MLKEM_DV, x) for x in v])
+    return c1 + c2
+
+
+def kpke_decrypt(dk, c):
+    u_bytes = 32 * MLKEM_DU
+    u = [
+        [decompress(MLKEM_DU, x) for x in byte_decode(MLKEM_DU, c[u_bytes * i : u_bytes * (i + 1)])]
+        for i in range(MLKEM_K)
+    ]
+    v = [decompress(MLKEM_DV, x) for x in byte_decode(MLKEM_DV, c[u_bytes * MLKEM_K :])]
+    s_hat = [byte_decode(12, dk[384 * i : 384 * (i + 1)]) for i in range(MLKEM_K)]
+    accumulator = [0] * MLKEM_N
+    for i in range(MLKEM_K):
+        accumulator = poly_add(accumulator, multiply_ntts(s_hat[i], ntt(u[i])))
+    w = [(a - b) % MLKEM_Q for a, b in zip(v, ntt_inverse(accumulator))]
+    return byte_encode(1, [compress(1, x) for x in w])
+
+
+def mlkem_keygen(d, z):
+    """ML-KEM.KeyGen_internal(d, z): (ek, dk), 1184 and 2400 bytes."""
+    ek, dk_pke = kpke_keygen(d)
+    return ek, dk_pke + ek + mlkem_h(ek) + z
+
+
+def mlkem_encaps(ek, m):
+    """ML-KEM.Encaps_internal(ek, m): (shared secret, ciphertext of 1088 bytes)."""
+    key, r = mlkem_g(m + mlkem_h(ek))
+    return key, kpke_encrypt(ek, m, r)
+
+
+def mlkem_decaps(dk, c):
+    """ML-KEM.Decaps_internal(dk, c), with implicit rejection."""
+    dk_pke = dk[: 384 * MLKEM_K]
+    ek = dk[384 * MLKEM_K : 768 * MLKEM_K + 32]
+    h = dk[768 * MLKEM_K + 32 : 768 * MLKEM_K + 64]
+    z = dk[768 * MLKEM_K + 64 :]
+    m = kpke_decrypt(dk_pke, c)
+    key, r = mlkem_g(m + h)
+    rejected = mlkem_j(z + c)
+    return key if kpke_encrypt(ek, m, r) == c else rejected
+
+
+def check_mlkem():
+    """Checks the implementation against the NIST ACVP ML-KEM-768 vectors kept in the repo."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acvp-ml-kem-768.json")
+    with open(path, encoding="utf-8") as file:
+        vectors = json.load(file)
+    for case in vectors["keyGen"]:
+        ek, dk = mlkem_keygen(bytes.fromhex(case["d"]), bytes.fromhex(case["z"]))
+        assert ek.hex().upper() == case["ek"].upper(), f"keyGen {case['tcId']}: ek"
+        assert dk.hex().upper() == case["dk"].upper(), f"keyGen {case['tcId']}: dk"
+    for case in vectors["encapsulation"]:
+        key, c = mlkem_encaps(bytes.fromhex(case["ek"]), bytes.fromhex(case["m"]))
+        assert c.hex().upper() == case["c"].upper(), f"encapsulation {case['tcId']}: c"
+        assert key.hex().upper() == case["k"].upper(), f"encapsulation {case['tcId']}: k"
+        assert mlkem_decaps(bytes.fromhex(case["dk"]), c) == key, "decapsulation of it"
+    for case in vectors["decapsulation"]:
+        key = mlkem_decaps(bytes.fromhex(case["dk"]), bytes.fromhex(case["c"]))
+        assert key.hex().upper() == case["k"].upper(), f"decapsulation {case['tcId']}: k"
 
 
 # Building blocks ------------------------------------------------------------------------------
@@ -248,6 +521,68 @@ def direct_message_vector():
     )
     show("KAT_DM_WRAP_KEY_BOB", wrap_keys[BOB_ID])
     show("KAT_DM_ENVELOPE", envelope)
+
+
+# Protocol 40 (post-quantum design 2, 5.1): envelope version 2. Every recipient's ML-KEM-768
+# key comes from its test seed (d = SHA-256("haychat-e2ee-test-NAME-kem-d"), z = ... "-kem-z"),
+# as testKEMSeed in common/e2ee_test.odin, and every encapsulation from a label through
+# ML-KEM.Encaps_internal, as sealEnvelopeV2WithRandomness takes it.
+def kem_key(name):
+    d = label_bytes(f"haychat-e2ee-test-{name}-kem-d")
+    z = label_bytes(f"haychat-e2ee-test-{name}-kem-z")
+    return mlkem_keygen(d, z)
+
+
+def direct_message_v2_vector():
+    client_message_id = label_bytes("haychat-e2ee-test-dm-client-message-id", 16)
+    aad = (
+        b"haychat-dm-v1"
+        + SERVER_PUBLIC
+        + i64(ALICE_ID)
+        + i64(BOB_ID)
+        + ALICE_PUBLIC
+        + BOB_PUBLIC
+        + client_message_id
+    )
+    message_key = label_bytes("haychat-e2ee-test-dm-v2-message-key")
+    ephemeral_private = label_bytes("haychat-e2ee-test-dm-v2-ephemeral")
+    nonce = label_bytes("haychat-e2ee-test-dm-v2-nonce", 24)
+    ephemeral_public = x25519_public(ephemeral_private)
+    kind = 1
+    kem_algorithm = 1
+
+    directory = b""
+    wraps = b""
+    for index, (user_id, encryption_public, name) in enumerate(
+        ((ALICE_ID, ALICE_ENCRYPTION_PUBLIC, "alice"), (BOB_ID, BOB_ENCRYPTION_PUBLIC, "bob"))
+    ):
+        kem_public, kem_private = kem_key(name)
+        kem_secret, kem_ciphertext = mlkem_encaps(
+            kem_public, label_bytes(f"haychat-e2ee-test-dm-v2-kem-{index}")
+        )
+        assert mlkem_decaps(kem_private, kem_ciphertext) == kem_secret
+        x25519_secret = x25519(ephemeral_private, encryption_public)
+        wrap_key = hkdf_sha256(
+            kem_secret + x25519_secret,
+            ephemeral_public + encryption_public,
+            b"haychat-e2ee-wrap-v2"
+            + bytes([kind, kem_algorithm])
+            + hashlib.sha256(kem_ciphertext).digest()
+            + hashlib.sha256(kem_public).digest()
+            + aad,
+        )
+        wrap = i64(user_id) + kem_ciphertext + xchacha_seal(wrap_key, b"\0" * 24, message_key, b"")
+        assert len(wrap) == 1144
+        directory += i64(user_id) + hashlib.sha256(wrap).digest()
+        wraps += wrap
+        if name == "bob":
+            show("KAT_KEM_PUBLIC_BOB_SHA256", hashlib.sha256(kem_public).digest())
+            show("KAT_DM_V2_WRAP_KEY_BOB", wrap_key)
+    body = xchacha_seal(message_key, nonce, pad(cbor_content("hello, bob")), aad)
+    core = bytes([2, kind, kem_algorithm]) + ephemeral_public + u16(2) + directory
+    core += nonce + u32(len(body)) + body
+    core += ALICE_PRIVATE.sign(b"haychat-e2ee-envelope-v2" + aad + core)
+    show("KAT_DM_V2_ENVELOPE", core + wraps)
 
 
 def chain_vector():
@@ -649,6 +984,7 @@ def attachment_vectors():
 
 def main():
     check_hchacha20()
+    check_mlkem()
     print("// Generated by dev/tools/e2ee-vectors.py")
     show("KAT_SERVER_PUBLIC", SERVER_PUBLIC)
     show("KAT_ALICE_PUBLIC", ALICE_PUBLIC)
@@ -656,6 +992,7 @@ def main():
     bundle_vector()
     bundle_v2_vector()
     direct_message_vector()
+    direct_message_v2_vector()
     message_keys = chain_vector()
     room_message_vector(message_keys)
     room_log_vector()

@@ -9,7 +9,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 39
+protocolVersion: ProtocolVersion = 40
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -1273,7 +1273,10 @@ ClientRoomKeyEnvelopePayload_deinit :: proc(payload: ^ClientRoomKeyEnvelopePaylo
 
 // One stored envelope. id is the server's row ID, the fetch cursor. senderId is the chain's
 // sender. forwarderId (protocol 20) is 0 for a SenderKey envelope, which senderId sealed, and
-// the forwarding account for a RoomKeyForward envelope. envelope is owned once decoded.
+// the forwarding account for a RoomKeyForward envelope. Protocol 40 (post-quantum design 5.3,
+// PQ2): envelope is a version 2 envelope's core and wrap the recipient's own wrap from it
+// (ENVELOPE_V2_WRAP_SIZE bytes); for a version 1 envelope stored before protocol 40, envelope
+// is the whole envelope and wrap is empty. envelope and wrap are owned once decoded.
 RoomKeyEnvelope :: struct {
 	id:          int,
 	roomId:      int,
@@ -1282,11 +1285,14 @@ RoomKeyEnvelope :: struct {
 	chainId:     ChainID,
 	envelope:    []u8,
 	forwarderId: int,
+	wrap:        []u8,
 }
 
 RoomKeyEnvelope_deinit :: proc(envelope: ^RoomKeyEnvelope) {
 	delete(envelope.envelope)
 	envelope.envelope = nil
+	delete(envelope.wrap)
+	envelope.wrap = nil
 }
 
 // ServerRoomKeyEnvelope: a stored envelope, sent live to every session of the accounts its
@@ -1411,6 +1417,8 @@ ClientVoiceKeyPayload_deinit :: proc(payload: ^ClientVoiceKeyPayload) {
 }
 
 // ServerVoiceKey: senderId's current voice key, to the other sessions in the room's voice.
+// Protocol 40 (PQ2): envelope is the version 2 envelope's core and wrap the recipient's own wrap
+// (empty when the sender sealed none for it, which the client opens as NoWrapForRecipient).
 ServerVoiceKeyPayload :: struct {
 	roomId:         int,
 	senderId:       int,
@@ -1419,11 +1427,14 @@ ServerVoiceKeyPayload :: struct {
 	generation:     u32,
 	createdAt:      i64,
 	envelope:       []u8,
+	wrap:           []u8,
 }
 
 ServerVoiceKeyPayload_deinit :: proc(payload: ^ServerVoiceKeyPayload) {
 	delete(payload.envelope)
 	payload.envelope = nil
+	delete(payload.wrap)
+	payload.wrap = nil
 }
 
 // ClientRequestVoiceKey: a listener in roomId's voice holds no usable key of senderId's. The
@@ -2418,6 +2429,9 @@ DatabasePostRoomChatMessageRequest :: struct {
 // Protocol 19: one SenderKey envelope (owned) the router checked, with the user IDs its wraps
 // name (owned). Protocol 20: forwarderId is the session's account for a RoomKeyForward
 // envelope of senderId's chain (one wrap), 0 for a SenderKey envelope sealed by senderId.
+// Protocol 40: envelope is a whole version 2 envelope, its first coreLength bytes the core and
+// the rest its wraps in recipientUserIDs order (checkEnvelopeV2Structure); the statement stores
+// the core and one wraps row per recipient.
 DatabaseStoreRoomKeyEnvelopeRequest :: struct {
 	senderId:         int,
 	roomId:           int,
@@ -2426,6 +2440,7 @@ DatabaseStoreRoomKeyEnvelopeRequest :: struct {
 	envelope:         []u8,
 	recipientUserIDs: [dynamic]int,
 	forwarderId:      int,
+	coreLength:       int,
 }
 
 // Protocol 19: a page of the envelopes with a wrap for userId.
@@ -3115,11 +3130,15 @@ RoomKeyEnvelopeOutcome :: enum u8 {
 	AlreadyHeld, // The recipient already has a wrap for the chain; dropped without an answer
 }
 
-// stored (owned) and recipientUserIDs (owned) are set when outcome is Stored.
+// stored (owned), recipientUserIDs (owned) and wraps (owned) are set when outcome is Stored.
+// Protocol 40: stored.envelope is the core and stored.wrap empty; wraps holds every recipient's
+// wrap in recipientUserIDs order (ENVELOPE_V2_WRAP_SIZE bytes each), so the router sends each
+// recipient's sessions the core and its own wrap.
 DatabaseStoreRoomKeyEnvelopeResult :: struct {
 	outcome:          RoomKeyEnvelopeOutcome,
 	stored:           RoomKeyEnvelope,
 	recipientUserIDs: [dynamic]int,
+	wraps:            []u8,
 }
 
 // Protocol 34 (#78): rejected when the requester was taken off the envelope's wraps (deleted

@@ -1763,7 +1763,8 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 		   payload.senderId <= 0 ||
 		   payload.epoch <= 0 ||
 		   len(payload.envelope) == 0 ||
-		   len(payload.envelope) > common.SEALED_ENVELOPE_MAX_BYTES {
+		   len(payload.envelope) > common.SEALED_ENVELOPE_MAX_BYTES ||
+		   (len(payload.wrap) != 0 && len(payload.wrap) != common.ENVELOPE_V2_WRAP_SIZE) {
 			common.ServerVoiceKeyPayload_deinit(&payload)
 			return ClientServerTransport_invalidPayloadEvent(
 					transport,

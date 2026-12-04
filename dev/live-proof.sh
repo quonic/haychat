@@ -184,6 +184,8 @@ SQL_TESTS+=,server.testVideoRoomPermissionsMigrationUpgradesVersion18AgainstPost
 SQL_TESTS+=,server.testVideoSettingsMigrationUpgradesVersion19AgainstPostgreSQL
 SQL_TESTS+=,server.testVideoSettingsStatementsAgainstPostgreSQL
 SQL_TESTS+=,server.testEncryptionKeyBundleV2MigrationUpgradesVersion20AgainstPostgreSQL
+SQL_TESTS+=,server.testRoomKeyEnvelopeWrapsAgainstPostgreSQL
+SQL_TESTS+=,server.testEnvelopeV2MigrationUpgradesVersion21AgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

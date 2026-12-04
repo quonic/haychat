@@ -609,10 +609,13 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		delete(r.entries)
 	case common.DatabaseStoreRoomKeyEnvelopeResult:
 		delete(r.stored.envelope)
+		delete(r.stored.wrap)
 		delete(r.recipientUserIDs)
+		delete(r.wraps)
 	case common.DatabaseFetchRoomKeysResult:
 		for envelope in r.envelopes {
 			delete(envelope.envelope)
+			delete(envelope.wrap)
 		}
 		delete(r.envelopes)
 	case common.DatabaseRoomKeyRequestCheckResult:
