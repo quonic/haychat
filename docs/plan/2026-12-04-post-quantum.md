@@ -8,8 +8,8 @@
 > docs #248 (its pull request, no protocol change). Budgets (7.1), Linux workstation only
 > (Windows was not measured; runepad-win was off): handshake CPU +72 µs client, +30 µs server,
 > met; connect time unchanged, met; direct message seal +91 µs and open +40 µs, met; a
-> 50-message history page +2.0 ms to open, met (its live load grew 12 to 14 ms, mostly the
-> 2.8 KB envelopes on the wire); a 100-wrap seal 7.6 to 7.8 ms, met (sealing stays on
+> 50-message history page +2.0 ms to open, met (its live load grew by 12 to 14 ms, from 27.9 to
+> about 41 ms p50, mostly the 2.8 KB envelopes on the wire); a 100-wrap seal 7.6 to 7.8 ms, met (sealing stays on
 > the UI thread); what one recipient downloads per chain or voice key 0.92 × v1 at 100 wraps
 > but 2.0 × at 10 and 3.2 × at 2, **missed for small rooms and accepted by the lead** (one
 > ML-KEM ciphertext outweighs a whole small v1 envelope, as section 2's table predicted);
