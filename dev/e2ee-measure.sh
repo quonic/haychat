@@ -18,7 +18,8 @@ set -euo pipefail
 #                  tone, each other joins in turn (join to first decoded frame, voice-stats'
 #                  firstDecodeMS); the same in an unencrypted room for reference; then A's
 #                  voice key rotations: the control bytes each costs A and each listener
-#   5. database:   room_key_envelopes and direct_messages rows and bytes, this run's and all
+#   5. database:   room_key_envelopes (and since protocol 40 room_key_envelope_wraps) and
+#                  direct_messages rows and bytes, this run's and all
 #
 # The clients are built with -o:speed, as released; dev/live-proof.sh --e2ee-measure builds the
 # server the same way (`./dev.sh live --e2ee-measure`) and passes its PID. Times come from the
@@ -449,6 +450,15 @@ say "room_key_envelopes, all: $(db "SELECT count(*) || ' rows, ' ||
 	coalesce(sum(octet_length(envelope)), 0) || ' envelope bytes; table ' ||
 	pg_size_pretty(pg_total_relation_size('room_key_envelopes'))
 	FROM room_key_envelopes")"
+# Version 2 room key envelopes (protocol 40) keep their wraps in a table of their own.
+say "room_key_envelope_wraps, this run's rooms: $(db "SELECT count(*) || ' rows, ' ||
+	coalesce(sum(octet_length(w.wrap)), 0) || ' wrap bytes'
+	FROM room_key_envelope_wraps w JOIN room_key_envelopes e ON e.id = w.envelope_id
+	WHERE e.room_id IN ($room, $voice_room)")"
+say "room_key_envelope_wraps, all: $(db "SELECT count(*) || ' rows, ' ||
+	coalesce(sum(octet_length(wrap)), 0) || ' wrap bytes; table ' ||
+	pg_size_pretty(pg_total_relation_size('room_key_envelope_wraps'))
+	FROM room_key_envelope_wraps")"
 say "direct_messages, this run's: $(db "SELECT count(*) || ' rows, ' ||
 	coalesce(sum(octet_length(envelope)), 0) || ' envelope bytes, ' ||
 	coalesce(round(avg(octet_length(envelope))), 0) || ' average'

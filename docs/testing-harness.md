@@ -1058,7 +1058,8 @@ fresh process), an encrypted Full history room with 30 members (the time from ad
 until every member read a new message from the member who added it, through `line-times`, and
 the bytes each member received), encrypted voice with 5 participants (join to first decoded
 frame, and the bytes of key rotations) beside an unencrypted room, and the sizes of
-`room_key_envelopes` and `direct_messages`. `HAYCHAT_E2EE_MEASURE_RECONNECTS`, `_DMS`,
+`room_key_envelopes`, `room_key_envelope_wraps` (protocol 40's version 2 wraps) and
+`direct_messages`. `HAYCHAT_E2EE_MEASURE_RECONNECTS`, `_DMS`,
 `_MEMBERS` and `_VOICE` change the counts, and `HAYCHAT_E2EE_MEASURE_KEEP=DIR` keeps the clients'
 logs. The results are in [e2ee-measurements.md](e2ee-measurements.md).
 

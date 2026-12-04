@@ -521,10 +521,20 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
 ## Encryption Keys
 
 Direct messages are end-to-end encrypted whenever both people can receive encrypted messages
-(see [Encrypted direct messages](#encrypted-direct-messages)); room chat is not yet, and the
-server can still read it (see [protocol.md](protocol.md)). This section is about the keys that
-make that work: each profile's encryption key and the way you check other people's keys, so
-encrypted messages reach only the people you mean.
+(see [Encrypted direct messages](#encrypted-direct-messages)), and so is everything in an
+encrypted room (🔒); other rooms are not, and the server can read them (see
+[protocol.md](protocol.md)). This section is about the keys that make that work: each profile's
+encryption key and the way you check other people's keys, so encrypted messages reach only the
+people you mean.
+
+- **Protection against future quantum computers.** Since this version, HayChat locks each
+  message's key twice, with two different kinds of key, and both would have to be broken to
+  read it. One of them is designed to resist the quantum computers that may exist in the
+  future, so someone who records your encrypted messages today, or copies the server's
+  database, cannot read them later with one. The connection to the server is protected the
+  same way. What is not covered: messages encrypted before the update keep only the older
+  protection, and the signatures that prove who sent a message (and the safety numbers) are
+  not quantum-resistant yet. You do nothing for any of this.
 
 - **Your key.** The client makes an encryption key on first start, keeps it in `config.json`
   next to your identity key, and gives it to every server you sign in to. You do nothing.
@@ -567,6 +577,15 @@ encrypted messages reach only the people you mean.
   have not signed in since their server was updated), their key changed, or the server stops
   providing a key it gave before, the composer is replaced by a banner saying why. Once a
   conversation was encrypted, it is never quietly sent without encryption again.
+- **Contacts who have not updated.** After a server update that changes encryption (like the
+  one that added quantum-resistant keys), you cannot send encrypted messages to someone until
+  they sign in with the new version of HayChat: their key is the old kind, and HayChat never
+  falls back to it. Someone you never wrote to shows "<name> has not set up encryption yet";
+  someone you already had encrypted conversations with shows "The server is not providing
+  <name>'s key" and **key problem** on their row. Either way, ask them to update (with **Send
+  without encryption** if you have no other way to reach them); once they sign in, encryption
+  works again by itself and their verified state is kept. In an encrypted room, such a member
+  cannot read new messages until they update.
 - **Send without encryption.** The banner has a **Send without encryption** switch, off by
   default, for when you must reach the person anyway (for example to ask them to update their
   client). The first time you turn it on in a conversation, HayChat asks you to confirm that the

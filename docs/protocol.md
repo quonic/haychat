@@ -33,8 +33,8 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   binary attachment chunks and acknowledgements, reliable and ordered, with a strict sequence
   counter like control ([below](#attachment-transfers-protocol-26)). The video channel (ENet
   channel 3, protocol 36) carries binary video fragments, camera and screen alike, as voice-style
-  datagrams with a 1024-packet replay window ([below](#video-protocol-36)); nothing sends them
-  yet. Channel 4 stays reserved and unused.
+  datagrams with a 1024-packet replay window ([below](#video-protocol-36)). Channel 4 stays
+  reserved and unused.
 - **End-to-end for direct messages and encrypted rooms.** Since protocol 17 a direct message is
   end-to-end encrypted whenever both sides can: the sender's client seals it to the recipient's
   pinned key, and the server stores and forwards an envelope it cannot open
@@ -100,7 +100,7 @@ version below therefore needs clients and servers rebuilt together.
 | 36 | Video wire (#89 V-A, [below](#video-protocol-36)): the transport key schedule `"haychat transport v4"` (eight keys, adding the video channel's pair), ENet channel 3 video datagrams (kind `0x02`) and fragments (`common/video_wire.odin`), the video frame seal (`common/video_e2ee.odin`), `ClientVideoStart` … `ServerVideoSettings` (wire values 233 to 244; reserved in V-A, live since V-B #205 with no wire change: the server relays channel 3 and handles every video control message, and schema migration 20 stores the admin's video settings), `RoomPermission.ShareCamera` (5) and `ShareScreen` (6) in the default everyone grant (schema migration 19 adds both to every room), `AdminAction.SetVideoSettings` (13) and `ServerAuthSuccess.video` (the stored video settings since migration 20) |
 | 37 | The server's video load for admins (#237, in [Video](#video-protocol-36)): `ClientAdminVideoLoad` and `ServerAdminVideoLoad{load}` (wire values 245 and 246) with `VideoLoad` |
 | 38 | Hybrid post-quantum transport handshake (#245, [above](#transport-encryption)): `ClientHello.clientKemPublicKey` (ML-KEM-768) and `ServerHello.serverKemCiphertext`, both also in `ServerHelloProof` and `ClientAuthProof`, and the key schedule `"haychat transport v5"` (the ML-KEM secret and the X25519 secret as its input; the same eight keys in the same order). The server refuses a malformed ML-KEM key and any handshake packet over 4096 bytes. No new message type and no schema migration |
-| 39 | Encryption key bundle version 2 (#246, post-quantum plan Q2, [below](#encryption-key-bundle-version-2-protocol-39)): `ClientPublishEncryptionKey` and `UserKeyBundle` carry `kemAlgorithm` (1, ML-KEM-768) and `kemPublicKey` (1184 bytes) beside the X25519 key, under one signature (domain `"haychat-e2ee-encryption-key-v2"`); the server refuses a bundle without an ML-KEM key ("Invalid encryption key") and serves only version 2 bundles (a version 1 row reads as no key), with schema migration 21 (`user_encryption_keys.kem_algorithm`, `kem_public_key`). Nothing is sealed with ML-KEM yet. Version 38 is the hybrid transport (Q1) |
+| 39 | Encryption key bundle version 2 (#246, post-quantum plan Q2, [below](#encryption-key-bundle-version-2-protocol-39)): `ClientPublishEncryptionKey` and `UserKeyBundle` carry `kemAlgorithm` (1, ML-KEM-768) and `kemPublicKey` (1184 bytes) beside the X25519 key, under one signature (domain `"haychat-e2ee-encryption-key-v2"`); the server refuses a bundle without an ML-KEM key ("Invalid encryption key") and serves only version 2 bundles (a version 1 row reads as no key), with schema migration 21 (`user_encryption_keys.kem_algorithm`, `kem_public_key`). Nothing was sealed with ML-KEM until protocol 40. Version 38 is the hybrid transport (Q1) |
 | 40 | Sealed envelope version 2 (#247, post-quantum plan Q3, [below](#sealed-envelope-version-2-protocol-40)): every new direct message, sealed edit, SenderKey distribution, `RoomKeyForward` and voice key is a version 2 envelope, a signed core plus one hybrid ML-KEM-768 + X25519 wrap (1144 bytes) per recipient whose pin has an ML-KEM key; members without one get no wrap. The server refuses version 1 uploads, checks each wrap against the core's signed directory without any key, and delivers room key and voice key envelopes split: `RoomKeyEnvelope.wrap` and `ServerVoiceKeyPayload.wrap` carry the recipient's own wrap beside the core. Schema migration 22 (`room_key_envelope_wraps`, direct message envelopes up to 16 KiB, room key cores up to 12 KiB). No new message type. Stored version 1 envelopes keep opening |
 
 Wire values 120 and 121 (`ClientStoreFile`, `ServerStoreFileResponse`) are retired placeholders
@@ -677,8 +677,9 @@ The first part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design.
 2 and 3). Protocol 17 encrypts direct messages with these keys
 ([below](#encrypted-direct-messages-protocol-17)).
 
-- **Publishing.** Every profile has one X25519 encryption key in its `config.json`, signed by its
-  identity key ([client configuration](client-configuration.md#keys)). After
+- **Publishing.** Every profile has one X25519 encryption key in its `config.json` (and since
+  protocol 39 an ML-KEM-768 key beside it, [below](#encryption-key-bundle-version-2-protocol-39)),
+  signed by its identity key ([client configuration](client-configuration.md#keys)). After
   `ServerAuthSuccess` the client sends the bundle (`ClientPublishEncryptionKey`: the key,
   `createdAt`, the signature) once per session. The server verifies the signature against the
   session's own identity key and refuses anything else ("Invalid encryption key"), so an account
@@ -725,7 +726,11 @@ later protocol can wrap message keys with both (hybrid). Protocol 40 does: see
 - **Version 1 reads as no key.** A row without an ML-KEM key (published before protocol 39) is
   never served: `ServerUserKeys` lists the account in `missingUserIds` and
   `UserSummary.hasEncryptionKey` is false, until its client signs in with protocol 39 and
-  publishes a version 2 bundle. Clients need no state of their own for it.
+  publishes a version 2 bundle. Clients need no state of their own for it: an account they
+  never pinned reads "has not set up encryption yet", and one they pinned before reads like any
+  account whose key the server does not provide (the "key problem" state). Either way nothing
+  is sealed to it (protocol 40, PQ1). Clients of protocol 38 or older cannot connect at all
+  (the version check).
 - **Making the key.** Each profile keeps a 64-byte ML-KEM seed (`encryption_kem_seed`,
   [client configuration](client-configuration.md#keys)). A profile without one makes it at
   start, keeps its X25519 key and signs a version 2 bundle with a newer `createdAt`.
@@ -736,6 +741,10 @@ later protocol can wrap message keys with both (hybrid). Protocol 40 does: see
   verified. Another ML-KEM key under the same keys follows the encryption key rules (newer:
   accepted with the notice; not newer: refused). A pin with an ML-KEM key never goes back to a
   bundle without one. The safety number covers the identity key only and does not change.
+- **Refilling the keys.** After every sign-in the client fetches the bundle of every account it
+  has pinned on that server (64 per `ClientFetchUserKeys`), to see a changed key at once and to
+  load the ML-KEM keys its pins name only by digest: about 1.4 KB per pinned account (206 bytes
+  before protocol 39).
 
 ### Sealed envelope version 2 (protocol 40)
 
@@ -786,7 +795,8 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
 4.5, 4.6 and 7). Room chat is still not encrypted.
 
 - **Sealing.** The sender's client encrypts a message whenever it has a pinned, unchanged key
-  for the peer. It picks 16 random bytes as the message's client message ID and seals the
+  for the peer (since protocol 40 also the pinned ML-KEM key, loaded this session: see
+  [Sealed envelope version 2](#sealed-envelope-version-2-protocol-40)). It picks 16 random bytes as the message's client message ID and seals the
   text with `sealDirectMessage` (`common/e2ee.odin`): one random message key, wrapped for the
   sender's and the recipient's encryption keys, the body padded to 256-byte steps, and the
   envelope signed by the sender's identity key. The envelope's AAD binds the server's identity
@@ -1447,4 +1457,5 @@ protocol 40 the version 2 sealed envelope (hybrid ML-KEM-768 + X25519 wraps).
   (`E2EEError`, `RoomLogError`); nothing is retried with another key.
 - **Known answers.** `common/e2ee_test.odin` and `common/voice_e2ee_test.odin` pin vectors
   produced by `dev/tools/e2ee-vectors.py`, an independent implementation with Python's
-  `cryptography` package. Rerun it after changing a layout, a domain string or an HKDF label.
+  `cryptography` package and its own pure-Python ML-KEM-768 (checked against NIST ACVP vectors
+  in `dev/tools/acvp-ml-kem-768.json`). Rerun it after changing a layout, a domain string or an HKDF label.

@@ -4,6 +4,8 @@ What HayChat's encryption costs in CPU time, bytes and latency, measured with th
 post-quantum round (#243, design `docs/plan/2026-12-04-post-quantum.md`, section 7) added in Q0
 (#244). Later packages run the same tools and record their numbers next to the baseline, so
 before and after can be compared row by row against the budgets in the design's section 7.1.
+The round's result, every budget with its outcome, is [After (protocol 40)](#after-protocol-40)
+(Q4, #248); the Q1 to Q3 sections are what each package measured when it merged.
 
 ## Tools
 
@@ -208,6 +210,158 @@ A VoiceKey for 4 recipients is a 624-byte envelope; the rest is the control pack
   100 wraps take 4.2 ms today, against the 16 ms budget for v2 (7.6 ms with v2: see
   [Q3](#q3-envelope-v2) below).
 - **Q2 (bundle v2):** see PQ6 above, and [Q2](#q2-key-bundle-v2) below.
+
+## After (protocol 40)
+
+`main` at adab45c with Q4's measurement script (protocol 40, migration 22: transport v5, key
+bundle v2, SealedEnvelope v2), 2026-12-04, #248. Every post-quantum package has merged; this is
+design 7.4, the same tools as the [Baseline](#baseline) on the same machine.
+
+- **Machine and Odin:** as the baseline (Threadripper 7960X, Fedora 45 host, Odin
+  dev-2026-12-nightly:709b1cf, everything `-o:speed`). Unlike the baseline, the bench tests ran
+  in the dev image (Fedora 44) under podman, as Q3's did; their version 1 rows, measured in the
+  same run, match the baseline's within its own run-to-run noise.
+- **Runs:** both bench tests twice, at a load average of 3.3 and then 0.7. The live script
+  three times with the default counts: once on this branch, then the baseline commit
+  (`pq-baseline`, 33a0e4c, an export run with `./dev.sh live --e2ee-measure`) and this branch
+  again, one right after the other. Live "baseline" columns below are that same-session run of
+  33a0e4c; it matched the morning's baseline within 3 % on the reconnect, direct message and
+  voice times and within 2 bytes on every count (the room step's times vary more between runs:
+  its Add took 11.7 ms in the morning and 6.7 ms here).
+- **Windows was not measured in this round.** runepad-win is another project's CI runner and
+  was off; it was not started. The design's 16 ms seal budget ("on every measured machine")
+  is therefore proven on Linux only.
+
+### Budgets
+
+Design 7.1. "Change" is after minus baseline; µs from the bench, ms from the live script.
+
+| Budget | Limit | Baseline | After (runs 1, 2) | Change | Result |
+| --- | --- | --- | --- | --- | --- |
+| Handshake CPU, client half | at most +0.5 ms | 190.3 µs (v4) | 264.7, 260.8 µs (v5) | +72 µs | met |
+| Handshake CPU, server half | at most +0.5 ms | 190.4 µs (v4) | 224.8, 215.9 µs (v5) | +30 µs | met |
+| Connect to `connected` (reconnect, p50) | within +5 % | 30.88 ms | 30.90, 30.92 ms | +0.1 % | met |
+| Direct message seal | at most +0.2 ms | 159.6, 164.4 µs (v1) | 250.1, 256.6 µs (v2) | +91 µs | met |
+| Direct message open | at most +0.2 ms | 98.1, 95.6 µs (v1) | 138.6, 135.9 µs (v2) | +40 µs | met |
+| Opening a 50-message direct history page | at most +5 ms | 5.10, 4.97 ms (v1) | 7.19, 6.97 ms (v2) | +2.0 ms | met (see below for the live page load) |
+| SenderKey seal, 100 wraps (UI thread) | under 16 ms | 4.05, 3.89 ms (v1) | 7.78, 7.63 ms (v2) | +3.7 ms | met (Linux only) |
+| VoiceKey seal, 100 wraps (UI thread) | under 16 ms | 3.95, 3.89 ms (v1) | 7.69, 7.64 ms (v2) | +3.7 ms | met (Linux only) |
+| One recipient's download per chain or voice key, 100 wraps | at most 1.1 × v1 | 6000 B | 5545 B | 0.92 × | met |
+| The same, 50 wraps | at most 1.1 × v1 | 3200 B | 3545 B | 1.11 × | missed by 1 % (the crossing is at 52 wraps), with the small rooms |
+| The same, 10 wraps | at most 1.1 × v1 | 960 B | 1945 B | 2.03 × | **missed, accepted by the lead** |
+| The same, 2 wraps | at most 1.1 × v1 | 512 B | 1625 B | 3.17 × | **missed, accepted by the lead** |
+| Encrypted voice join to first decoded frame (p50, 4 joiners) | within +50 ms | 88.4 ms | 88.5, 92.9 ms | +0.1, +4.5 ms | met |
+| Room message send, voice and video frames | unchanged (PQ9) | send to read p50 19.4 ms | 21.1, 12.9 ms | noise | met: no code on these paths changed |
+| Key store save, 1000 pins | at most 20 ms | 3.97 ms (format 4) | 6.25, 6.41 ms (format 5, v2 pins) | +2.4 ms | met |
+
+The v1 seal and open rows are from the same runs as v2 (the baseline's own host run gave 192.9
+and 103.9 µs, so the change against it is smaller still). The handshake baseline is the
+baseline's v4 row, since v4 is gone from the code; Q1 measured both in one session (+88 and +43
+µs).
+
+- **Per-recipient download in small rooms: missed, accepted by the lead.** Below about 52
+  wraps a version 2 envelope costs one recipient more than a whole version 1 envelope, because
+  one ML-KEM-768 ciphertext (1088 bytes) is larger than a small version 1 envelope: 2.0 × at
+  10 wraps and 3.2 × at 2. Design section 2's own size table predicted it (about 1.9 KB at 10
+  recipients). Small rooms pay at most about 1.6 KB more per chain or voice key; large rooms,
+  where the bytes add up, are at or under v1. Live: each of 4 voice listeners received 1967
+  bytes per key rotation instead of 878 (2.2 ×), and each existing member of the 30-member
+  room 5985 instead of 4094 bytes for the Add step (1.5 ×, of which about 1.2 KB is the
+  newcomer's larger key bundle, see below).
+- **The live history page is slower than its CPU budget.** The bench's open of 50 messages,
+  which is what the budget names, grew by 2.0 ms. The live load of a page, request to
+  everything applied, grew more: p50 27.9 to 40.0 and 41.8 ms per page (+12 to +14 ms, +45 %),
+  and 501 messages from 283 to 412 and 425 ms. The rest is bytes: a page is about 138 KB
+  instead of 26 KB (2769 instead of 512 bytes per envelope) on the reliable control channel, at
+  ENet's window and both sides' polling. Shrinking direct message envelopes (a direct message
+  sender chain, a follow-up) is what would bring it back; neither the router nor the database
+  changed.
+- **Seal time on the UI thread:** 7.6 to 7.8 ms for 100 recipients, half a 60 Hz frame on this
+  machine, so sealing stays on the UI thread (design 5.4). A slower machine (or Windows, not
+  measured) could exceed a frame; the client seals once per chain or voice key generation, not
+  per message.
+
+### Bytes per session
+
+`net-stats` (control channel payloads; "wire" is ENet's host totals with its headers and
+acknowledgements). Same-session baseline and after; the two after runs gave the same bytes.
+
+| What | Baseline | After | Change |
+| --- | --- | --- | --- |
+| One sign-in, handshake and the lists after it (2 s), sent | 1586 B in 9 packets | 4009 B in 9 packets | +2423 B: the ClientHello +1207 (Q1) and `ClientPublishEncryptionKey` +1214 (Q2), and their length bytes |
+| The same, received | 2570 B in 9 packets | 3682 B in 9 packets | +1112 B: ServerHello (Q1) |
+| The same on the wire, sent / received | 1896 B in 22 / 2860 B in 21 datagrams | 4429 B in 25 / 4048 B in 26, and 4431 in 26 / 4046 in 25 | about +2530 / +1190 B, 3 to 5 more datagrams each way (ENet fragments and their acknowledgements) |
+| One encrypted direct message, sent by A | 745 B | 3002 B | 4.0 × |
+| A fresh client's history of 501 direct messages, received | 531 319 B (1060 per message) | 1 662 129 B (3318 per message) | 3.1 × |
+| 30-member room, Add step: each of the 28 other existing members, received | 4094 B | 5985 B | 1.46 × |
+| The same: the newcomer, received (the log, 8 forwarded chains, the message) | 21 679 B | 65 517 B | 3.0 × |
+| The same: A, sent / received | 8927 / 5762 B | 50 671 / 7653 B | 5.7 × / 1.3 × |
+| Voice key rotation (5 participants), sent by A per rotation | 869 B | 5382 B | 6.2 × |
+| The same, received by each listener per rotation | 878 B | 1967 B | 2.2 × |
+
+- The sign-in grows by the two post-quantum fields and nothing else. This account had pinned
+  nobody; a client that has pinned others refetches every pinned account's bundle after
+  signing in, now 1420 bytes each instead of 206 (about 1.4 MB at 1000 pins, a follow-up).
+- The newcomer's 44 KB more is mostly key bundles: it fetches the members' bundles to replay the
+  member log (about 1.2 KB more each since Q2) and receives 8 forwarded chains of 1585 instead of
+  456 bytes. A sends its new SenderKey distribution whole (30 wraps, about 36 KB) and 8 forwards.
+- Time did not follow the bytes in the room step: the Add to A's verified log took 6.7 ms
+  before and 13.7 and 7.1 ms after; the Add to every member reading the message 27.8 ms before
+  and 36.2 and 24.2 ms after (run-to-run noise of a 30-process step on one host). Server CPU
+  for the step: 30 ms before, 30 and 40 ms after.
+- Encrypted direct message send to echo: p50 6.06 ms before, 6.26 and 6.24 ms after.
+
+### Storage
+
+The database after each live run (501 direct messages; 15 room key envelopes from the room and
+voice steps).
+
+| What | Baseline | After | Change |
+| --- | --- | --- | --- |
+| `direct_messages` envelope bytes, average per message | 512 | 2769 | 5.4 × |
+| `direct_messages` table (with TOAST and indexes), 501 rows | 512 kB (about 1.0 KB per message) | 1832 kB (about 3.7 KB per message) | 3.6 × |
+| `room_key_envelopes` envelope bytes, 15 rows | 19 440 (whole v1 envelopes) | 15 615 (cores) | 0.80 × |
+| `room_key_envelope_wraps`, 240 rows | - | 274 560 | new |
+| Room key envelope bytes in all | 19 440 | 290 175 | 14.9 × |
+| Room key tables | 120 kB | 104 kB + 368 kB | 3.9 × |
+
+A version 2 direct message is 2257 bytes more than a version 1 one (two 1144-byte wraps less
+the 2 × 56-byte v1 wraps, plus the directory), as design section 5.3 estimated. Room key
+storage grows by 1128 bytes per recipient per chain; an active 100-member room stores about
+12 MB of key envelopes per epoch (design section 11).
+
+### Bench rows (after)
+
+Both runs, dev image. Version 1 rows are the same procedures in the same run.
+
+| Group | Operation | Version | Wraps | µs/op run 1 | µs/op run 2 | Bytes |
+| --- | --- | --- | --- | --- | --- | --- |
+| handshake | client half | v5 | - | 264.7 | 260.8 | 1521 |
+| handshake | server half | v5 | - | 224.8 | 215.9 | 1464 |
+| bundle | sign | v2 | - | 123.3 | - | 1360 |
+| bundle | verify | v2 | - | 101.3 | - | 1420 |
+| envelope DirectMessage | seal | v2 | 2 | 250.1 | 256.6 | 2769 |
+| envelope DirectMessage | open | v2 | 2 | 138.6 | 135.9 | 2769 |
+| envelope DirectMessage | server check | v2 | 2 | 58.9 | 60.9 | 2769 |
+| envelope SenderKey | seal | v2 | 10 | 817.2 | 797.8 | 12241 |
+| envelope SenderKey | seal | v2 | 100 | 7780.6 | 7629.7 | 118801 |
+| envelope SenderKey | open | v2 | 100 | 155.6 | 159.4 | 5545 |
+| envelope SenderKey | server check | v2 | 100 | 135.1 | 138.4 | 118801 |
+| envelope VoiceKey | seal | v2 | 100 | 7692.1 | 7640.1 | 118801 |
+| envelope VoiceKey | open | v2 | 100 | 163.0 | 151.5 | 5545 |
+| history | open 50 direct messages | v2 | 2 | 7191.2 | 6972.9 | 138450 |
+
+Every other row (bundles, RoomKeyForward, the other wrap counts) was within 10 % of
+[Q3's table](#crypto-bench-q3) and [Q2's](#crypto-bench-q2), most within 5 % (the largest
+differences were the 100-wrap server checks, 7 and 9 %).
+
+Key store (`client.testKeyStoreBench`, dev image; its temporary directory is in the container):
+
+| Format | Pins | File bytes | Save ms (runs 1, 2) | Load ms | Fill ms |
+| --- | --- | --- | --- | --- | --- |
+| 5, v1 pins | 1000 | 312080 | 4.27, 4.28 | 2.18, 2.17 | - |
+| 5, v2 pins | 100 | 43178 | 0.72, 0.72 | 0.25, 0.24 | 0.67, 0.66 |
+| 5, v2 pins | 1000 | 431080 | 6.25, 6.41 | 2.95, 2.77 | 6.36, 6.30 |
 
 ## Q1 (transport v5)
 
