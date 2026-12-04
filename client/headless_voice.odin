@@ -50,17 +50,21 @@ HEADLESS_ECHO_CANCELLATION_NAMES := [VoiceEchoCancellationStatus]string {
 
 // What the harness last reported about voice, so it can print edges.
 HeadlessVoiceTracker :: struct {
-	status:        VoiceSessionStatus,
+	status:          VoiceSessionStatus,
 	// When status became Joined, for voice-stats' joinedMS.
-	joinedAt:      time.Tick,
+	joinedAt:        time.Tick,
+	// #244: when the last voice-join was sent, and how long after it the engine decoded its
+	// first received frame (voice-stats' firstDecodeMS; 0 until then).
+	joinRequestedAt: time.Tick,
+	firstDecodeMS:   f64,
 	// The server and room the speaking flags below belong to.
-	serverID:      int,
-	roomID:        int,
-	selfSpeaking:  bool,
-	speakingCount: int,
-	speaking:      [VOICE_MAX_SPEAKERS]u32,
+	serverID:        int,
+	roomID:          int,
+	selfSpeaking:    bool,
+	speakingCount:   int,
+	speaking:        [VOICE_MAX_SPEAKERS]u32,
 	// voice-gate open: push-to-talk mode with the key held for the script.
-	gateOpen:      bool,
+	gateOpen:        bool,
 }
 
 HeadlessVoiceSpeakingEdge :: struct {
@@ -293,6 +297,13 @@ headlessPollVoice :: proc(harness: ^HeadlessHarness) {
 		snapshotPointer = &snapshot
 		tracker.serverID = voice.serverID
 		tracker.roomID = voice.roomID
+		if tracker.joinRequestedAt != {} &&
+		   tracker.firstDecodeMS == 0 &&
+		   snapshot.stats.framesDecoded > 0 {
+			tracker.firstDecodeMS = time.duration_milliseconds(
+				time.tick_since(tracker.joinRequestedAt),
+			)
+		}
 	} else if tracker.speakingCount == 0 && !tracker.selfSpeaking {
 		return
 	}
@@ -360,6 +371,9 @@ HeadlessVoiceStatsJSON :: struct {
 	roomID:            int,
 	running:           bool,
 	joinedMS:          int,
+	// #244: ms from the last voice-join to the first received frame decoded (0: none yet),
+	// within the harness's 5 ms poll.
+	firstDecodeMS:     f64,
 	sent:              u64,
 	received:          u64,
 	lost:              u64,
@@ -706,6 +720,8 @@ headlessCommandVoiceJoin :: proc(harness: ^HeadlessHarness, command: ^HeadlessPa
 	}
 	state := &harness.state
 	serverID := state.selected_server_id
+	harness.voice.joinRequestedAt = time.tick_now()
+	harness.voice.firstDecodeMS = 0
 	if !State_joinVoice(state, serverID, roomID) {
 		message := state.voice.lastError
 		if len(message) == 0 {
@@ -968,6 +984,7 @@ headlessCommandVoiceStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 	}
 	result := headlessVoiceStatsJSON(&state.voice, snapshotPointer, network, joinedMS)
 	defer delete(result.speakers)
+	result.firstDecodeMS = harness.voice.firstDecodeMS
 	result.userVoice = headlessUserVoiceList(state, serverID)
 	defer delete(result.userVoice)
 	result.e2ee = headlessVoiceE2EEJSON(&state.voice, snapshotPointer)

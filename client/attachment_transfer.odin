@@ -829,9 +829,8 @@ clientTransferSendPacket :: proc(
 	if !sealOK {
 		return false
 	}
-	return ClientServerTransport_sendENetPacket(
-		transport.enetHost,
-		transport.enetPeer,
+	return ClientServerTransport_sendReliable(
+		transport,
 		STARTUP_AUTH_CHANNEL_FILE,
 		worker.sealed[:length],
 	)

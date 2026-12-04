@@ -343,7 +343,7 @@ testHeadlessVoiceCommandsSetTheTemplateAndControls :: proc(t: ^testing.T) {
 		strings.has_prefix(
 			output,
 			`{"ok":true,"cmd":"voice-stats","status":"idle","serverID":0,"roomID":0,` +
-			`"running":false,"joinedMS":0,"sent":0,"received":0,"lost":0,`,
+			`"running":false,"joinedMS":0,"firstDecodeMS":0.0,"sent":0,"received":0,"lost":0,`,
 		) &&
 		strings.contains(output, `"speakers":[],"network":{"datagramsReceived":0,`) &&
 		strings.contains(output, `"receiveDropped":{"Malformed":0,`),

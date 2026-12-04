@@ -12,7 +12,7 @@ set -euo pipefail
 #
 # Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --registration |
 #                          --attachments | --edits | --voice | --video | --ui | --sql |
-#                          --measure | test_name...]
+#                          --measure | --e2ee-measure | test_name...]
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
@@ -66,6 +66,10 @@ set -euo pipefail
 #   --measure       only the video measurements (dev/video-measure.sh, #212; manual, never in
 #                   --all or CI): CPU, latency, loss, bitrate and relay numbers from synthetic
 #                   sources between headless clients, with the server built -o:speed
+#   --e2ee-measure  only the encryption measurements (dev/e2ee-measure.sh, #244; manual, never in
+#                   --all or CI): reconnects, encrypted direct messages and their history, an
+#                   encrypted Full history room's Add, encrypted voice joins and key rotations,
+#                   and the envelope tables' sizes, with the server built -o:speed
 #   --ui            only the GUI automation smoke test (dev/ui-smoke.sh): the real window on
 #                   SDL's offscreen video driver, driven by --ui-script; screenshots go to
 #                   HAYCHAT_UI_SCREENSHOT_DIR when it is set
@@ -79,8 +83,9 @@ set -euo pipefail
 # Every step runs under `timeout` (run_step below), so a hung client, proof or test binary fails
 # the run within minutes instead of using up CI's job limit. The limits are generous (several
 # times a normal run, compile included): client tests 20 minutes, the harness, admin, access,
-# edit and registration proofs 10, the voice, video, GUI and attachment proofs 15, the encryption proof 20, the SQL proof
-# 20, its failing run 2, the failed startup check 1, and the video measurements 30. HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit
+# edit and registration proofs 10, the voice, video, GUI and attachment proofs 15, the
+# encryption proof 20, the SQL proof 20, its failing run 2, the failed startup check 1, and the
+# video and encryption measurements 30. HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit
 # (for a slow machine, or a short one while debugging). A step that times out prints "[live]
 # STEP timed out after N s" and the run fails; timeout signals the step's whole process group,
 # then kills it 30 seconds later if it is still there.
@@ -190,6 +195,7 @@ run_edits=false
 run_voice=false
 run_video=false
 run_measure=false
+run_e2ee_measure=false
 run_ui=false
 run_sql=false
 run_startup_failure=false
@@ -249,6 +255,10 @@ if [[ $# -gt 0 ]]; then
 		--measure)
 			tests=()
 			run_measure=true
+			;;
+		--e2ee-measure)
+			tests=()
+			run_e2ee_measure=true
 			;;
 		--ui)
 			tests=()
@@ -358,7 +368,7 @@ cd "$repo_dir"
 echo "==> [live] building server"
 server_build_flags=()
 # The measurements time the relay as released.
-[[ "$run_measure" == true ]] && server_build_flags=(-o:speed)
+[[ "$run_measure" == true || "$run_e2ee_measure" == true ]] && server_build_flags=(-o:speed)
 odin build server "${server_build_flags[@]}" -out:"$server_bin"
 
 database_target="${HAYCHAT_DATABASE_USER:-haychat}@${HAYCHAT_DATABASE_URL:-localhost}"
@@ -469,6 +479,12 @@ if [[ "$run_measure" == true ]]; then
 	echo "==> [live] running dev/video-measure.sh"
 	run_step 1800 "dev/video-measure.sh" env HAYCHAT_MEASURE_SERVER_PID="$server_pid" \
 		dev/video-measure.sh 127.0.0.1:12345
+fi
+
+if [[ "$run_e2ee_measure" == true ]]; then
+	echo "==> [live] running dev/e2ee-measure.sh"
+	run_step 1800 "dev/e2ee-measure.sh" env HAYCHAT_MEASURE_SERVER_PID="$server_pid" \
+		dev/e2ee-measure.sh 127.0.0.1:12345
 fi
 
 # Runs last so its accounts (which it deletes again) never meet the client proofs. It shares

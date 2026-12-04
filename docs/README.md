@@ -30,6 +30,7 @@
 | [testing-harness.md](testing-harness.md) | The headless client (`client --headless`), voice, video and attachment test commands, GUI automation (`client --ui-script`), and the live proofs (`./dev.sh live --admin`, `--registration`, `--attachments`, …) |
 | [voice-manual-test.md](voice-manual-test.md) | Measuring voice on real audio devices with PipeWire, and the Windows voice, link hand-off and URL scheme checklist |
 | [video-manual-test.md](video-manual-test.md) | Video on real devices and desktops: the camera probe (`client --camera-probe`) and virtual PipeWire cameras (`dev/video-camera-check.sh`), screen sharing through the Wayland portal (GNOME, KDE, wlroots), on X11 and on Windows through DXGI (`client --screen-check`, `client --video-capture-check`, the private-PipeWire container check), the checklists for each, and the measurements (`dev/video-measure.sh`: CPU per stream, latency, loss, bitrate and the relay) with the numbers behind the defaults |
+| [e2ee-measurements.md](e2ee-measurements.md) | What end-to-end encryption costs: the crypto and key store benches (`HAYCHAT_CRYPTO_BENCH=1`), the size assertions, the live measurement (`./dev.sh live --e2ee-measure`, `dev/e2ee-measure.sh`) and the post-quantum round's baseline numbers |
 | [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) | Third-party code, libraries and fonts in each release artifact, with their licences |
 
 ## Plans and History

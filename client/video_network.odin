@@ -184,6 +184,7 @@ ClientServerTransport_sendVideoDatagram :: proc(
 		ENet.packet_destroy(packet)
 		return false
 	}
+	ClientNetStats_countSent(&transport.netStats, STARTUP_AUTH_CHANNEL_VIDEO, len(datagram))
 	return true
 }
 
