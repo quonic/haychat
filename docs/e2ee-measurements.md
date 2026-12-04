@@ -205,7 +205,8 @@ A VoiceKey for 4 recipients is a 624-byte envelope; the rest is the control pack
   the router's queue without a size check of its own. A larger ClientHello costs one more UDP
   datagram, not a protocol change.
 - **Q3 (envelope v2):** SenderKey and VoiceKey envelopes are sealed on the client's UI thread;
-  100 wraps take 4.2 ms today, against the 16 ms budget for v2.
+  100 wraps take 4.2 ms today, against the 16 ms budget for v2 (7.6 ms with v2: see
+  [Q3](#q3-envelope-v2) below).
 - **Q2 (bundle v2):** see PQ6 above, and [Q2](#q2-key-bundle-v2) below.
 
 ## Q1 (transport v5)
@@ -348,3 +349,109 @@ against the digest, the work a sign-in's refetch of every pinned account adds.
 - The other steps ran with reduced counts and passed: 20 encrypted direct messages (744
   control bytes sent per message, as before: envelopes are unchanged), a 4-member Full history
   room, encrypted voice between 2 participants (join to first decoded frame 87.8 ms).
+
+## Q3 (envelope v2)
+
+Branch `pq-envelope` on `main` after Q2 (ed9157e), protocol 40, migration 22, 2026-12-04 (#247):
+every new envelope is version 2, a signed core plus one hybrid ML-KEM-768 + X25519 wrap per
+recipient, and the server delivers room key and voice key envelopes split (each recipient gets the
+core and its own wrap). `HAYCHAT_CRYPTO_BENCH=1 odin test common -o:speed
+-define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=common.testCryptoBench` in the dev image, same
+machine as the baseline, at a load average of about 4 (other work on the host).
+
+### Crypto bench (Q3)
+
+The v1 rows are the same procedures as before, measured in the same run. For version 2, "open"
+runs as one recipient with the core and its own wrap, as the server delivers it (a direct message:
+the whole envelope), and its bytes are what that recipient downloads. "Server check" for version 2
+is the structure check (`checkEnvelopeV2Structure`: every wrap's SHA-256 against the signed
+directory) plus the signature check the server already ran; no ML-KEM.
+
+| Group | Operation | Version | Wraps | Iterations | µs/op | Bytes |
+| --- | --- | --- | --- | --- | --- | --- |
+| envelope DirectMessage | seal | v1 | 2 | 2000 | 158.7 | 512 |
+| envelope DirectMessage | seal | v2 | 2 | 2000 | 247.8 | 2769 |
+| envelope DirectMessage | open | v1 | 2 | 2000 | 96.6 | 512 |
+| envelope DirectMessage | open | v2 | 2 | 2000 | 141.5 | 2769 |
+| envelope DirectMessage | server check | v1 | 2 | 2000 | 57.8 | 512 |
+| envelope DirectMessage | server check | v2 | 2 | 2000 | 56.5 | 2769 |
+| envelope SenderKey | seal | v1 | 2 | 1000 | 158.6 | 512 |
+| envelope SenderKey | seal | v2 | 2 | 1000 | 227.8 | 2769 |
+| envelope SenderKey | seal | v1 | 10 | 500 | 464.0 | 960 |
+| envelope SenderKey | seal | v2 | 10 | 500 | 795.8 | 12241 |
+| envelope SenderKey | seal | v1 | 50 | 200 | 2005.3 | 3200 |
+| envelope SenderKey | seal | v2 | 50 | 200 | 3914.3 | 59601 |
+| envelope SenderKey | seal | v1 | 100 | 100 | 3963.9 | 6000 |
+| envelope SenderKey | seal | v2 | 100 | 100 | 7646.0 | 118801 |
+| envelope SenderKey | open | v1 | 2 | 2000 | 97.4 | 512 |
+| envelope SenderKey | open | v2 | 2 | 2000 | 138.9 | 1625 |
+| envelope SenderKey | open | v1 | 10 | 2000 | 94.5 | 960 |
+| envelope SenderKey | open | v2 | 10 | 2000 | 139.2 | 1945 |
+| envelope SenderKey | open | v1 | 50 | 2000 | 104.2 | 3200 |
+| envelope SenderKey | open | v2 | 50 | 2000 | 145.5 | 3545 |
+| envelope SenderKey | open | v1 | 100 | 2000 | 110.0 | 6000 |
+| envelope SenderKey | open | v2 | 100 | 2000 | 150.2 | 5545 |
+| envelope SenderKey | server check | v1 | 100 | 2000 | 66.9 | 6000 |
+| envelope SenderKey | server check | v2 | 100 | 2000 | 130.8 | 118801 |
+| envelope RoomKeyForward | seal | v1 | 1 | 2000 | 117.1 | 456 |
+| envelope RoomKeyForward | seal | v2 | 1 | 2000 | 153.5 | 1585 |
+| envelope RoomKeyForward | open | v1 | 1 | 2000 | 94.3 | 456 |
+| envelope RoomKeyForward | open | v2 | 1 | 2000 | 137.1 | 1585 |
+| envelope VoiceKey | seal | v1 | 2 | 1000 | 157.9 | 512 |
+| envelope VoiceKey | seal | v2 | 2 | 1000 | 225.2 | 2769 |
+| envelope VoiceKey | seal | v1 | 10 | 500 | 468.8 | 960 |
+| envelope VoiceKey | seal | v2 | 10 | 500 | 801.0 | 12241 |
+| envelope VoiceKey | seal | v1 | 50 | 200 | 2013.1 | 3200 |
+| envelope VoiceKey | seal | v2 | 50 | 200 | 3815.2 | 59601 |
+| envelope VoiceKey | seal | v1 | 100 | 100 | 3885.7 | 6000 |
+| envelope VoiceKey | seal | v2 | 100 | 100 | 7480.4 | 118801 |
+| envelope VoiceKey | open | v1 | 2 | 2000 | 97.1 | 512 |
+| envelope VoiceKey | open | v2 | 2 | 2000 | 138.5 | 1625 |
+| envelope VoiceKey | open | v1 | 10 | 2000 | 95.5 | 960 |
+| envelope VoiceKey | open | v2 | 10 | 2000 | 139.5 | 1945 |
+| envelope VoiceKey | open | v1 | 50 | 2000 | 100.0 | 3200 |
+| envelope VoiceKey | open | v2 | 50 | 2000 | 144.7 | 3545 |
+| envelope VoiceKey | open | v1 | 100 | 2000 | 108.8 | 6000 |
+| envelope VoiceKey | open | v2 | 100 | 2000 | 153.9 | 5545 |
+| envelope VoiceKey | server check | v1 | 100 | 2000 | 69.7 | 6000 |
+| envelope VoiceKey | server check | v2 | 100 | 2000 | 132.3 | 118801 |
+| history | open 50 direct messages | v1 | 2 | 100 | 4841.4 | 25600 |
+| history | open 50 direct messages | v2 | 2 | 100 | 6901.0 | 138450 |
+
+- **Budget (SenderKey or VoiceKey seal, 100 wraps, on the UI thread, under 16 ms):** 7.6 ms
+  (SenderKey) and 7.5 ms (VoiceKey), met, so sealing stays on the UI thread (5.4). A hybrid wrap
+  costs about 75 µs (an ML-KEM-768 encapsulation and an X25519) against 40 µs for version 1.
+- **Budget (direct message seal or open, at most +0.2 ms):** seal +89 µs, open +45 µs (one
+  decapsulation), met.
+- **Budget (a 50-message direct history page, at most +5 ms):** +2.1 ms, met.
+- The server's check of a 100-wrap envelope takes 131 µs instead of 67 µs: hashing the 114 KB of
+  wraps. It runs on the router thread once per upload, not per recipient.
+- Opening does not depend on the number of wraps: about 140 µs against 97 µs.
+
+### Sizes (Q3)
+
+`common.testCryptoSizes` pins these. A version 2 envelope is `401 + 1184 × wraps` bytes whole and
+`1545 + 40 × wraps` for one recipient (the core with its directory, plus 1144 bytes of its own
+wrap), for a plaintext that pads to 256 bytes; version 1 is `400 + 56 × wraps`.
+
+| What | v1 | v2 whole | v2, what one recipient downloads |
+| --- | --- | --- | --- |
+| DirectMessage (2 wraps) | 512 | 2769 | 2769 (both sides keep it all) |
+| RoomKeyForward (1 wrap) | 456 | 1585 | 1585 |
+| SenderKey or VoiceKey, 1 wrap | 456 | 1585 | 1585 |
+| SenderKey or VoiceKey, 2 wraps | 512 | 2769 | 1625 |
+| SenderKey or VoiceKey, 10 wraps | 960 | 12241 | 1945 |
+| SenderKey or VoiceKey, 50 wraps | 3200 | 59601 | 3545 |
+| SenderKey or VoiceKey, 100 wraps | 6000 | 118801 | 5545 |
+| `ClientRoomKeyEnvelope` with 100 wraps, as a sealed control packet | 6219 | 119028 | - |
+
+- **Budget (what one recipient downloads per chain or voice key, at most 1.1 × v1):** 0.92 × at
+  100 wraps and 1.11 × at 50 (the crossing is at 52 wraps); below that the ratio is larger,
+  2.0 × at 10 wraps and 3.2 × at 2, because one ML-KEM ciphertext (1088 bytes) is already twice
+  a whole small version 1 envelope. The design's own table (section 2) expects about 1.9 KB at
+  10 recipients, which is what this is: the budget holds for large rooms, where the bytes add up,
+  and small rooms pay at most about 1.6 KB more per chain or voice key.
+- The uploader sends the whole envelope once: about 116 KB for 100 recipients, on the reliable
+  control channel (no post-authentication size limit applies there; ENet fragments it).
+- Storage per chain: the core (`145 + 40 × wraps` bytes plus the padded plaintext) in
+  `room_key_envelopes.envelope` and 1144 bytes per recipient in `room_key_envelope_wraps`.

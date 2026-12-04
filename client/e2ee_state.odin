@@ -1,6 +1,7 @@
 package client
 
 import "../common"
+import "core:crypto"
 import "core:crypto/mlkem"
 import "core:fmt"
 import "core:strings"
@@ -653,6 +654,14 @@ State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2
 	}
 	info.state = e2eeKeyStateFor(info.hasPin, info.verified, status)
 	info.blockReason = e2eeBlockReasonFor(info.state)
+	// Protocol 40 (#247, PQ1): envelopes are v2 and wrap to the pin's ML-KEM key, so a pin
+	// without one, or whose key is not in memory yet, cannot be encrypted to. Until this
+	// session heard from the server about the peer, a fetch may load or add the key (Pending);
+	// after it, the peer is treated as one without a key (NotSetUp). A fetch that loads the key
+	// always sets the status, so this never fetches in a loop.
+	if info.blockReason == .None && !info.kemKeyLoaded {
+		info.blockReason = status == .Unknown ? .Pending : .NotSetUp
+	}
 	info.canEncrypt = info.blockReason == .None
 	return
 }
@@ -884,4 +893,37 @@ State_e2eeDeinit :: proc(state: ^State) {
 	state.e2ee = nil
 	delete(state.keyStoreDir)
 	state.keyStoreDir = ""
+}
+
+// A heap buffer for a version 2 envelope (protocol 40) of wrapCount wraps around
+// plaintextLength bytes: a 100-wrap SenderKey or VoiceKey envelope is about 116 KiB, too much
+// for a stack frame. Free it with e2eeEnvelopeBufferFree, which wipes it.
+e2eeEnvelopeBufferMake :: proc(wrapCount, plaintextLength: int) -> []u8 {
+	return make([]u8, common.sealedEnvelopeV2Size(wrapCount, plaintextLength))
+}
+
+e2eeEnvelopeBufferFree :: proc(buffer: []u8) {
+	if len(buffer) > 0 {
+		crypto.zero_explicit(raw_data(buffer), len(buffer))
+	}
+	delete(buffer)
+}
+
+// The pinned ML-KEM-768 key of userID when it is in memory, the key a version 2 envelope wraps
+// to (protocol 40); nil otherwise. Pure (State_e2eePeerKEMKey fetches a missing one). Owned by
+// the key store: use it before anything changes the store's pins. State_e2eePeerKeyInfo's
+// canEncrypt implies it is there.
+State_e2eePeerKEMKeyLoaded :: proc(
+	state: ^State,
+	serverID, userID: int,
+) -> ^mlkem.Encapsulation_Key {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return nil
+	}
+	pin, hasPin := KeyStore_pin(&state.e2ee[index].store, userID)
+	if !hasPin || !KeyPin_hasKEM(pin^) || !pin.kemKeyLoaded {
+		return nil
+	}
+	return &pin.kemKey
 }

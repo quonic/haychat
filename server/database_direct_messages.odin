@@ -336,11 +336,14 @@ databaseDirectMessageRecipientKey :: proc(
 // The server's check of an envelope (design 4.5): every AAD field is known here, the sender's
 // identity key is the session's and the recipient's is the database's, so a valid envelope is
 // one the sender sealed for exactly this conversation on this server. Pure, for tests.
+// Protocol 40: only a version 2 envelope (at most SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES).
 databaseCheckSealedDirectMessage :: proc(
 	request: common.DatabasePostDirectMessageRequest,
 	recipientIdentityPublicKey: common.IdentityPublicKeyBytes,
 ) -> common.DirectMessagePostOutcome {
-	if len(request.envelope) > common.SEALED_ENVELOPE_MAX_BYTES ||
+	if len(request.envelope) == 0 ||
+	   request.envelope[0] != common.SEALED_ENVELOPE_V2_VERSION ||
+	   len(request.envelope) > common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES ||
 	   !common.clientMessageIDIsSet(request.clientMessageId) ||
 	   recipientIdentityPublicKey == {} {
 		return .InvalidEnvelope

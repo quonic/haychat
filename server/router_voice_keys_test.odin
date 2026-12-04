@@ -108,6 +108,7 @@ routerVoiceKeysTestPayload :: proc(
 	epoch := VOICE_KEYS_TEST_EPOCH,
 	roomID := VOICE_KEYS_TEST_ROOM,
 	kind := common.EnvelopeKind.VoiceKey,
+	version := 2,
 ) -> common.ClientVoiceKeyPayload {
 	payload := common.ClientVoiceKeyPayload {
 		roomId     = roomID,
@@ -121,7 +122,7 @@ routerVoiceKeysTestPayload :: proc(
 	for userID, index in wrapUserIDs {
 		keyPair, ok := common.generateEncryptionKeyPair()
 		assert(ok, "expected a recipient key")
-		wraps[index] = {userID, keyPair.publicKey}
+		wraps[index] = {userID, keyPair.publicKey, version == 2 ? serverTestKEMKey() : nil}
 	}
 	fields := common.VoiceKeyAADFields {
 		serverIdentityPublicKey = test.h.state.serverIdentityPublicKey,
@@ -132,17 +133,22 @@ routerVoiceKeysTestPayload :: proc(
 		generation              = generation,
 		createdAtUnix           = payload.createdAt,
 	}
-	buffer: [common.SEALED_ENVELOPE_MAX_BYTES]u8
+	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
 	n: int
 	err: common.E2EEError
 	voiceKey: common.VoiceKey
 	voiceKey[0] = u8(generation) + 1
-	if kind == .VoiceKey {
+	if version == 1 {
+		// Protocol 40: no client seals version 1; the router refuses it by its structure.
+		aad := common.makeVoiceKeyAAD(fields)
+		plaintext := [4]u8{1, 2, 3, 4}
+		n, err = common.sealEnvelope(kind, aad[:], plaintext[:], wraps, signer, buffer[:])
+	} else if kind == .VoiceKey {
 		n, err = common.sealVoiceKey(fields, voiceKey, wraps, signer, buffer[:])
 	} else {
 		aad := common.makeVoiceKeyAAD(fields)
 		plaintext := [4]u8{1, 2, 3, 4}
-		n, err = common.sealEnvelope(kind, aad[:], plaintext[:], wraps, signer, buffer[:])
+		n, err = common.sealEnvelopeV2(kind, aad[:], plaintext[:], wraps, signer, buffer[:])
 	}
 	assert(err == .None, fmt.tprintf("expected the voice key to seal, got %v", err))
 	payload.envelope = make([]u8, n)
@@ -295,8 +301,33 @@ testVoiceKeysRouterJoinsEncryptedRoomsAndRelaysKeys :: proc(t: ^testing.T) {
 			(key.senderId == 43 && key.generation == 0),
 			fmt.tprintf("expected each participant's latest key, got %v", key),
 		)
-		assert(len(key.envelope) > 0, "expected the envelope carried")
+		// Protocol 40 (PQ2): the core alone, and carol's own wrap.
+		_, coreErr := common.decodeSealedEnvelope(key.envelope)
+		assert(coreErr == .None, fmt.tprintf("expected the core alone, got %v", coreErr))
+		assert(
+			len(key.wrap) == common.ENVELOPE_V2_WRAP_SIZE &&
+			common.envelopeV2WrapUserID(key.wrap) == 44,
+			"expected carol's own wrap",
+		)
 	}
+	routerVoiceKeysTestFreeKeys(&keys)
+	RouterVoiceTestDrain_deinit(&drain)
+
+	// A key with a wrap for carol only (bob left out, as for a member without an ML-KEM key):
+	// carol gets her wrap, bob the core with an empty wrap.
+	payload = routerVoiceKeysTestPayload(&test, test.keys[0], 42, 2, {44})
+	drain = routerVoiceKeysTestSend(&test, 0, &payload)
+	keys = routerVoiceKeysTestKeysFor(&drain, 3)
+	assert(
+		len(keys) == 1 && common.envelopeV2WrapUserID(keys[0].wrap) == 44,
+		"expected carol's wrap",
+	)
+	routerVoiceKeysTestFreeKeys(&keys)
+	keys = routerVoiceKeysTestKeysFor(&drain, 2)
+	assert(
+		len(keys) == 1 && keys[0].generation == 2 && len(keys[0].wrap) == 0,
+		"expected bob to get the core without a wrap",
+	)
 	routerVoiceKeysTestFreeKeys(&keys)
 	RouterVoiceTestDrain_deinit(&drain)
 }
@@ -359,6 +390,11 @@ testVoiceKeysRouterRefusesBadKeys :: proc(t: ^testing.T) {
 			routerVoiceKeysTestPayload(&test, test.keys[0], 42, 0, {43}, roomID = 10),
 			common.VOICE_KEY_INVALID_MESSAGE,
 		},
+		// Protocol 40: a version 1 envelope.
+		{
+			routerVoiceKeysTestPayload(&test, test.keys[0], 42, 0, {43}, version = 1),
+			common.VOICE_KEY_INVALID_MESSAGE,
+		},
 	}
 	for &refusal, index in refusals {
 		drain = routerVoiceKeysTestSend(&test, 0, &refusal.payload)
@@ -374,9 +410,17 @@ testVoiceKeysRouterRefusesBadKeys :: proc(t: ^testing.T) {
 		assert(len(drain.disconnects) == 0, "expected the session to stay")
 		RouterVoiceTestDrain_deinit(&drain)
 	}
-	// A tampered signature.
+	// A tampered wrap (its directory digest no longer matches) and a tampered signature.
 	payload = routerVoiceKeysTestPayload(&test, test.keys[0], 42, 0, {43})
 	payload.envelope[len(payload.envelope) - 1] ~= 1
+	drain = routerVoiceKeysTestSend(&test, 0, &payload)
+	assert(
+		routerVoiceKeysTestError(&drain, 1) == common.VOICE_KEY_INVALID_MESSAGE,
+		"expected a bad wrap refused",
+	)
+	RouterVoiceTestDrain_deinit(&drain)
+	payload = routerVoiceKeysTestPayload(&test, test.keys[0], 42, 0, {43})
+	payload.envelope[len(payload.envelope) - common.ENVELOPE_V2_WRAP_SIZE - 1] ~= 1
 	drain = routerVoiceKeysTestSend(&test, 0, &payload)
 	assert(
 		routerVoiceKeysTestError(&drain, 1) == common.VOICE_KEY_INVALID_MESSAGE,

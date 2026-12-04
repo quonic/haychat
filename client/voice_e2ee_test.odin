@@ -346,8 +346,11 @@ voiceKeyTestJoin :: proc(state: ^State, participants: ..int) {
 // The server's ServerVoiceKey of sent (a Key request) to state.
 @(private = "file")
 voiceKeyTestDeliver :: proc(state: ^State, sent: VoiceKeyTestSent) {
-	envelope := make([]u8, len(sent.request.envelope))
-	copy(envelope, sent.request.envelope)
+	// The server's relay sends each participant the core and its own wrap (protocol 40).
+	envelope, wrap := testEnvelopeSplitFor(
+		sent.request.envelope,
+		State_selfUserID(state, VOICE_KEY_TEST_SERVER),
+	)
 	event := ClientTransportRuntimeEvent {
 		kind = .VoiceKeyReceived,
 		serverID = VOICE_KEY_TEST_SERVER,
@@ -360,6 +363,7 @@ voiceKeyTestDeliver :: proc(state: ^State, sent: VoiceKeyTestSent) {
 			generation = sent.request.generation,
 			createdAt = sent.request.createdAt,
 			envelope = envelope,
+			wrap = wrap,
 		},
 	}
 	voiceKeyTestApply(state, &event)
@@ -381,7 +385,8 @@ voiceKeyTestCraft :: proc(
 	for recipient in recipients {
 		keyPair, _, _ := Config_encryptionKey(recipient.config)
 		recipientID := State_selfUserID(recipient, VOICE_KEY_TEST_SERVER)
-		append(&wraps, common.EnvelopeRecipient{recipientID, keyPair.publicKey})
+		kemKey, _ := Config_kemEncapsulationKey(recipient.config)
+		append(&wraps, common.EnvelopeRecipient{recipientID, keyPair.publicKey, kemKey})
 		common.EncryptionKeyPair_wipe(&keyPair)
 	}
 	request := VoiceControlRequest {
@@ -395,7 +400,7 @@ voiceKeyTestCraft :: proc(
 	key: common.VoiceKey
 	key[0] = session
 	key[1] = u8(generation)
-	buffer: [common.SEALED_ENVELOPE_MAX_BYTES]u8
+	buffer: [common.SEALED_ENVELOPE_V1_MAX_BYTES]u8
 	n, err := common.sealVoiceKey(
 		common.VoiceKeyAADFields {
 			serverIdentityPublicKey = trio.serverKey,
@@ -485,12 +490,12 @@ testVoiceKeysJoinSealsToTheLogAndTheListenerAccepts :: proc(t: ^testing.T) {
 		sent.request.createdAt == VOICE_KEY_TEST_NOW_MS / 1000,
 		fmt.tprintf("expected generation 0 at epoch 2, got %v", sent.request),
 	)
-	decoded, decodeErr := common.decodeSealedEnvelope(sent.request.envelope)
+	decoded, _, decodeErr := common.checkEnvelopeV2Structure(sent.request.envelope)
 	assert(
 		decodeErr == .None &&
 		decoded.kind == .VoiceKey &&
 		decoded.wrapCount == 1 &&
-		common.SealedEnvelope_wrap(decoded, 0).recipientUserID == VOICE_KEY_TEST_BOB,
+		common.SealedEnvelope_recipientUserID(decoded, 0) == VOICE_KEY_TEST_BOB,
 		"expected one wrap, for bob: never alice herself, never carol (not a member)",
 	)
 	sendKey := voiceKeyTestSendKey(alice)
@@ -593,9 +598,9 @@ testVoiceKeysRotateOnEveryTrigger :: proc(t: ^testing.T) {
 		epochKey.request.epoch == 3 && epochKey.request.generation == 4,
 		fmt.tprintf("expected generation 4 at epoch 3, got %v", epochKey.request),
 	)
-	decoded, _ := common.decodeSealedEnvelope(epochKey.request.envelope)
-	_, wrapsCarol := common.SealedEnvelope_findWrap(decoded, VOICE_KEY_TEST_CAROL)
-	_, wrapsBob := common.SealedEnvelope_findWrap(decoded, VOICE_KEY_TEST_BOB)
+	decoded, _, _ := common.checkEnvelopeV2Structure(epochKey.request.envelope)
+	wrapsCarol := common.SealedEnvelope_hasRecipient(decoded, VOICE_KEY_TEST_CAROL)
+	wrapsBob := common.SealedEnvelope_hasRecipient(decoded, VOICE_KEY_TEST_BOB)
 	assert(decoded.wrapCount == 2 && wrapsCarol && wrapsBob, "expected wraps for bob and carol")
 	sendKey := voiceKeyTestSendKey(alice)
 	assert(sendKey.epoch == 3 && sendKey.generation == 4, "expected the engine at epoch 3")

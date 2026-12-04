@@ -90,7 +90,13 @@ set -euo pipefail
 #               at version 2 and the server finds it intact. Restarted (both refused the damaged
 #               log in this run), ra and rd verify the room at version 2; ra adds rc with a
 #               signed entry and sends, and rd opens the message.
-#  23. secrets: no client ever printed its encryption private key, and no client wrote the
+#  23. pq:      (protocol 40, #247, PQ1) ph's stored bundle loses its ML-KEM key by SQL while
+#               ph is offline, like an account whose client has not published version 2: ra
+#               cannot encrypt to ph, and ra's chain in their room has no wrap for ph. ph signs
+#               in again and publishes version 2, ra pins the ML-KEM key with no notice, and ph
+#               opens the message sent before (its request answered with ph's wrap). Every
+#               envelope stored in the room is version 2, split into core and wraps.
+#  24. secrets: no client ever printed its encryption private key, and no client wrote the
 #               text of an encrypted message to its log (stderr).
 #
 # dev/live-proof.sh --e2ee (and --all) runs it against its throwaway server. It needs bash,
@@ -1154,13 +1160,74 @@ for client in re rc; do
 	stop_client "$client"
 done
 
+echo "==> [e2ee] pq: no version 2 bundle, no wrap; the key once the account publishes"
+# Protocol 40 (#247, PQ1): ph's bundle loses its ML-KEM key behind the server's back while ph is
+# offline (as an account whose client has not published version 2 yet): ra's chain goes out
+# with no wrap for ph, never an X25519-only one. ph signs in again, publishes version 2, asks
+# for the chain and opens the message. Every stored envelope of the room is version 2.
+room_pq="e2ph-$run_tag"
+start_client ra5 "$room_alice" ra
+expect_connected ra5
+expect_ok ra5 wait room_list 5000
+start_client ph "$room_pq"
+expect_connected ph
+expect_ok ph wait room_list 5000
+ph_id=$(user_id ra5 "$room_pq")
+fetch_keys ra5 "$ph_id" >/dev/null
+start=$(lines ra5)
+expect_ok ra5 room-create "text,admin-invite,encrypted,managers=none" "pq-$run_tag"
+created=$(expect_event ra5 "^\\{\"event\":\"room_created\",.*\"name\":\"pq-$run_tag\"" \
+	"$start" "ra never got room_created for the pq room")
+pq_id=$(field "$created" roomID)
+room_log_line ra5 "$pq_id" '"status":"verified","logVersion":1,' "$start" >/dev/null
+hstart=$(lines ph)
+expect_ok ra5 room-add "$pq_id" "$ph_id"
+room_log_line ph "$pq_id" '"status":"verified","logVersion":2,' "$hstart" >/dev/null
+stop_client ph
+run_sql "UPDATE user_encryption_keys SET kem_algorithm = NULL, kem_public_key = NULL
+	WHERE user_id = $ph_id" >/dev/null
+v1=$(fetch_keys ra5 "$ph_id")
+[[ $(field "$v1" canEncrypt) == false ]] ||
+	fail "ra can still encrypt to an account whose bundle has no ML-KEM key: $v1"
+before_pq="e2ee-room-marker-before-pq-$run_tag"
+astart=$(lines ra5)
+expect_ok ra5 send "$pq_id" "$before_pq"
+room_message ra5 "$pq_id" "$before_pq" "$astart" >/dev/null
+wraps=$(run_sql "SELECT count(*) FILTER (WHERE w.user_id = $ra_id) || '/' ||
+	count(*) FILTER (WHERE w.user_id = $ph_id)
+	FROM room_key_envelopes e JOIN room_key_envelope_wraps w ON w.envelope_id = e.id
+	WHERE e.room_id = $pq_id")
+[[ "$wraps" == "1/0" ]] || fail "expected ra's chain with ra's wrap only, got $wraps"
+start_client ph2 "$room_pq" ph
+expect_connected ph2
+expect_ok ph2 wait room_list 5000
+upgraded=$(fetch_keys ra5 "$ph_id")
+[[ $(field "$upgraded" canEncrypt) == true && $(field "$upgraded" notice) == "" ]] ||
+	fail "ra did not take ph's version 2 bundle quietly: $upgraded"
+hstart=$(lines ph2)
+expect_ok ph2 history "$pq_id"
+pattern="^\\{\"event\":\"room_(history|opened)\",.*\"protection\":\"encrypted\","
+pattern+="\"content\":\"$before_pq\""
+expect_event ph2 "$pattern" "$hstart" "ph never opened the message sent before it published" \
+	>/dev/null
+versions=$(run_sql "SELECT count(*) FILTER (WHERE get_byte(envelope, 0) = 2) || '/' || count(*)
+	FROM room_key_envelopes WHERE room_id = $pq_id")
+[[ "${versions%%/*}" == "${versions##*/}" && "${versions##*/}" -ge 2 ]] ||
+	fail "expected every envelope of the pq room to be version 2 (two or more), got $versions"
+ph_wraps=$(run_sql "SELECT count(*) FROM room_key_envelope_wraps w
+	JOIN room_key_envelopes e ON e.id = w.envelope_id
+	WHERE e.room_id = $pq_id AND w.user_id = $ph_id")
+[[ "$ph_wraps" -ge 1 ]] || fail "ph never got a wrap of ra's chain"
+stop_client ph2
+stop_client ra5
+
 echo "==> [e2ee] secrets: no client printed its encryption private key or a plaintext log"
 for marker in "$marker_one" "$marker_two" "e2ee-room-marker"; do
 	if grep -rqF -- "$marker" "$work_dir"/*.err; then
 		fail "a client logged the text of an encrypted message"
 	fi
 done
-for profile in a b m c d ra rb rc rf rg; do
+for profile in a b m c d ra rb rc rf rg ph; do
 	secret=$(config_value "$profile" encryption_private_key)
 	[[ ${#secret} -eq 64 ]] || fail "profile $profile has no encryption private key"
 	if grep -rqF -- "$secret" "$work_dir"/*.out "$work_dir"/*.err; then

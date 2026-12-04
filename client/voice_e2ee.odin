@@ -406,11 +406,18 @@ State_voiceE2EERotate :: proc(state: ^State, rotation: VoiceKeyRotation) {
 	fetch := make([dynamic]int, 0, 4, context.temp_allocator)
 	for userID in members {
 		info := State_e2eePeerKeyInfo(state, serverID, userID)
-		if info.canEncrypt && info.identityPublicKey == verified.members[userID] {
-			append(&recipients, common.EnvelopeRecipient{userID, info.encryptionPublicKey})
+		kemKey := State_e2eePeerKEMKeyLoaded(state, serverID, userID)
+		if info.canEncrypt && kemKey != nil &&
+		   info.identityPublicKey == verified.members[userID] {
+			append(
+				&recipients,
+				common.EnvelopeRecipient{userID, info.encryptionPublicKey, kemKey},
+			)
 		} else if info.blockReason == .Pending {
 			append(&fetch, userID)
 		}
+		// Members without a usable ML-KEM key get no wrap (protocol 40, PQ1) and ask for the
+		// key once they have one (ClientRequestVoiceKey).
 	}
 	if len(fetch) > 0 {
 		State_e2eeRequestUserKeys(state, serverID, fetch[:])
@@ -451,7 +458,8 @@ State_voiceE2EERotate :: proc(state: ^State, rotation: VoiceKeyRotation) {
 		generation              = generation,
 		createdAtUnix           = nowMS / 1000,
 	}
-	buffer: [common.SEALED_ENVELOPE_MAX_BYTES]u8
+	buffer := e2eeEnvelopeBufferMake(len(recipients), common.VOICE_KEY_PLAINTEXT_SIZE)
+	defer e2eeEnvelopeBufferFree(buffer)
 	n, err := common.sealVoiceKey(fields, voiceKey, recipients[:], identityPrivateKey, buffer[:])
 	if err != .None {
 		return
@@ -732,6 +740,8 @@ State_voiceE2EEReceiveKey :: proc(
 		info.identityPublicKey,
 		keys.ownUserID,
 		keys.ownKeyPair,
+		payload.wrap,
+		keys.ownKEMKey,
 	)
 	defer common.VoiceKey_wipe(&voiceKey)
 	if err == .NoWrapForRecipient {

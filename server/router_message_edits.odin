@@ -238,11 +238,12 @@ MainRouterState_handleClientEditDirectMessage :: proc(
 		senderIdentityPublicKey = session.clientIdentityPublicKey,
 	}
 	if len(req.envelope) > 0 {
-		envelope, decodeErr := common.decodeSealedEnvelope(req.envelope)
+		// Protocol 40: a version 2 envelope only, as for a new direct message.
+		envelope, _, structureErr := common.checkEnvelopeV2Structure(req.envelope)
 		if len(req.content) != 0 ||
 		   req.signature != {} ||
-		   len(req.envelope) > common.SEALED_ENVELOPE_MAX_BYTES ||
-		   decodeErr != .None ||
+		   len(req.envelope) > common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES ||
+		   structureErr != .None ||
 		   envelope.kind != .DirectMessage ||
 		   envelope.wrapCount != 2 {
 			MainRouterState_sendMessageRefusal(

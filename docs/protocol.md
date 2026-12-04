@@ -101,6 +101,7 @@ version below therefore needs clients and servers rebuilt together.
 | 37 | The server's video load for admins (#237, in [Video](#video-protocol-36)): `ClientAdminVideoLoad` and `ServerAdminVideoLoad{load}` (wire values 245 and 246) with `VideoLoad` |
 | 38 | Hybrid post-quantum transport handshake (#245, [above](#transport-encryption)): `ClientHello.clientKemPublicKey` (ML-KEM-768) and `ServerHello.serverKemCiphertext`, both also in `ServerHelloProof` and `ClientAuthProof`, and the key schedule `"haychat transport v5"` (the ML-KEM secret and the X25519 secret as its input; the same eight keys in the same order). The server refuses a malformed ML-KEM key and any handshake packet over 4096 bytes. No new message type and no schema migration |
 | 39 | Encryption key bundle version 2 (#246, post-quantum plan Q2, [below](#encryption-key-bundle-version-2-protocol-39)): `ClientPublishEncryptionKey` and `UserKeyBundle` carry `kemAlgorithm` (1, ML-KEM-768) and `kemPublicKey` (1184 bytes) beside the X25519 key, under one signature (domain `"haychat-e2ee-encryption-key-v2"`); the server refuses a bundle without an ML-KEM key ("Invalid encryption key") and serves only version 2 bundles (a version 1 row reads as no key), with schema migration 21 (`user_encryption_keys.kem_algorithm`, `kem_public_key`). Nothing is sealed with ML-KEM yet. Version 38 is the hybrid transport (Q1) |
+| 40 | Sealed envelope version 2 (#247, post-quantum plan Q3, [below](#sealed-envelope-version-2-protocol-40)): every new direct message, sealed edit, SenderKey distribution, `RoomKeyForward` and voice key is a version 2 envelope, a signed core plus one hybrid ML-KEM-768 + X25519 wrap (1144 bytes) per recipient whose pin has an ML-KEM key; members without one get no wrap. The server refuses version 1 uploads, checks each wrap against the core's signed directory without any key, and delivers room key and voice key envelopes split: `RoomKeyEnvelope.wrap` and `ServerVoiceKeyPayload.wrap` carry the recipient's own wrap beside the core. Schema migration 22 (`room_key_envelope_wraps`, direct message envelopes up to 16 KiB, room key cores up to 12 KiB). No new message type. Stored version 1 envelopes keep opening |
 
 Wire values 120 and 121 (`ClientStoreFile`, `ServerStoreFileResponse`) are retired placeholders
 (#31): no client sent them, and the server answers `ClientStoreFile` with "Unsupported message
@@ -706,8 +707,8 @@ Since protocol 39 the bundle also carries an ML-KEM-768 key
 
 The second part of the post-quantum plan ([plan/2026-12-04-post-quantum.md](plan/2026-12-04-post-quantum.md),
 section 4, #246). Every account publishes an ML-KEM-768 public key next to its X25519 key, so a
-later protocol can wrap message keys with both (hybrid). Nothing is sealed with ML-KEM yet:
-direct messages, room chains and voice keys are still wrapped with X25519 only.
+later protocol can wrap message keys with both (hybrid). Protocol 40 does: see
+[Sealed envelope version 2](#sealed-envelope-version-2-protocol-40).
 
 - **The bundle.** One signature covers both keys: `"haychat-e2ee-encryption-key-v2" ‖ identity
   key (32) ‖ X25519 key (32) ‖ kemAlgorithm (1 byte, 1 = ML-KEM-768) ‖ ML-KEM public key (1184) ‖
@@ -736,6 +737,49 @@ direct messages, room chains and voice keys are still wrapped with X25519 only.
   accepted with the notice; not newer: refused). A pin with an ML-KEM key never goes back to a
   bundle without one. The safety number covers the identity key only and does not change.
 
+### Sealed envelope version 2 (protocol 40)
+
+The third part of the post-quantum plan ([plan/2026-12-04-post-quantum.md](plan/2026-12-04-post-quantum.md),
+sections 2 and 5, #247). Message keys are now wrapped with ML-KEM-768 and X25519 together, so a
+recording of today's traffic stays closed to a later quantum computer unless both break.
+
+- **Layout.** A version 2 envelope is a signed **core** followed by one **wrap** per recipient
+  (byte for byte at the top of `common/e2ee.odin`). The core is `version 2 ‖ kind ‖
+  kemAlgorithm (1) ‖ ephemeral X25519 key (32) ‖ wrapCount (u16) ‖ directory ‖ nonce (24) ‖
+  ciphertextLength (u32) ‖ ciphertext ‖ signature (64)`; the directory names, for each wrap in
+  order, its recipient's user ID and the SHA-256 of the whole wrap, and the Ed25519 signature
+  (domain `"haychat-e2ee-envelope-v2"`) covers the AAD and the core, so every wrap is bound to
+  it. A wrap is `recipient user ID (8) ‖ ML-KEM-768 ciphertext (1088) ‖ wrapped message key
+  (48)`, 1144 bytes.
+- **The wrap key** is HKDF-SHA256 with `ikm = ss_mlkem ‖ ss_x25519`, `salt = ephemeral key ‖
+  recipient's X25519 key` and `info = "haychat-e2ee-wrap-v2" ‖ kind ‖ kemAlgorithm ‖
+  SHA-256(ML-KEM ciphertext) ‖ SHA-256(recipient's ML-KEM key) ‖ AAD`. The message key it
+  wraps seals the body with XChaCha20-Poly1305 as in version 1.
+- **Who gets a wrap (PQ1).** Clients seal only to members whose **pin** has an ML-KEM key
+  that is in memory (fetched from `ServerUserKeys` this session). A member without one gets no
+  wrap and no X25519-only wrap either: it asks for the key later through the existing paths
+  (a missing chain, `ClientRequestRoomKey`, `ClientRequestVoiceKey`), and a direct message to
+  such a peer waits or offers the plaintext switch as for a peer without a key.
+- **Server checks.** The router runs the structure check (`checkEnvelopeV2Structure`: version,
+  kind, algorithm, sizes, one wrap per directory entry in order, each wrap's user ID and
+  SHA-256 against its entry) and the signature checks it ran before; the server never runs
+  ML-KEM. It refuses version 1 uploads with the refusals it already had for a bad envelope.
+  Limits: a direct message envelope (two wraps, whole) at most 16 KiB, a core at most 12 KiB,
+  a whole envelope at most 128 KiB (100 wraps is 118 801 bytes for a SenderKey distribution).
+- **Split delivery (PQ2).** A SenderKey distribution or forward is stored as its core in
+  `room_key_envelopes.envelope` and its wraps in `room_key_envelope_wraps(envelope_id,
+  user_id, wrap)` (migration 22). `ServerRoomKeyEnvelope` and `ServerRoomKeys` carry the core
+  in `envelope` and the recipient's own wrap in `wrap`; a version 1 row has no wraps and is
+  served whole with an empty `wrap`. `ClientRejectRoomKeyEnvelope` also deletes the
+  requester's wrap row. Voice keys stay in router memory: each participant gets
+  `ServerVoiceKey` with the core and its own wrap (empty when the key names none). Direct
+  messages and their sealed edits are stored and delivered whole: both sides hold a wrap.
+- **Sizes.** One recipient downloads `1545 + 40n` bytes of an n-wrap SenderKey or VoiceKey
+  envelope (version 1: `400 + 56n` of the whole envelope); a direct message envelope grows from
+  about 0.5 KB to 2.8 KB. Measurements are in [e2ee-measurements.md](e2ee-measurements.md#q3-envelope-v2).
+- **History.** Envelopes stored before protocol 40 stay version 1 and keep opening; nothing
+  re-seals them.
+
 ## Encrypted direct messages (protocol 17)
 
 The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design.md), sections
@@ -750,7 +794,8 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
   other conversation and on no other server. While the peer's key is still being fetched the
   message waits ("Setting up encryption…") and goes out as soon as the key arrives.
 - **The server.** `ClientSealedDirectMessage` carries the recipient, the client message ID and
-  the envelope (at most 8192 bytes). The server checks its structure, then verifies its
+  the envelope (at most 8192 bytes; 16 KiB and version 2 only since protocol 40). The server
+  checks its structure, then verifies its
   signature (`verifyDirectMessageEnvelope`) against the session's identity key and the
   recipient's identity key from its database, and stores it byte for byte with an empty
   content, only while the recipient still has that key. It refuses an envelope that does not
@@ -1382,12 +1427,14 @@ safety numbers, protocol 17 the direct message envelopes and the signed plaintex
 protocol 18 the member log, protocol 19 the sender chains, their distributions and sealed
 room messages, protocol 20 the forwarded chains of Full history rooms, protocol 21 the
 voice key envelopes (sealed voice payloads are in `common/voice_e2ee.odin`), protocol 22
-the signed plaintext room messages, and protocol 39 the version 2 encryption key bundle.
+the signed plaintext room messages, protocol 39 the version 2 encryption key bundle, and
+protocol 40 the version 2 sealed envelope (hybrid ML-KEM-768 + X25519 wraps).
 
 - **What is there.** The signed encryption key bundle (version 2: the X25519 and ML-KEM-768
   keys, signed by the identity key; version 1, X25519 only, is kept for measurements),
   sealed envelopes (one random message key wrapped per recipient, the body sealed with
-  XChaCha20-Poly1305, the whole envelope signed with Ed25519), the AAD builders for direct
+  XChaCha20-Poly1305, the whole envelope signed with Ed25519; version 2 wraps with ML-KEM-768
+  and X25519 and signs a core that names each wrap's SHA-256, and version 1 still opens), the AAD builders for direct
   messages, room key distributions and room messages, the signed plaintext fallback and signed
   plaintext room messages, padding to
   256-byte blocks, sender chains, sealed room messages, the signed member log with its replay

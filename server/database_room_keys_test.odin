@@ -1,6 +1,7 @@
 package server
 
 import "../common"
+import "core:encoding/endian"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -118,8 +119,18 @@ roomKeysTestStore :: proc(
 	outcome: common.RoomKeyEnvelopeOutcome,
 	storedID: int,
 ) {
-	owned := make([]u8, len(envelope))
+	// Protocol 40: the core (envelope) and one made-up wrap per recipient after it, each naming
+	// its recipient in its first 8 bytes and filled with its recipient's low byte.
+	wrapsSize := len(recipients) * common.ENVELOPE_V2_WRAP_SIZE
+	owned := make([]u8, len(envelope) + wrapsSize)
 	copy(owned, envelope)
+	for userID, index in recipients {
+		wrap := common.envelopeV2Wrap(owned[len(envelope):], index)
+		for &value in wrap {
+			value = u8(userID)
+		}
+		endian.unchecked_put_u64le(wrap[:8], u64(userID))
+	}
 	ids := make([dynamic]int, 0, len(recipients))
 	append(&ids, ..recipients)
 	request := common.DatabaseStoreRoomKeyEnvelopeRequest {
@@ -130,6 +141,7 @@ roomKeysTestStore :: proc(
 		envelope         = owned,
 		recipientUserIDs = ids,
 		forwarderId      = forwarderID,
+		coreLength       = len(envelope),
 	}
 	defer IPC__database_query_request_deinit(request)
 	response := databaseExecuteRequest(conn, request)
@@ -140,8 +152,9 @@ roomKeysTestStore :: proc(
 		assert(
 			string(result.stored.envelope) == string(envelope) &&
 			len(result.recipientUserIDs) == len(recipients) &&
-			result.stored.forwarderId == forwarderID,
-			"expected the stored envelope, its recipients and its forwarder back",
+			result.stored.forwarderId == forwarderID &&
+			string(result.wraps) == string(owned[len(envelope):]),
+			"expected the stored core, its recipients, its forwarder and its wraps back",
 		)
 	}
 	return result.outcome, result.stored.id
@@ -173,6 +186,18 @@ roomKeysTestFetch :: proc(conn: pg.Conn, userID, roomID: int, sinceEpoch := 0) -
 		fmt.sbprintf(&builder, "%d:%d:%d", envelope.id, envelope.epoch, envelope.senderId)
 		if envelope.forwarderId > 0 {
 			fmt.sbprintf(&builder, ":f%d", envelope.forwarderId)
+		}
+		// Protocol 40 (PQ2): a version 2 row comes with the requester's own wrap only; a
+		// version 1 row (no wraps rows) with none.
+		if len(envelope.wrap) > 0 {
+			assert(
+				len(envelope.wrap) == common.ENVELOPE_V2_WRAP_SIZE &&
+				common.envelopeV2WrapUserID(envelope.wrap) == userID &&
+				envelope.wrap[100] == u8(userID),
+				fmt.tprintf("expected user %d's own wrap of envelope %d", userID, envelope.id),
+			)
+		} else {
+			strings.write_string(&builder, ":v1")
 		}
 	}
 	return strings.to_string(builder)
@@ -928,4 +953,220 @@ testRoomKeyRejectAndStaleWrapsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	roomKeysTestKeyChangedAt(conn, carol, "-1 hour")
 	outcome, _ = roomKeysTestStore(conn, full, alice, 2, chain, {carol}, []u8{9, 9, 9}, bob)
 	assert(outcome == .AlreadyHeld, fmt.tprintf("expected carol's wrap held, got %v", outcome))
+}
+
+// The user IDs with a wraps row for envelopeID, "id,id" in ID order.
+@(private = "file")
+roomKeysTestWrapUsers :: proc(conn: pg.Conn, envelopeID: int) -> string {
+	return databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"SELECT COALESCE(string_agg(user_id::text, ',' ORDER BY user_id), '') " +
+			"FROM room_key_envelope_wraps WHERE envelope_id = %d",
+			envelopeID,
+		),
+	)
+}
+
+// Protocol 40 (migration 22, PQ2): the store keeps the core in room_key_envelopes and one
+// wraps row per recipient, in the same statement; a fetch gives each recipient the core and its
+// own wrap; a reject deletes the rejecting account's wrap (and the row's wraps with the row);
+// a version 1 row stored before protocol 40 comes without a wrap.
+@(test)
+testRoomKeyEnvelopeWrapsAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "room_key_wraps")
+	alice := databaseAdminTestUser(conn, "wraps-alice")
+	bob := databaseAdminTestUser(conn, "wraps-bob")
+	carol := databaseAdminTestUser(conn, "wraps-carol")
+	dave := databaseAdminTestUser(conn, "wraps-dave")
+	full := roomKeysTestRoom(conn, "wraps-full", true, {alice, bob, carol})
+	chain := common.ChainID(roomKeysTestFill(70))
+	core := []u8{0x02, 0x02, 0x01, 9, 9, 9}
+
+	outcome, distributionID := roomKeysTestStore(
+		conn,
+		full,
+		alice,
+		2,
+		chain,
+		{alice, bob, carol},
+		core,
+	)
+	assert(outcome == .Stored, fmt.tprintf("expected the distribution stored, got %v", outcome))
+	storedCore := databaseAdminTestValue(
+		conn,
+		fmt.tprintf("SELECT encode(envelope, 'hex') FROM room_key_envelopes WHERE id = %d",
+			distributionID),
+	)
+	assert(storedCore == "020201090909", fmt.tprintf("expected only the core, got %q", storedCore))
+	users := roomKeysTestWrapUsers(conn, distributionID)
+	expectedUsers := fmt.tprintf("%d,%d,%d", alice, bob, carol)
+	assert(users == expectedUsers, fmt.tprintf("expected %q's wraps, got %q", expectedUsers, users))
+	for userID in ([]int{alice, bob, carol}) {
+		got := roomKeysTestFetch(conn, userID, full)
+		expected := fmt.tprintf("%d:2:%d", distributionID, alice)
+		assert(got == expected, fmt.tprintf("expected %q for %d, got %q", expected, userID, got))
+	}
+
+	// bob rejects his copy: his wrap goes, the row and the others' wraps stay.
+	rejected, deleted := roomKeysTestReject(conn, bob, distributionID)
+	assert(rejected && !deleted, "expected bob taken off the distribution")
+	users = roomKeysTestWrapUsers(conn, distributionID)
+	expectedUsers = fmt.tprintf("%d,%d", alice, carol)
+	assert(users == expectedUsers, fmt.tprintf("expected %q's wraps left, got %q", expectedUsers,
+		users))
+
+	// A forward to dave (the room's history is Full) and its reject: the row and its wrap go together.
+	databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"INSERT INTO room_members (room_id, user_id) VALUES (%d, %d) RETURNING user_id::text",
+			full,
+			dave,
+		),
+	)
+	forwardID: int
+	outcome, forwardID = roomKeysTestStore(conn, full, alice, 2, chain, {dave}, core, carol)
+	assert(outcome == .Stored, fmt.tprintf("expected carol's forward stored, got %v", outcome))
+	assert(roomKeysTestWrapUsers(conn, forwardID) == fmt.tprintf("%d", dave), "dave's wrap")
+	rejected, deleted = roomKeysTestReject(conn, dave, forwardID)
+	assert(rejected && deleted, "expected dave's reject to delete the forward")
+	assert(roomKeysTestWrapUsers(conn, forwardID) == "", "expected the forward's wrap gone")
+
+	// A version 1 row (a whole envelope, no wraps rows) is fetched without a wrap.
+	versionOne := databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"INSERT INTO room_key_envelopes (room_id, epoch, sender_user_id, chain_id, " +
+			"recipient_user_ids, envelope) VALUES (%d, 1, %d, decode(repeat('71', 16), 'hex'), " +
+			"ARRAY[%d]::bigint[], decode('0102', 'hex')) RETURNING id::text",
+			full,
+			alice,
+			carol,
+		),
+	)
+	got := roomKeysTestFetch(conn, carol, full)
+	expected := fmt.tprintf("%d:2:%d,%s:1:%d:v1", distributionID, alice, versionOne, alice)
+	assert(got == expected, fmt.tprintf("expected %q, got %q", expected, got))
+
+	// A store whose wraps do not match its recipients stores nothing.
+	owned := make([]u8, len(core) + common.ENVELOPE_V2_WRAP_SIZE)
+	copy(owned, core)
+	ids := make([dynamic]int, 0, 2)
+	append(&ids, alice, carol)
+	request := common.DatabaseStoreRoomKeyEnvelopeRequest {
+		senderId         = alice,
+		roomId           = full,
+		epoch            = 2,
+		chainId          = chain,
+		envelope         = owned,
+		recipientUserIDs = ids,
+		coreLength       = len(core),
+	}
+	defer IPC__database_query_request_deinit(request)
+	response := databaseExecuteRequest(conn, request)
+	defer IPC__database_query_response_deinit(response)
+	result, ok := response.result.(common.DatabaseStoreRoomKeyEnvelopeResult)
+	assert(response.success && ok && result.outcome == .WrongRecipients,
+		"expected wraps short of the recipients refused")
+}
+
+// Migration 22 (#247): a version 21 database's version 1 envelopes stay (no wraps rows), the
+// raised size checks take what the old ones took, and the schema validates.
+@(test)
+testEnvelopeV2MigrationUpgradesVersion21AgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "envelope_v21")
+	_ = schema
+
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:21])
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill version 21 schema",
+		DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL +
+		"; UPDATE rooms SET encrypted = true, access = 3, log_version = 1 WHERE id = 2; " +
+		"INSERT INTO room_key_envelopes (room_id, epoch, sender_user_id, chain_id, " +
+		"recipient_user_ids, envelope) VALUES (2, 1, 1, decode(repeat('aa', 16), 'hex'), " +
+		"ARRAY[1, 2]::bigint[], decode(repeat('01', 8192), 'hex')); " +
+		"INSERT INTO direct_messages (sender_user_id, recipient_user_id, content, " +
+		"client_message_id, envelope) VALUES (1, 2, '', decode(repeat('05', 16), 'hex'), " +
+		"decode(repeat('01', 8192), 'hex'))",
+	)
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_KEPT_FINGERPRINT_SQL)
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:22])
+	assert(
+		outcome == DatabaseMigrationOutcome{previousVersion = 21, version = 22},
+		fmt.tprintf("expected only migration 22 to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:22])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_KEPT_FINGERPRINT_SQL) == kept,
+		"expected every account, room and membership intact",
+	)
+	rows := databaseMigrationTestValue(
+		conn,
+		"SELECT (SELECT count(*) FROM room_key_envelopes)::text || ',' || " +
+		"(SELECT count(*) FROM room_key_envelope_wraps)::text || ',' || " +
+		"(SELECT count(*) FROM direct_messages WHERE envelope IS NOT NULL)::text",
+	)
+	assert(rows == "1,0,1", fmt.tprintf("expected the version 1 rows kept unsplit, got %q", rows))
+	// The raised bounds: a 16384-byte direct message envelope and a 12288-byte core fit.
+	databaseDefaultRoomTestExec(
+		conn,
+		"store version 2 sizes",
+		"INSERT INTO direct_messages (sender_user_id, recipient_user_id, content, " +
+		"client_message_id, envelope) VALUES (2, 1, '', decode(repeat('06', 16), 'hex'), " +
+		"decode(repeat('02', 16384), 'hex')); " +
+		"INSERT INTO room_key_envelopes (room_id, epoch, sender_user_id, chain_id, " +
+		"recipient_user_ids, envelope) VALUES (2, 1, 1, decode(repeat('bb', 16), 'hex'), " +
+		"ARRAY[1]::bigint[], decode(repeat('02', 12288), 'hex'))",
+	)
+}
+
+@(test)
+testEnvelopeV2MigrationKeepsItsShape :: proc(t: ^testing.T) {
+	_ = t
+	migration := DATABASE_MIGRATIONS[21]
+	assert(
+		migration.version == 22 && migration.name == "envelope v2",
+		fmt.tprintf("expected migration 22 to be the envelope v2, got %v", migration),
+	)
+	assert(
+		!strings.contains(migration.sql, "DROP TABLE") &&
+		!strings.contains(migration.sql, "DROP COLUMN"),
+		"expected migration 22 to drop no table or column",
+	)
+	for required in ([]string {
+			"CREATE TABLE room_key_envelope_wraps",
+			fmt.tprintf("octet_length(wrap) = %d", common.ENVELOPE_V2_WRAP_SIZE),
+			fmt.tprintf("BETWEEN 1 AND %d", common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES),
+			fmt.tprintf("BETWEEN 1 AND %d", common.SEALED_ENVELOPE_CORE_MAX_BYTES),
+		}) {
+		assert(
+			strings.contains(migration.sql, required),
+			fmt.tprintf("expected migration 22 to contain %q", required),
+		)
+	}
+	// The store statement cuts the wraps at the wrap size.
+	assert(
+		strings.contains(
+			DATABASE_STORE_ROOM_KEY_ENVELOPE_SQL,
+			fmt.tprintf("* %d + 1)::int FOR %d", common.ENVELOPE_V2_WRAP_SIZE,
+				common.ENVELOPE_V2_WRAP_SIZE),
+		),
+		"expected the store to cut wraps at ENVELOPE_V2_WRAP_SIZE",
+	)
+	assert(
+		strings.contains(DATABASE_SCHEMA_VALIDATION_SQL, "room_key_envelope_wraps table") &&
+		strings.contains(DATABASE_SCHEMA_VALIDATION_SQL, "envelope v2 size checks"),
+		"expected schema validation to require migration 22's checks",
+	)
 }

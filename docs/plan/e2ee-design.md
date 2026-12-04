@@ -158,6 +158,12 @@ records why.
 `encryption_kem_seed`; see `docs/plan/2026-12-04-post-quantum.md` section 4 and
 `docs/protocol.md` (Encryption key bundle version 2).
 
+**Changed in protocol 40 (#247, 2026-12-04):** new sealed envelopes are version 2: a signed
+core and one hybrid ML-KEM-768 + X25519 wrap per recipient, delivered split (each recipient
+gets the core and its own wrap). Section 4's layout and wrap key describe version 1, which
+stored history keeps; see `docs/plan/2026-12-04-post-quantum.md` sections 2 and 5 and
+`docs/protocol.md` (Sealed envelope version 2).
+
 ### 2.3 Keys derived per conversation
 
 | Key | Where | Section |
@@ -256,6 +262,10 @@ unverified (pinned on first use), verified, and key changed (sending blocked).
 ## 4. Sealed envelopes and encrypted direct messages
 
 ### 4.1 Envelope
+
+**Changed in protocol 40 (#247):** this is version 1, which stored history keeps; new envelopes
+are version 2 (hybrid ML-KEM-768 + X25519 wraps, split delivery), described in
+`docs/plan/2026-12-04-post-quantum.md` section 5 and `docs/protocol.md` (Sealed envelope version 2).
 
 One envelope format carries direct messages, sender-key distributions and forwarded room keys:
 

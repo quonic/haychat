@@ -631,6 +631,8 @@ databaseExecuteEditDirectMessage :: proc(
 		if pg.n_tuples(keyResult) == 0 ||
 		   !databaseGetHexBytes(keyResult, 0, 0, recipientKey[:]) ||
 		   recipientKey == {} ||
+		   len(request.sealed) == 0 ||
+		   request.sealed[0] != common.SEALED_ENVELOPE_V2_VERSION ||
 		   common.verifyDirectMessageEnvelope(
 			   request.sealed,
 			   common.DirectMessageAADFields {

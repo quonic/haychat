@@ -1367,6 +1367,75 @@ DATABASE_ENCRYPTION_KEY_BUNDLE_V2_CHECKS ::
 	"WHERE conrelid = to_regclass('user_encryption_keys') AND contype = 'c' " +
 	"AND conname = 'user_encryption_keys_kem_check'))"
 
+// Migration 22 (envelope version 2, protocol 40, #247, post-quantum design 5.3, 6, PQ2).
+//
+// - room_key_envelope_wraps: one row per wrap of a version 2 room key envelope
+//   (envelope_id, user_id, wrap), the 1144-byte hybrid wrap (common.ENVELOPE_V2_WRAP_SIZE) for
+//   that recipient, stored in the statement that stores the envelope. room_key_envelopes.envelope
+//   then holds only the signed core, and a fetch sends each recipient the core and its own wrap.
+//   Rows go with their envelope (ON DELETE CASCADE) and with a recipient's rejection.
+//   recipient_user_ids stays the list of recipients for every row. Version 1 rows (whole
+//   envelopes) have no wraps rows.
+// - The size checks rise for version 2: a direct message envelope or a sealed direct message
+//   edit up to 16384 bytes (common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES), a room key
+//   envelope core up to 12288 (SEALED_ENVELOPE_CORE_MAX_BYTES). The checks keep their names;
+//   the content-or-envelope checks are migration 17's with the new bound.
+//
+// Every existing row is a version 1 envelope of at most 8192 bytes, which the new checks
+// accept. Never edit it; append a migration instead.
+DATABASE_MIGRATION_22_ENVELOPE_V2_SQL ::
+	"ALTER TABLE direct_messages DROP CONSTRAINT direct_messages_envelope_size, " +
+	"ADD CONSTRAINT direct_messages_envelope_size " +
+	"CHECK (octet_length(envelope) <= 16384), " +
+	"DROP CONSTRAINT direct_messages_content_or_envelope, " +
+	"ADD CONSTRAINT direct_messages_content_or_envelope CHECK (" +
+	"(deleted_at IS NOT NULL AND content = '' AND envelope IS NULL AND attachment_count = 0) " +
+	"OR (deleted_at IS NULL AND ((envelope IS NULL AND (char_length(content) BETWEEN 1 AND " +
+	"4000 OR (content = '' AND attachment_count > 0))) OR " +
+	"(envelope IS NOT NULL AND content = '' AND octet_length(envelope) BETWEEN 1 AND " +
+	"16384)))); " +
+	"ALTER TABLE direct_message_edits " +
+	"DROP CONSTRAINT direct_message_edits_content_or_envelope, " +
+	"ADD CONSTRAINT direct_message_edits_content_or_envelope CHECK (" +
+	"(envelope IS NULL AND signature IS NOT NULL AND octet_length(signature) = 64 " +
+	"AND char_length(content) <= 4000) OR " +
+	"(envelope IS NOT NULL AND signature IS NULL AND content = '' " +
+	"AND octet_length(envelope) BETWEEN 1 AND 16384)); " +
+	"ALTER TABLE room_key_envelopes DROP CONSTRAINT room_key_envelopes_envelope_size, " +
+	"ADD CONSTRAINT room_key_envelopes_envelope_size " +
+	"CHECK (octet_length(envelope) BETWEEN 1 AND 12288); " +
+	"CREATE TABLE room_key_envelope_wraps (" +
+	"envelope_id BIGINT NOT NULL REFERENCES room_key_envelopes(id) ON DELETE CASCADE, " +
+	"user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, " +
+	"wrap BYTEA NOT NULL, " +
+	"PRIMARY KEY (envelope_id, user_id), " +
+	"CONSTRAINT room_key_envelope_wraps_wrap_size CHECK (octet_length(wrap) = 1144));"
+
+// What migration 22 adds, for DATABASE_SCHEMA_VALIDATION_SQL: the wraps table and the raised
+// bounds of the size checks it replaced.
+DATABASE_ENVELOPE_V2_CHECKS ::
+	"('room_key_envelope_wraps table', to_regclass('room_key_envelope_wraps') IS NOT NULL), " +
+	"('room_key_envelope_wraps columns', (SELECT count(*) = 3 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'room_key_envelope_wraps' " +
+	"AND is_nullable = 'NO' AND ((column_name IN ('envelope_id', 'user_id') " +
+	"AND data_type = 'bigint') OR (column_name = 'wrap' AND data_type = 'bytea')))), " +
+	"('room_key_envelope_wraps primary key', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('room_key_envelope_wraps') AND contype = 'p')), " +
+	"('room_key_envelope_wraps wrap size', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('room_key_envelope_wraps') AND contype = 'c' " +
+	"AND conname = 'room_key_envelope_wraps_wrap_size' " +
+	"AND pg_get_constraintdef(oid) LIKE '%1144%')), " +
+	"('envelope v2 size checks', (SELECT count(*) = 4 FROM pg_constraint " +
+	"WHERE contype = 'c' AND ((conrelid = to_regclass('direct_messages') " +
+	"AND conname IN ('direct_messages_envelope_size', 'direct_messages_content_or_envelope') " +
+	"AND pg_get_constraintdef(oid) LIKE '%16384%') " +
+	"OR (conrelid = to_regclass('direct_message_edits') " +
+	"AND conname = 'direct_message_edits_content_or_envelope' " +
+	"AND pg_get_constraintdef(oid) LIKE '%16384%') " +
+	"OR (conrelid = to_regclass('room_key_envelopes') " +
+	"AND conname = 'room_key_envelopes_envelope_size' " +
+	"AND pg_get_constraintdef(oid) LIKE '%12288%'))))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -1489,6 +1558,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		name = "encryption key bundle v2",
 		sql = DATABASE_MIGRATION_21_ENCRYPTION_KEY_BUNDLE_V2_SQL,
 		checks = DATABASE_ENCRYPTION_KEY_BUNDLE_V2_CHECKS,
+	},
+	{
+		version = 22,
+		name = "envelope v2",
+		sql = DATABASE_MIGRATION_22_ENVELOPE_V2_SQL,
+		checks = DATABASE_ENVELOPE_V2_CHECKS,
 	},
 }
 
@@ -1630,6 +1705,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_VIDEO_SETTINGS_CHECKS +
 	", " +
 	DATABASE_ENCRYPTION_KEY_BUNDLE_V2_CHECKS +
+	", " +
+	DATABASE_ENVELOPE_V2_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

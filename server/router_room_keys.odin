@@ -15,6 +15,11 @@ import "core:time"
 //   wraps name, and to nobody else.
 // - A fetch is answered with ServerRoomKeys to the requester only, with the envelopes that hold
 //   a wrap for it.
+// - Protocol 40 (#247, post-quantum design 5.3, PQ2): only version 2 envelopes are taken
+//   (common.checkEnvelopeV2Structure: the core, and every wrap's user ID and SHA-256 against the
+//   signed directory). The database keeps the core and each wrap apart, and every recipient
+//   gets the core and its own wrap (RoomKeyEnvelope.wrap), never another's. The server never
+//   runs ML-KEM.
 // - A key request that passes its check (both accounts members of the encrypted room, the
 //   chain stored) is relayed as ServerRoomKeyRequest to every session of the chain's sender.
 //   One that does not is dropped without an answer: the requester keeps waiting, which is all
@@ -58,15 +63,16 @@ MainRouterState_handleClientRoomKeyEnvelope :: proc(
 	forward := req.senderId != 0 && req.senderId != session.authenticatedUserID
 	recipients: [dynamic]int
 	valid: bool
+	coreLength: int
 	if forward {
-		recipients, valid = MainRouterState_checkRoomKeyForward(
+		recipients, coreLength, valid = MainRouterState_checkRoomKeyForward(
 			state,
 			req,
 			session.authenticatedUserID,
 			session.clientIdentityPublicKey,
 		)
 	} else {
-		recipients, valid = MainRouterState_checkRoomKeyEnvelope(
+		recipients, coreLength, valid = MainRouterState_checkRoomKeyEnvelope(
 			state,
 			req,
 			session.authenticatedUserID,
@@ -89,6 +95,7 @@ MainRouterState_handleClientRoomKeyEnvelope :: proc(
 		chainId          = req.chainId,
 		envelope         = req.envelope,
 		recipientUserIDs = recipients,
+		coreLength       = coreLength,
 	}
 	if forward {
 		request.senderId = req.senderId
@@ -106,9 +113,10 @@ MainRouterState_handleClientRoomKeyEnvelope :: proc(
 }
 
 // The router's check of a key envelope (pure but for the server key): a positive room and
-// epoch, 1..SEALED_ENVELOPE_MAX_BYTES of a valid SenderKey envelope, and a signature by
-// senderIdentityPublicKey over this server, the room, the epoch, senderUserID and the chain.
-// Returns the user IDs the wraps name (owned) when it is valid.
+// epoch, 1..SEALED_ENVELOPE_MAX_BYTES of a valid version 2 SenderKey envelope (its wraps
+// matching the directory), and a signature by senderIdentityPublicKey over this server, the
+// room, the epoch, senderUserID and the chain. Returns the user IDs the wraps name (owned), in
+// wrap order, and the core's length when it is valid.
 MainRouterState_checkRoomKeyEnvelope :: proc(
 	state: ^MainRouterState,
 	req: common.ClientRoomKeyEnvelopePayload,
@@ -116,17 +124,18 @@ MainRouterState_checkRoomKeyEnvelope :: proc(
 	senderIdentityPublicKey: common.IdentityPublicKeyBytes,
 ) -> (
 	recipients: [dynamic]int,
+	coreLength: int,
 	valid: bool,
 ) {
 	if req.roomId <= 0 ||
 	   req.epoch <= 0 ||
 	   len(req.envelope) == 0 ||
 	   len(req.envelope) > common.SEALED_ENVELOPE_MAX_BYTES {
-		return nil, false
+		return nil, 0, false
 	}
-	envelope, decodeErr := common.decodeSealedEnvelope(req.envelope)
-	if decodeErr != .None || envelope.kind != .SenderKey {
-		return nil, false
+	envelope, _, structureErr := common.checkEnvelopeV2Structure(req.envelope)
+	if structureErr != .None || envelope.kind != .SenderKey {
+		return nil, 0, false
 	}
 	aad := common.makeRoomKeyAAD(
 		common.RoomKeyAADFields {
@@ -138,20 +147,20 @@ MainRouterState_checkRoomKeyEnvelope :: proc(
 		},
 	)
 	if common.verifySealedEnvelopeSignature(envelope, aad[:], senderIdentityPublicKey) != .None {
-		return nil, false
+		return nil, 0, false
 	}
 	recipients = make([dynamic]int, 0, envelope.wrapCount)
 	for index in 0 ..< envelope.wrapCount {
-		append(&recipients, common.SealedEnvelope_wrap(envelope, index).recipientUserID)
+		append(&recipients, common.SealedEnvelope_recipientUserID(envelope, index))
 	}
-	return recipients, true
+	return recipients, len(envelope.core), true
 }
 
 // The router's check of a forward (protocol 20, pure but for the server key): a positive room,
-// epoch and chain sender, 1..SEALED_ENVELOPE_MAX_BYTES of a valid RoomKeyForward envelope with
-// one wrap, and a signature by forwarderIdentityPublicKey over this server, the room, the epoch,
-// the chain's sender, the chain, forwarderUserID and the wrap's recipient. Returns that
-// recipient (owned) when it is valid.
+// epoch and chain sender, 1..SEALED_ENVELOPE_MAX_BYTES of a valid version 2 RoomKeyForward
+// envelope with one wrap, and a signature by forwarderIdentityPublicKey over this server, the
+// room, the epoch, the chain's sender, the chain, forwarderUserID and the wrap's recipient.
+// Returns that recipient (owned) and the core's length when it is valid.
 MainRouterState_checkRoomKeyForward :: proc(
 	state: ^MainRouterState,
 	req: common.ClientRoomKeyEnvelopePayload,
@@ -159,6 +168,7 @@ MainRouterState_checkRoomKeyForward :: proc(
 	forwarderIdentityPublicKey: common.IdentityPublicKeyBytes,
 ) -> (
 	recipients: [dynamic]int,
+	coreLength: int,
 	valid: bool,
 ) {
 	if req.roomId <= 0 ||
@@ -167,13 +177,13 @@ MainRouterState_checkRoomKeyForward :: proc(
 	   req.senderId == forwarderUserID ||
 	   len(req.envelope) == 0 ||
 	   len(req.envelope) > common.SEALED_ENVELOPE_MAX_BYTES {
-		return nil, false
+		return nil, 0, false
 	}
-	envelope, decodeErr := common.decodeSealedEnvelope(req.envelope)
-	if decodeErr != .None || envelope.kind != .RoomKeyForward || envelope.wrapCount != 1 {
-		return nil, false
+	envelope, _, structureErr := common.checkEnvelopeV2Structure(req.envelope)
+	if structureErr != .None || envelope.kind != .RoomKeyForward || envelope.wrapCount != 1 {
+		return nil, 0, false
 	}
-	recipientUserID := common.SealedEnvelope_wrap(envelope, 0).recipientUserID
+	recipientUserID := common.SealedEnvelope_recipientUserID(envelope, 0)
 	fields := common.RoomKeyForwardAADFields {
 		serverIdentityPublicKey = state.serverIdentityPublicKey,
 		roomID                  = req.roomId,
@@ -184,11 +194,11 @@ MainRouterState_checkRoomKeyForward :: proc(
 		recipientUserID         = recipientUserID,
 	}
 	if common.verifyRoomKeyForwardEnvelope(envelope, fields, forwarderIdentityPublicKey) != .None {
-		return nil, false
+		return nil, 0, false
 	}
 	recipients = make([dynamic]int, 0, 1)
 	append(&recipients, recipientUserID)
-	return recipients, true
+	return recipients, len(envelope.core), true
 }
 
 MainRouterState_handleClientFetchRoomKeys :: proc(
@@ -389,15 +399,21 @@ MainRouterState_handleStoreRoomKeyEnvelopeResult :: proc(
 		)
 		return
 	}
-	payload := common.ServerRoomKeyEnvelopePayload {
-		envelope = result.stored,
-	}
+	// Each recipient's sessions get the core and that recipient's own wrap (PQ2).
 	for recipientPeerID, recipientSession in state.peerSessions {
-		if recipientSession.isAuthenticated &&
-		   MainRouterState_hasRecipientUserID(
-			   result.recipientUserIDs[:],
-			   recipientSession.authenticatedUserID,
-		   ) {
+		if !recipientSession.isAuthenticated {
+			continue
+		}
+		for userID, index in result.recipientUserIDs {
+			if userID != recipientSession.authenticatedUserID {
+				continue
+			}
+			payload := common.ServerRoomKeyEnvelopePayload {
+				envelope = result.stored,
+			}
+			if (index + 1) * common.ENVELOPE_V2_WRAP_SIZE <= len(result.wraps) {
+				payload.envelope.wrap = common.envelopeV2Wrap(result.wraps, index)
+			}
 			MainRouterState_sendPeerMessage(
 				pm,
 				state,
@@ -405,6 +421,7 @@ MainRouterState_handleStoreRoomKeyEnvelopeResult :: proc(
 				.ServerRoomKeyEnvelope,
 				payload,
 			)
+			break
 		}
 	}
 }

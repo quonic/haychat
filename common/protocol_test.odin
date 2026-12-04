@@ -639,10 +639,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// ServerHello.serverKemCiphertext and both in ServerHelloProof and ClientAuthProof); 39
 	// added the encryption key bundle v2 (#246: kemAlgorithm and kemPublicKey on
 	// ClientPublishEncryptionKeyPayload and UserKeyBundle, signed under
-	// "haychat-e2ee-encryption-key-v2").
+	// "haychat-e2ee-encryption-key-v2"); 40 made every envelope version 2 with hybrid
+	// ML-KEM-768 + X25519 wraps and delivered room and voice keys split (#247: RoomKeyEnvelope.wrap
+	// and ServerVoiceKeyPayload.wrap carry the recipient's own wrap beside the core).
 	assert(
-		protocolVersion == 39,
-		fmt.tprintf("expected protocol version 39 for the key bundle v2, got %d", protocolVersion),
+		protocolVersion == 40,
+		fmt.tprintf("expected protocol version 40 for the envelope v2, got %d", protocolVersion),
 	)
 }
 
@@ -747,6 +749,7 @@ testSignedRoomMessagePayloadsRoundTrip :: proc(t: ^testing.T) {
 @(test)
 testRoomChainPayloadsCarryBytesUnchanged :: proc(t: ^testing.T) {
 	sealed := []u8{1, 2, 3, 0xff}
+	wrap := []u8{7, 8, 9}
 	id: ClientMessageID
 	id[0] = 7
 	{
@@ -785,6 +788,7 @@ testRoomChainPayloadsCarryBytesUnchanged :: proc(t: ^testing.T) {
 				chainId = chainID,
 				envelope = sealed,
 				forwarderId = 6,
+				wrap = wrap,
 			},
 		)
 		data, err := cbor.marshal(original)
@@ -801,7 +805,28 @@ testRoomChainPayloadsCarryBytesUnchanged :: proc(t: ^testing.T) {
 		)
 		assert(got.forwarderId == 6, "expected the forwarder unchanged (protocol 20)")
 		assert(string(got.envelope) == string(sealed), "expected envelope bytes unchanged")
+		assert(string(got.wrap) == string(wrap), "expected the wrap unchanged (protocol 40)")
 		assert(decoded.hasMore, "expected hasMore unchanged")
+	}
+	{
+		// Protocol 40: a voice key arrives as the core and the recipient's own wrap.
+		original := ServerVoiceKeyPayload {
+			roomId     = 3,
+			senderId   = 4,
+			epoch      = 2,
+			generation = 1,
+			createdAt  = 1_731_600_000,
+			envelope   = sealed,
+			wrap       = wrap,
+		}
+		data, err := cbor.marshal(original)
+		assert(err == nil, "expected ServerVoiceKeyPayload encoding to succeed")
+		defer delete(data)
+		decoded: ServerVoiceKeyPayload
+		assert(cbor.unmarshal(data, &decoded) == nil, "expected the voice key to decode")
+		defer ServerVoiceKeyPayload_deinit(&decoded)
+		assert(string(decoded.envelope) == string(sealed), "expected the core unchanged")
+		assert(string(decoded.wrap) == string(wrap), "expected the wrap unchanged")
 	}
 }
 

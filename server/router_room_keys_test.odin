@@ -108,7 +108,7 @@ routerRoomKeysTestEnvelope :: proc(
 	for userID, index in recipients {
 		keyPair, ok := common.generateEncryptionKeyPair()
 		assert(ok, "expected a recipient key")
-		wraps[index] = {userID, keyPair.publicKey}
+		wraps[index] = {userID, keyPair.publicKey, serverTestKEMKey()}
 	}
 	fields := common.RoomKeyAADFields {
 		serverIdentityPublicKey = test.h.state.serverIdentityPublicKey,
@@ -117,7 +117,7 @@ routerRoomKeysTestEnvelope :: proc(
 		senderUserID            = senderID,
 		chainID                 = chainID,
 	}
-	buffer: [common.SEALED_ENVELOPE_MAX_BYTES]u8
+	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
 	n: int
 	err: common.E2EEError
 	if kind == .SenderKey {
@@ -127,9 +127,49 @@ routerRoomKeysTestEnvelope :: proc(
 	} else {
 		aad := common.makeRoomKeyAAD(fields)
 		plaintext := [4]u8{1, 2, 3, 4}
-		n, err = common.sealEnvelope(kind, aad[:], plaintext[:], wraps, senderKey, buffer[:])
+		n, err = common.sealEnvelopeV2(kind, aad[:], plaintext[:], wraps, senderKey, buffer[:])
 	}
 	assert(err == .None, fmt.tprintf("expected the envelope to seal, got %v", err))
+	envelope := make([]u8, n)
+	copy(envelope, buffer[:n])
+	return envelope
+}
+
+// A version 1 SenderKey envelope (X25519-only wraps), validly signed, as no client seals since
+// protocol 40; the caller frees it.
+@(private = "file")
+routerRoomKeysTestEnvelopeV1 :: proc(
+	test: ^RouterRoomKeysTest,
+	senderKey: common.IdentityPrivateKeyBytes,
+	roomID, epoch, senderID: int,
+	chainID: common.ChainID,
+	recipients: []int,
+) -> []u8 {
+	wraps := make([]common.EnvelopeRecipient, len(recipients))
+	defer delete(wraps)
+	for userID, index in recipients {
+		keyPair, ok := common.generateEncryptionKeyPair()
+		assert(ok, "expected a recipient key")
+		wraps[index] = {userID, keyPair.publicKey, nil}
+	}
+	aad := common.makeRoomKeyAAD(
+		common.RoomKeyAADFields {
+			serverIdentityPublicKey = test.h.state.serverIdentityPublicKey,
+			roomID = roomID,
+			epoch = epoch,
+			senderUserID = senderID,
+			chainID = chainID,
+		},
+	)
+	plaintext: [common.SENDER_KEY_DISTRIBUTION_SIZE]u8
+	_, encodeErr := common.encodeSenderKeyDistribution(
+		{roomID = roomID, epoch = epoch, chainID = chainID},
+		plaintext[:],
+	)
+	assert(encodeErr == .None, "expected the distribution to encode")
+	buffer: [common.SEALED_ENVELOPE_V1_MAX_BYTES]u8
+	n, err := common.sealEnvelope(.SenderKey, aad[:], plaintext[:], wraps, senderKey, buffer[:])
+	assert(err == .None, fmt.tprintf("expected the v1 envelope to seal, got %v", err))
 	envelope := make([]u8, n)
 	copy(envelope, buffer[:n])
 	return envelope
@@ -307,7 +347,7 @@ routerRoomKeysTestForward :: proc(
 	for userID, index in recipients {
 		keyPair, ok := common.generateEncryptionKeyPair()
 		assert(ok, "expected a recipient key")
-		wraps[index] = {userID, keyPair.publicKey}
+		wraps[index] = {userID, keyPair.publicKey, serverTestKEMKey()}
 	}
 	aad := common.makeRoomKeyForwardAAD(
 		common.RoomKeyForwardAADFields {
@@ -326,8 +366,8 @@ routerRoomKeysTestForward :: proc(
 		plaintext[:],
 	)
 	assert(encodeErr == .None, "expected the forward plaintext to encode")
-	buffer: [common.SEALED_ENVELOPE_MAX_BYTES]u8
-	n, err := common.sealEnvelope(kind, aad[:], plaintext[:], wraps, forwarderKey, buffer[:])
+	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
+	n, err := common.sealEnvelopeV2(kind, aad[:], plaintext[:], wraps, forwarderKey, buffer[:])
 	assert(err == .None, fmt.tprintf("expected the forward to seal, got %v", err))
 	envelope := make([]u8, n)
 	copy(envelope, buffer[:n])
@@ -373,9 +413,16 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 		request.recipientUserIDs[1] == 43,
 		fmt.tprintf("expected the envelope with its wraps' users, got %v", request),
 	)
+	// Protocol 40: the core's length, so the database stores the core and each wrap apart.
+	decoded, envelopeWraps, structureErr := common.checkEnvelopeV2Structure(envelope)
+	assert(structureErr == .None, "expected a valid version 2 envelope")
+	core := decoded.core
+	assert(request.coreLength == len(core), "expected the request to carry the core's length")
 	IPC__database_query_request_deinit(query.request)
-	stored := make([]u8, len(envelope))
-	copy(stored, envelope)
+	stored := make([]u8, len(core))
+	copy(stored, core)
+	storedWraps := make([]u8, len(envelopeWraps))
+	copy(storedWraps, envelopeWraps)
 	recipients := make([dynamic]int)
 	append(&recipients, 42, 43)
 	MainRouterState_handleDatabaseResult(
@@ -395,6 +442,7 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 					envelope = stored,
 				},
 				recipientUserIDs = recipients,
+				wraps = storedWraps,
 			},
 		},
 	)
@@ -416,8 +464,15 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 			got.senderId == 42 &&
 			got.epoch == 2 &&
 			got.chainId == chainID &&
-			string(got.envelope) == string(envelope),
-			fmt.tprintf("expected the envelope exactly as sent, got %v", got),
+			string(got.envelope) == string(core),
+			fmt.tprintf("expected the core exactly as sent, got %v", got),
+		)
+		// Each recipient gets its own wrap and no other (peer 1 is 42, peer 2 is 43).
+		ownWrap := common.envelopeV2Wrap(envelopeWraps, int(peerID) - 1)
+		assert(
+			string(got.wrap) == string(ownWrap) &&
+			common.envelopeV2WrapUserID(got.wrap) == 41 + int(peerID),
+			fmt.tprintf("expected peer %d to get only its own wrap", peerID),
 		)
 		seen[peerID] = true
 	}
@@ -442,7 +497,16 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 	otherChain := common.ChainID(routerRoomKeysTestFill(41))
 	garbage := make([]u8, 300)
 	defer delete(garbage)
+	// Protocol 40: a version 1 envelope, and a wrap that no longer matches its directory entry.
+	versionOne := routerRoomKeysTestEnvelopeV1(&test, test.keys[0], 9, 2, 42, chainID, {42, 43})
+	defer delete(versionOne)
+	tamperedWrap := make([]u8, len(envelope))
+	defer delete(tamperedWrap)
+	copy(tamperedWrap, envelope)
+	tamperedWrap[len(tamperedWrap) - 1] ~= 1
 	cases := [?]common.ClientRoomKeyEnvelopePayload {
+		{roomId = 9, epoch = 2, chainId = chainID, envelope = versionOne},
+		{roomId = 9, epoch = 2, chainId = chainID, envelope = tamperedWrap},
 		{roomId = 9, epoch = 2, chainId = chainID, envelope = forged},
 		{roomId = 9, epoch = 3, chainId = chainID, envelope = envelope},
 		{roomId = 8, epoch = 2, chainId = chainID, envelope = envelope},

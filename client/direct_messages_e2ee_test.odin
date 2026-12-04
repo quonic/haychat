@@ -365,7 +365,9 @@ testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
 	// sent them, so they are not shown (#82).
 	flipped := make([]u8, len(envelope), context.temp_allocator)
 	copy(flipped, envelope)
-	flipped[len(flipped) - 10] ~= 0x01
+	// A signature byte: version 2 (protocol 40) puts the wraps after the signed core.
+	_, wraps, _ := common.checkEnvelopeV2Structure(envelope)
+	flipped[len(flipped) - len(wraps) - 10] ~= 0x01
 	dmTestApplyMessage(
 		&bob,
 		300,
@@ -521,7 +523,9 @@ testDirectEnvelopeFailuresAreShownOnlyAfterTheSignature :: proc(t: ^testing.T) {
 	bob.config.encryption_private_key = ""
 	flipped := make([]u8, len(envelope), context.temp_allocator)
 	copy(flipped, envelope)
-	flipped[len(flipped) - 10] ~= 0x01
+	// A signature byte: version 2 (protocol 40) puts the wraps after the signed core.
+	_, wraps, _ := common.checkEnvelopeV2Structure(envelope)
+	flipped[len(flipped) - len(wraps) - 10] ~= 0x01
 	for message, index in ([][]u8{envelope, flipped}) {
 		dmTestApplyMessage(
 			&bob,
@@ -1039,7 +1043,9 @@ testDirectSealedEditsOpenWithThePinnedKeys :: proc(t: ^testing.T) {
 	defer common.EncryptionKeyPair_wipe(&aliceKeys)
 	_, otherIdentity, _ := common.generateIdentityKeyPair()
 	wrongID := common.ClientMessageID{0 = 9, 1 = 9}
-	buffer: [common.SEALED_ENVELOPE_MAX_BYTES]u8
+	aliceKEM, _ := Config_kemEncapsulationKey(alice.config)
+	bobKEM, _ := Config_kemEncapsulationKey(bob.config)
+	buffer: [common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
 	n, sealErr := common.sealDirectMessage(
 		common.DirectMessageAADFields {
 			serverIdentityPublicKey = serverKey,
@@ -1051,7 +1057,9 @@ testDirectSealedEditsOpenWithThePinnedKeys :: proc(t: ^testing.T) {
 		},
 		"to another key",
 		aliceKeys.publicKey,
+		aliceKEM,
 		bobBundle[0].encryptionPublicKey,
+		bobKEM,
 		alicePrivate,
 		buffer[:],
 		nil,
@@ -1084,7 +1092,9 @@ testDirectSealedEditsOpenWithThePinnedKeys :: proc(t: ^testing.T) {
 		},
 		"not alice",
 		bobOwn.publicKey,
+		bobKEM,
 		aliceKeys.publicKey,
+		aliceKEM,
 		bobPrivate,
 		buffer[:],
 		nil,

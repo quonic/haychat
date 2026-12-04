@@ -70,6 +70,8 @@ VoiceParticipantState :: struct {
 }
 
 // A participant's current voice key envelope (protocol 21), as the router accepted it.
+// Protocol 40: a whole version 2 envelope, the core its first coreLength bytes and the wraps
+// after it; each recipient is sent the core and its own wrap (PQ2).
 VoiceStoredKey :: struct {
 	peerID:         u32,
 	userID:         int,
@@ -78,6 +80,7 @@ VoiceStoredKey :: struct {
 	generation:     u32,
 	createdAt:      i64,
 	envelope:       []u8, // owned
+	coreLength:     int,
 }
 
 // When a requester last had a key request relayed to a speaker.
@@ -916,6 +919,22 @@ MainRouterState_voiceSendKey :: proc(
 	roomID: int,
 	key: VoiceStoredKey,
 ) {
+	session, ok := MainRouterState_getPeerSession(state, recipientPeerID)
+	if !ok || !session.isAuthenticated {
+		return
+	}
+	// The core and the recipient's own wrap; an empty wrap when the sender sealed none for it
+	// (a member without an ML-KEM key, PQ1), which its client opens as NoWrapForRecipient.
+	coreLength := clamp(key.coreLength, 0, len(key.envelope))
+	wraps := key.envelope[coreLength:]
+	wrap: []u8
+	for index in 0 ..< len(wraps) / common.ENVELOPE_V2_WRAP_SIZE {
+		candidate := common.envelopeV2Wrap(wraps, index)
+		if common.envelopeV2WrapUserID(candidate) == session.authenticatedUserID {
+			wrap = candidate
+			break
+		}
+	}
 	MainRouterState_sendPeerMessage(
 		pm,
 		state,
@@ -928,7 +947,8 @@ MainRouterState_voiceSendKey :: proc(
 			voiceSessionId = key.voiceSessionID,
 			generation = key.generation,
 			createdAt = key.createdAt,
-			envelope = key.envelope,
+			envelope = key.envelope[:coreLength],
+			wrap = wrap,
 		},
 	)
 }
@@ -949,23 +969,28 @@ MainRouterState_voiceLogAdvanced :: proc(state: ^MainRouterState, roomID, versio
 }
 
 // The router's check of a voice key (pure but for the server key): a positive room, epoch and
-// sender, 1..SEALED_ENVELOPE_MAX_BYTES of a valid VoiceKey envelope without a wrap for the
-// sender, signed by senderIdentityPublicKey over every field of the voice key AAD.
+// sender, 1..SEALED_ENVELOPE_MAX_BYTES of a valid version 2 VoiceKey envelope (protocol 40: its
+// wraps matching the signed directory, checkEnvelopeV2Structure) without a wrap for the sender,
+// signed by senderIdentityPublicKey over every field of the voice key AAD. Returns the core's
+// length when it is valid.
 MainRouterState_checkVoiceKey :: proc(
 	state: ^MainRouterState,
 	req: common.ClientVoiceKeyPayload,
 	senderUserID: int,
 	senderIdentityPublicKey: common.IdentityPublicKeyBytes,
-) -> bool {
+) -> (
+	coreLength: int,
+	valid: bool,
+) {
 	if req.roomId <= 0 ||
 	   req.epoch <= 0 ||
 	   len(req.envelope) == 0 ||
 	   len(req.envelope) > common.SEALED_ENVELOPE_MAX_BYTES {
-		return false
+		return 0, false
 	}
-	envelope, decodeErr := common.decodeSealedEnvelope(req.envelope)
-	if decodeErr != .None {
-		return false
+	envelope, _, structureErr := common.checkEnvelopeV2Structure(req.envelope)
+	if structureErr != .None {
+		return 0, false
 	}
 	fields := common.VoiceKeyAADFields {
 		serverIdentityPublicKey = state.serverIdentityPublicKey,
@@ -976,7 +1001,10 @@ MainRouterState_checkVoiceKey :: proc(
 		generation              = req.generation,
 		createdAtUnix           = req.createdAt,
 	}
-	return common.verifyVoiceKeyEnvelope(envelope, fields, senderIdentityPublicKey) == .None
+	if common.verifyVoiceKeyEnvelope(envelope, fields, senderIdentityPublicKey) != .None {
+		return 0, false
+	}
+	return len(envelope.core), true
 }
 
 // ClientVoiceKey: accepted only from a session in roomId's voice, for an encrypted room, at the
@@ -1013,12 +1041,13 @@ MainRouterState_handleClientVoiceKey :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, common.VOICE_KEY_OUT_OF_DATE_MESSAGE)
 		return
 	}
-	if !MainRouterState_checkVoiceKey(
+	coreLength, valid := MainRouterState_checkVoiceKey(
 		state,
 		req,
 		session.authenticatedUserID,
 		session.clientIdentityPublicKey,
-	) {
+	)
+	if !valid {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.VOICE_KEY_INVALID_MESSAGE)
 		return
 	}
@@ -1030,6 +1059,7 @@ MainRouterState_handleClientVoiceKey :: proc(
 		generation     = req.generation,
 		createdAt      = req.createdAt,
 		envelope       = req.envelope,
+		coreLength     = coreLength,
 	}
 	// The stored key takes the decoded envelope.
 	req.envelope = nil

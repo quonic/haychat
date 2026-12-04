@@ -308,6 +308,7 @@ messageEditOpenDirect :: proc(
 		aadFields,
 		keys.ownUserID,
 		keys.ownKeyPair,
+		ownKEMKey = keys.ownKEMKey,
 	)
 	defer {
 		wipeString(opened.content)
@@ -1297,7 +1298,13 @@ State_directSendEdit :: proc(
 		}
 		return e2eeKeyStateText(info, State_e2eeUserName(state, serverID, peerUserID))
 	}
-	envelope: [common.SEALED_ENVELOPE_MAX_BYTES]u8
+	ownKEMKey, ownKEMOK := Config_kemEncapsulationKey(state.config)
+	peerKEMKey := State_e2eePeerKEMKeyLoaded(state, serverID, peerUserID)
+	if !ownKEMOK || peerKEMKey == nil {
+		// canEncrypt says both are there (protocol 40).
+		return "Could not encrypt the edit"
+	}
+	envelope: [common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
 	defer crypto.zero_explicit(&envelope, size_of(envelope))
 	n, err := common.sealDirectMessage(
 		common.DirectMessageAADFields {
@@ -1310,7 +1317,9 @@ State_directSendEdit :: proc(
 		},
 		content,
 		keys.ownKeyPair.publicKey,
+		ownKEMKey,
 		info.encryptionPublicKey,
+		peerKEMKey,
 		privateKey,
 		envelope[:],
 		nil,
@@ -1320,7 +1329,9 @@ State_directSendEdit :: proc(
 		return "Could not encrypt the edit"
 	}
 	if forge {
-		envelope[n - 1] ~= 0x01
+		// The signature's last byte: the core's last byte, before the wraps (protocol 40).
+		_, wraps, _ := common.checkEnvelopeV2Structure(envelope[:n])
+		envelope[n - len(wraps) - 1] ~= 0x01
 	}
 	return State_sendMessageChange(
 		state,
