@@ -1343,8 +1343,9 @@ DATABASE_VIDEO_SETTINGS_CHECKS ::
 // - user_encryption_keys gains kem_algorithm SMALLINT NULL and kem_public_key BYTEA NULL: the
 //   bundle's ML-KEM algorithm (1, ML-KEM-768) and its public key (1184 bytes for algorithm 1).
 //   user_encryption_keys_kem_check holds both or neither, the algorithm known and the key its
-//   size. Existing rows keep NULL in both: they are version 1 bundles, which the server reports
-//   as no bundle until the account's client publishes a version 2 one.
+//   size (the NOT NULL tests matter: a check that comes out NULL, as `NULL = 1` does, passes).
+//   Existing rows keep NULL in both: they are version 1 bundles, which the server reports as
+//   no bundle until the account's client publishes a version 2 one.
 //
 // Never edit it; append a migration instead.
 DATABASE_MIGRATION_21_ENCRYPTION_KEY_BUNDLE_V2_SQL ::
@@ -1353,7 +1354,8 @@ DATABASE_MIGRATION_21_ENCRYPTION_KEY_BUNDLE_V2_SQL ::
 	"ADD COLUMN kem_public_key BYTEA NULL, " +
 	"ADD CONSTRAINT user_encryption_keys_kem_check " +
 	"CHECK ((kem_algorithm IS NULL AND kem_public_key IS NULL) OR " +
-	"(kem_algorithm = 1 AND octet_length(kem_public_key) = 1184));"
+	"(kem_algorithm IS NOT NULL AND kem_public_key IS NOT NULL AND " +
+	"kem_algorithm = 1 AND octet_length(kem_public_key) = 1184));"
 
 // What migration 21 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
 DATABASE_ENCRYPTION_KEY_BUNDLE_V2_CHECKS ::
