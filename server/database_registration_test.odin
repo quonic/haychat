@@ -976,6 +976,8 @@ testRestrictedVisibilityAgainstPostgreSQL :: proc(t: ^testing.T) {
 		bundle := common.DatabasePublishEncryptionKeyRequest {
 			userId    = userID,
 			createdAt = 1_700_000_000,
+			// Protocol 39: only a version 2 row (with an ML-KEM key) is served.
+			kemAlgorithm = .MLKEM768,
 		}
 		for byteIndex in 0 ..< len(bundle.encryptionPublicKey) {
 			bundle.encryptionPublicKey[byteIndex] = u8(index + 1)

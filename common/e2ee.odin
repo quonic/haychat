@@ -5,6 +5,7 @@ import "core:crypto/chacha20poly1305"
 import "core:crypto/ed25519"
 import crypto_hash "core:crypto/hash"
 import "core:crypto/hkdf"
+import "core:crypto/mlkem"
 import "core:crypto/x25519"
 import "core:encoding/endian"
 import "core:strings"
@@ -33,6 +34,19 @@ import "core:unicode/utf8"
 // - Every plaintext that is sealed is padded first (padPlaintext): a 0x80 byte, then zeros to the
 //   next multiple of E2EE_PADDING_BLOCK. A ciphertext is the padded plaintext followed by the
 //   16-byte Poly1305 tag.
+//
+// Encryption key bundle, version 2 (protocol 39, docs/plan/2026-12-04-post-quantum.md 4.2):
+// the identity key's Ed25519 signature over
+//
+//   "haychat-e2ee-encryption-key-v2" || identityPublicKey (32) || encryptionPublicKey (32)
+//   || kemAlgorithm (1, KEMAlgorithm: 1 = ML-KEM-768) || kemPublicKey (1184, the FIPS 203
+//   encapsulation key) || createdAtUnixSeconds (u64)
+//
+//   1287 bytes (ENCRYPTION_KEY_BUNDLE_V2_SIGNED_SIZE). A valid bundle has an X25519 key that is
+//   not of small order and an ML-KEM key that passes FIPS 203's encoding (modulus) check
+//   (checkEncryptionKeyBundle). Version 1 ("haychat-e2ee-encryption-key-v1" || identity ||
+//   encryption key || createdAt, 102 bytes) had no ML-KEM key; only the benchmarks still sign
+//   it. A profile keeps its ML-KEM key as the 64-byte FIPS 203 seed d || z (PQ7).
 //
 // SealedEnvelope, version 1 (design 4.1). At most SEALED_ENVELOPE_MAX_BYTES in total.
 //
@@ -250,6 +264,8 @@ VoiceKey :: distinct [E2EE_KEY_SIZE]u8
 
 // Domain strings and HKDF labels. Changing one changes every vector in e2ee_test.odin.
 ENCRYPTION_KEY_BUNDLE_DOMAIN :: "haychat-e2ee-encryption-key-v1"
+// Protocol 39 (post-quantum design 4.2): the bundle with an ML-KEM-768 key.
+ENCRYPTION_KEY_BUNDLE_V2_DOMAIN :: "haychat-e2ee-encryption-key-v2"
 ENVELOPE_SIGNATURE_DOMAIN :: "haychat-e2ee-envelope-v1"
 ENVELOPE_WRAP_INFO :: "haychat-e2ee-wrap-v1"
 DIRECT_MESSAGE_AAD_DOMAIN :: "haychat-dm-v1"
@@ -378,19 +394,54 @@ SealedEnvelope :: struct {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Encryption keys and the signed bundle (design 2.2).
+// Encryption keys and the signed bundle (design 2.2; version 2, post-quantum design 4.2).
+
+// The post-quantum KEM a bundle carries next to its X25519 key (one byte in every layout,
+// post-quantum design PQ4). None is a version 1 bundle's, which the server no longer reports.
+KEMAlgorithm :: enum u8 {
+	None     = 0,
+	MLKEM768 = 1,
+}
+
+KEM_PUBLIC_KEY_SIZE :: 1184 // ML-KEM-768 encapsulation key (FIPS 203)
+KEM_SEED_SIZE :: mlkem.DECAPSULATION_KEY_SEED_SIZE // d || z, 64 bytes
+KEM_PUBLIC_KEY_DIGEST_SIZE :: 32 // SHA-256
+
+KEMPublicKeyBytes :: distinct [KEM_PUBLIC_KEY_SIZE]u8
+KEMSeedBytes :: distinct [KEM_SEED_SIZE]u8
+KEMPublicKeyDigest :: [KEM_PUBLIC_KEY_DIGEST_SIZE]u8
 
 ENCRYPTION_KEY_BUNDLE_SIGNED_SIZE :: len(ENCRYPTION_KEY_BUNDLE_DOMAIN) +
 	AUTH_IDENTITY_PUBLIC_KEY_SIZE + ENCRYPTION_PUBLIC_KEY_SIZE + 8
+// Protocol 39 (post-quantum design 4.2).
+ENCRYPTION_KEY_BUNDLE_V2_SIGNED_SIZE :: len(ENCRYPTION_KEY_BUNDLE_V2_DOMAIN) +
+	AUTH_IDENTITY_PUBLIC_KEY_SIZE + ENCRYPTION_PUBLIC_KEY_SIZE + 1 + KEM_PUBLIC_KEY_SIZE + 8
 
 EncryptionKeyBundleSignedBytes :: [ENCRYPTION_KEY_BUNDLE_SIGNED_SIZE]u8
+EncryptionKeyBundleV2SignedBytes :: [ENCRYPTION_KEY_BUNDLE_V2_SIGNED_SIZE]u8
 
-// What a profile publishes (ClientPublishEncryptionKey) and peers fetch (UserKeyBundle).
+// What a profile publishes (ClientPublishEncryptionKey) and peers fetch (UserKeyBundle). Since
+// protocol 39 every bundle on the wire is version 2: kemAlgorithm is MLKEM768 and kemPublicKey
+// the profile's ML-KEM-768 encapsulation key. A version 1 bundle (kemAlgorithm None, no ML-KEM
+// key) is what signEncryptionKeyBundleV1 makes, for the benchmarks only.
 EncryptionKeyBundle :: struct {
 	identityPublicKey:   IdentityPublicKeyBytes,
 	encryptionPublicKey: EncryptionPublicKeyBytes,
+	kemAlgorithm:        KEMAlgorithm,
+	kemPublicKey:        KEMPublicKeyBytes,
 	createdAt:           u64, // Unix seconds
 	signature:           SignatureBytes,
+}
+
+// Why a bundle was refused (checkEncryptionKeyBundle). Each failure has its own value.
+EncryptionKeyBundleError :: enum u8 {
+	None,
+	BadEncryptionKey, // the X25519 key is of small order
+	UnsupportedKEMAlgorithm, // not MLKEM768 (a version 1 bundle included)
+	BadKEMPublicKey, // the ML-KEM key fails its encoding (modulus) check
+	BadIdentityKey, // the identity key is not a valid Ed25519 key, or the private key's is not
+	BadSignature,
+	SigningFailed,
 }
 
 generateEncryptionKeyPair :: proc() -> (EncryptionKeyPair, bool) {
@@ -428,8 +479,64 @@ encryptionPublicKeyIsValid :: proc(publicKey: EncryptionPublicKeyBytes) -> bool 
 	return crypto.is_zero_constant_time(result[:]) == 0
 }
 
+// A fresh ML-KEM-768 seed (d || z) from the system's random source.
+generateKEMSeed :: proc() -> (KEMSeedBytes, bool) {
+	seed: KEMSeedBytes
+	if !generateRandomBytes(seed[:]) {
+		return {}, false
+	}
+	return seed, true
+}
+
+// Expands seed into its ML-KEM-768 decapsulation key (FIPS 203 ML-KEM.KeyGen_internal, about
+// 35 µs) and its public key. The caller clears decapsulationKey (mlkem.decapsulation_key_clear)
+// when done.
+kemKeyPairFromSeed :: proc(
+	seed: KEMSeedBytes,
+	decapsulationKey: ^mlkem.Decapsulation_Key,
+) -> (
+	publicKey: KEMPublicKeyBytes,
+	ok: bool,
+) {
+	seedCopy := seed
+	defer crypto.zero_explicit(&seedCopy, size_of(seedCopy))
+	if !mlkem.decapsulation_key_set_bytes(decapsulationKey, .ML_KEM_768, seedCopy[:]) {
+		return {}, false
+	}
+	mlkem.decapsulation_key_encaps_bytes(decapsulationKey, publicKey[:])
+	return publicKey, true
+}
+
+// Parses an ML-KEM public key of algorithm into encapsulationKey, with FIPS 203's encoding
+// (modulus) check. False for an unknown algorithm or a key that fails the check.
+kemPublicKeyParse :: proc(
+	algorithm: KEMAlgorithm,
+	publicKey: KEMPublicKeyBytes,
+	encapsulationKey: ^mlkem.Encapsulation_Key,
+) -> bool {
+	if algorithm != .MLKEM768 {
+		return false
+	}
+	publicKeyCopy := publicKey
+	return mlkem.encapsulation_key_set_bytes(encapsulationKey, .ML_KEM_768, publicKeyCopy[:])
+}
+
+// Whether publicKey is a valid key of algorithm (kemPublicKeyParse, discarding the result).
+kemPublicKeyIsValid :: proc(algorithm: KEMAlgorithm, publicKey: KEMPublicKeyBytes) -> bool {
+	parsed: mlkem.Encapsulation_Key
+	return kemPublicKeyParse(algorithm, publicKey, &parsed)
+}
+
+// SHA-256 of the ML-KEM public key: what the key store pins (post-quantum design PQ6).
+kemPublicKeyDigest :: proc(publicKey: KEMPublicKeyBytes) -> KEMPublicKeyDigest {
+	publicKeyCopy := publicKey
+	digest: KEMPublicKeyDigest
+	crypto_hash.hash_bytes_to_buffer(.SHA256, publicKeyCopy[:], digest[:])
+	return digest
+}
+
 // "haychat-e2ee-encryption-key-v1" || identityPublicKey (32) || encryptionPublicKey (32)
-// || createdAt (u64 LE): 102 bytes.
+// || createdAt (u64 LE): 102 bytes. Version 1; only the benchmarks sign it since protocol 39.
 makeEncryptionKeyBundleSignedBytes :: proc(
 	identityPublicKey: IdentityPublicKeyBytes,
 	encryptionPublicKey: EncryptionPublicKeyBytes,
@@ -446,9 +553,111 @@ makeEncryptionKeyBundleSignedBytes :: proc(
 	return signed
 }
 
-// Signs encryptionPublicKey with the identity key. The bundle's identityPublicKey is derived
-// from identityPrivateKey.
+// "haychat-e2ee-encryption-key-v2" || identityPublicKey (32) || encryptionPublicKey (32)
+// || kemAlgorithm (1) || kemPublicKey (1184) || createdAt (u64 LE): 1287 bytes.
+makeEncryptionKeyBundleV2SignedBytes :: proc(
+	bundle: ^EncryptionKeyBundle,
+	signed: ^EncryptionKeyBundleV2SignedBytes,
+) {
+	writer := e2eeWriter(signed[:])
+	e2eeWriteString(&writer, ENCRYPTION_KEY_BUNDLE_V2_DOMAIN)
+	e2eeWriteBytes(&writer, bundle.identityPublicKey[:])
+	e2eeWriteBytes(&writer, bundle.encryptionPublicKey[:])
+	e2eeWriteU8(&writer, u8(bundle.kemAlgorithm))
+	e2eeWriteBytes(&writer, bundle.kemPublicKey[:])
+	e2eeWriteU64(&writer, bundle.createdAt)
+}
+
+// Signs a version 2 bundle (post-quantum design 4.2) with the identity key: encryptionPublicKey
+// and the ML-KEM-768 kemPublicKey. The bundle's identityPublicKey is derived from
+// identityPrivateKey. Both keys are checked first (a small-order X25519 key, an ML-KEM key that
+// fails its encoding check).
 signEncryptionKeyBundle :: proc(
+	identityPrivateKey: IdentityPrivateKeyBytes,
+	encryptionPublicKey: EncryptionPublicKeyBytes,
+	kemPublicKey: KEMPublicKeyBytes,
+	createdAt: u64,
+) -> (
+	EncryptionKeyBundle,
+	EncryptionKeyBundleError,
+) {
+	identityPublicKey, ok := identityPublicKeyFromPrivateKey(identityPrivateKey)
+	if !ok {
+		return {}, .BadIdentityKey
+	}
+	if !encryptionPublicKeyIsValid(encryptionPublicKey) {
+		return {}, .BadEncryptionKey
+	}
+	if !kemPublicKeyIsValid(.MLKEM768, kemPublicKey) {
+		return {}, .BadKEMPublicKey
+	}
+	bundle := EncryptionKeyBundle {
+		identityPublicKey   = identityPublicKey,
+		encryptionPublicKey = encryptionPublicKey,
+		kemAlgorithm        = .MLKEM768,
+		kemPublicKey        = kemPublicKey,
+		createdAt           = createdAt,
+	}
+	signed: EncryptionKeyBundleV2SignedBytes
+	makeEncryptionKeyBundleV2SignedBytes(&bundle, &signed)
+	signature, signOK := signBytes(identityPrivateKey, signed[:])
+	if !signOK {
+		return {}, .SigningFailed
+	}
+	bundle.signature = signature
+	return bundle, .None
+}
+
+// signEncryptionKeyBundle with the ML-KEM key that kemSeed expands to (kemKeyPairFromSeed).
+signEncryptionKeyBundleFromSeed :: proc(
+	identityPrivateKey: IdentityPrivateKeyBytes,
+	encryptionPublicKey: EncryptionPublicKeyBytes,
+	kemSeed: KEMSeedBytes,
+	createdAt: u64,
+) -> (
+	EncryptionKeyBundle,
+	EncryptionKeyBundleError,
+) {
+	decapsulationKey: mlkem.Decapsulation_Key
+	defer mlkem.decapsulation_key_clear(&decapsulationKey)
+	kemPublicKey, ok := kemKeyPairFromSeed(kemSeed, &decapsulationKey)
+	if !ok {
+		return {}, .BadKEMPublicKey
+	}
+	return signEncryptionKeyBundle(identityPrivateKey, encryptionPublicKey, kemPublicKey, createdAt)
+}
+
+// Checks a version 2 bundle: the X25519 key is not of small order, the algorithm is MLKEM768,
+// the ML-KEM key passes its encoding check, and the signature verifies against the bundle's own
+// identity key. The caller still compares identityPublicKey with its pin (design 3.2), and the
+// server with the session's identity key. A version 1 bundle is UnsupportedKEMAlgorithm.
+checkEncryptionKeyBundle :: proc(bundle: EncryptionKeyBundle) -> EncryptionKeyBundleError {
+	bundleCopy := bundle
+	if !encryptionPublicKeyIsValid(bundleCopy.encryptionPublicKey) {
+		return .BadEncryptionKey
+	}
+	if bundleCopy.kemAlgorithm != .MLKEM768 {
+		return .UnsupportedKEMAlgorithm
+	}
+	if !kemPublicKeyIsValid(bundleCopy.kemAlgorithm, bundleCopy.kemPublicKey) {
+		return .BadKEMPublicKey
+	}
+	signed: EncryptionKeyBundleV2SignedBytes
+	makeEncryptionKeyBundleV2SignedBytes(&bundleCopy, &signed)
+	if !verifySignature(bundleCopy.identityPublicKey, signed[:], bundleCopy.signature) {
+		return .BadSignature
+	}
+	return .None
+}
+
+// True when checkEncryptionKeyBundle accepts the (version 2) bundle.
+verifyEncryptionKeyBundle :: proc(bundle: EncryptionKeyBundle) -> bool {
+	return checkEncryptionKeyBundle(bundle) == .None
+}
+
+// Version 1 (protocol 16..38): signs only the X25519 key. Nothing on the wire uses it since
+// protocol 39; the benchmarks keep it to compare the two versions.
+signEncryptionKeyBundleV1 :: proc(
 	identityPrivateKey: IdentityPrivateKeyBytes,
 	encryptionPublicKey: EncryptionPublicKeyBytes,
 	createdAt: u64,
@@ -474,10 +683,8 @@ signEncryptionKeyBundle :: proc(
 		true
 }
 
-// True when the bundle's signature verifies against the bundle's own identity key and the
-// encryption key is not of small order. The caller still compares identityPublicKey with its
-// pin (design 3.2).
-verifyEncryptionKeyBundle :: proc(bundle: EncryptionKeyBundle) -> bool {
+// Version 1's check (see signEncryptionKeyBundleV1).
+verifyEncryptionKeyBundleV1 :: proc(bundle: EncryptionKeyBundle) -> bool {
 	if !encryptionPublicKeyIsValid(bundle.encryptionPublicKey) {
 		return false
 	}

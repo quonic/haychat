@@ -153,6 +153,11 @@ can be replaced later without changing the account.
 Rotation is out of scope: a profile has one encryption key for its life. Section 10, Q5
 records why.
 
+**Changed in protocol 39 (#246, 2026-12-04):** the bundle is version 2
+(`"haychat-e2ee-encryption-key-v2"`) and adds an ML-KEM-768 public key from a seed in
+`encryption_kem_seed`; see `docs/plan/2026-12-04-post-quantum.md` section 4 and
+`docs/protocol.md` (Encryption key bundle version 2).
+
 ### 2.3 Keys derived per conversation
 
 | Key | Where | Section |

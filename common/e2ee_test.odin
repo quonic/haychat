@@ -1,6 +1,8 @@
 package common
 
 import "core:crypto/chacha20poly1305"
+import crypto_hash "core:crypto/hash"
+import "core:crypto/mlkem"
 import "core:crypto/x25519"
 import "core:encoding/cbor"
 import "core:encoding/endian"
@@ -26,6 +28,10 @@ KAT_ALICE_ENCRYPTION_PUBLIC ::
 KAT_BUNDLE_SIGNATURE ::
 	"babf0fd1dbcfda55c445f42c42aff6f645066589f7f08cc3790bffa84dd76a3ae6a063632f136c6f" +
 	"518c1d94b151c2eeb0d0d8b983b977b3f447c4224f4ca50f"
+@(private = "file")
+KAT_BUNDLE_V2_SIGNATURE ::
+	"5121bd8b8ddaba9f4dced7d63d328a76fc0a124d17d154bdd120d900ffadb295b6eb40e5aee72712" +
+	"09915ec199d4912ac0bbc9f263fdd39af864e77c965c7f0e"
 @(private = "file")
 KAT_DM_WRAP_KEY_BOB :: "ecf0398ad96dcad834afbbfae867a27f12595b8686a9066b6d67dc13c2a88a38"
 @(private = "file")
@@ -295,6 +301,13 @@ testE2EEConstants :: proc(t: ^testing.T) {
 		ENCRYPTION_KEY_BUNDLE_SIGNED_SIZE == 102,
 		fmt.tprintf("bundle: %d", ENCRYPTION_KEY_BUNDLE_SIGNED_SIZE),
 	)
+	assert(
+		ENCRYPTION_KEY_BUNDLE_V2_SIGNED_SIZE == 1287,
+		fmt.tprintf("expected a 1287-byte bundle v2, got %d", ENCRYPTION_KEY_BUNDLE_V2_SIGNED_SIZE),
+	)
+	assert(KEM_PUBLIC_KEY_SIZE == 1184, "expected 1184-byte ML-KEM-768 keys")
+	assert(KEM_SEED_SIZE == 64, "expected 64-byte ML-KEM seeds")
+	assert(int(KEMAlgorithm.MLKEM768) == 1, "expected ML-KEM-768 to stay algorithm 1")
 	assert(SENDER_KEY_DISTRIBUTION_SIZE == 69, "expected a 69-byte key distribution")
 	assert(KEY_WRAP_SIZE == 56, "expected 56-byte wraps")
 	assert(SEALED_ENVELOPE_OVERHEAD == 144, "expected 144 bytes of envelope overhead")
@@ -317,6 +330,7 @@ testE2EEConstants :: proc(t: ^testing.T) {
 	// No signed domain may be a prefix of another, or one signature could be read as two kinds.
 	domains := [?]string {
 		ENCRYPTION_KEY_BUNDLE_DOMAIN,
+		ENCRYPTION_KEY_BUNDLE_V2_DOMAIN,
 		ENVELOPE_SIGNATURE_DOMAIN,
 		PLAINTEXT_DIRECT_MESSAGE_DOMAIN,
 		ROOM_MESSAGE_SIGNATURE_DOMAIN,
@@ -353,6 +367,7 @@ testE2EEConstants :: proc(t: ^testing.T) {
 		VIDEO_FRAME_AAD_DOMAIN,
 		// And the signature domains and HKDF labels, so a voice label is never read as one.
 		ENCRYPTION_KEY_BUNDLE_DOMAIN,
+		ENCRYPTION_KEY_BUNDLE_V2_DOMAIN,
 		ENVELOPE_SIGNATURE_DOMAIN,
 		ENVELOPE_WRAP_INFO,
 		PLAINTEXT_DIRECT_MESSAGE_DOMAIN,
@@ -393,31 +408,133 @@ testE2EEFixturesMatchVectors :: proc(t: ^testing.T) {
 	)
 }
 
+// The vector's ML-KEM key (dev/tools/e2ee-vectors.py, test_kem_public_key): a pattern whose
+// 12-bit coefficients are all below 3329, then rho.
+@(private = "file")
+testVectorKEMPublicKey :: proc() -> KEMPublicKeyBytes {
+	key: KEMPublicKeyBytes
+	for index in 0 ..< 1152 {
+		key[index] = u8(index % 13)
+	}
+	rho := testLabel("haychat-e2ee-test-kem-rho")
+	copy(key[1152:], rho[:])
+	return key
+}
+
+// A deterministic ML-KEM seed per name.
+@(private = "file")
+testKEMSeed :: proc(name: string) -> KEMSeedBytes {
+	seed: KEMSeedBytes
+	first := testLabel(fmt.tprintf("haychat-e2ee-test-%s-kem-d", name))
+	second := testLabel(fmt.tprintf("haychat-e2ee-test-%s-kem-z", name))
+	copy(seed[:32], first[:])
+	copy(seed[32:], second[:])
+	return seed
+}
+
 @(test)
 testEncryptionKeyBundle :: proc(t: ^testing.T) {
 	_ = t
 	alice := testUser("alice", TEST_ALICE_ID)
 	bob := testUser("bob", TEST_BOB_ID)
 	aliceKeys := testEncryptionKeyPair("alice")
+	kemKey := testVectorKEMPublicKey()
 
-	bundle, ok := signEncryptionKeyBundle(alice.privateKey, aliceKeys.publicKey, TEST_CREATED_AT)
-	assert(ok, "expected the bundle to sign")
+	bundle, err := signEncryptionKeyBundle(
+		alice.privateKey,
+		aliceKeys.publicKey,
+		kemKey,
+		TEST_CREATED_AT,
+	)
+	assert(err == .None, fmt.tprintf("expected the bundle to sign, got %v", err))
 	assert(bundle.identityPublicKey == alice.publicKey, "expected the bundle's identity key")
-	assert(testHexEqual(bundle.signature[:], KAT_BUNDLE_SIGNATURE), "expected the vector")
+	assert(bundle.kemAlgorithm == .MLKEM768, "expected the ML-KEM-768 algorithm byte")
+	assert(
+		testHexEqual(bundle.signature[:], KAT_BUNDLE_V2_SIGNATURE),
+		fmt.tprintf("expected the v2 vector, got %x", bundle.signature),
+	)
+	assert(checkEncryptionKeyBundle(bundle) == .None, "expected the bundle to verify")
 	assert(verifyEncryptionKeyBundle(bundle), "expected the bundle to verify")
+	signed: EncryptionKeyBundleV2SignedBytes
+	makeEncryptionKeyBundleV2SignedBytes(&bundle, &signed)
+	assert(
+		string(signed[:30]) == ENCRYPTION_KEY_BUNDLE_V2_DOMAIN &&
+		signed[94] == 1 &&
+		signed[95] == kemKey[0] &&
+		signed[1278] == kemKey[KEM_PUBLIC_KEY_SIZE - 1] &&
+		endian.unchecked_get_u64le(signed[1279:]) == TEST_CREATED_AT,
+		"expected domain || identity || X25519 || algorithm || ML-KEM key || createdAt",
+	)
 
-	changed := bundle
-	changed.createdAt += 1
-	assert(!verifyEncryptionKeyBundle(changed), "expected a changed createdAt to fail")
-	changed = bundle
-	changed.encryptionPublicKey = testEncryptionKeyPair("bob").publicKey
-	assert(!verifyEncryptionKeyBundle(changed), "expected a changed encryption key to fail")
-	changed = bundle
-	changed.identityPublicKey = bob.publicKey
-	assert(!verifyEncryptionKeyBundle(changed), "expected another identity key to fail")
-	changed = bundle
-	changed.signature[10] ~= 0x01
-	assert(!verifyEncryptionKeyBundle(changed), "expected a flipped signature bit to fail")
+	Case :: struct {
+		name:     string,
+		change:   proc(bundle: ^EncryptionKeyBundle),
+		expected: EncryptionKeyBundleError,
+	}
+	cases := [?]Case {
+		{"createdAt", proc(b: ^EncryptionKeyBundle) {b.createdAt += 1}, .BadSignature},
+		{
+			"encryption key",
+			proc(b: ^EncryptionKeyBundle) {
+				b.encryptionPublicKey = testEncryptionKeyPair("bob").publicKey
+			},
+			.BadSignature,
+		},
+		{
+			"identity key",
+			proc(b: ^EncryptionKeyBundle) {
+				b.identityPublicKey = testUser("bob", TEST_BOB_ID).publicKey
+			},
+			.BadSignature,
+		},
+		{"signature bit", proc(b: ^EncryptionKeyBundle) {b.signature[10] ~= 0x01}, .BadSignature},
+		// rho is not range-checked: a changed byte there only breaks the signature.
+		{
+			"ML-KEM key rho",
+			proc(b: ^EncryptionKeyBundle) {b.kemPublicKey[1180] ~= 0x01},
+			.BadSignature,
+		},
+		{
+			"no algorithm",
+			proc(b: ^EncryptionKeyBundle) {b.kemAlgorithm = .None},
+			.UnsupportedKEMAlgorithm,
+		},
+		{
+			"unknown algorithm",
+			proc(b: ^EncryptionKeyBundle) {b.kemAlgorithm = KEMAlgorithm(2)},
+			.UnsupportedKEMAlgorithm,
+		},
+		// A coefficient of 0xFFF is above the modulus 3329: the key fails FIPS 203's check.
+		{
+			"ML-KEM key modulus",
+			proc(b: ^EncryptionKeyBundle) {b.kemPublicKey[0] = 0xff; b.kemPublicKey[1] |= 0x0f},
+			.BadKEMPublicKey,
+		},
+	}
+	for c in cases {
+		changed := bundle
+		c.change(&changed)
+		got := checkEncryptionKeyBundle(changed)
+		assert(got == c.expected, fmt.tprintf("%s: expected %v, got %v", c.name, c.expected, got))
+	}
+	_ = bob
+
+	// A bad ML-KEM key is not signed either.
+	badKEM := kemKey
+	badKEM[0] = 0xff
+	badKEM[1] = 0xff
+	_, badErr := signEncryptionKeyBundle(alice.privateKey, aliceKeys.publicKey, badKEM, 1)
+	assert(badErr == .BadKEMPublicKey, fmt.tprintf("expected BadKEMPublicKey, got %v", badErr))
+
+	// Version 1 still signs and verifies its own bytes (benchmarks), and never passes as v2.
+	v1, v1OK := signEncryptionKeyBundleV1(alice.privateKey, aliceKeys.publicKey, TEST_CREATED_AT)
+	assert(v1OK, "expected the v1 bundle to sign")
+	assert(testHexEqual(v1.signature[:], KAT_BUNDLE_SIGNATURE), "expected the v1 vector")
+	assert(verifyEncryptionKeyBundleV1(v1), "expected the v1 bundle to verify")
+	assert(
+		checkEncryptionKeyBundle(v1) == .UnsupportedKEMAlgorithm,
+		"expected a v1 bundle to be refused as v2",
+	)
 
 	// Small-order X25519 keys: zero, one, and the order-8 point from RFC 7748's examples.
 	zero: EncryptionPublicKeyBytes
@@ -430,8 +547,16 @@ testEncryptionKeyBundle :: proc(t: ^testing.T) {
 	)
 	for weak in ([?]EncryptionPublicKeyBytes{zero, one, orderEight}) {
 		assert(!encryptionPublicKeyIsValid(weak), "expected a small-order key to be refused")
-		_, signOK := signEncryptionKeyBundle(alice.privateKey, weak, TEST_CREATED_AT)
-		assert(!signOK, "expected a small-order key not to be signed")
+		_, signErr := signEncryptionKeyBundle(alice.privateKey, weak, kemKey, TEST_CREATED_AT)
+		assert(signErr == .BadEncryptionKey, "expected a small-order key not to be signed")
+		_, v1SignOK := signEncryptionKeyBundleV1(alice.privateKey, weak, TEST_CREATED_AT)
+		assert(!v1SignOK, "expected a small-order key not to be signed as v1")
+		weakBundle := bundle
+		weakBundle.encryptionPublicKey = weak
+		assert(
+			checkEncryptionKeyBundle(weakBundle) == .BadEncryptionKey,
+			"expected a small-order key to be refused in a bundle",
+		)
 	}
 	assert(encryptionPublicKeyIsValid(aliceKeys.publicKey), "expected a real key to be valid")
 
@@ -441,6 +566,58 @@ testEncryptionKeyBundle :: proc(t: ^testing.T) {
 	assert(derived.publicKey == generated.publicKey, "expected the public key to rederive")
 	EncryptionKeyPair_wipe(&generated)
 	assert(generated == EncryptionKeyPair{}, "expected the wiped key pair to be zero")
+}
+
+// The ML-KEM key from its seed: deterministic, the public half the decapsulation key's, a
+// signed bundle from the seed verifies, and the digest is SHA-256 of the key.
+@(test)
+testKEMKeyFromSeed :: proc(t: ^testing.T) {
+	_ = t
+	seed := testKEMSeed("alice")
+	first: mlkem.Decapsulation_Key
+	defer mlkem.decapsulation_key_clear(&first)
+	second: mlkem.Decapsulation_Key
+	defer mlkem.decapsulation_key_clear(&second)
+	publicA, okA := kemKeyPairFromSeed(seed, &first)
+	publicB, okB := kemKeyPairFromSeed(seed, &second)
+	assert(okA && okB && publicA == publicB, "expected one seed to give one ML-KEM key")
+	other, otherOK := kemKeyPairFromSeed(testKEMSeed("bob"), &second)
+	assert(otherOK && other != publicA, "expected another seed to give another key")
+	seedBack: [KEM_SEED_SIZE]u8
+	mlkem.decapsulation_key_bytes(&first, seedBack[:])
+	assert(KEMSeedBytes(seedBack) == seed, "expected the decapsulation key to keep its seed")
+	assert(kemPublicKeyIsValid(.MLKEM768, publicA), "expected the derived key to be valid")
+	assert(!kemPublicKeyIsValid(.None, publicA), "expected no algorithm to be refused")
+
+	parsed: mlkem.Encapsulation_Key
+	assert(kemPublicKeyParse(.MLKEM768, publicA, &parsed), "expected the key to parse")
+	reencoded: KEMPublicKeyBytes
+	mlkem.encapsulation_key_bytes(&parsed, reencoded[:])
+	assert(reencoded == publicA, "expected the parsed key to encode back")
+
+	// Encapsulating to the parsed key decapsulates with the seed's key.
+	secret: [mlkem.SHARED_SECRET_SIZE]u8
+	ciphertext: [1088]u8
+	assert(mlkem.encaps(&parsed, secret[:], ciphertext[:]), "expected an encapsulation")
+	opened: [mlkem.SHARED_SECRET_SIZE]u8
+	assert(mlkem.decaps(&first, ciphertext[:], opened[:]), "expected a decapsulation")
+	assert(opened == secret, "expected both sides to share the secret")
+
+	digest := kemPublicKeyDigest(publicA)
+	expected: [32]u8
+	crypto_hash.hash_bytes_to_buffer(.SHA256, publicA[:], expected[:])
+	assert(digest == expected, "expected the digest to be SHA-256 of the key")
+
+	alice := testUser("alice", TEST_ALICE_ID)
+	aliceKeys := testEncryptionKeyPair("alice")
+	bundle, err := signEncryptionKeyBundleFromSeed(
+		alice.privateKey,
+		aliceKeys.publicKey,
+		seed,
+		TEST_CREATED_AT,
+	)
+	assert(err == .None && bundle.kemPublicKey == publicA, "expected the seed's key signed")
+	assert(verifyEncryptionKeyBundle(bundle), "expected the bundle from a seed to verify")
 }
 
 @(test)

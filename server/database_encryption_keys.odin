@@ -11,23 +11,40 @@ import "pg"
 // to is always users.public_key; it is never stored with the bundle.
 
 // Stores a bundle: inserts it, replaces a different one, and leaves an identical one alone
-// (no row then). $1 user ID, $2 encryption key (hex), $3 createdAt, $4 signature (hex). The row
-// it returns says whether it replaced a bundle and carries the stored bundle with the account's
-// identity key.
+// (no row then). $1 user ID, $2 encryption key (hex), $3 createdAt, $4 signature (hex), and
+// (protocol 39, migration 21) $5 the ML-KEM algorithm and $6 its public key (hex). A version 1
+// row of the account (no ML-KEM key) is replaced like any different bundle. The row it returns
+// says whether it replaced a bundle and carries the stored bundle with the account's identity
+// key.
 DATABASE_PUBLISH_ENCRYPTION_KEY_SQL ::
 	"WITH upserted AS (INSERT INTO user_encryption_keys AS k " +
-	"(user_id, encryption_public_key, created_at_unix, signature) " +
-	"VALUES ($1::bigint, decode($2::text, 'hex'), $3::bigint, decode($4::text, 'hex')) " +
+	"(user_id, encryption_public_key, created_at_unix, signature, kem_algorithm, " +
+	"kem_public_key) " +
+	"VALUES ($1::bigint, decode($2::text, 'hex'), $3::bigint, decode($4::text, 'hex'), " +
+	"$5::smallint, decode($6::text, 'hex')) " +
 	"ON CONFLICT (user_id) DO UPDATE SET encryption_public_key = EXCLUDED.encryption_public_key, " +
 	"created_at_unix = EXCLUDED.created_at_unix, signature = EXCLUDED.signature, " +
+	"kem_algorithm = EXCLUDED.kem_algorithm, kem_public_key = EXCLUDED.kem_public_key, " +
 	"updated_at = now() " +
-	"WHERE (k.encryption_public_key, k.created_at_unix, k.signature) IS DISTINCT FROM " +
-	"(EXCLUDED.encryption_public_key, EXCLUDED.created_at_unix, EXCLUDED.signature) " +
+	"WHERE (k.encryption_public_key, k.created_at_unix, k.signature, k.kem_algorithm, " +
+	"k.kem_public_key) IS DISTINCT FROM " +
+	"(EXCLUDED.encryption_public_key, EXCLUDED.created_at_unix, EXCLUDED.signature, " +
+	"EXCLUDED.kem_algorithm, EXCLUDED.kem_public_key) " +
 	"RETURNING k.user_id, NOT (k.xmax = 0) AS replaced, k.encryption_public_key, " +
-	"k.created_at_unix, k.signature) " +
+	"k.created_at_unix, k.signature, k.kem_algorithm, k.kem_public_key) " +
 	"SELECT up.replaced::text, COALESCE(encode(u.public_key, 'hex'), ''), " +
 	"encode(up.encryption_public_key, 'hex'), up.created_at_unix::text, " +
-	"encode(up.signature, 'hex') FROM upserted up JOIN users u ON u.id = up.user_id"
+	"encode(up.signature, 'hex'), up.kem_algorithm::text, encode(up.kem_public_key, 'hex') " +
+	"FROM upserted up JOIN users u ON u.id = up.user_id"
+
+// Whether account expression ACCOUNT has a version 2 bundle (protocol 39, #246): a stored row
+// with an ML-KEM key. A version 1 row (no ML-KEM key) counts as no bundle, in UserSummary's
+// hasEncryptionKey and in ServerUserKeys alike (post-quantum design 4.3, PQ1). Built as
+// DATABASE_HAS_ENCRYPTION_KEY_OPEN_SQL + ACCOUNT + DATABASE_HAS_ENCRYPTION_KEY_CLOSE_SQL; its
+// alias is hk.
+DATABASE_HAS_ENCRYPTION_KEY_OPEN_SQL ::
+	"EXISTS (SELECT 1 FROM user_encryption_keys hk WHERE hk.user_id = "
+DATABASE_HAS_ENCRYPTION_KEY_CLOSE_SQL :: " AND hk.kem_public_key IS NOT NULL)"
 
 // The user IDs a stored room log entry names, read from its bytes (alias ka_e;
 // common/e2ee.odin, "RoomLogEntry, format 1", integers little-endian; PostgreSQL's get_byte
@@ -113,16 +130,19 @@ DATABASE_FETCH_USER_KEYS_VISIBLE_SQL ::
 
 // The bundles of the accounts in $2 (a bigint array literal) that the requester $1 may see
 // (DATABASE_FETCH_USER_KEYS_VISIBLE_SQL), one row per requested ID in the order asked. An
-// account without an identity key or a bundle, an ID with no account, and (protocol 25, D17,
-// #103) an account the requester may not see all come back with NULL key columns, so the
-// answer lists them alike in missingUserIds.
+// account without an identity key or a bundle, an ID with no account, (protocol 25, D17, #103)
+// an account the requester may not see, and (protocol 39, #246) an account whose stored bundle
+// is version 1 (no ML-KEM key) all come back with NULL key columns, so the answer lists them
+// alike in missingUserIds.
 DATABASE_FETCH_USER_KEYS_SQL ::
 	"WITH viewer AS (SELECT " + DATABASE_ACTOR_APPROVES_REGISTRATIONS_SQL + " AS sees_all) " +
 	"SELECT r.id::text, encode(u.public_key, 'hex'), encode(k.encryption_public_key, 'hex'), " +
-	"k.created_at_unix::text, encode(k.signature, 'hex') " +
+	"k.created_at_unix::text, encode(k.signature, 'hex'), k.kem_algorithm::text, " +
+	"encode(k.kem_public_key, 'hex') " +
 	"FROM unnest($2::bigint[]) WITH ORDINALITY AS r(id, position) CROSS JOIN viewer v " +
 	"LEFT JOIN users u ON u.id = r.id AND " + DATABASE_FETCH_USER_KEYS_VISIBLE_SQL + " " +
 	"LEFT JOIN user_encryption_keys k ON k.user_id = u.id AND u.public_key IS NOT NULL " +
+	"AND k.kem_public_key IS NOT NULL " +
 	"ORDER BY r.position"
 
 // #190: $1 an account whose bundle changed, $2 candidates (bigint array): those that may fetch
@@ -161,8 +181,9 @@ databaseGetIdentityPublicKey :: proc(
 	return key
 }
 
-// Reads a bundle from columns identity, encryption key, createdAt, signature starting at first.
-// False when any of them is missing or malformed.
+// Reads a bundle from columns identity, encryption key, createdAt, signature, ML-KEM algorithm
+// and ML-KEM key starting at first. False when any of them is missing or malformed, a version 1
+// row (no ML-KEM key) included.
 @(private = "file")
 databaseGetUserKeyBundle :: proc(
 	result: pg.Result,
@@ -177,14 +198,19 @@ databaseGetUserKeyBundle :: proc(
 		userId = userID,
 	}
 	createdAt, createdAtOK := databaseGetInt(result, row, first + 2)
+	algorithm, algorithmOK := databaseGetInt(result, row, first + 4)
 	if !databaseGetHexBytes(result, row, first, bundle.identityPublicKey[:]) ||
 	   !databaseGetHexBytes(result, row, first + 1, bundle.encryptionPublicKey[:]) ||
 	   !createdAtOK ||
 	   createdAt < 0 ||
-	   !databaseGetHexBytes(result, row, first + 3, bundle.signature[:]) {
+	   !databaseGetHexBytes(result, row, first + 3, bundle.signature[:]) ||
+	   !algorithmOK ||
+	   algorithm != int(common.KEMAlgorithm.MLKEM768) ||
+	   !databaseGetHexBytes(result, row, first + 5, bundle.kemPublicKey[:]) {
 		return {}, false
 	}
 	bundle.createdAt = u64(createdAt)
+	bundle.kemAlgorithm = .MLKEM768
 	return bundle, true
 }
 
@@ -206,11 +232,20 @@ databaseExecutePublishEncryptionKey :: proc(
 	defer delete(signatureHex)
 	signatureParam := strings.clone_to_cstring(signatureHex)
 	defer delete(signatureParam)
+	algorithmParam := fmt.caprintf("%d", int(request.kemAlgorithm))
+	defer delete(algorithmParam)
+	kemKey := request.kemPublicKey
+	kemKeyHex := common.encodeBytesToHex(kemKey[:])
+	defer delete(kemKeyHex)
+	kemKeyParam := strings.clone_to_cstring(kemKeyHex)
+	defer delete(kemKeyParam)
 	params := [?][^]byte {
 		transmute([^]byte)userParam,
 		transmute([^]byte)keyParam,
 		transmute([^]byte)createdAtParam,
 		transmute([^]byte)signatureParam,
+		transmute([^]byte)algorithmParam,
+		transmute([^]byte)kemKeyParam,
 	}
 	result := databaseExecParams(conn, DATABASE_PUBLISH_ENCRYPTION_KEY_SQL, params[:])
 	if result == nil {

@@ -51,13 +51,7 @@ roomSignatureTestPeer :: proc(userID: int) -> RoomSignatureTestPeer {
 	keyPair, bundle, keyOK := Config_encryptionKey(peer.config)
 	common.EncryptionKeyPair_wipe(&keyPair)
 	assert(keyOK, "expected the peer's bundle")
-	peer.bundle = common.UserKeyBundle {
-		userId              = userID,
-		identityPublicKey   = bundle.identityPublicKey,
-		encryptionPublicKey = bundle.encryptionPublicKey,
-		createdAt           = bundle.createdAt,
-		signature           = bundle.signature,
-	}
+	peer.bundle = common.UserKeyBundle_fromEncryptionKeyBundle(bundle, userID)
 	return peer
 }
 

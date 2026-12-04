@@ -133,13 +133,7 @@ roomLogTestBundle :: proc(state: ^State, userID: int) -> common.UserKeyBundle {
 	keyPair, bundle, ok := Config_encryptionKey(state.config)
 	common.EncryptionKeyPair_wipe(&keyPair)
 	assert(ok, "expected the test profile to have an encryption key")
-	return common.UserKeyBundle {
-		userId = userID,
-		identityPublicKey = bundle.identityPublicKey,
-		encryptionPublicKey = bundle.encryptionPublicKey,
-		createdAt = bundle.createdAt,
-		signature = bundle.signature,
-	}
+	return common.UserKeyBundle_fromEncryptionKeyBundle(bundle, userID)
 }
 
 // Pins every bundle in state (as the server's ServerUserKeys answer would).

@@ -636,10 +636,13 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// AdminAction.SetVideoSettings and ServerAuthSuccess.video); 37 added the server's video
 	// load for admins (#237: ClientAdminVideoLoad and ServerAdminVideoLoad with VideoLoad); 38
 	// made the transport handshake hybrid (#245: transport v5, ClientHello.clientKemPublicKey,
-	// ServerHello.serverKemCiphertext and both in ServerHelloProof and ClientAuthProof).
+	// ServerHello.serverKemCiphertext and both in ServerHelloProof and ClientAuthProof); 39
+	// added the encryption key bundle v2 (#246: kemAlgorithm and kemPublicKey on
+	// ClientPublishEncryptionKeyPayload and UserKeyBundle, signed under
+	// "haychat-e2ee-encryption-key-v2").
 	assert(
-		protocolVersion == 38,
-		fmt.tprintf("expected protocol version 38 for transport v5, got %d", protocolVersion),
+		protocolVersion == 39,
+		fmt.tprintf("expected protocol version 39 for the key bundle v2, got %d", protocolVersion),
 	)
 }
 
@@ -1010,6 +1013,11 @@ protocolTestBundle :: proc(userID: int) -> UserKeyBundle {
 	for index in 0 ..< len(bundle.signature) {
 		bundle.signature[index] = u8(200 + index + userID)
 	}
+	// Protocol 39: the version 2 fields.
+	bundle.kemAlgorithm = .MLKEM768
+	for index in 0 ..< len(bundle.kemPublicKey) {
+		bundle.kemPublicKey[index] = u8(index * 3 + userID)
+	}
 	return bundle
 }
 
@@ -1023,16 +1031,25 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			encryptionPublicKey = bundle.encryptionPublicKey,
 			createdAt           = bundle.createdAt,
 			signature           = bundle.signature,
+			kemAlgorithm        = bundle.kemAlgorithm,
+			kemPublicKey        = bundle.kemPublicKey,
 		}
 		encoded, err := cbor.marshal(original)
 		assert(err == nil, "expected ClientPublishEncryptionKeyPayload encoding to succeed")
 		defer delete(encoded)
 		decoded: ClientPublishEncryptionKeyPayload
 		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected publish decoding")
-		assert(decoded == original, fmt.tprintf("expected %v, got %v", original, decoded))
-		// 32 and 64 bytes as byte strings, not arrays of numbers.
 		assert(
-			len(encoded) < 32 + 64 + 64,
+			decoded.encryptionPublicKey == original.encryptionPublicKey &&
+			decoded.createdAt == original.createdAt &&
+			decoded.signature == original.signature &&
+			decoded.kemAlgorithm == .MLKEM768 &&
+			decoded.kemPublicKey == original.kemPublicKey,
+			"expected every publish field to survive",
+		)
+		// 32, 64 and 1184 bytes as byte strings, not arrays of numbers.
+		assert(
+			len(encoded) < 32 + 64 + KEM_PUBLIC_KEY_SIZE + 96,
 			fmt.tprintf("expected the keys as byte strings, got %d bytes", len(encoded)),
 		)
 	}
@@ -1082,7 +1099,7 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 		defer delete(encoded)
 		decoded: ServerUserKeyChangedPayload
 		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected key changed decoding")
-		assert(decoded.bundle == bundle, fmt.tprintf("expected %v, got %v", bundle, decoded))
+		assert(decoded.bundle == bundle, "expected the changed bundle to survive")
 	}
 	{
 		original := UserSummary {
@@ -1112,7 +1129,9 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 		converted.identityPublicKey == bundle.identityPublicKey &&
 		converted.encryptionPublicKey == bundle.encryptionPublicKey &&
 		converted.createdAt == bundle.createdAt &&
-		converted.signature == bundle.signature,
+		converted.signature == bundle.signature &&
+		converted.kemAlgorithm == bundle.kemAlgorithm &&
+		converted.kemPublicKey == bundle.kemPublicKey,
 		"expected the conversion to keep every field",
 	)
 }

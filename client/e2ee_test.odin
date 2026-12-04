@@ -1,6 +1,7 @@
 package client
 
 import "../common"
+import "core:crypto/mlkem"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -89,20 +90,57 @@ e2eeTestPeer :: proc(userID: int) -> E2EETestPeer {
 	return E2EETestPeer{userID = userID, privateKey = privateKey, publicKey = publicKey}
 }
 
-// A signed bundle for peer with a fresh encryption key.
+// A signed version 2 bundle for peer with a fresh encryption key and ML-KEM key.
 @(private = "file")
 e2eeTestBundle :: proc(peer: E2EETestPeer, createdAt: u64 = 1_700_000_000) -> common.UserKeyBundle {
 	keyPair, keyOK := common.generateEncryptionKeyPair()
 	assert(keyOK, "expected an encryption key pair")
 	defer common.EncryptionKeyPair_wipe(&keyPair)
-	bundle, signOK := common.signEncryptionKeyBundle(peer.privateKey, keyPair.publicKey, createdAt)
-	assert(signOK, "expected the bundle to be signed")
+	return e2eeTestBundleWith(peer, keyPair.publicKey, e2eeTestKEMSeed(), createdAt)
+}
+
+@(private = "file")
+e2eeTestKEMSeed :: proc() -> common.KEMSeedBytes {
+	seed, ok := common.generateKEMSeed()
+	assert(ok, "expected an ML-KEM seed")
+	return seed
+}
+
+// A signed version 2 bundle for peer with the given keys.
+@(private = "file")
+e2eeTestBundleWith :: proc(
+	peer: E2EETestPeer,
+	encryptionPublicKey: common.EncryptionPublicKeyBytes,
+	kemSeed: common.KEMSeedBytes,
+	createdAt: u64,
+) -> common.UserKeyBundle {
+	bundle, signErr := common.signEncryptionKeyBundleFromSeed(
+		peer.privateKey,
+		encryptionPublicKey,
+		kemSeed,
+		createdAt,
+	)
+	assert(signErr == .None, fmt.tprintf("expected the bundle to be signed, got %v", signErr))
 	return common.UserKeyBundle {
 		userId = peer.userID,
 		identityPublicKey = bundle.identityPublicKey,
 		encryptionPublicKey = bundle.encryptionPublicKey,
 		createdAt = bundle.createdAt,
 		signature = bundle.signature,
+		kemAlgorithm = bundle.kemAlgorithm,
+		kemPublicKey = bundle.kemPublicKey,
+	}
+}
+
+// A version 1 pin (key store format 4: no ML-KEM digest) of bundle's keys.
+@(private = "file")
+e2eeTestV1Pin :: proc(bundle: common.UserKeyBundle, createdAt: u64) -> KeyPin {
+	return KeyPin {
+		userID = bundle.userId,
+		identityPublicKey = bundle.identityPublicKey,
+		encryptionPublicKey = bundle.encryptionPublicKey,
+		createdAt = createdAt,
+		firstSeen = 1_731_600_000,
 	}
 }
 
@@ -196,7 +234,7 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 	assert(ok, "expected the store to encode")
 	defer delete(data)
 	assert(
-		strings.contains(string(data), `"format": 4`) &&
+		strings.contains(string(data), `"format": 5`) &&
 		strings.contains(string(data), `"log_head_hash"`) &&
 		strings.contains(string(data), `"users"`) &&
 		strings.contains(string(data), `"rooms"`) &&
@@ -228,7 +266,7 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 	// A format 1 file (E1) loads as is and stays writable.
 	formatOne, _ := strings.replace(
 		string(data),
-		`"format": 4`,
+		`"format": 5`,
 		`"format": 1`,
 		1,
 		context.temp_allocator,
@@ -243,7 +281,7 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 	// A store for another server key, a newer format, bad JSON, and a damaged entry are all
 	// used read-only and never written back.
 	text := string(data)
-	newer, _ := strings.replace(text, `"format": 4`, `"format": 5`, 1, context.temp_allocator)
+	newer, _ := strings.replace(text, `"format": 5`, `"format": 6`, 1, context.temp_allocator)
 	badRoom, _ := strings.replace(
 		text,
 		`"room_id": 7`,
@@ -360,6 +398,8 @@ testBundleVerdictsFollowTheTrustRules :: proc(t: ^testing.T) {
 		identityPublicKey   = bob.publicKey,
 		encryptionPublicKey = first.encryptionPublicKey,
 		createdAt           = first.createdAt,
+		kemAlgorithm        = .MLKEM768,
+		kemDigest           = common.kemPublicKeyDigest(first.kemPublicKey),
 	}
 	tampered := first
 	tampered.createdAt += 1
@@ -367,6 +407,34 @@ testBundleVerdictsFollowTheTrustRules :: proc(t: ^testing.T) {
 	smallOrder.encryptionPublicKey = {}
 	noIdentity := first
 	noIdentity.identityPublicKey = {}
+	// Protocol 39: a version 1 pin of the same keys, and bundles that differ only in the ML-KEM
+	// key.
+	v1Pin := e2eeTestV1Pin(first, 90)
+	sameX25519 :: proc(
+		peer: E2EETestPeer,
+		bundle: common.UserKeyBundle,
+		at: u64,
+	) -> common.UserKeyBundle {
+		return e2eeTestBundleWith(peer, bundle.encryptionPublicKey, e2eeTestKEMSeed(), at)
+	}
+	otherKEMSame := sameX25519(bob, first, first.createdAt)
+	otherKEMOlder := sameX25519(bob, first, 50)
+	otherKEMNewer := sameX25519(bob, first, 200)
+	// A version 1 bundle (signed by bob, no ML-KEM key) offered for a version 2 pin.
+	downgrade := first
+	{
+		keyPair, keyOK := common.generateEncryptionKeyPair()
+		assert(keyOK, "expected an encryption key pair")
+		v1, v1OK := common.signEncryptionKeyBundleV1(bob.privateKey, keyPair.publicKey, 300)
+		assert(v1OK, "expected a version 1 bundle")
+		downgrade = common.UserKeyBundle {
+			userId              = E2EE_TEST_BOB,
+			identityPublicKey   = v1.identityPublicKey,
+			encryptionPublicKey = v1.encryptionPublicKey,
+			createdAt           = v1.createdAt,
+			signature           = v1.signature,
+		}
+	}
 	Case :: struct {
 		label:     string,
 		pin:       Maybe(KeyPin),
@@ -389,14 +457,214 @@ testBundleVerdictsFollowTheTrustRules :: proc(t: ^testing.T) {
 		{"a bad signature on first use", nil, bob.publicKey, tampered, .Invalid},
 		{"a small-order key", nil, bob.publicKey, smallOrder, .Invalid},
 		{"no identity key", nil, {}, noIdentity, .Invalid},
+		{"a version 1 pin's keys with ML-KEM, newer", v1Pin, bob.publicKey, first, .KEMKeyAdded},
+		{"a version 1 pin's keys with ML-KEM, not newer", e2eeTestV1Pin(first, 100),
+			bob.publicKey, first, .Rollback},
+		{"a version 1 pin and a newer X25519 key", v1Pin, bob.publicKey,
+			e2eeTestBundle(bob, 200), .NewEncryptionKey},
+		{"another ML-KEM key, same createdAt", pin, bob.publicKey, otherKEMSame, .Rollback},
+		{"another ML-KEM key, older", pin, bob.publicKey, otherKEMOlder, .Rollback},
+		{"another ML-KEM key, newer", pin, bob.publicKey, otherKEMNewer, .NewEncryptionKey},
+		{"a version 1 bundle for a version 2 pin", pin, bob.publicKey, downgrade, .Invalid},
+		{"a version 1 bundle for a version 1 pin", v1Pin, bob.publicKey, downgrade, .Invalid},
 	}
 	for testCase in cases {
-		verdict := e2eeEvaluateBundle(testCase.pin, testCase.directory, testCase.bundle)
+		bundle := testCase.bundle
+		pinCopy, hasPin := testCase.pin.?
+		verdict := e2eeEvaluateBundle(hasPin ? &pinCopy : nil, testCase.directory, &bundle)
 		assert(
 			verdict == testCase.verdict,
 			fmt.tprintf("expected %s to be %v, got %v", testCase.label, testCase.verdict, verdict),
 		)
 	}
+}
+
+// Protocol 39 (#246): a format 4 store's version 1 pin is upgraded by a version 2 bundle of the
+// same keys without a notice, keeps verified and its safety number, and is saved as format 5
+// with the ML-KEM digest; the key itself stays in memory only.
+@(test)
+testE2EEUpgradesAVersion1PinWithoutANotice :: proc(t: ^testing.T) {
+	_ = t
+	e2eeTestBridgesBegin()
+	defer e2eeTestBridgesEnd()
+	bob := e2eeTestPeer(E2EE_TEST_BOB)
+	carol := e2eeTestPeer(E2EE_TEST_CAROL)
+	state := e2eeTestState(bob, carol)
+	defer State_deinit(&state)
+
+	upgraded := e2eeTestBundle(bob, 1_700_000_100)
+	e2ee := State_e2eeServer(&state, E2EE_TEST_SERVER)
+	hex :: proc(bytes: []u8) -> string {
+		context.allocator = context.temp_allocator
+		return common.encodeBytesToHex(bytes)
+	}
+	formatFour := fmt.tprintf(
+		`{{"format": 4, "server_public_key": "%s", "users": [{{"user_id": %d, ` +
+		`"identity_public_key": "%s", "encryption_public_key": "%s", ` +
+		`"encryption_key_created_at": 1700000000, "verified": true, "first_seen": 1}}]}}`,
+		hex(e2ee.store.serverPublicKey[:]),
+		E2EE_TEST_BOB,
+		hex(bob.publicKey[:]),
+		hex(upgraded.encryptionPublicKey[:]),
+	)
+	serverKey := e2ee.store.serverPublicKey
+	KeyStore_deinit(&e2ee.store)
+	e2ee.store = keyStoreParse(transmute([]u8)formatFour, serverKey)
+	assert(
+		e2ee.store.writable && len(e2ee.store.pins) == 1,
+		fmt.tprintf("expected a format 4 store to load writable, got %q", e2ee.store.loadError),
+	)
+	pin, _ := KeyStore_pin(&e2ee.store, E2EE_TEST_BOB)
+	assert(!KeyPin_hasKEM(pin^) && pin.verified, "expected a verified version 1 pin")
+	// Saved again as format 5, a version 1 pin writes no ML-KEM fields.
+	v1Data, v1OK := keyStoreEncode(e2ee.store)
+	assert(v1OK, "expected the store with a version 1 pin to encode")
+	assert(
+		strings.contains(string(v1Data), `"format": 5`) &&
+		!strings.contains(string(v1Data), "kem_"),
+		fmt.tprintf("expected a version 1 pin without ML-KEM fields, got %s", string(v1Data)),
+	)
+	delete(v1Data)
+	safetyBefore, safetyOK := State_e2eeSafetyNumber(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
+	assert(safetyOK, "expected a safety number for the version 1 pin")
+	_, before := State_e2eePeerKEMKey(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
+	assert(before == .NoKEMKey, fmt.tprintf("expected NoKEMKey for a v1 pin, got %v", before))
+
+	e2eeTestReceive(&state, {upgraded})
+	info := e2eeTestInfo(&state, E2EE_TEST_BOB)
+	assert(
+		info.state == .Verified && info.notice == .None && info.canEncrypt,
+		fmt.tprintf("expected the upgrade to keep the pin verified without a notice, got %v",
+			info.state),
+	)
+	assert(
+		info.kemAlgorithm == .MLKEM768 && info.kemKeyLoaded && info.createdAt == upgraded.createdAt,
+		"expected the pin to hold the ML-KEM key now",
+	)
+	key, status := State_e2eePeerKEMKey(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
+	encoded: common.KEMPublicKeyBytes
+	if key != nil {
+		mlkem.encapsulation_key_bytes(key, encoded[:])
+	}
+	assert(
+		status == .Loaded && encoded == upgraded.kemPublicKey,
+		fmt.tprintf("expected bob's ML-KEM key loaded, got %v", status),
+	)
+	safetyAfter, _ := State_e2eeSafetyNumber(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
+	assert(safetyAfter == safetyBefore, "expected the safety number unchanged")
+
+	// Saved as format 5 with the digest, never the key.
+	data, ok := keyStoreEncode(e2ee.store)
+	assert(ok, "expected the store to encode")
+	defer delete(data)
+	digest := common.kemPublicKeyDigest(upgraded.kemPublicKey)
+	keyHex := common.encodeBytesToHex(upgraded.kemPublicKey[:])
+	defer delete(keyHex)
+	assert(
+		strings.contains(string(data), `"format": 5`) &&
+		strings.contains(string(data), `"kem_algorithm": 1`) &&
+		strings.contains(string(data), fmt.tprintf(`"kem_public_key_sha256": "%s"`,
+			hex(digest[:]))) &&
+		!strings.contains(string(data), keyHex),
+		"expected format 5 with the ML-KEM digest and without the key",
+	)
+	// Loaded again (a restart): the digest is back, the key is not in memory.
+	reloaded := keyStoreParse(data, serverKey)
+	defer KeyStore_deinit(&reloaded)
+	assert(
+		reloaded.writable &&
+		len(reloaded.pins) == 1 &&
+		reloaded.pins[0].kemAlgorithm == .MLKEM768 &&
+		reloaded.pins[0].kemDigest == digest &&
+		!reloaded.pins[0].kemKeyLoaded,
+		"expected the digest reloaded and no key in memory",
+	)
+	// A format 5 entry with half of the ML-KEM fields, or an unknown algorithm, is damaged.
+	noDigest, _ := strings.replace(string(data), `"kem_public_key_sha256"`, `"other"`, 1,
+		context.temp_allocator)
+	unknown, _ := strings.replace(string(data), `"kem_algorithm": 1`, `"kem_algorithm": 2`, 1,
+		context.temp_allocator)
+	for damaged in ([?]string{noDigest, unknown}) {
+		readOnly := keyStoreParse(transmute([]u8)damaged, serverKey)
+		defer KeyStore_deinit(&readOnly)
+		assert(
+			!readOnly.writable && len(readOnly.pins) == 0,
+			"expected a damaged ML-KEM entry to make the store read-only",
+		)
+	}
+}
+
+// After a restart the pins hold only digests: State_e2eePeerKEMKey reports NotLoaded and
+// fetches (batched), a bundle whose key hashes to the digest fills it, and one with another
+// ML-KEM key that is not newer is refused and loads nothing.
+@(test)
+testE2EELoadsPinnedKEMKeysOnlyByDigest :: proc(t: ^testing.T) {
+	_ = t
+	e2eeTestBridgesBegin()
+	defer e2eeTestBridgesEnd()
+	bob := e2eeTestPeer(E2EE_TEST_BOB)
+	carol := e2eeTestPeer(E2EE_TEST_CAROL)
+	state := e2eeTestState(bob, carol)
+	defer State_deinit(&state)
+
+	bobBundle := e2eeTestBundle(bob, 1_700_000_000)
+	carolBundle := e2eeTestBundle(carol, 1_700_000_000)
+	e2eeTestReceive(&state, {bobBundle, carolBundle})
+	e2ee := State_e2eeServer(&state, E2EE_TEST_SERVER)
+	for &pin in e2ee.store.pins {
+		assert(pin.kemKeyLoaded, "expected first use to load the ML-KEM key")
+		// What a restart leaves: the digest only.
+		pin.kemKeyLoaded = false
+		pin.kemKey = {}
+	}
+	e2eeTestFetchesClear()
+
+	both := [?]int{E2EE_TEST_BOB, E2EE_TEST_CAROL, 99}
+	assert(
+		State_e2eeRequestPeerKEMKeys(&state, E2EE_TEST_SERVER, both[:]) == 2,
+		"expected two keys not loaded (99 has no pin)",
+	)
+	assert(
+		len(e2eeTestFetches) == 1 &&
+		len(e2eeTestFetches[0]) == 2 &&
+		e2eeTestFetches[0][0] == E2EE_TEST_BOB &&
+		e2eeTestFetches[0][1] == E2EE_TEST_CAROL,
+		fmt.tprintf("expected one fetch for bob and carol, got %v", e2eeTestFetches),
+	)
+	key, status := State_e2eePeerKEMKey(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
+	assert(key == nil && status == .NotLoaded, fmt.tprintf("expected NotLoaded, got %v", status))
+	assert(len(e2eeTestFetches) == 1, "expected no second fetch while one is on its way")
+	_, noPin := State_e2eePeerKEMKey(&state, E2EE_TEST_SERVER, 99)
+	assert(noPin == .NoPin, fmt.tprintf("expected NoPin for an unpinned user, got %v", noPin))
+
+	// The server answers bob with another ML-KEM key under the same createdAt: refused.
+	swapped := e2eeTestBundleWith(
+		bob,
+		bobBundle.encryptionPublicKey,
+		e2eeTestKEMSeed(),
+		bobBundle.createdAt,
+	)
+	e2eeTestReceive(&state, {swapped, carolBundle})
+	info := e2eeTestInfo(&state, E2EE_TEST_BOB)
+	assert(
+		info.state == .InvalidKey && !info.canEncrypt && !info.kemKeyLoaded,
+		fmt.tprintf("expected another ML-KEM key refused, got %v", info.state),
+	)
+	_, carolStatus := State_e2eePeerKEMKey(&state, E2EE_TEST_SERVER, E2EE_TEST_CAROL)
+	assert(carolStatus == .Loaded, "expected carol's key loaded from her pinned bundle")
+
+	// The pinned bundle loads bob's key.
+	e2eeTestReceive(&state, {bobBundle})
+	key, status = State_e2eePeerKEMKey(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
+	encoded: common.KEMPublicKeyBytes
+	if key != nil {
+		mlkem.encapsulation_key_bytes(key, encoded[:])
+	}
+	assert(
+		status == .Loaded && encoded == bobBundle.kemPublicKey,
+		fmt.tprintf("expected bob's pinned ML-KEM key loaded, got %v", status),
+	)
+	assert(e2eeTestInfo(&state, E2EE_TEST_BOB).canEncrypt, "expected bob usable again")
 }
 
 // Connected publishes this profile's bundle once per session and fetches every pinned user.

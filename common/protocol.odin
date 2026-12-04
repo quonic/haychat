@@ -9,7 +9,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 38
+protocolVersion: ProtocolVersion = 39
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -2156,18 +2156,23 @@ ServerSessionEndedPayload :: struct {
 }
 
 // Account encryption keys (protocol 16, e2ee-design.md 2.2, 3.1-3.4). The bundle's signed bytes
-// are makeEncryptionKeyBundleSignedBytes in e2ee.odin; every key is a fixed-size CBOR byte
-// string.
+// are makeEncryptionKeyBundleV2SignedBytes in e2ee.odin (version 2 since protocol 39,
+// docs/plan/2026-12-04-post-quantum.md 4.2: an ML-KEM-768 key next to the X25519 key); every
+// key is a fixed-size CBOR byte string.
 
 // ClientPublishEncryptionKey: this profile's encryption key bundle, sent once per session after
 // ServerAuthSuccess. The server verifies the signature against the session's identity key and
 // stores it in user_encryption_keys: an identical bundle is a no-op, a different valid one
 // replaces it and every authenticated session gets ServerUserKeyChanged. A bundle that does not
-// verify is refused with ServerProtocolError ENCRYPTION_KEY_INVALID_MESSAGE.
+// verify is refused with ServerProtocolError ENCRYPTION_KEY_INVALID_MESSAGE, and so (protocol
+// 39) is a bundle whose kemAlgorithm is not MLKEM768 or whose ML-KEM key fails its encoding
+// check.
 ClientPublishEncryptionKeyPayload :: struct {
 	encryptionPublicKey: EncryptionPublicKeyBytes,
 	createdAt:           u64, // Unix seconds
 	signature:           SignatureBytes,
+	kemAlgorithm:        KEMAlgorithm, // protocol 39: MLKEM768
+	kemPublicKey:        KEMPublicKeyBytes, // protocol 39: the ML-KEM-768 encapsulation key
 }
 
 // ClientFetchUserKeys: 1..USER_KEYS_FETCH_MAX positive, distinct account IDs. userIds is owned
@@ -2178,17 +2183,21 @@ ClientFetchUserKeysPayload :: struct {
 }
 
 // One account's bundle. identityPublicKey is the account's identity key (users.public_key),
-// which the signature must verify against; the client also compares it with its pin.
+// which the signature must verify against; the client also compares it with its pin. Always a
+// version 2 bundle since protocol 39 (kemAlgorithm MLKEM768 and its key).
 UserKeyBundle :: struct {
 	userId:              int,
 	identityPublicKey:   IdentityPublicKeyBytes,
 	encryptionPublicKey: EncryptionPublicKeyBytes,
 	createdAt:           u64,
 	signature:           SignatureBytes,
+	kemAlgorithm:        KEMAlgorithm,
+	kemPublicKey:        KEMPublicKeyBytes,
 }
 
 // ServerUserKeys: the bundles of the requested accounts that have one, and missingUserIds, the
-// requested accounts that have none (unknown accounts included), so the client can tell "not
+// requested accounts that have none (unknown accounts included; since protocol 39 also accounts
+// whose stored bundle is version 1, without an ML-KEM key), so the client can tell "not
 // set up yet" and "the server is not providing it" (design 4.6) from an answer that is still
 // on its way. Both arrays are owned once decoded (ServerUserKeysPayload_deinit).
 ServerUserKeysPayload :: struct {
@@ -2222,6 +2231,24 @@ UserKeyBundle_toEncryptionKeyBundle :: proc(bundle: UserKeyBundle) -> Encryption
 	return EncryptionKeyBundle {
 		identityPublicKey = bundle.identityPublicKey,
 		encryptionPublicKey = bundle.encryptionPublicKey,
+		kemAlgorithm = bundle.kemAlgorithm,
+		kemPublicKey = bundle.kemPublicKey,
+		createdAt = bundle.createdAt,
+		signature = bundle.signature,
+	}
+}
+
+// A signed bundle as ServerUserKeys carries it for userID.
+UserKeyBundle_fromEncryptionKeyBundle :: proc(
+	bundle: EncryptionKeyBundle,
+	userID: int,
+) -> UserKeyBundle {
+	return UserKeyBundle {
+		userId = userID,
+		identityPublicKey = bundle.identityPublicKey,
+		encryptionPublicKey = bundle.encryptionPublicKey,
+		kemAlgorithm = bundle.kemAlgorithm,
+		kemPublicKey = bundle.kemPublicKey,
 		createdAt = bundle.createdAt,
 		signature = bundle.signature,
 	}
@@ -2598,6 +2625,8 @@ DatabasePublishEncryptionKeyRequest :: struct {
 	encryptionPublicKey: EncryptionPublicKeyBytes,
 	createdAt:           u64,
 	signature:           SignatureBytes,
+	kemAlgorithm:        KEMAlgorithm,
+	kemPublicKey:        KEMPublicKeyBytes,
 }
 
 // Reads the bundles of userIds (owned), at most USER_KEYS_FETCH_MAX of them, that

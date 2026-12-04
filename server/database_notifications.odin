@@ -380,8 +380,8 @@ DATABASE_RESTRICTED_CHANGES_SQL ::
 	"WITH target AS (SELECT u.id, u.nickname, u.nickname_locked, " +
 	"u.banned_at IS NOT NULL AS banned, u.restricted, " +
 	"COALESCE(encode(u.public_key, 'hex'), '') AS public_key_hex, " +
-	"(u.public_key IS NOT NULL AND EXISTS (SELECT 1 FROM user_encryption_keys k " +
-	"WHERE k.user_id = u.id)) AS has_key, " +
+	"(u.public_key IS NOT NULL AND " + DATABASE_HAS_ENCRYPTION_KEY_OPEN_SQL + "u.id" +
+	DATABASE_HAS_ENCRYPTION_KEY_CLOSE_SQL + ") AS has_key, " +
 	"EXISTS (SELECT 1 FROM user_server_roles usr JOIN server_roles sr ON sr.id = usr.role_id " +
 	"WHERE usr.user_id = u.id AND sr.name = 'admin') AS is_admin, " +
 	"COALESCE((SELECT string_agg(usr.role_id::text, ',' ORDER BY usr.role_id) " +

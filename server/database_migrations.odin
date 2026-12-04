@@ -1338,6 +1338,35 @@ DATABASE_VIDEO_SETTINGS_CHECKS ::
 	"('server_settings_video_streams_check', 'server_settings_video_total_kbps_check', " +
 	"'server_settings_video_camera_check', 'server_settings_video_screen_check')))"
 
+// Migration 21 (encryption key bundle v2, protocol 39, #246, post-quantum design 4.3).
+//
+// - user_encryption_keys gains kem_algorithm SMALLINT NULL and kem_public_key BYTEA NULL: the
+//   bundle's ML-KEM algorithm (1, ML-KEM-768) and its public key (1184 bytes for algorithm 1).
+//   user_encryption_keys_kem_check holds both or neither, the algorithm known and the key its
+//   size (the NOT NULL tests matter: a check that comes out NULL, as `NULL = 1` does, passes).
+//   Existing rows keep NULL in both: they are version 1 bundles, which the server reports as
+//   no bundle until the account's client publishes a version 2 one.
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_21_ENCRYPTION_KEY_BUNDLE_V2_SQL ::
+	"ALTER TABLE user_encryption_keys " +
+	"ADD COLUMN kem_algorithm SMALLINT NULL, " +
+	"ADD COLUMN kem_public_key BYTEA NULL, " +
+	"ADD CONSTRAINT user_encryption_keys_kem_check " +
+	"CHECK ((kem_algorithm IS NULL AND kem_public_key IS NULL) OR " +
+	"(kem_algorithm IS NOT NULL AND kem_public_key IS NOT NULL AND " +
+	"kem_algorithm = 1 AND octet_length(kem_public_key) = 1184));"
+
+// What migration 21 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_ENCRYPTION_KEY_BUNDLE_V2_CHECKS ::
+	"('user encryption keys kem columns', (SELECT count(*) = 2 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'user_encryption_keys' " +
+	"AND is_nullable = 'YES' AND ((column_name = 'kem_algorithm' AND data_type = 'smallint') " +
+	"OR (column_name = 'kem_public_key' AND data_type = 'bytea')))), " +
+	"('user encryption keys kem check', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('user_encryption_keys') AND contype = 'c' " +
+	"AND conname = 'user_encryption_keys_kem_check'))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -1454,6 +1483,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		name = "video settings",
 		sql = DATABASE_MIGRATION_20_VIDEO_SETTINGS_SQL,
 		checks = DATABASE_VIDEO_SETTINGS_CHECKS,
+	},
+	{
+		version = 21,
+		name = "encryption key bundle v2",
+		sql = DATABASE_MIGRATION_21_ENCRYPTION_KEY_BUNDLE_V2_SQL,
+		checks = DATABASE_ENCRYPTION_KEY_BUNDLE_V2_CHECKS,
 	},
 }
 
@@ -1593,6 +1628,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_VIDEO_ROOM_PERMISSIONS_CHECKS +
 	", " +
 	DATABASE_VIDEO_SETTINGS_CHECKS +
+	", " +
+	DATABASE_ENCRYPTION_KEY_BUNDLE_V2_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

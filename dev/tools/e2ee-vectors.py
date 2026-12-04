@@ -2,8 +2,8 @@
 """Known-answer vectors for common/e2ee.odin, from an independent implementation.
 
 This rebuilds every layout of docs/plan/e2ee-design.md that common/e2ee_test.odin pins
-(the encryption key bundle, a direct message envelope and its wrap key, the sender chain, a
-sealed room message, a member log Create entry, the plaintext fallback signature, a signed
+(the encryption key bundle, version 1 and 2, a direct message envelope and its wrap key, the
+sender chain, a sealed room message, a member log Create entry, the plaintext fallback signature, a signed
 plaintext room message, the safety number, a RoomKeyForward envelope, and, for encrypted voice,
 a VoiceKey envelope and a sealed voice payload; for attachments (protocol 27) the v2 plaintext
 signatures, the sealed plaintext with an "attachments" array, Padme and the encrypted file
@@ -185,6 +185,26 @@ def bundle_vector():
         b"haychat-e2ee-encryption-key-v1" + ALICE_PUBLIC + ALICE_ENCRYPTION_PUBLIC + u64(CREATED_AT)
     )
     show("KAT_BUNDLE_SIGNATURE", ALICE_PRIVATE.sign(signed))
+
+
+# Protocol 39 (post-quantum design 4.2): the bundle with an ML-KEM-768 key. The key is a fixed
+# pattern that passes FIPS 203's encoding check (every 12-bit coefficient below 3329) followed
+# by a 32-byte rho, so the vector needs no ML-KEM implementation: only its bytes are signed.
+def test_kem_public_key():
+    return bytes(i % 13 for i in range(1152)) + label_bytes("haychat-e2ee-test-kem-rho")
+
+
+def bundle_v2_vector():
+    signed = (
+        b"haychat-e2ee-encryption-key-v2"
+        + ALICE_PUBLIC
+        + ALICE_ENCRYPTION_PUBLIC
+        + bytes([1])
+        + test_kem_public_key()
+        + u64(CREATED_AT)
+    )
+    assert len(signed) == 1287
+    show("KAT_BUNDLE_V2_SIGNATURE", ALICE_PRIVATE.sign(signed))
 
 
 def direct_message_vector():
@@ -634,6 +654,7 @@ def main():
     show("KAT_ALICE_PUBLIC", ALICE_PUBLIC)
     show("KAT_ALICE_ENCRYPTION_PUBLIC", ALICE_ENCRYPTION_PUBLIC)
     bundle_vector()
+    bundle_v2_vector()
     direct_message_vector()
     message_keys = chain_vector()
     room_message_vector(message_keys)

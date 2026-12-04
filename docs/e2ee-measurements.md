@@ -10,7 +10,7 @@ before and after can be compared row by row against the budgets in the design's 
 | Tool | What it measures | How to run it |
 | --- | --- | --- |
 | `common.testCryptoBench` | µs per operation and bytes: the transport handshake's client and server halves, bundle signing and verification, sealing, opening and the server's check of every envelope kind at 2, 10, 50 and 100 wraps, and opening a 50-message direct history page | `HAYCHAT_CRYPTO_BENCH=1 odin test common -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=common.testCryptoBench` |
-| `client.testKeyStoreBench` | Key store save (encode, write, rename), encode alone and load with 100 and 1000 pins, today's format 4 and the projected format 5 (an ML-KEM-768 public key per pin, design 4.4) | `HAYCHAT_CRYPTO_BENCH=1 odin test client -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=client.testKeyStoreBench` |
+| `client.testKeyStoreBench` | Key store save (encode, write, rename), encode alone and load with 100 and 1000 pins. Since Q2 (#246) it runs the real format 5 code: pins without an ML-KEM digest (what a format 4 file holds) and pins with one, plus "Fill", parsing and checking every pin's ML-KEM key against its digest as a sign-in's fetch does (the baseline below projected format 5 with full keys) | `HAYCHAT_CRYPTO_BENCH=1 odin test client -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=client.testKeyStoreBench` |
 | `common.testCryptoSizes` | The exact encoded sizes of the handshake packets, the key bundle and the envelopes. It always runs (in `./check.sh` and CI), so a layout change that grows them fails | `odin test common -define:ODIN_TEST_NAMES=common.testCryptoSizes` |
 | `dev/e2ee-measure.sh` | Live: reconnects, direct messages, an encrypted Full history room, encrypted voice, database sizes (see [testing-harness.md](testing-harness.md#e2ee-measurements)) | `./dev.sh live --e2ee-measure` |
 
@@ -206,7 +206,7 @@ A VoiceKey for 4 recipients is a 624-byte envelope; the rest is the control pack
   datagram, not a protocol change.
 - **Q3 (envelope v2):** SenderKey and VoiceKey envelopes are sealed on the client's UI thread;
   100 wraps take 4.2 ms today, against the 16 ms budget for v2.
-- **Q2 (bundle v2):** see PQ6 above.
+- **Q2 (bundle v2):** see PQ6 above, and [Q2](#q2-key-bundle-v2) below.
 
 ## Q1 (transport v5)
 
@@ -269,3 +269,82 @@ against the same session's v4 run and −0.1 % against the baseline.
 
 The live run's other steps (direct messages, the room, voice) do not use the handshake and are
 not compared here; Q4 measures them again at full size.
+
+## Q2 (key bundle v2)
+
+Branch `pq-bundle` on `pq-baseline` (33a0e4c), protocol 39, migration 21, 2026-12-04 (#246): the
+encryption key bundle carries an ML-KEM-768 public key, and the key store (format 5) pins its
+SHA-256 (PQ6's fallback). Same machine and Odin as the baseline. The bench tests ran on the host,
+this branch and an export of the baseline commit one after the other, at a load average of
+about 4 (other work on the host); the live run used reduced counts
+(`HAYCHAT_E2EE_MEASURE_RECONNECTS=20`, `_DMS=20`, `_MEMBERS=4`, `_VOICE=2`), so only its
+reconnect step compares with the baseline's.
+
+### Crypto bench (Q2)
+
+| Group | Operation | Version | Wraps | Iterations | µs/op | Bytes |
+| --- | --- | --- | --- | --- | --- | --- |
+| bundle | sign | v1 | - | 2000 | 119.0 | 146 |
+| bundle | verify | v1 | - | 2000 | 98.6 | 206 |
+| bundle | sign | v2 | - | 2000 | 126.0 | 1360 |
+| bundle | verify | v2 | - | 2000 | 104.6 | 1420 |
+| bundle | ML-KEM key from seed | v2 | - | 2000 | 36.4 | 64 |
+| bundle | pin ML-KEM key | v2 | - | 2000 | 6.3 | 1184 |
+
+The baseline export in the same session: sign v1 121.0 µs, verify v1 97.0 µs.
+
+- Signing and verifying a version 2 bundle costs about 6 µs more than version 1: Ed25519 over
+  1287 instead of 102 bytes, and on verification FIPS 203's modulus check of the ML-KEM key.
+  Bytes are the CBOR `ClientPublishEncryptionKey` (sign) and `UserKeyBundle` (verify).
+- "ML-KEM key from seed" is the client's start (`Config_ensureKEMKey`, once per run). "Pin
+  ML-KEM key" is what a fetched bundle adds to an existing pin: the SHA-256 of the key, compared
+  with the digest, and the parse into an `mlkem.Encapsulation_Key`.
+- The handshake rows are unchanged (Q2 does not touch the transport).
+
+### Sizes (Q2)
+
+| What | Bytes |
+| --- | --- |
+| Bundle signed bytes v1 / v2 | 102 / 1287 |
+| `ClientPublishEncryptionKey` payload v1 / v2 | 146 / 1360 |
+| `UserKeyBundle` (CBOR, as in `ServerUserKeys`) v1 / v2 | 206 / 1420 |
+
+### Key store (Q2)
+
+`client.testKeyStoreBench` now runs the real format 5 code. "v1 pins" have no ML-KEM fields
+(what a format 4 file holds, and what it saves as); "v2 pins" have `kem_algorithm` and
+`kem_public_key_sha256`. "Fill" is parsing every pin's ML-KEM key from a bundle and checking it
+against the digest, the work a sign-in's refetch of every pinned account adds.
+
+| Format | Pins | File bytes | Save ms | Encode ms | Load ms | Fill ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| 4 (baseline export) | 100 | 31278 | 0.41 | 0.37 | 0.14 | - |
+| 5, v1 pins | 100 | 31278 | 0.41 | 0.38 | 0.18 | - |
+| 5, v2 pins | 100 | 43178 | 0.58 | 0.54 | 0.24 | 0.65 |
+| 4 (baseline export) | 1000 | 312080 | 3.86 | 3.75 | 1.56 | - |
+| 5, v1 pins | 1000 | 312080 | 3.89 | 3.83 | 2.05 | - |
+| 5, v2 pins | 1000 | 431080 | 5.79 | 5.58 | 2.97 | 6.49 |
+| 5 projected with full keys (baseline export) | 1000 | 2728017 | 37.50 | 36.59 | 14.08 | - |
+
+- **Budget (key store save, 1000 pins, at most 20 ms):** 5.8 ms, met. The digest adds 119
+  bytes per pin (431 instead of 312), against 2416 for the full key.
+- A first run during heavier load (a load average of about 15) gave 7.8 ms for the same save.
+
+### Live (Q2)
+
+**Reconnects (20 of A):**
+
+| What | Value |
+| --- | --- |
+| Request to `connected` | p50 30.89 ms, p95 31.00 ms, max 31.18 ms, mean 30.91 ms (baseline p50 30.88 ms) |
+| Control bytes of one sign-in, handshake and the lists after it (2 s) | sent 2802 in 9 packets, received 2570 in 9 packets (baseline: sent 1586, received 2570) |
+| The same on the wire | sent 3158 in 23 packets, received 2872 in 23 packets (baseline: 1906 and 2872) |
+
+- **Budget (connect to `ServerAuthSuccess`, within +5 %):** unchanged, met.
+- A sign-in sends 1216 bytes more: the `ClientPublishEncryptionKey` grows from 146 to 1360
+  bytes. Nothing else in the sign-in grows. A in this step has pinned nobody yet; a client
+  that has pinned others refetches every pinned account after signing in, which now costs about
+  1420 bytes per account instead of 206 (about 1.4 MB for 1000 pins, in batches of 64).
+- The other steps ran with reduced counts and passed: 20 encrypted direct messages (744
+  control bytes sent per message, as before: envelopes are unchanged), a 4-member Full history
+  room, encrypted voice between 2 participants (join to first decoded frame 87.8 ms).

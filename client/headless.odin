@@ -514,6 +514,10 @@ headlessDirectoryUser :: proc(
 // a pin), never the server's; safetyNumber is "" without a key to compare (in key_changed it is
 // the new key's, which `verify` would trust). notice is "set_up_again" after a new encryption
 // key under the same identity key, else "". message is the sentence the GUI shows, or "".
+// kemAlgorithm is the pin's ML-KEM algorithm ("ml-kem-768", protocol 39), "" for a pin made
+// from a version 1 bundle or without a pin; kemKeyLoaded says whether the ML-KEM key itself is
+// in memory (the key store keeps only its SHA-256, so it is false after a restart until the
+// next fetch).
 HeadlessUserKeysJSON :: struct {
 	event:               string,
 	serverID:            int,
@@ -526,6 +530,8 @@ HeadlessUserKeysJSON :: struct {
 	identityPublicKey:   string,
 	encryptionPublicKey: string,
 	createdAt:           u64,
+	kemAlgorithm:        string,
+	kemKeyLoaded:        bool,
 	safetyNumber:        string,
 	notice:              string,
 	message:             string,
@@ -545,6 +551,8 @@ HeadlessUserKeysResultJSON :: struct {
 	identityPublicKey:   string,
 	encryptionPublicKey: string,
 	createdAt:           u64,
+	kemAlgorithm:        string,
+	kemKeyLoaded:        bool,
 	safetyNumber:        string,
 	notice:              string,
 	message:             string,
@@ -2680,6 +2688,8 @@ headlessUserKeys :: proc(harness: ^HeadlessHarness, serverID, userID: int) -> He
 		verified     = info.verified,
 		hasPin       = info.hasPin,
 		createdAt    = info.createdAt,
+		kemAlgorithm = info.kemAlgorithm == .MLKEM768 ? "ml-kem-768" : "",
+		kemKeyLoaded = info.kemKeyLoaded,
 		safetyNumber = safetyNumber,
 		notice       = info.notice == .KeySetUpAgain ? "set_up_again" : "",
 		message      = e2eeKeyStateText(info, name),
@@ -2799,6 +2809,8 @@ headlessKeyAction :: proc(
 			identityPublicKey = value.identityPublicKey,
 			encryptionPublicKey = value.encryptionPublicKey,
 			createdAt = value.createdAt,
+			kemAlgorithm = value.kemAlgorithm,
+			kemKeyLoaded = value.kemKeyLoaded,
 			safetyNumber = value.safetyNumber,
 			notice = value.notice,
 			message = value.message,

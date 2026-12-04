@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:crypto"
+import "core:crypto/mlkem"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
@@ -76,6 +77,24 @@ Config :: struct {
 	encryption_public_key:     string `json:"encryption_public_key,omitempty"`,
 	encryption_key_signature:  string `json:"encryption_key_signature,omitempty"`,
 	encryption_key_created_at: u64 `json:"encryption_key_created_at,omitempty"`,
+	// Protocol 39 (#246, post-quantum design 4.1, PQ7): the profile's ML-KEM-768 key as its
+	// 64-byte FIPS 203 seed d || z in hex, a secret like encryption_private_key. The bundle
+	// (encryption_key_signature) is version 2 and signs the seed's public key too. A profile
+	// without a valid seed gets one at start (ensureEncryptionKey), keeps its X25519 key and
+	// signs a new bundle with a newer encryption_key_created_at.
+	encryption_kem_seed:       string `json:"encryption_kem_seed,omitempty"`,
+	// The seed expanded once (ensureEncryptionKey, Config_ensureKEMKey), in memory only and
+	// owned by this config: Config_clone copies it, Config_deinit wipes and frees it. Never
+	// written to config.json.
+	kem:                       ^ConfigKEMKey `json:"-"`,
+}
+
+// A profile's ML-KEM-768 key in memory: the seed it came from (to tell a changed seed), the
+// decapsulation key (secret) and the public key the bundle signs.
+ConfigKEMKey :: struct {
+	seed:             common.KEMSeedBytes,
+	decapsulationKey: mlkem.Decapsulation_Key,
+	publicKey:        common.KEMPublicKeyBytes,
 }
 
 Server :: struct {
@@ -379,8 +398,114 @@ ensureDeviceID :: proc(config: ^Config) -> bool {
 	return true
 }
 
-// The profile's encryption key pair and its signed bundle, when the config holds a valid one
-// (ensureEncryptionKey made sure of it at load). The caller wipes keyPair after use.
+// The config's ML-KEM seed, when encryption_kem_seed is 64 bytes of hex. The caller wipes it.
+@(private = "file")
+configKEMSeed :: proc(config: Config) -> (seed: common.KEMSeedBytes, ok: bool) {
+	if !common.decodeHexIntoBuffer(config.encryption_kem_seed, seed[:]) {
+		crypto.zero_explicit(&seed, size_of(seed))
+		return {}, false
+	}
+	return seed, true
+}
+
+// The expanded ML-KEM key, when config.kem holds the one encryption_kem_seed names.
+Config_kemKey :: proc(config: Config) -> (^ConfigKEMKey, bool) {
+	if config.kem == nil {
+		return nil, false
+	}
+	seed, ok := configKEMSeed(config)
+	defer crypto.zero_explicit(&seed, size_of(seed))
+	if !ok || crypto.compare_constant_time(seed[:], config.kem.seed[:]) != 1 {
+		return nil, false
+	}
+	return config.kem, true
+}
+
+// Expands encryption_kem_seed into config.kem, once (about 35 µs), unless it already holds that
+// seed's key. False when the seed is missing or not 64 bytes of hex; config.kem is then freed.
+Config_ensureKEMKey :: proc(config: ^Config) -> bool {
+	if _, ok := Config_kemKey(config^); ok {
+		return true
+	}
+	configKEMKeyFree(config)
+	seed, seedOK := configKEMSeed(config^)
+	defer crypto.zero_explicit(&seed, size_of(seed))
+	if !seedOK {
+		return false
+	}
+	key := new(ConfigKEMKey)
+	publicKey, expandOK := common.kemKeyPairFromSeed(seed, &key.decapsulationKey)
+	if !expandOK {
+		crypto.zero_explicit(key, size_of(ConfigKEMKey))
+		free(key)
+		return false
+	}
+	key.seed = seed
+	key.publicKey = publicKey
+	config.kem = key
+	return true
+}
+
+// Wipes and frees config.kem.
+@(private = "file")
+configKEMKeyFree :: proc(config: ^Config) {
+	if config.kem == nil {
+		return
+	}
+	crypto.zero_explicit(config.kem, size_of(ConfigKEMKey))
+	free(config.kem)
+	config.kem = nil
+}
+
+// The profile's ML-KEM public key: config.kem's, else the seed expanded for this call.
+@(private = "file")
+configKEMPublicKey :: proc(config: Config) -> (common.KEMPublicKeyBytes, bool) {
+	if key, ok := Config_kemKey(config); ok {
+		return key.publicKey, true
+	}
+	seed, seedOK := configKEMSeed(config)
+	defer crypto.zero_explicit(&seed, size_of(seed))
+	if !seedOK {
+		return {}, false
+	}
+	decapsulationKey: mlkem.Decapsulation_Key
+	defer mlkem.decapsulation_key_clear(&decapsulationKey)
+	return common.kemKeyPairFromSeed(seed, &decapsulationKey)
+}
+
+// The profile's ML-KEM-768 decapsulation key (secret; Q3's envelope v2 opens wraps with it),
+// when the config holds a valid version 2 key (ensureEncryptionKey made sure of it at load, and
+// expanded it once). Valid while the config is and its seed does not change; never copy it out.
+Config_kemDecapsulationKey :: proc(config: Config) -> (^mlkem.Decapsulation_Key, bool) {
+	key, ok := Config_kemKey(config)
+	if !ok {
+		return nil, false
+	}
+	return &key.decapsulationKey, true
+}
+
+// The profile's X25519 key pair when encryption_private_key and encryption_public_key hold a
+// matching pair. The caller wipes it.
+@(private = "file")
+configEncryptionKeyPair :: proc(config: Config) -> (common.EncryptionKeyPair, bool) {
+	privateKey: common.EncryptionPrivateKeyBytes
+	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	publicKey: common.EncryptionPublicKeyBytes
+	if !common.decodeHexIntoBuffer(config.encryption_private_key, privateKey[:]) ||
+	   !common.decodeHexIntoBuffer(config.encryption_public_key, publicKey[:]) {
+		return {}, false
+	}
+	derived := common.encryptionKeyPairFromPrivateKey(privateKey)
+	if derived.publicKey != publicKey {
+		common.EncryptionKeyPair_wipe(&derived)
+		return {}, false
+	}
+	return derived, true
+}
+
+// The profile's encryption key pair and its signed version 2 bundle (with the ML-KEM key), when
+// the config holds a valid one (ensureEncryptionKey made sure of it at load). The caller wipes
+// keyPair after use.
 Config_encryptionKey :: proc(
 	config: Config,
 ) -> (
@@ -398,24 +523,25 @@ Config_encryptionKey :: proc(
 	if !publicOK || !derivedOK || derivedPublicKey != identityPublicKey {
 		return
 	}
-	privateKey: common.EncryptionPrivateKeyBytes
-	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
-	publicKey: common.EncryptionPublicKeyBytes
 	signature: common.SignatureBytes
-	if !common.decodeHexIntoBuffer(config.encryption_private_key, privateKey[:]) ||
-	   !common.decodeHexIntoBuffer(config.encryption_public_key, publicKey[:]) ||
-	   !common.decodeHexIntoBuffer(config.encryption_key_signature, signature[:]) ||
+	if !common.decodeHexIntoBuffer(config.encryption_key_signature, signature[:]) ||
 	   config.encryption_key_created_at == 0 {
 		return
 	}
-	derived := common.encryptionKeyPairFromPrivateKey(privateKey)
-	if derived.publicKey != publicKey {
+	derived, pairOK := configEncryptionKeyPair(config)
+	if !pairOK {
+		return
+	}
+	kemPublicKey, kemOK := configKEMPublicKey(config)
+	if !kemOK {
 		common.EncryptionKeyPair_wipe(&derived)
 		return
 	}
 	candidate := common.EncryptionKeyBundle {
 		identityPublicKey   = identityPublicKey,
-		encryptionPublicKey = publicKey,
+		encryptionPublicKey = derived.publicKey,
+		kemAlgorithm        = .MLKEM768,
+		kemPublicKey        = kemPublicKey,
 		createdAt           = config.encryption_key_created_at,
 		signature           = signature,
 	}
@@ -426,12 +552,18 @@ Config_encryptionKey :: proc(
 	return derived, candidate, true
 }
 
-// Gives the config an encryption key unless it holds a valid one for its identity key (see
-// Config.encryption_private_key). Run after ensureIdentityKeys. Returns true when it changed
-// and should be saved. Never prints a key.
+// Gives the config a valid version 2 encryption key bundle unless it holds one for its identity
+// key (see Config.encryption_private_key and encryption_kem_seed), and expands the ML-KEM key
+// into config.kem. Run after ensureIdentityKeys. A valid X25519 key is kept: a profile from
+// before protocol 39 only gains an ML-KEM seed and a re-signed bundle with a newer
+// encryption_key_created_at, which peers pin without a "set up encryption again" notice. A
+// missing or broken X25519 key is replaced (peers then see a new encryption key), and so is a
+// missing or broken seed. Returns true when the config changed and should be saved. Never
+// prints a key.
 ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	if keyPair, _, ok := Config_encryptionKey(config^); ok {
 		common.EncryptionKeyPair_wipe(&keyPair)
+		Config_ensureKEMKey(config)
 		return false
 	}
 	identityPrivateKey, identityOK := common.identityPrivateKeyFromHex(config.private_key)
@@ -439,35 +571,71 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	if !identityOK {
 		return false
 	}
-	keyPair, keyOK := common.generateEncryptionKeyPair()
+	keyPair, keptKey := configEncryptionKeyPair(config^)
 	defer common.EncryptionKeyPair_wipe(&keyPair)
-	if !keyOK {
-		fmt.println("[Error] Failed to generate an encryption key")
-		return false
+	if !keptKey {
+		generated, keyOK := common.generateEncryptionKeyPair()
+		if !keyOK {
+			fmt.println("[Error] Failed to generate an encryption key")
+			return false
+		}
+		keyPair = generated
 	}
+	seed, keptSeed := configKEMSeed(config^)
+	defer crypto.zero_explicit(&seed, size_of(seed))
+	if !keptSeed {
+		generated, seedOK := common.generateKEMSeed()
+		if !seedOK {
+			fmt.println("[Error] Failed to generate an ML-KEM key")
+			return false
+		}
+		seed = generated
+	}
+	// A kept key's new bundle must be newer than the one peers pinned, even with a clock that
+	// went back.
 	createdAt := u64(max(time.time_to_unix(time.now()), 1))
-	bundle, signOK := common.signEncryptionKeyBundle(
+	if keptKey && config.encryption_key_created_at >= createdAt {
+		createdAt = config.encryption_key_created_at + 1
+	}
+	bundle, signErr := common.signEncryptionKeyBundleFromSeed(
 		identityPrivateKey,
 		keyPair.publicKey,
+		seed,
 		createdAt,
 	)
-	if !signOK {
-		fmt.println("[Error] Failed to sign the encryption key")
+	if signErr != .None {
+		fmt.println("[Error] Failed to sign the encryption key:", signErr)
 		return false
 	}
 	hadKey := len(config.encryption_public_key) > 0
-	delete(config.encryption_private_key)
-	delete(config.encryption_public_key)
+	hadSeed := len(config.encryption_kem_seed) > 0
+	if !keptKey {
+		delete(config.encryption_private_key)
+		delete(config.encryption_public_key)
+		config.encryption_private_key = common.encodeBytesToHex(keyPair.privateKey[:])
+		config.encryption_public_key = common.encodeBytesToHex(keyPair.publicKey[:])
+	}
+	if !keptSeed {
+		wipeString(config.encryption_kem_seed)
+		delete(config.encryption_kem_seed)
+		config.encryption_kem_seed = common.encodeBytesToHex(seed[:])
+	}
 	delete(config.encryption_key_signature)
-	config.encryption_private_key = common.encodeBytesToHex(keyPair.privateKey[:])
-	config.encryption_public_key = common.encodeBytesToHex(keyPair.publicKey[:])
 	config.encryption_key_signature = common.encodeBytesToHex(bundle.signature[:])
 	config.encryption_key_created_at = createdAt
-	if hadKey {
+	Config_ensureKEMKey(config)
+	if hadKey && !keptKey {
 		fmt.println(
 			"[Warning] The encryption key in the config was not valid; made a new one. " +
 			"Other users will see that this profile set up encryption again.",
 		)
+	} else if hadKey && hadSeed && !keptSeed {
+		fmt.println(
+			"[Warning] The ML-KEM key in the config was not valid; made a new one. " +
+			"Other users will see that this profile set up encryption again.",
+		)
+	} else if hadKey && !keptSeed {
+		fmt.println("[Info] Added a post-quantum (ML-KEM-768) key to this profile's encryption key")
 	}
 	return true
 }
@@ -665,6 +833,11 @@ Config_clone :: proc(config: Config) -> Config {
 		encryption_public_key = strings.clone(config.encryption_public_key),
 		encryption_key_signature = strings.clone(config.encryption_key_signature),
 		encryption_key_created_at = config.encryption_key_created_at,
+		encryption_kem_seed = strings.clone(config.encryption_kem_seed),
+	}
+	if config.kem != nil {
+		clone.kem = new(ConfigKEMKey)
+		clone.kem^ = config.kem^
 	}
 	for server in config.servers {
 		append(&clone.servers, Server_clone(server))
@@ -696,6 +869,9 @@ Config_deinit :: proc(config: ^Config) {
 	delete(config.encryption_private_key)
 	delete(config.encryption_public_key)
 	delete(config.encryption_key_signature)
+	wipeString(config.encryption_kem_seed)
+	delete(config.encryption_kem_seed)
+	configKEMKeyFree(config)
 	config^ = {}
 }
 

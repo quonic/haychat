@@ -209,8 +209,8 @@ DATABASE_SET_USER_ROLES_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok), " +
 	"target AS (SELECT u.id, u.nickname, u.nickname_locked, u.banned_at IS NOT NULL AS banned, " +
 	"u.restricted, COALESCE(encode(u.public_key, 'hex'), '') AS public_key_hex, " +
-	"(u.public_key IS NOT NULL AND EXISTS (SELECT 1 FROM user_encryption_keys k " +
-	"WHERE k.user_id = u.id)) AS has_key, " +
+	"(u.public_key IS NOT NULL AND " + DATABASE_HAS_ENCRYPTION_KEY_OPEN_SQL + "u.id" +
+	DATABASE_HAS_ENCRYPTION_KEY_CLOSE_SQL + ") AS has_key, " +
 	DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "u.id" + DATABASE_SERVER_PERMISSIONS_CLOSE_SQL +
 	" AS before FROM users u WHERE u.id = $2::bigint), " +
 	"wanted AS (SELECT DISTINCT unnest($3::bigint[]) AS role_id), " +

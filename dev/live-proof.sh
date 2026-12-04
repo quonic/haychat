@@ -183,6 +183,7 @@ SQL_TESTS+=,server.testRestrictedChangeInTheDatabaseReachesSessionsAgainstPostgr
 SQL_TESTS+=,server.testVideoRoomPermissionsMigrationUpgradesVersion18AgainstPostgreSQL
 SQL_TESTS+=,server.testVideoSettingsMigrationUpgradesVersion19AgainstPostgreSQL
 SQL_TESTS+=,server.testVideoSettingsStatementsAgainstPostgreSQL
+SQL_TESTS+=,server.testEncryptionKeyBundleV2MigrationUpgradesVersion20AgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false
