@@ -192,6 +192,7 @@ ClientServerTransport_sendVoiceDatagram :: proc(
 		ENet.packet_destroy(packet)
 		return false
 	}
+	ClientNetStats_countSent(&transport.netStats, STARTUP_AUTH_CHANNEL_VOICE, len(datagram))
 	ENet.host_flush(transport.enetHost)
 	return true
 }

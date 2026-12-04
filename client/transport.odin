@@ -372,6 +372,8 @@ ClientServerTransport :: struct {
 	// Voice datagrams in and out, and why any were dropped. Under the worker lock; never reset,
 	// so it covers every session of this transport.
 	voiceStats:                ClientVoiceNetworkStats,
+	// Bytes and packets per ENet channel since this connection attempt (net_stats.odin).
+	netStats:                  ClientNetStats,
 	// Protocol 26 (attachment_transfer.odin): the transfer worker this server's attachment
 	// answers and chunks go to, set and cleared under the worker lock; nil drops them.
 	transfers:                 ^ClientTransferWorker,
@@ -413,6 +415,7 @@ ClientServerTransport_releaseENetSession :: proc(transport: ^ClientServerTranspo
 
 ClientServerTransport_clearSessionRuntimeState :: proc(transport: ^ClientServerTransport) {
 	ClientServerTransport_releaseENetSession(transport)
+	transport.netStats = {}
 	peerTrustState := transport.transport.peerTrustState
 	common.TransportState_reset(&transport.transport)
 	transport.transport.peerTrustState = peerTrustState
@@ -1108,12 +1111,7 @@ ClientServerTransport_sendRoomChatMessage :: proc(
 	}
 	defer delete(packetBytes)
 
-	if !ClientServerTransport_sendENetPacket(
-		transport.enetHost,
-		transport.enetPeer,
-		STARTUP_AUTH_CHANNEL_CHAT,
-		packetBytes,
-	) {
+	if !ClientServerTransport_sendReliable(transport, STARTUP_AUTH_CHANNEL_CHAT, packetBytes) {
 		ClientServerTransport_fail(transport, "failed to send room chat packet")
 		return false
 	}
@@ -1141,12 +1139,7 @@ ClientServerTransport_sendEncryptedRuntimeMessage :: proc(
 		return false
 	}
 	defer delete(packetBytes)
-	if !ClientServerTransport_sendENetPacket(
-		transport.enetHost,
-		transport.enetPeer,
-		STARTUP_AUTH_CHANNEL_CHAT,
-		packetBytes,
-	) {
+	if !ClientServerTransport_sendReliable(transport, STARTUP_AUTH_CHANNEL_CHAT, packetBytes) {
 		ClientServerTransport_fail(transport, "failed to send encrypted runtime packet")
 		return false
 	}
@@ -2668,6 +2661,7 @@ ClientServerTransport_serviceEstablishedSession :: proc(
 
 		switch event.type {
 		case .RECEIVE:
+			ClientNetStats_countReceived(&transport.netStats, &event)
 			switch clientReceiveChannel(event.channelID) {
 			case .Voice:
 				ClientServerTransport_receiveVoiceDatagram(

@@ -150,6 +150,8 @@ headlessWriteRoomChatLine :: proc(
 	message: common.StoredChatMessage,
 ) {
 	fields := headlessRoomMessageFields(&harness.state, serverID, message)
+	// chat-latency: an encrypted room's echo counts once it opened.
+	headlessLatencyProbeSaw(harness, fields.content)
 	headlessWriteJSON(
 		harness,
 		HeadlessRoomChatJSON {

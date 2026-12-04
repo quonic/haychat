@@ -79,9 +79,10 @@ HeadlessAttachmentErrorJSON :: struct {
 }
 
 HeadlessChatLatencyJSON :: struct {
-	ok:       bool,
-	cmd:      string,
-	roomID:   int,
+	ok:         bool,
+	cmd:        string,
+	roomID:     int,
+	peerUserID: int,
 	count:    int,
 	received: int,
 	p50MS:    f64,
@@ -377,19 +378,25 @@ headlessPercentile :: proc(sorted: []f64, fraction: f64) -> f64 {
 	return sorted[clamp(index, 0, len(sorted) - 1)]
 }
 
-// chat-latency ROOM COUNT [INTERVAL_MS]: sends COUNT room messages INTERVAL_MS apart (default
-// 50) and reports how long each took to come back as this client's own room_chat: p50, p95,
-// max and mean in milliseconds. Waits up to 10 s for the last echoes.
+// chat-latency ROOM_ID|@USER_ID COUNT [INTERVAL_MS]: sends COUNT room messages (or, with
+// @USER_ID, direct messages, encrypted when the peer's key allows) INTERVAL_MS apart (default
+// 50) and reports how long each took to come back as this client's own room_chat or
+// direct_message, opened when it is encrypted: p50, p95, max and mean in milliseconds. Waits
+// up to 10 s for the last echoes.
 headlessCommandChatLatency :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
-	roomID, roomOK := headlessParseNumber(command.args[0])
+	roomID, peerUserID, targetOK := headlessLatencyTarget(command.args[0])
 	count, countOK := headlessParseNumber(command.args[1], 10_000)
 	interval := 50
 	intervalOK := true
 	if command.argCount > 2 {
 		interval, intervalOK = headlessParseNumber(command.args[2], 60_000)
 	}
-	if !roomOK || roomID == 0 || !countOK || count == 0 || !intervalOK {
-		headlessWriteError(harness, command.name, "usage: chat-latency ROOM_ID COUNT [INTERVAL_MS]")
+	if !targetOK || !countOK || count == 0 || !intervalOK {
+		headlessWriteError(
+			harness,
+			command.name,
+			"usage: chat-latency ROOM_ID|@USER_ID COUNT [INTERVAL_MS]",
+		)
 		return
 	}
 	state := &harness.state
@@ -401,14 +408,21 @@ headlessCommandChatLatency :: proc(harness: ^HeadlessHarness, command: ^Headless
 	nonce := time.tick_now()._nsec
 	for index in 0 ..< count {
 		content := fmt.aprintf("latency-probe %d %d", nonce, index)
-		State_closeDirectConversation(state)
-		state.selected_channel_id = roomID
-		draft := State_selectedRoomDraft(state)
-		clear(draft)
-		append(draft, ..transmute([]u8)content)
 		probe.sentAt[content] = time.tick_now()
-		State_sendChannelChat(state, checkPermission = false)
-		clear(State_selectedRoomDraft(state))
+		if peerUserID > 0 {
+			if !headlessLatencySendDirect(harness, peerUserID, content) {
+				key, _ := delete_key(&probe.sentAt, content)
+				delete(key)
+			}
+		} else {
+			State_closeDirectConversation(state)
+			state.selected_channel_id = roomID
+			draft := State_selectedRoomDraft(state)
+			clear(draft)
+			append(draft, ..transmute([]u8)content)
+			State_sendChannelChat(state, checkPermission = false)
+			clear(State_selectedRoomDraft(state))
+		}
 		headlessPumpFor(harness, time.Duration(interval) * time.Millisecond)
 	}
 	deadline := time.tick_now()
@@ -431,6 +445,7 @@ headlessCommandChatLatency :: proc(harness: ^HeadlessHarness, command: ^Headless
 			ok = true,
 			cmd = command.name,
 			roomID = roomID,
+			peerUserID = peerUserID,
 			count = count,
 			received = len(sorted),
 			p50MS = headlessPercentile(sorted, 0.50),

@@ -437,12 +437,7 @@ ClientServerTransport_serviceHandshake :: proc(
 		helloBytes, helloOK := ClientServerTransport_beginHandshake(transport)
 		defer delete(helloBytes)
 		if !helloOK ||
-		   !ClientServerTransport_sendENetPacket(
-				   transport.enetHost,
-				   transport.enetPeer,
-				   STARTUP_AUTH_CHANNEL_CHAT,
-				   helloBytes,
-			   ) {
+		   !ClientServerTransport_sendReliable(transport, STARTUP_AUTH_CHANNEL_CHAT, helloBytes) {
 			return ClientServerTransport_connectFailed(
 				transport,
 				now,
@@ -454,6 +449,7 @@ ClientServerTransport_serviceHandshake :: proc(
 		return {}, false
 
 	case .RECEIVE:
+		ClientNetStats_countReceived(&transport.netStats, &event)
 		if !ClientServerTransport_acceptReceiveChannel(transport, event.channelID) {
 			ENet.packet_destroy(event.packet)
 			return {}, false
@@ -467,9 +463,8 @@ ClientServerTransport_serviceHandshake :: proc(
 		if result.hasResponse {
 			sent :=
 				ClientServerTransport_hasLiveENetSession(transport) &&
-				ClientServerTransport_sendENetPacket(
-					transport.enetHost,
-					transport.enetPeer,
+				ClientServerTransport_sendReliable(
+					transport,
 					STARTUP_AUTH_CHANNEL_CHAT,
 					result.responsePacketBytes,
 				)
@@ -692,6 +687,7 @@ ClientServerTransport_serviceRegisteringSession :: proc(
 		}
 		switch event.type {
 		case .RECEIVE:
+			ClientNetStats_countReceived(&transport.netStats, &event)
 			if !ClientServerTransport_acceptReceiveChannel(transport, event.channelID) {
 				ENet.packet_destroy(event.packet)
 				continue
@@ -896,12 +892,7 @@ ClientServerTransport_sendRegister :: proc(
 		return false
 	}
 	defer delete(packetBytes)
-	if !ClientServerTransport_sendENetPacket(
-		transport.enetHost,
-		transport.enetPeer,
-		STARTUP_AUTH_CHANNEL_CHAT,
-		packetBytes,
-	) {
+	if !ClientServerTransport_sendReliable(transport, STARTUP_AUTH_CHANNEL_CHAT, packetBytes) {
 		ClientServerTransport_setLastError(transport, "failed to send the sign-up request")
 		return false
 	}

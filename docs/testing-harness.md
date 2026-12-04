@@ -371,6 +371,7 @@ members of the room's verified member log and sends it before any frame under it
 | `status`, `serverID`, `roomID` | As in `voice_status` |
 | `running` | Whether an engine runs (only while joined) |
 | `joinedMS` | Time since the join completed (`voice_status` `joined`); 0 when not joined. At 20 ms a frame, an open gate sends `joinedMS / 20` frames |
+| `firstDecodeMS` | Time from this process's `voice-join` request to the first frame it decoded (#244); 0 until one was decoded |
 | `sent` | Frames this client encoded and handed to the network |
 | `received` | Frames accepted into the jitter buffers (every speaker, expired ones included) |
 | `lost`, `fec`, `plc` | Frames missing at playout (`fec + plc + silent`), those rebuilt from the next frame's redundancy, and those concealed |
@@ -925,7 +926,7 @@ Protocol 29 (#138) names the message in `attachment_removed` (`chatMessageID` or
 | `attach-usage` | Protocol 28, admins: asks for the server's storage use: `{"ok":true,"cmd":"attach-usage","id":0,"serverID":1,…}`, answered by `attachment_usage` (or a `protocol_error` `Admin permission required`). |
 | `attach-remove BLOB [REASON...]` | Protocol 28, admins: removes the file (Ready or bound to a message). The reason (optional, the rest of the line, at most 500 bytes) goes to the server's log and (protocol 29) its removal log, which `attach-removals` lists. Answered by `admin_result` with `"action":"attachment-remove"`, the owner in `userID` and the blob in `blobID` (a field only this action has), or a `protocol_error` (`Admin permission required`, `Attachment not found` for an unknown, uploading or already removed file). Every reader of the message hears `attachment_removed`, and a download of the file in progress ends in `attachment_error` `Attachment removed by an admin`. |
 | `attach-removals [BEFORE_ID]` | Protocol 29, admins: asks for a page of the removal log, newest first: `{"ok":true,"cmd":"attach-removals","id":0,"serverID":1,…}`, answered by `attachment_removals` (or a `protocol_error` `Admin permission required`; `Invalid admin request` for a negative cursor). Without BEFORE_ID it asks for the newest page; with the `id` of the oldest entry held, the page before it (BEFORE_ID must be 0 or more). |
-| `chat-latency ROOM_ID COUNT [INTERVAL_MS]` | Sends COUNT signed messages (`latency-probe NONCE N`) to the room, INTERVAL_MS apart (default 50), waits up to 10 s for the last ones, and reports how long each took to come back as this client's own `room_chat`: `{"ok":true,"cmd":"chat-latency","roomID":1,"count":40,"received":40,"p50MS":10.7,"p95MS":10.9,"maxMS":11.0,"meanMS":9.0}`. Events keep printing while it runs, so it can measure a transfer the same process runs. |
+| `chat-latency ROOM_ID\|@USER_ID COUNT [INTERVAL_MS]` | Sends COUNT signed messages (`latency-probe NONCE N`) to the room, or as direct messages to USER_ID (`@USER_ID`, #244; encrypted whenever the conversation is, `roomID` 0 and `peerUserID` set), INTERVAL_MS apart (default 50), waits up to 10 s for the last ones, and reports how long each took to come back as this client's own `room_chat` or `direct_message` (an encrypted one once it opened): `{"ok":true,"cmd":"chat-latency","roomID":1,"count":40,"received":40,"p50MS":10.7,"p95MS":10.9,"maxMS":11.0,"meanMS":9.0}`. Events keep printing while it runs, so it can measure a transfer the same process runs. |
 
 ### Events
 
@@ -1025,6 +1026,35 @@ older messages, a deleted message's file refused, and (M2) an encrypted Full his
 sealed edit opened by the other member with its history, no text in the stored edit, a forged
 seal refused, a member added later reading the latest version through the forwarded chain, the
 author's delete, and an admin's delete read as removed by the server.
+
+## Measurements
+
+Commands for timing and counting what the client does (#244, the post-quantum baseline). They
+print one result line like every command; events keep printing while they run.
+
+| Command | Result |
+| --- | --- |
+| `net-stats` | Bytes and packets this session sent and received per ENet channel since it connected: `channels` (one entry per channel 0..5, `{"channel","name","sentPackets","sentBytes","receivedPackets","receivedBytes"}`, names `control`, `voice`, `video`, `file` and `unused`), `total` (the sum, `channel` -1) and `wire` (ENet's own host totals, with its headers, acknowledgements and resends). The per-channel sizes are the payloads handed to ENet and taken from it, counted where the network worker sends and receives; they start again at every connection attempt, so a reconnect clears them. |
+| `line-times on\|off` | `on` adds `"atMS"` (Unix time in milliseconds, three decimals) to every line printed after it, events and results alike, so a script can line up events from several processes on one host. |
+| `reconnect-latency COUNT [PAUSE_MS]` | Reconnects COUNT times (at most 1000) and times each from the request to its `connected` event (ENet's connect, the transport handshake and the sign-in), waiting PAUSE_MS (default 200) after each for the sign-in's follow-up traffic: `{"ok":true,"cmd":"reconnect-latency","serverID":1,"count":50,"connected":50,"summary":{"p50MS","p95MS","maxMS","meanMS"}}`. The `connected` events it causes are printed but taken off `wait`'s count. A reconnect that takes more than 20 s ends the run. |
+| `dm-history-time USER_ID [MAX_PAGES]` | Loads the direct conversation with USER_ID page by page from the newest, until the server has no older page (or MAX_PAGES, default 1000), and times each page from its request until the client applied it, envelopes opened: `pages`, `messages`, `opened` (encrypted messages that opened), `totalMS`, `firstPageMS` and `page` (`p50MS`, `p95MS`, `maxMS`, `meanMS`). Each page also prints as its `direct_history` event. |
+
+`chat-latency` (see [Attachments](#attachments)) times a message from send to its echo, and
+`voice-stats` reports `firstDecodeMS` (see [Voice Stats](#voice-stats)).
+
+### E2EE Measurements
+
+`dev/e2ee-measure.sh` (`./dev.sh live --e2ee-measure`, #244; manual, never in CI) measures the
+end-to-end encryption's costs between headless clients on one host, against a server and
+clients built `-o:speed`: 50 reconnects (`reconnect-latency`, and the sign-in's bytes from
+`net-stats`), 500 encrypted direct messages (`chat-latency @USER_ID`, then `dm-history-time` in a
+fresh process), an encrypted Full history room with 30 members (the time from adding a member
+until every member read a new message from the member who added it, through `line-times`, and
+the bytes each member received), encrypted voice with 5 participants (join to first decoded
+frame, and the bytes of key rotations) beside an unencrypted room, and the sizes of
+`room_key_envelopes` and `direct_messages`. `HAYCHAT_E2EE_MEASURE_RECONNECTS`, `_DMS`,
+`_MEMBERS` and `_VOICE` change the counts, and `HAYCHAT_E2EE_MEASURE_KEEP=DIR` keeps the clients'
+logs. The results are in [e2ee-measurements.md](e2ee-measurements.md).
 
 ## Example: Two Agents Chatting
 

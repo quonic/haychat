@@ -2243,9 +2243,23 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"msg-edits", 3, 0, .None, "msg-edits room|dm ID MESSAGE_ID",
 		"fetches a message's edit history, oldest first; answered by message_edits",
 		headlessCommandMessageEdits},
-	{"chat-latency", 2, 1, .None, "chat-latency ROOM_ID COUNT [INTERVAL_MS]",
-		"sends COUNT room messages INTERVAL_MS apart (default 50) and reports their echo " +
-		"times (p50MS, p95MS, maxMS, meanMS)", headlessCommandChatLatency},
+	{"chat-latency", 2, 1, .None, "chat-latency ROOM_ID|@USER_ID COUNT [INTERVAL_MS]",
+		"sends COUNT room or direct messages INTERVAL_MS apart (default 50) and reports their " +
+		"echo times, until each opened (p50MS, p95MS, maxMS, meanMS)",
+		headlessCommandChatLatency},
+	{"reconnect-latency", 1, 1, .None, "reconnect-latency COUNT [PAUSE_MS]",
+		"reconnects COUNT times and reports the time from each request to connected (p50MS, " +
+		"p95MS, maxMS, meanMS)", headlessCommandReconnectLatency},
+	{"dm-history-time", 1, 1, .None, "dm-history-time USER_ID [MAX_PAGES]",
+		"loads a direct conversation page by page to its start and reports each page's time " +
+		"from request to opened (pages, messages, opened, totalMS, firstPageMS, p50MS...)",
+		headlessCommandDirectHistoryTime},
+	{"net-stats", 0, 0, .None, "net-stats",
+		"bytes and packets sent and received per ENet channel since this connection, and " +
+		"ENet's own totals (wire)", headlessCommandNetStats},
+	{"line-times", 1, 0, .None, "line-times on|off",
+		"with on, every line printed ends with atMS, the wall clock in ms since the Unix epoch",
+		headlessCommandLineTimes},
 	{"wait", 1, 1, .None, "wait EVENT_KIND [TIMEOUT_MS]",
 		"waits for an unconsumed event of that kind (default 5000 ms)", headlessCommandWait},
 	{"sleep", 1, 0, .None, "sleep MS", "keeps servicing the connection for MS milliseconds",
@@ -2381,6 +2395,9 @@ HeadlessHarness :: struct {
 	autoRegisterAnswered: bool,
 	// chat-latency's probe (headless_attachments.odin).
 	latency:              HeadlessLatencyProbe,
+	// reconnect-latency's and dm-history-time's probe, and line-times (headless_measure.odin).
+	measure:              HeadlessMeasureProbe,
+	lineTimes:            bool,
 }
 
 HeadlessHarness_deinit :: proc(harness: ^HeadlessHarness) {
@@ -2396,6 +2413,13 @@ HeadlessHarness_deinit :: proc(harness: ^HeadlessHarness) {
 
 // Writes one line followed by a newline in a single write, so lines never interleave.
 headlessWriteLine :: proc(harness: ^HeadlessHarness, line: string) {
+	if harness.lineTimes {
+		if stamped := headlessStampLine(line); len(stamped) > 0 {
+			headlessWriteLineTo(harness.out, stamped)
+			delete(stamped)
+			return
+		}
+	}
 	headlessWriteLineTo(harness.out, line)
 }
 
@@ -2442,6 +2466,9 @@ headlessHandleRuntimeEvent :: proc(harness: ^HeadlessHarness, event: ^ClientTran
 	case .Connected, .Disconnected:
 		delete_key(&harness.connectAttempts, event.serverID)
 	}
+	if event.kind == .Connected {
+		harness.measure.connectedEvents += 1
+	}
 	// A sign-up that made the account (protocol 25): registration_result created, then
 	// connected.
 	if event.kind == .Connected && event.registered {
@@ -2466,6 +2493,7 @@ headlessHandleRuntimeEvent :: proc(harness: ^HeadlessHarness, event: ^ClientTran
 		headlessWriteDirectMessageEvent(harness, event.serverID, event.directMessage)
 	case .DirectHistoryReceived:
 		headlessWriteDirectHistoryEvent(harness, event)
+		headlessMeasureSawDirectHistory(harness, event)
 	case .DirectConversationsReceived:
 		headlessWriteConversationsEvent(harness, event.serverID)
 	case .RoomChatReceived:
@@ -2517,6 +2545,8 @@ headlessWriteDirectMessageLine :: proc(
 	message: common.StoredDirectMessage,
 ) {
 	fields := headlessDirectMessageFields(&harness.state, serverID, message)
+	// chat-latency @USER_ID: the echo counts once it opened.
+	headlessLatencyProbeSaw(harness, fields.content)
 	headlessWriteJSON(
 		harness,
 		HeadlessDirectMessageJSON {
