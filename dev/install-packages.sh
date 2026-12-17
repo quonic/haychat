@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Installs the Fedora packages HayChat builds and tests against. Runs as root inside a
-# Fedora 44 container: dev/Containerfile uses it to build the dev image, and the Forgejo CI
-# job runs it in its job container, so both get the same toolchain.
+# Fedora 44 container: dev/Containerfile uses it to build the dev image, which Forgejo CI runs
+# in too, and deploy/Containerfile to build the server image.
 #
 # Usage: install-packages.sh [--gui]
 #   --gui   also install the runtime pieces the client needs to open a window on a Wayland

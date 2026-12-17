@@ -5,6 +5,9 @@ name: Release
 # registry and publishes a Forgejo release with the archives attached. A manual run builds
 # everything and keeps the archives as workflow artifacts; it pushes the image (tag "edge")
 # only when push_image is set. See deploy/README.md "Release builds".
+#
+# Every job runs on a fresh OrcJo virtual machine (Fedora 45 with rootless podman, deleted
+# afterwards), so nothing is cached between runs.
 on:
   push:
     tags: ['v*']
@@ -19,7 +22,7 @@ permissions:
   contents: write
   packages: write
 
-# The steps use bash syntax; without this a job container may run them with sh.
+# The steps use bash syntax; without this a runner may run them with sh.
 defaults:
   run:
     shell: bash
@@ -33,46 +36,15 @@ env:
 jobs:
   archives:
     name: Server and client archives
-    runs-on: ubuntu-latest
-    container:
-      image: registry.fedoraproject.org/fedora:44
-    env:
-      HAYCHAT_XWIN_CACHE: /opt/xwin
-      # The Windows client is linked against the MSVC CRT and Windows SDK import libraries,
-      # downloaded by xwin. Setting this accepts Microsoft's licence terms for them; see
-      # deploy/release-artifacts.sh.
-      HAYCHAT_ACCEPT_MSVC_LICENSE: '1'
+    runs-on: orcjo-fedora-45
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      # JavaScript actions (checkout, cache, upload-artifact) run with the job container's node.
-      - name: Install Node.js and git for actions
-        run: dnf install -y --setopt=install_weak_deps=False nodejs git-core
-
       - uses: actions/checkout@v4
 
-      - name: Install build packages
-        run: |
-          dev/install-packages.sh
-          # python3 writes the zip.
-          dnf install -y --setopt=install_weak_deps=False python3
-
-      - name: Cache Odin toolchain
-        uses: actions/cache@v4
-        with:
-          path: /opt/Odin
-          key: odin-fedora44-${{ hashFiles('dev/toolchain.env', 'dev/bootstrap-odin.sh', 'dev/install-packages.sh') }}
-
-      - name: Cache Windows SDK
-        uses: actions/cache@v4
-        with:
-          path: /opt/xwin
-          key: xwin-${{ hashFiles('deploy/windows-sdk-root.sh') }}
-
-      - name: Bootstrap Odin
-        run: |
-          dev/bootstrap-odin.sh --windows /opt/Odin
-          echo "/opt/Odin" >> "$GITHUB_PATH"
+      - name: Build the dev image
+        run: ./dev.sh image
 
       - name: Pick the version
         id: version
@@ -85,10 +57,16 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       # The tag name reaches the shell through the environment, never spliced into the script.
+      #
+      # The Windows client is linked against the MSVC CRT and Windows SDK import libraries,
+      # downloaded by xwin. HAYCHAT_ACCEPT_MSVC_LICENSE accepts Microsoft's licence terms for
+      # them; see deploy/release-artifacts.sh.
       - name: Build the archives
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: deploy/release-artifacts.sh "$VERSION" dist --windows
+        run: |
+          ./dev.sh shell env HAYCHAT_ACCEPT_MSVC_LICENSE=1 \
+            deploy/release-artifacts.sh "$VERSION" dist --windows
 
       # v3: Forgejo does not support the v4 artifact actions (actionlint warns that v3 is too
       # old for GitHub, which does not apply here).
@@ -99,24 +77,14 @@ jobs:
 
   image:
     name: Server container image
-    runs-on: ubuntu-latest
+    runs-on: orcjo-fedora-45
+    timeout-minutes: 45
     if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.push_image == 'true'
-    container:
-      image: registry.fedoraproject.org/fedora:44
     steps:
-      - name: Install Node.js, git, and buildah
-        run: dnf install -y --setopt=install_weak_deps=False nodejs git-core buildah
-
       - uses: actions/checkout@v4
 
-      # The job container is itself a container, so buildah runs without its own namespaces
-      # (chroot isolation) and with the vfs storage driver, which need no extra privileges
-      # beyond the runner's defaults. If the runner's containers cannot do even that, this
-      # step fails and the release still gets the archives, including the server binary.
       - name: Build the image
-        run: |
-          buildah build --isolation chroot --storage-driver vfs \
-            -f deploy/Containerfile -t haychat-server:build .
+        run: podman build -f deploy/Containerfile -t haychat-server:build .
 
       - name: Push the image
         run: |
@@ -127,25 +95,21 @@ jobs:
           else
             tags=(edge)
           fi
-          echo "$RELEASE_TOKEN" | buildah login --storage-driver vfs \
+          echo "$RELEASE_TOKEN" | podman login \
             -u "$GITHUB_ACTOR" --password-stdin "$registry"
           for tag in "${tags[@]}"; do
-            buildah push --storage-driver vfs haychat-server:build "docker://$image:$tag"
+            podman push haychat-server:build "docker://$image:$tag"
             echo "Pushed $image:$tag"
           done
 
   release:
     name: Forgejo release
-    runs-on: ubuntu-latest
+    runs-on: orcjo-fedora-45
+    timeout-minutes: 15
     needs: [archives, image]
     # Runs when the image job failed or was skipped too, so the archives are always published.
     if: always() && needs.archives.result == 'success' && startsWith(github.ref, 'refs/tags/v')
-    container:
-      image: registry.fedoraproject.org/fedora:44
     steps:
-      - name: Install Node.js and jq
-        run: dnf install -y --setopt=install_weak_deps=False nodejs jq
-
       - uses: actions/download-artifact@v3
         with:
           name: haychat-${{ needs.archives.outputs.version }}

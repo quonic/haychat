@@ -610,8 +610,8 @@ git push origin v0.1.0
 
 | Job        | What it does                                                                                                                                                                               |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `archives` | In a Fedora 44 job container with the same package script and Odin pins as CI, runs `deploy/release-artifacts.sh VERSION dist --windows` and keeps `dist/` as a workflow artifact          |
-| `image`    | On a tag (or a manual run with `push_image`): builds `deploy/Containerfile` with buildah and pushes `git.spyingwind.com/quonic/haychat/server:TAG` and `:latest` (`:edge` for manual runs) |
+| `archives` | In the dev image CI uses (`./dev.sh shell`), runs `deploy/release-artifacts.sh VERSION dist --windows` and keeps `dist/` as a workflow artifact          |
+| `image`    | On a tag (or a manual run with `push_image`): builds `deploy/Containerfile` with podman and pushes `git.spyingwind.com/quonic/haychat/server:TAG` and `:latest` (`:edge` for manual runs) |
 | `release`  | On a tag: creates a pre-release named after the tag (or reuses it on a re-run) and uploads the archives and `SHA256SUMS` through the Forgejo API                                           |
 
 Release assets:
@@ -640,11 +640,9 @@ from a personal access token of the repository owner with the scopes `write:pack
 `write:repository`: depending on the Forgejo version, the automatic token may not be allowed
 to push to the container registry.
 
-**Building images on the runner.** The `image` job runs buildah inside the job container,
-with chroot isolation and the vfs storage driver, so it needs no privileges beyond what the
-runner already grants for CI (`label=disable` from the runner's `config.yml`). The
-`v0.1.0-rc1` run proved both halves on the runner: the build takes about two and a half
-minutes, and the push works with `RELEASE_TOKEN` but fails with the automatic job token
+**Building images on the runner.** The `image` job runs rootless podman on an ephemeral OrcJo
+virtual machine (see [docs/development.md](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/development.md#continuous-integration)).
+The push works with `RELEASE_TOKEN` but fails with the automatic job token
 ("authentication required" on the first blob upload). If the image job fails, the release is
 still published with the archives (including the server binary) and its notes say the image
 was not pushed. Fix the cause (usually the missing secret), re-run the failed job from the
@@ -672,7 +670,7 @@ Ubuntu 25.04+ `libvpx9 libyuv0`), and without them the client runs without video
 without `-windows-sdk-root:PATH` and links it with `lld-link`, which needs the MSVC CRT and
 Windows SDK import libraries. `deploy/release-artifacts.sh` downloads them with
 [xwin](https://github.com/Jake-Shadle/xwin) (pinned version and checksum, about 1 GB of
-downloads, splatted into `winsysroot` layout and cached by the workflow) and builds with
+downloads, splatted into `winsysroot` layout) and builds with
 `odin build client -target:windows_amd64 -linker:lld -windows-sdk-root:...`. The workflow sets
 `HAYCHAT_ACCEPT_MSVC_LICENSE=1`, which accepts Microsoft's licence terms for those libraries on
 the maintainer's behalf; remove `--windows` from the `archives` job if you do not want that.

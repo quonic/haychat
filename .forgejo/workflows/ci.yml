@@ -8,55 +8,33 @@ on:
 permissions:
   contents: read
 
-# Mirrors `./dev.sh ci`: the same Fedora 44 base, package script, Odin pins, ./check.sh (which
-# includes the Windows client check), and dev/live-proof.sh against PostgreSQL 17.
+# The two halves of `./dev.sh ci`, each on a fresh OrcJo virtual machine (Fedora 45 with rootless
+# podman, deleted afterwards). The checks themselves run in the Fedora 44 dev image, which
+# dev.sh builds from dev/Containerfile, so CI and a developer's machine run the same thing.
+# Nothing is cached between runs: a machine starts empty.
 jobs:
-  linux:
-    name: Checks, tests, and live proofs
-    runs-on: ubuntu-latest
-    container:
-      image: registry.fedoraproject.org/fedora:44
-    services:
-      postgres:
-        image: docker.io/library/postgres:17
-        env:
-          POSTGRES_USER: haychat
-          POSTGRES_PASSWORD: haychat
-          POSTGRES_DB: haychat
-        options: >-
-          --health-cmd "pg_isready -U haychat"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      HAYCHAT_DATABASE_URL: postgres
-      HAYCHAT_DATABASE_PORT: 5432
-      HAYCHAT_DATABASE_USER: haychat
-      HAYCHAT_DATABASE_PASS: haychat
-      HAYCHAT_DATABASE_NAME: haychat
+  check:
+    name: Compile checks and tests
+    runs-on: orcjo-fedora-45
+    timeout-minutes: 45
     steps:
-      # JavaScript actions (checkout, cache) run with the job container's node.
-      - name: Install Node.js and git for actions
-        run: dnf install -y --setopt=install_weak_deps=False nodejs git-core
-
       - uses: actions/checkout@v4
 
-      - name: Install build packages
-        run: dev/install-packages.sh
-
-      - name: Cache Odin toolchain
-        uses: actions/cache@v4
-        with:
-          path: /opt/Odin
-          key: odin-fedora44-${{ hashFiles('dev/toolchain.env', 'dev/bootstrap-odin.sh', 'dev/install-packages.sh') }}
-
-      - name: Bootstrap Odin
-        run: |
-          dev/bootstrap-odin.sh --windows /opt/Odin
-          echo "/opt/Odin" >> "$GITHUB_PATH"
+      - name: Build the dev image
+        run: ./dev.sh image
 
       - name: Compile checks and leak-checked tests
-        run: ./check.sh
+        run: ./dev.sh check
+
+  live:
+    name: Live proofs
+    runs-on: orcjo-fedora-45
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the dev image
+        run: ./dev.sh image
 
       - name: Live startup auth, two-client chat, harness, GUI, and SQL proofs
-        run: dev/live-proof.sh --all
+        run: ./dev.sh live --all

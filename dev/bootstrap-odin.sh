@@ -5,7 +5,7 @@ set -euo pipefail
 # archives on GitHub, each checked against its pinned SHA-256. The PostgreSQL bindings are
 # HayChat's own package in server/pg, not a pin here.
 #
-# Used by dev/Containerfile, deploy/Containerfile, the Forgejo CI and release jobs, and
+# Used by dev/Containerfile (which Forgejo CI builds too), deploy/Containerfile, and
 # ./build.sh. Changing dev/toolchain.env or this script changes the dev image tag, so
 # `./dev.sh` rebuilds the image on its next run.
 #
@@ -102,7 +102,10 @@ install_platform() {
 	local platform=$1 asset=$2 sha=$3
 	[[ -n "$sha" ]] || die "toolchain.env has no checksum for $asset"
 	echo "==> Downloading $asset"
-	curl -fL --retry 3 --progress-bar -o "$work_dir/$asset" "$base_url/$asset"
+	# A connection can stall without failing, which would hold up a CI job until its limit. Below
+	# 100 kB/s for 30 seconds counts as a timeout, which --retry then retries.
+	curl -fL --retry 3 --speed-limit 100000 --speed-time 30 --progress-bar \
+		-o "$work_dir/$asset" "$base_url/$asset"
 	echo "$sha  $work_dir/$asset" | sha256sum -c --quiet - \
 		|| die "$asset does not match its pinned SHA-256 in dev/toolchain.env"
 

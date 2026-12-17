@@ -6,8 +6,8 @@ set -euo pipefail
 # #general (room 1) on its own, loads the server/sql/auth_bootstrap.sql fixture (for its admin
 # account), runs the live client tests against it on 127.0.0.1:12345, and stops the server.
 #
-# It runs inside the dev image (`./dev.sh live`, `./dev.sh ci`) or the Forgejo CI job
-# container, both of which provide odin on PATH and a reachable database. The server's logs,
+# It runs inside the dev image (`./dev.sh live` and `./dev.sh ci`; Forgejo CI runs the former),
+# which provides odin on PATH and a reachable database. The server's logs,
 # storage, and identity key live in a throwaway directory, so every run starts from scratch.
 #
 # Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --registration |
