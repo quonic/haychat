@@ -103,8 +103,9 @@ install_platform() {
 	[[ -n "$sha" ]] || die "toolchain.env has no checksum for $asset"
 	echo "==> Downloading $asset"
 	# A connection can stall without failing, which would hold up a CI job until its limit. Below
-	# 100 kB/s for 30 seconds counts as a timeout, which --retry then retries.
-	curl -fL --retry 3 --speed-limit 100000 --speed-time 30 --progress-bar \
+	# 100 kB/s for 10 seconds counts as a timeout, which --retry then retries. Not over HTTP/2:
+	# there, the retries stay on the connection that stalled.
+	curl -fL --http1.1 --retry 5 --speed-limit 100000 --speed-time 10 --progress-bar \
 		-o "$work_dir/$asset" "$base_url/$asset"
 	echo "$sha  $work_dir/$asset" | sha256sum -c --quiet - \
 		|| die "$asset does not match its pinned SHA-256 in dev/toolchain.env"
