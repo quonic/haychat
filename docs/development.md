@@ -199,15 +199,14 @@ into the client binary from `client/assets/fonts/`, where their license files li
 ## Continuous Integration
 
 HayChat is developed on Forgejo, and `.forgejo/workflows/ci.yml` runs on every push to `main` and
-on every pull request. The Linux runner uses a Fedora 44 job container with a PostgreSQL 17
-service. It runs `dev/install-packages.sh`, `dev/bootstrap-odin.sh`, `./check.sh`, and
-`dev/live-proof.sh --all`, the same steps as `./dev.sh ci`. The Odin release is cached under
-`/opt/Odin` when the runner's cache is enabled (keyed on `dev/toolchain.env`); the cache is saved
-only after a successful run.
+on every pull request. Two jobs, `./dev.sh check` and `./dev.sh live --all`, run side by side and
+are together the same as `./dev.sh ci`.
 
-The job container needs no special seccomp or SELinux settings. A runner host set up for the old
-web admin (an io_uring seccomp profile in `containers.conf.d/` and `--security-opt
-label=disable` in the runner's `config.yml`) can drop both.
+Each job gets a fresh virtual machine from [OrcJo](https://git.spyingwind.com/quonic/orcjo)
+(label `orcjo-fedora-45`: 2 CPUs, 4 GB of memory, 20 GB of disk), which is deleted afterwards. The
+job runs as a user without root rights, so anything it needs beyond git, curl, jq, Node.js and
+rootless podman must come from a container image. Nothing is cached between runs, so each job
+builds the dev image first.
 
 Issue forms (bug report, feature request, documentation) live in `.github/ISSUE_TEMPLATE/`,
 which both Forgejo and GitHub read; Forgejo lists every template directory it finds, so a copy
