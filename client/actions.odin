@@ -831,14 +831,14 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 	case .VideoLoadReceived:
 		State_videoLoadReceived(state, event.serverID, event.videoLoad)
 	case .UserUpdated:
-		// The entry carries the account's identity key and bundle flag (protocol 15).
+		// The entry carries the account's identity key and what the server holds of its bundle.
 		summary := event.user
 		// #102: an account the directory does not have yet is one the server just created,
 		// announced before it published its key (ServerUserKeyChanged follows). Its missing
 		// bundle is not "not set up yet": a send fetches the key first, as for presence.
 		isNew := !State_directoryHasUser(state, event.serverID, summary.id)
 		State_userUpdated(state, event.serverID, &event.user)
-		if !isNew || summary.hasEncryptionKey {
+		if !isNew || summary.encryptionKey != .None {
 			State_e2eeCheckDirectoryEntry(state, event.serverID, summary)
 		}
 	case .AccountUpdated:
@@ -943,10 +943,21 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 			event.serverID,
 			event.userKeys[:],
 			event.missingUserIDs[:],
+			event.outdatedUserIDs[:],
+		)
+		State_directKeysChanged(state, event.serverID)
+	case .UserKeyDigestsReceived:
+		State_e2eeReceiveKeyDigests(
+			state,
+			event.serverID,
+			event.userKeyDigests[:],
+			event.missingUserIDs[:],
+			event.outdatedUserIDs[:],
 		)
 		State_directKeysChanged(state, event.serverID)
 	case .UserKeyChanged:
 		State_e2eeUserKeyChanged(state, event.serverID, event.userKey)
+		State_directFetchOpenPeerKey(state, event.serverID)
 		State_directKeysChanged(state, event.serverID)
 	case .None:
 	}
