@@ -129,7 +129,9 @@ in its config file:
 
 That key is what proves to the server that you are you. Do not share the file. If you delete
 it, the client makes a new key, and the server will no longer let you use your old name: pick
-a new one, or ask the maintainer to free the old one.
+a new one, or ask the maintainer to free the old one. Settings → **Keys** saves the key in a
+file sealed with a passphrase, and restores it here or on another computer (see
+[Backing up your keys](user-guide.md#backing-up-your-keys)).
 
 ### Invite Codes
 
@@ -355,15 +357,19 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   system's save and open dialogs you used and whether they worked.
 - **Editing and deleting:** edit your own messages from their menu and with Up in the empty
   message box, in a room and in a direct message; check that the others see the new text with
-  **(edited)**, that resting on **(edited)** lists every version, that Esc cancels and your
-  half-typed message comes back, and that **Delete message…** leaves "Message deleted" for
-  everyone. Tell us if an edit or a delete ever shows on one computer and not on another.
+  **(edited)**, that resting on **(edited)** (or Ctrl+Up) lists every version with the right
+  local time, that Esc cancels and your half-typed message comes back, and that **Delete
+  message…** leaves "Message deleted" for everyone, also in the grey line under the name in
+  **Direct Messages**. Tell us if an edit or a delete ever shows on one computer and not on
+  another.
 - **Video and screen sharing:** see [Video and Screen Sharing](#video-and-screen-sharing).
 - **Right-click menus:** right-click rooms, people, messages, the server buttons and the message
   box. Try copy, quote, mark as read and send message, and moving through a menu with the arrow
   keys, Enter and Esc.
 - **The window:** resizing, high-DPI screens, typing with an input method (for example
-  Japanese or Chinese), copy and paste.
+  Japanese or Chinese), copy and paste. Start HayChat again while it runs, with its window
+  minimized or behind others: the window comes to the front (on Wayland desktops it may only be
+  marked as asking for attention), and no second one opens.
 
 Anything confusing counts as a problem worth reporting, not only crashes.
 
@@ -385,8 +391,8 @@ include:
 5. **The time it happened**, with your time zone, so the maintainer can find it in the
    server's log.
 
-Never attach your `config.json`: it holds your private identity key. The log does not contain
-it.
+Never attach your `config.json` or a key backup (`.hckeys`): they hold your private identity
+key. The log does not contain it.
 
 If you found a way to read, change or forge something you should not be able to, do not open a
 public issue: report it as [SECURITY.md](../SECURITY.md) says, by email or privately on GitHub.

@@ -89,7 +89,8 @@ MessageDeleteStatus :: enum u8 {
 // The client's view of a message's edits and tombstone, kept on RoomMessageEntry and
 // DirectMessageEntry next to the server's fields (editCount, lastEdit, deleted, deletion).
 // shownContent and shownAt are owned; shownContent is wiped before it is freed. edits is the
-// cached list (ClientFetchMessageEdits, oldest first) with editStatuses its verdicts.
+// cached list (ClientFetchMessageEdits, oldest first) with editStatuses its verdicts and
+// editFailures why each Failed one failed; the three always have the same length.
 //
 // #76 M2: failure (and for a sealed edit sealedError) says why the latest edit Failed;
 // checkedEditID is the edit status and failure are about, so a failure is never checked again;
@@ -109,6 +110,7 @@ MessageEditView :: struct {
 	countedUnread:     bool,
 	edits:             [dynamic]common.MessageEdit,
 	editStatuses:      [dynamic]MessageEditStatus,
+	editFailures:      [dynamic]MessageEditFailure,
 	editsLoaded:       bool,
 	editsLoading:      bool,
 }
@@ -122,6 +124,8 @@ MessageEditView_clearEdits :: proc(view: ^MessageEditView) {
 	view.edits = nil
 	delete(view.editStatuses)
 	view.editStatuses = nil
+	delete(view.editFailures)
+	view.editFailures = nil
 	view.editsLoaded = false
 	view.editsLoading = false
 }
@@ -451,6 +455,7 @@ State_messageEditListCheck :: proc(
 			verdict = messageEditFailed(.Replayed)
 		}
 		view.editStatuses[index] = verdict.status
+		view.editFailures[index] = verdict.failure
 		if verdict.status == .Verified && len(edit.sealed) > 0 {
 			wipeString(edit.content)
 			delete(edit.content)
@@ -625,7 +630,11 @@ State_roomEntrySettleEdits :: proc(state: ^State, serverID, roomID: int, entry: 
 	}
 	check := State_roomMessageCheck(state, serverID, roomID, entry^)
 	if common.messageEditIsSet(entry.lastEdit) {
+		before := entry.edit.status
 		State_messageEditViewApply(state, serverID, &entry.edit, check, entry.lastEdit)
+		if messageEditSettled(before, entry.edit.status) {
+			State_messageEditNote(state, {.Room, serverID, roomID, entry.id})
+		}
 	}
 	State_messageEditListCheck(state, serverID, &entry.edit, check)
 }
@@ -644,7 +653,15 @@ State_directEntrySettleEdits :: proc(state: ^State, serverID: int, entry: ^Direc
 	}
 	check := State_directMessageCheck(state, serverID, entry^)
 	if common.messageEditIsSet(entry.lastEdit) {
+		before := entry.edit.status
 		State_messageEditViewApply(state, serverID, &entry.edit, check, entry.lastEdit)
+		if messageEditSettled(before, entry.edit.status) {
+			peerUserID := directMessagePeerUserID(
+				entry.message,
+				State_selfUserID(state, serverID),
+			)
+			State_messageEditNote(state, {.Direct, serverID, peerUserID, entry.id})
+		}
 	}
 	State_messageEditListCheck(state, serverID, &entry.edit, check)
 }
@@ -785,6 +802,31 @@ State_directMessageEntry :: proc(
 	return DirectConversationCache_entry(&cache.caches[conversationIndex], messageID)
 }
 
+// ── Notes for the headless harness ───────────────────────────────
+
+// A message whose latest edit waited (Pending) and is now Verified or Failed (#156), whatever
+// settled it: a chain key, the room's log or the author's pin. Recorded only while
+// State.recordMessageEditNotes is set, so the harness can print message_edited again; the GUI
+// shows it through the view models. An edit that a later one replaced while it waited is not
+// checked any more and leaves no note of its own.
+MessageEditNote :: struct {
+	kind:           common.MessageEditsKind,
+	serverID:       int,
+	conversationID: int, // The room, or the direct conversation's peer
+	messageID:      int,
+}
+
+messageEditSettled :: proc(before, after: MessageEditStatus) -> bool {
+	return before == .Pending && (after == .Verified || after == .Failed)
+}
+
+@(private = "file")
+State_messageEditNote :: proc(state: ^State, note: MessageEditNote) {
+	if state.recordMessageEditNotes {
+		append(&state.messageEditNotes, note)
+	}
+}
+
 // ── State: live notices ──────────────────────────────────────────
 
 // ServerRoomMessageEdited / ServerDirectMessageEdited: takes event.messageEdit. A message
@@ -865,6 +907,7 @@ State_messageEditRecord :: proc(
 	if view.editsLoaded {
 		append(&view.edits, common.MessageEdit_clone(edit))
 		append(&view.editStatuses, MessageEditStatus.None)
+		append(&view.editFailures, MessageEditFailure.None)
 	}
 }
 
@@ -966,6 +1009,7 @@ directPreviewTombstone :: proc(summary: ^DirectConversationEntry) {
 	summary.lastEnvelope = nil
 	summary.lastSignature = {}
 	common.AttachmentRefs_deinit(&summary.lastAttachments)
+	DirectConversationEntry_setFiles(summary, nil, false)
 	common.MessageEdit_deinit(&summary.lastEdit)
 	summary.lastEditCount = 0
 	summary.security = {protection = .Signed}
@@ -1060,6 +1104,7 @@ State_messageEditsReceived :: proc(state: ^State, event: ^ClientTransportRuntime
 	MessageEditView_clearEdits(view)
 	view.edits = edits
 	view.editStatuses = make([dynamic]MessageEditStatus, len(edits))
+	view.editFailures = make([dynamic]MessageEditFailure, len(edits))
 	view.editsLoaded = true
 	view.editsLoading = false
 	State_messageEditListCheck(state, event.serverID, view, check)
@@ -1604,8 +1649,8 @@ State_fetchMessageEdits :: proc(
 	return sent
 }
 
-// The cached edit list of a message, oldest first, with each edit's verdict; loaded false until
-// ServerMessageEdits arrived. Borrowed until the entry changes.
+// The cached edit list of a message, oldest first, with each edit's verdict and why a Failed
+// one failed; loaded false until ServerMessageEdits arrived. Borrowed until the entry changes.
 State_messageEdits :: proc(
 	state: ^State,
 	serverID: int,
@@ -1614,6 +1659,7 @@ State_messageEdits :: proc(
 ) -> (
 	edits: []common.MessageEdit,
 	statuses: []MessageEditStatus,
+	failures: []MessageEditFailure,
 	loaded: bool,
 ) {
 	view: ^MessageEditView
@@ -1629,9 +1675,9 @@ State_messageEdits :: proc(
 		}
 	}
 	if view == nil {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
-	return view.edits[:], view.editStatuses[:], view.editsLoaded
+	return view.edits[:], view.editStatuses[:], view.editFailures[:], view.editsLoaded
 }
 
 // Marks a live message counted unread (D13), so its delete can take the count back.

@@ -31,9 +31,9 @@ import "ui"
 //   too (D7, D8), and for a moderator's delete that members see "Removed by the server" (D6). It
 //   closes when the tombstone arrives; a protocol error naming its message stays in it.
 // - The edit history (EditHistoryPopover): opened by resting on "(edited)" for
-//   MESSAGE_EDIT_HISTORY_HOVER_MS or clicking it, fetched once (State_fetchMessageEdits, D14)
-//   and rebuilt from State every frame, so a sealed edit that opens later shows up without an
-//   event of its own.
+//   MESSAGE_EDIT_HISTORY_HOVER_MS, clicking it, or Ctrl+Up (editHistoryStep), fetched once
+//   (State_fetchMessageEdits, D14) and rebuilt from State every frame, so a sealed edit that
+//   opens later shows up without an event of its own.
 
 MESSAGE_EDIT_HISTORY_HOVER_MS :: 400
 MESSAGE_EDIT_BAR_TITLE :: "Editing message"
@@ -45,6 +45,7 @@ MESSAGE_EDIT_PENDING_MARKER :: "(edited, not verified yet)"
 MESSAGE_EDIT_FAILED_MARKER :: "(edited) · An edit could not be verified"
 MESSAGE_EDIT_FAILED_NOTE :: "An edit could not be verified"
 MESSAGE_EDIT_HISTORY_TITLE :: "Edit history"
+MESSAGE_EDIT_HISTORY_HINT :: "Esc to close"
 MESSAGE_EDIT_HISTORY_LOADING :: "Loading edits…"
 MESSAGE_EDIT_HISTORY_ORIGINAL :: "Original"
 MESSAGE_EDIT_WAITING_TEXT :: "Waiting for key…"
@@ -695,9 +696,15 @@ buildMessageDeleteDialogView :: proc(
 // popover's last drawn rect, so the pointer can move from one to the other.
 EditHistoryPopover :: struct {
 	open:           bool,
-	// Opened by a click: stays until a press outside or Esc. Otherwise it closes when the
-	// pointer leaves the marker and the popover.
+	// Opened by a click or from the keyboard: stays until a press outside or Esc. Otherwise it
+	// closes when the pointer leaves the marker and the popover.
 	pinned:         bool,
+	// Opened from the keyboard: the transcript still has to scroll its marker into view.
+	reveal:         bool,
+	// The left button went down inside it and is still held (its scrollbar is dragged).
+	pressed:        bool,
+	// Numbers the opened histories, so each starts with a scroll position of its own.
+	serial:         int,
 	serverID:       int,
 	kind:           common.ReadMarkerKind,
 	conversationID: int,
@@ -731,7 +738,9 @@ State_openEditHistory :: proc(
 			kind           = kind,
 			conversationID = conversationID,
 			messageID      = messageID,
+			serial         = state.editHistorySerial,
 		}
+		state.editHistorySerial += 1
 	}
 	popover.open = true
 	popover.pinned ||= pinned
@@ -749,10 +758,62 @@ State_closeEditHistory :: proc(state: ^State) {
 	state.editHistory = {}
 }
 
+// The message whose history Ctrl+Up (older) or Ctrl+Down opens, among the shown lines (oldest
+// first): the next edited one from current, the message whose history is open, or the newest
+// edited one when none is (current 0). Not found when there is none that way.
+editHistoryStep :: proc(
+	lines: []TranscriptLine,
+	current: int,
+	older: bool,
+) -> (
+	messageID: int,
+	found: bool,
+) {
+	if current == 0 && !older {
+		return
+	}
+	for line in lines {
+		if len(line.marker) == 0 {
+			continue
+		}
+		if older && (current == 0 || line.messageID < current) {
+			// The last one that fits is the nearest.
+			messageID, found = line.messageID, true
+		} else if !older && line.messageID > current {
+			return line.messageID, true
+		}
+	}
+	return
+}
+
+// Whether one of the shown lines is messageID with an edit marker.
+editHistoryMarked :: proc(lines: []TranscriptLine, messageID: int) -> bool {
+	for line in lines {
+		if line.messageID == messageID {
+			return len(line.marker) > 0
+		}
+	}
+	return false
+}
+
+// Where a history of width × height goes: under its marker (anchor), over it when it does not
+// fit there, and with the height of the larger side when it fits on neither, so it never covers
+// the message it is about; its rows scroll then. Kept inside the window.
+editHistoryRect :: proc(window, anchor: ui.Rect, width, height: f32) -> (rect: ui.Rect) {
+	above := max(anchor.y - window.y, 0)
+	below := max(window.y + window.h - anchor.y - anchor.h, 0)
+	rect = {anchor.x, anchor.y + anchor.h, width, min(height, max(above, below))}
+	if rect.h > below {
+		rect.y = anchor.y - rect.h
+	}
+	rect.x = clamp(rect.x, window.x, max(window.x, window.x + window.w - width))
+	return
+}
+
 // One version in the history, oldest first.
 EditHistoryRow :: struct {
 	label:   string, // "Original" or "Edit N"; static or in the allocator
-	time:    string, // "YYYY-MM-DD HH:MM UTC"; in the allocator
+	time:    string, // Local "YYYY-MM-DD HH:MM" (localTimeText); in the allocator
 	content: string, // Borrowed from State; empty while it waits or failed
 	note:    string, // "Waiting for key…" or "This edit could not be verified"; static
 	detail:  string, // Why it failed, when the client knows; static
@@ -817,7 +878,7 @@ buildEditHistoryView :: proc(
 	if edit.status == .Failed {
 		view.failedNote = MESSAGE_EDIT_FAILED_NOTE
 	}
-	edits, statuses, loaded := State_messageEdits(
+	edits, statuses, failures, loaded := State_messageEdits(
 		state,
 		popover.serverID,
 		messageEditsKindOf(popover.kind),
@@ -833,7 +894,7 @@ buildEditHistoryView :: proc(
 		&rows,
 		EditHistoryRow {
 			label = MESSAGE_EDIT_HISTORY_ORIGINAL,
-			time = attachmentRemovalTimeText(timestamp, allocator),
+			time = localTimeText(timestamp, allocator),
 			content = content,
 			shown = edit.shownEditID == 0,
 		},
@@ -841,7 +902,7 @@ buildEditHistoryView :: proc(
 	for item, index in edits {
 		row := EditHistoryRow {
 			label = fmt.aprintf("Edit %d", index + 1, allocator = allocator),
-			time  = attachmentRemovalTimeText(item.timestamp, allocator),
+			time  = localTimeText(item.timestamp, allocator),
 			shown = edit.shownEditID == item.id,
 		}
 		status := index < len(statuses) ? statuses[index] : MessageEditStatus.None
@@ -853,9 +914,8 @@ buildEditHistoryView :: proc(
 		case .Failed:
 			row.note = MESSAGE_EDIT_UNVERIFIED_TEXT
 			row.failed = true
-			// The view knows why only for the latest edit.
-			if edit.checkedEditID == item.id {
-				row.detail = messageEditFailureText(edit.failure)
+			if index < len(failures) {
+				row.detail = messageEditFailureText(failures[index])
 			}
 		}
 		append(&rows, row)
@@ -875,64 +935,146 @@ State_messageEditUIDeinit :: proc(state: ^State) {
 // ── Conversation preview ─────────────────────────────────────────
 
 DIRECT_PREVIEW_MAX_BYTES :: 80
-DIRECT_PREVIEW_FILE_TEXT :: "Sent a file"
 
 // What a direct conversation's newest message reads as in the conversation list (the row's
-// tooltip): its latest verified version (State_directPreviewSettleEdits keeps lastContent at
-// it), "Message deleted" or "Removed by the server" for a tombstone (D6, checked against the
-// sender's pin), or the transcript's placeholder. Cut to DIRECT_PREVIEW_MAX_BYTES at a
-// character boundary. Static, borrowed or in allocator.
+// second line and its tooltip), by the rules of the transcript: its latest verified version,
+// "Message deleted" or "Removed by the server" for a tombstone (D6, checked against the
+// sender's pin), or the transcript's placeholder; "" for one that is not shown (#82). A message
+// with only files names the file or counts them. The loaded message decides when it is as new
+// as the list's; otherwise the list's own copy, checked the same way. One line, cut to
+// DIRECT_PREVIEW_MAX_BYTES at a character boundary. Static, borrowed or in allocator.
 State_directPreviewText :: proc(
 	state: ^State,
 	serverID: int,
 	conversation: DirectConversationEntry,
 	allocator := context.temp_allocator,
-) -> string {
+) -> (
+	text: string,
+	tombstone: bool,
+) {
 	if conversation.lastMessageID == 0 {
-		return ""
+		return
+	}
+	entry := State_directMessageEntry(
+		state,
+		serverID,
+		conversation.peerUserId,
+		conversation.lastMessageID,
+	)
+	if entry != nil &&
+	   (entry.deleted ||
+			   (!conversation.lastDeleted &&
+					   entry.message.lastEdit.id >= conversation.lastEdit.id)) {
+		if entry.deleted {
+			return messageDeletedText(entry.edit), true
+		}
+		placeholder: bool
+		text, placeholder = directMessageText(entry^)
+		if !placeholder && len(strings.trim_space(text)) == 0 {
+			text = directPreviewFilesText(
+				len(entry.files),
+				len(entry.files) > 0 ? entry.files[0].name : "",
+				len(entry.files) > 0 && entry.files[0].removed,
+				len(entry.files) > 0 ? entry.files[0].removalKind : .Unknown,
+				entry.filesChanged,
+				allocator,
+			)
+		}
+		return directPreviewCut(text, allocator), false
 	}
 	if conversation.lastDeleted {
-		keys := State_directOpenKeys(state, serverID)
-		defer DirectOpenKeys_wipe(&keys)
-		recipientID := conversation.peerUserId
-		if conversation.lastSenderId == conversation.peerUserId {
-			recipientID = keys.ownUserID
-		}
-		check := MessageChangeCheck {
-			kind                    = .Direct,
-			serverIdentityPublicKey = keys.serverIdentityPublicKey,
-			conversationID          = recipientID,
-			senderUserID            = conversation.lastSenderId,
-			original                = conversation.lastClientMessageId,
-			senderIdentity          = State_directIdentityFor(
-				state,
-				serverID,
-				keys,
-				conversation.lastSenderId,
-			),
-		}
-		verdict := messageDeleteCheck(check, conversation.lastDeletion)
-		return messageDeletedText(MessageEditView{deleteStatus = verdict})
+		return State_directPreviewTombstoneText(state, serverID, conversation), true
 	}
 	switch conversation.security.protection {
 	case .Pending:
-		return len(conversation.lastEnvelope) > 0 ? DIRECT_OPENING_TEXT : DIRECT_CHECKING_TEXT
+		return len(conversation.lastEnvelope) > 0 ? DIRECT_OPENING_TEXT : DIRECT_CHECKING_TEXT,
+			false
 	case .Failed:
-		return DIRECT_UNDECRYPTABLE_TEXT
+		return DIRECT_UNDECRYPTABLE_TEXT, false
 	case .Hidden:
-		return ""
+		return
 	case .Signed, .Encrypted:
 	}
-	text := conversation.lastContent
+	text = conversation.lastContent
 	if len(strings.trim_space(text)) == 0 {
-		return len(conversation.lastAttachments) > 0 ? DIRECT_PREVIEW_FILE_TEXT : ""
+		files := conversation.lastAttachments[:]
+		text = directPreviewFilesText(
+			len(files),
+			conversation.previewFileName,
+			len(files) > 0 && files[0].removed,
+			len(files) > 0 ? files[0].removalKind : .Unknown,
+			conversation.previewFilesChanged,
+			allocator,
+		)
 	}
-	if newline := strings.index_any(text, "\r\n"); newline >= 0 {
-		text = text[:newline]
+	return directPreviewCut(text, allocator), false
+}
+
+// The sentence for a deleted newest message that is not loaded: its delete's signature is
+// checked here.
+@(private = "file")
+State_directPreviewTombstoneText :: proc(
+	state: ^State,
+	serverID: int,
+	conversation: DirectConversationEntry,
+) -> string {
+	keys := State_directOpenKeys(state, serverID)
+	defer DirectOpenKeys_wipe(&keys)
+	recipientID := conversation.peerUserId
+	if conversation.lastSenderId == conversation.peerUserId {
+		recipientID = keys.ownUserID
 	}
-	if len(text) > DIRECT_PREVIEW_MAX_BYTES {
-		cut := ui.prevGraphemeBoundary(text, DIRECT_PREVIEW_MAX_BYTES + 1)
-		return fmt.aprintf("%s…", text[:cut], allocator = allocator)
+	check := MessageChangeCheck {
+		kind                    = .Direct,
+		serverIdentityPublicKey = keys.serverIdentityPublicKey,
+		conversationID          = recipientID,
+		senderUserID            = conversation.lastSenderId,
+		original                = conversation.lastClientMessageId,
+		senderIdentity          = State_directIdentityFor(
+			state,
+			serverID,
+			keys,
+			conversation.lastSenderId,
+		),
 	}
-	return text
+	verdict := messageDeleteCheck(check, conversation.lastDeletion)
+	return messageDeletedText(MessageEditView{deleteStatus = verdict})
+}
+
+// What a message with only files reads as: its one file's name (or why it was removed, as on
+// its card), or how many there are. changed: the server changed the list, so none is shown.
+directPreviewFilesText :: proc(
+	count: int,
+	name: string,
+	removed: bool,
+	removalKind: common.AttachmentRemovalKind,
+	changed: bool,
+	allocator := context.temp_allocator,
+) -> string {
+	switch {
+	case changed:
+		return common.ATTACHMENT_LIST_CHANGED_MESSAGE
+	case count == 0:
+		return ""
+	case count > 1:
+		return fmt.aprintf("%d attachments", count, allocator = allocator)
+	case removed:
+		return common.attachmentRemovedMessage(removalKind)
+	}
+	return fmt.aprintf("Attachment: %s", name, allocator = allocator)
+}
+
+// The first line of text that has any, at most DIRECT_PREVIEW_MAX_BYTES of it. The view cuts it
+// further to the row's width.
+@(private = "file")
+directPreviewCut :: proc(text: string, allocator := context.temp_allocator) -> string {
+	line := strings.trim_space(text)
+	if newline := strings.index_any(line, "\r\n"); newline >= 0 {
+		line = strings.trim_right_space(line[:newline])
+	}
+	if len(line) <= DIRECT_PREVIEW_MAX_BYTES {
+		return line
+	}
+	cut := ui.textCut(line, DIRECT_PREVIEW_MAX_BYTES)
+	return fmt.aprintf("%s…", cut, allocator = allocator)
 }
