@@ -28,7 +28,8 @@ The role must be able to create and alter objects in its schema (`public`), beca
 migrates the schema itself (see [Schema Migrations](#schema-migrations)).
 
 The server opens two connections with these settings: one for its queries and one that only
-`LISTEN`s for changes made in the database (#116, for example `deploy/sql/set-restricted.sql`).
+`LISTEN`s for changes made in the database (#116, #75, for example
+`deploy/sql/set-restricted.sql` and `deploy/sql/make-admin.sql`).
 `LISTEN` needs a session of its own, so connect the server to PostgreSQL directly or through a
 pooler in session mode; a transaction-mode pooler (such as PgBouncer's `pool_mode =
 transaction`) drops the notifications.
@@ -158,12 +159,12 @@ never resumed (the client uploads the file again as a new blob), so its part fil
 stalled uploads. The sweeper and this pass delete only by rows, so the guards do not apply to
 them.
 
-A download that finds a file missing from the blob directory marks its row removed, as an admin
-removal would, with the reason "File missing from storage" in the removal log (#132; the server
-is not a backup of its files). No variable controls it. The server marks nothing while `blobs/`
-is missing, unreadable or empty, or the file's shard directory is missing, and at most 10 files
-an hour; each case logs an `[Attachments] WARNING: ...` line naming `HAYCHAT_ATTACHMENT_DIR`
-([protocol.md](protocol.md), Missing files).
+A download that finds a file missing from the blob directory marks its row removed, with the
+reason "File missing from storage" in the removal log (#132; the server is not a backup of its
+files), and clients then show "This file is no longer on the server". No variable controls it.
+The server marks nothing while `blobs/` is missing, unreadable or empty, or the file's shard
+directory is missing, and at most 10 files an hour; each case logs an `[Attachments] WARNING:
+...` line naming `HAYCHAT_ATTACHMENT_DIR` ([protocol.md](protocol.md), Missing files).
 
 ### Sign-up Limits
 
@@ -247,7 +248,9 @@ client. A new or upgraded server is **Open**. Two SQL helpers change things with
   invite code, for an operator who has no admin account yet. Only its sha256 is stored.
 - `deploy/sql/set-restricted.sql` (`psql -v account=NAME -v restricted=true|false -f ...`)
   restricts an account or lifts its restriction. A running server applies it at once (database
-  change notifications, #116); no restart and no setting is needed.
+  change notifications, #116); no restart and no setting is needed. Roles
+  (`deploy/sql/make-admin.sql`), bans and names changed with SQL are applied the same way
+  ([deploy/README.md](../deploy/README.md#changing-accounts-and-roles-with-sql)).
 
 `HAYCHAT_ADMIN_PUBLIC_KEY` can always sign up, whatever the mode. What each mode, invite codes
 and restricted accounts mean is in

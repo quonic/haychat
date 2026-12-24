@@ -221,7 +221,8 @@ MainRouterState_handleVisibleRecipientsResult :: proc(
 // allowed to see it (D17) gets its full UserSummary as ServerUserUpdated, sent before its
 // presence so no directory holds an online account it cannot describe (its restriction,
 // identity key and roles). A new account has published no encryption key yet. roleIDs is
-// borrowed.
+// borrowed. nicknameLocked and permissions go to no other session; they are noted with the rest
+// (#75), so the notification of the account's roles finds nothing to announce.
 MainRouterState_announceNewAccount :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -232,10 +233,22 @@ MainRouterState_announceNewAccount :: proc(
 	isRestricted: bool,
 	identityPublicKey: common.IdentityPublicKeyBytes,
 	roleIDs: []int,
+	nicknameLocked: bool,
+	permissions: common.ServerPermissions,
 ) {
 	roles := make([dynamic]int, 0, len(roleIDs))
 	defer delete(roles)
 	append(&roles, ..roleIDs)
+	MainRouterState_noteKnownAccount(
+		state,
+		common.DatabaseAccountState {
+			userId = userID,
+			nickname = nickname,
+			nicknameLocked = nicknameLocked,
+			roleIds = roles,
+			permissions = permissions,
+		},
+	)
 	MainRouterState_sendAboutUser(
 		pm,
 		state,
@@ -273,6 +286,8 @@ MainRouterState_announceAccountWithoutSession :: proc(
 	isRestricted: bool,
 	identityPublicKey: common.IdentityPublicKeyBytes,
 	roleIDs: []int,
+	nicknameLocked: bool,
+	permissions: common.ServerPermissions,
 ) {
 	if userID <= 0 {
 		return
@@ -288,6 +303,8 @@ MainRouterState_announceAccountWithoutSession :: proc(
 		isRestricted,
 		identityPublicKey,
 		roleIDs,
+		nicknameLocked,
+		permissions,
 	)
 }
 
@@ -459,13 +476,15 @@ MainRouterState_loadRestrictedUsers :: proc(pm: ^ProcessManager, state: ^MainRou
 MainRouterState_handleRestrictedUsersResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
+	request: PendingDBRequest,
 	response: common.DatabaseQueryResponse,
 ) {
 	loaded, loadedOK := response.result.(common.DatabaseRestrictedUsersResult)
 	if !response.success || !loadedOK {
-		fmt.printfln("[Main] Could not load restricted accounts: %s", response.message)
+		MainRouterState_databaseChangesFailed(state, request, response.message)
 		return
 	}
+	state.databaseChangesRetry.failures = 0
 	if !state.restrictedUsersLoaded {
 		clear(&state.restrictedUserIDs)
 		for userID in loaded.userIds {
@@ -922,6 +941,8 @@ MainRouterState_handleRegisterResult :: proc(
 				registered.isRestricted,
 				request.identityPublicKey,
 				registered.roleIds[:],
+				false,
+				registered.permissions,
 			)
 		}
 		return

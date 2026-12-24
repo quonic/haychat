@@ -194,9 +194,7 @@ below in the database for every request, in the same statement as the change.
 
 - **Role:** an admin can grant and revoke the admin role. The account's connected sessions learn
   it at once and show or hide the admin controls without reconnecting. Nobody can revoke their
-  own role, and the server always keeps at least one admin. A role changed directly in the
-  database (`deploy/sql/make-admin.sql`) reaches the client only on its next sign-in, though the
-  server enforces it at once.
+  own role, and the server always keeps at least one admin.
 - **Rename:** an admin can rename an account and lock its name. While it is locked, the account
   signs in under that name whatever display name its client asks for, so the next connection does
   not undo the rename. An admin can unlock it again, after which the client's display name wins
@@ -382,6 +380,30 @@ or Admin invite room) is **restricted** to that room:
   while that connection was down is not lost. A plain `UPDATE` made while the server is stopped
   joins no Public rooms; the helper does.
 
+## Changes Made in the Database
+
+An operator can change accounts and roles with SQL, for example `deploy/sql/make-admin.sql`
+([deploy/README.md](../deploy/README.md#changing-accounts-and-roles-with-sql)). A running server
+applies such a change at once (#75, schema migration 23): a trigger notifies it, it reads the
+changed rows again, and it sends the connected clients exactly what the same change by an admin
+sends. Nobody has to reconnect.
+
+- **Roles:** a role given, taken, made, edited or deleted reaches the account and everyone's
+  user lists, the account joins or leaves the Role rooms its roles open, and its room list
+  shows what it may do now.
+- **Bans:** the account's sessions end with the ban's reason, and it leaves every encrypted
+  room as after an admin's ban (see [Admin Actions](#admin-actions)). A room whose member list
+  cannot be changed is named in the server's log; banning the account again from a client
+  retries it.
+- **Names:** a rename and a name lock reach everyone. A name set without the lock lasts until
+  the account next signs in, when its client's display name wins as usual.
+- **Restrictions** have worked this way since migration 18
+  ([Restricted Accounts](#restricted-accounts)).
+
+The server compares every notified row with what it last told clients, so its own changes, which
+fire the same triggers, are not announced twice. When its connection to the database's
+notifications was down, it reads all accounts and roles again and announces only what differs.
+
 ## Room Permissions
 
 Since protocol 24 (schema migration 12, #96) each room says what its members may do. The
@@ -476,9 +498,11 @@ section (see the [user guide](user-guide.md#removing-files-and-storage)).
 - **Removing a file.** An admin may remove any finished file, including their own: the file is
   deleted from the server's disk, its message stays and shows "Attachment removed by an admin"
   where the file was, nobody can download it again, and it stops counting toward its owner's
-  quota. A download in progress is cut off with the same sentence. The message's signature still
-  verifies, because the server keeps everything the sender signed. An optional reason (at most
-  500 bytes) is written to the server's log with the file, the admin and the owner.
+  quota. A download in progress is cut off with the same sentence. (Files that went another way
+  say so: "This file is no longer on the server", "The message with this file was deleted", or
+  "Attachment removed" after an operator's removal.) The message's signature still verifies,
+  because the server keeps everything the sender signed. An optional reason (at most 500 bytes)
+  is written to the server's log with the file, the admin and the owner.
 - **The removal log** (protocol 29). Every removal is also kept in a log on the server, with its
   reason: when, whose file, which admin removed it (or "an operator" for a removal made with
   SQL), where (the room, or a direct message), and the file's name unless it was encrypted (the
@@ -525,10 +549,13 @@ the change ([protocol.md](protocol.md#editing-and-deleting-messages-protocol-30)
 - A delete leaves a tombstone with the message's ID, so history and read markers stay as they
   were. The text, its edits and its files go (the files' downloads stop and the files are
   deleted); an admin's delete also lists the files in the removal log. A deleted message never
-  counts as unread.
+  counts as unread. The server keeps the bare IDs the message and its edits used, without any of
+  their text, so that none of them can be sent again as something new (#155).
 - Every author's edit and delete is signed, so the server cannot make one up. A client shows a
   deleted message as "Message deleted" when the author signed it, and as "Removed by the server"
-  otherwise, which is what an admin's delete looks like.
+  otherwise, which is what an admin's delete looks like. The same shows where an operator deleted
+  old encrypted history with `deploy/sql/delete-v1-history.sql`
+  ([deploy/README.md](../deploy/README.md#deleting-encrypted-history-from-before-protocol-40)).
 
 ## Unread Counts
 
@@ -563,6 +590,14 @@ newest message.
   keeps the account (as member and manager) until it is banned again (the Admin section lists
   those rooms). Other account changes (a role, a restriction) change no encrypted room's member
   list.
+- Changes made with SQL while the server is stopped hold from its next start, but nothing
+  completes them: an account banned that way stays in the encrypted rooms' member lists, and
+  Role rooms keep their members, until an admin bans the account again or changes its roles.
+  SQL changes to rooms, their permissions or their members, and accounts deleted with SQL, are
+  not announced to connected clients at all.
+- The IDs of edits deleted with their message before schema migration 23 were not kept, so the
+  server cannot refuse those if someone sends them again (#155). Clients that saw the edit
+  still refuse its copy.
 - Repairing a damaged member list ([Damaged member lists](#admin-actions)) only truncates it:
   there is no way to keep a change after the first one that no longer verifies, and the
   messages and keys of the later versions are deleted. Members whose app had verified a later
@@ -597,9 +632,10 @@ newest message.
   direct message with files is not queued while the other person's key is being fetched; it
   stays in the draft. The server is not a backup of its files: a file whose row the server keeps
   but whose file is gone from its disk (a database restored without its blob directory) shows as
-  unavailable to the first reader who tries it, and the server then marks it removed, as an
-  admin removal would, so its card reads "Attachment removed by an admin" (the removal log says
-  "File missing from storage", removed by an operator). While the blob directory looks absent or
+  unavailable to the first reader who tries it, and the server then marks it removed, so its
+  card reads "This file is no longer on the server" (the removal log says "File missing from
+  storage", removed by "an operator"). A file removed before protocol 42 whose cause the database
+  could not prove reads only "Attachment removed". While the blob directory looks absent or
   incomplete, or after 10 such marks in an hour, it marks nothing and the file only shows as
   unavailable ([protocol.md](protocol.md), Missing files).
 - Room messages are end-to-end encrypted only in encrypted rooms, and direct messages only when

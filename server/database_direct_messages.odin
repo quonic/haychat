@@ -12,14 +12,15 @@ import "pg"
 // encrypted message), $4 client message ID, $5 signature, $6 envelope (hex, '' for none), $7
 // the recipient's identity key the envelope was verified against (hex; '' for a plaintext
 // message), so an envelope is stored only while the recipient still has that key. A client
-// message ID the sender used before stores nothing (direct_messages_sender_client_message_id).
-// It always returns exactly one row: whether the recipient was accepted, then the stored ID
-// and time (NULL when nothing was stored), both nicknames, and (protocol 25, D17) whether the
-// two accounts may exchange messages: neither is restricted, they share a room, or one is an
-// admin (database_registration.odin). Nothing is stored when they may not. The eighth column
-// (#103) says whether the sender knows the recipient (DATABASE_DIRECT_PEER_KNOWN_*: they may
-// meet or already have a conversation); a recipient it does not know is refused as unknown,
-// never as restricted, so a restricted account cannot tell it from a missing one.
+// message ID the sender used before stores nothing (direct_messages_sender_client_message_id; for
+// an edit, also one since deleted, DATABASE_USED_DIRECT_EDITS_SQL). It always returns exactly one
+// row: whether the recipient was accepted, then the stored ID and time (NULL when nothing was
+// stored), both nicknames, and (protocol 25, D17) whether the two accounts may exchange messages:
+// neither is restricted, they share a room, or one is an admin (database_registration.odin).
+// Nothing is stored when they may not. The eighth column (#103) says whether the sender knows the
+// recipient (DATABASE_DIRECT_PEER_KNOWN_*: they may meet or already have a conversation); a
+// recipient it does not know is refused as unknown, never as restricted, so a restricted account
+// cannot tell it from a missing one.
 //
 // Protocol 27 (attachments plan D1, D11): $8..$12 list the message's attachments
 // (databaseAttachmentBindParams; all '' for none). Every listed blob must be the sender's, Ready
@@ -46,7 +47,8 @@ DATABASE_POST_DIRECT_MESSAGE_SQL ::
 	"decode(NULLIF($5::text, ''), 'hex'), decode(NULLIF($6::text, ''), 'hex'), " +
 	"(SELECT count(*) FROM bind_in)::smallint FROM recipient " +
 	"WHERE (SELECT ok FROM allowed) AND (SELECT ok FROM bind_ok) " +
-	"AND NOT EXISTS (SELECT 1 FROM direct_message_edits e WHERE e.sender_user_id = $1::bigint " +
+	"AND NOT EXISTS (SELECT 1 FROM " + DATABASE_USED_DIRECT_EDITS_SQL +
+	" e WHERE e.sender_user_id = $1::bigint " +
 	"AND e.client_message_id = decode(NULLIF($4::text, ''), 'hex')) " +
 	"ON CONFLICT (sender_user_id, client_message_id) WHERE client_message_id IS NOT NULL " +
 	"DO NOTHING RETURNING id, created_at), " +

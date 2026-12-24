@@ -2104,3 +2104,141 @@ testVideoRoomPermissionsMigrationKeepsItsShape :: proc(t: ^testing.T) {
 		"expected ManageRooms to grant every room bit but ManageMembers",
 	)
 }
+
+// The position of migration 24 in DATABASE_MIGRATIONS, and the version its tests upgrade to.
+@(private = "file")
+REMOVAL_KINDS_VERSION :: 24
+
+// Migration 24 (#153, #167) upgrades a version 23 database with a tombstone of every origin:
+// each gets the kind its row, its removal log row and its message make certain, else 0, and
+// nothing else changes. Afterwards the check refuses a kind out of range or on a live file.
+@(test)
+testRemovalKindsMigrationUpgradesVersion23AgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "removal_kinds_v23")
+	_ = schema
+
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:REMOVAL_KINDS_VERSION - 1])
+	// Lounge message 2 and direct message 2 stay; general message 1 and direct message 1 were
+	// deleted an hour ago. A row per file: its blob byte, message, state, remover, when it was
+	// removed, and its removal log row's remover and reason when it has one.
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill version 23 schema",
+		DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL +
+		"; UPDATE chat_messages SET content = '', signature = NULL, deleted_by_user_id = 1, " +
+		"deleted_at = date_trunc('hour', now()) WHERE id = 1; " +
+		"UPDATE direct_messages SET content = '', signature = NULL, deleted_by_user_id = 1, " +
+		"deleted_at = date_trunc('hour', now()) WHERE id = 1; " +
+		"CREATE TEMP TABLE files (blob TEXT, position INT, state INT, chat INT, direct INT, " +
+		"bound BOOLEAN, remover INT, minutes INT, logged BOOLEAN, log_remover INT, " +
+		"reason TEXT) ON COMMIT DROP; " +
+		"INSERT INTO files VALUES " +
+		// a1: an admin removed a file of a live message. a2: its own unsent file.
+		"('a1', 0, 3, 2, NULL, true, 1, 30, true, 1, 'spam'), " +
+		"('a2', NULL, 3, NULL, NULL, false, 1, 30, true, 1, NULL), " +
+		// b1: an operator's helper. b2: an admin whose account is gone. Neither is certain.
+		"('b1', 0, 3, NULL, 2, true, NULL, 30, true, NULL, 'court order'), " +
+		"('b2', 1, 3, 2, NULL, true, NULL, 30, true, NULL, NULL), " +
+		// c1: missing from storage. c2: the same reason, given by an admin.
+		"('c1', 2, 3, 2, NULL, true, NULL, 30, true, NULL, 'File missing from storage'), " +
+		"('c2', 3, 3, 2, NULL, true, 1, 30, true, 1, 'File missing from storage'), " +
+		// d1, d3: gone with their message, deleted by an admin (logged) and by the sender.
+		// d2: removed by an admin before its message was deleted.
+		"('d1', 0, 3, 1, NULL, true, 1, 0, true, 1, 'Message deleted'), " +
+		"('d2', 1, 3, 1, NULL, true, 1, 30, true, 1, 'spam'), " +
+		"('d3', 1, 3, NULL, 1, true, 1, 0, false, NULL, NULL), " +
+		// e1: a removal whose message went with its room, so either cause is possible.
+		"('e1', 0, 3, NULL, NULL, true, 1, 30, true, 1, 'Message deleted'), " +
+		// f1: a cancelled upload. f2: a live file.
+		"('f1', NULL, 3, NULL, NULL, false, 2, 30, false, NULL, NULL), " +
+		"('f2', 1, 2, NULL, 2, true, NULL, NULL, false, NULL, NULL); " +
+		"INSERT INTO attachments (blob_id, owner_user_id, room_id, encrypted, state, size, " +
+		"received, sha256, chat_message_id, direct_message_id, completed_at, bound_at, " +
+		"removed_by_user_id, removed_at, position, name, media_type) SELECT " +
+		"decode(repeat(blob, 16), 'hex'), 2, 1, false, state, 5, 5, " +
+		"decode(repeat('0b', 32), 'hex'), chat, direct, now(), CASE WHEN bound THEN now() END, " +
+		"remover, date_trunc('hour', now()) - make_interval(mins => minutes), position, " +
+		"CASE WHEN bound THEN 'a.txt' END, CASE WHEN bound THEN 'text/plain' END FROM files; " +
+		"INSERT INTO attachment_removals (blob_id, owner_user_id, removed_by_user_id, " +
+		"removed_at, reason) SELECT a.blob_id, 2, f.log_remover, a.removed_at, f.reason " +
+		"FROM files f JOIN attachments a ON a.blob_id = decode(repeat(f.blob, 16), 'hex') " +
+		"WHERE f.logged",
+	)
+	ATTACHMENTS_SQL ::
+		"SELECT string_agg(encode(blob_id, 'hex') || ':' || state || ':' || " +
+		"COALESCE(removed_by_user_id::text, '-') || ':' || COALESCE(removed_at::text, '-'), " +
+		"',' ORDER BY id) FROM attachments"
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_KEPT_FINGERPRINT_SQL)
+	attachments := databaseMigrationTestValue(conn, ATTACHMENTS_SQL)
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:REMOVAL_KINDS_VERSION])
+	assert(
+		outcome ==
+		DatabaseMigrationOutcome {
+				previousVersion = REMOVAL_KINDS_VERSION - 1,
+				version = REMOVAL_KINDS_VERSION,
+			},
+		fmt.tprintf("expected only the removal kinds migration to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:REMOVAL_KINDS_VERSION])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_KEPT_FINGERPRINT_SQL) == kept &&
+		databaseMigrationTestValue(conn, ATTACHMENTS_SQL) == attachments,
+		"expected every account, room, message and attachment intact",
+	)
+	kinds := databaseMigrationTestValue(
+		conn,
+		"SELECT string_agg(substr(encode(blob_id, 'hex'), 1, 2) || '=' || removal_kind, ',' " +
+		"ORDER BY blob_id) FROM attachments",
+	)
+	assert(
+		kinds == "a1=1,a2=1,b1=0,b2=0,c1=3,c2=1,d1=4,d2=1,d3=4,e1=0,f1=0,f2=0",
+		fmt.tprintf("expected each tombstone's certain cause, got %s", kinds),
+	)
+
+	for probe in ([]string {
+			"UPDATE attachments SET removal_kind = 5 WHERE state = 3",
+			"UPDATE attachments SET removal_kind = -1 WHERE state = 3",
+			"UPDATE attachments SET removal_kind = 1 WHERE state = 2",
+		}) {
+		refused := databaseMigrationTestValue(
+			conn,
+			fmt.tprintf(
+				"DO $$ BEGIN %s; RAISE EXCEPTION 'accepted'; EXCEPTION WHEN check_violation " +
+				"THEN NULL; END $$; SELECT 'refused'",
+				probe,
+			),
+		)
+		assert(refused == "refused", fmt.tprintf("expected the check to refuse %q", probe))
+	}
+}
+
+@(test)
+testRemovalKindsMigrationKeepsItsShape :: proc(t: ^testing.T) {
+	_ = t
+	migration := DATABASE_MIGRATIONS[REMOVAL_KINDS_VERSION - 1]
+	assert(
+		migration.version == REMOVAL_KINDS_VERSION && migration.name == "attachment removal kinds",
+		fmt.tprintf("expected the attachment removal kinds migration, got %v", migration),
+	)
+	assert(
+		!strings.contains(migration.sql, "DROP"),
+		"expected the removal kinds migration to drop nothing",
+	)
+	assert(
+		strings.contains(DATABASE_SCHEMA_VALIDATION_SQL, "attachments removal_kind check"),
+		"expected schema validation to require the removal kinds migration's checks",
+	)
+	// The check's range is the enum's.
+	assert(
+		strings.contains(
+			migration.sql,
+			fmt.tprintf("BETWEEN 0 AND %d", int(max(common.AttachmentRemovalKind))),
+		),
+		"expected the column's check to allow every removal kind",
+	)
+}

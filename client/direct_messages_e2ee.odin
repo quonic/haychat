@@ -18,7 +18,8 @@ import "core:strings"
 //   ("Setting up encryption…", design 7.2) and goes out when encryption becomes possible, or
 //   back into the draft when it does not. Otherwise sending is refused unless the user turned
 //   on the per-conversation "Send without encryption" switch (design 4.6), which sends a
-//   signed plaintext message. A sent message still appears only through the server's echo.
+//   signed plaintext message. A sent message still appears only through the server's echo, and
+//   one the server refuses goes back into the draft (sent_messages.odin).
 // - No silent downgrade: a conversation is marked encrypted in the key store after the first
 //   encrypted message sent or opened (KeyStore_markConversationEncrypted); plaintext then goes
 //   out only through the switch, like in any other conversation that cannot be encrypted.
@@ -653,6 +654,15 @@ State_directSend :: proc(
 		}
 		return false, sendError
 	}
+	State_noteSentMessage(
+		state,
+		serverID,
+		0,
+		peerUserID,
+		send.clientMessageID,
+		content,
+		attachments,
+	)
 	if info.canEncrypt {
 		State_directMarkEncrypted(state, serverID, peerUserID)
 	}
@@ -720,23 +730,12 @@ State_directRestoreQueued :: proc(conversation: ^DirectConversationCache) {
 	if len(conversation.queued) == 0 {
 		return
 	}
-	restored := make([dynamic]u8, 0, len(conversation.draft) + 64)
-	for text, index in conversation.queued {
-		if index > 0 {
-			append(&restored, '\n')
-		}
-		append(&restored, ..transmute([]u8)text)
+	draftReturnTexts(&conversation.draft, &conversation.draftReturned, conversation.queued[:])
+	for text in conversation.queued {
 		wipeString(text)
 		delete(text)
 	}
 	clear(&conversation.queued)
-	if len(conversation.draft) > 0 {
-		append(&restored, '\n')
-		append(&restored, ..conversation.draft[:])
-	}
-	wipeBytes(conversation.draft[:])
-	delete(conversation.draft)
-	conversation.draft = restored
 }
 
 // After a new session: queued messages wait for keys again (the fetch died with the session).

@@ -269,6 +269,7 @@ testRouterAttachmentRemovalFansOutToReadersAndEndsDownloads :: proc(t: ^testing.
 			roomId = 1,
 			senderId = 43,
 			chatMessageId = 900,
+			kind = .Admin,
 		},
 		{43, 77},
 	)
@@ -296,8 +297,11 @@ testRouterAttachmentRemovalFansOutToReadersAndEndsDownloads :: proc(t: ^testing.
 	)
 	defer common.ServerAttachmentRefusedPayload_deinit(&refusal)
 	assert(
-		refusal.blobId == blobId && refusal.message == common.ATTACHMENT_REMOVED_MESSAGE,
-		fmt.tprintf("expected the download ended as removed, got %v", refusal),
+		refusal.blobId == blobId &&
+		refusal.message == common.ATTACHMENT_REMOVED_MESSAGE &&
+		refusal.removed &&
+		refusal.removalKind == .Admin,
+		fmt.tprintf("expected the download ended as removed by an admin, got %v", refusal),
 	)
 	for peerID in ([]u32{bobPeer, bobSecondPeer}) {
 		notice: common.ServerAttachmentRemovedPayload
@@ -316,7 +320,8 @@ testRouterAttachmentRemovalFansOutToReadersAndEndsDownloads :: proc(t: ^testing.
 			notice.senderId == 43 &&
 			notice.recipientId == 0 &&
 			notice.chatMessageId == 900 &&
-			notice.directMessageId == 0,
+			notice.directMessageId == 0 &&
+			notice.kind == .Admin,
 			fmt.tprintf("expected the room notice for peer %d, got %v", peerID, notice),
 		)
 	}
@@ -773,7 +778,10 @@ testRouterAttachmentTombstonePassAndRemovedDownloads :: proc(t: ^testing.T) {
 	)
 	IPC__database_query_request_deinit(query.request)
 	blobs := make([dynamic]common.DatabaseAttachmentBlob, 0, 1)
-	append(&blobs, common.DatabaseAttachmentBlob{blobId = blobId, state = .Removed})
+	append(
+		&blobs,
+		common.DatabaseAttachmentBlob{blobId = blobId, state = .Removed, removalKind = .Operator},
+	)
 	MainRouterState_handleDatabaseResult(
 		&h.pm,
 		&h.state,
@@ -803,43 +811,68 @@ testRouterAttachmentTombstonePassAndRemovedDownloads :: proc(t: ^testing.T) {
 		"expected the download refused",
 	)
 	defer common.ServerAttachmentRefusedPayload_deinit(&refusal)
+	// Protocol 42: an operator's helper, not an admin, removed it.
 	assert(
-		refusal.message == common.ATTACHMENT_REMOVED_MESSAGE,
-		fmt.tprintf("expected the download ended as removed, got %q", refusal.message),
+		refusal.message == common.ATTACHMENT_REMOVED_OTHER_MESSAGE &&
+		refusal.removed &&
+		refusal.removalKind == .Operator,
+		fmt.tprintf("expected the download ended as an operator's removal, got %v", refusal),
 	)
 	assert(len(h.state.attachments.downloads) == 0, "expected the download gone")
 
-	// A new download of the tombstone: the check says Removed.
-	routerTestSendSealed(
-		&h,
-		&transport,
-		peerID,
-		.ClientAttachmentDownload,
-		common.ClientAttachmentDownloadPayload{blobId = blobId},
-	)
-	check := routerPollDatabaseQuery(&h)
-	IPC__database_query_request_deinit(check.request)
-	MainRouterState_handleDatabaseResult(
-		&h.pm,
-		&h.state,
-		check.request_id,
-		common.DatabaseQueryResponse {
-			success = true,
-			result = common.DatabaseAttachmentResult{action = .DownloadCheck, outcome = .Removed},
-		},
-	)
-	_, refused := routerTestReceive(&h, peers[:])
-	defer delete(refused.payload)
-	again: common.ServerAttachmentRefusedPayload
-	assert(
-		cbor.unmarshal(refused.payload, &again, temp_allocator = context.allocator) == nil,
-		"expected the refusal to decode",
-	)
-	defer common.ServerAttachmentRefusedPayload_deinit(&again)
-	assert(
-		again.message == common.ATTACHMENT_REMOVED_MESSAGE,
-		fmt.tprintf("expected the check refused as removed, got %q", again.message),
-	)
+	// A new download of a tombstone: the check says Removed and why, and the refusal passes
+	// both on. A download that is not of a tombstone names no removal.
+	cases := [?]struct {
+		outcome: common.DatabaseAttachmentOutcome,
+		kind:    common.AttachmentRemovalKind,
+		message: string,
+	} {
+		{.Removed, .Unknown, common.ATTACHMENT_REMOVED_OTHER_MESSAGE},
+		{.Removed, .Admin, common.ATTACHMENT_REMOVED_MESSAGE},
+		{.Removed, .Operator, common.ATTACHMENT_REMOVED_OTHER_MESSAGE},
+		{.Removed, .Missing, common.ATTACHMENT_REMOVED_MISSING_MESSAGE},
+		{.Removed, .MessageDeleted, common.ATTACHMENT_REMOVED_MESSAGE_DELETED_MESSAGE},
+		{.NotFound, .Unknown, common.ATTACHMENT_NOT_FOUND_MESSAGE},
+	}
+	for c in cases {
+		routerTestSendSealed(
+			&h,
+			&transport,
+			peerID,
+			.ClientAttachmentDownload,
+			common.ClientAttachmentDownloadPayload{blobId = blobId},
+		)
+		check := routerPollDatabaseQuery(&h)
+		IPC__database_query_request_deinit(check.request)
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			check.request_id,
+			common.DatabaseQueryResponse {
+				success = true,
+				result = common.DatabaseAttachmentResult {
+					action = .DownloadCheck,
+					outcome = c.outcome,
+					removalKind = c.kind,
+				},
+			},
+		)
+		_, refused := routerTestReceive(&h, peers[:])
+		defer delete(refused.payload)
+		again: common.ServerAttachmentRefusedPayload
+		assert(
+			cbor.unmarshal(refused.payload, &again, temp_allocator = context.allocator) == nil,
+			"expected the refusal to decode",
+		)
+		defer common.ServerAttachmentRefusedPayload_deinit(&again)
+		assert(
+			again.blobId == blobId &&
+			again.message == c.message &&
+			again.removed == (c.outcome == .Removed) &&
+			again.removalKind == c.kind,
+			fmt.tprintf("expected %v of kind %v refused as such, got %v", c.outcome, c.kind, again),
+		)
+	}
 }
 
 // ── Files missing from storage (#132 follow-up, router_attachment_missing.odin) ───────────
@@ -930,7 +963,9 @@ testRouterAttachmentMissingFileBecomesATombstone :: proc(t: ^testing.T) {
 	messages := modTestDrain(&h, peers[:])
 	refusal := modTestDecodeRefusal(modTestFind(messages[:], bobPeer, .ServerAttachmentRefused))
 	assert(
-		refusal.blobId == blobId && refusal.message == common.ATTACHMENT_NOT_FOUND_MESSAGE,
+		refusal.blobId == blobId &&
+		refusal.message == common.ATTACHMENT_NOT_FOUND_MESSAGE &&
+		!refusal.removed,
 		fmt.tprintf("expected Bob refused as not found, got %v", refusal),
 	)
 	common.ServerAttachmentRefusedPayload_deinit(&refusal)
@@ -966,6 +1001,7 @@ testRouterAttachmentMissingFileBecomesATombstone :: proc(t: ^testing.T) {
 					senderId = 44,
 					chatMessageId = 901,
 					readerUserIds = readers,
+					kind = .Missing,
 				},
 			},
 		},
@@ -976,8 +1012,11 @@ testRouterAttachmentMissingFileBecomesATombstone :: proc(t: ^testing.T) {
 	ended := modTestDecodeRefusal(modTestFind(messages[:], carolPeer, .ServerAttachmentRefused))
 	defer common.ServerAttachmentRefusedPayload_deinit(&ended)
 	assert(
-		ended.blobId == blobId && ended.message == common.ATTACHMENT_REMOVED_MESSAGE,
-		fmt.tprintf("expected Carol's download ended as removed, got %v", ended),
+		ended.blobId == blobId &&
+		ended.message == common.ATTACHMENT_REMOVED_MISSING_MESSAGE &&
+		ended.removed &&
+		ended.removalKind == .Missing,
+		fmt.tprintf("expected Carol's download ended as a missing file, got %v", ended),
 	)
 	assert(len(h.state.attachments.downloads) == 0, "expected every download of the blob gone")
 	for peerID in ([]u32{bobPeer, carolPeer, davePeer}) {
@@ -995,7 +1034,8 @@ testRouterAttachmentMissingFileBecomesATombstone :: proc(t: ^testing.T) {
 			notice.blobId == blobId &&
 			notice.roomId == 1 &&
 			notice.senderId == 44 &&
-			notice.chatMessageId == 901,
+			notice.chatMessageId == 901 &&
+			notice.kind == .Missing,
 			fmt.tprintf("expected the room notice for peer %d, got %v", peerID, notice),
 		)
 	}

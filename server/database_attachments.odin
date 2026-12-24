@@ -71,16 +71,18 @@ DATABASE_ATTACHMENT_BIND_UPDATE_CLOSE_SQL ::
 
 // A message's attachments as one text column, for the history and conversation statements:
 // one entry per blob in the message's order, comma separated, each
-// "blobId:size:sha256:name:mediaType:removed" with the hash, name and media type hex ('' for a
-// sealed message's blob, whose fields are inside the seal) and removed 'true' for a Removed
-// tombstone (F3). '' for a message without attachments. Parsed by
-// databaseParseAttachmentRefs. OPEN + "chat_message_id = <id>" (or direct_message_id) + CLOSE.
+// "blobId:size:sha256:name:mediaType:removed:removalKind" with the hash, name and media type hex
+// ('' for a sealed message's blob, whose fields are inside the seal), removed 'true' for a
+// Removed tombstone (F3) and removalKind why, as a number (protocol 42; 0 when not removed).
+// '' for a message without attachments. Parsed by databaseParseAttachmentRefs. OPEN +
+// "chat_message_id = <id>" (or direct_message_id) + CLOSE.
 DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL ::
 	"COALESCE((SELECT string_agg(encode(ma.blob_id, 'hex') || ':' || ma.size::text || ':' || " +
 	"CASE WHEN ma.encrypted THEN '' ELSE COALESCE(encode(ma.sha256, 'hex'), '') END || ':' || " +
 	"COALESCE(encode(convert_to(ma.name, 'UTF8'), 'hex'), '') || ':' || " +
 	"COALESCE(encode(convert_to(ma.media_type, 'UTF8'), 'hex'), '') || ':' || " +
-	"(ma.state = 3)::text, ',' ORDER BY ma.position, ma.id) FROM attachments ma WHERE ma."
+	"(ma.state = 3)::text || ':' || ma.removal_kind::text, ',' ORDER BY ma.position, ma.id) " +
+	"FROM attachments ma WHERE ma."
 DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL :: "), '')"
 
 // The five bind parameters for a message's attachments (see the binding comment above), as
@@ -141,7 +143,7 @@ databaseParseAttachmentRefs :: proc(text: string) -> [dynamic]common.AttachmentR
 	refs := make([dynamic]common.AttachmentRef, 0, common.ATTACHMENTS_PER_MESSAGE_MAX)
 	entries := text
 	for entry in strings.split_iterator(&entries, ",") {
-		fields: [6]string
+		fields: [7]string
 		count := 0
 		rest := entry
 		for field in strings.split_iterator(&rest, ":") {
@@ -161,6 +163,10 @@ databaseParseAttachmentRefs :: proc(text: string) -> [dynamic]common.AttachmentR
 			continue
 		}
 		ref.size = size
+		kind, kindOK := databaseAttachmentRemovalKind(fields[6])
+		if !kindOK {
+			continue
+		}
 		if len(fields[2]) > 0 && !common.decodeHexIntoBuffer(fields[2], ref.sha256[:]) {
 			continue
 		}
@@ -174,9 +180,25 @@ databaseParseAttachmentRefs :: proc(text: string) -> [dynamic]common.AttachmentR
 		ref.name = name
 		ref.mediaType = mediaType
 		ref.removed = fields[5] == "true"
+		ref.removalKind = kind
 		append(&refs, ref)
 	}
 	return refs
+}
+
+// attachments.removal_kind as text; false for anything the column's check does not allow.
+@(private = "file")
+databaseAttachmentRemovalKind :: proc(
+	text: string,
+) -> (
+	kind: common.AttachmentRemovalKind,
+	ok: bool,
+) {
+	value, parsed := strconv.parse_int(text, 10)
+	if !parsed || value < 0 || value > int(max(common.AttachmentRemovalKind)) {
+		return .Unknown, false
+	}
+	return common.AttachmentRemovalKind(value), true
 }
 
 @(private = "file")
@@ -300,10 +322,11 @@ DATABASE_ATTACHMENT_DELETE_NEW_SQL ::
 //
 // Admins get no bypass, as for history. A Removed blob (state 3) and an Uploading one are never
 // downloadable. One row when allowed: the stored size, the hash as hex, and (protocol 28)
-// whether an admin removed the file, for a reader of a bound tombstone, so its refusal can say
-// so (ATTACHMENT_REMOVED_MESSAGE) instead of "not found".
+// whether the file was removed and (protocol 42) why, for a reader of a bound tombstone, so its
+// refusal can say so (common.attachmentRemovedMessage) instead of "not found".
 DATABASE_ATTACHMENT_DOWNLOAD_CHECK_SQL ::
-	"SELECT a.size::text, encode(a.sha256, 'hex'), (a.state = 3)::text FROM attachments a " +
+	"SELECT a.size::text, encode(a.sha256, 'hex'), (a.state = 3)::text, " +
+	"a.removal_kind::text FROM attachments a " +
 	"LEFT JOIN chat_messages cm ON cm.id = a.chat_message_id " +
 	"LEFT JOIN direct_messages dm ON dm.id = a.direct_message_id " +
 	"WHERE a.blob_id = decode($1::text, 'hex') AND (" +
@@ -346,6 +369,13 @@ DATABASE_ATTACHMENT_KNOWN_SQL ::
 // the scanned files, since a found row already answers it.
 DATABASE_ATTACHMENT_ANY_ROW_SQL :: "SELECT EXISTS (SELECT 1 FROM attachments)"
 
+// common.AttachmentRemovalKind as the statements write it to attachments.removal_kind (protocol
+// 42); testDatabaseAttachmentRemovalKindValues holds them to the enum. An operator's helper
+// writes its own (deploy/sql/remove-attachment.sql).
+DATABASE_ATTACHMENT_REMOVAL_ADMIN_SQL :: "1"
+DATABASE_ATTACHMENT_REMOVAL_MISSING_SQL :: "3"
+DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL :: "4"
+
 // The removal log's reason when the server found a file missing from storage (#132 follow-up;
 // DATABASE_ATTACHMENT_MARK_MISSING_SQL), shown under Server settings -> Removed files.
 ATTACHMENT_MISSING_REMOVAL_REASON :: "File missing from storage"
@@ -356,9 +386,9 @@ ATTACHMENT_SWEEP_BATCH :: 500
 // ── Moderation (protocol 28, attachments plan F3, D22) ────────────────────────────────────
 
 // An admin ($1) removes blob $2 (hex): a Ready or Bound blob becomes a Removed tombstone with
-// removed_by_user_id and removed_at. Nothing else changes: sha256, size, name, media_type,
-// position and the message link stay, because a plaintext message's v2 signature covers them
-// and its history must still list the file (as removed). The admin check
+// removed_by_user_id, removed_at and removal_kind. Nothing else changes: sha256, size, name,
+// media_type, position and the message link stay, because a plaintext message's v2 signature
+// covers them and its history must still list the file (as removed). The admin check
 // (DATABASE_ACTOR_IS_ADMIN_SQL) is in the statement; admins may remove their own files too.
 // The tombstone stops counting toward the quota and the capacity at once (they sum state <> 3).
 // Protocol 29 (#138): the same statement adds the removal log row (attachment_removals) with
@@ -371,10 +401,12 @@ ATTACHMENT_SWEEP_BATCH :: 500
 // and the room or recipient it was uploaded to), the message IDs (0 for none), and the accounts
 // that may read the message, comma separated: a room message's members who may read it (the
 // From join cut DATABASE_HISTORY_SINCE_*, shared with history and the download check), both
-// sides of a direct message, or the owner of a blob no message holds.
+// sides of a direct message, or the owner of a blob no message holds; then the removal kind
+// stored.
 DATABASE_ATTACHMENT_REMOVE_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok, " +
-	"$1::bigint AS remover), " + DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL
+	"$1::bigint AS remover, " + DATABASE_ATTACHMENT_REMOVAL_ADMIN_SQL + "::smallint AS kind), " +
+	DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL
 
 // #132 follow-up: the server found blob $2's file missing from storage (the storage worker's
 // read answered ENOENT while the blob directory looked intact) and makes it the same Removed
@@ -385,13 +417,14 @@ DATABASE_ATTACHMENT_REMOVE_SQL ::
 // an admin removal, a message delete or a sweep that came first makes it 'not_found' and
 // changes nothing.
 DATABASE_ATTACHMENT_MARK_MISSING_SQL ::
-	"WITH actor AS (SELECT ($1::bigint = 0) AS ok, NULL::bigint AS remover), " +
+	"WITH actor AS (SELECT ($1::bigint = 0) AS ok, NULL::bigint AS remover, " +
+	DATABASE_ATTACHMENT_REMOVAL_MISSING_SQL + "::smallint AS kind), " +
 	DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL
 
 // What a removal and a missing file's mark share: after the actor CTE (ok: may the requester
-// make the tombstone; remover: removed_by_user_id, NULL for none), the target ($2, Ready or
-// Bound), the tombstone, the removal log row (reason $3), the readers and the result row
-// DATABASE_ATTACHMENT_REMOVE_SQL describes.
+// make the tombstone; remover: removed_by_user_id, NULL for none; kind: removal_kind), the
+// target ($2, Ready or Bound), the tombstone, the removal log row (reason $3), the readers and
+// the result row DATABASE_ATTACHMENT_REMOVE_SQL describes.
 @(private = "file")
 DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL ::
 	"target AS (SELECT a.id, a.blob_id, a.owner_user_id, a.room_id, a.peer_user_id, " +
@@ -400,9 +433,10 @@ DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL ::
 	"decision AS (SELECT CASE WHEN NOT (SELECT ok FROM actor) THEN 'not_admin' " +
 	"WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'not_found' ELSE 'applied' END AS outcome), " +
 	"removed AS (UPDATE attachments a SET state = 3, " +
-	"removed_by_user_id = (SELECT remover FROM actor), removed_at = now() " +
+	"removed_by_user_id = (SELECT remover FROM actor), removed_at = now(), " +
+	"removal_kind = (SELECT kind FROM actor) " +
 	"FROM target t, decision d WHERE a.id = t.id AND d.outcome = 'applied' " +
-	"RETURNING a.id), " +
+	"RETURNING a.id, a.removal_kind), " +
 	"logged AS (INSERT INTO attachment_removals (blob_id, owner_user_id, removed_by_user_id, " +
 	"removed_at, reason, room_id, direct, encrypted, chat_message_id, direct_message_id, " +
 	"name) SELECT t.blob_id, t.owner_user_id, (SELECT remover FROM actor), now(), " +
@@ -429,7 +463,8 @@ DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL ::
 	"COALESCE(cm.sender_user_id, dm.sender_user_id, t.owner_user_id, 0)::text, " +
 	"COALESCE(dm.recipient_user_id, CASE WHEN cm.id IS NULL THEN t.peer_user_id END, 0)::text, " +
 	"COALESCE(cm.id, 0)::text, COALESCE(dm.id, 0)::text, " +
-	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM readers), '') " +
+	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM readers), ''), " +
+	"COALESCE((SELECT removal_kind FROM removed), 0)::text " +
 	"FROM decision d LEFT JOIN target t ON true LEFT JOIN cm ON true LEFT JOIN dm ON true"
 
 // Storage use for an admin ($1; DATABASE_ACTOR_IS_ADMIN_SQL in the statement): whether the
@@ -466,9 +501,11 @@ DATABASE_ATTACHMENT_REMOVALS_SQL ::
 // their blob IDs to the storage worker, whose delete is idempotent, so a removal made in SQL
 // (deploy/sql/remove-attachment.sql, which cannot reach the storage worker) loses its file
 // within the hour. An unbound tombstone's file goes with its row (the sweeper), and the startup
-// scan deletes every file whose row is Removed.
+// scan deletes every file whose row is Removed. The third column (protocol 42) is the removal
+// kind, for the refusal of a download the pass cuts off.
 DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL ::
-	"SELECT encode(blob_id, 'hex'), state::text FROM attachments WHERE state = 3 " +
+	"SELECT encode(blob_id, 'hex'), state::text, removal_kind::text FROM attachments " +
+	"WHERE state = 3 " +
 	"AND (chat_message_id IS NOT NULL OR direct_message_id IS NOT NULL) " +
 	"ORDER BY removed_at DESC NULLS LAST, id DESC LIMIT $1::integer"
 
@@ -530,6 +567,18 @@ databaseAttachmentGetBlobID :: proc(
 	defer delete(text)
 	ok = common.decodeHexIntoBuffer(text, blobId[:])
 	return
+}
+
+// A removal_kind column; Unknown for anything that is not one.
+@(private = "file")
+databaseAttachmentGetRemovalKind :: proc(
+	result: pg.Result,
+	row, column: i32,
+) -> common.AttachmentRemovalKind {
+	text := databaseGetText(result, row, column)
+	defer delete(text)
+	kind, _ := databaseAttachmentRemovalKind(text)
+	return kind
 }
 
 // Runs one statement with text parameters and frees them.
@@ -654,6 +703,7 @@ databaseExecuteAttachmentRequest :: proc(
 		if pg.n_tuples(result) == 1 {
 			if databaseGetBool(result, 0, 2) {
 				attachment.outcome = .Removed
+				attachment.removalKind = databaseAttachmentGetRemovalKind(result, 0, 3)
 				return databaseSuccess(attachment)
 			}
 			attachment.outcome = .Applied
@@ -712,13 +762,14 @@ databaseExecuteAttachmentRequest :: proc(
 			if !idOK || !stateOK || stateValue < 0 || stateValue > 3 {
 				continue
 			}
-			append(
-				&attachment.blobs,
-				common.DatabaseAttachmentBlob {
-					blobId = id,
-					state = common.AttachmentState(stateValue),
-				},
-			)
+			blob := common.DatabaseAttachmentBlob {
+				blobId = id,
+				state  = common.AttachmentState(stateValue),
+			}
+			if request.action == .TombstoneFiles {
+				blob.removalKind = databaseAttachmentGetRemovalKind(result, row, 2)
+			}
+			append(&attachment.blobs, blob)
 		}
 		if request.action == .Known && len(attachment.blobs) == 0 {
 			anyRow := databaseAttachmentExec(conn, DATABASE_ATTACHMENT_ANY_ROW_SQL, nil)
@@ -865,6 +916,7 @@ databaseExecuteAttachmentRemove :: proc(
 		chatMessageId   = databaseGetIntOrZero(result, 0, 6),
 		directMessageId = databaseGetIntOrZero(result, 0, 7),
 		readerUserIds   = databaseAttachmentParseIDs(readers),
+		kind            = databaseAttachmentGetRemovalKind(result, 0, 9),
 	}
 	return databaseSuccess(attachment)
 }

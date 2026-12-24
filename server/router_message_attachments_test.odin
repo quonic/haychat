@@ -117,7 +117,12 @@ testMainRouterChecksRoomMessageAttachments :: proc(t: ^testing.T) {
 		message := signed
 		message.attachments = bad
 		routerTestSendSealed(&h, &senderTransport, senderPeerID, .ClientChatMessage, message)
-		routerTestExpectProtocolError(&h, peers[:], common.ATTACHMENT_REFS_INVALID_MESSAGE)
+		routerTestExpectProtocolError(
+			&h,
+			peers[:],
+			common.ATTACHMENT_REFS_INVALID_MESSAGE,
+			message.clientMessageId,
+		)
 		routerTestExpectNoDatabaseQuery(&h, "expected bad attachments to stay local")
 	}
 	// The v2 signature covers the list: a v1 signature, or a dropped attachment, fails.
@@ -128,14 +133,24 @@ testMainRouterChecksRoomMessageAttachments :: proc(t: ^testing.T) {
 	append(&stripped.attachments, refs[0])
 	for message in ([]common.ClientChatMessagePayload{v1, stripped}) {
 		routerTestSendSealed(&h, &senderTransport, senderPeerID, .ClientChatMessage, message)
-		routerTestExpectProtocolError(&h, peers[:], common.ROOM_MESSAGE_SIGNATURE_INVALID_MESSAGE)
+		routerTestExpectProtocolError(
+			&h,
+			peers[:],
+			common.ROOM_MESSAGE_SIGNATURE_INVALID_MESSAGE,
+			message.clientMessageId,
+		)
 		routerTestExpectNoDatabaseQuery(&h, "expected an unsigned list to stay local")
 	}
 	// Empty content is allowed with attachments only.
 	empty := routerTestSignedChat(&h, senderKey, 1, 42, "x")
 	empty.content = ""
 	routerTestSendSealed(&h, &senderTransport, senderPeerID, .ClientChatMessage, empty)
-	routerTestExpectProtocolError(&h, peers[:], "Invalid room chat message")
+	routerTestExpectProtocolError(
+		&h,
+		peers[:],
+		"Invalid room chat message",
+		empty.clientMessageId,
+	)
 	// A sealed message's outer list carries no hash or name.
 	sealedChat := common.ClientChatMessagePayload {
 		roomId          = 1,
@@ -144,7 +159,12 @@ testMainRouterChecksRoomMessageAttachments :: proc(t: ^testing.T) {
 		attachments     = list,
 	}
 	routerTestSendSealed(&h, &senderTransport, senderPeerID, .ClientChatMessage, sealedChat)
-	routerTestExpectProtocolError(&h, peers[:], common.ATTACHMENT_REFS_INVALID_MESSAGE)
+	routerTestExpectProtocolError(
+		&h,
+		peers[:],
+		common.ATTACHMENT_REFS_INVALID_MESSAGE,
+		sealedChat.clientMessageId,
+	)
 
 	// The signed message reaches the database with its list.
 	refusals := [?]struct {
@@ -172,7 +192,7 @@ testMainRouterChecksRoomMessageAttachments :: proc(t: ^testing.T) {
 			query.request_id,
 			common.DatabaseQueryResponse{success = true, result = refusal.result},
 		)
-		routerTestExpectProtocolError(&h, peers[:], refusal.message)
+		routerTestExpectProtocolError(&h, peers[:], refusal.message, signed.clientMessageId)
 	}
 
 	// A stored message fans out with its references.
@@ -258,13 +278,18 @@ testMainRouterChecksDirectMessageAttachments :: proc(t: ^testing.T) {
 	bare := direct
 	bare.attachments = nil
 	routerTestSendSealed(&h, &transport, peerID, .ClientDirectMessage, bare)
-	routerTestExpectProtocolError(&h, peers[:], "Invalid direct message")
+	routerTestExpectProtocolError(&h, peers[:], "Invalid direct message", clientMessageID)
 	other := make([dynamic]common.AttachmentRef, context.temp_allocator)
 	append(&other, refs[1])
 	swapped := direct
 	swapped.attachments = other
 	routerTestSendSealed(&h, &transport, peerID, .ClientDirectMessage, swapped)
-	routerTestExpectProtocolError(&h, peers[:], common.DIRECT_MESSAGE_SIGNATURE_INVALID_MESSAGE)
+	routerTestExpectProtocolError(
+		&h,
+		peers[:],
+		common.DIRECT_MESSAGE_SIGNATURE_INVALID_MESSAGE,
+		clientMessageID,
+	)
 	routerTestExpectNoDatabaseQuery(&h, "expected the refused messages to stay local")
 
 	routerTestSendSealed(&h, &transport, peerID, .ClientDirectMessage, direct)
@@ -284,7 +309,12 @@ testMainRouterChecksDirectMessageAttachments :: proc(t: ^testing.T) {
 			result = common.DatabasePostDirectMessageResult{outcome = .AttachmentsRefused},
 		},
 	)
-	routerTestExpectProtocolError(&h, peers[:], common.ATTACHMENT_BIND_REFUSED_MESSAGE)
+	routerTestExpectProtocolError(
+		&h,
+		peers[:],
+		common.ATTACHMENT_BIND_REFUSED_MESSAGE,
+		clientMessageID,
+	)
 
 	// A sealed direct message's outer list carries only blob IDs and sizes.
 	full := make([dynamic]common.AttachmentRef, context.temp_allocator)
@@ -296,7 +326,12 @@ testMainRouterChecksDirectMessageAttachments :: proc(t: ^testing.T) {
 		attachments     = full,
 	}
 	routerTestSendSealed(&h, &transport, peerID, .ClientSealedDirectMessage, sealed)
-	routerTestExpectProtocolError(&h, peers[:], common.ATTACHMENT_REFS_INVALID_MESSAGE)
+	routerTestExpectProtocolError(
+		&h,
+		peers[:],
+		common.ATTACHMENT_REFS_INVALID_MESSAGE,
+		clientMessageID,
+	)
 	routerTestExpectNoDatabaseQuery(&h, "expected the sealed message to stay local")
 }
 

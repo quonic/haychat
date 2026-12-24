@@ -630,6 +630,97 @@ testDirectSendsQueueUntilTheKeyArrivesAndNeverDowngrade :: proc(t: ^testing.T) {
 	)
 }
 
+// Protocol 42 (#137): several messages to bob in flight (two of them queued until his key
+// arrived), some refused: only those come back, once and in order, to his conversation's draft.
+@(test)
+testRefusedDirectMessagesReturnToTheirDraftAlone :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "queued one")
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "queued two")
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&alice, bobBundle[:])
+	assert(
+		len(alice.sentMessages) == 2 && alice.sentMessages[1].content == "queued two",
+		"expected the queued messages in flight once the key arrived",
+	)
+	third, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "third")
+	assert(len(envelope) > 0 && len(alice.sentMessages) == 3, "expected the third in flight")
+	testSetDraft(&testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB).draft, "typing")
+	first := alice.sentMessages[0].clientMessageID
+	second := alice.sentMessages[1].clientMessageID
+
+	reason := "The recipient's identity key changed"
+	sentTestRefuse(&alice, DM_E2EE_TEST_SERVER, reason, first)
+	sentTestRefuse(&alice, DM_E2EE_TEST_SERVER, reason, second)
+	sentTestRefuse(&alice, DM_E2EE_TEST_SERVER, reason, first)
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		string(conversation.draft[:]) == "queued one\nqueued two\ntyping" &&
+		alice.chat_status_message == reason &&
+		len(alice.sentMessages) == 1,
+		fmt.tprintf("expected both refused messages back in order, got %q", conversation.draft),
+	)
+	// The third's echo ends its flight and shows it.
+	dmTestApplyMessage(
+		&alice,
+		40,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		third.clientMessageID,
+		envelope,
+	)
+	assert(
+		len(alice.sentMessages) == 0 &&
+		dmTestEntry(&alice, DM_E2EE_TEST_BOB, 40).content == "third",
+		"expected the third message stored and shown",
+	)
+
+	// A signed message with a file, through the switch, to someone without a key.
+	missing := [1]int{DM_E2EE_TEST_CAROL}
+	dmTestApplyKeys(&alice, nil, missing[:])
+	State_setDirectFallback(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_CAROL, true)
+	State_confirmDirectFallback(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_CAROL)
+	blobIds := [1]common.AttachmentBlobID {
+		sentTestUpload(
+			&alice,
+			DM_E2EE_TEST_SERVER,
+			0,
+			DM_E2EE_TEST_CAROL,
+			0x22,
+			"plan.txt",
+			false,
+		),
+	}
+	// Only a file: nothing comes back to the text, and the chip does.
+	sent := State_sendDirectMessageTo(
+		&alice,
+		DM_E2EE_TEST_SERVER,
+		DM_E2EE_TEST_CAROL,
+		blobIds[:],
+	)
+	assert(sent, fmt.tprintf("expected the file sent, got %q", alice.chat_status_message))
+	sentTestRefuse(
+		&alice,
+		DM_E2EE_TEST_SERVER,
+		common.ATTACHMENT_BIND_REFUSED_MESSAGE,
+		directMessageSendBridgeTestSend.clientMessageID,
+	)
+	chips := State_composerFiles(&alice, DM_E2EE_TEST_SERVER, 0, DM_E2EE_TEST_CAROL)
+	assert(
+		len(chips) == 1 &&
+		chips[0].status == .Ready &&
+		chips[0].name == "plan.txt" &&
+		len(testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_CAROL).draft) == 0,
+		fmt.tprintf("expected the file back as a chip, got %v", chips),
+	)
+}
+
 @(test)
 testDirectPlaintextFallbackSwitchAndBadges :: proc(t: ^testing.T) {
 	dmTestBegin()

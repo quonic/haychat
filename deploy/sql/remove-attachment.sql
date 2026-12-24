@@ -6,10 +6,11 @@
 --
 -- blob is the attachment's ID, 32 hex characters (attachment-usage.sql -v owner=NAME lists
 -- them). A Ready or Bound attachment becomes a Removed tombstone, exactly as an admin's
--- Remove attachment makes it, except that removed_by_user_id stays empty: its message stays
--- and lists the file as removed, nobody can download it, and it no longer counts toward its
--- owner's quota. It fails without changing anything for an unknown, uploading or already
--- removed attachment.
+-- Remove attachment makes it, except that removed_by_user_id stays empty and removal_kind
+-- (protocol 42) says an operator removed it: its message stays and lists the file as removed
+-- ("Attachment removed"), nobody can download it, and it no longer counts toward its owner's
+-- quota. It fails without changing anything for an unknown, uploading or already removed
+-- attachment.
 --
 -- Since protocol 29 (#138) it also adds a row to the removal log (attachment_removals) in the
 -- same transaction, with no admin: admins see it in Server settings, Removed files, as removed
@@ -51,7 +52,8 @@ BEGIN
 	IF octet_length(reasonText) > 500 OR reasonText ~ '[\u0001-\u001f\u007f-\u009f]' THEN
 		RAISE EXCEPTION 'reason must be at most 500 bytes, without control characters';
 	END IF;
-	UPDATE attachments SET state = 3, removed_at = now()
+	-- removal_kind 2: an operator removed it (common.AttachmentRemovalKind).
+	UPDATE attachments SET state = 3, removed_at = now(), removal_kind = 2
 	WHERE blob_id = decode(blobHex, 'hex') AND state IN (1, 2)
 	RETURNING * INTO removed;
 	IF NOT FOUND THEN

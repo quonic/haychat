@@ -414,8 +414,13 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	case common.DatabaseRestrictedChangesRequest:
 		delete(r.userIds)
 		delete(r.restrictedUserIds)
+	case common.DatabaseAccountChangesRequest:
+		delete(r.userIds)
+		delete(r.roleIds)
+		delete(r.bannedUserIds)
 	case common.DatabaseRegistrationModeRequest,
 	     common.DatabaseRestrictedUsersRequest,
+	     common.DatabaseKnownAccountsRequest,
 	     common.DatabaseVideoSettingsRequest:
 	case common.DatabaseRoomListRequest,
 	     common.DatabaseRoomMemberListRequest,
@@ -542,6 +547,17 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 			IPC__admin_user_result_deinit(account)
 		}
 		delete(r.accounts)
+	case common.DatabaseKnownAccountsResult:
+		for &account in r.accounts {
+			common.DatabaseAccountState_deinit(&account)
+		}
+		delete(r.accounts)
+		for &role in r.roles {
+			common.RoleSummary_deinit(&role)
+		}
+		delete(r.roles)
+	case common.DatabaseAccountChangesResult:
+		IPC__account_changes_result_deinit(r)
 	case common.DatabaseRegisterResult:
 		delete(r.nickname)
 		delete(r.roleIds)
@@ -629,6 +645,23 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 	     common.DatabaseRejectRoomKeyEnvelopeResult:
 	case nil:
 	}
+}
+
+IPC__account_changes_result_deinit :: proc(result: common.DatabaseAccountChangesResult) {
+	for change in result.accounts {
+		IPC__admin_user_result_deinit(change.account)
+		delete(change.banReason)
+	}
+	delete(result.accounts)
+	for &role in result.roles {
+		common.RoleSummary_deinit(&role)
+	}
+	delete(result.roles)
+	delete(result.deletedRoleIds)
+	for &change in result.membershipChanges {
+		common.DatabaseRoomMembershipChange_deinit(&change)
+	}
+	delete(result.membershipChanges)
 }
 
 IPC__admin_user_result_deinit :: proc(result: common.DatabaseAdminUserResult) {

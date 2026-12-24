@@ -427,8 +427,8 @@ headlessEventKindFromName :: proc(name: string) -> (HeadlessEventKind, bool) {
 }
 
 // isAdmin is the server's ServerAuthSuccess flag for this session: whether room management
-// is offered. A role an admin changes from a client arrives as account_updated (protocol 14);
-// one changed in the database shows on the next connection (`reconnect`). nickname is the
+// is offered. A role changed while connected, by an admin's client (protocol 14) or in the
+// database (#75), arrives as account_updated. nickname is the
 // account's name on the server, which an admin may have set and locked (nicknameLocked).
 // permissions (protocol 23) are the account's effective server permissions
 // (HEADLESS_PERMISSION_NAMES; every one for an admin).
@@ -686,10 +686,13 @@ HeadlessDisconnectedJSON :: struct {
 	retryInMS: int,
 }
 
+// protocol_error: clientMessageID (protocol 42, hex) is the refused message send's, "" for a
+// refusal that answers none.
 HeadlessMessageEventJSON :: struct {
-	event:    string,
-	serverID: int,
-	message:  string,
+	event:           string,
+	serverID:        int,
+	message:         string,
+	clientMessageID: string,
 }
 
 // Protocol 19: encrypted is whether the message is sealed, protection what the client
@@ -728,17 +731,36 @@ HeadlessRoomChatJSON :: struct {
 }
 
 // One checked file of a message (protocol 27): its blob ID, the stored size and the file's own
-// size, the stored blob's hash, name, media type, whether it is encrypted, and whether an admin
-// removed it (F3). attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT saves it.
+// size, the stored blob's hash, name, media type, whether it is encrypted, whether it was
+// removed (F3) and (protocol 42) why: removalKind is "" for a file that was not, else a name of
+// headlessRemovalKind. attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT saves it.
 HeadlessAttachmentJSON :: struct {
-	blobID:    string,
-	size:      u64,
-	fileSize:  u64,
-	sha256:    string,
-	name:      string,
-	mediaType: string,
-	encrypted: bool,
-	removed:   bool,
+	blobID:      string,
+	size:        u64,
+	fileSize:    u64,
+	sha256:      string,
+	name:        string,
+	mediaType:   string,
+	encrypted:   bool,
+	removed:     bool,
+	removalKind: string,
+}
+
+// The harness's name of a removal kind; one this build does not know is "unknown", as its
+// cards read.
+headlessRemovalKind :: proc(kind: common.AttachmentRemovalKind) -> string {
+	switch kind {
+	case .Unknown:
+	case .Admin:
+		return "admin"
+	case .Operator:
+		return "operator"
+	case .Missing:
+		return "missing"
+	case .MessageDeleted:
+		return "message_deleted"
+	}
+	return "unknown"
 }
 
 // The JSON of a message's checked files (temp).
@@ -751,14 +773,15 @@ headlessAttachmentsJSON :: proc(files: []MessageFile) -> []HeadlessAttachmentJSO
 		blobId := file.blobId
 		sha := file.sha256
 		list[index] = HeadlessAttachmentJSON {
-			blobID    = headlessHex(blobId[:], context.temp_allocator),
-			size      = file.storedSize,
-			fileSize  = file.fileSize,
-			sha256    = headlessHex(sha[:], context.temp_allocator),
-			name      = file.name,
-			mediaType = file.mediaType,
-			encrypted = file.encrypted,
-			removed   = file.removed,
+			blobID      = headlessHex(blobId[:], context.temp_allocator),
+			size        = file.storedSize,
+			fileSize    = file.fileSize,
+			sha256      = headlessHex(sha[:], context.temp_allocator),
+			name        = file.name,
+			mediaType   = file.mediaType,
+			encrypted   = file.encrypted,
+			removed     = file.removed,
+			removalKind = file.removed ? headlessRemovalKind(file.removalKind) : "",
 		}
 	}
 	return list
@@ -1530,6 +1553,7 @@ headlessRenderRuntimeEvent :: proc(
 				event = HEADLESS_EVENT_NAMES[kind],
 				serverID = event.serverID,
 				message = event.message,
+				clientMessageID = headlessClientMessageID(event.clientMessageID),
 			},
 			allocator,
 		)
@@ -1810,14 +1834,16 @@ HeadlessServerResultJSON :: struct {
 }
 
 // Protocol 19: encrypted for a room whose messages are sealed, queued while the sender chain is
-// being set up (the message goes out later; room_queue says so).
+// being set up (the message goes out later; room_queue says so). clientMessageID (protocol 42,
+// hex) is what a refusal of the message names (protocol_error); "" while it is queued.
 HeadlessSendJSON :: struct {
-	ok:        bool,
-	cmd:       string,
-	serverID:  int,
-	roomID:    int,
-	encrypted: bool,
-	queued:    bool,
+	ok:              bool,
+	cmd:             string,
+	serverID:        int,
+	roomID:          int,
+	clientMessageID: string,
+	encrypted:       bool,
+	queued:          bool,
 }
 
 // One account in `users`: the directory entry plus the read state of the direct conversation
@@ -1898,14 +1924,15 @@ HeadlessAdminRequestJSON :: struct {
 
 // dm and dm-plain: the message went out (encrypted says how) or, for dm while the peer's key
 // is still being fetched, was queued; a queued message is sent, or refused, with a
-// direct_queue event once the key state is known.
+// direct_queue event once the key state is known. clientMessageID is as for send.
 HeadlessDirectSendJSON :: struct {
-	ok:         bool,
-	cmd:        string,
-	serverID:   int,
-	peerUserID: int,
-	encrypted:  bool,
-	queued:     bool,
+	ok:              bool,
+	cmd:             string,
+	serverID:        int,
+	peerUserID:      int,
+	clientMessageID: string,
+	encrypted:       bool,
+	queued:          bool,
 }
 
 HeadlessDirectHistoryRequestJSON :: struct {
@@ -3132,6 +3159,25 @@ headlessCommandHistory :: proc(harness: ^HeadlessHarness, command: ^HeadlessPars
 	)
 }
 
+// The message the transport took last (sent_messages.odin), zero when nothing is in flight.
+@(private = "file")
+headlessLastSentID :: proc(state: ^State) -> common.ClientMessageID {
+	if len(state.sentMessages) == 0 {
+		return {}
+	}
+	return state.sentMessages[len(state.sentMessages) - 1].clientMessageID
+}
+
+// The ID in hex, "" when it is not set (temp).
+@(private = "file")
+headlessClientMessageID :: proc(id: common.ClientMessageID) -> string {
+	bytes := id
+	if !common.clientMessageIDIsSet(id) {
+		return ""
+	}
+	return headlessHex(bytes[:], context.temp_allocator)
+}
+
 // Sends through State_sendChannelChat, the same action the GUI composer uses: the text goes
 // into the room's draft and the room becomes the selected one.
 headlessCommandSend :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
@@ -3167,8 +3213,15 @@ headlessCommandSend :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedC
 	}
 	encrypted := State_roomIsEncrypted(state, state.selected_server_id, roomID)
 	queued := false
+	sentID: common.ClientMessageID
 	if encrypted {
-		queued = len(State_roomChainRoom(state, state.selected_server_id, roomID).queued) > 0
+		room := State_roomChainRoom(state, state.selected_server_id, roomID)
+		queued = len(room.queued) > 0
+		if !queued && len(room.inFlight) > 0 {
+			sentID = room.inFlight[len(room.inFlight) - 1].clientMessageID
+		}
+	} else {
+		sentID = headlessLastSentID(state)
 	}
 	headlessWriteJSON(
 		harness,
@@ -3177,6 +3230,7 @@ headlessCommandSend :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedC
 			cmd = command.name,
 			serverID = state.selected_server_id,
 			roomID = roomID,
+			clientMessageID = headlessClientMessageID(sentID),
 			encrypted = encrypted,
 			queued = queued,
 		},
@@ -3341,6 +3395,10 @@ headlessSendDirect :: proc(
 		headlessWriteError(harness, command.name, message)
 		return
 	}
+	clientMessageID := ""
+	if mode != .Queue {
+		clientMessageID = headlessClientMessageID(headlessLastSentID(state))
+	}
 	headlessWriteJSON(
 		harness,
 		HeadlessDirectSendJSON {
@@ -3348,6 +3406,7 @@ headlessSendDirect :: proc(
 			cmd = command.name,
 			serverID = serverID,
 			peerUserID = peerUserID,
+			clientMessageID = clientMessageID,
 			encrypted = mode == .Encrypt,
 			queued = mode == .Queue,
 		},

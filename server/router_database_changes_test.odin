@@ -125,7 +125,6 @@ routerChangeTestAccount :: proc(
 
 // Signs in admin (peer 1, account 1, every permission), bob (peer 2, account 2) and erin
 // (peer 3, account 5), and drops what their sign-ins sent and asked.
-@(private = "file")
 routerChangeTestSignIn :: proc(h: ^RouterTestHarness, transports: ^[3]common.TransportState) {
 	accounts := [3]struct {
 		peerID:   u32,
@@ -394,6 +393,10 @@ testChangeListenerResyncReadsWhatDiffers :: proc(t: ^testing.T) {
 		_, isLoad := query.request.(common.DatabaseRestrictedUsersRequest)
 		assert(isLoad, fmt.tprintf("expected the restricted accounts read, got %v", query.request))
 		IPC__database_query_request_deinit(query.request)
+		// The other channels' read (#75, router_known_accounts_test.odin) is not answered here.
+		known := routerPollDatabaseQuery(h)
+		_, isKnown := known.request.(common.DatabaseKnownAccountsRequest)
+		assert(isKnown, fmt.tprintf("expected accounts and roles read, got %v", known.request))
 		MainRouterState_handleDatabaseResult(
 			&h.pm,
 			&h.state,
