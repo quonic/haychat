@@ -146,6 +146,8 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 	State_closeMemberRoles(state)
 	form.selectedRoleID = 0
 	State_clearAdminRequestStatus(state)
+	// How much Remove server would delete with it (#85).
+	State_messageCacheRequestUsage(state)
 	// The Admin section lists every room, also those the admin is not in (protocol 15).
 	State_requestAdminRooms(state, serverID)
 	// Protocol 25: the invite codes and sign-up requests this account may see.

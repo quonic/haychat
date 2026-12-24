@@ -96,8 +96,8 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 	title := firstRun ? "Welcome to HayChat" : "Settings"
 	ui.label(ctx, ui.cutTop(&column, ui.lineHeight(ctx, .Bold) * 1.5), title, ctx.theme.fg, .Bold)
 	if !firstRun {
-		// Tabs: General (name and servers), Voice, Video, Keys and Files. Voice, video and file
-		// settings apply as they change.
+		// Tabs: General (name and servers), Voice, Video, Keys, Files and Storage. Voice, video
+		// and file settings apply as they change.
 		tabs := ui.cutTop(&column, rowH)
 		tabGap := ui.dp(ctx, 4)
 		tabCount := f32(len(SettingsTab))
@@ -132,6 +132,10 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 		}
 		if form.tab == .Files {
 			viewFilesSettings(state, ctx, column)
+			return
+		}
+		if form.tab == .Storage {
+			viewStorage(state, ctx, column)
 			return
 		}
 	}

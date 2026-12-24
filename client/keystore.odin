@@ -18,9 +18,9 @@ import "core:strings"
 //
 // Format 7, JSON (format 1 is the same without direct_conversations, rooms and room_chains
 // entries, format 2 without rooms and room_chains, format 3 without room_chains, format 4
-// without ML-KEM keys, and formats 5 and 6 without devices, sign_in_number and signed_in_name; an
-// older file loads as is and is written back as format 7, which an older build reads only
-// read-only, so it never drops what it does not know). Format 6 belongs to the message cache (#85):
+// without ML-KEM keys, format 5 without cache_files, and format 6 without devices,
+// sign_in_number and signed_in_name; an older file loads as is and is written back as format 7,
+// which an older build reads only read-only, so it never drops what it does not know):
 //
 //   {
 //     "format": 7,
@@ -38,8 +38,19 @@ import "core:strings"
 //     "rooms": [{"room_id": 5, "log_version": 3, "log_head_hash": "<hex SHA-256>"}],
 //     "room_chains": [{"room_id": 5, "epoch": 3, "sender_user_id": 2, "chain_id": "<hex 16>",
 //                      "start_index": 0, "chain_key": "<hex 32>"}],
-//     "direct_conversations": [{"peer_user_id": 2, "encrypted": true}]
+//     "direct_conversations": [{"peer_user_id": 2, "encrypted": true}],
+//     "cache_files": [{"room_id": 5, "file_id": "<hex 16>", "last_sequence": 812,
+//                      "erase_at": 1731600000, "ended_at": 1731600000}]
 //   }
+//
+// cache_files (#85, docs/plan/2026-12-24-forward-secrecy.md 4.4) says of each conversation's
+// message cache file (message_cache_file.odin) which file it is and how far it was flushed, since
+// the file itself cannot show that its end is missing. It is brought up to date at most every 10
+// seconds, always after the file's own fsync, so the file may be ahead of it. A direct
+// conversation has peer_user_id in place of room_id. erase_at (Unix seconds) is when the first
+// hidden message in the file is due to be erased, and ended_at when this profile learned that the
+// account is not in the room any more; both are left out when there is nothing. A key backup does
+// not have the list: the files it speaks of stay on this computer.
 //
 // room_chains (E4b, design 6.3, 6.4) holds the sender chains this profile opened from verified
 // SenderKey distributions (its own included): the chain key at start_index, from which every
@@ -172,6 +183,26 @@ KeyStoreFileDirectConversation :: struct {
 	encrypted:    bool,
 }
 
+// A conversation's cache file (format 6): exactly one of room_id and peer_user_id. file_id is hex.
+KeyStoreFileCacheFile :: struct {
+	room_id:       Maybe(int) `json:"room_id,omitempty"`,
+	peer_user_id:  Maybe(int) `json:"peer_user_id,omitempty"`,
+	file_id:       string,
+	last_sequence: u64,
+	erase_at:      Maybe(i64) `json:"erase_at,omitempty"`,
+	ended_at:      Maybe(i64) `json:"ended_at,omitempty"`,
+}
+
+// The same in memory.
+KeyStoreCacheFile :: struct {
+	kind:         MessageCacheConversationKind,
+	id:           int, // The room, or the peer's user ID
+	fileID:       MessageCacheFileID, // Zero while only endedAt is known
+	lastSequence: u64,
+	eraseAt:      i64, // Unix seconds, 0 for never
+	endedAt:      i64, // Unix seconds, 0 while the account is in the room
+}
+
 KeyStoreFile :: struct {
 	format:               int,
 	server_public_key:    string,
@@ -181,6 +212,7 @@ KeyStoreFile :: struct {
 	rooms:                [dynamic]KeyStoreFileRoom,
 	room_chains:          [dynamic]KeyStoreFileRoomChain,
 	direct_conversations: [dynamic]KeyStoreFileDirectConversation,
+	cache_files:          [dynamic]KeyStoreFileCacheFile,
 }
 
 KeyStoreFile_deinit :: proc(file: ^KeyStoreFile) {
@@ -201,6 +233,10 @@ KeyStoreFile_deinit :: proc(file: ^KeyStoreFile) {
 	}
 	delete(file.rooms)
 	delete(file.direct_conversations)
+	for cacheFile in file.cache_files {
+		delete(cacheFile.file_id)
+	}
+	delete(file.cache_files)
 	file^ = {}
 }
 
@@ -248,6 +284,7 @@ KeyStore :: struct {
 	rooms:               [dynamic]KeyStoreRoom,
 	roomChains:          [dynamic]KeyStoreRoomChain,
 	directConversations: [dynamic]KeyStoreFileDirectConversation,
+	cacheFiles:          [dynamic]KeyStoreCacheFile,
 }
 
 KeyStore_deinit :: proc(store: ^KeyStore) {
@@ -261,6 +298,7 @@ KeyStore_deinit :: proc(store: ^KeyStore) {
 	delete(store.pins)
 	delete(store.rooms)
 	delete(store.directConversations)
+	delete(store.cacheFiles)
 	store^ = {}
 }
 
@@ -277,8 +315,9 @@ KeyStore_dropRoomChains :: proc(store: ^KeyStore) {
 }
 
 // A copy of what a key backup keeps of a store (key_backup.odin): everything but its room
-// chains, its path and the ML-KEM keys in memory (the pins keep their digests). The sign-in number
-// stays: a profile restored from the backup is a copy if the first one has signed in since.
+// chains, its path, the ML-KEM keys in memory (the pins keep their digests) and what it says of
+// this computer's cache files. The sign-in number stays: a profile restored from the backup is a
+// copy if the first one has signed in since.
 KeyStore_cloneForBackup :: proc(store: KeyStore) -> KeyStore {
 	clone := KeyStore {
 		loaded          = true,
@@ -458,6 +497,44 @@ KeyStore_markConversationEncrypted :: proc(store: ^KeyStore, peerUserID: int) ->
 	return true
 }
 
+KeyStore_cacheFile :: proc(
+	store: ^KeyStore,
+	kind: MessageCacheConversationKind,
+	id: int,
+) -> (
+	^KeyStoreCacheFile,
+	bool,
+) {
+	for &file in store.cacheFiles {
+		if file.kind == kind && file.id == id {
+			return &file, true
+		}
+	}
+	return nil, false
+}
+
+// Adds or replaces what is known of a cache file, and drops an entry that says nothing. Returns
+// true when that changed something (the caller saves then).
+KeyStore_setCacheFile :: proc(store: ^KeyStore, file: KeyStoreCacheFile) -> bool {
+	saysNothing := file.fileID == {} && file.endedAt == 0
+	for existing, index in store.cacheFiles {
+		if existing.kind != file.kind || existing.id != file.id {
+			continue
+		}
+		if saysNothing {
+			ordered_remove(&store.cacheFiles, index)
+			return true
+		}
+		store.cacheFiles[index] = file
+		return existing != file
+	}
+	if saysNothing {
+		return false
+	}
+	append(&store.cacheFiles, file)
+	return true
+}
+
 // The key store file for a server fingerprint (64 hex characters) under dir, or "" when the
 // fingerprint is not one, so nothing outside dir can be named.
 keyStorePath :: proc(dir: string, fingerprint: string) -> string {
@@ -563,6 +640,24 @@ keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes
 		if conversation.encrypted {
 			KeyStore_markConversationEncrypted(&store, conversation.peer_user_id)
 		}
+	}
+	for cacheFile in file.cache_files {
+		roomID, isRoom := cacheFile.room_id.?
+		peerUserID, isDirect := cacheFile.peer_user_id.?
+		entry := KeyStoreCacheFile {
+			kind         = isRoom ? .Room : .Direct,
+			id           = isRoom ? roomID : peerUserID,
+			lastSequence = cacheFile.last_sequence,
+			eraseAt      = cacheFile.erase_at.? or_else 0,
+			endedAt      = cacheFile.ended_at.? or_else 0,
+		}
+		idOK := common.decodeHexIntoBuffer(cacheFile.file_id, entry.fileID[:])
+		_, isDuplicate := KeyStore_cacheFile(&store, entry.kind, entry.id)
+		if isRoom == isDirect || entry.id <= 0 || !idOK || isDuplicate {
+			KeyStore_refuseWrites(&store, "the key store file has an invalid cache file entry")
+			continue
+		}
+		append(&store.cacheFiles, entry)
 	}
 	return store
 }
@@ -789,6 +884,7 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 			0,
 			len(store.directConversations),
 		),
+		cache_files          = make([dynamic]KeyStoreFileCacheFile, 0, len(store.cacheFiles)),
 	}
 	defer KeyStoreFile_deinit(&file)
 	for pin in store.pins {
@@ -826,6 +922,24 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 		crypto.zero_explicit(&chainKey, size_of(chainKey))
 	}
 	append(&file.direct_conversations, ..store.directConversations[:])
+	for &cacheFile in store.cacheFiles {
+		entry := KeyStoreFileCacheFile {
+			file_id       = common.encodeBytesToHex(cacheFile.fileID[:]),
+			last_sequence = cacheFile.lastSequence,
+		}
+		if cacheFile.kind == .Room {
+			entry.room_id = cacheFile.id
+		} else {
+			entry.peer_user_id = cacheFile.id
+		}
+		if cacheFile.eraseAt != 0 {
+			entry.erase_at = cacheFile.eraseAt
+		}
+		if cacheFile.endedAt != 0 {
+			entry.ended_at = cacheFile.endedAt
+		}
+		append(&file.cache_files, entry)
+	}
 	data, err := marshalSecretJSON(file, {pretty = true})
 	if err != nil {
 		return nil, false
@@ -900,10 +1014,22 @@ KeyStore_save :: proc(store: ^KeyStore) -> (ok: bool, reason: string) {
 		wipeBytes(data)
 		delete(data)
 	}
-	if !keyStoreEnsureDir(store.path) {
+	return keyStoreWriteFile(store.path, data)
+}
+
+// Writes an encoded store to path. reason is not owned.
+keyStoreWriteFile :: proc(
+	path: string,
+	data: []u8,
+	options := FileWriteOptions{},
+) -> (
+	ok: bool,
+	reason: string,
+) {
+	if !keyStoreEnsureDir(path) {
 		return false, "the key store directory could not be created"
 	}
-	if err := writeFileAtomically(store.path, data); err != nil {
+	if err := writeFileAtomically(path, data, options); err != nil {
 		fmt.println("[Error] Failed to write the key store:", err)
 		return false, "the key store file could not be written"
 	}

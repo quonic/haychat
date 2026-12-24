@@ -26,7 +26,9 @@ import "core:strings"
 //
 // - state that has to move on, or to be used, together with something an older client still does
 // - a secret of the account: an older client would leave it out of a key backup. It raises
-//   KEY_BACKUP_VERSION too (key_backup.odin), because a backup carries no unknown entries
+//   KEY_BACKUP_VERSION too (key_backup.odin), because a backup carries no unknown entries. The
+//   storage.key next to config.json is none: it only opens this computer's message cache, a
+//   profile without one makes one, and no backup has it
 // - an entry that is there already but means something else, has another type, or is gone (an older
 //   client makes a new key where it finds none)
 // - an entry in a server's block that belongs to the server's key and does not carry the pin it

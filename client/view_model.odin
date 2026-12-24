@@ -169,6 +169,7 @@ buildRoomView :: proc(state: ^State, allocator := context.temp_allocator) -> (vi
 			placeholder  = placeholder,
 			tombstone    = message.deleted,
 		}
+		messageIdentityBadge(&line, message.cached)
 		if !placeholder {
 			line.marker, line.markerFailed = messageEditMarker(
 				message.edit,
@@ -564,6 +565,7 @@ buildDirectConversationView :: proc(
 			placeholder  = placeholder,
 			tombstone    = message.deleted,
 		}
+		messageIdentityBadge(&line, message.cached)
 		if !placeholder {
 			line.marker, line.markerFailed = messageEditMarker(
 				message.edit,

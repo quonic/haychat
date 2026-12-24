@@ -11,17 +11,17 @@ set -euo pipefail
 # storage, and identity key live in a throwaway directory, so every run starts from scratch.
 #
 # Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --key-backup |
-#                          --registration | --sign-in | --attachments | --pictures | --edits |
-#                          --reports | --database | --voice | --video | --ui | --sql |
-#                          --measure | --e2ee-measure | test_name...]
+#                          --message-cache | --registration | --sign-in | --attachments |
+#                          --pictures | --edits | --reports | --database | --voice | --video |
+#                          --ui | --sql | --measure | --e2ee-measure | test_name...]
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
-#                   key proof, the key backup proof, the registration proof, the sign-in proof,
-#                   the attachment and picture proofs, the message edit proof, the message report
-#                   proof, the database connection proof, the two-process voice proof, the GUI
-#                   automation smoke test, the server SQL proofs, and the startup failure exit
-#                   check (what CI and `./dev.sh ci` run)
+#                   key proof, the key backup proof, the message cache proof, the registration
+#                   proof, the sign-in proof, the attachment and picture proofs, the message edit
+#                   proof, the message report proof, the database connection proof, the two-process
+#                   voice proof, the GUI automation smoke test, the server SQL proofs, and the
+#                   startup failure exit check (what CI and `./dev.sh ci` run)
 #   --harness       only the headless harness smoke test (dev/harness-smoke.sh)
 #   --admin         only the admin proof between two headless clients (dev/admin-proof.sh):
 #                   a role change pushed live, a locked rename that survives a reconnect, a
@@ -46,6 +46,10 @@ set -euo pipefail
 #                   messages, a contact who sees no key change, first messages while the
 #                   contacts' ML-KEM keys are known only by digest (protocol 43), and a backup
 #                   older than the account's encryption key
+#   --message-cache only the message cache proof (dev/message-cache-proof.sh, #85): history that
+#                   still shows after a restart although the server lost its sealed bytes, with
+#                   the edits and deletes made meanwhile, a cache file replaced by an older
+#                   copy, one with two damaged records, and one that was removed
 #   --registration  only the registration proof (dev/registration-proof.sh): Invite only,
 #                   invite codes (an inviter's, expired, revoked and used up), an invite link,
 #                   Invite + approval (approved live and declined), a room code that makes a
@@ -105,7 +109,9 @@ set -euo pipefail
 #                   encrypted Full history room's Add, encrypted voice joins and key rotations,
 #                   and the envelope tables' sizes, with the server built -o:speed; then the bytes
 #                   of a sign-in with 100 and 1000 pinned contacts (dev/e2ee-signin-measure.sh,
-#                   #259), alone with HAYCHAT_E2EE_MEASURE_ONLY=sign-in
+#                   #259), alone with HAYCHAT_E2EE_MEASURE_ONLY=sign-in, and a start with 100 000
+#                   cached messages (dev/message-cache-measure.sh, #85), alone with
+#                   HAYCHAT_E2EE_MEASURE_ONLY=message-cache
 #   --ui            only the GUI automation smoke test (dev/ui-smoke.sh): the real window on
 #                   SDL's offscreen video driver, driven by --ui-script; screenshots go to
 #                   HAYCHAT_UI_SCREENSHOT_DIR when it is set
@@ -119,9 +125,9 @@ set -euo pipefail
 # Every step runs under `timeout` (run_step below), so a hung client, proof or test binary fails
 # the run within minutes instead of using up CI's job limit. The limits are generous (several
 # times a normal run, compile included): client tests 20 minutes, the harness, admin, access,
-# key backup, edit, report, picture, registration, sign-in and database proofs 10, the voice,
-# video, GUI and attachment proofs 15, the encryption proof 20, the SQL proof 20, its failing run
-# 2, the failed startup check 1, and the video and encryption measurements 30.
+# key backup, message cache, edit, report, picture, registration, sign-in and database proofs 10,
+# the voice, video, GUI and attachment proofs 15, the encryption proof 20, the SQL proof 20, its
+# failing run 2, the failed startup check 1, and the video and encryption measurements 30.
 # HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit (for a slow machine, or a short one while
 # debugging). A step that times out prints "[live] STEP timed out after N s" and the run fails;
 # timeout signals the step's whole process group, then kills it 30 seconds later if it is still
@@ -274,6 +280,7 @@ run_admin=false
 run_access=false
 run_e2ee=false
 run_key_backup=false
+run_message_cache=false
 run_registration=false
 run_sign_in=false
 run_attachments=false
@@ -297,6 +304,7 @@ if [[ $# -gt 0 ]]; then
 			run_access=true
 			run_e2ee=true
 			run_key_backup=true
+			run_message_cache=true
 			run_registration=true
 			run_sign_in=true
 			run_attachments=true
@@ -329,6 +337,10 @@ if [[ $# -gt 0 ]]; then
 		--key-backup)
 			tests=()
 			run_key_backup=true
+			;;
+		--message-cache)
+			tests=()
+			run_message_cache=true
 			;;
 		--registration)
 			tests=()
@@ -575,6 +587,12 @@ if [[ "$run_key_backup" == true ]]; then
 	run_step 600 "dev/key-backup-proof.sh" dev/key-backup-proof.sh 127.0.0.1:12345
 fi
 
+# It overwrites stored messages of its own room and conversation, which no other proof reads.
+if [[ "$run_message_cache" == true ]]; then
+	echo "==> [live] running dev/message-cache-proof.sh"
+	run_step 600 "dev/message-cache-proof.sh" dev/message-cache-proof.sh 127.0.0.1:12345
+fi
+
 # After the GUI and encryption proofs: it switches the server's registration mode (and back, also
 # when it fails), and its restricted account and requests would change what they list. It runs
 # a second server, on a fresh database it creates and drops, from the plain server binary.
@@ -641,14 +659,21 @@ if [[ "$run_measure" == true ]]; then
 fi
 
 if [[ "$run_e2ee_measure" == true ]]; then
-	if [[ "${HAYCHAT_E2EE_MEASURE_ONLY:-}" != sign-in ]]; then
+	measure_only=${HAYCHAT_E2EE_MEASURE_ONLY:-}
+	if [[ -z "$measure_only" ]]; then
 		echo "==> [live] running dev/e2ee-measure.sh"
 		run_step 1800 "dev/e2ee-measure.sh" env HAYCHAT_MEASURE_SERVER_PID="$server_pid" \
 			dev/e2ee-measure.sh 127.0.0.1:12345
 	fi
+	if [[ -z "$measure_only" || "$measure_only" == message-cache ]]; then
+		echo "==> [live] running dev/message-cache-measure.sh"
+		run_step 600 "dev/message-cache-measure.sh" dev/message-cache-measure.sh 127.0.0.1:12345
+	fi
 	# Last: its contacts stay in the user list, which every later sign-in downloads.
-	echo "==> [live] running dev/e2ee-signin-measure.sh"
-	run_step 600 "dev/e2ee-signin-measure.sh" dev/e2ee-signin-measure.sh 127.0.0.1:12345
+	if [[ -z "$measure_only" || "$measure_only" == sign-in ]]; then
+		echo "==> [live] running dev/e2ee-signin-measure.sh"
+		run_step 600 "dev/e2ee-signin-measure.sh" dev/e2ee-signin-measure.sh 127.0.0.1:12345
+	fi
 fi
 
 # Runs last so its accounts (which it deletes again) never meet the client proofs. It shares

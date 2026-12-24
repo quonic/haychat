@@ -371,11 +371,13 @@ State_e2eeSignedIn :: proc(
 	signedInName: string,
 ) {
 	index := State_e2eeServerIndex(state^, serverID)
-	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
-	if index < 0 || transportIndex < 0 {
+	if index < 0 {
 		return
 	}
-	store := &state.e2ee[index].store
+	e2ee := &state.e2ee[index]
+	// One that an earlier session left behind is not this session's.
+	e2ee.signInToConfirm = 0
+	store := &e2ee.store
 	if !store.loaded || !store.writable {
 		// Nothing can be kept, so nothing is confirmed either.
 		return
@@ -386,7 +388,6 @@ State_e2eeSignedIn :: proc(
 		store.signedInName = strings.clone(signedInName)
 		changed = true
 	}
-	number: u64
 	if device.number > 0 {
 		// The same server can be in the list twice, under two addresses: then both entries are
 		// this one device, and use one file.
@@ -396,8 +397,7 @@ State_e2eeSignedIn :: proc(
 				stored = max(stored, other.store.signInNumber)
 			}
 		}
-		isCopy: bool
-		number, isCopy = common.signInNumberToConfirm(device, stored)
+		number, isCopy := common.signInNumberToConfirm(device, stored)
 		if isCopy {
 			fmt.printfln(
 				"[Warning] A copy of this profile has signed in to server %d since: the server " +
@@ -408,15 +408,37 @@ State_e2eeSignedIn :: proc(
 			)
 		} else {
 			store.signInNumber = number
+			e2ee.signInToConfirm = number
 			changed = true
 		}
 	}
-	if !changed || !State_e2eeSaveStore(state, &state.e2ee[index]) || number == 0 {
-		return
+	if changed {
+		State_e2eeSaveStore(state, e2ee)
 	}
-	ClientNetworkWorker_lock(state.networkWorker)
-	defer ClientNetworkWorker_unlock(state.networkWorker)
-	e2eeConfirmSignInBridge(&state.serverTransports[transportIndex], number)
+}
+
+// The server's key store is on the disk with this sign-in number. The session that waited for that
+// confirms it. Before, a crash would leave a lower number here than the server has, and the next
+// start would take this profile for a copy of itself.
+State_e2eeSignInStored :: proc(
+	state: ^State,
+	serverKey: common.IdentityPublicKeyBytes,
+	number: u64,
+) {
+	for &e2ee in state.e2ee {
+		waiting := e2ee.signInToConfirm
+		if waiting == 0 || waiting > number || e2ee.store.serverPublicKey != serverKey {
+			continue
+		}
+		e2ee.signInToConfirm = 0
+		transportIndex := State_selectedTransportIndexForServerID(state^, e2ee.serverID)
+		if transportIndex < 0 {
+			continue
+		}
+		ClientNetworkWorker_lock(state.networkWorker)
+		e2eeConfirmSignInBridge(&state.serverTransports[transportIndex], waiting)
+		ClientNetworkWorker_unlock(state.networkWorker)
+	}
 }
 
 // Whether the next sign-in asks the server to give the account the display name that is set here:

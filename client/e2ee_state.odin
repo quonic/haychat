@@ -175,6 +175,9 @@ ServerE2EEState :: struct {
 	// (e2ee_devices.odin).
 	listUploadUserID:   int,
 	listUploadDueMS:    i64,
+	// This session's sign-in number, until the key store with it is on the disk and it was
+	// confirmed (State_e2eeSignInStored); 0 for none.
+	signInToConfirm:    u64,
 	// The user was told that the store is read-only.
 	readOnlyShown:      bool,
 }
@@ -278,6 +281,7 @@ State_e2eeEnsureStore :: proc(
 	if !e2ee.store.loaded || e2ee.store.serverPublicKey != serverKey {
 		KeyStore_deinit(&e2ee.store)
 		ServerE2EEState_forgetUsers(e2ee)
+		State_waitForKeyStores(state)
 		e2ee.store = keyStoreLoad(keyStorePath(state.keyStoreDir, fingerprint), serverKey)
 		e2ee.readOnlyShown = false
 	}
@@ -294,12 +298,29 @@ State_e2eeEnsureStore :: proc(
 	return e2ee, true
 }
 
-State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) -> (ok: bool) {
-	reason: string
-	if ok, reason = KeyStore_save(&e2ee.store); !ok {
-		State_setChatStatus(state, fmt.tprintf("Could not save encryption pins: %s", reason))
+// Writes the store to its file. With a message cache its worker does, flushed to the disk, which
+// would take too long on this thread (message_cache_worker.odin). The sign-in number that waits for
+// that is confirmed once it is there (State_e2eeSignInStored).
+State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) {
+	store := &e2ee.store
+	if worker := State_messageCacheWorker(state);
+	   worker != nil && len(store.path) > 0 && store.writable {
+		if data, ok := keyStoreEncode(store^); ok {
+			MessageCacheWorker_saveKeyStore(
+				worker,
+				store.path,
+				data,
+				store.serverPublicKey,
+				e2ee.signInToConfirm,
+			)
+			return
+		}
 	}
-	return ok
+	if ok, reason := KeyStore_save(store); !ok {
+		State_setChatStatus(state, fmt.tprintf("Could not save encryption pins: %s", reason))
+		return
+	}
+	State_e2eeSignInStored(state, store.serverPublicKey, e2ee.signInToConfirm)
 }
 
 // Called on Connected: loads the key store, publishes this profile's bundle once for the
@@ -996,8 +1017,10 @@ State_e2eeTrustNewKey :: proc(state: ^State, serverID, userID: int, verified := 
 	user.hasOffered = false
 	State_e2eeShareLists(state, accountKey)
 	State_e2eeSaveStore(state, e2ee)
-	// Messages that waited for a key open with the new pin; ones already opened or refused
-	// under the old one stay as they are (never retried with another key).
+	// Messages that waited for a key open with the new pin, and so do, this once, the ones of
+	// this contact whose signature the old one did not verify (#85): the user just said whose
+	// key it is. Everything already opened stays as it is, sent with an earlier identity key.
+	State_messagesIdentityTrusted(state, serverID, userID)
 	State_directKeysChanged(state, serverID)
 	return true
 }

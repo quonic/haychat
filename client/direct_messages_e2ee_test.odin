@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -47,7 +48,6 @@ dmTestPublishBridge :: proc(
 	return true
 }
 
-@(private = "file")
 dmTestBegin :: proc() {
 	sync.mutex_lock(&directMessageSendBridgeTestMutex)
 	sync.mutex_lock(&e2eeSendBridgeTestMutex)
@@ -59,7 +59,6 @@ dmTestBegin :: proc() {
 	e2eePublishBridge = dmTestPublishBridge
 }
 
-@(private = "file")
 dmTestEnd :: proc() {
 	directMessageSendBridgeTestReset()
 	directMessageSendBridge = ClientServerTransport_sendDirectMessage
@@ -76,7 +75,6 @@ dmTestEnd :: proc() {
 
 // A connected state for selfUserID on DM_E2EE_TEST_SERVER, with serverKey pinned and fresh
 // identity and encryption keys. The key store lives in memory.
-@(private = "file")
 dmTestState :: proc(serverKey: common.IdentityPublicKeyBytes, selfUserID: int) -> State {
 	server := testDirectServer(DM_E2EE_TEST_SERVER)
 	serverHex := common.identityPublicKeyToHex(serverKey)
@@ -98,7 +96,6 @@ dmTestState :: proc(serverKey: common.IdentityPublicKeyBytes, selfUserID: int) -
 }
 
 // The bundle state's profile publishes, as the server would hand it out for userID.
-@(private = "file")
 dmTestBundle :: proc(state: ^State, userID: int) -> common.UserKeyBundle {
 	keyPair, bundle, ok := Config_encryptionKey(state.config)
 	common.EncryptionKeyPair_wipe(&keyPair)
@@ -106,7 +103,6 @@ dmTestBundle :: proc(state: ^State, userID: int) -> common.UserKeyBundle {
 	return common.UserKeyBundle_fromEncryptionKeyBundle(bundle, userID)
 }
 
-@(private = "file")
 dmTestApplyKeys :: proc(
 	state: ^State,
 	bundles: []common.UserKeyBundle,
@@ -123,7 +119,6 @@ dmTestApplyKeys :: proc(
 }
 
 // Applies a message as the server echoes it: sealed when envelope is set, plaintext otherwise.
-@(private = "file")
 dmTestApplyMessage :: proc(
 	state: ^State,
 	id, senderID, recipientID: int,
@@ -158,7 +153,6 @@ dmTestApplyMessage :: proc(
 }
 
 // Sends draft from state to peerUserID and returns what went out (envelope copied).
-@(private = "file")
 dmTestSend :: proc(
 	state: ^State,
 	peerUserID: int,
@@ -182,7 +176,6 @@ dmTestSend :: proc(
 	return
 }
 
-@(private = "file")
 dmTestEntry :: proc(state: ^State, peerUserID, messageID: int) -> ^DirectMessageEntry {
 	return DirectConversationCache_entry(
 		testDirectCache(state, DM_E2EE_TEST_SERVER, peerUserID),
@@ -190,7 +183,6 @@ dmTestEntry :: proc(state: ^State, peerUserID, messageID: int) -> ^DirectMessage
 	)
 }
 
-@(private = "file")
 dmTestPair :: proc() -> (alice, bob: State, serverKey: common.IdentityPublicKeyBytes) {
 	_, serverKey, _ = common.generateIdentityKeyPair()
 	alice = dmTestState(serverKey, DM_E2EE_TEST_ALICE)
@@ -465,7 +457,8 @@ testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
 	)
 
 	// A server that swaps bob's identity for carol's: bob's pin is kept, so an envelope that
-	// carol signs as "bob" fails against it, and stays failed after carol's key is trusted.
+	// carol signs as "bob" fails against it. Once the user accepts carol's key as bob's, it is
+	// checked again, this once (#85), and one that nobody signed stays hidden.
 	_, carolKey, _ := common.generateIdentityKeyPair()
 	_ = carolKey
 	carol := dmTestState(alice.e2ee[0].store.serverPublicKey, DM_E2EE_TEST_BOB)
@@ -480,12 +473,25 @@ testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
 		forged.clientMessageID,
 		forgedEnvelope,
 	)
-	forgedEntry := dmTestEntry(&alice, DM_E2EE_TEST_BOB, 420)
-	assert(
-		forgedEntry.security.protection == .Hidden &&
-		forgedEntry.security.envelopeError == .BadSignature,
-		fmt.tprintf("expected an envelope by another identity key hidden, got %v", forgedEntry),
+	unsigned := make([]u8, len(forgedEnvelope), context.temp_allocator)
+	copy(unsigned, forgedEnvelope)
+	_, forgedWraps, _ := common.checkEnvelopeV2Structure(forgedEnvelope)
+	unsigned[len(unsigned) - len(forgedWraps) - 10] ~= 0x01
+	dmTestApplyMessage(
+		&alice,
+		421,
+		DM_E2EE_TEST_BOB,
+		DM_E2EE_TEST_ALICE,
+		forged.clientMessageID,
+		unsigned,
 	)
+	for id in ([]int{420, 421}) {
+		entry := dmTestEntry(&alice, DM_E2EE_TEST_BOB, id)
+		assert(
+			entry.security.protection == .Hidden && entry.security.envelopeError == .BadSignature,
+			fmt.tprintf("expected an envelope by another identity key hidden, got %v", entry),
+		)
+	}
 	carolAsBob := [1]common.UserKeyBundle{dmTestBundle(&carol, DM_E2EE_TEST_BOB)}
 	dmTestApplyKeys(&alice, carolAsBob[:])
 	assert(
@@ -496,9 +502,21 @@ testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
 		State_e2eeTrustNewKey(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB),
 		"expected trust to pin the new key",
 	)
+	accepted := dmTestEntry(&alice, DM_E2EE_TEST_BOB, 420)
 	assert(
-		dmTestEntry(&alice, DM_E2EE_TEST_BOB, 420).security.protection == .Hidden,
-		"expected a refused message never to be retried with another key",
+		accepted.security.protection == .Encrypted &&
+		accepted.content == "I am bob" &&
+		!accepted.earlierIdentity,
+		fmt.tprintf("expected what the accepted key signed to open, got %v", accepted),
+	)
+	assert(
+		dmTestEntry(&alice, DM_E2EE_TEST_BOB, 421).security.protection == .Hidden,
+		"expected an envelope nobody signed to stay hidden",
+	)
+	own := dmTestEntry(&alice, DM_E2EE_TEST_BOB, 402)
+	assert(
+		own.security.protection == .Encrypted && !own.earlierIdentity,
+		"expected alice's own message to stay as it was",
 	)
 }
 
@@ -2381,6 +2399,91 @@ testPictureMarksEndWithTheKey :: proc(t: ^testing.T) {
 	pin, _ := KeyStore_pin(&alice.e2ee[0].store, DM_E2EE_TEST_BOB)
 	pin.known.accountKey[0] ~= 1
 	testing.expect_value(t, dmTestPictureMark(&alice, server^), false)
+}
+
+// #142 with #85: the message cache opens an old message of hers with the keys kept in its record, so
+// it reads as before after Bob's key changed. It was written to the key Bob had then, and must not
+// say yes to the pictures of whoever has the new one.
+@(test)
+testCachedMessagesDoNotMarkTheirPerson :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	root := configTestCreateTempDir("hc142_cached_marks")
+	defer configTestRemovePathIfExists(root)
+	alice, bob, serverKey := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	other := dmTestState(serverKey, DM_E2EE_TEST_BOB)
+	defer State_deinit(&other)
+	loads :: proc(state: ^State) -> bool {
+		return State_picturesLoadHere(state, DM_E2EE_TEST_SERVER, .Direct, DM_E2EE_TEST_BOB)
+	}
+	dmTestApplyKeys(&alice, {dmTestBundle(&bob, DM_E2EE_TEST_BOB)})
+	old, oldEnvelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "hello bob")
+	cacheTestStart(&alice, root)
+	dmTestApplyOwn(&alice, 720, old.clientMessageID, {}, oldEnvelope)
+	cacheTestPump(&alice)
+	testing.expect(t, loads(&alice), "expected Bob's pictures after a message to Bob")
+	dmTestApplyKeys(&alice, {dmTestBundle(&other, DM_E2EE_TEST_BOB)})
+	testing.expect(
+		t,
+		State_e2eeTrustNewKey(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB),
+		"expected the new key trusted",
+	)
+	State_waitForKeyStores(&alice)
+
+	// Listed again under its own ID: before its file was read, after it, and in the conversation
+	// list.
+	for way in ([]string{"page", "file first", "list"}) {
+		cacheTestStart(&alice, root)
+		if way == "file first" {
+			State_messageCacheConversation(
+				&alice,
+				DM_E2EE_TEST_SERVER,
+				.Direct,
+				DM_E2EE_TEST_BOB,
+			)
+			cacheTestPump(&alice)
+		}
+		security: DirectMessageSecurity
+		if way == "list" {
+			event := ClientTransportRuntimeEvent {
+				kind     = .DirectConversationsReceived,
+				serverID = DM_E2EE_TEST_SERVER,
+			}
+			append(
+				&event.conversations,
+				common.DirectConversationSummary {
+					peerUserId = DM_E2EE_TEST_BOB,
+					peerNickname = strings.clone("bob"),
+					lastMessageID = 720,
+					lastSenderId = DM_E2EE_TEST_ALICE,
+					lastTimestamp = strings.clone("t"),
+					lastContent = strings.clone(""),
+					lastClientMessageId = old.clientMessageID,
+					lastEnvelope = slice.clone(oldEnvelope),
+				},
+			)
+			State_applyRuntimeEvent(&alice, &event)
+			ClientTransportRuntimeEvent_deinit(&event)
+			cacheTestPump(&alice)
+			cache := State_serverDirectCache(&alice, DM_E2EE_TEST_SERVER)
+			security = cache.conversations[0].security
+		} else {
+			dmTestApplyOwn(&alice, 720, old.clientMessageID, {}, oldEnvelope)
+			cacheTestPump(&alice)
+			security = dmTestEntry(&alice, DM_E2EE_TEST_BOB, 720).security
+		}
+		testing.expectf(
+			t,
+			security.protection == .Encrypted,
+			"%s: expected the old message from the cache, got %v",
+			way,
+			security,
+		)
+		testing.expectf(t, !loads(&alice), "%s: expected no yes to the new key", way)
+	}
 }
 
 @(test)

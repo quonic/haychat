@@ -822,6 +822,83 @@ testSignInNumbersNeedAStoreThatIsWritten :: proc(t: ^testing.T) {
 	expectSends("a file that cannot be written", SERVER_B, .Confirm, 0)
 }
 
+// With a message cache its worker writes the key stores (#85), after the call that saves them has
+// returned: the number is confirmed only when the file with it is there.
+@(test)
+testSignInNumbersWaitForTheCacheWorker :: proc(t: ^testing.T) {
+	_ = t
+	bridgesBegin()
+	defer bridgesEnd()
+	tempDir := configTestCreateTempDir("hc_client_sign_in_numbers")
+	defer configTestRemovePathIfExists(tempDir)
+	state := twoServers(configTestJoinPath({tempDir, "keys"}))
+	defer State_deinit(&state)
+	state.messageCacheDir = strings.clone(configTestJoinPath({tempDir, "cache"}))
+	state.messageCache.unthreaded = true
+	work :: proc(state: ^State) {
+		MessageCacheWorker_pump(state.messageCache.worker, true)
+	}
+
+	connect(&state, SERVER_A, {number = 4, confirmed = 3}, "alice")
+	State_pollMessageCache(&state)
+	expectSends("before the file is written", SERVER_A, .Confirm, 0)
+	work(&state)
+	expectSends("before its report is read", SERVER_A, .Confirm, 0)
+	onDisk := keyStoreLoad(
+		strings.clone(storeOf(&state, SERVER_A).path),
+		serverKeyOf(&state, SERVER_A),
+	)
+	defer KeyStore_deinit(&onDisk)
+	assert(
+		onDisk.signInNumber == 4 && onDisk.signedInName == "alice",
+		fmt.tprintf("expected sign-in 4 on the disk, got %d", onDisk.signInNumber),
+	)
+	State_pollMessageCache(&state)
+	confirmed := expectSends("after the report", SERVER_A, .Confirm, 1)
+	assert(confirmed[0].number == 4, "expected the stored number confirmed")
+	State_e2eeSaveStore(&state, State_e2eeServer(&state, SERVER_A))
+	work(&state)
+	State_pollMessageCache(&state)
+	expectSends("after another save", SERVER_A, .Confirm, 1)
+
+	// Two saves before the worker gets to the first: the file has the number of the second.
+	State_e2eeSaveStore(&state, State_e2eeServer(&state, SERVER_A))
+	connect(&state, SERVER_A, {number = 5, confirmed = 4}, "alice")
+	State_e2eeSignInStored(&state, serverKeyOf(&state, SERVER_A), 4)
+	State_e2eeSignInStored(&state, serverKeyOf(&state, SERVER_B), 5)
+	expectSends("a lower number, or another server's", SERVER_A, .Confirm, 1)
+	work(&state)
+	State_pollMessageCache(&state)
+	confirmed = expectSends("the second save", SERVER_A, .Confirm, 2)
+	assert(confirmed[1].number == 5, "expected the second save's number confirmed")
+
+	// The next session finds a copy, before the last one's file was written: nothing to confirm.
+	connect(&state, SERVER_A, {number = 6, confirmed = 5}, "alice")
+	connect(&state, SERVER_A, {number = 9, confirmed = 8}, "alice")
+	work(&state)
+	State_pollMessageCache(&state)
+	expectSends("a copy", SERVER_A, .Confirm, 2)
+
+	when ODIN_OS == .Linux {
+		// A file that cannot be written: the number waits for the next one that can.
+		State_e2eeEnsureStore(&state, SERVER_B)
+		store := storeOf(&state, SERVER_B)
+		path := store.path
+		store.path = strings.clone("/proc/no-such-directory/store.json")
+		connect(&state, SERVER_B, {number = 7, confirmed = 6})
+		work(&state)
+		State_pollMessageCache(&state)
+		expectSends("a file that cannot be written", SERVER_B, .Confirm, 0)
+		delete(store.path)
+		store.path = path
+		State_e2eeSaveStore(&state, State_e2eeServer(&state, SERVER_B))
+		work(&state)
+		State_pollMessageCache(&state)
+		confirmed = expectSends("the next save", SERVER_B, .Confirm, 1)
+		assert(confirmed[0].number == 7, "expected the number that waited")
+	}
+}
+
 // One server under two addresses is one device to it, and one file here.
 @(test)
 testTheSameServerTwiceIsNoCopy :: proc(t: ^testing.T) {
