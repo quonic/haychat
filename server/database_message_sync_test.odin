@@ -19,11 +19,6 @@ import "pg"
 // and apply the rule (SYNC_TEST_ROOM_ITEMS_SQL, SYNC_TEST_DIRECT_ITEMS_SQL).
 
 @(private = "file")
-syncTestSkipped :: proc() -> bool {
-	return os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1"
-}
-
-@(private = "file")
 syncTestOpen :: proc(t: ^testing.T, label: string) -> (conn: pg.Conn, schema: string) {
 	conn, schema = databaseMigrationTestOpen(t, label)
 	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:])
@@ -339,7 +334,7 @@ syncTestLastChange :: proc(conn: pg.Conn, userID, roomID: int) -> int {
 // that is not one of an item they may read.
 @(test)
 testRoomSyncMatchesTheRuleAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if syncTestSkipped() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn, _ := syncTestOpen(t, "sync_model")
@@ -637,7 +632,7 @@ syncTestChanged :: proc(
 // each side is told live, a sync and the list of changed conversations agree with the rule.
 @(test)
 testDirectSyncMatchesTheRuleAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if syncTestSkipped() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn, _ := syncTestOpen(t, "sync_direct_model")
@@ -757,7 +752,7 @@ testDirectSyncMatchesTheRuleAgainstPostgreSQL :: proc(t: ^testing.T) {
 // is restricted since and shares no room with the others. A stranger is refused like nobody.
 @(test)
 testChangedDirectsAreCompleteAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if syncTestSkipped() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn, _ := syncTestOpen(t, "sync_changed")
@@ -939,7 +934,7 @@ syncTestSomeoneWaits :: proc(conn: pg.Conn, waiter: pg.Conn) -> bool {
 // which the last part shows, so that this test is known to see it.
 @(test)
 testChangeNumbersCommitInOrderAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if syncTestSkipped() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn, schema := syncTestOpen(t, "sync_order")
@@ -1089,7 +1084,7 @@ syncTestStoredMarks :: proc(conn: pg.Conn) -> string {
 // newest number, in a place the account is in. They go with the device, its key and the room.
 @(test)
 testSyncMarksAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if syncTestSkipped() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn, _ := syncTestOpen(t, "sync_marks")
@@ -1217,7 +1212,7 @@ testSyncMarksAgainstPostgreSQL :: proc(t: ^testing.T) {
 // each row says that the server left something out. Everything else is the same.
 @(test)
 testHistoryWithoutSealedBytesAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if syncTestSkipped() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn, _ := syncTestOpen(t, "sync_omit")
@@ -1339,7 +1334,7 @@ testHistoryWithoutSealedBytesAgainstPostgreSQL :: proc(t: ^testing.T) {
 // conversations, and deploy/sql/new-history-id.sql makes another one.
 @(test)
 testHistoryIDAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if syncTestSkipped() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn, _ := syncTestOpen(t, "sync_history_id")
@@ -1389,7 +1384,7 @@ testHistoryIDAgainstPostgreSQL :: proc(t: ^testing.T) {
 // also when the requester has no envelope there; never below what was asked after.
 @(test)
 testRoomKeysSayHowFarTheyGoAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if syncTestSkipped() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn, _ := syncTestOpen(t, "sync_room_keys")
@@ -1457,7 +1452,7 @@ testRoomKeysSayHowFarTheyGoAgainstPostgreSQL :: proc(t: ^testing.T) {
 // every other room it is 0.
 @(test)
 testJoinedNumberLiesBelowWhatAMemberSeesAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if syncTestSkipped() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn, _ := syncTestOpen(t, "sync_joined")
@@ -1522,7 +1517,7 @@ testJoinedNumberLiesBelowWhatAMemberSeesAgainstPostgreSQL :: proc(t: ^testing.T)
 // else: a new edit has a number of its own.
 @(test)
 testMessagesGetANewNumberForWhatTheyLoseAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if syncTestSkipped() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn, _ := syncTestOpen(t, "sync_lose")
