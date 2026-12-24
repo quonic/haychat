@@ -177,6 +177,9 @@ ClientTransfer :: struct {
 	serverID:     int,
 	path:         string, // owned: the source (upload) or the destination (download)
 	partPath:     string, // owned: OUT.part (download)
+	// This download made the file at partPath and has not renamed it yet. Only then may it
+	// delete it: otherwise the file is someone else's, or another download's.
+	ownsPart:     bool,
 	blobId:       common.AttachmentBlobID,
 	hasBlobId:    bool,
 	requestId:    u32,
@@ -679,7 +682,8 @@ clientTransferClose :: proc(transfer: ^ClientTransfer, discardPart := false) {
 		os.close(transfer.file)
 		transfer.file = nil
 	}
-	if discardPart && len(transfer.partPath) > 0 && transfer.direction == .Download {
+	if discardPart && transfer.ownsPart {
+		transfer.ownsPart = false
 		_ = os.remove(transfer.partPath)
 	}
 }
@@ -971,6 +975,17 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			clientTransferFail(worker, transfer, "this blob is already downloading")
 			return
 		}
+		// Two downloads to one target would write into the same part file.
+		for other in worker.transfers {
+			if other != transfer &&
+			   other.direction == .Download &&
+			   other.state != .Finished &&
+			   other.path == transfer.path {
+				message := "another download is already saving to this file"
+				clientTransferFail(worker, transfer, message)
+				return
+			}
+		}
 		generation, sent := clientTransferSendControl(
 			worker,
 			command.serverID,
@@ -1192,6 +1207,7 @@ clientTransferHandleInbound :: proc(
 			return
 		}
 		transfer.file = file
+		transfer.ownsPart = true
 		transfer.size = inbound.size
 		transfer.done = 0
 		sha2.init_256(&transfer.hash)
@@ -1269,6 +1285,7 @@ clientTransferHandleInbound :: proc(
 				clientTransferFail(worker, transfer, "cannot save the file")
 				return
 			}
+			transfer.ownsPart = false
 			transfer.state = .Finished
 			transfer.fileSize = transfer.written
 			clientTransferEmit(worker, transfer, .Done)

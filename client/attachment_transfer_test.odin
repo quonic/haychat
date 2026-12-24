@@ -1355,6 +1355,66 @@ testTransferSecondDownloadOfABlobIsRefused :: proc(t: ^testing.T) {
 	assert(transferTestFileIs(otherPath, content), "expected the later download saved")
 }
 
+// OUT.part belongs to the download that made it: one that fails before it made any, or whose
+// target another download is writing, leaves it alone.
+@(test)
+testTransferFailureLeavesOthersPartFiles :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(2 * CHUNK, 17)
+	defer delete(content)
+	other := transferTestContent(300, 18)
+	defer delete(other)
+
+	// A file of that name which was there before, and a download the server refuses.
+	refusedPath := transferTestPath(h, "refused.bin")
+	refusedPart := transferTestPath(h, "refused.bin.part")
+	transferTestWriteFile(refusedPart, other)
+	refused := transferTestBlob(42)
+	refusedID := ClientTransferWorker_download(h.worker, SERVER_ID, refused, refusedPath)
+	_ = transferTestTakeControl(
+		h,
+		.ClientAttachmentDownload,
+		common.ClientAttachmentDownloadPayload,
+	)
+	transferTestAnswer(
+		h,
+		.ServerAttachmentRefused,
+		common.ServerAttachmentRefusedPayload {
+			blobId = refused,
+			message = common.ATTACHMENT_NOT_FOUND_MESSAGE,
+		},
+	)
+	transferTestExpectError(h, refusedID, common.ATTACHMENT_NOT_FOUND_MESSAGE)
+	assert(transferTestFileIs(refusedPart, other), "expected a file it never wrote kept")
+
+	// The same blob again, and another blob to the same target, while the first one runs.
+	path := transferTestPath(h, "shared.bin")
+	part := transferTestPath(h, "shared.bin.part")
+	blobId := transferTestBlob(43)
+	id := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+	transferTestBeginDownload(h, blobId, u64(len(content)))
+	transferTestServeDownload(h, blobId, content[:CHUNK])
+	again := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+	transferTestExpectError(h, again, "this blob is already downloading")
+	assert(transferTestFileIs(part, content[:CHUNK]), "expected the running download's part file")
+	second := ClientTransferWorker_download(h.worker, SERVER_ID, transferTestBlob(44), path)
+	transferTestExpectError(h, second, "another download is already saving to this file")
+	assert(transferTestFileIs(part, content[:CHUNK]), "expected the running download's part file")
+	transferTestExpectQuiet(h)
+	transferTestServeDownload(h, blobId, content, offset = CHUNK)
+	done := transferTestWaitEvent(h, id, .Done)
+	ClientTransferEvent_deinit(&done)
+	assert(transferTestFileIs(path, content), "expected the first download saved")
+
+	// Later files of that name are not the finished download's either.
+	transferTestWriteFile(part, other)
+	ClientTransferWorker_stop(h.worker)
+	h.worker = nil
+	assert(transferTestFileIs(part, other), "expected a file made after the download kept")
+}
+
 // Abandoning (an admin removed the file, so the server already ended its downloads) ends this
 // server's active downloads of the blob and nothing else, and tells the server nothing.
 @(test)
