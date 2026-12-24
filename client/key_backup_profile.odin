@@ -250,6 +250,8 @@ keyBackupCollectInto :: proc(
 			return .StoreUnreadable, fmt.tprint(path)
 		}
 		KeyStore_dropRoomChains(&store)
+		// What it says of this computer's cache files is not true anywhere else.
+		clear(&store.cacheFiles)
 		append(&contents.stores, store)
 	}
 	return .None, ""

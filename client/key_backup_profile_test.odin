@@ -207,6 +207,57 @@ keyBackupTestPinIn :: proc(
 	return store.pins[0], len(store.roomChains)
 }
 
+// What a key store says of the message cache's files is about the files next to it: it is not in a
+// backup, whether the store is loaded or only on the disk, and an import takes none.
+@(test)
+testKeyBackupLeavesCacheFilesOut :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc85_cache_files")
+	defer configTestRemovePathIfExists(root)
+	dir := keyBackupTestJoin(root, "alice")
+	alice := keyBackupTestProfile(dir, "Alice", "home server")
+	defer Config_deinit(&alice)
+	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
+	server := alice.servers[0]
+	serverKey, _ := common.identityPublicKeyFromHex(server.pinned_server_public_key)
+	store := keyStoreLoad(keyStorePath(keys, server.pinned_server_fingerprint), serverKey)
+	defer KeyStore_deinit(&store)
+	KeyStore_setCacheFile(
+		&store,
+		{kind = .Room, id = 5, fileID = {0 = 1}, lastSequence = 7, endedAt = 1},
+	)
+	saved, reason := KeyStore_save(&store)
+	assert(saved, reason)
+
+	loaded := [1]^KeyStore{&store}
+	for stores in ([][]^KeyStore{nil, loaded[:]}) {
+		contents: KeyBackupContents
+		defer KeyBackupContents_deinit(&contents)
+		err, _ := keyBackupCollect(&contents, alice, stores, keys)
+		testing.expect_value(t, err, KeyBackupError.None)
+		if testing.expect_value(t, len(contents.stores), 1) {
+			testing.expect_value(t, len(contents.stores[0].cacheFiles), 0)
+			testing.expect_value(t, len(contents.stores[0].pins), 1)
+		}
+		// A build that left them in.
+		KeyStore_setCacheFile(&contents.stores[0], store.cacheFiles[0])
+		plaintext: [dynamic]u8
+		defer delete(plaintext)
+		testing.expect_value(
+			t,
+			keyBackupEncodeContents(&plaintext, &contents),
+			KeyBackupError.None,
+		)
+		opened: KeyBackupContents
+		defer KeyBackupContents_deinit(&opened)
+		testing.expect_value(
+			t,
+			keyBackupDecodeContents(plaintext[:], &opened),
+			KeyBackupError.None,
+		)
+		testing.expect_value(t, len(opened.stores[0].cacheFiles), 0)
+	}
+}
+
 // Export from one profile, import into a fresh one: the same person, the same servers with
 // their pins, the same key store; another device ID; this computer's settings untouched.
 @(test)

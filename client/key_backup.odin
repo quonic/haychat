@@ -686,6 +686,8 @@ keyBackupReadContents :: proc(plaintext: []u8, contents: ^KeyBackupContents) -> 
 		}
 		store := keyStoreParse(storeBytes, serverKey)
 		KeyStore_dropRoomChains(&store)
+		// An early build let them through: they are about files that stayed where they were.
+		clear(&store.cacheFiles)
 		append(&contents.stores, store)
 		if !store.writable {
 			return .NewerKeyStore if store.newerFormat else .BadContents
