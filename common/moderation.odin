@@ -9,11 +9,12 @@ import "core:unicode/utf8"
 // moderation_log in the statement that makes the change, whoever made it: an admin, a role with
 // the permission, or an operator with one of the helpers in deploy/sql. Names are kept as they
 // were, so an entry stays readable after a rename or a deleted role, and nothing deletes one.
-// It holds no secret, invite code or message text. The roles a new account gets from its invite
-// code are not in it: the list of invite codes says who made the code and what it gives.
+// It holds no secret, invite code or message text. The roles that a new account gets from its
+// invite code are in it since protocol 51 (#303), by whoever made the code.
 //
-// Admins read it (ClientAdminListModerationLog, paged like the removed files). Holders of
-// BanMembers do not; they, and admins, get the bans there are (ClientAdminListBans), with the
+// Admins read it (ClientAdminListModerationLog, paged like the removed files), all of it or what
+// is about one account or done by one (ModerationLogFilter). Holders of BanMembers do not; they,
+// and admins, get the bans there are (ClientAdminListBans, paged since protocol 51), with the
 // reason and who set them, so that they can decide about lifting one.
 
 // What a moderation log entry is about. The values are the database's (moderation_log.action)
@@ -33,18 +34,19 @@ ModerationAction :: enum u8 {
 	DeleteRole  = 11,
 	MoveRole    = 12,
 	SetRoles    = 13, // The account's permissions before and after, and the roles that changed
+	InviteRoles = 14, // What SetRoles has, for a new account and the code's maker as the actor
 }
 
 // Most entries one ServerAdminModerationLog page carries.
 MODERATION_LOG_PAGE_MAX :: 50
-// Most bans ServerAdminBans carries, the newest; hasMore says that there are older ones.
-ADMIN_BANS_MAX :: 500
+// Most bans one ServerAdminBans page carries.
+ADMIN_BANS_PAGE_MAX :: 500
 
 // One entry. id is the page cursor, createdAt PostgreSQL timestamptz text. actorUserId is 0 for
-// an operator (SQL). The rest is set where the action has it: the target account, the role
-// (permissionsBefore and permissionsAfter are then the role's own), a role change's names, and
-// a moved role's places in the order, 1 being the one below admin. Strings are owned once
-// decoded (ModerationLogEntry_deinit).
+// an operator (SQL), also for a code that an operator made. The rest is set where the action has
+// it: the target account, the role (permissionsBefore and permissionsAfter are then the role's
+// own), a role change's names, and a moved role's places in the order, 1 being the one below
+// admin. Strings are owned once decoded (ModerationLogEntry_deinit).
 ModerationLogEntry :: struct {
 	id:                int,
 	action:            ModerationAction,
@@ -88,19 +90,43 @@ ModerationLogEntries_deinit :: proc(entries: ^[dynamic]ModerationLogEntry) {
 	entries^ = nil
 }
 
+// Which entries to read (protocol 51, #303): those about targetUserId, those of what actorUserId
+// did, or with both what one did to the other. 0 is anybody. The accounts are matched by ID, so
+// a renamed account keeps its entries; an entry about a role has no target.
+ModerationLogFilter :: struct {
+	targetUserId: int,
+	actorUserId:  int,
+}
+
+moderationLogFilterIsValid :: proc(filter: ModerationLogFilter) -> bool {
+	return filter.targetUserId >= 0 && filter.actorUserId >= 0
+}
+
+moderationLogFilterMatches :: proc(
+	filter: ModerationLogFilter,
+	entry: ModerationLogEntry,
+) -> bool {
+	return(
+		(filter.targetUserId == 0 || entry.targetUserId == filter.targetUserId) &&
+		(filter.actorUserId == 0 || entry.actorUserId == filter.actorUserId) \
+	)
+}
+
 // ClientAdminListModerationLog: a page of the log (admins only), newest first. beforeId is the
 // cursor, 0 for the newest page, otherwise the oldest entry ID the client holds. Answered by
 // ServerAdminModerationLog, or a ServerProtocolError ("Admin permission required", "Invalid
-// admin request" for a negative cursor).
+// admin request" for a negative cursor or ID).
 ClientAdminListModerationLogPayload :: struct {
 	beforeId: int,
+	filter:   ModerationLogFilter,
 }
 
-// ServerAdminModerationLog: the page asked for (beforeId echoed), at most
-// MODERATION_LOG_PAGE_MAX entries newest first, and whether older entries follow. Owned once
-// decoded.
+// ServerAdminModerationLog: the page asked for (beforeId and filter echoed, so that a client
+// that changed its filter meanwhile can tell), at most MODERATION_LOG_PAGE_MAX entries newest
+// first, and whether older ones that match follow. Owned once decoded.
 ServerAdminModerationLogPayload :: struct {
 	beforeId: int,
+	filter:   ModerationLogFilter,
 	entries:  [dynamic]ModerationLogEntry,
 	hasMore:  bool,
 }
@@ -147,15 +173,22 @@ AdminBans_deinit :: proc(bans: ^[dynamic]AdminBan) {
 	bans^ = nil
 }
 
-// ClientAdminListBans: no fields. For admins and holders of BanMembers. Answered by
-// ServerAdminBans, or a ServerProtocolError.
-ClientAdminListBansPayload :: struct {}
+// ClientAdminListBans: a page of the bans, for admins and holders of BanMembers. beforeId is the
+// cursor (protocol 51, #303): 0 for the first page, otherwise the account of the last ban on the
+// page before. Answered by ServerAdminBans, or a ServerProtocolError.
+ClientAdminListBansPayload :: struct {
+	beforeId: int,
+}
 
-// ServerAdminBans: the banned accounts the requester may see (a restricted one only to those
-// who share a room with it, as in the user list), the newest ban first. Owned once decoded.
+// ServerAdminBans: banned accounts the requester may see (a restricted one only to those who
+// share a room with it, as in the user list), at most ADMIN_BANS_PAGE_MAX, the highest account
+// ID first. The order is the accounts' and not the bans', because an ID stays what it is while
+// somebody pages: banning and unbanning meanwhile neither repeats nor skips another account.
+// beforeId is echoed. Owned once decoded.
 ServerAdminBansPayload :: struct {
-	bans:    [dynamic]AdminBan,
-	hasMore: bool,
+	beforeId: int,
+	bans:     [dynamic]AdminBan,
+	hasMore:  bool,
 }
 
 ServerAdminBansPayload_deinit :: proc(payload: ^ServerAdminBansPayload) {
@@ -202,6 +235,7 @@ DatabaseModerationRequest :: struct {
 	actorUserId: int,
 	beforeId:    int,
 	limit:       int,
+	filter:      ModerationLogFilter, // Log
 }
 
 // permitted false: nothing was read. Everything is owned.

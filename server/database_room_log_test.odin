@@ -2145,6 +2145,37 @@ testRoomLogRepairAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"expected refusals to change nothing",
 	)
 
+	// PostgreSQL refuses a step in the middle: the log says why, and nothing changed.
+	databaseDefaultRoomTestExec(
+		conn,
+		"refuse the later entries' deletion",
+		"CREATE FUNCTION keep_entries() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+		"RAISE EXCEPTION 'the entries stay'; END $$; " +
+		"CREATE TRIGGER keep_entries BEFORE DELETE ON room_log_entries " +
+		"FOR EACH ROW EXECUTE FUNCTION keep_entries()",
+	)
+	line, message := databaseErrorTestLogOf(
+		conn,
+		common.DatabaseRoomLogRepairRequest {
+			action = .Truncate,
+			actorUserId = alice.userID,
+			roomId = room,
+			toVersion = 4,
+			serverIdentityPublicKey = serverKey,
+		},
+	)
+	assert(
+		line == "[Database] A statement failed: ERROR: the entries stay" &&
+		message == DATABASE_STATEMENT_FAILED_MESSAGE &&
+		roomLogTestLogVersion(conn, room) == "8",
+		fmt.tprintf("expected the reason in the log alone, got %q and %q", line, message),
+	)
+	databaseDefaultRoomTestExec(
+		conn,
+		"allow it again",
+		"DROP TRIGGER keep_entries ON room_log_entries; DROP FUNCTION keep_entries()",
+	)
+
 	// Repair.
 	truncated := roomLogTestRepair(conn, serverKey, .Truncate, alice.userID, room, 4)
 	assert(

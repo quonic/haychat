@@ -6,10 +6,12 @@ import "core:encoding/cbor"
 // The moderation log and the bans (protocol 47, #113; common/moderation.odin). Both are reads
 // whose right is checked in the statement (database_moderation.odin):
 //
-// - ClientAdminListModerationLog{beforeId}, admins -> ServerAdminModerationLog{beforeId,
-//   entries, hasMore}, newest first and paged by row ID like the removed files.
-// - ClientAdminListBans{}, BanMembers -> ServerAdminBans{bans, hasMore}: why an account is
-//   banned, when and by whom, for the accounts the requester may see.
+// - ClientAdminListModerationLog{beforeId, filter}, admins -> ServerAdminModerationLog{beforeId,
+//   filter, entries, hasMore}, newest first and paged by row ID like the removed files; the filter
+//   (protocol 51, #303) is an account the entries are about, one that did it, or both.
+// - ClientAdminListBans{beforeId}, BanMembers -> ServerAdminBans{beforeId, bans, hasMore}: why an
+//   account is banned, when and by whom, for the accounts the requester may see, paged by account
+//   ID since protocol 51.
 //
 // The log is written by the statements that act on accounts and roles, never here.
 
@@ -23,6 +25,7 @@ MainRouterState_enqueueModerationRequest :: proc(
 	action: common.DatabaseModerationAction,
 	beforeID: int,
 	limit: int,
+	filter := common.ModerationLogFilter{},
 ) {
 	userID, ok := MainRouterState_authenticatedUserForAdminRequest(pm, state, peerID)
 	if !ok {
@@ -37,10 +40,12 @@ MainRouterState_enqueueModerationRequest :: proc(
 			actorUserId = userID,
 			beforeId = beforeID,
 			limit = limit,
+			filter = filter,
 		},
 		PendingDBRequest {
 			requestType = action == .Log ? .ModerationLog : .ListBans,
 			moderationBeforeID = beforeID,
+			moderationFilter = filter,
 		},
 	)
 }
@@ -52,7 +57,9 @@ MainRouterState_handleClientAdminListModerationLog :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientAdminListModerationLogPayload
-	if cbor.unmarshal(payload, &req) != nil || req.beforeId < 0 {
+	if cbor.unmarshal(payload, &req) != nil ||
+	   req.beforeId < 0 ||
+	   !common.moderationLogFilterIsValid(req.filter) {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}
@@ -63,6 +70,7 @@ MainRouterState_handleClientAdminListModerationLog :: proc(
 		.Log,
 		req.beforeId,
 		common.MODERATION_LOG_PAGE_MAX,
+		req.filter,
 	)
 }
 
@@ -73,11 +81,18 @@ MainRouterState_handleClientAdminListBans :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientAdminListBansPayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if cbor.unmarshal(payload, &req) != nil || req.beforeId < 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}
-	MainRouterState_enqueueModerationRequest(pm, state, peerID, .Bans, 0, common.ADMIN_BANS_MAX)
+	MainRouterState_enqueueModerationRequest(
+		pm,
+		state,
+		peerID,
+		.Bans,
+		req.beforeId,
+		common.ADMIN_BANS_PAGE_MAX,
+	)
 }
 
 MainRouterState_handleModerationLogResult :: proc(
@@ -101,6 +116,7 @@ MainRouterState_handleModerationLogResult :: proc(
 		.ServerAdminModerationLog,
 		common.ServerAdminModerationLogPayload {
 			beforeId = request.moderationBeforeID,
+			filter = request.moderationFilter,
 			entries = result.entries,
 			hasMore = result.hasMore,
 		},
@@ -126,6 +142,10 @@ MainRouterState_handleListBansResult :: proc(
 		state,
 		request.peerID,
 		.ServerAdminBans,
-		common.ServerAdminBansPayload{bans = result.bans, hasMore = result.hasMore},
+		common.ServerAdminBansPayload {
+			beforeId = request.moderationBeforeID,
+			bans = result.bans,
+			hasMore = result.hasMore,
+		},
 	)
 }

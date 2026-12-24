@@ -1006,7 +1006,9 @@ the server, you included, with an online dot, **Admin** and **Banned** badges, a
 - A ban also takes the person out of every encrypted room, also rooms you are not in. **Unban**
   does not bring them back: somebody has to add them to each room again.
 - **Make admin**, **Remove admin** and **Unban** act at once.
-- Under a banned account stands when it was banned, by whom, and why.
+- Under a banned account stands when it was banned, by whom, and why. HayChat loads at most
+  10,000 bans, those of the newest accounts. A line above the list says when the server has more;
+  an admin finds the others in the [Moderation Log](#moderation-log) by searching for the person.
 - The server's answer, or its refusal, is shown under the account it concerns.
 
 Below the accounts, every room on the server is listed, also those you are not in (greyed, "not
@@ -1030,8 +1032,13 @@ or removed an admin, renamed, kicked, banned, unbanned or restricted somebody, g
 and who made, changed, moved or deleted a role, with the time, the reason, and what was different
 before. Names are those of that time, with today's behind them when it changed. Under a ban stand
 the encrypted rooms that could not be changed and still listed the person, also when a moderator
-made the ban: ban them again to retry. **Load more** goes back further; nothing is ever deleted
-from it. What it covers is in
+made the ban: ban them again to retry. Roles that somebody got from an invite code are there too,
+as given by whoever made the code. **Load more** goes back further; nothing is ever deleted
+from it.
+
+To see one person's part of it, type some of their name into **Search for a person** and click
+them. **What was done to them** and **What they did** switch between the two sides, and **Show
+everybody** goes back to the whole log. What it covers is in
 [rooms-and-accounts.md](rooms-and-accounts.md#moderation-log).
 
 The number beside the gear counts what waits for you: open reports and, if you approve sign-ups,
