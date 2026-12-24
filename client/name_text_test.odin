@@ -176,3 +176,37 @@ testTranscriptCleansNamesOnly :: proc(t: ^testing.T) {
 	testExpectString(t, units[0].text, "alice", "the name over the message")
 	testExpectString(t, units[1].text, "a\u202eb", "the message")
 }
+
+// A line of ours in the transcript, as the member list's, is copied with plain names, so that one
+// can be pasted into a field for a name. A message is copied as it was sent.
+@(test)
+testTranscriptCopiesPlainNames :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	ctx: ui.Context
+	NAME :: "\u05d0\u05d1\u05d9"
+	LINE :: "\u2068" + NAME + "\u2069 added bob"
+	units := transcriptUnits(
+		&ctx,
+		{
+			{messageID = -1, senderLabel = "Member list", content = LINE, placeholder = true},
+			{messageID = 5, senderLabel = "bob", content = LINE},
+		},
+		NAME_TEST_SERVER,
+		.Room,
+		1,
+	)
+	testing.expect_value(t, len(units), 4)
+	last := units[len(units) - 1]
+	selection := ui.TranscriptSelection {
+		anchor = {units[0].key, 0},
+		focus  = {last.key, len(last.text)},
+	}
+	copied := ui.transcriptSelectionText(units, selection)
+	expected := "Member list: " + NAME + " added bob\nbob: " + LINE
+	testExpectString(t, copied, expected, "what is copied")
+	// Also from inside of a name on.
+	selection.anchor = {units[1].key, len("\u2068") + len("\u05d0")}
+	selection.focus = {units[1].key, len(LINE)}
+	copied = ui.transcriptSelectionText(units, selection)
+	testExpectString(t, copied, "\u05d1\u05d9 added bob", "a part of it")
+}

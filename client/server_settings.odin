@@ -588,7 +588,11 @@ buildServerSettingsView :: proc(
 	}
 	view.visible = true
 	view.serverID = form.serverID
-	view.title = fmt.aprintf("%s settings", server.name, allocator = allocator)
+	view.title = fmt.aprintf(
+		"%s settings",
+		common.nameInText(server.name),
+		allocator = allocator,
+	)
 	view.globalName = state.config.display_name
 	view.fingerprint = server.pinned_server_fingerprint
 	view.hasPinnedKey = len(server.pinned_server_public_key) > 0

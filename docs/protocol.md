@@ -1005,7 +1005,9 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   account and makes no new one, and `ClientRegister` is refused with a sentence that says so.
   Reasons, notes and room descriptions are stored as `common.reasonNormalized` makes them, so what
   comes back may be shorter than what was sent. Clients must still expect any text in all of them: a
-  database may hold older ones.
+  database may hold older ones. A name in a sentence of the server's
+  (`ServerAdminActionResult.message`) stands between U+2068 and U+2069 when it has a letter from
+  right to left or an old name's U+200E or U+200F (#333).
 - **Limits.** Kicks, bans and unbans count together, `common.ADMIN_REMOVALS_PER_MINUTE` (30) a
   minute per session; the rest is refused with "Too many kicks and bans at once; wait a minute".
   A requester who is banned while a request waits in the server's queue holds no permission and no

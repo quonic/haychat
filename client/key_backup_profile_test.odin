@@ -529,7 +529,7 @@ testKeyBackupCollectNames :: proc(t: ^testing.T) {
 	contents: KeyBackupContents
 	err, problem := keyBackupCollect(&contents, state.config, nil, state.keyStoreDir)
 	testing.expect_value(t, err, KeyBackupError.BadNames)
-	testing.expect_value(t, problem, `the short name "N\eJ" of the server "Never joined"`)
+	testing.expect_value(t, problem, `the short name "N\u001bJ" of the server "Never joined"`)
 	testing.expect(t, contents.servers == nil, "expected nothing kept")
 
 	message: string

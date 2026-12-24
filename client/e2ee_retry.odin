@@ -344,8 +344,6 @@ State_directKeyRetryNote :: proc(
 		conversationIndex := ServerDirectCache_conversationCacheIndex(cache^, peerUserID)
 		queued = conversationIndex >= 0 && len(cache.caches[conversationIndex].queued) > 0
 	}
-	if queued {
-		return fmt.aprintf(DIRECT_KEY_RETRY_QUEUED_FORMAT, peerLabel, allocator = allocator)
-	}
-	return fmt.aprintf(DIRECT_KEY_RETRY_FORMAT, peerLabel, allocator = allocator)
+	format := queued ? DIRECT_KEY_RETRY_QUEUED_FORMAT : DIRECT_KEY_RETRY_FORMAT
+	return fmt.aprintf(format, common.nameInText(peerLabel), allocator = allocator)
 }

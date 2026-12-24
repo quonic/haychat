@@ -1326,7 +1326,7 @@ buildFileCardViews :: proc(
 				card.state = .Saved
 				card.status = fmt.aprintf(
 					"Saved as %s",
-					filepath.base(save.path),
+					common.nameInText(filepath.base(save.path)),
 					allocator = allocator,
 				)
 			case .Failed:
@@ -1441,7 +1441,7 @@ buildAttachmentRemoveDialogView :: proc(
 		"Remove %s from the server? The message stays, and everyone who can read it sees " +
 		"\"%s\" instead of the file. A reason is optional; the server keeps it in its " +
 		"removal log, which only admins can see.",
-		dialog.name,
+		common.nameInText(dialog.name),
 		common.ATTACHMENT_REMOVED_MESSAGE,
 		allocator = allocator,
 	)
@@ -1546,7 +1546,7 @@ buildAdminStorageView :: proc(
 		}
 		label := userLabel(nickname, account.userId, allocator)
 		if account.userId == State_selfUserID(state, serverID) {
-			label = fmt.aprintf("%s (you)", label, allocator = allocator)
+			label = fmt.aprintf("%s (you)", common.nameInText(label), allocator = allocator)
 		}
 		rows[index] = AdminStorageRow {
 			userID = account.userId,
@@ -1674,7 +1674,7 @@ buildAttachmentRemovalsView :: proc(
 		}
 		label := userLabel(nickname, userID, allocator)
 		if userID == selfID {
-			label = fmt.aprintf("%s (you)", label, allocator = allocator)
+			label = fmt.aprintf("%s (you)", common.nameInText(label), allocator = allocator)
 		}
 		return label
 	}
@@ -1705,7 +1705,7 @@ buildAttachmentRemovalsView :: proc(
 			name := attachmentRemovalRoomName(state, serverID, entry.roomId)
 			row.place = fmt.aprintf("Room %d", entry.roomId, allocator = allocator)
 			if len(name) > 0 {
-				row.place = fmt.aprintf("#%s", name, allocator = allocator)
+				row.place = fmt.aprintf("#%s", common.nameInText(name), allocator = allocator)
 			}
 		case:
 			row.place = ATTACHMENT_REMOVAL_DELETED_ROOM

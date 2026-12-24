@@ -190,6 +190,8 @@ counts, usage, and handler. A new command is one row and one handler procedure.
 ## Events
 
 Every runtime event the client applies is printed first. Keys always come in the order shown.
+A key of its own has a name as it is (`nickname`). A sentence for people (`message`) has U+2068
+and U+2069 around a name with a letter from right to left, as in the window.
 
 | Event | Example |
 | --- | --- |
