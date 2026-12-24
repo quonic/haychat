@@ -599,3 +599,118 @@ testPicturesAreDropped :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// The harness's commands and events (headless_pictures.odin), from a view to a picture that goes.
+@(test)
+testHeadlessPictureCommands :: proc(t: ^testing.T) {
+	builder := strings.builder_make()
+	harness := HeadlessHarness {
+		state    = picturesTestState(),
+		out      = strings.to_writer(&builder),
+		commands = HEADLESS_COMMANDS[:],
+		running  = true,
+	}
+	defer testHeadlessHarnessDeinit(&harness, &builder)
+	state := &harness.state
+	state.selected_server_id = SERVER_ID
+	picturesTestMessage(state, 1, {4})
+	picturesTestMessage(state, 2, {PICTURE_AUTO_BYTES_MAX + 1})
+	run :: proc(harness: ^HeadlessHarness, builder: ^strings.Builder, line: string) -> string {
+		headlessHandleLine(harness, line)
+		return testHeadlessTakeOutput(builder)
+	}
+	for line in ([?]string {
+			"picture-view",
+			"picture-view x",
+			"picture-view 0",
+			"picture-view @",
+			"picture-view off 3",
+			"picture-view 7 x",
+			"picture-show 7 1",
+			"picture-show 7 1 4",
+			"picture-auto",
+			"picture-auto maybe",
+			"picture-auto 7",
+			"picture-auto x on",
+		}) {
+		output := run(&harness, &builder, line)
+		assert(
+			strings.contains(output, `{"ok":false,`) && strings.contains(output, "usage: picture-"),
+			fmt.tprintf("expected %q refused with its usage, got %s", line, output),
+		)
+	}
+
+	testExpectString(
+		t,
+		run(&harness, &builder, "picture-view 7 1"),
+		`{"ok":true,"cmd":"picture-view","serverID":1420,"roomID":7,"peerUserID":0,"on":true}` +
+		"\n",
+		"the view's result",
+	)
+	headlessPollPictures(&harness)
+	testing.expect_value(t, len(state.pictures.view), 1)
+	run(&harness, &builder, "picture-view 7")
+	headlessPollPictures(&harness)
+	testing.expect_value(t, len(state.pictures.view), 2)
+
+	picturesTestPoll(state)
+	picturesTestAnswer(state, 1)
+	headlessPollPictures(&harness)
+	output := testHeadlessTakeOutput(&builder)
+	// The SHA-256 of four zero bytes.
+	SHA :: "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119"
+	testExpectString(
+		t,
+		output,
+		`{"event":"picture_loaded","serverID":1420,"roomID":7,"peerUserID":0,"messageID":1,` +
+		`"index":0,"blobID":"01000000000000000000000000000001","size":4,"sha256":"` +
+		SHA +
+		`"}` +
+		"\n",
+		"the loaded picture",
+	)
+	output = run(&harness, &builder, "pictures")
+	testing.expect(
+		t,
+		strings.contains(output, `"decoder":"Ready","autoLoad":true`) &&
+		strings.contains(output, `"inView":true,"rule":"auto","status":"loaded"`) &&
+		strings.contains(output, `"inView":true,"rule":"ask","status":"none"`),
+		fmt.tprintf("expected one loaded and one waiting picture, got %s", output),
+	)
+
+	run(&harness, &builder, "picture-show 7 2 0")
+	picturesTestPoll(state)
+	picturesTestAnswer(state, 2, "File hash does not match")
+	headlessPollPictures(&harness)
+	output = testHeadlessTakeOutput(&builder)
+	testing.expect(
+		t,
+		strings.has_prefix(output, `{"event":"picture_failed",`) &&
+		strings.contains(output, `"error":"File hash does not match"`),
+		fmt.tprintf("expected a failed picture, got %s", output),
+	)
+
+	files, _, _ := State_messageFiles(state, SERVER_ID, ROOM, 0, 1)
+	files[0].removed = true
+	headlessPollPictures(&harness)
+	output = testHeadlessTakeOutput(&builder)
+	testing.expect(
+		t,
+		strings.has_prefix(output, `{"event":"picture_dropped",`) &&
+		strings.contains(output, `"messageID":1,`) &&
+		strings.contains(output, `"was":"loaded"`),
+		fmt.tprintf("expected the removed picture dropped, got %s", output),
+	)
+
+	run(&harness, &builder, "picture-auto off")
+	testing.expect(t, !Config_pictureAutoLoad(state.config), "expected the setting off")
+	run(&harness, &builder, "picture-auto @51 on")
+	testing.expect(
+		t,
+		State_picturesLoadHere(state, SERVER_ID, .Direct, PEER),
+		"expected the person's pictures on",
+	)
+	run(&harness, &builder, "picture-view off")
+	headlessPollPictures(&harness)
+	testing.expect_value(t, len(state.pictures.view), 0)
+}
