@@ -1277,9 +1277,17 @@ UIScriptRunner_step :: proc(
 // name or server is allowed: the window then opens the first-run screen, which a script can
 // fill in.
 @(private = "file")
-uiScriptPrepareProfile :: proc(options: HeadlessOptions) -> bool {
-	config := loadConfig()
+uiScriptPrepareProfile :: proc(runner: ^UIScriptRunner, options: HeadlessOptions) -> bool {
+	config, configErr := loadConfig()
 	defer Config_deinit(&config)
+	defer ConfigError_deinit(&configErr)
+	if configErr.kind != .None {
+		uiScriptWriteJSON(
+			runner,
+			UIScriptResultJSON{ok = false, cmd = "start", error = ConfigError_text(configErr)},
+		)
+		return false
+	}
 	if len(config.private_key) == 0 || len(config.public_key) == 0 {
 		fmt.eprintln("[Error] Could not load or create the client config and identity key")
 		return false
@@ -1341,7 +1349,7 @@ uiScriptMain :: proc(args: []string) -> int {
 		)
 		return UI_SCRIPT_EXIT_USAGE
 	}
-	if !uiScriptPrepareProfile(options.profile) {
+	if !uiScriptPrepareProfile(&runner, options.profile) {
 		return UI_SCRIPT_EXIT_USAGE
 	}
 	appOptions := AppOptions {

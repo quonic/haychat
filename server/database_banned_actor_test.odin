@@ -3,14 +3,15 @@ package server
 import "../common"
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import "pg"
 
 // Requests of an account that was banned while they waited in the database queue (#113), against
-// a migrated schema of its own (HAYCHAT_DATABASE_SQL_TEST=1): every statement that asks what its
-// requester may do, once as they were a moment before the ban, when it goes through, and once
-// right after it, when it must do and tell nothing. A new action with a permission, a rank or a
-// room membership to check belongs in bannedActorTestRows.
+// a migrated schema of its own (HAYCHAT_DATABASE_SQL_TEST=1): every statement that acts for an
+// account, once as they were a moment before the ban, when it goes through, and once right after
+// it, when it must do and tell nothing. A new action belongs in bannedActorTestRows, also one that
+// asks for no permission, such as a direct message.
 
 @(private = "file")
 BannedActorTestKind :: enum {
@@ -20,10 +21,19 @@ BannedActorTestKind :: enum {
 }
 
 @(private = "file")
+EVERYONE :: bit_set[BannedActorTestKind]{.Admin, .Moderator, .Member}
+
+@(private = "file")
 BannedActorTestAccount :: struct {
 	userID:     int,
 	privateKey: common.IdentityPrivateKeyBytes,
 	publicKey:  common.IdentityPublicKeyBytes,
+}
+
+@(private = "file")
+BannedActorTestMessage :: struct {
+	id:              int,
+	clientMessageID: common.ClientMessageID,
 }
 
 @(private = "file")
@@ -38,9 +48,16 @@ BannedActorTestWorld :: struct {
 	banned:         int,
 	helpers, aides: int, // Roles below the moderator's; regular holds helpers
 	room:           int, // Member invite
-	vault:          int, // Encrypted, Member invite; the actors are members and managers
+	// Encrypted, Member invite, Full history; the actors are members and managers.
+	vault:          int,
 	vaultVersion:   int,
 	vaultHash:      common.RoomLogHash,
+	// Of the vault, one per actor: a chain that the next actor sent to this one alone.
+	envelopes:      [BannedActorTestKind]int,
+	// Between each actor and regular: the actor's own, plaintext and sealed, and regular's answer.
+	directs:        [BannedActorTestKind]BannedActorTestMessage,
+	sealedDirects:  [BannedActorTestKind]BannedActorTestMessage,
+	answers:        [BannedActorTestKind]BannedActorTestMessage,
 	regularMessage: int, // regular's message in the room
 	regularID:      common.ClientMessageID,
 	blob:           common.AttachmentBlobID, // regular's file, uploaded to the room
@@ -48,11 +65,7 @@ BannedActorTestWorld :: struct {
 	ownInvite:      int, // The moderator's
 	orphanInvite:   int, // Of an account that is gone
 	application:    int, // A pending sign-up request
-	// regular's direct message to each actor, and a report about another message of regular's in
-	// the room (#267).
-	directs:        [BannedActorTestKind]int,
-	directIDs:      [BannedActorTestKind]common.ClientMessageID,
-	report:         int,
+	report:         int, // About another message of regular's in the room (#267)
 }
 
 @(private = "file")
@@ -62,6 +75,116 @@ BannedActorTestRow :: struct {
 	request: common.DatabaseQueryRequest,
 	// Changes nothing, so only the answers tell a permitted request from a refused one.
 	reads:   bool,
+	// Part of the refused answer, for the requests that ask for no permission: which of the
+	// refusals that clients know it is.
+	refusal: string,
+	// A request about regular, as the other side of a direct message or the author of a reported
+	// one: a ban of that account changes nothing.
+	peer:    bool,
+}
+
+@(private = "file")
+bannedActorTestNext :: proc(kind: BannedActorTestKind) -> BannedActorTestKind {
+	return BannedActorTestKind((int(kind) + 1) % len(BannedActorTestKind))
+}
+
+// A direct message sealed by sender to recipient, in the temp allocator.
+@(private = "file")
+bannedActorTestSeal :: proc(
+	w: ^BannedActorTestWorld,
+	sender, recipient: BannedActorTestAccount,
+	clientMessageID: common.ClientMessageID,
+) -> []u8 {
+	senderKeys, senderOK := common.generateEncryptionKeyPair()
+	recipientKeys, recipientOK := common.generateEncryptionKeyPair()
+	assert(senderOK && recipientOK, "expected test encryption keys")
+	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
+	n, err := common.sealDirectMessage(
+		common.DirectMessageAADFields {
+			serverIdentityPublicKey = w.serverKey,
+			senderUserID = sender.userID,
+			recipientUserID = recipient.userID,
+			senderIdentityPublicKey = sender.publicKey,
+			recipientIdentityPublicKey = recipient.publicKey,
+			clientMessageID = clientMessageID,
+		},
+		"sealed",
+		senderKeys.publicKey,
+		serverTestKEMKey(),
+		recipientKeys.publicKey,
+		serverTestKEMKey(),
+		sender.privateKey,
+		buffer,
+	)
+	assert(err == .None, fmt.tprintf("expected the test message to seal, got %v", err))
+	return buffer[:n]
+}
+
+@(private = "file")
+bannedActorTestDirect :: proc(
+	w: ^BannedActorTestWorld,
+	sender, recipient: BannedActorTestAccount,
+	sealed := false,
+) -> common.DatabasePostDirectMessageRequest {
+	request := common.DatabasePostDirectMessageRequest {
+		senderId        = sender.userID,
+		recipientId     = recipient.userID,
+		clientMessageId = databaseTestClientMessageID(),
+	}
+	if sealed {
+		request.envelope = bannedActorTestSeal(w, sender, recipient, request.clientMessageId)
+		request.serverIdentityPublicKey = w.serverKey
+		request.senderIdentityPublicKey = sender.publicKey
+	} else {
+		request.content = "a word"
+		request.signature = DATABASE_TEST_SIGNATURE
+	}
+	return request
+}
+
+@(private = "file")
+bannedActorTestPostDirect :: proc(
+	conn: pg.Conn,
+	w: ^BannedActorTestWorld,
+	sender, recipient: BannedActorTestAccount,
+	sealed := false,
+) -> BannedActorTestMessage {
+	request := bannedActorTestDirect(w, sender, recipient, sealed)
+	response := bannedActorTestRun(conn, "a direct message", request)
+	defer IPC__database_query_response_deinit(response)
+	posted := response.result.(common.DatabasePostDirectMessageResult)
+	assert(posted.outcome == .Stored, fmt.tprintf("expected it stored, got %v", posted.outcome))
+	return {posted.storedMessage.id, request.clientMessageId}
+}
+
+// The chain that the next actor sends to kind.
+@(private = "file")
+bannedActorTestChain :: proc(kind: BannedActorTestKind) -> common.ChainID {
+	return {0 = u8(kind) + 1}
+}
+
+// An envelope of the vault for one recipient, in the temp allocator. The statement reads neither
+// the core nor the wrap: the router checked them.
+@(private = "file")
+bannedActorTestEnvelope :: proc(
+	w: ^BannedActorTestWorld,
+	sender, recipient: BannedActorTestKind,
+	chainID: common.ChainID,
+	forwarderID := 0,
+) -> common.DatabaseStoreRoomKeyEnvelopeRequest {
+	CORE :: 40
+	recipients := make([dynamic]int, 0, 1, context.temp_allocator)
+	append(&recipients, w.actors[recipient].userID)
+	return {
+		senderId = w.actors[sender].userID,
+		roomId = w.vault,
+		epoch = w.vaultVersion,
+		chainId = chainID,
+		envelope = make([]u8, CORE + common.ENVELOPE_V2_WRAP_SIZE, context.temp_allocator),
+		coreLength = CORE,
+		recipientUserIDs = recipients,
+		forwarderId = forwarderID,
+	}
 }
 
 @(private = "file")
@@ -113,7 +236,7 @@ bannedActorTestLogEntry :: proc(
 		}
 		entry.settings = {
 			access            = .MemberInvite,
-			historyVisibility = .FromJoin,
+			historyVisibility = .Full,
 			creatorJoins      = true,
 			managers          = managers[:],
 		}
@@ -256,7 +379,7 @@ bannedActorTestWorld :: proc(conn: pg.Conn) -> (w: BannedActorTestWorld) {
 			name = "ban-vault",
 			roomType = .ChatAndVoice,
 			access = .MemberInvite,
-			historyVisibility = .FromJoin,
+			historyVisibility = .Full,
 			creatorJoins = true,
 			encrypted = true,
 		},
@@ -266,6 +389,26 @@ bannedActorTestWorld :: proc(conn: pg.Conn) -> (w: BannedActorTestWorld) {
 	bannedActorTestAppend(conn, &w, .Create, w.actors[.Admin])
 	bannedActorTestAppend(conn, &w, .Add, w.actors[.Moderator])
 	bannedActorTestAppend(conn, &w, .Add, w.actors[.Member])
+
+	for account, kind in w.actors {
+		stored := bannedActorTestRun(
+			conn,
+			"a room key",
+			bannedActorTestEnvelope(
+				&w,
+				bannedActorTestNext(kind),
+				kind,
+				bannedActorTestChain(kind),
+			),
+		)
+		defer IPC__database_query_response_deinit(stored)
+		result := stored.result.(common.DatabaseStoreRoomKeyEnvelopeResult)
+		assert(result.outcome == .Stored, fmt.tprintf("expected a room key, got %v", result))
+		w.envelopes[kind] = result.stored.id
+		w.directs[kind] = bannedActorTestPostDirect(conn, &w, account, w.regular)
+		w.sealedDirects[kind] = bannedActorTestPostDirect(conn, &w, account, w.regular, true)
+		w.answers[kind] = bannedActorTestPostDirect(conn, &w, w.regular, account)
+	}
 
 	invite :: proc(conn: pg.Conn, code: int, creator: string) -> int {
 		return databaseHierarchyTestID(
@@ -291,27 +434,12 @@ bannedActorTestWorld :: proc(conn: pg.Conn) -> (w: BannedActorTestWorld) {
 		),
 	)
 
-	for account, kind in w.actors {
-		request := common.DatabasePostDirectMessageRequest {
-			senderId                = w.regular.userID,
-			recipientId             = account.userID,
-			content                 = "before the ban",
-			clientMessageId         = databaseTestClientMessageID(),
-			signature               = DATABASE_TEST_SIGNATURE,
-			serverIdentityPublicKey = w.serverKey,
-			senderIdentityPublicKey = w.regular.publicKey,
-		}
-		response := bannedActorTestRun(conn, "a direct message", request)
-		defer IPC__database_query_response_deinit(response)
-		posted := response.result.(common.DatabasePostDirectMessageResult)
-		assert(posted.outcome == .Stored, fmt.tprintf("expected it stored, got %v", posted.outcome))
-		w.directs[kind], w.directIDs[kind] = posted.storedMessage.id, request.clientMessageId
-	}
-	reported, reportedID := bannedActorTestPost(conn, w.room, w.regular.userID)
+	reported: BannedActorTestMessage
+	reported.id, reported.clientMessageID = bannedActorTestPost(conn, w.room, w.regular.userID)
 	filed := bannedActorTestRun(
 		conn,
 		"a report",
-		bannedActorTestReport(&w, .Member, .Room, w.room, reported, reportedID),
+		bannedActorTestReport(&w, .Member, .Room, w.room, reported),
 	)
 	defer IPC__database_query_response_deinit(filed)
 	w.report = filed.result.(common.DatabaseReportMessageResult).reportId
@@ -319,27 +447,27 @@ bannedActorTestWorld :: proc(conn: pg.Conn) -> (w: BannedActorTestWorld) {
 	return
 }
 
-// kind's report of a plaintext message, whose text and signature the server has itself.
+// reporter's report of a plaintext message, whose text and signature the server has itself.
 @(private = "file")
 bannedActorTestReport :: proc(
 	w: ^BannedActorTestWorld,
 	reporter: BannedActorTestKind,
 	kind: common.MessageEditsKind,
-	conversation, message: int,
-	id: common.ClientMessageID,
+	conversation: int,
+	message: BannedActorTestMessage,
 ) -> common.DatabaseReportMessageRequest {
 	return {
 		reporterId = w.actors[reporter].userID,
 		kind = kind,
 		conversationId = conversation,
-		messageId = message,
-		originalClientMessageId = id,
-		clientMessageId = id,
+		messageId = message.id,
+		originalClientMessageId = message.clientMessageID,
+		clientMessageId = message.clientMessageID,
 		serverIdentityPublicKey = w.serverKey,
 	}
 }
 
-// Every request that asks what its account may do, from the actor of kind.
+// Every request that acts for its account, from the actor of kind.
 @(private = "file")
 bannedActorTestRows :: proc(
 	w: ^BannedActorTestWorld,
@@ -347,7 +475,6 @@ bannedActorTestRows :: proc(
 ) -> []BannedActorTestRow {
 	ADMIN :: bit_set[BannedActorTestKind]{.Admin}
 	ROLES :: bit_set[BannedActorTestKind]{.Admin, .Moderator}
-	EVERYONE :: bit_set[BannedActorTestKind]{.Admin, .Moderator, .Member}
 	actor := w.actors[kind]
 	id := actor.userID
 	regular := w.regular.userID
@@ -375,7 +502,18 @@ bannedActorTestRows :: proc(
 		request: common.DatabaseQueryRequest,
 		reads := false,
 	) {
-		append(rows, BannedActorTestRow{what, kinds, request, reads})
+		append(rows, BannedActorTestRow{what, kinds, request, reads, "", false})
+	}
+	// A request that asks for no permission, so that everyone's goes through.
+	open :: proc(
+		rows: ^[dynamic]BannedActorTestRow,
+		what: string,
+		refusal: string,
+		request: common.DatabaseQueryRequest,
+		reads := false,
+		peer := false,
+	) {
+		append(rows, BannedActorTestRow{what, EVERYONE, request, reads, refusal, peer})
 	}
 
 	// Accounts.
@@ -487,16 +625,21 @@ bannedActorTestRows :: proc(
 		Change{action = .DeleteRoom, actorUserId = id, roomId = w.room,
 			messageId = w.regularMessage, originalClientMessageId = w.regularID,
 			moderation = true})
-	add(&rows, "report a room's message", EVERYONE,
-		bannedActorTestReport(w, kind, .Room, w.room, w.regularMessage, w.regularID))
-	add(&rows, "report a direct message", EVERYONE,
-		bannedActorTestReport(w, kind, .Direct, regular, w.directs[kind], w.directIDs[kind]))
+	open(&rows, "report a room's message", "NotFound",
+		bannedActorTestReport(w, kind, .Room, w.room, {w.regularMessage, w.regularID}),
+		peer = true)
+	open(&rows, "report a direct message", "NotFound",
+		bannedActorTestReport(w, kind, .Direct, regular, w.answers[kind]), peer = true)
 	add(&rows, "list the reports", ROLES,
 		common.DatabaseListMessageReportsRequest{actorUserId = id}, true)
 	add(&rows, "count the reports", ROLES,
 		common.DatabaseListMessageReportsRequest{actorUserId = id, countOnly = true}, true)
 	add(&rows, "close a report", ROLES,
 		common.DatabaseCloseMessageReportRequest{actorUserId = id, reportId = w.report})
+	open(&rows, "delete one's own message", "NotMember",
+		Change{action = .DeleteRoom, actorUserId = id, roomId = w.room,
+			messageId = w.messages[kind], originalClientMessageId = w.messageIDs[kind],
+			signature = DATABASE_TEST_SIGNATURE})
 	add(&rows, "begin an upload", EVERYONE,
 		common.DatabaseAttachmentRequest{action = .Begin, userId = id, blobId = newBlob,
 			roomId = w.room, size = 100, maxBytes = 1_000_000})
@@ -508,6 +651,57 @@ bannedActorTestRows :: proc(
 		common.DatabaseAttachmentRequest{action = .Removals, userId = id, limit = 50}, true)
 	add(&rows, "the video settings", ADMIN,
 		common.DatabaseVideoSettingsRequest{set = true, actorUserId = id, settings = settings})
+
+	// Direct messages with regular.
+	open(&rows, "send a direct message", "UnknownRecipient",
+		bannedActorTestDirect(w, actor, w.regular), peer = true)
+	open(&rows, "send a sealed direct message", "UnknownRecipient",
+		bannedActorTestDirect(w, actor, w.regular, true), peer = true)
+	open(&rows, "edit a direct message", "NotFound",
+		Change{action = .EditDirect, actorUserId = id, peerUserId = regular,
+			messageId = w.directs[kind].id,
+			originalClientMessageId = w.directs[kind].clientMessageID,
+			clientMessageId = databaseTestClientMessageID(), content = "edited",
+			signature = DATABASE_TEST_SIGNATURE}, peer = true)
+	editID := databaseTestClientMessageID()
+	open(&rows, "edit a sealed direct message", "InvalidEnvelope",
+		Change{action = .EditDirect, actorUserId = id, peerUserId = regular,
+			messageId = w.sealedDirects[kind].id,
+			originalClientMessageId = w.sealedDirects[kind].clientMessageID,
+			clientMessageId = editID,
+			sealed = bannedActorTestSeal(w, actor, w.regular, editID),
+			serverIdentityPublicKey = w.serverKey, senderIdentityPublicKey = actor.publicKey},
+		peer = true)
+	open(&rows, "read a direct message's edits", "NotFound",
+		Change{action = .FetchDirectEdits, actorUserId = id, peerUserId = regular,
+			messageId = w.directs[kind].id}, reads = true, peer = true)
+	open(&rows, "delete a direct message", "NotFound",
+		Change{action = .DeleteDirect, actorUserId = id, peerUserId = regular,
+			messageId = w.directs[kind].id,
+			originalClientMessageId = w.directs[kind].clientMessageID,
+			signature = DATABASE_TEST_SIGNATURE}, peer = true)
+	open(&rows, "begin an upload to an account", "UnknownRecipient",
+		common.DatabaseAttachmentRequest{action = .Begin, userId = id, blobId = newBlob,
+			recipientUserId = regular, size = 100, maxBytes = 1_000_000}, peer = true)
+	open(&rows, "mark a conversation read", "allowed = false",
+		common.DatabaseMarkReadRequest{userId = id, kind = .Direct, conversationId = regular,
+			messageId = w.answers[kind].id}, peer = true)
+	open(&rows, "mark a room read", "allowed = false",
+		common.DatabaseMarkReadRequest{userId = id, kind = .Room, conversationId = w.room,
+			messageId = w.regularMessage})
+
+	// Keys.
+	open(&rows, "publish an encryption key", "stored = false",
+		common.DatabasePublishEncryptionKeyRequest{userId = id, createdAt = 1,
+			kemAlgorithm = .MLKEM768})
+	next := bannedActorTestNext(kind)
+	open(&rows, "send a room key", "NotMember",
+		bannedActorTestEnvelope(w, kind, next, {0 = 0xff}))
+	open(&rows, "pass on a room key", "NotMember",
+		bannedActorTestEnvelope(w, next, bannedActorTestNext(next), bannedActorTestChain(kind),
+			forwarderID = id))
+	open(&rows, "reject a room key", "rejected = false",
+		common.DatabaseRejectRoomKeyEnvelopeRequest{userId = id, envelopeId = w.envelopes[kind]})
 	return rows[:]
 }
 
@@ -543,6 +737,12 @@ testBannedActorsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		)
 		return fmt.tprintf("%v", response.result), bannedActorTestFingerprint(conn) != before
 	}
+	ban :: proc(conn: pg.Conn, userID: int) {
+		databaseHierarchyTestExec(
+			conn,
+			fmt.tprintf("UPDATE users SET banned_at = now() WHERE id = %d", userID),
+		)
+	}
 	for actor, kind in w.actors {
 		for row in bannedActorTestRows(&w, kind) {
 			what := fmt.tprintf("%v: %s", kind, row.what)
@@ -554,15 +754,25 @@ testBannedActorsAgainstPostgreSQL :: proc(t: ^testing.T) {
 				fmt.tprintf("%s: changed %v before the ban: %s", what, changed, permitted),
 			)
 			databaseHierarchyTestExec(conn, "ROLLBACK TO SAVEPOINT banned_row")
-			databaseHierarchyTestExec(
-				conn,
-				fmt.tprintf("UPDATE users SET banned_at = now() WHERE id = %d", actor.userID),
-			)
+			if row.peer {
+				ban(conn, w.regular.userID)
+				answered, changedBeside := run(conn, row)
+				assert(
+					changedBeside == changed && (!row.reads || answered == permitted),
+					fmt.tprintf("%s: with the other side banned: %s", what, answered),
+				)
+				databaseHierarchyTestExec(conn, "ROLLBACK TO SAVEPOINT banned_row")
+			}
+			ban(conn, actor.userID)
 			refused, changedAfter := run(conn, row)
 			assert(!changedAfter, fmt.tprintf("%s: a banned account's: %s", what, refused))
 			assert(
 				!allowed || refused != permitted,
 				fmt.tprintf("%s: a banned account was answered: %s", what, refused),
+			)
+			assert(
+				strings.contains(refused, row.refusal),
+				fmt.tprintf("%s: expected %s, got %s", what, row.refusal, refused),
 			)
 			databaseHierarchyTestExec(conn, "ROLLBACK TO SAVEPOINT banned_row")
 		}

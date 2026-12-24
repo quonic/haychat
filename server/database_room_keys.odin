@@ -36,12 +36,15 @@ import "pg"
 // keeps every wrap. One row: whether the room exists, its flag, the storing account's
 // membership, its log version, whether the chain is known, how many wraps name non-members,
 // the stored row's ID, the room's history visibility, and whether a recipient already holds
-// the chain.
+// the chain. A storing account that was banned while the envelope waited in the queue is no
+// member (a ban takes it out of the room only where the member log can be changed).
 DATABASE_STORE_ROOM_KEY_ENVELOPE_SQL ::
 	"WITH room AS (SELECT encrypted, log_version, history_visibility FROM rooms " +
 	"WHERE id = $1::bigint), " +
 	"member AS (SELECT 1 FROM room_members WHERE room_id = $1::bigint " +
-	"AND user_id = CASE WHEN $7::bigint > 0 THEN $7::bigint ELSE $2::bigint END), " +
+	"AND user_id = " + DATABASE_ACTING_ACCOUNT_OPEN_SQL +
+	"CASE WHEN $7::bigint > 0 THEN $7::bigint ELSE $2::bigint END" +
+	DATABASE_ACTING_ACCOUNT_CLOSE_SQL + "), " +
 	"known AS (SELECT 1 FROM room_key_envelopes WHERE room_id = $1::bigint " +
 	"AND sender_user_id = $2::bigint AND epoch = $3::bigint " +
 	"AND chain_id = decode($4::text, 'hex') LIMIT 1), " +
@@ -121,13 +124,16 @@ DATABASE_ROOM_KEY_REQUEST_CHECK_SQL ::
 // row is deleted when the requester was its only recipient (every forward, and a re-seal
 // answering its request), otherwise only its user ID leaves recipient_user_ids, so the other
 // recipients keep the envelope and the requester no longer fetches it or counts as holding the
-// chain. Protocol 40 (migration 22): its wrap row goes with it (with the row, by the cascade). One row: whether it was taken off, whether the row went, and the envelope's room,
-// epoch, sender and forwarder (0 for a SenderKey envelope).
+// chain. Protocol 40 (migration 22): its wrap row goes with it (with the row, by the cascade).
+// Nothing is taken off for a requester who was banned while the reject waited in the queue. One
+// row: whether it was taken off, whether the row went, and the envelope's room, epoch, sender and
+// forwarder (0 for a SenderKey envelope).
 DATABASE_REJECT_ROOM_KEY_ENVELOPE_SQL ::
 	"WITH target AS (SELECT id, room_id, epoch, sender_user_id, " +
 	"COALESCE(forwarder_user_id, 0) AS forwarder_user_id, " +
 	"cardinality(recipient_user_ids) AS recipients FROM room_key_envelopes " +
-	"WHERE id = $2::bigint AND $1::bigint = ANY (recipient_user_ids) " +
+	"WHERE id = $2::bigint AND " + DATABASE_ACTOR_ACCOUNT_SQL +
+	" = ANY (recipient_user_ids) " +
 	"AND sender_user_id <> $1::bigint FOR UPDATE), " +
 	"deleted AS (DELETE FROM room_key_envelopes e USING target t " +
 	"WHERE e.id = t.id AND t.recipients = 1 RETURNING e.id), " +

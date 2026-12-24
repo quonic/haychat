@@ -162,10 +162,11 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 // message's files become Removed tombstones in the same statement (D8; removal kind
 // MessageDeleted, whoever deleted it, since protocol 42); a moderator's delete also writes them
 // to the removal log (protocol 29) with the moderator as the remover. Columns: outcome, sender,
-// deleted_at, readers, the removed blobs (hex, comma separated).
+// deleted_at, readers, the removed blobs (hex, comma separated). A requester who was banned
+// while the delete waited in the queue is no member, not even for a message of its own.
 DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"WITH member AS (SELECT 1 FROM room_members WHERE room_id = $2::bigint " +
-	"AND user_id = $1::bigint), " +
+	"AND user_id = " + DATABASE_ACTOR_ACCOUNT_SQL + "), " +
 	"moderator AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS admin, " +
 	DATABASE_MODERATES_ROOM_MESSAGES_OPEN_SQL + "$1" +
 	DATABASE_MODERATES_ROOM_MESSAGES_ROOM_SQL + "$2" +
@@ -229,15 +230,16 @@ DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 // The removal log's reason for the files of a message a moderator deleted.
 DATABASE_MESSAGE_DELETED_REMOVAL_REASON :: "Message deleted"
 
-// The direct message $3 between $1 and $2, as the CTE target.
+// The direct message $3 between $1 and $2, as the CTE target. There is none for a requester $1
+// who was banned while the request waited in the queue.
 @(private = "file")
 DATABASE_DIRECT_TARGET_SQL ::
 	"target AS (SELECT dm.id, dm.sender_user_id, dm.recipient_user_id, " +
 	"(dm.deleted_at IS NOT NULL) AS deleted, (dm.envelope IS NOT NULL) AS sealed, " +
 	"dm.edit_count, dm.attachment_count, dm.client_message_id FROM direct_messages dm " +
-	"WHERE dm.id = $3::bigint AND ((dm.sender_user_id = $1::bigint " +
-	"AND dm.recipient_user_id = $2::bigint) OR (dm.sender_user_id = $2::bigint " +
-	"AND dm.recipient_user_id = $1::bigint)))"
+	"WHERE dm.id = $3::bigint AND ((dm.sender_user_id = " + DATABASE_ACTOR_ACCOUNT_SQL +
+	" AND dm.recipient_user_id = $2::bigint) OR (dm.sender_user_id = $2::bigint " +
+	"AND dm.recipient_user_id = " + DATABASE_ACTOR_ACCOUNT_SQL + ")))"
 
 // Edit of direct message $3 between $1 (its sender) and $2: $4 the original's client message
 // ID, $5 the edit's, $6 the content, $7 a plaintext edit's signature, $8 a sealed edit's

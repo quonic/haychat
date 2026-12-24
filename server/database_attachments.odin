@@ -226,7 +226,9 @@ databaseAttachmentHexText :: proc(hex: string) -> (string, bool) {
 // shared subquery (admins hold every bit), and the room's encryption flag; a direct message
 // upload needs a recipient that exists and is not the owner, whom the owner may meet
 // (DATABASE_USERS_MAY_MEET_*, the direct message send's rule); a recipient the owner does not
-// know (DATABASE_DIRECT_PEER_KNOWN_*) is refused as unknown, never as restricted (D17, #103).
+// know (DATABASE_DIRECT_PEER_KNOWN_*) is refused as unknown, never as restricted (D17, #103), and
+// so is every recipient of an owner who was banned while the request waited in the queue (the
+// room permissions refuse that owner's room uploads).
 // The quota sums the owner's rows that are not Removed, the rate every row of the owner created
 // in the last hour, the capacity every row that is not Removed; the insert reserves the
 // declared size at once, so later begins see it. One row: each check (member, send, chat,
@@ -240,8 +242,8 @@ DATABASE_ATTACHMENT_BEGIN_SQL ::
 	") = " + DATABASE_ATTACHMENT_ROOM_PERMISSIONS_REQUIRED_SQL + ") AS ok FROM (SELECT " +
 	DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$1" + DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "$2" +
 	DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + " AS mask) p), " +
-	"peer AS (SELECT id FROM users WHERE id = $3::bigint AND id <> $1::bigint " +
-	"AND $3::bigint > 0 AND " + DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL + "$1" +
+	"peer AS (SELECT id FROM users WHERE id = $3::bigint AND id <> " + DATABASE_ACTOR_ACCOUNT_SQL +
+	" AND $3::bigint > 0 AND " + DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL + "$1" +
 	DATABASE_DIRECT_PEER_KNOWN_MIDDLE_SQL + "$3" + DATABASE_DIRECT_PEER_KNOWN_CLOSE_SQL + "), " +
 	"allowed AS (SELECT " + DATABASE_USERS_MAY_MEET_OPEN_SQL + "$1" +
 	DATABASE_USERS_MAY_MEET_MIDDLE_SQL + "$3" + DATABASE_USERS_MAY_MEET_CLOSE_SQL + " AS ok), " +

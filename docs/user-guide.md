@@ -679,6 +679,10 @@ people you mean.
   the ones you sent. So [make a backup](#backing-up-your-keys). Losing only a key store file
   means each person is pinned again on first contact; your encrypted messages open again from
   the server's copies, because they are sealed to the key in `config.json`.
+- **A damaged `config.json`.** HayChat never replaces one it cannot read. It does not start, says
+  what is wrong and where, and leaves the file as it is, so that your keys are still in it. Correct
+  the file, put a copy of it back, or move it away and restore a key backup (see
+  [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)).
 
 ### Backing Up Your Keys
 
