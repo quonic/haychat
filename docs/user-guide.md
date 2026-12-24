@@ -868,9 +868,8 @@ conversations, in files on your computer. You do nothing for it, and there is no
 
 - **What it is good for.** What you have read stays as you read it. The server cannot give a
   message another time afterwards, hand you an old message as a new one, or take a message's
-  content away while it still lists it. Conversations open without checking every signature
-  again. The messages of a contact who starts over with a new identity stay readable too; they say
-  **🔒 Sent with an earlier identity key**.
+  content away while it still lists it. The messages of a contact who starts over with a new
+  identity stay readable too; they say **🔒 Sent with an earlier identity key**.
 - **What it is not.** You cannot read offline: the server still says which messages a
   conversation has. Files are not kept, only their cards, and messages in rooms that are not
   encrypted are not kept at all.
