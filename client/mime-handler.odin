@@ -30,7 +30,7 @@ import "core:thread"
 // registry's values on Windows; mime_handler_linux.odin, mime_handler_windows.odin), so
 // the last HayChat started takes the handler. register_url_handler = false in config.json turns
 // that off; the flag still registers. schemeRegistrationCurrentLinux and
-// schemeRegistrationCurrentWindows decide from what the queries found, so tests check the
+// schemeRegistrationFoundWindows decide from what the queries found, so tests check the
 // decision without running a query.
 
 SCHEME_HANDLER_FLAG :: "--register-url-handler"
@@ -72,7 +72,6 @@ SchemeRegistrationPlan_deinit :: proc(plan: ^SchemeRegistrationPlan) {
 	plan^ = {}
 }
 
-@(private = "file")
 SchemeRegistrationPlan_add :: proc(
 	plan: ^SchemeRegistrationPlan,
 	optional: bool,
@@ -294,15 +293,19 @@ writeSchemeDesktopFile :: proc(plan: SchemeRegistrationPlan) -> bool {
 }
 
 // Carries a plan out: the desktop file, then each command in turn. A required command that
-// fails stops it; failureLabel starts its log line.
+// fails stops it; failureLabel starts its log line. onlyOptional leaves out all that is required.
 runSchemeRegistration :: proc(
 	plan: SchemeRegistrationPlan,
 	failureLabel := "[Error]",
+	onlyOptional := false,
 ) -> bool {
-	if !writeSchemeDesktopFile(plan) {
+	if !onlyOptional && !writeSchemeDesktopFile(plan) {
 		return false
 	}
 	for command in plan.commands {
+		if onlyOptional && !command.optional {
+			continue
+		}
 		state, stdout, stderr, err := os.process_exec(
 			os.Process_Desc{command = command.argv},
 			context.allocator,
@@ -396,6 +399,9 @@ SchemeRegistrationStatus :: enum {
 	Current,
 	// It is missing or points elsewhere: register.
 	Stale,
+	// Windows: links open with this executable, but under its file's name. Only the name is
+	// written then, once per start: the system may refuse it every time.
+	Unnamed,
 	// It could not be checked (no xdg-mime, say), so it is left alone. Already logged.
 	Unknown,
 }
@@ -414,18 +420,17 @@ schemeRegistrationCurrentLinux :: proc(
 	)
 }
 
-// Whether the Windows registration for exe is in place: openCommand is the registry's
+// How much of the Windows registration for exe is in place: openCommand is the registry's
 // shell\open\command default value, applicationName its Application\ApplicationName ("" for none)
 // and hasURLProtocol whether the class key has its "URL Protocol" value.
-schemeRegistrationCurrentWindows :: proc(
+schemeRegistrationFoundWindows :: proc(
 	exe, openCommand, applicationName: string,
 	hasURLProtocol: bool,
-) -> bool {
-	return(
-		hasURLProtocol &&
-		applicationName == SCHEME_WINDOWS_APPLICATION &&
-		openCommand == schemeOpenCommandWindows(exe, context.temp_allocator)
-	)
+) -> SchemeRegistrationStatus {
+	if !hasURLProtocol || openCommand != schemeOpenCommandWindows(exe, context.temp_allocator) {
+		return .Stale
+	}
+	return applicationName == SCHEME_WINDOWS_APPLICATION ? .Current : .Unnamed
 }
 
 // Registers this executable as the haychat:// handler unless it already is (#169). Logs only
@@ -442,6 +447,8 @@ registerSchemeHandlerIfStale :: proc() -> bool {
 		return true
 	case .Unknown:
 		return false
+	case .Unnamed:
+		return runSchemeRegistration(plan, "[Warning]", onlyOptional = true)
 	case .Stale:
 	}
 	if !runSchemeRegistration(plan, "[Warning]") {
@@ -489,7 +496,8 @@ schemeRegistrationRequested :: proc(args: []string) -> bool {
 // (invite_link.odin: mode 0600, created new, deleted once read; never /tmp) and this process
 // should exit: handedOff is true. Otherwise this process opens the link itself after startup
 // (init), which shows the confirmation. Both also hold for a link that HayChat cannot use: the
-// window says so (#348). The link's invite code is never printed.
+// window says so (#348). The link's invite code is never printed, nor any of a link that does not
+// parse (haychatLinkLogText).
 schemeHandler :: proc(url: string) -> (handedOff: bool) {
 	if !linkOtherInstanceRunning() {
 		return false
@@ -500,7 +508,7 @@ schemeHandler :: proc(url: string) -> (handedOff: bool) {
 		fmt.eprintln("[Warning] Could not pass the link to the running HayChat window")
 		return false
 	}
-	fmt.eprintln("[Info] Passed the link to the running HayChat window:", redactHaychatLink(url))
+	fmt.eprintln("[Info] Passed the link to the running HayChat window:", haychatLinkLogText(url))
 	return true
 }
 

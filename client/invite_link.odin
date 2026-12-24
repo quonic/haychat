@@ -18,7 +18,7 @@ import "core:time"
 // the server and asks first (State.pendingLink, view_registration.odin), and only Join then
 // adds or matches the server entry, pins the key, and connects, for an invite with
 // ClientAuthRequestPayload.registering set and the code in the sign-up form. The user still
-// presses Sign up. A link's code is never logged (redactHaychatLink) or saved.
+// presses Sign up. A link's code is never logged (haychatLinkLogText) or saved.
 //
 // The invite outlives the transport (#108): State keeps it (LinkInvite, in memory only), so a
 // settings change that rebuilds the server's transport (a new display name, say) connects
@@ -265,21 +265,32 @@ parseHaychatLink :: proc(
 		.None
 }
 
-// The link for logs: an invite code is replaced by "<code>", so it never reaches a log.
-// Allocated with allocator.
-redactHaychatLink :: proc(url: string, allocator := context.temp_allocator) -> string {
-	marker := "/" + HAYCHAT_LINK_INVITE_PATH + "/"
-	lower := strings.to_lower(url, context.temp_allocator)
-	start := strings.index(lower, marker)
-	if start < 0 {
-		return strings.clone(url, allocator)
+// What a log may say of a link: of one that parses, its server and what it is for, from its parts;
+// of any other, haychatLinkRefusedText. Allocated with allocator.
+haychatLinkLogText :: proc(url: string, allocator := context.temp_allocator) -> string {
+	link, err := parseHaychatLink(url)
+	if err != .None {
+		return haychatLinkRefusedText(err, len(url), allocator)
 	}
-	codeStart := start + len(marker)
-	codeEnd := len(url)
-	if question := strings.index_byte(url[codeStart:], '?'); question >= 0 {
-		codeEnd = codeStart + question
-	}
-	return strings.concatenate({url[:codeStart], "<code>", url[codeEnd:]}, allocator)
+	defer HaychatLink_deinit(&link)
+	return fmt.aprintf(
+		strings.contains_rune(link.host, ':') ? "haychat://[%s]:%d/%s" : "haychat://%s:%d/%s",
+		link.host,
+		link.port,
+		link.kind == .Invite ? "invite/<code>" : "join",
+		allocator = allocator,
+	)
+}
+
+// What a log says of a link that did not parse: why, and how long it was. It does not get the
+// link, whose text comes from a web page: an invite code can be anywhere in it, and so can line
+// breaks and escape sequences. Allocated with allocator.
+haychatLinkRefusedText :: proc(
+	err: HaychatLinkError,
+	bytes: int,
+	allocator := context.temp_allocator,
+) -> string {
+	return fmt.aprintf("%v, %d bytes", err, bytes, allocator = allocator)
 }
 
 // ── Matching the link with the config ─────────────────────────────
@@ -356,7 +367,7 @@ State_openLink :: proc(state: ^State, url: string) {
 	if err != .None {
 		pending.error = strings.clone(haychatLinkErrorText(err))
 		pending.serverName = strings.clone("")
-		fmt.eprintln("[Info] Refused a haychat link:", redactHaychatLink(url))
+		fmt.eprintln("[Info] Refused a haychat link:", haychatLinkRefusedText(err, len(url)))
 		return
 	}
 	pending.link = link

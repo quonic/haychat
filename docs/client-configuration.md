@@ -188,7 +188,8 @@ links), a window removes it at exit only while it still names its own process ID
 naming a process that is gone is replaced by the next window. A second start without a link
 leaves its request to the running window there too, as `raise-…` (below). None of these is
 config. A link that HayChat cannot use goes the same way, so that the window says "This link cannot
-be used" and why; one of more than 512 characters is replaced by `haychat://#`.
+be used" and why; one of more than 512 characters is replaced by `haychat://#`. The log has nothing
+of its text, only the kind of error and its length.
 
 A confirmed invite link's code stays in memory until the server has used it (you signed in,
 the request is waiting for approval, or it was declined), another link replaces it, or the
@@ -200,7 +201,8 @@ The window registers this executable as the handler for `haychat://` links for t
 user when it starts, on its own thread, unless the handler already points at it (#169). On
 Linux that is when `haychat.desktop` already holds exactly what HayChat would write and
 `xdg-mime query default x-scheme-handler/haychat` prints `haychat.desktop`; on Windows when
-`shell\open\command` and `ApplicationName` are what HayChat would write and `URL Protocol` exists.
+`shell\open\command` is what HayChat would write and `URL Protocol` exists; if only
+`ApplicationName` (below) is another, it writes that alone.
 So the last HayChat started takes the handler, also after the client moved. `--headless`,
 `--ui-script` and a start that only hands a link to a running window never register. A
 failure (no `xdg-mime`, say) only logs a `[Warning]`; the window works as before.

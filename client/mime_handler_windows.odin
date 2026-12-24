@@ -18,13 +18,7 @@ schemeRegistrationStatus :: proc(
 		"ApplicationName",
 	)
 	_, hasURLProtocol := schemeRegistryText(SCHEME_WINDOWS_SUBKEY, "URL Protocol")
-	current := schemeRegistrationCurrentWindows(
-		exe,
-		openCommand,
-		applicationName,
-		hasURLProtocol,
-	)
-	return current ? .Current : .Stale
+	return schemeRegistrationFoundWindows(exe, openCommand, applicationName, hasURLProtocol)
 }
 
 // A text value of the current user's registry, the key's default one without a name. ok is false
