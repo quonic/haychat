@@ -824,8 +824,7 @@ testVoiceEngineDevicePathWithTheDiskDriver :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
 		return
 	}
-	sync.mutex_lock(&voiceDeviceTestMutex)
-	defer sync.mutex_unlock(&voiceDeviceTestMutex)
+	testHoldLock(t, &voiceDeviceTestMutex)
 	if SDL.WasInit({.AUDIO}) != {} {
 		log.warn("skipping: SDL audio is already initialised in this process")
 		return
@@ -930,8 +929,7 @@ testVoiceEngineDeviceSinkFeedsTheEchoReference :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) || !voiceTestWebRTCAPMAvailable(t) {
 		return
 	}
-	sync.mutex_lock(&voiceDeviceTestMutex)
-	defer sync.mutex_unlock(&voiceDeviceTestMutex)
+	testHoldLock(t, &voiceDeviceTestMutex)
 	if SDL.WasInit({.AUDIO}) != {} {
 		log.warn("skipping: SDL audio is already initialised in this process")
 		return

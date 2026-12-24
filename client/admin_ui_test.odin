@@ -4,7 +4,6 @@ package client
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // The admin UI (admin_ui.odin): the Admin section of Server settings (shown only to admins,
@@ -168,10 +167,8 @@ testAdminSectionIsShownOnlyToAdmins :: proc(t: ^testing.T) {
 @(test)
 testAdminConfirmationsSendTheRightRequest :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 
 	state := adminUITestState(1103, true)
 	defer State_deinit(&state)
@@ -325,10 +322,8 @@ testAdminConfirmationsSendTheRightRequest :: proc(t: ^testing.T) {
 @(test)
 testRoomFormTypeSelectorSendsTheType :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&roomAdminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomAdminSendBridgeTestMutex)
+	testHoldLock(t, &roomAdminSendBridgeTestMutex, testRoomAdminRestore)
 	testRoomAdminUseStub()
-	defer testRoomAdminRestore()
 
 	state := adminUITestState(1104, true)
 	defer State_deinit(&state)

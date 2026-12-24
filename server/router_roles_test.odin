@@ -3,7 +3,6 @@ package server
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Router tests for roles (router_roles.odin, protocol 23): the shape checks, the statements
@@ -87,9 +86,7 @@ routerRoleTestExpectRefused :: proc(
 
 @(test)
 testMainRouterRoleSaveFansOutToEverySession :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -223,9 +220,7 @@ testMainRouterRoleSaveFansOutToEverySession :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRoleSetUserRolesUpdatesTheDirectoryAndTheAccount :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -307,9 +302,7 @@ testMainRouterRoleSetUserRolesUpdatesTheDirectoryAndTheAccount :: proc(t: ^testi
 
 @(test)
 testMainRouterRoleDeleteTellsEverySessionAndTheHolders :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -367,9 +360,7 @@ testMainRouterRoleDeleteTellsEverySessionAndTheHolders :: proc(t: ^testing.T) {
 // list, in one message.
 @(test)
 testMainRouterRoleMoveSendsEveryoneTheList :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -469,9 +460,7 @@ testMainRouterRoleMoveSendsEveryoneTheList :: proc(t: ^testing.T) {
 // The sentence of every refusal a role action has since protocol 47 (#113).
 @(test)
 testMainRouterRoleRefusalsSayWhy :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -581,9 +570,7 @@ testMainRouterRoleRefusalsSayWhy :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRoleListAnswersAnyAccount :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -630,9 +617,7 @@ testMainRouterRoleListAnswersAnyAccount :: proc(t: ^testing.T) {
 // Malformed requests never reach the database.
 @(test)
 testMainRouterRoleRequestsAreCheckedForShape :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()

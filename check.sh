@@ -79,6 +79,28 @@ if [[ -z "$sql_tests_asking" || "$sql_tests_asking" != "$sql_tests_listed" ]]; t
 	exit 1
 fi
 
+# A failed assert ends its test without the test's defers. A lock that one of them gives back is
+# then held for good, and the next test that takes it hangs the whole run (#292). So a test holds
+# a lock of its package through a procedure that gives it back with testing.cleanup, as
+# testHoldLock does. A helper that cannot fail may lock and unlock.
+echo "==> failed tests give their locks back"
+held_locks=$(find client server common picture-decoder -name '*_test.odin' -exec awk '
+	/^[[:alnum:]_]+ :: proc/ { at = 0; unlocks = 0; cleanup = 0; fails = 0 }
+	/^[[:space:]]*\/\// { next }
+	/testing\.cleanup\(/ { cleanup = 1 }
+	/\^testing\.T|assertf?\(|panicf?\(/ { fails = 1 }
+	/sync\.[a-z_]*unlock\(&[[:alnum:]_]+\)/ { unlocks = 1; next }
+	/sync\.[a-z_]*(lock|guard)\(&[[:alnum:]_]+\)/ { at = FNR; line = $0 }
+	/^}/ {
+		if (at && !cleanup && (fails || !unlocks)) print FILENAME ":" at ":" line
+		at = 0
+	}' {} +)
+if [[ -n "$held_locks" ]]; then
+	echo "$held_locks" >&2
+	echo "use testHoldLock (client), routerTestLock (server) or testing.cleanup" >&2
+	exit 1
+fi
+
 # libpq's own calls wait for PostgreSQL without a limit (#291). The server's statements go through
 # databaseExec and databaseExecParams (server/database_statement.odin); tests may use libpq's.
 echo "==> the server runs no statement without a limit"

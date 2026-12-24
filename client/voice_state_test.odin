@@ -153,10 +153,8 @@ testVoiceJoinMuteDeafenAndLeaveDriveTheState :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(921)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	testing.expect(t, State_joinVoice(&state, 921, 2), "expected the join to go out")
 	join := testVoiceLastRequest()
@@ -281,10 +279,8 @@ testVoiceJoinLeavesTheCurrentRoomFirst :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(922)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	_ = State_joinVoice(&state, 922, 2)
 	testApplyVoiceParticipants(&state, 922, 2, TEST_VOICE_SELF_USER_ID)
@@ -322,10 +318,8 @@ testVoiceRejectionRemovalAndDeletionClearTheWant :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(923)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	_ = State_joinVoice(&state, 923, 2)
 	testApplyVoiceReason(&state, .VoiceJoinRejected, 923, 7, "not for this room")
@@ -390,10 +384,8 @@ testVoiceReconnectRejoinsTheWantedRoom :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(924)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	_ = State_joinVoice(&state, 924, 2)
 	testApplyVoiceParticipants(&state, 924, 2, TEST_VOICE_SELF_USER_ID, 9)
@@ -476,10 +468,8 @@ testVoiceIsUnavailableWhenTheEngineCannotStart :: proc(t: ^testing.T) {
 		&state,
 		{source = {kind = .File, path = "/nonexistent/haychat-voice.f32"}, sink = {kind = .Null}},
 	)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	_ = State_joinVoice(&state, 925, 2)
 	testApplyVoiceParticipants(&state, 925, 2, TEST_VOICE_SELF_USER_ID)
@@ -523,10 +513,8 @@ testVoiceJoinNeedsAConnectionAndARoom :: proc(t: ^testing.T) {
 	}
 	state := testUpdateStateForServer(server)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	testing.expect(t, !State_joinVoice(&state, 926, 1), "expected no join while offline")
 	testing.expect(
@@ -567,10 +555,8 @@ testVoiceJoinWaitsForThisSessionsAcknowledgement :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(925)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	testing.expect(t, State_joinVoice(&state, 925, 2), "expected the join to go out")
 	testApplyVoiceParticipantsFor(&state, 925, 2, false, TEST_VOICE_SELF_USER_ID)
@@ -619,10 +605,8 @@ testVoiceRejectionEndsASessionThatAlreadyCountsAsJoined :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(926)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	testing.expect(t, State_joinVoice(&state, 926, 2), "expected the join to go out")
 	testApplyVoiceParticipants(&state, 926, 2, TEST_VOICE_SELF_USER_ID)
@@ -669,10 +653,8 @@ testVoiceJoinsCarryTheRejoinFlagAndTheDeviceID :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(927)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	deviceID := state.config.device_id
 	testing.expectf(
@@ -728,10 +710,8 @@ testVoiceTakeoverAndOtherDeviceRefusalClearTheWantAndShowInTheBar :: proc(t: ^te
 	}
 	state := testVoiceState(928)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	TAKEOVER :: "joined voice on another device"
 	REFUSAL :: "voice is active on another device"
@@ -817,10 +797,8 @@ testVoiceKickAndBanClearTheRejoinWant :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(929)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	Ending :: struct {
 		kind:        ClientTransportRuntimeEventKind,

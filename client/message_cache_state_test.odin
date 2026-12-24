@@ -81,8 +81,8 @@ CacheTestDirect :: struct {
 }
 
 @(private = "file")
-cacheTestDirectInit :: proc(test: ^CacheTestDirect, name: string) {
-	dmTestBegin()
+cacheTestDirectInit :: proc(t: ^testing.T, test: ^CacheTestDirect, name: string) {
+	dmTestBegin(t)
 	test.root = configTestCreateTempDir(name)
 	test.alice, test.bob, test.serverKey = dmTestPair()
 	dmTestApplyKeys(&test.alice, {dmTestBundle(&test.bob, DM_E2EE_TEST_BOB)})
@@ -96,7 +96,6 @@ cacheTestDirectDeinit :: proc(test: ^CacheTestDirect) {
 	State_deinit(&test.bob)
 	delete(test.rows)
 	configTestRemovePathIfExists(test.root)
-	dmTestEnd()
 	free_all(context.temp_allocator)
 }
 
@@ -221,7 +220,7 @@ cacheTestExpectText :: proc(
 @(test)
 testMessageCacheShowsDirectMessagesAfterARestart :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_direct_restart")
+	cacheTestDirectInit(t, &test, "hc85_direct_restart")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	for text in ([]string{"one", "two", "three"}) {
@@ -275,7 +274,7 @@ testMessageCacheShowsDirectMessagesAfterARestart :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheKeepsEveryEnvelopeVersion :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_direct_versions")
+	cacheTestDirectInit(t, &test, "hc85_direct_versions")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	for text, index in ([]string{"version 1", "version 2", "version 3"}) {
@@ -335,7 +334,7 @@ testMessageCacheKeepsEveryEnvelopeVersion :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheOpensOnlyWhatItsKeyIsFor :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_direct_commitment")
+	cacheTestDirectInit(t, &test, "hc85_direct_commitment")
 	defer cacheTestDirectDeinit(&test)
 	alice, bob := &test.alice, &test.bob
 	alicePublic, _ := common.identityPublicKeyFromHex(alice.config.public_key)
@@ -427,7 +426,7 @@ testMessageCacheOpensOnlyWhatItsKeyIsFor :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheStopWritesTheKeyStores :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_stop")
+	cacheTestDirectInit(t, &test, "hc85_stop")
 	defer cacheTestDirectDeinit(&test)
 	for text in ([]string{"one", "two", "three"}) {
 		cacheTestDirectSend(&test, text)
@@ -470,7 +469,7 @@ cacheTestDirectList :: proc(test: ^CacheTestDirect, row: CacheTestRow, stripped 
 @(test)
 testMessageCachePreviewsNothingDeleted :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_preview")
+	cacheTestDirectInit(t, &test, "hc85_preview")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	deleted := cacheTestDirectSend(&test, "deleted")^
@@ -510,7 +509,7 @@ testMessageCachePreviewsNothingDeleted :: proc(t: ^testing.T) {
 @(test)
 testStoragePageFollowsTheFiles :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_storage_follows")
+	cacheTestDirectInit(t, &test, "hc85_storage_follows")
 	defer cacheTestDirectDeinit(&test)
 	State_openSettings(&test.bob, .Storage)
 	cacheTestPump(&test.bob)
@@ -525,7 +524,7 @@ testStoragePageFollowsTheFiles :: proc(t: ^testing.T) {
 @(test)
 testHeadlessCacheStats :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_headless")
+	cacheTestDirectInit(t, &test, "hc85_headless")
 	defer cacheTestDirectDeinit(&test)
 	cacheTestDirectSend(&test, "one")
 	cacheTestDirectSend(&test, "two")
@@ -577,7 +576,7 @@ testHeadlessCacheStats :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheFindsOldReplays :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_old_replay")
+	cacheTestDirectInit(t, &test, "hc85_old_replay")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	first := cacheTestDirectSend(&test, "only once")^
@@ -645,7 +644,7 @@ cacheTestDirectDelete :: proc(
 @(test)
 testMessageCacheFollowsDeletes :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_deletes")
+	cacheTestDirectInit(t, &test, "hc85_deletes")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	for text in ([]string{"loaded", "not loaded", "moderated", "stays"}) {
@@ -688,7 +687,7 @@ testMessageCacheFollowsDeletes :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheRemembersDeletesOfUnknownMessages :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_deleted_before")
+	cacheTestDirectInit(t, &test, "hc85_deleted_before")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	cacheTestDirectSend(&test, "deleted before it was seen")
@@ -760,7 +759,7 @@ testMessageCacheStartDeletesOldCopies :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheFollowsHistoryPages :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_pages")
+	cacheTestDirectInit(t, &test, "hc85_pages")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	for text in ([]string{"a", "b", "c", "d"}) {
@@ -831,7 +830,7 @@ testMessageCacheFollowsHistoryPages :: proc(t: ^testing.T) {
 @(test)
 testMessageCachePicturesGoWithTheirFile :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_direct_pictures")
+	cacheTestDirectInit(t, &test, "hc85_direct_pictures")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	layout, _ := common.attachmentEncryptedLayout(2000)
@@ -970,7 +969,7 @@ cacheTestDirectEdit :: proc(
 @(test)
 testMessageCacheKeepsEdits :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_edits")
+	cacheTestDirectInit(t, &test, "hc85_edits")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	row := cacheTestDirectSend(&test, "first version")
@@ -1022,7 +1021,7 @@ testMessageCacheKeepsEdits :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheKeepsMessagesOfAnEarlierIdentity :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_identity")
+	cacheTestDirectInit(t, &test, "hc85_identity")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	cacheTestDirectSend(&test, "from the old key")
@@ -1089,7 +1088,7 @@ testMessageCacheKeepsMessagesOfAnEarlierIdentity :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheKeepsOnlyEncryptedConversations :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_plain")
+	cacheTestDirectInit(t, &test, "hc85_plain")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	aliceIdentity, _ := common.identityPrivateKeyFromHex(test.alice.config.private_key)
@@ -1140,7 +1139,7 @@ testMessageCacheKeepsOnlyEncryptedConversations :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheStorageKeyLost :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_storage_key")
+	cacheTestDirectInit(t, &test, "hc85_storage_key")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	cacheTestDirectSend(&test, "comes back")

@@ -5,7 +5,6 @@ import "core:bytes"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Protocol 46 (#290): from the moment a session has its keys everything the server says to it
@@ -150,9 +149,7 @@ signInWireExpectCounters :: proc(wire: ^SignInWire) {
 // 0, and the answer the server's packet 1.
 @(test)
 testSignInAnswerIsSealedAndCountsFromZero :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -180,9 +177,7 @@ testSignInAnswerIsSealedAndCountsFromZero :: proc(t: ^testing.T) {
 // the whole sign-up and the signed-in session after it.
 @(test)
 testSignUpAnswersAreSealedAndKeepCounting :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -242,9 +237,7 @@ testSignUpAnswersAreSealedAndKeepCounting :: proc(t: ^testing.T) {
 // statement: the session signs in without a new handshake and without starting over.
 @(test)
 testLiveApprovalKeepsCounting :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -312,9 +305,7 @@ testLiveApprovalKeepsCounting :: proc(t: ^testing.T) {
 // sealed nor readable.
 @(test)
 testRefusedSignInsAreSealedAndThenSilent :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	Refusal :: struct {
 		banned:   bool,
@@ -369,9 +360,7 @@ testRefusedSignInsAreSealedAndThenSilent :: proc(t: ^testing.T) {
 // without keys gets only the handshake's messages.
 @(test)
 testPacketFormFollowsTheSession :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 

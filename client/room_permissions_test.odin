@@ -298,14 +298,7 @@ testManageMessagesDecidesWhoModeratesARoom :: proc(t: ^testing.T) {
 @(test)
 testManageMessagesIsForRolesOnThePermissionsPage :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&roomPermissionsBridgeTestMutex)
-	defer sync.mutex_unlock(&roomPermissionsBridgeTestMutex)
-	roomPermissionsSendBridge = roomPermissionsBridgeTestStub
-	defer {
-		roomPermissionsSendBridge = ClientServerTransport_sendRoomPermissions
-		delete(roomPermissionsBridgeTestRequests)
-		roomPermissionsBridgeTestRequests = nil
-	}
+	roomPermissionsTestUseBridge(t)
 	COLUMN :: 7
 	assert(ROOM_PERMISSION_ORDER[COLUMN] == .ManageMessages, "expected it to be the last column")
 	Case :: struct {
@@ -379,14 +372,7 @@ testManageMessagesIsForRolesOnThePermissionsPage :: proc(t: ^testing.T) {
 @(test)
 testRoomPermissionsPageSendsThroughTheBridge :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&roomPermissionsBridgeTestMutex)
-	defer sync.mutex_unlock(&roomPermissionsBridgeTestMutex)
-	roomPermissionsSendBridge = roomPermissionsBridgeTestStub
-	defer {
-		roomPermissionsSendBridge = ClientServerTransport_sendRoomPermissions
-		delete(roomPermissionsBridgeTestRequests)
-		roomPermissionsBridgeTestRequests = nil
-	}
+	roomPermissionsTestUseBridge(t)
 
 	// A member holding EditRoom and SendMessages, no server permission.
 	state := roomPermissionsTestState(2404)
@@ -477,18 +463,9 @@ testRoomPermissionsPageSendsThroughTheBridge :: proc(t: ^testing.T) {
 @(test)
 testRoleRoomAccessRolesInTheForms :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&roomAdminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomAdminSendBridgeTestMutex)
-	sync.mutex_lock(&roomPermissionsBridgeTestMutex)
-	defer sync.mutex_unlock(&roomPermissionsBridgeTestMutex)
+	testHoldLock(t, &roomAdminSendBridgeTestMutex, testRoomAdminRestore)
 	testRoomAdminUseStub()
-	defer testRoomAdminRestore()
-	roomPermissionsSendBridge = roomPermissionsBridgeTestStub
-	defer {
-		roomPermissionsSendBridge = ClientServerTransport_sendRoomPermissions
-		delete(roomPermissionsBridgeTestRequests)
-		roomPermissionsBridgeTestRequests = nil
-	}
+	roomPermissionsTestUseBridge(t)
 	captured: RoomAdminRequest
 	roomAdminSendBridge = roomPermissionsTestCaptureAdminRequest
 
@@ -615,14 +592,7 @@ testHeadlessRoomPermissionCommandsAndEvents :: proc(t: ^testing.T) {
 		"the room_permissions JSON",
 	)
 
-	sync.mutex_lock(&roomPermissionsBridgeTestMutex)
-	defer sync.mutex_unlock(&roomPermissionsBridgeTestMutex)
-	roomPermissionsSendBridge = roomPermissionsBridgeTestStub
-	defer {
-		roomPermissionsSendBridge = ClientServerTransport_sendRoomPermissions
-		delete(roomPermissionsBridgeTestRequests)
-		roomPermissionsBridgeTestRequests = nil
-	}
+	roomPermissionsTestUseBridge(t)
 	builder := strings.builder_make()
 	harness := testHeadlessHarness(&builder, 2406)
 	defer testHeadlessHarnessDeinit(&harness, &builder)
@@ -657,8 +627,8 @@ testHeadlessRoomPermissionCommandsAndEvents :: proc(t: ^testing.T) {
 
 // Takes the bridge for one test and gives it back.
 @(private = "file")
-roomPermissionsTestUseBridge :: proc() {
-	sync.mutex_lock(&roomPermissionsBridgeTestMutex)
+roomPermissionsTestUseBridge :: proc(t: ^testing.T) {
+	testHoldLock(t, &roomPermissionsBridgeTestMutex, roomPermissionsTestRestoreBridge)
 	roomPermissionsSendBridge = roomPermissionsBridgeTestStub
 }
 
@@ -667,7 +637,6 @@ roomPermissionsTestRestoreBridge :: proc() {
 	roomPermissionsSendBridge = ClientServerTransport_sendRoomPermissions
 	delete(roomPermissionsBridgeTestRequests)
 	roomPermissionsBridgeTestRequests = nil
-	sync.mutex_unlock(&roomPermissionsBridgeTestMutex)
 }
 
 // ServerAdminRoomChanged for the room #stage (2) of these tests.
@@ -785,8 +754,7 @@ roomPermissionsTestSent :: proc() -> (requests: int, saves: int) {
 @(test)
 testRoomPermissionsPageFollowsAnotherManagersChange :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	roomPermissionsTestUseBridge()
-	defer roomPermissionsTestRestoreBridge()
+	roomPermissionsTestUseBridge(t)
 	state := roomPermissionsTestOpenPage(2407, common.ROOM_PERMISSIONS_DEFAULT)
 	defer State_deinit(&state)
 	editor := &state.roomEditor
@@ -860,8 +828,7 @@ testRoomPermissionsPageFollowsAnotherManagersChange :: proc(t: ^testing.T) {
 @(test)
 testRoomPermissionsPageKnowsItsOwnSave :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	roomPermissionsTestUseBridge()
-	defer roomPermissionsTestRestoreBridge()
+	roomPermissionsTestUseBridge(t)
 	state := roomPermissionsTestOpenPage(2404, common.ROOM_PERMISSIONS_DEFAULT)
 	defer State_deinit(&state)
 	editor := &state.roomEditor
@@ -901,8 +868,7 @@ testRoomPermissionsPageKnowsItsOwnSave :: proc(t: ^testing.T) {
 @(test)
 testRoomPermissionsSaveAndAnotherManagersChange :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	roomPermissionsTestUseBridge()
-	defer roomPermissionsTestRestoreBridge()
+	roomPermissionsTestUseBridge(t)
 	state := roomPermissionsTestOpenPage(2405, common.ROOM_PERMISSIONS_DEFAULT)
 	defer State_deinit(&state)
 	editor := &state.roomEditor
@@ -991,8 +957,7 @@ testRoomPermissionsSaveAndAnotherManagersChange :: proc(t: ^testing.T) {
 @(test)
 testRoomPermissionsPageFollowsRolesAndSessions :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	roomPermissionsTestUseBridge()
-	defer roomPermissionsTestRestoreBridge()
+	roomPermissionsTestUseBridge(t)
 	state := roomPermissionsTestOpenPage(2406, common.ROOM_PERMISSIONS_DEFAULT)
 	defer State_deinit(&state)
 	editor := &state.roomEditor
@@ -1052,8 +1017,7 @@ testRoomPermissionsPageFollowsRolesAndSessions :: proc(t: ^testing.T) {
 @(test)
 testRoomPermissionsSurviveAnUnrelatedError :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	roomPermissionsTestUseBridge()
-	defer roomPermissionsTestRestoreBridge()
+	roomPermissionsTestUseBridge(t)
 	first := common.RoomPermissions{.SendMessages}
 	state := roomPermissionsTestOpenPage(2408, first)
 	defer State_deinit(&state)
@@ -1139,8 +1103,7 @@ testRoomPermissionsSurviveAnUnrelatedError :: proc(t: ^testing.T) {
 @(test)
 testRoomPermissionsRefusedRequests :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	roomPermissionsTestUseBridge()
-	defer roomPermissionsTestRestoreBridge()
+	roomPermissionsTestUseBridge(t)
 	saved := common.RoomPermissions{.SendMessages}
 	state := roomPermissionsTestOpenPage(2409, saved)
 	defer State_deinit(&state)
@@ -1217,8 +1180,7 @@ testRoomPermissionsRefusedRequests :: proc(t: ^testing.T) {
 @(test)
 testRoomPermissionsSaveWaitsForEveryFetch :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	roomPermissionsTestUseBridge()
-	defer roomPermissionsTestRestoreBridge()
+	roomPermissionsTestUseBridge(t)
 	saved := common.RoomPermissions{.SendMessages}
 	state := roomPermissionsTestOpenPage(2407, saved)
 	defer State_deinit(&state)
@@ -1284,8 +1246,7 @@ testRoomPermissionsSaveWaitsForEveryFetch :: proc(t: ^testing.T) {
 @(test)
 testRoomPermissionsNotesThroughAQuietReload :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	roomPermissionsTestUseBridge()
-	defer roomPermissionsTestRestoreBridge()
+	roomPermissionsTestUseBridge(t)
 	state := roomPermissionsTestOpenPage(2404, {.SendMessages})
 	defer State_deinit(&state)
 	editor := &state.roomEditor
@@ -1316,8 +1277,7 @@ testRoomPermissionsNotesThroughAQuietReload :: proc(t: ^testing.T) {
 @(test)
 testRoomPermissionsPageClosesWithTheRoomLists :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	roomPermissionsTestUseBridge()
-	defer roomPermissionsTestRestoreBridge()
+	roomPermissionsTestUseBridge(t)
 	editor := common.RoomPermissions{.SendMessages, .EditRoom}
 	state := roomPermissionsTestState(2405)
 	defer State_deinit(&state)

@@ -2,7 +2,6 @@ package server
 
 import "../common"
 import "core:fmt"
-import "core:sync"
 import "core:testing"
 
 // Router tests for one voice session per user (Q2, protocol 13): a manual join takes voice over
@@ -40,8 +39,7 @@ singleSessionCountUser :: proc(payload: common.ServerVoiceParticipantsPayload, u
 
 @(test)
 testVoiceRouterManualJoinFromAnotherDeviceTakesVoiceOver :: proc(t: ^testing.T) {
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	h.config.voiceMaxParticipants = 2
@@ -185,8 +183,7 @@ testVoiceRouterManualJoinFromAnotherDeviceTakesVoiceOver :: proc(t: ^testing.T) 
 
 @(test)
 testVoiceRouterAutomaticRejoinNeverTakesVoiceFromAnotherDevice :: proc(t: ^testing.T) {
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -224,8 +221,7 @@ testVoiceRouterAutomaticRejoinNeverTakesVoiceFromAnotherDevice :: proc(t: ^testi
 
 @(test)
 testVoiceRouterAutomaticRejoinReplacesTheSameDevicesStaleSession :: proc(t: ^testing.T) {
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -279,8 +275,7 @@ testVoiceRouterAutomaticRejoinReplacesTheSameDevicesStaleSession :: proc(t: ^tes
 
 @(test)
 testVoiceRouterAutomaticRejoinWithoutAnotherSessionJoins :: proc(t: ^testing.T) {
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -324,8 +319,7 @@ testVoiceRouterAutomaticRejoinWithoutAnotherSessionJoins :: proc(t: ^testing.T) 
 
 @(test)
 testVoiceRouterRejectsAMalformedDeviceIDWithoutEndingTheSession :: proc(t: ^testing.T) {
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 

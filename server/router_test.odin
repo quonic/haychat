@@ -28,10 +28,12 @@ routerTestMutex: sync.Mutex
 
 // Holds routerTestMutex until the test is over, failed or not. A test that fails never runs its
 // defers, and a deferred unlock would leave every later router test waiting: the run then hangs
-// instead of failing.
+// instead of failing. The failed test's IPC queues go here too, because the next test would free
+// their messages with its own allocator.
 routerTestLock :: proc(t: ^testing.T) {
 	sync.mutex_lock(&routerTestMutex)
 	testing.cleanup(t, proc(_: rawptr) {
+			routerResetIPCState()
 			sync.mutex_unlock(&routerTestMutex)
 		}, nil)
 }
@@ -648,10 +650,7 @@ routerCompleteHandshake :: proc(
 
 @(test)
 testMainRouterAuthSuccessCarriesTheAdminFlag :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	// routerCompleteHandshake asserts that ServerAuthSuccess.isAdmin matches the identity
 	// statement's flag, for an admin account and for an ordinary one.
@@ -670,10 +669,7 @@ testMainRouterAuthSuccessCarriesTheAdminFlag :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterHandshakeRoutesEncryptedApplicationPackets :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -713,10 +709,7 @@ testMainRouterHandshakeRoutesEncryptedApplicationPackets :: proc(t: ^testing.T) 
 
 @(test)
 testMainRouterRejectsUnsupportedApplicationMessage :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -763,10 +756,7 @@ testMainRouterRejectsUnsupportedApplicationMessage :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterInitParsesConfiguredAdminPublicKey :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -803,10 +793,7 @@ testResolveUserIdentitySQLGuardsPrivilegedAccounts :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRejectsFailedUserIdentityResolution :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -849,10 +836,7 @@ testMainRouterRejectsFailedUserIdentityResolution :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterBroadcastsChatToAuthenticatedPeers :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1002,9 +986,7 @@ testMainRouterBroadcastsChatToAuthenticatedPeers :: proc(t: ^testing.T) {
 // reaches the database.
 @(test)
 testMainRouterRefusesUnsignedRoomChat :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -1055,10 +1037,7 @@ testMainRouterRefusesUnsignedRoomChat :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRejectsChatFromNonMember :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1139,10 +1118,7 @@ testMainRouterRejectsChatFromNonMember :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRejectsMalformedOuterPacket :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1181,10 +1157,7 @@ testMainRouterRejectsMalformedOuterPacket :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRejectsUnexpectedPlaintextMessageBeforeAuth :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1230,10 +1203,7 @@ testMainRouterRejectsUnexpectedPlaintextMessageBeforeAuth :: proc(t: ^testing.T)
 
 @(test)
 testMainRouterIgnoresNonChatChannelPackets :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1262,10 +1232,7 @@ testMainRouterIgnoresNonChatChannelPackets :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterIgnoresEmptyPacketData :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1282,10 +1249,7 @@ testMainRouterIgnoresEmptyPacketData :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRejectsPlaintextAfterAuthentication :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1373,10 +1337,7 @@ testMainRouterRejectsPlaintextAfterAuthentication :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterPrepareForDatabaseRestartFailsPendingRequest :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1444,10 +1405,7 @@ testMainRouterPrepareForDatabaseRestartFailsPendingRequest :: proc(t: ^testing.T
 
 @(test)
 testProcessManagerRestartSchedulingIsDeduplicated :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1487,10 +1445,7 @@ RouterTestRetiredStoreFileRequest :: struct {
 // session's is; Pong, a retired placeholder, is refused like any message without a handler.
 @(test)
 testMainRouterPingIsUnansweredAndPongIsUnsupported :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1529,10 +1484,7 @@ testMainRouterPingIsUnansweredAndPongIsUnsupported :: proc(t: ^testing.T) {
 // does not know, whichever side it was once meant for, and the session goes on.
 @(test)
 testMainRouterRefusesEveryRetiredMessageType :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1582,10 +1534,7 @@ testMainRouterRefusesEveryRetiredMessageType :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRetiredStoreFileIsUnsupported :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1654,10 +1603,7 @@ testMainRouterRetiredStoreFileIsUnsupported :: proc(t: ^testing.T) {
 testConfigStartupPreflightFailsWhenFileStoragePathIsNotWritable :: proc(t: ^testing.T) {
 	// ServerConfig is process-lifetime and never freed, so config tests run on the temp allocator.
 	context.allocator = context.temp_allocator
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	tempDir := routerTestCreateTempDir("hc107_storage_not_writable")
 	defer routerTestRemovePathIfExists(tempDir)
@@ -1734,10 +1680,7 @@ testConfigStartupPreflightSkipsIdentityWriteGateWhenConfigAlreadyHasValidIdentit
 ) {
 	// ServerConfig is process-lifetime and never freed, so config tests run on the temp allocator.
 	context.allocator = context.temp_allocator
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	tempDir := routerTestCreateTempDir("hc107_identity_skip")
 	defer routerTestRemovePathIfExists(tempDir)
@@ -1773,10 +1716,7 @@ testConfigStartupPreflightSkipsIdentityWriteGateWhenConfigAlreadyHasValidIdentit
 
 @(test)
 testDatabaseOpenRuntimeConnectionWithHooksReturnsActionableFailure :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	connectMessage, connectMessageErr := strings.clone_to_cstring(
 		"dial tcp 127.0.0.1:5432: connection refused",
@@ -1815,10 +1755,7 @@ testDatabaseOpenRuntimeConnectionWithHooksReturnsActionableFailure :: proc(t: ^t
 
 @(test)
 testDatabaseRuntimeConninfoAddsConnectTimeout :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	config := ServerConfig {
 		databaseURL  = "10.0.0.99",
@@ -1887,10 +1824,7 @@ testDatabaseSchemaValidationRequiresQueryIndexes :: proc(t: ^testing.T) {
 
 @(test)
 testWaitForDatabaseStartupAckReturnsFailureMessage :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	routerResetIPCState()
 	config := new(ServerConfig)
@@ -1911,19 +1845,11 @@ testWaitForDatabaseStartupAckReturnsFailureMessage :: proc(t: ^testing.T) {
 		"expected database startup ack wait to return the startup failure message",
 	)
 	delete(startupErr)
-
-	sync.mutex_lock(&ipcState.state_mutex)
-	IPC__state_deinit()
-	ipcState.next_fd = linux.Fd(10)
-	sync.mutex_unlock(&ipcState.state_mutex)
 }
 
 @(test)
 testWaitForDatabaseStartupAckTimesOutWhenWorkerNeverResponds :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	routerResetIPCState()
 	config := new(ServerConfig)
@@ -1948,19 +1874,11 @@ testWaitForDatabaseStartupAckTimesOutWhenWorkerNeverResponds :: proc(t: ^testing
 		"expected database startup ack timeout to identify the database target",
 	)
 	delete(startupErr)
-
-	sync.mutex_lock(&ipcState.state_mutex)
-	IPC__state_deinit()
-	ipcState.next_fd = linux.Fd(10)
-	sync.mutex_unlock(&ipcState.state_mutex)
 }
 
 @(test)
 testWaitForDatabaseStartupAckReturnsActionableExitFailure :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	routerResetIPCState()
 	config := new(ServerConfig)
@@ -1984,11 +1902,6 @@ testWaitForDatabaseStartupAckReturnsActionableExitFailure :: proc(t: ^testing.T)
 		"expected database startup exit failure to identify the database target",
 	)
 	delete(startupErr)
-
-	sync.mutex_lock(&ipcState.state_mutex)
-	IPC__state_deinit()
-	ipcState.next_fd = linux.Fd(10)
-	sync.mutex_unlock(&ipcState.state_mutex)
 }
 
 // A migration may take longer than everything else at the start together (#327): the limit does
@@ -2043,7 +1956,7 @@ testWaitForDatabaseStartupAckIsInterruptedDuringAMigration :: proc(t: ^testing.T
 	h.pm.databaseProcess.isRunning = true
 	defer h.pm.databaseProcess.isRunning = false
 	mainInterruptRequested = false
-	defer mainInterruptRequested = false
+	testing.cleanup(t, proc(_: rawptr) {mainInterruptRequested = false}, nil)
 
 	IPC_Client_send(
 		h.databaseFd,
@@ -2115,10 +2028,7 @@ routerTestOpenInnerPacket :: proc(
 
 @(test)
 testMainRouterRoomHistoryChecksMembershipInOneQuery :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -2240,10 +2150,7 @@ testOpenRoomSQLJoinsEveryAccount :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterCreateRoomNotifiesEveryAuthenticatedSession :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)

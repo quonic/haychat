@@ -81,10 +81,10 @@ voiceKeyTestPublishBridge :: proc(
 }
 
 @(private = "file")
-voiceKeyTestBegin :: proc() {
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	sync.mutex_lock(&roomLogSendBridgeTestMutex)
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
+voiceKeyTestBegin :: proc(t: ^testing.T) {
+	testHoldLock(t, &voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &roomLogSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex, voiceKeyTestEnd)
 	voiceControlSendBridge = voiceKeyTestBridge
 	roomLogSendBridge = voiceKeyTestLogBridge
 	e2eeFetchBridge = voiceKeyTestFetchBridge
@@ -112,9 +112,6 @@ voiceKeyTestEnd :: proc() {
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
-	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
-	sync.mutex_unlock(&roomLogSendBridgeTestMutex)
-	sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
 }
 
 // The voice key requests userID's state sent, oldest first (borrowed).
@@ -478,8 +475,7 @@ testVoiceKeysJoinSealsToTheLogAndTheListenerAccepts :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
 		return
 	}
-	voiceKeyTestBegin()
-	defer voiceKeyTestEnd()
+	voiceKeyTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := voiceKeyTestTrio()
 	defer voiceKeyTestTrioDeinit(&trio)
@@ -567,8 +563,7 @@ testVoiceKeysWaitForMembersKeysThatAreNotLoaded :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
 		return
 	}
-	voiceKeyTestBegin()
-	defer voiceKeyTestEnd()
+	voiceKeyTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := voiceKeyTestTrio()
 	defer voiceKeyTestTrioDeinit(&trio)
@@ -623,8 +618,7 @@ testVoiceKeysRotateOnEveryTrigger :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
 		return
 	}
-	voiceKeyTestBegin()
-	defer voiceKeyTestEnd()
+	voiceKeyTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := voiceKeyTestTrio()
 	defer voiceKeyTestTrioDeinit(&trio)
@@ -692,8 +686,7 @@ testVoiceKeysListenerRefusesWhatTheRulesRefuse :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
 		return
 	}
-	voiceKeyTestBegin()
-	defer voiceKeyTestEnd()
+	voiceKeyTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := voiceKeyTestTrio()
 	defer voiceKeyTestTrioDeinit(&trio)
@@ -805,8 +798,7 @@ testVoiceKeysListenerAsksOnceForAMissingKey :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
 		return
 	}
-	voiceKeyTestBegin()
-	defer voiceKeyTestEnd()
+	voiceKeyTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := voiceKeyTestTrio()
 	defer voiceKeyTestTrioDeinit(&trio)
@@ -844,8 +836,7 @@ testVoiceKeysRotateForAParticipantsNewKey :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
 		return
 	}
-	voiceKeyTestBegin()
-	defer voiceKeyTestEnd()
+	voiceKeyTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := voiceKeyTestTrio()
 	defer voiceKeyTestTrioDeinit(&trio)
@@ -911,8 +902,7 @@ testVoiceKeysInOlderEnvelopesAreRefused :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
 		return
 	}
-	voiceKeyTestBegin()
-	defer voiceKeyTestEnd()
+	voiceKeyTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := voiceKeyTestTrio()
 	defer voiceKeyTestTrioDeinit(&trio)
@@ -1003,8 +993,7 @@ testVoiceKeysForAnUnknownKeyAreAskedForOnceMore :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
 		return
 	}
-	voiceKeyTestBegin()
-	defer voiceKeyTestEnd()
+	voiceKeyTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := voiceKeyTestTrio()
 	defer voiceKeyTestTrioDeinit(&trio)

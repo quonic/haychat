@@ -602,7 +602,9 @@ testVideoChannelSendsAndReceivesFragments :: proc(t: ^testing.T) {
 	session.transport = &transport
 	session.roomID = 6
 
-	sync.mutex_lock(&videoDatagramSendBridgeTestMutex)
+	testHoldLock(t, &videoDatagramSendBridgeTestMutex, proc() {
+		videoDatagramSendBridge = ClientServerTransport_sendVideoDatagram
+	})
 	videoDatagramTestCount = 0
 	videoDatagramSendBridge = videoDatagramSendBridgeTestStub
 	payload := [5]u8{1, 2, 3, 4, 5}
@@ -620,7 +622,6 @@ testVideoChannelSendsAndReceivesFragments :: proc(t: ^testing.T) {
 	sent := ClientServerTransport_sendVideoFragment(&transport, fragment, plaintext[:], datagram[:])
 	videoDatagramSendBridge = ClientServerTransport_sendVideoDatagram
 	captured := videoDatagramTestCaptured[0][:videoDatagramTestLengths[0]]
-	sync.mutex_unlock(&videoDatagramSendBridgeTestMutex)
 	assert(sent && videoDatagramTestCount == 1, "expected one datagram sent")
 	opened: [common.CLIENT_VIDEO_FRAGMENT_MAX_SIZE]u8
 	length, openResult := common.openVideoDatagram(
@@ -695,10 +696,10 @@ testVideoChannelSendsAndReceivesFragments :: proc(t: ^testing.T) {
 // A receiver sends both control requests and NACKs, through bridges every test shares: one that
 // runs a receiver takes both, or its traffic ends up in another test's counts.
 @(private = "file")
-testVideoReceiverUseStubs :: proc() {
-	sync.mutex_lock(&videoControlSendBridgeTestMutex)
+testVideoReceiverUseStubs :: proc(t: ^testing.T) {
+	testHoldLock(t, &videoControlSendBridgeTestMutex)
+	testHoldLock(t, &videoDatagramSendBridgeTestMutex, testVideoReceiverRestore)
 	testVideoControlUseStub()
-	sync.mutex_lock(&videoDatagramSendBridgeTestMutex)
 	videoDatagramTestCount = 0
 	videoDatagramSendBridge = videoDatagramSendBridgeTestStub
 }
@@ -706,9 +707,7 @@ testVideoReceiverUseStubs :: proc() {
 @(private = "file")
 testVideoReceiverRestore :: proc() {
 	videoDatagramSendBridge = ClientServerTransport_sendVideoDatagram
-	sync.mutex_unlock(&videoDatagramSendBridgeTestMutex)
 	testVideoControlRestore()
-	sync.mutex_unlock(&videoControlSendBridgeTestMutex)
 }
 
 @(private = "file")
@@ -746,8 +745,7 @@ testVideoReceiverAsksForLostFragments :: proc(t: ^testing.T) {
 	session.allocator = context.allocator
 	transport.video = {session = session, roomID = 6, sessionGeneration = 1}
 
-	testVideoReceiverUseStubs()
-	defer testVideoReceiverRestore()
+	testVideoReceiverUseStubs(t)
 
 	assert(VideoReceiver_start(&session.receiver, session), "expected the receive thread")
 	streams := [1]VideoReceiveStreamConfig {
@@ -848,8 +846,7 @@ testVideoReceiverPacesNacks :: proc(t: ^testing.T) {
 	defer Config_deinit(&config)
 	defer ClientServerTransport_deinit(&transport)
 	_ = serverTransport
-	testVideoReceiverUseStubs()
-	defer testVideoReceiverRestore()
+	testVideoReceiverUseStubs(t)
 
 	streams: [8]VideoReceiveStreamConfig
 	for &stream, index in streams {
@@ -894,8 +891,7 @@ testVideoReceiverWaitsForAnArrivingKeyframe :: proc(t: ^testing.T) {
 	defer Config_deinit(&config)
 	defer ClientServerTransport_deinit(&transport)
 	_ = serverTransport
-	testVideoReceiverUseStubs()
-	defer testVideoReceiverRestore()
+	testVideoReceiverUseStubs(t)
 
 	streams := [1]VideoReceiveStreamConfig {
 		{userID = 7, kind = .Camera, codec = .VP9, temporalLayers = 3},
@@ -948,8 +944,7 @@ testVideoNacksStayInTheSessionsLimits :: proc(t: ^testing.T) {
 	defer Config_deinit(&config)
 	defer ClientServerTransport_deinit(&transport)
 	_ = serverTransport
-	testVideoReceiverUseStubs()
-	defer testVideoReceiverRestore()
+	testVideoReceiverUseStubs(t)
 	session := testVideoReceiverWithoutThread(&transport, {})
 	defer free(session)
 	defer transport.video = {}
@@ -993,8 +988,7 @@ testVideoReceiverRequestsKeyframesAndReports :: proc(t: ^testing.T) {
 	session.allocator = context.allocator
 	transport.video = {session = session, roomID = 6, sessionGeneration = 1}
 
-	testVideoReceiverUseStubs()
-	defer testVideoReceiverRestore()
+	testVideoReceiverUseStubs(t)
 	assert(VideoReceiver_start(&session.receiver, session), "expected the receive thread")
 	streams := [1]VideoReceiveStreamConfig {
 		{userID = 7, kind = .Camera, codec = .VP9, temporalLayers = 3},
@@ -1180,10 +1174,8 @@ testVideoDropsReachTheLocalStream :: proc(t: ^testing.T) {
 // sends Paused (V11); a stream's new run starts over from the server's default.
 @(test)
 testVideoSubscriptionsFollowTheStreamsAndDebounce :: proc(t: ^testing.T) {
-	sync.mutex_lock(&videoControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&videoControlSendBridgeTestMutex)
+	testHoldLock(t, &videoControlSendBridgeTestMutex, testVideoControlRestore)
 	testVideoControlUseStub()
-	defer testVideoControlRestore()
 	state := testVideoState(410, 2)
 	defer State_deinit(&state)
 	state.video.nowOverrideMS = 1000
@@ -1256,10 +1248,8 @@ testVideoSubscriptionsFollowTheStreamsAndDebounce :: proc(t: ^testing.T) {
 // With video_receive_cameras off a new camera is asked for Off at once.
 @(test)
 testVideoReceiveCamerasOffUnsubscribes :: proc(t: ^testing.T) {
-	sync.mutex_lock(&videoControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&videoControlSendBridgeTestMutex)
+	testHoldLock(t, &videoControlSendBridgeTestMutex, testVideoControlRestore)
 	testVideoControlUseStub()
-	defer testVideoControlRestore()
 	state := testVideoState(411, 2)
 	defer State_deinit(&state)
 	Config_setVideoReceiveCameras(&state.config, false)

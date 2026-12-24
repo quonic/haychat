@@ -4,7 +4,6 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Router tests for encrypted direct messages and the signed plaintext fallback (protocol 17,
@@ -84,9 +83,7 @@ routerTestMessageID :: proc(fill: u8) -> common.ClientMessageID {
 
 @(test)
 testMainRouterSealedDirectMessageReachesBothUsersByteForByte :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -201,9 +198,7 @@ testMainRouterSealedDirectMessageReachesBothUsersByteForByte :: proc(t: ^testing
 
 @(test)
 testMainRouterRefusesInvalidSealedDirectMessages :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -303,9 +298,7 @@ testMainRouterRefusesInvalidSealedDirectMessages :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRefusesUnsignedAndForgedFallbackDirectMessages :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 

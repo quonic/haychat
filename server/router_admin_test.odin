@@ -4,7 +4,6 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -129,9 +128,7 @@ routerAdminTestExpectResult :: proc(
 
 @(test)
 testMainRouterAdminSetRolePushesTheRoleToTheTarget :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -234,9 +231,7 @@ testMainRouterAdminSetRolePushesTheRoleToTheTarget :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterAdminRenameUpdatesSessionsPresenceAndVoice :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -338,9 +333,7 @@ testMainRouterAdminRenameUpdatesSessionsPresenceAndVoice :: proc(t: ^testing.T) 
 
 @(test)
 testMainRouterAdminKickEndsEverySessionOfTheTarget :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -418,9 +411,7 @@ testMainRouterAdminKickEndsEverySessionOfTheTarget :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterAdminBanEndsSessionsAndUnbanUpdatesTheDirectory :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -516,9 +507,7 @@ testMainRouterAdminBanEndsSessionsAndUnbanUpdatesTheDirectory :: proc(t: ^testin
 
 @(test)
 testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -668,9 +657,7 @@ testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
 // nothing is none, so that the statement can refuse it.
 @(test)
 testMainRouterAdminReasonsAreNormalized :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -719,9 +706,7 @@ testMainRouterAdminReasonsAreNormalized :: proc(t: ^testing.T) {
 // its own, and what else an admin does is not counted.
 @(test)
 testMainRouterLimitsKicksAndBans :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -786,9 +771,7 @@ testMainRouterLimitsKicksAndBans :: proc(t: ^testing.T) {
 // changed; and the target hears why, but not from whom.
 @(test)
 testMainRouterModeratorBanKeepsTheRoomsToItself :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	Case :: struct {
 		permissions: common.ServerPermissions,
 		failed:      bool,
@@ -881,9 +864,7 @@ testMainRouterModeratorBanKeepsTheRoomsToItself :: proc(t: ^testing.T) {
 // asked is gone by then: a kick by a moderator who closes the client still ends the sessions.
 @(test)
 testMainRouterAdminKickOutlivesWhoAsked :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -918,9 +899,7 @@ testMainRouterAdminKickOutlivesWhoAsked :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRefusesABannedSignIn :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	for reason in ([]string{"", "spam"}) {
 		h := routerTestHarness_init()
@@ -971,9 +950,7 @@ testMainRouterRefusesABannedSignIn :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterSignInTakesTheAccountsLockedName :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transport := routerCompleteHandshake(
@@ -994,9 +971,7 @@ testMainRouterSignInTakesTheAccountsLockedName :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRoomTypesAreValidatedAndEnforced :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -1093,9 +1068,7 @@ testMainRouterRoomTypesAreValidatedAndEnforced :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterEditToTextOnlyEndsTheRoomsVoice :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()

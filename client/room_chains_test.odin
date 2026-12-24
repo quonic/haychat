@@ -87,10 +87,10 @@ roomChainTestPublishBridge :: proc(
 	return true
 }
 
-roomChainTestBegin :: proc() {
-	sync.mutex_lock(&roomChainSendBridgeTestMutex)
-	sync.mutex_lock(&roomLogSendBridgeTestMutex)
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
+roomChainTestBegin :: proc(t: ^testing.T) {
+	testHoldLock(t, &roomChainSendBridgeTestMutex)
+	testHoldLock(t, &roomLogSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex, roomChainTestEnd)
 	roomChainTestSendFails = false
 	roomChainSendBridge = roomChainTestBridge
 	roomLogSendBridge = roomChainTestLogBridge
@@ -118,9 +118,6 @@ roomChainTestEnd :: proc() {
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
-	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
-	sync.mutex_unlock(&roomLogSendBridgeTestMutex)
-	sync.mutex_unlock(&roomChainSendBridgeTestMutex)
 }
 
 // The requests of kind sent so far, oldest first (borrowed).
@@ -411,8 +408,7 @@ roomChainTestSend :: proc(state: ^State, text: string, roomID := ROOM_CHAIN_TEST
 
 @(test)
 testRoomChainsFirstMessageWaitsForItsDistributionThenOpens :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -506,8 +502,7 @@ testRoomChainsFirstMessageWaitsForItsDistributionThenOpens :: proc(t: ^testing.T
 
 @(test)
 testRoomChainsNewRunNeverReusesAnIndex :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -555,8 +550,7 @@ testRoomChainsNewRunNeverReusesAnIndex :: proc(t: ^testing.T) {
 
 @(test)
 testRoomChainsStaleEpochSendsAgainWithANewChain :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -616,9 +610,7 @@ testRoomChainsStaleEpochSendsAgainWithANewChain :: proc(t: ^testing.T) {
 // chain goes on. A refusal that names no message changes nothing for them.
 @(test)
 testRoomChainsNamedRefusalReturnsOnlyThatMessage :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -735,9 +727,7 @@ testRoomChainsNamedRefusalReturnsOnlyThatMessage :: proc(t: ^testing.T) {
 // alone.
 @(test)
 testRoomChainsDuplicateRefusalStartsANewChain :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -818,9 +808,7 @@ testRoomChainsDuplicateRefusalStartsANewChain :: proc(t: ^testing.T) {
 // being distributed, never a message in flight in another room, which would go out twice.
 @(test)
 testRoomChainsEnvelopeRefusalLeavesOtherRoomsAlone :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -928,9 +916,7 @@ testRoomChainsEnvelopeRefusalLeavesOtherRoomsAlone :: proc(t: ^testing.T) {
 // new chain is distributed at once.
 @(test)
 testRoomChainsGivenUpChainSendsItsQueueOnANewOne :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -991,9 +977,7 @@ testRoomChainsGivenUpChainSendsItsQueueOnANewOne :: proc(t: ^testing.T) {
 // keeps its own.
 @(test)
 testRoomChainsRefusedAndLostFiles :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1063,9 +1047,7 @@ testRoomChainsRefusedAndLostFiles :: proc(t: ^testing.T) {
 // it is being sent: its text and its one chip stay in the composer. An edit stays open.
 @(test)
 testRoomChainsUnsendableMessageKeepsItsText :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1117,9 +1099,7 @@ testRoomChainsUnsendableMessageKeepsItsText :: proc(t: ^testing.T) {
 // nothing about the new epoch's chain.
 @(test)
 testRoomChainsNamedStaleRefusalResendsFromThatMessage :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1221,8 +1201,7 @@ testRoomChainsNamedStaleRefusalResendsFromThatMessage :: proc(t: ^testing.T) {
 
 @(test)
 testRoomChainsMissingKeyIsFetchedThenRequestedAndAnsweredForMembersOnly :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1315,8 +1294,7 @@ testRoomChainsMissingKeyIsFetchedThenRequestedAndAnsweredForMembersOnly :: proc(
 // while that lasts. Once its version 2 bundle is pinned, its next request is answered.
 @(test)
 testRoomChainsLeaveOutMembersWithoutAnMLKEMKeyUntilTheyPublish :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1418,8 +1396,7 @@ roomChainTestForgetKEMKeys :: proc(state: ^State, bundles: ..common.UserKeyBundl
 // the missing bundle is fetched, the message waits, and the distribution wraps every member.
 @(test)
 testRoomChainsLoadEveryMembersKeyBeforeSealing :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	_, serverKey, _ := common.generateIdentityKeyPair()
 	alice := roomChainTestState(serverKey, ROOM_CHAIN_TEST_ALICE)
@@ -1481,8 +1458,7 @@ testRoomChainsLoadEveryMembersKeyBeforeSealing :: proc(t: ^testing.T) {
 // who pinned the bundle the restore signed again, open it.
 @(test)
 testRoomChainsFirstMessageAfterAKeyRestore :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	dir := configTestCreateTempDir("hc84_room")
 	defer configTestRemovePathIfExists(dir)
@@ -1563,8 +1539,7 @@ testRoomChainsFirstMessageAfterAKeyRestore :: proc(t: ^testing.T) {
 // meanwhile, and then go again, in order, on one chain that has a wrap for her.
 @(test)
 testRoomChainsRefusedMessagesWaitForTheNewMembersKey :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1664,8 +1639,7 @@ testRoomChainsRefusedMessagesWaitForTheNewMembersKey :: proc(t: ^testing.T) {
 // must ask again.
 @(test)
 testRoomChainsAnswerARequestOnceTheRequestersKeyLoads :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1711,8 +1685,7 @@ testRoomChainsAnswerARequestOnceTheRequestersKeyLoads :: proc(t: ^testing.T) {
 // The same chain is distributed again: nothing was sealed on it, so its indexes start at 0.
 @(test)
 testRoomChainsRefusedDistributionGoesOutAgain :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1782,8 +1755,7 @@ testRoomChainsRefusedDistributionGoesOutAgain :: proc(t: ^testing.T) {
 // not, go out by themselves too.
 @(test)
 testRoomChainsRefusedKeyAndLogFetchesGoOutAgain :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1832,8 +1804,7 @@ testRoomChainsRefusedKeyAndLogFetchesGoOutAgain :: proc(t: ^testing.T) {
 // #285: messages that wait for a room's envelopes ask again when that fetch was refused.
 @(test)
 testRoomChainsRefusedEnvelopeFetchGoesOutAgain :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1879,9 +1850,7 @@ roomChainTestDeliverNoKeys :: proc(state: ^State) {
 // which must go out again.
 @(test)
 testRoomChainsFetchAnswerKeepsTheRetryOfTheQueue :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1912,9 +1881,7 @@ testRoomChainsFetchAnswerKeepsTheRetryOfTheQueue :: proc(t: ^testing.T) {
 // the queue along meanwhile.
 @(test)
 testRoomChainsUnsentDistributionWaitsForThePause :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1936,9 +1903,7 @@ testRoomChainsUnsentDistributionWaitsForThePause :: proc(t: ^testing.T) {
 // of a room's requests too, not only of the ones for keys.
 @(test)
 testRoomChainsRetrySoonerOnceTheUserListArrives :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -1978,8 +1943,7 @@ testRoomChainsRetrySoonerOnceTheUserListArrives :: proc(t: ^testing.T) {
 
 @(test)
 testRoomChainsFailuresAreFinal :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -2440,8 +2404,7 @@ roomChainTestAsk :: proc(
 
 @(test)
 testRoomChainsFullHistoryInviterForwardsWhatItHolds :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestTrio(.Full)
 	defer roomChainTestTrioDeinit(&trio)
@@ -2536,8 +2499,7 @@ testRoomChainsFullHistoryInviterForwardsWhatItHolds :: proc(t: ^testing.T) {
 
 @(test)
 testRoomChainsFullHistoryAnyMemberAnswersKeyRequests :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestTrio(.Full)
 	defer roomChainTestTrioDeinit(&trio)
@@ -2642,8 +2604,7 @@ testRoomChainsFullHistoryAnyMemberAnswersKeyRequests :: proc(t: ^testing.T) {
 
 @(test)
 testRoomChainsFullHistoryForwardsAreChecked :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestTrio(.Full)
 	defer roomChainTestTrioDeinit(&trio)
@@ -2745,8 +2706,7 @@ testRoomChainsFullHistoryForwardsAreChecked :: proc(t: ^testing.T) {
 
 @(test)
 testRoomChainsFromJoinNeverForwards :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestTrio(.FromJoin)
 	defer roomChainTestTrioDeinit(&trio)
@@ -2851,8 +2811,7 @@ roomChainTestEditPair :: proc(pair: ^RoomChainTestPair) -> RoomChainTestSent {
 // a new message; the last good version stays.
 @(test)
 testRoomChainsSealedEditsOpenOnTheSendersChain :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -3020,8 +2979,7 @@ testRoomChainsSealedEditsOpenOnTheSendersChain :: proc(t: ^testing.T) {
 // the key arrives.
 @(test)
 testRoomChainsSealedEditWaitsForItsChain :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -3098,8 +3056,7 @@ roomChainTestExpectEditNotes :: proc(state: ^State, messageIDs: ..int) {
 // none again when the room is opened again.
 @(test)
 testRoomChainsEditsSettledTogetherAreNotedOnceEach :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -3158,8 +3115,7 @@ testRoomChainsEditsSettledTogetherAreNotedOnceEach :: proc(t: ^testing.T) {
 // message's chain and the edit's, both bob's, reach carol as alice's forwards, in either order.
 @(test)
 testRoomChainsFullHistoryNewcomerOpensAnEditThroughAForward :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestTrio(.Full)
 	defer roomChainTestTrioDeinit(&trio)
@@ -3309,8 +3265,7 @@ roomChainTestForgedBeta :: proc(trio: ^RoomChainTestTrio, fill: u8) -> RoomChain
 
 @(test)
 testRoomChainsForgedForwardIsRejectedAndAGoodCopyOpens :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestTrio(.Full)
 	defer roomChainTestTrioDeinit(&trio)
@@ -3405,8 +3360,7 @@ testRoomChainsForgedForwardIsRejectedAndAGoodCopyOpens :: proc(t: ^testing.T) {
 // retry at most ROOM_CHAIN_RETRIES_MAX times, however many arrive.
 @(test)
 testRoomChainsRejectsAndRetriesAreBounded :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestTrio(.Full)
 	defer roomChainTestTrioDeinit(&trio)
@@ -3460,8 +3414,7 @@ testRoomChainsRejectsAndRetriesAreBounded :: proc(t: ^testing.T) {
 // member answers the same request again only after a while.
 @(test)
 testRoomChainsUnopenableWrapIsRejectedAndAnswersRepeatLater :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestTrio(.Full)
 	defer roomChainTestTrioDeinit(&trio)
@@ -3523,8 +3476,7 @@ testRoomChainsUnopenableWrapIsRejectedAndAnswersRepeatLater :: proc(t: ^testing.
 // alice's key arrived; with any other key, or under any other claim, nothing is shown.
 @(test)
 testRoomChainsReportsOpenOneVersionForAnAdmin :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	messageReportTestBegin(t, ROOM_CHAIN_TEST_SERVER)
 	defer free_all(context.temp_allocator)
 	server, room := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
@@ -3696,9 +3648,7 @@ testRoomChainsReportsOpenOneVersionForAnAdmin :: proc(t: ^testing.T) {
 // has proven (#78), there is nothing to report, instead of a report that reads "not verified".
 @(test)
 testRoomChainsReportsOfferOnlyWhatAHandlerCanOpen :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	server, room := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
 	pair := roomChainTestPair()
@@ -3762,8 +3712,7 @@ testRoomChainsReportsOfferOnlyWhatAHandlerCanOpen :: proc(t: ^testing.T) {
 // are closed and she looks away.
 @(test)
 testRoomChainsReportsLeaveNoKeyBehind :: proc(t: ^testing.T) {
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	messageReportTestBegin(t, ROOM_CHAIN_TEST_SERVER)
 	defer free_all(context.temp_allocator)
 	server, room := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
@@ -3951,20 +3900,22 @@ testRoomChainsReportsLeaveNoKeyBehind :: proc(t: ^testing.T) {
 // #197: the text of encrypted room messages from the draft to the end of the cache.
 @(test)
 testRoomMessageTextIsWipedAtTheEndOfItsLife :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	marker := "for this room only"
 	text := strings.repeat("for this room only. ", 100)
 	defer delete(text)
 	fileName := "plans for this room.txt"
-	fileKey: common.AttachmentFileKey
+	// Not on the stack: what the stubs recorded is given back through it after the test has ended.
+	@(static) fileKey: common.AttachmentFileKey
+	@(static) secrets: [3]string
+	@(static) recorder: SecretFreeRecorder
 	for &b, index in fileKey {
 		b = u8(0x81 + index)
 	}
-	recorder := SecretFreeRecorder {
+	secrets = {marker, fileName, string(fileKey[:])}
+	recorder = {
 		backing = context.allocator,
-		secrets = []string{marker, fileName, string(fileKey[:])},
+		secrets = secrets[:],
 	}
 	{
 		context.allocator = secretFreeRecorderAllocator(&recorder)
@@ -4054,9 +4005,7 @@ roomChainTestEpoch3 :: proc() -> (trio: RoomChainTestTrio) {
 // his bundle, and the same chain goes out again before the message does.
 @(test)
 testRoomChainsRefusedSealGoesOutAgainToTheNewKey :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -4125,9 +4074,7 @@ testRoomChainsRefusedSealGoesOutAgainToTheNewKey :: proc(t: ^testing.T) {
 // and the message with it, alice is told who cannot read it, and carol can ask for the chain.
 @(test)
 testRoomChainsLeaveOutAMemberWhoseKeyIsAlwaysRefused :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestEpoch3()
 	defer roomChainTestTrioDeinit(&trio)
@@ -4219,9 +4166,7 @@ testRoomChainsLeaveOutAMemberWhoseKeyIsAlwaysRefused :: proc(t: ^testing.T) {
 // The fetch after a refusal finds no usable key: the chain goes out without that member at once.
 @(test)
 testRoomChainsRefusedMemberWithoutAKeyIsLeftOutAtOnce :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestEpoch3()
 	defer roomChainTestTrioDeinit(&trio)
@@ -4261,9 +4206,7 @@ testRoomChainsRefusedMemberWithoutAKeyIsLeftOutAtOnce :: proc(t: ^testing.T) {
 // chain was sealed to gets a pause, not a loop.
 @(test)
 testRoomChainsRefusedSealForOurselvesOrStrangers :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -4322,9 +4265,7 @@ roomChainTestRefuseOwnKey :: proc(alice: ^State, others: ..int) {
 // back. While the server refuses the key, the chain waits for the bundle and the message with it.
 @(test)
 testRoomChainsNeverLeaveOutTheirOwnAccount :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -4390,9 +4331,7 @@ testRoomChainsNeverLeaveOutTheirOwnAccount :: proc(t: ^testing.T) {
 // Named together with carol: she is left out after her tries, alice's own wrap stays.
 @(test)
 testRoomChainsOwnKeyRefusedWithAnotherAccounts :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestEpoch3()
 	defer roomChainTestTrioDeinit(&trio)
@@ -4447,9 +4386,7 @@ testRoomChainsOwnKeyRefusedWithAnotherAccounts :: proc(t: ^testing.T) {
 // messages are back in the draft with the reason, and a new one starts over.
 @(test)
 testRoomChainsOwnKeyAlwaysRefusedGivesTheMessagesBack :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -4502,9 +4439,7 @@ testRoomChainsOwnKeyAlwaysRefusedGivesTheMessagesBack :: proc(t: ^testing.T) {
 // keeps his wrap.
 @(test)
 testRoomChainsCountRefusalsPerAccount :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestEpoch3()
 	defer roomChainTestTrioDeinit(&trio)
@@ -4586,9 +4521,7 @@ testRoomChainsCountRefusalsPerAccount :: proc(t: ^testing.T) {
 // at most three times for one request.
 @(test)
 testRoomChainsRefusedAnswerIsSealedAgain :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestTrio(.Full)
 	defer roomChainTestTrioDeinit(&trio)
@@ -4650,9 +4583,7 @@ testRoomChainsRefusedAnswerIsSealedAgain :: proc(t: ^testing.T) {
 // carol asks for the chain as for any other she has no copy of.
 @(test)
 testRoomChainsUnknownWrapKeyAsksForTheChain :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)
@@ -4724,9 +4655,7 @@ roomChainTestResignMessage :: proc(
 // message is undecryptable. With a checked key both are.
 @(test)
 testRoomMessageCommitmentTellsABadKeyFromABadMessage :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	trio := roomChainTestTrio(.Full)
 	defer roomChainTestTrioDeinit(&trio)
@@ -4810,9 +4739,7 @@ testRoomMessageCommitmentTellsABadKeyFromABadMessage :: proc(t: ^testing.T) {
 // whose fault it is.
 @(test)
 testRoomChainsStoredBeforeKeyNamesStillOpen :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	for version in ([]u8{common.SEALED_ENVELOPE_VERSION, common.SEALED_ENVELOPE_V2_VERSION}) {
 		trio := roomChainTestTrio(.Full)

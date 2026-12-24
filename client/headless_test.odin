@@ -4,7 +4,6 @@ package client
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -545,8 +544,7 @@ testHeadlessPrintsEventsBeforeApplyingThem :: proc(t: ^testing.T) {
 testHeadlessCommandResults :: proc(t: ^testing.T) {
 	// `send` must go through the real transport, but other tests swap the room chat send
 	// bridge for a stub while they run, so hold their lock.
-	sync.mutex_lock(&roomChatSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomChatSendBridgeTestMutex)
+	testHoldLock(t, &roomChatSendBridgeTestMutex)
 	builder := strings.builder_make()
 	harness := testHeadlessHarness(&builder, 802)
 	defer testHeadlessHarnessDeinit(&harness, &builder)
@@ -972,8 +970,7 @@ testHeadlessRendersDirectMessageEvents :: proc(t: ^testing.T) {
 @(test)
 testHeadlessDirectMessageCommands :: proc(t: ^testing.T) {
 	// Another test swaps the send bridge for a stub; this one needs the real transport.
-	sync.mutex_lock(&directMessageSendBridgeTestMutex)
-	defer sync.mutex_unlock(&directMessageSendBridgeTestMutex)
+	testHoldLock(t, &directMessageSendBridgeTestMutex)
 	builder := strings.builder_make()
 	harness := testHeadlessHarness(&builder, 803)
 	defer testHeadlessHarnessDeinit(&harness, &builder)

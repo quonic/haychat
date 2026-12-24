@@ -3,16 +3,13 @@ package server
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // #304: what somebody types as a name is refused with a sentence when it is not what it looks
 // like, and never reaches the database.
 @(test)
 testMainRouterRefusesUnclearNames :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -100,9 +97,7 @@ testMainRouterRefusesUnclearNames :: proc(t: ^testing.T) {
 // reasons are in the tests of their requests.
 @(test)
 testMainRouterCleansDescriptionsAndNotes :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -164,9 +159,7 @@ testMainRouterCleansDescriptionsAndNotes :: proc(t: ^testing.T) {
 // could pass its limit: it is refused, and one that is as long as the limit is kept.
 @(test)
 testMainRouterRefusesDescriptionsThatAreNotUTF8 :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()

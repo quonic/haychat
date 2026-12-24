@@ -112,8 +112,7 @@ testLegacyLinuxConfigPathUsesHistoricalDefaultHomeConfig :: proc(t: ^testing.T) 
 		return
 	}
 
-	sync.mutex_lock(&configTestMutex)
-	defer sync.mutex_unlock(&configTestMutex)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
 
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
@@ -161,8 +160,7 @@ testLoadConfigMigratesHistoricalLegacyLinuxConfigToCurrentXdgPath :: proc(t: ^te
 		return
 	}
 
-	sync.mutex_lock(&configTestMutex)
-	defer sync.mutex_unlock(&configTestMutex)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
 
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
@@ -249,8 +247,7 @@ testLoadConfigMigratesHistoricalLegacyLinuxConfigFromDefaultConfigHome :: proc(t
 		return
 	}
 
-	sync.mutex_lock(&configTestMutex)
-	defer sync.mutex_unlock(&configTestMutex)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
 
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
@@ -523,8 +520,7 @@ testDeviceIDIsGeneratedOnceAndSurvivesSaveAndLoad :: proc(t: ^testing.T) {
 		return
 	}
 
-	sync.mutex_lock(&configTestMutex)
-	defer sync.mutex_unlock(&configTestMutex)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	tempDir := configTestCreateTempDir("hc_client_device_id")
@@ -747,12 +743,10 @@ testConfigRemovePhotoDetailsDefaultsOnAndRoundTrips :: proc(t: ^testing.T) {
 // client starts on it.
 @(test)
 testConfigRemovePhotoDetailsMistyped :: proc(t: ^testing.T) {
-	_ = t
 	when ODIN_OS != .Linux {
 		return
 	}
-	sync.mutex_lock(&configTestMutex)
-	defer sync.mutex_unlock(&configTestMutex)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	APP_DATA = ""
@@ -1155,8 +1149,7 @@ testEncryptionKeyIsGeneratedOnceAndCompleted :: proc(t: ^testing.T) {
 		return
 	}
 
-	sync.mutex_lock(&configTestMutex)
-	defer sync.mutex_unlock(&configTestMutex)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	tempDir := configTestCreateTempDir("hc_client_encryption_key")

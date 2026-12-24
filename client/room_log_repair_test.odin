@@ -3,7 +3,6 @@ package client
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Client tests for member log repair (protocol 35, #196, room_log_repair.odin): the transport
@@ -14,10 +13,8 @@ import "core:testing"
 
 @(test)
 testRoomLogRepairStatusTransportAndViewModel :: proc(t: ^testing.T) {
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 	defer free_all(context.temp_allocator)
 
 	transport := testAdminTransport(955)
@@ -180,10 +177,8 @@ testRoomLogRepairStatusTransportAndViewModel :: proc(t: ^testing.T) {
 // and room_log_status lists each status with whether it is damaged.
 @(test)
 testHeadlessRoomLogRepairCommandsAndEvents :: proc(t: ^testing.T) {
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 
 	builder := strings.builder_make()
 	harness := testHeadlessHarness(&builder, 955)

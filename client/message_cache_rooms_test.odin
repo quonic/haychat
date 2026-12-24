@@ -24,8 +24,8 @@ CacheTestRoom :: struct {
 
 // alice says "first" and "second", and edits the second to "second, edited"; bob has opened all.
 @(private = "file")
-cacheTestRoomInit :: proc(test: ^CacheTestRoom, name: string) {
-	roomChainTestBegin()
+cacheTestRoomInit :: proc(t: ^testing.T, test: ^CacheTestRoom, name: string) {
+	roomChainTestBegin(t)
 	test.root = configTestCreateTempDir(name)
 	test.pair = roomChainTestPair()
 	alice, bob := &test.pair.alice, &test.pair.bob
@@ -66,7 +66,6 @@ cacheTestSentClone :: proc(sent: RoomChainTestSent) -> RoomChainTestSent {
 cacheTestRoomDeinit :: proc(test: ^CacheTestRoom) {
 	roomChainTestPairDeinit(&test.pair)
 	configTestRemovePathIfExists(test.root)
-	roomChainTestEnd()
 	free_all(context.temp_allocator)
 }
 
@@ -184,7 +183,7 @@ cacheTestRoomExpect :: proc(
 @(test)
 testMessageCacheShowsRoomMessagesWithoutTheirChain :: proc(t: ^testing.T) {
 	test: CacheTestRoom
-	cacheTestRoomInit(&test, "hc85_room_restart")
+	cacheTestRoomInit(t, &test, "hc85_room_restart")
 	defer cacheTestRoomDeinit(&test)
 	bob := &test.pair.bob
 
@@ -236,7 +235,7 @@ testMessageCacheShowsRoomMessagesWithoutTheirChain :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheRoomCommitments :: proc(t: ^testing.T) {
 	test: CacheTestRoom
-	cacheTestRoomInit(&test, "hc85_room_commitment")
+	cacheTestRoomInit(t, &test, "hc85_room_commitment")
 	defer cacheTestRoomDeinit(&test)
 	alice, bob := &test.pair.alice, &test.pair.bob
 	alicePrivate, _ := common.identityPrivateKeyFromHex(alice.config.private_key)
@@ -335,7 +334,7 @@ testMessageCacheRoomCommitments :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheKeepsAnEndedRoomForAWeek :: proc(t: ^testing.T) {
 	test: CacheTestRoom
-	cacheTestRoomInit(&test, "hc85_room_ended")
+	cacheTestRoomInit(t, &test, "hc85_room_ended")
 	defer cacheTestRoomDeinit(&test)
 	bob := &test.pair.bob
 	path := cacheTestRoomPath(&test)
@@ -386,32 +385,40 @@ testMessageCacheKeepsAnEndedRoomForAWeek :: proc(t: ^testing.T) {
 // The user's own leave takes the messages at once; a removal by somebody else does not.
 @(test)
 testMessageCacheGoesWhenTheUserLeaves :: proc(t: ^testing.T) {
-	for leaves in ([]bool{true, false}) {
-		test: CacheTestRoom
-		cacheTestRoomInit(&test, "hc85_room_left")
-		defer cacheTestRoomDeinit(&test)
-		bob := &test.pair.bob
-		path := cacheTestRoomPath(&test)
-		if leaves {
-			reason := State_leaveRoom(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
-			testing.expect_value(t, reason, "")
-		}
-		cacheTestPump(bob)
-		testing.expect(t, os.exists(path), "expected the file kept until the server answers")
-		State_roomMembershipChanged(
-			bob,
-			ROOM_CHAIN_TEST_SERVER,
-			ROOM_CHAIN_TEST_ROOM,
-			false,
-			ROOM_CHAIN_TEST_BOB,
-		)
-		cacheTestRoomNoRooms(bob)
-		cacheTestPump(bob)
-		testing.expectf(
-			t,
-			os.exists(path) == !leaves,
-			"expected the file gone only after the user's own leave (%v)",
-			leaves,
-		)
+	cacheTestRoomLeft(t, true)
+}
+
+@(test)
+testMessageCacheStaysAfterARemoval :: proc(t: ^testing.T) {
+	cacheTestRoomLeft(t, false)
+}
+
+@(private = "file")
+cacheTestRoomLeft :: proc(t: ^testing.T, leaves: bool) {
+	test: CacheTestRoom
+	cacheTestRoomInit(t, &test, "hc85_room_left")
+	defer cacheTestRoomDeinit(&test)
+	bob := &test.pair.bob
+	path := cacheTestRoomPath(&test)
+	if leaves {
+		reason := State_leaveRoom(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+		testing.expect_value(t, reason, "")
 	}
+	cacheTestPump(bob)
+	testing.expect(t, os.exists(path), "expected the file kept until the server answers")
+	State_roomMembershipChanged(
+		bob,
+		ROOM_CHAIN_TEST_SERVER,
+		ROOM_CHAIN_TEST_ROOM,
+		false,
+		ROOM_CHAIN_TEST_BOB,
+	)
+	cacheTestRoomNoRooms(bob)
+	cacheTestPump(bob)
+	testing.expectf(
+		t,
+		os.exists(path) == !leaves,
+		"expected the file gone only after the user's own leave (%v)",
+		leaves,
+	)
 }
