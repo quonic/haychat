@@ -991,32 +991,51 @@ testVideoRepairOverARoundTrip :: proc(t: ^testing.T) {
 	}
 }
 
-// What server/video_relay_cache.odin keeps of full fragments: 512 KiB of them.
+// How many full fragments the relay keeps of a stream with this target, whatever their age: 512 KiB
+// for every begun 512 KiB of 700 ms at the target, 4 MiB at most (videoRelayStreamCachesFor in
+// server/video_relay_cache.odin). Until #284 it was 512 KiB for every stream.
 @(private = "file")
-SIMULATED_RELAY_KEEPS :: 512 * 1024 / common.SERVER_VIDEO_FRAGMENT_MAX_SIZE
+SIMULATED_RELAY_CACHE_BYTES :: 512 * 1024
+@(private = "file")
+simulatedRelayKeeps :: proc(kbps: int) -> int {
+	bytes := kbps * 1000 / 8 * 700 / 1000
+	caches := clamp((bytes + SIMULATED_RELAY_CACHE_BYTES - 1) / SIMULATED_RELAY_CACHE_BYTES, 1, 8)
+	return caches * (SIMULATED_RELAY_CACHE_BYTES / common.SERVER_VIDEO_FRAGMENT_MAX_SIZE)
+}
 
 // Repairs work up to the 50 Mbit/s an admin may allow a stream, with frames and keyframes many
-// times the default's: the frames that wait for one always fit the store, so its limit, which is
-// there for a sender that means harm, changes nothing. With HAYCHAT_VIDEO_REPAIR_TABLE=1 the test
-// logs a minute of each, also with a relay that keeps only what the real one does.
+// times the default's: the relay keeps enough of them, and the frames that wait for one always fit
+// the receiver's store, so its limit, which is there for a sender that means harm, changes nothing.
+// With HAYCHAT_VIDEO_REPAIR_TABLE=1 the test logs a minute of each, also with a relay that keeps
+// every fragment for 300 ms and with one that keeps 512 KiB.
 @(test)
 testVideoRepairAtHighBitrates :: proc(t: ^testing.T) {
 	_, table := os.lookup_env("HAYCHAT_VIDEO_REPAIR_TABLE", context.temp_allocator)
-	// The base layer has 40 % of the bits, as the encoder is told, except in the second: a stream
-	// whose base-layer frames alone are large. A keyframe takes up to 9 times the average frame.
-	streams := [?]VideoSimulatedStream {
-		{"1080p30, 3 Mbit/s (default)", 30, {16, 11, 7}, 94},
-		{"1440p30, 8 Mbit/s, large base", 30, {80, 16, 8}, 250},
-		{"1440p30, 20 Mbit/s", 30, {109, 72, 48}, 625},
-		{"1440p60, 40 Mbit/s", 60, {109, 72, 48}, 625},
-		{"2160p60, 50 Mbit/s", 60, {136, 90, 60}, 782},
-		{"2160p30, 50 Mbit/s", 30, {272, 180, 121}, common.VIDEO_FRAME_FRAGMENTS_MAX},
+	// The keyframes are the largest that testVideoKeyframeSizes measured, at 50 Mbit/s the largest
+	// that is ever sent. The base layer has 40 % of the bits, as the encoder is told, except in the
+	// second: a stream whose base-layer frames alone are large.
+	Case :: struct {
+		stream: VideoSimulatedStream,
+		kbps:   int,
 	}
-	for stream in streams {
+	cases := [?]Case {
+		{{"screen 1080p30", 30, {16, 11, 7}, 105}, 3000},
+		{{"screen 1440p30, large base", 30, {80, 16, 8}, 307}, 8000},
+		{{"camera 1440p30", 30, {109, 72, 48}, 120}, 20000},
+		{{"screen 1440p30", 30, {109, 72, 48}, 567}, 20000},
+		{{"screen 1440p60", 60, {55, 36, 24}, 821}, 20000},
+		{{"screen 2160p30", 30, {272, 180, 121}, common.VIDEO_FRAME_FRAGMENTS_MAX}, 50000},
+		{{"screen 2160p60", 60, {136, 90, 60}, common.VIDEO_FRAME_FRAGMENTS_MAX}, 50000},
+	}
+	fixed := SIMULATED_RELAY_CACHE_BYTES / common.SERVER_VIDEO_FRAGMENT_MAX_SIZE
+	assert(simulatedRelayKeeps(3000) == fixed, "expected the default's cache as before")
+	for testCase in cases {
+		stream := testCase.stream
+		sized := simulatedRelayKeeps(testCase.kbps)
 		for rttMS in ([3]i64{50, 100, 200}) {
 			for loss in ([2]f64{0.01, 0.05}) {
-				for relayKeeps in ([2]int{0, SIMULATED_RELAY_KEEPS}) {
-					if !table && (relayKeeps > 0 || rttMS == 100) {
+				for relayKeeps in ([3]int{sized, 0, fixed}) {
+					if !table && (relayKeeps != sized || rttMS == 100) {
 						continue
 					}
 					simulation := VideoSimulation {
@@ -1033,11 +1052,12 @@ testVideoRepairAtHighBitrates :: proc(t: ^testing.T) {
 					fps := f64(simulation.decoded) / f64(simulation.seconds)
 					if table {
 						log.infof(
-							"| %s | %d ms | %.0f %% | %s | %.1f, %d | %d |",
+							"| %s, %d Mbit/s | %d ms, %.0f %% | %d fragments | %.1f, %d | %d |",
 							stream.name,
+							testCase.kbps / 1000,
 							rttMS,
 							loss * 100,
-							"300 ms" if relayKeeps == 0 else "and 512 KiB",
+							relayKeeps,
 							fps,
 							simulation.keyframes,
 							simulation.mostHeld,
@@ -1054,7 +1074,7 @@ testVideoRepairAtHighBitrates :: proc(t: ^testing.T) {
 						),
 					)
 					assert(
-						rttMS != 50 || relayKeeps > 0 || fps >= f64(stream.fps) * 0.9,
+						rttMS != 50 || relayKeeps != sized || fps >= f64(stream.fps) * 0.9,
 						fmt.tprintf("%s, %v loss: got only %.1f fps", stream.name, loss, fps),
 					)
 				}
