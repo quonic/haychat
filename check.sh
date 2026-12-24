@@ -63,6 +63,22 @@ deploy/release-artifacts.sh --check-licences
 echo "==> odin check server"
 odin check server
 
+# A test that needs PostgreSQL passes without it, so one that is missing from the list in
+# dev/live-proof.sh runs nowhere and nobody notices.
+echo "==> dev/live-proof.sh runs every PostgreSQL test"
+sql_tests_asking=$(awk '
+	/^[[:alnum:]_]+ :: proc/ { name = $1 }
+	/^[[:space:]]*\/\// || /^DATABASE_SQL_TEST_ENV ::/ { next }
+	/DATABASE_SQL_TEST_ENV/ { print "server." name }' server/*_test.odin | LC_ALL=C sort -u)
+sql_tests_listed=$(grep -E '^SQL_(FAILURE_TEST|TESTS)\+?=' dev/live-proof.sh |
+	grep -oE 'server\.[[:alnum:]_]+' | LC_ALL=C sort -u)
+if [[ -z "$sql_tests_asking" || "$sql_tests_asking" != "$sql_tests_listed" ]]; then
+	echo "SQL_TESTS in dev/live-proof.sh is not the tests that ask for DATABASE_SQL_TEST_ENV:" >&2
+	echo "(first column: asks and is not listed; second: listed and does not ask)" >&2
+	LC_ALL=C comm -3 <(echo "$sql_tests_asking") <(echo "$sql_tests_listed") >&2
+	exit 1
+fi
+
 # The test hooks (HAYCHAT_TEST_*, such as the server's sweep trigger, #144) exist only in the
 # builds the tests and proofs make: no release build file turns one on, and a server built
 # without a define, as they build it, has none in it. The proofs check their plain clients.
@@ -204,6 +220,11 @@ odin check dev/tools/wasapi-probe -target:windows_amd64 -vet -strict-style
 
 echo "==> odin test dev/tools/wasapi-probe"
 odin test dev/tools/wasapi-probe "${test_flags[@]}" -vet -strict-style
+
+# The trial of a lock-down for the picture decoder on Windows (#142, I0): Windows only as well.
+echo "==> odin check dev/tools/picture-lockdown-trial (windows_amd64)"
+odin check dev/tools/picture-lockdown-trial/launcher -target:windows_amd64 -vet -strict-style
+odin check dev/tools/picture-lockdown-trial/decoder -target:windows_amd64 -vet -strict-style
 
 # Router and database tests share process-wide state, so the server suite runs serially.
 echo "==> odin test server"
