@@ -312,7 +312,9 @@ n_sees_b=$(fetch_keys n "$bob_id")
 start=$(lines n)
 expect_ok n room-log "$room_id"
 log=$(room_log n 3 "$start")
-[[ "$log" == *"\"members\":[$alice_id,$bob_id,$carol_id],"* ]] ||
+# The log lists members by ID, and the three signed up in any order.
+members=$(printf '%s\n' "$alice_id" "$bob_id" "$carol_id" | sort -n | paste -sd,)
+[[ "$log" == *"\"members\":[$members],"* ]] ||
 	fail "the restored client's room log has other members: $log"
 opened_history n dm-history "$bob_id" direct "backup-dm-one-$run_tag" "backup-dm-two-$run_tag"
 opened_history n history "$room_id" room "backup-room-one-$run_tag" \
