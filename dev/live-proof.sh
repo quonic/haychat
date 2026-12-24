@@ -37,7 +37,8 @@ set -euo pipefail
 #                   encrypted room steps, and (protocol 32) a ban that removes the account from
 #                   its encrypted rooms, which it does not read again after an unban, and
 #                   (protocol 43) a sign-in that compares key digests and fetches only what
-#                   changed, and accounts that have to update
+#                   changed, and accounts that have to update, and (protocol 49) messages, an edit
+#                   and a room key sealed to a contact's old key, refused and sealed again
 #   --key-backup    only the key backup proof (dev/key-backup-proof.sh, #84): an export, an
 #                   empty profile that restores it and signs in as the same account with the
 #                   same pins, verified flags and room log and opens its old encrypted
@@ -237,6 +238,11 @@ SQL_TESTS+=,server.testBannedActorsAgainstPostgreSQL
 SQL_TESTS+=,server.testBannedTargetsKeepTheirRolesAgainstPostgreSQL
 SQL_TESTS+=,server.testAdminKeyClaimIsLoggedAgainstPostgreSQL
 SQL_TESTS+=,server.testModeratorBanRemovesFromEncryptedRoomsAgainstPostgreSQL
+SQL_TESTS+=,server.testEncryptionKeyNamesAreTheClientsOnesAgainstPostgreSQL
+SQL_TESTS+=,server.testOutdatedWrapsAreRefusedByNameAgainstPostgreSQL
+SQL_TESTS+=,server.testStoredDirectMessagesNeedNamedKeysAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomKeyEnvelopeOpensForEveryMemberAgainstPostgreSQL
+SQL_TESTS+=,server.testNamedKeysMigrationUpgradesVersion25AgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false
