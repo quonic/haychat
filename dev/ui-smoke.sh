@@ -59,7 +59,9 @@ set -euo pipefail
 #      him alone with "1 of N accounts", sees nobody left with the Admins filter on top, and
 #      clears the filter.
 #  12. roles (protocol 23): in Server settings → Admin alice clicks "New role…", names the
-#      role, ticks Create invites and creates it; SQL must find the role with that permission.
+#      role, ticks Create invites and Manage messages (protocol 45, #154) and creates it; SQL
+#      must find the role with those permissions. After step 13 she opens #general's Permissions
+#      page and gives another role Manage messages there; Everyone's cell for it does nothing.
 #  13. registration (protocol 25): before the window opens, headless erin asks to sign up with
 #      an operator's code (deploy/sql/create-invite.sql) while the server is briefly in
 #      Invite + approval mode, so her request waits. alice's sidebar gear shows the approver
@@ -86,6 +88,10 @@ set -euo pipefail
 #      Retry (#140): she attaches a file that does not exist yet, whose chip fails and offers
 #      Retry; the script creates it, bob says so in #general, and Retry uploads it. bob must
 #      get it with the right hash.
+#      Photos (#287): she attaches a photo, whose chip says that its details were removed, and
+#      a damaged one, whose chip asks first; she attaches that one as it is and sends both. bob
+#      must get the cleaned photo and the damaged one byte for byte. Then she turns the setting
+#      off in Settings → Files, sees the photo's chip without the note, and turns it on again.
 #      A queued direct message with a file (#136): `hold-keys on` keeps gail's encryption key
 #      from alice, who has never talked to her. alice attaches a file and sends it, and then a
 #      second message: both wait as "Waiting to send: …". `hold-keys off` lets the key in, and
@@ -125,6 +131,11 @@ set -euo pipefail
 #      starting the client on it again exits at once with code 0, and the first window says it
 #      was asked to come to the front. With a headless client on the profile nobody answers:
 #      the second start gives up after a few seconds with the error and code 1.
+#  19. moderation (protocol 45, #154): a window of carol's, who is no admin. bob's message in
+#      #general offers her no Delete message… until alice's account gives her the role from step
+#      13: the entry appears in the menu she has open. She deletes bob's message, which goes from
+#      her transcript (bob prints its tombstone with removedByServer true), sees no entry on an
+#      admin's message, and loses it from an open menu when the role goes.
 #
 # Under --all the server holds every earlier proof's accounts, so the Admin section is several
 # screens long: the script reaches each control with `scroll-until`, never by a fixed scroll.
@@ -158,11 +169,14 @@ declare -A client_fd=()
 gui_pid=""
 watched_pid=""
 
+# The client whose window runs: alice until step 19, then carol.
+gui_name=alice
+
 print_gui_output() {
-	echo "---- GUI alice stdout ----" >&2
-	cat "$work_dir/alice.out" >&2 || true
-	echo "---- GUI alice stderr ----" >&2
-	cat "$work_dir/alice.err" >&2 || true
+	echo "---- GUI $gui_name stdout ----" >&2
+	cat "$work_dir/$gui_name.out" >&2 || true
+	echo "---- GUI $gui_name stderr ----" >&2
+	cat "$work_dir/$gui_name.err" >&2 || true
 	echo "---- end GUI output ----" >&2
 }
 
@@ -180,7 +194,7 @@ on_exit() {
 	fi
 	if [[ $status -ne 0 ]]; then
 		print_client_output
-		if [[ -f "$work_dir/alice.out" ]]; then
+		if [[ -f "$work_dir/$gui_name.out" ]]; then
 			print_gui_output
 		fi
 	fi
@@ -232,6 +246,11 @@ alice_saved="$work_dir/alice-saved-$run_tag.bin"
 # The file Retry finds (created only once its chip failed), and the one that waits for a key.
 late_file_name="ui-late-$run_tag.bin"
 late_file="$work_dir/$late_file_name"
+photo_dir="$repo_dir/client/picture/testdata"
+photo_file="$photo_dir/photo.jpg"
+photo_message="two photos $run_tag"
+damaged_photo="$work_dir/ui-damaged-$run_tag.jpg"
+head -c 2000 "$photo_file" >"$damaged_photo"
 late_ready="ui smoke the file is there $run_tag"
 late_message="ui smoke retried file $run_tag"
 nickname_gail="ui-gail-$run_tag"
@@ -255,6 +274,11 @@ dm_edited="ui smoke dm edited $run_tag"
 history_edits=20
 history_text="ui smoke history $run_tag version"
 kept_draft="ui smoke draft kept $run_tag"
+# Step 19's messages in #general, and the role alice gives Manage messages there.
+moderated_message="ui smoke bob spams $run_tag"
+kept_message="ui smoke bob stays $run_tag"
+admin_message="ui smoke admin says $run_tag"
+mods_role="ui-mods-$run_tag"
 # Step 16's streams-per-room limit: the server's, and the one alice saves for a moment.
 video_limit_original=""
 video_limit=""
@@ -326,6 +350,20 @@ if ! gail_connected=$(wait_for_line gail '{"event":"connected",' 0); then
 fi
 [[ "$gail_connected" =~ \"userID\":([0-9]+), ]] || fail "gail's connected event has no userID"
 user_gail=${BASH_REMATCH[1]}
+
+# carol's account, whose window opens after alice's (step 19), and the role she is given then: it
+# exists before the windows open so that its ID can go into alice's script.
+nickname_carol="ui-carol-$run_tag"
+start_client carol-setup "$nickname_carol" carol
+if ! carol_connected=$(wait_for_line carol-setup '{"event":"connected",' 0); then
+	fail "carol could not connect"
+fi
+[[ "$carol_connected" =~ \"userID\":([0-9]+), ]] || fail "carol's connected event has no userID"
+user_carol=${BASH_REMATCH[1]}
+stop_client carol-setup
+mods_role_id=$(run_sql "INSERT INTO server_roles (name, permissions) VALUES ('$mods_role', 0)
+	RETURNING id")
+[[ "$mods_role_id" =~ ^[0-9]+$ ]] || fail "the role $mods_role has no ID: '$mods_role_id'"
 
 # erin's sign-up request waits for alice's approval in the window, so its ID can go into the
 # script. The server is in Invite + approval mode only while she asks.
@@ -662,7 +700,8 @@ assert-text "0 of $account_count accounts"
 screenshot $screenshot_dir/38c-members-no-match.bmp
 click-id admin-members-clear 1
 wait-text "$account_count of $account_count accounts" 5000
-# Roles (protocol 23): a new role with Create invites from Server settings → Admin → Roles.
+# Roles (protocol 23): a new role with Create invites and (protocol 45) Manage messages from
+# Server settings → Admin → Roles.
 scroll-until "New role…" 760 400 2 30000
 click-id admin-role-new 1
 scroll-until "Room keepers" 760 400 2 10000
@@ -670,6 +709,10 @@ click-id admin-role-name 1 0
 type "$gui_role"
 scroll-until "Create invites" 760 400 2 10000
 click-id admin-role-permission 1 0 2
+scroll-until "Manage messages" 760 400 2 10000
+click-id admin-role-permission 1 0 9
+# What the permission lets the role do, under its checkbox.
+scroll-until "Delete other people's messages in their rooms, except an admin's." 760 400 2 10000
 scroll-until "Create" 760 400 2 10000
 screenshot $screenshot_dir/39-role-form.bmp
 click-id admin-role-save 1 0
@@ -716,6 +759,24 @@ screenshot $screenshot_dir/44b-requests-all.bmp
 scroll-until "Approved" 760 400 1 10000
 assert-text "$nickname_erin"
 click-id server-settings-close 1
+# Manage messages (protocol 45, #154) in #general for a role, on the room's Permissions page.
+# Everyone cannot have it (permission bit 7 of role 0): that click does nothing, or the server
+# would refuse the save.
+right-click "# general"
+click "Edit room…"
+wait-text "Permissions…" 5000
+click "Permissions…"
+wait-text "Permissions of #general" 5000
+wait-text "Everyone" 10000
+click-id room-permission 0 7
+scroll-until "$mods_role" 760 400 2 10000
+click-id room-permission $mods_role_id 7
+wait 300
+screenshot $screenshot_dir/44c-manage-messages.bmp
+scroll-until "Save" 760 400 2 10000
+click-id room-permissions-save
+scroll-until "Saved the room's permissions." 760 400 -2 10000
+screenshot $screenshot_dir/44d-manage-messages-saved.bmp
 # Attachments (F4). The native dialogs cannot be driven: attach-file adds a file as if it was
 # picked, save-path answers the next Save…; drop-file drops one on the window
 # (SDL_EVENT_DROP_FILE). Chip indexes count from 0 in the order added.
@@ -753,6 +814,38 @@ click-id room-send 1 1
 wait-text "$late_message" 10000
 wait-text "$late_file_name" 10000
 screenshot $screenshot_dir/47c-retried-file.bmp
+# Photos (#287): one goes without its details and its chip says so; a damaged one waits until
+# she attaches it as it is. The composer sends both. Then the setting, off and on again.
+attach-file $photo_file
+wait-text "1.4 KB · details removed" 30000
+attach-file $damaged_photo
+wait-text "Not cleaned" 30000
+wait-text "Details could not be removed from a photo: attach it as it is, or remove it" 5000
+screenshot $screenshot_dir/47d-photo-chips.bmp
+click-id room-file-chip-retry 1 1 1
+wait-gone "Not cleaned" 5000
+wait-gone "Waiting for 1 upload to finish…" 30000
+click "Message #general (Enter to send, Shift+Enter for newline)"
+type "$photo_message"
+screenshot $screenshot_dir/47e-photos-ready.bmp
+click-id room-send 1 1
+wait-gone "1.4 KB · details removed" 10000
+wait-text "$photo_message" 10000
+click-id rail-settings
+click-id settings-tab 4
+wait-text "Remove location and camera details from photos" 5000
+screenshot $screenshot_dir/47f-files-settings.bmp
+click-id settings-photo-details
+click-id rail-settings
+attach-file $photo_file
+wait-text "3.0 KB" 30000
+screenshot $screenshot_dir/47g-photo-kept-whole.bmp
+click-id room-file-chip-remove 1 1 0
+click-id rail-settings
+click-id settings-tab 4
+click-id settings-photo-details
+screenshot $screenshot_dir/47h-files-settings-on.bmp
+click-id rail-settings
 # bob saves it, then sends alice an encrypted file in their conversation.
 click-id dm-conversation 1 $user_bob
 wait-text "$bob_file_name" 120000
@@ -1095,14 +1188,53 @@ screenshot $screenshot_dir/84-first-run-direct.bmp
 quit
 EOF
 
-# The screenshots the run must write, taken from the GUI script itself so the final check
-# cannot drift from it. Any left in a reused HAYCHAT_UI_SCREENSHOT_DIR are removed first, so
+# carol's window (step 19). The menu is rebuilt every frame, so Delete message… comes and goes in
+# the open one as alice's account assigns and removes the role, once 85 and 89 are taken.
+carol_script="$work_dir/carol.uis"
+cat >"$carol_script" <<EOF
+# Generated by dev/ui-smoke.sh for run $run_tag.
+wait-text "# general" 15000
+click "# general"
+wait-text "$moderated_message" 30000
+wait-text "$admin_message" 30000
+wait-text "$kept_message" 30000
+right-click "$moderated_message"
+wait-text "Copy message" 5000
+wait-gone "Delete message…" 1000
+screenshot $screenshot_dir/85-member-menu.bmp
+wait-text "Delete message…" 60000
+screenshot $screenshot_dir/86-moderator-menu.bmp
+click "Delete message…"
+wait-text "Delete message" 5000
+screenshot $screenshot_dir/87-moderator-confirm.bmp
+click-id message-delete-confirm 1
+wait-gone "$moderated_message" 10000
+assert-text "Removed by the server"
+screenshot $screenshot_dir/88-moderator-deleted.bmp
+right-click "$admin_message"
+wait-text "Copy message" 5000
+wait-gone "Delete message…" 1000
+key Escape
+wait-gone "Copy message" 5000
+right-click "$kept_message"
+wait-text "Delete message…" 5000
+screenshot $screenshot_dir/89-moderator-menu-again.bmp
+wait-gone "Delete message…" 60000
+assert-text "Copy message"
+screenshot $screenshot_dir/90-role-gone-menu.bmp
+key Escape
+assert-text "$kept_message"
+quit
+EOF
+
+# The screenshots the run must write, taken from the GUI scripts themselves so the final check
+# cannot drift from them. Any left in a reused HAYCHAT_UI_SCREENSHOT_DIR are removed first, so
 # a shot this run failed to write is reported as missing.
 expected_shots=()
 while IFS= read -r line; do
 	[[ "$line" == "screenshot "* ]] || continue
 	expected_shots+=("${line#screenshot }")
-done < <(cat -- "$script" "$restore_script")
+done < <(cat -- "$script" "$restore_script" "$carol_script")
 [[ ${#expected_shots[@]} -gt 0 ]] || fail "the GUI script takes no screenshots"
 rm -f -- "${expected_shots[@]}"
 
@@ -1225,15 +1357,15 @@ echo "    bob< $reconnected"
 expect_ok bob wait room_list 5000
 expect_ok bob voice-join 1
 
-# wait_for_shot NAME: waits (up to 4 minutes) until alice's window took screenshot NAME.
+# wait_for_shot NAME: waits (up to 4 minutes) until the open window took screenshot NAME.
 wait_for_shot() {
 	local shot="\"file\":\"$screenshot_dir/$1\"" attempt
 	for ((attempt = 0; attempt < 1200; attempt++)); do
-		grep -Fq -- "$shot" "$work_dir/alice.out" && return 0
-		kill -0 "$gui_pid" 2>/dev/null || fail "alice's window exited before $1"
+		grep -Fq -- "$shot" "$work_dir/$gui_name.out" && return 0
+		kill -0 "$gui_pid" 2>/dev/null || fail "$gui_name's window exited before $1"
 		sleep 0.2
 	done
-	fail "alice's window never took $1"
+	fail "$gui_name's window never took $1"
 }
 
 echo "==> [ui] alice sends a file to #general from the window; bob saves it and checks it"
@@ -1269,6 +1401,17 @@ late_pattern+="\"$late_file_name\".*\"content\":\"$late_message\"\\}\$"
 late_line=$(wait_for_match bob "$late_pattern" "$reconnect_start") ||
 	fail "[files] bob did not receive the file alice retried"
 echo "    bob< $late_line"
+
+echo "==> [ui] alice's photo arrives without its details, the damaged one as it is (#287)"
+wait_for_shot 47h-files-settings-on.bmp
+photo_line=$(wait_for_match bob \
+	"^\\{\"event\":\"room_chat\",.*\"content\":\"$photo_message\"\\}\$" "$reconnect_start") ||
+	fail "[files] bob did not receive alice's photos"
+echo "    bob< $photo_line"
+clean_sha=$(sha256sum "$photo_dir/photo.clean.jpg" | cut -d' ' -f1)
+damaged_sha=$(sha256sum "$damaged_photo" | cut -d' ' -f1)
+[[ "$photo_line" == *"\"sha256\":\"$clean_sha\""*"\"sha256\":\"$damaged_sha\""* ]] ||
+	fail "[files] expected the cleaned photo and the damaged one as it is"
 
 echo "==> [ui] bob sends alice an encrypted file; she saves it through its card"
 upload_start=$(wc -l <"$work_dir/bob.out")
@@ -1428,10 +1571,17 @@ sealed_rows=$(run_sql "SELECT count(*) || ':' ||
 [[ "$sealed_rows" == "1:1:0" ]] ||
 	fail "[e2ee] alice's room message is not one sealed row without its text: $sealed_rows"
 
-echo "==> [ui] alice created a role with Create invites on the Roles page"
+echo "==> [ui] alice created a role with Create invites and Manage messages on the Roles page"
 role_bits=$(run_sql "SELECT permissions FROM server_roles WHERE name = '$gui_role'")
-[[ "$role_bits" == 4 ]] ||
-	fail "[roles] the role $gui_role does not hold only Create invites (bit 4): '$role_bits'"
+[[ "$role_bits" == 516 ]] ||
+	fail "[roles] $gui_role does not hold Create invites and Manage messages (516): '$role_bits'"
+
+echo "==> [ui] alice gave a role Manage messages in #general, and not everyone (#154)"
+grant_bits=$(run_sql "SELECT p.permissions || ':' || (r.everyone_permissions & 128)
+	FROM room_role_permissions p JOIN rooms r ON r.id = p.room_id
+	WHERE p.room_id = 1 AND p.role_id = $mods_role_id")
+[[ "$grant_bits" == "128:0" ]] ||
+	fail "[roles] $mods_role does not hold only Manage messages in #general: '$grant_bits'"
 
 echo "==> [ui] alice switched the registration mode and back; bob saw both"
 mode_pattern="^\\{\"event\":\"registration_mode\",\"serverID\":1,"
@@ -1532,8 +1682,6 @@ draft_pattern="^\\{\"event\":\"room_chat\",.*\"content\":\"$kept_draft\"\\}$"
 expect_bob_event "$draft_pattern" "alice's draft did not survive the edit history (#157)"
 
 stop_client erin
-stop_client alice-watch
-stop_client bob
 stop_client dave
 stop_client gail
 
@@ -1590,6 +1738,40 @@ echo "    with a headless client: status $second_status after $((SECONDS - raise
 [[ -z "$(find "$raise_runtime/haychat" -name 'raise-*')" ]] ||
 	fail "[raise] the second start left its request behind"
 stop_client raise-setup
+
+echo "==> [ui] carol, no admin, deletes bob's message with a role's Manage messages (#154)"
+moderation_start=$(wc -l <"$work_dir/bob.out")
+expect_ok bob send 1 "$moderated_message"
+expect_ok alice-watch send 1 "$admin_message"
+expect_ok bob send 1 "$kept_message"
+gui_name=carol
+SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen} SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-dummy} \
+	SDL_CAMERA_DRIVER=dummy \
+	"$client_bin" --ui-script "$carol_script" \
+	--name "$nickname_carol" --server "$server_address" \
+	--config-dir "$work_dir/profile-carol" --window 1280x800 \
+	>"$work_dir/carol.out" 2>"$work_dir/carol.err" &
+gui_pid=$!
+wait_for_shot 85-member-menu.bmp
+expect_ok alice-watch roles-assign "$user_carol" "$mods_role_id"
+wait_for_shot 89-moderator-menu-again.bmp
+expect_ok alice-watch roles-assign "$user_carol" none
+gui_status=0
+wait "$gui_pid" || gui_status=$?
+gui_pid=""
+sed 's/^/    carol< /' "$work_dir/carol.out"
+[[ $gui_status -eq 0 ]] || fail "carol's GUI script exited with status $gui_status"
+grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' "$work_dir/carol.out" ||
+	fail "carol's GUI script did not report every command as done"
+moderated_line=$(wait_for_match bob "$deleted_pattern$user_bob${tombstone_tail}true\\}$" \
+	"$moderation_start") || fail "[moderation] bob never saw carol's delete of his message"
+echo "    bob< $moderated_line"
+deleted_by=$(run_sql "SELECT count(*) FROM chat_messages
+	WHERE room_id = 1 AND deleted_by_user_id = $user_carol AND delete_signature IS NULL")
+[[ "$deleted_by" == 1 ]] ||
+	fail "[moderation] the server did not store carol's one unsigned delete: '$deleted_by'"
+stop_client alice-watch
+stop_client bob
 
 echo "==> [ui] screenshots written:"
 missing=()

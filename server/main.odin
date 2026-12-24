@@ -149,12 +149,12 @@ PendingDBRequest :: struct {
 	// Removals (protocol 29): the page's cursor, echoed in ServerAdminAttachmentRemovals.
 	attachmentBeforeID:    int,
 	// MessageChange (protocol 30): which statement, the message, a DM's peer, and whether a
-	// room delete is an admin's (no signature). sessionID and targetUserID (the requester) say
+	// room delete is moderation (no signature). sessionID and targetUserID (the requester) say
 	// who asked; roomID names the room.
 	messageChangeAction:   common.DatabaseMessageChangeAction,
 	messageID:             int,
 	messageChangePeerID:   int,
-	messageChangeAdmin:    bool,
+	messageModeration:     bool,
 	// PostChatMessage and PostDirectMessage (protocol 42): the send's own client message ID, for
 	// the refusal that names it. Zero for every other request.
 	clientMessageID:       common.ClientMessageID,

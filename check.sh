@@ -141,9 +141,10 @@ odin test client/webrtcapm "${test_flags[@]}" -vet -strict-style
 echo "==> odin test client/vpx"
 odin test client/vpx "${test_flags[@]}" -vet -strict-style
 
-# Pictures (#142): what the client and the decoder share, the decoders on our own and on hostile
-# files, and the client's side with real processes, which must not get out of the lock-down.
-# Without libwebp or the builds above they would skip; HAYCHAT_REQUIRE_PICTURE_TESTS=0 allows it.
+# Pictures: files read for their size and turn and cleaned of their details (#142, #287), the
+# decoders on our own and on hostile files, and the client's side with real processes, which must
+# not get out of the lock-down. Without libwebp or the builds above they would skip;
+# HAYCHAT_REQUIRE_PICTURE_TESTS=0 allows it.
 export HAYCHAT_REQUIRE_PICTURE_TESTS=${HAYCHAT_REQUIRE_PICTURE_TESTS:-1}
 echo "==> odin test client/picture"
 odin test client/picture "${test_flags[@]}" -vet -strict-style

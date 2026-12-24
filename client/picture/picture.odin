@@ -1,192 +1,181 @@
 package picture
 
-// What the client and the picture decoder (picture-decoder/, a program of its own) agree on
-// (#142, docs/plan/2026-12-24-image-previews.md sections 3 and 4): the limits, the kinds of
-// work and the blocks the two sides send each other over the decoder's standard input and
-// output. header.odin reads a picture's size from the first bytes of its file.
-//
-// The client starts one decoder for each picture (client/picturehost), writes a Request and
-// the file, and reads an Answer and the pixels. The decoder may be under someone else's
-// control by then, so the client believes nothing that Answer_isValid has not checked.
-//
+// Reads the parts a picture file is made of, for PNG, JPEG, GIF and WebP, without decoding it.
+//   - clean.odin leaves out what a photo says about where, when and with what it was taken (#287).
+//   - header.odin reads a picture's size and how it is turned (#142).
+//   - parts.odin has the steps from one part of a file to the next, which both of them take, and
+//     exif.odin the one rule for how a picture is turned.
+//   - blocks.odin is what the client and the picture decoder say to each other, and the limits.
 // Like client/ui, this package must not import HayChat types.
+//
+// The files are chosen by the user but can come from anywhere, so nothing in them is trusted:
+//   - No code indexes a file. Reader_bytes returns the bytes at a place, or that they are not
+//     there, and everything goes through it.
+//   - A length read from a file is compared with what is left before it is added to anything, and
+//     never decides how much memory is allocated.
+//   - Every loop moves forward by at least one byte of the file.
 
-PROGRAM_NAME :: "haychat-picture-decoder"
+import "core:bytes"
 
-// The first four bytes of every block: "HCP" and the version of the blocks. A decoder left
-// over from another HayChat answers with its own version, whatever it was asked. Raise
-// PROTOCOL_VERSION with every change to a block, a value in it or what the decoder does.
-PROTOCOL_VERSION :: 1
-MAGIC :: u32(PROTOCOL_VERSION) << 24 | 'P' << 16 | 'C' << 8 | 'H'
-
-FILE_BYTES_MAX :: 32 << 20
-// Width and height, each: the most a WebP can have.
-SIDE_MAX :: 16_383
-// The largest box the client may ask a picture to be fitted into.
-BOX_SIDE_MAX :: 4096
-// JPEG and lossy WebP: many phones take pictures of 24 megapixels.
-PHOTO_PIXELS_MAX :: 25_000_000
-// PNG, GIF and lossless WebP need more memory for each pixel.
-PIXELS_MAX :: 16_000_000
-PLAYING_PIXELS_MAX :: 4_000_000
-
-// A GIF's picture that asks to be shown for less than this is shown for
-// ANIMATION_DEFAULT_DELAY_MS, as in browsers.
-ANIMATION_MIN_DELAY_MS :: 20
-ANIMATION_DEFAULT_DELAY_MS :: 100
-// Pictures shorter than this are joined with the next one before they are sent: the window
-// changes its GIFs at most that often.
-ANIMATION_BEAT_MS :: 33
-
+// The numbers are on the pipe to the picture decoder (blocks.odin).
 Format :: enum u8 {
-	Unknown = 0,
-	PNG     = 1,
-	JPEG    = 2,
-	GIF     = 3,
-	WebP    = 4,
+	None = 0,
+	PNG  = 1,
+	JPEG = 2,
+	GIF  = 3,
+	WebP = 4,
 }
 Formats :: distinct bit_set[Format;u8]
 
-// The decoder's one argument: it must know its memory limit before it reads anything.
-Mode :: enum u8 {
-	// One picture: the file's only one, or an animation's first.
-	Show,
-	// A GIF's pictures one after the other, for as long as the client reads them.
-	Play,
-	// The lock-down and four built-in pictures, before the first picture (CheckAnswer).
-	Check,
-}
+// How many of a file's first bytes formatOf needs to know every format.
+SIGNATURE_BYTES :: 12
 
-@(rodata)
-MODE_ARGUMENTS := [Mode]cstring {
-	.Show  = "show",
-	.Play  = "play",
-	.Check = "check",
-}
+@(private)
+PNG_SIGNATURE := [8]u8{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}
 
-// The memory a decoder may use beyond what it has mapped when it locks itself down. The
-// kernel enforces it (RLIMIT_AS on Linux).
-@(rodata)
-MODE_MEMORY_BYTES := [Mode]int {
-	.Show  = 256 << 20,
-	.Play  = 96 << 20,
-	.Check = 96 << 20,
-}
-
-// The decoder's exit code when it could not lock itself down.
-EXIT_NOT_LOCKED_DOWN :: 3
-
-// All numbers are little-endian. Request is followed by fileLength bytes, the file.
-Request :: struct #packed {
-	magic:      u32le,
-	boxWidth:   u16le,
-	boxHeight:  u16le,
-	fileLength: u32le,
-}
-#assert(size_of(Request) == 12)
-
-AnswerResult :: enum u8 {
-	// The pixels follow.
-	Shown          = 0,
-	// The decoder cannot read the file.
-	Failed         = 1,
-	// Over a limit above; nothing was decoded.
-	TooLarge       = 2,
-	// Not one of the four formats, or a kind of JPEG nobody uses.
-	NotAPicture    = 3,
-	// A WebP picture, and libwebp is not installed.
-	MissingLibrary = 4,
-}
-
-// For Shown, width * height * 4 bytes follow: red, green, blue and alpha, the alpha not
-// multiplied in. For Mode.Play a Frame and as many bytes follow for each picture instead.
-Answer :: struct #packed {
-	magic:      u32le,
-	result:     u8, // AnswerResult
-	format:     u8, // Format
-	// 1 when Mode.Play can play the file.
-	animated:   u8,
-	// The picture's own size, after its EXIF orientation is applied.
-	realWidth:  u16le,
-	realHeight: u16le,
-	// The size it was shrunk to, inside the request's box.
-	width:      u16le,
-	height:     u16le,
-}
-#assert(size_of(Answer) == 15)
-
-Frame :: struct #packed {
-	delayMS: u16le,
-}
-#assert(size_of(Frame) == 2)
-
-// What a decoder that locked itself down reached all the same.
-Escape :: enum u8 {
-	OpenedFile   = 0,
-	OpenedSocket = 1,
-}
-Escapes :: distinct bit_set[Escape;u8]
-
-// Mode.Check's answer; there is no request.
-CheckAnswer :: struct #packed {
-	magic:       u32le,
-	escapes:     Escapes, // must be empty
-	decoded:     Formats, // the built-in pictures that came out right
-	// WebPGetDecoderVersion, such as 0x010600; 0 without libwebp.
-	webpVersion: u32le,
-}
-#assert(size_of(CheckAnswer) == 10)
-
-Request_isValid :: proc(request: Request) -> bool {
-	return(
-		u32(request.magic) == MAGIC &&
-		request.boxWidth >= 1 &&
-		request.boxWidth <= BOX_SIDE_MAX &&
-		request.boxHeight >= 1 &&
-		request.boxHeight <= BOX_SIDE_MAX &&
-		request.fileLength >= 1 &&
-		request.fileLength <= FILE_BYTES_MAX \
-	)
-}
-
-// Whether the client may believe an answer to a request with this box. The caller has looked
-// at the magic number (magicIsOfOtherVersion). Only for a valid Shown answer may it read
-// width * height * 4 bytes of pixels.
-Answer_isValid :: proc(answer: Answer, boxWidth, boxHeight: int) -> bool {
-	if u32(answer.magic) != MAGIC || answer.result > u8(max(AnswerResult)) {
-		return false
+// The format of the file that begins with head, whatever its name says.
+formatOf :: proc(head: []u8) -> Format {
+	switch {
+	case bytes.has_prefix(head, PNG_SIGNATURE[:]):
+		return .PNG
+	case bytes.has_prefix(head, []u8{0xFF, 0xD8, 0xFF}):
+		return .JPEG
+	case hasText(head, "GIF87a"), hasText(head, "GIF89a"):
+		return .GIF
+	case hasText(head, "RIFF") && len(head) >= 12 && string(head[8:12]) == "WEBP":
+		return .WebP
 	}
-	if answer.format > u8(max(Format)) || answer.animated > 1 {
-		return false
-	}
-	if AnswerResult(answer.result) != .Shown {
+	return .None
+}
+
+// Where a file's bytes come from. readAt fills the whole buffer or returns false.
+Source :: struct {
+	size:   u64,
+	data:   rawptr,
+	readAt: proc(data: rawptr, buffer: []u8, offset: u64) -> bool,
+}
+
+// A source over bytes in memory. file must outlive it.
+sourceFromBytes :: proc(file: ^[]u8) -> Source {
+	readAt :: proc(data: rawptr, buffer: []u8, offset: u64) -> bool {
+		file := (^[]u8)(data)^
+		if offset > u64(len(file)) || u64(len(buffer)) > u64(len(file)) - offset {
+			return false
+		}
+		copy(buffer, file[int(offset):])
 		return true
 	}
-	return(
-		answer.realWidth >= 1 &&
-		answer.realWidth <= SIDE_MAX &&
-		answer.realHeight >= 1 &&
-		answer.realHeight <= SIDE_MAX &&
-		answer.width >= 1 &&
-		int(answer.width) <= boxWidth &&
-		answer.height >= 1 &&
-		int(answer.height) <= boxHeight \
-	)
+	return Source{size = u64(len(file)), data = file, readAt = readAt}
 }
 
-// A block from a decoder that belongs to another HayChat, as after an update while the
-// client was running.
-magicIsOfOtherVersion :: proc(magic: u32le) -> bool {
-	return u32(magic) & 0xff_ffff == MAGIC & 0xff_ffff && u32(magic) != MAGIC
+// The most Reader_bytes returns at once.
+@(private)
+READER_WINDOW_BYTES :: 64 * 1024
+
+@(private)
+Reader :: struct {
+	source: Source,
+	window: []u8, // owned
+	start:  u64, // where window begins in the file
+	length: int, // how much of window is filled
+	failed: bool, // the source could not be read, as opposed to a file that ends early
 }
 
-// The size a picture is shrunk to so that it fits the box. It never grows.
-fitInBox :: proc(width, height, boxWidth, boxHeight: int) -> (fitWidth, fitHeight: int) {
-	if width <= boxWidth && height <= boxHeight {
-		return width, height
+@(private)
+Reader_init :: proc(reader: ^Reader, source: Source, allocator := context.allocator) {
+	reader^ = Reader {
+		source = source,
+		window = make([]u8, READER_WINDOW_BYTES, allocator),
 	}
-	if width * boxHeight > height * boxWidth {
-		return boxWidth, max(1, height * boxWidth / width)
+}
+
+// A reader of a file that is in memory already: the file is the window. Nothing to free.
+@(private)
+readerOfBytes :: proc(file: []u8) -> Reader {
+	return Reader{source = {size = u64(len(file))}, window = file, length = len(file)}
+}
+
+@(private)
+Reader_deinit :: proc(reader: ^Reader, allocator := context.allocator) {
+	delete(reader.window, allocator)
+	reader^ = {}
+}
+
+// The count bytes at offset, or false when the file does not have them. They are valid until the
+// next call.
+@(private)
+Reader_bytes :: proc(reader: ^Reader, offset: u64, count: int) -> (found: []u8, ok: bool) {
+	size := reader.source.size
+	if reader.failed ||
+	   count < 0 ||
+	   count > len(reader.window) ||
+	   offset > size ||
+	   u64(count) > size - offset {
+		return nil, false
 	}
-	return max(1, width * boxHeight / height), boxHeight
+	if offset < reader.start || offset - reader.start + u64(count) > u64(reader.length) {
+		length := int(min(u64(len(reader.window)), size - offset))
+		reader.start = offset
+		reader.length = 0
+		if !reader.source.readAt(reader.source.data, reader.window[:length], offset) {
+			reader.failed = true
+			return nil, false
+		}
+		reader.length = length
+	}
+	first := int(offset - reader.start)
+	return reader.window[first:first + count], true
+}
+
+// The bytes from offset on, as many as are at hand but at least one, or false at the file's end.
+@(private)
+Reader_some :: proc(reader: ^Reader, offset: u64) -> (found: []u8, ok: bool) {
+	_ = Reader_bytes(reader, offset, 1) or_return
+	return reader.window[int(offset - reader.start):reader.length], true
+}
+
+@(private)
+hasText :: proc(data: []u8, text: string) -> bool {
+	return len(data) >= len(text) && string(data[:len(text)]) == text
+}
+
+@(private)
+bigU16 :: proc(data: []u8) -> u16 {
+	return u16(data[0]) << 8 | u16(data[1])
+}
+
+@(private)
+bigU32 :: proc(data: []u8) -> u32 {
+	return u32(data[0]) << 24 | u32(data[1]) << 16 | u32(data[2]) << 8 | u32(data[3])
+}
+
+@(private)
+littleU16 :: proc(data: []u8) -> u16 {
+	return u16(data[1]) << 8 | u16(data[0])
+}
+
+@(private)
+littleU24 :: proc(data: []u8) -> u32 {
+	return u32(data[2]) << 16 | u32(data[1]) << 8 | u32(data[0])
+}
+
+@(private)
+littleU32 :: proc(data: []u8) -> u32 {
+	return u32(data[3]) << 24 | u32(data[2]) << 16 | u32(data[1]) << 8 | u32(data[0])
+}
+
+@(private)
+putBigU32 :: proc(data: []u8, value: u32) {
+	data[0] = u8(value >> 24)
+	data[1] = u8(value >> 16)
+	data[2] = u8(value >> 8)
+	data[3] = u8(value)
+}
+
+@(private)
+putLittleU32 :: proc(data: []u8, value: u32) {
+	data[0] = u8(value)
+	data[1] = u8(value >> 8)
+	data[2] = u8(value >> 16)
+	data[3] = u8(value >> 24)
 }

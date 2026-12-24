@@ -31,8 +31,8 @@ import "core:strings"
 // - a copy of an edit (the same client message ID as the version shown, an earlier edit in the
 //   list, or the message itself; for a room also the same chain position) is a replay: Failed.
 // - a tombstone always hides the content (D6). It reads "Message deleted" when its signature
-//   verifies against the author's pin, and "Removed by the server" otherwise: an admin's
-//   moderation, a missing signature or one that does not verify.
+//   verifies against the author's pin, and "Removed by the server" otherwise: a moderator's
+//   delete, a missing signature or one that does not verify.
 // - the cached edit list (ClientFetchMessageEdits, fetched once per session on demand) is
 //   checked edit by edit the same way; a sealed edit's opened text replaces its (empty)
 //   content in the list.
@@ -50,7 +50,7 @@ MESSAGE_REMOVED_BY_SERVER_TEXT :: "Removed by the server"
 MESSAGE_EDIT_NOT_OPENED_MESSAGE :: "That message could not be opened, so it cannot be edited"
 MESSAGE_EDIT_NOT_OWN_MESSAGE :: "You can only edit your own messages"
 MESSAGE_DELETE_NOT_OWN_MESSAGE :: "You can only delete your own messages"
-MESSAGE_DELETE_ADMIN_ONLY_MESSAGE :: "Only admins can delete other people's messages"
+MESSAGE_DELETE_NOT_MODERATOR_MESSAGE :: "You may not delete other people's messages in this room"
 MESSAGE_NOT_LOADED_MESSAGE :: "That message is not loaded"
 MESSAGE_ALREADY_DELETED_TEXT :: "That message was deleted"
 
@@ -1395,8 +1395,9 @@ State_directSendEdit :: proc(
 }
 
 // Deletes room message messageID: the author's signed delete (encrypted rooms too), or with
-// asAdmin an admin's unsigned moderation delete (D5). checkRights false (the harness) sends what
-// the server must refuse. "" on success, else why.
+// asAdmin the unsigned moderation delete (D5) of an admin or, since protocol 45 (#154), of an
+// account that may moderate the room's messages (State_moderatesRoomMessages). checkRights false
+// (the harness) sends what the server must refuse. "" on success, else why.
 State_deleteRoomMessage :: proc(
 	state: ^State,
 	serverID, roomID, messageID: int,
@@ -1404,8 +1405,15 @@ State_deleteRoomMessage :: proc(
 	checkRights := true,
 ) -> string {
 	if asAdmin {
-		if checkRights && !State_isServerAdmin(state, serverID) {
-			return MESSAGE_DELETE_ADMIN_ONLY_MESSAGE
+		if checkRights {
+			if !State_moderatesRoomMessages(state, serverID, roomID) {
+				return MESSAGE_DELETE_NOT_MODERATOR_MESSAGE
+			}
+			entry := State_roomMessageEntry(state, serverID, roomID, messageID)
+			if entry != nil &&
+			   !State_moderatesRoomMessagesOf(state, serverID, roomID, entry.senderId) {
+				return common.MESSAGE_OF_ADMIN_MESSAGE
+			}
 		}
 		return State_sendMessageChange(
 			state,

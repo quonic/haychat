@@ -1,21 +1,21 @@
 package picture
 
-// The size of a picture, read from its file before any decoder sees it and before anything is
-// allocated for it: that is what stops a small file that claims to be huge.
+// The size of a picture and how it is turned, read from its file before any decoder sees it and
+// before anything is allocated for it: that is what stops a small file that claims to be huge.
 //
-// It never indexes the file directly. Everything goes through bytesAt, which answers "not
-// there" for a place outside the file, so no file can end the program that reads it.
+// Like clean.odin it takes every byte from the Reader and every step from parts.odin, so no file
+// can end the program that reads it.
 
-Orientation :: distinct int // EXIF's 1..8; 1 is upright
+Orientation :: distinct u8 // EXIF's 1..8; 1 is upright
 
 Header :: struct {
 	format:         Format,
 	// As stored; Header_shownSize applies the orientation.
 	width:          int,
 	height:         int,
-	orientation:    Orientation,
-	// JPEG and lossy WebP, which may have PHOTO_PIXELS_MAX pixels.
-	photo:          bool,
+	orientation:    Orientation, // by the rule in exif.odin
+	// How many pixels a picture of this kind may have to be shown.
+	pixelsMax:      int,
 	// An animated WebP: where its first picture is in the file, and on the canvas.
 	webPFirstFrame: WebPFrame,
 }
@@ -26,7 +26,8 @@ WebPFrame :: struct {
 	width, height: int,
 }
 
-// The length bytes at offset, or not ok when the file does not have them all.
+// The length bytes at offset, or not ok when the file does not have them all. For the decoders,
+// which have the whole file in memory.
 bytesAt :: proc(file: []u8, offset, length: int) -> (bytes: []u8, ok: bool) {
 	if offset < 0 || length < 0 || offset > len(file) || length > len(file) - offset {
 		return nil, false
@@ -34,68 +35,33 @@ bytesAt :: proc(file: []u8, offset, length: int) -> (bytes: []u8, ok: bool) {
 	return file[offset:][:length], true
 }
 
-@(private = "file")
-textAt :: proc(file: []u8, offset: int, text: string) -> bool {
-	bytes, ok := bytesAt(file, offset, len(text))
-	return ok && string(bytes) == text
-}
-
-// count (1 to 4) bytes as a number, the lowest first or the highest first.
-@(private = "file")
-littleAt :: proc(file: []u8, offset, count: int) -> (value: int, ok: bool) {
-	bytes := bytesAt(file, offset, count) or_return
-	#reverse for part in bytes {
-		value = value << 8 | int(part)
-	}
-	return value, true
-}
-
-@(private = "file")
-bigAt :: proc(file: []u8, offset, count: int) -> (value: int, ok: bool) {
-	bytes := bytesAt(file, offset, count) or_return
-	for part in bytes {
-		value = value << 8 | int(part)
-	}
-	return value, true
-}
-
-// The format by the first bytes alone. A name or a media type never decides it.
-formatOf :: proc(file: []u8) -> Format {
-	switch {
-	case textAt(file, 0, "\x89PNG\r\n\x1a\n"):
-		return .PNG
-	case textAt(file, 0, "\xff\xd8\xff"):
-		return .JPEG
-	case textAt(file, 0, "GIF87a"), textAt(file, 0, "GIF89a"):
-		return .GIF
-	case textAt(file, 0, "RIFF") && textAt(file, 8, "WEBP"):
-		return .WebP
-	}
-	return .Unknown
-}
-
 // ok is false for a file that is none of the four formats, that ends before its size, or that
 // is a JPEG of a kind HayChat does not decode. The size may still be over every limit
 // (Header_isWithinLimits).
 readHeader :: proc(file: []u8) -> (header: Header, ok: bool) {
-	header.format = formatOf(file)
+	reader := readerOfBytes(file)
+	return readHeaderFrom(&reader)
+}
+
+@(private)
+readHeaderFrom :: proc(reader: ^Reader) -> (header: Header, ok: bool) {
+	head := Reader_bytes(reader, 0, int(min(reader.source.size, SIGNATURE_BYTES))) or_return
+	header.format = formatOf(head)
 	header.orientation = 1
+	header.pixelsMax = PIXELS_MAX
 	switch header.format {
-	case .Unknown:
+	case .None:
 		return header, false
 	case .PNG:
-		if !textAt(file, 12, "IHDR") {
-			return header, false
-		}
-		header.width = bigAt(file, 16, 4) or_return
-		header.height = bigAt(file, 20, 4) or_return
+		readPNGHeader(reader, &header) or_return
 	case .GIF:
-		header.width = littleAt(file, 6, 2) or_return
-		header.height = littleAt(file, 8, 2) or_return
+		size := Reader_bytes(reader, 6, 4) or_return
+		header.width = int(littleU16(size))
+		header.height = int(littleU16(size[2:]))
 	case .JPEG:
-		readJPEGHeader(file, &header) or_return
+		readJPEGHeader(reader, &header) or_return
 	case .WebP:
-		readWebPHeader(file, &header) or_return
+		readWebPHeader(reader, &header) or_return
 	}
 	return header, header.width > 0 && header.height > 0
 }
@@ -116,161 +82,191 @@ Header_isWithinLimits :: proc(header: Header, mode: Mode) -> bool {
 	if header.width > SIDE_MAX || header.height > SIDE_MAX {
 		return false
 	}
-	pixelsMax := header.photo ? PHOTO_PIXELS_MAX : PIXELS_MAX
-	if mode == .Play {
-		pixelsMax = PLAYING_PIXELS_MAX
-	}
+	pixelsMax := mode == .Play ? PLAYING_PIXELS_MAX : header.pixelsMax
 	return header.width * header.height <= pixelsMax
 }
 
-// Walks the segments up to the frame header. Only baseline, extended and progressive files
-// pass, the ones cameras and programs write. Odin's decoder reads lossless, arithmetic-coded
-// and hierarchical files too, in code that nobody needs here. A file with the hierarchical
-// marker (DHP) is refused because only there does Odin accept a second frame header, which
-// this would not see.
+// Takes the turn an EXIF block asks for, unless an earlier one asked.
 @(private = "file")
-readJPEGHeader :: proc(file: []u8, header: ^Header) -> (ok: bool) {
-	offset := 2
-	orientationKnown := false
-	for {
-		marker := bigAt(file, offset, 2) or_return
-		if marker == 0xffff {
-			offset += 1 // a fill byte
-			continue
-		}
-		switch marker {
-		case 0xff01, 0xffd0 ..= 0xffd7:
-			offset += 2 // markers without a segment
-			continue
-		case 0xffc0, 0xffc1, 0xffc2:
-			header.height = bigAt(file, offset + 5, 2) or_return
-			header.width = bigAt(file, offset + 7, 2) or_return
-			header.photo = true
-			return true
-		case 0xff02 ..= 0xffbf, 0xffc4, 0xffdb ..= 0xffdd, 0xffe0 ..= 0xfffe:
-			// A segment to skip: tables, comments, a program's own data.
-		case:
-			return false // another kind of frame, no frame before the first scan, or no marker
-		}
-		length := bigAt(file, offset + 2, 2) or_return
-		if length < 2 {
-			return false
-		}
-		if marker == 0xffe1 && !orientationKnown {
-			segment := bytesAt(file, offset + 4, length - 2) or_return
-			header.orientation, orientationKnown = readEXIFOrientation(segment)
-		}
-		offset += 2 + length
+Header_takeTurn :: proc(header: ^Header, reader: ^Reader, offset, length: u64) {
+	if header.orientation == 1 {
+		header.orientation = Orientation(max(1, exifOrientation(reader, offset, length)))
 	}
 }
 
-// The orientation from an APP1 segment: "Exif", then a small TIFF file whose first list holds
-// it under tag 0x0112. Not found is 1, upright.
 @(private = "file")
-readEXIFOrientation :: proc(segment: []u8) -> (orientation: Orientation, found: bool) {
-	if !textAt(segment, 0, "Exif\x00\x00") {
-		return 1, false
+readPNGHeader :: proc(reader: ^Reader, header: ^Header) -> (ok: bool) {
+	first := pngChunkAt(reader, len(PNG_SIGNATURE)) or_return // IHDR
+	fields := Reader_bytes(reader, first.dataStart, 9) or_return
+	header.width = int(bigU32(fields))
+	header.height = int(bigU32(fields[4:]))
+	if fields[8] > 8 {
+		header.pixelsMax = DEEP_PIXELS_MAX
 	}
-	tiff := segment[6:]
-	number := littleAt
-	if textAt(tiff, 0, "MM\x00\x2a") {
-		number = bigAt
-	} else if !textAt(tiff, 0, "II\x2a\x00") {
-		return 1, false
-	}
-	list, listOK := number(tiff, 4, 4)
-	count, countOK := number(tiff, list, 2)
-	if !listOK || !countOK {
-		return 1, false
-	}
-	for index in 0 ..< count {
-		entry := list + 2 + index * 12
-		tag, tagOK := number(tiff, entry, 2)
-		if !tagOK {
-			return 1, false
+	for position := first.end; header.orientation == 1; {
+		chunk := pngChunkAt(reader, position) or_break
+		position = chunk.end
+		switch string(chunk.kind[:]) {
+		case "eXIf":
+			Header_takeTurn(header, reader, chunk.dataStart, chunk.length)
+		case "IEND":
+			return true
 		}
-		if tag == 0x0112 {
-			value, valueOK := number(tiff, entry + 8, 2)
-			if !valueOK || value < 1 || value > 8 {
-				return 1, false
+	}
+	return true
+}
+
+// Walks the segments up to the first scan. Only baseline, extended and progressive files pass,
+// the ones cameras and programs write. Odin's decoder reads lossless, arithmetic-coded and
+// hierarchical files too, in code that nobody needs here. A file with the hierarchical marker
+// (DHP) is refused because only there does Odin accept a second frame header, which this would
+// not see.
+@(private = "file")
+readJPEGHeader :: proc(reader: ^Reader, header: ^Header) -> (ok: bool) {
+	sawFrame := false
+	position := u64(2)
+	for {
+		segment := jpegSegmentAt(reader, position) or_return
+		position = segment.end
+		switch segment.code {
+		case 0xC0, 0xC1, 0xC2:
+			if sawFrame || len(segment.data) < 6 {
+				return false
 			}
-			return Orientation(value), true
+			sawFrame = true
+			bits, components := segment.data[0], segment.data[5]
+			header.height = int(bigU16(segment.data[1:]))
+			header.width = int(bigU16(segment.data[3:]))
+			switch {
+			case bits > 8:
+				header.pixelsMax = DEEP_PIXELS_MAX
+			case components <= 3:
+				header.pixelsMax = PHOTO_PIXELS_MAX
+			}
+		case JPEG_CODE_SCAN:
+			return sawFrame
+		case JPEG_CODE_APP1:
+			if offset, length, isExif := jpegExif(segment); isExif {
+				Header_takeTurn(header, reader, offset, length)
+			}
+		case 0x02 ..= 0xBF, 0xC4, 0xDB ..= 0xDD, 0xE0, 0xE2 ..= 0xFE:
+			// Tables, comments, a program's own data.
+		case:
+			return false // another kind of frame, or the end before a scan
 		}
 	}
-	return 1, false
 }
 
 // The simple forms hold one VP8 (lossy) or VP8L (lossless) chunk. The extended form (VP8X)
 // has a canvas and more chunks. An animated file shows its first picture (ANMF), whose
 // place this finds, so that libwebp decodes it like a still one.
 @(private = "file")
-readWebPHeader :: proc(file: []u8, header: ^Header) -> (ok: bool) {
-	if !textAt(file, 12, "VP8X") {
-		header.width, header.height, header.photo = readWebPImage(file, 12, len(file)) or_return
+readWebPHeader :: proc(reader: ^Reader, header: ^Header) -> (ok: bool) {
+	end := webpEnd(reader) or_return
+	first := webpChunkAt(reader, WEBP_HEADER_BYTES, end) or_return
+	if string(first.kind[:]) != "VP8X" {
+		header.width, header.height = readWebPImage(reader, first.start, end, header) or_return
 		return true
 	}
-	flags := littleAt(file, 20, 1) or_return
-	header.width = (littleAt(file, 24, 3) or_return) + 1
-	header.height = (littleAt(file, 27, 3) or_return) + 1
-	animated := flags & 2 != 0
-	offset := 12
-	for {
-		length := littleAt(file, offset + 4, 4) or_return
-		body := offset + 8
-		_ = bytesAt(file, body, length) or_return
-		if animated && textAt(file, offset, "ANMF") {
-			frame: WebPFrame
-			frame.x = (littleAt(file, body, 3) or_return) * 2
-			frame.y = (littleAt(file, body + 3, 3) or_return) * 2
-			frame.width = (littleAt(file, body + 6, 3) or_return) + 1
-			frame.height = (littleAt(file, body + 9, 3) or_return) + 1
-			frame.start = body + 16
-			frame.length = length - 16
-			if frame.length <= 0 ||
-			   frame.x + frame.width > header.width ||
-			   frame.y + frame.height > header.height {
-				return false
-			}
-			width, height: int
-			width, height, header.photo = readWebPImage(
-				file,
-				frame.start,
-				frame.start + frame.length,
-			) or_return
-			header.webPFirstFrame = frame
-			return width == frame.width && height == frame.height
-		}
-		if !animated &&
-		   (textAt(file, offset, "ALPH") ||
-				   textAt(file, offset, "VP8 ") ||
-				   textAt(file, offset, "VP8L")) {
-			width, height: int
-			width, height, header.photo = readWebPImage(file, offset, len(file)) or_return
-			return width == header.width && height == header.height
-		}
-		offset = body + length + length & 1
+	if first.length != 10 {
+		return false
 	}
+	fields := Reader_bytes(reader, first.dataStart, 10) or_return
+	animated := fields[0] & 2 != 0
+	header.width = int(littleU24(fields[4:])) + 1
+	header.height = int(littleU24(fields[7:])) + 1
+	sawImage := false
+	for position := first.end; position < end; {
+		chunk := webpChunkAt(reader, position, end) or_break
+		position = chunk.end
+		switch string(chunk.kind[:]) {
+		case "ANMF":
+			if animated && !sawImage {
+				readWebPFrame(reader, chunk, header) or_return
+				sawImage = true
+			}
+		case "ALPH", "VP8 ", "VP8L":
+			if !animated && !sawImage {
+				width, height := readWebPImage(reader, chunk.start, end, header) or_return
+				if width != header.width || height != header.height {
+					return false
+				}
+				sawImage = true
+			}
+		case "EXIF":
+			offset, length := webpExif(reader, chunk)
+			Header_takeTurn(header, reader, offset, length)
+		}
+	}
+	return sawImage
 }
 
-// The size in the VP8 or VP8L chunk at offset, after the ALPH chunk a lossy picture with
-// transparency has.
+// Where an animation's picture is on the canvas, then the picture.
 @(private = "file")
-readWebPImage :: proc(file: []u8, offset, end: int) -> (width, height: int, lossy: bool, ok: bool) {
-	offset := offset
-	image := bytesAt(file, 0, end) or_return
-	if textAt(image, offset, "ALPH") {
-		length := littleAt(image, offset + 4, 4) or_return
-		offset += 8 + length + length & 1
+readWebPFrame :: proc(reader: ^Reader, chunk: WebPChunk, header: ^Header) -> (ok: bool) {
+	FIELDS_BYTES :: 16
+	if chunk.length <= FIELDS_BYTES {
+		return false
 	}
-	switch {
-	case textAt(image, offset, "VP8 ") && textAt(image, offset + 11, "\x9d\x01\x2a"):
+	fields := Reader_bytes(reader, chunk.dataStart, FIELDS_BYTES) or_return
+	frame := WebPFrame {
+		start  = int(chunk.dataStart) + FIELDS_BYTES,
+		length = int(chunk.length) - FIELDS_BYTES,
+		x      = int(littleU24(fields)) * 2,
+		y      = int(littleU24(fields[3:])) * 2,
+		width  = int(littleU24(fields[6:])) + 1,
+		height = int(littleU24(fields[9:])) + 1,
+	}
+	if frame.x + frame.width > header.width || frame.y + frame.height > header.height {
+		return false
+	}
+	width, height := readWebPImage(
+		reader,
+		u64(frame.start),
+		u64(frame.start + frame.length),
+		header,
+	) or_return
+	header.webPFirstFrame = frame
+	return width == frame.width && height == frame.height
+}
+
+// The size in the VP8 or VP8L chunk at start, after the ALPH chunk a lossy picture with
+// transparency has. It also says which limit the picture has.
+@(private = "file")
+readWebPImage :: proc(
+	reader: ^Reader,
+	start, end: u64,
+	header: ^Header,
+) -> (
+	width, height: int,
+	ok: bool,
+) {
+	chunk := webpChunkAt(reader, start, end) or_return
+	if string(chunk.kind[:]) == "ALPH" {
+		chunk = webpChunkAt(reader, chunk.end, end) or_return
+	}
+	switch string(chunk.kind[:]) {
+	case "VP8 ":
+		if chunk.length < 10 {
+			return 0, 0, false
+		}
+		data := Reader_bytes(reader, chunk.dataStart, 10) or_return
+		if !hasText(data[3:], "\x9d\x01\x2a") {
+			return 0, 0, false
+		}
+		header.pixelsMax = PHOTO_PIXELS_MAX
 		// Two bits above each 14-bit number ask for a scaling nobody applies.
-		width = (littleAt(image, offset + 14, 2) or_return) & 0x3fff
-		height = (littleAt(image, offset + 16, 2) or_return) & 0x3fff
-		return width, height, true, true
-	case textAt(image, offset, "VP8L") && textAt(image, offset + 8, "\x2f"):
-		bits := littleAt(image, offset + 9, 4) or_return
-		return bits & 0x3fff + 1, bits >> 14 & 0x3fff + 1, false, true
+		return int(littleU16(data[6:]) & 0x3fff), int(littleU16(data[8:]) & 0x3fff), true
+	case "VP8L":
+		if chunk.length < 5 {
+			return 0, 0, false
+		}
+		data := Reader_bytes(reader, chunk.dataStart, 5) or_return
+		if data[0] != 0x2f {
+			return 0, 0, false
+		}
+		bits := littleU32(data[1:])
+		return int(bits & 0x3fff) + 1, int(bits >> 14 & 0x3fff) + 1, true
 	}
-	return 0, 0, false, false
+	return 0, 0, false
 }

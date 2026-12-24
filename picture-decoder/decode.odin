@@ -119,7 +119,7 @@ decodePixels :: proc(
 	case .WebP:
 		pixels, ok = WebP_decode(webp, file, header)
 		return pixels, false, ok
-	case .Unknown:
+	case .None:
 		return
 	}
 	if err != nil || loaded == nil {

@@ -68,7 +68,7 @@ main :: proc() {
 	pictures: [dynamic][]u8
 	for file in TEST_FILES {
 		format := picture.formatOf(file.data)
-		if format != .Unknown && (kind == .Header || KIND_NAMES[kind] == formatName(format)) {
+		if format != .None && (kind == .Header || KIND_NAMES[kind] == formatName(format)) {
 			append(&pictures, file.data)
 		}
 	}

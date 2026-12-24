@@ -2107,8 +2107,8 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"room-permissions-set", 2, 0, .Optional,
 		"room-permissions-set ROOM_ID EVERYONE|none [ROLE_ID=PERMISSIONS...]",
 		"replaces a room's grants; PERMISSIONS is a comma list of send, speak, " +
-		"manage-members, edit-room, attach-files, share-camera, share-screen; answered " +
-		"by room_permissions",
+		"manage-members, edit-room, attach-files, share-camera, share-screen, " +
+		"manage-messages (roles only); answered by room_permissions",
 		headlessCommandRoomPermissionsSet},
 	{"admin-rooms", 0, 0, .None, "admin-rooms",
 		"admins: every room, joined or not; it arrives as admin_rooms",
@@ -2140,7 +2140,8 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		headlessCommandRolesList},
 	{"roles-save", 2, 0, .Required, "roles-save ROLE_ID PERMISSIONS|none NAME...",
 		"admins: creates (ROLE_ID 0) or edits a role; PERMISSIONS is a comma list of " +
-		"manage-rooms, manage-room-members, create-invites, approve-registrations",
+		"manage-rooms, manage-room-members, create-invites, approve-registrations, " +
+		"manage-messages",
 		headlessCommandRolesSave},
 	{"roles-delete", 1, 0, .None, "roles-delete ROLE_ID",
 		"admins: deletes a role; its holders lose it", headlessCommandRolesDelete},
@@ -2281,10 +2282,12 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"video-loss", 1, 0, .None, "video-loss FRACTION",
 		"drops that share of received video datagrams (a -define:HAYCHAT_TEST_FAULTS=true " +
 		"build, whose environment can set it at start)", headlessCommandVideoLoss},
-	{"attach-upload", 1, 0, .Required, "attach-upload ROOM_ID|@USER_ID [--unchecked] FILE...",
+	{"attach-upload", 1, 0, .Required,
+		"attach-upload ROOM_ID|@USER_ID [--unchecked] [--as-is] FILE...",
 		"uploads a file to a room or a direct conversation; attachment_progress, then " +
 		"attachment_done with its blobID (or attachment_error); --unchecked leaves the size " +
-		"and quota checks to the server", headlessCommandAttachUpload},
+		"and quota checks to the server, --as-is sends a photo with its location and camera " +
+		"details", headlessCommandAttachUpload},
 	{"attach-resume", 1, 0, .None, "attach-resume BLOB",
 		"continues an upload this process started at the offset the server acknowledged",
 		headlessCommandAttachResume},
@@ -2313,8 +2316,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"protocol_error. --forge sends a bad signature, --unchecked skips the local own-message " +
 		"check, both so a proof sees the server refuse", headlessCommandMessageEdit},
 	{"msg-delete", 2, 1, .None, "msg-delete ROOM_ID MESSAGE_ID [admin|unchecked]",
-		"deletes your room message (signed), or with admin any room message as an admin " +
-		"(unsigned moderation); answered by message_deleted", headlessCommandMessageDelete},
+		"deletes your room message (signed), or with admin someone else's as an admin or a " +
+		"holder of manage-messages (unsigned moderation); answered by message_deleted",
+		headlessCommandMessageDelete},
 	{"dm-edit", 2, 0, .Optional, "dm-edit USER_ID MESSAGE_ID [--forge] [--unchecked] TEXT...",
 		"edits your direct message to USER_ID (signed); answered by message_edited",
 		headlessCommandDirectEdit},

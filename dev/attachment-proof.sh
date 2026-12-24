@@ -41,6 +41,12 @@ set -euo pipefail
 #                 the decrypted file by message.
 #   9. encrypted: (F2) A, made an admin, creates an encrypted room and adds B; A sends the
 #                 file sealed with a message, B opens the message and saves the decrypted file.
+#   9a. photos:   (#287) A sends a photo to #general and one in the direct conversation: both
+#                 go without their details (attachment_done names what was left out, and the size
+#                 and hash are the cleaned file's), and B saves files that are the committed
+#                 cleaned photos, orientation included. A damaged photo is refused with
+#                 attachment_error, and --as-is sends it byte for byte. A client whose profile
+#                 sets remove_photo_details to false uploads the photo as it is.
 #  10. removal:   (F3, protocol 28) B sends a 25 MiB file to #general and starts saving it;
 #                 admin A removes it mid-download (attach-remove): B's download ends with
 #                 "Attachment removed by an admin", A and B (the readers) hear
@@ -475,7 +481,7 @@ expect_ok a "dm $b_id keys for the file"
 expect_event b '"event":"direct_message".*"protection":"encrypted","content":"keys for the file"}' \
 	"$bstart" >/dev/null
 done_line=$(upload a "@$b_id" "$small_file")
-[[ "$done_line" == *'"encrypted":true'* && "$done_line" == *"\"fileSize\":$small_size}"* ]] ||
+[[ "$done_line" == *'"encrypted":true'* && "$done_line" == *"\"fileSize\":$small_size,"* ]] ||
 	fail "the direct message upload was not sealed: $done_line"
 secret_blob=$(json_field "$done_line" blobID)
 stored_size=$(json_field "$done_line" size)
@@ -519,6 +525,67 @@ opened=$(expect_event b "\"event\":\"room_(chat|opened)\",\"serverID\":[0-9]+,\"
 	fail "B did not open the sealed room message with its file: $opened"
 download b "$room_id" "$(json_field "$opened" messageID)" 0 "$work_dir/b-vault.txt" >/dev/null
 same_file "$work_dir/b-vault.txt"
+
+echo "==> [attachments] 9a. photos without their details (#287)"
+photo_dir="$repo_dir/client/picture/testdata"
+# has_secret FILE: the details in the test photos say SECRET.
+has_secret() {
+	grep -aq SECRET "$1"
+}
+# expect_cleaned LINE EXT: attachment_done of a photo.EXT that was cleaned.
+expect_cleaned() {
+	local line=$1 clean="$photo_dir/photo.clean.$2"
+	[[ "$line" == *'"detailsRemoved":["exif","xmp",'* ]] ||
+		fail "expected the details left out: $line"
+	[[ "$(json_field "$line" fileSize)" == "$(stat -c %s "$clean")" ]] ||
+		fail "expected the cleaned photo's size: $line"
+}
+done_line=$(upload a 1 "$photo_dir/photo.jpg")
+expect_cleaned "$done_line" jpg
+[[ "$(json_field "$done_line" sha256)" == "$(sha256sum "$photo_dir/photo.clean.jpg" | cut -d' ' -f1)" ]] ||
+	fail "expected the cleaned photo's hash: $done_line"
+photo_blob=$(json_field "$done_line" blobID)
+if [[ -n "$attachment_dir" ]]; then
+	! has_secret "$attachment_dir/blobs/${photo_blob:0:2}/$photo_blob" ||
+		fail "the server stores the photo's details"
+fi
+bstart=$(lines b)
+expect_ok a "send 1 --attach $photo_blob a photo"
+chat=$(expect_event b "\"event\":\"room_chat\".*\"attachments\":\[\{\"blobID\":\"$photo_blob\"" "$bstart")
+download b 1 "$(json_field "$chat" messageID)" 0 "$work_dir/b-photo.jpg" >/dev/null
+cmp "$work_dir/b-photo.jpg" "$photo_dir/photo.clean.jpg" || fail "B did not get the cleaned photo"
+done_line=$(upload a "@$b_id" "$photo_dir/photo.webp")
+expect_cleaned "$done_line" webp
+[[ "$done_line" == *'"encrypted":true'* ]] || fail "the photo was not sealed: $done_line"
+photo_blob=$(json_field "$done_line" blobID)
+bstart=$(lines b)
+expect_ok a "dm $b_id --attach $photo_blob"
+dm=$(expect_event b "\"event\":\"direct_message\".*\"attachments\":\[\{\"blobID\":\"$photo_blob\"" "$bstart")
+download b "@$a_id" "$(json_field "$dm" id)" 0 "$work_dir/b-photo.webp" >/dev/null
+cmp "$work_dir/b-photo.webp" "$photo_dir/photo.clean.webp" ||
+	fail "B did not get the cleaned encrypted photo"
+
+damaged_photo="$work_dir/damaged.jpg"
+head -c -2 "$photo_dir/photo.jpg" | head -c 2000 >"$damaged_photo"
+has_secret "$damaged_photo" || fail "expected details in the damaged photo"
+start=$(lines a)
+expect_ok a "attach-upload 1 $damaged_photo"
+expect_event a "\"event\":\"attachment_error\".*\"error\":\"the photo's details could not be removed\"" \
+	"$start" >/dev/null
+done_line=$(upload a 1 "--as-is $damaged_photo")
+[[ "$(json_field "$done_line" sha256)" == "$(sha256sum "$damaged_photo" | cut -d' ' -f1)" &&
+	"$done_line" == *'"detailsRemoved":[]'* ]] ||
+	fail "expected the damaged photo sent as it is: $done_line"
+
+mkdir -p "$work_dir/profile-keeps/haychat"
+echo '{"remove_photo_details":false}' >"$work_dir/profile-keeps/haychat/config.json"
+start_client keeps "att-keeps-$run_tag"
+expect_connected keeps
+done_line=$(upload keeps 1 "$photo_dir/photo.jpg")
+[[ "$(json_field "$done_line" sha256)" == "$(sha256sum "$photo_dir/photo.jpg" | cut -d' ' -f1)" &&
+	"$done_line" == *'"detailsRemoved":[]'* ]] ||
+	fail "expected the photo sent as it is with the setting off: $done_line"
+terminate_client keeps
 
 # proof_psql ARGS...: psql against the server's database (the variables make_admin uses).
 proof_psql() {

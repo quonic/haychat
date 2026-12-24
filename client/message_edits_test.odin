@@ -744,15 +744,12 @@ testEditsThatWaitedAreReportedOnceWhenTheySettle :: proc(t: ^testing.T) {
 // ones and an admin delete without the role are refused locally.
 @(test)
 testMessageEditsAndDeletesGoOutSigned :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&messageChangeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&messageChangeSendBridgeTestMutex)
-	messageChangeSendBridge = messageEditTestBridge
-	defer {
+	testHoldLock(t, &messageChangeSendBridgeTestMutex, proc() {
 		messageChangeSendBridge = ClientServerTransport_sendMessageChange
 		delete(messageEditTestSends)
 		messageEditTestSends = nil
-	}
+	})
+	messageChangeSendBridge = messageEditTestBridge
 	defer free_all(context.temp_allocator)
 	state := messageEditTestState()
 	defer State_deinit(&state)
@@ -818,7 +815,7 @@ testMessageEditsAndDeletesGoOutSigned :: proc(t: ^testing.T) {
 	expected := [?]string {
 		MESSAGE_EDIT_NOT_OWN_MESSAGE,
 		MESSAGE_DELETE_NOT_OWN_MESSAGE,
-		MESSAGE_DELETE_ADMIN_ONLY_MESSAGE,
+		MESSAGE_DELETE_NOT_MODERATOR_MESSAGE,
 		MESSAGE_NOT_LOADED_MESSAGE,
 		"Cannot send an empty message",
 	}

@@ -1303,8 +1303,7 @@ testRolesMigrationKeepsItsShape :: proc(t: ^testing.T) {
 		fmt.tprintf("expected migration 11 to be roles, got %v", migration),
 	)
 	assert(
-		strings.contains(migration.sql, "permissions = 511") &&
-		common.serverPermissionsMask(common.SERVER_PERMISSIONS_ALL) == 511,
+		strings.contains(migration.sql, "permissions = 511"),
 		"expected migration 11 to give admin every permission known to protocol 23",
 	)
 	assert(
@@ -2101,7 +2100,7 @@ testVideoRoomPermissionsMigrationKeepsItsShape :: proc(t: ^testing.T) {
 				{.SendMessages, .SpeakInVoice, .EditRoom, .AttachFiles, .ShareCamera, .ShareScreen},
 			),
 		),
-		"expected ManageRooms to grant every room bit but ManageMembers",
+		"expected ManageRooms to grant every room bit but ManageMembers and ManageMessages",
 	)
 }
 
