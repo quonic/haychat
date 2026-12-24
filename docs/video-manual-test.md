@@ -729,19 +729,19 @@ and holds back what nobody could decode, until one fits.
 
 **What it costs** (`HAYCHAT_VIDEO_FRAME_LIMIT=1 odin test client/vpx -o:speed
 -define:ODIN_TEST_NAMES=vpx.testMeasureFrameLimit`, libvpx 1.17.0, the wrapper from before and the new
-one side by side, load average 63 to 68): the first picture, then two seconds in which every picture
+one side by side, load average 117 to 226 of 48 threads): the first picture, then two seconds in which every picture
 is a new one, the worst there is. Target 50 Mbit/s.
 
 | Screen | Picture | First frame: before | Now | Mean encode after it: before | Now | Too large: before | Now | Encoded again |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 3840x2160, 60 fps | Text | 3.81 MB, 163 ms | 0.71 MB, 2 encodes, 252 ms | 86 ms | 67 ms | 120 of 120 | 0 | 0 |
-| 3840x2160, 60 fps | Noise | 6.67 MB, 180 ms | 0.66 MB, 3 encodes, 266 ms | 128 ms | 85 ms | 120 of 120 | 0 | 0 |
-| 3840x2160, 30 fps | Text | 3.81 MB, 158 ms | 0.71 MB, 2 encodes, 199 ms | 105 ms | 84 ms | 60 of 60 | 0 | 0 |
-| 3840x2160, 30 fps | Noise | 6.67 MB, 141 ms | 0.66 MB, 3 encodes, 284 ms | 140 ms | 106 ms | 60 of 60 | 0 | 0 |
-| 2560x1440, 60 fps | Text | 2.21 MB, 53 ms | 0.62 MB, 2 encodes, 77 ms | 49 ms | 38 ms | 0 | 0 | 0 |
-| 2560x1440, 60 fps | Noise | 3.81 MB, 102 ms | 0.60 MB, 2 encodes, 118 ms | 61 ms | 51 ms | 120 of 120 | 0 | 0 |
-| 1920x1080, 60 fps | Text | 1.46 MB, 36 ms | 0.35 MB, 2 encodes, 44 ms | 32 ms | 23 ms | 0 | 0 | 0 |
-| 1920x1080, 60 fps | Noise | 2.46 MB, 69 ms | 0.68 MB, 2 encodes, 91 ms | 38 ms | 32 ms | 1 of 120 | 0 | 0 |
+| 3840x2160, 60 fps | Text | 3.81 MB, 215 ms | 0.71 MB, 2 encodes, 305 ms | 110 ms | 87 ms | 120 of 120 | 0 | 0 |
+| 3840x2160, 60 fps | Noise | 6.67 MB, 225 ms | 0.66 MB, 3 encodes, 377 ms | 140 ms | 105 ms | 120 of 120 | 0 | 0 |
+| 3840x2160, 30 fps | Text | 3.81 MB, 129 ms | 0.71 MB, 2 encodes, 271 ms | 106 ms | 85 ms | 60 of 60 | 0 | 0 |
+| 3840x2160, 30 fps | Noise | 6.67 MB, 151 ms | 0.66 MB, 3 encodes, 341 ms | 129 ms | 104 ms | 60 of 60 | 0 | 0 |
+| 2560x1440, 60 fps | Text | 2.21 MB, 48 ms | 0.62 MB, 2 encodes, 115 ms | 44 ms | 39 ms | 0 | 0 | 0 |
+| 2560x1440, 60 fps | Noise | 3.81 MB, 85 ms | 0.60 MB, 2 encodes, 126 ms | 67 ms | 41 ms | 120 of 120 | 0 | 0 |
+| 1920x1080, 60 fps | Text | 1.46 MB, 93 ms | 0.35 MB, 2 encodes, 95 ms | 39 ms | 21 ms | 0 | 0 | 0 |
+| 1920x1080, 60 fps | Noise | 2.46 MB, 84 ms | 0.68 MB, 2 encodes, 92 ms | 45 ms | 27 ms | 1 of 120 | 0 | 0 |
 
 - A screen that changes all the time costs less than before, since coarse frames are quicker to
   encode, and nothing of it was encoded again in these runs. At 20 fps, where the rate control has
