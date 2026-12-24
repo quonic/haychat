@@ -9,9 +9,10 @@ a VoiceKey envelope and a sealed voice payload; for attachments (protocol 27) th
 signatures, the sealed plaintext with an "attachments" array, Padme and the encrypted file
 format; for protocol 30 the signed edits and deletes and the sealed plaintext of an edit, with
 "replaces"; for video (protocol 36) the video key derivation and a sealed video frame; for
-protocol 40 a version 2 direct message envelope with hybrid ML-KEM-768 + X25519 wraps) with
-Python's `cryptography` package (OpenSSL), not with the Odin code. ML-KEM-768 is written out
-below from FIPS 203 and checked against NIST ACVP vectors (dev/tools/acvp-ml-kem-768.json).
+protocol 40 a version 2 direct message envelope with hybrid ML-KEM-768 + X25519 wraps; for
+protocol 43 the digest of a version 2 bundle) with Python's `cryptography` package (OpenSSL),
+not with the Odin code. ML-KEM-768 is written out below from FIPS 203 and checked against NIST
+ACVP vectors (dev/tools/acvp-ml-kem-768.json).
 The Odin tests (common/e2ee_test.odin, common/voice_e2ee_test.odin,
 common/video_e2ee_test.odin and common/attachment_e2ee_test.odin) compare their own output
 byte for byte with the values printed here.
@@ -478,6 +479,21 @@ def bundle_v2_vector():
     )
     assert len(signed) == 1287
     show("KAT_BUNDLE_V2_SIGNATURE", ALICE_PRIVATE.sign(signed))
+
+
+# Protocol 43 (#259): the digest a client compares with its pin. It names the ML-KEM key by its
+# SHA-256, which is all a pin keeps of it.
+def bundle_digest_vector():
+    data = (
+        b"haychat-e2ee-key-digest-v1"
+        + ALICE_PUBLIC
+        + ALICE_ENCRYPTION_PUBLIC
+        + bytes([1])
+        + hashlib.sha256(test_kem_public_key()).digest()
+        + u64(CREATED_AT)
+    )
+    assert len(data) == 131
+    show("KAT_BUNDLE_DIGEST", hashlib.sha256(data).digest())
 
 
 def direct_message_vector():
@@ -991,6 +1007,7 @@ def main():
     show("KAT_ALICE_ENCRYPTION_PUBLIC", ALICE_ENCRYPTION_PUBLIC)
     bundle_vector()
     bundle_v2_vector()
+    bundle_digest_vector()
     direct_message_vector()
     direct_message_v2_vector()
     message_keys = chain_vector()

@@ -883,6 +883,8 @@ roomMemberKeyStateLabel :: proc(keyState: E2EEKeyState) -> string {
 		return "Key changed"
 	case .NotSetUp, .NotProvided, .InvalidKey:
 		return "No key"
+	case .Outdated:
+		return "Needs to update"
 	case .Unknown:
 		return "Key not fetched"
 	}

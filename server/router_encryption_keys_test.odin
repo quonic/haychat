@@ -2,6 +2,7 @@ package server
 
 import "../common"
 import "core:fmt"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 
@@ -295,7 +296,8 @@ testMainRouterFetchUserKeysAnswersOnlyTheRequester :: proc(t: ^testing.T) {
 		request.requesterUserId == ROUTER_KEYS_TEST_BOB &&
 		len(request.userIds) == 2 &&
 		request.userIds[0] == ROUTER_KEYS_TEST_ALICE &&
-		request.userIds[1] == 99,
+		request.userIds[1] == 99 &&
+		!request.digestsOnly,
 		fmt.tprintf("expected bob's fetch of alice and 99, got %v", query),
 	)
 
@@ -307,9 +309,15 @@ testMainRouterFetchUserKeysAnswersOnlyTheRequester :: proc(t: ^testing.T) {
 	)
 	missing := make([dynamic]int, 0, 1)
 	append(&missing, 99)
+	outdated := make([dynamic]int, 0, 1)
+	append(&outdated, 98)
 	response := common.DatabaseQueryResponse {
 		success = true,
-		result = common.DatabaseFetchUserKeysResult{keys = keys, missingUserIds = missing},
+		result = common.DatabaseFetchUserKeysResult {
+			keys = keys,
+			missingUserIds = missing,
+			outdatedUserIds = outdated,
+		},
 	}
 	expected := keys[0]
 	// handleDatabaseResult frees the response.
@@ -323,10 +331,125 @@ testMainRouterFetchUserKeysAnswersOnlyTheRequester :: proc(t: ^testing.T) {
 		len(answer.keys) == 1 &&
 		answer.keys[0] == expected &&
 		len(answer.missingUserIds) == 1 &&
-		answer.missingUserIds[0] == 99,
-		fmt.tprintf("expected alice's bundle and 99 missing, got %v", answer),
+		answer.missingUserIds[0] == 99 &&
+		len(answer.outdatedUserIds) == 1 &&
+		answer.outdatedUserIds[0] == 98,
+		fmt.tprintf("expected alice's bundle, 99 missing and 98 outdated, got %v", answer),
 	)
 	assert(len(drain.packets) == 1, "expected the answer only for the session that asked")
+}
+
+// Protocol 43 (#259): a digest request reaches the same statement, as the same requester, with
+// digestsOnly, and only the session that asked gets the digests.
+@(test)
+testMainRouterFetchUserKeyDigestsAnswersOnlyTheRequester :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients, alicePrivateKey := routerKeysTestConnect(&h)
+	defer routerVoiceTestDisconnectAll(clients[:])
+
+	userIDs := routerKeysTestIDs(ROUTER_KEYS_TEST_ALICE, 99, 98)
+	defer delete(userIDs)
+	routerTestSendSealed(
+		&h,
+		&clients[1].transport,
+		2,
+		.ClientFetchUserKeyDigests,
+		common.ClientFetchUserKeyDigestsPayload{userIds = userIDs},
+	)
+	query := routerPollDatabaseQuery(&h)
+	defer IPC__database_query_request_deinit(query.request)
+	request, ok := query.request.(common.DatabaseFetchUserKeysRequest)
+	assert(
+		ok &&
+		request.digestsOnly &&
+		request.requesterUserId == ROUTER_KEYS_TEST_BOB &&
+		len(request.userIds) == 3 &&
+		request.userIds[0] == ROUTER_KEYS_TEST_ALICE &&
+		request.userIds[1] == 99 &&
+		request.userIds[2] == 98,
+		fmt.tprintf("expected bob's digest fetch of the three, got %v", query),
+	)
+
+	bundle := routerKeysTestBundle(alicePrivateKey)
+	expected := common.UserKeyBundle_digest(
+		common.UserKeyBundle_fromEncryptionKeyBundle(bundle, ROUTER_KEYS_TEST_ALICE),
+	)
+	digests := make([dynamic]common.UserKeyDigest, 0, 1)
+	append(&digests, expected)
+	// handleDatabaseResult frees the response.
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		query.request_id,
+		common.DatabaseQueryResponse {
+			success = true,
+			result = common.DatabaseFetchUserKeysResult {
+				digests = digests,
+				missingUserIds = routerKeysTestIDs(99),
+				outdatedUserIds = routerKeysTestIDs(98),
+			},
+		},
+	)
+
+	drain := routerVoiceTestDrain(&h, clients[:])
+	defer RouterVoiceTestDrain_deinit(&drain)
+	answer := routerAdminTestDecode(
+		&drain,
+		2,
+		.ServerUserKeyDigests,
+		common.ServerUserKeyDigestsPayload,
+	)
+	defer common.ServerUserKeyDigestsPayload_deinit(&answer)
+	assert(
+		len(answer.digests) == 1 &&
+		answer.digests[0] == expected &&
+		len(answer.missingUserIds) == 1 &&
+		answer.missingUserIds[0] == 99 &&
+		len(answer.outdatedUserIds) == 1 &&
+		answer.outdatedUserIds[0] == 98,
+		fmt.tprintf("expected alice's digest, 99 missing and 98 outdated, got %v", answer),
+	)
+	assert(len(drain.packets) == 1, "expected the answer only for the session that asked")
+}
+
+// A digest request the database could not answer is a protocol error, like the fetch.
+@(test)
+testMainRouterFetchUserKeyDigestsReportsAFailedQuery :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients, _ := routerKeysTestConnect(&h)
+	defer routerVoiceTestDisconnectAll(clients[:])
+	userIDs := routerKeysTestIDs(ROUTER_KEYS_TEST_ALICE)
+	defer delete(userIDs)
+	routerTestSendSealed(
+		&h,
+		&clients[1].transport,
+		2,
+		.ClientFetchUserKeyDigests,
+		common.ClientFetchUserKeyDigestsPayload{userIds = userIDs},
+	)
+	query := routerPollDatabaseQuery(&h)
+	defer IPC__database_query_request_deinit(query.request)
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		query.request_id,
+		common.DatabaseQueryResponse{success = false, message = strings.clone("down")},
+	)
+	drain := routerVoiceTestDrain(&h, clients[:])
+	defer RouterVoiceTestDrain_deinit(&drain)
+	assert(
+		len(drain.packets) == 1 &&
+		routerAdminTestCount(&drain, 2, .ServerProtocolError) == 1,
+		"expected one protocol error for bob",
+	)
 }
 
 @(test)
@@ -352,21 +475,38 @@ testMainRouterFetchUserKeysRefusesInvalidLists :: proc(t: ^testing.T) {
 	negative := routerKeysTestIDs(-1)
 	defer delete(negative)
 	cases := [?][dynamic]int{empty, tooMany, duplicate, zero, negative}
-	for userIDs, index in cases {
-		routerTestSendSealed(
-			&h,
-			&clients[0].transport,
-			1,
-			.ClientFetchUserKeys,
-			common.ClientFetchUserKeysPayload{userIds = userIDs},
-		)
-		routerTestExpectNoDatabaseQuery(
-			&h,
-			fmt.tprintf("expected invalid list %d to reach no statement", index),
-		)
-		drain := routerVoiceTestDrain(&h, clients[:])
-		routerKeysTestExpectProtocolError(&drain, 1, common.USER_KEYS_INVALID_REQUEST_MESSAGE)
-		RouterVoiceTestDrain_deinit(&drain)
+	// Protocol 43: the digest request takes the same lists and refuses the same ones.
+	for digests in ([2]bool{false, true}) {
+		for userIDs, index in cases {
+			if digests {
+				routerTestSendSealed(
+					&h,
+					&clients[0].transport,
+					1,
+					.ClientFetchUserKeyDigests,
+					common.ClientFetchUserKeyDigestsPayload{userIds = userIDs},
+				)
+			} else {
+				routerTestSendSealed(
+					&h,
+					&clients[0].transport,
+					1,
+					.ClientFetchUserKeys,
+					common.ClientFetchUserKeysPayload{userIds = userIDs},
+				)
+			}
+			routerTestExpectNoDatabaseQuery(
+				&h,
+				fmt.tprintf("expected invalid list %d to reach no statement", index),
+			)
+			drain := routerVoiceTestDrain(&h, clients[:])
+			routerKeysTestExpectProtocolError(
+				&drain,
+				1,
+				common.USER_KEYS_INVALID_REQUEST_MESSAGE,
+			)
+			RouterVoiceTestDrain_deinit(&drain)
+		}
 	}
 
 	// Exactly USER_KEYS_FETCH_MAX IDs is allowed.

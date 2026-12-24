@@ -131,6 +131,10 @@ odin test client/toneanalysis "${test_flags[@]}"
 echo "==> odin test dev/tools/voice-check"
 odin test dev/tools/voice-check "${test_flags[@]}"
 
+# The accounts dev/e2ee-signin-measure.sh seeds (#259).
+echo "==> odin check dev/tools/key-seed"
+odin check dev/tools/key-seed
+
 # The #172 WASAPI capture probe: Windows only, so it is checked for Windows (checking does not
 # link) and its platform-neutral parts are tested here.
 echo "==> odin check dev/tools/wasapi-probe (windows_amd64)"
