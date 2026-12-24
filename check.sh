@@ -130,6 +130,9 @@ odin check client -target:windows_amd64
 echo "==> odin test common"
 odin test common "${test_flags[@]}"
 
+echo "==> odin test common/enetdatagram"
+odin test common/enetdatagram "${test_flags[@]}" -vet -strict-style
+
 # In a zone with daylight saving, so the local times in the edit history are checked in winter
 # and summer (client/local_time_test.odin). The rule string needs no zone database.
 echo "==> odin test client"

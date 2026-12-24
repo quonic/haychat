@@ -19,10 +19,12 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 	snapshot.voiceRelay.datagramsIn = 100
 	snapshot.voiceRelay.framesRelayed = 90
 	snapshot.voiceRelay.datagramsOut = 360
+	snapshot.voiceRelay.enetDrops = 8
 	snapshot.voiceRelay.drops[.RateLimited] = 7
 	snapshot.voiceRelay.drops[.BadTag] = 3
 	snapshot.videoStreams = 2
 	snapshot.videoRelay.datagramsOut = 1234
+	snapshot.videoRelay.enetDrops = 9
 	snapshot.videoRelay.drops[.StreamRateLimited] = 4
 	snapshot.videoRelay.fragmentsResent = 21
 	snapshot.videoRelay.nackDrops[.NotWatching] = 5
@@ -54,6 +56,7 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 			"voice_frames_relayed=90",
 			"voice_frames_out=360",
 			"voice_send_failures=0",
+			"voice_enet_drops=8",
 			"voice_drops_rate_limited=7",
 			"voice_drops_bad_tag=3",
 			"voice_drops_bad_duration=0",
@@ -65,6 +68,7 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 			"attachment_orphans_kept=0",
 			"video_streams=2",
 			"video_datagrams_out=1234",
+			"video_enet_drops=9",
 			"video_drops_stream_rate_limited=4",
 			"video_drops_not_sealed=0",
 			"video_drop_reports=0",
@@ -88,16 +92,16 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 	)
 	assert(
 		len(pairs) ==
-		14 +
+		15 +
 			len(VoiceRelayDropReason) +
 			10 +
-			22 +
+			23 +
 			len(VideoRelayDropReason) +
 			len(VideoRelayNackDropReason) +
 			len(VideoRelayRepairSkip),
 		fmt.tprintf(
-			"expected 14 process and voice pairs, one per voice drop reason, 10 attachment " +
-			"pairs, 22 video pairs and one per video drop, NACK drop and repair skip reason, " +
+			"expected 15 process and voice pairs, one per voice drop reason, 10 attachment " +
+			"pairs, 23 video pairs and one per video drop, NACK drop and repair skip reason, " +
 			"got %d in %q",
 			len(pairs),
 			text,

@@ -100,6 +100,22 @@ not try again by itself, and a `[Main] Could not check the account of peer ...` 
 A `[Database] A statement got no answer: ...` line is the other case: the connection went while a
 statement was running, and the line about the lost connection follows.
 
+Some of these errors pass by themselves, and a sign-in that meets one gets the outage's answer, "The
+server cannot reach its database right now; try again in a moment", which clients follow without
+anybody's help, after a pause that grows. By PostgreSQL's error codes they are the classes 40 (the
+statement was rolled back in favour of another one, as in a deadlock), 53 (PostgreSQL is short of
+disk space, memory or connections) and 57 (somebody, or a limit set in PostgreSQL, ended the
+statement). Look at the log when sign-ins keep failing: a full disk passes only once somebody makes
+room, and a `statement_timeout` that the sign-in always exceeds never does. So that the clients that
+come back do not fill the log, these errors, those of other requests too, are logged at once and then
+at most once a minute for each error code, and the line says how many were left out:
+
+```text
+[Database] A statement failed: canceling statement due to statement timeout (SQLSTATE 57014) (241 more like it since the last such line)
+```
+
+The `[Main]` line follows the same rule.
+
 With the new session it takes the server lock before anything else, and checks that this is the
 same database at the same schema version. Then it reads again what it keeps in memory (restricted
 accounts, roles, bans, video settings) and sends every client fresh lists, so a change made in
@@ -142,10 +158,10 @@ is reported as unknown, the waiting ones are refused, and the server connects ag
 - A request with several statements (a ban with many encrypted rooms) may take ten times the
   setting in all. So may one statement of those that work through a whole room or all files:
   deleting a room, repairing a member log, and the sweeps of attachments and closed reports.
-  Deleting a room takes about 20 seconds per million messages, and more with a long log of
-  removed files (100,000 messages took 7 seconds with 1,000 entries in it). If the log line names
-  a `DatabaseDeleteRoomRequest`, the room is still there: raise the setting and delete it again.
-- Migrations and the checks at the start have no such limit.
+  Deleting a room takes about 20 seconds per million messages. If the log line names a
+  `DatabaseDeleteRoomRequest`, the room is still there: raise the setting and delete it again.
+- Migrations and the checks at the start have no such limit
+  ([How Long an Update Takes](#how-long-an-update-takes)).
 
 ### Network and Paths
 
@@ -259,11 +275,12 @@ the override:
   `ATTACHMENT_ORPHAN_PURGE_FLOOR` in `server/router_attachments.odin`). Up to 10 orphans are
   always deleted, so a stray file in a small directory still goes.
 
-The scan counts only files older than an hour, and not the files of rows the startup sweep
-deletes meanwhile (they go with their rows). `HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE=1` lifts
-both guards for that start, logging `[Attachments] HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE is
-set: deleting N orphan files of M past the guards` when a guard would have kept them. The
-`[Status]` line counts kept orphans as `attachment_orphans_kept`.
+The scan counts only files older than an hour, and neither the files of rows the startup sweep
+deletes meanwhile nor those of the newest 1000 removed attachments, which the server deletes by
+their rows at startup and hourly. `HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE=1` lifts both guards
+for that start, logging `[Attachments] HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE is set: deleting N
+orphan files of M past the guards` when a guard would have kept them. The `[Status]` line
+counts kept orphans as `attachment_orphans_kept`.
 
 Hourly and at startup the server also deletes the files of the newest 1000 removed files that
 are still on a message again, which is how a removal made with
@@ -382,6 +399,10 @@ thread that cannot start), the server prints a line starting with `[Startup]` an
 status 1. A clean shutdown (SIGINT) exits 0. A service manager's `Restart=on-failure` and scripts
 can therefore tell the two apart. The server logs `=== Server Running ===` once it is ready.
 
+A start that is interrupted (Ctrl+C) before the server is ready exits with status 1 too. Connecting
+to the database, with the wait for another server's lock, may take 16 seconds, and so may what
+follows the migrations; the migrations themselves have [no limit](#how-long-an-update-takes).
+
 A running server also exits with status 1 when it lost its database connection and must not go on
 with what it found after it ([When the Database Goes Away](#when-the-database-goes-away)). The
 line then starts with `[Main] Shutting down:`.
@@ -412,6 +433,43 @@ order inside one transaction under an advisory lock of their own, and recorded i
   "Upgrades"](../deploy/README.md#upgrades) covers restoring a backup and resetting a throwaway
   database.
 
+### How Long an Update Takes
+
+Most migrations take milliseconds. One that has to work through every message or build an index
+over them takes longer the more there are, and the server waits for it however long it takes
+(#327). Until `=== Server Running ===` it does not answer, and clients keep trying to connect by
+themselves. The log says what it is doing:
+
+```text
+[Database] Applying database migration 26 (message reports)
+[Database] Still applying database migration 26 (message reports) after 10s
+[Database] Still applying database migration 26 (message reports) after 20s
+[Database] Applied database migration 26 (message reports) in 31.24s
+[Database] The database schema is at version 26
+```
+
+The pauses between the "Still applying" lines double up to 5 minutes. They tell you that the
+server waits, not how far PostgreSQL is.
+
+- **A migration that does not end** may be waiting for a lock: a `pg_dump` or an open transaction
+  in `psql` keeps a table from being changed. This names the sessions in the way:
+
+  ```sql
+  SELECT pid, pg_blocking_pids(pid) FROM pg_stat_activity
+      WHERE application_name = 'haychat-server';
+  ```
+
+- **You can stop the server in the middle.** Ctrl+C (`podman stop` and `systemctl stop` send the
+  same signal to the image) ends it at once with status 1, and SIGTERM ends it too. All missing
+  migrations are one transaction, so PostgreSQL undoes every one of them, also those the log calls
+  applied: only the line with the schema's version says that they are there to stay. The next start
+  begins with the first of them again, so stopping a slow update never makes the next one shorter.
+- A server that was killed leaves its session behind until PostgreSQL notices, which takes about 2
+  seconds during a migration (a PostgreSQL on Windows notices only when the statement is done).
+  The next start waits up to 10 seconds for it.
+- A `statement_timeout` or `transaction_timeout` set for the database role or the database does not
+  apply to migrations.
+
 After migrating, a server whose `rooms` table is empty creates `#general` (see
 [rooms-and-accounts.md](rooms-and-accounts.md#rooms)). `server/sql/auth_bootstrap.sql` is a
 test-data fixture only and is not used by normal startup.
@@ -434,8 +492,11 @@ thread logs one line of space-separated `key=value` pairs, for example:
 - `voice_rooms` and `voice_participants` count rooms with an active voice session and the
   sessions in them.
 - `voice_frames_in` counts datagrams received on the voice channel, `voice_frames_relayed` frames
-  that passed every check, `voice_frames_out` datagrams sent to recipients, and
-  `voice_send_failures` failed sends.
+  that passed every check, `voice_frames_out` datagrams handed to ENet for recipients,
+  `voice_send_failures` failed sends, and `voice_enet_drops` those of `voice_frames_out` that ENet
+  never sent (#335; `video_enet_drops` for video). That stays near 0: it counts what was queued
+  when a connection ended, and the datagrams of a client that announces a limit for its own
+  bandwidth, which HayChat's never does.
 - One `voice_drops_<reason>` pair per drop reason: `unknown_peer`, `not_in_room`,
   `rate_limited`, `malformed`, `replayed`, `too_old`, `bad_tag`, `inactive`, `malformed_frame`,
   `wrong_room`, `muted`, `oversize`, `bad_duration`, `not_sealed` (protocol 21: an encrypted
