@@ -403,7 +403,8 @@ nameProblem :: proc(name: string) -> string {
 	return ""
 }
 
-// Whether name may be a display name: clear, and neither too short nor too long.
+// Whether name may be a display name: clear, and neither too short nor too long. Characters are
+// counted as the database counts them, so a letter with a combining accent is two.
 nicknameIsValid :: proc(name: string) -> bool {
 	return(
 		len(name) <= NICKNAME_MAX_BYTES &&

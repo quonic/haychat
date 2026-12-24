@@ -26,6 +26,7 @@ RoomCache :: struct {
 	draftReturned:        DraftReturned, // Refused messages at its front (sent_messages.odin)
 	initialHistoryLoaded: bool,
 	isLoadingHistory:     bool,
+	historyBeforeID:      int, // What the last history request asked for (0: the newest page)
 	oldestMessageID:      int,
 	hasOlder:             bool,
 	// The room's last mark-read (read_state.odin); its marker and unread count live in the

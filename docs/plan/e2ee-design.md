@@ -916,15 +916,17 @@ XChaCha20-Poly1305; the layout is at the top of `client/key_backup.odin`). It ca
 key, the X25519 and ML-KEM keys, the server list with its pinned server keys, and every server's
 key store without the chain cache: pins, verified flags, no-downgrade flags and verified room log
 heads. A restore therefore never falls back to trust on first use for anyone the backup knows,
-nor for the server itself. An old backup ends in the normal flows: room logs catch up from the
-backup's head (a head the server no longer has is a fork or a rollback as ever), and the bundle
-is signed again with a newer `createdAt`, because contacts refuse one older than their pin (3.4)
-while the server hands out whichever bundle was published last. When the account's encryption
-key changed after the backup, contacts take the restored key like any newer one. If the install with
-the newer key goes on running next to the restored one, its bundle is now the older of the two.
-Since protocol 50 the server refuses it when that install signs in, and the install signs its key
-again as of now, once per session, and tells its user. So contacts write to the install that signed
-in last, and the other one cannot open that.
+nor for the server itself. Over the same account it also takes nothing back that the computer has
+learned since: its own pins, the later keys and room log heads and the no-downgrade flags of both
+stay (#367, [client-configuration.md](../client-configuration.md#key-backups)). An old backup ends
+in the normal flows: room logs catch up from the backup's head (a head the server no longer has is a
+fork or a rollback as ever), and the bundle is signed again with a newer `createdAt`, because
+contacts refuse one older than their pin (3.4) while the server hands out whichever bundle was
+published last. When the account's encryption key changed after the backup, contacts take the
+restored key like any newer one. If the install with the newer key goes on running next to the
+restored one, its bundle is now the older of the two. Since protocol 50 the server refuses it when
+that install signs in, and the install signs its key again as of now, once per session, and tells
+its user. So contacts write to the install that signed in last, and the other one cannot open that.
 
 ## 8. Voice (later phase)
 

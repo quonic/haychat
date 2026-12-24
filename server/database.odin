@@ -1076,6 +1076,50 @@ databaseGetOwnedHexBytes :: proc(result: pg.Result, row: i32, column: i32) -> []
 	return bytes
 }
 
+// The first column behind those of databaseGetStoredChatMessage.
+DATABASE_STORED_CHAT_MESSAGE_COLUMNS_END :: 11 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT
+
+// A message of roomId (owned) from columns 1 to 19 of DATABASE_GET_ROOM_HISTORY_SQL.
+// DATABASE_ROOM_OUTCOME_SQL has them in the same places.
+databaseGetStoredChatMessage :: proc(
+	result: pg.Result,
+	row: i32,
+	roomID: int,
+) -> (
+	message: common.StoredChatMessage,
+	ok: bool,
+) {
+	messageID := databaseGetInt(result, row, 1) or_return
+	senderID := databaseGetInt(result, row, 2) or_return
+	message = common.StoredChatMessage {
+		id             = messageID,
+		senderId       = senderID,
+		senderNickname = databaseGetText(result, row, 5),
+		roomId         = roomID,
+		timestamp      = databaseGetText(result, row, 3),
+		content        = databaseGetText(result, row, 4),
+	}
+	// The client message ID, a sealed message's bytes (protocol 19) and a plaintext message's
+	// signature (protocol 22); malformed reads as none, which clients refuse.
+	if !databaseGetHexBytes(result, row, 6, message.clientMessageId[:]) {
+		message.clientMessageId = {}
+	}
+	message.sealed = databaseGetOwnedHexBytes(result, row, 7)
+	if !databaseGetHexBytes(result, row, 8, message.signature[:]) {
+		message.signature = {}
+	}
+	attachmentsText := databaseGetText(result, row, 9)
+	message.attachments = databaseParseAttachmentRefs(attachmentsText)
+	delete(attachmentsText)
+	message.editCount, message.lastEdit, message.deleted, message.deletion =
+		databaseGetMessageEditColumns(result, row, 10)
+	if message.lastEdit.id > 0 {
+		message.lastEdit.sealed =
+			databaseGetOwnedHexBytes(result, row, 10 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
+	}
+	return message, true
+}
+
 databaseExecuteGetRoomHistory :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseRoomHistoryRequest,
@@ -1123,41 +1167,12 @@ databaseExecuteGetRoomHistory :: proc(
 	messages := make([dynamic]common.StoredChatMessage, 0, messageCount)
 	for offset in 0 ..< messageCount {
 		row := i32(messageCount - offset - 1)
-		messageID, messageIDOK := databaseGetInt(result, row, 1)
-		senderID, senderIDOK := databaseGetInt(result, row, 2)
-		if !messageIDOK || !senderIDOK {
-			continue
+		if message, ok := databaseGetStoredChatMessage(result, row, request.roomId); ok {
+			message.sealedOmitted =
+				request.omitSealed &&
+				databaseGetBool(result, row, DATABASE_STORED_CHAT_MESSAGE_COLUMNS_END)
+			append(&messages, message)
 		}
-		message := common.StoredChatMessage {
-			id             = messageID,
-			senderId       = senderID,
-			senderNickname = databaseGetText(result, row, 5),
-			roomId         = request.roomId,
-			timestamp      = databaseGetText(result, row, 3),
-			content        = databaseGetText(result, row, 4),
-		}
-		// The client message ID, a sealed message's bytes (protocol 19) and a plaintext
-		// message's signature (protocol 22); malformed reads as none, which clients refuse.
-		if !databaseGetHexBytes(result, row, 6, message.clientMessageId[:]) {
-			message.clientMessageId = {}
-		}
-		message.sealed = databaseGetOwnedHexBytes(result, row, 7)
-		if !databaseGetHexBytes(result, row, 8, message.signature[:]) {
-			message.signature = {}
-		}
-		attachmentsText := databaseGetText(result, row, 9)
-		message.attachments = databaseParseAttachmentRefs(attachmentsText)
-		delete(attachmentsText)
-		message.editCount, message.lastEdit, message.deleted, message.deletion =
-			databaseGetMessageEditColumns(result, row, 10)
-		if message.lastEdit.id > 0 {
-			message.lastEdit.sealed =
-				databaseGetOwnedHexBytes(result, row, 10 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
-		}
-		message.sealedOmitted =
-			request.omitSealed &&
-			databaseGetBool(result, row, 11 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
-		append(&messages, message)
 	}
 	return databaseSuccess(
 		common.DatabaseRoomHistoryResult {
@@ -1585,6 +1600,8 @@ databaseExecuteRequest :: proc(
 		return databaseExecuteAttachmentRequest(conn, r)
 	case common.DatabaseMessageChangeRequest:
 		return databaseExecuteMessageChange(conn, r)
+	case common.DatabaseUnknownOutcomeRequest:
+		return databaseExecuteUnknownOutcome(conn, r)
 	case common.DatabaseReportMessageRequest:
 		return databaseExecuteReportMessage(conn, r)
 	case common.DatabaseListMessageReportsRequest:

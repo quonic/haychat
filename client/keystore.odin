@@ -65,7 +65,8 @@ import "core:strings"
 // last verified: the newest entry's version and hash. A log that rewrites that entry (a fork)
 // or ends before it (a rollback) is refused (room_log.odin). Heads only move forward and are
 // never removed, not even when the room is deleted, so a server that presents a deleted room's
-// ID again cannot start its log over.
+// ID again cannot start its log over. A hash of zeros fits no log and refuses the room for good:
+// a restored key backup had another entry at this version (keyBackupLaterHead).
 //
 // users (design 3.4): one pin per account (keystore_pins.odin). bundles are the encryption keys of
 // its devices; device_key is left out for the device whose key is the account key, and

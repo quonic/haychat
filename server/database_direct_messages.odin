@@ -455,6 +455,59 @@ databaseGetDirectMessageSecurity :: proc(
 	return
 }
 
+// The first column behind those of databaseGetStoredDirectMessage.
+DATABASE_STORED_DIRECT_MESSAGE_COLUMNS_END :: 11 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT
+
+// A direct message (owned) from columns 1 to 19 of DATABASE_GET_DIRECT_HISTORY_SQL, which
+// DATABASE_DIRECT_OUTCOME_SQL has in the same places, and the sealed bytes of the message and of
+// its edit from sealedFirst on (DATABASE_DIRECT_SEALED_*).
+databaseGetStoredDirectMessage :: proc(
+	result: pg.Result,
+	row: i32,
+	sealedFirst: i32,
+) -> (
+	message: common.StoredDirectMessage,
+	ok: bool,
+) {
+	messageID := databaseGetInt(result, row, 1) or_return
+	senderID := databaseGetInt(result, row, 2) or_return
+	recipientID := databaseGetInt(result, row, 3) or_return
+	clientMessageID, signature := databaseGetDirectMessageSecurity(result, row, 8)
+	attachmentsText := databaseGetText(result, row, 10)
+	attachments := databaseParseAttachmentRefs(attachmentsText)
+	delete(attachmentsText)
+	// Protocol 30: a tombstone carries no attachments (its files are Removed rows).
+	editCount, lastEdit, deleted, deletion := databaseGetMessageEditColumns(result, row, 11)
+	if deleted {
+		common.AttachmentRefs_deinit(&attachments)
+	}
+	if lastEdit.id > 0 {
+		lastEdit.sealed = databaseGetDirectSealed(
+			result,
+			row,
+			sealedFirst + DATABASE_DIRECT_SEALED_COLUMN_COUNT,
+		)
+	}
+	return common.StoredDirectMessage {
+			editCount = editCount,
+			lastEdit = lastEdit,
+			deleted = deleted,
+			deletion = deletion,
+			id = messageID,
+			senderId = senderID,
+			senderNickname = databaseGetText(result, row, 6),
+			recipientId = recipientID,
+			recipientNickname = databaseGetText(result, row, 7),
+			timestamp = databaseGetText(result, row, 4),
+			content = databaseGetText(result, row, 5),
+			clientMessageId = clientMessageID,
+			envelope = databaseGetDirectSealed(result, row, sealedFirst),
+			signature = signature,
+			attachments = attachments,
+		},
+		true
+}
+
 databaseExecuteGetDirectHistory :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseDirectHistoryRequest,
@@ -502,51 +555,16 @@ databaseExecuteGetDirectHistory :: proc(
 	messages := make([dynamic]common.StoredDirectMessage, 0, messageCount)
 	for offset in 0 ..< messageCount {
 		row := i32(messageCount - offset - 1)
-		messageID, messageIDOK := databaseGetInt(result, row, 1)
-		senderID, senderIDOK := databaseGetInt(result, row, 2)
-		recipientID, recipientIDOK := databaseGetInt(result, row, 3)
-		if !messageIDOK || !senderIDOK || !recipientIDOK {
-			continue
+		if message, ok := databaseGetStoredDirectMessage(
+			result,
+			row,
+			DATABASE_STORED_DIRECT_MESSAGE_COLUMNS_END + 1,
+		); ok {
+			message.sealedOmitted =
+				request.omitSealed &&
+				databaseGetBool(result, row, DATABASE_STORED_DIRECT_MESSAGE_COLUMNS_END)
+			append(&messages, message)
 		}
-		clientMessageID, signature := databaseGetDirectMessageSecurity(result, row, 8)
-		attachmentsText := databaseGetText(result, row, 10)
-		attachments := databaseParseAttachmentRefs(attachmentsText)
-		delete(attachmentsText)
-		// Protocol 30: a tombstone carries no attachments (its files are Removed rows).
-		editCount, lastEdit, deleted, deletion := databaseGetMessageEditColumns(result, row, 11)
-		if deleted {
-			common.AttachmentRefs_deinit(&attachments)
-		}
-		isSealed := databaseGetBool(result, row, 11 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
-		sealedFirst := i32(12 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
-		if lastEdit.id > 0 {
-			lastEdit.sealed = databaseGetDirectSealed(
-				result,
-				row,
-				sealedFirst + DATABASE_DIRECT_SEALED_COLUMN_COUNT,
-			)
-		}
-		append(
-			&messages,
-			common.StoredDirectMessage {
-				editCount = editCount,
-				lastEdit = lastEdit,
-				deleted = deleted,
-				deletion = deletion,
-				id = messageID,
-				senderId = senderID,
-				senderNickname = databaseGetText(result, row, 6),
-				recipientId = recipientID,
-				recipientNickname = databaseGetText(result, row, 7),
-				timestamp = databaseGetText(result, row, 4),
-				content = databaseGetText(result, row, 5),
-				clientMessageId = clientMessageID,
-				envelope = databaseGetDirectSealed(result, row, sealedFirst),
-				signature = signature,
-				attachments = attachments,
-				sealedOmitted = request.omitSealed && isSealed,
-			},
-		)
 	}
 	return databaseSuccess(
 		common.DatabaseDirectHistoryResult {

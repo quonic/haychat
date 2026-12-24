@@ -439,10 +439,23 @@ DATABASE_ATTACHMENT_MARK_MISSING_SQL ::
 	DATABASE_ATTACHMENT_REMOVAL_MISSING_SQL + "::smallint AS kind), " +
 	DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL
 
+// #329: whether admin $1 removed blob $2, whose answer was lost with the database connection. The
+// same row as the removal's, 'not_found' when there is no such tombstone. It changes nothing.
+DATABASE_ATTACHMENT_REMOVAL_OUTCOME_SQL ::
+	"WITH actor AS (SELECT true AS ok), " +
+	"target AS (SELECT a.id, a.owner_user_id, a.room_id, a.peer_user_id, a.chat_message_id, " +
+	"a.direct_message_id, a.removal_kind FROM attachments a " +
+	"WHERE a.blob_id = decode($2::text, 'hex') AND a.state = 3 " +
+	"AND a.removal_kind = " + DATABASE_ATTACHMENT_REMOVAL_ADMIN_SQL + " " +
+	"AND a.removed_by_user_id = $1::bigint), " +
+	"decision AS (SELECT CASE WHEN EXISTS (SELECT 1 FROM target) THEN 'applied' " +
+	"ELSE 'not_found' END AS outcome), " +
+	"removed AS (SELECT id, removal_kind FROM target), logged AS (SELECT id FROM target), " +
+	DATABASE_ATTACHMENT_REMOVAL_ROW_SQL
+
 // What a removal and a missing file's mark share: after the actor CTE (ok: may the requester
 // make the tombstone; remover: removed_by_user_id, NULL for none; kind: removal_kind), the
-// target ($2, Ready or Bound), the tombstone, the removal log row (reason $3), the readers and
-// the result row DATABASE_ATTACHMENT_REMOVE_SQL describes.
+// target ($2, Ready or Bound), the tombstone, the removal log row (reason $3) and the result row.
 @(private = "file")
 DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL ::
 	"target AS (SELECT a.id, a.blob_id, a.owner_user_id, a.room_id, a.peer_user_id, " +
@@ -463,6 +476,12 @@ DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL ::
 	"OR t.direct_message_id IS NOT NULL)), t.encrypted, t.chat_message_id, " +
 	"t.direct_message_id, CASE WHEN t.encrypted THEN NULL ELSE t.name END " +
 	"FROM target t JOIN removed r ON r.id = t.id RETURNING id), " +
+	DATABASE_ATTACHMENT_REMOVAL_ROW_SQL
+
+// The readers and the result row DATABASE_ATTACHMENT_REMOVE_SQL describes, from the actor, target,
+// decision, removed and logged of the statement around it.
+@(private = "file")
+DATABASE_ATTACHMENT_REMOVAL_ROW_SQL ::
 	"cm AS (SELECT c.id, c.room_id, c.sender_user_id, c.created_at FROM chat_messages c " +
 	"JOIN target t ON c.id = t.chat_message_id WHERE (SELECT ok FROM actor)), " +
 	"dm AS (SELECT m.id, m.sender_user_id, m.recipient_user_id FROM direct_messages m " +
@@ -899,6 +918,32 @@ databaseExecuteAttachmentRemove :: proc(
 			databaseAttachmentText(request.reason),
 		},
 	)
+	return databaseAttachmentRemovalResult(conn, result, request.action)
+}
+
+// #329: DATABASE_ATTACHMENT_REMOVAL_OUTCOME_SQL, answered like the removal itself.
+databaseExecuteAttachmentRemovalOutcome :: proc(
+	conn: pg.Conn,
+	adminUserID: int,
+	blobID: common.AttachmentBlobID,
+) -> common.DatabaseQueryResponse {
+	blobID := blobID
+	result := databaseAttachmentExec(
+		conn,
+		DATABASE_ATTACHMENT_REMOVAL_OUTCOME_SQL,
+		{databaseIntParam(adminUserID), databaseAttachmentHex(blobID[:])},
+	)
+	return databaseAttachmentRemovalResult(conn, result, .Remove)
+}
+
+// Takes result, the row DATABASE_ATTACHMENT_REMOVE_SQL describes.
+@(private = "file")
+databaseAttachmentRemovalResult :: proc(
+	conn: pg.Conn,
+	result: pg.Result,
+	action: common.DatabaseAttachmentAction,
+) -> common.DatabaseQueryResponse {
+	result := result
 	if result == nil {
 		return databaseConnectionError(conn)
 	}
@@ -907,7 +952,7 @@ databaseExecuteAttachmentRemove :: proc(
 		return databaseResultError(&result)
 	}
 	attachment := common.DatabaseAttachmentResult {
-		action  = request.action,
+		action  = action,
 		outcome = .NotFound,
 	}
 	outcome := databaseGetText(result, 0, 0)

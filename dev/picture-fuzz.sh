@@ -6,7 +6,7 @@ set -euo pipefail
 # changing the Odin pin (its core:image decodes PNG and JPEG) or a decoder in picture-decoder/.
 #
 # It changes the test pictures at random (dev/tools/picture-fuzz) and decodes them in a build
-# with AddressSanitizer, five workers at a time. A picture that crashes goes into KEEP_DIR (the
+# with AddressSanitizer, six workers at a time. A picture that crashes goes into KEEP_DIR (the
 # current folder), with the report. The system's libwebp is not built with the sanitizer, so
 # there only a crash shows.
 #
@@ -61,7 +61,7 @@ worker() {
 echo "==> $seconds seconds from case $first"
 end=$((SECONDS + seconds))
 workers=()
-for kind in png jpeg gif webp header; do
+for kind in png jpeg gif webp header profile; do
 	worker "$kind" &
 	workers+=($!)
 done

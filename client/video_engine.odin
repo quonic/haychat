@@ -52,6 +52,9 @@ VideoEncodedFrame :: struct {
 #assert(u8(1) << u8(vpx.FrameFlag.Keyframe) == common.VIDEO_FRAGMENT_FLAG_KEYFRAME)
 #assert(u8(1) << u8(vpx.FrameFlag.LayerSync) == common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC)
 #assert(u8(1) << u8(vpx.FrameFlag.Discardable) == common.VIDEO_FRAGMENT_FLAG_DISCARDABLE)
+// No frame the encoder makes is too large to seal and send (#351); a plain one may have 18 bytes
+// more, which nothing gains by using.
+#assert(vpx.MAX_FRAME_BYTES == common.VIDEO_E2EE_FRAME_MAX_BYTES)
 #assert(vpx.DECODE_DEFAULT_MAX_WIDTH == common.VIDEO_SETTINGS_WIDTH_MAX)
 #assert(vpx.DECODE_DEFAULT_MAX_HEIGHT == common.VIDEO_SETTINGS_HEIGHT_MAX)
 
@@ -186,6 +189,9 @@ VideoSenderStats :: struct {
 	keyframes:       u64,
 	bytesEncoded:    u64,
 	encodeErrors:    u64,
+	// Encodes made on top of one for each picture, because its frame was too large to send
+	// (vpx.MAX_FRAME_BYTES, #351).
+	encodesRepeated: u64,
 	convertErrors:   u64,
 	convertTotalUS:  u64,
 	encodeTotalUS:   u64,
@@ -404,6 +410,7 @@ VideoSender_stats :: proc(sender: ^VideoSender) -> VideoSenderStats {
 	stats.keyframes = sync.atomic_load_explicit(&sender.stats.keyframes, .Relaxed)
 	stats.bytesEncoded = sync.atomic_load_explicit(&sender.stats.bytesEncoded, .Relaxed)
 	stats.encodeErrors = sync.atomic_load_explicit(&sender.stats.encodeErrors, .Relaxed)
+	stats.encodesRepeated = sync.atomic_load_explicit(&sender.stats.encodesRepeated, .Relaxed)
 	stats.convertErrors = sync.atomic_load_explicit(&sender.stats.convertErrors, .Relaxed)
 	stats.convertTotalUS = sync.atomic_load_explicit(&sender.stats.convertTotalUS, .Relaxed)
 	stats.encodeTotalUS = sync.atomic_load_explicit(&sender.stats.encodeTotalUS, .Relaxed)
@@ -519,6 +526,8 @@ videoSenderEncodedCallback :: proc "c" (userdata: rawptr, frame: ^vpx.EncodedFra
 	}
 	videoAddRelaxed(&sender.stats.framesEncoded, 1)
 	videoAddRelaxed(&sender.stats.bytesEncoded, u64(frame.size))
+	// 0 encodes: a library that does not count them.
+	videoAddRelaxed(&sender.stats.encodesRepeated, u64(max(frame.encodes - 1, 0)))
 	encoded := VideoEncodedFrame {
 		kind        = sender.config.kind,
 		frameNumber = sender.nextFrameNumber,

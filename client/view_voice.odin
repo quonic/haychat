@@ -359,6 +359,7 @@ viewVoiceSettings :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 
 	voiceSettingsLabel(ctx, &column, "Input device")
 	voiceSettingsWrapped(ctx, &column, view.devicesNote, ctx.theme.warning)
+	voiceSettingsWrapped(ctx, &column, view.microphoneNote, ctx.theme.warning)
 	inputClicked := voiceSettingsDeviceList(ctx, &column, "voice-input-device", view.inputOptions)
 	_ = ui.cutTop(&column, sectionGap)
 	voiceSettingsLabel(ctx, &column, "Output device")
