@@ -1,11 +1,12 @@
 # HayChat: pictures in the chat (#142) (2026-12-24)
 
-> **Status (2026-12-24).** Design for #142. Packages I1, the decoder on Linux, I3, the size in
-> the message, I4, loading, and I5, pictures in the chat, are written; what they changed or decided
-> is worked in below (for I5 in section 7, Details for package I5). The
-> maintainer's decisions are in section 13. Still open from I1: a run inside Flatpak and on an
+> **Status (2026-12-24).** Design for #142. Packages I1 and I2, the decoder on Linux and on
+> Windows, I3, the size in the message, I4, loading, and I5, pictures in the chat, are written;
+> what they changed or decided is worked in below (for I5 in section 7, Details for package I5).
+> The maintainer's decisions are in section 13. Still open from I1: a run inside Flatpak and on an
 > older kernel (section 14). Package I0, the trial on Windows, is done: the decoder can be locked
-> down there (section 3, What the trial found).
+> down there (section 3, What the trial found), and the same holds on Windows 10 and 11 with their
+> updates (section 3, Windows 10 and 11).
 > Protocol and migration numbers are placeholders: each package takes the next free number when
 > it merges.
 
@@ -28,8 +29,8 @@ starting a package.
   our own reads GIF. The first bytes of a file decide its format, never its name.
 - Every picture is decoded in its own short-lived process, a small program of its own that can do
   nothing but read the file from a pipe and write pixels to a pipe. On Linux a prototype does this
-  in a few milliseconds. On Windows a trial did the same (section 3). Until the finished program is
-  proven to be locked down there, HayChat on Windows shows file cards as today.
+  in a few milliseconds. On Windows it does the same since I2 (section 3), with one gap: shared
+  memory cannot be refused there, only noticed within moments.
 - Pictures up to 10 MB load automatically when they are in view. A button loads them instead in a
   direct conversation with someone the user never wrote to, and in Public rooms of a server where
   anyone can sign up.
@@ -373,7 +374,7 @@ cards, and nothing else waits. It answers:
 | Which memory limit? | `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, with the numbers of section 4. The trial repeats the shared memory attempt with a section backed by the page file, because the same gap as on Linux may exist. |
 | From which folders? | HayChat is a zip that people extract anywhere. It must work from Downloads, from a second drive, and from a path with spaces and letters like ä or 日. A synced folder (OneDrive) and a network share are tried; if they fail, file cards and a sentence in Settings are enough. A lock-down that needs the folder's permissions changed counts as worse. |
 | What does a start cost? | The first start, the hundredth, and 20 at once, with Defender on. I expect 10 to 50 ms. Other virus scanners are not tried, and the document says so. |
-| Which Windows? | HayChat supports Windows 10 and 11. The virtual machine is Server 2025, which is close to Windows 11. A tester runs the finished check on Windows 10 before I2 merges. |
+| Which Windows? | HayChat supports Windows 10 and 11. The virtual machine is Server 2025, which is close to Windows 11. The finished check runs on Windows 10 before I2 merges. |
 
 If a start takes more than about 20 ms, the client keeps one or two processes started, locked down
 and waiting. They have not seen a byte, so each still handles only one picture, and P3 holds. Only
@@ -473,7 +474,8 @@ and stay.
 - **`bcrypt` has to go.** With it as an ordinary import, 5 to 7 of 100 starts failed under the
   token with a container ("DLL not found"): Windows loads such a library on a second thread, which
   has no start token. Loaded on demand, which never happens, no start failed in 500 for each
-  lock-down.
+  lock-down. That includes `token+start`, which was added later: its 500 are the five runs that
+  the times in the table are from.
 - **Inherited pipes work**, and so do deadlines on the client's ends (named pipes with a random
   name, first instance only). Two handles are enough; there is no third one for errors. The decoder
   holds nothing else of the client's.
@@ -511,7 +513,7 @@ the plan feared. A decoder that was taken over can use up the computer's memory:
 
 No documented limit covers it, but **one counter shows it**: `SharedCommitUsage` in
 [`PROCESS_MEMORY_COUNTERS_EX2`](https://learn.microsoft.com/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2),
-which Windows 10 22H2 has since the update of September 2023 and Windows 11 since 22H2. It counts
+which Windows 10 22H2 and Windows 11 22H2 have since the updates of September 2023. It counts
 what is reserved, whether looked at or not, and also when the decoder keeps only a small view and no
 handle. In MB, under `token+start`:
 
@@ -522,12 +524,32 @@ handle. In MB, under `token+start`:
 | Takes shared memory and uses it | 1024 | 6 | 1024.3 | 1027 | 6 |
 | Reserves shared memory at once | 1024 | 4 | 1024.3 | 3 | 4 |
 
-On Linux this is closed. On Windows I recommend to accept that the first call works, with one rule
-for I2: **while a decoder runs, the client looks at this counter several times a second and ends the
-decoder when it is above a few MB.** What it took is then gone within moments, also when it plays a
-GIF. Replacing a decoder that plays after a fixed time, which I recommended first, helps less: the
-same file would take over the next one too. A Windows without the counter counts as one that cannot
-be locked down.
+On Linux this is closed. On Windows the first call works, and that is accepted, with one rule:
+**while a decoder runs, the client looks at this counter every 100 ms and with every picture it
+gets, whichever comes first, and ends the decoder when it is above a few MB**, whether it shows a
+picture or plays one. Such an end counts as a crash. After the second one a file stays a card
+(section 4). Replacing a decoder that plays after a fixed time, which I recommended first, helps
+less: the same file would take over the next one too.
+
+**What remains is the time between two looks:** for up to about 100 ms such a decoder holds what it
+took, and other programs may be refused memory in that time. The same file can do it twice.
+
+**A Windows without the counter counts as one that cannot be locked down**, and gets file cards.
+That leaves out Windows 10 and Windows 11 before 22H2, and 22H2 without the updates since September
+2023. Microsoft no longer supports the ordinary editions of Windows 10 before 22H2. It still
+supports two older ones for companies:
+[LTSC 2021](https://learn.microsoft.com/windows/release-health/status-windows-10-21H2) (21H2) until
+January 2027 and
+[LTSC 2019](https://learn.microsoft.com/lifecycle/products/windows-10-enterprise-ltsc-2019) (1809)
+until January 2029. By Microsoft's documentation neither has the counter. The user guide says so
+(Pictures).
+
+**Such a Windows does not say so.** It fills in the numbers it knows, answers that this worked, and
+the one that counts here stays 0 (seen on Windows 10 22H2 without updates, build 19045.2006). Then
+the client would watch a number that never moves.
+So it does not believe the answer: once, before the decoder's check, it reserves 16 MB of shared
+memory itself and asks for its own numbers. Only when they rise by about that much are there
+pictures.
 
 **What I2 has to get right**, learned the hard way:
 
@@ -540,7 +562,11 @@ be locked down.
    only on the process's own token.
 2. **The check is true once.** A thread can take another token later. The only one there is to take
    is the one for nobody, and Windows refuses it to a process with a restricted token outside a
-   container. The decoder's check of itself must try it, and count a success as "not locked down".
+   container. **This refusal is the gate for the whole lock-down**: it is what makes `token+start`
+   better than the others, and it was seen on five builds of Windows only (below). So the decoder's
+   check of itself must try it, and a Windows that grants it gets file cards. The refusal follows
+   the token the thread has at that moment. So the check must try it **after** the start token was
+   given up, never before.
 3. **The container goes into the start token** with `NtCreateLowBoxToken`, which [Microsoft
    documents](https://learn.microsoft.com/windows/win32/secauthz/ntcreatelowboxtoken). The usual
    way, a process attribute, would put the process itself into it. In the trial it also failed for
@@ -551,11 +577,15 @@ be locked down.
    and some event registrations. Relative opens through each of them were refused. I2 lists the
    handles after the lock-down, closes what the decoder does not need, and proves the rest as the
    trial does. To find out: does it still decode and end cleanly without the connection to
-   `csrss.exe`? If so, close that one before all others.
+   `csrss.exe`? If so, close that one before all others. The check also looks through the
+   decoder's own list of handles for one **of the type Token**: a thread can take a token that it
+   has a handle of, and point 2 would not notice. **What may stay is a list of kinds**, not what
+   must go: another Windows may leave kinds that nobody has seen.
 5. **The pipes can leak into other programs.** The decoder's ends must be inheritable while it is
    created, and another thread of the client may start a program at that moment. The Linux side has
    a rule for this; Windows needs its own.
-6. **Low integrity, not untrusted.** At untrusted the process does not start.
+6. **Low integrity, not untrusted.** At untrusted the process does not start. To try: lower it to
+   untrusted once it has started, as Chromium does with the processes that draw web pages.
 7. **Only `KERNEL32` and `ntdll`** in the program's imports. The release script should check that.
    libwebp is linked into the program: a library beside it would not load, because only those
    signed by Microsoft do.
@@ -564,35 +594,145 @@ be locked down.
 9. **The real Windows folder** (`GetSystemWindowsDirectoryW`) in the decoder's environment, not
    `C:\Windows`.
 10. **Any step that fails ends the start.** Nothing is ever left out to make it work.
-11. **Shared memory is watched**, as above, and the check at the client's start fails where Windows
-    does not count it.
+11. **Shared memory is watched**, as above, for a picture and for a GIF that plays, and there are no
+    pictures where a trial with the client's own memory shows that Windows does not count it.
+12. **A decoder that plays is replaced after a fixed time**, so that nothing it took stays longer.
+    This was the rule before the counter of point 11 was found, and I2 does not follow it: point 11
+    ends such a decoder within moments, and a new one would be taken over by the same file. The
+    rule comes back if pictures are ever to work on a Windows without the counter.
 
 Nice to have, if they cost nothing: shadow stacks and Control Flow Guard.
 
-I2's proof can start from the trial's attempts: each must work without the lock-down and be refused
-with it.
+### Windows 10 and 11
 
-**What a tester still has to run**, on Windows 10 (22H2) and on an ordinary Windows 11, before I2
-merges. The trial's README says how: one zip, one command, about a minute, one text file back. No
-administrator rights, nothing to install.
+**The lock-down holds on both, once Windows has the updates of September 2023.** The trial's zip,
+exactly as a tester would get it, ran in two more of our own virtual machines
+([`docs/windows-vm.md`](../windows-vm.md)): put into Downloads, extracted with Explorer, by an
+ordinary user, with a double click. Each system ran it as installed from Microsoft's ISO and again
+with everything that Windows Update had on 2026-12-24.
 
-- The whole trial, from Downloads. Under `token+start` it must say "PNG, JPEG and GIF decoded",
-  "2 of 31", and for the token for nobody "denied". The table of what Windows counts must have a
-  number under "shared", not "unknown".
-- With a OneDrive folder as an argument, if there is one.
-- With a virus scanner other than Defender, if there is one. Some load a library of their own into
-  every program, which the rules refuse here.
-- On Windows 11, whether Smart App Control is on. It may refuse every unsigned program, HayChat
-  itself included. Then there is no result file, and the message itself is the result.
+| | Server 2025 (I0) | Windows 10 22H2, as on the ISO | Windows 10 22H2, all updates | Windows 11 24H2, as on the ISO | Windows 11 24H2, all updates |
+| --- | --- | --- | --- | --- | --- |
+| Build | 26100.32230 | 19045.2006 | 19045.6456 | 26100.1742 | 26100.9711 |
+| Counts shared memory | Yes | **No** | Yes | Yes | Yes |
+| The trial's short list, 12 lines | 12 "yes" | 4 "NO", all from the line above | 12 "yes" | 12 "yes" | 12 "yes" |
+| What HayChat says | Ready | `SystemTooOld` | Ready | Ready | Ready |
+| Attempts that work under `token+start` | 2 of 31 | 2 of 31 | 2 of 31 | 2 of 31 | 2 of 31 |
+| Start to pixels: middle, 95 % | 2.8–3.8 ms, 3.4–6.1 ms | 11.1 ms, 27.3 ms | 6.5 ms, 14.3 ms | 3.8 ms, 5.9 ms | 3.5 ms, 4.0 ms |
+| Tests with real processes (`dev/windows-picture-check.sh`) | Pass | Not run | Pass | Not run | Pass |
+| The real window | Pictures | File cards, and Settings says why | Pictures | Not run | Pictures |
 
-**Not tried:** Windows 10, Windows 11, OneDrive, other virus scanners, WebP (libwebp is not in the
-trial's decoder), a slow or quiet computer, and connecting to anything outside the virtual machine.
+The two attempts that work are the two about shared memory everywhere, and the whole table of
+attempts above is the same on every one of them. The times are from a busy computer.
+
+- **Windows 10 without the updates** answers the question about shared memory with 0. The client
+  finds that out with its own 16 MB, says `SystemTooOld`, shows file cards, and Settings → General
+  says to install Windows' updates. An answer that never comes, or stands still, is not taken for
+  an old Windows: that stays `NotLockedDown`. The lowest build that was tried and has pictures is
+  19045.6456. The counter came with the updates of 12 September 2023
+  ([19045.3448](https://support.microsoft.com/help/5030211)), by Microsoft's documentation, which
+  names the month.
+- **Kinds of handles:** none that Server 2025 does not have. Windows 10 has one kind less.
+- **Libraries in the decoder:** the program itself, `ntdll`, `kernel32` and `KernelBase`, and once
+  for each new program file `apphelp.dll`, a part of Windows that looks for programs with known
+  problems. It is loaded only at the very first start of a decoder in a place that Windows does not
+  know, about 2 ms **before** the decoder has locked itself down, and that start passes its check
+  and shows its picture. Later starts do not load it, nor do they after a changed file or a restart
+  of Windows. After the lock-down no library can be loaded.
+- **Nothing in the decoder may start a thread after the lock-down.** Windows' libraries then use a
+  handle that the lock-down has closed, and Windows ends the process for it (`C0000008`; seen with
+  a build that did so on purpose). HayChat's decoder has one thread, and Windows' libraries start
+  none by themselves: decoders that played or waited for five minutes went on working (Server
+  2025). Package I6 must keep to this.
+- **SmartScreen** asks before the first start, as for every program that is not signed. Without a
+  connection it says that it cannot be reached and offers **Run**.
+- **Smart App Control** (Windows 11 only) is in its evaluation on a fresh installation, and then
+  everything runs. Switched on, it refuses HayChat as a whole, not only its pictures: "Smart App
+  Control blocked an app that may be unsafe", without a way to run it anyway. That was tried
+  without a connection. With one, Windows asks Microsoft about each file; a program that is neither
+  signed nor known there is refused as well, by
+  [Microsoft's description](https://learn.microsoft.com/windows/apps/develop/smart-app-control/overview).
+  Files that Windows had started while it evaluated went on working; new copies of the same files
+  did not. Only a signed HayChat would change this.
+
+**What virtual machines do not show**, and a tester with an ordinary computer still can: virus
+scanners other than Defender, of which some load a library of their own into every program, which
+the rules refuse here; Defender with its cloud; a OneDrive folder; real hardware with its drivers;
+Windows that somebody has used for years; a slow or quiet computer. The trial's zip stays ready for
+that ([`START-HERE.txt`](../../dev/tools/picture-lockdown-trial/START-HERE.txt)). If something there
+is different, the client's own check says so, and there are file cards.
+
+### Windows: what I2 does
+
+The client's part is `client/picturehost/lockdown_windows_amd64.odin`, the decoder's
+`picture-decoder/lockdown_windows_amd64.odin`. It is `token+start` from the trial with the points
+above, except for 12. What the trial left open, and what I2 found or decided:
+
+- **The handles left from the start (point 4) can all go.** Once the start token is given up, the
+  decoder closes every handle whose kind is not in a short list: the two pipes, its own threads,
+  and things that only wait, count or report (events, mutants, semaphores, timers, completion
+  ports, the threads' own pool, event registrations). So the connection to `csrss.exe` goes, and
+  folders, files, registry keys, sections, and any kind that nobody has seen yet. Then it looks
+  again, and ends itself if something else is left. All four formats still decode, and it ends
+  cleanly. It ends itself with `TerminateProcess`, because the usual way lets Windows' libraries
+  clean up with what is closed. If it cannot find out what a handle is, it does not count as locked
+  down.
+- **A good side effect:** one of the hardening rules ends a program that uses a closed handle. So a
+  decoder that was taken over and calls Windows' own procedures to load a library, make a window or
+  start a program is gone at once. That is no protection by itself, since it can also ask the
+  kernel directly; the token, the job and the rules refuse that.
+- **Untrusted integrity (point 6) works.** The decoder lowers itself once it has started, and all
+  four formats still decode. It cannot open its own token for that, neither with the start token
+  nor without (`C0000022`). So the client puts a handle into it before it runs that can change the
+  token's defaults and nothing else, and the decoder uses it and closes it with the others before
+  it reads a byte. What counts is the integrity it reads back afterwards. **What it adds is
+  small:** by itself it only refuses to write, and files can still be read and connections made.
+  None of the 31 attempts tells the two levels apart under the token. It is one more thing that has
+  to fail, for objects that others marked as open to programs of low integrity.
+- **The pipes (point 5):** the decoder's ends can be inherited for the few milliseconds of its
+  start only. Should another program get one nevertheless, the client still notices that the
+  decoder ended, because it also waits for the process and not only for the pipe to close.
+- **Shared memory (point 11):** the client looks every 100 ms, also while a GIF is paused, and at
+  each picture before it hands it on. It ends a decoder above 8 MB, and the job's outcome is
+  `Crashed`. One at work has 0.3 MB. Whether this Windows counts it is tried once, as above.
+- **Memory:** the job's limit is the class's 256 or 96 MB and 16 MB for the program itself, because
+  the job counts from the start and Linux only from the lock-down. The largest pictures allowed took
+  at most 191 MB (a PNG of 16 megapixels in a file of 32 MB), and a playing GIF of 4 megapixels 63.
+- **The check before the first picture** asks more than on Linux. The decoder tries to open a file,
+  the network driver and memory for new code, and to take the token for nobody, all of it after the
+  start token is gone. It looks through its own list of handles for a token and for anything that
+  leads out of it, besides the two pipes. Then it reads back what none of these would miss: its
+  integrity, no window system, no programs, only libraries signed by Microsoft, and the job's
+  limits with their numbers: one process, how much memory, nothing of other programs' windows. A
+  step of the start that fails, or a Windows that does not count shared memory, turns pictures off
+  as well. The log names the step, or what the check found.
+- **A decoder that does not end when it is told to**, because the kernel hangs, holds the other
+  pictures up for a second at most.
+- **The cost:** about 4 ms from starting the process to the last pixel of a very small picture (95 %
+  under 6 ms; Linux: 1.5 ms). Decoding itself takes as long as on Linux. All of 1000 starts in a
+  row worked.
+- **Left out:** shadow stacks and Control Flow Guard. The virtual machine cannot show whether they
+  work, and Odin's code has no marks for the second one.
+
+**The proof** is `client/picturehost/host_windows_amd64_test.odin`, run by
+`dev/windows-picture-check.sh` in the virtual machine. It makes the trial's attempts
+(`picture-decoder/attempts`, now shared by both) with the client's real start: each of the 29 must
+work with nothing locked down and fail with everything. The two about shared memory must end the
+decoder. Each part of the lock-down is left out once, and the check must notice it: the client's
+rules, and what the decoder does itself. An older Windows is played by a question that asks for the
+old numbers only. CI has no Windows: there `./check.sh` only checks that these tests compile.
+
+**The window** (I5) needed nothing of its own on Windows. In the virtual machine it passed the
+script of `dev/ui-pictures-smoke.sh`. By hand, in an encrypted room: PNG with 16 bits, JPEG turned
+and in CMYK, WebP with and without loss, a damaged file and photos of 12 megapixels; **Show
+picture**, the menu and **Save…** with the mouse and the keyboard, the saved files the same byte for
+byte; a display scale of 150 %; and file cards without the decoder. No window but HayChat's appears
+while decoders run.
 
 ### When it cannot be locked down (P4)
 
 Then there are no pictures: the file card stays as it is today and Settings says why. **This is
-also the rule for Windows**, for as long as the lock-down is not proven there. A job object alone
-does not count: it stops crashes, hangs and memory use, but not a process that was taken over.
+also the rule for Windows**, where any step that fails counts. A job object alone does not: it stops crashes, hangs and memory use, but not a process that was taken over.
 HayChat never falls back to decoding without the isolation. Linux may have pictures first.
 
 ### Details for package I1
@@ -708,7 +848,10 @@ Other cases:
   a white one on a light window. So the client draws a middle gray, `#757575`, exactly behind the
   picture, always. Black and white both have a contrast of 4.6 to 1 on it. A picture without
   transparency hides it.
-- **A file that failed** is remembered until the client ends and not tried again. If three
+- **A file that failed** is remembered until the client ends and not tried again by itself. The
+  user can ask for it once more. After a second crash or passed deadline it stays a file card. The
+  host knows nothing about files, so whoever starts its jobs counts (I5), also the ends of a GIF
+  that plays. If three
   pictures of **one sender** in one conversation crash or pass the deadline, that sender's pictures
   there show the button until the client restarts. Everyone else's go on loading. Otherwise one
   member could turn loading off for the whole room. Pictures that are only slow and never fail are
@@ -1157,8 +1300,8 @@ section 7 are the same code (`client/picture`, section 3).
 | Platform | libwebp for the decoder program |
 | --- | --- |
 | Linux, release archive and `./build.sh` | The system's `libwebp.so.7`, loaded at run time: Fedora and Arch `libwebp`, Debian and Ubuntu `libwebp7` |
-| Windows, release archive | Built into the program, as a static library from the pinned libwebp 1.6.0 source by a new `deploy/build-windows-webp.sh`, like `build-windows-video.sh` |
-| Windows, `build.ps1` | The same static library from the pinned HayChat release, next to the wrapper DLLs it takes today |
+| Windows, release archive and `./build.sh windows` | Built into the program, as a static library from the pinned libwebp 1.6.0 source by `deploy/build-windows-webp.sh` |
+| Windows, `build.ps1` | None for now: WebP pictures do not show in a client built that way. The plan was the static library from the pinned HayChat release, but no release has one, and one would have to be added to the release's files |
 
 - **The decoder program** is one more file next to the client in both archives. `./build.sh`,
   `build.ps1`, `deploy/release-artifacts.sh`, `dev.sh` and `check.sh` build it. One left over from
@@ -1272,12 +1415,12 @@ Each package can be reviewed and merged alone.
 
 | Package | Content | Size | Risk |
 | --- | --- | --- | --- |
-| **I0** Windows trial | **Done:** a token without rights, started inside a container, see section 3. A run on Windows 10 and 11 by a tester is still open. No product code. | Small | None by itself |
+| **I0** Windows trial | **Done:** a token without rights, started inside a container, see section 3. It gives the same result on Windows 10 and 11 with their updates. No product code. | Small | None by itself |
 | **I1** Decoder | `client/picture` and `picture-decoder/`: signatures, header reader, limits, orientation, GIF, libwebp, shrinking; the Linux lock-down and the client's side of the pipe; the check before the first picture; `--picture-check`; test files, fuzzing; the program in the Linux builds. Nothing is visible yet. | Large | High: the untrusted bytes |
-| **I2** Windows | The lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1`. If it cannot be proven, Windows keeps file cards. | Medium | Medium: works in the trial, on one Windows |
+| **I2** Windows | **Written:** the lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1` (without WebP). | Medium | Medium: works on Windows 10, 11 and Server 2025, all of them virtual machines |
 | **I3** Size in the message | Protocol (52), migration (30), v3 signatures, sealed keys, vectors, the router's check, tombstones and reports. The header reader comes from I1. | Medium | Low |
 | **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the first half of the live proof. | Medium | Medium: changes the transfer worker |
-| **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, docs (D19), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
+| **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, a file card after the second crash, docs (D19; which Windows shows no pictures), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
 | **I6** GIFs play | The shared beat, the choice of four, the processor budget, focus, the setting. | Small to medium | Low: measured, and all of it exists as a prototype |
 | **I7** Larger view | Section 7. | Small | Low |
 | **I8** Disk cache | Section 6. After #85's cache. | Small | Low |
@@ -1348,9 +1491,12 @@ read its times as upper values. The percentages are processor time, which suffer
 **Measured for I1:** the memory of each kind of picture at its limit, with files close to 32 MB (at
 least 52 MB were left), and its tests on Debian 12 and 13 and Ubuntu 22.04 and 26.04.
 
-**Measured for I0:** what section 3 lists, on Windows Server 2025 in a virtual machine.
+**Measured for I0:** what section 3 lists, on Windows Server 2025 in a virtual machine, and again on
+Windows 10 and 11 in two more (section 3, Windows 10 and 11).
 
-**Not measured:** Windows 10 and 11; I1's program inside Flatpak (only the first prototype ran
+**Measured for I2:** what section 3 lists under What I2 does, on the same virtual machine.
+
+**Not measured:** Windows on real hardware; I1's program inside Flatpak (only the first prototype ran
 there); Arch, and older kernels, because a container uses the computer's own, 7.3; a slow PC (the
 limits assume four times slower); a real screen, whose refresh rate only lowers the number of
 redraws; playing animated WebP in the client. The GIFs were made by a script, with noise that is

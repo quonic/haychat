@@ -7,6 +7,7 @@ package trial_decoder
 
 import "../../../../client/picture"
 import decoder "../../../../picture-decoder"
+import "../../../../picture-decoder/attempts"
 import "../blocks"
 import "core:mem"
 import "core:slice"
@@ -32,7 +33,7 @@ run :: proc() -> u32 {
 	// Without core:os, which would bring shell32 and with it user32 to split this line.
 	commandLine, _ := windows.wstring_to_utf8(windows.GetCommandLineW(), -1)
 	if !strings.has_suffix(commandLine, " " + blocks.MODE_SHOW) {
-		loadWindowSystemCalls()
+		attempts.loadWindowSystemCalls()
 	}
 	if strings.has_suffix(commandLine, " " + blocks.MODE_ATTEMPT_WITH_START_TOKEN) {
 		return attemptAsOrdered()
@@ -58,24 +59,24 @@ run :: proc() -> u32 {
 @(private = "file")
 giveUpStartToken :: proc() -> bool {
 	none: windows.HANDLE
-	if NtSetInformationThread(
+	if attempts.NtSetInformationThread(
 		   windows.GetCurrentThread(),
-		   THREAD_IMPERSONATION_TOKEN,
+		   attempts.THREAD_IMPERSONATION_TOKEN,
 		   &none,
 		   size_of(none),
 	   ) !=
-	   STATUS_SUCCESS {
+	   attempts.STATUS_SUCCESS {
 		return false
 	}
 	type, length: u32
-	status := NtQueryInformationToken(
-		CURRENT_THREAD_TOKEN,
-		TOKEN_TYPE,
+	status := attempts.NtQueryInformationToken(
+		attempts.CURRENT_THREAD_TOKEN,
+		attempts.TOKEN_TYPE,
 		&type,
 		size_of(type),
 		&length,
 	)
-	return status == STATUS_NO_TOKEN
+	return status == attempts.STATUS_NO_TOKEN
 }
 
 // As picture-decoder's main_linux_amd64.odin does it.
@@ -115,18 +116,18 @@ attemptAsOrdered :: proc(asNobody := false) -> u32 {
 		return EXIT_NO_REQUEST
 	}
 	text := make([]u8, int(order.targetsLength))
-	if !readAll(text) || order.attempt > u8(max(blocks.Attempt)) {
+	if !readAll(text) || order.attempt > u8(max(attempts.Attempt)) {
 		return EXIT_NO_REQUEST
 	}
-	targets: Targets
+	targets: attempts.TargetTexts
 	rest := string(text)
 	for &target in targets {
 		target, _ = strings.split_iterator(&rest, "\n")
 	}
-	result: Result
-	if status := asNobody ? NtImpersonateAnonymousToken(windows.GetCurrentThread()) : 0;
-	   status == STATUS_SUCCESS {
-		result = attempt(blocks.Attempt(order.attempt), &targets)
+	result: attempts.Result
+	if status := asNobody ? attempts.NtImpersonateAnonymousToken(windows.GetCurrentThread()) : 0;
+	   status == attempts.STATUS_SUCCESS {
+		result = attempts.attempt(attempts.Attempt(order.attempt), &targets)
 	} else {
 		result = {outcome = .NotReached, code = u32(status)}
 	}

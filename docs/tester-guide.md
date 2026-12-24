@@ -25,7 +25,7 @@ What works today:
 | Right-click menus                    | Works. Rooms, people, messages, server buttons and text fields have a menu: mark as read, copy, quote, send a message, join voice, and more                                                               |
 | Editing and deleting messages        | Works. Right-click your own message for **Edit message** and **Delete message…**, or press Up in the empty message box. Edited messages say **(edited)**; rest the pointer on it for the history. See [Editing and deleting messages](user-guide.md#editing-and-deleting-messages) |
 | Creating rooms                       | Only for the maintainer and other admins. Testers do not see the **+ New room** and **Edit room** controls; ask the maintainer for a room                                                                 |
-| Files                                | Works. The paperclip left of the message box (or dropping files on the window) attaches up to four files to a message; **Save…** on a file saves it. On Linux, pictures are shown in the message (GIFs do not play yet); on Windows they are file cards for now. See [Files](user-guide.md#files) and [Pictures](user-guide.md#pictures) |
+| Files                                | Works. The paperclip left of the message box (or dropping files on the window) attaches up to four files to a message; **Save…** on a file saves it. Pictures are shown in the message (GIFs do not play yet). See [Files](user-guide.md#files) and [Pictures](user-guide.md#pictures) |
 | Changing your password               | Not in the client (there are no passwords: see [Your Identity](#your-identity))                                                                                                                            |
 
 > [!IMPORTANT]
@@ -368,12 +368,12 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   than 4 MiB from an encrypted room or an encrypted direct message with an older version, save it
   again: that copy may have extra zeros at its end. On Windows, tell us if the properties of a
   saved file do not say that it came from another computer.
-- **Pictures** (Linux): send photos, screenshots and GIFs, in a room and in a direct message.
+- **Pictures:** send photos, screenshots and GIFs, in a room and in a direct message.
   Check that a photo from a phone is the right way up, that nothing jumps when a picture arrives,
   and that scrolling through many pictures is smooth. In a public room and in a message from
   someone you never wrote to, a picture should wait for **Show picture**. Tell us about one that
   "could not be shown" and opens elsewhere, best with the file, and if Settings → General says that
-  pictures are off, what it says and which distribution you use.
+  pictures are off, what it says and which distribution or version of Windows you use.
 - **Editing and deleting:** edit your own messages from their menu and with Up in the empty
   message box, in a room and in a direct message; check that the others see the new text with
   **(edited)**, that resting on **(edited)** (or Ctrl+Up) lists every version with the right

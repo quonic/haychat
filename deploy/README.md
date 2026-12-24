@@ -910,7 +910,7 @@ Release assets:
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `haychat-server-TAG-linux-x86_64.tar.gz` | Server binary, SQL helpers, `DEPLOY.md`, `env.example`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (Odin, compiler-rt, pg)                                                                                       |
 | `haychat-client-TAG-linux-x86_64.tar.gz` | `haychat-client`, `haychat-picture-decoder` (#142), `libhaychat-webrtc-apm.so` (#171), `libhaychat-video.so` (#206), `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (Odin, compiler-rt, ENet, Inter, Twemoji, WebRTC, libvpx, libyuv) |
-| `haychat-client-TAG-windows-x86_64.zip`  | `haychat-client.exe`, `haychat-link-opener.exe` (#311), `SDL3.dll`, `SDL3_ttf.dll`, `libopus-0.dll`, `rnnoise.dll`, `haychat-webrtc-apm.dll`, `haychat-video.dll`, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (the Linux set plus SDL3, SDL3_ttf, FreeType, HarfBuzz, PlutoSVG, PlutoVG, Opus, RNNoise, WebRTC's third-party code, Abseil, x86inc, MinGW-w64) |
+| `haychat-client-TAG-windows-x86_64.zip`  | `haychat-client.exe`, `haychat-picture-decoder.exe` (#142), `haychat-link-opener.exe` (#311), `SDL3.dll`, `SDL3_ttf.dll`, `libopus-0.dll`, `rnnoise.dll`, `haychat-webrtc-apm.dll`, `haychat-video.dll`, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (the Linux set plus SDL3, SDL3_ttf, FreeType, HarfBuzz, PlutoSVG, PlutoVG, Opus, RNNoise, WebRTC's third-party code, Abseil, x86inc, MinGW-w64, libwebp) |
 | `SHA256SUMS`                             | Checksums of the three archives                                                                                                                                                                                         |
 
 **Licences.** [THIRD_PARTY_NOTICES.md](https://git.spyingwind.com/quonic/haychat/src/branch/main/THIRD_PARTY_NOTICES.md)
@@ -957,7 +957,7 @@ distribution's `libvpx.so.9` and `libyuv.so.0` (Fedora and Arch `libvpx libyuv`,
 Ubuntu 25.04+ `libvpx9 libyuv0`), and without them the client runs without video.
 `haychat-picture-decoder` (#142) is a second program that the client starts for each picture,
 built from `picture-decoder/`; at runtime it needs the distribution's `libwebp.so.7` for WebP
-only. It is in the Linux archive and not yet in the Windows one.
+only.
 
 **The Windows client is cross-compiled on Linux.** The pinned Odin refuses a Windows target
 without `-windows-sdk-root:PATH` and links it with `lld-link`, which needs the MSVC CRT and
@@ -986,7 +986,13 @@ HayChat's wrapper by the dev image's MinGW-w64 UCRT toolchain rather than clang-
 libvpx's own configure supports that target and it needs no Windows SDK; reproducible
 (`--no-insert-timestamp`, `--disable-auto-image-base`, `-ffile-prefix-map`), about 2 MB,
 importing only `KERNEL32.dll` and the Universal CRT's `api-ms-win-crt-*` sets, and about 15
-seconds to build). The cross-built
+seconds to build). `haychat-picture-decoder.exe` (`deploy/build-windows-picture-decoder.sh`)
+contains the decoding half of libwebp 1.6.0 from its pinned, checksummed source release
+(`deploy/build-windows-webp.sh`: clang-cl, static CRT, `/Brepro`, a few seconds). The script fails
+when the program imports anything but `KERNEL32.dll` and `ntdll.dll`, because in its lock-down
+Windows would not start it (`bcrypt.dll`, which Odin's library brings, is loaded on demand, which
+never happens). CI does not run it: before a release run `dev/windows-picture-check.sh`
+([docs/windows-vm.md](../docs/windows-vm.md#pictures)). The cross-built
 client was tested on Windows Server 2025 in a virtual machine
 ([docs/windows-vm.md](../docs/windows-vm.md)), window, voice and screen sharing included; the
 results are with the checklists in [docs/voice-manual-test.md](../docs/voice-manual-test.md) and
@@ -1010,7 +1016,8 @@ Leave out `--windows` (and the variables) for the server and Linux client only.
 build tools and the Windows SDK; see [docs/building.md](../docs/building.md#windows). Its
 `rnnoise.dll`, `haychat-webrtc-apm.dll` and `haychat-video.dll` come from the HayChat release
 pinned in `dev/toolchain.env`, not from source, so changes to the wrappers since that release are
-missing in them (see [docs/building.md](../docs/building.md#windows) for what that means now), and
+missing in them (see [docs/building.md](../docs/building.md#windows) for what that means now). Its
+picture decoder has no libwebp, and
 `build\windows\` holds no licences. To
 ship such a build, add everything the release zip carries besides the binaries: `LICENSE`,
 `THIRD_PARTY_NOTICES.md`, `deploy/client-README-windows.txt` (it holds the FreeType credit), and

@@ -25,7 +25,8 @@ set -euo pipefail
 #
 # The Windows client needs the Odin release's Windows files (fetched into the same odin/),
 # Microsoft's MSVC CRT and Windows SDK libraries (downloaded with xwin after you accept
-# Microsoft's licence; see deploy/windows-sdk-root.sh), and lld-link. Its rnnoise.dll,
+# Microsoft's licence; see deploy/windows-sdk-root.sh), and lld-link. Its picture decoder needs
+# clang-cl and LLVM's tools for WebP pictures. Its rnnoise.dll,
 # haychat-webrtc-apm.dll and haychat-video.dll come from the HayChat release pinned in
 # dev/toolchain.env. Building those from source, and release archives with licences, is
 # deploy/release-artifacts.sh's job.
@@ -169,6 +170,12 @@ dependency optional lib:libdbus-1.so.3 "push-to-talk and screen sharing on Wayla
 	dbus-libs libdbus-1-3 dbus client
 dependency required tool:lld-link "linking the Windows client" \
 	lld lld lld windows
+dependency required tool:llvm-readobj "checking the Windows picture decoder" \
+	llvm llvm llvm windows
+dependency optional tool:clang-cl "WebP pictures in the Windows client" \
+	clang clang-tools clang windows
+dependency optional tool:llvm-lib "WebP pictures in the Windows client" \
+	llvm llvm llvm windows
 dependency required tool:unzip "unpacking the Windows archives" \
 	unzip unzip unzip windows
 
@@ -351,6 +358,17 @@ EOF
 	cp "$odin_root/vendor/sdl3/SDL3.dll" "$odin_root/vendor/sdl3/ttf/SDL3_ttf.dll" \
 		"$odin_root/vendor/sdl3/mixer/libopus-0.dll" "$windows_out/"
 	fetch_release_dlls "$windows_out"
+
+	# The program the client starts for each picture (#142), from next to itself, with libwebp
+	# built from its source: Windows has none, and the decoder may not load a DLL.
+	log_step "Building the picture decoder"
+	local webp_dir="$repo_dir/.cache/webp-windows"
+	if ! "$repo_dir/deploy/build-windows-webp.sh" "$sysroot" "$webp_dir"; then
+		warn "built the picture decoder without libwebp; the client shows no WebP pictures"
+		webp_dir=""
+	fi
+	PATH="$odin_root:$PATH" "$repo_dir/deploy/build-windows-picture-decoder.sh" "$sysroot" \
+		"$webp_dir" "$windows_out/haychat-picture-decoder.exe" "${build_flags[@]}"
 }
 
 # Copies rnnoise.dll, haychat-webrtc-apm.dll and haychat-video.dll from the pinned HayChat

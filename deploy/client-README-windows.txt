@@ -19,6 +19,9 @@ Run it
    raw signal, without Windows' own processing, so a laptop's built-in microphones can sound
    quieter: raise Input gain if they do. haychat-video.dll is the video codec for camera
    video and screen sharing in voice rooms; without it chat and voice work without video.
+   haychat-picture-decoder.exe shows the pictures in the chat: it reads each one in a process of
+   its own that can reach neither your files nor the network. Without it, and on Windows 10 and 11
+   before version 22H2, pictures are ordinary files to save.
 2. Double-click haychat-client.exe. Windows SmartScreen may warn that the app is from an
    unknown publisher, because test builds are not signed: choose "More info", then
    "Run anyway".
@@ -60,7 +63,8 @@ HarfBuzz, PlutoSVG and PlutoVG code inside SDL3_ttf.dll, libopus (BSD licence), 
 rnnoise.dll (BSD licence), WebRTC audio processing (BSD licence and Google's patent grant)
 and Abseil (Apache licence 2.0) in haychat-webrtc-apm.dll, libvpx and libyuv (BSD licences
 and Google's patent grants) and the MinGW-w64 runtime (Zope Public License 2.1) in
-haychat-video.dll, the ENet library, the Odin core library, and the embedded Inter and
+haychat-video.dll, libwebp (BSD licence and Google's patent grant) in
+haychat-picture-decoder.exe, the ENet library, the Odin core library, and the embedded Inter and
 Twemoji fonts.
 
 This software is based in part on the work of the FreeType Team.

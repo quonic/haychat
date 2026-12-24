@@ -1,0 +1,54 @@
+Can HayChat show pictures safely on your Windows?
+
+HayChat decodes every picture in a small program of its own that can reach nothing: no files, no
+network, no other programs. This test finds out whether that works on your computer. You need no
+knowledge of programming. It takes about a minute.
+
+The test tries things only on files, registry entries and connections that it makes for itself. It
+connects to nothing outside your computer, changes no settings, and removes what it made. It does
+not need administrator rights: use the account you normally use.
+
+What to do
+----------
+
+1. Right-click the zip in your Downloads folder, choose "Extract All..." and then "Extract".
+
+2. In the folder that opens, double-click "haychat-lockdown-trial" (or haychat-lockdown-trial.exe).
+
+   If Windows says "Windows protected your PC": click "More info", then "Run anyway". Windows says
+   this about every program it does not know, and HayChat's programs are not signed.
+
+3. A black window with a lot of text opens. Leave the computer alone until it says "Press Enter to
+   close this window", then press Enter.
+
+4. In the same folder there is now a file "haychat-trial-result" (or haychat-trial-result.txt).
+   Please send that file back.
+
+   It has your Windows version and the results. It has no names of your accounts, files or
+   folders, only some of Windows' own.
+
+Please also write
+-----------------
+
+- which virus scanner you use (if you never installed one, it is Windows' own), and whether it said
+  anything;
+- whether any other window opened, or a warning came up.
+
+If it does not run at all
+-------------------------
+
+Then there is no result file, and the message on the screen is the result. Please send its exact
+words or a picture of it. Please do not turn off a virus scanner or any protection of Windows for
+this test.
+
+If you want to do a little more
+-------------------------------
+
+If you have OneDrive, a second drive, a USB stick or a network drive, HayChat may one day be started
+from there. First rename the result file, for a new one takes its name. Then click into the address
+bar at the top of the folder's window, type powershell, press Enter, and in the blue or black window
+type this line, with the places you have:
+
+    .\haychat-lockdown-trial.exe folders "$env:OneDrive" D:\ \\SERVER\SHARE
+
+It makes a folder there for some seconds and removes it. Send that result file too.

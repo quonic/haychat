@@ -1,15 +1,13 @@
 package picture_decoder
 
-// WebP through the system's libwebp, loaded at run time before the lock-down, so the decoder
-// neither links it nor needs it for the other formats. HayChat's own header reader
-// (client/picture) has read the size and found the first picture of an animated file.
+// WebP through libwebp: on Linux the system's, loaded before the lock-down (webp_linux.odin), on
+// Windows a part of the program (webp_windows_amd64.odin). The other formats do without it.
+// HayChat's own header reader (client/picture) has read the size and found the first picture of
+// an animated file.
 
 import "../client/picture"
 import "core:c"
 import "core:dynlib"
-
-WEBP_LIBRARY_ENV :: "HAYCHAT_WEBP_LIBRARY"
-WEBP_LIBRARY_NAME :: "libwebp.so.7"
 
 // Field names are the C names without the "WebP" prefix, for dynlib.initialize_symbols.
 WebP :: struct {
@@ -22,20 +20,6 @@ WebP :: struct {
 	) -> [^]u8,
 	GetDecoderVersion: proc "c" () -> c.int,
 	__handle:          dynlib.Library,
-}
-
-@(private = "file")
-WEBP_SYMBOLS :: 2
-
-// path is HAYCHAT_WEBP_LIBRARY or "". False leaves webp empty: the other formats still work.
-WebP_load :: proc(webp: ^WebP, path: string) -> bool {
-	name := path != "" ? path : WEBP_LIBRARY_NAME
-	count, ok := dynlib.initialize_symbols(webp, name, "WebP")
-	if !ok || count != WEBP_SYMBOLS {
-		webp^ = {}
-		return false
-	}
-	return true
 }
 
 WebP_isLoaded :: proc(webp: ^WebP) -> bool {
