@@ -234,6 +234,9 @@ one server, and keep chatting anywhere while you are.
 - **Nobody hears you, or you hear nobody:**
   - On Linux, check that libopus is installed (the voice bar says so if it is missing).
   - In **Settings → Voice**, check that the right microphone and speakers are chosen.
+  - On Windows, "Microphone not available: … Access is denied." means that Windows keeps the
+    microphone from programs: Windows' Settings → **Privacy & security** → **Microphone** → let
+    desktop apps access it.
   - Check that you are not muted or deafened.
   - Open **Test microphone** and speak: the meter should move, and its bar should cross the
     threshold line while you talk. If it stays under the line, move the **voice activity
@@ -304,8 +307,9 @@ Known limits of this test build:
 - Automatic tests send only generated test pictures between clients on one machine. Real
   cameras, the Wayland portals of each desktop, X11 and Windows are checked by hand, so your
   reports are how we find what differs between them.
-- Camera and screen sharing on **Windows** have not been tried on a real Windows desktop yet
-  (#220). Windows testers: please tell us whether they work at all.
+- On **Windows**, screen sharing was tried only in a virtual machine with one display (Windows
+  Server 2025), where it works, and no real camera was tried at all. Windows testers: tell us how
+  both work for you, above all with several monitors, HDR or a full-screen game.
 - No sound from a shared screen or app; videos you share play only on your computer.
 - Single windows can be shared only through the Wayland portal; on Windows and X11 you share a
   whole monitor.

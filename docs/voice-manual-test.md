@@ -354,7 +354,9 @@ output, then loop that to your headphones the same way. Unload the module afterw
 CI only type-checks the Windows client (`./check.sh`), so a person runs this list on Windows
 before a release that changes voice (design section 9). Links, and the profile with its key
 backups, have lists of their own below. Use the release zip, or a build with
-the DLLs copied as the README says.
+the DLLs copied as the README says. [Windows Runs](#windows-runs) says when each step last ran and
+what it showed; the [Windows test VM](windows-vm.md) can run most of them without a person, except
+for hearing, real devices and games.
 
 1. **libopus:** `libopus-0.dll` sits next to `haychat-client.exe`, and its licence is in
    `licenses\opus-LICENSE.txt`.
@@ -409,13 +411,10 @@ run them on desktop Windows 10 or 11 with a real microphone and speakers, and re
 
 ### Links and the URL Scheme on Windows
 
-The `haychat://` registration and the link hand-off between processes (#110, #109) ran once on
-Windows Server 2025 (Desktop Experience) in a VM: steps 1 to 5 below, with links opened by
-`Start-Process 'haychat://…'` and the handler started from another session, against no server,
-and step 6 (#169) from an SSH session with `SDL_VIDEO_DRIVER=offscreen`, the move into a folder
-whose name has a space.
-Run them on a desktop Windows (10 or 11) before a release that changes them, with links clicked
-in a browser and a server that has an invite code to give:
+The `haychat://` registration and the link hand-off between processes (#110, #109, #169, #168) ran
+on Windows Server 2025 in a VM ([Windows Runs](#windows-runs)). Run them on a desktop Windows (10
+or 11) before a release that changes them, with links clicked in a browser and a server that has an
+invite code to give:
 
 1. **Registration:** in PowerShell in the client's folder, run
    `.\haychat-client.exe --register-url-handler`. It prints that HayChat now opens
@@ -442,7 +441,7 @@ in a browser and a server that has an invite code to give:
    nothing is printed about links. Move the folder and start it from there: it prints the line
    again, with the new path. With `"register_url_handler": false` in `config.json`, delete the
    key and start it: the key stays gone.
-7. **A second start (#168, never run on a real Windows desktop yet):** with HayChat running
+7. **A second start (#168):** with HayChat running
    behind another window, double-click it again. The running window comes to the front with the
    keyboard within about a second, no second window and no error box appear, and no `raise-…`
    file stays in `%APPDATA%\haychat`. Do it again with the window minimized: it is restored.
@@ -453,9 +452,9 @@ in a browser and a server that has an invite code to give:
 
 ### The Profile and Key Backups on Windows
 
-How HayChat writes `config.json`, the key stores and key backups (#84) has only been type-checked
-for Windows. Run this on Windows before a release that changes `client/atomic_file.odin` or
-`client/key_backup*.odin`, with a server where somebody else is. Use a profile of its own, so that
+How HayChat writes `config.json`, the key stores and key backups (#84). Run this on Windows before
+a release that changes `client/atomic_file.odin` or `client/key_backup*.odin`, with a server where
+somebody else is. Use a profile of its own, so that
 no step touches your account: in PowerShell in the client's folder,
 `mkdir C:\hctest; $env:APPDATA = 'C:\hctest'; .\haychat-client.exe`, and start HayChat from that
 PowerShell window every time. The profile is then `C:\hctest\haychat`.
@@ -477,6 +476,41 @@ PowerShell window every time. The profile is then `C:\hctest\haychat`.
    it. The copy is still there.
 
 Report anything that differs, with the Windows version and the device names.
+
+### Windows Runs
+
+**2026-12-24, Windows Server 2025 Standard Evaluation 24H2 (build 26100.32230) in the
+[test VM](windows-vm.md)**, on an AMD Ryzen Threadripper 7960X host: the release archive of `main`
+of that day (protocols 42 to 44) and of the branch `test/windows-vm`, 1920x1080. No physical
+machine, no real microphone, speakers, headset or camera. A Linux client on the host was the second
+person.
+
+| Step | Result |
+| --- | --- |
+| Voice 1, libopus | Passed. Without the DLL: "Voice unavailable: libopus not found (libopus-0.dll: MOD_NOT_FOUND)", chat works. Settings → Voice also names a missing `rnnoise.dll` and `haychat-webrtc-apm.dll` |
+| Voice 2, device lists | Passed with the VM's two outputs and one input |
+| Voice 3, test microphone | Runs, on a microphone that records silence. **Hearing it needs a person** |
+| Voice 4, a second person | A 620 Hz tone from the other client came out of the Windows sound card without a gap (`voice-check`: 620.00 Hz in one run of 7.9 s, −9.8 dBFS, 76.5 dB over the rest); the microphone's silence was sent and arrived. **Speech, and voice activity with it, need a person** |
+| Voice 5, volume and mute per user | Measured in the recorded sound: 50 % is −6 dB, 200 % +6 dB, 0 % and **Mute for me** silent at once |
+| Voice 6, deafen | Silent at once, and back |
+| Voice 7 and 8, push-to-talk | Passed with real key events: with **In other windows too** on, holding Left Ctrl over Notepad opened the microphone about 25 ms later; off, only HayChat's window did, and moving the focus away while holding stopped it. The letter F typed into HayChat's composer did not open it, typed into Notepad it did. **Games and elevated windows were not tried** |
+| Voice 9, switching devices | Passed for outputs, joined all the time. There was only one microphone |
+| Voice 10, a device goes and comes back | Passed with the output disabled and enabled in Windows while joined: "(not connected)", the sound moves to the system default and returns. **Pulling out a real headset was not tried.** With the only microphone gone as well, voice ends when the chosen output comes back first: "Microphone not available: No default audio device available" |
+| Voice 11, Bluetooth | Not possible in a VM |
+| Voice 12, reconnect | Passed with the server stopped and started: "Reconnecting…", then voice rejoined by itself within a second |
+| Links 1 to 6 | Passed, an invite link clicked in Edge included |
+| Links 3, the window's place | Until this run the question stayed behind the browser; now the window comes to the front |
+| Links 7, a second start | Passed: behind Notepad and minimized, started directly and by a double click in Explorer, in front within 2 s each time. With a headless client on the profile the box came after 3.5 s |
+| Profile 1, 2, 4 to 6 | Passed. In 150 imports killed at a random moment the next start always had either the old account with its key stores or the restored one with its own, and nothing of the import was left. While another program held `config.json` or a key store open, the old file stayed whole and the next start finished |
+| Profile 3, export | Passed on the disk; no USB stick. At 150 % scale in the smallest window the line "Saved to …" is below the visible part of the page |
+
+What Windows did that is worth knowing:
+
+- Windows Server denies programs the microphone until it is allowed in the privacy settings.
+  HayChat then says "Microphone not available: WASAPI can't initialize audio client: Access is
+  denied." and voice does not start.
+- Windows Server has no font for Chinese, Japanese or Korean that HayChat finds; such text shows
+  boxes. Emoji show.
 
 ## Global Push-To-Talk On Linux
 

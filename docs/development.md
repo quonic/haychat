@@ -161,8 +161,9 @@ collection. No other GUI library is needed.
 - **Windows:** Odin's vendor collection ships the import libraries. To run the client, copy
   `SDL3.dll` from `%ODIN_ROOT%\vendor\sdl3\` and `SDL3_ttf.dll` from
   `%ODIN_ROOT%\vendor\sdl3\ttf\` next to `client.exe`. `./check.sh` type-checks the Windows client
-  from Linux, but CI does not build or run it on Windows. Building on Windows (`build.ps1`) is
-  described in [building.md](building.md#windows).
+  from Linux, but CI does not build or run it on Windows; [windows-vm.md](windows-vm.md) is a VM to
+  run it in by hand. Building on Windows (`build.ps1`) is described in
+  [building.md](building.md#windows).
 - **Voice codec (libopus):** the client loads libopus at runtime with `core:dynlib`
   (`client/opus`) and never links it, so building needs no Opus headers or import library, and a
   client without libopus still starts and chats; voice then reports "libopus not found".

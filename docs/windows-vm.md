@@ -1,0 +1,141 @@
+# The Windows Test VM
+
+For maintainers. `dev/windows-vm.sh` makes and drives a Windows Server 2025 virtual machine with
+libvirt, to run the Windows client on a real Windows desktop from a Linux host. It is manual and
+never part of CI, which only cross-builds and type-checks Windows. `dev/windows-vm.sh help` lists
+the commands.
+
+What the VM can show: loading of the DLLs, the window, screen capture through DXGI, WASAPI devices,
+push-to-talk, the profile's files, links, timings on this CPU. What it cannot:
+[below](#what-needs-a-physical-machine).
+
+## What You Need
+
+- A host with KVM and libvirt's system instance (`qemu:///system`), your user in the groups
+  `libvirt` and `qemu`, the storage pool and the network that libvirt names `default`, and
+  `virsh`, `xorriso`, `ssh`, `python3` and ImageMagick or ffmpeg. The script never uses `sudo`.
+- The Windows Server 2025 evaluation ISO from Microsoft. It installs "Standard (Desktop
+  Experience)", which runs 180 days.
+- 10 GB of memory while the VM runs, and about 15 GB of disk in the pool for the installation with
+  its snapshot (the disk may grow to 60 GB). The installation needs another 8 GB meanwhile, for its
+  copy of the ISO.
+
+## Making It
+
+```sh
+dev/windows-vm.sh create --iso ~/iso/Windows-Server-2025-Eval.iso
+dev/windows-vm.sh start
+```
+
+`create` takes about ten minutes and needs nobody: an answer file on a second small ISO partitions
+the disk, installs Windows and runs `dev/windows-vm/setup.ps1`. At the end it shuts the VM down and
+takes the snapshot `clean`. `revert` goes back to it, `destroy` deletes the VM with its volumes and
+secrets, after a question.
+
+- **Hardware:** BIOS boot and standard VGA, because its display has many modes and can change them
+  while a capture runs; a SATA disk and an e1000e network card, so Windows needs no driver from
+  elsewhere. 8 virtual CPUs of the host's own model.
+- **Two accounts:** `Administrator`, reached by SSH with a key made for this VM, and `tester`, a
+  standard user who is signed in on the desktop. Tests run as `tester`, with the rights a person
+  has.
+- **Secrets:** the SSH key and the generated passwords are in `~/.local/share/haychat-vm/`
+  (`HAYCHAT_VM_STATE`), readable only by you.
+- **Quiet:** no updates, telemetry at its lowest setting, no error reports, no cloud checks by
+  Defender. Windows activates its evaluation licence once during the installation, which is its
+  only contact with Microsoft; after that the VM's firewall blocks everything but the libvirt
+  network.
+- **Other VMs are safe:** the script works only on a domain that carries its own metadata mark and
+  whose name starts with `haychat-win`, and only on volumes with that name. The original ISO is
+  never attached.
+
+`HAYCHAT_VM_NAME`, `HAYCHAT_VM_MEMORY_MB`, `HAYCHAT_VM_VCPUS` and `HAYCHAT_VM_DISK_GB` change the
+defaults; a second VM needs its own name and its own `HAYCHAT_VM_STATE`.
+
+### Sound
+
+The VM has two sound cards, and neither can reach the host's speakers or microphones:
+
+| In Windows | QEMU backend |
+| --- | --- |
+| "Speakers (High Definition Audio Device)" and "Microphone (High Definition Audio Device)" | `none`: plays into nothing, records silence |
+| "Speakers (2- High Definition Audio Device)" | `wav`: writes what is played to a file on the host, which `dev/windows-vm.sh wav FILE` copies |
+
+Before every start the script reads the QEMU command line that libvirt will use and refuses to
+start the VM when it names any other sound driver, or a SPICE or VNC connection. Never add one.
+There is no viewer: look with `screenshot`, act with scripts. **Never run the Windows build under
+Wine instead**: Wine reaches the host's real devices.
+
+## Running the Client
+
+Test what people get: build the release archives
+([deploy/README.md](../deploy/README.md#release-builds)), here with the version `0.0.0-test`, copy
+the Windows one in and unpack it.
+
+```sh
+dev/windows-vm.sh copy dist/haychat-client-0.0.0-test-windows-x86_64.zip C:/haychat-test/
+dev/windows-vm.sh ssh 'cd C:\haychat-test; Expand-Archive haychat-client-*.zip .'
+```
+
+An SSH session has no desktop: no window, no screen capture. `desktop` runs a program in the
+session of `tester`, waits, prints its output and returns its exit status:
+
+```sh
+dir='C:\haychat-test\haychat-0.0.0-test-windows'
+dev/windows-vm.sh desktop --cwd "$dir" -- "$dir\\haychat-client.exe" --screen-check --list
+dev/windows-vm.sh desktop --cwd "$dir" --env 'APPDATA=C:\haychat-test\alice' --detach -- \
+	"$dir\\haychat-client.exe"                  # its own profile; prints a job name
+dev/windows-vm.sh screenshot alice.png
+dev/windows-vm.sh collect JOB                   # waits for it and prints its output
+```
+
+- Give every client its own profile, with `--env APPDATA=…` or `--config-dir`.
+- `--headless` clients run over `ssh` as well, where their standard input and output are a pipe to
+  a script on the host.
+- `--ui-script` drives the window without the mouse ([testing-harness.md](testing-harness.md)),
+  but turns the global push-to-talk key and the raising of the window off. For those, start the
+  window normally and use real input: `C:\haychat-vm\tools.ps1` has PowerShell functions for keys,
+  the pointer, windows, the resolution, the display scale and the sound devices, listed at the top
+  of `dev/windows-vm/tools.ps1`.
+- PowerShell scripts with characters outside ASCII need a UTF-8 byte order mark.
+
+### A Server on the Host
+
+Host firewalls usually refuse connections from the VM. `link` therefore opens the way from the
+host: it carries one UDP port over a flow that the host starts, until you end it.
+
+```sh
+./dev.sh up                         # or any server on this host's loopback
+dev/windows-vm.sh link 12345        # 127.0.0.1:12345 in the VM is the host's 127.0.0.1:12345
+```
+
+Start it again after the VM restarts. All clients in the VM share the server's view of one address,
+so the per-address limits ([server-configuration.md](server-configuration.md)) apply to them
+together.
+
+### Test Programs and Benches
+
+`odin test` on the host can only build for Windows. Build the test program with the Windows SDK
+that `deploy/windows-sdk-root.sh` fetches, copy it in and run it there:
+
+```sh
+odin build client -build-mode:test -target:windows_amd64 -linker:lld \
+	-windows-sdk-root:SYSROOT -out:client-tests.exe
+```
+
+The client's tests need `libopus-0.dll`, `rnnoise.dll`, `haychat-webrtc-apm.dll`,
+`haychat-video.dll`, `SDL3.dll` and `SDL3_ttf.dll`: run them with the unpacked archive as the
+working directory. Do not set `SDL_AUDIO_DRIVER` for them, it wins over the driver a test asks for.
+
+## What Needs a Physical Machine
+
+- Hearing: how voice, noise suppression and echo cancellation sound with a real microphone and
+  speakers, and real devices that come and go (a headset pulled out, Bluetooth and its hands-free
+  profile).
+- A camera.
+- Several monitors, mixed GPUs, rotation, HDR, a game in exclusive full screen: the VM has one
+  display on a basic adapter.
+- Windows 10 and 11 themselves, their Privacy & security pages, and drivers of real hardware.
+
+The checklists say which steps ran in the VM:
+[voice, links and the profile](voice-manual-test.md#windows-manual-checklist),
+[camera and screen](video-manual-test.md#screen-sharing-on-windows-211).

@@ -97,7 +97,7 @@ listed until the client restarts the camera subsystem. Check the chosen mode aga
 `pw-cli enum-params <node> EnumFormat` lists.
 
 **Windows, Media Foundation** (`mediafoundation`, the only Windows driver): on a desktop with a
-camera (the runepad VM has none).
+camera (the [test VM](windows-vm.md) has none: there the probe says so and exits).
 
 1. `client.exe --camera-probe` lists the camera with its Media Foundation friendly name; MJPG
    modes are `usable: false`; NV12 or YUY2 is chosen.
@@ -238,8 +238,9 @@ DXGI Desktop Duplication. INDEX is the `index` of `--screen-check --list`, the o
 in Windows' enumeration order. Without an index it shares the primary display, which is what
 the client shares by default on Windows.
 
-Never run these under Wine on a Linux host: Wine reaches the host's real devices. They need a
-real Windows desktop with the monitors and GPUs below.
+Never run these under Wine on a Linux host: Wine reaches the host's real devices. The
+[Windows test VM](windows-vm.md) has a real desktop with one display on a basic adapter; the rows
+about several monitors, GPUs, rotation, HDR and full-screen games need a physical machine.
 
 ### Build
 
@@ -296,6 +297,30 @@ The fields are `--video-capture-check`'s summary unless the row says otherwise.
 
 Results go here, newest first: date, machine (Windows version, GPUs, monitors, scaling), the
 checks done and what differed from the table.
+
+**2026-12-24, Windows Server 2025 Standard Evaluation 24H2 (build 26100.32230) in the
+[test VM](windows-vm.md)** (#220): one 1920x1080 display on Microsoft's basic adapter (standard VGA,
+no GPU), 8 virtual CPUs of a Threadripper 7960X that other work kept busy; the release archive of
+`main` of that day with the branch `test/windows-vm`.
+
+| Check | Result |
+| --- | --- |
+| `haychat-video.dll` | Loads from the release archive. All six tests of `client/vpx` pass on Windows (encode, decode, reading the frame numbers back, conversion and scaling), and so do the client's 673 tests, its video tests among them |
+| Monitor order | Passed with the one monitor |
+| Each monitor, frame rate | 1920x1080 BGRX, 150 frames at 29.98 fps for `@30` with a moving pointer; the BMP shows the desktop |
+| Pointer | Drawn where it is, with its shape. Custom colour pointers were not tried |
+| Scaling | At 150 % the frames keep 1920x1080 |
+| Mode change (access lost) | Three changes in one capture: it recovered from each by itself, the longest gap was 345 ms, and frames went on at the new size |
+| Secure desktop | Ctrl+Alt+Del for 5 s: one `accessLost`, one `recreated`, the frames went on. `error` kept "access denied" after the return; fixed with this run |
+| Lock | Locked for more than 30 s: the capture ended after 31 s with "screen capture could not get the display back: …", exit status 1 |
+| CPU | Copy 14.6 ms (this adapter has no GPU to copy with), conversion 0.95 ms, together about half of a 30 fps interval |
+| In the client | A screen shared from Windows through a server to a Linux client while the resolution changed: 299 of 299 frames decoded, none lost. Pattern camera and screen both ways, in a public and in an encrypted room, without loss |
+| `--camera-probe` | No camera in the VM: it says so and exits cleanly. **A real camera has not been tried on Windows** |
+| Not possible there | Several monitors, mixed GPUs, rotation, HDR, unplugging a monitor, exclusive full screen on a GPU, Remote Desktop |
+
+Until this run a sender on Windows spun on one CPU core while it paced a frame's packets, because
+Windows rounds short sleeps to nothing; `videoPaceSleepDuration` (`client/video_send.odin`) fixed
+that.
 
 ## Screen sharing hooks for the UI (V-E) and networking (V-D)
 
@@ -575,4 +600,4 @@ What the numbers leave open (follow-ups listed in #212's pull request):
 
 - the encode call's wall-clock time on lightly loaded cores (fewer encoder threads);
 - the budget's 10 % slack (fixed by #238);
-- the same runs on a laptop and on Windows (#220).
+- the same runs on a laptop and on a physical Windows machine.
