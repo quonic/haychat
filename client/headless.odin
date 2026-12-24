@@ -2376,6 +2376,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"attach-resume", 1, 0, .None, "attach-resume BLOB",
 		"continues an upload this process started at the offset the server acknowledged",
 		headlessCommandAttachResume},
+	{"attach-picture-size", 2, 0, .None, "attach-picture-size BLOB WIDTHxHEIGHT",
+		"the message that carries this finished upload states that size for its picture, as a " +
+		"client that lies would", headlessCommandAttachPictureSize},
 	{"attach-download", 1, 0, .Required,
 		"attach-download BLOB OUT... | attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT...",
 		"downloads a blob to OUT (through OUT.part), or file INDEX of a message, checked " +
