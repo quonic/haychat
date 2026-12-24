@@ -550,7 +550,7 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	// The other button goes back to the backup, but not with what is known of others (#367).
 	for text in ([]string {
 			"servers you added since then are forgotten.",
-			"contacts you verified here stay verified.",
+			"What this computer knows of your contacts and encrypted rooms stays.",
 		}) {
 		testing.expectf(t, KeysViewTest_shows(&test, text), "expected %q", text)
 	}

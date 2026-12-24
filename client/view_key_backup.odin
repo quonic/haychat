@@ -40,8 +40,7 @@ KEY_BACKUP_ADD_NOTE ::
 KEY_BACKUP_SAME_ACCOUNT_NOTE ::
 	"This is the account this profile already has, so no account is lost. Your keys, names and " +
 	"servers are the backup's again: servers you added since then are forgotten. What this " +
-	"computer has learned about your contacts and encrypted rooms stays, and contacts you " +
-	"verified here stay verified."
+	"computer knows of your contacts and encrypted rooms stays."
 KEY_BACKUP_WITHOUT_MESSAGES_NOTE ::
 	"You can restore the rest of the backup. HayChat then keeps no encrypted messages here until " +
 	"storage.key can be used again. Once it can, start HayChat again, open this backup once more " +

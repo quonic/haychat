@@ -1310,7 +1310,7 @@ wait 200
 # Without the box the button does nothing.
 click-id keys-confirm
 wait 500
-assert-text "Use this backup?"
+assert-text "I accept that newer names and servers are forgotten"
 click-id keys-accept
 screenshot $screenshot_dir/79b-keys-accepted.bmp
 click-id keys-confirm
