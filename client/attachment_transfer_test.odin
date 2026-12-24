@@ -2650,7 +2650,7 @@ testSavedFileMark :: proc(t: ^testing.T) {
 		{`\\host\share\` + "%s", `\\?\UNC\host\share\` + "%s:Zone.Identifier"},
 		{`\\host/share/` + "%s", `\\?\UNC\host\share\` + "%s:Zone.Identifier"},
 		{`\\?\UNC\host\share\` + "%s", `\\?\UNC\host\share\` + "%s:Zone.Identifier"},
-		{`\\.\pipe\` + "%s", `\\.\pipe\` + "%s:Zone.Identifier"},
+		{`\\.\pipe\long\` + "%s", `\\.\pipe\long\` + "%s:Zone.Identifier"},
 		{`C:\folder\file\` + "%s", `C:\folder\file\` + "%s:Zone.Identifier"},
 	}
 	for entry in cases {
