@@ -11,8 +11,9 @@ package client
 // and a token bucket at VIDEO_PACE_RATE_FACTOR times the server's target (payload bytes, a
 // burst of one second, the relay's own stream bucket) holds them back further when a keyframe
 // would exceed it; two buckets the session's streams share keep them all under the relay's
-// per-session caps (VIDEO_SESSION_PACKETS_PER_SECOND, VIDEO_SESSION_BYTES_PER_SECOND). The encode thread waits; the capture mailbox meanwhile keeps only the newest
-// picture, so a slow link drops frames instead of queueing them.
+// per-session caps, which the server announces (videoSessionPaceRates, #231). The encode thread
+// waits; the capture mailbox meanwhile keeps only the newest picture, so a slow link drops
+// frames instead of queueing them.
 //
 // What the server says rules (ServerVideoBitrate, State_videoBitrate): the encoder's target,
 // the size and rate caps, and paused. A stream starts paused until the first ServerVideoBitrate,
@@ -43,11 +44,13 @@ VIDEO_PACE_SPREAD_DENOMINATOR :: 2
 VIDEO_PACE_SLEEP_MAX_MS :: 20
 // The rate before the server's first target (paused until then anyway).
 VIDEO_PACE_DEFAULT_KBPS :: 1000
-// The relay's per-session caps (server HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND and
-// HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION, their defaults; the server does not announce them): all of
-// a session's streams together stay under them, over whole datagrams, with one second's burst.
-VIDEO_SESSION_PACKETS_PER_SECOND :: 3000.0
-VIDEO_SESSION_BYTES_PER_SECOND :: 20_000.0 * 1000 / 8
+// How much of the relay's per-session caps a session uses. The relay's buckets have the same
+// rate and burst, so at the caps themselves any datagram that travelled faster than the first
+// would find them empty and be dropped; 5% leaves room for 50 ms of such jitter.
+VIDEO_SESSION_PACE_SHARE :: 0.95
+// How much of the paced rate the encoders' targets may add up to: the rest is for headers,
+// fragments that are not full, and frames over the target (videoSessionFitTargets).
+VIDEO_SESSION_TARGET_SHARE :: 0.85
 // The send rate statistics' window.
 VIDEO_SEND_RATE_WINDOW_MS :: 1000
 
@@ -94,6 +97,54 @@ VideoPacer_take :: proc(pacer: ^VideoPacer, nowNS: i64, rate: f64, amount: int) 
 	}
 	pacer.tokens -= f64(amount)
 	return true
+}
+
+// The rates (packets and bytes a second, over whole datagrams, with one second's burst) all of a
+// session's streams together stay under, for the relay's caps limits (ServerAuthSuccess
+// .videoSession, protocol 41). A cap that is not positive is no limit this client can pace to:
+// 0, which the buckets pass (the relay's own caps are always positive).
+videoSessionPaceRates :: proc(
+	limits: common.VideoSessionLimits,
+) -> (
+	packetsPerSecond: f64,
+	bytesPerSecond: f64,
+) {
+	packetsPerSecond = f64(max(limits.maxPacketsPerSecond, 0)) * VIDEO_SESSION_PACE_SHARE
+	bytesPerSecond = f64(max(limits.maxKbps, 0)) * 1000 / 8 * VIDEO_SESSION_PACE_SHARE
+	return
+}
+
+// The targets the session's streams encode at: the server's (kbps, 0 for a kind that sends
+// nothing), scaled down by one factor when together they are more than the session may send.
+// Without it the encoder would fill the pacer: a low cap then means a few large frames, each
+// waiting seconds, instead of a lower quality (the server lowers a target only for loss, and
+// pacing leaves none).
+videoSessionFitTargets :: proc(
+	targets: [common.VideoStreamKind]int,
+	packetsPerSecond, bytesPerSecond: f64,
+) -> [common.VideoStreamKind]int {
+	total := 0
+	for target in targets {
+		total += max(target, 0)
+	}
+	available := max(f64)
+	if bytesPerSecond > 0 {
+		available = bytesPerSecond
+	}
+	if packetsPerSecond > 0 {
+		available = min(available, packetsPerSecond * common.VIDEO_FRAGMENT_PAYLOAD_MAX)
+	}
+	availableKbps := available * 8 / 1000 * VIDEO_SESSION_TARGET_SHARE
+	if f64(total) <= availableKbps {
+		return targets
+	}
+	fitted: [common.VideoStreamKind]int
+	for target, kind in targets {
+		if target > 0 {
+			fitted[kind] = max(1, int(f64(target) * availableKbps / f64(total)))
+		}
+	}
+	return fitted
 }
 
 // The pacer's rate for a target bitrate, in payload bytes a second.
@@ -347,13 +398,13 @@ VideoStreamSender_fragmentWait :: proc(
 	wait := max(dueNS - nowNS, VideoPacer_waitNS(&stream.pacer, nowNS, rate, payloadBytes))
 	wait = max(
 		wait,
-		VideoPacer_waitNS(&session.packetPacer, nowNS, VIDEO_SESSION_PACKETS_PER_SECOND, 1),
+		VideoPacer_waitNS(&session.packetPacer, nowNS, session.packetsPerSecond, 1),
 	)
 	datagramBytes := payloadBytes + common.CLIENT_VIDEO_FRAGMENT_HEADER_SIZE +
 		common.VIDEO_DATAGRAM_OVERHEAD
 	return max(
 		wait,
-		VideoPacer_waitNS(&session.bytePacer, nowNS, VIDEO_SESSION_BYTES_PER_SECOND, datagramBytes),
+		VideoPacer_waitNS(&session.bytePacer, nowNS, session.bytesPerSecond, datagramBytes),
 	)
 }
 
@@ -410,11 +461,11 @@ VideoStreamSender_sendFrame :: proc(
 				break
 			}
 			_ = VideoPacer_take(&stream.pacer, nowNS, rate, payloadBytes)
-			_ = VideoPacer_take(&session.packetPacer, nowNS, VIDEO_SESSION_PACKETS_PER_SECOND, 1)
+			_ = VideoPacer_take(&session.packetPacer, nowNS, session.packetsPerSecond, 1)
 			_ = VideoPacer_take(
 				&session.bytePacer,
 				nowNS,
-				VIDEO_SESSION_BYTES_PER_SECOND,
+				session.bytesPerSecond,
 				payloadBytes + common.CLIENT_VIDEO_FRAGMENT_HEADER_SIZE +
 				common.VIDEO_DATAGRAM_OVERHEAD,
 			)

@@ -8,6 +8,7 @@ package client
 import "../common"
 import "core:crypto"
 import "core:fmt"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:time"
@@ -102,7 +103,7 @@ testVideoFragment :: proc(
 // The L1T3 frame of number n after a keyframe at 0: its layer and flags.
 @(private = "file")
 testL1T3Frame :: proc(n: u32, complete := true) -> VideoResolvedFrame {
-	layer := u8(videoL1T3Layer(i64(n)))
+	layer := u8(videoTemporalLayer(i64(n), 3))
 	flags: u8
 	if n == 0 {
 		flags = common.VIDEO_FRAGMENT_FLAG_KEYFRAME | common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC
@@ -217,17 +218,34 @@ testVideoReassemblerEvictsTheOldestFrame :: proc(t: ^testing.T) {
 @(test)
 testVideoLayerArithmetic :: proc(t: ^testing.T) {
 	// L1T3 after a keyframe at 100: 100 TL0, 101 TL2, 102 TL1, 103 TL2, 104 TL0 ...
-	assert(videoL1T3Layer(0) == 0 && videoL1T3Layer(1) == 2 && videoL1T3Layer(2) == 1, "L1T3")
-	assert(videoLayerFramesBetween(100, 112, 100, 0) == 2, "expected TL0 104 and 108")
-	assert(videoLayerFramesBetween(100, 112, 100, 1) == 3, "expected TL1 102, 106, 110")
-	assert(videoLayerFramesBetween(101, 105, 100, 2) == 1, "expected TL2 103")
-	assert(videoLayerFramesBetween(104, 105, 100, 2) == 0, "expected nothing between neighbours")
-	last, ok := videoLayerLastBefore(107, 100, 1)
+	assert(
+		videoTemporalLayer(0, 3) == 0 &&
+		videoTemporalLayer(1, 3) == 2 &&
+		videoTemporalLayer(2, 3) == 1,
+		"L1T3",
+	)
+	assert(videoLayerFramesBetween(100, 112, 100, 0, 3) == 2, "expected TL0 104 and 108")
+	assert(videoLayerFramesBetween(100, 112, 100, 1, 3) == 3, "expected TL1 102, 106, 110")
+	assert(videoLayerFramesBetween(101, 105, 100, 2, 3) == 1, "expected TL2 103")
+	assert(videoLayerFramesBetween(104, 105, 100, 2, 3) == 0, "expected nothing between neighbours")
+	last, ok := videoLayerLastBefore(107, 100, 1, 3)
 	assert(ok && last == 106, fmt.tprintf("expected TL1 106 before 107, got %d", last))
-	_, ok = videoLayerLastBefore(102, 100, 1)
+	_, ok = videoLayerLastBefore(102, 100, 1, 3)
 	assert(!ok, "expected no TL1 before 102")
-	last, ok = videoLayerLastBefore(105, 100, 0)
+	last, ok = videoLayerLastBefore(105, 100, 0, 3)
 	assert(ok && last == 104, "expected TL0 104 before 105")
+
+	// L1T2 (#233): TL0 at even offsets, TL1 at odd ones.
+	assert(videoTemporalLayer(6, 2) == 0 && videoTemporalLayer(7, 2) == 1, "L1T2")
+	assert(videoLayerFramesBetween(100, 106, 100, 0, 2) == 2, "expected TL0 102 and 104")
+	assert(videoLayerFramesBetween(100, 106, 100, 1, 2) == 3, "expected TL1 101, 103, 105")
+	last, ok = videoLayerLastBefore(106, 100, 1, 2)
+	assert(ok && last == 105, fmt.tprintf("expected TL1 105 before 106, got %d", last))
+	// One layer: every frame is base.
+	assert(videoTemporalLayer(7, 1) == 0, "L1T1")
+	assert(videoLayerFramesBetween(100, 106, 100, 0, 1) == 5, "expected TL0 101 to 105")
+	last, ok = videoLayerLastBefore(106, 100, 0, 1)
+	assert(ok && last == 105, fmt.tprintf("expected TL0 105 before 106, got %d", last))
 }
 
 // At Full: a lost layer 2 frame costs nothing else; a lost layer 1 frame breaks the layer 2
@@ -235,7 +253,7 @@ testVideoLayerArithmetic :: proc(t: ^testing.T) {
 @(test)
 testVideoFrameTrackerFollowsTheLayers :: proc(t: ^testing.T) {
 	tracker: VideoFrameTracker
-	VideoFrameTracker_init(&tracker)
+	VideoFrameTracker_init(&tracker, 3)
 	assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(0)) == .Decode, "keyframe decodes")
 	for n in u32(1) ..= 4 {
 		assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(n)) == .Decode, "in order")
@@ -281,7 +299,7 @@ testVideoFrameTrackerFollowsTheLayers :: proc(t: ^testing.T) {
 @(test)
 testVideoFrameTrackerIgnoresLayersNotForwarded :: proc(t: ^testing.T) {
 	tracker: VideoFrameTracker
-	VideoFrameTracker_init(&tracker)
+	VideoFrameTracker_init(&tracker, 3)
 	for n := u32(0); n <= 40; n += 4 {
 		assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(n)) == .Decode, "base frames")
 	}
@@ -293,7 +311,7 @@ testVideoFrameTrackerIgnoresLayersNotForwarded :: proc(t: ^testing.T) {
 		_ = VideoFrameTracker_resolve(&tracker, testL1T3Frame(n))
 	}
 	for n in u32(49) ..= 80 {
-		if videoL1T3Layer(i64(n)) < 2 {
+		if videoTemporalLayer(i64(n), 3) < 2 {
 			assert(VideoFrameTracker_resolve(&tracker, testL1T3Frame(n)) == .Decode, "TL0/TL1")
 		}
 	}
@@ -303,6 +321,58 @@ testVideoFrameTrackerIgnoresLayersNotForwarded :: proc(t: ^testing.T) {
 	// A frame whose layer is not the one its number has means a missed keyframe.
 	odd := VideoResolvedFrame{frameNumber = 82, layer = 0, complete = true}
 	assert(VideoFrameTracker_resolve(&tracker, odd) == .WaitingKeyframe, "expected a resync")
+}
+
+// A stream of one or two temporal layers (#233) follows its own pattern: nothing of it counts as
+// lost or as a missed keyframe while every frame arrives, a lost layer 1 frame of two costs only
+// itself, and a lost base frame waits for a keyframe.
+@(test)
+testVideoFrameTrackerFollowsFewerLayers :: proc(t: ^testing.T) {
+	frame :: proc(n: u32, layers: int) -> VideoResolvedFrame {
+		return {
+			frameNumber = n,
+			flags = n == 0 ? common.VIDEO_FRAGMENT_FLAG_KEYFRAME : 0,
+			layer = u8(videoTemporalLayer(i64(n), layers)),
+			complete = true,
+		}
+	}
+	for layers in 1 ..= 2 {
+		tracker: VideoFrameTracker
+		VideoFrameTracker_init(&tracker, layers)
+		for n in u32(0) ..= 20 {
+			decision := VideoFrameTracker_resolve(&tracker, frame(n, layers))
+			assert(
+				decision == .Decode,
+				fmt.tprintf("%d layers: expected frame %d to decode, got %v", layers, n, decision),
+			)
+		}
+		complete, lost := VideoFrameTracker_take(&tracker)
+		assert(
+			complete == 21 && lost == 0,
+			fmt.tprintf("%d layers: expected 21 and 0 lost, got %d, %d", layers, complete, lost),
+		)
+		// 21 is layer 1 of two, or a base frame of one.
+		decision := VideoFrameTracker_resolve(&tracker, frame(22, layers))
+		_, lost = VideoFrameTracker_take(&tracker)
+		assert(lost == 1, fmt.tprintf("%d layers: expected frame 21 lost, got %d", layers, lost))
+		expected: VideoTrackDecision = layers == 2 ? .Decode : .WaitingKeyframe
+		assert(
+			decision == expected,
+			fmt.tprintf("%d layers: expected %v after a lost 21, got %v", layers, expected, decision),
+		)
+	}
+	// Of two layers at Low only the base arrives, which is not loss; a lost base frame is.
+	tracker: VideoFrameTracker
+	VideoFrameTracker_init(&tracker, 2)
+	for n := u32(0); n <= 20; n += 2 {
+		assert(VideoFrameTracker_resolve(&tracker, frame(n, 2)) == .Decode, "base frames")
+	}
+	_, lost := VideoFrameTracker_take(&tracker)
+	assert(lost == 0, fmt.tprintf("expected no loss at Low, got %d", lost))
+	assert(
+		VideoFrameTracker_resolve(&tracker, frame(24, 2)) == .WaitingKeyframe,
+		"expected a keyframe needed after a lost base frame",
+	)
 }
 
 // ── Fragmenting and pacing ────────────────────────────────────────
@@ -389,6 +459,82 @@ testVideoPacerHoldsToTheRate :: proc(t: ^testing.T) {
 	assert(videoFragmentDueNS(1000, interval, 5, 10) == 1000 + interval / 4, "the middle")
 	assert(videoFragmentDueNS(1000, interval, 9, 10) < 1000 + interval / 2, "all within half")
 	assert(videoFragmentDueNS(1000, interval, 0, 1) == 1000, "a one-fragment frame at once")
+}
+
+// The session's rates stay under the caps the server announced (#231), so that the relay's
+// bucket, which has the caps' own rate and burst, drops nothing although datagrams take up to
+// 40 ms more or less to arrive.
+@(test)
+testVideoSessionPacesUnderTheAnnouncedCaps :: proc(t: ^testing.T) {
+	limits := common.VideoSessionLimits {
+		maxPacketsPerSecond = 100,
+		maxKbps             = 500,
+	}
+	packets, bytes := videoSessionPaceRates(limits)
+	assert(
+		packets == 95 && bytes == 62_500 * 0.95,
+		fmt.tprintf("expected 95%% of the caps, got %f and %f", packets, bytes),
+	)
+	sender, relay: VideoPacer
+	now := i64(0)
+	sent := 0
+	for now < 10_000_000_000 {
+		if wait := VideoPacer_waitNS(&sender, now, packets, 1); wait > 0 {
+			now += wait
+			continue
+		}
+		_ = VideoPacer_take(&sender, now, packets, 1)
+		// The first datagrams take longest, the worst case for the relay's bucket.
+		delay := sent < 10 ? i64(40_000_000) : 0
+		arrival := max(now + delay, relay.lastNS)
+		assert(
+			VideoPacer_take(&relay, arrival, f64(limits.maxPacketsPerSecond), 1),
+			fmt.tprintf("expected the relay to take datagram %d at %d ns", sent, now),
+		)
+		sent += 1
+	}
+	assert(sent >= 95 * 10, fmt.tprintf("expected the paced rate used, got %d packets", sent))
+	// Without usable caps the session's buckets hold nothing back.
+	packets, bytes = videoSessionPaceRates({})
+	none: VideoPacer
+	assert(
+		packets == 0 && bytes == 0 && VideoPacer_waitNS(&none, 0, packets, 1) == 0,
+		"expected no wait without caps",
+	)
+}
+
+// The encoders' targets fit what the session may send (#231): unchanged under the default caps,
+// scaled by one factor under low ones, whichever cap binds, and a kind that sends nothing takes
+// no share.
+@(test)
+testVideoSessionFitsTheTargets :: proc(t: ^testing.T) {
+	both := [common.VideoStreamKind]int {
+		.Camera = 1500,
+		.Screen = 3000,
+	}
+	packets, bytes := videoSessionPaceRates({maxPacketsPerSecond = 3000, maxKbps = 20_000})
+	assert(videoSessionFitTargets(both, packets, bytes) == both, "expected the defaults to fit")
+	assert(videoSessionFitTargets(both, 0, 0) == both, "expected no caps to change nothing")
+
+	// 2000 kbps x 0.95 x 0.85 = 1615, split 1 : 2.
+	packets, bytes = videoSessionPaceRates({maxPacketsPerSecond = 3000, maxKbps = 2000})
+	fitted := videoSessionFitTargets(both, packets, bytes)
+	assert(
+		fitted == {.Camera = 538, .Screen = 1076},
+		fmt.tprintf("expected 538 and 1076, got %v", fitted),
+	)
+	fitted = videoSessionFitTargets({.Camera = 1500, .Screen = 0}, packets, bytes)
+	assert(
+		fitted == {.Camera = 1500, .Screen = 0},
+		fmt.tprintf("expected the camera alone to fit, got %v", fitted),
+	)
+	// 100 packets a second x 0.95 x 1200 bytes = 912 kbps, x 0.85.
+	packets, bytes = videoSessionPaceRates({maxPacketsPerSecond = 100, maxKbps = 20_000})
+	fitted = videoSessionFitTargets({.Camera = 1500, .Screen = 0}, packets, bytes)
+	assert(
+		fitted == {.Camera = 775, .Screen = 0},
+		fmt.tprintf("expected the packet cap to give 775, got %v", fitted),
+	)
 }
 
 // ── Keys ──────────────────────────────────────────────────────────
@@ -633,7 +779,9 @@ testVideoReceiverRequestsKeyframesAndReports :: proc(t: ^testing.T) {
 	testVideoControlUseStub()
 	defer testVideoControlRestore()
 	assert(VideoReceiver_start(&session.receiver, session), "expected the receive thread")
-	streams := [1]VideoReceiveStreamConfig{{userID = 7, kind = .Camera, codec = .VP9}}
+	streams := [1]VideoReceiveStreamConfig {
+		{userID = 7, kind = .Camera, codec = .VP9, temporalLayers = 3},
+	}
 	VideoReceiver_setStreams(&session.receiver, streams[:])
 	time.sleep(50 * time.Millisecond)
 
@@ -663,7 +811,7 @@ testVideoReceiverRequestsKeyframesAndReports :: proc(t: ^testing.T) {
 		if n == 5 || n == 8 {
 			continue
 		}
-		layer := u8(videoL1T3Layer(i64(n)))
+		layer := u8(videoTemporalLayer(i64(n), 3))
 		push(&session.receiver, testVideoFragment(n, 0, 1, 64, layer = layer))
 	}
 	time.sleep(1300 * time.Millisecond)
@@ -889,4 +1037,40 @@ testVideoUserLimitsYieldToASourceSpec :: proc(t: ^testing.T) {
 	)
 	maxWidth, maxHeight, maxFps = State_videoUserLimits(&state, .Camera)
 	assert(maxWidth == 0 && maxFps == 0, "expected cameras never capped by the user here")
+}
+
+// A sign-in's announced caps reach the video session's rates when voice is joined (#231).
+@(test)
+testVideoSessionTakesTheServersCaps :: proc(t: ^testing.T) {
+	state := testVideoState(414, 6)
+	defer State_deinit(&state)
+	// Only the state's shape is wanted: State_videoVoiceJoined makes the real session.
+	free(state.video.session)
+	state.video.session = nil
+	index := State_selectedTransportIndexForServerID(state, 414)
+	transport := &state.serverTransports[index]
+	transport.video = {}
+	event := ClientTransportRuntimeEvent {
+		kind = .Connected,
+		serverID = 414,
+		userID = TEST_VIDEO_SELF_USER_ID,
+		nickname = strings.clone("tester"),
+		videoSessionLimits = {maxPacketsPerSecond = 200, maxKbps = 1000},
+	}
+	State_applyRuntimeEvent(&state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+	state.voice.serverID = 414
+	state.voice.roomID = 6
+	State_videoVoiceJoined(&state, transport, 1, {})
+	defer State_videoVoiceStopped(&state)
+	session := state.video.session
+	assert(session != nil, "expected a video session")
+	assert(
+		session.packetsPerSecond == 190 && session.bytesPerSecond == 125_000 * 0.95,
+		fmt.tprintf(
+			"expected 95%% of the announced caps, got %f and %f",
+			session.packetsPerSecond,
+			session.bytesPerSecond,
+		),
+	)
 }

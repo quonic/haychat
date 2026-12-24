@@ -422,6 +422,7 @@ videoTestOpenLoopback :: proc(
 	width, height, kbps: int,
 	kind := common.VideoStreamKind.Camera,
 	threads := 2,
+	temporalLayers := 0,
 ) -> bool {
 	source, ok, errorText := videoOpenPatternSource(width, height, 30, false)
 	if !ok {
@@ -432,6 +433,7 @@ videoTestOpenLoopback :: proc(
 		kind              = kind,
 		targetKbps        = kbps,
 		threads           = threads,
+		temporalLayers    = temporalLayers,
 		onEncoded         = videoTestRecordEncoded,
 		onEncodedUserdata = encoded,
 	}
@@ -443,6 +445,44 @@ videoTestOpenLoopback :: proc(
 	loopback.decoder.onPicture = videoTestReadDecoded
 	loopback.decoder.onPictureUserdata = decoded
 	return true
+}
+
+// The encoder's layer of every frame is the one the receiver's tracker expects, for each layer
+// count a stream may announce (#233).
+@(test)
+testVideoEncoderLayersMatchTheTracker :: proc(t: ^testing.T) {
+	if !videoTestRequireLibrary(t) {
+		return
+	}
+	for layers in 1 ..= common.VIDEO_TEMPORAL_LAYERS_MAX {
+		encoded: VideoTestEncoded
+		decoded: VideoTestDecoded
+		defer delete(encoded.frames)
+		defer delete(decoded.numbers)
+		loopback: VideoLoopback
+		opened := videoTestOpenLoopback(
+			&loopback,
+			&encoded,
+			&decoded,
+			160,
+			120,
+			200,
+			temporalLayers = layers,
+		)
+		assert(opened, "expected the loopback")
+		defer VideoLoopback_close(&loopback)
+		for _ in 0 ..< 12 {
+			result := VideoLoopback_step(&loopback)
+			assert(result == .Encoded, fmt.tprintf("expected a frame encoded, got %v", result))
+		}
+		assert(len(encoded.frames) == 12, "expected every frame encoded")
+		for frame, index in encoded.frames {
+			assert(
+				frame.temporalID == videoTemporalLayer(i64(index), layers),
+				fmt.tprintf("%d layers: frame %d is layer %d", layers, index, frame.temporalID),
+			)
+		}
+	}
 }
 
 // The pattern goes through VP9 and back: every decoded picture carries its source's frame

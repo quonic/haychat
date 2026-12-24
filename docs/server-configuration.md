@@ -89,7 +89,7 @@ start. Out-of-range values are clamped to the range; a value that does not parse
 | --- | --- | --- |
 | `HAYCHAT_VIDEO_ENABLED` | `true` | `false` (or `0`, `no`, `off`) refuses every camera and screen share start with "Video is disabled on this server", whatever the admin settings say |
 | `HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND` | `3000` (100 to 100000) | Per-connection rate limit for video datagrams, a token bucket with a burst of one second's worth so a keyframe fits. A 30 fps 3000 kbit/s screen share is about 330 datagrams a second |
-| `HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION` | `20000` (500 to 1000000) | Per-connection video bandwidth in kbit/s, counted over whole datagrams before decryption, with a burst of one second's worth |
+| `HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION` | `20000` (500 to 1000000) | Per-connection video bandwidth in kbit/s, counted over whole datagrams before decryption, with a burst of one second's worth. Clients are told both of these caps at sign-in and send at up to 95% of them (protocol 41), so a cap below what the video settings let one session send lowers its picture quality rather than losing frames |
 
 The `[Status]` line reports `video_streams`, `video_viewers`, the router's start, end, keyframe
 request and bitrate counters and the relay's datagram counters with one `video_drops_<reason>`

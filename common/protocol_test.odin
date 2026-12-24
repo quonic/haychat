@@ -641,10 +641,11 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// ClientPublishEncryptionKeyPayload and UserKeyBundle, signed under
 	// "haychat-e2ee-encryption-key-v2"); 40 made every envelope version 2 with hybrid
 	// ML-KEM-768 + X25519 wraps and delivered room and voice keys split (#247: RoomKeyEnvelope.wrap
-	// and ServerVoiceKeyPayload.wrap carry the recipient's own wrap beside the core).
+	// and ServerVoiceKeyPayload.wrap carry the recipient's own wrap beside the core); 41 added
+	// VideoStreamInfo.temporalLayers (#233) and ServerAuthSuccess.videoSession (#231).
 	assert(
-		protocolVersion == 40,
-		fmt.tprintf("expected protocol version 40 for the envelope v2, got %d", protocolVersion),
+		protocolVersion == 41,
+		fmt.tprintf("expected protocol version 41 for the video limits, got %d", protocolVersion),
 	)
 }
 
@@ -2256,6 +2257,7 @@ testVideoPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 				height = 720,
 				fps = 30,
 				startedAt = 1_800_000_000_000,
+				temporalLayers = 2,
 			},
 		)
 		encoded, err := cbor.marshal(ServerVideoStreamsPayload{roomId = 5, streams = streams})
@@ -2364,8 +2366,17 @@ testVideoPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 		assert(decoded.settings == edge, "expected the settings back")
 	}
 	{
+		limits := VideoSessionLimits {
+			maxPacketsPerSecond = 500,
+			maxKbps             = 4000,
+		}
 		encoded, err := cbor.marshal(
-			ServerAuthSuccessPayload{userId = 3, message = "hi", video = VIDEO_SETTINGS_DEFAULT},
+			ServerAuthSuccessPayload {
+				userId = 3,
+				message = "hi",
+				video = VIDEO_SETTINGS_DEFAULT,
+				videoSession = limits,
+			},
 		)
 		assert(err == nil, "expected ServerAuthSuccess to encode")
 		defer delete(encoded)
@@ -2373,5 +2384,6 @@ testVideoPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected ServerAuthSuccess to decode")
 		defer ServerAuthSuccessPayload_deinit(&decoded)
 		assert(decoded.video == VIDEO_SETTINGS_DEFAULT, "expected the video settings back")
+		assert(decoded.videoSession == limits, "expected the video session limits back")
 	}
 }

@@ -51,6 +51,7 @@ HeadlessVideoStreamJSON :: struct {
 	height:          int,
 	fps:             int,
 	startedAt:       i64,
+	temporalLayers:  int,
 }
 
 // video_streams: the room's full stream list (this client's own streams included).
@@ -163,6 +164,7 @@ headlessRenderVideoEvent :: proc(
 				height          = stream.height,
 				fps             = stream.fps,
 				startedAt       = stream.startedAt,
+				temporalLayers  = stream.temporalLayers,
 			}
 		}
 		line = headlessMarshal(

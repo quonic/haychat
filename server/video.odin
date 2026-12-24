@@ -508,6 +508,7 @@ videoBuildStreams :: proc(room: VideoRoomState) -> common.ServerVideoStreamsPayl
 				height = stream.height,
 				fps = stream.fps,
 				startedAt = stream.startedAt,
+				temporalLayers = stream.temporalLayers,
 			},
 		)
 	}

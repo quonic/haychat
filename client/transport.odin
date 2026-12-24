@@ -306,6 +306,8 @@ ClientTransportRuntimeEvent :: struct {
 	videoSettings:             common.VideoSettings,
 	// Protocol 37.
 	videoLoad:                 common.VideoLoad,
+	// Protocol 41: the video relay's per-session caps ServerAuthSuccess announced (Connected).
+	videoSessionLimits:        common.VideoSessionLimits,
 }
 
 ClientServerTransport :: struct {
@@ -393,6 +395,8 @@ ClientServerTransport :: struct {
 	videoFaults:               ClientVideoFaults,
 	// The server's video settings from ServerAuthSuccess (protocol 36).
 	authenticatedVideo:        common.VideoSettings,
+	// What its relay accepts from one session, from ServerAuthSuccess (protocol 41).
+	authenticatedVideoSession: common.VideoSessionLimits,
 }
 
 ClientServerTransport_setLastError :: proc(transport: ^ClientServerTransport, message: string) {
@@ -445,6 +449,7 @@ ClientServerTransport_clearSessionRuntimeState :: proc(transport: ^ClientServerT
 	transport.authenticatedIsRestricted = false
 	transport.authenticatedAttachments = {}
 	transport.authenticatedVideo = {}
+	transport.authenticatedVideoSession = {}
 	transport.registerInFlight = false
 	transport.registrationPending = false
 	delete(transport.registrationRefusal)
@@ -1070,6 +1075,7 @@ ClientServerTransport_takeAuthSuccess :: proc(
 	transport.authenticatedIsRestricted = authSuccess.isRestricted
 	transport.authenticatedAttachments = authSuccess.attachments
 	transport.authenticatedVideo = authSuccess.video
+	transport.authenticatedVideoSession = authSuccess.videoSession
 }
 
 ClientServerTransport_buildEncryptedPacketBytes :: proc(
@@ -1795,7 +1801,8 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				valid &&
 				stream.userId > 0 &&
 				common.videoStreamKindIsKnown(stream.kind) &&
-				common.videoCodecIsKnown(stream.codec)
+				common.videoCodecIsKnown(stream.codec) &&
+				common.videoTemporalLayersAreValid(stream.temporalLayers)
 		}
 		if !valid {
 			common.ServerVideoStreamsPayload_deinit(&payload)
