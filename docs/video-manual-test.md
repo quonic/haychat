@@ -750,8 +750,28 @@ is a new one, the worst there is. Target 50 Mbit/s.
   change. A new page of text every 0.7 s made it 2 in four seconds at 30 fps and 5 in three seconds
   at 60 fps, never more than 2 in one second.
 - Whatever the picture, it is at most three encodes more in half a second: a tenth more at 60 fps.
-- A page that stays sharpens within about two seconds. Letting it do so at once, as soon as the rate
-  control has room, made the very next frame too large again, and the page blinked.
+- A page that stays sharpens step by step. Letting it do so at once, as soon as the rate control has
+  room, made the very next frame too large again, and the page blinked.
+- While viewers ask for keyframes twice a second, a page of text at 3840x2160 stays coarse for
+  everyone, since each keyframe starts over: a mean error of 18 to 27 instead of 5, and one more
+  encode for every second keyframe. One viewer with a bad connection is enough for that.
+
+**How fast a still picture sharpens** (3840x2160 at 50 Mbit/s; how far the decoded brightness is from
+the picture's on average, of 255; the numbers do not depend on the machine's load). An unchanged
+desktop is 30 frames a second on Linux and one every 500 ms on Windows (`VIDEO_DXGI_IDLE_REPEAT_MS`):
+
+| Picture | Frames | At once | 1 s | 2 s | 3 s | 5 s | 10 s | 20 s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Text | 30 a second | 27 | 18 | 8 | 5 | 2 | | |
+| Text | 15 a second | 27 | 17 | 13 | 9 | 4 | | |
+| Text | every 500 ms | 27 | 22 | 22 | 16 | 12 | 10 | 6 |
+| Noise | every 500 ms | 40 | 33 | 33 | 29 | 26 | 21 | 15 |
+
+- A frame may be at most six quantizers finer than the last one of the base layer, fewer when that
+  one was expensive. By time alone, a frame 500 ms after the last one carried all the detail, was too
+  large, and started over: the page stayed at an error of 31 and was encoded three times each second.
+- Tried without another frame that was too large: text, noise and faint noise that stay, with 17 ms
+  to 10 s between frames, also changing in between, at 8 to 100 Mbit/s.
 
 ### What the numbers say about the defaults
 

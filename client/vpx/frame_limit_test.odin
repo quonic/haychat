@@ -66,6 +66,8 @@ Content :: enum {
 	Text,
 	// Every byte from 0 to 255: no picture is harder.
 	Noise,
+	// Noise that a coarse quantizer hardly sees.
+	FaintNoise,
 }
 
 @(private = "file")
@@ -114,6 +116,12 @@ TestPicture_draw :: proc(picture: ^TestPicture, content: Content) {
 		for &word in words {
 			word = TestPicture_random(picture)
 		}
+	case .FaintNoise:
+		words := (cast([^]u64)raw_data(picture.pixels))[:len(picture.pixels) / size_of(u64)]
+		for &word in words {
+			// Every byte from 0x60 to 0x9f.
+			word = 0x6060606060606060 + TestPicture_random(picture) & 0x3f3f3f3f3f3f3f3f
+		}
 	case .Text:
 		GLYPHS :: 96
 		CELL_WIDTH :: 7
@@ -159,6 +167,25 @@ TestPicture_draw :: proc(picture: ^TestPicture, content: Content) {
 				}
 			}
 		}
+	}
+}
+
+// Draws another picture in the upper rows only.
+@(private = "file")
+TestPicture_redraw :: proc(picture: ^TestPicture, content: Content, rows: int) {
+	width := int(picture.image.width)
+	luma := width * int(picture.image.height)
+	chroma := (len(picture.pixels) - luma) / 2
+	before := make([]u8, len(picture.pixels))
+	defer delete(before)
+	copy(before, picture.pixels)
+	TestPicture_draw(picture, content)
+	keptLuma := width * rows
+	keptChroma := int(picture.image.strides[1]) * (rows / 2)
+	copy(picture.pixels[keptLuma:luma], before[keptLuma:luma])
+	for start in ([?]int{luma, luma + chroma}) {
+		kept := start + keptChroma
+		copy(picture.pixels[kept:start + chroma], before[kept:start + chroma])
 	}
 }
 
@@ -224,13 +251,13 @@ LimitTest_close :: proc(test: ^LimitTest) {
 
 // Encodes the picture as it is and returns how long that took.
 @(private = "file")
-LimitTest_encode :: proc(test: ^LimitTest) -> time.Duration {
+LimitTest_encode :: proc(test: ^LimitTest, forceKeyframe := false) -> time.Duration {
 	started := time.tick_now()
 	produced := encoderEncode(
 		test.encoder,
 		test.picture.image,
 		test.pts,
-		false,
+		forceKeyframe,
 		captureLimitedFrame,
 		test.frame,
 	)
@@ -338,6 +365,185 @@ testTextPagesFitTheFrameLimit :: proc(t: ^testing.T) {
 	}
 }
 
+// Frames of a 3840x2160 screen that are far apart, or not always as far.
+@(private = "file")
+SlowCase :: struct {
+	content:     Content,
+	// Milliseconds from each frame to the next, over and over.
+	gaps:        []i64,
+	frames:      int,
+	// This frame has another picture, in its upper changedRows rows (0: none has).
+	changeAt:    int,
+	changeTo:    Content,
+	changedRows: int,
+	// The most the last picture's error may be of the first one's.
+	sharper:     f64,
+}
+
+// No frame is too large, only the first one and the change are encoded again (the change once),
+// and the picture gets sharper.
+@(private = "file")
+checkSlowFrames :: proc(entry: SlowCase, kbps := 50000, loc := #caller_location) {
+	test := LimitTest_open(3840, 2160, 30, kbps)
+	defer LimitTest_close(&test)
+	errorBuffer: [256]u8
+	decoder, decoderErrorText := decoderCreate(0, errorBuffer[:])
+	assert(decoder != nil, fmt.tprintf("expected a decoder, got %q", decoderErrorText), loc)
+	defer decoderDestroy(decoder)
+
+	TestPicture_draw(&test.picture, entry.content)
+	encodes := make([]int, entry.frames)
+	defer delete(encodes)
+	firstError, lastError: f64
+	for index in 0 ..< entry.frames {
+		changed := index > 0 && index == entry.changeAt
+		if changed {
+			TestPicture_redraw(&test.picture, entry.changeTo, entry.changedRows)
+		}
+		test.step = entry.gaps[index % len(entry.gaps)] * 90
+		LimitTest_encode(&test)
+		frame := test.frame
+		encodes[index] = frame.encodes
+		assert(
+			frame.size <= MAX_FRAME_BYTES,
+			fmt.tprintf("frame %d has %d bytes", index, frame.size),
+			loc,
+		)
+		assert(
+			index == 0 || frame.encodes <= (changed ? 2 : 1),
+			fmt.tprintf("frame %d: encodes %v", index, encodes[:index + 1]),
+			loc,
+		)
+		decoded, result, corrupted := decoderDecode(decoder, frame.bytes[:frame.size])
+		assert(
+			result == .Picture && !corrupted,
+			fmt.tprintf("frame %d: %v, %v", index, result, corrupted),
+			loc,
+		)
+		if index == 0 {
+			firstError = lumaError(test.picture.image, decoded)
+		} else if index == entry.frames - 1 {
+			lastError = lumaError(test.picture.image, decoded)
+		}
+	}
+	log.infof("encodes %v, mean error %.1f, then %.1f", encodes, firstError, lastError)
+	assert(
+		lastError < firstError * entry.sharper,
+		fmt.tprintf("expected a sharper picture: error %.1f, then %.1f", firstError, lastError),
+		loc,
+	)
+}
+
+// An unchanged Windows desktop is a frame every 500 ms (VIDEO_DXGI_IDLE_REPEAT_MS).
+@(test)
+testStillTextSharpensAtTwoFrames :: proc(t: ^testing.T) {
+	if requireLibrary(t) {
+		checkSlowFrames({content = .Text, gaps = {500}, frames = 14, sharper = 0.5})
+	}
+}
+
+@(test)
+testStillNoiseSharpensAtTwoFrames :: proc(t: ^testing.T) {
+	if requireLibrary(t) {
+		checkSlowFrames({content = .Noise, gaps = {500}, frames = 14, sharper = 0.7})
+	}
+}
+
+@(test)
+testStillTextSharpensAtAnyPace :: proc(t: ^testing.T) {
+	if requireLibrary(t) {
+		gaps := [?]i64{33, 33, 33, 500, 500, 1000, 5000, 17, 17}
+		checkSlowFrames({content = .Text, gaps = gaps[:], frames = 14, sharper = 0.7})
+	}
+}
+
+// Detail that cost nothing so far costs a lot from some quantizer on, so what the frames before
+// cost is not enough to go by.
+@(test)
+testFaintNoiseSharpensStepByStep :: proc(t: ^testing.T) {
+	if requireLibrary(t) {
+		checkSlowFrames(
+			{
+				content = .Text,
+				gaps = {1000},
+				frames = 18,
+				changeAt = 1,
+				changeTo = .FaintNoise,
+				changedRows = 2160,
+				sharper = 1,
+			},
+			kbps = 100000,
+		)
+	}
+}
+
+@(test)
+testAnotherPageIsEncodedAgainOnce :: proc(t: ^testing.T) {
+	if requireLibrary(t) {
+		checkSlowFrames(
+			{
+				content = .Text,
+				gaps = {500},
+				frames = 12,
+				changeAt = 9,
+				changedRows = 2160,
+				sharper = 1,
+			},
+		)
+	}
+}
+
+// The part that changed would be small enough at the ordinary coarsest quantizer, but the whole
+// page, which the keyframe needs, is not.
+@(test)
+testHalfAPageIsEncodedAgainOnce :: proc(t: ^testing.T) {
+	if requireLibrary(t) {
+		checkSlowFrames(
+			{
+				content = .Text,
+				gaps = {500},
+				frames = 12,
+				changeAt = 9,
+				changedRows = 1300,
+				sharper = 1,
+			},
+		)
+	}
+}
+
+// Once the frames are as fine as usual again, a frame that is too large is tried with the
+// ordinary coarsest quantizer first, whatever was needed before: a page of text at 2560x1440 is
+// 0.6 MB that way, and half of that with the next one.
+@(test)
+testTheOrdinaryQuantizersComeBack :: proc(t: ^testing.T) {
+	if !requireLibrary(t) {
+		return
+	}
+	test := LimitTest_open(2560, 1440, 10, 100000)
+	defer LimitTest_close(&test)
+	TestPicture_draw(&test.picture, .Noise)
+	LimitTest_encode(&test)
+	noiseBytes := test.frame.size
+	assert(
+		test.frame.encodes > 1 && noiseBytes < MAX_FRAME_BYTES * 6 / 10,
+		fmt.tprintf("noise: %d encodes, %d bytes", test.frame.encodes, noiseBytes),
+	)
+	TestPicture_draw(&test.picture, .Text)
+	// The base layer gets finer by one or two quantizers in four frames by itself.
+	for _ in 0 ..< 140 {
+		LimitTest_encode(&test)
+	}
+	LimitTest_encode(&test, forceKeyframe = true)
+	log.infof("%d bytes of noise, then %d encodes, %d bytes", noiseBytes, test.frame.encodes,
+		test.frame.size)
+	assert(
+		test.frame.encodes == 2 &&
+		test.frame.size > MAX_FRAME_BYTES * 45 / 100 &&
+		test.frame.size <= MAX_FRAME_BYTES,
+		fmt.tprintf("a page: %d encodes, %d bytes", test.frame.encodes, test.frame.size),
+	)
+}
+
 // A 3840x2160 picture that is new noise every time, the worst there is, for two seconds: nothing
 // too large comes out, and few pictures are encoded again.
 @(test)
@@ -378,9 +584,10 @@ testChangingNoiseIsRarelyEncodedAgain :: proc(t: ^testing.T) {
 			fmt.tprintf("%d encodes more in half a second from frame %d", inHalfASecond, start),
 		)
 	}
+	// Each one is a keyframe. Without the coarser quantizers for a while it would be three.
 	assert(
-		total <= FRAMES / 4,
-		fmt.tprintf("expected few encodes more for %d pictures, got %d", FRAMES, total),
+		total - again[0] <= 2,
+		fmt.tprintf("expected few encodes more after the first picture, got %v", again),
 	)
 }
 
@@ -407,7 +614,7 @@ testMeasureFrameLimit :: proc(t: ^testing.T) {
 	log.info("| Screen | Picture | First keyframe | Frames too large | Encoded again |" +
 		" Mean encode | Longest | Bitrate |")
 	for entry in cases {
-		for content in Content {
+		for content in ([?]Content{.Text, .Noise}) {
 			test := LimitTest_open(entry.width, entry.height, entry.fps, entry.kbps)
 			defer LimitTest_close(&test)
 			TestPicture_draw(&test.picture, content)

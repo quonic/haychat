@@ -55,10 +55,16 @@
 #define HCV_QUANTIZER_COARSE 60
 #define HCV_QUANTIZER_COARSEST 63
 
-/* After a frame that was too large: how long no frame may be finer than the one that fitted, and
- * by how many quantizers a second they may get finer after that. */
+/* After a frame that was too large (sharpen): how long no frame may be finer than the one that
+ * fitted, and by how many quantizers a second they may get finer after that. */
 #define HCV_COARSE_HOLD (HCV_TIMEBASE / 2)
 #define HCV_SHARPEN_PER_SECOND 30
+/* By how many quantizers a frame may be finer than the last one of the base layer: at first (0.7
+ * MB for noise in 3840x2160, the hardest picture), and then so that it takes about STEP_BYTES,
+ * but never more than MAX_STEP: faint detail costs nothing for a while, and then a lot. */
+#define HCV_SHARPEN_FIRST_STEP 3
+#define HCV_SHARPEN_MAX_STEP 6
+#define HCV_SHARPEN_STEP_BYTES (HCV_MAX_FRAME_BYTES * 6 / 10)
 
 struct HcvEncoder {
 	vpx_codec_ctx_t codec;
@@ -69,9 +75,13 @@ struct HcvEncoder {
 	uint64_t framesSinceKeyframe;
 	int forceNextKeyframe;
 	/* The quantizer that made the last frame that was too large small enough, and that
-	 * frame's time; 0 once the encoder is back at its ordinary quantizers (sharpen). */
+	 * frame's time; 0 once the encoder is back at its ordinary quantizers (sharpen). Until
+	 * then: the quantizer of the last frame of the base layer, and by how many quantizers
+	 * the next frame may be finer. */
 	int coarseQuantizer;
 	int64_t coarseSincePTS;
+	int baseQuantizer;
+	int sharpenStep;
 	char error[HCV_ERROR_SIZE];
 };
 
@@ -533,9 +543,16 @@ static int32_t encodeAgain(HcvEncoder *encoder, const vpx_image_t *raw, int64_t 
 	}
 	while (frame->size > HCV_MAX_FRAME_BYTES && quantizer < HCV_QUANTIZER_COARSEST &&
 		encodes < HCV_MAX_ENCODES_PER_FRAME) {
-		/* The last try gets the coarsest one: there is no other to fall back on. */
-		quantizer = encodes + 1 == HCV_MAX_ENCODES_PER_FRAME ? HCV_QUANTIZER_COARSEST :
-			coarserQuantizer(frame->size, quantizer);
+		quantizer = coarserQuantizer(frame->size, quantizer);
+		/* What was too fine for a whole picture a moment ago most likely still is. */
+		if (quantizer < encoder->coarseQuantizer) {
+			quantizer = encoder->coarseQuantizer;
+		}
+		/* Noted before anything can fail, so that sharpen takes these quantizers back. */
+		encoder->coarseQuantizer = quantizer;
+		encoder->coarseSincePTS = pts;
+		encoder->baseQuantizer = quantizer;
+		encoder->sharpenStep = HCV_SHARPEN_FIRST_STEP;
 		int32_t result = setQuantizers(encoder, quantizer, quantizer);
 		if (result == HCV_OK) {
 			result = encodeOnce(encoder, raw, pts, 1, frame);
@@ -546,31 +563,60 @@ static int32_t encodeAgain(HcvEncoder *encoder, const vpx_image_t *raw, int64_t 
 		encodes++;
 	}
 	frame->encodes = encodes;
-
-	encoder->coarseQuantizer = quantizer;
-	encoder->coarseSincePTS = pts;
 	return HCV_OK;
 }
 
 /* Sets the quantizers for the picture at pts after a frame that was too large. The rate control
  * has room for a while after a coarse frame and would spend it at once, on a frame that is too
- * large again; so the frames get finer step by step instead, over about two seconds. That is as
- * fast as the bitrate allows anyway. Meanwhile they may be coarser than usual, so that a screen
- * that changes all the time is not encoded again for every frame: with new noise in each picture
- * at 3840x2160 it is one in a second or fewer. Whatever the pictures, it is at most three encodes
- * more in each HCV_COARSE_HOLD, one for each of the quantizers above. */
+ * large again; so the frames get finer step by step instead. Two rules, the coarser one counts:
+ *
+ * - By time: nothing finer than what fitted for HCV_COARSE_HOLD, then HCV_SHARPEN_PER_SECOND.
+ *   Until that has reached the finest quantizer (two and a half seconds), frames may also be
+ *   coarser than usual, so that a screen that changes all the time is not encoded again for
+ *   every frame: with new noise in each picture at 3840x2160 it is one in a second or fewer.
+ * - By picture: at most sharpenStep finer than the last frame of the base layer, which is what
+ *   the next one of that layer refers to. An unchanged Windows desktop is a frame every 500 ms:
+ *   by time alone one frame would carry all the detail, and be too large each time.
+ *
+ * Whatever the pictures, it is at most three encodes more in each HCV_COARSE_HOLD, one for each of
+ * the quantizers above. */
 static int32_t sharpen(HcvEncoder *encoder, int64_t pts) {
 	int finest = finestQuantizer(&encoder->config);
+	int coarsest = HCV_QUANTIZER_MAX;
+	int quantizer = encoder->baseQuantizer - encoder->sharpenStep;
 	int64_t elapsed = pts - encoder->coarseSincePTS - HCV_COARSE_HOLD;
-	int quantizer = encoder->coarseQuantizer;
+	int64_t byTime = encoder->coarseQuantizer;
 	if (elapsed > 0) {
-		quantizer -= (int)(elapsed * HCV_SHARPEN_PER_SECOND / HCV_TIMEBASE);
+		byTime -= elapsed * HCV_SHARPEN_PER_SECOND / HCV_TIMEBASE;
 	}
-	if (quantizer > finest) {
-		return setQuantizers(encoder, quantizer, HCV_QUANTIZER_COARSEST);
+	if (byTime > finest) {
+		coarsest = HCV_QUANTIZER_COARSEST;
 	}
-	encoder->coarseQuantizer = 0;
-	return setQuantizers(encoder, finest, HCV_QUANTIZER_MAX);
+	if (quantizer < byTime) {
+		quantizer = (int)byTime;
+	}
+	if (quantizer <= finest) {
+		quantizer = finest;
+		encoder->coarseQuantizer = 0;
+	}
+	return setQuantizers(encoder, quantizer, quantizer > coarsest ? quantizer : coarsest);
+}
+
+/* Works out sharpenStep from what this frame of the base layer cost: a quantizer finer is 0.09 MB
+ * for a page of text at 3840x2160, 0.23 MB for noise, and hardly anything for an even surface. */
+static void learnStep(HcvEncoder *encoder, const HcvEncodedFrame *frame) {
+	int quantizer = 0;
+	if (vpx_codec_control(&encoder->codec, VP8E_GET_LAST_QUANTIZER_64, &quantizer) !=
+		VPX_CODEC_OK) {
+		return;
+	}
+	int finer = encoder->baseQuantizer - quantizer;
+	if (finer > 0 && !(frame->flags & HCV_FRAME_KEYFRAME)) {
+		int64_t step = (int64_t)HCV_SHARPEN_STEP_BYTES * finer / frame->size;
+		encoder->sharpenStep = step < 1 ? 1 :
+			step > HCV_SHARPEN_MAX_STEP ? HCV_SHARPEN_MAX_STEP : (int)step;
+	}
+	encoder->baseQuantizer = quantizer;
 }
 
 HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image, int64_t pts,
@@ -622,6 +668,9 @@ HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image
 			encoder->forceNextKeyframe = 1;
 			return result;
 		}
+	}
+	if (encoder->coarseQuantizer != 0 && frame.temporalID == 0) {
+		learnStep(encoder, &frame);
 	}
 	callback(userdata, &frame);
 	return 1;
