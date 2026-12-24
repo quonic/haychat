@@ -1275,10 +1275,11 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   | All | 932 | 81 (8.7 %) | 21 (2.3 %) |
 
   The hard ones are many here on purpose: fast sport, strong shaking and pans by half a picture a
-  second. Of clips that play well alone, the flashes of the window stop 2.1 % when two play at once,
-  4.8 % of three and 2.9 % of four (70 random sets each). Adding the GIFs' areas up wherever they
-  are would stop 7 to 8 % of them. Of 20 real GIFs from Wikimedia Commons, 2 are stopped by themselves
-  and 1 by the window: patterns of letters that turn, and one that does flash.
+  second. Of clips that play alone, the flashes of the window stop 1.2 % when two play at once,
+  3.5 % of three and 2.5 % of four (170 random sets each). Adding the GIFs' areas up wherever they
+  are would stop 6 % of three and 14 % of four. Of 20 real GIFs from Wikimedia Commons, 2 are
+  stopped by themselves (red and black letters that turn, and a dance in a light that flickers) and
+  1 by the window (a page of coloured letters that turns).
 
   What it stops does flash by that rule, or comes within a tenth of it, because a field is counted
   a little too large. Two weaker rules were tried on the same texts, with a model of them. Counting

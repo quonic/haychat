@@ -318,12 +318,15 @@ PictureScreenFlashes_add :: proc(
 		clear(&screen.parts)
 		clear(&screen.areas)
 	}
-	moment := &screen.moments[0]
-	append(&screen.parts, back)
-	screen.parts[len(screen.parts) - 1].areas = nil
+	part := PictureFlashTiles {
+		top     = back.top,
+		columns = back.columns,
+		rows    = back.rows,
+	}
+	append(&screen.parts, part)
 	append(&screen.areas, ..back.areas)
 	area := len(screen.parts) == 1 ? back.most : PictureScreenFlashes_together(screen)
-	if moment.area < PICTURE_FLASH_AREA && area >= PICTURE_FLASH_AREA {
+	if area >= PICTURE_FLASH_AREA {
 		others := 0
 		for other in screen.moments[1:screen.count] {
 			recent := time.tick_diff(other.at, now) < PICTURE_FLASH_TIME
@@ -335,7 +338,7 @@ PictureScreenFlashes_add :: proc(
 			return true
 		}
 	}
-	moment.area = max(moment.area, area)
+	screen.moments[0].area = area
 	return false
 }
 

@@ -1255,6 +1255,87 @@ testFlashesInOneField :: proc(t: ^testing.T) {
 
 // ── The flashes of the window ────────────────────────────────────
 
+// Three moments of enough pixels in a second, and no fourth. What was not shown for that does not
+// count for the others.
+@(test)
+testFlashesOfTheWindow :: proc(t: ^testing.T) {
+	screen: PictureScreenFlashes
+	defer PictureScreenFlashes_destroy(&screen)
+	start := time.tick_now()
+	add :: proc(screen: ^PictureScreenFlashes, start: time.Tick, at: int, area: f32) -> bool {
+		areas := [1]f32{area}
+		back := PictureFlashTiles {
+			columns = 1,
+			rows    = 1,
+			areas   = areas[:],
+			most    = area,
+		}
+		now := time.tick_add(start, time.Duration(at) * time.Millisecond)
+		return PictureScreenFlashes_add(screen, back, now)
+	}
+	for item in ([]struct {
+			at:      int, // ms
+			area:    f32,
+			tooMany: bool,
+		} {
+			{0, PICTURE_FLASH_AREA, false},
+			{100, PICTURE_FLASH_AREA - 1, false},
+			// The same moment: then it is one.
+			{132, 1, false},
+			{140, PICTURE_FLASH_AREA - 1, false},
+			{300, PICTURE_FLASH_AREA, false},
+			{310, PICTURE_FLASH_AREA, false},
+			{400, PICTURE_FLASH_AREA, true},
+			{400, PICTURE_FLASH_AREA - 1, false},
+			{410, 1, true},
+			{999, PICTURE_FLASH_AREA, true},
+			{1000, PICTURE_FLASH_AREA, false},
+			{1050, PICTURE_FLASH_AREA, true},
+			{1100, PICTURE_FLASH_AREA, false},
+		}) {
+		tooMany := add(&screen, start, item.at, item.area)
+		testing.expectf(t, tooMany == item.tooMany, "%v: %v", item, tooMany)
+	}
+
+	// Two GIFs whose bright rows fill the height of a field, however the tiles lie: the last 193
+	// of 200 rows of one, and six at the top of one below it.
+	W :: 341
+	for shift in 0 ..< 8 {
+		flashes: [2]PictureFlashes
+		defer for &one in flashes {
+			PictureFlashes_destroy(&one)
+		}
+		both: PictureScreenFlashes
+		defer PictureScreenFlashes_destroy(&both)
+		for step in 0 ..< 3 {
+			now := time.tick_add(start, time.Duration(step) * 100 * time.Millisecond)
+			for &one, index in flashes {
+				height := index == 0 ? 200 : 100
+				pixels := make([][4]u8, W * height, context.temp_allocator)
+				for &pixel, at in pixels {
+					row := at / W
+					inField := index == 0 ? row >= 7 : row < 6
+					level := u8(inField && step == 1 ? 255 : 0)
+					pixel = {level, level, level, 255}
+				}
+				_, back := PictureFlashes_add(
+					&one,
+					&both,
+					slice.to_bytes(pixels),
+					W,
+					height,
+					{W, f32(height)},
+					f32(shift + (index == 0 ? 7 : 264)),
+					now,
+				)
+				_ = PictureScreenFlashes_add(&both, back, now)
+			}
+		}
+		area := both.moments[0].area
+		testing.expectf(t, abs(area - W * (193 + 6)) < 1, "%d: %v", shift, area)
+	}
+}
+
 // Whatever flashes in turn is counted together, however the pixels do it. What moves is not.
 @(test)
 testFlashesInTurn :: proc(t: ^testing.T) {
