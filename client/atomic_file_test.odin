@@ -104,7 +104,8 @@ testAtomicFileLeftovers :: proc(t: ^testing.T) {
 		keyBackupTestJoin(dir, "haychat-notes.tmp"),
 		keyBackupTestJoin(dir, "0123456789abcdef0123456789abcdef.tmp"),
 		keyBackupTestJoin(dir, "haychat-0123456789abcdef0123456789abcdef"),
-		keyBackupTestJoin(dir, "haychat-0123456789ABCDEF0123456789abcdef.tmp"),
+		// Capitals are not ours. Not the name of one above in capitals: on Windows that is one file.
+		keyBackupTestJoin(dir, "haychat-A123456789ABCDEF0123456789abcdef.tmp"),
 		keyBackupTestJoin(dir, "other.json.tmp"),
 		keyBackupTestJoin(keys, "notes.tmp"),
 	}

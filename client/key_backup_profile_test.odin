@@ -293,6 +293,23 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(loaded.servers), 2)
 }
 
+// A directory at link that is target. Windows lets only administrators make a symbolic link,
+// but everybody a junction.
+@(private = "file")
+keyBackupTestLinkDirectory :: proc(target, link: string) -> bool {
+	when ODIN_OS == .Windows {
+		windowsTarget, _ := strings.replace_all(target, "/", "\\", context.temp_allocator)
+		windowsLink, _ := strings.replace_all(link, "/", "\\", context.temp_allocator)
+		state, _, _, err := os.process_exec(
+			{command = {"cmd.exe", "/c", "mklink", "/J", windowsLink, windowsTarget}},
+			context.temp_allocator,
+		)
+		return err == nil && state.exit_code == 0
+	} else {
+		return os.symlink(target, link) == nil
+	}
+}
+
 // Makes profileDir this process's profile until keyBackupTestLeaveProfile, with its lock held as
 // in a running client. Without the lock it is a client where the file system has none
 // (profile_lock.odin). Tests that do the same wait meanwhile.
@@ -303,11 +320,16 @@ keyBackupTestEnterProfile :: proc(profileDir: string, locked := true) -> ConfigT
 	home := strings.concatenate({profileDir, "_home"}, context.temp_allocator)
 	if !os.exists(home) {
 		assert(os.make_directory(home) == nil, "expected a config home")
-		linked := os.symlink(profileDir, keyBackupTestJoin(home, "haychat"))
-		assert(linked == nil, "expected the profile linked into the config home")
+		linked := keyBackupTestLinkDirectory(profileDir, keyBackupTestJoin(home, "haychat"))
+		assert(linked, "expected the profile linked into the config home")
 	}
-	configTestSetEnv("XDG_CONFIG_HOME", home)
-	XDG_CONFIG_HOME = ""
+	when ODIN_OS == .Windows {
+		configTestSetEnv("APPDATA", home)
+		APP_DATA = ""
+	} else {
+		configTestSetEnv("XDG_CONFIG_HOME", home)
+		XDG_CONFIG_HOME = ""
+	}
 	if locked {
 		assert(profileLockTakeForProcess() == .Acquired, "expected the profile's lock")
 	}
@@ -319,8 +341,13 @@ keyBackupTestLeaveProfile :: proc(profileDir: string, snapshot: ConfigTestEnvSna
 		profileLockReleaseForProcess()
 		os.remove(keyBackupTestJoin(profileDir, PROFILE_LOCK_FILE_NAME))
 	}
-	delete(XDG_CONFIG_HOME)
-	XDG_CONFIG_HOME = ""
+	when ODIN_OS == .Windows {
+		delete(APP_DATA)
+		APP_DATA = ""
+	} else {
+		delete(XDG_CONFIG_HOME)
+		XDG_CONFIG_HOME = ""
+	}
 	configTestRestoreEnv(snapshot)
 	sync.mutex_unlock(&configTestMutex)
 }

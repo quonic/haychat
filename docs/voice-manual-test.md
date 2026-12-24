@@ -427,7 +427,7 @@ in a browser and a server that has an invite code to give:
    browser's address bar. HayChat starts and asks **Sign up on SERVER with an invite?**;
    **Continue** opens the sign-up screen with the code filled in.
 3. **A link with a window open:** with HayChat running, open another invite link. No second
-   window opens; the running one shows the confirmation within about a second, and
+   window opens; the running one comes to the front with the confirmation within about a second, and
    `%APPDATA%\haychat\link-handoff` is gone afterwards.
 4. **Two windows:** start HayChat, then a second window on another profile (from a PowerShell
    with `$env:APPDATA` set to an empty folder; the same profile only raises the first, step 7).
