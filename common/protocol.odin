@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 48
+protocolVersion: ProtocolVersion = 49
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -558,6 +558,9 @@ MessageType :: enum {
 	ServerMessageReports, // ServerMessageReportsPayload: the page, or the open count alone
 	ClientCloseMessageReport, // ClientCloseMessageReportPayload: a handler closes a report
 	ServerMessageReportChanged, // ServerMessageReportChangedPayload: to the report's handlers
+	// Protocol 49 (#85, forward secrecy design 7.1): an envelope sealed to a key its account no
+	// longer has.
+	ServerSealRefused, // ServerSealRefusedPayload: to the session that sent it
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
@@ -829,11 +832,13 @@ roomEffectiveHistoryVisibility :: proc(
 // content is empty, signature is zero and sealed is a common/e2ee.odin SealedRoomMessage
 // (at most SEALED_ROOM_MESSAGE_MAX_BYTES), carried as a CBOR byte string and stored byte for
 // byte, whose AAD names this server, the room, the sender, its chain position and
-// clientMessageId, and which carries its own signature. The server refuses a sealed message
-// whose epoch is not the room's current log version (ROOM_KEY_OUT_OF_DATE_MESSAGE), whose
-// signature does not verify against the sender's identity key, or whose clientMessageId or
-// chain index the sender used before (ROOM_MESSAGE_DUPLICATE_MESSAGE); plaintext in an
-// encrypted room and sealed bytes in an unencrypted one are refused too.
+// clientMessageId, and which carries its own signature. Since protocol 49 the server takes only
+// version 2, which commits to its key; clients still open stored version 1 messages. The server
+// refuses a sealed message whose epoch is not the room's current log version
+// (ROOM_KEY_OUT_OF_DATE_MESSAGE), whose signature does not verify against the sender's identity
+// key, or whose clientMessageId or chain index the sender used before
+// (ROOM_MESSAGE_DUPLICATE_MESSAGE); plaintext in an encrypted room and sealed bytes in an
+// unencrypted one are refused too.
 //
 // attachments (protocol 27, attachments plan D14-D16): 0..ATTACHMENTS_PER_MESSAGE_MAX files the
 // sender uploaded to this room, which the server binds to the message in the statement that
@@ -1330,20 +1335,22 @@ ROOM_LOG_DAMAGED_MESSAGE :: "This room's member list is damaged on the server"
 // Sender chains in encrypted rooms (protocol 19, e2ee-design.md 6.3-6.6). Each member that
 // sends in an epoch (a member log version) seals its chain to every member of that epoch as
 // its verified log shows them: one common/e2ee.odin SealedEnvelope of kind SenderKey with a
-// wrap per member, signed by the sender, whose AAD (makeRoomKeyAAD) names this server, the
-// room, the epoch, the sender and the chain. Envelopes are carried as CBOR byte strings and
-// stored byte for byte, once per chain (and once more per answer to a key request).
+// wrap for each key of each member, signed by the sender, whose AAD (makeRoomKeyAAD) names this
+// server, the room, the epoch, the sender and the chain. Envelopes are carried as CBOR byte
+// strings, once per chain (and once more per answer to a key request). Since protocol 40 the
+// server stores the core and the wraps apart.
 //
-// The server checks an envelope's structure, kind and signature against the sender's
-// identity key, that the sender is a member, that every wrap names a current member, and that
-// epoch is the room's current log version; an older epoch is accepted only for a chain it
-// already stores (a re-seal answering ClientRequestRoomKey). It delivers each stored envelope
-// to the sessions of the accounts its wraps name, and ClientFetchRoomKeys returns only the
-// envelopes with a wrap for the requester, so nothing of another room or recipient leaks.
+// The server checks an envelope's structure, kind and signature against the sender's identity
+// key, that the sender is a member, that every wrap names a current member and (protocol 49) a
+// current encryption key of it, and that epoch is the room's current log version; an older epoch
+// is accepted only for a chain it already stores (a re-seal answering ClientRequestRoomKey). It
+// delivers each stored envelope to the sessions of the accounts its wraps name, and
+// ClientFetchRoomKeys returns only the envelopes with a wrap for the requester, so nothing of
+// another room or recipient leaks.
 //
 // Full history (protocol 20, e2ee-design.md 6.6): in an encrypted room whose history
 // visibility is Full, a member may forward a chain someone else sent (a RoomKeyForward
-// envelope: senderId names the chain's sender, one wrap for one current member, signed by the
+// envelope: senderId names the chain's sender, for one current member only, signed by the
 // forwarding session under makeRoomKeyForwardAAD) for a chain the server already stores, in any
 // epoch. A forward is refused in From join rooms (ROOM_KEY_FORWARD_NOT_ALLOWED_MESSAGE) and
 // dropped without an answer when the recipient already has a wrap for that chain. Stored
@@ -1354,7 +1361,8 @@ ROOM_LOG_DAMAGED_MESSAGE :: "This room's member list is damaged on the server"
 // sender being the session's account. Protocol 20: with senderId set (another account), a
 // RoomKeyForward envelope of senderId's chain that the session's account forwards. Refused with
 // ROOM_KEY_ENVELOPE_INVALID_MESSAGE, ROOM_KEY_OUT_OF_DATE_MESSAGE,
-// ROOM_KEY_FORWARD_NOT_ALLOWED_MESSAGE or "Not a room member".
+// ROOM_KEY_FORWARD_NOT_ALLOWED_MESSAGE or "Not a room member", or answered with ServerSealRefused
+// when a wrap is for an outdated key. Only version 3 envelopes are accepted (protocol 49).
 ClientRoomKeyEnvelopePayload :: struct {
 	roomId:   int,
 	epoch:    int,
@@ -1371,18 +1379,22 @@ ClientRoomKeyEnvelopePayload_deinit :: proc(payload: ^ClientRoomKeyEnvelopePaylo
 // One stored envelope. id is the server's row ID, the fetch cursor. senderId is the chain's
 // sender. forwarderId (protocol 20) is 0 for a SenderKey envelope, which senderId sealed, and
 // the forwarding account for a RoomKeyForward envelope. Protocol 40 (post-quantum design 5.3,
-// PQ2): envelope is a version 2 envelope's core and wrap the recipient's own wrap from it
-// (ENVELOPE_V2_WRAP_SIZE bytes); for a version 1 envelope stored before protocol 40, envelope
-// is the whole envelope and wrap is empty. envelope and wrap are owned once decoded.
+// PQ2): envelope is a version 2 or 3 envelope's core and wrap the recipient's own wrap from it
+// (ENVELOPE_V2_WRAP_SIZE or ENVELOPE_V3_WRAP_SIZE bytes); for a version 1 envelope stored before
+// protocol 40, envelope is the whole envelope and wrap is empty. Protocol 49: wrapPosition and
+// wrapPath lead from a version 3 wrap to the root in the core (common/e2ee.odin; zero and empty
+// for older ones, and the path of an only wrap is empty). The byte strings are owned once decoded.
 RoomKeyEnvelope :: struct {
-	id:          int,
-	roomId:      int,
-	epoch:       int,
-	senderId:    int,
-	chainId:     ChainID,
-	envelope:    []u8,
-	forwarderId: int,
-	wrap:        []u8,
+	id:           int,
+	roomId:       int,
+	epoch:        int,
+	senderId:     int,
+	chainId:      ChainID,
+	envelope:     []u8,
+	forwarderId:  int,
+	wrap:         []u8,
+	wrapPosition: u16,
+	wrapPath:     []u8,
 }
 
 RoomKeyEnvelope_deinit :: proc(envelope: ^RoomKeyEnvelope) {
@@ -1390,6 +1402,13 @@ RoomKeyEnvelope_deinit :: proc(envelope: ^RoomKeyEnvelope) {
 	envelope.envelope = nil
 	delete(envelope.wrap)
 	envelope.wrap = nil
+	delete(envelope.wrapPath)
+	envelope.wrapPath = nil
+}
+
+// The recipient's part, as the opening procedures take it (borrowed).
+RoomKeyEnvelope_ownWrap :: proc(envelope: RoomKeyEnvelope) -> EnvelopeRecipientWrap {
+	return {envelope.wrap, int(envelope.wrapPosition), envelope.wrapPath}
 }
 
 // ServerRoomKeyEnvelope: a stored envelope, sent live to every session of the accounts its
@@ -1514,8 +1533,9 @@ ClientVoiceKeyPayload_deinit :: proc(payload: ^ClientVoiceKeyPayload) {
 }
 
 // ServerVoiceKey: senderId's current voice key, to the other sessions in the room's voice.
-// Protocol 40 (PQ2): envelope is the version 2 envelope's core and wrap the recipient's own wrap
-// (empty when the sender sealed none for it, which the client opens as NoWrapForRecipient).
+// Protocol 40 (PQ2): envelope is the envelope's core and wrap the recipient's own wrap (empty when
+// the sender sealed none for it, which the client opens as NoWrapForRecipient). Protocol 49:
+// wrapPosition and wrapPath as in RoomKeyEnvelope.
 ServerVoiceKeyPayload :: struct {
 	roomId:         int,
 	senderId:       int,
@@ -1525,6 +1545,8 @@ ServerVoiceKeyPayload :: struct {
 	createdAt:      i64,
 	envelope:       []u8,
 	wrap:           []u8,
+	wrapPosition:   u16,
+	wrapPath:       []u8,
 }
 
 ServerVoiceKeyPayload_deinit :: proc(payload: ^ServerVoiceKeyPayload) {
@@ -1532,6 +1554,13 @@ ServerVoiceKeyPayload_deinit :: proc(payload: ^ServerVoiceKeyPayload) {
 	payload.envelope = nil
 	delete(payload.wrap)
 	payload.wrap = nil
+	delete(payload.wrapPath)
+	payload.wrapPath = nil
+}
+
+// The recipient's part, as openVoiceKey takes it (borrowed).
+ServerVoiceKeyPayload_ownWrap :: proc(payload: ServerVoiceKeyPayload) -> EnvelopeRecipientWrap {
+	return {payload.wrap, int(payload.wrapPosition), payload.wrapPath}
 }
 
 // ClientRequestVoiceKey: a listener in roomId's voice holds no usable key of senderId's. The
@@ -1547,6 +1576,50 @@ ServerVoiceKeyRequestPayload :: struct {
 	roomId:      int,
 	requesterId: int,
 }
+
+// ServerSealRefused (protocol 49, forward secrecy design 7.1): the server stored nothing of an
+// envelope, because it has a wrap for a key that is not a current encryption key of its account
+// (encryptionKeyID). It names what the session sent: a sealed direct message or a sealed edit of
+// one by its clientMessageId (the other fields are zero), or a ClientRoomKeyEnvelope by its room,
+// epoch and chain (clientMessageId is zero). userIds (owned once decoded, distinct, ascending,
+// never empty) are the accounts whose keys are outdated, the sender's own included when it is.
+//
+// The client fetches their bundles, which it checks against its pins as always, and seals again:
+// at most SEAL_TRIES_MAX tries for each message and edit, and for each account in a chain, which
+// then goes out without it (never without the sender's own). Voice keys are never refused like
+// this: the router keeps them in memory and does not know the accounts' keys.
+ServerSealRefusedPayload :: struct {
+	clientMessageId: ClientMessageID,
+	roomId:          int,
+	epoch:           int,
+	chainId:         ChainID,
+	userIds:         [dynamic]int,
+}
+
+ServerSealRefusedPayload_deinit :: proc(payload: ^ServerSealRefusedPayload) {
+	delete(payload.userIds)
+	payload.userIds = nil
+}
+
+// Whether a decoded ServerSealRefused is one a server would send: accounts, and either a message
+// or a chain.
+sealRefusedPayloadIsValid :: proc(payload: ServerSealRefusedPayload) -> bool {
+	if len(payload.userIds) == 0 || len(payload.userIds) > SEALED_ENVELOPE_MAX_WRAPS {
+		return false
+	}
+	for userID, index in payload.userIds {
+		if userID <= 0 || (index > 0 && userID <= payload.userIds[index - 1]) {
+			return false
+		}
+	}
+	namesMessage := clientMessageIDIsSet(payload.clientMessageId)
+	namesChain := payload.roomId > 0 && payload.epoch > 0
+	return namesMessage != namesChain
+}
+
+// How often a client seals one message or edit, or a chain for one account that the server keeps
+// naming, the first time included.
+SEAL_TRIES_MAX :: 3
 
 VOICE_KEY_OUT_OF_DATE_MESSAGE :: "Voice key is out of date"
 VOICE_KEY_INVALID_MESSAGE :: "Invalid voice key"
@@ -1588,7 +1661,8 @@ ClientDirectMessagePayload_deinit :: proc(payload: ^ClientDirectMessagePayload) 
 // the sender, the recipient, both identity keys and clientMessageId. The server checks it with
 // verifyDirectMessageEnvelope against the identity keys it knows and refuses anything else with
 // SEALED_DIRECT_MESSAGE_INVALID_MESSAGE; duplicates, self-addressed messages and unknown
-// recipients are refused as for ClientDirectMessage.
+// recipients are refused as for ClientDirectMessage. Since protocol 49 only a version 3 envelope is
+// accepted, and one with a wrap for an outdated key is answered with ServerSealRefused.
 //
 // attachments (protocol 27): the encrypted files the seal lists, with only blobId and size
 // (the stored ciphertext's), for the server's binding; each was uploaded encrypted to this
@@ -2413,6 +2487,11 @@ ServerUserKeyChangedPayload :: struct {
 }
 
 ENCRYPTION_KEY_INVALID_MESSAGE :: "Invalid encryption key"
+// Protocol 49: an account changed its bundle more often than its allowance. Publishing the bundle
+// the server has costs nothing. The client tries again after ENCRYPTION_KEY_RETRY_SECONDS.
+ENCRYPTION_KEY_RATE_MESSAGE :: "Too many encryption key changes; try again in a minute"
+ENCRYPTION_KEY_CHANGES_MAX :: 10
+ENCRYPTION_KEY_RETRY_SECONDS :: 60
 USER_KEYS_INVALID_REQUEST_MESSAGE :: "Invalid user key request"
 
 ClientFetchUserKeysPayload_deinit :: proc(payload: ^ClientFetchUserKeysPayload) {
@@ -2650,9 +2729,10 @@ DatabasePostRoomChatMessageRequest :: struct {
 // Protocol 19: one SenderKey envelope (owned) the router checked, with the user IDs its wraps
 // name (owned). Protocol 20: forwarderId is the session's account for a RoomKeyForward
 // envelope of senderId's chain (one wrap), 0 for a SenderKey envelope sealed by senderId.
-// Protocol 40: envelope is a whole version 2 envelope, its first coreLength bytes the core and
-// the rest its wraps in recipientUserIDs order (checkEnvelopeV2Structure); the statement stores
-// the core and one wraps row per recipient.
+// Protocol 49: envelope is a whole version 3 envelope (checkEnvelopeV3Structure), its first
+// coreLength bytes the core and the rest its wraps in recipientUserIDs order, one ID per wrap;
+// the statement stores the core, the wraps' leaf hashes and one wraps row per wrap, only while
+// every wrap names a current key of its account.
 DatabaseStoreRoomKeyEnvelopeRequest :: struct {
 	senderId:         int,
 	roomId:           int,
@@ -3127,12 +3207,15 @@ DirectMessagePostOutcome :: enum u8 {
 	// Protocol 27: a listed blob cannot be bound (not the sender's, not Ready and unbound, not
 	// uploaded to this conversation, another encryption, size or hash).
 	AttachmentsRefused,
+	OutdatedKeys, // Protocol 49: a wrap names no current key of its account (ServerSealRefused)
 }
 
-// storedMessage (owned) is set only when outcome is Stored.
+// storedMessage (owned) is set only when outcome is Stored, outdatedUserIDs (owned, ascending)
+// only when it is OutdatedKeys.
 DatabasePostDirectMessageResult :: struct {
-	outcome:       DirectMessagePostOutcome,
-	storedMessage: StoredDirectMessage,
+	outcome:         DirectMessagePostOutcome,
+	storedMessage:   StoredDirectMessage,
+	outdatedUserIDs: [dynamic]int,
 }
 
 // When peerExists is false the peer account does not exist and messages is empty.
@@ -3441,17 +3524,20 @@ RoomKeyEnvelopeOutcome :: enum u8 {
 	// Protocol 20, forwards only.
 	NotFullHistory, // A RoomKeyForward in a room whose history is not Full
 	AlreadyHeld, // The recipient already has a wrap for the chain; dropped without an answer
+	OutdatedKeys, // Protocol 49: a wrap names no current key of its account (ServerSealRefused)
 }
 
 // stored (owned), recipientUserIDs (owned) and wraps (owned) are set when outcome is Stored.
-// Protocol 40: stored.envelope is the core and stored.wrap empty; wraps holds every recipient's
-// wrap in recipientUserIDs order (ENVELOPE_V2_WRAP_SIZE bytes each), so the router sends each
-// recipient's sessions the core and its own wrap.
+// Protocol 40: stored.envelope is the core and stored.wrap empty; wraps holds every wrap in
+// recipientUserIDs order (ENVELOPE_V3_WRAP_SIZE bytes each), so the router sends each
+// recipient's sessions the core and its own wrap. outdatedUserIDs (owned, ascending) is set when
+// outcome is OutdatedKeys.
 DatabaseStoreRoomKeyEnvelopeResult :: struct {
 	outcome:          RoomKeyEnvelopeOutcome,
 	stored:           RoomKeyEnvelope,
 	recipientUserIDs: [dynamic]int,
 	wraps:            []u8,
+	outdatedUserIDs:  [dynamic]int,
 }
 
 // Protocol 34 (#78): rejected when the requester was taken off the envelope's wraps (deleted

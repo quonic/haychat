@@ -43,6 +43,10 @@ import "core:time"
 //   fetches a Pending peer and waits for it, so nobody is left out for a key not loaded yet.
 // - A request the server does not answer is sent again after a pause (#285, e2ee_retry.odin),
 //   and every session confirms the pins before anything is sealed to them.
+// - Protocol 49 (#85, forward secrecy design 7.1): every wrap names the key it is for
+//   (KeyPin_encryptionKeyID), and the server stores nothing with a wrap for a key that is no
+//   longer its account's. State_e2eeKeysOutdated takes the accounts such a refusal names
+//   (seal_refused.odin).
 // - A key change or an invalid key is cleared only by a bundle that verifies against the pin, or
 //   by the user trusting the new key. "No bundle" does not clear it either, whether a fetch, a
 //   digest answer or the user list says so (E2EEUser_markWithoutBundle): it is as unsigned as a
@@ -136,8 +140,12 @@ ServerE2EEState :: struct {
 	serverID:           int,
 	store:              KeyStore,
 	users:              [dynamic]E2EEUser,
-	// This session's bundle went out (once per session, design 3.1).
+	// This session's bundle went out (once per session, design 3.1, and again when the server
+	// says that it holds another one, State_e2eeKeysOutdated).
 	published:          bool,
+	// Protocol 49: when the bundle goes out again after ENCRYPTION_KEY_RATE_MESSAGE
+	// (State_e2eeNowMS); 0 while nothing waits.
+	publishRetryMS:     i64,
 	// #285 (e2ee_retry.odin): the pause after failed key requests, and since when the ones on
 	// their way have had no answer (0: none is on its way).
 	keyRetry:           E2EERetry,
@@ -308,6 +316,7 @@ State_e2eeConnectionReset :: proc(state: ^State, serverID: int) {
 	}
 	e2ee := &state.e2ee[index]
 	e2ee.published = false
+	e2ee.publishRetryMS = 0
 	e2ee.keyRetry = {}
 	e2ee.keysWaitingSinceMS = 0
 	for &user in e2ee.users {
@@ -339,6 +348,32 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 	defer ClientNetworkWorker_unlock(state.networkWorker)
 	e2ee.published = e2eePublishBridge(transport, bundle)
 	return e2ee.published
+}
+
+// The server refused an envelope because its wraps name keys of userIDs that are not theirs any
+// more (ServerSealRefused): those pins are not sealed to until their bundles arrived again
+// (State_e2eePeerKeyInfo says Pending), and they are fetched now, not waiting for a digest. The
+// answer decides as always: a newer bundle or the pinned one can be sealed to, one that fails its
+// checks or none blocks for its own reason. This account's own ID means that the server holds
+// another bundle than this profile's: it is published again, in front of whatever is sealed next.
+State_e2eeKeysOutdated :: proc(state: ^State, serverID: int, userIDs: []int) {
+	selfUserID := State_selfUserID(state, serverID)
+	e2ee := State_e2eeServer(state, serverID)
+	fetch := make([dynamic]int, 0, len(userIDs))
+	defer delete(fetch)
+	for userID in userIDs {
+		if userID == selfUserID {
+			e2ee.published = false
+			State_e2eePublish(state, serverID)
+			continue
+		}
+		user := ServerE2EEState_user(e2ee, userID)
+		if user.status == .Matches {
+			user.status = .Unknown
+		}
+		append(&fetch, userID)
+	}
+	State_e2eeRequestUserKeys(state, serverID, fetch[:], forceBundle = true)
 }
 
 // Fetches the bundles of userIDs (in batches of USER_KEYS_FETCH_MAX), skipping this account,
@@ -864,12 +899,12 @@ State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2
 		status,
 	)
 	info.blockReason = e2eeBlockReasonFor(info.state)
-	// Protocol 40 (#247, PQ1): envelopes are v2 and wrap to the pin's ML-KEM key, so a pin
-	// without one, or whose key is not in memory yet, cannot be encrypted to: a fetch loads or
-	// adds it (Pending). Since protocol 43 (#259) this is every pinned peer nothing was sealed to
-	// in this run, also after its digest matched. It never fetches in a loop: each answer to a
-	// fetch either loads the key (a bundle that matches or replaces the pin) or sets a status
-	// that blocks for its own reason (no bundle, outdated, changed, invalid).
+	// Protocol 40 (#247, PQ1): envelopes wrap to the pin's ML-KEM key, so a pin without one, or
+	// whose key is not in memory yet, cannot be encrypted to: a fetch loads or adds it (Pending).
+	// Since protocol 43 (#259) this is every pinned peer nothing was sealed to in this run, also
+	// after its digest matched. It never fetches in a loop: each answer to a fetch either loads
+	// the key (a bundle that matches or replaces the pin) or sets a status that blocks for its
+	// own reason (no bundle, outdated, changed, invalid).
 	//
 	// #285: nor can one this session has not confirmed (State_e2eeConnected): the digest that
 	// matches or the bundle sets Matches. The digest is on its way, or asked for again, so this
@@ -1054,11 +1089,11 @@ State_e2eeDeinit :: proc(state: ^State) {
 	state.keyStoreDir = ""
 }
 
-// A heap buffer for a version 2 envelope (protocol 40) of wrapCount wraps around
+// A heap buffer for an envelope (version 3, protocol 49) of wrapCount wraps around
 // plaintextLength bytes: a 100-wrap SenderKey or VoiceKey envelope is about 116 KiB, too much
 // for a stack frame. Free it with e2eeEnvelopeBufferFree, which wipes it.
 e2eeEnvelopeBufferMake :: proc(wrapCount, plaintextLength: int) -> []u8 {
-	return make([]u8, common.sealedEnvelopeV2Size(wrapCount, plaintextLength))
+	return make([]u8, common.sealedEnvelopeV3Size(wrapCount, plaintextLength))
 }
 
 e2eeEnvelopeBufferFree :: proc(buffer: []u8) {
@@ -1068,8 +1103,18 @@ e2eeEnvelopeBufferFree :: proc(buffer: []u8) {
 	delete(buffer)
 }
 
-// The pinned ML-KEM-768 key of userID when it is in memory, the key a version 2 envelope wraps
-// to (protocol 40); nil otherwise. Pure (State_e2eeRequestUserKeys fetches a missing one). Owned by
+// The name of userID's pinned encryption key (protocol 49); zero without a pin.
+State_e2eePeerKeyID :: proc(state: ^State, serverID, userID: int) -> common.EncryptionKeyID {
+	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
+		if pin, hasPin := KeyStore_pin(&state.e2ee[index].store, userID); hasPin {
+			return KeyPin_encryptionKeyID(pin^)
+		}
+	}
+	return {}
+}
+
+// The pinned ML-KEM-768 key of userID when it is in memory, the key an envelope wraps to
+// (protocol 40); nil otherwise. Pure (State_e2eeRequestUserKeys fetches a missing one). Owned by
 // the key store: use it before anything changes the store's pins. State_e2eePeerKeyInfo's
 // canEncrypt implies it is there.
 State_e2eePeerKEMKeyLoaded :: proc(

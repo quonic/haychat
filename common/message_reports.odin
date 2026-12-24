@@ -377,9 +377,11 @@ checkMessageReport :: proc(
 	}
 	#partial switch err {
 	case .None:
-	case .BadCiphertext, .BadPadding, .BadPlaintext:
-		// Past the signature. A body that opens but is no message is the sender's doing, and no
-		// client showed it to anybody as text.
+	case .BadKeyCommitment, .BadCiphertext, .BadPadding, .BadPlaintext:
+		// Past the signature: the sender signed these bytes. A key they do not commit to is the
+		// reporter's doing (or the server's). A body that opens but is no message is the sender's,
+		// and so is one that does not open with the key the bytes commit to; no client showed
+		// either to anybody as text.
 		return {verdict = .WrongKey}
 	case:
 		return {verdict = .NotSigned}

@@ -526,6 +526,7 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		delete(r.rooms)
 	case common.DatabasePostDirectMessageResult:
 		IPC__stored_direct_message_deinit(r.storedMessage)
+		delete(r.outdatedUserIDs)
 	case common.DatabaseDirectHistoryResult:
 		for message in r.messages {
 			IPC__stored_direct_message_deinit(message)
@@ -668,10 +669,11 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		delete(r.stored.wrap)
 		delete(r.recipientUserIDs)
 		delete(r.wraps)
+		delete(r.outdatedUserIDs)
 	case common.DatabaseFetchRoomKeysResult:
 		for envelope in r.envelopes {
-			delete(envelope.envelope)
-			delete(envelope.wrap)
+			stored := envelope
+			common.RoomKeyEnvelope_deinit(&stored)
 		}
 		delete(r.envelopes)
 	case common.DatabaseRoomKeyRequestCheckResult:
