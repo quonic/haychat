@@ -259,6 +259,7 @@ MockPortal :: struct {
 	bindResponse:     u32, // 0 success, 1 cancelled
 	responseFirst:    bool, // a request's Response before the answer that names the request
 	noResponse:       bool, // a request's answer, but no Response: the user still thinks
+	silentRegistry:   bool, // no answer to Register
 	// Commands from the test (atomic).
 	emit:             MockEmit,
 	hold:             bool, // answer nothing until it is false again
@@ -388,7 +389,9 @@ mockHandleCall :: proc(mock: ^MockPortal, call: ^DBusMessage) {
 			_ = cstringIn(mock.registeredAppID[:], appID)
 			sync.mutex_unlock(&mock.mutex)
 		}
-		mockReplyEmpty(mock, call)
+		if !mock.silentRegistry {
+			mockReplyEmpty(mock, call)
+		}
 	case iface == DBUS_PROPERTIES && member == "Get":
 		if mock.version == 0 {
 			reply := dbus.message_new_error(
@@ -556,6 +559,7 @@ mockBusStart :: proc(t: ^testing.T, bus: ^MockBus, version, bindResponse: u32) -
 		{"/usr/bin/dbus-daemon", "--session", "--nofork", fmt.tprintf("--address=%s", bus.address)},
 	)
 	assert(started, "dbus-daemon did not start")
+	silentbus.cleanUpAfter(t, bus.socket, bus.daemon.pid)
 
 	dbus := &bus.mock.dbus
 	addressC := strings.clone_to_cstring(bus.address, context.temp_allocator)
@@ -774,6 +778,13 @@ mockBusFreeze :: proc(bus: ^MockBus, frozen: bool) {
 	assert(err == .NONE, "the private dbus-daemon takes no signal")
 }
 
+// Ends the bus, frozen or not. Everybody's connection closes.
+@(private = "file")
+mockBusEnd :: proc(bus: ^MockBus) {
+	stopProcess(bus.daemon)
+	bus.daemon = {}
+}
+
 @(test)
 testPortalStopsWhateverASilentBusDoes :: proc(t: ^testing.T) {
 	symbols: DBusSymbols
@@ -789,7 +800,7 @@ testPortalStopsWhateverASilentBusDoes :: proc(t: ^testing.T) {
 		mem.tracking_allocator_init(&tracker, context.allocator)
 		defer mem.tracking_allocator_destroy(&tracker)
 		bus: silentbus.Bus
-		silentbus.start(&bus, kind)
+		silentbus.start(t, &bus, kind)
 		{
 			context.allocator = mem.tracking_allocator(&tracker)
 			monitor := create(
@@ -858,6 +869,73 @@ testPortalStopsWhileTheBusOrThePortalStands :: proc(t: ^testing.T) {
 		destroyInTime(monitor, fmt.tprint(standing))
 		assert(reached, fmt.tprintf("%v: the monitor gets there", standing))
 	}
+}
+
+// The bus goes, as when the session ends or its daemon crashes.
+@(test)
+testPortalSaysThatTheBusHasGone :: proc(t: ^testing.T) {
+	Case :: enum {
+		WhileActive,
+		InACall,
+		FrozenInACall,
+	}
+	for going in Case {
+		bus: MockBus
+		if !mockBusStart(t, &bus, 2, 0) {
+			return
+		}
+		defer mockBusStop(&bus)
+		inACall := going != .WhileActive
+		sync.atomic_store(&bus.mock.hold, inACall)
+		monitor := create(
+			.Portal,
+			nil,
+			nil,
+			{busAddress = bus.address, patience = 100 * time.Millisecond},
+		)
+		setKey(monitor, SDL.K_F13)
+		setArmed(monitor, true)
+		reached := waitUntil(inACall ? monitorSaysNoAnswer : monitorIsActive, monitor)
+		if going == .FrozenInACall {
+			mockBusFreeze(&bus, true)
+		}
+		mockBusEnd(&bus)
+		told := waitUntil(proc(data: rawptr) -> bool {
+				snapshot := report((^Monitor)(data))
+				return(
+					snapshot.status == .Unavailable &&
+					strings.contains(StatusReport_message(&snapshot), "connection closed") \
+				)
+			}, monitor)
+		snapshot := report(monitor)
+		destroyInTime(monitor, fmt.tprint(going))
+		assert(reached, fmt.tprintf("%v: the monitor gets there", going))
+		assert(
+			told,
+			fmt.tprintf(
+				"%v: want the closed connection, got %v (%s)",
+				going,
+				snapshot.status,
+				StatusReport_message(&snapshot),
+			),
+		)
+	}
+}
+
+// Nothing depends on that answer, so it must not use up the patience for those that count.
+@(test)
+testPortalDoesNotWaitLongForTheRegistry :: proc(t: ^testing.T) {
+	bus: MockBus
+	if !mockBusStart(t, &bus, 2, 0) {
+		return
+	}
+	defer mockBusStop(&bus)
+	bus.mock.silentRegistry = true
+	monitor := create(.Portal, nil, nil, {busAddress = bus.address})
+	defer destroy(monitor)
+	setKey(monitor, SDL.K_F13)
+	setArmed(monitor, true)
+	assert(waitUntil(monitorIsActive, monitor), "the shortcut works without it")
 }
 
 @(test)
@@ -986,4 +1064,58 @@ testBusClientTakesOnlyTheAnswerToItsCall :: proc(t: ^testing.T) {
 	other := DBusClient_queued(&client)
 	assert(other != nil, "the other answer is kept")
 	dbus.message_unref(other)
+}
+
+// What arrives while a call waits comes out in the order in which it was sent: a key that goes
+// down and up again must not stay down.
+@(test)
+testBusClientKeepsTheOrder :: proc(t: ^testing.T) {
+	bus: MockBus
+	if !mockBusStart(t, &bus, 2, 0) {
+		return
+	}
+	defer mockBusStop(&bus)
+	client: DBusClient
+	defer DBusClient_close(&client)
+	message: [REPORT_TEXT_BYTES]u8
+	length, opened := DBusClient_open(&client, bus.address, HOTKEY_TEST_WAIT, message[:])
+	assert(opened, string(message[:length]))
+	dbus := &client.symbols
+	INTERFACE :: "chat.haychat.Test"
+	rule := "type='signal',interface='" + INTERFACE + "'"
+	watched := DBusClient_addMatch(&client, rule, HOTKEY_TEST_WAIT, message[:])
+	assert(watched, "the bus takes the rule")
+	members := [?]cstring{"First", "Second", "Third", "Fourth"}
+	for member in members {
+		signal := dbus.message_new_signal("/chat/haychat/test", INTERFACE, member)
+		assert(DBusClient_send(&client, signal), "a signal is taken")
+		dbus.message_unref(signal)
+	}
+	// The bus sends the client its own signals back, and then the answer.
+	call := dbus.message_new_method_call(
+		"org.freedesktop.DBus",
+		"/org/freedesktop/DBus",
+		"org.freedesktop.DBus",
+		"GetId",
+	)
+	defer dbus.message_unref(call)
+	answer := DBusClient_call(&client, call, HOTKEY_TEST_WAIT, message[:])
+	assert(answer != nil, "the call is answered")
+	dbus.message_unref(answer)
+	next := 0
+	for {
+		kept := DBusClient_queued(&client)
+		if kept == nil {
+			break
+		}
+		defer dbus.message_unref(kept)
+		if dbus.message_get_interface(kept) != INTERFACE {
+			continue // the bus's own NameAcquired
+		}
+		got := string(dbus.message_get_member(kept))
+		assert(next < len(members), "every signal comes once")
+		assert(got == string(members[next]), fmt.tprintf("want %s, got %s", members[next], got))
+		next += 1
+	}
+	assert(next == len(members), fmt.tprintf("all signals are kept, not only %d", next))
 }
