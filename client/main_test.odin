@@ -334,6 +334,7 @@ testSendChannelChatDoesNotAppendVisibleChatOnSubmit :: proc(t: ^testing.T) {
 	defer State_deinit(&state)
 	testPrepareRoomSend(&state, server.id, 70)
 	testSetDraft(State_selectedRoomDraft(&state), "hello\thaychat")
+	typed := State_selectedRoomDraft(&state)[:]
 
 	originalRoomChatSendBridge := roomChatSendBridge
 	roomChatSendBridgeTestServerID = 0
@@ -346,6 +347,10 @@ testSendChannelChatDoesNotAppendVisibleChatOnSubmit :: proc(t: ^testing.T) {
 
 	State_sendChannelChat(&state)
 
+	// #197: the draft keeps its block for the next message, but not the text.
+	for b in typed {
+		assert(b == 0, "expected the sent text wiped from the draft's buffer")
+	}
 	view := buildRoomView(&state)
 	testing.expect(
 		t,

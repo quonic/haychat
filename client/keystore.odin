@@ -360,7 +360,7 @@ KeyStore_addRoomChain :: proc(store: ^KeyStore, chain: KeyStoreRoomChain) -> boo
 	); found {
 		return false
 	}
-	append(&store.roomChains, chain)
+	common.appendWiping(&store.roomChains, chain)
 	return true
 }
 
@@ -377,7 +377,7 @@ KeyStore_removeRoomChain :: proc(
 		   chain.senderUserID == senderUserID &&
 		   chain.chainID == chainID {
 			crypto.zero_explicit(&chain, size_of(chain))
-			ordered_remove(&store.roomChains, index)
+			common.orderedRemoveWiping(&store.roomChains, index)
 			return true
 		}
 	}
@@ -670,12 +670,7 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 		crypto.zero_explicit(&chainKey, size_of(chainKey))
 	}
 	append(&file.direct_conversations, ..store.directConversations[:])
-	// The encoder's outgrown copies hold chain keys too. The block it returns is the context
-	// allocator's own (WipingAllocator).
-	wiping := common.WipingAllocator {
-		backing = context.allocator,
-	}
-	data, err := json.marshal(file, {pretty = true}, common.WipingAllocator_allocator(&wiping))
+	data, err := marshalSecretJSON(file, {pretty = true})
 	if err != nil {
 		return nil, false
 	}
