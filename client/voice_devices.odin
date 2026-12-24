@@ -82,7 +82,10 @@ voiceSDLDevices := VoiceDevices {
 // default is opened as such, as with SDL's other drivers.
 VOICE_DEVICES_SETTLE :: 300 * time.Millisecond
 // Nothing waits longer than this many times that, 3 s, whatever still comes and goes: a hub or a
-// headset that connects over and over must not leave voice on a device that is gone.
+// headset that connects over and over must not leave voice on a device that is gone. That can still
+// hang SDL 3.2, if the microphone it opens goes at that moment: in 4 of 122 tries with two that
+// came and went every 130 ms and no other, in none of 74 with 3.4. Waiting for 50 ms without an
+// event made it worse: the next one is all the nearer then.
 VOICE_DEVICES_WAITS_MAX :: 10
 // How often HayChat asks for the system's default microphone.
 VOICE_DEFAULT_INPUT_POLL :: 250 * time.Millisecond

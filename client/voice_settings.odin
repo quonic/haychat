@@ -663,8 +663,7 @@ voiceDeviceListed :: proc(names: []string, name: string) -> bool {
 State_voiceRetryMicrophone :: proc(state: ^State) -> bool {
 	watch := &state.voice.devices
 	engine := state.voice.engine
-	// An engine that is about to be opened again looks for a microphone anyway.
-	watch.retry = engine != nil && engine.microphoneMissing && !watch.reopen
+	watch.retry = engine != nil && engine.microphoneMissing
 	if !watch.retry || !State_voiceDevicesMayOpen(state) {
 		return false
 	}

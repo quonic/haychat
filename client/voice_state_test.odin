@@ -2488,6 +2488,15 @@ testVoiceWaitsForDevicesToSettle :: proc(t: ^testing.T) {
 	devices.refused = "Mic"
 	State_voiceAudioDevicesChanged(&state)
 	_ = testVoiceTickLater(&state)
+	State_voiceAudioDevicesChanged(&state)
+	testing.expect(
+		t,
+		!State_voiceRetryMicrophone(&state) &&
+		testVoiceTickLater(&state) &&
+		state.voice.engine.microphoneMissing &&
+		!testVoiceTickLater(&state),
+		"expected one look, and the voice bar drawn again: the reason may be another one",
+	)
 	devices.refused = ""
 	State_voiceAudioDevicesChanged(&state)
 	testing.expect(
@@ -2599,11 +2608,16 @@ testVoiceWaitsOnlySoLongForDevices :: proc(t: ^testing.T) {
 		for step in 1 ..= STEPS_MAX {
 			testVoiceClockOn(&state, STEP)
 			// By the event or by the loop, whichever is first.
-			if step % 2 == 0 {
+			if (step + index) % 2 == 0 {
 				_ = State_voiceDevicesTick(&state)
 			}
 			devices.outputs = outputs[step % 2]
 			State_voiceAudioDevicesChanged(&state)
+			if round.uses == "Webcam" && step == STEPS_MAX {
+				// The next event that needs a device waits anew, however soon it comes.
+				devices.replaced = true
+				State_voiceAudioDevicesChanged(&state)
+			}
 			_ = State_voiceDevicesTick(&state)
 			expected := opens + (round.reopens && step == STEPS_MAX ? 1 : 0)
 			testing.expectf(
@@ -2650,6 +2664,18 @@ testVoiceWaitsOnlySoLongForDevices :: proc(t: ^testing.T) {
 		!testVoiceTickLater(&state) && state.voice.engine == engine,
 		"expected nothing left to open",
 	)
+
+	// How long an engine waited that is closed by now does not count for the next one.
+	devices.replaced = true
+	State_voiceAudioDevicesChanged(&state)
+	State_leaveVoice(&state)
+	_ = State_voiceDevicesTick(&state)
+	testVoiceClockOn(&state, STEP * STEPS_MAX)
+	testVoiceJoinWithDevices(&state, 955, &devices, "", "Headset")
+	opens := devices.captureOpens
+	devices.replaced = true
+	State_voiceAudioDevicesChanged(&state)
+	testing.expect(t, devices.captureOpens == opens, "expected it to wait anew")
 }
 
 // The default that stands in for a chosen microphone follows the system without a mute, but not
