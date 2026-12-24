@@ -115,13 +115,15 @@ server_log() {
 start_server() {
 	local name=$1 port=$2 host=$3 pg_port=$4 database=$5 files="$work_dir/files-$5"
 	mkdir -p "$files/storage" "$files/logs"
+	# Made here: the background job may not have opened it yet when the first wait reads it.
+	: >"$(server_log "$name")"
 	env HAYCHAT_DATABASE_URL="$host" HAYCHAT_DATABASE_PORT="$pg_port" \
 		HAYCHAT_DATABASE_NAME="$database" HAYCHAT_LISTEN_PORT="$port" \
 		HAYCHAT_LOG_DIR="$files/logs" HAYCHAT_FILE_STORAGE_PATH="$files/storage" \
 		HAYCHAT_ATTACHMENT_DIR="$files/attachments" \
 		HAYCHAT_ATTACHMENT_MIN_FREE_BYTES=$((64 * 1024 * 1024)) \
 		HAYCHAT_SERVER_IDENTITY_FILE="$files/storage/server_identity.json" \
-		"$server_bin" >"$(server_log "$name")" 2>&1 &
+		"$server_bin" >>"$(server_log "$name")" 2>&1 &
 	server_pids[$name]=$!
 }
 
@@ -130,15 +132,24 @@ start_proof_server() {
 	start_server "$1" "${2:-$proof_port}" 127.0.0.1 "$cluster_port" "$proof_db"
 }
 
+# log_lines NAME TEXT: on how many lines the server's output has TEXT.
+log_lines() {
+	local status=0
+	grep -aFc -- "$2" "$(server_log "$1")" || status=$?
+	# 1 is no match (0 is printed); anything else is a failure.
+	((status <= 1)) || fail "could not read the output of server $1"
+}
+
 # wait_for_log NAME TEXT [COUNT]: waits until the server's output has TEXT on COUNT lines (1).
 wait_for_log() {
-	local name=$1 text=$2 count=${3:-1} log deadline=$((SECONDS + ready_timeout_secs))
-	log=$(server_log "$name")
-	while (($(grep -aFc -- "$text" "$log" || true) < count)); do
-		if ! kill -0 "${server_pids[$name]}" 2>/dev/null; then
-			(($(grep -aFc -- "$text" "$log" || true) >= count)) && return 0
-			fail "server $name exited before it printed: $text"
-		fi
+	local name=$1 text=$2 count=${3:-1} alive found deadline=$((SECONDS + ready_timeout_secs))
+	while true; do
+		# Liveness first: what a server printed before it exited still counts.
+		alive=1
+		kill -0 "${server_pids[$name]}" 2>/dev/null || alive=0
+		found=$(log_lines "$name" "$text") || exit 1
+		((found < count)) || return 0
+		((alive == 1)) || fail "server $name exited before it printed: $text"
 		((SECONDS < deadline)) ||
 			fail "server $name did not print within ${ready_timeout_secs}s: $text"
 		sleep 0.1
@@ -407,8 +418,8 @@ expect_event ann '^\{"event":"attachment_done",.*"direction":"upload"' "$start_a
 	"ann's upload did not work after the outage"
 
 kill -0 "$main_server_pid" || fail "the server did not run through both outages"
-lost_lines=$(grep -aFc -- "$LOST_LINE" "$(server_log main)")
-back_lines=$(grep -aFc -- "$BACK_LINE" "$(server_log main)")
+lost_lines=$(log_lines main "$LOST_LINE")
+back_lines=$(log_lines main "$BACK_LINE")
 [[ "$lost_lines" == 2 && "$back_lines" == 2 ]] ||
 	fail "expected 2 losses and 2 returns logged, found $lost_lines and $back_lines"
 grep -aF -e "$LOST_LINE" -e "$BACK_LINE" "$(server_log main)" | sed 's/^/    /'
