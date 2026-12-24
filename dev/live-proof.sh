@@ -33,7 +33,9 @@ set -euo pipefail
 #                   safety numbers, a verified pin that survives a restart, a key swapped
 #                   in the database that shows as a key change until it is trusted, the
 #                   encrypted room steps, and (protocol 32) a ban that removes the account from
-#                   its encrypted rooms, which it does not read again after an unban
+#                   its encrypted rooms, which it does not read again after an unban, and
+#                   (protocol 43) a sign-in that compares key digests and fetches only what
+#                   changed, and accounts that have to update
 #   --registration  only the registration proof (dev/registration-proof.sh): Invite only,
 #                   invite codes (an inviter's, expired, revoked and used up), an invite link,
 #                   Invite + approval (approved live and declined), a room code that makes a

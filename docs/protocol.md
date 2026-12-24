@@ -103,6 +103,7 @@ version below therefore needs clients and servers rebuilt together.
 | 39 | Encryption key bundle version 2 (#246, post-quantum plan Q2, [below](#encryption-key-bundle-version-2-protocol-39)): `ClientPublishEncryptionKey` and `UserKeyBundle` carry `kemAlgorithm` (1, ML-KEM-768) and `kemPublicKey` (1184 bytes) beside the X25519 key, under one signature (domain `"haychat-e2ee-encryption-key-v2"`); the server refuses a bundle without an ML-KEM key ("Invalid encryption key") and serves only version 2 bundles (a version 1 row reads as no key), with schema migration 21 (`user_encryption_keys.kem_algorithm`, `kem_public_key`). Nothing was sealed with ML-KEM until protocol 40. Version 38 is the hybrid transport (Q1) |
 | 40 | Sealed envelope version 2 (#247, post-quantum plan Q3, [below](#sealed-envelope-version-2-protocol-40)): every new direct message, sealed edit, SenderKey distribution, `RoomKeyForward` and voice key is a version 2 envelope, a signed core plus one hybrid ML-KEM-768 + X25519 wrap (1144 bytes) per recipient whose pin has an ML-KEM key; members without one get no wrap. The server refuses version 1 uploads, checks each wrap against the core's signed directory without any key, and delivers room key and voice key envelopes split: `RoomKeyEnvelope.wrap` and `ServerVoiceKeyPayload.wrap` carry the recipient's own wrap beside the core. Schema migration 22 (`room_key_envelope_wraps`, direct message envelopes up to 16 KiB, room key cores up to 12 KiB). No new message type. Stored version 1 envelopes keep opening |
 | 41 | Video limits and layers (#231, #233, in [Video](#video-protocol-36)): `ServerAuthSuccess.videoSession` (`VideoSessionLimits{maxPacketsPerSecond, maxKbps}`, the relay's per-session caps) and `VideoStreamInfo.temporalLayers` in `ServerVideoStreams`. No new message type and no schema migration |
+| 43 | Key digests and outdated accounts (#259, #260, [below](#key-digests-and-outdated-accounts-protocol-43)): `ClientFetchUserKeyDigests{userIds}` and `ServerUserKeyDigests{digests, missingUserIds, outdatedUserIds}` (wire values 247 and 248), so a sign-in no longer downloads every pinned bundle; `ServerUserKeys.outdatedUserIds`, the accounts with only a version 1 bundle (in `missingUserIds` before); and `UserSummary.encryptionKey` (`EncryptionKeyStatus`: None 0, Outdated 1, Current 2) in place of `hasEncryptionKey`. No schema migration |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -693,10 +694,12 @@ The first part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design.
   the same bundle again changes nothing, and a first or different one is announced to every
   session as `ServerUserKeyChanged`.
 - **Fetching.** `ServerUserList` and `ServerUserUpdated` carry each account's identity key and
-  whether it has a bundle. `ClientFetchUserKeys` asks for 1 to 64 distinct accounts' bundles;
-  `ServerUserKeys` answers with the bundles and the IDs that have none. Since #103 (no protocol
-  change) an account the requester may not see is listed with them, exactly like an ID with no
-  account: see [Restricted accounts](#registration-protocol-25).
+  whether it has a bundle (`UserSummary.encryptionKey` since protocol 43). `ClientFetchUserKeys`
+  asks for 1 to 64 distinct accounts' bundles; `ServerUserKeys` answers with the bundles and the
+  IDs that have none, since protocol 43 with those that have only a version 1 bundle apart
+  (`outdatedUserIds`). Since #103 (no protocol change) an account the requester may not see is
+  listed in `missingUserIds`, exactly like an ID with no account: see
+  [Restricted accounts](#registration-protocol-25).
 - **Pinning.** The client checks every bundle's signature against the bundle's identity key and
   that identity key against its pin. The first bundle it sees for an account is pinned,
   unverified, in the per-server [key store](client-configuration.md#key-store). Another identity
@@ -729,14 +732,12 @@ later protocol can wrap message keys with both (hybrid). Protocol 40 does: see
   migration 21 adds `user_encryption_keys.kem_algorithm` and `kem_public_key` (both NULL, or
   algorithm 1 and 1184 bytes). A bundle that differs only in its ML-KEM key replaces the stored
   one and is announced like any other change.
-- **Version 1 reads as no key.** A row without an ML-KEM key (published before protocol 39) is
-  never served: `ServerUserKeys` lists the account in `missingUserIds` and
-  `UserSummary.hasEncryptionKey` is false, until its client signs in with protocol 39 and
-  publishes a version 2 bundle. Clients need no state of their own for it: an account they
-  never pinned reads "has not set up encryption yet", and one they pinned before reads like any
-  account whose key the server does not provide (the "key problem" state). Either way nothing
-  is sealed to it (protocol 40, PQ1). Clients of protocol 38 or older cannot connect at all
-  (the version check).
+- **Version 1 is no key.** A row without an ML-KEM key (published before protocol 39) is never
+  served, and nothing is sealed to its account (protocol 40, PQ1), until its client signs in
+  with protocol 39 or newer and publishes a version 2 bundle. Until protocol 43 such an account
+  was listed like one with no bundle; now the server names it as outdated, and clients say that
+  it needs to update ([below](#key-digests-and-outdated-accounts-protocol-43)). Clients of
+  protocol 38 or older cannot connect at all (the version check).
 - **Making the key.** Each profile keeps a 64-byte ML-KEM seed (`encryption_kem_seed`,
   [client configuration](client-configuration.md#keys)). A profile without one makes it at
   start, keeps its X25519 key and signs a version 2 bundle with a newer `createdAt`.
@@ -747,10 +748,69 @@ later protocol can wrap message keys with both (hybrid). Protocol 40 does: see
   verified. Another ML-KEM key under the same keys follows the encryption key rules (newer:
   accepted with the notice; not newer: refused). A pin with an ML-KEM key never goes back to a
   bundle without one. The safety number covers the identity key only and does not change.
-- **Refilling the keys.** After every sign-in the client fetches the bundle of every account it
-  has pinned on that server (64 per `ClientFetchUserKeys`), to see a changed key at once and to
-  load the ML-KEM keys its pins name only by digest: about 1.4 KB per pinned account (206 bytes
-  before protocol 39).
+- **Refilling the keys.** The pins name the ML-KEM keys only by digest, so a client has to
+  fetch them again after a start. Until protocol 43 it fetched the bundle of every pinned
+  account at every sign-in, about 1.4 KB each; now it compares digests at sign-in and fetches a
+  bundle when it differs or when its key is needed.
+
+### Key digests and outdated accounts (protocol 43)
+
+A client with 1000 pinned accounts downloaded 1.4 MB of bundles at every sign-in, nearly all of
+which it already had (#259). It now asks for their digests, and loads a key when it is about to
+seal something to its account.
+
+- **The digest** of a version 2 bundle is `SHA-256("haychat-e2ee-key-digest-v1" ‖ identity key
+  (32) ‖ X25519 key (32) ‖ kemAlgorithm (1) ‖ SHA-256(ML-KEM key) (32) ‖ createdAt (u64 LE))`
+  (`common.encryptionKeyBundleDigest`, 131 bytes of input). It covers every field the bundle's
+  signature covers, but takes the ML-KEM key by its own SHA-256 instead of whole: that hash is
+  what a pin holds, so a client can compute the digest from its key store, and format 5 needs
+  no change. (A hash of the signed bytes themselves could not be compared with a pin.)
+- **At sign-in** the client sends `ClientFetchUserKeyDigests` with every account it has pinned
+  on that server, 1 to 64 distinct IDs per request. `ServerUserKeyDigests` answers with
+  `digests` (`userId`, `createdAt`, `digest`), `missingUserIds` and `outdatedUserIds`; every
+  requested ID is in exactly one of them. The client hashes the **pinned** keys with the
+  answer's `createdAt`, since a bundle with the same keys signed again is the same key to the
+  pin. A match means the bundle is not fetched; a different digest fetches it at once
+  (`ClientFetchUserKeys`), so a changed key is still noticed at sign-in.
+- **Same rules as the bundles.** The two requests share the limit, the validity check, the
+  refusal ("Invalid user key request") and the SQL statement that decides which accounts the
+  requester may see; only the last columns differ. An account it may not see is in
+  `missingUserIds` of both (#103), so a digest shows nothing a bundle fetch would not.
+- **Keys are loaded when they are needed:** when a direct conversation is opened or written to,
+  when a client seals a sender chain, a forward or a key answer for an encrypted room, and when
+  it makes a voice key. Until its ML-KEM key is in memory a pinned account reads as pending, and
+  every path that seals fetches a pending account and waits for the answer before it seals. A
+  member is left out of an envelope only when there is no key to trust for it (no version 2
+  bundle, or a changed or invalid key), never because its key was not loaded yet.
+- **What a digest cannot do.** It is not signed, so it is only the server's word. The client
+  decides from it whether to fetch a bundle and nothing else: a digest never changes or adds a
+  pin, never loads a key, and never clears a key change or an invalid key it already found (for
+  those the bundle is always fetched). Encryption uses the pin and a fetched bundle that
+  verifies against it, as before. **A lying server** can answer with the digest the client
+  expects and so hide that an account's key changed, or name a different one and cause a
+  needless download. The hidden change shows as soon as the bundle is next fetched: before
+  anything is sealed to the account, unless the client still has the pinned key in memory from
+  before a reconnect. Whatever is sealed meanwhile goes to the pinned keys and nobody else, and
+  the server could always hold back a new bundle by sending the old one.
+- **Outdated accounts (#260).** An account whose client has not signed in since protocol 39 has
+  only a version 1 bundle. `ServerUserKeys` and `ServerUserKeyDigests` list it in
+  `outdatedUserIds`, and `UserSummary.encryptionKey` is `Outdated`. The client says "<name>
+  needs to update HayChat before you can send encrypted messages", without the warning colours
+  and the **key problem** badge of a key the server withholds. Encryption stays blocked in both
+  cases, and both end when the account publishes a version 2 bundle (`ServerUserKeyChanged`).
+- **What "outdated" cannot hide.** This too is the server's word, so a server that withholds a
+  key can use it to make that look harmless. The client believes it only where it can be true:
+  for an account it never pinned, or pinned from a version 1 bundle. A pin made from a version 2
+  bundle proves that the account has updated, so for it the answer still reads "The server is
+  not providing <name>'s key", with the warning. "Outdated" never replaces a key change or an
+  invalid key either, and the **Verify encryption…** dialog of a pinned account keeps showing its
+  safety number and whether it is verified. What remains: for an account never pinned, or
+  pinned before protocol 39 and not since, a server that withholds a version 2 bundle can make
+  the client ask for an update instead of showing the warning. It gains no more than that: the
+  account still gets nothing encrypted, and nothing goes out unencrypted without the user's
+  switch.
+
+Measurements are in [e2ee-measurements.md](e2ee-measurements.md#sign-in-with-pinned-contacts-protocol-43).
 
 ### Sealed envelope version 2 (protocol 40)
 
@@ -771,10 +831,11 @@ recording of today's traffic stays closed to a later quantum computer unless bot
   SHA-256(ML-KEM ciphertext) ‖ SHA-256(recipient's ML-KEM key) ‖ AAD`. The message key it
   wraps seals the body with XChaCha20-Poly1305 as in version 1.
 - **Who gets a wrap (PQ1).** Clients seal only to members whose **pin** has an ML-KEM key
-  that is in memory (fetched from `ServerUserKeys` this session). A member without one gets no
-  wrap and no X25519-only wrap either: it asks for the key later through the existing paths
-  (a missing chain, `ClientRequestRoomKey`, `ClientRequestVoiceKey`), and a direct message to
-  such a peer waits or offers the plaintext switch as for a peer without a key.
+  that is in memory. Since protocol 43 the sealing client first fetches the keys that are not
+  ([above](#key-digests-and-outdated-accounts-protocol-43)). A member whose account has no
+  version 2 bundle gets no wrap and no X25519-only wrap either: it asks for the key later through
+  the existing paths (a missing chain, `ClientRequestRoomKey`, `ClientRequestVoiceKey`), and a
+  direct message to such a peer waits or offers the plaintext switch as for a peer without a key.
 - **Server checks.** The router runs the structure check (`checkEnvelopeV2Structure`: version,
   kind, algorithm, sizes, one wrap per directory entry in order, each wrap's user ID and
   SHA-256 against its entry) and the signature checks it ran before; the server never runs

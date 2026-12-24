@@ -239,6 +239,14 @@ ServerUserKeyChanged  { bundle: UserKeyBundle }           // to every session, o
 The client verifies every bundle's signature against the bundle's identity key, and that identity
 key against its pin (3.3), before it uses the encryption key.
 
+**Changed in protocol 43 (#259, #260):** at sign-in the client asks for the digests of its pinned
+accounts' bundles (`ClientFetchUserKeyDigests`, `ServerUserKeyDigests`) and fetches a bundle only
+when its digest differs from the pin, or later when something is sealed to the account. A digest
+is not signed: it decides whether a bundle is fetched and never changes a pin. `ServerUserKeys`
+also lists accounts with only a version 1 bundle (`outdatedUserIds`), and
+`UserSummary.encryptionKey` (None, Outdated, Current) replaces `hasEncryptionKey`. See
+"Key digests and outdated accounts" in `docs/protocol.md`.
+
 ### 3.3 The key store
 
 Pins and room key material live in a per-server file next to `config.json`:
