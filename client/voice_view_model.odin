@@ -289,6 +289,28 @@ VOICE_UNMUTE_NO_MICROPHONE :: "You cannot unmute: there is no microphone."
 // With the name of one that was plugged in since (voice_microphone.odin).
 VOICE_FOUND_MICROPHONE_NOTE :: "Microphone found: %s. You are muted."
 
+// What the user should know of the microphone while in voice, "" for nothing: in the voice bar and,
+// because Settings covers that, in Settings → Voice (#348). A constant or allocated with allocator.
+@(private = "file")
+voiceMicrophoneNote :: proc(
+	voice: ^ClientVoiceState,
+	allocator := context.temp_allocator,
+) -> string {
+	if voice.status != .Joined || voice.engine == nil {
+		return ""
+	}
+	if voice.engine.config.source.kind == .None {
+		return VOICE_LISTEN_ONLY_NOTE
+	}
+	if problem := VoiceEngine_microphoneProblem(voice.engine); len(problem) > 0 {
+		return fmt.aprintf(VOICE_NO_MICROPHONE_NOTE, problem, allocator = allocator)
+	}
+	if found := voice.microphone.found; len(found) > 0 {
+		return fmt.aprintf(VOICE_FOUND_MICROPHONE_NOTE, found, allocator = allocator)
+	}
+	return ""
+}
+
 buildVoiceBarView :: proc(
 	state: ^State,
 	allocator := context.temp_allocator,
@@ -317,13 +339,8 @@ buildVoiceBarView :: proc(
 			view.showLevel = true
 			view.levelDB, view.speaking = VoiceEngine_inputLevel(voice.engine)
 			view.speaking &&= !voice.muted && !voice.speakDenied
-			if voice.engine.config.source.kind == .None {
-				view.note = VOICE_LISTEN_ONLY_NOTE
-			} else if problem := VoiceEngine_microphoneProblem(voice.engine); len(problem) > 0 {
-				view.note = fmt.aprintf(VOICE_NO_MICROPHONE_NOTE, problem, allocator = allocator)
-			} else if found := voice.microphone.found; len(found) > 0 {
-				view.note = fmt.aprintf(VOICE_FOUND_MICROPHONE_NOTE, found, allocator = allocator)
-			} else if VoiceEngine_usedDeviceFallback(voice.engine) {
+			view.note = voiceMicrophoneNote(voice, allocator)
+			if view.note == "" && VoiceEngine_usedDeviceFallback(voice.engine) {
 				view.note = VOICE_DEVICE_FALLBACK_NOTE
 			}
 		}
@@ -410,6 +427,8 @@ VoiceSettingsView :: struct {
 	outputOptions:     []VoiceDeviceOption,
 	// Why devices cannot be listed; the lists then offer only the system default.
 	devicesNote:       string,
+	// The voice bar's note about the microphone, while in voice.
+	microphoneNote:    string,
 	pttKeyLabel:       string,
 	// Where push-to-talk works (voicePushToTalkNotice), plus what a key that types does.
 	pttNotice:         string,
@@ -629,6 +648,10 @@ buildVoiceSettingsView :: proc(
 			panel.audioError,
 			allocator = allocator,
 		)
+	}
+	if !view.settings.listenOnly {
+		// Else the list below it says so.
+		view.microphoneNote = voiceMicrophoneNote(&state.voice, allocator)
 	}
 	view.capturingKey = panel.capturingKey
 	view.pttKeyLabel = panel.capturingKey ? VOICE_KEY_CAPTURE_TEXT : view.settings.pttKey

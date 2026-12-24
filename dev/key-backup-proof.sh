@@ -31,9 +31,10 @@ set -euo pipefail
 #                a word: alice stays verified (protocol 50, #86), because "verified" belongs to the
 #                account's key, and only that signs encryption keys. Then the old backup is
 #                restored over it. The old key is signed again, so bob takes it like any newer one,
-#                not as a refused key, and first messages open both ways. Carol, who pinned the new
-#                key and was away for the restore, fetches the old one at sign-in because its
-#                digest differs, and carol's message opens too.
+#                not as a refused key, and first messages open both ways. The backup has no pin for
+#                carol, but the profile it is restored over keeps its own, verified since (#367).
+#                Carol, who pinned the new key and was away for the restore, fetches the old one at
+#                sign-in because its digest differs, and carol's message opens too.
 #  10. secrets:  no client printed or logged a passphrase or a private key, and no plaintext is
 #                left next to the profiles.
 #
@@ -433,6 +434,11 @@ renewed=$(alice_renewed b "$moved_encryption_key" "$bstart")
 [[ $(field "$renewed" keyState) == verified && $(field "$renewed" canEncrypt) == true ]] ||
 	fail "alice is not verified for bob with the new encryption key: $renewed"
 send_direct m b "$bob_id" "backup-dm-moved-$run_tag"
+# The profile learns something of its own: carol, whom the backup does not know, is verified.
+m_sees_c=$(fetch_keys m "$carol_id")
+[[ $(field "$m_sees_c" keyState) == unverified ]] ||
+	fail "carol is not pinned and unverified before the restore: $m_sees_c"
+expect_ok m verify "$carol_id"
 # Carol pins the new key and is away again while the backup is restored.
 start_client c3 "$carol" c
 expect_connected c3
@@ -447,6 +453,13 @@ expect_ok m wait connected 10000
 expect_ok m wait room_list 5000
 [[ $(config_value new encryption_public_key) == "$old_encryption_key" ]] ||
 	fail "the old backup's encryption key was not restored"
+digests=$(expect_event m '^\{"event":"user_key_digests",' "$start" \
+	"the restored client did not ask for its pins' digests")
+digest_has "$digests" matched "$bob_id" "$carol_id" ||
+	fail "the restore over the same account forgot a contact: $digests"
+m_sees_c=$(fetch_keys m "$carol_id")
+[[ $(field "$m_sees_c" keyState) == verified ]] ||
+	fail "carol, verified since the backup, is not verified after the restore: $m_sees_c"
 # Over the same account the profile keeps its messages, and takes only what it lacks of the
 # backup's (#85): nothing, here.
 added=$(expect_event m '^\{"event":"key_messages",' "$start" \

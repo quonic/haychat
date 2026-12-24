@@ -126,7 +126,7 @@ validateDisplayName :: proc(name: string) -> (cleanName: string, errorMessage: s
 	}
 	if !common.nicknameIsValid(cleanName) {
 		return cleanName,
-			"The display name must have at least 3 characters and at most 32 bytes. Most letters " +
+			"The display name must have at least 2 characters and at most 32 bytes. Most letters " +
 			"take 1 byte; accented letters and emoji take 2 to 4."
 	}
 	return cleanName, ""
@@ -430,7 +430,7 @@ State_removeServerRoomCache :: proc(state: ^State, serverID: int) {
 	State_removeServerE2EE(state, serverID)
 	State_removeServerRoomLogs(state, serverID)
 	State_removeServerRoomChains(state, serverID)
-	State_sentMessagesReset(state, serverID)
+	State_sentMessagesReset(state, serverID, removed = true)
 	State_directEditsReset(state, serverID, removed = true)
 	State_attachmentsForgetServer(state, serverID)
 	State_forgetRegistrationRequests(state, serverID)

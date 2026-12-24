@@ -508,13 +508,14 @@ invite code to give:
 1. **Registration:** in PowerShell in the client's folder, run
    `.\haychat-client.exe --register-url-handler`. It prints that HayChat now opens
    `haychat://` links. `reg query HKCU\Software\Classes\haychat /s` shows the default value
-   `URL:HayChat Protocol`, an empty `URL Protocol` value, and `shell\open\command` =
-   `"C:\…\haychat-link-opener.exe" "%1"` with the real path. Nothing is written under
-   `HKEY_CLASSES_ROOT` directly, and no administrator prompt appears.
+   `URL:HayChat Protocol`, an empty `URL Protocol` value, `Application` with `ApplicationName` =
+   `HayChat`, and `shell\open\command` = `"C:\…\haychat-link-opener.exe" "%1"` with the real path.
+   Nothing is written under `HKEY_CLASSES_ROOT` directly, and no administrator prompt appears.
 2. **A link with no window open:** paste an invite link into the Run dialog (Win+R) or a
    browser's address bar. HayChat starts and asks **Sign up on SERVER with an invite?**;
-   **Continue** opens the sign-up screen with the code filled in. No terminal window appears, not
-   even for a moment, in this step and the next.
+   **Continue** opens the sign-up screen with the code filled in. A browser that asks before it
+   opens the link names HayChat (#348). No terminal window appears, not even for a moment, in this
+   step and the next.
 3. **A link with a window open:** with HayChat running, open another invite link. No second
    window opens; the running one comes to the front with the confirmation within about a second, and
    `%APPDATA%\haychat\link-handoff` is gone afterwards. Double-click the link so that the second
@@ -524,6 +525,8 @@ invite code to give:
    to the front with a click on **Continue** itself: that click does not count, the next one half
    a second later does. Open links again and again within five seconds: every link's question
    appears, but the window comes to the front only for the first and then flashes in the taskbar.
+   Open `haychat://a:1/x%5C` and a link of 600 characters, with HayChat running and without: each
+   time the window says **This link cannot be used**, and no other message appears (#348).
 4. **Two windows:** start HayChat, then a second window on another profile (from a PowerShell
    with `$env:APPDATA` set to an empty folder; the same profile only raises the first, step 7).
    A link opened from the desktop goes to the first window. Close the second window and open

@@ -496,6 +496,17 @@ testHeadlessVoicePollReportsStatusChanges :: proc(t: ^testing.T) {
 		`{"ok":false,"cmd":"voice-mute","error":"` + VOICE_UNMUTE_LISTEN_ONLY + `"}` + "\n",
 		"no unmute without a microphone",
 	)
+	// Out of voice it is the user's own mute, which the next join takes along.
+	harness.state.voice.status = .Idle
+	harness.state.voice.wantVoiceRoomID = 0
+	headlessPollVoice(&harness)
+	idle := testHeadlessTakeOutput(&builder)
+	testing.expectf(
+		t,
+		strings.contains(idle, `"status":"idle"`) && strings.contains(idle, `"muted":false`),
+		"expected the user's own mute, got %s",
+		idle,
+	)
 	testing.expect(t, HEADLESS_EVENT_NAMES[.VoiceSpeaking] == "voice_speaking", "event name")
 	kind, ok := headlessEventKindFromName("voice_status")
 	testing.expect(t, ok && kind == .VoiceStatus, "expected wait to know voice_status")

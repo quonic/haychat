@@ -147,6 +147,7 @@ set -euo pipefail
 #      Links (#311): of two haychat:// links in a row the plain window takes both, but only the
 #      first brings it to the front. In a scripted window whose clock is held, a link's dialog
 #      appears by itself: a click on Join does nothing until half a second has passed without one.
+#      The plain window also takes links that cannot be used, to say so (#348).
 #  19. moderation (protocol 45, #154): a window of carol's, who is no admin. bob's message in
 #      #general offers her no Delete message… until alice's account gives her the role from step
 #      13: the entry appears in the menu she has open. She deletes bob's message, which goes from
@@ -796,8 +797,6 @@ click-id admin-role-permission 1 0 9
 # What the permission lets the role do, under its checkbox.
 scroll-until "Delete messages of people who rank below them, in the rooms they are in, and handle reports on them." 760 400 2 10000
 scroll-until "Create" 760 400 2 10000
-# Its text may be in view while the middle of the button is not: one turn more.
-scroll 760 400 2
 screenshot $screenshot_dir/39-role-form.bmp
 click-id admin-role-save 1 0
 # The form closes on the server's answer and the role takes its place; scrolling before then
@@ -912,7 +911,7 @@ screenshot $screenshot_dir/47c-retried-file.bmp
 # Photos (#287): one goes without its details and its chip says so; a damaged one waits until
 # she attaches it as it is. The composer sends both. Then the setting, off and on again.
 attach-file $photo_file
-wait-text "1.4 KB · details removed" 30000
+wait-text "1.7 KB · details removed" 30000
 attach-file $damaged_photo
 wait-text "Not cleaned" 30000
 wait-text "Details could not be removed from a photo: attach it as it is, or remove it" 5000
@@ -924,12 +923,12 @@ click "Message #general (Enter to send, Shift+Enter for newline)"
 type "$photo_message"
 screenshot $screenshot_dir/47e-photos-ready.bmp
 click-id room-send 1 1
-wait-gone "1.4 KB · details removed" 10000
+wait-gone "1.7 KB · details removed" 10000
 wait-text "$photo_message" 10000
 # In the message they are pictures (#142). Anyone can sign up on this server, but these are her own,
 # so they load by themselves, and of the damaged one nothing can be shown.
 wait-text "This picture could not be shown" 20000
-wait-gone "Show picture (1.4 KB)" 5000
+wait-gone "Show picture (1.7 KB)" 5000
 screenshot $screenshot_dir/47e-photos-sent.bmp
 click-id rail-settings
 click-id settings-tab 4
@@ -938,7 +937,7 @@ screenshot $screenshot_dir/47f-files-settings.bmp
 click-id settings-photo-details
 click-id rail-settings
 attach-file $photo_file
-wait-text "3.0 KB" 30000
+wait-text "3.3 KB" 30000
 screenshot $screenshot_dir/47g-photo-kept-whole.bmp
 click-id room-file-chip-remove 1 1 0
 click-id rail-settings
@@ -1331,7 +1330,7 @@ wait 200
 # Without the box the button does nothing.
 click-id keys-confirm
 wait 500
-assert-text "Use this backup?"
+assert-text "I accept that newer names and servers are forgotten"
 click-id keys-accept
 screenshot $screenshot_dir/79b-keys-accepted.bmp
 click-id keys-confirm
@@ -2049,6 +2048,7 @@ open_link() {
 	output=$(start_window "$1" 2>&1) || status=$?
 	[[ $status -eq 0 && "$output" == *"Passed the link to the running HayChat window"* ]] ||
 		fail "[raise] the window did not get the link: status $status, $output"
+	[[ "$output" != *$link_secret* ]] || fail "[raise] the log has a link's code: $output"
 }
 # One headless start writes the profile's config.json, so the window can find its opt-out.
 start_client raise-setup "ui-raise-$run_tag" raise
@@ -2069,12 +2069,26 @@ wait_for_raise_line "$raised"
 [[ $(grep -Fcx -- "$raised" "$work_dir/raise.err") == 1 ]] ||
 	fail "[raise] the window was not asked once: $(cat "$work_dir/raise.err")"
 link_raised="[Info] A haychat link brought the window to the front"
+link_secret=SECRETCODE12
 open_link haychat://127.0.0.1:1
 wait_for_raise_line "$link_raised"
 open_link haychat://127.0.0.1:2
 wait_for_raise_line "[Info] Another haychat link so soon only asks for attention"
 [[ $(grep -Fcx -- "$link_raised" "$work_dir/raise.err") == 1 ]] ||
 	fail "[raise] a second link raised the window again: $(cat "$work_dir/raise.err")"
+# A link that cannot be used is the window's to report too, whatever is in it, and the log has
+# nothing of its text (#348). In lower case Ⱥ has a byte more.
+refused="[Info] Refused a haychat link:"
+open_link haychat://a:1/x%5C
+wait_for_raise_line "$refused NotHaychat, 18 bytes"
+open_link "haychat://$(printf 'a%.0s' {1..600})"
+wait_for_raise_line "$refused NotHaychat, 11 bytes"
+open_link "haychat://ȺȺȺȺȺȺȺȺ/invite/"
+wait_for_raise_line "$refused BadPort, 34 bytes"
+open_link "haychat://ȺȺȺȺȺȺȺȺȺȺȺȺhost:1/invite/$link_secret?key=abc"
+wait_for_raise_line "$refused BadHost, 68 bytes"
+! grep -Fq -- "$link_secret" "$work_dir/raise.err" ||
+	fail "[raise] the window logged a link's code: $(cat "$work_dir/raise.err")"
 kill "$gui_pid" || fail "[raise] the window exited: $(cat "$work_dir/raise.err")"
 wait "$gui_pid" || fail "[raise] the window did not close cleanly"
 gui_pid=""

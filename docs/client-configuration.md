@@ -188,7 +188,9 @@ that file: a second window started while the first runs leaves it alone (and doe
 links), a window removes it at exit only while it still names its own process ID, and a file
 naming a process that is gone is replaced by the next window. A second start without a link
 leaves its request to the running window there too, as `raise-…` (below). None of these is
-config.
+config. A link that HayChat cannot use goes the same way, so that the window says "This link cannot
+be used" and why; one of more than 512 characters is replaced by `haychat://#`. The log has nothing
+of its text, only the kind of error and its length.
 
 A confirmed invite link's code stays in memory until the server has used it (you signed in,
 the request is waiting for approval, or it was declined), another link replaces it, or the
@@ -200,7 +202,8 @@ The window registers this executable as the handler for `haychat://` links for t
 user when it starts, on its own thread, unless the handler already points at it (#169). On
 Linux that is when `haychat.desktop` already holds exactly what HayChat would write and
 `xdg-mime query default x-scheme-handler/haychat` prints `haychat.desktop`; on Windows when
-`shell\open\command` is what HayChat would write and `URL Protocol` exists.
+`shell\open\command` is what HayChat would write and `URL Protocol` exists; if only
+`ApplicationName` (below) is another, it writes that alone.
 So the last HayChat started takes the handler, also after the client moved. `--headless`,
 `--ui-script` and a start that only hands a link to a running window never register. A
 failure (no `xdg-mime`, say) only logs a `[Warning]`; the window works as before.
@@ -216,14 +219,17 @@ handler while running a development build.
   x-scheme-handler/haychat`, and `update-desktop-database` on that directory where it is
   installed.
 - **Windows:** writes `HKEY_CURRENT_USER\Software\Classes\haychat` (no administrator rights
-  needed): the default value `URL:HayChat Protocol`, an empty `URL Protocol` value, and
-  `shell\open\command` = `"EXECUTABLE" "%1"`. EXECUTABLE is `haychat-link-opener.exe` in the
+  needed): the default value `URL:HayChat Protocol`, an empty `URL Protocol` value,
+  `Application\ApplicationName` = `HayChat`, the name a browser asks with before it opens a link,
+  and `shell\open\command` = `"EXECUTABLE" "%1"`. EXECUTABLE is `haychat-link-opener.exe` in the
   client's folder, a program without a console that starts `haychat-client.exe` with the link and
   without a terminal window. If a browser started the client itself, a console program, Windows
   would open a terminal window for each link, and put HayChat in front when it closes, before
   HayChat has read the link and however often a page opens one (#311). Without
   `haychat-link-opener.exe` in the folder the client is registered itself. The link opener passes
-  on nothing but one `haychat://` link. A HayChat that a link started has no window with its log.
+  on nothing but one `haychat://` link, and `haychat://#` for one that no HayChat link can look
+  like, so that HayChat says it cannot be used. A HayChat that a link started has no window with
+  its log.
 
 ## Settings Files
 
@@ -331,9 +337,22 @@ asked for each time, and the passphrase is never stored.
   `servers[].user_voice[]` and `servers[].video_screen_restore_token` of a server that both
   profiles pin to the same key. Its `servers[].picture_*` keys, and entries this version does not
   know, stay only when the backup is of the same account
-  ([above](#entries-this-version-does-not-know)). The key stores then also keep the higher
-  `sign_in_number`, and what this profile has learned since the backup of the device lists of the
-  contacts that are in it; the rest is as in the backup.
+  ([above](#entries-this-version-does-not-know)).
+- **What this profile keeps of the key stores.** Over another account and in a new profile they are
+  the backup's. Over the same account a server must not be able to go back with the restore, so for
+  each server in the backup these stay ([key store](#key-store)):
+  - The higher `sign_in_number`. `signed_in_name` goes with the names and is the backup's.
+  - `users[]`: every account pinned here, with its identity key, `first_seen` and `verified` as
+    they are here, also when the backup has another identity key for it. From an entry of the
+    backup with the same identity key it takes the device lists, for each device the keys with the
+    later `created_at`, and `verified`, but that only if `first_seen` here is before the backup was
+    made: the contact may have had another key since then. Accounts that only the backup has are as
+    there.
+  - `rooms[]`: the higher `log_version` of each room. If both have the same version with another
+    `log_head_hash`, the server has shown this account two member lists. Neither is used:
+    `log_head_hash` becomes all zeros, which no log has, and the room is refused from then on with
+    "This room's member list was changed on the server".
+  - `direct_conversations[]`: the ones of both.
 - **What a failure leaves.** Until `config.json` is renamed into place the profile is the old
   one, afterwards it is the restored one; there is nothing between. The restored key stores are
   written first, to `keys.import-<random>` next to `keys`, and the new `config.json` names that

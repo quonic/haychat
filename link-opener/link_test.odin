@@ -43,6 +43,44 @@ testLinkOfArgumentsTakesOneLinkOnly :: proc(t: ^testing.T) {
 	}
 }
 
+// Every link opened says something (#348): one that is not passed on is replaced by a fixed text.
+@(test)
+testLinkForClientReplacesWhatItRefuses :: proc(t: ^testing.T) {
+	good := "HayChat://chat.example.org:12345/join"
+	link, ok := linkForClient({good})
+	testing.expectf(t, ok && link == good, "expected the link itself, got %q %v", link, ok)
+
+	long := strings.repeat("a", LINK_MAX_BYTES, context.temp_allocator)
+	refused := [?][]string {
+		{strings.concatenate({LINK_SCHEME, long}, context.temp_allocator)},
+		{"haychat://a:1\" --headless \""},
+		{"haychat://a:1\\"},
+		{"haychat://a:1 b"},
+		{"haychat://ä:1"},
+		{"haychat://a:1", "--headless"},
+	}
+	for args in refused {
+		link, ok = linkForClient(args)
+		testing.expectf(
+			t,
+			ok && link == UNUSABLE_LINK,
+			"expected %q replaced, got %q %v",
+			args,
+			link,
+			ok,
+		)
+	}
+	// The replacement goes the way of any link.
+	link, ok = linkOfArguments({UNUSABLE_LINK})
+	testing.expect(t, ok && link == UNUSABLE_LINK, "expected it safe on a command line")
+
+	noLink := [?][]string{{}, {""}, {"haychat:/"}, {"--headless"}, {"--headless", "haychat://a:1"}}
+	for args in noLink {
+		link, ok = linkForClient(args)
+		testing.expectf(t, !ok && link == "", "expected no client for %q, got %q", args, link)
+	}
+}
+
 @(test)
 testClientCommandLine :: proc(t: ^testing.T) {
 	client := clientPathNextTo(

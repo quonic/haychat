@@ -85,6 +85,7 @@ HEADLESS_DETAIL_NAMES := [picture.Detail]string {
 	.Text      = "text",
 	.Time      = "time",
 	.Thumbnail = "thumbnail",
+	.Profile   = "profile",
 	.Trailer   = "trailer",
 	.Other     = "other",
 }

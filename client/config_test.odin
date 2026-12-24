@@ -1100,7 +1100,7 @@ testServerSettingsConfigKeysAreValidated :: proc(t: ^testing.T) {
 		`{"user_id":5,"volume":-1},{"user_id":6},{"user_id":7,"volume":1},` +
 		`{"user_id":8,"volume":0.25},{"user_id":8,"volume":1.75,"muted":true}]},` +
 		`{"id":2,"name":"Two","host":"b","port":1,"display_name":"   "},` +
-		`{"id":3,"name":"Three","host":"c","port":1,"display_name":"ab"}]}`
+		`{"id":3,"name":"Three","host":"c","port":1,"display_name":"a"}]}`
 	config: Config
 	defer Config_deinit(&config)
 	unmarshalErr := json.unmarshal(transmute([]u8)text, &config)
@@ -1132,7 +1132,7 @@ testServerSettingsConfigKeysAreValidated :: proc(t: ^testing.T) {
 		Server_displayName(config.servers[1], config) == "alice",
 		"expected the global name for a server without its own",
 	)
-	assert(config.servers[2].display_name == "ab", "expected a too short name kept as written")
+	assert(config.servers[2].display_name == "a", "expected a too short name kept as written")
 	transport := ClientServerTransport_initForServer(config.servers[2], config)
 	defer ClientServerTransport_deinit(&transport)
 	assert(
