@@ -151,7 +151,8 @@ is reported as unknown, the waiting ones are refused, and the server connects ag
   Deleting a room takes about 20 seconds per million messages, and more with a long log of
   removed files (100,000 messages took 7 seconds with 1,000 entries in it). If the log line names
   a `DatabaseDeleteRoomRequest`, the room is still there: raise the setting and delete it again.
-- Migrations and the checks at the start have no such limit.
+- Migrations and the checks at the start have no such limit
+  ([How Long an Update Takes](#how-long-an-update-takes)).
 
 ### Network and Paths
 
@@ -388,6 +389,10 @@ thread that cannot start), the server prints a line starting with `[Startup]` an
 status 1. A clean shutdown (SIGINT) exits 0. A service manager's `Restart=on-failure` and scripts
 can therefore tell the two apart. The server logs `=== Server Running ===` once it is ready.
 
+A start that is interrupted (Ctrl+C) before the server is ready exits with status 1 too. Connecting
+to the database, with the wait for another server's lock, may take 16 seconds, and so may what
+follows the migrations; the migrations themselves have [no limit](#how-long-an-update-takes).
+
 A running server also exits with status 1 when it lost its database connection and must not go on
 with what it found after it ([When the Database Goes Away](#when-the-database-goes-away)). The
 line then starts with `[Main] Shutting down:`.
@@ -417,6 +422,42 @@ order inside one transaction under an advisory lock of their own, and recorded i
   exit status 1 and is left exactly as it was. [deploy/README.md
   "Upgrades"](../deploy/README.md#upgrades) covers restoring a backup and resetting a throwaway
   database.
+
+### How Long an Update Takes
+
+Most migrations take milliseconds. One that has to work through every message or build an index
+over them takes longer the more there are, and the server waits for it however long it takes
+(#327). Until `=== Server Running ===` it does not answer, and clients keep trying to connect by
+themselves. The log says what it is doing:
+
+```text
+[Database] Applying database migration 26 (message reports)
+[Database] Still applying database migration 26 (message reports) after 10s
+[Database] Still applying database migration 26 (message reports) after 20s
+[Database] Applied database migration 26 (message reports) in 31.24s
+[Database] The database schema is at version 26
+```
+
+The pauses between the "Still applying" lines double up to 5 minutes. They tell you that the
+server waits, not how far PostgreSQL is.
+
+- **A migration that does not end** may be waiting for a lock: a `pg_dump` or an open transaction
+  in `psql` keeps a table from being changed. This names the sessions in the way:
+
+  ```sql
+  SELECT pid, pg_blocking_pids(pid) FROM pg_stat_activity
+      WHERE application_name = 'haychat-server';
+  ```
+
+- **You can stop the server in the middle.** Ctrl+C (`podman stop` and `systemctl stop` send the
+  same signal to the image) ends it at once with status 1, and SIGTERM ends it too. All missing
+  migrations are one transaction, so PostgreSQL undoes every one of them, also those the log calls
+  applied: only the line with the schema's version says that they are there to stay. The next start
+  begins with the first of them again, so stopping a slow update never makes the next one shorter.
+- A server that was killed leaves its session behind until PostgreSQL notices, which takes about 2
+  seconds during a migration (a PostgreSQL on Windows notices only when the statement is done).
+  The next start waits up to 10 seconds for it.
+- A `statement_timeout` set for the database role or the database does not apply to migrations.
 
 After migrating, a server whose `rooms` table is empty creates `#general` (see
 [rooms-and-accounts.md](rooms-and-accounts.md#rooms)). `server/sql/auth_bootstrap.sql` is a

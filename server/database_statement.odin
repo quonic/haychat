@@ -15,8 +15,9 @@ import "pg"
 //   still answers TCP (a stopped process or container, a disk that hangs). PostgreSQL's own
 //   statement_timeout is no help there, because the frozen process would have to notice it.
 // - The limits are the thread's, for the one connection it works on (databaseStatementLimits). A
-//   connection without any waits as long as it takes: the worker's at the start, where the
-//   migrations run and main bounds the wait (DATABASE_STARTUP_ACK_TIMEOUT), and most tests'.
+//   connection without any waits as long as it takes: most tests', and, unless the server is
+//   stopped, the worker's at the start, where the migrations run and main bounds everything else
+//   (DATABASE_STARTUP_ACK_TIMEOUT).
 // - A statement that passes its limit is abandoned: the socket is shut down, libpq reads its end
 //   and PQstatus turns bad. From there it is a lost connection like any other
 //   (database_connection.odin), and what is left of a transaction fails at once.

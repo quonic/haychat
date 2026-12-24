@@ -1704,11 +1704,17 @@ clients of its own.
    so this one stays, with ivy connected: ivy's messages are refused, the log says every minute
    that the server's own session still holds the lock, and once that session goes on and ends, the
    same server process sends messages again.
+8. On a database of its own, one migration takes 20 seconds more, which is longer than the 16
+   everything else at a start may take: an event trigger the proof puts there waits in it. The log
+   says when the migration begins, that it still runs and when it is done, and the server starts
+   (beside the other steps). On another database it takes 10 minutes: SIGINT ends the server at once
+   with status 1 and a line that names the migration, SIGTERM ends the next one with 143, nothing of
+   the migrations is left, and the server after them starts.
 
 It never stops the PostgreSQL that `HAYCHAT_DATABASE_*` names. It makes a second cluster in a
 temporary directory on the database host, on port 5433 (`HAYCHAT_DATABASE_PROOF_PG_PORT`), through
 `COPY ... TO PROGRAM`, and deletes it again; the role must therefore be a superuser, as in the
-throwaway pod. Its servers use UDP ports 12348 to 12351 (`HAYCHAT_DATABASE_PROOF_PORT`).
+throwaway pod. Its servers use UDP ports 12348 to 12353 (`HAYCHAT_DATABASE_PROOF_PORT`).
 
 ### Step Timeouts
 

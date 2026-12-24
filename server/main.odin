@@ -308,8 +308,23 @@ queueMainInterruptShutdown :: proc(pm: ^ProcessManager) {
 	IPC_Server_send(&mainContext, pm.config.mainFd, ProcessShutdown{})
 }
 
-// Connecting and migrating, after a wait for another server's lock on the database to go (#74).
+// What the database worker's start may take without its migrations, which have no limit (#327):
+// connecting, after a wait for another server's lock on the database to go (#74), and once more
+// what is left to do after the migrations.
 DATABASE_STARTUP_ACK_TIMEOUT :: 6 * time.Second + DATABASE_SERVER_LOCK_START_WAIT
+
+// When the log says that a migration is still running: after the first of these, and then each time
+// it has taken twice as long as at the last report, or the second one longer.
+DATABASE_MIGRATION_REPORT_FIRST :: 10 * time.Second
+DATABASE_MIGRATION_REPORT_MAX :: 5 * time.Minute
+
+// The next report of a migration whose last one was after reported; 0 before the first.
+databaseMigrationNextReport :: proc(reported: time.Duration) -> time.Duration {
+	return(
+		reported +
+		clamp(reported, DATABASE_MIGRATION_REPORT_FIRST, DATABASE_MIGRATION_REPORT_MAX) \
+	)
+}
 
 RouterPeerSession_init :: proc() -> RouterPeerSession {
 	return RouterPeerSession{transport = common.TransportState_init(.Server)}
@@ -2889,14 +2904,36 @@ waitForDatabaseStartupAck :: proc(pm: ^ProcessManager) -> string {
 	return waitForDatabaseStartupAckWithTimeout(pm, DATABASE_STARTUP_ACK_TIMEOUT)
 }
 
+// Waits until the database worker is ready, and returns why the server must not start otherwise
+// (owned). timeout bounds everything but the migrations: it does not run from the first of them
+// until they are committed, and then begins again.
 waitForDatabaseStartupAckWithTimeout :: proc(
 	pm: ^ProcessManager,
 	timeout: time.Duration,
 ) -> string {
-	start := time.now()
-	for time.since(start) < timeout {
+	start := time.tick_now()
+	migration: DatabaseMigrationStarted // the one that runs; version 0 for none
+	migrationReport: time.Duration
+	for migration.version > 0 || time.tick_since(start) < timeout {
 		if mainInterruptRequested {
+			if migration.version > 0 {
+				return fmt.aprintf(
+					"startup interrupted during database migration %d (%s); PostgreSQL undoes " +
+					"what is not finished, and the next start does it again",
+					migration.version,
+					migration.name,
+				)
+			}
 			return strings.clone("startup interrupted before database became ready")
+		}
+		if migration.version > 0 && time.tick_since(start) >= migrationReport {
+			fmt.printfln(
+				"[Database] Still applying database migration %d (%s) after %v",
+				migration.version,
+				migration.name,
+				time.duration_round(time.tick_since(start), time.Second),
+			)
+			migrationReport = databaseMigrationNextReport(migrationReport)
 		}
 
 		msg, err := IPC_Client_poll(pm.config.mainFd)
@@ -2919,6 +2956,13 @@ waitForDatabaseStartupAckWithTimeout :: proc(
 		}
 
 		#partial switch m in msg {
+		case DatabaseMigrationStarted:
+			migration = m
+			migrationReport = databaseMigrationNextReport(0)
+			start = time.tick_now()
+		case DatabaseMigrationsCommitted:
+			migration = {}
+			start = time.tick_now()
 		case DatabaseStartupReady:
 			return ""
 		case DatabaseStartupFailed:
@@ -3109,6 +3153,8 @@ mainLoopHandleMessage :: proc(
 	case ProcessShutdown:
 		mainBeginShutdown(pm, routerState)
 		return false
+	case DatabaseMigrationStarted, DatabaseMigrationsCommitted:
+	// The start waited for them; a worker that was started again finds nothing to migrate.
 	case ProcessRestart, Wake:
 	// Main sends ProcessRestart to the services (restartProcess) and never receives one; a Wake
 	// only ends IPC_Client_wait early.

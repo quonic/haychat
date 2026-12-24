@@ -695,15 +695,16 @@ databaseReopenerStop :: proc(reopener: ^DatabaseReopener) {
 
 // The database worker thread's state.
 DatabaseWorker :: struct {
-	config:   ^ServerConfig,
-	ipcFd:    linux.Fd,
-	lockKey:  i64,
-	lockWait: time.Duration, // how long a reopened connection waits for the server lock
-	conn:     pg.Conn, // nil while there is none
-	session:  DatabaseSession, // conn's
-	lostAt:   time.Tick,
-	reopener: ^DatabaseReopener, // while conn is nil, unless failed
-	failed:   bool, // the server must stop; refuse everything until it does
+	config:     ^ServerConfig,
+	ipcFd:      linux.Fd,
+	lockKey:    i64,
+	lockWait:   time.Duration, // how long a reopened connection waits for the server lock
+	migrations: []DatabaseMigration,
+	conn:       pg.Conn, // nil while there is none
+	session:    DatabaseSession, // conn's
+	lostAt:     time.Tick,
+	reopener:   ^DatabaseReopener, // while conn is nil, unless failed
+	failed:     bool, // the server must stop; refuse everything until it does
 }
 
 DatabaseWorker_init :: proc(config: ^ServerConfig, ipcFd: linux.Fd) -> DatabaseWorker {
@@ -712,6 +713,7 @@ DatabaseWorker_init :: proc(config: ^ServerConfig, ipcFd: linux.Fd) -> DatabaseW
 		ipcFd = ipcFd,
 		lockKey = DATABASE_SERVER_LOCK_KEY,
 		lockWait = DATABASE_SERVER_LOCK_REOPEN_WAIT,
+		migrations = DATABASE_MIGRATIONS[:],
 	}
 }
 
@@ -740,6 +742,12 @@ databaseWorkerStart :: proc(worker: ^DatabaseWorker, stop: ^bool) -> string {
 		return openErr
 	}
 	worker.conn = conn
+	// No statement has a limit here, the migrations least of all (#327), but a stop ends each.
+	databaseStatementLimits = {
+		conn = conn,
+		stop = stop,
+	}
+	defer databaseStatementLimits = {}
 	databaseSessionKeepalive(conn)
 	lockOutcome, lockHolder, lockDetail := databaseTakeServerLock(
 		conn,
@@ -761,11 +769,10 @@ databaseWorkerStart :: proc(worker: ^DatabaseWorker, stop: ^bool) -> string {
 
 	// Migrations run before anything else reads the schema. A refusal leaves the database as it
 	// was.
-	migrationOutcome, schemaErr := databaseMigrateSchema(conn, DATABASE_MIGRATIONS[:])
+	_, schemaErr := databaseMigrateSchema(conn, worker.migrations, worker.ipcFd)
 	if len(schemaErr) > 0 {
 		return schemaErr
 	}
-	databaseLogMigrationOutcome(migrationOutcome, DATABASE_MIGRATIONS[:])
 	// Before readiness, so the first client to connect already finds #general.
 	defaultRoomID, defaultRoomErr := databaseEnsureDefaultRoom(conn)
 	if len(defaultRoomErr) > 0 {

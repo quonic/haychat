@@ -217,7 +217,8 @@ connectionTestStart :: proc(
 	return test
 }
 
-// The messages the worker sent main, in order; other messages fail the test.
+// The messages about the connection the worker sent main, in order. Those of its start are passed
+// over, and others fail the test.
 @(private = "file")
 connectionTestMessages :: proc(test: ^ConnectionTest) -> (changes: [dynamic]bool, failure: string) {
 	for {
@@ -231,6 +232,7 @@ connectionTestMessages :: proc(test: ^ConnectionTest) -> (changes: [dynamic]bool
 		case DatabaseConnectionFailed:
 			delete(failure)
 			failure = m.error
+		case DatabaseMigrationStarted, DatabaseMigrationsCommitted:
 		case:
 			assert(false, fmt.tprintf("expected only the connection's messages, got %v", msg))
 		}
@@ -1512,4 +1514,141 @@ testDatabaseReopenerKnowsItsOwnSessionsAgainstPostgreSQL :: proc(t: ^testing.T) 
 	connectionTestAwaitWorker(worker)
 	success, message := connectionTestAsk(database.test)
 	assert(success, message)
+}
+
+// Ends the worker's session and starts another worker on the database, as a server that is
+// started again would, with a list of migrations of its own.
+@(private = "file")
+connectionTestStartAgain :: proc(
+	database: ^ConnectionTestDatabase,
+	migrations: []DatabaseMigration,
+	stop: ^bool,
+) -> string {
+	test := database.test
+	DatabaseWorker_deinit(&test.worker)
+	test.worker = DatabaseWorker_init(&test.config, test.h.databaseFd)
+	test.worker.migrations = migrations
+	return databaseWorkerStart(&test.worker, stop)
+}
+
+// The production migrations and one more that runs sql, in the temp allocator.
+@(private = "file")
+connectionTestMigrationsAnd :: proc(name, sql: string) -> []DatabaseMigration {
+	migrations := make([]DatabaseMigration, len(DATABASE_MIGRATIONS) + 1, context.temp_allocator)
+	copy(migrations, DATABASE_MIGRATIONS[:])
+	migrations[len(DATABASE_MIGRATIONS)] = {
+		version = len(DATABASE_MIGRATIONS) + 1,
+		name    = name,
+		sql     = sql,
+	}
+	return migrations
+}
+
+// The next message of a worker's start to main; ok is false when there is none.
+@(private = "file")
+connectionTestStartMessage :: proc(test: ^ConnectionTest) -> (msg: Message, ok: bool) {
+	received, err := IPC_Client_poll(test.h.pm.config.mainFd)
+	return received, err == nil
+}
+
+// Main hears of every migration before it runs and once they are committed (#327), so that its
+// limit does not end a slow one. Neither does a statement_timeout, which is back after them.
+@(test)
+testDatabaseWorkerReportsItsMigrationsAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	expectMigrations :: proc(test: ^ConnectionTest, migrations: []DatabaseMigration) {
+		for migration in migrations {
+			msg, ok := connectionTestStartMessage(test)
+			started, isStarted := msg.(DatabaseMigrationStarted)
+			assert(
+				ok &&
+				isStarted &&
+				started.version == migration.version &&
+				started.name == migration.name,
+				fmt.tprintf("expected migration %d to begin, got %v", migration.version, msg),
+			)
+		}
+		msg, ok := connectionTestStartMessage(test)
+		_, isCommitted := msg.(DatabaseMigrationsCommitted)
+		assert(ok && isCommitted, fmt.tprintf("expected the migrations committed, got %v", msg))
+		msg, ok = connectionTestStartMessage(test)
+		assert(!ok, fmt.tprintf("expected nothing more, got %v", msg))
+	}
+	database := connectionTestDatabaseStart(t)
+	expectMigrations(database.test, DATABASE_MIGRATIONS[:])
+
+	databaseDefaultRoomTestExec(
+		database.control,
+		"limit the statements of new sessions",
+		fmt.tprintf("ALTER DATABASE %s SET statement_timeout = '1s'", database.name),
+	)
+	stop := false
+	migrations := connectionTestMigrationsAnd("slow", "SELECT pg_sleep(1.5)")
+	startErr := connectionTestStartAgain(database, migrations, &stop)
+	assert(len(startErr) == 0, startErr)
+	expectMigrations(database.test, migrations[len(DATABASE_MIGRATIONS):])
+	limit := databaseDefaultRoomTestValue(database.test.worker.conn, "SHOW statement_timeout")
+	defer delete(limit)
+	assert(limit == "1s", fmt.tprintf("expected the operator's limit back, got %q", limit))
+
+	// Nothing to migrate, nothing to report: main's limit runs from the start.
+	startErr = connectionTestStartAgain(database, migrations, &stop)
+	assert(len(startErr) == 0, startErr)
+	msg, ok := connectionTestStartMessage(database.test)
+	assert(!ok, fmt.tprintf("expected nothing reported, got %v", msg))
+}
+
+// A server that is stopped while a migration runs does not wait for it. PostgreSQL, still busy
+// with it, notices, undoes it and gives the server lock back in time for the next start.
+@(test)
+testDatabaseWorkerStopsASlowMigrationAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	Stopper :: struct {
+		database: ^ConnectionTestDatabase,
+		stop:     bool,
+		stopped:  time.Tick,
+	}
+	stopper := Stopper {
+		database = connectionTestDatabaseStart(t),
+	}
+	database := stopper.database
+	migrations := connectionTestMigrationsAnd(
+		"endless",
+		"CREATE TABLE migration_leftover (id INT); SELECT pg_sleep(80)",
+	)
+	// Until the start returns, the witness is this thread's.
+	stopping := thread.create_and_start_with_poly_data(&stopper, proc(stopper: ^Stopper) {
+			for connectionTestCount(
+				    stopper.database.witness,
+				    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() " +
+				    "AND wait_event = 'PgSleep'",
+			    ) ==
+			    0 {
+				time.sleep(20 * time.Millisecond)
+			}
+			stopper.stopped = time.tick_now()
+			sync.atomic_store(&stopper.stop, true)
+		})
+	startErr := connectionTestStartAgain(database, migrations, &stopper.stop)
+	defer delete(startErr)
+	thread.join(stopping)
+	thread.destroy(stopping)
+	took := time.tick_since(stopper.stopped)
+	assert(
+		strings.contains(startErr, "(endless) failed") && took < 10 * time.Second,
+		fmt.tprintf("expected the migration given up at once, got %q after %v", startErr, took),
+	)
+
+	stop := false
+	nextErr := connectionTestStartAgain(database, DATABASE_MIGRATIONS[:], &stop)
+	assert(len(nextErr) == 0, nextErr)
+	left := connectionTestCount(
+		database.witness,
+		"SELECT count(*) FROM pg_class WHERE relname = 'migration_leftover'",
+	)
+	assert(left == 0, "expected nothing left of the migration")
 }
