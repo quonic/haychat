@@ -587,8 +587,7 @@ testVoiceKeysWaitForMembersKeysThatAreNotLoaded :: proc(t: ^testing.T) {
 	)
 	pin, pinned := KeyStore_pin(&alice.e2ee[0].store, VOICE_KEY_TEST_CAROL)
 	assert(pinned, "expected carol pinned")
-	pin.kemKeyLoaded = false
-	pin.kemKey = {}
+	KeyPin_forgetKEMKeys(pin)
 	clear(&voiceKeyTestFetched)
 	voiceKeyTestApply(alice, &digests)
 	assert(len(voiceKeyTestFetched) == 0, "expected matching digests to fetch nothing")

@@ -21,8 +21,11 @@ testTypedNamesMustBeClear :: proc(t: ^testing.T) {
 		{NAME_TEST_HIDDEN, common.NAME_HIDDEN_MESSAGE},
 		{"ali\u202ece", common.NAME_HIDDEN_MESSAGE},
 		{"ali\tce", common.NAME_HIDDEN_MESSAGE},
+		{"alice\u20e3", common.NAME_HIDDEN_MESSAGE},
+		{"alice🏽", common.NAME_HIDDEN_MESSAGE},
 		{"ali  ce", common.NAME_SPACES_MESSAGE},
 		{"alice", ""},
+		{"alice 👍🏽 1\ufe0f\u20e3", ""},
 		{"  Zoë 👩‍💻  ", ""}, // The spaces around it are the field's, not the name's.
 	}
 	for name in names {

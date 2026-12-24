@@ -26,6 +26,8 @@ testMainRouterRefusesUnclearNames :: proc(t: ^testing.T) {
 		// Room and role names are compared letter by letter: these would be second ones.
 		{"gen\u200ceral", common.NAME_HIDDEN_MESSAGE},
 		{"admin\ufe0f", common.NAME_HIDDEN_MESSAGE},
+		{"admin\u20e3", common.NAME_HIDDEN_MESSAGE},
+		{"admin🏽", common.NAME_HIDDEN_MESSAGE},
 		{"ali\nce", common.NAME_HIDDEN_MESSAGE},
 		{"ali\xffce", common.NAME_HIDDEN_MESSAGE},
 		{"a\u0301\u0301\u0301\u0301\u0301lice", common.NAME_HIDDEN_MESSAGE},

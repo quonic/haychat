@@ -2100,7 +2100,7 @@ ClientAdminSetRolePayload :: struct {
 // ClientAdminRenameUser: renames the account and sets its nickname lock. nickname is
 // NICKNAME_MIN_BYTES..NICKNAME_MAX_BYTES bytes, or empty to keep the name and change only the
 // lock. While locked, a sign-in keeps the account's name whatever the client asks for, so the
-// next connection does not undo the rename; locked false gives the name back to the client.
+// next connection does not undo the rename; with locked false the account's user can change it.
 // nickname is owned once decoded.
 ClientAdminRenameUserPayload :: struct {
 	userId:   int,
@@ -2522,9 +2522,8 @@ ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE :: "This encryption key belongs to another d
 // ones and signs again.
 ENCRYPTION_KEY_LISTS_MESSAGE :: "This encryption key does not name the newest device lists"
 // The server has other keys of this device that are not older: an old copy of the profile, or a
-// clock that went back. Contacts would refuse them. Signed again as of now they would be taken, but
-// so far only the restore of a key backup does that: a client shows this message, and nobody can
-// write to it under these keys.
+// clock that went back. Contacts would refuse them. The client signs its keys again as of now, once
+// a session, and tells the user (State_e2eePublishAsNewer).
 ENCRYPTION_KEY_OLDER_MESSAGE :: "This device has a newer encryption key on this server"
 USER_KEYS_INVALID_REQUEST_MESSAGE :: "Invalid user key request"
 

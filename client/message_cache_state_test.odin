@@ -36,8 +36,13 @@ cacheTestStart :: proc(state: ^State, root: string, nowUS: i64 = CACHE_TEST_NOW_
 	if len(state.e2ee) > 0 {
 		userID = State_selfUserID(state, serverID)
 	}
-	pins := slice.clone(state.e2ee[0].store.pins[:], context.temp_allocator)
 	wasOnDisk := len(state.keyStoreDir) > 0
+	pins: [dynamic]KeyPin
+	defer delete(pins)
+	if !wasOnDisk {
+		// Taken over, with their ML-KEM keys in memory.
+		pins, state.e2ee[0].store.pins = state.e2ee[0].store.pins, nil
+	}
 	config := Config_clone(state.config)
 	defer Config_deinit(&config)
 	State_deinit(state)

@@ -768,8 +768,8 @@ buildAdminConfirmView :: proc(
 				"field empty to lock the name they have now."
 		} else {
 			view.note =
-				"Unlocked, their next sign-in can change the name again. Leave the field " +
-				"empty to unlock the name they have now."
+				"Unlocked, they can change the name again. Leave the field empty to unlock the " +
+				"name they have now."
 		}
 	case .Kick:
 		view.title = fmt.aprintf("Kick %s", name, allocator = allocator)

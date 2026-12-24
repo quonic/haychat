@@ -443,8 +443,8 @@ keyBackupReadFile :: proc(
 // refuse keys that are older than the ones they have (design 3.4, no rollback). A backup made
 // before the account changed its encryption key would therefore end as a dead account: nobody
 // could write to it. A new signature makes it an ordinary change: contacts with the same key
-// pinned notice nothing (the keys are equal), and those who pinned a newer one get the "set up
-// encryption again" notice. The caller frees next with Config_deinit.
+// pinned notice nothing (the keys are equal), and those who pinned a newer one take it as the
+// account's next key. The caller frees next with Config_deinit.
 //
 // importID is the random part of the import's directories, "" for a new one.
 keyBackupMakeConfig :: proc(
@@ -617,7 +617,9 @@ keyBackupTakeBackStaged :: proc(
 }
 
 // What the restored key stores say of cache files, made true of the ones the profile will have:
-// the backup's, those of them that arrived, or this computer's own, which stay.
+// the backup's, those of them that arrived, or this computer's own, which stay. In the last case
+// the account is the same, and this computer's own stores also know what happened since the backup
+// (keyBackupKeepLearned).
 @(private = "file")
 keyBackupSettleCacheFiles :: proc(
 	contents: ^KeyBackupContents,
@@ -659,6 +661,28 @@ keyBackupSettleCacheFiles :: proc(
 			old := keyStoreLoadForBackup(path, fingerprint)
 			defer KeyStore_deinit(&old)
 			append(&store.cacheFiles, ..old.cacheFiles[:])
+			keyBackupKeepLearned(&store, &old)
+		}
+	}
+}
+
+// Keeps in a restored store of the same account what this computer's own store, which it replaces,
+// has learned since the backup and must not forget:
+//
+// - The sign-in number. The server confirmed the later one to this very computer. With the backup's
+//   this profile would take itself for a copy at every sign-in from now on.
+// - The device lists of the contacts that both have pinned, and the lists that are waited for. A
+//   removed device stays removed, also when the server says nothing of it.
+//
+// Everything else is the backup's, as the page before a restore says: whom it does not have is
+// pinned again on first contact. signedInName goes with the backup's display names, so that a
+// restore is no change of the name by the user.
+@(private = "file")
+keyBackupKeepLearned :: proc(restored, own: ^KeyStore) {
+	restored.signInNumber = max(restored.signInNumber, own.signInNumber)
+	for &pin in restored.pins {
+		if later := KeyStore_pinOfAccount(own, pin.known.accountKey); later != nil {
+			KeyPin_catchUp(&pin, later^)
 		}
 	}
 }
