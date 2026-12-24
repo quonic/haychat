@@ -634,7 +634,7 @@ buildRegistrationAdminView :: proc(
 					decision = registrationDecisionText(state, serverID, request, allocator),
 					pending = pending,
 					statusLabel = statusLabel,
-					decisionOpen = pending && state.decisionForm.requestID == request.id,
+					decisionOpen = pending && State_decisionFormIsFor(state, serverID, request.id),
 				},
 			)
 		}

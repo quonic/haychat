@@ -767,7 +767,7 @@ runRegistrationAdminAction :: proc(
 	case .Approve:
 		State_decideRegistration(state, serverID, action.id, true, "")
 	case .OpenDecline:
-		State_openDecisionForm(state, action.id)
+		State_openDecisionForm(state, serverID, action.id)
 	case .CancelDecline:
 		DecisionForm_close(&state.decisionForm)
 	case .SubmitDecline:

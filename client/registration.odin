@@ -473,7 +473,8 @@ ServerRegistrationCache :: struct {
 	// State_receiveRegistrationRequests for what stays.
 	requests:        [dynamic]common.RegistrationRequestSummary,
 	requestsLoaded:  bool,
-	requestsLoading: bool,
+	// Lists asked for in this session and not answered yet.
+	requestsUnanswered: int,
 	// All instead of Pending is chosen (#107): the decided requests are asked for as well.
 	showDecided:      bool,
 	decidedRequested: bool, // This session asked for them
@@ -590,7 +591,7 @@ State_requestRegistrationRequests :: proc(
 	)
 	if len(errorMessage) == 0 {
 		cache := State_serverRegistrationCache(state, serverID)
-		cache.requestsLoading = true
+		cache.requestsUnanswered += 1
 		cache.decidedRequested ||= includeDecided
 	}
 	return errorMessage
@@ -642,7 +643,7 @@ State_requestInvites :: proc(state: ^State, serverID: int) -> string {
 State_registrationConnected :: proc(state: ^State, serverID: int) {
 	cache := State_serverRegistrationCache(state, serverID)
 	cache.invitesLoading = false
-	cache.requestsLoading = false
+	cache.requestsUnanswered = 0
 	cache.invitesLoaded = false
 	cache.requestsLoaded = false
 	cache.decidedRequested = false
@@ -663,7 +664,7 @@ State_registrationConnectionReset :: proc(state: ^State, serverID: int) {
 	}
 	cache := &state.serverRegistrations[index]
 	cache.invitesLoading = false
-	cache.requestsLoading = false
+	cache.requestsUnanswered = 0
 	if cache.createPending {
 		cache.createPending = false
 		delete(cache.createError)
@@ -799,8 +800,10 @@ State_receiveRegistrationRequests :: proc(
 			decided += 1
 		}
 	}
-	// Only a list that was asked for with them holds decided requests.
-	if decided > 0 || cache.decidedRequested {
+	// Only a list that was asked for with them holds decided requests. Without any it may be the
+	// answer to an earlier request for the pending ones, until nothing else is to come.
+	cache.requestsUnanswered = max(0, cache.requestsUnanswered - 1)
+	if decided > 0 || cache.decidedRequested && cache.requestsUnanswered == 0 {
 		cache.decidedLoaded = true
 	}
 	if decided > 0 {
@@ -826,7 +829,6 @@ State_receiveRegistrationRequests :: proc(
 	})
 	cache.requests = listed
 	cache.requestsLoaded = true
-	cache.requestsLoading = false
 	cache.pendingCount = pendingCount
 }
 
@@ -854,7 +856,7 @@ State_registrationRequestUpdated :: proc(
 	case updated.status != .Pending && !inView:
 		append(&cache.decidedInView, updated.id)
 	}
-	if updated.status != .Pending && state.decisionForm.requestID == updated.id {
+	if updated.status != .Pending && State_decisionFormIsFor(state, serverID, updated.id) {
 		// Another approver was faster than the reason being typed.
 		DecisionForm_close(&state.decisionForm)
 	}
@@ -896,7 +898,7 @@ State_registrationAdminResult :: proc(
 			}
 		}
 	case .DecideRegistration:
-		if state.decisionForm.requestID == requestID {
+		if State_decisionFormIsFor(state, serverID, requestID) {
 			DecisionForm_close(&state.decisionForm)
 		}
 	}
@@ -905,6 +907,10 @@ State_registrationAdminResult :: proc(
 // A protocol error while an invite creation is pending is its refusal.
 State_registrationProtocolError :: proc(state: ^State, serverID: int, message: string) {
 	index := State_serverRegistrationCacheIndex(state, serverID)
+	if index >= 0 {
+		// It may have refused a request list, so waiting for one could take forever.
+		state.serverRegistrations[index].requestsUnanswered = 0
+	}
 	if index >= 0 && state.serverRegistrations[index].createPending {
 		cache := &state.serverRegistrations[index]
 		cache.createPending = false
@@ -1159,6 +1165,7 @@ State_submitInviteForm :: proc(state: ^State) -> string {
 
 // The reason field under one sign-up request, for Decline… (and an optional note on Approve).
 DecisionForm :: struct {
+	serverID:  int, // Request IDs are each server's own
 	requestID: int,
 	reason:    [dynamic]u8,
 }
@@ -1170,21 +1177,29 @@ DecisionForm_deinit :: proc(form: ^DecisionForm) {
 
 DecisionForm_close :: proc(form: ^DecisionForm) {
 	clear(&form.reason)
+	form.serverID = 0
 	form.requestID = 0
 }
 
-State_openDecisionForm :: proc(state: ^State, requestID: int) {
+State_openDecisionForm :: proc(state: ^State, serverID, requestID: int) {
 	form := &state.decisionForm
-	if form.requestID != requestID {
+	if !State_decisionFormIsFor(state, serverID, requestID) {
 		clear(&form.reason)
 	}
+	form.serverID = serverID
 	form.requestID = requestID
+}
+
+// Whether the reason field is open for serverID's request requestID.
+State_decisionFormIsFor :: proc(state: ^State, serverID, requestID: int) -> bool {
+	form := &state.decisionForm
+	return form.requestID != 0 && form.serverID == serverID && form.requestID == requestID
 }
 
 // Decline in the open reason field.
 State_submitDecline :: proc(state: ^State, serverID: int) -> string {
 	form := &state.decisionForm
-	if form.requestID == 0 {
+	if form.requestID == 0 || form.serverID != serverID {
 		return "No sign-up request selected."
 	}
 	return State_decideRegistration(

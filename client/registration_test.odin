@@ -936,7 +936,7 @@ testDecidedRegistrationRequests :: proc(t: ^testing.T) {
 	approved8 := pending8
 	approved8.status = .Approved
 	approved8.decidedBy = 2
-	State_openDecisionForm(&state, 8)
+	State_openDecisionForm(&state, 1217, 8)
 	testApplyRegistrationRequestUpdated(&state, 1217, 1, approved8)
 	testExpectString(
 		t,
@@ -1008,14 +1008,118 @@ testDecidedRegistrationRequests :: proc(t: ^testing.T) {
 		"expected every visit to start with Pending",
 	)
 
-	// Another account or server under the same entry has other requests.
-	State_forgetRegistrationRequests(&state, 1217)
-	view = buildRegistrationAdminView(&state, 1217)
-	testing.expect_value(t, len(view.requests), 0)
-	testExpectString(t, view.requestsEmpty, "The request list has not arrived yet.", "forgotten")
+	// Another account or server under the same entry has other requests: the settings changed
+	// what the entry signs in with, or the user trusted a new server key.
+	expectForgotten :: proc(t: ^testing.T, state: ^State, what: string) {
+		cache := State_serverRegistrationCache(state, 1217)
+		testing.expect(
+			t,
+			len(cache.requests) == 0 && !cache.requestsLoaded,
+			fmt.tprintf("expected the requests forgotten %s, got %v", what, cache.requests),
+		)
+	}
+	server, _ := State_serverConfig(&state, 1217)
+	server.port += 1
+	State_reconfigureNetwork(&state)
+	expectForgotten(t, &state, "with a new address")
+	connect(&state)
 	testApplyRegistrationRequests(&state, 1217, 0)
 	view = buildRegistrationAdminView(&state, 1217)
 	testExpectString(t, view.requestsEmpty, "No pending sign-up requests.", "an empty list")
+	testApplyRegistrationRequests(&state, 1217, 1, pending8)
+	connection := State_serverConnection(&state, 1217)
+	connection.failureKind = .ServerKeyChanged
+	connection.offeredServerPublicKey = strings.repeat("ef", 32)
+	connection.offeredServerFingerprint = strings.clone("0123")
+	State_trustNewServerKey(&state, 1217)
+	expectForgotten(t, &state, "with a new server key")
+}
+
+// All is asked for while the request for the pending ones is still out: that answer has no
+// decided requests, which does not mean there are none.
+@(test)
+testDecidedRequestsWaitForTheirOwnAnswer :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&registrationSendBridgeTestMutex)
+	defer sync.mutex_unlock(&registrationSendBridgeTestMutex)
+	testRegistrationUseStub(1219)
+	defer testRegistrationRestore()
+	state := testUpdateStateForServer(testRegistrationServer(1219))
+	defer State_deinit(&state)
+	testApplyConnectedAs(&state, 1219, 2, true)
+	testApplyRegistrationRequests(&state, 1219, 0)
+	State_openServerSettings(&state, 1219)
+	State_showDecidedRequests(&state, 1219, true)
+	waiting := "The decided requests have not arrived yet."
+	testApplyRegistrationRequests(&state, 1219, 0)
+	testExpectString(t, testRegistrationNotes(&state, 1219), waiting, "the pending ones came")
+	testApplyRegistrationRequests(&state, 1219, 0)
+	testExpectString(
+		t,
+		testRegistrationNotes(&state, 1219),
+		REGISTRATION_APPROVED_DROPPED_NOTE,
+		"there are no decided ones",
+	)
+
+	// A refused list is never answered, so the next answer is not waited past.
+	State_showDecidedRequests(&state, 1219, false)
+	State_serverRegistrationCache(&state, 1219).decidedLoaded = false
+	State_requestRegistrationRequests(&state, 1219)
+	State_transportProtocolError(&state, 1219, "Database error")
+	State_showDecidedRequests(&state, 1219, true)
+	testApplyRegistrationRequests(&state, 1219, 0)
+	testExpectString(
+		t,
+		testRegistrationNotes(&state, 1219),
+		REGISTRATION_APPROVED_DROPPED_NOTE,
+		"after a refusal",
+	)
+}
+
+// Request IDs are each server's own: a decision on one server leaves the reason being typed for
+// the same ID on another alone.
+@(test)
+testDeclineReasonBelongsToItsServer :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	other := testRegistrationServer(1221)
+	other.name = "Other"
+	state := testStateWithServers({testRegistrationServer(1220), other})
+	defer State_deinit(&state)
+	testApplyConnectedAs(&state, 1220, 2, true)
+	testApplyConnectedAs(&state, 1221, 2, true)
+	pending := common.RegistrationRequestSummary{id = 8, nickname = "dave", status = .Pending}
+	testApplyRegistrationRequests(&state, 1220, 1, pending)
+	testApplyRegistrationRequests(&state, 1221, 1, pending)
+	State_openDecisionForm(&state, 1220, 8)
+	append(&state.decisionForm.reason, "not now")
+	testing.expect(
+		t,
+		buildRegistrationAdminView(&state, 1220).requests[0].decisionOpen &&
+		!buildRegistrationAdminView(&state, 1221).requests[0].decisionOpen,
+		"expected the reason field under one server's request",
+	)
+
+	declined := pending
+	declined.status = .Declined
+	testApplyRegistrationRequestUpdated(&state, 1221, 0, declined)
+	State_registrationAdminResult(&state, 1221, .DecideRegistration, 0, 8)
+	testing.expect(
+		t,
+		state.decisionForm.requestID == 8 && string(state.decisionForm.reason[:]) == "not now",
+		"expected the reason kept through the other server's decision",
+	)
+	testExpectString(
+		t,
+		State_submitDecline(&state, 1221),
+		"No sign-up request selected.",
+		"a decline on the other server",
+	)
+	// The same ID on the other server is another request, with its own reason.
+	State_openDecisionForm(&state, 1221, 8)
+	testing.expect_value(t, len(state.decisionForm.reason), 0)
+	State_openDecisionForm(&state, 1220, 8)
+	testApplyRegistrationRequestUpdated(&state, 1220, 0, declined)
+	testing.expect_value(t, state.decisionForm.requestID, 0)
 }
 
 // The server lists its newest decided requests only, and the list says when it was cut.
@@ -1191,7 +1295,7 @@ testRegistrationAdminActionsGoThroughTheAdminBridge :: proc(t: ^testing.T) {
 		adminSendBridgeTestLast.action == .RevokeInvite && adminSendBridgeTestLast.inviteID == 5,
 		"expected RevokeInvite",
 	)
-	State_openDecisionForm(&state, 8)
+	State_openDecisionForm(&state, 1209, 8)
 	append(&state.decisionForm.reason, " not now ")
 	testExpectString(t, State_submitDecline(&state, 1209), "", "the decline")
 	testing.expect(
