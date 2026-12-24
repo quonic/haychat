@@ -14,7 +14,6 @@ import "pg"
 
 // A new invite code stored with the given columns (SQL expressions); returns the code and the
 // row's ID.
-@(private = "file")
 registrationTestCode :: proc(
 	conn: pg.Conn,
 	columns := "",

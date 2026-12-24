@@ -17,9 +17,15 @@ import "pg"
 // (hex). updated_at is when the device got these keys, and does not move for a new signature alone:
 // DATABASE_ROOM_KEY_HELD_* asks whether a wrap is for the current keys.
 //
-// One row: whether another device of the account has the encryption key (then nothing is stored),
-// whether the bundle was stored, and whether it replaced one. Every stored bundle is of a device
-// that counts (databaseDropOutdatedBundles), so a removed device's key does not stand in the way.
+// One row: whether another device of the account has the encryption key and whether the device has
+// other keys that are not older (either way nothing is stored), whether the bundle was stored, and
+// whether it replaced one. Every stored bundle is of a device that counts
+// (databaseDropOutdatedBundles), so a removed device's key does not stand in the way.
+//
+// Not older is the clients' own rule (no rollback, e2ee-design.md 3.4): contacts who have the
+// newer keys would refuse the older ones, and nobody could write to the device. Another device of
+// the account may bring a bundle too, and must not bring back an old one. The same keys with an
+// older signature change nothing: two copies of a profile sign them at different times.
 // A bundle of an account that was banned while it waited in the queue is dropped without a word,
 // like an identical one (DATABASE_ACTOR_ACCOUNT_SQL).
 DATABASE_PUBLISH_ENCRYPTION_KEY_SQL ::
@@ -27,6 +33,10 @@ DATABASE_PUBLISH_ENCRYPTION_KEY_SQL ::
 	"ON od.id = o.device_id WHERE o.user_id = $1::bigint " +
 	"AND o.encryption_public_key = decode($2::text, 'hex') " +
 	"AND od.device_key <> decode($7::text, 'hex')), " +
+	"newer AS (SELECT 1 FROM user_encryption_keys n JOIN user_devices nd ON nd.id = n.device_id " +
+	"WHERE n.user_id = $1::bigint AND nd.device_key = decode($7::text, 'hex') " +
+	"AND n.created_at_unix >= $3::bigint AND (n.encryption_public_key, n.kem_public_key) " +
+	"IS DISTINCT FROM (decode($2::text, 'hex'), decode($6::text, 'hex'))), " +
 	"upserted AS (INSERT INTO user_encryption_keys AS k " +
 	"(device_id, user_id, encryption_public_key, created_at_unix, signature, kem_algorithm, " +
 	"kem_public_key, bundle_version, device_lists) " +
@@ -34,6 +44,7 @@ DATABASE_PUBLISH_ENCRYPTION_KEY_SQL ::
 	"$5::smallint, decode($6::text, 'hex'), $8::smallint, decode($9::text, 'hex') " +
 	"FROM user_devices d WHERE d.user_id = " + DATABASE_ACTOR_ACCOUNT_SQL +
 	" AND d.device_key = decode($7::text, 'hex') AND NOT EXISTS (SELECT 1 FROM other) " +
+	"AND NOT EXISTS (SELECT 1 FROM newer) " +
 	"ON CONFLICT (device_id) DO UPDATE SET " +
 	"encryption_public_key = EXCLUDED.encryption_public_key, " +
 	"created_at_unix = EXCLUDED.created_at_unix, signature = EXCLUDED.signature, " +
@@ -45,8 +56,11 @@ DATABASE_PUBLISH_ENCRYPTION_KEY_SQL ::
 	"k.kem_public_key, k.bundle_version, k.device_lists) IS DISTINCT FROM " +
 	"(EXCLUDED.encryption_public_key, EXCLUDED.created_at_unix, EXCLUDED.signature, " +
 	"EXCLUDED.kem_algorithm, EXCLUDED.kem_public_key, EXCLUDED.bundle_version, " +
-	"EXCLUDED.device_lists) RETURNING NOT (k.xmax = 0) AS replaced) " +
-	"SELECT EXISTS (SELECT 1 FROM other)::text, EXISTS (SELECT 1 FROM upserted)::text, " +
+	"EXCLUDED.device_lists) AND (EXCLUDED.created_at_unix >= k.created_at_unix " +
+	"OR EXCLUDED.bundle_version > k.bundle_version) " +
+	"RETURNING NOT (k.xmax = 0) AS replaced) " +
+	"SELECT EXISTS (SELECT 1 FROM other)::text, EXISTS (SELECT 1 FROM newer)::text, " +
+	"EXISTS (SELECT 1 FROM upserted)::text, " +
 	"COALESCE((SELECT replaced FROM upserted), false)::text"
 
 // What the server holds of the bundles of the users row aliased u, as common.EncryptionKeyStatus
@@ -390,8 +404,10 @@ databasePublishBundle :: proc(
 	if databaseGetBool(result, 0, 0) {
 		published.refusal = .OtherDevice
 	} else if databaseGetBool(result, 0, 1) {
+		published.refusal = .Older
+	} else if databaseGetBool(result, 0, 2) {
 		published.stored = true
-		published.replaced = databaseGetBool(result, 0, 2)
+		published.replaced = databaseGetBool(result, 0, 3)
 		published.bundle = bundle
 	}
 	return published, true

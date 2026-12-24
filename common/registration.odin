@@ -525,6 +525,9 @@ DatabaseRegisterOutcome :: enum u8 {
 	NameTaken, // Another account holds the name
 	ReasonRequired, // The code needs approval and the reason is empty
 	HasAccount, // The key already owns an account (it should have signed in)
+	// Protocol 50 (#86): the lists that were stored with the account do not have the session's
+	// device, so there is no account
+	DeviceNotListed,
 }
 
 // Created fills the identity fields (nickname and roleIds owned; roleIds the code's roles,

@@ -185,6 +185,9 @@ PendingDBRequest :: struct {
 	changedRoleIDs:              [dynamic]int,
 	// Devices (protocol 50): which action.
 	devicesAction:               common.DatabaseDevicesAction,
+	// PublishEncryptionKey and Devices: the key change that was taken for it, which comes back if
+	// nothing is stored (MainRouterState_returnEncryptionKeyChange).
+	keyChange:                   EncryptionKeyDevice,
 }
 
 PendingDBRequest_deinit :: proc(request: PendingDBRequest) {
@@ -247,7 +250,7 @@ RouterPeerSession :: struct {
 	adminRemovals:             int,
 	// Protocol 48 (#267): the requests about message reports this session may still send
 	// (MainRouterState_takeMessageReportRequest).
-	messageReportRequests:     MessageReportRequestBucket,
+	messageReportRequests:     RequestBucket,
 	// Protocol 50 (#86, router_devices.odin): the rest of ClientAuthRequest's claims, and the
 	// device lists that the session brought to sign in (owned), which are stored with an account
 	// that it creates later.
@@ -263,6 +266,9 @@ RouterPeerSession :: struct {
 	// the minute that started at deviceListWindow.
 	deviceListPackets:         int,
 	deviceListWindow:          time.Tick,
+	// Its ClientFetchDeviceLists, and whether it confirmed its sign-in number: once.
+	deviceListFetches:         RequestBucket,
+	signInConfirmed:           bool,
 }
 
 @(private)
@@ -365,6 +371,9 @@ MainRouterState :: struct {
 	// #105, #258 (router_registration_limits.odin): each address's sign-up and handshake
 	// buckets, in memory only.
 	registrationAddresses:    map[RegistrationAddress]RegistrationAddressEntry,
+	// Protocol 49 (router_encryption_keys.odin): what each device published last and how many
+	// changes it has left, in memory only.
+	encryptionKeyChanges:     map[EncryptionKeyDevice]EncryptionKeyChanges,
 	// Protocol 36 (video.odin): the video settings, streams, subscriptions and the allocator.
 	video:                    VideoRouterState,
 	// Video datagrams that reached the router. The network thread's relay consumes channel 3,
@@ -387,6 +396,7 @@ MainRouterState_init :: proc(pm: ^ProcessManager) -> MainRouterState {
 		pendingInviteCodes      = make(map[u64]common.InviteCodeBytes),
 		attachments             = RouterAttachmentState_init(),
 		registrationAddresses   = make(map[RegistrationAddress]RegistrationAddressEntry),
+		encryptionKeyChanges    = make(map[EncryptionKeyDevice]EncryptionKeyChanges),
 		video                   = VideoRouterState_init(),
 	}
 
@@ -429,6 +439,7 @@ MainRouterState_deinit :: proc(state: ^MainRouterState) {
 	MainRouterState_wipeInviteCodes(state)
 	delete(state.pendingInviteCodes)
 	delete(state.registrationAddresses)
+	delete(state.encryptionKeyChanges)
 	MainRouterState_voiceFreeState(state)
 	VideoRouterState_deinit(&state.video)
 	RouterAttachmentState_deinit(&state.attachments)
@@ -1029,6 +1040,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		if !ok {
 			continue
 		}
+		MainRouterState_returnEncryptionKeyChange(state, request.keyChange)
 
 		switch request.requestType {
 		case .ResolveUserIdentity:

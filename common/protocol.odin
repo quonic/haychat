@@ -2354,8 +2354,9 @@ ServerSessionEndedPayload :: struct {
 // Protocol 50 (#86): the bundle is version 3 (DeviceKeyBundle), signed by the session's device
 // for this server, and deviceLists names the account's newest lists. The server refuses one whose
 // lists it does not know or that do not contain every removal it knows
-// (ENCRYPTION_KEY_LISTS_MESSAGE), and a key that another active device of the account has
-// (ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE; the client makes a new one).
+// (ENCRYPTION_KEY_LISTS_MESSAGE), a key that another active device of the account has
+// (ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE; the client makes a new one), and other keys than the
+// device has that are not newer by createdAt (ENCRYPTION_KEY_OLDER_MESSAGE).
 ClientPublishEncryptionKeyPayload :: struct {
 	encryptionPublicKey: EncryptionPublicKeyBytes,
 	createdAt:           u64, // Unix seconds
@@ -2444,6 +2445,11 @@ ServerUserKeyChangedPayload :: struct {
 }
 
 ENCRYPTION_KEY_INVALID_MESSAGE :: "Invalid encryption key"
+// Protocol 49: a device changed its bundle more often than its allowance. Publishing the bundle
+// the server has costs nothing. The client tries again after ENCRYPTION_KEY_RETRY_SECONDS.
+ENCRYPTION_KEY_RATE_MESSAGE :: "Too many encryption key changes; try again in a minute"
+ENCRYPTION_KEY_CHANGES_MAX :: 10
+ENCRYPTION_KEY_RETRY_SECONDS :: 60
 // Protocol 50 (#86). Two active devices of an account never have the same key, or one wrap would be
 // for both.
 ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE :: "This encryption key belongs to another device"
@@ -2451,6 +2457,9 @@ ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE :: "This encryption key belongs to another d
 // or only lists from before a removal. The client brings its lists, fetches the account's newest
 // ones and signs again.
 ENCRYPTION_KEY_LISTS_MESSAGE :: "This encryption key does not name the newest device lists"
+// The server has other keys of this device that are not older: an old copy of the profile, or a
+// clock that went back. Contacts would refuse them. The client signs its keys again as of now.
+ENCRYPTION_KEY_OLDER_MESSAGE :: "This device has a newer encryption key on this server"
 USER_KEYS_INVALID_REQUEST_MESSAGE :: "Invalid user key request"
 
 ClientFetchUserKeysPayload_deinit :: proc(payload: ^ClientFetchUserKeysPayload) {
@@ -2923,6 +2932,7 @@ EncryptionKeyRefusal :: enum u8 {
 	None,
 	OtherDevice, // ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE
 	Lists, // ENCRYPTION_KEY_LISTS_MESSAGE
+	Older, // ENCRYPTION_KEY_OLDER_MESSAGE
 	NotADevice, // The device was removed a moment ago; its session is about to end.
 }
 

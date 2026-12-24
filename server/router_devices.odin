@@ -100,6 +100,8 @@ MainRouterState_handleDeviceNotAccepted :: proc(
 		MainRouterState_refuseDevice(pm, state, peerID, .TooManyDevices, device.lists)
 	case .NotListed:
 		if !DEVICE_LISTS_ENABLED {
+			// Not reached while the gate is closed: ClientHello's device has to be the account key,
+			// and without a list that is always a device of the account.
 			MainRouterState_refuseDevice(pm, state, peerID, .NotSupported)
 			return
 		}
@@ -312,6 +314,25 @@ MainRouterState_handleClientStoreDeviceLists :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, refusal)
 		return
 	}
+	// Too many key changes do not keep a list out: it may remove a device. The bundle can come
+	// again alone.
+	keyChange: EncryptionKeyDevice
+	if req.hasBundle {
+		keyChange, req.hasBundle = MainRouterState_takeEncryptionKeyChange(
+			state,
+			{session.authenticatedUserID, deviceKey},
+			req.bundle,
+			time.tick_now(),
+		)
+		if !req.hasBundle {
+			MainRouterState_sendProtocolError(
+				pm,
+				state,
+				peerID,
+				common.ENCRYPTION_KEY_RATE_MESSAGE,
+			)
+		}
+	}
 	// The request takes the lists; the database side frees them.
 	lists := req.lists
 	req.lists = nil
@@ -328,6 +349,7 @@ MainRouterState_handleClientStoreDeviceLists :: proc(
 			hasBundle = req.hasBundle,
 			deviceKey = deviceKey,
 		},
+		keyChange,
 	)
 }
 
@@ -340,6 +362,15 @@ MainRouterState_handleClientFetchDeviceLists :: proc(
 	session, ok := &state.peerSessions[peerID]
 	if !ok || !session.isAuthenticated {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Unauthenticated device request")
+		return
+	}
+	if !RequestBucket_take(
+		&session.deviceListFetches,
+		common.DEVICE_LIST_FETCHES_BURST,
+		common.DEVICE_LIST_FETCHES_PER_SECOND,
+		time.tick_now(),
+	) {
+		MainRouterState_sendProtocolError(pm, state, peerID, common.DEVICE_LISTS_RATE_MESSAGE)
 		return
 	}
 	req: common.ClientFetchDeviceListsPayload
@@ -365,6 +396,7 @@ MainRouterState_handleClientFetchDeviceLists :: proc(
 	)
 }
 
+// Once for each sign-in, which gives one number: every confirmation is a write.
 MainRouterState_handleClientConfirmSignIn :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -377,12 +409,19 @@ MainRouterState_handleClientConfirmSignIn :: proc(
 		return
 	}
 	req: common.ClientConfirmSignInPayload
-	if cbor.unmarshal(payload, &req) != nil ||
+	if session.signInConfirmed ||
+	   cbor.unmarshal(payload, &req) != nil ||
 	   req.number == 0 ||
 	   req.number > common.SIGN_IN_NUMBER_MAX {
-		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid sign-in number")
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			common.SIGN_IN_NUMBER_INVALID_MESSAGE,
+		)
 		return
 	}
+	session.signInConfirmed = true
 	MainRouterState_askForDevices(
 		pm,
 		state,
@@ -404,6 +443,7 @@ MainRouterState_askForDevices :: proc(
 	state: ^MainRouterState,
 	peerID: u32,
 	request: common.DatabaseDevicesRequest,
+	keyChange := EncryptionKeyDevice{},
 ) {
 	MainRouterState_enqueueChannelDatabaseRequest(
 		pm,
@@ -414,6 +454,7 @@ MainRouterState_askForDevices :: proc(
 			requestType = .Devices,
 			sessionID = state.peerSessions[peerID].sessionID,
 			devicesAction = request.action,
+			keyChange = keyChange,
 		},
 	)
 }
@@ -426,6 +467,9 @@ MainRouterState_handleDevicesResult :: proc(
 ) {
 	result, resultOK := response.result.(common.DatabaseDevicesResult)
 	failed := !response.success || !resultOK
+	if !result.published.stored {
+		MainRouterState_returnEncryptionKeyChange(state, request.keyChange)
+	}
 	session, asking := MainRouterState_askingSession(state, request.peerID, request.sessionID)
 	// A confirmation has no answer, not even that it failed: the next sign-in's follows.
 	if asking && session.isAuthenticated && request.devicesAction != .ConfirmSignIn {
@@ -462,6 +506,13 @@ MainRouterState_devicesChanged :: proc(
 ) {
 	if !change.stored {
 		return
+	}
+	if change.droppedBundles {
+		// Every device that is left has to publish new keys now, which must not cost it a change.
+		// The account cannot make many of these: each takes a removal, or a device's place.
+		for device in change.devices {
+			MainRouterState_returnEncryptionKeyChange(state, {change.userId, device.deviceKey})
+		}
 	}
 	refusals := [?]struct {
 		status:  common.DatabaseDeviceStatus,

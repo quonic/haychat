@@ -353,14 +353,15 @@ databaseStoreLists :: proc(
 		DATABASE_STORE_DEVICES_SQL,
 		{userParam, keysParam, addedParam, removedParam},
 	) or_return
-	databaseDropOutdatedBundles(conn, userID, accountKey) or_return
+	droppedBundles := databaseDropOutdatedBundles(conn, userID, accountKey) or_return
 
 	common.DatabaseDevicesChange_deinit(change)
 	change^ = {
-		stored     = true,
-		userId     = userID,
-		accountKey = accountKey,
-		lists      = databaseNewestLists(&stored.known),
+		stored         = true,
+		userId         = userID,
+		accountKey     = accountKey,
+		lists          = databaseNewestLists(&stored.known),
+		droppedBundles = droppedBundles,
 	}
 	append(&change.devices, ..stored.known.devices[:])
 	return .Stored, true
@@ -380,23 +381,26 @@ databaseDropOutdatedBundles :: proc(
 	conn: pg.Conn,
 	userID: int,
 	accountKey: common.IdentityPublicKeyBytes,
-) -> bool {
+) -> (
+	dropped: bool,
+	ok: bool,
+) {
 	// Loaded again, because learning a list drops the older ones that a bundle may name.
 	stored, loadOK := databaseLoadKnownLists(conn, userID, accountKey)
 	defer DatabaseKnownLists_deinit(&stored)
 	if !loadOK {
-		return false
+		return false, false
 	}
 	userParam := fmt.tprintf("%d", userID)
 	result := databaseRoomLogQuery(conn, DATABASE_DEVICE_BUNDLE_LISTS_SQL, {userParam})
 	defer pg.clear(result)
 	if pg.result_status(result) != .Tuples_OK {
-		return false
+		return false, false
 	}
 	for row in 0 ..< pg.n_tuples(result) {
 		deviceKey: common.DevicePublicKeyBytes
 		if !databaseGetHexBytes(result, row, 1, deviceKey[:]) {
-			return false
+			return dropped, false
 		}
 		names, _ := databaseGetDeviceListNames(result, row, 2)
 		status := common.signInDeviceStatus(accountKey, stored.known.devices[:], deviceKey)
@@ -407,8 +411,9 @@ databaseDropOutdatedBundles :: proc(
 		deviceParam := databaseGetText(result, row, 0)
 		defer delete(deviceParam)
 		databaseRoomLogCommand(conn, DATABASE_DELETE_DEVICE_BUNDLE_SQL, {deviceParam}) or_return
+		dropped = true
 	}
-	return true
+	return dropped, true
 }
 
 // A user_encryption_keys.device_lists column read as hex. False if a bundle cannot have such names.
@@ -455,14 +460,15 @@ databaseExecuteUserIdentity :: proc(
 	device: common.DatabaseSignInDevice
 	response: common.DatabaseQueryResponse
 	if len(request.deviceLists) == 0 {
-		response = databaseSignIn(conn, request, &device)
+		response, _ = databaseSignIn(conn, request, &device)
 	} else {
 		transaction, beginOK := databaseRoomLogBegin(conn)
 		if !beginOK {
 			return databaseConnectionError(conn)
 		}
-		response = databaseSignIn(conn, request, &device)
-		if !response.success {
+		keep: bool
+		response, keep = databaseSignIn(conn, request, &device)
+		if !keep {
 			databaseRoomLogRollback(conn, transaction)
 		} else if !databaseRoomLogCommit(conn, transaction) {
 			IPC__database_query_response_deinit(response)
@@ -479,12 +485,17 @@ databaseExecuteUserIdentity :: proc(
 	return response
 }
 
+// keep is false if nothing of it may stay: after a failure, and for an account that was made for a
+// device that turns out not to be one of its devices.
 @(private = "file")
 databaseSignIn :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseUserIdentityRequest,
 	device: ^common.DatabaseSignInDevice,
-) -> common.DatabaseQueryResponse {
+) -> (
+	response: common.DatabaseQueryResponse,
+	keep: bool,
+) {
 	userID, findOK := databaseFindAccount(conn, request.publicKey)
 	if !findOK ||
 	   !databaseCheckSignInDevice(
@@ -495,15 +506,15 @@ databaseSignIn :: proc(
 			   request.deviceLists[:],
 			   device,
 		   ) {
-		return databaseConnectionError(conn)
+		return databaseConnectionError(conn), false
 	}
 	if device.status != .Accepted {
-		return databaseSuccess(common.DatabaseUserIdentityResult{})
+		return databaseSuccess(common.DatabaseUserIdentityResult{}), true
 	}
-	response := databaseExecuteUserIdentityResolution(conn, request)
+	response = databaseExecuteUserIdentityResolution(conn, request)
 	identity, identityOK := response.result.(common.DatabaseUserIdentityResult)
 	if !response.success || !identityOK || identity.userId <= 0 || identity.banned {
-		return response
+		return response, response.success
 	}
 	if !databaseCompleteSignIn(
 		conn,
@@ -515,14 +526,22 @@ databaseSignIn :: proc(
 	) {
 		failure := databaseConnectionError(conn)
 		IPC__database_query_response_deinit(response)
-		return failure
+		return failure, false
 	}
-	return response
+	if device.status != .Accepted {
+		IPC__database_query_response_deinit(response)
+		return databaseSuccess(common.DatabaseUserIdentityResult{}), false
+	}
+	return response, true
 }
 
 // Whether the device may sign in to the account userID (0: there is none), after storing the lists
-// that the session brought. Without an account the lists only say whether the device belongs to the
-// key that wants one.
+// that the session brought. They are stored also for a device that is not let in: the account key
+// signed them, so they are as good as from anybody else (ClientStoreDeviceLists), and a removal in
+// them counts from now on.
+//
+// Without an account there is nothing to store them with, and they only say whether the device can
+// belong to the key that wants one. databaseCompleteSignIn decides once they are stored.
 @(private = "file")
 databaseCheckSignInDevice :: proc(
 	conn: pg.Conn,
@@ -560,8 +579,9 @@ databaseCheckSignInDevice :: proc(
 	return true
 }
 
-// The account exists and the device is in: stores the lists of a new account, and counts the
-// sign-in.
+// The account exists: stores the lists of a new one, and counts the sign-in. The stored lists have
+// the last word on the device (device.status), because of several that somebody brings not all may
+// be stored (KnownDeviceLists_admit). If it is not Accepted, nothing of the account may stay.
 databaseCompleteSignIn :: proc(
 	conn: pg.Conn,
 	userID: int,
@@ -572,6 +592,14 @@ databaseCompleteSignIn :: proc(
 ) -> bool {
 	if len(lists) > 0 {
 		_ = databaseStoreLists(conn, userID, accountKey, lists, &device.changed) or_return
+		devices := make([dynamic]common.DeviceEntry)
+		defer delete(devices)
+		databaseLoadDevices(conn, userID, &devices) or_return
+		if common.signInDeviceStatus(accountKey, devices[:], deviceKey) != .Accepted {
+			common.DatabaseDevicesChange_deinit(&device.changed)
+			device.status = .NotListed
+			return true
+		}
 	}
 	deviceKey := deviceKey
 	deviceHex := databaseHexParam(deviceKey[:])
@@ -615,6 +643,7 @@ databaseExecuteRegisterDevice :: proc(
 		return databaseConnectionError(conn)
 	}
 	response := databaseExecuteRegister(conn, request)
+	keep := response.success
 	registered, registeredOK := &response.result.(common.DatabaseRegisterResult)
 	if response.success && registeredOK && registered.outcome == .Created {
 		if !databaseCompleteSignIn(
@@ -628,9 +657,17 @@ databaseExecuteRegisterDevice :: proc(
 			failure := databaseConnectionError(conn)
 			IPC__database_query_response_deinit(response)
 			response = failure
+			keep = false
+		} else if registered.device.status != .Accepted {
+			// The invite code is as it was, too.
+			IPC__database_query_response_deinit(response)
+			response = databaseSuccess(
+				common.DatabaseRegisterResult{outcome = .DeviceNotListed},
+			)
+			keep = false
 		}
 	}
-	if !response.success {
+	if !keep {
 		databaseRoomLogRollback(conn, transaction)
 	} else if !databaseRoomLogCommit(conn, transaction) {
 		IPC__database_query_response_deinit(response)

@@ -144,8 +144,66 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		replaced.bundle == second.bundle,
 		"expected the new bundle to replace the old one",
 	)
+	// Keys that are not newer than the device's do not come back, as contacts would refuse them.
+	olderKeys := databaseKeysTestRequest(conn, alice.userId, 0x11, 1_700_000_099)
+	sameTime := databaseKeysTestRequest(conn, alice.userId, 0x11, 1_700_000_100)
+	otherKEMKey := second
+	otherKEMKey.bundle.kemPublicKey[0] ~= 0xff
+	for request in ([?]common.DatabasePublishEncryptionKeyRequest {
+			first,
+			olderKeys,
+			sameTime,
+			otherKEMKey,
+		}) {
+		older := databaseKeysTestPublish(conn, request)
+		assert(
+			older.refusal == .Older && !older.stored,
+			fmt.tprintf("expected keys from %d refused, got %v", request.bundle.createdAt, older),
+		)
+	}
+	// The same keys signed at another time, as a second copy of the profile does: the newest stays,
+	// and nobody hears anything.
+	olderSignature := second
+	olderSignature.bundle.createdAt -= 50
+	olderSignature.bundle.signature[0] ~= 0xff
+	quiet := databaseKeysTestPublish(conn, olderSignature)
+	assert(
+		!quiet.stored && quiet.refusal == .None,
+		fmt.tprintf("expected an older signature to change nothing, got %v", quiet),
+	)
+	expectTime :: proc(conn: pg.Conn, what: string, expected: string) {
+		value := databaseAdminTestValue(
+			conn,
+			"SELECT created_at_unix::text || ' ' || bundle_version::text FROM user_encryption_keys",
+		)
+		assert(value == expected, fmt.tprintf("%s: expected %q, got %q", what, expected, value))
+	}
+	expectTime(conn, "refused bundles", "1700000100 3")
+	// Except in the place of a bundle from before protocol 50, which contacts cannot use for the
+	// device's messages.
+	databaseDefaultRoomTestExec(
+		conn,
+		"a bundle of version 2",
+		"UPDATE user_encryption_keys SET bundle_version = 2",
+	)
+	assert(
+		databaseKeysTestPublish(conn, olderSignature).stored,
+		"expected the first version 3 bundle in the place of a version 2 one",
+	)
+	expectTime(conn, "the first version 3 bundle", "1700000050 3")
+	// A key backup from before the keys changed is restored: its keys are signed again as of then
+	// (keyBackupMakeConfig), so they are the device's next ones.
+	restored := databaseKeysTestRequest(conn, alice.userId, 0x11, 1_700_000_101)
+	assert(
+		databaseKeysTestPublish(conn, restored).stored,
+		"expected the keys of a restored backup stored",
+	)
+	second.bundle.createdAt = 1_700_000_102
+	assert(databaseKeysTestPublish(conn, second).stored, "expected alice's newer keys again")
+
 	// Only the ML-KEM key differs: still another bundle.
 	third := second
+	third.bundle.createdAt += 1
 	third.bundle.kemPublicKey[0] ~= 0xff
 	kemChanged := databaseKeysTestPublish(conn, third)
 	assert(

@@ -1,7 +1,9 @@
 package server
 
 import "../common"
+import "core:crypto/hash"
 import "core:encoding/cbor"
+import "core:time"
 
 // Account encryption keys (protocol 16, e2ee-design.md 3.1-3.2):
 //
@@ -10,7 +12,12 @@ import "core:encoding/cbor"
 //   can only publish a key signed by itself. It has an ML-KEM-768 key that passes its encoding
 //   check. Then it is stored (database_encryption_keys.odin) unless the database refuses it
 //   (common.EncryptionKeyRefusal): an identical bundle changes nothing, and a first or different
-//   bundle is sent to every authenticated session as ServerUserKeyChanged.
+//   bundle is sent to every authenticated session as ServerUserKeyChanged. Protocol 49 (#85,
+//   forward secrecy design 7.1): since that also makes everybody in a call with the account send
+//   a new voice key, a device has an allowance of common.ENCRYPTION_KEY_CHANGES_MAX changes,
+//   which grows back by one a minute (MainRouterState_takeEncryptionKeyChange). A bundle in
+//   ClientStoreDeviceLists counts for the same allowance. Past it the publish is refused with
+//   ENCRYPTION_KEY_RATE_MESSAGE, which clients answer by publishing again a minute later.
 // - ClientFetchUserKeys: 1..USER_KEYS_FETCH_MAX distinct positive IDs, answered with
 //   ServerUserKeys (the bundles, and the requested IDs that have none). Protocol 25 (D17,
 //   #103): an account the requester may not see is listed in missingUserIds exactly like an
@@ -24,6 +31,95 @@ import "core:encoding/cbor"
 // through it, and the router never frees the temporary allocator.
 
 ENCRYPTION_KEY_UNAUTHENTICATED_MESSAGE :: "Unauthenticated encryption key request"
+
+// Whose key changes are counted: the account's device that signed the bundle, whoever sent it.
+EncryptionKeyDevice :: struct {
+	userID:    int,
+	deviceKey: common.DevicePublicKeyBytes,
+}
+
+// A device's publish allowance: the SHA-256 over the last bundle it published (everything signed
+// and the signature) and the changes it has left. In memory only, one entry for each device that
+// published since the server started.
+EncryptionKeyChanges :: struct {
+	published:  [32]u8,
+	left:       int,
+	// When the allowance last grew, or was last full.
+	refilledAt: time.Tick,
+}
+
+// Takes one change from device's allowance at now, unless bundle is the one it published last. ok
+// is false when none is left; then nothing changes. taken is the device if it cost one, for
+// MainRouterState_returnEncryptionKeyChange.
+MainRouterState_takeEncryptionKeyChange :: proc(
+	state: ^MainRouterState,
+	device: EncryptionKeyDevice,
+	bundle: common.UserKeyBundle,
+	now: time.Tick,
+) -> (
+	taken: EncryptionKeyDevice,
+	ok: bool,
+) {
+	// The names and the signature count as part of the bundle, as they do for the statement that
+	// stores it: a client could otherwise send the same keys signed ever anew for nothing.
+	digest := common.encryptionKeyBundleDigest(
+		common.IdentityPublicKeyBytes(device.deviceKey),
+		bundle.encryptionPublicKey,
+		bundle.kemAlgorithm,
+		common.kemPublicKeyDigest(bundle.kemPublicKey),
+		bundle.createdAt,
+	)
+	signature, names := bundle.signature, bundle.deviceLists.names
+	hashed: [size_of(digest) + size_of(signature) + size_of(names)]u8
+	copy(hashed[:], digest[:])
+	copy(hashed[size_of(digest):], signature[:])
+	for name, index in names {
+		name := name
+		copy(hashed[size_of(digest) + size_of(signature) + index * size_of(name):], name[:])
+	}
+	published: [32]u8
+	hash.hash_bytes_to_buffer(.SHA256, hashed[:], published[:])
+
+	changes, known := &state.encryptionKeyChanges[device]
+	if !known {
+		state.encryptionKeyChanges[device] = EncryptionKeyChanges {
+			published  = published,
+			left       = common.ENCRYPTION_KEY_CHANGES_MAX - 1,
+			refilledAt = now,
+		}
+		return device, true
+	}
+	if changes.published == published {
+		return {}, true
+	}
+	interval := common.ENCRYPTION_KEY_RETRY_SECONDS * time.Second
+	grown := int(time.tick_diff(changes.refilledAt, now) / interval)
+	if changes.left + grown >= common.ENCRYPTION_KEY_CHANGES_MAX {
+		changes.left = common.ENCRYPTION_KEY_CHANGES_MAX
+		changes.refilledAt = now
+	} else if grown > 0 {
+		changes.left += grown
+		changes.refilledAt = time.tick_add(changes.refilledAt, time.Duration(grown) * interval)
+	}
+	if changes.left <= 0 {
+		return {}, false
+	}
+	changes.left -= 1
+	changes.published = published
+	return device, true
+}
+
+// Gives device one change back; the zero device has none to get. Only a bundle that is stored costs
+// anything, so that another device of the account cannot use up its changes by sending its old
+// bundles.
+MainRouterState_returnEncryptionKeyChange :: proc(
+	state: ^MainRouterState,
+	device: EncryptionKeyDevice,
+) {
+	if changes, known := &state.encryptionKeyChanges[device]; known {
+		changes.left = min(changes.left + 1, common.ENCRYPTION_KEY_CHANGES_MAX)
+	}
+}
 
 MainRouterState_handleClientPublishEncryptionKey :: proc(
 	pm: ^ProcessManager,
@@ -71,19 +167,30 @@ MainRouterState_handleClientPublishEncryptionKey :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, common.ENCRYPTION_KEY_INVALID_MESSAGE)
 		return
 	}
+	userBundle := common.UserKeyBundle_fromDeviceKeyBundle(
+		bundle,
+		session.clientIdentityPublicKey,
+		userID,
+	)
+	keyChange, allowed := MainRouterState_takeEncryptionKeyChange(
+		state,
+		{userID, session.clientDeviceKey},
+		userBundle,
+		time.tick_now(),
+	)
+	if !allowed {
+		MainRouterState_sendProtocolError(pm, state, peerID, common.ENCRYPTION_KEY_RATE_MESSAGE)
+		return
+	}
 	MainRouterState_enqueueChannelDatabaseRequest(
 		pm,
 		state,
 		peerID,
 		common.DatabasePublishEncryptionKeyRequest {
 			deviceKey = session.clientDeviceKey,
-			bundle = common.UserKeyBundle_fromDeviceKeyBundle(
-				bundle,
-				session.clientIdentityPublicKey,
-				userID,
-			),
+			bundle = userBundle,
 		},
-		PendingDBRequest{requestType = .PublishEncryptionKey},
+		PendingDBRequest{requestType = .PublishEncryptionKey, keyChange = keyChange},
 	)
 }
 
@@ -172,6 +279,9 @@ MainRouterState_handlePublishEncryptionKeyResult :: proc(
 	response: common.DatabaseQueryResponse,
 ) {
 	published, publishedOK := response.result.(common.DatabasePublishEncryptionKeyResult)
+	if !published.stored {
+		MainRouterState_returnEncryptionKeyChange(state, request.keyChange)
+	}
 	if MainRouterState_databaseFailed(pm, state, request.peerID, response, publishedOK) {
 		return
 	}
@@ -195,6 +305,8 @@ MainRouterState_sendBundleRefusal :: proc(
 		message = common.ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE
 	case .Lists:
 		message = common.ENCRYPTION_KEY_LISTS_MESSAGE
+	case .Older:
+		message = common.ENCRYPTION_KEY_OLDER_MESSAGE
 	case .NotADevice:
 		message = common.ENCRYPTION_KEY_INVALID_MESSAGE
 	}

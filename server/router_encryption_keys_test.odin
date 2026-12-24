@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 
 // Router tests for the account encryption keys (router_encryption_keys.odin, protocol 16), with
 // stubbed database results; the statements run in database_encryption_keys_test.odin.
@@ -293,6 +294,72 @@ testMainRouterPublishEncryptionKeyRefusesBundlesTheSessionDidNotSign :: proc(t: 
 		)
 		RouterVoiceTestDrain_deinit(&drain)
 	}
+}
+
+// A device changes its keys common.ENCRYPTION_KEY_CHANGES_MAX times at once and then once a minute.
+@(test)
+testEncryptionKeyChangesGrowBack :: proc(t: ^testing.T) {
+	_ = t
+	state := MainRouterState{}
+	defer delete(state.encryptionKeyChanges)
+	alice := EncryptionKeyDevice{1, {0 = 1}}
+	bundle := common.UserKeyBundle {
+		kemAlgorithm = .MLKEM768,
+	}
+	take :: proc(
+		state: ^MainRouterState,
+		device: EncryptionKeyDevice,
+		bundle: common.UserKeyBundle,
+		now: time.Tick,
+	) -> bool {
+		taken, ok := MainRouterState_takeEncryptionKeyChange(state, device, bundle, now)
+		assert(taken == (ok ? device : {}), "expected what was taken to be named")
+		return ok
+	}
+	start := time.tick_now()
+	for index in 0 ..< common.ENCRYPTION_KEY_CHANGES_MAX {
+		bundle.encryptionPublicKey[0] = u8(index)
+		assert(take(&state, alice, bundle, start), fmt.tprintf("expected change %d", index))
+	}
+	_, free := MainRouterState_takeEncryptionKeyChange(&state, alice, bundle, start)
+	assert(free, "expected the bundle of the last change to be free")
+	// Everything that is stored of a bundle makes another one.
+	fields: [6]common.UserKeyBundle
+	for &field in fields {
+		field = bundle
+	}
+	fields[0].encryptionPublicKey[1] = 1
+	fields[1].kemPublicKey[0] = 1
+	fields[2].kemAlgorithm = .None
+	fields[3].createdAt = 1
+	fields[4].signature[0] = 1
+	fields[5].deviceLists.names[0][0] = 1
+	for field, index in fields {
+		assert(!take(&state, alice, field, start), fmt.tprintf("expected no change %d left", index))
+	}
+	// Another account's device with the same key, and another device, have their own.
+	assert(take(&state, {2, alice.deviceKey}, bundle, start), "expected bob's own changes")
+	assert(take(&state, {1, {0 = 2}}, bundle, start), "expected the second device's own changes")
+
+	minute := common.ENCRYPTION_KEY_RETRY_SECONDS * time.Second
+	assert(!take(&state, alice, fields[0], time.tick_add(start, minute - 1)), "expected to wait")
+	assert(take(&state, alice, fields[0], time.tick_add(start, minute)), "expected one a minute")
+	assert(!take(&state, alice, fields[1], time.tick_add(start, minute)), "expected only one")
+	later := time.tick_add(start, 100 * minute)
+	assert(take(&state, alice, fields[1], later), "expected changes after a long time")
+	assert(
+		state.encryptionKeyChanges[alice].left == common.ENCRYPTION_KEY_CHANGES_MAX - 1,
+		"expected no more than a full allowance",
+	)
+	for _ in 0 ..< 3 {
+		MainRouterState_returnEncryptionKeyChange(&state, alice)
+	}
+	assert(
+		state.encryptionKeyChanges[alice].left == common.ENCRYPTION_KEY_CHANGES_MAX,
+		"expected no more than a full allowance to come back",
+	)
+	MainRouterState_returnEncryptionKeyChange(&state, {})
+	assert(len(state.encryptionKeyChanges) == 3, "expected nothing for no device")
 }
 
 @(test)

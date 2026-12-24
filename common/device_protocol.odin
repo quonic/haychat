@@ -111,6 +111,7 @@ deviceRefusalMessage :: proc(refusal: DeviceRefusal) -> string {
 DEVICE_LISTS_NOT_SUPPORTED_MESSAGE :: "This server does not support more than one device yet"
 DEVICE_LISTS_INVALID_MESSAGE :: "Invalid device lists"
 DEVICE_LISTS_RATE_MESSAGE :: "Too many device lists. Try again in a minute."
+SIGN_IN_NUMBER_INVALID_MESSAGE :: "Invalid sign-in number"
 
 // ServerDeviceRefused ends a sign-in, or the session of a device that was just removed. lists is
 // owned once decoded.
@@ -122,6 +123,9 @@ ServerDeviceRefusedPayload :: struct {
 // How many lists one packet carries, and how often a session may send some.
 DEVICE_LISTS_PER_PACKET_MAX :: 4
 DEVICE_LIST_PACKETS_PER_MINUTE :: 10
+// How many ClientFetchDeviceLists a session may send at once, and how many come back each second.
+DEVICE_LIST_FETCHES_BURST :: 60
+DEVICE_LIST_FETCHES_PER_SECOND :: 1
 // The most newest lists of one account that an answer carries. Independent changes make two at
 // once, or one for each active device at worst; more only if somebody makes them on purpose.
 DEVICE_LISTS_SERVED_MAX :: 16
@@ -357,13 +361,15 @@ DatabaseSignInDevice :: struct {
 
 // An account's devices after a list was stored: all of them, and the newest lists. The router ends
 // the sessions of those that are no longer active, and tells everybody who can see the account.
-// Nothing is set unless stored. devices and lists are owned.
+// Nothing is set unless stored. devices and lists are owned. droppedBundles says that a bundle went
+// with it, so its device has to publish a new one.
 DatabaseDevicesChange :: struct {
-	stored:     bool,
-	userId:     int,
-	accountKey: IdentityPublicKeyBytes,
-	devices:    [dynamic]DeviceEntry,
-	lists:      [dynamic][]u8,
+	stored:         bool,
+	userId:         int,
+	accountKey:     IdentityPublicKeyBytes,
+	devices:        [dynamic]DeviceEntry,
+	lists:          [dynamic][]u8,
+	droppedBundles: bool,
 }
 
 DatabaseDevicesAction :: enum u8 {
