@@ -64,32 +64,28 @@ runeStartAtOrBefore :: proc(buf: []u8, offset: int) -> int {
 	return offset
 }
 
+// The end of the grapheme that starts at start. Odin's iterator begins anew for each one: going on
+// after a control character, such as a newline, it splits a flag or a joined emoji that follows.
+graphemeEnd :: proc(str: string, start: int) -> int {
+	it := utf8.decode_grapheme_iterator_make(str[start:])
+	grapheme, _, _ := utf8.decode_grapheme_iterate(&it)
+	return start + len(grapheme)
+}
+
 // Returns the start of the grapheme after offset, or len(str) at the end.
 nextGraphemeBoundary :: proc(str: string, offset: int) -> int {
-	if offset >= len(str) {
-		return len(str)
+	end := 0
+	for end <= offset && end < len(str) {
+		end = graphemeEnd(str, end)
 	}
-	it := utf8.decode_grapheme_iterator_make(str)
-	for _, grapheme in utf8.decode_grapheme_iterate(&it) {
-		if grapheme.byte_index > offset {
-			return grapheme.byte_index
-		}
-	}
-	return len(str)
+	return end
 }
 
 // Returns the start of the grapheme before offset, or 0 at the start.
 prevGraphemeBoundary :: proc(str: string, offset: int) -> int {
-	if offset <= 0 {
-		return 0
-	}
 	previous := 0
-	it := utf8.decode_grapheme_iterator_make(str)
-	for _, grapheme in utf8.decode_grapheme_iterate(&it) {
-		if grapheme.byte_index >= offset {
-			break
-		}
-		previous = grapheme.byte_index
+	for start := 0; start < min(offset, len(str)); start = graphemeEnd(str, start) {
+		previous = start
 	}
 	return previous
 }

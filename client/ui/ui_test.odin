@@ -48,6 +48,27 @@ testTextEditStepsWholeGraphemes :: proc(t: ^testing.T) {
 }
 
 @(test)
+testGraphemesStayWholeAfterNewlines :: proc(t: ^testing.T) {
+	parts := [?]string {
+		"x", "\n", "🇩🇪", "\n", "👩‍💻", "\r\n", "👨‍👩‍👧‍👦", "👍🏽", "\n", "1️⃣", "\xff", "🇫🇷",
+	}
+	str := strings.concatenate(parts[:], context.temp_allocator)
+	start := 0
+	for part in parts {
+		end := start + len(part)
+		for offset in start ..< end {
+			testing.expect_value(t, nextGraphemeBoundary(str, offset), end)
+			testing.expect_value(t, prevGraphemeBoundary(str, offset + 1), start)
+		}
+		start = end
+	}
+	testing.expect_value(t, nextGraphemeBoundary(str, len(str) + 1), len(str))
+	testing.expect_value(t, prevGraphemeBoundary(str, 0), 0)
+	testing.expect_value(t, prevGraphemeBoundary("", 5), 0)
+	testing.expect_value(t, nextGraphemeBoundary("", 0), 0)
+}
+
+@(test)
 testTextEditWordMovementAndDeletion :: proc(t: ^testing.T) {
 	buf: [dynamic]u8
 	defer delete(buf)
