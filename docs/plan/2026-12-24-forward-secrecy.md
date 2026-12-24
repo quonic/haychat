@@ -361,7 +361,7 @@ Header, 176 bytes
   24  8   room ID, or the other account's user ID
   32  32  server identity key
   64  16  fileId, random
-  80  16  replacesFileId: the file this one was rewritten from, or zero
+  80  16  replacesFileId: the file this one was rewritten from, or zero (section 4.9)
   96  8   replacesSequence: that file's last sequence when it was rewritten
   104 24  nonce
   128 48  XChaCha20-Poly1305(cacheWrapKey, nonce, fileKey,
@@ -467,8 +467,12 @@ also have to be encrypted, and the measurements show that nothing here needs a d
 - **After damage** the client writes the parts that do not read to `<file>.<file ID>.damaged` and
   goes on with the records that open, in a new file. (Not a copy of the whole file: it would keep
   the text of messages that are deleted later.) A file whose header does not open, or that belongs
-  to another account, server or conversation, is moved to `<file>.unreadable-1`. What happens to
-  the missing ones depends on the package:
+  to another account, server or conversation, is moved to `<file>.unreadable-1`, and a
+  `storage.key` that does not read to `storage.key.damaged-<random>`. **These copies stay for 7
+  days**, counted from when they were made (their modification time), because they too may hold a
+  message that is deleted later, and nobody can look for it in them. A delete signed by an author
+  takes the conversation's `.damaged` copies at once, also when the file does not know the message:
+  its record may be what did not read. What happens to the missing ones depends on the package:
   - *F1:* nothing needs to be done. The server has every message, and a missing one is verified,
     opened and appended again when its history page is shown. Nobody sees a notice.
   - *From F2 on:* the client goes back to the last cursor record before the damage, sets the direct
@@ -480,12 +484,14 @@ also have to be encrypted, and the measurements show that nothing here needs a d
     damaged on this device and could not be fetched again."
 
 - **A full disk** stops the worker. The client says so, keeps its keys and reports nothing, so the
-  server keeps the messages up to the hold time.
+  server keeps the messages up to the hold time. Only erasing goes on (section 4.6).
 - **Each device has a cache of its own.** Nothing in it is shared between computers.
 - **Two clients on one profile** are already excluded by the profile lock
   (`client/profile_lock.odin`).
 - **The key stores** are written by the same worker, since they are flushed from now on and no
-  fsync may run on the UI thread. Whoever reads one from the disk waits for the worker first.
+  fsync may run on the UI thread. They go first, and again between any two things the worker does,
+  so that a pin or a room's head never waits behind a file that is written anew. Whoever reads one
+  from the disk waits for the worker first.
 - F1 uses the fsync that PR #278 adds to `writeFileAtomically`
   (`FileWriteOption.Flush`, `client/atomic_file.odin` there) for the key store and the header.
   From F4 on, the key store holds keys that nobody else has.
@@ -522,7 +528,8 @@ about order, gaps, deletes and access would exist twice.
 | Event | What happens to the cache |
 | --- | --- |
 | A verified edit | A new record. Earlier versions stay, for the edit history. |
-| Deleted by its author, signature valid (checked with the pin, or with the key the message itself was verified with, when its author has another one now) | The message and all its edits are erased at once |
+| Deleted by its author, signature valid under the author's pin | The message and all its edits are erased at once, and so are the `.damaged` copies of the conversation (section 4.4) |
+| Deleted with a key the author has replaced since | Like the next line. Whoever has the old key must not be able to empty the file. |
 | Removed by an admin, an operator, or a tombstone without a valid signature | Hidden at once, erased 7 days later |
 | The server no longer lists a message, without a tombstone (a truncated room log, an operator's SQL) | Treated as removed by the server, once a history page covers its place without it (below) |
 | An admin removes a file | Nothing. The file's key is part of the signed message. The file is gone from the server. |
@@ -552,7 +559,13 @@ empty one.
 **Erasing** first appends the Removed record that names the message's records and calls fsync, then
 overwrites their nonces and bodies with zeros and calls fsync again: about 10 ms, whatever the size
 of the file. In this order a crash leaves readable bytes that the next start erases, and never an
-unreadable record that nobody announced. When erased records make up more than a quarter of a file
+unreadable record that nobody announced. **When the disk does not take the Removed record**, the
+zeros are written all the same, since on most file systems they need no room. The record is kept in
+memory and goes with the next append that works. If the client ends before that, the next start
+finds a record of zeros that nothing explains. That counts as damage, and costs nothing but the
+message that was erased.
+
+When erased records make up more than a quarter of a file
 and at least 1 MB, the worker rewrites it under a new file key. A rewrite keeps the Removed records.
 Their client message IDs keep the replay check working for messages that no longer exist.
 
@@ -599,7 +612,11 @@ the user guide must name: a stolen disk now holds readable history without askin
 - **Messages under a new identity key that is not accepted yet are not cached** (section 5). F4
   has to add it.
 - **`.damaged` holds only what did not read,** and whole files that do not open are moved to
-  `.unreadable-N` (section 4.4).
+  `.unreadable-N` (section 4.4). Both go after a week, and `.damaged` with the next delete by an
+  author: until the review of F1 they stayed for good, and a deleted text could be read out of them.
+- **A delete under a key the author has replaced** hides and does not erase (section 4.6).
+- **`replacesFileId` names the last file the key store was told of,** not the one before: a file can
+  be written anew twice before the key store hears of it.
 - **`cache_files` also has `erase_at` and `ended_at`** (Unix seconds), so that a week can pass
   while the conversation is never opened.
 - **Rows never wait for the file** (section 4.5), and the index is four times larger than estimated.
@@ -610,6 +627,19 @@ the user guide must name: a stolen disk now holds readable history without askin
   message could be kept with an evidence kind of its own later.
 - **A Full history room's member who joins late** gets old messages into the cache with the keys
   that other members forwarded, like everybody else.
+
+### 4.10 Known gaps, to settle before later packages
+
+- **A server that reports another account ID** (its database started over, or it lies) orphans the
+  cache: the files name the old account, are moved aside as not belonging to this one, and since
+  they are only kept for 7 days there, are then gone. In F1 the server has the messages, or had them
+  and lost them itself. **From F4 on this must not happen on the server's word:** the client has to
+  keep such files, and ask.
+- **An account that was banned, or a server that cannot be reached any more,** never sends a room
+  list. Nothing that waits for one happens then: ended rooms and hidden messages of that server stay
+  in the files (section 4.6, "a room that ended").
+- **There is no cap on the size, no switch to turn the cache off,** and the index of a conversation
+  that was opened once stays in memory until the client ends.
 
 ## 5. What "verified" means once the envelope is gone
 

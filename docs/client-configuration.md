@@ -327,12 +327,13 @@ The files are next to `config.json`:
 | `storage.key` | 48 bytes: `HCSTORKY`, a version, and 32 random bytes, made once per profile, from which the key of every cache file is derived. As secret as `config.json` |
 | `cache/<server fingerprint>/r<room ID>.hcmsgs` | One encrypted room's messages, edits and removals |
 | `cache/<server fingerprint>/d<user ID>.hcmsgs` | The same for the direct conversation with that account |
-| `….hcmsgs.<file ID>.damaged` | The parts of a file that did not read (below) |
-| `….hcmsgs.unreadable-1`, `-2`, … | A whole file that did not open |
-| `storage.key.damaged-<random>` | A `storage.key` that did not read |
+| `….hcmsgs.<file ID>.damaged` | The parts of a file that did not read (below), for a week |
+| `….hcmsgs.unreadable-1`, `-2`, … | A whole file that did not open, for a week |
+| `storage.key.damaged-<random>` | A `storage.key` that did not read, for a week |
 
-Files have mode `0600` and directories `0700`. The layouts are documented at the top of
-`client/message_cache_format.odin`.
+Files have mode `0600` and directories `0700`; a `storage.key` that others can read, for example
+after a profile was copied, is closed to them when the client reads it. The layouts are documented
+at the top of `client/message_cache_format.odin`.
 
 - **What a record holds:** the sealed bytes exactly as they arrived, with the sender's signature,
   the key of that one message, and the identity key the signature was verified with. No chain key
@@ -342,13 +343,21 @@ Files have mode `0600` and directories `0700`. The layouts are documented at the
   append that a crash left unfinished, and a record that a deletion names. When more than a
   quarter of a file (and at least 1 MB) was erased, it is written anew under a new key, read back,
   and only then takes the old one's place. While that happens the directory needs room for both.
+- **On a full disk** nothing is kept, and what the client overwrites for a deletion it overwrites
+  all the same. The note that belongs to it is written once there is room again. If the client ends
+  before that, the next start finds an overwritten record that nothing explains and says that the
+  file was damaged; nothing but the deleted message is missing.
 - **What a damaged file costs.** What is in the damaged part, and nothing around it. The rest goes
   on in a new file, the damaged part is saved as `….damaged`, and its messages are fetched from the
   server the next time they are shown. A file that does not belong to this profile, account or
   conversation, or whose header is damaged, is moved aside as `….unreadable-1`; so is every file
-  when `storage.key` is lost, since they cannot be opened without it. The client never deletes
-  these files by itself. It deletes them with the conversation or the server they belong to; until
-  then they can be deleted by hand while no client runs. Each logs a `[Warning]`.
+  when `storage.key` is lost, since they cannot be opened without it. Each logs a `[Warning]`.
+- **How long these copies stay.** A week from when they were made, because a message that is
+  deleted later may be in them; the client looks when it starts and every hour. Copy them somewhere
+  else if you want to keep them, under another name if that is in the same folder. They go earlier
+  with the conversation or the server they belong to, and the `.damaged` ones as soon as the author
+  of any message in that conversation deletes it. A `storage.key` from a backup of your disk
+  therefore helps for a week.
 - **An older client** does not know these files and leaves them alone, but it uses a key store of
   format 6 only read-only (above): pins and verified marks it makes are not saved. A cache file
   or a `storage.key` that a newer client wrote is left as it is, and nothing is cached for it.

@@ -795,10 +795,16 @@ conversations, in files on your computer. You do nothing for it, and there is no
   messages in it without asking the server; before HayChat kept them, they needed the server for
   that. If that worries you, encrypt the disk (LUKS, BitLocker), which protects your account's
   keys as well.
-- **Deleting still deletes.** When the author of a message deletes it, its text and its edits are
-  erased from your files as soon as your client hears of it. A message that somebody else removed,
-  or that the server simply does not list any more, disappears at once and is erased a week later:
-  if that was a mistake on the server, it can come back until then.
+- **What deleting does here.** When the author of a message deletes it, your client overwrites its
+  text and its edits in your files as soon as it hears of it. A message that somebody else removed,
+  or that the server simply does not list any more, disappears at once and is overwritten a week
+  later: if that was a mistake on the server, it can come back until then. This has two limits:
+  - *Your client has to hear of it.* It does while it is connected, or when it loads that part of
+    the conversation. A message that was deleted while HayChat was not running stays in the file
+    until you look at that place in the conversation again.
+  - *The disk may keep old copies.* SSDs, file systems that never write in the same place (btrfs, or
+    any with snapshots) and backups can still have the text that HayChat overwrote. HayChat cannot
+    reach those. Encrypting the disk protects them from somebody who takes it.
 - **Leaving.** Leaving an encrypted room deletes its messages from this device at once; the
   second click says so. If someone removes you from a room, or the room is deleted, they are
   erased a week later. Removing a server from HayChat deletes everything kept for it.
@@ -806,8 +812,11 @@ conversations, in files on your computer. You do nothing for it, and there is no
   your list, with **Delete messages from this device…**. The messages stay on the server, and are
   kept again when you open the conversations the next time.
 - **If a file is damaged,** the messages in the damaged part are fetched from the server again, and
-  the others are not touched. HayChat never deletes what it could not read: the damaged part stays
-  beside the file ([client-configuration.md](client-configuration.md#message-cache)).
+  the others are not touched. HayChat keeps the damaged part beside the file for a week, in case
+  somebody can still make sense of it, and then deletes it
+  ([client-configuration.md](client-configuration.md#message-cache)). If the author of a message
+  deletes it in that conversation meanwhile, the damaged part goes at once, because the message may
+  be in it.
 - **"Messages are not being kept on this device: …"** means the files cannot be written, for
   example because the disk is full. You can go on chatting; what arrives meanwhile is kept when
   you see it again later.
