@@ -1227,7 +1227,15 @@ State_pollFileDialogs :: proc(state: ^State) -> bool {
 		defer FileDialogAnswer_deinit(&answer)
 		target := answer.target
 		switch answer.kind {
+		case .OpenKeyBackup:
+			State_keyBackupDialogAnswered(state, &answer)
+		case .SaveKeyBackup:
+			State_keyBackupDialogAnswered(state, &answer)
 		case .Open:
+			if target.current && State_keyBackupShown(state) {
+				State_keyBackupDialogAnswered(state, &answer)
+				continue
+			}
 			if target.current {
 				serverID, roomID, peerUserID, ok := State_currentComposer(state)
 				if !ok {
@@ -1289,8 +1297,13 @@ State_composerAddFiles :: proc(state: ^State, serverID, roomID, peerUserID: int,
 	}
 }
 
-// A file dropped on the window (SDL_EVENT_DROP_FILE) goes to the composer on screen.
+// A file dropped on the window (SDL_EVENT_DROP_FILE) goes to the composer on screen, or to
+// Settings → Keys, which restores from it.
 State_dropFile :: proc(state: ^State, path: string) {
+	if State_keyBackupShown(state) {
+		State_keyBackupChoose(state, path)
+		return
+	}
 	serverID, roomID, peerUserID, ok := State_currentComposer(state)
 	if !ok {
 		State_setChatStatus(state, "Open a room or a conversation to attach files")

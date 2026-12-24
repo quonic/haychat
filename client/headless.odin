@@ -38,7 +38,7 @@ HEADLESS_DISPLAY_NAME_MAX :: 32
 HEADLESS_USAGE ::
 	"usage: client --headless [--name NAME] [--server HOST:PORT] [--config-dir DIR]\n" +
 	"                         [--connect-timeout MS] [--register]\n" +
-	"                         [--invite-code CODE [--reason TEXT]]\n" +
+	"                         [--invite-code CODE [--reason TEXT]] [--offline]\n" +
 	"  --name NAME            display name (3-32 bytes); saved to the profile\n" +
 	"  --server HOST:PORT     the profile's only server; saved to the profile\n" +
 	"  --config-dir DIR       config root for this profile (like XDG_CONFIG_HOME)\n" +
@@ -46,6 +46,8 @@ HEADLESS_USAGE ::
 	"  --register             sign up with an invite code even on an Open server\n" +
 	"  --invite-code CODE     sends CODE (- for none) when the server asks to sign up;\n" +
 	"                         implies --register; --reason TEXT goes with it\n" +
+	"  --offline              does not connect, and needs no name or server; for a\n" +
+	"                         profile that key-import is about to fill\n" +
 	"Commands are read from stdin; type `help` for the list."
 
 // ── Options ───────────────────────────────────────────────────────
@@ -63,6 +65,8 @@ HeadlessOptions :: struct {
 	register:         bool,
 	inviteCode:       string,
 	reason:           string,
+	// #84 (headless_key_backup.odin): start without the network, until key-import.
+	offline:          bool,
 }
 
 headlessRequested :: proc(args: []string) -> bool {
@@ -102,6 +106,10 @@ headlessParseOptions :: proc(args: []string) -> (options: HeadlessOptions, err: 
 		}
 		if arg == "--register" {
 			options.register = true
+			continue
+		}
+		if arg == "--offline" {
+			options.offline = true
 			continue
 		}
 		flag := arg
@@ -2128,6 +2136,13 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"verify", 1, 0, .None, "verify USER_ID",
 		"marks an account's key verified (compare safetyNumber first); trusts a changed key",
 		headlessCommandVerify},
+	{"key-export", 1, 0, .Required, "key-export PATH PASSPHRASE",
+		"writes a key backup: the account's keys, the servers and each server's contacts, " +
+		"sealed with the rest of the line (12 characters or more), which is never printed",
+		headlessCommandKeyExport},
+	{"key-import", 1, 0, .Required, "key-import PATH PASSPHRASE",
+		"replaces this profile's account and contacts with a key backup's and connects again; " +
+		"asks for no confirmation", headlessCommandKeyImport},
 	{"trust-key", 1, 0, .None, "trust-key USER_ID",
 		"pins an account's changed key, unverified (Trust the new key)", headlessCommandTrustKey},
 	{"read", 2, 1, .None, "read room|dm ID [MESSAGE_ID]",
@@ -2873,17 +2888,8 @@ headlessWriteConnectFailed :: proc(
 	headlessRecordEvent(harness, .ConnectFailed)
 }
 
-// Builds the state, starts the network worker, and waits until the selected server is
-// connected. This is the only place that knows how the client connects. The worker drives the
-// connect state machine (connection.odin) and reports every step as a runtime event, which is
-// printed and applied like any other, so `connecting` and `connect_failed` lines for retried
-// attempts show up here too. Returns false, after a connect_failed line, when there is no
-// server, when a failure stops retrying, or when timeout passes first.
-headlessConnectAndWait :: proc(
-	harness: ^HeadlessHarness,
-	config: Config,
-	timeout: time.Duration,
-) -> bool {
+// Builds the state as the harness uses it, without starting the network.
+headlessInitState :: proc(harness: ^HeadlessHarness, config: Config) {
 	harness.state = State_initFromConfig(config)
 	state := &harness.state
 	state.recordDirectNotes = true
@@ -2901,6 +2907,21 @@ headlessConnectAndWait :: proc(
 		state,
 		{source = {kind = .Silence}, sink = {kind = .Null}, gateMode = .VoiceActivity},
 	)
+}
+
+// Builds the state, starts the network worker, and waits until the selected server is
+// connected. This is the only place that knows how the client connects. The worker drives the
+// connect state machine (connection.odin) and reports every step as a runtime event, which is
+// printed and applied like any other, so `connecting` and `connect_failed` lines for retried
+// attempts show up here too. Returns false, after a connect_failed line, when there is no
+// server, when a failure stops retrying, or when timeout passes first.
+headlessConnectAndWait :: proc(
+	harness: ^HeadlessHarness,
+	config: Config,
+	timeout: time.Duration,
+) -> bool {
+	headlessInitState(harness, config)
+	state := &harness.state
 	serverID := state.selected_server_id
 	_, hasTransport := State_selectedTransport(state)
 	connectionIndex := State_serverConnectionIndex(state^, serverID)
@@ -4068,8 +4089,8 @@ HeadlessInput_pop :: proc(input: ^HeadlessInput) -> (line: string, ok: bool, clo
 }
 
 HeadlessInput_deinit :: proc(input: ^HeadlessInput) {
-	for line in input.lines {
-		delete(line)
+	for &line in input.lines {
+		common.wipeAndDeleteString(&line)
 	}
 	delete(input.lines)
 	input.lines = nil
@@ -4086,7 +4107,9 @@ headlessReadStdin :: proc(data: rawptr) {
 		if len(line) > 0 {
 			HeadlessInput_push(input, strings.clone(strings.trim_right(line, "\r\n")))
 		}
-		delete(line)
+		// A line may carry a passphrase (key-export, key-import): only the queue keeps it.
+		common.wipeAndDeleteString(&line)
+		wipeBytes(reader.buf[:reader.r])
 		if err != nil {
 			break
 		}
@@ -4141,12 +4164,14 @@ headlessMain :: proc(args: []string) -> int {
 			server.use_invite_code = true
 		}
 	}
-	if len(config.display_name) == 0 {
+	if len(config.display_name) == 0 && !options.offline {
 		fmt.eprintln("[Error] The profile has no display name; pass --name NAME")
 		return HEADLESS_EXIT_ERROR
 	}
 
-	keyStoreDir := keyStoreDefaultDir()
+	profileDir := getConfigDir()
+	defer delete(profileDir)
+	keyStoreDir := keyStoreDirForProfile(profileDir, config.device_id)
 	defer delete(keyStoreDir)
 	harness := HeadlessHarness {
 		out         = os.to_writer(jsonOut),
@@ -4159,7 +4184,9 @@ headlessMain :: proc(args: []string) -> int {
 	}
 	defer HeadlessHarness_deinit(&harness)
 	connectTimeout := time.Duration(options.connectTimeoutMS) * time.Millisecond
-	if !headlessConnectAndWait(&harness, config, connectTimeout) {
+	if options.offline {
+		headlessInitState(&harness, config)
+	} else if !headlessConnectAndWait(&harness, config, connectTimeout) {
 		if sig := headlessHarnessStopSignal(&harness); sig != 0 {
 			fmt.eprintfln("[Info] %s received while connecting; exiting", headlessSignalName(sig))
 			return HEADLESS_EXIT_OK
@@ -4189,7 +4216,7 @@ headlessMain :: proc(args: []string) -> int {
 		line, hasLine, closed := HeadlessInput_pop(input)
 		if hasLine {
 			headlessHandleLine(&harness, line)
-			delete(line)
+			common.wipeAndDeleteString(&line)
 		} else if closed {
 			fmt.eprintln("[Info] stdin closed; exiting")
 			harness.running = false

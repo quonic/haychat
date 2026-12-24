@@ -105,7 +105,6 @@ VoiceRoomParticipants_deinit :: proc(entry: ^VoiceRoomParticipants) {
 	entry^ = {}
 }
 
-@(private = "file")
 VoiceEngineConfig_deleteStrings :: proc(config: ^VoiceEngineConfig) {
 	delete(config.source.path)
 	delete(config.source.deviceName)

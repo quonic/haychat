@@ -14,20 +14,17 @@ import "core:time"
 // Key backups to and from profile directories (#84, key_backup_profile.odin). Every profile
 // here is a temporary directory; nothing reads or writes the user's own.
 
-@(private = "file")
-TEST_PARAMETERS :: KeyBackupParameters {
+KEY_BACKUP_TEST_PARAMETERS :: KeyBackupParameters {
 	memoryKiB   = 16,
 	passes      = 1,
 	parallelism = 1,
 }
 
-@(private = "file")
-TEST_PASSPHRASE :: "a test passphrase"
+KEY_BACKUP_TEST_PASSPHRASE :: "a test passphrase"
 
 // A profile directory with a saved config: Alice on two servers, one pinned with a key store of
 // one verified contact. The caller frees config.
-@(private = "file")
-testProfile :: proc(dir: string, name: string, serverKeySeed: string) -> (config: Config) {
+keyBackupTestProfile :: proc(dir, name, serverKeySeed: string) -> (config: Config) {
 	assert(os.make_directory(dir) == nil, "expected the profile directory")
 	serverHash := common.hashBytes(transmute([]u8)serverKeySeed)
 	serverKey := cast(common.IdentityPublicKeyBytes)serverHash
@@ -49,9 +46,9 @@ testProfile :: proc(dir: string, name: string, serverKeySeed: string) -> (config
 	config.servers[0].display_name = strings.clone(fmt.tprintf("%s at home", name))
 	ensureDeviceID(&config)
 	ensureEncryptionKey(&config)
-	assert(writeConfigFile(testJoin(dir, "config.json"), config), "expected the config saved")
+	assert(writeConfigFile(keyBackupTestJoin(dir, "config.json"), config), "expected the config saved")
 
-	keys := testJoin(dir, KEY_STORE_DIR_NAME)
+	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
 	assert(os.make_directory(keys) == nil, "expected the key store directory")
 	store := KeyStore {
 		loaded          = true,
@@ -87,14 +84,12 @@ testProfile :: proc(dir: string, name: string, serverKeySeed: string) -> (config
 	return
 }
 
-@(private = "file")
-testJoin :: proc(parts: ..string) -> string {
+keyBackupTestJoin :: proc(parts: ..string) -> string {
 	return configTestJoinPath(parts)
 }
 
 // The names in dir, sorted, temp-allocated.
-@(private = "file")
-testNames :: proc(dir: string) -> []string {
+keyBackupTestNames :: proc(dir: string) -> []string {
 	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	assert(err == nil, fmt.tprintf("expected to list %s", dir))
 	names := make([]string, len(entries), context.temp_allocator)
@@ -105,27 +100,29 @@ testNames :: proc(dir: string) -> []string {
 	return names
 }
 
-@(private = "file")
-testReadFile :: proc(path: string) -> []u8 {
+keyBackupTestReadFile :: proc(path: string) -> []u8 {
 	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
 	assert(err == nil, fmt.tprintf("expected to read %s", path))
 	return data
 }
 
 // The profile's backup file, made from the disk alone.
-@(private = "file")
-testExport :: proc(config: Config, dir: string, path: string) {
+keyBackupTestExport :: proc(config: Config, dir: string, path: string) {
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
-	err, _ := keyBackupCollect(&contents, config, nil, testJoin(dir, KEY_STORE_DIR_NAME))
+	err, _ := keyBackupCollect(&contents, config, nil, keyBackupTestJoin(dir, KEY_STORE_DIR_NAME))
 	assert(err == .None, fmt.tprintf("expected the profile collected, got %v", err))
-	err = keyBackupWriteFile(&contents, TEST_PASSPHRASE, TEST_PARAMETERS, path)
+	err = keyBackupWriteFile(
+		&contents,
+		KEY_BACKUP_TEST_PASSPHRASE,
+		KEY_BACKUP_TEST_PARAMETERS,
+		path,
+	)
 	assert(err == .None, fmt.tprintf("expected the backup written, got %v", err))
 }
 
 // The contact pinned in dir's only key store, and whether the store has room chains.
-@(private = "file")
-testStoredPin :: proc(
+keyBackupTestStoredPin :: proc(
 	t: ^testing.T,
 	dir: string,
 	server: Server,
@@ -136,7 +133,7 @@ testStoredPin :: proc(
 ) {
 	serverKey, keyOK := common.identityPublicKeyFromHex(server.pinned_server_public_key)
 	testing.expect(t, keyOK, "expected a pinned server", loc = loc)
-	keyStoreDir := testJoin(dir, KEY_STORE_DIR_NAME)
+	keyStoreDir := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
 	store := keyStoreLoad(keyStorePath(keyStoreDir, server.pinned_server_fingerprint), serverKey)
 	defer KeyStore_deinit(&store)
 	testing.expect(t, store.writable, "expected a usable key store", loc = loc)
@@ -152,11 +149,11 @@ testStoredPin :: proc(
 testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc84_round_trip")
 	defer configTestRemovePathIfExists(root)
-	aliceDir, freshDir := testJoin(root, "alice"), testJoin(root, "fresh")
-	alice := testProfile(aliceDir, "Alice", "home server")
+	aliceDir, freshDir := keyBackupTestJoin(root, "alice"), keyBackupTestJoin(root, "fresh")
+	alice := keyBackupTestProfile(aliceDir, "Alice", "home server")
 	defer Config_deinit(&alice)
-	file := testJoin(root, "alice.hckeys")
-	testExport(alice, aliceDir, file)
+	file := keyBackupTestJoin(root, "alice.hckeys")
+	keyBackupTestExport(alice, aliceDir, file)
 	when ODIN_OS == .Linux {
 		info, infoErr := os.stat(file, context.temp_allocator)
 		testing.expect_value(t, infoErr, nil)
@@ -174,7 +171,7 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 	defer KeyBackupContents_deinit(&opened)
 	testing.expect_value(
 		t,
-		keyBackupReadFile(file, TEST_PASSPHRASE, &opened),
+		keyBackupReadFile(file, KEY_BACKUP_TEST_PASSPHRASE, &opened),
 		KeyBackupError.None,
 	)
 	next, err := keyBackupInstall(&opened, fresh, freshDir)
@@ -213,14 +210,14 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 		testing.expect_value(t, other.name, "Never joined")
 		testing.expect_value(t, other.pinned_server_public_key, "")
 	}
-	pin, chains := testStoredPin(t, freshDir, next.servers[0])
-	expected, _ := testStoredPin(t, aliceDir, alice.servers[0])
+	pin, chains := keyBackupTestStoredPin(t, freshDir, next.servers[0])
+	expected, _ := keyBackupTestStoredPin(t, aliceDir, alice.servers[0])
 	testing.expect_value(t, pin, expected)
 	testing.expect(t, pin.verified, "expected the contact still verified")
 	testing.expect_value(t, chains, 0)
 	testing.expect(
 		t,
-		slice.equal(testNames(freshDir), []string{"config.json", KEY_STORE_DIR_NAME}),
+		slice.equal(keyBackupTestNames(freshDir), []string{"config.json", KEY_STORE_DIR_NAME}),
 		"expected no staging directory left",
 	)
 
@@ -242,7 +239,7 @@ testLoadConfigFrom :: proc(profileDir: string) -> Config {
 	home := strings.concatenate({profileDir, "_home"}, context.temp_allocator)
 	if !os.exists(home) {
 		assert(os.make_directory(home) == nil, "expected a config home")
-		linked := os.symlink(profileDir, testJoin(home, "haychat"))
+		linked := os.symlink(profileDir, keyBackupTestJoin(home, "haychat"))
 		assert(linked == nil, "expected the profile linked into the config home")
 	}
 	configTestSetEnv("XDG_CONFIG_HOME", home)
@@ -257,10 +254,10 @@ testLoadConfigFrom :: proc(profileDir: string) -> Config {
 testKeyBackupCollectStores :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc84_collect")
 	defer configTestRemovePathIfExists(root)
-	dir := testJoin(root, "alice")
-	config := testProfile(dir, "Alice", "home server")
+	dir := keyBackupTestJoin(root, "alice")
+	config := keyBackupTestProfile(dir, "Alice", "home server")
 	defer Config_deinit(&config)
-	keyStoreDir := testJoin(dir, KEY_STORE_DIR_NAME)
+	keyStoreDir := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
 	server := config.servers[0]
 	serverKey, _ := common.identityPublicKeyFromHex(server.pinned_server_public_key)
 
@@ -279,7 +276,7 @@ testKeyBackupCollectStores :: proc(t: ^testing.T) {
 	saved, _ := KeyStore_save(&removed)
 	assert(saved, "expected the removed server's store saved")
 	// None of ours.
-	_ = os.write_entire_file(testJoin(keyStoreDir, "notes.txt"), "x")
+	_ = os.write_entire_file(keyBackupTestJoin(keyStoreDir, "notes.txt"), "x")
 
 	contents: KeyBackupContents
 	err, _ := keyBackupCollect(&contents, config, {&inMemory}, keyStoreDir)
@@ -291,6 +288,21 @@ testKeyBackupCollectStores :: proc(t: ^testing.T) {
 		testing.expect(t, KeyStore_conversationEncrypted(contents.stores[1], 4))
 	}
 	testing.expect_value(t, len(inMemory.roomChains), 1)
+	KeyBackupContents_deinit(&contents)
+
+	// The same server twice in the list, under two addresses: two stores in memory, of which
+	// each save replaces the one file. The backup takes what the next start would load.
+	twin := keyStoreLoad(
+		keyStorePath(keyStoreDir, server.pinned_server_fingerprint),
+		serverKey,
+	)
+	defer KeyStore_deinit(&twin)
+	err, _ = keyBackupCollect(&contents, config, {&inMemory, &twin}, keyStoreDir)
+	testing.expect_value(t, err, KeyBackupError.None)
+	if testing.expect_value(t, len(contents.stores), 2) {
+		sealed := contents.stores[0].serverPublicKey == serverKey ? 0 : 1
+		testing.expect_value(t, len(contents.stores[sealed].pins), 1)
+	}
 	KeyBackupContents_deinit(&contents)
 
 	damaged := keyStorePath(keyStoreDir, removedFingerprint)
@@ -314,19 +326,19 @@ testKeyBackupCollectStores :: proc(t: ^testing.T) {
 testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc84_cut_off")
 	defer configTestRemovePathIfExists(root)
-	aliceDir := testJoin(root, "alice")
-	alice := testProfile(aliceDir, "Alice", "home server")
+	aliceDir := keyBackupTestJoin(root, "alice")
+	alice := keyBackupTestProfile(aliceDir, "Alice", "home server")
 	defer Config_deinit(&alice)
-	file := testJoin(root, "alice.hckeys")
-	testExport(alice, aliceDir, file)
+	file := keyBackupTestJoin(root, "alice.hckeys")
+	keyBackupTestExport(alice, aliceDir, file)
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
 	testing.expect_value(
 		t,
-		keyBackupReadFile(file, TEST_PASSPHRASE, &contents),
+		keyBackupReadFile(file, KEY_BACKUP_TEST_PASSPHRASE, &contents),
 		KeyBackupError.None,
 	)
-	alicePin, _ := testStoredPin(t, aliceDir, alice.servers[0])
+	alicePin, _ := keyBackupTestStoredPin(t, aliceDir, alice.servers[0])
 
 	Cut :: enum {
 		StagingStarted, // some of the stores are written
@@ -339,16 +351,16 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 	for cut in Cut {
 		// The same server key as Alice's: the old store has the restored one's file name, the
 		// worst case for a mix-up.
-		dir := testJoin(root, fmt.tprintf("bob%d", int(cut)))
-		bob := testProfile(dir, "Bob", "home server")
+		dir := keyBackupTestJoin(root, fmt.tprintf("bob%d", int(cut)))
+		bob := keyBackupTestProfile(dir, "Bob", "home server")
 		defer Config_deinit(&bob)
-		bobPin, _ := testStoredPin(t, dir, bob.servers[0])
-		oldConfig := testReadFile(testJoin(dir, "config.json"))
+		bobPin, _ := keyBackupTestStoredPin(t, dir, bob.servers[0])
+		oldConfig := keyBackupTestReadFile(keyBackupTestJoin(dir, "config.json"))
 
 		next, makeErr := keyBackupMakeConfig(&contents, bob)
 		defer Config_deinit(&next)
 		testing.expect_value(t, makeErr, KeyBackupError.None)
-		staging := testJoin(
+		staging := keyBackupTestJoin(
 			dir,
 			strings.concatenate(
 				{KEY_BACKUP_STAGING_PREFIX, next.device_id},
@@ -357,7 +369,7 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 		)
 		if cut == .StagingStarted {
 			assert(os.make_directory(staging) == nil, "expected a staging directory")
-			_ = os.write_entire_file(testJoin(staging, "half.json.tmp"), "{")
+			_ = os.write_entire_file(keyBackupTestJoin(staging, "half.json.tmp"), "{")
 		} else {
 			testing.expect_value(
 				t,
@@ -366,10 +378,10 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 			)
 		}
 		if cut == .ConfigTemporary {
-			_ = os.write_entire_file(testJoin(dir, "config.json.tmp"), "{\"private")
+			_ = os.write_entire_file(keyBackupTestJoin(dir, "config.json.tmp"), "{\"private")
 		}
 		if cut >= .ConfigWritten {
-			assert(writeConfigFile(testJoin(dir, "config.json"), next, {.Flush}), "config")
+			assert(writeConfigFile(keyBackupTestJoin(dir, "config.json"), next, {.Flush}), "config")
 			// Until the stores have moved, a client would use the staged ones.
 			keyStoreDir := keyStoreDirForProfile(dir, next.device_id)
 			defer delete(keyStoreDir)
@@ -377,26 +389,26 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 		}
 		if cut >= .OldStoresRetired {
 			err := os.rename(
-				testJoin(dir, KEY_STORE_DIR_NAME),
-				testJoin(dir, KEY_BACKUP_RETIRED_DIR_NAME),
+				keyBackupTestJoin(dir, KEY_STORE_DIR_NAME),
+				keyBackupTestJoin(dir, KEY_BACKUP_RETIRED_DIR_NAME),
 			)
 			assert(err == nil, "expected the old stores moved away")
 		}
 		if cut >= .StoresMovedIn {
-			err := os.rename(staging, testJoin(dir, KEY_STORE_DIR_NAME))
+			err := os.rename(staging, keyBackupTestJoin(dir, KEY_STORE_DIR_NAME))
 			assert(err == nil, "expected the restored stores moved in")
 		}
 
 		// The next start.
 		loaded := testLoadConfigFrom(dir)
 		defer Config_deinit(&loaded)
-		pin, _ := testStoredPin(t, dir, loaded.servers[0])
+		pin, _ := keyBackupTestStoredPin(t, dir, loaded.servers[0])
 		if cut < .ConfigWritten {
 			testing.expectf(t, loaded.private_key == bob.private_key, "%v: expected Bob", cut)
 			testing.expectf(t, pin == bobPin, "%v: expected Bob's contact", cut)
 			testing.expectf(
 				t,
-				slice.equal(testReadFile(testJoin(dir, "config.json")), oldConfig),
+				slice.equal(keyBackupTestReadFile(keyBackupTestJoin(dir, "config.json")), oldConfig),
 				"%v: expected the old config byte for byte",
 				cut,
 			)
@@ -404,7 +416,7 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 			testing.expectf(t, loaded.private_key == alice.private_key, "%v: expected Alice", cut)
 			testing.expectf(t, pin == alicePin, "%v: expected Alice's contact", cut)
 		}
-		for name in testNames(dir) {
+		for name in keyBackupTestNames(dir) {
 			testing.expectf(
 				t,
 				name == "config.json" || name == "config.json.tmp" || name == KEY_STORE_DIR_NAME,
@@ -415,7 +427,7 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 		}
 		keyStoreDir := keyStoreDirForProfile(dir, loaded.device_id)
 		defer delete(keyStoreDir)
-		testing.expect_value(t, keyStoreDir, testJoin(dir, KEY_STORE_DIR_NAME))
+		testing.expect_value(t, keyStoreDir, keyBackupTestJoin(dir, KEY_STORE_DIR_NAME))
 	}
 }
 
@@ -425,40 +437,40 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 testKeyBackupInstallFailure :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc84_failure")
 	defer configTestRemovePathIfExists(root)
-	dir := testJoin(root, "bob")
-	bob := testProfile(dir, "Bob", "home server")
+	dir := keyBackupTestJoin(root, "bob")
+	bob := keyBackupTestProfile(dir, "Bob", "home server")
 	defer Config_deinit(&bob)
 	contents := testKeyBackupContents()
 	defer KeyBackupContents_deinit(&contents)
-	configBefore := testReadFile(testJoin(dir, "config.json"))
-	pinBefore, chainsBefore := testStoredPin(t, dir, bob.servers[0])
+	configBefore := keyBackupTestReadFile(keyBackupTestJoin(dir, "config.json"))
+	pinBefore, chainsBefore := keyBackupTestStoredPin(t, dir, bob.servers[0])
 
 	// A directory where the temporary file goes: the write fails.
-	blocker := testJoin(dir, "config.json.tmp")
+	blocker := keyBackupTestJoin(dir, "config.json.tmp")
 	assert(os.make_directory(blocker) == nil, "expected the blocker")
-	assert(os.write_entire_file(testJoin(blocker, "x"), "x") == nil, "expected it filled")
+	assert(os.write_entire_file(keyBackupTestJoin(blocker, "x"), "x") == nil, "expected it filled")
 	next, err := keyBackupInstall(&contents, bob, dir)
 	testing.expect_value(t, err, KeyBackupError.ProfileWriteFailed)
 	testing.expect_value(t, next.private_key, "")
 	configTestRemovePathIfExists(blocker)
 	testing.expect(
 		t,
-		slice.equal(testNames(dir), []string{"config.json", KEY_STORE_DIR_NAME}),
+		slice.equal(keyBackupTestNames(dir), []string{"config.json", KEY_STORE_DIR_NAME}),
 		"expected no staging directory left",
 	)
 	testing.expect(
 		t,
-		slice.equal(testReadFile(testJoin(dir, "config.json")), configBefore),
+		slice.equal(keyBackupTestReadFile(keyBackupTestJoin(dir, "config.json")), configBefore),
 		"expected the old config byte for byte",
 	)
-	pinAfter, chainsAfter := testStoredPin(t, dir, bob.servers[0])
+	pinAfter, chainsAfter := keyBackupTestStoredPin(t, dir, bob.servers[0])
 	testing.expect_value(t, pinAfter, pinBefore)
 	testing.expect_value(t, chainsAfter, chainsBefore)
 
 	// No directory to stage the stores in.
-	next, err = keyBackupInstall(&contents, bob, testJoin(root, "missing"))
+	next, err = keyBackupInstall(&contents, bob, keyBackupTestJoin(root, "missing"))
 	testing.expect_value(t, err, KeyBackupError.ProfileWriteFailed)
-	testing.expect(t, !os.exists(testJoin(root, "missing")), "expected nothing created")
+	testing.expect(t, !os.exists(keyBackupTestJoin(root, "missing")), "expected nothing created")
 }
 
 // A failed export leaves the backup that was there.
@@ -468,56 +480,66 @@ testKeyBackupExportFailure :: proc(t: ^testing.T) {
 	defer configTestRemovePathIfExists(root)
 	contents := testKeyBackupContents()
 	defer KeyBackupContents_deinit(&contents)
-	path := testJoin(root, "old.hckeys")
+	path := keyBackupTestJoin(root, "old.hckeys")
 	assert(os.write_entire_file(path, "the old backup") == nil, "expected the old file")
-	blocker := testJoin(root, "old.hckeys.tmp")
+	blocker := keyBackupTestJoin(root, "old.hckeys.tmp")
 	assert(os.make_directory(blocker) == nil, "expected the blocker")
 	testing.expect_value(
 		t,
-		keyBackupWriteFile(&contents, TEST_PASSPHRASE, TEST_PARAMETERS, path),
+		keyBackupWriteFile(
+			&contents,
+			KEY_BACKUP_TEST_PASSPHRASE,
+			KEY_BACKUP_TEST_PARAMETERS,
+			path,
+		),
 		KeyBackupError.WriteFailed,
 	)
-	testing.expect_value(t, string(testReadFile(path)), "the old backup")
+	testing.expect_value(t, string(keyBackupTestReadFile(path)), "the old backup")
 	testing.expect_value(
 		t,
-		keyBackupWriteFile(&contents, "too short", TEST_PARAMETERS, path),
+		keyBackupWriteFile(&contents, "too short", KEY_BACKUP_TEST_PARAMETERS, path),
 		KeyBackupError.PassphraseTooShort,
 	)
 	testing.expect_value(
 		t,
-		keyBackupWriteFile(&contents, TEST_PASSPHRASE, TEST_PARAMETERS, root),
+		keyBackupWriteFile(&contents, KEY_BACKUP_TEST_PASSPHRASE, KEY_BACKUP_TEST_PARAMETERS, root),
 		KeyBackupError.WriteFailed,
 	)
 	configTestRemovePathIfExists(blocker)
 	testing.expect_value(
 		t,
-		keyBackupWriteFile(&contents, TEST_PASSPHRASE, TEST_PARAMETERS, path),
+		keyBackupWriteFile(
+			&contents,
+			KEY_BACKUP_TEST_PASSPHRASE,
+			KEY_BACKUP_TEST_PARAMETERS,
+			path,
+		),
 		KeyBackupError.None,
 	)
-	testing.expect_value(t, len(testNames(root)), 1)
+	testing.expect_value(t, len(keyBackupTestNames(root)), 1)
 }
 
 @(test)
 testKeyBackupExportPath :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc84_export_path")
 	defer configTestRemovePathIfExists(root)
-	profile := testJoin(root, "haychat")
-	sibling := testJoin(root, "haychat-backups")
-	for dir in ([]string{profile, testJoin(profile, "keys"), sibling}) {
+	profile := keyBackupTestJoin(root, "haychat")
+	sibling := keyBackupTestJoin(root, "haychat-backups")
+	for dir in ([]string{profile, keyBackupTestJoin(profile, "keys"), sibling}) {
 		assert(os.make_directory(dir) == nil, "expected a directory")
 	}
 	for path in ([]string {
-			testJoin(profile, "config.json"),
-			testJoin(profile, "backup.hckeys"),
-			testJoin(profile, "keys", "backup.hckeys"),
+			keyBackupTestJoin(profile, "config.json"),
+			keyBackupTestJoin(profile, "backup.hckeys"),
+			keyBackupTestJoin(profile, "keys", "backup.hckeys"),
 			strings.concatenate({sibling, "/../haychat/config.json"}, context.temp_allocator),
 		}) {
 		testing.expectf(t, !keyBackupExportPathIsAllowed(path, profile), "%s", path)
 	}
 	for path in ([]string {
-			testJoin(root, "backup.hckeys"),
-			testJoin(sibling, "backup.hckeys"),
-			testJoin(root, "missing", "backup.hckeys"),
+			keyBackupTestJoin(root, "backup.hckeys"),
+			keyBackupTestJoin(sibling, "backup.hckeys"),
+			keyBackupTestJoin(root, "missing", "backup.hckeys"),
 			"/backup.hckeys",
 		}) {
 		testing.expectf(t, keyBackupExportPathIsAllowed(path, profile), "%s", path)
@@ -532,18 +554,19 @@ testKeyBackupReadFileBounds :: proc(t: ^testing.T) {
 	defer configTestRemovePathIfExists(root)
 	contents: KeyBackupContents
 	read :: proc(path: string, contents: ^KeyBackupContents) -> KeyBackupError {
-		return keyBackupReadFile(path, TEST_PASSPHRASE, contents)
+		return keyBackupReadFile(path, KEY_BACKUP_TEST_PASSPHRASE, contents)
 	}
-	testing.expect_value(t, read(testJoin(root, "missing"), &contents), KeyBackupError.ReadFailed)
+	missing := keyBackupTestJoin(root, "missing")
+	testing.expect_value(t, read(missing, &contents), KeyBackupError.ReadFailed)
 	testing.expect_value(t, read(root, &contents), KeyBackupError.ReadFailed)
 	when ODIN_OS == .Linux {
 		testing.expect_value(t, read("/dev/zero", &contents), KeyBackupError.ReadFailed)
 	}
-	empty := testJoin(root, "empty")
+	empty := keyBackupTestJoin(root, "empty")
 	assert(os.write_entire_file(empty, "") == nil, "expected an empty file")
 	testing.expect_value(t, read(empty, &contents), KeyBackupError.NotABackup)
 	// Sparse, so it costs nothing to make; it must not be read either.
-	large := testJoin(root, "large")
+	large := keyBackupTestJoin(root, "large")
 	file, openErr := os.open(large, {.Write, .Create})
 	assert(openErr == nil, "expected the large file")
 	assert(os.truncate(file, KEY_BACKUP_FILE_MAX_BYTES + 1) == nil, "expected it grown")
@@ -641,11 +664,11 @@ testKeyBackupProfileIsUsed :: proc(t: ^testing.T) {
 	defer configTestRemovePathIfExists(root)
 	config := testConfigWithServers({Server{id = 1, name = "New", host = "new", port = 1}})
 	defer Config_deinit(&config)
-	keys := testJoin(root, "keys")
+	keys := keyBackupTestJoin(root, "keys")
 	testing.expect(t, !keyBackupProfileIsUsed(config, keys), "expected a new profile unused")
 	assert(os.make_directory(keys) == nil, "expected a directory")
 	testing.expect(t, !keyBackupProfileIsUsed(config, keys), "expected no stores unused")
-	assert(os.write_entire_file(testJoin(keys, "a.json"), "{}") == nil, "expected a store")
+	assert(os.write_entire_file(keyBackupTestJoin(keys, "a.json"), "{}") == nil, "expected a store")
 	testing.expect(t, keyBackupProfileIsUsed(config, keys), "expected a key store to count")
 }
 
@@ -723,10 +746,10 @@ KeyBackupSecretRecorder_deinit :: proc(recorder: ^KeyBackupSecretRecorder) {
 testKeyBackupWipes :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc84_wipe")
 	defer configTestRemovePathIfExists(root)
-	aliceDir, bobDir := testJoin(root, "alice"), testJoin(root, "bob")
-	alice := testProfile(aliceDir, "Alice", "home server")
+	aliceDir, bobDir := keyBackupTestJoin(root, "alice"), keyBackupTestJoin(root, "bob")
+	alice := keyBackupTestProfile(aliceDir, "Alice", "home server")
 	defer Config_deinit(&alice)
-	bob := testProfile(bobDir, "Bob", "home server")
+	bob := keyBackupTestProfile(bobDir, "Bob", "home server")
 	defer Config_deinit(&bob)
 	recorder := KeyBackupSecretRecorder {
 		backing = context.allocator,
@@ -742,7 +765,7 @@ testKeyBackupWipes :: proc(t: ^testing.T) {
 	passphrase := strings.clone("the one and only passphrase")
 	append(&recorder.secrets, passphrase)
 
-	file := testJoin(root, "alice.hckeys")
+	file := keyBackupTestJoin(root, "alice.hckeys")
 	{
 		context.allocator = KeyBackupSecretRecorder_allocator(&recorder)
 		contents: KeyBackupContents
@@ -750,12 +773,12 @@ testKeyBackupWipes :: proc(t: ^testing.T) {
 			&contents,
 			alice,
 			nil,
-			testJoin(aliceDir, KEY_STORE_DIR_NAME),
+			keyBackupTestJoin(aliceDir, KEY_STORE_DIR_NAME),
 		)
 		testing.expect_value(t, collectErr, KeyBackupError.None)
 		testing.expect_value(
 			t,
-			keyBackupWriteFile(&contents, passphrase, TEST_PARAMETERS, file),
+			keyBackupWriteFile(&contents, passphrase, KEY_BACKUP_TEST_PARAMETERS, file),
 			KeyBackupError.None,
 		)
 		KeyBackupContents_deinit(&contents)

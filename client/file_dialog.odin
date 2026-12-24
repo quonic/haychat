@@ -2,14 +2,15 @@ package client
 
 // Native file dialogs for attachments (attachments plan F4): the composer's paperclip opens
 // SDL_ShowOpenFileDialog (several files at once) and a file card's Save… opens
-// SDL_ShowSaveFileDialog. SDL may call a dialog's callback on another thread, so the callback
+// SDL_ShowSaveFileDialog. Key backups (#84) use the same two for one file. SDL may call a dialog's callback on another thread, so the callback
 // only copies the chosen paths into its slot of a FileDialogQueue under the queue's mutex and
 // wakes the UI loop; the loop takes the answers (State_pollFileDialogs) and only then touches
 // State. Nothing here runs a file or reads one.
 //
 // Automation (ui-script) cannot drive a native dialog, so it goes around it: `attach-file PATH`
-// queues a path as if it was picked for the composer on screen (FileDialogQueue_pushPicked),
-// and `save-path PATH` answers the next Save… with PATH instead of opening the dialog
+// queues a path as if it was picked for the composer on screen (FileDialogQueue_pushPicked), or
+// for Settings → Keys while that is shown, and `save-path PATH` answers the next Save… or
+// Export… with PATH instead of opening the dialog
 // (FileDialogQueue_setNextSavePath).
 //
 // The queue is heap allocated and owned by State (State.fileDialogs). A dialog still open when
@@ -29,6 +30,8 @@ FILE_DIALOG_SLOTS :: 4
 FileDialogKind :: enum u8 {
 	Open, // paths to attach to the composer of target
 	Save, // where to save file target.index of message target.messageID
+	OpenKeyBackup, // the key backup to restore from (key_backup_state.odin)
+	SaveKeyBackup, // where to write a key backup
 }
 
 // What a dialog's answer is for. current (automation only) means the composer shown when the
@@ -253,32 +256,34 @@ fileDialogClaimSlot :: proc(
 
 FILE_DIALOG_BUSY_MESSAGE :: "Close the other file dialogs first"
 
-// Opens the native open dialog for target's composer (several files may be picked). Returns
-// why it could not open (static), or "".
+// Opens the native open dialog for target's composer (several files may be picked), or for a
+// key backup (one). Returns why it could not open (static), or "".
 fileDialogShowOpen :: proc(
 	queue: ^FileDialogQueue,
 	window: ^SDL.Window,
 	target: FileDialogTarget,
+	kind := FileDialogKind.Open,
 ) -> string {
-	slot := fileDialogClaimSlot(queue, .Open, target)
+	slot := fileDialogClaimSlot(queue, kind, target)
 	if slot == nil {
 		return FILE_DIALOG_BUSY_MESSAGE
 	}
 	// The slot is claimed before SDL is called and the mutex is not held: some backends call
 	// back before returning.
-	SDL.ShowOpenFileDialog(fileDialogCallback, slot, window, nil, 0, nil, true)
+	SDL.ShowOpenFileDialog(fileDialogCallback, slot, window, nil, 0, nil, kind == .Open)
 	return ""
 }
 
-// Opens the native save dialog for file target.index of message target.messageID, starting at
-// suggestedName in the user's Downloads folder. Returns why it could not open (static), or "".
+// Opens the native save dialog for file target.index of message target.messageID, or for a key
+// backup, starting at suggestedName in the user's Downloads folder. Returns why it could not open (static), or "".
 fileDialogShowSave :: proc(
 	queue: ^FileDialogQueue,
 	window: ^SDL.Window,
 	target: FileDialogTarget,
 	suggestedName: string,
+	kind := FileDialogKind.Save,
 ) -> string {
-	slot := fileDialogClaimSlot(queue, .Save, target)
+	slot := fileDialogClaimSlot(queue, kind, target)
 	if slot == nil {
 		return FILE_DIALOG_BUSY_MESSAGE
 	}

@@ -130,6 +130,11 @@ State :: struct {
 	keyStoreDir:                    string,
 	// The Verify encryption… dialog (e2ee_view_model.odin).
 	verifyDialog:                   VerifyDialogState,
+	// Settings → Keys (#84, key_backup_state.odin): the export and import forms, their
+	// passphrases, the running key derivation and an opened backup that waits for its
+	// confirmation. An import builds State again: a new field that belongs to the process
+	// rather than to the account is carried over in State_replaceProfile.
+	keyBackup:                      KeyBackupForm,
 	// Encrypted direct messages (direct_messages_e2ee.odin): changes the headless harness
 	// prints after the event that caused them, recorded only while recordDirectNotes is set.
 	recordDirectNotes:              bool,
@@ -296,6 +301,7 @@ State_deinit :: proc(state: ^State) {
 	State_voiceShutdown(state)
 	State_stopTransfers(state)
 	ClientNetworkWorker_stop(state.networkWorker)
+	KeyBackupForm_deinit(&state.keyBackup)
 	State_attachmentUIDeinit(state)
 	State_messageEditUIDeinit(state)
 	State_attachmentsDeinit(state)
@@ -348,7 +354,9 @@ init :: proc(
 	defer Config_deinit(&config)
 	init_state = State_initFromConfig(config)
 	init_state.persistConfig = true
-	init_state.keyStoreDir = keyStoreDefaultDir()
+	profileDir := getConfigDir()
+	defer delete(profileDir)
+	init_state.keyStoreDir = keyStoreDirForProfile(profileDir, config.device_id)
 	// Connecting happens on the worker, so this returns at once and the window can show the
 	// connection status while it runs.
 	State_startNetwork(&init_state, onEventQueued, onEventQueuedData)

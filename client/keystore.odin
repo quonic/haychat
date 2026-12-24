@@ -437,20 +437,6 @@ keyStoreFingerprintIsValid :: proc(fingerprint: string) -> bool {
 	return true
 }
 
-// The key store directory next to config.json. The caller frees it.
-keyStoreDefaultDir :: proc() -> string {
-	configDir := getConfigDir()
-	defer delete(configDir)
-	if len(configDir) == 0 {
-		return ""
-	}
-	when ODIN_OS == .Windows {
-		return strings.concatenate({configDir, "\\", KEY_STORE_DIR_NAME})
-	} else {
-		return strings.concatenate({configDir, "/", KEY_STORE_DIR_NAME})
-	}
-}
-
 // Parses a file's contents into a store for serverPublicKey. A problem makes the store
 // read-only with loadError set; whatever validated is still used.
 keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes) -> KeyStore {

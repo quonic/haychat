@@ -4,6 +4,7 @@ import "../common"
 import "core:crypto"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:time"
 
@@ -127,8 +128,8 @@ keyBackupCollectInto :: proc(
 		append(&contents.servers, entry)
 	}
 
-	for store in loaded {
-		if !store.loaded {
+	for store, index in loaded {
+		if !store.loaded || keyBackupStoreIsShared(loaded, index) {
 			continue
 		}
 		if !store.writable {
@@ -163,6 +164,21 @@ keyBackupCollectInto :: proc(
 		append(&contents.stores, store)
 	}
 	return .None, ""
+}
+
+// Whether another loaded store has the same server key, because the list has the same server
+// under two addresses. Each writes the one file when it changes, so what the next start would
+// load, and the backup takes, is the file.
+@(private = "file")
+keyBackupStoreIsShared :: proc(loaded: []^KeyStore, index: int) -> bool {
+	for other, otherIndex in loaded {
+		if otherIndex != index &&
+		   other.loaded &&
+		   other.serverPublicKey == loaded[index].serverPublicKey {
+			return true
+		}
+	}
+	return false
 }
 
 @(private = "file")
@@ -526,6 +542,28 @@ keyBackupProfileIsUsed :: proc(config: Config, keyStoreDir: string) -> bool {
 		}
 	}
 	return false
+}
+
+// How many key stores in keyStoreDir belong to none of the servers in listed (fingerprints):
+// servers that were removed from the list. The account on them still exists.
+keyBackupUnlistedStores :: proc(keyStoreDir: string, listed: []string) -> (count: int) {
+	if len(keyStoreDir) == 0 {
+		return 0
+	}
+	entries, readErr := os.read_all_directory_by_path(keyStoreDir, context.allocator)
+	if readErr != nil {
+		return 0
+	}
+	defer os.file_info_slice_delete(entries, context.allocator)
+	for entry in entries {
+		fingerprint := strings.trim_suffix(entry.name, ".json")
+		if len(fingerprint) != len(entry.name) &&
+		   keyStoreFingerprintIsValid(fingerprint) &&
+		   !slice.contains(listed, fingerprint) {
+			count += 1
+		}
+	}
+	return
 }
 
 // The backup's identity public key, for telling whether it is this profile's own account.
