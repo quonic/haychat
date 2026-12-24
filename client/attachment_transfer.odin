@@ -177,6 +177,9 @@ ClientTransfer :: struct {
 	serverID:     int,
 	path:         string, // owned: the source (upload) or the destination (download)
 	partPath:     string, // owned: OUT.part (download)
+	// This download made the file at partPath and has not renamed it yet. Only then may it
+	// delete it: otherwise the file is someone else's, or another download's.
+	ownsPart:     bool,
 	blobId:       common.AttachmentBlobID,
 	hasBlobId:    bool,
 	requestId:    u32,
@@ -207,6 +210,10 @@ ClientTransfer :: struct {
 	opener:        common.AttachmentOpener,
 	openerBuffer:  []u8,
 	written:       u64,
+	// A download the server was asked for in session generation and has not answered yet. It
+	// stays set when the download ends here meanwhile: the answer still comes
+	// (clientTransferUnansweredDownload).
+	unanswered:    bool,
 	// F4: an upload cancelled before the server named its blob. Its Ready, if one still
 	// comes, is answered with a cancel, so the server does not keep the upload open.
 	cancelled:     bool,
@@ -687,7 +694,8 @@ clientTransferClose :: proc(transfer: ^ClientTransfer, discardPart := false) {
 		os.close(transfer.file)
 		transfer.file = nil
 	}
-	if discardPart && len(transfer.partPath) > 0 && transfer.direction == .Download {
+	if discardPart && transfer.ownsPart {
+		transfer.ownsPart = false
 		_ = os.remove(transfer.partPath)
 	}
 }
@@ -750,6 +758,24 @@ clientTransferFail :: proc(
 	}
 }
 
+// Fails a download this client cannot go on with while the server still sends it, and cancels it
+// there: the server otherwise waits for acknowledgements until the session ends, and meanwhile
+// keeps one of the session's downloads taken and refuses the blob.
+@(private = "file")
+clientTransferGiveUp :: proc(
+	worker: ^ClientTransferWorker,
+	transfer: ^ClientTransfer,
+	message: string,
+) {
+	clientTransferFail(worker, transfer, message)
+	_, _ = clientTransferSendControl(
+		worker,
+		transfer.serverID,
+		.ClientAttachmentCancel,
+		common.ClientAttachmentCancelPayload{blobId = transfer.blobId},
+	)
+}
+
 // A transfer the command or packet names, newest first.
 @(private = "file")
 clientTransferFind :: proc(
@@ -769,6 +795,48 @@ clientTransferFind :: proc(
 		}
 	}
 	return nil
+}
+
+// The download of blobId whose request the server has not answered yet in this session, also
+// when it has ended here meanwhile. The server checks a request before it opens the download, so
+// until then a cancel may find nothing to stop, and a second request may be refused as a double:
+// nothing is sent for the blob before the answer. A begin nobody waits for is cancelled then, and
+// a new download of the blob takes the request over.
+@(private = "file")
+clientTransferUnansweredDownload :: proc(
+	worker: ^ClientTransferWorker,
+	serverID: int,
+	blobId: common.AttachmentBlobID,
+) -> ^ClientTransfer {
+	ClientNetworkWorker_lock(worker.network)
+	defer ClientNetworkWorker_unlock(worker.network)
+	transport := clientTransferTransport(worker, serverID)
+	if transport == nil || !ClientServerTransport_isConnected(transport) {
+		return nil
+	}
+	for transfer in worker.transfers {
+		if transfer.unanswered &&
+		   transfer.serverID == serverID &&
+		   transfer.blobId == blobId &&
+		   transfer.generation == transport.sessionGeneration {
+			return transfer
+		}
+	}
+	return nil
+}
+
+// The server answered the request for blobId, with a begin or a refusal.
+@(private = "file")
+clientTransferDownloadAnswered :: proc(
+	worker: ^ClientTransferWorker,
+	serverID: int,
+	blobId: common.AttachmentBlobID,
+) {
+	for transfer in worker.transfers {
+		if transfer.serverID == serverID && transfer.blobId == blobId {
+			transfer.unanswered = false
+		}
+	}
 }
 
 @(private = "file")
@@ -926,15 +994,16 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			)
 			return
 		}
+		// What the resume's own error events carry: its ID, which its caller waits for.
+		refused := transfer^
+		refused.id = command.id
 		if transfer.state != .Finished || !transfer.failed {
-			fake := transfer^
-			fake.id = command.id
-			clientTransferEmit(worker, &fake, .Error, "the upload is not stopped")
+			clientTransferEmit(worker, &refused, .Error, "the upload is not stopped")
 			return
 		}
 		file, err := os.open(transfer.path, {.Read})
 		if err != nil {
-			clientTransferEmit(worker, transfer, .Error, "cannot open the file again")
+			clientTransferEmit(worker, &refused, .Error, "cannot open the file again")
 			return
 		}
 		transfer.file = file
@@ -960,6 +1029,8 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 		}
 		transfer.generation = generation
 	case .Download:
+		// Looked up before this one joins the list, which it would find.
+		active := clientTransferFind(worker, command.serverID, command.blobId, .Download, true)
 		transfer := new(ClientTransfer)
 		transfer^ = ClientTransfer {
 			id        = command.id,
@@ -973,9 +1044,27 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			expect    = command.expect,
 		}
 		append(&worker.transfers, transfer)
-		if active := clientTransferFind(worker, command.serverID, command.blobId, .Download, true);
-		   active != nil && active != transfer {
+		if active != nil {
 			clientTransferFail(worker, transfer, "this blob is already downloading")
+			return
+		}
+		// Two downloads to one target would write into the same part file.
+		for other in worker.transfers {
+			if other != transfer &&
+			   other.direction == .Download &&
+			   other.state != .Finished &&
+			   other.path == transfer.path {
+				message := "another download is already saving to this file"
+				clientTransferFail(worker, transfer, message)
+				return
+			}
+		}
+		// Cancelled and asked for again before the server answered: its answer is this one's.
+		if earlier := clientTransferUnansweredDownload(worker, command.serverID, command.blobId);
+		   earlier != nil {
+			earlier.unanswered = false
+			transfer.unanswered = true
+			transfer.generation = earlier.generation
 			return
 		}
 		generation, sent := clientTransferSendControl(
@@ -989,17 +1078,23 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			return
 		}
 		transfer.generation = generation
+		transfer.unanswered = true
 	case .Cancel:
 		if command.transferID != 0 {
 			clientTransferCancelByID(worker, command.serverID, command.transferID)
 			return
 		}
-		_, _ = clientTransferSendControl(
-			worker,
-			command.serverID,
-			.ClientAttachmentCancel,
-			common.ClientAttachmentCancelPayload{blobId = command.blobId},
-		)
+		// Sent for a blob unknown here too: it may be an upload an earlier run of this client
+		// left. Not while the server owes the answer to a download of it: its begin is cancelled.
+		if clientTransferFind(worker, command.serverID, command.blobId, .Upload, true) != nil ||
+		   clientTransferUnansweredDownload(worker, command.serverID, command.blobId) == nil {
+			_, _ = clientTransferSendControl(
+				worker,
+				command.serverID,
+				.ClientAttachmentCancel,
+				common.ClientAttachmentCancelPayload{blobId = command.blobId},
+			)
+		}
 		for direction in ClientTransferDirection {
 			serverID := command.serverID
 			if transfer := clientTransferFind(worker, serverID, command.blobId, direction, true);
@@ -1025,7 +1120,8 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 }
 
 // Cancel by local transfer ID: the server is told when it named the blob already; an upload
-// still waiting for its Ready is marked so that Ready is answered with a cancel.
+// still waiting for its Ready is marked so that Ready is answered with a cancel, and so is a
+// download's begin (clientTransferUnansweredDownload).
 @(private = "file")
 clientTransferCancelByID :: proc(worker: ^ClientTransferWorker, serverID, transferID: int) {
 	for transfer in worker.transfers {
@@ -1034,7 +1130,7 @@ clientTransferCancelByID :: proc(worker: ^ClientTransferWorker, serverID, transf
 		   transfer.state == .Finished {
 			continue
 		}
-		if transfer.hasBlobId {
+		if transfer.hasBlobId && !transfer.unanswered {
 			_, _ = clientTransferSendControl(
 				worker,
 				serverID,
@@ -1157,12 +1253,23 @@ clientTransferHandleInbound :: proc(
 		clientTransferEmit(worker, transfer, .Done)
 		clientTransferWipeCrypto(transfer)
 	case .DownloadBegin:
+		clientTransferDownloadAnswered(worker, inbound.serverID, inbound.blobId)
 		transfer := clientTransferFind(worker, inbound.serverID, inbound.blobId, .Download, true)
-		if transfer == nil || transfer.state != .Beginning {
+		if transfer == nil {
+			// The download ended here before the server answered: now there is one to stop.
+			_, _ = clientTransferSendControl(
+				worker,
+				inbound.serverID,
+				.ClientAttachmentCancel,
+				common.ClientAttachmentCancelPayload{blobId = inbound.blobId},
+			)
+			return
+		}
+		if transfer.state != .Beginning {
 			return
 		}
 		if inbound.offset != 0 || inbound.size == 0 {
-			clientTransferFail(worker, transfer, "unexpected download start")
+			clientTransferGiveUp(worker, transfer, "unexpected download start")
 			return
 		}
 		transfer.fileSize = inbound.size
@@ -1170,7 +1277,7 @@ clientTransferHandleInbound :: proc(
 			// The message names the stored size; for an encrypted file the layout of the
 			// sealed size must give it too (AttachmentOpener_init).
 			if inbound.size != transfer.expect.storedSize {
-				clientTransferFail(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
+				clientTransferGiveUp(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
 				return
 			}
 			if transfer.expect.encrypted {
@@ -1182,7 +1289,7 @@ clientTransferHandleInbound :: proc(
 					transfer.openerBuffer,
 				)
 				if openerErr != .None {
-					clientTransferFail(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
+					clientTransferGiveUp(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
 					return
 				}
 				transfer.opener = opener
@@ -1191,7 +1298,7 @@ clientTransferHandleInbound :: proc(
 		}
 		file, err := os.open(transfer.partPath, {.Write, .Create, .Trunc}, os.perm(0o600))
 		if err != nil {
-			clientTransferFail(
+			clientTransferGiveUp(
 				worker,
 				transfer,
 				fmt.tprintf("cannot write %s: %v", transfer.partPath, err),
@@ -1199,6 +1306,7 @@ clientTransferHandleInbound :: proc(
 			return
 		}
 		transfer.file = file
+		transfer.ownsPart = true
 		transfer.size = inbound.size
 		transfer.done = 0
 		sha2.init_256(&transfer.hash)
@@ -1211,7 +1319,7 @@ clientTransferHandleInbound :: proc(
 		}
 		length := u64(len(inbound.data))
 		if inbound.offset != transfer.done || transfer.done + length > transfer.size {
-			clientTransferFail(worker, transfer, "the server sent an unexpected chunk")
+			clientTransferGiveUp(worker, transfer, "the server sent an unexpected chunk")
 			return
 		}
 		if transfer.expect.set && transfer.expect.encrypted {
@@ -1225,7 +1333,7 @@ clientTransferHandleInbound :: proc(
 					worker.openOutput,
 				)
 				if openErr != .None {
-					clientTransferFail(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
+					clientTransferGiveUp(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
 					return
 				}
 				if produced > 0 {
@@ -1236,7 +1344,7 @@ clientTransferHandleInbound :: proc(
 					)
 					crypto.zero_explicit(raw_data(worker.openOutput), produced)
 					if err != nil || n != produced {
-						clientTransferFail(worker, transfer, "cannot write the file")
+						clientTransferGiveUp(worker, transfer, "cannot write the file")
 						return
 					}
 					transfer.written += u64(produced)
@@ -1246,7 +1354,7 @@ clientTransferHandleInbound :: proc(
 		} else {
 			n, err := os.write_at(transfer.file, inbound.data, i64(inbound.offset))
 			if err != nil || n != len(inbound.data) {
-				clientTransferFail(worker, transfer, "cannot write the file")
+				clientTransferGiveUp(worker, transfer, "cannot write the file")
 				return
 			}
 			transfer.written += length
@@ -1276,6 +1384,7 @@ clientTransferHandleInbound :: proc(
 				clientTransferFail(worker, transfer, "cannot save the file")
 				return
 			}
+			transfer.ownsPart = false
 			transfer.state = .Finished
 			transfer.fileSize = transfer.written
 			clientTransferEmit(worker, transfer, .Done)
@@ -1284,6 +1393,9 @@ clientTransferHandleInbound :: proc(
 			clientTransferEmit(worker, transfer, .Progress)
 		}
 	case .Refused:
+		if inbound.requestId == 0 {
+			clientTransferDownloadAnswered(worker, inbound.serverID, inbound.blobId)
+		}
 		for transfer in worker.transfers {
 			if transfer.serverID != inbound.serverID || transfer.state == .Finished {
 				continue
@@ -1296,7 +1408,14 @@ clientTransferHandleInbound :: proc(
 			byBlob :=
 				inbound.requestId == 0 && transfer.hasBlobId && transfer.blobId == inbound.blobId
 			if byRequest || byBlob {
-				clientTransferFail(worker, transfer, inbound.message)
+				if transfer.state == .Receiving {
+					// The server ended this download, or it refused another request for the
+					// blob and still sends it. Which one, the refusal does not say, and a
+					// cancel of a download that has ended does nothing.
+					clientTransferGiveUp(worker, transfer, inbound.message)
+				} else {
+					clientTransferFail(worker, transfer, inbound.message)
+				}
 				return
 			}
 		}
