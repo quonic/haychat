@@ -950,6 +950,7 @@ e2eeKeyStateText :: proc(
 	name: string,
 	allocator := context.temp_allocator,
 ) -> string {
+	name := common.nameInText(name)
 	switch info.state {
 	case .Unknown:
 		return fmt.aprintf("Checking %s's encryption key…", name, allocator = allocator)

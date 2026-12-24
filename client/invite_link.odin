@@ -18,7 +18,7 @@ import "core:time"
 // the server and asks first (State.pendingLink, view_registration.odin), and only Join then
 // adds or matches the server entry, pins the key, and connects, for an invite with
 // ClientAuthRequestPayload.registering set and the code in the sign-up form. The user still
-// presses Sign up. A link's code is never logged (redactHaychatLink) or saved.
+// presses Sign up. A link's code is never logged (haychatLinkLogText) or saved.
 //
 // The invite outlives the transport (#108): State keeps it (LinkInvite, in memory only), so a
 // settings change that rebuilds the server's transport (a new display name, say) connects
@@ -32,12 +32,15 @@ import "core:time"
 // read, in the per-user runtime directory ($XDG_RUNTIME_DIR/haychat) or, without one, the
 // config directory (on Windows %APPDATA%\haychat), created new (O_CREAT|O_EXCL, so it never
 // follows a link someone planted) with mode 0600, and exits. The running instance reads it
-// within LINK_HANDOFF_POLL_MS, deletes it, and shows the confirmation. Never /tmp.
+// within LINK_HANDOFF_POLL_MS, deletes it, and shows the confirmation, or that the link cannot be
+// used: links come from web pages, so that is found out by the window and not before. Never /tmp.
 
 HAYCHAT_LINK_SCHEME :: "haychat://"
 HAYCHAT_LINK_JOIN_PATH :: "join"
 HAYCHAT_LINK_INVITE_PATH :: "invite"
 HAYCHAT_LINK_MAX_BYTES :: 512
+// Stands in for a link too long to hand on: it cannot be used either, for the same reason.
+HAYCHAT_LINK_UNUSABLE :: HAYCHAT_LINK_SCHEME + "#"
 HAYCHAT_LINK_HOST_MAX_BYTES :: 253
 LINK_HANDOFF_FILE :: "link-handoff"
 LINK_INSTANCE_FILE :: "instance"
@@ -262,21 +265,32 @@ parseHaychatLink :: proc(
 		.None
 }
 
-// The link for logs: an invite code is replaced by "<code>", so it never reaches a log.
-// Allocated with allocator.
-redactHaychatLink :: proc(url: string, allocator := context.temp_allocator) -> string {
-	marker := "/" + HAYCHAT_LINK_INVITE_PATH + "/"
-	lower := strings.to_lower(url, context.temp_allocator)
-	start := strings.index(lower, marker)
-	if start < 0 {
-		return strings.clone(url, allocator)
+// What a log may say of a link: of one that parses, its server and what it is for, from its parts;
+// of any other, haychatLinkRefusedText. Allocated with allocator.
+haychatLinkLogText :: proc(url: string, allocator := context.temp_allocator) -> string {
+	link, err := parseHaychatLink(url)
+	if err != .None {
+		return haychatLinkRefusedText(err, len(url), allocator)
 	}
-	codeStart := start + len(marker)
-	codeEnd := len(url)
-	if question := strings.index_byte(url[codeStart:], '?'); question >= 0 {
-		codeEnd = codeStart + question
-	}
-	return strings.concatenate({url[:codeStart], "<code>", url[codeEnd:]}, allocator)
+	defer HaychatLink_deinit(&link)
+	return fmt.aprintf(
+		strings.contains_rune(link.host, ':') ? "haychat://[%s]:%d/%s" : "haychat://%s:%d/%s",
+		link.host,
+		link.port,
+		link.kind == .Invite ? "invite/<code>" : "join",
+		allocator = allocator,
+	)
+}
+
+// What a log says of a link that did not parse: why, and how long it was. It does not get the
+// link, whose text comes from a web page: an invite code can be anywhere in it, and so can line
+// breaks and escape sequences. Allocated with allocator.
+haychatLinkRefusedText :: proc(
+	err: HaychatLinkError,
+	bytes: int,
+	allocator := context.temp_allocator,
+) -> string {
+	return fmt.aprintf("%v, %d bytes", err, bytes, allocator = allocator)
 }
 
 // ── Matching the link with the config ─────────────────────────────
@@ -353,7 +367,7 @@ State_openLink :: proc(state: ^State, url: string) {
 	if err != .None {
 		pending.error = strings.clone(haychatLinkErrorText(err))
 		pending.serverName = strings.clone("")
-		fmt.eprintln("[Info] Refused a haychat link:", redactHaychatLink(url))
+		fmt.eprintln("[Info] Refused a haychat link:", haychatLinkRefusedText(err, len(url)))
 		return
 	}
 	pending.link = link
@@ -367,7 +381,7 @@ State_openLink :: proc(state: ^State, url: string) {
 		pending.error = fmt.aprintf(
 			"This link names another key for %s than the one pinned for it. It was not " +
 			"followed. If the server was reinstalled, forget its key in Server settings first.",
-			pending.serverName,
+			common.nameInText(pending.serverName),
 		)
 	}
 }
@@ -644,6 +658,12 @@ readPrivateFileOnce :: proc(
 		return nil, false
 	}
 	return read, true
+}
+
+// What the running window gets for a link: the link itself, so that it can say what is wrong with
+// one it cannot use. The window reads no more than HAYCHAT_LINK_MAX_BYTES. Borrowed.
+linkForHandoff :: proc(url: string) -> string {
+	return len(url) > HAYCHAT_LINK_MAX_BYTES ? HAYCHAT_LINK_UNUSABLE : url
 }
 
 // The scheme handler's second process: hands the link to the running instance. Returns false

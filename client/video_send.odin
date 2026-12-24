@@ -27,6 +27,11 @@ package client
 // keyframe request, since viewers lost the frames in between. The key switches at the next frame
 // whenever the voice key changes (its generation's low byte is the frame's keyId).
 //
+// A frame larger than one may be is never sent (#351, VideoOversizeGate): the frames after it are
+// useless until a keyframe has gone out, so they are not sent either, and the encoder is asked
+// for a keyframe. The encoder makes nearly every frame small enough itself (client/vpx); what is
+// left is a wrapper library from before it did.
+//
 // frameNumber counts from 0 per run and never repeats, so (key, nonce) never repeats; the stream
 // ends itself (exhausted) before the number would wrap.
 
@@ -221,6 +226,72 @@ videoFrameFlags :: proc(frame: ^VideoEncodedFrame, sealed: bool) -> u8 {
 	return flags
 }
 
+// ── Frames that are too large ─────────────────────────────────────
+
+// While frames are too large, a keyframe is asked for at most this often: each is a whole
+// picture to encode, for a stream that shows nothing.
+VIDEO_OVERSIZE_KEYFRAME_MS :: 500
+// When nothing got through for this long, the user is told (State_videoTick).
+VIDEO_OVERSIZE_NOTICE_MS :: 3000
+
+// Decides what happens to each encoded frame around one that is too large (pure, encode thread).
+VideoOversizeGate :: struct {
+	// A frame that all later ones build on was not sent, and no keyframe has gone out since.
+	waiting:     bool,
+	sinceNS:     i64,
+	requested:   bool,
+	requestedNS: i64,
+	// Frames have been too large for VIDEO_OVERSIZE_NOTICE_MS, and nothing got through.
+	stuck:       bool,
+}
+
+VideoOversizeVerdict :: enum {
+	Send,
+	TooLarge,
+	// No viewer could decode it: it builds on a frame that was too large.
+	Undecodable,
+}
+
+// What to do with a frame of size bytes when limit are allowed.
+VideoOversizeGate_check :: proc(
+	gate: ^VideoOversizeGate,
+	size, limit: int,
+	keyframe: bool,
+	temporalID: int,
+	nowNS: i64,
+) -> VideoOversizeVerdict {
+	if size > limit {
+		// Only frames of its own layer or above build on one above the base layer, and those
+		// start over with the next period.
+		if !gate.waiting && temporalID == 0 {
+			gate.waiting = true
+			gate.sinceNS = nowNS
+		}
+		if gate.waiting && nowNS - gate.sinceNS >= VIDEO_OVERSIZE_NOTICE_MS * 1_000_000 {
+			gate.stuck = true
+		}
+		return .TooLarge
+	}
+	return gate.waiting && !keyframe ? .Undecodable : .Send
+}
+
+// Whether to ask the encoder for a keyframe now; true counts as having asked.
+VideoOversizeGate_takeRequest :: proc(gate: ^VideoOversizeGate, nowNS: i64) -> bool {
+	if !gate.waiting ||
+	   gate.requested && nowNS - gate.requestedNS < VIDEO_OVERSIZE_KEYFRAME_MS * 1_000_000 {
+		return false
+	}
+	gate.requested = true
+	gate.requestedNS = nowNS
+	return true
+}
+
+// A keyframe went out whole: viewers can follow again.
+VideoOversizeGate_keyframeSent :: proc(gate: ^VideoOversizeGate) {
+	gate.waiting = false
+	gate.stuck = false
+}
+
 // ── The stream sender ─────────────────────────────────────────────
 
 // Counters, written with relaxed atomics on the encode thread.
@@ -232,6 +303,7 @@ VideoStreamSendStats :: struct {
 	// Frames that did not go out whole.
 	framesNoKey:     u64, // an encrypted room without a send key
 	framesTooLarge:  u64, // larger than a frame may be
+	framesUndecodable: u64, // held back after one of those, until a keyframe goes out
 	framesSealFailed: u64,
 	framesNotJoined: u64, // the session left voice or reconnected
 	framesStopped:   u64, // the stream stopped while the frame was being paced
@@ -255,6 +327,9 @@ VideoStreamSender :: struct {
 	stopping:        bool,
 	// The frame number would wrap: the owner ends the stream.
 	exhausted:       bool,
+	// Frames have been too large to send for VIDEO_OVERSIZE_NOTICE_MS (atomic; State_videoTick
+	// tells the user).
+	tooDetailed:     bool,
 	// Tests and the harness (video-forge): this many next frames go out with a clear header
 	// field changed after sealing, so receivers in an encrypted room must fail to open them. In
 	// a plaintext room they claim to be sealed, so the relay must drop them (UnexpectedSeal).
@@ -267,6 +342,7 @@ VideoStreamSender :: struct {
 	sendKey:         VoiceEngineKey,
 	derived:         VideoDerivedKeys,
 	missedKey:       bool,
+	oversize:        VideoOversizeGate,
 	sealBuffer:      []u8,
 	plaintext:       [common.CLIENT_VIDEO_FRAGMENT_MAX_SIZE]u8,
 	datagram:        [common.VIDEO_DATAGRAM_MAX_SIZE]u8,
@@ -289,6 +365,10 @@ VideoStreamSender_stats :: proc(stream: ^VideoStreamSender) -> VideoStreamSendSt
 	stats.bytesSent = sync.atomic_load_explicit(&stream.stats.bytesSent, .Relaxed)
 	stats.framesNoKey = sync.atomic_load_explicit(&stream.stats.framesNoKey, .Relaxed)
 	stats.framesTooLarge = sync.atomic_load_explicit(&stream.stats.framesTooLarge, .Relaxed)
+	stats.framesUndecodable = sync.atomic_load_explicit(
+		&stream.stats.framesUndecodable,
+		.Relaxed,
+	)
 	stats.framesSealFailed = sync.atomic_load_explicit(&stream.stats.framesSealFailed, .Relaxed)
 	stats.framesNotJoined = sync.atomic_load_explicit(&stream.stats.framesNotJoined, .Relaxed)
 	stats.framesStopped = sync.atomic_load_explicit(&stream.stats.framesStopped, .Relaxed)
@@ -338,11 +418,6 @@ VideoStreamSender_seal :: proc(
 		// Viewers lost the frames without a key: the next frame starts them over.
 		stream.missedKey = false
 		VideoSender_requestKeyframe(&stream.sender)
-	}
-	if len(frame.data) > common.VIDEO_E2EE_FRAME_MAX_BYTES {
-		videoSendAdd(&stream.stats.framesTooLarge, 1)
-		VideoSender_requestKeyframe(&stream.sender)
-		return nil
 	}
 	if stream.sealBuffer == nil {
 		stream.sealBuffer = make([]u8, common.VIDEO_FRAME_MAX_BYTES, stream.allocator)
@@ -512,6 +587,38 @@ VideoStreamSender_sendFrame :: proc(
 	return true
 }
 
+// Whether frame may go out, or is too large or builds on one that was. Asks the encoder for a
+// keyframe while viewers need one.
+@(private = "file")
+VideoStreamSender_checkSize :: proc(
+	stream: ^VideoStreamSender,
+	frame: ^VideoEncodedFrame,
+	limit: int,
+) -> bool {
+	nowNS := time.tick_now()._nsec
+	verdict := VideoOversizeGate_check(
+		&stream.oversize,
+		len(frame.data),
+		limit,
+		.Keyframe in frame.flags,
+		frame.temporalID,
+		nowNS,
+	)
+	switch verdict {
+	case .Send:
+		return true
+	case .TooLarge:
+		videoSendAdd(&stream.stats.framesTooLarge, 1)
+	case .Undecodable:
+		videoSendAdd(&stream.stats.framesUndecodable, 1)
+	}
+	sync.atomic_store(&stream.tooDetailed, stream.oversize.stuck)
+	if VideoOversizeGate_takeRequest(&stream.oversize, nowNS) {
+		VideoSender_requestKeyframe(&stream.sender)
+	}
+	return false
+}
+
 // The engine's onEncoded seam, on the encode thread.
 videoStreamOnEncoded :: proc(userdata: rawptr, frame: ^VideoEncodedFrame) {
 	stream := (^VideoStreamSender)(userdata)
@@ -523,7 +630,28 @@ videoStreamOnEncoded :: proc(userdata: rawptr, frame: ^VideoEncodedFrame) {
 		sync.atomic_store(&stream.exhausted, true)
 		return
 	}
+	VideoStreamSender_send(stream, frame)
+	nowNS := time.tick_now()._nsec
+	if stream.rateWindowNS == 0 {
+		stream.rateWindowNS = nowNS
+	}
+	elapsedNS := nowNS - stream.rateWindowNS
+	if elapsedNS >= i64(VIDEO_SEND_RATE_WINDOW_MS) * 1_000_000 {
+		kbps := int(stream.rateWindowBytes * 8 * 1_000_000 / u64(elapsedNS))
+		sync.atomic_store_explicit(&stream.stats.kbps, kbps, .Relaxed)
+		stream.rateWindowNS = nowNS
+		stream.rateWindowBytes = 0
+	}
+}
+
+// Checks, seals (encrypted rooms) and sends one frame, or drops it and counts why.
+@(private = "file")
+VideoStreamSender_send :: proc(stream: ^VideoStreamSender, frame: ^VideoEncodedFrame) {
 	encrypted := stream.session.encryption.enabled
+	limit := encrypted ? common.VIDEO_E2EE_FRAME_MAX_BYTES : common.VIDEO_FRAME_MAX_BYTES
+	if !VideoStreamSender_checkSize(stream, frame, limit) {
+		return
+	}
 	header := VideoFrameHeader {
 		roomID      = stream.session.roomID,
 		kind        = stream.kind,
@@ -556,18 +684,9 @@ videoStreamOnEncoded :: proc(userdata: rawptr, frame: ^VideoEncodedFrame) {
 		videoSendAdd(&stream.stats.framesSent, 1)
 		if header.flags & common.VIDEO_FRAGMENT_FLAG_KEYFRAME != 0 {
 			videoSendAdd(&stream.stats.keyframesSent, 1)
+			VideoOversizeGate_keyframeSent(&stream.oversize)
+			sync.atomic_store(&stream.tooDetailed, false)
 		}
-	}
-	nowNS := time.tick_now()._nsec
-	if stream.rateWindowNS == 0 {
-		stream.rateWindowNS = nowNS
-	}
-	elapsedNS := nowNS - stream.rateWindowNS
-	if elapsedNS >= i64(VIDEO_SEND_RATE_WINDOW_MS) * 1_000_000 {
-		kbps := int(stream.rateWindowBytes * 8 * 1_000_000 / u64(elapsedNS))
-		sync.atomic_store_explicit(&stream.stats.kbps, kbps, .Relaxed)
-		stream.rateWindowNS = nowNS
-		stream.rateWindowBytes = 0
 	}
 }
 

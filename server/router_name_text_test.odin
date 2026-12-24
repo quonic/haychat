@@ -86,16 +86,16 @@ testMainRouterRefusesUnclearNames :: proc(t: ^testing.T) {
 		}
 	}
 
-	// Two characters of three bytes each: the database would refuse them as an error.
+	// One character of three bytes: the database would refuse it as an error.
 	routerTestSendSealed(
 		&h,
 		&clients[0].transport,
 		1,
 		.ClientAdminRenameUser,
-		common.ClientAdminRenameUserPayload{userId = ROUTER_ADMIN_TEST_TARGET, nickname = "李明"},
+		common.ClientAdminRenameUserPayload{userId = ROUTER_ADMIN_TEST_TARGET, nickname = "李"},
 	)
 	routerTestExpectProtocolError(&h, peers[:], ADMIN_INVALID_REQUEST_MESSAGE)
-	routerTestExpectNoDatabaseQuery(&h, "expected a name of two characters refused")
+	routerTestExpectNoDatabaseQuery(&h, "expected a name of one character refused")
 }
 
 // #304: a description, a note and a decision's reason are cleaned, never refused. The other
@@ -210,4 +210,39 @@ testMainRouterRefusesDescriptionsThatAreNotUTF8 :: proc(t: ^testing.T) {
 	defer IPC__database_query_request_deinit(query.request)
 	kept := query.request.(common.DatabaseCreateRoomRequest)
 	assert(kept.description == create.description, "expected the longest description kept")
+}
+
+// #333: a name from right to left keeps its place in the server's sentences.
+@(test)
+testNamesInTheServersSentences :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	expect :: proc(t: ^testing.T, message, expected: string) {
+		testing.expect_value(t, message, expected)
+		delete(message)
+	}
+	ISOLATED :: "\u2068אבי\u2069"
+	request := PendingDBRequest {
+		adminAction = .Rename,
+	}
+	account := common.DatabaseAdminUserResult {
+		user = {nickname = "אבי"},
+		previousNickname = "bob",
+	}
+	message := MainRouterState_adminSuccessMessage(request, account, false)
+	expect(t, message, "Renamed bob to " + ISOLATED)
+	// The same name, now locked: nothing was renamed.
+	account.previousNickname = "אבי"
+	account.nicknameLocked = true
+	message = MainRouterState_adminSuccessMessage(request, account, false)
+	expect(t, message, "The name " + ISOLATED + " is locked")
+	account.user.nickname = "bob"
+	message = MainRouterState_adminSuccessMessage(request, account, false)
+	expect(t, message, "Renamed " + ISOLATED + " to bob; the name is locked")
+
+	request.adminAction = .SaveRole
+	role := common.DatabaseRoleResult {
+		changed = true,
+		role = {name = "אבי"},
+	}
+	expect(t, MainRouterState_roleSuccessMessage(request, role), "Created the role " + ISOLATED)
 }

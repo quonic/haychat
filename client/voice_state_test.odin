@@ -1218,8 +1218,9 @@ testVoiceGoesOnWithoutAMicrophone :: proc(t: ^testing.T) {
 	testing.expectf(
 		t,
 		strings.contains(note, "Microphone not available: No default audio device") &&
-		strings.contains(note, "they do not hear you"),
-		"expected the voice bar to say why nobody hears the user, got %q",
+		strings.contains(note, "they do not hear you") &&
+		buildVoiceSettingsView(&state).microphoneNote == note,
+		"expected the voice bar and Settings to say why nobody hears the user, got %q",
 		note,
 	)
 	// Silence is captured in the microphone's place, so listeners keep their place. None of it is
@@ -1355,6 +1356,18 @@ testVoiceExpectMicrophone :: proc(
 		devices.captureName,
 		view.muted,
 		view.note,
+		loc = loc,
+	)
+	// Settings covers the voice bar and says the same. For a chosen device that is missing, which
+	// may be the speakers, its lists have "(not connected)".
+	expected := note == VOICE_DEVICE_FALLBACK_NOTE ? "" : note
+	inSettings := buildVoiceSettingsView(state).microphoneNote
+	testing.expectf(
+		t,
+		inSettings == expected,
+		"expected %q in Settings, got %q",
+		expected,
+		inSettings,
 		loc = loc,
 	)
 }

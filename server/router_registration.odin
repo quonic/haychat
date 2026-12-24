@@ -1,6 +1,7 @@
 package server
 
 import "../common"
+import "base:runtime"
 import "core:crypto"
 import "core:encoding/cbor"
 import "core:fmt"
@@ -1175,10 +1176,16 @@ MainRouterState_handleClientAdminSetRegistrationMode :: proc(
 		state,
 		peerID,
 		common.DatabaseRegistrationModeRequest{actorUserId = userID, mode = req.mode},
-		PendingDBRequest{requestType = .RegistrationMode},
+		PendingDBRequest {
+			requestType = .RegistrationMode,
+			sessionID = state.peerSessions[peerID].transport.sessionID,
+			requesterUserID = userID,
+			registrationMode = req.mode,
+		},
 	)
 }
 
+// Everybody hears of a new mode, whether or not the admin who set it is still there.
 MainRouterState_handleRegistrationModeResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -1186,26 +1193,40 @@ MainRouterState_handleRegistrationModeResult :: proc(
 	response: common.DatabaseQueryResponse,
 ) {
 	result, resultOK := response.result.(common.DatabaseRegistrationModeResult)
-	if MainRouterState_databaseFailed(pm, state, request.peerID, response, resultOK) {
-		return
+	if _, live := attachmentSession(state, request.peerID, request.sessionID); live {
+		if MainRouterState_databaseFailed(pm, state, request.peerID, response, resultOK) {
+			return
+		}
+		if !result.allowed {
+			MainRouterState_sendAdminRequired(pm, state, request.peerID)
+			return
+		}
+		if request.outcomeLookup && !result.changed {
+			MainRouterState_sendProtocolError(
+				pm,
+				state,
+				request.peerID,
+				common.MESSAGE_CHANGE_NOT_STORED_MESSAGE,
+			)
+			return
+		}
+		message := fmt.aprintf(
+			"%s registration mode: %s",
+			result.changed ? "Changed the" : "Kept the",
+			MainRouterState_registrationModeName(result.mode),
+		)
+		defer delete(message)
+		MainRouterState_sendPeerMessage(
+			pm,
+			state,
+			request.peerID,
+			.ServerAdminActionResult,
+			common.ServerAdminActionResultPayload {
+				action = .SetRegistrationMode,
+				message = message,
+			},
+		)
 	}
-	if !result.allowed {
-		MainRouterState_sendAdminRequired(pm, state, request.peerID)
-		return
-	}
-	message := fmt.aprintf(
-		"%s registration mode: %s",
-		result.changed ? "Changed the" : "Kept the",
-		MainRouterState_registrationModeName(result.mode),
-	)
-	defer delete(message)
-	MainRouterState_sendPeerMessage(
-		pm,
-		state,
-		request.peerID,
-		.ServerAdminActionResult,
-		common.ServerAdminActionResultPayload{action = .SetRegistrationMode, message = message},
-	)
 	if result.changed {
 		for recipientPeerID, recipientSession in state.peerSessions {
 			if recipientSession.isAuthenticated {
@@ -1601,11 +1622,7 @@ MainRouterState_handleRegistrationRequestsResult :: proc(
 	}
 	decided := result.request
 	approved := decided.status == .Approved
-	message := fmt.aprintf(
-		"%s the sign-up of %s",
-		approved ? "Approved" : "Declined",
-		decided.nickname,
-	)
+	message := MainRouterState_decidedMessage(approved, decided.nickname)
 	defer delete(message)
 	MainRouterState_sendPeerMessage(
 		pm,
@@ -1620,6 +1637,15 @@ MainRouterState_handleRegistrationRequestsResult :: proc(
 	)
 	MainRouterState_sendRegistrationRequestUpdated(pm, state, decided, result.pendingCount)
 	MainRouterState_settleRegisteringApplicants(pm, state, decided)
+}
+
+// The sentence for who decided a sign-up request. Heap allocated.
+@(private = "file")
+MainRouterState_decidedMessage :: proc(approved: bool, nickname: string) -> string {
+	// The router loop never frees the temporary allocator, which nameInText uses.
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	verb := approved ? "Approved" : "Declined"
+	return fmt.aprintf("%s the sign-up of %s", verb, common.nameInText(nickname))
 }
 
 // D14: an approved request completes every still registering session of its key live, by
