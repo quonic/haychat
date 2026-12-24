@@ -16,7 +16,8 @@ package client
 //   so Save… keeps its slots and its pace (attachment_transfer.odin has the rest of that).
 // - The bytes (PICTURES_BYTES_MAX for all) are the file as sent, checked against its message and
 //   decrypted. When room is needed, the picture longest out of view goes. One in view goes only
-//   for a picture the user asked for.
+//   for a picture the user asked for. A failed one is remembered, so that it is not downloaded
+//   again each time it scrolls past, and at most PICTURES_MAX are kept, whatever their size.
 // - Every poll looks each picture's message up again, and State_dropPicture wipes one whose file
 //   is not there any more: removed by an admin or missing on the server, its message deleted or
 //   hidden, the room left or deleted, the server removed, the account banned. So whatever takes a
@@ -34,6 +35,8 @@ import "picturehost"
 PICTURE_AUTO_BYTES_MAX :: 10 * 1024 * 1024
 PICTURES_AT_ONCE :: 2
 PICTURES_BYTES_MAX :: 64 * 1024 * 1024
+// Loading, loaded and failed ones together. More than any window shows.
+PICTURES_MAX :: 512
 // Scrolling past starts nothing.
 PICTURE_IN_VIEW_TIME :: 150 * time.Millisecond
 // After a download that ended for a reason that passes.
@@ -494,39 +497,70 @@ State_startPicture :: proc(state: ^State, ref: AttachmentFileRef, asked: bool) -
 // one in view: otherwise two that do not fit together would take turns for ever.
 @(private = "file")
 pictureCanGo :: proc(pictures: ^Pictures, load: PictureLoad, forAsked: bool) -> bool {
-	return load.status == .Loaded && (forAsked || !picturesInView(pictures, load.ref))
+	return(
+		(load.status == .Loaded || load.status == .Failed) &&
+		(forAsked || !picturesInView(pictures, load.ref)) \
+	)
 }
 
-// Whether size bytes fit, once everything that can go has gone.
+// What a picture takes of PICTURES_BYTES_MAX and of PICTURES_MAX. One that waits takes nothing:
+// the user asked for each of those, and it is dropped for no other.
+@(private = "file")
+pictureTakes :: proc(load: PictureLoad) -> (bytes, count: int) {
+	switch load.status {
+	case .Queued:
+	case .Loading, .Loaded:
+		return load.fileSize, 1
+	case .Failed:
+		return 0, 1
+	}
+	return 0, 0
+}
+
+// Whether another picture of size bytes fits, once everything that can go has gone.
 @(private = "file")
 picturesRoomFor :: proc(pictures: ^Pictures, size: int, asked: bool) -> bool {
-	taken := size
+	takenBytes, taken := size, 1
 	for load in pictures.loads {
-		if (load.status == .Loading || load.status == .Loaded) &&
-		   !pictureCanGo(pictures, load, asked) {
-			taken += load.fileSize
+		if !pictureCanGo(pictures, load, asked) {
+			bytes, count := pictureTakes(load)
+			takenBytes += bytes
+			taken += count
 		}
 	}
-	return taken <= PICTURES_BYTES_MAX
+	return takenBytes <= PICTURES_BYTES_MAX && taken <= PICTURES_MAX
 }
 
-// Drops what has been out of view longest until size bytes fit. picturesRoomFor said they can.
+// Drops what has been out of view longest until another picture of size bytes fits.
+// picturesRoomFor said it can.
 @(private = "file")
 picturesMakeRoom :: proc(pictures: ^Pictures, size: int, asked: bool) {
 	for {
-		taken := size
-		oldest := -1
+		takenBytes, taken := size, 1
+		// Of all that can go, and of those that give bytes back.
+		oldest, oldestLoaded := -1, -1
 		for load, index in pictures.loads {
-			if load.status != .Loading && load.status != .Loaded {
+			bytes, count := pictureTakes(load)
+			takenBytes += bytes
+			taken += count
+			if !pictureCanGo(pictures, load, asked) {
 				continue
 			}
-			taken += load.fileSize
-			if pictureCanGo(pictures, load, asked) &&
-			   (oldest < 0 || load.lastInView < pictures.loads[oldest].lastInView) {
+			if oldest < 0 || load.lastInView < pictures.loads[oldest].lastInView {
 				oldest = index
 			}
+			if load.status == .Loaded &&
+			   (oldestLoaded < 0 ||
+					   load.lastInView < pictures.loads[oldestLoaded].lastInView) {
+				oldestLoaded = index
+			}
 		}
-		if taken <= PICTURES_BYTES_MAX || oldest < 0 {
+		if takenBytes > PICTURES_BYTES_MAX {
+			oldest = oldestLoaded
+		} else if taken <= PICTURES_MAX {
+			return
+		}
+		if oldest < 0 {
 			return
 		}
 		PictureLoad_deinit(&pictures.loads[oldest])

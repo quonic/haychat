@@ -1491,7 +1491,13 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			toMemory  = command.toMemory,
 		}
 		append(&worker.transfers, transfer)
-		waits := active != nil && active.toMemory && command.expect == active.expect
+		// A save by blob ID alone (expect.set is false) asks for the bytes as they are stored. Those
+		// of an unencrypted picture are the file's.
+		waits :=
+			active != nil &&
+			active.toMemory &&
+			(command.expect == active.expect ||
+					(!command.expect.set && !active.expect.encrypted))
 		if active != nil && (command.toMemory || !waits) {
 			clientTransferFail(worker, transfer, "this blob is already downloading")
 			return
@@ -1503,6 +1509,7 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			}
 			if waits {
 				transfer.state = .Waiting
+				transfer.expect = active.expect
 				clientTransferProgress(worker, active)
 				return
 			}

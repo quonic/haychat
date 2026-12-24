@@ -33,6 +33,10 @@ picturesTestState :: proc(rooms := []int{ROOM}, access := common.RoomAccess.Memb
 		room.access = access
 	}
 	State_serverConnection(&state, SERVER_ID).registrationMode = .Open
+	KeyStore_setPin(
+		&State_e2eeServer(&state, SERVER_ID).store,
+		{userID = PEER, identityPublicKey = {0 = 5}},
+	)
 	state.pictures.statusOverride = .Ready
 	state.transferWorker = new(ClientTransferWorker)
 	state.transferWorker.nextID = 1
@@ -245,6 +249,16 @@ testPictureRules :: proc(t: ^testing.T) {
 	server, _ := State_serverConfig(&state, SERVER_ID)
 	testing.expect_value(t, len(server.picture_rooms), 0)
 	testing.expect_value(t, rule(&state, 1, 0), PictureRule.None)
+	// A room or a server the client knows nothing of could be open to anybody.
+	for unknown in ([?][2]int{{SERVER_ID, ROOM + 1}, {SERVER_ID + 1, ROOM}}) {
+		testing.expectf(
+			t,
+			State_pictureRoomIsOpenToAll(&state, unknown[0], unknown[1]) &&
+			!State_picturesLoadHere(&state, unknown[0], .Room, unknown[1]),
+			"expected no pictures in the unknown room %v",
+			unknown,
+		)
+	}
 
 	// The file of a report (#267) waits for whoever handles it, wherever it was sent.
 	row := MessageReportRow {
@@ -511,6 +525,82 @@ testPicturesKeepToTheirMemory :: proc(t: ^testing.T) {
 		held == 60 * MEGABYTE,
 		fmt.tprintf("expected 60 MB kept of 64, got %d MB", held / MEGABYTE),
 	)
+}
+
+// Tiny pictures end somewhere too, and so do failed ones: PICTURES_MAX are kept, and the one longest
+// out of view goes first. Until then a failed one is not asked for again.
+@(test)
+testPicturesAreCounted :: proc(t: ^testing.T) {
+	state := picturesTestState()
+	defer State_deinit(&state)
+	EXTRA :: 6
+	for messageID in 1 ..= PICTURES_MAX + EXTRA {
+		picturesTestMessage(&state, messageID, {1})
+	}
+	for messageID in 1 ..= PICTURES_MAX {
+		picturesTestView(&state, {messageID})
+		picturesTestPoll(&state)
+		// 1, 2 and every other one after them fail.
+		fails := messageID <= 2 || messageID % 2 == 0
+		picturesTestAnswer(&state, messageID, fails ? common.ATTACHMENT_CHANGED_MESSAGE : "")
+	}
+	picturesTestAsked(&state)
+	picturesTestView(&state, {2})
+	picturesTestPoll(&state)
+	started, _ := picturesTestAsked(&state)
+	testing.expect_value(t, started, 0)
+	testing.expect_value(t, len(state.pictures.loads), PICTURES_MAX)
+	picturesTestExpect(&state, {1, 2, 3}, {"Failed", "Failed", "Loaded"})
+
+	// 2 was seen again, so 1 goes, and then 3 and 4, whether they loaded or not.
+	for messageID in PICTURES_MAX + 1 ..= PICTURES_MAX + 3 {
+		picturesTestView(&state, {messageID})
+		picturesTestPoll(&state)
+		picturesTestAnswer(&state, messageID)
+		testing.expect_value(t, len(state.pictures.loads), PICTURES_MAX)
+	}
+	picturesTestExpect(&state, {1, 2, 3, 4, 5, 6}, {"-", "Failed", "-", "-", "Loaded", "Failed"})
+
+	// One in view makes no room, unless the user asks. What only waits takes none.
+	all := make([dynamic]int, context.temp_allocator)
+	for load in state.pictures.loads {
+		append(&all, load.ref.messageID)
+	}
+	append(&all, PICTURES_MAX + 4)
+	picturesTestView(&state, all[:])
+	picturesTestPoll(&state)
+	picturesTestExpect(&state, {PICTURES_MAX + 4}, {"-"})
+	State_serverConnection(&state, SERVER_ID).status = .Disconnected
+	State_showPicture(&state, picturesTestRef(PICTURES_MAX + 5))
+	State_showPicture(&state, picturesTestRef(PICTURES_MAX + 6))
+	picturesTestPoll(&state)
+	testing.expect_value(t, len(state.pictures.loads), PICTURES_MAX + 2)
+	State_serverConnection(&state, SERVER_ID).status = .Established
+	picturesTestPoll(&state)
+	picturesTestExpect(&state, {PICTURES_MAX + 5, PICTURES_MAX + 6}, {"Loading", "Loading"})
+	testing.expect_value(t, len(state.pictures.loads), PICTURES_MAX)
+}
+
+// A failed picture gives back no bytes, so it does not go for them.
+@(test)
+testFailedPicturesStayWhenBytesAreNeeded :: proc(t: ^testing.T) {
+	_ = t
+	state := picturesTestState()
+	defer State_deinit(&state)
+	picturesTestMessage(&state, 1, {1})
+	for messageID in 2 ..= 8 {
+		picturesTestMessage(&state, messageID, {10 * MEGABYTE})
+	}
+	for messageID in 1 ..= 8 {
+		picturesTestView(&state, {messageID})
+		picturesTestPoll(&state)
+		picturesTestAnswer(
+			&state,
+			messageID,
+			messageID == 1 ? common.ATTACHMENT_CHANGED_MESSAGE : "",
+		)
+	}
+	picturesTestExpect(&state, {1, 2, 3, 8}, {"Failed", "-", "Loaded", "Loaded"})
 }
 
 @(private = "file")

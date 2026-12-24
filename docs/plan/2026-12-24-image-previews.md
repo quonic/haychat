@@ -449,7 +449,7 @@ the size and the turn before and after the cleaning, and so does the fuzzer.
 | Pixels, playing animation | 4 million | 1920×1080 is 2 million; larger ones show their first picture |
 | Time, still picture | 5 s for the whole exchange | Largest allowed: 0.4 s here; leaves room for a much slower PC |
 | Time, animation | 5 s to the first picture, 1 s for each further one | |
-| Pictures in memory, as files | 64 MB, least recently used goes first | About 30 photos or 200 memes |
+| Pictures in memory, as files | 64 MB and 512 pictures, least recently used goes first | About 30 photos or 200 memes; the number is for rooms full of tiny ones and for failed ones |
 | Textures | 64 MB, least recently used goes first | At least 27 full cards at 2× density |
 
 **Memory of the decoders (P23).** Every process has a hard limit (section 3). There are two
@@ -577,7 +577,7 @@ it stays on the device. New `config.json` keys:
 | --- | --- | --- |
 | `picture_auto_load`, `picture_play_animations` | Top level | on, on |
 | `picture_rooms` | Per server | Room IDs with **Always load pictures here** |
-| `picture_people` | Per server | Account ID and yes or no, like `user_voice` |
+| `picture_people` | Per server | Account ID and yes or no, like `user_voice`; a yes with the SHA-256 of the person's pinned identity key |
 | `picture_server_key` | Per server | The server key that the two lists belong to |
 
 ### Details for package I4
@@ -590,6 +590,12 @@ it stays on the device. New `config.json` keys:
   menu entries come with I5; until then the keys can be changed in `config.json` and in the harness.
 - The mark in `picture_people` is set already, in every client, so that conversations are right on
   the day I5 comes. An own message whose signature verified but which could not be decrypted counts.
+- A yes in `picture_people` is for the person with the identity key that was pinned then. After the
+  server's database was reset, or a change of key, somebody else may have the account ID, so the
+  yes no longer counts, until the user writes to them again. That message has to be encrypted: the
+  signature of an unencrypted one covers the ID and not the key. A no holds whatever the key is.
+- A failed picture is remembered, so that a broken file of 10 MB is not downloaded again each time
+  it scrolls past. It goes like the others when there are 512.
 - The lists have limits: 256 rooms and 1024 people. One more pushes out the oldest room, or the
   oldest person with a yes, whose button comes back until the user writes again. A no is never
   pushed out.
@@ -603,7 +609,11 @@ it stays on the device. New `config.json` keys:
 - **The server's pace.** It hands the pace of a session to one download until that one's window is
   full. On a fast connection that is to the end of the file, so a **Save…** that finds a slot may
   still wait for two pictures that are already loading, about 5 seconds for 20 MB. New pictures
-  wait for the save. Sharing the pace evenly would be a small change in the server.
+  wait for the save. Sharing the pace evenly would be a small change in the server, good to have
+  with I5; nothing breaks without it.
+- **To keep in mind with #315** (messages kept on the device). A row from there must go through
+  `State_openDirectEntry` again before it marks a person. A picture that the server refuses after a
+  reconnect because its file was removed meanwhile must be dropped, not stay failed.
 
 **What the server learns.** Each download tells it that this session fetched this file at this
 time. Today it learns that only for files someone saves. New is:
