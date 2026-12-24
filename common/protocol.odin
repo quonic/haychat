@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 52
+protocolVersion: ProtocolVersion = 53
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -36,10 +36,11 @@ HANDSHAKE_ADDRESS_RATE_MESSAGE :: "Too many connections from your network; try a
 ACCOUNT_CHECK_FAILED_MESSAGE ::
 	"The server could not check your account because of an error in its database; " +
 	"its operator has to look into it"
-// Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) are 3..32 bytes and have
-// at least 3 characters, which the database checks; nicknameIsValid is the whole rule.
-NICKNAME_MIN_BYTES :: 3
-NICKNAME_MIN_CHARACTERS :: 3
+// Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) have at least 2 characters,
+// as many Chinese, Japanese and Korean names do, which the database checks, and at most 32 bytes;
+// nicknameIsValid is the whole rule. No character is shorter than a byte.
+NICKNAME_MIN_CHARACTERS :: 2
+NICKNAME_MIN_BYTES :: NICKNAME_MIN_CHARACTERS
 NICKNAME_MAX_BYTES :: 32
 // Kick and ban reasons (protocol 14) are at most this many bytes; users.ban_reason is
 // VARCHAR(256).
@@ -204,6 +205,9 @@ ServerAuthSuccessPayload :: struct {
 	videoSession:     VideoSessionLimits,
 	// Protocol 50 (#86, device_protocol.odin): the device that signed in. Owned once decoded.
 	device:           SignInDevice,
+	// Protocol 53 (#85, message_sync.odin): the history that the server's change numbers and
+	// envelope IDs belong to.
+	historyId:        HistoryID,
 }
 
 ServerAuthFailurePayload :: struct {
@@ -574,6 +578,12 @@ MessageType :: enum {
 	ClientFetchDeviceLists, // ClientFetchDeviceListsPayload: device lists by name
 	ServerDeviceLists, // ServerDeviceListsPayload: the answer to the two before
 	ServerUserDevicesChanged, // ServerUserDevicesChangedPayload: an account has a new device list
+	// Message sync (protocol 53, #85, message_sync.odin), appended so no existing wire value moves.
+	ClientSyncMessages, // ClientSyncMessagesPayload: what changed in one encrypted conversation
+	ServerSyncedMessages, // ServerSyncedMessagesPayload: the answer, one page
+	ClientFetchChangedDirects, // ClientFetchChangedDirectsPayload: which direct ones changed
+	ServerChangedDirects, // ServerChangedDirectsPayload: the answer, one page
+	ClientSyncMarks, // ClientSyncMarksPayload: what this device has on its disk, never answered
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
@@ -891,6 +901,8 @@ ServerChatMessagePayload :: struct {
 	signature:       SignatureBytes,
 	// Protocol 27: as in ClientChatMessagePayload, with removed set by the server.
 	attachments:     [dynamic]AttachmentRef,
+	// Protocol 53 (message_sync.odin): a sealed message's; per recipient.
+	change:          MessageChange,
 }
 
 ServerChatMessagePayload_deinit :: proc(payload: ^ServerChatMessagePayload) {
@@ -933,6 +945,10 @@ RoomSummary :: struct {
 	// an empty set and a client keeps the one it has. Any change to them resends
 	// ServerListRooms to the accounts concerned.
 	myPermissions:     RoomPermissions,
+	// Protocol 53 (message_sync.odin): in an encrypted room the change number of the newest item
+	// the requester may read, 0 for none and for every other room. Filled only in
+	// ServerListRooms; every other payload carries 0 and a client keeps what it has.
+	lastChangeId:      int,
 }
 
 ClientListRoomsPayload :: struct {}
@@ -941,10 +957,13 @@ ServerListRoomsPayload :: struct {
 	rooms: [dynamic]RoomSummary,
 }
 
+// omitSealed (protocol 53): leave the sealed bytes out, for a client that has them on its own disk
+// (StoredChatMessage.sealedOmitted).
 ClientFetchRoomHistoryPayload :: struct {
 	roomId:          int,
 	beforeMessageID: int,
 	limit:           int,
+	omitSealed:      bool,
 }
 
 StoredChatMessage :: struct {
@@ -970,6 +989,9 @@ StoredChatMessage :: struct {
 	lastEdit:        MessageEdit,
 	deleted:         bool,
 	deletion:        MessageDeletion,
+	// Protocol 53: this is an encrypted message whose sealed bytes, and those of lastEdit, were
+	// left out because the request asked for it (omitSealed).
+	sealedOmitted:   bool,
 }
 
 StoredChatMessage_deinit :: proc(message: ^StoredChatMessage) {
@@ -1445,12 +1467,16 @@ ClientFetchRoomKeysPayload :: struct {
 }
 
 // ServerRoomKeys: one page; hasMore when more follow the last one (fetch again after its id).
+// upTo (protocol 53): with this page the requester has every envelope up to this ID that is meant
+// for it, from sinceEpoch on: the last one's ID when hasMore, otherwise the newest ID that the
+// server has given out, and never below afterId.
 ServerRoomKeysPayload :: struct {
 	roomId:     int,
 	sinceEpoch: int,
 	afterId:    int,
 	envelopes:  [dynamic]RoomKeyEnvelope,
 	hasMore:    bool,
+	upTo:       int,
 }
 
 ServerRoomKeysPayload_deinit :: proc(payload: ^ServerRoomKeysPayload) {
@@ -1711,6 +1737,9 @@ StoredDirectMessage :: struct {
 	lastEdit:          MessageEdit,
 	deleted:           bool,
 	deletion:          MessageDeletion,
+	// Protocol 53: this is an encrypted message whose sealed bytes, and those of lastEdit, were
+	// left out because the request asked for it (omitSealed).
+	sealedOmitted:     bool,
 }
 
 // ServerDirectMessage: a stored plaintext message, sent to every authenticated session of
@@ -1743,6 +1772,7 @@ ServerSealedDirectMessagePayload :: struct {
 	clientMessageId:   ClientMessageID,
 	envelope:          []u8,
 	attachments:       [dynamic]AttachmentRef, // Protocol 27: blobId, size and removed only
+	change:            MessageChange, // Protocol 53 (message_sync.odin)
 }
 
 // Refusals of a direct message (protocol 17), as ServerProtocolError messages.
@@ -1783,10 +1813,12 @@ clientMessageIDIsSet :: proc(id: ClientMessageID) -> bool {
 // ClientFetchDirectHistory. Paginated exactly like room history: beforeMessageID 0 asks for
 // the newest page, and an older page is requested with the oldest loaded message ID. limit
 // must be 1..HISTORY_PAGE_MAX_MESSAGES. peerUserId must be another existing account.
+// omitSealed as in ClientFetchRoomHistoryPayload.
 ClientFetchDirectHistoryPayload :: struct {
 	peerUserId:      int,
 	beforeMessageID: int,
 	limit:           int,
+	omitSealed:      bool,
 }
 
 // ServerDirectHistory: messages in both directions between the requester and peerUserId,
@@ -2100,7 +2132,7 @@ ClientAdminSetRolePayload :: struct {
 // ClientAdminRenameUser: renames the account and sets its nickname lock. nickname is
 // NICKNAME_MIN_BYTES..NICKNAME_MAX_BYTES bytes, or empty to keep the name and change only the
 // lock. While locked, a sign-in keeps the account's name whatever the client asks for, so the
-// next connection does not undo the rename; locked false gives the name back to the client.
+// next connection does not undo the rename; with locked false the account's user can change it.
 // nickname is owned once decoded.
 ClientAdminRenameUserPayload :: struct {
 	userId:   int,
@@ -2522,9 +2554,8 @@ ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE :: "This encryption key belongs to another d
 // ones and signs again.
 ENCRYPTION_KEY_LISTS_MESSAGE :: "This encryption key does not name the newest device lists"
 // The server has other keys of this device that are not older: an old copy of the profile, or a
-// clock that went back. Contacts would refuse them. Signed again as of now they would be taken, but
-// so far only the restore of a key backup does that: a client shows this message, and nobody can
-// write to it under these keys.
+// clock that went back. Contacts would refuse them. The client signs its keys again as of now, once
+// a session, and tells the user (State_e2eePublishAsNewer).
 ENCRYPTION_KEY_OLDER_MESSAGE :: "This device has a newer encryption key on this server"
 USER_KEYS_INVALID_REQUEST_MESSAGE :: "Invalid user key request"
 
@@ -2712,6 +2743,8 @@ DatabaseQueryRequest :: union {
 	DatabaseAttachmentRequest,
 	// Message edits and deletes (protocol 30, common/message_edits.odin).
 	DatabaseMessageChangeRequest,
+	// #329: what became of a message, an edit or another such change whose answer was lost.
+	DatabaseUnknownOutcomeRequest,
 	// Protocol 48 (#267, common/message_reports.odin).
 	DatabaseReportMessageRequest,
 	DatabaseListMessageReportsRequest,
@@ -2728,6 +2761,10 @@ DatabaseQueryRequest :: union {
 	DatabaseVideoSettingsRequest,
 	// Device lists and sign-in numbers (protocol 50, common/device_protocol.odin).
 	DatabaseDevicesRequest,
+	// Message sync (protocol 53, common/message_sync.odin).
+	DatabaseSyncMessagesRequest,
+	DatabaseChangedDirectsRequest,
+	DatabaseSyncMarksRequest,
 }
 
 DatabaseUserIdentityRequest :: struct {
@@ -2826,6 +2863,7 @@ DatabaseRoomHistoryRequest :: struct {
 	userId:          int,
 	beforeMessageID: int,
 	limit:           int,
+	omitSealed:      bool, // Protocol 53
 }
 
 // Protocol 15: a Public room includes every account (and stores Full history); an invite room
@@ -2939,12 +2977,44 @@ DatabasePostDirectMessageRequest :: struct {
 	attachments:             [dynamic]AttachmentRef,
 }
 
+// What DatabaseUnknownOutcomeRequest looks for.
+UnknownOutcomeKind :: enum u8 {
+	PostRoom,
+	PostDirect,
+	EditRoom,
+	DeleteRoom,
+	EditDirect,
+	DeleteDirect,
+	RemoveFile,
+	RegistrationMode,
+}
+
+// Looks whether a change was stored whose answer was lost with the database connection (#329). It
+// changes nothing. actorUserId asked for the change: a message in the room roomId or to peerUserId,
+// an edit or a delete there (clientMessageId is the new message's or the edit's own, messageId the
+// message that was edited or deleted), an admin's removal of the file blobId, or the server's
+// registrationMode. The answer is the result the lost request would have had
+// (DatabasePostRoomChatMessageResult, DatabasePostDirectMessageResult, DatabaseMessageChangeResult,
+// DatabaseAttachmentResult or DatabaseRegistrationModeResult), with notStored, NotStored,
+// NotApplied, NotFound or changed false when nothing was.
+DatabaseUnknownOutcomeRequest :: struct {
+	kind:             UnknownOutcomeKind,
+	actorUserId:      int,
+	roomId:           int,
+	peerUserId:       int,
+	messageId:        int,
+	clientMessageId:  ClientMessageID,
+	blobId:           AttachmentBlobID,
+	registrationMode: RegistrationMode,
+}
+
 // Returns a page of the conversation between userId and peerUserId, in both directions.
 DatabaseDirectHistoryRequest :: struct {
 	userId:          int,
 	peerUserId:      int,
 	beforeMessageID: int,
 	limit:           int,
+	omitSealed:      bool, // Protocol 53
 }
 
 // Returns the latest message per peer for userId, newest first.
@@ -3085,6 +3155,9 @@ DatabaseQueryResult :: union {
 	DatabaseModerationResult,
 	DatabaseVideoSettingsResult,
 	DatabaseDevicesResult,
+	DatabaseSyncMessagesResult,
+	DatabaseChangedDirectsResult,
+	DatabaseSyncMarksResult,
 }
 
 // userId is 0 when the identity could not be resolved, for example when the nickname is bound
@@ -3162,8 +3235,12 @@ DatabaseRoomMemberListResult :: struct {
 // chain index.
 //
 // Protocol 24: sendDenied refuses a member (plaintext or sealed) without SendMessages.
+//
+// #329: notStored answers a DatabaseUnknownOutcomeRequest, whose storedMessage is as the message is
+// now: it may have been edited or deleted since.
 DatabasePostRoomChatMessageResult :: struct {
 	isMember:         bool,
+	notStored:        bool,
 	chatDisabled:     bool,
 	sendDenied:       bool,
 	encryptedRoom:    bool,
@@ -3176,6 +3253,13 @@ DatabasePostRoomChatMessageResult :: struct {
 	attachmentsRefused: bool,
 	storedMessage:    StoredChatMessage,
 	recipientUserIDs: [dynamic]int,
+	// Protocol 53: the message's change number, and what comes before it for each of
+	// recipientUserIDs, in their order (owned). 0 and all 0 in an unencrypted room.
+	changeId:          int,
+	previousChangeIds: [dynamic]int,
+	// The same for storedMessage.lastEdit, which only a DatabaseUnknownOutcomeRequest's answer has.
+	editChangeId:          int,
+	previousEditChangeIds: [dynamic]int,
 }
 
 DatabaseRoomHistoryResult :: struct {
@@ -3270,14 +3354,18 @@ DirectMessagePostOutcome :: enum u8 {
 	// uploaded to this conversation, another encryption, size or hash).
 	AttachmentsRefused,
 	OutdatedKeys, // Protocol 49: a wrap names no current key of its account (ServerSealRefused)
+	NotStored, // #329: the answer to a DatabaseUnknownOutcomeRequest
 }
 
-// storedMessage (owned) is set only when outcome is Stored, outdatedUserIDs (owned, ascending)
+// storedMessage (owned) is set only when outcome is Stored (of a DatabaseUnknownOutcomeRequest: as
+// the message is now, so maybe edited or deleted since), outdatedUserIDs (owned, ascending)
 // only when it is OutdatedKeys.
 DatabasePostDirectMessageResult :: struct {
 	outcome:         DirectMessagePostOutcome,
 	storedMessage:   StoredDirectMessage,
 	outdatedUserIDs: [dynamic]int,
+	change:          MessageChange, // Protocol 53; zero for a plaintext message
+	editChange:      MessageChange, // The same for storedMessage.lastEdit, as in a room
 }
 
 // When peerExists is false the peer account does not exist and messages is empty.
@@ -3631,6 +3719,7 @@ DatabaseFetchRoomKeysResult :: struct {
 	isMember:  bool,
 	envelopes: [dynamic]RoomKeyEnvelope,
 	hasMore:   bool,
+	upTo:       int, // ServerRoomKeysPayload.upTo
 }
 
 // allowed: the room is encrypted, the requester is a member, an envelope of the chain is
@@ -3655,3 +3744,16 @@ ProtocolErrorResponse :: struct {
 	message:         string,
 	clientMessageId: ClientMessageID,
 }
+
+// A ProtocolErrorResponse that names a message and refuses nothing (#329): the server lost its
+// database connection before the answer came, and looks once it has another. The message stays in
+// flight. The next answer is its echo or another refusal, MESSAGE_NOT_STORED_MESSAGE as a rule;
+// when the connection to the server ends before that, the conversation's history has the answer.
+// So it is with a server that is stopping, which says the same.
+MESSAGE_OUTCOME_UNKNOWN_MESSAGE ::
+	"The server does not know yet whether this message was stored; " +
+	"it will appear in its conversation if it was"
+// The server looked: nothing was stored, and nothing will be. An edit's or a delete's names the
+// message (messageRefusal).
+MESSAGE_NOT_STORED_MESSAGE :: "This message was not stored; you can send it again"
+MESSAGE_CHANGE_NOT_STORED_MESSAGE :: "This change was not stored; you can try it again"

@@ -595,10 +595,10 @@ State_roomMemberResult :: proc(state: ^State, serverID, roomID, userID: int, add
 	if index := State_serverDirectCacheIndex(state^, serverID); index >= 0 {
 		name = ServerDirectCache_peerNickname(&state.serverDirectCaches[index], userID)
 	}
-	name = userLabel(name, userID)
+	name = common.nameInText(userLabel(name, userID))
 	roomName := fmt.tprintf("room %d", roomID)
 	if room := State_knownRoom(state, serverID, roomID); room != nil {
-		roomName = fmt.tprintf("#%s", room.name)
+		roomName = fmt.tprintf("#%s", common.nameInText(room.name))
 	}
 	message: string
 	switch {
@@ -686,7 +686,11 @@ buildRoomMembersView :: proc(
 	view.visible = true
 	view.title = "Members"
 	if room != nil {
-		view.title = fmt.aprintf("Members of #%s", room.name, allocator = allocator)
+		view.title = fmt.aprintf(
+			"Members of #%s",
+			common.nameInText(room.name),
+			allocator = allocator,
+		)
 		view.historyNote = roomHistoryNote(room.access, room.historyVisibility)
 	}
 	view.accessLabel = roomAccessLabel(rights.access)
@@ -734,7 +738,7 @@ buildRoomMembersView :: proc(
 			isSelf   = user.id == selfUserID,
 		}
 		if row.isSelf {
-			row.label = fmt.aprintf("%s (you)", row.label, allocator = allocator)
+			row.label = fmt.aprintf("%s (you)", common.nameInText(row.label), allocator = allocator)
 		}
 		if isMember(editor.members[:], user.id) {
 			row.canRemove = rights.canRemove
@@ -822,7 +826,11 @@ buildEncryptedRoomMembersView :: proc(
 		}
 		result.label = userLabel(nickname, userID, allocator)
 		if result.isSelf {
-			result.label = fmt.aprintf("%s (you)", result.label, allocator = allocator)
+			result.label = fmt.aprintf(
+				"%s (you)",
+				common.nameInText(result.label),
+				allocator = allocator,
+			)
 			result.keyState = "You"
 		} else {
 			result.keyState = roomMemberKeyStateLabel(
@@ -890,6 +898,8 @@ roomMemberKeyStateLabel :: proc(keyState: E2EEKeyState) -> string {
 		return "No key"
 	case .Outdated:
 		return "Needs to update"
+	case .AwaitingLists:
+		return "Waiting for their device list"
 	case .Unknown:
 		return "Key not fetched"
 	}

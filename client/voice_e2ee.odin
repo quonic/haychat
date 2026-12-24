@@ -1064,6 +1064,6 @@ State_voiceE2EEParticipantNote :: proc(
 		}
 		break
 	}
-	name := State_e2eeUserName(state, serverID, userID, allocator)
+	name := common.nameInText(State_e2eeUserName(state, serverID, userID))
 	return fmt.aprintf(VOICE_E2EE_WAITING_FORMAT, name, allocator = allocator)
 }

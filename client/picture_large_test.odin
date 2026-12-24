@@ -503,6 +503,41 @@ testAGIFThatFlashesInTheLargerView :: proc(t: ^testing.T) {
 	testing.expect(t, ok && view.motion == .Flashes)
 }
 
+// What flashed in the chat a moment ago still counts, although the larger view's own picture comes
+// from another player.
+@(test)
+testFlashesGoOnInTheLargerView :: proc(t: ^testing.T) {
+	test: PlayTest
+	PlayTest_init(&test, {1}, 640, 480)
+	defer ShowTest_destroy(&test.show)
+	state := &test.state
+	playTestView(&test, {1})
+	stopsAt := -1
+	for step in 0 ..< 30 {
+		if step == 5 {
+			// After two flashes.
+			largeTestOpen(&test.show, 1)
+			state.pictures.large.drawn = {640, 480}
+			picturesTestPoll(state)
+			showTestAnswer(&test.show, real = {640, 480}, animated = true)
+			picturesTestPoll(state)
+			playTestView(&test, {1})
+			player := playTestLoad(&test, 1).player
+			assert(player != nil && player.large, "expected it to play in the larger view")
+		}
+		playTestSend(&test, 1, playTestBlackAndWhite(step), 40 * time.Millisecond)
+		_ = playTestDraw(&test)
+		if playTestLoad(&test, 1).player == nil {
+			stopsAt = step
+			break
+		}
+		test.now = time.tick_add(test.now, 40 * time.Millisecond)
+	}
+	// Picture 5 is the first one there, 7 ends the third flash.
+	testing.expect_value(t, stopsAt, 9)
+	testing.expect(t, playTestLoad(&test, 1).still == .Flashes)
+}
+
 // ── What it draws and takes ──────────────────────────────────────
 
 @(private = "file")
@@ -665,6 +700,21 @@ testTheLargerViewIsDrawn :: proc(t: ^testing.T) {
 				size,
 				scale,
 				picture,
+			)
+			// The flash rule goes by this.
+			large := state.pictures.large
+			drawn := large.drawn * scale
+			testing.expectf(
+				t,
+				abs(large.top * scale - picture.y) <= 1 &&
+				abs(drawn.x - picture.w) <= 1 &&
+				abs(drawn.y - picture.h) <= 1,
+				"%v at %v: %v, noted as %v at %v",
+				size,
+				scale,
+				picture,
+				drawn,
+				large.top * scale,
 			)
 			testing.expect(t, abs(middle.x - WINDOW_W / 2) <= 1)
 			testing.expect(t, abs(middle.y - (top + WINDOW_H) / 2) <= 2)

@@ -352,6 +352,9 @@ State_pictureDecoded :: proc(
 		load.surface = surface
 		load.decodedFor = box
 		load.animated = result.animated
+		if load.animated && load.still == .None && State_pictureIsKnownToFlash(state, load.ref) {
+			load.still = .Flashes
+		}
 	case .TooLarge:
 		problem = PICTURE_TOO_LARGE_MESSAGE
 	case .MissingLibrary:

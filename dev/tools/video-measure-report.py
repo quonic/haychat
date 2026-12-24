@@ -21,6 +21,9 @@ Commands:
                                               one loss run: SAMPLES has `MS PHASE JSON` lines
                                               of the viewer's stats (PHASE loss or recovery),
                                               with DELAY_MS added to the round trip
+  detail DIR LABEL SAMPLES SENDER_ID KIND     a screen with large keyframes from its start:
+                                              `MS ROLE JSON` lines, ROLE start (no stats),
+                                              viewer or sender
   bitrate DIR LABEL KIND SAMPLES              `MS PHASE TARGET JSON` lines of the sender's stats
   relay DIR BEFORE AFTER SENDERS VIEWERS      the server at the total budget: comma lists
   summary DIR                                 Markdown tables of everything above
@@ -316,6 +319,48 @@ def command_loss(directory, label, loss, samples_path, sender_id, kind, heard, d
     )
 
 
+def command_detail(directory, label, samples_path, sender_id, kind):
+    start = ended = first_picture = None
+    viewer, sender, message = {}, {}, ""
+    for ms, role, stats in read_samples(samples_path, 2):
+        if role == "start":
+            start = ended = int(ms)
+        elif role == "viewer":
+            viewer = remote_entry(stats, int(sender_id), kind)
+            ended = int(ms)
+            if first_picture is None and viewer.get("framesDecoded", 0) > 0:
+                first_picture = (ended - start) / 1000
+        else:
+            sender = local_entry(stats, kind)
+            message = stats.get("error", "")
+    seconds = max(ended - start, 1) / 1000
+    encoded = max(sender.get("framesEncoded", 0), 1)
+    result = {
+        "type": "detail",
+        "label": label,
+        "firstPictureSeconds": first_picture,
+        "fps": viewer.get("framesDecoded", 0) / seconds,
+        "sentKbps": sender.get("bytesSent", 0) * 8 / 1000 / seconds,
+        "framesEncoded": sender.get("framesEncoded", 0),
+        "keyframes": sender.get("keyframes", 0),
+        "tooLarge": sender.get("framesTooLarge", 0),
+        "undecodable": sender.get("framesUndecodable", 0),
+        "repeated": sender.get("encodesRepeated", 0),
+        "encodeMeanMs": sender.get("encodeTotalUS", 0) / encoded / 1000,
+        "encodeMaxMs": sender.get("encodeMaxUS", 0) / 1000,
+        "message": message,
+    }
+    append_result(directory, result)
+    picture = "no picture" if first_picture is None else f"picture after {first_picture:.1f} s"
+    print(
+        f"    {label}: {picture}, {result['fps']:.1f} fps, {result['sentKbps']:.0f} kbps sent;"
+        f" {result['framesEncoded']} frames, {result['keyframes']} keyframes,"
+        f" {result['tooLarge']} too large, {result['undecodable']} held back,"
+        f" {result['repeated']} encodes more; encode {result['encodeMeanMs']:.0f} ms"
+        f" (max {result['encodeMaxMs']:.0f}){'; ' + message if message else ''}"
+    )
+
+
 def command_bitrate(directory, label, kind, samples_path):
     samples = read_samples(samples_path, 3)
     phases = []
@@ -450,6 +495,22 @@ def command_summary(directory):
                     f"| {r['label']} | {p['target']} kbps | {settle} | {p['meanKbps']:.0f}"
                     f" ({p['minKbps']}–{p['maxKbps']}) kbps |"
                 )
+    details = [r for r in results if r["type"] == "detail"]
+    if details:
+        print()
+        print(
+            "| Screen at 50 Mbit/s | First picture | Decoded | Sent | Keyframes | Too large |"
+            " Encoded again | Encode mean / max |"
+        )
+        print("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for r in details:
+            first = r["firstPictureSeconds"]
+            print(
+                f"| {r['label']} | {'none' if first is None else f'{first:.1f} s'} |"
+                f" {r['fps']:.1f} fps | {r['sentKbps'] / 1000:.1f} Mbit/s |"
+                f" {r['keyframes']} of {r['framesEncoded']} | {r['tooLarge']} |"
+                f" {r['repeated']} | {r['encodeMeanMs']:.0f} / {r['encodeMaxMs']:.0f} ms |"
+            )
     for r in (r for r in results if r["type"] == "relay"):
         print()
         print(
@@ -476,6 +537,8 @@ def main(argv):
         )
     elif command == "loss":
         command_loss(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7])
+    elif command == "detail":
+        command_detail(args[0], args[1], args[2], args[3], args[4])
     elif command == "bitrate":
         command_bitrate(args[0], args[1], args[2], args[3])
     elif command == "relay":

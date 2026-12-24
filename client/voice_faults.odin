@@ -9,6 +9,11 @@ package client
 //                                     0..N ms before it reaches the jitter buffer, so
 //                                     frames also arrive out of order (0..500)
 //   HAYCHAT_TEST_VOICE_SEED=1         the generator's seed (default 1)
+//   HAYCHAT_TEST_VOICE_STALL_MS=100   one stall: what arrives in this time, from 3 s after the
+//                                     first frame on, comes at its end (0..500)
+//   HAYCHAT_TEST_VOICE_PERIOD=100     the jitter buffer's period (JITTER_HELD_DECAY_FRAMES, #345)
+//                                     in played frames, so a proof need not take minutes
+//                                     (25..2500)
 //
 // The generator is splitmix64 (voiceNextRandom), drawn once per frame for loss and once per
 // kept frame for delay, in arrival order, so one sender gives the same loss pattern on every
@@ -33,6 +38,11 @@ _ :: strconv
 when HAYCHAT_TEST_FAULTS {
 	VOICE_FAULT_MAX_JITTER_MS :: 500.0
 	VOICE_FAULT_DEFAULT_SEED :: u64(1)
+	VOICE_FAULT_STALL_AFTER_MS :: 3000.0
+	VOICE_FAULT_MIN_PERIOD_FRAMES :: 25
+
+	// Written while an engine opens, before its thread runs; one for the whole process.
+	jitterPeriodFrames := JITTER_HELD_DECAY_FRAMES
 
 	VoiceHeldFrame :: struct {
 		dueMS: f64,
@@ -43,6 +53,10 @@ when HAYCHAT_TEST_FAULTS {
 		enabled:      bool,
 		lossFraction: f64,
 		jitterMS:     f64,
+		stallMS:      f64,
+		// When the first frame came, for the stall.
+		started:      bool,
+		startedMS:    f64,
 		random:       u64,
 		held:         [VOICE_INBOUND_CAPACITY]VoiceHeldFrame,
 		heldCount:    int,
@@ -74,7 +88,20 @@ when HAYCHAT_TEST_FAULTS {
 			}
 		}
 		faults.random = seed
-		faults.enabled = faults.lossFraction > 0 || faults.jitterMS > 0
+		faults.stallMS = voiceFaultEnvNumber(
+			"HAYCHAT_TEST_VOICE_STALL_MS",
+			0,
+			VOICE_FAULT_MAX_JITTER_MS,
+		)
+		faults.enabled = faults.lossFraction > 0 || faults.jitterMS > 0 || faults.stallMS > 0
+		period := voiceFaultEnvNumber(
+			"HAYCHAT_TEST_VOICE_PERIOD",
+			VOICE_FAULT_MIN_PERIOD_FRAMES,
+			f64(JITTER_HELD_DECAY_FRAMES),
+		)
+		if period > 0 {
+			jitterPeriodFrames = int(period)
+		}
 	}
 
 	@(private = "file")
@@ -113,22 +140,34 @@ when HAYCHAT_TEST_FAULTS {
 		if faults.lossFraction > 0 && voiceFaultUnit(faults) < faults.lossFraction {
 			return .Drop
 		}
-		if faults.jitterMS <= 0 {
+		if !faults.started {
+			faults.started = true
+			faults.startedMS = now
+		}
+		dueMS := now
+		if faults.jitterMS > 0 {
+			dueMS += voiceFaultUnit(faults) * faults.jitterMS
+		}
+		stallMS := faults.startedMS + VOICE_FAULT_STALL_AFTER_MS
+		if now >= stallMS && now < stallMS + faults.stallMS {
+			dueMS = max(dueMS, stallMS + faults.stallMS)
+		}
+		if dueMS <= now {
 			return .Deliver
 		}
-		delay := voiceFaultUnit(faults) * faults.jitterMS
 		if faults.heldCount == len(faults.held) {
 			return .Deliver
 		}
 		faults.held[faults.heldCount] = {
-			dueMS = now + delay,
+			dueMS = dueMS,
 			frame = frame^,
 		}
 		faults.heldCount += 1
 		return .Hold
 	}
 
-	// Takes the earliest held frame that is due by now into out. Returns false when none is.
+	// Takes the earliest held frame that is due by now into out, of those due together (after a
+	// stall) the first one sent. Returns false when none is.
 	VoiceReceiveFaults_release :: proc(
 		faults: ^VoiceReceiveFaults,
 		now: f64,
@@ -137,9 +176,17 @@ when HAYCHAT_TEST_FAULTS {
 		earliest := -1
 		for index in 0 ..< faults.heldCount {
 			held := &faults.held[index]
-			if held.dueMS <= now && (earliest < 0 || held.dueMS < faults.held[earliest].dueMS) {
-				earliest = index
+			if held.dueMS > now {
+				continue
 			}
+			if earliest >= 0 {
+				best := &faults.held[earliest]
+				sent := voiceSequenceDiff(held.frame.frameSequence, best.frame.frameSequence)
+				if held.dueMS > best.dueMS || (held.dueMS == best.dueMS && sent > 0) {
+					continue
+				}
+			}
+			earliest = index
 		}
 		if earliest < 0 {
 			return false
@@ -155,4 +202,7 @@ when HAYCHAT_TEST_FAULTS {
 	}
 } else {
 	VoiceReceiveFaults :: struct {}
+
+	// A constant: a normal build has nothing that could change it.
+	jitterPeriodFrames :: JITTER_HELD_DECAY_FRAMES
 }

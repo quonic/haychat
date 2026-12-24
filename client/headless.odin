@@ -37,7 +37,7 @@ HEADLESS_USAGE ::
 	"usage: client --headless [--name NAME] [--server HOST:PORT] [--config-dir DIR]\n" +
 	"                         [--connect-timeout MS] [--register]\n" +
 	"                         [--invite-code CODE [--reason TEXT]] [--offline]\n" +
-	"  --name NAME            display name (3 characters to 32 bytes); saved to the profile\n" +
+	"  --name NAME            display name (2 characters to 32 bytes); saved to the profile\n" +
 	"  --server HOST:PORT     the profile's only server; saved to the profile\n" +
 	"  --config-dir DIR       config root for this profile (like XDG_CONFIG_HOME)\n" +
 	"  --connect-timeout MS   how long to wait for the first connection (default 15000)\n" +
@@ -133,7 +133,7 @@ headlessParseOptions :: proc(args: []string) -> (options: HeadlessOptions, err: 
 		switch flag {
 		case "--name":
 			if !common.nicknameIsValid(value) {
-				return {}, "--name must have at least 3 characters, all of them visible, and at " +
+				return {}, "--name must have at least 2 characters, all of them visible, and at " +
 					"most 32 bytes"
 			}
 			options.name = value
@@ -568,8 +568,7 @@ headlessDirectoryUser :: proc(
 // ServerUserKeys or ServerUserKeyChanged was applied, and the answer to `verify` and
 // `trust-key`. identityPublicKey and encryptionPublicKey are the PINNED keys in hex ("" without
 // a pin), never the server's; safetyNumber is "" without a key to compare (in key_changed it is
-// the new key's, which `verify` would trust). notice is "set_up_again" after a new encryption
-// key under the same identity key, else "". message is the sentence the GUI shows, or "".
+// the new key's, which `verify` would trust). message is the sentence the GUI shows, or "".
 // kemAlgorithm is the pin's ML-KEM algorithm ("ml-kem-768", protocol 39), "" for a pin made
 // from a version 1 bundle or without a pin; kemKeyLoaded says whether the ML-KEM key itself is
 // in memory (the key store keeps only its SHA-256, so it is false after a restart until the
@@ -589,7 +588,6 @@ HeadlessUserKeysJSON :: struct {
 	kemAlgorithm:        string,
 	kemKeyLoaded:        bool,
 	safetyNumber:        string,
-	notice:              string,
 	message:             string,
 }
 
@@ -624,7 +622,6 @@ HeadlessUserKeysResultJSON :: struct {
 	kemAlgorithm:        string,
 	kemKeyLoaded:        bool,
 	safetyNumber:        string,
-	notice:              string,
 	message:             string,
 }
 
@@ -666,9 +663,10 @@ HeadlessAdminResultJSON :: struct {
 }
 
 // ServerSessionEnded: an admin kicked or banned this account and the server ended the session.
-// kind is "kicked" or "banned", message the explanation the GUI shows, reason the admin's
-// (may be empty). The harness does not reconnect on its own (retryable is always false):
-// `reconnect` connects again, and a banned account gets connect_failed with failure "Banned".
+// kind is "kicked", "banned" or (protocol 50, ServerDeviceRefused) "device_refused", message the
+// explanation the GUI shows, reason the admin's (may be empty). The harness does not reconnect on
+// its own (retryable is always false): `reconnect` connects again, and a banned account gets
+// connect_failed with failure "Banned".
 HeadlessSessionEndedJSON :: struct {
 	event:     string,
 	serverID:  int,
@@ -1427,6 +1425,9 @@ headlessRenderRuntimeEvent :: proc(
 	case .UserKeysReceived, .UserKeyChanged:
 		// Printed as user_keys after State applied them (headlessHandleRuntimeEvent).
 		return "", {}, false
+	case .DeviceListsReceived, .UserDevicesChanged:
+		// Their result shows in the user_keys that follow, when the keys are fetched again.
+		return "", {}, false
 	case .UserKeyDigestsReceived:
 		// Printed as user_key_digests after State compared them with the pins.
 		return "", {}, false
@@ -1845,11 +1846,18 @@ headlessRenderRuntimeEvent :: proc(
 		kind = .SessionEnded
 		message := describeConnectFailure(event.failureKind, event.message, "", "", allocator)
 		defer delete(message, allocator)
+		endedKind := "kicked"
+		#partial switch event.failureKind {
+		case .Banned:
+			endedKind = "banned"
+		case .DeviceRefused:
+			endedKind = "device_refused"
+		}
 		line = headlessMarshal(
 			HeadlessSessionEndedJSON {
 				event = HEADLESS_EVENT_NAMES[kind],
 				serverID = event.serverID,
-				kind = event.failureKind == .Banned ? "banned" : "kicked",
+				kind = endedKind,
 				message = message,
 				reason = event.detail,
 				retryable = event.retryable,
@@ -1949,6 +1957,19 @@ HeadlessSendJSON :: struct {
 	clientMessageID: string,
 	encrypted:       bool,
 	queued:          bool,
+}
+
+// A conversation's draft: roomID or peerUserID, the other one 0. inFlight counts the messages to it
+// whose outcome is not known (sent_messages.odin), the ones of an earlier session included.
+HeadlessDraftJSON :: struct {
+	ok:         bool,
+	cmd:        string,
+	serverID:   int,
+	roomID:     int,
+	peerUserID: int,
+	text:       string,
+	files:      []string,
+	inFlight:   int,
 }
 
 // One account in `users`: the directory entry plus the read state of the direct conversation
@@ -2120,6 +2141,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"send", 1, 0, .Required, "send ROOM_ID [--attach BLOB]... TEXT...",
 		"sends the rest of the line to a room, with the uploads --attach names (protocol 27; " +
 		"the text may then be empty)", headlessCommandSend},
+	{"draft", 1, 0, .None, "draft ROOM_ID|@USER_ID",
+		"what is in a conversation's draft (messages come back to it), and how many messages " +
+		"to it wait for the server's answer", headlessCommandDraft},
 	{"users", 0, 0, .None, "users",
 		"every account with its online flag, from the cache; requests it if not loaded",
 		headlessCommandUsers},
@@ -2932,7 +2956,6 @@ headlessUserKeys :: proc(harness: ^HeadlessHarness, serverID, userID: int) -> He
 		kemAlgorithm = info.kemAlgorithm == .MLKEM768 ? "ml-kem-768" : "",
 		kemKeyLoaded = info.kemKeyLoaded,
 		safetyNumber = safetyNumber,
-		notice       = info.notice == .KeySetUpAgain ? "set_up_again" : "",
 		message      = e2eeKeyStateText(info, name),
 	}
 	if info.hasPin {
@@ -3089,7 +3112,6 @@ headlessKeyAction :: proc(
 			kemAlgorithm = value.kemAlgorithm,
 			kemKeyLoaded = value.kemKeyLoaded,
 			safetyNumber = value.safetyNumber,
-			notice = value.notice,
 			message = value.message,
 		},
 	)
@@ -3499,6 +3521,39 @@ headlessCommandSend :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedC
 			clientMessageID = headlessClientMessageID(sentID),
 			encrypted = encrypted,
 			queued = queued,
+		},
+	)
+}
+
+headlessCommandDraft :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	kind, conversationID, ok := headlessParseConversation(command.args[0])
+	if !ok {
+		headlessWriteError(harness, command.name, "usage: draft ROOM_ID|@USER_ID")
+		return
+	}
+	state := &harness.state
+	serverID := state.selected_server_id
+	roomID, peerUserID := conversationID, 0
+	if kind == .Direct {
+		roomID, peerUserID = 0, conversationID
+	}
+	draft, _ := State_draftWithReturned(state, serverID, roomID, peerUserID)
+	chips := State_composerFiles(state, serverID, roomID, peerUserID)
+	files := make([]string, len(chips), context.temp_allocator)
+	for chip, index in chips {
+		files[index] = chip.name
+	}
+	headlessWriteJSON(
+		harness,
+		HeadlessDraftJSON {
+			ok = true,
+			cmd = command.name,
+			serverID = serverID,
+			roomID = roomID,
+			peerUserID = peerUserID,
+			text = string(draft[:]),
+			files = files,
+			inFlight = State_messagesInFlight(state, serverID, roomID, peerUserID),
 		},
 	)
 }

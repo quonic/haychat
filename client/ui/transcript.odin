@@ -48,8 +48,9 @@ TranscriptResult :: struct {
 	// allocator.
 	nearPictures:  []u64,
 	// The same for the pictures of which half is in view, or that fill half of the view, the
-	// lowest first.
+	// lowest first, and where the top of each is.
 	seenPictures:  []u64,
+	seenTops:      []f32,
 }
 
 // Where a marker of size markerSize goes after text: on its last line after a gap when it fits
@@ -257,6 +258,7 @@ transcript :: proc(
 	overCard := false
 	nearPictures := make([dynamic]u64, context.temp_allocator)
 	seenPictures := make([dynamic]u64, context.temp_allocator)
+	seenTops := make([dynamic]f32, context.temp_allocator)
 	for unit, index in units {
 		if unit.card == nil {
 			continue
@@ -279,6 +281,7 @@ transcript :: proc(
 			seen := intersect({origin.x, top, plate.w, plate.h}, clip).h
 			if seen >= min(plate.h, clip.h) / 2 {
 				inject_at(&seenPictures, 0, unit.key)
+				inject_at(&seenTops, 0, top)
 			}
 		}
 		overCard ||= mouseOver(ctx, cardRect)
@@ -291,6 +294,7 @@ transcript :: proc(
 
 	result.nearPictures = nearPictures[:]
 	result.seenPictures = seenPictures[:]
+	result.seenTops = seenTops[:]
 
 	// Markers go before the selection too: a press on one opens what it stands for.
 	overMarker := false

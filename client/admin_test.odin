@@ -241,6 +241,37 @@ testSessionEndedStopsTheConnectionUntilRetry :: proc(t: ^testing.T) {
 	)
 }
 
+// ServerDeviceRefused in the middle of a session (protocol 50, #86): this device was just removed
+// from the account. It ends like a kick, and no reconnect tries again by itself.
+@(test)
+testDeviceRefusedInASessionStopsTheConnection :: proc(t: ^testing.T) {
+	list := [1]u8{1}
+	for refusal in common.DeviceRefusal {
+		transport := testAdminTransport(951)
+		defer ClientServerTransport_deinit(&transport)
+		transport.connection.status = .Established
+		lists := make([dynamic][]u8)
+		defer delete(lists)
+		append(&lists, list[:])
+		event := testAdminTranslate(
+			&transport,
+			.ServerDeviceRefused,
+			common.ServerDeviceRefusedPayload{refusal = refusal, lists = lists},
+		)
+		defer ClientTransportRuntimeEvent_deinit(&event)
+		testing.expect(
+			t,
+			event.kind == .SessionEnded &&
+			event.failureKind == .DeviceRefused &&
+			!event.retryable &&
+			event.message == common.deviceRefusalMessage(refusal) &&
+			transport.connection.status == .Failed &&
+			transport.transport.phase == .Failed,
+			fmt.tprintf("expected %v to end the session, got %v", refusal, event),
+		)
+	}
+}
+
 @(test)
 testKickedAndBannedConnectionsExplainThemselves :: proc(t: ^testing.T) {
 	server := testRoomAdminServer(952)
@@ -378,10 +409,8 @@ testAccountAndUserUpdatesApplyWithoutReconnecting :: proc(t: ^testing.T) {
 
 @(test)
 testAdminRequestsGoThroughTheBridgeAndTrackTheAnswer :: proc(t: ^testing.T) {
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 
 	server := testRoomAdminServer(954)
 	state := testUpdateStateForServer(server)
@@ -404,8 +433,8 @@ testAdminRequestsGoThroughTheBridgeAndTrackTheAnswer :: proc(t: ^testing.T) {
 	testing.expect(
 		t,
 		strings.has_prefix(
-			State_sendAdminRenameUser(&state, server.id, 9, "ab", true),
-			"Names must have at least 3 characters",
+			State_sendAdminRenameUser(&state, server.id, 9, "a", true),
+			"Names must have at least 2 characters",
 		),
 		"expected a too-short name refused",
 	)
@@ -624,10 +653,8 @@ testAdminTransportBuildsEachRequest :: proc(t: ^testing.T) {
 
 @(test)
 testHeadlessAdminCommandsAndEvents :: proc(t: ^testing.T) {
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 
 	builder := strings.builder_make()
 	harness := testHeadlessHarness(&builder, 955)
@@ -781,6 +808,23 @@ testHeadlessAdminCommandsAndEvents :: proc(t: ^testing.T) {
 			fmt.tprintf("expected %v to count for wait", entry.kind),
 		)
 	}
+	// Protocol 50 (#86): the other way a session ends for good.
+	refused := ClientTransportRuntimeEvent {
+		kind        = .SessionEnded,
+		serverID    = 955,
+		failureKind = .DeviceRefused,
+		message     = strings.clone(common.deviceRefusalMessage(.Removed)),
+	}
+	headlessHandleRuntimeEvent(&harness, &refused)
+	ClientTransportRuntimeEvent_deinit(&refused)
+	testExpectString(
+		t,
+		testHeadlessTakeOutput(&builder),
+		`{"event":"session_ended","serverID":955,"kind":"device_refused","message":"This device ` +
+		`was removed from the account","reason":"","retryable":false}` +
+		"\n",
+		"the end of a removed device's session",
+	)
 	// Protocol 32 (#72): the encrypted rooms a ban could not change, only when there are some.
 	failed := ClientTransportRuntimeEvent {
 		kind        = .AdminActionResult,

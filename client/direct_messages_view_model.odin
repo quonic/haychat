@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "core:strings"
 
@@ -150,7 +151,7 @@ directQueuedLines :: proc(
 		strings.write_string(&builder, "Waiting to send: ")
 		for file, fileIndex in message.files {
 			strings.write_string(&builder, fileIndex == 0 ? "📎 " : ", ")
-			strings.write_string(&builder, file.name)
+			strings.write_string(&builder, common.nameInText(file.name))
 		}
 		text := strings.trim_space(message.content)
 		if len(message.files) > 0 && len(text) > 0 {
@@ -189,7 +190,7 @@ buildDirectComposerView :: proc(
 	view.switchLabel = DIRECT_FALLBACK_SWITCH_LABEL
 	view.placeholder = fmt.aprintf(
 		"Encrypted message to %s (Enter to send, Shift+Enter for newline)",
-		peerLabel,
+		common.nameInText(peerLabel),
 		allocator = allocator,
 	)
 	switch directSendMode(info, fallbackOn) {
@@ -200,6 +201,13 @@ buildDirectComposerView :: proc(
 	case .Queue:
 		view.mode = .SettingUp
 		view.note = DIRECT_SETTING_UP_TEXT
+		if info.state == .AwaitingLists {
+			view.note = fmt.aprintf(
+				"%s. Your messages wait until it is here.",
+				e2eeKeyStateText(info, peerLabel, allocator),
+				allocator = allocator,
+			)
+		}
 		// #285: after a few tries that failed, that it takes longer.
 		if note := State_directKeyRetryNote(state, serverID, peerUserID, peerLabel, allocator);
 		   len(note) > 0 {
@@ -229,7 +237,7 @@ buildDirectComposerView :: proc(
 		view.sendLabel = DIRECT_FALLBACK_SEND_LABEL
 		view.placeholder = fmt.aprintf(
 			"Unencrypted message to %s (Enter to send, Shift+Enter for newline)",
-			peerLabel,
+			common.nameInText(peerLabel),
 			allocator = allocator,
 		)
 	case:
@@ -252,7 +260,7 @@ directBlockedText :: proc(
 	return fmt.aprintf(
 		"%s, so messages to %s cannot be encrypted.",
 		reason,
-		peerLabel,
+		common.nameInText(peerLabel),
 		allocator = allocator,
 	)
 }

@@ -70,10 +70,7 @@ networkDrainTestQueueIsEmpty :: proc(networkFd: linux.Fd) -> bool {
 
 @(test)
 testNetworkDrainEmptiesThousandSendsInOnePass :: proc(t: ^testing.T) {
-	_ = t
-
-	_, networkFd := networkTestInitNetworkIPC("network_throughput_test_network")
-	defer networkTestResetIPCState()
+	_, networkFd := networkTestInitNetworkIPC(t, "network_throughput_test_network")
 
 	MESSAGE_COUNT :: 1000
 	networkDrainTestQueueSends(networkFd, 1, MESSAGE_COUNT)
@@ -98,10 +95,7 @@ testNetworkDrainEmptiesThousandSendsInOnePass :: proc(t: ^testing.T) {
 
 @(test)
 testNetworkDrainStopsAtPassLimit :: proc(t: ^testing.T) {
-	_ = t
-
-	_, networkFd := networkTestInitNetworkIPC("network_throughput_test_network")
-	defer networkTestResetIPCState()
+	_, networkFd := networkTestInitNetworkIPC(t, "network_throughput_test_network")
 
 	EXTRA :: 476
 	networkDrainTestQueueSends(networkFd, 1, NETWORK_IPC_DRAIN_LIMIT + EXTRA)
@@ -127,10 +121,7 @@ testNetworkDrainStopsAtPassLimit :: proc(t: ^testing.T) {
 
 @(test)
 testNetworkDrainStopsAtShutdownAndKeepsLaterMessages :: proc(t: ^testing.T) {
-	_ = t
-
-	_, networkFd := networkTestInitNetworkIPC("network_throughput_test_network")
-	defer networkTestResetIPCState()
+	_, networkFd := networkTestInitNetworkIPC(t, "network_throughput_test_network")
 
 	mainContext := IPC_Server_Context{}
 	networkDrainTestQueueSends(networkFd, 1, 3)
@@ -219,10 +210,7 @@ testIPCRingWrapsAroundAndGrowsWhenFull :: proc(t: ^testing.T) {
 
 @(test)
 testIPCClientWaitWakesOnPush :: proc(t: ^testing.T) {
-	_ = t
-
-	_, networkFd := networkTestInitNetworkIPC("network_throughput_test_network")
-	defer networkTestResetIPCState()
+	_, networkFd := networkTestInitNetworkIPC(t, "network_throughput_test_network")
 
 	assert(
 		!IPC_Client_wait(networkFd, 1 * time.Millisecond),

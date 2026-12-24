@@ -39,7 +39,7 @@ CONNECTION_LOST_MESSAGE :: "connection lost"
 // The server's replies for failures that retrying cannot fix (see server/main.odin).
 SERVER_IDENTITY_UNAVAILABLE_MESSAGE :: "user identity is unavailable"
 SERVER_UNSUPPORTED_VERSION_MESSAGE :: "Unsupported protocol version"
-CLIENT_INVALID_NICKNAME_MESSAGE :: "client display name must be between 3 and 32 bytes"
+CLIENT_INVALID_NICKNAME_MESSAGE :: "client display name must be between 2 and 32 bytes"
 CLIENT_INVALID_IDENTITY_MESSAGE :: "client identity keys are missing or invalid"
 // Protocol 14. The server refuses a banned account's sign-in with this message, followed by
 // ": reason" when the ban has one (server/router_admin.odin), and the client builds the same
@@ -278,6 +278,15 @@ ClientServerTransport_pinServerIdentity :: proc(
 		)
 		transport.connection.newlyPinned = true
 		transport.transport.peerTrustState = .Trusted
+		// This profile may have signed in here before: the server was removed and added again.
+		if len(transport.keyStoreDir) > 0 {
+			store := keyStoreLoad(
+				keyStorePath(transport.keyStoreDir, transport.pinnedServerFingerprint),
+				serverPublicKey,
+			)
+			defer KeyStore_deinit(&store)
+			transport.renameAccount ||= KeyStore_wantsRename(store, transport.nickname)
+		}
 		return true
 	case .Trusted:
 		transport.transport.peerTrustState = .Trusted
@@ -600,7 +609,13 @@ ClientServerTransport_connected :: proc(
 		attachmentLimits   = transport.authenticatedAttachments,
 		videoSettings      = transport.authenticatedVideo,
 		videoSessionLimits = transport.authenticatedVideoSession,
+		signInDevice       = transport.authenticatedDevice,
+		signedInName       = strings.clone(transport.nickname),
 	}
+	// The event has them now. The account has the name if this sign-in asked for it, so the next
+	// one does not ask again.
+	transport.authenticatedDevice = {}
+	transport.renameAccount = false
 	if transport.connection.newlyPinned {
 		event.serverPublicKey = strings.clone(transport.pinnedServerPublicKey)
 		event.serverFingerprint = strings.clone(transport.pinnedServerFingerprint)
@@ -673,6 +688,25 @@ ClientServerTransport_sessionEnded :: proc(
 	event, _ := ClientServerTransport_connectFailed(transport, now, message)
 	event.kind = .SessionEnded
 	event.detail = strings.clone(reason)
+	return event, true
+}
+
+// ServerDeviceRefused in a session (protocol 50, #86): this device cannot stay signed in, for
+// instance because it was just removed from the account. It ends like a kick and is not retried.
+ClientServerTransport_deviceRefused :: proc(
+	transport: ^ClientServerTransport,
+	now: time.Tick,
+	refusal: common.DeviceRefusal,
+) -> (
+	ClientTransportRuntimeEvent,
+	bool,
+) {
+	event, _ := ClientServerTransport_connectFailed(
+		transport,
+		now,
+		common.deviceRefusalMessage(refusal),
+	)
+	event.kind = .SessionEnded
 	return event, true
 }
 

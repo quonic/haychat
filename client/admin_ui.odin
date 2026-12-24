@@ -530,11 +530,12 @@ buildAdminSectionView :: proc(
 		view.note =
 			"A role you were given lets you use the parts below. The server checks every change."
 		if view.showMembers {
+			highest := common.nameInText(State_selfHighestRoleName(state, serverID))
 			view.note = fmt.aprintf(
 				"%s You can act on people and roles that rank below your highest role%s%s.",
 				view.note,
-				len(State_selfHighestRoleName(state, serverID)) > 0 ? ", " : "",
-				State_selfHighestRoleName(state, serverID),
+				len(highest) > 0 ? ", " : "",
+				highest,
 				allocator = allocator,
 			)
 		}
@@ -554,7 +555,7 @@ buildAdminSectionView :: proc(
 			controls := adminUserControls(user^, State_adminActor(state, serverID, user.id))
 			label := userLabel(user.nickname, user.id, allocator)
 			if user.id == selfUserID {
-				label = fmt.aprintf("%s (you)", label, allocator = allocator)
+				label = fmt.aprintf("%s (you)", common.nameInText(label), allocator = allocator)
 			}
 			row := AdminMemberRow {
 				controls  = controls,
@@ -604,7 +605,11 @@ buildAdminSectionView :: proc(
 					&rooms,
 					AdminRoomRow {
 						roomID = room.id,
-						label = fmt.aprintf("# %s", room.name, allocator = allocator),
+						label = fmt.aprintf(
+							"# %s",
+							common.nameInText(room.name),
+							allocator = allocator,
+						),
 						typeLabel = roomTypeLabel(roomTypeShown(room.roomType)),
 						accessLabel = label,
 						canEditPermissions = State_canEditRoom(state, serverID, room.id),
@@ -618,7 +623,11 @@ buildAdminSectionView :: proc(
 					&rooms,
 					AdminRoomRow {
 						roomID = room.id,
-						label = fmt.aprintf("# %s", room.name, allocator = allocator),
+						label = fmt.aprintf(
+							"# %s",
+							common.nameInText(room.name),
+							allocator = allocator,
+						),
 						typeLabel = roomTypeLabel(roomTypeShown(room.roomType)),
 						accessLabel = roomAccessLabel(room.access),
 						canEditPermissions = State_canEditRoom(state, serverID, room.id),
@@ -709,7 +718,7 @@ adminBanFailedRoomsStatus :: proc(
 			}
 		}
 		if len(name) > 0 {
-			fmt.sbprintf(&builder, "# %s", name)
+			fmt.sbprintf(&builder, "# %s", common.nameInText(name))
 		} else {
 			fmt.sbprintf(&builder, "room %d", roomID)
 		}
@@ -741,7 +750,7 @@ buildAdminConfirmView :: proc(
 	if index := State_serverDirectCacheIndex(state^, serverID); index >= 0 {
 		name = ServerDirectCache_peerNickname(&state.serverDirectCaches[index], confirm.userID)
 	}
-	name = userLabel(name, confirm.userID, allocator)
+	name = common.nameInText(userLabel(name, confirm.userID, allocator), allocator)
 	view.kind = confirm.kind
 	view.userID = confirm.userID
 	switch confirm.kind {
@@ -759,8 +768,8 @@ buildAdminConfirmView :: proc(
 				"field empty to lock the name they have now."
 		} else {
 			view.note =
-				"Unlocked, their next sign-in can change the name again. Leave the field " +
-				"empty to unlock the name they have now."
+				"Unlocked, they can change the name again. Leave the field empty to unlock the " +
+				"name they have now."
 		}
 	case .Kick:
 		view.title = fmt.aprintf("Kick %s", name, allocator = allocator)

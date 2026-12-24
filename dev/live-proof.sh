@@ -155,6 +155,7 @@ SQL_TESTS+=,server.testLookAlikeNamesAgainstPostgreSQL
 SQL_TESTS+=,server.testRenameWhenAskedWithHiddenCharactersAgainstPostgreSQL
 SQL_TESTS+=,server.testUnknownKeysReadNoUsersAgainstPostgreSQL
 SQL_TESTS+=,server.testNameCaseIgnoresTheLocaleAgainstPostgreSQL
+SQL_TESTS+=,server.testNameKeyIsOfTheCleanedNameAgainstPostgreSQL
 SQL_TESTS+=,server.testClaimBesideALookAlikeAgainstPostgreSQL
 SQL_TESTS+=,server.testUserIdentityErrorsThatPassAgainstPostgreSQL
 SQL_TESTS+=,server.testMigrationsCreateFreshSchemaAgainstPostgreSQL
@@ -235,6 +236,11 @@ SQL_TESTS+=,server.testRoomMessageEditsAndDeletesAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageDeleteRemovesItsFilesAgainstPostgreSQL
 SQL_TESTS+=,server.testDirectMessageEditsAndDeletesAgainstPostgreSQL
 SQL_TESTS+=,server.testRemovedEditsStayReservedAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomMessageOutcomesAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomOutcomesAreForWhoAskedAgainstPostgreSQL
+SQL_TESTS+=,server.testOutcomesKeepTheirChangeNumbersAgainstPostgreSQL
+SQL_TESTS+=,server.testDirectMessageOutcomesAgainstPostgreSQL
+SQL_TESTS+=,server.testAdminOutcomesAgainstPostgreSQL
 SQL_TESTS+=,server.testDeleteV1HistoryHelperAgainstPostgreSQL
 SQL_TESTS+=,server.testChangeNotificationsMigrationUpgradesVersion17AgainstPostgreSQL
 SQL_TESTS+=,server.testRestrictedChangeInTheDatabaseReachesSessionsAgainstPostgreSQL
@@ -302,6 +308,22 @@ SQL_TESTS+=,server.testMessageReferencesAreIndexedAgainstPostgreSQL
 SQL_TESTS+=,server.testInviteRolesAreLoggedAgainstPostgreSQL
 SQL_TESTS+=,server.testPictureSizeStaysSignedAgainstPostgreSQL
 SQL_TESTS+=,server.testPictureSizeMigrationUpgradesAFilledDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomSyncMatchesTheRuleAgainstPostgreSQL
+SQL_TESTS+=,server.testDirectSyncMatchesTheRuleAgainstPostgreSQL
+SQL_TESTS+=,server.testChangedDirectsAreCompleteAgainstPostgreSQL
+SQL_TESTS+=,server.testChangeNumbersCommitInOrderAgainstPostgreSQL
+SQL_TESTS+=,server.testSyncMarksAgainstPostgreSQL
+SQL_TESTS+=,server.testUnreadableSyncItemFailsItsPageAgainstPostgreSQL
+SQL_TESTS+=,server.testHistoryWithoutSealedBytesAgainstPostgreSQL
+SQL_TESTS+=,server.testHistoryIDAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomKeysSayHowFarTheyGoAgainstPostgreSQL
+SQL_TESTS+=,server.testJoinedNumberLiesBelowWhatAMemberSeesAgainstPostgreSQL
+SQL_TESTS+=,server.testMessagesGetANewNumberForWhatTheyLoseAgainstPostgreSQL
+SQL_TESTS+=,server.testSealedBytesAreTheStoredOnesEverywhereAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageSyncMigrationNumbersAFilledDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageSyncMigrationOnAnEmptyDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testShortNamesMigrationReplacesTheOldCheckAgainstPostgreSQL
+SQL_TESTS+=,server.testNamesOfTwoCharactersAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false
@@ -797,6 +819,15 @@ if [[ "$run_sql" == true ]]; then
 	if [[ "$mode" != "2" ]] || live_psql -v mode=closed -f deploy/sql/set-registration-mode.sql \
 		>/dev/null 2>&1; then
 		echo "Expected set-registration-mode.sql to set invite and refuse 'closed' (got $mode)" >&2
+		exit 1
+	fi
+	# new-history-id.sql (protocol 53, #85): another name for the history, and nothing else.
+	history="SELECT encode(history_id, 'hex') || ':' || registration_mode FROM server_settings"
+	history_before=$(live_psql -tA -c "$history")
+	live_psql -f deploy/sql/new-history-id.sql >/dev/null 2>&1
+	history_after=$(live_psql -tA -c "$history")
+	if [[ ! "$history_after" =~ ^[0-9a-f]{32}:1$ || "$history_after" == "$history_before" ]]; then
+		echo "Expected a new history name, got '$history_after' after '$history_before'" >&2
 		exit 1
 	fi
 	echo "==> [live] the deploy SQL helpers work (the code is stored only as its sha256)"

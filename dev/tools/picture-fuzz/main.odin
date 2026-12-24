@@ -4,11 +4,13 @@ package picture_fuzz
 // check.sh runs a fixed number of cases with fixed numbers on every pull request, built with
 // AddressSanitizer; dev/picture-fuzz.sh runs it for as long as asked with new ones.
 //
-//     picture-fuzz png|jpeg|gif|webp|header FIRST COUNT [NUMBER_FILE]
-//     picture-fuzz save png|jpeg|gif|webp|header NUMBER PICTURE_FILE
+//     picture-fuzz png|jpeg|gif|webp|header|profile FIRST COUNT [NUMBER_FILE]
+//     picture-fuzz save png|jpeg|gif|webp|header|profile NUMBER PICTURE_FILE
+//     picture-fuzz clean PICTURE_FILE CLEANED_FILE
 //
 // A number always makes the same picture. NUMBER_FILE holds the one being decoded, so after a
-// crash it names the culprit: repeat it with a COUNT of 1, or save the picture.
+// crash it names the culprit: repeat it with a COUNT of 1, or save the picture. The last form
+// writes a picture without its details (#287), for dev/tools/picture-profile-check.py.
 
 import decoder "../../../picture-decoder"
 import "../../../client/picture"
@@ -30,15 +32,17 @@ Kind :: enum {
 	GIF,
 	WebP,
 	Header, // only the size, of any format, before and after its details are removed
+	Profile, // a changed colour profile, in a picture of any format, without its details (#302)
 }
 
 @(private, rodata)
 KIND_NAMES := [Kind]string {
-	.PNG    = "png",
-	.JPEG   = "jpeg",
-	.GIF    = "gif",
-	.WebP   = "webp",
-	.Header = "header",
+	.PNG     = "png",
+	.JPEG    = "jpeg",
+	.GIF     = "gif",
+	.WebP    = "webp",
+	.Header  = "header",
+	.Profile = "profile",
 }
 
 @(private)
@@ -52,11 +56,16 @@ TEST_FILES := [?][]runtime.Load_Directory_File {
 
 @(private)
 USAGE ::
-	"usage: picture-fuzz png|jpeg|gif|webp|header FIRST COUNT [NUMBER_FILE]\n" +
-	"       picture-fuzz save png|jpeg|gif|webp|header NUMBER PICTURE_FILE"
+	"usage: picture-fuzz png|jpeg|gif|webp|header|profile FIRST COUNT [NUMBER_FILE]\n" +
+	"       picture-fuzz save png|jpeg|gif|webp|header|profile NUMBER PICTURE_FILE\n" +
+	"       picture-fuzz clean PICTURE_FILE CLEANED_FILE"
 
 main :: proc() {
 	arguments := os.args[1:]
+	if len(arguments) == 3 && arguments[0] == "clean" {
+		cleanFile(arguments[1], arguments[2])
+		return
+	}
 	saves := len(arguments) == 4 && arguments[0] == "save"
 	kind, first, kindOK := readCase(saves ? arguments[1:] : arguments)
 	count, countOK := 1, true
@@ -72,13 +81,19 @@ main :: proc() {
 	for folder in TEST_FILES {
 		for file in folder {
 			format := picture.formatOf(file.data)
-			if format != .None && (kind == .Header || KIND_NAMES[kind] == formatName(format)) {
+			if kind == .Profile {
+				if strings.has_suffix(file.name, ".icc") {
+					append(&pictures, file.data)
+				}
+			} else if format != .None &&
+			   (kind == .Header || KIND_NAMES[kind] == formatName(format)) {
 				append(&pictures, file.data)
 			}
 		}
 	}
 	if saves {
-		err := os.write_entire_file(arguments[3], makeCase(first, pictures[:], context.allocator))
+		file := makeCase(kind, first, pictures[:], context.allocator)
+		err := os.write_entire_file(arguments[3], file)
 		os.exit(err == nil ? 0 : 1)
 	}
 	numberFile: ^os.File
@@ -104,7 +119,7 @@ main :: proc() {
 	shown, slow := 0, 0
 	started := time.tick_now()
 	for number in first ..< first + count {
-		file := makeCase(number, pictures[:], heap)
+		file := makeCase(kind, number, pictures[:], heap)
 		if numberFile != nil {
 			_, _ = os.write_at(numberFile, transmute([]u8)fmt.tprintln(number), 0)
 		}
@@ -136,6 +151,28 @@ main :: proc() {
 	)
 }
 
+@(private)
+cleanFile :: proc(from, to: string) {
+	file, err := os.read_entire_file(from, context.allocator)
+	if err != nil {
+		fmt.eprintfln("picture-fuzz: cannot read %s: %v", from, err)
+		os.exit(1)
+	}
+	source := picture.sourceFromBytes(&file)
+	plan, planErr := picture.planClean(source)
+	if planErr != .None {
+		fmt.eprintfln("picture-fuzz: %s is not cleaned: %v", from, planErr)
+		os.exit(1)
+	}
+	cleaned := make([]u8, int(plan.size))
+	if !picture.CleanPlan_read(plan, source, cleaned, 0) ||
+	   os.write_entire_file(to, cleaned) != nil {
+		fmt.eprintfln("picture-fuzz: cannot write %s", to)
+		os.exit(1)
+	}
+	fmt.println(plan.removed)
+}
+
 // The kind and the case's number.
 @(private)
 readCase :: proc(arguments: []string) -> (kind: Kind, number: int, ok: bool) {
@@ -158,6 +195,10 @@ formatName :: proc(format: picture.Format) -> string {
 
 @(private)
 tryCase :: proc(kind: Kind, webp: ^decoder.WebP, file: []u8) -> (shown: bool) {
+	if kind == .Profile {
+		_, shown = withoutDetails(file)
+		return shown
+	}
 	header, headerOK := picture.readHeader(file)
 	if kind == .Header {
 		expectSameWhenCleaned(file, header, headerOK)
@@ -196,14 +237,10 @@ play :: proc(file: []u8) {
 // both have to find the same size and turn.
 @(private)
 expectSameWhenCleaned :: proc(file: []u8, header: picture.Header, headerOK: bool) {
-	file := file
-	source := picture.sourceFromBytes(&file)
-	plan, err := picture.planClean(source)
-	if err != .None {
+	cleaned, cleanedOK := withoutDetails(file)
+	if !cleanedOK {
 		return // sent as it is, or not at all
 	}
-	cleaned := make([]u8, int(plan.size))
-	assert(picture.CleanPlan_read(plan, source, cleaned, 0), "the cleaned picture has no end")
 	after, afterOK := picture.readHeader(cleaned)
 	after.webPFirstFrame = header.webPFirstFrame // its place in the file may change
 	fmt.assertf(
@@ -216,9 +253,43 @@ expectSameWhenCleaned :: proc(file: []u8, header: picture.Header, headerOK: bool
 	)
 }
 
-// One test picture with one to eight changes, by the number alone.
+// The picture without its details. Nothing is left to remove from it: a second time gives the same.
 @(private)
-makeCase :: proc(number: int, pictures: [][]u8, allocator: runtime.Allocator) -> []u8 {
+withoutDetails :: proc(file: []u8) -> (cleaned: []u8, ok: bool) {
+	clean :: proc(file: []u8) -> (cleaned: []u8, removed: picture.Details, ok: bool) {
+		file := file
+		source := picture.sourceFromBytes(&file)
+		plan, err := picture.planClean(source)
+		if err != .None {
+			return
+		}
+		cleaned = make([]u8, int(plan.size))
+		assert(picture.CleanPlan_read(plan, source, cleaned, 0), "the cleaned picture has no end")
+		return cleaned, plan.removed, true
+	}
+	cleaned, _, ok = clean(file)
+	if ok {
+		again, removed, againOK := clean(cleaned)
+		fmt.assertf(
+			againOK && removed == {} && slice.equal(again, cleaned),
+			"cleaning a clean picture removed %v, %v, %d of %d bytes",
+			removed,
+			againOK,
+			len(again),
+			len(cleaned),
+		)
+	}
+	return
+}
+
+// One test picture, or one profile in a picture, with one to eight changes, by the number alone.
+@(private)
+makeCase :: proc(
+	kind: Kind,
+	number: int,
+	pictures: [][]u8,
+	allocator: runtime.Allocator,
+) -> []u8 {
 	state := rand.create(u64(number))
 	context.random_generator = rand.default_random_generator(&state)
 	file := slice.clone(rand.choice(pictures), allocator)
@@ -250,10 +321,76 @@ makeCase :: proc(number: int, pictures: [][]u8, allocator: runtime.Allocator) ->
 		delete(file, allocator)
 		file = short
 	}
+	if kind == .Profile {
+		profile := file
+		file = pictureAround(profile, allocator)
+		delete(profile, allocator)
+	}
 	if picture.formatOf(file) == .PNG && rand.int_max(10) != 0 {
 		repairChecksums(file)
 	}
 	return file
+}
+
+// A picture of one of the formats with this profile, and only what else its format asks for.
+@(private)
+pictureAround :: proc(profile: []u8, allocator: runtime.Allocator) -> []u8 {
+	add :: proc(out: ^[dynamic]u8, parts: ..string) {
+		for part in parts {
+			append(out, part)
+		}
+	}
+	number :: proc(value: $T) -> string {
+		value := value
+		return strings.clone_from_bytes(mem.ptr_to_bytes(&value), context.temp_allocator)
+	}
+	out := make([dynamic]u8, allocator)
+	content := string(profile)
+	switch rand.int_max(4) {
+	case 0:
+		// Segments of any length, hardly ever a wrong one.
+		partLength := max(1 + rand.int_max(4000), (len(content) + 254) / 255)
+		count := (len(content) + partLength - 1) / partLength
+		add(&out, "\xFF\xD8")
+		for index in 0 ..< count {
+			part := content[index * partLength:min((index + 1) * partLength, len(content))]
+			add(&out, "\xFF\xE2", number(u16be(len(part) + 16)), "ICC_PROFILE\x00")
+			add(&out, number(u8(index + 1)), number(u8(count)), part)
+		}
+		add(&out, "\xFF\xC0\x00\x0B\x08\x00\x01\x00\x01\x01\x01\x11\x00")
+		add(&out, "\xFF\xDA\x00\x08\x01\x01\x00\x00\x3F\x00data\xFF\xD9")
+	case 1:
+		// As zlib data that are not compressed: main's other kinds change compressed ones.
+		blocks: [dynamic]u8
+		blocks.allocator = context.temp_allocator
+		add(&blocks, "icc\x00\x00\x78\x01\x01", number(u16le(len(content))))
+		add(&blocks, number(~u16le(len(content))), content)
+		add(&blocks, number(u32be(hash.adler32(profile))))
+		add(&out, "\x89PNG\r\n\x1A\n", number(u32be(13)), "IHDR")
+		add(&out, number(u32be(1)), number(u32be(1)), "\x08\x00\x00\x00\x00", "none")
+		add(&out, number(u32be(len(blocks))), "iCCP", string(blocks[:]), "none")
+		add(&out, number(u32be(4)), "IDAT", "data", "none")
+		add(&out, number(u32be(0)), "IEND", "none")
+	case 2:
+		add(&out, "GIF89a\x01\x00\x01\x00\x00\x00\x00", "\x21\xFF\x0BICCRGBG1012")
+		runLength := 1 + rand.int_max(255)
+		for rest := content; len(rest) > 0; {
+			count := min(runLength, len(rest))
+			add(&out, number(u8(count)), rest[:count])
+			rest = rest[count:]
+		}
+		add(&out, "\x00", ",\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00", ";")
+	case 3:
+		padding := len(content) % 2 == 0 ? "" : "\x00"
+		length := 4 + 18 + 8 + len(content) + len(padding) + 12
+		add(&out, "RIFF", number(u32le(length)), "WEBP")
+		add(&out, "VP8X", number(u32le(10)), "\x20\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+		add(&out, "ICCP", number(u32le(len(content))), content, padding)
+		add(&out, "VP8 ", number(u32le(4)), "data")
+	}
+	// Its own piece of memory, without room at the end.
+	shrink(&out)
+	return out[:]
 }
 
 // Without this nearly every change to a PNG would end at a wrong checksum.

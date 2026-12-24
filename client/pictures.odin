@@ -92,6 +92,7 @@ PictureLoad :: struct {
 	plays:      bool,
 	player:     ^PicturePlayer,
 	seenSince:  Maybe(time.Tick), // since when at least half of it has been in view
+	top:        f32, // where it was in the window then, in points
 }
 
 @(private = "file")
@@ -120,6 +121,8 @@ Pictures :: struct {
 	clicks:          u64, // on GIFs
 	playedAt:        time.Tick, // when a GIF last changed on screen
 	drawing:         PictureDrawing,
+	flashes:         PictureScreenFlashes, // of all GIFs that play
+	flashing:        [dynamic]common.AttachmentSHA256, // GIFs that were stopped for it
 	jobs:            [dynamic]PictureJob,
 	scale:           f32, // of the display, for PictureBox; 0 is 1
 	strikes:         [dynamic]PictureStrike,
@@ -149,6 +152,8 @@ Pictures_deinit :: proc(pictures: ^Pictures) {
 	delete(pictures.drawn)
 	delete(pictures.halfInView)
 	delete(pictures.strikes)
+	delete(pictures.flashing)
+	PictureScreenFlashes_destroy(&pictures.flashes)
 	pictures^ = {}
 }
 

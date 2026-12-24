@@ -372,7 +372,8 @@ cp .env.example "$server_dir/env.example"
 cp server/sql/auth_bootstrap.sql deploy/sql/make-admin.sql deploy/sql/create-invite.sql \
 	deploy/sql/set-registration-mode.sql deploy/sql/set-restricted.sql \
 	deploy/sql/attachment-usage.sql deploy/sql/remove-attachment.sql \
-	deploy/sql/truncate-room-log.sql deploy/sql/delete-v1-history.sql "$server_dir/sql/"
+	deploy/sql/truncate-room-log.sql deploy/sql/delete-v1-history.sql \
+	deploy/sql/new-history-id.sql "$server_dir/sql/"
 tar -C "$work_dir" -czf "$out_dir/haychat-server-$version-linux-x86_64.tar.gz" \
 	"haychat-server-$version"
 

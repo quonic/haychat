@@ -31,7 +31,9 @@ LargePicture :: struct {
 	surface:    PictureSurface,
 	decodedFor: PictureBox, // what surface was asked for; {} without one
 	failed:     bool, // it could not be decoded that large: not tried again
-	drawn:      [2]f32, // how large it is on screen, in points (the view says so)
+	// How large it is on screen, and how far down in the window, in points (the view says so).
+	drawn:      [2]f32,
+	top:        f32,
 }
 
 // ── For the view ─────────────────────────────────────────────────

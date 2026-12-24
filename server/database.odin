@@ -82,8 +82,8 @@ DATABASE_EXISTING_NAME_CTE_SQL ::
 // looks the same (DATABASE_NAME_KEY_OPEN_SQL, $8), so a new name must differ from all of them; an
 // account that signs in under the name it has is not compared, and neither is a claim of a keyless
 // account by exactly its name, which makes no new one. A name from before the rule becomes its
-// cleaned one at the next sign-in with $6, or stays when there is none or somebody else has it:
-// nobody is locked out by a name they already had.
+// cleaned one at the next sign-in with $6, so once its user changes it or asks for it, or stays
+// when there is none or somebody else has it: nobody is locked out by a name they already had.
 //
 // Whoever claims an account that holds the admin role is an admin from then on, which nobody
 // gave them in a client: `claimed_admin` writes it to the moderation log as an operator's grant
@@ -642,14 +642,15 @@ databaseExecuteUserIdentityResolution :: proc(
 // common.UNREAD_COUNT_CAP rows ($2); the branch that does not apply is skipped by its one-time
 // filter on the marker.
 //
-// Protocol 24: the last column is the requester's permissions in the room
-// (database_room_permissions.odin), RoomSummary.myPermissions.
+// Protocol 24: the eleventh column is the requester's permissions in the room
+// (database_room_permissions.odin), RoomSummary.myPermissions. Protocol 53: the last one is
+// RoomSummary.lastChangeId (database_message_sync.odin).
 DATABASE_LIST_ROOMS_FOR_USER_SQL ::
 	"SELECT r.id::text, r.name, r.description, " +
 	"COALESCE(m.last_read_message_id, 0)::text, unread.n::text, r.room_type::text, " +
 	"r.access::text, r.history_visibility::text, r.encrypted::text, r.log_version::text, " +
 	DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$1" + DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "r.id" +
-	DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + "::text " +
+	DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + "::text, " + DATABASE_ROOM_LAST_CHANGE_SQL + "::text " +
 	DATABASE_ROOMS_WITH_UNREAD_SQL +
 	"ORDER BY r.name"
 
@@ -712,6 +713,7 @@ databaseExecuteListRoomsForUser :: proc(
 				myPermissions = common.roomPermissionsFromMask(
 					i64(databaseGetIntOrZero(result, row, 10)),
 				),
+				lastChangeId = databaseGetIntOrZero(result, row, 11),
 			},
 		)
 	}
@@ -792,6 +794,9 @@ databaseExecuteListRoomMemberUserIDs :: proc(
 // Protocol 30 (#76): a client message ID or chain index the sender already used for an edit,
 // also one since deleted (#155, DATABASE_USED_ROOM_EDITS_SQL), stores nothing either, like one
 // used for a message: a duplicate.
+//
+// Protocol 53: the last two columns are the message's change number and, for each recipient, the
+// one before it (DATABASE_PREVIOUS_CHANGES_*); 0 in an unencrypted room.
 DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	"WITH member AS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2), " +
 	"perms AS (SELECT " + DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$2" +
@@ -828,16 +833,21 @@ DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	DATABASE_USED_ROOM_EDITS_SQL + " e " +
 	"WHERE e.sender_user_id = $2 AND (e.client_message_id = decode($5::text, 'hex') " +
 	"OR ($4::text <> '' AND e.chain_id = decode($7::text, 'hex') " +
-	"AND e.chain_index = $8::integer))) ON CONFLICT DO NOTHING RETURNING id, created_at), " +
+	"AND e.chain_index = $8::integer))) ON CONFLICT DO NOTHING " +
+	"RETURNING id, created_at, change_id), " +
+	DATABASE_PREVIOUS_CHANGES_OPEN_SQL + "$1" + DATABASE_PREVIOUS_CHANGES_CLOSE_SQL + "$1" +
+	DATABASE_PREVIOUS_CHANGES_END_SQL + ", " +
 	DATABASE_ATTACHMENT_BIND_UPDATE_OPEN_SQL + "chat_message_id" +
 	DATABASE_ATTACHMENT_BIND_UPDATE_CLOSE_SQL +
 	"SELECT EXISTS (SELECT 1 FROM member), s.id::text, s.created_at::text, " +
-	"COALESCE((SELECT string_agg(user_id::text, ',') FROM room_members WHERE room_id = $1), ''), " +
+	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM previous), ''), " +
 	"COALESCE((SELECT nickname FROM users WHERE id = $2), ''), " +
 	"COALESCE((SELECT room_type IN (1, 3) FROM room), false), " +
 	"COALESCE((SELECT encrypted FROM room), false), " +
 	"COALESCE((SELECT log_version FROM room), 0)::text, (SELECT ok FROM may_send)::text, " +
-	"(SELECT ok FROM may_attach)::text, (SELECT ok FROM bind_ok)::text " +
+	"(SELECT ok FROM may_attach)::text, (SELECT ok FROM bind_ok)::text, " +
+	"CASE WHEN (SELECT encrypted FROM room) THEN s.change_id ELSE 0 END::text, " +
+	"COALESCE((SELECT string_agg(change_id::text, ',' ORDER BY user_id) FROM previous), '') " +
 	"FROM (SELECT 1) AS one LEFT JOIN stored s ON true"
 
 databaseExecutePostRoomChatMessage :: proc(
@@ -962,6 +972,8 @@ databaseExecutePostRoomChatMessage :: proc(
 	}
 	recipientsText := databaseGetText(result, 0, 3)
 	defer delete(recipientsText)
+	previousText := databaseGetText(result, 0, 12)
+	defer delete(previousText)
 	storedSealed: []u8
 	if sealed {
 		storedSealed = make([]u8, len(request.sealed))
@@ -984,6 +996,8 @@ databaseExecutePostRoomChatMessage :: proc(
 				attachments = common.AttachmentRefs_clone(request.attachments[:]),
 			},
 			recipientUserIDs = databaseParseIDList(recipientsText),
+			changeId = databaseGetIntOrZero(result, 0, 11),
+			previousChangeIds = databaseParseIDList(previousText),
 		},
 	)
 }
@@ -1012,8 +1026,10 @@ DATABASE_HISTORY_SINCE_CLOSE_SQL :: ") AND hs_r.access <> 1 AND hs_r.history_vis
 // of scanning every older message; the created_at test stays as the rule itself.
 //
 // Protocol 27: column 9 is the message's attachments (DATABASE_MESSAGE_ATTACHMENTS_*). Protocol
-// 30 (#76): the ten columns after it are the edit count, the latest edit and the tombstone
-// (DATABASE_MESSAGE_EDIT_COLUMNS_SQL); a deleted message lists no attachments.
+// 30 (#76): the nine columns after it are the edit count, the latest edit and the tombstone
+// (DATABASE_MESSAGE_EDIT_COLUMNS_SQL), and after them the edit's sealed bytes; a deleted message
+// lists no attachments. Protocol 53: with $5 the sealed bytes of the message and of its edit are
+// left out, and the last column says that there are some.
 DATABASE_GET_ROOM_HISTORY_SQL ::
 	"WITH member AS (SELECT EXISTS (SELECT 1 FROM room_members " +
 	"WHERE room_id = $1 AND user_id = $2) AS ok, " +
@@ -1024,11 +1040,13 @@ DATABASE_GET_ROOM_HISTORY_SQL ::
 	"ORDER BY cm.created_at, cm.id LIMIT 1), 9223372036854775807) END AS id FROM member m) " +
 	"SELECT m.ok, c.id::text, c.sender_user_id::text, c.created_at::text, c.content, " +
 	"c.nickname, COALESCE(encode(c.client_message_id, 'hex'), ''), " +
-	"COALESCE(encode(c.sealed, 'hex'), ''), COALESCE(encode(c.signature, 'hex'), ''), " +
+	"CASE WHEN $5::boolean THEN '' ELSE COALESCE(encode(c.sealed, 'hex'), '') END, " +
+	"COALESCE(encode(c.signature, 'hex'), ''), " +
 	"CASE WHEN me.deleted_at IS NULL THEN " +
 	DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL + "chat_message_id = c.id" +
 	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + " ELSE '' END, " +
-	DATABASE_MESSAGE_EDIT_COLUMNS_SQL + " " +
+	DATABASE_MESSAGE_EDIT_COLUMNS_SQL + ", CASE WHEN $5::boolean THEN '' " +
+	"ELSE COALESCE(encode(le.sealed, 'hex'), '') END, (c.sealed IS NOT NULL)::text " +
 	"FROM member m CROSS JOIN first_visible f LEFT JOIN LATERAL (" +
 	"SELECT cm.id, cm.sender_user_id, cm.created_at, cm.content, u.nickname, " +
 	"cm.client_message_id, cm.sealed, cm.signature " +
@@ -1058,6 +1076,50 @@ databaseGetOwnedHexBytes :: proc(result: pg.Result, row: i32, column: i32) -> []
 	return bytes
 }
 
+// The first column behind those of databaseGetStoredChatMessage.
+DATABASE_STORED_CHAT_MESSAGE_COLUMNS_END :: 11 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT
+
+// A message of roomId (owned) from columns 1 to 19 of DATABASE_GET_ROOM_HISTORY_SQL.
+// DATABASE_ROOM_OUTCOME_SQL has them in the same places.
+databaseGetStoredChatMessage :: proc(
+	result: pg.Result,
+	row: i32,
+	roomID: int,
+) -> (
+	message: common.StoredChatMessage,
+	ok: bool,
+) {
+	messageID := databaseGetInt(result, row, 1) or_return
+	senderID := databaseGetInt(result, row, 2) or_return
+	message = common.StoredChatMessage {
+		id             = messageID,
+		senderId       = senderID,
+		senderNickname = databaseGetText(result, row, 5),
+		roomId         = roomID,
+		timestamp      = databaseGetText(result, row, 3),
+		content        = databaseGetText(result, row, 4),
+	}
+	// The client message ID, a sealed message's bytes (protocol 19) and a plaintext message's
+	// signature (protocol 22); malformed reads as none, which clients refuse.
+	if !databaseGetHexBytes(result, row, 6, message.clientMessageId[:]) {
+		message.clientMessageId = {}
+	}
+	message.sealed = databaseGetOwnedHexBytes(result, row, 7)
+	if !databaseGetHexBytes(result, row, 8, message.signature[:]) {
+		message.signature = {}
+	}
+	attachmentsText := databaseGetText(result, row, 9)
+	message.attachments = databaseParseAttachmentRefs(attachmentsText)
+	delete(attachmentsText)
+	message.editCount, message.lastEdit, message.deleted, message.deletion =
+		databaseGetMessageEditColumns(result, row, 10)
+	if message.lastEdit.id > 0 {
+		message.lastEdit.sealed =
+			databaseGetOwnedHexBytes(result, row, 10 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
+	}
+	return message, true
+}
+
 databaseExecuteGetRoomHistory :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseRoomHistoryRequest,
@@ -1074,11 +1136,13 @@ databaseExecuteGetRoomHistory :: proc(
 	defer delete(beforeMessageIDParam)
 	limitParam := databaseIntParam(limit + 1)
 	defer delete(limitParam)
+	omitSealedParam: cstring = request.omitSealed ? "true" : "false"
 	params := [?][^]byte {
 		transmute([^]byte)roomIDParam,
 		transmute([^]byte)userIDParam,
 		transmute([^]byte)beforeMessageIDParam,
 		transmute([^]byte)limitParam,
+		transmute([^]byte)omitSealedParam,
 	}
 	result := databaseExecParams(conn, DATABASE_GET_ROOM_HISTORY_SQL, params[:])
 	if result == nil {
@@ -1103,34 +1167,12 @@ databaseExecuteGetRoomHistory :: proc(
 	messages := make([dynamic]common.StoredChatMessage, 0, messageCount)
 	for offset in 0 ..< messageCount {
 		row := i32(messageCount - offset - 1)
-		messageID, messageIDOK := databaseGetInt(result, row, 1)
-		senderID, senderIDOK := databaseGetInt(result, row, 2)
-		if !messageIDOK || !senderIDOK {
-			continue
+		if message, ok := databaseGetStoredChatMessage(result, row, request.roomId); ok {
+			message.sealedOmitted =
+				request.omitSealed &&
+				databaseGetBool(result, row, DATABASE_STORED_CHAT_MESSAGE_COLUMNS_END)
+			append(&messages, message)
 		}
-		message := common.StoredChatMessage {
-			id             = messageID,
-			senderId       = senderID,
-			senderNickname = databaseGetText(result, row, 5),
-			roomId         = request.roomId,
-			timestamp      = databaseGetText(result, row, 3),
-			content        = databaseGetText(result, row, 4),
-		}
-		// The client message ID, a sealed message's bytes (protocol 19) and a plaintext
-		// message's signature (protocol 22); malformed reads as none, which clients refuse.
-		if !databaseGetHexBytes(result, row, 6, message.clientMessageId[:]) {
-			message.clientMessageId = {}
-		}
-		message.sealed = databaseGetOwnedHexBytes(result, row, 7)
-		if !databaseGetHexBytes(result, row, 8, message.signature[:]) {
-			message.signature = {}
-		}
-		attachmentsText := databaseGetText(result, row, 9)
-		message.attachments = databaseParseAttachmentRefs(attachmentsText)
-		delete(attachmentsText)
-		message.editCount, message.lastEdit, message.deleted, message.deletion =
-			databaseGetMessageEditColumns(result, row, 10)
-		append(&messages, message)
 	}
 	return databaseSuccess(
 		common.DatabaseRoomHistoryResult {
@@ -1530,6 +1572,12 @@ databaseExecuteRequest :: proc(
 		return databaseExecuteRoomKeyRequestCheck(conn, r)
 	case common.DatabaseRegisterRequest:
 		return databaseExecuteRegisterDevice(conn, r)
+	case common.DatabaseSyncMessagesRequest:
+		return databaseExecuteSyncMessages(conn, r)
+	case common.DatabaseChangedDirectsRequest:
+		return databaseExecuteChangedDirects(conn, r)
+	case common.DatabaseSyncMarksRequest:
+		return databaseExecuteSyncMarks(conn, r)
 	case common.DatabaseDevicesRequest:
 		return databaseExecuteDevices(conn, r)
 	case common.DatabaseInviteRequest:
@@ -1552,6 +1600,8 @@ databaseExecuteRequest :: proc(
 		return databaseExecuteAttachmentRequest(conn, r)
 	case common.DatabaseMessageChangeRequest:
 		return databaseExecuteMessageChange(conn, r)
+	case common.DatabaseUnknownOutcomeRequest:
+		return databaseExecuteUnknownOutcome(conn, r)
 	case common.DatabaseReportMessageRequest:
 		return databaseExecuteReportMessage(conn, r)
 	case common.DatabaseListMessageReportsRequest:

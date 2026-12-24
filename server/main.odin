@@ -104,6 +104,11 @@ PendingDBRequestType :: enum {
 	// confirmed. It outlives its peer's disconnect like MessageChange, so a stored list always
 	// ends the sessions it removes and reaches those who see the account.
 	Devices,
+	// Protocol 53 (router_message_sync.odin, #85): what changed in one conversation, which direct
+	// conversations changed, and a device's marks, which are never answered.
+	SyncMessages,
+	ChangedDirects,
+	SyncMarks,
 }
 
 PendingDBRequest :: struct {
@@ -178,6 +183,11 @@ PendingDBRequest :: struct {
 	// PostChatMessage and PostDirectMessage (protocol 42): the send's own client message ID, for
 	// the refusal that names it. Zero for every other request.
 	clientMessageID:       common.ClientMessageID,
+	// #329: the first answer was lost, and this asks what became of the request
+	// (router_unknown_outcomes.odin). requesterUserID is whose it is.
+	outcomeLookup:         bool,
+	// RegistrationMode: the mode asked for.
+	registrationMode:      common.RegistrationMode,
 	// What a ServerSealRefused names (protocol 49): MessageChange's edit, and
 	// StoreRoomKeyEnvelope's epoch and chain (roomID names the room).
 	editClientMessageID:   common.ClientMessageID,
@@ -193,6 +203,9 @@ PendingDBRequest :: struct {
 	changedRoleIDs:              [dynamic]int,
 	// Devices (protocol 50): which action.
 	devicesAction:               common.DatabaseDevicesAction,
+	// SyncMessages and ChangedDirects (protocol 53): what was asked after, which the answer
+	// repeats, also when the database has none. roomID and targetUserID name the conversation.
+	syncAfterChangeID:           int,
 	// PublishEncryptionKey and Devices: the key change that was taken for it, which comes back if
 	// nothing is stored (MainRouterState_settleEncryptionKeyChange).
 	keyChange:                   EncryptionKeyChange,
@@ -259,6 +272,9 @@ RouterPeerSession :: struct {
 	// Protocol 48 (#267): the requests about message reports this session may still send
 	// (MainRouterState_takeMessageReportRequest).
 	messageReportRequests:     RequestBucket,
+	// Protocol 53 (#85): the ClientSyncMarks this session may still send
+	// (MainRouterState_takeSyncMarksRequest).
+	syncMarksRequests:         RequestBucket,
 	// Protocol 50 (#86, router_devices.odin): the rest of ClientAuthRequest's claims, and the
 	// device lists that the session brought to sign in (owned), which are stored with an account
 	// that it creates later.
@@ -351,6 +367,9 @@ MainRouterState :: struct {
 	connectedPeers:           map[u32]bool,
 	peerSessions:             map[u32]RouterPeerSession,
 	pendingDatabaseRequests:  map[u64]PendingDBRequest,
+	// #329: requests whose answer was lost, until the database is back and they are asked for
+	// (router_unknown_outcomes.odin). They own no memory.
+	unknownOutcomes:          [dynamic]PendingDBRequest,
 	nextRequestID:            u64,
 	serverIdentityPrivateKey: common.IdentityPrivateKeyBytes,
 	serverIdentityPublicKey:  common.IdentityPublicKeyBytes,
@@ -455,6 +474,7 @@ MainRouterState_deinit :: proc(state: ^MainRouterState) {
 	delete(state.connectedPeers)
 	delete(state.peerSessions)
 	delete(state.pendingDatabaseRequests)
+	delete(state.unknownOutcomes)
 	delete(state.roomLogVersions)
 	delete(state.restrictedUserIDs)
 	MainRouterState_clearKnownAccounts(state)
@@ -557,10 +577,11 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 
 	for requestID, request in state.pendingDatabaseRequests {
 		// A ClientRegister stays: its answer still tells the approvers of a new request. So does
-		// an attachment step, which must finish what the storage worker started, (protocol
-		// 30) a message edit or delete, whose readers must hear of it, (#165, #166) the
-		// identity statement, which may have created an account or declined a request that
-		// others must hear of, (protocol 47, #113) an action on an account: a kick or a ban
+		// an attachment step, which must finish what the storage worker started, (#329) a
+		// message, whose readers must hear of it, and a new registration mode, of which
+		// everybody must, (protocol 30) a message edit or delete, whose readers must too, (#165,
+		// #166) the identity statement, which may have created an account or declined a request
+		// that others must hear of, (protocol 47, #113) an action on an account: a kick or a ban
 		// that the moderation log lists must also end the account's sessions, (protocol 48, #267)
 		// a message report, whose handlers must hear of it, and (protocol 50, #86) a device
 		// list, which must end the sessions of a removed device. Each carries the
@@ -575,7 +596,10 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .Register &&
 		   request.requestType != .ResolveUserIdentity &&
 		   request.requestType != .Attachment &&
+		   request.requestType != .PostChatMessage &&
+		   request.requestType != .PostDirectMessage &&
 		   request.requestType != .MessageChange &&
+		   request.requestType != .RegistrationMode &&
 		   request.requestType != .AdminUserAction &&
 		   request.requestType != .MessageReport &&
 		   request.requestType != .RoomLogRepair &&
@@ -833,7 +857,8 @@ MainRouterState_sendAuthSuccess :: proc(
 // (MainRouterState_announceNewAccount), so no directory holds a stub without its restriction,
 // identity key or roles.
 //
-// device (borrowed, protocol 50) is what the sign-in's answer says about the device.
+// device (borrowed, protocol 50) is what the sign-in's answer says about the device, and historyID
+// (protocol 53) names the database's history.
 MainRouterState_completeAuthentication :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -850,6 +875,7 @@ MainRouterState_completeAuthentication :: proc(
 	created := false,
 	roleIDs: []int = nil,
 	device := common.SignInDevice{},
+	historyID := common.HistoryID{},
 	sendAuthSuccess: MainRouterAuthSuccessSender = MainRouterState_sendAuthSuccess,
 ) {
 	if session, sessionOK := &state.peerSessions[peerID]; !sessionOK || session.isAuthenticated {
@@ -879,6 +905,7 @@ MainRouterState_completeAuthentication :: proc(
 				maxKbps = pm.config.videoMaxKbpsPerSession,
 			},
 			device = device,
+			historyId = historyID,
 		},
 	) {
 		MainRouterState_protocolViolation(pm, state, peerID, "Failed to send auth success")
@@ -1042,6 +1069,8 @@ MainRouterState_clearTransientRuntimeState :: proc(state: ^MainRouterState) {
 	delete(state.connectedPeers)
 	delete(state.peerSessions)
 	delete(state.pendingDatabaseRequests)
+	// Nobody is left who is waiting for one: clients read the history when they are back.
+	clear(&state.unknownOutcomes)
 	MainRouterState_wipeInviteCodes(state)
 	state.connectedPeers = make(map[u32]bool)
 	state.peerSessions = make(map[u32]RouterPeerSession)
@@ -1066,6 +1095,12 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			continue
 		}
 		MainRouterState_settleEncryptionKeyChange(state, request.keyChange, stored = false)
+		// #329: the worker may have stored a message before it stopped, and may even now. Its
+		// sender must not hear that it was refused.
+		if MainRouterState_outcomeLost(pm, state, request) {
+			PendingDBRequest_deinit(request)
+			continue
+		}
 
 		switch request.requestType {
 		case .ResolveUserIdentity:
@@ -1074,7 +1109,6 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 				MainRouterState_disconnectPeer(pm, request.peerID)
 			}
 		case .ListRooms,
-		     .PostChatMessage,
 		     .GetRoomHistory,
 		     .CreateRoom,
 		     .EditRoom,
@@ -1085,7 +1119,6 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .RoomPermissions,
 		     .RoomMemberAction,
 		     .AdminListRooms,
-		     .PostDirectMessage,
 		     .GetDirectHistory,
 		     .ListDirectConversations,
 		     .ListUsers,
@@ -1099,18 +1132,14 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .FetchRoomKeys,
 		     .InviteAction,
 		     .RegistrationRequests,
-		     .RegistrationMode,
 		     .ModerationLog,
 		     .ListBans,
 		     .VideoSettings:
-			MainRouterState_sendProtocolError(
-				pm,
-				state,
-				request.peerID,
-				message,
-				request.clientMessageID,
-			)
+			MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			MainRouterState_forgetInviteCode(state, requestID)
+		case .PostChatMessage, .PostDirectMessage:
+			// Past the limits of router_unknown_outcomes.odin.
+			MainRouterState_refusePost(pm, state, request, databaseAnswerLostMessage(pm))
 		case .Register:
 			// #105: a request that never reached the database made no sign-up request.
 			MainRouterState_registrationSettleRequest(pm, state, request, false, time.tick_now())
@@ -1140,6 +1169,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		case .Attachment:
 			MainRouterState_attachmentDatabaseFailed(pm, state, request)
 		case .MessageChange,
+		     .RegistrationMode,
 		     .RoomLogRepair,
 		     .AdminUserAction,
 		     .MessageReport,
@@ -1150,8 +1180,12 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			if live && !isConfirmation {
 				MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			}
-		case .RoomKeyRequestCheck, .RejectRoomKeyEnvelope:
-		// Never answered (router_room_keys.odin).
+		case .SyncMessages:
+			MainRouterState_sendSyncMessagesFailed(pm, state, request)
+		case .ChangedDirects:
+			MainRouterState_sendChangedDirectsFailed(pm, state, request)
+		case .RoomKeyRequestCheck, .RejectRoomKeyEnvelope, .SyncMarks:
+		// Never answered (router_room_keys.odin, router_message_sync.odin).
 		case .JoinVoiceMemberCheck:
 			MainRouterState_sendVoiceJoinRejected(
 				pm,
@@ -1221,7 +1255,8 @@ MainRouterState_handleClientHello :: proc(
 		MainRouterState_protocolViolation(pm, state, peerID, "Unsupported protocol version")
 		return
 	}
-	if len(req.nickname) < 3 || len(req.nickname) > 32 {
+	if len(req.nickname) < common.NICKNAME_MIN_BYTES ||
+	   len(req.nickname) > common.NICKNAME_MAX_BYTES {
 		MainRouterState_protocolViolation(pm, state, peerID, "Invalid nickname length")
 		return
 	}
@@ -1536,6 +1571,8 @@ MainRouterState_handleClientChatMessage :: proc(
 			request,
 			PendingDBRequest {
 				requestType = .PostChatMessage,
+				sessionID = session.transport.sessionID,
+				requesterUserID = session.authenticatedUserID,
 				roomID = req.roomId,
 				clientMessageID = req.clientMessageId,
 			},
@@ -1594,6 +1631,8 @@ MainRouterState_handleClientChatMessage :: proc(
 		request,
 		PendingDBRequest {
 			requestType = .PostChatMessage,
+			sessionID = session.transport.sessionID,
+			requesterUserID = session.authenticatedUserID,
 			roomID = req.roomId,
 			clientMessageID = req.clientMessageId,
 		},
@@ -1696,6 +1735,7 @@ MainRouterState_handleClientFetchRoomHistory :: proc(
 			userId = session.authenticatedUserID,
 			beforeMessageID = req.beforeMessageID,
 			limit = req.limit,
+			omitSealed = req.omitSealed,
 		},
 		PendingDBRequest{requestType = .GetRoomHistory, roomID = req.roomId},
 	)
@@ -1941,6 +1981,12 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientVoiceState(pm, state, peerID, packet.payload)
 	case .ClientMarkRead:
 		MainRouterState_handleClientMarkRead(pm, state, peerID, packet.payload)
+	case .ClientSyncMessages:
+		MainRouterState_handleClientSyncMessages(pm, state, peerID, packet.payload)
+	case .ClientFetchChangedDirects:
+		MainRouterState_handleClientFetchChangedDirects(pm, state, peerID, packet.payload)
+	case .ClientSyncMarks:
+		MainRouterState_handleClientSyncMarks(pm, state, peerID, packet.payload)
 	case .ClientAdminSetRole:
 		MainRouterState_handleClientAdminSetRole(pm, state, peerID, packet.payload)
 	case .ClientAdminRenameUser:
@@ -2204,23 +2250,46 @@ MainRouterState_databaseFailed :: proc(
 	peerID: u32,
 	response: common.DatabaseQueryResponse,
 	resultOK: bool,
-	clientMessageID := common.ClientMessageID{}, // the message send that failed, if it is one
 ) -> bool {
 	if !response.success {
-		MainRouterState_sendProtocolError(pm, state, peerID, response.message, clientMessageID)
+		MainRouterState_sendProtocolError(pm, state, peerID, response.message)
 		return true
 	}
 	if !resultOK {
-		MainRouterState_sendProtocolError(
-			pm,
-			state,
-			peerID,
-			"Unexpected database result",
-			clientMessageID,
-		)
+		MainRouterState_sendProtocolError(pm, state, peerID, "Unexpected database result")
 		return true
 	}
 	return false
+}
+
+// Refuses the new message request asked to store, by its client message ID (protocol 42), if the
+// session that sent it is still there.
+MainRouterState_refusePost :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	request: PendingDBRequest,
+	refusal: string,
+) {
+	if _, live := attachmentSession(state, request.peerID, request.sessionID); live {
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			request.peerID,
+			refusal,
+			request.clientMessageID,
+		)
+	}
+}
+
+// Why the database could not say what it did with a new message; "" when it did.
+MainRouterState_postFailure :: proc(
+	response: common.DatabaseQueryResponse,
+	resultOK: bool,
+) -> string {
+	if !response.success {
+		return response.message
+	}
+	return resultOK ? "" : "Unexpected database result"
 }
 
 // The refusal of a room create, edit or delete by an account without ManageRooms (protocol 23).
@@ -2277,6 +2346,9 @@ MainRouterState_handleDatabaseResult :: proc(
 		return
 	}
 	defer PendingDBRequest_deinit(request)
+	if MainRouterState_outcomeStaysUnknown(pm, state, request, response) {
+		return
+	}
 
 	switch request.requestType {
 	case .ResolveUserIdentity:
@@ -2369,6 +2441,7 @@ MainRouterState_handleDatabaseResult :: proc(
 			identity.created,
 			identity.roleIds[:],
 			identity.device.signIn,
+			identity.device.historyId,
 		)
 	case .Devices:
 		MainRouterState_handleDevicesResult(pm, state, request, response)
@@ -2413,18 +2486,9 @@ MainRouterState_handleDatabaseResult :: proc(
 	case .PostChatMessage:
 		// Every refusal names the message it answers (protocol 42).
 		posted, postedOK := response.result.(common.DatabasePostRoomChatMessageResult)
-		if MainRouterState_databaseFailed(
-			pm,
-			state,
-			request.peerID,
-			response,
-			postedOK,
-			request.clientMessageID,
-		) {
-			return
-		}
-		refusal := ""
+		refusal := MainRouterState_postFailure(response, postedOK)
 		switch {
+		case len(refusal) > 0:
 		case !posted.isMember:
 			refusal = "Not a room member"
 		case posted.encryptedRoom:
@@ -2443,15 +2507,14 @@ MainRouterState_handleDatabaseResult :: proc(
 			refusal = common.ATTACHMENT_BIND_REFUSED_MESSAGE
 		case posted.duplicate:
 			refusal = common.ROOM_MESSAGE_DUPLICATE_MESSAGE
+		case posted.notStored:
+			refusal = common.MESSAGE_NOT_STORED_MESSAGE
+		case posted.storedMessage.deleted:
+			// Before anybody heard of it (#329).
+			refusal = common.MESSAGE_ALREADY_DELETED_MESSAGE
 		}
 		if len(refusal) > 0 {
-			MainRouterState_sendProtocolError(
-				pm,
-				state,
-				request.peerID,
-				refusal,
-				request.clientMessageID,
-			)
+			MainRouterState_refusePost(pm, state, request, refusal)
 			return
 		}
 		chatPayload := common.ServerChatMessagePayload {
@@ -2472,6 +2535,12 @@ MainRouterState_handleDatabaseResult :: proc(
 				   posted.recipientUserIDs[:],
 				   recipientSession.authenticatedUserID,
 			   ) {
+				chatPayload.change = messageChangeOf(
+					posted.changeId,
+					posted.recipientUserIDs[:],
+					posted.previousChangeIds[:],
+					recipientSession.authenticatedUserID,
+				)
 				MainRouterState_sendPeerMessage(
 					pm,
 					state,
@@ -2480,6 +2549,19 @@ MainRouterState_handleDatabaseResult :: proc(
 					chatPayload,
 				)
 			}
+		}
+		if posted.storedMessage.editCount > 0 {
+			MainRouterState_sendMissedEdit(
+				pm,
+				state,
+				request,
+				posted.storedMessage.id,
+				posted.storedMessage.editCount,
+				posted.storedMessage.lastEdit,
+				posted.recipientUserIDs,
+				posted.editChangeId,
+				posted.previousEditChangeIds,
+			)
 		}
 	case .GetRoomHistory:
 		history, historyOK := response.result.(common.DatabaseRoomHistoryResult)
@@ -2753,6 +2835,12 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handleJoinVoiceMemberCheckResult(pm, state, request, response)
 	case .MarkRead:
 		MainRouterState_handleMarkReadResult(pm, state, request, response)
+	case .SyncMessages:
+		MainRouterState_handleSyncMessagesResult(pm, state, request, response)
+	case .ChangedDirects:
+		MainRouterState_handleChangedDirectsResult(pm, state, request, response)
+	case .SyncMarks:
+		MainRouterState_handleSyncMarksResult(request, response)
 	case .AdminUserAction:
 		MainRouterState_handleAdminUserResult(pm, state, request, response)
 	case .ListRoles:

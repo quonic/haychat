@@ -37,7 +37,8 @@ importTestExport :: proc(state: ^State, path: string) {
 testMessageCacheImportSaysWhatIsDamaged :: proc(t: ^testing.T) {
 	for inStream in ([]bool{true, false}) {
 		test: CacheTestDirect
-		cacheTestDirectInit(&test, "hc85_import_damaged")
+		cacheTestDirectInit(t, &test, "hc85_import_damaged")
+		defer testReleaseLock(t, &directMessageSendBridgeTestMutex)
 		defer cacheTestDirectDeinit(&test)
 		bob := &test.bob
 		path := keyBackupTestJoin(test.root, "bob.hckeys")
@@ -129,7 +130,7 @@ importTestAdd :: proc(
 @(test)
 testMessageCacheImportAddsWhatIsLacking :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_import")
+	cacheTestDirectInit(t, &test, "hc85_import")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	path := keyBackupTestJoin(test.root, "bob.hckeys")
@@ -195,7 +196,7 @@ testMessageCacheImportAddsWhatIsLacking :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheImportKeepsDeletes :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_import_deleted")
+	cacheTestDirectInit(t, &test, "hc85_import_deleted")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	path := keyBackupTestJoin(test.root, "bob.hckeys")
@@ -357,7 +358,8 @@ testMessageCacheImportKeepsAPicturesSize :: proc(t: ^testing.T) {
 
 	{
 		test: CacheTestDirect
-		cacheTestDirectInit(&test, "hc85_import_picture")
+		cacheTestDirectInit(t, &test, "hc85_import_picture")
+		defer testReleaseLock(t, &directMessageSendBridgeTestMutex)
 		defer cacheTestDirectDeinit(&test)
 		bob := &test.bob
 		path := keyBackupTestJoin(test.root, "bob.hckeys")
@@ -394,7 +396,7 @@ testMessageCacheImportKeepsAPicturesSize :: proc(t: ^testing.T) {
 	}
 
 	test: CacheTestRoom
-	cacheTestRoomInit(&test, "hc85_import_room_picture")
+	cacheTestRoomInit(t, &test, "hc85_import_room_picture")
 	defer cacheTestRoomDeinit(&test)
 	alice, bob := &test.pair.alice, &test.pair.bob
 	path := keyBackupTestJoin(test.root, "bob.hckeys")
@@ -462,7 +464,7 @@ testMessageCacheImportKeepsAPicturesSize :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheImportChecksDirectMessages :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_import_checks")
+	cacheTestDirectInit(t, &test, "hc85_import_checks")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	path := keyBackupTestJoin(test.root, "bob.hckeys")
@@ -596,9 +598,8 @@ testMessageCacheImportChecksDirectMessages :: proc(t: ^testing.T) {
 	importTestExport(bob, path)
 	importTestForget(bob, test.root)
 	pinned, _ := KeyStore_pin(&bob.e2ee[0].store, DM_E2EE_TEST_ALICE)
-	pin := pinned^
-	other := pin
-	other.identityPublicKey = otherKey
+	pin, other := KeyPin_clone(pinned^), KeyPin_clone(pinned^)
+	other.known.accountKey = otherKey
 	KeyStore_setPin(&bob.e2ee[0].store, other)
 	importTestAdd(t, bob, path, {refused = 3})
 	testing.expect_value(
@@ -625,7 +626,7 @@ testMessageCacheImportChecksDirectMessages :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheImportChecksRoomMessages :: proc(t: ^testing.T) {
 	test: CacheTestRoom
-	cacheTestRoomInit(&test, "hc85_import_room")
+	cacheTestRoomInit(t, &test, "hc85_import_room")
 	defer cacheTestRoomDeinit(&test)
 	bob := &test.pair.bob
 	path := keyBackupTestJoin(test.root, "bob.hckeys")
@@ -758,7 +759,7 @@ testMessageCacheImportAsksOnlyForUnknownSenders :: proc(t: ^testing.T) {
 	CAROL :: ROOM_CHAIN_TEST_CAROL
 	DAVE :: ROOM_CHAIN_TEST_CAROL + 1
 	test: CacheTestRoom
-	cacheTestRoomInit(&test, "hc259_import_asks")
+	cacheTestRoomInit(t, &test, "hc259_import_asks")
 	defer cacheTestRoomDeinit(&test)
 	e2eeFetchBridge = importTestFetchBridge // cacheTestRoomDeinit puts the client's back
 	defer {
@@ -847,7 +848,7 @@ testMessageCacheImportAsksOnlyForUnknownSenders :: proc(t: ^testing.T) {
 @(test)
 testMessageCacheImportLeavesOut :: proc(t: ^testing.T) {
 	test: CacheTestDirect
-	cacheTestDirectInit(&test, "hc85_import_left_out")
+	cacheTestDirectInit(t, &test, "hc85_import_left_out")
 	defer cacheTestDirectDeinit(&test)
 	bob := &test.bob
 	path := keyBackupTestJoin(test.root, "bob.hckeys")
@@ -876,7 +877,7 @@ testMessageCacheImportLeavesOut :: proc(t: ^testing.T) {
 	importTestAdd(t, bob, path, leftOut(.NoServer))
 	bob.config.servers[0].pinned_server_public_key = serverKey
 	// Nobody knows alice, and her key does not come in time.
-	clear(&bob.e2ee[0].store.pins)
+	testRemovePin(&bob.e2ee[0].store, DM_E2EE_TEST_ALICE)
 	importTestAdd(t, bob, path, {refused = 2})
 	// It does, a little later.
 	bob.keyBackup.addPatience = 0

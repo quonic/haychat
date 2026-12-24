@@ -90,6 +90,7 @@ viewLargePicture :: proc(state: ^State, ctx: ^ui.Context) {
 			{width * ctx.scale, height * ctx.scale},
 			space,
 		)
+		large.top = rect.y / ctx.scale
 		ref := view.ref
 		id :: proc(name: string, ref: AttachmentFileRef) -> ui.ID {
 			return ui.idOf(name, ref.serverID, ref.conversationID, ref.messageID, ref.index)

@@ -16,7 +16,8 @@ package client
 // - All of them together get PICTURE_PLAY_PROCESSOR of one processor core. The ones that need
 //   little keep their speed, and the others share what is left and play slower. Pictures that come
 //   late are not caught up.
-// - One that flashes stops before its fourth flash within a second (picture_flash.odin).
+// - One that flashes stops before its fourth flash within a second (picture_flash.odin), and does
+//   not start by itself any more while the client runs, wherever the same file is.
 // - The user has the last word: a click stops one or lets it play (State_togglePicture), whatever
 //   the setting says, and also one that flashes, until it goes from memory. The setting is
 //   picture_play_animations, and without it the desktop's own (client/motion).
@@ -39,6 +40,8 @@ PICTURE_PLAY_PROCESSOR :: 0.5
 PICTURE_PLAY_SLOW_BEAT :: 100 * time.Millisecond
 PICTURE_DRAWING_SLOW :: 8 * time.Millisecond
 PICTURE_DRAWING_FAST :: 5 * time.Millisecond
+// The GIFs that are remembered because they flash; then the oldest are forgotten.
+PICTURES_FLASHING_MAX :: 1024
 // Frames that the mean goes over.
 PICTURE_DRAWING_SAMPLES :: 20
 
@@ -354,6 +357,7 @@ State_playPictures :: proc(
 		surface := picturesPlayedSurface(pictures, load)
 		if !load.mayFlash && State_picturesWouldFlash(state, &load, now) {
 			load.still = .Flashes
+			State_pictureNoteFlashing(state, load.ref)
 			load.choice = .None
 			load.plays = false
 			picturesEndPlayer(pictures, &load)
@@ -382,31 +386,55 @@ State_playPictures :: proc(
 	return
 }
 
+// Another copy of the file stands still from the start, and so does this one when it comes back.
+@(private = "file")
+State_pictureNoteFlashing :: proc(state: ^State, ref: AttachmentFileRef) {
+	file, ok := State_attachmentFile(state, ref)
+	if !ok || State_pictureIsKnownToFlash(state, ref) {
+		return
+	}
+	flashing := &state.pictures.flashing
+	if len(flashing) >= PICTURES_FLASHING_MAX {
+		ordered_remove(flashing, 0)
+	}
+	append(flashing, file.sha256)
+}
+
+State_pictureIsKnownToFlash :: proc(state: ^State, ref: AttachmentFileRef) -> bool {
+	file, ok := State_attachmentFile(state, ref)
+	return ok && slice.contains(state.pictures.flashing[:], file.sha256)
+}
+
 // Whether all GIFs together would flash too much with this one's next picture.
 @(private = "file")
 State_picturesWouldFlash :: proc(state: ^State, load: ^PictureLoad, now: time.Tick) -> bool {
+	pictures := &state.pictures
 	player := load.player
-	surface := picturesPlayedSurface(&state.pictures, load^)
-	drawn := State_pictureDrawnSize(state, load^)
-	share := PictureFlashes_add(
+	surface := picturesPlayedSurface(pictures, load^)
+	drawn, top := State_pictureDrawn(state, load^)
+	back: PictureFlashTiles
+	player.flashing, back = PictureFlashes_add(
 		&player.flashes,
+		&pictures.flashes,
 		player.next,
 		surface.width,
 		surface.height,
 		drawn,
+		top,
 		now,
 	)
-	player.flashing = share * drawn.x * drawn.y
-	if player.flashing == 0 {
-		return false
-	}
-	all: f32
-	for other in state.pictures.loads {
-		if other.player != nil && !other.player.paused {
-			all += other.player.flashing
+	if player.flashing > 0 {
+		all: f32
+		for other in pictures.loads {
+			if other.player != nil && !other.player.paused {
+				all += other.player.flashing
+			}
+		}
+		if all >= PICTURE_FLASH_AREA {
+			return true
 		}
 	}
-	return all >= PICTURE_FLASH_AREA
+	return PictureScreenFlashes_add(&pictures.flashes, back, now)
 }
 
 // How long until State_playPictures has something to show when nothing else makes the window
@@ -461,12 +489,13 @@ PictureLoad_playerWait :: proc(load: PictureLoad, now: time.Tick) -> time.Durati
 	return max(PICTURE_IN_VIEW_TIME - time.tick_diff(since, now), 0)
 }
 
-// How large the picture is on screen, in points.
+// How large the picture is on screen, and how far down in the window, in points.
 @(private = "file")
-State_pictureDrawnSize :: proc(state: ^State, load: PictureLoad) -> (size: [2]f32) {
+State_pictureDrawn :: proc(state: ^State, load: PictureLoad) -> (size: [2]f32, top: f32) {
 	if picturesIsLarge(&state.pictures, load.ref) {
-		return state.pictures.large.drawn
+		return state.pictures.large.drawn, state.pictures.large.top
 	}
+	top = load.top
 	file, ok := State_attachmentFile(state, load.ref)
 	if !ok {
 		return

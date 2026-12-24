@@ -204,6 +204,29 @@ State_requestRoomList :: proc(state: ^State, serverID: int) {
 	}
 }
 
+// Asks for a page of a room's or a direct conversation's history, before beforeMessageID (0: the
+// newest page).
+HistoryRequestBridge :: #type proc(
+	transport: ^ClientServerTransport,
+	kind: common.ReadMarkerKind,
+	id, beforeMessageID: int,
+) -> bool
+
+// Tests replace it to see which pages are asked for.
+historyRequestBridge: HistoryRequestBridge = ClientServerTransport_requestHistory
+
+ClientServerTransport_requestHistory :: proc(
+	transport: ^ClientServerTransport,
+	kind: common.ReadMarkerKind,
+	id, beforeMessageID: int,
+) -> bool {
+	limit := common.HISTORY_PAGE_MAX_MESSAGES
+	if kind == .Direct {
+		return ClientServerTransport_requestDirectHistory(transport, id, beforeMessageID, limit)
+	}
+	return ClientServerTransport_requestRoomHistory(transport, id, beforeMessageID, limit)
+}
+
 State_requestRoomHistory :: proc(state: ^State, serverID: int, roomID: int, beforeMessageID: int) {
 	cache := State_serverRoomCache(state, serverID)
 	roomCache := ServerRoomCache_roomCache(cache, roomID)
@@ -217,8 +240,9 @@ State_requestRoomHistory :: proc(state: ^State, serverID: int, roomID: int, befo
 	transport := &state.serverTransports[transportIndex]
 	ClientNetworkWorker_lock(state.networkWorker)
 	defer ClientNetworkWorker_unlock(state.networkWorker)
-	if ClientServerTransport_requestRoomHistory(transport, roomID, beforeMessageID, 50) {
+	if historyRequestBridge(transport, .Room, roomID, beforeMessageID) {
 		roomCache.isLoadingHistory = true
+		roomCache.historyBeforeID = beforeMessageID
 		State_messageCacheHistoryRequested(state, serverID, .Room, roomID, beforeMessageID)
 	} else if len(transport.lastError) > 0 {
 		State_setChatStatus(state, transport.lastError)
@@ -539,6 +563,7 @@ State_receiveRoomList :: proc(state: ^State, serverID: int, rooms: ^[dynamic]com
 		}
 	}
 	State_messageCacheRoomsListed(state, serverID)
+	State_sentMessagesFindOut(state, serverID, direct = false)
 	if serverID != state.selected_server_id {
 		return
 	}
@@ -567,6 +592,7 @@ State_receiveRoomHistory :: proc(
 ) {
 	cache := State_serverRoomCache(state, serverID)
 	roomCache := ServerRoomCache_roomCache(cache, roomID)
+	before, newestID := roomCache.historyBeforeID, RoomCache_newestID(roomCache^)
 	for message in messages {
 		if !RoomCache_mergeMessage(roomCache, message) {
 			// Protocol 30: a cached message takes the server's latest edit and tombstone.
@@ -581,14 +607,15 @@ State_receiveRoomHistory :: proc(
 	roomCache.hasOlder = hasOlder
 	// Sealed messages (protocol 19) are opened once the page is merged.
 	State_roomChainsOpenNew(state, serverID, roomID)
+	rows := make([]MessageCachePageRow, len(messages), context.temp_allocator)
+	for message, index in messages {
+		ref := MessageCacheMessageRef{message.senderId, message.clientMessageId}
+		rows[index] = {message.id, ref, message.deleted}
+	}
 	if State_roomIsEncrypted(state, serverID, roomID) {
-		rows := make([]MessageCachePageRow, len(messages), context.temp_allocator)
-		for message, index in messages {
-			ref := MessageCacheMessageRef{message.senderId, message.clientMessageId}
-			rows[index] = {message.id, ref, message.deleted}
-		}
 		State_messageCacheHistoryReceived(state, serverID, .Room, roomID, rows)
 	}
+	State_sentMessagesPage(state, serverID, roomID, 0, before, newestID, rows, hasOlder)
 }
 
 // Falls back to another joined room when the selected room goes away: #general while it
@@ -689,8 +716,9 @@ State_roomDeleted :: proc(state: ^State, serverID, roomID: int) {
 // Message is borrowed. The loading flag is cleared on the selected room of the reporting
 // server's cache, because protocol errors do not say which request failed, except the refusal of
 // a message (protocol 42), which names it: that one goes back to its draft and nothing else
-// changes (sent_messages.odin); and the one of a key published too often (protocol 49), which only
-// that waits for.
+// changes (sent_messages.odin); the one of a key published too often (protocol 49), which only that
+// waits for; and the one of keys that are older than the server's (protocol 50), which are sent
+// again.
 State_transportProtocolError :: proc(
 	state: ^State,
 	serverID: int,
@@ -710,12 +738,17 @@ State_transportProtocolError :: proc(
 		State_e2eePublishRefusedForNow(state, serverID)
 		return
 	}
+	if message == common.ENCRYPTION_KEY_OLDER_MESSAGE &&
+	   State_e2eePublishAsNewer(state, serverID) {
+		return
+	}
 	cache := State_serverRoomCache(state, serverID)
 	if state.selected_channel_id != 0 {
 		ServerRoomCache_roomCache(cache, state.selected_channel_id).isLoadingHistory = false
 	}
 	State_messageCacheForgetRequests(state, serverID)
 	State_directProtocolError(state, serverID)
+	State_sentMessagesProtocolError(state, serverID)
 	State_roomEditorProtocolError(state, serverID, message)
 	State_roomMembersProtocolError(state, serverID)
 	State_adminProtocolError(state, serverID, message)
@@ -724,7 +757,8 @@ State_transportProtocolError :: proc(
 	State_registrationProtocolError(state, serverID, message)
 	State_e2eeProtocolError(state, serverID)
 	State_roomLogsProtocolError(state, serverID)
-	State_setChatStatus(state, message)
+	isOlderKey := message == common.ENCRYPTION_KEY_OLDER_MESSAGE
+	State_setChatStatus(state, isOlderKey ? ENCRYPTION_KEY_CLOCK_TEXT : message)
 	// After the status: a refused sealed message puts its own reason there.
 	State_roomChainsProtocolError(state, serverID, message)
 	State_voiceE2EEProtocolError(state, serverID, message)
@@ -1021,6 +1055,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 			event.userKeys[:],
 			event.missingUserIDs[:],
 			event.outdatedUserIDs[:],
+			event.userDeviceLists[:],
 		)
 		State_directKeysChanged(state, event.serverID)
 	case .UserKeyDigestsReceived:
@@ -1034,6 +1069,19 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_directKeysChanged(state, event.serverID)
 	case .UserKeyChanged:
 		State_e2eeUserKeyChanged(state, event.serverID, event.userKey)
+		State_directFetchOpenPeerKey(state, event.serverID)
+		State_directKeysChanged(state, event.serverID)
+	case .DeviceListsReceived:
+		State_e2eeReceiveDeviceLists(
+			state,
+			event.serverID,
+			event.peerUserID,
+			event.deviceListsResult,
+			event.deviceLists[:],
+		)
+		State_directKeysChanged(state, event.serverID)
+	case .UserDevicesChanged:
+		State_e2eeUserDevicesChanged(state, event.serverID, event.peerUserID)
 		State_directFetchOpenPeerKey(state, event.serverID)
 		State_directKeysChanged(state, event.serverID)
 	case .None:

@@ -130,7 +130,14 @@ viewTranscriptPictures :: proc(
 		conversationID = conversationID,
 	}
 	note(&state.pictures.drawn, result.nearPictures, conversation)
-	note(&state.pictures.halfInView, result.seenPictures, conversation)
+	seen := &state.pictures.halfInView
+	before := len(seen)
+	note(seen, result.seenPictures, conversation)
+	for ref, index in seen[before:] {
+		if load := State_picture(state, ref); load != nil {
+			load.top = result.seenTops[index] / state.pictures.scale
+		}
+	}
 }
 
 // Once per turn of the loop, after its frame: the pictures that frame drew are in view, and none

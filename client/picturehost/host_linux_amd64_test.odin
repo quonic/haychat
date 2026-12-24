@@ -1,3 +1,4 @@
+#+build linux amd64
 #+test
 package picturehost
 
@@ -725,14 +726,24 @@ runWithLimitedProcessor :: proc "contextless" () {
 		}
 	}
 	file := attemptFile(.WorksWithoutBeingAsked)
-	id := Host_submit(&test.host, {mode = .Play, file = file, boxWidth = 9, boxHeight = 9})
-	if result := take(&test); result.outcome != .Shown {
-		complain("its picture", result.outcome)
-	}
-	Host_next(&test.host, id)
-	result := take(&test)
-	if result.outcome != .Crashed || result.usage.processor > MOST_PLAYER_TIME {
-		complain("the kernel did not end it", result.outcome, result.usage)
+	// The second time the limit is lower than what a player gets, so that it ends sooner than it
+	// may, and that is not the picture's fault.
+	for outcome in ([?]Outcome{.Crashed, .Failed}) {
+		if outcome == .Failed {
+			limit = {PLAY_PROCESSOR_SECONDS, PLAY_PROCESSOR_SECONDS}
+			if posix.setrlimit(.CPU, &limit) != .OK {
+				complain("lowering the limit", posix.errno())
+			}
+		}
+		id := Host_submit(&test.host, {mode = .Play, file = file, boxWidth = 9, boxHeight = 9})
+		if result := take(&test); result.outcome != .Shown {
+			complain("its picture", result.outcome)
+		}
+		Host_next(&test.host, id)
+		result := take(&test)
+		if result.outcome != outcome || result.usage.processor > MOST_PLAYER_TIME {
+			complain("the kernel did not end it", outcome, result.outcome, result.usage)
+		}
 	}
 	Host_destroy(&test.host)
 	os.exit(0)

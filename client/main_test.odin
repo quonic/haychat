@@ -32,6 +32,12 @@ roomChatSendBridgeTestStub :: proc(transport: ^ClientServerTransport, send: Room
 	return roomChatSendBridgeTestReturnValue
 }
 
+roomChatSendBridgeTestRestore :: proc() {
+	roomChatSendBridge = ClientServerTransport_sendRoomChatMessage
+	delete(roomChatSendBridgeTestContent)
+	roomChatSendBridgeTestContent = ""
+}
+
 buildServerHelloPacketBytes :: proc(
 	transport: ^ClientServerTransport,
 	serverIdentityPrivateKey: common.IdentityPrivateKeyBytes,
@@ -321,8 +327,7 @@ testStateInitFromConfigStartsInServerChatForFirstRelease :: proc(t: ^testing.T) 
 
 @(test)
 testSendChannelChatDoesNotAppendVisibleChatOnSubmit :: proc(t: ^testing.T) {
-	sync.mutex_lock(&roomChatSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomChatSendBridgeTestMutex)
+	testHoldLock(t, &roomChatSendBridgeTestMutex, roomChatSendBridgeTestRestore)
 
 	server := Server {
 		id         = 501,
@@ -336,14 +341,12 @@ testSendChannelChatDoesNotAppendVisibleChatOnSubmit :: proc(t: ^testing.T) {
 	testSetDraft(State_selectedRoomDraft(&state), "hello\thaychat")
 	typed := State_selectedRoomDraft(&state)[:]
 
-	originalRoomChatSendBridge := roomChatSendBridge
 	roomChatSendBridgeTestServerID = 0
 	roomChatSendBridgeTestRoomID = 0
 	delete(roomChatSendBridgeTestContent)
 	roomChatSendBridgeTestContent = ""
 	roomChatSendBridgeTestReturnValue = true
 	roomChatSendBridge = roomChatSendBridgeTestStub
-	defer roomChatSendBridge = originalRoomChatSendBridge
 
 	State_sendChannelChat(&state)
 
@@ -398,8 +401,7 @@ testSendChannelChatDoesNotAppendVisibleChatOnSubmit :: proc(t: ^testing.T) {
 
 @(test)
 testSendChannelChatKeepsDraftWhenTransportRejects :: proc(t: ^testing.T) {
-	sync.mutex_lock(&roomChatSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomChatSendBridgeTestMutex)
+	testHoldLock(t, &roomChatSendBridgeTestMutex, roomChatSendBridgeTestRestore)
 
 	server := Server {
 		id   = 508,
@@ -411,10 +413,8 @@ testSendChannelChatKeepsDraftWhenTransportRejects :: proc(t: ^testing.T) {
 	defer State_deinit(&state)
 	testPrepareRoomSend(&state, server.id, 70)
 
-	originalRoomChatSendBridge := roomChatSendBridge
 	roomChatSendBridgeTestReturnValue = false
 	roomChatSendBridge = roomChatSendBridgeTestStub
-	defer roomChatSendBridge = originalRoomChatSendBridge
 
 	State_sendChannelChat(&state)
 
@@ -436,8 +436,7 @@ testSendChannelChatKeepsDraftWhenTransportRejects :: proc(t: ^testing.T) {
 
 @(test)
 testReceiveRoomChatAppendsOnlyOnAuthoritativeReceive :: proc(t: ^testing.T) {
-	sync.mutex_lock(&roomChatSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomChatSendBridgeTestMutex)
+	testHoldLock(t, &roomChatSendBridgeTestMutex, roomChatSendBridgeTestRestore)
 
 	server := Server {
 		id         = 502,
@@ -449,10 +448,8 @@ testReceiveRoomChatAppendsOnlyOnAuthoritativeReceive :: proc(t: ^testing.T) {
 	defer State_deinit(&state)
 	testApplyConnected(&state, server.id, 77)
 
-	originalRoomChatSendBridge := roomChatSendBridge
 	roomChatSendBridgeTestReturnValue = true
 	roomChatSendBridge = roomChatSendBridgeTestStub
-	defer roomChatSendBridge = originalRoomChatSendBridge
 
 	testSetDraft(State_selectedRoomDraft(&state), "should wait for echo")
 	State_sendChannelChat(&state)
@@ -625,8 +622,7 @@ testRoomCachesAreScopedByServerAndRoom :: proc(t: ^testing.T) {
 
 @(test)
 testRoomDraftsAreScopedByRoom :: proc(t: ^testing.T) {
-	sync.mutex_lock(&roomChatSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomChatSendBridgeTestMutex)
+	testHoldLock(t, &roomChatSendBridgeTestMutex, roomChatSendBridgeTestRestore)
 
 	server := Server {
 		id   = 605,
@@ -654,10 +650,8 @@ testRoomDraftsAreScopedByRoom :: proc(t: ^testing.T) {
 		"expected switching back to restore the General room draft",
 	)
 
-	originalRoomChatSendBridge := roomChatSendBridge
 	roomChatSendBridgeTestReturnValue = true
 	roomChatSendBridge = roomChatSendBridgeTestStub
-	defer roomChatSendBridge = originalRoomChatSendBridge
 	State_sendChannelChat(&state)
 
 	State_switchToChannel(&state, server.id, otherRoomID)
@@ -1343,13 +1337,14 @@ testStateInitFromConfigQueuesEveryServerToConnect :: proc(t: ^testing.T) {
 }
 
 // Feeds ServerHello and ServerAuthChallenge through the transport the way the worker does, up to
-// the client's ClientAuthRequest, and returns the server's end of the session: active with the
-// same keys, nothing sealed or opened yet, as the real server's is when it answers the sign-in
-// (protocol 46, #290). The caller frees it with TransportState_deinit.
+// the client's ClientAuthRequest (whose claims go to claims), and returns the server's end of the
+// session: active with the same keys, nothing sealed or opened yet, as the real server's is when it
+// answers the sign-in (protocol 46, #290). The caller frees it with TransportState_deinit.
 testHandshakeUntilAuthRequest :: proc(
 	transport: ^ClientServerTransport,
 	serverIdentityPrivateKey: common.IdentityPrivateKeyBytes,
 	serverIdentityPublicKey: common.IdentityPublicKeyBytes,
+	claims: ^common.ClientSignInClaims = nil,
 ) -> (
 	server: common.TransportState,
 	ok: bool,
@@ -1394,6 +1389,17 @@ testHandshakeUntilAuthRequest :: proc(
 		challengeBytes,
 	)
 	if challengeResult.hasResponse {
+		if claims != nil {
+			outer: common.Packet
+			request: common.ClientAuthRequestPayload
+			assert(
+				cbor.unmarshal(challengeResult.responsePacketBytes, &outer) == nil &&
+				cbor.unmarshal(outer.payload, &request) == nil,
+				"expected a ClientAuthRequest",
+			)
+			delete(outer.payload)
+			claims^ = request.claims
+		}
 		delete(challengeResult.responsePacketBytes)
 	}
 	if !challengeOK || !challengeResult.hasResponse {
@@ -1857,8 +1863,7 @@ testClientServerTransportCanExchangeLiveDirectMessagesBetweenTwoClients :: proc(
 	if os.get_env("HAYCHAT_LIVE_STARTUP_AUTH", context.temp_allocator) != "1" {
 		return
 	}
-	sync.mutex_lock(&directMessageSendBridgeTestMutex)
-	defer sync.mutex_unlock(&directMessageSendBridgeTestMutex)
+	testHoldLock(t, &directMessageSendBridgeTestMutex)
 
 	liveServer := Server {
 		id   = 68,

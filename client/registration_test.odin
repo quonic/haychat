@@ -555,10 +555,8 @@ testInviteCodeFieldIsTrimmedAndCheckedBeforeSending :: proc(t: ^testing.T) {
 
 @(test)
 testSignUpFlowThroughTheBridge :: proc(t: ^testing.T) {
-	sync.mutex_lock(&registrationSendBridgeTestMutex)
-	defer sync.mutex_unlock(&registrationSendBridgeTestMutex)
+	testHoldLock(t, &registrationSendBridgeTestMutex, testRegistrationRestore)
 	testRegistrationUseStub(1205)
-	defer testRegistrationRestore()
 
 	state := testUpdateStateForServer(testRegistrationServer(1205))
 	defer State_deinit(&state)
@@ -705,10 +703,8 @@ testDeclinedSignUpIsShownLikeABan :: proc(t: ^testing.T) {
 
 @(test)
 testApproverBadgeFollowsTheServerCount :: proc(t: ^testing.T) {
-	sync.mutex_lock(&registrationSendBridgeTestMutex)
-	defer sync.mutex_unlock(&registrationSendBridgeTestMutex)
+	testHoldLock(t, &registrationSendBridgeTestMutex, testRegistrationRestore)
 	testRegistrationUseStub(1207)
-	defer testRegistrationRestore()
 
 	state := testUpdateStateForServer(testRegistrationServer(1207))
 	defer State_deinit(&state)
@@ -852,10 +848,8 @@ testRegistrationNotes :: proc(state: ^State, serverID: int) -> string {
 @(test)
 testDecidedRegistrationRequests :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&registrationSendBridgeTestMutex)
-	defer sync.mutex_unlock(&registrationSendBridgeTestMutex)
+	testHoldLock(t, &registrationSendBridgeTestMutex, testRegistrationRestore)
 	testRegistrationUseStub(1217)
-	defer testRegistrationRestore()
 	state := testUpdateStateForServer(testRegistrationServer(1217))
 	defer State_deinit(&state)
 	connect := proc(state: ^State) {
@@ -1049,10 +1043,8 @@ testDecidedRegistrationRequests :: proc(t: ^testing.T) {
 @(test)
 testDecidedRequestsWaitForTheirOwnAnswer :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&registrationSendBridgeTestMutex)
-	defer sync.mutex_unlock(&registrationSendBridgeTestMutex)
+	testHoldLock(t, &registrationSendBridgeTestMutex, testRegistrationRestore)
 	testRegistrationUseStub(1219)
-	defer testRegistrationRestore()
 	state := testUpdateStateForServer(testRegistrationServer(1219))
 	defer State_deinit(&state)
 	testApplyConnectedAs(&state, 1219, 2, true)
@@ -1135,10 +1127,8 @@ testDeclineReasonBelongsToItsServer :: proc(t: ^testing.T) {
 @(test)
 testDecidedRegistrationRequestsAreCut :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&registrationSendBridgeTestMutex)
-	defer sync.mutex_unlock(&registrationSendBridgeTestMutex)
+	testHoldLock(t, &registrationSendBridgeTestMutex, testRegistrationRestore)
 	testRegistrationUseStub(1218)
-	defer testRegistrationRestore()
 	state := testUpdateStateForServer(testRegistrationServer(1218))
 	defer State_deinit(&state)
 	testApplyConnectedAs(&state, 1218, 2, true)
@@ -1177,10 +1167,8 @@ testDecidedRegistrationRequestsAreCut :: proc(t: ^testing.T) {
 
 @(test)
 testInviteFormAndCreatedCode :: proc(t: ^testing.T) {
-	sync.mutex_lock(&registrationSendBridgeTestMutex)
-	defer sync.mutex_unlock(&registrationSendBridgeTestMutex)
+	testHoldLock(t, &registrationSendBridgeTestMutex, testRegistrationRestore)
 	testRegistrationUseStub(1208)
-	defer testRegistrationRestore()
 
 	// A non-admin inviter: plain codes within 7 days only (D10).
 	{
@@ -1282,10 +1270,8 @@ testInviteFormAndCreatedCode :: proc(t: ^testing.T) {
 
 @(test)
 testRegistrationAdminActionsGoThroughTheAdminBridge :: proc(t: ^testing.T) {
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 
 	state := testUpdateStateForServer(testRegistrationServer(1209))
 	defer State_deinit(&state)
@@ -1475,10 +1461,8 @@ testSettingsFormInviteCodeChoice :: proc(t: ^testing.T) {
 
 @(test)
 testHeadlessRegistrationCommandsAndEvents :: proc(t: ^testing.T) {
-	sync.mutex_lock(&registrationSendBridgeTestMutex)
-	defer sync.mutex_unlock(&registrationSendBridgeTestMutex)
+	testHoldLock(t, &registrationSendBridgeTestMutex, testRegistrationRestore)
 	testRegistrationUseStub(1212)
-	defer testRegistrationRestore()
 
 	builder := strings.builder_make()
 	harness := testHeadlessHarness(&builder, 1212)
@@ -1693,10 +1677,8 @@ testRegistrationRequiredKeepsAKeyPinnedOnFirstUse :: proc(t: ^testing.T) {
 
 @(test)
 testHeadlessRegisterFormUsesTheLinksCode :: proc(t: ^testing.T) {
-	sync.mutex_lock(&registrationSendBridgeTestMutex)
-	defer sync.mutex_unlock(&registrationSendBridgeTestMutex)
+	testHoldLock(t, &registrationSendBridgeTestMutex, testRegistrationRestore)
 	testRegistrationUseStub(1214)
-	defer testRegistrationRestore()
 
 	builder := strings.builder_make()
 	harness := testHeadlessHarness(&builder, 1214)

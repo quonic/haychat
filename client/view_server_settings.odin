@@ -208,6 +208,7 @@ viewServerSettings :: proc(
 	gap := ui.dp(ctx, PANEL_PADDING)
 	rowH := ui.dp(ctx, ROW_HEIGHT)
 	submitted := false
+	useNameClicked := false
 
 	// ── Profile ──
 	serverSettingsHeading(ctx, &column, "Profile")
@@ -226,7 +227,10 @@ viewServerSettings :: proc(
 			&column,
 			ui.textInputHeight(ctx, nameID, form.displayName[:], width),
 		)
-		namePlaceholder := fmt.tprintf("Your name everywhere else: %s", view.globalName)
+		namePlaceholder := fmt.tprintf(
+			"Your name everywhere else: %s",
+			common.nameInText(view.globalName),
+		)
 		if serverSettingsField(
 			ctx,
 			nameRect,
@@ -245,6 +249,20 @@ viewServerSettings :: proc(
 			"server only and reconnects to it.",
 			ctx.theme.fgMuted,
 		)
+		if len(view.otherNameNote) > 0 {
+			_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
+			serverSettingsWrapped(ctx, &column, view.otherNameNote, ctx.theme.fg)
+			_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+			nameRow := ui.cutTop(&column, ui.dp(ctx, ROW_HEIGHT + 4))
+			useNameID := ui.idOf("server-settings-use-name", serverID)
+			useNameClicked = serverSettingsButton(
+				ctx,
+				&nameRow,
+				useNameID,
+				view.useNameLabel,
+				.Plain,
+			)
+		}
 	}
 	_ = ui.cutTop(&column, sectionGap)
 
@@ -361,7 +379,7 @@ viewServerSettings :: proc(
 			defer ui.popClip(ctx)
 			nameText := row.label
 			if row.inVoice {
-				nameText = fmt.tprintf("%s %s", VOICE_SPEAKER_ICON, row.label)
+				nameText = fmt.tprintf("%s %s", VOICE_SPEAKER_ICON, common.nameInText(row.label))
 			}
 			nameColor := row.isOnline || row.inVoice ? ctx.theme.fg : ctx.theme.fgMuted
 			ui.label(ctx, nameRect, nameText, nameColor)
@@ -644,6 +662,8 @@ viewServerSettings :: proc(
 		State_closeServerSettings(state)
 	case removeClicked:
 		State_serverSettingsRemoveServer(state)
+	case useNameClicked:
+		State_serverSettingsUseName(state)
 	case forgetClicked:
 		State_serverSettingsForgetKey(state)
 	case submitted:
@@ -855,8 +875,7 @@ viewAdminSection :: proc(
 		if len(member.roleNames) > 0 {
 			line := ui.cutTop(column, ui.lineHeight(ctx))
 			_ = ui.cutLeft(&line, ui.dp(ctx, 8) + gap)
-			names := strings.join(member.roleNames, ", ", context.temp_allocator)
-			text := fmt.tprintf("Roles: %s", names)
+			text := fmt.tprintf("Roles: %s", common.namesInText(member.roleNames))
 			ui.pushClip(ctx, line)
 			ui.label(ctx, line, text, ctx.theme.fgMuted)
 			ui.popClip(ctx)
@@ -1296,7 +1315,7 @@ viewAdminMemberRoles :: proc(
 	boxH := padding * 2 + ui.lineHeight(ctx, .Bold) + labelGap
 	boxH += f32(len(member.roleRows)) * rowH + labelGap * 2 + rowH
 	inner := adminBox(ctx, column, boxH)
-	title := fmt.tprintf("Roles of %s", member.label)
+	title := fmt.tprintf("Roles of %s", common.nameInText(member.label))
 	ui.label(ctx, ui.cutTop(&inner, ui.lineHeight(ctx, .Bold)), title, ctx.theme.fg, .Bold)
 	_ = ui.cutTop(&inner, labelGap)
 	userID := member.userID

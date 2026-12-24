@@ -3,6 +3,7 @@ package client
 import "../common"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math/rand"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -83,18 +84,6 @@ testInviteLinksParse :: proc(t: ^testing.T) {
 			fmt.tprintf("expected %s to be %v, got %v", testCase.url, testCase.want, err),
 		)
 	}
-	testExpectString(
-		t,
-		redactHaychatLink("haychat://h:1/invite/SECRET-CODE?key=" + INVITE_LINK_TEST_KEY),
-		"haychat://h:1/invite/<code>?key=" + INVITE_LINK_TEST_KEY,
-		"the redacted link",
-	)
-	testExpectString(
-		t,
-		redactHaychatLink("haychat://h:1/join"),
-		"haychat://h:1/join",
-		"a join link, unchanged",
-	)
 	// The link a created invite gets parses back to the same server, key and code.
 	built := buildInviteLink(
 		"chat.example",
@@ -214,6 +203,111 @@ testInviteLinkKeyMustMatchThePin :: proc(t: ^testing.T) {
 		view.visible && !view.canConfirm && view.text == haychatLinkErrorText(.BadCode),
 		"expected a malformed code refused",
 	)
+}
+
+// Any web page can open a link with any text in it. However broken, the window gets one that it can
+// read and says why it cannot be used, and nothing of its text reaches a log (#348): it may have
+// an invite code in an odd place, line breaks or escape sequences.
+@(test)
+testBrokenLinksAreRefusedAndNotLogged :: proc(t: ^testing.T) {
+	SECRET :: "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+	state := testUpdateStateForServer(Server{id = 1302, name = "Other", host = "other", port = 1})
+	defer State_deinit(&state)
+	// What the process that a browser starts logs, and then what the window does.
+	check :: proc(t: ^testing.T, state: ^State, url: string, open := true) {
+		link, err := parseHaychatLink(url)
+		HaychatLink_deinit(&link)
+		text := haychatLinkLogText(url)
+		if err != .None {
+			testExpectString(t, text, fmt.tprintf("%v, %d bytes", err, len(url)), "the log")
+		} else {
+			printable := true
+			for index in 0 ..< len(text) {
+				printable &&= text[index] > ' ' && text[index] < 0x7f
+			}
+			testing.expectf(
+				t,
+				printable && len(text) < len(url) + len("/invite/<code>") &&
+				!strings.contains(strings.to_upper(text, context.temp_allocator), SECRET[:8]),
+				"expected only the server and what the link is for, got %q",
+				text,
+			)
+		}
+		if !open {
+			return
+		}
+		handed := linkForHandoff(url)
+		testing.expect(t, len(handed) <= HAYCHAT_LINK_MAX_BYTES, "expected what the window reads")
+		State_openLink(state, handed)
+		view := buildLinkConfirmView(state)
+		testing.expectf(
+			t,
+			view.visible && view.canConfirm == (err == .None),
+			"expected the window to show %q, %v",
+			url,
+			err,
+		)
+		if err != .None {
+			testExpectString(t, view.text, haychatLinkErrorText(err), "what the window says")
+		}
+	}
+
+	valid := "haychat://chat.example:4000/invite/" + SECRET + "?key=" + INVITE_LINK_TEST_KEY
+	testExpectString(
+		t,
+		haychatLinkLogText(valid),
+		"haychat://chat.example:4000/invite/<code>",
+		"an invite link in a log",
+	)
+	testExpectString(
+		t,
+		haychatLinkLogText("HAYCHAT://[::1]:5/join?invite=" + SECRET),
+		"haychat://[::1]:5/join",
+		"a join link in a log",
+	)
+	for length in 0 ..= len(valid) {
+		check(t, &state, valid[:length])
+	}
+	// In lower case Ⱥ is longer than it is here, İ and the Kelvin sign are shorter.
+	broken := [?]string {
+		"haychat://ȺȺȺȺȺȺȺȺȺȺȺȺhost:1/invite/" + SECRET + "?key=abc",
+		"haychat://ȺȺȺȺȺȺȺȺ/invite/",
+		"haychat://İİİİİİİİİİİİhost:1/invite/" + SECRET,
+		"haychat://\u212a\u212a\u212a\u212ahost:1/INVITE/" + SECRET + "?key=abc",
+		"haychat://h:1/invite/ȺȺȺȺ" + SECRET,
+		"haychat://\xff\xfe\xc8:1/invite/" + SECRET,
+		"haychat://h:1/invite/" + SECRET + "\xe2\x84",
+		"haychat://h:1/invite/" + SECRET + "\x00",
+		"haychat://h:1/invite/" + SECRET + "\r\n[Info] another line",
+		"haychat://h:1/\x1b[2J\x07/invite/" + SECRET,
+		"haychat://h:1\\invite\\" + SECRET,
+		"haychat://h:1/invite%2F" + SECRET,
+		"haychat://h:1/other?invite=" + SECRET,
+		"haychat://h:1/join?invite=" + SECRET,
+		"haychat://h:1/invite/" + SECRET + "/more",
+		"haychat://" + SECRET + "/invite/",
+		"haychat:/" + SECRET,
+		"haychat://a:1/x%5C",
+		"haychat://#",
+	}
+	for url in broken {
+		check(t, &state, url)
+	}
+
+	// Every length up to one far over the limit, half of them with the words that are looked for.
+	generator := rand.create(348)
+	context.random_generator = rand.default_random_generator(&generator)
+	buffer: [600]u8
+	for length in 0 ..= len(buffer) {
+		for words in ([]bool{false, true}) {
+			_ = rand.read(buffer[:length])
+			if words && length >= 40 {
+				copy(buffer[:], HAYCHAT_LINK_SCHEME)
+				copy(buffer[10 + rand.int_max(length - 20):], "/invite/")
+			}
+			check(t, &state, string(buffer[:length]), open = length % 50 == 0)
+		}
+	}
 }
 
 @(test)

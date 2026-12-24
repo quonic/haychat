@@ -79,6 +79,53 @@ if [[ -z "$sql_tests_asking" || "$sql_tests_asking" != "$sql_tests_listed" ]]; t
 	exit 1
 fi
 
+# A failed assert ends its test without the test's defers. A lock that one of them gives back is
+# then held for good, and the next test that takes it hangs the whole run (#292). So a test holds
+# a lock of its package through a procedure that gives it back with testing.cleanup, as
+# testHoldLock does. A helper that cannot fail may lock and unlock. A lock is the package's by its
+# name alone or as a field of a package-level value; a field of anything else is an object that
+# goes with its test.
+#
+# This reads lines, not Odin, and does not see: a helper that cannot fail itself but calls one
+# that asserts between its lock and its unlock; a lock held with defer in a procedure that has a
+# testing.cleanup for something else; a lock taken through a pointer.
+echo "==> failed tests give their locks back"
+package_values=$(find client server common picture-decoder -name '*.odin' \
+	-exec sed -nE 's/^([[:alnum:]_]+) *:(=|[^:]).*/\1/p' {} + | sort -u)
+held_locks=$(find client server common picture-decoder -name '*_test.odin' -exec \
+	env PACKAGE_VALUES="$package_values" awk '
+	BEGIN {
+		count = split(ENVIRON["PACKAGE_VALUES"], names, "\n")
+		for (i = 1; i <= count; i++) packages[names[i]] = 1
+	}
+	# Whether the lock in the text that match found is one of the package.
+	function ofPackage(name) {
+		sub(/^[^&]*&/, "", name)
+		sub(/\)$/, "", name)
+		return !index(name, ".") || substr(name, 1, index(name, ".") - 1) in packages
+	}
+	/^[[:alnum:]_]+ :: proc/ { at = 0; unlocks = 0; cleanup = 0; fails = 0 }
+	# Comments, also behind code, but not what looks like one in a string.
+	{ sub(/\/\/[^"]*$/, "") }
+	/testing\.cleanup\(/ { cleanup = 1 }
+	/\^testing\.T|assertf?\(|panicf?\(/ { fails = 1 }
+	match($0, /sync\.[a-z_]*unlock\(&[[:alnum:]_.]+\)/) {
+		if (ofPackage(substr($0, RSTART, RLENGTH))) unlocks = 1
+		next
+	}
+	match($0, /sync\.[a-z_]*(lock|guard)\(&[[:alnum:]_.]+\)/) {
+		if (ofPackage(substr($0, RSTART, RLENGTH))) { at = FNR; line = $0 }
+	}
+	/^}/ {
+		if (at && !cleanup && (fails || !unlocks)) print FILENAME ":" at ":" line
+		at = 0
+	}' {} +)
+if [[ -n "$held_locks" ]]; then
+	echo "$held_locks" >&2
+	echo "use testHoldLock (client), routerTestLock (server) or testing.cleanup" >&2
+	exit 1
+fi
+
 # libpq's own calls wait for PostgreSQL without a limit (#291). The server's statements go through
 # databaseExec and databaseExecParams (server/database_statement.odin); tests may use libpq's.
 echo "==> the server runs no statement without a limit"
@@ -143,11 +190,18 @@ TZ="CET-1CEST,M3.5.0,M10.5.0/3" odin test client "${test_flags[@]}"
 echo "==> odin test client (HAYCHAT_TEST_FAULTS, fault hook only)"
 fault_tests=client.testVoiceReceiveFaultsAreAbsentFromNormalBuilds
 fault_tests+=,client.testVoiceReceiveFaultsDropAndDelayDeterministically
+fault_tests+=,client.testVoiceReceiveFaultsStallOnce
 odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_FAULTS=true \
 	-define:ODIN_TEST_NAMES="$fault_tests"
 
 echo "==> odin test client/ui"
 odin test client/ui "${test_flags[@]}"
+
+# The bidirectional algorithm (#333) against Unicode's own test files; without the package that has
+# them (dev/install-packages.sh) those tests would only skip.
+echo "==> odin test client/bidi"
+HAYCHAT_REQUIRE_BIDI_TESTS=${HAYCHAT_REQUIRE_BIDI_TESTS:-1} \
+	odin test client/bidi "${test_flags[@]}" -vet -strict-style
 
 # The system's fonts, with fonts the tests make; without libfontconfig those of the Linux side would
 # only skip.
@@ -202,7 +256,7 @@ echo "==> dev/tools/picture-fuzz with AddressSanitizer"
 odin build dev/tools/picture-fuzz -o:speed -sanitize:address -vet -strict-style \
 	-out:"$picture_dir/picture-fuzz"
 fuzz_jobs=()
-for kind in png jpeg gif header; do
+for kind in png jpeg gif header profile; do
 	# A decoder leaves its memory to the end of its process, so leaks are not looked for.
 	ASAN_OPTIONS=detect_leaks=0 "$picture_dir/picture-fuzz" "$kind" 0 100000 \
 		"$picture_dir/$kind.number" &

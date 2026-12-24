@@ -4,7 +4,6 @@ import "../common"
 import "./ui"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Client tests for refusals that name the send they answer (protocol 42, #137,
@@ -245,9 +244,7 @@ testProtocolErrorsCarryTheRefusedSend :: proc(t: ^testing.T) {
 // with its files, and the third, and a history fetch, wait on undisturbed.
 @(test)
 testRefusedRoomMessagesReturnToTheDraftAlone :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&roomChatSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomChatSendBridgeTestMutex)
+	testHoldLock(t, &roomChatSendBridgeTestMutex, roomChatSendBridgeTestRestore)
 	defer free_all(context.temp_allocator)
 	server := testDirectServer(SENT_TEST_SERVER)
 	state := testUpdateStateForServer(server)
@@ -255,11 +252,6 @@ testRefusedRoomMessagesReturnToTheDraftAlone :: proc(t: ^testing.T) {
 	testPrepareRoomSend(&state, SENT_TEST_SERVER, SENT_TEST_SELF)
 	roomChatSendBridgeTestReturnValue = true
 	roomChatSendBridge = roomChatSendBridgeTestStub
-	defer {
-		roomChatSendBridge = ClientServerTransport_sendRoomChatMessage
-		delete(roomChatSendBridgeTestContent)
-		roomChatSendBridgeTestContent = ""
-	}
 
 	report := sentTestUpload(
 		&state,
@@ -386,27 +378,20 @@ testRefusedRoomMessagesReturnToTheDraftAlone :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the removed file back as a failed chip, got %v", chips),
 	)
 
-	// What is in flight when the connection ends may be stored: it is dropped.
+	// What is in flight when the connection ends may be stored: it does not come back before the
+	// history was read (sent_outcomes_test.odin).
 	State_composerRemoveFile(&state, SENT_TEST_SERVER, common.GENERAL_ROOM_ID, 0, 0)
-	lost := sentTestSend(&state, "lost")
-	State_sentMessagesReset(&state, SENT_TEST_SERVER + 1)
-	assert(len(state.sentMessages) == 1, "expected another server's connection not to matter")
-	State_connectionLostForTest(&state)
-	sentTestRefuse(&state, SENT_TEST_SERVER, "Not a room member", lost)
+	sentTestSend(&state, "lost")
+	State_sentMessagesReset(&state, SENT_TEST_SERVER + 1, removed = true)
 	assert(
-		len(state.sentMessages) == 0 && sentTestDraft(&state) == "",
-		"expected nothing in flight after the connection was lost",
+		len(state.sentMessages) == 1 && !state.sentMessages[0].connectionEnded,
+		"expected another server's connection not to matter",
 	)
-}
-
-@(private = "file")
-State_connectionLostForTest :: proc(state: ^State) {
-	event := ClientTransportRuntimeEvent {
-		kind      = .Disconnected,
-		serverID  = SENT_TEST_SERVER,
-		message   = strings.clone("connection lost"),
-		retryable = true,
-	}
-	State_applyRuntimeEvent(state, &event)
-	ClientTransportRuntimeEvent_deinit(&event)
+	testApplyDisconnected(&state, SENT_TEST_SERVER)
+	assert(
+		len(state.sentMessages) == 1 &&
+		state.sentMessages[0].connectionEnded &&
+		sentTestDraft(&state) == "",
+		"expected the message still open after the connection was lost",
+	)
 }

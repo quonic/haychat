@@ -26,7 +26,8 @@ package client
 // chunk by chunk (AttachmentOpener), writing only authenticated file bytes and checking that the
 // padding is zero. A download is written to OUT.part next to OUT and renamed when every byte
 // arrived and checked (D19); a failed check deletes the part file and reports
-// common.ATTACHMENT_CHANGED_MESSAGE.
+// common.ATTACHMENT_CHANGED_MESSAGE. On Windows it is marked before that as a file from the
+// internet (saved_file_mark.odin).
 //
 // Pictures (#142, pictures.odin): ClientTransferWorker_downloadToMemory makes the same checks and
 // hands the file's bytes over with the Done event. It stands back for the downloads the user asked
@@ -309,6 +310,8 @@ ClientTransferWorker :: struct {
 	sealScratch:   []u8,
 	sealOutput:    []u8,
 	openOutput:    []u8,
+	// savedFileMark, or a test's. Fixed while the worker runs.
+	markSaved:     SavedFileMarkProc,
 }
 
 // Starts the transfer worker for the network worker's transports and binds it to each of them.
@@ -321,6 +324,7 @@ ClientTransferWorker_start :: proc(
 	worker.transports = transports
 	worker.nextID = 1
 	worker.nextRequestID = 1
+	worker.markSaved = savedFileMark
 	worker.commands = make([dynamic]ClientTransferCommand)
 	worker.inbound = make([dynamic]ClientTransferInbound)
 	worker.events = make([dynamic]ClientTransferEvent)
@@ -1160,15 +1164,23 @@ clientTransferPathTaken :: proc(worker: ^ClientTransferWorker, transfer: ^Client
 	return false
 }
 
-// Makes a download's part file. Returns why not (temp), or "".
+// Makes a download's part file, marked before anything is in it (saved_file_mark.odin). Returns why
+// not (temp), or "".
 @(private = "file")
-clientTransferOpenPart :: proc(transfer: ^ClientTransfer) -> string {
+clientTransferOpenPart :: proc(
+	worker: ^ClientTransferWorker,
+	transfer: ^ClientTransfer,
+) -> string {
 	file, err := os.open(transfer.partPath, {.Write, .Create, .Trunc}, os.perm(0o600))
 	if err != nil {
 		return fmt.tprintf("cannot write %s: %v", transfer.partPath, err)
 	}
 	transfer.file = file
 	transfer.ownsPart = true
+	// A file system that cannot keep the mark is no reason to lose the file.
+	if markErr := worker.markSaved(transfer.partPath); markErr != nil {
+		fmt.eprintln("[Warning] A saved file has no mark that it is from the internet:", markErr)
+	}
 	return ""
 }
 
@@ -1220,7 +1232,7 @@ clientTransferWriteOut :: proc(
 	transfer: ^ClientTransfer,
 	bytes: []u8,
 ) {
-	if problem := clientTransferOpenPart(transfer); len(problem) > 0 {
+	if problem := clientTransferOpenPart(worker, transfer); len(problem) > 0 {
 		clientTransferFail(worker, transfer, problem)
 		return
 	}
@@ -1873,7 +1885,7 @@ clientTransferHandleInbound :: proc(
 				return
 			}
 			transfer.memory = make([]u8, int(transfer.fileSize))
-		} else if problem := clientTransferOpenPart(transfer); len(problem) > 0 {
+		} else if problem := clientTransferOpenPart(worker, transfer); len(problem) > 0 {
 			clientTransferGiveUp(worker, transfer, problem)
 			return
 		}

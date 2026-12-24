@@ -451,7 +451,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		State_messageReportsTick(&state)
 		// Encrypted rooms (room_chains.odin, #78): chain retries whose back-off passed.
 		State_roomChainsTick(&state)
-		if State_voiceMicrophoneTick(&state) {
+		if State_voiceDevicesTick(&state) {
 			redraw = true
 		}
 		// After the events and the network: both the window's key and a voice join or leave
@@ -571,6 +571,7 @@ appHandleVoiceEvent :: proc(state: ^State, event: ^SDL.Event, textFocused: bool)
 	case .WINDOW_FOCUS_GAINED:
 		return State_voiceRetryMicrophone(state)
 	case .AUDIO_DEVICE_ADDED, .AUDIO_DEVICE_REMOVED:
+		voiceSDLDeviceEvent(event^)
 		State_voiceAudioDevicesChanged(state)
 		return true
 	}

@@ -235,7 +235,7 @@ viewRoomEditor :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 				   ctx,
 				   ui.idOf("room-editor-access-role", role.roleID),
 				   line,
-				   fmt.tprintf("%s%s", prefix, role.label),
+				   fmt.tprintf("%s%s", prefix, common.nameInText(role.label)),
 				   options,
 			   ) &&
 			   !view.accessLocked {
@@ -353,9 +353,9 @@ viewRoomEditor :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 			_ = ui.cutTop(&column, ui.dp(ctx, ROOM_EDITOR_LABEL_GAP))
 			for manager in view.managers {
 				line := ui.cutTop(&column, ui.dp(ctx, ROW_HEIGHT))
-				label := manager.label
+				label := common.nameInText(manager.label)
 				if len(manager.note) > 0 {
-					label = fmt.tprintf("%s · %s", manager.label, manager.note)
+					label = fmt.tprintf("%s · %s", label, manager.note)
 				}
 				options := ui.ButtonOptions {
 					selected   = manager.checked,

@@ -145,6 +145,7 @@ set -euo pipefail
 #      Links (#311): of two haychat:// links in a row the plain window takes both, but only the
 #      first brings it to the front. In a scripted window whose clock is held, a link's dialog
 #      appears by itself: a click on Join does nothing until half a second has passed without one.
+#      The plain window also takes links that cannot be used, to say so (#348).
 #  19. moderation (protocol 45, #154): a window of carol's, who is no admin. bob's message in
 #      #general offers her no Delete message… until alice's account gives her the role from step
 #      13: the entry appears in the menu she has open. She deletes bob's message, which goes from
@@ -162,6 +163,9 @@ set -euo pipefail
 #      step 19, after her role went and before it returns with Ban people, carol reports bob's
 #      message from its menu: the dialog shows the message and says what the report sends to
 #      whom, and answers that it was filed. alice's other session must then list it, verified.
+#  21. a name that somebody else set (#86): SQL renames heidi's account without the lock. Her
+#      window keeps that name through its sign-in, Server settings → Profile says which one the
+#      server has, and the button there gets her own back, which SQL must find.
 #
 # Under --all the server holds every earlier proof's accounts, so the Admin section is several
 # screens long: the script reaches each control with `scroll-until`, never by a fixed scroll.
@@ -772,8 +776,6 @@ click-id admin-role-permission 1 0 9
 # What the permission lets the role do, under its checkbox.
 scroll-until "Delete messages of people who rank below them, in the rooms they are in, and handle reports on them." 760 400 2 10000
 scroll-until "Create" 760 400 2 10000
-# Its text may be in view while the middle of the button is not: one turn more.
-scroll 760 400 2
 screenshot $screenshot_dir/39-role-form.bmp
 click-id admin-role-save 1 0
 # The form closes on the server's answer and the role takes its place; scrolling before then
@@ -888,7 +890,7 @@ screenshot $screenshot_dir/47c-retried-file.bmp
 # Photos (#287): one goes without its details and its chip says so; a damaged one waits until
 # she attaches it as it is. The composer sends both. Then the setting, off and on again.
 attach-file $photo_file
-wait-text "1.4 KB · details removed" 30000
+wait-text "1.7 KB · details removed" 30000
 attach-file $damaged_photo
 wait-text "Not cleaned" 30000
 wait-text "Details could not be removed from a photo: attach it as it is, or remove it" 5000
@@ -900,12 +902,12 @@ click "Message #general (Enter to send, Shift+Enter for newline)"
 type "$photo_message"
 screenshot $screenshot_dir/47e-photos-ready.bmp
 click-id room-send 1 1
-wait-gone "1.4 KB · details removed" 10000
+wait-gone "1.7 KB · details removed" 10000
 wait-text "$photo_message" 10000
 # In the message they are pictures (#142). Anyone can sign up on this server, but these are her own,
 # so they load by themselves, and of the damaged one nothing can be shown.
 wait-text "This picture could not be shown" 20000
-wait-gone "Show picture (1.4 KB)" 5000
+wait-gone "Show picture (1.7 KB)" 5000
 screenshot $screenshot_dir/47e-photos-sent.bmp
 click-id rail-settings
 click-id settings-tab 4
@@ -914,7 +916,7 @@ screenshot $screenshot_dir/47f-files-settings.bmp
 click-id settings-photo-details
 click-id rail-settings
 attach-file $photo_file
-wait-text "3.0 KB" 30000
+wait-text "3.3 KB" 30000
 screenshot $screenshot_dir/47g-photo-kept-whole.bmp
 click-id room-file-chip-remove 1 1 0
 click-id rail-settings
@@ -1307,7 +1309,7 @@ wait 200
 # Without the box the button does nothing.
 click-id keys-confirm
 wait 500
-assert-text "Use this backup?"
+assert-text "I accept that newer names and servers are forgotten"
 click-id keys-accept
 screenshot $screenshot_dir/79b-keys-accepted.bmp
 click-id keys-confirm
@@ -1322,6 +1324,22 @@ EOF
 cat >"$settings_import" <<'EOF'
 {"format": "haychat-settings", "version": 1, "voice_input_gain": 1.5,
  "servers": [{"host": "192.0.2.68", "port": 4000, "name": "Elsewhere"}]}
+EOF
+
+# Step 21's window: the account has another name on the server than the one set here.
+nickname_heidi="ui-heidi-$run_tag"
+renamed_heidi="ui-other-$run_tag"
+rename_script="$work_dir/rename.ui"
+cat >"$rename_script" <<EOF
+wait-text "# general" 15000
+click-id server-settings 1
+wait-text "This server has you as \\"$renamed_heidi\\"." 5000
+screenshot $screenshot_dir/98-other-name.bmp
+click "Use \\"$nickname_heidi\\""
+wait-gone "This server has you as \\"$renamed_heidi\\"." 5000
+wait-text "Connected as $nickname_heidi" 15000
+screenshot $screenshot_dir/99-own-name.bmp
+quit
 EOF
 
 # Step 17's second window: a new profile on its first-run screen.
@@ -1477,7 +1495,7 @@ expected_shots=()
 while IFS= read -r line; do
 	[[ "$line" == "screenshot "* ]] || continue
 	expected_shots+=("${line#screenshot }")
-done < <(cat -- "$script" "$restore_script" "$carol_script")
+done < <(cat -- "$script" "$restore_script" "$carol_script" "$rename_script")
 [[ ${#expected_shots[@]} -gt 0 ]] || fail "the GUI script takes no screenshots"
 rm -f -- "${expected_shots[@]}"
 
@@ -2000,6 +2018,7 @@ open_link() {
 	output=$(start_window "$1" 2>&1) || status=$?
 	[[ $status -eq 0 && "$output" == *"Passed the link to the running HayChat window"* ]] ||
 		fail "[raise] the window did not get the link: status $status, $output"
+	[[ "$output" != *$link_secret* ]] || fail "[raise] the log has a link's code: $output"
 }
 # One headless start writes the profile's config.json, so the window can find its opt-out.
 start_client raise-setup "ui-raise-$run_tag" raise
@@ -2020,12 +2039,26 @@ wait_for_raise_line "$raised"
 [[ $(grep -Fcx -- "$raised" "$work_dir/raise.err") == 1 ]] ||
 	fail "[raise] the window was not asked once: $(cat "$work_dir/raise.err")"
 link_raised="[Info] A haychat link brought the window to the front"
+link_secret=SECRETCODE12
 open_link haychat://127.0.0.1:1
 wait_for_raise_line "$link_raised"
 open_link haychat://127.0.0.1:2
 wait_for_raise_line "[Info] Another haychat link so soon only asks for attention"
 [[ $(grep -Fcx -- "$link_raised" "$work_dir/raise.err") == 1 ]] ||
 	fail "[raise] a second link raised the window again: $(cat "$work_dir/raise.err")"
+# A link that cannot be used is the window's to report too, whatever is in it, and the log has
+# nothing of its text (#348). In lower case Ⱥ has a byte more.
+refused="[Info] Refused a haychat link:"
+open_link haychat://a:1/x%5C
+wait_for_raise_line "$refused NotHaychat, 18 bytes"
+open_link "haychat://$(printf 'a%.0s' {1..600})"
+wait_for_raise_line "$refused NotHaychat, 11 bytes"
+open_link "haychat://ȺȺȺȺȺȺȺȺ/invite/"
+wait_for_raise_line "$refused BadPort, 34 bytes"
+open_link "haychat://ȺȺȺȺȺȺȺȺȺȺȺȺhost:1/invite/$link_secret?key=abc"
+wait_for_raise_line "$refused BadHost, 68 bytes"
+! grep -Fq -- "$link_secret" "$work_dir/raise.err" ||
+	fail "[raise] the window logged a link's code: $(cat "$work_dir/raise.err")"
 kill "$gui_pid" || fail "[raise] the window exited: $(cat "$work_dir/raise.err")"
 wait "$gui_pid" || fail "[raise] the window did not close cleanly"
 gui_pid=""
@@ -2100,6 +2133,26 @@ echo "    a script: status $broken_status, $broken"
 	fail "[config] the script did not say what is wrong"
 [[ "$(sha256sum <"$raise_config")" == "$broken_sum" ]] ||
 	fail "[config] the config that could not be read was changed"
+
+echo "==> [ui] heidi asks for her name on a server that has her under another one (#86)"
+start_client heidi "$nickname_heidi" heidi
+expect_connected heidi
+stop_client heidi
+run_sql "UPDATE users SET nickname = '$renamed_heidi' WHERE nickname = '$nickname_heidi'" >/dev/null
+rename_status=0
+SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen} SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-dummy} \
+	SDL_CAMERA_DRIVER=dummy timeout 120 "$client_bin" --ui-script "$rename_script" \
+	--config-dir "$work_dir/profile-heidi" --window 1280x800 \
+	>"$work_dir/heidi-window.out" 2>"$work_dir/heidi-window.err" || rename_status=$?
+sed 's/^/    heidi< /' "$work_dir/heidi-window.out"
+if [[ $rename_status -ne 0 ]] ||
+	! grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' \
+		"$work_dir/heidi-window.out"; then
+	cat "$work_dir/heidi-window.err" >&2
+	fail "[name] heidi's window exited with status $rename_status"
+fi
+[[ $(run_sql "SELECT count(*) FROM users WHERE nickname = '$nickname_heidi'") == 1 ]] ||
+	fail "[name] the server does not have heidi's own name"
 
 echo "==> [ui] carol, no admin, deletes bob's message with a role's Manage messages (#154)"
 moderation_start=$(wc -l <"$work_dir/bob.out")

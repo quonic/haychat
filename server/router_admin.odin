@@ -1,6 +1,7 @@
 package server
 
 import "../common"
+import "base:runtime"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
@@ -359,13 +360,14 @@ MainRouterState_adminRefusalMessage :: proc(
 // requester may know which rooms the account is in (ManageRoomMembers); anyone else is told of
 // a ban's encrypted rooms only when an admin has to look after them. Heap allocated; the caller
 // frees it (the router loop never frees the temporary allocator).
-@(private = "file")
 MainRouterState_adminSuccessMessage :: proc(
 	request: PendingDBRequest,
 	result: common.DatabaseAdminUserResult,
 	managesRooms: bool,
 ) -> string {
-	nickname := result.user.nickname
+	// The router loop never frees the temporary allocator, which nameInText uses.
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	nickname := common.nameInText(result.user.nickname)
 	switch request.adminAction {
 	case .SetRole:
 		if request.adminFlag {
@@ -373,10 +375,10 @@ MainRouterState_adminSuccessMessage :: proc(
 		}
 		return fmt.aprintf("%s is no longer an admin", nickname)
 	case .Rename:
-		if result.previousNickname != nickname {
+		if result.previousNickname != result.user.nickname {
 			return fmt.aprintf(
 				"Renamed %s to %s%s",
-				result.previousNickname,
+				common.nameInText(result.previousNickname),
 				nickname,
 				result.nicknameLocked ? "; the name is locked" : "",
 			)

@@ -373,7 +373,7 @@ testSettingsFileRefusals :: proc(t: ^testing.T) {
 		{`, "voice_ptt_key": "F5", "voice_ptt_key": "F6"}`, "or it is damaged", false},
 		{`, "voice_ptt_key": "` + "\xff" + `"}`, "or it is damaged", false},
 		{`, "display_name": null}`, "display_name", false},
-		{`, "display_name": "Al"}`, "your display name", false},
+		{`, "display_name": "A"}`, "your display name", false},
 		{`, "display_name": "Al\u001bice"}`, "your display name", false},
 		{`, "voice_mode": "shout"}`, "voice_mode", false},
 		{`, "voice_mode": true}`, "voice_mode", false},
@@ -1096,6 +1096,7 @@ testSettingsImportIsOneWrite :: proc(t: ^testing.T) {
 	defer Config_deinit(&bob)
 	profile := keyBackupTestJoin(dir, "profile")
 	assert(os.make_directory(profile) == nil, "expected the profile")
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := keyBackupTestEnterProfile(profile)
 	defer keyBackupTestLeaveProfile(profile, snapshot)
 	initConfigHome()
@@ -1156,6 +1157,7 @@ testSettingsImportKeepsTheRest :: proc(t: ^testing.T) {
 	defer configTestRemovePathIfExists(dir)
 	profile := keyBackupTestJoin(dir, "profile")
 	assert(os.make_directory(profile) == nil, "expected the profile")
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := keyBackupTestEnterProfile(profile)
 	defer keyBackupTestLeaveProfile(profile, snapshot)
 	initConfigHome()

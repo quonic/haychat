@@ -225,6 +225,8 @@ MainRouterState_handleClientDirectMessage :: proc(
 		request,
 		PendingDBRequest {
 			requestType = .PostDirectMessage,
+			sessionID = session.transport.sessionID,
+			requesterUserID = senderID,
 			targetUserID = req.recipientUserId,
 			clientMessageID = req.clientMessageId,
 		},
@@ -333,6 +335,8 @@ MainRouterState_handleClientSealedDirectMessage :: proc(
 		request,
 		PendingDBRequest {
 			requestType = .PostDirectMessage,
+			sessionID = session.transport.sessionID,
+			requesterUserID = senderID,
 			targetUserID = req.recipientUserId,
 			clientMessageID = req.clientMessageId,
 		},
@@ -382,6 +386,7 @@ MainRouterState_handleClientFetchDirectHistory :: proc(
 			peerUserId = req.peerUserId,
 			beforeMessageID = req.beforeMessageID,
 			limit = req.limit,
+			omitSealed = req.omitSealed,
 		},
 		PendingDBRequest{requestType = .GetDirectHistory, targetUserID = req.peerUserId},
 	)
@@ -461,19 +466,19 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 	response: common.DatabaseQueryResponse,
 ) {
 	posted, postedOK := response.result.(common.DatabasePostDirectMessageResult)
-	if MainRouterState_databaseFailed(
-		pm,
-		state,
-		request.peerID,
-		response,
-		postedOK,
-		request.clientMessageID,
-	) {
+	if failure := MainRouterState_postFailure(response, postedOK); len(failure) > 0 {
+		MainRouterState_refusePost(pm, state, request, failure)
 		return
 	}
 	refusal := ""
 	switch posted.outcome {
 	case .Stored:
+		if posted.storedMessage.deleted {
+			// Before anybody heard of it (#329).
+			refusal = common.MESSAGE_ALREADY_DELETED_MESSAGE
+		}
+	case .NotStored:
+		refusal = common.MESSAGE_NOT_STORED_MESSAGE
 	case .UnknownRecipient:
 		refusal = "Unknown direct message recipient"
 	case .InvalidEnvelope:
@@ -485,6 +490,9 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 	case .AttachmentsRefused:
 		refusal = common.ATTACHMENT_BIND_REFUSED_MESSAGE
 	case .OutdatedKeys:
+		if _, live := attachmentSession(state, request.peerID, request.sessionID); !live {
+			return
+		}
 		MainRouterState_sendPeerMessage(
 			pm,
 			state,
@@ -498,14 +506,7 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 		return
 	}
 	if len(refusal) > 0 {
-		// Names the message it answers (protocol 42).
-		MainRouterState_sendProtocolError(
-			pm,
-			state,
-			request.peerID,
-			refusal,
-			request.clientMessageID,
-		)
+		MainRouterState_refusePost(pm, state, request, refusal)
 		return
 	}
 	stored := posted.storedMessage
@@ -531,6 +532,7 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 		clientMessageId   = stored.clientMessageId,
 		envelope          = stored.envelope,
 		attachments       = stored.attachments,
+		change            = posted.change,
 	}
 	for recipientPeerID, recipientSession in state.peerSessions {
 		if !recipientSession.isAuthenticated ||
@@ -555,6 +557,26 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 				plainPayload,
 			)
 		}
+	}
+	if stored.editCount > 0 {
+		readers := databaseDirectReaders(stored.senderId, stored.recipientId)
+		defer delete(readers)
+		previous := make([dynamic]int, 0, len(readers))
+		defer delete(previous)
+		for _ in readers {
+			append(&previous, posted.editChange.previousId)
+		}
+		MainRouterState_sendMissedEdit(
+			pm,
+			state,
+			request,
+			stored.id,
+			stored.editCount,
+			stored.lastEdit,
+			readers,
+			posted.editChange.id,
+			previous,
+		)
 	}
 }
 

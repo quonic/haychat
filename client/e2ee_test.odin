@@ -5,12 +5,11 @@ import "core:crypto/mlkem"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Client tests for the account encryption keys (e2ee-design.md 12.3): the key store file, the
-// pins (first use, a changed identity key blocking, a new encryption key accepted with a
-// notice, rollback and bad signatures refused), publishing once per session, batched fetches,
+// pins (first use, a changed identity key blocking, a new encryption key accepted, rollback and
+// bad signatures refused), publishing once per session, batched fetches,
 // verification, and the view models.
 
 E2EE_TEST_SERVER :: 971
@@ -64,8 +63,8 @@ e2eeTestFetchDigestsBridge :: proc(transport: ^ClientServerTransport, userIDs: [
 
 // Swaps the bridges in; call the returned cleanup (deferred) to restore them.
 @(private = "file")
-e2eeTestBridgesBegin :: proc() {
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
+e2eeTestBridgesBegin :: proc(t: ^testing.T) {
+	testHoldLock(t, &e2eeSendBridgeTestMutex, e2eeTestBridgesEnd)
 	e2eePublishBridge = e2eeTestPublishBridge
 	e2eeFetchBridge = e2eeTestFetchBridge
 	e2eeFetchDigestsBridge = e2eeTestFetchDigestsBridge
@@ -83,7 +82,6 @@ e2eeTestBridgesEnd :: proc() {
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
-	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
 }
 
 @(private = "file")
@@ -104,7 +102,6 @@ E2EETestPeer :: struct {
 	publicKey:  common.IdentityPublicKeyBytes,
 }
 
-@(private = "file")
 e2eeTestPeer :: proc(userID: int) -> E2EETestPeer {
 	privateKey, publicKey, ok := common.generateIdentityKeyPair()
 	assert(ok, "expected a peer identity key")
@@ -112,7 +109,6 @@ e2eeTestPeer :: proc(userID: int) -> E2EETestPeer {
 }
 
 // A signed version 2 bundle for peer with a fresh encryption key and ML-KEM key.
-@(private = "file")
 e2eeTestBundle :: proc(peer: E2EETestPeer, createdAt: u64 = 1_700_000_000) -> common.UserKeyBundle {
 	keyPair, keyOK := common.generateEncryptionKeyPair()
 	assert(keyOK, "expected an encryption key pair")
@@ -120,7 +116,6 @@ e2eeTestBundle :: proc(peer: E2EETestPeer, createdAt: u64 = 1_700_000_000) -> co
 	return e2eeTestBundleWith(peer, keyPair.publicKey, e2eeTestKEMSeed(), createdAt)
 }
 
-@(private = "file")
 e2eeTestKEMSeed :: proc() -> common.KEMSeedBytes {
 	seed, ok := common.generateKEMSeed()
 	assert(ok, "expected an ML-KEM seed")
@@ -185,13 +180,11 @@ e2eeTestDeviceBundle :: proc(
 // A version 1 pin (key store format 4: no ML-KEM digest) of bundle's keys.
 @(private = "file")
 e2eeTestV1Pin :: proc(bundle: common.UserKeyBundle, createdAt: u64) -> KeyPin {
-	return KeyPin {
-		userID = bundle.userId,
-		identityPublicKey = bundle.identityPublicKey,
-		encryptionPublicKey = bundle.encryptionPublicKey,
-		createdAt = createdAt,
-		firstSeen = 1_731_600_000,
-	}
+	pin := testKeyPin(bundle)
+	pin.bundles[0].createdAt = createdAt
+	pin.bundles[0].kemAlgorithm = .None
+	pin.bundles[0].kemDigest = {}
+	return pin
 }
 
 // A connected state on E2EE_TEST_SERVER with a pinned server key, signed in as SELF, with bob
@@ -273,10 +266,9 @@ e2eeTestReceiveDigests :: proc(
 e2eeTestRestart :: proc(state: ^State) {
 	e2ee := State_e2eeServer(state, E2EE_TEST_SERVER)
 	for &pin in e2ee.store.pins {
-		pin.kemKeyLoaded = false
-		pin.kemKey = {}
+		KeyPin_forgetKEMKeys(&pin)
 	}
-	clear(&e2ee.users)
+	ServerE2EEState_forgetUsers(e2ee)
 	e2eeTestFetchesClear()
 	testApplyConnectedAs(state, E2EE_TEST_SERVER, E2EE_TEST_SELF, false)
 }
@@ -308,17 +300,7 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 		writable        = true,
 	}
 	defer KeyStore_deinit(&store)
-	KeyStore_setPin(
-		&store,
-		KeyPin {
-			userID = E2EE_TEST_BOB,
-			identityPublicKey = bob.publicKey,
-			encryptionPublicKey = bundle.encryptionPublicKey,
-			createdAt = bundle.createdAt,
-			verified = true,
-			firstSeen = 1_731_600_000,
-		},
-	)
+	KeyStore_setPin(&store, testKeyPin(bundle, verified = true))
 	append(&store.directConversations, KeyStoreFileDirectConversation{E2EE_TEST_BOB, true})
 	roomHead := common.RoomLogHead {
 		version = 4,
@@ -331,7 +313,7 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 	assert(ok, "expected the store to encode")
 	defer delete(data)
 	assert(
-		strings.contains(string(data), `"format": 6`) &&
+		strings.contains(string(data), `"format": 7`) &&
 		strings.contains(string(data), `"log_head_hash"`) &&
 		strings.contains(string(data), `"users"`) &&
 		strings.contains(string(data), `"rooms"`) &&
@@ -344,7 +326,8 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 	defer KeyStore_deinit(&parsed)
 	assert(parsed.writable, fmt.tprintf("expected a writable store, got %q", parsed.loadError))
 	assert(
-		len(parsed.pins) == 1 && parsed.pins[0] == store.pins[0],
+		len(parsed.pins) == 1 &&
+		testKeyPinText(&parsed.pins[0]) == testKeyPinText(&store.pins[0]),
 		fmt.tprintf("expected bob's pin to survive, got %v", parsed.pins),
 	)
 	assert(
@@ -363,7 +346,7 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 	// A format 1 file (E1) loads as is and stays writable.
 	formatOne, _ := strings.replace(
 		string(data),
-		`"format": 6`,
+		`"format": 7`,
 		`"format": 1`,
 		1,
 		context.temp_allocator,
@@ -378,7 +361,7 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 	// A store for another server key, a newer format, bad JSON, and a damaged entry are all
 	// used read-only and never written back.
 	text := string(data)
-	newer, _ := strings.replace(text, `"format": 6`, `"format": 7`, 1, context.temp_allocator)
+	newer, _ := strings.replace(text, `"format": 7`, `"format": 8`, 1, context.temp_allocator)
 	badRoom, _ := strings.replace(
 		text,
 		`"room_id": 7`,
@@ -455,7 +438,7 @@ testKeyStoreFileIsWrittenAtomicallyAndNeverOverwrittenWhenUnreadable :: proc(t: 
 	store := keyStoreLoad(keyStorePath(dir, fingerprint), serverKey)
 	defer KeyStore_deinit(&store)
 	assert(store.writable && len(store.pins) == 0, "expected a missing file to be an empty store")
-	KeyStore_setPin(&store, KeyPin{userID = E2EE_TEST_BOB, identityPublicKey = bob.publicKey})
+	KeyStore_setPin(&store, testKeyPin(e2eeTestBundle(bob)))
 	saved, reason := KeyStore_save(&store)
 	assert(saved, fmt.tprintf("expected the store saved, got %q", reason))
 	info, statErr := os.stat(store.path, context.temp_allocator)
@@ -468,7 +451,7 @@ testKeyStoreFileIsWrittenAtomicallyAndNeverOverwrittenWhenUnreadable :: proc(t: 
 	assert(
 		loaded.writable &&
 		len(loaded.pins) == 1 &&
-		loaded.pins[0].identityPublicKey == bob.publicKey,
+		loaded.pins[0].known.accountKey == bob.publicKey,
 		"expected bob's pin back from the file",
 	)
 
@@ -480,7 +463,7 @@ testKeyStoreFileIsWrittenAtomicallyAndNeverOverwrittenWhenUnreadable :: proc(t: 
 	)
 	readOnly := keyStoreLoad(keyStorePath(dir, fingerprint), serverKey)
 	defer KeyStore_deinit(&readOnly)
-	KeyStore_setPin(&readOnly, KeyPin{userID = E2EE_TEST_CAROL})
+	KeyStore_setPin(&readOnly, KeyPin_init(E2EE_TEST_CAROL, bob.publicKey))
 	refused, _ := KeyStore_save(&readOnly)
 	after, _ := os.read_entire_file_from_path(store.path, context.temp_allocator)
 	assert(!refused && string(after) == damaged, "expected the damaged file left as it was")
@@ -488,27 +471,17 @@ testKeyStoreFileIsWrittenAtomicallyAndNeverOverwrittenWhenUnreadable :: proc(t: 
 
 @(test)
 testBundleVerdictsFollowTheTrustRules :: proc(t: ^testing.T) {
-	_ = t
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	mallory := e2eeTestPeer(E2EE_TEST_BOB)
 	first := e2eeTestBundle(bob, 100)
-	pin := KeyPin {
-		userID              = E2EE_TEST_BOB,
-		identityPublicKey   = bob.publicKey,
-		encryptionPublicKey = first.encryptionPublicKey,
-		createdAt           = first.createdAt,
-		kemAlgorithm        = .MLKEM768,
-		kemDigest           = common.kemPublicKeyDigest(first.kemPublicKey),
-	}
 	tampered := first
 	tampered.createdAt += 1
 	smallOrder := first
 	smallOrder.encryptionPublicKey = {}
 	noIdentity := first
 	noIdentity.identityPublicKey = {}
-	// Protocol 39: a version 1 pin of the same keys, and bundles that differ only in the ML-KEM
-	// key.
-	v1Pin := e2eeTestV1Pin(first, 90)
+	// Bundles that differ only in the ML-KEM key.
 	sameX25519 :: proc(
 		peer: E2EETestPeer,
 		bundle: common.UserKeyBundle,
@@ -535,7 +508,10 @@ testBundleVerdictsFollowTheTrustRules :: proc(t: ^testing.T) {
 		}
 	}
 	// Protocol 50 (#86): the same keys signed for the server by the account key as a device.
-	_, serverKey, _ := common.generateIdentityKeyPair()
+	state := e2eeTestState(bob, e2eeTestPeer(E2EE_TEST_CAROL))
+	defer State_deinit(&state)
+	store := &State_e2eeServer(&state, E2EE_TEST_SERVER).store
+	serverKey := store.serverPublicKey
 	device :: proc(
 		peer: E2EETestPeer,
 		serverKey: common.IdentityPublicKeyBytes,
@@ -552,74 +528,121 @@ testBundleVerdictsFollowTheTrustRules :: proc(t: ^testing.T) {
 	deviceFirst := device(bob, serverKey, first)
 	noVersion := first
 	noVersion.bundleVersion = 0
+	Pinned :: enum {
+		Nothing,
+		First, // The keys of first
+		Version1, // The same without the ML-KEM key, older
+		Version1AsOld, // The same without the ML-KEM key, not older
+	}
+	// What bob's key state is after the bundle. The bundle's keys are the ones in use unless it
+	// blocks.
 	Case :: struct {
 		label:     string,
-		pin:       Maybe(KeyPin),
+		pinned:    Pinned,
 		directory: common.IdentityPublicKeyBytes,
 		bundle:    common.UserKeyBundle,
-		verdict:   E2EEBundleVerdict,
+		state:     E2EEKeyState,
 	}
 	cases := [?]Case {
-		{"a first bundle", nil, bob.publicKey, first, .FirstUse},
-		{"a first bundle without a directory key", nil, {}, first, .FirstUse},
-		{"a first bundle under another directory key", nil, mallory.publicKey, first,
-			.Inconsistent},
-		{"the pinned bundle", pin, bob.publicKey, first, .Same},
-		{"a newer encryption key", pin, bob.publicKey, e2eeTestBundle(bob, 200),
-			.NewEncryptionKey},
-		{"an older encryption key", pin, bob.publicKey, e2eeTestBundle(bob, 50), .Rollback},
-		{"another identity key", pin, bob.publicKey, e2eeTestBundle(mallory, 300),
-			.IdentityChanged},
-		{"a bad signature", pin, bob.publicKey, tampered, .Invalid},
-		{"a bad signature on first use", nil, bob.publicKey, tampered, .Invalid},
-		{"a small-order key", nil, bob.publicKey, smallOrder, .Invalid},
-		{"no identity key", nil, {}, noIdentity, .Invalid},
-		{"a version 1 pin's keys with ML-KEM, newer", v1Pin, bob.publicKey, first, .KEMKeyAdded},
-		{"a version 1 pin's keys with ML-KEM, not newer", e2eeTestV1Pin(first, 100),
-			bob.publicKey, first, .Rollback},
-		{"a version 1 pin and a newer X25519 key", v1Pin, bob.publicKey,
-			e2eeTestBundle(bob, 200), .NewEncryptionKey},
-		{"another ML-KEM key, same createdAt", pin, bob.publicKey, otherKEMSame, .Rollback},
-		{"another ML-KEM key, older", pin, bob.publicKey, otherKEMOlder, .Rollback},
-		{"another ML-KEM key, newer", pin, bob.publicKey, otherKEMNewer, .NewEncryptionKey},
-		{"a version 1 bundle for a version 2 pin", pin, bob.publicKey, downgrade, .Invalid},
-		{"a version 1 bundle for a version 1 pin", v1Pin, bob.publicKey, downgrade, .Invalid},
-		{"a first version 3 bundle", nil, bob.publicKey, deviceFirst, .FirstUse},
-		{"the pinned keys in a version 3 bundle", pin, bob.publicKey, deviceFirst, .Same},
-		{"a version 1 pin's keys in a version 3 bundle", v1Pin, bob.publicKey, deviceFirst,
-			.KEMKeyAdded},
-		{"newer keys in a version 3 bundle", pin, bob.publicKey,
-			device(bob, serverKey, e2eeTestBundle(bob, 200)), .NewEncryptionKey},
-		{"a version 3 bundle for another server", pin, bob.publicKey,
-			device(bob, mallory.publicKey, first), .Invalid},
-		{"a version 3 bundle of a device nobody knows", pin, bob.publicKey,
-			device(mallory, serverKey, first), .Invalid},
-		{"a bundle without a version", pin, bob.publicKey, noVersion, .Invalid},
+		{"a first bundle", .Nothing, bob.publicKey, first, .Unverified},
+		{"a first bundle without a directory key", .Nothing, {}, first, .Unverified},
+		{"a first bundle under another directory key", .Nothing, mallory.publicKey, first,
+			.InvalidKey},
+		{"the pinned bundle", .First, bob.publicKey, first, .Verified},
+		{"a newer encryption key", .First, bob.publicKey, e2eeTestBundle(bob, 200), .Verified},
+		{"an older encryption key", .First, bob.publicKey, e2eeTestBundle(bob, 50),
+			.InvalidKey},
+		{"another identity key", .First, bob.publicKey, e2eeTestBundle(mallory, 300),
+			.KeyChanged},
+		{"a bad signature", .First, bob.publicKey, tampered, .InvalidKey},
+		{"a bad signature on first use", .Nothing, bob.publicKey, tampered, .InvalidKey},
+		{"a small-order key", .Nothing, bob.publicKey, smallOrder, .InvalidKey},
+		{"no identity key", .Nothing, {}, noIdentity, .InvalidKey},
+		{"a version 1 pin's keys with ML-KEM, newer", .Version1, bob.publicKey, first,
+			.Verified},
+		{"a version 1 pin's keys with ML-KEM, not newer", .Version1AsOld, bob.publicKey, first,
+			.InvalidKey},
+		{"a version 1 pin and a newer X25519 key", .Version1, bob.publicKey,
+			e2eeTestBundle(bob, 200), .Verified},
+		{"another ML-KEM key, same createdAt", .First, bob.publicKey, otherKEMSame,
+			.InvalidKey},
+		{"another ML-KEM key, older", .First, bob.publicKey, otherKEMOlder, .InvalidKey},
+		{"another ML-KEM key, newer", .First, bob.publicKey, otherKEMNewer, .Verified},
+		{"a version 1 bundle for a version 2 pin", .First, bob.publicKey, downgrade,
+			.InvalidKey},
+		{"a version 1 bundle for a version 1 pin", .Version1, bob.publicKey, downgrade,
+			.InvalidKey},
+		{"a first version 3 bundle", .Nothing, bob.publicKey, deviceFirst, .Unverified},
+		{"the pinned keys in a version 3 bundle", .First, bob.publicKey, deviceFirst, .Verified},
+		{"a version 1 pin's keys in a version 3 bundle", .Version1, bob.publicKey, deviceFirst,
+			.Verified},
+		{"newer keys in a version 3 bundle", .First, bob.publicKey,
+			device(bob, serverKey, e2eeTestBundle(bob, 200)), .Verified},
+		{"a version 3 bundle for another server", .First, bob.publicKey,
+			device(bob, mallory.publicKey, first), .InvalidKey},
+		{"a version 3 bundle of a device nobody knows", .First, bob.publicKey,
+			device(mallory, serverKey, first), .InvalidKey},
+		{"a bundle without a version", .First, bob.publicKey, noVersion, .InvalidKey},
 	}
 	for testCase in cases {
-		bundle := testCase.bundle
-		pinCopy, hasPin := testCase.pin.?
-		verdict := e2eeEvaluateBundle(
-			hasPin ? &pinCopy : nil,
-			testCase.directory,
-			serverKey,
-			&bundle,
+		testRemovePin(store, E2EE_TEST_BOB)
+		ServerE2EEState_forgetUsers(State_e2eeServer(&state, E2EE_TEST_SERVER))
+		pin: KeyPin
+		switch testCase.pinned {
+		case .Nothing:
+		case .First:
+			pin = testKeyPin(first, verified = true)
+		case .Version1, .Version1AsOld:
+			pin = e2eeTestV1Pin(first, testCase.pinned == .Version1 ? 90 : 100)
+			pin.verified = true
+		}
+		before := ""
+		if testCase.pinned != .Nothing {
+			before = testKeyPinText(&pin)
+			KeyStore_setPin(store, pin)
+		}
+		testApplyUserList(
+			&state,
+			E2EE_TEST_SERVER,
+			{
+				id = E2EE_TEST_BOB,
+				nickname = "bob",
+				identityPublicKey = testCase.directory,
+				encryptionKey = .Current,
+			},
 		)
+		e2eeTestReceive(&state, {testCase.bundle})
+		info := e2eeTestInfo(&state, E2EE_TEST_BOB)
 		assert(
-			verdict == testCase.verdict,
-			fmt.tprintf("expected %s to be %v, got %v", testCase.label, testCase.verdict, verdict),
+			info.state == testCase.state,
+			fmt.tprintf("expected %s to be %v, got %v", testCase.label, testCase.state,
+				info.state),
 		)
+		kept, hasPin := KeyStore_pin(store, E2EE_TEST_BOB)
+		if testCase.state == .Unverified || testCase.state == .Verified {
+			assert(
+				info.canEncrypt &&
+				info.encryptionPublicKey == testCase.bundle.encryptionPublicKey &&
+				e2eeTestKEMKeyIs(&state, testCase.bundle),
+				fmt.tprintf("expected %s in use, got %v", testCase.label, info),
+			)
+		} else {
+			assert(
+				!info.canEncrypt &&
+				hasPin == (testCase.pinned != .Nothing) &&
+				(!hasPin || testKeyPinText(kept) == before),
+				fmt.tprintf("expected %s to change no pin", testCase.label),
+			)
+		}
 	}
 }
 
 // Protocol 39 (#246): a format 4 store's version 1 pin is upgraded by a version 2 bundle of the
-// same keys without a notice, keeps verified and its safety number, and is saved as format 6
-// with the ML-KEM digest; the key itself stays in memory only.
+// same keys, keeps verified and its safety number, and is saved as format 7 with the ML-KEM digest;
+// the key itself stays in memory only.
 @(test)
-testE2EEUpgradesAVersion1PinWithoutANotice :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+testE2EEUpgradesAVersion1PinAndKeepsVerified :: proc(t: ^testing.T) {
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -649,11 +672,11 @@ testE2EEUpgradesAVersion1PinWithoutANotice :: proc(t: ^testing.T) {
 	)
 	pin, _ := KeyStore_pin(&e2ee.store, E2EE_TEST_BOB)
 	assert(!KeyPin_hasKEM(pin^) && pin.verified, "expected a verified version 1 pin")
-	// Saved again as format 6, a version 1 pin writes no ML-KEM fields.
+	// Saved again as format 7, a version 1 pin writes no ML-KEM fields.
 	v1Data, v1OK := keyStoreEncode(e2ee.store)
 	assert(v1OK, "expected the store with a version 1 pin to encode")
 	assert(
-		strings.contains(string(v1Data), `"format": 6`) &&
+		strings.contains(string(v1Data), `"format": 7`) &&
 		!strings.contains(string(v1Data), "kem_"),
 		fmt.tprintf("expected a version 1 pin without ML-KEM fields, got %s", string(v1Data)),
 	)
@@ -668,8 +691,8 @@ testE2EEUpgradesAVersion1PinWithoutANotice :: proc(t: ^testing.T) {
 	e2eeTestReceive(&state, {upgraded})
 	info := e2eeTestInfo(&state, E2EE_TEST_BOB)
 	assert(
-		info.state == .Verified && info.notice == .None && info.canEncrypt,
-		fmt.tprintf("expected the upgrade to keep the pin verified without a notice, got %v",
+		info.state == .Verified && info.canEncrypt,
+		fmt.tprintf("expected the upgrade to keep the pin verified, got %v",
 			info.state),
 	)
 	assert(
@@ -680,7 +703,7 @@ testE2EEUpgradesAVersion1PinWithoutANotice :: proc(t: ^testing.T) {
 	safetyAfter, _ := State_e2eeSafetyNumber(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
 	assert(safetyAfter == safetyBefore, "expected the safety number unchanged")
 
-	// Saved as format 6 with the digest, never the key.
+	// Saved as format 7 with the digest, never the key.
 	data, ok := keyStoreEncode(e2ee.store)
 	assert(ok, "expected the store to encode")
 	defer delete(data)
@@ -688,12 +711,12 @@ testE2EEUpgradesAVersion1PinWithoutANotice :: proc(t: ^testing.T) {
 	keyHex := common.encodeBytesToHex(upgraded.kemPublicKey[:])
 	defer delete(keyHex)
 	assert(
-		strings.contains(string(data), `"format": 6`) &&
+		strings.contains(string(data), `"format": 7`) &&
 		strings.contains(string(data), `"kem_algorithm": 1`) &&
 		strings.contains(string(data), fmt.tprintf(`"kem_public_key_sha256": "%s"`,
 			hex(digest[:]))) &&
 		!strings.contains(string(data), keyHex),
-		"expected format 6 with the ML-KEM digest and without the key",
+		"expected format 7 with the ML-KEM digest and without the key",
 	)
 	// Loaded again (a restart): the digest is back, the key is not in memory.
 	reloaded := keyStoreParse(data, serverKey)
@@ -701,12 +724,13 @@ testE2EEUpgradesAVersion1PinWithoutANotice :: proc(t: ^testing.T) {
 	assert(
 		reloaded.writable &&
 		len(reloaded.pins) == 1 &&
-		reloaded.pins[0].kemAlgorithm == .MLKEM768 &&
-		reloaded.pins[0].kemDigest == digest &&
-		!reloaded.pins[0].kemKeyLoaded,
+		len(reloaded.pins[0].bundles) == 1 &&
+		reloaded.pins[0].bundles[0].kemAlgorithm == .MLKEM768 &&
+		reloaded.pins[0].bundles[0].kemDigest == digest &&
+		reloaded.pins[0].bundles[0].kemKey == nil,
 		"expected the digest reloaded and no key in memory",
 	)
-	// A format 5 entry with half of the ML-KEM fields, or an unknown algorithm, is damaged.
+	// A format 7 entry with half of the ML-KEM fields, or an unknown algorithm, is damaged.
 	noDigest, _ := strings.replace(string(data), `"kem_public_key_sha256"`, `"other"`, 1,
 		context.temp_allocator)
 	unknown, _ := strings.replace(string(data), `"kem_algorithm": 1`, `"kem_algorithm": 2`, 1,
@@ -738,9 +762,7 @@ e2eeTestKEMKeyIs :: proc(state: ^State, bundle: common.UserKeyBundle) -> bool {
 // with another ML-KEM key that is not newer is refused and loads nothing.
 @(test)
 testE2EELoadsPinnedKEMKeysOnlyByDigest :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -751,10 +773,9 @@ testE2EELoadsPinnedKEMKeysOnlyByDigest :: proc(t: ^testing.T) {
 	e2eeTestReceive(&state, {bobBundle, carolBundle})
 	e2ee := State_e2eeServer(&state, E2EE_TEST_SERVER)
 	for &pin in e2ee.store.pins {
-		assert(pin.kemKeyLoaded, "expected first use to load the ML-KEM key")
+		assert(pin.bundles[0].kemKey != nil, "expected first use to load the ML-KEM key")
 		// What a restart leaves: the digest only.
-		pin.kemKeyLoaded = false
-		pin.kemKey = {}
+		KeyPin_forgetKEMKeys(&pin)
 	}
 	e2eeTestFetchesClear()
 
@@ -822,9 +843,7 @@ testE2EELoadsPinnedKEMKeysOnlyByDigest :: proc(t: ^testing.T) {
 // pinned user's bundle, not for the bundles (protocol 43, #259).
 @(test)
 testE2EEPublishesOncePerSessionAndAsksForPinnedDigests :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -872,7 +891,7 @@ testE2EEPublishesOncePerSessionAndAsksForPinnedDigests :: proc(t: ^testing.T) {
 	// Many pins go out in valid batches.
 	e2ee := State_e2eeServer(&state, E2EE_TEST_SERVER)
 	for userID in 100 ..< 230 {
-		KeyStore_setPin(&e2ee.store, KeyPin{userID = userID, identityPublicKey = bob.publicKey})
+		KeyStore_setPin(&e2ee.store, KeyPin_init(userID, bob.publicKey))
 	}
 	e2eeTestFetchesClear()
 	testApplyConnectedAs(&state, E2EE_TEST_SERVER, E2EE_TEST_SELF, false)
@@ -894,9 +913,7 @@ testE2EEPublishesOncePerSessionAndAsksForPinnedDigests :: proc(t: ^testing.T) {
 // opening the conversation loads the key.
 @(test)
 testE2EEMatchingDigestLoadsTheKeyOnlyWhenNeeded :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -927,15 +944,14 @@ testE2EEMatchingDigestLoadsTheKeyOnlyWhenNeeded :: proc(t: ^testing.T) {
 	carolInfo := e2eeTestInfo(&state, E2EE_TEST_CAROL)
 	assert(
 		carolInfo.state == .Verified &&
-		carolInfo.notice == .None &&
 		carolInfo.canEncrypt &&
 		carolInfo.createdAt == carolAgain.createdAt,
-		fmt.tprintf("expected carol verified without a notice, got %v", carolInfo),
+		fmt.tprintf("expected carol still verified, got %v", carolInfo),
 	)
 
 	e2eeTestRestart(&state)
 	pin, _ := KeyStore_pin(&State_e2eeServer(&state, E2EE_TEST_SERVER).store, E2EE_TEST_BOB)
-	pinned := pin^
+	pinned := testKeyPinText(pin)
 	assert(
 		e2eeTestInfo(&state, E2EE_TEST_BOB).blockReason == .Pending,
 		"expected bob to wait for his key before the digests arrive",
@@ -954,7 +970,7 @@ testE2EEMatchingDigestLoadsTheKeyOnlyWhenNeeded :: proc(t: ^testing.T) {
 		!info.canEncrypt &&
 		info.blockReason == .Pending &&
 		!info.kemKeyLoaded &&
-		pin^ == pinned,
+		testKeyPinText(pin) == pinned,
 		fmt.tprintf("expected bob verified, waiting for his key, got %v", info),
 	)
 
@@ -967,7 +983,7 @@ testE2EEMatchingDigestLoadsTheKeyOnlyWhenNeeded :: proc(t: ^testing.T) {
 	e2eeTestReceive(&state, {bobBundle})
 	info = e2eeTestInfo(&state, E2EE_TEST_BOB)
 	assert(
-		info.state == .Verified && info.canEncrypt && info.notice == .None,
+		info.state == .Verified && info.canEncrypt,
 		fmt.tprintf("expected bob usable once his key is loaded, got %v", info),
 	)
 	// The next sign-in in this run keeps the loaded key: nothing to wait for or to fetch.
@@ -985,9 +1001,7 @@ testE2EEMatchingDigestLoadsTheKeyOnlyWhenNeeded :: proc(t: ^testing.T) {
 // judged as before.
 @(test)
 testE2EEChangedKeysAreNoticedAtSignInByDigest :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	mallory := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
@@ -999,17 +1013,16 @@ testE2EEChangedKeysAreNoticedAtSignInByDigest :: proc(t: ^testing.T) {
 		label:  string,
 		bundle: common.UserKeyBundle,
 		state:  E2EEKeyState,
-		notice: E2EEKeyNotice,
 	}
 	cases := [?]Case {
 		{"another identity key", e2eeTestBundleWith(mallory, keyPair.publicKey, seed, 200),
-			.KeyChanged, .None},
+			.KeyChanged},
 		{"a new X25519 key", e2eeTestBundleWith(bob, otherPair.publicKey, seed, 200),
-			.Unverified, .KeySetUpAgain},
+			.Verified},
 		{"a new ML-KEM key", e2eeTestBundleWith(bob, keyPair.publicKey, e2eeTestKEMSeed(), 200),
-			.Unverified, .KeySetUpAgain},
+			.Verified},
 		{"an older X25519 key", e2eeTestBundleWith(bob, otherPair.publicKey, seed, 50),
-			.InvalidKey, .None},
+			.InvalidKey},
 	}
 	for testCase in cases {
 		state := e2eeTestState(bob, carol)
@@ -1025,13 +1038,13 @@ testE2EEChangedKeysAreNoticedAtSignInByDigest :: proc(t: ^testing.T) {
 		e2eeTestReceive(&state, {testCase.bundle})
 		info := e2eeTestInfo(&state, E2EE_TEST_BOB)
 		assert(
-			info.state == testCase.state && info.notice == testCase.notice,
+			info.state == testCase.state,
 			fmt.tprintf("expected %s to read %v, got %v", testCase.label, testCase.state, info),
 		)
 	}
 
 	// A version 1 pin has no ML-KEM digest to compare, so its bundle is always fetched: that is
-	// how it gains the key (KEMKeyAdded).
+	// how it gains the key.
 	state := e2eeTestState(bob, carol)
 	defer State_deinit(&state)
 	KeyStore_setPin(
@@ -1053,9 +1066,7 @@ testE2EEChangedKeysAreNoticedAtSignInByDigest :: proc(t: ^testing.T) {
 // says what a fetch always said; and the server's digest of an account nobody pinned is nothing.
 @(test)
 testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	mallory := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
@@ -1066,14 +1077,14 @@ testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
 	e2eeTestReceive(&state, {pinnedBundle})
 	e2eeTestRestart(&state)
 	pin, _ := KeyStore_pin(&State_e2eeServer(&state, E2EE_TEST_SERVER).store, E2EE_TEST_BOB)
-	pinned := pin^
+	pinned := testKeyPinText(pin)
 
 	// The server holds mallory's bundle for bob and says it is the pinned one: the key change is
 	// hidden, and nothing can be sealed to bob until his bundle is fetched, which shows it.
 	e2eeTestReceiveDigests(&state, {common.UserKeyBundle_digest(pinnedBundle)})
 	info := e2eeTestInfo(&state, E2EE_TEST_BOB)
 	assert(
-		info.blockReason == .Pending && !info.canEncrypt && pin^ == pinned,
+		info.blockReason == .Pending && !info.canEncrypt && testKeyPinText(pin) == pinned,
 		fmt.tprintf("expected the lie to make nothing usable, got %v", info),
 	)
 	State_openDirectConversation(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
@@ -1081,7 +1092,8 @@ testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
 	e2eeTestReceive(&state, {swapped})
 	info = e2eeTestInfo(&state, E2EE_TEST_BOB)
 	assert(
-		info.state == .KeyChanged && info.hasOfferedKey && !info.canEncrypt && pin^ == pinned,
+		info.state == .KeyChanged && info.hasOfferedKey && !info.canEncrypt &&
+		testKeyPinText(pin) == pinned,
 		fmt.tprintf("expected the fetch to show the key change, got %v", info),
 	)
 
@@ -1090,7 +1102,7 @@ testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
 	e2eeTestReceiveDigests(&state, {common.UserKeyBundle_digest(pinnedBundle)})
 	info = e2eeTestInfo(&state, E2EE_TEST_BOB)
 	assert(
-		info.state == .KeyChanged && info.hasOfferedKey && pin^ == pinned,
+		info.state == .KeyChanged && info.hasOfferedKey && testKeyPinText(pin) == pinned,
 		fmt.tprintf("expected a digest not to clear a key change, got %v", info),
 	)
 	assert(e2eeTestFetchedOnly(E2EE_TEST_BOB), "expected the bundle asked for instead")
@@ -1112,7 +1124,7 @@ testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
 	assert(e2eeTestInfo(&state, E2EE_TEST_BOB).canEncrypt, "expected the bundle to clear it")
 
 	// A digest of anything else, however new, costs a fetch and leaves the pin and its key.
-	pinned = pin^
+	pinned = testKeyPinText(pin)
 	e2eeTestFetchesClear()
 	forged := common.UserKeyDigest {
 		userId = E2EE_TEST_BOB,
@@ -1121,7 +1133,7 @@ testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
 	unpinned := common.UserKeyBundle_digest(e2eeTestBundle(carol))
 	e2eeTestReceiveDigests(&state, {forged, unpinned, {userId = 0}, {userId = -4}})
 	assert(
-		e2eeTestFetchedOnly(E2EE_TEST_BOB) && pin^ == pinned,
+		e2eeTestFetchedOnly(E2EE_TEST_BOB) && testKeyPinText(pin) == pinned,
 		fmt.tprintf("expected only bob fetched and his pin kept, got %v", e2eeTestFetches),
 	)
 	info = e2eeTestInfo(&state, E2EE_TEST_CAROL)
@@ -1134,7 +1146,7 @@ testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
 	e2eeTestReceiveDigests(&state, nil, {E2EE_TEST_BOB})
 	info = e2eeTestInfo(&state, E2EE_TEST_BOB)
 	assert(
-		info.state == .NotProvided && !info.canEncrypt && pin^ == pinned,
+		info.state == .NotProvided && !info.canEncrypt && testKeyPinText(pin) == pinned,
 		fmt.tprintf("expected bob's key not provided, got %v", info),
 	)
 
@@ -1187,7 +1199,7 @@ testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
 				),
 			)
 			assert(
-				e2eeTestFetchedOnly(E2EE_TEST_BOB) && pin^ == pinned,
+				e2eeTestFetchedOnly(E2EE_TEST_BOB) && testKeyPinText(pin) == pinned,
 				fmt.tprintf("expected %v to fetch bob once, got %v", source, e2eeTestFetches),
 			)
 		}
@@ -1219,9 +1231,7 @@ testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
 // in the details.
 @(test)
 testE2EEOutdatedContactsBlockWithoutAWarning :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	bobBundle := e2eeTestBundle(bob, 1_700_000_000)
@@ -1304,7 +1314,7 @@ testE2EEOutdatedContactsBlockWithoutAWarning :: proc(t: ^testing.T) {
 			e2eeTestReceive(&state, {bobBundle})
 			info = e2eeTestInfo(&state, E2EE_TEST_BOB)
 			assert(
-				info.canEncrypt && info.verified == pinnedV1 && info.notice == .None,
+				info.canEncrypt && info.verified == pinnedV1,
 				fmt.tprintf("expected %s usable once updated, got %v", label, info),
 			)
 		}
@@ -1316,9 +1326,7 @@ testE2EEOutdatedContactsBlockWithoutAWarning :: proc(t: ^testing.T) {
 // refused key stays one.
 @(test)
 testE2EEOutdatedNeverHidesAWithheldOrChangedKey :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	mallory := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
@@ -1396,9 +1404,7 @@ testE2EEOutdatedNeverHidesAWithheldOrChangedKey :: proc(t: ^testing.T) {
 
 @(test)
 testE2EEPinsOnFirstUseAndBlocksAChangedIdentityUntilTrusted :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1473,10 +1479,8 @@ testE2EEPinsOnFirstUseAndBlocksAChangedIdentityUntilTrusted :: proc(t: ^testing.
 }
 
 @(test)
-testE2EEAcceptsANewEncryptionKeyWithANoticeAndRefusesBadOnes :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+testE2EEAcceptsANewEncryptionKeyAndRefusesBadOnes :: proc(t: ^testing.T) {
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1487,8 +1491,10 @@ testE2EEAcceptsANewEncryptionKeyWithANoticeAndRefusesBadOnes :: proc(t: ^testing
 	assert(State_e2eeMarkVerified(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB), "expected verify")
 	assert(e2eeTestInfo(&state, E2EE_TEST_BOB).state == .Verified, "expected bob verified")
 
-	// A newer key under the same identity key is accepted, clears verified, and says so.
+	// A newer key under the same identity key is accepted. The user compared the identity key,
+	// which signed it, so bob stays verified and nothing is said (protocol 50, #86).
 	second := e2eeTestBundle(bob, 200)
+	safetyBefore, _ := State_e2eeSafetyNumber(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
 	changed := ClientTransportRuntimeEvent {
 		kind     = .UserKeyChanged,
 		serverID = E2EE_TEST_SERVER,
@@ -1497,23 +1503,19 @@ testE2EEAcceptsANewEncryptionKeyWithANoticeAndRefusesBadOnes :: proc(t: ^testing
 	State_applyRuntimeEvent(&state, &changed)
 	ClientTransportRuntimeEvent_deinit(&changed)
 	info := e2eeTestInfo(&state, E2EE_TEST_BOB)
+	safetyAfter, _ := State_e2eeSafetyNumber(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
 	assert(
-		info.state == .Unverified &&
+		info.state == .Verified &&
 		info.canEncrypt &&
-		info.notice == .KeySetUpAgain &&
-		info.encryptionPublicKey == second.encryptionPublicKey,
-		fmt.tprintf("expected the new key accepted with a notice, got %v", info),
+		info.encryptionPublicKey == second.encryptionPublicKey &&
+		safetyBefore == safetyAfter,
+		fmt.tprintf("expected the new key accepted and bob still verified, got %v", info),
 	)
 	assert(
-		e2eeKeyStateText(info, "bob") == "bob set up encryption again",
-		"expected the notice sentence",
-	)
-	notice := buildE2EEKeyBanner(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
-	assert(notice.visible && notice.tone == .Notice && notice.showDismiss, "expected the notice")
-	State_e2eeDismissNotice(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
-	assert(
+		e2eeTestKEMKeyIs(&state, second) &&
+		e2eeKeyStateText(info, "bob") == "" &&
 		!buildE2EEKeyBanner(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB).visible,
-		"expected the notice dismissed",
+		"expected bob's new ML-KEM key in use, and nothing said",
 	)
 
 	// The old key again (a rollback) and a bad signature are refused, and the pin stays.
@@ -1535,14 +1537,12 @@ testE2EEAcceptsANewEncryptionKeyWithANoticeAndRefusesBadOnes :: proc(t: ^testing
 	}
 	// The pinned bundle again clears it.
 	e2eeTestReceive(&state, {second})
-	assert(e2eeTestInfo(&state, E2EE_TEST_BOB).state == .Unverified, "expected the pin to match")
+	assert(e2eeTestInfo(&state, E2EE_TEST_BOB).state == .Verified, "expected the pin to match")
 }
 
 @(test)
 testE2EEMissingBundlesAndDirectoryKeyChanges :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1619,8 +1619,7 @@ e2eeTestRequested :: proc(requests: [dynamic][dynamic]int) -> (total: int) {
 // nobody gets around the pause; an answer, also "no bundle", ends it.
 @(test)
 testRefusedKeyFetchesGoOutAgainAfterAPause :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1692,8 +1691,7 @@ testRefusedKeyFetchesGoOutAgainAfterAPause :: proc(t: ^testing.T) {
 // #285: more accounts than one request takes go out in batches, again after a refusal.
 @(test)
 testRefusedKeyFetchesKeepTheirBatches :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	state := e2eeTestState(e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL))
 	defer State_deinit(&state)
@@ -1722,8 +1720,7 @@ testRefusedKeyFetchesKeepTheirBatches :: proc(t: ^testing.T) {
 // #285: the digest request at sign-in is tracked like a fetch, also when nothing answers it.
 @(test)
 testUnansweredDigestRequestsGoOutAgain :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1763,8 +1760,7 @@ testUnansweredDigestRequestsGoOutAgain :: proc(t: ^testing.T) {
 // bundle) confirms it. The digest alone is enough; without its answer the bundle is fetched.
 @(test)
 testKeptKeysWaitForTheirDigestAfterAReconnect :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1797,7 +1793,7 @@ testKeptKeysWaitForTheirDigestAfterAReconnect :: proc(t: ^testing.T) {
 		"expected the matching digest to be enough",
 	)
 
-	// bob set up encryption again meanwhile: the kept key is never used.
+	// bob has a new encryption key meanwhile: the kept one is never used.
 	reconnect(&state)
 	second := e2eeTestBundle(bob, first.createdAt + 5)
 	e2eeTestReceiveDigests(&state, {common.UserKeyBundle_digest(second)})
@@ -1849,8 +1845,7 @@ testKeptKeysWaitForTheirDigestAfterAReconnect :: proc(t: ^testing.T) {
 // it in this session, also when the user trusts it first.
 @(test)
 testTrustedKeyFromBeforeAReconnectIsConfirmedFirst :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1875,8 +1870,7 @@ testTrustedKeyFromBeforeAReconnectIsConfirmedFirst :: proc(t: ^testing.T) {
 // before, "needs to update" or "not providing" stayed until the next session.
 @(test)
 testUserListFetchesTheBundleOfAContactWhoUpdated :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1931,8 +1925,7 @@ testUserListFetchesTheBundleOfAContactWhoUpdated :: proc(t: ^testing.T) {
 // the bundle is current, "not known yet"; the bundle is fetched when somebody needs it.
 @(test)
 testUserListDecidesForContactsWithoutAPin :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1970,9 +1963,7 @@ testUserListDecidesForContactsWithoutAPin :: proc(t: ^testing.T) {
 // verified persists.
 @(test)
 testVerifyDialogShowsTheSafetyNumberBothSidesSee :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -2021,9 +2012,7 @@ testVerifyDialogShowsTheSafetyNumberBothSidesSee :: proc(t: ^testing.T) {
 // More than USER_KEYS_FETCH_MAX users go out in batches, without this account or repeats.
 @(test)
 testE2EEFetchesInBatches :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -2057,9 +2046,7 @@ testE2EEFetchesInBatches :: proc(t: ^testing.T) {
 // first); the same flag for an account the directory already lists still does.
 @(test)
 testE2EENewAccountAnnouncedBeforeItsKeyIsStillFetched :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	dave := e2eeTestPeer(4)

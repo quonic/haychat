@@ -3,6 +3,7 @@ package server
 import "../common"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -797,6 +798,12 @@ databaseMigrationTestUnreadCounts :: proc(conn: pg.Conn, userIDs: []int) -> stri
 			withoutAttachments,
 			DATABASE_MESSAGE_EDIT_COLUMNS_SQL,
 			DATABASE_MESSAGE_NO_EDIT_COLUMNS_SQL,
+			context.temp_allocator,
+		)
+		withoutEditColumns, _ = strings.replace_all(
+			withoutEditColumns,
+			DATABASE_DIRECT_SEALED_OPEN_SQL + "le.sealed" + DATABASE_DIRECT_SEALED_CLOSE_SQL,
+			"''",
 			context.temp_allocator,
 		)
 		withoutEditJoins, _ := strings.replace_all(
@@ -2612,4 +2619,315 @@ testPictureSizeMigrationUpgradesAFilledDatabaseAgainstPostgreSQL :: proc(t: ^tes
 			fmt.tprintf("expected %q allowed %v, got %s", probe.change, probe.allowed, answer),
 		)
 	}
+}
+
+// The position of the message sync migration in DATABASE_MIGRATIONS, and the version its test
+// upgrades to.
+@(private = "file")
+MESSAGE_SYNC_VERSION :: 31
+
+// Rooms of a version 30 database: 1 is encrypted with From join history, 2 encrypted with Full, 3
+// not encrypted. Messages, edits and tombstones of rooms and direct conversations lie across each
+// other in time, and the clock went back once: chat message 4 is older than 3, and direct message
+// 3 older than 2.
+@(private = "file")
+MESSAGE_SYNC_TEST_FILL_SQL ::
+	"INSERT INTO users (nickname) VALUES ('sync-alice'), ('sync-bob'), ('sync-carol'); " +
+	"INSERT INTO rooms (id, name, access, history_visibility, encrypted, log_version) " +
+	"OVERRIDING SYSTEM VALUE VALUES (1, 'since', 3, 1, true, 2), (2, 'all', 3, 2, true, 2), " +
+	"(3, 'open', 3, 1, false, 0); " +
+	"INSERT INTO chat_messages (id, room_id, sender_user_id, content, sealed, client_message_id, " +
+	"epoch, chain_id, chain_index, signature, edit_count, created_at) OVERRIDING SYSTEM VALUE " +
+	"SELECT id, room, 1, CASE WHEN room = 3 THEN 'text' ELSE '' END, " +
+	"CASE WHEN room = 3 THEN NULL ELSE '\\x02aa'::bytea END, decode(md5('c' || id), 'hex'), " +
+	"CASE WHEN room = 3 THEN NULL ELSE 2 END, CASE WHEN room = 3 THEN NULL ELSE " +
+	"decode(md5('chain'), 'hex') END, CASE WHEN room = 3 THEN NULL ELSE id END, " +
+	"CASE WHEN room = 3 THEN decode(repeat('ab', 64), 'hex') END, 0, " +
+	"timestamptz '2026-01-01 00:00+00' + minute * interval '1 minute' FROM (VALUES " +
+	"(1, 1, 10), (2, 2, 20), (3, 1, 50), (4, 1, 30), (5, 3, 60), (6, 1, 70), (7, 2, 71)) " +
+	"AS v(id, room, minute); " +
+	"UPDATE chat_messages SET sealed = NULL, deleted_at = created_at + interval '1 hour' " +
+	"WHERE id = 2; " +
+	"INSERT INTO direct_messages (id, sender_user_id, recipient_user_id, content, " +
+	"client_message_id, envelope, signature, created_at) OVERRIDING SYSTEM VALUE " +
+	"SELECT id, sender, recipient, CASE WHEN sealed THEN '' ELSE 'text' END, " +
+	"decode(md5('d' || id), 'hex'), CASE WHEN sealed THEN '\\x03aa'::bytea END, " +
+	"CASE WHEN NOT sealed THEN decode(repeat('ab', 64), 'hex') END, " +
+	"timestamptz '2026-01-01 00:00+00' + minute * interval '1 minute' FROM (VALUES " +
+	"(1, 1, 2, true, 15), (2, 2, 1, true, 45), (3, 1, 3, false, 40), (4, 3, 1, true, 65)) " +
+	"AS v(id, sender, recipient, sealed, minute); " +
+	// Two edits of message 1, one of which is stamped before its message, one of message 3, whose
+	// time is behind message 4's, and one of a direct message.
+	"INSERT INTO chat_message_edits (id, message_id, sender_user_id, client_message_id, sealed, " +
+	"chain_id, chain_index, created_at) OVERRIDING SYSTEM VALUE " +
+	"SELECT id, message, 1, decode(md5('e' || id), 'hex'), '\\x02ee', " +
+	"decode(md5('chain'), 'hex'), 100 + id, " +
+	"timestamptz '2026-01-01 00:00+00' + minute * interval '1 minute' FROM (VALUES " +
+	"(1, 1, 5), (2, 3, 48), (3, 1, 68)) AS v(id, message, minute); " +
+	"UPDATE chat_messages m SET edit_count = (SELECT count(*) FROM chat_message_edits e " +
+	"WHERE e.message_id = m.id), edited_at = now() WHERE id IN (1, 3); " +
+	"INSERT INTO direct_message_edits (id, message_id, sender_user_id, client_message_id, " +
+	"envelope, created_at) OVERRIDING SYSTEM VALUE VALUES (1, 2, 2, " +
+	"decode(md5('f1'), 'hex'), '\\x03ee', timestamptz '2026-01-01 01:06+00'); " +
+	"UPDATE direct_messages SET edit_count = 1, edited_at = now() WHERE id = 2; " +
+	// Alice was there from the start, bob since minute 35, carol after everything; in the room
+	// that is not encrypted and in the one with Full history nobody needs a lower bound.
+	"INSERT INTO room_members (room_id, user_id, joined_at) SELECT room, account, " +
+	"timestamptz '2026-01-01 00:00+00' + minute * interval '1 minute' FROM (VALUES " +
+	"(1, 1, 0), (1, 2, 35), (1, 3, 90), (2, 1, 0), (2, 3, 90), (3, 1, 0), (3, 3, 90)) " +
+	"AS v(room, account, minute)"
+
+// The message sync migration (#85) numbers the messages that are there by their time, but never
+// against the order of their IDs and no edit before its message, and works out where each member
+// of a From join room begins. The rows stay as they were.
+@(test)
+testMessageSyncMigrationNumbersAFilledDatabaseAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "message_sync_before")
+	_ = schema
+
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MESSAGE_SYNC_VERSION - 1])
+	databaseDefaultRoomTestExec(conn, "fill version 30", MESSAGE_SYNC_TEST_FILL_SQL)
+	EDITS_SQL ::
+		"SELECT md5(string_agg(row, ',' ORDER BY row)) FROM (SELECT row(id, message_id, " +
+		"sender_user_id, client_message_id, content, sealed, signature, chain_id, chain_index, " +
+		"created_at)::text AS row FROM chat_message_edits UNION ALL SELECT row(id, message_id, " +
+		"sender_user_id, client_message_id, content, envelope, signature, created_at)::text " +
+		"FROM direct_message_edits UNION ALL SELECT row(id, edit_count, edited_at, " +
+		"deleted_at)::text FROM chat_messages) r"
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL)
+	edits := databaseMigrationTestValue(conn, EDITS_SQL)
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MESSAGE_SYNC_VERSION])
+	assert(
+		outcome ==
+		DatabaseMigrationOutcome {
+				previousVersion = MESSAGE_SYNC_VERSION - 1,
+				version = MESSAGE_SYNC_VERSION,
+			},
+		fmt.tprintf("expected only the message sync migration to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:MESSAGE_SYNC_VERSION])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL) == kept &&
+		databaseMigrationTestValue(conn, EDITS_SQL) == edits,
+		"expected every message and edit as it was",
+	)
+
+	Value :: struct {
+		what, expected, query: string,
+	}
+	for value in ([]Value {
+			// c: a room's message, e: its edit, d: a direct message, f: its edit. c4 comes after
+			// c3 although its time is earlier, e1 after c1, e2 after c3, and d3 after d2.
+			{
+				"the order of everything",
+				"c1 e1 d1 c2 d2 d3 c3 c4 e2 c5 d4 f1 e3 c6 c7",
+				"SELECT string_agg(name, ' ' ORDER BY change_id) FROM (" +
+				"SELECT 'c' || id AS name, change_id FROM chat_messages UNION ALL " +
+				"SELECT 'e' || id, change_id FROM chat_message_edits UNION ALL " +
+				"SELECT 'd' || id, change_id FROM direct_messages UNION ALL " +
+				"SELECT 'f' || id, change_id FROM direct_message_edits) i",
+			},
+			{
+				"numbers without a gap, and the next one",
+				"1 15 15 16",
+				"SELECT min(change_id) || ' ' || max(change_id) || ' ' || " +
+				"count(DISTINCT change_id) || ' ' || haychat_next_message_change() FROM (" +
+				"SELECT change_id FROM chat_messages UNION ALL SELECT change_id " +
+				"FROM chat_message_edits UNION ALL SELECT change_id FROM direct_messages " +
+				"UNION ALL SELECT change_id FROM direct_message_edits) i",
+			},
+			{
+				"the edits' places",
+				"1:1 2:1 3:1/1:1",
+				"SELECT (SELECT string_agg(id || ':' || room_id, ' ' ORDER BY id) " +
+				"FROM chat_message_edits) || '/' || (SELECT string_agg(id || ':' || " +
+				"recipient_user_id, ' ') FROM direct_message_edits)",
+			},
+			// Bob joined at minute 35: his first message is c3 (number 7), carol has none.
+			{
+				"where members begin",
+				"1/1:0 1/2:6 1/3:15 2/1:0 2/3:0 3/1:0 3/3:0",
+				"SELECT string_agg(room_id || '/' || user_id || ':' || joined_change_id, ' ' " +
+				"ORDER BY room_id, user_id) FROM room_members",
+			},
+			{
+				"a name for the history",
+				"16",
+				"SELECT octet_length(history_id)::text FROM server_settings",
+			},
+		}) {
+		got := databaseMigrationTestValue(conn, value.query)
+		assert(
+			got == value.expected,
+			fmt.tprintf("%s: expected %q, got %q", value.what, value.expected, got),
+		)
+	}
+}
+
+// An empty database starts at 1, and the newest number of nothing is 0.
+@(test)
+testMessageSyncMigrationOnAnEmptyDatabaseAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, _ := databaseMigrationTestOpen(t, "message_sync_empty")
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MESSAGE_SYNC_VERSION])
+	numbers := databaseMigrationTestValue(
+		conn,
+		"SELECT haychat_newest_message_change() || ' ' || haychat_next_message_change() || ' ' " +
+		"|| haychat_newest_message_change()",
+	)
+	assert(numbers == "0 1 1", fmt.tprintf("expected 0 1 1, got %q", numbers))
+}
+
+// The version that the short display names migration upgrades to.
+@(private = "file")
+SHORT_NAMES_VERSION :: 32
+
+// Whether an account can be stored under nickname; it is not kept.
+@(private = "file")
+nameIsStored :: proc(conn: pg.Conn, nickname: string) -> bool {
+	return(
+		databaseMigrationTestValue(
+			conn,
+			fmt.tprintf(
+				"SELECT set_config('haychat.probe', 'false', true); " +
+				"DO $$ BEGIN INSERT INTO users (nickname) VALUES ('%s'); " +
+				"DELETE FROM users WHERE nickname = '%s'; " +
+				"PERFORM set_config('haychat.probe', 'true', true); " +
+				"EXCEPTION WHEN check_violation OR string_data_right_truncation THEN NULL; " +
+				"END $$; SELECT current_setting('haychat.probe')",
+				nickname,
+				nickname,
+			),
+		) ==
+		"true" \
+	)
+}
+
+// Two characters are the least and 32 the most, however many bytes they have.
+@(private = "file")
+expectShortNames :: proc(conn: pg.Conn, what: string, loc := #caller_location) {
+	Name :: struct {
+		text:   string,
+		stored: bool,
+	}
+	names := []Name {
+		{"", false},
+		{"A", false},
+		{"李", false},
+		{"Al", true},
+		{"李明", true},
+		{"e\u0301", true}, // a letter and its accent
+		{"李小明", true},
+		{strings.repeat("明", 32, context.temp_allocator), true},
+		{strings.repeat("n", 33, context.temp_allocator), false},
+	}
+	for name in names {
+		assert(
+			nameIsStored(conn, name.text) == name.stored,
+			fmt.tprintf("%s: expected %q stored %v", what, name.text, name.stored),
+			loc,
+		)
+	}
+}
+
+// Display names of two characters: the migration takes the old check away under whatever name it
+// has, also from a database with accounts, whose rows and other checks stay as they are.
+@(test)
+testShortNamesMigrationReplacesTheOldCheckAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	// What the check is called: by PostgreSQL, after a rename, and as the new one is.
+	checkNames := [?]string {
+		"users_nickname_check",
+		"old \"name\" check",
+		"users_nickname_length",
+	}
+	for checkName, index in checkNames {
+		conn, _ := databaseMigrationTestOpen(t, fmt.tprintf("short_names_%d", index))
+		databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:SHORT_NAMES_VERSION - 1])
+		databaseDefaultRoomTestExec(
+			conn,
+			"fill the schema before short names",
+			DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL +
+			"; ALTER TABLE users ADD CONSTRAINT operators_own CHECK (nickname <> 'root')",
+		)
+		if index > 0 {
+			quoted, _ := strings.replace_all(checkName, `"`, `""`, context.temp_allocator)
+			databaseDefaultRoomTestExec(
+				conn,
+				"rename the old check",
+				fmt.tprintf(
+					`ALTER TABLE users RENAME CONSTRAINT users_nickname_check TO "%s"`,
+					quoted,
+				),
+			)
+		}
+		assert(!nameIsStored(conn, "李明"), "expected two characters refused before")
+		CHECKS_SQL ::
+			"SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint " +
+			"WHERE conrelid = 'users'::regclass AND contype = 'c'"
+		before := databaseMigrationTestValue(conn, CHECKS_SQL)
+		assert(
+			strings.contains(before, checkName),
+			fmt.tprintf("expected the old check as %q, got %q", checkName, before),
+		)
+		kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL)
+
+		outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:SHORT_NAMES_VERSION])
+		assert(
+			outcome ==
+			DatabaseMigrationOutcome {
+					previousVersion = SHORT_NAMES_VERSION - 1,
+					version = SHORT_NAMES_VERSION,
+				},
+			fmt.tprintf("expected only this migration to run, got %v", outcome),
+		)
+		databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:SHORT_NAMES_VERSION])
+		assert(
+			databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL) == kept,
+			"expected every account and message as it was",
+		)
+		after := databaseMigrationTestValue(conn, CHECKS_SQL)
+		expected, _ := strings.replace(
+			before,
+			checkName,
+			"users_nickname_length",
+			1,
+			context.temp_allocator,
+		)
+		// Both lists are in the order of the names.
+		wanted := strings.split(expected, ",", context.temp_allocator)
+		slice.sort(wanted)
+		assert(
+			after == strings.join(wanted, ",", context.temp_allocator),
+			fmt.tprintf("expected only the old check replaced in %q, got %q", before, after),
+		)
+		expectShortNames(conn, fmt.tprintf("after an upgrade with %q", checkName))
+	}
+
+	// A new database, and one to which somebody gives the old check back: its server would answer
+	// a new account of two characters with a database error, so it does not start.
+	conn, _ := databaseMigrationTestOpen(t, "short_names_fresh")
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:])
+	databaseMigrationTestValidationPasses(conn)
+	expectShortNames(conn, "in a new database")
+	databaseDefaultRoomTestExec(
+		conn,
+		"give the old check back",
+		"ALTER TABLE users ADD CHECK (char_length(nickname) BETWEEN 3 AND 32)",
+	)
+	refusal := databaseSchemaValidationError(conn, DATABASE_SCHEMA_VALIDATION_SQL)
+	defer delete(refusal)
+	assert(
+		strings.contains(refusal, "users nickname length"),
+		fmt.tprintf("expected the old check found, got %q", refusal),
+	)
 }

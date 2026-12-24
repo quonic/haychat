@@ -1234,6 +1234,10 @@ testDirectPreviewNamesFiles :: proc(t: ^testing.T) {
 		)
 		messageEditUITestExpect(t, text, testCase.expected, fmt.tprint(testCase))
 	}
+	// Digits and a mark that turns them, which nobody sees in a file's name
+	turned := directPreviewFilesText(1, "2024\u200f", false, .Admin, false)
+	expected := "Attachment: \u20682024\u200f\u2069"
+	messageEditUITestExpect(t, turned, expected, "a file's name with a mark")
 
 	state := messageEditUITestState(false)
 	defer State_deinit(&state)

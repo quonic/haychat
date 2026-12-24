@@ -4,7 +4,6 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -189,9 +188,7 @@ routerRoomKeysTestOldEnvelope :: proc(
 
 @(test)
 testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterRoomKeysTest
 	routerRoomKeysTestInit(&test)
 	defer routerRoomKeysTestDeinit(&test)
@@ -236,6 +233,8 @@ testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^te
 	copy(stored, sealed)
 	recipients := make([dynamic]int)
 	append(&recipients, 42, 43)
+	previous := make([dynamic]int)
+	append(&previous, 38, 0) // bob joined after what 38 was
 	MainRouterState_handleDatabaseResult(
 		&h.pm,
 		&h.state,
@@ -255,6 +254,8 @@ testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^te
 					sealed = stored,
 				},
 				recipientUserIDs = recipients,
+				changeId = 41,
+				previousChangeIds = previous,
 			},
 		},
 	)
@@ -276,6 +277,11 @@ testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^te
 			payload.clientMessageId == clientMessageID &&
 			string(payload.sealed) == string(sealed),
 			fmt.tprintf("expected the sealed bytes exactly as sent, got %v", payload),
+		)
+		// Protocol 53: the number, and what this account can read before it.
+		assert(
+			payload.change == {id = 41, previousId = peerID == 1 ? 38 : 0},
+			fmt.tprintf("expected peer %d's change numbers, got %v", peerID, payload.change),
 		)
 		seen[peerID] = true
 	}
@@ -405,9 +411,7 @@ routerRoomKeysTestForward :: proc(
 
 @(test)
 testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterRoomKeysTest
 	routerRoomKeysTestInit(&test)
 	defer routerRoomKeysTestDeinit(&test)
@@ -637,9 +641,7 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 
 @(test)
 testRoomChainsRouterFetchAndKeyRequests :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterRoomKeysTest
 	routerRoomKeysTestInit(&test)
 	defer routerRoomKeysTestDeinit(&test)
@@ -690,6 +692,7 @@ testRoomChainsRouterFetchAndKeyRequests :: proc(t: ^testing.T) {
 				isMember = true,
 				envelopes = envelopes,
 				hasMore = true,
+				upTo = 6,
 			},
 		},
 	)
@@ -708,6 +711,7 @@ testRoomChainsRouterFetchAndKeyRequests :: proc(t: ^testing.T) {
 			page.sinceEpoch == 1 &&
 			page.afterId == 4 &&
 			page.hasMore &&
+			page.upTo == 6 &&
 			len(page.envelopes) == 1 &&
 			page.envelopes[0].id == 6 &&
 			page.envelopes[0].chainId == chainID,
@@ -838,9 +842,7 @@ testRoomChainsRouterFetchAndKeyRequests :: proc(t: ^testing.T) {
 // room's key request reaches every member the check names.
 @(test)
 testRoomChainsRouterForwardsAndFullHistoryRequests :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterRoomKeysTest
 	routerRoomKeysTestInit(&test)
 	defer routerRoomKeysTestDeinit(&test)
@@ -1084,9 +1086,7 @@ testRoomChainsRouterForwardsAndFullHistoryRequests :: proc(t: ^testing.T) {
 // and is refused past ROOM_KEY_REJECTS_PER_MINUTE in a minute; a bad ID is refused.
 @(test)
 testRoomChainsRouterRejectEnvelopeIsTheSessionsAndLimited :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterRoomKeysTest
 	routerRoomKeysTestInit(&test)
 	defer routerRoomKeysTestDeinit(&test)

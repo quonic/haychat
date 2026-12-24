@@ -1198,32 +1198,98 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   of the web ([WCAG
   2.3.1](https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html)): not
   more than three flashes within a second, between dark and bright or to and from strong red, on
-  more than a quarter of the ten degrees around where someone looks. The areas of all playing GIFs
-  count together. The fourth flash is never drawn: the GIF stops, says **Play flashing GIF**, and
-  plays only when the user asks again. A click that only lets it play, before anyone knew that it
-  flashes, is not that. How it looks at a picture is below. **The limits:** it does not see a
-  pattern finer than a cell when less than 70 % of the cell's pixels change; it assumes that nobody
-  sits closer than usual; and three flashes are allowed. The guide says so and names the setting.
-- **How the check for flashes looks at a picture.** In cells of 32 × 32 points, each by the mean
-  colour of its pixels, and by all of them: in the first version it read one pixel in six, and a GIF
-  that kept exactly those still could flash with the others. A checkerboard or stripes finer than a
-  cell that invert keep the mean. So a cell also counts as changed when at least 70 % of its pixels
-  get brighter or darker by a tenth in one picture, at least a tenth of them each way. Tried with
-  simulated GIFs of 460 × 320 and 20 pictures a second:
+  more than a quarter of the ten degrees around where someone looks. All playing GIFs count
+  together. The fourth flash is never drawn: the GIF stops, says **Play flashing GIF**, and plays
+  only when the user asks again. A click that only lets it play, before anyone knew that it flashes,
+  is not that. The client remembers the file for as long as it runs (the last 1,024 of them, in
+  memory only), so that a GIF that comes back into memory, or comes in another message, does not
+  get its three flashes again. It is no strike against the sender, because harmless GIFs are stopped
+  too. How it looks at a picture is below. **The limits:** it assumes that nobody sits closer than
+  usual; three flashes are allowed; and stripes that stand still, which harm some people too, are
+  not looked for. The guide names the setting for people who are at risk.
+- **How the check for flashes looks at a picture.** Each pixel is followed by itself: whether it
+  has changed by a tenth of the brightest there is, one way and back, more than three times in the
+  last second. The pixels for which that is so are counted in every field of 341 × 256 points, which
+  is what WCAG takes for ten degrees, and a quarter of a field is too much. They count together
+  also when they do not change in the same picture, so a pattern whose parts take turns is found.
+  Of a picture with more than 262,144 pixels, one is followed in each square of 2 × 2, 3 × 3 or
+  4 × 4, chosen by chance for each GIF, so that a sender cannot know which to keep still.
 
-  | | Cells of 29 × 20, as at first | Cells of 32 × 32 | The 70 % rule alone |
+- **The flashes of the window.** Two halves of a picture that take turns, or four GIFs one after the
+  other, show many flashes a second although no pixel makes more than three. So those are counted
+  too, over all GIFs that play. A flash is there when, at one moment (33 ms, the beat), pixels that
+  cover a quarter of a field go back on a change that is less than a second old, and either all of
+  them become brighter, or all darker, or their changes before came with one picture too. After three
+  within a second, the picture that would make the next is not shown. A change ends one flash only.
+  Where GIFs lie above each other, a field counts what it covers of each.
+
+  Counting whatever goes back at one moment would be simpler, and was tried: it stops 12.6 % of the
+  films below, because where something moves, some pixels go back at every moment, about as many up
+  as down, on changes of any age. **What is let through:** more than three flashes a second whose
+  pixels begin in several pictures, end half up and half down, and are too few each way; and an area
+  whose parts follow one another by a beat, each less than a quarter of a field.
+
+  Two versions of the check for each pixel before this one looked at the mean of cells (at first
+  16 × 16 for each picture, then 32 × 32 points) and at how many of a cell's pixels changed. Both
+  let patterns through that keep the mean, such as bars that change places in 62 % of each cell. A
+  cell is a compromise between such patterns and text that scrolls, and a sender knows on which
+  side it errs.
+
+  **What that costs harmless GIFs.** Where something moves, pixels go dark and bright too, and by
+  WCAG's words that is flashing. The client's own code was given simulated GIFs of 20 pictures a
+  second, 460 × 320 unless it says otherwise:
+
+  | | Stopped |
+  | --- | --- |
+  | Checkerboards and stripes of any width that change places, and parts of them that take turns | all |
+  | Noise, and photos in two colours whose dots change | all |
+  | Text of 11 to 28 pixels that scrolls, 720 kinds, also in GIFs down to 200 × 150 | 303 |
+  | … by 1 pixel a picture, 20 a second, which is about as fast as one can read | 0 of 72 |
+  | … by 2, 3, 4 and 5 pixels | 2, 14, 25 and 32 of 72 each |
+  | … by 6 to 14 pixels | 230 of 360 |
+  | Photos that pan by 3 to 25 pixels a picture, 12 kinds | 0 |
+  | … by 50 pixels | 1 of 4 |
+  | Photos as GIF makers save them (16 to 256 colours, dithered), panning by up to 7 pixels | 0 of 12 |
+  | Photos that tremble by up to 8 pixels, a new place in each picture, 16 kinds | 1 |
+  | Zooms, fades, snow, and cuts every 6th picture (3.3 a second) or slower | 0 |
+  | Cuts every 2nd or 4th picture, rain, confetti | all |
+  | Larger, 900 × 600: pans by 3 to 25 pixels | 2 of 12 |
+  | … trembling by 2 to 8 pixels | 13 of 16 |
+
+  And 932 clips of 2 to 3 seconds, 10 to 30 pictures a second, a third of them in 128 dithered
+  colours, cut from the test films of xiph.org, *Sintel*, *Tears of Steel* and *Big Buck Bunny*, or
+  made of the 24 Kodak photos. By itself means that the pixels flash too often; the others are
+  stopped by the flashes of the window alone:
+
+  | | Clips | By itself | Window |
   | --- | --- | --- | --- |
-  | Checkerboards of 2 to 16 pixels that invert | plays on | plays on | stopped |
-  | Black and white noise of 4 and 8 pixels | stopped | stopped | plays on |
-  | Noise of 1 and 2 pixels, which WCAG leaves out | plays on | plays on | plays on |
-  | Scrolling text, 720 kinds | 119 stopped | plays on | plays on |
-  | Photos: pans of up to 25 pixels a picture, grain, dithering, fades | plays on | plays on | plays on |
-  | Four photos that jump by up to 40 pixels each time | stopped | stopped | one stopped |
+  | Talking heads | 90 | 0 | 0 |
+  | Hand-held cameras: a sled ride, a man on a building site, a walk with photographers' flashes | 63 | 13 | 4 |
+  | Sport, traffic, water, crowds | 117 | 26 | 0 |
+  | The three films, any place | 206 | 3 | 0 |
+  | Pans over photos, by 2, 4, 8 and 12 pixels a picture | 144 | 23 | 7 |
+  | Zooms over photos | 72 | 6 | 0 |
+  | Photos in a trembling hand | 72 | 8 | 0 |
+  | 1, 2 and 3 cuts a second, irregular | 36 each | 1, 1 and 0 | 1, 0 and 9 |
+  | Cartoons with flat colours | 24 | 0 | 0 |
+  | Screen recordings: typing, menus, windows, scrolling | 36 | 0 | 0 |
+  | All | 932 | 81 (8.7 %) | 21 (2.3 %) |
 
-  The text was 11 to 28 pixels high, moved by 1 to 14 pixels a picture, and also came in smaller
-  GIFs. Cells of 14 × 10 points would find larger checkerboards by themselves, and stop text that
-  scrolls by 3 pixels. The photos that jump do flash by WCAG's words. Reading every pixel takes
-  0.3 ms for 460 × 320, on a PC that was busy with other work, and one byte for each is kept.
+  The hard ones are many here on purpose: fast sport, strong shaking and pans by half a picture a
+  second. Of clips that play alone, the flashes of the window stop 1.2 % when two play at once,
+  3.5 % of three and 2.5 % of four (170 random sets each). Adding the GIFs' areas up wherever they
+  are would stop 6 % of three and 14 % of four. Of 20 real GIFs from Wikimedia Commons, 2 are
+  stopped by themselves (red and black letters that turn, and a dance in a light that flickers) and
+  1 by the window (a page of coloured letters that turns).
+
+  What it stops does flash by that rule, or comes within a tenth of it, because a field is counted
+  a little too large. Two weaker rules were tried on the same texts, with a model of them. Counting
+  only what changes in one and the same picture would stop half as many, but let patterns through
+  whose parts take turns; counting one direction only would stop a tenth as many, but let through
+  bars of which half get brighter as the others get darker.
+
+  One picture takes 0.7 to 1.8 ms for 460 × 320 and at most 3 ms, on a PC that was busy with other
+  work. 24 bytes are kept for each pixel that is followed, 4 to 6 MB for each GIF that plays.
 - **How often a GIF repeats** is not followed: it goes on for as long as it is in view. Most files
   say "for ever", and a click stops one.
 - **For I2 (Windows):** the lower priority and the limit from outside need their own means there: a
@@ -1262,10 +1328,12 @@ one. Zooming and dragging are a follow-up.
 - **GIFs.** Only the one in the view plays. It goes on with the chat's pictures and begins again
   once its own is there, because that is another process with another size. When the view closes,
   the chat's GIFs play again.
-- **Flashing** goes by what the picture takes on screen there, so a GIF that is too small to matter
-  in the chat may stop in the larger view. The cells are as large as in the chat, so there are more
-  of them. As every pixel is read, looking at one takes longer: 3 ms for 1440 × 1024 pixels, and
-  11 ms for the largest that play, 4 megapixels, whose decoder gives only 4 to 6 of them a second.
+- **Flashing** goes by what the picture takes on screen there and where it is, so a GIF that is too
+  small to matter in the chat may stop in the larger view. Its own picture comes from another
+  player, which begins to follow the pixels anew, but the flashes of the window go on: what flashed
+  in the chat within the last second still counts. Looking at a picture takes 2 to 3 ms of processor
+  time for 1920 × 1040 pixels and 5 ms for the largest that play, 4 megapixels, whose decoder gives
+  only 4 to 6 of them a second.
 - **Everything of HayChat is in the bar**, which is drawn over no picture and by nothing else: the
   sender and the file name each in a place of their own that they cannot leave, then the size or
   what the save says, and the buttons. A dialog of HayChat, such as a link's, opens over the view.

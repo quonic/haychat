@@ -10,8 +10,8 @@ The window opens at once; connecting happens in the background.
 ## First Run and Settings
 
 - **First run.** When the config has no display name or no server, the client shows a setup
-  screen asking for a display name (at least 3 characters and at most 32 bytes; accented letters
-  and emoji count as 2 to 4; see [Display names](rooms-and-accounts.md#display-names)),
+  screen asking for a display name (at least 2 characters and at most 32 bytes; accented letters
+  and emoji take 2 to 4 bytes; see [Display names](rooms-and-accounts.md#display-names)),
   a server host, and a port (default `12345`; `host:port` in the host field works too).
   **Connect** saves the config and connects. Tick **I have an invite code** when you were given
   a code: the server then shows its sign-up screen even if anyone may sign up there (see
@@ -38,7 +38,9 @@ conversations closes them again. They apply to that server only and are kept in 
 - **Profile:** a display name for this server only; empty uses the global one. Saving a new one
   renames your account on this server and reconnects only this server. When somebody who may
   rename people did so and locked the name, the section shows that name with "Set by this server"
-  instead of the field.
+  instead of the field. When the server has you under another name without a lock, for example
+  because an admin changed it, the section shows that name with a button that asks the server for
+  yours. It reconnects only this server.
 - **Server:** the label (headers and the rail tooltip) and short label (the rail button, up to 3
   characters; empty fields are filled in from the address), the host and port (a new address
   reconnects only this server and pins its key afresh), the pinned key's fingerprint with
@@ -425,8 +427,15 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
   and its serial number, comments, captions, edit history and embedded small previews. The chip
   then says "SIZE · details removed". The picture itself is not changed or compressed again, it
   stays the right way up, and your file on the disk stays as it is.
-  - What stays: colour profiles, animation, transparency and the pixel density. A colour profile
-    can name the device or program it was made for, with a date and a copyright line.
+  - What stays: animation, transparency, the pixel density and the numbers of a colour profile,
+    so colours look exactly as before. What such a profile says besides (the name of a screen,
+    camera or program, serial numbers, dates, a copyright line) goes.
+  - What the numbers can still tell: a screen or camera that somebody measured has a profile of
+    its own, and some programs store the screen's in every screenshot. Pictures with the same
+    numbers can then be recognized as coming from one device, though not from which. A standard
+    profile, such as sRGB or Display P3, tells which kind of program or device wrote it, not
+    which one. It can also be seen how many entries the profile had, in which order, and how
+    long each was: the length of a screen's name, but not the name.
   - What also goes: a second picture or a short video that some phones store in the same file,
     and the brightness map that makes a photo shine on an HDR screen.
   - What this does not cover: other files are sent with everything in them, also HEIC, AVIF,
@@ -477,6 +486,13 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
   deletes a file that waited too long for its message (a day, unless the server sets another
   time), and **Retry** uploads it again. The server does not say which file it was, so every file
   of that message comes back this way.
+- **A message nobody knows about yet.** "The server does not know yet whether this message was
+  stored" means that the server lost its database while it stored your message. Wait: the message
+  then either appears in the conversation, or its text and files return to the message box with
+  "This message was not stored; you can send it again". The same happens to a message you sent just
+  before your connection ended: once the client is connected again it looks for the message in the
+  conversation, and gives it back only if it is not there. If you close HayChat before that, the
+  text is gone when it was not stored.
 - **Encryption.** In encrypted rooms and encrypted direct conversations your client encrypts
   each file before it uploads it, and the file's key, name and type travel inside the encrypted
   message: the server stores only ciphertext, padded to a coarse size, and sees how many files a
@@ -509,6 +525,12 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
   against what the sender signed or sealed. A file of more than 4 MiB that you saved from an
   encrypted room or an encrypted direct message with an older version of HayChat may have extra
   zeros at its end: save it again.
+- **Opening a saved file.** HayChat never opens it for you. On Windows it is marked as a file from
+  the internet, as a browser marks a download. So Windows warns before it starts a program that it
+  does not know, and Office opens a document in Protected View. The mark does not say which server
+  or person the file came from. A drive that cannot keep it, such as a USB stick with FAT or exFAT
+  and some network drives, gets the file without it. On Linux a saved file cannot be started as a
+  program until you allow that yourself.
 - **When saving fails.** "This attachment was changed on the server" means the bytes the server
   sent are not the ones the sender sent; nothing is kept. "Attachment unavailable" means the
   server has no such file for you (it answered "Attachment not found"), also when the file is
@@ -582,9 +604,13 @@ cards for now.
     looks when it starts, and no GIF plays by itself until it knows. What you choose here stays,
     whatever the desktop is set to later.
   - **Flashing pictures** can cause seizures. A GIF that would flash more than three times within a
-    second, on a part of the screen large enough to matter, stops before the fourth flash and then
-    says **Play flashing GIF**. This does not find every kind of flashing, fine patterns above all,
-    and it is no medical guarantee: if flashing can harm you, turn **Play GIFs** off.
+    second, on a part of the screen large enough to matter, stops before the fourth flash. **Play
+    flashing GIF** then means that HayChat stopped this one because it flashes, and that a click
+    plays it anyway, flashes and all. Until you start HayChat again, the same GIF does not start by
+    itself any more, in no message. Flashes of several GIFs count together. Fast movement with
+    strong edges counts as flashing too: text that scrolls faster than one can read it, hard
+    shaking, the noise of an old television, or a film with four cuts in a second.
+    This is no medical guarantee: if flashing can harm you, turn **Play GIFs** off.
   - GIFs that take much work play slower, so that HayChat and your computer do not. One over 4
     megapixels shows its first picture, and so does every WebP that would move.
 - **When there is no picture.** Its place says why, and **Save…** still works:
@@ -637,12 +663,17 @@ the echo of what it plays when WebRTC audio processing is available (see
   not, and so is the one you chose in Settings → Voice. Any other microphone that you plug in
   then is taken muted: the bar says "Microphone found: Webcam C920. You are muted." until you
   press **Unmute**. If your own microphone comes back first, that note goes, but you stay muted
-  until you press **Unmute**. The same goes for another microphone after a reconnect. As long as
-  there is a microphone, **System default** follows your system to another one without muting you,
-  for example when you unplug a headset; if you want to be heard with one microphone only, choose
-  it by name in Settings → Voice: when it goes, any other is taken muted. HayChat tells microphones
-  apart by their names, so two with the same name count as the same one. Joining needs a
-  microphone.
+  until you press **Unmute**. The same goes for another microphone after a reconnect, and for one
+  that you plug in in place of the only one, however quickly. **System default** follows your
+  system to another microphone without muting you when that one was connected already, for example
+  the laptop's own when you unplug a headset, or when you plug it in beside the one you have. On
+  Linux with PipeWire HayChat takes about half a second for any such change, and up to three
+  seconds while devices keep coming and going. If
+  you want to be heard with one microphone only, choose it by name in Settings → Voice: when it
+  goes, any other is taken muted. On Windows HayChat does nothing else while you move or resize
+  its window: a microphone that you plug in meanwhile is not heard until you let go. HayChat tells
+  microphones apart by their names, so two with the same name count as the same one. Joining needs
+  a microphone.
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before
@@ -681,6 +712,8 @@ unencrypted room is not: the server can hear it as it relays it.
 
 - Input and output device lists ("System default" first; a chosen device that is unplugged stays
   listed as "(not connected)", and the default takes its place meanwhile, a microphone muted).
+  When the voice bar, which this screen covers, says something about your microphone ("Microphone
+  found: …", "Microphone not available: …"), the same note is under **Input device**.
 - Voice activity or push-to-talk, and the push-to-talk key (click it, press a key; Esc cancels).
 - **Noise suppression** and **Echo cancellation** on or off (see below). While echo
   cancellation is unavailable or off, a note at the top of the section says to use headphones.
@@ -788,6 +821,13 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   camera** and **Share screen** room permissions), or the video library is missing. Why a stream
   failed or ended ("Camera video is turned off on this server", "The camera was disconnected",
   …) is shown under the buttons until your next start.
+- **"Your screen has too much detail to be shared at this size":** nobody can see your screen at
+  the moment, because its pictures stay too large to send. HayChat first makes a very detailed
+  screen, such as small text at 4K, coarser until it fits, so this should be rare. Choose a lower
+  resolution in Settings → Video; the message goes away as soon as a picture gets through.
+- **A blurred start** of a large, detailed screen is normal, also when all of it changes at once:
+  it sharpens within a few seconds. A Windows screen on which nothing moves takes longer, about ten
+  seconds, because HayChat sends it only twice a second.
 - **Choosing a screen:** on Wayland, **Share screen** opens your desktop's own dialog, where you
   pick a monitor or a window; cancelling it shares nothing. On X11 and Windows HayChat lists your
   monitors and shares the one you click. The desktop may remember your choice for the next share on
@@ -860,10 +900,15 @@ people you mean.
   The conversation shows a warning with **Verify** and **Trust the new key**, and encrypted
   messages to that person will be blocked until you choose. Verify first: ask them, and compare
   the new safety number. **Trust the new key** pins it without comparing.
-- **"<name> set up encryption again".** That person's client made a new encryption key, which
-  happens when its `config.json` lost the old one, or when they restored a key backup from
-  before their last encryption key. It is signed by the same identity key, so the client accepts
-  it, but it is no longer marked verified: compare the safety number again.
+- **A new encryption key is nothing you have to act on.** It happens when somebody's `config.json`
+  lost the old one, or when they restored a key backup from before their last encryption key. The
+  same identity key signed it, and that is the key whose safety number you compared. So the client
+  takes the new encryption key without a word, and the person stays marked as verified.
+- **"Waiting for <name>'s device list. Your messages wait until it is here."** HayChat is being
+  prepared for accounts with several computers, whose list their owner's key signs. If a server
+  mentions such a list but has not sent it, the client does not encrypt to that person until it has
+  the list, because it could say that a computer was removed. Your messages stay in the conversation
+  and go out by themselves. If the note stays, the server is keeping the list back: ask its admin.
 - **Losing `config.json`.** Your keys exist only in your `config.json` and in the backups you
   make. Without either you get a new identity, which every server treats as a new account, and
   you will not be able to read your encrypted messages again: not the ones you received, and not
@@ -922,8 +967,17 @@ you have no backup, nobody can give the account back, not even the server's admi
   copy of HayChat has now. The same page then first shows which accounts are lost that way, with
   their servers, and offers **Export the current keys first**. **Replace the account** works only
   once you ticked **I accept that these accounts are lost**. If the backup is of the same account,
-  no account is lost, but people you verified and servers you added since the backup are forgotten
-  (tick **I accept that what changed since then is forgotten**, then **Restore the backup**).
+  no account is lost. Your keys, your names and your servers are the backup's again, and servers
+  you added since are forgotten (tick **I accept that newer names and servers are forgotten**, then
+  **Restore the backup**). What this computer has learned about other people and about rooms since
+  the backup stays, so that no server can use the restore to go back to an earlier state: your
+  contacts with the keys they have now, those you verified here as verified, which conversations
+  are encrypted, and how far the member list of each encrypted room goes. If you accepted a
+  contact's new key after the backup, the new one stays, and a mark "verified" that the backup has
+  for the old one does not come back: compare safety numbers again. A question about a changed key
+  that you have not answered yet is asked again. If this computer and the backup know two
+  different member lists for one encrypted room, neither can be trusted: the room then says "This
+  room's member list was changed on the server" and stays closed on this computer.
   The [messages kept on this device](#messages-kept-on-this-device) belong to the account: when the
   backup is of the same one they stay, and the backup's are added to them. With a replaced account
   they are deleted, which the page says.
@@ -938,18 +992,21 @@ you have no backup, nobody can give the account back, not even the server's admi
   page. If you were not looking, it is there the next time you open Settings → Keys. So be
   connected to the servers first. **Stop** keeps what was added until then, and doing it again goes
   on from there. As always, you see a message in its conversation when the server lists it.
-- **An old backup is safe to use.** Encrypted rooms catch up with the server from the point the
-  backup knows. People you met since are pinned on first contact again. If your encryption key
-  changed after the backup (it does only when `config.json` lost it), your contacts see "<name>
-  set up encryption again" and messages sealed to the newer key do not open.
+- **An old backup is safe to use.** On another computer, or in place of another account, encrypted
+  rooms catch up with the server from the point the backup knows, and people you met since are
+  pinned on first contact again. Over the same account HayChat goes on from what this computer
+  knows. If your encryption key changed after the backup (it does only when `config.json` lost it),
+  your contacts encrypt to the restored key again without noticing, and messages sealed to the
+  newer key do not open.
 - **Then stop using the old copy.** Do not go on using HayChat on the old computer with the same
   keys. Both would be you, but they do not know of each other: someone you verify on one, or
   whose new key you accept there, stays unknown to the other. (A restore gives this copy a device
   ID of its own, so servers tell the two apart in voice.) It is worse if your encryption key
-  changed after the backup was made: each copy then has a different one. When the old copy
-  connects, it hands out its own again, which is older than the one your contacts got from the
-  restored copy. Their HayChat takes that for an old key served again and will not send to you
-  until the restored copy connects the next time.
+  changed after the backup was made: each copy then has a different one, and your contacts encrypt
+  to that of the copy that signed in last. What they send then does not open on the other one.
+  HayChat says so when it notices: "Another copy of this account gave this server a newer
+  encryption key." If it says instead that the server has a newer encryption key and people cannot
+  send you encrypted messages, this computer's clock is probably behind: set it and connect again.
 - **"The passphrase is wrong, or the backup file is damaged."** The two cannot be told apart.
   Check the keyboard layout and Caps Lock, then try another copy of the file. Nothing changed:
   your current account and settings are as they were.

@@ -286,7 +286,7 @@ State_pictureIdentityOf :: proc(state: ^State, serverID, userID: int) -> string 
 		return ""
 	}
 	pin, ok := KeyStore_pin(&state.e2ee[index].store, userID)
-	return ok ? pictureIdentity(pin.identityPublicKey) : ""
+	return ok ? pictureIdentity(pin.known.accountKey) : ""
 }
 
 // Whether pictures in a conversation (kind and ID as in AttachmentFileRef) load by themselves as

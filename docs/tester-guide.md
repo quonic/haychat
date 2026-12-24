@@ -97,7 +97,7 @@ On Windows, follow "Building the Windows Client on Windows" in
 
 The first time the client starts, it shows a setup screen:
 
-1. **Display name.** The name other people see. It must have at least 3 characters and at most
+1. **Display name.** The name other people see. It must have at least 2 characters and at most
    32 bytes: ordinary letters and digits count 1 each, accented letters 2, and emoji 2 to 4, so a
    name with emoji may be shorter than you expect.
 2. **Server host** and **Port.** Enter exactly what the maintainer gave you, for example
@@ -168,7 +168,7 @@ While the selected server is not connected, a **banner** above the room explains
 | "The name … is already in use on this server"                      | Someone else, or another of your computers, already has that name                                                                                                                                                | Open **Settings** and choose another name                                                                                                                 |
 | "The server's identity key does not match the one pinned for it"   | The server presents a different identity than the first time you connected. That is expected after the maintainer reset or reinstalled the server, but it could also mean someone is pretending to be the server | Ask the maintainer whether the server was reset. Only then press **Trust the new key**                                                                    |
 | "This client and the server speak different protocol versions"     | Your client is older or newer than the server. The client tries again every half minute                                                                                                                          | Download the client version that matches the server                                                                                                       |
-| "Display names must have at least 3 characters …"                  | The name in Settings is too short or too long                                                                                                                                                                    | Change it in **Settings**                                                                                                                                 |
+| "Display names must have at least 2 characters …"                  | The name in Settings is too short or too long                                                                                                                                                                    | Change it in **Settings**                                                                                                                                 |
 | "You were removed from this server"                                | You were kicked; the reason, if any, is shown. The client does not reconnect by itself                                                                                                                          | Press **Retry now** when you want to come back                                                                                                            |
 | "This account is banned from this server"                          | Your account was banned; the reason, if any, is shown                                                                                                                                                            | Ask the maintainer; you can connect again once the ban is lifted                                                                                          |
 
@@ -363,7 +363,8 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   server's limit is refused before it uploads, and that **Cancel** stops a save. Tell us which
   system's save and open dialogs you used and whether they worked. If you saved a file of more
   than 4 MiB from an encrypted room or an encrypted direct message with an older version, save it
-  again: that copy may have extra zeros at its end.
+  again: that copy may have extra zeros at its end. On Windows, tell us if the properties of a
+  saved file do not say that it came from another computer.
 - **Pictures** (Linux): send photos, screenshots and GIFs, in a room and in a direct message.
   Check that a photo from a phone is the right way up, that nothing jumps when a picture arrives,
   and that scrolling through many pictures is smooth. In a public room and in a message from

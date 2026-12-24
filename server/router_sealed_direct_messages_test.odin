@@ -4,7 +4,6 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Router tests for encrypted direct messages and the signed plaintext fallback (protocol 17,
@@ -14,7 +13,6 @@ import "core:testing"
 
 // A valid DirectMessage envelope from alice (the key given) to an invented recipient key. The
 // caller frees it.
-@(private = "file")
 routerTestEnvelope :: proc(
 	h: ^RouterTestHarness,
 	senderKey: common.IdentityPrivateKeyBytes,
@@ -84,9 +82,7 @@ routerTestMessageID :: proc(fill: u8) -> common.ClientMessageID {
 
 @(test)
 testMainRouterSealedDirectMessageReachesBothUsersByteForByte :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -166,6 +162,7 @@ testMainRouterSealedDirectMessageReachesBothUsersByteForByte :: proc(t: ^testing
 					clientMessageId = clientMessageID,
 					envelope = storedEnvelope,
 				},
+				change = {id = 52, previousId = 47},
 			},
 		},
 	)
@@ -190,6 +187,7 @@ testMainRouterSealedDirectMessageReachesBothUsersByteForByte :: proc(t: ^testing
 			payload.senderId == 42 &&
 			payload.recipientId == 43 &&
 			payload.clientMessageId == clientMessageID &&
+			payload.change == {id = 52, previousId = 47} &&
 			string(payload.envelope) == string(envelope),
 			fmt.tprintf("expected the envelope exactly as sent, got %v", payload),
 		)
@@ -201,9 +199,7 @@ testMainRouterSealedDirectMessageReachesBothUsersByteForByte :: proc(t: ^testing
 
 @(test)
 testMainRouterRefusesInvalidSealedDirectMessages :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -303,9 +299,7 @@ testMainRouterRefusesInvalidSealedDirectMessages :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRefusesUnsignedAndForgedFallbackDirectMessages :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 

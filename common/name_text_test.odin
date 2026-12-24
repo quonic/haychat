@@ -6,6 +6,14 @@ import "core:strings"
 import "core:testing"
 import "core:unicode/utf8"
 
+// quoteName without what nameInText puts around a name from right to left.
+@(private = "file")
+quotedPlain :: proc(name: string) -> string {
+	plain, _ := strings.remove_all(quoteName(name), "\u2068", context.temp_allocator)
+	plain, _ = strings.remove_all(plain, "\u2069", context.temp_allocator)
+	return plain
+}
+
 @(test)
 testNameHasHiddenCharacters :: proc(t: ^testing.T) {
 	plain := []string {
@@ -45,6 +53,7 @@ testNameHasHiddenCharacters :: proc(t: ^testing.T) {
 		{"no characters", {{0xfdd0, 0xfdef}, {0xfffe, 0xffff}, {0x1fffe, 0x1ffff}}},
 		{"private use", {{0xe000, 0xf8ff}, {0xf0000, 0xf00ff}, {0x10ff00, 0x10ffff}}},
 		{"tags", {{0xe0000, 0xe007f}, {0xe0fff, 0xe0fff}}},
+		{"a keycap and skin colors", {{0x20e3, 0x20e3}, {0x1f3fb, 0x1f3ff}}},
 	}
 	for class in classes {
 		for range in class.ranges {
@@ -72,7 +81,8 @@ testNameHasHiddenCharacters :: proc(t: ^testing.T) {
 		0x17b6, 0x180a, 0x1810, 0x200a, 0x2010, 0x2027, 0x202f, 0x205f, 0x2070, 0x27ff, 0x2801,
 		0x3163, 0x3165, 0xfdff, 0xfe10, 0xfefe, 0xff00, 0xff9f, 0xffa1, 0xffef, 0xfffc, 0xfffd,
 		0x1bc9f, 0x1bca4, 0x1d158, 0x1d15a, 0x1d172, 0x1d17b, 0xdfffd, 0xe1000, 0xd7ff, 0xf900,
-		0xfdcf, 0xfdf0, 0x1342f, 0x13440, 0x1fffd, 0x20000, 0xefffd,
+		0xfdcf, 0xfdf0, 0x1342f, 0x13440, 0x1fffd, 0x20000, 0xefffd, 0x20e2, 0x20e4, 0x1f3fa,
+		0x1f400,
 	}
 	for character in around {
 		name := fmt.tprintf("a%rb", character)
@@ -91,6 +101,11 @@ testNameCharactersInTheirPlace :: proc(t: ^testing.T) {
 		"👨\u200d👩\u200d👧\u200d👦",
 		"Zoë 🏳\ufe0f\u200d🌈",
 		"👩🏽\u200d🚀",
+		"👩🏽\u200d🤝\u200d👨🏻",
+		"Al 👍🏿!",
+		"\u261d🏻\u261d\ufe0f🏼\u261d\ufe0e🏽",
+		"👍🏾👍🏾\u0301",
+		"👋🏽 🧑🏽 🫱🏻 🕴🏽",
 		"علی\u200cرضا",
 		"क्\u200dष",
 		"र्\u200cष",
@@ -103,6 +118,7 @@ testNameCharactersInTheirPlace :: proc(t: ^testing.T) {
 		"\u2764\ufe0e",
 		"1\ufe0f\u20e3",
 		"#\ufe0f\u20e3",
+		"*\u20e3 1\u20e3\u0301",
 		"👁\ufe0f\u200d🗨\ufe0f",
 		"❤\ufe0f\u200d🔥",
 		england,
@@ -112,7 +128,7 @@ testNameCharactersInTheirPlace :: proc(t: ^testing.T) {
 	}
 	for name in names {
 		testing.expectf(t, !nameHasHiddenCharacters(name), "expected %s taken", name)
-		testing.expect_value(t, quoteName(name), fmt.tprintf(`"%s"`, name))
+		testing.expect_value(t, quotedPlain(name), fmt.tprintf(`"%s"`, name))
 	}
 
 	refused := [][2]string {
@@ -170,7 +186,7 @@ testNameCharactersInTheirPlace :: proc(t: ^testing.T) {
 	for entry in refused {
 		testing.expectf(t, nameHasHiddenCharacters(entry[0]), "expected %s refused", entry[1])
 		if len(entry[1]) > 0 {
-			testing.expect_value(t, quoteName(entry[0]), entry[1])
+			testing.expect_value(t, quotedPlain(entry[0]), entry[1])
 		}
 	}
 }
@@ -212,14 +228,51 @@ testQuoteName :: proc(t: ^testing.T) {
 		{"Home   b", `"Home \u0020\u0020b"`},
 		{"山田\u3000太郎", `"山田\u3000太郎"`},
 		{"a\u00a0b \u2003c", `"a\u00a0b \u2003c"`},
+		// From right to left, with nothing in it that ends the isolate.
+		{"אבי", "\"\u2068אבי\u2069\""},
+		{"אב\"\u2069י", "\"\u2068אב\\\"\\u2069י\u2069\""},
+		{"5\u200f", "\"\u20685\\u200f\u2069\""},
 	}
 	for entry in cases {
 		testing.expect_value(t, quoteName(entry[0]), entry[1])
 	}
 	for mark in "ʺ˝ˮ˶ײ״“”„‟″‶❝❞〃〝〞〟＂" {
 		quoted := quoteName(fmt.tprintf("a%rb", mark))
-		testing.expect_value(t, quoted, fmt.tprintf("\"a\\%rb\"", mark))
+		// Two of them are Hebrew's.
+		inside := nameInText(fmt.tprintf("a\\%rb", mark))
+		testing.expect_value(t, quoted, fmt.tprintf("\"%s\"", inside))
 	}
+}
+
+@(test)
+testNameInText :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for name in ([?]string{"", "Zoë", "हिन्दी 5", "山田", "👩\u200d💻"}) {
+		same := nameInText(name)
+		testing.expect(t, raw_data(same) == raw_data(name), "expected the name itself")
+		testing.expect_value(t, len(same), len(name))
+	}
+	// Hebrew, Arabic and its forms, Syriac, N'Ko, Adlam, Phoenician, and one letter among others
+	names := [?]string{"אבי", "سارة", "\ufb1d", "\ufe8d", "ܐ", "ߊ", "𞤀", "𐤀", "abc א 5", "٣"}
+	for name in names {
+		isolated := fmt.tprintf("\u2068%s\u2069", name)
+		testing.expect_value(t, nameInText(name), isolated)
+		testing.expect_value(t, nameInText(isolated), isolated)
+		testing.expect_value(t, textCleaned(isolated), isolated)
+		testing.expect(t, len(nameProblem(isolated)) > 0, "expected no name with an isolate")
+		copied := textWithoutIsolates(fmt.tprintf("%s added %s", isolated, isolated))
+		testing.expect_value(t, copied, fmt.tprintf("%s added %s", name, name))
+	}
+	// The marks that turn a text without a letter. A new name has none, a file's may.
+	for name in ([?]string{"5\u200f", "\u200f5", "\u200e5", "a\u061c5.pdf"}) {
+		isolated := fmt.tprintf("\u2068%s\u2069", name)
+		testing.expect_value(t, nameInText(name), isolated)
+		testing.expect_value(t, textCleaned(isolated), isolated)
+	}
+	// Nothing in an old name ends the isolate or starts another.
+	testing.expect_value(t, nameInText("אב\u2069\u202eי\u2068"), "\u2068אבי\u2069")
+	testing.expect_value(t, namesInText({"bob", "אבי", "mira"}), "bob, \u2068אבי\u2069, mira")
+	testing.expect_value(t, namesInText({}), "")
 }
 
 @(test)
@@ -254,7 +307,7 @@ testNameMarksAndForms :: proc(t: ^testing.T) {
 		testing.expectf(t, nameIsClear(name), "expected %s taken", name)
 		testing.expect_value(t, nameCleaned(name), name)
 		testing.expect_value(t, textCleaned(name), name)
-		testing.expect_value(t, quoteName(name), fmt.tprintf(`"%s"`, name))
+		testing.expect_value(t, quotedPlain(name), fmt.tprintf(`"%s"`, name))
 	}
 	// Each with what is left of it as a name, and how a sentence quotes it.
 	refused := [][3]string {
@@ -286,6 +339,34 @@ testNameMarksAndForms :: proc(t: ^testing.T) {
 		{"\U000e0100葛", "葛", `"\U000e0100葛"`},
 		{"葛\U000e0100\U000e0101", "葛\U000e0100", "\"葛\U000e0100" + `\U000e0101"`},
 		{"Al\xffx", "Alx", `"Al\xffx"`},
+		// A keycap only on a digit, # or *, once, and nothing between them but U+FE0F (#347).
+		{"Bob\u20e3", "Bob", `"Bob\u20e3"`},
+		{"B\u20e3ob", "Bob", `"B\u20e3ob"`},
+		{"\u20e3Al", "Al", `"\u20e3Al"`},
+		{"1 \u20e3", "1", `"1 \u20e3"`},
+		{"👩\u20e3", "👩", `"👩\u20e3"`},
+		{"❤\ufe0f\u20e3", "❤\ufe0f", "\"❤\ufe0f" + `\u20e3"`},
+		{"\u0663\u20e3", "\u0663", "\"\u0663" + `\u20e3"`}, // An Arabic digit has none.
+		{"1\u20e3\u20e3", "1\u20e3", "\"1\u20e3" + `\u20e3"`},
+		{"1\u0301\u20e3", "1\u0301", "\"1\u0301" + `\u20e3"`},
+		{"1\ufe0e\u20e3", "1", `"1\ufe0e\u20e3"`},
+		{"1\u200b\u20e3", "1", `"1\u200b\u20e3"`},
+		// A skin color only on an emoji that takes one, once, and right after it or its style.
+		{"Bob🏽", "Bob", `"Bob\U0001f3fd"`},
+		{"B🏽ob", "Bob", `"B\U0001f3fdob"`},
+		{"🏽Al", "Al", `"\U0001f3fdAl"`},
+		{"Al 🏽", "Al", `"Al \U0001f3fd"`},
+		{"1🏽", "1", `"1\U0001f3fd"`},
+		{"🦀🏽", "🦀", `"🦀\U0001f3fd"`},
+		{"❤\ufe0f🏽", "❤\ufe0f", "\"❤\ufe0f" + `\U0001f3fd"`},
+		{"👩🏽🏻", "👩🏽", `"👩🏽\U0001f3fb"`},
+		{"👩 🏽", "👩", `"👩 \U0001f3fd"`},
+		{"👩\u0301🏽", "👩\u0301", "\"👩\u0301" + `\U0001f3fd"`},
+		{"👩\u200d🏽", "👩", `"👩\u200d\U0001f3fd"`},
+		{"👩\u200b🏽", "👩", `"👩\u200b\U0001f3fd"`},
+		// A style for an emoji that has only one is out of its place, and so is what is behind it.
+		{"👋\ufe0f🏽", "👋", `"👋\ufe0f\U0001f3fd"`},
+		{"🦀🏽\u200d🚀", "🦀🚀", `"🦀\U0001f3fd\u200d🚀"`},
 		{"Al\xe2\x80", "Al", `"Al\xe2\x80"`},
 	}
 	for entry in refused {
@@ -293,11 +374,52 @@ testNameMarksAndForms :: proc(t: ^testing.T) {
 		testing.expect_value(t, nameProblem(entry[0]), NAME_HIDDEN_MESSAGE)
 		testing.expect_value(t, nameCleaned(entry[0]), entry[1])
 		if len(entry[2]) > 0 {
-			testing.expect_value(t, quoteName(entry[0]), entry[2])
+			testing.expect_value(t, quotedPlain(entry[0]), entry[2])
 		}
 	}
 	// U+FFFD itself is a character like any other.
 	testing.expect(t, nameIsClear("Al\ufffd"), "expected U+FFFD taken")
+}
+
+// A display name has two characters or more, counted as PostgreSQL's char_length counts them: an
+// accent of its own, a form selector and a skin color each count, and one that is out of place makes
+// the name no name.
+@(test)
+testNicknameIsValid :: proc(t: ^testing.T) {
+	valid := []string {
+		"Al",
+		"李明",
+		"Zoë",
+		"e\u0301",
+		"葛\U000e0100",
+		"❤\ufe0f",
+		"👋🏽",
+		"🇫🇷",
+		strings.repeat("a", NICKNAME_MAX_BYTES, context.temp_allocator),
+	}
+	for name in valid {
+		testing.expectf(t, nicknameIsValid(name), "expected %q taken", name)
+		testing.expect(t, len(name) >= NICKNAME_MIN_BYTES, name)
+	}
+	invalid := []string {
+		"",
+		"A",
+		"é",
+		"李",
+		"👩",
+		"李\u200b",
+		"A\u200d",
+		"A🏽",
+		"\u0301a",
+		"A ",
+		" ",
+		"  ",
+		strings.repeat("a", NICKNAME_MAX_BYTES + 1, context.temp_allocator),
+		strings.repeat("明", 11, context.temp_allocator),
+	}
+	for name in invalid {
+		testing.expectf(t, !nicknameIsValid(name), "expected %q refused", name)
+	}
 }
 
 @(test)
@@ -323,6 +445,7 @@ testNameCleaned :: proc(t: ^testing.T) {
 		"a", "1", "葛", "👩", "\U0001f3f4", "\u2764", "\u0646", "\u0915", "\u094d", "\u1781",
 		"\u17d2", "\u1820", "\u180b", "\u180e", " ", "\u3000", "\u0301", "\u20e3", "\u200c",
 		"\u200d",
+		"#", "👍", "🦀", "🏽", "🏿",
 		"\ufe0f", "\ufe00", "\U000e0100", "\u200b", "\u202e", "\u2066", "\u200f", "\n", "\t",
 		"\xff",
 		"\xe2\x80",
@@ -330,7 +453,8 @@ testNameCleaned :: proc(t: ^testing.T) {
 	}
 	for _ in 0 ..< 20_000 {
 		builder := strings.builder_make(context.temp_allocator)
-		for _ in 0 ..< rand.int_max(12) {
+		count := rand.int_max(12)
+		for _ in 0 ..< count {
 			strings.write_string(&builder, rand.choice(pieces))
 		}
 		name := strings.to_string(builder)
@@ -369,6 +493,16 @@ testTextCleaned :: proc(t: ^testing.T) {
 		{"a\xffb", "a\ufffdb", "a\ufffdb"},
 		{"\x1b[31m", "[31m", "[31m"},
 		{"\u0301", "", ""},
+		// What nameInText puts around a name stays, closed and with no other in it.
+		{"\u2068אבי\u2069 (5)", "\u2068אבי\u2069 (5)", "\u2068אבי\u2069 (5)"},
+		{"\u2068\u2068אבי\u2069\u2069 5", "\u2068אבי\u2069 5", "\u2068אבי\u2069 5"},
+		{"\u2068\u202eא\u202c\u2069", "\u2068א\u2069", "\u2068א\u2069"},
+		{"\u2068אבי 5", "אבי 5", "אבי 5"},
+		{"אבי\u2069 5", "אבי 5", "אבי 5"},
+		{"\u2068א\nב\u2069", "א ב", "א\nב"},
+		{"\u2068א\u2067ב\u2069", "אב", "אב"},
+		// A square of its own beside most emoji
+		{"Bob\u20e3 1\u20e3 🦀🏽", "Bob 1\u20e3 🦀🏽", "Bob 1\u20e3 🦀🏽"},
 		{
 			"a\u0301\u0301\u0301\u0301\u0301b",
 			"a\u0301\u0301\u0301\u0301b",
@@ -394,6 +528,7 @@ testTextCleaned :: proc(t: ^testing.T) {
 		{"\u0301 spam \u0301", "spam"},
 		{"\u0301", ""},
 		{"ന\u200d ", "ന\u200d"},
+		{"\u2068אבי\u2069 (5)", "אבי (5)"},
 	}
 	for entry in reasons {
 		testing.expect_value(t, reasonNormalized(entry[0]), entry[1])
@@ -411,7 +546,7 @@ testNameHiddenPattern :: proc(t: ^testing.T) {
 	)
 	testing.expect(
 		t,
-		strings.has_suffix(string(pattern), `\U000efffe-\U0010ffff\u200c\u200d\ufe0e\ufe0f]`),
+		strings.contains(string(pattern), `\U000efffe-\U0010ffff\u200c\u200d\ufe0e\ufe0f]|`),
 		"expected the joiners and the style selectors",
 	)
 }

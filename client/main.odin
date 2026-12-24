@@ -26,6 +26,7 @@ RoomCache :: struct {
 	draftReturned:        DraftReturned, // Refused messages at its front (sent_messages.odin)
 	initialHistoryLoaded: bool,
 	isLoadingHistory:     bool,
+	historyBeforeID:      int, // What the last history request asked for (0: the newest page)
 	oldestMessageID:      int,
 	hasOlder:             bool,
 	// The room's last mark-read (read_state.odin); its marker and unread count live in the
@@ -288,6 +289,16 @@ State_startNetwork :: proc(
 	state.networkWakeData = onEventQueuedData
 	if state.networkWorker != nil {
 		return
+	}
+	// Here, where the key stores' directory is set and no worker reads the transports yet. The
+	// network thread may read a key store there (ClientServerTransport_pinServerIdentity).
+	State_waitForKeyStores(state)
+	for &transport in state.serverTransports {
+		if server, ok := State_serverConfig(state, transport.serverID); ok {
+			transport.renameAccount = State_e2eeWantsRename(state, server^)
+			delete(transport.keyStoreDir)
+			transport.keyStoreDir = strings.clone(state.keyStoreDir)
+		}
 	}
 	state.networkWorker = ClientNetworkWorker_start(
 		state.serverTransports[:],

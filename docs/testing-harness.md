@@ -20,7 +20,7 @@ odin build client -out:haychat-client
 
 | Option | Meaning |
 | --- | --- |
-| `--name NAME` | Display name: at least 3 characters, at most 32 bytes (UTF-8), none of them hidden. Saved to the profile. Required for a new profile. |
+| `--name NAME` | Display name: at least 2 characters, at most 32 bytes (UTF-8), none of them hidden. Saved to the profile. Required for a new profile. |
 | `--server HOST:PORT` | The profile's only server. Saved to the profile. Required for a new profile: there is no built-in default server. |
 | `--config-dir DIR` | Config root for this profile, like `XDG_CONFIG_HOME` (`APPDATA` on Windows): the profile is `DIR/haychat/config.json`. Without it the harness uses your real client config. |
 | `--connect-timeout MS` | How long startup waits for the first connection, 1 to 600000 ms (default 15000). |
@@ -34,11 +34,11 @@ Options also accept the `--name=NAME` form.
 A profile directory is a stable identity. Its Ed25519 identity key is created on first use, and
 the server's account belongs to that key. Reuse the directory to come back as the same user; use
 a new directory and a new name for a new user. Reusing a directory with a different `--name`
-renames that user's account (same user ID), and other connected clients get a `presence`
-event with the new name. Two clients with the same name and different directories cannot both
-log in (`user identity is unavailable`), and neither can a rename to a name another account
-holds. Give every
-scripted run unique names, for example by appending a timestamp.
+renames that user's account (same user ID) if the profile has signed in there before, and other
+connected clients get a `presence` event with the new name. Two clients with the same name and
+different directories cannot both log in (`user identity is unavailable`), and neither can a rename
+to a name another account holds. Give every scripted run unique names, for example by appending a
+timestamp.
 
 `--server` makes the profile hold exactly that one server. An existing entry for the same
 address keeps its pinned server key; a different address replaces the entry and its pin.
@@ -113,6 +113,7 @@ to upload, passphrases) is taken as it is, quotes included.
 | `rooms` | The joined rooms from the cache: `loaded`, `loading`, `rooms` (`[{"id","name","description","lastReadMessageId","unreadCount","roomType","access","historyVisibility","encrypted","logVersion","myPermissions"}]`, see [Read State](#read-state); `roomType` is 1 text, 2 voice, 3 both; `access` 1 Public, 2 Member invite, 3 Admin invite, 4 Roles; `myPermissions` (protocol 24) this account's permissions in the room, a list of `send`, `speak`, `manage-members`, `edit-room`; `historyVisibility` 1 From join, 2 Full, always 2 for a Public room). When the list is not loaded yet it is requested and arrives as a `room_list` event. |
 | `history ROOM_ID [BEFORE_MESSAGE_ID]` | Requests one page of history (newest first page with no cursor, older pages with the oldest loaded message ID). The page arrives as a `room_history` event. |
 | `send ROOM_ID [--attach BLOB]... TEXT...` | Sends the rest of the line to the room (protocol 27: with the finished uploads each `--attach` names; the text may then be empty, see [Attachments](#attachments)), through the same action as the GUI composer. `ok` means the transport accepted it; the message itself comes back as a `room_chat` event, and a rejection as a `protocol_error` event (protocol 24: in a room without `send` the GUI hides the composer, but the harness sends anyway so the server's `You cannot send messages in this room` shows). In an encrypted room (protocol 19) the text is sealed with this session's sender chain: the result says `"encrypted":true`, and `"queued":true` while the chain is being set up (the message goes out once the server stored its distribution; `room_queue` says so). `clientMessageID` (32 hex characters, empty while queued) is the ID the message went out with, which a `protocol_error` that refuses it repeats (protocol 42). |
+| `draft ROOM_ID\|@USER_ID` | What is in the message box of a room or of a direct conversation: `serverID`, `roomID`, `peerUserID`, `text` (what refused messages gave back, one line for each), `files` (the names of the chips) and `inFlight` (how many messages to it wait for the server's answer, #329). Every send of the harness to that room or person empties it first, so ask before the next one. |
 | `users` | The server's accounts from the cache, yourself included: `loaded`, `loading`, `users` (`[{"id","nickname","isOnline","lastReadMessageId","unreadCount","identityPublicKey","hasEncryptionKey","keyState","isAdmin","isBanned"}]`, ordered by nickname; `hasEncryptionKey` is whether the server holds a version 2 bundle (`encryptionKey` Current, protocol 43); `lastReadMessageId` and `unreadCount` are the read state of your conversation with that account, 0 without one; the key fields are explained under [Encryption Keys](#encryption-keys)). The list is fetched when the client connects and kept current by `presence` and `user_updated` events; when it is not loaded yet it is requested and arrives as a `user_list` event. |
 | `conversations` | Your direct conversations from the cache, most recent first: `loaded`, `loading`, `conversations` (same shape as the `conversations` event). Fetched at connect; a live `direct_message` moves its conversation to the top. Requested when not loaded yet. |
 | `dm USER_ID [--attach BLOB]... TEXT...` | Sends the rest of the line (and the files `--attach` names, sealed with the message) as an end-to-end encrypted direct message to that account, through the same action as the GUI's direct-message composer (protocol 17). The result carries `encrypted` (it went out encrypted) and `queued` (the account's key is not loaded yet, which also fetches it: the message waits with its files and a `direct_queue` event says when it went out, or that it went back into the draft). It is refused, with the reason, when encryption to the account is not possible (no key, a changed key, or a key the server no longer provides); use `dm-plain` then. `clientMessageID` is the ID it went out with, as for `send` (empty while queued). The stored message comes back as a `direct_message` event to every session of both users (the sender's included), and a rejection as a `protocol_error` event (`Unknown direct message recipient`, `Cannot send a direct message to yourself`, `Invalid encrypted direct message`, `Duplicate direct message`). |
@@ -122,7 +123,7 @@ to upload, passphrases) is taken as it is, quotes included.
 | `room-edit ROOM_ID TYPE[,ACCESS] NAME [DESCRIPTION...]` | Admins: sets the room's type and, with `public`, `member-invite`, `admin-invite` or `roles=ID+ID` after it, its access mode (an edit of a Roles room without `roles=` repeats the roles of its last `room_permissions`, so run `room-permissions ROOM_ID` first; a member holding only `edit-room` may change only the name, description and type) (without one it keeps the mode the client knows; the history cannot change), renames it, and replaces its description (an empty one without DESCRIPTION). Making a room Public adds every account, and each gets `room_membership` with `joined` true. Every member, you included, gets `room_edited`. Making a room `text` first removes everyone from its voice (`voice_left` "voice is disabled in this room"). A voice-only room refuses `send` (`protocol_error "Chat is disabled in this room"`), a text-only room refuses `voice-join` (`voice_join_rejected` "voice is disabled in this room"). |
 | `room-delete ROOM_ID` | Admins: deletes the room and its history. Every member, you included, gets `room_deleted`; a client whose selected room it was falls back to `#general` (room 1) while it exists, otherwise to the first room. Room 1 can be deleted too; the server recreates `#general` on its next start only when no rooms are left. |
 | `admin-role USER_ID on\|off` | Admins: grants or revokes the server's admin role (protocol 14). `ok` (`serverID`, `userID`) means the request went out. The answer is `admin_result`; every connected client gets `user_updated`, and the target's sessions get `account_updated` with the new `isAdmin`, without reconnecting. Refusals are `protocol_error`: `Admin permission required`, `Unknown user`, `You cannot remove your own admin role`, `The server must keep at least one admin`, `Unban the account before making it an admin`. |
-| `admin-rename USER_ID lock\|unlock [NAME...]` | Admins, and (protocol 47, #113) holders of `rename-members` for accounts that rank below them: renames the account to NAME (at least 3 characters, at most 32 bytes; without NAME only the lock changes) and locks or unlocks its name. While locked, the account signs in under that name whatever its client asks for, so the target's next `connected` carries it with `"nicknameLocked":true`. The answer is `admin_result`, then `user_updated` everywhere, `account_updated` on the target's sessions, and `presence` with the new name while it is online. A name another account holds, or one that looks the same, is `protocol_error "That name is already in use on this server"`. Admins may rename themselves. Others are refused with `You do not have permission to rename people`, `You can only rename people who rank below you` and `You cannot rename yourself here`. |
+| `admin-rename USER_ID lock\|unlock [NAME...]` | Admins, and (protocol 47, #113) holders of `rename-members` for accounts that rank below them: renames the account to NAME (at least 2 characters, at most 32 bytes; without NAME only the lock changes) and locks or unlocks its name. While locked, the account signs in under that name whatever its client asks for, so the target's next `connected` carries it with `"nicknameLocked":true`. The answer is `admin_result`, then `user_updated` everywhere, `account_updated` on the target's sessions, and `presence` with the new name while it is online. A name another account holds, or one that looks the same, is `protocol_error "That name is already in use on this server"`. Admins may rename themselves. Others are refused with `You do not have permission to rename people`, `You can only rename people who rank below you` and `You cannot rename yourself here`. |
 | `admin-kick USER_ID [REASON...]` | Admins, and (protocol 47) holders of `kick-members` for accounts that rank below them: ends every session of the account. The target's sessions print `session_ended` (`kind` `kicked`) and do not reconnect by themselves; `reconnect` signs in again. Refused for yourself (`You cannot kick yourself`) and for another admin (`Remove the admin role before kicking an admin`; for anyone who is not an admin, `You can only kick people who rank below you`). Without the permission: `You do not have permission to kick people`. More than 30 kicks, bans and unbans in a minute: `Too many kicks and bans at once; wait a minute`. Reasons are at most 256 bytes without control characters; another one is an `ok:false` result. |
 | `admin-ban USER_ID [REASON...]` | Admins, and (protocol 47) holders of `ban-members` for accounts that rank below them, who must give a reason (`A ban needs a reason`; the harness sends a ban without one so that the refusal shows): bans the account and ends its sessions (`session_ended` `kind` `banned`); its next sign-in is refused with `connect_failed` `failure` `Banned` (`detail` "This account is banned from this server", plus ": REASON" when there is one). Everyone gets `user_updated` with `"isBanned":true`. Refused for yourself (`You cannot ban yourself`) and for another admin (`Remove the admin role before banning an admin`; for others `You can only ban or unban people who rank below you`), like a kick. Sign-up is open, so a banned person can still connect with a new identity key as a new account. Protocol 32: the ban also removes the account from every encrypted room it is in (members get `room_log` "the server removed …"); `admin_result` names the rooms it could not change in `failedRoomIDs`. Protocol 33: and from every encrypted room's managers ("the server removed … as a manager", in the same `room_log` as the removal); `admin_result`'s message counts them ("no longer a manager of 1 encrypted room (1 now with no manager)"). |
 | `admin-unban USER_ID [REASON...]` | Who may ban: lifts a ban; everyone gets `user_updated` with `"isBanned":false`, and the account can sign in again. The reason (protocol 47, optional) goes to the moderation log only. |
@@ -189,6 +190,8 @@ counts, usage, and handler. A new command is one row and one handler procedure.
 ## Events
 
 Every runtime event the client applies is printed first. Keys always come in the order shown.
+A key of its own has a name as it is (`nickname`). A sentence for people (`message`) has U+2068
+and U+2069 around a name with a letter from right to left, as in the window.
 
 | Event | Example |
 | --- | --- |
@@ -220,7 +223,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `direct_queue` | `{"event":"direct_queue","serverID":1,"peerUserID":4,"state":"sent","count":1,"files":0,"reason":""}` (messages `dm` queued for a key went out encrypted; `state` `refused` when they went back into the draft, with the reason; `files` (#136) is how many files the messages carry together) |
 | `user_list` | `{"event":"user_list","serverID":1,"users":[{"id":3,"nickname":"alice","isOnline":true,"identityPublicKey":"3bac...","hasEncryptionKey":true,"keyState":"unverified","isAdmin":false,"isBanned":false,"roleIds":[4],"isRestricted":false}]}` (`roleIds`: every role the account holds, `admin` included; `keyState` as before the list was applied; see [Encryption Keys](#encryption-keys)) |
 | `user_updated` | `{"event":"user_updated","serverID":1,"user":{"id":4,"nickname":"bob","isOnline":true,"identityPublicKey":"d14b...","hasEncryptionKey":true,"keyState":"verified","isAdmin":true,"isBanned":false,"roleIds":[1],"isRestricted":false}}` (an admin changed an account's role, roles, ban, or name; the full directory entry) |
-| `user_keys` | `{"event":"user_keys","serverID":1,"userID":4,"nickname":"bob","keyState":"unverified","canEncrypt":true,"verified":false,"hasPin":true,"identityPublicKey":"d14b...","encryptionPublicKey":"8a6d...","createdAt":1731600000,"kemAlgorithm":"ml-kem-768","kemKeyLoaded":true,"safetyNumber":"68114 90353 ...","notice":"","message":""}` (what the client concluded about an account's key after a `ServerUserKeys` or `ServerUserKeyChanged`; see [Encryption Keys](#encryption-keys)) |
+| `user_keys` | `{"event":"user_keys","serverID":1,"userID":4,"nickname":"bob","keyState":"unverified","canEncrypt":true,"verified":false,"hasPin":true,"identityPublicKey":"d14b...","encryptionPublicKey":"8a6d...","createdAt":1731600000,"kemAlgorithm":"ml-kem-768","kemKeyLoaded":true,"safetyNumber":"68114 90353 ...","message":""}` (what the client concluded about an account's key after a `ServerUserKeys` or `ServerUserKeyChanged`; see [Encryption Keys](#encryption-keys)) |
 | `user_key_digests` | `{"event":"user_key_digests","serverID":1,"matched":[4,7],"fetching":[9],"missing":[],"outdated":[12]}` (protocol 43: one answer to the digest requests a sign-in sends for its pinned accounts, 64 per request, after it was applied: the accounts whose digest matched the pin, those whose bundle is being fetched because it did not, and those with no bundle or only a version 1 bundle, which are in `fetching` too when the account keeps `key_changed` or `invalid_key`; no event without pins; see [Encryption Keys](#encryption-keys)) |
 | `account_updated` | `{"event":"account_updated","serverID":1,"isAdmin":true,"nickname":"bob","nicknameLocked":false,"permissions":["manage-rooms"],"isRestricted":false}` (an admin changed this account's role, name or, protocol 23, its permissions through its roles, while it is connected) |
 | `admin_result` | `{"event":"admin_result","serverID":1,"action":"role","userID":4,"message":"bob is an admin","roleID":0,"inviteID":0,"requestID":0}` (your admin request succeeded; `action` is `role`, `rename`, `kick`, or `ban`, an unban included, or `role-save`, `role-delete`, `role-assign` or (protocol 47) `role-move`, whose `roleID` names the role, or (protocol 25) `invite-revoke` (`inviteID`), `registration-mode`, `registration-decide` (`requestID`) or `restricted`; protocol 32: a `ban` that could not change some encrypted rooms ends with `"failedRoomIDs":[ROOM_ID,…]`, left out when there are none; protocol 35: `room-log-truncate` ends with `"roomID":ROOM_ID`, which every other action leaves out) |
@@ -231,7 +234,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `role_updated` | `{"event":"role_updated","serverID":1,"role":{"id":5,"name":"hosts","permissions":["manage-rooms"],"builtin":false,"position":1}}` (an admin created or edited a role; to every session) |
 | `room_permissions` | `{"event":"room_permissions","serverID":1,"roomID":4,"everyone":["speak"],"roles":[{"roleID":5,"permissions":["send"]}],"accessRoleIDs":[],"myPermissions":["send","speak","manage-members","edit-room"]}` (protocol 24: the answer to `room-permissions` and `room-permissions-set`; `accessRoleIDs` are a Roles room's access roles) |
 | `role_deleted` | `{"event":"role_deleted","serverID":1,"roleID":5}` (an admin deleted a role; its holders no longer hold it, and the client drops it from their `roleIds`) |
-| `session_ended` | `{"event":"session_ended","serverID":1,"kind":"kicked","message":"You were removed from this server (reason: calm down). Press Retry to connect again.","reason":"calm down","retryable":false}` (this account was kicked or banned; the connection stays stopped until `reconnect`) |
+| `session_ended` | `{"event":"session_ended","serverID":1,"kind":"kicked","message":"You were removed from this server (reason: calm down). Press Retry to connect again.","reason":"calm down","retryable":false}` (this account was kicked or banned, or (protocol 50) `device_refused`: the server ended the session because this device may no longer use the account; the connection stays stopped until `reconnect`) |
 | `conversations` | `{"event":"conversations","serverID":1,"conversations":[{"peerUserID":4,"peerNickname":"bob","lastMessageID":7,"lastSenderID":3,"lastTimestamp":"...","encrypted":true,"signed":true,"decryptError":"","protection":"encrypted","conversationEncrypted":true,"lastContent":"hi","lastReadMessageId":0,"unreadCount":0}]}` (`lastContent` is the opened preview, the next four fields describe the newest message as in `direct_message`, and `conversationEncrypted` is the key store's no-downgrade flag) |
 | `presence` | `{"event":"presence","serverID":1,"userID":4,"nickname":"bob","isOnline":true}` |
 | `read_marker` | `{"event":"read_marker","serverID":1,"kind":"room","conversationID":1,"lastReadMessageId":12,"unreadCount":0}` (`kind` is `room` or `dm`; for `dm`, `conversationID` is the peer's user ID) |
@@ -277,9 +280,10 @@ the role. The server checks the role again for every admin request, so a stale `
 earns a `protocol_error "Admin permission required"`.
 
 `session_ended` means the server is about to drop this session because an admin kicked or
-banned the account. The client does not reconnect by itself afterwards (`status` reports
-`failed`); `reconnect` tries again, which a kick allows and a ban refuses with `connect_failed`
-`failure` `Banned`.
+banned the account, or because this device may no longer use it (`kind` `device_refused`,
+protocol 50). The client does not reconnect by itself afterwards (`status` reports `failed`);
+`reconnect` tries again, which a kick allows and a ban refuses with `connect_failed` `failure`
+`Banned`.
 
 ## Voice
 
@@ -328,8 +332,8 @@ writes 20 ms of silence for every frame nobody speaks, so the file's time base i
   and `microphoneError` says why, and `"microphoneFound":true` with `"muted":true` is another
   microphone than the one before, taken muted until `voice-mute off`; when the one before comes
   back first, only `microphoneFound` goes back to false. Another one is taken muted when there was
-  none, after a reconnect, and in place of a named one; the system default moves on unmuted while
-  there is always one.
+  none, after a reconnect, in place of a named one, and when none of those in the list before is
+  left; the system default moves on unmuted while one of them stays.
 - `voice_speaking` is printed on each edge of a speaker being heard. For another participant
   (`"self":false`, `userID` is the sender) it follows the engine's talk spurt for that speaker:
   it starts with the first frame and ends on the sender's end-of-spurt flag, or 200 ms after
@@ -386,9 +390,9 @@ members of the room's verified member log and sends it before any frame under it
 
 ```json
 {"ok":true,"cmd":"voice-stats","status":"joined","serverID":1,"roomID":1,"running":true,
- "joinedMS":4104,"sent":0,"received":211,"lost":0,"fec":0,"plc":0,"held":0,"late":0,"jitterMS":1.18,
- "depth":3,"maxGapRun":0,"playoutDelayMS":60.4,"playoutDelayMaxMS":66.1,"injectedLoss":0,
- "inputLevelDB":-100.0,"transmitting":false,"frameSequence":233,
+ "joinedMS":4104,"sent":0,"received":211,"lost":0,"fec":0,"plc":0,"held":0,"givenBack":0,"late":0,
+ "jitterMS":1.18,"depth":3,"maxGapRun":0,"playoutDelayMS":60.4,"playoutDelayMaxMS":66.1,
+ "injectedLoss":0,"inputLevelDB":-100.0,"transmitting":false,"frameSequence":233,
  "engine":{"framesCaptured":233,"framesSent":0,...},"jitter":{"received":211,...},
  "speakers":[{"userID":3,"volumePercent":100,"speaking":true,"levelDB":-9.0,"bufferedFrames":3,
  "targetDepth":3,"jitterMS":1.18}],
@@ -408,7 +412,8 @@ members of the room's verified member log and sends it before any frame under it
 | `sent` | Frames this client encoded and handed to the network |
 | `received` | Frames accepted into the jitter buffers (every speaker, expired ones included) |
 | `lost`, `fec`, `plc` | Frames missing at playout (`fec + plc + silent - held`), those rebuilt from the next frame's redundancy, and those concealed |
-| `held` | Of `plc`, the concealments that only waited for a late frame, which then still played. Each adds 20 ms of delay until the talk spurt ends, at most five frames and one more every 50 s |
+| `held` | Of `plc`, the concealments that only waited for a late frame, which then still played. Each adds 20 ms of delay until the talk spurt ends or it is given back, at most five frames and one more every 50 s |
+| `givenBack` | Frames of background between two words that were left out to give 20 ms of delay back each (#345): in a long talk spurt at most one every 50 s, and only while the delay is not needed. They are not in `lost` |
 | `late` | Frames that arrived after their playout time |
 | `jitterMS`, `depth` | The largest interarrival jitter estimate and jitter-buffer target depth (frames) over the current speakers |
 | `maxGapRun` | The longest run of frames inside a talk spurt that were heard as neither decoded nor rebuilt by FEC (concealed, or silent after the PLC limit; pre-roll does not count). A maximum over every speaker, not a sum |
@@ -496,7 +501,9 @@ threshold) from a fixed seed. `--max-floor DB` and `--min-floor DB` then check a
 noise floor, the 25th percentile of its 20 ms block levels between the first and the last block
 within 20 dB of the expected tone level (silence before the join and after the leave does not
 count), which lies in the gaps: the check fails when it is above `--max-floor` or below
-`--min-floor`, and prints the floor.
+`--min-floor`, and prints the floor. `--bursts N --burst S` (#345) fails when there are fewer than
+`N` bursts before the last one, or one of them is more than 10 ms shorter than `S`, so one frame
+missing in a burst shows.
 
 For echo cancellation (#171), `FILE --freq HZ --tone-level S` measures instead of checking: the
 RMS level of `--freq` alone (the mean Goertzel power of half-second Hann-windowed blocks, so
@@ -551,6 +558,26 @@ dBFS. `--max-level DB` and `--min-level DB` make it fail above or below a level.
    spurt is pre-roll rather than a repair); `maxGapRun` is at most 2; and F received at least
    95 % of what E sent and the hook did not drop. The script also checks that the normal
    client binary does not contain the hook. `HAYCHAT_VOICE_PROOF_FAULTS=0` skips the stage.
+   Then delay given back (#345), with the same build: I (`voice-sink device` on the disk driver)
+   and K (a file sink) hear J's open microphone, a noisy tone with bursts of 0.8 s for words and
+   0.8 s of noise at −50 dBFS between them: the stall falls into a pause, and the periods of 2 s
+   end in words too, so a frame that goes too early is taken from one.
+   `HAYCHAT_TEST_VOICE_STALL_MS` (100 for I, 140 for K) makes their jitter buffers wait for late
+   frames once, and `HAYCHAT_TEST_VOICE_PERIOD=100` makes the period 2 s instead of 50 s. Both
+   must count at least one `givenBack`, one of them three (fewer may all fall into pauses by
+   chance), and nothing `lost` or `late`, and `voice-check` must find at least five whole
+   bursts and a noise floor between −60 and −50 dBFS in both recordings. K's mean playout delay
+   is measured before the stall, after it and at the end (66, 146 and 66 ms with 4 frames). It
+   must move by 20 ms for each frame waited for and given back (within 10 ms) and by nothing
+   that is not counted: a busy machine also makes K's sink skip time (`playoutSkippedMS`) or J
+   send later (`captureDropped`, 20 ms each). At the end it must still be what the buffer's
+   `depth` asks for (20 ms a frame, 10 ms less allowed): a client that gives back what it needs
+   is 20 to 45 ms below. Only the file sink can show the delay. SDL's disk driver sleeps 20 ms
+   for each buffer and never makes up for a longer sleep, so it plays 1 to 3 % too slowly, and
+   I's delay grows by itself by 200 to 700 ms in these 24 s. I therefore gives back more than K
+   (usually 8 frames), and may need to wait for no frame of the stall. The stage holds with 16
+   busy loops beside it on 4 cores, but not on a machine that freezes for most of a second (40
+   of them).
 4. One session per user (protocol 13): G and H share one identity key (H's profile is a copy
    of G's, with the copy's `device_id` changed in its `config.json`), so both sign in as the
    same user. G joins room 1, then H joins room 1: G must print `voice_left` "joined voice on
@@ -582,6 +609,8 @@ engine's inbound queue on the voice thread:
 | --- | --- |
 | `HAYCHAT_TEST_VOICE_LOSS` | Fraction of received frames dropped, 0 to 1 (e.g. `0.05`) |
 | `HAYCHAT_TEST_VOICE_JITTER_MS` | Each kept frame is held for a uniformly random 0 to N ms (at most 500), so frames also arrive out of order |
+| `HAYCHAT_TEST_VOICE_STALL_MS` | One stall (#345): frames that arrive within N ms (at most 500) from 3 s after the first one all come at its end, in order |
+| `HAYCHAT_TEST_VOICE_PERIOD` | Frames in the period of the jitter buffer after which it may give delay back (#345), 25 to 2500; 2500 (50 s) in a normal build, where nothing can change it |
 | `HAYCHAT_TEST_VOICE_SEED` | Seed of the splitmix64 generator (default 1). One sender gives the same loss pattern on every run |
 
 The network counters still count every frame as delivered; the drops and delays are counted
@@ -646,17 +675,21 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 ### Video Stats
 
 `video-stats` prints `serverID`, `roomID`, `encrypted` (the voice room is encrypted: every frame
-sealed and opened), `error` (why the last stream failed or ended), and:
+sealed and opened), `error` (why the last stream failed or ended, or that a running one's frames are
+all too large), and:
 
 - `local`: per kind, `status` (`off`, `opening`, `starting`, `live`), `wanted`,
   `streamSessionID`, the server's `targetKbps`, `maxWidth`, `maxHeight`, `maxFps`, `paused`; the
   encoder's `width`, `height`, `encoderKbps` (the target it uses), `framesCaptured`,
-  `framesEncoded`, `keyframes`, `encodeErrors`, `convertTotalUS` (the capture thread's
-  conversions to I420), `encodeTotalUS` and `encodeMaxUS` (wall-clock time of the encode
+  `framesEncoded`, `keyframes`, `encodeErrors`, `encodesRepeated` (encodes on top of one for
+  each frame, because a frame was too large to send, #351), `convertTotalUS` (the capture
+  thread's conversions to I420), `encodeTotalUS` and `encodeMaxUS` (wall-clock time of the encode
   calls, libvpx's own threads working inside them), `framesReplaced` (captured pictures a
   newer one replaced before the encoder took them); the network half's `framesSent`,
   `keyframesSent`, `fragmentsSent`, `bytesSent`, `sentKbps` (payload over the last second),
-  `framesNoKey` (an encrypted room without a send key), `framesTooLarge`, `framesSealFailed`,
+  `framesNoKey` (an encrypted room without a send key), `framesTooLarge` (larger than a frame
+  may be), `framesUndecodable` (held back after one of those, until a keyframe goes out; #351),
+  `framesSealFailed`,
   `framesNotJoined`, `fragmentsFailed`, `paceWaits` and `paceWaitTotalMS` (the pacer held the
   encode thread back); and what the server's relay dropped of this run, as far as it told
   (`video_drops`): `relayDropped` of the stream's own fragments and `relaySessionDropped` of the
@@ -739,19 +772,25 @@ name from `/proc`: `hc-vcapture`, `hc-vencode` and libvpx's `vpx_enc_worker` at 
 it carries the relay), capture-to-decode latency from the marks, loss at 1, 5 and 10 % (also
 with a longer round trip), the sent bitrate across a cap change, the server at the default
 100 Mbps budget with viewers that have no video library (they reassemble and report but decode
-nothing), and a 1440p screen at 20 Mbit/s at 1 and 5 % loss and 50 ms more round trip, for which
-the script's server runs with higher per-connection video limits. The client threads are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s),
+nothing), a 1440p screen at 20 Mbit/s at 1 and 5 % loss and 50 ms more round trip, and a 4K screen
+at 50 Mbit/s in a plaintext and an encrypted room (#351: the time to its first picture and what the
+encoder does about frames that are too large). For the last two the script's server runs with
+higher per-connection video limits. The client threads are named by `common.setThreadName`.
+`HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s),
 `HAYCHAT_VIDEO_MEASURE_DELAYS` the milliseconds added to the round trip in the second and later
 loss runs ("50 100"), `HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS` the relay's viewers (12) and
-`HAYCHAT_VIDEO_MEASURE_STAGES` which parts run ("1 2 3 4 5 6": idle, streams, loss,
-bitrate, relay, large); `dev/tools/video-measure-report.py` works out the numbers.
+`HAYCHAT_VIDEO_MEASURE_STAGES` which parts run ("1 2 3 4 5 6 7": idle, streams, loss,
+bitrate, relay, large, detail); `dev/tools/video-measure-report.py` works out the numbers.
 
 The repair schedule alone, without a server, codec or clock, runs in a unit test over simulated
 round trips of 10 to 200 ms; `HAYCHAT_VIDEO_REPAIR_TABLE=1 odin test client
 -define:ODIN_TEST_NAMES=client.testVideoRepairOverARoundTrip` prints its table, and
 `client.testVideoRepairAtHighBitrates` one for streams of 3 to 50 Mbit/s. How large real keyframes
 are at those bitrates is measured by `HAYCHAT_VIDEO_KEYFRAMES=1 odin test client -o:speed
--define:ODIN_TEST_NAMES=client.testVideoKeyframeSizes` (it needs the video library).
+-define:ODIN_TEST_NAMES=client.testVideoKeyframeSizes` (it needs the video library). What it costs
+that no frame is larger than one may be is measured by `HAYCHAT_VIDEO_FRAME_LIMIT=1 odin test
+client/vpx -o:speed -define:ODIN_TEST_NAMES=vpx.testMeasureFrameLimit`: text and noise that change
+in every picture, up to 4K at 60 fps (#351).
 
 The results and what they say about the defaults are in
 [video-manual-test.md](video-manual-test.md#measurements).
@@ -774,14 +813,16 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   false until `verify` or `trust-key`), `not_provided` (pinned, but the server has no key for
   it now), `invalid_key` (the server sent a key whose signature does not verify, or one older
   than the pin; the pin stays; neither this nor `key_changed` is replaced by the server saying it
-  has no key), `outdated` (protocol 43, #260: the server has only a version 1
-  bundle, for an account without a pin or with a version 1 pin; one whose pin has an ML-KEM key
-  reads `not_provided`).
+  has no key), `awaiting_device_list` (protocol 50: a device of the account named a device list
+  that the server has not sent; `canEncrypt` false until it is here), `outdated` (protocol 43,
+  #260: the server has only a version 1 bundle, for an account without a pin or with a version 1
+  pin; one whose pin has an ML-KEM key reads `not_provided`).
 - **`user_keys` fields.** `identityPublicKey` and `encryptionPublicKey` are the **pinned** keys
   in hex (empty without a pin), never the server's. `safetyNumber` is the number to compare (12
-  groups of 5 digits, the same on both sides; in `key_changed` it is the new key's). `notice` is
-  `set_up_again` after a newer encryption key under the same identity key (the pin was updated
-  and is no longer verified). `message` is the sentence the GUI shows, empty when all is well.
+  groups of 5 digits, the same on both sides; in `key_changed` it is the new key's). A newer
+  encryption key under the same identity key only changes `encryptionPublicKey` and `createdAt`: the
+  account stays `verified` (protocol 50; before, a field `notice` said `set_up_again`). `message` is
+  the sentence the GUI shows, empty when all is well.
   `kemAlgorithm` (protocol 39) is `ml-kem-768` for a pin made from a version 2 bundle, empty for
   a version 1 pin or none; `kemKeyLoaded` says whether that ML-KEM key is in memory (the key
   store keeps only its SHA-256, so it is false after a restart until the account is fetched).
@@ -915,22 +956,22 @@ admin) and bob verify each other and exchange encrypted messages, in a conversat
 encrypted room; alice exports (a short passphrase and a path inside the profile are refused), adds
 carol to the room so its log moves on, and quits for good. A new profile refuses the backup
 under a wrong passphrase, unchanged, then restores it: it is the same account with a device ID of
-its own and the server's key already pinned, bob is verified without a notice, the room's log
-verifies at the newer version, and the old messages open. bob's client, running all the time,
-reports alice verified without a notice, and messages open both ways. Then the account makes a
-new encryption key, and restoring the backup from before it gives bob the "set up encryption
-again" notice, not a refused key, and messages open both ways again. No client may print a
-passphrase or a private key.
+its own and the server's key already pinned, bob is verified, the room's log verifies at the newer
+version, and the old messages open. bob's client, running all the time, reports alice verified with
+the same key, and messages open both ways. Then the account makes a new encryption key, and the
+backup from before it is restored over the same account: bob's client takes both keys, alice stays
+verified, and messages open both ways again. The backup does not know carol, but alice's client
+verified carol since, and that stays too (#367). No client may print a passphrase or a private key.
 
 A backup holds only the digests of the contacts' ML-KEM keys, and a restore signs the account's
 bundle again, so the proof also follows the key digests (protocol 43). After the restore bob's
 digest matches (`user_key_digests`) and bob's bundle is not fetched until the restored client's
 first message, in the encrypted room, needs it. carol, who was away and whose client pinned the
 bundle signed by the old computer, fetches the new one once, because the account's digest covers
-when the keys were signed (protocol 50). There is no notice, carol's first direct message goes out,
-and carol's next sign-in finds the digest to match. The restored profile's first direct message after a restart does too. The
-restored older key has another digest than the one carol pinned in between: carol, away for that
-restore too, fetches it at sign-in, gets the notice and writes to it.
+when the keys were signed (protocol 50). Carol's first direct message goes out, and carol's next
+sign-in finds the digest to match. The restored profile's first direct message after a restart
+does too. The restored older key has another digest than the one carol pinned in between: carol,
+away for that restore too, fetches it at sign-in and writes to it.
 
 ### Message Cache
 
@@ -1207,7 +1248,7 @@ and what must be left of them (`NAME.clean.EXT`).
 | Event | Example |
 | --- | --- |
 | `attachment_progress` | `{"event":"attachment_progress","serverID":1,"id":1,"direction":"upload","blobID":"<hex>","bytes":3670016,"total":26214400}` (once the server answered, then at most every 500 ms; `bytes` is what the server acknowledged (upload) or what was written (download)) |
-| `attachment_done` | `{"event":"attachment_done","serverID":1,"id":1,"direction":"upload","blobID":"<hex>","size":26214400,"sha256":"<hex>","path":"…","elapsedMS":6009,"encrypted":false,"fileSize":26214400,"detailsRemoved":[]}` (an upload's `sha256` is the one the server checked and stored; `size` and `sha256` are the stored bytes', `fileSize` the file's own: the plaintext written by a decrypted download; `detailsRemoved` (#287) what a photo's upload left out: `exif`, `xmp`, `iptc`, `comment`, `text`, `time`, `thumbnail`, `trailer` (bytes after the picture's end) and `other`) |
+| `attachment_done` | `{"event":"attachment_done","serverID":1,"id":1,"direction":"upload","blobID":"<hex>","size":26214400,"sha256":"<hex>","path":"…","elapsedMS":6009,"encrypted":false,"fileSize":26214400,"detailsRemoved":[]}` (an upload's `sha256` is the one the server checked and stored; `size` and `sha256` are the stored bytes', `fileSize` the file's own: the plaintext written by a decrypted download; `detailsRemoved` (#287) what a photo's upload left out: `exif`, `xmp`, `iptc`, `comment`, `text`, `time`, `thumbnail`, `profile` (#302, what a colour profile says besides colours), `trailer` (bytes after the picture's end) and `other`) |
 | `attachment_removed` | `{"event":"attachment_removed","serverID":1,"blobID":"<hex>","roomID":1,"senderID":4,"recipientID":0,"chatMessageID":31,"directMessageID":0,"kind":"admin"}` (protocol 28: to every account that may read the message; a direct message names its two sides in `senderID` and `recipientID` with `roomID` 0; protocol 29: `chatMessageID` or `directMessageID` is the message the file was on, both 0 for a file never sent; printed before the client marks the files removed in its caches and ends its downloads of the blob) |
 | `attachment_removals` | `{"event":"attachment_removals","serverID":1,"beforeID":0,"hasMore":false,"entries":[{"id":2,"blobID":"<hex>","ownerID":4,"removedByID":1,"removedAt":"2026-11-19 12:00:00.123456+00","reason":"spam","roomID":1,"direct":false,"encrypted":false,"chatMessageID":31,"directMessageID":0,"name":"notes.txt"}]}` (protocol 29: at most 50 entries, newest first; `beforeID` the cursor it answers, `hasMore` whether older entries follow; `removedByID` 0 for a removal made with `deploy/sql/remove-attachment.sql`; `roomID` 0 for a direct message or a deleted room; `name` empty for an encrypted file, whose name the server never has, or one never sent) |
 | `attachment_usage` | `{"event":"attachment_usage","serverID":1,"usedBytes":26214400,"capacityBytes":0,"freeBytes":53687091200,"freeBytesKnown":true,"accounts":[{"userID":4,"bytes":26214400,"count":1}]}` (protocol 28: stored bytes without removed files, `HAYCHAT_ATTACHMENT_CAPACITY_BYTES` (0 = none), the free space on the server's blob volume, and the top 100 accounts by bytes) |
@@ -1720,8 +1761,8 @@ the server answers with `protocol_error "Not a room member"` and step 2 fails wi
 ### Database Connection Proof
 
 `./dev.sh live --database` runs `dev/database-proof.sh` (also part of `--all`): the server lock
-(#74), a lost database connection (#276) and a frozen PostgreSQL (#291), with servers and headless
-clients of its own.
+(#74), a lost database connection (#276), a frozen PostgreSQL (#291) and what becomes of a message
+whose answer was lost (#329), with servers and headless clients of its own.
 
 1. A server started while another one runs on the same database logs that it waits, and starts
    once the first is stopped. That one is killed, and the next starts at once.
@@ -1730,12 +1771,13 @@ clients of its own.
    waits, `deploy/sql/make-admin.sql` makes ann an admin and messages go through.
 3. While the insert of a message of ann's is under way (a trigger holds it), PostgreSQL ends the
    server's sessions (`pg_terminate_backend`) and takes no new ones. That message gets a
-   `protocol_error` with "The server lost its database connection before it knew whether this
-   worked; check before you try again" and its `clientMessageID`, and its insert ran once and never
-   again. ann's next sends get "The server cannot reach its database right now; try again in a
+   `protocol_error` with "The server does not know yet whether this message was stored; you will
+   hear as soon as it does" and its `clientMessageID`, stays in flight and out of ann's draft
+   (`draft`), and its insert ran once and never again. ann's next sends get "The server cannot reach its database right now; try again in a
    moment" the same way, and are never stored. ben is made an admin in the
-   database meanwhile. When PostgreSQL takes connections again, the same server process sends
-   messages, holds the lock again, and ben gets `account_updated`.
+   database meanwhile. When PostgreSQL takes connections again, the same server process holds the
+   lock again, a second `protocol_error` ("This message was not stored; you can send it again")
+   returns the first message to ann's draft, messages go through, and ben gets `account_updated`.
 4. PostgreSQL is stopped for a few seconds. A room message, an encrypted direct message and an
    upload (`attachment_error`) are refused, and cat, a new client, gets `connect_failed` with
    `"retryable":true`. ann's first message to dot needs dot's encryption key, which is refused as
@@ -1746,13 +1788,18 @@ clients of its own.
 5. PostgreSQL is frozen (`SIGSTOP` to all its processes), so its host still answers and it does not,
    under a server with `HAYCHAT_DATABASE_STATEMENT_SECONDS=8`. A message eve sends into a freeze of
    2 seconds reaches fay after it. In a longer one, eve's message is given up after 8 seconds
-   ("... before it knew whether this worked ..."), fay's behind it is refused as never sent, and
+   ("... does not know yet ..."), fay's behind it is refused as never sent, and
    eve's next at once; the log names the kind of request that was given up. PostgreSQL goes on, and
    the same server process sends messages. Then only the server's own session is stopped: PostgreSQL
    answers, but the server's new session waits for the server lock and requests are refused, until
    the old session goes on and ends. Whether PostgreSQL stored the messages that were given up
-   (the proof prints it) is settled when the server is back, does not change afterwards, and is what
-   fay's `history` shows.
+   (the proof prints it: as a rule in the freeze, but not in the hung session) is settled when the
+   server is back, does not change afterwards, and is what fay's `history` shows. Before anybody
+   asks for the history, each one that was stored has reached fay as a `room_chat`, once, and eve's
+   draft does not have its text; each one that was not is back in eve's draft, and fay never hears
+   of it. The same is then checked, in freezes of their own, for an encrypted direct message, for a
+   message to an encrypted room whose sender runs `reconnect` before the answer comes (eve's client
+   finds the answer in the history), and for an edit.
 6. On a database of its own, a `psql` session waits for the lock when the server's sessions are
    ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
    exits with status 1. This runs beside the other steps, so the proof takes about a minute and a
@@ -1869,8 +1916,8 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `right-click "TEXT"`, `right-click-id NAME [INT...]`, `right-click X Y` | The same lookups as `click`, `click-id` and `click X Y`, with the right mouse button: this opens a context menu (see [Context Menus](#context-menus)). |
 | `hover "TEXT"`, `hover-id NAME [INT...]`, `hover X Y` | The same lookups as `click`, `click-id` and `click X Y`, but only moves the pointer there, pressing nothing: what opens on hover (a tooltip, a message's edit history on "(edited)", see [Message Edits](#message-edits-1)) opens after its delay, so follow it with `wait-text`. Hover somewhere else (e.g. `hover 640 80`) to move the pointer away. |
 | `scroll X Y N` | Moves the pointer to window coordinates X Y and turns the wheel N notches (-100 to 100; positive scrolls the content down), for widgets below the fold of a scrolling screen. |
-| `scroll-until "TEXT" X Y N [TIMEOUT_MS]` | Turns the wheel N notches at a time at X Y (as `scroll`) until TEXT is drawn in view, then succeeds; fails at the timeout. Use it for controls whose place on a long screen depends on what the server lists above them (Server settings → Admin with many accounts), then `click-id` the control. Keep N small enough that one turn moves less than the visible area. The result gives the point of the last turn as `x` and `y`. |
-| `scroll-until "TEXT" "OVER" N [TIMEOUT_MS]` | The same with the wheel over the drawn text OVER (in quotes), looked up again for each turn and required to be drawn, for a scroll area whose own place is not known, such as an edit history (`"Edit history"`, its title). |
+| `scroll-until "TEXT" X Y N [TIMEOUT_MS]` | Turns the wheel N notches at a time at X Y (as `scroll`) until TEXT is drawn, then on until TEXT is in the middle of the scroll area there (within a notch, or as far as the page goes), so what stands around TEXT, such as a button under it, is in view as well. At the page's end it turns back and looks the other way: a list that arrives late may put TEXT above the view by then. Of several TEXTs it takes the first that comes into view; one outside the scroll area counts where it is. Fails at the timeout, which is also how it ends with X Y over something inside the page that takes the wheel for itself (a text field of several lines, an open edit history). Use it for controls whose place on a long screen depends on what the server lists above them (Server settings → Admin with many accounts), then `click-id` the control. Keep N small enough that one turn moves less than the visible area. The result gives the point of the last turn as `x` and `y`. |
+| `scroll-until "TEXT" "OVER" N [TIMEOUT_MS]` | The same with the wheel over the drawn text OVER (in quotes), looked up again for each turn and required to be drawn, for a scroll area whose own place is not known, such as an edit history (`"Edit history"`, its title). It stops as soon as TEXT is drawn, which may be its first pixel at the edge, and never turns back. |
 | `type "TEXT"` | Delivers TEXT as one `SDL_EVENT_TEXT_INPUT` to the focused text field (click the field first). In a passphrase field the result line says `"text":"(hidden)"` instead of TEXT. |
 | `key NAME` | Presses and releases a key. Names (any case): `Return`, `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `A`, `C`, `V`, `X`, with optional `Shift+`, `Ctrl+`, `Alt+`, `Gui+`/`Cmd+` prefixes, e.g. `Shift+Return`, `Ctrl+A`. |
 | `screenshot FILE.bmp` | Writes the next frame to FILE as a BMP (SDL has no PNG writer). Convert with `magick FILE.bmp FILE.png`. |
@@ -2405,16 +2452,15 @@ what was just read; **Delete messages from this device…** is cancelled once an
 page says that nothing is kept, and the message is still on screen. **Only add…** then brings the
 messages back from the backup, and the profile has cache files again, like alice's own. Neither
 window may print the passphrase, and no import may leave a directory behind.
-The three windows (step 19 opens the last) take screenshots on the way (`01-…` to `97-…`, with
-some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
-`58b-history-long.bmp`). The script reads
-their names from the `screenshot` lines of the GUI scripts it generates, deletes any files with
-those names before the window opens, and at the end prints every path and fails naming each one
-that was not written, so a new shot needs no count to update and leftovers from an earlier run
-never count. They stay in `HAYCHAT_UI_SCREENSHOT_DIR` when set and otherwise in a new temporary
-directory, which disappears with the container under `./dev.sh`; set
-`HAYCHAT_DEV_UI_SCREENSHOTS=DIR` to have `./dev.sh live` or `./dev.sh ci` mount a host
-directory for them.
+The four windows (step 21's opens before step 19's) take screenshots on the way (`01-…` to `99-…`,
+with some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
+`58b-history-long.bmp`). The script reads their names from the `screenshot` lines of the GUI scripts
+it generates, deletes any files with those names before the window opens, and at the end prints
+every path and fails naming each one that was not written, so a new shot needs no count to update
+and leftovers from an earlier run never count. They stay in `HAYCHAT_UI_SCREENSHOT_DIR` when set and
+otherwise in a new temporary directory, which disappears with the container under `./dev.sh`; set
+`HAYCHAT_DEV_UI_SCREENSHOTS=DIR` to have `./dev.sh live` or `./dev.sh ci` mount a host directory for
+them.
 Step 18 (#168) needs no server: a plain window (no script, offscreen, with a configuration and
 runtime directory of its own) runs, and a second start on its profile must exit with code 0
 after the window printed that it was asked for; then, with a headless client on the profile, a
@@ -2442,6 +2488,9 @@ carol,
 without the role again, reports bob's remaining message from its menu: the dialog shows the text
 and who gets it, answers that the report was filed, and alice's headless session must list it
 verified.
+Step 21 (#86) opens a window of heidi's, whose account SQL renamed without the lock: Server
+settings → Profile must say "This server has you as …", and **Use "…"** below it signs in again
+with the name set in the client, which SQL must then find.
 `dev/ui-smoke.sh 127.0.0.1:12345` also runs on the host against any server.
 
 ### Pictures in the Window

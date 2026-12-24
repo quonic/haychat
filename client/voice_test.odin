@@ -344,14 +344,12 @@ voiceTestOnOutbound :: proc(userdata: rawptr, frame: VoiceOutboundFrame) {
 	record.count += 1
 }
 
-@(private = "file")
 voiceTestReadSamples :: proc(path: string) -> []f32 {
 	bytes, err := os.read_entire_file_from_path(path, context.allocator)
 	assert(err == nil, fmt.tprintf("expected to read %s, got %v", path, err))
 	return mem.slice_data_cast([]f32, bytes[:len(bytes) / 4 * 4])
 }
 
-@(private = "file")
 voiceTestFreeSamples :: proc(samples: []f32) {
 	delete(mem.slice_to_bytes(samples))
 }
@@ -697,6 +695,38 @@ testVoiceEngineFileSourceFeedsTheEncoder :: proc(t: ^testing.T) {
 	)
 }
 
+// Everything that adds to a speaker's delay is counted, so dev/voice-proof.sh can account for it
+// on a machine that stalls: a file or null sink plays later by playoutSkippedMS.
+@(test)
+testVoiceEngineCountsTheTimeASinkSkips :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	engine := VoiceEngine_create({source = {kind = .Silence}, sink = {kind = .Null}})
+	defer VoiceEngine_destroy(engine)
+	assert(VoiceEngine_open(engine), VoiceEngine_lastError(engine))
+	defer VoiceEngine_close(engine)
+	VoiceEngine_step(engine)
+	// The thread comes ten seconds late.
+	engine.clockStart = time.tick_add(engine.clockStart, -10 * time.Second)
+	VoiceEngine_step(engine)
+	stats := VoiceEngine_snapshot(engine).stats
+	playedMS := f64(stats.framesPlayed) * VOICE_FRAME_MS
+	assert(
+		stats.framesPlayed > 0 && stats.playoutSkippedMS > 9_000,
+		fmt.tprintf("expected the ten seconds to be skipped, got %v", stats),
+	)
+	assert(
+		abs(engine.nextPlayoutMS - playedMS - stats.playoutSkippedMS) < 0.001,
+		fmt.tprintf(
+			"expected the next frame at %v ms played and %v ms skipped, got %v ms",
+			playedMS,
+			stats.playoutSkippedMS,
+			engine.nextPlayoutMS,
+		),
+	)
+}
+
 @(test)
 testVoiceEngineStartsAndStops :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
@@ -828,13 +858,61 @@ voiceTestUseDiskDriver :: proc() {
 	assert(driver == "disk", fmt.tprintf("expected SDL's disk driver, got %q", driver))
 }
 
+// SDL 3.2 goes on listing a default device that went, so one that an event named is left out
+// here, for good: SDL gives no ID twice.
+@(test)
+testVoiceLeavesOutDevicesThatWent :: proc(t: ^testing.T) {
+	testHoldLock(t, &voiceDeviceTestMutex)
+	if SDL.WasInit({.AUDIO}) != {} {
+		log.warn("skipping: SDL audio is already initialised in this process")
+		return
+	}
+	voiceTestUseDiskDriver()
+	defer _ = SDL.ResetHint(SDL.HINT_AUDIO_DRIVER)
+	if !testing.expect(t, SDL.InitSubSystem({.AUDIO}), "expected SDL's disk driver") {
+		return
+	}
+	defer SDL.QuitSubSystem({.AUDIO})
+	names: [dynamic]string
+	defer {
+		voiceDeleteNames(&names)
+		delete(names)
+	}
+	for recording in ([]bool{true, false}) {
+		voiceListDeviceNames(nil, &names, recording)
+		before := len(names)
+		count: i32
+		ids := SDL.GetAudioPlaybackDevices(&count)
+		if recording {
+			SDL.free(ids)
+			ids = SDL.GetAudioRecordingDevices(&count)
+		}
+		defer SDL.free(ids)
+		if !testing.expect(t, before > 0 && int(count) == before, "expected the driver's device") {
+			continue
+		}
+		event: SDL.Event
+		event.adevice = {
+			type      = .AUDIO_DEVICE_ADDED,
+			which     = ids[0],
+			recording = recording,
+		}
+		voiceSDLDeviceEvent(event)
+		voiceListDeviceNames(nil, &names, recording)
+		testing.expect(t, len(names) == before, "expected a device that came to be listed")
+		event.adevice.type = .AUDIO_DEVICE_REMOVED
+		voiceSDLDeviceEvent(event)
+		voiceListDeviceNames(nil, &names, recording)
+		testing.expect(t, len(names) == before - 1, "expected a device that went left out")
+	}
+}
+
 @(test)
 testVoiceEngineDevicePathWithTheDiskDriver :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
 		return
 	}
-	sync.mutex_lock(&voiceDeviceTestMutex)
-	defer sync.mutex_unlock(&voiceDeviceTestMutex)
+	testHoldLock(t, &voiceDeviceTestMutex)
 	if SDL.WasInit({.AUDIO}) != {} {
 		log.warn("skipping: SDL audio is already initialised in this process")
 		return
@@ -939,8 +1017,7 @@ testVoiceEngineDeviceSinkFeedsTheEchoReference :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) || !voiceTestWebRTCAPMAvailable(t) {
 		return
 	}
-	sync.mutex_lock(&voiceDeviceTestMutex)
-	defer sync.mutex_unlock(&voiceDeviceTestMutex)
+	testHoldLock(t, &voiceDeviceTestMutex)
 	if SDL.WasInit({.AUDIO}) != {} {
 		log.warn("skipping: SDL audio is already initialised in this process")
 		return

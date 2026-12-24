@@ -22,9 +22,11 @@ import "core:strings"
 //   protocol 49) is sealed again instead (seal_refused.odin).
 // - A refusal that names no message answers something else (a fetch, an admin request, a room
 //   key envelope) and takes the older path in State_transportProtocolError.
-// - What was in flight when a connection ends is dropped, with its uploads and their file keys
-//   (State_sentMessagesReset, and State_roomChainsConnectionReset for sealed room messages): it
-//   may have been stored, and the next history page shows it.
+// - Two things leave a message open, so that nobody knows whether it is stored: the server says
+//   so (common.MESSAGE_OUTCOME_UNKNOWN_MESSAGE names the message but refuses nothing), or the
+//   connection ends before the answer, when sealed room messages move here as well
+//   (State_roomChainsConnectionReset). It stays in flight until that is known, with its uploads
+//   and their file keys, and never comes back to its draft before (sent_outcomes.odin, #329).
 //
 // The text and the files' names are wiped from memory when they are freed.
 
@@ -44,6 +46,14 @@ SentMessage :: struct {
 	files:           [dynamic]SentFile,
 	// How often a sealed direct message was sealed, this time included (seal_refused.odin).
 	seals:           int,
+	// State_newestKnownMessageID when it was sent: its own ID, if it is stored, is greater.
+	newestKnownID:   int,
+	// #329: its connection ended before the answer came, and the history is searched for it: every
+	// message of the conversation from searchedTo on was looked at (0: all of them,
+	// SENT_NOT_SEARCHED: none yet), on so many pages (sent_outcomes.odin).
+	connectionEnded: bool,
+	searchedTo:      int,
+	pages:           int,
 }
 
 SentFiles_deinit :: proc(files: ^[dynamic]SentFile) {
@@ -105,6 +115,7 @@ State_noteSentMessage :: proc(
 		content         = strings.clone(content),
 		files           = State_sentFiles(state, serverID, blobIds),
 		seals           = seals,
+		newestKnownID   = State_newestKnownMessageID(state, serverID, roomID == 0),
 	}
 	append(&state.sentMessages, sent)
 }
@@ -131,29 +142,25 @@ State_sentMessageEchoed :: proc(
 	if index := State_sentMessageIndex(state, serverID, clientMessageID); index >= 0 {
 		SentMessage_deinit(&state.sentMessages[index])
 		ordered_remove(&state.sentMessages, index)
+		State_messageOutcomeKnown(state)
 	}
 }
 
-// Drops what was in flight to serverID: its connection ended, or it was removed.
-State_sentMessagesReset :: proc(state: ^State, serverID: int) {
-	for index := len(state.sentMessages) - 1; index >= 0; index -= 1 {
-		if state.sentMessages[index].serverID == serverID {
-			for file in state.sentMessages[index].files {
-				State_forgetUploadedAttachment(state, serverID, file.blobId)
-			}
-			SentMessage_deinit(&state.sentMessages[index])
-			ordered_remove(&state.sentMessages, index)
-		}
-	}
-}
-
-// The server refused message clientMessageID with reason (borrowed).
+// The server refused message clientMessageID with reason (borrowed), or does not know yet.
 State_messageRefused :: proc(
 	state: ^State,
 	serverID: int,
 	clientMessageID: common.ClientMessageID,
 	reason: string,
 ) {
+	if reason == common.MESSAGE_OUTCOME_UNKNOWN_MESSAGE {
+		State_messageOutcomeUnknown(state, serverID, clientMessageID)
+		return
+	}
+	if reason == common.MESSAGE_ALREADY_DELETED_MESSAGE {
+		State_messageDeletedUnheard(state, serverID, clientMessageID)
+		return
+	}
 	if State_roomChainsMessageRefused(state, serverID, clientMessageID, reason) {
 		return
 	}
@@ -174,8 +181,10 @@ State_messageRefused :: proc(
 				},
 			},
 		)
-	} else if reason == common.ROOM_KEY_OUT_OF_DATE_MESSAGE {
-		// Sent again already, with the message before it that was refused for the same reason.
+	} else if reason == common.ROOM_KEY_OUT_OF_DATE_MESSAGE ||
+	   reason == common.MESSAGE_NOT_STORED_MESSAGE {
+		// Sent again already, with the message before it that was refused because of the room's
+		// key.
 		return
 	}
 	State_setChatStatus(state, reason)

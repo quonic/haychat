@@ -1457,7 +1457,7 @@ testMessageReportsFollowTheSendersPin :: proc(t: ^testing.T) {
 		e2ee, _ := State_e2eeEnsureStore(&admin, server)
 		KeyStore_setPin(
 			&e2ee.store,
-			KeyPin{userID = MESSAGE_REPORT_TEST_PEER, identityPublicKey = key},
+			KeyPin_init(MESSAGE_REPORT_TEST_PEER, key),
 		)
 		State_directKeysChanged(&admin, server)
 		signer := userID == MESSAGE_REPORT_TEST_PEER
