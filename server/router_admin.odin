@@ -481,10 +481,8 @@ MainRouterState_broadcastUserUpdated :: proc(
 	)
 }
 
-// Ends every authenticated session of userID: each gets ServerSessionEnded{kind, reason}, leaves
-// voice, stops counting as authenticated, and is disconnected; then the user is announced
-// offline once. Pending database answers for those sessions are dropped, so nothing else is sent
-// to a session after its ServerSessionEnded.
+// Ends every authenticated session of userID with ServerSessionEnded{kind, reason}
+// (MainRouterState_endSessions).
 MainRouterState_endUserSessions :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -501,23 +499,39 @@ MainRouterState_endUserSessions :: proc(
 			append(&peerIDs, peerID)
 		}
 	}
-	if len(peerIDs) == 0 {
-		return 0
-	}
+	MainRouterState_endSessions(
+		pm,
+		state,
+		userID,
+		peerIDs[:],
+		.ServerSessionEnded,
+		common.ServerSessionEndedPayload{kind = kind, reason = reason},
+	)
+	return len(peerIDs)
+}
 
+// Ends these authenticated sessions of userID: each gets the message, leaves voice, stops counting
+// as authenticated, and is disconnected; then the user is announced offline once, unless another
+// session of theirs is left. Pending database answers for those sessions are dropped, so nothing
+// else is sent to a session after its message.
+MainRouterState_endSessions :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	userID: int,
+	peerIDs: []u32,
+	messageType: common.MessageType,
+	payload: any,
+) {
+	if len(peerIDs) == 0 {
+		return
+	}
 	nickname: string
 	for peerID in peerIDs {
 		if len(nickname) == 0 {
 			session, _ := MainRouterState_getPeerSession(state, peerID)
 			nickname = strings.clone(session.clientNickname)
 		}
-		MainRouterState_sendPeerMessage(
-			pm,
-			state,
-			peerID,
-			.ServerSessionEnded,
-			common.ServerSessionEndedPayload{kind = kind, reason = reason},
-		)
+		MainRouterState_sendPeerMessage(pm, state, peerID, messageType, payload)
 		// While the session still exists and is authenticated, so the other participants keep
 		// its nickname and it is skipped.
 		MainRouterState_voiceLeave(pm, state, peerID, skipSelf = true)
@@ -531,7 +545,6 @@ MainRouterState_endUserSessions :: proc(
 	}
 	defer delete(nickname)
 	MainRouterState_noteSessionEnded(pm, state, peerIDs[0], userID, nickname)
-	return len(peerIDs)
 }
 
 MainRouterState_handleAdminUserResult :: proc(

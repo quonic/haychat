@@ -8,8 +8,8 @@ import "core:encoding/endian"
 // The account is its identity key, here called the account key. Each of its devices has an
 // Ed25519 key of its own (the first device's is the account key itself), and the account key
 // signs lists of them. There is no version number: a reader merges every valid list it has seen,
-// and a removal in any of them is final. Nothing uses this yet (package MD1); the server takes no
-// list before MD5.
+// and a removal in any of them is final. The server takes no list before MD5
+// (DEVICE_LISTS_ENABLED, server/database_devices.odin).
 //
 // Conventions are those of common/e2ee.odin: little-endian integers, fixed fields, no trailing
 // bytes, so that every list has exactly one encoding.
@@ -549,19 +549,7 @@ KnownDeviceLists_learn :: proc(
 	isNew = !KnownDeviceLists_has(known, deviceListName(hash))
 	mergeDeviceEntries(&known.devices, list.entries)
 
-	newestCount := 0
-	isNewest := true
-	for other in known.lists {
-		if !other.isNewest {
-			continue
-		}
-		newestCount += 1
-		if deviceEntriesContain(other.entries, list.entries) &&
-		   (!deviceEntriesContain(list.entries, other.entries) ||
-				   deviceListHashIsBefore(other.hash, hash)) {
-			isNewest = false
-		}
-	}
+	isNewest, newestCount := KnownDeviceLists_wouldBeNewest(known, hash, list.entries)
 	// Only the holder of the account key can make so many lists of which none contains another.
 	// What they say counts all the same.
 	if newestCount >= DEVICE_LISTS_KNOWN_MAX {
@@ -586,6 +574,52 @@ KnownDeviceLists_learn :: proc(
 	append(&known.lists, added)
 	KnownDeviceLists_prune(known)
 	return isNew, .None
+}
+
+// What a server does with a list that somebody brings (section 5.3).
+DeviceListVerdict :: enum u8 {
+	Store,
+	NothingNew,
+	// The account has DEVICE_LISTS_KNOWN_MAX lists or would have more than DEVICES_EVER_MAX
+	// devices.
+	Full,
+}
+
+// Decides about a valid list of this account, before KnownDeviceLists_learn takes it in.
+// storedCount is the number of lists that the server has of the account. One that removes an active
+// device is always stored: no limit may keep a removal out.
+KnownDeviceLists_admit :: proc(
+	known: ^KnownDeviceLists,
+	data: []u8,
+	storedCount: int,
+) -> DeviceListVerdict {
+	buffer: [DEVICES_EVER_MAX]DeviceEntry
+	list, err := decodeDeviceList(data, buffer[:])
+	if err != .None || list.accountKey != known.accountKey {
+		return .NothingNew
+	}
+	implied := [1]DeviceEntry{accountKeyDevice(known.accountKey)}
+	devices := len(known.devices) > 0 ? known.devices[:] : implied[:]
+	total := len(devices)
+	for entry in list.entries {
+		index, found := deviceEntryIndex(devices, entry.deviceKey)
+		if !found {
+			total += 1
+		} else if entry.removedAt != 0 && devices[index].removedAt == 0 {
+			return .Store
+		}
+	}
+	hash := hashDeviceList(data)
+	if KnownDeviceLists_has(known, deviceListName(hash)) {
+		return .NothingNew
+	}
+	if isNewest, _ := KnownDeviceLists_wouldBeNewest(known, hash, list.entries); !isNewest {
+		return .NothingNew
+	}
+	if total > DEVICES_EVER_MAX || storedCount >= DEVICE_LISTS_KNOWN_MAX {
+		return .Full
+	}
+	return .Store
 }
 
 // Which of the lists that a signature names are not known, to be fetched. names have to be valid
@@ -671,7 +705,9 @@ KnownDeviceLists_logList :: proc(
 // Says which lists to keep in full even when they are no longer newest: those that the account's
 // current key bundles name (section 10.5), all of them at once, in place of the earlier ones. Names
 // after the first DEVICE_LISTS_HELD_MAX different ones are ignored, and their lists contain nothing
-// for KnownDeviceLists_coverRemovals. The bundles of the devices that count never have more.
+// for KnownDeviceLists_coverRemovals. The bundles of the devices that count never have more. Pass
+// only those (activeDevices): the names of a sixth device, or of a removed one, could push out the
+// names of a device that counts, and nobody could encrypt for that one after a removal.
 //
 // When bundles and lists come together, this comes before KnownDeviceLists_learn. Otherwise a named
 // list that is no longer newest is dropped as it is learned, only its name stays, and
@@ -717,6 +753,31 @@ KnownDeviceLists_coverRemovals :: proc(
 	return true
 }
 
+// Whether no newest list contains one with these entries, and how many newest ones there are.
+@(private = "file")
+KnownDeviceLists_wouldBeNewest :: proc(
+	known: ^KnownDeviceLists,
+	hash: DeviceListHash,
+	entries: []DeviceEntry,
+) -> (
+	isNewest: bool,
+	newestCount: int,
+) {
+	isNewest = true
+	for other in known.lists {
+		if !other.isNewest {
+			continue
+		}
+		newestCount += 1
+		if deviceEntriesContain(other.entries, entries) &&
+		   (!deviceEntriesContain(entries, other.entries) ||
+				   deviceListHashIsBefore(other.hash, hash)) {
+			isNewest = false
+		}
+	}
+	return isNewest, newestCount
+}
+
 // Keeps only the names of the lists that are neither newest nor held.
 @(private = "file")
 KnownDeviceLists_prune :: proc(known: ^KnownDeviceLists) {
@@ -756,7 +817,6 @@ deviceListHashIsBefore :: proc(a, b: DeviceListHash) -> bool {
 	return bytesCompare(a[:], b[:]) < 0
 }
 
-@(private = "file")
 deviceListNamesHave :: proc(names: []DeviceListName, name: DeviceListName) -> bool {
 	for candidate in names {
 		if candidate == name {
@@ -767,7 +827,6 @@ deviceListNamesHave :: proc(names: []DeviceListName, name: DeviceListName) -> bo
 }
 
 // The device of an account without a list.
-@(private = "file")
 accountKeyDevice :: proc(accountKey: IdentityPublicKeyBytes) -> DeviceEntry {
 	return DeviceEntry{deviceKey = DevicePublicKeyBytes(accountKey)}
 }
