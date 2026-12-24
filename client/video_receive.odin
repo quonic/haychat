@@ -27,8 +27,11 @@ package client
 // numbers go on for the other viewers, and once it is wanted again the relay starts this viewer at
 // a keyframe. So both halves start over there (VideoReceiveStream_startOver): what follows that
 // keyframe counts as ever, a keyframe that did not get through as one lost frame, and nothing from
-// before it. What still arrives of a stream that is Off or Paused was on its way, perhaps half a
-// frame, and is not looked at.
+// before it: neither frames never sent nor what was still open when the relay stopped, at most one
+// repair window (VIDEO_REPAIR_DEADLINE_MS). What still arrives of a stream that is Off or Paused
+// was on its way, perhaps half a frame, and is not looked at. A pause shorter than a round trip
+// can have such a frame arrive after its end: it then looks like the first one that the relay sent,
+// and counts as a keyframe that did not get through.
 //
 // Keyframe requests (design 3): when a stream needs a keyframe because repair failed (or the
 // frame could not be used), at once and then every VIDEO_KEYFRAME_RETRY_MS while it still needs
@@ -389,7 +392,8 @@ VideoFrameTracker_init :: proc(tracker: ^VideoFrameTracker, layers: int) {
 }
 
 // The relay stopped forwarding the stream, or starts again, which it does at a keyframe (#376):
-// forgets which frames to expect. What was counted until now stays.
+// forgets which frames to expect. What was counted until now stays; what was still open is not
+// counted any more.
 VideoFrameTracker_startOver :: proc(tracker: ^VideoFrameTracker) {
 	before := tracker^
 	VideoFrameTracker_init(tracker, before.layers)
@@ -732,13 +736,14 @@ VideoReceiver_setForwarded :: proc(
 	sinceMS: i64,
 ) {
 	sync.mutex_lock(&receiver.controlMutex)
-	defer sync.mutex_unlock(&receiver.controlMutex)
 	for &config in receiver.streamConfigs[:receiver.streamCount] {
 		if config.userID == userID && config.kind == kind && config.forwardedSinceMS != sinceMS {
 			config.forwardedSinceMS = sinceMS
 			receiver.controlVersion += 1
 		}
 	}
+	sync.mutex_unlock(&receiver.controlMutex)
+	VideoInboundRing_wake(&receiver.ring)
 }
 
 // Sets what the sink of userID's stream of kind does (before or while it runs). path is copied.
@@ -1320,8 +1325,11 @@ VideoReceiver_service :: proc(
 	}
 }
 
-// Adds receiver.current to its stream, at the time it arrived.
+// Adds receiver.current to its stream, at the time it arrived. What the UI thread said while the
+// thread waited for the fragment comes first: the first one after a pause may be the whole
+// keyframe that the relay starts with, and would be dropped as one of a paused stream (#376).
 VideoReceiver_handleFragment :: proc(receiver: ^VideoReceiver) {
+	VideoReceiver_applyControl(receiver)
 	fragment := &receiver.current
 	nowMS := fragment.arrivedAtMS
 	stream := VideoReceiver_findStream(receiver, int(fragment.senderUserID), fragment.kind)

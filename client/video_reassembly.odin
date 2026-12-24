@@ -423,14 +423,14 @@ VideoReassembler_finish :: proc(assembler: ^VideoReassembler, slot: ^VideoAssemb
 
 // The relay stopped forwarding the stream, or starts again, which it does at a keyframe (#376):
 // what is unfinished will never get its rest, and no gap says anything about the network. Counts
-// nothing. What was counted before stays, and so do the measured round trip and the buffers.
+// nothing, also not what was lost of the frames it drops. What was counted before stays, and so do
+// the measured round trip, the buffers and the newest frame, which is done with like every other.
 VideoReassembler_startOver :: proc(assembler: ^VideoReassembler) {
 	for &slot in assembler.slots {
 		if slot.state != .Free {
 			VideoReassembler_empty(assembler, &slot)
 		}
 	}
-	assembler.hasNewest = false
 	assembler.patternKnown = false
 	assembler.hasSeen = {}
 }

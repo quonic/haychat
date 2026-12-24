@@ -682,6 +682,9 @@ testVideoReassemblerStartsOver :: proc(t: ^testing.T) {
 	_ = testAdd(&assembler, 1000, 20, 0, 1)
 	expectText(testResolved(&assembler, 1000), "+20", "the first frame after the pause")
 	expectText(testAsked(&assembler, 1100), "", "nothing asked for of before it")
+	// Nor after it: 20 fits the old keyframe's pattern by chance, which would miss 24 here.
+	_ = testAdd(&assembler, 1100, 25, 0, 1)
+	expectText(testResolved(&assembler, 1100), "+25", "nobody knows what is missing between them")
 
 	VideoReassembler_startOver(&assembler)
 	fragment := testVideoFragment(30, 0, 2, FULL, flags = KEYFRAME)
@@ -692,8 +695,8 @@ testVideoReassemblerStartsOver :: proc(t: ^testing.T) {
 	expectText(testResolved(&assembler, 3000), "-30+34", "the keyframe given up")
 	received, lost = VideoReassembler_takeLoss(&assembler)
 	assert(
-		received == 3 && lost == 1,
-		fmt.tprintf("expected 3 fragments and 1 lost after the pause, got %d, %d", received, lost),
+		received == 4 && lost == 1,
+		fmt.tprintf("expected 4 fragments and 1 lost after the pause, got %d, %d", received, lost),
 	)
 
 	// A pause so short that the last frame of layer 2 is recent: the layers the relay sends now are

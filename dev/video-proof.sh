@@ -450,20 +450,24 @@ got_away=$(($(json_number "$away" framesComplete) - $(json_number "$before" fram
 	fail "[3] B got $got_away of $sent_away frames while it looked at another room"
 expect_ok b video-viewing "$room"
 layers=""
-lowest=2
+low=0 # seconds in a row without the top layer
+low_longest=0
 for second in $(seq 1 8); do
 	sleep 1
 	after=$(remote_stats b "$user_a" camera)
 	layer=$(json_number "$after" layer)
 	layers+=" $layer"
-	# The first second may hold only the keyframe; the server lowers a layer after two reports.
-	((second >= 3 && layer < lowest)) && lowest=$layer
+	# The first second may hold only the keyframe; the server lowers a layer after two reports, and
+	# then for at least 5 s. One second without the top layer is a busy machine, and -1, a second
+	# in which nothing came at all, says nothing about the layer.
+	((second < 3 || layer < 0)) && continue
+	((low = layer < 2 ? low + 1 : 0, low_longest = low > low_longest ? low : low_longest, 1))
 done
 frames_lost=$(($(json_number "$after" framesLost) - $(json_number "$before" framesLost)))
 echo "    B camera after the pause: $after"
 echo "==> [video] 3. A sent $sent_away frames while B was away; B's layer each second after:" \
 	"$layers; frames counted lost: $frames_lost"
-((lowest == 2)) || fail "[3] B lost a layer for what it was not sent while it was away"
+((low_longest < 2)) || fail "[3] B lost a layer for what it was not sent while it was away"
 ((frames_lost * 10 < sent_away)) ||
 	fail "[3] B counted $frames_lost frames lost of which it was sent none"
 (($(json_number "$after" framesDecoded) > $(json_number "$away" framesDecoded) + 60)) ||
