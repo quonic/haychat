@@ -433,7 +433,7 @@ viewServerSettings :: proc(
 	adminAction: AdminSectionAction
 	storageRefresh := false
 	removalsAction := AttachmentRemovalsAction.None
-	moderationAction := ModerationLogAction.None
+	moderationAction: ModerationLogAction
 	roomLogAction: RoomLogRepairAction
 	videoAdminAction := VideoAdminAction.None
 	if view.admin.visible {
@@ -552,15 +552,8 @@ viewServerSettings :: proc(
 		delete(state.serverSettings.error)
 		state.serverSettings.error = strings.clone(removalsError)
 	}
-	moderationError := ""
-	switch moderationAction {
-	case .None:
-	case .Refresh:
-		moderationError = State_requestModerationLog(state, serverID)
-	case .LoadMore:
-		moderationError = State_requestMoreModerationLog(state, serverID)
-	}
-	if len(moderationError) > 0 {
+	if moderationError := runModerationLogAction(state, serverID, moderationAction);
+	   len(moderationError) > 0 {
 		delete(state.serverSettings.error)
 		state.serverSettings.error = strings.clone(moderationError)
 	}
@@ -1182,6 +1175,7 @@ viewAdminMembersFilter :: proc(
 		}
 	}
 	ui.label(ctx, line, view.countLabel, ctx.theme.fgMuted)
+	serverSettingsWrapped(ctx, column, view.bansCutNote, ctx.theme.fgMuted)
 	return
 }
 

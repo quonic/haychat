@@ -94,6 +94,8 @@ its log says which", and the server logs PostgreSQL's reason, without the row it
 `[Database] A statement failed: ...` line. A client that signs in is told "The server could not
 check your account because of an error in its database; its operator has to look into it" and does
 not try again by itself, and a `[Main] Could not check the account of peer ...` line follows.
+A `[Database] A statement got no answer: ...` line is the other case: the connection went while a
+statement was running, and the line about the lost connection follows.
 
 With the new session it takes the server lock before anything else, and checks that this is the
 same database at the same schema version. Then it reads again what it keeps in memory (restricted

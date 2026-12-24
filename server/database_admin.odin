@@ -309,9 +309,8 @@ databaseExecuteAdminBan :: proc(
 		return failure
 	}
 	if !databaseRoomLogCommit(conn, transaction) {
-		databaseRoomLogRollback(conn, transaction)
 		IPC__admin_user_result_deinit(result)
-		return databaseConnectionError(conn)
+		return databaseRoomLogRollbackFailed(conn, transaction)
 	}
 	return databaseSuccess(result)
 }
