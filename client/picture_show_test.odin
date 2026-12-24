@@ -774,6 +774,7 @@ testPictureRowsNeedADecoder :: proc(t: ^testing.T) {
 	defer ShowTest_destroy(&test)
 	state := &test.state
 	showTestMessage(&test, 1)
+	picturesTestReport(state, 5)
 	isPicture :: proc(state: ^State, reportID := 0) -> bool {
 		files, _, _ := State_messageFiles(state, SERVER_ID, ROOM, 0, 1)
 		cards := buildFileCardViews(state, SERVER_ID, .Room, ROOM, 1, files, reportID = reportID)

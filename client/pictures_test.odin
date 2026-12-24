@@ -45,6 +45,19 @@ picturesTestBlob :: proc(messageID, index: int) -> common.AttachmentBlobID {
 	return {0 = u8(messageID), 1 = u8(messageID >> 8), 2 = u8(index), 15 = 1}
 }
 
+// An open report with a picture of 100 bytes.
+picturesTestReport :: proc(state: ^State, reportID: int) {
+	row := MessageReportRow {
+		files = make([dynamic]MessageFile),
+	}
+	row.entry.id = reportID
+	append(
+		&row.files,
+		MessageFile{storedSize = 100, fileSize = 100, mediaType = strings.clone("image/png")},
+	)
+	append(&State_messageReports(state, SERVER_ID).lists[0].rows, row)
+}
+
 picturesTestRef :: proc(
 	messageID: int,
 	index := 0,
@@ -262,15 +275,7 @@ testPictureRules :: proc(t: ^testing.T) {
 	}
 
 	// The file of a report (#267) waits for whoever handles it, wherever it was sent.
-	row := MessageReportRow {
-		files = make([dynamic]MessageFile),
-	}
-	row.entry.id = 5
-	append(
-		&row.files,
-		MessageFile{storedSize = 100, fileSize = 100, mediaType = strings.clone("image/png")},
-	)
-	append(&State_messageReports(&state, SERVER_ID).lists[0].rows, row)
+	picturesTestReport(&state, 5)
 	for kind in common.ReadMarkerKind {
 		reported := picturesTestRef(1, 0, kind)
 		reported.reportID = 5
