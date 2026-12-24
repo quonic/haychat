@@ -108,10 +108,10 @@ the keys and sends the queued messages in the same step (`:301-304`), and
 Protocol 43 (PR #272, merged as 01748d6) replaces the full key fetch with a comparison of digests,
 but does not close this. Its own text names the case (`docs/protocol.md:894-898` there).
 
-**Tested** with a throwaway client test on that code (293f520, the last commit of the PR): Alice disconnects, Bob's encryption key is
-made again under the same identity key, Alice reconnects and writes. Her client reports the pin
-as ready, seals the message to the key Bob no longer has and sends it. Bob gets a message he
-cannot open, and nothing tells Alice.
+**Tested** with a throwaway client test on that code (293f520, the last commit of the PR): Alice
+disconnects, Bob's encryption key is made again under the same identity key, Alice reconnects and
+writes. Her client reports the pin as ready, seals the message to the key Bob no longer has and
+sends it. Bob gets a message he cannot open, and nothing tells Alice.
 
 Today this needs a contact who lost their encryption key but not their identity key, which is
 rare. With a rotation every week it would happen all the time. F0 closes it. A client that was
@@ -687,8 +687,8 @@ server accepts only version 3, and the size check of `room_key_envelope_wraps` a
 The check "this member already has the chain" compares names instead of times, except for old
 wraps, where the times still decide.
 
-**F0 alone** is useful: it closes the gap of section 1. It builds on protocol 43, which is merged, so it
-can start now, at the same time as F1.
+**F0 alone** is useful: it closes the gap of section 1. It builds on protocol 43, which is merged,
+so it can start now, at the same time as F1.
 
 ### 7.2 Chain keys (F3)
 
@@ -951,7 +951,9 @@ the loss.
 | A received chain dropped 48 hours after it arrived | 5 |
 | "Newest chain" by the last envelope instead of the first | 1 in 520 runs |
 
-The last line shows the limits of random tests. That mistake needs its own test case.
+The last line shows the limits of random tests. That mistake needs its own test case. Three of the
+rules are in this document because the model failed without them: the order of chains (D34), counting
+readers by the recipient list (section 8.1), and marks that name the server's history (6.2).
 
 **Not covered:** a server that lies, voice keys, forwards and Full history rooms, unchecked chain
 keys, a changed identity, a failed room log, two copies of an account, and backups. Those rules are
