@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Live proof of the admin actions and room types (protocol 14) with two headless clients
+# Live proof of the admin actions and room types (protocol 14) with two headless clients, and
+# two more for the moderators (step 9)
 # (docs/testing-harness.md) against a running server:
 #
 #   1. role:    A is made an admin with deploy/sql/make-admin.sql while connected: its harness
@@ -34,6 +35,13 @@ set -euo pipefail
 #               Admin invite room without joining it, renames it, changes its grants and
 #               deletes it: B, never in the room, sees admin_room_changed for each and a fresh
 #               admin_rooms without asking again.
+#   9. moderators: (protocol 46, #113) A gives B and C a role that may kick, ban, rename and
+#               manage roles. B kicks D (no roles) with a reason; its ban of D without a reason
+#               is refused, the one with a reason ends D's session, and B's admin_bans names
+#               it. B is refused against C (the same rank), A (an admin) and itself, makes a
+#               role of its own rank's permissions, cannot put another one in, moves it above
+#               its neighbour but not above its own, and gives it to D. B cannot read the
+#               moderation log; A reads all of it, newest first.
 #
 # dev/live-proof.sh --admin (and --all) runs it against its throwaway server. It needs bash,
 # coreutils, psql (for make-admin.sql through the HAYCHAT_DATABASE_* variables), and libopus
@@ -80,6 +88,39 @@ expect_event() {
 	local client=$1 pattern=$2 start=$3 why=$4 line
 	line=$(wait_for_match "$client" "$pattern" "$start") || fail "$why"
 	echo "    $client< $line"
+}
+
+# expect_refusal CLIENT MESSAGE START WHY: a protocol_error with exactly MESSAGE.
+expect_refusal() {
+	local pattern="^\\{\"event\":\"protocol_error\",\"serverID\":1,\"message\":\"$2\","
+	expect_event "$1" "$pattern" "$3" "$4"
+}
+
+# refused CLIENT MESSAGE COMMAND...: the server refuses CLIENT's command with exactly MESSAGE.
+refused() {
+	local client=$1 message=$2 start
+	shift 2
+	start=$(lines "$client")
+	expect_ok "$client" "$@"
+	expect_refusal "$client" "$message" "$start" "client $client's '$*' was not refused"
+}
+
+# save_role CLIENT PERMISSIONS NAME: CLIENT creates a role; its ID is in role_id.
+save_role() {
+	local start line
+	start=$(lines "$1")
+	expect_ok "$1" roles-save 0 "$2" "$3"
+	line=$(wait_for_match "$1" "^\\{\"event\":\"admin_result\",.*\"action\":\"role-save\"," \
+		"$start") || fail "client $1 got no admin_result for the role $3"
+	[[ "$line" =~ \"roleID\":([0-9]+)[,}] ]] || fail "the admin_result for $3 has no roleID"
+	role_id=${BASH_REMATCH[1]}
+}
+
+# user_id NICKNAME: the ID of an account A sees online.
+user_id() {
+	expect_ok a users
+	[[ "$last_result" =~ \{\"id\":([0-9]+),\"nickname\":\"$1\",\"isOnline\":true, ]] ||
+		fail "client a's users do not list $1 online"
 }
 
 # admin_sql SQL: a statement an operator runs against the server's database (as make_admin).
@@ -255,8 +296,8 @@ expect_event b '^\{"event":"protocol_error",.*"message":"Room management permiss
 	"$start_b" "client b created a room without a role"
 start_b=$(lines b)
 expect_ok b roles-save 0 manage-rooms "adm-b-role-$run_tag"
-expect_event b '^\{"event":"protocol_error",.*"message":"Admin permission required"' \
-	"$start_b" "client b saved a role without the admin role"
+expect_refusal b "You do not have permission to manage roles" "$start_b" \
+	"client b saved a role without Manage roles"
 start_a=$(lines a)
 start_b=$(lines b)
 expect_ok a roles-save 0 manage-rooms "$role_name"
@@ -434,6 +475,132 @@ expect_event b "^\\{\"event\":\"account_updated\",.*\"isAdmin\":false," "$start_
 	"client b did not stop being an admin"
 echo "==> [admin] room managers passed"
 
+echo "==> [admin] moderators: a role that kicks and bans whoever ranks below it"
+nickname_c="adm-c-$run_tag"
+nickname_d="adm-d-$run_tag"
+start_client c "$nickname_c"
+expect_connected c
+start_client d "$nickname_d"
+expect_connected d
+expect_event a "^\\{\"event\":\"presence\",.*\"nickname\":\"$nickname_d\",\"isOnline\":true\\}$" \
+	0 "client a never saw $nickname_d come online"
+user_id "$nickname_c"
+user_c=${BASH_REMATCH[1]}
+user_id "$nickname_d"
+user_d=${BASH_REMATCH[1]}
+expect_ok a status
+[[ "$last_result" =~ \"userID\":([0-9]+), ]] || fail "client a's status has no userID"
+user_a=${BASH_REMATCH[1]}
+mods_role="adm-mods-$run_tag"
+save_role a kick-members,ban-members,rename-members,manage-roles "$mods_role"
+mods=$role_id
+start_b=$(lines b)
+start_c=$(lines c)
+expect_ok a roles-assign "$user_b" "$mods"
+expect_ok a roles-assign "$user_c" "$mods"
+expect_event b '^\{"event":"account_updated",.*"permissions":\[[^]]*"ban-members"' "$start_b" \
+	"client b did not become a moderator"
+expect_event c '^\{"event":"account_updated",.*"permissions":\[[^]]*"ban-members"' "$start_c" \
+	"client c did not become a moderator"
+
+start_d=$(lines d)
+expect_ok b admin-kick "$user_d" "moderator's kick"
+kicked_pattern="^\\{\"event\":\"session_ended\",.*\"kind\":\"kicked\","
+kicked_pattern+=".*\"reason\":\"moderator's kick\","
+expect_event d "$kicked_pattern" "$start_d" "client d was not kicked by the moderator"
+reconnect_client d
+refused b "A ban needs a reason" admin-ban "$user_d"
+start_b=$(lines b)
+start_d=$(lines d)
+expect_ok b admin-ban "$user_d" "moderator's ban"
+banned_pattern="^\\{\"event\":\"session_ended\",.*\"kind\":\"banned\","
+banned_pattern+=".*\"reason\":\"moderator's ban\","
+expect_event d "$banned_pattern" "$start_d" "client d was not banned by the moderator"
+# d is told why, not by whom.
+if tail -n "+$((start_d + 1))" "$work_dir/d.out" | grep -E 'session_ended|connect_failed' |
+	grep -qF -- "$renamed_b"; then
+	fail "client d was told who banned it"
+fi
+expect_event b "^\\{\"event\":\"admin_result\",.*\"action\":\"ban\",\"userID\":$user_d," \
+	"$start_b" "client b got no admin_result for its ban"
+start_b=$(lines b)
+expect_ok b admin-bans
+ban_listed="\"userID\":$user_d,\"reason\":\"moderator's ban\",[^}]*"
+ban_listed+="\"bannedByID\":$user_b,\"bannedByName\":\"$renamed_b\""
+expect_event b "^\\{\"event\":\"admin_bans\",.*$ban_listed" "$start_b" \
+	"client b's bans do not show why and by whom d is banned"
+outranked_ban="You can only ban or unban people who rank below you"
+refused b "$outranked_ban" admin-ban "$user_c" "same rank"
+refused b "$outranked_ban" admin-ban "$user_a" "an admin"
+refused b "You can only kick people who rank below you" admin-kick "$user_c"
+refused b "You can only kick people who rank below you" admin-kick "$user_a"
+refused b "You cannot ban yourself" admin-ban "$user_b" "myself"
+refused b "Admin permission required" admin-role "$user_d" on
+start_a=$(lines a)
+expect_ok b admin-unban "$user_d" "served"
+expect_event a "^\\{\"event\":\"user_updated\",.*\"id\":$user_d,.*\"isBanned\":false," \
+	"$start_a" "client a did not see d unbanned by the moderator"
+reconnect_client d
+
+# Roles below its own: what it may put in, where it may move them, whom it may give them to.
+below_outranked="You can only manage roles that rank below your own"
+helpers_role="adm-helpers-$run_tag"
+save_role b kick-members "adm-watch-$run_tag"
+watch=$role_id
+save_role b rename-members "$helpers_role"
+helpers=$role_id
+refused b "You can only add or remove permissions that you have yourself" \
+	roles-save "$helpers" rename-members,manage-rooms "$helpers_role"
+refused b "$below_outranked" roles-save "$mods" manage-roles "$mods_role"
+refused b "$below_outranked" roles-move "$helpers" top
+start_a=$(lines a)
+expect_ok b roles-move "$helpers" "$mods"
+expect_event a "^\\{\"event\":\"role_list\",.*\"id\":$mods,.*\"id\":$helpers,.*\"id\":$watch," \
+	"$start_a" "client a did not see the new order of the roles"
+start_d=$(lines d)
+expect_ok b roles-assign "$user_d" "$helpers"
+expect_event d '^\{"event":"account_updated",.*"permissions":\["rename-members"\],' "$start_d" \
+	"client d did not get the moderator's role"
+refused b "You can only give roles that rank below your own" roles-assign "$user_d" "$mods"
+refused b "You can only change the roles of people who rank below you" \
+	roles-assign "$user_c" none
+refused b "You cannot change your own roles" roles-assign "$user_b" "$mods,$helpers"
+
+# The log: every step above that changed something, for admins only.
+refused b "Admin permission required" moderation-log
+start_a=$(lines a)
+expect_ok a moderation-log
+log_line=$(wait_for_match a '^\{"event":"moderation_log","serverID":1,"beforeID":0,' "$start_a") ||
+	fail "client a got no moderation log"
+# The newest entries, one per line as "action target reason", down to B's kick.
+logged=$(grep -oE '\{"id":[0-9]+,"action"[^}]*\}' <<<"$log_line" |
+	sed -E 's/.*"action":"([^"]*)".*"actorID":([0-9]+),.*"targetID":([0-9]+),.*"reason":"([^"]*)".*/\1 \2 \3 \4/')
+expected="set-roles $user_b $user_d 
+move-role $user_b 0 
+create-role $user_b 0 
+create-role $user_b 0 
+unban $user_b $user_d served
+ban $user_b $user_d moderator's ban
+kick $user_b $user_d moderator's kick
+set-roles $user_a $user_c 
+set-roles $user_a $user_b 
+create-role $user_a 0 "
+[[ "$(head -n 10 <<<"$logged")" == "$expected" ]] ||
+	fail "the moderation log is not what happened: $(head -n 10 <<<"$logged")"
+echo "    a< the 10 newest of $(wc -l <<<"$logged") entries are what happened"
+[[ "$log_line" == *"\"actorName\":\"$renamed_b\",\"targetID\":$user_d,\"targetName\":\"$nickname_d\""* ]] ||
+	fail "the moderation log does not name who did what to whom"
+expect_ok a roles-delete "$helpers"
+expect_ok a roles-delete "$watch"
+start_b=$(lines b)
+expect_ok a roles-delete "$mods"
+expect_event b '^\{"event":"account_updated",.*"permissions":\[\],' "$start_b" \
+	"client b stayed a moderator without the role"
+refused b "You do not have permission to kick people" admin-kick "$user_d"
+echo "==> [admin] moderators passed"
+
+stop_client d
+stop_client c
 stop_client b
 stop_client a
 echo "==> [admin] passed"

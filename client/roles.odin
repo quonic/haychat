@@ -330,6 +330,8 @@ RoleEditorForm :: struct {
 	builtin:       bool,
 	// Delete takes two clicks.
 	confirmDelete: bool,
+	// The view scrolls the role and its form into view on its next frame.
+	scrollTo:      bool,
 }
 
 RoleEditorForm_deinit :: proc(form: ^RoleEditorForm) {
@@ -364,6 +366,7 @@ State_openRoleEditor :: proc(state: ^State, serverID, roleID: int) -> bool {
 	editor.permissions = role.permissions
 	editor.builtin = role.builtin
 	editor.confirmDelete = false
+	editor.scrollTo = true
 	state.serverSettings.selectedRoleID = roleID
 	return true
 }
@@ -376,6 +379,7 @@ State_closeRoleEditor :: proc(state: ^State) {
 	editor.permissions = {}
 	editor.builtin = false
 	editor.confirmDelete = false
+	editor.scrollTo = false
 }
 
 // Ticks or clears one permission in the open form. The built-in role's are fixed, only the

@@ -141,7 +141,7 @@ rankTestControls :: proc(state: ^State, userID: int) -> string {
 			continue
 		}
 		// A control that is drawn but cannot be used always says why.
-		assert(control.enabled || len(control.reason) > 0, "expected a reason on a disabled control")
+		assert(control.enabled || len(control.reason) > 0, "expected a disabled control to say why")
 		append(
 			&labels,
 			control.enabled ? control.label : fmt.tprintf("%s-", control.label),
@@ -315,7 +315,11 @@ testBanAsksForAReason :: proc(t: ^testing.T) {
 		state := rankTestState({.KickMembers, .BanMembers})
 		defer State_deinit(&state)
 		confirm := &state.serverSettings.adminConfirm
-		testing.expect(t, State_openAdminConfirm(&state, RANK_TEST_SERVER, .Ban, RANK_TEST_LOWER), "")
+		testing.expect(
+			t,
+			State_openAdminConfirm(&state, RANK_TEST_SERVER, .Ban, RANK_TEST_LOWER),
+			"expected the confirmation",
+		)
 		view := buildServerSettingsView(&state).admin
 		testing.expectf(
 			t,
@@ -631,6 +635,13 @@ testRoleOrderMoves :: proc(t: ^testing.T) {
 		t,
 		!State_moveRole(&state, RANK_TEST_SERVER, 4, true) && adminSendBridgeTestCount == 1,
 		"expected one move at a time",
+	)
+	// What comes of it shows at the role, not above the accounts.
+	waiting := buildServerSettingsView(&state).admin
+	testing.expect(
+		t,
+		waiting.statusOnRoles && waiting.statusRoleID == 4 && waiting.statusTone == .Pending,
+		fmt.tprintf("expected the move's status by the roles, got %v", waiting.statusTone),
 	)
 	list := ClientTransportRuntimeEvent {
 		kind     = .RoleListReceived,

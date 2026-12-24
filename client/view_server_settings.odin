@@ -114,6 +114,7 @@ serverSettingsButton :: proc(
 	id: ui.ID,
 	text: string,
 	style: ServerSettingsButtonStyle,
+	disabledReason := "",
 ) -> bool {
 	width := max(
 		ui.dp(ctx, SERVER_SETTINGS_BUTTON_WIDTH),
@@ -121,6 +122,12 @@ serverSettingsButton :: proc(
 	)
 	rect := ui.cutLeft(row, width)
 	_ = ui.cutLeft(row, ui.dp(ctx, PANEL_PADDING))
+	if len(disabledReason) > 0 {
+		ui.fillRoundedRect(ctx, rect, ui.dp(ctx, ctx.theme.cornerRadius), ctx.theme.surface)
+		ui.label(ctx, rect, text, ctx.theme.fgMuted, align = .Center)
+		ui.tooltip(ctx, id, rect, disabledReason)
+		return false
+	}
 	options := ui.ButtonOptions {
 		align = .Center,
 	}
@@ -751,7 +758,7 @@ viewAdminSection :: proc(
 		ui.label(ctx, line, "Sign-up requests are waiting below.", ctx.theme.fgMuted)
 	}
 	serverSettingsWrapped(ctx, column, view.note, ctx.theme.fgMuted)
-	statusOnRow := false
+	statusOnRow := view.statusOnRoles
 	for member in view.members {
 		statusOnRow ||= member.userID == view.statusUserID
 	}
@@ -896,7 +903,15 @@ viewAdminSection :: proc(
 				action = rolesAction
 			}
 			if form.adminConfirm.scrollTo {
-				adminScrollIntoView(ctx, form, scrollID, area, rowTop, column.y)
+				adminScrollIntoView(
+					ctx,
+					form,
+					scrollID,
+					area,
+					rowTop,
+					column.y,
+					&form.adminConfirm.scrollTo,
+				)
 			}
 		}
 		if statusOnRow && member.userID == view.statusUserID {
@@ -911,7 +926,15 @@ viewAdminSection :: proc(
 			}
 			// Opened from a menu: bring the member and the confirmation into view.
 			if form.adminConfirm.scrollTo {
-				adminScrollIntoView(ctx, form, scrollID, area, rowTop, column.y)
+				adminScrollIntoView(
+					ctx,
+					form,
+					scrollID,
+					area,
+					rowTop,
+					column.y,
+					&form.adminConfirm.scrollTo,
+				)
 			}
 		}
 		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
@@ -1264,6 +1287,21 @@ viewAdminRoles :: proc(
 	gap := ui.dp(ctx, PANEL_PADDING)
 	form := &state.serverSettings
 	listID := ui.idOf("admin-role-list", serverID)
+	// Next to what the answer is about: the list may be longer than the window.
+	statusPlace: enum {
+		None,
+		List,
+		Row,
+		Form,
+	}
+	if view.statusOnRoles {
+		statusPlace = view.roleEditor.open ? .Form : .List
+		for role in view.roles {
+			if statusPlace == .List && role.roleID == view.statusRoleID {
+				statusPlace = .Row
+			}
+		}
+	}
 	{
 		header := ui.cutTop(column, rowH)
 		newControl := AdminControl{label = "New role…", enabled = true}
@@ -1277,6 +1315,9 @@ viewAdminRoles :: proc(
 		ui.label(ctx, header, "Roles", ctx.theme.fgMuted, .Bold)
 		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 		serverSettingsWrapped(ctx, column, ADMIN_ROLES_ORDER_NOTE, ctx.theme.fgMuted)
+		if statusPlace == .List {
+			viewAdminStatus(ctx, column, view)
+		}
 		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 	}
 	focused := ui.hasFocus(ctx, listID)
@@ -1285,10 +1326,26 @@ viewAdminRoles :: proc(
 			action = key
 		}
 	}
+	editor := &form.roleEditor
 	if view.roleEditor.open && view.roleEditor.roleID == 0 {
+		formTop := column.y
 		if editorAction := viewAdminRoleEditor(state, ctx, column, view.roleEditor, serverID);
 		   editorAction.kind != .None {
 			action = editorAction
+		}
+		if statusPlace == .Form {
+			viewAdminStatus(ctx, column, view)
+		}
+		if editor.scrollTo {
+			adminScrollIntoView(
+				ctx,
+				form,
+				scrollID,
+				area,
+				formTop,
+				column.y,
+				&editor.scrollTo,
+			)
 		}
 		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
 	}
@@ -1355,6 +1412,9 @@ viewAdminRoles :: proc(
 		_ = ui.cutLeft(&detailRow, inset)
 		_ = ui.cutRight(&detailRow, inset)
 		ui.wrappedLabel(ctx, detailRow, detail, ctx.theme.fgMuted)
+		if statusPlace == .Row && role.roleID == view.statusRoleID {
+			viewAdminStatus(ctx, column, view, inset)
+		}
 		// The keyboard may pick or move a role that is out of view.
 		if role.selected && focused && index != form.selectedRoleIndex {
 			form.selectedRoleIndex = index
@@ -1365,6 +1425,20 @@ viewAdminRoles :: proc(
 			if editorAction := viewAdminRoleEditor(state, ctx, column, view.roleEditor, serverID);
 			   editorAction.kind != .None {
 				action = editorAction
+			}
+			if statusPlace == .Form {
+				viewAdminStatus(ctx, column, view)
+			}
+			if editor.scrollTo {
+				adminScrollIntoView(
+					ctx,
+					form,
+					scrollID,
+					area,
+					rowTop,
+					column.y,
+					&editor.scrollTo,
+				)
 			}
 		}
 		_ = ui.cutTop(column, ui.dp(ctx, ROW_SPACING * 2))
@@ -1568,8 +1642,8 @@ viewAdminStatus :: proc(
 }
 
 // Scrolls the screen so the member row starting at rowTop (screen y) and its confirmation,
-// ending at bottom, are in view, and stops asking once they are or the area cannot scroll
-// further.
+// ending at bottom, are in view, or likewise a role and its form, and clears pending once they
+// are or the area cannot scroll further.
 @(private = "file")
 adminScrollIntoView :: proc(
 	ctx: ^ui.Context,
@@ -1577,13 +1651,19 @@ adminScrollIntoView :: proc(
 	scrollID: ui.ID,
 	area: ui.Rect,
 	rowTop, bottom: f32,
+	pending: ^bool,
 ) {
 	margin := ui.dp(ctx, PANEL_PADDING * 2)
 	if rowTop >= area.y && bottom <= area.y + area.h {
-		form.adminConfirm.scrollTo = false
+		pending^ = false
 		return
 	}
 	scroll := ui.scrollState(ctx, scrollID)
+	if bottom - area.y + scroll.offset > form.contentH {
+		// What just opened made the screen longer: how far it scrolls is known a frame later.
+		ui.requestFrame(ctx)
+		return
+	}
 	target := scroll.offset + (rowTop - area.y) - margin
 	if bottom - rowTop + margin * 2 < area.h {
 		// It fits: show it whole, as low as possible when it is below the view.
@@ -1593,7 +1673,7 @@ adminScrollIntoView :: proc(
 	}
 	target = clamp(target, 0, ui.scrollMaxOffset(form.contentH, area.h))
 	if abs(target - scroll.offset) < 1 {
-		form.adminConfirm.scrollTo = false
+		pending^ = false
 		return
 	}
 	scroll.pendingDelta = target - scroll.offset
@@ -1677,15 +1757,13 @@ viewAdminConfirm :: proc(
 	_ = ui.cutTop(&inner, labelGap * 2)
 	buttons := ui.cutTop(&inner, rowH)
 	confirmID := ui.idOf("admin-confirm", serverID, userID)
-	if len(view.missing) > 0 {
-		waiting := AdminControl{label = view.confirmLabel, reason = view.missing}
-		_ = adminButton(ctx, &buttons, confirmID, waiting)
-	} else if serverSettingsButton(
+	if serverSettingsButton(
 		ctx,
 		&buttons,
 		confirmID,
 		view.confirmLabel,
 		view.danger ? .DangerArmed : .Primary,
+		view.missing,
 	) {
 		action = {kind = .SubmitConfirm, userID = userID}
 	}

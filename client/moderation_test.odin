@@ -388,7 +388,10 @@ testModerationLogRowsSayWhatHappened :: proc(t: ^testing.T) {
 				"Permissions added: Kick people",
 			},
 			// Who: an operator in SQL, this account, and an account without a name.
-			{{action = .Kick, actorUserId = -1, targetName = "robert"}, "An operator kicked robert"},
+			{
+				{action = .Kick, actorUserId = -1, targetName = "robert"},
+				"An operator kicked robert",
+			},
 			{
 				{action = .Kick, actorUserId = MODERATION_TEST_SELF, targetName = "robert"},
 				"You kicked robert",

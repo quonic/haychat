@@ -467,10 +467,13 @@ AdminSectionView :: struct {
 	confirm:    AdminConfirmView,
 	// The last admin request on this server: waiting, the server's sentence, or the refusal.
 	// The view draws it under statusUserID's row, where the admin is looking, or above the
-	// table when that account is not listed.
+	// table when that account is not listed. What came of a role's form or move (statusOnRoles)
+	// is drawn under the open form, else under statusRoleID's row, else above the role list.
 	status:       string,
 	statusTone:   AdminStatusTone,
 	statusUserID: int,
+	statusOnRoles: bool,
+	statusRoleID: int,
 	// Protocol 25 (registration_view_model.odin): the mode picker, invites and sign-up
 	// requests, and the pending count for the badge (D18).
 	registration: RegistrationAdminView,
@@ -617,6 +620,11 @@ buildAdminSectionView :: proc(
 	request := &state.adminRequest
 	if request.serverID == serverID {
 		view.statusUserID = request.userID
+		#partial switch request.action {
+		case .SaveRole, .DeleteRole, .MoveRole:
+			view.statusOnRoles = view.showRoles
+			view.statusRoleID = request.roleID
+		}
 		switch {
 		case request.pending:
 			view.status = "Waiting for the server…"
