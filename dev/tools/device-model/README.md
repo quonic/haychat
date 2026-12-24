@@ -1,0 +1,33 @@
+# Device list model
+
+Two small models of the rules in `docs/plan/2026-12-24-multi-device.md` (#86): what several devices
+per account do when the server is hostile and works with whoever stole one of them. They are not
+part of `check.sh` or CI. They need Python 3 and nothing else.
+
+```sh
+python3 -I dev/tools/device-model/lists.py            # device lists, section 5
+python3 -I dev/tools/device-model/rooms.py            # member logs of encrypted rooms, section 8.1
+python3 -I dev/tools/device-model/lists.py 60000 150  # runs, steps: the numbers in the document
+python3 -I dev/tools/device-model/rooms.py 60000 120
+```
+
+With the default of 4000 runs each takes a few seconds, with 60,000 about 20 on 48 threads. The
+seeds are fixed, so a run can be repeated.
+
+Each program first runs the design, then the design with one rule taken away. Lines in CAPITALS are
+failures. The design must have none, and every control must have some: otherwise the model would not
+notice a missing rule. If either is not so, the program prints `UNEXPECTED` and exits with 1.
+
+| | Who takes part | What the server can do |
+| --- | --- | --- |
+| `lists.py` | One account with up to five devices whose clocks differ, two contacts | Show any signed list to anyone; drop, delay, repeat and reorder messages; use the key of every removed device |
+| `rooms.py` | Alice's devices d1, d2 (stolen) and d3; Bob, Carol, and Dave, who reads the whole log later | Let d2 add readers; write `SetDevices` late or never; show members different branches of the log; delay everything |
+
+**Not modelled:** real signatures and encodings (nothing can be signed without its key, and nothing
+is ever malformed), key bundles and their rotation, room messages in Full history rooms, several
+removals in one room, and what people do. `rooms.py` lets everybody learn a list at the moment they
+hear of it. The time between the two is `lists.py`'s subject.
+
+**For MD1.** The rules are to be played against the real procedures too: the same random events in
+an Odin test, with `common/`'s lists, merge, wrapper and member log in place of the classes here.
+Keep the controls. A rule that no test misses when it is gone is not tested.
