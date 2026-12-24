@@ -20,7 +20,7 @@ notice a missing rule. If either is not so, the program prints `UNEXPECTED` and 
 
 | | Who takes part | What the server can do |
 | --- | --- | --- |
-| `lists.py` | One account with up to five devices whose clocks differ, two contacts | Show any signed list to anyone; drop, delay, repeat and reorder messages; use the key of every removed device |
+| `lists.py` | One account with up to five devices whose clocks differ, two contacts | Show any signed list to anyone; drop, delay, repeat and reorder messages; use the key of every removed device, also to name lists that do not exist |
 | `rooms.py` | Alice's devices d1, d2 (stolen) and d3; Bob, a manager; Carol; Dave and Erin, who read the whole log later. Alice is a manager in half of the runs | Let d2 add readers and managers, take away Alice's role and leave in her name; let those readers add others and remove Alice; take Alice out itself; write `SetDevices` late or never; show members different branches of the log; delay everything |
 
 **Not modelled:** real signatures and encodings (nothing can be signed without its key, and nothing
@@ -29,6 +29,7 @@ after which the server helps a member who is no manager, Full history rooms, sev
 room, and what people do. `rooms.py` lets everybody learn a list at the moment they hear of it. The
 time between the two is `lists.py`'s subject.
 
-**For MD1.** The rules are to be played against the real procedures too: the same random events in
-an Odin test, with `common/`'s lists, merge, wrapper and member log in place of the classes here.
-Keep the controls. A rule that no test misses when it is gone is not tested.
+**Against the real code.** `common/device_model_test.odin` plays the same random events with
+`common/`'s lists, merge, wrapper and member log in place of the classes here, and it is part of
+`check.sh`. Change both together, and keep the controls. A rule that no test misses when it is gone
+is not tested.
