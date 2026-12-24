@@ -2,7 +2,6 @@ package client
 
 import "../common"
 import "core:fmt"
-import "core:slice"
 import "core:strings"
 
 // The admin's controls for accounts and rooms (plan P4): the Admin section of Server settings
@@ -211,6 +210,7 @@ State_openAdminConfirm :: proc(
 	clear(&confirm.text)
 	confirm.lockName = true
 	confirm.scrollTo = true
+	State_noteAdminMemberActed(state, serverID, userID)
 	return true
 }
 
@@ -281,6 +281,7 @@ State_adminSetRole :: proc(state: ^State, serverID, userID: int, isAdmin: bool) 
 	   controls.grant != isAdmin {
 		return false
 	}
+	State_noteAdminMemberActed(state, serverID, userID)
 	if errorMessage := State_sendAdminSetRole(state, serverID, userID, isAdmin);
 	   len(errorMessage) > 0 {
 		State_adminRequestFailed(state, serverID, .SetRole, userID, errorMessage)
@@ -295,6 +296,7 @@ State_adminUnban :: proc(state: ^State, serverID, userID: int) -> bool {
 	if !State_isServerAdmin(state, serverID) || !known || controls.banning {
 		return false
 	}
+	State_noteAdminMemberActed(state, serverID, userID)
 	if errorMessage := State_sendAdminBanUser(state, serverID, userID, false, "");
 	   len(errorMessage) > 0 {
 		State_adminRequestFailed(state, serverID, .Ban, userID, errorMessage)
@@ -351,6 +353,9 @@ AdminRoomRow :: struct {
 	roomID:      int,
 	label:       string, // "# name", in the view allocator
 	typeLabel:   string, // Static
+	// Permissions… opens the room's Permissions page: ManageRooms, or EditRoom in this room,
+	// the server's own condition (State_canEditRoom, #112).
+	canEditPermissions: bool,
 	// Protocol 15: the access mode, "Public · 4 members" or "Admin invite · not joined · 2
 	// members" (view allocator), and whether the admin is in it.
 	accessLabel: string,
@@ -394,9 +399,10 @@ AdminSectionView :: struct {
 	showRoles:      bool,
 	roles:          []AdminRoleRow,
 	roleEditor:     RoleEditorView,
-	// Every account of the server's directory, you included, by name (adminMemberLess), so a
-	// row stays where it is when its account goes offline or is banned.
-	members:    []AdminMemberRow,
+	// The accounts of the server's directory, you included, that the filter leaves, one page of
+	// them by name (#70, admin_members.odin), with the filter, the count and the page.
+	members:     []AdminMemberRow,
+	membersView: AdminMembersView,
 	rooms:      []AdminRoomRow,
 	confirm:    AdminConfirmView,
 	// The last admin request on this server: waiting, the server's sentence, or the refusal.
@@ -409,16 +415,6 @@ AdminSectionView :: struct {
 	// requests, and the pending count for the badge (D18).
 	registration: RegistrationAdminView,
 	pendingCount: int,
-}
-
-// By name (as memberLess orders equal online states), then by ID: unlike the sidebar, the
-// Admin table does not put online accounts first, so its rows do not move under the pointer.
-@(private = "file")
-adminMemberLess :: proc(a, b: common.UserSummary) -> bool {
-	a, b := a, b
-	a.isOnline = false
-	b.isOnline = false
-	return memberLess(a, b)
 }
 
 // The Admin section for serverID; visible only to an admin of it. Strings borrow from State
@@ -460,11 +456,11 @@ buildAdminSectionView :: proc(
 			assignable += 1
 		}
 	}
-	if index := State_serverDirectCacheIndex(state^, serverID); isAdmin && index >= 0 {
-		users := slice.clone(state.serverDirectCaches[index].users[:], allocator)
-		slice.sort_by(users, adminMemberLess)
+	if isAdmin {
+		users: []^common.UserSummary
+		view.membersView, users = buildAdminMembersView(state, serverID, allocator)
 		for user in users {
-			controls := adminUserControls(user, user.id == selfUserID)
+			controls := adminUserControls(user^, user.id == selfUserID)
 			label := userLabel(user.nickname, user.id, allocator)
 			if user.id == selfUserID {
 				label = fmt.aprintf("%s (you)", label, allocator = allocator)
@@ -517,6 +513,7 @@ buildAdminSectionView :: proc(
 						label = fmt.aprintf("# %s", room.name, allocator = allocator),
 						typeLabel = roomTypeLabel(roomTypeShown(room.roomType)),
 						accessLabel = label,
+						canEditPermissions = State_canEditRoom(state, serverID, room.id),
 						isMember = entry.isMember,
 					},
 				)
@@ -530,6 +527,7 @@ buildAdminSectionView :: proc(
 						label = fmt.aprintf("# %s", room.name, allocator = allocator),
 						typeLabel = roomTypeLabel(roomTypeShown(room.roomType)),
 						accessLabel = roomAccessLabel(room.access),
+						canEditPermissions = State_canEditRoom(state, serverID, room.id),
 						isMember = true,
 					},
 				)

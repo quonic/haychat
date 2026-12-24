@@ -48,6 +48,8 @@ ServerRoomCache :: struct {
 	// Rooms' grants and access roles from ServerAdminRoomPermissions (protocol 24,
 	// room_permissions.odin), for the Permissions page and a Role room's edit form.
 	roomGrants:        [dynamic]RoomGrants,
+	// What this session asked about rooms' grants and still has to hear.
+	roomGrantsWaits:   [dynamic]RoomGrantsWait,
 }
 
 State :: struct {

@@ -247,17 +247,17 @@ userLabel :: proc(nickname: string, userID: int, allocator := context.temp_alloc
 	return fmt.aprintf("User %d", userID, allocator = allocator)
 }
 
+// An ASCII letter in lower case; any other byte, also of a longer UTF-8 character, unchanged.
+@(private = "file")
+foldByte :: proc(value: u8) -> u8 {
+	return value >= 'A' && value <= 'Z' ? value + ('a' - 'A') : value
+}
+
 // ASCII case-insensitive ordering, so "bob" and "Bob" sort together without allocating.
 @(private = "file")
 lessFolded :: proc(a, b: string) -> bool {
 	for index in 0 ..< min(len(a), len(b)) {
-		ca, cb := a[index], b[index]
-		if ca >= 'A' && ca <= 'Z' {
-			ca += 'a' - 'A'
-		}
-		if cb >= 'A' && cb <= 'Z' {
-			cb += 'a' - 'A'
-		}
+		ca, cb := foldByte(a[index]), foldByte(b[index])
 		if ca != cb {
 			return ca < cb
 		}
@@ -265,11 +265,30 @@ lessFolded :: proc(a, b: string) -> bool {
 	return len(a) < len(b)
 }
 
+// Whether text contains part, comparing names as lessFolded does: ASCII letters in either
+// case, every other character exactly ("É" does not find "é"). An empty part is in every text.
+containsFolded :: proc(text, part: string) -> bool {
+	search: for start in 0 ..= len(text) - len(part) {
+		for index in 0 ..< len(part) {
+			if foldByte(text[start + index]) != foldByte(part[index]) {
+				continue search
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // Online members first, then alphabetical by nickname, then by ID for equal names.
 memberLess :: proc(a, b: common.UserSummary) -> bool {
 	if a.isOnline != b.isOnline {
 		return a.isOnline
 	}
+	return memberNameLess(a, b)
+}
+
+// By nickname, then by ID for equal names, whoever is online.
+memberNameLess :: proc(a, b: common.UserSummary) -> bool {
 	if a.nickname != b.nickname {
 		if lessFolded(a.nickname, b.nickname) {
 			return true

@@ -679,7 +679,8 @@ The Edit room form's **Permissions…** opens the room's **Permissions** page: a
 **Everyone** and one per role, each with **Send messages**, **Speak in voice**, **Manage
 members**, **Edit room**, **Attach files**, **Share camera** and **Share screen**. A member may do what the Everyone row or any of their roles allows;
 nothing takes a permission away. **Save** stores the page and everyone in the room gets the change
-at once; **Back** returns to the form.
+at once; **Back** returns to the form. **Permissions…** beside a room in
+[Server Settings → Admin](#server-settings--admin) opens the page too.
 
 - Admins hold every room permission. A role with **Manage rooms** counts as **Edit room** in every
   room, and one with **Manage room members** as **Manage members**.
@@ -689,6 +690,10 @@ at once; **Back** returns to the form.
   permission you hold (holders of Manage rooms may give Send messages, Speak in voice and Edit
   room).
 - **Manage members** in a room lets a member add and remove people there, as an admin would.
+- When another manager changes the room's permissions while the page is open, it shows theirs.
+  Changes you had not saved are dropped then, and the page says "Changed by another manager.
+  Reloaded.", so a save never replaces a change you have not seen. If you both save at the same
+  moment the later save wins; when that is yours, the page says that it replaced theirs.
 
 ### Server Settings → Admin
 
@@ -696,6 +701,15 @@ Open it from the sidebar header's gear or the server button's menu. It lists eve
 the server, you included, with an online dot, **Admin** and **Banned** badges, and **Rename…**,
 **Make admin** / **Remove admin**, **Kick…** and **Ban…** / **Unban**.
 
+- The box above the list searches by name: any part of it, letters A to Z in either case and
+  every other character exactly. The buttons below it list only the holders of one role
+  (**Admins** or a role's name) and only the banned accounts or the others. "3 of 40 accounts"
+  says how many match, and **Clear filter** lists everyone again. Closing Server settings clears
+  it too.
+- Accounts are listed 20 to a page, with **Previous** and **Next** above and below the list.
+- The account you are acting on stays in the list, also when your change means that it no longer
+  matches (removing the role of an admin under **Admins**), until you use the filter or change
+  the page.
 - What the server would refuse is greyed out, and its tooltip says why: kicking, banning or
   removing the role of yourself, kicking or banning another admin (remove their role first), and
   making a banned account an admin.
@@ -706,7 +720,8 @@ the server, you included, with an online dot, **Admin** and **Banned** badges, a
 - The server's answer, or its refusal, is shown under the account it concerns.
 
 Below the accounts, every room on the server is listed, also those you are not in (greyed, "not
-joined"), with its type, access mode and member count, **Members…**, **Edit…**, **Delete…** and
+joined"), with its type, access mode and member count, **Members…**, **Permissions…** (rooms
+whose [permissions](#room-permissions) you may change), **Edit…**, **Delete…** and
 **Create room…**. An account that is not an admin but holds a role with **Manage rooms** or
 **Manage room members** sees this room list, with the buttons its permissions allow, and one
 with **Create invites** or **Approve sign-ups** sees the parts in
@@ -802,7 +817,12 @@ Between **Roles** and the room list, the Admin section has three more parts:
 - **Sign-up requests** (accounts with **Approve sign-ups**): each waiting request with the name,
   the reason and the code it used, **Approve** and **Decline…** (an optional reason the person is
   shown). The number of waiting requests shows as a badge, "N pending", on this part and on the
-  Admin heading, and as "⚙ N" on the sidebar gear; there is no pop-up.
+  Admin heading, and as "⚙ N" on the sidebar gear; there is no pop-up. **All** beside
+  **Pending** adds the requests that were decided, newest first, each with who approved or
+  declined it, when, and the reason given for a decline ("the server" declines an approved
+  request by itself when the room of its code is gone). The server sends the newest 100 of them,
+  and the list says so when it was cut. The server drops an approved request once the account
+  exists, so of those the list keeps the ones approved while your app was running.
 
 An account made with a room code shows a **Restricted** badge in the account list, and admins
 get **Lift restriction**, which joins it to every Public room and lets it see everyone.

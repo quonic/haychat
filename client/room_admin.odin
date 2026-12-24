@@ -69,6 +69,15 @@ RoomEditor :: struct {
 	grantsEveryone: common.RoomPermissions,
 	grantsRoles:   [dynamic]common.RoomRoleGrant,
 	grantsLoaded:  bool,
+	// The grants may have changed since they were last asked for, so ask again: after the
+	// answers still to come (State_roomGrantsUnanswered), or else when Save is pressed.
+	grantsStale:   bool,
+	// They were asked for again after an error, and nothing was heard since. Once is enough.
+	grantsRetried: bool,
+	// Save was pressed before the page had heard everything: it follows the last answer.
+	grantsSaveQueued: bool,
+	// Someone else's save came before the pending one, which replaces it.
+	grantsSavedOver: bool,
 	// Members: the room's members from the last ServerRoomMembers, and the answer to the last
 	// add or removal (owned), shown above the list.
 	members:       [dynamic]int,
@@ -98,6 +107,11 @@ RoomEditor_deinit :: proc(editor: ^RoomEditor) {
 RoomEditor_setError :: proc(editor: ^RoomEditor, message: string) {
 	delete(editor.error)
 	editor.error = strings.clone(message)
+}
+
+RoomEditor_setNotice :: proc(editor: ^RoomEditor, message: string) {
+	delete(editor.notice)
+	editor.notice = strings.clone(message)
 }
 
 // One request to the server's room management. Strings are borrowed.
@@ -502,6 +516,10 @@ State_resetRoomEditor :: proc(state: ^State, mode: RoomEditorMode, serverID, roo
 	editor.grantsEveryone = {}
 	clear(&editor.grantsRoles)
 	editor.grantsLoaded = false
+	editor.grantsStale = false
+	editor.grantsRetried = false
+	editor.grantsSaveQueued = false
+	editor.grantsSavedOver = false
 	editor.pending = .None
 	editor.confirmDelete = false
 	delete(editor.error)
@@ -811,25 +829,40 @@ State_roomEditorRoomDeleted :: proc(state: ^State, serverID, roomID: int) {
 	}
 }
 
-// A protocol error on the editor's server answers its pending request, if any.
+// A protocol error on the editor's server answers its pending request, if any. The Permissions
+// page has its own rules (State_roomPermissionsProtocolError).
 State_roomEditorProtocolError :: proc(state: ^State, serverID: int, message: string) {
+	message := len(message) > 0 ? message : "The server refused the request."
+	State_roomPermissionsProtocolError(state, serverID, message)
 	editor := &state.roomEditor
-	if editor.mode == .Closed || editor.serverID != serverID || editor.pending == .None {
+	if editor.mode == .Permissions || editor.serverID != serverID || editor.pending == .None {
 		return
 	}
 	editor.pending = .None
 	editor.confirmDelete = false
-	RoomEditor_setError(editor, len(message) > 0 ? message : "The server refused the request.")
+	RoomEditor_setError(editor, message)
 }
 
 // A pending request died with the session; the form stays so the admin can try again.
 State_roomEditorConnectionReset :: proc(state: ^State, serverID: int) {
+	State_roomGrantsForgetRequests(state, serverID)
 	editor := &state.roomEditor
-	if editor.mode == .Closed || editor.serverID != serverID || editor.pending == .None {
+	if editor.mode == .Closed || editor.serverID != serverID {
 		return
 	}
+	waiting := editor.pending != .None || editor.grantsSaveQueued
 	editor.pending = .None
-	RoomEditor_setError(editor, "The connection dropped before the server answered. Try again.")
+	// The next session asks for the grants again (State_connectionEstablished).
+	editor.grantsStale = false
+	editor.grantsRetried = false
+	editor.grantsSaveQueued = false
+	editor.grantsSavedOver = false
+	if waiting {
+		RoomEditor_setError(
+			editor,
+			"The connection dropped before the server answered. Try again.",
+		)
+	}
 }
 
 // Takes ownership of room and clears the caller's copy. ServerCreateRoom goes only to the

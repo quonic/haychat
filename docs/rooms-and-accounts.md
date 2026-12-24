@@ -75,7 +75,7 @@ and [Room Permissions](#room-permissions)).
   list (for every room manager) follows other managers' changes at once: the server tells room
   managers of every room created, edited, deleted, joined or left and of every change of grants
   (`ServerAdminRoomChanged`), and the client fetches the list again; an open Permissions page
-  takes the new grants unless it has unsaved changes.
+  takes the new grants, and says so when that dropped unsaved changes.
 - **Changing the mode.** An admin may switch a room between any two modes. Switching to Public
   adds every account in the same statement (each is told it joined); switching away from Public
   keeps every member.
@@ -608,7 +608,12 @@ newest message.
   member list on the database worker, which other requests wait for.
 - The member counts in the Admin section's list of rooms leave out accounts that signed up since
   it was last fetched, until another change to the room or reopening Server settings.
-- The Admin section lists every account of the server at once, with no search or paging.
+- The Admin section's search and pages work on the list of accounts, which the server still
+  sends whole at sign-in; the Voice section of Server settings shows all of it at once.
+- The server replaces a room's permissions as a whole and does not check what they were: of two
+  managers who save at the same moment the later one wins, and its client says so.
+- An approved sign-up request is deleted when the account is made, so **All** under Sign-up
+  requests lists such approvals only in an app that was running when they were made.
 - Bans are per account. On an Open server a banned person can come back with a new key; set the
   server to Invite only or Invite + approval to stop that.
 - A few requests still tell a restricted account that another account exists by its ID (the key

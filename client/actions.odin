@@ -52,6 +52,7 @@ ServerRoomCache_deinit :: proc(cache: ^ServerRoomCache) {
 	delete(cache.roomCaches)
 	AdminRoomSummaries_deinit(&cache.adminRooms)
 	RoomGrantsList_deinit(&cache.roomGrants)
+	delete(cache.roomGrantsWaits)
 	cache^ = {}
 }
 
@@ -526,6 +527,8 @@ State_receiveRoomList :: proc(state: ^State, serverID: int, rooms: ^[dynamic]com
 	rooms^ = nil
 	cache.roomsLoaded = true
 	cache.roomsLoading = false
+	// Protocol 24: the list carries this account's room permissions.
+	State_roomEditorPermissionsLost(state, serverID)
 	for index := len(cache.roomCaches) - 1; index >= 0; index -= 1 {
 		if !ServerRoomCache_roomIsJoined(cache, cache.roomCaches[index].roomID) {
 			RoomCache_deinit(&cache.roomCaches[index])
