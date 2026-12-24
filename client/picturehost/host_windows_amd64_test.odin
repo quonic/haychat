@@ -120,9 +120,18 @@ testNoPicturesWhereSharedMemoryIsNotCounted :: proc(t: ^testing.T) {
 	}
 	_, answered := olderCounter(windows.GetCurrentProcess())
 	testing.expect(t, answered, "expected an answer from the shorter question")
-	testing.expect(t, !countsSharedMemory(olderCounter), "a number that stays 0 counts nothing")
-	testing.expect(t, countsSharedMemory(sharedMemoryOf), "expected this Windows to count")
-	expectNoPictures(t, path, .NotLockedDown, {counter = olderCounter})
+	counting := trySharedMemory(sharedMemoryOf)
+	testing.expectf(t, counting == .Counted, "expected this Windows to count, got %v", counting)
+	expectNoPictures(t, path, .SystemTooOld, {counter = olderCounter})
+	// Updates are the advice only where the age is what was found.
+	noAnswer :: proc(process: windows.HANDLE) -> (bytes: u64, answered: bool) {
+		return 0, false
+	}
+	standsStill :: proc(process: windows.HANDLE) -> (bytes: u64, answered: bool) {
+		return 1 << 20, true
+	}
+	expectNoPictures(t, path, .NotLockedDown, {counter = noAnswer})
+	expectNoPictures(t, path, .NotLockedDown, {counter = standsStill})
 }
 
 // A handle that leads out of the decoder and cannot be closed.

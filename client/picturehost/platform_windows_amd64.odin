@@ -40,10 +40,10 @@ Platform_destroy :: proc(platform: ^Platform) {
 // environment only the variable that Windows' loader wants.
 @(private)
 Program :: struct {
-	path, folder:       windows.wstring,
-	environment:        windows.wstring,
-	rules:              Rules,
-	countsSharedMemory: bool,
+	path, folder: windows.wstring,
+	environment:  windows.wstring,
+	rules:        Rules,
+	sharedMemory: SharedMemoryCounting,
 }
 
 @(private)
@@ -63,7 +63,7 @@ Program_open :: proc(program: ^Program, host: ^Host) {
 	)
 	program.rules = ALL_RULES - host.platform.leftOut
 	counter := host.platform.counter
-	program.countsSharedMemory = countsSharedMemory(counter != nil ? counter : sharedMemoryOf)
+	program.sharedMemory = trySharedMemory(counter != nil ? counter : sharedMemoryOf)
 }
 
 @(private)

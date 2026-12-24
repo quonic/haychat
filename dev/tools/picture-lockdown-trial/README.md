@@ -37,7 +37,7 @@ layers, cost, folders". In full:
 | HayChat's own picture decoder | "its check: Ready", "Shown" for all five pictures, "200 of 200 starts" |
 | Does the decoder start and decode? | `token+start`: "PNG, JPEG and GIF decoded" |
 | What still works | `token+start`: "worked 2 of 31", both about shared memory. `nothing`: "31 of 31". An attempt that is refused there too, perhaps by a virus scanner or a firewall, says nothing about the lock-down on that computer: the short list then has a "NO" with its name, which is no fault of HayChat's |
-| What Windows counts for shared memory | In the row "reserve shared memory at once", 1024 under "taken" and **1024 or a little more under "shared"**. "not counted", or a number near 0, means that a decoder could take the computer's memory without HayChat noticing. Then HayChat shows no pictures there, and its own decoder's check must say "NotLockedDown" and the log line "counting shared memory failed" |
+| What Windows counts for shared memory | In the row "reserve shared memory at once", 1024 under "taken" and **1024 or a little more under "shared"**. "not counted", or a number near 0, means that a decoder could take the computer's memory without HayChat noticing. Then HayChat shows no pictures there, and its own decoder's check must say "SystemTooOld" ("NotLockedDown" in the zip of December 2026) and the log must have a line about counting shared memory |
 | The token for nobody | `token+start`: "denied" |
 | What a start costs, From which folders? | `token+start`: a time in every table, and "PNG, JPEG and GIF decoded" for every folder |
 | The kinds of handles | Anything. HayChat's decoder keeps only the kinds in its list and closes all others; "Ready" above shows that this works with the kinds of this Windows |

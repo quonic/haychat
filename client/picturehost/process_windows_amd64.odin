@@ -358,7 +358,7 @@ Process_takesTooMuch :: proc(process: ^Process, now: time.Tick, atOnce: bool) ->
 SharedMemoryCounter :: #type proc(process: windows.HANDLE) -> (bytes: u64, answered: bool)
 
 // The number is there since Windows 10 22H2 (with the update of September 2023) and Windows 11
-// 22H2. What it is before that, countsSharedMemory finds out.
+// 22H2. What it is before that, trySharedMemory finds out.
 @(private)
 sharedMemoryOf :: proc(process: windows.HANDLE) -> (bytes: u64, answered: bool) {
 	counters: windows.PROCESS_MEMORY_COUNTERS_EX2
@@ -367,18 +367,30 @@ sharedMemoryOf :: proc(process: windows.HANDLE) -> (bytes: u64, answered: bool) 
 	return counters.SharedCommitUsage, answered
 }
 
-// Whether the watch above can see anything on this Windows. An older one probably does not refuse
-// the question: it fills in the numbers it knows, says that this worked, and the one that counts
-// here stays 0 for ever. So it is tried, with memory that the client reserves for a moment, without
-// ever looking at it.
 @(private)
-countsSharedMemory :: proc(counter: SharedMemoryCounter) -> bool {
+SharedMemoryCounting :: enum u8 {
+	// No answer, or one that says neither.
+	Unknown,
+	Counted,
+	// This Windows is older than the number.
+	NotCounted,
+}
+
+// Whether the watch above can see anything on this Windows. An older one does not refuse the
+// question (seen on 19045.2006): it fills in the numbers it knows, says that this worked, and the
+// one that counts here stays 0 for ever. So it is tried, with memory that the client reserves for a
+// moment, without ever looking at it.
+@(private)
+trySharedMemory :: proc(counter: SharedMemoryCounter) -> SharedMemoryCounting {
 	RESERVED_BYTES :: 16 << 20
 	// Another thread of the client may give some back at the same moment.
 	TRIES :: 3
 	client := windows.GetCurrentProcess()
 	for _ in 0 ..< TRIES {
-		before := counter(client) or_return
+		before, known := counter(client)
+		if !known {
+			return .Unknown
+		}
 		section := windows.CreateFileMappingW(
 			windows.INVALID_HANDLE_VALUE,
 			nil,
@@ -392,9 +404,14 @@ countsSharedMemory :: proc(counter: SharedMemoryCounter) -> bool {
 		}
 		after, answered := counter(client)
 		windows.CloseHandle(section)
-		if answered && after >= before + RESERVED_BYTES * 3 / 4 {
-			return true
+		switch {
+		case !answered:
+			return .Unknown
+		case after >= before + RESERVED_BYTES * 3 / 4:
+			return .Counted
+		case after == 0:
+			return .NotCounted
 		}
 	}
-	return false
+	return .Unknown
 }

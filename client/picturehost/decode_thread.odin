@@ -128,7 +128,12 @@ takeJob :: proc(decoding: ^Decoding) -> (job: QueuedJob, found: bool) {
 				ordered_remove(&host.queue, index)
 			}
 		}
-	case .NotOnThisSystem, .DecoderMissing, .OtherVersion, .NotLockedDown, .CheckFailed:
+	case .NotOnThisSystem,
+	     .DecoderMissing,
+	     .OtherVersion,
+	     .NotLockedDown,
+	     .SystemTooOld,
+	     .CheckFailed:
 		for waiting in host.queue {
 			pushResult(host, {id = waiting.id, outcome = .Unavailable, usage = waiting.usage})
 		}
@@ -184,6 +189,8 @@ startCheck :: proc(decoding: ^Decoding) {
 		endCheck(decoding, .DecoderMissing)
 	case .NotLockedDown:
 		endCheck(decoding, .NotLockedDown)
+	case .SystemTooOld:
+		endCheck(decoding, .SystemTooOld)
 	case .Failed:
 		endCheck(decoding, .CheckFailed)
 	}

@@ -585,8 +585,10 @@ enlarged, with the name, the size and **Save…** below.
   `haychat-picture-decoder`, that can do nothing but take the file and give back the pixels: it can
   open no files, reach no network and start nothing. If it cannot be locked down like that on your
   computer, or is missing, HayChat shows file cards, and Settings → General says why. On Windows,
-  pictures need version 22H2 or newer of Windows 10 or 11, with the updates since September 2023.
-  Older ones, such as Windows 10 LTSC 2019 and 2021, show file cards.
+  pictures need version 22H2 or newer of Windows 10 or 11, with the updates since September 2023
+  (build 19045.3448 of Windows 10; `winver` shows yours). Without them, and on older ones such as
+  Windows 10 LTSC 2019 and 2021, there are file cards, and the settings tell you to install Windows'
+  updates.
 - **What is kept.** Pictures are only in memory, up to 64 MB of files and as much of what is on
   screen, and never on your disk. After a restart they load again.
 

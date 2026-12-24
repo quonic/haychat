@@ -40,7 +40,11 @@ startLockedDown :: proc(
 	mode: picture.Mode,
 	decoderInput, decoderOutput: windows.HANDLE,
 ) -> StartFailure {
-	if !program.countsSharedMemory {
+	switch program.sharedMemory {
+	case .Counted:
+	case .NotCounted:
+		return {.SystemTooOld, "counting shared memory, which this Windows is too old for,", 0}
+	case .Unknown:
 		return {.NotLockedDown, "counting shared memory", 0}
 	}
 	attributes: Attributes

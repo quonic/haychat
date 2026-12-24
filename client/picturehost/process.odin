@@ -59,6 +59,8 @@ StartError :: enum u8 {
 	Missing,
 	// Windows: a part of the lock-down is not to be had.
 	NotLockedDown,
+	// Windows: it is older than one of them.
+	SystemTooOld,
 	Failed,
 }
 
