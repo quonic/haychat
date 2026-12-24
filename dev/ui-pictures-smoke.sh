@@ -1,0 +1,276 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Smoke test for pictures in the real window (#142, docs/plan/2026-12-24-image-previews.md
+# section 6; docs/testing-harness.md, "GUI Automation"), beside dev/ui-smoke.sh, which has the rest
+# of the window. A headless "bob" sends pictures, and alice's window runs from a generated
+# --ui-script on SDL's offscreen video driver. The picture is one of four coloured quarters, the
+# last of them transparent, and its colours are read back from the screenshots.
+#
+#   1. In #general, a Public room while anyone can sign up, bob's picture waits for alice. She goes
+#      to it with Alt+Up, opens its menu with Shift+F10, and shows it with Return. The message
+#      above it stays where it was.
+#   2. With Load pictures automatically off in Settings, those in bob's own room wait too, and she
+#      shows one with its button. With the setting on again the others come by themselves: one that
+#      ends early says that it cannot be shown, and a GIF has its label.
+#   3. bob sends one more while she looks. She removes a picture from its menu, as an admin, and
+#      bob deletes another's message: both are gone from the window.
+#
+# alice takes a screenshot (BMP) at each step, kept as those of dev/ui-smoke.sh are.
+#
+# dev/live-proof.sh --ui runs it against its throwaway server.
+#
+# Usage: dev/ui-pictures-smoke.sh [HOST:PORT]   (default 127.0.0.1:12345)
+
+repo_dir=$(cd -- "$(dirname -- "$0")/.." >/dev/null 2>&1 && pwd)
+server_address=${1:-127.0.0.1:12345}
+command_timeout_secs=30
+smoke_label=ui-pictures
+
+work_dir=$(mktemp -d -t haychat-ui-pictures.XXXXXX)
+client_bin="$work_dir/haychat-client"
+run_tag=$(date +%s%N)
+run_tag=${run_tag: -9}
+screenshot_dir=${HAYCHAT_UI_SCREENSHOT_DIR:-}
+if [[ -z "$screenshot_dir" ]]; then
+	screenshot_dir=$(mktemp -d -t haychat-ui-shots.XXXXXX)
+fi
+mkdir -p -- "$screenshot_dir"
+screenshot_dir=$(cd -- "$screenshot_dir" && pwd)
+
+declare -A client_pid=()
+declare -A client_fd=()
+gui_pid=""
+
+on_exit() {
+	local status=$? client
+	for client in "${!client_pid[@]}"; do
+		kill "${client_pid[$client]}" 2>/dev/null || true
+	done
+	[[ -z "$gui_pid" ]] || kill "$gui_pid" 2>/dev/null || true
+	if [[ $status -ne 0 ]]; then
+		print_client_output
+		echo "---- alice's window ----" >&2
+		cat "$work_dir/window.out" "$work_dir/window.err" >&2 2>/dev/null || true
+	fi
+	rm -rf -- "$work_dir"
+	exit "$status"
+}
+trap on_exit EXIT
+
+# shellcheck source=dev/harness-lib.sh
+source "$repo_dir/dev/harness-lib.sh"
+
+# json_field LINE KEY: the value of a string or number field of one JSON line.
+json_field() {
+	sed -nE "s/.*\"$2\":(\"([^\"]*)\"|([-0-9.e+]+)).*/\2\3/p" <<<"$1"
+}
+
+quarters() {
+	python3 -I "$repo_dir/dev/tools/picture-quarters.py" "$@"
+}
+
+# bob_sends ROOM FILE TEXT: bob sends FILE as it is with TEXT. Its message ends up in sent_message.
+bob_sends() {
+	local room=$1 file=$2 text=$3 start line blob
+	start=$(wc -l <"$work_dir/bob.out")
+	expect_ok bob "attach-upload $room --as-is $file"
+	line=$(wait_for_match bob '^\{"event":"attachment_done",.*"direction":"upload"' "$start") ||
+		fail "bob's upload of $file did not finish"
+	blob=$(json_field "$line" blobID)
+	expect_ok bob "send $room --attach $blob $text"
+	line=$(wait_for_match bob "^\\{\"event\":\"room_chat\",.*\"blobID\":\"$blob\"" "$start") ||
+		fail "bob's message with $file did not come back"
+	sent_message=$(json_field "$line" messageID)
+}
+
+user_id() {
+	expect_ok "$1" users >&2
+	[[ "$last_result" =~ \{\"id\":([0-9]+),\"nickname\":\"$2\", ]] || fail "$1 does not see $2"
+	printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+cd "$repo_dir"
+echo "==> [ui-pictures] building the client and the picture decoder"
+odin build client -out:"$client_bin"
+odin build picture-decoder -o:speed -out:"$work_dir/haychat-picture-decoder"
+
+quarters make 920x640 "$work_dir/quarters.png"
+quarters make 300x90 "$work_dir/small.png"
+head -c 200 "$work_dir/small.png" >"$work_dir/broken.png"
+animated="$repo_dir/client/picture/testdata/animated.gif"
+
+echo "==> [ui-pictures] alice, an admin, makes a room for bob; bob sends pictures"
+start_client bob "ui-pic-bob-$run_tag"
+expect_connected bob
+expect_ok bob wait room_list 5000
+start_client alice "ui-pic-alice-$run_tag"
+expect_connected alice
+make_admin "ui-pic-alice-$run_tag"
+reconnect_client alice
+start=$(wc -l <"$work_dir/alice.out")
+room="ui-pictures-$run_tag"
+expect_ok alice room-create "text,admin-invite" "$room"
+line=$(wait_for_match alice "^\\{\"event\":\"room_created\",.*\"name\":\"$room\"" "$start") ||
+	fail "alice's room was not created"
+room_id=$(json_field "$line" roomID)
+start=$(wc -l <"$work_dir/bob.out")
+expect_ok alice room-add "$room_id" "$(user_id alice "ui-pic-bob-$run_tag")"
+wait_for_match bob "^\\{\"event\":\"room_membership\",.*\"roomID\":$room_id,.*\"joined\":true" \
+	"$start" >/dev/null || fail "bob did not get into alice's room"
+stop_client alice
+
+public_text="public picture $run_tag"
+bob_sends 1 "$work_dir/quarters.png" "$public_text"
+public_message=$sent_message
+bob_sends "$room_id" "$work_dir/broken.png" "ends early $run_tag"
+broken_message=$sent_message
+bob_sends "$room_id" "$animated" "moves $run_tag"
+animated_message=$sent_message
+quarters_text="four quarters $run_tag"
+bob_sends "$room_id" "$work_dir/quarters.png" "$quarters_text"
+quarters_message=$sent_message
+
+script="$work_dir/pictures.uis"
+cat >"$script" <<EOF
+# Generated by dev/ui-pictures-smoke.sh for run $run_tag.
+wait-text "# general" 15000
+click "# general"
+# The picture waits for her, and the keyboard reaches what the mouse does.
+wait-id 15000 room-file-picture-waiting 1 1 $public_message 0
+hover "$public_text"
+screenshot $screenshot_dir/pictures-01-waiting.bmp
+key Alt+Up
+screenshot $screenshot_dir/pictures-02-picked.bmp
+key Shift+F10
+wait-text "Always load pictures here" 5000
+assert-text "Show picture"
+screenshot $screenshot_dir/pictures-03-menu.bmp
+key Escape
+wait-gone "Always load pictures here" 5000
+key Return
+wait-id 15000 room-file-picture 1 1 $public_message 0
+hover-id room-file-picture 1 1 $public_message 0
+screenshot $screenshot_dir/pictures-04-shown.bmp
+hover "$public_text"
+key Escape
+# Off for all, and one with its button.
+click-id rail-settings
+click-id settings-tab 0
+scroll-until "Load pictures automatically" 760 400 3 20000
+click-id settings-pictures-load
+screenshot $screenshot_dir/pictures-05-setting-off.bmp
+click-id rail-settings
+click "# $room"
+wait-id 15000 room-file-picture-waiting 1 $room_id $quarters_message 0
+wait 1000
+wait-id 1000 room-file-picture-waiting 1 $room_id $quarters_message 0
+click-id room-file-picture-show 1 $room_id $quarters_message 0
+wait-id 15000 room-file-picture 1 $room_id $quarters_message 0
+wait-id 1000 room-file-picture-waiting 1 $room_id $animated_message 0
+screenshot $screenshot_dir/pictures-06-button.bmp
+# On again: the others come by themselves.
+click-id rail-settings
+scroll-until "Load pictures automatically" 760 400 3 20000
+click-id settings-pictures-load
+click-id rail-settings
+wait-id 15000 room-file-picture 1 $room_id $animated_message 0
+wait-id 15000 room-file-picture-failed 1 $room_id $broken_message 0
+assert-text "GIF"
+assert-text "This picture could not be shown"
+hover-id room-file-picture 1 $room_id $quarters_message 0
+screenshot $screenshot_dir/pictures-07-loaded.bmp
+# One that comes while she looks.
+wait-text "later $run_tag" 30000
+wait-count 2 "GIF" 15000
+screenshot $screenshot_dir/pictures-08-live.bmp
+# Removed by her, and deleted by bob.
+right-click-id room-file-picture 1 $room_id $quarters_message 0
+wait-text "Remove attachment…" 5000
+click "Remove attachment…"
+wait-text "Reason (optional)" 5000
+click-id attachment-remove-confirm 1
+wait-text "Attachment removed by an admin" 10000
+screenshot $screenshot_dir/pictures-09-removed.bmp
+wait-text "Message deleted" 30000
+wait-count 1 "GIF" 5000
+screenshot $screenshot_dir/pictures-10-deleted.bmp
+quit
+EOF
+expected_shots=()
+while read -r command file _; do
+	[[ "$command" != screenshot ]] || expected_shots+=("$file")
+done <"$script"
+rm -f -- "${expected_shots[@]}"
+
+echo "==> [ui-pictures] starting alice's window (SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen})"
+SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen} SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-dummy} \
+	SDL_CAMERA_DRIVER=dummy timeout 240 "$client_bin" --ui-script "$script" \
+	--config-dir "$work_dir/profile-alice" --window 1280x800 \
+	>"$work_dir/window.out" 2>"$work_dir/window.err" &
+gui_pid=$!
+
+wait_for_shot() {
+	local attempt
+	for ((attempt = 0; attempt < 900; attempt++)); do
+		! grep -Fq -- "/$1.bmp\"" "$work_dir/window.out" || return 0
+		kill -0 "$gui_pid" 2>/dev/null || fail "alice's window exited before $1"
+		sleep 0.1
+	done
+	fail "alice's window never took $1"
+}
+
+wait_for_shot pictures-07-loaded
+bob_sends "$room_id" "$animated" "later $run_tag"
+wait_for_shot pictures-09-removed
+expect_ok bob msg-delete "$room_id" "$sent_message"
+
+gui_status=0
+wait "$gui_pid" || gui_status=$?
+gui_pid=""
+sed 's/^/    alice< /' "$work_dir/window.out"
+[[ $gui_status -eq 0 ]] || fail "the GUI script exited with status $gui_status"
+grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' "$work_dir/window.out" ||
+	fail "the GUI script did not report every command as done"
+
+# script_result COMMAND LINE_OF_SCRIPT_TEXT [NUMBER]: the result of the NUMBERth such script line.
+script_result() {
+	local text=$1 number=${2:-1} line
+	line=$(grep -nFx -- "$text" "$script" | sed -n "${number}p" | cut -d: -f1)
+	grep -E "^\\{\"ok\":true,\"cmd\":\"[a-z-]+\",\"line\":$line," "$work_dir/window.out"
+}
+
+# expect_quarters SHOT SCRIPT_LINE: around the point that this hover found, the middle of the
+# picture, SHOT has its colours, and gray behind the transparent quarter. The middle of a picture
+# of 460x320 points is 230 and 160 from its edge.
+expect_quarters() {
+	local shot=$1 result x y colours
+	result=$(script_result "$2")
+	x=$(json_field "$result" x)
+	y=$(json_field "$result" y)
+	x=${x%.*}
+	y=${y%.*}
+	colours=$(quarters pixels "$screenshot_dir/$shot.bmp" \
+		"$((x - 115)),$((y - 80))" "$((x + 115)),$((y - 80))" \
+		"$((x - 115)),$((y + 80))" "$((x + 115)),$((y + 80))" \
+		"$((x - 228)),$((y - 158))" "$((x + 228)),$((y + 158))")
+	echo "    $shot: $colours"
+	[[ "$colours" == "ff0000 00ff00 0000ff 757575 ff0000 757575" ]] ||
+		fail "$shot does not show the picture"
+}
+
+echo "==> [ui-pictures] the screenshots show the pictures"
+expect_quarters pictures-04-shown "hover-id room-file-picture 1 1 $public_message 0"
+expect_quarters pictures-07-loaded "hover-id room-file-picture 1 $room_id $quarters_message 0"
+before=$(json_field "$(script_result "hover \"$public_text\"" 1)" y)
+after=$(json_field "$(script_result "hover \"$public_text\"" 2)" y)
+[[ -n "$before" && "$before" == "$after" ]] ||
+	fail "the message moved from $before to $after when its picture came"
+
+echo "==> [ui-pictures] screenshots written:"
+for shot in "${expected_shots[@]}"; do
+	[[ -f "$shot" ]] || fail "$shot is missing"
+	echo "    $shot"
+done
+stop_client bob
+echo "==> [ui-pictures] passed"

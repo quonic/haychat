@@ -71,8 +71,10 @@ set -euo pipefail
 #                   deleted room's files gone after the startup sweep
 #   --pictures      only the picture proof (dev/picture-proof.sh, #142): which pictures load into
 #                   memory by themselves in a direct conversation, a Public room and an encrypted
-#                   room, four of them next to three saves while the chat's echo is measured, and
-#                   pictures that go with their file, message, room and account
+#                   room, four of them next to three saves while the chat's echo is measured,
+#                   pictures that go with their file, message, room and account, and what is
+#                   decoded: the pixels of every format, false sizes, and a file that ends the
+#                   decoder three times
 #   --edits         only the message edit proof (dev/message-edit-proof.sh, protocol 30): room
 #                   and direct message edits and deletes between three headless clients, the
 #                   edit history, refusals of someone else's message and of a forged edit, an
@@ -113,9 +115,10 @@ set -euo pipefail
 #                   #259), alone with HAYCHAT_E2EE_MEASURE_ONLY=sign-in, and a start with 100 000
 #                   cached messages (dev/message-cache-measure.sh, #85), alone with
 #                   HAYCHAT_E2EE_MEASURE_ONLY=message-cache
-#   --ui            only the GUI automation smoke test (dev/ui-smoke.sh): the real window on
-#                   SDL's offscreen video driver, driven by --ui-script; screenshots go to
-#                   HAYCHAT_UI_SCREENSHOT_DIR when it is set
+#   --ui            only the GUI automation smoke tests (dev/ui-smoke.sh, and for pictures (#142)
+#                   dev/ui-pictures-smoke.sh): the real window on SDL's offscreen video driver,
+#                   driven by --ui-script; screenshots go to HAYCHAT_UI_SCREENSHOT_DIR when it is
+#                   set
 #   --sql           only the server proofs: database-backed server tests that run the
 #                   user identity, direct message, and default room statements against this
 #                   database, the same tests with the first failing on purpose (only it may
@@ -126,9 +129,10 @@ set -euo pipefail
 # Every step runs under `timeout` (run_step below), so a hung client, proof or test binary fails
 # the run within minutes instead of using up CI's job limit. The limits are generous (several
 # times a normal run, compile included): client tests 20 minutes, the harness, admin, access,
-# key backup, message cache, edit, report, picture, registration, sign-in and database proofs 10,
-# the voice, video, GUI and attachment proofs 15, the encryption proof 20, the SQL proof 20, its
-# failing run 2, the failed startup check 1, and the video and encryption measurements 30.
+# key backup, message cache, edit, report, picture (in the window too), registration, sign-in and
+# database proofs 10, the voice, video, GUI and attachment proofs 15, the encryption proof 20, the
+# SQL proof 20, its failing run 2, the failed startup check 1, and the video and encryption
+# measurements 30.
 # HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit (for a slow machine, or a short one while
 # debugging). A step that times out prints "[live] STEP timed out after N s" and the run fails;
 # timeout signals the step's whole process group, then kills it 30 seconds later if it is still
@@ -152,6 +156,7 @@ SQL_TESTS+=,server.testRenameWhenAskedWithHiddenCharactersAgainstPostgreSQL
 SQL_TESTS+=,server.testUnknownKeysReadNoUsersAgainstPostgreSQL
 SQL_TESTS+=,server.testNameCaseIgnoresTheLocaleAgainstPostgreSQL
 SQL_TESTS+=,server.testClaimBesideALookAlikeAgainstPostgreSQL
+SQL_TESTS+=,server.testUserIdentityErrorsThatPassAgainstPostgreSQL
 SQL_TESTS+=,server.testMigrationsCreateFreshSchemaAgainstPostgreSQL
 SQL_TESTS+=,server.testMigrationsAdoptRC1SchemaAgainstPostgreSQL
 SQL_TESTS+=,server.testMigrationsAdoptProtocol7RoomsAgainstPostgreSQL
@@ -258,6 +263,8 @@ SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAnotherDatabaseAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseExecAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerWaitsForItsOwnSessionAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseReopenerKnowsItsOwnSessionsAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerReportsItsMigrationsAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerStopsASlowMigrationAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerIsNotSurprisedByAStatementItGaveUpAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerGivesATransactionUpAsAWholeAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerGivesDeviceListsUpAsAWholeAgainstPostgreSQL
@@ -600,6 +607,8 @@ fi
 if [[ "$run_ui" == true ]]; then
 	echo "==> [live] running dev/ui-smoke.sh"
 	run_step 900 "dev/ui-smoke.sh" dev/ui-smoke.sh 127.0.0.1:12345
+	echo "==> [live] running dev/ui-pictures-smoke.sh"
+	run_step 600 "dev/ui-pictures-smoke.sh" dev/ui-pictures-smoke.sh 127.0.0.1:12345
 fi
 
 # After the GUI proof, so the Admin section it scrolls through lists only the rooms the earlier
@@ -671,8 +680,8 @@ if [[ "$run_reports" == true ]]; then
 		dev/message-report-proof.sh 127.0.0.1:12345
 fi
 
-# It leaves the running server and its database alone: its own servers (UDP ports 12348 to 12350)
-# run on a PostgreSQL cluster it may stop, and on a database it creates and drops.
+# It leaves the running server and its database alone: its own servers (UDP ports 12348 to 12353)
+# run on a PostgreSQL cluster it may stop, and on databases it creates and drops.
 if [[ "$run_database" == true ]]; then
 	echo "==> [live] running dev/database-proof.sh"
 	run_step 600 "dev/database-proof.sh" env HAYCHAT_SERVER_BIN="$plain_server_bin" \

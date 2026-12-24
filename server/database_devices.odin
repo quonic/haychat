@@ -463,11 +463,9 @@ databaseExecuteUserIdentity :: proc(
 	response: common.DatabaseQueryResponse
 	if len(request.deviceLists) == 0 {
 		response, _ = databaseSignIn(conn, request, &device)
+	} else if transaction, beginOK := databaseRoomLogBegin(conn); !beginOK {
+		response = databaseConnectionError(conn)
 	} else {
-		transaction, beginOK := databaseRoomLogBegin(conn)
-		if !beginOK {
-			return databaseConnectionError(conn)
-		}
 		keep: bool
 		response, keep = databaseSignIn(conn, request, &device)
 		if !keep {
@@ -481,6 +479,8 @@ databaseExecuteUserIdentity :: proc(
 	identity, identityOK := &response.result.(common.DatabaseUserIdentityResult)
 	if !response.success || !identityOK {
 		common.DatabaseSignInDevice_deinit(&device)
+		// Clients try again by themselves then (MainRouterState_identityFailureMessage).
+		response.passing = databaseErrorIsPassing(string(databaseRefusedSQLState[:]))
 		return response
 	}
 	identity.device = device

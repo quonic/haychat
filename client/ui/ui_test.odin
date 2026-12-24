@@ -146,6 +146,7 @@ testTextEditInsertingNothingKeepsTheSelection :: proc(t: ^testing.T) {
 // An input that held several lines is one line high again when its text is cleared (sent).
 @(test)
 testTextHeightShrinksWhenTheTextIsCleared :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
 	assert(ttf.Init(), "expected SDL3_ttf to start")
 	defer ttf.Quit()
 	ctx: Context

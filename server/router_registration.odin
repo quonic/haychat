@@ -1090,7 +1090,7 @@ MainRouterState_handleRegisteringIdentityResult :: proc(
 			state,
 			peerID,
 			.Refused,
-			MainRouterState_identityFailureMessage(peerID, response),
+			MainRouterState_identityFailureMessage(state, peerID, response),
 		)
 		return
 	}

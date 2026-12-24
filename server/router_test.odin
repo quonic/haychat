@@ -12,6 +12,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/linux"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import "pg"
 
@@ -1998,6 +1999,92 @@ testWaitForDatabaseStartupAckReturnsActionableExitFailure :: proc(t: ^testing.T)
 	IPC__state_deinit()
 	ipcState.next_fd = linux.Fd(10)
 	sync.mutex_unlock(&ipcState.state_mutex)
+}
+
+// A migration may take longer than everything else at the start together (#327): the limit does
+// not run while one does, and begins again once they are committed.
+@(test)
+testWaitForDatabaseStartupAckDoesNotLimitMigrations :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	testing.set_fail_timeout(t, 60 * time.Second)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	// There is no worker: only the wait may think so, and not the shutdown, which waits for it.
+	h.pm.databaseProcess.isRunning = true
+	defer h.pm.databaseProcess.isRunning = false
+	LIMIT :: 300 * time.Millisecond
+
+	// Main must find the first message before its limit is over, so it is there already.
+	migration := DatabaseMigrationStarted {
+		version = 2,
+		name    = "slow",
+	}
+	IPC_Client_send(h.databaseFd, migration)
+	worker := thread.create_and_start_with_poly_data(h.databaseFd, proc(databaseFd: linux.Fd) {
+			time.sleep(2 * LIMIT)
+			IPC_Client_send(databaseFd, DatabaseMigrationsCommitted{})
+			IPC_Client_send(databaseFd, DatabaseStartupReady{})
+		})
+	startupErr := waitForDatabaseStartupAckWithTimeout(&h.pm, LIMIT)
+	thread.join(worker)
+	thread.destroy(worker)
+	assert(len(startupErr) == 0, fmt.tprintf("expected the server to start, got %q", startupErr))
+
+	// What follows the migrations has a limit again, and one of its own.
+	IPC_Client_send(h.databaseFd, migration)
+	IPC_Client_send(h.databaseFd, DatabaseMigrationsCommitted{})
+	start := time.tick_now()
+	startupErr = waitForDatabaseStartupAckWithTimeout(&h.pm, LIMIT)
+	defer delete(startupErr)
+	assert(
+		strings.contains(startupErr, "timed out") && time.tick_since(start) >= LIMIT,
+		fmt.tprintf("expected the limit after the migrations, got %q", startupErr),
+	)
+}
+
+// Ctrl+C ends the wait for a migration, and says what becomes of it.
+@(test)
+testWaitForDatabaseStartupAckIsInterruptedDuringAMigration :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	testing.set_fail_timeout(t, 60 * time.Second)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	// There is no worker: only the wait may think so, and not the shutdown, which waits for it.
+	h.pm.databaseProcess.isRunning = true
+	defer h.pm.databaseProcess.isRunning = false
+	mainInterruptRequested = false
+	defer mainInterruptRequested = false
+
+	IPC_Client_send(
+		h.databaseFd,
+		DatabaseMigrationStarted{version = 26, name = "message reports"},
+	)
+	interrupter := thread.create_and_start(proc() {
+			time.sleep(200 * time.Millisecond)
+			mainInterruptRequested = true
+		})
+	startupErr := waitForDatabaseStartupAckWithTimeout(&h.pm, 10 * time.Second)
+	defer delete(startupErr)
+	thread.join(interrupter)
+	thread.destroy(interrupter)
+	assert(
+		strings.contains(startupErr, "during database migration 26 (message reports)"),
+		fmt.tprintf("expected the interrupted migration named, got %q", startupErr),
+	)
+}
+
+// A slow migration is not silent, and one that takes hours does not fill the log.
+@(test)
+testDatabaseMigrationReportsGrowApart :: proc(t: ^testing.T) {
+	seconds := []int{10, 20, 40, 80, 160, 320, 620, 920}
+	reported: time.Duration
+	for expected in seconds {
+		reported = databaseMigrationNextReport(reported)
+		assert(
+			reported == time.Duration(expected) * time.Second,
+			fmt.tprintf("expected a line after %d s, got %v", expected, reported),
+		)
+	}
 }
 
 routerTestSendRoomHistoryRequest :: proc(

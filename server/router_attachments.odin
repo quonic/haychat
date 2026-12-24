@@ -4,7 +4,6 @@ import "../common"
 import "core:crypto"
 import "core:encoding/cbor"
 import "core:fmt"
-import "core:sync"
 import "core:time"
 
 // Attachment transfers in the router (protocol 26, attachments plan F1, D5-D9, D17). The router
@@ -160,9 +159,10 @@ RouterAttachmentState :: struct {
 	scanStarted:   bool,
 	// The startup scan's files while the database says which have rows. Owned.
 	scanFiles:     [dynamic]StorageFile,
-	// From the scan's start until its Known answer: the blobs the sweeper deleted the rows of
-	// meanwhile. Their files go with StorageDeleteBlobs, so the scan's guards count them
-	// neither as files nor as orphans (a startup sweep would otherwise look like a bad restore).
+	// From the scan's start until its Known answer: the blobs whose files the sweeper and the
+	// tombstone pass delete meanwhile (attachmentScanLeaveOut). Those go with StorageDeleteBlobs,
+	// so the scan's guards count them neither as files nor as orphans (a startup sweep, or files
+	// an operator removed in SQL, would otherwise look like a bad restore).
 	scanPending:   bool,
 	scanSwept:     map[common.AttachmentBlobID]bool,
 	// #132 follow-up: the guard on marking files found missing from storage removed
@@ -319,6 +319,10 @@ attachmentSend :: proc(
 	}
 }
 
+// Every request to the storage worker goes this way. It is addressed to the worker's queue, by
+// the command's type, and not to the endpoint its thread registers: the queue is there from the
+// server's start and outlives the thread. So an order waits when the thread is not up yet or is
+// being restarted, and the ones to delete files are never lost while the server runs (#337).
 attachmentStorageSend :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -326,16 +330,21 @@ attachmentStorageSend :: proc(
 	pending: AttachmentPendingStorage,
 	answered := true,
 ) {
-	requestID: u64 = 0
+	command := StorageCommand{request = request}
+	pending := pending
 	if answered {
-		requestID = MainRouterState_generateRequestID(state)
-		state.attachments.pending[requestID] = pending
+		command.requestId = MainRouterState_generateRequestID(state)
 	}
-	IPC_Server_send(
-		&pm.config.storageSocket,
-		pm.config.storageFd,
-		StorageCommand{requestId = requestID, request = request},
-	)
+	if IPC_Client_send(pm.config.mainFd, command) != nil {
+		// Not in a running server, whose own endpoint is made before any thread.
+		fmt.eprintfln("[Attachments] A storage request could not be queued: %v", pending.kind)
+		StorageRequest_deinit(request)
+		AttachmentPendingStorage_deinit(&pending)
+		return
+	}
+	if answered {
+		state.attachments.pending[command.requestId] = pending
+	}
 }
 
 attachmentDatabaseSend :: proc(
@@ -1219,11 +1228,7 @@ MainRouterState_handleAttachmentResult :: proc(
 			return
 		}
 		attachments.stats.blobsSwept += u64(len(result.blobs))
-		if attachments.scanPending {
-			for blob in result.blobs {
-				attachments.scanSwept[blob.blobId] = true
-			}
-		}
+		attachmentScanLeaveOut(attachments, result.blobs[:])
 		fmt.printfln("[Attachments] Swept %d attachment rows", len(result.blobs))
 		blobs := make([dynamic]common.DatabaseAttachmentBlob, 0, len(result.blobs))
 		append(&blobs, ..result.blobs[:])
@@ -1251,6 +1256,20 @@ MainRouterState_handleAttachmentResult :: proc(
 	}
 }
 
+// The storage worker is told to delete these blobs' files. A scan under way may have listed them
+// before, so it leaves them out.
+attachmentScanLeaveOut :: proc(
+	attachments: ^RouterAttachmentState,
+	blobs: []common.DatabaseAttachmentBlob,
+) {
+	if !attachments.scanPending {
+		return
+	}
+	for blob in blobs {
+		attachments.scanSwept[blob.blobId] = true
+	}
+}
+
 // The startup scan's guards (#131) against a wrong restore order (deploy/README.md
 // "Restoring"): with an empty attachments table it deletes nothing, and when more than this
 // share of the files it found are orphans, nothing either, unless there are at most
@@ -1266,7 +1285,7 @@ AttachmentOrphanGuard :: enum u8 {
 }
 
 // What the startup scan does with orphans among scanned files (both counts exclude the files
-// of rows the sweeper deleted meanwhile).
+// the sweeper and the tombstone pass delete meanwhile).
 attachmentOrphanGuard :: proc(
 	scanned: int,
 	orphans: int,
@@ -1950,8 +1969,9 @@ MainRouterState_attachmentsTick :: proc(
 	if state.databaseDisconnected {
 		return
 	}
-	// The storage thread registers its IPC endpoint as it starts; the scan waits for it.
-	if !attachments.scanStarted && sync.atomic_load(&pm.config.storageFd) != 0 {
+	// Before the sweep and the tombstone pass: the scan then lists their files first, and
+	// scanSwept tells them apart.
+	if !attachments.scanStarted {
 		attachments.scanStarted = true
 		attachments.scanPending = true
 		attachmentStorageSend(pm, state, StorageScan{}, AttachmentPendingStorage{kind = .Scan})

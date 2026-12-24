@@ -746,7 +746,8 @@ Running it again finds nothing more to delete.
 
 The server migrates its database at startup. It records every applied migration in the
 `schema_migrations` table, applies the missing ones in order inside one transaction, and logs
-one line per migration, for example `[Database] Applied database migration 2 (read markers)`.
+when each begins and when it is done, for example `[Database] Applied database migration 2 (read
+markers) in 41ms`, and at the end the version the schema is at.
 A database from v0.1.0-rc1, which has no `schema_migrations` yet, is adopted as version 1
 (`[Database] Adopted the existing database schema as migration 1 (baseline)`) with every
 account, room, and message kept. A start that changes nothing logs nothing extra. The new server
@@ -786,6 +787,15 @@ pg_total_relation_size('direct_messages'))` says how much they take now.
 
 4. Watch the log for the migration lines and `=== Server Running ===`. Keep the
    `haychat-storage` volume: it holds the identity key that every client has pinned.
+
+   A migration of a large database can take minutes. Nothing ends it: the server has no limit for
+   it, and `TimeoutStartSec=` in `haychat-server.container` does not count it, because systemd
+   takes the service as started once its container runs. So `systemctl status` says "active" while
+   the server still migrates, and only the log tells. Clients cannot connect until it is done. If
+   you stop the server meanwhile, PostgreSQL undoes the migrations and the next start begins again
+   ([How Long an Update
+   Takes](../docs/server-configuration.md#how-long-an-update-takes)). Should you add a health
+   check of your own, give it no action that restarts the container.
 
 ### Upgrading From a Server With the Web Admin
 

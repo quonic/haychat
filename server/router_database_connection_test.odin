@@ -26,14 +26,12 @@ connectionTestRefuse :: proc(
 	h: ^RouterTestHarness,
 	query: DatabaseQuery,
 	error := DATABASE_UNAVAILABLE_MESSAGE,
+	passing := false,
 ) {
 	IPC__database_query_request_deinit(query.request)
-	MainRouterState_handleDatabaseResult(
-		&h.pm,
-		&h.state,
-		query.request_id,
-		databaseErrorResponse(strings.clone(error)),
-	)
+	response := databaseErrorResponse(strings.clone(error))
+	response.passing = passing
+	MainRouterState_handleDatabaseResult(&h.pm, &h.state, query.request_id, response)
 }
 
 // Asks for the peer's room list as the router does once the connection is back, and answers it.
@@ -168,25 +166,31 @@ testRouterReadsEverythingAgainOnceTheDatabaseIsBack :: proc(t: ^testing.T) {
 }
 
 // A sign-in the database could not check is refused with a sentence clients retry on their own
-// (client/connection.odin) while the database is away, and with one they do not retry when
-// PostgreSQL refused the statement, which it would do again.
+// (client/connection.odin) while the database is away or PostgreSQL's error passes by itself
+// (#328), and with one they do not retry when PostgreSQL would refuse the statement again.
 @(test)
 testSignInWithoutADatabaseIsRefusedAsTemporary :: proc(t: ^testing.T) {
 	routerTestLock(t)
 	cases := []struct {
 		error, refusal: string,
+		passing:        bool,
 	} {
-		{DATABASE_UNAVAILABLE_MESSAGE, DATABASE_UNAVAILABLE_MESSAGE},
+		{DATABASE_UNAVAILABLE_MESSAGE, DATABASE_UNAVAILABLE_MESSAGE, false},
 		// The next sign-in finds the account this one may have made.
-		{DATABASE_ANSWER_LOST_MESSAGE, DATABASE_UNAVAILABLE_MESSAGE},
-		{"ERROR:  permission denied for table users\n", common.ACCOUNT_CHECK_FAILED_MESSAGE},
+		{DATABASE_ANSWER_LOST_MESSAGE, DATABASE_UNAVAILABLE_MESSAGE, false},
+		{"ERROR:  could not extend file: No space left", DATABASE_UNAVAILABLE_MESSAGE, true},
+		{
+			"ERROR:  permission denied for table users\n",
+			common.ACCOUNT_CHECK_FAILED_MESSAGE,
+			false,
+		},
 	}
 	for c in cases {
 		h := routerTestHarness_init()
 		defer routerTestHarness_deinit(&h)
 		signIn := routerTestSignIn(&h, 1, "alice")
 		defer common.TransportState_deinit(&signIn.transport)
-		connectionTestRefuse(&h, routerPollDatabaseQuery(&h), c.error)
+		connectionTestRefuse(&h, routerPollDatabaseQuery(&h), c.error, c.passing)
 		// Sealed (protocol 46, #290), or the client would not believe the sentence.
 		packet := routerTestOpenInnerPacket(&h, &signIn.transport)
 		defer delete(packet.payload)
@@ -205,6 +209,44 @@ testSignInWithoutADatabaseIsRefusedAsTemporary :: proc(t: ^testing.T) {
 		)
 		assert(routerPollDisconnect(&h).peerId == 1, "expected the session ended")
 	}
+}
+
+// Clients retry a sign-in that met an error which passes by itself, so the log has one line a
+// minute for all of them, and one for each of the others.
+@(test)
+testSignInErrorsThatPassDoNotFillTheLog :: proc(t: ^testing.T) {
+	_ = t
+	state: MainRouterState
+	defer free_all(context.temp_allocator)
+	refuse :: proc(state: ^MainRouterState, message: string, passing: bool, times := 1) -> string {
+		log, file := databaseErrorTestLogStart()
+		for _ in 0 ..< times {
+			_ = MainRouterState_identityFailureMessage(
+				state,
+				1,
+				common.DatabaseQueryResponse{message = message, passing = passing},
+			)
+		}
+		return databaseErrorTestLogEnd(log, file)
+	}
+	LINE :: "[Main] Could not check the account of peer 1: " + DATABASE_STATEMENT_FAILED_MESSAGE
+	cases := []struct {
+		message, log: string,
+		passing:      bool,
+		times:        int,
+	} {
+		{DATABASE_UNAVAILABLE_MESSAGE, "", false, 1},
+		{DATABASE_STATEMENT_FAILED_MESSAGE, LINE + "\n" + LINE, false, 2},
+		{DATABASE_STATEMENT_FAILED_MESSAGE, LINE, true, 4},
+		{DATABASE_STATEMENT_FAILED_MESSAGE, LINE, false, 1},
+	}
+	for c in cases {
+		log := refuse(&state, c.message, c.passing, c.times)
+		assert(log == c.log, fmt.tprintf("expected %q for %v, got %q", c.log, c, log))
+	}
+	state.passingSignInErrors.written = time.tick_add(time.tick_now(), -LOG_REPEATS_PAUSE)
+	log := refuse(&state, DATABASE_STATEMENT_FAILED_MESSAGE, true)
+	assert(log == LINE + " (3 more like it since the last such line)", log)
 }
 
 // The worker found that the server must not go on: the main loop ends, and the process exits

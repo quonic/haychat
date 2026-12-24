@@ -257,6 +257,8 @@ testPlaintextRoomMessagesNeedTheirSendersSignature :: proc(t: ^testing.T) {
 		fmt.tprintf("expected a message without a key hidden, got %v", settled^),
 	)
 
+	// From here on not with assertions: one that fails ends the test with the bridge's lock held,
+	// and the tests that need it wait for ever.
 	// This profile's own messages verify against its own key.
 	testApplyRoomChat(
 		&state,
@@ -266,9 +268,25 @@ testPlaintextRoomMessagesNeedTheirSendersSignature :: proc(t: ^testing.T) {
 		15,
 		"mine",
 	)
-	assert(
-		roomSignatureTestEntry(&state, 15).security.protection == .Plain,
+	mine := roomSignatureTestEntry(&state, 15)
+	testing.expect(
+		t,
+		mine.security.protection == .Plain && mine.isOwn,
 		"expected this profile's own message verified with its own key",
 	)
-	_ = t
+	testing.expect(
+		t,
+		!roomSignatureTestEntry(&state, 10).isOwn && !roomSignatureTestEntry(&state, 12).isOwn,
+		"expected nobody else's message to be this account's",
+	)
+
+	// A server that gives this account the peer's ID does not make the peer's messages its own.
+	State_serverConnection(&state, ROOM_SIGNATURE_TEST_SERVER).userID = ROOM_SIGNATURE_TEST_PEER
+	roomSignatureTestDeliver(&state, ROOM_SIGNATURE_TEST_PEER, 16, "ours", &peer.config, serverKey)
+	taken := roomSignatureTestEntry(&state, 16)
+	testing.expect(
+		t,
+		taken.security.protection == .Hidden && !roomSignatureTestEntry(&state, 10).isOwn,
+		"expected the server's word for who sent it not to be enough",
+	)
 }

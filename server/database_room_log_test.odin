@@ -1562,6 +1562,10 @@ testBanReportsLockedEncryptedRoomAgainstPostgreSQL :: proc(t: ^testing.T) {
 		),
 	)
 	ban := roomLogTestBan(conn, serverKey, alice.userID, bob.userID, true)
+	assert(
+		databaseRefusedSQLState == {},
+		"expected the lock that the ban did without forgotten, not taken for a failure's reason",
+	)
 	databaseDefaultRoomTestExec(holder, "release the room", "ROLLBACK")
 	assert(
 		ban.outcome == .Applied && ban.changed,

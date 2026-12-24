@@ -356,7 +356,8 @@ HeadlessVoiceSpeakerJSON :: struct {
 
 // voice-stats. The flat fields first, for scripts: sent (frames this engine encoded and handed to
 // the network), received (frames accepted into the jitter buffers), lost (missing at playout: fec
-// + plc + silent), fec, plc, late, and the largest jitterMS and depth over the current speakers;
+// + plc + silent - held), fec, plc, held (of plc, those that only waited for a late frame), late,
+// and the largest jitterMS and depth over the current speakers;
 // maxGapRun (the longest run of frames inside a spurt heard as neither decoded nor FEC-rebuilt),
 // playoutDelayMS and playoutDelayMaxMS (mean and largest wait of a received frame between arrival
 // and decoding), and injectedLoss (frames the HAYCHAT_TEST_FAULTS hook dropped; 0 in normal
@@ -379,6 +380,7 @@ HeadlessVoiceStatsJSON :: struct {
 	lost:              u64,
 	fec:               u64,
 	plc:               u64,
+	held:              u64,
 	late:              u64,
 	jitterMS:          f32,
 	depth:             int,
@@ -602,9 +604,10 @@ headlessVoiceStatsJSON :: proc(
 	result.running = snapshot.running
 	result.sent = snapshot.stats.framesSent
 	result.received = jitter.received
-	result.lost = jitter.fec + jitter.plc + jitter.silent
+	result.lost = jitter.fec + jitter.plc + jitter.silent - jitter.held
 	result.fec = jitter.fec
 	result.plc = jitter.plc
+	result.held = jitter.held
 	result.late = jitter.late
 	result.maxGapRun = jitter.maxGapRun
 	if snapshot.stats.playoutDelayFrames > 0 {
