@@ -52,6 +52,7 @@ ServerRoomCache_deinit :: proc(cache: ^ServerRoomCache) {
 	delete(cache.roomCaches)
 	AdminRoomSummaries_deinit(&cache.adminRooms)
 	RoomGrantsList_deinit(&cache.roomGrants)
+	delete(cache.roomGrantsWaits)
 	cache^ = {}
 }
 

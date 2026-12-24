@@ -69,11 +69,12 @@ RoomEditor :: struct {
 	grantsEveryone: common.RoomPermissions,
 	grantsRoles:   [dynamic]common.RoomRoleGrant,
 	grantsLoaded:  bool,
-	// The grants were asked for and the answer has not come (never while a save is pending);
-	// they may have changed since they were asked for or saved, so ask once more.
-	grantsLoading: bool,
+	// The grants may have changed since they were last asked for, so ask again: after the
+	// answers still to come (State_roomGrantsUnanswered), or else when Save is pressed.
 	grantsStale:   bool,
-	// Save was pressed while the grants were loading: it follows their answer.
+	// They were asked for again after an error, and nothing was heard since. Once is enough.
+	grantsRetried: bool,
+	// Save was pressed before the page had heard everything: it follows the last answer.
 	grantsSaveQueued: bool,
 	// Someone else's save came before the pending one, which replaces it.
 	grantsSavedOver: bool,
@@ -515,8 +516,8 @@ State_resetRoomEditor :: proc(state: ^State, mode: RoomEditorMode, serverID, roo
 	editor.grantsEveryone = {}
 	clear(&editor.grantsRoles)
 	editor.grantsLoaded = false
-	editor.grantsLoading = false
 	editor.grantsStale = false
+	editor.grantsRetried = false
 	editor.grantsSaveQueued = false
 	editor.grantsSavedOver = false
 	editor.pending = .None
@@ -828,35 +829,23 @@ State_roomEditorRoomDeleted :: proc(state: ^State, serverID, roomID: int) {
 	}
 }
 
-// A protocol error on the editor's server answers its pending request, if any, or the
-// Permissions page's request for the grants, on which a queued save or the whole page waits.
+// A protocol error on the editor's server answers its pending request, if any. The Permissions
+// page has its own rules (State_roomPermissionsProtocolError).
 State_roomEditorProtocolError :: proc(state: ^State, serverID: int, message: string) {
+	message := len(message) > 0 ? message : "The server refused the request."
+	State_roomPermissionsProtocolError(state, serverID, message)
 	editor := &state.roomEditor
-	if editor.mode == .Closed || editor.serverID != serverID {
+	if editor.mode == .Permissions || editor.serverID != serverID || editor.pending == .None {
 		return
 	}
-	waiting :=
-		editor.pending != .None ||
-		editor.grantsLoading && (editor.grantsSaveQueued || !editor.grantsLoaded)
 	editor.pending = .None
-	editor.grantsLoading = false
-	editor.grantsSaveQueued = false
-	editor.grantsSavedOver = false
-	if waiting {
-		editor.confirmDelete = false
-		RoomEditor_setError(
-			editor,
-			len(message) > 0 ? message : "The server refused the request.",
-		)
-	}
-	// Someone changed the grants meanwhile, and the refused save told this page nothing.
-	if editor.grantsStale {
-		State_refreshRoomEditorGrants(state, serverID)
-	}
+	editor.confirmDelete = false
+	RoomEditor_setError(editor, message)
 }
 
 // A pending request died with the session; the form stays so the admin can try again.
 State_roomEditorConnectionReset :: proc(state: ^State, serverID: int) {
+	State_roomGrantsForgetRequests(state, serverID)
 	editor := &state.roomEditor
 	if editor.mode == .Closed || editor.serverID != serverID {
 		return
@@ -864,8 +853,8 @@ State_roomEditorConnectionReset :: proc(state: ^State, serverID: int) {
 	waiting := editor.pending != .None || editor.grantsSaveQueued
 	editor.pending = .None
 	// The next session asks for the grants again (State_connectionEstablished).
-	editor.grantsLoading = false
 	editor.grantsStale = false
+	editor.grantsRetried = false
 	editor.grantsSaveQueued = false
 	editor.grantsSavedOver = false
 	if waiting {
