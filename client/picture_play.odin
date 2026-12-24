@@ -67,6 +67,7 @@ PicturePlayer :: struct {
 	pictures: int, // that have come
 	paused:   bool,
 	pausedAt: time.Tick,
+	large:    bool, // for the larger view (picture_large.odin), whose surface it changes
 	flashes:  PictureFlashes,
 	flashing: f32, // what flashed too often at its last picture, in square points
 }
@@ -178,9 +179,17 @@ State_updatePlayingPictures :: proc(state: ^State, active: bool, now: time.Tick)
 @(private = "file")
 State_startPlayer :: proc(state: ^State, load: ^PictureLoad) {
 	pictures := &state.pictures
-	if load.player != nil ||
-	   load.status != .Loaded ||
+	large := picturesIsLarge(pictures, load.ref) && pictures.large.surface.handle != nil
+	if load.player != nil {
+		if load.player.large == large {
+			return
+		}
+		picturesEndPlayer(pictures, load)
+	}
+	if load.status != .Loaded ||
 	   State_pictureStatusNow(state) != .Ready ||
+	   // The larger view comes first: its picture is on its way.
+	   (picturesIsLarge(pictures, load.ref) && State_largePictureIsWanted(state)) ||
 	   // It is being decoded for another display scale, or a player that was ended has not let go
 	   // of the file yet.
 	   picturesJobOf(pictures, load.ref) != nil {
@@ -205,17 +214,19 @@ State_startPlayer :: proc(state: ^State, load: ^PictureLoad) {
 		}
 		picturesEndPlayer(pictures, longest)
 	}
+	box := large ? pictures.large.decodedFor : load.decodedFor
 	job := picturehost.Job {
 		mode      = .Play,
 		file      = load.data,
-		boxWidth  = load.decodedFor.width,
-		boxHeight = load.decodedFor.height,
+		boxWidth  = box.width,
+		boxHeight = box.height,
 	}
 	load.player = new(PicturePlayer)
+	load.player.large = large
 	load.player.id = pictures.decoder.submit(pictures.decoder.data, job)
 	append(
 		&pictures.jobs,
-		PictureJob{id = load.player.id, ref = load.ref, box = load.decodedFor, plays = true},
+		PictureJob{id = load.player.id, ref = load.ref, box = box, plays = true},
 	)
 }
 
@@ -232,6 +243,12 @@ picturesEndPlayer :: proc(pictures: ^Pictures, load: ^PictureLoad) {
 
 // ── Its pictures ─────────────────────────────────────────────────
 
+// What the GIF's player changes: the chat's picture, or that of the larger view.
+@(private = "file")
+picturesPlayedSurface :: proc(pictures: ^Pictures, load: PictureLoad) -> PictureSurface {
+	return load.player.large ? pictures.large.surface : load.surface
+}
+
 // Takes what the decoder of a GIF sent, and its pixels with it. Returns whether the view shows
 // something else now.
 State_playerAnswered :: proc(
@@ -246,8 +263,9 @@ State_playerAnswered :: proc(
 	case .Shown:
 		// The host has checked all of this, but nothing else stands between a decoder in
 		// someone's hands and the graphics driver.
-		if result.width != load.surface.width ||
-		   result.height != load.surface.height ||
+		surface := picturesPlayedSurface(pictures, load^)
+		if result.width != surface.width ||
+		   result.height != surface.height ||
 		   len(result.pixels) != result.width * result.height * 4 ||
 		   result.delayMS < picture.ANIMATION_BEAT_MS ||
 		   player.next != nil {
@@ -308,7 +326,7 @@ State_playPictures :: proc(
 		}
 		changed = true
 		pixels := player.next
-		surface := load.surface
+		surface := picturesPlayedSurface(pictures, load)
 		if !load.mayFlash && State_picturesWouldFlash(state, &load, now) {
 			load.still = .Flashes
 			load.choice = .None
@@ -343,7 +361,7 @@ State_playPictures :: proc(
 @(private = "file")
 State_picturesWouldFlash :: proc(state: ^State, load: ^PictureLoad, now: time.Tick) -> bool {
 	player := load.player
-	surface := load.surface
+	surface := picturesPlayedSurface(&state.pictures, load^)
 	share := PictureFlashes_add(
 		&player.flashes,
 		player.next,
@@ -406,6 +424,9 @@ State_picturesKeptWait :: proc(state: ^State, now: time.Tick) -> time.Duration {
 // What the picture takes on screen, in square points.
 @(private = "file")
 State_pictureArea :: proc(state: ^State, load: PictureLoad) -> f32 {
+	if picturesIsLarge(&state.pictures, load.ref) {
+		return state.pictures.large.area
+	}
 	file, ok := State_attachmentFile(state, load.ref)
 	if !ok {
 		return 0

@@ -1,11 +1,11 @@
 # HayChat: pictures in the chat (#142) (2026-12-24)
 
 > **Status (2026-12-24).** Design for #142. Packages I1, the decoder on Linux, I3, the size in
-> the message, I4, loading, and I5, pictures in the chat, are written; what they changed or decided
-> is worked in below (for I5 in section 7, Details for package I5). The
-> maintainer's decisions are in section 13. Still open from I1: a run inside Flatpak and on an
-> older kernel (section 14). Package I0, the trial on Windows, is done: the decoder can be locked
-> down there (section 3, What the trial found).
+> the message, I4, loading, I5, pictures in the chat, I6, GIFs that play, and I7, the larger view,
+> are written; what they changed or decided is worked in below (for I5 to I7 in section 7, Details
+> for package I5, I6 and I7). The maintainer's decisions are in section 13. Still open from I1: a
+run inside Flatpak and on an > older kernel (section 14). Package I0, the trial on Windows, is done:
+the decoder can be locked > down there (section 3, What the trial found).
 > Protocol and migration numbers are placeholders: each package takes the next free number when
 > it merges.
 
@@ -1042,7 +1042,7 @@ What the plan left open, or what turned out differently:
   now none could be reached without a mouse.
 - **The switch is in Settings → General**, as decided, although a **Files** tab came in between
   with #287. It says next to it what the server learns.
-- **A click on a picture does nothing** until I7 brings the larger view.
+- **A click on a picture does nothing** in this package. I7 brings the larger view.
 - **The decoder ends when it finds that its parent is not the client that started it.** Asking the
   kernel for a signal at the client's death does not cover a client that died before the request.
 
@@ -1179,8 +1179,8 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   is removed or its message deleted, the decoder, the pictures and the texture go at once.
 - **A click pauses a GIF and lets it play**, and so does its menu, for the keyboard. That is the
   user's word and goes before the setting. **Play GIF** is always there on one that stands,
-  **Pause GIF** only under the pointer, so that it does not cover the picture. I7 has to find
-  another way to the larger view of a GIF: Enter, the menu, or a button.
+  **Pause GIF** only under the pointer, so that it does not cover the picture. So the larger view
+  of a GIF (I7) opens with Enter or from the menu.
 - **Less motion.** Until the user has chosen, the setting follows the desktop: Windows' "Animation
   effects", and on Linux the settings portal (`reduced-motion`, or GNOME's `enable-animations`). It
   is asked once, when the window opens, on a thread of its own. A desktop without either answer
@@ -1193,9 +1193,10 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   more than a quarter of the ten degrees around where someone looks. The areas of all playing GIFs
   count together. The fourth flash is never drawn: the GIF stops, says **Play flashing GIF**, and
   plays only when the user asks again. A click that only lets it play, before anyone knew that it
-  flashes, is not that. **The limits:** it compares 16 × 16 cells, so it does not see a pattern
-  finer than 29 × 20 points that changes places with itself; it assumes that nobody sits closer than
-  usual; and three flashes are allowed. The guide says so and names the setting.
+  flashes, is not that. **The limits:** it compares 32 × 32 cells (16 × 16 before I7), so it does
+  not see a pattern finer than 15 × 10 points that changes places with itself; it assumes that
+  nobody sits closer than usual; and three flashes are allowed. The guide says so and names the
+  setting.
 - **How often a GIF repeats** is not followed: it goes on for as long as it is in view. Most files
   say "for ever", and a click stops one.
 - **For I2 (Windows):** the lower priority and the limit from outside need their own means there: a
@@ -1210,6 +1211,50 @@ and a close button. The picture is drawn only below it, so it cannot imitate a H
 beside it closes. It asks for a picture that fits the whole screen, at most 3840 × 2160, which is
 33 MB, so resizing the window needs no new decoding. It is drawn in the same window, not a new
 one. Zooming and dragging are a follow-up.
+
+### Details for package I7
+
+- **What opens it.** A click on a picture that does not move, Enter on the picked file, and **Show
+  larger** in the menu. A click on a GIF pauses or plays it, as in the chat, because stopping what
+  moves has to be easy (WCAG 2.2.2), and Enter and the menu are left for it.
+- **It shows only what the chat shows**, so it needs no rule of its own: it opens for a picture that
+  is on screen, and closes in the next poll after that picture went, whatever took it, or when
+  another conversation or screen is shown. It does not load a file.
+- **Left and Right** go through the pictures of the conversation that the chat has shown and that
+  are still in memory, in the order of the chat. They load nothing. The alternative, loading as one
+  goes, would tell the server more than scrolling does, and would need the rules of section 5 again.
+- **Until its own picture is there it shows the chat's**, drawn larger. When that one has every
+  pixel already, nothing is decoded; when the decoding fails, it stays, and the bar says so. A crash
+  counts as one for the file, as in the chat.
+- **Never enlarged**, as in the chat: one pixel is at most one point.
+- **Memory:** one surface of at most 33 MB beside the 64 MB of section 6, freed when the view closes
+  or goes on. The chat's stay, so nothing has to be decoded again after it.
+- **One job for each picture at a time.** The decode thread borrows the file's bytes until it has
+  answered. So a picture that is opened again while its cancelled job is still running waits for
+  that.
+- **GIFs.** Only the one in the view plays. It goes on with the chat's pictures and begins again
+  once its own is there, because that is another process with another size. When the view closes,
+  the chat's GIFs play again.
+- **Flashing** goes by what the picture takes on screen there, so a GIF that is too small to matter
+  in the chat may stop in the larger view. There a cell of 16 × 16 would have been 119 × 63 points
+  of a window of 1920 × 1080. With 32 × 32 it is at most 60 × 32, and one picture takes a quarter of
+  a millisecond instead of 0.06. A pattern finer than that is still not seen there.
+- **Everything of HayChat is in the bar**, which is drawn over no picture and by nothing else: the
+  sender and the file name each in a place of their own that they cannot leave, then the size or
+  what the save says, and the buttons. A dialog of HayChat, such as a link's, opens over the view.
+
+**Measured** as in Details for package I6, but in a window of 1920 × 1080, one GIF, for 8 s each,
+at a load of 130 to 150:
+
+| In the larger view | Frames/s | Client, cores | Decoder, cores | Memory of client and decoder |
+| --- | --- | --- | --- | --- |
+| A picture that does not move | 0 | 0.01 | – | 174 MB |
+| A GIF of 480 × 360 | 10 | 0.26 | 0.01 | 162 and 5 MB |
+| 800 × 800 | 10 | 0.32 | 0.05 | 185 and 12 MB |
+| 1920 × 1080 | 10 | 0.53 | 0.16 | 204 and 26 MB |
+| The worst one, 2000 × 2000 | 4 | 0.17 | 0.49 | 211 and 41 MB |
+
+10 frames a second are the slow beat without a graphics card.
 
 ### The upload chip (P19)
 
@@ -1364,7 +1409,7 @@ Each package can be reviewed and merged alone.
 | **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the first half of the live proof. | Medium | Medium: changes the transfer worker |
 | **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, docs (D19), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
 | **I6** GIFs play | The shared beat, the choice of four, the processor budget, focus, the setting, less motion, flashing. | Medium | Low: measured, and much of it existed as a prototype |
-| **I7** Larger view | Section 7. | Small | Low |
+| **I7** Larger view | Section 7: the cover with HayChat's bar, one more decoding for the display, Left, Right, Esc, **Save…**, the GIF in it. | Small | Low |
 | **I8** Disk cache | Section 6. After #85's cache. | Small | Low |
 | **#287** | Section 8, metadata. Can start now. | Medium | Medium: changes what users send |
 

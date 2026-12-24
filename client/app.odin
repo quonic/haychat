@@ -509,7 +509,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		picturesWait = State_updatePicturesInView(
 			&state,
 			SDL.GetWindowFlags(window) & {.HIDDEN, .MINIMIZED, .OCCLUDED} == {},
-			state.windowFocused && !ui.modalDrawn(&ctx),
+			state.windowFocused && !viewPicturesAreCovered(&state, &ctx),
 			time.tick_now(),
 		)
 		free_all(context.temp_allocator)

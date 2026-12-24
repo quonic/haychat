@@ -113,6 +113,7 @@ Pictures :: struct {
 	surfaces:        PictureSurfaces,
 	drawn:           [dynamic]AttachmentFileRef, // by the last frame, in view or near it
 	halfInView:      [dynamic]AttachmentFileRef, // at least half of each, the lowest first
+	large:           LargePicture, // the larger view
 	motionReduced:   bool, // the desktop's setting (client/motion)
 	clicks:          u64, // on GIFs
 	playedAt:        time.Tick, // when a GIF last changed on screen
@@ -136,6 +137,7 @@ Pictures_deinit :: proc(pictures: ^Pictures) {
 		common.wipeAndDeleteBytes(&job.file)
 	}
 	clear(&pictures.jobs)
+	picturesForgetLargeSurface(pictures)
 	for &load in pictures.loads {
 		PictureLoad_deinit(pictures, &load)
 	}
@@ -313,6 +315,9 @@ State_pollPictures :: proc(state: ^State, now: time.Tick) -> bool {
 			State_dropPicture(state, index)
 			changed = true
 		}
+	}
+	if State_checkLargePicture(state) {
+		changed = true
 	}
 	if State_pictureStatusNow(state) != pictures.knownStatus {
 		pictures.knownStatus = State_pictureStatusNow(state)

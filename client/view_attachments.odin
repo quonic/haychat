@@ -239,7 +239,12 @@ viewTranscriptCardAction :: proc(
 			}
 			ref := AttachmentFileRef{serverID, kind, conversationID, messageID, index, 0}
 			if result.cardAction == ui.TRANSCRIPT_PICTURE_CLICK {
-				State_togglePicture(state, ref)
+				// A GIF stops or goes on; any other picture opens larger.
+				if row, isPicture := card.picture.?; isPicture && row.motion != .None {
+					State_togglePicture(state, ref)
+				} else {
+					State_openLargePicture(state, ref)
+				}
 				ui.requestFrame(ctx)
 				return
 			}

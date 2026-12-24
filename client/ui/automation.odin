@@ -202,7 +202,6 @@ automationText :: #force_inline proc(ctx: ^Context, r: Rect, str: string) {
 	}
 }
 
-@(private)
 automationWidget :: #force_inline proc(ctx: ^Context, id: ID, r: Rect) {
 	if ctx.automation != nil {
 		Automation_recordWidget(ctx.automation, id, r, currentClip(ctx))

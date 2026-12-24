@@ -311,7 +311,7 @@ Enter picks, and Esc or a click outside closes it (that click does nothing else)
 | Direct Messages and Members rows, sender names above messages | Send message, Mark as read (for an existing conversation with unread messages), Copy name, Verify encryption… (for someone else, see [Encryption keys](#encryption-keys)), Invite to room… (for someone else, when you may add people to a room: it lists those rooms) |
 | Voice participant in the channel list | Send message and Copy name, Invite to room… (as above), and for anyone but you **Mute for me** / **Unmute for me** and a volume slider (0 to 200 %, kept like the Voice section of Server settings) |
 | Message | Copy message, Copy selected text (with a selection in the transcript), Copy name, Quote (adds the message as `> ` lines to your draft and focuses the composer; both use the latest version of an edited message), and in rooms Send message to sender for other people's messages; for your own messages **Edit message** and **Delete message…**, and with the [Manage messages](#deleting-messages) permission **Delete message…** on other people's room messages (see [Editing and deleting messages](#editing-and-deleting-messages)). For other people's messages **Report message…** (see [Reporting a message](#reporting-a-message)); a message whose sender your client could not verify shows it greyed out as "Report message (not verified)". A deleted message offers only Copy name |
-| File or picture in a message | **Save…**, Copy file name, for admins **Remove attachment…**, and for a picture that waits for you **Show picture** |
+| File or picture in a message | **Save…**, Copy file name, for admins **Remove attachment…**, and for pictures **Show picture** when one waits for you, **Show larger** when it is there, and for a GIF **Pause GIF** or **Play GIF** |
 | Server button in the rail | Server settings, Retry now (while not connected), Copy address, Remove server… (the entry turns into "Click again to remove", with the size of the messages kept on this device; the second click removes it and them) |
 | Text fields (the composer and the Settings fields) | Cut, Copy, Paste, Select all |
 
@@ -489,9 +489,10 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
   ([Pictures](#pictures)), with the same menu.
 - **Files from the keyboard.** Alt+Up goes to the newest file or picture of the conversation, and
   pressed again to the one before it; Alt+Down goes back to a newer one. A frame shows where you
-  are, and the conversation scrolls there. Enter does what the file's button does (**Save…**,
-  **Cancel** or **Show picture**), Shift+F10 or the menu key opens its menu, and Esc leaves it.
-  Any other key leaves it too and does what it always does, so you can go on typing.
+  are, and the conversation scrolls there. Enter opens the [larger view](#pictures) of a picture,
+  and for anything else does what the file's button does (**Save…**, **Cancel** or **Show
+  picture**). Shift+F10 or the menu key opens its menu, and Esc leaves it. Any other key leaves it
+  too and does what it always does, so you can go on typing.
 - **Saving.** **Save…** opens your system's save dialog in your Downloads folder with the file's
   name, cleaned up so it is safe on every system: separators, control characters and
   `: * ? " < > |` become `_`, leading dots and trailing dots or spaces go, Windows device names
@@ -551,6 +552,19 @@ cards for now.
   HayChat it is 460 × 240 points, whatever the picture's shape.
 - **The frame.** Every picture stands in a frame on a plate, so that a picture of a chat message
   cannot pass for one. Transparent parts are gray.
+- **Larger.** Click a picture to see it over the whole window, as large as it is and the window
+  allows. A click on a GIF pauses or plays it instead, so the larger view of a GIF opens with Enter
+  (Alt+Up goes to it) or with **Show larger** in its menu; both work for every picture.
+  - The bar at the top is HayChat's own. It says who sent the picture and what it is called, and
+    has **Save…**. No picture reaches into it.
+  - Left and Right, or **‹** and **›**, go to the other pictures of the conversation, as far as you
+    have scrolled past them and they are still in memory.
+  - Of all GIFs only the one you look at plays. Space, a click on it or the button in the bar stops
+    it and lets it go on.
+  - Esc, **Close** or a click beside the picture closes the view. It closes by itself when the
+    picture is removed or its message deleted.
+  - Until the picture is there with all its detail, you see the chat's, which is less sharp. "This
+    picture could not be shown sharper" means that it stays at that; **Save…** still works.
 - **GIFs play** while at least half of them is in view and you work in HayChat's window: not in the
   background, and not while a menu or a dialog is open. At most four play at once, the lowest ones.
   - **Click a GIF** to stop it, and click again to let it go on. **Pause GIF** and **Play GIF** are
@@ -581,7 +595,8 @@ cards for now.
   open no files, reach no network and start nothing. If it cannot be locked down like that on your
   computer, or is missing, HayChat shows file cards, and Settings → General says why.
 - **What is kept.** Pictures are only in memory, up to 64 MB of files and as much of what is on
-  screen, and never on your disk. After a restart they load again.
+  screen, up to 33 MB more while you look at one larger, and never on your disk. After a restart
+  they load again.
 
 ## Voice
 

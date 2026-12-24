@@ -2391,10 +2391,14 @@ from alice's screenshots, so it also knows that the picture is the right way up 
   open and after a click on the GIF it keeps one colour, and the window draws at most 3 frames in
   1.2 s (`frame`; the text box's caret needs those). Its menu lets it go on. With **Settings →
   General → Play GIFs** off, one that bob sends stands until the setting is on again.
-- She removes a picture from its menu as an admin, and bob deletes another's message: both go from
-  the window.
+- A click shows the picture larger. Its colours are read back at twice the size, sharp where they
+  meet, so it was decoded once more; the bar above it is the same whatever the picture is; and what
+  she saves from there is the file. With Alt+Up, Return and Left she gets to the GIF, which plays
+  there and stands still, without a frame drawn, once she presses Space.
+- She removes a picture from its menu as an admin, and bob deletes the message of the one that she
+  is looking at larger: both go from the window, and the larger view closes.
 
-Its screenshots are `pictures-01-…` to `pictures-16-…`, kept like those of the smoke test. A
+Its screenshots are `pictures-01-…` to `pictures-21-…`, kept like those of the smoke test. A
 script waits for what is drawn in a picture's place by widget (server, room or peer, message,
 file index from 0; `dm-…` in direct conversations):
 
@@ -2404,14 +2408,23 @@ file index from 0; `dm-…` in direct conversations):
 | `room-file-picture-loading` | it loads, or waits for the connection |
 | `room-file-picture-failed` | there is a reason instead of a picture |
 | `room-file-picture-waiting`, with the button `room-file-picture-show` | it waits for **Show picture** |
+| `room-file-picture-larger` | beside `room-file-picture`: a picture that does not move, and a click on it opens the larger view |
 | `room-file-picture-pause` | beside `room-file-picture`: a GIF that plays, and a click on it stops it |
 | `room-file-picture-play` | beside `room-file-picture`: a GIF that stands, and a click lets it play |
 
-**Play GIF** is drawn whenever a GIF stands, **Pause GIF** only while the pointer or the keyboard is
-on it. A script's window counts as the active one, and does not ask the desktop about less motion.
-`settings-pictures-load` and `settings-pictures-play` are the switches in Settings → General. The
-menu entries are **Show picture**, **Pause GIF** or **Play GIF**, **Always load pictures here** and
-**Stop loading pictures here**. The headless client shows a GIF's first picture and plays none.
+The larger view has the same IDs in a room and in a direct conversation. `picture-large` (server,
+room or peer, message, file index) is the picture, first the chat's, and `picture-large-decoded` is
+there as well once nothing better comes. Its bar has `picture-large-older`, `picture-large-newer`
+(both only while there is one to go to), `picture-large-play`, `picture-large-save` or
+`picture-large-cancel`, and `picture-large-close`, without further numbers. The text "Close"
+is on the bar and nowhere in the chat, so `wait-gone "Close"` waits until the view is closed.
+
+In the chat, **Play GIF** is drawn whenever a GIF stands, **Pause GIF** only while the pointer or
+the keyboard is on it. A script's window counts as the active one, and does not ask the desktop
+about less motion. `settings-pictures-load` and `settings-pictures-play` are the switches in
+Settings → General. The menu entries are **Show picture**, **Pause GIF** or **Play GIF**, **Show
+larger**, **Always load pictures here** and **Stop loading pictures here**. The headless client
+shows a GIF's first picture and plays none.
 
 ## Voice Engine Loopback
 

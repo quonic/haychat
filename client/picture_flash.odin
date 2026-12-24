@@ -9,13 +9,14 @@ package client
 // A flash is a change of the brightness one way and back, by a tenth of the brightest there is or
 // more, where the darker side is not bright itself; or the same to and from a strong red. The
 // picture is looked at in PICTURE_FLASH_SIDE x PICTURE_FLASH_SIDE cells, each by the mean of some
-// of its pixels, so what one costs does not grow with the picture. A pattern that is finer than a
-// cell (at most 29 x 20 points) and changes places with itself is not seen.
+// of its pixels, so what one costs (a quarter of a millisecond) does not grow with the picture. A
+// pattern that is finer than a cell and changes places with itself is not seen: a cell is at most
+// 15 x 10 points in the chat, and 60 x 32 in the larger view in a window of 1920 x 1080.
 
 import "core:math"
 import "core:time"
 
-PICTURE_FLASH_SIDE :: 16
+PICTURE_FLASH_SIDE :: 32
 PICTURE_FLASH_CELLS :: PICTURE_FLASH_SIDE * PICTURE_FLASH_SIDE
 // Of a cell's width and height.
 PICTURE_FLASH_SAMPLES :: 8

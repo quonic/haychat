@@ -36,6 +36,8 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	defer viewVerifyDialog(state, ctx)
 	// A haychat:// link waiting for the user's answer (plan D19).
 	defer viewLinkConfirm(state, ctx)
+	// #142: the larger view of a picture, under every dialog.
+	defer viewLargePicture(state, ctx)
 	// The Voice settings section holds the device lists and the microphone test only while
 	// it is on screen.
 	voicePanelVisible :=

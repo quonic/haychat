@@ -16,7 +16,6 @@ SERVER_ID :: 1420 // as in pictures_test.odin
 @(private = "file")
 SENDER :: 60
 
-@(private = "file")
 PlayTest :: struct {
 	using show: ShowTest,
 	now:        time.Tick,
@@ -25,7 +24,6 @@ PlayTest :: struct {
 }
 
 // A room with a GIF in each message, all of them shown, not playing, and none in view yet.
-@(private = "file")
 PlayTest_init :: proc(test: ^PlayTest, messageIDs: []int, width: u16 = 460, height: u16 = 320) {
 	ShowTest_init(&test.show)
 	test.state.pictures.scale = 1
@@ -47,7 +45,6 @@ PlayTest_init :: proc(test: ^PlayTest, messageIDs: []int, width: u16 = 460, heig
 }
 
 // What the transcript drew: these messages half in view, the lowest first.
-@(private = "file")
 playTestView :: proc(test: ^PlayTest, messageIDs: []int) {
 	pictures := &test.state.pictures
 	clear(&pictures.halfInView)
@@ -67,30 +64,38 @@ playTestView :: proc(test: ^PlayTest, messageIDs: []int) {
 	State_updatePlayingPictures(&test.state, test.active, test.now)
 }
 
-@(private = "file")
 playTestLoad :: proc(test: ^PlayTest, messageID: int) -> ^PictureLoad {
 	return State_picture(&test.state, picturesTestRef(messageID))
 }
 
-// The decoder sends the message's next picture, a gray of this level.
+// What its player changes: the chat's picture, or the larger view's.
 @(private = "file")
+playTestSurface :: proc(test: ^PlayTest, messageID: int) -> PictureSurface {
+	load := playTestLoad(test, messageID)
+	isLarge := load.player != nil && load.player.large
+	return isLarge ? test.state.pictures.large.surface : load.surface
+}
+
+// The decoder sends the message's next picture, a gray of this level.
 playTestSend :: proc(
 	test: ^PlayTest,
 	messageID: int,
 	level: u8 = 100,
 	delay := 100 * time.Millisecond,
 	cost := time.Millisecond,
+	surface: Maybe(PictureSurface) = nil, // else the one that it changes
 ) {
 	load := playTestLoad(test, messageID)
-	pixels := make([]u8, load.surface.width * load.surface.height * 4)
+	surface := surface.? or_else playTestSurface(test, messageID)
+	pixels := make([]u8, surface.width * surface.height * 4)
 	slice.fill(slice.reinterpret([][4]u8, pixels), [4]u8{level, level, level, 255})
 	_ = playTestAnswer(
 		test,
 		{
 			id = load.player.id,
 			outcome = .Shown,
-			width = load.surface.width,
-			height = load.surface.height,
+			width = surface.width,
+			height = surface.height,
 			pixels = pixels,
 			delayMS = int(time.duration_milliseconds(delay)),
 			processor = cost,
@@ -98,7 +103,6 @@ playTestSend :: proc(
 	)
 }
 
-@(private = "file")
 playTestAnswer :: proc(test: ^PlayTest, result: picturehost.Result) -> bool {
 	for job, index in test.jobs {
 		if job.id == result.id {
@@ -110,7 +114,6 @@ playTestAnswer :: proc(test: ^PlayTest, result: picturehost.Result) -> bool {
 	return State_takeDecodedPictures(&test.state, test.now)
 }
 
-@(private = "file")
 playTestDraw :: proc(test: ^PlayTest, drawing := false) -> bool {
 	return State_playPictures(&test.state, drawing, test.video, test.now)
 }
@@ -120,13 +123,11 @@ playTestWait :: proc(test: ^PlayTest) -> time.Duration {
 	return State_picturesPlayWait(&test.state, test.video, test.now)
 }
 
-@(private = "file")
 playTestLevel :: proc(test: ^PlayTest, messageID: int) -> int {
-	level, ok := test.levels[playTestLoad(test, messageID).surface.handle]
+	level, ok := test.levels[playTestSurface(test, messageID).handle]
 	return ok ? int(level) : -1
 }
 
-@(private = "file")
 playTestExpectMotion :: proc(
 	test: ^PlayTest,
 	messageID: int,
@@ -138,7 +139,6 @@ playTestExpectMotion :: proc(
 }
 
 // Which messages' GIFs have a player that is not paused.
-@(private = "file")
 playTestExpectPlaying :: proc(test: ^PlayTest, messageIDs: []int, loc := #caller_location) {
 	playing := make([dynamic]int, context.temp_allocator)
 	for load in test.state.pictures.loads {
@@ -359,7 +359,7 @@ testAGIFsMenu :: proc(t: ^testing.T) {
 	PlayTest_init(&test, {1})
 	defer ShowTest_destroy(&test.show)
 	target := AttachmentMenuTarget{SERVER_ID, .Room, 7, 1, 0}
-	REST :: "|Save…|Copy file name"
+	REST :: "|Show larger|Save…|Copy file name"
 	for label in ([]string{"Pause GIF", "Play GIF", "Pause GIF"}) {
 		menu := showTestMenu(&test.state, target)
 		testing.expect_value(t, menu, fmt.tprint(label, REST, sep = ""))
@@ -371,7 +371,11 @@ testAGIFsMenu :: proc(t: ^testing.T) {
 	_, _ = playTestFlash(&test, {1}, 50 * time.Millisecond, playTestBlackAndWhite)
 	testing.expect_value(t, showTestMenu(&test.state, target), "Play flashing GIF" + REST)
 	playTestLoad(&test, 1).still = .Broken
-	testing.expect_value(t, showTestMenu(&test.state, target), "Save…|Copy file name")
+	testing.expect_value(
+		t,
+		showTestMenu(&test.state, target),
+		"Show larger|Save…|Copy file name",
+	)
 }
 
 // The window draws at most once in a beat because of GIFs, however many play, and with video only
@@ -541,7 +545,6 @@ testSlowDrawingSlowsGIFs :: proc(t: ^testing.T) {
 
 // Plays what level says for each picture. Returns how many changes there were on screen within a
 // second at most, and whether it still plays.
-@(private = "file")
 playTestFlash :: proc(
 	test: ^PlayTest,
 	messageIDs: []int,
@@ -579,7 +582,6 @@ playTestFlash :: proc(
 	return changes, true
 }
 
-@(private = "file")
 playTestBlackAndWhite :: proc(step: int) -> u8 {
 	return step % 2 == 0 ? 0 : 255
 }
@@ -801,7 +803,7 @@ testFlashesInAPicture :: proc(t: ^testing.T) {
 	}
 
 	// Pictures of fewer pixels than there are cells, down to a single one.
-	for size in ([][2]int{{1, 1}, {1, 300}, {15, 3}, {17, 16}}) {
+	for size in ([][2]int{{1, 1}, {1, 300}, {15, 3}, {33, 32}}) {
 		flashes := new(PictureFlashes, context.temp_allocator)
 		pixels := make([]u8, size.x * size.y * 4, context.temp_allocator)
 		now := time.tick_now()
