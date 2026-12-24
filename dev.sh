@@ -60,12 +60,13 @@ Usage: ./dev.sh <command> [args]
 Checks (each run uses fresh containers and a throwaway database):
   check                 compile checks and leak-checked test suites (./check.sh)
   live [--all|--harness|--admin|--access|--e2ee|--key-backup|--message-cache|
-        --registration|--sign-in|--attachments|--pictures|--edits|--reports|--devices|
-        --database|--voice|--video|--ui|--sql|--measure|--e2ee-measure|NAME...]
+        --message-sync|--registration|--sign-in|--attachments|--pictures|--edits|--reports|
+        --devices|--database|--voice|--video|--ui|--sql|--measure|--e2ee-measure|NAME...]
                         live server + client proof against a throwaway database; --admin
                         runs the two-client admin proof, --access the room access proof,
                         --e2ee the encryption key proof, --key-backup the key backup proof,
                         --message-cache the message cache proof,
+                        --message-sync the message sync proof,
                         --registration the sign-up proof, --sign-in what the network sees of
                         a sign-in,
                         --attachments the file proof, --pictures which pictures load into
@@ -351,13 +352,14 @@ run_snapshot_in_pod() {
 		run_args+=(-e "HAYCHAT_LIVE_STEP_TIMEOUT_SECS=$HAYCHAT_LIVE_STEP_TIMEOUT_SECS")
 	fi
 	# dev/video-measure.sh's window, relay viewer count, stages and delays (`live --measure`), and
-	# the counts of dev/e2ee-measure.sh and dev/e2ee-signin-measure.sh (`live --e2ee-measure`).
+	# the counts of the scripts behind `live --e2ee-measure`.
 	local name
 	for name in HAYCHAT_VIDEO_MEASURE_SECONDS HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS \
 		HAYCHAT_VIDEO_MEASURE_STAGES HAYCHAT_VIDEO_MEASURE_DELAYS \
 		HAYCHAT_E2EE_MEASURE_RECONNECTS HAYCHAT_E2EE_MEASURE_DMS HAYCHAT_E2EE_MEASURE_MEMBERS \
 		HAYCHAT_E2EE_MEASURE_VOICE HAYCHAT_E2EE_MEASURE_PINS HAYCHAT_E2EE_MEASURE_ONLY \
-		HAYCHAT_CACHE_MEASURE_ROUNDS HAYCHAT_CACHE_MEASURE_MESSAGES; do
+		HAYCHAT_CACHE_MEASURE_ROUNDS HAYCHAT_CACHE_MEASURE_MESSAGES \
+		HAYCHAT_SYNC_MEASURE_ROOM HAYCHAT_SYNC_MEASURE_DIRECT HAYCHAT_SYNC_MEASURE_PEERS; do
 		if [[ -n "${!name:-}" ]]; then
 			run_args+=(-e "$name=${!name}")
 		fi
