@@ -212,14 +212,42 @@ testQuoteName :: proc(t: ^testing.T) {
 		{"Home   b", `"Home \u0020\u0020b"`},
 		{"山田\u3000太郎", `"山田\u3000太郎"`},
 		{"a\u00a0b \u2003c", `"a\u00a0b \u2003c"`},
+		// From right to left, with nothing in it that ends the isolate.
+		{"אבי", "\"\u2068אבי\u2069\""},
+		{"אב\"\u2069י", "\"\u2068אב\\\"\\u2069י\u2069\""},
 	}
 	for entry in cases {
 		testing.expect_value(t, quoteName(entry[0]), entry[1])
 	}
 	for mark in "ʺ˝ˮ˶ײ״“”„‟″‶❝❞〃〝〞〟＂" {
 		quoted := quoteName(fmt.tprintf("a%rb", mark))
-		testing.expect_value(t, quoted, fmt.tprintf("\"a\\%rb\"", mark))
+		// Two of them are Hebrew's.
+		inside := nameInText(fmt.tprintf("a\\%rb", mark))
+		testing.expect_value(t, quoted, fmt.tprintf("\"%s\"", inside))
 	}
+}
+
+@(test)
+testNameInText :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for name in ([?]string{"", "Zoë", "हिन्दी 5", "山田", "👩\u200d💻"}) {
+		same := nameInText(name)
+		testing.expect(t, raw_data(same) == raw_data(name), "expected the name itself")
+		testing.expect_value(t, len(same), len(name))
+	}
+	// Hebrew, Arabic and its forms, Syriac, N'Ko, Adlam, Phoenician, and one letter among others
+	names := [?]string{"אבי", "سارة", "\ufb1d", "\ufe8d", "ܐ", "ߊ", "𞤀", "𐤀", "abc א 5", "٣"}
+	for name in names {
+		isolated := fmt.tprintf("\u2068%s\u2069", name)
+		testing.expect_value(t, nameInText(name), isolated)
+		testing.expect_value(t, nameInText(isolated), isolated)
+		testing.expect_value(t, textCleaned(isolated), isolated)
+		testing.expect(t, len(nameProblem(isolated)) > 0, "expected no name with an isolate")
+	}
+	// Nothing in an old name ends the isolate or starts another.
+	testing.expect_value(t, nameInText("אב\u2069\u202eי\u2068"), "\u2068אבי\u2069")
+	testing.expect_value(t, namesInText({"bob", "אבי", "mira"}), "bob, \u2068אבי\u2069, mira")
+	testing.expect_value(t, namesInText({}), "")
 }
 
 @(test)
@@ -369,6 +397,14 @@ testTextCleaned :: proc(t: ^testing.T) {
 		{"a\xffb", "a\ufffdb", "a\ufffdb"},
 		{"\x1b[31m", "[31m", "[31m"},
 		{"\u0301", "", ""},
+		// What nameInText puts around a name stays, closed and with no other in it.
+		{"\u2068אבי\u2069 (5)", "\u2068אבי\u2069 (5)", "\u2068אבי\u2069 (5)"},
+		{"\u2068\u2068אבי\u2069\u2069 5", "\u2068אבי\u2069 5", "\u2068אבי\u2069 5"},
+		{"\u2068\u202eא\u202c\u2069", "\u2068א\u2069", "\u2068א\u2069"},
+		{"\u2068אבי 5", "אבי 5", "אבי 5"},
+		{"אבי\u2069 5", "אבי 5", "אבי 5"},
+		{"\u2068א\nב\u2069", "א ב", "א\nב"},
+		{"\u2068א\u2067ב\u2069", "אב", "אב"},
 		{
 			"a\u0301\u0301\u0301\u0301\u0301b",
 			"a\u0301\u0301\u0301\u0301b",
@@ -394,6 +430,7 @@ testTextCleaned :: proc(t: ^testing.T) {
 		{"\u0301 spam \u0301", "spam"},
 		{"\u0301", ""},
 		{"ന\u200d ", "ന\u200d"},
+		{"\u2068אבי\u2069 (5)", "אבי (5)"},
 	}
 	for entry in reasons {
 		testing.expect_value(t, reasonNormalized(entry[0]), entry[1])

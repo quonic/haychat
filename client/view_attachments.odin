@@ -803,7 +803,12 @@ viewAttachmentRemovals :: proc(
 		serverSettingsWrapped(
 			ctx,
 			column,
-			fmt.tprintf("%s · owner %s · removed by %s", row.place, row.owner, row.removedBy),
+			fmt.tprintf(
+				"%s · owner %s · removed by %s",
+				row.place,
+				common.nameInText(row.owner),
+				common.nameInText(row.removedBy),
+			),
 			ctx.theme.fgMuted,
 		)
 		if len(row.reason) > 0 {

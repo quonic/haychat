@@ -83,7 +83,7 @@ buildVerifyDialogView :: proc(
 	view.visible = true
 	view.serverID = dialog.serverID
 	view.userID = dialog.userID
-	name := State_e2eeUserName(state, dialog.serverID, dialog.userID, allocator)
+	name := common.nameInText(State_e2eeUserName(state, dialog.serverID, dialog.userID))
 	view.title = fmt.aprintf("Verify encryption with %s", name, allocator = allocator)
 	view.explanation = fmt.aprintf(VERIFY_DIALOG_EXPLANATION, name, allocator = allocator)
 
@@ -182,7 +182,7 @@ buildE2EEKeyBanner :: proc(
 		return
 	}
 	info := State_e2eePeerKeyInfo(state, serverID, peerUserID)
-	name := State_e2eeUserName(state, serverID, peerUserID, allocator)
+	name := common.nameInText(State_e2eeUserName(state, serverID, peerUserID))
 	switch info.state {
 	case .KeyChanged:
 		view.visible = true

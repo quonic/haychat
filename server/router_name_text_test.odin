@@ -209,3 +209,38 @@ testMainRouterRefusesDescriptionsThatAreNotUTF8 :: proc(t: ^testing.T) {
 	kept := query.request.(common.DatabaseCreateRoomRequest)
 	assert(kept.description == create.description, "expected the longest description kept")
 }
+
+// #333: a name from right to left keeps its place in the server's sentences.
+@(test)
+testNamesInTheServersSentences :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	expect :: proc(t: ^testing.T, message, expected: string) {
+		testing.expect_value(t, message, expected)
+		delete(message)
+	}
+	ISOLATED :: "\u2068אבי\u2069"
+	request := PendingDBRequest {
+		adminAction = .Rename,
+	}
+	account := common.DatabaseAdminUserResult {
+		user = {nickname = "אבי"},
+		previousNickname = "bob",
+	}
+	message := MainRouterState_adminSuccessMessage(request, account, false)
+	expect(t, message, "Renamed bob to " + ISOLATED)
+	// The same name, now locked: nothing was renamed.
+	account.previousNickname = "אבי"
+	account.nicknameLocked = true
+	message = MainRouterState_adminSuccessMessage(request, account, false)
+	expect(t, message, "The name " + ISOLATED + " is locked")
+	account.user.nickname = "bob"
+	message = MainRouterState_adminSuccessMessage(request, account, false)
+	expect(t, message, "Renamed " + ISOLATED + " to bob; the name is locked")
+
+	request.adminAction = .SaveRole
+	role := common.DatabaseRoleResult {
+		changed = true,
+		role = {name = "אבי"},
+	}
+	expect(t, MainRouterState_roleSuccessMessage(request, role), "Created the role " + ISOLATED)
+}
