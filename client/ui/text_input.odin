@@ -432,8 +432,8 @@ textInputHandleKeys :: proc(
 	return
 }
 
-// Moves the caret one line up or down in its column, or on a shorter line to its end. From the first
-// line it goes to the text's start, from the last one to its end.
+// Moves the caret one line up or down in its column, or on a shorter line to its end. From the
+// first line it goes to the text's start, from the last one to its end.
 @(private = "file")
 textInputMoveVertically :: proc(
 	ctx: ^Context,

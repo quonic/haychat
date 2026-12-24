@@ -193,7 +193,8 @@ testTextBench :: proc(t: ^testing.T) {
 			then += costlyFrame(&test, messages[:])
 		}
 		fmt.printfln(
-			"[text-bench] | %s | %d | %d KB | %.2f ms | %.2f ms | %.2f ms | %.0f ms | %.0f ms | %d |",
+			"[text-bench] | %s | %d | %d KB | %.2f ms | %.2f ms | %.2f ms |" +
+			" %.0f ms | %.0f ms | %d |",
 			costly.name,
 			runs,
 			kept / 1000,

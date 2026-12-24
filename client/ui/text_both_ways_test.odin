@@ -185,8 +185,8 @@ testBothWaysAreWhereTheirCellsAre :: proc(t: ^testing.T) {
 	defer FontsTest_destroy(&test)
 
 	parts := [?]string {
-		"a", "b", "ab", "א", "ב", "אב", "גדה", "ע", "س", "1", "23", "٣", "-", ".", ",", "(", ")", "!",
-		" ", " ", " ", " ", "  ", "\n", "\n",
+		"a", "b", "ab", "א", "ב", "אב", "גדה", "ע", "س", "1", "23", "٣", "-", ".", ",", "(", ")",
+		"!", " ", " ", " ", " ", "  ", "\n", "\n",
 	}
 	both: int
 	for _ in 0 ..< 600 {

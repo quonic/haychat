@@ -427,8 +427,8 @@ pieceBox :: proc(ctx: ^Context, entry: ^TextEntry, piece: TextPiece, offset: i32
 	return toRect(sub.rect, piecePlace(entry, piece))
 }
 
-// Of a text that goes both ways: where the character at a byte of a piece begins the way it is read,
-// or where the piece ends. All pieces of a line are as high as the line.
+// Of a text that goes both ways: where the character at a byte of a piece begins the way it is
+// read, or where the piece ends. All pieces of a line are as high as the line.
 @(private = "file")
 pieceEdge :: proc(entry: ^TextEntry, piece: TextPiece, offset: i32) -> f32 {
 	x: i32 // From where the piece begins the way it is read
