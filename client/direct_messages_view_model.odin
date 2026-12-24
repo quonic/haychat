@@ -1,6 +1,7 @@
 package client
 
 import "core:fmt"
+import "core:strings"
 
 // What the direct conversation pane shows about encryption (protocol 17, e2ee-design.md 4.5,
 // 4.6, 7.2): the badge on each message, the composer's state (encrypted, setting up, blocked
@@ -114,8 +115,48 @@ DirectComposerView :: struct {
 	confirmText:   string,
 	confirmLabel:  string,
 	cancelLabel:   string,
-	// Messages waiting for the key.
-	queuedCount:   int,
+	// SettingUp: one line per message waiting for the key (#136), oldest first.
+	queued:        []string,
+}
+
+// How many waiting messages the composer lists; a last line counts the rest.
+DIRECT_QUEUED_LINES_MAX :: 3
+
+// The lines for the messages waiting for a key: the names of each one's files and the first
+// line of its text, in that order, since a narrow window cuts the end off.
+directQueuedLines :: proc(
+	queued: []DirectQueuedMessage,
+	allocator := context.temp_allocator,
+) -> []string {
+	if len(queued) == 0 {
+		return nil
+	}
+	lines := make([dynamic]string, 0, DIRECT_QUEUED_LINES_MAX + 1, allocator)
+	for message, index in queued {
+		if index == DIRECT_QUEUED_LINES_MAX {
+			rest := fmt.aprintf("and %d more waiting", len(queued) - index, allocator = allocator)
+			append(&lines, rest)
+			break
+		}
+		builder := strings.builder_make(allocator)
+		strings.write_string(&builder, "Waiting to send: ")
+		for file, fileIndex in message.files {
+			strings.write_string(&builder, fileIndex == 0 ? "📎 " : ", ")
+			strings.write_string(&builder, file.name)
+		}
+		text := strings.trim_space(message.content)
+		if len(message.files) > 0 && len(text) > 0 {
+			strings.write_string(&builder, " · ")
+		}
+		if end := strings.index_byte(text, '\n'); end >= 0 {
+			strings.write_string(&builder, text[:end])
+			strings.write_string(&builder, "…")
+		} else {
+			strings.write_string(&builder, text)
+		}
+		append(&lines, strings.to_string(builder))
+	}
+	return lines[:]
 }
 
 buildDirectComposerView :: proc(
@@ -137,9 +178,6 @@ buildDirectComposerView :: proc(
 	}
 	fallbackOn := conversation != nil && conversation.fallbackOn
 	confirmOpen := conversation != nil && conversation.fallbackConfirmOpen
-	if conversation != nil {
-		view.queuedCount = len(conversation.queued)
-	}
 	view.switchLabel = DIRECT_FALLBACK_SWITCH_LABEL
 	view.placeholder = fmt.aprintf(
 		"Encrypted message to %s (Enter to send, Shift+Enter for newline)",
@@ -154,6 +192,14 @@ buildDirectComposerView :: proc(
 	case .Queue:
 		view.mode = .SettingUp
 		view.note = DIRECT_SETTING_UP_TEXT
+		// #285: after a few tries that failed, that it takes longer.
+		if note := State_directKeyRetryNote(state, serverID, peerUserID, peerLabel, allocator);
+		   len(note) > 0 {
+			view.note = note
+		}
+		if conversation != nil {
+			view.queued = directQueuedLines(conversation.queued[:], allocator)
+		}
 		return
 	case .Blocked, .Plaintext:
 	}

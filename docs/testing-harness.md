@@ -27,6 +27,7 @@ odin build client -out:haychat-client
 | `--register` | Protocol 25: connect with `ClientAuthRequestPayload.registering` set (Server settings → **Use an invite code**), for this run only. A key that already has an account signs in as usual. See [Registration](#registration). |
 | `--invite-code CODE` | Sends `CODE` (`-` for none, which only an Open server accepts) as soon as `registration_required` arrives. Implies `--register`. |
 | `--reason TEXT` | The reason that goes with `--invite-code` (Invite + approval mode). |
+| `--offline` | Starts without connecting (#84): commands are read at once, and a profile without a name or a server is accepted. For a new profile that `key-import` is about to fill, which then connects. See [Key Backups](#key-backups). |
 
 Options also accept the `--name=NAME` form.
 
@@ -50,8 +51,8 @@ the GUI does, and waits for the selected server to sign in. Every attempt prints
 `connecting` event. An attempt that fails for a reason that can go away (the server is down or
 unreachable) prints `connect_failed` with `"retryable":true` and is retried after 1, 2, 4, …
 seconds, capped at 30 s. A protocol version mismatch (`failure` `ProtocolMismatch`) is retried
-too, after 24 to 30 s each time, so with the default `--connect-timeout` it is the only attempt.
-Startup ends with:
+too, after 24 to 30 s each time, so with the default `--connect-timeout` (15 s) it is the only
+attempt, and startup then ends as `Timeout` with exit code 2. Startup ends with:
 
 - `connected`: commands are read from then on.
 - `registration_required` (protocol 25): the key has no account and the server asks it to sign
@@ -109,7 +110,7 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `send ROOM_ID [--attach BLOB]... TEXT...` | Sends the rest of the line to the room (protocol 27: with the finished uploads each `--attach` names; the text may then be empty, see [Attachments](#attachments)), through the same action as the GUI composer. `ok` means the transport accepted it; the message itself comes back as a `room_chat` event, and a rejection as a `protocol_error` event (protocol 24: in a room without `send` the GUI hides the composer, but the harness sends anyway so the server's `You cannot send messages in this room` shows). In an encrypted room (protocol 19) the text is sealed with this session's sender chain: the result says `"encrypted":true`, and `"queued":true` while the chain is being set up (the message goes out once the server stored its distribution; `room_queue` says so). `clientMessageID` (32 hex characters, empty while queued) is the ID the message went out with, which a `protocol_error` that refuses it repeats (protocol 42). |
 | `users` | The server's accounts from the cache, yourself included: `loaded`, `loading`, `users` (`[{"id","nickname","isOnline","lastReadMessageId","unreadCount","identityPublicKey","hasEncryptionKey","keyState","isAdmin","isBanned"}]`, ordered by nickname; `hasEncryptionKey` is whether the server holds a version 2 bundle (`encryptionKey` Current, protocol 43); `lastReadMessageId` and `unreadCount` are the read state of your conversation with that account, 0 without one; the key fields are explained under [Encryption Keys](#encryption-keys)). The list is fetched when the client connects and kept current by `presence` and `user_updated` events; when it is not loaded yet it is requested and arrives as a `user_list` event. |
 | `conversations` | Your direct conversations from the cache, most recent first: `loaded`, `loading`, `conversations` (same shape as the `conversations` event). Fetched at connect; a live `direct_message` moves its conversation to the top. Requested when not loaded yet. |
-| `dm USER_ID [--attach BLOB]... TEXT...` | Sends the rest of the line (and the files `--attach` names, sealed with the message; refused while the account's key is not loaded yet, which also fetches it: send again after its `user_keys` event) as an end-to-end encrypted direct message to that account, through the same action as the GUI's direct-message composer (protocol 17). The result carries `encrypted` (it went out encrypted) and `queued` (the account's key is still being fetched: the message waits and a `direct_queue` event says when it went out, or that it went back into the draft). It is refused, with the reason, when encryption to the account is not possible (no key, a changed key, or a key the server no longer provides); use `dm-plain` then. `clientMessageID` is the ID it went out with, as for `send` (empty while queued). The stored message comes back as a `direct_message` event to every session of both users (the sender's included), and a rejection as a `protocol_error` event (`Unknown direct message recipient`, `Cannot send a direct message to yourself`, `Invalid encrypted direct message`, `Duplicate direct message`). |
+| `dm USER_ID [--attach BLOB]... TEXT...` | Sends the rest of the line (and the files `--attach` names, sealed with the message) as an end-to-end encrypted direct message to that account, through the same action as the GUI's direct-message composer (protocol 17). The result carries `encrypted` (it went out encrypted) and `queued` (the account's key is not loaded yet, which also fetches it: the message waits with its files and a `direct_queue` event says when it went out, or that it went back into the draft). It is refused, with the reason, when encryption to the account is not possible (no key, a changed key, or a key the server no longer provides); use `dm-plain` then. `clientMessageID` is the ID it went out with, as for `send` (empty while queued). The stored message comes back as a `direct_message` event to every session of both users (the sender's included), and a rejection as a `protocol_error` event (`Unknown direct message recipient`, `Cannot send a direct message to yourself`, `Invalid encrypted direct message`, `Duplicate direct message`). |
 | `dm-plain USER_ID [--attach BLOB]... TEXT...` | The plaintext fallback (its files are signed with it): turns on the conversation's **Send without encryption** switch through the GUI's action (accepting the first-time confirmation), sends a signed plaintext message, and turns the switch off again. Refused while encryption to the account is possible, or while its key is still being checked, which also fetches it: try again after its `user_keys` event. See [Encrypted Direct Messages](#encrypted-direct-messages). |
 | `dm-history USER_ID [BEFORE_MESSAGE_ID]` | Requests one page (up to 50 messages, both directions) of the conversation with that account: the newest page with no cursor, older pages with the oldest loaded message ID. It arrives as a `direct_history` event. |
 | `room-create TYPE[,OPTION...] NAME [DESCRIPTION...]` | Admins: (protocol 18 options `encrypted`, for an invite room, and `managers=ID+ID` or `managers=none`: the other managers to name; without `managers=` every admin this client sees is named, as in the form, after their keys are fetched; the room's Create entry is signed and sent when `room_created` arrives, and `room_log` reports it) asks the server for a new room of type TYPE (`text` takes chat only, `voice` voice only, `both` both; `chat` is a synonym of `text`) named NAME (one word here; a leading `#` is dropped) with the rest of the line as its description. Comma-separated options after the type (protocol 15): the access mode `public` (the default), `member-invite`, `admin-invite` or (protocol 24) `roles=ID+ID`, a Roles room whose members are the holders of those roles (`creatorJoins` is ignored; never with `encrypted`); the history `from-join` (the default) or `full` (ignored for a Public room, which always has full history); and `no-join` to create an invite room you are not a member of. For example `room-create both,admin-invite,full,no-join ops`. The result echoes `serverID`, `roomID` (0), `name`, `description`, `roomType` (1 text, 2 voice, 3 both), `access`, `historyVisibility` and `creatorJoins` once the request is out. The new room arrives as a `room_created` event (to you only; it also becomes the selected room unless you did not join it), and its members (every connected client for a Public room, only you for an invite room you joined) get `room_membership` with `joined` true and then a fresh `room_list`. The same checks as the GUI form run first: an empty or over-long name, an over-long description, or the name of a listed room is an `ok:false` result. A non-admin gets `protocol_error "Admin permission required"`. |
@@ -121,7 +122,7 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `admin-ban USER_ID [REASON...]` | Admins: bans the account and ends its sessions (`session_ended` `kind` `banned`); its next sign-in is refused with `connect_failed` `failure` `Banned` (`detail` "This account is banned from this server", plus ": REASON" when there is one). Everyone gets `user_updated` with `"isBanned":true`. Refused for yourself (`You cannot ban yourself`) and for another admin (`Remove the admin role before banning an admin`), like a kick. Sign-up is open, so a banned person can still connect with a new identity key as a new account. Protocol 32: the ban also removes the account from every encrypted room it is in (members get `room_log` "the server removed …"); `admin_result` names the rooms it could not change in `failedRoomIDs`. Protocol 33: and from every encrypted room's managers ("the server removed … as a manager", in the same `room_log` as the removal); `admin_result`'s message counts them ("no longer a manager of 1 encrypted room (1 now with no manager)"). |
 | `admin-unban USER_ID` | Admins: lifts a ban; everyone gets `user_updated` with `"isBanned":false`, and the account can sign in again. |
 | `roles-list` | The server's roles from the cache (protocol 23): `loaded`, `roles` (`[{"id","name","permissions","builtin","position"}]`, `permissions` a list of `manage-rooms`, `manage-room-members`, `create-invites`, `approve-registrations`, `manage-roles`, `manage-registration`, `kick-users`, `ban-users`, `rename-users`; the built-in `admin` lists them all). Fetched at connect by every account; asks again when it has not arrived (the answer is `role_list`). |
-| `roles-save ROLE_ID PERMISSIONS\|none NAME...` | Admins: creates (ROLE_ID 0) or edits a role, with a comma list of permissions (only the first four can go to a role other than admin; an edit keeps the role's position). `ok` (`serverID`, `roleID`) means it went out; the answer is `admin_result` (`action` `role-save`, `roleID` the role, a new one's ID included) and every session gets `role_updated`. The server refuses non-admins (`protocol_error "Admin permission required"`), a taken name, renaming or reducing `admin`, and admin-only permissions. |
+| `roles-save ROLE_ID PERMISSIONS\|none NAME...` | Admins: creates (ROLE_ID 0) or edits a role, with a comma list of permissions (`manage-rooms`, `manage-room-members`, `create-invites`, `approve-registrations` and, since protocol 45, `manage-messages`; the others are for admin only; an edit keeps the role's position). `ok` (`serverID`, `roleID`) means it went out; the answer is `admin_result` (`action` `role-save`, `roleID` the role, a new one's ID included) and every session gets `role_updated`. The server refuses non-admins (`protocol_error "Admin permission required"`), a taken name, renaming or reducing `admin`, and admin-only permissions. |
 | `roles-delete ROLE_ID` | Admins: deletes a role (not `admin`); `admin_result` (`role-delete`), `role_deleted` to every session, and `account_updated` to the sessions of every holder whose permissions changed. |
 | `roles-assign USER_ID ROLE_ID,ROLE_ID\|none` | Admins: makes the list every role of the account other than `admin` (`ok` has `userID`). The answer is `admin_result` (`role-assign`); everyone gets `user_updated` with the account's `roleIds`, and the account's sessions `account_updated` with its new `permissions` when they changed. |
 | `room-members ROOM_ID` | Members of the room, and admins (members or not), get its members as a `room_members` event (protocol 15); anyone else gets `protocol_error "Not a room member"`, whether or not the room exists. `ok` (`serverID`, `roomID`) means the request went out. |
@@ -129,7 +130,7 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `room-remove ROOM_ID USER_ID` | Admins: removes the account from the room, in every mode. The answer is `room_member_result` with `added` false; the account (whose client drops the room), the remaining members and you get `room_membership` with `joined` false. Removing someone who is not a member changes nothing. Anyone else gets `protocol_error "Admin permission required"`. |
 | `room-leave ROOM_ID` | Leaves a non-public room you are a member of; the answer is `room_membership` with `joined` false and your `userID` (also to the room's other members), and the room leaves your `rooms`. Refusals: `You cannot leave a public room`, `Not a room member`, and (protocol 24) `This room's members come from its access roles` for a Roles room, whose `room-add` and `room-remove` are refused the same way. |
 | `room-permissions ROOM_ID` | Holders of `manage-rooms` or the room's `edit-room` (protocol 24): asks for the room's grants and access roles; the answer is a `room_permissions` event, a refusal `protocol_error "Room management permission required"`. `ok` (`serverID`, `roomID`) means the request went out. |
-| `room-permissions-set ROOM_ID EVERYONE\|none [ROLE_ID=PERMISSIONS\|none ...]` | The same accounts: replaces the room's grants, the everyone grant and each role's (comma lists of `send`, `speak`, `manage-members`, `edit-room`, `attach-files` (protocol 27), `share-camera`, `share-screen` (protocol 36); a role left out or given `none` loses its grant). The answer is `room_permissions`, and every member's sessions get a fresh `room_list`. Refusals: `You cannot grant a room permission you do not hold`, `Invalid role request` (an unknown or the `admin` role). Like the other admin commands it checks nothing the server checks. |
+| `room-permissions-set ROOM_ID EVERYONE\|none [ROLE_ID=PERMISSIONS\|none ...]` | The same accounts: replaces the room's grants, the everyone grant and each role's (comma lists of `send`, `speak`, `manage-members`, `edit-room`, `attach-files` (protocol 27), `share-camera`, `share-screen` (protocol 36), `manage-messages` (protocol 45, for roles only); a role left out or given `none` loses its grant). The answer is `room_permissions`, and every member's sessions get a fresh `room_list`. Refusals: `You cannot grant a room permission you do not hold`, `Only roles can be given Manage messages` (`manage-messages` for EVERYONE), `Invalid role request` (an unknown or the `admin` role). Like the other admin commands it checks nothing the server checks. |
 | `admin-rooms` | Admins: every room on the server, joined or not, as an `admin_rooms` event; others get `protocol_error "Admin permission required"`. Once listed, every `admin_room_changed` (protocol 31) fetches the list again and prints a fresh `admin_rooms`. |
 | `room-log ROOM_ID` | An encrypted room's member log as this client verified it (protocol 18): prints a `room_log` event at once, then its result (`serverID`, `roomID`), and fetches what the client lacks (the whole log the first time, else what follows its verified version), which prints another `room_log` once applied. A client whose log failed fetches nothing more. Non-members who are neither managers nor admins get `protocol_error "Not a room member"`. See [Encrypted Rooms](#encrypted-rooms). |
 | `room-keys ROOM_ID [fetch \| forge-forwards on\|off]` | Protocol 19: the sender chains of an encrypted room this profile holds (`chains`: epoch, sender, chain ID, start index and (#78) `unchecked` while no message of the chain has opened with it, never a key), the log's `epoch`, and how sending stands (`sending`, `sendingEpoch`, `sendingChain`, `nextIndex`, `distribution` none/sent/stored, `queued`, `inFlight`, `keysFetched`, `forgeForwards`). With `fetch` it first asks the server for the room's envelopes again (`room_key` events follow; a non-member gets `protocol_error` "Not a room member"). **Test only:** `forge-forwards on` makes this client's forwards and key answers (its own chain's re-seals too) carry a random chain key in a validly signed envelope, so a proof has a forged forward to reject (#78); `off` stops it. It changes nothing a real hostile client could not do. |
@@ -138,8 +139,10 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `room-log-entry ROOM_ID add\|remove\|add-manager\|remove-manager\|leave USER_ID [unsigned]` | Builds the next entry on this client's verified head, signed by this account or (`unsigned`) with no actor and no signature, and prints it as hex (`entry`, `version`) without sending it or checking the log's rules, so a proof can insert it behind the server's back. The target's key must be pinned or named by the log. |
 | `room-log-status [ROOM_ID]` | Admins (protocol 35, #196): replays the stored member log of encrypted room ROOM_ID, or of every encrypted room (no ROOM_ID), on the server. `ok` (`serverID`, `roomID`) means it went out; the answer is `room_log_status` with `roomID` (0 for every room), `checkedRooms`, `damagedRooms` and `rooms`: for one room its status, for every room the damaged ones only, each `{roomID, storedVersion, entryCount, goodVersion, failingVersion, error, damaged}` (`error` the `RoomLogError` name, `""` for none). Refusals are `protocol_error`: `Admin permission required`, `Room not found`, `This room is not encrypted`. |
 | `room-log-truncate ROOM_ID VERSION` | Admins (protocol 35): truncates a damaged member log to VERSION, which must be its `goodVersion`. `ok` (`serverID`, `roomID`, `toVersion`) means it went out; the answer is `admin_result` with `action` `room-log-truncate` and `roomID`, and every member, manager and former member's client gets `room_log` (a client that had verified a later version reports `"status":"failed","logError":"Rollback"`). Refusals: `This room's member list is not damaged`, `The member list can only be truncated to the last version that replays; check it again`, `No version of this room's member list replays; delete the room instead`, and those of `room-log-status`. |
-| `user-keys USER_ID` | Asks the server for the account's encryption key bundle (protocol 16). The result is `serverID`, `userID` and `requested` (false when a fetch for it was already on its way); the answer, checked and pinned, arrives as a `user_keys` event. Not for yourself. See [Encryption Keys](#encryption-keys). |
+| `user-keys USER_ID` | Asks the server for the account's encryption key bundle (protocol 16). The result is `serverID`, `userID` and `requested` (false when a fetch for it was already on its way, or waits for the pause after a refused one, #285); the answer, checked and pinned, arrives as a `user_keys` event. Not for yourself. See [Encryption Keys](#encryption-keys). |
 | `verify USER_ID` | Mark as verified, after comparing `safetyNumber` with the other side's: the result has the `user_keys` fields with `keyState` `verified`. In `key_changed` it trusts the key the server now offers and marks it verified, like the GUI dialog. `ok:false` ("refused in key state ...") without a pin, or while the key is missing or invalid. |
+| `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, sealed with the rest of the line. See [Key Backups](#key-backups). |
+| `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
 | `trust-key USER_ID` | Trust the new key: in `key_changed`, pins the key the server now offers, unverified (`ok:false` in any other state, or before the new bundle arrived). |
 | `read room\|dm ID [MESSAGE_ID]` | Marks room ID, or the direct conversation with user ID, read up to MESSAGE_ID; without it, up to the newest message loaded for that conversation (an `ok:false` result when nothing is loaded: fetch it with `history` or `dm-history` first). `ok` means the request went out (`serverID`, `kind`, `conversationID`, `messageID`). When the marker moved, every session of your account, this one included, gets a `read_marker` event; a read that moves nothing (the marker is already there) gets no answer. Not a member, or no such user, is a `protocol_error` (`Not a room member`, `Unknown user`). |
 | `voice-join ROOM_ID` | Joins the room's voice on the selected server (leaving any other first). `ok` (`serverID`, `roomID`, `status` `joining`) means the request went out; the join completes with `voice_participants` carrying `"recipientJoined":true`, then `voice_status` `joined` once the engine runs. A refusal arrives as `voice_join_rejected`. See [Voice](#voice). |
@@ -200,7 +203,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `direct_message` | `{"event":"direct_message","serverID":1,"id":7,"senderID":3,"senderNickname":"alice","recipientID":4,"recipientNickname":"bob","timestamp":"...","encrypted":true,"signed":true,"decryptError":"","protection":"encrypted","content":"hi"}` (printed after the client opened it; see [Encrypted Direct Messages](#encrypted-direct-messages)) |
 | `direct_history` | `{"event":"direct_history","serverID":1,"peerUserID":4,"hasOlder":false,"messages":[{"id":7,"senderID":3,"senderNickname":"alice","recipientID":4,"recipientNickname":"bob","timestamp":"...","encrypted":true,"signed":true,"decryptError":"","protection":"encrypted","content":"hi"}]}` |
 | `direct_opened` | Same shape as `direct_message`: a message from a history page that waited for its sender's key (`protection` `pending` in `direct_history`) and is now opened or settled |
-| `direct_queue` | `{"event":"direct_queue","serverID":1,"peerUserID":4,"state":"sent","count":1,"reason":""}` (messages `dm` queued for a key went out encrypted; `state` `refused` when they went back into the draft, with the reason) |
+| `direct_queue` | `{"event":"direct_queue","serverID":1,"peerUserID":4,"state":"sent","count":1,"files":0,"reason":""}` (messages `dm` queued for a key went out encrypted; `state` `refused` when they went back into the draft, with the reason; `files` (#136) is how many files the messages carry together) |
 | `user_list` | `{"event":"user_list","serverID":1,"users":[{"id":3,"nickname":"alice","isOnline":true,"identityPublicKey":"3bac...","hasEncryptionKey":true,"keyState":"unverified","isAdmin":false,"isBanned":false,"roleIds":[4],"isRestricted":false}]}` (`roleIds`: every role the account holds, `admin` included; `keyState` as before the list was applied; see [Encryption Keys](#encryption-keys)) |
 | `user_updated` | `{"event":"user_updated","serverID":1,"user":{"id":4,"nickname":"bob","isOnline":true,"identityPublicKey":"d14b...","hasEncryptionKey":true,"keyState":"verified","isAdmin":true,"isBanned":false,"roleIds":[1],"isRestricted":false}}` (an admin changed an account's role, roles, ban, or name; the full directory entry) |
 | `user_keys` | `{"event":"user_keys","serverID":1,"userID":4,"nickname":"bob","keyState":"unverified","canEncrypt":true,"verified":false,"hasPin":true,"identityPublicKey":"d14b...","encryptionPublicKey":"8a6d...","createdAt":1731600000,"kemAlgorithm":"ml-kem-768","kemKeyLoaded":true,"safetyNumber":"68114 90353 ...","notice":"","message":""}` (what the client concluded about an account's key after a `ServerUserKeys` or `ServerUserKeyChanged`; see [Encryption Keys](#encryption-keys)) |
@@ -226,15 +229,16 @@ Every runtime event the client applies is printed first. Keys always come in the
 In `connect_failed`, `message` is the explanation the GUI shows, `detail` the raw reason from
 the transport or server, and `failure` its kind: `Unreachable` or `Other` (both retried),
 `NameUnavailable`, `ServerKeyChanged`, `ProtocolMismatch` (retried at the longest back-off since
-protocol 48), `InvalidName`, `InvalidIdentity`, `Kicked`, `Banned` (protocol 14: a banned
-account's sign-in; since protocol 48 every kind but `ProtocolMismatch` that comes from the
+protocol 46), `InvalidName`, `InvalidIdentity`, `Kicked`, `Banned` (protocol 14: a banned
+account's sign-in; since protocol 46 every kind but `ProtocolMismatch` that comes from the
 server's words needs a sealed refusal, and an unencrypted one is `Other`, with the client's own
 text), `RegistrationRequired` (a sign-up session the server ended, "Sign-up ended: …"),
 `RegistrationPending` (a session that ended while its request waits; `reconnect` is Check again),
-`RegistrationDeclined`, `RegistrationBusy` ("Too many sign-ups are in progress", retried), or the
-harness's own `NoServer` and `Timeout`. `retryable` is true when the worker will try again in
-`retryInMS`; when it is false nothing retries until `reconnect` (or, at startup, the harness
-exits with code 2).
+`RegistrationDeclined`, `RegistrationBusy` ("Too many sign-ups are in progress", retried),
+`AccountCheckFailed` (the server's database refused the statement that looks the account up; the
+error is in the server's log), or the harness's own `NoServer` and `Timeout`. `retryable` is true
+when the worker will try again in `retryInMS`; when it is false nothing retries until `reconnect`
+(or, at startup, the harness exits with code 2).
 
 After `disconnected` the worker reconnects with the same backoff; `retryInMS` is the delay
 before its first attempt.
@@ -760,10 +764,10 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   prints `user_key_digests`, then `user_keys` for each account in `fetching`. After a restart the
   others keep their `keyState` with `kemKeyLoaded` and `canEncrypt` false until the client needs
   the key and fetches it: on `user-keys`, on opening a conversation, and when it seals for a room
-  or for voice. `dm` with only text, `send` and voice need nothing special: what waits for a key
-  goes out when it arrives. `dm --attach` and `dm-plain` do not wait: they are refused with "the
-  user's key is still being checked; try again" and fetch the key, so the same command works
-  after the account's `user_keys` event. This account itself is never pinned or reported.
+  or for voice. `dm` (with files too, #136), `send` and voice need nothing special: what waits for
+  a key goes out when it arrives. `dm-plain` does not wait: it is refused with "the user's key is
+  still being checked; try again" and fetches the key, so the same command works after the
+  account's `user_keys` event. This account itself is never pinned or reported.
 
 ### Encrypted Direct Messages
 
@@ -794,11 +798,66 @@ opened them, from what it concluded, never from the raw envelope:
 other and see the same safety number, alice verifies bob, bob restarts with the same key and is
 still verified, then SQL hands out a third account's key as bob's, which alice sees as
 `key_changed` until `trust-key`. Then carol and dan exchange encrypted direct messages both ways
-(carol's first one is queued until dan's key arrives) and carol's history opens after a restart;
+(carol's first one is queued until dan's key arrives), eve's first message to dan is queued with
+a file (#136: `direct_queue` with `"files":1`, and dan's saved copy must match), and carol's
+history opens after a restart;
 SQL finds no message text in `direct_messages` (envelopes only, empty content); dan's key store is
 deleted and his old messages open again; and dave, whose key bundle SQL removed while he stays
 signed in, cannot get carol's `dm`, while her `dm-plain` reaches him unencrypted and signed and
 SQL finds its text. No client may print its encryption private key or log a message's text.
+
+### Key Backups
+
+`key-export PATH PASSPHRASE` and `key-import PATH PASSPHRASE` (#84, `client/headless_key_backup.odin`)
+do what Settings → Keys does ([user guide](user-guide.md#backing-up-your-keys)). PATH has no
+spaces; the passphrase is the rest of the line, at least 12 characters, and appears in no result,
+event or diagnostic. (A script that logs its commands must leave it out itself.)
+
+```json
+{"ok":true,"cmd":"key-export","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"deviceID":""}
+{"ok":true,"cmd":"key-import","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"deviceID":"<hex>"}
+{"ok":false,"cmd":"key-import","error":"The passphrase is wrong, or the backup file is damaged."}
+```
+
+`identityPublicKey` is the backup's account, `stores` the servers whose pinned contacts it holds,
+`deviceID` the new one an import gives the profile. Both commands derive the key on the harness's
+own thread, 0.1 to 1.2 seconds depending on the build, before they answer. A refused import
+changes nothing: the profile stays as it was and stays connected.
+
+An import asks nothing here: the window's confirmation (which servers, which accounts are lost)
+is for a person. The old account's sessions end without a
+`disconnected` event, and events that no `wait` had taken yet are forgotten, so follow it with
+`wait connected`. Server IDs start above the ones the profile had, so read them from the next
+events.
+
+To restore into a new profile, start it with `--offline`:
+
+```sh
+haychat-client --headless --offline --config-dir ./restored
+key-import alice.hckeys correct horse battery staple
+wait connected 10000
+```
+
+`./dev.sh live --key-backup` runs `dev/key-backup-proof.sh` (also part of `--all`). alice (an
+admin) and bob verify each other and exchange encrypted messages, in a conversation and in an
+encrypted room; alice exports (a short passphrase and a path inside the profile are refused), adds
+carol to the room so its log moves on, and quits for good. A new profile refuses the backup
+under a wrong passphrase, unchanged, then restores it: it is the same account with a device ID of
+its own and the server's key already pinned, bob is verified without a notice, the room's log
+verifies at the newer version, and the old messages open. bob's client, running all the time,
+reports alice verified without a notice, and messages open both ways. Then the account makes a
+new encryption key, and restoring the backup from before it gives bob the "set up encryption
+again" notice, not a refused key, and messages open both ways again. No client may print a
+passphrase or a private key.
+
+A backup holds only the digests of the contacts' ML-KEM keys, and a restore signs the account's
+bundle again, so the proof also follows the key digests (protocol 43). After the restore bob's
+digest matches (`user_key_digests`) and bob's bundle is not fetched until the restored client's
+first message, in the encrypted room, needs it. carol, who was away and whose client pinned the
+bundle signed by the old computer, finds the new signature's digest to match, and carol's first
+direct message goes out. The restored profile's first direct message after a restart does too. The
+restored older key has another digest than the one carol pinned in between: carol, away for that
+restore too, fetches it at sign-in, gets the notice and writes to it.
 
 ## Encrypted Rooms
 
@@ -883,6 +942,12 @@ and turns ke's and kf's bundles into version 1 rows: at the next sign-in ka repo
 `key_changed` unasked, ke, whose pin proves it had updated, as `not_provided`, and kf, never
 pinned, as `outdated`. `dm` to each of them is refused, and once kf signs in again ka can
 encrypt to it.
+For refused requests (#285) SQL renames a table for a moment, so the server refuses what needs it
+(`protocol_error`): the fetch of qb's key for qa's first `dm`, of qc's for a `room-add`, and the
+distribution of qa's first chain in an encrypted room. With the table back and no further command,
+qa's client asks again after its pause (2 to 3 seconds after the first refusal, 5 to 7.5 after the
+second) and the message (`direct_queue`, `room_queue` with `state` `sent`) and the add (`room_log`)
+go out, each once.
 
 ## Read State
 
@@ -1095,15 +1160,16 @@ it sends the signal, and that the plain server it uses for its second server has
 
 ## Message Edits
 
-Protocol 30 (#76): authors edit and delete their own room and direct messages, and admins
-delete any room message. What goes out is signed by this profile; what arrives is shown only
-once the client checked it against the author's pinned key (see "Message Edits" in
-`client/AGENTS.md`). Room and direct message events (`room_chat`, `room_history`,
+Protocol 30 (#76): authors edit and delete their own room and direct messages, and admins and
+(protocol 45, #154) holders of `manage-messages` delete other people's room messages. What goes
+out is signed by this profile; what arrives is shown only once the client checked it against the
+author's pinned key (see "Message Edits" in `client/AGENTS.md`). Room and direct message events
+(`room_chat`, `room_history`,
 `direct_message`, `direct_history`) carry, after `timestamp`, `editCount` (the server's count),
 `edited`, `editStatus` (`none`, `verified`, `pending` while the author's key, or for a sealed
 edit its chain key or the room's log, is on its way, `failed` for an edit that did not verify:
 the last good version stays), `deleted` and `removedByServer` (a tombstone without the author's valid
-signature: an admin's delete, D6); their `content` is the latest verified version, and empty
+signature: a moderation delete, D6); their `content` is the latest verified version, and empty
 for a tombstone.
 
 ### Commands
@@ -1111,7 +1177,7 @@ for a tombstone.
 | Command | Meaning |
 | --- | --- |
 | `msg-edit ROOM_ID MESSAGE_ID [--forge] [--unchecked] TEXT...` | Edits your cached room message to the rest of the line (empty only for a message with files), signed. The result is `{"ok":true,"cmd":"msg-edit","serverID":1,"kind":"room","conversationID":ROOM_ID,"messageID":MESSAGE_ID}`; the stored edit arrives as `message_edited` to every reader, a refusal as a `protocol_error` naming the message (`You can only edit or delete your own messages (message N)`, `This message was deleted (message N)`, `This message cannot be edited again (message N)`, …). In an encrypted room (M2) the edit is sealed on your sender chain and may wait for the chain's distribution, like `send`. Refused locally: a message not loaded, someone else's (unless `--unchecked`, so the server refuses it), and a sealed message that did not open (`That message could not be opened, so it cannot be edited`). `--forge` flips a bit of the signature (of the seal, sealed), so the server refuses it with `Invalid message edit signature (message N)` (sealed: `Invalid encrypted room message (message N)`). |
-| `msg-delete ROOM_ID MESSAGE_ID [admin\|unchecked]` | Deletes your room message with your signature (encrypted rooms too), or with `admin` any room message as an admin (no signature; the server checks the role and refuses others with `Admin permission required (message N)`). `unchecked` signs a delete of someone else's message, which the server refuses. Answered by `message_deleted`. |
+| `msg-delete ROOM_ID MESSAGE_ID [admin\|unchecked]` | Deletes your room message with your signature (encrypted rooms too), or with `admin` someone else's as an admin or (protocol 45) a holder of `manage-messages` in the room: no signature, and nothing checked locally, so the server's refusal shows: `Manage messages permission required (message N)` for a member without it, `Not a room member (message N)`, `Only an admin can delete an admin's message (message N)`, or `Message not found (message N)`, also for a message from before the account's From join cut. `unchecked` signs a delete of someone else's message, which the server refuses. Answered by `message_deleted`. |
 | `dm-edit USER_ID MESSAGE_ID [--forge] [--unchecked] TEXT...` | Edits your direct message to USER_ID: signed plaintext for a plaintext message, an envelope to both pinned keys for an encrypted one (M2; refused locally while the peer's key cannot be encrypted to, and `--forge` gets `Invalid encrypted direct message (message N)`). Answered by `message_edited` to both sides. |
 | `dm-delete USER_ID MESSAGE_ID [unchecked]` | Deletes your direct message (always signed; only the sender may). Answered by `message_deleted` to both sides. |
 | `msg-edits room\|dm ID MESSAGE_ID` | Fetches a message's edit history (ID the room, or the peer for `dm`), oldest first: answered by `message_edits`, or a `protocol_error` (`Message not found (message N)` for a message you may not read, `Not a room member (message N)`). |
@@ -1120,7 +1186,7 @@ for a tombstone.
 
 | Event | Example |
 | --- | --- |
-| `message_edited` | `{"event":"message_edited","serverID":1,"kind":"room","conversationID":1,"messageID":31,"senderID":4,"found":true,"editCount":1,"editID":7,"editStatus":"verified","editFailure":"none","content":"the new text"}` (`conversationID` the room, or the DM's other side from this account's view; `found` false for a message this client has not loaded, which its next history page brings; `content` the version shown, which stays the last good one when `editStatus` is `failed` or `pending`; `editFailure` (M2) why it failed: `signature`, `no_key`, `kind`, `sealed`, `not_edit`, `moved`, `attachments`, `empty`, `replayed`, `not_member`, `bad_index`, `log_failed`. A sealed edit printed `pending` is not printed again when it opens: history, `room_opened` and `msg-edits` show it) |
+| `message_edited` | `{"event":"message_edited","serverID":1,"kind":"room","conversationID":1,"messageID":31,"senderID":4,"found":true,"editCount":1,"editID":7,"editStatus":"verified","editFailure":"none","content":"the new text"}` (`conversationID` the room, or the DM's other side from this account's view; `found` false for a message this client has not loaded, which its next history page brings; `content` the version shown, which stays the last good one when `editStatus` is `failed` or `pending`; `editFailure` (M2) why it failed: `signature`, `no_key`, `kind`, `sealed`, `not_edit`, `moved`, `attachments`, `empty`, `replayed`, `not_member`, `bad_index`, `log_failed`. An edit printed `pending`, whether as `message_edited` or in a history, is waiting for the author's pin, its chain key or the room's log; when it settles, `message_edited` is printed for it once, `verified` or `failed` (#156), also when several settle at once, so `wait message_edited` sees it. A `message_edited` that already prints the settled state is not repeated, an edit that a later one replaced while it waited is not printed by itself, and neither is one whose message was deleted) |
 | `message_deleted` | `{"event":"message_deleted","serverID":1,"kind":"dm","conversationID":4,"messageID":40,"senderID":4,"found":true,"deleted":true,"removedByServer":false}` (`removedByServer` true unless the author's signature verified against the pin) |
 | `message_edits` | `{"event":"message_edits","serverID":1,"kind":"room","conversationID":1,"messageID":31,"found":true,"edits":[{"id":7,"timestamp":"2026-11-19 12:00:00.123456+00","status":"verified","content":"the new text"}]}` (only verified edits print their content) |
 
@@ -1133,8 +1199,15 @@ forged one refused) and deleted, a From join newcomer that hears nothing of edit
 messages, a deleted message's file refused ("The message with this file was deleted"), and (M2)
 an encrypted Full history room: a sealed edit opened by the other member with its history, no
 text in the stored edit, a forged seal refused, a member added later reading the latest version
-through the forwarded chain, the author's delete, and an admin's delete read as removed by the
-server.
+through the forwarded chain (sealed on another chain than the message, after its author's
+restart; an edit first printed `pending` must be printed verified exactly once), the author's
+delete, and an admin's delete read as removed by the server; and (protocol 45, #154) moderation:
+`manage-messages` refused for everyone in `#general` and granted to a role there, whose holder B
+finds it in its `room_list` and deletes C's message ("removed by the server" for both), is refused
+the admin's message, a message in the encrypted room, and another of C's once the role is taken
+away; then C, with `manage-messages` from a server role, deletes B's sealed message in the
+encrypted room and is refused one from before its From join (`Message not found`) and one in a
+room it is not in.
 
 ## Measurements
 
@@ -1361,7 +1434,7 @@ create databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev
 passes its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
 
 `./dev.sh live --sign-in` runs `dev/sign-in-proof.sh` (also part of `--all`, after the
-registration proof): what somebody on the network can read of a sign-in (protocol 48, #290).
+registration proof): what somebody on the network can read of a sign-in (protocol 46, #290).
 Headless clients connect through `dev/tools/udp-tap SERVER_IP:PORT CAPTURE`, a UDP forwarder on
 a free port of 127.0.0.1 that writes every datagram to `CAPTURE.to-server` and
 `CAPTURE.to-client`, and the proof searches those files:
@@ -1378,11 +1451,46 @@ a free port of 127.0.0.1 that writes every datagram to `CAPTURE.to-server` and
 Every search first has to find something that is readable, so an empty recording fails. The proof
 restores the server's registration mode.
 
-`./dev.sh live --all` runs it after the live client tests. Step 2 relies on Public rooms: a new
-account joins every Public room, and the server creates `#general` (room 1) on an empty
-database before it reports readiness, which `dev/live-proof.sh` checks before any client
-connects. If the sender is not a member of room 1 the server answers with
-`protocol_error "Not a room member"` and step 2 fails with a `[two-client]` message.
+`./dev.sh live --all` runs the harness smoke test (`dev/harness-smoke.sh`, above) after the live
+client tests. Its step 2 relies on Public rooms: a new account joins every Public room, and the
+server creates `#general` (room 1) on an empty database before it reports readiness, which
+`dev/live-proof.sh` checks before any client connects. If the sender is not a member of room 1
+the server answers with `protocol_error "Not a room member"` and step 2 fails with a
+`[two-client]` message.
+
+### Database Connection Proof
+
+`./dev.sh live --database` runs `dev/database-proof.sh` (also part of `--all`): the server lock
+(#74) and a lost database connection (#276), with servers and headless clients of its own.
+
+1. A server started while another one runs on the same database logs that it waits, and starts
+   once the first is stopped. That one is killed, and the next starts at once.
+2. ann, ben and dot, who only listens, are connected. A second server on their database, on
+   another UDP port, exits with status 1 and a `[Startup]` line that names the database. While it
+   waits, `deploy/sql/make-admin.sql` makes ann an admin and messages go through.
+3. While the insert of a message of ann's is under way (a trigger holds it), PostgreSQL ends the
+   server's sessions (`pg_terminate_backend`) and takes no new ones. That message gets a
+   `protocol_error` with "The server lost its database connection before it knew whether this
+   worked; check before you try again" and its `clientMessageID`, and its insert ran once and never
+   again. ann's next sends get "The server cannot reach its database right now; try again in a
+   moment" the same way, and are never stored. ben is made an admin in the
+   database meanwhile. When PostgreSQL takes connections again, the same server process sends
+   messages, holds the lock again, and ben gets `account_updated`.
+4. PostgreSQL is stopped for a few seconds. A room message, an encrypted direct message and an
+   upload (`attachment_error`) are refused, and cat, a new client, gets `connect_failed` with
+   `"retryable":true`. ann's first message to dot needs dot's encryption key, which is refused as
+   well (a `protocol_error` with an empty `clientMessageID`), so the message waits
+   (`"queued":true`). PostgreSQL starts: ann's client asks for the key again by itself (#285) and
+   the message goes out encrypted (`direct_queue` with `"state":"sent"`), cat gets in by herself,
+   all three work, and the server's log has exactly one line for each loss and each return.
+5. On a database of its own, a `psql` session waits for the lock when the server's sessions are
+   ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
+   exits with status 1. This runs beside the other steps, so the proof takes a little over a minute.
+
+It never stops the PostgreSQL that `HAYCHAT_DATABASE_*` names. It makes a second cluster in a
+temporary directory on the database host, on port 5433 (`HAYCHAT_DATABASE_PROOF_PG_PORT`), through
+`COPY ... TO PROGRAM`, and deletes it again; the role must therefore be a superuser, as in the
+throwaway pod. Its servers use UDP ports 12348 to 12350 (`HAYCHAT_DATABASE_PROOF_PORT`).
 
 ### Step Timeouts
 
@@ -1395,7 +1503,7 @@ times a normal run, the compile included:
 | Step | Limit |
 | --- | --- |
 | Live client tests (startup auth, room chat, direct message, in-process voice) | 20 min |
-| `dev/harness-smoke.sh`, `dev/admin-proof.sh`, `dev/room-access-proof.sh`, `dev/registration-proof.sh`, `dev/sign-in-proof.sh` | 10 min each |
+| `dev/harness-smoke.sh`, `dev/admin-proof.sh`, `dev/room-access-proof.sh`, `dev/registration-proof.sh`, `dev/sign-in-proof.sh`, `dev/database-proof.sh` | 10 min each |
 | `dev/voice-proof.sh`, `dev/ui-smoke.sh` | 15 min each |
 | `dev/e2ee-proof.sh` | 20 min |
 | Server SQL proof (`HAYCHAT_DATABASE_SQL_TEST=1 odin test server`) | 20 min |
@@ -1476,21 +1584,23 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `right-click "TEXT"`, `right-click-id NAME [INT...]`, `right-click X Y` | The same lookups as `click`, `click-id` and `click X Y`, with the right mouse button: this opens a context menu (see [Context Menus](#context-menus)). |
 | `hover "TEXT"`, `hover-id NAME [INT...]`, `hover X Y` | The same lookups as `click`, `click-id` and `click X Y`, but only moves the pointer there, pressing nothing: what opens on hover (a tooltip, a message's edit history on "(edited)", see [Message Edits](#message-edits-1)) opens after its delay, so follow it with `wait-text`. Hover somewhere else (e.g. `hover 640 80`) to move the pointer away. |
 | `scroll X Y N` | Moves the pointer to window coordinates X Y and turns the wheel N notches (-100 to 100; positive scrolls the content down), for widgets below the fold of a scrolling screen. |
-| `scroll-until "TEXT" X Y N [TIMEOUT_MS]` | Turns the wheel N notches at a time at X Y (as `scroll`) until TEXT is drawn in view, then succeeds; fails at the timeout. Use it for controls whose place on a long screen depends on what the server lists above them (Server settings → Admin with many accounts), then `click-id` the control. Keep N small enough that one turn moves less than the visible area. |
-| `type "TEXT"` | Delivers TEXT as one `SDL_EVENT_TEXT_INPUT` to the focused text field (click the field first). |
+| `scroll-until "TEXT" X Y N [TIMEOUT_MS]` | Turns the wheel N notches at a time at X Y (as `scroll`) until TEXT is drawn in view, then succeeds; fails at the timeout. Use it for controls whose place on a long screen depends on what the server lists above them (Server settings → Admin with many accounts), then `click-id` the control. Keep N small enough that one turn moves less than the visible area. The result gives the point of the last turn as `x` and `y`. |
+| `scroll-until "TEXT" "OVER" N [TIMEOUT_MS]` | The same with the wheel over the drawn text OVER (in quotes), looked up again for each turn and required to be drawn, for a scroll area whose own place is not known, such as an edit history (`"Edit history"`, its title). |
+| `type "TEXT"` | Delivers TEXT as one `SDL_EVENT_TEXT_INPUT` to the focused text field (click the field first). In a passphrase field the result line says `"text":"(hidden)"` instead of TEXT. |
 | `key NAME` | Presses and releases a key. Names (any case): `Return`, `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `A`, `C`, `V`, `X`, with optional `Shift+`, `Ctrl+`, `Alt+`, `Gui+`/`Cmd+` prefixes, e.g. `Shift+Return`, `Ctrl+A`. |
 | `screenshot FILE.bmp` | Writes the next frame to FILE as a BMP (SDL has no PNG writer). Convert with `magick FILE.bmp FILE.png`. |
-| `attach-file PATH` | Adds PATH to the composer on screen as if it was picked in the paperclip's open dialog (automation cannot drive a native dialog): its chip appears and its upload starts, or it is a failed chip saying why. See [File Attachments](#file-attachments). |
-| `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. |
+| `attach-file PATH` | Adds PATH to the composer on screen as if it was picked in the paperclip's open dialog (automation cannot drive a native dialog): its chip appears and its upload starts, or it is a failed chip saying why. See [File Attachments](#file-attachments). While Settings → Keys (or the first-run restore) is shown, PATH is the backup file to restore instead, and so is a `drop-file`. |
+| `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. It also answers the next **Export…** in Settings → Keys. |
 | `drop-file PATH` | Pushes an `SDL_EVENT_DROP_FILE` for PATH, as when a file is dragged onto the window: it goes to the composer on screen. |
+| `hold-keys on\|off` | Keeps the server's answers to encryption key fetches back while on, and applies them in order when turned off, so a direct conversation with someone new stays at "Setting up encryption…" and its messages stay queued (#136). Test only: it changes what the window does with an answer, never what is sent. |
 | `video-source camera\|screen SPEC` | The source the window's next camera or screen start opens, as the harness's `video-source` (for example `pattern:640x360@15`): the voice bar's **Camera** then sends a test pattern and no real camera is opened, and **Share screen** skips the monitor picker. Settings → Video's preview uses the camera spec too. See [Video](#video-1). |
 | `wait-id TIMEOUT_MS NAME [INT...]` | Waits until the widget `ui.idOf(NAME, INT...)` is drawn in view (the timeout comes first, since the IDs are integers), e.g. `wait-id 30000 video-tile 1 1 7 0` for user 7's camera tile. |
 | `quit` | Ends the script and closes the window. Reaching the end of the file does the same. |
 
 After every click, right-click and hover command (by text, ID or coordinates), `scroll`, `type`,
-`key`, `attach-file`, `save-path` and `drop-file` the next command waits until two more frames
-are drawn, so the input has been handled
-and its effects are on screen. Waits re-check every frame and at least every 10 ms.
+`key`, `attach-file`, `save-path`, `drop-file` and `hold-keys` the next command waits until two
+more frames are drawn, so the input has been handled and its effects are on screen.
+Waits re-check every frame and at least every 10 ms.
 
 ### Context Menus
 
@@ -1622,7 +1732,13 @@ While the draft has files, **Send** (`room-send SERVER ROOM` / `dm-send SERVER U
 right of the chips; while a file uploads or failed (or was uploaded with other encryption than
 the conversation now has) it is disabled with no widget, and the reason is drawn under the
 chips ("Waiting for 1 upload to finish…", "Remove the file that could not be uploaded to
-send"). Enter sends a message with only files too.
+send"). Enter sends a message with only files too. A failed chip that can be tried again has
+**Retry** (`room-file-chip-retry SERVER ROOM INDEX` / `dm-file-chip-retry SERVER USER INDEX`),
+and the reason then begins "Retry or remove". While a note replaces the composer (a read-only or
+voice-only room, a direct conversation without encryption) the chips stay under it with "1
+attached file waits here until you can send again". While a direct conversation is at "Setting
+up encryption…", each queued message is drawn above the composer as "Waiting to send: 📎 NAME ·
+TEXT" (the first three, then "and N more waiting"); `hold-keys on` keeps it there.
 
 Each file of a message is a card under its text: name, "SIZE · media/type", and **Save…**
 (`room-file-save SERVER ROOM MESSAGE INDEX` / `dm-file-save SERVER USER MESSAGE INDEX`; the card
@@ -1638,11 +1754,12 @@ confirmation with an optional reason: `attachment-remove-reason SERVER` (the fie
 `attachment-remove-confirm SERVER` and `attachment-remove-cancel SERVER`; it closes once the
 server confirmed. Admins find **Storage** in Server settings right after the Admin section:
 Used, Capacity, Free space ("unknown" when the server cannot tell) and the accounts by usage,
-with `admin-storage-refresh SERVER`. Since protocol 29 **Removed files** follows it: one entry
-per removal, newest first (the file's name in bold with the time on its right, then "PLACE ·
-owner NAME · removed by NAME", then "Reason: …" when there is one), with `admin-removals-refresh
-SERVER` and, while older entries exist, **Load more** (`admin-removals-more SERVER`). Reach it
-with `scroll-until "Reason: …"` or `scroll-until "Removed files"`.
+with `admin-storage-refresh SERVER` and, for more than 20 accounts, `admin-storage-previous
+SERVER` and `admin-storage-next SERVER` with "Page N of M" between them. Since protocol 29
+**Removed files** follows it: one entry per removal, newest first (the file's name in bold with
+the time on its right, then "PLACE · owner NAME · removed by NAME", then "Reason: …" when there
+is one), with `admin-removals-refresh SERVER` and, while older entries exist, **Load more**
+(`admin-removals-more SERVER`). Reach it with `scroll-until "Reason: …"` or `scroll-until "Removed files"`.
 
 ```text
 click "# general"
@@ -1673,11 +1790,21 @@ composer with an "Editing message" bar over a field holding the message's text,
 Select the text with `key Ctrl+A` before typing a replacement. An edited message is drawn with
 its latest text and "(edited)" after it, its own drawn text and widget (`room-edited SERVER ROOM
 MESSAGE` / `dm-edited SERVER USER MESSAGE`); `hover "(edited)"` (or a click on it, which pins
-it) opens "Edit history" with "Original" and "Edit N", each with its time, and every version's
-text, so `wait-count 2 "LATEST TEXT"` sees the latest both in the transcript and in the
-history. **Delete message…** opens "Delete message" with `message-delete-confirm SERVER` and
+it) opens "Edit history" with "Original" and "Edit N", each with its local time, and every
+version's text, so `wait-count 2 "LATEST TEXT"` sees the latest both in the transcript and in
+the history. A failed edit has "This edit could not be verified" and its reason under it. A
+history that does not fit scrolls (`scroll-until "Edit N" "Edit history" NOTCHES`: it is drawn
+under its message or, where there is more room, over it, so no fixed point is always on it).
+`key Ctrl+Up` opens the
+newest edited message's history (first that of the message being edited) and then the next older
+one's, `key Ctrl+Down` goes back; an open one, which then says "Esc to close", takes Escape, and
+Up, Down, PageUp and PageDown when it scrolls, and leaves every other key to the field that has
+the keyboard. **Delete message…** opens "Delete message" with `message-delete-confirm SERVER` and
 `message-delete-cancel SERVER`; the message then reads "Message deleted" (the author's signed
-delete) or "Removed by the server" in grey italics.
+delete) or "Removed by the server" in grey italics. The newest message of a direct conversation
+is also drawn under the name in its **Direct Messages** row: its latest version is there a
+second time (`wait-count 2`; a text the row cuts with "…" is still found whole), and so is a
+tombstone's sentence.
 
 ```text
 right-click "my message"
@@ -1732,6 +1859,22 @@ click-id video-tile 1 1 7 0
 wait-text "Click or press Esc for the grid" 5000
 key Escape
 ```
+
+### Key Backups in the Window
+
+Settings → Keys (#84, `client/view_key_backup.odin`) is `settings-tab 3`. Its widgets:
+`keys-export-passphrase`, `keys-export-repeat`, `keys-export` (**Export…**, answered by
+`save-path`), `keys-choose` (**Choose file…**; use `attach-file` instead), `keys-import-passphrase`,
+`keys-restore` (**Restore…**), `keys-done`; and in the confirmation, which every restore goes
+through, `keys-confirm-export` (not on an empty profile), the box `keys-accept`, `keys-confirm`,
+which does nothing until the box is ticked, and `keys-confirm-cancel`. The first-run screen shows
+the restore half behind `settings-restore-keys`, where `keys-done` is **Back**. The page is
+longer than an 800 pixel window: `scroll 700 400 40` moves to its end. The confirmation opens at
+its top and is as long as its list of accounts and servers, so scroll before you click the box.
+Exporting and opening a backup run on their own thread, so wait for what follows (the text
+`Saved to PATH`, the confirmation's title, such as "Restore this backup?", or `wait-gone` of that
+title once a restore is over) rather than for a time. Passphrase inputs draw dots, so `wait-text`
+never finds what was typed.
 
 ### Output and Exit Codes
 
@@ -1824,27 +1967,36 @@ must find one sealed row without its text. Then the roles and registration steps
 request waits and its ID goes into the script. alice's sidebar gear must show the approver badge
 ("⚙ N"); in Server settings → Admin she searches the accounts for bob's name in upper case
 (#70: "1 of N accounts", then "No account matches." with **Admins** on top, then **Clear
-filter**), makes a role with **New role…**, a name and **Create
-invites** (SQL must find it with that bit only), switches **Registration** to another mode and
-back (bob must print both `registration_mode` events, and the server must end in its old mode),
-makes a code with **New invite…** and **Create code** ("Copy link" is shown, then **Done**; SQL
+filter**), makes a role with **New role…**, a name, **Create
+invites** and **Manage messages** (SQL must find it with those bits only), switches
+**Registration** to another mode and back (bob must print both `registration_mode` events, and
+the server must end in its old mode), makes a code with **New invite…** and **Create code**
+("Copy link" is shown, then **Done**; SQL
 must find one code under her account), and, with "N pending" on **Sign-up requests**, clicks
 **Approve** on erin's request: the badge drops, the row reads "Approved", and erin, still
 connected, must print `connected` with `"registered":true` (her request is used up). She closes
 and opens Server settings again, where only pending requests are listed, and clicks **All**
 (#107): an older request that SQL made her decline must read "Declined by you · … · Reason: not
-today", and erin's must still read "Approved". Then
+today", and erin's must still read "Approved". From `#general`'s menu she opens **Edit room…**
+and its **Permissions…** and gives a role SQL made beforehand **Manage messages** there (#154):
+Everyone's toggle for it does nothing (`room-permission 0 7`), the role's does
+(`room-permission ROLE 7`), and SQL must find exactly that grant. Then
 the attachments (plan F4, [File Attachments](#file-attachments)): in `#general` she adds an
 8 MiB file with `attach-file` and drops a 2 GiB sparse one on the window with `drop-file`,
 which is refused before its upload and
 stays as a failed chip ("Attachment is too large") while Send waits; she removes it, waits for
 the upload, types a line and clicks **Send**. bob must list the file signed with its hash and
-save it with `attach-download 1 MESSAGE 0` to a matching copy. bob uploads a 6 MiB file to
+save it with `attach-download 1 MESSAGE 0` to a matching copy. She attaches a file that does not
+exist yet ("Cannot read the file"); the script creates it and has bob say so, and **Retry** on
+the chip uploads it (#140), which bob must list with the right hash. bob uploads a 6 MiB file to
 their direct conversation (sealed) and sends it with `dm --attach`; alice opens the
 conversation, answers the save dialog with `save-path`, clicks **Save…** (the card shows its
 progress and **Cancel**) and waits for "Saved as …"; the saved file must match bob's. The
 script then deletes that blob from the server's directory and has bob save it, so the server
-finds it gone: her card must change to "This file is no longer on the server". Then
+finds it gone: her card must change to "This file is no longer on the server". Then, with
+`hold-keys on`, she opens gail's conversation, whom she never wrote to, attaches a file, sends it
+and a second message: both are drawn as "Waiting to send: …" until `hold-keys off`, and gail must
+print them encrypted and in that order and save the file to a matching copy (#136). Then
 she right-clicks her own file's card, clicks **Remove attachment…**, types a reason and
 confirms: her card shows "Attachment removed by an admin", bob must print
 `attachment_removed` for the blob, and his next `history` lists it removed, both with the kind
@@ -1858,7 +2010,12 @@ hovers "(edited)" and the history shows the original and both edits, deletes it 
 ("Message deleted"; bob prints `removedByServer` false), and as an admin deletes a message bob
 just posted ("Removed by the server"; bob prints `removedByServer` true). In her encrypted
 conversation with bob she opens an edit with Up and cancels it with Escape, then sends, edits
-(sealed) and deletes a message; bob prints the edit verified and the signed tombstone.
+(sealed) and deletes a message; bob prints the edit verified and the signed tombstone, and the
+preview under bob's name follows both. In between (#157) bob edits a message 20 times: with a
+draft in the composer alice opens its history with Ctrl+Up, scrolls to the last edit, goes back
+with Page Up and on to her own message's history with Ctrl+Up, closes it with Escape and sends
+the draft, which bob must receive; and with an inline edit open, Escape closes the history
+first and the edit only when pressed again.
 Step 16 (#208) is video, on pattern sources only (`video-source`; the window's camera driver is
 SDL's dummy one): alice joins `#general`'s voice, where bob still is; bob starts a 640x360
 pattern camera and her grid shows his tile with pictures; she turns on her own camera from the
@@ -1869,14 +2026,33 @@ Video she saves a streams-per-room limit one lower (bob must print `video_settin
 then the server's own again (bob prints it too); last she looks at her other room for three
 seconds and comes back, and bob's newest camera `video_bitrate` must say `"paused":true` and
 then `"paused":false` (V11).
-alice takes 77 screenshots on the way (`01-…` to `75-…`, `06b-server-settings.bmp` and
-`73b-video-general.bmp`). The script reads their names from the `screenshot`
-lines of the GUI script it generates, deletes any files with those names before the window
-opens, and at the end prints every path and fails naming each one that was not written, so a
-new shot needs no count to update and leftovers from an earlier run never count. They stay in
-`HAYCHAT_UI_SCREENSHOT_DIR` when set and otherwise in a new temporary directory, which disappears with the container under `./dev.sh`; set
+Step 17 (#84) is the key backup ([Key Backups in the Window](#key-backups-in-the-window)): in
+Settings → Keys alice is refused a short passphrase, exports a backup, and restores it over her
+own profile through the confirmation, whose button does nothing before its box is ticked;
+`#general` must come back. Then a second window with an empty profile restores the same file from
+its first-run screen, through the same confirmation, signs in as alice and opens bob's old
+encrypted message. Neither window may print the passphrase.
+The three windows (step 19 opens the last) take screenshots on the way (`01-…` to `90-…`, with
+some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
+`58b-history-long.bmp`). The script reads
+their names from the `screenshot` lines of the GUI scripts it generates, deletes any files with
+those names before the window opens, and at the end prints every path and fails naming each one
+that was not written, so a new shot needs no count to update and leftovers from an earlier run
+never count. They stay in `HAYCHAT_UI_SCREENSHOT_DIR` when set and otherwise in a new temporary
+directory, which disappears with the container under `./dev.sh`; set
 `HAYCHAT_DEV_UI_SCREENSHOTS=DIR` to have `./dev.sh live` or `./dev.sh ci` mount a host
 directory for them.
+Step 18 (#168) needs no server: a plain window (no script, offscreen, with a configuration and
+runtime directory of its own) runs, and a second start on its profile must exit with code 0
+after the window printed that it was asked for; then, with a headless client on the profile, a
+second start must exit with code 1 and "HayChat is already running with this profile" within ten
+seconds, leaving no request behind.
+Step 19 (#154) opens a window of carol's, who is no admin: the menu of a message bob posted in
+`#general` has no **Delete message…**; while it is open a headless session of alice's gives carol
+the role with **Manage messages** there, and the entry must appear in that open menu. carol
+deletes the message (its text goes, and bob prints `message_deleted` with `removedByServer` true),
+finds no entry on an admin's message, opens the menu of another message of bob's, and the entry
+must go from it when alice's session takes the role away.
 `dev/ui-smoke.sh 127.0.0.1:12345` also runs on the host against any server.
 
 ## Voice Engine Loopback

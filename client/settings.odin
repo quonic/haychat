@@ -21,12 +21,15 @@ SettingsTab :: enum u8 {
 	Voice,
 	// #208: camera, preview, screen sharing and receiving (view_video.odin).
 	Video,
+	// #84: key backups (view_key_backup.odin). First run shows it alone, to restore one.
+	Keys,
 }
 
 SETTINGS_TAB_LABELS := [SettingsTab]string {
 	.General = "General",
 	.Voice   = "Voice",
 	.Video   = "Video",
+	.Keys    = "Keys",
 }
 
 SettingsForm :: struct {
@@ -376,6 +379,7 @@ State_removeServerRoomCache :: proc(state: ^State, serverID: int) {
 	State_removeServerRoomLogs(state, serverID)
 	State_removeServerRoomChains(state, serverID)
 	State_sentMessagesReset(state, serverID)
+	State_attachmentsForgetServer(state, serverID)
 	State_forgetRegistrationRequests(state, serverID)
 }
 

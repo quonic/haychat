@@ -8,7 +8,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
-// Protocol 48 (#290): once the challenge derived the session's keys, the client takes the
+// Protocol 46 (#290): once the challenge derived the session's keys, the client takes the
 // answer to its sign-in only sealed with them. What still arrives unencrypted is believed only
 // as far as a dropped connection.
 
@@ -26,6 +26,7 @@ SIGN_IN_TEST_FINAL_MESSAGES :: []string {
 	CLIENT_REGISTRATION_ENDED_MESSAGE,
 	common.REGISTRATION_PENDING_MESSAGE,
 	common.REGISTRATION_DECLINED_MESSAGE,
+	common.ACCOUNT_CHECK_FAILED_MESSAGE,
 }
 
 @(private = "file")
@@ -277,6 +278,7 @@ testSealedRefusalIsBelieved :: proc(t: ^testing.T) {
 	} {
 		{SERVER_BANNED_MESSAGE + ": spam", .Banned, false},
 		{SERVER_IDENTITY_UNAVAILABLE_MESSAGE, .NameUnavailable, false},
+		{common.ACCOUNT_CHECK_FAILED_MESSAGE, .AccountCheckFailed, false},
 		{common.REGISTRATION_BUSY_MESSAGE, .RegistrationBusy, true},
 	}
 	for c in cases {

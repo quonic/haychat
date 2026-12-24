@@ -120,7 +120,7 @@ ContextMenuState :: struct {
 }
 
 ContextMenuState_deinit :: proc(menu: ^ContextMenuState) {
-	delete(menu.selectionText)
+	common.wipeAndDeleteString(&menu.selectionText)
 	menu^ = {}
 }
 
@@ -154,8 +154,7 @@ State_openContextMenu :: proc(
 
 State_closeContextMenu :: proc(state: ^State) {
 	menu := &state.contextMenu
-	delete(menu.selectionText)
-	menu.selectionText = ""
+	common.wipeAndDeleteString(&menu.selectionText)
 	menu.target = nil
 	menu.confirmRemove = false
 	menu.confirmLeave = false
@@ -212,7 +211,8 @@ ContextMenuAction :: enum u8 {
 	CopyFileName,
 	RemoveAttachment,
 	// Editing and deleting messages (#76 M3): the author's Edit message and Delete message…,
-	// and an admin's Delete message… of someone else's room message (D5).
+	// and an admin's or (protocol 45) a ManageMessages holder's Delete message… of someone
+	// else's room message (D5).
 	EditMessage,
 	DeleteMessage,
 	AdminDeleteMessage,
@@ -759,10 +759,10 @@ contextMenuVoiceParticipant :: proc(
 	return {}, false
 }
 
-// #76 M3: Edit message and Delete message… for the author, Delete message… for an admin on
-// someone else's room message (D5). A tombstone gets neither; an own message that cannot be
-// edited now (a sealed one that did not open, a room this account may not send in, not
-// connected) shows Edit message disabled.
+// #76 M3: Edit message and Delete message… for the author, Delete message… for an admin or a
+// holder of ManageMessages (#154) on someone else's room message (D5). A tombstone gets neither;
+// an own message that cannot be edited now (a sealed one that did not open, a room this account
+// may not send in, not connected) shows Edit message disabled.
 @(private = "file")
 contextMenuAppendMessageChangeEntries :: proc(
 	state: ^State,
@@ -797,13 +797,13 @@ contextMenuAppendMessageChangeEntries :: proc(
 		)
 		return
 	}
-	if target.kind == .Room && State_isServerAdmin(state, target.serverID) {
+	if rights.canAdminDelete {
 		append(
 			entries,
 			ContextMenuEntry {
 				action = .AdminDeleteMessage,
 				label = "Delete message…",
-				enabled = rights.canAdminDelete,
+				enabled = true,
 				danger = true,
 				separatorBefore = true,
 			},
@@ -1338,6 +1338,6 @@ State_quoteIntoDraft :: proc(state: ^State, target: MessageMenuTarget, content: 
 	if len(quote) > room {
 		quote = quote[:ui.prevGraphemeBoundary(quote, room + 1)]
 	}
-	append(draft, quote)
+	common.appendWiping(draft, ..transmute([]u8)quote)
 	return composerInputID(target.serverID, target.kind, target.conversationID)
 }

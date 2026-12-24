@@ -677,7 +677,7 @@ databaseExecutePostRoomChatMessage :: proc(
 	senderIDParam := databaseIntParam(request.senderId)
 	defer delete(senderIDParam)
 	contentCString, _ := strings.clone_to_cstring(request.content)
-	defer delete(contentCString)
+	defer common.wipeAndDeleteCString(&contentCString)
 	sealedHex := ""
 	chainIDHex := ""
 	sealed := len(request.sealed) > 0
@@ -983,8 +983,8 @@ databaseExecuteGetRoomHistory :: proc(
 // the built-in role, else 'unknown_role' and nothing is created) and includes exactly their
 // holders, whatever $7 says. Column 10 lists the members a Role room got, and column 11 is the
 // creator's permissions in the new room (the default everyone grant when a member, plus what
-// ManageRooms and ManageRoomMembers imply), which ServerCreateRoom carries: the room is not in
-// the statement's snapshot, so the shared subquery cannot read it.
+// ManageRooms, ManageRoomMembers and ManageMessages imply), which ServerCreateRoom carries: the
+// room is not in the statement's snapshot, so the shared subquery cannot read it.
 DATABASE_CREATE_ROOM_SQL ::
 	"WITH permitted AS (SELECT " + DATABASE_ACTOR_MANAGES_ROOMS_SQL + " AS ok), " +
 	"bad_roles AS (SELECT 1 FROM unnest($9::bigint[]) w(role_id) LEFT JOIN server_roles r " +
@@ -1017,7 +1017,9 @@ DATABASE_CREATE_ROOM_SQL ::
 	"ORDER BY user_id) FROM members), '') ELSE '' END, " +
 	"(SELECT CASE WHEN p.mask = -1 THEN -1 ELSE " + DATABASE_ROOM_PERMISSION_EDIT_ROOM_SQL +
 	" | CASE WHEN (p.mask & " + DATABASE_PERMISSION_MANAGE_ROOM_MEMBERS_SQL + ") <> 0 THEN " +
-	DATABASE_ROOM_PERMISSION_MANAGE_MEMBERS_SQL + " ELSE 0 END | CASE WHEN EXISTS (" +
+	DATABASE_ROOM_PERMISSION_MANAGE_MEMBERS_SQL + " ELSE 0 END | CASE WHEN (p.mask & " +
+	DATABASE_PERMISSION_MANAGE_MESSAGES_SQL + ") <> 0 THEN " +
+	DATABASE_ROOM_PERMISSION_MANAGE_MESSAGES_SQL + " ELSE 0 END | CASE WHEN EXISTS (" +
 	"SELECT 1 FROM members WHERE user_id = $1::bigint) THEN " +
 	DATABASE_ROOM_PERMISSIONS_DEFAULT_SQL + " ELSE 0 END END " +
 	"FROM (SELECT " + DATABASE_ACTOR_PERMISSIONS_SQL + " AS mask) p)::text " +
@@ -1382,13 +1384,14 @@ databaseExecuteRequest :: proc(
 
 databaseRuntimeConninfo :: proc(config: ServerConfig) -> cstring {
 	return fmt.caprintf(
-		"host=%s port=%d user=%s password=%s dbname=%s connect_timeout=%d",
+		"host=%s port=%d user=%s password=%s dbname=%s connect_timeout=%d %s",
 		config.databaseURL,
 		config.databasePort,
 		config.databaseUser,
 		config.databasePass,
 		config.databaseName,
 		DATABASE_CONNECT_TIMEOUT_SECONDS,
+		DATABASE_CONNECTION_OPTIONS,
 	)
 }
 
@@ -1444,7 +1447,8 @@ databaseOpenRuntimeConnection :: proc(config: ServerConfig) -> (pg.Conn, string)
 DATABASE_IDLE_WAIT :: 100 * time.Millisecond
 
 // Database process entry point
-// Manages PostgreSQL connection pool and handles database queries from main process
+// Runs the database queries from the main thread on one PostgreSQL connection
+// (database_connection.odin), one at a time and in order.
 databaseServerLoop :: proc(pm: ^ProcessManager) {
 	fmt.printfln("[Database] Database server loop started (PID: %d)", os.get_pid())
 	databaseFd, ipcInitErr := IPC_Client_init(&pm.config.databaseSocket)
@@ -1455,43 +1459,17 @@ databaseServerLoop :: proc(pm: ^ProcessManager) {
 	pm.config.databaseFd = databaseFd
 	defer IPC_Client_deinit(&pm.config.databaseSocket)
 
-	dbConnection, startupErr := databaseOpenRuntimeConnection(pm.config^)
-	if len(startupErr) > 0 {
+	// A failed start, a taken server lock or a refused migration included, becomes a [Startup]
+	// error in main.
+	worker := DatabaseWorker_init(pm.config, databaseFd)
+	defer DatabaseWorker_deinit(&worker)
+	if startupErr := databaseWorkerStart(&worker, &pm.shouldShutdown); len(startupErr) > 0 {
 		sendErr := IPC_Client_send(pm.config.databaseFd, DatabaseStartupFailed{error = startupErr})
 		if sendErr != nil {
 			fmt.eprintfln("[Database] %s", startupErr)
 			delete(startupErr)
 		}
 		return
-	}
-	defer pg.finish(dbConnection)
-	// Migrations run before anything else reads the schema. A refusal leaves the database as it
-	// was and becomes a [Startup] error in main.
-	migrationOutcome, schemaErr := databaseMigrateSchema(dbConnection, DATABASE_MIGRATIONS[:])
-	if len(schemaErr) > 0 {
-		sendErr := IPC_Client_send(pm.config.databaseFd, DatabaseStartupFailed{error = schemaErr})
-		if sendErr != nil {
-			fmt.eprintfln("[Database] %s", schemaErr)
-			delete(schemaErr)
-		}
-		return
-	}
-	databaseLogMigrationOutcome(migrationOutcome, DATABASE_MIGRATIONS[:])
-	// Before readiness, so the first client to connect already finds #general.
-	defaultRoomID, defaultRoomErr := databaseEnsureDefaultRoom(dbConnection)
-	if len(defaultRoomErr) > 0 {
-		sendErr := IPC_Client_send(
-			pm.config.databaseFd,
-			DatabaseStartupFailed{error = defaultRoomErr},
-		)
-		if sendErr != nil {
-			fmt.eprintfln("[Database] %s", defaultRoomErr)
-			delete(defaultRoomErr)
-		}
-		return
-	}
-	if defaultRoomID > 0 {
-		fmt.printfln("[Database] Created default room #general (ID %d)", defaultRoomID)
 	}
 
 	readyErr := IPC_Client_send(pm.config.databaseFd, DatabaseStartupReady{})
@@ -1513,6 +1491,8 @@ databaseServerLoop :: proc(pm: ^ProcessManager) {
 	for running {
 		message, err := IPC_Client_poll(pm.config.databaseFd)
 		if err != nil {
+			// Notices a connection that went away while nobody asked for anything (#276).
+			databaseWorkerTick(&worker)
 			// Shutdown and restart arrive as messages, so a long wait is safe.
 			IPC_Client_wait(pm.config.databaseFd, DATABASE_IDLE_WAIT)
 			continue
@@ -1520,7 +1500,7 @@ databaseServerLoop :: proc(pm: ^ProcessManager) {
 
 		#partial switch msg in message {
 		case DatabaseQuery:
-			response := databaseExecuteRequest(dbConnection, msg.request)
+			response := databaseWorkerAnswer(&worker, msg.request)
 			IPC_Client_send(
 				pm.config.databaseFd,
 				DatabaseQueryResult{request_id = msg.request_id, response = response},

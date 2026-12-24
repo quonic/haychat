@@ -334,6 +334,7 @@ testSendChannelChatDoesNotAppendVisibleChatOnSubmit :: proc(t: ^testing.T) {
 	defer State_deinit(&state)
 	testPrepareRoomSend(&state, server.id, 70)
 	testSetDraft(State_selectedRoomDraft(&state), "hello\thaychat")
+	typed := State_selectedRoomDraft(&state)[:]
 
 	originalRoomChatSendBridge := roomChatSendBridge
 	roomChatSendBridgeTestServerID = 0
@@ -346,6 +347,10 @@ testSendChannelChatDoesNotAppendVisibleChatOnSubmit :: proc(t: ^testing.T) {
 
 	State_sendChannelChat(&state)
 
+	// #197: the draft keeps its block for the next message, but not the text.
+	for b in typed {
+		assert(b == 0, "expected the sent text wiped from the draft's buffer")
+	}
 	view := buildRoomView(&state)
 	testing.expect(
 		t,
@@ -1244,7 +1249,7 @@ testClientServerTransportTranslatesProtocolErrorIntoRuntimeEvent :: proc(t: ^tes
 	assert(ok, "expected transport pair setup to succeed")
 	defer ClientServerTransport_deinit(&transport)
 
-	// Sealed, as every refusal of a signed-in session is since protocol 48; an unencrypted one
+	// Sealed, as every refusal of a signed-in session is since protocol 46; an unencrypted one
 	// ends the session (testUnsealedErrorAfterTheSignInIsNotShown).
 	runtimeEvent := testDeliverServerControl(
 		&transport,
@@ -1340,7 +1345,7 @@ testStateInitFromConfigQueuesEveryServerToConnect :: proc(t: ^testing.T) {
 // Feeds ServerHello and ServerAuthChallenge through the transport the way the worker does, up to
 // the client's ClientAuthRequest, and returns the server's end of the session: active with the
 // same keys, nothing sealed or opened yet, as the real server's is when it answers the sign-in
-// (protocol 48, #290). The caller frees it with TransportState_deinit.
+// (protocol 46, #290). The caller frees it with TransportState_deinit.
 testHandshakeUntilAuthRequest :: proc(
 	transport: ^ClientServerTransport,
 	serverIdentityPrivateKey: common.IdentityPrivateKeyBytes,

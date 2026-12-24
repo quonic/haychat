@@ -32,9 +32,9 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   or does any key exchange work. Clients retry it by themselves with their usual back-off, as
   any failure that is not about their key, name or version
   ([server-configuration.md](server-configuration.md#handshake-limit)).
-- **The answer to a sign-in.** Since protocol 48 everything the server says once the session has
+- **The answer to a sign-in.** Since protocol 46 everything the server says once the session has
   keys is sealed, the answer to `ClientAuthRequest` included
-  ([below](#what-a-sign-in-shows-protocol-48)).
+  ([below](#what-a-sign-in-shows-protocol-46)).
 - **Channels.** Everything runs over ENet on one UDP port. The control channel (ENet channel 1)
   carries CBOR packets and keeps a strict sequence counter; the voice channel (ENet channel 2)
   carries binary voice datagrams with a 64-packet replay window, and each datagram's kind byte
@@ -68,7 +68,7 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
 
 No TLS certificate is involved: the pinned identity key takes its place.
 
-### What a Sign-in Shows (protocol 48)
+### What a Sign-in Shows (protocol 46)
 
 | Packet | Form | Keys |
 | --- | --- | --- |
@@ -95,7 +95,7 @@ session without keys can only be sent `ServerHello`, `ServerAuthChallenge` and a
 sealed packet is packet 0 of the client's: both sides start at 0 when they activate the keys,
 which each does once per session. The server activates them when it has checked
 `ClientAuthRequest`, the client when the first sealed packet arrives. Signing up in the same
-session, and being approved live in it, keep counting where they were. Until protocol 47 the
+session, and being approved live in it, keep counting where they were. Until protocol 45 the
 answer was outside the counters and packet 0 was the first packet after it.
 
 **The client** takes the answer only sealed. An unencrypted `ServerAuthSuccess` or
@@ -110,7 +110,7 @@ client's rule (`unsealedRefusalText` in `client/connection.odin`):
 - Its text is neither shown nor believed. The client says in its own words that the sign-in was
   refused before the connection was encrypted, and retries with the usual back-off. A made-up
   "banned", "name in use" or "key does not match" is then worth no more than a dropped
-  connection, which the same person could cause anyway. Before protocol 48 it stopped the client
+  connection, which the same person could cause anyway. Before protocol 46 it stopped the client
   until the user pressed **Retry now**.
 - Two sentences are read, compared as a whole and only as the first answer to `ClientHello`:
   "Unsupported protocol version" and "Too many connections from your network; try again later".
@@ -119,8 +119,9 @@ client's rule (`unsealedRefusalText` in `client/connection.odin`):
   (24 to 30 seconds), since only an update helps, after the second the usual one. A made-up
   version refusal so delays a client once and no longer stops it.
 - An honest refusal loses nothing by this. What the server says about an account (a ban and its
-  reason, a name in use, a key that does not match, sign-ups that are busy) it decides after the
-  keys exist, so it comes sealed, is believed, and stops the client where retrying cannot help.
+  reason, a name in use, a key that does not match, sign-ups that are busy, a database it cannot
+  reach) it decides after the keys exist, so it comes sealed, is believed, and stops the client
+  where retrying cannot help.
   What it still refuses unencrypted after the hello (a signature that does not verify, a packet
   it cannot read) an unmodified client does not cause.
 - The server logs the reason of every unencrypted refusal, once per connection: `[Main] Refused a
@@ -183,7 +184,7 @@ version below therefore needs clients and servers rebuilt together.
 | 22 | Signed room messages (#90): `ClientChatMessagePayload`, `ServerChatMessagePayload` and `StoredChatMessage` gain `signature`, and every plaintext room message carries a random `clientMessageId` and its sender's signature (`signPlaintextRoomMessage`); the server refuses unsigned plaintext ("Invalid room message signature") and a reused client message ID, and clients show no room or direct message without its sender's valid signature (#82). Schema migration 10 deletes every unsigned message ([below](#signed-messages-protocol-22)) |
 | 23 | Roles and server permissions (#95, [below](#roles-and-server-permissions-protocol-23)): `ServerPermission`/`ServerPermissions`, `RoleSummary`, `UserSummary.roleIds`, `permissions` in `ServerAuthSuccess` and `ServerAccountUpdated`, `ClientAdminListRoles`/`ServerRoleList`, `ClientAdminSaveRole`, `ClientAdminDeleteRole`, `ClientAdminSetUserRoles`, `ServerRoleUpdated`, `ServerRoleDeleted`, the `SaveRole`, `DeleteRole` and `SetUserRoles` admin actions with `ServerAdminActionResult.roleId`, with schema migration 11. Room management and member management check the permissions instead of the admin role. The never-sent role placeholders `ClientGetRoles` … `ServerRemovedRole` are retired |
 | 24 | Room permissions and role rooms (#96, [below](#room-permissions-and-role-rooms-protocol-24)): `RoomPermission`/`RoomPermissions`, `RoomSummary.myPermissions`, `RoomAccess.Role` (4) with `accessRoleIds` on `ClientCreateRoom` and `ClientEditRoom`, `ClientAdminSetRoomPermissions`, `ClientAdminFetchRoomPermissions`/`ServerAdminRoomPermissions`, with schema migration 12. Posts, voice, member changes and edits check room permissions; role changes add and remove Role room members |
-| 25 | Registration (#43 G1, [below](#registration-protocol-25)): the handshake answer `ServerRegistrationRequired` (plaintext until protocol 48), `ClientAuthRequestPayload.registering`, encrypted `ClientRegister{inviteCode, reason}` and `ServerRegisterResponse{status, message, auth}` (wire values 14 and 15 kept), the registration mode, invite codes, sign-up requests, restricted accounts (`UserSummary.isRestricted`, `registrationMode` and `isRestricted` in `ServerAuthSuccess`, `isRestricted` in `ServerAccountUpdated`), with schema migration 13. Restricted accounts see and message only accounts they share a room with |
+| 25 | Registration (#43 G1, [below](#registration-protocol-25)): the handshake answer `ServerRegistrationRequired` (plaintext until protocol 46), `ClientAuthRequestPayload.registering`, encrypted `ClientRegister{inviteCode, reason}` and `ServerRegisterResponse{status, message, auth}` (wire values 14 and 15 kept), the registration mode, invite codes, sign-up requests, restricted accounts (`UserSummary.isRestricted`, `registrationMode` and `isRestricted` in `ServerAuthSuccess`, `isRestricted` in `ServerAccountUpdated`), with schema migration 13. Restricted accounts see and message only accounts they share a room with |
 | 26 | Attachment transfers (attachments F1, [below](#attachment-transfers-protocol-26)): the transport key schedule `"haychat transport v3"` (six keys, adding the file channel's pair), ENet channel 5 on both sides (six channels), `ClientAttachmentUploadBegin` … `ServerAttachmentRefused` (wire values 203 to 211) and the binary chunks of `common/attachment_wire.odin`, with schema migration 14 (`attachments`). The never-sent `ClientUploadFile` … `ServerDeleteFileResponse` (123 to 128) are retired. Files are not on messages yet: only a blob's owner may download it |
 | 27 | Attachments on messages (attachments F2, [below](#attachments-on-messages-protocol-27)): `AttachmentRef` on every room and direct message payload (`attachments`) and `DirectConversationSummary.lastAttachments`, the v2 plaintext signatures (`"haychat-room-plain-v2"`, `"haychat-dm-plain-v2"`) for messages with files, the sealed plaintext's `"attachments"` key and the encrypted file format (`common/attachment_e2ee.odin`), `RoomPermission.AttachFiles` (4), `ServerAuthSuccess.attachments` (`AttachmentLimits`), the refusals "Invalid message attachments", "An attachment cannot be sent with this message" and "You cannot attach files in this room", with schema migration 15 (`attachment_count` on both message tables, the `attachments.position`/`name`/`media_type` columns, and Attach files added to every room's Everyone grant). The message inserts bind the listed blobs, and whoever may read a message may download its files |
 | 28 | Attachment moderation (attachments F3, [below](#attachment-moderation-protocol-28)): `ClientAdminAttachmentUsage`, `ServerAdminAttachmentUsage`, `ClientAdminRemoveAttachment` and `ServerAttachmentRemoved` (wire values 212 to 215), `AdminAction.RemoveAttachment` (11) and `ServerAdminActionResult.blobId`. Admins see storage use per account and remove any file; the message stays and lists it as removed, and a reader's download of it is refused with "Attachment removed by an admin". No schema migration |
@@ -203,7 +204,8 @@ version below therefore needs clients and servers rebuilt together.
 | 42 | Why a file was removed (#153, #167, [below](#why-a-file-was-removed-protocol-42)): `AttachmentRemovalKind` in `AttachmentRef.removalKind`, `ServerAttachmentRemoved.kind` and `ServerAttachmentRefused` (`removed`, `removalKind`), with schema migration 24 (`attachments.removal_kind`). The refusal of a message names it (#137, [below](#refused-messages-protocol-42)): `ServerProtocolError.clientMessageId`. No new message type |
 | 43 | Key digests and outdated accounts (#259, #260, [below](#key-digests-and-outdated-accounts-protocol-43)): `ClientFetchUserKeyDigests{userIds}` and `ServerUserKeyDigests{digests, missingUserIds, outdatedUserIds}` (wire values 247 and 248), so a sign-in no longer downloads every pinned bundle; `ServerUserKeys.outdatedUserIds`, the accounts with only a version 1 bundle (in `missingUserIds` before); and `UserSummary.encryptionKey` (`EncryptionKeyStatus`: None 0, Outdated 1, Current 2) in place of `hasEncryptionKey`. No schema migration |
 | 44 | Lost video fragments asked for again (#223) and the relay's drops told to the sender (#232, both in [Video](#video-protocol-36)): the channel 3 datagram kind `VIDEO_DATAGRAM_KIND_NACK` (`0x03`, client to server) carrying a `VideoNack`, the fragment flag `RESENT` (16), `fragmentsReceived` and `fragmentsLost` in `ClientVideoReceiverReport`, and `ServerVideoDrops` (wire value 249) with `VideoDropReason`. No schema migration |
-| 48 | The answer to a sign-in is sealed (#290 step 1, [above](#what-a-sign-in-shows-protocol-48)): `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` and `ServerProtocolError` are sent sealed as soon as the session has keys, so the answer is packet 0 of the server's control counter, and clients neither accept an unencrypted answer nor believe an unencrypted refusal; "Unsupported protocol version" no longer stops a client, which tries again every half minute. No payload, message type or schema migration changed. A version refusal still comes before any keys and is readable in both directions |
+| 45 | Deleting other people's room messages as a permission (#154): `ServerPermission.ManageMessages` (9, [assignable](#roles-and-server-permissions-protocol-23)) and `RoomPermission.ManageMessages` (7, [for roles only](#room-permissions-and-role-rooms-protocol-24)); a [moderation delete](#editing-and-deleting-messages-protocol-30) is an admin's or a holder's. No new message type and no schema migration |
+| 46 | The answer to a sign-in is sealed (#290 step 1, [above](#what-a-sign-in-shows-protocol-46)): `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` and `ServerProtocolError` are sent sealed as soon as the session has keys, so the answer is packet 0 of the server's control counter, and clients neither accept an unencrypted answer nor believe an unencrypted refusal; "Unsupported protocol version" no longer stops a client, which tries again every half minute. No payload, message type or schema migration changed. A version refusal still comes before any keys and is readable in both directions |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -385,7 +387,8 @@ role in the statement that reads or changes, so a holder of every other permissi
 Issue #138. Admins see past removals and their reasons in the client.
 
 - **The log.** `attachment_removals` (migration 16) keeps one row per removal: the blob, its
-  owner, the removing admin (none for `deploy/sql/remove-attachment.sql`, or for an admin
+  owner, the removing admin, or since protocol 45 the account that deleted its message with
+  ManageMessages (none for `deploy/sql/remove-attachment.sql`, or for an admin
   account deleted since), the time, the reason, the room or whether it was for a direct
   conversation, the message the file was on, and a plaintext file's name. An encrypted file's
   name is inside its message's seal, which the server cannot open, so it has none. The admin
@@ -506,8 +509,9 @@ admin", also one the server had lost and one whose message was deleted.
 ## Editing and deleting messages (protocol 30)
 
 Issue #76, plan `docs/plan/2026-11-19-message-edit-delete.md` (decisions D1-D14). The author
-edits and deletes their own room and direct messages; admins delete any room message. A delete
-leaves a tombstone with the same ID, so history pagination and read markers stay stable.
+edits and deletes their own room and direct messages; admins and (protocol 45, #154) holders of
+ManageMessages delete other people's room messages. A delete leaves a tombstone with the same
+ID, so history pagination and read markers stay stable.
 
 - **Edits.** `ClientEditRoomMessage{roomId, messageId, originalClientMessageId,
   clientMessageId, content, signature, sealed}` and `ClientEditDirectMessage{peerUserId,
@@ -541,27 +545,37 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
   with its message (#155, below).
 - **Deletes.** `ClientDeleteRoomMessage{roomId, messageId, originalClientMessageId,
   signature}`: the author signs (`signRoomMessageDelete`), in encrypted rooms too, and needs
-  only to be able to read the message; a zero signature asks for an admin's moderation delete
-  (D5; the admin role, checked in the statement; the admin need not be a member).
-  `ClientDeleteDirectMessage{peerUserId, messageId, originalClientMessageId, signature}`: only
-  the sender, always signed (`signDirectMessageDelete`). A delete erases the content, sealed
-  bytes, signature and every edit (D7); the tombstone keeps the ID, sender, time, client message
-  ID and chain position, so replay checks still hold. The client message IDs and chain
-  positions of its edits stay reserved in tables of their own
-  (`chat_message_removed_edits`, `direct_message_removed_edits`, schema migration 23, #155),
+  only to be able to read the message; a zero signature asks for a moderation delete (D5),
+  whose rules are below. `ClientDeleteDirectMessage{peerUserId, messageId,
+  originalClientMessageId, signature}`: only the sender, always signed
+  (`signDirectMessageDelete`). A delete erases the content, sealed bytes, signature and every
+  edit (D7); the tombstone keeps the ID, sender, time, client message ID and chain position, so
+  replay checks still hold. The client message IDs and chain positions of its edits stay
+  reserved in tables of their own (`chat_message_removed_edits`, `direct_message_removed_edits`,
+  schema migration 23, #155),
   which hold nothing else, so they appear in no edit history or count; edits deleted before
   that migration left no IDs to reserve. Its files become Removed tombstones in the
   same statement (D8), kind MessageDeleted: their downloads end with "The message with this file
   was deleted", the files are deleted, and every reader hears `ServerAttachmentRemoved` for each
-  before the tombstone. An admin's delete also writes the files to the removal log (reason
-  "Message deleted").
+  before the tombstone. A moderation delete also writes the files to the removal log (reason
+  "Message deleted"), with the account that deleted the message as the one that removed them.
+- **Moderation deletes** (protocol 45, #154). Everything is checked in the statement that
+  deletes. An admin deletes any room message and need not be a member. Any other account needs
+  `RoomPermission.ManageMessages` in that room, from a role's grant there or from
+  `ServerPermission.ManageMessages`, and membership of the room, also with the server
+  permission. It deletes only what it can read, so a message from before its From join cut is
+  "Message not found" like one that does not exist, and never an admin's message ("Only an admin
+  can delete an admin's message"). The permission allows no edit, nothing in direct
+  conversations and no `ClientAdminRemoveAttachment`. Encrypted rooms work the same: the delete
+  is unsigned there too. Who deleted the message is in the server's log and database only.
 - **Notices.** `ServerRoomMessageEdited{roomId, messageId, senderId, editCount, edit}` and
   `ServerRoomMessageDeleted{roomId, messageId, senderId, deletion}` go to every session of each
-  account that may read the message (room members past the From join cut) and to the admin who
-  deleted it; `ServerDirectMessageEdited{senderId, recipientId, messageId, editCount, edit}` and
-  `ServerDirectMessageDeleted{senderId, recipientId, messageId, deletion}` to both sides.
-  `MessageEdit{id, clientMessageId, timestamp, content, signature, sealed}` is one version;
-  `MessageDeletion{deletedAt, signature}` has a zero signature for an admin's delete.
+  account that may read the message (room members past the From join cut) and to the session
+  that deleted it, also an admin's outside the room; `ServerDirectMessageEdited{senderId,
+  recipientId, messageId, editCount, edit}` and `ServerDirectMessageDeleted{senderId,
+  recipientId, messageId, deletion}` to both sides. `MessageEdit{id, clientMessageId, timestamp,
+  content, signature, sealed}` is one version; `MessageDeletion{deletedAt, signature}` has a
+  zero signature for a moderation delete.
 - **History.** Room and direct history pages carry each message's `editCount`, its latest edit
   (`lastEdit`, D14) and whether it is a tombstone (`deleted`, `deletion`); a tombstone carries
   no content, sealed bytes, signature, attachments or edit. The conversation list carries the
@@ -576,8 +590,10 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
   (message N)", "Message not found (message N)", "You can only edit or delete your own messages
   (message N)", "This message was deleted (message N)", "An edit must be sealed exactly when its
   message is (message N)", "This message cannot be edited again (message N)", "Duplicate
-  message edit (message N)", "Admin permission required (message N)", and the D10 refusals of a
-  new message ("Not a room member", "You cannot send messages in this room", "Chat is disabled in
+  message edit (message N)", "Manage messages permission required (message N)" (a member's
+  moderation delete without the permission; anyone else's is "Not a room member (message N)"),
+  "Only an admin can delete an admin's message (message N)", and the D10 refusals of a new
+  message ("Not a room member", "You cannot send messages in this room", "Chat is disabled in
   this room", "Room key is out of date", "You no longer share a room with this person",
   "Invalid encrypted direct message") with " (message N)" added.
 - **Clients.** A client shows an edit only when its signature verifies against the author's
@@ -591,7 +607,8 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
   Every failure is final. A copy of an edit (the same client message ID, or chain position, as
   an earlier edit or as the message) is a replay and fails. A tombstone always hides the
   content: it reads "Message deleted" when the author's signature verifies, and "Removed by the
-  server" otherwise (D6). Clients cannot tell which admin removed a message.
+  server" otherwise (D6). Clients cannot tell who removed a message, nor whether it was an
+  admin.
 
 The server can still withhold edits, reorder them, show an older version as the latest, or
 delete a message and show it as "Removed by the server". It cannot forge an edit or an author's
@@ -640,8 +657,9 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#roles-and-permiss
 - **Permissions** are `common.ServerPermission` bit numbers carried as one unsigned integer, the
   `ServerPermissions` `bit_set` (u64), and stored as `server_roles.permissions` (BIGINT). Pinned
   values: ManageRooms 0, ManageRoomMembers 1, CreateInvites 2, ApproveRegistrations 3,
-  ManageRoles 4, ManageRegistration 5, KickUsers 6, BanUsers 7, RenameUsers 8. Only the first
-  four can be given to a role other than admin. Receivers drop unknown bits.
+  ManageRoles 4, ManageRegistration 5, KickUsers 6, BanUsers 7, RenameUsers 8, and (protocol 45)
+  ManageMessages 9. Only the first four and ManageMessages can be given to a role other than
+  admin. Receivers drop unknown bits.
 - `ServerAuthSuccess.permissions` and `ServerAccountUpdated.permissions` are the account's
   effective set (every bit for an admin). `ServerAccountUpdated` now also goes out when only the
   set changed. `isAdmin` stays.
@@ -670,13 +688,14 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#room-permissions)
 - **Room permissions** are `common.RoomPermission` bit numbers carried as one unsigned integer,
   the `RoomPermissions` `bit_set` (u64), and stored as `rooms.everyone_permissions` and
   `room_role_permissions.permissions` (BIGINT). Pinned values: SendMessages 0, SpeakInVoice 1,
-  ManageMembers 2, EditRoom 3, (protocol 27) AttachFiles 4, and (protocol 36) ShareCamera 5 and
-  ShareScreen 6. The default everyone grant is SendMessages + SpeakInVoice + AttachFiles +
-  ShareCamera + ShareScreen (migration 15 added AttachFiles to every room, migration 19 the two
-  share bits). Nothing checks the share bits until video streams exist (#89). Receivers drop
-  unknown bits.
+  ManageMembers 2, EditRoom 3, (protocol 27) AttachFiles 4, (protocol 36) ShareCamera 5 and
+  ShareScreen 6, and (protocol 45) ManageMessages 7. The default everyone grant is SendMessages
+  + SpeakInVoice + AttachFiles + ShareCamera + ShareScreen (migration 15 added AttachFiles to
+  every room, migration 19 the two share bits). Nothing checks the share bits until video
+  streams exist (#89). Receivers drop unknown bits.
 - `RoomSummary.myPermissions` is the receiving account's set in the room (server permissions
-  included: ManageRoomMembers gives ManageMembers, ManageRooms EditRoom, an admin every bit). It
+  included: ManageRoomMembers gives ManageMembers, ManageRooms EditRoom, ManageMessages the
+  room's ManageMessages, an admin every bit). It
   is filled in `ServerListRooms`, `ServerAdminRooms` and the creator's `ServerCreateRoom`; other
   payloads carry an empty set and a client keeps the one it has. A change of a room's grants,
   an account's roles, a role's deletion, the admin role or a role's server permissions sends
@@ -687,7 +706,9 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#room-permissions)
   permissions loses its grant), refuses a grant to an unknown or the built-in role ("Invalid
   role request") and any bit added or taken away that the requester may not grant ("You cannot
   grant a room permission you do not hold"; ManageRooms may grant SendMessages, SpeakInVoice,
-  EditRoom, AttachFiles, ShareCamera and ShareScreen). Both are answered by
+  EditRoom, AttachFiles, ShareCamera and ShareScreen). ManageMessages goes to roles only: an
+  `everyone` set with it is refused, also from an admin ("Only roles can be given Manage
+  messages"). Both are answered by
   `ServerAdminRoomPermissions{roomId, everyone, roles, accessRoleIds, myPermissions}` with the
   room's grants after the request, so an applied set is answered with exactly the grants it
   set. The answers come in the order of the requests; nothing in one says which it answers.
@@ -762,7 +783,7 @@ D7-D19). The rules in user terms are in
   in every mode). Otherwise the answer is
   `ServerRegistrationRequired{mode, status, message}` (`status`: None 0, Pending 1, Declined 3
   with the approver's reason in `message`), sealed like every answer to a sign-in since
-  protocol 48 ([above](#what-a-sign-in-shows-protocol-48); before that it was plaintext), and it
+  protocol 46 ([above](#what-a-sign-in-shows-protocol-46); before that it was plaintext), and it
   leaves the client's keys active exactly as `ServerAuthSuccess` does. Only `registering` in
   `ClientAuthRequest` stays readable. The session is then registering: the server accepts only
   encrypted `ClientRegister` and `Ping` (a keepalive it never answers); anything else ends the
@@ -776,7 +797,8 @@ D7-D19). The rules in user terms are in
   The client wipes the sealed packet's CBOR plaintext before freeing it, and the copies
   `cbor.marshal` outgrew while encoding it (#111). The server wipes the opened payload, and
   decodes the code and reason with `common.unmarshalSecretPayload` and wipes them when it frees
-  them (#189); it passes on only the code's hash and the reason.
+  them (#189); it passes on only the code's hash and the reason, whose copy for the database is
+  wiped too (#197) and which the database then keeps in clear.
 - **`ServerRegisterResponse{status, message, auth}`** (sealed): `Created` 0 (the session is
   authenticated now; `auth` holds the `ServerAuthSuccess` fields, and the `NetworkVoiceSession`,
   the new account's `ServerUserUpdated` and its presence follow as after a sign-in, with no
@@ -966,6 +988,16 @@ seal something to its account.
   answer's `createdAt`, since a bundle with the same keys signed again is the same key to the
   pin. A match means the bundle is not fetched; a different digest fetches it at once
   (`ClientFetchUserKeys`), so a changed key is still noticed at sign-in.
+- **Refused or unanswered requests** (#285). A refusal (`ServerProtocolError`) does not name the
+  request, so every bundle and digest request on its way counts as failed, and so does one without
+  an answer for 20 seconds. The client sends what it still needs again after 2, 5, 15, 30 and then
+  every 60 seconds, each pause lengthened by a random part of up to half of it, in batches as
+  before, and nothing in between, whoever asks. The user list, which the server sends unasked when
+  its database is back, or another message of the user's brings the next try forward, but never
+  closer than 2 seconds to the last failure. An account in `missingUserIds` or `outdatedUserIds` is
+  answered and not asked for again. The same pauses apply to a refused `ClientFetchRoomLog`,
+  `ClientFetchRoomKeys` and `ClientRoomKeyEnvelope`, but without a time limit: the client waits for
+  the server's answer or refusal, or for the end of the session.
 - **Same rules as the bundles.** The two requests share the limit, the validity check, the
   refusal ("Invalid user key request") and the SQL statement that decides which accounts the
   requester may see; only the last columns differ. An account it may not see is in
@@ -1073,7 +1105,9 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
   envelope signed by the sender's identity key. The envelope's AAD binds the server's identity
   key, both user IDs, both pinned identity keys and the client message ID, so it opens in no
   other conversation and on no other server. While the peer's key is still being fetched the
-  message waits ("Setting up encryption…") and goes out as soon as the key arrives.
+  message waits ("Setting up encryption…") and goes out as soon as the key arrives. A key the
+  client kept in memory over a reconnect is not sealed to before the new session's digest or
+  bundle confirms it (#285).
 - **The server.** `ClientSealedDirectMessage` carries the recipient, the client message ID and
   the envelope (at most 8192 bytes; 16 KiB and version 2 only since protocol 40). The server
   checks its structure, then verifies its signature (`verifyDirectMessageEnvelope`) against the

@@ -30,9 +30,80 @@ migrates the schema itself (see [Schema Migrations](#schema-migrations)).
 The server opens two connections with these settings: one for its queries and one that only
 `LISTEN`s for changes made in the database (#116, #75, for example
 `deploy/sql/set-restricted.sql` and `deploy/sql/make-admin.sql`).
-`LISTEN` needs a session of its own, so connect the server to PostgreSQL directly or through a
-pooler in session mode; a transaction-mode pooler (such as PgBouncer's `pool_mode =
-transaction`) drops the notifications.
+Both `LISTEN` and the server lock below need a session of their own, so connect the server to
+PostgreSQL directly or through a pooler in session mode. A transaction-mode or statement-mode
+pooler (such as PgBouncer's `pool_mode = transaction`) hands the session to other clients between
+statements: notifications are lost, and the lock protects nothing. Both connections name
+themselves `haychat-server` in `pg_stat_activity`.
+
+#### One Server per Database
+
+A database serves one server at a time (#74): the server keeps in memory who is connected, voice,
+and which accounts are restricted, and a second one would hear of none of it. Before it reads or
+changes anything, the migrations included, the server takes a PostgreSQL advisory lock (session
+level, key `5215583173892731906`, `DATABASE_SERVER_LOCK_KEY`) and holds it until its session ends.
+
+- While another server holds the lock, a start waits up to 10 seconds, so a restart that overlaps
+  the old server's shutdown works. Then it refuses: a `[Startup]` line with the database and the
+  other server's PostgreSQL session, and exit status 1.
+- PostgreSQL gives the lock back when the session ends, also after a crash or `kill -9`. When the
+  server's host or network vanished, PostgreSQL notices after about 30 seconds (the server sets
+  TCP keepalives on its session).
+- The lock belongs to one database. Servers on different databases of one PostgreSQL do not meet.
+- Only the server takes it. `psql`, `pg_dump` and the helpers in `deploy/sql` go on working beside
+  a running server. A `pg_restore` over a running server's tables does too, which is why you must
+  stop the server first ([deploy/README.md](../deploy/README.md#restoring)).
+
+#### When the Database Goes Away
+
+The server outlives a lost database connection (#276): PostgreSQL restarting, an ended session, a
+network that drops. It logs one line when the connection is lost and one when it is back:
+
+```text
+[Database] Lost the database connection; refusing requests until it is back: ...
+[Database] Connected to the database again after 3.591s
+```
+
+In between:
+
+- Clients stay connected, and voice, video and file transfers in progress go on. Everything that
+  needs the database is refused at once with "The server cannot reach its database right now; try
+  again in a moment". A refused message goes back to its draft. A client that signs in is refused
+  the same way and tries again by itself.
+- One request can be under way when the connection goes. PostgreSQL may or may not have carried it
+  out, and the server never runs it a second time: its sender is told "The server lost its
+  database connection before it knew whether this worked; check before you try again".
+- The server connects again after a pause that grows from 0.5 to 10 seconds, for as long as it
+  takes. The listener does the same on its own.
+
+That holds once the connection is closed. A database host that only **goes silent** (it lost power,
+or a firewall drops its packets) does not close it, and the server does not know yet: the request
+under way waits, and so does everything that needs the database after it, without an answer. TCP
+gives the connection up about 30 seconds after the last sign of life; then the request under way
+is reported as above, the waiting ones are refused, and the server connects again. If the host
+still answers on the network and only PostgreSQL does not (a frozen process or container, a disk
+that hangs), nothing gives up: requests wait until PostgreSQL goes on, and are then carried out in
+order. Restart PostgreSQL to end such a wait. The server sets no limit on a statement's time.
+
+A sign-in that PostgreSQL itself refuses (a missing right, a damaged table) is not an outage. The
+client is told "The server could not check your account because of an error in its database; its
+operator has to look into it" and does not try again by itself, and the server logs PostgreSQL's
+error in a `[Main] Could not check the account of peer ...` line.
+
+With the new session it takes the server lock before anything else, and checks that this is the
+same database at the same schema version. Then it reads again what it keeps in memory (restricted
+accounts, roles, bans, video settings) and sends every client fresh lists, so a change made in
+between reaches them. A line `[Database] The session this server lost still holds the server lock
+(...)` means that PostgreSQL has not ended the server's own old session yet; the server has asked
+it to and waits. It **stops with exit status 1** and a `[Main] Shutting down: ...` line when it
+must not go on:
+
+- another server took the lock and kept it for 60 seconds;
+- another database answers at the address (a restored or recreated one), or its schema version
+  differs. A new start handles both: it migrates, or says what is wrong.
+
+A standby (a PostgreSQL in recovery) is not used; the server keeps trying until it is promoted or
+the address points to the primary.
 
 ### Network and Paths
 
@@ -229,7 +300,7 @@ ADDRESS: ...`).
 Every other refusal from before a connection is encrypted is logged at every level, once per
 connection: `[Main] Refused a sign-in on peer N before it had keys: REASON`, for example
 `Unsupported protocol version` for a client that has to be updated. Clients cannot show most of
-these reasons ([protocol.md](protocol.md#what-a-sign-in-shows-protocol-48)).
+these reasons ([protocol.md](protocol.md#what-a-sign-in-shows-protocol-46)).
 
 ### Retired Variables
 
@@ -269,12 +340,17 @@ thread that cannot start), the server prints a line starting with `[Startup]` an
 status 1. A clean shutdown (SIGINT) exits 0. A service manager's `Restart=on-failure` and scripts
 can therefore tell the two apart. The server logs `=== Server Running ===` once it is ready.
 
+A running server also exits with status 1 when it lost its database connection and must not go on
+with what it found after it ([When the Database Goes Away](#when-the-database-goes-away)). The
+line then starts with `[Main] Shutting down:`.
+
 ## Schema Migrations
 
 The server owns its schema and migrates it at startup, before it reports readiness. The
 migrations (`DATABASE_MIGRATIONS` in `server/database_migrations.odin`) are numbered, applied in
-order inside one transaction under an advisory lock (so two servers never migrate one database at
-once), and recorded in the `schema_migrations` table.
+order inside one transaction under an advisory lock of their own, and recorded in the
+`schema_migrations` table. A second server never gets that far
+([One Server per Database](#one-server-per-database)).
 
 | Migration | Contents |
 | --- | --- |
@@ -305,12 +381,14 @@ The server has no admin port or HTTP endpoint. Every five minutes
 thread logs one line of space-separated `key=value` pairs, for example:
 
 ```text
-[Status] uptime=300 connected_peers=2 network_running=true database_running=true network_restart_pending=false database_restart_pending=false shutdown_requested=false voice_rooms=1 voice_participants=2 voice_frames_in=15000 voice_frames_relayed=14990 voice_frames_out=14990 voice_send_failures=0 voice_drops_unknown_peer=0 ...
+[Status] uptime=300 connected_peers=2 network_running=true database_running=true database_connected=true network_restart_pending=false database_restart_pending=false shutdown_requested=false voice_rooms=1 voice_participants=2 voice_frames_in=15000 voice_frames_relayed=14990 voice_frames_out=14990 voice_send_failures=0 voice_drops_unknown_peer=0 ...
 ```
 
 - `uptime` is in seconds.
 - The `*_running` and `*_restart_pending` pairs are the supervisor's view of the network,
   database and (protocol 26) storage service threads.
+- `database_connected` is `false` while the server has lost its database connection and refuses
+  requests ([When the Database Goes Away](#when-the-database-goes-away)).
 - `voice_rooms` and `voice_participants` count rooms with an active voice session and the
   sessions in them.
 - `voice_frames_in` counts datagrams received on the voice channel, `voice_frames_relayed` frames

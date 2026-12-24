@@ -70,8 +70,27 @@ DirectMessageEntry :: struct {
 // A conversation list entry: the server's summary, with lastContent holding the opened preview
 // of an encrypted newest message, and what the client checked about that message.
 DirectConversationEntry :: struct {
-	using summary: common.DirectConversationSummary,
-	security:      DirectMessageSecurity,
+	using summary:       common.DirectConversationSummary,
+	security:            DirectMessageSecurity,
+	// The newest message's first file as the client checked it (a sealed message names its files
+	// only inside the seal), and whether the server changed the list. Owned.
+	previewFileName:     string,
+	previewFilesChanged: bool,
+}
+
+// A message waiting for its peer's key (#136). content is owned, and wiped before it is freed.
+// files are finished uploads in the message's order; their file keys stay with the uploads
+// (State.attachmentUploads), so there is one copy to wipe.
+DirectQueuedMessage :: struct {
+	content: string,
+	files:   [dynamic]SentFile,
+}
+
+DirectQueuedMessage_deinit :: proc(queued: ^DirectQueuedMessage) {
+	wipeString(queued.content)
+	delete(queued.content)
+	SentFiles_deinit(&queued.files)
+	queued^ = {}
 }
 
 // One conversation with one peer on one server.
@@ -89,8 +108,7 @@ DirectConversationCache :: struct {
 	readSend:             ReadMarkerSendState,
 	// Messages accepted while the peer's key was still being fetched (design 7.2): sent, in
 	// order, as soon as encryption is possible, or put back into the draft when it is not.
-	// Owned and wiped before they are freed.
-	queued:               [dynamic]string,
+	queued:               [dynamic]DirectQueuedMessage,
 	// The plaintext fallback (design 4.6): the "Send without encryption" switch, whether its
 	// first-time confirmation was accepted, and whether that confirmation is showing. Never
 	// saved; off again when the conversation closes or encryption becomes possible.
@@ -116,7 +134,6 @@ ServerDirectCache :: struct {
 }
 
 DirectMessageEntry_deinit :: proc(entry: ^DirectMessageEntry) {
-	wipeString(entry.content)
 	StoredDirectMessage_deinit(&entry.message)
 	MessageFiles_deinit(&entry.files)
 	MessageEditView_deinit(&entry.edit)
@@ -132,9 +149,21 @@ DirectMessageEntries_deinit :: proc(entries: ^[dynamic]DirectMessageEntry) {
 }
 
 DirectConversationEntry_deinit :: proc(entry: ^DirectConversationEntry) {
-	wipeString(entry.lastContent)
+	DirectConversationEntry_setFiles(entry, nil, false)
 	DirectConversationSummary_deinit(&entry.summary)
 	entry^ = {}
+}
+
+// Keeps what the conversation list says about the newest message's files (borrowed).
+DirectConversationEntry_setFiles :: proc(
+	entry: ^DirectConversationEntry,
+	files: []MessageFile,
+	changed: bool,
+) {
+	wipeString(entry.previewFileName)
+	delete(entry.previewFileName)
+	entry.previewFileName = len(files) > 0 ? strings.clone(files[0].name) : ""
+	entry.previewFilesChanged = changed
 }
 
 DirectConversationEntries_deinit :: proc(entries: ^[dynamic]DirectConversationEntry) {
@@ -149,9 +178,8 @@ DirectConversationCache_deinit :: proc(cache: ^DirectConversationCache) {
 	DirectMessageEntries_deinit(&cache.messages)
 	wipeBytes(cache.draft[:])
 	delete(cache.draft)
-	for text in cache.queued {
-		wipeString(text)
-		delete(text)
+	for &message in cache.queued {
+		DirectQueuedMessage_deinit(&message)
 	}
 	delete(cache.queued)
 	cache^ = {}
@@ -423,6 +451,7 @@ ServerDirectCache_noteLatestMessage :: proc(
 	summary.lastClientMessageId = entry.clientMessageId
 	summary.lastSignature = entry.signature
 	summary.lastAttachments = common.AttachmentRefs_clone(entry.attachments[:])
+	DirectConversationEntry_setFiles(&summary, entry.files[:], entry.filesChanged)
 	// Protocol 30: the newest message's edits and tombstone, and its shown version.
 	summary.lastEditCount = entry.editCount
 	summary.lastEdit = common.MessageEdit_clone(entry.lastEdit)

@@ -8,7 +8,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 
-// Protocol 48 (#290): from the moment a session has its keys everything the server says to it
+// Protocol 46 (#290): from the moment a session has its keys everything the server says to it
 // is sealed, the answer to its sign-in first. These tests read what the router hands the
 // network thread, which is what goes on the wire.
 

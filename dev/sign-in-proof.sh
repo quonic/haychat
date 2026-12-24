@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Live proof of what the network sees of a sign-in (protocol 48, #290): headless clients
+# Live proof of what the network sees of a sign-in (protocol 46, #290): headless clients
 # (docs/testing-harness.md) sign in through dev/tools/udp-tap, which passes their datagrams on to
 # a running server and writes down every byte, and the recording is searched:
 #

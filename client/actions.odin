@@ -36,6 +36,7 @@ RoomCache_deinit :: proc(cache: ^RoomCache) {
 		RoomMessageEntry_deinit(&entry)
 	}
 	delete(cache.messages)
+	wipeBytes(cache.draft[:])
 	delete(cache.draft)
 	cache^ = {}
 }
@@ -427,7 +428,7 @@ State_sendChannelChat :: proc(
 			newMessage,
 			attachments,
 		)
-		clear(draft)
+		wipeBuffer(draft)
 		State_clearChatStatus(state)
 	} else if len(sendError) > 0 {
 		State_setChatStatus(state, sendError)
@@ -529,6 +530,7 @@ State_receiveRoomList :: proc(state: ^State, serverID: int, rooms: ^[dynamic]com
 	cache.roomsLoading = false
 	// Protocol 24: the list carries this account's room permissions.
 	State_roomEditorPermissionsLost(state, serverID)
+	State_composerRoomsChanged(state, serverID)
 	for index := len(cache.roomCaches) - 1; index >= 0; index -= 1 {
 		if !ServerRoomCache_roomIsJoined(cache, cache.roomCaches[index].roomID) {
 			RoomCache_deinit(&cache.roomCaches[index])
@@ -648,6 +650,8 @@ State_roomEdited :: proc(state: ^State, serverID, roomID: int, room: ^common.Roo
 			edited.myPermissions = cache.rooms[index].myPermissions
 			cache.rooms[index] = edited
 			room^ = {}
+			// A room made voice-only takes no files any more.
+			State_composerRoomsChanged(state, serverID)
 			return
 		}
 	}
@@ -791,6 +795,8 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 	case .UserListReceived:
 		State_receiveUserList(state, event.serverID, &event.users)
 		State_e2eeDirectoryReceived(state, event.serverID)
+		// The open conversation's peer may have a key now (#285).
+		State_directFetchOpenPeerKey(state, event.serverID)
 	case .DirectConversationsReceived:
 		State_receiveDirectConversations(state, event.serverID, &event.conversations)
 	case .UserPresenceChanged:
@@ -842,6 +848,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_userUpdated(state, event.serverID, &event.user)
 		if !isNew || summary.encryptionKey != .None {
 			State_e2eeCheckDirectoryEntry(state, event.serverID, summary)
+			State_directFetchOpenPeerKey(state, event.serverID)
 		}
 	case .AccountUpdated:
 		State_accountUpdated(state, event)
@@ -975,9 +982,34 @@ State_drainNetworkEvents :: proc(state: ^State) -> bool {
 		if !hasEvent {
 			break
 		}
+		if State_keepHeldUserKeys(state, runtimeEvent) {
+			continue
+		}
 		State_applyRuntimeEvent(state, &runtimeEvent)
 		ClientTransportRuntimeEvent_deinit(&runtimeEvent)
 		applied = true
 	}
 	return applied
+}
+
+// Takes event over when hold-keys keeps it back (State.holdUserKeys).
+State_keepHeldUserKeys :: proc(state: ^State, event: ClientTransportRuntimeEvent) -> bool {
+	if !state.holdUserKeys || event.kind != .UserKeysReceived {
+		return false
+	}
+	append(&state.heldUserKeys, event)
+	return true
+}
+
+// hold-keys on or off (ui_script.odin). Off applies what was kept back, in order.
+State_holdUserKeys :: proc(state: ^State, hold: bool) {
+	state.holdUserKeys = hold
+	if hold {
+		return
+	}
+	for &event in state.heldUserKeys {
+		State_applyRuntimeEvent(state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	clear(&state.heldUserKeys)
 }

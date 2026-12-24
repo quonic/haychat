@@ -262,6 +262,7 @@ The permissions are fixed in code; there are no custom ones.
 | **Manage room members** | Add and remove members of invite rooms, see every room in the Admin section | Any role |
 | **Create invites** | Create invite codes (see [Registration](#registration)) | Any role |
 | **Approve sign-ups** | Accept or decline sign-up requests, and see every account | Any role |
+| **Manage messages** | Delete other people's messages in every room the account is in, except an admin's (protocol 45, see [Deleting other people's messages](#deleting-other-peoples-messages)) | Any role |
 | Manage roles, Manage sign-up, Kick, Ban, Rename | Admin actions | The admin role only |
 
 - `admin` is the **built-in role**. It holds every permission and cannot be renamed, deleted or
@@ -269,7 +270,7 @@ The permissions are fixed in code; there are no custom ones.
   role, the server keeps an admin, admins cannot be kicked or banned). It is given and taken
   with **Make admin** and **Remove admin** as before.
 - Only admins create, edit, delete and assign roles. A role other than admin can hold only the
-  four delegable permissions; kicking, banning and renaming stay with admins, because they act
+  five delegable permissions; kicking, banning and renaming stay with admins, because they act
   on accounts and would need a ranking of who may act on whom.
 - A server keeps at most 32 roles. Role names are 3 to 32 characters and unique (`admin`
   included).
@@ -293,9 +294,10 @@ admins change (from the client, or `deploy/sql/set-registration-mode.sql`):
 
 - **Signing up** happens inside the encrypted session: a key without an account is told to
   sign up instead of being signed in, and only then sends its code, so neither the server's
-  answer nor the code can be read on the network. A session gets 5 attempts and 10 minutes. Every invalid code (unknown, revoked,
-  expired or used up) gets the same "This invite code is not valid". The account takes the name
-  the client signs in with; a name already in use is refused as at sign-in.
+  answer nor the code can be read on the network. A session gets 5 attempts and 10 minutes.
+  Every invalid code (unknown, revoked, expired or used up) gets the same "This invite code is
+  not valid". The account takes the name the client signs in with; a name already in use is
+  refused as at sign-in.
 - **Per-address limits** (#105): one network address may have only 8 sessions signing up at
   once, starts and code attempts come from a bucket of 30 that refills at 10 a minute, and in
   Invite + approval mode it may make 10 requests an hour. Past a limit the client is told so,
@@ -419,14 +421,21 @@ grant or the grant of any of their roles allows. Membership still decides who se
 | **Attach files** | Upload files to the room and send them with messages, together with Send messages (protocol 27) | Yes |
 | **Share camera** | Send a camera stream in the room's voice (protocol 36; the server relays video since V-B, the app's video comes later) | Yes |
 | **Share screen** | Share a screen in the room's voice (protocol 36; the server relays video since V-B, the app's video comes later) | Yes |
+| **Manage messages** | Delete other people's messages in the room, except an admin's (protocol 45) | No, and Everyone cannot have it |
 
 - Server permissions count in every room, member or not: **Manage room members** gives Manage
-  members, **Manage rooms** gives Edit room, and admins hold every room permission.
+  members, **Manage rooms** gives Edit room, **Manage messages** gives Manage messages (which
+  still needs membership to be used), and admins hold every room permission.
 - **Edit room** does not cover the access mode, the access roles or encryption, and not deleting
   the room: those stay with **Manage rooms**.
 - A room's permissions are changed by holders of Manage rooms or the room's Edit room, and no one
   can add or take away a bit they do not hold themselves (Manage rooms counts as holding Send
-  messages, Speak in voice, Edit room, Attach files, Share camera and Share screen). Only roles other than admin get grants.
+  messages, Speak in voice, Edit room, Attach files, Share camera and Share screen, but not
+  Manage members or Manage messages). Only roles other than admin get grants.
+- **Manage messages** is given to roles only. The server refuses it in the Everyone grant, also
+  from an admin: a room whose every member may delete everyone's messages is never meant. Written
+  into `rooms.everyone_permissions` with SQL it gives nobody anything, and the next save of the
+  room's Permissions page removes it.
 - A grant counts only while its holder is a member: a member who leaves keeps the role but loses
   what the room granted it.
 - The server checks every permission in the same statement as the change (a post, a voice join,
@@ -504,12 +513,13 @@ section (see the [user guide](user-guide.md#removing-files-and-storage)).
   because the server keeps everything the sender signed. An optional reason (at most 500 bytes)
   is written to the server's log with the file, the admin and the owner.
 - **The removal log** (protocol 29). Every removal is also kept in a log on the server, with its
-  reason: when, whose file, which admin removed it (or "an operator" for a removal made with
-  SQL), where (the room, or a direct message), and the file's name unless it was encrypted (the
-  server never sees an encrypted file's name). Admins, and only admins, see it as **Removed
-  files** in Server settings, newest first, with **Load more** for older removals. Entries are
-  kept indefinitely; there are few, and each is small. A removal before protocol 29 is listed
-  without a reason, which was only in the server's log then.
+  reason: when, whose file, who removed it (an admin, since protocol 45 also a holder of Manage
+  messages who deleted its message, or "an operator" for a removal made with SQL), where (the
+  room, or a direct message), and the file's name unless it was encrypted (the server never sees
+  an encrypted file's name). Admins, and only admins, see it as **Removed files** in Server
+  settings, newest first, with **Load more** for older removals. Entries are kept indefinitely;
+  there are few, and each is small. A removal before protocol 29 is listed without a reason,
+  which was only in the server's log then.
 - **Who is told.** Everyone who may read the message hears of the removal at once: the room's
   members who may read it, or the two sides of a direct conversation, or for a file that was
   never sent, its owner.
@@ -535,27 +545,57 @@ only when the server echoes it back with the stored ID and timestamp.
 ## Editing and Deleting Messages
 
 Since protocol 30 (#76) the author of a room or direct message can edit and delete it, and an
-admin can delete any room message. The server checks every request in the statement that makes
-the change ([protocol.md](protocol.md#editing-and-deleting-messages-protocol-30)):
+admin can delete any room message; since protocol 45 (#154) so can, with the limits
+[below](#deleting-other-peoples-messages), an account with **Manage messages**. The server checks
+every request in the statement that makes the change
+([protocol.md](protocol.md#editing-and-deleting-messages-protocol-30)):
 
 - Only the author edits or deletes a message, and only one they can still read: a member of the
   room (in a From join room, a message from after they joined) or one side of the direct
-  conversation. The recipient of a direct message cannot delete it, and admins cannot touch
-  direct messages.
+  conversation. The recipient of a direct message cannot delete it, and neither admins nor
+  holders of Manage messages can touch direct messages.
 - An edit needs what a new message there needs at the time: membership, **Send messages** and a
   room with chat (and in a direct conversation, a room shared with a restricted account). It
   changes the text only; the message keeps its files. A message takes at most 100 edits, with no
   time limit, and every version is kept for the history.
 - A delete leaves a tombstone with the message's ID, so history and read markers stay as they
   were. The text, its edits and its files go (the files' downloads stop and the files are
-  deleted); an admin's delete also lists the files in the removal log. A deleted message never
-  counts as unread. The server keeps the bare IDs the message and its edits used, without any of
-  their text, so that none of them can be sent again as something new (#155).
+  deleted); a delete by anyone but the author also lists the files in the removal log, with who
+  deleted the message. A deleted message never counts as unread. The server keeps the bare IDs
+  the message and its edits used, without any of their text, so that none of them can be sent
+  again as something new (#155).
 - Every author's edit and delete is signed, so the server cannot make one up. A client shows a
   deleted message as "Message deleted" when the author signed it, and as "Removed by the server"
-  otherwise, which is what an admin's delete looks like. The same shows where an operator deleted
-  old encrypted history with `deploy/sql/delete-v1-history.sql`
+  otherwise, which is what a delete by an admin or a holder of Manage messages looks like. The
+  same shows where an operator deleted old encrypted history with
+  `deploy/sql/delete-v1-history.sql`
   ([deploy/README.md](../deploy/README.md#deleting-encrypted-history-from-before-protocol-40)).
+
+### Deleting Other People's Messages
+
+| Who | May delete |
+| --- | --- |
+| The author | Their own messages, in rooms and direct conversations |
+| An admin | Any room message, also in a room they are not in |
+| **Manage messages** as a server permission | Other people's messages in every room they are in |
+| **Manage messages** granted to a role in a room | Other people's messages in that room, as a member |
+
+- A holder of Manage messages who is not an admin can delete only what they can read: they are a
+  member of the room, and in a From join room the message is from after they joined. An older one
+  is refused exactly like one that does not exist, so the refusal says nothing about it.
+- They cannot delete an admin's message. A role gives no power over admins, as with kicks and
+  bans.
+- The permission covers nothing else: no editing, no direct messages, and no removing a single
+  file from a message that stays (**Remove attachment…** is for admins only).
+- Everyone who could read the message sees "Removed by the server". Nobody is told who removed
+  it, or that it was not an admin; the server's log names the account (`[Admin] Message N of user
+  N in room N deleted by user N`), and admins see it in the removal log when the message had
+  files.
+- Encrypted rooms work the same: the delete is not signed, and the server cannot read what it
+  deletes.
+- The permission is checked in the statement that deletes, so one taken away a moment earlier
+  does not count any more. Clients offer the delete only while they hold it, and follow a change
+  at once.
 
 ## Unread Counts
 

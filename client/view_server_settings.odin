@@ -101,6 +101,7 @@ serverSettingsInput :: proc(
 ServerSettingsButtonStyle :: enum u8 {
 	Primary,
 	Plain,
+	Inactive, // like Plain, for a button that does nothing yet
 	Danger,
 	DangerArmed,
 }
@@ -127,6 +128,9 @@ serverSettingsButton :: proc(
 		options.color = ctx.theme.onPrimary
 		options.background = ctx.theme.primary
 	case .Plain:
+		options.background = ctx.theme.hover
+	case .Inactive:
+		options.color = ctx.theme.fgMuted
 		options.background = ctx.theme.hover
 	case .Danger:
 		options.color = ctx.theme.danger
@@ -1082,8 +1086,7 @@ viewAdminMembersFilter :: proc(
 	return
 }
 
-// Previous, "Page 2 of 5" and Next, at the right end of line. position tells the pager above
-// the table (0) from the one below it (1).
+// The Members table's pager. position tells the one above the table (0) from the one below (1).
 @(private = "file")
 viewAdminMembersPager :: proc(
 	ctx: ^ui.Context,
@@ -1093,30 +1096,52 @@ viewAdminMembersPager :: proc(
 ) -> (
 	action: AdminSectionAction,
 ) {
-	previous := AdminControl{label = "Previous", enabled = view.page > 0}
-	next := AdminControl{label = "Next", enabled = view.page < view.pageCount - 1}
+	previousID := ui.idOf("admin-members-previous", serverID, position)
+	nextID := ui.idOf("admin-members-next", serverID, position)
+	if page, clicked := viewAdminPager(ctx, line, view.pager, previousID, nextID); clicked {
+		action = {kind = .MemberPage, page = page}
+	}
+	return
+}
+
+// Previous, "Page 2 of 5" and Next, at the right end of line. page is the one asked for.
+viewAdminPager :: proc(
+	ctx: ^ui.Context,
+	line: ^ui.Rect,
+	pager: AdminPagerView,
+	previousID, nextID: ui.ID,
+) -> (
+	page: int,
+	clicked: bool,
+) {
+	previous := AdminControl{label = "Previous", enabled = pager.page > 0}
+	next := AdminControl{label = "Next", enabled = pager.page < pager.pageCount - 1}
 	buttonGap := ui.dp(ctx, PANEL_PADDING / 2)
 	buttonPadding := ui.dp(ctx, ctx.theme.padding * 3)
 	previousW := ui.textSize(ui.textGet(ctx, 0, .Regular, previous.label)).x + buttonPadding
 	nextW := ui.textSize(ui.textGet(ctx, 0, .Regular, next.label)).x + buttonPadding
-	labelW := ui.textSize(ui.textGet(ctx, 0, .Regular, view.pageLabel)).x
-	pager := ui.cutRight(line, previousW + labelW + nextW + buttonGap * 4)
-	previousID := ui.idOf("admin-members-previous", serverID, position)
-	if adminButton(ctx, &pager, previousID, previous) {
-		action = {kind = .MemberPage, page = view.page - 1}
+	labelW := ui.textSize(ui.textGet(ctx, 0, .Regular, pager.pageLabel)).x
+	area := ui.cutRight(line, previousW + labelW + nextW + buttonGap * 4)
+	if adminButton(ctx, &area, previousID, previous) {
+		page, clicked = pager.page - 1, true
 	}
-	_ = ui.cutLeft(&pager, buttonGap)
-	ui.label(ctx, ui.cutLeft(&pager, labelW), view.pageLabel, ctx.theme.fgMuted)
-	_ = ui.cutLeft(&pager, buttonGap * 2)
-	nextID := ui.idOf("admin-members-next", serverID, position)
-	if adminButton(ctx, &pager, nextID, next) {
-		action = {kind = .MemberPage, page = view.page + 1}
+	_ = ui.cutLeft(&area, buttonGap)
+	ui.label(ctx, ui.cutLeft(&area, labelW), pager.pageLabel, ctx.theme.fgMuted)
+	_ = ui.cutLeft(&area, buttonGap * 2)
+	if adminButton(ctx, &area, nextID, next) {
+		page, clicked = pager.page + 1, true
 	}
 	return
 }
 
 ADMIN_ROOMS_MANAGE_REASON :: "Needs a role that manages rooms."
 ADMIN_ROOMS_MEMBERS_REASON :: "Needs a role that manages room members."
+
+// How far in a checkbox row's label starts: the padding, the box and the gap after it.
+@(private = "file")
+adminCheckboxLabelInset :: proc(ctx: ^ui.Context) -> f32 {
+	return ui.dp(ctx, ctx.theme.padding) + ui.dp(ctx, 16) + ui.dp(ctx, 8)
+}
 
 // A checkbox row: a box, ticked when checked, and the label, the whole row one button. A
 // disabled one is drawn muted and never clicks.
@@ -1140,7 +1165,7 @@ adminCheckbox :: proc(
 	inner := ui.shrink(box, max(1, ui.dp(ctx, 2)))
 	ui.fillRoundedRect(ctx, inner, radius, checked ? ctx.theme.primary : ctx.theme.elevated)
 	text := row
-	_ = ui.cutLeft(&text, pad + size + ui.dp(ctx, 8))
+	_ = ui.cutLeft(&text, adminCheckboxLabelInset(ctx))
 	ui.label(ctx, text, label, enabled ? ctx.theme.fg : ctx.theme.fgMuted)
 	return clicked
 }
@@ -1280,8 +1305,8 @@ viewAdminRoles :: proc(
 	return
 }
 
-// The role form: the name (fixed for the built-in role), one checkbox per delegable
-// permission, a note, and Create or Save, Delete… and Cancel.
+// The role form: the name (fixed for the built-in role), one checkbox per delegable permission
+// with what it lets the role do under it, a note, and Create or Save, Delete… and Cancel.
 @(private = "file")
 viewAdminRoleEditor :: proc(
 	state: ^State,
@@ -1306,8 +1331,11 @@ viewAdminRoleEditor :: proc(
 		boxH += ui.lineHeight(ctx) + labelGap + inputH + labelGap
 	}
 	boxH += ui.lineHeight(ctx) + labelGap
-	boxH += f32(len(view.permissions)) * rowH + labelGap
-	boxH += noteH + labelGap * 2 + rowH
+	inset := adminCheckboxLabelInset(ctx)
+	for row in view.permissions {
+		boxH += rowH + ui.wrappedTextHeight(ctx, row.note, innerW - inset)
+	}
+	boxH += labelGap + noteH + labelGap * 2 + rowH
 	inner := adminBox(ctx, column, boxH)
 	ui.label(ctx, ui.cutTop(&inner, ui.lineHeight(ctx, .Bold)), view.title, ctx.theme.fg, .Bold)
 	_ = ui.cutTop(&inner, labelGap)
@@ -1339,6 +1367,9 @@ viewAdminRoleEditor :: proc(
 		) {
 			action = {kind = .ToggleRolePermission, roleID = roleID, permission = row.permission}
 		}
+		noteRect := ui.cutTop(&inner, ui.wrappedTextHeight(ctx, row.note, innerW - inset))
+		_ = ui.cutLeft(&noteRect, inset)
+		ui.wrappedLabel(ctx, noteRect, row.note, ctx.theme.fgMuted)
 	}
 	_ = ui.cutTop(&inner, labelGap)
 	serverSettingsWrapped(ctx, &inner, view.note, ctx.theme.fgMuted)

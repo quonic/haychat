@@ -24,6 +24,17 @@ RouterTestHarness :: struct {
 }
 
 routerTestMutex: sync.Mutex
+
+// Holds routerTestMutex until the test is over, failed or not. A test that fails never runs its
+// defers, and a deferred unlock would leave every later router test waiting: the run then hangs
+// instead of failing.
+routerTestLock :: proc(t: ^testing.T) {
+	sync.mutex_lock(&routerTestMutex)
+	testing.cleanup(t, proc(_: rawptr) {
+			sync.mutex_unlock(&routerTestMutex)
+		}, nil)
+}
+
 routerTestDatabaseConnectMessage: cstring
 
 routerTestCreateTempDir :: proc(prefix: string) -> string {
@@ -285,7 +296,7 @@ RouterTestSignIn :: struct {
 
 // Runs ClientHello, ServerHello, ServerAuthChallenge and ClientAuthRequest for peerID and leaves
 // the identity statement queued for the database. Both ends derive their keys on their own, and
-// both counters of both ends are still at zero (protocol 48, #290).
+// both counters of both ends are still at zero (protocol 46, #290).
 routerTestSignIn :: proc(
 	h: ^RouterTestHarness,
 	peerID: u32,
@@ -500,7 +511,7 @@ routerCompleteHandshake :: proc(
 		},
 	)
 
-	// Protocol 48 (#290): the answer is the session's first sealed packet.
+	// Protocol 46 (#290): the answer is the session's first sealed packet.
 	authSuccessPacket := routerTestOpenInnerPacket(h, &clientTransport)
 	defer delete(authSuccessPacket.payload)
 	assert(

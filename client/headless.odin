@@ -38,7 +38,7 @@ HEADLESS_DISPLAY_NAME_MAX :: 32
 HEADLESS_USAGE ::
 	"usage: client --headless [--name NAME] [--server HOST:PORT] [--config-dir DIR]\n" +
 	"                         [--connect-timeout MS] [--register]\n" +
-	"                         [--invite-code CODE [--reason TEXT]]\n" +
+	"                         [--invite-code CODE [--reason TEXT]] [--offline]\n" +
 	"  --name NAME            display name (3-32 bytes); saved to the profile\n" +
 	"  --server HOST:PORT     the profile's only server; saved to the profile\n" +
 	"  --config-dir DIR       config root for this profile (like XDG_CONFIG_HOME)\n" +
@@ -46,6 +46,8 @@ HEADLESS_USAGE ::
 	"  --register             sign up with an invite code even on an Open server\n" +
 	"  --invite-code CODE     sends CODE (- for none) when the server asks to sign up;\n" +
 	"                         implies --register; --reason TEXT goes with it\n" +
+	"  --offline              does not connect, and needs no name or server; for a\n" +
+	"                         profile that key-import is about to fill\n" +
 	"Commands are read from stdin; type `help` for the list."
 
 // ── Options ───────────────────────────────────────────────────────
@@ -63,6 +65,8 @@ HeadlessOptions :: struct {
 	register:         bool,
 	inviteCode:       string,
 	reason:           string,
+	// #84 (headless_key_backup.odin): start without the network, until key-import.
+	offline:          bool,
 }
 
 headlessRequested :: proc(args: []string) -> bool {
@@ -102,6 +106,10 @@ headlessParseOptions :: proc(args: []string) -> (options: HeadlessOptions, err: 
 		}
 		if arg == "--register" {
 			options.register = true
+			continue
+		}
+		if arg == "--offline" {
+			options.offline = true
 			continue
 		}
 		flag := arg
@@ -1047,13 +1055,15 @@ HeadlessDirectHistoryMessageJSON :: struct {
 }
 
 // Queued messages (protocol 17): state "sent" (count of them went out encrypted) or
-// "refused" (they went back into the draft; reason says why).
+// "refused" (they went back into the draft; reason says why). files is how many files they
+// carry together (#136).
 HeadlessDirectQueueJSON :: struct {
 	event:      string,
 	serverID:   int,
 	peerUserID: int,
 	state:      string,
 	count:      int,
+	files:      int,
 	reason:     string,
 }
 
@@ -2097,8 +2107,8 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"room-permissions-set", 2, 0, .Optional,
 		"room-permissions-set ROOM_ID EVERYONE|none [ROLE_ID=PERMISSIONS...]",
 		"replaces a room's grants; PERMISSIONS is a comma list of send, speak, " +
-		"manage-members, edit-room, attach-files, share-camera, share-screen; answered " +
-		"by room_permissions",
+		"manage-members, edit-room, attach-files, share-camera, share-screen, " +
+		"manage-messages (roles only); answered by room_permissions",
 		headlessCommandRoomPermissionsSet},
 	{"admin-rooms", 0, 0, .None, "admin-rooms",
 		"admins: every room, joined or not; it arrives as admin_rooms",
@@ -2130,7 +2140,8 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		headlessCommandRolesList},
 	{"roles-save", 2, 0, .Required, "roles-save ROLE_ID PERMISSIONS|none NAME...",
 		"admins: creates (ROLE_ID 0) or edits a role; PERMISSIONS is a comma list of " +
-		"manage-rooms, manage-room-members, create-invites, approve-registrations",
+		"manage-rooms, manage-room-members, create-invites, approve-registrations, " +
+		"manage-messages",
 		headlessCommandRolesSave},
 	{"roles-delete", 1, 0, .None, "roles-delete ROLE_ID",
 		"admins: deletes a role; its holders lose it", headlessCommandRolesDelete},
@@ -2181,6 +2192,13 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"verify", 1, 0, .None, "verify USER_ID",
 		"marks an account's key verified (compare safetyNumber first); trusts a changed key",
 		headlessCommandVerify},
+	{"key-export", 1, 0, .Required, "key-export PATH PASSPHRASE",
+		"writes a key backup: the account's keys, the servers and each server's contacts, " +
+		"sealed with the rest of the line (12 characters or more), which is never printed",
+		headlessCommandKeyExport},
+	{"key-import", 1, 0, .Required, "key-import PATH PASSPHRASE",
+		"replaces this profile's account and contacts with a key backup's and connects again; " +
+		"asks for no confirmation", headlessCommandKeyImport},
 	{"trust-key", 1, 0, .None, "trust-key USER_ID",
 		"pins an account's changed key, unverified (Trust the new key)", headlessCommandTrustKey},
 	{"read", 2, 1, .None, "read room|dm ID [MESSAGE_ID]",
@@ -2296,8 +2314,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"protocol_error. --forge sends a bad signature, --unchecked skips the local own-message " +
 		"check, both so a proof sees the server refuse", headlessCommandMessageEdit},
 	{"msg-delete", 2, 1, .None, "msg-delete ROOM_ID MESSAGE_ID [admin|unchecked]",
-		"deletes your room message (signed), or with admin any room message as an admin " +
-		"(unsigned moderation); answered by message_deleted", headlessCommandMessageDelete},
+		"deletes your room message (signed), or with admin someone else's as an admin or a " +
+		"holder of manage-messages (unsigned moderation); answered by message_deleted",
+		headlessCommandMessageDelete},
 	{"dm-edit", 2, 0, .Optional, "dm-edit USER_ID MESSAGE_ID [--forge] [--unchecked] TEXT...",
 		"edits your direct message to USER_ID (signed); answered by message_edited",
 		headlessCommandDirectEdit},
@@ -2587,6 +2606,7 @@ headlessHandleRuntimeEvent :: proc(harness: ^HeadlessHarness, event: ^ClientTran
 	headlessWriteDirectNotes(harness)
 	headlessWriteRoomLogNotes(harness)
 	headlessWriteRoomChainNotes(harness)
+	headlessWriteMessageEditNotes(harness)
 	// Applying a voice event can start or stop the engine; report that right after it.
 	headlessPollVoice(harness)
 	headlessPollVideo(harness)
@@ -2707,6 +2727,7 @@ headlessWriteDirectNotes :: proc(harness: ^HeadlessHarness) {
 				peerUserID = note.peerUserID,
 				state      = "sent",
 				count      = note.messageID,
+				files      = note.files,
 			}
 			if note.kind == .QueueRefused {
 				value.state = "refused"
@@ -2824,7 +2845,7 @@ headlessCommandUserKeys :: proc(harness: ^HeadlessHarness, command: ^HeadlessPar
 		return
 	}
 	ids := [1]int{userID}
-	requested := State_e2eeRequestUserKeys(state, serverID, ids[:]) > 0
+	requested := State_e2eeRequestUserKeys(state, serverID, ids[:], forceBundle = true) > 0
 	headlessWriteJSON(
 		harness,
 		HeadlessUserKeysRequestJSON {
@@ -2837,8 +2858,8 @@ headlessCommandUserKeys :: proc(harness: ^HeadlessHarness, command: ^HeadlessPar
 	)
 }
 
-// requested is false when a fetch for the account was already on its way; its user_keys event
-// still comes.
+// requested is false when a fetch for the account was already on its way, or waits for the pause
+// after a failed one (#285); its user_keys event still comes.
 HeadlessUserKeysRequestJSON :: struct {
 	ok:        bool,
 	cmd:       string,
@@ -2928,9 +2949,12 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	headlessPollVoice(harness)
 	headlessPollVideo(harness)
 	headlessDrainTransferEvents(harness)
+	// #285: key requests that failed go out again.
+	State_e2eeTick(&harness.state)
 	// #78: chain retries whose back-off passed, and what they changed.
 	State_roomChainsTick(&harness.state)
 	headlessWriteRoomChainNotes(harness)
+	headlessWriteMessageEditNotes(harness)
 }
 
 headlessHandleLine :: proc(harness: ^HeadlessHarness, line: string) {
@@ -2947,6 +2971,7 @@ headlessHandleLine :: proc(harness: ^HeadlessHarness, line: string) {
 		parsed.command.run(harness, &parsed)
 		headlessWriteDirectNotes(harness)
 		headlessWriteRoomLogNotes(harness)
+		headlessWriteMessageEditNotes(harness)
 	}
 }
 
@@ -2970,22 +2995,14 @@ headlessWriteConnectFailed :: proc(
 	headlessRecordEvent(harness, .ConnectFailed)
 }
 
-// Builds the state, starts the network worker, and waits until the selected server is
-// connected. This is the only place that knows how the client connects. The worker drives the
-// connect state machine (connection.odin) and reports every step as a runtime event, which is
-// printed and applied like any other, so `connecting` and `connect_failed` lines for retried
-// attempts show up here too. Returns false, after a connect_failed line, when there is no
-// server, when a failure stops retrying, or when timeout passes first.
-headlessConnectAndWait :: proc(
-	harness: ^HeadlessHarness,
-	config: Config,
-	timeout: time.Duration,
-) -> bool {
+// Builds the state as the harness uses it, without starting the network.
+headlessInitState :: proc(harness: ^HeadlessHarness, config: Config) {
 	harness.state = State_initFromConfig(config)
 	state := &harness.state
 	state.recordDirectNotes = true
 	state.recordRoomLogNotes = true
 	state.recordRoomChainNotes = true
+	state.recordMessageEditNotes = true
 	state.voice.e2ee.recordNotes = true
 	// The key store is written like the GUI writes it (keystore.odin), so a profile run twice
 	// keeps its pins.
@@ -2998,6 +3015,21 @@ headlessConnectAndWait :: proc(
 		state,
 		{source = {kind = .Silence}, sink = {kind = .Null}, gateMode = .VoiceActivity},
 	)
+}
+
+// Builds the state, starts the network worker, and waits until the selected server is
+// connected. This is the only place that knows how the client connects. The worker drives the
+// connect state machine (connection.odin) and reports every step as a runtime event, which is
+// printed and applied like any other, so `connecting` and `connect_failed` lines for retried
+// attempts show up here too. Returns false, after a connect_failed line, when there is no
+// server, when a failure stops retrying, or when timeout passes first.
+headlessConnectAndWait :: proc(
+	harness: ^HeadlessHarness,
+	config: Config,
+	timeout: time.Duration,
+) -> bool {
+	headlessInitState(harness, config)
+	state := &harness.state
 	serverID := state.selected_server_id
 	_, hasTransport := State_selectedTransport(state)
 	connectionIndex := State_serverConnectionIndex(state^, serverID)
@@ -3450,11 +3482,6 @@ headlessSendDirect :: proc(
 	)
 	blobIds, text, attachOK := headlessTakeAttachOptions(harness, command, command.args[1])
 	if !attachOK {
-		return
-	}
-	if len(blobIds) > 0 && mode == .Queue {
-		// A message with files waits for the key in the composer, not in the queue.
-		headlessRefuseUntilKey(harness, command.name, serverID, peerUserID)
 		return
 	}
 	clear(&conversation.draft)
@@ -4215,8 +4242,8 @@ HeadlessInput_pop :: proc(input: ^HeadlessInput) -> (line: string, ok: bool, clo
 }
 
 HeadlessInput_deinit :: proc(input: ^HeadlessInput) {
-	for line in input.lines {
-		delete(line)
+	for &line in input.lines {
+		common.wipeAndDeleteString(&line)
 	}
 	delete(input.lines)
 	input.lines = nil
@@ -4233,7 +4260,9 @@ headlessReadStdin :: proc(data: rawptr) {
 		if len(line) > 0 {
 			HeadlessInput_push(input, strings.clone(strings.trim_right(line, "\r\n")))
 		}
-		delete(line)
+		// A line may carry a passphrase (key-export, key-import): only the queue keeps it.
+		common.wipeAndDeleteString(&line)
+		wipeBytes(reader.buf[:reader.r])
 		if err != nil {
 			break
 		}
@@ -4288,12 +4317,14 @@ headlessMain :: proc(args: []string) -> int {
 			server.use_invite_code = true
 		}
 	}
-	if len(config.display_name) == 0 {
+	if len(config.display_name) == 0 && !options.offline {
 		fmt.eprintln("[Error] The profile has no display name; pass --name NAME")
 		return HEADLESS_EXIT_ERROR
 	}
 
-	keyStoreDir := keyStoreDefaultDir()
+	profileDir := getConfigDir()
+	defer delete(profileDir)
+	keyStoreDir := keyStoreDirForProfile(profileDir, config)
 	defer delete(keyStoreDir)
 	harness := HeadlessHarness {
 		out         = os.to_writer(jsonOut),
@@ -4306,7 +4337,9 @@ headlessMain :: proc(args: []string) -> int {
 	}
 	defer HeadlessHarness_deinit(&harness)
 	connectTimeout := time.Duration(options.connectTimeoutMS) * time.Millisecond
-	if !headlessConnectAndWait(&harness, config, connectTimeout) {
+	if options.offline {
+		headlessInitState(&harness, config)
+	} else if !headlessConnectAndWait(&harness, config, connectTimeout) {
 		if sig := headlessHarnessStopSignal(&harness); sig != 0 {
 			fmt.eprintfln("[Info] %s received while connecting; exiting", headlessSignalName(sig))
 			return HEADLESS_EXIT_OK
@@ -4336,7 +4369,7 @@ headlessMain :: proc(args: []string) -> int {
 		line, hasLine, closed := HeadlessInput_pop(input)
 		if hasLine {
 			headlessHandleLine(&harness, line)
-			delete(line)
+			common.wipeAndDeleteString(&line)
 		} else if closed {
 			fmt.eprintln("[Info] stdin closed; exiting")
 			harness.running = false
@@ -4443,7 +4476,7 @@ headlessCommandRoomLog :: proc(harness: ^HeadlessHarness, command: ^HeadlessPars
 	}
 	state := &harness.state
 	serverID := state.selected_server_id
-	errorMessage := State_requestRoomLog(state, serverID, roomID)
+	errorMessage := State_requestRoomLog(state, serverID, roomID, evenPaused = true)
 	if len(errorMessage) > 0 {
 		headlessWriteError(harness, command.name, errorMessage)
 		return

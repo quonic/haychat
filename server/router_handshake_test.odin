@@ -140,7 +140,7 @@ routerHandshakeExpectRefusalSealed :: proc(h: ^RouterTestHarness, peerID: u32) {
 }
 
 // A client of another protocol version is told so readably: neither side has keys then, and the
-// two may not even agree on how to make them (protocol 48, #290). Older and newer alike.
+// two may not even agree on how to make them (protocol 46, #290). Older and newer alike.
 @(test)
 testMainRouterRefusesAnotherVersionReadably :: proc(t: ^testing.T) {
 	_ = t
@@ -174,7 +174,7 @@ testMainRouterRefusesAnotherVersionReadably :: proc(t: ^testing.T) {
 	}
 }
 
-// The reason of an unencrypted refusal is logged once per connection (protocol 48, #290): the
+// The reason of an unencrypted refusal is logged once per connection (protocol 46, #290): the
 // client cannot show it. The mark stays through a new ClientHello, so a peer that goes on
 // sending cannot flood the log. A sealed refusal and the handshake rate limit's (logged with
 // its address at debug level) leave no mark.

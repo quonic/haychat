@@ -101,6 +101,11 @@ buildRoomView :: proc(state: ^State, allocator := context.temp_allocator) -> (vi
 		if log != nil && log.status == .Failed {
 			view.logFailed = true
 		}
+		// #285: messages wait, and the server did not answer a few times.
+		if text := State_roomKeyRetryText(state, serverID, state.selected_channel_id);
+		   len(text) > 0 {
+			view.status = text
+		}
 		if log != nil {
 			logLines = make([]TranscriptLine, len(log.events), allocator)
 			logTimes = make([]i64, len(log.events), allocator)
@@ -235,8 +240,10 @@ SidebarRow :: struct {
 	// (directPreviewUnencrypted), shown unless the key changed.
 	previewUnencrypted: bool,
 	// Conversation: what the newest message reads as (State_directPreviewText: its latest
-	// version, or the tombstone's sentence), shown in the row's tooltip. #76 M3.
+	// version, or the tombstone's sentence, which is drawn like one), shown under the name and in
+	// the row's tooltip (#157). Empty for none, and for one that is not shown.
 	preview:            string,
+	previewTombstone:   bool,
 }
 
 // Fallback label for an account the client has no nickname for.
@@ -401,6 +408,7 @@ buildSidebarRows :: proc(
 			continue
 		}
 		peerUserID := conversation.peerUserId
+		preview, tombstone := State_directPreviewText(state, serverID, conversation, allocator)
 		append(
 			&rows,
 			SidebarRow {
@@ -421,7 +429,8 @@ buildSidebarRows :: proc(
 						conversation.security,
 						len(conversation.lastEnvelope) > 0,
 					),
-				preview = State_directPreviewText(state, serverID, conversation, allocator),
+				preview = preview,
+				previewTombstone = tombstone,
 			},
 		)
 		conversationCount += 1

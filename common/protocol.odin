@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 48
+protocolVersion: ProtocolVersion = 46
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -31,6 +31,11 @@ PRE_AUTH_PACKET_MAX_BYTES :: 4096
 // (#258, server/router_registration_limits.odin), followed by a disconnect. Clients treat it
 // like any failure they do not know: they retry on their own with their usual back-off.
 HANDSHAKE_ADDRESS_RATE_MESSAGE :: "Too many connections from your network; try again later"
+// ServerAuthFailure's sentence when the server's database refused the statement that looks the
+// account up (its own error is in the server's log). Clients do not retry it on their own.
+ACCOUNT_CHECK_FAILED_MESSAGE ::
+	"The server could not check your account because of an error in its database; " +
+	"its operator has to look into it"
 // Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) are 3..32 bytes.
 NICKNAME_MIN_BYTES :: 3
 NICKNAME_MAX_BYTES :: 32
@@ -41,7 +46,7 @@ ADMIN_REASON_MAX_BYTES :: 256
 // Packet is the logical application packet format.
 // Packets of the handshake are encoded directly as Packet values: ClientHello, ServerHello,
 // ServerAuthChallenge, ClientAuthRequest and a refusal before the session has keys.
-// From the answer to ClientAuthRequest on (protocol 48, #290), packets are encoded as Packet
+// From the answer to ClientAuthRequest on (protocol 46, #290), packets are encoded as Packet
 // values, encrypted, and carried inside EncryptedPacket.
 Packet :: struct {
 	messageType: MessageType,
@@ -225,8 +230,8 @@ MessageType :: enum {
 	ServerRegisterResponse, // ServerRegisterResponsePayload: the answer to a ClientRegister
 	ServerAuthChallenge, // Signed challenge that the client must answer to authenticate
 	ClientAuthRequest, // Challenge response signed by the client's long-lived identity key
-	ServerAuthSuccess, // Authentication succeeded; sealed, the session's first (protocol 48)
-	ServerAuthFailure, // Authentication failed; sealed once the session has keys (protocol 48)
+	ServerAuthSuccess, // Authentication succeeded; sealed, the session's first (protocol 46)
+	ServerAuthFailure, // Authentication failed; sealed once the session has keys (protocol 46)
 	EncryptedPacket, // Outer envelope of every packet once the session has keys
 
 	// User management: all retired. An account's name comes from its sign-in or from
@@ -496,7 +501,7 @@ MessageType :: enum {
 	// no existing wire value moves.
 	ClientEditRoomMessage, // ClientEditRoomMessagePayload: the author edits a room message
 	ServerRoomMessageEdited, // ServerRoomMessageEditedPayload: a stored edit, to its readers
-	ClientDeleteRoomMessage, // ClientDeleteRoomMessagePayload: the author's or an admin's delete
+	ClientDeleteRoomMessage, // ClientDeleteRoomMessagePayload: the author's or a moderator's
 	ServerRoomMessageDeleted, // ServerRoomMessageDeletedPayload: a tombstone, to its readers
 	ClientEditDirectMessage, // ClientEditDirectMessagePayload: the sender edits a direct message
 	ServerDirectMessageEdited, // ServerDirectMessageEditedPayload: to both sides
@@ -706,7 +711,8 @@ roomAccessIsSupported :: proc(access: RoomAccess) -> bool {
 // it is a member of are the room's everyone grant (rooms.everyone_permissions, default
 // ROOM_PERMISSIONS_DEFAULT) plus the grants of each of its roles (room_role_permissions). Server
 // permissions imply room ones in every room, member or not: ManageRoomMembers implies
-// ManageMembers, ManageRooms implies EditRoom, and admins hold every room permission.
+// ManageMembers, ManageRooms implies EditRoom, the server's ManageMessages the room's, and
+// admins hold every room permission.
 // Membership (room_members) still decides who sees a room at all. Like ServerPermission, the
 // value is the bit number (a u64 bit_set on the wire, a BIGINT mask in the database), pinned in
 // protocol_test.odin.
@@ -723,6 +729,9 @@ RoomPermission :: enum u8 {
 	// room. Losing one ends that kind of stream.
 	ShareCamera   = 5,
 	ShareScreen   = 6,
+	// Protocol 45 (#154): delete other people's messages in this room, as a member and only the
+	// messages one can read, never an admin's. For roles only (ROOM_PERMISSIONS_EVERYONE).
+	ManageMessages = 7,
 }
 
 RoomPermissions :: bit_set[RoomPermission;u64]
@@ -735,7 +744,11 @@ ROOM_PERMISSIONS_ALL :: RoomPermissions {
 	.AttachFiles,
 	.ShareCamera,
 	.ShareScreen,
+	.ManageMessages,
 }
+// What the everyone grant may hold (protocol 45): everything but ManageMessages, which would
+// let every member, also one who just joined, delete everyone else's messages.
+ROOM_PERMISSIONS_EVERYONE :: ROOM_PERMISSIONS_ALL - RoomPermissions{.ManageMessages}
 // What rooms.everyone_permissions starts at: every member may send, speak, attach files and
 // (protocol 36) share a camera and a screen.
 ROOM_PERMISSIONS_DEFAULT :: RoomPermissions {
@@ -768,6 +781,7 @@ ROOM_ROLE_MEMBERSHIP_MESSAGE :: "This room's members come from its access roles"
 ROOM_ENCRYPTED_ROLE_MESSAGE :: "Encrypted rooms cannot take their members from roles"
 ROOM_PERMISSIONS_INVALID_MESSAGE :: "Invalid room permissions request"
 ROOM_PERMISSIONS_NOT_GRANTABLE_MESSAGE :: "You cannot grant a room permission you do not hold"
+ROOM_PERMISSIONS_NOT_FOR_EVERYONE_MESSAGE :: "Only roles can be given Manage messages"
 ROOM_ACCESS_ROLE_UNKNOWN_MESSAGE :: "Unknown access role"
 
 // What a new member of a room reads (protocol 15, rooms.history_visibility), chosen when the
@@ -825,10 +839,9 @@ ClientChatMessagePayload :: struct {
 }
 
 ClientChatMessagePayload_deinit :: proc(payload: ^ClientChatMessagePayload) {
-	delete(payload.content)
+	wipeAndDeleteString(&payload.content)
 	delete(payload.sealed)
 	AttachmentRefs_deinit(&payload.attachments)
-	payload.content = ""
 	payload.sealed = nil
 }
 
@@ -851,7 +864,7 @@ ServerChatMessagePayload :: struct {
 ServerChatMessagePayload_deinit :: proc(payload: ^ServerChatMessagePayload) {
 	delete(payload.senderNickname)
 	delete(payload.timestamp)
-	delete(payload.content)
+	wipeAndDeleteString(&payload.content)
 	delete(payload.sealed)
 	AttachmentRefs_deinit(&payload.attachments)
 	payload^ = {}
@@ -930,7 +943,7 @@ StoredChatMessage :: struct {
 StoredChatMessage_deinit :: proc(message: ^StoredChatMessage) {
 	delete(message.senderNickname)
 	delete(message.timestamp)
-	delete(message.content)
+	wipeAndDeleteString(&message.content)
 	delete(message.sealed)
 	AttachmentRefs_deinit(&message.attachments)
 	MessageEdit_deinit(&message.lastEdit)
@@ -1052,8 +1065,10 @@ roomAccessRolesAreValid :: proc(access: RoomAccess, accessRoleIds: []int) -> boo
 // role grant (roles: distinct, non-built-in roles, at most SERVER_ROLES_MAX; a role left out
 // or sent with no permissions has no grant). Needs ManageRooms or the room's EditRoom, and
 // every bit it adds or takes away must be one the requester holds in the room (ManageRooms
-// counts as holding SendMessages, SpeakInVoice and EditRoom); anything else is refused with
-// ROOM_PERMISSIONS_NOT_GRANTABLE_MESSAGE. The requester gets ServerAdminRoomPermissions with
+// counts as holding SendMessages, SpeakInVoice, EditRoom, AttachFiles, ShareCamera and
+// ShareScreen); anything else is refused with ROOM_PERMISSIONS_NOT_GRANTABLE_MESSAGE, and an
+// everyone grant outside ROOM_PERMISSIONS_EVERYONE, whoever sends it, with
+// ROOM_PERMISSIONS_NOT_FOR_EVERYONE_MESSAGE. The requester gets ServerAdminRoomPermissions with
 // the stored grants, and the room's members get a fresh ServerListRooms. roles is owned once
 // decoded.
 ClientAdminSetRoomPermissionsPayload :: struct {
@@ -1550,8 +1565,7 @@ ClientDirectMessagePayload :: struct {
 }
 
 ClientDirectMessagePayload_deinit :: proc(payload: ^ClientDirectMessagePayload) {
-	delete(payload.content)
-	payload.content = ""
+	wipeAndDeleteString(&payload.content)
 	AttachmentRefs_deinit(&payload.attachments)
 }
 
@@ -1639,7 +1653,7 @@ ServerDirectMessagePayload_deinit :: proc(payload: ^ServerDirectMessagePayload) 
 	delete(payload.senderNickname)
 	delete(payload.recipientNickname)
 	delete(payload.timestamp)
-	delete(payload.content)
+	wipeAndDeleteString(&payload.content)
 	AttachmentRefs_deinit(&payload.attachments)
 	payload^ = {}
 }
@@ -2072,6 +2086,8 @@ ServerPermission :: enum u8 {
 	KickUsers            = 6, // Admin only
 	BanUsers             = 7, // Admin only
 	RenameUsers          = 8, // Admin only
+	// Protocol 45 (#154): RoomPermission.ManageMessages in every room the account is a member of.
+	ManageMessages       = 9,
 }
 
 ServerPermissions :: bit_set[ServerPermission;u64]
@@ -2086,6 +2102,7 @@ SERVER_PERMISSIONS_ALL :: ServerPermissions {
 	.KickUsers,
 	.BanUsers,
 	.RenameUsers,
+	.ManageMessages,
 }
 
 // The permissions a role other than admin may hold.
@@ -2094,6 +2111,7 @@ SERVER_PERMISSIONS_ASSIGNABLE :: ServerPermissions {
 	.ManageRoomMembers,
 	.CreateInvites,
 	.ApproveRegistrations,
+	.ManageMessages,
 }
 
 // The name of the built-in role (server_roles.builtin). It cannot be renamed, deleted or given
@@ -3253,6 +3271,7 @@ DatabaseRoomPermissionsOutcome :: enum u8 {
 	UnknownRoom, // To holders of ManageRooms: no room has the ID
 	UnknownRole, // A grant names an unknown role or the built-in one
 	NotGrantable, // A changed bit is one the requester may not grant
+	NotForEveryone, // The everyone grant holds a bit outside ROOM_PERMISSIONS_EVERYONE
 }
 
 // Set when outcome is Applied: the room's grants and access roles after the statement (owned),

@@ -88,8 +88,10 @@ odin check client -target:windows_amd64
 echo "==> odin test common"
 odin test common "${test_flags[@]}"
 
+# In a zone with daylight saving, so the local times in the edit history are checked in winter
+# and summer (client/local_time_test.odin). The rule string needs no zone database.
 echo "==> odin test client"
-odin test client "${test_flags[@]}"
+TZ="CET-1CEST,M3.5.0,M10.5.0/3" odin test client "${test_flags[@]}"
 
 # The voice fault hook (client/voice_faults.odin) exists only in a HAYCHAT_TEST_FAULTS build,
 # so its unit test runs in one; dev/voice-proof.sh exercises the hook end to end.

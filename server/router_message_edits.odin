@@ -153,9 +153,10 @@ MainRouterState_handleClientDeleteRoomMessage :: proc(
 		)
 		return
 	}
-	// D5, D6: no signature asks for an admin's moderation delete, which the statement checks.
-	adminDelete := req.signature == {}
-	if !adminDelete &&
+	// D5, D6: no signature asks for a moderation delete, which the statement checks: the admin
+	// role or (protocol 45, #154) ManageMessages in the room.
+	moderation := req.signature == {}
+	if !moderation &&
 	   !common.verifyRoomMessageDelete(
 		   common.MessageChangeFields {
 			   serverIdentityPublicKey = state.serverIdentityPublicKey,
@@ -187,7 +188,7 @@ MainRouterState_handleClientDeleteRoomMessage :: proc(
 			messageId = req.messageId,
 			originalClientMessageId = req.originalClientMessageId,
 			signature = req.signature,
-			adminDelete = adminDelete,
+			moderation = moderation,
 		},
 	)
 }
@@ -413,7 +414,7 @@ MainRouterState_sendMessageChange :: proc(
 			messageChangeAction = request.action,
 			messageID = request.messageId,
 			messageChangePeerID = request.peerUserId,
-			messageChangeAdmin = request.adminDelete,
+			messageModeration = request.moderation,
 		},
 	)
 }
@@ -446,8 +447,10 @@ MainRouterState_messageChangeRefusal :: proc(
 		return common.MESSAGE_NOT_FOUND_MESSAGE
 	case .NotAuthor:
 		return common.MESSAGE_NOT_AUTHOR_MESSAGE
-	case .NotAdmin:
-		return "Admin permission required"
+	case .NotModerator:
+		return common.MESSAGE_MODERATION_REQUIRED_MESSAGE
+	case .AdminMessage:
+		return common.MESSAGE_OF_ADMIN_MESSAGE
 	case .Deleted:
 		return common.MESSAGE_ALREADY_DELETED_MESSAGE
 	case .ChatDisabled:
@@ -534,7 +537,9 @@ MainRouterState_handleMessageChangeResult :: proc(
 			notice,
 		)
 	case .DeleteRoom:
-		if request.messageChangeAdmin {
+		if request.messageModeration {
+			// Also a moderator's who is not an admin: readers are not told who removed the
+			// message, so this line is where an operator finds out.
 			fmt.printfln(
 				"[Admin] Message %d of user %d in room %d deleted by user %d (%d files)",
 				request.messageID,

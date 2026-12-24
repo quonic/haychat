@@ -537,7 +537,8 @@ ClientServerTransport_handleDisconnect :: proc(transport: ^ClientServerTransport
 ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) {
 	delete(event.senderNickname)
 	delete(event.timestamp)
-	delete(event.message)
+	// The text of a message, among others (#197).
+	common.wipeAndDeleteString(&event.message)
 	for room in event.rooms {
 		delete(room.name)
 		delete(room.description)
@@ -602,12 +603,8 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	common.ServerAdminRoomLogStatusPayload_deinit(&event.roomLogStatus)
 	delete(event.videoStreams)
 	common.ServerVideoDropsPayload_deinit(&event.videoDrops)
-	wipeString(event.messageEdit.content)
 	common.MessageEdit_deinit(&event.messageEdit)
 	common.MessageDeletion_deinit(&event.messageDeletion)
-	for &edit in event.messageEdits {
-		wipeString(edit.content)
-	}
 	common.MessageEdits_deinit(&event.messageEdits)
 	event^ = {}
 }
@@ -616,7 +613,7 @@ StoredDirectMessage_deinit :: proc(message: ^common.StoredDirectMessage) {
 	delete(message.senderNickname)
 	delete(message.recipientNickname)
 	delete(message.timestamp)
-	delete(message.content)
+	common.wipeAndDeleteString(&message.content)
 	delete(message.envelope)
 	common.AttachmentRefs_deinit(&message.attachments)
 	common.MessageEdit_deinit(&message.lastEdit)
@@ -652,7 +649,7 @@ UserSummaries_deinit :: proc(users: ^[dynamic]common.UserSummary) {
 DirectConversationSummary_deinit :: proc(conversation: ^common.DirectConversationSummary) {
 	delete(conversation.peerNickname)
 	delete(conversation.lastTimestamp)
-	delete(conversation.lastContent)
+	common.wipeAndDeleteString(&conversation.lastContent)
 	delete(conversation.lastEnvelope)
 	common.AttachmentRefs_deinit(&conversation.lastAttachments)
 	common.MessageEdit_deinit(&conversation.lastEdit)
@@ -811,7 +808,7 @@ ClientServerTransport_beginHandshake :: proc(transport: ^ClientServerTransport) 
 }
 
 // Handles one packet of the handshake. ServerHello and ServerAuthChallenge arrive unencrypted;
-// once the challenge derived the keys the answer to the sign-in must be sealed (protocol 48,
+// once the challenge derived the keys the answer to the sign-in must be sealed (protocol 46,
 // #290, ClientServerTransport_handleSignInAnswer), and of the unencrypted packets only a
 // refusal still means anything (ClientServerTransport_refusedUnsealed). Runs on the network
 // worker thread, so it reads the pins from the transport's own copies rather than the shared
@@ -827,6 +824,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 
 	outerPacket: common.Packet
 	if cbor.unmarshal(packetBytes, &outerPacket) != nil {
+		delete(outerPacket.payload)
 		ClientServerTransport_fail(transport, "invalid outer packet")
 		return result, false
 	}
@@ -1005,7 +1003,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		return result, false
 
 	case .ServerAuthSuccess, .ServerRegistrationRequired:
-		// The server seals both since protocol 48, so whoever sent this is not a server that
+		// The server seals both since protocol 46, so whoever sent this is not a server that
 		// has the session's keys. Nothing in it is read.
 		ClientServerTransport_fail(transport, UNSEALED_SIGN_IN_ANSWER_MESSAGE)
 		return result, false
@@ -1019,7 +1017,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 	}
 }
 
-// Handles the sealed answer to the sign-in (protocol 48, #290): the account, the sign-up notice
+// Handles the sealed answer to the sign-in (protocol 46, #290): the account, the sign-up notice
 // or the refusal. It opened with the session's keys, so it comes from the server that signed
 // ServerHello, and its text is believed: only here can a refusal be a ban, a name in use or
 // another reason not to try again (classifyConnectFailure). innerPacket is borrowed.
@@ -1093,7 +1091,7 @@ ClientServerTransport_handleSignInAnswer :: proc(
 	return result, false
 }
 
-// Ends the attempt on an unencrypted ServerAuthFailure or ServerProtocolError (protocol 48,
+// Ends the attempt on an unencrypted ServerAuthFailure or ServerProtocolError (protocol 46,
 // #290). message is borrowed, and never shown or acted on as it is: see unsealedRefusalText.
 @(private = "file")
 ClientServerTransport_refusedUnsealed :: proc(
@@ -2759,6 +2757,7 @@ ClientServerTransport_handleRuntimePacketBytes :: proc(
 ) {
 	outerPacket: common.Packet
 	if cbor.unmarshal(packetBytes, &outerPacket) != nil {
+		delete(outerPacket.payload)
 		ClientServerTransport_fail(transport, "invalid outer packet")
 		return ClientServerTransport_makeRuntimeEvent(
 				transport,
@@ -2798,7 +2797,7 @@ ClientServerTransport_handleRuntimePacketBytes :: proc(
 
 	case:
 		// Everything the server says to a session with keys is sealed, an error too (protocol
-		// 48, #290): an unencrypted one is not the server's, and its text is not shown.
+		// 46, #290): an unencrypted one is not the server's, and its text is not shown.
 		ClientServerTransport_fail(
 			transport,
 			fmt.tprintf("unexpected runtime outer message type: %v", outerPacket.messageType),

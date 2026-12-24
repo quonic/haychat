@@ -207,10 +207,15 @@ State_hasPermission :: proc(
 	return permission in State_serverPermissions(state, serverID)
 }
 
-// Whether the account may see the Admin section on serverID: an admin, or a holder of any
-// delegated permission.
+// The delegated permissions with something in the Admin section: all but ManageMessages, which
+// is used from a message's menu.
+ADMIN_SECTION_PERMISSIONS ::
+	common.SERVER_PERMISSIONS_ASSIGNABLE - common.ServerPermissions{.ManageMessages}
+
+// Whether the account may see the Admin section on serverID: an admin, or a holder of a
+// delegated permission that is used there.
 State_hasAdminSection :: proc(state: ^State, serverID: int) -> bool {
-	return State_serverPermissions(state, serverID) & common.SERVER_PERMISSIONS_ASSIGNABLE != {} ||
+	return State_serverPermissions(state, serverID) & ADMIN_SECTION_PERMISSIONS != {} ||
 		State_isServerAdmin(state, serverID)
 }
 
@@ -406,6 +411,8 @@ State_accountUpdated :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 		State_noteRoomManagementGained(state, event.serverID)
 	}
 	State_registrationAccountUpdated(state, event.serverID, hadApprove, hadInvites)
+	// An admin's rights in every room went with the role.
+	State_composerRoomsChanged(state, event.serverID)
 }
 
 // "Retry now": connect immediately instead of waiting for the backoff (or after a failure
@@ -564,7 +571,7 @@ describeConnectFailure :: proc(
 			"Too many people are signing up on this server right now; HayChat tries again.",
 			allocator,
 		)
-	case .None, .Unreachable, .Other:
+	case .None, .Unreachable, .Other, .AccountCheckFailed:
 	}
 	if len(detail) == 0 {
 		return strings.clone("unknown error", allocator)
@@ -723,7 +730,8 @@ buildConnectionBanner :: proc(
 		     .ProtocolMismatch,
 		     .InvalidName,
 		     .InvalidIdentity,
-		     .RegistrationBusy:
+		     .RegistrationBusy,
+		     .AccountCheckFailed:
 			banner.text = fmt.aprintf(
 				"Could not connect to %s: %s",
 				serverName,

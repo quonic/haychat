@@ -88,6 +88,9 @@ State :: struct {
 	messageEditComposer:            MessageEditComposer,
 	messageDeleteDialog:            MessageDeleteDialog,
 	editHistory:                    EditHistoryPopover,
+	editHistorySerial:              int,
+	// Esc closed the history and may still be held: its repeats must not reach the inline edit.
+	editHistoryEscHeld:             bool,
 	// Wakes the UI loop when the worker queues events; kept so the worker can be restarted
 	// after a settings change.
 	networkWake:                    NetworkWorkerEventQueuedProc,
@@ -128,15 +131,29 @@ State :: struct {
 	// Account encryption keys per server (e2ee_state.odin): the key store and what this
 	// session learned about each peer's key.
 	e2ee:                           [dynamic]ServerE2EEState,
+	// #285: the clock key requests pause by (e2ee_retry.odin); tests set it, 0 is the real one.
+	e2eeNowOverrideMS:              i64,
 	// Where key stores are written (keystore.odin); empty keeps them in memory, which is what
 	// states built by tests do. init and the headless harness set it.
 	keyStoreDir:                    string,
 	// The Verify encryption… dialog (e2ee_view_model.odin).
 	verifyDialog:                   VerifyDialogState,
+	// Settings → Keys (#84, key_backup_state.odin): the export and import forms, their
+	// passphrases, the running key derivation and an opened backup that waits for its
+	// confirmation. An import builds State again: a new field that belongs to the process
+	// rather than to the account is carried over in State_replaceProfile.
+	keyBackup:                      KeyBackupForm,
 	// Encrypted direct messages (direct_messages_e2ee.odin): changes the headless harness
 	// prints after the event that caused them, recorded only while recordDirectNotes is set.
 	recordDirectNotes:              bool,
 	directNotes:                    [dynamic]DirectNote,
+	// Edits that waited and settled (message_edits.odin), for the harness as well.
+	recordMessageEditNotes:         bool,
+	messageEditNotes:               [dynamic]MessageEditNote,
+	// GUI automation only (hold-keys, ui_script.odin): while holdUserKeys is set the server's
+	// answers to key fetches wait here, in order, so a script can see what waits for a key.
+	holdUserKeys:                   bool,
+	heldUserKeys:                   [dynamic]ClientTransportRuntimeEvent,
 	// Encrypted rooms' member logs per server (room_log.odin): verified state, creates and
 	// changes waiting for keys, the rooms the harness reports on (recordRoomLogNotes), and a
 	// hook E4b sets to hear about verified changes.
@@ -302,6 +319,7 @@ State_deinit :: proc(state: ^State) {
 	State_voiceShutdown(state)
 	State_stopTransfers(state)
 	ClientNetworkWorker_stop(state.networkWorker)
+	KeyBackupForm_deinit(&state.keyBackup)
 	State_attachmentUIDeinit(state)
 	State_messageEditUIDeinit(state)
 	State_attachmentsDeinit(state)
@@ -340,6 +358,11 @@ State_deinit :: proc(state: ^State) {
 	State_roomChainsDeinit(state)
 	State_sentMessagesDeinit(state)
 	delete(state.directNotes)
+	delete(state.messageEditNotes)
+	for &event in state.heldUserKeys {
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	delete(state.heldUserKeys)
 	state^ = {}
 }
 
@@ -355,7 +378,9 @@ init :: proc(
 	defer Config_deinit(&config)
 	init_state = State_initFromConfig(config)
 	init_state.persistConfig = true
-	init_state.keyStoreDir = keyStoreDefaultDir()
+	profileDir := getConfigDir()
+	defer delete(profileDir)
+	init_state.keyStoreDir = keyStoreDirForProfile(profileDir, config)
 	// Connecting happens on the worker, so this returns at once and the window can show the
 	// connection status while it runs.
 	State_startNetwork(&init_state, onEventQueued, onEventQueuedData)

@@ -430,7 +430,7 @@ testKeyStoreFileIsWrittenAtomicallyAndNeverOverwrittenWhenUnreadable :: proc(t: 
 	info, statErr := os.stat(store.path, context.temp_allocator)
 	assert(statErr == nil, "expected the key store file")
 	assert(info.mode & os.perm(0o077) == {}, fmt.tprintf("expected 0600, got %v", info.mode))
-	assert(!os.exists(fmt.tprintf("%s.tmp", store.path)), "expected no temporary file left")
+	configTestExpectNoTemporaryFile(store.path)
 
 	loaded := keyStoreLoad(keyStorePath(dir, fingerprint), serverKey)
 	defer KeyStore_deinit(&loaded)
@@ -1509,6 +1509,365 @@ testE2EEMissingBundlesAndDirectoryKeyChanges :: proc(t: ^testing.T) {
 		view.stateTone == .Warning,
 		fmt.tprintf("expected the dialog to wait for the new key, got %v", view),
 	)
+}
+
+@(private = "file")
+e2eeTestRequested :: proc(requests: [dynamic][dynamic]int) -> (total: int) {
+	for ids in requests {
+		total += len(ids)
+	}
+	return
+}
+
+// #285: a refused fetch goes out again by itself after a pause, everything wanted in one batch;
+// nobody gets around the pause; an answer, also "no bundle", ends it.
+@(test)
+testRefusedKeyFetchesGoOutAgainAfterAPause :: proc(t: ^testing.T) {
+	e2eeTestBridgesBegin()
+	defer e2eeTestBridgesEnd()
+	defer free_all(context.temp_allocator)
+	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
+	state := e2eeTestState(bob, carol)
+	defer State_deinit(&state)
+	state.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	both := []int{E2EE_TEST_BOB, E2EE_TEST_CAROL}
+
+	assert(State_e2eeRequestUserKeys(&state, E2EE_TEST_SERVER, both) == 2, "expected a fetch")
+	e2eeRetryTestRefuse(&state, E2EE_TEST_SERVER)
+	assert(
+		State_e2eeRequestUserKeys(&state, E2EE_TEST_SERVER, both) == 0 &&
+		len(e2eeTestFetches) == 1,
+		"expected no fetch during the pause, whoever asks",
+	)
+	// Another refusal, of a request that has nothing to do with keys, is not a second failure.
+	e2eeRetryTestRefuse(&state, E2EE_TEST_SERVER)
+	assert(state.e2ee[0].keyRetry.failures == 1, "expected one failure for one fetch")
+	e2eeRetryTestAdvance(&state, E2EE_RETRY_DELAYS_MS[0] - 1)
+	assert(len(e2eeTestFetches) == 1, "expected the pause kept")
+	e2eeRetryTestAdvance(&state, e2eeRetryTestPauseMS(1) - E2EE_RETRY_DELAYS_MS[0] + 1)
+	assert(
+		len(e2eeTestFetches) == 2 && len(e2eeTestFetches[1]) == 2,
+		fmt.tprintf("expected both asked for again in one request, got %v", e2eeTestFetches),
+	)
+
+	// Ten minutes of refusals, with a frame every 100 ms: the pauses grow to a minute.
+	e2eeRetryTestRefuse(&state, E2EE_TEST_SERVER)
+	e2eeTestFetchesClear()
+	lastMS, shortest := state.e2eeNowOverrideMS, max(i64)
+	for _ in 0 ..< 6_000 {
+		before := len(e2eeTestFetches)
+		State_e2eeRequestUserKeys(&state, E2EE_TEST_SERVER, both)
+		e2eeRetryTestAdvance(&state, 100)
+		if len(e2eeTestFetches) > before {
+			shortest = min(shortest, state.e2eeNowOverrideMS - lastMS)
+			lastMS = state.e2eeNowOverrideMS
+			e2eeRetryTestRefuse(&state, E2EE_TEST_SERVER)
+		}
+	}
+	assert(
+		len(e2eeTestFetches) >= 8 && len(e2eeTestFetches) <= 13 && shortest >= 5_000,
+		fmt.tprintf("expected 8 to 13 fetches in 10 minutes, got %d, %d ms apart",
+			len(e2eeTestFetches), shortest),
+	)
+
+	// The server works again and says so with its user list: the next try comes soon.
+	fetchedBefore := len(e2eeTestFetches)
+	State_e2eeDirectoryReceived(&state, E2EE_TEST_SERVER)
+	e2eeRetryTestAdvance(&state, e2eeRetryTestPauseMS(1))
+	assert(len(e2eeTestFetches) == fetchedBefore + 1, "expected a try soon after the user list")
+	e2eeTestReceive(&state, {e2eeTestBundle(bob)}, {E2EE_TEST_CAROL})
+	assert(
+		e2eeTestInfo(&state, E2EE_TEST_BOB).canEncrypt &&
+		e2eeTestInfo(&state, E2EE_TEST_CAROL).state == .NotSetUp &&
+		state.e2ee[0].keyRetry == {},
+		"expected bob's key, carol without one, and no pause left",
+	)
+	e2eeTestFetchesClear()
+	for _ in 0 ..< 600 {
+		e2eeRetryTestAdvance(&state, 1_000)
+	}
+	assert(len(e2eeTestFetches) == 0, "expected no more fetches: missing is an answer")
+	assert(
+		State_e2eeRequestUserKeys(&state, E2EE_TEST_SERVER, {E2EE_TEST_CAROL}) == 1,
+		"expected asking for her again to work as before",
+	)
+}
+
+// #285: more accounts than one request takes go out in batches, again after a refusal.
+@(test)
+testRefusedKeyFetchesKeepTheirBatches :: proc(t: ^testing.T) {
+	e2eeTestBridgesBegin()
+	defer e2eeTestBridgesEnd()
+	defer free_all(context.temp_allocator)
+	state := e2eeTestState(e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL))
+	defer State_deinit(&state)
+	state.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	ids: [2 * common.USER_KEYS_FETCH_MAX + 10]int
+	for &id, index in ids {
+		id = 100 + index
+	}
+	State_e2eeRequestUserKeys(&state, E2EE_TEST_SERVER, ids[:])
+	for round in 1 ..= 2 {
+		assert(
+			len(e2eeTestFetches) == 3 * round &&
+			len(e2eeTestFetches[0]) == common.USER_KEYS_FETCH_MAX &&
+			e2eeTestRequested(e2eeTestFetches) == round * len(ids),
+			fmt.tprintf("expected %d batches, got %d", 3 * round, len(e2eeTestFetches)),
+		)
+		// The server refuses each of the three.
+		for _ in 0 ..< 3 {
+			e2eeRetryTestRefuse(&state, E2EE_TEST_SERVER)
+		}
+		assert(state.e2ee[0].keyRetry.failures == round, "expected one failure per try")
+		e2eeRetryTestAdvance(&state, e2eeRetryTestPauseMS(round))
+	}
+}
+
+// #285: the digest request at sign-in is tracked like a fetch, also when nothing answers it.
+@(test)
+testUnansweredDigestRequestsGoOutAgain :: proc(t: ^testing.T) {
+	e2eeTestBridgesBegin()
+	defer e2eeTestBridgesEnd()
+	defer free_all(context.temp_allocator)
+	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
+	state := e2eeTestState(bob, carol)
+	defer State_deinit(&state)
+	state.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	bobBundle := e2eeTestBundle(bob)
+	e2eeTestReceive(&state, {bobBundle})
+	e2eeTestRestart(&state)
+	assert(len(e2eeTestDigestRequests) == 1, "expected bob's digest asked for at sign-in")
+
+	// No answer at all.
+	e2eeRetryTestAdvance(&state, E2EE_KEY_ANSWER_TIMEOUT_MS - 1)
+	assert(state.e2ee[0].keyRetry.failures == 0, "expected the server given its time")
+	e2eeRetryTestAdvance(&state, 1)
+	assert(state.e2ee[0].keyRetry.failures == 1, "expected the request given up")
+	e2eeRetryTestAdvance(&state, e2eeRetryTestPauseMS(1))
+	assert(len(e2eeTestDigestRequests) == 2, "expected the digest asked for again")
+	// A refusal.
+	e2eeRetryTestRefuse(&state, E2EE_TEST_SERVER)
+	e2eeRetryTestAdvance(&state, e2eeRetryTestPauseMS(2))
+	assert(
+		len(e2eeTestDigestRequests) == 3 && len(e2eeTestFetches) == 0,
+		"expected a third request, for the digest alone: nobody waits for the bundle",
+	)
+	e2eeTestReceiveDigests(&state, {common.UserKeyBundle_digest(bobBundle)})
+	e2eeRetryTestAdvance(&state, 10 * 60_000)
+	assert(
+		e2eeTestInfo(&state, E2EE_TEST_BOB).state == .Unverified &&
+		len(e2eeTestDigestRequests) == 3 &&
+		len(e2eeTestFetches) == 0 &&
+		state.e2ee[0].keyRetry == {},
+		"expected the answer to end it",
+	)
+}
+
+// #285: a key kept in memory over a reconnect is not sealed to until this session's digest (or
+// bundle) confirms it. The digest alone is enough; without its answer the bundle is fetched.
+@(test)
+testKeptKeysWaitForTheirDigestAfterAReconnect :: proc(t: ^testing.T) {
+	e2eeTestBridgesBegin()
+	defer e2eeTestBridgesEnd()
+	defer free_all(context.temp_allocator)
+	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
+	state := e2eeTestState(bob, carol)
+	defer State_deinit(&state)
+	state.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	first := e2eeTestBundle(bob)
+	reconnect :: proc(state: ^State) {
+		e2eeTestFetchesClear()
+		testApplyConnectedAs(state, E2EE_TEST_SERVER, E2EE_TEST_SELF, false)
+		info := e2eeTestInfo(state, E2EE_TEST_BOB)
+		assert(
+			info.kemKeyLoaded && !info.canEncrypt && info.blockReason == .Pending,
+			fmt.tprintf("expected the kept key unconfirmed, got %v", info),
+		)
+		assert(
+			State_e2eeRequestUserKeys(state, E2EE_TEST_SERVER, {E2EE_TEST_BOB}) == 0 &&
+			len(e2eeTestDigestRequests) == 1 &&
+			len(e2eeTestFetches) == 0,
+			"expected a send to wait for the digest that is on its way",
+		)
+	}
+	e2eeTestReceive(&state, {first})
+	assert(e2eeTestInfo(&state, E2EE_TEST_BOB).canEncrypt, "expected bob's key usable")
+
+	reconnect(&state)
+	e2eeTestReceiveDigests(&state, {common.UserKeyBundle_digest(first)})
+	e2eeRetryTestAdvance(&state, 60_000)
+	assert(
+		e2eeTestInfo(&state, E2EE_TEST_BOB).canEncrypt && len(e2eeTestFetches) == 0,
+		"expected the matching digest to be enough",
+	)
+
+	// bob set up encryption again meanwhile: the kept key is never used.
+	reconnect(&state)
+	second := e2eeTestBundle(bob, first.createdAt + 5)
+	e2eeTestReceiveDigests(&state, {common.UserKeyBundle_digest(second)})
+	assert(
+		e2eeTestFetchedOnly(E2EE_TEST_BOB) &&
+		e2eeTestInfo(&state, E2EE_TEST_BOB).blockReason == .Pending,
+		"expected the new bundle fetched and the old key still not used",
+	)
+	e2eeTestReceive(&state, {second})
+	info := e2eeTestInfo(&state, E2EE_TEST_BOB)
+	assert(
+		info.canEncrypt && info.encryptionPublicKey == second.encryptionPublicKey,
+		"expected bob's new key",
+	)
+
+	// The digest request is refused, or never answered: the bundle that is wanted is fetched.
+	for answered in ([2]bool{true, false}) {
+		reconnect(&state)
+		if answered {
+			e2eeRetryTestRefuse(&state, E2EE_TEST_SERVER)
+		} else {
+			e2eeRetryTestAdvance(&state, E2EE_KEY_ANSWER_TIMEOUT_MS)
+		}
+		assert(len(e2eeTestFetches) == 0, "expected a pause first")
+		e2eeRetryTestAdvance(&state, e2eeRetryTestPauseMS(1))
+		assert(
+			e2eeTestFetchedOnly(E2EE_TEST_BOB) && len(e2eeTestDigestRequests) == 1,
+			"expected the bundle fetched instead of its digest",
+		)
+		e2eeTestReceive(&state, {second})
+		assert(
+			e2eeTestInfo(&state, E2EE_TEST_BOB).canEncrypt && state.e2ee[0].keyRetry == {},
+			"expected the bundle to confirm the key",
+		)
+	}
+
+	// The server has no bundle for bob now: that is an answer, and the key is not used.
+	reconnect(&state)
+	e2eeTestReceiveDigests(&state, nil, {E2EE_TEST_BOB})
+	e2eeRetryTestAdvance(&state, 60_000)
+	assert(
+		e2eeTestInfo(&state, E2EE_TEST_BOB).blockReason == .NotProvided &&
+		len(e2eeTestFetches) == 0,
+		"expected bob's key not provided, and no fetch",
+	)
+}
+
+// #285: a new identity key offered before a reconnect is sealed to only once the server confirms
+// it in this session, also when the user trusts it first.
+@(test)
+testTrustedKeyFromBeforeAReconnectIsConfirmedFirst :: proc(t: ^testing.T) {
+	e2eeTestBridgesBegin()
+	defer e2eeTestBridgesEnd()
+	defer free_all(context.temp_allocator)
+	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
+	state := e2eeTestState(bob, carol)
+	defer State_deinit(&state)
+	e2eeTestReceive(&state, {e2eeTestBundle(bob)})
+	newBob := e2eeTestPeer(E2EE_TEST_BOB)
+	offered := e2eeTestBundle(newBob)
+	e2eeTestReceive(&state, {offered})
+	assert(e2eeTestInfo(&state, E2EE_TEST_BOB).state == .KeyChanged, "expected a key change")
+	testApplyConnectedAs(&state, E2EE_TEST_SERVER, E2EE_TEST_SELF, false)
+	assert(State_e2eeTrustNewKey(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB), "expected it trusted")
+	info := e2eeTestInfo(&state, E2EE_TEST_BOB)
+	assert(
+		info.hasPin && info.identityPublicKey == newBob.publicKey && info.blockReason == .Pending,
+		fmt.tprintf("expected the new pin to wait for the digest, got %v", info),
+	)
+	e2eeTestReceiveDigests(&state, {common.UserKeyBundle_digest(offered)})
+	assert(e2eeTestInfo(&state, E2EE_TEST_BOB).canEncrypt, "expected the new key usable")
+}
+
+// #285: once the user list says that a pinned contact's bundle is current again, it is fetched:
+// before, "needs to update" or "not providing" stayed until the next session.
+@(test)
+testUserListFetchesTheBundleOfAContactWhoUpdated :: proc(t: ^testing.T) {
+	e2eeTestBridgesBegin()
+	defer e2eeTestBridgesEnd()
+	defer free_all(context.temp_allocator)
+	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
+	state := e2eeTestState(bob, carol)
+	defer State_deinit(&state)
+	bobBundle, carolBundle := e2eeTestBundle(bob), e2eeTestBundle(carol)
+	e2ee, _ := State_e2eeEnsureStore(&state, E2EE_TEST_SERVER)
+	// bob is pinned from a version 1 bundle, carol from a current one.
+	KeyStore_setPin(&e2ee.store, e2eeTestV1Pin(bobBundle, bobBundle.createdAt - 10))
+	e2eeTestReceive(&state, {carolBundle})
+	list :: proc(state: ^State, bob, carol: E2EETestPeer, status: common.EncryptionKeyStatus) {
+		e2eeTestFetchesClear()
+		testApplyUserList(
+			state,
+			E2EE_TEST_SERVER,
+			{
+				id = E2EE_TEST_BOB,
+				nickname = "bob",
+				identityPublicKey = bob.publicKey,
+				encryptionKey = status == .None ? .Outdated : status,
+			},
+			{
+				id = E2EE_TEST_CAROL,
+				nickname = "carol",
+				identityPublicKey = carol.publicKey,
+				encryptionKey = status,
+			},
+		)
+	}
+	list(&state, bob, carol, .None)
+	assert(
+		e2eeTestInfo(&state, E2EE_TEST_BOB).state == .Outdated &&
+		e2eeTestInfo(&state, E2EE_TEST_CAROL).state == .NotProvided &&
+		len(e2eeTestFetches) == 0,
+		"expected bob outdated and carol's key not provided, and nothing to fetch",
+	)
+	list(&state, bob, carol, .Current)
+	assert(
+		len(e2eeTestFetches) == 1 && len(e2eeTestFetches[0]) == 2,
+		fmt.tprintf("expected both fetched in one request, got %v", e2eeTestFetches),
+	)
+	e2eeTestReceive(&state, {bobBundle, carolBundle})
+	assert(
+		e2eeTestInfo(&state, E2EE_TEST_BOB).canEncrypt &&
+		e2eeTestInfo(&state, E2EE_TEST_CAROL).canEncrypt,
+		"expected both usable",
+	)
+	list(&state, bob, carol, .Current)
+	assert(len(e2eeTestFetches) == 0, "expected nothing to fetch for keys that are known")
+}
+
+// The same without a pin: the list alone says "needs to update" (#260), "not set up" and, once
+// the bundle is current, "not known yet"; the bundle is fetched when somebody needs it.
+@(test)
+testUserListDecidesForContactsWithoutAPin :: proc(t: ^testing.T) {
+	e2eeTestBridgesBegin()
+	defer e2eeTestBridgesEnd()
+	defer free_all(context.temp_allocator)
+	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
+	state := e2eeTestState(bob, carol)
+	defer State_deinit(&state)
+	state.selected_server_id = E2EE_TEST_SERVER
+	entry := common.UserSummary {
+		id                = E2EE_TEST_BOB,
+		nickname          = "bob",
+		identityPublicKey = bob.publicKey,
+	}
+	steps := [?]struct {
+		status:   common.EncryptionKeyStatus,
+		expected: E2EEKeyState,
+	}{{.Outdated, .Outdated}, {.None, .NotSetUp}, {.Outdated, .Outdated}, {.Current, .Unknown}}
+	for step in steps {
+		entry.encryptionKey = step.status
+		testApplyUserList(&state, E2EE_TEST_SERVER, entry)
+		assert(
+			e2eeTestInfo(&state, E2EE_TEST_BOB).state == step.expected &&
+			len(e2eeTestFetches) == 0,
+			fmt.tprintf("expected %v for %v, got %v", step.expected, step.status,
+				e2eeTestInfo(&state, E2EE_TEST_BOB).state),
+		)
+	}
+	// With bob's conversation open, somebody needs it.
+	entry.encryptionKey = .Outdated
+	testApplyUserList(&state, E2EE_TEST_SERVER, entry)
+	state.selected_dm_peer_id = E2EE_TEST_BOB
+	entry.encryptionKey = .Current
+	testApplyUserList(&state, E2EE_TEST_SERVER, entry)
+	assert(e2eeTestFetchedOnly(E2EE_TEST_BOB), "expected the open conversation's key fetched")
 }
 
 // The safety number is the same on both sides, the dialog shows it in three rows, and Mark as

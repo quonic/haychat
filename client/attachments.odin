@@ -36,6 +36,8 @@ import "core:path/filepath"
 import "core:strings"
 import "core:unicode/utf8"
 
+ATTACHMENT_FILE_EMPTY_TEXT :: "The file is empty"
+
 // One file of a shown message, as the client checked it. name and mediaType are owned; key is
 // set only for an encrypted file and wiped by MessageFile_deinit.
 MessageFile :: struct {
@@ -53,7 +55,7 @@ MessageFile :: struct {
 }
 
 MessageFile_deinit :: proc(file: ^MessageFile) {
-	delete(file.name)
+	common.wipeAndDeleteString(&file.name)
 	delete(file.mediaType)
 	crypto.zero_explicit(&file.key, size_of(file.key))
 	file^ = {}
@@ -153,10 +155,12 @@ UploadedAttachment :: struct {
 	sha256:          common.AttachmentSHA256,
 	name:            string,
 	mediaType:       string,
+	path:            string, // where the file was, to upload it again (State_composerReturnFiles)
 }
 
 UploadedAttachment_deinit :: proc(upload: ^UploadedAttachment) {
-	delete(upload.name)
+	common.wipeAndDeleteString(&upload.path)
+	common.wipeAndDeleteString(&upload.name)
 	delete(upload.mediaType)
 	crypto.zero_explicit(&upload.key, size_of(upload.key))
 	upload^ = {}
@@ -173,6 +177,14 @@ PendingAttachmentUpload :: struct {
 	hasBlobId:       bool,
 	name:            string, // owned
 	mediaType:       string, // owned
+	path:            string, // owned
+}
+
+PendingAttachmentUpload_deinit :: proc(pending: ^PendingAttachmentUpload) {
+	common.wipeAndDeleteString(&pending.path)
+	common.wipeAndDeleteString(&pending.name)
+	delete(pending.mediaType)
+	pending^ = {}
 }
 
 State_attachmentsDeinit :: proc(state: ^State) {
@@ -182,8 +194,7 @@ State_attachmentsDeinit :: proc(state: ^State) {
 	delete(state.attachmentUploads)
 	state.attachmentUploads = nil
 	for &pending in state.attachmentPendingUploads {
-		delete(pending.name)
-		delete(pending.mediaType)
+		PendingAttachmentUpload_deinit(&pending)
 	}
 	delete(state.attachmentPendingUploads)
 	state.attachmentPendingUploads = nil
@@ -332,7 +343,7 @@ State_uploadAttachment :: proc(
 		}
 		stored = layout.storedSize
 	} else if size == 0 {
-		return 0, "The file is empty"
+		return 0, ATTACHMENT_FILE_EMPTY_TEXT
 	}
 	if checkLimits && stored > limits.maxBytes {
 		return 0, common.ATTACHMENT_TOO_LARGE_MESSAGE
@@ -363,9 +374,37 @@ State_uploadAttachment :: proc(
 			encrypted = encrypted,
 			name = strings.clone(name),
 			mediaType = strings.clone(attachmentMediaTypeFor(name)),
+			path = strings.clone(path),
 		},
 	)
 	return transferID, ""
+}
+
+// Continues transferID, an upload of blobId that failed, where the server stopped acknowledging
+// it (D9). Returns the transfer ID its events carry from now on.
+State_resumeUpload :: proc(
+	state: ^State,
+	serverID, transferID: int,
+	blobId: common.AttachmentBlobID,
+) -> int {
+	resumedID := ClientTransferWorker_resume(state.transferWorker, serverID, blobId)
+	for &pending in state.attachmentPendingUploads {
+		if pending.serverID == serverID && pending.transferID == transferID {
+			pending.transferID = resumedID
+		}
+	}
+	return resumedID
+}
+
+// Forgets an upload that will not be finished.
+State_dropPendingUpload :: proc(state: ^State, serverID, transferID: int) {
+	for index := len(state.attachmentPendingUploads) - 1; index >= 0; index -= 1 {
+		pending := &state.attachmentPendingUploads[index]
+		if pending.serverID == serverID && pending.transferID == transferID {
+			PendingAttachmentUpload_deinit(pending)
+			ordered_remove(&state.attachmentPendingUploads, index)
+		}
+	}
 }
 
 // Pops the transfer worker's next event for the caller (who owns it), and keeps a finished
@@ -411,8 +450,9 @@ State_popTransferEvent :: proc(state: ^State) -> (event: ClientTransferEvent, ok
 		sha256          = event.sha256,
 		name            = pending.name,
 		mediaType       = pending.mediaType,
+		path            = pending.path,
 	}
-	append(&state.attachmentUploads, upload)
+	common.appendWiping(&state.attachmentUploads, upload)
 	ordered_remove(&state.attachmentPendingUploads, pendingIndex)
 	if index := State_serverConnectionIndex(state^, event.serverID); index >= 0 {
 		state.serverConnections[index].attachmentLimits.usedBytes += event.total
@@ -441,7 +481,7 @@ State_attachmentsNoteBound :: proc(state: ^State, serverID: int, refs: []common.
 			upload := &state.attachmentUploads[index]
 			if upload.serverID == serverID && upload.blobId == ref.blobId {
 				UploadedAttachment_deinit(upload)
-				ordered_remove(&state.attachmentUploads, index)
+				common.orderedRemoveWiping(&state.attachmentUploads, index)
 			}
 		}
 	}
@@ -470,6 +510,10 @@ State_attachmentsForMessage :: proc(
 	}
 	refList := make([]common.AttachmentRef, len(blobIds), context.temp_allocator)
 	entryList := make([]common.SealedAttachment, sealed ? len(blobIds) : 0, context.temp_allocator)
+	// The caller gets no entries to wipe when a later file cannot be sent.
+	defer if len(errorMessage) > 0 {
+		attachmentEntriesWipe(entryList)
+	}
 	for blobId, index in blobIds {
 		for earlier in blobIds[:index] {
 			if earlier == blobId {

@@ -197,6 +197,170 @@ testRoomPermissionsFollowServerPermissionsAndEdits :: proc(t: ^testing.T) {
 	)
 }
 
+// ManageMessages (protocol 45, #154): who may moderate a room's messages, and whose. It follows
+// the room list, ServerAccountUpdated and the directory, so the message menu does too.
+@(test)
+testManageMessagesDecidesWhoModeratesARoom :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	SERVER :: 2407
+	BOB :: 8
+	CAROL :: 9 // An admin.
+	state := roomPermissionsTestState(SERVER)
+	defer State_deinit(&state)
+	testApplyUserList(
+		&state,
+		SERVER,
+		{id = ROOM_PERMISSIONS_TEST_SELF, nickname = "self", isOnline = true},
+		{id = BOB, nickname = "bob", isOnline = true},
+		{id = CAROL, nickname = "carol", isOnline = true, isAdmin = true},
+	)
+	expect :: proc(
+		t: ^testing.T,
+		state: ^State,
+		what: string,
+		rooms: [3]bool, // Rooms 1, 2 and 3: bob's messages.
+		carolInOne := false,
+	) {
+		for expected, index in rooms {
+			testing.expectf(
+				t,
+				State_moderatesRoomMessages(state, SERVER, index + 1) == expected &&
+				State_moderatesRoomMessagesOf(state, SERVER, index + 1, BOB) == expected,
+				"%s: expected room %d to be %v",
+				what,
+				index + 1,
+				expected,
+			)
+		}
+		testing.expectf(
+			t,
+			State_moderatesRoomMessagesOf(state, SERVER, 1, CAROL) == carolInOne,
+			"%s: expected an admin's message in room 1 to be %v",
+			what,
+			carolInOne,
+		)
+	}
+	general := common.RoomSummary{id = 1, name = "general"}
+	stage := common.RoomSummary{id = 2, name = "stage"}
+	testApplyNamedRooms(&state, SERVER, general, stage)
+	expect(t, &state, "a plain member", {false, false, false})
+
+	// Granted in one room, by a new room list: only there.
+	general.myPermissions = common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages}
+	testApplyNamedRooms(&state, SERVER, general, stage)
+	expect(t, &state, "granted in room 1", {true, false, false})
+	general.myPermissions = common.ROOM_PERMISSIONS_DEFAULT
+	testApplyNamedRooms(&state, SERVER, general, stage)
+	expect(t, &state, "taken away again", {false, false, false})
+
+	// The server permission implies it in every room the account is in (3 it is not in).
+	account := ClientTransportRuntimeEvent {
+		kind        = .AccountUpdated,
+		serverID    = SERVER,
+		nickname    = strings.clone("self"),
+		permissions = {.ManageMessages},
+	}
+	State_applyRuntimeEvent(&state, &account)
+	testing.expect(
+		t,
+		State_roomPermissions(&state, SERVER, 2) ==
+		common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages},
+		"expected the server permission to imply the room's",
+	)
+	expect(t, &state, "the server permission", {true, true, false})
+	account.isAdmin = true
+	account.permissions = {}
+	State_applyRuntimeEvent(&state, &account)
+	expect(t, &state, "an admin", {true, true, true}, carolInOne = true)
+	account.isAdmin = false
+	State_applyRuntimeEvent(&state, &account)
+	ClientTransportRuntimeEvent_deinit(&account)
+	expect(t, &state, "the role taken away", {false, false, false})
+}
+
+// The Permissions page and ManageMessages: a column of its own, granted to roles only, and by a
+// room editor only when they hold it (ManageRooms does not imply it).
+@(test)
+testManageMessagesIsForRolesOnThePermissionsPage :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&roomPermissionsBridgeTestMutex)
+	defer sync.mutex_unlock(&roomPermissionsBridgeTestMutex)
+	roomPermissionsSendBridge = roomPermissionsBridgeTestStub
+	defer {
+		roomPermissionsSendBridge = ClientServerTransport_sendRoomPermissions
+		delete(roomPermissionsBridgeTestRequests)
+		roomPermissionsBridgeTestRequests = nil
+	}
+	COLUMN :: 7
+	assert(ROOM_PERMISSION_ORDER[COLUMN] == .ManageMessages, "expected it to be the last column")
+	Case :: struct {
+		what:        string,
+		permissions: common.ServerPermissions,
+		isAdmin:     bool,
+		mine:        common.RoomPermissions,
+		grantable:   bool,
+	}
+	cases := [?]Case {
+		{"an admin", {}, true, common.ROOM_PERMISSIONS_ALL, true},
+		{"a room editor who holds it", {}, false, {.EditRoom, .ManageMessages}, true},
+		{"a room editor who does not", {}, false, {.EditRoom}, false},
+		{"ManageRooms alone", {.ManageRooms}, false, {.EditRoom}, false},
+		{"ManageRooms with ManageMessages", {.ManageRooms, .ManageMessages}, false, {}, true},
+	}
+	for c in cases {
+		clear(&roomPermissionsBridgeTestRequests)
+		state := roomPermissionsTestState(2408, c.permissions, c.isAdmin)
+		defer State_deinit(&state)
+		testApplyNamedRooms(&state, 2408, {id = 2, name = "stage", myPermissions = c.mine})
+		State_openRoomPermissions(&state, 2408, 2)
+		roomPermissionsTestGrants(
+			&state,
+			2408,
+			2,
+			common.ROOM_PERMISSIONS_DEFAULT,
+			{{roleId = ROOM_PERMISSIONS_TEST_ROLE, permissions = {.SendMessages}}},
+			nil,
+			c.mine,
+		)
+		view := buildRoomPermissionsView(&state)
+		testing.expectf(
+			t,
+			len(view.rows) == 2 &&
+			!view.rows[0].cells[COLUMN].enabled &&
+			!view.rows[0].cells[COLUMN].checked &&
+			view.rows[1].cells[COLUMN].enabled == c.grantable,
+			"%s: expected Everyone's cell off and the role's to be %v, got %v",
+			c.what,
+			c.grantable,
+			view.rows,
+		)
+		State_toggleRoomEditorGrant(&state, 0, .ManageMessages)
+		State_toggleRoomEditorGrant(&state, ROOM_PERMISSIONS_TEST_ROLE, .ManageMessages)
+		State_saveRoomEditorPermissions(&state)
+		saved := roomPermissionsBridgeTestRequests[len(roomPermissionsBridgeTestRequests) - 1]
+		if c.grantable {
+			testing.expectf(
+				t,
+				saved.set &&
+				saved.everyone == common.ROOM_PERMISSIONS_DEFAULT &&
+				saved.roleCount == 1 &&
+				saved.roles[0].permissions == {.SendMessages, .ManageMessages},
+				"%s: expected the bit granted to the role only, got %v",
+				c.what,
+				saved,
+			)
+		} else {
+			testing.expectf(
+				t,
+				!saved.set || saved.roles[0].permissions == {.SendMessages},
+				"%s: expected no grant of it, got %v",
+				c.what,
+				saved,
+			)
+		}
+	}
+}
+
 @(test)
 testRoomPermissionsPageSendsThroughTheBridge :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -407,6 +571,8 @@ testHeadlessRoomPermissionCommandsAndEvents :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	permissions, ok := headlessParseRoomPermissions("send,edit-room")
 	testing.expect(t, ok && permissions == {.SendMessages, .EditRoom}, "expected two permissions")
+	messages, messagesOK := headlessParseRoomPermissions("manage-messages")
+	testing.expect(t, messagesOK && messages == {.ManageMessages}, "expected manage-messages")
 	_, bad := headlessParseRoomPermissions("send,fly")
 	testing.expect(t, !bad, "expected an unknown permission refused")
 
