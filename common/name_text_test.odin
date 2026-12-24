@@ -300,6 +300,45 @@ testNameMarksAndForms :: proc(t: ^testing.T) {
 	testing.expect(t, nameIsClear("Al\ufffd"), "expected U+FFFD taken")
 }
 
+// A display name has two characters or more, counted as PostgreSQL's char_length counts them: an
+// accent of its own, a form selector and a joiner each count, and one that is out of place makes
+// the name no name.
+@(test)
+testNicknameIsValid :: proc(t: ^testing.T) {
+	valid := []string {
+		"Al",
+		"李明",
+		"Zoë",
+		"e\u0301",
+		"葛\U000e0100",
+		"❤\ufe0f",
+		"🇫🇷",
+		strings.repeat("a", NICKNAME_MAX_BYTES, context.temp_allocator),
+	}
+	for name in valid {
+		testing.expectf(t, nicknameIsValid(name), "expected %q taken", name)
+		testing.expect(t, len(name) >= NICKNAME_MIN_BYTES, name)
+	}
+	invalid := []string {
+		"",
+		"A",
+		"é",
+		"李",
+		"👩",
+		"李\u200b",
+		"A\u200d",
+		"\u0301a",
+		"A ",
+		" ",
+		"  ",
+		strings.repeat("a", NICKNAME_MAX_BYTES + 1, context.temp_allocator),
+		strings.repeat("明", 11, context.temp_allocator),
+	}
+	for name in invalid {
+		testing.expectf(t, !nicknameIsValid(name), "expected %q refused", name)
+	}
+}
+
 @(test)
 testNameCleaned :: proc(t: ^testing.T) {
 	cases := [][2]string {

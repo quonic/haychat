@@ -34,7 +34,9 @@ sign-in says whether it asks (`renameAccount`,
 of one account cannot rename it back and forth; without it the account keeps its name and the client
 learns which one that is. Today's client always asks.
 
-A display name has at least 3 characters and at most 32 bytes, and reads as it is written (#304):
+A display name has at least 2 characters and at most 32 bytes. Characters are counted as Unicode
+has them, so a letter with an accent that is a character of its own is two. A name also reads as it
+is written (#304):
 
 - **No characters that do not show**, such as a zero-width space, and none that turn the text around
   them, such as a right-to-left override. The same goes for spaces at an end or two in a row, and

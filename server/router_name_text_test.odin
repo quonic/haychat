@@ -84,16 +84,16 @@ testMainRouterRefusesUnclearNames :: proc(t: ^testing.T) {
 		}
 	}
 
-	// Two characters of three bytes each: the database would refuse them as an error.
+	// One character of three bytes: the database would refuse it as an error.
 	routerTestSendSealed(
 		&h,
 		&clients[0].transport,
 		1,
 		.ClientAdminRenameUser,
-		common.ClientAdminRenameUserPayload{userId = ROUTER_ADMIN_TEST_TARGET, nickname = "李明"},
+		common.ClientAdminRenameUserPayload{userId = ROUTER_ADMIN_TEST_TARGET, nickname = "李"},
 	)
 	routerTestExpectProtocolError(&h, peers[:], ADMIN_INVALID_REQUEST_MESSAGE)
-	routerTestExpectNoDatabaseQuery(&h, "expected a name of two characters refused")
+	routerTestExpectNoDatabaseQuery(&h, "expected a name of one character refused")
 }
 
 // #304: a description, a note and a decision's reason are cleaned, never refused. The other

@@ -96,7 +96,7 @@ REGISTRATION_REASON_REQUIRED_MESSAGE :: "This invite code needs a reason for you
 REGISTRATION_NAME_TAKEN_MESSAGE :: "This name is already in use on this server"
 REGISTRATION_INVALID_MESSAGE :: "Invalid sign-up request"
 REGISTRATION_NAME_INVALID_MESSAGE ::
-	"This name cannot be used: display names have at least 3 characters that show, and at most " +
+	"This name cannot be used: display names have at least 2 characters that show, and at most " +
 	"32 bytes"
 REGISTRATION_BUSY_MESSAGE :: "Too many sign-ups are in progress; try again later"
 REGISTRATION_TIMED_OUT_MESSAGE :: "Sign-up took too long"

@@ -43,7 +43,7 @@ UI_SCRIPT_USAGE ::
 	"usage: client --ui-script FILE [--name NAME] [--server HOST:PORT] [--config-dir DIR]\n" +
 	"                           [--window WxH]\n" +
 	"  --ui-script FILE       run the window from FILE (one command per line, # comments)\n" +
-	"  --name NAME            display name (3 characters to 32 bytes); saved to the profile\n" +
+	"  --name NAME            display name (2 characters to 32 bytes); saved to the profile\n" +
 	"  --server HOST:PORT     the profile's only server; saved to the profile\n" +
 	"  --config-dir DIR       config root for this profile (like XDG_CONFIG_HOME)\n" +
 	"  --window WxH           window size in window coordinates (default 1280x800)\n" +

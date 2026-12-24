@@ -682,7 +682,8 @@ testKeyBackupNames :: proc(t: ^testing.T) {
 	for change in ([]Change {
 			{field = .DisplayName, text = "", ok = true},
 			{field = .DisplayName, text = "Zoë", ok = true},
-			{field = .DisplayName, text = "Al", says = `your display name "Al"`},
+			{field = .DisplayName, text = "Al", ok = true},
+			{field = .DisplayName, text = "A", says = `your display name "A"`},
 			{field = .DisplayName, text = " Alice"},
 			{field = .DisplayName, text = "Alice\nBob"},
 			{field = .DisplayName, text = "a name that is longer than 32 bytes"},

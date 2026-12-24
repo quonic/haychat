@@ -263,7 +263,7 @@ validateAdminRequest :: proc(request: AdminRequest) -> string {
 		}
 		if len(request.nickname) > 0 && !common.nicknameIsValid(request.nickname) {
 			return(
-				"Names must have at least 3 characters and at most 32 bytes (accented letters " +
+				"Names must have at least 2 characters and at most 32 bytes (accented letters " +
 				"and emoji count as 2 to 4)." \
 			)
 		}

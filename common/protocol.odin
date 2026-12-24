@@ -36,10 +36,11 @@ HANDSHAKE_ADDRESS_RATE_MESSAGE :: "Too many connections from your network; try a
 ACCOUNT_CHECK_FAILED_MESSAGE ::
 	"The server could not check your account because of an error in its database; " +
 	"its operator has to look into it"
-// Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) are 3..32 bytes and have
-// at least 3 characters, which the database checks; nicknameIsValid is the whole rule.
-NICKNAME_MIN_BYTES :: 3
-NICKNAME_MIN_CHARACTERS :: 3
+// Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) have at least 2 characters,
+// as many Chinese, Japanese and Korean names do, which the database checks, and at most 32 bytes;
+// nicknameIsValid is the whole rule. No character is shorter than a byte.
+NICKNAME_MIN_CHARACTERS :: 2
+NICKNAME_MIN_BYTES :: NICKNAME_MIN_CHARACTERS
 NICKNAME_MAX_BYTES :: 32
 // Kick and ban reasons (protocol 14) are at most this many bytes; users.ban_reason is
 // VARCHAR(256).

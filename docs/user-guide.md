@@ -10,7 +10,7 @@ The window opens at once; connecting happens in the background.
 ## First Run and Settings
 
 - **First run.** When the config has no display name or no server, the client shows a setup
-  screen asking for a display name (at least 3 characters and at most 32 bytes; accented letters
+  screen asking for a display name (at least 2 characters and at most 32 bytes; accented letters
   and emoji count as 2 to 4; see [Display names](rooms-and-accounts.md#display-names)),
   a server host, and a port (default `12345`; `host:port` in the host field works too).
   **Connect** saves the config and connects. Tick **I have an invite code** when you were given

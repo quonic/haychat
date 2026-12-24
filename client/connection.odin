@@ -39,7 +39,7 @@ CONNECTION_LOST_MESSAGE :: "connection lost"
 // The server's replies for failures that retrying cannot fix (see server/main.odin).
 SERVER_IDENTITY_UNAVAILABLE_MESSAGE :: "user identity is unavailable"
 SERVER_UNSUPPORTED_VERSION_MESSAGE :: "Unsupported protocol version"
-CLIENT_INVALID_NICKNAME_MESSAGE :: "client display name must be between 3 and 32 bytes"
+CLIENT_INVALID_NICKNAME_MESSAGE :: "client display name must be between 2 and 32 bytes"
 CLIENT_INVALID_IDENTITY_MESSAGE :: "client identity keys are missing or invalid"
 // Protocol 14. The server refuses a banned account's sign-in with this message, followed by
 // ": reason" when the ban has one (server/router_admin.odin), and the client builds the same

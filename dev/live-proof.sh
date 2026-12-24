@@ -302,6 +302,8 @@ SQL_TESTS+=,server.testMessageReferencesAreIndexedAgainstPostgreSQL
 SQL_TESTS+=,server.testInviteRolesAreLoggedAgainstPostgreSQL
 SQL_TESTS+=,server.testPictureSizeStaysSignedAgainstPostgreSQL
 SQL_TESTS+=,server.testPictureSizeMigrationUpgradesAFilledDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testShortNamesMigrationReplacesTheOldCheckAgainstPostgreSQL
+SQL_TESTS+=,server.testNamesOfTwoCharactersAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

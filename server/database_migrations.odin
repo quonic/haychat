@@ -2038,6 +2038,30 @@ DATABASE_PICTURE_SIZE_CHECKS ::
 	"OR (conrelid = to_regclass('message_report_files') " +
 	"AND conname = 'message_report_files_picture_size'))))"
 
+// Migration 31 (short display names): a name may have two characters, as many Chinese, Japanese
+// and Korean ones do, where migration 1 asked for three (common.NICKNAME_MIN_CHARACTERS). Its
+// check has no name of its own, only the one PostgreSQL gave it, which a restore or an operator
+// may have changed, so the old check is found by what it says. Every stored name has three
+// characters or more and stays as it is. Never edit it; append a migration instead.
+DATABASE_MIGRATION_31_SHORT_NAMES_SQL ::
+	"DO $$ DECLARE constraint_name text; BEGIN " +
+	"FOR constraint_name IN SELECT conname FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('users') AND contype = 'c' " +
+	"AND pg_get_constraintdef(oid) LIKE '%char_length((nickname)::text) >= 3)%' LOOP " +
+	"EXECUTE format('ALTER TABLE users DROP CONSTRAINT %I', constraint_name); " +
+	"END LOOP; END $$; " +
+	"ALTER TABLE users ADD CONSTRAINT users_nickname_length " +
+	"CHECK (char_length(nickname) BETWEEN 2 AND 32);"
+
+// What migration 31 changes, for DATABASE_SCHEMA_VALIDATION_SQL: the new check is there, and none
+// that still asks for three characters.
+DATABASE_SHORT_NAMES_CHECKS ::
+	"('users nickname length', (SELECT count(*) FILTER (WHERE conname = 'users_nickname_length' " +
+	"AND pg_get_constraintdef(oid) LIKE '%char_length((nickname)::text) >= 2)%') = 1 " +
+	"AND count(*) FILTER (WHERE pg_get_constraintdef(oid) " +
+	"LIKE '%char_length((nickname)::text) >= 3)%') = 0 " +
+	"FROM pg_constraint WHERE conrelid = to_regclass('users') AND contype = 'c'))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -2214,6 +2238,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		name = "picture size",
 		sql = DATABASE_MIGRATION_30_PICTURE_SIZE_SQL,
 		checks = DATABASE_PICTURE_SIZE_CHECKS,
+	},
+	{
+		version = 31,
+		name = "short display names",
+		sql = DATABASE_MIGRATION_31_SHORT_NAMES_SQL,
+		checks = DATABASE_SHORT_NAMES_CHECKS,
 	},
 }
 

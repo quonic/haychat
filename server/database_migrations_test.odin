@@ -3,6 +3,7 @@ package server
 import "../common"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -2612,4 +2613,151 @@ testPictureSizeMigrationUpgradesAFilledDatabaseAgainstPostgreSQL :: proc(t: ^tes
 			fmt.tprintf("expected %q allowed %v, got %s", probe.change, probe.allowed, answer),
 		)
 	}
+}
+
+// The version that the short display names migration upgrades to.
+@(private = "file")
+SHORT_NAMES_VERSION :: 31
+
+// Whether an account can be stored under nickname; it is not kept.
+@(private = "file")
+nameIsStored :: proc(conn: pg.Conn, nickname: string) -> bool {
+	return(
+		databaseMigrationTestValue(
+			conn,
+			fmt.tprintf(
+				"SELECT set_config('haychat.probe', 'false', true); " +
+				"DO $$ BEGIN INSERT INTO users (nickname) VALUES ('%s'); " +
+				"DELETE FROM users WHERE nickname = '%s'; " +
+				"PERFORM set_config('haychat.probe', 'true', true); " +
+				"EXCEPTION WHEN check_violation OR string_data_right_truncation THEN NULL; " +
+				"END $$; SELECT current_setting('haychat.probe')",
+				nickname,
+				nickname,
+			),
+		) ==
+		"true" \
+	)
+}
+
+// Two characters are the least and 32 the most, however many bytes they have.
+@(private = "file")
+expectShortNames :: proc(conn: pg.Conn, what: string, loc := #caller_location) {
+	Name :: struct {
+		text:   string,
+		stored: bool,
+	}
+	names := []Name {
+		{"", false},
+		{"A", false},
+		{"李", false},
+		{"Al", true},
+		{"李明", true},
+		{"e\u0301", true}, // a letter and its accent
+		{"李小明", true},
+		{strings.repeat("明", 32, context.temp_allocator), true},
+		{strings.repeat("n", 33, context.temp_allocator), false},
+	}
+	for name in names {
+		assert(
+			nameIsStored(conn, name.text) == name.stored,
+			fmt.tprintf("%s: expected %q stored %v", what, name.text, name.stored),
+			loc,
+		)
+	}
+}
+
+// Display names of two characters: the migration takes the old check away under whatever name it
+// has, also from a database with accounts, whose rows and other checks stay as they are.
+@(test)
+testShortNamesMigrationReplacesTheOldCheckAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	// What the check is called: by PostgreSQL, after a rename, and as the new one is.
+	checkNames := [?]string {
+		"users_nickname_check",
+		"old \"name\" check",
+		"users_nickname_length",
+	}
+	for checkName, index in checkNames {
+		conn, _ := databaseMigrationTestOpen(t, fmt.tprintf("short_names_%d", index))
+		databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:SHORT_NAMES_VERSION - 1])
+		databaseDefaultRoomTestExec(
+			conn,
+			"fill the schema before short names",
+			DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL +
+			"; ALTER TABLE users ADD CONSTRAINT operators_own CHECK (nickname <> 'root')",
+		)
+		if index > 0 {
+			quoted, _ := strings.replace_all(checkName, `"`, `""`, context.temp_allocator)
+			databaseDefaultRoomTestExec(
+				conn,
+				"rename the old check",
+				fmt.tprintf(
+					`ALTER TABLE users RENAME CONSTRAINT users_nickname_check TO "%s"`,
+					quoted,
+				),
+			)
+		}
+		assert(!nameIsStored(conn, "李明"), "expected two characters refused before")
+		CHECKS_SQL ::
+			"SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint " +
+			"WHERE conrelid = 'users'::regclass AND contype = 'c'"
+		before := databaseMigrationTestValue(conn, CHECKS_SQL)
+		assert(
+			strings.contains(before, checkName),
+			fmt.tprintf("expected the old check as %q, got %q", checkName, before),
+		)
+		kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL)
+
+		outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:SHORT_NAMES_VERSION])
+		assert(
+			outcome ==
+			DatabaseMigrationOutcome {
+					previousVersion = SHORT_NAMES_VERSION - 1,
+					version = SHORT_NAMES_VERSION,
+				},
+			fmt.tprintf("expected only this migration to run, got %v", outcome),
+		)
+		databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:SHORT_NAMES_VERSION])
+		assert(
+			databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL) == kept,
+			"expected every account and message as it was",
+		)
+		after := databaseMigrationTestValue(conn, CHECKS_SQL)
+		expected, _ := strings.replace(
+			before,
+			checkName,
+			"users_nickname_length",
+			1,
+			context.temp_allocator,
+		)
+		// Both lists are in the order of the names.
+		wanted := strings.split(expected, ",", context.temp_allocator)
+		slice.sort(wanted)
+		assert(
+			after == strings.join(wanted, ",", context.temp_allocator),
+			fmt.tprintf("expected only the old check replaced in %q, got %q", before, after),
+		)
+		expectShortNames(conn, fmt.tprintf("after an upgrade with %q", checkName))
+	}
+
+	// A new database, and one to which somebody gives the old check back: its server would answer
+	// a new account of two characters with a database error, so it does not start.
+	conn, _ := databaseMigrationTestOpen(t, "short_names_fresh")
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:])
+	databaseMigrationTestValidationPasses(conn)
+	expectShortNames(conn, "in a new database")
+	databaseDefaultRoomTestExec(
+		conn,
+		"give the old check back",
+		"ALTER TABLE users ADD CHECK (char_length(nickname) BETWEEN 3 AND 32)",
+	)
+	refusal := databaseSchemaValidationError(conn, DATABASE_SCHEMA_VALIDATION_SQL)
+	defer delete(refusal)
+	assert(
+		strings.contains(refusal, "users nickname length"),
+		fmt.tprintf("expected the old check found, got %q", refusal),
+	)
 }
