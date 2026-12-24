@@ -151,7 +151,7 @@ jitterDepthForJitter :: proc(jitterMS: f64) -> int {
 }
 
 // Measures from here whether the delay is needed. What was spare before is not any more: a frame
-// has just been waited for, or another spurt has another depth.
+// has just been waited for or given back, or another spurt has another depth.
 @(private = "file")
 JitterBuffer_startPeriod :: proc(jb: ^JitterBuffer) {
 	jb.playedSince = 0
@@ -401,9 +401,10 @@ JitterBuffer_canGiveBack :: proc(jb: ^JitterBuffer) -> bool {
 }
 
 // JitterBuffer_giveBack returns the next frame, for the place of the one returned last. Only after
-// JitterBuffer_canGiveBack; the last output's data is not valid any more.
+// JitterBuffer_canGiveBack; the last output's data is not valid any more. A period starts with it:
+// the frames before it had 20 ms more, so they say nothing about giving back another.
 JitterBuffer_giveBack :: proc(jb: ^JitterBuffer, playsAtMS, sinkMS: f64) -> JitterOutput {
-	jb.delaySpare = false
+	JitterBuffer_startPeriod(jb)
 	jb.held = max(jb.held - 1, 0)
 	jb.stats.givenBack += 1
 	return JitterBuffer_next(jb, playsAtMS, sinkMS)

@@ -88,6 +88,9 @@ VoiceTestTalk :: struct {
 	offset:       int,
 	// The step at which the path stalls for VOICE_TEST_STALL_FRAMES.
 	stallAt:      int,
+	frames:       int,
+	// Frames whose packet Opus refuses.
+	broken:       []int,
 	packets:      [][]u8,
 	decoded:      []f32,
 	packetBuffer: []u8,
@@ -105,7 +108,7 @@ VOICE_TEST_TALK_FRAMES :: 3 * JITTER_HELD_DECAY_FRAMES + 500
 @(private = "file")
 VoiceTestTalk_init :: proc(talk: ^VoiceTestTalk) {
 	FRAME :: common.VOICE_FRAME_SAMPLES
-	source := make([]f32, talk.offset + VOICE_TEST_TALK_FRAMES * FRAME)
+	source := make([]f32, talk.offset + talk.frames * FRAME)
 	defer delete(source)
 	toneanalysis.writeNoisyTone(source, common.VOICE_SAMPLE_RATE, talk.fixture)
 	for &sample, index in source {
@@ -119,16 +122,26 @@ VoiceTestTalk_init :: proc(talk: ^VoiceTestTalk) {
 	decoder, _ := opus.createDecoder(common.VOICE_SAMPLE_RATE)
 	defer opus.destroyDecoder(decoder)
 	assert(encoder != nil && decoder != nil, "expected an Opus encoder and decoder")
-	talk.packets = make([][]u8, VOICE_TEST_TALK_FRAMES)
-	talk.decoded = make([]f32, VOICE_TEST_TALK_FRAMES * FRAME)
-	talk.packetBuffer = make([]u8, VOICE_TEST_TALK_FRAMES * common.VOICE_OPUS_MAX_BYTES)
+	talk.packets = make([][]u8, talk.frames)
+	talk.decoded = make([]f32, talk.frames * FRAME)
+	talk.packetBuffer = make([]u8, talk.frames * common.VOICE_OPUS_MAX_BYTES)
 	SIZE :: common.VOICE_OPUS_MAX_BYTES
 	for &packet, index in talk.packets {
 		packet = talk.packetBuffer[index * SIZE:][:SIZE]
 		length := opus.encodeFloat(encoder, source[talk.offset + index * FRAME:][:FRAME], packet)
 		assert(length > 0, "expected the frame to encode")
 		packet = packet[:length]
-		count := opus.decodeFloat(decoder, packet, talk.decoded[index * FRAME:][:FRAME])
+		received := packet
+		if slice.contains(talk.broken, index) {
+			// Two frames of 10 ms of the same size, in one byte.
+			packet = packet[:2]
+			packet[0], packet[1] = 0xF1, 0
+			samples := opus.packetSampleCount(packet, common.VOICE_SAMPLE_RATE)
+			assert(samples == FRAME, "expected the packet to claim 20 ms")
+			assert(opus.decodeFloat(decoder, packet, talk.decoded[:FRAME]) < 0, "expected no sound")
+			received = nil
+		}
+		count := opus.decodeFloat(decoder, received, talk.decoded[index * FRAME:][:FRAME])
 		assert(count == FRAME, "expected the frame to decode")
 	}
 }
@@ -233,6 +246,7 @@ testVoiceEngineGivesDelayBackBetweenASpeakersOwnWords :: proc(t: ^testing.T) {
 		{
 			userID = 7,
 			stallAt = 150,
+			frames = VOICE_TEST_TALK_FRAMES,
 			fixture = {
 				hz = 440,
 				amplitude = 0.5,
@@ -245,6 +259,7 @@ testVoiceEngineGivesDelayBackBetweenASpeakersOwnWords :: proc(t: ^testing.T) {
 		{
 			userID = 8,
 			stallAt = 210,
+			frames = VOICE_TEST_TALK_FRAMES,
 			offset = common.VOICE_SAMPLE_RATE,
 			fixture = {
 				hz = 1000,
@@ -353,6 +368,89 @@ testVoiceEngineGivesDelayBackBetweenASpeakersOwnWords :: proc(t: ^testing.T) {
 	)
 }
 
+// A packet that Opus refuses is concealed like a lost one, also when it is the one after a frame
+// left out: the buffer has moved past it, and the decoder has to keep step with the sender's.
+@(test)
+testVoiceEngineConcealsAPacketThatOpusRefuses :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	FRAME :: common.VOICE_FRAME_SAMPLES
+	FRAMES :: 160
+	// In the pause of the second 1.5 to 2.5.
+	LEFT_OUT :: 100
+	talks := [1]VoiceTestTalk {
+		{
+			userID = 7,
+			// Never: what a decoder conceals depends on what it concealed before.
+			stallAt = FRAMES,
+			frames = FRAMES,
+			broken = {50, LEFT_OUT + 1},
+			fixture = {
+				hz = 440,
+				amplitude = 0.5,
+				noiseRMSDB = -45,
+				burstSeconds = 1.5,
+				gapSeconds = 1,
+				seed = 1,
+			},
+		},
+	}
+	defer VoiceTestTalk_deinit(&talks[0])
+	VoiceTestTalk_init(&talks[0])
+	dir := configTestCreateTempDir("voice_refused")
+	defer configTestRemovePathIfExists(dir)
+	outputPath := configTestJoinPath({dir, "out.f32"})
+	step := VoiceTestStep {
+		talks = talks[:],
+	}
+	engine := VoiceEngine_create(
+		{
+			source = {kind = .Silence},
+			sink = {kind = .File, path = outputPath},
+			unpaced = true,
+			onFrameTiming = voiceTestNoteStep,
+			timingUserdata = &step,
+		},
+	)
+	defer VoiceEngine_destroy(engine)
+	assert(VoiceEngine_open(engine), VoiceEngine_lastError(engine))
+	expected := make([]f32, FRAMES * FRAME)
+	defer delete(expected)
+	next: u32
+	for index in 0 ..< FRAMES {
+		if next == LEFT_OUT {
+			// As after 50 s on a path that needs a frame less than the one here.
+			engine.speakers[0].jitter.targetDepth -= 1
+			engine.speakers[0].jitter.delaySpare = true
+		}
+		voiceTestStepTalks(engine, &step, index)
+		played := step.played[0][:]
+		if len(played) > 0 {
+			next = played[len(played) - 1] + 1
+			VoiceTestTalk_expected(&talks[0], played, expected[index * FRAME:][:FRAME])
+		}
+	}
+	snapshot := VoiceEngine_snapshot(engine)
+	VoiceEngine_close(engine)
+	testing.expectf(
+		t,
+		slice.equal(talks[0].leftOut[:], []u32{LEFT_OUT}) && snapshot.stats.decodeErrors == 2,
+		"expected the frame before the refused one left out: %v, %d decode errors",
+		talks[0].leftOut,
+		snapshot.stats.decodeErrors,
+	)
+	output := voiceTestReadSamples(outputPath)
+	defer voiceTestFreeSamples(output)
+	assert(len(output) == len(expected), "expected a frame for each step")
+	worst: f32
+	for sample, index in output {
+		worst = max(worst, abs(sample - expected[index]))
+	}
+	log.infof("worst difference %g", worst)
+	testing.expectf(t, worst < 0.001, "expected two frames concealed: off by %f", worst)
+}
+
 // The echo canceller hears the frame left out and the fade as they are played, so the echo does not
 // come back at a splice: neither at the splice nor in the words after it is it louder than in the
 // 2.5 s of a pause and a word without one.
@@ -367,6 +465,7 @@ testVoiceEngineCancelsTheEchoWhereDelayIsGivenBack :: proc(t: ^testing.T) {
 		{
 			userID = 7,
 			stallAt = 150,
+			frames = VOICE_TEST_TALK_FRAMES,
 			pauseGain = 0.01,
 			fixture = {
 				noiseRMSDB = -18,

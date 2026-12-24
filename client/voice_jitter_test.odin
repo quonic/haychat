@@ -534,7 +534,7 @@ testJitterBufferGivesDelayBackInALongTalk :: proc(t: ^testing.T) {
 				givenBack >= testCase.given[0] &&
 				givenBack <= testCase.given[1] &&
 				extraHeld <= givenBack &&
-				result.closestGiven > jitterPeriodFrames - 200 &&
+				result.closestGiven >= jitterPeriodFrames &&
 				result.underruns == before.underruns &&
 				voiceTestMissing(result.stats) == voiceTestMissing(before.stats),
 				"buffer %d, %s: delay %.0f ms at the start, %.0f at the end (%.0f without), %v " +
@@ -548,6 +548,166 @@ testJitterBufferGivesDelayBackInALongTalk :: proc(t: ^testing.T) {
 				before.stats,
 			)
 		}
+	}
+}
+
+// An open microphone, for the rules that decide whether its delay is needed: every frame is played
+// JITTER_TALK_WAIT_MS after it was sent, or later when the buffer waited, and earlier when it gave
+// delay back.
+@(private = "file")
+JITTER_TALK_WAIT_MS :: 160
+
+@(private = "file")
+JitterTestTalk :: struct {
+	jb:       JitterBuffer,
+	// How much later than on a steady path a frame arrives; negative: never.
+	laterMS:  proc(sequence: u32) -> f64,
+	nowMS:    f64,
+}
+
+@(private = "file")
+JitterTestTalk_init :: proc(talk: ^JitterTestTalk) {
+	JitterBuffer_init(&talk.jb)
+	// The buffer's own pre-roll is the rest.
+	talk.nowMS = -VOICE_FRAME_MS
+	for talk.nowMS < JITTER_TALK_WAIT_MS - (JITTER_DEFAULT_DEPTH + 1) * VOICE_FRAME_MS {
+		JitterTestTalk_receive(talk)
+	}
+}
+
+// Receives what arrives in the next 20 ms.
+@(private = "file")
+JitterTestTalk_receive :: proc(talk: ^JitterTestTalk) {
+	LATEST_FRAMES :: 20
+	before := talk.nowMS
+	talk.nowMS += VOICE_FRAME_MS
+	newest := int(talk.nowMS / VOICE_FRAME_MS)
+	for sequence in max(newest - LATEST_FRAMES, 0) ..= newest {
+		later := talk.laterMS(u32(sequence))
+		arrival := f64(sequence) * VOICE_FRAME_MS + later
+		if later >= 0 && arrival > before && arrival <= talk.nowMS {
+			_ = jitterPush(&talk.jb, u32(sequence), arrivalMS = arrival)
+		}
+	}
+}
+
+@(private = "file")
+JitterTestTalk_next :: proc(talk: ^JitterTestTalk) -> JitterOutput {
+	JitterTestTalk_receive(talk)
+	return JitterBuffer_next(&talk.jb, talk.nowMS)
+}
+
+// What was measured before a frame of delay went says nothing about the next one: here the frames
+// that come late have 5 ms more than they need after the first, and would be 15 ms short after a
+// second. The background comes late, so the period that measured the first is nearly over.
+@(test)
+testJitterBufferMeasuresAPeriodAfterEachFrameGivenBack :: proc(t: ^testing.T) {
+	// Every 100th frame is late, among them the one left out.
+	BACKGROUND_FROM :: 2 * JITTER_HELD_DECAY_FRAMES - 100
+	NEEDED_MS :: JITTER_DEFAULT_DEPTH * VOICE_FRAME_MS
+	talk := JitterTestTalk {
+		laterMS = proc(sequence: u32) -> f64 {
+			return sequence > 0 && sequence % 100 == 0 ? 75 : 0
+		},
+	}
+	JitterTestTalk_init(&talk)
+	given: [dynamic; 8]u32
+	shortest := f64(JITTER_TALK_WAIT_MS)
+	for sequence := u32(0); sequence < 5 * JITTER_HELD_DECAY_FRAMES; {
+		output := JitterTestTalk_next(&talk)
+		if output.action != .Decode {
+			continue
+		}
+		if output.sequence >= BACKGROUND_FROM && JitterBuffer_canGiveBack(&talk.jb) {
+			append(&given, output.sequence)
+			output = JitterBuffer_giveBack(&talk.jb, talk.nowMS, 0)
+		}
+		sequence = output.sequence
+		shortest = min(shortest, talk.nowMS - output.arrivalMS)
+	}
+	testing.expectf(
+		t,
+		len(given) == 1 && given[0] == BACKGROUND_FROM && shortest >= NEEDED_MS,
+		"expected only frame %d given back, and no frame with less than %.0f ms: %v, %.0f ms",
+		BACKGROUND_FROM,
+		NEEDED_MS,
+		given,
+		shortest,
+	)
+}
+
+// Delay that was just needed, or just added, is not given back before a whole period without that.
+@(test)
+testJitterBufferKeepsDelayForAPeriodAfterItWasNeeded :: proc(t: ^testing.T) {
+	PERIOD :: JITTER_HELD_DECAY_FRAMES
+	Case :: struct {
+		name:     string,
+		// The first frame that did not come in time.
+		needed:   u32,
+		laterMS:  proc(sequence: u32) -> f64,
+		late:     u64,
+		held:     u64,
+	}
+	for testCase in ([]Case {
+			{
+				name = "a frame too late, before there is delay to spare",
+				needed = 1000,
+				laterMS = proc(sequence: u32) -> f64 {return sequence == 1000 ? 210 : 0},
+				late = 1,
+			},
+			{
+				name = "a frame too late, with delay to spare",
+				needed = PERIOD + 500,
+				laterMS = proc(sequence: u32) -> f64 {return sequence == PERIOD + 500 ? 210 : 0},
+				late = 1,
+			},
+			{
+				// More than the buffer holds, so it waits twice for them.
+				name = "ten lost frames, with delay to spare",
+				needed = PERIOD + 500,
+				laterMS = proc(sequence: u32) -> f64 {
+					return sequence >= PERIOD + 500 && sequence < PERIOD + 510 ? -1 : 0
+				},
+				held = 2,
+			},
+		}) {
+		talk := JitterTestTalk {
+			laterMS = testCase.laterMS,
+		}
+		JitterTestTalk_init(&talk)
+		sparedBefore, sparedSoon, sparedAfter := false, false, false
+		for sequence := u32(0); sequence < 4 * PERIOD; {
+			output := JitterTestTalk_next(&talk)
+			if output.action != .Decode {
+				continue
+			}
+			sequence = output.sequence
+			spare := JitterBuffer_canGiveBack(&talk.jb)
+			// A frame that comes too late does so some frames after its place.
+			switch {
+			case sequence < testCase.needed:
+				sparedBefore |= spare
+			case sequence >= testCase.needed + 10 && sequence < testCase.needed + PERIOD:
+				sparedSoon |= spare
+			case sequence >= testCase.needed + PERIOD:
+				sparedAfter |= spare
+			}
+		}
+		stats := talk.jb.stats
+		testing.expectf(
+			t,
+			sparedBefore == (testCase.needed > PERIOD) &&
+			!sparedSoon &&
+			sparedAfter &&
+			stats.late == testCase.late &&
+			stats.held == testCase.held,
+			"%s: to spare before %v, within a period %v, after it %v, %v",
+			testCase.name,
+			sparedBefore,
+			sparedSoon,
+			sparedAfter,
+			stats,
+		)
 	}
 }
 

@@ -344,20 +344,34 @@ between two words, and it fades into the next one over 5 ms. Without background,
 a pause, the delay stays.
 
 **When.** The client's jitter buffer in a model of the sink and the path, 30 minutes in one spurt, a
-device buffer of 1024 samples, the delay from sending to playing without the device's own buffer.
-More concealed frames is what giving back costs: a path that stalls again needs the delay again.
+device buffer of 1024 samples, half a second of background every 3 s, the delay from sending to
+playing without the device's own buffer. More concealed frames is what giving back costs: a path
+that stalls again needs the delay again.
 
 | Path | Delay before | Delay now | More concealed frames |
 | --- | --- | --- | --- |
 | Steady, or up to 15 ms of jitter | 48 ms | 48 ms | 0 |
 | Up to 40 ms of jitter | 69 ms | 69 ms | 0 |
-| One stall of 100 ms | 128 ms to the end | 68 ms after 3 minutes | 0 |
-| 20 ms slower every minute for 15 minutes, then as at the start | 328 ms to the end | 68 ms after 11 more minutes | 0 |
-| A stall of 100 ms every 40 s | 128 ms | 128 ms | 0 |
-| Every 60 s | 128 ms | 118 to 128 ms | 4 |
-| Every 120 s | 128 ms | 121 to 128 ms | 14 |
-| Every 300 s | 128 ms | 68 to 128 ms | 12 |
-| The sender's clock 100 ppm faster | 225 ms after 30 minutes | 51 to 85 ms | 0 |
+| One stall of 100 ms | 128 ms to the end | 68 ms after 3.5 minutes | 0 |
+| 20 ms slower every minute for 15 minutes, then as at the start | 328 ms to the end | 68 ms after 12 more minutes | 0 |
+| The sender's clock 100 ppm faster | 225 ms after 30 minutes | at most 85 ms | 0 |
+
+What a path that stalls again and again costs depends on where the stalls fall in the periods of
+50 s, so these are means of 24 runs that start at different places, the delay from the tenth minute
+on:
+
+| A stall of 100 ms every | Delay before | Delay now | More concealed frames (most) |
+| --- | --- | --- | --- |
+| 40 s | 116 ms | 116 ms | 0 |
+| 60 s | 110 ms | 110 ms | 0 |
+| 90 s | 128 ms | 120 ms | 9 (10) |
+| 120 s | 113 ms | 110 ms | 14 (14) |
+| 180 s | 128 ms | 106 ms | 17.5 (18) |
+| 300 s | 110 ms | 85 ms | 10 (12) |
+
+So the worst case found is one more concealed frame every 100 s, 18 in 30 minutes. It is not more
+with a file sink or with device buffers of 480, 2048 and 4096 samples, and on none of these paths
+does giving back lose a frame.
 
 One frame every 10 s after the first 50 s was tried too. With a stall every 90 s it cost 52 more
 concealed frames where one a period cost 18 (both measured by the buffer's fill level, an earlier

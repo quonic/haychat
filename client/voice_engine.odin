@@ -2021,8 +2021,8 @@ VoiceEngine_notePlayed :: proc(
 	}
 }
 
-// Decodes a received frame into pcm, or conceals it when it is not one 20 ms packet, so the
-// decoder keeps step with the sender's.
+// Decodes a received frame into pcm, or conceals it when it is not one 20 ms packet or Opus refuses
+// it, so the decoder keeps step with the sender's.
 @(private = "file")
 VoiceEngine_decodeReceived :: proc(
 	engine: ^VoiceEngine,
@@ -2033,7 +2033,10 @@ VoiceEngine_decodeReceived :: proc(
 ) -> c.int {
 	VoiceEngine_notePlayed(engine, speaker, output, now)
 	if voicePacketIsOneFrame(output.data) {
-		return opus.decodeFloat(speaker.decoder, output.data, pcm)
+		decoded := opus.decodeFloat(speaker.decoder, output.data, pcm)
+		if decoded == common.VOICE_FRAME_SAMPLES {
+			return decoded
+		}
 	}
 	engine.stats.decodeErrors += 1
 	return opus.decodeFloat(speaker.decoder, nil, pcm)
@@ -2093,7 +2096,7 @@ VoiceEngine_giveBack :: proc(
 	next := engine.nextFrame[:]
 	if VoiceEngine_decodeReceived(engine, speaker, output, next, now) !=
 	   common.VOICE_FRAME_SAMPLES {
-		// The background then stands in for the frame that does not decode.
+		// Not even concealed: the background stays in its place.
 		engine.stats.decodeErrors += 1
 		return
 	}

@@ -635,14 +635,14 @@ if [[ "$run_faults" == 1 ]]; then
 	expect_event k "${speaking_prefix}\"userID\":$user_j,\"speaking\":true,\"self\":false\\}$" \
 		"$start" "never heard j speaking"
 	# The stall comes 3 s after J's first frame, and its period does not count: the delay was
-	# needed in it. Five more, and the bursts after them, take 11 s: no frame may go while the
-	# delay at the end is measured.
+	# needed in it. Five more, each from the frame that went, and the bursts before the first take
+	# 13 s: no frame may go while the delay at the end is measured.
 	mean_delay_over k 1.5
 	delay_before=$mean_delay
 	sleep 2.5
 	mean_delay_over k 1
 	delay_stalled=$mean_delay
-	sleep 11
+	sleep 13
 	mean_delay_over k 1.5
 	delay_after=$mean_delay
 	expect_ok i voice-stats
