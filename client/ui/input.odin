@@ -78,6 +78,9 @@ handleEvent :: proc(ctx: ^Context, event: ^SDL.Event) -> bool {
 			input.mousePressed[button] = true
 			if button == .Left {
 				input.clickCount = int(event.button.clicks)
+				if event.button.clicks <= 1 {
+					ctx.pressBeganMS = automationClock(ctx, event.button.timestamp / 1_000_000)
+				}
 			}
 		} else {
 			input.mouseDown[button] = false
@@ -107,6 +110,9 @@ handleEvent :: proc(ctx: ^Context, event: ^SDL.Event) -> bool {
 		}
 	case .WINDOW_MOUSE_LEAVE:
 		input.mouseInWindow = false
+	case .WINDOW_FOCUS_GAINED:
+		// Whatever brought the window up, the next click may be meant for what was in its place.
+		restartGuards(ctx)
 	case .WINDOW_FOCUS_LOST:
 		input.focusLost = true
 		// A release that happens outside the window is never reported, so drop held buttons.

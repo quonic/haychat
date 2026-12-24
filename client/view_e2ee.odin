@@ -82,6 +82,15 @@ viewE2EEKeyBanner :: proc(
 	_ = ui.cutTop(&content, ui.dp(ctx, PANEL_PADDING))
 	row := ui.cutTop(&content, ui.dp(ctx, ROW_HEIGHT))
 	verify, trust, dismiss := false, false, false
+	// Another key offered is another question (ui/guard.odin).
+	guardID := ui.idOf(
+		"key-banner-guard",
+		serverID,
+		peerUserID,
+		int(view.showTrust),
+		int(ui.hashBytes(0, view.offeredKey[:])),
+	)
+	ui.beginGuard(ctx, guardID)
 	if view.showVerify {
 		verify = viewE2EEButton(
 			ctx,
@@ -109,6 +118,7 @@ viewE2EEKeyBanner :: proc(
 			false,
 		)
 	}
+	ui.endGuard(ctx)
 	switch {
 	case verify:
 		State_openVerifyDialog(state, serverID, peerUserID)

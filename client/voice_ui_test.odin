@@ -650,23 +650,25 @@ testVoiceSettingsViewListsDevices :: proc(t: ^testing.T) {
 	_ = t
 }
 
-// After a hotplug event an engine reopens when a named device it uses went away, or when it
-// fell back to the default and every named device is back. Default devices never reopen.
+// After a hotplug event an engine reopens when a named device it uses went away, or when one is
+// back that the default stood in for, whatever its other device does. Default devices never
+// reopen.
 @(test)
-testVoiceDevicesNeedReopenAfterHotplug :: proc(t: ^testing.T) {
-	none := VoiceDeviceUse{}
-	present := VoiceDeviceUse{named = true, present = true}
-	missing := VoiceDeviceUse{named = true, present = false}
-	assert(!voiceDevicesNeedReopen(none, none, false), "expected defaults to follow the system")
-	assert(!voiceDevicesNeedReopen(present, none, false), "expected no reopen while present")
-	assert(voiceDevicesNeedReopen(missing, none, false), "expected a reopen when a device goes")
-	assert(voiceDevicesNeedReopen(none, missing, false), "expected the same for the output")
-	assert(!voiceDevicesNeedReopen(missing, none, true), "expected no reopen while still missing")
-	assert(voiceDevicesNeedReopen(present, none, true), "expected a reopen when it comes back")
-	assert(
-		!voiceDevicesNeedReopen(present, missing, true),
-		"expected to wait until every named device is back",
-	)
+testVoiceDeviceNeedsReopenAfterHotplug :: proc(t: ^testing.T) {
+	for listed in ([2]bool{false, true}) {
+		assert(
+			!voiceDeviceNeedsReopen({named = false, present = listed}),
+			"expected the default to follow the system",
+		)
+	}
+	used := VoiceDeviceUse{named = true, present = true}
+	gone := VoiceDeviceUse{named = true, present = false}
+	stillGone := VoiceDeviceUse{named = true, present = false, fellBack = true}
+	back := VoiceDeviceUse{named = true, present = true, fellBack = true}
+	assert(!voiceDeviceNeedsReopen(used), "expected no reopen while present")
+	assert(voiceDeviceNeedsReopen(gone), "expected a reopen when a device goes")
+	assert(!voiceDeviceNeedsReopen(stillGone), "expected no reopen while still missing")
+	assert(voiceDeviceNeedsReopen(back), "expected a reopen when it comes back")
 	_ = t
 }
 

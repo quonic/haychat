@@ -27,6 +27,7 @@ SystemFont :: struct {
 	font:          ^ttf.Font, // nil: free
 	fontID:        FontID, // The font it stands behind
 	leads:         bool, // It has the embedded fonts behind it, for texts it is the first font of
+	standInWidth:  i32, // In those (standInWidth)
 	lastUsedFrame: u64,
 }
 
@@ -199,15 +200,16 @@ MarkedScript_add :: proc(script: ^MarkedScript, char: rune) {
 
 // SDL3_ttf shapes a line with the text's font and what that lacks with the fallbacks, and there
 // it loses the marks of the last letter of a line: "नमस्ते" would end without its vowel. So a text
-// with one such script has the script's font first and the embedded ones behind it. The script is
-// said, because by itself HarfBuzz goes by the first letter of a line, which may be a Latin one.
-// What the script's font has besides, it draws too: Latin letters and digits, and the symbols that
-// are emoji as well, which are then not in color.
+// with one such script has the script's font first and the embedded ones behind it (what helps the
+// others is in newText). The script is said, because by itself HarfBuzz goes by the first letter
+// of a line, which may be a Latin one. What the script's font has besides, it draws too: Latin
+// letters and digits, and the symbols that are emoji as well, which are then not in color.
 @(private = "file")
 systemFontLead :: proc(ctx: ^Context, entry: ^TextEntry, marked: MarkedScript) {
 	fonts := &ctx.systemFonts
 	font := ctx.fonts[entry.font]
 	script: u32
+	entry.standInWidth = ctx.standInWidths[entry.font]
 	if marked.tag != 0 && !marked.others && card(entry.systemFonts) == 1 {
 		for index in entry.systemFonts {
 			slot := &fonts.fonts[index]
@@ -218,15 +220,15 @@ systemFontLead :: proc(ctx: ^Context, entry: ^TextEntry, marked: MarkedScript) {
 				if ctx.emojiFonts[entry.font] != nil {
 					_ = ttf.AddFallbackFont(slot.font, ctx.emojiFonts[entry.font])
 				}
+				slot.standInWidth = standInWidth(ctx, slot.font, ctx.emojiFonts[entry.font])
 			}
+			entry.standInWidth = slot.standInWidth
 			font = slot.font
 			script = marked.tag
 		}
 	}
-	if ttf.GetTextFont(entry.text) != font || ttf.GetTextScript(entry.text) != script {
-		_ = ttf.SetTextFont(entry.text, font)
-		_ = ttf.SetTextScript(entry.text, script)
-	}
+	entry.leadFont = font
+	entry.script = script
 }
 
 @(private = "file")
@@ -301,6 +303,7 @@ updateSystemFonts :: proc(ctx: ^Context) -> bool {
 	if len(answer.fonts) == 0 {
 		return true // The next frame may ask for the rest of what it misses.
 	}
+	clearLineTexts(ctx)
 	main := ctx.fonts[fonts.askedFont]
 	embedded := &fonts.embedded[fonts.askedFont]
 	if embedded^ == nil {

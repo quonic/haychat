@@ -269,6 +269,9 @@ State_settingsTabShown :: proc(state: ^State) {
 	if state.settings.tab == .Storage {
 		State_storageCancelDelete(state)
 		State_messageCacheRequestUsage(state)
+	} else if state.settings.tab == .Keys {
+		// What an export takes along.
+		State_messageCacheRequestUsage(state)
 	}
 }
 

@@ -231,6 +231,13 @@ headlessApplyOptions :: proc(config: ^Config, options: HeadlessOptions) -> bool 
 // Points loadConfig and saveConfig at dir by setting the variable they read the config root
 // from. On Linux that is XDG_CONFIG_HOME, so the profile lives in DIR/haychat/config.json.
 headlessUseConfigDir :: proc(dir: string) -> bool {
+	dir := dir
+	when ODIN_OS == .Windows {
+		// core:os makes directories past 248 characters only by an absolute path.
+		if absolute, err := os.get_absolute_path(dir, context.temp_allocator); err == nil {
+			dir = absolute
+		}
+	}
 	if err := os.make_directory_all(dir); err != nil && !os.exists(dir) {
 		fmt.eprintln("[Error] Failed to create config directory:", dir, err)
 		return false
@@ -349,6 +356,7 @@ HeadlessEventKind :: enum {
 	MessageEdits,
 	// #85 (headless_message_cache.odin): the message cache read a file, or answers cache-stats.
 	MessageCache,
+	KeyMessages,
 	AdminRoomChanged,
 	RoomLogStatus,
 	// Video (protocol 36, #207, headless_video.odin): the server's video messages, and
@@ -442,6 +450,7 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.MessageDeleted = "message_deleted",
 	.MessageEdits   = "message_edits",
 	.MessageCache   = "message_cache",
+	.KeyMessages    = "key_messages",
 	.AdminRoomChanged = "admin_room_changed",
 	.RoomLogStatus  = "room_log_status",
 	.VideoStreams   = "video_streams",
@@ -2288,12 +2297,18 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"marks an account's key verified (compare safetyNumber first); trusts a changed key",
 		headlessCommandVerify},
 	{"key-export", 1, 0, .Required, "key-export PATH PASSPHRASE",
-		"writes a key backup: the account's keys, the servers and each server's contacts, " +
-		"sealed with the rest of the line (12 characters or more), which is never printed",
-		headlessCommandKeyExport},
+		"writes a key backup: the account's keys, the servers, each server's contacts and the " +
+		"cached messages, sealed with the rest of the line (12 characters or more), which is " +
+		"never printed", headlessCommandKeyExport},
+	{"key-export-keys", 1, 0, .Required, "key-export-keys PATH PASSPHRASE",
+		"key-export without the messages", headlessCommandKeyExportKeys},
 	{"key-import", 1, 0, .Required, "key-import PATH PASSPHRASE",
 		"replaces this profile's account and contacts with a key backup's and connects again; " +
-		"asks for no confirmation", headlessCommandKeyImport},
+		"asks for no confirmation; over the same account the backup's messages are then added " +
+		"(key_messages event)", headlessCommandKeyImport},
+	{"key-add-messages", 1, 0, .Required, "key-add-messages PATH PASSPHRASE",
+		"adds the messages of this account's key backup that this profile lacks, and changes " +
+		"nothing else; a key_messages event says when it is done", headlessCommandKeyAddMessages},
 	{"settings-export", 1, 0, .None, "settings-export PATH",
 		"writes a settings file: voice, video and server settings, with no key in it",
 		headlessCommandSettingsExport},
@@ -2500,7 +2515,7 @@ HeadlessParseError :: enum {
 	BadArguments,
 }
 
-// Arguments are borrowed from the parsed line.
+// Arguments are borrowed from the parsed line, without the quotes around them.
 HeadlessParsedCommand :: struct {
 	command:  ^HeadlessCommand, // nil unless the command name is known
 	name:     string,
@@ -2513,15 +2528,26 @@ isHeadlessSpace :: proc(c: byte) -> bool {
 	return c == ' ' || c == '\t'
 }
 
+// The next word, or what "quotes" around it hold, spaces and all (an audio device's name). ok is
+// false at the end of the line, and for a quote that no quote at a word's end closes.
 @(private = "file")
-headlessNextWord :: proc(rest: ^string) -> string {
+headlessNextWord :: proc(rest: ^string) -> (word: string, ok: bool) {
 	value := strings.trim_left(rest^, " \t")
+	if len(value) > 0 && value[0] == '"' {
+		length := strings.index_byte(value[1:], '"')
+		after := length + 2
+		if length < 0 || (after < len(value) && !isHeadlessSpace(value[after])) {
+			return "", false
+		}
+		rest^ = value[after:]
+		return value[1:][:length], true
+	}
 	end := 0
 	for end < len(value) && !isHeadlessSpace(value[end]) {
 		end += 1
 	}
 	rest^ = value[end:]
-	return value[:end]
+	return value[:end], end > 0
 }
 
 headlessParseCommand :: proc(
@@ -2535,7 +2561,7 @@ headlessParseCommand :: proc(
 	if len(rest) == 0 || rest[0] == '#' {
 		return parsed, .Empty
 	}
-	parsed.name = headlessNextWord(&rest)
+	parsed.name, _ = headlessNextWord(&rest)
 	for index in 0 ..< len(commands) {
 		if commands[index].name == parsed.name {
 			parsed.command = &commands[index]
@@ -2552,8 +2578,8 @@ headlessParseCommand :: proc(
 		"too many command args",
 	)
 	for parsed.argCount < positional {
-		word := headlessNextWord(&rest)
-		if len(word) == 0 {
+		word, ok := headlessNextWord(&rest)
+		if !ok {
 			break
 		}
 		parsed.args[parsed.argCount] = word
@@ -3103,6 +3129,7 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	State_e2eeTick(&harness.state)
 	State_pollMessageCache(&harness.state)
 	headlessWriteMessageCacheNotes(harness)
+	headlessPollKeyBackup(harness)
 	// #267: lists of reports that waited for a pause.
 	State_messageReportsTick(&harness.state)
 	// #78: chain retries whose back-off passed, and what they changed.
@@ -4454,7 +4481,7 @@ headlessReadStdin :: proc(data: rawptr) {
 		if len(line) > 0 {
 			HeadlessInput_push(input, strings.clone(strings.trim_right(line, "\r\n")))
 		}
-		// A line may carry a passphrase (key-export, key-import): only the queue keeps it.
+		// A line may carry a passphrase (key-export and the others): only the queue keeps it.
 		common.wipeAndDeleteString(&line)
 		wipeBytes(reader.buf[:reader.r])
 		if err != nil {

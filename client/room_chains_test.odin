@@ -2221,7 +2221,7 @@ testKeyStoreKeepsCacheFiles :: proc(t: ^testing.T) {
 
 	backup := KeyStore_cloneForBackup(store)
 	defer KeyStore_deinit(&backup)
-	testing.expect_value(t, len(backup.cacheFiles), 0)
+	testing.expect_value(t, len(backup.cacheFiles), 3)
 
 	for change in ([][2]string {
 			{`"last_sequence": 812,`, `"last_sequence": 812, "peer_user_id": 7,`},

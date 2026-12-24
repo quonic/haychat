@@ -215,6 +215,29 @@ testHeadlessParseCommand :: proc(t: ^testing.T) {
 	_, err = headlessParseCommand(commands, "status now")
 	testing.expect(t, err == .BadArguments, "expected status arguments to be rejected")
 
+	// Quotes keep the spaces of one argument; the rest of a line stays as it is.
+	parsed, err = headlessParseCommand(commands, `voice-sink "device:Speakers (High Definition)"`)
+	testing.expect(t, err == .None && parsed.argCount == 1, "expected one quoted argument")
+	testExpectString(t, parsed.args[0], "device:Speakers (High Definition)", "the device")
+	parsed, err = headlessParseCommand(commands, `history "3" 40`)
+	testing.expect(t, err == .None && parsed.argCount == 2, "expected a word after a quoted one")
+	testExpectString(t, parsed.args[1], "40", "the word after the quotes")
+	parsed, err = headlessParseCommand(commands, `send 1 "hello" there`)
+	testing.expect(t, err == .None, "expected a text with quotes to parse")
+	testExpectString(t, parsed.args[1], `"hello" there`, "the text with its quotes")
+	bad := [?]string {
+		`voice-sink "device:Speakers (High`,
+		`voice-sink "device:My "best" speakers"`,
+		`voice-sink "device:Speakers"x`,
+		`history "3"40`,
+		`voice-sink device:"Two words"`,
+		`voice-sink "`,
+	}
+	for line in bad {
+		_, err = headlessParseCommand(commands, line)
+		testing.expectf(t, err == .BadArguments, "expected %q refused, got %v", line, err)
+	}
+
 	parsed, err = headlessParseCommand(commands, "dance 1")
 	testing.expect(t, err == .UnknownCommand, "expected an unknown command")
 	testExpectString(t, parsed.name, "dance", "the unknown command name")
