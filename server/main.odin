@@ -249,7 +249,8 @@ queueMainInterruptShutdown :: proc(pm: ^ProcessManager) {
 	IPC_Server_send(&mainContext, pm.config.mainFd, ProcessShutdown{})
 }
 
-DATABASE_STARTUP_ACK_TIMEOUT :: 6 * time.Second
+// Connecting and migrating, after a wait for another server's lock on the database to go (#74).
+DATABASE_STARTUP_ACK_TIMEOUT :: 6 * time.Second + DATABASE_SERVER_LOCK_START_WAIT
 
 RouterPeerSession_init :: proc() -> RouterPeerSession {
 	return RouterPeerSession{transport = common.TransportState_init(.Server)}
@@ -306,6 +307,9 @@ MainRouterState :: struct {
 	knownAccountsLoaded:      bool,
 	// Reads of changes made in the database that failed (router_database_changes.odin).
 	databaseChangesRetry:     DatabaseChangesRetry,
+	// #276: the database worker has no connection and refuses every request
+	// (router_database_connection.odin).
+	databaseDisconnected:     bool,
 	// Protocol 26 (router_attachments.odin): uploads, downloads and storage steps.
 	attachments:              RouterAttachmentState,
 	// #105, #258 (router_registration_limits.odin): each address's sign-up and handshake
@@ -968,7 +972,10 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			}
 		case .VisibleRecipients, .InviteListUpdate:
 		case .LoadRestrictedUsers, .RestrictedChanges, .LoadKnownAccounts, .AccountChanges:
-			MainRouterState_databaseChangesFailed(state, request, message)
+			// A server that shuts down has nobody left to announce a change to.
+			if !pm.shouldShutdown {
+				MainRouterState_databaseChangesFailed(state, request, message)
+			}
 		case .LoadVideoSettings:
 			// The video tick asks again (MainRouterState_videoTick).
 			state.video.loadPending = false
@@ -2016,6 +2023,27 @@ MainRouterState_sendAdminRequired :: proc(
 	MainRouterState_sendProtocolError(pm, state, peerID, "Admin permission required")
 }
 
+// Why a sign-in's identity statement let nobody in. Clients retry the outage on their own, which
+// is right for a database that is away (#276), and wait for the user after the others: a name
+// that is taken, and a statement PostgreSQL refused, which it would refuse again.
+MainRouterState_identityFailureMessage :: proc(
+	peerID: u32,
+	response: common.DatabaseQueryResponse,
+) -> string {
+	if response.success {
+		return "user identity is unavailable"
+	}
+	// A sign-in whose answer was lost is as good as refused: the next one finds its account.
+	if databaseFailedByOutage(response) {
+		return DATABASE_UNAVAILABLE_MESSAGE
+	}
+	// The operator is the only one who can do something about it.
+	line := databaseErrorLine(response.message)
+	defer delete(line)
+	fmt.eprintfln("[Main] Could not check the account of peer %d: %s", peerID, line)
+	return common.ACCOUNT_CHECK_FAILED_MESSAGE
+}
+
 MainRouterState_handleDatabaseResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -2071,7 +2099,7 @@ MainRouterState_handleDatabaseResult :: proc(
 				pm,
 				state,
 				request.peerID,
-				"user identity is unavailable",
+				MainRouterState_identityFailureMessage(request.peerID, response),
 			)
 			if session, sessionOK := MainRouterState_getPeerSession(state, request.peerID);
 			   sessionOK {
@@ -2115,6 +2143,17 @@ MainRouterState_handleDatabaseResult :: proc(
 		if MainRouterState_databaseFailed(pm, state, request.peerID, response, roomListOK) {
 			return
 		}
+		session, sessionOK := MainRouterState_getPeerSession(state, request.peerID)
+		// Voice first, as for an edit or a removal, so clients leave a room's voice before they
+		// see that it is text-only or gone.
+		if sessionOK && session.isAuthenticated {
+			MainRouterState_voiceFollowRoomList(
+				pm,
+				state,
+				session.authenticatedUserID,
+				roomList.rooms[:],
+			)
+		}
 		MainRouterState_sendPeerMessage(
 			pm,
 			state,
@@ -2122,9 +2161,8 @@ MainRouterState_handleDatabaseResult :: proc(
 			.ServerListRooms,
 			common.ServerListRoomsPayload{rooms = roomList.rooms},
 		)
-		// Protocol 24: the account's voice sessions follow its SpeakInVoice in each room.
-		if session, sessionOK := MainRouterState_getPeerSession(state, request.peerID);
-		   sessionOK && session.isAuthenticated {
+		if sessionOK && session.isAuthenticated {
+			// Protocol 24: the account's voice sessions follow its SpeakInVoice in each room.
 			MainRouterState_voiceUpdateSpeakPermissions(
 				pm,
 				state,
@@ -2534,7 +2572,7 @@ MainRouterState_handleDatabaseResult :: proc(
 	case .RoomLogRepair:
 		MainRouterState_handleRoomLogRepairResult(pm, state, request, response)
 	case .LoadVideoSettings:
-		MainRouterState_handleLoadVideoSettingsResult(state, response)
+		MainRouterState_handleLoadVideoSettingsResult(pm, state, response)
 	case .VideoSettings:
 		MainRouterState_handleVideoSettingsResult(pm, state, request, response)
 	}
@@ -2543,6 +2581,10 @@ MainRouterState_handleDatabaseResult :: proc(
 // Exit status for a server that could not start: non-zero, so a service manager
 // (systemd Restart=on-failure) or a script can tell a failed start from a clean shutdown.
 MAIN_STARTUP_FAILURE_EXIT_CODE :: 1
+
+// Exit status for a server that stopped because it must not go on with its database (#276), so
+// that a service manager starts it again.
+MAIN_DATABASE_FAILURE_EXIT_CODE :: 1
 
 // Ends a failed startup after the caller has printed why and released what it started.
 mainExitStartupFailure :: proc() -> ! {
@@ -2625,6 +2667,9 @@ main :: proc() {
 	mainLoop(&pm)
 
 	fmt.println("=== Server Shutdown Complete ===")
+	if pm.exitCode != 0 {
+		os.exit(pm.exitCode)
+	}
 }
 
 waitForDatabaseStartupAck :: proc(pm: ^ProcessManager) -> string {
@@ -2831,17 +2876,23 @@ mainLoopHandleMessage :: proc(
 		delete(m.ids)
 	case DatabaseChangeListening:
 		MainRouterState_databaseChangesListening(pm, routerState)
-	case DatabaseStartupReady, DatabaseStartupFailed:
-	// Startup-only coordination messages are consumed before the main loop starts.
+	case DatabaseStartupReady:
+		// The server's own start consumed its message; this is a worker the supervisor started
+		// again, on a connection of its own.
+		MainRouterState_databaseConnectionChanged(pm, routerState, true)
+	case DatabaseStartupFailed:
+		fmt.eprintfln("[Main] The database service did not start again: %s", m.error)
+		delete(m.error)
+	case DatabaseConnectionChanged:
+		MainRouterState_databaseConnectionChanged(pm, routerState, m.connected)
+	case DatabaseConnectionFailed:
+		fmt.eprintfln("[Main] Shutting down: %s", m.error)
+		delete(m.error)
+		pm.exitCode = MAIN_DATABASE_FAILURE_EXIT_CODE
+		mainBeginShutdown(pm, routerState)
+		return false
 	case ProcessShutdown:
-		sync.mutex_lock(&pm.processMutex)
-		pm.shouldShutdown = true
-		sync.mutex_unlock(&pm.processMutex)
-		MainRouterState_failPendingDatabaseRequests(
-			pm,
-			routerState,
-			"server shutting down",
-		)
+		mainBeginShutdown(pm, routerState)
 		return false
 	case ProcessRestart, Wake:
 	// Main sends ProcessRestart to the services (restartProcess) and never receives one; a Wake
@@ -2851,4 +2902,14 @@ mainLoopHandleMessage :: proc(
 	case:
 	}
 	return true
+}
+
+// The main loop is about to stop: nothing is restarted any more, and whoever waits for the
+// database hears why no answer comes.
+@(private = "file")
+mainBeginShutdown :: proc(pm: ^ProcessManager, routerState: ^MainRouterState) {
+	sync.mutex_lock(&pm.processMutex)
+	pm.shouldShutdown = true
+	sync.mutex_unlock(&pm.processMutex)
+	MainRouterState_failPendingDatabaseRequests(pm, routerState, "server shutting down")
 }

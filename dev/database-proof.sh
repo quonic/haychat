@@ -1,0 +1,481 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Live proof of the server lock (#74) and of a lost database connection (#276) with headless
+# clients (docs/testing-harness.md) and servers of its own:
+#
+#   1. turns:     a server started while another one runs on the same database says that it waits,
+#                 and starts once the first is stopped (a restart that overlaps). That server is
+#                 killed, and the next one starts at once: PostgreSQL gave the lock back.
+#   2. refusal:   ann and ben are connected. A second server on the same database (on another UDP
+#                 port, so only the lock can stop it) exits with status 1 and a [Startup] line
+#                 that names the database. While it waits, deploy/sql/make-admin.sql makes ann an
+#                 admin and messages go through: nothing but the server takes the lock.
+#   3. sessions:  PostgreSQL ends the server's sessions (pg_terminate_backend) and takes no new
+#                 ones, while the insert of a message of ann's is under way (a trigger holds it).
+#                 ann is told by its ID that nobody knows whether it worked, and the server never
+#                 runs it again. Her next messages are refused as never sent and are not stored;
+#                 ben is made an admin in the database meanwhile. Once PostgreSQL takes
+#                 connections again the same server process sends messages, holds the lock again,
+#                 and tells ben of his role.
+#   4. outage:    PostgreSQL is stopped for a few seconds. A message, a direct message and an
+#                 upload are refused, cat's sign-in is refused and tried again. PostgreSQL starts:
+#                 cat gets in by herself, and all three work, still without a server restart. The
+#                 log has one line for each loss and one for each return.
+#   5. takeover:  on a database of its own a session waits for the lock when the server's
+#                 sessions are ended, and gets it, as a second server would. The first one gives
+#                 up after its bounded wait (60 s, which runs beside the other steps), says why
+#                 and exits with status 1.
+#
+# PostgreSQL is stopped only in a second cluster, which the proof makes in a temporary directory
+# on the database host, runs on a port of its own and deletes again: the cluster
+# HAYCHAT_DATABASE_* names, which the other proofs use, never stops. It does that through
+# COPY ... TO PROGRAM, so the database role must be a superuser (as in the throwaway PostgreSQL
+# of ./dev.sh and CI) and the database host this one (the pod's containers share 127.0.0.1).
+#
+# dev/live-proof.sh --database (and --all) runs it and passes its server binary in
+# HAYCHAT_SERVER_BIN; without it the proof builds the server. It needs bash, coreutils and psql,
+# and free ports: UDP HAYCHAT_DATABASE_PROOF_PORT (default 12348) and the two after it, and TCP
+# HAYCHAT_DATABASE_PROOF_PG_PORT (default 5433).
+#
+# Usage: dev/database-proof.sh
+
+repo_dir=$(cd -- "$(dirname -- "$0")/.." >/dev/null 2>&1 && pwd)
+command_timeout_secs=30
+smoke_label=database
+ready_timeout_secs=${HAYCHAT_SERVER_READY_TIMEOUT_SECS:-60}
+proof_port=${HAYCHAT_DATABASE_PROOF_PORT:-12348}
+second_port=$((proof_port + 1))
+takeover_port=$((proof_port + 2))
+server_address="127.0.0.1:$proof_port"
+cluster_port=${HAYCHAT_DATABASE_PROOF_PG_PORT:-5433}
+
+work_dir=$(mktemp -d -t haychat-database.XXXXXX)
+client_bin="$work_dir/haychat-client"
+run_tag=$(date +%s%N)
+run_tag=${run_tag: -9}
+main_db=${HAYCHAT_DATABASE_NAME:-haychat}
+db_user=${HAYCHAT_DATABASE_USER:-haychat}
+takeover_db="haychat_dbproof_$run_tag"
+takeover_db_created=false
+proof_db=haychat_proof
+cluster_dir="/tmp/haychat-dbproof-$run_tag"
+cluster_made=false
+thief_pid=""
+
+declare -A client_pid=()
+declare -A client_fd=()
+declare -A server_pids=()
+
+# DATABASE_UNAVAILABLE_MESSAGE, DATABASE_ANSWER_LOST_MESSAGE, DATABASE_SERVER_LOCK_KEY and the log
+# lines of server/database_connection.odin.
+UNAVAILABLE="The server cannot reach its database right now; try again in a moment"
+ANSWER_LOST="The server lost its database connection before it knew whether this worked; "
+ANSWER_LOST+="check before you try again"
+LOCK_KEY=$((16#4861794368617402))
+LOST_LINE="[Database] Lost the database connection"
+BACK_LINE="[Database] Connected to the database again"
+WAITING_LINE="[Database] Another HayChat server uses this database"
+REFUSED_TEXT="another HayChat server is running on the database"
+
+# main_psql DATABASE ARGS...: psql against the HAYCHAT_DATABASE_* cluster.
+main_psql() {
+	local database=$1
+	shift
+	PGPASSWORD="${HAYCHAT_DATABASE_PASS:-haychat}" psql -q -X -t -A -v ON_ERROR_STOP=1 \
+		-h "${HAYCHAT_DATABASE_URL:-localhost}" -p "${HAYCHAT_DATABASE_PORT:-5432}" \
+		-U "$db_user" -d "$database" "$@"
+}
+
+# cluster_psql DATABASE ARGS...: psql against the proof's own cluster.
+cluster_psql() {
+	local database=$1
+	shift
+	psql -q -X -t -A -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$cluster_port" -U "$db_user" \
+		-d "$database" "$@"
+}
+
+# on_database_host COMMAND: runs a shell command as PostgreSQL's own user where PostgreSQL runs.
+# Its output goes to $cluster_dir.out there: a server that kept the pipe open would hold COPY.
+on_database_host() {
+	main_psql "$main_db" -v command="{ $1; } </dev/null >>$cluster_dir.out 2>&1" \
+		<<<"COPY (SELECT 1) TO PROGRAM :'command'" >/dev/null
+}
+
+cluster_start() {
+	on_database_host "pg_ctl -D $cluster_dir/data -l $cluster_dir/log -w -t 60 start"
+}
+
+cluster_stop() {
+	on_database_host "pg_ctl -D $cluster_dir/data -m ${1:-fast} -w -t 60 stop"
+}
+
+# server_log NAME: where a server's output goes.
+server_log() {
+	printf '%s\n' "$work_dir/server-$1.log"
+}
+
+# start_server NAME UDP_PORT PG_HOST PG_PORT DATABASE: starts a server in the background. Servers
+# on one database share their files and identity, as one server's restarts do.
+start_server() {
+	local name=$1 port=$2 host=$3 pg_port=$4 database=$5 files="$work_dir/files-$5"
+	mkdir -p "$files/storage" "$files/logs"
+	# Made here: the background job may not have opened it yet when the first wait reads it.
+	: >"$(server_log "$name")"
+	env HAYCHAT_DATABASE_URL="$host" HAYCHAT_DATABASE_PORT="$pg_port" \
+		HAYCHAT_DATABASE_NAME="$database" HAYCHAT_LISTEN_PORT="$port" \
+		HAYCHAT_LOG_DIR="$files/logs" HAYCHAT_FILE_STORAGE_PATH="$files/storage" \
+		HAYCHAT_ATTACHMENT_DIR="$files/attachments" \
+		HAYCHAT_ATTACHMENT_MIN_FREE_BYTES=$((64 * 1024 * 1024)) \
+		HAYCHAT_SERVER_IDENTITY_FILE="$files/storage/server_identity.json" \
+		"$server_bin" >>"$(server_log "$name")" 2>&1 &
+	server_pids[$name]=$!
+}
+
+# start_proof_server NAME [UDP_PORT]: a server on the proof's own cluster.
+start_proof_server() {
+	start_server "$1" "${2:-$proof_port}" 127.0.0.1 "$cluster_port" "$proof_db"
+}
+
+# log_lines NAME TEXT: on how many lines the server's output has TEXT.
+log_lines() {
+	local status=0
+	grep -aFc -- "$2" "$(server_log "$1")" || status=$?
+	# 1 is no match (0 is printed); anything else is a failure.
+	((status <= 1)) || fail "could not read the output of server $1"
+}
+
+# wait_for_log NAME TEXT [COUNT]: waits until the server's output has TEXT on COUNT lines (1).
+wait_for_log() {
+	local name=$1 text=$2 count=${3:-1} alive found deadline=$((SECONDS + ready_timeout_secs))
+	while true; do
+		# Liveness first: what a server printed before it exited still counts.
+		alive=1
+		kill -0 "${server_pids[$name]}" 2>/dev/null || alive=0
+		found=$(log_lines "$name" "$text") || exit 1
+		((found < count)) || return 0
+		((alive == 1)) || fail "server $name exited before it printed: $text"
+		((SECONDS < deadline)) ||
+			fail "server $name did not print within ${ready_timeout_secs}s: $text"
+		sleep 0.1
+	done
+}
+
+wait_server_ready() {
+	wait_for_log "$1" "=== Server Running ==="
+}
+
+# expect_exit NAME STATUS SECONDS: waits until the server exits by itself, and checks its status.
+expect_exit() {
+	local name=$1 expected=$2 limit=$3 status=0 deadline
+	deadline=$((SECONDS + limit))
+	while kill -0 "${server_pids[$name]}" 2>/dev/null; do
+		((SECONDS < deadline)) || fail "server $name did not exit within ${limit}s"
+		sleep 0.1
+	done
+	wait "${server_pids[$name]}" || status=$?
+	unset "server_pids[$name]"
+	[[ $status -eq $expected ]] || fail "server $name exited with $status, expected $expected"
+}
+
+print_log() {
+	echo "---- $1 ----" >&2
+	cat "$2" >&2 || true
+	echo "---- end $1 ----" >&2
+}
+
+on_exit() {
+	local status=$? client name
+	for client in "${!client_pid[@]}"; do
+		kill "${client_pid[$client]}" 2>/dev/null || true
+	done
+	for name in "${!server_pids[@]}"; do
+		kill -KILL "${server_pids[$name]}" 2>/dev/null || true
+	done
+	[[ -z "$thief_pid" ]] || kill "$thief_pid" 2>/dev/null || true
+	if [[ $status -ne 0 ]]; then
+		print_client_output
+		for name in "$work_dir"/server-*.log; do
+			[[ -f "$name" ]] && print_log "${name##*/}" "$name"
+		done
+	fi
+	if [[ "$cluster_made" == true ]]; then
+		cluster_stop immediate 2>/dev/null || true
+		on_database_host "rm -rf $cluster_dir" || echo "could not delete $cluster_dir" >&2
+		main_psql "$main_db" <<<"COPY (SELECT 1) TO PROGRAM 'rm -f $cluster_dir.out'" || true
+	fi
+	if [[ "$takeover_db_created" == true ]]; then
+		main_psql "$main_db" -c "DROP DATABASE IF EXISTS $takeover_db WITH (FORCE)" ||
+			echo "could not drop the database $takeover_db" >&2
+	fi
+	rm -rf -- "$work_dir"
+	exit "$status"
+}
+trap on_exit EXIT
+
+# shellcheck source=dev/harness-lib.sh
+source "$repo_dir/dev/harness-lib.sh"
+
+lines() {
+	wc -l <"$work_dir/$1.out"
+}
+
+# expect_event CLIENT REGEX START WHY: waits for a matching line after START and prints it.
+expect_event() {
+	local client=$1 pattern=$2 start=$3 why=$4 line
+	line=$(wait_for_match "$client" "$pattern" "$start") || fail "$why"
+	echo "    $client< $line"
+}
+
+# json_field LINE KEY: a string or number field of a JSON line.
+json_field() {
+	local line=$1 key=$2
+	sed -nE "s/.*\"$key\":(\"([^\"]*)\"|([-0-9.e+]+)).*/\2\3/p" <<<"$line"
+}
+
+# expect_delivery FROM TEXT TO...: FROM's message in #general reaches every client named.
+expect_delivery() {
+	local from=$1 text=$2 client
+	shift 2
+	declare -A starts=()
+	for client in "$@"; do
+		starts[$client]=$(lines "$client")
+	done
+	expect_ok "$from" send 1 "$text"
+	for client in "$@"; do
+		expect_event "$client" \
+			"^\\{\"event\":\"room_chat\",.*\"roomID\":1,.*\"content\":\"$text\"\\}$" \
+			"${starts[$client]}" "client $client did not see \"$text\""
+	done
+}
+
+# send_message CLIENT COMMAND...: a send, dm or dm-plain. Sets sent_id to the message's ID and
+# sent_start to the line its answer comes after.
+send_message() {
+	local client=$1
+	shift
+	sent_start=$(lines "$client")
+	expect_ok "$client" "$@"
+	sent_id=$(json_field "$last_result" clientMessageID)
+	[[ "$sent_id" =~ ^[0-9a-f]{32}$ ]] || fail "\`$*\` did not go out: $last_result"
+}
+
+# expect_refused CLIENT MESSAGE: the message send_message sent is refused by its ID with MESSAGE.
+expect_refused() {
+	expect_event "$1" \
+		"^\\{\"event\":\"protocol_error\",.*\"message\":\"$2\",\"clientMessageID\":\"$sent_id\"" \
+		"$sent_start" "message $sent_id was not refused by its ID with: $2"
+}
+
+# expect_send_refused CLIENT COMMAND...: a message sent while the database is away.
+expect_send_refused() {
+	send_message "$@"
+	expect_refused "$1" "$UNAVAILABLE"
+}
+
+# user_id CLIENT NICKNAME: the account's ID from the client's users.
+user_id() {
+	local client=$1 nickname=$2
+	expect_ok "$client" users >&2
+	[[ "$last_result" =~ \{\"id\":([0-9]+),\"nickname\":\"$nickname\", ]] ||
+		fail "client $client's users do not list $nickname"
+	printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+# end_server_sessions PSQL DATABASE: ends every session a HayChat server has in the database.
+end_server_sessions() {
+	"$1" "$2" -c "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
+		WHERE datname = current_database() AND application_name = 'haychat-server'"
+}
+
+cd "$repo_dir"
+command -v psql >/dev/null 2>&1 || fail "the database proof needs psql on PATH"
+superuser=$(main_psql "$main_db" -c "SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+[[ "$superuser" == t ]] ||
+	fail "the database proof runs a second PostgreSQL and needs a superuser role"
+server_bin=${HAYCHAT_SERVER_BIN:-}
+if [[ -z "$server_bin" ]]; then
+	echo "==> [database] building the server (HAYCHAT_SERVER_BIN is not set)"
+	server_bin="$work_dir/haychat-server"
+	odin build server -out:"$server_bin"
+fi
+
+echo "==> [database] 5. (begins first: its wait is 60 s) another session takes the lock over"
+main_psql "$main_db" -c "CREATE DATABASE $takeover_db" ||
+	fail "could not create the database $takeover_db"
+takeover_db_created=true
+start_server takeover "$takeover_port" "${HAYCHAT_DATABASE_URL:-localhost}" \
+	"${HAYCHAT_DATABASE_PORT:-5432}" "$takeover_db"
+wait_server_ready takeover
+# PostgreSQL hands the lock to the session that already waits for it, before the server can ask.
+main_psql "$takeover_db" -c "SELECT pg_advisory_lock($LOCK_KEY)" -c "SELECT pg_sleep(900)" \
+	>/dev/null 2>&1 &
+thief_pid=$!
+deadline=$((SECONDS + command_timeout_secs))
+until [[ $(main_psql "$takeover_db" -c "SELECT count(*) FROM pg_locks WHERE NOT granted \
+	AND locktype = 'advisory' AND database = \
+	(SELECT oid FROM pg_database WHERE datname = current_database())") == 1 ]]; do
+	((SECONDS < deadline)) || fail "no session waits for the server lock"
+	sleep 0.1
+done
+end_server_sessions main_psql "$takeover_db" >/dev/null
+wait_for_log takeover "$LOST_LINE"
+wait_for_log takeover "$WAITING_LINE"
+grep -aF "$WAITING_LINE" "$(server_log takeover)" | sed 's/^/    /'
+
+echo "==> [database] building the client, and a PostgreSQL cluster that may stop"
+odin build client -out:"$client_bin" &
+client_build=$!
+cluster_made=true
+on_database_host "initdb -D $cluster_dir/data -U $db_user -A trust -E UTF8 --no-sync" ||
+	fail "could not make a second PostgreSQL cluster"
+main_psql "$main_db" -v settings="$(printf '%s\n' "port = $cluster_port" \
+	"listen_addresses = '127.0.0.1'" "unix_socket_directories = ''" "fsync = off")" \
+	-v command="cat >>$cluster_dir/data/postgresql.auto.conf" \
+	<<<"COPY (SELECT unnest(string_to_array(:'settings', E'\n'))) TO PROGRAM :'command'" ||
+	fail "could not configure the second PostgreSQL cluster"
+cluster_start || fail "the second PostgreSQL cluster did not start"
+cluster_psql postgres -c "CREATE DATABASE $proof_db" || fail "could not create $proof_db"
+wait "$client_build" || fail "the client did not build"
+
+echo "==> [database] 1. two servers started against one database take turns"
+start_proof_server first
+wait_server_ready first
+start_proof_server second
+wait_for_log second "$WAITING_LINE"
+kill -INT "${server_pids[first]}"
+expect_exit first 0 20
+wait_server_ready second
+grep -aF "$WAITING_LINE" "$(server_log second)" | sed 's/^/    /'
+echo "    the second server started once the first had stopped"
+kill -KILL "${server_pids[second]}"
+expect_exit second 137 20
+start_proof_server main
+wait_server_ready main
+main_server_pid=${server_pids[main]}
+echo "    the server after a killed one started"
+
+echo "==> [database] 2. a second server on the same database is refused"
+start_client ann "db-ann-$run_tag"
+start_client ben "db-ben-$run_tag"
+expect_connected ann
+expect_connected ben
+start_a=$(lines ann)
+start_proof_server refused "$second_port"
+wait_for_log refused "$WAITING_LINE"
+HAYCHAT_DATABASE_URL=127.0.0.1 HAYCHAT_DATABASE_PORT=$cluster_port \
+	HAYCHAT_DATABASE_NAME=$proof_db make_admin "db-ann-$run_tag"
+expect_event ann '^\{"event":"account_updated",.*"isAdmin":true' "$start_a" \
+	"ann did not hear that make-admin.sql made her an admin"
+expect_delivery ann "while a second server waits" ann ben
+expect_exit refused 1 30
+refusal=$(grep -aF "[Startup]" "$(server_log refused)" || true)
+refused_database="$db_user@127.0.0.1:$cluster_port/$proof_db"
+[[ "$refusal" == *"$REFUSED_TEXT $refused_database ("*"stop the other"* ]] ||
+	fail "the refused server did not say why: ${refusal:-no [Startup] line}"
+echo "    $refusal"
+expect_delivery ben "after it was refused" ann ben
+
+echo "==> [database] 3. PostgreSQL ends the server's sessions"
+start_b=$(lines ben)
+waits_before=$(log_lines main "$WAITING_LINE")
+# The insert counts itself in a sequence, which no rollback undoes, and then waits.
+cluster_psql "$proof_db" >/dev/null <<'SQL' || fail "could not make the trigger that waits"
+CREATE SEQUENCE proof_runs;
+CREATE FUNCTION proof_wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+	PERFORM nextval('proof_runs');
+	PERFORM pg_sleep(60);
+	RETURN NEW;
+END $$;
+CREATE TRIGGER proof_wait BEFORE INSERT ON chat_messages FOR EACH ROW
+	WHEN (NEW.content = 'lost message in flight') EXECUTE FUNCTION proof_wait();
+SQL
+runs="SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM proof_runs"
+send_message ann send 1 "lost message in flight"
+deadline=$((SECONDS + command_timeout_secs))
+until [[ $(cluster_psql "$proof_db" -c "$runs") == 1 ]]; do
+	((SECONDS < deadline)) || fail "ann's message did not reach PostgreSQL"
+	sleep 0.1
+done
+# One session does all of it: once the database takes no connections, no other gets in.
+cluster_psql "$proof_db" -c "UPDATE pg_database SET datallowconn = false \
+	WHERE datname = current_database()" -c "SELECT count(pg_terminate_backend(pid)) \
+	FROM pg_stat_activity WHERE datname = current_database() \
+	AND application_name = 'haychat-server'" -v owner="db-ben-$run_tag" \
+	-f deploy/sql/make-admin.sql >/dev/null || fail "could not end the server's sessions"
+wait_for_log main "$LOST_LINE" 1
+expect_refused ann "$ANSWER_LOST"
+expect_send_refused ann send 1 "lost message one"
+expect_send_refused ann send 1 "lost message two"
+cluster_psql postgres -c "UPDATE pg_database SET datallowconn = true WHERE datname = '$proof_db'"
+wait_for_log main "$BACK_LINE" 1
+expect_delivery ann "sent after the sessions were ended" ann ben
+expect_event ben '^\{"event":"account_updated",.*"isAdmin":true' "$start_b" \
+	"ben did not hear of the role he got while the server had no database"
+held=$(cluster_psql "$proof_db" -c "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a \
+	ON a.pid = l.pid WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+	AND ((l.classid::bigint << 32) | l.objid::bigint) = $LOCK_KEY \
+	AND a.application_name = 'haychat-server'")
+[[ "$held" == 1 ]] || fail "expected the server to hold the lock again, found $held holders"
+ran=$(cluster_psql "$proof_db" -c "$runs")
+[[ "$ran" == 1 ]] || fail "the server ran the lost message's insert $ran times"
+[[ $(log_lines main "$WAITING_LINE") == "$waits_before" ]] ||
+	fail "the server took its own lost session for another server"
+
+echo "==> [database] 4. PostgreSQL stops for a few seconds"
+ben_id=$(user_id ann "db-ben-$run_tag")
+start_b=$(lines ben)
+expect_ok ann dm "$ben_id" "before the outage"
+expect_event ben '^\{"event":"direct_message",.*"content":"before the outage"' "$start_b" \
+	"ben did not get ann's direct message"
+head -c 200000 /dev/urandom >"$work_dir/upload.bin"
+cluster_stop || fail "the second PostgreSQL cluster did not stop"
+stopped_at=$SECONDS
+wait_for_log main "$LOST_LINE" 2
+expect_send_refused ann send 1 "lost message three"
+expect_send_refused ben send 1 "lost message four"
+expect_send_refused ann dm "$ben_id" "lost direct message"
+start_a=$(lines ann)
+expect_ok ann attach-upload 1 "$work_dir/upload.bin"
+expect_event ann "^\\{\"event\":\"attachment_error\",.*\"error\":\"$UNAVAILABLE\"" "$start_a" \
+	"ann's upload was not refused while the database was away"
+start_client cat "db-cat-$run_tag"
+expect_event cat "^\\{\"event\":\"connect_failed\",.*$UNAVAILABLE.*\"retryable\":true" 0 \
+	"cat's sign-in was not refused as something to try again"
+((SECONDS - stopped_at >= 3)) || sleep $((3 - (SECONDS - stopped_at)))
+cluster_start || fail "the second PostgreSQL cluster did not start again"
+wait_for_log main "$BACK_LINE" 2
+expect_connected cat
+expect_delivery ann "sent after the outage" ann ben cat
+start_b=$(lines ben)
+expect_ok ann dm "$ben_id" "after the outage"
+expect_event ben '^\{"event":"direct_message",.*"content":"after the outage"' "$start_b" \
+	"ben did not get a direct message after the outage"
+start_a=$(lines ann)
+expect_ok ann attach-upload 1 "$work_dir/upload.bin"
+expect_event ann '^\{"event":"attachment_done",.*"direction":"upload"' "$start_a" \
+	"ann's upload did not work after the outage"
+
+kill -0 "$main_server_pid" || fail "the server did not run through both outages"
+lost_lines=$(log_lines main "$LOST_LINE")
+back_lines=$(log_lines main "$BACK_LINE")
+[[ "$lost_lines" == 2 && "$back_lines" == 2 ]] ||
+	fail "expected 2 losses and 2 returns logged, found $lost_lines and $back_lines"
+grep -aF -e "$LOST_LINE" -e "$BACK_LINE" "$(server_log main)" | sed 's/^/    /'
+stored=$(cluster_psql "$proof_db" -c "SELECT count(*) FROM chat_messages \
+	WHERE content LIKE 'lost message%'")
+[[ "$stored" == 0 ]] || fail "$stored refused messages were stored"
+stop_client cat
+stop_client ben
+stop_client ann
+kill -INT "$main_server_pid"
+expect_exit main 0 20
+
+echo "==> [database] 5. the server whose lock was taken over gives up"
+expect_exit takeover 1 120
+gave_up=$(grep -aF "[Main] Shutting down: " "$(server_log takeover)" || true)
+[[ "$gave_up" == *"$REFUSED_TEXT"*"/$takeover_db ("* ]] ||
+	fail "the server did not say why it stopped: ${gave_up:-no line}"
+echo "    $gave_up"
+
+echo "==> [database] passed"

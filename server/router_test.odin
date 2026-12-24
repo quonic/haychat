@@ -24,6 +24,17 @@ RouterTestHarness :: struct {
 }
 
 routerTestMutex: sync.Mutex
+
+// Holds routerTestMutex until the test is over, failed or not. A test that fails never runs its
+// defers, and a deferred unlock would leave every later router test waiting: the run then hangs
+// instead of failing.
+routerTestLock :: proc(t: ^testing.T) {
+	sync.mutex_lock(&routerTestMutex)
+	testing.cleanup(t, proc(_: rawptr) {
+			sync.mutex_unlock(&routerTestMutex)
+		}, nil)
+}
+
 routerTestDatabaseConnectMessage: cstring
 
 routerTestCreateTempDir :: proc(prefix: string) -> string {
