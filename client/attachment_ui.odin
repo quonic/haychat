@@ -113,8 +113,8 @@ ComposerFile :: struct {
 }
 
 ComposerFile_deinit :: proc(file: ^ComposerFile) {
-	delete(file.name)
-	delete(file.path)
+	common.wipeAndDeleteString(&file.name)
+	common.wipeAndDeleteString(&file.path)
 	delete(file.error)
 	file^ = {}
 }
@@ -497,7 +497,7 @@ State_attachmentsForgetServer :: proc(state: ^State, serverID: int) {
 		upload := &state.attachmentUploads[index]
 		if upload.serverID == serverID {
 			UploadedAttachment_deinit(upload)
-			ordered_remove(&state.attachmentUploads, index)
+			common.orderedRemoveWiping(&state.attachmentUploads, index)
 		}
 	}
 	for index := len(state.attachmentPendingUploads) - 1; index >= 0; index -= 1 {
@@ -530,7 +530,7 @@ State_forgetUploadedAttachment :: proc(
 		upload := &state.attachmentUploads[index]
 		if upload.serverID == serverID && upload.blobId == blobId {
 			UploadedAttachment_deinit(upload)
-			ordered_remove(&state.attachmentUploads, index)
+			common.orderedRemoveWiping(&state.attachmentUploads, index)
 		}
 	}
 }

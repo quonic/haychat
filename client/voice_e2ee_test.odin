@@ -87,6 +87,7 @@ voiceKeyTestBegin :: proc() {
 	voiceControlSendBridge = voiceKeyTestBridge
 	roomLogSendBridge = voiceKeyTestLogBridge
 	e2eeFetchBridge = voiceKeyTestFetchBridge
+	e2eeFetchDigestsBridge = testDigestsBridgeTakesAll
 	e2eePublishBridge = voiceKeyTestPublishBridge
 }
 
@@ -108,6 +109,7 @@ voiceKeyTestEnd :: proc() {
 	voiceControlSendBridge = ClientServerTransport_sendVoiceControl
 	roomLogSendBridge = ClientServerTransport_sendRoomLogRequest
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
 	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
 	sync.mutex_unlock(&roomLogSendBridgeTestMutex)

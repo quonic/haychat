@@ -192,6 +192,11 @@ buildDirectComposerView :: proc(
 	case .Queue:
 		view.mode = .SettingUp
 		view.note = DIRECT_SETTING_UP_TEXT
+		// #285: after a few tries that failed, that it takes longer.
+		if note := State_directKeyRetryNote(state, serverID, peerUserID, peerLabel, allocator);
+		   len(note) > 0 {
+			view.note = note
+		}
 		if conversation != nil {
 			view.queued = directQueuedLines(conversation.queued[:], allocator)
 		}

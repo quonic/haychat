@@ -196,7 +196,7 @@ databaseExecutePostDirectMessage :: proc(
 	defer delete(recipientKeyHex)
 
 	contentCString, _ := strings.clone_to_cstring(request.content)
-	defer delete(contentCString)
+	defer common.wipeAndDeleteCString(&contentCString)
 	clientMessageID := request.clientMessageId
 	clientMessageIDHex := ""
 	if common.clientMessageIDIsSet(clientMessageID) {

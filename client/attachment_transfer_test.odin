@@ -1944,6 +1944,27 @@ TRANSFER_TEST_SIZES := [?]int {
 	WINDOW * CHUNK + 1,
 }
 
+// #197: once a file's key went through the worker's queues (the upload's Done event, the
+// download's command), no copy is left in them, not even behind their end.
+@(private = "file")
+transferTestQueuesHoldNoKey :: proc(
+	h: ^TransferTestHarness,
+	key: common.AttachmentFileKey,
+	loc := #caller_location,
+) {
+	if key == {} {
+		return // a plaintext file
+	}
+	sync.mutex_lock(&h.worker.mutex)
+	defer sync.mutex_unlock(&h.worker.mutex)
+	for event in raw_data(h.worker.events)[:cap(h.worker.events)] {
+		assert(event.key != key, "expected no file key left among the events", loc)
+	}
+	for command in raw_data(h.worker.commands)[:cap(h.worker.commands)] {
+		assert(command.expect.key != key, "expected no file key left among the commands", loc)
+	}
+}
+
 // What an upload stores, a download for a message saves again, byte for byte. The download
 // arrives once in whole chunks and once in pieces that fit no chunk border.
 @(private = "file")
@@ -1975,6 +1996,7 @@ transferTestRoundTrips :: proc(encrypted: bool) {
 		transferTestCompleteUpload(h, blobId, &stored, storedSize)
 		uploaded := transferTestWaitEvent(h, id, .Done)
 		defer ClientTransferEvent_deinit(&uploaded)
+		transferTestQueuesHoldNoKey(h, uploaded.key)
 		assert(
 			uploaded.encrypted == encrypted && uploaded.fileSize == u64(size),
 			fmt.tprintf("expected the upload of %d bytes reported, got %v", size, uploaded),
@@ -2002,6 +2024,7 @@ transferTestRoundTrips :: proc(encrypted: bool) {
 			transferTestServeDownload(h, blobId, stored[:], pieceBytes = pieceBytes)
 			downloaded := transferTestWaitEvent(h, saveID, .Done)
 			defer ClientTransferEvent_deinit(&downloaded)
+			transferTestQueuesHoldNoKey(h, uploaded.key)
 			assert(
 				transferTestFileIs(saved, content),
 				fmt.tprintf("expected the %d byte file back", size),

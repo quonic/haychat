@@ -516,7 +516,7 @@ State_attachmentRemoved :: proc(
 		if upload.serverID == serverID && upload.blobId == blobID {
 			storedSize = upload.storedSize
 			UploadedAttachment_deinit(upload)
-			ordered_remove(&state.attachmentUploads, index)
+			common.orderedRemoveWiping(&state.attachmentUploads, index)
 		}
 	}
 	// This account's own file no longer counts toward its quota (D22).

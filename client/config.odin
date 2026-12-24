@@ -278,20 +278,31 @@ saveConfig :: proc(config: Config) -> bool {
 	return true
 }
 
+// json.marshal for a file with keys in it (config.json, a key store): the copies the encoder
+// outgrows are wiped (#197). The caller frees the result with common.wipeAndDeleteBytes.
+marshalSecretJSON :: proc(
+	value: any,
+	options: json.Marshal_Options = {},
+) -> (
+	[]u8,
+	json.Marshal_Error,
+) {
+	wiping := common.WipingAllocator {
+		backing = context.allocator,
+	}
+	return json.marshal(value, options, common.WipingAllocator_allocator(&wiping))
+}
+
 // Writes config as path's contents, atomically. The file holds the client's private identity
 // and encryption keys, so only the user may read it and the bytes are wiped here, with every
 // copy the encoder outgrew.
 writeConfigFile :: proc(path: string, config: Config, options := FileWriteOptions{}) -> bool {
-	wiping := common.WipingAllocator {
-		backing = context.allocator,
-	}
-	wipingAllocator := common.WipingAllocator_allocator(&wiping)
-	jsonData, jsonErr := json.marshal(config, allocator = wipingAllocator)
+	jsonData, jsonErr := marshalSecretJSON(config)
 	if jsonErr != nil {
 		fmt.println("[Error] Failed to marshal config to JSON: ", jsonErr)
 		return false
 	}
-	defer delete(jsonData, wipingAllocator)
+	defer common.wipeAndDeleteBytes(&jsonData)
 	if writeErr := writeFileAtomically(path, jsonData, options); writeErr != nil {
 		fmt.println("[Error] Failed to write config file: ", writeErr)
 		return false
