@@ -603,15 +603,22 @@ you have no backup, nobody can give the account back, not even the server's admi
 - **When to make a new one.** Your keys do not change, so an old backup still gives you your
   account and your old messages back. Make a new one after you joined a server or verified
   someone, so a restore knows them too.
+- **Restore only a backup you made yourself.** Whoever made the file holds the same keys. If
+  someone gives you "their" backup, or one they made for you, they can sign in as that account,
+  read what is sent to it and write in its name, and the file decides which servers HayChat
+  connects to.
 - **Restore on a new computer.** On the first-run screen click **Restore from a key backup…**,
-  choose the file, type its passphrase and click **Restore…**. You are signed in to the same
-  servers as the same account, the people you verified are still verified, and your contacts
-  notice nothing.
+  choose the file, type its passphrase and click **Restore…**. HayChat shows whose account the
+  backup holds and the address of every server it will connect to; nothing has changed yet. If
+  they are yours, tick **I made this backup myself** and click **Restore the backup**. You are
+  signed in to the same servers as the same account, the people you verified are still verified,
+  and your contacts notice nothing.
 - **Restore over an account.** Settings → Keys → **Restore a backup** replaces the account this
-  copy of HayChat has now. HayChat first shows which accounts are lost that way, with their
-  servers, and offers **Export the current keys first**; only **Replace the account** goes on. If
-  the backup is of the same account, no account is lost, but people you verified and servers you
-  added since the backup are forgotten (the button is **Restore the backup**).
+  copy of HayChat has now. The same page then first shows which accounts are lost that way, with
+  their servers, and offers **Export the current keys first**. **Replace the account** works only
+  once you ticked **I accept that these accounts are lost**. If the backup is of the same account,
+  no account is lost, but people you verified and servers you added since the backup are forgotten
+  (tick **I accept that what changed since then is forgotten**, then **Restore the backup**).
 - **An old backup is safe to use.** Encrypted rooms catch up with the server from the point the
   backup knows. People you met since are pinned on first contact again. If your encryption key
   changed after the backup (it does only when `config.json` lost it), your contacts see "<name>
@@ -619,7 +626,11 @@ you have no backup, nobody can give the account back, not even the server's admi
 - **Then stop using the old copy.** Do not go on using HayChat on the old computer with the same
   keys. Both would be you, but they do not know of each other: someone you verify on one, or
   whose new key you accept there, stays unknown to the other. (A restore gives this copy a device
-  ID of its own, so servers tell the two apart in voice.)
+  ID of its own, so servers tell the two apart in voice.) It is worse if your encryption key
+  changed after the backup was made: each copy then has a different one. When the old copy
+  connects, it hands out its own again, which is older than the one your contacts got from the
+  restored copy. Their HayChat takes that for an old key served again and will not send to you
+  until the restored copy connects the next time.
 - **"The passphrase is wrong, or the backup file is damaged."** The two cannot be told apart.
   Check the keyboard layout and Caps Lock, then try another copy of the file. Nothing changed:
   your current account and settings are as they were.

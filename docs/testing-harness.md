@@ -773,7 +773,8 @@ event or diagnostic. (A script that logs its commands must leave it out itself.)
 own thread, 0.1 to 1.2 seconds depending on the build, before they answer. A refused import
 changes nothing: the profile stays as it was and stays connected.
 
-An import has no second confirmation here. The old account's sessions end without a
+An import asks nothing here: the window's confirmation (which servers, which accounts are lost)
+is for a person. The old account's sessions end without a
 `disconnected` event, and events that no `wait` had taken yet are forgotten, so follow it with
 `wait connected`. Server IDs start above the ones the profile had, so read them from the next
 events.
@@ -1671,13 +1672,16 @@ key Escape
 Settings → Keys (#84, `client/view_key_backup.odin`) is `settings-tab 3`. Its widgets:
 `keys-export-passphrase`, `keys-export-repeat`, `keys-export` (**Export…**, answered by
 `save-path`), `keys-choose` (**Choose file…**; use `attach-file` instead), `keys-import-passphrase`,
-`keys-restore` (**Restore…**), `keys-done`; and in the second confirmation `keys-confirm-export`,
-`keys-confirm` and `keys-confirm-cancel`. The first-run screen shows the restore half behind
-`settings-restore-keys`, where `keys-done` is **Back**. The page is longer than an 800 pixel
-window: `scroll 700 400 40` moves to its end. Exporting and opening a backup run on their own
-thread, so wait for what follows (the text `Saved to PATH`, the widget `keys-confirm`, or
-`wait-gone "Restore…"` once a restore is over) rather than for a time. Passphrase inputs draw
-dots, so `wait-text` never finds what was typed.
+`keys-restore` (**Restore…**), `keys-done`; and in the confirmation, which every restore goes
+through, `keys-confirm-export` (not on an empty profile), the box `keys-accept`, `keys-confirm`,
+which does nothing until the box is ticked, and `keys-confirm-cancel`. The first-run screen shows
+the restore half behind `settings-restore-keys`, where `keys-done` is **Back**. The page is
+longer than an 800 pixel window: `scroll 700 400 40` moves to its end. The confirmation opens at
+its top and is as long as its list of accounts and servers, so scroll before you click the box.
+Exporting and opening a backup run on their own thread, so wait for what follows (the text
+`Saved to PATH`, the confirmation's title, such as "Restore this backup?", or `wait-gone` of that
+title once a restore is over) rather than for a time. Passphrase inputs draw dots, so `wait-text`
+never finds what was typed.
 
 ### Output and Exit Codes
 
@@ -1817,10 +1821,11 @@ seconds and comes back, and bob's newest camera `video_bitrate` must say `"pause
 then `"paused":false` (V11).
 Step 17 (#84) is the key backup ([Key Backups in the Window](#key-backups-in-the-window)): in
 Settings → Keys alice is refused a short passphrase, exports a backup, and restores it over her
-own profile through the confirmation; `#general` must come back. Then a second window with an
-empty profile restores the same file from its first-run screen, signs in as alice and opens
-bob's old encrypted message. Neither window may print the passphrase.
-The two windows take 90 screenshots on the way (`01-…` to `84-…`, and six more with a letter after
+own profile through the confirmation, whose button does nothing before its box is ticked;
+`#general` must come back. Then a second window with an empty profile restores the same file from
+its first-run screen, through the same confirmation, signs in as alice and opens bob's old
+encrypted message. Neither window may print the passphrase.
+The two windows take 92 screenshots on the way (`01-…` to `84-…`, and eight more with a letter after
 the number, such as `06b-server-settings.bmp`). The script reads their names from the `screenshot`
 lines of the GUI scripts it generates, deletes any files with those names before the window
 opens, and at the end prints every path and fails naming each one that was not written, so a

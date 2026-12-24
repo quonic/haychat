@@ -840,7 +840,10 @@ nor for the server itself. An old backup ends in the normal flows: room logs cat
 backup's head (a head the server no longer has is a fork or a rollback as ever), and the bundle
 is signed again with a newer `createdAt`, because contacts refuse one older than their pin (3.4)
 while the server hands out whichever bundle was published last. When the account's encryption
-key changed after the backup, contacts see "set up encryption again".
+key changed after the backup, contacts see "set up encryption again". If the install with the
+newer key goes on running next to the restored one, its bundle is now the older of the two: once
+it publishes it, contacts refuse it as a rollback (3.4) and cannot send to the account until the
+restored install publishes again.
 
 ## 8. Voice (later phase)
 
