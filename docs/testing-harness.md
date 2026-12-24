@@ -932,8 +932,9 @@ under a wrong passphrase, unchanged, then restores it: it is the same account wi
 its own and the server's key already pinned, bob is verified, the room's log verifies at the newer
 version, and the old messages open. bob's client, running all the time, reports alice verified with
 the same key, and messages open both ways. Then the account makes a new encryption key, and the
-backup from before it is restored: bob's client takes both keys, alice stays verified, and messages
-open both ways again. No client may print a passphrase or a private key.
+backup from before it is restored over the same account: bob's client takes both keys, alice stays
+verified, and messages open both ways again. The backup does not know carol, but alice's client
+verified carol since, and that stays too (#367). No client may print a passphrase or a private key.
 
 A backup holds only the digests of the contacts' ML-KEM keys, and a restore signs the account's
 bundle again, so the proof also follows the key digests (protocol 43). After the restore bob's

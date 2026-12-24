@@ -931,8 +931,17 @@ you have no backup, nobody can give the account back, not even the server's admi
   copy of HayChat has now. The same page then first shows which accounts are lost that way, with
   their servers, and offers **Export the current keys first**. **Replace the account** works only
   once you ticked **I accept that these accounts are lost**. If the backup is of the same account,
-  no account is lost, but people you verified and servers you added since the backup are forgotten
-  (tick **I accept that what changed since then is forgotten**, then **Restore the backup**).
+  no account is lost. Your keys, your names and your servers are the backup's again, and servers
+  you added since are forgotten (tick **I accept that newer names and servers are forgotten**, then
+  **Restore the backup**). What this computer has learned about other people and about rooms since
+  the backup stays, so that no server can use the restore to go back to an earlier state: your
+  contacts with the keys they have now, those you verified here as verified, which conversations
+  are encrypted, and how far the member list of each encrypted room goes. If you accepted a
+  contact's new key after the backup, the new one stays, and a mark "verified" that the backup has
+  for the old one does not come back: compare safety numbers again. A question about a changed key
+  that you have not answered yet is asked again. If this computer and the backup know two
+  different member lists for one encrypted room, neither can be trusted: the room then says "This
+  room's member list was changed on the server" and stays closed on this computer.
   The [messages kept on this device](#messages-kept-on-this-device) belong to the account: when the
   backup is of the same one they stay, and the backup's are added to them. With a replaced account
   they are deleted, which the page says.
@@ -947,10 +956,12 @@ you have no backup, nobody can give the account back, not even the server's admi
   page. If you were not looking, it is there the next time you open Settings → Keys. So be
   connected to the servers first. **Stop** keeps what was added until then, and doing it again goes
   on from there. As always, you see a message in its conversation when the server lists it.
-- **An old backup is safe to use.** Encrypted rooms catch up with the server from the point the
-  backup knows. People you met since are pinned on first contact again. If your encryption key
-  changed after the backup (it does only when `config.json` lost it), your contacts encrypt to the
-  restored key again without noticing, and messages sealed to the newer key do not open.
+- **An old backup is safe to use.** On another computer, or in place of another account, encrypted
+  rooms catch up with the server from the point the backup knows, and people you met since are
+  pinned on first contact again. Over the same account HayChat goes on from what this computer
+  knows. If your encryption key changed after the backup (it does only when `config.json` lost it),
+  your contacts encrypt to the restored key again without noticing, and messages sealed to the
+  newer key do not open.
 - **Then stop using the old copy.** Do not go on using HayChat on the old computer with the same
   keys. Both would be you, but they do not know of each other: someone you verify on one, or
   whose new key you accept there, stays unknown to the other. (A restore gives this copy a device

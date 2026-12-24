@@ -661,30 +661,100 @@ keyBackupSettleCacheFiles :: proc(
 			old := keyStoreLoadForBackup(path, fingerprint)
 			defer KeyStore_deinit(&old)
 			append(&store.cacheFiles, ..old.cacheFiles[:])
-			keyBackupKeepLearned(&store, &old)
+			keyBackupKeepLearned(&store, &old, contents.createdAt)
 		}
 	}
 }
 
 // Keeps in a restored store of the same account what this computer's own store, which it replaces,
-// has learned since the backup and must not forget:
+// has learned since the backup, made at madeAt, and must not forget (#86, #367). Otherwise the
+// server could go back with the restore, and nobody would notice: serve an old member list of a
+// room, a contact's encryption key from before a change, or a message without encryption in an
+// encrypted conversation. A backup can also come from another computer with the account and know
+// more than this one, so of both the later counts:
 //
 // - The sign-in number. The server confirmed the later one to this very computer. With the backup's
 //   this profile would take itself for a copy at every sign-in from now on.
-// - The device lists of the contacts that both have pinned, and the lists that are waited for. A
-//   removed device stays removed, also when the server says nothing of it.
+// - The contacts (keyBackupKeepPins).
+// - The heads of the rooms' member logs (keyBackupLaterHead).
+// - The direct conversations that are encrypted: the ones of both.
 //
-// Everything else is the backup's, as the page before a restore says: whom it does not have is
-// pinned again on first contact. signedInName goes with the backup's display names, so that a
-// restore is no change of the name by the user.
+// signedInName goes with the backup's display names, so that a restore is no change of the name by
+// the user.
 @(private = "file")
-keyBackupKeepLearned :: proc(restored, own: ^KeyStore) {
+keyBackupKeepLearned :: proc(restored, own: ^KeyStore, madeAt: i64) {
 	restored.signInNumber = max(restored.signInNumber, own.signInNumber)
-	for &pin in restored.pins {
-		if later := KeyStore_pinOfAccount(own, pin.known.accountKey); later != nil {
-			KeyPin_catchUp(&pin, later^)
+	keyBackupKeepPins(restored, own, madeAt)
+	ownRooms: for room in own.rooms {
+		for &known in restored.rooms {
+			if known.roomID == room.roomID {
+				known.head = keyBackupLaterHead(known.head, room.head)
+				continue ownRooms
+			}
+		}
+		append(&restored.rooms, room)
+	}
+	for conversation in own.directConversations {
+		if conversation.encrypted {
+			KeyStore_markConversationEncrypted(restored, conversation.peer_user_id)
 		}
 	}
+}
+
+// Whom this computer has pinned stays pinned as here, and of the others the backup's pins count.
+//
+// So a contact's account key is the one that the user met or accepted here last, and a restore
+// answers no question about a changed one. A question that is open here is about a key that the pin
+// does not have, and one that was answered only where the backup comes from is asked here as well.
+//
+// With the same account key the pin also learns what the backup knows of the contact's devices, and
+// keeps the mark "verified" that the backup has. But a pin from after the backup may come from a
+// change: the contact had another key meanwhile and is back at this one. That takes the mark away,
+// like any change (State_e2eeTrustNewKey), so the backup does not bring it back.
+@(private = "file")
+keyBackupKeepPins :: proc(restored, own: ^KeyStore, madeAt: i64) {
+	kept := make([dynamic]KeyPin, 0, len(own.pins) + len(restored.pins))
+	for pin in own.pins {
+		pin := KeyPin_clone(pin)
+		if other := KeyStore_pinOfAccount(restored, pin.known.accountKey); other != nil {
+			KeyPin_catchUp(&pin, other^)
+			if other.verified && other.userID == pin.userID && pin.firstSeen < madeAt {
+				pin.verified = true
+			}
+		}
+		append(&kept, pin)
+	}
+	for &pin in restored.pins {
+		if KeyStore_pinIndex(own^, pin.userID) >= 0 {
+			KeyPin_deinit(&pin)
+			continue
+		}
+		// The same account under another ID: the server's database was made anew in between.
+		if other := KeyStore_pinOfAccount(own, pin.known.accountKey); other != nil {
+			KeyPin_catchUp(&pin, other^)
+		}
+		append(&kept, pin)
+	}
+	delete(restored.pins)
+	restored.pins = kept
+}
+
+// What is known of a room's member log when two stores of this account have verified it: the head
+// of the later version.
+//
+// Two heads of one version with different hashes are of two logs, so the server has shown this
+// account two member lists: a fork. Neither is the right one, and with either the server could go
+// on with it. So the room gets a head that no log has, one without a hash, and is refused from then
+// on (State_roomLogReplayCollected), also after the next restore. Of two versions nobody can tell
+// here whether the later log goes on from the earlier head: only the log itself says that.
+@(private = "file")
+keyBackupLaterHead :: proc(a, b: common.RoomLogHead) -> common.RoomLogHead {
+	later := b.version > a.version ? b : a
+	forked := a.version == b.version && a.hash != b.hash
+	if forked || a.hash == {} || b.hash == {} {
+		later.hash = {}
+	}
+	return later
 }
 
 @(private = "file")

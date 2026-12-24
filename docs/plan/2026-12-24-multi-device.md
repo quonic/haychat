@@ -1264,7 +1264,8 @@ The client stores it in its key store for that server and then confirms it (`Cli
   writes a line to its log.
 - A backup of the same account that is restored on the computer itself has an older number than the
   server has confirmed to that computer. The restored store keeps the higher one
-  (`keyBackupKeepLearned`), and also the contacts' device lists that this computer has learned since.
+  (`keyBackupKeepLearned`), and also the contacts' device lists that this computer has learned since,
+  with everything else that a server could go back on (#367).
 - *Rejected:* a random ticket instead of a number. After a restored database every single account
   would look copied.
 
