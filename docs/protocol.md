@@ -708,7 +708,10 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   minute per session; the rest is refused with "Too many kicks and bans at once; wait a minute".
   A requester who is banned while a request waits in the server's queue holds no permission and no
   rank and is in no room for the statement that carries it out, which refuses the change like one
-  from an account that never had them.
+  from an account that never had them. Requests that need no permission are refused as well: a
+  direct message ("Unknown direct message recipient"), its edit or delete ("Message not found", or
+  "Invalid encrypted direct message" for a sealed edit), an upload to an account, a read marker
+  and a room key; an encryption key and the rejection of a room key are dropped without an answer.
 - **Roles.** `ClientAdminSaveRole` creates a role below every other and never moves one.
   `ClientAdminMoveRole{roleId, belowRoleId}` puts a role just below another (the ID of `admin`: at
   the top), answered by `ServerAdminActionResult{MoveRole, roleId}`; a move that changes the order
