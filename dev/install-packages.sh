@@ -67,6 +67,9 @@ build_packages=(
 	# The system's fonts (#309): client/systemfont loads libfontconfig.so.1 at runtime; its tests
 	# need it, and make their own fonts.
 	fontconfig
+	# The Unicode Character Database (#333): dev/tools/bidi-tables.py makes a table of client/bidi
+	# from it, and that package's tests read its test files of the bidirectional algorithm.
+	unicode-ucd
 	# AddressSanitizer for the picture decoder's fuzzing (dev/picture-fuzz.sh).
 	compiler-rt
 	# Global push-to-talk tests (client/hotkey): a private D-Bus daemon for the mock
