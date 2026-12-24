@@ -45,7 +45,7 @@ randomWords :: proc(count: int) -> string {
 wrappedBySDL :: proc(ctx: ^Context, entry: ^TextEntry) -> ^ttf.Text {
 	str := entry.laidOut
 	whole := ttf.CreateText(ctx.engine, entry.leadFont, raw_data(str), uint(len(str)))
-	_ = ttf.SetTextDirection(whole, entry.direction)
+	_ = ttf.SetTextDirection(whole, .LTR)
 	_ = ttf.SetTextWrapWidth(whole, entry.wrapW)
 	assert(ttf.UpdateText(whole), "expected SDL3_ttf to lay the text out")
 	return whole

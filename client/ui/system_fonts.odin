@@ -3,6 +3,7 @@ package ui
 import "core:strings"
 import "core:sync"
 import "core:unicode"
+import "../bidi"
 import "../systemfont"
 import SDL "vendor:sdl3"
 import ttf "vendor:sdl3/ttf"
@@ -132,12 +133,13 @@ systemFontsScan :: proc(ctx: ^Context, entry: ^TextEntry) {
 	entry.systemFonts = {}
 	entry.missesFonts = false
 	if !fonts.enabled {
-		systemFontLead(ctx, entry, {})
+		systemFontLead(ctx, entry, {}, {})
 		return
 	}
 	mayAsk := !fonts.loader.waiting && systemFontSlot(ctx) >= 0
 	missing: [dynamic; systemfont.REQUEST_CHARS_MAX]rune
 	marked: MarkedScript
+	right: SystemFontSet
 	scan: for char in entry.str {
 		if char < 0x80 || embeddedHas(ctx, entry.font, char) {
 			continue
@@ -148,6 +150,9 @@ systemFontsScan :: proc(ctx: ^Context, entry: ^TextEntry) {
 			   ttf.FontHasGlyph(slot.font, u32(char)) {
 				entry.systemFonts += {index}
 				MarkedScript_add(&marked, char)
+				if entry.bothWays && bidi.classOf(char) != .L {
+					right += {index}
+				}
 				continue scan
 			}
 		}
@@ -157,7 +162,7 @@ systemFontsScan :: proc(ctx: ^Context, entry: ^TextEntry) {
 			append(&missing, char)
 		}
 	}
-	systemFontLead(ctx, entry, marked)
+	systemFontLead(ctx, entry, marked, right)
 	if len(missing) == 0 || card(entry.systemFonts) >= SYSTEM_FONTS_PER_TEXT_MAX {
 		return
 	}
@@ -204,24 +209,22 @@ MarkedScript_add :: proc(script: ^MarkedScript, char: rune) {
 // others is in newText). The script is said, because by itself HarfBuzz goes by the first letter
 // of a line, which may be a Latin one. What the script's font has besides, it draws too: Latin
 // letters and digits, and the symbols that are emoji as well, which are then not in color.
+//
+// The pieces from right to left have a font of their own, for the same reason: right are the fonts
+// of what can be in them, and with more than one the embedded font stays the first.
 @(private = "file")
-systemFontLead :: proc(ctx: ^Context, entry: ^TextEntry, marked: MarkedScript) {
-	fonts := &ctx.systemFonts
+systemFontLead :: proc(
+	ctx: ^Context,
+	entry: ^TextEntry,
+	marked: MarkedScript,
+	right: SystemFontSet,
+) {
 	font := ctx.fonts[entry.font]
 	script: u32
 	entry.standInWidth = ctx.standInWidths[entry.font]
 	if marked.tag != 0 && !marked.others && card(entry.systemFonts) == 1 {
 		for index in entry.systemFonts {
-			slot := &fonts.fonts[index]
-			if !slot.leads {
-				slot.leads = true
-				// The ones that have no fallbacks themselves: SDL3_ttf would follow a circle.
-				_ = ttf.AddFallbackFont(slot.font, fonts.embedded[entry.font])
-				if ctx.emojiFonts[entry.font] != nil {
-					_ = ttf.AddFallbackFont(slot.font, ctx.emojiFonts[entry.font])
-				}
-				slot.standInWidth = standInWidth(ctx, slot.font, ctx.emojiFonts[entry.font])
-			}
+			slot := systemFontAsFirst(ctx, index)
 			entry.standInWidth = slot.standInWidth
 			font = slot.font
 			script = marked.tag
@@ -229,6 +232,34 @@ systemFontLead :: proc(ctx: ^Context, entry: ^TextEntry, marked: MarkedScript) {
 	}
 	entry.leadFont = font
 	entry.script = script
+	entry.rightFont = font
+	if card(right) == 1 {
+		for index in right {
+			slot := systemFontAsFirst(ctx, index)
+			// All of a text has the same stand-ins, or none.
+			if slot.standInWidth == entry.standInWidth {
+				entry.rightFont = slot.font
+			}
+		}
+	}
+	entry.rightRise = f32(ttf.GetFontAscent(font) - ttf.GetFontAscent(entry.rightFont))
+}
+
+// A font of the system with the embedded ones behind it.
+@(private = "file")
+systemFontAsFirst :: proc(ctx: ^Context, index: int) -> ^SystemFont {
+	slot := &ctx.systemFonts.fonts[index]
+	if !slot.leads {
+		slot.leads = true
+		emoji := ctx.emojiFonts[slot.fontID]
+		// The ones that have no fallbacks themselves: SDL3_ttf would follow a circle.
+		_ = ttf.AddFallbackFont(slot.font, ctx.systemFonts.embedded[slot.fontID])
+		if emoji != nil {
+			_ = ttf.AddFallbackFont(slot.font, emoji)
+		}
+		slot.standInWidth = standInWidth(ctx, slot.font, emoji)
+	}
+	return slot
 }
 
 @(private = "file")

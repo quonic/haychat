@@ -73,6 +73,7 @@ FontsTest_init :: proc(
 	}
 	append(&characters, '©', '…')
 	append(&characters, ..more)
+	slice.sort(characters[:])
 	if letters != nil {
 		test.embedded = slice.clone(letters)
 	} else {
