@@ -357,6 +357,9 @@ DatabaseSignInDevice :: struct {
 	signIn:  SignInDevice, // Accepted with an account; listNames owned
 	lists:   [dynamic][]u8, // Removed and TooMany: the account's newest lists, owned
 	changed: DatabaseDevicesChange, // what the lists that the session brought changed
+	// Accepted with an account: ServerAuthSuccess.historyId (protocol 53), read here because this
+	// is the one statement that every sign-in runs, a sign-up too.
+	historyId: HistoryID,
 }
 
 // An account's devices after a list was stored: all of them, and the newest lists. The router ends

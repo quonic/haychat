@@ -34,11 +34,11 @@ Options also accept the `--name=NAME` form.
 A profile directory is a stable identity. Its Ed25519 identity key is created on first use, and
 the server's account belongs to that key. Reuse the directory to come back as the same user; use
 a new directory and a new name for a new user. Reusing a directory with a different `--name`
-renames that user's account (same user ID), and other connected clients get a `presence`
-event with the new name. Two clients with the same name and different directories cannot both
-log in (`user identity is unavailable`), and neither can a rename to a name another account
-holds. Give every
-scripted run unique names, for example by appending a timestamp.
+renames that user's account (same user ID) if the profile has signed in there before, and other
+connected clients get a `presence` event with the new name. Two clients with the same name and
+different directories cannot both log in (`user identity is unavailable`), and neither can a rename
+to a name another account holds. Give every scripted run unique names, for example by appending a
+timestamp.
 
 `--server` makes the profile hold exactly that one server. An existing entry for the same
 address keeps its pinned server key; a different address replaces the entry and its pin.
@@ -220,7 +220,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `direct_queue` | `{"event":"direct_queue","serverID":1,"peerUserID":4,"state":"sent","count":1,"files":0,"reason":""}` (messages `dm` queued for a key went out encrypted; `state` `refused` when they went back into the draft, with the reason; `files` (#136) is how many files the messages carry together) |
 | `user_list` | `{"event":"user_list","serverID":1,"users":[{"id":3,"nickname":"alice","isOnline":true,"identityPublicKey":"3bac...","hasEncryptionKey":true,"keyState":"unverified","isAdmin":false,"isBanned":false,"roleIds":[4],"isRestricted":false}]}` (`roleIds`: every role the account holds, `admin` included; `keyState` as before the list was applied; see [Encryption Keys](#encryption-keys)) |
 | `user_updated` | `{"event":"user_updated","serverID":1,"user":{"id":4,"nickname":"bob","isOnline":true,"identityPublicKey":"d14b...","hasEncryptionKey":true,"keyState":"verified","isAdmin":true,"isBanned":false,"roleIds":[1],"isRestricted":false}}` (an admin changed an account's role, roles, ban, or name; the full directory entry) |
-| `user_keys` | `{"event":"user_keys","serverID":1,"userID":4,"nickname":"bob","keyState":"unverified","canEncrypt":true,"verified":false,"hasPin":true,"identityPublicKey":"d14b...","encryptionPublicKey":"8a6d...","createdAt":1731600000,"kemAlgorithm":"ml-kem-768","kemKeyLoaded":true,"safetyNumber":"68114 90353 ...","notice":"","message":""}` (what the client concluded about an account's key after a `ServerUserKeys` or `ServerUserKeyChanged`; see [Encryption Keys](#encryption-keys)) |
+| `user_keys` | `{"event":"user_keys","serverID":1,"userID":4,"nickname":"bob","keyState":"unverified","canEncrypt":true,"verified":false,"hasPin":true,"identityPublicKey":"d14b...","encryptionPublicKey":"8a6d...","createdAt":1731600000,"kemAlgorithm":"ml-kem-768","kemKeyLoaded":true,"safetyNumber":"68114 90353 ...","message":""}` (what the client concluded about an account's key after a `ServerUserKeys` or `ServerUserKeyChanged`; see [Encryption Keys](#encryption-keys)) |
 | `user_key_digests` | `{"event":"user_key_digests","serverID":1,"matched":[4,7],"fetching":[9],"missing":[],"outdated":[12]}` (protocol 43: one answer to the digest requests a sign-in sends for its pinned accounts, 64 per request, after it was applied: the accounts whose digest matched the pin, those whose bundle is being fetched because it did not, and those with no bundle or only a version 1 bundle, which are in `fetching` too when the account keeps `key_changed` or `invalid_key`; no event without pins; see [Encryption Keys](#encryption-keys)) |
 | `account_updated` | `{"event":"account_updated","serverID":1,"isAdmin":true,"nickname":"bob","nicknameLocked":false,"permissions":["manage-rooms"],"isRestricted":false}` (an admin changed this account's role, name or, protocol 23, its permissions through its roles, while it is connected) |
 | `admin_result` | `{"event":"admin_result","serverID":1,"action":"role","userID":4,"message":"bob is an admin","roleID":0,"inviteID":0,"requestID":0}` (your admin request succeeded; `action` is `role`, `rename`, `kick`, or `ban`, an unban included, or `role-save`, `role-delete`, `role-assign` or (protocol 47) `role-move`, whose `roleID` names the role, or (protocol 25) `invite-revoke` (`inviteID`), `registration-mode`, `registration-decide` (`requestID`) or `restricted`; protocol 32: a `ban` that could not change some encrypted rooms ends with `"failedRoomIDs":[ROOM_ID,…]`, left out when there are none; protocol 35: `room-log-truncate` ends with `"roomID":ROOM_ID`, which every other action leaves out) |
@@ -231,7 +231,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `role_updated` | `{"event":"role_updated","serverID":1,"role":{"id":5,"name":"hosts","permissions":["manage-rooms"],"builtin":false,"position":1}}` (an admin created or edited a role; to every session) |
 | `room_permissions` | `{"event":"room_permissions","serverID":1,"roomID":4,"everyone":["speak"],"roles":[{"roleID":5,"permissions":["send"]}],"accessRoleIDs":[],"myPermissions":["send","speak","manage-members","edit-room"]}` (protocol 24: the answer to `room-permissions` and `room-permissions-set`; `accessRoleIDs` are a Roles room's access roles) |
 | `role_deleted` | `{"event":"role_deleted","serverID":1,"roleID":5}` (an admin deleted a role; its holders no longer hold it, and the client drops it from their `roleIds`) |
-| `session_ended` | `{"event":"session_ended","serverID":1,"kind":"kicked","message":"You were removed from this server (reason: calm down). Press Retry to connect again.","reason":"calm down","retryable":false}` (this account was kicked or banned; the connection stays stopped until `reconnect`) |
+| `session_ended` | `{"event":"session_ended","serverID":1,"kind":"kicked","message":"You were removed from this server (reason: calm down). Press Retry to connect again.","reason":"calm down","retryable":false}` (this account was kicked or banned, or (protocol 50) `device_refused`: the server ended the session because this device may no longer use the account; the connection stays stopped until `reconnect`) |
 | `conversations` | `{"event":"conversations","serverID":1,"conversations":[{"peerUserID":4,"peerNickname":"bob","lastMessageID":7,"lastSenderID":3,"lastTimestamp":"...","encrypted":true,"signed":true,"decryptError":"","protection":"encrypted","conversationEncrypted":true,"lastContent":"hi","lastReadMessageId":0,"unreadCount":0}]}` (`lastContent` is the opened preview, the next four fields describe the newest message as in `direct_message`, and `conversationEncrypted` is the key store's no-downgrade flag) |
 | `presence` | `{"event":"presence","serverID":1,"userID":4,"nickname":"bob","isOnline":true}` |
 | `read_marker` | `{"event":"read_marker","serverID":1,"kind":"room","conversationID":1,"lastReadMessageId":12,"unreadCount":0}` (`kind` is `room` or `dm`; for `dm`, `conversationID` is the peer's user ID) |
@@ -277,9 +277,10 @@ the role. The server checks the role again for every admin request, so a stale `
 earns a `protocol_error "Admin permission required"`.
 
 `session_ended` means the server is about to drop this session because an admin kicked or
-banned the account. The client does not reconnect by itself afterwards (`status` reports
-`failed`); `reconnect` tries again, which a kick allows and a ban refuses with `connect_failed`
-`failure` `Banned`.
+banned the account, or because this device may no longer use it (`kind` `device_refused`,
+protocol 50). The client does not reconnect by itself afterwards (`status` reports `failed`);
+`reconnect` tries again, which a kick allows and a ban refuses with `connect_failed` `failure`
+`Banned`.
 
 ## Voice
 
@@ -774,14 +775,16 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   false until `verify` or `trust-key`), `not_provided` (pinned, but the server has no key for
   it now), `invalid_key` (the server sent a key whose signature does not verify, or one older
   than the pin; the pin stays; neither this nor `key_changed` is replaced by the server saying it
-  has no key), `outdated` (protocol 43, #260: the server has only a version 1
-  bundle, for an account without a pin or with a version 1 pin; one whose pin has an ML-KEM key
-  reads `not_provided`).
+  has no key), `awaiting_device_list` (protocol 50: a device of the account named a device list
+  that the server has not sent; `canEncrypt` false until it is here), `outdated` (protocol 43,
+  #260: the server has only a version 1 bundle, for an account without a pin or with a version 1
+  pin; one whose pin has an ML-KEM key reads `not_provided`).
 - **`user_keys` fields.** `identityPublicKey` and `encryptionPublicKey` are the **pinned** keys
   in hex (empty without a pin), never the server's. `safetyNumber` is the number to compare (12
-  groups of 5 digits, the same on both sides; in `key_changed` it is the new key's). `notice` is
-  `set_up_again` after a newer encryption key under the same identity key (the pin was updated
-  and is no longer verified). `message` is the sentence the GUI shows, empty when all is well.
+  groups of 5 digits, the same on both sides; in `key_changed` it is the new key's). A newer
+  encryption key under the same identity key only changes `encryptionPublicKey` and `createdAt`: the
+  account stays `verified` (protocol 50; before, a field `notice` said `set_up_again`). `message` is
+  the sentence the GUI shows, empty when all is well.
   `kemAlgorithm` (protocol 39) is `ml-kem-768` for a pin made from a version 2 bundle, empty for
   a version 1 pin or none; `kemKeyLoaded` says whether that ML-KEM key is in memory (the key
   store keeps only its SHA-256, so it is false after a restart until the account is fetched).
@@ -915,22 +918,21 @@ admin) and bob verify each other and exchange encrypted messages, in a conversat
 encrypted room; alice exports (a short passphrase and a path inside the profile are refused), adds
 carol to the room so its log moves on, and quits for good. A new profile refuses the backup
 under a wrong passphrase, unchanged, then restores it: it is the same account with a device ID of
-its own and the server's key already pinned, bob is verified without a notice, the room's log
-verifies at the newer version, and the old messages open. bob's client, running all the time,
-reports alice verified without a notice, and messages open both ways. Then the account makes a
-new encryption key, and restoring the backup from before it gives bob the "set up encryption
-again" notice, not a refused key, and messages open both ways again. No client may print a
-passphrase or a private key.
+its own and the server's key already pinned, bob is verified, the room's log verifies at the newer
+version, and the old messages open. bob's client, running all the time, reports alice verified with
+the same key, and messages open both ways. Then the account makes a new encryption key, and the
+backup from before it is restored: bob's client takes both keys, alice stays verified, and messages
+open both ways again. No client may print a passphrase or a private key.
 
 A backup holds only the digests of the contacts' ML-KEM keys, and a restore signs the account's
 bundle again, so the proof also follows the key digests (protocol 43). After the restore bob's
 digest matches (`user_key_digests`) and bob's bundle is not fetched until the restored client's
 first message, in the encrypted room, needs it. carol, who was away and whose client pinned the
 bundle signed by the old computer, fetches the new one once, because the account's digest covers
-when the keys were signed (protocol 50). There is no notice, carol's first direct message goes out,
-and carol's next sign-in finds the digest to match. The restored profile's first direct message after a restart does too. The
-restored older key has another digest than the one carol pinned in between: carol, away for that
-restore too, fetches it at sign-in, gets the notice and writes to it.
+when the keys were signed (protocol 50). Carol's first direct message goes out, and carol's next
+sign-in finds the digest to match. The restored profile's first direct message after a restart
+does too. The restored older key has another digest than the one carol pinned in between: carol,
+away for that restore too, fetches it at sign-in and writes to it.
 
 ### Message Cache
 
@@ -2405,16 +2407,15 @@ what was just read; **Delete messages from this device…** is cancelled once an
 page says that nothing is kept, and the message is still on screen. **Only add…** then brings the
 messages back from the backup, and the profile has cache files again, like alice's own. Neither
 window may print the passphrase, and no import may leave a directory behind.
-The three windows (step 19 opens the last) take screenshots on the way (`01-…` to `97-…`, with
-some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
-`58b-history-long.bmp`). The script reads
-their names from the `screenshot` lines of the GUI scripts it generates, deletes any files with
-those names before the window opens, and at the end prints every path and fails naming each one
-that was not written, so a new shot needs no count to update and leftovers from an earlier run
-never count. They stay in `HAYCHAT_UI_SCREENSHOT_DIR` when set and otherwise in a new temporary
-directory, which disappears with the container under `./dev.sh`; set
-`HAYCHAT_DEV_UI_SCREENSHOTS=DIR` to have `./dev.sh live` or `./dev.sh ci` mount a host
-directory for them.
+The four windows (step 21's opens before step 19's) take screenshots on the way (`01-…` to `99-…`,
+with some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
+`58b-history-long.bmp`). The script reads their names from the `screenshot` lines of the GUI scripts
+it generates, deletes any files with those names before the window opens, and at the end prints
+every path and fails naming each one that was not written, so a new shot needs no count to update
+and leftovers from an earlier run never count. They stay in `HAYCHAT_UI_SCREENSHOT_DIR` when set and
+otherwise in a new temporary directory, which disappears with the container under `./dev.sh`; set
+`HAYCHAT_DEV_UI_SCREENSHOTS=DIR` to have `./dev.sh live` or `./dev.sh ci` mount a host directory for
+them.
 Step 18 (#168) needs no server: a plain window (no script, offscreen, with a configuration and
 runtime directory of its own) runs, and a second start on its profile must exit with code 0
 after the window printed that it was asked for; then, with a headless client on the profile, a
@@ -2442,6 +2443,9 @@ carol,
 without the role again, reports bob's remaining message from its menu: the dialog shows the text
 and who gets it, answers that the report was filed, and alice's headless session must list it
 verified.
+Step 21 (#86) opens a window of heidi's, whose account SQL renamed without the lock: Server
+settings → Profile must say "This server has you as …", and **Use "…"** below it signs in again
+with the name set in the client, which SQL must then find.
 `dev/ui-smoke.sh 127.0.0.1:12345` also runs on the host against any server.
 
 ### Pictures in the Window
