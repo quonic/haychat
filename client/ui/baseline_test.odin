@@ -74,7 +74,7 @@ layLineOtherwise :: proc(text: ^ttf.Text) {
 	if data.num_clusters == 0 {
 		return
 	}
-	above := data.clusters[0].rect.y
+	above := i32(lineAbove(text))
 	first := ttf.GetFontAscent(data.font)
 	top, bottom: i32 = 0, ttf.GetFontHeight(data.font)
 	letters := data.ops[:data.num_ops]
@@ -303,6 +303,15 @@ testLabelsHaveRoomForTheirLetters :: proc(t: ^testing.T) {
 	line := lineHeight(ctx)
 	row := Rect{0, 40, 200, line}
 	higher := Rect{0, 20, 200, line + 40}
+	ctx.theme.fontSize = 15
+	rooms := [?][2]f32{{1, 2}, {1.25, 3}, {1.5, 3}, {2, 4}}
+	for pair in rooms {
+		testing.expect(t, setScale(ctx, 3) && setScale(ctx, pair[0]), "expected this size")
+		// Fewer cut off letters of Telugu, Kannada and Burmese, more touch the rows around it.
+		testing.expect_value(t, labelRoom(lineHeight(ctx)), pair[1])
+	}
+	line = lineHeight(ctx)
+	row, higher = Rect{0, 40, 400, line}, Rect{0, 20, 400, line + 40}
 	TALL :: "\u1ec2 \u1eac" // Vietnamese letters with two marks
 	testing.expect(t, textSize(textGet(ctx, 0, .Regular, TALL)).y > line, "expected more room")
 	testing.expect_value(t, rowsOf(&test, TALL, row), rowsOf(&test, TALL, higher))
@@ -311,14 +320,94 @@ testLabelsHaveRoomForTheirLetters :: proc(t: ^testing.T) {
 	letters := testfont.build({'e'}, 500, allocator = context.temp_allocator, foot = 1500)
 	FontsTest_init(&test, enable = false, letters = letters)
 	line = lineHeight(ctx)
-	row.h = line
-	ink := 0
-	for count, y in rowsOf(&test, "e", row) {
-		isNear := f32(y) >= row.y - line / 8 - 1 && f32(y) <= row.y + row.h + line / 8
-		testing.expectf(t, isNear || count == 0, "ink at %d, the row begins at %v", y, row.y)
-		ink += count
+	room := labelRoom(line)
+	testing.expect_value(t, room, 2)
+	for y in ([?]f32{40, 40.25, 40.5, 40.75}) {
+		rows := rowsOf(&test, "e", {0, y, 200, line})
+		first, last := -1, -1
+		for count, at in rows {
+			first = count > 0 && first < 0 ? at : first
+			last = count > 0 ? at + 1 : last
+		}
+		testing.expectf(t, f32(first) - (y - room) < 1, "from %d, the row is at %v", first, y)
+		testing.expectf(t, y + line + room - f32(last) < 1, "to %d, the row is at %v", last, y)
+		isNear := f32(first) >= y - room && f32(last) <= y + line + room
+		testing.expectf(t, isNear, "ink from %d to %d, the row begins at %v", first, last, y)
 	}
-	testing.expect(t, ink > 0, "expected a letter")
+}
+
+// A first character that does not show has no place, and so says nothing of where its line is.
+@(test)
+testAFirstCharacterMayNotShow :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	HIDDEN :: "\u200b\u200d"
+	for ascent in ([?]int{0, 600}) { // 0: Inter, with letters that have marks above the line
+		test: FontsTest
+		if ascent == 0 {
+			FontsTest_init(&test, letters = INTER)
+		} else {
+			Baseline_init(&test, ascent)
+		}
+		defer FontsTest_destroy(&test)
+		texts := [?]string{"\u1ec2gjp ש", "\u1ec2gjp \u4e00", "a\u4e00", "ש\u4e00", "न\u4e00"}
+		FontsTest_settle(&test, ..texts[:])
+		for str in texts {
+			hidden := strings.concatenate({HIDDEN, str}, context.temp_allocator)
+			plain := FontsTest_frameWrapped(&test, str, 0)
+			before := FontsTest_pixels(&test, 0, 0, 200, 80)
+			text := FontsTest_frameWrapped(&test, hidden, 0)
+			after := FontsTest_pixels(&test, 0, 0, 200, 80)
+			testing.expect_value(t, text.entry.layout.top, plain.entry.layout.top)
+			testing.expect_value(t, textSize(text), textSize(plain))
+			testing.expectf(t, slice.equal(before, after), "%d, %q: another picture", ascent, str)
+		}
+	}
+}
+
+// With a font whose lines are much lower than the embedded one's, and letters that are higher than
+// both: carets and clicks go by the embedded one's all the same, also where no letter is.
+@(test)
+testCaretsAreAsHighAsTheLine :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	Baseline_init(&test, 500)
+	defer FontsTest_destroy(&test)
+	ctx := &test.ctx
+	LOW :: "\u0d2e"
+	texts := [?]string{LOW + "\n", LOW + "\n" + LOW, LOW + " \u061f", "\u200e\u034fa" + LOW}
+	FontsTest_settle(&test, ..texts[:])
+	line := lineHeight(ctx)
+	for str, index in texts {
+		text := FontsTest_frameWrapped(&test, str, 0)
+		testing.expect_value(t, text.entry.bothWays, index == 2)
+		isLed := text.entry.leadFont != ctx.fonts[.Regular]
+		testing.expectf(t, isLed, "%q: expected its script's font first", str)
+		testing.expect(t, f32(ttf.GetFontHeight(text.entry.leadFont)) < line / 2, "expected it low")
+		for offset := 0; offset <= len(str); offset = nextGraphemeBoundary(str, offset) {
+			testing.expect_value(t, caretRect(ctx, text, offset).h, line)
+			if offset == len(str) {
+				break
+			}
+		}
+	}
+	// The first two do not show, and one of them has an empty box in the corner that no click hits.
+	text := FontsTest_frameWrapped(&test, texts[3], 0)
+	at := caretRect(ctx, text, len(texts[3]))
+	hit := textOffsetAtPoint(ctx, text, {at.x - 2, at.h / 2})
+	testing.expect_value(t, hit, len(texts[3]))
+}
+
+// Where the system's font has the room above its letters that the embedded one has, both kinds of
+// SDL3_ttf do the same, and it says nothing about which one this is.
+@(test)
+testEqualFontsTellNothing :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	Baseline_init(&test, 800)
+	defer FontsTest_destroy(&test)
+	FontsTest_settle(&test, "a\u4e00")
+	testing.expect(t, test.ctx.systemFonts.fonts[0].font != nil, "expected a font of the system")
+	testing.expect(t, !test.ctx.systemFonts.ownAscents, "expected no answer")
 }
 
 // SDL3_ttf lays the lines it keeps out again when one of their fonts gets a fallback, as the font

@@ -37,15 +37,25 @@ label :: proc(
 	drawSingleLine(ctx, r, x, text, color, font)
 }
 
-// Letters of some scripts reach out of a line at its top or bottom, and r is often no higher than
-// that: they may leave it by so much. A name with many marks on one letter does not get further,
-// over the lines above and below it.
+// Letters of some scripts reach out of a line at its top or bottom, and a label's row is often no
+// higher than that. This is by how many pixels they may leave it: about an eighth of a line, 2, 3,
+// 3 and 4 at 100, 125, 150 and 200 %, which is what Telugu, Kannada and Burmese need. A name with
+// many marks on one letter gets no further over the names above and below it.
+@(private)
+labelRoom :: proc(line: f32) -> f32 {
+	return math.floor((line + 1) / 8)
+}
+
 @(private = "file")
 drawSingleLine :: proc(ctx: ^Context, r: Rect, x: f32, text: Text, color: Color, font: FontID) {
 	line := lineHeight(ctx, font)
 	height := max(textSize(text).y, line)
-	out := clamp((height - r.h) / 2, 0, line / 8)
-	pushClip(ctx, {r.x, r.y - out, r.w, r.h + 2 * out})
+	top, bottom := r.y, r.y + r.h
+	if room := min(math.ceil((height - r.h) / 2), labelRoom(line)); room > 0 {
+		// Whole pixels: a clip rounds to more (applyClip).
+		top, bottom = math.ceil(top - room), math.floor(bottom + room)
+	}
+	pushClip(ctx, {r.x, top, r.w, bottom - top})
 	drawText(ctx, text, {x, r.y + (r.h - height) / 2}, color)
 	popClip(ctx)
 }

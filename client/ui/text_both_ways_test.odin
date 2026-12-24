@@ -1020,6 +1020,41 @@ testCutWordsFitTheirLines :: proc(t: ^testing.T) {
 	}
 }
 
+// A letter alone on a line may reach further down than any in the whole word: the text is as high
+// as it is drawn, but only at a width that cuts the word there.
+@(test)
+testCutLettersHaveRoomBelow :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	forms := [?]rune{'ب', '\ufe8f', '\ufe90', '\ufe91', '\ufe92'} // The second one: alone
+	letters := testfont.build(
+		forms[:],
+		1500,
+		allocator = context.temp_allocator,
+		ascent = 600, // Less than the letters are high
+		foot = 600,
+		deep = forms[1:2],
+	)
+	test: FontsTest
+	FontsTest_init(&test, enable = false, letters = letters)
+	defer FontsTest_destroy(&test)
+	heights: [4]f32
+	for wrapW, index in ([?]f32{0, 90, 60, 0}) { // Room for three letters of four, and for two
+		text := FontsTest_frameWrapped(&test, "بببب", wrapW)
+		pieces := textPieces(&test.ctx, text.entry)
+		lines := int(pieces[len(pieces) - 1].line) + 1
+		testing.expect_value(t, lines, wrapW > 0 ? 2 : 1)
+		last := 0
+		for pixel, at in FontsTest_pixels(&test, 0, 0, 200, 100) {
+			last = pixel.r > 128 ? at / 200 + 1 : last
+		}
+		heights[index] = textSize(text).y - f32(lines - 1) * text.entry.layout.lineSkip
+		testing.expectf(t, f32(last) <= textSize(text).y, "%d of %v", last, textSize(text).y)
+	}
+	testing.expect_value(t, heights[2], heights[0])
+	testing.expect_value(t, heights[3], heights[0])
+	testing.expect(t, heights[1] > heights[0], "expected more room below")
+}
+
 @(private = "file")
 expectWholeWidth :: proc(
 	t: ^testing.T,

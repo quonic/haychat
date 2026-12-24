@@ -12,7 +12,7 @@ UNITS_PER_EM :: 1000
 
 // characters in rising order; those in narrow are only a sixth as wide as the others. In
 // UNITS_PER_EM: advance, by which one test's fonts are told apart, ascent, from the top of a line
-// to its baseline, and foot, how far below that the boxes end.
+// to its baseline, and foot, how far below that the boxes end, all of them or only those in deep.
 build :: proc(
 	characters: []rune,
 	advance: int,
@@ -21,6 +21,7 @@ build :: proc(
 	narrow: []rune = nil,
 	ascent := 800,
 	foot := 0,
+	deep: []rune = nil,
 ) -> []u8 {
 	context.allocator = context.temp_allocator
 	assert(slice.is_sorted(characters), "a font's characters go up")
@@ -37,6 +38,8 @@ build :: proc(
 			put32(&loca, len(glyf)) // HarfBuzz draws it for characters that are not to be seen.
 			continue
 		}
+		isDeep := deep == nil || glyph > 0 && slice.contains(deep, characters[glyph - 1])
+		foot := isDeep ? foot : 0
 		put16(&glyf, 1) // One contour in this box:
 		for bound in ([4]int{100, -foot, width - 100, 700}) {
 			put16(&glyf, bound)
@@ -120,8 +123,15 @@ build :: proc(
 }
 
 // Writes such a font to a file.
-write :: proc(path: string, characters: []rune, advance: int, bold := false, foot := 0) {
-	font := build(characters, advance, bold, context.temp_allocator, foot = foot)
+write :: proc(
+	path: string,
+	characters: []rune,
+	advance: int,
+	bold := false,
+	ascent := 800,
+	foot := 0,
+) {
+	font := build(characters, advance, bold, context.temp_allocator, ascent = ascent, foot = foot)
 	assert(os.write_entire_file(path, font) == nil, "expected the test's font written")
 }
 

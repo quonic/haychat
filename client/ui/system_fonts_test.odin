@@ -43,6 +43,10 @@ TEST_FIRST_CHAR :: '\u4e00'
 // This one reaches below the line.
 @(private)
 TEST_DEEP_CHAR :: '\u5e95'
+// A letter of Malayalam, whose script has marks. Its font has Arabic's question mark too, and its
+// lines are only 6 pixels high.
+@(private)
+TEST_LOW_CHAR :: '\u0d2e'
 @(private = "file")
 TEST_FIRST_ADVANCE :: 1000
 
@@ -114,7 +118,8 @@ FontsTest_destroy :: proc(test: ^FontsTest) {
 	free_all(context.temp_allocator)
 }
 
-// A font for each Chinese character, one for Devanagari and an "a", one for Thai, one for Bengali
+// A font for each Chinese character, one for Devanagari and an "a", one for Thai, one for Lao, one
+// for Malayalam with little room above its letters, one for Bengali
 // and Tamil together, one for Telugu and the emoji of emoji_sequences.odin, one for a Hebrew letter
 // and its point, and none for Georgian.
 @(private = "file")
@@ -131,12 +136,17 @@ fontsTestFind :: proc(
 	sync.atomic_add(&test.asked, 1)
 	characters := []rune{char}
 	advance := fontsTestAdvance(char) + (bold ? 500 : 0)
-	foot := 0
+	ascent, foot := 800, 0
 	switch char {
 	case 'न', 'म', 'े':
 		characters = {'a', 'न', 'म', 'े'}
 	case 'ก', 'า', '\u0e33', '\u0e4d': // The last two: a vowel, and the mark that is a part of it
 		characters = {'ก', '\u0e32', '\u0e33', '\u0e4d'}
+	case 'ກ', '\u0eb2', '\u0eb3', '\u0ecd':
+		characters = {'ກ', '\u0eb2', '\u0eb3', '\u0ecd'}
+	case '\u061f', TEST_LOW_CHAR:
+		characters = {'\u061f', TEST_LOW_CHAR}
+		ascent = 100
 	case 'ক', 'க':
 		characters = {'ক', 'க'}
 	case 'త':
@@ -150,7 +160,7 @@ fontsTestFind :: proc(
 	}
 	name := fmt.tprintf("%s/%x-%v.ttf", test.directory, int(characters[len(characters) - 1]), bold)
 	if !os.exists(name) {
-		testfont.write(name, characters, advance, bold, foot)
+		testfont.write(name, characters, advance, bold, ascent, foot)
 	}
 	return {path = name}, true
 }
@@ -494,8 +504,8 @@ testTheLastLetterIsWhole :: proc(t: ^testing.T) {
 		}
 		return
 	}
-	// The vowel of the first one is one character, but has two glyphs.
-	for word in ([?]string{"ก\u0e33", "न\u0947"}) {
+	// The vowels of the first two are one character each, but have two glyphs.
+	for word in ([?]string{"ก\u0e33", "ກ\u0eb3", "न\u0947"}) {
 		last := fmt.tprintf("%s %s", fontsTestText(0, 1), word)
 		FontsTest_settle(&test, last)
 		glyphs := glyphsOf(&test, last)
