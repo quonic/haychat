@@ -270,8 +270,8 @@ table above under the same names, and has nothing that is not a preference:
   `device_id`, `restored_key_stores`, `servers[].use_invite_code`,
   `servers[].video_screen_restore_token`, the server's `id` and fingerprint; and what belongs to
   one computer: `voice_input_device`, `voice_listen_only`, `voice_output_device`,
-  `video_camera_device` and `register_url_handler`; and what protects you, so that no file can weaken it:
-  `remove_photo_details`, `picture_auto_load` and `servers[].picture_rooms[]`; and
+  `video_camera_device` and `register_url_handler`; and what protects you, so that no file can weaken
+  it: `remove_photo_details`, `picture_auto_load` and `servers[].picture_rooms[]`; and
   `servers[].picture_people[]`, which says whom you have written to, with
   `servers[].picture_server_key`. A key that a later version adds stays out until it is put in one of the two lists
   (`client/settings_file.odin`).
