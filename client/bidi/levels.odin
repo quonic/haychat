@@ -58,6 +58,7 @@ resolveLevels :: proc(text: ^Text, base := -1) {
 	// sequences (BD13). All between the two has a higher level, or both are in one run, so the PDI
 	// of an initiator that ends a run always begins a later one.
 	sequence := make([dynamic]i32, 0, len(kept))
+	inSequences := 0
 	for run, number in runs {
 		first := kept[run.start]
 		if text.classes[first] == .PDI && matches[first] != NO_MATCH {
@@ -66,7 +67,9 @@ resolveLevels :: proc(text: ^Text, base := -1) {
 		clear(&sequence)
 		last := number
 		isOpen := false
-		for {
+		// No sequence is longer than all that is kept. If matches ever went round in a circle, this
+		// would end nevertheless, and only the order would be wrong.
+		for len(sequence) < len(kept) {
 			append(&sequence, ..kept[runs[last].start:runs[last].end])
 			end := kept[runs[last].end - 1]
 			if text.classes[end] not_in ISOLATES {
@@ -78,6 +81,7 @@ resolveLevels :: proc(text: ^Text, base := -1) {
 			}
 			last = int(runAt[matches[end]])
 		}
+		inSequences += len(sequence)
 		before, after := text.base, text.base
 		if number > 0 {
 			before = runs[number - 1].level
@@ -91,6 +95,9 @@ resolveLevels :: proc(text: ^Text, base := -1) {
 		resolveBrackets(text^, classes, sequence[:], run.level, start)
 		resolveNeutral(classes, sequence[:], run.level, start, end)
 		raiseLevels(text.levels, classes, sequence[:], run.level)
+	}
+	when ODIN_TEST {
+		assert(inSequences == len(kept), "expected each character in one sequence")
 	}
 
 	level := text.base

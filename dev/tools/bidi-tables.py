@@ -15,6 +15,7 @@ from pathlib import Path
 
 CLASSES = "extracted/DerivedBidiClass.txt"
 BRACKETS = "BidiBrackets.txt"
+CHARACTERS_FILE = "UnicodeData.txt"  # The one that does not name its version
 # The class names in the lines for characters that are not assigned yet are long ones.
 SHORT_NAMES = {
     "Left_To_Right": "L",
@@ -36,8 +37,8 @@ def read(folder, name):
     return text, version[1]
 
 
-def class_ranges(text):
-    """Every range of characters of one class, but for those of L."""
+def classes_of(text):
+    """The class of every character."""
     classes = ["L"] * CHARACTERS
     # First what holds for characters without a line of their own; later lines are for less.
     for first, last, name in re.findall(r"^# @missing: (\w+)\.\.(\w+); (\w+)", text, re.M):
@@ -46,12 +47,31 @@ def class_ranges(text):
     for first, last, name in re.findall(r"^(\w+)(?:\.\.(\w+))?\s*; (\w+)", text, re.M):
         for char in range(int(first, 16), int(last or first, 16) + 1):
             classes[char] = name
+    return classes
+
+
+def ranges(values):
+    """The first and last character of every range with one value, and the value."""
     start = 0
     for char in range(1, CHARACTERS + 1):
-        if char == CHARACTERS or classes[char] != classes[start]:
-            if classes[start] != "L":
-                yield f"{{{start:#x}, {char - 1:#x}, .{classes[start]}}},"
+        if char == CHARACTERS or values[char] != values[start]:
+            yield start, char - 1, values[start]
             start = char
+
+
+def shown_right_to_left(classes, text):
+    """Whether a reader can see each character as one from right to left: not one that is not
+    assigned, nor a format character (Cf), most of which show nothing."""
+    shown = [False] * CHARACTERS
+    first = 0
+    for line in text.splitlines():
+        code, name, category = line.split(";")[:3]
+        char = int(code, 16)
+        if not name.endswith(", Last>"):  # The line before it says where such a range begins.
+            first = char
+        for each in range(first, char + 1):
+            shown[each] = category != "Cf" and classes[each] in ("R", "AL", "AN")
+    return shown
 
 
 def same_characters(text):
@@ -88,24 +108,39 @@ def table(name, element, rows):
 
 def main():
     folder = Path(sys.argv[1] if len(sys.argv) > 1 else "/usr/share/unicode/ucd")
-    classes, version = read(folder, CLASSES)
+    class_text, version = read(folder, CLASSES)
     pairs, pairs_version = read(folder, BRACKETS)
     if version != pairs_version:
         sys.exit(f"{CLASSES} is of Unicode {version}, {BRACKETS} of {pairs_version}")
-    same = same_characters((folder / "UnicodeData.txt").read_text(encoding="utf-8"))
+    characters = (folder / CHARACTERS_FILE).read_text(encoding="utf-8")
+    same = same_characters(characters)
+    classes = classes_of(class_text)
+    class_rows = [
+        f"{{{first:#x}, {last:#x}, .{name}}},"
+        for first, last, name in ranges(classes)
+        if name != "L"
+    ]
+    shown = ranges(shown_right_to_left(classes, characters))
+    shown_rows = [f"{{{first:#x}, {last:#x}}}," for first, last, is_shown in shown if is_shown]
     rows = [row for _, row in sorted(brackets(pairs, same))]
     lines = [
         "package bidi",
         "",
-        f"// Made by dev/tools/bidi-tables.py from {CLASSES} and",
-        f"// {BRACKETS} of the Unicode Character Database; not to be changed by hand.",
+        f"// Made by dev/tools/bidi-tables.py from {CLASSES},",
+        f"// {CHARACTERS_FILE} and {BRACKETS} of the Unicode Character Database; not to be changed",
+        "// by hand.",
         "",
         "// The version of these files. Every version of Unicode has new characters in them.",
         f'UNICODE_VERSION :: "{version}"',
         "",
         "// The characters of every class but L, which all others have.",
         "@(private, rodata)",
-        *table("CLASS_RANGES", "ClassRange", class_ranges(classes)),
+        *table("CLASS_RANGES", "ClassRange", class_rows),
+        "",
+        "// Those of R, AL and AN that a reader can see: neither what is not assigned nor a format",
+        "// character (Cf), most of which show nothing.",
+        "@(private, rodata)",
+        *table("SHOWN_RIGHT_TO_LEFT", "[2]rune", shown_rows),
         "",
         "// By their characters",
         "@(private, rodata)",
