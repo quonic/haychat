@@ -33,6 +33,10 @@ set -euo pipefail
 #                trip that drops 1 % and 5 %, once while it watches and once from before it
 #                opens the screen. It needs a server with a HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION
 #                of 25000 or more and packets to match, as --measure starts it
+#   7. detail:   a 3840x2160 screen at 50 Mbit/s, whose first keyframe would be larger than a
+#                video frame may be (#351), at 30 and 60 fps in a plaintext room and at 30 fps
+#                in an encrypted one: the time to the viewer's first picture, frames sent, too
+#                large and encoded again, and the encode times. The same server limits as 6
 #
 # CPU comes from /proc/PID/task/*/stat, grouped by thread name (common.setThreadName; libvpx
 # names its own workers vpx_enc_worker and vpx_tile_worker, counted with the encode and the
@@ -46,8 +50,8 @@ set -euo pipefail
 # and passes the server's PID; it never runs in CI. It changes the server's video settings and
 # restores them, also after a failure. The raw samples stay in HAYCHAT_VIDEO_MEASURE_KEEP (a
 # directory) when it is set; HAYCHAT_VIDEO_MEASURE_SECONDS sets the measuring windows (20) and
-# HAYCHAT_VIDEO_MEASURE_STAGES the stages to run ("1 2 3 4 5 6"; without 1, CPU is not relative to
-# idle).
+# HAYCHAT_VIDEO_MEASURE_STAGES the stages to run ("1 2 3 4 5 6 7"; without 1, CPU is not relative
+# to idle).
 #
 # Usage: dev/video-measure.sh [HOST:PORT]   (default 127.0.0.1:12345)
 
@@ -57,7 +61,7 @@ server_pid=${HAYCHAT_MEASURE_SERVER_PID:-}
 window_secs=${HAYCHAT_VIDEO_MEASURE_SECONDS:-20}
 relay_viewers=${HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS:-12}
 delays=${HAYCHAT_VIDEO_MEASURE_DELAYS-50 100}
-stages=" ${HAYCHAT_VIDEO_MEASURE_STAGES:-1 2 3 4 5 6} "
+stages=" ${HAYCHAT_VIDEO_MEASURE_STAGES:-1 2 3 4 5 6 7} "
 keep_dir=${HAYCHAT_VIDEO_MEASURE_KEEP:-}
 command_timeout_secs=15
 smoke_label=measure
@@ -344,6 +348,35 @@ bitrate_run() {
 	"${report[@]}" bitrate "$samples" "$label" "$kind" "$file"
 }
 
+# detail_run LABEL FPS: A shares a 3840x2160 screen at FPS and 50 Mbit/s, and B watches it from the
+# start for the window.
+detail_run() {
+	local label=$1 fps=$2 file deadline
+	file="$samples/detail-$(printf '%s' "$label" | tr -c 'a-zA-Z0-9' '-').samples"
+	: >"$file"
+	set_settings "$(settings_command "$initial_settings" | sed -E \
+		-e 's/(^| )screen-kbps=[0-9]+/\1screen-kbps=50000/' \
+		-e 's/(^| )screen-width=[0-9]+/\1screen-width=3840/' \
+		-e 's/(^| )screen-height=[0-9]+/\1screen-height=2160/' \
+		-e "s/(^| )screen-fps=[0-9]+/\1screen-fps=$fps/")"
+	start_stream screen "synthetic:screen:3840x2160@$fps"
+	# An unwatched screen is paused, so the first keyframe comes now.
+	printf '%s start {}\n' "$(now_ms)" >>"$file"
+	watch screen b
+	deadline=$((SECONDS + window_secs))
+	while ((SECONDS < deadline)); do
+		quiet b video-stats
+		printf '%s viewer %s\n' "$(now_ms)" "$last_result" >>"$file"
+		quiet a video-stats
+		printf '%s sender %s\n' "$(now_ms)" "$last_result" >>"$file"
+		sleep 0.25
+	done
+	"${report[@]}" detail "$samples" "$label" "$file" "${user_id[a]}" screen
+	unwatch screen b
+	stop_stream screen
+	sleep 1
+}
+
 machine() {
 	local model cores memory kernel vpx yuv
 	model=$(grep -m1 'model name' /proc/cpuinfo | sed 's/.*: //')
@@ -531,6 +564,40 @@ if wants_stage 6; then
 		loss_run "the same, opened under loss" screen "$loss" 50 open
 	done
 	stop_stream screen
+	set_settings "$(settings_command "$initial_settings")"
+fi
+
+# ── 7. detail ───────────────────────────────────────────────────────
+if wants_stage 7; then
+	echo "==> [measure] 7. a 3840x2160 screen at 50 Mbit/s (${window_secs} s each)"
+	detail_run "3840x2160@30" 30
+	detail_run "3840x2160@60" 60
+	# A needs B's key to add B to an encrypted room.
+	quiet a user-keys "${user_id[b]}"
+	sleep 2
+	start=$(lines a)
+	quiet a room-create "both,admin-invite,encrypted,managers=none" "detail-$run_tag"
+	created=$(wait_for_match a "^\\{\"event\":\"room_created\",.*\"name\":\"detail-$run_tag\"" \
+		"$start") || fail "A never got room_created"
+	[[ "$created" =~ \"roomID\":([0-9]+) ]] || fail "no roomID in $created"
+	main_room=$room
+	room=${BASH_REMATCH[1]}
+	sleep 2
+	quiet a room-add "$room" "${user_id[b]}"
+	sleep 3
+	for client in a b; do
+		quiet "$client" voice-leave
+	done
+	sleep 1
+	for client in a b; do
+		join "$client"
+	done
+	sleep 2
+	detail_run "3840x2160@30, encrypted room" 30
+	for client in a b; do
+		quiet "$client" voice-leave
+	done
+	room=$main_room
 	set_settings "$(settings_command "$initial_settings")"
 fi
 

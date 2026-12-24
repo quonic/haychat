@@ -1011,7 +1011,8 @@ voice thread, each tick:
   frame that is not there yet, pre-roll included, only when the device's next pull needs it.
   Before, the queue below took the pre-roll at once, so the 60 ms and the 40 ms in the sum below
   were the same time, and 1 to 20 ms were left for late frames (`docs/voice-manual-test.md`,
-  Late Frames).
+  Late Frames). In a long spurt (an open microphone) the added delay is given back, one frame
+  after each 50 s in which it was not needed (the same file, Delay Given Back).
 - The SDL stream adds its own buffering. Keep `GetAudioStreamQueued` around 2 frames
   (40 ms), so the expected end-to-end delay is about: 20 ms frame + about 5 ms encode/tick +
   network + 60 ms jitter + 40 ms output + device buffer ≈ **130–150 ms plus network**. The

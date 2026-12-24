@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "core:strings"
 import "ui"
@@ -68,7 +69,7 @@ State_storageConfirmDelete :: proc(state: ^State) {
 }
 
 // The names of the listed servers with fingerprint (temp-allocated), or what an unlisted one is
-// called.
+// called, for a sentence.
 @(private = "file")
 storageServerName :: proc(state: ^State, fingerprint: string) -> string {
 	names := make([dynamic]string, context.temp_allocator)
@@ -80,7 +81,7 @@ storageServerName :: proc(state: ^State, fingerprint: string) -> string {
 	if len(names) == 0 {
 		return fmt.tprintf("A server that is not in your list (%s…)", fingerprint[:8])
 	}
-	return strings.join(names[:], ", ", context.temp_allocator)
+	return common.namesInText(names[:])
 }
 
 // What removing serverID from the list deletes with it, for its confirmation: "" when nothing is

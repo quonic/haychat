@@ -309,17 +309,40 @@ KeyPin_learnFrom :: proc(pin: ^KeyPin, other: KeyPin) -> (learned: bool) {
 	return learned
 }
 
-// KeyPin_learnFrom for this profile's own later pin of the account on the same server, when an
-// older one takes its place (a restored key backup): the older one also waits for what the later
-// one waits for. So the server cannot use the restore to make this profile forget a removal, or
-// that there is a list which it keeps back. The later one's encryption keys are not taken over.
-KeyPin_catchUp :: proc(pin: ^KeyPin, later: KeyPin) {
-	KeyPin_learnFrom(pin, later)
-	for awaited in later.awaited {
-		if !KeyPin_deviceIsRemoved(pin^, awaited.deviceKey) {
-			KeyPin_awaitLists(pin, awaited.deviceKey, {awaited.name})
+// Takes in all that another pin of the same account on the same server knows, when a key backup is
+// restored over a profile that has pins of its own (keyBackupKeepPins). Nothing that either of them
+// knows is forgotten, so the server cannot go back to an earlier state of the account:
+//
+// - The devices of both. A removal is final and drops the device's keys, also when the server says
+//   nothing of it.
+// - Of each device the keys that were signed later. Of two with the same time this pin's stay.
+// - The lists that the keys name, in full, and the wait for those that either one lacks.
+//
+// The user ID, the mark "verified" and the time stay this pin's.
+KeyPin_catchUp :: proc(pin: ^KeyPin, other: KeyPin) {
+	// Everything before the lists: which of them stay in full depends on the devices that count and
+	// on their keys (KeyPin_holdLists).
+	common.mergeDeviceEntries(&pin.known.devices, other.known.devices[:])
+	for bundle in other.bundles {
+		pinned := KeyPin_bundle(pin, bundle.deviceKey)
+		if pinned == nil {
+			append(&pin.bundles, KeyPinBundle{})
+			pinned = &pin.bundles[len(pin.bundles) - 1]
+		} else if bundle.createdAt <= pinned.createdAt {
+			continue
 		}
+		KeyPinBundle_forgetKEMKey(pinned)
+		pinned^ = bundle
+		pinned.kemKey = nil // the other pin's
 	}
+	KeyPin_holdLists(pin, nil)
+	for list in other.known.lists {
+		common.KnownDeviceLists_learn(&pin.known, list.data)
+	}
+	for awaited in other.awaited {
+		KeyPin_awaitLists(pin, awaited.deviceKey, {awaited.name})
+	}
+	KeyPin_settle(pin)
 }
 
 // Waits for the lists with these names, which deviceKey signed for. Names of known lists are left

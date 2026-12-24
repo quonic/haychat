@@ -207,7 +207,7 @@ State_directMessageSealRefused :: proc(
 			state,
 			fmt.tprintf(
 				DIRECT_SEAL_GIVEN_UP_FORMAT,
-				State_e2eeUserName(state, serverID, sent.peerUserID),
+				common.nameInText(State_e2eeUserName(state, serverID, sent.peerUserID)),
 			),
 		)
 		// The next message is sealed to a key asked for after this refusal.

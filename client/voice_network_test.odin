@@ -403,10 +403,10 @@ testVoiceSendPathSealsFramesTheServerCanOpen :: proc(t: ^testing.T) {
 	link.roomID = 6
 	transport.voice = {engine = engine, roomID = 6, sessionGeneration = 1}
 
-	sync.mutex_lock(&voiceDatagramSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceDatagramSendBridgeTestMutex)
+	testHoldLock(t, &voiceDatagramSendBridgeTestMutex, proc() {
+		voiceDatagramSendBridge = ClientServerTransport_sendVoiceDatagram
+	})
 	voiceDatagramSendBridge = voiceDatagramSendBridgeTestStub
-	defer voiceDatagramSendBridge = ClientServerTransport_sendVoiceDatagram
 	voiceDatagramTestCount = 0
 	voiceDatagramTestReturnValue = true
 

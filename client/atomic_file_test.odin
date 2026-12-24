@@ -122,12 +122,12 @@ testAtomicFileLeftovers :: proc(t: ^testing.T) {
 	assert(writeConfigFile(path, config), "expected the config saved beside them")
 	before := keyBackupTestReadFile(path)
 
-	loaded := keyBackupTestLoadConfig(dir, locked = false)
+	loaded := keyBackupTestLoadConfig(t, dir, locked = false)
 	Config_deinit(&loaded)
 	for leftover in ours {
 		testing.expect(t, os.exists(leftover), "expected another client's file left alone")
 	}
-	loaded = keyBackupTestLoadConfig(dir)
+	loaded = keyBackupTestLoadConfig(t, dir)
 	defer Config_deinit(&loaded)
 	for leftover in ours {
 		testing.expectf(t, !os.exists(leftover), "%s: expected it deleted", leftover)

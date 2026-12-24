@@ -41,16 +41,25 @@ testTypedNamesMustBeClear :: proc(t: ^testing.T) {
 		role := validateAdminRequest({action = .SaveRole, roleName = trimmed})
 		testExpectString(t, role, name[1], "the role name's problem")
 	}
-	_, short := validateDisplayName("李明")
-	testing.expect(t, strings.contains(short, "at least 3 characters"), short)
-	short = validateAdminRequest({action = .Rename, userID = 9, nickname = "李明"})
-	testing.expect(t, strings.contains(short, "at least 3 characters"), short)
+	// Two characters are a name, one is none, however many bytes it has.
+	for name in ([]string{"李明", "Al"}) {
+		_, problem := validateDisplayName(name)
+		testExpectString(t, problem, "", "the problem of a name of two characters")
+		problem = validateAdminRequest({action = .Rename, userID = 9, nickname = name})
+		testExpectString(t, problem, "", "the problem of a rename to two characters")
+	}
+	for name in ([]string{"李", "👩", "A"}) {
+		_, short := validateDisplayName(name)
+		testing.expect(t, strings.contains(short, "at least 2 characters"), short)
+		short = validateAdminRequest({action = .Rename, userID = 9, nickname = name})
+		testing.expect(t, strings.contains(short, "at least 2 characters"), short)
+	}
 
 	_, err := headlessParseOptions({"--name", NAME_TEST_HIDDEN})
 	testing.expect(t, len(err) > 0, "expected --name to be a name that shows what it is")
 	options: HeadlessOptions
-	options, err = headlessParseOptions({"--name", "李小明"})
-	testing.expect(t, err == "" && options.name == "李小明", err)
+	options, err = headlessParseOptions({"--name", "李明"})
+	testing.expect(t, err == "" && options.name == "李明", err)
 }
 
 // A name from before the rule does not stand in the way: every form starts with the name as it
@@ -144,8 +153,8 @@ testNamesThatShowNothing :: proc(t: ^testing.T) {
 	testExpectString(t, userLabel("alice", 7), "alice", "the label of a name")
 
 	invalid := describeConnectFailure(.InvalidName, "", "", "")
-	unusable := describeConnectFailure(.NameUnavailable, "", "李明", "")
-	testExpectString(t, unusable, invalid, "the explanation for a name of two characters")
+	unusable := describeConnectFailure(.NameUnavailable, "", "李\u200b", "")
+	testExpectString(t, unusable, invalid, "the explanation for a name of one character")
 	taken := describeConnectFailure(.NameUnavailable, "", NAME_TEST_HIDDEN, "")
 	testing.expect(t, strings.contains(taken, "already in use"), taken)
 }
@@ -166,4 +175,38 @@ testTranscriptCleansNamesOnly :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(units), 2)
 	testExpectString(t, units[0].text, "alice", "the name over the message")
 	testExpectString(t, units[1].text, "a\u202eb", "the message")
+}
+
+// A line of ours in the transcript, as the member list's, is copied with plain names, so that one
+// can be pasted into a field for a name. A message is copied as it was sent.
+@(test)
+testTranscriptCopiesPlainNames :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	ctx: ui.Context
+	NAME :: "\u05d0\u05d1\u05d9"
+	LINE :: "\u2068" + NAME + "\u2069 added bob"
+	units := transcriptUnits(
+		&ctx,
+		{
+			{messageID = -1, senderLabel = "Member list", content = LINE, placeholder = true},
+			{messageID = 5, senderLabel = "bob", content = LINE},
+		},
+		NAME_TEST_SERVER,
+		.Room,
+		1,
+	)
+	testing.expect_value(t, len(units), 4)
+	last := units[len(units) - 1]
+	selection := ui.TranscriptSelection {
+		anchor = {units[0].key, 0},
+		focus  = {last.key, len(last.text)},
+	}
+	copied := ui.transcriptSelectionText(units, selection)
+	expected := "Member list: " + NAME + " added bob\nbob: " + LINE
+	testExpectString(t, copied, expected, "what is copied")
+	// Also from inside of a name on.
+	selection.anchor = {units[1].key, len("\u2068") + len("\u05d0")}
+	selection.focus = {units[1].key, len(LINE)}
+	copied = ui.transcriptSelectionText(units, selection)
+	testExpectString(t, copied, "\u05d1\u05d9 added bob", "a part of it")
 }

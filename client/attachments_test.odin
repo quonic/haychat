@@ -6,7 +6,6 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Attachments on messages in the client (protocol 27, attachments.odin): files are kept only
@@ -91,11 +90,10 @@ attachmentTestEntry :: proc(state: ^State, messageID: int) -> ^RoomMessageEntry 
 
 @(test)
 testRoomMessageFilesNeedTheirSendersSignature :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex, proc() {
+		e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	})
 	e2eeFetchBridge = attachmentTestFetchBridge
-	defer e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	defer free_all(context.temp_allocator)
 
 	server := testDirectServer(ATTACHMENT_TEST_SERVER)
@@ -504,11 +502,10 @@ testUploadsAreCheckedAgainstTheServersLimits :: proc(t: ^testing.T) {
 // this account's quota the bytes back.
 @(test)
 testRemovedAttachmentsStaySignedAndAreMarked :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex, proc() {
+		e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	})
 	e2eeFetchBridge = attachmentTestFetchBridge
-	defer e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	defer free_all(context.temp_allocator)
 
 	server := testDirectServer(ATTACHMENT_TEST_SERVER)
@@ -644,11 +641,10 @@ testRemovedAttachmentsStaySignedAndAreMarked :: proc(t: ^testing.T) {
 // asked for. A kind from a newer server decodes and reads as the neutral sentence.
 @(test)
 testRemovalKindsReadTheSameEverywhere :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex, proc() {
+		e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	})
 	e2eeFetchBridge = attachmentTestFetchBridge
-	defer e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	defer free_all(context.temp_allocator)
 
 	server := testDirectServer(ATTACHMENT_TEST_SERVER)
@@ -807,11 +803,10 @@ testRemovalKindsReadTheSameEverywhere :: proc(t: ^testing.T) {
 // the direct conversation it names; one naming none (an unbound blob) scans every cache.
 @(test)
 testAttachmentRemovedFindsTheMessageByID :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex, proc() {
+		e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	})
 	e2eeFetchBridge = attachmentTestFetchBridge
-	defer e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	defer free_all(context.temp_allocator)
 
 	server := testDirectServer(ATTACHMENT_TEST_SERVER)

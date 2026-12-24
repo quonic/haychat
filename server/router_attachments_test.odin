@@ -3,7 +3,6 @@ package server
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -232,9 +231,7 @@ attachTestHarness :: proc() -> RouterTestHarness {
 
 @(test)
 testRouterAttachmentBeginChecksShapeLimitsAndTheUploadCap :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := attachTestHarness()
 	defer routerTestHarness_deinit(&h)
 	peerID := u32(1)
@@ -274,9 +271,7 @@ testRouterAttachmentBeginChecksShapeLimitsAndTheUploadCap :: proc(t: ^testing.T)
 
 @(test)
 testRouterAttachmentBeginRefusalsComeFromTheDatabase :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := attachTestHarness()
 	defer routerTestHarness_deinit(&h)
 	peerID := u32(1)
@@ -345,9 +340,7 @@ testRouterAttachmentBeginRefusalsComeFromTheDatabase :: proc(t: ^testing.T) {
 
 @(test)
 testRouterAttachmentUploadKeepsTheWindowAndAcksWrittenChunks :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := attachTestHarness()
 	defer routerTestHarness_deinit(&h)
 	peerID := u32(1)
@@ -437,9 +430,7 @@ testRouterAttachmentUploadKeepsTheWindowAndAcksWrittenChunks :: proc(t: ^testing
 
 @(test)
 testRouterAttachmentUploadRefusesOutOfOrderChunksAndAnEarlyFinish :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := attachTestHarness()
 	defer routerTestHarness_deinit(&h)
 	peerID := u32(1)
@@ -476,9 +467,7 @@ testRouterAttachmentUploadRefusesOutOfOrderChunksAndAnEarlyFinish :: proc(t: ^te
 
 @(test)
 testRouterAttachmentDownloadCapAndWindow :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := attachTestHarness()
 	defer routerTestHarness_deinit(&h)
 	peerID := u32(1)
@@ -585,9 +574,7 @@ testRouterAttachmentDownloadCapAndWindow :: proc(t: ^testing.T) {
 
 @(test)
 testRouterAttachmentSessionEndKeepsUploadsResumable :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := attachTestHarness()
 	defer routerTestHarness_deinit(&h)
 	peerID := u32(1)
@@ -608,9 +595,7 @@ testRouterAttachmentSessionEndKeepsUploadsResumable :: proc(t: ^testing.T) {
 // found", which the client shows as unavailable; any other read error is the disk's (#132).
 @(test)
 testRouterAttachmentDownloadOfAMissingFileIsNotFound :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := attachTestHarness()
 	defer routerTestHarness_deinit(&h)
 	peerID := u32(1)

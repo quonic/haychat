@@ -31,16 +31,24 @@ DATABASE_NEWEST_MESSAGE_CHANGE_SQL :: "SELECT haychat_newest_message_change()::t
 // with those two aliases. joined_change_id is below everything a From join member may see, so the
 // search ends there and not at the beginning of the room.
 DATABASE_MEMBER_LAST_CHANGE_SQL ::
+	DATABASE_MEMBER_CHANGE_OPEN_SQL +
+	DATABASE_MEMBER_CHANGE_MIDDLE_SQL +
+	DATABASE_MEMBER_CHANGE_CLOSE_SQL
+
+// The same for the newest item before a number, also when newer ones are there: OPEN +
+// "AND lc_m.change_id < <the number> " + MIDDLE + "AND lc_e.change_id < <the number> " + CLOSE.
+DATABASE_MEMBER_CHANGE_OPEN_SQL ::
 	"COALESCE((SELECT max(lc.change_id) FROM (" +
 	"(SELECT lc_m.change_id FROM chat_messages lc_m WHERE lc_m.room_id = r.id " +
 	"AND lc_m.change_id > rm.joined_change_id " +
-	"AND (r.history_visibility <> 1 OR lc_m.created_at > rm.joined_at) " +
+	"AND (r.history_visibility <> 1 OR lc_m.created_at > rm.joined_at) "
+DATABASE_MEMBER_CHANGE_MIDDLE_SQL ::
 	"ORDER BY lc_m.change_id DESC LIMIT 1) UNION ALL " +
 	"(SELECT lc_e.change_id FROM chat_message_edits lc_e " +
 	"JOIN chat_messages lc_o ON lc_o.id = lc_e.message_id WHERE lc_e.room_id = r.id " +
 	"AND lc_e.change_id > rm.joined_change_id " +
-	"AND (r.history_visibility <> 1 OR lc_o.created_at > rm.joined_at) " +
-	"ORDER BY lc_e.change_id DESC LIMIT 1)) lc), 0)"
+	"AND (r.history_visibility <> 1 OR lc_o.created_at > rm.joined_at) "
+DATABASE_MEMBER_CHANGE_CLOSE_SQL :: "ORDER BY lc_e.change_id DESC LIMIT 1)) lc), 0)"
 
 // RoomSummary.lastChangeId, with the same two aliases.
 DATABASE_ROOM_LAST_CHANGE_SQL ::
@@ -73,21 +81,32 @@ DATABASE_PREVIOUS_CHANGES_END_SQL :: ")"
 DATABASE_DIRECT_LAST_CHANGE_OPEN_SQL :: "(SELECT COALESCE(max(dc.change_id), 0) FROM (SELECT "
 DATABASE_DIRECT_LAST_CHANGE_MIDDLE_SQL :: "::bigint AS a, "
 DATABASE_DIRECT_LAST_CHANGE_CLOSE_SQL ::
-	"::bigint AS b) dc_ids CROSS JOIN LATERAL (" +
+	"::bigint AS b, 9223372036854775807 AS below" + DATABASE_DIRECT_CHANGE_LOOKS_SQL
+
+// The newest item of the same conversation before a number, also when newer ones are there: OPEN +
+// one + MIDDLE + the other + BEFORE + the number + BEFORE_CLOSE.
+DATABASE_DIRECT_CHANGE_BEFORE_SQL :: "::bigint AS b, "
+DATABASE_DIRECT_CHANGE_BEFORE_CLOSE_SQL :: "::bigint AS below" + DATABASE_DIRECT_CHANGE_LOOKS_SQL
+
+@(private = "file")
+DATABASE_DIRECT_CHANGE_LOOKS_SQL ::
+	") dc_ids CROSS JOIN LATERAL (" +
 	"(SELECT dc_m.change_id FROM direct_messages dc_m WHERE dc_m.sender_user_id = dc_ids.a " +
 	"AND dc_m.recipient_user_id = dc_ids.b " +
 	"AND (dc_m.envelope IS NOT NULL OR dc_m.deleted_at IS NOT NULL) " +
+	"AND dc_m.change_id < dc_ids.below " +
 	"ORDER BY dc_m.change_id DESC LIMIT 1) UNION ALL " +
 	"(SELECT dc_m.change_id FROM direct_messages dc_m WHERE dc_m.sender_user_id = dc_ids.b " +
 	"AND dc_m.recipient_user_id = dc_ids.a " +
 	"AND (dc_m.envelope IS NOT NULL OR dc_m.deleted_at IS NOT NULL) " +
+	"AND dc_m.change_id < dc_ids.below " +
 	"ORDER BY dc_m.change_id DESC LIMIT 1) UNION ALL " +
 	"(SELECT dc_e.change_id FROM direct_message_edits dc_e WHERE dc_e.sender_user_id = dc_ids.a " +
 	"AND dc_e.recipient_user_id = dc_ids.b AND dc_e.envelope IS NOT NULL " +
-	"ORDER BY dc_e.change_id DESC LIMIT 1) UNION ALL " +
+	"AND dc_e.change_id < dc_ids.below ORDER BY dc_e.change_id DESC LIMIT 1) UNION ALL " +
 	"(SELECT dc_e.change_id FROM direct_message_edits dc_e WHERE dc_e.sender_user_id = dc_ids.b " +
 	"AND dc_e.recipient_user_id = dc_ids.a AND dc_e.envelope IS NOT NULL " +
-	"ORDER BY dc_e.change_id DESC LIMIT 1)) dc)"
+	"AND dc_e.change_id < dc_ids.below ORDER BY dc_e.change_id DESC LIMIT 1)) dc)"
 
 // The columns of one item, from a message m and an edit e: change number, common.SyncedItemKind,
 // the message's ID, sender, client message ID and time, a tombstone's time and signature, and an

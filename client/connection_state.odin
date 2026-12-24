@@ -271,7 +271,7 @@ State_resetPendingRequests :: proc(state: ^State, serverID: int, reloadHistory: 
 	State_roomLogsConnectionReset(state, serverID)
 	State_roomLogPendingConnectionReset(state, serverID)
 	State_roomChainsConnectionReset(state, serverID)
-	State_sentMessagesReset(state, serverID)
+	State_sentMessagesReset(state, serverID, removed = false)
 	State_directEditsReset(state, serverID, removed = false)
 	State_adminConnectionReset(state, serverID)
 	State_registrationConnectionReset(state, serverID)
@@ -552,7 +552,7 @@ describeConnectFailure :: proc(
 			"The name %s is already in use on this server (or looks like one that is, or is " +
 			"bound to another device's key). Choose another name in Settings, or one for this " +
 			"server only in its Server settings.",
-			nickname,
+			common.nameInText(nickname),
 			allocator = allocator,
 		)
 	case .ServerKeyChanged:
@@ -572,8 +572,8 @@ describeConnectFailure :: proc(
 		)
 	case .InvalidName:
 		return strings.clone(
-			"Display names must have at least 3 characters and at most 32 bytes (accented " +
-			"letters and emoji count as 2 to 4). Choose another name in Settings.",
+			"Display names must have at least 2 characters and at most 32 bytes (accented " +
+			"letters and emoji take 2 to 4 bytes). Choose another name in Settings.",
 			allocator,
 		)
 	case .InvalidIdentity:
@@ -669,14 +669,18 @@ buildConnectionBanner :: proc(
 	}
 	connection := &state.serverConnections[connectionIndex]
 	banner.hasServer = true
-	serverName := server.name
+	serverName := common.nameInText(server.name)
 	// The name this client signs in with here: the server's own, or the global one.
 	nickname := Server_displayName(server^, state.config)
 
 	switch connection.status {
 	case .Established:
 		banner.tone = .Quiet
-		banner.summary = fmt.aprintf("Connected as %s", connection.nickname, allocator = allocator)
+		banner.summary = fmt.aprintf(
+			"Connected as %s",
+			common.nameInText(connection.nickname),
+			allocator = allocator,
+		)
 	case .Registering:
 		// The sign-up screen explains itself (view_registration.odin).
 		banner.tone = .Progress

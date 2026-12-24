@@ -3,7 +3,6 @@ package server
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Router tests for the moderation log and the bans (router_moderation.odin, protocol 47, #113):
@@ -43,9 +42,7 @@ moderationRouterTestAnswer :: proc(
 
 @(test)
 testMainRouterModerationLogAnswersWhoAsked :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
@@ -141,9 +138,7 @@ testMainRouterModerationLogAnswersWhoAsked :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterBansListAnswersWhoAsked :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()
