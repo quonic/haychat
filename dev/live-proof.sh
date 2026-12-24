@@ -236,6 +236,11 @@ SQL_TESTS+=,server.testRoomMessageEditsAndDeletesAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageDeleteRemovesItsFilesAgainstPostgreSQL
 SQL_TESTS+=,server.testDirectMessageEditsAndDeletesAgainstPostgreSQL
 SQL_TESTS+=,server.testRemovedEditsStayReservedAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomMessageOutcomesAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomOutcomesAreForWhoAskedAgainstPostgreSQL
+SQL_TESTS+=,server.testOutcomesKeepTheirChangeNumbersAgainstPostgreSQL
+SQL_TESTS+=,server.testDirectMessageOutcomesAgainstPostgreSQL
+SQL_TESTS+=,server.testAdminOutcomesAgainstPostgreSQL
 SQL_TESTS+=,server.testDeleteV1HistoryHelperAgainstPostgreSQL
 SQL_TESTS+=,server.testChangeNotificationsMigrationUpgradesVersion17AgainstPostgreSQL
 SQL_TESTS+=,server.testRestrictedChangeInTheDatabaseReachesSessionsAgainstPostgreSQL
@@ -317,6 +322,8 @@ SQL_TESTS+=,server.testMessagesGetANewNumberForWhatTheyLoseAgainstPostgreSQL
 SQL_TESTS+=,server.testSealedBytesAreTheStoredOnesEverywhereAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageSyncMigrationNumbersAFilledDatabaseAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageSyncMigrationOnAnEmptyDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testShortNamesMigrationReplacesTheOldCheckAgainstPostgreSQL
+SQL_TESTS+=,server.testNamesOfTwoCharactersAgainstPostgreSQL
 # Files kept for a message report (#316): who gets them, when they are held and when they go, what
 # their sender can see of it, and the migration on a filled schema.
 SQL_TESTS+=,server.testHeldFilesAreForTheHandlersAgainstPostgreSQL

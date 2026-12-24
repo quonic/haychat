@@ -2,20 +2,22 @@ package server
 
 import "../common"
 
-// Files kept for a message report (#316, migration 32). Who deletes their own message while a
+// Files kept for a message report (#316, migration 33). Who deletes their own message while a
 // report that lists its files is open must not take the evidence along, so the delete leaves the
-// files on the disk and notes until when in
-// attachments.held_until, common.MESSAGE_REPORT_FILES_KEPT_DAYS after the delete. In everything
-// else such a row is the Removed tombstone it always was: state 3, removal kind MessageDeleted,
-// refused to its readers and its owner, reported to them as removed. Only these places look at
-// held_until, and none of them may tell the sender, or anybody who does not handle the report:
+// files on the disk and notes until when in attachments.held_until,
+// common.MESSAGE_REPORT_FILES_KEPT_DAYS after the delete. In everything else such a row is the
+// Removed tombstone it always was: state 3, removal kind MessageDeleted, refused to its readers
+// and its owner, reported to them as removed. Only these places look at held_until, and none of
+// them may tell the sender, or anybody who does not handle the report:
 //
 // - a download through the report (DATABASE_ATTACHMENT_DOWNLOAD_CHECK_SQL) and its listing
 //   (DATABASE_LIST_MESSAGE_REPORTS_SQL), by DATABASE_HANDLES_REPORT_SQL at that moment;
 // - the server's capacity (DATABASE_ATTACHMENT_STORED_SQL) and the total an admin sees of it,
 //   which leaves out what is held of the asking admin's own;
 // - Remove attachment by another admin, deploy/sql/remove-attachment.sql and a file found
-//   missing, which end the hold and tell no reader.
+//   missing, which end the hold and tell no reader;
+// - the answer of a delete to the router, also when it was lost and is looked up
+//   (database_unknown_outcomes.odin), so that the router leaves the files on the disk.
 //
 // Only the report of the original lists the files, because its sender signed them with that
 // version. The report of an edit has none, so it keeps none: nobody could open them through it.

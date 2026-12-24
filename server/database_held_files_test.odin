@@ -108,12 +108,13 @@ heldTestDelete :: proc(
 	recipient := 0,
 	moderation := false,
 ) -> string {
-	response := databaseExecuteRequest(
-		world.conn,
+	room := message.kind == .Room
+	said := heldTestChanged(
+		world,
 		common.DatabaseMessageChangeRequest {
-			action = message.kind == .Room ? .DeleteRoom : .DeleteDirect,
+			action = room ? .DeleteRoom : .DeleteDirect,
 			actorUserId = actor,
-			roomId = message.kind == .Room ? message.conversationID : 0,
+			roomId = room ? message.conversationID : 0,
 			peerUserId = recipient,
 			messageId = message.messageID,
 			originalClientMessageId = message.original,
@@ -122,6 +123,31 @@ heldTestDelete :: proc(
 			serverIdentityPublicKey = world.serverKey,
 		},
 	)
+	// The same when the answer was lost and the router asks later (#329): it must not delete then
+	// what the delete kept.
+	heldTestIs(
+		heldTestChanged(
+			world,
+			common.DatabaseUnknownOutcomeRequest {
+				kind = room ? .DeleteRoom : .DeleteDirect,
+				actorUserId = actor,
+				roomId = room ? message.conversationID : 0,
+				peerUserId = recipient,
+				messageId = message.messageID,
+			},
+		),
+		said,
+		"a delete that is looked up",
+	)
+	return said
+}
+
+@(private = "file")
+heldTestChanged :: proc(
+	world: ReportTestWorld,
+	request: common.DatabaseQueryRequest,
+) -> string {
+	response := databaseExecuteRequest(world.conn, request)
 	defer IPC__database_query_response_deinit(response)
 	changed, ok := response.result.(common.DatabaseMessageChangeResult)
 	assert(response.success && ok, response.message)

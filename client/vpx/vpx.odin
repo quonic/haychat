@@ -34,6 +34,13 @@ MAX_SIZE :: 8192
 // HayChat types, so client/video_test.odin checks that they agree).
 DECODE_DEFAULT_MAX_WIDTH :: 3840
 DECODE_DEFAULT_MAX_HEIGHT :: 2160
+// HCV_MAX_FRAME_BYTES: the encoder encodes a picture again, coarser, when its frame is larger
+// than this (#351). It is common.VIDEO_E2EE_FRAME_MAX_BYTES, what a sealed frame may hold, so
+// that nothing the encoder makes is too large to send; client/video_engine.odin asserts that, and
+// frame_limit_test.odin compares this package's numbers with the header's.
+MAX_FRAME_BYTES :: 1048558
+// HCV_MAX_ENCODES_PER_FRAME: how often it encodes one picture for that, at most.
+MAX_ENCODES_PER_FRAME :: 3
 // The encoder's bitrate range, in kbps.
 MIN_KBPS :: 20
 MAX_KBPS :: 100000
@@ -118,7 +125,9 @@ EncodedFrame :: struct {
 	size:       i32,
 	flags:      FrameFlags,
 	temporalID: i32,
-	reserved:   i32,
+	// How often the picture was encoded: more than once when its frame was larger than
+	// MAX_FRAME_BYTES, 0 from a library that never does that (built before #351).
+	encodes:    i32,
 	pts:        i64,
 }
 

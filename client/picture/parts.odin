@@ -12,6 +12,8 @@ JPEG_CODE_END :: 0xD9
 JPEG_CODE_SCAN :: 0xDA
 @(private)
 JPEG_CODE_APP1 :: 0xE1
+@(private)
+JPEG_CODE_APP2 :: 0xE2
 
 @(private)
 JPEGSegment :: struct {

@@ -143,7 +143,6 @@ testLookAlikeNamesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	testing.expect_value(t, expectSignIn(conn, carolKey, " Ca\u202erol\n", "Carol"), carol)
 	dave := expectSignIn(conn, databaseIdentityTestKey(), "Da\u200bve\xff", "Dave")
 	expectSignIn(conn, databaseIdentityTestKey(), "\u200b\u200b\u200b", "")
-	expectSignIn(conn, databaseIdentityTestKey(), "李明", "")
 
 	// Whoever has a name from before keeps the account: under the cleaned name when nobody
 	// else has it, else under the old one, and also when no name is left of it.
@@ -186,6 +185,70 @@ testLookAlikeNamesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	rename.nickname = ""
 	rename.locked = false
 	databaseAdminTestExpect(conn, rename, .Applied, "unlocking it")
+}
+
+// A name has two characters or more once it is cleaned, at sign-in, at sign-up and in an admin's
+// rename. A new account without such a name is refused, and one that exists keeps its own.
+@(test)
+testNamesOfTwoCharactersAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "names_short")
+	// What is sent, and the name that is left of it, "" when it is too short for one.
+	names := [?][2]string {
+		{"李", ""},
+		{"李\u200b", ""},
+		{"\u200bA\n", ""},
+		{"é", ""},
+		{"李明", "李明"},
+		{"王\u200b芳", "王芳"},
+		{"A\u202el", "Al"},
+		{"e\u0301", "e\u0301"}, // an accent of its own is a character
+		{"李小明", "李小明"},
+		{"Bo\u200bb", "Bob"},
+	}
+	keptKey := databaseIdentityTestKey()
+	kept := expectSignIn(conn, keptKey, "Kept", "Kept")
+	for name in names {
+		userID := expectSignIn(conn, databaseIdentityTestKey(), name[0], name[1])
+		if len(name[1]) == 0 {
+			testing.expect_value(t, expectSignIn(conn, keptKey, name[0], "Kept"), kept)
+			continue
+		}
+		// It is taken now, and free again once its account has another one.
+		expectSignIn(conn, keptKey, name[0], "")
+		oldName(conn, userID, fmt.tprintf("gone %d", userID))
+		testing.expect_value(t, expectSignIn(conn, keptKey, name[0], name[1]), kept)
+		testing.expect_value(t, expectSignIn(conn, keptKey, "Kept", "Kept"), kept)
+	}
+
+	register := common.DatabaseRegisterRequest {
+		publicKey = databaseIdentityTestKey(),
+		nickname  = "李明",
+	}
+	register.deviceKey = common.DevicePublicKeyBytes(register.publicKey)
+	response := databaseExecuteRequest(conn, register)
+	defer IPC__database_query_response_deinit(response)
+	registered, isRegistered := response.result.(common.DatabaseRegisterResult)
+	testing.expectf(
+		t,
+		isRegistered && registered.outcome == .Created && registered.nickname == "李明",
+		"expected a sign-up as 李明, got %v",
+		response,
+	)
+
+	admin := databaseAdminTestUser(conn, "names-admin")
+	databaseAdminTestGrant(conn, admin)
+	rename := common.DatabaseAdminUserRequest {
+		action       = .Rename,
+		actorUserId  = admin,
+		targetUserId = kept,
+		nickname     = "Al",
+	}
+	databaseAdminTestExpect(conn, rename, .Applied, "a rename to two characters")
+	rename.nickname = "李明"
+	databaseAdminTestExpect(conn, rename, .NicknameTaken, "a rename to a taken one")
 }
 
 // A sign-in that does not ask for its name (protocol 50, #86) leaves the account's as it is,
