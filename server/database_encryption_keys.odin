@@ -37,7 +37,8 @@ DATABASE_PUBLISH_ENCRYPTION_KEY_SQL ::
 	"AND od.device_key <> decode($7::text, 'hex')), " +
 	"newer AS (SELECT 1 FROM user_encryption_keys n JOIN user_devices nd ON nd.id = n.device_id " +
 	"WHERE n.user_id = $1::bigint AND nd.device_key = decode($7::text, 'hex') " +
-	"AND n.kem_public_key IS NOT NULL AND n.created_at_unix >= $3::bigint AND (n.encryption_public_key, n.kem_public_key) " +
+	"AND n.kem_public_key IS NOT NULL AND n.created_at_unix >= $3::bigint " +
+	"AND (n.encryption_public_key, n.kem_public_key) " +
 	"IS DISTINCT FROM (decode($2::text, 'hex'), decode($6::text, 'hex'))), " +
 	"upserted AS (INSERT INTO user_encryption_keys AS k " +
 	"(device_id, user_id, encryption_public_key, created_at_unix, signature, kem_algorithm, " +

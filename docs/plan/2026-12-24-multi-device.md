@@ -573,8 +573,10 @@ the user was told to do in the first place, "Remove one first".
 **Who may bring a list.** Any signed-in client, for any account it can see. The list is signed, so
 it does not matter who carries it. A contact who learned of a removal on one server thereby tells
 the next one. Limit: 10 a minute per session. A ban changes nothing about that: contacts can still
-write to a banned account, so they must hear of a device that it removed. What a banned account
-could do beyond that (publish a bundle, confirm a sign-in number) changes nothing.
+write to a banned account, so they must hear of a device that it removed. After such a removal they
+can no longer write to it until the ban ends, because the bundles of its other devices do not name
+the removal and are deleted, and a banned account publishes no new ones. What a banned account could
+do beyond that (publish a bundle, confirm a sign-in number) changes nothing.
 
 ### 5.4 What a device signs (D14)
 

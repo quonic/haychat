@@ -265,7 +265,8 @@ testDevicesMigrationUpgradesVersion27AgainstPostgreSQL :: proc(t: ^testing.T) {
 	BUNDLES ::
 		"SELECT string_agg(concat_ws(':', user_id, encode(encryption_public_key, 'hex'), " +
 		"created_at_unix, encode(signature, 'hex'), updated_at, kem_algorithm, " +
-		"md5(kem_public_key), 'id', encode(key_id, 'hex')), ',' ORDER BY user_id) FROM user_encryption_keys WHERE user_id < 5"
+		"md5(kem_public_key), 'id', encode(key_id, 'hex')), ',' ORDER BY user_id) " +
+		"FROM user_encryption_keys WHERE user_id < 5"
 	bundles := databaseMigrationTestValue(conn, BUNDLES)
 	devicesTestExpect(
 		conn,

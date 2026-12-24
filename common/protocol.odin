@@ -2532,7 +2532,9 @@ ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE :: "This encryption key belongs to another d
 // ones and signs again.
 ENCRYPTION_KEY_LISTS_MESSAGE :: "This encryption key does not name the newest device lists"
 // The server has other keys of this device that are not older: an old copy of the profile, or a
-// clock that went back. Contacts would refuse them. The client signs its keys again as of now.
+// clock that went back. Contacts would refuse them. Signed again as of now they would be taken, but
+// so far only the restore of a key backup does that: a client shows this message, and nobody can
+// write to it under these keys.
 ENCRYPTION_KEY_OLDER_MESSAGE :: "This device has a newer encryption key on this server"
 USER_KEYS_INVALID_REQUEST_MESSAGE :: "Invalid user key request"
 

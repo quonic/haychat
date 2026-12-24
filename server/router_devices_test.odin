@@ -1327,6 +1327,8 @@ testKeyChangesAreCountedPerDevice :: proc(t: ^testing.T) {
 		publish(&h, clients[:], 1, bundles[2], nil, stored = false)
 	}
 	assert(left(&h, phones) == MAX - 2, "expected what is not stored to cost nothing")
+	publish(&h, clients[:], 1, bundles[2], nil)
+	assert(left(&h, phones) == MAX - 3, "expected a refused bundle to count once it is stored")
 
 	// Without a change left the bundle waits, and the list does not.
 	changes := &h.state.encryptionKeyChanges[phones]
