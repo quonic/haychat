@@ -802,10 +802,9 @@ starts a new chain: ten writers upload 3.5 MB together. That is acceptable for s
   effort which device signed a message.
 - **Nobody but the user's own devices** learns the names of the devices or their operating systems.
 
-MLS has the same property (RFC 9750, 8.2.4). This goes into the user guide in these words. Whoever
-does not want it uses one device. Two servers
-that compare their accounts can already see that somebody is on both, because the identity key is
-the same everywhere. The common list adds nothing to that.
+MLS has the same property (RFC 9750, 8.2.4). The user guide says it in these words. Whoever does not
+want it uses one device. Two servers that compare their accounts can already see that somebody is on
+both, because the identity key is the same everywhere. The common list adds nothing to that.
 
 ## 10. Existing profiles, copies and backups
 
