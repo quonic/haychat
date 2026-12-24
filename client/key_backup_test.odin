@@ -358,7 +358,12 @@ testKeyBackupWrongPassphrase :: proc(t: ^testing.T) {
 	defer KeyBackupContents_deinit(&made)
 	file := testSealedFile(&made)
 	defer delete(file)
-	for passphrase in ([]string{"", "a test passphrasf", "a test passphrase ", "A test passphrase"}) {
+	for passphrase in ([]string {
+			"",
+			"a test passphrasf",
+			"a test passphrase ",
+			"A test passphrase",
+		}) {
 		testing.expect_value(t, testOpenError(file, passphrase), KeyBackupError.WrongPassphrase)
 	}
 	long := strings.repeat("x", KEY_BACKUP_PASSPHRASE_MAX_BYTES + 1)
@@ -587,28 +592,45 @@ testKeyBackupNames :: proc(t: ^testing.T) {
 		text:  string,
 		port:  i32,
 		ok:    bool,
+		says:  string, // what the user is told is wrong
 	}
 	for change in ([]Change {
 			{field = .DisplayName, text = "", ok = true},
 			{field = .DisplayName, text = "Zoë", ok = true},
-			{field = .DisplayName, text = "Al"},
+			{field = .DisplayName, text = "Al", says = `your display name "Al"`},
 			{field = .DisplayName, text = " Alice"},
 			{field = .DisplayName, text = "Alice\nBob"},
 			{field = .DisplayName, text = "a name that is longer than 32 bytes"},
 			{field = .ServerName, text = "", ok = true},
-			{field = .ServerName, text = "Home\n•  good.example"},
-			{field = .ShortName, text = "H\x1b"},
+			{
+				field = .ServerName,
+				text = "Home\n•  good.example",
+				says = `the name of the server "Home\n•  good.example"`,
+			},
+			{
+				field = .ShortName,
+				text = "H\x1b",
+				says = `the short name "H\e" of the server "Never joined"`,
+			},
 			{field = .ServerDisplayName, text = "", ok = true},
-			{field = .ServerDisplayName, text = "A\tB C"},
+			{
+				field = .ServerDisplayName,
+				text = "A\tB C",
+				says = `your display name "A\tB C" on the server "Never joined"`,
+			},
 			{field = .Host, text = "::1", ok = true},
 			{field = .Host, text = ""},
-			{field = .Host, text = "chat.example.org "},
+			{
+				field = .Host,
+				text = "chat.example.org ",
+				says = `the address "chat.example.org " of the server "Never joined"`,
+			},
 			{field = .Host, text = "chat.example.org:1"},
 			{field = .Host, text = "chat.example.org/x"},
 			{field = .Host, text = "chat\x00.example.org"},
 			{field = .Port, port = 1, ok = true},
 			{field = .Port, port = 65535, ok = true},
-			{field = .Port, port = 0},
+			{field = .Port, port = 0, says = `the port 0 of the server "Never joined"`},
 			{field = .Port, port = -1},
 			{field = .Port, port = 65536},
 		}) {
@@ -634,10 +656,11 @@ testKeyBackupNames :: proc(t: ^testing.T) {
 			delete(text^)
 			text^ = strings.clone(change.text)
 		}
-		failed, ok := keyBackupCheckNames(&made)
+		problem, ok := keyBackupCheckNames(&made)
 		testing.expectf(t, ok == change.ok, "%v: expected ok %v", change, change.ok)
-		if text != nil && !ok {
-			testing.expect_value(t, failed, change.text)
+		testing.expect(t, ok == (len(problem) == 0), "expected a problem named")
+		if len(change.says) > 0 {
+			testing.expect_value(t, problem, change.says)
 		}
 		plaintext: [dynamic]u8
 		defer delete(plaintext)
@@ -645,9 +668,18 @@ testKeyBackupNames :: proc(t: ^testing.T) {
 		testing.expect_value(t, keyBackupEncodeContents(&plaintext, &made), expected)
 	}
 
-	// The decoder asks the same question of a file somebody else made.
 	made := testKeyBackupContents()
 	defer KeyBackupContents_deinit(&made)
+	// A server without a name is called by its place.
+	delete(made.servers[1].name)
+	made.servers[1].name = ""
+	made.servers[1].port = 0
+	problem, _ := keyBackupCheckNames(&made)
+	testing.expect_value(t, problem, "the port 0 of server 2 in the list")
+	made.servers[1].name = strings.clone("Never joined")
+	made.servers[1].port = 4000
+
+	// The decoder asks the same question of a file somebody else made.
 	plaintext: [dynamic]u8
 	defer delete(plaintext)
 	testing.expect_value(t, keyBackupEncodeContents(&plaintext, &made), KeyBackupError.None)

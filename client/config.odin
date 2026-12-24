@@ -224,7 +224,7 @@ loadConfig :: proc() -> (config: Config) {
 		shouldPersist = true
 	}
 	if locked {
-		keyBackupDropAbandonedStaging(configDir, config)
+		keyBackupDropLeftovers(configDir, config)
 		removeLeftoverTemporaryFiles(configDir)
 		keyStoreDir := keyStoreDirForProfile(configDir, config)
 		defer delete(keyStoreDir)

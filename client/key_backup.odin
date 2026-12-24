@@ -5,6 +5,7 @@ import "core:crypto"
 import "core:crypto/argon2id"
 import "core:crypto/chacha20poly1305"
 import "core:encoding/endian"
+import "core:fmt"
 import "core:mem"
 import "core:strings"
 import "core:unicode/utf8"
@@ -459,30 +460,35 @@ putString16 :: proc(data: ^[dynamic]u8, value: string) -> KeyBackupError {
 }
 
 // Whether contents' names and addresses are ones HayChat takes in its own settings
-// (validateDisplayName, validateServerAddress), without control characters. failed (borrowed) is
-// the first that is not. Both sides ask: what an import shows and connects to may come from
-// somebody else, and a backup no import would take must not be written in the first place.
-keyBackupCheckNames :: proc(contents: ^KeyBackupContents) -> (failed: string, ok: bool) {
+// (validateDisplayName, validateServerAddress), without control characters. problem
+// (temp-allocated) says which is the first that is not, and of which server; what may be
+// anything is quoted and escaped in it. Both sides ask: what an import shows and connects to may
+// come from somebody else, and a backup no import would take must not be written in the first
+// place.
+keyBackupCheckNames :: proc(contents: ^KeyBackupContents) -> (problem: string, ok: bool) {
 	if !keyBackupDisplayNameIsValid(contents.displayName) {
-		return contents.displayName, false
+		return fmt.tprintf("your display name %q", contents.displayName), false
 	}
-	for server in contents.servers {
-		for name in ([]string{server.name, server.shortName}) {
-			if !keyBackupTextIsPlain(name) {
-				return name, false
-			}
+	for server, index in contents.servers {
+		called := fmt.tprintf("the server %q", server.name)
+		if len(server.name) == 0 {
+			called = fmt.tprintf("server %d in the list", index + 1)
+		}
+		if !keyBackupTextIsPlain(server.name) {
+			return fmt.tprintf("the name of %s", called), false
+		}
+		if !keyBackupTextIsPlain(server.shortName) {
+			return fmt.tprintf("the short name %q of %s", server.shortName, called), false
 		}
 		if !keyBackupDisplayNameIsValid(server.displayName) {
-			return server.displayName, false
+			return fmt.tprintf("your display name %q on %s", server.displayName, called), false
 		}
 		host, _, hasServer, problem := validateServerAddress(server.host, "", true)
-		if !hasServer ||
-		   len(problem) > 0 ||
-		   host != server.host ||
-		   !keyBackupTextIsPlain(host) ||
-		   server.port < 1 ||
-		   server.port > 65535 {
-			return server.host, false
+		if !hasServer || len(problem) > 0 || host != server.host || !keyBackupTextIsPlain(host) {
+			return fmt.tprintf("the address %q of %s", server.host, called), false
+		}
+		if server.port < 1 || server.port > 65535 {
+			return fmt.tprintf("the port %d of %s", server.port, called), false
 		}
 	}
 	return "", true

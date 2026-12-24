@@ -395,7 +395,9 @@ testKeyBackupApplyForgetsOldAccount :: proc(t: ^testing.T) {
 
 	testType(&bob.keyBackup.exportPassphrase, "Bob's half typed passphrase")
 	testOpenIn(t, &bob, file)
+	profile := keyBackupTestEnterProfile(bobDir)
 	testConfirm(&bob)
+	keyBackupTestLeaveProfile(bobDir, profile)
 	testing.expect(t, bob.keyBackup.restored, "expected the restore done")
 	testing.expect(t, recorder.frees > 50, "expected the recorder to see the frees")
 	testing.expect_value(t, len(recorder.leaked), 0)

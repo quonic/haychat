@@ -564,7 +564,8 @@ State_applyKeyBackup :: proc(state: ^State, contents: ^KeyBackupContents) -> Key
 	wasRunning := state.networkWorker != nil
 	State_disconnectAll(state)
 
-	next, err := keyBackupInstall(contents, state.config, profileDir)
+	locked := profileLockHeldByProcess()
+	next, err := keyBackupInstall(contents, state.config, profileDir, locked)
 	if err == .None {
 		defer Config_deinit(&next)
 		// Usually the same directory again (keyStoreDirForProfile).
