@@ -3,6 +3,7 @@ package server
 import "../common"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "pg"
@@ -11,8 +12,9 @@ import "pg"
 // (dev/live-proof.sh --all and --sql): publishing, replacing and fetching encryption key
 // bundles, the key columns of the user list and the admin statements, and migration 5 from a
 // version 4 database with rows; protocol 39 (#246, migration 21): version 1 rows (no ML-KEM
-// key) read as no bundle, and migration 21 from a version 20 database. Each runs in a schema of
-// its own that is rolled back.
+// key) read as no bundle, and migration 21 from a version 20 database; protocol 43 (#259, #260):
+// digests of the bundles, and version 1 rows named as outdated. Each runs in a schema of its own
+// that is rolled back.
 
 // A publish request with recognisable bytes; nothing here checks signatures.
 @(private = "file")
@@ -56,10 +58,30 @@ databaseKeysTestPublish :: proc(
 // Runs the fetch; the caller frees the result with IPC__database_query_response_deinit.
 @(private = "file")
 databaseKeysTestFetch :: proc(conn: pg.Conn, userIDs: ..int) -> common.DatabaseQueryResponse {
+	return databaseKeysTestRunFetch(conn, userIDs, false)
+}
+
+@(private = "file")
+databaseKeysTestFetchDigests :: proc(
+	conn: pg.Conn,
+	userIDs: ..int,
+) -> common.DatabaseQueryResponse {
+	return databaseKeysTestRunFetch(conn, userIDs, true)
+}
+
+@(private = "file")
+databaseKeysTestRunFetch :: proc(
+	conn: pg.Conn,
+	userIDs: []int,
+	digestsOnly: bool,
+) -> common.DatabaseQueryResponse {
 	ids := make([dynamic]int, 0, len(userIDs))
 	defer delete(ids)
 	append(&ids, ..userIDs)
-	response := databaseExecuteRequest(conn, common.DatabaseFetchUserKeysRequest{userIds = ids})
+	response := databaseExecuteRequest(
+		conn,
+		common.DatabaseFetchUserKeysRequest{userIds = ids, digestsOnly = digestsOnly},
+	)
 	_, ok := response.result.(common.DatabaseFetchUserKeysResult)
 	assert(
 		response.success && ok,
@@ -131,7 +153,7 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	assert(count == "1", fmt.tprintf("expected one row per account, got %s", count))
 
 	// Protocol 39: bob's version 1 row (stored before migration 21, no ML-KEM key) is no bundle,
-	// in the fetch and in the directory.
+	// in the fetch and in the directory. Protocol 43 (#260) names it apart from having none.
 	databaseDefaultRoomTestExec(
 		conn,
 		"insert bob's version 1 bundle",
@@ -185,15 +207,42 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		fmt.tprintf("expected only alice's current bundle, got %d bundles", len(fetched.keys)),
 	)
 	assert(
-		len(fetched.missingUserIds) == 3 &&
-		fetched.missingUserIds[0] == bob.userId &&
-		fetched.missingUserIds[1] == 999_999 &&
-		fetched.missingUserIds[2] == keyless,
-		fmt.tprintf("expected bob (version 1), the unknown ID and the keyless account " +
-			"missing, got %v", fetched.missingUserIds),
+		len(fetched.missingUserIds) == 2 &&
+		fetched.missingUserIds[0] == 999_999 &&
+		fetched.missingUserIds[1] == keyless &&
+		len(fetched.outdatedUserIds) == 1 &&
+		fetched.outdatedUserIds[0] == bob.userId &&
+		len(fetched.digests) == 0,
+		fmt.tprintf(
+			"expected the unknown ID and the keyless account missing and bob (version 1) " +
+			"outdated, got %v and %v",
+			fetched.missingUserIds,
+			fetched.outdatedUserIds,
+		),
 	)
 
-	// The directory carries each account's identity key and whether it has a bundle.
+	// Protocol 43 (#259): the digest fetch gives the same answer without the bundles. The digest
+	// PostgreSQL and the server make from the stored columns is the one a client makes from the
+	// bundle itself.
+	digestResponse := databaseKeysTestFetchDigests(
+		conn,
+		bob.userId,
+		999_999,
+		alice.userId,
+		keyless,
+	)
+	defer IPC__database_query_response_deinit(digestResponse)
+	digests := digestResponse.result.(common.DatabaseFetchUserKeysResult)
+	assert(
+		len(digests.keys) == 0 &&
+		len(digests.digests) == 1 &&
+		digests.digests[0] == common.UserKeyBundle_digest(fetched.keys[0]) &&
+		slice.equal(digests.missingUserIds[:], fetched.missingUserIds[:]) &&
+		slice.equal(digests.outdatedUserIds[:], fetched.outdatedUserIds[:]),
+		fmt.tprintf("expected the digest of alice's bundle and the same lists, got %v", digests),
+	)
+
+	// The directory carries each account's identity key and what the server has of its bundle.
 	list := databaseExecuteRequest(
 		conn,
 		common.DatabaseUserDirectoryRequest{viewerUserId = bob.userId},
@@ -206,19 +255,19 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		switch user.id {
 		case alice.userId:
 			assert(
-				user.identityPublicKey == aliceKey && user.hasEncryptionKey,
+				user.identityPublicKey == aliceKey && user.encryptionKey == .Current,
 				fmt.tprintf("expected alice's key and a bundle, got %v", user),
 			)
 			seen += 1
 		case bob.userId:
 			assert(
-				user.identityPublicKey == bobKey && !user.hasEncryptionKey,
-				fmt.tprintf("expected bob's key and no bundle (version 1), got %v", user),
+				user.identityPublicKey == bobKey && user.encryptionKey == .Outdated,
+				fmt.tprintf("expected bob's key and an outdated bundle, got %v", user),
 			)
 			seen += 1
 		case keyless:
 			assert(
-				user.identityPublicKey == {} && !user.hasEncryptionKey,
+				user.identityPublicKey == {} && user.encryptionKey == .None,
 				fmt.tprintf("expected the keyless account with a zero key, got %v", user),
 			)
 			seen += 1
@@ -241,7 +290,8 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"a rename of alice",
 	)
 	assert(
-		renamed.user.identityPublicKey == aliceKey && renamed.user.hasEncryptionKey,
+		renamed.user.identityPublicKey == aliceKey &&
+		renamed.user.encryptionKey == .Current,
 		fmt.tprintf("expected the rename to report alice's key and bundle, got %v", renamed.user),
 	)
 	kicked := databaseAdminTestExpect(
@@ -255,9 +305,51 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"a kick of the keyless account",
 	)
 	assert(
-		kicked.user.identityPublicKey == {} && !kicked.user.hasEncryptionKey,
+		kicked.user.identityPublicKey == {} && kicked.user.encryptionKey == .None,
 		fmt.tprintf("expected a zero key for the keyless account, got %v", kicked.user),
 	)
+
+	// So do the reads of accounts changed in the database (#75, #116), whose ServerUserUpdated
+	// would otherwise tell clients that the account has no key.
+	changedIDs := [3]int{alice.userId, bob.userId, keyless}
+	accountsRequest := common.DatabaseAccountChangesRequest{}
+	append(&accountsRequest.userIds, ..changedIDs[:])
+	defer delete(accountsRequest.userIds)
+	accounts := databaseExecuteRequest(conn, accountsRequest)
+	defer IPC__database_query_response_deinit(accounts)
+	accountChanges, accountsOK := accounts.result.(common.DatabaseAccountChangesResult)
+	restrictedRequest := common.DatabaseRestrictedChangesRequest{}
+	append(&restrictedRequest.userIds, ..changedIDs[:])
+	defer delete(restrictedRequest.userIds)
+	restricted := databaseExecuteRequest(conn, restrictedRequest)
+	defer IPC__database_query_response_deinit(restricted)
+	restrictedChanges, restrictedOK := restricted.result.(common.DatabaseRestrictedChangesResult)
+	assert(
+		accountsOK &&
+		restrictedOK &&
+		len(accountChanges.accounts) == 3 &&
+		len(restrictedChanges.accounts) == 3,
+		fmt.tprintf("expected three accounts: %s %s", accounts.message, restricted.message),
+	)
+	for index in 0 ..< 3 {
+		for user in ([2]common.UserSummary {
+				accountChanges.accounts[index].account.user,
+				restrictedChanges.accounts[index].user,
+			}) {
+			expectedKey := common.IdentityPublicKeyBytes{}
+			expected := common.EncryptionKeyStatus.None
+			switch user.id {
+			case alice.userId:
+				expectedKey, expected = aliceKey, .Current
+			case bob.userId:
+				expectedKey, expected = bobKey, .Outdated
+			}
+			assert(
+				user.identityPublicKey == expectedKey && user.encryptionKey == expected,
+				fmt.tprintf("expected %v for account %d, got %v", expected, user.id, user),
+			)
+		}
+	}
 
 	// bob's client publishes a version 2 bundle: it replaces the version 1 row and is served.
 	bobBundle := databaseKeysTestRequest(bob.userId, 0x31, 1_700_000_200)
@@ -272,7 +364,9 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	defer IPC__database_query_response_deinit(bobFetch)
 	bobKeys := bobFetch.result.(common.DatabaseFetchUserKeysResult)
 	assert(
-		len(bobKeys.keys) == 1 && len(bobKeys.missingUserIds) == 0 &&
+		len(bobKeys.keys) == 1 &&
+		len(bobKeys.missingUserIds) == 0 &&
+		len(bobKeys.outdatedUserIds) == 0 &&
 		bobKeys.keys[0].kemPublicKey == bobBundle.kemPublicKey,
 		"expected bob's version 2 bundle served",
 	)
@@ -419,12 +513,24 @@ testEncryptionKeyBundleV2MigrationUpgradesVersion20AgainstPostgreSQL :: proc(t: 
 		rows != "0" && versionOne == rows,
 		fmt.tprintf("expected all %s bundles kept as version 1, got %s", rows, versionOne),
 	)
-	hasKey := databaseMigrationTestValue(
+	// Those with an identity key to check one against are outdated (protocol 43, #260).
+	outdated := databaseMigrationTestValue(
 		conn,
-		"SELECT count(*)::text FROM users u WHERE " + DATABASE_HAS_ENCRYPTION_KEY_OPEN_SQL +
-		"u.id" + DATABASE_HAS_ENCRYPTION_KEY_CLOSE_SQL,
+		"SELECT count(*)::text FROM user_encryption_keys k JOIN users u ON u.id = k.user_id " +
+		"WHERE u.public_key IS NOT NULL",
 	)
-	assert(hasKey == "0", fmt.tprintf("expected no version 2 bundle yet, got %s", hasKey))
+	statuses := databaseMigrationTestValue(
+		conn,
+		"SELECT count(*) FILTER (WHERE s.status = 1)::text || ' ' || " +
+		"count(*) FILTER (WHERE s.status = 2)::text FROM users u CROSS JOIN LATERAL " +
+		"(SELECT " +
+		DATABASE_ENCRYPTION_KEY_STATUS_SQL +
+		" AS status) s",
+	)
+	assert(
+		outdated != "0" && statuses == fmt.tprintf("%s 0", outdated),
+		fmt.tprintf("expected %s outdated bundles, no current one, got %s", outdated, statuses),
+	)
 }
 
 @(test)

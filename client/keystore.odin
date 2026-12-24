@@ -86,7 +86,8 @@ KeyPin :: struct {
 	kemAlgorithm:        common.KEMAlgorithm,
 	kemDigest:           common.KEMPublicKeyDigest,
 	// In memory only: the ML-KEM key itself, parsed once from a fetched bundle whose key hashes
-	// to kemDigest (e2ee_state.odin). kemKeyLoaded is false until then, and after a load.
+	// to kemDigest (e2ee_state.odin). kemKeyLoaded is false until then, and after a load;
+	// whoever seals to the account fetches it first (blockReason Pending).
 	kemKey:              mlkem.Encapsulation_Key,
 	kemKeyLoaded:        bool,
 }
@@ -94,6 +95,22 @@ KeyPin :: struct {
 // Whether the pin holds an ML-KEM key digest (made from a version 2 bundle).
 KeyPin_hasKEM :: proc(pin: KeyPin) -> bool {
 	return pin.kemAlgorithm != .None
+}
+
+// Whether digest, from ServerUserKeyDigests (protocol 43, #259), names a bundle with exactly the
+// pinned identity, X25519 and ML-KEM keys: the client hashes what it pinned with the createdAt
+// the server names, so the answer is the one e2eeEvaluateBundle's Same would give for the bundle
+// itself, which ignores createdAt too. Always false for a version 1 pin, which has no ML-KEM
+// digest to compare.
+KeyPin_matchesDigest :: proc(pin: KeyPin, digest: common.UserKeyDigest) -> bool {
+	return KeyPin_hasKEM(pin) &&
+		digest.digest == common.encryptionKeyBundleDigest(
+			pin.identityPublicKey,
+			pin.encryptionPublicKey,
+			pin.kemAlgorithm,
+			pin.kemDigest,
+			digest.createdAt,
+		)
 }
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.

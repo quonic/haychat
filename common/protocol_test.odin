@@ -180,6 +180,11 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	// Protocol 37 (#237: the server's video load in Admin → Video).
 	{.ClientAdminVideoLoad, 245},
 	{.ServerAdminVideoLoad, 246},
+	// Protocol 43 (#259: the digests of the pinned accounts' bundles at sign-in).
+	{.ClientFetchUserKeyDigests, 247},
+	{.ServerUserKeyDigests, 248},
+	// Protocol 44 (#232: the relay's drops, told to the sender).
+	{.ServerVideoDrops, 249},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -234,6 +239,46 @@ testPayloadEnumWireValuesArePinned :: proc(t: ^testing.T) {
 		"expected VideoStreamKind to stay Camera 0, Screen 1",
 	)
 	assert(int(VideoCodec.VP9) == 1, "expected VideoCodec VP9 to stay 1")
+	// Protocol 43 (#260): UserSummary.encryptionKey, also the number the server's SQL writes
+	// (DATABASE_ENCRYPTION_KEY_STATUS_SQL).
+	assert(
+		int(EncryptionKeyStatus.None) == 0 &&
+		int(EncryptionKeyStatus.Outdated) == 1 &&
+		int(EncryptionKeyStatus.Current) == 2,
+		"expected EncryptionKeyStatus to stay None 0, Outdated 1, Current 2",
+	)
+	// Protocol 44 (#232): ServerVideoDrops carries drop reasons as numbers. Append new reasons at
+	// the end of the enum.
+	dropReasons := [?]VideoDropReason {
+		.UnknownPeer,
+		.NotInRoom,
+		.RateLimited,
+		.ByteLimited,
+		.Malformed,
+		.Replayed,
+		.TooOld,
+		.BadTag,
+		.Inactive,
+		.MalformedFragment,
+		.UnknownKind,
+		.UnknownCodec,
+		.WrongRoom,
+		.NoStream,
+		.WrongCodec,
+		.NotSealed,
+		.UnexpectedSeal,
+		.StreamRateLimited,
+	}
+	for reason, value in dropReasons {
+		assert(
+			int(reason) == value,
+			fmt.tprintf("expected VideoDropReason %v to stay %d, got %d", reason, value, int(reason)),
+		)
+	}
+	assert(
+		len(VideoDropReason) == len(dropReasons),
+		"expected every VideoDropReason value pinned here",
+	)
 	// Protocol 35 (#196): RoomLogStatus.error carries a RoomLogError as a number. Append new
 	// errors at the end of the enum.
 	assert(
@@ -667,9 +712,13 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// VideoStreamInfo.temporalLayers (#233) and ServerAuthSuccess.videoSession (#231); 42 said why
 	// a file was removed (#153, #167: AttachmentRemovalKind in ServerAttachmentRemoved.kind,
 	// AttachmentRef.removalKind and ServerAttachmentRefused.removed and removalKind) and which
-	// send an error refuses (#137: ProtocolErrorResponse.clientMessageId); 45 added
-	// ServerPermission.ManageMessages and RoomPermission.ManageMessages (#154), whose holders
-	// delete other people's room messages.
+	// send an error refuses (#137: ProtocolErrorResponse.clientMessageId); 43 added the key
+	// digests of the sign-in (#259: ClientFetchUserKeyDigests, ServerUserKeyDigests) and accounts
+	// with only a version 1 bundle apart from accounts without one (#260: outdatedUserIds, and
+	// UserSummary.encryptionKey in place of hasEncryptionKey); 44
+	// added the VideoNack datagram, VideoReceiverReportEntry's fragment counts (#223) and
+	// ServerVideoDrops (#232); 45 added ServerPermission.ManageMessages and
+	// RoomPermission.ManageMessages (#154), whose holders delete other people's room messages.
 	assert(
 		protocolVersion == 45,
 		fmt.tprintf("expected protocol version 45 for ManageMessages, got %d", protocolVersion),
@@ -1180,7 +1229,16 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 		missing := make([dynamic]int, 0, 1)
 		defer delete(missing)
 		append(&missing, 11)
-		encoded, err := cbor.marshal(ServerUserKeysPayload{keys = keys, missingUserIds = missing})
+		outdated := make([dynamic]int, 0, 1)
+		defer delete(outdated)
+		append(&outdated, 12)
+		encoded, err := cbor.marshal(
+			ServerUserKeysPayload {
+				keys = keys,
+				missingUserIds = missing,
+				outdatedUserIds = outdated,
+			},
+		)
 		assert(err == nil, "expected ServerUserKeysPayload encoding to succeed")
 		defer delete(encoded)
 		decoded: ServerUserKeysPayload
@@ -1191,8 +1249,69 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			decoded.keys[0] == keys[0] &&
 			decoded.keys[1] == keys[1] &&
 			len(decoded.missingUserIds) == 1 &&
-			decoded.missingUserIds[0] == 11,
-			fmt.tprintf("expected both bundles and 11 missing, got %v", decoded),
+			decoded.missingUserIds[0] == 11 &&
+			len(decoded.outdatedUserIds) == 1 &&
+			decoded.outdatedUserIds[0] == 12,
+			fmt.tprintf("expected both bundles, 11 missing and 12 outdated, got %v", decoded),
+		)
+	}
+	// Protocol 43 (#259): the digest request and its answer.
+	{
+		ids := make([dynamic]int, 0, 2)
+		defer delete(ids)
+		append(&ids, 9, 4)
+		encoded, err := cbor.marshal(ClientFetchUserKeyDigestsPayload{userIds = ids})
+		assert(err == nil, "expected ClientFetchUserKeyDigestsPayload encoding to succeed")
+		defer delete(encoded)
+		decoded: ClientFetchUserKeyDigestsPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected digest fetch decoding")
+		defer ClientFetchUserKeyDigestsPayload_deinit(&decoded)
+		assert(
+			len(decoded.userIds) == 2 && decoded.userIds[0] == 9 && decoded.userIds[1] == 4,
+			fmt.tprintf("expected the IDs in order, got %v", decoded.userIds),
+		)
+	}
+	{
+		// A full answer: 64 digests and an ID in each list.
+		digests := make([dynamic]UserKeyDigest, 0, USER_KEYS_FETCH_MAX)
+		defer delete(digests)
+		for index in 0 ..< USER_KEYS_FETCH_MAX {
+			append(&digests, UserKeyBundle_digest(protocolTestBundle(1000 + index)))
+		}
+		missing := make([dynamic]int, 0, 1)
+		defer delete(missing)
+		append(&missing, 11)
+		outdated := make([dynamic]int, 0, 1)
+		defer delete(outdated)
+		append(&outdated, 12)
+		encoded, err := cbor.marshal(
+			ServerUserKeyDigestsPayload {
+				digests = digests,
+				missingUserIds = missing,
+				outdatedUserIds = outdated,
+			},
+		)
+		assert(err == nil, "expected ServerUserKeyDigestsPayload encoding to succeed")
+		defer delete(encoded)
+		decoded: ServerUserKeyDigestsPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected digests decoding")
+		defer ServerUserKeyDigestsPayload_deinit(&decoded)
+		assert(
+			len(decoded.digests) == USER_KEYS_FETCH_MAX &&
+			decoded.digests[0] == digests[0] &&
+			decoded.digests[USER_KEYS_FETCH_MAX - 1] == digests[USER_KEYS_FETCH_MAX - 1] &&
+			len(decoded.missingUserIds) == 1 &&
+			decoded.missingUserIds[0] == 11 &&
+			len(decoded.outdatedUserIds) == 1 &&
+			decoded.outdatedUserIds[0] == 12,
+			"expected every digest and both lists to survive",
+		)
+		// 32 bytes as a byte string plus the names, IDs and times: the point of the message is
+		// its size, against about 1.4 KB for a bundle.
+		assert(
+			len(encoded) / USER_KEYS_FETCH_MAX < 80,
+			fmt.tprintf("expected under 80 bytes a digest, got %d for %d",
+				len(encoded), USER_KEYS_FETCH_MAX),
 		)
 	}
 	{
@@ -1209,7 +1328,7 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			nickname          = "keys",
 			isOnline          = true,
 			identityPublicKey = bundle.identityPublicKey,
-			hasEncryptionKey  = true,
+			encryptionKey     = .Current,
 		}
 		encoded, err := cbor.marshal(original)
 		assert(err == nil, "expected UserSummary encoding to succeed")
@@ -1221,7 +1340,7 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			decoded.id == 5 &&
 			decoded.nickname == "keys" &&
 			decoded.identityPublicKey == original.identityPublicKey &&
-			decoded.hasEncryptionKey,
+			decoded.encryptionKey == .Current,
 			fmt.tprintf("expected the key fields to survive, got %v", decoded),
 		)
 	}

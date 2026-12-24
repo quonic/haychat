@@ -279,6 +279,9 @@ HeadlessEventKind :: enum {
 	// Account encryption keys (protocol 16): one per account a ServerUserKeys or
 	// ServerUserKeyChanged told this client about, after it was applied.
 	UserKeys,
+	// Protocol 43: one per ServerUserKeyDigests, the answer to the pinned accounts' digests asked
+	// for at sign-in, after it was applied.
+	UserKeyDigests,
 	// Encrypted direct messages (protocol 17): a message from history that waited for a key and
 	// is now opened (or settled), and queued messages that went out or back into the draft.
 	DirectOpened,
@@ -340,6 +343,8 @@ HeadlessEventKind :: enum {
 	VideoSettings,
 	// Protocol 37 (#237): the server's video load, for admins.
 	VideoLoad,
+	// Protocol 44 (#232): what the server dropped of a stream this client sends.
+	VideoDrops,
 }
 
 HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
@@ -372,6 +377,7 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.AdminRooms     = "admin_rooms",
 	.RoomMemberResult = "room_member_result",
 	.UserKeys       = "user_keys",
+	.UserKeyDigests = "user_key_digests",
 	.DirectOpened   = "direct_opened",
 	.DirectQueue    = "direct_queue",
 	.RoomLog        = "room_log",
@@ -412,6 +418,7 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.VideoKeyframeRequest = "video_keyframe_request",
 	.VideoSettings  = "video_settings",
 	.VideoLoad      = "video_load",
+	.VideoDrops     = "video_drops",
 }
 
 headlessEventKindFromName :: proc(name: string) -> (HeadlessEventKind, bool) {
@@ -454,9 +461,10 @@ HeadlessUserUpdatedJSON :: struct {
 
 // One directory entry in user_list and user_updated. identityPublicKey is the server's
 // identity key for the account in hex ("" for none) and hasEncryptionKey whether it published
-// a bundle (protocol 16). keyState is this client's state for the account's key when the line
-// was printed, before the event was applied (e2eeKeyStateName: unknown, not_set_up,
-// unverified, verified, key_changed, not_provided, invalid_key); user_keys reports changes.
+// a version 2 bundle (protocol 16, 39). keyState is this client's state for the account's key
+// when the line was printed, before the event was applied (e2eeKeyStateName: unknown,
+// not_set_up, unverified, verified, key_changed, not_provided, invalid_key, outdated);
+// user_keys reports changes.
 HeadlessDirectoryUserJSON :: struct {
 	id:                int,
 	nickname:          string,
@@ -499,7 +507,7 @@ headlessDirectoryUser :: proc(
 		nickname = user.nickname,
 		isOnline = user.isOnline,
 		identityPublicKey = identityHex,
-		hasEncryptionKey = user.hasEncryptionKey,
+		hasEncryptionKey = user.encryptionKey == .Current,
 		keyState = e2eeKeyStateName(keyState),
 		isAdmin = user.isAdmin,
 		isBanned = user.isBanned,
@@ -517,7 +525,7 @@ headlessDirectoryUser :: proc(
 // kemAlgorithm is the pin's ML-KEM algorithm ("ml-kem-768", protocol 39), "" for a pin made
 // from a version 1 bundle or without a pin; kemKeyLoaded says whether the ML-KEM key itself is
 // in memory (the key store keeps only its SHA-256, so it is false after a restart until the
-// next fetch).
+// bundle is fetched, which since protocol 43 happens when something is sealed to the account).
 HeadlessUserKeysJSON :: struct {
 	event:               string,
 	serverID:            int,
@@ -535,6 +543,20 @@ HeadlessUserKeysJSON :: struct {
 	safetyNumber:        string,
 	notice:              string,
 	message:             string,
+}
+
+// user_key_digests (protocol 43): what the server's digests of the pinned accounts' bundles came
+// to. matched are the accounts whose digest is the pin's, so nothing is fetched until their
+// ML-KEM key is needed; fetching those whose bundle is fetched now (user_keys follows); missing
+// those the server says have no bundle, and outdated those with only a version 1 bundle. An
+// account of the last two is in fetching too when it keeps a key change or an invalid key.
+HeadlessUserKeyDigestsJSON :: struct {
+	event:    string,
+	serverID: int,
+	matched:  []int,
+	fetching: []int,
+	missing:  []int,
+	outdated: []int,
 }
 
 // The answer to `verify` and `trust-key`: the same fields after ok and cmd.
@@ -1347,6 +1369,9 @@ headlessRenderRuntimeEvent :: proc(
 	case .UserKeysReceived, .UserKeyChanged:
 		// Printed as user_keys after State applied them (headlessHandleRuntimeEvent).
 		return "", {}, false
+	case .UserKeyDigestsReceived:
+		// Printed as user_key_digests after State compared them with the pins.
+		return "", {}, false
 	case .RoomLogReceived:
 		// Printed as room_log after State verified it (headlessWriteRoomLogNotes).
 		return "", {}, false
@@ -1382,7 +1407,8 @@ headlessRenderRuntimeEvent :: proc(
 	     .VideoKeyframeRequested,
 	     .VideoBitrateReceived,
 	     .VideoSettingsChanged,
-	     .VideoLoadReceived:
+	     .VideoLoadReceived,
+	     .VideoDropsReceived:
 		return headlessRenderVideoEvent(event, allocator)
 	case .RoomChatReceived:
 		// The harness prints room messages after State opened them (headlessWriteRoomChat).
@@ -2232,7 +2258,10 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"budget in use, scaling and measured egress", headlessCommandVideoLoad},
 	{"video-forge", 2, 0, .None, "video-forge camera|screen COUNT",
 		"the next COUNT frames of that stream go out with a clear header field changed after " +
-		"sealing (encrypted rooms: receivers must fail to open them)", headlessCommandVideoForge},
+		"sealing (encrypted rooms: receivers must fail to open them) or claim a seal (plaintext " +
+		"rooms: the relay drops them, video_drops)", headlessCommandVideoForge},
+	{"video-delay", 1, 0, .None, "video-delay MS",
+		"add MS to the round trip of received video (test builds)", headlessCommandVideoDelay},
 	{"video-loss", 1, 0, .None, "video-loss FRACTION",
 		"drops that share of received video datagrams (a -define:HAYCHAT_TEST_FAULTS=true " +
 		"build, whose environment can set it at start)", headlessCommandVideoLoss},
@@ -2544,6 +2573,11 @@ headlessHandleRuntimeEvent :: proc(harness: ^HeadlessHarness, event: ^ClientTran
 		for userID in event.missingUserIDs {
 			headlessWriteUserKeysEvent(harness, event.serverID, userID)
 		}
+		for userID in event.outdatedUserIDs {
+			headlessWriteUserKeysEvent(harness, event.serverID, userID)
+		}
+	case .UserKeyDigestsReceived:
+		headlessWriteUserKeyDigestsEvent(harness, event)
 	case .UserKeyChanged:
 		headlessWriteUserKeysEvent(harness, event.serverID, event.userKey.userId)
 	case .MessageEdited, .MessageDeleted, .MessageEditsReceived:
@@ -2740,6 +2774,42 @@ headlessWriteUserKeysEvent :: proc(harness: ^HeadlessHarness, serverID, userID: 
 	value.event = HEADLESS_EVENT_NAMES[.UserKeys]
 	headlessWriteJSON(harness, value)
 	headlessRecordEvent(harness, .UserKeys)
+}
+
+headlessWriteUserKeyDigestsEvent :: proc(
+	harness: ^HeadlessHarness,
+	event: ^ClientTransportRuntimeEvent,
+) {
+	matched := make([dynamic]int, 0, len(event.userKeyDigests), context.temp_allocator)
+	fetching := make([dynamic]int, 0, 4, context.temp_allocator)
+	state := &harness.state
+	for digest in event.userKeyDigests {
+		// A digest for an account without a pin is ignored, so it is in neither list.
+		if !State_e2eePeerKeyInfo(state, event.serverID, digest.userId).hasPin {
+			continue
+		}
+		fetches := State_e2eeIsFetching(state, event.serverID, digest.userId)
+		append(fetches ? &fetching : &matched, digest.userId)
+	}
+	for userIDs in ([2][]int{event.missingUserIDs[:], event.outdatedUserIDs[:]}) {
+		for userID in userIDs {
+			if State_e2eeIsFetching(state, event.serverID, userID) {
+				append(&fetching, userID)
+			}
+		}
+	}
+	headlessWriteJSON(
+		harness,
+		HeadlessUserKeyDigestsJSON {
+			event = HEADLESS_EVENT_NAMES[.UserKeyDigests],
+			serverID = event.serverID,
+			matched = matched[:],
+			fetching = fetching[:],
+			missing = event.missingUserIDs[:],
+			outdated = event.outdatedUserIDs[:],
+		},
+	)
+	headlessRecordEvent(harness, .UserKeyDigests)
 }
 
 // user-keys USER_ID: asks the server for the account's bundle; the answer is a user_keys event.
@@ -3319,6 +3389,24 @@ headlessCommandDirectPlain :: proc(harness: ^HeadlessHarness, command: ^Headless
 	headlessSendDirect(harness, command, plaintext = true)
 }
 
+// Refuses a direct message that cannot be queued until the account's key is known, and asks the
+// server for the key (unless that request is under way), so trying again after its user_keys
+// event works. Nothing else would: after a restart the pins' ML-KEM keys are not in memory.
+@(private = "file")
+headlessRefuseUntilKey :: proc(
+	harness: ^HeadlessHarness,
+	commandName: string,
+	serverID, peerUserID: int,
+) {
+	ids := [1]int{peerUserID}
+	State_e2eeRequestUserKeys(&harness.state, serverID, ids[:])
+	headlessWriteError(
+		harness,
+		commandName,
+		"the user's key is still being checked; try again",
+	)
+}
+
 @(private = "file")
 headlessSendDirect :: proc(
 	harness: ^HeadlessHarness,
@@ -3339,11 +3427,15 @@ headlessSendDirect :: proc(
 			State_confirmDirectFallback(state, serverID, peerUserID)
 		} else if result == .Unavailable {
 			info := State_e2eePeerKeyInfo(state, serverID, peerUserID)
-			message := "encryption to this user is possible; use dm"
 			if info.blockReason == .Pending {
-				message = "the user's key is still being checked; try again"
+				headlessRefuseUntilKey(harness, command.name, serverID, peerUserID)
+			} else {
+				headlessWriteError(
+					harness,
+					command.name,
+					"encryption to this user is possible; use dm",
+				)
 			}
-			headlessWriteError(harness, command.name, message)
 			return
 		}
 	}
@@ -3364,11 +3456,7 @@ headlessSendDirect :: proc(
 	}
 	if len(blobIds) > 0 && mode == .Queue {
 		// A message with files waits for the key in the composer, not in the queue.
-		headlessWriteError(
-			harness,
-			command.name,
-			"the user's key is still being checked; try again",
-		)
+		headlessRefuseUntilKey(harness, command.name, serverID, peerUserID)
 		return
 	}
 	clear(&conversation.draft)

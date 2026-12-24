@@ -17,9 +17,10 @@ Commands:
                                               (libvpx's vpx_* worker threads count with the
                                               encode thread at the sender and the receive
                                               thread at a viewer)
-  loss DIR LABEL LOSS SAMPLES SENDER_ID KIND HEARD
+  loss DIR LABEL LOSS SAMPLES SENDER_ID KIND HEARD DELAY_MS
                                               one loss run: SAMPLES has `MS PHASE JSON` lines
-                                              of the viewer's stats (PHASE loss or recovery)
+                                              of the viewer's stats (PHASE loss or recovery),
+                                              with DELAY_MS added to the round trip
   bitrate DIR LABEL KIND SAMPLES              `MS PHASE TARGET JSON` lines of the sender's stats
   relay DIR BEFORE AFTER SENDERS VIEWERS      the server at the total budget: comma lists
   summary DIR                                 Markdown tables of everything above
@@ -240,7 +241,7 @@ def read_samples(path, fields):
     return samples
 
 
-def command_loss(directory, label, loss, samples_path, sender_id, kind, heard):
+def command_loss(directory, label, loss, samples_path, sender_id, kind, heard, delay):
     samples = read_samples(samples_path, 2)
     lossy = [(int(ms), stats) for ms, phase, stats in samples if phase == "loss"]
     recovery = [(int(ms), stats) for ms, phase, stats in samples if phase == "recovery"]
@@ -275,6 +276,7 @@ def command_loss(directory, label, loss, samples_path, sender_id, kind, heard):
         "type": "loss",
         "label": label,
         "loss": float(loss),
+        "delayMs": int(delay),
         "seconds": seconds,
         "fps": decoded / seconds if seconds else 0,
         "lost": delta(entry(last), entry(first), "framesLost"),
@@ -287,6 +289,12 @@ def command_loss(directory, label, loss, samples_path, sender_id, kind, heard):
         "longestFreeze": longest,
         "recoverySeconds": None if recovered_ms is None else recovered_ms / 1000,
         "framesSeen": sent_frames,
+        "fragmentsLost": delta(entry(last), entry(first), "fragmentsLost"),
+        "fragmentsAsked": delta(entry(last), entry(first), "fragmentsAsked"),
+        "fragmentsRepaired": delta(entry(last), entry(first), "fragmentsRepaired"),
+        "framesRepaired": delta(entry(last), entry(first), "framesRepaired"),
+        "nacks": delta(entry(last), entry(first), "nacksSent"),
+        "repairRttMs": entry(last).get("repairRTTMS", 0),
     }
     append_result(directory, result)
     recovery_text = (
@@ -295,8 +303,12 @@ def command_loss(directory, label, loss, samples_path, sender_id, kind, heard):
         else f"{result['recoverySeconds']:.1f} s"
     )
     print(
-        f"    {label} at {100 * result['loss']:.0f} % loss: {result['fps']:.1f} fps decoded,"
-        f" {result['lost']} frames lost, {result['keyframes']} keyframes received,"
+        f"    {label} at {100 * result['loss']:.0f} % loss, +{result['delayMs']} ms:"
+        f" {result['fps']:.1f} fps decoded,"
+        f" {result['lost']} frames lost, {result['fragmentsLost']} fragments lost"
+        f" ({result['fragmentsAsked']} asked for in {result['nacks']} NACKs,"
+        f" {result['fragmentsRepaired']} repaired, {result['framesRepaired']} frames saved, round"
+        f" trip {result['repairRttMs']} ms), {result['keyframes']} keyframes received,"
         f" {result['requests']} keyframe requests sent ({result['heard']} reached the sender),"
         f" mean layer {result['meanLayer']:.1f}, waiting for a keyframe"
         f" {100 * result['waitingShare']:.0f} % of the time, longest freeze"
@@ -413,13 +425,16 @@ def command_summary(directory):
     losses = [r for r in results if r["type"] == "loss"]
     if losses:
         print()
-        print("| Stream | Loss | Decoded | Frames lost | Keyframes (received) | Requests (sent / heard)"
+        print("| Stream | Added round trip | Loss | Decoded | Frames lost | Fragments lost / repaired"
+              " | Keyframes (received) | Requests (sent / heard)"
               " | Mean layer | Waiting for a keyframe | Longest freeze | Back at the top layer |")
-        print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         for r in losses:
             recovery = "–" if r["recoverySeconds"] is None else f"{r['recoverySeconds']:.0f} s"
             print(
-                f"| {r['label']} | {100 * r['loss']:.0f} % | {r['fps']:.1f} fps | {r['lost']} |"
+                f"| {r['label']} | {r['delayMs']} ms | {100 * r['loss']:.0f} % |"
+                f" {r['fps']:.1f} fps | {r['lost']} |"
+                f" {r['fragmentsLost']} / {r['fragmentsRepaired']} |"
                 f" {r['keyframes']} | {r['requests']} / {r['heard']} | {r['meanLayer']:.1f} |"
                 f" {100 * r['waitingShare']:.0f} % | {r['longestFreeze']} s | {recovery} |"
             )
@@ -460,7 +475,7 @@ def main(argv):
             [v for v in args[7].split(",") if v],
         )
     elif command == "loss":
-        command_loss(args[0], args[1], args[2], args[3], args[4], args[5], args[6])
+        command_loss(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7])
     elif command == "bitrate":
         command_bitrate(args[0], args[1], args[2], args[3])
     elif command == "relay":

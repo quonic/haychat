@@ -163,3 +163,77 @@ testVideoLoadRoundTripAndValidation :: proc(t: ^testing.T) {
 		)
 	}
 }
+
+// Protocol 44 (#232, #223): the drops and the report's fragment counts survive CBOR, and only
+// drops a server would send are valid.
+@(test)
+testVideoDropsAndReportRoundTrip :: proc(t: ^testing.T) {
+	_ = t
+	payload := ServerVideoDropsPayload {
+		roomId          = 3,
+		kind            = .Screen,
+		streamSessionId = {0 = 7, 15 = 9},
+	}
+	append(&payload.streamDrops, VideoDropCount{.StreamRateLimited, 12})
+	append(&payload.sessionDrops, VideoDropCount{.RateLimited, 300}, VideoDropCount{.BadTag, 1})
+	defer ServerVideoDropsPayload_deinit(&payload)
+	assert(videoDropsPayloadIsValid(payload), "expected the drops to be valid")
+	encoded, err := cbor.marshal(payload)
+	assert(err == nil, "expected ServerVideoDrops to encode")
+	defer delete(encoded)
+	decoded: ServerVideoDropsPayload
+	assert(cbor.unmarshal(encoded, &decoded) == nil, "expected ServerVideoDrops to decode")
+	defer ServerVideoDropsPayload_deinit(&decoded)
+	assert(
+		decoded.roomId == 3 &&
+		decoded.kind == .Screen &&
+		decoded.streamSessionId == payload.streamSessionId &&
+		len(decoded.streamDrops) == 1 &&
+		decoded.streamDrops[0] == payload.streamDrops[0] &&
+		len(decoded.sessionDrops) == 2 &&
+		decoded.sessionDrops[1] == payload.sessionDrops[1],
+		fmt.tprintf("expected the drops back, got %v", decoded),
+	)
+
+	invalid := decoded
+	invalid.roomId = 0
+	assert(!videoDropsPayloadIsValid(invalid), "expected drops without a room refused")
+	invalid = decoded
+	invalid.kind = VideoStreamKind(4)
+	assert(!videoDropsPayloadIsValid(invalid), "expected drops of an unknown kind refused")
+	for bad in ([?]VideoDropCount {
+			{.RateLimited, 0},
+			{.RateLimited, -1},
+			{VideoDropReason(len(VideoDropReason)), 1},
+			{.BadTag, 5}, // listed twice
+		}) {
+		decoded.sessionDrops[0] = bad
+		assert(!videoDropsPayloadIsValid(decoded), fmt.tprintf("expected %v refused", bad))
+	}
+
+	report := ClientVideoReceiverReportPayload {
+		roomId = 3,
+	}
+	entry := VideoReceiverReportEntry {
+		userId            = 4,
+		kind              = .Camera,
+		framesComplete    = 29,
+		framesLost        = 1,
+		bytes             = 180_000,
+		intervalMs        = 1000,
+		fragmentsReceived = 160,
+		fragmentsLost     = 9,
+	}
+	append(&report.entries, entry)
+	defer ClientVideoReceiverReportPayload_deinit(&report)
+	encodedReport, reportErr := cbor.marshal(report)
+	assert(reportErr == nil, "expected the report to encode")
+	defer delete(encodedReport)
+	decodedReport: ClientVideoReceiverReportPayload
+	assert(cbor.unmarshal(encodedReport, &decodedReport) == nil, "expected it to decode")
+	defer ClientVideoReceiverReportPayload_deinit(&decodedReport)
+	assert(
+		len(decodedReport.entries) == 1 && decodedReport.entries[0] == entry,
+		"expected the report's entry back",
+	)
+}

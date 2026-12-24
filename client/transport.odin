@@ -86,9 +86,11 @@ ClientTransportRuntimeEventKind :: enum {
 	AdminRoomsReceived,
 	RoomMemberResult,
 	// Account encryption keys (protocol 16, e2ee_state.odin). UserKeysReceived carries
-	// ServerUserKeys in userKeys and missingUserIDs (both owned); UserKeyChanged carries
-	// ServerUserKeyChanged's bundle in userKey (nothing owned).
+	// ServerUserKeys in userKeys, missingUserIDs and outdatedUserIDs (all owned);
+	// UserKeyDigestsReceived (protocol 43) ServerUserKeyDigests in userKeyDigests and the same
+	// two lists; UserKeyChanged ServerUserKeyChanged's bundle in userKey (nothing owned).
 	UserKeysReceived,
+	UserKeyDigestsReceived,
 	UserKeyChanged,
 	// Encrypted rooms (protocol 18, room_log.odin). RoomLogReceived is ServerRoomLog: roomID,
 	// the entries after logAfterVersion in logEntries (owned), the server's head version in
@@ -176,6 +178,8 @@ ClientTransportRuntimeEventKind :: enum {
 	VideoSettingsChanged,
 	// Protocol 37 (#237, video_load.odin): ServerAdminVideoLoad in videoLoad.
 	VideoLoadReceived,
+	// Protocol 44 (#232): ServerVideoDrops in videoDrops (its arrays owned).
+	VideoDropsReceived,
 }
 
 ClientTransportRuntimeEvent :: struct {
@@ -240,9 +244,11 @@ ClientTransportRuntimeEvent :: struct {
 	// creator is a member of the new room (protocol 15).
 	changed:           bool,
 	isMember:          bool,
-	// UserKeysReceived and UserKeyChanged (protocol 16).
+	// UserKeysReceived and UserKeyChanged (protocol 16), UserKeyDigestsReceived (protocol 43).
 	userKeys:          [dynamic]common.UserKeyBundle,
+	userKeyDigests:    [dynamic]common.UserKeyDigest,
 	missingUserIDs:    [dynamic]int,
+	outdatedUserIDs:   [dynamic]int,
 	userKey:           common.UserKeyBundle,
 	// RoomLogReceived (protocol 18).
 	logEntries:        [dynamic][]u8,
@@ -308,6 +314,8 @@ ClientTransportRuntimeEvent :: struct {
 	videoLoad:                 common.VideoLoad,
 	// Protocol 41: the video relay's per-session caps ServerAuthSuccess announced (Connected).
 	videoSessionLimits:        common.VideoSessionLimits,
+	// Protocol 44.
+	videoDrops:                common.ServerVideoDropsPayload,
 }
 
 ClientServerTransport :: struct {
@@ -583,7 +591,9 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	delete(event.failedRoomIDs)
 	AdminRoomSummaries_deinit(&event.adminRooms)
 	delete(event.userKeys)
+	delete(event.userKeyDigests)
 	delete(event.missingUserIDs)
+	delete(event.outdatedUserIDs)
 	for entry in event.logEntries {
 		delete(entry)
 	}
@@ -593,6 +603,7 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	common.ServerAdminAttachmentRemovalsPayload_deinit(&event.attachmentRemovals)
 	common.ServerAdminRoomLogStatusPayload_deinit(&event.roomLogStatus)
 	delete(event.videoStreams)
+	common.ServerVideoDropsPayload_deinit(&event.videoDrops)
 	wipeString(event.messageEdit.content)
 	common.MessageEdit_deinit(&event.messageEdit)
 	common.MessageDeletion_deinit(&event.messageDeletion)
@@ -1338,6 +1349,25 @@ ClientServerTransport_fetchUserKeys :: proc(
 	)
 }
 
+// Requests the digests of userIDs' bundles (protocol 43, #259), under fetchUserKeys' rules. The
+// server answers with ServerUserKeyDigests.
+ClientServerTransport_fetchUserKeyDigests :: proc(
+	transport: ^ClientServerTransport,
+	userIDs: []int,
+) -> bool {
+	if !common.userKeysFetchIsValid(userIDs) {
+		return false
+	}
+	ids := make([dynamic]int, 0, len(userIDs))
+	defer delete(ids)
+	append(&ids, ..userIDs)
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientFetchUserKeyDigests,
+		common.ClientFetchUserKeyDigestsPayload{userIds = ids},
+	)
+}
+
 // Read state (protocol 11): the server answers with ServerReadMarker on every session of the
 // account when the marker moved, and with nothing when it did not.
 ClientServerTransport_markRead :: proc(
@@ -1913,6 +1943,32 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				roomID = payload.roomId,
 				videoKind = payload.kind,
 				videoBitrate = payload,
+			},
+			true
+
+	case .ServerVideoDrops:
+		payload: common.ServerVideoDropsPayload
+		// The stream ID decodes through CBOR's temporary allocator, as in ServerVideoStreams.
+		if cbor.unmarshal(
+			   innerPacket.payload,
+			   &payload,
+			   temp_allocator = context.allocator,
+		   ) !=
+			   nil ||
+		   !common.videoDropsPayloadIsValid(payload) {
+			common.ServerVideoDropsPayload_deinit(&payload)
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid video drops payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .VideoDropsReceived,
+				serverID = transport.serverID,
+				roomID = payload.roomId,
+				videoKind = payload.kind,
+				videoDrops = payload,
 			},
 			true
 
@@ -2580,6 +2636,26 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				serverID = transport.serverID,
 				userKeys = payload.keys,
 				missingUserIDs = payload.missingUserIds,
+				outdatedUserIDs = payload.outdatedUserIds,
+			},
+			true
+
+	case .ServerUserKeyDigests:
+		payload: common.ServerUserKeyDigestsPayload
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil {
+			common.ServerUserKeyDigestsPayload_deinit(&payload)
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid user key digests payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .UserKeyDigestsReceived,
+				serverID = transport.serverID,
+				userKeyDigests = payload.digests,
+				missingUserIDs = payload.missingUserIds,
+				outdatedUserIDs = payload.outdatedUserIds,
 			},
 			true
 

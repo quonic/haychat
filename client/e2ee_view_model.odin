@@ -124,6 +124,18 @@ buildVerifyDialogView :: proc(
 				allocator = allocator,
 			)
 		}
+	case .Outdated:
+		// #260: "needs to update" is the server's word, so a pinned contact's own key state stays
+		// next to it (and the safety number above): the pin has not changed, and what was
+		// compared still holds.
+		view.stateText = fmt.aprintf(
+			"%s%s.",
+			info.verified ? "Verified: the pinned key is the one you compared. " :
+			info.hasPin ? "Not verified yet: the pinned key is unchanged. " : "",
+			e2eeKeyStateText(info, name, allocator),
+			allocator = allocator,
+		)
+		view.markLabel = info.verified ? "Verified" : view.markLabel
 	case .Unknown, .NotSetUp, .NotProvided, .InvalidKey:
 		view.stateTone = info.state == .Unknown ? .Notice : .Warning
 		view.stateText = e2eeKeyStateText(info, name, allocator)
@@ -199,7 +211,8 @@ buildE2EEKeyBanner :: proc(
 			view.showVerify = true
 			view.showDismiss = true
 		}
-	case .Unknown, .NotSetUp:
+	case .Unknown, .NotSetUp, .Outdated:
+		// The composer says what is missing (directBlockedText).
 	}
 	return
 }
@@ -215,7 +228,7 @@ e2eeKeyIndicator :: proc(keyState: E2EEKeyState) -> (text: string, tone: E2EEInd
 		return "key changed", .Danger
 	case .NotProvided, .InvalidKey:
 		return "key problem", .Warning
-	case .Unknown, .NotSetUp:
+	case .Unknown, .NotSetUp, .Outdated:
 	}
 	return "", .Muted
 }
@@ -240,7 +253,7 @@ e2eeKeyIndicatorTooltip :: proc(keyState: E2EEKeyState) -> string {
 		return "The server is not providing this account's encryption key"
 	case .InvalidKey:
 		return "The server sent an invalid encryption key"
-	case .Unknown, .NotSetUp:
+	case .Unknown, .NotSetUp, .Outdated:
 	}
 	return ""
 }

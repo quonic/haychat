@@ -281,13 +281,15 @@ videoRelayTestRoute :: proc(
 	senders: []NetworkVideoRouteStream,
 	viewers: []VideoRelayTestViewer,
 	encrypted := false,
+	maxTotalKbps := 0,
 ) {
 	route := NetworkVideoRoute {
-		roomId    = VIDEO_RELAY_TEST_ROOM,
-		encrypted = encrypted,
-		members   = make([]u32, len(members)),
-		streams   = make([]NetworkVideoRouteStream, len(senders)),
-		viewers   = make([]NetworkVideoRouteViewer, len(viewers)),
+		roomId       = VIDEO_RELAY_TEST_ROOM,
+		encrypted    = encrypted,
+		maxTotalKbps = maxTotalKbps,
+		members      = make([]u32, len(members)),
+		streams      = make([]NetworkVideoRouteStream, len(senders)),
+		viewers      = make([]NetworkVideoRouteViewer, len(viewers)),
 	}
 	copy(route.members, members)
 	copy(route.streams, senders)
