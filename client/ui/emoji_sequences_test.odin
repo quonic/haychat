@@ -390,6 +390,57 @@ testEmojiLookDifferent :: proc(t: ^testing.T) {
 	testing.expectf(t, len(seen) > 200, "expected many different emoji, got %d", len(seen))
 }
 
+// Two names that common.nameProblem allows look the same only where that is known: a joiner that
+// joins nothing and the style that an emoji has anyway show nothing. No keycap or skin color is
+// left that only makes a gap (#347).
+@(test)
+testClearNamesLookDifferent :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test, enable = false, emoji = TWEMOJI, letters = INTER)
+	defer FontsTest_destroy(&test)
+
+	pieces := [?]string {
+		"Bob", "a", "1", "#", "👩", "👍", "\u261d", "🦀", "❤", "\u20e3", "\u20e3", "🏽", "🏿", "\ufe0f",
+		"\u200d",
+	}
+	seen: map[u64]string
+	defer {
+		for _, str in seen {
+			delete(str)
+		}
+		delete(seen)
+	}
+	shown :: proc(name: string) -> string {
+		left, _ := strings.remove_all(name, "\ufe0f", context.temp_allocator)
+		left, _ = strings.remove_all(left, "\u200d", context.temp_allocator)
+		return left
+	}
+	for _ in 0 ..< 6000 {
+		builder := strings.builder_make(context.temp_allocator)
+		for _ in 0 ..= rand.int_max(4) {
+			strings.write_string(&builder, rand.choice(pieces[:]))
+		}
+		name := strings.to_string(builder)
+		if len(common.nameProblem(name)) == 0 {
+			drawn := hash.fnv64a(slice.to_bytes(drawnWhole(&test, name)))
+			if other, found := seen[drawn]; found {
+				testing.expectf(
+					t,
+					shown(name) == shown(other),
+					"expected %q to look different from %q",
+					name,
+					other,
+				)
+			} else {
+				seen[drawn] = strings.clone(name)
+			}
+		}
+		free_all(context.temp_allocator)
+	}
+	testing.expectf(t, len(seen) > 200, "expected many different names, got %d", len(seen))
+}
+
 // Without stand-ins, texts are laid out and drawn as they are: where the text's font has them, or
 // that of the script that leads the text, or SDL3_ttf draws emoji itself, which looks the same from
 // here (standInWidth).

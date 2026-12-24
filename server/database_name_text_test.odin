@@ -2,9 +2,11 @@ package server
 
 import "../common"
 import "core:fmt"
+import "core:math/rand"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:unicode"
 import "core:unicode/utf8"
 import "pg"
 
@@ -49,7 +51,8 @@ testLookAlikeNamesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 	conn := databaseAdminTestOpen(t, "names")
 
-	// PostgreSQL takes the same characters out of a name as the client does not show.
+	// PostgreSQL takes the same characters out of a name as the client does not show, and those
+	// that would have to follow another one.
 	{
 		hidden, sum := 0, 0
 		for character in rune(1) ..= 0x10ffff {
@@ -61,7 +64,8 @@ testLookAlikeNamesAgainstPostgreSQL :: proc(t: ^testing.T) {
 			if !common.textShows(text) && !common.nameHasHiddenCharacters(text) {
 				continue // a space
 			}
-			if !common.textShows(text) {
+			follows := character == 0x20e3 || unicode.is_emoji_modifier(character)
+			if !common.textShows(text) || follows {
 				hidden += 1
 				sum += int(character)
 			}
@@ -89,6 +93,8 @@ testLookAlikeNamesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"Ali\u200dcé",
 		"Ali\u200bcé",
 		"Alicé\ufe0f",
+		"Alicé\u20e3",
+		"Ali🏽cé",
 		"Ａlicé",
 		"Bob\u00a0B",
 		"BOB  b\u2800",
@@ -120,6 +126,15 @@ testLookAlikeNamesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	// Another letter that looks the same is another name, as before.
 	expectSignIn(conn, databaseIdentityTestKey(), "\u0410licé", "\u0410licé")
 
+	// A keycap and a skin color where they show make other names, U+FE0F between them does not.
+	expectSignIn(conn, databaseIdentityTestKey(), "Dan 1\ufe0f\u20e3", "Dan 1\ufe0f\u20e3")
+	expectSignIn(conn, databaseIdentityTestKey(), "Dan 1\u20e3", "")
+	expectSignIn(conn, databaseIdentityTestKey(), "Dan 1", "Dan 1")
+	expectSignIn(conn, databaseIdentityTestKey(), "Dan \u261d🏽", "Dan \u261d🏽")
+	expectSignIn(conn, databaseIdentityTestKey(), "Dan \u261d\ufe0f🏽", "")
+	expectSignIn(conn, databaseIdentityTestKey(), "Dan \u261d🏿", "Dan \u261d🏿")
+	expectSignIn(conn, databaseIdentityTestKey(), "Dan \u261d", "Dan \u261d")
+
 	// One's own name may change in what is not compared.
 	testing.expect_value(t, expectSignIn(conn, aliceKey, "ALICÉ", "ALICÉ"), alice)
 	testing.expect_value(t, expectSignIn(conn, aliceKey, "Alicé", "Alicé"), alice)
@@ -136,6 +151,11 @@ testLookAlikeNamesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	testing.expect_value(t, expectSignIn(conn, bobKey, "B\u200bob", "Bob"), bob)
 	oldName(conn, bob, "Al\u200bicé")
 	testing.expect_value(t, expectSignIn(conn, bobKey, "Al\u200bicé", "Al\u200bicé"), bob)
+	for name in ([]string{"Eve\u20e3", "Eve🏽", "E🏽ve"}) {
+		oldName(conn, bob, name)
+		expectSignIn(conn, databaseIdentityTestKey(), "Eve", "")
+		testing.expect_value(t, expectSignIn(conn, bobKey, name, "Eve"), bob)
+	}
 	oldName(conn, bob, "\u200b\u200b\u200b")
 	testing.expect_value(
 		t,
@@ -265,6 +285,58 @@ testUnknownKeysReadNoUsersAgainstPostgreSQL :: proc(t: ^testing.T) {
 	expectSignIn(conn, key, "User 7", "")
 }
 
+// The key of name, a string or an expression in SQL.
+@(private = "file")
+nameKeySQL :: proc(name: string) -> string {
+	return fmt.tprintf(
+		"%s%s%s'%s'%s",
+		DATABASE_NAME_KEY_OPEN_SQL,
+		name,
+		DATABASE_NAME_KEY_PATTERN_SQL,
+		common.nameHiddenPattern(context.temp_allocator),
+		DATABASE_NAME_KEY_CLOSE_SQL,
+	)
+}
+
+// PostgreSQL compares names by what sign-in leaves of them, but for what sign-in keeps though it
+// may do nothing: a keycap and a skin color count where the rule for names has them, and nowhere
+// else (#347).
+@(test)
+testNameKeyIsOfTheCleanedNameAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "names_key")
+	pieces := []string {
+		"a", "1", "#", "*", "\u0663", "👍", "\u261d", "🦀", "\u2764", "\u20e3", "\u20e3", "🏽", "🏿",
+		"\ufe0f", "\ufe0f", "\ufe0e", "\u200d", "\u200b", "1\u0301", "👍\u0301",
+	}
+	names := strings.builder_make(context.temp_allocator)
+	for index in 0 ..< 3000 {
+		name := strings.builder_make(context.temp_allocator)
+		for _ in 0 ..= rand.int_max(6) {
+			strings.write_string(&name, rand.choice(pieces))
+		}
+		key := common.nameCleaned(strings.to_string(name))
+		for selector in ([]string{"\u200d", "\ufe0e", "\ufe0f"}) {
+			key, _ = strings.remove_all(key, selector, context.temp_allocator)
+		}
+		separator := index == 0 ? "" : ", "
+		fmt.sbprintf(&names, "%s('%s', '%s')", separator, strings.to_string(name), key)
+	}
+	wrong := databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"SELECT coalesce(min(name || ' has the key ' || %s), '') " +
+			"FROM (VALUES %s) n(name, key) WHERE %s <> normalize(key, NFKC)",
+			nameKeySQL("name"),
+			strings.to_string(names),
+			nameKeySQL("name"),
+		),
+	)
+	testing.expect_value(t, wrong, "")
+}
+
 // Names of the same letters in upper and lower case are the same in every database, whatever
 // locale it was made with (#304).
 @(test)
@@ -274,15 +346,7 @@ testNameCaseIgnoresTheLocaleAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 	conn := databaseAdminTestOpen(t, "names_case")
 	key :: proc(name, collation: string) -> string {
-		return fmt.tprintf(
-			"%s('%s' COLLATE \"%s\")%s'%s'%s",
-			DATABASE_NAME_KEY_OPEN_SQL,
-			name,
-			collation,
-			DATABASE_NAME_KEY_PATTERN_SQL,
-			common.nameHiddenPattern(context.temp_allocator),
-			DATABASE_NAME_KEY_CLOSE_SQL,
-		)
+		return nameKeySQL(fmt.tprintf("('%s' COLLATE \"%s\")", name, collation))
 	}
 	pairs := [][3]string {
 		{"Éric", "éric", "C"},
