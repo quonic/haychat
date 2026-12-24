@@ -3,7 +3,6 @@ package client
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -29,6 +28,17 @@ messageEditUITestBridge :: proc(
 	copied.directEdit.content = strings.clone(send.directEdit.content, context.temp_allocator)
 	append(&messageEditUITestSends, copied)
 	return true
+}
+
+// Sends go to messageEditUITestSends until the test ends, also by a failed assert.
+@(private = "file")
+messageEditUITestBegin :: proc(t: ^testing.T) {
+	testHoldLock(t, &messageChangeSendBridgeTestMutex, proc() {
+		messageChangeSendBridge = ClientServerTransport_sendMessageChange
+		delete(messageEditUITestSends)
+		messageEditUITestSends = nil
+	})
+	messageChangeSendBridge = messageEditUITestBridge
 }
 
 // Signed in (an admin or not) with #general listed with the default grants, and the peer known.
@@ -371,14 +381,7 @@ testMessageMenuOffersEditAndDelete :: proc(t: ^testing.T) {
 // left open sends nothing once the permission is gone.
 @(test)
 testMessageMenuFollowsManageMessages :: proc(t: ^testing.T) {
-	sync.mutex_lock(&messageChangeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&messageChangeSendBridgeTestMutex)
-	messageChangeSendBridge = messageEditUITestBridge
-	defer {
-		messageChangeSendBridge = ClientServerTransport_sendMessageChange
-		delete(messageEditUITestSends)
-		messageEditUITestSends = nil
-	}
+	messageEditUITestBegin(t)
 	defer free_all(context.temp_allocator)
 	ADMIN :: 62
 	state := messageEditUITestState(false)
@@ -541,14 +544,7 @@ testEditMarkerAndTombstoneLines :: proc(t: ^testing.T) {
 // the same after each.
 @(test)
 testInlineEditStateMachineKeepsTheDraft :: proc(t: ^testing.T) {
-	sync.mutex_lock(&messageChangeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&messageChangeSendBridgeTestMutex)
-	messageChangeSendBridge = messageEditUITestBridge
-	defer {
-		messageChangeSendBridge = ClientServerTransport_sendMessageChange
-		delete(messageEditUITestSends)
-		messageEditUITestSends = nil
-	}
+	messageEditUITestBegin(t)
 	defer free_all(context.temp_allocator)
 	state := messageEditUITestState(false)
 	defer State_deinit(&state)
@@ -661,14 +657,7 @@ testInlineEditStateMachineKeepsTheDraft :: proc(t: ^testing.T) {
 // plaintext DM's edit goes out signed.
 @(test)
 testInlineDirectEditGoesOutOrWaits :: proc(t: ^testing.T) {
-	sync.mutex_lock(&messageChangeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&messageChangeSendBridgeTestMutex)
-	messageChangeSendBridge = messageEditUITestBridge
-	defer {
-		messageChangeSendBridge = ClientServerTransport_sendMessageChange
-		delete(messageEditUITestSends)
-		messageEditUITestSends = nil
-	}
+	messageEditUITestBegin(t)
 	defer free_all(context.temp_allocator)
 	state := messageEditUITestState(false)
 	defer State_deinit(&state)
@@ -702,14 +691,7 @@ testInlineDirectEditGoesOutOrWaits :: proc(t: ^testing.T) {
 // and the tombstone closes it.
 @(test)
 testMessageDeleteDialogSendsAndCloses :: proc(t: ^testing.T) {
-	sync.mutex_lock(&messageChangeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&messageChangeSendBridgeTestMutex)
-	messageChangeSendBridge = messageEditUITestBridge
-	defer {
-		messageChangeSendBridge = ClientServerTransport_sendMessageChange
-		delete(messageEditUITestSends)
-		messageEditUITestSends = nil
-	}
+	messageEditUITestBegin(t)
 	defer free_all(context.temp_allocator)
 	state := messageEditUITestState(true)
 	defer State_deinit(&state)
@@ -754,14 +736,7 @@ testMessageDeleteDialogSendsAndCloses :: proc(t: ^testing.T) {
 // not be verified", and the failed note shows when the shown version is not the latest.
 @(test)
 testEditHistoryRows :: proc(t: ^testing.T) {
-	sync.mutex_lock(&messageChangeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&messageChangeSendBridgeTestMutex)
-	messageChangeSendBridge = messageEditUITestBridge
-	defer {
-		messageChangeSendBridge = ClientServerTransport_sendMessageChange
-		delete(messageEditUITestSends)
-		messageEditUITestSends = nil
-	}
+	messageEditUITestBegin(t)
 	defer free_all(context.temp_allocator)
 	state := messageEditUITestState(false)
 	defer State_deinit(&state)
