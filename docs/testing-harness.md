@@ -107,7 +107,7 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `send ROOM_ID [--attach BLOB]... TEXT...` | Sends the rest of the line to the room (protocol 27: with the finished uploads each `--attach` names; the text may then be empty, see [Attachments](#attachments)), through the same action as the GUI composer. `ok` means the transport accepted it; the message itself comes back as a `room_chat` event, and a rejection as a `protocol_error` event (protocol 24: in a room without `send` the GUI hides the composer, but the harness sends anyway so the server's `You cannot send messages in this room` shows). In an encrypted room (protocol 19) the text is sealed with this session's sender chain: the result says `"encrypted":true`, and `"queued":true` while the chain is being set up (the message goes out once the server stored its distribution; `room_queue` says so). `clientMessageID` (32 hex characters, empty while queued) is the ID the message went out with, which a `protocol_error` that refuses it repeats (protocol 42). |
 | `users` | The server's accounts from the cache, yourself included: `loaded`, `loading`, `users` (`[{"id","nickname","isOnline","lastReadMessageId","unreadCount","identityPublicKey","hasEncryptionKey","keyState","isAdmin","isBanned"}]`, ordered by nickname; `hasEncryptionKey` is whether the server holds a version 2 bundle (`encryptionKey` Current, protocol 43); `lastReadMessageId` and `unreadCount` are the read state of your conversation with that account, 0 without one; the key fields are explained under [Encryption Keys](#encryption-keys)). The list is fetched when the client connects and kept current by `presence` and `user_updated` events; when it is not loaded yet it is requested and arrives as a `user_list` event. |
 | `conversations` | Your direct conversations from the cache, most recent first: `loaded`, `loading`, `conversations` (same shape as the `conversations` event). Fetched at connect; a live `direct_message` moves its conversation to the top. Requested when not loaded yet. |
-| `dm USER_ID [--attach BLOB]... TEXT...` | Sends the rest of the line (and the files `--attach` names, sealed with the message; refused while the account's key is not loaded yet, which also fetches it: send again after its `user_keys` event) as an end-to-end encrypted direct message to that account, through the same action as the GUI's direct-message composer (protocol 17). The result carries `encrypted` (it went out encrypted) and `queued` (the account's key is still being fetched: the message waits and a `direct_queue` event says when it went out, or that it went back into the draft). It is refused, with the reason, when encryption to the account is not possible (no key, a changed key, or a key the server no longer provides); use `dm-plain` then. `clientMessageID` is the ID it went out with, as for `send` (empty while queued). The stored message comes back as a `direct_message` event to every session of both users (the sender's included), and a rejection as a `protocol_error` event (`Unknown direct message recipient`, `Cannot send a direct message to yourself`, `Invalid encrypted direct message`, `Duplicate direct message`). |
+| `dm USER_ID [--attach BLOB]... TEXT...` | Sends the rest of the line (and the files `--attach` names, sealed with the message) as an end-to-end encrypted direct message to that account, through the same action as the GUI's direct-message composer (protocol 17). The result carries `encrypted` (it went out encrypted) and `queued` (the account's key is not loaded yet, which also fetches it: the message waits with its files and a `direct_queue` event says when it went out, or that it went back into the draft). It is refused, with the reason, when encryption to the account is not possible (no key, a changed key, or a key the server no longer provides); use `dm-plain` then. `clientMessageID` is the ID it went out with, as for `send` (empty while queued). The stored message comes back as a `direct_message` event to every session of both users (the sender's included), and a rejection as a `protocol_error` event (`Unknown direct message recipient`, `Cannot send a direct message to yourself`, `Invalid encrypted direct message`, `Duplicate direct message`). |
 | `dm-plain USER_ID [--attach BLOB]... TEXT...` | The plaintext fallback (its files are signed with it): turns on the conversation's **Send without encryption** switch through the GUI's action (accepting the first-time confirmation), sends a signed plaintext message, and turns the switch off again. Refused while encryption to the account is possible, or while its key is still being checked, which also fetches it: try again after its `user_keys` event. See [Encrypted Direct Messages](#encrypted-direct-messages). |
 | `dm-history USER_ID [BEFORE_MESSAGE_ID]` | Requests one page (up to 50 messages, both directions) of the conversation with that account: the newest page with no cursor, older pages with the oldest loaded message ID. It arrives as a `direct_history` event. |
 | `room-create TYPE[,OPTION...] NAME [DESCRIPTION...]` | Admins: (protocol 18 options `encrypted`, for an invite room, and `managers=ID+ID` or `managers=none`: the other managers to name; without `managers=` every admin this client sees is named, as in the form, after their keys are fetched; the room's Create entry is signed and sent when `room_created` arrives, and `room_log` reports it) asks the server for a new room of type TYPE (`text` takes chat only, `voice` voice only, `both` both; `chat` is a synonym of `text`) named NAME (one word here; a leading `#` is dropped) with the rest of the line as its description. Comma-separated options after the type (protocol 15): the access mode `public` (the default), `member-invite`, `admin-invite` or (protocol 24) `roles=ID+ID`, a Roles room whose members are the holders of those roles (`creatorJoins` is ignored; never with `encrypted`); the history `from-join` (the default) or `full` (ignored for a Public room, which always has full history); and `no-join` to create an invite room you are not a member of. For example `room-create both,admin-invite,full,no-join ops`. The result echoes `serverID`, `roomID` (0), `name`, `description`, `roomType` (1 text, 2 voice, 3 both), `access`, `historyVisibility` and `creatorJoins` once the request is out. The new room arrives as a `room_created` event (to you only; it also becomes the selected room unless you did not join it), and its members (every connected client for a Public room, only you for an invite room you joined) get `room_membership` with `joined` true and then a fresh `room_list`. The same checks as the GUI form run first: an empty or over-long name, an over-long description, or the name of a listed room is an `ok:false` result. A non-admin gets `protocol_error "Admin permission required"`. |
@@ -198,7 +198,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `direct_message` | `{"event":"direct_message","serverID":1,"id":7,"senderID":3,"senderNickname":"alice","recipientID":4,"recipientNickname":"bob","timestamp":"...","encrypted":true,"signed":true,"decryptError":"","protection":"encrypted","content":"hi"}` (printed after the client opened it; see [Encrypted Direct Messages](#encrypted-direct-messages)) |
 | `direct_history` | `{"event":"direct_history","serverID":1,"peerUserID":4,"hasOlder":false,"messages":[{"id":7,"senderID":3,"senderNickname":"alice","recipientID":4,"recipientNickname":"bob","timestamp":"...","encrypted":true,"signed":true,"decryptError":"","protection":"encrypted","content":"hi"}]}` |
 | `direct_opened` | Same shape as `direct_message`: a message from a history page that waited for its sender's key (`protection` `pending` in `direct_history`) and is now opened or settled |
-| `direct_queue` | `{"event":"direct_queue","serverID":1,"peerUserID":4,"state":"sent","count":1,"reason":""}` (messages `dm` queued for a key went out encrypted; `state` `refused` when they went back into the draft, with the reason) |
+| `direct_queue` | `{"event":"direct_queue","serverID":1,"peerUserID":4,"state":"sent","count":1,"files":0,"reason":""}` (messages `dm` queued for a key went out encrypted; `state` `refused` when they went back into the draft, with the reason; `files` (#136) is how many files the messages carry together) |
 | `user_list` | `{"event":"user_list","serverID":1,"users":[{"id":3,"nickname":"alice","isOnline":true,"identityPublicKey":"3bac...","hasEncryptionKey":true,"keyState":"unverified","isAdmin":false,"isBanned":false,"roleIds":[4],"isRestricted":false}]}` (`roleIds`: every role the account holds, `admin` included; `keyState` as before the list was applied; see [Encryption Keys](#encryption-keys)) |
 | `user_updated` | `{"event":"user_updated","serverID":1,"user":{"id":4,"nickname":"bob","isOnline":true,"identityPublicKey":"d14b...","hasEncryptionKey":true,"keyState":"verified","isAdmin":true,"isBanned":false,"roleIds":[1],"isRestricted":false}}` (an admin changed an account's role, roles, ban, or name; the full directory entry) |
 | `user_keys` | `{"event":"user_keys","serverID":1,"userID":4,"nickname":"bob","keyState":"unverified","canEncrypt":true,"verified":false,"hasPin":true,"identityPublicKey":"d14b...","encryptionPublicKey":"8a6d...","createdAt":1731600000,"kemAlgorithm":"ml-kem-768","kemKeyLoaded":true,"safetyNumber":"68114 90353 ...","notice":"","message":""}` (what the client concluded about an account's key after a `ServerUserKeys` or `ServerUserKeyChanged`; see [Encryption Keys](#encryption-keys)) |
@@ -756,10 +756,10 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   prints `user_key_digests`, then `user_keys` for each account in `fetching`. After a restart the
   others keep their `keyState` with `kemKeyLoaded` and `canEncrypt` false until the client needs
   the key and fetches it: on `user-keys`, on opening a conversation, and when it seals for a room
-  or for voice. `dm` with only text, `send` and voice need nothing special: what waits for a key
-  goes out when it arrives. `dm --attach` and `dm-plain` do not wait: they are refused with "the
-  user's key is still being checked; try again" and fetch the key, so the same command works
-  after the account's `user_keys` event. This account itself is never pinned or reported.
+  or for voice. `dm` (with files too, #136), `send` and voice need nothing special: what waits for
+  a key goes out when it arrives. `dm-plain` does not wait: it is refused with "the user's key is
+  still being checked; try again" and fetches the key, so the same command works after the
+  account's `user_keys` event. This account itself is never pinned or reported.
 
 ### Encrypted Direct Messages
 
@@ -790,7 +790,9 @@ opened them, from what it concluded, never from the raw envelope:
 other and see the same safety number, alice verifies bob, bob restarts with the same key and is
 still verified, then SQL hands out a third account's key as bob's, which alice sees as
 `key_changed` until `trust-key`. Then carol and dan exchange encrypted direct messages both ways
-(carol's first one is queued until dan's key arrives) and carol's history opens after a restart;
+(carol's first one is queued until dan's key arrives), eve's first message to dan is queued with
+a file (#136: `direct_queue` with `"files":1`, and dan's saved copy must match), and carol's
+history opens after a restart;
 SQL finds no message text in `direct_messages` (envelopes only, empty content); dan's key store is
 deleted and his old messages open again; and dave, whose key bundle SQL removed while he stays
 signed in, cannot get carol's `dm`, while her `dm-plain` reaches him unencrypted and signed and
@@ -1467,14 +1469,15 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `attach-file PATH` | Adds PATH to the composer on screen as if it was picked in the paperclip's open dialog (automation cannot drive a native dialog): its chip appears and its upload starts, or it is a failed chip saying why. See [File Attachments](#file-attachments). |
 | `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. |
 | `drop-file PATH` | Pushes an `SDL_EVENT_DROP_FILE` for PATH, as when a file is dragged onto the window: it goes to the composer on screen. |
+| `hold-keys on\|off` | Keeps the server's answers to encryption key fetches back while on, and applies them in order when turned off, so a direct conversation with someone new stays at "Setting up encryption…" and its messages stay queued (#136). Test only: it changes what the window does with an answer, never what is sent. |
 | `video-source camera\|screen SPEC` | The source the window's next camera or screen start opens, as the harness's `video-source` (for example `pattern:640x360@15`): the voice bar's **Camera** then sends a test pattern and no real camera is opened, and **Share screen** skips the monitor picker. Settings → Video's preview uses the camera spec too. See [Video](#video-1). |
 | `wait-id TIMEOUT_MS NAME [INT...]` | Waits until the widget `ui.idOf(NAME, INT...)` is drawn in view (the timeout comes first, since the IDs are integers), e.g. `wait-id 30000 video-tile 1 1 7 0` for user 7's camera tile. |
 | `quit` | Ends the script and closes the window. Reaching the end of the file does the same. |
 
 After every click, right-click and hover command (by text, ID or coordinates), `scroll`, `type`,
-`key`, `attach-file`, `save-path` and `drop-file` the next command waits until two more frames
-are drawn, so the input has been handled
-and its effects are on screen. Waits re-check every frame and at least every 10 ms.
+`key`, `attach-file`, `save-path`, `drop-file` and `hold-keys` the next command waits until two
+more frames are drawn, so the input has been handled and its effects are on screen.
+Waits re-check every frame and at least every 10 ms.
 
 ### Context Menus
 
@@ -1606,7 +1609,13 @@ While the draft has files, **Send** (`room-send SERVER ROOM` / `dm-send SERVER U
 right of the chips; while a file uploads or failed (or was uploaded with other encryption than
 the conversation now has) it is disabled with no widget, and the reason is drawn under the
 chips ("Waiting for 1 upload to finish…", "Remove the file that could not be uploaded to
-send"). Enter sends a message with only files too.
+send"). Enter sends a message with only files too. A failed chip that can be tried again has
+**Retry** (`room-file-chip-retry SERVER ROOM INDEX` / `dm-file-chip-retry SERVER USER INDEX`),
+and the reason then begins "Retry or remove". While a note replaces the composer (a read-only or
+voice-only room, a direct conversation without encryption) the chips stay under it with "1
+attached file waits here until you can send again". While a direct conversation is at "Setting
+up encryption…", each queued message is drawn above the composer as "Waiting to send: 📎 NAME ·
+TEXT" (the first three, then "and N more waiting"); `hold-keys on` keeps it there.
 
 Each file of a message is a card under its text: name, "SIZE · media/type", and **Save…**
 (`room-file-save SERVER ROOM MESSAGE INDEX` / `dm-file-save SERVER USER MESSAGE INDEX`; the card
@@ -1622,11 +1631,12 @@ confirmation with an optional reason: `attachment-remove-reason SERVER` (the fie
 `attachment-remove-confirm SERVER` and `attachment-remove-cancel SERVER`; it closes once the
 server confirmed. Admins find **Storage** in Server settings right after the Admin section:
 Used, Capacity, Free space ("unknown" when the server cannot tell) and the accounts by usage,
-with `admin-storage-refresh SERVER`. Since protocol 29 **Removed files** follows it: one entry
-per removal, newest first (the file's name in bold with the time on its right, then "PLACE ·
-owner NAME · removed by NAME", then "Reason: …" when there is one), with `admin-removals-refresh
-SERVER` and, while older entries exist, **Load more** (`admin-removals-more SERVER`). Reach it
-with `scroll-until "Reason: …"` or `scroll-until "Removed files"`.
+with `admin-storage-refresh SERVER` and, for more than 20 accounts, `admin-storage-previous
+SERVER` and `admin-storage-next SERVER` with "Page N of M" between them. Since protocol 29
+**Removed files** follows it: one entry per removal, newest first (the file's name in bold with
+the time on its right, then "PLACE · owner NAME · removed by NAME", then "Reason: …" when there
+is one), with `admin-removals-refresh SERVER` and, while older entries exist, **Load more**
+(`admin-removals-more SERVER`). Reach it with `scroll-until "Reason: …"` or `scroll-until "Removed files"`.
 
 ```text
 click "# general"
@@ -1827,12 +1837,17 @@ the attachments (plan F4, [File Attachments](#file-attachments)): in `#general` 
 which is refused before its upload and
 stays as a failed chip ("Attachment is too large") while Send waits; she removes it, waits for
 the upload, types a line and clicks **Send**. bob must list the file signed with its hash and
-save it with `attach-download 1 MESSAGE 0` to a matching copy. bob uploads a 6 MiB file to
+save it with `attach-download 1 MESSAGE 0` to a matching copy. She attaches a file that does not
+exist yet ("Cannot read the file"); the script creates it and has bob say so, and **Retry** on
+the chip uploads it (#140), which bob must list with the right hash. bob uploads a 6 MiB file to
 their direct conversation (sealed) and sends it with `dm --attach`; alice opens the
 conversation, answers the save dialog with `save-path`, clicks **Save…** (the card shows its
 progress and **Cancel**) and waits for "Saved as …"; the saved file must match bob's. The
 script then deletes that blob from the server's directory and has bob save it, so the server
-finds it gone: her card must change to "This file is no longer on the server". Then
+finds it gone: her card must change to "This file is no longer on the server". Then, with
+`hold-keys on`, she opens gail's conversation, whom she never wrote to, attaches a file, sends it
+and a second message: both are drawn as "Waiting to send: …" until `hold-keys off`, and gail must
+print them encrypted and in that order and save the file to a matching copy (#136). Then
 she right-clicks her own file's card, clicks **Remove attachment…**, types a reason and
 confirms: her card shows "Attachment removed by an admin", bob must print
 `attachment_removed` for the blob, and his next `history` lists it removed, both with the kind
@@ -1863,8 +1878,8 @@ session of alice's gives carol the role with **Manage messages** there, and the 
 in that open menu. carol deletes the message (its text goes, and bob prints `message_deleted` with
 `removedByServer` true), finds no entry on an admin's message, opens the menu of another message
 of bob's, and the entry must go from it when alice's session takes the role away.
-The windows take 90 screenshots on the way (`01-…` to `81-…`, and some with a letter, like
-`06b-server-settings.bmp`). The script reads their names from the `screenshot`
+The windows take screenshots on the way (`01-…` to `83-…`, with a few in between such as
+`47b-chip-retry.bmp` and `64b-report.bmp`). The script reads their names from the `screenshot`
 lines of the GUI scripts it generates, deletes any files with those names before the window
 opens, and at the end prints every path and fails naming each one that was not written, so a
 new shot needs no count to update and leftovers from an earlier run never count. They stay in

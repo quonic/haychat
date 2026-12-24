@@ -654,7 +654,7 @@ testRoomChainsNamedRefusalReturnsOnlyThatMessage :: proc(t: ^testing.T) {
 	log := State_findRoomLog(alice, server, roomID)
 	log.fetching = true
 
-	reason := common.ATTACHMENT_BIND_REFUSED_MESSAGE
+	reason := common.ATTACHMENT_SEND_NOT_PERMITTED_MESSAGE
 	sentTestRefuse(alice, server, reason, sent[1].request.clientMessageID)
 	assert(
 		string(State_selectedRoomDraft(alice)[:]) == "two\ntyping" &&
@@ -864,11 +864,20 @@ testRoomChainsEnvelopeRefusalLeavesOtherRoomsAlone :: proc(t: ^testing.T) {
 	roomChainTestSend(alice, "other", otherRoomID)
 	refused := roomChainTestLast(.KeyEnvelope)
 	assert(refused.request.roomID == otherRoomID, "expected the other room's chain distributed")
+	assert(
+		!State_findRoomLog(alice, server, otherRoomID).fetching,
+		"expected the other room's log known and not being fetched",
+	)
 	sentTestRefuse(alice, server, common.ROOM_KEY_OUT_OF_DATE_MESSAGE)
 	other := State_roomChainRoom(alice, server, otherRoomID)
 	assert(
 		len(other.queued) == 1 && !other.hasSending && len(State_selectedRoomDraft(alice)) == 0,
 		"expected the other room's message to wait for a new chain",
+	)
+	// Nothing else would send the message: the log's answer does.
+	assert(
+		State_findRoomLog(alice, server, otherRoomID).fetching,
+		"expected the other room's log requested",
 	)
 	expectUntouched(alice, distribution.request.chainID)
 	roomChainTestDeliverLog(alice, 2, 2, roomID = otherRoomID)
@@ -880,28 +889,172 @@ testRoomChainsEnvelopeRefusalLeavesOtherRoomsAlone :: proc(t: ^testing.T) {
 	)
 
 	// The refusal of something else changes nothing.
-	sentTestRefuse(alice, server, common.ROOM_LOG_NOT_ENCRYPTED_MESSAGE)
+	sentTestRefuse(alice, server, "Not a room member")
 	other = State_roomChainRoom(alice, server, otherRoomID)
 	assert(
 		len(other.queued) == 1 && other.sending.chainID == retried.request.chainID,
 		"expected the other room to go on waiting for its distribution",
 	)
-	// Refused for good: it comes back to its own draft.
-	invalid := common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE
-	sentTestRefuse(alice, server, invalid)
-	other = State_roomChainRoom(alice, server, otherRoomID)
-	assert(
-		len(other.queued) == 0 &&
-		!other.hasSending &&
-		string(State_selectedRoomDraft(alice)[:]) == "other" &&
-		alice.chat_status_message == invalid,
-		fmt.tprintf("expected the message back in its room's draft, got %v", other.queued),
-	)
-	expectUntouched(alice, distribution.request.chainID)
+	// Refused for good, for either reason: the message comes back to its own draft.
+	for reason in ([?]string {
+			common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE,
+			common.ROOM_LOG_NOT_ENCRYPTED_MESSAGE,
+		}) {
+		other = State_roomChainRoom(alice, server, otherRoomID)
+		if len(other.queued) == 0 {
+			clear(State_selectedRoomDraft(alice))
+			roomChainTestSend(alice, "other", otherRoomID)
+		}
+		sentTestRefuse(alice, server, reason)
+		other = State_roomChainRoom(alice, server, otherRoomID)
+		assert(
+			len(other.queued) == 0 &&
+			!other.hasSending &&
+			string(State_selectedRoomDraft(alice)[:]) == "other" &&
+			alice.chat_status_message == reason,
+			fmt.tprintf("expected the message back after %q, got %v", reason, other.queued),
+		)
+		expectUntouched(alice, distribution.request.chainID)
+	}
 	roomChainTestDeliverMessage(alice, message, 100)
 	assert(
 		len(State_roomChainRoom(alice, server, roomID).inFlight) == 0,
 		"expected the first room's message settled by its echo",
+	)
+}
+
+// A chain given up for a duplicate can leave a message waiting that nothing else would send: its
+// new chain is distributed at once.
+@(test)
+testRoomChainsGivenUpChainSendsItsQueueOnANewOne :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice := &pair.alice
+	carol := roomChainTestState(pair.serverKey, ROOM_CHAIN_TEST_CAROL)
+	defer State_deinit(&carol)
+	roomChainTestPin(alice, roomChainTestBundle(&carol, ROOM_CHAIN_TEST_CAROL))
+	server, roomID := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+	roomChainTestEditPair(&pair)
+	roomChainTestSend(alice, "old epoch")
+	oldEpoch := roomChainTestLast(.SealedMessage)
+	adds := [2]^State{&pair.bob, &carol}
+	log := roomChainTestLog(
+		pair.serverKey,
+		alice,
+		adds[:],
+		{ROOM_CHAIN_TEST_BOB, ROOM_CHAIN_TEST_CAROL},
+	)
+	roomChainTestDeliverLog(alice, 2, 3, log[2])
+	roomChainTestSend(alice, "new epoch")
+	distribution := roomChainTestLast(.KeyEnvelope)
+	assert(distribution.request.epoch == 3, "expected a chain for epoch 3")
+	roomChainTestDeliverEnvelope(alice, distribution, 2)
+	newEpoch := roomChainTestLast(.SealedMessage)
+
+	sentTestRefuse(
+		alice,
+		server,
+		common.ROOM_KEY_OUT_OF_DATE_MESSAGE,
+		oldEpoch.request.clientMessageID,
+	)
+	room := State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.queued) == 1 && room.sending.chainID == distribution.request.chainID,
+		"expected the old epoch's message waiting beside epoch 3's chain",
+	)
+	sentTestRefuse(
+		alice,
+		server,
+		common.ROOM_MESSAGE_DUPLICATE_MESSAGE,
+		newEpoch.request.clientMessageID,
+	)
+	again := roomChainTestLast(.KeyEnvelope)
+	assert(
+		again.request.epoch == 3 && again.request.chainID != distribution.request.chainID,
+		"expected a new chain distributed for the waiting message",
+	)
+	roomChainTestDeliverEnvelope(alice, again, 3)
+	room = State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.queued) == 0 && len(room.inFlight) == 1 && room.inFlight[0].content == "old epoch",
+		fmt.tprintf("expected the waiting message sent, got %v", room.queued),
+	)
+}
+
+// The files of sealed messages: one refused for its files comes back with Retry, and what was in
+// flight when the connection ended takes its upload and file key along, while a queued message
+// keeps its own.
+@(test)
+testRoomChainsRefusedAndLostFiles :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice := &pair.alice
+	server, roomID := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+	send :: proc(
+		state: ^State,
+		fill: u8,
+		name: string,
+	) -> (
+		blobId: common.AttachmentBlobID,
+	) {
+		server, roomID := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+		blobId = sentTestUpload(state, server, roomID, 0, fill, name, true)
+		testSetDraft(State_selectedRoomDraft(state), name)
+		blobIds := [1]common.AttachmentBlobID{blobId}
+		sent := State_sendChannelChat(state, attachments = blobIds[:])
+		assert(sent, fmt.tprintf("expected %q sent, got %q", name, state.chat_status_message))
+		return
+	}
+	roomChainTestSend(alice, "one")
+	roomChainTestDeliverEnvelope(alice, roomChainTestLast(.KeyEnvelope), 1)
+
+	swept := send(alice, 0x61, "swept.txt")
+	sentTestRefuse(
+		alice,
+		server,
+		common.ATTACHMENT_BIND_REFUSED_MESSAGE,
+		roomChainTestLast(.SealedMessage).request.clientMessageID,
+	)
+	chips := State_composerFiles(alice, server, roomID, 0)
+	assert(
+		len(chips) == 1 &&
+		chips[0].status == .Failed &&
+		chips[0].retry == .Again &&
+		chips[0].path == "/nowhere/swept.txt" &&
+		State_findUploadedAttachment(alice, server, swept) == nil,
+		fmt.tprintf("expected the file back with Retry, got %v", chips),
+	)
+
+	lost := send(alice, 0x62, "lost.txt")
+	// The next one waits for a new chain.
+	RoomChainRoom_dropSending(State_roomChainRoom(alice, server, roomID))
+	waiting := send(alice, 0x63, "waiting.txt")
+	room := State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.inFlight) == 2 && len(room.queued) == 1,
+		fmt.tprintf("expected two in flight and one queued, got %v", room^),
+	)
+	State_roomChainsConnectionReset(alice, server + 1)
+	assert(
+		State_findUploadedAttachment(alice, server, lost) != nil,
+		"expected another server's connection not to matter",
+	)
+	State_roomChainsConnectionReset(alice, server)
+	room = State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.inFlight) == 0 &&
+		len(room.queued) == 1 &&
+		State_findUploadedAttachment(alice, server, lost) == nil &&
+		State_findUploadedAttachment(alice, server, waiting) != nil,
+		"expected only the upload of the message in flight forgotten",
 	)
 }
 

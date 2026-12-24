@@ -18,8 +18,8 @@ We welcome contributions to HayChat! Please follow these guidelines to ensure a 
 
 Use the issue forms (bug report, feature request, documentation) on Forgejo. A bug report
 needs the steps, the HayChat version, the system and the client's log; never attach a
-`config.json`, which holds a private identity key. Send security problems to the maintainer
-directly instead of opening a public issue.
+`config.json`, which holds a private identity key. Report security problems as
+[SECURITY.md](SECURITY.md) says instead of opening a public issue.
 
 ## Code Style
 

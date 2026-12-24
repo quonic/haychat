@@ -112,6 +112,37 @@ testComposerSendGateWaitsForUploads :: proc(t: ^testing.T) {
 		blocked && reason == "Remove the file that could not be uploaded to send",
 		fmt.tprintf("expected a failed upload to keep Send shut, got %q", reason),
 	)
+	// A failure that a retry may fix says so; a file without its path cannot be tried again.
+	again := []^ComposerFile{file(.Failed), file(.Failed)}
+	again[0].retry = .Again
+	blocked, reason = composerSendGate(again, false)
+	assert(
+		blocked && reason == "Remove the files that could not be uploaded to send",
+		fmt.tprintf("expected no Retry named without a path, got %q", reason),
+	)
+	again[0].path = "/tmp/a.txt"
+	blocked, reason = composerSendGate(again, false)
+	assert(
+		blocked && reason == "Retry or remove the files that could not be uploaded to send",
+		fmt.tprintf("expected Retry named, got %q", reason),
+	)
+	blocked, reason = composerSendGate(again[:1], false)
+	assert(
+		blocked && reason == "Retry or remove the file that could not be uploaded to send",
+		fmt.tprintf("expected Retry named for one file, got %q", reason),
+	)
+	// Several messages may have given their files back to one draft.
+	many: [common.ATTACHMENTS_PER_MESSAGE_MAX + 1]^ComposerFile
+	for &slot in many {
+		slot = file(.Ready)
+	}
+	blocked, reason = composerSendGate(many[:], false)
+	assert(
+		blocked && strings.has_prefix(reason, ATTACHMENT_FILES_MAX_TEXT),
+		fmt.tprintf("expected five files kept back, got %q", reason),
+	)
+	blocked, reason = composerSendGate(many[1:], false)
+	assert(!blocked, "expected four files to allow Send")
 	// The DM switch changed after the upload: the file has the wrong encryption.
 	sealed := []^ComposerFile{file(.Ready, encrypted = true)}
 	blocked, reason = composerSendGate(sealed, false)
@@ -286,6 +317,410 @@ testComposerChipsFollowTheirUploads :: proc(t: ^testing.T) {
 	State_serverConnection(&state, UI_TEST_SERVER).attachmentLimits = {}
 	view = buildComposerAttachmentsView(&state, UI_TEST_SERVER, 0, ATTACHMENT_TEST_PEER)
 	assert(!view.showAttach && !view.canAttach, "expected no paperclip while attachments are off")
+}
+
+// #140: Retry is offered by reason.
+@(test)
+testUploadRetryIsDecidedByReason :: proc(t: ^testing.T) {
+	_ = t
+	cases := [?]struct {
+		message: string,
+		retry:   ComposerFileRetry,
+	} {
+		{"connection lost", .Resume},
+		{NOT_CONNECTED_MESSAGE, .Resume},
+		{common.ATTACHMENT_TOO_MANY_UPLOADS_MESSAGE, .Resume},
+		{common.ATTACHMENT_ALREADY_ACTIVE_MESSAGE, .Resume},
+		{common.ATTACHMENT_TOO_LARGE_MESSAGE, .No},
+		{common.ATTACHMENT_QUOTA_MESSAGE, .No},
+		{common.ATTACHMENTS_DISABLED_MESSAGE, .No},
+		{common.ATTACHMENT_NOT_MEMBER_MESSAGE, .No},
+		{common.ATTACHMENT_UNKNOWN_RECIPIENT_MESSAGE, .No},
+		{common.ATTACHMENT_ENCRYPTION_MISMATCH_MESSAGE, .No},
+		{common.DIRECT_MESSAGE_RESTRICTED_MESSAGE, .No},
+		{"The file is empty", .No},
+		{ATTACHMENT_RETURNED_GONE_TEXT, .No},
+		{"Cannot read the file", .Again},
+		{common.ATTACHMENT_RATE_MESSAGE, .Again},
+		{common.ATTACHMENT_STORAGE_FULL_MESSAGE, .Again},
+		{common.ATTACHMENT_STORAGE_ERROR_MESSAGE, .Again},
+		{common.ATTACHMENT_MISMATCH_MESSAGE, .Again},
+		{common.ATTACHMENT_SEND_NOT_PERMITTED_MESSAGE, .Again},
+		{ATTACHMENT_UPLOAD_STOPPED_TEXT, .Again},
+	}
+	for entry in cases {
+		assert(
+			attachmentUploadRetry(entry.message) == entry.retry,
+			fmt.tprintf("expected %v for %q", entry.retry, entry.message),
+		)
+	}
+}
+
+// A connected state in GENERAL and room 2, which both take files, with a file to attach.
+@(private = "file")
+uiTestRoomsState :: proc(directory: string) -> (state: State, path: string) {
+	state = testUpdateStateForServer(testDirectServer(UI_TEST_SERVER))
+	testPrepareRoomSend(&state, UI_TEST_SERVER, ATTACHMENT_TEST_SELF)
+	State_serverConnection(&state, UI_TEST_SERVER).attachmentLimits = {
+		enabled  = true,
+		maxBytes = 1000,
+	}
+	uiTestListRooms(&state, common.ROOM_PERMISSIONS_DEFAULT, {common.GENERAL_ROOM_ID, 2})
+	path = fmt.tprintf("%s/notes.txt", directory)
+	assert(os.write_entire_file(path, "12345") == nil, "expected a file")
+	return
+}
+
+// The server's list of the rooms this account is in, with its permissions there.
+uiTestListRooms :: proc(
+	state: ^State,
+	permissions: common.RoomPermissions,
+	roomIDs: []int,
+	roomType := common.RoomType.ChatAndVoice,
+	serverID := UI_TEST_SERVER,
+) {
+	event := ClientTransportRuntimeEvent {
+		kind     = .RoomListReceived,
+		serverID = serverID,
+	}
+	for roomID in roomIDs {
+		append(
+			&event.rooms,
+			common.RoomSummary {
+				id = roomID,
+				name = strings.clone("room"),
+				roomType = roomType,
+				myPermissions = permissions,
+			},
+		)
+	}
+	State_applyRuntimeEvent(state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+// #140: a failed chip offers Retry while that can help, and Retry starts the same file again
+// with every check made again.
+@(test)
+testRetryChecksTheFileAgain :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	directory := configTestCreateTempDir("haychat_attachment_retry")
+	defer os.remove_all(directory)
+	state, path := uiTestRoomsState(directory)
+	defer State_deinit(&state)
+	room := common.GENERAL_ROOM_ID
+	chip :: proc(state: ^State) -> (^ComposerFile, ComposerChipView) {
+		files := State_composerFiles(state, UI_TEST_SERVER, common.GENERAL_ROOM_ID, 0)
+		view := buildComposerAttachmentsView(state, UI_TEST_SERVER, common.GENERAL_ROOM_ID, 0)
+		assert(len(files) == 1 && len(view.chips) == 1, "expected one chip")
+		return files[0], view.chips[0]
+	}
+
+	assert(os.remove(path) == nil, "expected the file removed")
+	State_composerAddFile(&state, UI_TEST_SERVER, room, 0, path)
+	file, view := chip(&state)
+	assert(
+		view.failed && view.canRetry && view.detail == "Cannot read the file",
+		fmt.tprintf("expected a chip that can be tried again, got %v", view),
+	)
+	// The file is there now, but too large: another try could not help.
+	large: [2000]u8
+	assert(os.write_entire_file(path, large[:]) == nil, "expected the large file")
+	State_composerRetryFile(&state, UI_TEST_SERVER, room, 0, 0)
+	file, view = chip(&state)
+	assert(
+		file.fileSize == 2000 &&
+		view.detail == common.ATTACHMENT_TOO_LARGE_MESSAGE &&
+		!view.canRetry,
+		fmt.tprintf("expected the size checked again, got %v", view),
+	)
+	// Without the button nothing starts, also when the file would fit now.
+	assert(os.write_entire_file(path, "12345") == nil, "expected the small file")
+	State_composerRetryFile(&state, UI_TEST_SERVER, room, 0, 0)
+	file, view = chip(&state)
+	assert(
+		file.fileSize == 2000 && view.detail == common.ATTACHMENT_TOO_LARGE_MESSAGE,
+		fmt.tprintf("expected the chip without Retry left as it was, got %v", view),
+	)
+	State_composerRemoveFile(&state, UI_TEST_SERVER, room, 0, 0)
+
+	// It fits: the checks pass, and only the transfer worker is missing in this test.
+	State_composerAddFile(&state, UI_TEST_SERVER, room, 0, path)
+	file, view = chip(&state)
+	assert(
+		view.detail == NOT_CONNECTED_MESSAGE && view.canRetry,
+		fmt.tprintf("expected the upload to fail for the worker only, got %v", view),
+	)
+	// No Retry while it could not start: no connection, or a room that takes no files.
+	connection := State_serverConnection(&state, UI_TEST_SERVER)
+	connection.status = .Disconnected
+	_, view = chip(&state)
+	assert(!view.canRetry, "expected no Retry without a connection")
+	connection.status = .Established
+	uiTestListRooms(&state, {.SendMessages}, {room, 2})
+	_, view = chip(&state)
+	assert(!view.canRetry, "expected no Retry without AttachFiles")
+	uiTestListRooms(&state, common.ROOM_PERMISSIONS_DEFAULT, {room, 2})
+	_, view = chip(&state)
+	assert(view.canRetry, "expected Retry back with AttachFiles")
+	// A file a refused message gave back has no path here to upload.
+	file, _ = chip(&state)
+	delete(file.path)
+	file.path = ""
+	_, view = chip(&state)
+	assert(!view.canRetry, "expected no Retry without the file's path")
+}
+
+// #140: the chips follow what the account may do in their room.
+@(test)
+testChipsFollowTheirRoomsRights :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	directory := configTestCreateTempDir("haychat_attachment_rights")
+	defer os.remove_all(directory)
+	state, _ := uiTestRoomsState(directory)
+	defer State_deinit(&state)
+	general := common.GENERAL_ROOM_ID
+	sent := sentTestUpload(&state, UI_TEST_SERVER, general, 0, 0x51, "sent.txt", false)
+	other := sentTestUpload(&state, UI_TEST_SERVER, 2, 0, 0x52, "other.txt", false)
+	State_composerReturnFiles(&state, UI_TEST_SERVER, general, 0, {{sent, "sent.txt"}})
+	State_composerReturnFiles(&state, UI_TEST_SERVER, 2, 0, {{other, "other.txt"}})
+	uiTestChip(&state, general, 0, 31, .Uploading)
+	append(
+		&state.attachmentPendingUploads,
+		PendingAttachmentUpload{transferID = 31, serverID = UI_TEST_SERVER, roomID = general},
+	)
+
+	// Without AttachFiles the finished file stays in view and the gate says why, before Send;
+	// the running upload is stopped.
+	uiTestListRooms(&state, {.SendMessages}, {general, 2})
+	view := buildComposerAttachmentsView(&state, UI_TEST_SERVER, general, 0)
+	wanted := common.ATTACHMENT_SEND_NOT_PERMITTED_MESSAGE + "; remove the files to send"
+	assert(
+		len(view.chips) == 2 &&
+		!view.chips[0].failed &&
+		view.chips[1].detail == ATTACHMENT_UPLOAD_STOPPED_TEXT &&
+		view.sendBlocked &&
+		view.gateReason == wanted &&
+		len(state.attachmentPendingUploads) == 0,
+		fmt.tprintf("expected the chips kept back with the reason, got %v", view),
+	)
+	// With the right back only the stopped one is in the way.
+	uiTestListRooms(&state, common.ROOM_PERMISSIONS_DEFAULT, {general, 2})
+	State_composerRemoveFile(&state, UI_TEST_SERVER, general, 0, 1)
+	blocked, reason := State_composerSendGate(&state, UI_TEST_SERVER, general, 0)
+	assert(!blocked, fmt.tprintf("expected Send open again, got %q", reason))
+	// A lost connection is no reason to give files up.
+	State_serverConnection(&state, UI_TEST_SERVER).status = .Disconnected
+	blocked, _ = State_composerSendGate(&state, UI_TEST_SERVER, general, 0)
+	assert(!blocked, "expected the files kept for the reconnect")
+	State_serverConnection(&state, UI_TEST_SERVER).status = .Established
+
+	// A room made voice-only by an edit: the chips are in view under the note.
+	uiTestChip(&state, general, 0, 32, .Uploading)
+	edited := common.RoomSummary {
+		id       = general,
+		name     = strings.clone("room"),
+		roomType = .Voice,
+	}
+	State_roomEdited(&state, UI_TEST_SERVER, general, &edited)
+	view = buildComposerAttachmentsView(&state, UI_TEST_SERVER, general, 0)
+	assert(
+		len(view.chips) == 2 &&
+		view.chips[1].detail == ATTACHMENT_UPLOAD_STOPPED_TEXT &&
+		view.heldNote == "2 attached files wait here until you can send again",
+		fmt.tprintf("expected both chips held, got %v", view),
+	)
+	State_composerRemoveFile(&state, UI_TEST_SERVER, general, 0, 1)
+	view = buildComposerAttachmentsView(&state, UI_TEST_SERVER, general, 0)
+	assert(
+		view.heldNote == "1 attached file waits here until you can send again",
+		fmt.tprintf("expected one chip held, got %q", view.heldNote),
+	)
+
+	// An admin may attach anywhere; the right goes with the role (ServerAccountUpdated).
+	uiTestListRooms(&state, {.SendMessages}, {general, 2})
+	connection := State_serverConnection(&state, UI_TEST_SERVER)
+	connection.isAdmin = true
+	blocked, reason = State_composerSendGate(&state, UI_TEST_SERVER, general, 0)
+	assert(!blocked, fmt.tprintf("expected an admin's file accepted, got %q", reason))
+	uiTestChip(&state, general, 0, 33, .Uploading)
+	revoked := ClientTransportRuntimeEvent {
+		kind     = .AccountUpdated,
+		serverID = UI_TEST_SERVER,
+		nickname = strings.clone("tester"),
+	}
+	State_applyRuntimeEvent(&state, &revoked)
+	ClientTransportRuntimeEvent_deinit(&revoked)
+	view = buildComposerAttachmentsView(&state, UI_TEST_SERVER, general, 0)
+	assert(
+		len(view.chips) == 2 &&
+		view.chips[1].detail == ATTACHMENT_UPLOAD_STOPPED_TEXT &&
+		view.gateReason == wanted,
+		fmt.tprintf("expected the upload stopped with the role gone, got %v", view),
+	)
+	State_composerRemoveFile(&state, UI_TEST_SERVER, general, 0, 1)
+
+	// Out of room 2: its draft is gone, and so are its files. The other room's stay.
+	uiTestListRooms(&state, common.ROOM_PERMISSIONS_DEFAULT, {general})
+	assert(
+		len(state.composerFiles) == 1 &&
+		state.composerFiles[0].blobId == sent &&
+		State_findUploadedAttachment(&state, UI_TEST_SERVER, other) == nil &&
+		State_findUploadedAttachment(&state, UI_TEST_SERVER, sent) != nil,
+		fmt.tprintf("expected only the left room's file gone, got %v", state.composerFiles),
+	)
+}
+
+// #140: a removed server takes its chips, uploads, saves and open dialog with it, and nothing
+// of another server's.
+@(test)
+testRemovedServerForgetsItsFiles :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	OTHER_SERVER :: UI_TEST_SERVER + 1
+	state := testUpdateStateForServer(testDirectServer(UI_TEST_SERVER))
+	defer State_deinit(&state)
+	for serverID, index in ([?]int{UI_TEST_SERVER, OTHER_SERVER}) {
+		blobId := sentTestUpload(&state, serverID, 0, 5, u8(0x61 + index), "a.txt", true)
+		State_composerReturnFiles(&state, serverID, 0, 5, {{blobId, "a.txt"}})
+		// One without a chip: a queued message's, or one on its way.
+		_ = sentTestUpload(&state, serverID, 0, 5, u8(0x71 + index), "queued.txt", true)
+		append(
+			&state.attachmentPendingUploads,
+			PendingAttachmentUpload {
+				transferID = 1 + index,
+				serverID = serverID,
+				name = strings.clone("b.txt"),
+				mediaType = strings.clone("text/plain"),
+			},
+		)
+		append(
+			&state.attachmentSaves,
+			AttachmentSave {
+				file = {serverID, .Direct, 5, 40, 0, 0},
+				status = .Saved,
+				path = strings.clone("/tmp/a.txt"),
+			},
+		)
+	}
+	state.attachmentRemoveDialog = {
+		open = true,
+		file = {UI_TEST_SERVER, .Direct, 5, 40, 0, 0},
+		name = strings.clone("a.txt"),
+	}
+	State_attachmentsForgetServer(&state, UI_TEST_SERVER)
+	assert(
+		len(state.composerFiles) == 1 &&
+		state.composerFiles[0].serverID == OTHER_SERVER &&
+		len(state.attachmentUploads) == 2 &&
+		state.attachmentUploads[0].serverID == OTHER_SERVER &&
+		state.attachmentUploads[1].serverID == OTHER_SERVER &&
+		len(state.attachmentPendingUploads) == 1 &&
+		state.attachmentPendingUploads[0].serverID == OTHER_SERVER &&
+		len(state.attachmentSaves) == 1 &&
+		state.attachmentSaves[0].file.serverID == OTHER_SERVER &&
+		!state.attachmentRemoveDialog.open,
+		"expected only the other server's files left",
+	)
+	state.attachmentRemoveDialog = {
+		open = true,
+		file = {OTHER_SERVER, .Direct, 5, 40, 0, 0},
+		name = strings.clone("a.txt"),
+	}
+	State_attachmentsForgetServer(&state, UI_TEST_SERVER)
+	assert(state.attachmentRemoveDialog.open, "expected the other server's dialog left open")
+}
+
+// Removing a server in the settings takes its files along (State_reconfigureNetwork).
+@(test)
+testReconfigureForgetsARemovedServersFiles :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	state := testUpdateStateForServer(testDirectServer(UI_TEST_SERVER))
+	defer State_deinit(&state)
+	testApplyConnected(&state, UI_TEST_SERVER, ATTACHMENT_TEST_SELF)
+	blobId := sentTestUpload(&state, UI_TEST_SERVER, 0, 5, 0x63, "a.txt", true)
+	State_composerReturnFiles(&state, UI_TEST_SERVER, 0, 5, {{blobId, "a.txt"}})
+	Server_deinit(&state.config.servers[0])
+	clear(&state.config.servers)
+	State_reconfigureNetwork(&state)
+	assert(
+		len(state.composerFiles) == 0 && len(state.attachmentUploads) == 0,
+		"expected the removed server's chip and file key gone",
+	)
+}
+
+// #140: "Saved as" and a failure stay while the user is in the conversation, and go once they
+// were seen and the user is elsewhere; an error is not dropped before it could be read.
+@(test)
+testFinishedSavesGoOnceTheConversationIsLeft :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	state := testUpdateStateForServer(testDirectServer(UI_TEST_SERVER))
+	defer State_deinit(&state)
+	general := common.GENERAL_ROOM_ID
+	save :: proc(
+		state: ^State,
+		kind: common.ReadMarkerKind,
+		conversationID, messageID: int,
+		status: AttachmentSaveStatus,
+	) -> AttachmentFileRef {
+		ref := AttachmentFileRef{UI_TEST_SERVER, kind, conversationID, messageID, 0, 0}
+		append(
+			&state.attachmentSaves,
+			AttachmentSave{file = ref, status = status, path = strings.clone("/tmp/a.txt")},
+		)
+		return ref
+	}
+	has :: proc(state: ^State, ref: AttachmentFileRef) -> bool {
+		return State_attachmentSave(state, ref) != nil
+	}
+	saved := save(&state, .Room, general, 1, .Saved)
+	failed := save(&state, .Room, general, 2, .Failed)
+	running := save(&state, .Room, general, 3, .Saving)
+	// The same number as the room's ID, but a direct conversation, not visited yet.
+	direct := save(&state, .Direct, general, 1, .Saved)
+	now := u64(1_000)
+	State_settleAttachmentSaves(&state, now)
+	now += 9_000
+	State_settleAttachmentSaves(&state, now)
+	assert(
+		has(&state, saved) && has(&state, failed) && has(&state, direct),
+		"expected nothing dropped while the user is in the room",
+	)
+	// The settings over the room are no visit elsewhere, and hide the error.
+	state.settingsOpen = true
+	State_settleAttachmentSaves(&state, now)
+	now += 60_000
+	State_settleAttachmentSaves(&state, now)
+	assert(has(&state, saved) && has(&state, failed), "expected the settings to drop nothing")
+	state.settingsOpen = false
+	State_settleAttachmentSaves(&state, now)
+
+	// To the direct conversation: the result is dropped, the error was seen for 9 seconds only.
+	state.selected_dm_peer_id = general
+	State_settleAttachmentSaves(&state, now)
+	assert(
+		!has(&state, saved) && has(&state, failed) && has(&state, running) && has(&state, direct),
+		"expected only the seen result dropped",
+	)
+	now += 60_000
+	State_settleAttachmentSaves(&state, now)
+	assert(has(&state, failed), "expected the unread error to wait for the next visit")
+	state.selected_dm_peer_id = 0
+	State_settleAttachmentSaves(&state, now)
+	assert(!has(&state, direct), "expected the direct conversation's result dropped when left")
+	now += 1_000
+	state.selected_channel_id = 2
+	State_settleAttachmentSaves(&state, now)
+	assert(!has(&state, failed), "expected the error dropped after ten seconds in view")
+
+	// A save that ends while the user is elsewhere is still there for the visit.
+	State_attachmentSave(&state, running).status = .Saved
+	State_settleAttachmentSaves(&state, now)
+	State_settleAttachmentSaves(&state, now + 60_000)
+	assert(has(&state, running), "expected the unseen result kept")
 }
 
 @(test)
@@ -643,6 +1078,38 @@ testAdminStorageView :: proc(t: ^testing.T) {
 	assert(
 		view.capacity == "1.0 GB" && view.free == "512.0 MB",
 		fmt.tprintf("expected capacity and free space, got %v", view),
+	)
+	assert(view.pager.pageCount == 1, "expected no pager for three accounts")
+
+	// #140: a long list comes a page at a time, like the Members table's.
+	for index in 0 ..< 42 {
+		append(
+			&connection.attachmentUsage.accounts,
+			common.AttachmentAccountUsage{1000 + index, 1, 1},
+		)
+	}
+	view = buildAdminStorageView(&state, UI_TEST_SERVER)
+	assert(
+		len(view.accounts) == ADMIN_STORAGE_PAGE_SIZE &&
+		view.accounts[0].label == "bob" &&
+		view.pager.pageLabel == "Page 1 of 3",
+		fmt.tprintf("expected the first of three pages, got %v", view.pager),
+	)
+	State_setAdminStoragePage(&state, 2)
+	view = buildAdminStorageView(&state, UI_TEST_SERVER)
+	assert(
+		len(view.accounts) == 5 &&
+		view.accounts[0].userID == 1000 + 37 &&
+		view.accounts[4].userID == 1000 + 41 &&
+		view.pager.pageLabel == "Page 3 of 3",
+		fmt.tprintf("expected the last five accounts, got %v", view.accounts),
+	)
+	// The next answer is shorter: the last page there is.
+	resize(&connection.attachmentUsage.accounts, 21)
+	view = buildAdminStorageView(&state, UI_TEST_SERVER)
+	assert(
+		len(view.accounts) == 1 && view.pager.page == 1 && view.pager.pageCount == 2,
+		fmt.tprintf("expected the page clamped, got %v", view.pager),
 	)
 }
 

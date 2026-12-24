@@ -10,8 +10,9 @@ import SDL "vendor:sdl3"
 // peer's user ID):
 //
 // - the paperclip: room-attach / dm-attach (server, conversation);
-// - a chip: room-file-chip / dm-file-chip and its remove button room-file-chip-remove /
-//   dm-file-chip-remove (server, conversation, the chip's index from 0);
+// - a chip: room-file-chip / dm-file-chip, its remove button room-file-chip-remove /
+//   dm-file-chip-remove and, on a failed one that can be tried again, Retry
+//   room-file-chip-retry / dm-file-chip-retry (server, conversation, the chip's index from 0);
 // - the draft's Send button, shown while it has files: room-send / dm-send (server,
 //   conversation); while the gate is shut it is drawn disabled with no widget, and the reason
 //   is the line under the chips;
@@ -20,7 +21,8 @@ import SDL "vendor:sdl3"
 //   file's index);
 // - the Remove attachment confirmation: attachment-remove-dialog (the overlay),
 //   attachment-remove-reason, attachment-remove-confirm and attachment-remove-cancel (server);
-// - Admin → Storage: admin-storage-refresh (server).
+// - Admin → Storage: admin-storage-refresh (server) and, with more than a page of accounts,
+//   admin-storage-previous and admin-storage-next (server);
 // - Removed files (protocol 29): admin-removals-refresh and admin-removals-more (Load more)
 //   (server).
 //
@@ -300,39 +302,44 @@ viewComposerAttachButton :: proc(
 // What the chips row asks for this frame.
 ComposerChipsAction :: struct {
 	removeIndex: int, // -1 for none
+	retryIndex:  int, // -1 for none
 	send:        bool,
 }
 
-// The chips of the draft and the Send button, above what was cut before (the composer and its
-// status), with the gate's reason under them. Draws nothing without files.
-viewComposerChips :: proc(
+COMPOSER_CHIPS_NO_ACTION :: ComposerChipsAction {
+	removeIndex = -1,
+	retryIndex  = -1,
+}
+
+// The chips of a draft whose composer a note replaces (a room that became read-only or
+// voice-only, a peer who cannot be sent to): they wait there, and can be removed.
+viewHeldChips :: proc(
+	state: ^State,
 	ctx: ^ui.Context,
 	area: ^ui.Rect,
+	serverID, roomID, peerUserID: int,
+) {
+	view := buildComposerAttachmentsView(state, serverID, roomID, peerUserID)
+	kind := roomID > 0 ? common.ReadMarkerKind.Room : common.ReadMarkerKind.Direct
+	conversationID := roomID > 0 ? roomID : peerUserID
+	chips := viewComposerChips(ctx, area, view, serverID, kind, conversationID, held = true)
+	viewRunComposerAttachments(state, ctx, serverID, roomID, peerUserID, false, chips)
+}
+
+// Send at the right end of the chips' row, cut from it. Returns whether it was clicked.
+@(private = "file")
+viewComposerSendButton :: proc(
+	ctx: ^ui.Context,
+	row: ^ui.Rect,
 	view: ComposerAttachmentsView,
 	serverID: int,
 	kind: common.ReadMarkerKind,
 	conversationID: int,
-) -> (
-	action: ComposerChipsAction,
-) {
-	action.removeIndex = -1
-	if len(view.chips) == 0 {
-		return
-	}
-	padding := ui.dp(ctx, COMPOSER_PADDING)
-	if view.sendBlocked && len(view.gateReason) > 0 {
-		viewComposerNoteLine(ctx, area, view.gateReason, ctx.theme.warning)
-	}
-	lineH := ui.lineHeight(ctx)
-	chipH := ui.lineHeight(ctx, .Bold) + lineH + ui.dp(ctx, PANEL_PADDING + 6)
-	row := ui.shrinkXY(ui.cutBottom(area, chipH + padding), padding, 0)
-	row.h = chipH
-
-	// Send at the right end of the row.
+) -> bool {
 	sendText := "Send"
 	sendW := ui.textSize(ui.textGet(ctx, 0, .Bold, sendText)).x + ui.dp(ctx, ctx.theme.padding * 4)
-	sendSlot := ui.cutRight(&row, sendW)
-	_ = ui.cutRight(&row, ui.dp(ctx, PANEL_PADDING))
+	sendSlot := ui.cutRight(row, sendW)
+	_ = ui.cutRight(row, ui.dp(ctx, PANEL_PADDING))
 	buttonH := ui.dp(ctx, ROW_HEIGHT)
 	sendRect := ui.Rect{sendSlot.x, sendSlot.y + (sendSlot.h - buttonH) / 2, sendSlot.w, buttonH}
 	sendID := ui.idOf(fileWidgetName(kind, "room-send", "dm-send"), serverID, conversationID)
@@ -340,7 +347,9 @@ viewComposerChips :: proc(
 		ui.fillRoundedRect(ctx, sendRect, ui.dp(ctx, ctx.theme.cornerRadius), ctx.theme.surface)
 		ui.label(ctx, sendRect, sendText, ctx.theme.fgMuted, .Bold, .Center)
 		ui.tooltip(ctx, sendID, sendRect, view.gateReason)
-	} else if ui.button(
+		return false
+	}
+	return ui.button(
 		ctx,
 		sendID,
 		sendRect,
@@ -351,8 +360,40 @@ viewComposerChips :: proc(
 			color = ctx.theme.onPrimary,
 			background = ctx.theme.primary,
 		},
-	) {
-		action.send = true
+	)
+}
+
+// The chips of the draft and the Send button, above what was cut before (the composer and its
+// status), with the gate's reason under them. Draws nothing without files. held draws them for
+// viewHeldChips: no Send, and heldNote as the line under them.
+viewComposerChips :: proc(
+	ctx: ^ui.Context,
+	area: ^ui.Rect,
+	view: ComposerAttachmentsView,
+	serverID: int,
+	kind: common.ReadMarkerKind,
+	conversationID: int,
+	held := false,
+) -> (
+	action: ComposerChipsAction,
+) {
+	action = COMPOSER_CHIPS_NO_ACTION
+	if len(view.chips) == 0 {
+		return
+	}
+	padding := ui.dp(ctx, COMPOSER_PADDING)
+	if held {
+		viewComposerNoteLine(ctx, area, view.heldNote, ctx.theme.fgMuted)
+	} else if view.sendBlocked && len(view.gateReason) > 0 {
+		viewComposerNoteLine(ctx, area, view.gateReason, ctx.theme.warning)
+	}
+	lineH := ui.lineHeight(ctx)
+	chipH := ui.lineHeight(ctx, .Bold) + lineH + ui.dp(ctx, PANEL_PADDING + 6)
+	row := ui.shrinkXY(ui.cutBottom(area, chipH + padding), padding, 0)
+	row.h = chipH
+
+	if !held {
+		action.send = viewComposerSendButton(ctx, &row, view, serverID, kind, conversationID)
 	}
 
 	gap := ui.dp(ctx, PANEL_PADDING)
@@ -374,6 +415,8 @@ viewComposerChips :: proc(
 		inner := ui.shrink(rect, ui.dp(ctx, 6))
 		removeSize := ui.dp(ctx, 22)
 		removeSlot := ui.cutRight(&inner, removeSize)
+		textArea := inner
+		detailW := inner.w
 		removeRect := ui.Rect{removeSlot.x, removeSlot.y, removeSize, removeSize}
 		removeID := ui.idOf(
 			fileWidgetName(kind, "room-file-chip-remove", "dm-file-chip-remove"),
@@ -385,15 +428,41 @@ viewComposerChips :: proc(
 			action.removeIndex = index
 		}
 		ui.tooltip(ctx, removeID, removeRect, "Remove from the message")
-		// Registers the chip for automation after its remove button, which takes a press
-		// first; a press elsewhere on the chip does nothing.
+		if chip.canRetry {
+			// Along the chip's lower edge, under the remove button.
+			retryText := "Retry"
+			retryW := ui.textSize(ui.textGet(ctx, 0, .Bold, retryText)).x + ui.dp(ctx, 12)
+			retryRect := ui.cutBottom(&inner, lineH)
+			retryRect.w += removeSize
+			retryRect = ui.cutRight(&retryRect, retryW)
+			retryID := ui.idOf(
+				fileWidgetName(kind, "room-file-chip-retry", "dm-file-chip-retry"),
+				serverID,
+				conversationID,
+				index,
+			)
+			options := ui.ButtonOptions {
+				align = .Center,
+				font  = .Bold,
+				color = ctx.theme.primary,
+			}
+			if ui.button(ctx, retryID, retryRect, retryText, options) {
+				action.retryIndex = index
+			}
+			ui.tooltip(ctx, retryID, retryRect, "Upload the file again")
+			detailW = retryRect.x - inner.x - gap / 2
+		}
+		// Registers the chip for automation after its buttons, which take a press first; a
+		// press elsewhere on the chip does nothing.
 		_ = ui.interact(ctx, chipID, rect)
 		{
-			ui.pushClip(ctx, inner)
+			ui.pushClip(ctx, textArea)
 			defer ui.popClip(ctx)
-			ui.label(ctx, ui.cutTop(&inner, ui.lineHeight(ctx, .Bold)), chip.name, ctx.theme.fg, .Bold)
+			nameRect := ui.cutTop(&textArea, ui.lineHeight(ctx, .Bold))
+			ui.label(ctx, nameRect, chip.name, ctx.theme.fg, .Bold)
 			detailColor := chip.failed ? ctx.theme.danger : ctx.theme.fgMuted
-			ui.label(ctx, ui.cutTop(&inner, lineH), chip.detail, detailColor)
+			detail := ui.Rect{textArea.x, textArea.y, detailW, lineH}
+			ui.label(ctx, detail, chip.detail, detailColor)
 		}
 		if chip.failed {
 			ui.tooltip(ctx, chipID, rect, chip.detail)
@@ -407,8 +476,8 @@ viewComposerChips :: proc(
 	return
 }
 
-// Runs the composer's attachment actions after drawing: the paperclip, a chip's remove and
-// Send.
+// Runs the composer's attachment actions after drawing: the paperclip, a chip's Retry or
+// remove, and Send.
 viewRunComposerAttachments :: proc(
 	state: ^State,
 	ctx: ^ui.Context,
@@ -419,6 +488,9 @@ viewRunComposerAttachments :: proc(
 	switch {
 	case attachClicked:
 		viewOpenAttachDialog(state, ctx, serverID, roomID, peerUserID)
+	case chips.retryIndex >= 0:
+		State_composerRetryFile(state, serverID, roomID, peerUserID, chips.retryIndex)
+		State_clearChatStatus(state)
 	case chips.removeIndex >= 0:
 		State_composerRemoveFile(state, serverID, roomID, peerUserID, chips.removeIndex)
 		State_clearChatStatus(state)
@@ -598,7 +670,20 @@ viewAdminStorage :: proc(
 		serverSettingsWrapped(ctx, column, "No account stores any files.", ctx.theme.fgMuted)
 		return refresh
 	}
-	ui.label(ctx, ui.cutTop(column, ui.lineHeight(ctx)), "By account", ctx.theme.fgMuted, .Bold)
+	// The pager is above the rows, where a shorter last page does not move it.
+	if view.pager.pageCount > 1 {
+		line := ui.cutTop(column, rowH)
+		previousID := ui.idOf("admin-storage-previous", serverID)
+		nextID := ui.idOf("admin-storage-next", serverID)
+		if page, clicked := viewAdminPager(ctx, &line, view.pager, previousID, nextID); clicked {
+			State_setAdminStoragePage(state, page)
+			ui.requestFrame(ctx)
+		}
+		ui.label(ctx, line, "By account", ctx.theme.fgMuted, .Bold)
+	} else {
+		line := ui.cutTop(column, ui.lineHeight(ctx))
+		ui.label(ctx, line, "By account", ctx.theme.fgMuted, .Bold)
+	}
 	countW := ui.dp(ctx, 80)
 	bytesW := ui.dp(ctx, 100)
 	for account in view.accounts {

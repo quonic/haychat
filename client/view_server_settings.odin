@@ -1114,8 +1114,7 @@ viewAdminMembersFilter :: proc(
 	return
 }
 
-// Previous, "Page 2 of 5" and Next, at the right end of line. position tells the pager above
-// the table (0) from the one below it (1).
+// The Members table's pager. position tells the one above the table (0) from the one below (1).
 @(private = "file")
 viewAdminMembersPager :: proc(
 	ctx: ^ui.Context,
@@ -1125,24 +1124,40 @@ viewAdminMembersPager :: proc(
 ) -> (
 	action: AdminSectionAction,
 ) {
-	previous := AdminControl{label = "Previous", enabled = view.page > 0}
-	next := AdminControl{label = "Next", enabled = view.page < view.pageCount - 1}
+	previousID := ui.idOf("admin-members-previous", serverID, position)
+	nextID := ui.idOf("admin-members-next", serverID, position)
+	if page, clicked := viewAdminPager(ctx, line, view.pager, previousID, nextID); clicked {
+		action = {kind = .MemberPage, page = page}
+	}
+	return
+}
+
+// Previous, "Page 2 of 5" and Next, at the right end of line. page is the one asked for.
+viewAdminPager :: proc(
+	ctx: ^ui.Context,
+	line: ^ui.Rect,
+	pager: AdminPagerView,
+	previousID, nextID: ui.ID,
+) -> (
+	page: int,
+	clicked: bool,
+) {
+	previous := AdminControl{label = "Previous", enabled = pager.page > 0}
+	next := AdminControl{label = "Next", enabled = pager.page < pager.pageCount - 1}
 	buttonGap := ui.dp(ctx, PANEL_PADDING / 2)
 	buttonPadding := ui.dp(ctx, ctx.theme.padding * 3)
 	previousW := ui.textSize(ui.textGet(ctx, 0, .Regular, previous.label)).x + buttonPadding
 	nextW := ui.textSize(ui.textGet(ctx, 0, .Regular, next.label)).x + buttonPadding
-	labelW := ui.textSize(ui.textGet(ctx, 0, .Regular, view.pageLabel)).x
-	pager := ui.cutRight(line, previousW + labelW + nextW + buttonGap * 4)
-	previousID := ui.idOf("admin-members-previous", serverID, position)
-	if adminButton(ctx, &pager, previousID, previous) {
-		action = {kind = .MemberPage, page = view.page - 1}
+	labelW := ui.textSize(ui.textGet(ctx, 0, .Regular, pager.pageLabel)).x
+	area := ui.cutRight(line, previousW + labelW + nextW + buttonGap * 4)
+	if adminButton(ctx, &area, previousID, previous) {
+		page, clicked = pager.page - 1, true
 	}
-	_ = ui.cutLeft(&pager, buttonGap)
-	ui.label(ctx, ui.cutLeft(&pager, labelW), view.pageLabel, ctx.theme.fgMuted)
-	_ = ui.cutLeft(&pager, buttonGap * 2)
-	nextID := ui.idOf("admin-members-next", serverID, position)
-	if adminButton(ctx, &pager, nextID, next) {
-		action = {kind = .MemberPage, page = view.page + 1}
+	_ = ui.cutLeft(&area, buttonGap)
+	ui.label(ctx, ui.cutLeft(&area, labelW), pager.pageLabel, ctx.theme.fgMuted)
+	_ = ui.cutLeft(&area, buttonGap * 2)
+	if adminButton(ctx, &area, nextID, next) {
+		page, clicked = pager.page + 1, true
 	}
 	return
 }

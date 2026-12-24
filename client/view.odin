@@ -54,6 +54,7 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	// The window's video surfaces start their frame; streams not drawn for a while lose their
 	// textures (video_surface.odin).
 	VideoTextureCache_beginFrame(State_videoMainCache(state), ctx.frame, ctx.nowMS)
+	State_settleAttachmentSaves(state, ctx.nowMS)
 	// V11: video pauses while the main pane shows anything but the voice room.
 	viewSetVideoViewing(state)
 	// Meters and speaking indicators change without any event. The frame loop polls them
@@ -741,6 +742,7 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 			if len(view.status) > 0 {
 				viewComposerStatusOnly(ctx, &area, view.status)
 			}
+			viewHeldChips(state, ctx, &area, serverID, roomID, 0)
 			viewCallArea(state, ctx, cache, area, serverID, roomID)
 			viewRoomChatRunHeaderActions(
 				state,
@@ -763,6 +765,7 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 			State_cancelMessageEdit(state)
 		}
 		viewComposerNote(ctx, &area, view.voiceOnlyNote, view.status)
+		viewHeldChips(state, ctx, &area, serverID, roomID, 0)
 	} else if viewMessageEditComposer(state, ctx, &area, serverID, .Room, roomID) {
 		// #76 M3: an inline edit takes the composer's place; files stay out of it (D9) and
 		// the draft waits, untouched, until the edit is saved or cancelled.

@@ -13,11 +13,18 @@ package client
 //   the chips' blob IDs, refused with the gate's reason while an upload runs, failed, or was
 //   made with other encryption than the conversation now has (the DM "Send without encryption"
 //   switch); the chips go once the message went out or was queued, and come back
-//   (State_composerReturnFiles) with a message the server refused.
+//   (State_composerReturnFiles) with a message the server refused or a queue that could not be
+//   sent. A failed chip offers Retry (#140, State_composerRetryFile) where that can help
+//   (attachmentUploadRetry). When a room stops taking files, or the account leaves it, or its
+//   server is removed, the chips follow (State_composerRoomsChanged,
+//   State_attachmentsForgetServer); while the composer itself is replaced by a note they stay
+//   in view, without Send.
 // - File cards: buildFileCardViews draws a message's files from State_messageFiles and the
 //   save each one has (AttachmentSave): Save… asks where (State_beginAttachmentSave, then the
 //   dialog's answer State_attachmentSaveChosen), the download goes through PATH.part and is
-//   checked, and the card shows its progress, Cancel, "Saved as NAME" or the failure.
+//   checked, and the card shows its progress, Cancel, "Saved as NAME" or the failure. The
+//   last two go once the user has seen them and leaves the conversation
+//   (State_settleAttachmentSaves).
 // - Remove attachment (admins): State_openAttachmentRemoveDialog opens a confirmation with an
 //   optional reason; its answer is State.adminRequest (action RemoveAttachment, blobID).
 // - Admin → Storage: buildAdminStorageView from State_attachmentUsage, names from the user list.
@@ -39,8 +46,13 @@ import "core:unicode/utf8"
 ATTACHMENT_UNAVAILABLE_TEXT :: "Attachment unavailable"
 ATTACHMENT_FILES_MAX_TEXT :: "A message can carry at most 4 files"
 ATTACHMENT_RETURNED_GONE_TEXT :: "This file can no longer be sent; attach it again"
+ATTACHMENT_RETURNED_REFUSED_TEXT :: "Could not be sent with the message"
 ATTACHMENT_SAVE_CHOOSING_TEXT :: "Choose where to save it…"
+// How long a failed save's reason has been on screen before leaving its conversation drops it.
+ATTACHMENT_SAVE_ERROR_MIN_MS :: 10_000
 ATTACHMENT_REMOVE_TITLE :: "Remove attachment"
+// An upload this client ended because files are no longer allowed in the room.
+ATTACHMENT_UPLOAD_STOPPED_TEXT :: "The upload was stopped"
 
 // ── Composer chips ───────────────────────────────────────────────
 
@@ -50,7 +62,15 @@ ComposerFileStatus :: enum u8 {
 	Failed, // refused before the upload or failed during it (error says why)
 }
 
-// One file in a conversation's draft. name and error are owned.
+// What Retry does with a failed file (#140). It is decided when the upload fails, from the
+// reason (attachmentUploadRetry).
+ComposerFileRetry :: enum u8 {
+	No, // trying again would end the same way
+	Again, // a new upload of the same path
+	Resume, // the transfer is whole: go on where the server stopped acknowledging it (D9)
+}
+
+// One file in a conversation's draft. name, path and error are owned.
 ComposerFile :: struct {
 	serverID:   int,
 	roomID:     int, // a room's draft, or 0
@@ -65,10 +85,15 @@ ComposerFile :: struct {
 	blobId:     common.AttachmentBlobID,
 	hasBlobId:  bool,
 	encrypted:  bool, // uploaded sealed
+	path:       string, // what Retry uploads again; "" for an upload a message gave back
+	modified:   time.Time, // when the file at path was last changed, as its upload started
+	retry:      ComposerFileRetry, // Failed only
+	resuming:   bool, // Uploading: a resume the server has not taken up yet
 }
 
 ComposerFile_deinit :: proc(file: ^ComposerFile) {
 	delete(file.name)
+	delete(file.path)
 	delete(file.error)
 	file^ = {}
 }
@@ -134,14 +159,12 @@ State_currentComposer :: proc(state: ^State) -> (serverID, roomID, peerUserID: i
 	return serverID, state.selected_channel_id, 0, serverID != 0
 }
 
-// Why files cannot be attached in this conversation now (static or temp), or "".
-State_composerAttachBlocked :: proc(state: ^State, serverID, roomID, peerUserID: int) -> string {
-	limits := State_attachmentLimits(state, serverID)
-	if !limits.enabled {
-		if State_isServerConnected(state, serverID) {
-			return common.ATTACHMENTS_DISABLED_MESSAGE
-		}
-		return NOT_CONNECTED_MESSAGE
+// Why this conversation takes no files now (static), or "". A lost connection is no reason: it
+// comes back, and the files that are attached are sent then.
+State_composerFilesBlocked :: proc(state: ^State, serverID, roomID: int) -> string {
+	if State_isServerConnected(state, serverID) &&
+	   !State_attachmentLimits(state, serverID).enabled {
+		return common.ATTACHMENTS_DISABLED_MESSAGE
 	}
 	if roomID > 0 {
 		if !State_roomAllowsChat(state, serverID, roomID) {
@@ -153,6 +176,17 @@ State_composerAttachBlocked :: proc(state: ^State, serverID, roomID, peerUserID:
 		if !State_hasRoomPermission(state, serverID, roomID, .AttachFiles) {
 			return common.ATTACHMENT_SEND_NOT_PERMITTED_MESSAGE
 		}
+	}
+	return ""
+}
+
+// Why no file can be added to this conversation's draft now (static), or "".
+State_composerAttachBlocked :: proc(state: ^State, serverID, roomID, peerUserID: int) -> string {
+	if blocked := State_composerFilesBlocked(state, serverID, roomID); len(blocked) > 0 {
+		return blocked
+	}
+	if !State_attachmentLimits(state, serverID).enabled {
+		return NOT_CONNECTED_MESSAGE
 	}
 	if len(State_composerFiles(state, serverID, roomID, peerUserID)) >=
 	   common.ATTACHMENTS_PER_MESSAGE_MAX {
@@ -177,70 +211,265 @@ State_composerAddFile :: proc(
 	   len(blocked) > 0 {
 		return blocked
 	}
-	file := ComposerFile {
-		serverID   = serverID,
-		roomID     = roomID,
-		peerUserID = peerUserID,
-		name       = strings.clone(attachmentNameFromPath(path)),
-		status     = .Uploading,
-	}
-	if handle, err := os.open(path, {.Read}); err == nil {
-		if size, sizeErr := os.file_size(handle); sizeErr == nil && size > 0 {
-			file.fileSize = u64(size)
-		}
-		os.close(handle)
-	}
-	transferID, errorMessage := State_uploadAttachment(state, serverID, roomID, peerUserID, path)
-	if len(errorMessage) > 0 {
-		file.status = .Failed
-		file.error = strings.clone(errorMessage)
-	} else {
-		file.transferID = transferID
-		file.encrypted = State_attachmentShouldEncrypt(state, serverID, roomID, peerUserID)
-		file.total = file.fileSize
-		if file.encrypted {
-			if layout, ok := common.attachmentEncryptedLayout(file.fileSize); ok {
-				file.total = layout.storedSize
-			}
-		}
-	}
-	append(&state.composerFiles, file)
+	append(
+		&state.composerFiles,
+		ComposerFile {
+			serverID = serverID,
+			roomID = roomID,
+			peerUserID = peerUserID,
+			name = strings.clone(attachmentNameFromPath(path)),
+			path = strings.clone(path),
+		},
+	)
+	State_composerStartUpload(state, &state.composerFiles[len(state.composerFiles) - 1])
 	return ""
 }
 
-// Removes chip index (of State_composerFiles) from the draft: an upload still running is
-// cancelled, a finished one is forgotten (the server sweeps its unbound blob).
+// Starts a new upload of file.path, or leaves the chip failed with the reason. Every check is
+// made again, since the file, the limits and the conversation's encryption may have changed.
+@(private = "file")
+State_composerStartUpload :: proc(state: ^State, file: ^ComposerFile) {
+	file.transferID = 0
+	file.blobId = {}
+	file.hasBlobId = false
+	file.resuming = false
+	file.bytes = 0
+	file.fileSize, file.modified = composerFileOnDisk(file.path)
+	serverID, roomID, peerUserID := file.serverID, file.roomID, file.peerUserID
+	transferID, errorMessage := State_uploadAttachment(
+		state,
+		serverID,
+		roomID,
+		peerUserID,
+		file.path,
+	)
+	if len(errorMessage) > 0 {
+		ComposerFile_fail(file, errorMessage)
+		return
+	}
+	ComposerFile_uploading(file, transferID)
+	file.encrypted = State_attachmentShouldEncrypt(state, serverID, roomID, peerUserID)
+	file.total = file.fileSize
+	if file.encrypted {
+		if layout, ok := common.attachmentEncryptedLayout(file.fileSize); ok {
+			file.total = layout.storedSize
+		}
+	}
+}
+
+// The size and the last change of the file at path, zero when it cannot be read.
+@(private = "file")
+composerFileOnDisk :: proc(path: string) -> (size: u64, modified: time.Time) {
+	handle, err := os.open(path, {.Read})
+	if err != nil {
+		return
+	}
+	defer os.close(handle)
+	if bytes, sizeErr := os.file_size(handle); sizeErr == nil && bytes > 0 {
+		size = u64(bytes)
+	}
+	modified, _ = os.modification_time(handle)
+	return
+}
+
+@(private = "file")
+ComposerFile_uploading :: proc(file: ^ComposerFile, transferID: int) {
+	file.transferID = transferID
+	file.status = .Uploading
+	file.retry = .No
+	delete(file.error)
+	file.error = ""
+}
+
+// message is the reason as the client, the transfer worker or the server gave it.
+@(private = "file")
+ComposerFile_fail :: proc(file: ^ComposerFile, message: string) {
+	file.status = .Failed
+	file.retry = attachmentUploadRetry(message)
+	file.resuming = false
+	delete(file.error)
+	file.error = strings.clone(attachmentSaveErrorText(message))
+}
+
+// What Retry can do about an upload that failed with message (as the client, the transfer
+// worker or the server gave it). A reason nobody listed gets a new upload, which at worst says
+// the same again. A room permission is not listed as final: the chip has no Retry while the
+// room refuses files (State_composerCanRetryFile), and gets it back with the permission.
+attachmentUploadRetry :: proc(message: string) -> ComposerFileRetry {
+	switch message {
+	case "connection lost",
+	     NOT_CONNECTED_MESSAGE,
+	     common.ATTACHMENT_TOO_MANY_UPLOADS_MESSAGE,
+	     common.ATTACHMENT_ALREADY_ACTIVE_MESSAGE:
+		return .Resume
+	case common.ATTACHMENT_TOO_LARGE_MESSAGE,
+	     common.ATTACHMENT_QUOTA_MESSAGE,
+	     common.ATTACHMENTS_DISABLED_MESSAGE,
+	     common.ATTACHMENT_NOT_MEMBER_MESSAGE,
+	     common.ATTACHMENT_UNKNOWN_RECIPIENT_MESSAGE,
+	     common.ATTACHMENT_ENCRYPTION_MISMATCH_MESSAGE,
+	     common.DIRECT_MESSAGE_RESTRICTED_MESSAGE,
+	     ATTACHMENT_FILE_EMPTY_TEXT,
+	     ATTACHMENT_RETURNED_GONE_TEXT:
+		return .No
+	}
+	return .Again
+}
+
+// Whether a failed chip offers Retry now: its reason may pass, this client still knows the
+// file's path, and the conversation takes files.
+State_composerCanRetryFile :: proc(state: ^State, file: ^ComposerFile) -> bool {
+	if file.status != .Failed || file.retry == .No || len(file.path) == 0 {
+		return false
+	}
+	if !State_attachmentLimits(state, file.serverID).enabled ||
+	   len(State_composerFilesBlocked(state, file.serverID, file.roomID)) > 0 {
+		return false
+	}
+	return file.peerUserID == 0 || State_directCanSend(state, file.serverID, file.peerUserID)
+}
+
+// Whether Retry goes on with the upload where it stopped: the transfer worker still has it, the
+// conversation is still encrypted (or not) as it was, and the file is the one the upload began
+// with. A resume would send the rest of a changed file after the start of the old one.
+@(private = "file")
+State_composerCanResumeFile :: proc(state: ^State, file: ^ComposerFile) -> bool {
+	if state.transferWorker == nil || file.retry != .Resume || !file.hasBlobId {
+		return false
+	}
+	encryptNow := State_attachmentShouldEncrypt(
+		state,
+		file.serverID,
+		file.roomID,
+		file.peerUserID,
+	)
+	size, modified := composerFileOnDisk(file.path)
+	return file.encrypted == encryptNow && size == file.fileSize && modified == file.modified
+}
+
+// Retry on chip index (of State_composerFiles): goes on with the upload where it stopped if it
+// can (State_composerCanResumeFile), and otherwise uploads the path again.
+State_composerRetryFile :: proc(state: ^State, serverID, roomID, peerUserID, index: int) {
+	files := State_composerFiles(state, serverID, roomID, peerUserID)
+	if index < 0 || index >= len(files) || !State_composerCanRetryFile(state, files[index]) {
+		return
+	}
+	file := files[index]
+	if State_composerCanResumeFile(state, file) {
+		resumedID := State_resumeUpload(state, serverID, file.transferID, file.blobId)
+		ComposerFile_uploading(file, resumedID)
+		file.resuming = true
+		return
+	}
+	State_composerEndUpload(state, file)
+	State_composerStartUpload(state, file)
+}
+
+// Removes chip index (of State_composerFiles) from the draft: an upload the server has not
+// finished is cancelled, a finished one is forgotten (the server sweeps its unbound blob).
 State_composerRemoveFile :: proc(state: ^State, serverID, roomID, peerUserID, index: int) {
 	files := State_composerFiles(state, serverID, roomID, peerUserID)
 	if index < 0 || index >= len(files) {
 		return
 	}
-	file := files[index]
-	switch file.status {
-	case .Uploading:
-		if worker := state.transferWorker; worker != nil && file.transferID != 0 {
-			ClientTransferWorker_cancelTransfer(worker, serverID, file.transferID)
-		}
-		for pendingIndex := len(state.attachmentPendingUploads) - 1;
-		    pendingIndex >= 0;
-		    pendingIndex -= 1 {
-			pending := &state.attachmentPendingUploads[pendingIndex]
-			if pending.serverID == serverID && pending.transferID == file.transferID {
-				delete(pending.name)
-				delete(pending.mediaType)
-				ordered_remove(&state.attachmentPendingUploads, pendingIndex)
-			}
-		}
-	case .Ready:
-		State_forgetUploadedAttachment(state, serverID, file.blobId)
-	case .Failed:
-	}
 	for &candidate, candidateIndex in state.composerFiles {
-		if &candidate == file {
-			ComposerFile_deinit(&candidate)
-			ordered_remove(&state.composerFiles, candidateIndex)
+		if &candidate == files[index] {
+			State_composerDropFile(state, candidateIndex)
 			break
 		}
+	}
+}
+
+// Drops State.composerFiles[index] with its upload.
+@(private = "file")
+State_composerDropFile :: proc(state: ^State, index: int) {
+	file := &state.composerFiles[index]
+	State_composerEndUpload(state, file)
+	ComposerFile_deinit(file)
+	ordered_remove(&state.composerFiles, index)
+}
+
+// Gives up a chip's upload, here and (while the session is there) on the server.
+@(private = "file")
+State_composerEndUpload :: proc(state: ^State, file: ^ComposerFile) {
+	worker := state.transferWorker
+	switch file.status {
+	case .Uploading:
+		if worker != nil && file.transferID != 0 {
+			ClientTransferWorker_cancelTransfer(worker, file.serverID, file.transferID)
+		}
+	case .Failed:
+		// The server keeps a stopped upload for a resume (D9) until it is told otherwise.
+		if worker != nil && file.transferID != 0 && file.hasBlobId {
+			ClientTransferWorker_cancel(worker, file.serverID, file.blobId)
+		}
+	case .Ready:
+		State_forgetUploadedAttachment(state, file.serverID, file.blobId)
+	}
+	if file.transferID != 0 {
+		State_dropPendingUpload(state, file.serverID, file.transferID)
+	}
+}
+
+// The rooms of serverID, or this account's rights in them, changed. Chips of a room this
+// account is no longer in go with its draft. Where a room takes no files any more, a running
+// upload is stopped; the chips stay, and the composer says why they keep the message back.
+State_composerRoomsChanged :: proc(state: ^State, serverID: int) {
+	cache := State_serverRoomCache(state, serverID)
+	if !cache.roomsLoaded {
+		return
+	}
+	for index := len(state.composerFiles) - 1; index >= 0; index -= 1 {
+		file := &state.composerFiles[index]
+		if file.serverID != serverID || file.roomID == 0 {
+			continue
+		}
+		if !ServerRoomCache_roomIsJoined(cache, file.roomID) {
+			State_composerDropFile(state, index)
+			continue
+		}
+		if file.status == .Uploading &&
+		   len(State_composerFilesBlocked(state, serverID, file.roomID)) > 0 {
+			State_composerEndUpload(state, file)
+			file.transferID = 0
+			file.hasBlobId = false
+			ComposerFile_fail(file, ATTACHMENT_UPLOAD_STOPPED_TEXT)
+		}
+	}
+}
+
+// Forgets every file of a server that was removed, or is now another account: its chips, the
+// finished uploads with their file keys, the saves on its cards and an open Remove dialog.
+State_attachmentsForgetServer :: proc(state: ^State, serverID: int) {
+	for index := len(state.composerFiles) - 1; index >= 0; index -= 1 {
+		if state.composerFiles[index].serverID == serverID {
+			State_composerDropFile(state, index)
+		}
+	}
+	for index := len(state.attachmentUploads) - 1; index >= 0; index -= 1 {
+		upload := &state.attachmentUploads[index]
+		if upload.serverID == serverID {
+			UploadedAttachment_deinit(upload)
+			ordered_remove(&state.attachmentUploads, index)
+		}
+	}
+	for index := len(state.attachmentPendingUploads) - 1; index >= 0; index -= 1 {
+		pending := &state.attachmentPendingUploads[index]
+		if pending.serverID == serverID {
+			PendingAttachmentUpload_deinit(pending)
+			ordered_remove(&state.attachmentPendingUploads, index)
+		}
+	}
+	for index := len(state.attachmentSaves) - 1; index >= 0; index -= 1 {
+		save := &state.attachmentSaves[index]
+		if save.file.serverID == serverID {
+			AttachmentSave_deinit(save)
+			ordered_remove(&state.attachmentSaves, index)
+		}
+	}
+	if state.attachmentRemoveDialog.open &&
+	   state.attachmentRemoveDialog.file.serverID == serverID {
+		AttachmentRemoveDialog_deinit(&state.attachmentRemoveDialog)
 	}
 }
 
@@ -276,11 +505,14 @@ State_composerClearFiles :: proc(state: ^State, serverID, roomID, peerUserID: in
 
 // Puts the files of a message the server refused back among the chips of its draft
 // (sent_messages.odin). The uploads are still this client's to send; one that is gone (an admin
-// removed it) comes back failed.
+// removed it) comes back failed. filesRefused: the server did not take the message for its files
+// (sentFilesRefused). Sending the same uploads again would end the same way, so they are
+// forgotten and the chips offer Retry, which uploads the files again.
 State_composerReturnFiles :: proc(
 	state: ^State,
 	serverID, roomID, peerUserID: int,
 	files: []SentFile,
+	filesRefused := false,
 ) {
 	returning: for file in files {
 		for chip in State_composerFiles(state, serverID, roomID, peerUserID) {
@@ -293,18 +525,27 @@ State_composerReturnFiles :: proc(
 			roomID     = max(roomID, 0),
 			peerUserID = max(peerUserID, 0),
 			name       = strings.clone(file.name),
-			blobId     = file.blobId,
-			hasBlobId  = true,
 		}
-		if upload := State_findUploadedAttachment(state, serverID, file.blobId); upload != nil {
+		upload := State_findUploadedAttachment(state, serverID, file.blobId)
+		switch {
+		case upload == nil:
+			chip.status = .Failed
+			chip.error = strings.clone(ATTACHMENT_RETURNED_GONE_TEXT)
+		case filesRefused:
+			chip.status = .Failed
+			chip.error = strings.clone(ATTACHMENT_RETURNED_REFUSED_TEXT)
+			chip.retry = .Again
+			chip.path = strings.clone(upload.path)
+			chip.fileSize = upload.fileSize
+			State_forgetUploadedAttachment(state, serverID, file.blobId)
+		case:
 			chip.status = .Ready
+			chip.blobId = file.blobId
+			chip.hasBlobId = true
 			chip.fileSize = upload.fileSize
 			chip.bytes = upload.storedSize
 			chip.total = upload.storedSize
 			chip.encrypted = upload.encrypted
-		} else {
-			chip.status = .Failed
-			chip.error = strings.clone(ATTACHMENT_RETURNED_GONE_TEXT)
 		}
 		append(&state.composerFiles, chip)
 	}
@@ -315,12 +556,14 @@ State_composerReturnFiles :: proc(
 // the other way cannot go with them.
 composerSendGate :: proc(files: []^ComposerFile, encryptNow: bool) -> (blocked: bool, reason: string) {
 	uploading, failed, mismatched := 0, 0, 0
+	retry := false
 	for file in files {
 		switch file.status {
 		case .Uploading:
 			uploading += 1
 		case .Failed:
 			failed += 1
+			retry ||= file.retry != .No && len(file.path) > 0
 		case .Ready:
 			if file.encrypted != encryptNow {
 				mismatched += 1
@@ -332,14 +575,21 @@ composerSendGate :: proc(files: []^ComposerFile, encryptNow: bool) -> (blocked: 
 		return true, "Waiting for 1 upload to finish…"
 	case uploading > 1:
 		return true, fmt.tprintf("Waiting for %d uploads to finish…", uploading)
+	case failed == 1 && retry:
+		return true, "Retry or remove the file that could not be uploaded to send"
 	case failed == 1:
 		return true, "Remove the file that could not be uploaded to send"
+	case failed > 1 && retry:
+		return true, "Retry or remove the files that could not be uploaded to send"
 	case failed > 1:
 		return true, "Remove the files that could not be uploaded to send"
 	case mismatched > 0 && encryptNow:
 		return true, "A file was uploaded unencrypted; remove it and attach it again"
 	case mismatched > 0:
 		return true, "A file was uploaded encrypted; remove it and attach it again"
+	case len(files) > common.ATTACHMENTS_PER_MESSAGE_MAX:
+		// Several messages may have given their files back.
+		return true, ATTACHMENT_FILES_MAX_TEXT + "; remove some to send"
 	}
 	return false, ""
 }
@@ -355,6 +605,9 @@ State_composerSendGate :: proc(
 	files := State_composerFiles(state, serverID, roomID, peerUserID)
 	if len(files) == 0 {
 		return false, ""
+	}
+	if refused := State_composerFilesBlocked(state, serverID, roomID); len(refused) > 0 {
+		return true, fmt.tprintf("%s; remove the files to send", refused)
 	}
 	encryptNow := State_attachmentShouldEncrypt(state, serverID, roomID, peerUserID)
 	return composerSendGate(files, encryptNow)
@@ -446,6 +699,11 @@ AttachmentSave :: struct {
 	path:       string,
 	error:      string,
 	cancelling: bool,
+	// Whether the result has been on screen, for how long in all, and when the last frame
+	// showed it (0 while it is not on screen). See State_settleAttachmentSaves.
+	seen:       bool,
+	seenMS:     u64,
+	seenAtMS:   u64,
 }
 
 AttachmentSave_deinit :: proc(save: ^AttachmentSave) {
@@ -631,6 +889,50 @@ State_cancelAttachmentSave :: proc(state: ^State, ref: AttachmentFileRef) {
 	}
 }
 
+// Drops the results of finished saves ("Saved as", a failure) whose conversation the user has
+// left after seeing them (#140), so a card offers a plain Save… again on the next visit. Nothing
+// goes while the user is in the conversation, where a line that vanishes would move the text.
+// A result that came while the user was elsewhere waits for the visit, and an error seen for
+// less than ATTACHMENT_SAVE_ERROR_MIN_MS for the next one. The GUI calls it every frame.
+State_settleAttachmentSaves :: proc(state: ^State, nowMS: u64) {
+	serverID := state.selected_server_id
+	kind := common.ReadMarkerKind.Direct
+	conversationID := state.selected_dm_peer_id
+	if conversationID == 0 {
+		kind = .Room
+		conversationID = state.selected_channel_id
+	}
+	// Settings over the conversation hide it, but closing them comes back to it.
+	_, _, _, uncovered := State_currentComposer(state)
+	for index := len(state.attachmentSaves) - 1; index >= 0; index -= 1 {
+		save := &state.attachmentSaves[index]
+		if save.status != .Saved && save.status != .Failed {
+			continue
+		}
+		if save.seenAtMS != 0 {
+			save.seenMS += nowMS - save.seenAtMS
+			save.seenAtMS = 0
+		}
+		selected :=
+			save.file.serverID == serverID &&
+			save.file.kind == kind &&
+			save.file.conversationID == conversationID
+		if selected {
+			if uncovered {
+				save.seen = true
+				save.seenAtMS = max(nowMS, 1)
+			}
+			continue
+		}
+		if !save.seen ||
+		   (save.status == .Failed && save.seenMS < ATTACHMENT_SAVE_ERROR_MIN_MS) {
+			continue
+		}
+		AttachmentSave_deinit(save)
+		ordered_remove(&state.attachmentSaves, index)
+	}
+}
+
 // What a card says about a failed save: the D19/D12 sentences as they are, "Attachment
 // unavailable" for a file the server cannot find, and the worker's other reasons with a
 // capital letter (temp or static).
@@ -700,14 +1002,19 @@ State_attachmentUITransferEvent :: proc(state: ^State, event: ^ClientTransferEve
 		}
 		switch event.kind {
 		case .Progress:
+			file.resuming = false
 		case .Done:
 			file.status = .Ready
 			file.bytes = file.total
 			file.encrypted = event.encrypted
 		case .Error:
-			file.status = .Failed
-			delete(file.error)
-			file.error = strings.clone(attachmentSaveErrorText(event.message))
+			wasResuming := file.resuming
+			ComposerFile_fail(file, event.message)
+			if wasResuming && file.retry != .Resume {
+				// The server or the worker no longer has this upload, so Retry means a new one.
+				State_composerEndUpload(state, file)
+				State_composerStartUpload(state, file)
+			}
 		}
 	case .Download:
 		for &save, index in state.attachmentSaves {
@@ -745,12 +1052,18 @@ State_attachmentUITransferEvent :: proc(state: ^State, event: ^ClientTransferEve
 State_attachmentUITransfersStopped :: proc(state: ^State) {
 	for &file in state.composerFiles {
 		if file.status == .Uploading {
-			file.status = .Failed
+			ComposerFile_fail(&file, "connection lost")
+		}
+		// Nothing is left to resume either: Retry uploads the file again.
+		if file.status == .Failed {
 			file.transferID = 0
-			delete(file.error)
-			file.error = strings.clone(attachmentSaveErrorText("connection lost"))
+			file.hasBlobId = false
 		}
 	}
+	for &pending in state.attachmentPendingUploads {
+		PendingAttachmentUpload_deinit(&pending)
+	}
+	clear(&state.attachmentPendingUploads)
 	for index := len(state.attachmentSaves) - 1; index >= 0; index -= 1 {
 		save := &state.attachmentSaves[index]
 		if save.status != .Saving {
@@ -775,6 +1088,7 @@ ComposerChipView :: struct {
 	name:     string,
 	detail:   string, // "8.0 MB", "45% of 8.0 MB", or the error
 	failed:   bool,
+	canRetry: bool,
 	progress: f32, // 0..1 while uploading, -1 otherwise
 }
 
@@ -786,6 +1100,8 @@ ComposerAttachmentsView :: struct {
 	chips:        []ComposerChipView,
 	sendBlocked:  bool,
 	gateReason:   string,
+	// Why the chips are there while a note replaces the composer (viewHeldChips), "" without.
+	heldNote:     string,
 }
 
 buildComposerAttachmentsView :: proc(
@@ -818,11 +1134,23 @@ buildComposerAttachmentsView :: proc(
 			chip.detail = size
 		case .Failed:
 			chip.failed = true
+			chip.canRetry = State_composerCanRetryFile(state, file)
 			chip.detail = file.error
 		}
 		chips[index] = chip
 	}
 	view.chips = chips
+	switch len(chips) {
+	case 0:
+	case 1:
+		view.heldNote = "1 attached file waits here until you can send again"
+	case:
+		view.heldNote = fmt.aprintf(
+			"%d attached files wait here until you can send again",
+			len(chips),
+			allocator = allocator,
+		)
+	}
 	view.sendBlocked, view.gateReason = State_composerSendGate(
 		state,
 		serverID,
@@ -1072,10 +1400,18 @@ AdminStorageView :: struct {
 	used:     string,
 	capacity: string,
 	free:     string,
-	accounts: []AdminStorageRow,
+	accounts: []AdminStorageRow, // The page's
+	pager:    AdminPagerView,
 }
 
 ADMIN_STORAGE_UNKNOWN_TEXT :: "unknown"
+// The server names up to 100 accounts; Storage lists as many at a time as Members does (#140).
+ADMIN_STORAGE_PAGE_SIZE :: ADMIN_MEMBERS_PAGE_SIZE
+
+// Previous and Next under By account. The builder clamps the page.
+State_setAdminStoragePage :: proc(state: ^State, page: int) {
+	state.serverSettings.storagePage = max(0, page)
+}
 
 // Admin → Storage from the last usage the server reported. The sizes are temp; the rows are in
 // allocator.
@@ -1107,8 +1443,16 @@ buildAdminStorageView :: proc(
 	if cacheIndex := State_serverDirectCacheIndex(state^, serverID); cacheIndex >= 0 {
 		cache = &state.serverDirectCaches[cacheIndex]
 	}
-	rows := make([]AdminStorageRow, len(usage.accounts), allocator)
-	for account, index in usage.accounts {
+	first, last: int
+	page := state.serverSettings.storagePage
+	view.pager, first, last = buildAdminPager(
+		page,
+		len(usage.accounts),
+		ADMIN_STORAGE_PAGE_SIZE,
+		allocator,
+	)
+	rows := make([]AdminStorageRow, last - first, allocator)
+	for account, index in usage.accounts[first:last] {
 		nickname := ""
 		if cache != nil {
 			nickname = ServerDirectCache_peerNickname(cache, account.userId)

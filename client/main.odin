@@ -140,6 +140,10 @@ State :: struct {
 	// prints after the event that caused them, recorded only while recordDirectNotes is set.
 	recordDirectNotes:              bool,
 	directNotes:                    [dynamic]DirectNote,
+	// GUI automation only (hold-keys, ui_script.odin): while holdUserKeys is set the server's
+	// answers to key fetches wait here, in order, so a script can see what waits for a key.
+	holdUserKeys:                   bool,
+	heldUserKeys:                   [dynamic]ClientTransportRuntimeEvent,
 	// Encrypted rooms' member logs per server (room_log.odin): verified state, creates and
 	// changes waiting for keys, the rooms the harness reports on (recordRoomLogNotes), and a
 	// hook E4b sets to hear about verified changes.
@@ -344,6 +348,10 @@ State_deinit :: proc(state: ^State) {
 	State_roomChainsDeinit(state)
 	State_sentMessagesDeinit(state)
 	delete(state.directNotes)
+	for &event in state.heldUserKeys {
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	delete(state.heldUserKeys)
 	state^ = {}
 }
 
