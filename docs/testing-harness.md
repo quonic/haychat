@@ -723,17 +723,21 @@ between headless clients on one host with the synthetic sources: CPU per stream 
 name from `/proc`: `hc-vcapture`, `hc-vencode` and libvpx's `vpx_enc_worker` at the sender,
 `hc-vreceive` and `vpx_tile_worker` at a viewer, `hc-network` in both and in the server, where
 it carries the relay), capture-to-decode latency from the marks, loss at 1, 5 and 10 % (also
-with a longer round trip), the sent bitrate across a cap change, and the server at the default 100 Mbps budget with viewers
-that have no video library (they reassemble and report but decode nothing). The client threads
-are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s),
+with a longer round trip), the sent bitrate across a cap change, the server at the default
+100 Mbps budget with viewers that have no video library (they reassemble and report but decode
+nothing), and a 1440p screen at 20 Mbit/s at 1 and 5 % loss and 50 ms more round trip, for which
+the script's server runs with higher per-connection video limits. The client threads are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s),
 `HAYCHAT_VIDEO_MEASURE_DELAYS` the milliseconds added to the round trip in the second and later
 loss runs ("50 100"), `HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS` the relay's viewers (12) and
-`HAYCHAT_VIDEO_MEASURE_STAGES` which parts run ("1 2 3 4 5": idle, streams, loss, bitrate,
-relay); `dev/tools/video-measure-report.py` works out the numbers.
+`HAYCHAT_VIDEO_MEASURE_STAGES` which parts run ("1 2 3 4 5 6": idle, streams, loss,
+bitrate, relay, large); `dev/tools/video-measure-report.py` works out the numbers.
 
 The repair schedule alone, without a server, codec or clock, runs in a unit test over simulated
 round trips of 10 to 200 ms; `HAYCHAT_VIDEO_REPAIR_TABLE=1 odin test client
--define:ODIN_TEST_NAMES=client.testVideoRepairOverARoundTrip` prints its table.
+-define:ODIN_TEST_NAMES=client.testVideoRepairOverARoundTrip` prints its table, and
+`client.testVideoRepairAtHighBitrates` one for streams of 3 to 50 Mbit/s. How large real keyframes
+are at those bitrates is measured by `HAYCHAT_VIDEO_KEYFRAMES=1 odin test client -o:speed
+-define:ODIN_TEST_NAMES=client.testVideoKeyframeSizes` (it needs the video library).
 
 The results and what they say about the defaults are in
 [video-manual-test.md](video-manual-test.md#measurements).
