@@ -97,6 +97,7 @@ testNameCharactersInTheirPlace :: proc(t: ^testing.T) {
 		"Al 👍🏿!",
 		"\u261d🏻\u261d\ufe0f🏼\u261d\ufe0e🏽",
 		"👍🏾👍🏾\u0301",
+		"👋🏽 🧑🏽 🫱🏻 🕴🏽",
 		"علی\u200cرضا",
 		"क्\u200dष",
 		"र्\u200cष",
@@ -318,6 +319,8 @@ testNameMarksAndForms :: proc(t: ^testing.T) {
 		{"👩\u0301🏽", "👩\u0301", "\"👩\u0301" + `\U0001f3fd"`},
 		{"👩\u200d🏽", "👩", `"👩\u200d\U0001f3fd"`},
 		{"👩\u200b🏽", "👩", `"👩\u200b\U0001f3fd"`},
+		// A style for an emoji that has only one is out of its place, and so is what is behind it.
+		{"👋\ufe0f🏽", "👋", `"👋\ufe0f\U0001f3fd"`},
 		{"🦀🏽\u200d🚀", "🦀🚀", `"🦀\U0001f3fd\u200d🚀"`},
 		{"Al\xe2\x80", "Al", `"Al\xe2\x80"`},
 	}
@@ -364,7 +367,8 @@ testNameCleaned :: proc(t: ^testing.T) {
 	}
 	for _ in 0 ..< 20_000 {
 		builder := strings.builder_make(context.temp_allocator)
-		for _ in 0 ..< rand.int_max(12) {
+		count := rand.int_max(12)
+		for _ in 0 ..< count {
 			strings.write_string(&builder, rand.choice(pieces))
 		}
 		name := strings.to_string(builder)

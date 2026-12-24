@@ -308,14 +308,22 @@ testNameKeyIsOfTheCleanedNameAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 	conn := databaseAdminTestOpen(t, "names_key")
 	pieces := []string {
-		"a", "1", "#", "*", "\u0663", "👍", "\u261d", "🦀", "\u2764", "\u20e3", "\u20e3", "🏽", "🏿",
-		"\ufe0f", "\ufe0f", "\ufe0e", "\u200d", "\u200b", "1\u0301", "👍\u0301",
+		"a", "1", "#", "*", "\u0663", "👍", "👋", "🧑", "\u261d", "🦀", "\u2764", "\u20e3", "\u20e3",
+		"🏽", "🏿", "\ufe0f", "\ufe0f", "\ufe0e", "\u200d", "\u200b", "1\u0301", "👍\u0301",
 	}
+	// Only a name from before the rule has a color behind a style that is out of its place.
+	stored := []string{"👋\ufe0f🏽", "🧑\ufe0e🏽"}
 	names := strings.builder_make(context.temp_allocator)
 	for index in 0 ..< 3000 {
 		name := strings.builder_make(context.temp_allocator)
-		for _ in 0 ..= rand.int_max(6) {
-			strings.write_string(&name, rand.choice(pieces))
+		if index < len(stored) {
+			strings.write_string(&name, stored[index])
+		} else {
+			// Not as the end of the loop, which Odin would ask for again each time
+			count := 1 + rand.int_max(6)
+			for _ in 0 ..< count {
+				strings.write_string(&name, rand.choice(pieces))
+			}
 		}
 		key := common.nameCleaned(strings.to_string(name))
 		for selector in ([]string{"\u200d", "\ufe0e", "\ufe0f"}) {

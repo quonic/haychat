@@ -395,7 +395,7 @@ testClearNamesLookDifferent :: proc(t: ^testing.T) {
 
 	pieces := [?]string {
 		"Bob", "a", "1", "#", "👩", "👍", "\u261d", "🦀", "❤", "\u20e3", "\u20e3", "🏽", "🏿", "\ufe0f",
-		"\u200d",
+		"\ufe0e", "\u200d",
 	}
 	seen: map[u64]string
 	defer {
@@ -405,13 +405,16 @@ testClearNamesLookDifferent :: proc(t: ^testing.T) {
 		delete(seen)
 	}
 	shown :: proc(name: string) -> string {
-		left, _ := strings.remove_all(name, "\ufe0f", context.temp_allocator)
-		left, _ = strings.remove_all(left, "\u200d", context.temp_allocator)
+		left := name
+		for invisible in ([?]string{"\ufe0e", "\ufe0f", "\u200d"}) {
+			left, _ = strings.remove_all(left, invisible, context.temp_allocator)
+		}
 		return left
 	}
 	for _ in 0 ..< 6000 {
 		builder := strings.builder_make(context.temp_allocator)
-		for _ in 0 ..= rand.int_max(4) {
+		count := 1 + rand.int_max(4)
+		for _ in 0 ..< count {
 			strings.write_string(&builder, rand.choice(pieces[:]))
 		}
 		name := strings.to_string(builder)

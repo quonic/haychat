@@ -416,6 +416,16 @@ nameHiddenPattern :: proc(allocator := context.allocator) -> cstring {
 		}
 	}
 	SKIN_COLOR :: "[\\U0001f3fb-\\U0001f3ff]"
+	// Only behind these does a skin color follow a style that is in its place.
+	bothStyles := make([dynamic][2]rune, context.temp_allocator)
+	for colored in NAME_SKIN_COLORED {
+		for styled in NAME_BOTH_STYLES {
+			first, last := max(colored[0], styled[0]), min(colored[1], styled[1])
+			if first <= last {
+				append(&bothStyles, [2]rune{first, last})
+			}
+		}
+	}
 	builder := strings.builder_make(allocator)
 	strings.write_byte(&builder, '[')
 	writeRanges(&builder, NAME_HIDDEN_RANGES[:])
@@ -423,7 +433,9 @@ nameHiddenPattern :: proc(allocator := context.allocator) -> cstring {
 	// Looks back only from behind the character: PostgreSQL would do it at every one otherwise.
 	strings.write_string(&builder, "|\\u20e3(?<![0-9#*]\\ufe0f?\\u20e3)|" + SKIN_COLOR + "(?<![")
 	writeRanges(&builder, NAME_SKIN_COLORED[:])
-	strings.write_string(&builder, "][\\ufe0e\\ufe0f]?" + SKIN_COLOR + ")")
+	strings.write_string(&builder, "]" + SKIN_COLOR + ")(?<![")
+	writeRanges(&builder, bothStyles[:])
+	strings.write_string(&builder, "][\\ufe0e\\ufe0f]" + SKIN_COLOR + ")")
 	pattern, _ := strings.to_cstring(&builder)
 	return pattern
 }

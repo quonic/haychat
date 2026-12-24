@@ -281,7 +281,9 @@ table above under the same names, and has nothing that is not a preference:
   between two letters that Arabic script would join, both beside a virama, U+FE0E and U+FE0F after a
   character with a text and an emoji style, U+20E3 after a digit, `#` or `*`, a skin color after an
   emoji that takes one, the selectors of a Chinese, Japanese or Mongolian character's form, and the
-  flags of England, Scotland and Wales (`common/name_text.odin`).
+  flags of England, Scotland and Wales (`common/name_text.odin`). A settings file from an older
+  HayChat may have a name with one of these out of its place: it is refused too, and the message
+  names the entry.
 - **Servers** are matched by `pinned_server_public_key`; by address only when neither side has a
   key. An import never changes `host`, `port` or the pinned key of a server in the profile. A
   server it adds is pinned to the file's key, as an invite link does.
