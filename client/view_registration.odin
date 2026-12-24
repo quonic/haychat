@@ -26,7 +26,8 @@ import "ui"
 //   code"), admin-invite-cancel; the code shown once: admin-invite-copy ("Copy"),
 //   admin-invite-copy-link ("Copy link"), admin-invite-done ("Done"); per code
 //   admin-invite-revoke (invite ID).
-// - Admin → Sign-up requests (the badge reads "N pending"): admin-request-approve and
+// - Admin → Sign-up requests (the badge reads "N pending"): admin-requests-show (0 Pending, 1
+//   All); per pending request admin-request-approve and
 //   admin-request-decline (request ID), then admin-request-reason, admin-request-decline-confirm
 //   ("Decline") and admin-request-decline-cancel.
 // - Admin → Members: admin-member-unrestrict ("Lift restriction", user ID).
@@ -248,6 +249,7 @@ RegistrationAdminActionKind :: enum u8 {
 	CopyLink,
 	DismissCreated,
 	Revoke,
+	ShowRequests, // id is 1 for All, 0 for Pending
 	Approve,
 	OpenDecline,
 	CancelDecline,
@@ -420,6 +422,16 @@ viewRegistrationAdmin :: proc(
 
 	if view.showRequests {
 		viewLabelWithBadge(ctx, column, "Sign-up requests", view.pendingCount)
+		if picked := viewChoiceRow(
+			ctx,
+			column,
+			"admin-requests-show",
+			serverID,
+			view.requestChoices,
+		); picked >= 0 && (picked == 1) != view.showDecided {
+			action = {kind = .ShowRequests, id = picked}
+		}
+		_ = ui.cutTop(column, labelGap * 2)
 		for request in view.requests {
 			line := ui.cutTop(column, rowH)
 			if request.pending {
@@ -459,6 +471,12 @@ viewRegistrationAdmin :: proc(
 			detail := ui.cutTop(column, detailH)
 			_ = ui.cutLeft(&detail, indent)
 			ui.wrappedLabel(ctx, detail, request.detail, ctx.theme.fgMuted)
+			if len(request.decision) > 0 {
+				decisionH := ui.wrappedTextHeight(ctx, request.decision, column.w - indent)
+				decision := ui.cutTop(column, decisionH)
+				_ = ui.cutLeft(&decision, indent)
+				ui.wrappedLabel(ctx, decision, request.decision, ctx.theme.fgMuted)
+			}
 			if request.decisionOpen {
 				_ = ui.cutTop(column, labelGap)
 				declineAction := viewDeclineForm(state, ctx, column, serverID, request.requestID)
@@ -469,11 +487,11 @@ viewRegistrationAdmin :: proc(
 			_ = ui.cutTop(column, ui.dp(ctx, ROW_SPACING * 2))
 		}
 		if len(view.requests) == 0 {
-			text := "The request list has not arrived yet."
-			if view.requestsLoaded {
-				text = "No sign-up requests."
-			}
-			serverSettingsWrapped(ctx, column, text, ctx.theme.fgMuted)
+			serverSettingsWrapped(ctx, column, view.requestsEmpty, ctx.theme.fgMuted)
+		}
+		for note in view.requestNotes {
+			_ = ui.cutTop(column, labelGap)
+			serverSettingsWrapped(ctx, column, note, ctx.theme.fgMuted)
 		}
 		_ = ui.cutTop(column, sectionGap)
 	}
@@ -740,6 +758,12 @@ runRegistrationAdminAction :: proc(
 		State_dismissCreatedInvite(state, serverID)
 	case .Revoke:
 		State_revokeInvite(state, serverID, action.id)
+	case .ShowRequests:
+		if errorMessage := State_showDecidedRequests(state, serverID, action.id == 1);
+		   len(errorMessage) > 0 {
+			delete(state.serverSettings.error)
+			state.serverSettings.error = strings.clone(errorMessage)
+		}
 	case .Approve:
 		State_decideRegistration(state, serverID, action.id, true, "")
 	case .OpenDecline:

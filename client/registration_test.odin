@@ -783,6 +783,285 @@ testApproverBadgeFollowsTheServerCount :: proc(t: ^testing.T) {
 	)
 }
 
+// ServerRegistrationRequests for serverID with the requests given (their strings are borrowed).
+@(private = "file")
+testApplyRegistrationRequests :: proc(
+	state: ^State,
+	serverID, pendingCount: int,
+	requests: ..common.RegistrationRequestSummary,
+) {
+	event := ClientTransportRuntimeEvent {
+		kind         = .RegistrationRequests,
+		serverID     = serverID,
+		pendingCount = pendingCount,
+	}
+	for request in requests {
+		append(&event.registrationRequests, common.RegistrationRequestSummary_clone(request))
+	}
+	State_applyRuntimeEvent(state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+@(private = "file")
+testApplyRegistrationRequestUpdated :: proc(
+	state: ^State,
+	serverID, pendingCount: int,
+	request: common.RegistrationRequestSummary,
+) {
+	event := ClientTransportRuntimeEvent {
+		kind                = .RegistrationRequestUpdated,
+		serverID            = serverID,
+		pendingCount        = pendingCount,
+		registrationRequest = common.RegistrationRequestSummary_clone(request),
+	}
+	State_applyRuntimeEvent(state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+// "8 pending,5 approved": the requests the Admin section lists.
+@(private = "file")
+testRegistrationRequestRows :: proc(state: ^State, serverID: int) -> string {
+	rows := make([dynamic]string, context.temp_allocator)
+	for request in buildRegistrationAdminView(state, serverID).requests {
+		status := strings.to_lower(request.statusLabel, context.temp_allocator)
+		append(&rows, fmt.tprintf("%d %s", request.requestID, status))
+	}
+	return strings.join(rows[:], ",", context.temp_allocator)
+}
+
+@(private = "file")
+testRegistrationNotes :: proc(state: ^State, serverID: int) -> string {
+	return strings.join(
+		buildRegistrationAdminView(state, serverID).requestNotes,
+		"|",
+		context.temp_allocator,
+	)
+}
+
+// Pending and All (#107): what each asks for and lists, how the server's lists and updates are
+// merged, and that the badge counts pending requests only.
+@(test)
+testDecidedRegistrationRequests :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&registrationSendBridgeTestMutex)
+	defer sync.mutex_unlock(&registrationSendBridgeTestMutex)
+	testRegistrationUseStub(1217)
+	defer testRegistrationRestore()
+	state := testUpdateStateForServer(testRegistrationServer(1217))
+	defer State_deinit(&state)
+	connect := proc(state: ^State) {
+		connected := ClientTransportRuntimeEvent {
+			kind        = .Connected,
+			serverID    = 1217,
+			userID      = 2,
+			nickname    = strings.clone("approver"),
+			permissions = {.ApproveRegistrations},
+		}
+		State_applyRuntimeEvent(state, &connected)
+		ClientTransportRuntimeEvent_deinit(&connected)
+	}
+	connect(&state)
+	testApplyUserList(
+		&state,
+		1217,
+		{id = 2, nickname = "approver"},
+		{id = 3, nickname = "alice", isAdmin = true},
+	)
+	pending8 := common.RegistrationRequestSummary {
+		id        = 8,
+		nickname  = "dave",
+		status    = .Pending,
+		createdAt = "2026-12-24 10:00:00.123+00",
+	}
+	pending9 := common.RegistrationRequestSummary{id = 9, nickname = "erin", status = .Pending}
+	declined4 := common.RegistrationRequestSummary {
+		id             = 4,
+		nickname       = "mallory",
+		status         = .Declined,
+		decidedBy      = 3,
+		decidedAt      = "2026-12-23 09:30:00+00",
+		decisionReason = "nobody knows you",
+	}
+	declined6 := common.RegistrationRequestSummary {
+		id       = 6,
+		nickname = "trent",
+		status   = .Declined,
+	}
+	State_openServerSettings(&state, 1217)
+	testApplyRegistrationRequests(&state, 1217, 2, pending8, pending9)
+	testExpectString(t, testRegistrationRequestRows(&state, 1217), "8 pending,9 pending", "Pending")
+	testExpectString(t, testRegistrationNotes(&state, 1217), "", "no notes under Pending")
+
+	// All asks again, with the decided ones; until they come the pending ones stay.
+	State_showDecidedRequests(&state, 1217, true)
+	last := registrationTestRequests[len(registrationTestRequests) - 1]
+	testing.expect(
+		t,
+		last.kind == .ListRequests && last.includeDecided,
+		fmt.tprintf("expected the decided requests asked for, got %v", last),
+	)
+	testExpectString(
+		t,
+		testRegistrationNotes(&state, 1217),
+		"The decided requests have not arrived yet.",
+		"while they are on their way",
+	)
+	testApplyRegistrationRequests(&state, 1217, 2, pending8, pending9, declined6, declined4)
+	testExpectString(
+		t,
+		testRegistrationRequestRows(&state, 1217),
+		"8 pending,9 pending,6 declined,4 declined",
+		"All, the decided ones newest first",
+	)
+	testing.expect_value(t, State_pendingRegistrationCount(&state, 1217), 2)
+	testExpectString(
+		t,
+		testRegistrationNotes(&state, 1217),
+		REGISTRATION_APPROVED_DROPPED_NOTE,
+		"what the server drops",
+	)
+	view := buildRegistrationAdminView(&state, 1217)
+	testExpectString(t, view.requests[0].detail, "asked 2026-12-24 10:00 UTC", "when it was made")
+	testExpectString(t, view.requests[0].decision, "", "no decision yet")
+	testExpectString(t, view.requests[2].decision, "Declined by the server", "decided by nobody")
+	testExpectString(
+		t,
+		view.requests[3].decision,
+		"Declined by alice · 2026-12-23 09:30 UTC · Reason: nobody knows you",
+		"who, when and why",
+	)
+
+	// Decided while listed: the row keeps its place under All and under Pending, until the
+	// choice is used.
+	approved8 := pending8
+	approved8.status = .Approved
+	approved8.decidedBy = 2
+	State_openDecisionForm(&state, 8)
+	testApplyRegistrationRequestUpdated(&state, 1217, 1, approved8)
+	testExpectString(
+		t,
+		testRegistrationRequestRows(&state, 1217),
+		"8 approved,9 pending,6 declined,4 declined",
+		"approved in place",
+	)
+	view = buildRegistrationAdminView(&state, 1217)
+	testExpectString(t, view.requests[0].decision, "Approved by you", "this account's decision")
+	testing.expect_value(t, State_pendingRegistrationCount(&state, 1217), 1)
+	testing.expect_value(t, state.decisionForm.requestID, 0)
+	State_showDecidedRequests(&state, 1217, false)
+	testExpectString(t, testRegistrationRequestRows(&state, 1217), "9 pending", "Pending again")
+	approved9 := pending9
+	approved9.status = .Approved
+	testApplyRegistrationRequestUpdated(&state, 1217, 0, approved9)
+	testExpectString(t, testRegistrationRequestRows(&state, 1217), "9 approved", "just decided")
+
+	// The accounts exist now, so the server's list has neither approval; they stay here.
+	State_showDecidedRequests(&state, 1217, true)
+	testApplyRegistrationRequests(&state, 1217, 0, declined6)
+	testExpectString(
+		t,
+		testRegistrationRequestRows(&state, 1217),
+		"9 approved,8 approved,6 declined",
+		"approvals heard of stay, a declined request the server no longer has goes",
+	)
+
+	// trent asks again: the server reuses the request, which is pending once more. A new one
+	// comes after it, both before the decided ones.
+	pending6 := declined6
+	pending6.status = .Pending
+	testApplyRegistrationRequestUpdated(&state, 1217, 1, pending6)
+	testApplyRegistrationRequestUpdated(
+		&state,
+		1217,
+		2,
+		{id = 12, nickname = "peggy", status = .Pending},
+	)
+	testExpectString(
+		t,
+		testRegistrationRequestRows(&state, 1217),
+		"6 pending,12 pending,9 approved,8 approved",
+		"asked again, and a new one",
+	)
+
+	// A list without the decided ones (another visit) leaves them for the next All.
+	testApplyRegistrationRequests(&state, 1217, 1, pending6)
+	State_showDecidedRequests(&state, 1217, true)
+	testExpectString(
+		t,
+		testRegistrationRequestRows(&state, 1217),
+		"6 pending,9 approved,8 approved",
+		"pending ones are the server's, decided ones kept",
+	)
+
+	// A new session asks again for what is shown; closing the screen goes back to Pending.
+	connect(&state)
+	last = registrationTestRequests[len(registrationTestRequests) - 1]
+	testing.expect(t, last.includeDecided, "expected the decided ones asked for after a reconnect")
+	State_closeServerSettings(&state)
+	connect(&state)
+	last = registrationTestRequests[len(registrationTestRequests) - 1]
+	testing.expect(t, !last.includeDecided, "expected only the pending ones asked for")
+	State_openServerSettings(&state, 1217)
+	testing.expect(
+		t,
+		!buildRegistrationAdminView(&state, 1217).showDecided,
+		"expected every visit to start with Pending",
+	)
+
+	// Another account or server under the same entry has other requests.
+	State_forgetRegistrationRequests(&state, 1217)
+	view = buildRegistrationAdminView(&state, 1217)
+	testing.expect_value(t, len(view.requests), 0)
+	testExpectString(t, view.requestsEmpty, "The request list has not arrived yet.", "forgotten")
+	testApplyRegistrationRequests(&state, 1217, 0)
+	view = buildRegistrationAdminView(&state, 1217)
+	testExpectString(t, view.requestsEmpty, "No pending sign-up requests.", "an empty list")
+}
+
+// The server lists its newest decided requests only, and the list says when it was cut.
+@(test)
+testDecidedRegistrationRequestsAreCut :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&registrationSendBridgeTestMutex)
+	defer sync.mutex_unlock(&registrationSendBridgeTestMutex)
+	testRegistrationUseStub(1218)
+	defer testRegistrationRestore()
+	state := testUpdateStateForServer(testRegistrationServer(1218))
+	defer State_deinit(&state)
+	testApplyConnectedAs(&state, 1218, 2, true)
+	State_showDecidedRequests(&state, 1218, true)
+	requests := make([dynamic]common.RegistrationRequestSummary, context.temp_allocator)
+	for index in 0 ..< common.REGISTRATION_REQUESTS_LIST_MAX {
+		append(
+			&requests,
+			common.RegistrationRequestSummary{id = 500 - index, status = .Declined},
+		)
+	}
+	testApplyRegistrationRequests(&state, 1218, 0, ..requests[1:])
+	testExpectString(
+		t,
+		testRegistrationNotes(&state, 1218),
+		REGISTRATION_APPROVED_DROPPED_NOTE,
+		"one below the limit",
+	)
+	testApplyRegistrationRequests(&state, 1218, 0, ..requests[:])
+	testExpectString(
+		t,
+		testRegistrationNotes(&state, 1218),
+		"Only the newest 100 decided requests are listed.|" + REGISTRATION_APPROVED_DROPPED_NOTE,
+		"at the limit",
+	)
+	// The protocol lets a server cut the pending ones too; the count says so.
+	testApplyRegistrationRequests(&state, 1218, 3, {id = 501, status = .Pending})
+	State_showDecidedRequests(&state, 1218, false)
+	testExpectString(
+		t,
+		testRegistrationNotes(&state, 1218),
+		"Only 1 of 3 pending requests are listed.",
+		"pending ones left out",
+	)
+}
+
 @(test)
 testInviteFormAndCreatedCode :: proc(t: ^testing.T) {
 	sync.mutex_lock(&registrationSendBridgeTestMutex)

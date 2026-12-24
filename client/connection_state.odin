@@ -461,6 +461,7 @@ State_trustNewServerKey :: proc(state: ^State, serverID: int) {
 	ServerConnection_clearOfferedKey(connection)
 	connection.status = .Connecting
 	connection.failureKind = .None
+	State_forgetRegistrationRequests(state, serverID)
 }
 
 ConnectionBannerTone :: enum u8 {
