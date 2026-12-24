@@ -140,5 +140,6 @@ When adding new configuration options, update all relevant places:
 - Ensure that the new configuration option is properly validated and has appropriate default values if necessary
 - If the new configuration option is sensitive (e.g., API keys, secrets), ensure that it is not hardcoded in the codebase and is instead loaded from environment variables or secure vaults
 - Documentation in `docs/client-configuration.md` (client `config.json` keys) or `docs/server-configuration.md` (`HAYCHAT_*` server variables, also listed in `.env.example`)
+- `CONFIG_VERSION` in `client/config_unknown.odin` (#307) when an older client that keeps a new `config.json` entry without acting on it would do harm: a secret of the account, state that must move on, a changed meaning of an entry. When to raise it is in `docs/client-configuration.md` (Entries this version does not know)
 
 All configuration keys use consistent naming and MUST be documented.

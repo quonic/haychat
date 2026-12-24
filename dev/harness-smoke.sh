@@ -293,6 +293,42 @@ done
 	"$(ls -A "$work_dir/profile-broken/haychat")" == "$broken_files" ]] ||
 	fail "[config] the client changed the profile it could not read"
 echo "    a client on a broken config.json: exit 1, $(cat "$work_dir/broken.out")"
+# #307: what a client does not know in config.json it keeps when it saves, and names in its log
+# without the value; and it does not start on a profile that a newer client has saved.
+copy_profile d newer
+newer_config="$work_dir/profile-newer/haychat/config.json"
+later_key=$(printf '5c%.0s' {1..32})
+sed -i -e "s/^{/{\"later_key\":\"$later_key\",/" \
+	-e "s/\"servers\":\[{/&\"later_server_key\":[\"$later_key\"],/" \
+	-e "s/\"display_name\":\"$nickname_d\"/\"display_name\":\"Somebody\"/" "$newer_config"
+[[ "$(grep -o "$later_key" "$newer_config" | wc -l)" == 2 ]] &&
+	grep -Fq '"display_name":"Somebody"' "$newer_config" ||
+	fail "[config] could not add entries to the copied profile"
+"$client_bin" --headless --server "$server_address" --config-dir "$work_dir/profile-newer" \
+	--name "$nickname_d" </dev/null >"$work_dir/newer.out" 2>"$work_dir/newer.err" ||
+	fail "[config] a client did not start on entries it does not know: $(cat "$work_dir/newer.out")"
+grep -Fq "\"display_name\":\"$nickname_d\"" "$newer_config" &&
+	grep -Fq "\"later_server_key\":[\"$later_key\"]}" "$newer_config" &&
+	grep -Eq "\"later_key\":\"$later_key\"\}\$" "$newer_config" ||
+	fail "[config] a save lost entries the client does not know"
+grep -Fq "later_key, servers[0].later_server_key" "$work_dir/newer.err" ||
+	fail "[config] the log does not name the entries the client does not know"
+if grep -Fq "${later_key:0:8}" "$work_dir/newer.out" "$work_dir/newer.err"; then
+	fail "[config] the value of an entry the client does not know was printed"
+fi
+sed -i 's/"config_version":1,/"config_version":1000,/' "$newer_config"
+newer_sum=$(sha256sum <"$newer_config")
+newer_status=0
+"$client_bin" --headless --server "$server_address" --config-dir "$work_dir/profile-newer" \
+	--name "Another name" </dev/null >"$work_dir/newer.out" 2>"$work_dir/newer.err" ||
+	newer_status=$?
+newer_pattern="^\\{\"event\":\"startup_failed\",\"message\":\"HayChat did not start: this "
+newer_pattern+="profile was used by a newer HayChat, [^{}]*\",\"failure\":\"ConfigNewer\"\\}\$"
+[[ $newer_status == 1 && "$(cat "$work_dir/newer.out")" =~ $newer_pattern ]] ||
+	fail "[config] a newer profile: exit $newer_status, $(cat "$work_dir/newer.out")"
+[[ "$(sha256sum <"$newer_config")" == "$newer_sum" ]] ||
+	fail "[config] the client changed the profile of a newer one"
+echo "    unknown entries are kept; a newer profile: exit 1, $(cat "$work_dir/newer.out")"
 expect_ok d1 wait room_list 5000
 expect_ok d1 wait conversations 5000
 expect_room_unread d1 2 "after reconnecting"

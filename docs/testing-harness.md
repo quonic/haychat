@@ -73,7 +73,7 @@ again, so an agent can `wait connected` to see it come back.
 | Code | When |
 | --- | --- |
 | 0 | `quit`, EOF on stdin, or SIGTERM or SIGINT |
-| 1 | Bad arguments, a `config.json` that cannot be read or has keys that are not valid (`{"event":"startup_failed","message":"…","failure":"ConfigUnreadable"}` is the only line, and nothing in the profile was written; #298, see [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)), new keys that cannot be saved (the same with `"failure":"ConfigNotSaved"`), no identity key could be made, or the profile has no display name (pass `--name`) |
+| 1 | Bad arguments, a `config.json` that cannot be read or has keys that are not valid (`{"event":"startup_failed","message":"…","failure":"ConfigUnreadable"}` is the only line, and nothing in the profile was written; #298, see [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)), one that a newer HayChat has saved (the same with `"failure":"ConfigNewer"`; #307), new keys that cannot be saved (`"failure":"ConfigNotSaved"`), no identity key could be made, or the profile has no display name (pass `--name`) |
 | 2 | No server is configured, connecting failed for a reason retrying cannot fix, or `--connect-timeout` passed (a `connect_failed` event says why) |
 | 3 | Another client runs on this profile directory: `{"event":"startup_failed","message":"HayChat is already running with this profile","failure":"ProfileLocked"}` is the only line, and nothing in the profile was read or written (#81, see [One Client per Profile](client-configuration.md#one-client-per-profile)) |
 
@@ -1348,7 +1348,9 @@ grep -F '"cmd":"send"' alice.out
    (`rooms`) and 1 from C (`conversations`). While it runs, another client on D's profile
    must exit with code 3 and print only the `startup_failed` `ProfileLocked` line (#81), and one
    on a copy of it whose `config.json` lacks a quote must exit with code 1, print only the
-   `startup_failed` `ConfigUnreadable` line and no part of a key, and change no file (#298). A
+   `startup_failed` `ConfigUnreadable` line and no part of a key, and change no file (#298). One
+   on a copy with two entries it does not know must still have them after it saved another name,
+   and with a higher `config_version` must print only the `ConfigNewer` line (#307). A
    second session of D, from a copy of its profile (the same identity key), is connected when
    D loads both conversations and sends `read room 1` and `read dm C`; the second session must
    print both `read_marker` events with `unreadCount` 0 and then list 0, and a third session

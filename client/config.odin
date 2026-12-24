@@ -15,6 +15,10 @@ APP_DATA: string = "" // Global variable to store the APPDATA directory path on 
 haychatFolder: string = "haychat" // Global variable to store the name of the haychat configuration folder, initialized to "haychat"
 
 Config :: struct {
+	// CONFIG_VERSION of the client that wrote the file; 0 from before there was one. Every save
+	// writes this client's own (configEncode). First, so that it is there in a file that was cut
+	// off.
+	config_version:         int `json:"config_version,omitempty"`,
 	private_key:            string,
 	public_key:             string,
 	display_name:           string,
@@ -95,6 +99,9 @@ Config :: struct {
 	// owned by this config: Config_clone copies it, Config_deinit wipes and frees it. Never
 	// written to config.json.
 	kem:                       ^ConfigKEMKey `json:"-"`,
+	// The entries of the file that this version does not know, as text, and possibly secret
+	// (config_unknown.odin).
+	unknown:                   string `json:"-"`,
 }
 
 // A profile's ML-KEM-768 key in memory: the seed it came from (to tell a changed seed), the
@@ -133,6 +140,8 @@ Server :: struct {
 	// offer the same monitor or window without asking again, and replaced by the new token
 	// every share hands out (tokens are single use). Empty asks. Only the portal can use it.
 	video_screen_restore_token: string `json:"video_screen_restore_token,omitempty"`,
+	// The entries of this server's block that this version does not know, like Config.unknown.
+	unknown:                   string `json:"-"`,
 }
 
 // One user's voice playback on one server, as only this client hears it. user_id is the
@@ -203,6 +212,13 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		shouldPersist = true
 	} else if !shouldPersist {
 		fmt.println("[Info] Loaded config from: ", path)
+	}
+	if unknown := Config_unknownNames(config); len(unknown) > 0 {
+		fmt.println(
+			"[Warning] The config has entries this version of HayChat does not know. They have no",
+			"effect and are kept as they are:",
+			unknown,
+		)
 	}
 
 	Config_validateServers(&config)
@@ -275,7 +291,7 @@ marshalSecretJSON :: proc(
 // and encryption keys, so only the user may read it and the bytes are wiped here, with every
 // copy the encoder outgrew.
 writeConfigFile :: proc(path: string, config: Config, options := FileWriteOptions{}) -> bool {
-	jsonData, jsonErr := marshalSecretJSON(config)
+	jsonData, jsonErr := configEncode(config)
 	if jsonErr != nil {
 		fmt.println("[Error] Failed to marshal config to JSON: ", jsonErr)
 		return false
@@ -702,6 +718,7 @@ Server_clone :: proc(server: Server) -> Server {
 		display_name = strings.clone(server.display_name),
 		use_invite_code = server.use_invite_code,
 		video_screen_restore_token = strings.clone(server.video_screen_restore_token),
+		unknown = strings.clone(server.unknown),
 	}
 	if len(server.user_voice) > 0 {
 		clone.user_voice = make([dynamic]ServerUserVoice, 0, len(server.user_voice))
@@ -719,6 +736,7 @@ Server_deinit :: proc(server: ^Server) {
 	delete(server.display_name)
 	delete(server.user_voice)
 	delete(server.video_screen_restore_token)
+	common.wipeAndDeleteString(&server.unknown)
 	server^ = {}
 }
 
@@ -846,6 +864,7 @@ Server_setUserVoice :: proc(server: ^Server, userID: int, volume: f32, muted: bo
 
 Config_clone :: proc(config: Config) -> Config {
 	clone := Config {
+		config_version = config.config_version,
 		private_key  = strings.clone(config.private_key),
 		public_key   = strings.clone(config.public_key),
 		display_name = strings.clone(config.display_name),
@@ -876,6 +895,7 @@ Config_clone :: proc(config: Config) -> Config {
 		encryption_key_signature = strings.clone(config.encryption_key_signature),
 		encryption_key_created_at = config.encryption_key_created_at,
 		encryption_kem_seed = strings.clone(config.encryption_kem_seed),
+		unknown = strings.clone(config.unknown),
 	}
 	if config.kem != nil {
 		clone.kem = new(ConfigKEMKey)
@@ -929,6 +949,7 @@ Config_deinit :: proc(config: ^Config) {
 	delete(config.encryption_key_signature)
 	wipeString(config.encryption_kem_seed)
 	delete(config.encryption_kem_seed)
+	common.wipeAndDeleteString(&config.unknown)
 	configKEMKeyFree(config)
 	config^ = {}
 }
