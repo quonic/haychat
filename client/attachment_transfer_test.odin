@@ -1398,6 +1398,49 @@ testTransferDownloadAsksAgainOnceAnswered :: proc(t: ^testing.T) {
 	transferTestSaveAgain(h, lost, content)
 }
 
+// A refusal names only its blob. One about a download cancelled earlier is taken for the answer
+// to the request that is still open, so the next save asks a second time, takes the begin of the
+// first and hears the refusal of the second. The download the server then sends is cancelled.
+@(test)
+testTransferRefusalWhileReceivingStopsTheServer :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(2 * CHUNK, 25)
+	defer delete(content)
+	blobId := transferTestBlob(36)
+	path := transferTestPath(h, "refused-late.bin")
+	refuse :: proc(h: ^TransferTestHarness, blobId: common.AttachmentBlobID, message: string) {
+		transferTestAnswer(
+			h,
+			.ServerAttachmentRefused,
+			common.ServerAttachmentRefusedPayload{blobId = blobId, message = message},
+		)
+	}
+	id := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+	transferTestBeginDownload(h, blobId, u64(len(content)))
+	transferTestServeDownload(h, blobId, content[:CHUNK])
+	ClientTransferWorker_cancelTransfer(h.worker, SERVER_ID, id)
+	transferTestExpectCancel(h, blobId)
+	transferTestExpectError(h, id, "cancelled")
+
+	id = ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+	transferTestTakeDownload(h, blobId)
+	refuse(h, blobId, "The server could not read this file")
+	transferTestExpectError(h, id, "The server could not read this file")
+	transferTestExpectQuiet(h)
+
+	id = ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+	transferTestBeginDownload(h, blobId, u64(len(content)))
+	transferTestServeDownload(h, blobId, content[:CHUNK])
+	refuse(h, blobId, "This file is already being transferred")
+	transferTestExpectError(h, id, "This file is already being transferred")
+	transferTestExpectCancel(h, blobId)
+	transferTestExpectQuiet(h)
+	transferTestExpectNoFile(path)
+	transferTestSaveAgain(h, blobId, content)
+}
+
 // ── Downloads: the part file ─────────────────────────────────────
 
 // A download grows in OUT.part beside its target. The target keeps what it had until every byte
@@ -1489,6 +1532,7 @@ testTransferPartFileIsGoneAfterEveryEarlyEnd :: proc(t: ^testing.T) {
 				},
 			)
 			transferTestExpectError(h, id, common.ATTACHMENT_REMOVED_MESSAGE)
+			transferTestExpectCancel(h, blobId)
 		case .ChunkBeyondTheEnd:
 			// The last chunk, one byte too long.
 			transferTestServeDownload(h, blobId, content[:2 * CHUNK + 1], offset = CHUNK)

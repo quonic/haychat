@@ -3451,7 +3451,11 @@ testAttachmentRefTampering :: proc(
 	assert(!verify(refs[:], "other", signature), "expected other content to fail")
 	removed := refs
 	removed[0].removed = true
-	assert(verify(removed[:], content, signature), "expected removed not to be signed")
+	removed[0].removalKind = .Missing
+	assert(
+		verify(removed[:], content, signature),
+		"expected removed and removalKind not to be signed",
+	)
 }
 
 @(test)
@@ -3741,6 +3745,12 @@ testAttachmentRefValidation :: proc(t: ^testing.T) {
 		"expected removed from the server",
 	)
 	outer[0].removed = false
+	outer[0].removalKind = .Admin
+	assert(
+		!attachmentRefsAreValid(outer[:], sealed = true),
+		"expected a removal kind from a client to be refused",
+	)
+	outer[0].removalKind = .Unknown
 	outer[0].size = 0
 	assert(!attachmentRefsAreValid(outer[:], sealed = true), "expected size 0 to fail")
 	for name in ([?]string{"", ".", "..", "a/b", "a\\b", "tab\there", "del\x7f", "c1\u0085"}) {

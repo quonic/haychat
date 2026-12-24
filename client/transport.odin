@@ -1028,7 +1028,12 @@ ClientServerTransport_handleIncomingPacket :: proc(
 
 	case .ServerProtocolError:
 		protocolError: common.ProtocolErrorResponse
-		if cbor.unmarshal(outerPacket.payload, &protocolError) == nil {
+		if cbor.unmarshal(
+			   outerPacket.payload,
+			   &protocolError,
+			   temp_allocator = context.allocator,
+		   ) ==
+		   nil {
 			defer delete(protocolError.message)
 			ClientServerTransport_fail(transport, protocolError.message)
 		} else {
@@ -1653,6 +1658,33 @@ ClientServerTransport_invalidPayloadEvent :: proc(
 ) -> ClientTransportRuntimeEvent {
 	ClientServerTransport_runtimeProtocolError(transport, message)
 	return ClientServerTransport_makeRuntimeEvent(transport, .ProtocolError, transport.lastError)
+}
+
+// The ProtocolError event of a ServerProtocolError payload, naming the message send it refuses
+// (protocol 42; zero when it refuses none). Fixed-size byte fields decode through the temporary
+// allocator, so it is the heap here.
+@(private = "file")
+ClientServerTransport_protocolErrorEvent :: proc(
+	transport: ^ClientServerTransport,
+	payload: []u8,
+) -> ClientTransportRuntimeEvent {
+	protocolError: common.ProtocolErrorResponse
+	decodeErr := cbor.unmarshal(payload, &protocolError, temp_allocator = context.allocator)
+	defer delete(protocolError.message)
+	if decodeErr != nil {
+		ClientServerTransport_runtimeProtocolError(transport, "server protocol error")
+	} else {
+		ClientServerTransport_runtimeProtocolError(transport, protocolError.message)
+	}
+	event := ClientServerTransport_makeRuntimeEvent(
+		transport,
+		.ProtocolError,
+		transport.lastError,
+	)
+	if decodeErr == nil {
+		event.clientMessageID = protocolError.clientMessageId
+	}
+	return event
 }
 
 ClientServerTransport_translateRuntimeOpenedPacket :: proc(
@@ -2580,19 +2612,7 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 		return ClientServerTransport_sessionEnded(transport, time.tick_now(), kind, payload.reason)
 
 	case .ServerProtocolError:
-		protocolError: common.ProtocolErrorResponse
-		if cbor.unmarshal(innerPacket.payload, &protocolError) == nil {
-			defer delete(protocolError.message)
-			ClientServerTransport_runtimeProtocolError(transport, protocolError.message)
-		} else {
-			ClientServerTransport_runtimeProtocolError(transport, "server protocol error")
-		}
-		return ClientServerTransport_makeRuntimeEvent(
-				transport,
-				.ProtocolError,
-				transport.lastError,
-			),
-			true
+		return ClientServerTransport_protocolErrorEvent(transport, innerPacket.payload), true
 
 	case:
 		ClientServerTransport_runtimeProtocolError(
@@ -2656,19 +2676,7 @@ ClientServerTransport_handleRuntimePacketBytes :: proc(
 		return ClientServerTransport_translateRuntimeOpenedPacket(transport, innerPacket)
 
 	case .ServerProtocolError:
-		protocolError: common.ProtocolErrorResponse
-		if cbor.unmarshal(outerPacket.payload, &protocolError) == nil {
-			defer delete(protocolError.message)
-			ClientServerTransport_runtimeProtocolError(transport, protocolError.message)
-		} else {
-			ClientServerTransport_runtimeProtocolError(transport, "server protocol error")
-		}
-		return ClientServerTransport_makeRuntimeEvent(
-				transport,
-				.ProtocolError,
-				transport.lastError,
-			),
-			true
+		return ClientServerTransport_protocolErrorEvent(transport, outerPacket.payload), true
 
 	case:
 		ClientServerTransport_fail(

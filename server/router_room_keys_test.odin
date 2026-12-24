@@ -289,7 +289,12 @@ testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^te
 	}
 	for refused in cases {
 		routerTestSendSealed(h, &test.transports[0], 1, .ClientChatMessage, refused)
-		routerTestExpectProtocolError(h, test.peers[:], common.SEALED_ROOM_MESSAGE_INVALID_MESSAGE)
+		routerTestExpectProtocolError(
+			h,
+			test.peers[:],
+			common.SEALED_ROOM_MESSAGE_INVALID_MESSAGE,
+			refused.clientMessageId,
+		)
 		routerTestExpectNoDatabaseQuery(h, "expected an invalid sealed message to stay local")
 	}
 
@@ -324,7 +329,7 @@ testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^te
 			refusedQuery.request_id,
 			common.DatabaseQueryResponse{success = true, result = refused.result},
 		)
-		routerTestExpectProtocolError(h, test.peers[:], refused.expected)
+		routerTestExpectProtocolError(h, test.peers[:], refused.expected, clientMessageID)
 		routerTestExpectNoNetworkMessage(h, "expected a refused message to fan out nothing")
 	}
 }

@@ -1,0 +1,265 @@
+package client
+
+import "../common"
+import "core:hash"
+import "core:strings"
+
+// Messages this session sent that the server has not answered yet, and giving a refused one
+// back to its draft (protocol 42, #137).
+//
+// The server answers every message with its echo or with a refusal, a ServerProtocolError that
+// names the message (clientMessageId), so a refusal concerns that one message and nothing else:
+//
+// - State_messageRefused is where a named refusal goes. The message returns to the draft of the
+//   room or conversation it was sent to, once, with its files as chips
+//   (State_composerReturnFiles) and the server's reason in the chat status. Every other message
+//   in flight, and every other request, stays as it is.
+// - Sealed room messages are kept in flight by their room's chain (RoomChainRoom.inFlight in
+//   room_chains.odin), which also sends them again when the room's key was out of date. Signed
+//   room messages and all direct messages are kept here, in State.sentMessages, from the send
+//   to this account's own echo.
+// - A refusal that names no message answers something else (a fetch, an admin request, a room
+//   key envelope) and takes the older path in State_transportProtocolError.
+// - What was in flight when a connection ends is dropped: it may have been stored, and the next
+//   history page shows it.
+//
+// The text is wiped from memory when it is freed.
+
+// A file a sent message listed: name is owned in a SentMessage and borrowed as an argument.
+SentFile :: struct {
+	blobId: common.AttachmentBlobID,
+	name:   string,
+}
+
+// A message in flight to a room (roomID) or a direct conversation (peerUserID).
+SentMessage :: struct {
+	serverID:        int,
+	roomID:          int,
+	peerUserID:      int,
+	clientMessageID: common.ClientMessageID,
+	content:         string, // owned, wiped
+	files:           [dynamic]SentFile,
+}
+
+SentMessage_deinit :: proc(sent: ^SentMessage) {
+	wipeString(sent.content)
+	delete(sent.content)
+	for file in sent.files {
+		delete(file.name)
+	}
+	delete(sent.files)
+	sent^ = {}
+}
+
+State_sentMessagesDeinit :: proc(state: ^State) {
+	for &sent in state.sentMessages {
+		SentMessage_deinit(&sent)
+	}
+	delete(state.sentMessages)
+	state.sentMessages = nil
+}
+
+// The transport took a message: remembers it until its echo or its refusal. content and
+// blobIds (finished uploads, attachments.odin) are borrowed.
+State_noteSentMessage :: proc(
+	state: ^State,
+	serverID, roomID, peerUserID: int,
+	clientMessageID: common.ClientMessageID,
+	content: string,
+	blobIds: []common.AttachmentBlobID,
+) {
+	sent := SentMessage {
+		serverID        = serverID,
+		roomID          = roomID,
+		peerUserID      = peerUserID,
+		clientMessageID = clientMessageID,
+		content         = strings.clone(content),
+	}
+	for blobId in blobIds {
+		name := ""
+		if upload := State_findUploadedAttachment(state, serverID, blobId); upload != nil {
+			name = upload.name
+		}
+		append(&sent.files, SentFile{blobId = blobId, name = strings.clone(name)})
+	}
+	append(&state.sentMessages, sent)
+}
+
+@(private = "file")
+State_sentMessageIndex :: proc(
+	state: ^State,
+	serverID: int,
+	clientMessageID: common.ClientMessageID,
+) -> int {
+	for sent, index in state.sentMessages {
+		if sent.serverID == serverID && sent.clientMessageID == clientMessageID {
+			return index
+		}
+	}
+	return -1
+}
+
+// This account's own message came back: it is stored.
+State_sentMessageEchoed :: proc(
+	state: ^State,
+	serverID: int,
+	clientMessageID: common.ClientMessageID,
+) {
+	if index := State_sentMessageIndex(state, serverID, clientMessageID); index >= 0 {
+		SentMessage_deinit(&state.sentMessages[index])
+		ordered_remove(&state.sentMessages, index)
+	}
+}
+
+// Drops what was in flight to serverID: its connection ended, or it was removed.
+State_sentMessagesReset :: proc(state: ^State, serverID: int) {
+	for index := len(state.sentMessages) - 1; index >= 0; index -= 1 {
+		if state.sentMessages[index].serverID == serverID {
+			SentMessage_deinit(&state.sentMessages[index])
+			ordered_remove(&state.sentMessages, index)
+		}
+	}
+}
+
+// The server refused message clientMessageID with reason (borrowed).
+State_messageRefused :: proc(
+	state: ^State,
+	serverID: int,
+	clientMessageID: common.ClientMessageID,
+	reason: string,
+) {
+	if State_roomChainsMessageRefused(state, serverID, clientMessageID, reason) {
+		return
+	}
+	if index := State_sentMessageIndex(state, serverID, clientMessageID); index >= 0 {
+		sent := state.sentMessages[index]
+		ordered_remove(&state.sentMessages, index)
+		defer SentMessage_deinit(&sent)
+		State_returnToDraft(
+			state,
+			serverID,
+			sent.roomID,
+			sent.peerUserID,
+			{{content = sent.content, files = sent.files[:]}},
+		)
+	} else if reason == common.ROOM_KEY_OUT_OF_DATE_MESSAGE {
+		// Sent again already, with the message before it that was refused for the same reason.
+		return
+	}
+	State_setChatStatus(state, reason)
+}
+
+// ── Back to the draft ────────────────────────────────────────────
+
+// A message that goes back to its draft (borrowed).
+ReturnedMessage :: struct {
+	content: string,
+	files:   []SentFile,
+}
+
+// The messages at the front of a draft that were returned to it: the size and hash of that
+// part, so the next returned message goes after them for as long as the user leaves them be.
+DraftReturned :: struct {
+	size:       int,
+	hash:       u64,
+	// What the composer's caret does not know yet: shiftBy bytes went into the draft in front
+	// of offset shiftFrom since the composer was last drawn (DraftReturned_takeShift).
+	shiftFrom:  int,
+	shiftBy:    int,
+}
+
+// How far the text from offset from on moved since the last call. The view moves the caret with
+// it (viewComposerReturnedText), so what the user is typing goes on where it was.
+DraftReturned_takeShift :: proc(returned: ^DraftReturned) -> (from, by: int) {
+	from, by = returned.shiftFrom, returned.shiftBy
+	returned.shiftFrom, returned.shiftBy = 0, 0
+	return
+}
+
+// The draft of a room (roomID) or a direct conversation (peerUserID), and what was returned to it.
+State_draftWithReturned :: proc(
+	state: ^State,
+	serverID, roomID, peerUserID: int,
+) -> (
+	draft: ^[dynamic]u8,
+	returned: ^DraftReturned,
+) {
+	if roomID > 0 {
+		cache := ServerRoomCache_roomCache(State_serverRoomCache(state, serverID), roomID)
+		return &cache.draft, &cache.draftReturned
+	}
+	cache := ServerDirectCache_conversationCache(
+		State_serverDirectCache(state, serverID),
+		peerUserID,
+	)
+	return &cache.draft, &cache.draftReturned
+}
+
+// Puts messages, in order, in front of what is typed in the draft of a room (roomID) or a
+// direct conversation (peerUserID), after the ones returned before, one per line, and their
+// files among the draft's chips.
+State_returnToDraft :: proc(
+	state: ^State,
+	serverID, roomID, peerUserID: int,
+	messages: []ReturnedMessage,
+) {
+	texts := make([]string, len(messages), context.temp_allocator)
+	for message, index in messages {
+		texts[index] = message.content
+	}
+	draft, returned := State_draftWithReturned(state, serverID, roomID, peerUserID)
+	draftReturnTexts(draft, returned, texts)
+	for message in messages {
+		State_composerReturnFiles(state, serverID, roomID, peerUserID, message.files)
+	}
+}
+
+// Rebuilds draft with texts (borrowed; empty ones, of messages with only files, are left out)
+// after the messages returned before and in front of what was typed. The old buffer is wiped.
+draftReturnTexts :: proc(draft: ^[dynamic]u8, returned: ^DraftReturned, texts: []string) {
+	// Untouched means the same bytes up to the end of a line.
+	kept := returned.size
+	if kept > len(draft) ||
+	   (kept < len(draft) && draft[kept] != '\n') ||
+	   hash.fnv64a(draft[:kept]) != returned.hash {
+		kept = 0
+	}
+	typed := draft[kept:]
+	typedFrom := kept
+	if kept > 0 && len(typed) > 0 {
+		typed = typed[1:]
+		typedFrom += 1
+	}
+	// Room for everything up front, so growing leaves no copy of the text behind.
+	size := len(draft) + 1
+	for text in texts {
+		size += len(text) + 1
+	}
+	restored := make([dynamic]u8, 0, size)
+	append(&restored, ..draft[:kept])
+	for text in texts {
+		if len(text) == 0 {
+			continue
+		}
+		if len(restored) > 0 {
+			append(&restored, '\n')
+		}
+		append(&restored, ..transmute([]u8)text)
+	}
+	returned.size = len(restored)
+	returned.hash = hash.fnv64a(restored[:])
+	if len(typed) > 0 {
+		if len(restored) > 0 {
+			append(&restored, '\n')
+		}
+		append(&restored, ..typed)
+	}
+	// Several returns before the next frame all go in front of the same typed text.
+	if returned.shiftBy == 0 {
+		returned.shiftFrom = typedFrom
+	}
+	returned.shiftBy += len(restored) - len(draft)
+	wipeBytes(draft[:])
+	delete(draft^)
+	draft^ = restored
+}

@@ -94,7 +94,6 @@ attachmentSQLTestBegin :: proc(
 	return result.outcome
 }
 
-@(private = "file")
 attachmentSQLTestAction :: proc(
 	conn: pg.Conn,
 	action: common.DatabaseAttachmentAction,
@@ -121,6 +120,65 @@ attachmentSQLTestHex :: proc(blobId: common.AttachmentBlobID) -> string {
 	return fmt.tprintf("%s", hex)
 }
 
+// The kinds the statements write must be the enum's values, and the helper's the operator's.
+@(test)
+testDatabaseAttachmentRemovalKindValues :: proc(t: ^testing.T) {
+	_ = t
+	Kind :: struct {
+		literal: string,
+		kind:    common.AttachmentRemovalKind,
+	}
+	for kind in ([]Kind {
+			{DATABASE_ATTACHMENT_REMOVAL_ADMIN_SQL, .Admin},
+			{DATABASE_ATTACHMENT_REMOVAL_MISSING_SQL, .Missing},
+			{DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL, .MessageDeleted},
+		}) {
+		assert(
+			kind.literal == fmt.tprintf("%d", int(kind.kind)),
+			fmt.tprintf("expected %v to be %d, got %s", kind.kind, int(kind.kind), kind.literal),
+		)
+	}
+	helper :: #load("../deploy/sql/remove-attachment.sql", string)
+	assert(
+		strings.contains(
+			helper,
+			fmt.tprintf("removal_kind = %d\n", int(common.AttachmentRemovalKind.Operator)),
+		),
+		"expected remove-attachment.sql to record the operator's kind",
+	)
+}
+
+// A message's attachment column with its removal kind; an entry the statement cannot have
+// written is dropped.
+@(test)
+testDatabaseParsesAttachmentRemovalKinds :: proc(t: ^testing.T) {
+	_ = t
+	blob := "00112233445566778899aabbccddeeff"
+	text := fmt.tprintf(
+		"%s:5::::false:0,%s:6::::true:3,%s:7::::true:0,%s:8::::true:5,%s:9::::true",
+		blob,
+		blob,
+		blob,
+		blob,
+		blob,
+	)
+	refs := databaseParseAttachmentRefs(text)
+	defer common.AttachmentRefs_deinit(&refs)
+	assert(len(refs) == 3, fmt.tprintf("expected the three valid entries, got %v", refs))
+	assert(
+		refs[0].size == 5 &&
+		!refs[0].removed &&
+		refs[0].removalKind == .Unknown &&
+		refs[1].size == 6 &&
+		refs[1].removed &&
+		refs[1].removalKind == .Missing &&
+		refs[2].size == 7 &&
+		refs[2].removed &&
+		refs[2].removalKind == .Unknown,
+		fmt.tprintf("expected each entry's removal and kind, got %v", refs),
+	)
+}
+
 @(private = "file")
 attachmentSQLTestState :: proc(conn: pg.Conn, blobId: common.AttachmentBlobID) -> string {
 	return databaseAdminTestValue(
@@ -128,6 +186,18 @@ attachmentSQLTestState :: proc(conn: pg.Conn, blobId: common.AttachmentBlobID) -
 		fmt.tprintf(
 			"SELECT COALESCE((SELECT state::text FROM attachments WHERE blob_id = " +
 			"decode('%s', 'hex')), 'none')",
+			attachmentSQLTestHex(blobId),
+		),
+	)
+}
+
+// attachments.removal_kind as stored (protocol 42).
+@(private = "file")
+attachmentSQLTestKind :: proc(conn: pg.Conn, blobId: common.AttachmentBlobID) -> string {
+	return databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"SELECT removal_kind::text FROM attachments WHERE blob_id = decode('%s', 'hex')",
 			attachmentSQLTestHex(blobId),
 		),
 	)
@@ -1135,6 +1205,12 @@ testAttachmentDownloadCheckAgainstPostgreSQL :: proc(t: ^testing.T) {
 		),
 	)
 	assert(!allowed(conn, alice, dmBlob), "expected a removed blob refused to its sender")
+	// A tombstone without a kind (one from before migration 24 whose cause is not certain).
+	unknown := attachmentSQLTestAction(conn, .DownloadCheck, alice, dmBlob)
+	assert(
+		unknown.outcome == .Removed && unknown.removalKind == .Unknown,
+		fmt.tprintf("expected the sender refused as removed without a cause, got %v", unknown),
+	)
 	uploading: common.AttachmentBlobID
 	assert(
 		attachmentSQLTestBegin(conn, alice, 10, roomID = full, blobOut = &uploading) == .Applied,
@@ -1381,7 +1457,8 @@ testAttachmentRemovalAgainstPostgreSQL :: proc(t: ^testing.T) {
 		removed.removal.senderId == alice &&
 		removed.removal.recipientId == 0 &&
 		removed.removal.chatMessageId == messageID &&
-		removed.removal.directMessageId == 0,
+		removed.removal.directMessageId == 0 &&
+		removed.removal.kind == .Admin,
 		fmt.tprintf("expected the room message's blob removed, got %v", removed),
 	)
 	assert(
@@ -1431,7 +1508,8 @@ testAttachmentRemovalAgainstPostgreSQL :: proc(t: ^testing.T) {
 		listed[0].sha256 == sha &&
 		listed[0].name == "report.pdf" &&
 		listed[0].mediaType == "text/plain" &&
-		listed[0].removed,
+		listed[0].removed &&
+		listed[0].removalKind == .Admin,
 		fmt.tprintf("expected the removed file listed with its signed fields, got %v", listed),
 	)
 	// The quota is free again.
@@ -1440,9 +1518,10 @@ testAttachmentRemovalAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"expected the tombstone to free the quota",
 	)
 	// A reader's download is refused as removed; anyone else's as not found.
+	readerCheck := attachmentSQLTestAction(conn, .DownloadCheck, bob, blob)
 	assert(
-		attachmentSQLTestAction(conn, .DownloadCheck, bob, blob).outcome == .Removed,
-		"expected a reader told the file was removed",
+		readerCheck.outcome == .Removed && readerCheck.removalKind == .Admin,
+		fmt.tprintf("expected a reader told an admin removed the file, got %v", readerCheck),
 	)
 	assert(
 		attachmentSQLTestAction(conn, .DownloadCheck, dave, blob).outcome == .NotFound,
@@ -1458,6 +1537,7 @@ testAttachmentRemovalAgainstPostgreSQL :: proc(t: ^testing.T) {
 		attachmentSQLTestRemove(conn, admin, blob).outcome == .NotFound,
 		"expected a second removal not found",
 	)
+	assert(attachmentSQLTestKind(conn, blob) == "1", "expected the kind kept")
 	uploading: common.AttachmentBlobID
 	assert(
 		attachmentSQLTestBegin(conn, bob, 10, roomID = room, blobOut = &uploading) == .Applied,
@@ -1528,7 +1608,8 @@ testAttachmentRemovalAgainstPostgreSQL :: proc(t: ^testing.T) {
 		len(tombstones.blobs) == 2 &&
 		tombstones.blobs[0].blobId == dmBlob &&
 		tombstones.blobs[1].blobId == blob &&
-		tombstones.blobs[0].state == .Removed,
+		tombstones.blobs[0].state == .Removed &&
+		tombstones.blobs[0].removalKind == .Admin,
 		fmt.tprintf("expected the two bound tombstones, got %v", tombstones.blobs),
 	)
 }
@@ -1670,7 +1751,7 @@ testAttachmentSQLRemovalFileIsDeletedByTheHourlyPassAgainstPostgreSQL :: proc(t:
 		conn,
 		"remove the blob as the operator helper does",
 		fmt.tprintf(
-			"UPDATE attachments SET state = 3, removed_at = now() " +
+			"UPDATE attachments SET state = 3, removed_at = now(), removal_kind = 2 " +
 			"WHERE blob_id = decode('%s', 'hex') AND state IN (1, 2)",
 			attachmentSQLTestHex(blob),
 		),
@@ -1686,8 +1767,10 @@ testAttachmentSQLRemovalFileIsDeletedByTheHourlyPassAgainstPostgreSQL :: proc(t:
 		common.DatabaseAttachmentRequest{action = .TombstoneFiles, limit = 10},
 	)
 	assert(
-		len(tombstones.blobs) == 1 && tombstones.blobs[0].blobId == blob,
-		fmt.tprintf("expected the tombstone listed, got %v", tombstones.blobs),
+		len(tombstones.blobs) == 1 &&
+		tombstones.blobs[0].blobId == blob &&
+		tombstones.blobs[0].removalKind == .Operator,
+		fmt.tprintf("expected the operator's tombstone listed, got %v", tombstones.blobs),
 	)
 	blobs := make([dynamic]common.DatabaseAttachmentBlob)
 	append(&blobs, ..tombstones.blobs[:])
@@ -1871,6 +1954,11 @@ testAttachmentRemovalLogAgainstPostgreSQL :: proc(t: ^testing.T) {
 	failure := attachmentSQLTestRunHelper(conn, helped, "Court order 7")
 	assert(failure == "", fmt.tprintf("expected the helper to remove the blob: %s", failure))
 	assert(attachmentSQLTestState(conn, helped) == "3", "expected the helper's tombstone")
+	helpedCheck := attachmentSQLTestAction(conn, .DownloadCheck, bob, helped)
+	assert(
+		helpedCheck.outcome == .Removed && helpedCheck.removalKind == .Operator,
+		fmt.tprintf("expected the helper to record its kind, got %v", helpedCheck),
+	)
 	assert(
 		attachmentSQLTestLogRow(conn, helped) ==
 		fmt.tprintf("%d/-/Court order 7/%d/false/false/%d/-/b.txt", bob, room, helpedMessage),
@@ -2107,7 +2195,8 @@ testAttachmentMissingFileMarkAgainstPostgreSQL :: proc(t: ^testing.T) {
 		marked.removal.roomId == room &&
 		marked.removal.senderId == alice &&
 		marked.removal.chatMessageId == messageID &&
-		marked.removal.directMessageId == 0,
+		marked.removal.directMessageId == 0 &&
+		marked.removal.kind == .Missing,
 		fmt.tprintf("expected the bound blob marked, got %v", marked),
 	)
 	assert(
@@ -2150,8 +2239,8 @@ testAttachmentMissingFileMarkAgainstPostgreSQL :: proc(t: ^testing.T) {
 	for userID in ([]int{alice, bob}) {
 		check := attachmentSQLTestAction(conn, .DownloadCheck, userID, blob)
 		assert(
-			check.outcome == .Removed,
-			fmt.tprintf("expected user %d refused as removed, got %v", userID, check),
+			check.outcome == .Removed && check.removalKind == .Missing,
+			fmt.tprintf("expected user %d told the file is missing, got %v", userID, check),
 		)
 	}
 	assert(
@@ -2163,6 +2252,7 @@ testAttachmentMissingFileMarkAgainstPostgreSQL :: proc(t: ^testing.T) {
 	again := attachmentSQLTestMarkMissing(conn, blob)
 	assert(
 		again.outcome == .NotFound &&
+		again.removal.kind == .Unknown &&
 		len(again.removal.readerUserIds) == 0 &&
 		attachmentSQLTestLogCount(conn) == "1",
 		fmt.tprintf("expected a second mark to change nothing, got %v", again),
@@ -2192,6 +2282,10 @@ testAttachmentMissingFileMarkAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	late := attachmentSQLTestMarkMissing(conn, removedFirst)
 	assert(late.outcome == .NotFound, fmt.tprintf("expected the late mark refused, got %v", late))
+	assert(
+		attachmentSQLTestKind(conn, removedFirst) == "1",
+		"expected the admin's removal to keep its kind",
+	)
 	assert(
 		attachmentSQLTestLogRow(conn, removedFirst) ==
 		fmt.tprintf("%d/%d/spam/%d/false/false/-/-/-", alice, admin, room),

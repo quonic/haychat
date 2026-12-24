@@ -746,7 +746,11 @@ ClientServerTransport_handleRegisteringPacketBytes :: proc(
 	defer delete(outerPacket.payload)
 	if outerPacket.messageType == .ServerProtocolError {
 		protocolError: common.ProtocolErrorResponse
-		_ = cbor.unmarshal(outerPacket.payload, &protocolError)
+		_ = cbor.unmarshal(
+			outerPacket.payload,
+			&protocolError,
+			temp_allocator = context.allocator,
+		)
 		defer delete(protocolError.message)
 		return ClientServerTransport_registrationProtocolError(transport, protocolError.message),
 			true
@@ -834,7 +838,11 @@ ClientServerTransport_handleRegisteringPacketBytes :: proc(
 		}
 	case .ServerProtocolError:
 		protocolError: common.ProtocolErrorResponse
-		_ = cbor.unmarshal(innerPacket.payload, &protocolError)
+		_ = cbor.unmarshal(
+			innerPacket.payload,
+			&protocolError,
+			temp_allocator = context.allocator,
+		)
 		defer delete(protocolError.message)
 		transport.registerInFlight = false
 		return ClientServerTransport_registrationProtocolError(transport, protocolError.message),

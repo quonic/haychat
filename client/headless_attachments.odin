@@ -18,6 +18,9 @@ package client
 // Protocol 29 (#138): attachment_removed also names the message (chatMessageID or
 // directMessageID); attach-removals [BEFORE_ID] (admins) asks for a page of the removal log,
 // answered by attachment_removals.
+//
+// Protocol 42 (#153, #167): attachment_removed carries kind, and a message's removed file
+// removalKind: unknown, admin, operator, missing or message_deleted.
 
 import "../common"
 import "core:fmt"
@@ -563,10 +566,11 @@ headlessAttachDownloadMessage :: proc(harness: ^HeadlessHarness, command: ^Headl
 
 // ── Moderation (protocol 28) ─────────────────────────────────────
 
-// attachment_removed: an admin removed blobID. roomID names a room message's room (or the room
-// an unbound blob was uploaded to); senderID and recipientID a direct message's two sides
-// (senderID is the owner otherwise). Protocol 29: chatMessageID or directMessageID is the
-// message the file was on (0 for none). Printed before State marks the files.
+// attachment_removed: blobID was removed; kind (protocol 42) says why (headlessRemovalKind).
+// roomID names a room message's room (or the room an unbound blob was uploaded to); senderID and
+// recipientID a direct message's two sides (senderID is the owner otherwise). Protocol 29:
+// chatMessageID or directMessageID is the message the file was on (0 for none). Printed before
+// State marks the files.
 HeadlessAttachmentRemovedJSON :: struct {
 	event:           string,
 	serverID:        int,
@@ -576,6 +580,7 @@ HeadlessAttachmentRemovedJSON :: struct {
 	recipientID:     int,
 	chatMessageID:   int,
 	directMessageID: int,
+	kind:            string,
 }
 
 // One removal log entry (protocol 29): removedByID 0 for a removal made in SQL; name "" for an
@@ -654,6 +659,7 @@ headlessRenderAttachmentModerationEvent :: proc(
 				recipientID = notice.recipientId,
 				chatMessageID = notice.chatMessageId,
 				directMessageID = notice.directMessageId,
+				kind = headlessRemovalKind(notice.kind),
 			},
 			allocator,
 		)

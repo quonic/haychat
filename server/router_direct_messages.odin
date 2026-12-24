@@ -99,13 +99,20 @@ MainRouterState_authenticatedUserID :: proc(
 	state: ^MainRouterState,
 	peerID: u32,
 	unauthenticatedMessage: string,
+	clientMessageID := common.ClientMessageID{}, // the message send this checks, if it is one
 ) -> (
 	int,
 	bool,
 ) {
 	session, ok := MainRouterState_getPeerSession(state, peerID)
 	if !ok || !session.isAuthenticated {
-		MainRouterState_sendProtocolError(pm, state, peerID, unauthenticatedMessage)
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			unauthenticatedMessage,
+			clientMessageID,
+		)
 		return 0, false
 	}
 	return session.authenticatedUserID, true
@@ -137,13 +144,25 @@ MainRouterState_handleClientDirectMessage :: proc(
 		return
 	}
 	if !common.attachmentRefsAreValid(req.attachments[:], sealed = false) {
-		MainRouterState_sendProtocolError(pm, state, peerID, common.ATTACHMENT_REFS_INVALID_MESSAGE)
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			common.ATTACHMENT_REFS_INVALID_MESSAGE,
+			req.clientMessageId,
+		)
 		return
 	}
 	if req.recipientUserId <= 0 ||
 	   !common.messageContentLengthIsValid(len(req.content), len(req.attachments)) ||
 	   !common.clientMessageIDIsSet(req.clientMessageId) {
-		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid direct message")
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			"Invalid direct message",
+			req.clientMessageId,
+		)
 		return
 	}
 	senderID, ok := MainRouterState_authenticatedUserID(
@@ -151,6 +170,7 @@ MainRouterState_handleClientDirectMessage :: proc(
 		state,
 		peerID,
 		"Unauthenticated direct message",
+		req.clientMessageId,
 	)
 	if !ok {
 		return
@@ -161,6 +181,7 @@ MainRouterState_handleClientDirectMessage :: proc(
 			state,
 			peerID,
 			"Cannot send a direct message to yourself",
+			req.clientMessageId,
 		)
 		return
 	}
@@ -182,6 +203,7 @@ MainRouterState_handleClientDirectMessage :: proc(
 			state,
 			peerID,
 			common.DIRECT_MESSAGE_SIGNATURE_INVALID_MESSAGE,
+			req.clientMessageId,
 		)
 		return
 	}
@@ -201,7 +223,11 @@ MainRouterState_handleClientDirectMessage :: proc(
 		state,
 		peerID,
 		request,
-		PendingDBRequest{requestType = .PostDirectMessage, targetUserID = req.recipientUserId},
+		PendingDBRequest {
+			requestType = .PostDirectMessage,
+			targetUserID = req.recipientUserId,
+			clientMessageID = req.clientMessageId,
+		},
 	)
 }
 
@@ -235,6 +261,7 @@ MainRouterState_handleClientSealedDirectMessage :: proc(
 		state,
 		peerID,
 		"Unauthenticated direct message",
+		req.clientMessageId,
 	)
 	if !ok {
 		return
@@ -248,11 +275,18 @@ MainRouterState_handleClientSealedDirectMessage :: proc(
 			state,
 			peerID,
 			common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE,
+			req.clientMessageId,
 		)
 		return
 	}
 	if !common.attachmentRefsAreValid(req.attachments[:], sealed = true) {
-		MainRouterState_sendProtocolError(pm, state, peerID, common.ATTACHMENT_REFS_INVALID_MESSAGE)
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			common.ATTACHMENT_REFS_INVALID_MESSAGE,
+			req.clientMessageId,
+		)
 		return
 	}
 	if req.recipientUserId == senderID {
@@ -261,6 +295,7 @@ MainRouterState_handleClientSealedDirectMessage :: proc(
 			state,
 			peerID,
 			"Cannot send a direct message to yourself",
+			req.clientMessageId,
 		)
 		return
 	}
@@ -273,6 +308,7 @@ MainRouterState_handleClientSealedDirectMessage :: proc(
 			state,
 			peerID,
 			common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE,
+			req.clientMessageId,
 		)
 		return
 	}
@@ -294,7 +330,11 @@ MainRouterState_handleClientSealedDirectMessage :: proc(
 		state,
 		peerID,
 		request,
-		PendingDBRequest{requestType = .PostDirectMessage, targetUserID = req.recipientUserId},
+		PendingDBRequest {
+			requestType = .PostDirectMessage,
+			targetUserID = req.recipientUserId,
+			clientMessageID = req.clientMessageId,
+		},
 	)
 }
 
@@ -420,7 +460,14 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 	response: common.DatabaseQueryResponse,
 ) {
 	posted, postedOK := response.result.(common.DatabasePostDirectMessageResult)
-	if MainRouterState_databaseFailed(pm, state, request.peerID, response, postedOK) {
+	if MainRouterState_databaseFailed(
+		pm,
+		state,
+		request.peerID,
+		response,
+		postedOK,
+		request.clientMessageID,
+	) {
 		return
 	}
 	refusal := ""
@@ -438,7 +485,14 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 		refusal = common.ATTACHMENT_BIND_REFUSED_MESSAGE
 	}
 	if len(refusal) > 0 {
-		MainRouterState_sendProtocolError(pm, state, request.peerID, refusal)
+		// Names the message it answers (protocol 42).
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			request.peerID,
+			refusal,
+			request.clientMessageID,
+		)
 		return
 	}
 	stored := posted.storedMessage

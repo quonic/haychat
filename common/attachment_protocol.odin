@@ -33,7 +33,24 @@ AttachmentState :: enum u8 {
 	Uploading = 0,
 	Ready     = 1, // stored and hashed, not yet bound to a message
 	Bound     = 2, // bound to exactly one message (F2)
-	Removed   = 3, // the file is gone; a tombstone (cancelled, mismatched, or removed by an admin)
+	Removed   = 3, // the file is gone; a tombstone (cancelled, mismatched, or a removal kind)
+}
+
+// Why a Removed blob's file is gone (protocol 42, #153, #167; attachments.removal_kind). Set by
+// the statement that removes the blob and never changed after it. It travels wherever a client
+// learns of a removal: ServerAttachmentRemoved, AttachmentRef.removalKind next to removed, and
+// ServerAttachmentRefused, so a file card reads the same live, after a history fetch and when a
+// download is refused (attachmentRemovedMessage). It is the server's word, like removed, and no
+// signature or seal covers it. Wire and database values; never renumber. A value this build does
+// not know (a newer server's) decodes and reads as Unknown does.
+AttachmentRemovalKind :: enum u8 {
+	// Nobody recorded why: tombstones from before protocol 42 whose cause was not certain, and
+	// uploads that were cancelled or did not match (no reader ever sees those).
+	Unknown        = 0,
+	Admin          = 1, // an admin removed the file (ClientAdminRemoveAttachment)
+	Operator       = 2, // deploy/sql/remove-attachment.sql
+	Missing        = 3, // the server found the file gone from its storage (#132)
+	MessageDeleted = 4, // the message with the file was deleted (#76, D8)
 }
 
 // Exactly one of roomId and recipientUserId is positive. size is the exact number of bytes
@@ -91,11 +108,15 @@ ClientAttachmentCancelPayload :: struct {
 	blobId: AttachmentBlobID,
 }
 
-// message is owned once decoded.
+// message is owned once decoded. Protocol 42: removed says the download was refused or cut short
+// because the blob is a Removed tombstone, and removalKind why; the client then shows
+// attachmentRemovedMessage(removalKind), the sentence the file's card shows.
 ServerAttachmentRefusedPayload :: struct {
-	requestId: u32,
-	blobId:    AttachmentBlobID,
-	message:   string,
+	requestId:   u32,
+	blobId:      AttachmentBlobID,
+	message:     string,
+	removed:     bool,
+	removalKind: AttachmentRemovalKind,
 }
 
 ServerAttachmentRefusedPayload_deinit :: proc(payload: ^ServerAttachmentRefusedPayload) {
@@ -195,14 +216,16 @@ DatabaseAttachmentOutcome :: enum u8 {
 	AttachDenied,
 	// Protocol 28: the requester of Remove or Usage is not an admin.
 	NotAdmin,
-	// Protocol 28: DownloadCheck of a blob an admin removed, by an account that may read its
-	// message (it learns nothing its history does not show).
+	// Protocol 28: DownloadCheck of a Removed blob, by an account that may read its message (it
+	// learns nothing its history does not show). DatabaseAttachmentResult.removalKind says why.
 	Removed,
 }
 
 DatabaseAttachmentBlob :: struct {
-	blobId: AttachmentBlobID,
-	state:  AttachmentState,
+	blobId:      AttachmentBlobID,
+	state:       AttachmentState,
+	// TombstoneFiles (protocol 42): why the blob was removed.
+	removalKind: AttachmentRemovalKind,
 }
 
 DatabaseAttachmentResult :: struct {
@@ -225,6 +248,8 @@ DatabaseAttachmentResult :: struct {
 	// Removals (protocol 29): the page, newest first, and whether older rows follow (owned).
 	removals: [dynamic]AttachmentRemovalEntry,
 	hasMore:  bool,
+	// DownloadCheck answered Removed (protocol 42): why the blob was removed.
+	removalKind: AttachmentRemovalKind,
 }
 
 DatabaseAttachmentRemoval :: struct {
@@ -235,6 +260,7 @@ DatabaseAttachmentRemoval :: struct {
 	chatMessageId:   int,
 	directMessageId: int,
 	readerUserIds:   [dynamic]int,
+	kind:            AttachmentRemovalKind, // what the statement stored (protocol 42)
 }
 
 // ── Attachments on messages (protocol 27, attachments plan F2: D14-D16, D18) ──────────────
@@ -255,16 +281,18 @@ ATTACHMENT_DEFAULT_MEDIA_TYPE :: "application/octet-stream"
 // signPlaintextDirectMessage, v2 labels): size and sha256 are the stored bytes', which are the
 // file's. A sealed message (an encrypted room or direct message) fills only blobId and size, the
 // stored ciphertext's; the file key, the hash, the name and the media type travel inside the
-// seal (SealedAttachment, e2ee.odin). removed is the server's (attachments.state Removed, F3:
-// an admin removed the file) and is never signed; a removed attachment cannot be downloaded.
-// name and mediaType are owned once decoded (AttachmentRef_deinit).
+// seal (SealedAttachment, e2ee.odin). removed is the server's (attachments.state Removed, F3)
+// and is never signed; a removed attachment cannot be downloaded. removalKind (protocol 42) is
+// why, the server's and unsigned as well, and means something only with removed. name and
+// mediaType are owned once decoded (AttachmentRef_deinit).
 AttachmentRef :: struct {
-	blobId:    AttachmentBlobID,
-	size:      u64,
-	sha256:    AttachmentSHA256,
-	name:      string,
-	mediaType: string,
-	removed:   bool,
+	blobId:      AttachmentBlobID,
+	size:        u64,
+	sha256:      AttachmentSHA256,
+	name:        string,
+	mediaType:   string,
+	removed:     bool,
+	removalKind: AttachmentRemovalKind,
 }
 
 AttachmentRef_deinit :: proc(ref: ^AttachmentRef) {
@@ -363,16 +391,19 @@ attachmentMediaTypeIsValid :: proc(mediaType: string) -> bool {
 
 // The shape every message's attachment list must have, checked by the router before the
 // database and by clients before they show a message: at most ATTACHMENTS_PER_MESSAGE_MAX, each
-// with a set blob ID (no two alike) and a positive size, and removed false (only the server
-// sets it, on what it sends). A plaintext message's (sealed false) references carry a set hash, a
-// valid name and a valid media type; a sealed message's carry none of the three, which travel
-// inside the seal. fromServer allows removed.
+// with a set blob ID (no two alike) and a positive size, and removed false with no removalKind
+// (only the server sets them, on what it sends). A plaintext message's (sealed false) references
+// carry a set hash, a valid name and a valid media type; a sealed message's carry none of the
+// three, which travel inside the seal. fromServer allows removed and any removalKind.
 attachmentRefsAreValid :: proc(refs: []AttachmentRef, sealed: bool, fromServer := false) -> bool {
 	if len(refs) > ATTACHMENTS_PER_MESSAGE_MAX {
 		return false
 	}
 	for ref, index in refs {
-		if !attachmentBlobIDIsSet(ref.blobId) || ref.size == 0 || (ref.removed && !fromServer) {
+		if !attachmentBlobIDIsSet(ref.blobId) || ref.size == 0 {
+			return false
+		}
+		if !fromServer && (ref.removed || ref.removalKind != .Unknown) {
 			return false
 		}
 		for earlier in refs[:index] {
@@ -419,11 +450,34 @@ ATTACHMENT_REMOVE_REASON_MAX_BYTES :: 500
 // Most removal log entries one ServerAdminAttachmentRemovals page carries (protocol 29).
 ATTACHMENT_REMOVALS_PAGE_MAX :: 50
 
-// What a removed file's card says, and the refusal of a download cut short by a removal
-// (ServerAttachmentRefused). Clients may match it; never reword it.
+// What a removed file's card says, and the refusal of its download (ServerAttachmentRefused), by
+// AttachmentRemovalKind (protocol 42; attachmentRemovedMessage picks). Clients may match them;
+// never reword one.
 ATTACHMENT_REMOVED_MESSAGE :: "Attachment removed by an admin"
+ATTACHMENT_REMOVED_MISSING_MESSAGE :: "This file is no longer on the server"
+ATTACHMENT_REMOVED_MESSAGE_DELETED_MESSAGE :: "The message with this file was deleted"
+// The neutral text: an operator's removal, or a cause nobody recorded or this build does not
+// know.
+ATTACHMENT_REMOVED_OTHER_MESSAGE :: "Attachment removed"
 ATTACHMENT_REMOVE_REASON_INVALID_MESSAGE ::
 	"The reason must be at most 500 bytes, without control characters"
+
+// The sentence for a removed file. A kind this build does not know, from a newer server, reads
+// as Unknown does; the default case is what catches it, so keep one.
+attachmentRemovedMessage :: proc(kind: AttachmentRemovalKind) -> string {
+	switch kind {
+	case .Admin:
+		return ATTACHMENT_REMOVED_MESSAGE
+	case .Missing:
+		return ATTACHMENT_REMOVED_MISSING_MESSAGE
+	case .MessageDeleted:
+		return ATTACHMENT_REMOVED_MESSAGE_DELETED_MESSAGE
+	case .Operator, .Unknown:
+		return ATTACHMENT_REMOVED_OTHER_MESSAGE
+	case:
+		return ATTACHMENT_REMOVED_OTHER_MESSAGE
+	}
+}
 
 // ClientAdminAttachmentUsage: asks for ServerAdminAttachmentUsage.
 ClientAdminAttachmentUsagePayload :: struct {}
@@ -469,14 +523,15 @@ ClientAdminRemoveAttachmentPayload_deinit :: proc(payload: ^ClientAdminRemoveAtt
 	payload.reason = ""
 }
 
-// ServerAttachmentRemoved: an admin removed blobId. It goes to every session of each account
-// that may read the message: a room message's members who may read its history (From join
-// members who joined after it get nothing), both sides of a direct message, and the owner of an
-// unbound Ready blob. roomId names a room message's room; senderId and recipientId a direct
-// message's two sides (senderId is the owner for a room message, and recipientId 0). An unbound
-// blob names the conversation it was uploaded to. Protocol 29 (#138): chatMessageId or
-// directMessageId is the message the file was on, so a client finds it without scanning its
-// caches; both are 0 for a blob no message holds.
+// ServerAttachmentRemoved: blobId is a Removed tombstone now, and kind (protocol 42) says why:
+// an admin removed it, its message was deleted, or the server found its file missing. It goes to
+// every session of each account that may read the message: a room message's members who may read
+// its history (From join members who joined after it get nothing), both sides of a direct
+// message, and the owner of an unbound Ready blob. roomId names a room message's room; senderId
+// and recipientId a direct message's two sides (senderId is the owner for a room message, and
+// recipientId 0). An unbound blob names the conversation it was uploaded to. Protocol 29 (#138):
+// chatMessageId or directMessageId is the message the file was on, so a client finds it without
+// scanning its caches; both are 0 for a blob no message holds.
 ServerAttachmentRemovedPayload :: struct {
 	blobId:          AttachmentBlobID,
 	roomId:          int,
@@ -484,6 +539,7 @@ ServerAttachmentRemovedPayload :: struct {
 	recipientId:     int,
 	chatMessageId:   int,
 	directMessageId: int,
+	kind:            AttachmentRemovalKind,
 }
 
 // ── Removal log (protocol 29, #138) ───────────────────────────────────────────────────────

@@ -23,7 +23,8 @@ set -euo pipefail
 #                 not found", not a storage error, and the server makes the row a Removed
 #                 tombstone with no admin: A and B (the readers) hear attachment_removed, B's
 #                 history lists it removed, and B's next download is refused at the check
-#                 (step 10 finds it in the removal log with no admin).
+#                 (step 10 finds it in the removal log with no admin). (Protocol 42, #167) All
+#                 three say why, kind missing: "This file is no longer on the server".
 #   5. resume:    A starts a second 25 MiB upload, reconnects in the middle, and resumes it with
 #                 attach-resume: it continues at the offset the server acknowledged and the
 #                 stored blob is the file.
@@ -52,7 +53,9 @@ set -euo pipefail
 #                 (Protocol 29, #138) attachment_removed names the message
 #                 (chatMessageID), and A's attach-removals lists both removals newest first:
 #                 the helper's with no admin and its -v reason, then A's with A's reason; the
-#                 cursor pages past the first, and B, not an admin, is refused the list. (#132
+#                 cursor pages past the first, and B, not an admin, is refused the list.
+#                 (Protocol 42) The kinds are admin and, for the helper, operator, which reads
+#                 only "Attachment removed". (#132
 #                 follow-up) Step 4's missing file follows A's, with no admin and the reason
 #                 "File missing from storage".
 #  10a. hourly:   (#144) the passes the server's hourly timer runs, in the running server: it is
@@ -73,8 +76,9 @@ set -euo pipefail
 #                 after it C saves by message and by blob.
 #  13. AttachFiles: (F5) C uploads a file to the room, then D takes AttachFiles from everyone
 #                 (room-permissions-set ROOM send,speak): C's next upload is refused at begin,
-#                 the message that names C's finished upload is refused at binding, and C's
-#                 text still posts.
+#                 the message that names C's finished upload is refused at binding, by its
+#                 client message ID (protocol 42, #137: the text sent right behind it is not the
+#                 one refused), and C's text still posts.
 #  14. kill:      (F5, D9) K starts an upload and its client process is killed mid-file. A new
 #                 process with K's profile cannot resume it ("only an upload this process
 #                 started can be resumed": the client keeps no state about uploads on disk),
@@ -374,27 +378,33 @@ if [[ -n "$attachment_dir" ]]; then
 	expect_ok b "attach-download $missing_blob $work_dir/missing.bin"
 	# The server refuses this download "not found" and then marks the blob removed. The
 	# refusal reaches B's transfer worker while the removal notice reaches its state, which
-	# ends the same download "removed by an admin", so whichever B handles first names it.
-	expect_event b '"event":"attachment_error".*"error":"Attachment (not found|removed by an admin)"' \
+	# ends the same download with the notice's kind, so whichever B handles first names it.
+	missing_text="This file is no longer on the server"
+	expect_event b "\"event\":\"attachment_error\".*\"error\":\"(Attachment not found|$missing_text)\"" \
 		"$bstart" >/dev/null
 	[[ ! -e "$work_dir/missing.bin" && ! -e "$work_dir/missing.bin.part" ]] ||
 		fail "B saved a file whose blob is missing"
 	for client in a b; do
 		start=$astart
 		[[ $client == b ]] && start=$bstart
-		expect_event "$client" "\"event\":\"attachment_removed\",\"serverID\":[0-9]+,\"blobID\":\"$missing_blob\",\"roomID\":1,\"senderID\":$a_id,\"recipientID\":0,\"chatMessageID\":$missing_message,\"directMessageID\":0}" \
+		expect_event "$client" "\"event\":\"attachment_removed\",\"serverID\":[0-9]+,\"blobID\":\"$missing_blob\",\"roomID\":1,\"senderID\":$a_id,\"recipientID\":0,\"chatMessageID\":$missing_message,\"directMessageID\":0,\"kind\":\"missing\"}" \
 			"$start" >/dev/null
 	done
 	# The tombstone keeps the signed fields; the next download is refused at the check.
 	hstart=$(lines b)
 	expect_ok b "history 1"
 	history=$(expect_event b '"event":"room_history","serverID":[0-9]+,"roomID":1,' "$hstart")
-	[[ "$history" == *"{\"blobID\":\"$missing_blob\",\"size\":$missing_size,\"fileSize\":$missing_size,\"sha256\":\"$missing_sha\",\"name\":\"missing.txt\",\"mediaType\":\"text/plain\",\"encrypted\":false,\"removed\":true}"* ]] ||
+	[[ "$history" == *"{\"blobID\":\"$missing_blob\",\"size\":$missing_size,\"fileSize\":$missing_size,\"sha256\":\"$missing_sha\",\"name\":\"missing.txt\",\"mediaType\":\"text/plain\",\"encrypted\":false,\"removed\":true,\"removalKind\":\"missing\"}"* ]] ||
 		fail "expected B's history to list the missing file removed with its signed fields"
 	start=$(lines b)
 	expect_ok b "attach-download $missing_blob $work_dir/missing-again.bin"
-	expect_event b '"event":"attachment_error".*"error":"Attachment removed by an admin"' \
+	expect_event b "\"event\":\"attachment_error\".*\"error\":\"$missing_text\"" \
 		"$start" >/dev/null
+	# Saving it from its message is refused by the client with the card's own sentence.
+	again=$(client_command b "attach-download 1 $missing_message 0 $work_dir/missing-card.bin") ||
+		fail "no answer to a download of the missing file"
+	[[ "$again" == '{"ok":false,'*"$missing_text"* ]] ||
+		fail "expected the missing file refused by the client: $again"
 	echo "[attachments] the missing file became a tombstone its readers heard of"
 fi
 
@@ -505,7 +515,7 @@ vault_blob=$(json_field "$done_line" blobID)
 bstart=$(lines b)
 expect_ok a "send $room_id --attach $vault_blob in the vault"
 opened=$(expect_event b "\"event\":\"room_(chat|opened)\",\"serverID\":[0-9]+,\"roomID\":$room_id,.*\"attachments\":\[\{\"blobID\":\"$vault_blob\"" "$bstart")
-[[ "$opened" == *'"encrypted":true,"removed":false}],"attachmentsChanged":false,"encrypted":true'*'"protection":"encrypted","content":"in the vault"}' ]] ||
+[[ "$opened" == *'"encrypted":true,"removed":false,"removalKind":""}],"attachmentsChanged":false,"encrypted":true'*'"protection":"encrypted","content":"in the vault"}' ]] ||
 	fail "B did not open the sealed room message with its file: $opened"
 download b "$room_id" "$(json_field "$opened" messageID)" 0 "$work_dir/b-vault.txt" >/dev/null
 same_file "$work_dir/b-vault.txt"
@@ -558,7 +568,7 @@ error_line=$(expect_event b '"event":"attachment_error".*"direction":"download"'
 for client in a b; do
 	start=$astart
 	[[ $client == b ]] && start=$removal_start
-	expect_event "$client" "\"event\":\"attachment_removed\",\"serverID\":[0-9]+,\"blobID\":\"$big_blob\",\"roomID\":1,\"senderID\":$b_id,\"recipientID\":0,\"chatMessageID\":$big_message,\"directMessageID\":0}" \
+	expect_event "$client" "\"event\":\"attachment_removed\",\"serverID\":[0-9]+,\"blobID\":\"$big_blob\",\"roomID\":1,\"senderID\":$b_id,\"recipientID\":0,\"chatMessageID\":$big_message,\"directMessageID\":0,\"kind\":\"admin\"}" \
 		"$start" >/dev/null
 done
 if [[ -n "$attachment_dir" ]]; then
@@ -572,7 +582,7 @@ fi
 hstart=$(lines b)
 expect_ok b "history 1"
 history=$(expect_event b '"event":"room_history","serverID":[0-9]+,"roomID":1,' "$hstart")
-[[ "$history" == *"{\"blobID\":\"$big_blob\",\"size\":$((25 * 1024 * 1024)),\"fileSize\":$((25 * 1024 * 1024)),\"sha256\":\"$big_sha\",\"name\":\"big.bin\",\"mediaType\":\"application/octet-stream\",\"encrypted\":false,\"removed\":true}"* ]] ||
+[[ "$history" == *"{\"blobID\":\"$big_blob\",\"size\":$((25 * 1024 * 1024)),\"fileSize\":$((25 * 1024 * 1024)),\"sha256\":\"$big_sha\",\"name\":\"big.bin\",\"mediaType\":\"application/octet-stream\",\"encrypted\":false,\"removed\":true,\"removalKind\":\"admin\"}"* ]] ||
 	fail "expected B's history to list the file removed with its signed fields"
 again=$(client_command b "attach-download 1 $big_message 0 $work_dir/b-big-again.bin") ||
 	fail "no answer to a second download"
@@ -627,11 +637,11 @@ fi
 hstart=$(lines b)
 expect_ok b "history 1"
 history=$(expect_event b '"event":"room_history","serverID":[0-9]+,"roomID":1,' "$hstart")
-[[ "$history" == *"{\"blobID\":\"$small_blob\",\"size\":$small_size,\"fileSize\":$small_size,\"sha256\":\"$small_sha\",\"name\":\"notes.txt\",\"mediaType\":\"text/plain\",\"encrypted\":false,\"removed\":true}"* ]] ||
+[[ "$history" == *"{\"blobID\":\"$small_blob\",\"size\":$small_size,\"fileSize\":$small_size,\"sha256\":\"$small_sha\",\"name\":\"notes.txt\",\"mediaType\":\"text/plain\",\"encrypted\":false,\"removed\":true,\"removalKind\":\"operator\"}"* ]] ||
 	fail "expected B's next history fetch to list the SQL removal"
 start=$(lines b)
 expect_ok b "attach-download $small_blob $work_dir/b-small-raw.bin"
-expect_event b '"event":"attachment_error".*"error":"Attachment removed by an admin"' "$start" \
+expect_event b '"event":"attachment_error".*"error":"Attachment removed"' "$start" \
 	>/dev/null
 # The helper's removal heads the log, with no admin and its reason; A's follows, also on the
 # page before it.
@@ -905,10 +915,13 @@ expect_event c "$pattern[^}]*\"myPermissions\":\\[\"send\",\"speak\"\\]" "$cstar
 expect_upload_error c "$join_room" "$held_file" "You cannot attach files in this room"
 cstart=$(lines c)
 expect_ok c "send $join_room --attach $held_blob a file without AttachFiles"
-expect_event c '^\{"event":"protocol_error",.*"message":"You cannot attach files in this room"' \
-	"$cstart" >/dev/null
-cstart=$(lines c)
+refused_id=$(json_field "$last_result" clientMessageID)
 expect_ok c "send $join_room text still posts"
+[[ "$refused_id" =~ ^[0-9a-f]{32}$ &&
+	"$(json_field "$last_result" clientMessageID)" != "$refused_id" ]] ||
+	fail "expected two sends with their own client message IDs, got '$refused_id'"
+pattern='^\{"event":"protocol_error",.*"message":"You cannot attach files in this room",'
+expect_event c "$pattern\"clientMessageID\":\"$refused_id\"\\}$" "$cstart" >/dev/null
 pattern="\"event\":\"room_chat\".*\"roomID\":$join_room,.*\"content\":\"text still posts\"}"
 expect_event c "$pattern" "$cstart" >/dev/null
 state=$(limits_sql "SELECT state FROM attachments WHERE blob_id = decode('$held_blob', 'hex')")

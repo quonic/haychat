@@ -10,9 +10,10 @@ import "core:time"
 // StorageReadData.missing, ENOENT), the reader is refused with "Attachment not found" (#132) and
 // the row becomes the same Removed tombstone an admin removal leaves
 // (DATABASE_ATTACHMENT_MARK_MISSING_SQL: signed fields and message link kept, an
-// attachment_removals row with no admin and ATTACHMENT_MISSING_REMOVAL_REASON), its readers
-// get ServerAttachmentRemoved, and later downloads are refused at the check without a disk
-// read. Guards keep a mount problem from turning many rows into tombstones at once:
+// attachment_removals row with no admin and ATTACHMENT_MISSING_REMOVAL_REASON) of the kind
+// Missing (protocol 42), its readers get ServerAttachmentRemoved, and later downloads are
+// refused at the check, saying the file is no longer on the server, without a disk read. Guards
+// keep a mount problem from turning many rows into tombstones at once:
 //
 // - The storage worker marks a missing read blobDirectoryIntact only when blobs/ is a readable
 //   directory with entries and the blob's shard directory exists. Otherwise the router marks
@@ -149,6 +150,6 @@ MainRouterState_attachmentMarkMissingResult :: proc(
 		removal.ownerUserId,
 		ATTACHMENT_MISSING_REMOVAL_REASON,
 	)
-	MainRouterState_attachmentCancelDownloads(pm, state, blobId, common.ATTACHMENT_REMOVED_MESSAGE)
+	MainRouterState_attachmentCancelDownloads(pm, state, blobId, removal.kind)
 	MainRouterState_attachmentSendRemoved(pm, state, blobId, removal)
 }

@@ -277,6 +277,31 @@ attachmentRefuse :: proc(
 	)
 }
 
+// Refuses a download of a Removed blob, or ends one, with why the file is gone (protocol 42):
+// the kind for clients, and the same text their card shows for it.
+attachmentRefuseRemoved :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	sessionID: common.SessionID,
+	blobId: common.AttachmentBlobID,
+	kind: common.AttachmentRemovalKind,
+) {
+	attachmentSend(
+		pm,
+		state,
+		peerID,
+		sessionID,
+		.ServerAttachmentRefused,
+		common.ServerAttachmentRefusedPayload {
+			blobId = blobId,
+			message = common.attachmentRemovedMessage(kind),
+			removed = true,
+			removalKind = kind,
+		},
+	)
+}
+
 attachmentSend :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -1112,13 +1137,21 @@ MainRouterState_handleAttachmentResult :: proc(
 	case .Progress, .DeleteNew:
 	case .DownloadCheck:
 		attachmentCountDown(&attachments.pendingDownloads, sessionID)
+		if result.outcome == .Removed {
+			// A reader of a removed file hears why (protocols 28 and 42).
+			attachmentRefuseRemoved(pm, state, peerID, sessionID, blobId, result.removalKind)
+			return
+		}
 		if result.outcome != .Applied {
-			// A reader of a file an admin removed hears why (protocol 28).
-			message := common.ATTACHMENT_NOT_FOUND_MESSAGE
-			if result.outcome == .Removed {
-				message = common.ATTACHMENT_REMOVED_MESSAGE
-			}
-			attachmentRefuse(pm, state, peerID, sessionID, 0, blobId, message)
+			attachmentRefuse(
+				pm,
+				state,
+				peerID,
+				sessionID,
+				0,
+				blobId,
+				common.ATTACHMENT_NOT_FOUND_MESSAGE,
+			)
 			return
 		}
 		if request.attachmentOffset > result.size {
@@ -1386,7 +1419,8 @@ attachmentRefusalMessage :: proc(outcome: common.DatabaseAttachmentOutcome) -> s
 	case .NotAdmin:
 		return "Admin permission required"
 	case .Removed:
-		return common.ATTACHMENT_REMOVED_MESSAGE
+		// Only a download check answers it, with its own refusal (attachmentRefuseRemoved).
+		return common.ATTACHMENT_REMOVED_OTHER_MESSAGE
 	}
 	return common.ATTACHMENT_INVALID_REQUEST_MESSAGE
 }
