@@ -16,6 +16,8 @@ package client
 //   and on the real one for doing it, so what is shown is what is done.
 // - A key that is missing in the file leaves its setting as it is, and nothing is ever cleared:
 //   people muted here and not in the file stay muted.
+// - Names in a line for the user are quoted (common.quoteName), also this profile's own, which may
+//   come from an earlier file; a new server's name, which could say anything, ends its line.
 
 import "../common"
 import "core:encoding/json"
@@ -24,12 +26,15 @@ import "core:math"
 import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
+import "ui"
 
 SETTINGS_FILE_FORMAT :: "haychat-settings"
 SETTINGS_FILE_VERSION :: 1
-// Room for some fifty servers with the most people each may have a volume for.
+// Room for some forty servers with the most people each may have a volume for.
 SETTINGS_FILE_MAX_BYTES :: 1024 * 1024
-SETTINGS_FILE_SERVERS_MAX :: 1024
+SETTINGS_FILE_SERVERS_MAX :: 64
+// Of what a refused file has in the place of an address or a name, so much is shown.
+SETTINGS_FILE_REFUSED_TEXT_MAX_BYTES :: 300
 
 // The file. An empty text, and an unset number, is a key that is not there.
 SettingsFile :: struct {
@@ -91,6 +96,9 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	"video_camera_device",
 	// Which installed HayChat opens haychat:// links on this computer.
 	"register_url_handler",
+	// Protects the user: a file must not switch it off, and one that switched it off here would
+	// say so only among many other lines.
+	"remove_photo_details",
 	// Means something in this profile only.
 	"servers.id",
 	// Made from the key.
@@ -226,7 +234,7 @@ settingsFileExport :: proc(config: Config, profileDir, path: string) -> (problem
 	// No import would take it either.
 	if what, ok := settingsFileCheck(file); !ok {
 		return fmt.tprintf(
-			"HayChat does not accept %s, so nothing was exported. Correct it in the settings " +
+			"A settings file cannot hold %s, so nothing was exported. Change it in the settings " +
 			"first.",
 			what,
 		)
@@ -508,7 +516,7 @@ settingsFileCheck :: proc(file: SettingsFile) -> (what: string, ok: bool) {
 	switch {
 	case len(file.voice_mode) > 0 && voiceModeConfigValue(valid.mode) != file.voice_mode:
 		return "voice_mode", false
-	case valid.pttKey != wanted.pttKey:
+	case valid.pttKey != wanted.pttKey || common.nameHasHiddenCharacters(wanted.pttKey):
 		return "voice_ptt_key", false
 	case valid.vadThresholdDB != wanted.vadThresholdDB:
 		return "voice_vad_threshold_db", false
@@ -540,9 +548,21 @@ settingsFileCheck :: proc(file: SettingsFile) -> (what: string, ok: bool) {
 }
 
 @(private = "file")
+SETTINGS_FILE_UNCLEAR_NAME :: " (it has a space at an end, or characters that do not show)"
+
+// Whether a name shows what it is. An empty one is a key that is not there.
+@(private = "file")
+settingsFileNameIsClear :: proc(name: string) -> bool {
+	return strings.trim_space(name) == name && !common.nameHasHiddenCharacters(name)
+}
+
+@(private = "file")
 settingsFileCheckServers :: proc(file: SettingsFile) -> (what: string, ok: bool) {
 	if len(file.servers) > SETTINGS_FILE_SERVERS_MAX {
 		return fmt.tprintf("more than %d servers", SETTINGS_FILE_SERVERS_MAX), false
+	}
+	if !settingsFileNameIsClear(file.display_name) {
+		return "your display name" + SETTINGS_FILE_UNCLEAR_NAME, false
 	}
 	names := KeyBackupContents {
 		displayName = file.display_name,
@@ -561,6 +581,10 @@ settingsFileCheckServers :: proc(file: SettingsFile) -> (what: string, ok: bool)
 		)
 	}
 	if what, ok = keyBackupCheckNames(&names); !ok {
+		if len(what) > SETTINGS_FILE_REFUSED_TEXT_MAX_BYTES {
+			cut := ui.textCut(what, SETTINGS_FILE_REFUSED_TEXT_MAX_BYTES)
+			what = fmt.tprintf("%s…", cut)
+		}
 		return
 	}
 
@@ -576,6 +600,12 @@ settingsFileCheckServers :: proc(file: SettingsFile) -> (what: string, ok: bool)
 		); len(problem) > 0 {
 			reason := strings.trim_right(problem, ".")
 			return fmt.tprintf("the names of the server %s (%s)", called, reason), false
+		}
+		for name in ([]string{server.display_name, server.name, server.short_name}) {
+			if !settingsFileNameIsClear(name) {
+				unclear :: "a name of the server %s" + SETTINGS_FILE_UNCLEAR_NAME
+				return fmt.tprintf(unclear, called), false
+			}
 		}
 		if len(server.pinned_server_public_key) > 0 {
 			if _, valid := common.identityPublicKeyFromHex(server.pinned_server_public_key);
@@ -650,19 +680,22 @@ noteNumber :: proc(summary: ^SettingsFileSummary, what: string, next, now: int, 
 
 // Puts file, which settingsFileParse has checked, into config, and says what that changes. With
 // a problem (temp-allocated) config must be thrown away, so it is always tried on a copy first.
+// state, which may be nil, knows the names of the people on the servers.
 settingsFileApply :: proc(
 	config: ^Config,
 	file: SettingsFile,
 	unknown: int,
 	options: SettingsFileOptions,
+	state: ^State = nil,
 ) -> (
 	summary: SettingsFileSummary,
 	problem: string,
 ) {
 	settingsFileApplyPreferences(config, file, &summary)
 	if len(file.display_name) > 0 && file.display_name != config.display_name {
-		now := len(config.display_name) > 0 ? config.display_name : "none"
-		noteChange(&summary, .Names, "Your name", file.display_name, now)
+		next := common.quoteName(file.display_name)
+		now := len(config.display_name) > 0 ? common.quoteName(config.display_name) : "none"
+		noteChange(&summary, .Names, "Your name", next, now)
 		if .TakeNames in options {
 			delete(config.display_name)
 			config.display_name = strings.clone(file.display_name)
@@ -674,7 +707,7 @@ settingsFileApply :: proc(
 		switch {
 		case match.server >= 0:
 			server := &config.servers[match.server]
-			problem = settingsFileApplyServer(server, &entry, options, &summary)
+			problem = settingsFileApplyServer(server, &entry, options, state, &summary)
 			if len(problem) > 0 {
 				SettingsFileSummary_deinit(&summary)
 				return
@@ -708,7 +741,8 @@ settingsFileApplyPreferences :: proc(
 		noteChange(summary, .Changes, "Voice mode", names[voice.mode], names[now.mode])
 	}
 	if voice.pttKey != now.pttKey {
-		noteChange(summary, .Changes, "Push-to-talk key", voice.pttKey, now.pttKey)
+		next, before := common.quoteName(voice.pttKey), common.quoteName(now.pttKey)
+		noteChange(summary, .Changes, "Push-to-talk key", next, before)
 	}
 	noteSwitch(summary, "Push-to-talk in other windows", voice.pttGlobal, now.pttGlobal)
 	if voice.vadThresholdDB != now.vadThresholdDB {
@@ -716,8 +750,9 @@ settingsFileApplyPreferences :: proc(
 			summary,
 			.Changes,
 			"Voice activity threshold",
-			fmt.tprintf("%.0f dBFS", voice.vadThresholdDB),
-			fmt.tprintf("%.0f dBFS", now.vadThresholdDB),
+			// As Settings → Voice shows it.
+			fmt.tprintf("%d dBFS", int(voice.vadThresholdDB)),
+			fmt.tprintf("%d dBFS", int(now.vadThresholdDB)),
 		)
 	}
 	if voice.inputGain != now.inputGain {
@@ -846,20 +881,27 @@ settingsFileMatch :: proc(config: Config, file: SettingsFile) -> (matches: []Set
 	return
 }
 
-// "Home (chat.example.com)", or the address alone while that is the label. Temp-allocated.
+// `"Home" (chat.example.com)`, or the address alone while that is the label. Temp-allocated.
 @(private = "file")
 settingsFileServerText :: proc(server: Server) -> string {
 	address := keyBackupServerAddress({host = server.host, port = server.port})
 	if server.name == address || len(server.name) == 0 {
 		return address
 	}
-	return fmt.tprintf("%s (%s)", server.name, address)
+	return fmt.tprintf("%s (%s)", common.quoteName(server.name), address)
 }
 
-// "2 people", temp-allocated.
+// `"bob"`, or "user 7" when state does not know the account, because the server was not
+// connected since the client started. Temp-allocated.
 @(private = "file")
-settingsFilePeople :: proc(count: int) -> string {
-	return count == 1 ? "1 person" : fmt.tprintf("%d people", count)
+settingsFilePerson :: proc(state: ^State, serverID, userID: int) -> string {
+	if state != nil {
+		user, _ := State_directoryUser(state, serverID, userID)
+		if len(user.nickname) > 0 {
+			return common.quoteName(user.nickname)
+		}
+	}
+	return fmt.tprintf("user %d", userID)
 }
 
 // Sets a label, or a name on one server, unless the file has none.
@@ -876,6 +918,7 @@ settingsFileApplyServer :: proc(
 	server: ^Server,
 	entry: ^SettingsFileServer,
 	options: SettingsFileOptions,
+	state: ^State,
 	summary: ^SettingsFileSummary,
 ) -> (
 	problem: string,
@@ -888,7 +931,8 @@ settingsFileApplyServer :: proc(
 	}
 	if len(entry.name) > 0 && entry.name != server.name {
 		what := fmt.tprintf("%s: label", called)
-		noteChange(summary, .Changes, what, entry.name, server.name)
+		next, now := common.quoteName(entry.name), common.quoteName(server.name)
+		noteChange(summary, .Changes, what, next, now)
 	}
 	automatic := server.short_name == getShortServerName(server.name, context.temp_allocator)
 	settingsFileSetText(&server.name, entry.name)
@@ -898,25 +942,41 @@ settingsFileApplyServer :: proc(
 		short = getShortServerName(server.name, context.temp_allocator)
 	} else if len(short) > 0 && short != server.short_name {
 		what := fmt.tprintf("%s: short label", called)
-		noteChange(summary, .Changes, what, short, server.short_name)
+		next, now := common.quoteName(short), common.quoteName(server.short_name)
+		noteChange(summary, .Changes, what, next, now)
 	}
 	settingsFileSetText(&server.short_name, short)
 	if len(entry.display_name) > 0 && entry.display_name != server.display_name {
-		now := len(server.display_name) > 0 ? server.display_name : "the same as everywhere"
+		next, now := common.quoteName(entry.display_name), "the same as everywhere"
+		if len(server.display_name) > 0 {
+			now = common.quoteName(server.display_name)
+		}
 		what := fmt.tprintf("Your name on %s", called)
-		noteChange(summary, .Names, what, entry.display_name, now)
+		noteChange(summary, .Names, what, next, now)
 		if .TakeNames in options {
 			settingsFileSetText(&server.display_name, entry.display_name)
 		}
 	}
 
-	muted, unmuted, volumes := 0, 0, 0
+	Change :: enum {
+		Mutes,
+		Unmutes,
+		Volume,
+	}
+	people: [Change][dynamic]string
+	for &list in people {
+		list.allocator = context.temp_allocator
+	}
 	for user in entry.user_voice {
 		volumeNow, mutedNow := Server_userVoice(server^, user.user_id)
 		volume, mute := user.volume.? or_else volumeNow, user.muted.? or_else mutedNow
-		muted += int(mute && !mutedNow)
-		unmuted += int(!mute && mutedNow)
-		volumes += int(volume != volumeNow)
+		person := settingsFilePerson(state, server.id, user.user_id)
+		if mute != mutedNow {
+			append(&people[mute ? .Mutes : .Unmutes], person)
+		}
+		if volume != volumeNow {
+			append(&people[.Volume], person)
+		}
 		if !Server_setUserVoice(server, user.user_id, volume, mute) {
 			return fmt.tprintf(
 				"This settings file cannot be imported: on %s, more than %d people would have a " +
@@ -926,21 +986,23 @@ settingsFileApplyServer :: proc(
 			)
 		}
 	}
-	if muted > 0 {
-		note(summary, .Changes, fmt.tprintf("%s: mutes %s", called, settingsFilePeople(muted)))
+	does := [Change]string {
+		.Mutes   = "mutes",
+		.Unmutes = "unmutes",
+		.Volume  = "changes the volume of",
 	}
-	if unmuted > 0 {
-		note(summary, .Changes, fmt.tprintf("%s: unmutes %s", called, settingsFilePeople(unmuted)))
-	}
-	if volumes > 0 {
-		people := settingsFilePeople(volumes)
-		note(summary, .Changes, fmt.tprintf("%s: changes the volume of %s", called, people))
+	for list, change in people {
+		if len(list) > 0 {
+			names := strings.join(list[:], ", ", context.temp_allocator)
+			note(summary, .Changes, fmt.tprintf("%s: %s %s", called, does[change], names))
+		}
 	}
 	return ""
 }
 
 // The line of a server that would be new has its address first and spelled out, as HayChat would
-// connect to it, and the key it would be pinned to: whoever made the file chose all of it.
+// connect to it, and the key it would be pinned to: whoever made the file chose all of it. The
+// name is last, so that whatever it says comes after what HayChat says.
 @(private = "file")
 settingsFileAddServer :: proc(
 	config: ^Config,
@@ -952,21 +1014,26 @@ settingsFileAddServer :: proc(
 		host = entry.host,
 		port = i32(entry.port),
 	}
-	line := settingsFileServerText(server)
-	if len(entry.name) > 0 {
-		line = fmt.tprintf("%s, named \"%s\"", line, entry.name)
-	}
+	address := settingsFileServerText(server)
+	line := fmt.tprintf("%s, no key: HayChat trusts the first one it sees", address)
 	fingerprint := ""
 	key, pinned := common.identityPublicKeyFromHex(entry.pinned_server_public_key)
 	if pinned {
 		fingerprint = common.fingerprintToHex(common.fingerprintIdentityPublicKey(key))
-		line = fmt.tprintf("%s, key fingerprint %s", line, fingerprint)
+		line = fmt.tprintf("%s, key fingerprint %s", address, fingerprint)
 	}
 	defer delete(fingerprint)
+	if count := len(entry.user_voice); count > 0 {
+		people := count == 1 ? "1 person" : fmt.tprintf("%d people", count)
+		line = fmt.tprintf("%s, with the volume or mute of %s", line, people)
+	}
+	if len(entry.name) > 0 {
+		line = fmt.tprintf("%s, named %s", line, common.quoteName(entry.name))
+	}
 	note(summary, .NewServers, line)
 	if len(entry.display_name) > 0 {
-		address := settingsFileServerText(server)
-		note(summary, .Names, fmt.tprintf("Your name on %s: %s", address, entry.display_name))
+		name := common.quoteName(entry.display_name)
+		note(summary, .Names, fmt.tprintf("Your name on %s: %s", address, name))
 	}
 	if .AddServers not_in options {
 		return
@@ -991,7 +1058,10 @@ settingsFileAddServer :: proc(
 		server.display_name = strings.clone(entry.display_name)
 	}
 	if pinned {
-		Server_setPins(&server, entry.pinned_server_public_key, fingerprint)
+		// Written as HayChat writes it, whatever the letters' case in the file.
+		publicKey := common.identityPublicKeyToHex(key)
+		defer delete(publicKey)
+		Server_setPins(&server, publicKey, fingerprint)
 	}
 	for user in entry.user_voice {
 		// At most SERVER_USER_VOICE_MAX_ENTRIES of them, so there is room.

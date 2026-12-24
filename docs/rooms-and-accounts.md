@@ -38,8 +38,9 @@ already in use. The old name is then free for anyone.
 - While an admin has locked the account's name (see below), sign-in keeps the locked name
   whatever the client asks for.
 
-A display name can only change through the client's own key or an admin's rename; there is no
-way to move an account to another device or key.
+A display name can only change through the client's own key or an admin's rename. The key is the
+account: a [key backup](user-guide.md#backing-up-your-keys) (#84) brings it to another computer,
+where it is the same account with the same name. An account cannot be given another key.
 
 ## Rooms
 

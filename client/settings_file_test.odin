@@ -2,13 +2,18 @@
 package client
 
 import "../common"
+import "core:encoding/json"
 import "core:fmt"
 import "core:math/rand"
 import "core:os"
 import "core:reflect"
 import "core:slice"
 import "core:strings"
+import "core:sync"
+import "core:sys/posix"
 import "core:testing"
+import "core:thread"
+import "core:time"
 
 // Settings files (#68, settings_file.odin, settings_file_state.odin). No state here starts the
 // network, and only testSettingsImportIsOneWrite saves a config.json, in a temporary profile.
@@ -52,6 +57,7 @@ testFullConfig :: proc() -> (config: Config) {
 	config.video_screen_resolution = strings.clone("native")
 	config.video_screen_fps = 30
 	config.register_url_handler = false
+	config.remove_photo_details = false
 	config.video_camera_device = strings.clone("Alice's camera")
 	config.video_camera_resolution = strings.clone("360p")
 	config.video_camera_fps = 15
@@ -281,9 +287,9 @@ testSettingsFileLeavesTheRest :: proc(t: ^testing.T) {
 	defer SettingsFileSummary_deinit(&summary)
 	expected := []string {
 		"Input gain: 200% (now 135%)",
-		"Home (home.example): mutes 1 person",
-		"Home (home.example): unmutes 1 person",
-		"Home (home.example): changes the volume of 1 person",
+		`"Home" (home.example): mutes user 20`,
+		`"Home" (home.example): unmutes user 8`,
+		`"Home" (home.example): changes the volume of user 7`,
 	}
 	testing.expectf(
 		t,
@@ -349,6 +355,7 @@ testSettingsFileRefusals :: proc(t: ^testing.T) {
 		{`, "voice_mode": "shout"}`, "voice_mode", false},
 		{`, "voice_mode": true}`, "voice_mode", false},
 		{`, "voice_ptt_key": "F\n5"}`, "voice_ptt_key", false},
+		{`, "voice_ptt_key": "F\u202e5"}`, "voice_ptt_key", false},
 		{`, "voice_ptt_global": 1}`, "voice_ptt_global", false},
 		{`, "voice_vad_threshold_db": 1}`, "voice_vad_threshold_db", false},
 		{`, "voice_input_gain": 4.1}`, "voice_input_gain", false},
@@ -409,6 +416,19 @@ testSettingsFileCountsAreBounded :: proc(t: ^testing.T) {
 		_, _, problem := settingsFileParse(transmute([]u8)text)
 		return problem
 	}
+	// Deeper than any file of ours, which the parser must refuse and not follow.
+	deep := strings.repeat("[", 200_000, context.temp_allocator)
+	nested := fmt.tprintf(`%s, "theme": %s`, testHeader, deep)
+	testing.expect_value(t, parse(nested), SETTINGS_FILE_NOT_ONE_MESSAGE)
+	closed := strings.concatenate(
+		{nested, strings.repeat("]", 200_000, context.temp_allocator), "}"},
+		context.temp_allocator,
+	)
+	testing.expect_value(t, parse(closed), SETTINGS_FILE_NOT_ONE_MESSAGE)
+	host := strings.repeat("a", 500_000, context.temp_allocator)
+	long := parse(fmt.tprintf(`%s, "servers": [{{"host": "%s", "port": 1}}]}}`, testHeader, host))
+	testing.expectf(t, len(long) > 0 && len(long) < 500, "expected a short reason: %d", len(long))
+
 	servers :: `%s, "servers": [%s]}}`
 	entry :: `{"host": "a.example", "port": `
 	most := list(entry, SETTINGS_FILE_SERVERS_MAX)
@@ -473,6 +493,35 @@ testSettingsFileOnDisk :: proc(t: ^testing.T) {
 	_, problem = settingsFileRead(path)
 	testing.expect_value(t, problem, SETTINGS_FILE_TOO_LARGE_MESSAGE)
 
+	when ODIN_OS == .Linux {
+		// Opening a pipe waits for somebody to write to it, for ever if nobody does.
+		Reader :: struct {
+			path:    string,
+			problem: string,
+			done:    sync.Sema,
+		}
+		reader := Reader {
+			path = configTestJoinPath({dir, "pipe.json"}),
+		}
+		pipe := strings.clone_to_cstring(reader.path, context.temp_allocator)
+		assert(posix.mkfifo(pipe, {.IRUSR, .IWUSR}) == .OK, "expected a pipe")
+		read :: proc(reader: ^Reader) {
+			_, reader.problem = settingsFileRead(reader.path)
+			sync.sema_post(&reader.done)
+		}
+		worker := thread.create_and_start_with_poly_data(&reader, read)
+		refusedInTime := sync.sema_wait_with_timeout(&reader.done, 5 * time.Second)
+		if !refusedInTime {
+			// Opened for both, which does not wait, it lets the reader go.
+			release, _ := os.open(reader.path, os.O_RDWR)
+			thread.join(worker)
+			os.close(release)
+		}
+		thread.destroy(worker)
+		testing.expect(t, refusedInTime, "expected a pipe refused without opening it")
+		testing.expect_value(t, reader.problem, keyBackupErrorText(.ReadFailed))
+	}
+
 	delete(config.servers[1].short_name)
 	config.servers[1].short_name = strings.clone("WORK")
 	other := configTestJoinPath({dir, "other.json"})
@@ -496,7 +545,7 @@ testSettingsFileServerMatching :: proc(t: ^testing.T) {
 	same, moved :: "a.example", "b.example"
 	cases := []Case {
 		{"equal keys", "one", "one", same, true, false, ""},
-		{"equal keys, moved", "one", "one", moved, true, false, "the file has it at b.example"},
+		{"equal keys, moved", "one", "one", moved, true, false, "the file has it at b.example:9"},
 		{"different keys", "one", "two", same, false, false, "another key"},
 		{"different keys and addresses", "one", "two", moved, false, true, ""},
 		{"no keys", "", "", same, true, false, ""},
@@ -510,13 +559,18 @@ testSettingsFileServerMatching :: proc(t: ^testing.T) {
 		if len(entry.profileKey) > 0 {
 			testPin(&config.servers[0], entry.profileKey)
 		}
-		pinned := strings.clone(config.servers[0].pinned_server_public_key, context.temp_allocator)
+		here := config.servers[0]
+		pinned := strings.clone(here.pinned_server_public_key, context.temp_allocator)
+		fingerprint := strings.clone(here.pinned_server_fingerprint, context.temp_allocator)
+		// A key is its bytes, not its letters.
+		fileKey := len(entry.fileKey) > 0 ? testServerKeyHex(entry.fileKey) : ""
 		text := fmt.tprintf(
-			`%s, "servers": [{{"host": "%s", "port": 7, "pinned_server_public_key": "%s", ` +
+			`%s, "servers": [{{"host": "%s", "port": %d, "pinned_server_public_key": "%s", ` +
 			`"user_voice": [{{"user_id": 6, "muted": true}}]}}]}}`,
 			testHeader,
 			entry.fileHost,
-			len(entry.fileKey) > 0 ? testServerKeyHex(entry.fileKey) : "",
+			entry.fileHost == same ? 7 : 9,
+			strings.to_upper(fileKey, context.temp_allocator),
 		)
 		summary := testApply(&config, text, {.AddServers})
 		defer SettingsFileSummary_deinit(&summary)
@@ -540,7 +594,12 @@ testSettingsFileServerMatching :: proc(t: ^testing.T) {
 		}
 		// Whatever the file says, the server that was here keeps its address and key.
 		testing.expect_value(t, config.servers[0].host, same)
+		testing.expect_value(t, config.servers[0].port, 7)
 		testing.expect_value(t, config.servers[0].pinned_server_public_key, pinned)
+		testing.expect_value(t, config.servers[0].pinned_server_fingerprint, fingerprint)
+		if entry.added {
+			testing.expect_value(t, config.servers[1].pinned_server_public_key, fileKey)
+		}
 	}
 }
 
@@ -576,6 +635,13 @@ testSettingsFileMatchesEachServerOnce :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(summary[.NewServers]), 1)
 	line := summary[.NewServers][0]
 	testing.expectf(t, strings.has_prefix(line, "d.example:7, key fingerprint "), "got %q", line)
+
+	// Such a profile exports, and its own file changes nothing in it.
+	again := testApply(&config, testText(config))
+	defer SettingsFileSummary_deinit(&again)
+	for lines in again {
+		testing.expectf(t, len(lines) == 0, "expected no difference, got %v", lines)
+	}
 }
 
 // An address that is made to look like another one is spelled out where it is asked about.
@@ -586,7 +652,128 @@ testSettingsFileSpellsOutAddresses :: proc(t: ^testing.T) {
 	text := testHeader + `, "servers": [{"host": "ch\u0430t.example", "port": 12345, "name": "x"}]}`
 	summary := testApply(&config, text)
 	defer SettingsFileSummary_deinit(&summary)
-	testing.expect_value(t, summary[.NewServers][0], `ch\xd0\xb0t.example, named "x"`)
+	line := `ch\xd0\xb0t.example, no key: HayChat trusts the first one it sees, named "x"`
+	testing.expect_value(t, summary[.NewServers][0], line)
+}
+
+// What a file calls a server cannot pass as something HayChat says: it ends the line, in quotes
+// that it cannot close. People are counted for a server nobody has seen yet.
+@(test)
+testSettingsFileQuotesNames :: proc(t: ^testing.T) {
+	config := testOtherConfig({Server{id = 1, name = `My "Home"`, host = "a.example", port = 7}})
+	defer Config_deinit(&config)
+	text :=
+		testHeader +
+		`, "display_name": "x\" (now \"y", "voice_vad_threshold_db": -0.4, "servers": [` +
+		`{"host": "b.example", "port": 7, "name": "Home\", key fingerprint AAAA BBBB", ` +
+		`"user_voice": [{"user_id": 1, "muted": true}, {"user_id": 2, "volume": 0.5}]}, ` +
+		`{"host": "a.example", "port": 7, "name": "Office\\", "display_name": "Bobby"}]}`
+	summary := testApply(&config, text)
+	defer SettingsFileSummary_deinit(&summary)
+	expected := [SettingsFileSection][]string {
+		.Changes    = {
+			"Voice activity threshold: 0 dBFS (now -45 dBFS)",
+			`"My \"Home\"" (a.example:7): label: "Office\\" (now "My \"Home\"")`,
+		},
+		.Names      = {
+			`Your name: "x\" (now \"y" (now "Bob")`,
+			`Your name on "My \"Home\"" (a.example:7): "Bobby" (now the same as everywhere)`,
+		},
+		.NewServers = {
+			"b.example:7, no key: HayChat trusts the first one it sees, with the volume or mute " +
+			`of 2 people, named "Home\", key fingerprint AAAA BBBB"`,
+		},
+		.Skipped    = {},
+	}
+	for lines, section in expected {
+		same := slice.equal(summary[section][:], lines)
+		testing.expectf(t, same, "%v: expected %v, got %v", section, lines, summary[section])
+	}
+}
+
+// Names that do not show what they are refuse the file, wherever they stand, and are not written.
+@(test)
+testSettingsFileRefusesUnclearNames :: proc(t: ^testing.T) {
+	server :: `%s, "servers": [{{"host": "a.example", "port": 1, "%s": "%s"}}]}}`
+	names := []string {
+		" Al",
+		"Al ",
+		"   ",
+		`A\u202ec`,
+		`A\u200bc`,
+		`A\u200ec`,
+		`A\u2066c`,
+		`A\ufeffc`,
+		`Ac\u3000`,
+	}
+	for name in names {
+		texts := []string {
+			fmt.tprintf(`%s, "display_name": "%s"}}`, testHeader, name),
+			fmt.tprintf(server, testHeader, "display_name", name),
+			fmt.tprintf(server, testHeader, "name", name),
+			fmt.tprintf(server, testHeader, "short_name", name),
+		}
+		for text in texts {
+			_, _, problem := settingsFileParse(transmute([]u8)text)
+			testing.expectf(t, strings.contains(problem, "name"), "%s: got %q", text, problem)
+		}
+	}
+	config := testOtherConfig({Server{id = 1, name = "A\u202eB", host = "a.example", port = 7}})
+	defer Config_deinit(&config)
+	problem := settingsFileExport(config, "", "/dev/null/nowhere")
+	testing.expectf(t, strings.contains(problem, "a name of the server a.example:7"), problem)
+}
+
+// A name on one server is taken with its box only, as the one for all servers is, for a server
+// in the profile and for a new one.
+@(test)
+testSettingsFileServerNamesNeedTheirBox :: proc(t: ^testing.T) {
+	text :=
+		testHeader +
+		`, "servers": [{"host": "a.example", "port": 7, "display_name": "Bobby"}, ` +
+		`{"host": "b.example", "port": 7, "display_name": "Robert"}]}`
+	for options in ([]SettingsFileOptions{{.AddServers}, {.AddServers, .TakeNames}}) {
+		config := testOtherConfig({Server{id = 1, name = "A", host = "a.example", port = 7}})
+		defer Config_deinit(&config)
+		summary := testApply(&config, text, options)
+		defer SettingsFileSummary_deinit(&summary)
+		testing.expect_value(t, len(summary[.Names]), 2)
+		testing.expect_value(t, len(config.servers), 2)
+		taken := .TakeNames in options
+		testing.expect_value(t, config.servers[0].display_name, taken ? "Bobby" : "")
+		testing.expect_value(t, config.servers[1].display_name, taken ? "Robert" : "")
+	}
+}
+
+// People are named as the server's user list has them, once it is there.
+@(test)
+testSettingsFileNamesPeople :: proc(t: ^testing.T) {
+	config := testOtherConfig({Server{id = 4, name = "A", host = "a.example", port = 7}})
+	defer Config_deinit(&config)
+	assert(Server_setUserVoice(&config.servers[0], 5, 1, true), "expected a mute")
+	state := State_initFromConfig(config)
+	defer State_deinit(&state)
+	users := make([dynamic]common.UserSummary)
+	append(
+		&users,
+		common.UserSummary{id = 5, nickname = strings.clone(`eve", "bob`)},
+		common.UserSummary{id = 6, nickname = strings.clone("a\u202eb")},
+	)
+	State_receiveUserList(&state, 4, &users)
+	text :=
+		testHeader +
+		`, "servers": [{"host": "a.example", "port": 7, "user_voice": [` +
+		`{"user_id": 5, "muted": false}, {"user_id": 6, "muted": true}, ` +
+		`{"user_id": 7, "muted": true}]}]}`
+	summary, problem := State_importSettings(&state, transmute([]u8)text, {})
+	defer SettingsFileSummary_deinit(&summary)
+	testing.expect_value(t, problem, "")
+	expected := []string {
+		`"A" (a.example:7): mutes "a\u202eb", user 7`,
+		`"A" (a.example:7): unmutes "eve\", \"bob"`,
+	}
+	same := slice.equal(summary[.Changes][:], expected)
+	testing.expectf(t, same, "expected %v, got %v", expected, summary[.Changes])
 }
 
 // ── Damaged files ────────────────────────────────────────────────
@@ -769,20 +956,90 @@ testSettingsImportIsOneWrite :: proc(t: ^testing.T) {
 	state.persistConfig = true
 	defer state.persistConfig = false
 
+	expectUnchanged :: proc(t: ^testing.T, state: ^State, text: string, before: string) {
+		summary, problem := State_importSettings(state, transmute([]u8)text, ~{})
+		testing.expectf(t, strings.contains(problem, "Nothing was changed"), "got %q", problem)
+		testing.expect_value(t, len(summary[.Changes]), 0)
+		testing.expect_value(t, testText(state.config), before)
+	}
+	before := testText(bob)
 	home := XDG_CONFIG_HOME
 	XDG_CONFIG_HOME = "/dev/null/nowhere"
-	summary, problem := State_importSettings(&state, transmute([]u8)text, ~{})
+	expectUnchanged(t, &state, text, before)
 	XDG_CONFIG_HOME = home
-	testing.expect(t, strings.contains(problem, "Nothing was changed"), problem)
-	testing.expect_value(t, len(summary[.Changes]), 0)
-	testing.expect_value(t, testText(state.config), testText(bob))
+	// The file is there, and a write of the new one fails at each of its steps.
+	State_saveConfig(&state)
+	path := getConfigPath()
+	defer delete(path)
+	onDisk := string(keyBackupTestReadFile(path))
+	defer fileWriteTestHook = nil
+	for step in ([]FileWriteStep{.Create, .Mode, .Write, .Flush, .Rename}) {
+		failingImportStep = step
+		fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+			return step == failingImportStep && strings.has_suffix(path, "config.json")
+		}
+		expectUnchanged(t, &state, text, before)
+		fileWriteTestHook = nil
+		testing.expect_value(t, string(keyBackupTestReadFile(path)), onDisk)
+	}
 
-	summary, problem = State_importSettings(&state, transmute([]u8)text, ~{})
+	summary, problem := State_importSettings(&state, transmute([]u8)text, ~{})
 	SettingsFileSummary_deinit(&summary)
 	testing.expect_value(t, problem, "")
-	saved := loadConfig()
+	saved, err := loadConfig()
 	defer Config_deinit(&saved)
+	testing.expect_value(t, err.kind, ConfigErrorKind.None)
 	testing.expect_value(t, testText(saved), text)
 	testing.expect_value(t, testText(state.config), text)
 	testing.expect_value(t, saved.private_key, bob.private_key)
+}
+
+@(private = "file", thread_local)
+failingImportStep: FileWriteStep
+
+// What an import saves is the whole config with the change in it: every key a settings file never
+// has is as it was, in config.json too.
+@(test)
+testSettingsImportKeepsTheRest :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	dir := configTestCreateTempDir("haychat_settings_rest")
+	defer configTestRemovePathIfExists(dir)
+	profile := keyBackupTestJoin(dir, "profile")
+	assert(os.make_directory(profile) == nil, "expected the profile")
+	snapshot := keyBackupTestEnterProfile(profile)
+	defer keyBackupTestLeaveProfile(profile, snapshot)
+	initConfigHome()
+	alice := testFullConfig()
+	defer Config_deinit(&alice)
+	state := State_initFromConfig(alice)
+	defer State_deinit(&state)
+	state.persistConfig = true
+	defer state.persistConfig = false
+
+	text := testHeader + `, "voice_input_gain": 2}`
+	summary, problem := State_importSettings(&state, transmute([]u8)text, ~{})
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, len(summary[.Changes]), 1)
+	SettingsFileSummary_deinit(&summary)
+
+	alice.voice_input_gain = 2
+	expected, marshalErr := json.marshal(alice, allocator = context.temp_allocator)
+	assert(marshalErr == nil, "expected the config as JSON")
+	keys := make([dynamic]string, context.temp_allocator)
+	testCollectKeys(&keys, Config, "")
+	for key in keys {
+		quoted := fmt.tprintf("\"%s\":", key[strings.last_index_byte(key, '.') + 1:])
+		testing.expectf(t, strings.contains(string(expected), quoted), "no value for %s", key)
+	}
+	path := getConfigPath()
+	defer delete(path)
+	testing.expect(
+		t,
+		string(keyBackupTestReadFile(path)) == string(expected),
+		"expected only the gain changed in config.json",
+	)
+	inMemory, _ := json.marshal(state.config, allocator = context.temp_allocator)
+	testing.expect(t, string(inMemory) == string(expected), "expected only the gain changed")
 }

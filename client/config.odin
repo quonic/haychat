@@ -119,8 +119,8 @@ Server :: struct {
 	pinned_server_public_key:  string,
 	pinned_server_fingerprint: string,
 	// Per-server user settings (server_settings.odin). Kept only in this profile's config: nothing
-	// syncs them, a settings file (#68, settings_file.odin) carries them. display_name is the name used on this server only;
-	// empty means the global display_name (Server_displayName).
+	// syncs them, a settings file (#68, settings_file.odin) carries them. display_name is the name
+	// used on this server only; empty means the global display_name (Server_displayName).
 	display_name:              string `json:"display_name,omitempty"`,
 	// Voice volume and local mute per user of this server. Only entries that differ from the
 	// default (volume 1, not muted) are kept; Config_validateServers drops the rest.

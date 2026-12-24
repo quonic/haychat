@@ -64,18 +64,22 @@ on another computer, or to go back to how it was.
   there**, and it has no passphrase, so do not post it.
 - **What is not in it.** Your account and everything secret: no keys, no contacts you verified, no
   messages. Your microphone, speakers and camera are left out too: their names belong to this
-  computer, and another one has its own.
+  computer, and another one has its own. So is Settings → **Files**: whether photos lose their
+  details stays your choice on each computer, and no file can switch it off.
 - **It is not the key backup.** The [key backup](#backing-up-your-keys) is your account; the
   settings file is how you like HayChat. For a second computer you want both: restore the key
   backup first, which also brings your servers, then import the settings file.
 - **Importing.** Choose the file, or drop it on the General page. HayChat lists every change with
-  the value you have now (and how many people it mutes, unmutes or makes louder or quieter on each
-  server), and changes nothing before you click **Import**; **Cancel** leaves
-  everything as it is. The changes apply at once, also while you are in voice. What the file does
-  not mention stays: people you muted on this computer stay muted.
-- **Servers you do not have** are listed with their address and are added only if you tick **Add
-  these servers and connect to them**. HayChat then trusts the key in the file for that address.
-  So tick it only for a file you made yourself, and look at the addresses first.
+  the value you have now, and changes nothing before you click **Import**; **Cancel** leaves
+  everything as it is. It names the people the file mutes, unmutes or makes louder or quieter; on
+  a server that is not connected it can only say their number there ("user 7"). The changes apply
+  at once, also while you are in voice. What the file does not mention stays: people you muted on
+  this computer stay muted.
+- **Servers you do not have** are listed with their address and key, and are added only if you
+  tick **Add these servers and connect to them**. HayChat then trusts the key in the file for that
+  address, or, when the file has none, the first key it sees there. So tick it only for a file you
+  made yourself, and look at the addresses first. What stands in quotation marks at the end of the
+  line is only what the file calls the server.
 - **Names** are taken only if you tick **Take these names**. A new name renames your account. If
   this computer has an account of its own (no key backup restored), leave the box alone: the
   server gave your name to the other account and would not let this one in under it.
@@ -85,7 +89,9 @@ on another computer, or to go back to how it was.
   leaves the server out and says why; "Connect to it once, then import again" means that this
   computer has not seen the server's key yet.
 - **A file that is damaged**, was edited to a value HayChat does not take, or comes from a newer
-  version is refused as a whole, with the reason, and nothing changes.
+  version is refused as a whole, with the reason, and nothing changes. That includes a name with a
+  space at an end or with characters that do not show. An export refuses such a name too and says
+  which one to change; an emoji joined from several (a family, for example) has them.
 
 ## Connection Status and Reconnecting
 

@@ -1129,7 +1129,7 @@ wait-text "Saved to $settings_export" 5000
 screenshot $screenshot_dir/75b-settings-file.bmp
 attach-file $settings_import
 wait-text "•  Input gain: 150% (now 100%)" 5000
-assert-text "•  192.0.2.68:4000, named \"Elsewhere\""
+assert-text "•  192.0.2.68:4000, no key: HayChat trusts the first one it sees, named \"Elsewhere\""
 screenshot $screenshot_dir/75c-settings-import.bmp
 scroll 700 400 40
 wait 200

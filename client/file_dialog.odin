@@ -277,8 +277,8 @@ fileDialogShowOpen :: proc(
 }
 
 // Opens the native save dialog for file target.index of message target.messageID, or for a key
-// backup or a settings file, starting at suggestedName in the user's Downloads folder. Returns why it could not
-// open (static), or "".
+// backup or a settings file, starting at suggestedName in the user's Downloads folder. Returns
+// why it could not open (static), or "".
 fileDialogShowSave :: proc(
 	queue: ^FileDialogQueue,
 	window: ^SDL.Window,

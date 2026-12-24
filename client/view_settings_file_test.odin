@@ -147,10 +147,10 @@ testSettingsFileView :: proc(t: ^testing.T) {
 		testing.expectf(t, SettingsViewTest_shows(&test, line), "expected %q at the top", line)
 	}
 	SettingsViewTest_reach(&test, "settings-import-names")
-	line := "Your name: Alice (now Tester)"
+	line := `Your name: "Alice" (now "Tester")`
 	testing.expect(t, SettingsViewTest_shows(&test, line), "expected the name")
 	SettingsViewTest_reach(&test, "settings-import-servers")
-	line = `new.example:4000, named "home.example"`
+	line = "new.example:4000, no key: HayChat trusts the first one it sees, named "
 	testing.expect(t, SettingsViewTest_shows(&test, line), "expected the address first")
 	SettingsViewTest_reach(&test, "settings-import-confirm")
 	line = "has no key of it yet"

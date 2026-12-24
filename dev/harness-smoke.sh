@@ -88,7 +88,7 @@ sed -i -e 's/"voice_bitrate": [0-9]*/"voice_bitrate": 32000/' \
 	-e 's/"servers": \[/&{"host": "127.0.0.1", "port": 9},/' "$settings_file"
 expect_ok a settings-import "$settings_file"
 [[ "$last_result" == *'"changes":["Voice bitrate: 32000 bit/s (now '* &&
-	"$last_result" == *'"newServers":["127.0.0.1:9"],"serversAdded":false,'* ]] ||
+	"$last_result" == *'"newServers":["127.0.0.1:9, no key: '*'"serversAdded":false,'* ]] ||
 	fail "the import does not say what it changed: $last_result"
 expect_ok a settings-import "$settings_file" add-servers
 [[ "$last_result" == *'"changes":[],'*'"serversAdded":true,'* ]] ||

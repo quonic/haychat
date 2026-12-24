@@ -812,7 +812,7 @@ SQL finds its text. No client may print its encryption private key or log a mess
 
 ```json
 {"ok":true,"cmd":"settings-export","path":"alice.json","servers":1}
-{"ok":true,"cmd":"settings-import","path":"alice.json","changes":["Voice bitrate: 32000 bit/s (now 24000 bit/s)"],"names":[],"namesTaken":false,"newServers":["new.example"],"serversAdded":false,"skipped":[]}
+{"ok":true,"cmd":"settings-import","path":"alice.json","changes":["Voice bitrate: 32000 bit/s (now 24000 bit/s)"],"names":[],"namesTaken":false,"newServers":["new.example, no key: HayChat trusts the first one it sees"],"serversAdded":false,"skipped":[]}
 {"ok":false,"cmd":"settings-import","error":"This settings file was made by a newer version of HayChat. Update HayChat to import it."}
 ```
 

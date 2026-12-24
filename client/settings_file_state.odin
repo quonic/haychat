@@ -15,7 +15,7 @@ import "core:time"
 import SDL "vendor:sdl3"
 
 SETTINGS_FILE_CHANGED_NOTICE ::
-	"Your settings have changed meanwhile. This is what importing the file does now."
+	"Something has changed meanwhile. This is what importing the file does now."
 
 SettingsFileForm :: struct {
 	// An import waits for the confirmation, about these.
@@ -128,7 +128,7 @@ State_settingsImportPreview :: proc(
 	}
 	config := Config_clone(state.config)
 	defer Config_deinit(&config)
-	return settingsFileApply(&config, file, unknown, {})
+	return settingsFileApply(&config, file, unknown, {}, state)
 }
 
 // Imports data: the config file first, in one write, and only then the running client, as if each
@@ -150,7 +150,7 @@ State_importSettings :: proc(
 	}
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
-	summary, problem = settingsFileApply(&next, file, unknown, options)
+	summary, problem = settingsFileApply(&next, file, unknown, options, state)
 	if len(problem) > 0 {
 		return
 	}
