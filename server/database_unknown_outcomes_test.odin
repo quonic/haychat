@@ -333,6 +333,7 @@ testRoomOutcomesAreForWhoAskedAgainstPostgreSQL :: proc(t: ^testing.T) {
 	Asker :: enum {
 		Author,
 		Leaver,
+		Returner,
 		Banned,
 		Member,
 		Outsider,
@@ -343,6 +344,7 @@ testRoomOutcomesAreForWhoAskedAgainstPostgreSQL :: proc(t: ^testing.T) {
 		FormerGuard,
 		OutsideGuard,
 		OutsideAdmin,
+		LateAdmin,
 	}
 	users: [Asker]int
 	for asker in Asker {
@@ -358,7 +360,7 @@ testRoomOutcomesAreForWhoAskedAgainstPostgreSQL :: proc(t: ^testing.T) {
 					guards,
 				),
 			)
-		case .OutsideAdmin:
+		case .OutsideAdmin, .LateAdmin:
 			databaseAdminTestGrant(conn, users[asker])
 		}
 		#partial switch asker {
@@ -373,7 +375,7 @@ testRoomOutcomesAreForWhoAskedAgainstPostgreSQL :: proc(t: ^testing.T) {
 				"(%d, %d, now() %s interval '1 hour')",
 				room,
 				users[asker],
-				asker == .Late || asker == .LateGuard ? "+" : "-",
+				asker == .Late || asker == .LateGuard || asker == .LateAdmin ? "+" : "-",
 			),
 		)
 	}
@@ -392,6 +394,7 @@ testRoomOutcomesAreForWhoAskedAgainstPostgreSQL :: proc(t: ^testing.T) {
 		{sender = .Author, deleter = .FormerGuard},
 		{sender = .Leaver},
 		{sender = .Leaver, deleter = .Leaver},
+		{sender = .Returner},
 		{sender = .Banned},
 		{sender = .OtherGuard},
 	}
@@ -413,6 +416,18 @@ testRoomOutcomesAreForWhoAskedAgainstPostgreSQL :: proc(t: ^testing.T) {
 			moderation = !signed,
 		}
 	}
+	// The leaver and the returner read none of these any more when the lookups come.
+	withoutLeavers :: proc(answer: string, users: [Asker]int) -> string {
+		result, replaced := strings.replace(
+			answer,
+			fmt.tprintf("[%d, %d, %d, ", users[.Author], users[.Leaver], users[.Returner]),
+			fmt.tprintf("[%d, ", users[.Author]),
+			1,
+			context.temp_allocator,
+		)
+		assert(replaced, fmt.tprintf("expected the two among the readers of %s", answer))
+		return result
+	}
 	for &message in messages {
 		post := databaseTestPlainRoomPost(room, users[message.sender], strings.clone("a message"))
 		message.ref = post.clientMessageId
@@ -426,37 +441,29 @@ testRoomOutcomesAreForWhoAskedAgainstPostgreSQL :: proc(t: ^testing.T) {
 			conn,
 			change(.DeleteRoom, users[deleter], room, message, deleter == message.sender),
 		)
-		// The leaver is no reader any more when the lookups come.
-		was := fmt.tprintf("readerUserIds = [%d, %d, ", users[.Author], users[.Leaver])
-		is := fmt.tprintf("readerUserIds = [%d, ", users[.Author])
-		replaced: bool
-		message.lost, replaced = strings.replace(message.lost, was, is, 1, context.temp_allocator)
+		message.lost = withoutLeavers(message.lost, users)
 		assert(
-			strings.contains(message.lost, "outcome = \"Applied\"") && replaced,
+			strings.contains(message.lost, "outcome = \"Applied\""),
 			fmt.tprintf("expected the message deleted, got %s", message.lost),
 		)
 	}
 	// The leaver made an edit too, and its answer was lost.
 	stored := change(.EditRoom, users[.Leaver], room, messages[3], true)
 	storedID := stored.clientMessageId
-	lostEdit, _ := strings.replace(
-		outcomeSQLTestRun(conn, stored),
-		fmt.tprintf("readerUserIds = [%d, %d, ", users[.Author], users[.Leaver]),
-		fmt.tprintf("readerUserIds = [%d, ", users[.Author]),
-		1,
-		context.temp_allocator,
-	)
+	lostEdit := withoutLeavers(outcomeSQLTestRun(conn, stored), users)
 	databaseDefaultRoomTestExec(
 		conn,
 		"what changed since",
 		fmt.tprintf(
 			"DELETE FROM user_server_roles WHERE user_id = %d; " +
 			"UPDATE users SET banned_at = now() WHERE id = %d; " +
-			"DELETE FROM room_members WHERE room_id = %d AND user_id = %d",
+			"DELETE FROM room_members WHERE room_id = %d AND user_id = %d; " +
+			"UPDATE room_members SET joined_at = now() + interval '1 hour' WHERE user_id = %d",
 			users[.FormerGuard],
 			users[.Banned],
 			room,
 			users[.Leaver],
+			users[.Returner],
 		),
 	)
 	outcomeSQLTestExpect(
@@ -512,9 +519,9 @@ testRoomOutcomesAreForWhoAskedAgainstPostgreSQL :: proc(t: ^testing.T) {
 		}
 	}
 	// The author: three edits and the two deletes that were not theirs. The guard: all but the
-	// other guard's message, who may delete their own too, and the admin all of them.
+	// other guard's message, who may delete their own too, and the admins all of them.
 	assert(
-		found[.EditRoom] == 4 && found[.DeleteRoom] == 2 + 6 + 7 + 7,
+		found[.EditRoom] == 4 && found[.DeleteRoom] == 2 + 7 + 8 + 2 * 8,
 		fmt.tprintf("expected the messages found for those who may change them, got %v", found),
 	)
 }

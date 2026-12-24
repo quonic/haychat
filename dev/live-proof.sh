@@ -236,6 +236,7 @@ SQL_TESTS+=,server.testMessageDeleteRemovesItsFilesAgainstPostgreSQL
 SQL_TESTS+=,server.testDirectMessageEditsAndDeletesAgainstPostgreSQL
 SQL_TESTS+=,server.testRemovedEditsStayReservedAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomMessageOutcomesAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomOutcomesAreForWhoAskedAgainstPostgreSQL
 SQL_TESTS+=,server.testDirectMessageOutcomesAgainstPostgreSQL
 SQL_TESTS+=,server.testAdminOutcomesAgainstPostgreSQL
 SQL_TESTS+=,server.testDeleteV1HistoryHelperAgainstPostgreSQL
