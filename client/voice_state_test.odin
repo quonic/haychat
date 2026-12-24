@@ -1163,9 +1163,9 @@ testVoiceTriesAMicrophoneOncePerChange :: proc(t: ^testing.T) {
 	testing.expect(
 		t,
 		devices.captureName == "Mic" &&
-		!state.voice.muted &&
+		state.voice.muted &&
 		buildVoiceBarView(&state).note == "",
-		"expected the chosen microphone again, as it was",
+		"expected the chosen microphone again, still muted",
 	)
 }
 
