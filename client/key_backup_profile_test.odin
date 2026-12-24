@@ -1341,7 +1341,8 @@ testKeyBackupKeepsLocalSettings :: proc(t: ^testing.T) {
 	defer delete(keyHex)
 	Server_setPins(&current.servers[0], keyHex, "")
 	Server_setUserVoice(&current.servers[0], 2, 0.5, false)
-	Server_setPicturePerson(&current.servers[0], 2, true)
+	identity := pictureIdentity({0 = 2})
+	Server_setPicturePerson(&current.servers[0], 2, identity, true)
 	Server_setPictureRoom(&current.servers[0], 9, true)
 	testing.expect(t, keyBackupProfileIsUsed(current, ""), "expected a pinned server to count")
 	next, err := keyBackupMakeConfig(&contents, current)
@@ -1364,7 +1365,7 @@ testKeyBackupKeepsLocalSettings :: proc(t: ^testing.T) {
 	defer Config_deinit(&same)
 	testing.expect_value(t, sameErr, KeyBackupError.None)
 	if testing.expect_value(t, len(same.servers), 2) {
-		testing.expect_value(t, Server_picturePerson(same.servers[0], 2), true)
+		testing.expect_value(t, Server_picturePerson(same.servers[0], 2, identity), true)
 		testing.expect(t, Server_pictureRoom(same.servers[0], 9), "expected the room's choice kept")
 		testing.expect_value(t, len(same.servers[1].picture_people), 0)
 	}

@@ -753,6 +753,7 @@ Server_deinit :: proc(server: ^Server) {
 	delete(server.user_voice)
 	delete(server.video_screen_restore_token)
 	delete(server.picture_rooms)
+	Server_clearPicturePeople(server)
 	delete(server.picture_people)
 	delete(server.picture_server_key)
 	common.wipeAndDeleteString(&server.unknown)

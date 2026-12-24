@@ -9,21 +9,27 @@ package client
 // - A server's picture_people: direct conversations wait until the user has written to that person
 //   (P9). The client notes that once, when it opens a message of the user's own whose signature
 //   verifies with the user's own key (State_pictureNoteOwnMessage), and never works it out from
-//   the messages that happen to be loaded. An entry the user turned off stays off.
+//   the messages that happen to be loaded. A yes is for the person with the identity key that was
+//   pinned then: somebody else may have the ID after the server's database was reset, and it says
+//   nothing about them. An entry the user turned off stays off, whatever the key.
 //
 // Room and account IDs mean something only on the server that gave them, so both lists count only
 // for the pinned key in picture_server_key. That holds for an older client too, which keeps these
 // entries when it clears the pin.
 
 import "../common"
+import "core:crypto/hash"
+import "core:crypto/sha2"
 import "core:strings"
 
 SERVER_PICTURE_ROOMS_MAX :: 256
 SERVER_PICTURE_PEOPLE_MAX :: 1024
 
 ServerPicturePerson :: struct {
-	user_id: int,
-	load:    bool,
+	user_id:         int,
+	load:            bool,
+	// Of a yes: the SHA-256 of the person's pinned identity key, in hex (owned). A no has none.
+	identity_sha256: string `json:"identity_sha256,omitempty"`,
 }
 
 // ── config.json ──────────────────────────────────────────────────
@@ -55,17 +61,48 @@ Server_validatePictures :: proc(server: ^Server) {
 	}
 	resize(&server.picture_rooms, rooms)
 	people := 0
-	for person, index in server.picture_people {
+	for &person, index in server.picture_people {
 		repeated := false
 		for later in server.picture_people[index + 1:] {
 			repeated ||= later.user_id == person.user_id
 		}
-		if person.user_id > 0 && !repeated && people < SERVER_PICTURE_PEOPLE_MAX {
+		if !person.load {
+			delete(person.identity_sha256)
+			person.identity_sha256 = ""
+		}
+		if person.user_id > 0 &&
+		   !repeated &&
+		   (!person.load || pictureIdentityIsValid(person.identity_sha256)) &&
+		   people < SERVER_PICTURE_PEOPLE_MAX {
 			server.picture_people[people] = person
 			people += 1
+		} else {
+			delete(person.identity_sha256)
 		}
 	}
 	resize(&server.picture_people, people)
+}
+
+@(private = "file")
+pictureIdentityIsValid :: proc(identity: string) -> bool {
+	digest: [sha2.DIGEST_SIZE_256]u8
+	return common.decodeHexIntoBuffer(identity, digest[:])
+}
+
+// What a yes keeps of a person's identity key (temp).
+pictureIdentity :: proc(key: common.IdentityPublicKeyBytes) -> string {
+	key := key
+	digest: [sha2.DIGEST_SIZE_256]u8
+	hash.hash_bytes_to_buffer(.SHA256, key[:], digest[:])
+	context.allocator = context.temp_allocator
+	return common.encodeBytesToHex(digest[:])
+}
+
+Server_clearPicturePeople :: proc(server: ^Server) {
+	for person in server.picture_people {
+		delete(person.identity_sha256)
+	}
+	clear(&server.picture_people)
 }
 
 @(private = "file")
@@ -84,7 +121,7 @@ Server_pictureChoicesBegin :: proc(server: ^Server) -> bool {
 	}
 	if !Server_pictureChoicesCount(server^) {
 		clear(&server.picture_rooms)
-		clear(&server.picture_people)
+		Server_clearPicturePeople(server)
 		delete(server.picture_server_key)
 		server.picture_server_key = strings.clone(server.pinned_server_public_key)
 	}
@@ -129,32 +166,53 @@ Server_setPictureRoom :: proc(server: ^Server, roomID: int, load: bool) -> bool 
 }
 
 // Whether pictures from userID load by themselves in the direct conversation; nil when the user
-// has neither written to them nor chosen.
-Server_picturePerson :: proc(server: Server, userID: int) -> Maybe(bool) {
-	if !Server_pictureChoicesCount(server) {
+// has neither written to them nor chosen. identity is what pictureIdentity says of their pinned
+// key, "" without a pin: a yes counts only for the key it was said to.
+Server_picturePerson :: proc(server: Server, userID: int, identity: string) -> Maybe(bool) {
+	index := Server_picturePersonIndex(server, userID)
+	if index < 0 {
 		return nil
 	}
-	for person in server.picture_people {
-		if person.user_id == userID {
-			return person.load
-		}
+	person := server.picture_people[index]
+	if person.load && person.identity_sha256 != identity {
+		return nil
 	}
-	return nil
+	return person.load
 }
 
-// Returns whether anything changed.
-Server_setPicturePerson :: proc(server: ^Server, userID: int, load: bool) -> bool {
-	if userID <= 0 || Server_picturePerson(server^, userID) == load {
-		return false
-	}
-	if !Server_pictureChoicesBegin(server) {
-		return false
-	}
-	for &person in server.picture_people {
-		if person.user_id == userID {
-			person.load = load
-			return true
+// The entry with this ID, whatever its key, or -1.
+@(private = "file")
+Server_picturePersonIndex :: proc(server: Server, userID: int) -> int {
+	if Server_pictureChoicesCount(server) {
+		for person, index in server.picture_people {
+			if person.user_id == userID {
+				return index
+			}
 		}
+	}
+	return -1
+}
+
+// Returns whether anything changed. There is no yes to somebody without a pinned key.
+Server_setPicturePerson :: proc(
+	server: ^Server,
+	userID: int,
+	identity: string,
+	load: bool,
+) -> bool {
+	if userID <= 0 ||
+	   (load && !pictureIdentityIsValid(identity)) ||
+	   Server_picturePerson(server^, userID, identity) == load ||
+	   !Server_pictureChoicesBegin(server) {
+		return false
+	}
+	known := load ? strings.clone(identity) : ""
+	if index := Server_picturePersonIndex(server^, userID); index >= 0 {
+		person := &server.picture_people[index]
+		delete(person.identity_sha256)
+		person.load = load
+		person.identity_sha256 = known
+		return true
 	}
 	if len(server.picture_people) >= SERVER_PICTURE_PEOPLE_MAX {
 		// The oldest yes goes: forgotten, it only brings a button back until the next own message.
@@ -167,11 +225,16 @@ Server_setPicturePerson :: proc(server: ^Server, userID: int, load: bool) -> boo
 			}
 		}
 		if oldest < 0 {
+			delete(known)
 			return false
 		}
+		delete(server.picture_people[oldest].identity_sha256)
 		ordered_remove(&server.picture_people, oldest)
 	}
-	append(&server.picture_people, ServerPicturePerson{user_id = userID, load = load})
+	append(
+		&server.picture_people,
+		ServerPicturePerson{user_id = userID, load = load, identity_sha256 = known},
+	)
 	return true
 }
 
@@ -179,8 +242,12 @@ Server_setPicturePerson :: proc(server: ^Server, userID: int, load: bool) -> boo
 Server_copyPictures :: proc(server: ^Server, from: Server) {
 	clear(&server.picture_rooms)
 	append(&server.picture_rooms, ..from.picture_rooms[:])
-	clear(&server.picture_people)
-	append(&server.picture_people, ..from.picture_people[:])
+	Server_clearPicturePeople(server)
+	for person in from.picture_people {
+		copied := person
+		copied.identity_sha256 = strings.clone(person.identity_sha256)
+		append(&server.picture_people, copied)
+	}
 	delete(server.picture_server_key)
 	server.picture_server_key = strings.clone(from.picture_server_key)
 }
@@ -202,6 +269,17 @@ State_pictureRoomIsOpenToAll :: proc(state: ^State, serverID, roomID: int) -> bo
 	)
 }
 
+// pictureIdentity of the person's pinned key (temp), "" without a pin.
+@(private = "file")
+State_pictureIdentityOf :: proc(state: ^State, serverID, userID: int) -> string {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return ""
+	}
+	pin, ok := KeyStore_pin(&state.e2ee[index].store, userID)
+	return ok ? pictureIdentity(pin.identityPublicKey) : ""
+}
+
 // Whether pictures in a conversation (kind and ID as in AttachmentFileRef) load by themselves as
 // far as the conversation is concerned.
 State_picturesLoadHere :: proc(
@@ -221,12 +299,14 @@ State_picturesLoadHere :: proc(
 			Server_pictureRoom(server^, conversationID) \
 		)
 	case .Direct:
-		return Server_picturePerson(server^, conversationID).? or_else false
+		identity := State_pictureIdentityOf(state, serverID, conversationID)
+		return Server_picturePerson(server^, conversationID, identity).? or_else false
 	}
 	return false
 }
 
-// Always load pictures here, on or off. Returns whether the choice holds now.
+// Always load pictures here, on or off. Returns whether the choice holds now. It cannot be on for
+// a person without a pinned key, whose messages are not shown either.
 State_setPicturesLoadHere :: proc(
 	state: ^State,
 	serverID: int,
@@ -244,8 +324,9 @@ State_setPicturesLoadHere :: proc(
 		changed = Server_setPictureRoom(server, conversationID, load)
 		holds = Server_pictureRoom(server^, conversationID) == load
 	case .Direct:
-		changed = Server_setPicturePerson(server, conversationID, load)
-		holds = Server_picturePerson(server^, conversationID) == load
+		identity := State_pictureIdentityOf(state, serverID, conversationID)
+		changed = Server_setPicturePerson(server, conversationID, identity, load)
+		holds = Server_picturePerson(server^, conversationID, identity) == load
 	}
 	if changed {
 		State_saveConfig(state)
@@ -262,8 +343,9 @@ State_setPictureAutoLoad :: proc(state: ^State, load: bool) {
 
 // A direct message was opened: one of the user's own that carries their signature shows that they
 // have written to the other person. A tombstone shows nothing, whoever made it. One that verified
-// and could not be decrypted counts. State_pollPictures saves the config, once for all the
-// messages of a history page.
+// and could not be decrypted counts. An unencrypted one is signed for an account ID and not for a
+// key, so it does not carry a yes over to another key: only a message sealed to that key does, or
+// the user. State_pollPictures saves the config, once for all the messages of a history page.
 State_pictureNoteOwnMessage :: proc(
 	state: ^State,
 	serverID: int,
@@ -280,10 +362,15 @@ State_pictureNoteOwnMessage :: proc(
 		return
 	}
 	server, ok := State_serverConfig(state, serverID)
-	if !ok || Server_picturePerson(server^, message.recipientId) != nil {
+	if !ok {
 		return
 	}
-	if Server_setPicturePerson(server, message.recipientId, true) {
+	identity := State_pictureIdentityOf(state, serverID, message.recipientId)
+	if Server_picturePerson(server^, message.recipientId, identity) != nil ||
+	   (protection == .Signed && Server_picturePersonIndex(server^, message.recipientId) >= 0) {
+		return
+	}
+	if Server_setPicturePerson(server, message.recipientId, identity, true) {
 		state.pictures.settingsChanged = true
 	}
 }

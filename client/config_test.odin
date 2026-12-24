@@ -940,13 +940,17 @@ testPictureConfigKeysRoundTrip :: proc(t: ^testing.T) {
 	testing.expect(t, !Server_setPictureRoom(server, 3, true), "expected nothing new")
 	testing.expect(t, Server_setPictureRoom(server, 4, true), "expected room 4 chosen")
 	testing.expect(t, Server_setPictureRoom(server, 4, false), "expected room 4 given up")
-	testing.expect(t, Server_setPicturePerson(server, 7, true), "expected person 7 on")
-	testing.expect(t, Server_setPicturePerson(server, 8, true), "expected person 8 on")
-	testing.expect(t, Server_setPicturePerson(server, 8, false), "expected person 8 off")
+	seven, eight := pictureIdentity({0 = 7}), pictureIdentity({0 = 8})
+	testing.expect(t, !Server_setPicturePerson(server, 7, "", true), "expected no yes without a key")
+	testing.expect(t, Server_setPicturePerson(server, 7, seven, true), "expected person 7 on")
+	testing.expect(t, Server_setPicturePerson(server, 8, eight, true), "expected person 8 on")
+	testing.expect(t, Server_setPicturePerson(server, 8, eight, false), "expected person 8 off")
 	data, err := json.marshal(config)
 	defer delete(data)
+	// The SHA-256 of the byte 7 and 31 zeros.
 	expected :=
-		`"picture_rooms":[3],"picture_people":[{"user_id":7,"load":true},` +
+		`"picture_rooms":[3],"picture_people":[{"user_id":7,"load":true,"identity_sha256":"` +
+		`f5411ec7e51e46159c654bdbdf3cc20785a217b87384810ed2e541dc0016943a"},` +
 		`{"user_id":8,"load":false}],"picture_server_key":"5e`
 	assert(
 		err == nil &&
@@ -964,18 +968,25 @@ testPictureConfigKeysRoundTrip :: proc(t: ^testing.T) {
 		back := &copyOf.servers[0]
 		testing.expect(t, !Config_pictureAutoLoad(copyOf^), "expected the switch off")
 		testing.expect(t, Server_pictureRoom(back^, 3) && !Server_pictureRoom(back^, 4))
-		testing.expect_value(t, Server_picturePerson(back^, 7), true)
-		testing.expect_value(t, Server_picturePerson(back^, 8), false)
-		testing.expect_value(t, Server_picturePerson(back^, 9), nil)
+		testing.expect_value(t, Server_picturePerson(back^, 7, seven), true)
+		testing.expect_value(t, Server_picturePerson(back^, 8, eight), false)
+		testing.expect_value(t, Server_picturePerson(back^, 9, seven), nil)
+
+		// Somebody else has the ID now, or nobody is known to: the yes was not for them, and a no
+		// is nothing they could gain from.
+		testing.expect_value(t, Server_picturePerson(back^, 7, eight), nil)
+		testing.expect_value(t, Server_picturePerson(back^, 7, ""), nil)
+		testing.expect_value(t, Server_picturePerson(back^, 8, seven), false)
+		testing.expect_value(t, Server_picturePerson(back^, 8, ""), false)
 
 		// Another server's rooms and people have the same numbers.
 		Server_setPins(back, keys[1], "")
 		testing.expect(t, !Server_pictureRoom(back^, 3), "expected no choice under another pin")
-		testing.expect_value(t, Server_picturePerson(back^, 8), nil)
+		testing.expect_value(t, Server_picturePerson(back^, 8, eight), nil)
 		Server_setPins(back, keys[0], "")
-		testing.expect_value(t, Server_picturePerson(back^, 8), false)
+		testing.expect_value(t, Server_picturePerson(back^, 8, eight), false)
 		Server_setPins(back, keys[1], "")
-		testing.expect(t, Server_setPicturePerson(back, 7, true), "expected a new choice")
+		testing.expect(t, Server_setPicturePerson(back, 7, seven, true), "expected a new choice")
 		testing.expect_value(t, len(back.picture_people), 1)
 		testing.expect_value(t, len(back.picture_rooms), 0)
 	}
@@ -985,9 +996,19 @@ testPictureConfigKeysRoundTrip :: proc(t: ^testing.T) {
 
 @(test)
 testPictureConfigKeysAreValidated :: proc(t: ^testing.T) {
-	text := `{"servers":[{"id":1,"name":"One","host":"a","port":1,` +
-		`"picture_rooms":[4,0,-1,4,5],"picture_people":[{"user_id":0,"load":true},` +
-		`{"user_id":6,"load":true},{"user_id":7},{"user_id":6,"load":false}]}]}`
+	nine := pictureIdentity({0 = 9})
+	text := fmt.tprintf(
+		`{{"servers":[{{"id":1,"name":"One","host":"a","port":1,` +
+		`"picture_rooms":[4,0,-1,4,5],"picture_people":[` +
+		`{{"user_id":0,"load":true,"identity_sha256":"%s"}},` +
+		`{{"user_id":6,"load":true,"identity_sha256":"%s"}},` +
+		`{{"user_id":7,"identity_sha256":"left"}},{{"user_id":6,"load":false}},` +
+		`{{"user_id":8,"load":true}},{{"user_id":5,"load":true,"identity_sha256":"9f"}},` +
+		`{{"user_id":9,"load":true,"identity_sha256":"%s"}}]}}]}}`,
+		nine,
+		nine,
+		nine,
+	)
 	config: Config
 	defer Config_deinit(&config)
 	assert(json.unmarshal(transmute([]u8)text, &config) == nil, "expected the config to parse")
@@ -1001,7 +1022,10 @@ testPictureConfigKeysAreValidated :: proc(t: ^testing.T) {
 	)
 	testing.expectf(
 		t,
-		slice.equal(server.picture_people[:], []ServerPicturePerson{{7, false}, {6, false}}),
+		slice.equal(
+			server.picture_people[:],
+			[]ServerPicturePerson{{user_id = 7}, {user_id = 6}, {9, true, nine}},
+		),
 		"expected the last word about each person, got %v",
 		server.picture_people,
 	)
@@ -1010,14 +1034,14 @@ testPictureConfigKeysAreValidated :: proc(t: ^testing.T) {
 	key := strings.repeat("5e", 32)
 	defer delete(key)
 	Server_setPins(server, key, "")
-	Server_setPicturePerson(server, 1, false)
+	Server_setPicturePerson(server, 1, "", false)
 	for id in 2 ..= SERVER_PICTURE_PEOPLE_MAX + 1 {
-		testing.expect(t, Server_setPicturePerson(server, id, true), "expected a yes stored")
+		testing.expect(t, Server_setPicturePerson(server, id, nine, true), "expected a yes")
 	}
 	testing.expect_value(t, len(server.picture_people), SERVER_PICTURE_PEOPLE_MAX)
-	testing.expect_value(t, Server_picturePerson(server^, 1), false)
-	testing.expect_value(t, Server_picturePerson(server^, 2), nil)
-	testing.expect_value(t, Server_picturePerson(server^, 3), true)
+	testing.expect_value(t, Server_picturePerson(server^, 1, nine), false)
+	testing.expect_value(t, Server_picturePerson(server^, 2, nine), nil)
+	testing.expect_value(t, Server_picturePerson(server^, 3, nine), true)
 	for id in 1 ..= SERVER_PICTURE_ROOMS_MAX + 1 {
 		testing.expect(t, Server_setPictureRoom(server, id, true), "expected a room stored")
 	}
@@ -2299,6 +2323,11 @@ testPictureChoicesAreSaved :: proc(t: ^testing.T) {
 	State_setPicturesLoadHere(&state, 1, .Room, 3, true)
 	State_setPictureAutoLoad(&state, false)
 	expectSaved(2, `"picture_auto_load":false`)
+	for id in 52 ..= 53 {
+		// One key for both, so that the file is easy to compare.
+		store := &State_e2eeServer(&state, 1).store
+		KeyStore_setPin(store, {userID = id, identityPublicKey = {0 = 7}})
+	}
 	for id in 1 ..= 3 {
 		message := common.StoredDirectMessage {
 			id          = id,
@@ -2310,7 +2339,8 @@ testPictureChoicesAreSaved :: proc(t: ^testing.T) {
 	expectSaved(2, "")
 	State_pollPictures(&state, {})
 	State_pollPictures(&state, {})
-	expectSaved(3, `"picture_people":[{"user_id":52,"load":true},{"user_id":53,"load":true}]`)
+	expectSaved(3, `"picture_people":[{"user_id":52,"load":true,"identity_sha256":"f5411ec7e51e4615`)
+	expectSaved(3, `{"user_id":53,"load":true,"identity_sha256":"f5411ec7e51e4615`)
 }
 
 // Keys in a config built elsewhere (a key import) are not replaced either.
