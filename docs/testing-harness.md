@@ -1292,7 +1292,9 @@ Last on that server, the passes its hourly timer runs (#144, "Hourly Passes on R
 an upload that stopped mid-file and one that was never sent, both backdated with `psql`, lose
 their rows and files, and the file removed with `remove-attachment.sql`, on disk until then, is
 deleted while its row stays; a file on a live message and an unsent upload within the pending
-window, backdated too, stay.
+window, backdated too, stay. So do two files of reported messages, one deleted with its message and
+one removed by its sender (#316), until their 30 days are made to be over: the next pass deletes
+them.
 
 Then it starts a second server from a plain build, on a fresh database it creates and drops,
 with its own blob directory, 2 MiB per file, a 3 MiB quota and a 512 KiB/s pace
@@ -1459,7 +1461,7 @@ empty until the report's `check` is `verified` (see "Message Reports" in `client
 | `reports [open\|closed] [BEFORE_ID]` | Asks for a page of the reports this account handles, newest first; answered by `message_reports`. Refused locally for an account that handles none. |
 | `report-close REPORT_ID [NOTE...]` | Closes an open report. Answered by `message_report_changed`, or by a `protocol_error` (`Report not found`, also for one this account does not handle, `This report is already closed`). |
 | `report-delete REPORT_ID` | Deletes the reported room message, as `msg-delete … admin` does. The report must have been listed. |
-| `report-download REPORT_ID INDEX OUT...` | Saves a listed, verified report's file (INDEX from 0). Answered by `attachment_done` or `attachment_failed` with the result's `id`. |
+| `report-download REPORT_ID INDEX OUT...` | Saves a listed, verified report's file (INDEX from 0), also after its sender deleted the message, as long as `reports` lists it without `removed`. Answered by `attachment_done` or `attachment_failed` with the result's `id`. |
 
 `status` has `openReports`, the count the GUI's gear shows.
 
@@ -1475,8 +1477,11 @@ empty until the report's `check` is `verified` (see "Message Reports" in `client
 
 `dev/message-report-proof.sh` (`./dev.sh live --reports`, part of `--all`) drives it with six
 clients: C reports B's message in an encrypted room, and admin D, who is not in that room, reads it
-verified; B deletes it and D still reads it; a report with a file, which D saves until B deletes
-the message; an encrypted direct message, reported before and after an edit, where D reads both
+verified; B deletes it and D still reads it; a report with a file, in an encrypted room and in
+`#general`, which D saves also after B deleted the message, until D closes the report, while B, C
+and E are refused and B and C are told what they are told of a message nobody reported (#316; the
+file is looked for on the server's disk); the same with a file that admin A removes from their own
+reported message, which admin D saves in both rooms, only one of which D is in; an encrypted direct message, reported before and after an edit, where D reads both
 versions; E, with `manage-messages` in `#general` only, who hears of the report there and of no
 other, closes it with a note, gets neither a report about itself nor one about admin A, while A
 does not get the one about A; C with the same role as E, whose client asks again by itself and has

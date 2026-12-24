@@ -378,6 +378,7 @@ viewMessageReportRow :: proc(
 	}
 	serverSettingsWrapped(ctx, column, row.version, ctx.theme.fgMuted)
 	serverSettingsWrapped(ctx, column, row.filesNote, ctx.theme.danger)
+	serverSettingsWrapped(ctx, column, row.keptNote, ctx.theme.fgMuted)
 	for file in row.files {
 		line := ui.cutTop(column, rowH)
 		if file.canSave {

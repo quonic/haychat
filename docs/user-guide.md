@@ -370,7 +370,10 @@ room messages.
 - **Deleting.** **Delete message…** asks first: deleting erases the message's text, its files
   and its edit history from the server for everyone. The message's place stays, as one grey
   line with its sender: **Message deleted**. Deleting does not recall anything: whoever already
-  read the message, saved its files or copied it keeps what they have.
+  read the message, saved its files or copied it keeps what they have. A message can be
+  [reported](#reporting-a-message) to those who moderate. A report has a copy of the text, and the
+  files of a reported message may be kept for a while, at most 30 days after they were deleted.
+  In HayChat only those who handle the report can open either.
 - **Deleted by someone else.** Admins can delete any room message, and accounts with **Manage
   messages** other people's messages in their rooms (see [Deleting messages](#deleting-messages));
   nobody but the author can delete a direct message. The confirmation of **Delete message…** says
@@ -404,8 +407,10 @@ not.
   that signature with their own copy of HayChat. Nobody can make up a message in someone else's
   name this way. That is also why a message your client could not verify cannot be reported.
 - **Deleting does not undo it.** The report keeps its own copy of the text, so it stays readable
-  when the sender deletes the message afterwards. The files go with the message. You cannot report
-  a message that is already deleted; if it is deleted while the dialog is open, you still can.
+  when the sender deletes the message afterwards. Its files may be kept for a while too, if you
+  reported the original and not only an edit, for those who handle the report and for nobody else.
+  You cannot report a message that is already deleted; if it is deleted while the dialog is open,
+  you still can, but its files are gone.
 - **Afterwards** you see "Thank you. The report was filed. You are not told what becomes of it."
   You can report the same version again once your first report of it is closed. There is a limit
   of 10 reports in an hour and 50 open ones.
@@ -1292,6 +1297,14 @@ rooms, by people who [rank](#roles) below it, and no direct messages.
 - **What a verified report does not tell you:** when the message was sent (the time is the
   server's word), who else got it, and what was said before and after. It may be a quotation, or
   half of a story.
+- **Its files.** When the sender deletes a message while a report of the original is open, its
+  files stay for you: "The sender deleted this message. Its files stay here while a report about it
+  is open, for at most 30 days." Nobody else can open them any more. Closing the last open report
+  of the original deletes them, also when one of an edit is open still, so save what you need
+  first. A file that is gone reads "This file is no longer on the server". If you delete the
+  message yourself, its files go with it at once. A file that an admin removed from their own
+  message is kept in the same way: "The sender removed a file of this message. It stays here while
+  a report about it is open, for at most 30 days."
 - **What you can do.** **Save…** a file while it is still there; **Delete message…** (a second
   click deletes it for everyone in the room; the report keeps its copy); **Kick…** and **Ban…**
   the writer, if your role has those permissions (as in the Members list, a ban by anyone but an
@@ -1315,12 +1328,18 @@ stores.
   its removal log, which admins can see under **Removed files**; nobody else sees it. The file
   is deleted from the server at once, a download in
   progress stops, and the file no longer counts toward its owner's quota. The message stays,
-  and its card says "Attachment removed by an admin" for everyone who can read it.
+  and its card says "Attachment removed by an admin" for everyone who can read it. An admin's own
+  file may be kept for a while when their message was reported, as after
+  [deleting the message](#editing-and-deleting-messages).
+- **A file of a [report](#reports)** whose message was deleted, or that its sender removed, is only
+  there for those who handle the report. Removing it deletes it at once, and nobody else hears of
+  that.
 - **Server settings → Storage**, after the Admin section, shows **Used**, **Capacity** ("No
   limit" when the server has none), **Free space** on the server's disk ("unknown" when the
   server cannot read it) and the 100 accounts that store the most bytes, 20 to a page with
   **Previous** and **Next**, with **Refresh**. It is asked for again each time Server settings
-  opens. Removed files count toward nothing.
+  opens. Removed files count toward nothing. Files kept for a report are part of **Used** and of
+  no account's bytes.
 - **Server settings → Removed files**, after Storage, lists the files removed from the server,
   newest first: when, the file's name ("Encrypted file" for an encrypted one, whose name the
   server never sees, and "File never sent" for one that was not on a message yet), whose it

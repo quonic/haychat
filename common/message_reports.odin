@@ -36,6 +36,9 @@ MESSAGE_REPORT_REQUESTS_PER_SECOND :: 1
 MESSAGE_REPORTS_PAGE_MAX :: 20
 // How long a closed report is kept, with everything it holds.
 MESSAGE_REPORTS_RETENTION_DAYS :: 90
+// How long the files of a message whose sender deleted it stay for the open reports that list them,
+// from the delete on (#316). They go sooner when the last of those reports is closed.
+MESSAGE_REPORT_FILES_KEPT_DAYS :: 30
 // A report's reason and a handler's closing note: at most this many bytes of UTF-8 without
 // control characters, both optional (messageReportTextIsValid).
 MESSAGE_REPORT_TEXT_MAX_BYTES :: ATTACHMENT_REMOVE_REASON_MAX_BYTES
@@ -561,17 +564,21 @@ MessageReportCloseOutcome :: enum u8 {
 }
 
 // closedAt and note are owned; handlerUserIds (owned) as in DatabaseReportMessageResult.
+// releasedBlobs (owned) are the files that stayed for this report alone (#316) and go now, with
+// the kind of removal that everybody else has seen.
 DatabaseCloseMessageReportResult :: struct {
 	outcome:        MessageReportCloseOutcome,
 	closedAt:       string,
 	note:           string,
 	handlerUserIds: [dynamic]int,
+	releasedBlobs:  [dynamic]DatabaseAttachmentBlob,
 }
 
 DatabaseCloseMessageReportResult_deinit :: proc(result: ^DatabaseCloseMessageReportResult) {
 	delete(result.closedAt)
 	wipeAndDeleteString(&result.note)
 	delete(result.handlerUserIds)
+	delete(result.releasedBlobs)
 	result^ = {}
 }
 

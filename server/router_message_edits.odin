@@ -679,6 +679,10 @@ MainRouterState_sendToMessageReaders :: proc(
 // ServerAttachmentRemoved for each (notice names the message), so clients give the quota back
 // and abandon their downloads exactly as for an admin's removal, but are told the message was
 // deleted (protocol 42).
+//
+// Files held for a report (#316) only stay on the disk. Everything else happens to them too, and
+// to everybody: a handler's own download ends as well, and has to be started again, since an
+// exception here would be one more place that could tell somebody about the report.
 @(private = "file")
 MainRouterState_messageDeleteRemoveFiles :: proc(
 	pm: ^ProcessManager,
@@ -689,17 +693,24 @@ MainRouterState_messageDeleteRemoveFiles :: proc(
 	if len(changed.removedBlobs) == 0 {
 		return
 	}
-	blobs := make([dynamic]common.DatabaseAttachmentBlob, 0, len(changed.removedBlobs))
+	gone := make([dynamic]common.AttachmentBlobID, 0, len(changed.removedBlobs))
+	defer delete(gone)
 	for blobID in changed.removedBlobs {
 		MainRouterState_attachmentCancelDownloads(pm, state, blobID, .MessageDeleted)
-		append(&blobs, common.DatabaseAttachmentBlob{blobId = blobID, state = .Removed})
+		if !databaseBlobIsHeld(changed.heldBlobs[:], blobID) {
+			append(&gone, blobID)
+		}
 	}
-	attachmentStorageSend(
-		pm,
-		state,
-		StorageDeleteBlobs{blobs = blobs},
-		AttachmentPendingStorage{kind = .DeleteBlobs},
-	)
+	MainRouterState_attachmentDeleteRemovedFiles(pm, state, gone[:])
+	if len(changed.heldBlobs) > 0 {
+		fmt.printfln(
+			"[Reports] Keeping %d files of deleted message %d for an open report, for at most " +
+			"%d days",
+			len(changed.heldBlobs),
+			max(notice.chatMessageId, notice.directMessageId),
+			common.MESSAGE_REPORT_FILES_KEPT_DAYS,
+		)
+	}
 	for blobID in changed.removedBlobs {
 		removed := notice
 		removed.blobId = blobID

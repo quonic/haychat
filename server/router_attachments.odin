@@ -1350,7 +1350,8 @@ attachmentEndScan :: proc(attachments: ^RouterAttachmentState) {
 	attachments.scanPending = false
 }
 
-// Every scanned file whose blob has no row, or a row in a state with no such file, is an orphan.
+// Every scanned file whose blob has no row, or a row in a state with no such file, is an orphan. A
+// Removed row has a file only while it is held for a report (#316).
 // The guards (attachmentOrphanGuard) may keep them all.
 @(private = "file")
 attachmentDeleteOrphans :: proc(
@@ -1363,8 +1364,13 @@ attachmentDeleteOrphans :: proc(
 	defer attachmentEndScan(attachments)
 	states := make(map[common.AttachmentBlobID]common.AttachmentState, len(known))
 	defer delete(states)
+	held := make(map[common.AttachmentBlobID]bool)
+	defer delete(held)
 	for blob in known {
 		states[blob.blobId] = blob.state
+		if blob.held {
+			held[blob.blobId] = true
+		}
 	}
 	scanned := 0
 	orphans := make([dynamic]StorageFile)
@@ -1376,7 +1382,8 @@ attachmentDeleteOrphans :: proc(
 		rowState, hasRow := states[file.blobId]
 		keep :=
 			hasRow &&
-			(file.isPart ? rowState == .Uploading : rowState == .Ready || rowState == .Bound)
+			(file.isPart ? rowState == .Uploading : rowState == .Ready || rowState == .Bound ||
+				held[file.blobId])
 		if !keep {
 			append(&orphans, file)
 		}
