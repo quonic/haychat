@@ -1,7 +1,6 @@
 package common
 
 import "core:strings"
-import "core:time/datetime"
 import "core:unicode/utf8"
 
 // The common protocol that both the server and client will use to communicate.
@@ -191,50 +190,41 @@ ServerAuthFailurePayload :: struct {
 	message: string,
 }
 
-NicknameChange :: struct {
-	userId:      int, // ID of the user changing their nickname, included in the message from the client to the server, and in the notification from the server to all clients
-	newNickname: string, // The new nickname that the user wants to use
-}
-
-User :: struct {
-	id:            int, // Unique ID of the user
-	authPublicKey: IdentityPublicKeyBytes, // User's long-lived identity public key
-	nickname:      string, // User's nickname
-	color:         string, // User color in hex format for client display
-	currentRoom:   int, // ID of the room the user is currently in, or -1 when not in a room
-}
-
+// Every message kind, client and server. The values number themselves, so a member is never
+// removed or moved: that would renumber every member after it. A new one goes at the end of
+// the enum and is pinned in protocol_test.odin.
+//
+// Most of the early members were never sent. They are retired placeholders (#33): they keep
+// their wire values and mean nothing. messageTypeIsRetired lists them all, the server answers
+// one with "Unsupported message type" (a session that is still registering ends), and a client
+// treats one as an unexpected message. Each group names the members that do its job today.
 MessageType :: enum {
 	None = 0, // Placeholder for uninitialized message type, should not be used in actual messages
 
 	// Connection management (#106). ENet keeps the connection alive and measures latency
 	// (peer.roundTripTime), so nothing answers a Ping: the server accepts a sealed Ping from a
 	// registering or an authenticated session as a keepalive with any payload and sends
-	// nothing back. Pong is a retired placeholder, never sent: the server answers it with
-	// "Unsupported message type" (a registering session's ends the session). Both are kept so
-	// that every member after them keeps its wire value; protocol_test.odin pins them at 10
-	// and 11.
+	// nothing back. Pong is retired.
 	Ping = 10,
 	Pong,
 
 	// Authentication & Session Management
 	ClientHello, // Starts the transport handshake with identity and ephemeral keys
 	ServerHello, // Returns the server identity, ephemeral key, session ID, and proof
-	ClientRegister, // Optional pre-auth registration request carrying nickname data
-	ServerRegisterResponse, // Registration result for a ClientRegister request
+	ClientRegister, // ClientRegisterRequest: sign up, sealed (protocol 25)
+	ServerRegisterResponse, // ServerRegisterResponsePayload: the answer to a ClientRegister
 	ServerAuthChallenge, // Signed challenge that the client must answer to authenticate
 	ClientAuthRequest, // Challenge response signed by the client's long-lived identity key
 	ServerAuthSuccess, // Authentication succeeded and encrypted application traffic may begin
 	ServerAuthFailure, // Authentication failed and the session should be closed
 	EncryptedPacket, // Outer encrypted transport envelope for all post-auth application packets
 
-	// User Management
-	ClientChangeNickname, // Request to change a user's nickname (only allowed for certain admin users or the user themselves), includes user ID and new nickname
-	ServerNicknameChange, // Notification of a nickname change, includes old and new nickname
-	ClientGetNickname, // Request to get a user's nickname, includes user ID
-	// Retired placeholders (protocol 23, #95), never sent: roles travel as ClientAdminListRoles
-	// ... ServerRoleDeleted at the end of this enum. Kept so that every member after them keeps
-	// its wire value; protocol_test.odin pins them at 24..31.
+	// User management: all retired. An account's name comes from its sign-in or from
+	// ClientAdminRenameUser, and travels in ServerUserList and ServerUserUpdated. Roles and
+	// server permissions (protocol 23) are ClientAdminListRoles ... ServerRoleDeleted.
+	ClientChangeNickname,
+	ServerNicknameChange,
+	ClientGetNickname,
 	ClientGetRoles,
 	ServerUserRoles,
 	ClientGetPermissions,
@@ -243,118 +233,119 @@ MessageType :: enum {
 	ServerAddedRole,
 	ClientRemoveRole,
 	ServerRemovedRole,
-	ClientSetPermissions, // Request to set a user's permissions for a resource, includes user ID, resource name and list of permissions (only allowed for certain admin users)
-	ServerSetPermissions, // Notification that a user's permissions for a resource have been changed, includes resource name and new list of permissions
+	ClientSetPermissions,
+	ServerSetPermissions,
 
-	// Room Management
-	ClientRequestJoinRoom, // Request to join a chat room, includes room name
-	ServerRoomJoin, // Notification of a user joining a room, includes room name and nickname
-	ClientLeaveRoom, // Client states that they are leaving a room, includes room name. No more messages from that client will be accepted for that room until they send another ClientRequestJoinRoom
-	ServerRoomLeave, // Notification of a user leaving a room, includes room name and nickname
-	ClientRequestCreateRoom, // Request to create a chat room, includes room name
-	ServerRoomCreate, // Notification of a room being created, includes room name
-	ClientRequestDeleteRoom, // Request to delete a chat room, includes room name
-	ServerRoomDelete, // Notification of a room being deleted, includes room name
-	ClientGetRoomDetails, // Request to get details about a room, includes room name
-	ServerRoomDetails, // Response to ClientGetRoomDetails, includes room details such as room name, list of participants, etc.
-	ClientListRooms, // Request a list of available chat rooms
-	ServerListRooms, // Response to ClientListRooms, includes list of rooms and their details (e.g. name, type, number of participants, etc.)
+	// Room management. Joining and leaving a room means its membership: ClientAddRoomMember,
+	// ClientRemoveRoomMember and ClientLeaveRoom, reported by ServerRoomMembershipChanged.
+	ClientRequestJoinRoom, // Retired
+	ServerRoomJoin, // Retired
+	ClientLeaveRoom, // ClientLeaveRoomPayload: leave a non-public room (protocol 15)
+	ServerRoomLeave, // Retired
+	// Retired: ClientCreateRoom, ClientDeleteRoom and their Server counterparts below create
+	// and delete rooms, and RoomSummary carries a room's details.
+	ClientRequestCreateRoom,
+	ServerRoomCreate,
+	ClientRequestDeleteRoom,
+	ServerRoomDelete,
+	ClientGetRoomDetails,
+	ServerRoomDetails,
+	ClientListRooms, // ClientListRoomsPayload: the rooms this account is a member of
+	ServerListRooms, // ServerListRoomsPayload: the answer, also sent when they change
 	ClientFetchRoomHistory, // Request a cursor-paginated page of persisted room messages
 	ServerRoomHistory, // Response containing a cursor-paginated page of persisted room messages
-	ClientChangeRoomPermissions, // Request to change a room's permissions (e.g. who can join, who can post, etc.), includes room name and new permissions
-	ServerRoomPermissions, // Response to ClientChangeRoomPermissions, includes room name and new permissions
-	ServerRoomPermissionsChange, // Notification of a room's permissions changing, includes room name and new permissions
-	ClientCreateRoom, // Request to create a room (only allowed for certain admin users), includes room name and type
-	ServerCreateRoom, // Notification of a room being created, includes room name and type
-	ClientDeleteRoom, // Request to delete a room (only allowed for certain admin users), includes room name
-	ServerDeleteRoom, // Notification of a room being deleted, includes room name
-	ClientEditRoom, // Request to edit a room's details (only allowed for certain admin users), includes room name and new details (e.g. new name, new type, etc.)
-	ServerEditRoom, // Notification of a room's details being edited, includes room name and new details (e.g. new name, new type, etc.)
-	ClientAddRoomMember, // Request to add a member to a room (only allowed for certain admin users)
-	ClientRemoveRoomMember, // Request to remove a member from a room (only allowed for certain admin users)
-	ServerRoomMemberAdded, // Result of an admin request to add a room member
-	ServerRoomMemberRemoved, // Result of an admin request to remove a room member
-	ServerRoomMembershipChanged, // Notification that the authenticated user's room membership changed
+	// Retired: ClientAdminSetRoomPermissions, ClientAdminFetchRoomPermissions and
+	// ServerAdminRoomPermissions (protocol 24).
+	ClientChangeRoomPermissions,
+	ServerRoomPermissions,
+	ServerRoomPermissionsChange,
+	ClientCreateRoom, // ClientCreateRoomPayload: needs ManageRooms
+	ServerCreateRoom, // ServerRoomMutationPayload: the created room
+	ClientDeleteRoom, // ClientDeleteRoomPayload: needs ManageRooms
+	ServerDeleteRoom, // ServerRoomMutationPayload: a room was deleted
+	ClientEditRoom, // ClientEditRoomPayload: needs ManageRooms, or EditRoom in the room
+	ServerEditRoom, // ServerRoomMutationPayload: a room's new details
+	ClientAddRoomMember, // ClientRoomMembershipPayload: add an account to a room
+	ClientRemoveRoomMember, // ClientRoomMembershipPayload: remove an account from a room
+	ServerRoomMemberAdded, // ServerRoomMutationPayload: answer to ClientAddRoomMember
+	ServerRoomMemberRemoved, // ServerRoomMutationPayload: answer to ClientRemoveRoomMember
+	ServerRoomMembershipChanged, // Somebody's membership of a room changed (userId says whose)
 
 	// Messaging
 	ClientChatMessage, // Chat message sent from client to server
 	ServerChatMessage, // Chat message broadcasted from server to clients
-	// Retired placeholders, never sent: voice frames are binary datagrams on ENet channel 2
-	// (common/voice_wire.odin) and have no MessageType. Kept so that the members after them,
-	// ClientDirectMessage and ServerDirectMessage among them, keep their wire values.
+	// Retired: voice frames are binary datagrams on ENet channel 2 (voice_wire.odin) and video
+	// fragments on channel 3 (video_wire.odin). Neither has a MessageType.
 	ClientVoiceData,
 	ServerVoiceData,
-	ClientVideoData, // Video data sent from client to server
-	ServerVideoData, // Video data broadcasted from server to clients
+	ClientVideoData,
+	ServerVideoData,
 	ClientDirectMessage, // ClientDirectMessagePayload: send a direct message to one account
 	ServerDirectMessage, // ServerDirectMessagePayload: a stored direct message, to both users
-	ServerNotification, // Server notification (e.g. user joined/left, new message, server shutdown, etc.), includes message string
+	ServerNotification, // Retired: every event has a message of its own
 
-	// Forum Management
-	ClientCreateForumPost, // Request to create a forum post, includes room name and post content
-	ServerForumPostCreated, // Notification of a forum post being created, includes room name, post ID, author user ID and post content
-	ClientCreateForumComment, // Request to create a forum comment, includes room name, post ID and comment content
-	ServerForumCommentCreated, // Notification of a forum comment being created, includes room name, post ID, comment ID, author user ID and comment content
-	ClientListForumPosts, // Request a list of forum posts in a room, includes room name
-	ServerForumPostsList, // Response to ClientListForumPosts, includes room name and list of forum posts with their details (e.g. post ID, author user ID, content, etc.)
-	ClientListForumComments, // Request a list of comments for a forum post, includes room name and post ID
-	ServerForumCommentsList, // Response to ClientListForumComments, includes room name, post ID and list of comments for that post with their details (e.g. comment ID, author user ID, content, etc.)
-	ClientDeleteForumPost, // Request to delete a forum post, includes room name and post ID
-	ServerForumPostDeleted, // Notification of a forum post being deleted, includes room name and post ID
-	ClientDeleteForumComment, // Request to delete a forum comment, includes room name, post ID and comment ID
-	ServerForumCommentDeleted, // Notification of a forum comment being deleted, includes room name, post ID and comment ID
-	ClientEditForumPost, // Request to edit a forum post, includes room name, post ID and new content
-	ServerForumPostEdited, // Notification of a forum post being edited, includes room name, post ID and new content
-	ClientEditForumComment, // Request to edit a forum comment, includes room name, post ID, comment ID and new content
-	ServerForumCommentEdited, // Notification of a forum comment being edited, includes room name, post ID, comment ID and new content
-	ClientUpvoteForumPost, // Request to upvote a forum post, includes room name and post ID
-	ServerForumPostUpvoted, // Notification of a forum post being upvoted, includes room name, post ID and user ID of the voter
-	ClientDownvoteForumPost, // Request to downvote a forum post, includes room name and post ID
-	ServerForumPostDownvoted, // Notification of a forum post being downvoted, includes room name, post ID and user ID of the voter
-	ClientUpvoteForumComment, // Request to upvote a forum comment, includes room name, post ID and comment ID
-	ServerForumCommentUpvoted, // Notification of a forum comment being upvoted, includes room name, post ID, comment ID and user ID of the voter
-	ClientDownvoteForumComment, // Request to downvote a forum comment, includes room name, post ID and comment ID
-	ServerForumCommentDownvoted, // Notification of a forum comment being downvoted, includes room name, post ID, comment ID and user ID of the voter
-	ClientChangeForumPostPermissions, // Request to change permissions for a forum post, includes room name, post ID and new permissions
-	ServerForumPostPermissionsChange, // Notification of a forum post's permissions changing, includes room name, post ID and new permissions
-	ClientChangeForumCommentPermissions, // Request to change permissions for a forum comment, includes room name, post ID, comment ID and new permissions
-	ServerForumCommentPermissionsChange, // Notification of a forum comment's permissions changing, includes room name, post ID, comment ID and new permissions
-	ClientListForumPostPermissions, // Request a list of permissions for a forum post, includes room name and post ID
-	ClientListForumCommentPermissions, // Request a list of permissions for a forum comment, includes room name, post ID and comment ID
-	ClientListUserPermissions, // Request a list of permissions for a user, includes user ID
-	ClientModerateForumPost, // Request to moderate a forum post (e.g. delete, edit, etc.), includes room name, post ID and moderation action
-	ClientModerateForumComment, // Request to moderate a forum comment (e.g. delete, edit, etc.), includes room name, post ID, comment ID and moderation action
+	// Forum management: all retired, there are no forum rooms (RoomType.Forum is refused).
+	ClientCreateForumPost,
+	ServerForumPostCreated,
+	ClientCreateForumComment,
+	ServerForumCommentCreated,
+	ClientListForumPosts,
+	ServerForumPostsList,
+	ClientListForumComments,
+	ServerForumCommentsList,
+	ClientDeleteForumPost,
+	ServerForumPostDeleted,
+	ClientDeleteForumComment,
+	ServerForumCommentDeleted,
+	ClientEditForumPost,
+	ServerForumPostEdited,
+	ClientEditForumComment,
+	ServerForumCommentEdited,
+	ClientUpvoteForumPost,
+	ServerForumPostUpvoted,
+	ClientDownvoteForumPost,
+	ServerForumPostDownvoted,
+	ClientUpvoteForumComment,
+	ServerForumCommentUpvoted,
+	ClientDownvoteForumComment,
+	ServerForumCommentDownvoted,
+	ClientChangeForumPostPermissions,
+	ServerForumPostPermissionsChange,
+	ClientChangeForumCommentPermissions,
+	ServerForumCommentPermissionsChange,
+	ClientListForumPostPermissions,
+	ClientListForumCommentPermissions,
+	ClientListUserPermissions,
+	ClientModerateForumPost,
+	ClientModerateForumComment,
 
-	// Admin Management & Control
-	ClientServerStatus, // Request current server status (e.g. uptime, number of connected clients, etc.)
-	ServerServerStatus, // Response to ClientServerStatus, includes current server status (e.g. uptime, number of connected clients, etc.)
+	// Admin management & control. Only the user list is live; the server has no status, event
+	// or restart message.
+	ClientServerStatus, // Retired
+	ServerServerStatus, // Retired
 	ClientUserList, // ClientListUsersPayload: request every account on the server
 	ServerUserList, // ServerUserListPayload: every account with its online flag
-	ClientEvents, // Request recent server events (e.g. for displaying in the client UI)
-	ServerEvents, // Response to ClientEvents, includes recent server events (e.g. for displaying in the client UI)
-	ClientKickUser, // Request to kick a user from the server, includes user ID and reason (only allowed for certain admin users)
-	ServerKickUser, // Response to ClientKickUser, includes success/failure and reason if failure
-	ClientBanUser, // Request to ban a user from the server, includes user ID and reason (only allowed for certain admin users)
-	ServerBanUser, // Response to ClientBanUser, includes success/failure and reason if failure
-	ClientUnbanUser, // Request to unban a user from the server, includes user ID (only allowed for certain admin users)
-	ServerUnbanUser, // Response to ClientUnbanUser, includes success/failure and reason if failure
-	ClientRestartServer, // Request to restart the server (only allowed for certain admin users)
-	ServerRestartServer, // Response to ClientRestartServer, includes success/failure and reason if failure
-	ClientShutdownServer, // Request to shutdown the server (only allowed for certain admin users)
-	ServerShutdownServer, // Response to ClientShutdownServer, includes success/failure and reason if failure
+	// Retired: ClientAdminKickUser and ClientAdminBanUser (protocol 14, which also unbans) are
+	// answered by ServerAdminActionResult.
+	ClientEvents,
+	ServerEvents,
+	ClientKickUser,
+	ServerKickUser,
+	ClientBanUser,
+	ServerBanUser,
+	ClientUnbanUser,
+	ServerUnbanUser,
+	ClientRestartServer,
+	ServerRestartServer,
+	ClientShutdownServer,
+	ServerShutdownServer,
 
-	// File Management
-	// Retired placeholders (#31), never sent: the server answers ClientStoreFile with
-	// "Unsupported message type". Kept so that every member after them keeps its wire value;
-	// protocol_test.odin pins them at 120 and 121.
+	// File management. Retired: the file storage endpoint was removed (#31), and attachments
+	// (protocol 26) use ClientAttachmentUploadBegin ... ServerAttachmentRefused.
 	ClientStoreFile,
 	ServerStoreFileResponse,
-	ServerProtocolError, // Generic protocol decode/validation error response
-
-	// Retired placeholders (attachments plan D24), never sent: the server answers them with
-	// "Unsupported message type". Kept so that every member after them keeps its wire value;
-	// protocol_test.odin pins them at 123 to 128. Attachments (protocol 26) use the members at
-	// the end of the enum.
+	ServerProtocolError, // ProtocolErrorResponse: a request was refused or not understood
+	// Retired: file management goes on.
 	ClientUploadFile,
 	ServerUploadFileResponse,
 	ClientDownloadFile,
@@ -362,16 +353,16 @@ MessageType :: enum {
 	ClientDeleteFile,
 	ServerDeleteFileResponse,
 
-	// Server Status Notifications (server-only, no client counterpart)
-	ServerRestart, // Notification of the server restarting, includes estimated downtime
-	ServerShutdown, // Notification of the server shutting down, includes estimated downtime
-
-	// Error Messages (server-only, no client counterpart)
-	ServerError, // Generic error message, includes error string
-	ServerDenied, // Generic denied message for when a client tries to perform an action they don't have permission for, includes reason string
-	ServerInternalError, // Generic internal error message for when something goes wrong on the server, includes error string
-	ServerValidationError, // Generic validation error message for when the client sends invalid data, includes error string
-	ServerAuthenticationError, // Generic authentication error message for when there is an authentication issue (e.g. invalid session token, failed signature verification, etc.), includes error string
+	// Server status notifications and typed errors: all retired. A stopping server just
+	// disconnects, ServerSessionEnded says why one session ends, and ServerProtocolError
+	// carries every refusal that has no answer of its own.
+	ServerRestart,
+	ServerShutdown,
+	ServerError,
+	ServerDenied,
+	ServerInternalError,
+	ServerValidationError,
+	ServerAuthenticationError,
 
 	// Direct messages (protocol 7). Appended after every older member so no existing wire
 	// value moves; ClientDirectMessage, ServerDirectMessage, ClientUserList and ServerUserList
@@ -395,9 +386,7 @@ MessageType :: enum {
 	ClientMarkRead, // ClientMarkReadPayload: mark a room or conversation read up to a message
 	ServerReadMarker, // ServerReadMarkerPayload: a read marker moved, to every session of the user
 
-	// Admin actions on accounts (protocol 14), appended so no existing wire value moves. The
-	// older ClientKickUser, ClientBanUser and ClientUnbanUser placeholders above were never
-	// sent and stay unused.
+	// Admin actions on accounts (protocol 14), appended so no existing wire value moves.
 	ClientAdminSetRole, // ClientAdminSetRolePayload: grant or revoke the admin role
 	ClientAdminRenameUser, // ClientAdminRenameUserPayload: rename an account, lock its name
 	ClientAdminKickUser, // ClientAdminKickUserPayload: end every session of an account
@@ -453,8 +442,7 @@ MessageType :: enum {
 	ServerRoleUpdated, // ServerRoleUpdatedPayload: a role was created or changed, to everyone
 	ServerRoleDeleted, // ServerRoleDeletedPayload: a role was deleted, to everyone
 	// Room permissions and role rooms (protocol 24, #96), appended so no existing wire value
-	// moves. The older ClientChangeRoomPermissions ... ServerRoomPermissionsChange placeholders
-	// above were never sent and stay unused.
+	// moves.
 	ClientAdminSetRoomPermissions, // ClientAdminSetRoomPermissionsPayload: a room's grants
 	ClientAdminFetchRoomPermissions, // ClientAdminFetchRoomPermissionsPayload: read them
 	ServerAdminRoomPermissions, // ServerAdminRoomPermissionsPayload: a room's grants
@@ -536,6 +524,108 @@ MessageType :: enum {
 	// Protocol 37 (#237): the server's current video load, admins only.
 	ClientAdminVideoLoad, // ClientAdminVideoLoadPayload: admins ask for it
 	ServerAdminVideoLoad, // ServerAdminVideoLoadPayload: the answer, to the asking session
+}
+
+// Whether a member is a retired placeholder (#33): never sent by either side and refused by
+// both. Every other member is pinned (protocol_test.odin), so a new one must be too.
+messageTypeIsRetired :: proc(messageType: MessageType) -> bool {
+	#partial switch messageType {
+	case .Pong,
+	     .ClientChangeNickname,
+	     .ServerNicknameChange,
+	     .ClientGetNickname,
+	     .ClientGetRoles,
+	     .ServerUserRoles,
+	     .ClientGetPermissions,
+	     .ServerUserPermissions,
+	     .ClientAddRole,
+	     .ServerAddedRole,
+	     .ClientRemoveRole,
+	     .ServerRemovedRole,
+	     .ClientSetPermissions,
+	     .ServerSetPermissions,
+	     .ClientRequestJoinRoom,
+	     .ServerRoomJoin,
+	     .ServerRoomLeave,
+	     .ClientRequestCreateRoom,
+	     .ServerRoomCreate,
+	     .ClientRequestDeleteRoom,
+	     .ServerRoomDelete,
+	     .ClientGetRoomDetails,
+	     .ServerRoomDetails,
+	     .ClientChangeRoomPermissions,
+	     .ServerRoomPermissions,
+	     .ServerRoomPermissionsChange,
+	     .ClientVoiceData,
+	     .ServerVoiceData,
+	     .ClientVideoData,
+	     .ServerVideoData,
+	     .ServerNotification,
+	     .ClientCreateForumPost,
+	     .ServerForumPostCreated,
+	     .ClientCreateForumComment,
+	     .ServerForumCommentCreated,
+	     .ClientListForumPosts,
+	     .ServerForumPostsList,
+	     .ClientListForumComments,
+	     .ServerForumCommentsList,
+	     .ClientDeleteForumPost,
+	     .ServerForumPostDeleted,
+	     .ClientDeleteForumComment,
+	     .ServerForumCommentDeleted,
+	     .ClientEditForumPost,
+	     .ServerForumPostEdited,
+	     .ClientEditForumComment,
+	     .ServerForumCommentEdited,
+	     .ClientUpvoteForumPost,
+	     .ServerForumPostUpvoted,
+	     .ClientDownvoteForumPost,
+	     .ServerForumPostDownvoted,
+	     .ClientUpvoteForumComment,
+	     .ServerForumCommentUpvoted,
+	     .ClientDownvoteForumComment,
+	     .ServerForumCommentDownvoted,
+	     .ClientChangeForumPostPermissions,
+	     .ServerForumPostPermissionsChange,
+	     .ClientChangeForumCommentPermissions,
+	     .ServerForumCommentPermissionsChange,
+	     .ClientListForumPostPermissions,
+	     .ClientListForumCommentPermissions,
+	     .ClientListUserPermissions,
+	     .ClientModerateForumPost,
+	     .ClientModerateForumComment,
+	     .ClientServerStatus,
+	     .ServerServerStatus,
+	     .ClientEvents,
+	     .ServerEvents,
+	     .ClientKickUser,
+	     .ServerKickUser,
+	     .ClientBanUser,
+	     .ServerBanUser,
+	     .ClientUnbanUser,
+	     .ServerUnbanUser,
+	     .ClientRestartServer,
+	     .ServerRestartServer,
+	     .ClientShutdownServer,
+	     .ServerShutdownServer,
+	     .ClientStoreFile,
+	     .ServerStoreFileResponse,
+	     .ClientUploadFile,
+	     .ServerUploadFileResponse,
+	     .ClientDownloadFile,
+	     .ServerDownloadFileResponse,
+	     .ClientDeleteFile,
+	     .ServerDeleteFileResponse,
+	     .ServerRestart,
+	     .ServerShutdown,
+	     .ServerError,
+	     .ServerDenied,
+	     .ServerInternalError,
+	     .ServerValidationError,
+	     .ServerAuthenticationError:
+		return true
+	}
+	return false
 }
 
 // Room types on the wire since protocol 14 (RoomSummary.roomType, ClientCreateRoom,
@@ -683,46 +773,6 @@ roomEffectiveHistoryVisibility :: proc(
 	visibility: RoomHistoryVisibility,
 ) -> RoomHistoryVisibility {
 	return access == .Public ? .Full : visibility
-}
-
-Rooms :: struct {
-	rooms: [dynamic]int, // List of available rooms, included in the response from the server to the client when the client requests a list of rooms
-}
-
-Room :: struct {
-	id:           int, // Unique ID of the room, client sends -1 if creating a new room, server includes the assigned ID in the response
-	name:         string,
-	children:     [dynamic]Room, // List of child rooms
-	roomType:     RoomType,
-	participants: [dynamic]int, // List of client IDs in the room, only used for Chat, Voice and ChatAndVoice room types
-	forums:       [dynamic]ForumPost, // List of forum posts in the room (only used for Forum room type), only used for Forum room types
-	is_temporary: bool, // Whether the room is temporary (i.e. should be deleted when the last participant leaves), only used for Chat, Voice and ChatAndVoice room types
-}
-
-// The old RoomPermissions placeholder (group lists) is retired: room permissions are the
-// RoomPermission bit set above (protocol 24).
-
-ForumPost :: struct {
-	id:        int,
-	authorId:  int,
-	timestamp: datetime.DateTime, // Time the message was sent, only used by the server when sending to clients, when receiving from clients this can be set to the current time on the server
-	content:   string,
-	comments:  [dynamic]ForumComment,
-}
-
-ForumComment :: struct {
-	id:        int,
-	authorId:  int,
-	timestamp: datetime.DateTime, // Time the message was sent, only used by the server when sending to clients, when receiving from clients this can be set to the current time on the server
-	content:   string,
-}
-
-Message :: struct {
-	id:        int,
-	senderId:  int,
-	roomId:    int,
-	timestamp: datetime.DateTime, // Time the message was sent, only used by the server when sending to clients, when receiving from clients this can be set to the current time on the server
-	content:   string,
 }
 
 // A room message. Every room message is signed by its sender (protocol 22, #90). In an
@@ -2327,13 +2377,6 @@ ServerAccountUpdatedPayload_deinit :: proc(payload: ^ServerAccountUpdatedPayload
 ServerSessionEndedPayload_deinit :: proc(payload: ^ServerSessionEndedPayload) {
 	delete(payload.reason)
 	payload.reason = ""
-}
-
-VideoData :: struct {
-	senderId:  int,
-	roomId:    int,
-	timestamp: datetime.DateTime, // Time the video data was sent, only used by the server when sending to clients, when receiving from clients this can be set to the current time on the server
-	data:      []u8, // Raw VP8-encoded video data
 }
 
 // Database IPC between the server router and its database worker. Requests and results are

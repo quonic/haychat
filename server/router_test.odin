@@ -1487,6 +1487,61 @@ testMainRouterPingIsUnansweredAndPongIsUnsupported :: proc(t: ^testing.T) {
 	routerTestExpectNoNetworkMessage(&h, "expected an authenticated Pong not to end the session")
 }
 
+// #33: no retired placeholder reaches a handler. Each is refused like any message the router
+// does not know, whichever side it was once meant for, and the session goes on.
+@(test)
+testMainRouterRefusesEveryRetiredMessageType :: proc(t: ^testing.T) {
+	_ = t
+
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	peerID := u32(1)
+	clientTransport := routerCompleteHandshake(&h, peerID)
+
+	retiredCount := 0
+	for messageType in common.MessageType {
+		if !common.messageTypeIsRetired(messageType) {
+			continue
+		}
+		retiredCount += 1
+		routerTestSendSealed(
+			&h,
+			&clientTransport,
+			peerID,
+			messageType,
+			common.ClientListRoomsPayload{},
+		)
+		refusal := routerTestOpenInnerPacket(&h, &clientTransport)
+		defer delete(refusal.payload)
+		refusalPayload: common.ProtocolErrorResponse
+		assert(
+			refusal.messageType == .ServerProtocolError &&
+			cbor.unmarshal(refusal.payload, &refusalPayload) == nil,
+			fmt.tprintf(
+				"expected a protocol error for %v, got %v",
+				messageType,
+				refusal.messageType,
+			),
+		)
+		defer delete(refusalPayload.message)
+		assert(
+			refusalPayload.message == "Unsupported message type",
+			fmt.tprintf(
+				"expected \"Unsupported message type\" for %v, got %q",
+				messageType,
+				refusalPayload.message,
+			),
+		)
+	}
+	assert(retiredCount > 0, "expected at least one retired message type")
+	routerTestExpectNoNetworkMessage(&h, "expected no retired message to end the session")
+	routerTestExpectNoDatabaseQuery(&h, "expected no retired message to reach the database")
+}
+
 @(test)
 testMainRouterRetiredStoreFileIsUnsupported :: proc(t: ^testing.T) {
 	_ = t

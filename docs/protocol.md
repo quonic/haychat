@@ -104,9 +104,14 @@ version below therefore needs clients and servers rebuilt together.
 | 40 | Sealed envelope version 2 (#247, post-quantum plan Q3, [below](#sealed-envelope-version-2-protocol-40)): every new direct message, sealed edit, SenderKey distribution, `RoomKeyForward` and voice key is a version 2 envelope, a signed core plus one hybrid ML-KEM-768 + X25519 wrap (1144 bytes) per recipient whose pin has an ML-KEM key; members without one get no wrap. The server refuses version 1 uploads, checks each wrap against the core's signed directory without any key, and delivers room key and voice key envelopes split: `RoomKeyEnvelope.wrap` and `ServerVoiceKeyPayload.wrap` carry the recipient's own wrap beside the core. Schema migration 22 (`room_key_envelope_wraps`, direct message envelopes up to 16 KiB, room key cores up to 12 KiB). No new message type. Stored version 1 envelopes keep opening |
 | 41 | Video limits and layers (#231, #233, in [Video](#video-protocol-36)): `ServerAuthSuccess.videoSession` (`VideoSessionLimits{maxPacketsPerSecond, maxKbps}`, the relay's per-session caps) and `VideoStreamInfo.temporalLayers` in `ServerVideoStreams`. No new message type and no schema migration |
 
-Wire values 120 and 121 (`ClientStoreFile`, `ServerStoreFileResponse`) are retired placeholders
-(#31): no client sent them, and the server answers `ClientStoreFile` with "Unsupported message
-type". Nothing else on the wire changed, so the protocol version stayed 25.
+**Retired message types.** `MessageType` numbers its members itself, so a member that is not
+needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
+`ClientRequestCreateRoom`, the forum messages, `ClientKickUser`, `ClientStoreFile`,
+`ServerError`, …) were never sent or lost their handler (#31, #33). `messageTypeIsRetired` in
+`common/protocol.odin` lists them, and the comment on each group names the messages that do the
+job today. The server answers any of them with "Unsupported message type" (a session that is
+still registering ends), and a client treats one as an unexpected message. Tests keep every
+other member pinned.
 
 Wire values 10 and 11 (`Ping`, `Pong`, #106): nothing answers a `Ping`. ENet keeps the
 connection alive and measures round-trip time (`peer.roundTripTime`) on both sides, so that is

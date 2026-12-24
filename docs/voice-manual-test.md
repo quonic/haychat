@@ -367,27 +367,34 @@ the DLLs copied as the README says.
    with a short delay. The threshold line sits on the meter.
 4. **Join with a second person:** you hear each other, and the speaking ring follows whoever
    talks. Check both voice activity and push-to-talk.
-5. **Mute and deafen:** mute stops sending at once, and the other side sees "muted". Deafen
+5. **Per-user volume and Mute for me:** still joined with a second person (a third helps), open
+   the server's settings (the gear in its sidebar header) → **Voice**. Move their slider to
+   0 %, 50 %, 100 % and 200 %: their loudness follows at once without a gap. Note any clipping
+   on loud speech at 200 %. Choose **Mute for me**: they go silent for you only, still see you
+   as unmuted, and the third person still hears them. Do both again from their row's
+   right-click menu in the channel list. Leave and rejoin voice, then restart the client: the
+   settings are kept.
+6. **Mute and deafen:** mute stops sending at once, and the other side sees "muted". Deafen
    stops playback at once and also mutes. Undo both.
-6. **Push-to-talk while focused:** hold the key with the HayChat window focused, and you are
+7. **Push-to-talk while focused:** hold the key with the HayChat window focused, and you are
    heard. With **In other windows too** off, click another window while holding the key,
    and sending stops.
-7. **Push-to-talk in another window:** with **In other windows too** on (the default),
+8. **Push-to-talk in another window:** with **In other windows too** on (the default),
    Settings → Voice says push-to-talk also works in other windows. Join voice, focus another
    application (a browser, a game in windowed and in fullscreen mode, and an elevated
    window such as Task Manager), and hold the key: you are heard, and the speaking ring
    shows. Release it, and sending stops. Choose a letter key: typing it in a HayChat text
    field does not open the microphone, typing it in another window does. Note any game or
    elevated window where the key is not seen.
-8. **Switching devices while joined:** choose another microphone and then another output. The
+9. **Switching devices while joined:** choose another microphone and then another output. The
    session stays joined, and audio continues on the new device after a short gap.
-9. **Unplugging a headset while joined:** voice moves to the system default, and the chosen
-   device stays listed in Settings → Voice as "(not connected)". Plug it back in: voice
-   returns to it.
-10. **Bluetooth headset (if you have one):** opening the microphone can switch the headset to
+10. **Unplugging a headset while joined:** voice moves to the system default, and the chosen
+    device stays listed in Settings → Voice as "(not connected)". Plug it back in: voice
+    returns to it.
+11. **Bluetooth headset (if you have one):** opening the microphone can switch the headset to
     its hands-free profile, which changes the sound quality. Note what Windows does, and
     whether HayChat keeps playing.
-11. **Reconnect:** disconnect the network for a few seconds. The voice bar says "Rejoining
+12. **Reconnect:** disconnect the network for a few seconds. The voice bar says "Rejoining
     voice…", and voice comes back without a click.
 
 ### Windows Voice Processing (Spike)
