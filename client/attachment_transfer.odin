@@ -1283,13 +1283,14 @@ clientTransferTransport :: proc(
 }
 
 // Sends a control message through the server's session, under the network worker's lock, and
-// returns that session's generation.
+// returns that session's generation. With onlyGeneration it is sent in that session or not at all.
 @(private = "file")
 clientTransferSendControl :: proc(
 	worker: ^ClientTransferWorker,
 	serverID: int,
 	messageType: common.MessageType,
 	payload: any,
+	onlyGeneration: u64 = 0,
 ) -> (
 	generation: u64,
 	ok: bool,
@@ -1298,6 +1299,9 @@ clientTransferSendControl :: proc(
 	defer ClientNetworkWorker_unlock(worker.network)
 	transport := clientTransferTransport(worker, serverID)
 	if transport == nil || !ClientServerTransport_isConnected(transport) {
+		return 0, false
+	}
+	if onlyGeneration != 0 && transport.sessionGeneration != onlyGeneration {
 		return 0, false
 	}
 	if !ClientServerTransport_sendEncryptedRuntimeMessage(transport, messageType, payload) {
@@ -1491,8 +1495,8 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			toMemory  = command.toMemory,
 		}
 		append(&worker.transfers, transfer)
-		// A save by blob ID alone (expect.set is false) asks for the bytes as they are stored. Those
-		// of an unencrypted picture are the file's.
+		// A save by blob ID alone (expect.set is false) asks for the bytes as they are stored.
+		// Those of an unencrypted picture are the file's.
 		waits :=
 			active != nil &&
 			active.toMemory &&
@@ -1897,7 +1901,7 @@ clientTransferHandleInbound :: proc(
 				offset = inbound.offset,
 			},
 		) {
-			clientTransferFail(worker, transfer, NOT_CONNECTED_MESSAGE)
+			clientTransferFail(worker, transfer, CONNECTION_LOST_MESSAGE)
 			return
 		}
 		if transfer.done == transfer.size {
@@ -1962,7 +1966,7 @@ clientTransferPumpUpload :: proc(worker: ^ClientTransferWorker, transfer: ^Clien
 		sha2.update(&transfer.hash, data)
 		transfer.nextSend += chunk.length
 		if !clientTransferSendChunk(worker, transfer, chunk) {
-			clientTransferFail(worker, transfer, NOT_CONNECTED_MESSAGE)
+			clientTransferFail(worker, transfer, CONNECTION_LOST_MESSAGE)
 			return
 		}
 	}
@@ -1985,7 +1989,7 @@ clientTransferPumpUpload :: proc(worker: ^ClientTransferWorker, transfer: ^Clien
 				data = worker.chunk[:length],
 			},
 		) {
-			clientTransferFail(worker, transfer, NOT_CONNECTED_MESSAGE)
+			clientTransferFail(worker, transfer, CONNECTION_LOST_MESSAGE)
 			return
 		}
 		sha2.update(&transfer.hash, worker.chunk[:length])
@@ -2003,13 +2007,16 @@ clientTransferPumpUpload :: proc(worker: ^ClientTransferWorker, transfer: ^Clien
 				return
 			}
 		}
+		// Not in a later session: the server would refuse the blob there, and the client would take
+		// that for the answer to its resume.
 		if _, sent := clientTransferSendControl(
 			worker,
 			transfer.serverID,
 			.ClientAttachmentUploadFinish,
 			common.ClientAttachmentUploadFinishPayload{blobId = transfer.blobId, sha256 = final},
+			onlyGeneration = transfer.generation,
 		); !sent {
-			clientTransferFail(worker, transfer, NOT_CONNECTED_MESSAGE)
+			clientTransferFail(worker, transfer, CONNECTION_LOST_MESSAGE)
 			return
 		}
 		transfer.state = .Finishing
@@ -2122,7 +2129,7 @@ clientTransferResumeSealed :: proc(
 	clientTransferEmit(worker, transfer, .Progress)
 	for chunk in transfer.unacked {
 		if !clientTransferSendChunk(worker, transfer, chunk) {
-			clientTransferFail(worker, transfer, NOT_CONNECTED_MESSAGE)
+			clientTransferFail(worker, transfer, CONNECTION_LOST_MESSAGE)
 			return
 		}
 	}
@@ -2173,7 +2180,7 @@ clientTransferCheckSessions :: proc(worker: ^ClientTransferWorker) {
 	}
 	ClientNetworkWorker_unlock(worker.network)
 	for transfer in lost {
-		clientTransferFail(worker, transfer, "connection lost")
+		clientTransferFail(worker, transfer, CONNECTION_LOST_MESSAGE)
 	}
 }
 

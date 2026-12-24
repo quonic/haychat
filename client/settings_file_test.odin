@@ -70,7 +70,8 @@ testFullConfig :: proc() -> (config: Config) {
 	home.use_invite_code = true
 	home.video_screen_restore_token = strings.clone("restore-token-123")
 	assert(Server_setPictureRoom(home, 3, true), "expected a room whose pictures load")
-	assert(Server_setPicturePerson(home, 7, pictureIdentity({0 = 7}), true), "expected a person written to")
+	seven := pictureIdentity({0 = 7})
+	assert(Server_setPicturePerson(home, 7, seven, true), "expected a person written to")
 	assert(Server_setUserVoice(home, 7, 0.4, false), "expected a volume")
 	assert(Server_setUserVoice(home, 8, 1, true), "expected a mute")
 	assert(Server_setUserVoice(home, 9, 1.75, true), "expected both")

@@ -394,6 +394,8 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_e2eeTick(&state) {
 			redraw = true
 		}
+		// Message reports (message_reports.odin): lists that waited for a pause.
+		State_messageReportsTick(&state)
 		// Encrypted rooms (room_chains.odin, #78): chain retries whose back-off passed.
 		State_roomChainsTick(&state)
 		// After the events and the network: both the window's key and a voice join or leave

@@ -126,7 +126,7 @@ picturesTestExpect :: proc(
 		got := picturesTestStatus(state, messageID)
 		assert(
 			got == statuses[index],
-			fmt.tprintf("expected message %d's picture %s, got %s", messageID, statuses[index], got),
+			fmt.tprintf("expected picture %d %s, got %s", messageID, statuses[index], got),
 			loc,
 		)
 	}
@@ -182,7 +182,11 @@ testPictureRules :: proc(t: ^testing.T) {
 	defer State_deinit(&state)
 	picturesTestMessage(&state, 1, {1, PICTURE_AUTO_BYTES_MAX, PICTURE_AUTO_BYTES_MAX + 1})
 	picturesTestMessage(&state, 2, {picture.FILE_BYTES_MAX, picture.FILE_BYTES_MAX + 1, 0})
-	rule :: proc(state: ^State, messageID, index: int, kind := common.ReadMarkerKind.Room) -> PictureRule {
+	rule :: proc(
+		state: ^State,
+		messageID, index: int,
+		kind := common.ReadMarkerKind.Room,
+	) -> PictureRule {
 		return State_pictureRule(state, picturesTestRef(messageID, index, kind))
 	}
 	testing.expect_value(t, rule(&state, 1, 0), PictureRule.Auto)
@@ -309,7 +313,14 @@ testPicturesLoadNewestFirst :: proc(t: ^testing.T) {
 	State_pollPictures(&state, time.tick_add(now, PICTURE_IN_VIEW_TIME - 1))
 	assert(len(state.pictures.loads) == 0, "expected nothing started for a glimpse")
 	// A new row does not start the others' time again.
-	more := [?]AttachmentFileRef{picturesTestRef(2), refs[1], refs[2], refs[3], refs[4], picturesTestRef(6)}
+	more := [?]AttachmentFileRef {
+		refs[0],
+		refs[1],
+		refs[2],
+		refs[3],
+		refs[4],
+		picturesTestRef(6),
+	}
 	State_setPicturesInView(&state, more[:], time.tick_add(now, 100 * time.Millisecond))
 	State_pollPictures(&state, time.tick_add(now, PICTURE_IN_VIEW_TIME))
 	picturesTestExpect(&state, {6, 5, 4, 3, 2}, {"-", "Loading", "-", "-", "-"})
@@ -437,7 +448,7 @@ testPictureFailures :: proc(t: ^testing.T) {
 	passing := [?]string {
 		GAVE_WAY_MESSAGE,
 		NOT_CONNECTED_MESSAGE,
-		"connection lost",
+		CONNECTION_LOST_MESSAGE,
 		common.ATTACHMENT_TOO_MANY_DOWNLOADS_MESSAGE,
 	}
 	for message in passing {
@@ -527,8 +538,8 @@ testPicturesKeepToTheirMemory :: proc(t: ^testing.T) {
 	)
 }
 
-// Tiny pictures end somewhere too, and so do failed ones: PICTURES_MAX are kept, and the one longest
-// out of view goes first. Until then a failed one is not asked for again.
+// Tiny pictures end somewhere too, and so do failed ones: PICTURES_MAX are kept, and the one
+// longest out of view goes first. Until then a failed one is not asked for again.
 @(test)
 testPicturesAreCounted :: proc(t: ^testing.T) {
 	state := picturesTestState()

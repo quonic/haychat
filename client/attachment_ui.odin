@@ -332,7 +332,7 @@ ComposerFile_fail :: proc(file: ^ComposerFile, message: string) {
 // room refuses files (State_composerCanRetryFile), and gets it back with the permission.
 attachmentUploadRetry :: proc(message: string) -> ComposerFileRetry {
 	switch message {
-	case "connection lost",
+	case CONNECTION_LOST_MESSAGE,
 	     NOT_CONNECTED_MESSAGE,
 	     common.ATTACHMENT_TOO_MANY_UPLOADS_MESSAGE,
 	     common.ATTACHMENT_ALREADY_ACTIVE_MESSAGE:
@@ -994,7 +994,7 @@ attachmentSaveErrorText :: proc(message: string) -> string {
 	switch message {
 	case common.ATTACHMENT_NOT_FOUND_MESSAGE, common.ATTACHMENT_UNAVAILABLE_MESSAGE:
 		return ATTACHMENT_UNAVAILABLE_TEXT
-	case "connection lost":
+	case CONNECTION_LOST_MESSAGE:
 		return "The connection was lost; try again"
 	case "":
 		return "The file could not be saved"
@@ -1111,7 +1111,7 @@ State_attachmentUITransferEvent :: proc(state: ^State, event: ^ClientTransferEve
 State_attachmentUITransfersStopped :: proc(state: ^State) {
 	for &file in state.composerFiles {
 		if file.status == .Uploading {
-			ComposerFile_fail(&file, "connection lost")
+			ComposerFile_fail(&file, CONNECTION_LOST_MESSAGE)
 		}
 		// Nothing is left to resume either: Retry uploads the file again.
 		if file.status == .Failed {
@@ -1136,7 +1136,7 @@ State_attachmentUITransfersStopped :: proc(state: ^State) {
 		save.status = .Failed
 		save.transferID = 0
 		delete(save.error)
-		save.error = strings.clone(attachmentSaveErrorText("connection lost"))
+		save.error = strings.clone(attachmentSaveErrorText(CONNECTION_LOST_MESSAGE))
 	}
 }
 

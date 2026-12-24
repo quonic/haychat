@@ -336,7 +336,7 @@ pictureErrorPasses :: proc(message: string) -> bool {
 	switch message {
 	case GAVE_WAY_MESSAGE,
 	     NOT_CONNECTED_MESSAGE,
-	     "connection lost",
+	     CONNECTION_LOST_MESSAGE,
 	     common.ATTACHMENT_TOO_MANY_DOWNLOADS_MESSAGE:
 		return true
 	}

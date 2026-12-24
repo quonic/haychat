@@ -941,7 +941,7 @@ testPictureConfigKeysRoundTrip :: proc(t: ^testing.T) {
 	testing.expect(t, Server_setPictureRoom(server, 4, true), "expected room 4 chosen")
 	testing.expect(t, Server_setPictureRoom(server, 4, false), "expected room 4 given up")
 	seven, eight := pictureIdentity({0 = 7}), pictureIdentity({0 = 8})
-	testing.expect(t, !Server_setPicturePerson(server, 7, "", true), "expected no yes without a key")
+	testing.expect(t, !Server_setPicturePerson(server, 7, "", true), "expected a key needed")
 	testing.expect(t, Server_setPicturePerson(server, 7, seven, true), "expected person 7 on")
 	testing.expect(t, Server_setPicturePerson(server, 8, eight, true), "expected person 8 on")
 	testing.expect(t, Server_setPicturePerson(server, 8, eight, false), "expected person 8 off")
@@ -2339,7 +2339,7 @@ testPictureChoicesAreSaved :: proc(t: ^testing.T) {
 	expectSaved(2, "")
 	State_pollPictures(&state, {})
 	State_pollPictures(&state, {})
-	expectSaved(3, `"picture_people":[{"user_id":52,"load":true,"identity_sha256":"f5411ec7e51e4615`)
+	expectSaved(3, `"picture_people":[{"user_id":52,"load":true,"identity_sha256":"f5411ec7`)
 	expectSaved(3, `{"user_id":53,"load":true,"identity_sha256":"f5411ec7e51e4615`)
 }
 

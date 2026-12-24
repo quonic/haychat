@@ -79,6 +79,20 @@ TransferTestHarness :: struct {
 	events:       [dynamic]ClientTransferEvent,
 	// Set while the worker is a client's: its chips get every event too (State_pollTransfers).
 	composer:     ^State,
+	lossAt:       TransferTestLossAt,
+}
+
+// What transferTestLoseSessionBeforeSend hands the worker, and how far it is.
+@(private = "file")
+TransferTestLossAt :: struct {
+	kind:      common.AttachmentPacketKind,
+	ready:     bool, // the server's Ready at offset instead of a packet of kind
+	blobId:    common.AttachmentBlobID,
+	offset:    u64,
+	data:      []u8, // borrowed
+	reconnect: bool,
+	events:    int, // the worker's, since the call
+	done:      bool, // atomic
 }
 
 @(private = "file")
@@ -495,6 +509,12 @@ transferTestSendPacket :: proc(
 transferTestReconnect :: proc(h: ^TransferTestHarness) {
 	// What the old session sent must be opened with its keys.
 	transferTestSettle(h)
+	transferTestNewSession(h)
+}
+
+// A new session with keys of its own, whatever became of the old one.
+@(private = "file")
+transferTestNewSession :: proc(h: ^TransferTestHarness) {
 	fresh, server, ok := buildEstablishedTransportPair(h.config.servers[0], h.config)
 	assert(ok, "expected transport pair setup to succeed")
 	transport := &h.transports[0]
@@ -517,6 +537,64 @@ transferTestDisconnect :: proc(h: ^TransferTestHarness) {
 	ClientNetworkWorker_lock(h.network)
 	h.transports[0].connection.status = .Disconnected
 	ClientNetworkWorker_unlock(h.network)
+}
+
+// Hands the worker a packet of the server's and ends the session (with a new one up at once, if
+// reconnect) after the worker took the packet and before it sends what follows from it: the send
+// notices the loss, and not the worker's own look at its sessions, which ends every pass.
+//
+// The worker reports an event before it goes on, and the network worker's onEventQueued runs in
+// that moment, on the worker's thread. The first event, an unknown resume's refusal, is in the
+// pass before: what is queued there is all taken by the next pass. That one handles commands
+// first, so a second refusal is the moment between taking the packet and handling it.
+@(private = "file")
+transferTestLoseSessionBeforeSend :: proc(
+	h: ^TransferTestHarness,
+	kind: common.AttachmentPacketKind,
+	blobId: common.AttachmentBlobID,
+	offset: u64,
+	data: []u8 = nil,
+	reconnect := false,
+	ready := false,
+) {
+	transferTestSettle(h)
+	h.lossAt = {
+		kind      = kind,
+		ready     = ready,
+		blobId    = blobId,
+		offset    = offset,
+		data      = data,
+		reconnect = reconnect,
+	}
+	h.network.onEventQueuedData = h
+	h.network.onEventQueued = proc(userdata: rawptr) {
+		h := cast(^TransferTestHarness)userdata
+		loss := &h.lossAt
+		loss.events += 1
+		switch loss.events {
+		case 1:
+			if loss.ready {
+				transferTestReady(h, loss.blobId, loss.offset)
+			} else {
+				transferTestSendPacket(h, loss.kind, loss.blobId, loss.offset, loss.data)
+			}
+			_ = ClientTransferWorker_resume(h.worker, SERVER_ID, UNKNOWN_BLOB)
+		case 2:
+			if loss.reconnect {
+				transferTestNewSession(h)
+			} else {
+				transferTestDisconnect(h)
+			}
+			sync.atomic_store(&loss.done, true)
+		}
+	}
+	_ = ClientTransferWorker_resume(h.worker, SERVER_ID, UNKNOWN_BLOB)
+	// The harness is the worker's thread's until then.
+	start := time.tick_now()
+	for !sync.atomic_load(&h.lossAt.done) {
+		assert(time.tick_since(start) < WAIT_LIMIT, "expected the worker to take the packet")
+		time.sleep(100 * time.Microsecond)
+	}
 }
 
 // ── Files and blobs ──────────────────────────────────────────────
@@ -1078,6 +1156,193 @@ testTransferResumeWithoutTheFileCanBeTriedAgain :: proc(t: ^testing.T) {
 	transferTestCompleteUpload(h, blobId, &stored, size)
 	done := transferTestWaitEvent(h, again, .Done)
 	ClientTransferEvent_deinit(&done)
+}
+
+// Who notices a lost session first: the worker's look at its sessions while it has nothing to do,
+// or a send that no longer goes out, with the session gone or a later one up already.
+@(private = "file")
+TransferTestNoticed :: enum {
+	AtRest,
+	BySend,
+	BySendAfterReconnect,
+}
+
+@(private = "file")
+transferTestLoseSession :: proc(
+	h: ^TransferTestHarness,
+	noticed: TransferTestNoticed,
+	kind: common.AttachmentPacketKind,
+	blobId: common.AttachmentBlobID,
+	offset: u64,
+	data: []u8 = nil,
+) {
+	switch noticed {
+	case .AtRest:
+		transferTestSendPacket(h, kind, blobId, offset, data)
+		transferTestSettle(h)
+		transferTestDisconnect(h)
+	case .BySend:
+		transferTestLoseSessionBeforeSend(h, kind, blobId, offset, data)
+	case .BySendAfterReconnect:
+		transferTestLoseSessionBeforeSend(h, kind, blobId, offset, data, reconnect = true)
+	}
+}
+
+// A lost session ends an upload for one reason whoever notices it first, in the middle and before
+// its finish, and the upload goes on after it: nothing of the resume depends on it either.
+@(test)
+testTransferLostUploadHasOneReason :: proc(t: ^testing.T) {
+	_ = t
+	Case :: struct {
+		noticed:   TransferTestNoticed,
+		encrypted: bool,
+		finish:    bool, // the last acknowledgement came, else more chunks than the window are left
+	}
+	cases := make([dynamic]Case, context.temp_allocator)
+	for noticed in TransferTestNoticed {
+		for encrypted in ([?]bool{false, true}) {
+			append(&cases, Case{noticed, encrypted, false}, Case{noticed, encrypted, true})
+		}
+	}
+	for test in cases {
+		h := transferTestStart()
+		defer transferTestStop(h)
+		content := transferTestContent(test.finish ? 2 * CHUNK : (WINDOW + 3) * CHUNK, 7)
+		defer delete(content)
+		path := transferTestPath(h, "lost.bin")
+		transferTestWriteFile(path, content)
+		blobId := transferTestBlob(9)
+		first, size := transferTestBeginUpload(h, path, blobId, test.encrypted)
+		stored := make([dynamic]u8, 0, int(size))
+		defer delete(stored)
+		wanted := test.finish ? size : 2 * CHUNK
+		offset := u64(0)
+		for {
+			offset = u64(len(stored))
+			transferTestStoreChunk(h, blobId, &stored)
+			if u64(len(stored)) >= wanted {
+				break
+			}
+			transferTestSendPacket(h, .UploadAck, blobId, offset)
+		}
+		transferTestLoseSession(h, test.noticed, .UploadAck, blobId, offset)
+		lost := transferTestWaitEvent(h, first, .Error)
+		defer ClientTransferEvent_deinit(&lost)
+		assert(
+			lost.message == CONNECTION_LOST_MESSAGE && lost.bytes == u64(len(stored)),
+			fmt.tprintf("expected the connection lost at %d in %v: %v", len(stored), test, lost),
+		)
+		if test.noticed == .AtRest && test.finish {
+			// It went out before the session ended, and its answer was lost.
+			_ = transferTestTakeControl(
+				h,
+				.ClientAttachmentUploadFinish,
+				common.ClientAttachmentUploadFinishPayload,
+			)
+		}
+		if test.noticed != .BySendAfterReconnect {
+			transferTestNewSession(h)
+		}
+		// Nothing of the old session's upload reaches the new one before the resume.
+		h.taken = len(h.packets)
+		transferTestExpectQuiet(h)
+
+		again := ClientTransferWorker_resume(h.worker, SERVER_ID, blobId)
+		transferTestTakeResume(h, blobId)
+		transferTestReady(h, blobId, u64(len(stored)))
+		transferTestCompleteUpload(h, blobId, &stored, size)
+		done := transferTestWaitEvent(h, again, .Done)
+		defer ClientTransferEvent_deinit(&done)
+		if test.encrypted {
+			opened := transferTestOpenBlob(done.key, len(content), stored[:])
+			defer delete(opened)
+			assert(slice.equal(opened, content), fmt.tprintf("expected the file in %v", test))
+		} else {
+			assert(slice.equal(stored[:], content), fmt.tprintf("expected the file in %v", test))
+		}
+	}
+}
+
+// A resume whose session is lost before its first chunks go out can be resumed again.
+@(test)
+testTransferLostResumeCanBeResumed :: proc(t: ^testing.T) {
+	_ = t
+	content := transferTestContent((WINDOW + 3) * CHUNK, 9)
+	defer delete(content)
+	for encrypted in ([?]bool{false, true}) {
+		h := transferTestStart()
+		defer transferTestStop(h)
+		path := transferTestPath(h, "lost-resume.bin")
+		transferTestWriteFile(path, content)
+		blobId := transferTestBlob(11)
+		first, size := transferTestBeginUpload(h, path, blobId, encrypted)
+		stored := make([dynamic]u8, 0, int(size))
+		defer delete(stored)
+		transferTestStoreChunk(h, blobId, &stored)
+		transferTestSendPacket(h, .UploadAck, blobId, 0)
+		transferTestReconnect(h)
+		transferTestExpectError(h, first, CONNECTION_LOST_MESSAGE)
+		h.taken = len(h.packets)
+
+		second := ClientTransferWorker_resume(h.worker, SERVER_ID, blobId)
+		transferTestTakeResume(h, blobId)
+		transferTestLoseSessionBeforeSend(h, {}, blobId, CHUNK, reconnect = true, ready = true)
+		transferTestExpectError(h, second, CONNECTION_LOST_MESSAGE)
+		transferTestExpectQuiet(h)
+
+		third := ClientTransferWorker_resume(h.worker, SERVER_ID, blobId)
+		transferTestTakeResume(h, blobId)
+		transferTestReady(h, blobId, CHUNK)
+		transferTestCompleteUpload(h, blobId, &stored, size)
+		done := transferTestWaitEvent(h, third, .Done)
+		defer ClientTransferEvent_deinit(&done)
+		if encrypted {
+			opened := transferTestOpenBlob(done.key, len(content), stored[:])
+			defer delete(opened)
+			assert(slice.equal(opened, content), "expected the encrypted file")
+		} else {
+			assert(slice.equal(stored[:], content), "expected the file")
+		}
+	}
+}
+
+// The same reason for a download, whose part file goes and which starts again.
+@(test)
+testTransferLostDownloadHasOneReason :: proc(t: ^testing.T) {
+	_ = t
+	content := transferTestContent(3 * CHUNK, 8)
+	defer delete(content)
+	for noticed in TransferTestNoticed {
+		h := transferTestStart()
+		defer transferTestStop(h)
+		path := transferTestPath(h, "lost-download.bin")
+		blobId := transferTestBlob(10)
+		id := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+		transferTestBeginDownload(h, blobId, u64(len(content)))
+		transferTestServeDownload(h, blobId, content[:CHUNK])
+		transferTestLoseSession(
+			h,
+			noticed,
+			.DownloadChunk,
+			blobId,
+			CHUNK,
+			content[CHUNK:2 * CHUNK],
+		)
+		transferTestExpectError(h, id, CONNECTION_LOST_MESSAGE)
+		transferTestExpectNoFile(path)
+		if noticed != .BySendAfterReconnect {
+			transferTestNewSession(h)
+		}
+		h.taken = len(h.packets)
+		transferTestExpectQuiet(h)
+
+		again := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+		transferTestBeginDownload(h, blobId, u64(len(content)))
+		transferTestServeDownload(h, blobId, content)
+		done := transferTestWaitEvent(h, again, .Done)
+		ClientTransferEvent_deinit(&done)
+		assert(transferTestFileIs(path, content), fmt.tprintf("expected the file: %v", noticed))
+	}
 }
 
 // An encrypted upload seals every chunk once (D12): a second sealing under the same key and
@@ -2046,7 +2311,7 @@ testTransferLeavesNoPictureBehind :: proc(t: ^testing.T) {
 			ClientTransferEvent_deinit(&done)
 		case .Written, .WriteFailed:
 		case .ConnectionLost:
-			message = "connection lost"
+			message = CONNECTION_LOST_MESSAGE
 			transferTestDisconnect(h)
 		}
 		if message != "" {
@@ -2895,6 +3160,45 @@ testComposerRetryResumesTheUpload :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the resumed upload ready to send, got %v", file^),
 	)
 	transferTestExpectQuiet(h)
+}
+
+// The chip says the same about a lost connection whoever notices it first, and Retry goes on.
+@(test)
+testComposerLostConnectionReadsTheSame :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	for noticed in TransferTestNoticed {
+		h := transferTestStart()
+		defer transferTestStop(h)
+		state: State
+		transferTestComposer(h, &state)
+		defer transferTestComposerEnd(h, &state)
+		content := transferTestContent((WINDOW + 3) * CHUNK, 32)
+		defer delete(content)
+		path := transferTestPath(h, "notes.txt")
+		transferTestWriteFile(path, content)
+		blobId := transferTestBlob(42)
+		size := transferTestAttach(h, path, blobId)
+		stored := make([dynamic]u8, 0, len(content))
+		defer delete(stored)
+		transferTestStoreChunk(h, blobId, &stored)
+		transferTestLoseSession(h, noticed, .UploadAck, blobId, 0)
+		file := transferTestWaitChip(h, .Failed)
+		assert(
+			file.error == "The connection was lost; try again" && file.retry == .Resume,
+			fmt.tprintf("expected the lost connection on the chip (%v), got %v", noticed, file^),
+		)
+		if noticed != .BySendAfterReconnect {
+			transferTestNewSession(h)
+		}
+		h.taken = len(h.packets)
+		State_composerRetryFile(&state, SERVER_ID, 5, 0, 0)
+		transferTestTakeResume(h, blobId)
+		transferTestReady(h, blobId, CHUNK)
+		transferTestCompleteUpload(h, blobId, &stored, size)
+		_ = transferTestWaitChip(h, .Ready)
+		assert(slice.equal(stored[:], content), fmt.tprintf("expected the file: %v", noticed))
+	}
 }
 
 // What cannot be resumed is uploaded again: the server gave the blob up meanwhile (the new

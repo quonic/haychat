@@ -377,7 +377,7 @@ expect_ok e status
 [[ "$last_result" == *"\"openReports\":$earlier_hall}"* ]] ||
 	fail "client e still counts the closed report"
 
-# Rank (protocol 47): two moderators with one role do not handle reports about each other.
+# Rank (#113): two moderators with one role do not handle reports about each other.
 estart=$(lines e)
 cstart=$(lines c)
 expect_ok a roles-assign "$user_c" "$hall_role"
