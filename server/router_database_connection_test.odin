@@ -211,6 +211,31 @@ testSignInWithoutADatabaseIsRefusedAsTemporary :: proc(t: ^testing.T) {
 	}
 }
 
+// Clients retry a sign-in that met an error which passes by itself, so the log has one line a
+// minute for all of them, and one for each of the others.
+@(test)
+testSignInErrorsThatPassDoNotFillTheLog :: proc(t: ^testing.T) {
+	_ = t
+	state: MainRouterState
+	refuse :: proc(state: ^MainRouterState, message: string, passing: bool) {
+		_ = MainRouterState_identityFailureMessage(
+			state,
+			1,
+			common.DatabaseQueryResponse{message = message, passing = passing},
+		)
+	}
+	refuse(&state, DATABASE_UNAVAILABLE_MESSAGE, false)
+	refuse(&state, DATABASE_STATEMENT_FAILED_MESSAGE, false)
+	assert(state.passingSignInErrors == {}, "expected only errors that pass to be counted")
+	for tries in 0 ..< 4 {
+		refuse(&state, DATABASE_STATEMENT_FAILED_MESSAGE, true)
+		assert(
+			state.passingSignInErrors.written != {} && state.passingSignInErrors.leftOut == tries,
+			fmt.tprintf("expected %d left out, got %v", tries, state.passingSignInErrors),
+		)
+	}
+}
+
 // The worker found that the server must not go on: the main loop ends, and the process exits
 // non-zero.
 @(test)

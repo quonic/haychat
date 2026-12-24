@@ -459,14 +459,11 @@ databaseExecuteUserIdentity :: proc(
 ) -> common.DatabaseQueryResponse {
 	device: common.DatabaseSignInDevice
 	response: common.DatabaseQueryResponse
-	databaseRefusedSQLState = {}
 	if len(request.deviceLists) == 0 {
 		response, _ = databaseSignIn(conn, request, &device)
+	} else if transaction, beginOK := databaseRoomLogBegin(conn); !beginOK {
+		response = databaseConnectionError(conn)
 	} else {
-		transaction, beginOK := databaseRoomLogBegin(conn)
-		if !beginOK {
-			return databaseConnectionError(conn)
-		}
 		keep: bool
 		response, keep = databaseSignIn(conn, request, &device)
 		if !keep {

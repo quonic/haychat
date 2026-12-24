@@ -324,12 +324,53 @@ databaseResultError :: proc(result: ^pg.Result) -> common.DatabaseQueryResponse 
 DATABASE_STATEMENT_FAILED_MESSAGE ::
 	"The server could not do this because of an error in its database; its log says which"
 
+// This thread's lines about errors that pass by themselves (databaseErrorIsPassing), by SQLSTATE,
+// so that a full disk does not hide a limit of the operator's. One more takes the place of the
+// line that was written longest ago.
+@(thread_local)
+databasePassingErrorLines: [8]struct {
+	sqlState: [5]u8,
+	repeats:  LogRepeats,
+}
+
+// Whether to log now that PostgreSQL refused a statement with sqlState, and how many of these were
+// left out before. Clients come back by themselves after an error that passes, and one that does
+// not pass after all (a full disk) would be logged for each of their tries. Every other error is.
+databaseStatementFailureLine :: proc(
+	sqlState: [5]u8,
+	now: time.Tick,
+) -> (
+	leftOut: int,
+	write: bool,
+) {
+	sqlState := sqlState
+	if !databaseErrorIsPassing(string(sqlState[:])) {
+		return 0, true
+	}
+	oldest := &databasePassingErrorLines[0]
+	for &line in databasePassingErrorLines {
+		if line.sqlState == sqlState {
+			return LogRepeats_next(&line.repeats, now)
+		}
+		if time.tick_diff(line.repeats.written, oldest.repeats.written) > 0 {
+			oldest = &line
+		}
+	}
+	oldest^ = {
+		sqlState = sqlState,
+	}
+	return LogRepeats_next(&oldest.repeats, now)
+}
+
 // Logs why (borrowed) and answers without it.
 @(private = "file")
 databaseStatementFailed :: proc(why: string) -> common.DatabaseQueryResponse {
-	line := databaseErrorLine(why)
-	defer delete(line)
-	fmt.eprintfln("[Database] A statement failed: %s", line)
+	leftOut, write := databaseStatementFailureLine(databaseRefusedSQLState, time.tick_now())
+	if write {
+		line := databaseErrorLine(why)
+		defer delete(line)
+		logAfterRepeats(leftOut, "[Database] A statement failed: %s", line)
+	}
 	return databaseErrorResponse(strings.clone(DATABASE_STATEMENT_FAILED_MESSAGE))
 }
 
@@ -1409,6 +1450,7 @@ databaseExecuteRequest :: proc(
 ) -> common.DatabaseQueryResponse {
 	// The worker never frees its temporary memory, and no response is in it.
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	databaseRefusedSQLState = {}
 	switch r in request {
 	case common.DatabaseUserIdentityRequest:
 		return databaseExecuteUserIdentity(conn, r)

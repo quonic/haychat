@@ -5,12 +5,59 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "pg"
 
 // What the server says of a statement PostgreSQL refused, against a migrated schema of its own
 // (HAYCHAT_DATABASE_SQL_TEST=1): the log gets databaseResultErrorText, which must not hold the
 // refused row that PostgreSQL's detail shows, and the client a sentence without a word of
-// PostgreSQL's, whichever way the failure was noticed.
+// PostgreSQL's, whichever way the failure was noticed. And how often the log says it.
+
+// An error that passes by itself is logged at most once a minute, with the number of those left
+// out, because clients come back for it; none hides another one, and the rest are all logged.
+@(test)
+testPassingStatementErrorsDoNotFillTheLog :: proc(t: ^testing.T) {
+	_ = t
+	before := databasePassingErrorLines
+	defer databasePassingErrorLines = before
+	databasePassingErrorLines = {}
+	start := time.tick_now()
+	expect :: proc(sqlState: string, now: time.Tick, leftOut: int, write: bool) {
+		state: [5]u8
+		copy(state[:], sqlState)
+		gotLeftOut, gotWrite := databaseStatementFailureLine(state, now)
+		assert(
+			gotLeftOut == leftOut && gotWrite == write,
+			fmt.tprintf(
+				"%q: expected %d %v, got %d %v",
+				sqlState,
+				leftOut,
+				write,
+				gotLeftOut,
+				gotWrite,
+			),
+		)
+	}
+	expect("53100", start, 0, true)
+	for _ in 0 ..< 500 {
+		expect("53100", start, 0, false)
+		expect("42P01", start, 0, true)
+		expect("", start, 0, true)
+	}
+	expect("57014", start, 0, true)
+	expect("57014", start, 0, false)
+	later := time.tick_add(start, LOG_REPEATS_PAUSE)
+	expect("53100", later, 500, true)
+	expect("57014", later, 1, true)
+
+	// More kinds at once than there are places: the one written longest ago is forgotten.
+	latest := time.tick_add(later, time.Second)
+	for index in 0 ..< len(databasePassingErrorLines) - 1 {
+		expect(fmt.tprintf("5300%d", index), latest, 0, true)
+	}
+	expect("57014", latest, 0, false)
+	expect("53100", latest, 0, true)
+}
 
 @(test)
 testRefusedStatementsDoNotShowTheRowAgainstPostgreSQL :: proc(t: ^testing.T) {

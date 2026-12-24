@@ -385,6 +385,8 @@ MainRouterState :: struct {
 	// #276: the database worker has no connection and refuses every request
 	// (router_database_connection.odin).
 	databaseDisconnected:     bool,
+	// The log's lines about sign-ins that met an error which passes by itself (#328).
+	passingSignInErrors:      LogRepeats,
 	// Protocol 26 (router_attachments.odin): uploads, downloads and storage steps.
 	attachments:              RouterAttachmentState,
 	// When the next retention pass over closed message reports is due (protocol 48).
@@ -2235,6 +2237,7 @@ MainRouterState_sendAdminRequired :: proc(
 // wait for the user after the others: a name that is taken, and a statement PostgreSQL refused,
 // which it would refuse again.
 MainRouterState_identityFailureMessage :: proc(
+	state: ^MainRouterState,
 	peerID: u32,
 	response: common.DatabaseQueryResponse,
 ) -> string {
@@ -2245,10 +2248,17 @@ MainRouterState_identityFailureMessage :: proc(
 	if databaseFailedByOutage(response) {
 		return DATABASE_UNAVAILABLE_MESSAGE
 	}
-	// The operator is the only one who can do something about it.
-	line := databaseErrorLine(response.message)
-	defer delete(line)
-	fmt.eprintfln("[Main] Could not check the account of peer %d: %s", peerID, line)
+	// The operator is the only one who can do something about it, also when it does not pass after
+	// all, and the client of every such peer comes back until then.
+	leftOut, write := 0, true
+	if response.passing {
+		leftOut, write = LogRepeats_next(&state.passingSignInErrors, time.tick_now())
+	}
+	if write {
+		line := databaseErrorLine(response.message)
+		defer delete(line)
+		logAfterRepeats(leftOut, "[Main] Could not check the account of peer %d: %s", peerID, line)
+	}
 	return response.passing ? DATABASE_UNAVAILABLE_MESSAGE : common.ACCOUNT_CHECK_FAILED_MESSAGE
 }
 
@@ -2318,7 +2328,7 @@ MainRouterState_handleDatabaseResult :: proc(
 				pm,
 				state,
 				request.peerID,
-				MainRouterState_identityFailureMessage(request.peerID, response),
+				MainRouterState_identityFailureMessage(state, request.peerID, response),
 			)
 			if session, sessionOK := MainRouterState_getPeerSession(state, request.peerID);
 			   sessionOK {

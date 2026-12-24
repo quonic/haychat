@@ -299,6 +299,7 @@ ConnectionTestStandInMode :: enum {
 	Interrupts, // answers the first two of them, and closes the connection before it is done
 	Freezes, // reads it and says nothing, while its host answers TCP still
 	Deaf, // does not even read it
+	Refuses, // refuses it for lack of memory (53200), and what comes after it for a right (42501)
 }
 
 // Stands in for PostgreSQL: lets one client in and then does what its mode says. Nobody gets in
@@ -325,6 +326,7 @@ connectionTestStandInRun :: proc(server: ^ConnectionTestStandIn) {
 	}
 	defer net.close(client)
 	net.set_option(client, .Receive_Timeout, CONNECTION_TEST_STAND_IN_PATIENCE)
+	refusal := "53200"
 	buffer: [4096]byte
 	for {
 		// Each of these is one message, and the client waits for the answer to it.
@@ -351,6 +353,16 @@ connectionTestStandInRun :: proc(server: ^ConnectionTestStandIn) {
 				return
 			}
 		case:
+			if server.mode == .Refuses {
+				answer: [64]byte // ErrorResponse, ReadyForQuery (idle)
+				fields := fmt.bprintf(answer[5:], "SERROR\x00C%s\x00Mrefused\x00\x00", refusal)
+				answer[0], answer[4] = 'E', byte(4 + len(fields))
+				end := 5 + len(fields)
+				copy(answer[end:], []byte{'Z', 0, 0, 0, 5, 'I'})
+				net.send_tcp(client, answer[:end + 6])
+				refusal = "42501"
+				continue
+			}
 			sync.atomic_store(&server.served, true)
 			if server.mode == .Interrupts {
 				done := [?]byte{'C', 0, 0, 0, 8, 'S', 'E', 'T', 0} // CommandComplete
@@ -529,6 +541,53 @@ testDatabaseExecCountsTheLastResult :: proc(t: ^testing.T) {
 		pg.result_status(result) == .Fatal_Error,
 		fmt.tprintf("expected no success, got %v", pg.result_status(result)),
 	)
+}
+
+// What a request failed of is what PostgreSQL said first: the statements after that one may be
+// refused only because it was (25P02), or for something else.
+@(test)
+testDatabaseKeepsTheFirstRefusal :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 30 * time.Second)
+	_, config := connectionTestStandInStart(t, .Refuses)
+	conn, openErr := databaseOpenRuntimeConnection(config)
+	assert(len(openErr) == 0, openErr)
+	defer pg.finish(conn)
+	databaseRefusedSQLState = {}
+	for sqlState in ([]string{"53200", "42501"}) {
+		result := databaseExec(conn, "SELECT 1")
+		defer pg.clear(result)
+		got := string(pg.result_error_field(result, .SQL_State))
+		assert(got == sqlState, fmt.tprintf("expected a refusal with %s, got %q", sqlState, got))
+		first := string(databaseRefusedSQLState[:])
+		assert(first == "53200", fmt.tprintf("expected the first kept, got %q", first))
+	}
+}
+
+// A sign-in that brings lists of devices begins a transaction, and PostgreSQL may refuse even
+// that for a reason that passes (#328).
+@(test)
+testSignInWhoseTransactionIsRefusedMayPass :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 30 * time.Second)
+	_, config := connectionTestStandInStart(t, .Refuses)
+	conn, openErr := databaseOpenRuntimeConnection(config)
+	assert(len(openErr) == 0, openErr)
+	defer pg.finish(conn)
+	list := [?]u8{1}
+	lists := make([dynamic][]u8, context.temp_allocator)
+	append(&lists, list[:])
+	for passing in ([]bool{true, false}) {
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseUserIdentityRequest{nickname = "alice", deviceLists = lists},
+		)
+		defer IPC__database_query_response_deinit(response)
+		assert(
+			!response.success &&
+			response.passing == passing &&
+			response.message == DATABASE_STATEMENT_FAILED_MESSAGE,
+			fmt.tprintf("expected a refusal with passing %v, got %v", passing, response),
+		)
+	}
 }
 
 // PostgreSQL lets the worker's next connection in and freezes at the first statement on it. The
@@ -1552,7 +1611,7 @@ connectionTestStartMessage :: proc(test: ^ConnectionTest) -> (msg: Message, ok: 
 }
 
 // Main hears of every migration before it runs and once they are committed (#327), so that its
-// limit does not end a slow one. Neither does a statement_timeout, which is back after them.
+// limit does not end a slow one. Neither do PostgreSQL's own limits, which are back after them.
 @(test)
 testDatabaseWorkerReportsItsMigrationsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
@@ -1581,17 +1640,24 @@ testDatabaseWorkerReportsItsMigrationsAgainstPostgreSQL :: proc(t: ^testing.T) {
 
 	databaseDefaultRoomTestExec(
 		database.control,
-		"limit the statements of new sessions",
-		fmt.tprintf("ALTER DATABASE %s SET statement_timeout = '1s'", database.name),
+		"limit the statements and transactions of new sessions",
+		fmt.tprintf(
+			"ALTER DATABASE %s SET statement_timeout = '1s'; " +
+			"ALTER DATABASE %s SET transaction_timeout = '1s'",
+			database.name,
+			database.name,
+		),
 	)
 	stop := false
 	migrations := connectionTestMigrationsAnd("slow", "SELECT pg_sleep(1.5)")
 	startErr := connectionTestStartAgain(database, migrations, &stop)
 	assert(len(startErr) == 0, startErr)
 	expectMigrations(database.test, migrations[len(DATABASE_MIGRATIONS):])
-	limit := databaseDefaultRoomTestValue(database.test.worker.conn, "SHOW statement_timeout")
-	defer delete(limit)
-	assert(limit == "1s", fmt.tprintf("expected the operator's limit back, got %q", limit))
+	for show in ([]cstring{"SHOW statement_timeout", "SHOW transaction_timeout"}) {
+		limit := databaseDefaultRoomTestValue(database.test.worker.conn, show)
+		defer delete(limit)
+		assert(limit == "1s", fmt.tprintf("%s: expected the operator's 1s, got %q", show, limit))
+	}
 
 	// Nothing to migrate, nothing to report: main's limit runs from the start.
 	startErr = connectionTestStartAgain(database, migrations, &stop)

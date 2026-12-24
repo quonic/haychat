@@ -78,14 +78,16 @@ DATABASE_MIGRATION_STATE_SQL ::
 DATABASE_MIGRATION_LOCK_SQL :: "SELECT pg_advisory_xact_lock($1::bigint)"
 
 // Settings of the migrations' transaction, which end with it.
-// - A statement_timeout of the role or the database would undo a slow migration at every start.
+// - A statement_timeout of the role or the database would undo a slow migration at every start, and
+//   a transaction_timeout would end its session. Every PostgreSQL that gets here knows both
+//   (databaseServerRefusal).
 // - PostgreSQL notices that a client is gone only when it has something to say to it. Without the
 //   check, the session of a server that was stopped or killed would go on with its migration and
 //   keep the server lock, and the next server would be refused until then. PostgreSQL does not
 //   have it on every system (Windows), and a SET that failed would end the transaction, hence the
 //   block.
 DATABASE_MIGRATION_SESSION_SQL ::
-	"SET LOCAL statement_timeout = 0; " +
+	"SET LOCAL statement_timeout = 0; SET LOCAL transaction_timeout = 0; " +
 	"DO $$ BEGIN SET LOCAL client_connection_check_interval = '2s'; " +
 	"EXCEPTION WHEN OTHERS THEN NULL; END $$"
 

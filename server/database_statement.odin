@@ -52,9 +52,12 @@ DatabaseStatementLimits :: struct {
 @(thread_local)
 databaseStatementLimits: DatabaseStatementLimits
 
-// The SQLSTATE of the first statement that PostgreSQL refused since this was emptied. A request of
-// several statements reads it at its end (databaseExecuteUserIdentity): their helpers say only
-// that one failed, and what follows a failure, such as a rollback, has a result of its own.
+// The SQLSTATE of the first statement of this request that PostgreSQL refused, for whoever has to
+// know why a request of several statements failed (databaseExecuteUserIdentity,
+// databaseStatementFailed): their helpers say only that one did. The first counts, because what
+// comes after it in a transaction is refused for being after it (25P02). databaseExecuteRequest
+// empties this, and so must whatever goes on with a request in spite of a refusal
+// (databaseRoomLogLock).
 @(thread_local)
 databaseRefusedSQLState: [5]u8
 

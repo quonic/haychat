@@ -103,8 +103,16 @@ server cannot reach its database right now; try again in a moment", which client
 anybody's help, after a pause that grows. By PostgreSQL's error codes they are the classes 40 (the
 statement was rolled back in favour of another one, as in a deadlock), 53 (PostgreSQL is short of
 disk space, memory or connections) and 57 (somebody, or a limit set in PostgreSQL, ended the
-statement). The line in the log is the same, so look there when sign-ins keep failing: a full disk
-passes only once somebody makes room.
+statement). Look at the log when sign-ins keep failing: a full disk passes only once somebody makes
+room, and a `statement_timeout` that the sign-in always exceeds never does. So that the clients that
+come back do not fill the log, these errors, those of other requests too, are logged at once and then
+at most once a minute for each error code, and the line says how many were left out:
+
+```text
+[Database] A statement failed: canceling statement due to statement timeout (SQLSTATE 57014) (241 more like it since the last such line)
+```
+
+The `[Main]` line follows the same rule.
 
 With the new session it takes the server lock before anything else, and checks that this is the
 same database at the same schema version. Then it reads again what it keeps in memory (restricted
@@ -456,7 +464,8 @@ server waits, not how far PostgreSQL is.
 - A server that was killed leaves its session behind until PostgreSQL notices, which takes about 2
   seconds during a migration (a PostgreSQL on Windows notices only when the statement is done).
   The next start waits up to 10 seconds for it.
-- A `statement_timeout` set for the database role or the database does not apply to migrations.
+- A `statement_timeout` or `transaction_timeout` set for the database role or the database does not
+  apply to migrations.
 
 After migrating, a server whose `rooms` table is empty creates `#general` (see
 [rooms-and-accounts.md](rooms-and-accounts.md#rooms)). `server/sql/auth_bootstrap.sql` is a
