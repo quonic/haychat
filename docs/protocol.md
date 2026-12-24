@@ -786,12 +786,17 @@ seal something to its account.
   decides from it whether to fetch a bundle and nothing else: a digest never changes or adds a
   pin, never loads a key, and never clears a key change or an invalid key it already found (for
   those the bundle is always fetched). Encryption uses the pin and a fetched bundle that
-  verifies against it, as before. **A lying server** can answer with the digest the client
-  expects and so hide that an account's key changed, or name a different one and cause a
-  needless download. The hidden change shows as soon as the bundle is next fetched: before
-  anything is sealed to the account, unless the client still has the pinned key in memory from
-  before a reconnect. Whatever is sealed meanwhile goes to the pinned keys and nobody else, and
-  the server could always hold back a new bundle by sending the old one.
+  verifies against it, as before. "No bundle" is just as unsigned: whether it comes in a digest
+  answer, in `ServerUserKeys` or in the user list, it does not replace a key change or an
+  invalid key either, and a digest answer that says it for such an account makes the client
+  fetch the bundle. Without that rule "no bundle", followed by the expected digest, would have
+  cleared the warning. Only a bundle that verifies against the pin, or the user trusting the new
+  key, does. **A lying server** can answer with the digest the client expects and so hide that
+  an account's key changed, or name a different one and cause a needless download. The hidden
+  change shows as soon as the bundle is next fetched: before anything is sealed to the account,
+  unless the client still has the pinned key in memory from before a reconnect. Whatever is
+  sealed meanwhile goes to the pinned keys and nobody else, and the server could always hold
+  back a new bundle by sending the old one.
 - **Outdated accounts (#260).** An account whose client has not signed in since protocol 39 has
   only a version 1 bundle. `ServerUserKeys` and `ServerUserKeyDigests` list it in
   `outdatedUserIds`, and `UserSummary.encryptionKey` is `Outdated`. The client says "<name>
@@ -802,13 +807,13 @@ seal something to its account.
   key can use it to make that look harmless. The client believes it only where it can be true:
   for an account it never pinned, or pinned from a version 1 bundle. A pin made from a version 2
   bundle proves that the account has updated, so for it the answer still reads "The server is
-  not providing <name>'s key", with the warning. "Outdated" never replaces a key change or an
-  invalid key either, and the **Verify encryption…** dialog of a pinned account keeps showing its
-  safety number and whether it is verified. What remains: for an account never pinned, or
-  pinned before protocol 39 and not since, a server that withholds a version 2 bundle can make
-  the client ask for an update instead of showing the warning. It gains no more than that: the
-  account still gets nothing encrypted, and nothing goes out unencrypted without the user's
-  switch.
+  not providing <name>'s key", with the warning. Like "no bundle", "outdated" never replaces a
+  key change or an invalid key, and the **Verify encryption…** dialog of a pinned account keeps
+  showing its safety number and whether it is verified. What remains: for an account never
+  pinned, or pinned before protocol 39 and not since, a server that withholds a version 2 bundle
+  can make the client ask for an update instead of showing the warning. It gains no more than
+  that: the account still gets nothing encrypted, and nothing goes out unencrypted without the
+  user's switch.
 
 Measurements are in [e2ee-measurements.md](e2ee-measurements.md#sign-in-with-pinned-contacts-protocol-43).
 

@@ -545,7 +545,8 @@ HeadlessUserKeysJSON :: struct {
 // user_key_digests (protocol 43): what the server's digests of the pinned accounts' bundles came
 // to. matched are the accounts whose digest is the pin's, so nothing is fetched until their
 // ML-KEM key is needed; fetching those whose bundle is fetched now (user_keys follows); missing
-// those the server says have no bundle, and outdated those with only a version 1 bundle.
+// those the server says have no bundle, and outdated those with only a version 1 bundle. An
+// account of the last two is in fetching too when it keeps a key change or an invalid key.
 HeadlessUserKeyDigestsJSON :: struct {
 	event:    string,
 	serverID: int,
@@ -2754,6 +2755,13 @@ headlessWriteUserKeyDigestsEvent :: proc(
 		fetches := State_e2eeIsFetching(state, event.serverID, digest.userId)
 		append(fetches ? &fetching : &matched, digest.userId)
 	}
+	for userIDs in ([2][]int{event.missingUserIDs[:], event.outdatedUserIDs[:]}) {
+		for userID in userIDs {
+			if State_e2eeIsFetching(state, event.serverID, userID) {
+				append(&fetching, userID)
+			}
+		}
+	}
 	headlessWriteJSON(
 		harness,
 		HeadlessUserKeyDigestsJSON {
@@ -3318,6 +3326,24 @@ headlessCommandDirectPlain :: proc(harness: ^HeadlessHarness, command: ^Headless
 	headlessSendDirect(harness, command, plaintext = true)
 }
 
+// Refuses a direct message that cannot be queued until the account's key is known, and asks the
+// server for the key (unless that request is under way), so trying again after its user_keys
+// event works. Nothing else would: after a restart the pins' ML-KEM keys are not in memory.
+@(private = "file")
+headlessRefuseUntilKey :: proc(
+	harness: ^HeadlessHarness,
+	commandName: string,
+	serverID, peerUserID: int,
+) {
+	ids := [1]int{peerUserID}
+	State_e2eeRequestUserKeys(&harness.state, serverID, ids[:])
+	headlessWriteError(
+		harness,
+		commandName,
+		"the user's key is still being checked; try again",
+	)
+}
+
 @(private = "file")
 headlessSendDirect :: proc(
 	harness: ^HeadlessHarness,
@@ -3338,11 +3364,15 @@ headlessSendDirect :: proc(
 			State_confirmDirectFallback(state, serverID, peerUserID)
 		} else if result == .Unavailable {
 			info := State_e2eePeerKeyInfo(state, serverID, peerUserID)
-			message := "encryption to this user is possible; use dm"
 			if info.blockReason == .Pending {
-				message = "the user's key is still being checked; try again"
+				headlessRefuseUntilKey(harness, command.name, serverID, peerUserID)
+			} else {
+				headlessWriteError(
+					harness,
+					command.name,
+					"encryption to this user is possible; use dm",
+				)
 			}
-			headlessWriteError(harness, command.name, message)
 			return
 		}
 	}
@@ -3363,11 +3393,7 @@ headlessSendDirect :: proc(
 	}
 	if len(blobIds) > 0 && mode == .Queue {
 		// A message with files waits for the key in the composer, not in the queue.
-		headlessWriteError(
-			harness,
-			command.name,
-			"the user's key is still being checked; try again",
-		)
+		headlessRefuseUntilKey(harness, command.name, serverID, peerUserID)
 		return
 	}
 	clear(&conversation.draft)

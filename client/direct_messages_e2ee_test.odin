@@ -687,6 +687,76 @@ testDirectSendsLoadAPinnedPeersKeyFirst :: proc(t: ^testing.T) {
 	)
 }
 
+// After a restart a pinned peer's key is not in memory. `dm --attach` and `dm-plain`, which do not
+// queue, tell the harness's user to try again, so they have to fetch it for that to help.
+@(test)
+testHeadlessDirectSendsLoadThePeersKeyBeforeARetry :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&bob)
+	builder := strings.builder_make()
+	harness := testHeadlessHarness(&builder, DM_E2EE_TEST_SERVER)
+	defer testHeadlessHarnessDeinit(&harness, &builder)
+	State_deinit(&harness.state)
+	harness.state = alice
+	state := &harness.state
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+
+	blob := "00112233445566778899aabbccddeeff"
+	attach := fmt.tprintf("dm %d --attach %s with a file", DM_E2EE_TEST_BOB, blob)
+	plain := fmt.tprintf("dm-plain %d hello", DM_E2EE_TEST_BOB)
+	for line in ([2]string{attach, plain}) {
+		dmTestApplyKeys(state, bobBundle[:])
+		pin, _ := KeyStore_pin(&state.e2ee[0].store, DM_E2EE_TEST_BOB)
+		pin.kemKeyLoaded = false
+		pin.kemKey = {}
+		clear(&dmTestFetches)
+		testHeadlessTakeOutput(&builder)
+
+		headlessHandleLine(&harness, line)
+		output := testHeadlessTakeOutput(&builder)
+		assert(
+			strings.contains(output, "the user's key is still being checked; try again"),
+			fmt.tprintf("expected `%s` to wait for the key, got %s", line, output),
+		)
+		assert(
+			len(dmTestFetches) == 1 && dmTestFetches[0] == DM_E2EE_TEST_BOB,
+			fmt.tprintf("expected `%s` to fetch bob's key, got %v", line, dmTestFetches),
+		)
+		dmTestApplyKeys(state, bobBundle[:])
+		headlessHandleLine(&harness, line)
+		output = testHeadlessTakeOutput(&builder)
+		assert(
+			strings.contains(output, `"ok":false`) &&
+			!strings.contains(output, "still being checked") &&
+			len(dmTestFetches) == 1,
+			fmt.tprintf("expected the next `%s` to get past the key, got %s", line, output),
+		)
+	}
+
+	// user_key_digests names the accounts whose bundle is fetched, also one that the server says
+	// has none while its last bundle was refused.
+	tampered := bobBundle
+	tampered[0].signature[5] ~= 1
+	dmTestApplyKeys(state, tampered[:])
+	digests := ClientTransportRuntimeEvent {
+		kind     = .UserKeyDigestsReceived,
+		serverID = DM_E2EE_TEST_SERVER,
+	}
+	defer ClientTransportRuntimeEvent_deinit(&digests)
+	append(&digests.missingUserIDs, DM_E2EE_TEST_BOB, DM_E2EE_TEST_CAROL)
+	State_applyRuntimeEvent(state, &digests)
+	testHeadlessTakeOutput(&builder)
+	headlessWriteUserKeyDigestsEvent(&harness, &digests)
+	output := testHeadlessTakeOutput(&builder)
+	assert(
+		strings.contains(output, `"matched":[],"fetching":[22],"missing":[22,23]`),
+		fmt.tprintf("expected bob named as fetched, got %s", output),
+	)
+}
+
 // #260: a peer who has not updated blocks the composer with the update sentence and no warning
 // tone, which the plaintext switch brings back; what was queued returns to the draft.
 @(test)

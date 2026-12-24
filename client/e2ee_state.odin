@@ -32,8 +32,8 @@ import "core:time"
 //   upgrades a version 1 pin (format 4) without a notice; a different ML-KEM key under the
 //   pinned identity key is a new encryption key like a different X25519 key (newer: replaces
 //   the pin with the notice; not newer: refused). A pin with a digest is never replaced by a
-//   bundle without an ML-KEM key: such a bundle does not verify at all. State_e2eePeerKEMKey
-//   is how the envelope v2 code (Q3) gets a peer's key.
+//   bundle without an ML-KEM key: such a bundle does not verify at all.
+//   State_e2eePeerKEMKeyLoaded is how the envelope v2 code (Q3) gets a peer's key.
 // - Protocol 43 (#259): sign-in asks only for the digests of the pinned accounts' bundles
 //   (State_e2eeRequestKeyDigests), and fetches a bundle when its digest is not the pin's. A
 //   digest is the server's unsigned word: it decides whether a bundle is fetched and nothing
@@ -41,6 +41,10 @@ import "core:time"
 //   key (those fetch the bundle). ML-KEM keys are loaded when something is about to be sealed to
 //   the account: until then a pinned peer reads blockReason Pending, and every caller that seals
 //   fetches a Pending peer and waits for it, so nobody is left out for a key not loaded yet.
+// - A key change or an invalid key is cleared only by a bundle that verifies against the pin, or
+//   by the user trusting the new key. "No bundle" does not clear it either, whether a fetch, a
+//   digest answer or the user list says so (E2EEUser_markWithoutBundle): it is as unsigned as a
+//   digest, and once it had replaced the warning, a digest naming the pin would read as Matches.
 // - Protocol 43 (#260): an account whose client has not published a version 2 bundle is
 //   Outdated, not "the server is not providing the key". That too is the server's word, so it
 //   counts only where it can be true: a pin that already holds an ML-KEM digest proves the
@@ -106,7 +110,7 @@ E2EEPeerKeyInfo :: struct {
 	// Trust the new key would pin.
 	hasOfferedKey:       bool,
 	// Protocol 39: the pin's ML-KEM algorithm (None for a version 1 pin) and whether its key
-	// is in memory (State_e2eePeerKEMKey).
+	// is in memory (State_e2eePeerKEMKeyLoaded).
 	kemAlgorithm:        common.KEMAlgorithm,
 	kemKeyLoaded:        bool,
 }
@@ -569,8 +573,8 @@ State_e2eeReceiveUserKeys :: proc(
 // digest. A bundle whose digest is the pin's is not fetched until its ML-KEM key is needed
 // (State_e2eePeerKeyInfo says Pending until then). Any other is fetched now, which shows a
 // changed key at sign-in. So is one whose last bundle this client refused or found under
-// another identity key: only a bundle may clear that. Accounts without a pin are skipped, since
-// a digest pins nothing.
+// another identity key, also when the server now says it has no bundle for it: only a bundle may
+// clear that. Accounts without a pin are skipped, since a digest pins nothing.
 State_e2eeReceiveKeyDigests :: proc(
 	state: ^State,
 	serverID: int,
@@ -600,43 +604,49 @@ State_e2eeReceiveKeyDigests :: proc(
 			append(&fetch, digest.userId)
 		}
 	}
-	State_e2eeMarkWithoutBundle(state, serverID, e2ee, missingUserIDs, outdatedUserIDs)
+	State_e2eeMarkWithoutBundle(state, serverID, e2ee, missingUserIDs, outdatedUserIDs, &fetch)
 	if len(fetch) > 0 {
 		State_e2eeRequestUserKeys(state, serverID, fetch[:])
 	}
 }
 
 // Records that the server has no version 2 bundle for these accounts: none at all, or (protocol
-// 43, #260) only a version 1 bundle.
+// 43, #260) only a version 1 bundle. Those that keep a key change or an invalid key instead are
+// appended to warned, when the caller wants to fetch them.
 @(private = "file")
 State_e2eeMarkWithoutBundle :: proc(
 	state: ^State,
 	serverID: int,
 	e2ee: ^ServerE2EEState,
 	missingUserIDs, outdatedUserIDs: []int,
+	warned: ^[dynamic]int = nil,
 ) {
 	selfUserID := State_selfUserID(state, serverID)
-	for userID in missingUserIDs {
-		if userID > 0 && userID != selfUserID {
-			user := ServerE2EEState_user(e2ee, userID)
-			user.status = .NoBundle
-			user.hasOffered = false
-		}
-	}
-	for userID in outdatedUserIDs {
-		if userID > 0 && userID != selfUserID {
-			E2EEUser_markOutdated(ServerE2EEState_user(e2ee, userID))
+	for userIDs, index in ([2][]int{missingUserIDs, outdatedUserIDs}) {
+		status := index == 0 ? E2EEServerKeyStatus.NoBundle : .Outdated
+		for userID in userIDs {
+			if userID <= 0 || userID == selfUserID {
+				continue
+			}
+			marked := E2EEUser_markWithoutBundle(ServerE2EEState_user(e2ee, userID), status)
+			if !marked && warned != nil {
+				append(warned, userID)
+			}
 		}
 	}
 }
 
-// The server says the account's bundle is version 1. That must not soften what it said before: a
-// key change or an invalid key stays until a bundle that verifies clears it.
+// The server says it has no bundle for the account (NoBundle), or only a version 1 one
+// (Outdated). Every message that says so goes through here, because it must not soften what the
+// server sent before: a key change or an invalid key stays until a bundle that verifies clears
+// it, and the result is then false.
 @(private = "file")
-E2EEUser_markOutdated :: proc(user: ^E2EEUser) {
-	if user.status != .Changed && user.status != .Invalid {
-		user.status = .Outdated
+E2EEUser_markWithoutBundle :: proc(user: ^E2EEUser, status: E2EEServerKeyStatus) -> bool {
+	if user.status == .Changed || user.status == .Invalid {
+		return false
 	}
+	user.status = status
+	return true
 }
 
 // ServerUserKeyChanged: an account stored a new bundle. The directory learns it has one; a
@@ -668,7 +678,8 @@ State_e2eeUserKeyChanged :: proc(state: ^State, serverID: int, bundle: common.Us
 // Checks one directory entry (from ServerUserList or ServerUserUpdated, which carry the
 // account's identity key and what the server holds of its bundle) against the pin: another
 // identity key than the pin is a key change and asks for the bundle; no bundle for a pinned user
-// is "the server is not providing the key", and only a version 1 bundle is Outdated.
+// is "the server is not providing the key", and only a version 1 bundle is Outdated. Neither of
+// those two replaces a key change or an invalid key.
 State_e2eeCheckDirectoryEntry :: proc(state: ^State, serverID: int, user: common.UserSummary) {
 	if user.id <= 0 || user.id == State_selfUserID(state, serverID) {
 		return
@@ -681,7 +692,7 @@ State_e2eeCheckDirectoryEntry :: proc(state: ^State, serverID: int, user: common
 	if !hasPin {
 		switch user.encryptionKey {
 		case .Outdated:
-			E2EEUser_markOutdated(ServerE2EEState_user(e2ee, user.id))
+			E2EEUser_markWithoutBundle(ServerE2EEState_user(e2ee, user.id), .Outdated)
 		case .Current:
 			if entry, found := ServerE2EEState_findUser(e2ee, user.id);
 			   found && (entry.status == .NoBundle || entry.status == .Outdated) {
@@ -690,7 +701,7 @@ State_e2eeCheckDirectoryEntry :: proc(state: ^State, serverID: int, user: common
 		case .None:
 			fallthrough
 		case:
-			ServerE2EEState_user(e2ee, user.id).status = .NoBundle
+			E2EEUser_markWithoutBundle(ServerE2EEState_user(e2ee, user.id), .NoBundle)
 		}
 		return
 	}
@@ -708,12 +719,11 @@ State_e2eeCheckDirectoryEntry :: proc(state: ^State, serverID: int, user: common
 	case .Current:
 		// Only the bundle or its digest says whether it is the pinned one.
 	case .Outdated:
-		E2EEUser_markOutdated(entry)
+		E2EEUser_markWithoutBundle(entry, .Outdated)
 	case .None:
 		fallthrough
 	case:
-		entry.status = .NoBundle
-		entry.hasOffered = false
+		E2EEUser_markWithoutBundle(entry, .NoBundle)
 	}
 }
 
@@ -953,72 +963,6 @@ State_e2eeDismissNotice :: proc(state: ^State, serverID, userID: int) {
 	}
 }
 
-// What State_e2eePeerKEMKey found (protocol 39, post-quantum design 4.4).
-E2EEKEMKeyStatus :: enum u8 {
-	Loaded, // the pinned ML-KEM key is in memory: seal to it
-	// The pin has an ML-KEM digest but the key is not in memory yet: a ClientFetchUserKeys
-	// went out (or was already on its way). Wait for .UserKeysReceived and ask again.
-	NotLoaded,
-	// A version 1 pin (no ML-KEM key): the peer's client has not published a version 2 bundle.
-	// Leave it out (PQ1); its upgrade arrives as ServerUserKeyChanged.
-	NoKEMKey,
-	// Nothing pinned: State_e2eePeerKeyInfo and State_e2eeRequestUserKeys come first.
-	NoPin,
-}
-
-// A peer's pinned ML-KEM-768 key, parsed, for sealing (envelope v2, Q3). Only the key the pin's
-// digest names is ever loaded. Check State_e2eePeerKeyInfo(...).canEncrypt as for X25519: this
-// reports only whether the key is in memory, and fetches it (batched with any other fetch in
-// flight) when it is not. The pointer is valid until the key store changes (the next bundle
-// applied, store reload); copy the key to keep it. Callers with several peers use
-// State_e2eeRequestPeerKEMKeys first, so the fetches go out as one request.
-State_e2eePeerKEMKey :: proc(
-	state: ^State,
-	serverID, userID: int,
-) -> (
-	key: ^mlkem.Encapsulation_Key,
-	status: E2EEKEMKeyStatus,
-) {
-	index := State_e2eeServerIndex(state^, serverID)
-	if index < 0 {
-		return nil, .NoPin
-	}
-	pin, hasPin := KeyStore_pin(&state.e2ee[index].store, userID)
-	switch {
-	case !hasPin:
-		return nil, .NoPin
-	case !KeyPin_hasKEM(pin^):
-		return nil, .NoKEMKey
-	case pin.kemKeyLoaded:
-		return &pin.kemKey, .Loaded
-	}
-	ids := [1]int{userID}
-	State_e2eeRequestPeerKEMKeys(state, serverID, ids[:])
-	return nil, .NotLoaded
-}
-
-// Fetches, in batches of USER_KEYS_FETCH_MAX, the bundles of every peer in userIDs whose pin
-// has an ML-KEM digest but whose key is not in memory (State_e2eeRequestUserKeys skips those
-// already on their way). Returns how many of userIDs are still not loaded.
-State_e2eeRequestPeerKEMKeys :: proc(state: ^State, serverID: int, userIDs: []int) -> int {
-	index := State_e2eeServerIndex(state^, serverID)
-	if index < 0 {
-		return 0
-	}
-	wanted := make([dynamic]int, 0, len(userIDs))
-	defer delete(wanted)
-	for userID in userIDs {
-		if pin, ok := KeyStore_pin(&state.e2ee[index].store, userID);
-		   ok && KeyPin_hasKEM(pin^) && !pin.kemKeyLoaded {
-			append(&wanted, userID)
-		}
-	}
-	if len(wanted) > 0 {
-		State_e2eeRequestUserKeys(state, serverID, wanted[:])
-	}
-	return len(wanted)
-}
-
 // The safety number between this profile and userID (design 3.5), as "12345 67890 ...", for
 // the pinned identity key, or in KeyChanged for the key the server now offers (what Mark as
 // verified would trust). ok is false without a key to compare.
@@ -1076,7 +1020,7 @@ e2eeEnvelopeBufferFree :: proc(buffer: []u8) {
 }
 
 // The pinned ML-KEM-768 key of userID when it is in memory, the key a version 2 envelope wraps
-// to (protocol 40); nil otherwise. Pure (State_e2eePeerKEMKey fetches a missing one). Owned by
+// to (protocol 40); nil otherwise. Pure (State_e2eeRequestUserKeys fetches a missing one). Owned by
 // the key store: use it before anything changes the store's pins. State_e2eePeerKeyInfo's
 // canEncrypt implies it is there.
 State_e2eePeerKEMKeyLoaded :: proc(
