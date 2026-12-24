@@ -711,11 +711,15 @@ click-id admin-role-permission 1 0 9
 # What the permission lets the role do, under its checkbox.
 scroll-until "Delete messages of people who rank below them, in the rooms they are in." 760 400 2 10000
 scroll-until "Create" 760 400 2 10000
+# Its text may be in view while the middle of the button is not: one turn more.
+scroll 760 400 2
 screenshot $screenshot_dir/39-role-form.bmp
 click-id admin-role-save 1 0
 # The form closes on the server's answer and the role takes its place; scrolling before then
-# (a slow runner) moves past where the role appears.
+# (a slow runner) moves past where the role appears. The form was taller than what takes its
+# place, so back up to the list's top first.
 wait-gone "New role" 10000
+scroll-until "New role…" 760 400 -2 10000
 scroll-until "$gui_role" 760 400 2 10000
 screenshot $screenshot_dir/40-role-created.bmp
 # The order of the roles (protocol 46): $mods_role is the one above the new role. Down with the
