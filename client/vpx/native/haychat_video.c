@@ -464,7 +464,12 @@ static int32_t encodeOnce(HcvEncoder *encoder, const vpx_image_t *raw, int64_t p
 	uint32_t frameFlags;
 	layerForFrame(layers, encoder->framesSinceKeyframe, &temporalID, &flags, &frameFlags);
 	if (keyframe) {
-		flags = VPX_EFLAG_FORCE_KF;
+		/* A keyframe updates every reference anyway. But with layers libvpx goes by the update
+		 * flags when it decides whether others will refer to a frame, and without any here
+		 * those of the frame before would still count. After one that updates nothing, it
+		 * leaves the loop filter out of its own copy of the keyframe, and from then on
+		 * predicts from pictures that no decoder has (#384). */
+		flags = VPX_EFLAG_FORCE_KF | VP8_EFLAG_FORCE_GF | VP8_EFLAG_FORCE_ARF;
 	}
 	if (layers > 1) {
 		vpx_svc_layer_id_t layerID;
@@ -678,6 +683,26 @@ HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image
 	}
 	callback(userdata, &frame);
 	return 1;
+}
+
+HCV_EXPORT int32_t hcv_encoder_last_picture(HcvEncoder *encoder, HcvImage *out) {
+	if (encoder == NULL || out == NULL || !encoder->initialised) {
+		return HCV_ERROR_ARGUMENT;
+	}
+	vp9_ref_frame_t last;
+	memset(&last, 0, sizeof(last));
+	if (vpx_codec_control(&encoder->codec, VP9_GET_REFERENCE, &last) != VPX_CODEC_OK) {
+		setCodecError(encoder, "vpx_codec_control(VP9_GET_REFERENCE)");
+		return HCV_ERROR_CODEC;
+	}
+	memset(out, 0, sizeof(*out));
+	for (int plane = 0; plane < 3; plane++) {
+		out->planes[plane] = last.img.planes[plane];
+		out->strides[plane] = last.img.stride[plane];
+	}
+	out->width = (int32_t)last.img.d_w;
+	out->height = (int32_t)last.img.d_h;
+	return HCV_OK;
 }
 
 HCV_EXPORT const char *hcv_encoder_error(const HcvEncoder *encoder) {

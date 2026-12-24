@@ -13,6 +13,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 
 @(private = "file")
@@ -120,8 +121,13 @@ stopXvfb :: proc(test: ^TestDisplay) {
 		_ = dynlib.unload_library(test.x.__handle)
 	}
 	if test.xvfb != {} {
-		_ = os.process_kill(test.xvfb)
-		_, _ = os.process_wait(test.xvfb)
+		// Asked to end, Xvfb takes its lock file and socket in /tmp with it. Killed, it leaves
+		// them, and startXvfb never uses that display number again.
+		_ = os.process_terminate(test.xvfb)
+		if _, err := os.process_wait(test.xvfb, 5 * time.Second); err != nil {
+			_ = os.process_kill(test.xvfb)
+			_, _ = os.process_wait(test.xvfb)
+		}
 	}
 	delete(test.name)
 }
@@ -286,4 +292,53 @@ testX11ReportsAMissingDisplay :: proc(t: ^testing.T) {
 		strings.contains(string(message[:length]), "cannot open the X display"),
 		fmt.tprintf("want the reason, got %q", string(message[:length])),
 	)
+}
+
+// Captures that open while others close, each on a thread of its own (x11ExtensionLock).
+@(private = "file")
+OpenAndCloseRun :: struct {
+	displayName: string,
+	failed:      int,
+}
+
+@(private = "file")
+openAndCloseCaptures :: proc(data: rawptr) {
+	run := (^OpenAndCloseRun)(data)
+	for _ in 0 ..< 50 {
+		message: [256]u8
+		capture: X11Capture
+		if _, ok := x11Open(&capture, run.displayName, {}, true, message[:]); !ok {
+			sync.atomic_add(&run.failed, 1)
+		}
+		x11Close(&capture)
+	}
+}
+
+@(test)
+testX11CapturesOpenAndCloseOnSeveralThreads :: proc(t: ^testing.T) {
+	test: TestDisplay
+	if !startXvfb(t, &test) {
+		return
+	}
+	defer stopXvfb(&test)
+	run := OpenAndCloseRun {
+		displayName = test.name,
+	}
+	// Three, because x11ErrorState has room for eight captures in the whole process, and the
+	// tests beside this one have up to five open.
+	workers: [3]^thread.Thread
+	started := 0
+	for &worker in workers {
+		worker = thread.create_and_start_with_data(&run, openAndCloseCaptures)
+	}
+	for worker in workers {
+		if worker != nil {
+			thread.join(worker)
+			thread.destroy(worker)
+			started += 1
+		}
+	}
+	// Only now: the threads use this procedure's memory.
+	assert(started == len(workers), fmt.tprintf("only %d threads started", started))
+	assert(run.failed == 0, fmt.tprintf("%d captures did not open", run.failed))
 }
