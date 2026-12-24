@@ -768,6 +768,21 @@ What the server answers:
 So nobody can find out with a public key alone whether an account exists on a server. Today that
 needs the private key, and it stays that way.
 
+**Lists that a session brings are stored before the server decides about its device,** also if the
+device is then not let in. This is on purpose, and harmless. Only the account key can have signed
+them, so whoever carries them says nothing of their own (section 5.3), and a removal among them has
+to count at once. A device that stays unknown gets the same answer as without them. For an account
+that does not exist, there is nothing to store them with: they are stored with the new account, in
+the same transaction, and the *stored* lists decide whether this device belongs to it. If it does
+not, because the lists together name more than 64 devices, the account is not made.
+
+**The length of the answer shows something** (#290). It is sealed, but `ServerAuthSuccess` is longer
+than `ServerDeviceListRequired` or `ServerDeviceRefused`. So whoever watches the network can tell
+"this server knows this device" from "it does not, or it refuses it". They can already tell a
+sign-in that succeeded from one that failed, by its length and by what follows. New is only that
+they notice when a computer is new to its account. They do not learn how many devices there are.
+Hiding it needs answers of one size, which belongs to #290's second step.
+
 `HAYCHAT_ADMIN_PUBLIC_KEY` stays an account key. The operator changes nothing.
 
 A network observer sees the account key and the device key in the handshake. Today they see the
@@ -787,9 +802,21 @@ session: at most 64 of them on the server (`REGISTERING_SESSIONS_MAX`,
 `HAYCHAT_REGISTRATION_IP_*`). The handshake limit (#258) applies before that. It may send at most 3
 packets with lists and is closed after one minute.
 
+That has a price. An unknown device that says nothing keeps one of the 64 places for 60 seconds, and
+making one needs no more than a fresh key pair. Somebody with many addresses can fill all places,
+and then nobody new can register, and no new device can sign in, until they stop. Devices that the
+server knows are not affected. The same is possible today on a server that needs an invite code,
+where a silent session keeps its place for 10 minutes. The limits per address are what stops it.
+
 F0 limits how often an account may publish a *changed* key bundle: 10 at once, then one a minute
-(PR #279, 7.1). From MD2 on the server remembers the last bundle per device. The allowance stays per
-account, which is enough for five devices.
+(PR #279, 7.1). **From MD2 on this counts per device,** in one place for both ways to publish. Per
+account it would not be enough: after a removal every remaining device has to publish new keys at
+once, and two removals in a row could use up the ten and leave a device without a bundle. For the
+same reason a publish that a removal forces costs nothing, and neither does one that is not stored:
+the account's other devices can send a device's old bundles too.
+
+A sign-in number can be confirmed once in a session, since each confirmation is a write. Lists can
+be fetched 60 times at once and then once a second.
 
 ### 6.3 The migration
 
@@ -837,9 +864,11 @@ CREATE UNIQUE INDEX user_encryption_keys_named ON user_encryption_keys (user_id,
   active devices of an account must not have the same key. No client does that: a copy makes new
   keys when it becomes a device, and so does a restored backup (sections 10.2 and 10.4). The server
   refuses a bundle whose key another **active** device of the account has now ("This encryption key
-  belongs to another device"), and the client makes a new one. Whoever seals and finds two devices
-  with one key makes one wrap for both: F0's envelope refuses a pair twice, and one member could
-  otherwise stop everybody's envelopes in a room.
+  belongs to another device"), and the client makes a new one. It also refuses other keys than the
+  device has if they are not newer by `createdAt`, as contacts do (section 5.6). Otherwise another
+  device of the account could bring back an old bundle, and nobody could write to the device.
+  Whoever seals and finds two devices with one key makes one wrap for both: F0's envelope refuses a
+  pair twice, and one member could otherwise stop everybody's envelopes in a room.
 - **Locking needs the new bundle at once.** The bundle that contacts have at that moment is signed
   by the account key, which the locking list removes as a device. A contact who learns of the list
   can no longer use it, and encrypts nothing for the account until it has the bundle that the new

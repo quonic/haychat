@@ -208,6 +208,39 @@ routerDevicesTestSendLists :: proc(
 	)
 }
 
+// A bundle of the device with new keys, which names the lists.
+@(private = "file")
+routerDevicesTestSignBundle :: proc(
+	h: ^RouterTestHarness,
+	account, device: DevicesTestKey,
+	createdAt: u64,
+	lists: ..[]u8,
+) -> common.UserKeyBundle {
+	keyPair, keyOK := common.generateEncryptionKeyPair()
+	assert(keyOK, "expected an encryption key pair")
+	defer common.EncryptionKeyPair_wipe(&keyPair)
+	seed, seedOK := common.generateKEMSeed()
+	assert(seedOK, "expected an ML-KEM seed")
+	bundle, err := common.signDeviceKeyBundleFromSeed(
+		device.private,
+		account.public,
+		devicesTestNames(..lists),
+		h.state.serverIdentityPublicKey,
+		keyPair.publicKey,
+		seed,
+		createdAt,
+	)
+	assert(err == .None, fmt.tprintf("expected the bundle to be signed, got %v", err))
+	return common.UserKeyBundle_fromDeviceKeyBundle(bundle, account.public, 999)
+}
+
+// Lets the session send another DEVICE_LIST_PACKETS_PER_MINUTE lists.
+@(private = "file")
+routerDevicesTestNewMinute :: proc(h: ^RouterTestHarness, peerID: u32) {
+	session := &h.state.peerSessions[peerID]
+	session.deviceListPackets = 0
+}
+
 // A normal build takes no second device and no list, whatever is signed.
 @(test)
 testDeviceGateIsClosed :: proc(t: ^testing.T) {
@@ -327,23 +360,35 @@ testConfirmSignIn :: proc(t: ^testing.T) {
 	defer routerVoiceTestDisconnectAll(clients[:])
 	routerDevicesTestConnect(&h, &clients, 1, ROUTER_DEVICES_TEST_USER, alice, alice)
 
-	for number in ([?]u64{0, common.SIGN_IN_NUMBER_MAX + 1, max(u64)}) {
+	refused :: proc(
+		h: ^RouterTestHarness,
+		client: ^RouterVoiceTestClient,
+		what: string,
+		number: u64,
+	) {
 		routerTestSendSealed(
-			&h,
-			&clients[0].transport,
+			h,
+			&client.transport,
 			1,
 			.ClientConfirmSignIn,
 			common.ClientConfirmSignInPayload{number = number},
 		)
-		routerTestExpectNoDatabaseQuery(&h, "a number out of range")
+		routerTestExpectNoDatabaseQuery(h, what)
 		answer := routerDevicesTestExpect(
-			&h,
-			"a number out of range",
-			&clients[0].transport,
+			h,
+			what,
+			&client.transport,
 			.ServerProtocolError,
 			common.ProtocolErrorResponse,
 		)
-		delete(answer.message)
+		defer delete(answer.message)
+		assert(
+			answer.message == common.SIGN_IN_NUMBER_INVALID_MESSAGE,
+			fmt.tprintf("%s: got %q", what, answer.message),
+		)
+	}
+	for number in ([?]u64{0, common.SIGN_IN_NUMBER_MAX + 1, max(u64)}) {
+		refused(&h, &clients[0], "a number out of range", number)
 	}
 	for success in ([?]bool{true, false}) {
 		routerTestSendSealed(
@@ -373,6 +418,10 @@ testConfirmSignIn :: proc(t: ^testing.T) {
 			},
 		)
 		routerTestExpectNoNetworkMessage(&h, "a confirmation, stored or not")
+		// A sign-in has one number, so a second confirmation is not worth a statement.
+		refused(&h, &clients[0], "a second confirmation", 1)
+		session := &h.state.peerSessions[1]
+		session.signInConfirmed = false
 	}
 	// Not even when the database service goes before it answers.
 	routerTestSendSealed(
@@ -762,10 +811,57 @@ testRegistrationKeepsTheDeviceLists :: proc(t: ^testing.T) {
 		peer.isRegistering && !peer.isBringingLists && len(peer.deviceLists) == 1,
 		"expected the session to register and to keep its lists",
 	)
+	// Another session whose device was fine without an account, and is not once there is one, made
+	// by another device while this one waited for an approval. It is not asked for lists again.
+	late := routerDevicesTestBegin(&h, 2, alice, phone, registering = true)
+	defer common.TransportState_deinit(&late.transport)
+	routerDevicesTestAnswer(
+		&h,
+		late.query,
+		common.DatabaseUserIdentityResult{needsRegistration = true, registrationMode = .InviteOnly},
+	)
+	required = routerDevicesTestExpect(
+		&h,
+		"another new account",
+		&late.transport,
+		.ServerRegistrationRequired,
+		common.ServerRegistrationRequiredPayload,
+	)
+	common.ServerRegistrationRequiredPayload_deinit(&required)
+	assert(h.state.peerSessions[2].isRegistering, "expected the second session to register")
+	MainRouterState_askForAccount(&h.pm, &h.state, 2, true)
+	routerDevicesTestRefuse(&h, routerPollDatabaseQuery(&h), .NotListed)
+	routerDevicesTestExpectRefusal(&h, "a registering session", &late, .NotListed)
 
-	client := RouterRegistrationTestClient{peerID = 1, transport = session.transport}
 	_, code := routerRegistrationTestCode()
 	defer delete(code)
+	// The stored lists do not have the device, so there is no account (databaseCompleteSignIn).
+	third := routerDevicesTestBegin(&h, 3, alice, phone, registering = true)
+	defer common.TransportState_deinit(&third.transport)
+	routerDevicesTestAnswer(
+		&h,
+		third.query,
+		common.DatabaseUserIdentityResult{needsRegistration = true, registrationMode = .InviteOnly},
+	)
+	required = routerDevicesTestExpect(
+		&h,
+		"a third new account",
+		&third.transport,
+		.ServerRegistrationRequired,
+		common.ServerRegistrationRequiredPayload,
+	)
+	common.ServerRegistrationRequiredPayload_deinit(&required)
+	client := RouterRegistrationTestClient{peerID = 3, transport = third.transport}
+	routerRegistrationTestRegister(&h, &client, code)
+	routerDevicesTestAnswer(
+		&h,
+		routerPollDatabaseQuery(&h),
+		common.DatabaseRegisterResult{outcome = .DeviceNotListed},
+	)
+	third.transport = client.transport
+	routerDevicesTestExpectRefusal(&h, "a sign-up without the device", &third, .NotListed)
+
+	client = {peerID = 1, transport = session.transport}
 	routerRegistrationTestRegister(&h, &client, code)
 	query = routerPollDatabaseQuery(&h)
 	request := query.request.(common.DatabaseRegisterRequest)
@@ -945,6 +1041,22 @@ testStoreAndFetchDeviceLists :: proc(t: ^testing.T) {
 		common.ServerDeviceListsPayload,
 	)
 	assert(answer.result == .Unknown && answer.userId == 0, "expected no such account")
+
+	// So many fetches at once, the refused ones too, and then one a second.
+	session = &h.state.peerSessions[1]
+	assert(session.deviceListFetches.spent >= 4, "expected every fetch to count")
+	session.deviceListFetches = {spent = common.DEVICE_LIST_FETCHES_BURST, at = time.tick_now()}
+	session.deviceListFetches.at = time.tick_add(session.deviceListFetches.at, time.Hour)
+	fetch(&h, transport, 7, 1)
+	expectError(&h, "a fetch too many", transport, common.DEVICE_LISTS_RATE_MESSAGE)
+	session.deviceListFetches.at = time.tick_add(time.tick_now(), -time.Second)
+	fetch(&h, transport, 7, 1)
+	query = routerPollDatabaseQuery(&h)
+	assert(
+		query.request.(common.DatabaseDevicesRequest).action == .Fetch,
+		"expected a fetch after a second",
+	)
+	IPC__database_query_request_deinit(query.request)
 }
 
 // The bundle that comes with the lists: only the session's own account's, of a device that is
@@ -979,22 +1091,7 @@ testStoreDeviceListsWithABundle :: proc(t: ^testing.T) {
 		account, device: DevicesTestKey,
 		lists: ..[]u8,
 	) -> common.UserKeyBundle {
-		keyPair, keyOK := common.generateEncryptionKeyPair()
-		assert(keyOK, "expected an encryption key pair")
-		defer common.EncryptionKeyPair_wipe(&keyPair)
-		seed, seedOK := common.generateKEMSeed()
-		assert(seedOK, "expected an ML-KEM seed")
-		bundle, err := common.signDeviceKeyBundleFromSeed(
-			device.private,
-			account.public,
-			devicesTestNames(..lists),
-			h.state.serverIdentityPublicKey,
-			keyPair.publicKey,
-			seed,
-			DEVICES_TEST_CREATED,
-		)
-		assert(err == .None, fmt.tprintf("expected the bundle to be signed, got %v", err))
-		return common.UserKeyBundle_fromDeviceKeyBundle(bundle, account.public, 999)
+		return routerDevicesTestSignBundle(h, account, device, DEVICES_TEST_CREATED, ..lists)
 	}
 	send :: proc(
 		h: ^RouterTestHarness,
@@ -1002,8 +1099,7 @@ testStoreDeviceListsWithABundle :: proc(t: ^testing.T) {
 		bundle: common.UserKeyBundle,
 		lists: ..[]u8,
 	) {
-		session := &h.state.peerSessions[client.peerID]
-		session.deviceListPackets = 0
+		routerDevicesTestNewMinute(h, client.peerID)
 		routerTestSendSealed(
 			h,
 			&client.transport,
@@ -1046,9 +1142,30 @@ testStoreDeviceListsWithABundle :: proc(t: ^testing.T) {
 	changed.createdAt = max(u64)
 	send(&h, &clients[0], changed, locked)
 	refused(&h, "a bundle from the end of time", &clients[0])
+	// Before protocol 50 the account key signed it for every server. This one is right for that
+	// version, so only the version is wrong.
+	accountBundle, accountErr := common.signEncryptionKeyBundle(
+		alice.private,
+		good.encryptionPublicKey,
+		good.kemPublicKey,
+		good.createdAt,
+	)
+	assert(accountErr == .None, "expected a bundle of version 2")
 	changed = good
 	changed.bundleVersion = common.KEY_BUNDLE_VERSION_ACCOUNT
-	send(&h, &clients[0], changed, locked)
+	changed.signature = accountBundle.signature
+	changed.deviceTag, changed.deviceLists = {}, {}
+	{
+		known := common.KnownDeviceLists_init(alice.public)
+		defer common.KnownDeviceLists_deinit(&known)
+		result, _, err := common.checkUserKeyBundle(
+			&changed,
+			h.state.serverIdentityPublicKey,
+			&known,
+		)
+		assert(result == .Valid && err == .None, "expected only the version to be wrong")
+	}
+	send(&h, &clients[0], changed, before)
 	refused(&h, "a bundle of version 2", &clients[0])
 	for count in ([?]int{-1, common.DEVICE_LISTS_NAMED_MAX + 1, max(int)}) {
 		changed = good
@@ -1098,6 +1215,205 @@ testStoreDeviceListsWithABundle :: proc(t: ^testing.T) {
 		refusal.message == common.ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE,
 		fmt.tprintf("expected the reason, got %q", refusal.message),
 	)
+}
+
+// Both ways to publish a bundle count for its device's one allowance, whoever sends it, and what
+// the server asked for or did not store costs nothing.
+@(test)
+testKeyChangesAreCountedPerDevice :: proc(t: ^testing.T) {
+	if !DEVICE_LISTS_ENABLED {
+		return
+	}
+	routerTestLock(t)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	alice, phone := devicesTestKey(), devicesTestKey()
+	created := DEVICES_TEST_CREATED
+	clients := make([dynamic]RouterVoiceTestClient)
+	defer delete(clients)
+	defer routerVoiceTestDisconnectAll(clients[:])
+	routerDevicesTestConnect(&h, &clients, 1, ROUTER_DEVICES_TEST_USER, alice, alice)
+	routerDevicesTestConnect(&h, &clients, 2, ROUTER_DEVICES_TEST_USER, alice, phone)
+	list := devicesTestList(alice, created, {alice.device, created, 0}, {phone.device, created, 0})
+	alices := EncryptionKeyDevice{ROUTER_DEVICES_TEST_USER, alice.device}
+	phones := EncryptionKeyDevice{ROUTER_DEVICES_TEST_USER, phone.device}
+
+	left :: proc(h: ^RouterTestHarness, device: EncryptionKeyDevice) -> int {
+		return h.state.encryptionKeyChanges[device].left
+	}
+	// client sends the bundle, alone or with the list, and the database stores it or not.
+	publish :: proc(
+		h: ^RouterTestHarness,
+		clients: []RouterVoiceTestClient,
+		client: int,
+		bundle: common.UserKeyBundle,
+		list: []u8,
+		stored := true,
+	) {
+		if list != nil {
+			routerDevicesTestNewMinute(h, clients[client].peerID)
+			routerTestSendSealed(
+				h,
+				&clients[client].transport,
+				clients[client].peerID,
+				.ClientStoreDeviceLists,
+				common.ClientStoreDeviceListsPayload {
+					lists = devicesTestLists(list),
+					bundle = bundle,
+					hasBundle = true,
+				},
+			)
+		} else {
+			routerTestSendSealed(
+				h,
+				&clients[client].transport,
+				clients[client].peerID,
+				.ClientPublishEncryptionKey,
+				common.ClientPublishEncryptionKeyPayload {
+					encryptionPublicKey = bundle.encryptionPublicKey,
+					createdAt = bundle.createdAt,
+					signature = bundle.signature,
+					kemAlgorithm = bundle.kemAlgorithm,
+					kemPublicKey = bundle.kemPublicKey,
+					deviceLists = bundle.deviceLists,
+				},
+			)
+		}
+		query := routerPollDatabaseQuery(h)
+		published := common.DatabasePublishEncryptionKeyResult {
+			refusal = stored ? .None : .Older,
+			stored  = stored,
+			bundle  = bundle,
+		}
+		if list != nil {
+			assert(
+				query.request.(common.DatabaseDevicesRequest).hasBundle,
+				"expected the bundle with the list",
+			)
+			routerDevicesTestAnswer(
+				h,
+				query,
+				common.DatabaseDevicesResult {
+					action = .Store,
+					userId = ROUTER_DEVICES_TEST_USER,
+					result = .NothingNew,
+					published = published,
+				},
+			)
+		} else {
+			routerDevicesTestAnswer(h, query, published)
+		}
+		drain := routerVoiceTestDrain(h, clients)
+		RouterVoiceTestDrain_deinit(&drain)
+	}
+	bundles: [4]common.UserKeyBundle
+	for &bundle, index in bundles {
+		bundle = routerDevicesTestSignBundle(&h, alice, phone, created + u64(index), list)
+	}
+
+	MAX :: common.ENCRYPTION_KEY_CHANGES_MAX
+	publish(&h, clients[:], 1, bundles[0], nil)
+	assert(left(&h, phones) == MAX - 1, "expected the phone's own publish to count")
+	publish(&h, clients[:], 0, bundles[1], list)
+	assert(
+		left(&h, phones) == MAX - 2 && alices not_in h.state.encryptionKeyChanges,
+		"expected the same allowance for a bundle that alice's first device sends",
+	)
+	publish(&h, clients[:], 0, bundles[1], list)
+	assert(left(&h, phones) == MAX - 2, "expected the same bundle again to cost nothing")
+	// Nor do the phone's old bundles, which the database refuses, whoever sends them how often.
+	for _ in 0 ..< MAX {
+		publish(&h, clients[:], 0, bundles[0], list, stored = false)
+		publish(&h, clients[:], 1, bundles[2], nil, stored = false)
+	}
+	assert(left(&h, phones) == MAX - 2, "expected what is not stored to cost nothing")
+
+	// Without a change left the bundle waits, and the list does not.
+	changes := &h.state.encryptionKeyChanges[phones]
+	changes.left = 0
+	routerDevicesTestNewMinute(&h, 1)
+	routerTestSendSealed(
+		&h,
+		&clients[0].transport,
+		1,
+		.ClientStoreDeviceLists,
+		common.ClientStoreDeviceListsPayload {
+			lists = devicesTestLists(list),
+			bundle = bundles[3],
+			hasBundle = true,
+		},
+	)
+	refusal := routerDevicesTestExpect(
+		&h,
+		"a change too many",
+		&clients[0].transport,
+		.ServerProtocolError,
+		common.ProtocolErrorResponse,
+	)
+	assert(
+		refusal.message == common.ENCRYPTION_KEY_RATE_MESSAGE,
+		fmt.tprintf("expected the limit, got %q", refusal.message),
+	)
+	delete(refusal.message)
+	query := routerPollDatabaseQuery(&h)
+	request := query.request.(common.DatabaseDevicesRequest)
+	assert(
+		request.action == .Store && len(request.lists) == 1 && !request.hasBundle,
+		"expected the list without the bundle",
+	)
+	// The list removes a device, and the bundles of the others went: each has to publish again,
+	// and may.
+	change := common.DatabaseDevicesChange {
+		stored         = true,
+		userId         = ROUTER_DEVICES_TEST_USER,
+		accountKey     = alice.public,
+		droppedBundles = true,
+	}
+	append(
+		&change.devices,
+		common.DeviceEntry{alice.device, created, 0},
+		common.DeviceEntry{phone.device, created, 0},
+	)
+	routerDevicesTestAnswer(
+		&h,
+		query,
+		common.DatabaseDevicesResult {
+			action = .Store,
+			userId = ROUTER_DEVICES_TEST_USER,
+			result = .Stored,
+			changed = change,
+		},
+	)
+	drain := routerVoiceTestDrain(&h, clients[:])
+	RouterVoiceTestDrain_deinit(&drain)
+	assert(left(&h, phones) == 1, "expected a change for the publish that a removal forces")
+	publish(&h, clients[:], 1, bundles[3], nil)
+	assert(left(&h, phones) == 0, "expected that publish")
+
+	// A database that does not answer stores nothing either.
+	changes = &h.state.encryptionKeyChanges[phones]
+	changes.left = 1
+	routerTestSendSealed(
+		&h,
+		&clients[1].transport,
+		2,
+		.ClientPublishEncryptionKey,
+		common.ClientPublishEncryptionKeyPayload {
+			encryptionPublicKey = bundles[2].encryptionPublicKey,
+			createdAt = bundles[2].createdAt,
+			signature = bundles[2].signature,
+			kemAlgorithm = bundles[2].kemAlgorithm,
+			kemPublicKey = bundles[2].kemPublicKey,
+			deviceLists = bundles[2].deviceLists,
+		},
+	)
+	query = routerPollDatabaseQuery(&h)
+	defer IPC__database_query_request_deinit(query.request)
+	assert(left(&h, phones) == 0, "expected the change to be taken while the database works")
+	MainRouterState_failPendingDatabaseRequests(&h.pm, &h.state, "database restarting")
+	assert(left(&h, phones) == 1, "expected the change back")
+	drain = routerVoiceTestDrain(&h, clients[:])
+	RouterVoiceTestDrain_deinit(&drain)
 }
 
 // A stored list ends the sessions of the devices that no longer count, tells everybody who may see

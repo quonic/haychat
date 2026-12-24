@@ -803,6 +803,91 @@ testDeviceLimitsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"64",
 		fmt.tprintf("SELECT count(*)::text FROM user_devices WHERE user_id = %d", bobID),
 	)
+
+	// A new account whose device brings two lists with 72 devices. A reader takes in as many of the
+	// second one's as fit, the phone among them, but only the first one is stored. That decides, so
+	// there is no account, neither from a sign-in nor from an invite code.
+	carol, carolsPhone := devicesTestKey(), devicesTestKey()
+	all[0].deviceKey = carol.device
+	full := devicesTestList(carol, created + 20, ..all[:40])
+	others: [33]common.DeviceEntry
+	copy(others[:], all[len(all) - len(others):])
+	others[0] = all[0]
+	others[1] = {carolsPhone.device, created + 1, 0}
+	for &other in others[2:10] {
+		other.deviceKey = devicesTestKey().device
+	}
+	overflow := devicesTestList(carol, created + 21, ..others[:])
+	{
+		known := common.KnownDeviceLists_init(carol.public)
+		defer common.KnownDeviceLists_deinit(&known)
+		for list in ([2][]u8{full, overflow}) {
+			_, err := common.KnownDeviceLists_learn(&known, list)
+			assert(err == .None, fmt.tprintf("expected a valid list, got %v", err))
+		}
+		assert(
+			len(known.devices) == common.DEVICES_EVER_MAX &&
+			common.signInDeviceStatus(carol.public, known.devices[:], carolsPhone.device) ==
+			.Accepted,
+			"expected the phone to count for whoever merges both lists",
+		)
+	}
+	noAccount :: proc(conn: pg.Conn, what: string) {
+		devicesTestExpect(
+			conn,
+			what,
+			"2 2 0",
+			"SELECT (SELECT count(*) FROM users) || ' ' || " +
+			"(SELECT count(DISTINCT user_id) FROM user_device_lists WHERE user_id IN " +
+			"(SELECT id FROM users)) || ' ' || COALESCE((SELECT sum(uses) FROM invites), 0)",
+		)
+	}
+	signedIn := devicesTestSignIn(conn, carol, carolsPhone, full, overflow, nickname = "dev-carol")
+	assert(
+		signedIn.userId == 0 &&
+		!signedIn.created &&
+		signedIn.device.status == .NotListed &&
+		!signedIn.device.changed.stored,
+		fmt.tprintf("expected no account for a 65th device, got %v", signedIn.device.status),
+	)
+	noAccount(conn, "after the sign-in")
+	code, _ := registrationTestCode(conn)
+	register :: proc(
+		conn: pg.Conn,
+		account, device: DevicesTestKey,
+		code: common.InviteCodeBytes,
+		lists: ..[]u8,
+	) -> (
+		outcome: common.DatabaseRegisterOutcome,
+		stored: bool,
+	) {
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseRegisterRequest {
+				publicKey = account.public,
+				nickname = "dev-carol",
+				hasCode = true,
+				codeHash = common.inviteCodeHash(code),
+				deviceKey = device.device,
+				deviceLists = devicesTestLists(..lists),
+			},
+		)
+		defer IPC__database_query_response_deinit(response)
+		result, ok := response.result.(common.DatabaseRegisterResult)
+		assert(response.success && ok, fmt.tprintf("expected a sign-up: %s", response.message))
+		return result.outcome, result.device.changed.stored
+	}
+	outcome, stored := register(conn, carol, carolsPhone, code, full, overflow)
+	assert(
+		outcome == .DeviceNotListed && !stored,
+		fmt.tprintf("expected no sign-up for a 65th device, got %v", outcome),
+	)
+	noAccount(conn, "after the sign-up")
+	outcome, stored = register(conn, carol, carolsPhone, code, overflow)
+	assert(
+		outcome == .Created && stored,
+		fmt.tprintf("expected the sign-up with the one list, got %v", outcome),
+	)
 }
 
 // Which bundles are stored, which go with a list, and what others get of them.
@@ -949,11 +1034,18 @@ testDeviceBundlesAgainstPostgreSQL :: proc(t: ^testing.T) {
 
 	// Alice adds a third device. The bundles still name the list before, which goes out as well.
 	third := devicesTestList(alice, created + 2, own, mobile, {desk.device, created + 2, 0})
-	assert(devicesTestStore(conn, aliceID, alice, third).result == .Stored, "expected the desk")
+	desk3 := devicesTestStore(conn, aliceID, alice, third)
+	assert(
+		desk3.result == .Stored && desk3.changed.stored && !desk3.changed.droppedBundles,
+		"expected the desk, and no bundle to go",
+	)
 	expectKeys(conn, "an older list", bobID, aliceID, alice, {alices, early}, {list, third})
+	outdated := devicesTestBundle(conn, aliceID, desk, 0x51, third)
+	assert(devicesTestPublish(conn, outdated).stored, "expected the desk's bundle")
 
 	// The account is locked: one request brings the list and the new device's bundle. Every other
-	// bundle goes, the third device's own too, until it makes a key that no removed device knew.
+	// bundle goes, also the desk's, which still counts but names only lists from before the
+	// removal, until it makes a key that no removed device knew.
 	fresh := devicesTestKey()
 	locked := devicesTestList(
 		alice,
@@ -979,6 +1071,7 @@ testDeviceBundlesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	assert(
 		lock.result == .Stored &&
+		lock.changed.droppedBundles &&
 		lock.published.stored &&
 		lock.published.bundle == freshBundle.bundle &&
 		lock.published.refusal == .None,
@@ -990,8 +1083,7 @@ testDeviceBundlesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"expected no bundle of a removed device",
 	)
 	assert(
-		devicesTestPublish(conn, devicesTestBundle(conn, aliceID, desk, 0x51, third)).refusal ==
-		.Lists,
+		devicesTestPublish(conn, outdated).refusal == .Lists,
 		"expected a bundle that does not name the removal to be refused",
 	)
 	desks := devicesTestBundle(conn, aliceID, desk, 0x51, locked)

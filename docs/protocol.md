@@ -1268,25 +1268,35 @@ and within a minute, without a bundle, and it counts as a
 account's own. If they are not enough, the answer is `ServerDeviceListRequired` again, and after the
 last one `ServerDeviceRefused` NotListed. That is one answer for every case, so nobody learns with a
 public key alone whether an account exists. With enough of them, a known account is signed in, and a
-new one is created or has to register; its lists are stored with it.
+new one is created or has to register; its lists are stored with it. If one of them does not fit
+(64 devices), what was stored decides, and a new account without this device is not made.
+
+The lists for a known account are stored *before* the server decides about the device, and stay
+stored when the device is not let in. That is harmless. The account key signed them, so they say
+only what the account's owner said, and anybody who can see the account may bring them after a
+sign-in, too. A removal in them has to count from the moment the server knows it, whoever brings it.
+Old lists change nothing, and the sender learns nothing: the answer is the same one, and the lists
+that the server has are only in a refusal for a device that they name.
 
 **The sign-in number** finds copies of a profile directory, which have the same keys. The server
-counts each device's sign-ins. `ServerAuthSuccess.device.number` is this one's, and `confirmed` is the
-highest one that this device key has confirmed. The client stores the number and then confirms it
-(`ClientConfirmSignIn`, no answer). If `confirmed` is higher than what the client has stored,
+counts each device's sign-ins. `ServerAuthSuccess.device.number` is this one's, and `confirmed` is
+the highest one that this device key has confirmed. The client stores the number and then confirms
+it (`ClientConfirmSignIn`, no answer). If `confirmed` is higher than what the client has stored,
 somebody else has used the key in between, and the client stores and confirms nothing
-(`common.signInNumberToConfirm`). A thief can copy the number too, and a server can claim any, so a
-client must do nothing drastic because of it. Clients do not store or confirm the number yet.
+(`common.signInNumberToConfirm`). A session can confirm once. A thief can copy the number too, and a
+server can claim any, so a client must do nothing drastic because of it. Clients do not store or
+confirm the number yet.
 
 **Storing and fetching lists.** `ClientStoreDeviceLists` brings 1 to 4 lists of one account. Anybody
 who can see the account may send it, because the account key signed them; the server checks every
 signature, and takes 10 of these packets a minute from a session. `ClientFetchDeviceLists` asks for
-1 to 16 lists of an account by name. `ServerDeviceLists` answers both: `result` is Fetched 0, Stored 1, NothingNew 2 (the
-server's lists say all of it already, which for a client's own change means that it is done), Full 3
-(the account has had 64 devices or has 256 lists) or Unknown 4 (no such account, or one the
-requester may not see), and `lists` are the ones asked for, or the account's newest ones that were
-not in the request. A list that removes an active device is always stored, whatever the limits say
-and whoever is banned.
+1 to 16 lists of an account by name, 60 times at once and then once a second. Past either limit the
+answer is "Too many device lists. Try again in a minute." `ServerDeviceLists` answers both: `result`
+is Fetched 0, Stored 1, NothingNew 2 (the server's lists say all of it already, which for a client's
+own change means that it is done), Full 3 (the account has had 64 devices or has 256 lists) or
+Unknown 4 (no such account, or one the requester may not see), and `lists` are the ones asked for,
+or the account's newest ones that were not in the request. A list that removes an active device is
+always stored, whatever the limits say and whoever is banned.
 
 When a list was stored, the sessions of devices that no longer count end (`ServerDeviceRefused`), the
 bundles of those devices and of those that do not name every known removal are deleted, and everybody
@@ -1308,6 +1318,18 @@ says which device it is.
   bundle whose lists it does not know or that lack a removal it knows ("This encryption key does not
   name the newest device lists"), and one with a key that another *active* device of the account has
   ("This encryption key belongs to another device").
+- It also refuses other keys than the device has if their `createdAt` is not later ("This device has
+  a newer encryption key on this server"). Contacts refuse them as well, so nobody could write to
+  the device any more. Signed again as of now the keys are fine, which is what the client does with
+  the keys of a restored key backup. The *same* keys with an earlier `createdAt` change nothing, and
+  nobody hears of them: that is a second copy of a profile, and what the contacts have is right for
+  both.
+- A device may change its bundle 10 times at once and then once a minute
+  (`ENCRYPTION_KEY_CHANGES_MAX`, in memory; "Too many encryption key changes; try again in a
+  minute"). It counts for the device that signed the bundle, whether it comes in
+  `ClientPublishEncryptionKey` or with lists, and only if it is stored. When a list makes the
+  server delete bundles, every device of the account gets one change back, because it has to publish
+  again. Lists are stored also when the bundle that came with them has to wait.
 - `ServerUserKeys` carries the bundles of all devices that count, and in `deviceLists` the lists that
   they name and the account's newest ones, at most 16.
 - Version 2 bundles that clients published before protocol 50 stay and are served as they are

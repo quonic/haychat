@@ -1054,6 +1054,8 @@ MainRouterState_handleRegisterResult :: proc(
 			request.peerID,
 			common.REGISTRATION_INVALID_MESSAGE,
 		)
+	case .DeviceNotListed:
+		MainRouterState_refuseDevice(pm, state, request.peerID, .NotListed)
 	}
 }
 

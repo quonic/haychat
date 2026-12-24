@@ -358,9 +358,8 @@ keyBackupReadFile :: proc(
 // The profile gets a new device_id: two running installs of one account are two devices
 // (decision 3).
 //
-// The encryption key bundle is signed again with a createdAt of now. The server takes whatever
-// valid bundle is published last, whatever its age, and hands it to every contact, but contacts
-// refuse one that is older than the one they pinned (design 3.4, no rollback). A backup made
+// The encryption key bundle is signed again with a createdAt of now. The server and the contacts
+// refuse keys that are older than the ones they have (design 3.4, no rollback). A backup made
 // before the account changed its encryption key would therefore end as a dead account: nobody
 // could write to it. A new signature makes it an ordinary change: contacts with the same key
 // pinned notice nothing (the keys are equal), and those who pinned a newer one take it as the
