@@ -4,6 +4,7 @@ import "../common"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/linux"
 import "core:testing"
 import "pg"
 
@@ -143,4 +144,140 @@ testRefusedStatementsDoNotShowTheRowAgainstPostgreSQL :: proc(t: ^testing.T) {
 		!response.success && response.message == "There is no room for it",
 		fmt.tprintf("expected the sentence alone, got %v", response),
 	)
+}
+
+// Runs request and returns what it wrote to the log, where only one line is expected. The runner
+// writes there too, so there is no assertion while the log goes to a file. In the temporary
+// allocator.
+databaseErrorTestLogOf :: proc(
+	conn: pg.Conn,
+	request: common.DatabaseQueryRequest,
+) -> (
+	line: string,
+	message: string,
+) {
+	log, file := databaseErrorTestLogStart()
+	response := databaseExecuteRequest(conn, request)
+	line = databaseErrorTestLogEnd(log, file)
+	defer IPC__database_query_response_deinit(response)
+	assert(!response.success, fmt.tprintf("expected %v to fail", request))
+	return line, strings.clone(response.message, context.temp_allocator)
+}
+
+@(private = "file")
+databaseErrorTestLogStart :: proc() -> (log, file: ^os.File) {
+	fileErr: os.Error
+	file, fileErr = os.create_temp_file("", "haychat_database_error_*")
+	assert(fileErr == nil, "expected a temporary file for the log")
+	log = os.stderr
+	os.stderr = file
+	return
+}
+
+// Gives the log back, and returns what the file has, which goes.
+@(private = "file")
+databaseErrorTestLogEnd :: proc(log, file: ^os.File) -> string {
+	os.stderr = log
+	path := strings.clone(os.name(file), context.temp_allocator)
+	_ = os.close(file)
+	defer os.remove(path)
+	text, readErr := os.read_entire_file(path, context.temp_allocator)
+	assert(readErr == nil, "expected the log to be read")
+	return strings.trim_right(string(text), "\n")
+}
+
+// A step of a transaction that fails is read before the rollback, which empties libpq's error:
+// the log says why, and the client that something in the database went wrong. Here PostgreSQL
+// refuses the COMMIT itself. A failed step is in testRoomLogRepairAgainstPostgreSQL.
+@(test)
+testARefusedCommitIsLoggedAgainstPostgreSQL :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	// Not in a transaction, so that the ban's is one of its own.
+	conn, _ := databaseMigrationTestOpen(t, "refused_commit")
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:])
+	admin := databaseAdminTestUser(conn, "alice")
+	databaseAdminTestGrant(conn, admin)
+	target := databaseAdminTestUser(conn, "bob")
+	databaseDefaultRoomTestExec(
+		conn,
+		"refuse at the COMMIT",
+		"CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+		"RAISE EXCEPTION 'refused at the end'; END $$; " +
+		"CREATE CONSTRAINT TRIGGER refuse AFTER UPDATE ON users DEFERRABLE INITIALLY DEFERRED " +
+		"FOR EACH ROW EXECUTE FUNCTION refuse()",
+	)
+	line, message := databaseErrorTestLogOf(
+		conn,
+		common.DatabaseAdminUserRequest {
+			action = .Ban,
+			actorUserId = admin,
+			targetUserId = target,
+			banned = true,
+		},
+	)
+	assert(
+		line == "[Database] A statement failed: ERROR: refused at the end" &&
+		message == DATABASE_STATEMENT_FAILED_MESSAGE,
+		fmt.tprintf("expected the reason in the log alone, got %q and %q", line, message),
+	)
+	assert(
+		pg.transaction_status(conn) == .Idle &&
+		databaseAdminTestValue(
+			conn,
+			fmt.tprintf("SELECT (banned_at IS NULL)::text FROM users WHERE id = %d", target),
+		) ==
+			"true",
+		"expected nothing kept of the ban, and no transaction left open",
+	)
+}
+
+// A statement whose session ended is not one that PostgreSQL refused, and the log does not say so:
+// neither when PostgreSQL ends the session, during the statement or before it, nor when only the
+// connection goes.
+@(test)
+testALostConnectionIsNoFailedStatementAgainstPostgreSQL :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	witness := databaseSQLTestOpen(t)
+	End :: enum {
+		During,
+		Before,
+		Connection,
+	}
+	for end in End {
+		conn := databaseSQLTestOpen(t)
+		query: cstring = "SELECT 1"
+		switch end {
+		case .During:
+			query = "SELECT pg_terminate_backend(pg_backend_pid())"
+		case .Before:
+			databaseDefaultRoomTestExec(
+				witness,
+				"end the session",
+				fmt.tprintf("SELECT pg_terminate_backend(%d, 20000)", pg.backend_pid(conn)),
+			)
+		case .Connection:
+			linux.shutdown(linux.Fd(pg.socket(conn)), .RDWR)
+		}
+		log, file := databaseErrorTestLogStart()
+		result := pg.exec(conn, query)
+		response := databaseResultError(&result)
+		line := databaseErrorTestLogEnd(log, file)
+		pg.clear(result)
+		IPC__database_query_response_deinit(response)
+		assert(
+			strings.has_prefix(
+				line,
+				"[Database] A statement got no answer: server closed the connection unexpectedly",
+			) &&
+			!strings.contains(line, "\n") &&
+			pg.status(conn) != .Ok,
+			fmt.tprintf("%v: expected a lost connection in the log, got %q", end, line),
+		)
+	}
 }

@@ -284,7 +284,15 @@ databaseResultError :: proc(result: ^pg.Result) -> common.DatabaseQueryResponse 
 	}
 	text := databaseResultErrorText(result^)
 	defer delete(text)
-	return databaseStatementFailed(text)
+	return databaseStatementFailed(text, databaseResultIsAnswer(result^))
+}
+
+// Whether PostgreSQL refused the statement: all it says has an SQLSTATE. Without one these are
+// libpq's own words for no answer ("server closed the connection unexpectedly"), its last result
+// also when PostgreSQL ended the session and said so.
+@(private = "file")
+databaseResultIsAnswer :: proc(result: pg.Result) -> bool {
+	return pg.result_error_field(result, .SQL_State) != nil
 }
 
 // What clients are told of a statement that failed. PostgreSQL's own words help nobody who is
@@ -292,12 +300,15 @@ databaseResultError :: proc(result: ^pg.Result) -> common.DatabaseQueryResponse 
 DATABASE_STATEMENT_FAILED_MESSAGE ::
 	"The server could not do this because of an error in its database; its log says which"
 
-// Logs why (borrowed) and answers without it.
+// Logs why (borrowed) and answers without it. answered: PostgreSQL refused the statement. Without
+// an answer the connection is lost as a rule, which the worker then says too
+// (databaseWorkerConnectionLost), and nothing was wrong with the statement.
 @(private = "file")
-databaseStatementFailed :: proc(why: string) -> common.DatabaseQueryResponse {
+databaseStatementFailed :: proc(why: string, answered := true) -> common.DatabaseQueryResponse {
 	line := databaseErrorLine(why)
 	defer delete(line)
-	fmt.eprintfln("[Database] A statement failed: %s", line)
+	what := answered ? "A statement failed" : "A statement got no answer"
+	fmt.eprintfln("[Database] %s: %s", what, line)
 	return databaseErrorResponse(strings.clone(DATABASE_STATEMENT_FAILED_MESSAGE))
 }
 
