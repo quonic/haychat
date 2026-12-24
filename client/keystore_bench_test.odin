@@ -15,9 +15,9 @@ import "core:time"
 //       -define:ODIN_TEST_NAMES=client.testKeyStoreBench
 //
 // Every row times the real KeyStore_save (encode, write, rename), keyStoreEncode alone and
-// keyStoreLoad (read, parse) of format 5 with 100 and 1000 pins in a temporary directory.
-// "5, v1 pins" are pins without an ML-KEM digest (what a format 4 file holds), "5, v2 pins"
-// pins made from version 2 bundles (kem_algorithm and the key's SHA-256 digest, PQ6's fallback
+// keyStoreLoad (read, parse) of KEY_STORE_FORMAT with 100 and 1000 pins in a temporary directory.
+// "v1 pins" are pins without an ML-KEM digest (what a format 4 file holds), "v2 pins" pins with one
+// bundle that has it (kem_algorithm and the key's SHA-256 digest, PQ6's fallback
 // after Q0 measured 38 ms for full keys). "Fill ms" is what keeping the ML-KEM keys in memory
 // costs once per run: parsing every pinned key from fetched bundles and checking its digest.
 
@@ -89,7 +89,7 @@ keyStoreBenchRun :: proc(
 	withKEM: bool,
 ) {
 	pins := len(kemKeys)
-	path := fmt.aprintf("%s/format6-%d-%v.json", dir, pins, withKEM)
+	path := fmt.aprintf("%s/store-%d-%v.json", dir, pins, withKEM)
 	store := KeyStore {
 		loaded          = true,
 		serverPublicKey = serverKey,
@@ -158,7 +158,8 @@ keyStoreBenchRun :: proc(
 			time.duration_milliseconds(time.tick_since(started)) / KEY_STORE_BENCH_ITERATIONS
 	}
 	fmt.printfln(
-		"[keystore-bench] | 6, %s | %d | %d | %.2f | %.2f | %.2f | %s |",
+		"[keystore-bench] | %d, %s | %d | %d | %.2f | %.2f | %.2f | %s |",
+		KEY_STORE_FORMAT,
 		withKEM ? "v2 pins" : "v1 pins",
 		pins,
 		keyStoreBenchFileSize(path),
