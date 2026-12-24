@@ -695,6 +695,38 @@ testVoiceEngineFileSourceFeedsTheEncoder :: proc(t: ^testing.T) {
 	)
 }
 
+// Everything that adds to a speaker's delay is counted, so dev/voice-proof.sh can account for it
+// on a machine that stalls: a file or null sink plays later by playoutSkippedMS.
+@(test)
+testVoiceEngineCountsTheTimeASinkSkips :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	engine := VoiceEngine_create({source = {kind = .Silence}, sink = {kind = .Null}})
+	defer VoiceEngine_destroy(engine)
+	assert(VoiceEngine_open(engine), VoiceEngine_lastError(engine))
+	defer VoiceEngine_close(engine)
+	VoiceEngine_step(engine)
+	// The thread comes ten seconds late.
+	engine.clockStart = time.tick_add(engine.clockStart, -10 * time.Second)
+	VoiceEngine_step(engine)
+	stats := VoiceEngine_snapshot(engine).stats
+	playedMS := f64(stats.framesPlayed) * VOICE_FRAME_MS
+	assert(
+		stats.framesPlayed > 0 && stats.playoutSkippedMS > 9_000,
+		fmt.tprintf("expected the ten seconds to be skipped, got %v", stats),
+	)
+	assert(
+		abs(engine.nextPlayoutMS - playedMS - stats.playoutSkippedMS) < 0.001,
+		fmt.tprintf(
+			"expected the next frame at %v ms played and %v ms skipped, got %v ms",
+			playedMS,
+			stats.playoutSkippedMS,
+			engine.nextPlayoutMS,
+		),
+	)
+}
+
 @(test)
 testVoiceEngineStartsAndStops :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {

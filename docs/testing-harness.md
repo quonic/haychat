@@ -542,15 +542,21 @@ dBFS. `--max-level DB` and `--min-level DB` make it fail above or below a level.
    client binary does not contain the hook. `HAYCHAT_VOICE_PROOF_FAULTS=0` skips the stage.
    Then delay given back (#345), with the same build: I (`voice-sink device` on the disk driver)
    and K (a file sink) hear J's open microphone, a noisy tone with bursts of 0.8 s for words and
-   1.2 s of noise at −50 dBFS between them. `HAYCHAT_TEST_VOICE_STALL_MS` (100 for I, 140 for K)
-   makes their jitter buffers wait for late frames once, and `HAYCHAT_TEST_VOICE_PERIOD=100` makes
-   the period 2 s instead of 50 s. Both must count at least two `held` and one `givenBack`, and
-   nothing `lost` or `late`. K's mean playout delay over a stretch must rise by at least 30 ms
-   after the stall and fall by 20 ms for each frame given back (within 10 ms) by the end (66, 146
-   and 66 ms with 4 frames). `voice-check` must find at least five whole bursts and a noise floor
-   between −60 and −50 dBFS in both recordings. Only the file sink can show the delay: SDL's disk
-   driver sleeps whole milliseconds for each buffer, so its clock is off (by about 0.5 % with 1024
-   samples) and moves the delay by itself.
+   0.8 s of noise at −50 dBFS between them: the stall falls into a pause, and the periods of 2 s
+   end in words too, so a frame that goes too early is taken from one.
+   `HAYCHAT_TEST_VOICE_STALL_MS` (100 for I, 140 for K) makes their jitter buffers wait for late
+   frames once, and `HAYCHAT_TEST_VOICE_PERIOD=100` makes the period 2 s instead of 50 s. Both
+   must count at least one `givenBack` and nothing `lost` or `late`, and `voice-check` must find
+   at least five whole bursts and a noise floor between −60 and −50 dBFS in both recordings. K's
+   mean playout delay is measured before the stall, after it and at the end (66, 146 and 66 ms
+   with 4 frames). It must move by 20 ms for each frame waited for and given back (within 10 ms)
+   and by nothing that is not counted: a busy machine also makes K's sink skip time
+   (`playoutSkippedMS`) or J send later (`captureDropped`, 20 ms each). Only the file sink can
+   show the delay. SDL's disk driver sleeps 20 ms for each buffer and never makes up for a
+   longer sleep, so it plays 1 to 3 % too slowly, and I's delay grows by itself by 200 to 700 ms
+   in these 20 s. I therefore gives back more than K (6 to 8 frames), and may need to wait for
+   no frame of the stall. The stage holds with 16 busy loops beside it on 4 cores, but not on a
+   machine that freezes for most of a second (40 of them).
 4. One session per user (protocol 13): G and H share one identity key (H's profile is a copy
    of G's, with the copy's `device_id` changed in its `config.json`), so both sign in as the
    same user. G joins room 1, then H joins room 1: G must print `voice_left` "joined voice on

@@ -337,6 +337,9 @@ VoiceEngineStats :: struct {
 	framesDecoded:   u64,
 	decodeErrors:    u64,
 	framesPlayed:    u64, // mixed frames written to a file or null sink
+	// How much later a file or null sink plays because the voice thread stalled. Like a frame that
+	// was waited for, it adds to every speaker's delay.
+	playoutSkippedMS: f64,
 	sinkWriteErrors: u64, // file sink writes that failed (a full disk truncates the file)
 	speakersCreated: u64,
 	speakersExpired: u64,
@@ -2170,6 +2173,7 @@ VoiceEngine_playout :: proc(engine: ^VoiceEngine, now: f64) {
 		}
 		if now - engine.nextPlayoutMS > VOICE_CAPTURE_MAX_BACKLOG_FRAMES * VOICE_FRAME_MS {
 			// After a stall, skip the missed time instead of bursting it out.
+			engine.stats.playoutSkippedMS += now - engine.nextPlayoutMS
 			engine.nextPlayoutMS = now
 		}
 		for now >= engine.nextPlayoutMS {
