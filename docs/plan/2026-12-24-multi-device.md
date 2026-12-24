@@ -1745,7 +1745,7 @@ only builds on them:
 | --- | --- | --- |
 | Envelope version 3, tree, order by account and key name | 7.1, D36 | Several wraps per account, larger limits, the device's signature (section 7.1) |
 | A wrap with an unknown key name is not rejected | 7.1 | Needed as it is: the wrap may be for another device |
-| Marks with a `device_id`, 0 at first | 6.2 | MD2's migration empties them, and the clients report again. A restored device has marks of its own. |
+| Marks per device | 6.1, 6.2 | Built after MD2's server part, so they refer to `user_devices` from the start. A restored device has marks of its own. |
 | Evidence kinds 4 to 6 with device key and named lists | 4.3 | MD3 and MD4 write them |
 | "May this requester have the key?" in one procedure | 7.2 | MD4 asks it for a device (section 8.2) |
 | Bundle version 3, "replaces", the answer with the signed bundle | 7.3 | MD2 brings the bundle. F4 brings the rest, per device. |
