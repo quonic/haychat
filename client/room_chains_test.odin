@@ -1415,7 +1415,8 @@ testRoomChainsLeaveOutMembersWhoseDeviceListIsMissing :: proc(t: ^testing.T) {
 	roomChainTestDeliverEnvelope(alice, distribution, 1)
 	message := roomChainTestLast(.SealedMessage)
 	envelopesBefore := len(roomChainTestOfKind(.KeyEnvelope))
-	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, distribution.request.chainID)
+	chainID := distribution.request.chainID
+	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, chainID)
 	assert(
 		len(roomChainTestOfKind(.KeyEnvelope)) == envelopesBefore,
 		"expected no envelope for a member whose device list is missing",
@@ -1428,7 +1429,7 @@ testRoomChainsLeaveOutMembersWhoseDeviceListIsMissing :: proc(t: ^testing.T) {
 		fmt.tprintf("expected bob's keys fetched again, got %v", roomChainTestFetched),
 	)
 	roomChainTestPin(alice, named)
-	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, distribution.request.chainID)
+	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, chainID)
 	assert(
 		len(roomChainTestOfKind(.KeyEnvelope)) == envelopesBefore + 1,
 		"expected bob answered once his list is here",

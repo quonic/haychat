@@ -111,7 +111,7 @@ KeyStoreFileUser :: struct {
 	devices:                   string `json:"devices,omitempty"`,
 	device_lists:              [dynamic]string `json:"device_lists,omitempty"`,
 	older_device_lists:        string `json:"older_device_lists,omitempty"`,
-	awaited_device_lists:      [dynamic]KeyStoreFileAwaitedList `json:"awaited_device_lists,omitempty"`,
+	awaited_device_lists:      [dynamic]KeyStoreFileAwaited `json:"awaited_device_lists,omitempty"`,
 	// Up to format 6, where an account had one bundle: read, and never written.
 	encryption_public_key:     string `json:"encryption_public_key,omitempty"`,
 	encryption_key_created_at: Maybe(u64) `json:"encryption_key_created_at,omitempty"`,
@@ -130,7 +130,7 @@ KeyStoreFileBundle :: struct {
 	device_lists:          string `json:"device_lists,omitempty"`,
 }
 
-KeyStoreFileAwaitedList :: struct {
+KeyStoreFileAwaited :: struct {
 	name:       string,
 	device_key: string,
 }
@@ -987,7 +987,7 @@ keyPinToFile :: proc(pin: KeyPin) -> KeyStoreFileUser {
 		awaited := pinAwaited
 		append(
 			&user.awaited_device_lists,
-			KeyStoreFileAwaitedList {
+			KeyStoreFileAwaited {
 				name = common.encodeBytesToHex(awaited.name[:]),
 				device_key = common.encodeBytesToHex(awaited.deviceKey[:]),
 			},

@@ -504,7 +504,7 @@ at the top of `client/message_cache_format.odin`.
   each, also when the client never had it. If the server lists the message later after all, it is
   not shown.
 - **An older client** does not know these files and leaves them alone, but it uses a key store of
-  format 6 only read-only (above): pins and verified marks it makes are not saved. A cache file
+  a newer format only read-only (above): pins and verified marks it makes are not saved. A cache file
   or a `storage.key` that a newer client wrote is left as it is, and nothing is cached for it.
 - **Copying a profile** copies the cache with it. Without `storage.key` the copy starts an empty
   one.
