@@ -162,6 +162,14 @@ testPermissionsComeFromSignInAndAccountUpdates :: proc(t: ^testing.T) {
 	)
 	rolesTestAccountUpdated(&state, 1301, false, {})
 	testing.expect(t, !State_hasAdminSection(&state, 1301), "expected no Admin section")
+	// ManageMessages (#154) is used from a message's menu: it alone would open an empty section.
+	rolesTestAccountUpdated(&state, 1301, false, {.ManageMessages})
+	testing.expect(
+		t,
+		State_hasPermission(&state, 1301, .ManageMessages) &&
+		!State_hasAdminSection(&state, 1301),
+		"expected no Admin section for ManageMessages alone",
+	)
 }
 
 @(test)
@@ -308,8 +316,11 @@ testRoleFormSendsThroughTheAdminBridge :: proc(t: ^testing.T) {
 	form := buildRoleEditorView(&state)
 	testing.expectf(
 		t,
-		form.open && form.saveLabel == "Create" && !form.canDelete && len(form.permissions) == 4,
-		"expected the four delegable permissions, got %v",
+		form.open && form.saveLabel == "Create" && !form.canDelete && len(form.permissions) == 5 &&
+		form.permissions[4].permission == .ManageMessages &&
+		form.permissions[4].label == "Manage messages" &&
+		len(form.permissions[4].note) > 0,
+		"expected the five delegable permissions, got %v",
 		form,
 	)
 	testing.expect(t, State_submitRoleEditor(&state), "expected the create to go out")
@@ -458,6 +469,8 @@ testHeadlessRoleCommandsAndEvents :: proc(t: ^testing.T) {
 		ok && permissions == {.ManageRooms, .CreateInvites},
 		"expected two permissions",
 	)
+	messages, messagesOK := headlessParsePermissions("manage-messages")
+	testing.expect(t, messagesOK && messages == {.ManageMessages}, "expected manage-messages")
 	_, bad := headlessParsePermissions("manage-rooms,fly")
 	testing.expect(t, !bad, "expected an unknown permission refused")
 	none, noneOK := headlessParsePermissions("none")

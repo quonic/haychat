@@ -219,6 +219,8 @@ SQL_TESTS+=,server.testDatabaseWorkerOpensItsConnectionAgainAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerNeverRunsALostStatementAgainAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAChangedSchemaAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAnotherDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageModerationAgainstPostgreSQL
+SQL_TESTS+=,server.testManageMessagesGrantsAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

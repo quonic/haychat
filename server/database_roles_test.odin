@@ -194,6 +194,7 @@ testServerPermissionBitsMatchTheEnum :: proc(t: ^testing.T) {
 			{DATABASE_PERMISSION_MANAGE_ROOM_MEMBERS_SQL, .ManageRoomMembers},
 			{DATABASE_PERMISSION_CREATE_INVITES_SQL, .CreateInvites},
 			{DATABASE_PERMISSION_APPROVE_REGISTRATIONS_SQL, .ApproveRegistrations},
+			{DATABASE_PERMISSION_MANAGE_MESSAGES_SQL, .ManageMessages},
 		}) {
 		expected := fmt.tprintf("%d", common.serverPermissionsMask({bit.permission}))
 		assert(
@@ -322,7 +323,13 @@ testRoleStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		conn,
 		"SELECT name || ':' || permissions || ':' || builtin FROM server_roles WHERE builtin",
 	)
-	assert(stillAdmin == "admin:511:true", fmt.tprintf("expected admin intact, got %q", stillAdmin))
+	// Migration 11 stored 511; a save of admin writes every permission this build knows. The
+	// checks never read it: the built-in role is every permission (-1).
+	expected := fmt.tprintf(
+		"admin:%d:true",
+		common.serverPermissionsMask(common.SERVER_PERMISSIONS_ALL),
+	)
+	assert(stillAdmin == expected, fmt.tprintf("expected admin intact, got %q", stillAdmin))
 
 	// Assigning: admins only, existing non-built-in roles only, and the set replaces the old one.
 	databaseRoleTestSetUserRoles(conn, bob, carol, {rooms.role.id}, .NotAdmin, "a non-admin")
