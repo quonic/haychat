@@ -1379,7 +1379,8 @@ camera and one screen stream.
   back); while `Σ target × viewers` (Low and Full) exceeds `maxTotalKbps`, every
   watched stream is scaled by one factor, never below its floor (camera 150 kbps, screen 300 kbps,
   or the kind's cap if lower). A sender hears a new `ServerVideoBitrate` when its target moves by
-  more than 10%, `paused` flips or the caps change, at most once per 500 ms per stream.
+  more than 10%, when the budget's scaling lowers it at all (#238), when `paused` flips or when
+  the caps change, at most once per 500 ms per stream.
 - **The admin's video load** (protocol 37, #237).
   `ClientAdminVideoLoad{}` asks for the server's video load right now; the server answers the
   asking session alone with `ServerAdminVideoLoad{load}`, `VideoLoad{rooms, cameraStreams,

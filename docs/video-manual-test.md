@@ -440,7 +440,8 @@ host can run them. Requested egress is 108 Mbps against the 100 Mbps budget.)
   sends are the rest.
 - The budget was exceeded by about 5 %. Scaling 108 Mbps into 100 lowers each target by 7.4 %.
   The allocator tells a sender only when its target moves by more than 10 % (design 4.3,
-  step 5), so the senders kept 1500 and 3000 kbps. A budget is therefore held to within 10 %.
+  step 5), so the senders kept 1500 and 3000 kbps. Since #238 every cut by the budget's scaling is
+  sent, however small; this run is from before that and has not been repeated.
 
 ### What the numbers say about the defaults
 
@@ -466,5 +467,5 @@ What the numbers leave open (follow-ups listed in #212's pull request):
 
 - recovery from loss (NACK);
 - the encode call's wall-clock time on lightly loaded cores (fewer encoder threads);
-- the budget's 10 % slack;
+- the budget's 10 % slack (fixed by #238);
 - the same runs on a laptop and on Windows (#220).

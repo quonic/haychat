@@ -1022,6 +1022,54 @@ testVideoRouterAllocatorScalesToTheBudget :: proc(t: ^testing.T) {
 			room.streams[1].targetKbps,
 		),
 	)
+	// #238: scaling that lowers a target by less than 10% reaches the senders too, or together
+	// they would exceed the budget; a rise that small is still held back.
+	expectTargets :: proc(
+		h: ^RouterTestHarness,
+		clients: []RouterVoiceTestClient,
+		settings: common.VideoSettings,
+		target: int,
+		sent: bool,
+	) {
+		videoRouterTestAdvance(h, 600 * time.Millisecond)
+		MainRouterState_videoApplySettings(&h.pm, &h.state, settings)
+		drain := videoRouterTestDrain(h, clients)
+		defer VideoRouterTestDrain_deinit(&drain)
+		for peerID in u32(1) ..= 2 {
+			bitrate, ok := videoRouterTestBitrate(drain, peerID)
+			assert(
+				ok == sent && (!sent || bitrate.targetKbps == target),
+				fmt.tprintf(
+					"peer %d: expected target %d sent %v, got %v (%v)",
+					peerID,
+					target,
+					sent,
+					bitrate,
+					ok,
+				),
+			)
+		}
+		for stream in h.state.video.rooms[VIDEO_ROUTER_TEST_ROOM].streams {
+			assert(
+				stream.targetKbps == target,
+				fmt.tprintf("expected the target %d, got %d", target, stream.targetKbps),
+			)
+		}
+		if route, routeOK := videoRouterTestLastRoute(drain); sent {
+			assert(
+				routeOK && route.streams[0].maxBytesPerSecond == target * 1000 / 8 * 3 / 2,
+				"expected the relay's byte cap to follow a small cut",
+			)
+		}
+	}
+	settings.maxTotalKbps = 6000
+	expectTargets(&h, clients[:], settings, 1500, sent = true)
+	settings.maxTotalKbps = 5600 // -6.7%
+	expectTargets(&h, clients[:], settings, 1400, sent = true)
+	settings.maxTotalKbps = 5800 // +3.6%
+	expectTargets(&h, clients[:], settings, 1450, sent = false)
+	settings.maxTotalKbps = 5592 // 1398, 0.1% below what the senders were told
+	expectTargets(&h, clients[:], settings, 1398, sent = true)
 	// Nobody watching A: paused.
 	for index in 1 ..= 2 {
 		videoRouterTestAdvance(&h, 600 * time.Millisecond)
@@ -1043,8 +1091,8 @@ testVideoRouterAllocatorScalesToTheBudget :: proc(t: ^testing.T) {
 	assert(bitrate.paused, fmt.tprintf("expected A paused without viewers, got %v", bitrate))
 }
 
-// Design 4.3 steps 2 and 5: the relay's loss counters move a stream's ceiling, and a sender
-// hears only changes of more than 10%, at most twice a second.
+// Design 4.3 steps 2 and 5: the relay's loss counters move a stream's ceiling, and without the
+// budget's scaling a sender hears only changes of more than 10%, at most twice a second.
 @(test)
 testVideoRouterLossCeilingAndHysteresis :: proc(t: ^testing.T) {
 	_ = t
