@@ -14,7 +14,8 @@ set -euo pipefail
 #      (layer 0, about a quarter of what A sends). Watching it at Full brings every layer.
 #   2. screen: A shares a pattern screen; B receives nothing of it until video-watch, and then
 #      the first frame it gets is a keyframe (nothing skipped, no decode error).
-#   3. loss: B drops 5 % of its video datagrams, its NACKs too (video-loss, the faults build):
+#   3. loss: B drops 5 % of its video datagrams, its NACKs too (video-loss, the faults build), of
+#      the original fragments exactly one of every 20 (even_loss):
 #      it asks the relay for the lost fragments (protocol 44, #223), decodes at least three of
 #      four frames and keeps the top layer, also with 80 ms more round trip (video-delay). At
 #      30 % its layer falls although much is repaired, the server coalesces its keyframe
@@ -312,6 +313,16 @@ echo "==> [video] 2. B decoded $(json_number "$watched" framesDecoded) screen fr
 	"from a keyframe"
 
 # ── 3. loss, repair and drops ───────────────────────────────────────
+# even_loss CLIENT FRACTION: from now on CLIENT loses exactly that share of the fragments sent to
+# it, at random places, and by chance the same share of its NACKs and of the repairs. The server
+# lowers a layer when over 10 % of a stream was lost over two or three reports, 150 to 240
+# fragments of this camera. At 5 % by chance alone that comes true now and then, and rightly so:
+# in up to 1 % of the windows below, and from the generator's fixed seed in 4 % of all runs, always
+# in stage 7. Lost evenly it is never over 6 %, so expect_repaired may ask for the top layer.
+even_loss() {
+	expect_ok "$1" video-loss "$2" even
+}
+
 # loss_window SECONDS: watches B's camera of A for SECONDS: its lowest layer in lowest, its stats
 # before and after in window_before and window_after, the frames A sent meanwhile in window_sent.
 loss_window() {
@@ -361,7 +372,7 @@ expect_repaired() {
 
 echo "==> [video] 3. B under ${loss} loss gets the lost fragments again and keeps its layer"
 expect_ok b video-unwatch "$user_a" screen
-expect_ok b video-loss "$loss"
+even_loss b "$loss"
 loss_window 8
 expect_repaired 3
 echo "==> [video] 3. the same with ${delay_ms} ms more round trip"
@@ -608,7 +619,7 @@ if [[ "$run_encrypted" == 1 ]]; then
 	done
 	expect_ok a video-stats
 	[[ "$last_result" == *'"encrypted":true'* ]] || fail "[7] A's video-stats do not say encrypted"
-	expect_ok b video-loss "$loss"
+	even_loss b "$loss"
 	loss_window 6
 	expect_ok b video-loss 0
 	expect_repaired 7
