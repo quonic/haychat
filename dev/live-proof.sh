@@ -155,6 +155,7 @@ SQL_TESTS+=,server.testLookAlikeNamesAgainstPostgreSQL
 SQL_TESTS+=,server.testRenameWhenAskedWithHiddenCharactersAgainstPostgreSQL
 SQL_TESTS+=,server.testUnknownKeysReadNoUsersAgainstPostgreSQL
 SQL_TESTS+=,server.testNameCaseIgnoresTheLocaleAgainstPostgreSQL
+SQL_TESTS+=,server.testNameKeyIsOfTheCleanedNameAgainstPostgreSQL
 SQL_TESTS+=,server.testClaimBesideALookAlikeAgainstPostgreSQL
 SQL_TESTS+=,server.testUserIdentityErrorsThatPassAgainstPostgreSQL
 SQL_TESTS+=,server.testMigrationsCreateFreshSchemaAgainstPostgreSQL
