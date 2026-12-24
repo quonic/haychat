@@ -1,0 +1,989 @@
+package client
+
+import "../common"
+import "core:encoding/endian"
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:testing"
+
+// One conversation's cache file (message_cache_file.odin): what a restart reads back, and what
+// crashes, damage and deletions leave. The worker thread is not involved.
+
+MESSAGE_CACHE_TEST_ROOM :: 5
+MESSAGE_CACHE_TEST_SENDER :: 7
+MESSAGE_CACHE_TEST_ACCOUNT :: 3
+MESSAGE_CACHE_TEST_NOW :: 1_800_000_000_000_000
+
+// A room, its one sender, and the profile that caches it.
+MessageCacheTest :: struct {
+	root:         string,
+	serverKey:    common.IdentityPublicKeyBytes,
+	storageKey:   StorageKey,
+	privateKey:   common.IdentityPrivateKeyBytes,
+	publicKey:    common.IdentityPublicKeyBytes,
+	chainID:      common.ChainID,
+	conversation: MessageCacheConversation,
+}
+
+messageCacheTestInit :: proc(test: ^MessageCacheTest, name: string) {
+	test.root = configTestCreateTempDir(name)
+	test.serverKey = 0x51
+	test.storageKey = 0x52
+	test.chainID = 0x53
+	ok: bool
+	test.privateKey, test.publicKey, ok = common.generateIdentityKeyPair()
+	assert(ok, "expected an identity key")
+	messageCacheTestOpen(test)
+}
+
+messageCacheTestDeinit :: proc(test: ^MessageCacheTest) {
+	messageCacheTestClose(test)
+	configTestRemovePathIfExists(test.root)
+}
+
+messageCacheTestPath :: proc(test: ^MessageCacheTest) -> string {
+	return keyBackupTestJoin(test.root, "cache", "server", "r5.hcmsgs")
+}
+
+messageCacheTestOpen :: proc(test: ^MessageCacheTest, now: i64 = MESSAGE_CACHE_TEST_NOW) {
+	test.conversation = {
+		key = {test.serverKey, .Room, MESSAGE_CACHE_TEST_ROOM},
+		accountUserID = MESSAGE_CACHE_TEST_ACCOUNT,
+		path = strings.clone(messageCacheTestPath(test)),
+		expected = test.conversation.expected,
+	}
+	MessageCacheConversation_load(&test.conversation, test.storageKey, now)
+}
+
+messageCacheTestClose :: proc(test: ^MessageCacheTest) {
+	MessageCacheConversation_reset(&test.conversation)
+	delete(test.conversation.path)
+	test.conversation.path = ""
+}
+
+// A new start, which knows what the key store was told last.
+messageCacheTestRestart :: proc(test: ^MessageCacheTest, now: i64 = MESSAGE_CACHE_TEST_NOW) {
+	test.conversation.expected = {
+		known        = true,
+		fileID       = test.conversation.header.fileID,
+		lastSequence = max(test.conversation.nextSequence, 1) - 1,
+	}
+	messageCacheTestClose(test)
+	messageCacheTestOpen(test, now)
+}
+
+messageCacheTestID :: proc(number: int) -> (id: common.ClientMessageID) {
+	endian.unchecked_put_u64le(id[:], u64(number))
+	id[15] = 1
+	return
+}
+
+messageCacheTestRef :: proc(number: int) -> MessageCacheMessageRef {
+	return {MESSAGE_CACHE_TEST_SENDER, messageCacheTestID(number)}
+}
+
+// Its place in the sender's chains, which the bench fills with a thousand messages each.
+messageCacheTestHeader :: proc(
+	test: ^MessageCacheTest,
+	number: int,
+) -> (
+	header: common.RoomMessageHeader,
+) {
+	header = {4, test.chainID, u32(number % 1000)}
+	endian.unchecked_put_u32le(header.chainID[:4], u32(number / 1000))
+	return
+}
+
+messageCacheTestText :: proc(number: int) -> string {
+	return fmt.tprintf("cached message number %d", number)
+}
+
+// Message number, at the same place in the sender's chain; an edit of original when that is set.
+// The evidence is temp-allocated.
+messageCacheTestMessage :: proc(
+	test: ^MessageCacheTest,
+	number: int,
+	original := 0,
+) -> (
+	message: MessageCacheMessage,
+) {
+	message = {
+		isEdit          = original != 0,
+		messageID       = 1000 + number,
+		senderUserID    = MESSAGE_CACHE_TEST_SENDER,
+		timeUS          = MESSAGE_CACHE_TEST_NOW + i64(number),
+		clientMessageID = messageCacheTestID(number),
+		identityKey     = test.publicKey,
+		evidenceKind    = .RoomMessage,
+	}
+	if original != 0 {
+		message.originalMessageID = 1000 + original
+		message.originalClientMessageID = messageCacheTestID(original)
+	}
+	assert(common.generateRandomBytes(message.messageKey[:]), "expected a key")
+	plaintext: [512]u8
+	length, encoded := common.encodeSealedMessagePlaintext(
+		messageCacheTestText(number),
+		nil,
+		plaintext[:],
+		original != 0 ? messageCacheTestID(original) : nil,
+	)
+	assert(encoded, "expected the plaintext encoded")
+	sealed := make([]u8, common.sealedRoomMessageSize(length), context.temp_allocator)
+	count, err := common.sealRoomMessage(
+		{test.serverKey, MESSAGE_CACHE_TEST_ROOM, message.senderUserID, message.clientMessageID},
+		messageCacheTestHeader(test, number),
+		message.messageKey,
+		plaintext[:length],
+		test.privateKey,
+		sealed,
+	)
+	assert(err == .None, "expected the message sealed")
+	message.evidence = sealed[:count]
+	return
+}
+
+// Caches messages first to last, each batch of them in one append.
+messageCacheTestPut :: proc(test: ^MessageCacheTest, first, last: int, batch := 1) {
+	for number in first ..= last {
+		message := messageCacheTestMessage(test, number)
+		err := MessageCacheConversation_put(&test.conversation, message, test.storageKey)
+		assert(err == nil, "expected the message queued")
+		if (number - first) % batch == batch - 1 || number == last {
+			flushErr := MessageCacheConversation_flush(&test.conversation)
+			assert(flushErr == nil, "expected the message written")
+		}
+	}
+}
+
+messageCacheTestPutEdit :: proc(test: ^MessageCacheTest, number, original: int) {
+	message := messageCacheTestMessage(test, number, original)
+	err := MessageCacheConversation_put(&test.conversation, message, test.storageKey)
+	assert(err == nil, "expected the edit queued")
+	assert(MessageCacheConversation_flush(&test.conversation) == nil, "expected it written")
+}
+
+// Looks message number up as its history row would, and opens it.
+messageCacheTestLookup :: proc(
+	test: ^MessageCacheTest,
+	number: int,
+	isEdit := false,
+) -> (
+	result: MessageCacheLookup,
+	text: string,
+	hidden: bool,
+) {
+	header := messageCacheTestHeader(test, number)
+	found: MessageCacheFound
+	result, found = MessageCacheConversation_lookup(
+		&test.conversation,
+		messageCacheTestRef(number),
+		1000 + number,
+		isEdit,
+		header,
+	)
+	defer MessageCacheFound_deinit(&found)
+	if result != .Found {
+		return
+	}
+	plaintext, foundHeader, err := common.openRoomMessageEvidence(
+		found.message.evidence,
+		{
+			test.serverKey,
+			MESSAGE_CACHE_TEST_ROOM,
+			found.message.senderUserID,
+			found.message.clientMessageID,
+		},
+		found.message.messageKey,
+		context.temp_allocator,
+	)
+	assert(err == .None, "expected the evidence opened")
+	assert(foundHeader == header, "expected the message's own chain position")
+	assert(found.message.timeUS == MESSAGE_CACHE_TEST_NOW + i64(number), "expected its time")
+	assert(found.message.identityKey == test.publicKey, "expected its identity key")
+	return result, plaintext.content, found.hidden
+}
+
+messageCacheTestExpect :: proc(
+	t: ^testing.T,
+	test: ^MessageCacheTest,
+	first, last: int,
+	expected := MessageCacheLookup.Found,
+	loc := #caller_location,
+) {
+	for number in first ..= last {
+		result, text, _ := messageCacheTestLookup(test, number)
+		testing.expectf(t, result == expected, "%d: %v", number, result, loc = loc)
+		if result == .Found {
+			testing.expect_value(t, text, messageCacheTestText(number), loc = loc)
+		}
+	}
+}
+
+messageCacheTestRead :: proc(test: ^MessageCacheTest) -> []u8 {
+	return keyBackupTestReadFile(messageCacheTestPath(test))
+}
+
+messageCacheTestWrite :: proc(test: ^MessageCacheTest, data: []u8) {
+	path := messageCacheTestPath(test)
+	assert(os.write_entire_file(path, data) == nil, "expected the file written")
+}
+
+// The records of a file: their offsets, and its end.
+messageCacheTestOffsets :: proc(data: []u8) -> []int {
+	offsets := make([dynamic]int, context.temp_allocator)
+	offset := MESSAGE_CACHE_HEADER_SIZE
+	for offset < len(data) {
+		append(&offsets, offset)
+		record, ok := messageCacheReadRecordHeader(data[offset:])
+		assert(ok, "expected a record")
+		offset += MESSAGE_CACHE_RECORD_HEADER_SIZE + record.bodyLength
+	}
+	append(&offsets, offset)
+	return offsets[:]
+}
+
+messageCacheTestNames :: proc(test: ^MessageCacheTest) -> []string {
+	return keyBackupTestNames(keyBackupTestJoin(test.root, "cache", "server"))
+}
+
+@(test)
+testMessageCacheFileRestart :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_restart")
+	defer messageCacheTestDeinit(&test)
+	testing.expect_value(t, test.conversation.state, MessageCacheState.Ready)
+	testing.expect(t, !os.exists(messageCacheTestPath(&test)), "expected no file yet")
+	messageCacheTestExpect(t, &test, 1, 1, .Missing)
+	messageCacheTestPut(&test, 1, 20, 7)
+	messageCacheTestPutEdit(&test, 21, 4)
+	// Again, as every history page does.
+	size := len(messageCacheTestRead(&test))
+	messageCacheTestPut(&test, 1, 20)
+	testing.expect_value(t, len(messageCacheTestRead(&test)), size)
+
+	for _ in 0 ..< 2 {
+		messageCacheTestExpect(t, &test, 1, 20)
+		result, text, _ := messageCacheTestLookup(&test, 21, true)
+		testing.expect_value(t, result, MessageCacheLookup.Found)
+		testing.expect_value(t, text, messageCacheTestText(21))
+		counts := MessageCacheIndex_counts(test.conversation.index)
+		testing.expect_value(t, counts, MessageCacheCounts{messages = 20, edits = 1})
+		messageCacheTestRestart(&test)
+		testing.expect_value(t, test.conversation.damage, MessageCacheDamage{})
+	}
+	when ODIN_OS == .Linux {
+		info, _ := os.stat(messageCacheTestPath(&test), context.temp_allocator)
+		testing.expect_value(t, info.mode, os.perm(0o600))
+		directory := keyBackupTestJoin(test.root, "cache", "server")
+		directoryInfo, _ := os.stat(directory, context.temp_allocator)
+		testing.expect_value(t, directoryInfo.mode, os.perm(0o700))
+	}
+	// Neither text nor names are in the file.
+	testing.expect(t, !strings.contains(string(messageCacheTestRead(&test)), "cached message"))
+}
+
+// The replay check: another message ID, another message at the same chain position, an edit
+// shown as a message. Also after a restart.
+@(test)
+testMessageCacheFileReplay :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_replay")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 3)
+	messageCacheTestPutEdit(&test, 4, 2)
+	lookup :: proc(
+		test: ^MessageCacheTest,
+		number, messageID: int,
+		index: u32,
+		isEdit := false,
+	) -> MessageCacheLookup {
+		result, found := MessageCacheConversation_lookup(
+			&test.conversation,
+			messageCacheTestRef(number),
+			messageID,
+			isEdit,
+			messageCacheTestHeader(test, int(index)),
+		)
+		MessageCacheFound_deinit(&found)
+		return result
+	}
+	for _ in 0 ..< 2 {
+		testing.expect_value(t, lookup(&test, 1, 1001, 1), MessageCacheLookup.Found)
+		testing.expect_value(t, lookup(&test, 1, 1050, 1), MessageCacheLookup.OtherMessage)
+		testing.expect_value(t, lookup(&test, 9, 1009, 1), MessageCacheLookup.OtherMessage)
+		testing.expect_value(t, lookup(&test, 4, 1004, 4), MessageCacheLookup.OtherMessage)
+		testing.expect_value(t, lookup(&test, 9, 1009, 9), MessageCacheLookup.Missing)
+		messageCacheTestRestart(&test)
+	}
+	// Nothing of it gets into the file either.
+	size := len(messageCacheTestRead(&test))
+	replay := messageCacheTestMessage(&test, 1)
+	replay.messageID = 1050
+	assert(MessageCacheConversation_put(&test.conversation, replay, test.storageKey) == nil)
+	samePlace := messageCacheTestMessage(&test, 2)
+	samePlace.clientMessageID = messageCacheTestID(77)
+	assert(MessageCacheConversation_put(&test.conversation, samePlace, test.storageKey) == nil)
+	assert(MessageCacheConversation_flush(&test.conversation) == nil)
+	testing.expect_value(t, len(messageCacheTestRead(&test)), size)
+}
+
+// Wherever an append was cut short, the records before it are read, nothing is set aside, and the
+// next append goes where it was.
+@(test)
+testMessageCacheFileUnfinishedAppend :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_tail")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 3)
+	whole := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	offsets := messageCacheTestOffsets(whole)
+	testing.expect_value(t, len(offsets), 4)
+	start := offsets[2]
+	for length := start + 1; length < len(whole); length += 1 {
+		messageCacheTestClose(&test)
+		messageCacheTestWrite(&test, whole[:length])
+		test.conversation.expected = {}
+		messageCacheTestOpen(&test)
+		damage := test.conversation.damage
+		testing.expectf(t, damage == {}, "%d: %v", length, damage)
+		testing.expect_value(t, test.conversation.end, i64(start))
+		testing.expect_value(t, len(messageCacheTestRead(&test)), start)
+		testing.expect_value(t, test.conversation.nextSequence, 2)
+	}
+	testing.expect_value(t, len(messageCacheTestNames(&test)), 1)
+	messageCacheTestExpect(t, &test, 1, 2)
+	messageCacheTestExpect(t, &test, 3, 3, .Missing)
+	messageCacheTestPut(&test, 3, 5)
+	messageCacheTestRestart(&test)
+	messageCacheTestExpect(t, &test, 1, 5)
+	testing.expect_value(t, test.conversation.damage, MessageCacheDamage{})
+
+	// Space the file system set aside for an append that never came.
+	messageCacheTestClose(&test)
+	data := messageCacheTestRead(&test)
+	zeros: [5000]u8
+	padded := slice.concatenate([][]u8{data, zeros[:]}, context.temp_allocator)
+	messageCacheTestWrite(&test, padded)
+	messageCacheTestOpen(&test)
+	testing.expect_value(t, test.conversation.damage, MessageCacheDamage{})
+	testing.expect_value(t, test.conversation.end, i64(len(data)))
+	messageCacheTestExpect(t, &test, 1, 5)
+}
+
+// A file that ends at a record's end but before what the key store names, and an older copy of a
+// file, or one of another start: named as damage, and what they hold is still there.
+@(test)
+testMessageCacheFileShortAndOlder :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_short")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 6)
+	whole := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	offsets := messageCacheTestOffsets(whole)
+	expected := MessageCacheExpected{true, test.conversation.header.fileID, 5}
+	messageCacheTestClose(&test)
+	messageCacheTestWrite(&test, whole[:offsets[4]])
+	test.conversation.expected = expected
+	messageCacheTestOpen(&test)
+	testing.expect_value(t, test.conversation.damage, MessageCacheDamage{.Short})
+	messageCacheTestExpect(t, &test, 1, 4)
+	messageCacheTestExpect(t, &test, 5, 6, .Missing)
+	// The history page brings them back.
+	messageCacheTestPut(&test, 1, 6)
+	messageCacheTestExpect(t, &test, 1, 6)
+
+	// Ahead of the key store: an ordinary crash.
+	test.conversation.expected = {true, test.conversation.header.fileID, 2}
+	messageCacheTestClose(&test)
+	messageCacheTestOpen(&test)
+	testing.expect_value(t, test.conversation.damage, MessageCacheDamage{})
+
+	// Rewritten, and the key store does not know it yet; then once more with an older copy.
+	old := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	expected = {true, test.conversation.header.fileID, 5}
+	testing.expect(t, MessageCacheConversation_rewrite(&test.conversation, test.storageKey))
+	messageCacheTestClose(&test)
+	test.conversation.expected = expected
+	messageCacheTestOpen(&test)
+	testing.expect_value(t, test.conversation.damage, MessageCacheDamage{})
+	messageCacheTestExpect(t, &test, 1, 6)
+	expected = {true, test.conversation.header.fileID, 5}
+	messageCacheTestClose(&test)
+	messageCacheTestWrite(&test, old)
+	test.conversation.expected = expected
+	messageCacheTestOpen(&test)
+	testing.expect_value(t, test.conversation.damage, MessageCacheDamage{.OtherFile})
+	messageCacheTestExpect(t, &test, 1, 6)
+
+	// Gone altogether.
+	messageCacheTestClose(&test)
+	assert(os.remove(messageCacheTestPath(&test)) == nil, "expected the file removed")
+	messageCacheTestOpen(&test)
+	testing.expect_value(t, test.conversation.damage, MessageCacheDamage{.Missing})
+	testing.expect_value(t, test.conversation.state, MessageCacheState.Ready)
+	messageCacheTestExpect(t, &test, 1, 6, .Missing)
+}
+
+// Damage in the middle costs the records it is in and no others, whatever it hit: the body, the
+// length, the magic, or a whole block. What did not open is kept, and the file is whole again.
+@(test)
+testMessageCacheFileDamage :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_damage")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 9)
+	whole := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	offsets := messageCacheTestOffsets(whole)
+
+	Damage :: struct {
+		offset, length: int, // From record 4's start
+		first, last:    int, // The messages it costs
+	}
+	recordSize := offsets[4] - offsets[3]
+	cases := []Damage {
+		{100, 1, 4, 4}, // The body
+		{30, 1, 4, 4}, // The nonce
+		{12, 1, 4, 4}, // The sequence
+		{8, 1, 4, 4}, // The kind
+		{4, 1, 4, 4}, // The length, by a little
+		{6, 1, 4, 4}, // The length, beyond the file
+		{0, 1, 4, 4}, // The magic
+		{0, recordSize, 4, 4},
+		{100, recordSize, 4, 5}, // A block over two records
+		{-(offsets[3] - offsets[0]), 3, 1, 1}, // The first record
+		{offsets[8] - offsets[3] + 70, 4, 9, 9}, // The last, whole but changed
+	}
+	for damage, number in cases {
+		messageCacheTestClose(&test)
+		for name in messageCacheTestNames(&test) {
+			assert(os.remove(keyBackupTestJoin(test.root, "cache", "server", name)) == nil)
+		}
+		data := slice.clone(whole, context.temp_allocator)
+		for &value in data[offsets[3] + damage.offset:][:damage.length] {
+			value ~= 0x15
+		}
+		messageCacheTestWrite(&test, data)
+		test.conversation.expected = {}
+		messageCacheTestOpen(&test)
+		testing.expectf(
+			t,
+			test.conversation.damage == {.Records},
+			"case %d: %v",
+			number,
+			test.conversation.damage,
+		)
+		messageCacheTestExpect(t, &test, 1, damage.first - 1)
+		messageCacheTestExpect(t, &test, damage.first, damage.last, .Missing)
+		messageCacheTestExpect(t, &test, damage.last + 1, 9)
+		names := messageCacheTestNames(&test)
+		testing.expectf(t, len(names) == 2, "case %d: %v", number, names)
+		testing.expect(t, strings.has_suffix(names[1], MESSAGE_CACHE_DAMAGED_SUFFIX))
+		kept := keyBackupTestReadFile(keyBackupTestJoin(test.root, "cache", "server", names[1]))
+		lost := offsets[damage.last] - offsets[damage.first - 1]
+		testing.expect_value(t, len(kept), MESSAGE_CACHE_HEADER_SIZE + lost)
+
+		// Mended by the history page, and no damage any more.
+		messageCacheTestPut(&test, 1, 9)
+		messageCacheTestRestart(&test)
+		testing.expect_value(t, test.conversation.damage, MessageCacheDamage{})
+		messageCacheTestExpect(t, &test, 1, 9)
+	}
+}
+
+// Files that are not this conversation's, or that this profile's key does not open, are moved
+// aside and never deleted. A newer client's is left where it is.
+@(test)
+testMessageCacheFileForeign :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_foreign")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 3)
+	whole := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+
+	expectAside :: proc(
+		t: ^testing.T,
+		test: ^MessageCacheTest,
+		count: int,
+		loc := #caller_location,
+	) {
+		damage := test.conversation.damage
+		testing.expect_value(t, damage, MessageCacheDamage{.Unreadable}, loc = loc)
+		testing.expect_value(t, test.conversation.state, MessageCacheState.Ready, loc = loc)
+		testing.expect_value(t, len(messageCacheTestNames(test)), count, loc = loc)
+		messageCacheTestExpect(t, test, 1, 3, .Missing, loc = loc)
+		testing.expect(t, !os.exists(messageCacheTestPath(test)), loc = loc)
+	}
+	// Another room's file, another account's, another server's, another profile's.
+	open :: proc(test: ^MessageCacheTest, change: proc(test: ^MessageCacheTest)) {
+		messageCacheTestClose(test)
+		path := strings.clone(messageCacheTestPath(test))
+		test.conversation = {
+			key           = {test.serverKey, .Room, MESSAGE_CACHE_TEST_ROOM},
+			accountUserID = MESSAGE_CACHE_TEST_ACCOUNT,
+			path          = path,
+		}
+		storageKey := test.storageKey
+		change(test)
+		MessageCacheConversation_load(&test.conversation, test.storageKey, MESSAGE_CACHE_TEST_NOW)
+		test.storageKey = storageKey
+	}
+	changes := []proc(test: ^MessageCacheTest) {
+		proc(test: ^MessageCacheTest) {test.conversation.key.id = 6},
+		proc(test: ^MessageCacheTest) {test.conversation.key.kind = .Direct},
+		proc(test: ^MessageCacheTest) {test.conversation.accountUserID = 4},
+		proc(test: ^MessageCacheTest) {test.conversation.key.serverKey = 0x99},
+		proc(test: ^MessageCacheTest) {test.storageKey = 0x99},
+	}
+	for change, number in changes {
+		messageCacheTestWrite(&test, whole)
+		open(&test, change)
+		expectAside(t, &test, number + 1)
+	}
+	// No storage key at all, a changed header, and no header.
+	messageCacheTestWrite(&test, whole)
+	MessageCacheConversation_reset(&test.conversation)
+	MessageCacheConversation_load(&test.conversation, nil, MESSAGE_CACHE_TEST_NOW)
+	expectAside(t, &test, 6)
+	changed := slice.clone(whole, context.temp_allocator)
+	changed[70] ~= 1
+	messageCacheTestWrite(&test, changed)
+	open(&test, proc(test: ^MessageCacheTest) {})
+	expectAside(t, &test, 7)
+	messageCacheTestWrite(&test, whole[:100])
+	open(&test, proc(test: ^MessageCacheTest) {})
+	expectAside(t, &test, 8)
+
+	for offset in ([]int{8, 9}) {
+		newer := slice.clone(whole, context.temp_allocator)
+		newer[offset] = 2
+		messageCacheTestWrite(&test, newer)
+		messageCacheTestClose(&test)
+		messageCacheTestOpen(&test)
+		testing.expect_value(t, test.conversation.state, MessageCacheState.Unavailable)
+		messageCacheTestExpect(t, &test, 1, 3, .Missing)
+		messageCacheTestPut(&test, 1, 3)
+		testing.expect(t, slice.equal(messageCacheTestRead(&test), newer), "expected it left alone")
+	}
+
+	// A record moved from one place in the file to another.
+	offsets := messageCacheTestOffsets(whole)
+	swapped := slice.concatenate(
+		[][]u8 {
+			whole[:offsets[0]],
+			whole[offsets[1]:offsets[2]],
+			whole[offsets[0]:offsets[1]],
+			whole[offsets[2]:],
+		},
+		context.temp_allocator,
+	)
+	messageCacheTestClose(&test)
+	messageCacheTestWrite(&test, swapped)
+	messageCacheTestOpen(&test)
+	testing.expect_value(t, test.conversation.damage, MessageCacheDamage{.Records})
+	messageCacheTestExpect(t, &test, 2, 3)
+	messageCacheTestExpect(t, &test, 1, 1, .Missing)
+}
+
+messageCacheTestRemove :: proc(
+	test: ^MessageCacheTest,
+	number: int,
+	signed: bool,
+	now: i64 = MESSAGE_CACHE_TEST_NOW,
+) -> MessageCacheRemove {
+	remove := MessageCacheRemove {
+		senderUserID    = MESSAGE_CACHE_TEST_SENDER,
+		messageID       = 1000 + number,
+		clientMessageID = messageCacheTestID(number),
+		identityKey     = test.publicKey,
+	}
+	if signed {
+		ok: bool
+		remove.signature, ok = common.signRoomMessageDelete(
+			{
+				serverIdentityPublicKey = test.serverKey,
+				conversationID = MESSAGE_CACHE_TEST_ROOM,
+				senderUserID = MESSAGE_CACHE_TEST_SENDER,
+				original = messageCacheTestID(number),
+			},
+			test.privateKey,
+		)
+		assert(ok, "expected the delete signed")
+	}
+	return remove
+}
+
+// Whether any of data that was in the file at a record's place is still there.
+messageCacheTestIsErased :: proc(before, after: []u8, offset, end: int) -> bool {
+	return messageCacheRecordIsZeroed(after[offset:end]) && string(after[offset:][:4]) == "HCR1"
+}
+
+// The author's delete erases the message and its edits at once, and nothing else; the file then
+// opens without damage, and the message stays known as deleted, also after a rewrite.
+@(test)
+testMessageCacheFileAuthorDelete :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_delete")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 4)
+	messageCacheTestPutEdit(&test, 5, 2)
+	messageCacheTestPutEdit(&test, 6, 3)
+	messageCacheTestPutEdit(&test, 7, 2)
+	before := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	offsets := messageCacheTestOffsets(before)
+	remove := messageCacheTestRemove(&test, 2, true)
+	err := MessageCacheConversation_remove(&test.conversation, remove, MESSAGE_CACHE_TEST_NOW)
+	testing.expect_value(t, err, nil)
+	after := messageCacheTestRead(&test)
+	for number in 1 ..= 7 {
+		erased := messageCacheTestIsErased(before, after, offsets[number - 1], offsets[number])
+		testing.expectf(t, erased == (number == 2 || number == 5 || number == 7), "%d", number)
+	}
+	for round in 0 ..< 3 {
+		messageCacheTestExpect(t, &test, 1, 1)
+		messageCacheTestExpect(t, &test, 2, 2, .DeletedByAuthor)
+		messageCacheTestExpect(t, &test, 3, 4)
+		edit, _, _ := messageCacheTestLookup(&test, 5, true)
+		testing.expect_value(t, edit, MessageCacheLookup.DeletedByAuthor)
+		edit, _, _ = messageCacheTestLookup(&test, 6, true)
+		testing.expect_value(t, edit, MessageCacheLookup.Found)
+		if round == 1 {
+			testing.expect(t, MessageCacheConversation_rewrite(&test.conversation, test.storageKey))
+			testing.expect(t, len(messageCacheTestRead(&test)) < len(after), "expected it smaller")
+		}
+		messageCacheTestRestart(&test)
+		testing.expect_value(t, test.conversation.damage, MessageCacheDamage{})
+	}
+	// It never comes back, whatever the server lists, and neither does an edit of it.
+	size := len(messageCacheTestRead(&test))
+	messageCacheTestPut(&test, 2, 2)
+	messageCacheTestPutEdit(&test, 8, 2)
+	testing.expect_value(t, len(messageCacheTestRead(&test)), size)
+	testing.expect_value(t, len(messageCacheTestNames(&test)), 1)
+}
+
+// The author has another identity key by now: a delete signed with the one the message was verified
+// with is the author's as well, and one signed with neither is only the server's word.
+@(test)
+testMessageCacheFileEarlierIdentityDelete :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_earlier_delete")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 3)
+	newPin := common.IdentityPublicKeyBytes(0x77)
+	for pin, index in ([]Maybe(common.IdentityPublicKeyBytes){newPin, nil}) {
+		remove := messageCacheTestRemove(&test, index + 1, true)
+		remove.identityKey = pin
+		err := MessageCacheConversation_remove(&test.conversation, remove, MESSAGE_CACHE_TEST_NOW)
+		testing.expect_value(t, err, nil)
+		messageCacheTestExpect(t, &test, index + 1, index + 1, .DeletedByAuthor)
+	}
+	remove := messageCacheTestRemove(&test, 3, true)
+	remove.identityKey = newPin
+	remove.signature[0] ~= 1
+	err := MessageCacheConversation_remove(&test.conversation, remove, MESSAGE_CACHE_TEST_NOW)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(
+		t,
+		MessageCacheIndex_counts(test.conversation.index),
+		MessageCacheCounts{hidden = 1, erased = 2},
+	)
+	free_all(context.temp_allocator)
+}
+
+// A crash between the Removed record and the zeros: the next start erases, and shows nothing of
+// it before.
+@(test)
+testMessageCacheFileUnfinishedErase :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_unerased")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 3)
+	messageCacheTestPutEdit(&test, 4, 2)
+	before := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	offsets := messageCacheTestOffsets(before)
+	remove := messageCacheTestRemove(&test, 2, true)
+	err := MessageCacheConversation_remove(&test.conversation, remove, MESSAGE_CACHE_TEST_NOW)
+	testing.expect_value(t, err, nil)
+	erased := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	// As if none, or half, of the zeros were written.
+	for half in ([]int{0, 40}) {
+		messageCacheTestClose(&test)
+		data := slice.clone(erased, context.temp_allocator)
+		copy(data[offsets[1] + half:offsets[2]], before[offsets[1] + half:])
+		copy(data[offsets[3]:offsets[4]], before[offsets[3]:])
+		messageCacheTestWrite(&test, data)
+		messageCacheTestOpen(&test)
+		testing.expect_value(t, test.conversation.damage, MessageCacheDamage{})
+		testing.expect(t, slice.equal(messageCacheTestRead(&test), erased), "expected it erased")
+		messageCacheTestExpect(t, &test, 2, 2, .DeletedByAuthor)
+		messageCacheTestExpect(t, &test, 3, 3)
+	}
+}
+
+// Without the author's signature the message is hidden for a week, comes back when the server
+// lists it again, and is erased after that week. A signature that is not the author's counts for
+// nothing.
+@(test)
+testMessageCacheFileServerRemoval :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_server_removal")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 4)
+	day :: i64(24 * 60 * 60 * 1_000_000)
+	now := i64(MESSAGE_CACHE_TEST_NOW)
+	conversation := &test.conversation
+	forged := messageCacheTestRemove(&test, 2, true)
+	forged.signature[10] ~= 1
+	otherMessage := messageCacheTestRemove(&test, 3, true)
+	otherMessage.signature = messageCacheTestRemove(&test, 4, true).signature
+	for remove in ([]MessageCacheRemove{forged, otherMessage}) {
+		testing.expect_value(t, MessageCacheConversation_remove(conversation, remove, now), nil)
+	}
+	eraseAt := MessageCacheConversation_eraseAt(conversation).? or_else 0
+	testing.expect_value(t, eraseAt, now + 7 * day)
+	for number in 2 ..= 3 {
+		result, text, hidden := messageCacheTestLookup(&test, number)
+		testing.expect_value(t, result, MessageCacheLookup.Found)
+		testing.expect_value(t, text, messageCacheTestText(number))
+		testing.expect(t, hidden, "expected it hidden")
+	}
+	// Listed again.
+	err := MessageCacheConversation_relist(conversation, messageCacheTestRef(3), now)
+	testing.expect_value(t, err, nil)
+	messageCacheTestRestart(&test, now + 6 * day)
+	_, _, hidden := messageCacheTestLookup(&test, 3)
+	testing.expect(t, !hidden, "expected it shown again")
+	_, _, hidden = messageCacheTestLookup(&test, 2)
+	testing.expect(t, hidden, "expected it still hidden")
+	// A clock that was wrong: the week starts again.
+	messageCacheTestRestart(&test, now - 3 * day)
+	messageCacheTestRestart(&test, now + 3 * day)
+	_, _, hidden = messageCacheTestLookup(&test, 2)
+	testing.expect(t, hidden, "expected it still hidden")
+	messageCacheTestRestart(&test, now + 4 * day)
+	messageCacheTestExpect(t, &test, 2, 2, .Missing)
+	messageCacheTestExpect(t, &test, 3, 4)
+	messageCacheTestRestart(&test, now + 30 * day)
+	testing.expect_value(t, conversation.damage, MessageCacheDamage{})
+	messageCacheTestExpect(t, &test, 3, 4)
+	// The server has it after all: it is cached again, and its author can still delete it.
+	messageCacheTestPut(&test, 2, 2)
+	testing.expect(t, MessageCacheConversation_rewrite(conversation, test.storageKey))
+	messageCacheTestRestart(&test)
+	messageCacheTestExpect(t, &test, 1, 4)
+	remove := messageCacheTestRemove(&test, 2, true)
+	remove.clientMessageID = {} // Not loaded in the view: only its message ID is known
+	testing.expect_value(t, MessageCacheConversation_remove(conversation, remove, now), nil)
+	messageCacheTestExpect(t, &test, 2, 2, .DeletedByAuthor)
+}
+
+// A history page hides what it should list and does not: between its oldest and newest row, above
+// them on the newest page, and only when it was asked for after the message was cached.
+@(test)
+testMessageCacheFilePages :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_pages")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 10)
+	conversation := &test.conversation
+	now := i64(MESSAGE_CACHE_TEST_NOW)
+	hidden :: proc(test: ^MessageCacheTest) -> (numbers: [dynamic]int) {
+		numbers = make([dynamic]int, context.temp_allocator)
+		for number in 1 ..= 10 {
+			if _, _, isHidden := messageCacheTestLookup(test, number); isHidden {
+				append(&numbers, number)
+			}
+		}
+		return
+	}
+	rows :: proc(numbers: ..int) -> []MessageCachePageRow {
+		result := make([]MessageCachePageRow, len(numbers), context.temp_allocator)
+		for number, index in numbers {
+			result[index] = {1000 + number, messageCacheTestRef(number), false}
+		}
+		return result
+	}
+	page := MessageCachePage {
+		low    = 1004,
+		high   = 1007,
+		serial = conversation.serial,
+		rows   = rows(4, 5, 6, 7),
+	}
+	testing.expect_value(t, MessageCacheConversation_applyPage(conversation, page, now), nil)
+	testing.expect_value(t, len(hidden(&test)), 0)
+
+	// Asked for before message 6 was cached: it may simply not have been there yet.
+	page.rows = rows(4, 5, 7)
+	page.serial = 5
+	testing.expect_value(t, MessageCacheConversation_applyPage(conversation, page, now), nil)
+	testing.expect_value(t, len(hidden(&test)), 0)
+	page.serial = conversation.serial
+	testing.expect_value(t, MessageCacheConversation_applyPage(conversation, page, now), nil)
+	testing.expect(t, slice.equal(hidden(&test)[:], []int{6}), "expected 6 hidden")
+
+	// The newest page speaks for everything above its oldest row, and for nothing below it: the
+	// history of somebody who was added again begins there.
+	page = {
+		low    = 1008,
+		high   = max(int),
+		serial = conversation.serial,
+		rows   = rows(8, 9),
+	}
+	testing.expect_value(t, MessageCacheConversation_applyPage(conversation, page, now), nil)
+	testing.expect(t, slice.equal(hidden(&test)[:], []int{6, 10}), "expected 10 hidden too")
+
+	// A message ID the server gave out again is another message.
+	page = {
+		low    = 1002,
+		high   = 1003,
+		serial = conversation.serial,
+		rows   = {{1002, messageCacheTestRef(50), false}, {1003, messageCacheTestRef(3), false}},
+	}
+	testing.expect_value(t, MessageCacheConversation_applyPage(conversation, page, now), nil)
+	testing.expect(t, slice.equal(hidden(&test)[:], []int{2, 6, 10}), "expected 2 hidden too")
+
+	// What a restart read from the file was cached before any page of this run.
+	messageCacheTestRestart(&test)
+	page = {
+		low    = 1003,
+		high   = 1004,
+		serial = 0,
+		rows   = rows(3),
+	}
+	testing.expect_value(t, MessageCacheConversation_applyPage(conversation, page, now), nil)
+	testing.expect(t, slice.equal(hidden(&test)[:], []int{2, 4, 6, 10}), "expected 4 hidden too")
+}
+
+@(private = "file", thread_local)
+failingFlushes: int
+@(private = "file", thread_local)
+failingFlushAt: int
+
+@(private = "file")
+failFlushAt :: proc(step: FileWriteStep, path: string) -> bool {
+	if step != .Flush {
+		return false
+	}
+	failingFlushes += 1
+	return failingFlushes == failingFlushAt
+}
+
+// A full disk, or a failed fsync, leaves the file as it was, and the message is taken later.
+@(test)
+testMessageCacheFileFailedWrites :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_failed_writes")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 5)
+	conversation := &test.conversation
+	before := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	defer fileWriteTestHook = nil
+
+	fileWriteTestHook = failFlushAt
+	failingFlushes, failingFlushAt = 0, 1
+	message := messageCacheTestMessage(&test, 6)
+	assert(MessageCacheConversation_put(conversation, message, test.storageKey) == nil)
+	testing.expect(t, MessageCacheConversation_flush(conversation) != nil, "expected an error")
+	testing.expect(t, slice.equal(messageCacheTestRead(&test), before), "expected it unchanged")
+	messageCacheTestExpect(t, &test, 6, 6, .Missing)
+	failingFlushes = 0
+	testing.expect(t, !MessageCacheConversation_rewrite(conversation, test.storageKey))
+	testing.expect(t, slice.equal(messageCacheTestRead(&test), before), "expected it unchanged")
+	testing.expect_value(t, len(messageCacheTestNames(&test)), 1)
+
+	// The Removed record did not reach the disk: nothing is erased.
+	failingFlushes = 0
+	remove := messageCacheTestRemove(&test, 2, true)
+	err := MessageCacheConversation_remove(conversation, remove, MESSAGE_CACHE_TEST_NOW)
+	testing.expect(t, err != nil, "expected an error")
+	testing.expect(t, slice.equal(messageCacheTestRead(&test), before), "expected it unchanged")
+	fileWriteTestHook = nil
+	messageCacheTestExpect(t, &test, 1, 5)
+	messageCacheTestPut(&test, 6, 6)
+	messageCacheTestRestart(&test)
+	testing.expect_value(t, conversation.damage, MessageCacheDamage{})
+	messageCacheTestExpect(t, &test, 1, 6)
+}
+
+// Record kinds and evidence of a later build are skipped, are no damage, and survive a rewrite.
+@(test)
+testMessageCacheFileNewerRecords :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_newer")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 2)
+	conversation := &test.conversation
+	data := slice.clone_to_dynamic(messageCacheTestRead(&test), context.temp_allocator)
+	bodies: [2][dynamic]u8
+	bodies[0].allocator = context.temp_allocator
+	bodies[1].allocator = context.temp_allocator
+	append(&bodies[0], "a cursor of a later build")
+	message := messageCacheTestMessage(&test, 3)
+	messageCacheAppendMessageBody(&bodies[1], message)
+	bodies[1][72] = 6
+	for body, index in bodies {
+		nonce: MessageCacheNonce = u8(index + 1)
+		messageCacheAppendRecord(
+			&data,
+			conversation.fileKey,
+			conversation.header.fileID,
+			u64(2 + index),
+			index == 0 ? 200 : u8(MessageCacheRecordKind.Message),
+			body[:],
+			nonce,
+		)
+	}
+	messageCacheTestClose(&test)
+	messageCacheTestWrite(&test, data[:])
+	messageCacheTestOpen(&test)
+	for _ in 0 ..< 2 {
+		testing.expect_value(t, conversation.damage, MessageCacheDamage{})
+		testing.expect_value(t, conversation.nextSequence, 4)
+		messageCacheTestExpect(t, &test, 1, 2)
+		// Shown from the server's row, and not cached twice.
+		messageCacheTestExpect(t, &test, 3, 3, .Missing)
+		messageCacheTestPut(&test, 3, 3)
+		testing.expect_value(t, len(messageCacheTestRead(&test)), len(data))
+		testing.expect(t, MessageCacheConversation_rewrite(conversation, test.storageKey))
+		testing.expect_value(t, len(messageCacheTestRead(&test)), len(data))
+		messageCacheTestRestart(&test)
+	}
+}
+
+@(test)
+testMessageCacheFileNames :: proc(t: ^testing.T) {
+	Case :: struct {
+		name:   string,
+		kind:   MessageCacheConversationKind,
+		id:     int,
+		isCopy: bool,
+		ok:     bool,
+	}
+	cases := []Case {
+		{"r5.hcmsgs", .Room, 5, false, true},
+		{"d120.hcmsgs", .Direct, 120, false, true},
+		{"r5.hcmsgs.0a1b2c3d.damaged", .Room, 5, true, true},
+		{"d5.hcmsgs.unreadable-2", .Direct, 5, true, true},
+		{"r5.hcmsgs.bak", {}, 0, false, false},
+		{"r05.hcmsgs", {}, 0, false, false},
+		{"r.hcmsgs", {}, 0, false, false},
+		{"x5.hcmsgs", {}, 0, false, false},
+		{"r5x.hcmsgs", {}, 0, false, false},
+		{"r99999999999999999999.hcmsgs", {}, 0, false, false},
+		{"notes.txt", {}, 0, false, false},
+	}
+	for testCase in cases {
+		kind, id, isCopy, ok := messageCacheParseFileName(testCase.name)
+		testing.expectf(t, ok == testCase.ok, "%s: %v", testCase.name, ok)
+		if ok {
+			testing.expect_value(t, kind, testCase.kind)
+			testing.expect_value(t, id, testCase.id)
+			testing.expect_value(t, isCopy, testCase.isCopy)
+		}
+	}
+	name := messageCacheFileName(.Direct, 12, context.temp_allocator)
+	testing.expect_value(t, name, "d12.hcmsgs")
+}
