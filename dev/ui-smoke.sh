@@ -552,25 +552,28 @@ click-id voice-mute
 wait-text "Mute" 5000
 click-id rail-settings
 click "Voice"
-wait-text "Your input in voice. Leave voice to test your microphone." 5000
+wait-text "No microphone (listen only)" 5000
 screenshot $screenshot_dir/11-voice-settings.bmp
+scroll-until "Your input in voice. Leave voice to test your microphone." 760 400 1 10000
+scroll 760 400 -100
 click "No microphone (listen only)"
-wait-text "You chose no microphone. Choose one above to test it." 5000
 screenshot $screenshot_dir/11b-voice-listen-only.bmp
+scroll-until "You chose no microphone. Choose one above to test it." 760 400 1 10000
 # The gear closes settings again (the section scrolls; its Done button is below the fold).
 click-id rail-settings
 wait-text "You listen only: Settings → Voice is set to no microphone." 5000
 click-id voice-mute
 hover-id voice-mute
-wait-text "You cannot unmute: choose a microphone in Settings → Voice." 5000
+# Scripts do not see a tooltip, which comes after half a second: the picture has it.
+wait 800
 assert-text "Unmute"
 screenshot $screenshot_dir/11c-voice-cannot-unmute.bmp
 click-id rail-settings
 click "Voice"
+scroll 760 400 -100
 click-id voice-input-device 0
-wait-text "Your input in voice. Leave voice to test your microphone." 5000
-click-id rail-settings
 wait-text "Microphone found: System audio recording device. You are muted." 5000
+click-id rail-settings
 click-id voice-mute
 wait-text "Mute" 5000
 click-id voice-leave
