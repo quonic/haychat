@@ -9,8 +9,11 @@ set -euo pipefail
 #   1. encrypted:   C reports B's message in an encrypted room D is not in. D is told, lists it
 #                   and reads it verified, with the reason. B deletes the message: the report
 #                   keeps its text and says the message is gone, and C can no longer report it.
-#   2. files:       C reports an encrypted message with a file: D saves the file from the report
-#                   and compares it, until B deletes the message.
+#   2. files:       (#316) an encrypted message with a file is reported and D saves the file from
+#                   the report and compares it. B deletes the message: B, C and E cannot have the
+#                   file any more, and B and C are told exactly what they are when nobody reported
+#                   it, but it is still on the server's disk and D saves it again. D closes the
+#                   report and it is gone, also for D. The same with a plaintext one in #general.
 #   3. direct:      C reports B's encrypted direct message, then B edits it: the first report
 #                   still reads the words C saw. C reports the edit as well, and D reads both.
 #   4. moderator:   E is told of a report of B's message in #general, and of nothing else that is
@@ -33,7 +36,8 @@ set -euo pipefail
 #
 # dev/live-proof.sh --reports (and --all) runs it against its throwaway server. It needs bash,
 # coreutils, sha256sum and psql (make-admin.sql and the altered reports, through the
-# HAYCHAT_DATABASE_* variables). HAYCHAT_SERVER_LOG names the server's log to check.
+# HAYCHAT_DATABASE_* variables). HAYCHAT_SERVER_LOG names the server's log to check, and
+# HAYCHAT_ATTACHMENT_DIR its files.
 #
 # Usage: dev/message-report-proof.sh [HOST:PORT]   (default 127.0.0.1:12345)
 
@@ -259,31 +263,116 @@ result=$(client_command c msg-report room "$secret_room" "$awful")
 [[ "$result" == '{"ok":false,'* ]] || fail "client c could report a tombstone: $result"
 echo "==> [reports] encrypted room passed"
 
-echo "==> [reports] 2. files: D saves a reported message's encrypted file until it is deleted"
+echo "==> [reports] 2. files: they stay for D after B deleted the message, and go with the report"
 file="$work_dir/evidence.bin"
 head -c 200000 /dev/urandom >"$file"
-start=$(lines b)
-expect_ok b attach-upload "$secret_room" "$file"
-expect_event b "\"event\":\"attachment_done\"," "$start" "client b's upload did not finish"
-said b c "$secret_room" "look at my file $run_tag" "$(json_field "$last_event" blobID)"
-with_file=$message_id
-dstart=$(lines d)
-filed c filed room "$secret_room" "$with_file"
-told d false "$dstart" "client d was not told of the report with a file"
-file_report=$report_id
-reads d "$file_report" "$(verified "look at my file $run_tag"),\"files\":\\[\\{\"index\":0,\"name\":\"evidence.bin\",.*\"size\":200000,\"removed\":false" \
-	"client d did not see the reported file"
-start=$(lines d)
-expect_ok d report-download "$file_report" 0 "$work_dir/saved.bin"
-expect_event d "\"event\":\"attachment_done\"," "$start" "client d could not save the file"
-[[ "$(sha256sum <"$file")" == "$(sha256sum <"$work_dir/saved.bin")" ]] ||
-	fail "the file client d saved is not the one client b sent"
-expect_ok b msg-delete "$secret_room" "$with_file"
-reads d "$file_report" "\"messageDeleted\":true,$(verified "look at my file $run_tag"),\"files\":\\[\\{\"index\":0,.*\"removed\":true" \
-	"the report does not say its file is gone"
-result=$(client_command d report-download "$file_report" 0 "$work_dir/gone.bin")
-[[ "$result" == *"The message with this file was deleted"* && ! -e "$work_dir/gone.bin" ]] ||
-	fail "client d could still save the deleted file: $result"
+
+# message_with_file ROOM TEXT: B sends TEXT with the file and C reads it; its ID in message_id,
+# the file's in blob and its place on the server's disk in stored ("" when that is not known).
+message_with_file() {
+	local room=$1 text=$2 start
+	start=$(lines b)
+	expect_ok b attach-upload "$room" "$file"
+	expect_event b "\"event\":\"attachment_done\"," "$start" "client b's upload did not finish"
+	blob=$(json_field "$last_event" blobID)
+	said b c "$room" "$text" "$blob"
+	stored=${HAYCHAT_ATTACHMENT_DIR:+$HAYCHAT_ATTACHMENT_DIR/blobs/${blob:0:2}/$blob}
+	[[ -z "$stored" || -f "$stored" ]] || fail "client b's file is not at $stored"
+}
+
+# gone_from_disk WHY: the file at $stored goes within the time for a command.
+gone_from_disk() {
+	local deadline=$((SECONDS + command_timeout_secs))
+	while [[ -n "$stored" && -e "$stored" ]]; do
+		((SECONDS < deadline)) || fail "$1: $stored is still there"
+		sleep 0.1
+	done
+}
+
+# refused_the_file CLIENT [WHY]: CLIENT asks for the deleted message's file and is told that it is
+# gone, or WHY.
+refused_the_file() {
+	local client=$1 why=${2:-The message with this file was deleted} start
+	start=$(lines "$client")
+	expect_ok "$client" attach-download "$blob" "$work_dir/$client-gone.bin"
+	expect_event "$client" "\"event\":\"attachment_error\",.*\"direction\":\"download\",.*\"error\":\"$why\"" \
+		"$start" "client $client was not refused the deleted message's file"
+	[[ ! -e "$work_dir/$client-gone.bin" ]] || fail "client $client saved a deleted message's file"
+}
+
+# deleted_by_b ROOM: B deletes the message and neither B nor C can have its file. All that both
+# are told of it, without its numbers, is in told_of_delete.
+deleted_by_b() {
+	local room=$1 client
+	local -A since=()
+	for client in b c; do
+		since[$client]=$(lines "$client")
+	done
+	expect_ok b msg-delete "$room" "$message_id"
+	for client in b c; do
+		expect_event "$client" "^\\{\"event\":\"message_deleted\",.*\"messageID\":$message_id,.*\"removedByServer\":false\\}$" \
+			"${since[$client]}" "client $client did not see the message deleted"
+		expect_event "$client" "^\\{\"event\":\"attachment_removed\",.*\"blobID\":\"$blob\",.*\"kind\":\"message_deleted\"\\}$" \
+			"${since[$client]}" "client $client did not hear that the file is gone"
+		refused_the_file "$client"
+	done
+	told_of_delete=$(for client in b c; do
+		tail -n "+$((since[$client] + 1))" "$work_dir/$client.out" | sed "s/^/$client /"
+	done | sed -E "s#$work_dir##g; s/[0-9a-f]{32,}/ID/g; s/[0-9]+/N/g")
+}
+
+# saves_reported WHY: D saves the file through its report, and it is what B sent.
+saves_reported() {
+	local start
+	start=$(lines d)
+	expect_ok d report-download "$file_report" 0 "$work_dir/saved.bin"
+	expect_event d "\"event\":\"attachment_(done|error)\"," "$start" "$1"
+	[[ "$last_event" == *'"event":"attachment_done",'* ]] || fail "$1"
+	cmp -s "$file" "$work_dir/saved.bin" || fail "the file client d saved is not client b's"
+	rm -f -- "$work_dir/saved.bin"
+}
+
+for room in "$secret_room" 1; do
+	message_with_file "$room" "nobody minds this file $run_tag"
+	deleted_by_b "$room"
+	gone_from_disk "nobody reported the message"
+	told_unreported=$told_of_delete
+
+	message_with_file "$room" "look at my file $run_tag"
+	dstart=$(lines d)
+	# C has only so many reports in an hour.
+	reporter=c
+	[[ "$room" == "$secret_room" ]] || reporter=e
+	filed "$reporter" filed room "$room" "$message_id"
+	told d false "$dstart" "client d was not told of the report with a file"
+	file_report=$report_id
+	reads d "$file_report" "$(verified "look at my file $run_tag"),\"files\":\\[\\{\"index\":0,\"name\":\"evidence.bin\",.*\"size\":200000,\"removed\":false" \
+		"client d did not see the reported file"
+	saves_reported "client d could not save the reported file"
+	deleted_by_b "$room"
+	[[ "$told_of_delete" == "$told_unreported" ]] ||
+		fail "what clients are told shows that the message was reported: $(diff \
+			<(printf '%s\n' "$told_unreported") <(printf '%s\n' "$told_of_delete") || true)"
+	if [[ "$room" == "$secret_room" ]]; then
+		refused_the_file e "Attachment not found"
+	else
+		refused_the_file e
+	fi
+	reads d "$file_report" "\"messageDeleted\":true,$(verified "look at my file $run_tag"),\"files\":\\[\\{\"index\":0,.*\"removed\":false" \
+		"the report does not say that its file is there still"
+	saves_reported "client d could not save the file after client b deleted the message"
+	[[ -z "$stored" || -f "$stored" ]] || fail "the reported file is not at $stored any more"
+
+	dstart=$(lines d)
+	expect_ok d report-close "$file_report" "seen"
+	told d true "$dstart" "client d did not hear the report was closed"
+	gone_from_disk "the last open report about it is closed"
+	reads d "$file_report" "\"messageDeleted\":true,$(verified "look at my file $run_tag"),\"files\":\\[\\{\"index\":0,.*\"removed\":true" \
+		"the closed report does not say that its file is gone" closed
+	result=$(client_command d report-download "$file_report" 0 "$work_dir/gone.bin")
+	[[ "$result" == '{"ok":false,'* && ! -e "$work_dir/gone.bin" ]] ||
+		fail "client d could still save the file of a closed report: $result"
+done
 echo "==> [reports] files passed"
 
 echo "==> [reports] 3. direct messages: the version that was seen, before and after an edit"
@@ -312,10 +401,10 @@ kind_report=$report_id
 reads d "$kind_report" "\"edited\":true,\"encrypted\":true,\"messageDeleted\":false,$(verified "kind words $run_tag")" \
 	"client d did not read the reported edit"
 filed c already_reported dm "$user_b" "$nasty" --original
-listed d open "$kind_report" "$nasty_report" "$file_report" "$awful_report"
+listed d open "$kind_report" "$nasty_report" "$awful_report"
 expect_ok d status
-[[ "$last_result" == *"\"openReports\":$((earlier_open + 4))}"* ]] ||
-	fail "client d does not count 4 more open reports than the $earlier_open before"
+[[ "$last_result" == *"\"openReports\":$((earlier_open + 3))}"* ]] ||
+	fail "client d does not count 3 more open reports than the $earlier_open before"
 echo "==> [reports] direct messages passed"
 
 # Everything so far was about B, who must know nothing of it. (Later steps let B report.)
@@ -359,8 +448,8 @@ filed b filed room 1 "$message_id"
 told d false "$dstart" "client d was not told of the report about a"
 about_a=$report_id
 listed e open "$spam_report"
-listed a open "$about_e" "$spam_report" "$kind_report" "$nasty_report" "$file_report" "$awful_report"
-listed d open "$about_a" "$about_e" "$spam_report" "$kind_report" "$nasty_report" "$file_report" "$awful_report"
+listed a open "$about_e" "$spam_report" "$kind_report" "$nasty_report" "$awful_report"
+listed d open "$about_a" "$about_e" "$spam_report" "$kind_report" "$nasty_report" "$awful_report"
 for report in "$about_e" "$about_a" "$nasty_report"; do
 	start=$(lines e)
 	expect_ok e report-close "$report" "nothing to see"

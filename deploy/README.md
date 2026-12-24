@@ -677,9 +677,10 @@ about it is open, its files stay in the blob directory for those who handle the 
 so (`[Reports] Keeping 2 files of deleted message 31 for an open report, for at most 30 days`), and
 `attachments.held_until` is the latest date. The files go within the hour when the last open report
 about the message is closed in SQL, at once when it is closed in a client, and in any case 30 days
-after the delete. They count toward `HAYCHAT_ATTACHMENT_CAPACITY_BYTES` and not toward the sender's
-quota, who is not told. So on a server at its capacity, or at the free space it keeps
-(`HAYCHAT_ATTACHMENT_MIN_FREE_BYTES`), deleting a message may not make room at once. `remove-attachment.sql` deletes such a file before its time, like any other, and
+after the delete. The sender is not told: the files count toward
+`HAYCHAT_ATTACHMENT_CAPACITY_BYTES`, but not toward the sender's quota. So on a server at its capacity, or at the free space it keeps
+(`HAYCHAT_ATTACHMENT_MIN_FREE_BYTES`), deleting a message may not make room at once.
+`remove-attachment.sql` removes such a file before its time, like any other, and
 `attachment-usage.sql -v owner=NAME` shows it as `held until DATE`. A backup made meanwhile has the
 file, as it has the report.
 

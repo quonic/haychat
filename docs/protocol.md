@@ -422,13 +422,16 @@ role in the statement that reads or changes, so a holder of every other permissi
   message is refused the same way, and by anyone else with "Attachment not found". A file
   removed for another reason is refused with that reason's sentence.
 - **Quota.** A tombstone counts toward no quota, capacity or `ServerAuthSuccess.attachments
-  .usedBytes`; it still counts toward the hourly upload limit for the hour after its upload.
+  .usedBytes`; it still counts toward the hourly upload limit for the hour after its upload. The
+  capacity does count a tombstone whose file is kept for a
+  [report](#message-reports-protocol-48).
 - **Usage.** `ClientAdminAttachmentUsage{}` is answered by `ServerAdminAttachmentUsage{usedBytes,
   capacityBytes, freeBytes, freeBytesKnown, accounts}`: every stored byte that is not a tombstone
-  (an upload in progress counts with the size it reserved), `HAYCHAT_ATTACHMENT_CAPACITY_BYTES`
-  (0 = no cap), the free space on the blob directory's volume (`freeBytesKnown` false when the
-  server could not read it), and the top 100 accounts by those bytes as
-  `AttachmentAccountUsage{userId, bytes, count}`, largest first.
+  (an upload in progress counts with the size it reserved) and the files kept for a
+  [report](#message-reports-protocol-48), except those of the admin who asks,
+  `HAYCHAT_ATTACHMENT_CAPACITY_BYTES` (0 = no cap), the free space on the blob directory's volume
+  (`freeBytesKnown` false when the server could not read it), and the top 100 accounts by the
+  bytes their quota counts as `AttachmentAccountUsage{userId, bytes, count}`, largest first.
 - **Removal without a client.** `deploy/sql/remove-attachment.sql` makes the same tombstone
   (with no `removed_by_user_id`, kind Operator, and since protocol 29 a removal log row with no
   admin and an optional `-v reason=...`) but cannot reach the server: the server's hourly pass
@@ -523,7 +526,8 @@ admin", also one the server had lost and one whose message was deleted.
   gone can no longer be bound, resumed or downloaded; a blob with a transfer in progress is
   never swept. At startup the storage worker also lists every file older than an hour, and the
   server deletes those without a row, or whose row is in a state that has no such file (a part
-  file of a finished blob, any file of a tombstone). Two guards against a wrong restore order
+  file of a finished blob, any file of a tombstone that is not kept for a
+  [report](#message-reports-protocol-48)). Two guards against a wrong restore order
   (#131) keep every such file instead, with a warning: the `attachments` table has no row at
   all, or more than 10% of the listed files and more than 10 of them are orphans (the files that
   the startup sweep and the tombstone pass delete meanwhile count as neither).
@@ -611,8 +615,10 @@ ID, so history pagination and read markers stay stable.
   that migration left no IDs to reserve. Its files become Removed tombstones in the
   same statement (D8), kind MessageDeleted: their downloads end with "The message with this file
   was deleted", the files are deleted, and every reader hears `ServerAttachmentRemoved` for each
-  before the tombstone. A moderation delete also writes the files to the removal log (reason
-  "Message deleted"), with the account that deleted the message as the one that removed them.
+  before the tombstone. (The files of a reported message may stay on the server's disk for those
+  who handle the [report](#message-reports-protocol-48); what is sent is the same.) A moderation
+  delete also writes the files to the removal log (reason "Message deleted"), with the account
+  that deleted the message as the one that removed them.
 - **Moderation deletes** (protocol 45, #154). Everything is checked in the statement that
   deletes. An admin deletes any room message and need not be a member. Any other account needs
   `RoomPermission.ManageMessages` in that room, from a role's grant there or from
@@ -789,6 +795,29 @@ admins only.
   through the ordinary `ClientAttachmentDownloadBegin`; the download check has this as one more
   case. A sealed file opens with the key inside the message.
 
+**Files of a deleted message** (#316, schema migration 32; no change on the wire). When a message's
+sender deletes it while a report about any version of it is open, its files stay on the server for
+those who handle a report that lists them.
+
+- They are Removed tombstones like those of every other delete, with the kind MessageDeleted. All
+  readers get the same `ServerAttachmentRemoved` and `ServerRoomMessageDeleted` or
+  `ServerDirectMessageDeleted`, every running download ends (a handler's too, who may start again),
+  and later ones are refused. They do not count toward the sender's quota. The server's capacity
+  counts them, so a server at its limit does not get their space back yet. That names nobody.
+- For a handler the download is allowed, and `MessageReportEntry.attachments` lists the file
+  without `removed`, with `messageDeleted` set. For everyone else, and for a handler once the file
+  is gone, it is removed.
+- They go when the last open report about the message is closed (in that statement), when an admin
+  removes one (`ClientAdminRemoveAttachment`), with the message's room, and 30 days after the
+  delete, by the hourly pass, also while a report is open. No reader hears of any of this, because
+  for them the file went with the message. The removal log gets its row for an admin's removal; an
+  admin who owns the file is not shown that row and gets "Attachment not found" for such a removal
+  of their own.
+- A moderator's delete of somebody else's message keeps nothing, and neither does a report that
+  is filed after the delete. The delete looks for open reports in the statement that deletes, so of
+  two that arrive together the one that is committed first decides. A report that comes second is
+  still filed, without its files.
+
 **Checking.** The handler's client runs `checkMessageReport` with its own pin of the sender's
 identity key and the pinned server key. A sender it has not met is fetched and pinned as for any
 message. Nothing the server says replaces a step of this:
@@ -819,6 +848,7 @@ everybody read the same text
 
 **How long it is kept.** Until a handler closes it, then 90 days; the hourly pass then deletes the
 row with the copied bytes and the key. Deleting the message or the room does not touch the report.
+Files are not part of it (above).
 Deleting the reported account deletes the reports about it; the reports an account filed or closed
 stay without its name.
 
