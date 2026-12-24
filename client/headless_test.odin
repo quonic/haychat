@@ -229,6 +229,7 @@ testHeadlessParseCommand :: proc(t: ^testing.T) {
 		`voice-sink "device:Speakers (High`,
 		`voice-sink "device:My "best" speakers"`,
 		`voice-sink "device:Speakers"x`,
+		`history "3"40`,
 		`voice-sink device:"Two words"`,
 		`voice-sink "`,
 	}
