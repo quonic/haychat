@@ -9,7 +9,8 @@ package dbusload
 //
 // - The socket is opened on a thread of its own: connect() waits when a bus accepts nobody, and so
 //   does dbus-launch, which libdbus runs when there is no address. When the client gives up, that
-//   thread is left behind with everything it uses and cleans up whenever it comes back.
+//   thread is left behind with everything it uses and cleans up whenever it comes back. There are
+//   at most LEFT_BEHIND_MAX of them (one or two more when several clients give up at once).
 // - Everything after that, the first call (Hello) included, is sent and then waited for in steps of
 //   DBUS_STEP. Between two of them DBusClient.cancel ends the wait.
 //
@@ -37,6 +38,12 @@ DBUS_LAUNCH_ADDRESS :: "autolaunch:"
 DBUS_CLOSE_STEP :: 10 * time.Millisecond
 @(private)
 REASON_BYTES :: 256
+// How many threads may wait in connect() for a client that has given up. Then a bus that lets
+// nobody in is not asked again before one of them is back.
+@(private)
+LEFT_BEHIND_MAX :: 4
+@(private)
+leftBehind: int // atomic
 
 DBusClient :: struct {
 	symbols:      DBusSymbols,
@@ -297,6 +304,10 @@ Connecting_free :: proc(connecting: ^Connecting) {
 // A connection that has said nothing yet, or nil with a reason.
 @(private)
 connectWaiting :: proc(wait: ^Wait, busAddress: string, reason: []u8) -> ^DBusConnection {
+	if sync.atomic_load(&leftBehind) >= LEFT_BEHIND_MAX {
+		_ = cstringIn(reason, "it has not let HayChat in for a while")
+		return nil
+	}
 	connecting := new(Connecting)
 	connecting.allocator = context.allocator
 	if len(busAddress) > 0 {
@@ -319,10 +330,13 @@ connectWaiting :: proc(wait: ^Wait, busAddress: string, reason: []u8) -> ^DBusCo
 		if Wait_goesOn(wait) {
 			continue
 		}
+		// Counted before the thread can know that it is alone, and take itself off again.
+		sync.atomic_add(&leftBehind, 1)
 		if !sync.atomic_exchange(&connecting.decided, true) {
 			_ = cstringIn(reason, "no answer")
 			return nil
 		}
+		sync.atomic_sub(&leftBehind, 1)
 		break
 	}
 	thread.join(connecting.worker)
@@ -351,6 +365,7 @@ connectRun :: proc(data: rawptr) {
 	_ = sync.atomic_or(&connecting.worker.flags, {.Self_Cleanup})
 	dbusCloseConnection(dbus, connecting.connection)
 	Connecting_free(connecting)
+	sync.atomic_sub(&leftBehind, 1)
 }
 
 // The session bus's address, found the way libdbus does it (init_session_address), which has no

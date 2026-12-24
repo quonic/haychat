@@ -349,7 +349,8 @@ resolution timer now (`client/video_pace_windows.odin`).
   thread; its `index` is the spec's INDEX), `None` elsewhere.
 - `videoScreenPortalAvailable()`, `videoScreenX11Available()` and `videoScreenDXGIAvailable()`
   give the reason to show on a greyed **Share screen** button; call them once, not every
-  frame.
+  frame. The first one asks the session bus, up to 10 s for each question when it does not
+  answer, and cannot be cancelled: only `client --screen-check` calls it, never the UI thread.
 - `videoOpenScreenPortal(options, &result)` blocks while the picker is open: run it off the UI
   thread, with `options.cancel` for a Cancel button. On `Opened`, save
   `VideoScreenOpenResult_restoreToken` with `Server_setVideoScreenRestoreToken` (also when
