@@ -119,8 +119,7 @@ textInputApplyCommand :: proc(
 			}
 		}
 	case .Paste:
-		pasted := sanitizeInsertText(getClipboardText(), true)
-		changed = TextEdit_insert(st, buf, pasted, maxBytes)
+		changed = TextEdit_paste(st, buf, getClipboardText(), maxBytes)
 	case .SelectAll:
 		TextEdit_selectAll(st, buf[:])
 	}
@@ -424,8 +423,7 @@ textInputHandleKeys :: proc(
 				}
 			case SDL.K_V:
 				if ctrl {
-					pasted := sanitizeInsertText(getClipboardText(), true)
-					edited = TextEdit_insert(st, buf, pasted, maxBytes)
+					edited = TextEdit_paste(st, buf, getClipboardText(), maxBytes)
 				}
 			case SDL.K_ESCAPE:
 				TextEdit_setCaret(st, st.caret, false)

@@ -2,6 +2,7 @@ package ui
 
 import "core:testing"
 import SDL "vendor:sdl3"
+import "vendor:sdl3/ttf"
 
 @(test)
 testCutsSplitRectsWithoutOverflow :: proc(t: ^testing.T) {
@@ -109,6 +110,55 @@ testTextEditInsertReplacesSelectionAndRespectsLimit :: proc(t: ^testing.T) {
 	testing.expectf(t, string(buf[:]) == "hello there", "expected no split, got %q", buf[:])
 	TextEdit_insert(&st, &buf, "!é", 12)
 	testing.expectf(t, string(buf[:]) == "hello there!", "expected partial insert, got %q", buf[:])
+}
+
+@(test)
+testTextEditPasteWithoutTextKeepsTheSelection :: proc(t: ^testing.T) {
+	buf: [dynamic]u8
+	defer delete(buf)
+	append(&buf, "hello world")
+	st := TextEditState{caret = 11, anchor = 6}
+
+	testing.expect(t, !TextEdit_paste(&st, &buf, "", 0), "expected no change from no text")
+	testing.expectf(t, string(buf[:]) == "hello world", "expected no change, got %q", buf[:])
+	testing.expect(t, st.caret == 11 && st.anchor == 6, "expected the selection kept")
+
+	testing.expect(t, TextEdit_paste(&st, &buf, "you\r\nthere", 0), "expected a change")
+	testing.expectf(t, string(buf[:]) == "hello you\nthere", "got %q", buf[:])
+	free_all(context.temp_allocator)
+}
+
+// An input that held several lines is one line high again when its text is cleared (sent).
+@(test)
+testTextHeightShrinksWhenTheTextIsCleared :: proc(t: ^testing.T) {
+	assert(ttf.Init(), "expected SDL3_ttf to start")
+	defer ttf.Quit()
+	ctx: Context
+	fontData := #load("../assets/fonts/InterVariable.ttf")
+	stream := SDL.IOFromConstMem(raw_data(fontData), uint(len(fontData)))
+	ctx.fonts[.Regular] = ttf.OpenFontIO(stream, true, 16)
+	assert(ctx.fonts[.Regular] != nil, "expected the font to open")
+	defer ttf.CloseFont(ctx.fonts[.Regular])
+	defer {
+		for _, entry in ctx.texts {
+			ttf.DestroyText(entry.text)
+			delete(entry.str)
+		}
+		delete(ctx.texts)
+	}
+
+	// The draft's buffer keeps the old bytes behind its new length of 0.
+	buf: [dynamic]u8
+	defer delete(buf)
+	append(&buf, "one\ntwo\nthree\nfour\x00")
+	line := lineHeight(&ctx)
+	four := textHeight(&ctx, textGet(&ctx, 1, .Regular, string(buf[:len(buf) - 1]), 200))
+	testing.expectf(t, four > line * 3, "expected four lines of %v, got %v", line, four)
+	clear(&buf)
+	cleared := textHeight(&ctx, textGet(&ctx, 1, .Regular, string(buf[:]), 200))
+	testing.expectf(t, cleared == line, "expected one line (%v) again, got %v", line, cleared)
+	created := textHeight(&ctx, textGet(&ctx, 2, .Regular, string(buf[:]), 200))
+	testing.expectf(t, created == line, "expected one line (%v) at first, got %v", line, created)
 }
 
 @(test)
