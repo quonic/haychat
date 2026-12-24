@@ -60,7 +60,7 @@ testNumbersMatchTheHeader :: proc(t: ^testing.T) {
 
 // ── Pictures ──────────────────────────────────────────────────────
 
-@(private = "file")
+@(private)
 Content :: enum {
 	// A screen full of 7x13 text; each page is another one.
 	Text,
@@ -70,14 +70,14 @@ Content :: enum {
 	FaintNoise,
 }
 
-@(private = "file")
+@(private)
 TestPicture :: struct {
 	image:  Image,
 	pixels: []u8,
 	random: u64,
 }
 
-@(private = "file")
+@(private)
 TestPicture_make :: proc(width, height: int) -> TestPicture {
 	luma := width * height
 	chromaWidth := (width + 1) / 2
@@ -99,7 +99,7 @@ TestPicture_make :: proc(width, height: int) -> TestPicture {
 	}
 }
 
-@(private = "file")
+@(private)
 TestPicture_random :: proc(picture: ^TestPicture) -> u64 {
 	picture.random ~= picture.random << 13
 	picture.random ~= picture.random >> 7
@@ -108,7 +108,7 @@ TestPicture_random :: proc(picture: ^TestPicture) -> u64 {
 }
 
 // Draws the next picture of this content, a different one each time.
-@(private = "file")
+@(private)
 TestPicture_draw :: proc(picture: ^TestPicture, content: Content) {
 	#no_bounds_check switch content {
 	case .Noise:
@@ -190,7 +190,7 @@ TestPicture_redraw :: proc(picture: ^TestPicture, content: Content, rows: int) {
 }
 
 // The last frame that came out. Its bytes are kept only when they are within the limit.
-@(private = "file")
+@(private)
 LimitedFrame :: struct {
 	size:       int,
 	flags:      FrameFlags,
@@ -199,7 +199,7 @@ LimitedFrame :: struct {
 	bytes:      [MAX_FRAME_BYTES]u8,
 }
 
-@(private = "file")
+@(private)
 captureLimitedFrame :: proc "c" (userdata: rawptr, frame: ^EncodedFrame) {
 	captured := (^LimitedFrame)(userdata)
 	captured.size = int(frame.size)
@@ -211,7 +211,7 @@ captureLimitedFrame :: proc "c" (userdata: rawptr, frame: ^EncodedFrame) {
 	}
 }
 
-@(private = "file")
+@(private)
 LimitTest :: struct {
 	encoder: ^Encoder,
 	picture: TestPicture,
@@ -220,7 +220,7 @@ LimitTest :: struct {
 	step:    i64,
 }
 
-@(private = "file")
+@(private)
 LimitTest_open :: proc(width, height, fps, kbps: int) -> (test: LimitTest) {
 	errorBuffer: [256]u8
 	createError: string
@@ -242,7 +242,7 @@ LimitTest_open :: proc(width, height, fps, kbps: int) -> (test: LimitTest) {
 	return
 }
 
-@(private = "file")
+@(private)
 LimitTest_close :: proc(test: ^LimitTest) {
 	encoderDestroy(test.encoder)
 	delete(test.picture.pixels)
@@ -250,7 +250,7 @@ LimitTest_close :: proc(test: ^LimitTest) {
 }
 
 // Encodes the picture as it is and returns how long that took.
-@(private = "file")
+@(private)
 LimitTest_encode :: proc(test: ^LimitTest, forceKeyframe := false) -> time.Duration {
 	started := time.tick_now()
 	produced := encoderEncode(
@@ -273,7 +273,7 @@ LimitTest_encode :: proc(test: ^LimitTest, forceKeyframe := false) -> time.Durat
 // ── Tests ─────────────────────────────────────────────────────────
 
 // How far the decoded luma is from the picture's, on average.
-@(private = "file")
+@(private)
 lumaError :: proc(picture, decoded: Image) -> f64 {
 	width := int(picture.width)
 	total := 0

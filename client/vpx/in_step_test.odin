@@ -13,14 +13,27 @@ import "core:testing"
 // (hcv_encoder_last_picture). The client has no use for it, so Symbols does not have it.
 @(private)
 encoderLastPicture :: proc(encoder: ^Encoder, loc := #caller_location) -> (picture: Image) {
+	result: i32
+	picture, result = encoderTryLastPicture(encoder, loc)
+	assert(result == 0, fmt.tprintf("expected a picture, got %d", result), loc)
+	return
+}
+
+@(private = "file")
+encoderTryLastPicture :: proc(
+	encoder: ^Encoder,
+	loc := #caller_location,
+) -> (
+	picture: Image,
+	result: i32,
+) {
 	address, found := dynlib.symbol_address(
 		defaultLibrary.symbols.__handle,
 		"hcv_encoder_last_picture",
 	)
 	assert(found, "expected the wrapper to have hcv_encoder_last_picture", loc)
 	lastPicture := (proc "c" (encoder: ^Encoder, out: ^Image) -> i32)(address)
-	result := lastPicture(encoder, &picture)
-	assert(result == 0, fmt.tprintf("expected a picture, got %d", result), loc)
+	result = lastPicture(encoder, &picture)
 	return
 }
 
@@ -185,6 +198,11 @@ testEncoderStaysInStepWithDecoders :: proc(t: ^testing.T) {
 				test.encoder, errorText = encoderCreate(config, errorBuffer[:])
 				assert(test.encoder != nil, errorText)
 				defer encoderDestroy(test.encoder)
+				picture, result := encoderTryLastPicture(test.encoder)
+				assert(
+					result == -1 && picture == {},
+					fmt.tprintf("expected no picture before the first, got %d", result),
+				)
 				test.decoder, errorText = decoderCreate(1, errorBuffer[:])
 				assert(test.decoder != nil, errorText)
 				defer decoderDestroy(test.decoder)

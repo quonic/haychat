@@ -82,8 +82,8 @@ LIBYUV_SOURCES=(
 	video_common.cc
 )
 
-# The wrapper's C API (client/vpx SYMBOL_NAMES, and hcv_encoder_last_picture for its tests), the
-# only exports; deploy/build-linux-video.sh checks the same list.
+# The wrapper's C API (client/vpx SYMBOL_NAMES, and two more for its tests), the only
+# exports; deploy/build-linux-video.sh checks the same list.
 VIDEO_EXPORTS=(
 	hcv_abi_version
 	hcv_vpx_version
@@ -93,6 +93,7 @@ VIDEO_EXPORTS=(
 	hcv_encoder_set_bitrate
 	hcv_encoder_encode
 	hcv_encoder_last_picture
+	hcv_encoder_blocks_changed
 	hcv_encoder_error
 	hcv_encoder_destroy
 	hcv_decoder_create
