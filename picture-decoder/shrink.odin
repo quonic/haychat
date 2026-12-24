@@ -8,9 +8,29 @@ import "../client/picture"
 
 // Buffers for one picture size and target size; Mode.Play uses them again for every picture.
 Shrinker :: struct {
-	row:     [][4]u8, // one row of the picture as RGBA
-	rowSums: [][4]u32, // one row, averaged across
-	sums:    [][4]u64, // the rows behind one row of the target, added up
+	width, height: int, // of the target
+	row:           [][4]u8, // one row of the picture as RGBA
+	rowSums:       [][4]u32, // one row, averaged across
+	sums:          [][4]u64, // the rows behind one row of the target, added up
+}
+
+// For pictures of one size, to be shrunk to width and height, which are at most the picture's own.
+// False when there is no memory left; Shrinker_close frees what there was.
+Shrinker_open :: proc(
+	shrinker: ^Shrinker,
+	pictureWidth, pictureHeight, width, height: int,
+) -> (
+	ok: bool,
+) {
+	shrinker.width = width
+	shrinker.height = height
+	if width == pictureWidth && height == pictureHeight {
+		return true // copied as it is
+	}
+	shrinker.row = make([][4]u8, pictureWidth)
+	shrinker.rowSums = make([][4]u32, width)
+	shrinker.sums = make([][4]u64, width)
+	return shrinker.row != nil && shrinker.rowSums != nil && shrinker.sums != nil
 }
 
 Shrinker_close :: proc(shrinker: ^Shrinker) {
@@ -20,27 +40,17 @@ Shrinker_close :: proc(shrinker: ^Shrinker) {
 	shrinker^ = {}
 }
 
-// Writes the picture as width * height RGBA pixels to target. width and height are at most the
-// picture's own. All weights are whole numbers: a picture's pixel is width parts long and a
-// target pixel pixels.width parts, so both rows are pixels.width * width parts; the same goes
-// down. The largest sums (all white, SIDE_MAX pixels) fit: 255 * 255 * 16383 in 32 bits, and
-// that times 16383 in 64.
-Shrinker_shrink :: proc(
-	shrinker: ^Shrinker,
-	pixels: Pixels,
-	width, height: int,
-	target: [][4]u8,
-) {
+// Writes the picture as width * height RGBA pixels to target. All weights are whole numbers: a
+// picture's pixel is width parts long and a target pixel pixels.width parts, so both rows are
+// pixels.width * width parts; the same goes down. The largest sums (all white, SIDE_MAX pixels)
+// fit: 255 * 255 * 16383 in 32 bits, and that times 16383 in 64.
+Shrinker_shrink :: proc(shrinker: ^Shrinker, pixels: Pixels, target: [][4]u8) {
+	width, height := shrinker.width, shrinker.height
 	if width == pixels.width && height == pixels.height {
 		for y in 0 ..< height {
 			readRow(pixels, y, target[y * width:][:width])
 		}
 		return
-	}
-	if shrinker.row == nil {
-		shrinker.row = make([][4]u8, pixels.width)
-		shrinker.rowSums = make([][4]u32, width)
-		shrinker.sums = make([][4]u64, width)
 	}
 	targetY := 0
 	rowLeft := pixels.height // parts of the target row that are not covered yet

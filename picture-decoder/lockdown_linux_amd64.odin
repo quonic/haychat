@@ -212,7 +212,9 @@ allowForFile :: proc(filter: ^FilterBuilder, call: uintptr, file: u32) {
 	)
 }
 
-// Installs the filter with this answer for every call no rule named.
+// Installs the filter with this answer for every call no rule named. It counts for every thread:
+// HayChat starts none, but a library might when it is loaded, and a filter for one thread alone
+// would leave the others as free as before.
 FilterBuilder_install :: proc(filter: ^FilterBuilder, allowOthers: bool) -> bool {
 	add(filter, {RETURN, 0, 0, allowOthers ? ANSWER_ALLOW : ANSWER_REFUSE})
 	program := Program{u16(filter.length), raw_data(filter.instructions[:])}
@@ -221,12 +223,13 @@ FilterBuilder_install :: proc(filter: ^FilterBuilder, allowOthers: bool) -> bool
 		return false
 	}
 	SECCOMP_SET_MODE_FILTER :: 1
+	SECCOMP_FILTER_FLAG_TSYNC :: 1
 	return(
 		int(
 			intrinsics.syscall(
 				linux.SYS_seccomp,
 				SECCOMP_SET_MODE_FILTER,
-				0,
+				SECCOMP_FILTER_FLAG_TSYNC,
 				uintptr(&program),
 			),
 		) ==

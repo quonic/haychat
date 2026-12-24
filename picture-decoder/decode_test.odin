@@ -7,10 +7,13 @@ package picture_decoder
 import "../client/picture"
 import "core:compress/deflate"
 import "core:fmt"
+import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
+import "core:strings"
 import "core:testing"
+import "core:time"
 
 TEST_WIDTH :: 32
 TEST_HEIGHT :: 24
@@ -320,6 +323,60 @@ testTurnsEveryOrientationUpright :: proc(t: ^testing.T) {
 	}
 }
 
+// PNG and WebP are turned like JPEG, by the rule in client/picture/exif.odin.
+@(test)
+testTurnsPNGAndWebP :: proc(t: ^testing.T) {
+	arena: TestArena
+	TestArena_begin(t, &arena)
+	defer TestArena_end(&arena)
+	context.allocator = virtual.arena_allocator(&arena.arena)
+	exif := exifWith(6)
+	png: []u8 = #load("testdata/png-rgb.png")
+	before, after: [dynamic]u8
+	IHDR_END :: 33
+	IEND_BYTES :: 12
+	append(&before, ..png[:IHDR_END])
+	appendPNGChunk(&before, "eXIf", exif[:])
+	append(&before, ..png[IHDR_END:])
+	append(&after, ..png[:len(png) - IEND_BYTES])
+	appendPNGChunk(&after, "eXIf", exif[:])
+	append(&after, ..png[len(png) - IEND_BYTES:])
+	late := decodeFile(&arena.webp, after[:], 100, 100)
+	expectPixels(t, "eXIf after the pixels", late.pixels, #load("testdata/png-rgb.rgba"), 0)
+	webP := webPWithEXIF(#load("testdata/webp-lossless.webp"), TEST_WIDTH, TEST_HEIGHT, 6)
+	for test in ([?]struct {
+			name:     string,
+			file:     []u8,
+			expected: []u8,
+		} {
+			{"PNG", before[:], #load("testdata/png-rgb.rgba")},
+			{"WebP", webP, #load("testdata/webp-lossless.rgba")},
+		}) {
+		if test.name == "WebP" && !WebP_isLoaded(&arena.webp) {
+			continue
+		}
+		decoded := decodeFile(&arena.webp, test.file, 100, 100)
+		testing.expectf(
+			t,
+			decoded.realWidth == TEST_HEIGHT && decoded.realHeight == TEST_WIDTH,
+			"%s: %d x %d",
+			test.name,
+			decoded.realWidth,
+			decoded.realHeight,
+		)
+		// A quarter turn to the right.
+		expected := make([]u8, len(test.expected))
+		for y in 0 ..< TEST_HEIGHT {
+			for x in 0 ..< TEST_WIDTH {
+				from := (y * TEST_WIDTH + x) * 4
+				to := (x * TEST_HEIGHT + TEST_HEIGHT - 1 - y) * 4
+				copy(expected[to:][:4], test.expected[from:][:4])
+			}
+		}
+		expectPixels(t, test.name, decoded.pixels, expected, 0)
+	}
+}
+
 // Every picture of an animation, with every way to clear the one before, three times over.
 @(test)
 testPlaysGIFs :: proc(t: ^testing.T) {
@@ -388,7 +445,9 @@ testShrinksByAveraging :: proc(t: ^testing.T) {
 		}
 		target: [1][4]u8
 		shrinker: Shrinker
-		Shrinker_shrink(&shrinker, pixels, 1, 1, target[:])
+		opened := Shrinker_open(&shrinker, size.x, size.y, 1, 1)
+		testing.expect(t, opened, "expected memory")
+		Shrinker_shrink(&shrinker, pixels, target[:])
 		testing.expectf(t, target[0] == {255, 255, 255, 255}, "%v: %v", size, target[0])
 	}
 }
@@ -455,6 +514,9 @@ testRefusesOtherFiles :: proc(t: ^testing.T) {
 	expectResult(t, &arena, "PNG that lacks most of 4000 x 4000", png, .Failed)
 	copy(png[16:], []u8{0, 0, 0, 0, 0, 0, 0, 24})
 	expectResult(t, &arena, "PNG without a width", png, .NotAPicture)
+	deep := slice.clone(#load("testdata/png-16bit.png", []u8))
+	copy(deep[16:], []u8{0, 0, 0x0f, 0xa0, 0, 0, 0x0f, 0xa0})
+	expectResult(t, &arena, "PNG of 4000 x 4000 with 16 bits", deep, .TooLarge)
 	gif := slice.clone(#load("testdata/gif-still.gif", []u8))
 	copy(gif[6:], []u8{255, 255, 255, 255})
 	expectResult(t, &arena, "GIF of 65535 x 65535", gif, .TooLarge)
@@ -513,6 +575,42 @@ testDecodesHostileGIFs :: proc(t: ^testing.T) {
 		testing.expectf(t, decoded.result == .Shown, "picture outside: %v", decoded.result)
 	}
 
+	// All of 65535 x 65535 pixels are there, on canvases that show next to nothing of them. That
+	// is 1.6 MB of codes and must not cost four billion steps.
+	for canvas in ([?][2]u16{{1, 1}, {16, 16}, {1, 16000}, {16000, 1}}) {
+		for interlaced in ([?]bool{false, true}) {
+			file: [dynamic]u8
+			appendGIFStart(&file, canvas.x, canvas.y)
+			appendGIFWhitePicture(&file, 0, 0, 65535, 65535, interlaced)
+			append(&file, 0x3b)
+			started := time.tick_now()
+			decoded := decodeFile(&arena.webp, file[:], 16, 16)
+			took := time.tick_since(started)
+			testing.expectf(t, took < 2 * time.Second, "%v, %v: %v", canvas, interlaced, took)
+			white := decoded.result == .Shown
+			for pixel in decoded.pixels {
+				white &&= pixel == {255, 255, 255, 255}
+			}
+			testing.expectf(t, white, "%v, %v: %v", canvas, interlaced, decoded.result)
+		}
+	}
+
+	// A smaller canvas shows the same picture without its right and lower part.
+	for test in TEST_PICTURES {
+		if test.name != "gif-still" && test.name != "gif-interlaced" {
+			continue
+		}
+		WIDTH, HEIGHT :: 21, 13
+		file := slice.clone(test.file)
+		copy(file[6:], []u8{WIDTH, 0, HEIGHT, 0})
+		expected: [dynamic]u8
+		for y in 0 ..< HEIGHT {
+			append(&expected, ..test.expected[y * TEST_WIDTH * 4:][:WIDTH * 4])
+		}
+		decoded := decodeFile(&arena.webp, file, 100, 100)
+		expectPixels(t, test.name, decoded.pixels, expected[:], 0)
+	}
+
 	// No picture at all, and no size of codes that exists.
 	file: [dynamic]u8
 	appendGIFStart(&file, 16, 16)
@@ -531,6 +629,87 @@ testDecodesHostileGIFs :: proc(t: ^testing.T) {
 	}
 	decoded := decodeFile(&arena.webp, many[:], 100, 100)
 	testing.expect(t, decoded.result == .Shown && decoded.animated, "expected the first picture")
+}
+
+// When there is no memory left the picture fails. The process must not end with an index out of
+// bounds, which counts as a file that did harm. Odin's decoders do not expect that even their
+// small records are refused, so those succeed here.
+@(test)
+testFailsWithoutMemory :: proc(t: ^testing.T) {
+	arena: TestArena
+	TestArena_begin(t, &arena)
+	defer TestArena_end(&arena)
+	Limited :: struct {
+		backing: mem.Allocator,
+		left:    int, // allocations that succeed
+	}
+	allocate :: proc(
+		data: rawptr,
+		mode: mem.Allocator_Mode,
+		size, alignment: int,
+		old: rawptr,
+		oldSize: int,
+		loc := #caller_location,
+	) -> (
+		[]u8,
+		mem.Allocator_Error,
+	) {
+		limited := (^Limited)(data)
+		#partial switch mode {
+		case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+			if size >= 1024 || !strings.contains(loc.file_path, "/core/") {
+				if limited.left == 0 {
+					return nil, .Out_Of_Memory
+				}
+				limited.left -= 1
+			}
+		}
+		return limited.backing.procedure(
+			limited.backing.data,
+			mode,
+			size,
+			alignment,
+			old,
+			oldSize,
+			loc,
+		)
+	}
+	files := [?][]u8 {
+		#load("testdata/png-16bit.png"),
+		#load("testdata/png-palette-alpha.png"),
+		#load("testdata/png-interlaced.png"),
+		#load("testdata/jpeg-420.jpg"),
+		#load("testdata/jpeg-progressive.jpg"),
+		#load("testdata/jpeg-orientation-6.jpg"),
+		#load("testdata/gif-previous.gif"),
+		#load("testdata/webp-animated-part.webp"),
+	}
+	for file, index in files {
+		if picture.formatOf(file) == .WebP && !WebP_isLoaded(&arena.webp) {
+			continue
+		}
+		succeeded := 0
+		for ; succeeded < 1000; succeeded += 1 {
+			limited := Limited {
+				backing = virtual.arena_allocator(&arena.arena),
+				left    = succeeded,
+			}
+			context.allocator = {allocate, &limited}
+			decoded := decodeFile(&arena.webp, file, 13, 13)
+			if decoded.result == .Shown {
+				break
+			}
+			testing.expectf(
+				t,
+				decoded.result == .Failed && decoded.pixels == nil,
+				"file %d with %d allocations: %v",
+				index,
+				succeeded,
+				decoded.result,
+			)
+		}
+		testing.expectf(t, succeeded > 2 && succeeded < 1000, "file %d: %d", index, succeeded)
+	}
 }
 
 @(test)

@@ -130,6 +130,9 @@ GIF_drawPicture :: proc(gif: ^GIF) -> (ok: bool) {
 	if gif.drawnDisposal == .Previous {
 		if gif.beforeDrawn == nil {
 			gif.beforeDrawn = make([][4]u8, len(gif.canvas))
+			if gif.beforeDrawn == nil {
+				return false
+			}
 		}
 		copy(gif.beforeDrawn, gif.canvas)
 	}
@@ -139,6 +142,8 @@ GIF_drawPicture :: proc(gif: ^GIF) -> (ok: bool) {
 		y           = y,
 		width       = width,
 		height      = height,
+		seenWidth   = clamp(gif.width - x, 0, width),
+		seenHeight  = clamp(gif.height - y, 0, height),
 		interlaced  = flags & 0x40 != 0,
 		palette     = &palette,
 		transparent = gif.nextTransparent,
@@ -199,36 +204,57 @@ skipBlocks :: proc(gif: ^GIF) -> bool {
 // Where the next colour of a picture goes.
 @(private = "file")
 GIFTarget :: struct {
-	gif:           ^GIF,
-	x, y:          int, // the picture's place on the canvas, partly or wholly outside it
-	width, height: int,
-	interlaced:    bool,
-	palette:       ^Palette,
-	transparent:   int,
-	column, row:   int, // inside the picture
-	pass:          int, // of the four of an interlaced picture
-	rowsDone:      int,
+	gif:                   ^GIF,
+	x, y:                  int, // the picture's place on the canvas
+	width, height:         int,
+	seenWidth, seenHeight: int, // how much of it is on the canvas, from its top left corner
+	interlaced:            bool,
+	palette:               ^Palette,
+	transparent:           int,
+	column, row:           int, // inside the picture
+	pass:                  int, // of the four of an interlaced picture
 }
 
+// Whether nothing that follows is on the canvas.
 @(private = "file")
 GIFTarget_isFull :: proc(target: ^GIFTarget) -> bool {
-	return target.width == 0 || target.rowsDone >= target.height
+	lastRows := !target.interlaced || target.pass == 3
+	return target.seenWidth == 0 || (target.row >= target.seenHeight && lastRows)
+}
+
+// Puts a code's run of colours. What lies outside the canvas costs a step for each row and not one
+// for each pixel: a file of 1.6 MB can hold a picture of 65535 x 65535 for a canvas of one pixel.
+@(private = "file")
+GIFTarget_putRun :: proc(target: ^GIFTarget, runs: ^GIFRuns, code: int) {
+	count := int(runs.length[code])
+	colours: []u8
+	for done := 0; done < count && !GIFTarget_isFull(target); {
+		part := min(count - done, target.width - target.column)
+		if target.row < target.seenHeight && target.column < target.seenWidth {
+			if colours == nil {
+				colours = GIFRuns_colours(runs, code)
+			}
+			gif := target.gif
+			start := (target.y + target.row) * gif.width + target.x + target.column
+			seen := gif.canvas[start:][:min(part, target.seenWidth - target.column)]
+			for &pixel, index in seen {
+				colour := colours[done + index]
+				if int(colour) != target.transparent {
+					pixel = target.palette[colour]
+				}
+			}
+		}
+		done += part
+		target.column += part
+		if target.column == target.width {
+			GIFTarget_nextRow(target)
+		}
+	}
 }
 
 @(private = "file")
-GIFTarget_put :: proc(target: ^GIFTarget, colour: u8) {
-	gif := target.gif
-	x := target.x + target.column
-	y := target.y + target.row
-	if int(colour) != target.transparent && x < gif.width && y < gif.height {
-		gif.canvas[y * gif.width + x] = target.palette[colour]
-	}
-	target.column += 1
-	if target.column < target.width {
-		return
-	}
+GIFTarget_nextRow :: proc(target: ^GIFTarget) {
 	target.column = 0
-	target.rowsDone += 1
 	if !target.interlaced {
 		target.row += 1
 		return
@@ -244,8 +270,26 @@ GIFTarget_put :: proc(target: ^GIFTarget, colour: u8) {
 	}
 }
 
-// The compressed colours (LZW with codes of growing width). Every code stands for a run of
-// colours: an earlier run (prefix) and one more colour (last).
+// Every code stands for a run of colours: an earlier run (prefix) and one more colour (last).
+@(private = "file")
+GIFRuns :: struct {
+	prefix, length:       [GIF_CODES_MAX]u16,
+	first, last, colours: [GIF_CODES_MAX]u8,
+}
+
+// The run's colours, valid until the next call. They are found from the last to the first.
+@(private = "file")
+GIFRuns_colours :: proc(runs: ^GIFRuns, code: int) -> []u8 {
+	colours := runs.colours[:runs.length[code]]
+	walk := code
+	#reverse for &colour in colours {
+		colour = runs.last[walk]
+		walk = int(runs.prefix[walk])
+	}
+	return colours
+}
+
+// The compressed colours (LZW with codes of growing width).
 @(private = "file")
 drawCodes :: proc(gif: ^GIF, target: ^GIFTarget) {
 	smallest, smallestOK := picture.bytesAt(gif.file, gif.offset, 1)
@@ -263,20 +307,17 @@ drawCodes :: proc(gif: ^GIF, target: ^GIFTarget) {
 		return
 	}
 
-	prefix: [GIF_CODES_MAX]u16
-	last, first: [GIF_CODES_MAX]u8
-	length: [GIF_CODES_MAX]u16
+	runs: GIFRuns
 	clearCode := 1 << smallest[0]
 	endCode := clearCode + 1
 	for code in 0 ..< clearCode {
-		last[code] = u8(code)
-		first[code] = u8(code)
-		length[code] = 1
+		runs.last[code] = u8(code)
+		runs.first[code] = u8(code)
+		runs.length[code] = 1
 	}
 	nextCode := endCode + 1
 	codeBits := uint(smallest[0]) + 1
 	previous := -1
-	run: [GIF_CODES_MAX]u8 // a code's colours, filled from the end
 
 	bits: uint // read from the file and not used yet
 	bitCount: uint
@@ -322,27 +363,16 @@ drawCodes :: proc(gif: ^GIF, target: ^GIFTarget) {
 			return // damaged
 		}
 		if previous >= 0 && nextCode < GIF_CODES_MAX {
-			prefix[nextCode] = u16(previous)
-			first[nextCode] = first[previous]
-			last[nextCode] = first[isNew ? previous : code]
-			length[nextCode] = length[previous] + 1
+			runs.prefix[nextCode] = u16(previous)
+			runs.first[nextCode] = runs.first[previous]
+			runs.last[nextCode] = runs.first[isNew ? previous : code]
+			runs.length[nextCode] = runs.length[previous] + 1
 			nextCode += 1
 			if nextCode == 1 << codeBits && codeBits < GIF_CODE_BITS_MAX {
 				codeBits += 1
 			}
 		}
-		count := int(length[code])
-		walk := code
-		for index := count - 1; index >= 0; index -= 1 {
-			run[index] = last[walk]
-			walk = int(prefix[walk])
-		}
-		for colour in run[:count] {
-			if GIFTarget_isFull(target) {
-				return
-			}
-			GIFTarget_put(target, colour)
-		}
+		GIFTarget_putRun(target, &runs, code)
 		previous = code
 	}
 }

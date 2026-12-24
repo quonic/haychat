@@ -23,7 +23,7 @@ run :: proc() -> int {
 	mode, modeOK := modeOfArguments(os.args)
 	when TEST_ATTEMPTS {
 		if !modeOK {
-			return testWithoutLockDown(os.args)
+			return testWithoutPicture(os.args)
 		}
 	}
 	if !modeOK {
@@ -60,6 +60,10 @@ run :: proc() -> int {
 		return EXIT_NO_REQUEST
 	}
 	file := make([]u8, int(request.fileLength))
+	if file == nil {
+		_ = writeAnswer({result = .Failed})
+		return EXIT_NO_REQUEST
+	}
 	fileRead := 0
 	when TEST_ATTEMPTS {
 		fileRead = min(len(file), ATTEMPT_BYTES)
@@ -132,6 +136,12 @@ play :: proc(file: []u8, boxWidth, boxHeight: int) {
 		return
 	}
 	width, height := picture.fitInBox(header.width, header.height, boxWidth, boxHeight)
+	target := make([][4]u8, width * height)
+	shrinker: Shrinker
+	if target == nil || !Shrinker_open(&shrinker, header.width, header.height, width, height) {
+		_ = writeAnswer(refusal)
+		return
+	}
 	answered := writeAnswer(
 		{
 			result = .Shown,
@@ -146,8 +156,6 @@ play :: proc(file: []u8, boxWidth, boxHeight: int) {
 	if !answered {
 		return
 	}
-	target := make([][4]u8, width * height)
-	shrinker: Shrinker
 	delayMS := 0
 	for {
 		drawn := 0
@@ -157,7 +165,7 @@ play :: proc(file: []u8, boxWidth, boxHeight: int) {
 			if delayMS < picture.ANIMATION_BEAT_MS {
 				continue // joined with the next one
 			}
-			Shrinker_shrink(&shrinker, GIF_pixels(&gif), width, height, target)
+			Shrinker_shrink(&shrinker, GIF_pixels(&gif), target)
 			frame := picture.Frame{u16le(min(delayMS, int(max(u16))))}
 			if !writeAll(mem.ptr_to_bytes(&frame)) || !writeAll(slice.to_bytes(target)) {
 				return

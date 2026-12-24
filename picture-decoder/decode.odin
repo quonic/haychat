@@ -62,27 +62,33 @@ decodeFile :: proc(webp: ^WebP, file: []u8, boxWidth, boxHeight: int) -> (decode
 		boxWidth,
 		boxHeight,
 	)
-	decoded.pixels = make([][4]u8, decoded.width * decoded.height)
-	if decoded.pixels == nil {
-		decoded.result = .Failed
-		return
-	}
-
+	upright := make([][4]u8, decoded.width * decoded.height)
 	// Shrunk as it is stored, then turned: the small picture is the cheaper one to turn.
+	stored := upright
+	turned := header.orientation != 1
+	if turned {
+		stored = make([][4]u8, len(upright))
+	}
+	defer if turned {
+		delete(stored)
+	}
 	storedWidth, storedHeight := decoded.width, decoded.height
 	if picture.Orientation_swapsSides(header.orientation) {
 		storedWidth, storedHeight = storedHeight, storedWidth
 	}
 	shrinker: Shrinker
 	defer Shrinker_close(&shrinker)
-	if header.orientation == 1 {
-		Shrinker_shrink(&shrinker, pixels, storedWidth, storedHeight, decoded.pixels)
-	} else {
-		stored := make([][4]u8, len(decoded.pixels))
-		defer delete(stored)
-		Shrinker_shrink(&shrinker, pixels, storedWidth, storedHeight, stored)
-		turnUpright(stored, storedWidth, storedHeight, header.orientation, decoded.pixels)
+	hasMemory := Shrinker_open(&shrinker, pixels.width, pixels.height, storedWidth, storedHeight)
+	if !hasMemory || upright == nil || stored == nil {
+		delete(upright)
+		decoded.result = .Failed
+		return
 	}
+	Shrinker_shrink(&shrinker, pixels, stored)
+	if turned {
+		turnUpright(stored, storedWidth, storedHeight, header.orientation, upright)
+	}
+	decoded.pixels = upright
 	decoded.result = .Shown
 	return
 }
@@ -102,7 +108,8 @@ decodePixels :: proc(
 	err: image.Error
 	switch header.format {
 	case .PNG:
-		loaded, err = png.load_from_bytes(file)
+		// Chunks that are there twice or in the wrong place are skipped, as other programs do.
+		loaded, err = png.load_from_bytes(file, {.ignore_duplicate_chunks})
 	case .JPEG:
 		loaded, err = jpeg.load_from_bytes(file, {.do_not_expand_grayscale})
 	case .GIF:

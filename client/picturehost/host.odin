@@ -96,6 +96,7 @@ Usage :: struct {
 Status :: enum u8 {
 	// Nobody has asked for a picture yet.
 	NotChecked,
+	// Before the first picture, and again when an answer looks like another version's.
 	Checking,
 	Ready,
 	// There are no pictures until the client starts again.
@@ -146,6 +147,8 @@ Host :: struct {
 	stopping:    bool,
 	thread:      ^thread.Thread,
 	platform:    Platform,
+	// DEADLINE, for the check; only tests change it.
+	checkDeadline: time.Duration,
 }
 
 @(private)
@@ -172,6 +175,7 @@ Host_init :: proc(host: ^Host, config: Config) {
 	if host.config.deadline == 0 {
 		host.config.deadline = DEADLINE
 	}
+	host.checkDeadline = DEADLINE
 	host.queue.allocator = context.allocator
 	host.commands.allocator = context.allocator
 	host.results.allocator = context.allocator

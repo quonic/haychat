@@ -19,8 +19,9 @@ TEST_ATTEMPTS :: #config(HAYCHAT_TEST_PICTURE_ATTEMPTS, false)
 ATTEMPT_PREFIX :: "HAYCHAT_TEST_ATTEMPT"
 ATTEMPT_BYTES :: len(ATTEMPT_PREFIX) + 1
 
-// The argument that starts testWithoutLockDown.
+// The arguments that start testWithoutPicture.
 TEST_FALLBACK_ARGUMENT :: "clone3"
+TEST_THREAD_ARGUMENT :: "thread"
 
 Attempt :: enum u8 {
 	// These answer with a picture of one pixel that holds a number: the error, 0 when the
@@ -40,6 +41,7 @@ Attempt :: enum u8 {
 	SparseMapping,
 	AllocateForEver,
 	// These never answer.
+	Call32Bit,
 	BadWrite,
 	IndexOutOfBounds,
 	EndlessRecursion,
@@ -48,6 +50,7 @@ Attempt :: enum u8 {
 	Flood,
 	FalseSizeAndFlood,
 	OtherVersion,
+	PicturesWithoutTime,
 	NeverReadFile,
 	EndWhileFileIsWritten,
 }
@@ -55,9 +58,7 @@ Attempt :: enum u8 {
 @(private = "file")
 MAP_SHARED :: 0x01
 @(private = "file")
-MAP_PRIVATE :: 0x02
-@(private = "file")
-MAP_ANONYMOUS :: 0x20
+MAP_FIXED :: 0x10
 @(private = "file")
 MAP_GROWSDOWN :: 0x100
 @(private = "file")
@@ -77,6 +78,26 @@ testAttempt :: proc(start: []u8) {
 	loopForEver()
 }
 
+// The kernel's entry for 32-bit programs, which is open to the others as well.
+@(private = "file")
+call32Bit :: asm(number, first, second, third: u32) -> (result: u32) [
+	number -> result = %eax,
+	#clobber %rbx,
+	#clobber %rcx,
+	#clobber %rdx,
+	#clobber %r8,
+	#clobber %r9,
+	#clobber %r10,
+	#clobber %r11,
+	#align_stack,
+	#volatile,
+] {
+	mov %ebx, first
+	mov %ecx, second
+	mov %edx, third
+	int 0x80
+}
+
 @(private = "file")
 loopForEver :: proc() -> ! {
 	for {
@@ -90,18 +111,6 @@ flood :: proc() -> ! {
 	for {
 		_, _ = linux.write(1, junk[:])
 	}
-}
-
-// mmap(nil, length, protection, flags, no file): the error, or 0 and the address.
-@(private = "file")
-mapMemory :: proc(length, protection, flags: uintptr) -> (address: uintptr, err: u32) {
-	result := int(
-		intrinsics.syscall(linux.SYS_mmap, 0, length, protection, flags, max(uintptr), 0),
-	)
-	if result < 0 {
-		return 0, u32(-result)
-	}
-	return uintptr(result), 0
 }
 
 @(private = "file")
@@ -132,8 +141,8 @@ attempt :: proc(what: Attempt) -> u32 {
 		result := int(intrinsics.syscall(linux.SYS_kill, 1, 0))
 		return u32(-result)
 	case .ExecutableMemory:
-		_, err := mapMemory(4096, 0x7, MAP_PRIVATE | MAP_ANONYMOUS)
-		return err
+		_, err := mapMemory(4096, PROT_ALL, MAP_PRIVATE | MAP_ANONYMOUS)
+		return u32(err)
 	case .MakeMemoryExecutable:
 		address, _ := mapMemory(4096, READ_WRITE, MAP_PRIVATE | MAP_ANONYMOUS)
 		return u32(-int(intrinsics.syscall(linux.SYS_mprotect, address, 4096, 0x5)))
@@ -149,22 +158,22 @@ attempt :: proc(what: Attempt) -> u32 {
 		return u32(-result)
 	case .SharedMemory:
 		address, err := mapMemory(1 << 30, READ_WRITE, MAP_SHARED | MAP_ANONYMOUS)
-		if err == 0 {
+		if err == .NONE {
 			mem.set(rawptr(address), 1, 1 << 30)
 		}
-		return err
+		return u32(err)
 	case .GrowingStack:
 		_, err := mapMemory(1 << 20, READ_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_GROWSDOWN)
-		return err
+		return u32(err)
 	case .SparseMapping:
 		// Read-only memory counts as no data, but looking at it here and there costs
 		// page tables, 4 KB for every 2 MB.
 		length := uintptr(2 << 40)
 		address: uintptr
 		for ; length >= 2 << 20; length /= 2 {
-			err: u32
+			err: linux.Errno
 			address, err = mapMemory(length, 0x1, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE)
-			if err == 0 {
+			if err == .NONE {
 				break
 			}
 		}
@@ -180,6 +189,21 @@ attempt :: proc(what: Attempt) -> u32 {
 			}
 			slice.fill(bytes, 1)
 		}
+	case .Call32Bit:
+		// To the 32-bit entry of the kernel the number of munmap, which the filter allows, means
+		// execve. Its pointers have 32 bits.
+		page, _ := mapMemory(
+			4096,
+			READ_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+			0x1000_0000,
+		)
+		path := cstring("/bin/true")
+		mem.copy(rawptr(page), rawptr(path), len(path) + 1)
+		arguments := page + 64
+		(^u32)(arguments)^ = u32(page)
+		result := i32(call32Bit(u32(linux.SYS_munmap), u32(page), u32(arguments), 0))
+		return u32(-result)
 	case .BadWrite:
 		intrinsics.volatile_store((^int)(uintptr(8)), 1)
 	case .IndexOutOfBounds:
@@ -213,31 +237,95 @@ attempt :: proc(what: Attempt) -> u32 {
 		}
 		_ = writeAll(mem.ptr_to_bytes(&answer))
 		loopForEver()
+	case .PicturesWithoutTime:
+		// To Mode.Play: an animation that would keep the client busy with nothing else.
+		_ = writeAnswer(
+			{
+				result = .Shown,
+				format = .GIF,
+				animated = true,
+				realWidth = 1,
+				realHeight = 1,
+				width = 1,
+				height = 1,
+			},
+		)
+		next: struct #packed {
+			frame: picture.Frame,
+			pixel: [4]u8,
+		}
+		for writeAll(mem.ptr_to_bytes(&next)) {}
+		loopForEver()
 	case .EndWhileFileIsWritten:
 		linux.exit_group(0)
 	}
 	return 0
 }
 
-// `clone3`: refuses that one call the way the lock-down refuses calls, and starts a thread.
-// It shows that libc falls back to the older call after our answer.
-testWithoutLockDown :: proc(arguments: []string) -> int {
-	if len(arguments) != 2 || arguments[1] != TEST_FALLBACK_ARGUMENT {
-		return EXIT_USAGE
+// Exits with 0 when all is as it should be.
+testWithoutPicture :: proc(arguments: []string) -> int {
+	switch len(arguments) == 2 ? arguments[1] : "" {
+	case TEST_FALLBACK_ARGUMENT:
+		return testFallback() ? 0 : 1
+	case TEST_THREAD_ARGUMENT:
+		return testOtherThread() ? 0 : 1
 	}
+	return EXIT_USAGE
+}
+
+// Refuses clone3 the way the lock-down refuses calls, and starts a thread. It shows that libc
+// falls back to the older call after our answer.
+@(private = "file")
+testFallback :: proc() -> bool {
 	filter: FilterBuilder
 	FilterBuilder_begin(&filter)
 	FilterBuilder_refuse(&filter, linux.SYS_clone3)
 	if !FilterBuilder_install(&filter, allowOthers = true) {
-		return picture.EXIT_NOT_LOCKED_DOWN
+		return false
 	}
 	ran := false
 	started := thread.create_and_start_with_data(&ran, proc(data: rawptr) {
 		(^bool)(data)^ = true
 	})
 	if started == nil {
-		return 1
+		return false
 	}
 	thread.destroy(started) // waits for it
-	return ran ? 0 : 1
+	return ran
+}
+
+// Locks down while another thread runs, as a library might have started one, and lets that one
+// open a file.
+@(private = "file")
+testOtherThread :: proc() -> bool {
+	Other :: struct {
+		runs, mayTry, tried: bool,
+		err:                 linux.Errno,
+	}
+	other: Other
+	started := thread.create_and_start_with_data(&other, proc(data: rawptr) {
+		other := (^Other)(data)
+		intrinsics.atomic_store(&other.runs, true)
+		for !intrinsics.atomic_load(&other.mayTry) {
+			intrinsics.cpu_relax()
+		}
+		_, other.err = linux.open("/etc/hostname", {})
+		intrinsics.atomic_store(&other.tried, true)
+		loopForEver()
+	})
+	if started == nil {
+		return false
+	}
+	// Starting takes calls that the lock-down refuses.
+	for !intrinsics.atomic_load(&other.runs) {
+		intrinsics.cpu_relax()
+	}
+	if !lockDown(picture.MODE_MEMORY_BYTES[.Check]) {
+		return false
+	}
+	intrinsics.atomic_store(&other.mayTry, true)
+	for !intrinsics.atomic_load(&other.tried) {
+		intrinsics.cpu_relax()
+	}
+	return other.err == .ENOSYS // and leaving ends the other thread
 }

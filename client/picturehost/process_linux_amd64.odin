@@ -3,12 +3,16 @@ package picturehost
 // One decoder process and what the client and it have sent each other so far. Neither pipe
 // ever blocks the client.
 //
-// Collecting the process relies on nobody else in the client doing it: nothing may wait for
-// "any child" or ignore SIGCHLD (client/AGENTS.md). Until it is collected, its process ID
-// cannot belong to another program, so ending it cannot hit a stranger.
+// A process that ended keeps its ID until this file collects it, so the ID cannot belong to
+// another program and ending it cannot hit a stranger. That relies on nobody else collecting it:
+// nothing in the client may wait for "any child" or ignore SIGCHLD (client/AGENTS.md), and
+// keepEndedChildren sees to it that the client was not started that way. (A file descriptor for the
+// process would do without the rule, but posix_spawn gives one only since glibc 2.39, and opening
+// one afterwards comes too late when the ID is free already.)
 
 import "../picture"
 import "core:c"
+import "core:fmt"
 import "core:mem"
 import "core:strconv"
 import "core:strings"
@@ -94,7 +98,7 @@ Event :: enum u8 {
 	Ended,
 	// The check has its answer.
 	Checked,
-	// The decoder belongs to another HayChat.
+	// The answer says that the decoder belongs to another HayChat.
 	OtherVersion,
 }
 
@@ -124,6 +128,26 @@ Environment_destroy :: proc(environment: ^Environment) {
 	environment^ = {}
 }
 
+// When SIGCHLD is ignored, the kernel collects children the moment they end. A program inherits that
+// from the one that started it, so the client may have it without having asked. The other programs
+// the client starts need the usual setting too: nobody could learn how they ended.
+@(private = "file")
+keepEndedChildren :: proc() -> posix.Errno {
+	action: posix.sigaction_t
+	if posix.sigaction(.SIGCHLD, nil, &action) != .OK {
+		return posix.errno()
+	}
+	ignored := rawptr(action.sa_handler) == rawptr(posix.SIG_IGN)
+	if !ignored && .NOCLDWAIT not_in action.sa_flags {
+		return .NONE
+	}
+	if ignored {
+		action.sa_handler = auto_cast posix.SIG_DFL
+	}
+	action.sa_flags -= {.NOCLDWAIT}
+	return posix.sigaction(.SIGCHLD, &action, nil) == .OK ? .NONE : posix.errno()
+}
+
 // Leaves the slot as it was when it fails.
 //
 // posix_spawn and not os.process_start, which copies the client's memory tables with fork: in
@@ -138,6 +162,7 @@ Process_start :: proc(
 ) -> (
 	err: posix.Errno,
 ) {
+	keepEndedChildren() or_return
 	// Without close-on-exec a program that another thread starts just now would keep the pipes
 	// open.
 	inputPipe, outputPipe: [2]linux.Fd
@@ -151,34 +176,23 @@ Process_start :: proc(
 	}
 	defer linux.close(outputPipe[1])
 
-	actions, attributes: SpawnStorage
-	posix_spawn_file_actions_init(&actions)
-	defer posix_spawn_file_actions_destroy(&actions)
-	posix_spawn_file_actions_adddup2(&actions, c.int(inputPipe[0]), 0)
-	posix_spawn_file_actions_adddup2(&actions, c.int(outputPipe[1]), 1)
-	posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
-	posix_spawn_file_actions_addclosefrom_np(&actions, 3)
-	posix_spawnattr_init(&attributes)
-	defer posix_spawnattr_destroy(&attributes)
-	// This thread blocks SIGPIPE, which would be inherited. A process group of its own keeps
-	// Ctrl-C and Ctrl-Z in the client's terminal away from it.
-	noSignals: posix.sigset_t
-	posix.sigemptyset(&noSignals)
-	posix_spawnattr_setsigmask(&attributes, &noSignals)
-	posix_spawnattr_setpgroup(&attributes, 0)
-	posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETPGROUP)
-
 	arguments := [3]cstring{picture.PROGRAM_NAME, picture.MODE_ARGUMENTS[job.mode], nil}
 	pid: posix.pid_t
 	started := time.tick_now()
-	err = posix.posix_spawn(
-		&pid,
-		path,
-		&actions,
-		&attributes,
-		raw_data(arguments[:]),
-		raw_data(environment.variables[:]),
-	)
+	actions, attributes: SpawnStorage
+	defer posix_spawn_file_actions_destroy(&actions)
+	defer posix_spawnattr_destroy(&attributes)
+	err = prepareSpawn(&actions, &attributes, inputPipe[0], outputPipe[1])
+	if err == .NONE {
+		err = posix.posix_spawn(
+			&pid,
+			path,
+			&actions,
+			&attributes,
+			raw_data(arguments[:]),
+			raw_data(environment.variables[:]),
+		)
+	}
 	if err != .NONE {
 		linux.close(inputPipe[1])
 		linux.close(outputPipe[0])
@@ -210,21 +224,87 @@ Process_start :: proc(
 	return .NONE
 }
 
+// What the new process has instead of the client's: its three files and no other, no blocked
+// signal (the decode thread blocks SIGPIPE, which would be inherited), and a process group of its
+// own, which keeps Ctrl-C and Ctrl-Z in the client's terminal away from it. Every step has to work:
+// without the first two it would read and write the client's own input and output.
+@(private = "file")
+prepareSpawn :: proc(
+	actions, attributes: ^SpawnStorage,
+	input, output: linux.Fd,
+) -> posix.Errno {
+	noSignals: posix.sigset_t
+	posix.sigemptyset(&noSignals)
+	// Both are initialised first, because destroying them follows whatever happens here.
+	for result in ([?]c.int {
+			posix_spawn_file_actions_init(actions),
+			posix_spawnattr_init(attributes),
+			posix_spawn_file_actions_adddup2(actions, c.int(input), 0),
+			posix_spawn_file_actions_adddup2(actions, c.int(output), 1),
+			posix_spawn_file_actions_addopen(actions, 2, "/dev/null", O_WRONLY, 0),
+			posix_spawn_file_actions_addclosefrom_np(actions, 3),
+			posix_spawnattr_setsigmask(attributes, &noSignals),
+			posix_spawnattr_setpgroup(attributes, 0),
+			posix_spawnattr_setflags(
+				attributes,
+				POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETPGROUP,
+			),
+		}) {
+		if result != 0 {
+			return posix.Errno(result)
+		}
+	}
+	return .NONE
+}
+
+@(private)
+Ending :: struct {
+	// False when it was no longer this process's child: see the top of this file.
+	collected: bool,
+	exitCode:  int,
+	signal:    linux.Signal, // what ended it, or 0 when it ended by itself
+}
+
 // Ends the process, whatever it is doing, and collects it. Never only the latter: a process
 // that waits on a full pipe does not end by itself. The pixels are the caller's to keep.
 @(private)
-Process_end :: proc(process: ^Process, measure: bool) -> (usage: Usage, exitCode: int) {
+Process_end :: proc(process: ^Process, measure: bool) -> (usage: Usage, ending: Ending) {
+	collect :: proc(
+		pid: linux.Pid,
+		options: linux.Wait_Options,
+		status: ^u32,
+		resources: ^linux.RUsage,
+	) -> (
+		collected: linux.Pid,
+		err: linux.Errno,
+	) {
+		for {
+			collected, err = linux.wait4(pid, status, options, resources)
+			if err != .EINTR {
+				return
+			}
+		}
+	}
 	if measure {
 		usage.duration = time.tick_since(process.started)
 		usage.memoryBytes, usage.pageTableBytes = processMemory(process.pid)
 	}
-	linux.kill(process.pid, .SIGKILL)
+	// It is only killed while it is known to be our child.
 	status: u32
 	resources: linux.RUsage
-	for {
-		if _, err := linux.wait4(process.pid, &status, {}, &resources); err != .EINTR {
-			break
-		}
+	collected, err := collect(process.pid, {.WNOHANG}, &status, &resources)
+	if err == .NONE && collected == 0 {
+		linux.kill(process.pid, .SIGKILL)
+		collected, err = collect(process.pid, {}, &status, &resources)
+	}
+	ending.collected = err == .NONE
+	if !ending.collected {
+		fmt.eprintln(
+			"[Error] The picture decoder's process",
+			process.pid,
+			"was collected by something else in HayChat:",
+			err,
+		)
 	}
 	linux.close(process.input)
 	linux.close(process.output)
@@ -233,9 +313,8 @@ Process_end :: proc(process: ^Process, measure: bool) -> (usage: Usage, exitCode
 	microseconds := resources.utime.microseconds + resources.stime.microseconds
 	usage.processor =
 		time.Duration(seconds) * time.Second + time.Duration(microseconds) * time.Microsecond
-	if status & 0x7f == 0 {
-		exitCode = int(status >> 8 & 0xff)
-	}
+	ending.signal = linux.Signal(status & 0x7f)
+	ending.exitCode = int(status >> 8 & 0xff)
 	return
 }
 
@@ -299,6 +378,9 @@ Process_step :: proc(process: ^Process) -> (event: Event, outcome: Outcome) {
 			process.reading = process.mode == .Play ? .Frame : .Pixels
 			allocatePixels(process)
 		case .Frame:
+			if !picture.Frame_isValid(process.frame) {
+				return .Ended, .Crashed
+			}
 			process.reading = .Pixels
 		case .Pixels:
 			if process.mode == .Play {

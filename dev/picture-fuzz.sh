@@ -20,6 +20,7 @@ repo_dir=$(cd -- "$(dirname -- "$0")/.." >/dev/null 2>&1 && pwd)
 seconds=${1:-600}
 first=${2:-$((RANDOM * 32768 * 32768 + RANDOM * 32768 + RANDOM))}
 batch=100000
+crashes_max=20 # then something is so wrong that more of them tell nothing new
 keep_dir=${3:-$PWD}
 work_dir=$(mktemp -d -t haychat-picture-fuzz.XXXXXX)
 trap 'rm -rf "$work_dir"' EXIT
@@ -31,20 +32,27 @@ export ASAN_OPTIONS=detect_leaks=0 # a decoder leaves its memory to the end of i
 
 worker() {
 	local kind=$1 case=$first batches=0 crashes=0 status number
-	while ((SECONDS < end)); do
+	while ((SECONDS < end && crashes < crashes_max)); do
 		status=0
 		timeout $((end - SECONDS + 1)) "$work_dir/picture-fuzz" "$kind" "$case" "$batch" \
 			"$work_dir/$kind.number" >"$work_dir/$kind.log" 2>&1 || status=$?
 		grep ' took ' "$work_dir/$kind.log" || true
+		batches=$((batches + 1))
 		if ((status != 0 && status != 124)); then
 			crashes=$((crashes + 1))
-			number=$(cat "$work_dir/$kind.number")
+			number=$(cat "$work_dir/$kind.number" || true)
+			if [[ -z $number ]]; then
+				cat "$work_dir/$kind.log" >&2
+				return 1 # it did not get as far as a picture
+			fi
 			"$work_dir/picture-fuzz" save "$kind" "$number" "$keep_dir/$kind-$number" || true
 			cp "$work_dir/$kind.log" "$keep_dir/$kind-$number.log"
 			echo "$kind: case $number crashed, see $keep_dir/$kind-$number.log"
+			# The rest of the batch has not been tried.
+			case=$((number + 1))
+		else
+			case=$((case + batch))
 		fi
-		case=$((case + batch))
-		batches=$((batches + 1))
 	done
 	echo "$kind: $batches batches of up to $batch cases, $crashes crashes"
 	((crashes == 0))

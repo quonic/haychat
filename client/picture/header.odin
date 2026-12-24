@@ -109,7 +109,7 @@ readPNGHeader :: proc(reader: ^Reader, header: ^Header) -> (ok: bool) {
 		switch string(chunk.kind[:]) {
 		case "eXIf":
 			Header_takeTurn(header, reader, chunk.dataStart, chunk.length)
-		case "IEND":
+		case "IDAT", "IEND":
 			return true
 		}
 	}

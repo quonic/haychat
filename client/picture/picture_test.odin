@@ -975,8 +975,9 @@ testEveryClientReadsTheSameTurn :: proc(t: ^testing.T) {
 			{"a PNG", png(nil, nil), 1},
 			{"a PNG with 6", png(exif(6), nil), 6},
 			{"a LONG entry in a PNG", png(exif(6, type = 4), nil), 1},
-			{"eXIf behind the pixels", png(nil, exif(7)), 7},
-			{"1 before and 7 behind them", png(exif(1), exif(7)), 7},
+			{"eXIf behind the pixels", png(nil, exif(7)), 1},
+			{"1 before and 7 behind them", png(exif(1), exif(7)), 1},
+			{"1, then 5 in a PNG", png(join(exif(1), exif(5), exif(3)), nil), 5},
 			{"3 before and 7 behind them", png(exif(3), exif(7)), 3},
 			{"eXIf behind the PNG", join(png(nil, nil), exif(7)), 1},
 			{"a WebP", webpWith(extended, still), 1},
@@ -1004,7 +1005,7 @@ testEveryClientReadsTheSameTurn :: proc(t: ^testing.T) {
 		}
 	}
 	// What follows damage does not count, and does not make the picture unreadable.
-	damaged := png(join({0xFF, 0xFF, 0xFF, 0xFF}, text("tEXt")), exif(7))
+	damaged := png(join({0xFF, 0xFF, 0xFF, 0xFF}, text("tEXt"), exif(7)), nil)
 	header, ok := readHeader(damaged)
 	assert(ok && header.orientation == 1, fmt.tprintf("expected no turn, got %v", header))
 	for fixture in fixtures() {

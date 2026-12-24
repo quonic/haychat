@@ -29,7 +29,7 @@ Kind :: enum {
 	JPEG,
 	GIF,
 	WebP,
-	Header, // only the size, of any format
+	Header, // only the size, of any format, before and after its details are removed
 }
 
 @(private, rodata)
@@ -45,7 +45,10 @@ KIND_NAMES := [Kind]string {
 SLOW :: 2 * time.Second
 
 @(private)
-TEST_FILES := #load_directory("../../../picture-decoder/testdata")
+TEST_FILES := [?][]runtime.Load_Directory_File {
+	#load_directory("../../../picture-decoder/testdata"),
+	#load_directory("../../../client/picture/testdata"),
+}
 
 @(private)
 USAGE ::
@@ -66,10 +69,12 @@ main :: proc() {
 	}
 
 	pictures: [dynamic][]u8
-	for file in TEST_FILES {
-		format := picture.formatOf(file.data)
-		if format != .None && (kind == .Header || KIND_NAMES[kind] == formatName(format)) {
-			append(&pictures, file.data)
+	for folder in TEST_FILES {
+		for file in folder {
+			format := picture.formatOf(file.data)
+			if format != .None && (kind == .Header || KIND_NAMES[kind] == formatName(format)) {
+				append(&pictures, file.data)
+			}
 		}
 	}
 	if saves {
@@ -155,6 +160,7 @@ formatName :: proc(format: picture.Format) -> string {
 tryCase :: proc(kind: Kind, webp: ^decoder.WebP, file: []u8) -> (shown: bool) {
 	header, headerOK := picture.readHeader(file)
 	if kind == .Header {
+		expectSameWhenCleaned(file, header, headerOK)
 		return headerOK
 	}
 	decoded := decoder.decodeFile(webp, file, 64, 64)
@@ -170,6 +176,30 @@ tryCase :: proc(kind: Kind, webp: ^decoder.WebP, file: []u8) -> (shown: bool) {
 		}
 	}
 	return decoded.result == .Shown
+}
+
+// The sender's client removes a photo's details and the reader's shows what is left (#287), so
+// both have to find the same size and turn.
+@(private)
+expectSameWhenCleaned :: proc(file: []u8, header: picture.Header, headerOK: bool) {
+	file := file
+	source := picture.sourceFromBytes(&file)
+	plan, err := picture.planClean(source)
+	if err != .None {
+		return // sent as it is, or not at all
+	}
+	cleaned := make([]u8, int(plan.size))
+	assert(picture.CleanPlan_read(plan, source, cleaned, 0), "the cleaned picture has no end")
+	after, afterOK := picture.readHeader(cleaned)
+	after.webPFirstFrame = header.webPFirstFrame // its place in the file may change
+	fmt.assertf(
+		afterOK == headerOK && (!headerOK || after == header),
+		"%v (%v) became %v (%v) without its details",
+		header,
+		headerOK,
+		after,
+		afterOK,
+	)
 }
 
 // One test picture with one to eight changes, by the number alone.

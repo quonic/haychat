@@ -9,15 +9,15 @@ package picture
 // The first EXIF block that asks for a turn (an orientation from 2 to 8) counts. Blocks are looked
 // for
 //   - in JPEG before the first scan;
-//   - in PNG anywhere up to IEND, so also after the pixels, where the format allows eXIf as well;
+//   - in PNG before the pixels (IDAT): the third edition of the format allows eXIf only there;
 //   - in WebP anywhere in a file that begins with VP8X, so also at its end, which is the usual
 //     place. The flag in VP8X that announces the block does not matter;
 //   - never in GIF, which has none.
 // What comes after the first part that is not built as the format says does not count.
 //
 // header.odin follows it, and planClean keeps just that block, so a picture is turned the same way
-// before and after it was cleaned. (In a JPEG without one before the first scan planClean keeps a
-// later one, which then does not count either.)
+// before and after it was cleaned. (Without one in the right place planClean keeps a later one from
+// a JPEG or PNG, for programs that look there. HayChat does not, before or after.)
 
 @(private)
 EXIF_TAG_ORIENTATION :: 0x0112

@@ -115,10 +115,13 @@ Frame :: struct #packed {
 }
 #assert(size_of(Frame) == 2)
 
-// What a decoder that locked itself down reached all the same.
+// What the filter did not refuse to a decoder that locked itself down. Only the filter's own error
+// counts as refused: any other one says that the kernel looked at the call.
 Escape :: enum u8 {
-	OpenedFile   = 0,
-	OpenedSocket = 1,
+	OpenFile         = 0,
+	OpenSocket       = 1,
+	WriteToError     = 2,
+	ExecutableMemory = 3,
 }
 Escapes :: distinct bit_set[Escape;u8]
 

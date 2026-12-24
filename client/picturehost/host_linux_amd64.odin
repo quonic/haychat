@@ -19,6 +19,11 @@ SLOTS :: SHOW_SLOTS + PLAY_SLOTS
 @(private = "file")
 LATE :: 1 * time.Second
 
+// A check that is not done in time gets a second chance: a computer that was starved for a moment
+// should not go without pictures until the client starts again.
+@(private = "file")
+CHECK_STARTS_MAX :: 2
+
 Platform :: struct {
 	wakeFile: linux.Fd, // an eventfd; 0 before the thread starts
 }
@@ -55,6 +60,7 @@ Decoding :: struct {
 	path:        cstring,
 	environment: Environment,
 	slots:       [SLOTS]Process,
+	checkStarts: int, // of the check that is running, 0 when none is
 }
 
 @(private)
@@ -92,7 +98,7 @@ decodeThread :: proc(data: rawptr) {
 	for &process in decoding.slots {
 		if process.pid > 0 {
 			delete(process.pixels)
-			_, _ = Process_end(&process, false)
+			Process_end(&process, false)
 		}
 	}
 }
@@ -209,17 +215,23 @@ freeSlot :: proc(decoding: ^Decoding) -> ^Process {
 
 @(private = "file")
 startCheck :: proc(decoding: ^Decoding) {
-	host := decoding.host
+	decoding.checkStarts += 1
 	err := Process_start(
 		freeSlot(decoding),
 		decoding.path,
 		&decoding.environment,
 		{job = {mode = .Check}},
-		DEADLINE,
+		decoding.host.checkDeadline,
 	)
 	if err != .NONE {
-		setStatus(host, isMissing(err) ? .DecoderMissing : .CheckFailed, 0)
+		endCheck(decoding, isMissing(err) ? .DecoderMissing : .CheckFailed)
 	}
+}
+
+@(private = "file")
+endCheck :: proc(decoding: ^Decoding, status: Status, webPVersion: u32 = 0) {
+	decoding.checkStarts = 0
+	setStatus(decoding.host, status, webPVersion)
 }
 
 @(private = "file")
@@ -333,9 +345,15 @@ stepProcess :: proc(decoding: ^Decoding, process: ^Process, now: time.Tick) {
 		Decoding_push(decoding, result)
 	case .Ended:
 		if process.mode == .Check {
-			_, exitCode := Process_end(process, false)
-			notLocked := exitCode == picture.EXIT_NOT_LOCKED_DOWN
-			setStatus(host, notLocked ? .NotLockedDown : .CheckFailed, 0)
+			_, ending := Process_end(process, false)
+			switch {
+			case outcome == .TimedOut && decoding.checkStarts < CHECK_STARTS_MAX:
+				startCheck(decoding)
+			case ending.exitCode == picture.EXIT_NOT_LOCKED_DOWN:
+				endCheck(decoding, .NotLockedDown)
+			case:
+				endCheck(decoding, .CheckFailed)
+			}
 			return
 		}
 		result := resultOf(process, outcome)
@@ -346,13 +364,19 @@ stepProcess :: proc(decoding: ^Decoding, process: ^Process, now: time.Tick) {
 		Decoding_push(decoding, result)
 	case .Checked:
 		answer := process.checkAnswer
-		_, _ = Process_end(process, false)
-		setStatus(host, statusFromCheck(answer), u32(answer.webpVersion))
+		Process_end(process, false)
+		endCheck(decoding, statusFromCheck(answer), u32(answer.webpVersion))
 	case .OtherVersion:
-		result := resultOf(process, .Unavailable)
-		_, _ = Process_end(process, false)
-		setStatus(host, .OtherVersion, 0)
+		// HayChat was updated while it runs, or a picture took its decoder over and says so to turn
+		// pictures off. Only the check is believed, which has seen no picture. Until it is done no
+		// other picture starts.
+		result := resultOf(process, .Crashed)
+		result.usage, _ = Process_end(process, host.config.measure)
 		Decoding_push(decoding, result)
+		if decoding.checkStarts == 0 {
+			setStatus(host, .Checking, 0)
+			startCheck(decoding)
+		}
 	}
 }
 
