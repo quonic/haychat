@@ -14,7 +14,6 @@ APPEARANCE_KEY :: "reduced-motion"
 GNOME_INTERFACE :: "org.gnome.desktop.interface"
 GNOME_INTERFACE_KEY :: "enable-animations"
 
-ANSWER_DEADLINE :: 20 * time.Second
 ANSWER_WAIT_MS :: 100
 
 Portal :: struct {
@@ -84,13 +83,14 @@ Portal_read :: proc(portal: ^Portal, namespace, key: string) -> (value: u32, ok:
 	writer := dbusload.dbusWriter(dbus, call)
 	dbusload.DBusWriter_string(&writer, namespace)
 	dbusload.DBusWriter_string(&writer, key)
-	if !writer.ok || !dbus.connection_send(portal.connection, call, nil) {
+	serial: u32
+	if !writer.ok || !dbus.connection_send(portal.connection, call, &serial) {
 		return
 	}
 	dbus.connection_flush(portal.connection)
 	asked := time.tick_now()
 	for !sync.atomic_load(&portal.reader.stopping) {
-		if time.tick_since(asked) >= ANSWER_DEADLINE {
+		if time.tick_since(asked) >= portal.reader.patience.answer {
 			return
 		}
 		if !dbus.connection_read_write(portal.connection, ANSWER_WAIT_MS) {
@@ -102,7 +102,10 @@ Portal_read :: proc(portal: ^Portal, namespace, key: string) -> (value: u32, ok:
 				break
 			}
 			defer dbus.message_unref(message)
-			// One call at a time, so an answer is the answer to this one.
+			// The call before this one may have waited too long, and be answered now.
+			if dbus.message_get_reply_serial(message) != serial {
+				continue
+			}
 			switch dbus.message_get_type(message) {
 			case dbusload.DBUS_MESSAGE_TYPE_ERROR:
 				return

@@ -565,11 +565,12 @@ cards for now.
   - **To let none play by itself,** turn off **Settings → General → Play GIFs**. If your desktop is
     set to reduce motion, it is off until you turn it on: on Linux that is "Reduce motion" or
     "Animations" in the desktop's accessibility settings, on Windows "Animation effects". HayChat
-    looks when it starts.
+    looks when it starts, and no GIF plays by itself until it knows. What you choose here stays,
+    whatever the desktop is set to later.
   - **Flashing pictures** can cause seizures. A GIF that would flash more than three times within a
     second, on a part of the screen large enough to matter, stops before the fourth flash and then
-    says **Play flashing GIF**. This finds large flashes, not fine patterns, and it is no medical
-    guarantee: if flashing can harm you, turn **Play GIFs** off.
+    says **Play flashing GIF**. This does not find every kind of flashing, fine patterns above all,
+    and it is no medical guarantee: if flashing can harm you, turn **Play GIFs** off.
   - GIFs that take much work play slower, so that HayChat and your computer do not. One over 4
     megapixels shows its first picture, and so does every WebP that would move.
 - **When there is no picture.** Its place says why, and **Save…** still works:

@@ -141,8 +141,9 @@ State_updatePicturesInView :: proc(
 		return 0
 	}
 	wait := State_picturesWait(state, now)
-	if kept := State_picturesKeptWait(state, now); kept >= 0 && (wait < 0 || kept < wait) {
-		wait = kept
+	players := State_picturesPlayersWait(state, now)
+	if players >= 0 && (wait < 0 || players < wait) {
+		wait = players
 	}
 	return wait
 }

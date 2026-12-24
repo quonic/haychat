@@ -3,11 +3,13 @@
 package motion
 
 import "../dbusload"
+import "base:runtime"
 import "core:fmt"
 import "core:log"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:sys/linux"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -22,7 +24,11 @@ TEST_WAIT :: 5 * time.Second
 MockSettings :: struct {
 	reducedMotion: Maybe(u32),
 	animations:    Maybe(bool),
-	silent:        bool, // never answers
+	noPortal:      bool, // nobody has its name
+	// Atomic: keeps a call until this is false. It keeps one.
+	silent:        bool,
+	// Answers the first call only when the second one comes, and before that.
+	late:          bool,
 }
 
 @(private = "file")
@@ -36,6 +42,7 @@ MockBus :: struct {
 	worker:     ^thread.Thread,
 	stopping:   bool,
 	calls:      int,
+	held:       ^dbusload.DBusMessage,
 }
 
 @(private = "file")
@@ -52,6 +59,9 @@ mockConnect :: proc(bus: ^MockBus) -> bool {
 			if dbus.bus_register(connection, &error) {
 				bus.connection = connection
 				dbus.connection_set_exit_on_disconnect(connection, false)
+				if bus.settings.noPortal {
+					return true
+				}
 				flag := u32(dbusload.DBUS_NAME_FLAG_DO_NOT_QUEUE)
 				_ = dbus.bus_request_name(connection, PORTAL_NAME, flag, &error)
 				return !dbus.error_is_set(&error)
@@ -99,6 +109,9 @@ mockStop :: proc(bus: ^MockBus) {
 		thread.join(bus.worker)
 		thread.destroy(bus.worker)
 	}
+	if bus.held != nil {
+		bus.dbus.message_unref(bus.held)
+	}
 	if bus.connection != nil {
 		bus.dbus.connection_close(bus.connection)
 		bus.dbus.connection_unref(bus.connection)
@@ -121,6 +134,9 @@ mockRun :: proc(data: rawptr) {
 	dbus := &bus.dbus
 	for !sync.atomic_load(&bus.stopping) {
 		_ = dbus.connection_read_write(bus.connection, 20)
+		if bus.held != nil && !bus.settings.late && !sync.atomic_load(&bus.settings.silent) {
+			mockAnswerHeld(bus)
+		}
 		for {
 			call := dbus.connection_pop_message(bus.connection)
 			if call == nil {
@@ -136,13 +152,26 @@ mockRun :: proc(data: rawptr) {
 			) {
 				continue
 			}
-			sync.atomic_add(&bus.calls, 1)
-			if bus.settings.silent {
+			before := sync.atomic_add(&bus.calls, 1)
+			if sync.atomic_load(&bus.settings.silent) || bus.settings.late && before == 0 {
+				if bus.held == nil {
+					bus.held = dbus.message_ref(call)
+				}
 				continue
+			}
+			if bus.held != nil {
+				mockAnswerHeld(bus)
 			}
 			mockAnswer(bus, call)
 		}
 	}
+}
+
+@(private = "file")
+mockAnswerHeld :: proc(bus: ^MockBus) {
+	mockAnswer(bus, bus.held)
+	bus.dbus.message_unref(bus.held)
+	bus.held = nil
 }
 
 @(private = "file")
@@ -182,7 +211,15 @@ mockAnswer :: proc(bus: ^MockBus, call: ^dbusload.DBusMessage) {
 
 // What a reader makes of a desktop with these settings, and how often it asked.
 @(private = "file")
-readFrom :: proc(t: ^testing.T, settings: MockSettings) -> (reduced: bool, calls: int, ok: bool) {
+readFrom :: proc(
+	t: ^testing.T,
+	settings: MockSettings,
+	patience := PATIENCE,
+) -> (
+	reduced: bool,
+	calls: int,
+	ok: bool,
+) {
 	bus := MockBus {
 		settings = settings,
 	}
@@ -197,16 +234,17 @@ readFrom :: proc(t: ^testing.T, settings: MockSettings) -> (reduced: bool, calls
 		},
 		&woken,
 		bus.address,
+		patience,
 	)
 	defer stop(reader)
 	began := time.tick_now()
 	for !sync.atomic_load(&woken) && time.tick_since(began) < TEST_WAIT {
 		time.sleep(2 * time.Millisecond)
 	}
-	done: bool
-	reduced, done = result(reader)
-	testing.expect(t, done, "the desktop has answered")
-	return reduced, sync.atomic_load(&bus.calls), done
+	ok = sync.atomic_load(&woken)
+	testing.expect(t, ok, "the desktop has answered")
+	reduced, _ = result(reader)
+	return reduced, sync.atomic_load(&bus.calls), ok
 }
 
 @(test)
@@ -224,6 +262,8 @@ testReadsTheDesktopsReducedMotion :: proc(t: ^testing.T) {
 			{{animations = false}, true, 2},
 			{{animations = true}, false, 2},
 			{{}, false, 2},
+			// Known at once: the bus says that nobody is there.
+			{{noPortal = true}, false, 0},
 		}) {
 		reduced, calls, ok := readFrom(t, test.settings)
 		if !ok {
@@ -232,6 +272,85 @@ testReadsTheDesktopsReducedMotion :: proc(t: ^testing.T) {
 		testing.expect_value(t, reduced, test.reduced)
 		testing.expect_value(t, calls, test.calls)
 	}
+}
+
+// The answer to the first question comes after the reader has given up on it, and asked the second.
+@(test)
+testALateAnswerIsNotTheNextOne :: proc(t: ^testing.T) {
+	patience := PATIENCE
+	patience.answer = 300 * time.Millisecond
+	settings := MockSettings {
+		reducedMotion = 0,
+		animations    = true,
+		late          = true,
+	}
+	reduced, calls, ok := readFrom(t, settings, patience)
+	if ok {
+		testing.expect_value(t, calls, 2)
+		testing.expect(t, !reduced, "expected the second answer")
+	}
+}
+
+// A desktop that takes long counts as one that says nothing, until it answers after all.
+@(test)
+testADesktopThatTakesLong :: proc(t: ^testing.T) {
+	bus := MockBus {
+		settings = {reducedMotion = 1, silent = true},
+	}
+	defer mockStop(&bus)
+	if !mockStart(t, &bus) {
+		return
+	}
+	patience := PATIENCE
+	patience.settle = 300 * time.Millisecond
+	began := time.tick_now()
+	reader := start(nil, nil, bus.address, patience)
+	defer stop(reader)
+	wait :: proc(reader: ^Reader, wanted: [2]bool) -> bool {
+		for began := time.tick_now(); time.tick_since(began) < TEST_WAIT; {
+			reduced, settled := result(reader)
+			if wanted == {reduced, settled} {
+				return true
+			}
+			time.sleep(time.Millisecond)
+		}
+		return false
+	}
+	testing.expect(t, wait(reader, {false, true}), "expected it settled without an answer")
+	testing.expect(t, time.tick_since(began) >= patience.settle, "expected it to wait first")
+	sync.atomic_store(&bus.settings.silent, false)
+	testing.expect(t, wait(reader, {true, true}), "expected the late answer")
+}
+
+// Something listens there and never says a word, and libdbus waits for it. The program does not.
+@(test)
+testAReaderLeavesAStuckBusBehind :: proc(t: ^testing.T) {
+	path := fmt.tprintf("/tmp/haychat-motion-test-%d-stuck.bus", os.get_pid())
+	address := linux.Sock_Addr_Un {
+		sun_family = .UNIX,
+	}
+	copy(address.sun_path[:], path)
+	listener, err := linux.socket(.UNIX, .STREAM, {.CLOEXEC}, {})
+	testing.expect_value(t, err, linux.Errno.NONE)
+	defer linux.close(listener)
+	testing.expect_value(t, linux.bind(listener, &address), linux.Errno.NONE)
+	defer os.remove(path)
+	testing.expect_value(t, linux.listen(listener, 1), linux.Errno.NONE)
+
+	patience := PATIENCE
+	patience.stop = 100 * time.Millisecond
+	reader: ^Reader
+	{
+		// They outlive the test.
+		context.allocator = runtime.heap_allocator()
+		reader = start(nil, nil, fmt.aprintf("unix:path=%s", path), patience)
+	}
+	waiting := [1]linux.Poll_Fd{{fd = listener, events = {.IN}}}
+	count, _ := linux.poll(waiting[:], i32(time.duration_milliseconds(TEST_WAIT)))
+	testing.expect_value(t, count, 1)
+	stopped := time.tick_now()
+	stop(reader)
+	testing.expect(t, time.tick_since(stopped) < TEST_WAIT / 2, "it stops without the bus")
 }
 
 // Closing the client does not wait for a desktop that does not answer.
@@ -249,8 +368,7 @@ testAReaderStopsWithoutAnAnswer :: proc(t: ^testing.T) {
 	for sync.atomic_load(&bus.calls) == 0 && time.tick_since(began) < TEST_WAIT {
 		time.sleep(2 * time.Millisecond)
 	}
-	_, done := result(reader)
-	testing.expect(t, !done, "nothing was answered")
+	testing.expect(t, !sync.atomic_load(&reader.done), "nothing was answered")
 	stopped := time.tick_now()
 	stop(reader)
 	testing.expect(t, time.tick_since(stopped) < TEST_WAIT / 2, "it stops at once")
@@ -260,11 +378,15 @@ testAReaderStopsWithoutAnAnswer :: proc(t: ^testing.T) {
 testAReaderWithoutABus :: proc(t: ^testing.T) {
 	reader := start(nil, nil, "unix:path=/nonexistent/haychat.bus")
 	defer stop(reader)
-	began := time.tick_now()
-	reduced, done := result(reader)
-	for !done && time.tick_since(began) < TEST_WAIT {
+	for began := time.tick_now(); time.tick_since(began) < TEST_WAIT; {
+		if sync.atomic_load(&reader.done) {
+			break
+		}
 		time.sleep(2 * time.Millisecond)
-		reduced, done = result(reader)
 	}
-	testing.expect(t, done && !reduced, "a desktop that does not say shows movement")
+	testing.expect(t, sync.atomic_load(&reader.done), "expected it to give up at once")
+	reduced, settled := result(reader)
+	testing.expect(t, settled && !reduced, "a desktop that does not say shows movement")
+	reduced, settled = result(nil)
+	testing.expect(t, settled && !reduced, "nobody asks without a reader")
 }

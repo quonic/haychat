@@ -936,7 +936,7 @@ testPictureConfigKeysRoundTrip :: proc(t: ^testing.T) {
 	defer delete(keys[1])
 	Server_setPins(server, keys[0], "")
 	Config_setPictureAutoLoad(&config, false)
-	Config_setPicturesPlay(&config, false, motionReduced = false)
+	config.picture_play_animations = false
 	testing.expect(t, Server_setPictureRoom(server, 3, true), "expected room 3 chosen")
 	testing.expect(t, !Server_setPictureRoom(server, 3, true), "expected nothing new")
 	testing.expect(t, Server_setPictureRoom(server, 4, true), "expected room 4 chosen")
@@ -2325,14 +2325,14 @@ testPictureChoicesAreSaved :: proc(t: ^testing.T) {
 	State_setPicturesLoadHere(&state, 1, .Room, 3, true)
 	State_setPictureAutoLoad(&state, false)
 	expectSaved(2, `"picture_auto_load":false`)
-	State_setPicturesPlay(&state, true) // as it is
-	expectSaved(2, "")
-	state.pictures.motionReduced = true
+	// Also what the desktop says anyway.
 	State_setPicturesPlay(&state, true)
 	expectSaved(3, `"picture_play_animations":true`)
+	State_setPicturesPlay(&state, true)
+	expectSaved(3, "")
+	state.pictures.motionReduced = true
 	State_setPicturesPlay(&state, false)
-	expectSaved(4, "")
-	testing.expect_value(t, state.config.picture_play_animations, nil)
+	expectSaved(4, `"picture_play_animations":false`)
 	for id in 52 ..= 53 {
 		// One key for both, so that the file is easy to compare.
 		store := &State_e2eeServer(&state, 1).store

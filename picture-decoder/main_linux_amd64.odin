@@ -16,7 +16,6 @@ EXIT_USAGE :: 2
 EXIT_NO_REQUEST :: 4
 EXIT_NO_CLIENT :: 5
 // Of 19: the kernel gives such a process about a tenth of what an ordinary one gets beside it.
-@(private = "file")
 PLAY_NICE :: 10
 
 main :: proc() {

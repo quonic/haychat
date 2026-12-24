@@ -130,6 +130,7 @@ DBusSymbols :: struct {
 	message_ref:                        proc "c" (message: ^DBusMessage) -> ^DBusMessage,
 	message_unref:                      proc "c" (message: ^DBusMessage),
 	message_get_type:                   proc "c" (message: ^DBusMessage) -> c.int,
+	message_get_reply_serial:           proc "c" (message: ^DBusMessage) -> u32,
 	message_get_path:                   proc "c" (message: ^DBusMessage) -> cstring,
 	message_get_interface:              proc "c" (message: ^DBusMessage) -> cstring,
 	message_get_member:                 proc "c" (message: ^DBusMessage) -> cstring,

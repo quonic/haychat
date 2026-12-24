@@ -407,9 +407,8 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_pollTransfers(&state) {
 			redraw = true
 		}
-		if reduced, known := motion.result(motionReader);
-		   known && reduced != state.pictures.motionReduced {
-			state.pictures.motionReduced = reduced
+		if reduced, settled := motion.result(motionReader);
+		   State_desktopMotion(&state, reduced, !settled) {
 			redraw = true
 		}
 		if State_pollPictures(&state, time.tick_now()) {

@@ -1,6 +1,7 @@
 package client
 
 import "core:fmt"
+import "core:math"
 import "core:slice"
 import "core:testing"
 import "core:time"
@@ -46,13 +47,14 @@ PlayTest_init :: proc(test: ^PlayTest, messageIDs: []int, width: u16 = 460, heig
 	}
 }
 
-// What the transcript drew: these messages half in view, the lowest first.
+// What the transcript drew: these messages half in view, the lowest first, and for long enough.
 @(private = "file")
 playTestView :: proc(test: ^PlayTest, messageIDs: []int) {
-	pictures := &test.state.pictures
-	clear(&pictures.halfInView)
-	for messageID in messageIDs {
-		append(&pictures.halfInView, picturesTestRef(messageID))
+	playTestScroll(test, messageIDs)
+	for &load in test.state.pictures.loads {
+		if load.seenSince != nil {
+			load.seenSince = time.tick_add(test.now, -PICTURE_IN_VIEW_TIME)
+		}
 	}
 	State_updatePlayingPictures(&test.state, test.active, test.now)
 	// The host says so about what was cancelled before its first picture.
@@ -63,6 +65,17 @@ playTestView :: proc(test: ^PlayTest, messageIDs: []int) {
 				break
 			}
 		}
+	}
+	State_updatePlayingPictures(&test.state, test.active, test.now)
+}
+
+// The same for the first frame that drew them.
+@(private = "file")
+playTestScroll :: proc(test: ^PlayTest, messageIDs: []int) {
+	pictures := &test.state.pictures
+	clear(&pictures.halfInView)
+	for messageID in messageIDs {
+		append(&pictures.halfInView, picturesTestRef(messageID))
 	}
 	State_updatePlayingPictures(&test.state, test.active, test.now)
 }
@@ -231,7 +244,7 @@ testAGIFPlaysWhileItIsWatched :: proc(t: ^testing.T) {
 		testing.expect(t, !playTestDraw(&test) && !playTestDraw(&test, drawing = true))
 		testing.expect_value(t, len(test.asked), asked)
 		testing.expect_value(t, test.updates, updates)
-		left := State_picturesKeptWait(&test.state, test.now)
+		left := State_picturesPlayersWait(&test.state, test.now)
 		testing.expect_value(t, left, PICTURE_PLAY_KEPT / 2)
 	}
 	testing.expect_value(t, len(test.cancelled), 0)
@@ -240,7 +253,7 @@ testAGIFPlaysWhileItIsWatched :: proc(t: ^testing.T) {
 	State_updatePlayingPictures(&test.state, true, test.now)
 	testing.expect_value(t, len(test.cancelled), 1)
 	testing.expect(t, playTestLoad(&test, 1).player == nil)
-	testing.expect_value(t, State_picturesKeptWait(&test.state, test.now), -1)
+	testing.expect_value(t, State_picturesPlayersWait(&test.state, test.now), -1)
 	testing.expect_value(t, showTestRow(&test.show, 1).surface.handle, still)
 
 	State_setPicturesPlay(&test.state, true)
@@ -320,6 +333,60 @@ testFourGIFsPlayAtOnce :: proc(t: ^testing.T) {
 	testing.expect_value(t, running, PICTURES_PLAYING_MAX)
 }
 
+// Scrolling through many GIFs starts no decoder for those that pass, and ends none that waits.
+@(test)
+testGIFsThatPassStartNothing :: proc(t: ^testing.T) {
+	test: PlayTest
+	PlayTest_init(&test, {1, 2, 3, 4, 5, 6})
+	defer ShowTest_destroy(&test.show)
+	playTestView(&test, {1})
+	playTestExpectPlaying(&test, {1})
+	for turn in 0 ..< 3 {
+		for messageID in 2 ..= 6 {
+			// Two frames for each.
+			for _ in 0 ..< 2 {
+				playTestScroll(&test, {messageID})
+				test.now = time.tick_add(test.now, PICTURE_IN_VIEW_TIME / 2 - 1)
+				playTestExpectPlaying(&test, {})
+				left := State_picturesPlayersWait(&test.state, test.now)
+				testing.expectf(t, left > 0 && left <= PICTURE_IN_VIEW_TIME, "%v", left)
+			}
+		}
+		testing.expect_value(t, len(test.jobs), 1)
+		testing.expectf(t, playTestLoad(&test, 1).player != nil, "turn %d: it waits", turn)
+	}
+	// The last one stays.
+	playTestScroll(&test, {6})
+	test.now = time.tick_add(test.now, 2)
+	playTestScroll(&test, {6})
+	playTestExpectPlaying(&test, {6})
+	testing.expect(t, State_picturesPlayersWait(&test.state, test.now) > PICTURE_IN_VIEW_TIME)
+}
+
+// When three pictures of one sender have crashed the decoder, their GIFs wait for a click as well.
+@(test)
+testGIFsOfAStruckSenderWait :: proc(t: ^testing.T) {
+	OTHERS :: 5
+	test: PlayTest
+	PlayTest_init(&test, {1, 2, 3, 4, OTHERS})
+	defer ShowTest_destroy(&test.show)
+	picturesTestEntry(&test.state, OTHERS).senderId = SENDER + 1
+	for messageID in 1 ..= PICTURE_STRIKES_MAX {
+		playTestView(&test, {4})
+		playTestExpectPlaying(&test, {4})
+		playTestView(&test, {messageID})
+		playTestExpectPlaying(&test, {messageID})
+		id := playTestLoad(&test, messageID).player.id
+		_ = playTestAnswer(&test, {id = id, outcome = .Crashed})
+	}
+	playTestView(&test, {4, OTHERS})
+	playTestExpectPlaying(&test, {OTHERS})
+	playTestExpectMotion(&test, 4, .Stands)
+	State_togglePicture(&test.state, picturesTestRef(4))
+	playTestView(&test, {4, OTHERS})
+	playTestExpectPlaying(&test, {4, OTHERS})
+}
+
 // The setting is about GIFs that nobody clicked. Until it is set, the desktop's counts.
 @(test)
 testWhetherGIFsPlay :: proc(t: ^testing.T) {
@@ -341,15 +408,42 @@ testWhetherGIFsPlay :: proc(t: ^testing.T) {
 	playTestExpectPlaying(&test, {2})
 	playTestExpectMotion(&test, 1, .Stands)
 
+	// What the user chose stays, whatever the desktop says, and before it has said it.
 	for reduced in ([]bool{false, true}) {
-		for play in ([]bool{false, true}) {
-			Config_setPicturesPlay(&state.config, play, reduced)
-			stored, isStored := state.config.picture_play_animations.?
-			testing.expect_value(t, Config_picturesPlay(state.config, reduced), play)
-			testing.expect_value(t, isStored, play == reduced)
-			testing.expect(t, !isStored || stored == play)
+		for awaited in ([]bool{false, true}) {
+			_ = State_desktopMotion(state, reduced, awaited)
+			for play in ([]Maybe(bool){nil, false, true}) {
+				state.config.picture_play_animations = play
+				expected := play.? or_else !reduced && !awaited
+				testing.expect_value(t, State_picturesPlay(state), expected)
+			}
 		}
 	}
+	for play in ([]bool{false, true}) {
+		State_setPicturesPlay(state, play)
+		testing.expect_value(t, state.config.picture_play_animations, play)
+	}
+}
+
+// No GIF moves by itself until the desktop has said whether it wants less motion, or has taken too
+// long to say it. When it says it after that, they stop.
+@(test)
+testGIFsWaitForTheDesktop :: proc(t: ^testing.T) {
+	test: PlayTest
+	PlayTest_init(&test, {1})
+	defer ShowTest_destroy(&test.show)
+	state := &test.state
+	testing.expect(t, State_desktopMotion(state, reduced = false, awaited = true))
+	playTestView(&test, {1})
+	playTestExpectPlaying(&test, {})
+	playTestExpectMotion(&test, 1, .Stands)
+	testing.expect(t, State_desktopMotion(state, reduced = false, awaited = false))
+	testing.expect(t, !State_desktopMotion(state, reduced = false, awaited = false))
+	playTestView(&test, {1})
+	playTestExpectPlaying(&test, {1})
+	testing.expect(t, State_desktopMotion(state, reduced = true, awaited = false))
+	playTestView(&test, {1})
+	playTestExpectPlaying(&test, {})
 }
 
 // A GIF's menu does what a click on it does, so that the keyboard can.
@@ -717,6 +811,21 @@ testFlashesInAPicture :: proc(t: ^testing.T) {
 	W :: 320
 	H :: 240
 	RED :: [4]u8{255, 0, 0, 255}
+	BLACK :: [4]u8{0, 0, 0, 255}
+	WHITE :: [4]u8{255, 255, 255, 255}
+	// Lines of text, or what looks like it from a cell's distance: a quarter of 13 rows in 19.
+	text :: proc(x, y: int) -> [4]u8 {
+		LINE :: 19
+		letter := (x / 3 * 7919 + y / LINE * 104729) >> 3
+		return y % LINE < 13 && letter & 3 == 1 ? BLACK : WHITE
+	}
+	noise :: proc(step, x, y: int) -> [4]u8 {
+		number := u32(step * W * H + y * W + x)
+		for shift in ([?]u32{16, 13, 16}) {
+			number = (number ~ number >> shift) * 0x85ebca6b
+		}
+		return number >> 31 == 1 ? WHITE : BLACK
+	}
 	Case :: struct {
 		name:  string,
 		paint: proc(step, x, y: int) -> [4]u8,
@@ -784,8 +893,61 @@ testFlashesInAPicture :: proc(t: ^testing.T) {
 				},
 				0,
 			},
+			{
+				// The sender knows how a picture is looked at.
+				"every other column",
+				proc(step, x, y: int) -> [4]u8 {
+					return x % 2 == 1 && step % 2 == 0 ? WHITE : BLACK
+				},
+				1,
+			},
+			{
+				// Finer than a cell, whose mean stays the same.
+				"a checkerboard that changes places",
+				proc(step, x, y: int) -> [4]u8 {
+					return (x / 4 + y / 4 + step) % 2 == 0 ? WHITE : BLACK
+				},
+				1,
+			},
+			{
+				"the same of single pixels, where a fifth stand still",
+				proc(step, x, y: int) -> [4]u8 {
+					return x % 5 == 0 || (x + y + step) % 2 == 0 ? BLACK : WHITE
+				},
+				1,
+			},
+			{
+				// WCAG leaves out what is as fine and as balanced as this.
+				"noise",
+				noise,
+				0,
+			},
+			{
+				"text that scrolls by 3 pixels",
+				proc(step, x, y: int) -> [4]u8 {
+					return text(x, y + step * 3)
+				},
+				0,
+			},
+			{
+				"text that scrolls by 9 pixels",
+				proc(step, x, y: int) -> [4]u8 {
+					return text(x, y + step * 9)
+				},
+				0,
+			},
+			{
+				// Every pixel changes by an eighth of the brightest, but always the same way.
+				"from black to white in eight pictures",
+				proc(step, x, y: int) -> [4]u8 {
+					value := u8(math.pow(f32(min(step, 8)) / 8, 1 / 2.2) * 255)
+					return {value, value, value, 255}
+				},
+				0,
+			},
 		}) {
 		flashes := new(PictureFlashes, context.temp_allocator)
+		defer PictureFlashes_destroy(flashes)
 		pixels := make([][4]u8, W * H, context.temp_allocator)
 		now := time.tick_now()
 		most: f32
@@ -794,7 +956,7 @@ testFlashesInAPicture :: proc(t: ^testing.T) {
 				pixel = item.paint(step, index % W, index / W)
 			}
 			bytes := slice.to_bytes(pixels)
-			most = max(most, PictureFlashes_add(flashes, bytes, W, H, now))
+			most = max(most, PictureFlashes_add(flashes, bytes, W, H, {W, H}, now))
 			now = time.tick_add(now, 50 * time.Millisecond)
 		}
 		testing.expectf(t, most == item.share, "%s: %v, expected %v", item.name, most, item.share)
@@ -803,12 +965,13 @@ testFlashesInAPicture :: proc(t: ^testing.T) {
 	// Pictures of fewer pixels than there are cells, down to a single one.
 	for size in ([][2]int{{1, 1}, {1, 300}, {15, 3}, {17, 16}}) {
 		flashes := new(PictureFlashes, context.temp_allocator)
+		defer PictureFlashes_destroy(flashes)
 		pixels := make([]u8, size.x * size.y * 4, context.temp_allocator)
 		now := time.tick_now()
 		most: f32
 		for step in 0 ..< 40 {
 			slice.fill(pixels, playTestBlackAndWhite(step))
-			most = max(most, PictureFlashes_add(flashes, pixels, size.x, size.y, now))
+			most = max(most, PictureFlashes_add(flashes, pixels, size.x, size.y, {460, 320}, now))
 			now = time.tick_add(now, 50 * time.Millisecond)
 		}
 		testing.expectf(t, most == 1, "%v: %v", size, most)
@@ -844,7 +1007,7 @@ testGIFsWhoseDecoderFails :: proc(t: ^testing.T) {
 	}
 
 	// One picture with one thing wrong, which the host should have refused.
-	for wrong in 0 ..< 5 {
+	for wrong in 0 ..< 8 {
 		test: PlayTest
 		PlayTest_init(&test, {1}, 40, 30)
 		defer ShowTest_destroy(&test.show)
@@ -857,20 +1020,42 @@ testGIFsWhoseDecoderFails :: proc(t: ^testing.T) {
 			height  = load.surface.height,
 			delayMS = picture.ANIMATION_BEAT_MS,
 		}
-		bytes := result.width * result.height * 4
+		// Smaller with as many pixels as it says: SDL would read past them.
 		switch wrong {
 		case 1:
-			result.delayMS -= 1
-		case 2:
 			result.width -= 1
+		case 2:
+			result.height -= 1
 		case 3:
-			result.height += 1
+			result.width, result.height = result.height, result.width
+		}
+		bytes := result.width * result.height * 4
+		switch wrong {
 		case 4:
+			result.delayMS -= 1
+		case 5:
+			result.width -= 1
+		case 6:
+			result.height += 1
+		case 7:
 			bytes -= 4
 		}
 		result.pixels = make([]u8, bytes)
 		_ = playTestAnswer(&test, result)
 		testing.expectf(t, (load.player != nil) == (wrong == 0), "wrong: %d", wrong)
+	}
+
+	// A second one that nobody has asked for.
+	{
+		test: PlayTest
+		PlayTest_init(&test, {1})
+		defer ShowTest_destroy(&test.show)
+		playTestView(&test, {1})
+		playTestSend(&test, 1, 10)
+		testing.expect(t, playTestLoad(&test, 1).player != nil)
+		playTestSend(&test, 1, 20)
+		testing.expect(t, playTestLoad(&test, 1).player == nil, "expected it ended")
+		playTestExpectMotion(&test, 1, .None)
 	}
 
 	test: PlayTest
