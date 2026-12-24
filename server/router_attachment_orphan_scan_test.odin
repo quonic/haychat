@@ -451,9 +451,7 @@ testAttachmentOrphanGuardBoundsAndWarnings :: proc(t: ^testing.T) {
 // The files kept for a report (#316) have a Removed row like any deleted message's, and stay.
 @(test)
 testRouterOrphanScanKeepsWhatIsHeldForAReport :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	outcome := orphanTestRun({files = 12, rows = 6, tombstoned = 2, held = 3})
 	assert(
 		outcome.deleted == 1 && outcome.left == 9 && outcome.kept == 0,
