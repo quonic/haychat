@@ -145,6 +145,7 @@ set -euo pipefail
 #      Links (#311): of two haychat:// links in a row the plain window takes both, but only the
 #      first brings it to the front. In a scripted window whose clock is held, a link's dialog
 #      appears by itself: a click on Join does nothing until half a second has passed without one.
+#      The plain window also takes links that cannot be used, to say so (#348).
 #  19. moderation (protocol 45, #154): a window of carol's, who is no admin. bob's message in
 #      #general offers her no Delete message… until alice's account gives her the role from step
 #      13: the entry appears in the menu she has open. She deletes bob's message, which goes from
@@ -2017,6 +2018,7 @@ open_link() {
 	output=$(start_window "$1" 2>&1) || status=$?
 	[[ $status -eq 0 && "$output" == *"Passed the link to the running HayChat window"* ]] ||
 		fail "[raise] the window did not get the link: status $status, $output"
+	[[ "$output" != *$link_secret* ]] || fail "[raise] the log has a link's code: $output"
 }
 # One headless start writes the profile's config.json, so the window can find its opt-out.
 start_client raise-setup "ui-raise-$run_tag" raise
@@ -2037,12 +2039,26 @@ wait_for_raise_line "$raised"
 [[ $(grep -Fcx -- "$raised" "$work_dir/raise.err") == 1 ]] ||
 	fail "[raise] the window was not asked once: $(cat "$work_dir/raise.err")"
 link_raised="[Info] A haychat link brought the window to the front"
+link_secret=SECRETCODE12
 open_link haychat://127.0.0.1:1
 wait_for_raise_line "$link_raised"
 open_link haychat://127.0.0.1:2
 wait_for_raise_line "[Info] Another haychat link so soon only asks for attention"
 [[ $(grep -Fcx -- "$link_raised" "$work_dir/raise.err") == 1 ]] ||
 	fail "[raise] a second link raised the window again: $(cat "$work_dir/raise.err")"
+# A link that cannot be used is the window's to report too, whatever is in it, and the log has
+# nothing of its text (#348). In lower case Ⱥ has a byte more.
+refused="[Info] Refused a haychat link:"
+open_link haychat://a:1/x%5C
+wait_for_raise_line "$refused NotHaychat, 18 bytes"
+open_link "haychat://$(printf 'a%.0s' {1..600})"
+wait_for_raise_line "$refused NotHaychat, 11 bytes"
+open_link "haychat://ȺȺȺȺȺȺȺȺ/invite/"
+wait_for_raise_line "$refused BadPort, 34 bytes"
+open_link "haychat://ȺȺȺȺȺȺȺȺȺȺȺȺhost:1/invite/$link_secret?key=abc"
+wait_for_raise_line "$refused BadHost, 68 bytes"
+! grep -Fq -- "$link_secret" "$work_dir/raise.err" ||
+	fail "[raise] the window logged a link's code: $(cat "$work_dir/raise.err")"
 kill "$gui_pid" || fail "[raise] the window exited: $(cat "$work_dir/raise.err")"
 wait "$gui_pid" || fail "[raise] the window did not close cleanly"
 gui_pid=""

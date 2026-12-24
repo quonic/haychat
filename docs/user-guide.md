@@ -676,6 +676,8 @@ unencrypted room is not: the server can hear it as it relays it.
 
 - Input and output device lists ("System default" first; a chosen device that is unplugged stays
   listed as "(not connected)", and the default takes its place meanwhile, a microphone muted).
+  When the voice bar, which this screen covers, says something about your microphone ("Microphone
+  found: …", "Microphone not available: …"), the same note is under **Input device**.
 - Voice activity or push-to-talk, and the push-to-talk key (click it, press a key; Esc cancels).
 - **Noise suppression** and **Echo cancellation** on or off (see below). While echo
   cancellation is unavailable or off, a note at the top of the section says to use headphones.
