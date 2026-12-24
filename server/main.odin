@@ -479,8 +479,8 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		// an attachment step, which must finish what the storage worker started, (protocol
 		// 30) a message edit or delete, whose readers must hear of it, (protocol 47) a message
 		// report, whose handlers must, and (#165, #166) the identity statement, which may have
-		// created an account or declined a request that others must hear of. Each carries the asking session's ID and answers only it
-		// (MainRouterState_askingSession, #188).
+		// created an account or declined a request that others must hear of. Each carries the
+		// asking session's ID and answers only it (MainRouterState_askingSession, #188).
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.
 		if request.peerID == peerID &&
 		   request.requestType != .LoadRestrictedUsers &&
