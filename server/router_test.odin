@@ -286,6 +286,164 @@ routerEncodePacketBytes :: proc(packet: common.Packet) -> []u8 {
 	return packetBytes
 }
 
+// A client that sent its ClientAuthRequest: its identity key, and its transport active with the
+// session's keys, as the real client's is when the server's first sealed packet arrives.
+RouterTestSignIn :: struct {
+	transport:  common.TransportState,
+	privateKey: common.IdentityPrivateKeyBytes,
+	publicKey:  common.IdentityPublicKeyBytes,
+}
+
+// Runs ClientHello, ServerHello, ServerAuthChallenge and ClientAuthRequest for peerID and leaves
+// the identity statement queued for the database. Both ends derive their keys on their own, and
+// both counters of both ends are still at zero (protocol 46, #290).
+routerTestSignIn :: proc(
+	h: ^RouterTestHarness,
+	peerID: u32,
+	nickname := "router-tester",
+	registering := false,
+	// #188: a zeroed key is generated and written back, a set one is signed in with again.
+	identityKey: ^common.IdentityPrivateKeyBytes = nil,
+) -> (
+	signIn: RouterTestSignIn,
+) {
+	identityOK: bool
+	signIn.privateKey, signIn.publicKey, identityOK = common.generateIdentityKeyPair()
+	assert(identityOK, "expected client identity key generation to succeed")
+	if identityKey != nil {
+		if identityKey^ == {} {
+			identityKey^ = signIn.privateKey
+		} else {
+			signIn.privateKey = identityKey^
+			signIn.publicKey, identityOK = common.identityPublicKeyFromPrivateKey(identityKey^)
+			assert(identityOK, "expected the given identity key's public key")
+		}
+	}
+
+	ephemeralPrivateKey, ephemeralPublicKey, ephemeralOK := common.generateKeyExchangeKeyPair()
+	assert(ephemeralOK, "expected client ephemeral key generation to succeed")
+	defer ecdh.private_key_clear(&ephemeralPrivateKey)
+	kemPrivateKey := new(mlkem.Decapsulation_Key)
+	defer free(kemPrivateKey)
+	defer mlkem.decapsulation_key_clear(kemPrivateKey)
+	kemPublicKey, kemOK := common.generateTransportKemKeyPair(kemPrivateKey)
+	assert(kemOK, "expected client ML-KEM key generation to succeed")
+
+	clientHello := common.ClientHello {
+		version                  = common.protocolVersion,
+		nickname                 = nickname,
+		clientIdentityPublicKey  = signIn.publicKey,
+		clientEphemeralPublicKey = ephemeralPublicKey,
+		clientKemPublicKey       = kemPublicKey,
+	}
+	clientHelloBytes, clientHelloOK := common.buildPacketBytes(.ClientHello, clientHello)
+	assert(clientHelloOK, "expected ClientHello packet encoding to succeed")
+	defer delete(clientHelloBytes)
+	MainRouterState_handleNetworkDataReceived(
+		&h.pm,
+		&h.state,
+		NetworkDataReceived{peerId = peerID, channel = .Chat, data = clientHelloBytes},
+	)
+
+	serverHelloSend := routerPollNetworkSend(h)
+	defer delete(serverHelloSend.data)
+	serverHelloPacket := routerDecodePacketBytes(serverHelloSend.data)
+	defer delete(serverHelloPacket.payload)
+	assert(
+		serverHelloPacket.messageType == .ServerHello,
+		"expected first handshake response to be ServerHello",
+	)
+	serverHello: common.ServerHello
+	serverHelloErr := cbor.unmarshal(serverHelloPacket.payload, &serverHello)
+	assert(serverHelloErr == nil, "expected ServerHello payload decode to succeed")
+	assert(
+		common.verifyServerHello(serverHello, clientHello),
+		"expected ServerHello signature verification to succeed",
+	)
+
+	challengeSend := routerPollNetworkSend(h)
+	defer delete(challengeSend.data)
+	challengePacket := routerDecodePacketBytes(challengeSend.data)
+	defer delete(challengePacket.payload)
+	assert(
+		challengePacket.messageType == .ServerAuthChallenge,
+		"expected second handshake response to be ServerAuthChallenge",
+	)
+	challenge: common.ServerAuthChallengePayload
+	challengeErr := cbor.unmarshal(challengePacket.payload, &challenge)
+	assert(challengeErr == nil, "expected auth challenge payload decode to succeed")
+
+	clientAuthProof := common.buildClientAuthProof(
+		challenge.sessionID,
+		challenge.challenge,
+		nickname,
+		signIn.publicKey,
+		ephemeralPublicKey,
+		kemPublicKey,
+		serverHello.serverIdentityPublicKey,
+		serverHello.serverEphemeralPublicKey,
+		serverHello.serverKemCiphertext,
+	)
+	authRequest, authRequestOK := common.signClientAuthRequest(signIn.privateKey, clientAuthProof)
+	assert(authRequestOK, "expected ClientAuthRequest signing to succeed")
+	authRequest.registering = registering
+
+	sharedSecret, sharedSecretOK := common.deriveSharedSecret(
+		&ephemeralPrivateKey,
+		serverHello.serverEphemeralPublicKey,
+	)
+	assert(sharedSecretOK, "expected client shared secret derivation to succeed")
+	kemSharedSecret, kemSharedSecretOK := common.transportKemDecapsulate(
+		kemPrivateKey,
+		serverHello.serverKemCiphertext,
+	)
+	assert(kemSharedSecretOK, "expected client ML-KEM decapsulation to succeed")
+	serverHelloProof := common.buildServerHelloProof(
+		challenge.sessionID,
+		nickname,
+		signIn.publicKey,
+		ephemeralPublicKey,
+		kemPublicKey,
+		serverHello.serverIdentityPublicKey,
+		serverHello.serverEphemeralPublicKey,
+		serverHello.serverKemCiphertext,
+	)
+	transcriptHash, transcriptHashOK := common.deriveHandshakeTranscriptHash(
+		serverHelloProof,
+		clientAuthProof,
+	)
+	assert(transcriptHashOK, "expected handshake transcript hash derivation to succeed")
+	keys := common.deriveDirectionalTransportKeys(
+		.Client,
+		challenge.sessionID,
+		kemSharedSecret,
+		sharedSecret,
+		transcriptHash,
+	)
+	signIn.transport = common.TransportState_init(.Client)
+	common.TransportState_activate(&signIn.transport, challenge.sessionID, keys, .Trusted)
+	common.DirectionalTransportKeys_wipe(&keys)
+
+	authBytes, authBytesOK := common.buildPacketBytes(.ClientAuthRequest, authRequest)
+	assert(authBytesOK, "expected ClientAuthRequest packet encoding to succeed")
+	defer delete(authBytes)
+	MainRouterState_handleNetworkDataReceived(
+		&h.pm,
+		&h.state,
+		NetworkDataReceived{peerId = peerID, channel = .Chat, data = authBytes},
+	)
+
+	session, sessionOK := MainRouterState_getPeerSession(&h.state, peerID)
+	assert(sessionOK, "expected router peer session to exist")
+	assert(
+		RouterPeerSession_packetForm(&session) == .Sealed &&
+		session.transport.controlSend.nextSequence == 0 &&
+		session.transport.controlReceive.nextSequence == 0,
+		"expected the router's transport active, with nothing sealed or opened yet",
+	)
+	return signIn
+}
+
 // renamed makes the stubbed identity resolution report that this login renamed the account,
 // and isAdmin that the account holds the admin role; ServerAuthSuccess must carry the latter.
 // accountNickname (protocol 14) is the account's name the identity statement reports, as for
@@ -315,98 +473,11 @@ routerCompleteHandshake :: proc(
 	created := false,
 	roleIDs: []int = nil,
 ) -> common.TransportState {
-	clientPrivateKey, clientPublicKey, identityOK := common.generateIdentityKeyPair()
-	assert(identityOK, "expected client identity key generation to succeed")
+	signIn := routerTestSignIn(h, peerID, nickname)
+	clientTransport := signIn.transport
 	if identityPrivateKeyOut != nil {
-		identityPrivateKeyOut^ = clientPrivateKey
+		identityPrivateKeyOut^ = signIn.privateKey
 	}
-
-	clientEphemeralPrivateKey, clientEphemeralPublicKey, clientEphemeralOK :=
-		common.generateKeyExchangeKeyPair()
-	assert(clientEphemeralOK, "expected client ephemeral key generation to succeed")
-	defer ecdh.private_key_clear(&clientEphemeralPrivateKey)
-	clientKemPrivateKey := new(mlkem.Decapsulation_Key)
-	defer free(clientKemPrivateKey)
-	defer mlkem.decapsulation_key_clear(clientKemPrivateKey)
-	clientKemPublicKey, clientKemOK := common.generateTransportKemKeyPair(clientKemPrivateKey)
-	assert(clientKemOK, "expected client ML-KEM key generation to succeed")
-
-	clientHello := common.ClientHello {
-			version                  = common.protocolVersion,
-			nickname                 = nickname,
-			clientIdentityPublicKey  = clientPublicKey,
-			clientEphemeralPublicKey = clientEphemeralPublicKey,
-			clientKemPublicKey       = clientKemPublicKey,
-		}
-	clientHelloBytes, clientHelloOK := common.buildPacketBytes(.ClientHello, clientHello)
-	assert(clientHelloOK, "expected ClientHello packet encoding to succeed")
-	defer delete(clientHelloBytes)
-
-	MainRouterState_handleNetworkDataReceived(
-		&h.pm,
-		&h.state,
-		NetworkDataReceived{peerId = peerID, channel = .Chat, data = clientHelloBytes},
-	)
-
-	serverHelloSend := routerPollNetworkSend(h)
-	defer delete(serverHelloSend.data)
-	serverHelloPacket := routerDecodePacketBytes(serverHelloSend.data)
-	defer delete(serverHelloPacket.payload)
-	assert(
-		serverHelloPacket.messageType == .ServerHello,
-		"expected first handshake response to be ServerHello",
-	)
-
-	serverHello: common.ServerHello
-	serverHelloErr := cbor.unmarshal(serverHelloPacket.payload, &serverHello)
-	assert(serverHelloErr == nil, "expected ServerHello payload decode to succeed")
-	assert(
-		common.verifyServerHello(serverHello, clientHello),
-		"expected ServerHello signature verification to succeed",
-	)
-
-	authChallengeSend := routerPollNetworkSend(h)
-	defer delete(authChallengeSend.data)
-	authChallengePacket := routerDecodePacketBytes(authChallengeSend.data)
-	defer delete(authChallengePacket.payload)
-	assert(
-		authChallengePacket.messageType == .ServerAuthChallenge,
-		"expected second handshake response to be ServerAuthChallenge",
-	)
-
-	authChallenge: common.ServerAuthChallengePayload
-	authChallengeErr := cbor.unmarshal(authChallengePacket.payload, &authChallenge)
-	assert(authChallengeErr == nil, "expected auth challenge payload decode to succeed")
-
-	clientAuthProof := common.buildClientAuthProof(
-		authChallenge.sessionID,
-		authChallenge.challenge,
-		clientHello.nickname,
-		clientPublicKey,
-		clientEphemeralPublicKey,
-		clientKemPublicKey,
-		serverHello.serverIdentityPublicKey,
-		serverHello.serverEphemeralPublicKey,
-		serverHello.serverKemCiphertext,
-	)
-	clientAuthRequest, clientAuthRequestOK := common.signClientAuthRequest(
-		clientPrivateKey,
-		clientAuthProof,
-	)
-	assert(clientAuthRequestOK, "expected ClientAuthRequest signing to succeed")
-
-	clientAuthBytes, clientAuthBytesOK := common.buildPacketBytes(
-		.ClientAuthRequest,
-		clientAuthRequest,
-	)
-	assert(clientAuthBytesOK, "expected ClientAuthRequest packet encoding to succeed")
-	defer delete(clientAuthBytes)
-
-	MainRouterState_handleNetworkDataReceived(
-		&h.pm,
-		&h.state,
-		NetworkDataReceived{peerId = peerID, channel = .Chat, data = clientAuthBytes},
-	)
 
 	identityQuery := routerPollDatabaseQuery(h)
 	defer IPC__database_query_request_deinit(identityQuery.request)
@@ -416,7 +487,7 @@ routerCompleteHandshake :: proc(
 		"expected auth to resolve the durable user identity before succeeding",
 	)
 	assert(
-		identityRequest.nickname == clientHello.nickname,
+		identityRequest.nickname == nickname,
 		"expected identity resolution to use the client nickname",
 	)
 	MainRouterState_handleDatabaseResult(
@@ -440,9 +511,8 @@ routerCompleteHandshake :: proc(
 		},
 	)
 
-	authSuccessSend := routerPollNetworkSend(h)
-	defer delete(authSuccessSend.data)
-	authSuccessPacket := routerDecodePacketBytes(authSuccessSend.data)
+	// Protocol 46 (#290): the answer is the session's first sealed packet.
+	authSuccessPacket := routerTestOpenInnerPacket(h, &clientTransport)
 	defer delete(authSuccessPacket.payload)
 	assert(
 		authSuccessPacket.messageType == .ServerAuthSuccess,
@@ -529,43 +599,6 @@ routerCompleteHandshake :: proc(
 			authSuccess.isAdmin,
 		),
 	)
-
-	sharedSecret, sharedSecretOK := common.deriveSharedSecret(
-		&clientEphemeralPrivateKey,
-		serverHello.serverEphemeralPublicKey,
-	)
-	assert(sharedSecretOK, "expected client shared secret derivation to succeed")
-	kemSharedSecret, kemSharedSecretOK := common.transportKemDecapsulate(
-		clientKemPrivateKey,
-		serverHello.serverKemCiphertext,
-	)
-	assert(kemSharedSecretOK, "expected client ML-KEM decapsulation to succeed")
-
-	serverHelloProof := common.buildServerHelloProof(
-		authChallenge.sessionID,
-		clientHello.nickname,
-		clientPublicKey,
-		clientEphemeralPublicKey,
-		clientKemPublicKey,
-		serverHello.serverIdentityPublicKey,
-		serverHello.serverEphemeralPublicKey,
-		serverHello.serverKemCiphertext,
-	)
-	transcriptHash, transcriptHashOK := common.deriveHandshakeTranscriptHash(
-		serverHelloProof,
-		clientAuthProof,
-	)
-	assert(transcriptHashOK, "expected handshake transcript hash derivation to succeed")
-
-	clientKeys := common.deriveDirectionalTransportKeys(
-		.Client,
-		authChallenge.sessionID,
-		kemSharedSecret,
-		sharedSecret,
-		transcriptHash,
-	)
-	clientTransport := common.TransportState_init(.Client)
-	common.TransportState_activate(&clientTransport, authChallenge.sessionID, clientKeys, .Trusted)
 
 	session, ok := MainRouterState_getPeerSession(&h.state, peerID)
 	assert(ok, "expected router peer session to exist")
@@ -749,27 +782,6 @@ testResolveUserIdentitySQLGuardsPrivilegedAccounts :: proc(t: ^testing.T) {
 	)
 }
 
-// Queues an identity statement for the session at peerID as its sign-in would, after giving
-// the session a session ID: the answer reaches only the session that asked (#188).
-routerTestSendIdentityRequest :: proc(
-	h: ^RouterTestHarness,
-	peerID: u32,
-	request: common.DatabaseUserIdentityRequest,
-) {
-	session, ok := &h.state.peerSessions[peerID]
-	assert(ok, "expected a session at the peer ID")
-	sessionID, sessionIDOK := common.generateSessionID()
-	assert(sessionIDOK, "expected a session ID")
-	session.sessionID = sessionID
-	MainRouterState_enqueueChannelDatabaseRequest(
-		&h.pm,
-		&h.state,
-		peerID,
-		request,
-		MainRouterState_identityPendingRequest(session^),
-	)
-}
-
 @(test)
 testMainRouterRejectsFailedUserIdentityResolution :: proc(t: ^testing.T) {
 	_ = t
@@ -781,11 +793,8 @@ testMainRouterRejectsFailedUserIdentityResolution :: proc(t: ^testing.T) {
 	defer routerTestHarness_deinit(&h)
 
 	peerID := u32(1)
-	routerTestSendIdentityRequest(
-		&h,
-		peerID,
-		common.DatabaseUserIdentityRequest{nickname = strings.clone("taken-name")},
-	)
+	signIn := routerTestSignIn(&h, peerID, "taken-name")
+	defer common.TransportState_deinit(&signIn.transport)
 	identityQuery := routerPollDatabaseQuery(&h)
 	defer IPC__database_query_request_deinit(identityQuery.request)
 	MainRouterState_handleDatabaseResult(
@@ -798,9 +807,7 @@ testMainRouterRejectsFailedUserIdentityResolution :: proc(t: ^testing.T) {
 		},
 	)
 
-	failureSend := routerPollNetworkSend(&h)
-	defer delete(failureSend.data)
-	failurePacket := routerDecodePacketBytes(failureSend.data)
+	failurePacket := routerTestOpenInnerPacket(&h, &signIn.transport)
 	defer delete(failurePacket.payload)
 	assert(
 		failurePacket.messageType == .ServerAuthFailure,

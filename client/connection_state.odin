@@ -679,10 +679,11 @@ buildConnectionBanner :: proc(
 				nickname,
 				"",
 			)
+			// Some explanations are whole sentences that already end with a full stop.
 			banner.text = fmt.aprintf(
 				"Could not connect to %s: %s. %s",
 				serverName,
-				reason,
+				strings.trim_suffix(reason, "."),
 				countdown,
 				allocator = allocator,
 			)

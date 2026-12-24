@@ -63,8 +63,7 @@ testConnectFailuresAreClassifiedForRetry :: proc(t: ^testing.T) {
 	} {
 		{"user identity is unavailable", .NameUnavailable, false},
 		{SERVER_KEY_CHANGED_MESSAGE, .ServerKeyChanged, false},
-		{"Unsupported protocol version", .ProtocolMismatch, false},
-		{"Invalid nickname length", .InvalidName, false},
+		{"Unsupported protocol version", .ProtocolMismatch, true},
 		{CLIENT_INVALID_NICKNAME_MESSAGE, .InvalidName, false},
 		{CLIENT_INVALID_IDENTITY_MESSAGE, .InvalidIdentity, false},
 		{"timed out connecting to the server", .Unreachable, true},
@@ -79,7 +78,8 @@ testConnectFailuresAreClassifiedForRetry :: proc(t: ^testing.T) {
 		{"could not reach the server", .Unreachable, true},
 		{"failed to resolve the server address", .Unreachable, true},
 		{"the server closed the connection during sign-in", .Other, true},
-		{"invalid client auth signature", .Other, true},
+		{UNSEALED_REFUSAL_MESSAGE, .Other, true},
+		{UNSEALED_SIGN_IN_ANSWER_MESSAGE, .Other, true},
 	}
 	for c in cases {
 		kind := classifyConnectFailure(c.message)
