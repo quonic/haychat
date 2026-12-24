@@ -898,3 +898,31 @@ room. Deriving the key from the passphrase (0.1 s) comes on top once for each ex
   and has a Stop button.
 - Its memory is the index of both files, the backup's and this computer's (44 MB each with 100,000
   messages), and the list of what is lacking. The messages themselves are in memory 1 MB at a time.
+
+## Message sync, the server's part (#85, F2, protocol 53)
+
+Branch `feat/message-sync`, 2026-12-24. The statements ran with `EXPLAIN ANALYZE` or `pgbench` on a
+throwaway PostgreSQL 17 with its data in memory and `fsync` off, while other builds used the
+machine. So they show what the statements cost and not what a disk costs. The database: 1,000,000
+messages (600,000 in 50 rooms, the largest with 12,000; 400,000 direct with envelopes of 3.3 KB)
+and 50,000 edits.
+
+| What | Time |
+| --- | --- |
+| Migration 31 on this database | 23 to 25 s, of which numbering the rows 20.6 to 23.0 s |
+| A page of 50 from a room | 0.4 to 0.7 ms |
+| A page of 50 from a direct conversation | 1.6 to 2 ms, from the beginning 4 ms |
+| Which direct conversations changed: 40 conversations | about 1 ms |
+| The same: 5,000 conversations with 150,000 messages | from 0: 123 ms; with nothing new: 91 ms |
+| For comparison, `ServerDirectConversations` for those 5,000 | 165 to 246 ms |
+| The number before a change, for a room's 50 members | 0.5 ms |
+| Storing a message in a room of 50 members, before and after | 1.5 to 1.7 ms and 2.1 to 2.3 ms |
+| `ServerListRooms`, before and after | 40.8 ms and 41.9 ms |
+
+**What the lock costs** (change numbers become visible in their order, `server/AGENTS.md`). One
+connection, which is what the server has: 2.13 ms per message with it and 2.00 ms without it, within
+the scatter. Four connections that post to one room at once, which the server never does: 1587
+messages a second with it and 1901 without it. The lock call alone takes 0.13 µs.
+
+The client's part (the first sync of 10,000 messages, bytes per sign-in, a direct message page
+without the sealed bytes) is measured when the client is built.

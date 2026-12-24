@@ -93,23 +93,24 @@ V1_HISTORY_TEST_ROWS_SQL ::
 	"1, now(), now() - interval '2 hours'); " +
 	// 102 was edited on its own chain and on a3; 105 on a1 (which no client does) and on a3; 103,
 	// which stays, on the two chains without any envelope, before protocol 40 and after.
-	"INSERT INTO chat_message_edits (id, message_id, sender_user_id, client_message_id, sealed, " +
-	"chain_id, chain_index, created_at) OVERRIDING SYSTEM VALUE VALUES " +
-	"(201, 102, 1, decode(repeat('21', 16), 'hex'), '\\x01', decode(repeat('a1', 16), 'hex'), " +
+	"INSERT INTO chat_message_edits (id, message_id, room_id, sender_user_id, " +
+	"client_message_id, sealed, chain_id, chain_index, created_at) " +
+	"OVERRIDING SYSTEM VALUE VALUES " +
+	"(201, 102, 1, 1, decode(repeat('21', 16), 'hex'), '\\x01', decode(repeat('a1', 16), 'hex'), " +
 	"2, now() - interval '1 hour'), " +
-	"(202, 102, 1, decode(repeat('22', 16), 'hex'), '\\x01', decode(repeat('a3', 16), 'hex'), " +
+	"(202, 102, 1, 1, decode(repeat('22', 16), 'hex'), '\\x01', decode(repeat('a3', 16), 'hex'), " +
 	"1, now()), " +
-	"(203, 105, 1, decode(repeat('23', 16), 'hex'), '\\x01', decode(repeat('a3', 16), 'hex'), " +
+	"(203, 105, 1, 1, decode(repeat('23', 16), 'hex'), '\\x01', decode(repeat('a3', 16), 'hex'), " +
 	"2, now() - interval '9 minutes'), " +
-	"(204, 105, 1, decode(repeat('24', 16), 'hex'), '\\x01', decode(repeat('a1', 16), 'hex'), " +
+	"(204, 105, 1, 1, decode(repeat('24', 16), 'hex'), '\\x01', decode(repeat('a1', 16), 'hex'), " +
 	"3, now()), " +
-	"(206, 103, 1, decode(repeat('26', 16), 'hex'), '\\x01', decode(repeat('a4', 16), 'hex'), " +
+	"(206, 103, 1, 1, decode(repeat('26', 16), 'hex'), '\\x01', decode(repeat('a4', 16), 'hex'), " +
 	"1, now() - interval '1 hour'), " +
-	"(207, 103, 1, decode(repeat('27', 16), 'hex'), '\\x01', decode(repeat('a5', 16), 'hex'), " +
+	"(207, 103, 1, 1, decode(repeat('27', 16), 'hex'), '\\x01', decode(repeat('a5', 16), 'hex'), " +
 	"1, now() - interval '4 minutes'); " +
-	"INSERT INTO chat_message_edits (id, message_id, sender_user_id, client_message_id, content, " +
-	"signature, created_at) OVERRIDING SYSTEM VALUE VALUES " +
-	"(205, 107, 1, decode(repeat('25', 16), 'hex'), 'plain, edited', " +
+	"INSERT INTO chat_message_edits (id, message_id, room_id, sender_user_id, " +
+	"client_message_id, content, signature, created_at) OVERRIDING SYSTEM VALUE VALUES " +
+	"(205, 107, 2, 1, decode(repeat('25', 16), 'hex'), 'plain, edited', " +
 	"decode(repeat('ab', 64), 'hex'), now() - interval '1 hour'); " +
 	"INSERT INTO direct_messages (id, sender_user_id, recipient_user_id, content, " +
 	"client_message_id, envelope, signature, edit_count, edited_at, attachment_count, " +
@@ -122,13 +123,13 @@ V1_HISTORY_TEST_ROWS_SQL ::
 	"decode(repeat('ab', 64), 'hex'), 0, NULL, 1, now() - interval '2 hours'), " +
 	"(304, 2, 1, '', decode(repeat('34', 16), 'hex'), '\\x02aa', NULL, 1, now(), 0, " +
 	"now() - interval '9 minutes'); " +
-	"INSERT INTO direct_message_edits (id, message_id, sender_user_id, client_message_id, " +
-	"envelope, created_at) OVERRIDING SYSTEM VALUE VALUES " +
-	"(401, 301, 1, decode(repeat('41', 16), 'hex'), '\\x01aa', now() - interval '1 hour'), " +
-	"(402, 301, 1, decode(repeat('42', 16), 'hex'), '\\x02aa', now()), " +
-	"(403, 302, 2, decode(repeat('43', 16), 'hex'), '\\x02aa', now() - interval '8 minutes'), " +
-	"(404, 302, 2, decode(repeat('44', 16), 'hex'), '\\x01aa', now()), " +
-	"(405, 304, 2, decode(repeat('45', 16), 'hex'), '\\x01aa', now()); " +
+	"INSERT INTO direct_message_edits (id, message_id, sender_user_id, recipient_user_id, " +
+	"client_message_id, envelope, created_at) OVERRIDING SYSTEM VALUE VALUES " +
+	"(401, 301, 1, 2, decode(repeat('41', 16), 'hex'), '\\x01aa', now() - interval '1 hour'), " +
+	"(402, 301, 1, 2, decode(repeat('42', 16), 'hex'), '\\x02aa', now()), " +
+	"(403, 302, 2, 1, decode(repeat('43', 16), 'hex'), '\\x02aa', now() - interval '8 minutes'), " +
+	"(404, 302, 2, 1, decode(repeat('44', 16), 'hex'), '\\x01aa', now()), " +
+	"(405, 304, 2, 1, decode(repeat('45', 16), 'hex'), '\\x01aa', now()); " +
 	// A file on 101, on 301 and on the plaintext 303 (state 2, Bound).
 	"INSERT INTO attachments (blob_id, owner_user_id, room_id, peer_user_id, encrypted, state, " +
 	"size, received, sha256, chat_message_id, direct_message_id, completed_at, bound_at) VALUES " +
