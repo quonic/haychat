@@ -736,6 +736,36 @@ testKeyBackupAddedIsInView :: proc(t: ^testing.T) {
 	KeysViewTest_settle(&test)
 	testing.expect(t, KeysViewTest_showsWhole(&test, present), "expected it in view then")
 
+	// The section opens at its top, where a short result is in view by itself. One that is higher
+	// than the view never is as a whole: it is shown from its start, and only once as well.
+	KeysViewTest_open(t, &test, path)
+	test.jobHeld = true
+	State_keyBackupAddOnly(state)
+	KeysViewTest_settle(&test)
+	KeysViewTest_scroll(&test, -100)
+	test.jobHeld = false
+	KeysViewTest_wait(&test)
+	testing.expect(t, form.added.isDone && !form.added.isSeen, "expected it done and not seen")
+	form.added.result = {
+		messages  = 1,
+		removed   = 1,
+		refused   = 1,
+		isDamaged = true,
+	}
+	for problem in MessageCacheImportProblem {
+		form.added.result.skipped[problem] = problem == .None ? 0 : 1
+	}
+	for shown in ([]bool{true, false}) {
+		State_closeSettings(state)
+		KeysViewTest_settle(&test)
+		State_openSettings(state, .Keys)
+		KeysViewTest_settle(&test)
+		testing.expect_value(t, KeysViewTest_shows(&test, added), shown)
+		testing.expect(t, !KeysViewTest_showsWhole(&test, added), "expected it too high to fit")
+		testing.expect_value(t, form.added.isSeen, shown)
+		testing.expect_value(t, form.scrollTo, KeyBackupResult.None)
+	}
+
 	// After a restore: together with the note that says so, and before the warning, whose page
 	// the messages do not scroll.
 	KeysViewTest_open(t, &test, path)
