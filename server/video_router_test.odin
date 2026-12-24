@@ -1079,6 +1079,27 @@ testVideoRouterFragmentLossChoosesLayers :: proc(t: ^testing.T) {
 		_, loss, refused = report(&h, two, entry)
 		assert(refused && loss == 100, fmt.tprintf("expected %v refused", entry))
 	}
+	// A viewer that looks away and back starts over: it is not held to the loss of a link it may
+	// have left, which would also keep room for its repairs in the budget.
+	for quality in ([?]common.VideoQuality{.Paused, .Full}) {
+		videoRouterTestSend(
+			&h,
+			&clients[1],
+			.ClientVideoSubscribe,
+			common.ClientVideoSubscribePayload {
+				roomId = VIDEO_ROUTER_TEST_ROOM,
+				userId = 11,
+				kind = .Camera,
+				quality = quality,
+			},
+		)
+		videoRouterTestDiscard(&h, two)
+	}
+	viewer := h.state.video.rooms[VIDEO_ROUTER_TEST_ROOM].streams[0].viewers[0]
+	assert(
+		viewer.quality == .Full && viewer.maxLayer == 2 && viewer.lossPercent == 0,
+		fmt.tprintf("expected the viewer to start over, got %v", viewer),
+	)
 }
 
 // #223: the allocator leaves room in the budget for the repairs a lossy viewer needs, so the

@@ -108,15 +108,43 @@ testVideoRelayCacheIsBounded :: proc(t: ^testing.T) {
 		"expected the oldest frame clipped to what is kept",
 	)
 
-	// The table's index wraps too: 5000 positions later slot numbers have repeated.
-	assert(
-		VideoRelayCache_nextSlot(cache) == int(cache.head % VIDEO_RELAY_CACHE_FRAGMENTS),
-		"expected the slot to follow the position",
-	)
 	VideoRelayCache_clear(cache)
 	assert(cache.usedBytes == 0 && cache.head == cache.tail, "expected an empty cache")
 	_, _, _, found = VideoRelayCache_findFrame(cache, oldest.frameNumber)
 	assert(!found, "expected nothing found in an empty cache")
+}
+
+// A cleared cache keeps nothing of a plaintext room's video, wherever the ring was.
+@(test)
+testVideoRelayCacheClearZeroesTheVideo :: proc(t: ^testing.T) {
+	_ = t
+	cache := VideoRelayCache_create()
+	defer VideoRelayCache_destroy(cache)
+	written :: proc(cache: ^VideoRelayCache) -> int {
+		count := 0
+		for value in cache.bytes {
+			count += int(value != 0)
+		}
+		return count
+	}
+	MAX :: common.SERVER_VIDEO_FRAGMENT_MAX_SIZE
+	// A few fragments; a ring filled to its end; one that wrapped, so the newest are at its
+	// start; and one that ran empty by age, which starts writing at the front again.
+	counts := [?]int{3, VIDEO_RELAY_CACHE_BYTES / MAX, VIDEO_RELAY_CACHE_BYTES / MAX * 2 + 7, 40}
+	for count, round in counts {
+		for index in 0 ..< count {
+			videoCacheTestStore(cache, u32(index / 20), u16(index % 20), MAX)
+		}
+		if round == len(counts) - 1 {
+			VideoRelayCache_expire(cache, VIDEO_RELAY_CACHE_MAX_AGE_NANOS + 1)
+			assert(cache.head == cache.tail, "expected everything expired")
+			videoCacheTestStore(cache, 9, 0, MAX, VIDEO_RELAY_CACHE_MAX_AGE_NANOS + 1)
+		}
+		assert(written(cache) > MAX / 2, "expected video in the cache")
+		VideoRelayCache_clear(cache)
+		left := written(cache)
+		assert(left == 0, fmt.tprintf("round %d: %d bytes of video left", round, left))
+	}
 }
 
 // The write offset may stop anywhere before the ring's end, also exactly on it (that once wrote
@@ -551,6 +579,62 @@ testVideoRelayRepairLimits :: proc(t: ^testing.T) {
 	)
 	videoNackTestSend(relay, &setup.b, 101, {{2, 0}})
 	assert(relay.stats.nackDrops[.RateLimited] == 25, "expected the limit per viewer")
+}
+
+// The repeats counted for a fragment end with it: not before its slot is taken, and then for every
+// viewer.
+@(test)
+testVideoRelayRepeatsEndWithTheFragment :: proc(t: ^testing.T) {
+	_ = t
+	setup: VideoNackTestSetup
+	videoNackTestInit(&setup)
+	defer videoNackTestDeinit(&setup)
+	relay, sink := &setup.relay, &setup.sink
+	videoRelayTestRoute(
+		relay,
+		{1, 2, 3},
+		{videoRelayTestStream(1, 101)},
+		{{peerId = 2, layer = 1}, {peerId = 3, layer = 1}},
+	)
+	FRAME_FRAGMENTS :: 32
+	FRAMES :: VIDEO_RELAY_CACHE_FRAGMENTS / FRAME_FRAGMENTS
+	for frame in u32(0) ..< FRAMES {
+		flags := VRT_KEY if frame == 0 else u8(0)
+		videoNackTestFrame(&setup, {frame = frame, count = FRAME_FRAGMENTS, flags = flags})
+	}
+	cache := relay.rooms[VIDEO_RELAY_TEST_ROOM].streams[0].cache
+	assert(cache.head - cache.tail == VIDEO_RELAY_CACHE_FRAGMENTS, "expected a full table")
+	clear(&sink.sent)
+	ask :: proc(setup: ^VideoNackTestSetup, frame: u32) -> (sent: int) {
+		clear(&setup.sink.sent)
+		for _ in 0 ..= VIDEO_RELAY_REPEATS_MAX {
+			videoNackTestSend(&setup.relay, &setup.b, 101, {{frame, 0}})
+			videoNackTestSend(&setup.relay, &setup.c, 101, {{frame, 0}})
+		}
+		return len(setup.sink.sent)
+	}
+	sent := ask(&setup, 0)
+	assert(
+		sent == 2 * VIDEO_RELAY_REPEATS_MAX,
+		fmt.tprintf("expected three repairs for each viewer, got %d", sent),
+	)
+
+	// A fragment above both viewers' layer is not stored, so the oldest is still there, and still
+	// used up.
+	videoNackTestFrame(&setup, {frame = FRAMES, layer = 2})
+	sent = ask(&setup, 0)
+	assert(
+		sent == 0 && relay.stats.repairSkips[.NotCached] == 0,
+		fmt.tprintf("expected the oldest fragment kept and used up, got %d repairs", sent),
+	)
+
+	// The next one stored takes its slot, with repairs of its own for both.
+	videoNackTestFrame(&setup, {frame = FRAMES + 1})
+	sent = ask(&setup, FRAMES + 1)
+	assert(
+		sent == 2 * VIDEO_RELAY_REPEATS_MAX,
+		fmt.tprintf("expected three repairs of the new fragment each, got %d", sent),
+	)
 }
 
 // Repairs fit what the viewer's and the server's budgets have left after the originals.

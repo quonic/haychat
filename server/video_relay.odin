@@ -857,20 +857,13 @@ VideoRelay_handleDatagram :: proc(relay: ^VideoRelay, peerId: u32, datagram: []u
 	}
 
 	cache := stream.cache
-	cacheSlot := 0
-	if cache != nil {
-		if newFrame && fragment.flags & common.VIDEO_FRAGMENT_FLAG_KEYFRAME != 0 {
-			VideoRelayCache_clear(cache)
-		}
-		cacheSlot = VideoRelayCache_nextSlot(cache)
+	if cache != nil && newFrame && fragment.flags & common.VIDEO_FRAGMENT_FLAG_KEYFRAME != 0 {
+		VideoRelayCache_clear(cache)
 	}
 	forwarded := false
 	for &viewer in stream.viewers {
 		if viewer.peerId == peerId {
 			continue // never echo a fragment to its sender
-		}
-		if cache != nil {
-			videoRelayRepeatClear(&viewer.repeats, cacheSlot) // the slot takes a new fragment
 		}
 		if !VideoRelayViewer__decide(&viewer, fragment, newFrame, &relay.stats) {
 			continue
@@ -906,7 +899,12 @@ VideoRelay_handleDatagram :: proc(relay: ^VideoRelay, peerId: u32, datagram: []u
 		}
 	}
 	if forwarded && cache != nil {
-		VideoRelayCache_store(cache, fragment, relay.plaintext[:outgoingLength], now)
+		slot := VideoRelayCache_store(cache, fragment, relay.plaintext[:outgoingLength], now)
+		// The repeats counted so far were of the fragment the slot held before. Only now: while
+		// nothing is stored that one can still be asked for.
+		for &viewer in stream.viewers {
+			videoRelayRepeatClear(&viewer.repeats, slot)
+		}
 	}
 }
 

@@ -56,6 +56,7 @@ VideoRelayCache :: struct {
 	tail:        u64, // the oldest kept fragment's position
 	writeOffset: u32,
 	usedBytes:   u32,
+	dirtyBytes:  u32, // bytes[:dirtyBytes] may hold video; the rest is zero
 	frames:      [VIDEO_RELAY_CACHE_FRAMES]VideoRelayCachedFrame, // by frameNumber
 	fragments:   [VIDEO_RELAY_CACHE_FRAGMENTS]VideoRelayCachedFragment,
 	bytes:       [VIDEO_RELAY_CACHE_BYTES]u8,
@@ -75,8 +76,14 @@ VideoRelayCache_destroy :: proc(cache: ^VideoRelayCache) {
 	free(cache)
 }
 
-// Drops every fragment.
+// Drops every fragment and zeroes the video, which would otherwise stay in memory for as long as
+// the stream runs. Only what was written since the last time is zeroed, so clearing for every
+// frame, as a sender of nothing but keyframes makes the relay do, costs no more than storing.
 VideoRelayCache_clear :: proc(cache: ^VideoRelayCache) {
+	if cache.dirtyBytes > 0 {
+		crypto.zero_explicit(&cache.bytes, int(cache.dirtyBytes))
+		cache.dirtyBytes = 0
+	}
 	cache.tail = cache.head
 	cache.writeOffset = 0
 	cache.usedBytes = 0
@@ -105,18 +112,16 @@ VideoRelayCache_expire :: proc(cache: ^VideoRelayCache, now: i64) {
 	}
 }
 
-// The slot the next stored fragment takes, for the viewers' repair counts.
-VideoRelayCache_nextSlot :: proc(cache: ^VideoRelayCache) -> int {
-	return int(cache.head % VIDEO_RELAY_CACHE_FRAGMENTS)
-}
-
 // Stores encoded, a ServerVideoFragment, as a copy marked VIDEO_FRAGMENT_FLAG_RESENT, dropping
-// the oldest fragments that are too old or in its way.
+// the oldest fragments that are too old or in its way. Returns the slot it took, for the viewers'
+// repeat counts.
 VideoRelayCache_store :: proc(
 	cache: ^VideoRelayCache,
 	fragment: common.ClientVideoFragment,
 	encoded: []u8,
 	now: i64,
+) -> (
+	slot: int,
 ) {
 	VideoRelayCache_expire(cache, now)
 	length := u32(len(encoded))
@@ -141,10 +146,12 @@ VideoRelayCache_store :: proc(
 	cache.bytes[offset + common.SERVER_VIDEO_FRAGMENT_FLAGS_OFFSET] |=
 		common.VIDEO_FRAGMENT_FLAG_RESENT
 	cache.writeOffset = offset + length
+	cache.dirtyBytes = max(cache.dirtyBytes, cache.writeOffset)
 	cache.usedBytes += skipped + length
 
 	position := cache.head
-	cache.fragments[position % VIDEO_RELAY_CACHE_FRAGMENTS] = VideoRelayCachedFragment {
+	slot = int(position % VIDEO_RELAY_CACHE_FRAGMENTS)
+	cache.fragments[slot] = VideoRelayCachedFragment {
 		storedNanos   = now,
 		frameNumber   = fragment.frameNumber,
 		offset        = offset,
@@ -158,7 +165,7 @@ VideoRelayCache_store :: proc(
 	if !frame.valid || frame.frameNumber != fragment.frameNumber {
 		// Never let a late fragment of an old frame take a newer frame's entry.
 		if frame.valid && frame.frameNumber > fragment.frameNumber && frame.last >= cache.tail {
-			return
+			return slot
 		}
 		frame^ = VideoRelayCachedFrame {
 			valid       = true,
@@ -168,6 +175,7 @@ VideoRelayCache_store :: proc(
 		}
 	}
 	frame.last = position
+	return slot
 }
 
 // The positions that may hold frameNumber's fragments, first ..< end, and its temporal layer. ok

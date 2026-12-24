@@ -238,16 +238,35 @@ testPayloadEnumWireValuesArePinned :: proc(t: ^testing.T) {
 	assert(int(VideoCodec.VP9) == 1, "expected VideoCodec VP9 to stay 1")
 	// Protocol 44 (#232): ServerVideoDrops carries drop reasons as numbers. Append new reasons at
 	// the end of the enum.
+	dropReasons := [?]VideoDropReason {
+		.UnknownPeer,
+		.NotInRoom,
+		.RateLimited,
+		.ByteLimited,
+		.Malformed,
+		.Replayed,
+		.TooOld,
+		.BadTag,
+		.Inactive,
+		.MalformedFragment,
+		.UnknownKind,
+		.UnknownCodec,
+		.WrongRoom,
+		.NoStream,
+		.WrongCodec,
+		.NotSealed,
+		.UnexpectedSeal,
+		.StreamRateLimited,
+	}
+	for reason, value in dropReasons {
+		assert(
+			int(reason) == value,
+			fmt.tprintf("expected VideoDropReason %v to stay %d, got %d", reason, value, int(reason)),
+		)
+	}
 	assert(
-		int(VideoDropReason.UnknownPeer) == 0 &&
-		int(VideoDropReason.RateLimited) == 2 &&
-		int(VideoDropReason.ByteLimited) == 3 &&
-		int(VideoDropReason.BadTag) == 7 &&
-		int(VideoDropReason.NoStream) == 13 &&
-		int(VideoDropReason.NotSealed) == 15 &&
-		int(VideoDropReason.StreamRateLimited) == 17 &&
-		len(VideoDropReason) == 18,
-		"expected the VideoDropReason values to stay as they are",
+		len(VideoDropReason) == len(dropReasons),
+		"expected every VideoDropReason value pinned here",
 	)
 	// Protocol 35 (#196): RoomLogStatus.error carries a RoomLogError as a number. Append new
 	// errors at the end of the enum.
