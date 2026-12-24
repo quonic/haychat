@@ -5,7 +5,7 @@
 > on 2026-12-24. Section 14 lists the answers; nothing is open at the moment. Protocol and
 > migration numbers are placeholders: each package takes the next free number when it merges.
 
-`main` is at protocol 42 and schema migration 24 (917734b). Chat is end-to-end encrypted, but
+`main` is at protocol 43 and schema migration 24 (01748d6). Chat is end-to-end encrypted, but
 every encrypted message stays readable for as long as the profile's keys exist: the server keeps
 each message with the wrapped key that opens it, and each profile has one encryption key for life.
 Whoever gets that key later can read everything ever sent to it.
@@ -60,7 +60,8 @@ package.
 
 ## 1. What exists today
 
-Every line number is from 917734b.
+Every line number is from 917734b, one merge before protocol 43 (PR #272), unless it says
+otherwise.
 
 - **Direct messages** are envelopes with one wrapped key for the recipient and one for the sender,
   each made for a long-term encryption key (`State_directSend`,
@@ -104,10 +105,10 @@ A client that reconnects still has its contacts' keys in memory, and uses them b
 whether they changed. `State_connectionEstablished` (`client/connection_state.odin:271`) requests
 the keys and sends the queued messages in the same step (`:301-304`), and
 `State_e2eeConnectionReset` (`client/e2ee_state.odin:239`) does not reset the keys' status.
-PR #272 (293f520) replaces the full key fetch with a comparison of digests, but does not close
-this; its own protocol text names it (`docs/protocol.md:892-896` on that branch).
+Protocol 43 (PR #272, merged as 01748d6) replaces the full key fetch with a comparison of digests,
+but does not close this. Its own text names the case (`docs/protocol.md:894-898` there).
 
-**Tested** with a throwaway client test on 293f520: Alice disconnects, Bob's encryption key is
+**Tested** with a throwaway client test on that code (293f520, the last commit of the PR): Alice disconnects, Bob's encryption key is
 made again under the same identity key, Alice reconnects and writes. Her client reports the pin
 as ready, seals the message to the key Bob no longer has and sends it. Bob gets a message he
 cannot open, and nothing tells Alice.
@@ -663,7 +664,7 @@ and needs one more round trip, so a grace time helps nobody. Without one, "no ne
 sealed to the old key" is true from the moment the server has the new key, and 7.3 builds on that.
 
 **After a reconnect** (D31), `State_e2eeConnectionReset` also marks every pin as unconfirmed, and
-an unconfirmed pin counts as Pending: messages wait in the queue until PR #272's digest answer
+an unconfirmed pin counts as Pending: messages wait in the queue until protocol 43's digest answer
 says that the pin is current, or the new bundle has arrived. The server check alone would already
 prevent the loss. This rule adds that a changed *identity* key is noticed before anything is
 sealed, and it saves the refused attempt.
@@ -686,8 +687,8 @@ server accepts only version 3, and the size check of `room_key_envelope_wraps` a
 The check "this member already has the chain" compares names instead of times, except for old
 wraps, where the times still decide.
 
-**F0 alone** is useful: it closes the gap of section 1. It needs PR #272, and it can be built at
-the same time as F1.
+**F0 alone** is useful: it closes the gap of section 1. It builds on protocol 43, which is merged, so it
+can start now, at the same time as F1.
 
 ### 7.2 Chain keys (F3)
 
@@ -865,7 +866,7 @@ there is no notice. The key dialog shows "Encryption key renewed on …". This i
 rollback and a changed identity key are treated as they are today. The user guide has to explain
 the change, because it tells people today that "verified" is lost.
 
-With PR #272, contacts compare digests (about 70 bytes) and fetch the new bundle (about 1.4 KB)
+Since protocol 43, contacts compare digests (about 70 bytes) and fetch the new bundle (about 1.4 KB)
 only when they want to send. A server with 1000 accounts sees about 143 rotations a day.
 
 **Full history rooms.** The wraps stored on the server become unreadable for their recipient. The
@@ -1329,7 +1330,7 @@ Each package is one pull request that can be reviewed and merged alone.
 
 | Package | Contents | Protocol | Migration | What the user gets |
 | --- | --- | --- | --- | --- |
-| **F0** Named keys | 7.1, after PR #272 | yes: envelope version 3, `ServerSealRefused` | yes: `key_id`, wrap size | No message is sealed to a key its reader lost |
+| **F0** Named keys | 7.1, on top of protocol 43 | yes: envelope version 3, `ServerSealRefused` | yes: `key_id`, wrap size | No message is sealed to a key its reader lost |
 | **F1** Message cache | Sections 4 and 5, Settings → Storage, backup version 2; after PR #278, which brings the fsync | no | no | Instant history, lasting replay check |
 | **F2** Sync | Section 6 | yes | yes: `change_id`, marks | Complete local copy, smaller pages |
 | **F3** Chain keys | 7.2, key store format 6 | no | no | Room keys no longer pile up |
