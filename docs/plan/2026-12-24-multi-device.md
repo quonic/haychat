@@ -1,10 +1,11 @@
 # HayChat: several devices per account (2026-12-24)
 
-> **Status (2026-12-24).** Design for #86, no code yet, revised after two reviews. The maintainer
-> has decided two things since: several devices come before the weekly key change (section 13.1),
-> and adding a computer with a typed code and a separate transfer of old messages are left for later
-> (section 17). The open questions are at the end of section 15. Protocol and migration numbers are
-> left open: each package takes the next free number when it merges.
+> **Status (2026-12-24).** Design for #86, no code yet, revised after three reviews. **No question
+> is open:** the maintainer has answered the last seven, and section 15.3 records the answers. Two
+> things were decided earlier: several devices come before the weekly key change (section 13.1), and
+> adding a computer with a typed code and a separate transfer of old messages are left for later
+> (section 17). Protocol and migration numbers are left open: each package takes the next free
+> number when it merges.
 
 An account *is* one identity key, and that key lives in one profile directory. Someone with a
 desktop and a laptop can only copy the directory. That works today because the server keeps every
@@ -307,26 +308,26 @@ readers") has to say this when MD4 merges.
 
 ## Decisions
 
-**M**: decided by the maintainer.
+**M**: decided by the maintainer (the last seven are listed in section 15.3).
 
 | # | Question | Decision |
 | --- | --- | --- |
 | **The account key** | | |
 | D1 | What is the account? | Today's identity key, renamed the account key (**M**). Pins, safety numbers and `users.public_key` stay. |
-| D2 | Where does it live? | On every device: locked as soon as the account has a passphrase, in the clear before that, as today |
+| D2 | Where does it live? | On every device: locked as soon as the account has a passphrase, in the clear before that, as today. With a second computer the client asks for one, once a month, and does not force it (**M**). |
 | D3 | Who may add and remove devices? | Any device, with the passphrase |
 | D4 | Passphrase forgotten | Every device goes on working, and the list can no longer change |
 | **The device list** | | |
 | D5 | Form | A snapshot of all devices ever, signed by the account key (**M**). No version number and no hash chain. |
 | D6 | Two different lists | They are merged. A removal in any of them is final. |
 | D7 | Rollback and split views | Everything a device signs names the newest lists it knows, by hash. An unknown name stops everything to and from that account until the list is there. |
-| D8 | Limits | 5 active devices, 64 ever |
+| D8 | Limits | 5 active devices, 64 ever (**M**) |
 | D9 | One list for all servers? | Yes |
 | D10 | Names of devices | Not in the list. Only the user's own devices see them. |
-| D31 | Who publishes a list? | Every account, at its first sign-in after MD5, also with one device. After a waiting time, accounts without one count as "needs to update". |
+| D31 | Who publishes a list? | Every account, at its first sign-in after MD5, also with one device. With the first protocol change that is released at least 90 days after MD5, accounts without one count as "needs to update" (**M**). |
 | **Contacts** | | |
 | D11 | Safety number, "verified" | Unchanged: they are about the account key |
-| D12 | What a contact is told | One quiet grey line in the conversation, no warning |
+| D12 | What a contact is told | One quiet grey line in the conversation, no warning (**M**) |
 | D13 | What the user is told | A clear notice on all their other devices: "It was me" or "Remove it" |
 | **Signing and sealing** | | |
 | D14 | Who signs messages, log entries, edits, key bundles | The device, in one common wrapper around today's bytes. The account key signs only lists. |
@@ -335,14 +336,14 @@ readers") has to say this when MD4 merges.
 | D17 | Rooms | Each device has its own sender chain. The member log has a new entry, `SetDevices`, which starts a new epoch. |
 | D32 | A log entry by a device that was removed | Counts if the log showed the device as active at that version. The same for everybody, no questions to members. |
 | D33 | Who undoes what a stolen device did in a room? | The account's remaining devices. They write nothing there before that is done. |
-| D40 | Can they do so without being a manager? | The server helps, only against people whom the stolen device itself added after a day that the user names, and at most 90 days before the removal. Everything else needs a manager. |
+| D40 | Can they do so without being a manager? | The server helps, only against people whom the stolen device itself added after a day that the user names, and at most 90 days before the removal. Everything else needs a manager (**M**). |
 | D34 | A member who hears of a removal | Starts a new chain and a new voice key at once, and writes at no later version while the removed device could still sign there |
 | D35 | Members who are shown different logs | Key envelopes and voice keys name the hash of the log at their version |
 | D18 | Voice | Still one voice session per account. Voice keys are sealed for every device of the other members. |
 | **Server** | | |
 | D19 | Sign-in | With the device key, naming the account key |
 | D20 | What the server stores | The signed lists, and a table of devices derived from them |
-| D21 | Account rules (kick, ban, roles, invites, quota, `HAYCHAT_ADMIN_PUBLIC_KEY`) | Stay with the account key |
+| D21 | Account rules (kick, ban, roles, invites, quota, `HAYCHAT_ADMIN_PUBLIC_KEY`) | Stay with the account key. An admin cannot block a single device (**M**). |
 | D36 | Lists before MD5 | Refused. The server takes no list until the protocol version of MD5. |
 | **Existing profiles** | | |
 | D22 | Copies of a profile | Noticed with a sign-in number. The first time, a copy that still uses the account key becomes a device by itself. After that the client asks. |
@@ -587,7 +588,7 @@ account key's entry. The server takes nothing new with count 0 from an account w
   today (`outdatedUserIds`): "Bob needs to update HayChat". Nothing is encrypted for it until Bob
   signs in. The same goes for an account whose bundle is still version 2. This is a constant that
   changes with a protocol version: with the first one that is released at least 90 days after MD5
-  (question 5 in section 15.3).
+  (D31).
 
 *Why this step is needed:* without it, a server and the thief of a removed copy could show every new
 contact "no list" and the bundle from before MD5, for ever, and the contact would encrypt for a key
@@ -976,15 +977,14 @@ members would have ended up with different rooms.)
 | AddManager for Mallory, who then removed Alice | Only another manager can repair this, or an admin by a ban, which takes away both (`databaseRoomLogRemoveBanned`). Taking Mallory out as a member is not enough, because a manager can add themselves again. Alice's client offers "**Write to the 6 members**". |
 | Add for Mallory, who then let in others | The same undo for each of them, but only by a manager. |
 
-**When the server helps** (D40, question 6). Without being a manager, a member may not remove
-anybody. So the server writes its unsigned `Remove` at Alice's request only for a person whose `Add`
-*the removed device signed for Alice's account*, and only if the server received that entry after
-the day that Alice named in the removal dialog ("Since when might somebody else have had it?",
-section 12) **and at most 90 days before it stored the removal**. It goes by its own clock, not by
-the date in the entry. If she does not know the day, for anybody who was added earlier, or for
-anybody else, a manager has to do it. Nobody can check the day that she names. Without the 90 days a
-member could call their own laptop stolen "since last year" and throw out everybody they ever
-invited from it.
+**When the server helps** (D40). Without being a manager, a member may not remove anybody. So the
+server writes its unsigned `Remove` at Alice's request only for a person whose `Add` *the removed
+device signed for Alice's account*, and only if the server received that entry after the day that
+Alice named in the removal dialog ("Since when might somebody else have had it?", section 12) **and
+at most 90 days before it stored the removal**. It goes by its own clock, not by the date in the
+entry. If she does not know the day, for anybody who was added earlier, or for anybody else, a
+manager has to do it. Nobody can check the day that she names. Without the 90 days a member could
+call their own laptop stolen "since last year" and throw out everybody they ever invited from it.
 
 **Everybody in the room sees** one grey line for each person the device let in: "Mallory was added
 by a device that Alice has removed since." It appears as soon as the reader's own client knows of
@@ -1735,7 +1735,7 @@ A loss that is not in this table is a bug.
 | --- | --- | --- | --- |
 | MD1 to MD4 | Nothing. Going back to an older client is not possible after each protocol change, as always. | | |
 | MD5 | Nothing by the update. The old encryption key stays for old messages. | | "This computer is now a device of its own." |
-| Waiting time after MD5 (question 5) | Nobody can write encrypted messages to an account that has not signed in since MD5. Nothing already written is lost. | The person has not started HayChat for at least 90 days | The sender: "Bob needs to update HayChat. Your message waits." In rooms this member gets no keys, and asks the senders for them later. |
+| Waiting time after MD5 (D31) | Nobody can write encrypted messages to an account that has not signed in since MD5. Nothing already written is lost. | The person has not started HayChat for at least 90 days | The sender: "Bob needs to update HayChat. Your message waits." In rooms this member gets no keys, and asks the senders for them later. |
 | **MD5 to F4** | **On a computer that was not started since MD5: what was written between the first key change of the user's other computer and its own next start** | Always in that case. The key change comes with the first removal of a device, at the latest with F4. | "This message was written before this device could receive it." The messages come with a backup file from the other computer: **Only add the messages this computer lacks**. |
 | MD5 | On a computer that is switched off when another one is removed: direct messages written until its next start | Always in that case. In encrypted rooms it gets the keys later. If it is the only computer left, nothing is lost: messages wait with the sender. | "This message was written before this device could receive it." The messages are on the user's other computers, and a backup file brings them. |
 | F4 after MD6 | On an added computer: encrypted messages from before the file was made | It was made without messages | Before: the sentence at the tick (section 11.2). Afterwards the row as above. |
@@ -1749,41 +1749,20 @@ A loss that is not in this table is a bug.
 
 What F4 and F5 can lose otherwise is in PR #279, 12.1.
 
-### 15.3 Questions for the maintainer
+### 15.3 The maintainer's decisions of 2026-12-24
 
-Each can be answered without reading the rest.
+The review left seven questions. All were decided as recommended, the sixth with the limit of 90
+days.
 
-1. **Should HayChat ask people for a passphrase once they use a second computer?** They would type
-   it only to add or remove a computer and for backups. Without one, whoever steals a laptop owns
-   the account for good. With one, somebody who forgets it can go on using their computers, but can
-   never add or remove one again. *Recommended: ask, but do not force it: a reminder once a month
-   that can be put off. HayChat suggests five random words and uses the same passphrase for
-   backups.*
-2. **What do contacts see when somebody adds or removes a computer?** They cannot do anything useful
-   with a warning, and "verified" is about the person's account, which has not changed. They can
-   also see how many computers somebody uses, but not what they are called. *Recommended: one small
-   grey line in the conversation, no warning, and "verified" stays.*
-3. **Are five computers at the same time enough, and 64 in the whole life of an account?** Every
-   further one makes encrypted rooms more expensive for all members, and a removed computer can
-   never be forgotten. After 64 the only way is a new account. *Recommended: yes to both.*
-4. **Should an admin be able to block a single computer of a member** who had a laptop stolen and
-   has forgotten the passphrase? It would work only on that server, and it gives admins a little
-   more power over accounts. *Recommended: not now. Until somebody needs it, the way is a new
-   account and a ban of the old one.*
-5. **When may HayChat stop encrypting for people who have not started the new version?** As long as
-   it still does, a dishonest server and a thief with an old copy can show new contacts the old
-   state of an account and read what they write. Afterwards, writing to somebody who was away for
-   months waits until they sign in once. *Recommended: with the first protocol change that is
-   released at least 90 days after MD5.*
-6. **May the server remove somebody from an encrypted room because a stolen laptop let them in,**
-   when the owner of the laptop is no manager there? Today only managers and admins can remove
-   people. The owner could misuse it against people they invited themselves. *Recommended: yes, but
-   only for people whom that laptop itself added after a day that the owner names, and at most 90
-   days before the laptop was removed. In every other case a manager has to do it.*
-7. **How far back are "verified" marks taken back that a stolen laptop has passed on to the user's
-   other computers?** A thief could have marked a false contact as verified. But every mark that is
-   taken back means comparing numbers again. *Recommended: all marks from that laptop, unless the
-   user names a day since when somebody else might have had it.*
+| | Question | Decision |
+| --- | --- | --- |
+| 1 | Should HayChat ask people for a passphrase once they use a second computer? Without one, whoever steals a laptop owns the account for good. With one, somebody who forgets it can never add or remove a computer again. | **Yes, but without forcing it:** a reminder once a month that can be put off. HayChat suggests five random words and uses the same passphrase for backups (D2, section 4.2). |
+| 2 | What do contacts see when somebody adds or removes a computer? | **One small grey line** in the conversation, no warning, and "verified" stays (D11, D12). |
+| 3 | Are five computers at the same time enough, and 64 in the whole life of an account? | **Yes to both** (D8). After 64 the only way is a new account. |
+| 4 | Should an admin be able to block a single computer of a member who has forgotten the passphrase? | **Not now** (D21). Until somebody needs it, the way is a new account and a ban of the old one. |
+| 5 | When may HayChat stop encrypting for people who have not started the new version? Until then a dishonest server and a thief with an old copy can show new contacts the old state of an account. Afterwards, writing to somebody who was away for months waits until they sign in once. | **With the first protocol change that is released at least 90 days after MD5** (D31, section 5.4). |
+| 6 | May the server remove somebody from an encrypted room because a stolen laptop let them in, when the owner of the laptop is no manager there? | **Yes, but only people whom that laptop itself added** after a day that the owner names, and at most 90 days before the laptop was removed. In every other case a manager has to do it (D40, section 8.1). |
+| 7 | How far back are "verified" marks taken back that a stolen laptop has passed on to the user's other computers? | **All marks from that laptop,** unless the user names a day since when somebody else might have had it (section 11.4). |
 
 ## 16. Risks
 
@@ -1860,7 +1839,8 @@ lines.
 
 ### 17.3 Other follow-ups
 
-- An admin can block one device of an account whose owner has lost the passphrase (question 4).
+- An admin can block one device of an account whose owner has lost the passphrase (section 15.3: not
+  now).
 - A QR code next to the typed code, once there is a phone client.
 - Messages to yourself.
 - A public record of all lists that the server cannot rewrite (key transparency). It would close the
