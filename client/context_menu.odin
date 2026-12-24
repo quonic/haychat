@@ -151,6 +151,10 @@ State_openContextMenu :: proc(
 	menu.position = position
 	menu.selectionText = strings.clone(selectionText)
 	menu.serial += 1
+	if _, isServer := target.(ServerMenuTarget); isServer {
+		// How much Remove server would delete with it (#85).
+		State_messageCacheRequestUsage(state)
+	}
 }
 
 State_closeContextMenu :: proc(state: ^State) {
@@ -258,6 +262,8 @@ ContextMenuView :: struct {
 
 CONTEXT_MENU_CONFIRM_REMOVE_TEXT :: "Click again to remove"
 CONTEXT_MENU_CONFIRM_LEAVE_TEXT :: "Click again to leave"
+// An encrypted room: the messages cached on this device go with it (#85).
+CONTEXT_MENU_CONFIRM_LEAVE_CACHED_TEXT :: "Click again to leave and delete its messages here"
 
 // Marking a conversation read whose newest messages are not loaded sends this as the message
 // ID: the server clamps a mark-read to the conversation's newest message.
@@ -326,11 +332,15 @@ buildContextMenu :: proc(
 			)
 		}
 		if rights.canLeave {
+			confirmLeaveText := CONTEXT_MENU_CONFIRM_LEAVE_TEXT
+			if State_messageCacheGoesWithRoom(state, target.serverID, target.roomID) {
+				confirmLeaveText = CONTEXT_MENU_CONFIRM_LEAVE_CACHED_TEXT
+			}
 			append(
 				&entries,
 				ContextMenuEntry {
 					action = menu.confirmLeave ? .ConfirmLeaveRoom : .LeaveRoom,
-					label = menu.confirmLeave ? CONTEXT_MENU_CONFIRM_LEAVE_TEXT : "Leave room…",
+					label = menu.confirmLeave ? confirmLeaveText : "Leave room…",
 					enabled = connected,
 					danger = true,
 					separatorBefore = true,
@@ -511,11 +521,19 @@ buildContextMenu :: proc(
 			ContextMenuEntry{action = .CopyAddress, label = "Copy address", enabled = true},
 		)
 		if menu.confirmRemove {
+			confirmRemoveText := CONTEXT_MENU_CONFIRM_REMOVE_TEXT
+			if size := State_messageCacheRemovalSize(state, target.serverID); len(size) > 0 {
+				confirmRemoveText = fmt.tprintf(
+					"%s, with %s of messages on this device",
+					CONTEXT_MENU_CONFIRM_REMOVE_TEXT,
+					size,
+				)
+			}
 			append(
 				&entries,
 				ContextMenuEntry {
 					action = .ConfirmRemoveServer,
-					label = CONTEXT_MENU_CONFIRM_REMOVE_TEXT,
+					label = confirmRemoveText,
 					enabled = true,
 					danger = true,
 					separatorBefore = true,

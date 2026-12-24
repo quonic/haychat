@@ -104,6 +104,8 @@ ClientTransferEvent :: struct {
 	// ClientTransferEvent_deinit unless it was taken).
 	toMemory:  bool,
 	data:      []u8,
+	// Error, of a download: why the file was removed, when the server refused it for that.
+	removed:   Maybe(common.AttachmentRemovalKind),
 }
 
 ClientTransferEvent_deinit :: proc(event: ^ClientTransferEvent) {
@@ -180,6 +182,7 @@ ClientTransferInbound :: struct {
 	sha256:    common.AttachmentSHA256,
 	message:   string,
 	data:      []u8,
+	removed:   Maybe(common.AttachmentRemovalKind), // Refused: the file was removed, and why
 }
 
 @(private = "file")
@@ -257,6 +260,8 @@ ClientTransfer :: struct {
 	toMemory:      bool,
 	memory:        []u8,
 	onlyForSaves:  bool,
+	// Set with the refusal of a download: ClientTransferEvent.removed.
+	removed:       Maybe(common.AttachmentRemovalKind),
 	// F4: an upload cancelled before the server named its blob. Its Ready, if one still
 	// comes, is answered with a cancel, so the server does not keep the upload open.
 	cancelled:     bool,
@@ -693,6 +698,7 @@ ClientServerTransport_receiveAttachmentControl :: proc(
 			// Protocol 42: a removed file reads as its card does, from the kind alone, so a kind
 			// this client does not know gives the neutral text too.
 			if payload.removed {
+				inbound.removed = payload.removalKind
 				delete(payload.message)
 				payload.message = strings.clone(
 					common.attachmentRemovedMessage(payload.removalKind),
@@ -980,6 +986,7 @@ clientTransferEmit :: proc(
 		fileSize  = transfer.fileSize,
 		detailsRemoved = transfer.detailsRemoved,
 		toMemory = transfer.toMemory,
+		removed = transfer.removed,
 	}
 	if kind == .Done {
 		if transfer.direction == .Download && transfer.expect.set {
@@ -1931,6 +1938,7 @@ clientTransferHandleInbound :: proc(
 			byBlob :=
 				inbound.requestId == 0 && transfer.hasBlobId && transfer.blobId == inbound.blobId
 			if byRequest || byBlob {
+				transfer.removed = inbound.removed
 				if transfer.state == .Receiving {
 					// The server ended this download, or it refused another request for the
 					// blob and still sends it. Which one, the refusal does not say, and a

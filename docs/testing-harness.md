@@ -20,7 +20,7 @@ odin build client -out:haychat-client
 
 | Option | Meaning |
 | --- | --- |
-| `--name NAME` | Display name, 3 to 32 bytes (UTF-8). Saved to the profile. Required for a new profile. |
+| `--name NAME` | Display name: at least 3 characters, at most 32 bytes (UTF-8), none of them hidden. Saved to the profile. Required for a new profile. |
 | `--server HOST:PORT` | The profile's only server. Saved to the profile. Required for a new profile: there is no built-in default server. |
 | `--config-dir DIR` | Config root for this profile, like `XDG_CONFIG_HOME` (`APPDATA` on Windows): the profile is `DIR/haychat/config.json`. Without it the harness uses your real client config. |
 | `--connect-timeout MS` | How long startup waits for the first connection, 1 to 600000 ms (default 15000). |
@@ -117,7 +117,7 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `room-edit ROOM_ID TYPE[,ACCESS] NAME [DESCRIPTION...]` | Admins: sets the room's type and, with `public`, `member-invite`, `admin-invite` or `roles=ID+ID` after it, its access mode (an edit of a Roles room without `roles=` repeats the roles of its last `room_permissions`, so run `room-permissions ROOM_ID` first; a member holding only `edit-room` may change only the name, description and type) (without one it keeps the mode the client knows; the history cannot change), renames it, and replaces its description (an empty one without DESCRIPTION). Making a room Public adds every account, and each gets `room_membership` with `joined` true. Every member, you included, gets `room_edited`. Making a room `text` first removes everyone from its voice (`voice_left` "voice is disabled in this room"). A voice-only room refuses `send` (`protocol_error "Chat is disabled in this room"`), a text-only room refuses `voice-join` (`voice_join_rejected` "voice is disabled in this room"). |
 | `room-delete ROOM_ID` | Admins: deletes the room and its history. Every member, you included, gets `room_deleted`; a client whose selected room it was falls back to `#general` (room 1) while it exists, otherwise to the first room. Room 1 can be deleted too; the server recreates `#general` on its next start only when no rooms are left. |
 | `admin-role USER_ID on\|off` | Admins: grants or revokes the server's admin role (protocol 14). `ok` (`serverID`, `userID`) means the request went out. The answer is `admin_result`; every connected client gets `user_updated`, and the target's sessions get `account_updated` with the new `isAdmin`, without reconnecting. Refusals are `protocol_error`: `Admin permission required`, `Unknown user`, `You cannot remove your own admin role`, `The server must keep at least one admin`, `Unban the account before making it an admin`. |
-| `admin-rename USER_ID lock\|unlock [NAME...]` | Admins, and (protocol 47, #113) holders of `rename-members` for accounts that rank below them: renames the account to NAME (3 to 32 bytes; without NAME only the lock changes) and locks or unlocks its name. While locked, the account signs in under that name whatever its client asks for, so the target's next `connected` carries it with `"nicknameLocked":true`. The answer is `admin_result`, then `user_updated` everywhere, `account_updated` on the target's sessions, and `presence` with the new name while it is online. A name another account holds is `protocol_error "That name is already in use on this server"`. Admins may rename themselves. Others are refused with `You do not have permission to rename people`, `You can only rename people who rank below you` and `You cannot rename yourself here`. |
+| `admin-rename USER_ID lock\|unlock [NAME...]` | Admins, and (protocol 47, #113) holders of `rename-members` for accounts that rank below them: renames the account to NAME (at least 3 characters, at most 32 bytes; without NAME only the lock changes) and locks or unlocks its name. While locked, the account signs in under that name whatever its client asks for, so the target's next `connected` carries it with `"nicknameLocked":true`. The answer is `admin_result`, then `user_updated` everywhere, `account_updated` on the target's sessions, and `presence` with the new name while it is online. A name another account holds, or one that looks the same, is `protocol_error "That name is already in use on this server"`. Admins may rename themselves. Others are refused with `You do not have permission to rename people`, `You can only rename people who rank below you` and `You cannot rename yourself here`. |
 | `admin-kick USER_ID [REASON...]` | Admins, and (protocol 47) holders of `kick-members` for accounts that rank below them: ends every session of the account. The target's sessions print `session_ended` (`kind` `kicked`) and do not reconnect by themselves; `reconnect` signs in again. Refused for yourself (`You cannot kick yourself`) and for another admin (`Remove the admin role before kicking an admin`; for anyone who is not an admin, `You can only kick people who rank below you`). Without the permission: `You do not have permission to kick people`. More than 30 kicks, bans and unbans in a minute: `Too many kicks and bans at once; wait a minute`. Reasons are at most 256 bytes without control characters; another one is an `ok:false` result. |
 | `admin-ban USER_ID [REASON...]` | Admins, and (protocol 47) holders of `ban-members` for accounts that rank below them, who must give a reason (`A ban needs a reason`; the harness sends a ban without one so that the refusal shows): bans the account and ends its sessions (`session_ended` `kind` `banned`); its next sign-in is refused with `connect_failed` `failure` `Banned` (`detail` "This account is banned from this server", plus ": REASON" when there is one). Everyone gets `user_updated` with `"isBanned":true`. Refused for yourself (`You cannot ban yourself`) and for another admin (`Remove the admin role before banning an admin`; for others `You can only ban or unban people who rank below you`), like a kick. Sign-up is open, so a banned person can still connect with a new identity key as a new account. Protocol 32: the ban also removes the account from every encrypted room it is in (members get `room_log` "the server removed …"); `admin_result` names the rooms it could not change in `failedRoomIDs`. Protocol 33: and from every encrypted room's managers ("the server removed … as a manager", in the same `room_log` as the removal); `admin_result`'s message counts them ("no longer a manager of 1 encrypted room (1 now with no manager)"). |
 | `admin-unban USER_ID [REASON...]` | Who may ban: lifts a ban; everyone gets `user_updated` with `"isBanned":false`, and the account can sign in again. The reason (protocol 47, optional) goes to the moderation log only. |
@@ -146,6 +146,7 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `verify USER_ID` | Mark as verified, after comparing `safetyNumber` with the other side's: the result has the `user_keys` fields with `keyState` `verified`. In `key_changed` it trusts the key the server now offers and marks it verified, like the GUI dialog. `ok:false` ("refused in key state ...") without a pin, or while the key is missing or invalid. |
 | `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, sealed with the rest of the line. See [Key Backups](#key-backups). |
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
+| `cache-stats room\|dm ID` | What the message cache's file of encrypted room ID, or of the direct conversation with account ID, holds (#85). `ok` means it was asked; the answer is a `message_cache` event with `action` `stats`, once everything cached before is on the disk. See [Message Cache](#message-cache). |
 | `settings-export PATH` | Writes this profile's preferences as a settings file. See [Settings Files](#settings-files). |
 | `settings-import PATH [add-servers] [take-names]` | Takes a settings file's preferences, without asking, and prints what changed. See [Settings Files](#settings-files). |
 | `trust-key USER_ID` | Trust the new key: in `key_changed`, pins the key the server now offers, unverified (`ok:false` in any other state, or before the new bundle arrived). |
@@ -892,6 +893,48 @@ and carol's next sign-in finds the digest to match. The restored profile's first
 restored older key has another digest than the one carol pinned in between: carol, away for that
 restore too, fetches it at sign-in, gets the notice and writes to it.
 
+### Message Cache
+
+The harness caches encrypted messages in its profile like the window does (#85,
+[client-configuration.md](client-configuration.md#message-cache)), under `--config-dir`.
+`message_cache` events follow it:
+
+```json
+{"event":"message_cache","action":"loaded","serverID":1,"kind":"room","conversationID":5,"damage":"","reason":"","stats":null}
+{"ok":true,"cmd":"cache-stats","serverID":1,"kind":"room","conversationID":5}
+{"event":"message_cache","action":"stats","serverID":1,"kind":"room","conversationID":5,"damage":"","reason":"","stats":{"usable":true,"messages":6,"edits":1,"hidden":1,"erased":1,"records":10,"bytes":5211,"fileID":"<hex>"}}
+```
+
+- `loaded`: the conversation's file was read, which happens when its first message or a page of its
+  history needs it. `damage` says what was wrong with it, joined with commas, or is empty: `short`
+  (it ends before what the key store says was on the disk), `other-file` (not the file the key
+  store names), `records` (parts of it do not read), `unreadable` (the whole file did not open and
+  was moved aside), `missing` (the key store names a file and there is none).
+- `stats` answers `cache-stats`: `messages` and `edits` are the ones that are shown, `hidden` those
+  only the server says are gone (erased a week later), `erased` those of which only the IDs are
+  left, also when the file never had the message. `records` counts every record ever added to this file, `bytes` is its size. `usable` is
+  false for a newer client's file or `storage.key`.
+- `write-failed`: a file could not be written; `reason` says why. It is printed once until a write
+  works again.
+
+`./dev.sh live --message-cache` runs `dev/message-cache-proof.sh` (also part of `--all`) with alice
+(an admin), bob and a direct conversation and an encrypted room between them:
+
+1. Both write. bob's profile then has `storage.key` and one file per conversation, mode 600, and
+   none of the texts is in them in the clear.
+2. An edit adds to bob's files, a delete signed by its author erases, and one that only the
+   server vouches for (alice deletes bob's message as an admin) hides.
+3. While bob is away alice edits, deletes and writes, and SQL replaces the sealed bytes of the older
+   messages on the server. bob's next start shows them all the same, with the edits, and without
+   what was deleted: they come from the files.
+4. bob's room file is replaced by the copy from step 2. The next start reports `short`, and the
+   later messages come back from the server; the one deleted since stays deleted.
+5. One byte is changed in two records. Every other message opens; the one the server still has
+   comes back, the other one cannot be decrypted, and a `.damaged` file is beside the file.
+6. The file is deleted (`missing`). What the server still has comes back into a new one, what only
+   the file had does not.
+7. alice removes bob from the room. The file stays for now, and still no text is in the clear.
+
 ## Encrypted Rooms
 
 Protocol 18 ([protocol.md](protocol.md#encrypted-rooms-and-the-member-log-protocol-18)).
@@ -1233,7 +1276,7 @@ shown: `haychat-picture-decoder` must be next to the client or named by `HAYCHAT
 | --- | --- |
 | `picture_loaded` | `{"event":"picture_loaded","serverID":1,"roomID":1,"peerUserID":0,"messageID":31,"index":0,"blobID":"<hex>","size":1234,"sha256":"<hex>"}` (size and hash of the file in memory) |
 | `picture_failed` | The same with `"error":"…"`, for a failure that does not pass by itself. A lost connection, or a picture that gave its slot to a save, is no failure: it loads again |
-| `picture_dropped` | The same with `"was":"loaded"` (or `loading`, `queued`, `failed`): it is not in memory any more, because its file or message is gone, the room, server or account is, another picture needed the room (64 MB, and 512 pictures), or it was loading and may not load by itself any more |
+| `picture_dropped` | The same with `"was":"loaded"` (or `loading`, `queued`, `failed`): it is not in memory any more, because its file or message is gone, the room, server or account is, another picture needed the room (64 MB, and 512 pictures), or it was loading and may not load by itself any more. A download that the server refuses because the file was removed ends like this too |
 
 `./dev.sh live --pictures` runs `dev/picture-proof.sh` (also part of `--all`) with two clients, A and
 B: a photo from A, whom B never wrote to, waits in view until B answers, and loads again after a
@@ -1380,6 +1423,13 @@ once it has pinned them all. `dev/tools/key-seed COUNT PREFIX` prints the SQL th
 accounts with real signed bundles, for a throwaway database only. `HAYCHAT_E2EE_MEASURE_PINS`
 ("100 1000") changes the counts, and `HAYCHAT_E2EE_MEASURE_ONLY=sign-in` runs this part alone, in
 about two minutes with the builds. The results are in [e2ee-measurements.md](e2ee-measurements.md).
+
+`dev/message-cache-measure.sh` (#85) runs between the two: starts of the client with a room
+selected whose message cache has no messages, 60 and 100,000 (`client.testMessageCacheFill` fills
+it), timed from the start of the process to `connected`, to the room's first page and to the end of
+reading the file, with the process's memory. `HAYCHAT_CACHE_MEASURE_ROUNDS` (15) and
+`HAYCHAT_CACHE_MEASURE_MESSAGES` (100000) change the counts, and
+`HAYCHAT_E2EE_MEASURE_ONLY=message-cache` runs this part alone.
 
 ## Example: Two Agents Chatting
 
@@ -2241,7 +2291,10 @@ Settings → Keys alice is refused a short passphrase, exports a backup, and res
 own profile through the confirmation, whose button does nothing before its box is ticked;
 `#general` must come back. Then a second window with an empty profile restores the same file from
 its first-run screen, through the same confirmation, signs in as alice and opens bob's old
-encrypted message. Neither window may print the passphrase.
+encrypted message. Settings → Storage of that window (#85) then lists the server with the size of
+what was just read; **Delete messages from this device…** is cancelled once and confirmed once, the
+page says that nothing is kept, the message is still on screen, and the profile has no cache file
+left, while alice's own has. Neither window may print the passphrase.
 The three windows (step 19 opens the last) take screenshots on the way (`01-…` to `97-…`, with
 some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
 `58b-history-long.bmp`). The script reads

@@ -207,13 +207,14 @@ testRegistrationCreatedAuthenticatesTheSession :: proc(t: ^testing.T) {
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
-	client := routerRegistrationTestBegin(&h, 1, nickname = "carol")
+	// The name and the reason reach the database without what does not show (#304).
+	client := routerRegistrationTestBegin(&h, 1, nickname = "ca\u200brol\u202e")
 	defer common.TransportState_deinit(&client.transport)
 	code, text := routerRegistrationTestCode()
 	defer delete(text)
 	lowered := strings.to_lower(text)
 	defer delete(lowered)
-	routerRegistrationTestRegister(&h, &client, lowered, "hi")
+	routerRegistrationTestRegister(&h, &client, lowered, "h\u200bi\u2067")
 	query := routerPollDatabaseQuery(&h)
 	defer IPC__database_query_request_deinit(query.request)
 	register, registerOK := query.request.(common.DatabaseRegisterRequest)

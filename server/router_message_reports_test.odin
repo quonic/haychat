@@ -110,7 +110,7 @@ reportRouterReport :: proc() -> common.ClientReportMessagePayload {
 		originalClientMessageId = {0 = 0x11, 15 = 0x22},
 		clientMessageId         = {0 = 0x33, 15 = 0x44},
 		messageKey              = {0 = 0x55},
-		reason                  = "threats",
+		reason                  = "\u202ethr\u200beats", // Kept as "threats" (#304)
 		sealed                  = sealed[:],
 	}
 }
@@ -212,7 +212,7 @@ testRouterMessageReportTellsOnlyItsHandlers :: proc(t: ^testing.T) {
 		&test.carol,
 		3,
 		.ClientCloseMessageReport,
-		common.ClientCloseMessageReportPayload{reportId = 9, note = "warned"},
+		common.ClientCloseMessageReportPayload{reportId = 9, note = "warned\u2066 "},
 	)
 	query = routerPollDatabaseQuery(&test.h)
 	closing, closingOK := query.request.(common.DatabaseCloseMessageReportRequest)

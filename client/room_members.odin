@@ -536,7 +536,12 @@ State_removeRoomMember :: proc(
 // the room from the list.
 State_leaveRoom :: proc(state: ^State, serverID, roomID: int, checkRights := true) -> string {
 	if State_roomIsEncrypted(state, serverID, roomID) {
-		return State_roomLogMemberChange(state, serverID, roomID, .Leave, 0, checkRights)
+		reason := State_roomLogMemberChange(state, serverID, roomID, .Leave, 0, checkRights)
+		if len(reason) == 0 {
+			// Its cached messages go when the server says that this account left (#85).
+			State_messageCacheLeaving(state, serverID, roomID)
+		}
+		return reason
 	}
 	return State_sendRoomMemberChange(
 		state,

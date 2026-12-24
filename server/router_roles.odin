@@ -122,8 +122,15 @@ MainRouterState_handleClientAdminSaveRole :: proc(
 ) {
 	req: common.ClientAdminSaveRolePayload
 	defer common.ClientAdminSaveRolePayload_deinit(&req)
-	if cbor.unmarshal(payload, &req) != nil || !roleSaveRequestIsValid(req) {
-		MainRouterState_sendProtocolError(pm, state, peerID, ROLE_INVALID_REQUEST_MESSAGE)
+	decoded := cbor.unmarshal(payload, &req) == nil
+	if !decoded || !roleSaveRequestIsValid(req) {
+		problem := decoded ? common.nameProblem(req.name) : ""
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			len(problem) > 0 ? problem : ROLE_INVALID_REQUEST_MESSAGE,
+		)
 		return
 	}
 	actorUserID, ok := MainRouterState_authenticatedUserForAdminRequest(pm, state, peerID)

@@ -30,7 +30,7 @@ import "pg"
 //   above the target. An unban needs the rank too: it gives the account back its roles.
 // - admin_target (kick, ban): the target holds the admin role; revoke it first.
 // - reason_required (ban): the requester is not an admin and gives no reason. The router sends
-//   the reason normalized (common.adminReasonNormalized), so a blank one is ''.
+//   the reason normalized (common.reasonNormalized), so a blank one is ''.
 // - banned_target (role grant): the target is banned; unban it first.
 // - nickname_taken (rename): another account holds the new nickname. A rename that races
 //   another account taking the name fails on users.nickname UNIQUE instead.
@@ -121,10 +121,16 @@ DATABASE_ADMIN_SET_ROLE_SQL ::
 	"ELSE t.permissions_revoked END)::text, COALESCE(t.restricted, false)::text " +
 	"FROM decision d LEFT JOIN target t ON true"
 
-// $3 is the new nickname, or '' to keep it; $4 is the new lock.
+// $3 is the new nickname, or '' to keep it; $4 is the new lock; $5 is the pattern of the
+// characters that names are compared without (DATABASE_NAME_KEY_OPEN_SQL, #304). The name an
+// account has already is not compared: locking it changes nobody's name.
 DATABASE_ADMIN_RENAME_SQL ::
 	DATABASE_ADMIN_ACTOR_AND_TARGET_SQL +
-	"taken AS (SELECT 1 FROM users WHERE nickname = $3::text AND id <> $2::bigint), " +
+	"taken AS (SELECT 1 FROM users WHERE $3::text <> '' AND id <> $2::bigint " +
+	"AND NOT EXISTS (SELECT 1 FROM target WHERE target.nickname = $3::text) AND " +
+	DATABASE_NAME_KEY_OPEN_SQL + "nickname" + DATABASE_NAME_KEY_PATTERN_SQL + "$5" +
+	DATABASE_NAME_KEY_CLOSE_SQL + " = " + DATABASE_NAME_KEY_OPEN_SQL + "$3" +
+	DATABASE_NAME_KEY_PATTERN_SQL + "$5" + DATABASE_NAME_KEY_CLOSE_SQL + "), " +
 	"decision AS (SELECT CASE " +
 	"WHEN NOT (SELECT (mask & " + DATABASE_PERMISSION_RENAME_MEMBERS_SQL +
 	") <> 0 FROM actor) THEN 'not_permitted' " +
@@ -349,17 +355,24 @@ databaseRunAdminUserStatement :: proc(
 	defer delete(flagParam)
 	textParam := strings.clone_to_cstring(text)
 	defer delete(textParam)
+	hiddenPattern := common.nameHiddenPattern()
+	defer delete(hiddenPattern)
 
 	// Every statement takes $1 and $2; the others take the flag and the text in the order
 	// their SQL names them.
-	params := make([dynamic][^]byte, 0, 4)
+	params := make([dynamic][^]byte, 0, 5)
 	defer delete(params)
 	append(&params, transmute([^]byte)actorParam, transmute([^]byte)targetParam)
 	#partial switch request.action {
 	case .SetRole:
 		append(&params, transmute([^]byte)flagParam)
 	case .Rename:
-		append(&params, transmute([^]byte)textParam, transmute([^]byte)flagParam)
+		append(
+			&params,
+			transmute([^]byte)textParam,
+			transmute([^]byte)flagParam,
+			transmute([^]byte)hiddenPattern,
+		)
 	case .Kick:
 		append(&params, transmute([^]byte)textParam)
 	case .Ban:
