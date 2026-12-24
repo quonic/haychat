@@ -56,6 +56,20 @@ KAT_KEY_BACKUP_WITH_STORE ::
 	"7f8f7a5d422c0660eb8de0c63b9629ba735c402f21d8c35985f77611f40981e2e8a6ce9925b0f081" +
 	"8c8b52ba1147a9950933322ec3af5b5375ca751d0db8cea5f3e057726bf4f862c0968698d79f8318"
 
+// Version 2, without messages. The two above are version 1, which HayChat still opens.
+@(private = "file")
+KAT_KEY_BACKUP_2 ::
+	"48434b455942414b02000000200000000100000001000000c900e9a2de942a2dac86c18d351bc074" +
+	"fad8ab63cf77c6197616db52b4fc45dac127fcfde0048844270100002d4ec98332301459f2c74df4" +
+	"5077e24080a4a730b69a8a95dc1669e73f6555281b7dbaf49ff59537e7a263c6e4fd9cae61212d77" +
+	"d2dd46736d5597a1fdc2515fa72664758582e2aed311d364742310b31fe08c7586fac3ad0ab26580" +
+	"ffccaac393fc96dc7f007a9814245934a2233845ec7c3ac3998b8d98f659e86c8d14d54afe24fcbf" +
+	"340f523e77621f70bdeec0ed25c6c06b201d7681a4c0f9265688a93fa5e13156d807e1f22655eaae" +
+	"21479cc7b67379342604b32e144fcdc2cc74cb0e86b39b5aadd2d65eeda049ad20d94aeb3dfa1a9b" +
+	"ab996c496a0627b0eb720af2b61c2e4c580f7f9d6203d2c55a3d16eb0b11c00921915e96781c5b2d" +
+	"b335aeddb38c989a46eb95193582742b195b5f287746a2de13c1fd8afeb02e541eb1f34ffd64857c" +
+	"883267"
+
 // Cheap parameters, so that a test may seal and open many files.
 @(private = "file")
 TEST_PARAMETERS :: KeyBackupParameters {
@@ -209,15 +223,37 @@ testKeyBackupKeyVector :: proc(t: ^testing.T) {
 	testing.expect(t, slice.equal(key[:], expected), "expected the vector's key")
 }
 
-// The independent implementation's file opens, and sealing the same contents with its header
-// gives the same bytes.
+// The independent implementation's files open, and sealing the same contents with a version 2
+// file's header gives the same bytes.
 @(test)
 testKeyBackupFileVector :: proc(t: ^testing.T) {
-	file := decodeKAT(KAT_KEY_BACKUP_NO_STORES)
-	defer delete(file)
-	contents: KeyBackupContents
-	defer KeyBackupContents_deinit(&contents)
-	testing.expect_value(t, keyBackupOpen(file, KAT_PASSPHRASE, &contents), KeyBackupError.None)
+	for vector, index in ([]string{KAT_KEY_BACKUP_NO_STORES, KAT_KEY_BACKUP_2}) {
+		file := decodeKAT(vector)
+		defer delete(file)
+		contents: KeyBackupContents
+		defer KeyBackupContents_deinit(&contents)
+		testing.expect_value(
+			t,
+			keyBackupOpen(file, KAT_PASSPHRASE, &contents),
+			KeyBackupError.None,
+		)
+		testKeyBackupExpectVector(t, &contents)
+		testing.expect(t, !contents.messages.present, "expected no messages")
+
+		header, headerErr := keyBackupReadHeader(file)
+		testing.expect_value(t, headerErr, KeyBackupError.None)
+		testing.expect_value(t, header.version, u32(index + 1))
+		sealed, sealErr := keyBackupSeal(&contents, KAT_PASSPHRASE, header)
+		defer delete(sealed)
+		testing.expect_value(t, sealErr, KeyBackupError.None)
+		if header.version == KEY_BACKUP_VERSION {
+			testing.expect(t, slice.equal(sealed, file), "expected the vector's bytes")
+		}
+	}
+}
+
+// The contents of the vectors without a key store.
+testKeyBackupExpectVector :: proc(t: ^testing.T, contents: ^KeyBackupContents) {
 	identity := testLabelBytes("haychat-key-backup-test-identity")
 	encryption := testLabelBytes("haychat-key-backup-test-encryption")
 	kemD := testLabelBytes("haychat-key-backup-test-kem-d")
@@ -242,13 +278,6 @@ testKeyBackupFileVector :: proc(t: ^testing.T) {
 		testing.expect_value(t, other.port, 4000)
 		testing.expect(t, !other.pinned, "expected no pin for the second server")
 	}
-
-	header, headerErr := keyBackupReadHeader(file)
-	testing.expect_value(t, headerErr, KeyBackupError.None)
-	sealed, sealErr := keyBackupSeal(&contents, KAT_PASSPHRASE, header)
-	defer delete(sealed)
-	testing.expect_value(t, sealErr, KeyBackupError.None)
-	testing.expect(t, slice.equal(sealed, file), "expected the vector's bytes")
 }
 
 @(test)
@@ -336,6 +365,7 @@ testKeyBackupLeavesOutRoomChains :: proc(t: ^testing.T) {
 	endian.unchecked_put_u32le(length[:], u32(len(storeBytes)))
 	append(&withChains, ..length[:])
 	append(&withChains, ..storeBytes)
+	append(&withChains, 0) // No messages
 	opened: KeyBackupContents
 	defer KeyBackupContents_deinit(&opened)
 	testing.expect_value(t, keyBackupDecodeContents(withChains[:], &opened), KeyBackupError.None)
@@ -343,7 +373,8 @@ testKeyBackupLeavesOutRoomChains :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(opened.stores[0].roomChains), 0)
 }
 
-// The bytes the last key store takes at the end of plaintext.
+// The bytes from the last key store to the end of plaintext, whose last byte says whether there are
+// messages.
 @(private = "file")
 testStoreEntryLength :: proc(plaintext: []u8, store: KeyStore) -> int {
 	key := store.serverPublicKey
@@ -392,9 +423,7 @@ testKeyBackupTampered :: proc(t: ^testing.T) {
 		case index < 8:
 			testing.expectf(t, err == .NotABackup, "byte %d: %v", index, err)
 		case index < 12:
-			// Version 0 is none of ours, every other change is a higher version.
-			expected: KeyBackupError = .NotABackup if index == 8 else .NewerVersion
-			testing.expectf(t, err == expected, "byte %d: %v", index, err)
+			testing.expectf(t, err == .NewerVersion, "byte %d: %v", index, err)
 		case index < 24:
 			testing.expectf(
 				t,
@@ -403,10 +432,25 @@ testKeyBackupTampered :: proc(t: ^testing.T) {
 				index,
 				err,
 			)
-		case:
+		case index < KEY_BACKUP_HEADER_SIZE_V1:
 			testing.expectf(t, err == .WrongPassphrase, "byte %d: %v", index, err)
+		case:
+			// The block's length: now it is longer than the file, or a little shorter.
+			testing.expectf(
+				t,
+				err == .WrongPassphrase || err == .Truncated,
+				"byte %d: %v",
+				index,
+				err,
+			)
 		}
 	}
+	// Called an earlier version, it has another header.
+	file[8] = 1
+	testing.expect_value(t, testOpenError(file), KeyBackupError.WrongPassphrase)
+	file[8] = 0
+	testing.expect_value(t, testOpenError(file), KeyBackupError.NotABackup)
+	file[8] = KEY_BACKUP_VERSION
 	for index := KEY_BACKUP_HEADER_SIZE; index < len(file); index += 37 {
 		file[index] ~= 0x80
 		testing.expect_value(t, testOpenError(file), KeyBackupError.WrongPassphrase)
@@ -430,11 +474,26 @@ testKeyBackupTruncated :: proc(t: ^testing.T) {
 	for length in 1 ..< KEY_BACKUP_HEADER_SIZE + KEY_BACKUP_TAG_SIZE {
 		testing.expect_value(t, testOpenError(file[:length]), KeyBackupError.Truncated)
 	}
-	// Longer than an empty backup, so only the AEAD can tell.
 	for length := KEY_BACKUP_HEADER_SIZE + KEY_BACKUP_TAG_SIZE; length < len(file); length += 41 {
-		testing.expect_value(t, testOpenError(file[:length]), KeyBackupError.WrongPassphrase)
+		testing.expect_value(t, testOpenError(file[:length]), KeyBackupError.Truncated)
 	}
-	testing.expect_value(t, testOpenError(file[:len(file) - 1]), KeyBackupError.WrongPassphrase)
+	testing.expect_value(t, testOpenError(file[:len(file) - 1]), KeyBackupError.Truncated)
+
+	// A part of the file is enough when it reaches to the end of the block, and nothing may
+	// follow the block when it says so.
+	longer := slice.concatenate([][]u8{file, {0}})
+	defer delete(longer)
+	testing.expect_value(t, testOpenError(longer), KeyBackupError.BadContents)
+
+	// Version 1 does not say how long it is, so only the AEAD can tell.
+	first := decodeKAT(KAT_KEY_BACKUP_NO_STORES)
+	defer delete(first)
+	shortest := KEY_BACKUP_HEADER_SIZE_V1 + KEY_BACKUP_TAG_SIZE
+	testing.expect_value(t, testOpenError(first[:shortest - 1]), KeyBackupError.Truncated)
+	for length := shortest; length < len(first); length += 41 {
+		err := testOpenError(first[:length], KAT_PASSPHRASE)
+		testing.expect_value(t, err, KeyBackupError.WrongPassphrase)
+	}
 }
 
 @(test)
@@ -493,7 +552,9 @@ testKeyBackupParameterBounds :: proc(t: ^testing.T) {
 	}
 	for entry in cases {
 		testing.expect_value(t, keyBackupParametersAreValid(entry.parameters), entry.valid)
-		headerBytes := keyBackupWriteHeader({parameters = entry.parameters})
+		headerBytes := keyBackupWriteHeader(
+			{parameters = entry.parameters, blockLength = len(file) - KEY_BACKUP_HEADER_SIZE},
+		)
 		copy(file, headerBytes[:])
 		header, err := keyBackupReadHeader(file)
 		testing.expect_value(t, err, KeyBackupError.None if entry.valid else .BadParameters)
@@ -511,8 +572,32 @@ testKeyBackupParameterBounds :: proc(t: ^testing.T) {
 		)
 	}
 
+	// Nor is a block read that no backup has.
+	LengthCase :: struct {
+		length: int,
+		size:   i64,
+		err:    KeyBackupError,
+	}
+	for entry in ([]LengthCase {
+			{0, 1 << 40, .BadParameters},
+			{KEY_BACKUP_TAG_SIZE - 1, 1 << 40, .BadParameters},
+			{KEY_BACKUP_TAG_SIZE, KEY_BACKUP_HEADER_SIZE + KEY_BACKUP_TAG_SIZE, .None},
+			{KEY_BACKUP_TAG_SIZE + 1, KEY_BACKUP_HEADER_SIZE + KEY_BACKUP_TAG_SIZE, .Truncated},
+			{KEY_BACKUP_BLOCK_MAX_BYTES, 1 << 40, .None},
+			{KEY_BACKUP_BLOCK_MAX_BYTES + 1, 1 << 40, .BadParameters},
+			{int(max(u32)), 1 << 40, .BadParameters},
+		}) {
+		bytes := keyBackupWriteHeader(
+			{parameters = KEY_BACKUP_ARGON2ID, blockLength = entry.length},
+		)
+		_, err := keyBackupReadHeader(bytes[:], entry.size)
+		testing.expectf(t, err == entry.err, "%v: %v", entry, err)
+	}
+
 	// The memory the header asks for may still not be there.
-	headerBytes := keyBackupWriteHeader({parameters = KEY_BACKUP_ARGON2ID})
+	headerBytes := keyBackupWriteHeader(
+		{parameters = KEY_BACKUP_ARGON2ID, blockLength = len(file) - KEY_BACKUP_HEADER_SIZE},
+	)
 	copy(file, headerBytes[:])
 	{
 		context.allocator = mem.Allocator {
@@ -749,6 +834,35 @@ testKeyBackupDecodeBounds :: proc(t: ^testing.T) {
 	append(&plaintext, 0)
 	expectBad(t, plaintext[:])
 	pop(&plaintext)
+	// The last byte: no messages, messages, nonsense. Version 1 has none.
+	for flag in 0 ..= 2 {
+		plaintext[len(plaintext) - 1] = u8(flag)
+		if flag == 2 {
+			expectBad(t, plaintext[:])
+			continue
+		}
+		contents: KeyBackupContents
+		defer KeyBackupContents_deinit(&contents)
+		testing.expect_value(
+			t,
+			keyBackupDecodeContents(plaintext[:], &contents),
+			KeyBackupError.None,
+		)
+		testing.expect_value(t, contents.messages.present, flag == 1)
+	}
+	plaintext[len(plaintext) - 1] = 0
+	{
+		contents: KeyBackupContents
+		defer KeyBackupContents_deinit(&contents)
+		first := plaintext[:len(plaintext) - 1]
+		testing.expect_value(t, keyBackupDecodeContents(first, &contents, 1), KeyBackupError.None)
+		KeyBackupContents_deinit(&contents)
+		testing.expect_value(
+			t,
+			keyBackupDecodeContents(plaintext[:], &contents, 1),
+			KeyBackupError.BadContents,
+		)
+	}
 
 	serverCountAt := 32 + 32 + 64 + 8 + 8 + 2 + len("Alice")
 	testing.expect_value(t, endian.unchecked_get_u32le(plaintext[serverCountAt:]), 2)
@@ -773,9 +887,11 @@ testKeyBackupDecodeBounds :: proc(t: ^testing.T) {
 	endian.unchecked_put_u32le(plaintext[storeLengthAt - 36:], 2)
 	entry := slice.clone(plaintext[storeLengthAt - 32:])
 	defer delete(entry)
+	pop(&plaintext)
 	append(&plaintext, ..entry)
 	expectBad(t, plaintext[:])
 	resize(&plaintext, len(plaintext) - len(entry))
+	append(&plaintext, 0)
 	endian.unchecked_put_u32le(plaintext[storeLengthAt - 36:], 1)
 
 	// No keys, and a name that is not UTF-8.

@@ -2264,8 +2264,9 @@ camera and one screen stream.
   set asks for a frame the viewer saw nothing of. Any other length or count, an unknown kind, a
   block above 13 or an empty mask does not decode, and nothing in it is trusted further.
 
-  The relay keeps the fragments of each stream it forwarded in the last 300 ms (at most 1024
-  fragments and 512 KiB a stream, 128 streams at once, while somebody watches; a new keyframe
+  The relay keeps the fragments of each stream it forwarded in the last 300 ms, while somebody
+  watches (at most 1024 fragments and 512 KiB, and one more such cache for every further 6 Mbit/s
+  of the stream's target, up to eight, #284; 128 caches at once for all streams; a new keyframe
   clears them, and the end of the stream frees them). It sends a missing one again only to the
   viewer that asked, only of a stream that viewer watches and a frame the relay forwarded to it,
   at or below its current layer: the same bytes with `RESENT` set, in a new datagram with that

@@ -21,7 +21,8 @@ set -euo pipefail
 #                                                 the PipeWire screen capture wrapper
 #                                                 (libhaychat-screencast.so), README.txt,
 #                                                 notices, licences
-#   haychat-client-VERSION-windows-x86_64.zip     client.exe, SDL3, libopus, RNNoise,
+#   haychat-client-VERSION-windows-x86_64.zip     client.exe, the link opener
+#                                                 (haychat-link-opener.exe), SDL3, libopus, RNNoise,
 #                                                 WebRTC audio processing and video
 #                                                 (haychat-video.dll) DLLs, README.txt,
 #                                                 notices, licences
@@ -34,8 +35,8 @@ set -euo pipefail
 # describes, that rnnoise.dll, haychat-webrtc-apm.dll and haychat-video.dll (built from
 # source by deploy/build-windows-rnnoise.sh, deploy/build-windows-webrtc-apm.sh and
 # deploy/build-windows-video.sh) and the Linux libhaychat-webrtc-apm.so, libhaychat-video.so
-# and haychat-picture-decoder are named where they ship, and that the required credits are
-# present; ./check.sh runs it, and every build
+# and haychat-picture-decoder and the Windows haychat-link-opener.exe are named where they
+# ship, and that the required credits are present; ./check.sh runs it, and every build
 # runs it first. --stage-licences copies one artifact's notices and
 # licences into DIR, which is what the builds below and deploy/Containerfile use.
 #
@@ -264,6 +265,8 @@ check_licences() {
 		# And haychat-video.dll (#206: libvpx, libyuv, the MinGW-w64 runtime).
 		grep -qF "haychat-video.dll" "$repo_dir/$file" \
 			|| problems+=("$file does not name haychat-video.dll (libvpx, libyuv)")
+		grep -qF "haychat-link-opener.exe" "$repo_dir/$file" \
+			|| problems+=("$file does not name haychat-link-opener.exe (#311)")
 	done
 	for file in THIRD_PARTY_NOTICES.md deploy/client-README-linux.txt; do
 		grep -qF "libhaychat-webrtc-apm.so" "$repo_dir/$file" \
@@ -414,6 +417,10 @@ if $build_windows; then
 	mkdir -p "$windows_dir"
 	odin build client -target:windows_amd64 -o:speed -linker:lld \
 		-windows-sdk-root:"$sysroot" -out:"$windows_dir/haychat-client.exe"
+	# What a haychat:// link starts, without a console (#311). Odin has -subsystem on Windows only.
+	odin build link-opener -target:windows_amd64 -o:speed -linker:lld \
+		-windows-sdk-root:"$sysroot" -extra-linker-flags:/subsystem:windows \
+		-out:"$windows_dir/haychat-link-opener.exe"
 	# libopus-0.dll is the copy Odin ships for SDL3_mixer. The client loads it at runtime for
 	# voice, looking next to haychat-client.exe first (client/opus).
 	cp "$odin_root/vendor/sdl3/SDL3.dll" "$odin_root/vendor/sdl3/ttf/SDL3_ttf.dll" \

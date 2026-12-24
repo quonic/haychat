@@ -126,7 +126,7 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `encryption_kem_seed` | This profile's ML-KEM-768 key (protocol 39, post-quantum plan Q2): the 64-byte FIPS 203 seed `d ‖ z` in hex (128 characters), generated once at start for a profile without one, from which the client derives the key pair at every start. A malformed one, or one that `encryption_key_signature` does not cover, is [an error](#a-config-that-cannot-be-read). A secret like `encryption_private_key`, never printed; the derived private key is kept in memory only and wiped on exit, and the public key goes in the bundle. One key for every server. A new seed under the same X25519 key means a new bundle that others accept with "<name> set up encryption again" |
 | `device_id` | This profile's voice device ID: 32 lowercase hex characters, random, generated on first start and sent with every voice join. The server compares it only when the client re-joins voice by itself after a reconnect, to tell this device's stale voice session (replaced) from another device's (left alone). Not a secret, but not logged either. A missing or malformed value is replaced with a new one at start, so deleting the key resets it. A profile directory copied to another machine keeps the same ID, and the two then count as one device for re-joins: delete `device_id` in the copy. Restoring a [key backup](#key-backups) always makes a new one |
 | `restored_key_stores` | Written only by restoring a [key backup](#key-backups), together with the restored keys: the name of the directory (`keys.import-<random>`) that holds the restored key stores until it has become `keys`. Not a setting. The next save after that leaves it out; do not add, change or delete it by hand |
-| `voice_input_device` | Microphone, by SDL device name. Default `""`: the system default. A name that is not connected falls back to the system default |
+| `voice_input_device` | Microphone, by SDL device name. Default `""`: the system default. A name that is not connected falls back to the system default, muted when the microphone goes during a voice session |
 | `voice_output_device` | Speakers or headphones, by SDL device name. Default `""`: the system default |
 | `voice_mode` | `"voice_activity"` (default: send while louder than the threshold) or `"push_to_talk"` (send while the push-to-talk key is held) |
 | `voice_ptt_key` | The push-to-talk key as an SDL key name, e.g. `"Space"`. Default `"Left Ctrl"`; an unknown name uses the default |
@@ -177,7 +177,8 @@ Server settings (`servers[].display_name`, labels, `servers[].user_voice[]`,
 ## haychat:// Links
 
 `haychat://` links (protocol 25, plan D19) are handed from the process the link starts to a
-HayChat window that already runs, which comes to the front, through a file only the user can
+HayChat window that already runs, which comes to the front (at most every five seconds, since a web
+page can open links by itself, #311), through a file only the user can
 read: `link-handoff` in
 `$XDG_RUNTIME_DIR/haychat/` (or, without a runtime directory, the config directory; on Windows
 `%APPDATA%\haychat\`), created new with mode 0600 and deleted once read. The window records
@@ -198,7 +199,7 @@ The window registers this executable as the handler for `haychat://` links for t
 user when it starts, on its own thread, unless the handler already points at it (#169). On
 Linux that is when `haychat.desktop` already holds exactly what HayChat would write and
 `xdg-mime query default x-scheme-handler/haychat` prints `haychat.desktop`; on Windows when
-`shell\open\command` is `"EXECUTABLE" "%1"` for this executable and `URL Protocol` exists.
+`shell\open\command` is what HayChat would write and `URL Protocol` exists.
 So the last HayChat started takes the handler, also after the client moved. `--headless`,
 `--ui-script` and a start that only hands a link to a running window never register. A
 failure (no `xdg-mime`, say) only logs a `[Warning]`; the window works as before.
@@ -215,7 +216,13 @@ handler while running a development build.
   installed.
 - **Windows:** writes `HKEY_CURRENT_USER\Software\Classes\haychat` (no administrator rights
   needed): the default value `URL:HayChat Protocol`, an empty `URL Protocol` value, and
-  `shell\open\command` = `"EXECUTABLE" "%1"`.
+  `shell\open\command` = `"EXECUTABLE" "%1"`. EXECUTABLE is `haychat-link-opener.exe` in the
+  client's folder, a program without a console that starts `haychat-client.exe` with the link and
+  without a terminal window. If a browser started the client itself, a console program, Windows
+  would open a terminal window for each link, and put HayChat in front when it closes, before
+  HayChat has read the link and however often a page opens one (#311). Without
+  `haychat-link-opener.exe` in the folder the client is registered itself. The link opener passes
+  on nothing but one `haychat://` link. A HayChat that a link started has no window with its log.
 
 ## Settings Files
 
@@ -288,9 +295,9 @@ in the [user guide](user-guide.md#backing-up-your-keys). It has no setting: the 
 asked for each time, and the passphrase is never stored.
 
 - **The file** (`*.hckeys`) holds the identity key, both encryption keys (X25519 and the ML-KEM
-  seed), the global and per-server display names, the server list with each pinned server key,
-  and every [key store](#key-store) without its `room_chains`, which the client fetches from the
-  server again. It is sealed with XChaCha20-Poly1305 under a key that argon2id derives from the
+  seed), the global and per-server display names, the server list with each pinned server key, and
+  every [key store](#key-store) without its `room_chains`, which the client fetches from the server
+  again. That part is sealed with XChaCha20-Poly1305 under a key that argon2id derives from the
   passphrase (64 MiB, 3 passes, parallelism 1: RFC 9106's second recommended option; the header
   says what a file used). The layout is documented at the top of `client/key_backup.odin`. It is
   written with mode `0600` through a new temporary file and a rename, so a link planted at either
@@ -298,6 +305,15 @@ asked for each time, and the passphrase is never stored.
   be lost with the profile. An export that is killed half-way leaves its temporary file,
   `haychat-<32 hex characters>.tmp`, in the folder; the next export into that folder that succeeds
   deletes it once it is a day old (a younger one may be another client's).
+- **The messages in it** (#85, the box **Include my messages**) are the [message
+  cache](#message-cache)'s files, with the key of each file, in sealed pieces of 64 KiB after the
+  keys (`client/key_backup_messages.odin`). A damaged piece costs only what is in it. `storage.key`
+  is never in a backup. Neither are the `.damaged` and `.unreadable-N` copies, and files that do
+  not open are left out; the page says how many. A cache file that cannot be read from the disk
+  stops the export.
+- **Versions.** Since messages can be in it, a backup is of version 2, with or without them. This
+  version reads both. An older client refuses version 2: "This backup was made by a newer version
+  of HayChat. Update HayChat to import it."
 - **What is checked.** Display names, hosts and ports must be ones Settings would accept, both when
   a backup is written and when it is opened. An export says which one it is and of which server; a
   file with any other is refused as damaged. The
@@ -486,7 +502,15 @@ at the top of `client/message_cache_format.odin`.
   or a `storage.key` that a newer client wrote is left as it is, and nothing is cached for it.
 - **Copying a profile** copies the cache with it. Without `storage.key` the copy starts an empty
   one.
-- **A restored key backup** (above) does not bring messages. Over the same account the cache
-  stays; over another one it is deleted, in the same steps as the key stores: an empty
-  `cache.import-<random>` takes the place of `cache`, which becomes `cache.old-<random>` and is then
-  deleted.
+- **A restored key backup** (above) brings its messages. Over another account, and into a new
+  profile, they are written to `cache.import-<random>` under this profile's own `storage.key`,
+  which takes the place of `cache` in the same steps as the key stores; the old one becomes
+  `cache.old-<random>` and is then deleted. Without messages in the backup the new one is empty.
+  Over the same account the cache stays, and the backup's messages are added to it afterwards.
+  The account changes only if at least as much of the messages could be written as was found when the
+  file was opened. When `storage.key` cannot be used, Settings asks whether to restore the rest
+  without them.
+- **Adding messages from a backup** reads them into a `cache.import-<random>` that nothing else
+  uses, checks each one, and appends what is lacking to this profile's files. The directory is
+  deleted at the end, or at the next start. Nothing is taken from the backup about deleted
+  messages.

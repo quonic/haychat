@@ -299,8 +299,7 @@ KeyStore_dropRoomChains :: proc(store: ^KeyStore) {
 }
 
 // A copy of what a key backup keeps of a store (key_backup.odin): everything but its room
-// chains, its path, the ML-KEM keys in memory (the pins keep their digests) and what it says of
-// this computer's cache files.
+// chains, its path and the ML-KEM keys in memory (the pins keep their digests).
 KeyStore_cloneForBackup :: proc(store: KeyStore) -> KeyStore {
 	clone := KeyStore {
 		loaded          = true,
@@ -316,6 +315,7 @@ KeyStore_cloneForBackup :: proc(store: KeyStore) -> KeyStore {
 	}
 	append(&clone.rooms, ..store.rooms[:])
 	append(&clone.directConversations, ..store.directConversations[:])
+	append(&clone.cacheFiles, ..store.cacheFiles[:])
 	return clone
 }
 
