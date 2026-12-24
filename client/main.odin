@@ -210,6 +210,8 @@ State :: struct {
 	pendingLink:                    PendingLink,
 	linkHandoffWatch:               bool,
 	linkHandoffPolledAt:            time.Tick,
+	// The file the keyboard is on (view_pictures.odin).
+	filePick: FilePick,
 	// Pictures in memory (pictures.odin, #142): what is in view, downloads and bytes.
 	pictures:                       Pictures,
 }

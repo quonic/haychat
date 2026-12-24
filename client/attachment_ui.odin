@@ -20,6 +20,8 @@ package client
 //   stops taking files, or the account leaves it, or its server is removed, the chips follow
 //   (State_composerRoomsChanged, State_attachmentsForgetServer); while the composer itself is
 //   replaced by a note they stay in view, without Send.
+// - Pictures (#142): where they can be shown, a picture has a row of its own in a card's place
+//   (FileCardView.picture, picture_show.odin), with the card's save and menu.
 // - File cards: buildFileCardViews draws a message's files from State_messageFiles and the
 //   save each one has (AttachmentSave): Save… asks where (State_beginAttachmentSave, then the
 //   dialog's answer State_attachmentSaveChosen), the download goes through PATH.part and is
@@ -32,8 +34,8 @@ package client
 // - Removed files (protocol 29, #138; admins): buildAttachmentRemovalsView from
 //   State_attachmentRemovals, newest first, with Load more while the server has older entries.
 //
-// The client never opens, runs or previews a file (D19): there is no Open button and no image
-// decoding.
+// The client never runs a file and never hands one to another program (D19, as #142's P7 has it):
+// there is no Open button. Pictures are decoded in a process of their own.
 
 import "../common"
 import "base:runtime"
@@ -1255,6 +1257,7 @@ FileCardView :: struct {
 	progress:  f32, // 0..1 while saving
 	canSave:   bool,
 	canCancel: bool,
+	picture:   Maybe(PictureRow), // it stands as a picture and not as a card
 }
 
 // The cards of a shown message's files (files from State_messageFiles), each with its save.
@@ -1271,6 +1274,8 @@ buildFileCardViews :: proc(
 		return nil
 	}
 	cards := make([]FileCardView, len(files), allocator)
+	// A report shows no picture (P25): whoever handles it reads a card.
+	pictures := reportID == 0 && State_pictureRowsReserved(state)
 	for file, index in files {
 		card := FileCardView {
 			index   = index,
@@ -1291,6 +1296,12 @@ buildFileCardViews :: proc(
 			continue
 		}
 		ref := AttachmentFileRef{serverID, kind, conversationID, messageID, index, reportID}
+		if pictures {
+			if row, isPicture := State_pictureRow(state, ref, allocator); isPicture {
+				card.picture = row
+				card.detail = attachmentSizeText(file.fileSize)
+			}
+		}
 		if save := State_attachmentSave(state, ref); save != nil {
 			switch save.status {
 			case .Choosing:

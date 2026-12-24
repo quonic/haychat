@@ -784,6 +784,12 @@ State_roomOpenEntry :: proc(
 		entry.senderId,
 		entry.signedWith,
 	)
+	entry.isOwn = messageIsOwn(
+		keys.ownUserID,
+		keys.ownIdentityPublicKey,
+		entry.senderId,
+		entry.signedWith,
+	)
 	State_roomEntrySettleEdits(state, serverID, roomID, entry)
 }
 

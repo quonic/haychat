@@ -580,7 +580,8 @@ testHeadlessVoiceStatsSummarisesDelayAndGaps :: proc(t: ^testing.T) {
 	snapshot.stats.faultDropped = 3
 	snapshot.jitter.maxGapRun = 2
 	snapshot.jitter.fec = 2
-	snapshot.jitter.plc = 1
+	snapshot.jitter.plc = 5
+	snapshot.jitter.held = 4
 	result := headlessVoiceStatsJSON(&voice, &snapshot, {}, 1000, context.temp_allocator)
 	testing.expectf(
 		t,
@@ -588,7 +589,8 @@ testHeadlessVoiceStatsSummarisesDelayAndGaps :: proc(t: ^testing.T) {
 		result.playoutDelayMaxMS == 80 &&
 		result.maxGapRun == 2 &&
 		result.injectedLoss == 3 &&
-		result.lost == 3,
+		result.lost == 3 &&
+		result.held == 4,
 		"unexpected summary %v",
 		result,
 	)

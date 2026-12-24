@@ -307,7 +307,7 @@ viewEditHistoryKeys :: proc(
 	}
 }
 
-// The marker the transcript of a conversation follows (ui.transcript's trackMarker), 0 when no
+// The marker the transcript of a conversation follows (ui.transcript's track), 0 when no
 // history is open there, and whether to scroll it into view.
 viewEditHistoryMarker :: proc(
 	state: ^State,
@@ -388,6 +388,10 @@ viewTranscriptEditMarker :: proc(
 	}
 	if popover.open && popover.pinned {
 		// Passing over another marker does not replace a history the user pinned.
+		return
+	}
+	if state.filePick.active {
+		// Nor does a pointer that lies there take a file from the keyboard. A click does.
 		return
 	}
 	if ui.hoverHeld(ctx, markerID, result.markerRect, MESSAGE_EDIT_HISTORY_HOVER_MS) {
