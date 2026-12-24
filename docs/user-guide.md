@@ -38,7 +38,9 @@ conversations closes them again. They apply to that server only and are kept in 
 - **Profile:** a display name for this server only; empty uses the global one. Saving a new one
   renames your account on this server and reconnects only this server. When somebody who may
   rename people did so and locked the name, the section shows that name with "Set by this server"
-  instead of the field.
+  instead of the field. When the server has you under another name without a lock, for example
+  because an admin changed it, the section shows that name with a button that asks the server for
+  yours. It reconnects only this server.
 - **Server:** the label (headers and the rail tooltip) and short label (the rail button, up to 3
   characters; empty fields are filled in from the address), the host and port (a new address
   reconnects only this server and pins its key afresh), the pinned key's fingerprint with
@@ -117,8 +119,8 @@ What does not work yet:
   words in it come out backwards**: `1234` reads `4321`. In a line that begins with a Latin
   letter, each Hebrew or Arabic word is right and several in a row stand in the wrong order.
   Such text is never changed: it is sent and copied as it was written.
-- **Accents and vowel signs** can be missing at the end of a line that mixes two of the scripts that
-  use them (such as Thai and Hindi), and at the end of a Hebrew or Arabic line.
+- **Accents and vowel signs** can be missing from the last letter of a Hebrew or Arabic word or
+  line.
 - **Latin letters and digits beside Thai, Hindi and the like** come from the font of that script
   where it has them, so they look different from HayChat's own. So do a few symbols, such as ◼:
   one that is also an emoji is then not in color.
@@ -130,8 +132,8 @@ What does not work yet:
 - **Emoji newer than HayChat's font** (it has those of Unicode 14) come from the system's fonts,
   without their colors. One that is made of several, such as a person walking to the right, shows
   as its parts: a person and an arrow.
-- **Very long Chinese or Japanese messages** (more than a thousand characters) can make the window
-  stop for a moment when they first show and when its width changes.
+- **Many very long Chinese or Japanese messages** (more than a thousand characters each) can make
+  the window stop for a moment when a conversation full of them first shows.
 
 ## Connection Status and Reconnecting
 
@@ -200,12 +202,17 @@ An invite link (`haychat://HOST:PORT/invite/CODE?key=…`) holds the server's ad
 and the server's identity key. Opening one (HayChat registers itself as the handler for
 `haychat://` links when it starts; see
 [client configuration](client-configuration.md#haychat-links)) hands it to the running window,
-which comes to the front, or starts HayChat, which asks first: **Sign up on SERVER with an
+which comes to the front (at most every five seconds; after that it only asks for attention), or
+starts HayChat, which asks first: **Sign up on SERVER with an
 invite?** with the server key's fingerprint, **Continue** and **Cancel**. Continue adds the
 server if it is new, pins the link's key, switches to it and opens the sign-up screen with the
 code filled in; you still press **Sign up**. A link that names another key than the one already
 pinned for that address is refused, because it may not lead to the real server. A link for a
-server where you already have an account only says so.
+server where you already have an account only says so. The buttons are grey for half a second when
+the question appears, so that a double click in the browser does not answer it, and again when
+the HayChat window gets the keyboard. The same goes for other questions that appear by themselves,
+such as the one about a server's changed key, and what the page asks before it restores a key
+backup.
 
 ## Rooms, Direct Messages and Unread Counts
 
@@ -503,6 +510,12 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
   against what the sender signed or sealed. A file of more than 4 MiB that you saved from an
   encrypted room or an encrypted direct message with an older version of HayChat may have extra
   zeros at its end: save it again.
+- **Opening a saved file.** HayChat never opens it for you. On Windows it is marked as a file from
+  the internet, as a browser marks a download. So Windows warns before it starts a program that it
+  does not know, and Office opens a document in Protected View. The mark does not say which server
+  or person the file came from. A drive that cannot keep it, such as a USB stick with FAT or exFAT
+  and some network drives, gets the file without it. On Linux a saved file cannot be started as a
+  program until you allow that yourself.
 - **When saving fails.** "This attachment was changed on the server" means the bytes the server
   sent are not the ones the sender sent; nothing is kept. "Attachment unavailable" means the
   server has no such file for you (it answered "Attachment not found"), also when the file is
@@ -597,6 +610,20 @@ the echo of what it plays when WebRTC audio processing is available (see
   speaking dot, an input level meter, and **Mute**, **Deafen** and **Leave**; "Joining voice…"
   and "Rejoining voice…" while on the way; the error ("Voice unavailable: libopus not found",
   "Microphone not available: …", or the server's refusal) with **Dismiss** when voice failed.
+  When your only microphone goes away while you are in voice, you stay in the room and hear the
+  others; the bar says that they do not hear you. When it is back, it is used as before, muted or
+  not, and so is the one you chose in Settings → Voice. Any other microphone that you plug in
+  then is taken muted: the bar says "Microphone found: Webcam C920. You are muted." until you
+  press **Unmute**. If your own microphone comes back first, that note goes, but you stay muted
+  until you press **Unmute**. The same goes for another microphone after a reconnect, and for one
+  that you plug in in place of the only one, however quickly. **System default** follows your
+  system to another microphone without muting you when that one was connected already, for example
+  the laptop's own when you unplug a headset, or when you plug it in beside the one you have. If
+  you want to be heard with one microphone only, choose it by name in Settings → Voice: when it
+  goes, any other is taken muted. On Windows HayChat does nothing else while you move or resize
+  its window: a microphone that you plug in meanwhile is not heard until you let go. HayChat tells
+  microphones apart by their names, so two with the same name count as the same one. Joining needs
+  a microphone.
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before
@@ -634,7 +661,7 @@ unencrypted room is not: the server can hear it as it relays it.
 ### Settings → Voice
 
 - Input and output device lists ("System default" first; a chosen device that is unplugged stays
-  listed as "(not connected)", and the default plays meanwhile).
+  listed as "(not connected)", and the default takes its place meanwhile, a microphone muted).
 - Voice activity or push-to-talk, and the push-to-talk key (click it, press a key; Esc cancels).
 - **Noise suppression** and **Echo cancellation** on or off (see below). While echo
   cancellation is unavailable or off, a note at the top of the section says to use headphones.
@@ -646,8 +673,8 @@ unencrypted room is not: the server can hear it as it relays it.
 Every change applies at once: levels, mode and bitrate to the running voice session in place, a
 new device by reopening the audio devices while the session stays joined (listeners do not drop
 what follows). Devices are listed only while the section is open, and refreshed on hotplug; a
-session on a named device that is unplugged reopens on the system default, and returns to the
-named device when it is plugged back in.
+session on a named device that is unplugged reopens on the system default, a microphone muted
+until you press **Unmute**, and returns to the named device when it is plugged back in.
 
 ### Noise suppression
 
@@ -814,10 +841,15 @@ people you mean.
   The conversation shows a warning with **Verify** and **Trust the new key**, and encrypted
   messages to that person will be blocked until you choose. Verify first: ask them, and compare
   the new safety number. **Trust the new key** pins it without comparing.
-- **"<name> set up encryption again".** That person's client made a new encryption key, which
-  happens when its `config.json` lost the old one, or when they restored a key backup from
-  before their last encryption key. It is signed by the same identity key, so the client accepts
-  it, but it is no longer marked verified: compare the safety number again.
+- **A new encryption key is nothing you have to act on.** It happens when somebody's `config.json`
+  lost the old one, or when they restored a key backup from before their last encryption key. The
+  same identity key signed it, and that is the key whose safety number you compared. So the client
+  takes the new encryption key without a word, and the person stays marked as verified.
+- **"Waiting for <name>'s device list. Your messages wait until it is here."** HayChat is being
+  prepared for accounts with several computers, whose list their owner's key signs. If a server
+  mentions such a list but has not sent it, the client does not encrypt to that person until it has
+  the list, because it could say that a computer was removed. Your messages stay in the conversation
+  and go out by themselves. If the note stays, the server is keeping the list back: ask its admin.
 - **Losing `config.json`.** Your keys exist only in your `config.json` and in the backups you
   make. Without either you get a new identity, which every server treats as a new account, and
   you will not be able to read your encrypted messages again: not the ones you received, and not
@@ -849,13 +881,16 @@ you have no backup, nobody can give the account back, not even the server's admi
 - **What is in it.** Your identity and encryption keys, your display names, your list of
   servers with each server's key, and for every server the people whose keys you pinned, whom
   you verified, which conversations are encrypted, and the state of your encrypted rooms' member
-  lists. No messages and no files: those are on the servers, and the restored keys open them. The
-  [messages kept on this device](#messages-kept-on-this-device) are not in it either, and no
-  voice, video or volume settings: those go in a
+  lists. Also the [messages kept on this device](#messages-kept-on-this-device), unless you untick
+  **Include my messages**, which shows how large they are. They make the file larger, and on a new
+  computer you have them without asking the servers. Not in it: files that were sent with messages,
+  which stay on the servers, and voice, video or volume settings, which go in a
   [settings file](#exporting-and-importing-settings).
+- **Messages in a backup stay as they were that day.** If somebody deletes a message later, it is
+  still in the backup file. Whoever has the file and its passphrase can read it.
 - **When to make a new one.** Your keys do not change, so an old backup still gives you your
   account and your old messages back. Make a new one after you joined a server or verified
-  someone, so a restore knows them too.
+  someone, so a restore knows them too, and now and then for the messages.
 - **Restore only a backup you made yourself.** Whoever made the file holds the same keys. If
   someone gives you "their" backup, or one they made for you, they can sign in as that account,
   read what is sent to it and write in its name, and the file decides which servers HayChat
@@ -865,31 +900,63 @@ you have no backup, nobody can give the account back, not even the server's admi
   backup holds and the address of every server it will connect to; nothing has changed yet. If
   they are yours, tick **I made this backup myself** and click **Restore the backup**. You are
   signed in to the same servers as the same account, the people you verified are still verified,
-  and your contacts notice nothing.
+  and your contacts notice nothing. The backup's messages are there too. Pictures in direct
+  messages wait for a click until you have written to that person from this computer. While HayChat
+  writes the messages, stay on the page: the account changes only when they are written. If you
+  leave the page or close Settings before, nothing is restored and nothing has changed.
 - **Restore over an account.** Settings → Keys → **Restore a backup** replaces the account this
   copy of HayChat has now. The same page then first shows which accounts are lost that way, with
   their servers, and offers **Export the current keys first**. **Replace the account** works only
   once you ticked **I accept that these accounts are lost**. If the backup is of the same account,
   no account is lost, but people you verified and servers you added since the backup are forgotten
   (tick **I accept that what changed since then is forgotten**, then **Restore the backup**).
-  The [messages kept on this device](#messages-kept-on-this-device) belong to the account: they
-  stay when the backup is of the same one, and are deleted with a replaced one, which the page
-  says.
+  The [messages kept on this device](#messages-kept-on-this-device) belong to the account: when the
+  backup is of the same one they stay, and the backup's are added to them. With a replaced account
+  they are deleted, which the page says.
+- **Only add the messages.** If the backup is of the account you are signed in with, the page also
+  offers **Only add the messages this computer lacks**. Your keys, your servers and the contacts you
+  have stay as they are here. People this computer has not met yet are looked up on the server, as
+  when you meet them in a conversation: they become contacts that you have not verified. Use it to
+  bring messages from another computer with the same account, or to get back what you deleted under
+  Settings → Storage. HayChat checks each message as if a server had sent it: against the contacts
+  and the member lists of rooms this computer knows. It leaves out what it cannot check, what was
+  deleted here, and rooms you are not in any more, and says how much that was, at the top of the
+  page. If you were not looking, it is there the next time you open Settings → Keys. So be
+  connected to the servers first. **Stop** keeps what was added until then, and doing it again goes
+  on from there. As always, you see a message in its conversation when the server lists it.
 - **An old backup is safe to use.** Encrypted rooms catch up with the server from the point the
   backup knows. People you met since are pinned on first contact again. If your encryption key
-  changed after the backup (it does only when `config.json` lost it), your contacts see "<name>
-  set up encryption again" and messages sealed to the newer key do not open.
+  changed after the backup (it does only when `config.json` lost it), your contacts encrypt to the
+  restored key again without noticing, and messages sealed to the newer key do not open.
 - **Then stop using the old copy.** Do not go on using HayChat on the old computer with the same
   keys. Both would be you, but they do not know of each other: someone you verify on one, or
   whose new key you accept there, stays unknown to the other. (A restore gives this copy a device
   ID of its own, so servers tell the two apart in voice.) It is worse if your encryption key
-  changed after the backup was made: each copy then has a different one. When the old copy
-  connects, it hands out its own again, which is older than the one your contacts got from the
-  restored copy. Their HayChat takes that for an old key served again and will not send to you
-  until the restored copy connects the next time.
+  changed after the backup was made: each copy then has a different one, and your contacts encrypt
+  to that of the copy that signed in last. What they send then does not open on the other one.
+  HayChat says so when it notices: "Another copy of this account gave this server a newer
+  encryption key." If it says instead that the server has a newer encryption key and people cannot
+  send you encrypted messages, this computer's clock is probably behind: set it and connect again.
 - **"The passphrase is wrong, or the backup file is damaged."** The two cannot be told apart.
   Check the keyboard layout and Caps Lock, then try another copy of the file. Nothing changed:
   your current account and settings are as they were.
+- **"A part of these messages is damaged."** The keys in the backup are fine, and every message that
+  can be read is used.
+- **"The backup file has changed since it was checked, and less of it can be read now."** HayChat
+  reads the messages twice: once before it asks you, and once when it restores them. Something cut,
+  damaged or replaced the file in between, for example a USB stick that is failing. Nothing was
+  restored. Copy the file somewhere else and choose the copy.
+- **"This profile's storage.key cannot be used."** The backup's messages are kept under this
+  computer's own [`storage.key`](client-configuration.md#message-cache), and a newer HayChat wrote
+  the one that is here, or it cannot be read. You can click **Restore without the messages**: you
+  get the account back, and HayChat keeps no encrypted messages on this computer for now. To add
+  them later, update HayChat if a newer one wrote the file, or make the file readable again. If you
+  cannot, move it away: HayChat makes a new one, and only messages it kept here under the old one are
+  lost. Then start HayChat again, open the same backup and choose **Only add the messages this
+  computer lacks**.
+- **"This backup was made by a newer version of HayChat."** Backups with messages have a new format,
+  also when the box was unticked. Update HayChat on the computer where you restore. Backups you made
+  earlier can still be restored.
 
 ### Encrypted Direct Messages
 
@@ -984,13 +1051,16 @@ conversations, in files on your computer. You do nothing for it, and there is no
     until you look at that place in the conversation again.
   - *The disk may keep old copies.* SSDs, file systems that never write in the same place (btrfs, or
     any with snapshots) and backups can still have the text that HayChat overwrote. HayChat cannot
-    reach those. Encrypting the disk protects them from somebody who takes it.
+    reach those. Encrypting the disk protects them from somebody who takes it. A
+    [key backup](#backing-up-your-keys) that you made before has the message too, sealed with your
+    passphrase.
 - **Leaving.** Leaving an encrypted room deletes its messages from this device at once; the
   second click says so. If someone removes you from a room, or the room is deleted, they are
   erased a week later. Removing a server from HayChat deletes everything kept for it.
 - **Settings → Storage** shows how much is kept for each server, also for servers no longer in
   your list, with **Delete messages from this device…**. The messages stay on the server, and are
   kept again when you open the conversations the next time.
+- **To another computer** they go with a [key backup](#backing-up-your-keys).
 - **If a file is damaged,** the messages in the damaged part are fetched from the server again, and
   the others are not touched. HayChat keeps the damaged part beside the file for a week, in case
   somebody can still make sense of it, and then deletes it

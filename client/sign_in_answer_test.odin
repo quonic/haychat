@@ -358,6 +358,146 @@ testSealedDeviceRefusalWaitsForTheUser :: proc(t: ^testing.T) {
 	)
 }
 
+// Protocol 50 (#86): the device signs whether the account should get the display name that it signs
+// in with, and stops asking once a sign-in went through. A refused one asks again.
+@(test)
+testSignInAsksForTheRenameUntilItWentThrough :: proc(t: ^testing.T) {
+	serverPrivateKey, serverPublicKey, identityOK := common.generateIdentityKeyPair()
+	assert(identityOK, "expected a server identity key")
+	config := testConfigWithServers(
+		{Server{id = 4803, name = "Renames", host = "localhost", port = 1}},
+	)
+	defer Config_deinit(&config)
+	// signIn leaves the client registering, one answer away from being signed in.
+	signIn :: proc(
+		transport: ^ClientServerTransport,
+		privateKey: common.IdentityPrivateKeyBytes,
+		publicKey: common.IdentityPublicKeyBytes,
+	) -> (
+		server: common.TransportState,
+		claims: common.ClientSignInClaims,
+	) {
+		handshakeOK: bool
+		server, handshakeOK = testHandshakeUntilAuthRequest(
+			transport,
+			privateKey,
+			publicKey,
+			&claims,
+		)
+		assert(handshakeOK, "expected the handshake to reach ClientAuthRequest")
+		required := testSealedServerPacket(
+			&server,
+			.ServerRegistrationRequired,
+			common.ServerRegistrationRequiredPayload{mode = .InviteOnly, message = "code?"},
+		)
+		defer delete(required)
+		result, handled := ClientServerTransport_handleIncomingPacket(transport, required)
+		assert(handled && result.hasRegistration, "expected the registration notice")
+		common.ServerRegistrationRequiredPayload_deinit(&result.registration)
+		return
+	}
+	for ask in ([]bool{false, true}) {
+		transport, message, ok := ClientServerTransport_init(config.servers[0], config)
+		assert(ok, message)
+		defer ClientServerTransport_deinit(&transport)
+		testing.expect(t, !transport.renameAccount, "expected no rename unless somebody asks")
+		transport.renameAccount = ask
+		server, claims := signIn(&transport, serverPrivateKey, serverPublicKey)
+		defer common.TransportState_deinit(&server)
+		testing.expectf(
+			t,
+			claims.renameAccount == ask &&
+			claims.accountKey == transport.clientIdentityPublicKey,
+			"expected renameAccount %v signed, got %v",
+			ask,
+			claims.renameAccount,
+		)
+		refused, _ := testDeliverRegistering(
+			&transport,
+			&server,
+			.ServerRegisterResponse,
+			common.ServerRegisterResponsePayload{status = .Refused, message = "no"},
+		)
+		ClientTransportRuntimeEvent_deinit(&refused)
+		testing.expect(
+			t,
+			transport.renameAccount == ask,
+			"expected the wish kept while nobody is signed in",
+		)
+		created, _ := testDeliverRegistering(
+			&transport,
+			&server,
+			.ServerRegisterResponse,
+			common.ServerRegisterResponsePayload {
+				status = .Created,
+				message = "ok",
+				auth = {userId = 9, nickname = "someone", message = "ok"},
+			},
+		)
+		defer ClientTransportRuntimeEvent_deinit(&created)
+		testing.expectf(
+			t,
+			created.kind == .Connected &&
+			created.signedInName == transport.nickname &&
+			!transport.renameAccount,
+			"expected the sign-in to end the wish, got %v as %q",
+			created.kind,
+			created.signedInName,
+		)
+	}
+}
+
+// A server that was removed and added again is not pinned, so which key store is its own shows only
+// in the handshake. The name in it decides whether the rename is asked for all the same.
+@(test)
+testRenameIsAskedForOnAServerThatIsNotPinned :: proc(t: ^testing.T) {
+	serverPrivateKey, serverPublicKey, identityOK := common.generateIdentityKeyPair()
+	assert(identityOK, "expected a server identity key")
+	config := testConfigWithServers(
+		{Server{id = 4804, name = "Again", host = "localhost", port = 1}},
+	)
+	defer Config_deinit(&config)
+	fingerprint := common.fingerprintToHex(common.fingerprintIdentityPublicKey(serverPublicKey))
+	defer delete(fingerprint)
+
+	Case :: struct {
+		signedInName: string, // "" for a server where this profile has never been
+		ask:          bool,
+	}
+	for entry in ([]Case{{"", false}, {config.display_name, false}, {"an older name", true}}) {
+		dir := configTestCreateTempDir("haychat-rename-test")
+		defer configTestRemovePathIfExists(dir)
+		if len(entry.signedInName) > 0 {
+			store := keyStoreLoad(keyStorePath(dir, fingerprint), serverPublicKey)
+			defer KeyStore_deinit(&store)
+			store.signedInName = strings.clone(entry.signedInName)
+			saved, reason := KeyStore_save(&store)
+			assert(saved, reason)
+		}
+		transport, message, ok := ClientServerTransport_init(config.servers[0], config)
+		assert(ok, message)
+		defer ClientServerTransport_deinit(&transport)
+		transport.keyStoreDir = strings.clone(dir)
+		claims: common.ClientSignInClaims
+		server, handshakeOK := testHandshakeUntilAuthRequest(
+			&transport,
+			serverPrivateKey,
+			serverPublicKey,
+			&claims,
+		)
+		defer common.TransportState_deinit(&server)
+		assert(handshakeOK, "expected the handshake to reach ClientAuthRequest")
+		testing.expectf(
+			t,
+			claims.renameAccount == entry.ask,
+			"last signed in as %q: expected renameAccount %v, got %v",
+			entry.signedInName,
+			entry.ask,
+			claims.renameAccount,
+		)
+	}
+}
+
 // An unencrypted ServerAuthSuccess or ServerRegistrationRequired is not the server's: the
 // attempt ends, nothing in it is taken, and the client tries again.
 @(test)

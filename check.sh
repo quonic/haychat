@@ -82,15 +82,40 @@ fi
 # A failed assert ends its test without the test's defers. A lock that one of them gives back is
 # then held for good, and the next test that takes it hangs the whole run (#292). So a test holds
 # a lock of its package through a procedure that gives it back with testing.cleanup, as
-# testHoldLock does. A helper that cannot fail may lock and unlock.
+# testHoldLock does. A helper that cannot fail may lock and unlock. A lock is the package's by its
+# name alone or as a field of a package-level value; a field of anything else is an object that
+# goes with its test.
+#
+# This reads lines, not Odin, and does not see: a helper that cannot fail itself but calls one
+# that asserts between its lock and its unlock; a lock held with defer in a procedure that has a
+# testing.cleanup for something else; a lock taken through a pointer.
 echo "==> failed tests give their locks back"
-held_locks=$(find client server common picture-decoder -name '*_test.odin' -exec awk '
+package_values=$(find client server common picture-decoder -name '*.odin' \
+	-exec sed -nE 's/^([[:alnum:]_]+) *:(=|[^:]).*/\1/p' {} + | sort -u)
+held_locks=$(find client server common picture-decoder -name '*_test.odin' -exec \
+	env PACKAGE_VALUES="$package_values" awk '
+	BEGIN {
+		count = split(ENVIRON["PACKAGE_VALUES"], names, "\n")
+		for (i = 1; i <= count; i++) packages[names[i]] = 1
+	}
+	# Whether the lock in the text that match found is one of the package.
+	function ofPackage(name) {
+		sub(/^[^&]*&/, "", name)
+		sub(/\)$/, "", name)
+		return !index(name, ".") || substr(name, 1, index(name, ".") - 1) in packages
+	}
 	/^[[:alnum:]_]+ :: proc/ { at = 0; unlocks = 0; cleanup = 0; fails = 0 }
-	/^[[:space:]]*\/\// { next }
+	# Comments, also behind code, but not what looks like one in a string.
+	{ sub(/\/\/[^"]*$/, "") }
 	/testing\.cleanup\(/ { cleanup = 1 }
 	/\^testing\.T|assertf?\(|panicf?\(/ { fails = 1 }
-	/sync\.[a-z_]*unlock\(&[[:alnum:]_]+\)/ { unlocks = 1; next }
-	/sync\.[a-z_]*(lock|guard)\(&[[:alnum:]_]+\)/ { at = FNR; line = $0 }
+	match($0, /sync\.[a-z_]*unlock\(&[[:alnum:]_.]+\)/) {
+		if (ofPackage(substr($0, RSTART, RLENGTH))) unlocks = 1
+		next
+	}
+	match($0, /sync\.[a-z_]*(lock|guard)\(&[[:alnum:]_.]+\)/) {
+		if (ofPackage(substr($0, RSTART, RLENGTH))) { at = FNR; line = $0 }
+	}
 	/^}/ {
 		if (at && !cleanup && (fails || !unlocks)) print FILENAME ":" at ":" line
 		at = 0
@@ -246,6 +271,13 @@ odin check dev/tools/key-seed
 # The recording forwarder of dev/sign-in-proof.sh (#290).
 echo "==> odin check dev/tools/udp-tap"
 odin check dev/tools/udp-tap -vet -strict-style
+
+# What Windows starts for a haychat:// link (#311): its main is Windows only.
+echo "==> odin check link-opener (windows_amd64)"
+odin check link-opener -target:windows_amd64 -vet -strict-style
+
+echo "==> odin test link-opener"
+odin test link-opener "${test_flags[@]}" -vet -strict-style
 
 # The #172 WASAPI capture probe: Windows only, so it is checked for Windows (checking does not
 # link) and its platform-neutral parts are tested here.

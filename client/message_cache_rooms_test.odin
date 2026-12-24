@@ -14,7 +14,6 @@ import "core:testing"
 @(private = "file")
 CACHE_TEST_DAY_US :: 24 * 60 * 60 * 1_000_000
 
-@(private = "file")
 CacheTestRoom :: struct {
 	root:     string,
 	pair:     RoomChainTestPair, // bob's profile is on the disk
@@ -23,7 +22,6 @@ CacheTestRoom :: struct {
 }
 
 // alice says "first" and "second", and edits the second to "second, edited"; bob has opened all.
-@(private = "file")
 cacheTestRoomInit :: proc(t: ^testing.T, test: ^CacheTestRoom, name: string) {
 	roomChainTestBegin(t)
 	test.root = configTestCreateTempDir(name)
@@ -62,7 +60,6 @@ cacheTestSentClone :: proc(sent: RoomChainTestSent) -> RoomChainTestSent {
 	return copied
 }
 
-@(private = "file")
 cacheTestRoomDeinit :: proc(test: ^CacheTestRoom) {
 	roomChainTestPairDeinit(&test.pair)
 	configTestRemovePathIfExists(test.root)
@@ -70,19 +67,16 @@ cacheTestRoomDeinit :: proc(test: ^CacheTestRoom) {
 }
 
 // What bob's server sends after a sign-in: the room and its log.
-@(private = "file")
 cacheTestRoomSignIn :: proc(test: ^CacheTestRoom) {
 	roomChainTestListRoom(&test.pair.bob, 2)
 	roomChainTestDeliverLog(&test.pair.bob, 0, 2, ..test.pair.log)
 }
 
-@(private = "file")
 cacheTestRoomNoRooms :: proc(state: ^State) {
 	roomChainTestListRoom(state, 2, roomIDs = {})
 }
 
 // Starts bob's client again nowUS, without the room's chains.
-@(private = "file")
 cacheTestRoomRestart :: proc(test: ^CacheTestRoom, nowUS: i64 = CACHE_TEST_NOW_US) {
 	bob := &test.pair.bob
 	clear(&bob.e2ee[0].store.roomChains)
@@ -91,7 +85,6 @@ cacheTestRoomRestart :: proc(test: ^CacheTestRoom, nowUS: i64 = CACHE_TEST_NOW_U
 }
 
 // The room's newest page, without a sealed byte unless they are asked for.
-@(private = "file")
 cacheTestRoomPage :: proc(
 	test: ^CacheTestRoom,
 	sealed := false,
@@ -147,7 +140,6 @@ cacheTestRoomPath :: proc(test: ^CacheTestRoom) -> string {
 	)
 }
 
-@(private = "file")
 cacheTestRoomExpect :: proc(
 	t: ^testing.T,
 	test: ^CacheTestRoom,

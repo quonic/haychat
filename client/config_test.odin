@@ -2319,7 +2319,7 @@ testPictureChoicesAreSaved :: proc(t: ^testing.T) {
 	for id in 52 ..= 53 {
 		// One key for both, so that the file is easy to compare.
 		store := &State_e2eeServer(&state, 1).store
-		KeyStore_setPin(store, {userID = id, identityPublicKey = {0 = 7}})
+		KeyStore_setPin(store, KeyPin_init(id, {0 = 7}))
 	}
 	for id in 1 ..= 3 {
 		message := common.StoredDirectMessage {

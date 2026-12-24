@@ -75,6 +75,10 @@ ClientVoiceState :: struct {
 	// The room to re-join after a reconnect, on serverID. Cleared by a leave, a rejection, a
 	// server-side removal, or an engine failure.
 	wantVoiceRoomID:  int,
+	// The last join was the automatic one after a reconnect, not the user's.
+	rejoining:        bool,
+	// Which microphone it was last, and one that was taken muted (voice_microphone.odin).
+	microphone:       VoiceMicrophone,
 	// Non-nil only while Joined. engine's outbound userdata is link.
 	engine:           ^VoiceEngine,
 	link:             ^ClientVoiceLink,
@@ -123,6 +127,7 @@ ClientVoiceState_deinit :: proc(voice: ^ClientVoiceState) {
 	}
 	delete(voice.roomParticipants)
 	delete(voice.lastError)
+	VoiceMicrophone_deinit(&voice.microphone)
 	VoiceEngineConfig_deleteStrings(&voice.engineTemplate)
 	VoiceE2EEState_deinit(&voice.e2ee)
 	voice^ = {}
@@ -253,6 +258,7 @@ State_voiceSendJoin :: proc(
 	bool,
 	string,
 ) {
+	state.voice.rejoining = rejoin
 	return State_voiceSendControl(
 		state,
 		serverID,
@@ -363,6 +369,9 @@ State_setVoiceMuted :: proc(state: ^State, muted: bool) {
 		return
 	}
 	state.voice.muted = muted
+	if !muted {
+		State_voiceMicrophoneAccepted(state)
+	}
 	if state.voice.engine != nil {
 		VoiceEngine_setMuted(state.voice.engine, muted || state.voice.speakDenied)
 	}
@@ -395,13 +404,15 @@ State_setVoicePushToTalk :: proc(state: ^State, held: bool) {
 // drop the session from voice; chat is unaffected.
 // resumeSequence and resumeAt continue a stopped engine's media clock (see
 // VoiceEngineConfig.resumeSequence); a fresh join leaves them zero. restart is set for
-// State_voiceRestartEngine, which keeps an encrypted room's voice session (voice_e2ee.odin).
+// State_voiceRestartEngine, which keeps an encrypted room's voice session (voice_e2ee.odin), and
+// hotplug when it was not the user who asked for the restart.
 @(private = "file")
 State_voiceStartEngine :: proc(
 	state: ^State,
 	resumeSequence: u32 = 0,
 	resumeAt: time.Tick = {},
 	restart := false,
+	hotplug := false,
 ) {
 	serverID := state.voice.serverID
 	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
@@ -423,6 +434,9 @@ State_voiceStartEngine :: proc(
 	config.outboundUserdata = link
 	config.resumeSequence = resumeSequence
 	config.resumeSequenceAt = resumeAt
+	// Whoever joins without a microphone is told so. A voice session that runs does not end
+	// because its microphone was pulled out before something else reopened the engine.
+	config.captureOptional = restart || state.voice.rejoining
 	// Protocol 21: an encrypted room's engine seals and opens every frame; once known as
 	// encrypted, the room stays so (its flag never changes).
 	state.voice.encrypted ||= State_roomIsEncrypted(state, serverID, state.voice.roomID)
@@ -445,6 +459,18 @@ State_voiceStartEngine :: proc(
 	}
 	engine := VoiceEngine_create(config)
 	link.engine = engine
+	opened := VoiceEngine_open(engine)
+	if opened {
+		// Before the thread runs and before the mute below: nothing goes out from a microphone
+		// that was only plugged in.
+		opening := VoiceMicrophoneOpening.Join
+		if restart {
+			opening = hotplug ? .Hotplug : .Settings
+		} else if state.voice.rejoining {
+			opening = .Rejoin
+		}
+		State_voiceMicrophoneOpened(state, engine, opening)
+	}
 	State_voiceApplySpeakPermission(state)
 	VoiceEngine_setMuted(engine, state.voice.muted || state.voice.speakDenied)
 	VoiceEngine_setDeafened(engine, state.voice.deafened)
@@ -452,7 +478,7 @@ State_voiceStartEngine :: proc(
 	// Per-user volumes and local mutes for this server (user_voice.odin), before the first
 	// frame plays.
 	State_voiceApplyUserVoice(state, engine, serverID)
-	if !VoiceEngine_start(engine) {
+	if !opened || !VoiceEngine_start(engine) {
 		ClientVoiceState_setError(&state.voice, VoiceEngine_lastError(engine))
 		VoiceEngine_destroy(engine)
 		free(link)
@@ -510,6 +536,7 @@ State_voiceStopEngine :: proc(
 	if engine == nil {
 		return
 	}
+	State_voiceMicrophoneNoteUsed(state)
 	ClientNetworkWorker_lock(link.worker)
 	if link.transport.voice.engine == engine {
 		link.transport.voice = {}
@@ -518,6 +545,9 @@ State_voiceStopEngine :: proc(
 	VoiceEngine_stop(engine)
 	nextSequence = VoiceEngine_nextSequence(engine)
 	stoppedAt = time.tick_now()
+	// For the next engine to compare with (State_voiceMicrophoneOpened).
+	listed := &state.voice.microphone.listed
+	listed^, engine.microphonesSeen = engine.microphonesSeen, listed^
 	VoiceEngine_destroy(engine)
 	free(link)
 	state.voice.engine = nil
@@ -530,15 +560,15 @@ State_voiceStopEngine :: proc(
 // push-to-talk carry over. If the new engine cannot start, voice becomes Unavailable exactly
 // as on a join. The new engine continues the old one's frameSequence: listeners are still in
 // its spurt, and a sender that started over at 0 would have its frames dropped as late until
-// that spurt timed out.
-State_voiceRestartEngine :: proc(state: ^State) {
+// that spurt timed out. hotplug is set when a device came or went, not when the user chose one.
+State_voiceRestartEngine :: proc(state: ^State, hotplug := false) {
 	if state.voice.status != .Joined || state.voice.engine == nil {
 		return
 	}
 	// The new engine gets a new voice key generation (voice_e2ee.odin), so no key is ever used
 	// by two engines.
 	nextSequence, stoppedAt := State_voiceStopEngine(state, keepE2EE = true)
-	State_voiceStartEngine(state, nextSequence, stoppedAt, restart = true)
+	State_voiceStartEngine(state, nextSequence, stoppedAt, restart = true, hotplug = hotplug)
 }
 
 // Stops the engine without telling the server, for shutdown.

@@ -155,6 +155,7 @@ SQL_TESTS+=,server.testLookAlikeNamesAgainstPostgreSQL
 SQL_TESTS+=,server.testRenameWhenAskedWithHiddenCharactersAgainstPostgreSQL
 SQL_TESTS+=,server.testUnknownKeysReadNoUsersAgainstPostgreSQL
 SQL_TESTS+=,server.testNameCaseIgnoresTheLocaleAgainstPostgreSQL
+SQL_TESTS+=,server.testNameKeyIsOfTheCleanedNameAgainstPostgreSQL
 SQL_TESTS+=,server.testClaimBesideALookAlikeAgainstPostgreSQL
 SQL_TESTS+=,server.testUserIdentityErrorsThatPassAgainstPostgreSQL
 SQL_TESTS+=,server.testMigrationsCreateFreshSchemaAgainstPostgreSQL
@@ -302,6 +303,20 @@ SQL_TESTS+=,server.testMessageReferencesAreIndexedAgainstPostgreSQL
 SQL_TESTS+=,server.testInviteRolesAreLoggedAgainstPostgreSQL
 SQL_TESTS+=,server.testPictureSizeStaysSignedAgainstPostgreSQL
 SQL_TESTS+=,server.testPictureSizeMigrationUpgradesAFilledDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomSyncMatchesTheRuleAgainstPostgreSQL
+SQL_TESTS+=,server.testDirectSyncMatchesTheRuleAgainstPostgreSQL
+SQL_TESTS+=,server.testChangedDirectsAreCompleteAgainstPostgreSQL
+SQL_TESTS+=,server.testChangeNumbersCommitInOrderAgainstPostgreSQL
+SQL_TESTS+=,server.testSyncMarksAgainstPostgreSQL
+SQL_TESTS+=,server.testUnreadableSyncItemFailsItsPageAgainstPostgreSQL
+SQL_TESTS+=,server.testHistoryWithoutSealedBytesAgainstPostgreSQL
+SQL_TESTS+=,server.testHistoryIDAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomKeysSayHowFarTheyGoAgainstPostgreSQL
+SQL_TESTS+=,server.testJoinedNumberLiesBelowWhatAMemberSeesAgainstPostgreSQL
+SQL_TESTS+=,server.testMessagesGetANewNumberForWhatTheyLoseAgainstPostgreSQL
+SQL_TESTS+=,server.testSealedBytesAreTheStoredOnesEverywhereAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageSyncMigrationNumbersAFilledDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageSyncMigrationOnAnEmptyDatabaseAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false
@@ -541,6 +556,10 @@ echo "==> [live] starting server against $database_target"
 # The encryption measurements time many reconnects from one address, which must not wait for its
 # handshake limit (#258). Everything else runs under the default.
 [[ "$run_e2ee_measure" == true ]] && export HAYCHAT_HANDSHAKE_IP_BURST=0
+# The video measurements have a stream of 20 Mbit/s (#284), which the defaults hold below 17. No
+# other stream there comes near either.
+[[ "$run_measure" == true ]] && export HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION=60000 \
+	HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND=9000
 "$server_bin" >"$server_log" 2>&1 &
 server_pid=$!
 wait_for_server_ready
@@ -793,6 +812,15 @@ if [[ "$run_sql" == true ]]; then
 	if [[ "$mode" != "2" ]] || live_psql -v mode=closed -f deploy/sql/set-registration-mode.sql \
 		>/dev/null 2>&1; then
 		echo "Expected set-registration-mode.sql to set invite and refuse 'closed' (got $mode)" >&2
+		exit 1
+	fi
+	# new-history-id.sql (protocol 53, #85): another name for the history, and nothing else.
+	history="SELECT encode(history_id, 'hex') || ':' || registration_mode FROM server_settings"
+	history_before=$(live_psql -tA -c "$history")
+	live_psql -f deploy/sql/new-history-id.sql >/dev/null 2>&1
+	history_after=$(live_psql -tA -c "$history")
+	if [[ ! "$history_after" =~ ^[0-9a-f]{32}:1$ || "$history_after" == "$history_before" ]]; then
+		echo "Expected a new history name, got '$history_after' after '$history_before'" >&2
 		exit 1
 	fi
 	echo "==> [live] the deploy SQL helpers work (the code is stored only as its sha256)"

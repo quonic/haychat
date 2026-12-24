@@ -163,6 +163,7 @@ testMainRouterSealedDirectMessageReachesBothUsersByteForByte :: proc(t: ^testing
 					clientMessageId = clientMessageID,
 					envelope = storedEnvelope,
 				},
+				change = {id = 52, previousId = 47},
 			},
 		},
 	)
@@ -187,6 +188,7 @@ testMainRouterSealedDirectMessageReachesBothUsersByteForByte :: proc(t: ^testing
 			payload.senderId == 42 &&
 			payload.recipientId == 43 &&
 			payload.clientMessageId == clientMessageID &&
+			payload.change == {id = 52, previousId = 47} &&
 			string(payload.envelope) == string(envelope),
 			fmt.tprintf("expected the envelope exactly as sent, got %v", payload),
 		)

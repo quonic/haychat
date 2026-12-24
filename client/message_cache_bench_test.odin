@@ -25,7 +25,8 @@ import "core:time"
 //   Append ms  50 new messages in one write and one fsync, on the worker's thread
 //   Anew ms    writing the file anew (after a quarter of it was erased), on the worker's thread
 //
-// testMessageCacheFill below grows a profile's file for dev/message-cache-measure.sh.
+// testMessageCacheFill below grows a profile's file for dev/message-cache-measure.sh, and
+// testKeyBackupMessagesBench has the same messages in a key backup.
 
 MESSAGE_CACHE_BENCH_PAGE :: 50
 MESSAGE_CACHE_BENCH_ROUNDS :: 20
@@ -154,6 +155,127 @@ messageCacheBenchRun :: proc(t: ^testing.T, count: int) {
 	)
 }
 
+// What messages cost in a key backup (docs/plan/2026-12-24-forward-secrecy.md 9). It is run like
+// testMessageCacheBench. The first messages are alice's in one encrypted room, on bob's computer:
+//
+//   Export ms  copying the cache into the backup, with its fsync
+//   Open ms    reading the backup once through, before the confirmation
+//   Restore ms writing its messages into a new cache, with their fsyncs
+//   Add ms     "Only add" into a cache that has none of them: every message is checked and appended
+//   Again ms   the same once more, when nothing is lacking
+//
+// None of it is on the UI thread, and argon2id is not in it. The MB after Export, Restore and Add
+// are how much more memory the process held at most than before (Linux only).
+@(test)
+testKeyBackupMessagesBench :: proc(t: ^testing.T) {
+	if os.get_env("HAYCHAT_CRYPTO_BENCH", context.temp_allocator) != "1" {
+		return
+	}
+	fmt.println(
+		"[backup-bench] | Messages | Backup MB | Export ms | MB | Open ms | Restore ms | MB | " +
+		"Add ms | MB | Again ms |",
+	)
+	fmt.println("[backup-bench] | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+	for count in ([?]int{1000, 10_000, 100_000}) {
+		keyBackupMessagesBenchRun(t, count)
+	}
+}
+
+@(private = "file")
+keyBackupMessagesBenchRun :: proc(t: ^testing.T, count: int) {
+	test: CacheTestRoom
+	cacheTestRoomInit(t, &test, "hc_backup_bench")
+	defer cacheTestRoomDeinit(&test)
+	bob := &test.pair.bob
+	room := State_messageCacheConversation(
+		bob,
+		ROOM_CHAIN_TEST_SERVER,
+		.Room,
+		ROOM_CHAIN_TEST_ROOM,
+	)
+	file := strings.clone(room.path)
+	defer delete(file)
+	State_messageCacheStop(bob)
+	identity, identityOK := common.identityPrivateKeyFromHex(test.pair.alice.config.private_key)
+	assert(identityOK, "expected alice's key")
+	messageCacheBenchFill(t, file, count, ROOM_CHAIN_TEST_ALICE, identity)
+	cacheTestStart(bob, test.root)
+
+	path := keyBackupTestJoin(test.root, "bob.hckeys")
+	peak := benchPeakBegin()
+	started := time.tick_now()
+	importTestExport(bob, path)
+	exportMS, exportMB := benchMilliseconds(started), benchPeakMB(peak)
+
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	err := keyBackupReadFile(path, KEY_BACKUP_TEST_PASSPHRASE, &contents)
+	assert(err == .None, "expected the backup to open")
+	started = time.tick_now()
+	err = keyBackupCheckMessages(&contents.messages, nil)
+	openMS := benchMilliseconds(started)
+	assert(err == .None && contents.messages.summary.conversations == 1, "expected the room")
+	backupMB := f64(contents.messages.summary.bytes) / (1024 * 1024)
+	peak = benchPeakBegin()
+	started = time.tick_now()
+	staged := keyBackupTestJoin(test.root, "staged")
+	_, err = keyBackupStageMessages(&contents.messages, staged, 0x55, nil)
+	restoreMS, restoreMB := benchMilliseconds(started), benchPeakMB(peak)
+	assert(err == .None, "expected the messages staged")
+
+	importTestForget(bob, test.root)
+	cacheTestRoomSignIn(&test)
+	// messageCacheTestHeader has all of them in this epoch.
+	State_findRoomLog(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM).state.version = 4
+	add :: proc(t: ^testing.T, bob: ^State, path: string, added, present: int) -> f64 {
+		started := time.tick_now()
+		assert(importTestStart(bob, path) == .None, "expected the job to start")
+		result := importTestFinish(bob).result
+		elapsed := benchMilliseconds(started)
+		testing.expect_value(t, result.messages, added)
+		testing.expect_value(t, result.present, present)
+		return elapsed
+	}
+	peak = benchPeakBegin()
+	addMS := add(t, bob, path, count + 2, 0)
+	addMB := benchPeakMB(peak)
+	againMS := add(t, bob, path, 0, count + 3) // And the edit
+	fmt.printfln(
+		"[backup-bench] | %d | %.1f | %.0f | %.1f | %.0f | %.0f | %.1f | %.0f | %.1f | %.0f |",
+		count,
+		backupMB,
+		exportMS,
+		exportMB,
+		openMS,
+		restoreMS,
+		restoreMB,
+		addMS,
+		addMB,
+		againMS,
+	)
+}
+
+// What the process holds now, after telling the kernel to count its peak from here.
+@(private = "file")
+benchPeakBegin :: proc() -> int {
+	_ = os.write_entire_file("/proc/self/clear_refs", "5")
+	return benchStatusKiB("VmRSS:")
+}
+
+@(private = "file")
+benchPeakMB :: proc(before: int) -> f64 {
+	return f64(benchStatusKiB("VmHWM:") - before) / 1024
+}
+
+@(private = "file")
+benchStatusKiB :: proc(name: string) -> int {
+	status, _ := os.read_entire_file("/proc/self/status", context.temp_allocator)
+	_, _, rest := strings.partition(string(status), name)
+	value, _, _ := strings.partition(strings.trim_left_space(rest), " ")
+	kib, _ := strconv.parse_int(value)
+	return kib
+}
+
 // Appends messages to the cache file of a profile that is not running, for
 // dev/message-cache-measure.sh: HAYCHAT_CACHE_FILL="COUNT FILE". Their message IDs are 1001 and
 // up, and nothing but the cache ever has them.
@@ -165,6 +287,19 @@ testMessageCacheFill :: proc(t: ^testing.T) {
 	if !countOK || len(path) == 0 {
 		return
 	}
+	privateKey, _, keyOK := common.generateIdentityKeyPair()
+	assert(keyOK, "expected an identity key")
+	messageCacheBenchFill(t, path, count, 0, privateKey)
+}
+
+// Appends count messages of senderID, signed with privateKey, to the cache file at path.
+@(private = "file")
+messageCacheBenchFill :: proc(
+	t: ^testing.T,
+	path: string,
+	count, senderID: int,
+	privateKey: common.IdentityPrivateKeyBytes,
+) {
 	// PROFILE/cache/FINGERPRINT/FILE, next to PROFILE/storage.key.
 	profile := messageCacheDirectoryOf(messageCacheDirectoryOf(messageCacheDirectoryOf(path)))
 	keyPath := messageCacheJoinPath(profile, STORAGE_KEY_FILE_NAME, context.temp_allocator)
@@ -181,9 +316,12 @@ testMessageCacheFill :: proc(t: ^testing.T) {
 		serverKey  = header.serverKey,
 		storageKey = storageKey,
 		chainID    = 0x54,
+		senderID   = senderID,
+		roomID     = header.conversationID,
+		privateKey = privateKey,
 	}
 	keyOK: bool
-	test.privateKey, test.publicKey, keyOK = common.generateIdentityKeyPair()
+	test.publicKey, keyOK = common.identityPublicKeyFromPrivateKey(privateKey)
 	assert(keyOK, "expected an identity key")
 	test.conversation = {
 		key = {header.serverKey, header.conversation, header.conversationID},

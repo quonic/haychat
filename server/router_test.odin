@@ -465,6 +465,11 @@ routerTestSignIn :: proc(
 	return signIn
 }
 
+// The history that the stubbed identity resolution names (protocol 53).
+routerTestHistoryID :: proc() -> common.HistoryID {
+	return common.HistoryID{0 = 0x48, 15 = 0x49}
+}
+
 // renamed makes the stubbed identity resolution report that this login renamed the account,
 // and isAdmin that the account holds the admin role; ServerAuthSuccess must carry the latter.
 // accountNickname (protocol 14) is the account's name the identity statement reports, as for
@@ -528,6 +533,7 @@ routerCompleteHandshake :: proc(
 				attachmentUsedBytes = attachmentUsedBytes,
 				created = created,
 				roleIds = slice.clone_to_dynamic(roleIDs),
+				device = {historyId = routerTestHistoryID()},
 			},
 		},
 	)
@@ -599,6 +605,10 @@ routerCompleteHandshake :: proc(
 	assert(
 		authSuccess.userId == userID,
 		"expected authenticated user ID from database resolution",
+	)
+	assert(
+		authSuccess.historyId == routerTestHistoryID(),
+		"expected ServerAuthSuccess.historyId from the identity statement (protocol 53)",
 	)
 	expectedNickname := len(accountNickname) > 0 ? accountNickname : nickname
 	assert(

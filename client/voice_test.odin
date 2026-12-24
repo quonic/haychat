@@ -814,10 +814,68 @@ testVoiceSDLStreamRolePerPlatform :: proc(t: ^testing.T) {
 	)
 }
 
-// Only this test initialises SDL audio, and it resets every hint it sets, so SDL is never
-// left initialised or configured for other tests.
-@(private = "file")
+// Held by the tests that initialise SDL audio. They reset every hint they set, so SDL is never
+// left initialised or configured for other tests. When SDL's audio ends it frees every stream there
+// is, so tests with streams of their own hold it too (testVoiceDevices).
 voiceDeviceTestMutex: sync.Mutex
+
+// SDL's disk driver, whatever SDL_AUDIO_DRIVER says: a test must never open the real microphone
+// and speakers.
+@(private = "file")
+voiceTestUseDiskDriver :: proc() {
+	_ = SDL.SetHintWithPriority(SDL.HINT_AUDIO_DRIVER, "disk", .OVERRIDE)
+	driver := SDL.GetHint(SDL.HINT_AUDIO_DRIVER)
+	assert(driver == "disk", fmt.tprintf("expected SDL's disk driver, got %q", driver))
+}
+
+// SDL 3.2 goes on listing a default device that went, so one that an event named is left out
+// here, for good: SDL gives no ID twice.
+@(test)
+testVoiceLeavesOutDevicesThatWent :: proc(t: ^testing.T) {
+	testHoldLock(t, &voiceDeviceTestMutex)
+	if SDL.WasInit({.AUDIO}) != {} {
+		log.warn("skipping: SDL audio is already initialised in this process")
+		return
+	}
+	voiceTestUseDiskDriver()
+	defer _ = SDL.ResetHint(SDL.HINT_AUDIO_DRIVER)
+	if !testing.expect(t, SDL.InitSubSystem({.AUDIO}), "expected SDL's disk driver") {
+		return
+	}
+	defer SDL.QuitSubSystem({.AUDIO})
+	names: [dynamic]string
+	defer {
+		voiceDeleteNames(&names)
+		delete(names)
+	}
+	for recording in ([]bool{true, false}) {
+		voiceListDeviceNames(nil, &names, recording)
+		before := len(names)
+		count: i32
+		ids := SDL.GetAudioPlaybackDevices(&count)
+		if recording {
+			SDL.free(ids)
+			ids = SDL.GetAudioRecordingDevices(&count)
+		}
+		defer SDL.free(ids)
+		if !testing.expect(t, before > 0 && int(count) == before, "expected the driver's device") {
+			continue
+		}
+		event: SDL.Event
+		event.adevice = {
+			type      = .AUDIO_DEVICE_ADDED,
+			which     = ids[0],
+			recording = recording,
+		}
+		voiceSDLDeviceEvent(event)
+		voiceListDeviceNames(nil, &names, recording)
+		testing.expect(t, len(names) == before, "expected a device that came to be listed")
+		event.adevice.type = .AUDIO_DEVICE_REMOVED
+		voiceSDLDeviceEvent(event)
+		voiceListDeviceNames(nil, &names, recording)
+		testing.expect(t, len(names) == before - 1, "expected a device that went left out")
+	}
+}
 
 @(test)
 testVoiceEngineDevicePathWithTheDiskDriver :: proc(t: ^testing.T) {
@@ -851,7 +909,7 @@ testVoiceEngineDevicePathWithTheDiskDriver :: proc(t: ^testing.T) {
 	defer for hint in hints {
 		_ = SDL.ResetHint(hint)
 	}
-	_ = SDL.SetHint(SDL.HINT_AUDIO_DRIVER, "disk")
+	voiceTestUseDiskDriver()
 	_ = SDL.SetHint(
 		SDL.HINT_AUDIO_DISK_INPUT_FILE,
 		strings.clone_to_cstring(inputPath, context.temp_allocator),
@@ -947,7 +1005,7 @@ testVoiceEngineDeviceSinkFeedsTheEchoReference :: proc(t: ^testing.T) {
 	defer for hint in hints {
 		_ = SDL.ResetHint(hint)
 	}
-	_ = SDL.SetHint(SDL.HINT_AUDIO_DRIVER, "disk")
+	voiceTestUseDiskDriver()
 	_ = SDL.SetHint(
 		SDL.HINT_AUDIO_DISK_OUTPUT_FILE,
 		strings.clone_to_cstring(outputPath, context.temp_allocator),

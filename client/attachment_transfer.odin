@@ -26,7 +26,8 @@ package client
 // chunk by chunk (AttachmentOpener), writing only authenticated file bytes and checking that the
 // padding is zero. A download is written to OUT.part next to OUT and renamed when every byte
 // arrived and checked (D19); a failed check deletes the part file and reports
-// common.ATTACHMENT_CHANGED_MESSAGE.
+// common.ATTACHMENT_CHANGED_MESSAGE. On Windows it is marked before that as a file from the
+// internet (saved_file_mark.odin).
 //
 // Pictures (#142, pictures.odin): ClientTransferWorker_downloadToMemory makes the same checks and
 // hands the file's bytes over with the Done event. It stands back for the downloads the user asked
@@ -309,6 +310,8 @@ ClientTransferWorker :: struct {
 	sealScratch:   []u8,
 	sealOutput:    []u8,
 	openOutput:    []u8,
+	// savedFileMark, or a test's. Fixed while the worker runs.
+	markSaved:     SavedFileMarkProc,
 }
 
 // Starts the transfer worker for the network worker's transports and binds it to each of them.
@@ -321,6 +324,7 @@ ClientTransferWorker_start :: proc(
 	worker.transports = transports
 	worker.nextID = 1
 	worker.nextRequestID = 1
+	worker.markSaved = savedFileMark
 	worker.commands = make([dynamic]ClientTransferCommand)
 	worker.inbound = make([dynamic]ClientTransferInbound)
 	worker.events = make([dynamic]ClientTransferEvent)
@@ -1201,6 +1205,10 @@ clientTransferDownloadDone :: proc(worker: ^ClientTransferWorker, transfer: ^Cli
 	} else {
 		syncOK := os.sync(transfer.file) == nil
 		clientTransferClose(transfer)
+		// A file system that cannot keep the mark is no reason to lose the file.
+		if err := worker.markSaved(transfer.partPath); err != nil {
+			fmt.eprintln("[Warning] A saved file has no mark that it is from the internet:", err)
+		}
 		if !syncOK || os.rename(transfer.partPath, transfer.path) != nil {
 			clientTransferFail(worker, transfer, "cannot save the file")
 			return

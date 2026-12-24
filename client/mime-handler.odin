@@ -14,7 +14,9 @@ import "core:thread"
 //   file ID, not a path), then `update-desktop-database DIR` where it is installed.
 // - Windows: `reg add` under HKCU\Software\Classes\haychat, which needs no admin rights: the
 //   default value "URL:HayChat Protocol", an empty "URL Protocol" value, and
-//   shell\open\command set to "EXE" "%1".
+//   shell\open\command set to "EXE" "%1". EXE is haychat-link-opener.exe (link-opener/, #311)
+//   when it is next to this executable: a browser that starts the client itself, a console
+//   program, opens a terminal window for each link.
 //
 // Every command is an argument list handed to os.process_exec as it is: no shell, no joined
 // command line. schemeRegistrationPlanLinux and schemeRegistrationPlanWindows only build the
@@ -37,6 +39,7 @@ SCHEME_DESKTOP_FILE_ID :: "haychat.desktop"
 SCHEME_WINDOWS_SUBKEY :: "Software\\Classes\\haychat"
 SCHEME_WINDOWS_KEY :: "HKCU\\" + SCHEME_WINDOWS_SUBKEY
 SCHEME_WINDOWS_DESCRIPTION :: "URL:HayChat Protocol"
+SCHEME_WINDOWS_LINK_OPENER :: "haychat-link-opener.exe"
 
 // One command of a registration: the program and its arguments.
 SchemeCommand :: struct {
@@ -309,8 +312,20 @@ runSchemeRegistration :: proc(
 	return true
 }
 
-// This executable and its registration plan. ok is false (with the reason logged under label)
-// when there is none; the plan is owned (SchemeRegistrationPlan_deinit) and exe is allocated.
+// What Windows is to start for a link: haychat-link-opener.exe next to exe, or exe itself without
+// it (a build of the client alone). Allocated with allocator.
+schemeHandlerPathWindows :: proc(exe: string, allocator := context.allocator) -> string {
+	opener := strings.concatenate(
+		{exe[:strings.last_index_any(exe, "\\/") + 1], SCHEME_WINDOWS_LINK_OPENER},
+		context.temp_allocator,
+	)
+	return strings.clone(os.is_file(opener) ? opener : exe, allocator)
+}
+
+// The program that opens links, this executable or what stands in for it
+// (schemeHandlerPathWindows), and its registration plan. ok is false (with the reason logged under
+// label) when there is none; the plan is owned (SchemeRegistrationPlan_deinit) and exe is
+// allocated.
 @(private = "file")
 schemeOwnRegistrationPlan :: proc(
 	label: string,
@@ -324,6 +339,11 @@ schemeOwnRegistrationPlan :: proc(
 	if exeErr != nil {
 		fmt.eprintln(label, "Could not find HayChat's own executable:", exeErr)
 		return "", {}, false
+	}
+	when ODIN_OS == .Windows {
+		handler := schemeHandlerPathWindows(exe)
+		delete(exe)
+		exe = handler
 	}
 	plan, ok = schemeRegistrationPlan(exe)
 	if !ok {

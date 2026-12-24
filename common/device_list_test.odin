@@ -1,6 +1,7 @@
 package common
 
 import "core:fmt"
+import "core:slice"
 import "core:testing"
 
 // Vectors from dev/tools/e2ee-vectors.py (device_list_vectors).
@@ -866,6 +867,165 @@ testKnownDeviceListsRandomOrder :: proc(t: ^testing.T) {
 		}
 		free_all(context.temp_allocator)
 	}
+}
+
+// The same known lists, in the same order.
+@(private = "file")
+knownListsEqual :: proc(a, b: KnownDeviceLists) -> bool {
+	if a.accountKey != b.accountKey ||
+	   !entriesEqual(a.devices[:], b.devices[:]) ||
+	   len(a.lists) != len(b.lists) ||
+	   !slice.equal(a.older[:], b.older[:]) ||
+	   !slice.equal(a.held[:], b.held[:]) {
+		return false
+	}
+	for list, index in a.lists {
+		other := b.lists[index]
+		if list.hash != other.hash ||
+		   list.isNewest != other.isNewest ||
+		   !slice.equal(list.data, other.data) ||
+		   !entriesEqual(list.entries, other.entries) {
+			return false
+		}
+	}
+	return true
+}
+
+// What a client does with its key store: the parts of known, stored and read again.
+@(private = "file")
+restoreKnownLists :: proc(known: KnownDeviceLists) -> (restored: KnownDeviceLists, ok: bool) {
+	buffer: [DEVICES_EVER_MAX * DEVICE_ENTRY_SIZE]u8
+	bytes := encodeDeviceEntries(known.devices[:], buffer[:])
+	entries: [DEVICES_EVER_MAX]DeviceEntry
+	devices := decodeDeviceEntries(bytes, entries[:]) or_return
+	lists := make([dynamic][]u8, context.temp_allocator)
+	for list in known.lists {
+		append(&lists, list.data)
+	}
+	return KnownDeviceLists_restore(
+		known.accountKey,
+		devices,
+		lists[:],
+		known.older[:],
+		known.held[:],
+	)
+}
+
+// Known lists that are stored and read again after every step go on like those that stay in memory,
+// and so does a copy.
+@(test)
+testKnownDeviceListsRestore :: proc(t: ^testing.T) {
+	_ = t
+	alice := deviceTestKey("alice")
+	random := DeviceTestRandom{7}
+	for round in 0 ..< 8 {
+		lists := make([dynamic][]u8, context.temp_allocator)
+		known, stored := KnownDeviceLists_init(alice.public), KnownDeviceLists_init(alice.public)
+		append(&lists, deviceTestList(alice, 1, {alice.device, 1, 0}))
+		for step in 0 ..= 12 {
+			if step > 0 {
+				// From a random earlier list, so that some do not know of each other.
+				base := lists[deviceTestBelow(&random, len(lists))]
+				buffer: [DEVICES_EVER_MAX]DeviceEntry
+				list, _ := decodeDeviceList(base, buffer[:])
+				devices := make([dynamic]DeviceEntry, context.temp_allocator)
+				append(&devices, ..list.entries)
+				now := u64(10 + step)
+				if deviceTestBelow(&random, 3) > 0 {
+					addDevice(&devices, deviceTestFakeKey(step), now)
+				} else {
+					at := deviceTestBelow(&random, len(devices))
+					removeDevice(&devices, devices[at].deviceKey, now)
+				}
+				append(&lists, deviceTestList(alice, now, ..devices[:]))
+			}
+			learned := lists[deviceTestBelow(&random, len(lists))]
+			names := deviceTestNames(lists[deviceTestBelow(&random, len(lists))])
+			for reader in ([]^KnownDeviceLists{&known, &stored}) {
+				if step % 3 == 0 {
+					KnownDeviceLists_hold(reader, names.names[:names.count])
+				}
+				deviceTestLearn(reader, learned)
+			}
+			restored, ok := restoreKnownLists(stored)
+			assert(ok, fmt.tprintf("round %d, step %d: expected them back", round, step))
+			KnownDeviceLists_deinit(&stored)
+			stored = restored
+			copied := KnownDeviceLists_clone(known)
+			assert(
+				knownListsEqual(known, stored) && knownListsEqual(known, copied),
+				fmt.tprintf("round %d, step %d: expected the same lists", round, step),
+			)
+			KnownDeviceLists_deinit(&copied)
+		}
+		KnownDeviceLists_deinit(&known)
+		KnownDeviceLists_deinit(&stored)
+		free_all(context.temp_allocator)
+	}
+}
+
+// Parts that do not fit together are refused, and a removal that is only in the devices or only in
+// a list is not forgotten.
+@(test)
+testKnownDeviceListsRestoreRefusals :: proc(t: ^testing.T) {
+	_ = t
+	alice, bob := deviceTestKey("alice"), deviceTestKey("bob")
+	own := DeviceEntry{alice.device, 100, 0}
+	phone := DeviceEntry{deviceTestFakeKey(1), 200, 0}
+	phoneRemoved := DeviceEntry{phone.deviceKey, 200, 400}
+	devices := deviceTestSorted(own, phone)
+	removed := deviceTestSorted(own, phoneRemoved)
+	swapped := []DeviceEntry{devices[1], devices[0]}
+	list := deviceTestList(alice, 200, own, phone)
+	withoutPhone := deviceTestList(alice, 400, own, phoneRemoved)
+	names := make([]DeviceListName, DEVICE_LISTS_KNOWN_MAX + 1, context.temp_allocator)
+	cases := [?]struct {
+		what:        string,
+		devices:     []DeviceEntry,
+		lists:       [][]u8,
+		older, held: []DeviceListName,
+		ok:          bool,
+	} {
+		{"nothing", nil, nil, nil, nil, true},
+		{"devices and their list", devices, {list}, nil, nil, true},
+		{"devices alone", devices, nil, nil, nil, true},
+		{"a list without devices", nil, {list}, nil, nil, false},
+		{"a name without devices", nil, nil, names[:1], nil, false},
+		{"devices in the wrong order", swapped, {list}, nil, nil, false},
+		{"devices without the account key", {phone}, nil, nil, nil, false},
+		{"a device from nowhere", deviceTestSorted(own, {phone.deviceKey, 0, 0}), nil, nil, nil,
+			false},
+		{"a removal before the device", deviceTestSorted(own, {phone.deviceKey, 200, 100}), nil,
+			nil, nil, false},
+		{"another account's list", devices, {deviceTestList(bob, 1, {bob.device, 1, 0})}, nil, nil,
+			false},
+		{"a list that is cut off", devices, {list[:len(list) - 1]}, nil, nil, false},
+		{"too many names", devices, {list}, names, nil, false},
+		{"too many held names", devices, {list}, nil, names[:DEVICE_LISTS_HELD_MAX + 1], false},
+	}
+	for c in cases {
+		known, ok := KnownDeviceLists_restore(alice.public, c.devices, c.lists, c.older, c.held)
+		assert(ok == c.ok, fmt.tprintf("%s: expected %v, got %v", c.what, c.ok, ok))
+		assert(ok || len(known.devices) == 0, "expected nothing left of what was refused")
+		if ok {
+			KnownDeviceLists_deinit(&known)
+		}
+	}
+	for parts in ([2]struct {
+			devices: []DeviceEntry,
+			list:    []u8,
+		}{{removed, list}, {devices, withoutPhone}}) {
+		known, ok := KnownDeviceLists_restore(alice.public, parts.devices, {parts.list}, nil, nil)
+		assert(ok && entriesEqual(known.devices[:], removed), "expected the phone removed")
+		KnownDeviceLists_deinit(&known)
+	}
+	buffer: [DEVICES_EVER_MAX * DEVICE_ENTRY_SIZE]u8
+	bytes := encodeDeviceEntries(devices, buffer[:])
+	entries: [DEVICES_EVER_MAX]DeviceEntry
+	_, ok := decodeDeviceEntries(bytes[:len(bytes) - 1], entries[:])
+	assert(!ok, "expected half an entry refused")
+	_, ok = decodeDeviceEntries(bytes, entries[:1])
+	assert(!ok, "expected more entries than there is room for refused")
 }
 
 // What a server stores of the lists that anybody may bring (section 5.3).

@@ -547,7 +547,8 @@ transferTestDisconnect :: proc(h: ^TransferTestHarness) {
 // The worker reports an event before it goes on, and the network worker's onEventQueued runs in
 // that moment, on the worker's thread. The first event, an unknown resume's refusal, is in the
 // pass before: what is queued there is all taken by the next pass. That one handles commands
-// first, so a second refusal is the moment between taking the packet and handling it.
+// first, so a second refusal is the moment between taking the packet and handling it. The hook is
+// taken off in that moment, on the thread that reads it, so later events of the test run without.
 @(private = "file")
 transferTestLoseSessionBeforeSend :: proc(
 	h: ^TransferTestHarness,
@@ -586,6 +587,8 @@ transferTestLoseSessionBeforeSend :: proc(
 			} else {
 				transferTestDisconnect(h)
 			}
+			h.network.onEventQueued = nil
+			h.network.onEventQueuedData = nil
 			sync.atomic_store(&loss.done, true)
 		}
 	}
@@ -2554,6 +2557,76 @@ testTransferWriteFromMemory :: proc(t: ^testing.T) {
 	)
 	failed := transferTestWaitEvent(h, id, .Error)
 	ClientTransferEvent_deinit(&failed)
+}
+
+// #352: a file somebody else sent is marked before it has its name, complete, whether it comes
+// from the server or from memory. A mark that cannot be written costs no file. And no name makes
+// a saved file one that can be started.
+@(test)
+testTransferMarksWhatItSaves :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	// On the worker's thread: what is there when the file is marked goes into NAME.part.marked.
+	h.worker.markSaved = proc(path: string) -> os.Error {
+		if !os.exists(strings.trim_suffix(path, ".part")) {
+			marked := strings.concatenate({path, ".marked"}, context.temp_allocator)
+			_ = os.copy_file(marked, path)
+		}
+		return .Unsupported
+	}
+	content := transferTestContent(CHUNK + 1, 94)
+	defer delete(content)
+	expect := transferTestExpect(content)
+	check :: proc(h: ^TransferTestHarness, id: int, name: string, content: []u8) {
+		done := transferTestWaitEvent(h, id, .Done)
+		defer ClientTransferEvent_deinit(&done)
+		path := transferTestPath(h, name)
+		marked := strings.concatenate({path, ".part.marked"}, context.temp_allocator)
+		assert(transferTestFileIs(path, content), "expected the file saved without its mark")
+		assert(
+			transferTestFileIs(marked, content),
+			"expected the mark on the complete part file, before the file had its name",
+		)
+		when ODIN_OS != .Windows {
+			info, err := os.stat(path, context.temp_allocator)
+			assert(err == nil, "expected the saved file's mode")
+			mode := transmute(u32)info.mode
+			assert(mode & 0o111 == 0, fmt.tprintf("expected no start, got mode %o", mode))
+		}
+	}
+
+	blobId := transferTestBlob(94)
+	path := transferTestPath(h, "loaded.sh")
+	id := ClientTransferWorker_downloadVerified(h.worker, SERVER_ID, blobId, path, expect)
+	transferTestBeginDownload(h, blobId, u64(len(content)))
+	transferTestServeDownload(h, blobId, content)
+	check(h, id, "loaded.sh", content)
+
+	path = transferTestPath(h, "kept.sh")
+	id = ClientTransferWorker_write(h.worker, SERVER_ID, blobId, path, expect, content)
+	check(h, id, "kept.sh", content)
+}
+
+// The mark itself. Where a file has no other streams, what would be one is a file beside it.
+@(test)
+testSavedFileMark :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(10, 95)
+	defer delete(content)
+	path := transferTestPath(h, "marked.exe")
+	transferTestWriteFile(path, content)
+	stream := strings.concatenate({path, ":Zone.Identifier"}, context.temp_allocator)
+	assert(savedFileMark(path) == nil, "expected no error")
+	assert(os.exists(stream) == (ODIN_OS == .Windows), "expected a mark on Windows only")
+	assert(savedFileMarkWrite(path) == nil, "expected the mark written")
+	mark := "[ZoneTransfer]\r\nZoneId=3\r\n"
+	assert(transferTestFileIs(stream, transmute([]u8)mark), "expected the zone and nothing else")
+	assert(transferTestFileIs(path, content), "expected the file's bytes untouched")
+	missing := transferTestPath(h, "missing/marked.exe")
+	assert(savedFileMarkWrite(missing) != nil, "expected an error without a place for the mark")
 }
 
 // ── Downloads: what a message says about its file ────────────────

@@ -236,6 +236,7 @@ testRegistrationCreatedAuthenticatesTheSession :: proc(t: ^testing.T) {
 				permissions = {.CreateInvites},
 				registrationMode = .InviteOnly,
 				isRestricted = true,
+				device = {historyId = routerTestHistoryID()},
 			},
 		},
 	)
@@ -247,6 +248,7 @@ testRegistrationCreatedAuthenticatesTheSession :: proc(t: ^testing.T) {
 		response.auth.nickname == "carol" &&
 		response.auth.isRestricted &&
 		response.auth.registrationMode == .InviteOnly &&
+		response.auth.historyId == routerTestHistoryID() &&
 		.CreateInvites in response.auth.permissions,
 		fmt.tprintf("expected Created with the sign-in fields, got %v", response),
 	)
@@ -456,12 +458,18 @@ testRegistrationApprovalCompletesTheApplicantLive :: proc(t: ^testing.T) {
 				userId = 88,
 				nickname = strings.clone("dave"),
 				registrationMode = .InviteApproval,
+				device = {historyId = routerTestHistoryID()},
 			},
 		},
 	)
 	created := routerRegistrationTestResponse(&h, &client)
 	defer common.ServerRegisterResponsePayload_deinit(&created)
-	assert(created.status == .Created && created.auth.userId == 88, "expected dave completed")
+	assert(
+		created.status == .Created &&
+		created.auth.userId == 88 &&
+		created.auth.historyId == routerTestHistoryID(),
+		"expected dave completed",
+	)
 	routerPollSessionOpens(&h)
 	presence := routerTestOpenInnerPacket(&h, &approverTransport)
 	delete(presence.payload)

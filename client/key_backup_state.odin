@@ -2,7 +2,9 @@ package client
 
 import "../common"
 import "base:runtime"
+import "core:crypto"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -25,6 +27,11 @@ import SDL "vendor:sdl3"
 //   ends, the disk changes (keyBackupInstall), and State is built again from the new config.
 //   Nothing of the old account can be forgotten that way: State_deinit frees, and wipes, every
 //   field there is, and only what belongs to the process is carried over (State_replaceProfile).
+// - The messages in a backup (#85) are written and read by the job as well, which can take a
+//   while: it says how far it is, and can be stopped (KeyBackupProgress). For another account's
+//   the job stages them before State_applyKeyBackup. For this profile's own account they are
+//   added to what is here (message_cache_import.odin), instead of a restore or after one, and
+//   that job goes on when Settings are closed.
 // - Passphrases live in the form's buffers (ui.passwordInput) while Settings → Keys is on
 //   screen, and in a job until it is done with them.
 
@@ -33,11 +40,15 @@ KeyBackupPhase :: enum u8 {
 	Exporting, // a job derives the key and writes the file
 	Opening, // a job reads the file, derives the key and opens it
 	Confirming, // an opened backup waits for the confirmation
+	Staging, // the restore is confirmed, and a job writes the backup's messages next to cache
+	Adding, // a job adds the backup's messages to the cache
 }
 
 KeyBackupJobKind :: enum u8 {
 	Export,
 	Open,
+	Stage,
+	Add,
 }
 
 @(private = "file")
@@ -46,8 +57,18 @@ KeyBackupJob :: struct {
 	passphrase: string, // owned, wiped as soon as the job is done with it
 	path:       string, // owned
 	parameters: KeyBackupParameters, // Export
-	contents:   KeyBackupContents, // owned: what Export writes, what Open read
+	// owned: what Export writes, what Open read and Stage goes on with; Add needs its messages
+	contents:   KeyBackupContents,
 	err:        KeyBackupError,
+	progress:   KeyBackupProgress,
+	// Export with messages, Stage and Add: whose files they read or write.
+	worker:     ^MessageCacheWorker,
+	export:     KeyBackupMessageExport,
+	// Stage and Add: where the backup's messages are written, and its random part. The directory
+	// goes with the job, unless an import took it over. Both owned.
+	directory:  string,
+	importID:   string,
+	add:        MessageCacheImport,
 	thread:     ^thread.Thread,
 	done:       bool, // atomic, set last
 	wake:       NetworkWorkerEventQueuedProc,
@@ -78,6 +99,17 @@ KeyBackupConfirmation :: struct {
 	unlistedServers: int,
 	// Messages of the account that goes are kept on this device (#85), and go with it.
 	messagesKept:    bool,
+	// The backup's messages cannot be kept here (StorageKeyUnusable): it is asked again whether to
+	// restore the rest.
+	withoutMessages: bool,
+}
+
+// What the last Add job did.
+KeyBackupAdded :: struct {
+	isDone: bool,
+	isSeen: bool, // It was in view, and is dropped with the rest of the section
+	err:    KeyBackupError,
+	result: MessageCacheImportResult,
 }
 
 KeyBackupConfirmation_deinit :: proc(confirmation: ^KeyBackupConfirmation) {
@@ -91,6 +123,14 @@ KeyBackupConfirmation_deinit :: proc(confirmation: ^KeyBackupConfirmation) {
 	confirmation^ = {}
 }
 
+// Where the section says how it went.
+KeyBackupResult :: enum u8 {
+	None,
+	Export, // exportedPath or exportError
+	Import, // importError
+	Confirmed, // where the page begins: added, or importError with confirmedFailed
+}
+
 KeyBackupForm :: struct {
 	phase:            KeyBackupPhase,
 	job:              ^KeyBackupJob,
@@ -100,17 +140,31 @@ KeyBackupForm :: struct {
 	importPassphrase: [dynamic]u8,
 	importPath:       string, // owned: the chosen file
 	confirmation:     KeyBackupConfirmation, // Confirming
+	// How many confirmations there were: each is a question of its own (viewKeyBackupConfirmation).
+	asked:            int,
+	// Without the messages of this device: the box was unticked.
+	leaveOutMessages: bool,
 	exportedPath:     string, // owned: where the last export went
+	exportedSkipped:  int, // conversations that did not read, and are not in it
 	exportError:      string, // owned
 	importError:      string, // owned
+	// importError is about what the user confirmed: it is shown at the top of the section, where
+	// the page is after the confirmation.
+	confirmedFailed:  bool,
 	// The keys of this account were just restored: Settings → Keys says so, with the warning
 	// about the old installation (decision 3).
 	restored:         bool,
+	added:            KeyBackupAdded,
+	// The user scrolled away from the line that says how far adding is, or never saw it.
+	addingOutOfView:  bool,
 	// Tests set cheaper ones; zero is KEY_BACKUP_ARGON2ID.
 	parameters:       KeyBackupParameters,
+	addPatience:      time.Duration, // MessageCacheImport.patience
 	contentH:         f32, // the section's height as last drawn, for its scrollbar
 	// The section shows something else now, to be read from the top (viewKeyBackup).
 	scrollToTop:      bool,
+	// What was just said, to be brought into view once: the section can be longer than the window.
+	scrollTo:         KeyBackupResult,
 }
 
 // Waits for a running job, so nothing of it outlives State.
@@ -136,6 +190,21 @@ KeyBackupForm_deinit :: proc(form: ^KeyBackupForm) {
 setText :: proc(text: ^string, value: string) {
 	delete(text^)
 	text^ = strings.clone(value)
+}
+
+// Says value in text, one of the form's results, and has it shown. "" takes back what was said.
+// What was confirmed says it in another place (State_keyBackupConfirmedFailed).
+@(private = "file")
+setResult :: proc(form: ^KeyBackupForm, text: ^string, value: string) {
+	setText(text, value)
+	isImport := text == &form.importError
+	if isImport {
+		form.confirmedFailed = false
+	}
+	form.scrollTo = .None
+	if len(value) > 0 {
+		form.scrollTo = isImport ? .Import : .Export
+	}
 }
 
 // ── The job ──────────────────────────────────────────────────────
@@ -164,12 +233,47 @@ keyBackupJobRun :: proc(data: rawptr) {
 keyBackupJobWork :: proc(job: ^KeyBackupJob) {
 	switch job.kind {
 	case .Export:
-		job.err = keyBackupWriteFile(&job.contents, job.passphrase, job.parameters, job.path)
+		job.export.worker = job.worker
+		job.err = keyBackupWriteFile(
+			&job.contents,
+			job.passphrase,
+			job.parameters,
+			job.path,
+			&job.export if job.worker != nil else nil,
+			&job.progress,
+		)
 		KeyBackupContents_deinit(&job.contents)
 	case .Open:
 		job.err = keyBackupReadFile(job.path, job.passphrase, &job.contents)
+		if job.err == .None && job.contents.messages.present {
+			job.err = keyBackupCheckMessages(&job.contents.messages, &job.progress)
+		}
+	case .Stage:
+		job.err = keyBackupJobStage(job)
+	case .Add:
+		job.err = MessageCacheImport_run(&job.add)
 	}
 	common.wipeAndDeleteString(&job.passphrase)
+}
+
+@(private = "file")
+keyBackupJobStage :: proc(job: ^KeyBackupJob) -> KeyBackupError {
+	storageKey, ok := MessageCacheWorker_storageKey(job.worker, make = true)
+	defer crypto.zero_explicit(&storageKey, size_of(storageKey))
+	if !ok {
+		return .StorageKeyUnusable
+	}
+	staged := keyBackupStageMessages(
+		&job.contents.messages,
+		job.directory,
+		storageKey,
+		&job.progress,
+	) or_return
+	// The user confirmed what was found before, and this takes the place of what is here.
+	if keyBackupMessagesAreFewer(staged, job.contents.messages.summary) {
+		return .BackupChanged
+	}
+	return .None
 }
 
 @(private = "file")
@@ -180,22 +284,107 @@ State_keyBackupStart :: proc(state: ^State, job: ^KeyBackupJob, phase: KeyBackup
 	state.keyBackup.phase = phase
 	job.thread = thread.create_and_start_with_data(job, keyBackupJobRun, context)
 	if job.thread == nil {
-		// No thread to be had: the window waits instead.
-		keyBackupJobWork(job)
+		if job.kind == .Add {
+			// It would wait for this thread.
+			job.err = .NoThread
+		} else {
+			// No thread to be had: the window waits instead.
+			keyBackupJobWork(job)
+		}
 		sync.atomic_store(&job.done, true)
+	}
+}
+
+// A new job of kind with messages, in a directory of its own (keyBackupStagedCachePath); nil
+// when messages cannot be kept here. contents is what the job takes, when it is not nil.
+@(private = "file")
+State_keyBackupNewStagingJob :: proc(
+	state: ^State,
+	kind: KeyBackupJobKind,
+	contents: ^KeyBackupContents,
+) -> (
+	job: ^KeyBackupJob,
+	err: KeyBackupError,
+) {
+	profileDir := State_profileDir(state)
+	worker := State_messageCacheWorker(state)
+	if worker == nil || len(profileDir) == 0 {
+		return nil, .ProfileWriteFailed
+	}
+	importID, ok := newRandomName()
+	if !ok {
+		return nil, .NoRandomness
+	}
+	job = new(KeyBackupJob)
+	job.kind = kind
+	job.worker = worker
+	job.importID = importID
+	job.directory = keyBackupStagedCachePath(profileDir, importID)
+	job.contents = contents^
+	contents^ = {}
+	return job, .None
+}
+
+@(private = "file")
+keyBackupJobStop :: proc(job: ^KeyBackupJob) {
+	sync.atomic_store(&job.progress.cancelled, true)
+}
+
+@(private = "file")
+keyBackupJobJoin :: proc(job: ^KeyBackupJob) {
+	// An export goes on to its end: whoever asked for a backup and then quits has one.
+	if job.kind != .Export {
+		keyBackupJobStop(job)
+	}
+	if job.thread != nil {
+		thread.join(job.thread)
+		thread.destroy(job.thread)
+		job.thread = nil
 	}
 }
 
 @(private = "file")
 keyBackupJobFree :: proc(job: ^KeyBackupJob) {
-	if job.thread != nil {
-		thread.join(job.thread)
-		thread.destroy(job.thread)
+	keyBackupJobJoin(job)
+	if len(job.directory) > 0 && os.exists(job.directory) {
+		os.remove_all(job.directory)
 	}
 	common.wipeAndDeleteString(&job.passphrase)
 	delete(job.path)
+	delete(job.directory)
+	delete(job.importID)
+	MessageCacheImport_deinit(&job.add)
 	KeyBackupContents_deinit(&job.contents)
 	free(job)
+}
+
+// The message cache's worker is about to end (State_messageCacheStop): a job that uses it ends
+// first. Its result is still taken by State_pollKeyBackup.
+State_keyBackupLeaveWorker :: proc(state: ^State) {
+	if job := state.keyBackup.job; job != nil && job.worker != nil {
+		keyBackupJobJoin(job)
+		job.worker = nil
+	}
+}
+
+// Stop, next to a running job's progress.
+State_keyBackupStop :: proc(state: ^State) {
+	if job := state.keyBackup.job; job != nil {
+		keyBackupJobStop(job)
+	}
+}
+
+// How far the running job is, in percent; -1 while nobody knows.
+State_keyBackupPercent :: proc(state: ^State) -> int {
+	job := state.keyBackup.job
+	if job == nil {
+		return -1
+	}
+	total := sync.atomic_load(&job.progress.total)
+	if total <= 0 {
+		return -1
+	}
+	return int(clamp(sync.atomic_load(&job.progress.done) * 100 / total, 0, 100))
 }
 
 // ── Settings → Keys ──────────────────────────────────────────────
@@ -217,15 +406,24 @@ State_closeKeyRestore :: proc(state: ^State) {
 }
 
 // Drops what the section holds, except a running job, which ends by itself. Its result is then
-// dropped too (State_pollKeyBackup).
+// dropped too (State_pollKeyBackup), but an export is finished, and messages go on being added:
+// what became of that waits for the next time the section is on screen.
 State_keyBackupForget :: proc(state: ^State) {
 	form := &state.keyBackup
-	job, phase, parameters := form.job, form.phase, form.parameters
+	kept := KeyBackupForm {
+		job         = form.job,
+		phase       = form.job != nil ? form.phase : .Idle,
+		asked       = form.asked,
+		added       = form.added.isSeen ? {} : form.added,
+		parameters  = form.parameters,
+		addPatience = form.addPatience,
+	}
 	form.job = nil
 	KeyBackupForm_deinit(form)
-	form.job = job
-	form.phase = job != nil ? phase : .Idle
-	form.parameters = parameters
+	form^ = kept
+	if job := form.job; job != nil && (job.kind == .Open || job.kind == .Stage) {
+		keyBackupJobStop(job)
+	}
 }
 
 // Whether State_keyBackupForget has anything to do.
@@ -240,52 +438,134 @@ keyBackupFormHolds :: proc(form: KeyBackupForm) -> bool {
 		len(form.exportedPath) > 0 ||
 		len(form.exportError) > 0 ||
 		len(form.importError) > 0 ||
+		form.leaveOutMessages ||
+		form.added.isSeen ||
 		form.restored \
 	)
 }
 
-// The UI loop calls this once per pass. Takes a finished job's result, and wipes the passphrases
-// and an opened backup once the section has left the screen, however that happened. Returns
-// whether the window needs a new frame.
+// The UI loop calls this once per pass. Takes a finished job's result, answers one that asks what
+// this computer knows, and wipes the passphrases and an opened backup once the section has left
+// the screen, however that happened. Returns whether the window needs a new frame.
 State_pollKeyBackup :: proc(state: ^State) -> bool {
 	form := &state.keyBackup
 	shown := State_keyBackupShown(state)
-	if !shown && keyBackupFormHolds(form^) {
-		State_keyBackupForget(state)
+	if !shown {
+		if keyBackupFormHolds(form^) {
+			State_keyBackupForget(state)
+		}
+		// What became of adding, if nobody saw it, is in view the next time.
+		form.addingOutOfView = false
+		if form.added.isDone && !form.added.isSeen {
+			form.scrollTo = .Confirmed
+		}
 	}
-	if form.job == nil || !sync.atomic_load(&form.job.done) {
+	if form.job == nil {
+		return false
+	}
+	if !sync.atomic_load(&form.job.done) {
+		if form.job.kind == .Add {
+			State_messageCacheImportAnswer(state, &form.job.add)
+		}
 		return false
 	}
 	job := form.job
 	form.job = nil
 	form.phase = .Idle
 	defer keyBackupJobFree(job)
+	if job.kind == .Add {
+		form.added = {
+			isDone = true,
+			err    = job.err,
+			result = job.add.result,
+		}
+		// Adding takes its time, and the rest of the section can be used meanwhile. Whoever is
+		// not looking at how far it is goes on reading: the result waits, unseen.
+		if !form.addingOutOfView {
+			form.scrollTo = .Confirmed
+		}
+		// The cache's worker did not write them, so nothing else says that the sizes changed.
+		State_storageFilesChanged(state)
+		return true
+	}
 	if !shown {
 		return true
 	}
 	switch job.kind {
 	case .Export:
 		if job.err != .None {
-			setText(&form.exportError, keyBackupErrorText(job.err))
+			setResult(form, &form.exportError, keyBackupErrorText(job.err))
 			return true
 		}
-		setText(&form.exportedPath, job.path)
+		setResult(form, &form.exportedPath, job.path)
+		form.exportedSkipped = job.export.skipped
 		ui.wipePassword(&form.exportPassphrase)
 		ui.wipePassword(&form.exportRepeat)
 	case .Open:
 		if job.err != .None {
-			setText(&form.importError, keyBackupErrorText(job.err))
+			setResult(form, &form.importError, keyBackupErrorText(job.err))
 			return true
 		}
 		ui.wipePassword(&form.importPassphrase)
-		KeyBackupConfirmation_deinit(&form.confirmation)
-		form.confirmation = State_keyBackupConfirmation(state, &job.contents)
-		form.phase = .Confirming
-		// What is lost comes first. The page is longer than a small window, and Restore… was at
-		// the end of the one before.
-		form.scrollToTop = true
+		State_keyBackupAsk(state, &job.contents)
+	case .Stage:
+		#partial switch job.err {
+		case .None:
+			State_keyBackupFinishStage(state, job)
+		case .StorageKeyUnusable:
+			// The profile refuses the backup's messages, not its keys: whoever has only this
+			// backup needs a way to the account.
+			State_keyBackupAsk(state, &job.contents, withoutMessages = true)
+		case:
+			State_keyBackupConfirmedFailed(state, job.err)
+		}
+	case .Add:
 	}
 	return true
+}
+
+// Opens the confirmation. Takes contents.
+@(private = "file")
+State_keyBackupAsk :: proc(
+	state: ^State,
+	contents: ^KeyBackupContents,
+	withoutMessages := false,
+) {
+	form := &state.keyBackup
+	KeyBackupConfirmation_deinit(&form.confirmation)
+	form.confirmation = State_keyBackupConfirmation(state, contents)
+	form.confirmation.withoutMessages = withoutMessages
+	form.asked += 1
+	form.phase = .Confirming
+	// What is lost comes first. The page is longer than a small window, and Restore… was at the
+	// end of the one before.
+	form.scrollToTop = true
+}
+
+// Installs what a Stage job wrote. State_applyKeyBackup deletes it itself when it fails, and may
+// be using it where it is when it does not (keyStoreDirForProfile).
+@(private = "file")
+State_keyBackupFinishStage :: proc(state: ^State, job: ^KeyBackupJob) {
+	delete(job.directory)
+	job.directory = ""
+	State_keyBackupRestore(state, &job.contents, job.importID)
+}
+
+// What the last Add job did, for the user (temp-allocated).
+keyBackupAddedText :: proc(added: KeyBackupAdded) -> string {
+	reason := keyBackupErrorText(added.err)
+	#partial switch added.err {
+	case .None:
+		return messageCacheImportText(added.result)
+	case .ProfileWriteFailed:
+		reason = "The messages could not be saved."
+	case .ReadFailed:
+		reason = "The backup could not be read."
+	}
+	if added.result.messages + added.result.edits == 0 {
+		return reason
+	}
+	return fmt.tprintf("%s %s", reason, messageCacheImportText(added.result))
 }
 
 // ── Export ───────────────────────────────────────────────────────
@@ -334,8 +614,8 @@ State_requestKeyBackupExport :: proc(state: ^State, window: ^SDL.Window) {
 	if form.phase != .Idle {
 		return
 	}
-	setText(&form.exportedPath, "")
-	setText(&form.exportError, State_keyBackupExportProblem(state))
+	setResult(form, &form.exportedPath, "")
+	setResult(form, &form.exportError, State_keyBackupExportProblem(state))
 	if len(form.exportError) > 0 {
 		return
 	}
@@ -352,7 +632,7 @@ State_requestKeyBackupExport :: proc(state: ^State, window: ^SDL.Window) {
 		keyBackupSuggestedName(time.now()),
 		.SaveKeyBackup,
 	)
-	setText(&form.exportError, reason)
+	setResult(form, &form.exportError, reason)
 }
 
 // "haychat-keys-2026-12-24.hckeys", temp-allocated.
@@ -368,26 +648,39 @@ State_keyBackupExportTo :: proc(state: ^State, path: string) {
 	if form.phase != .Idle {
 		return
 	}
-	setText(&form.exportedPath, "")
-	setText(&form.exportError, State_keyBackupExportProblem(state))
+	setResult(form, &form.exportedPath, "")
+	form.exportedSkipped = 0
+	setResult(form, &form.exportError, State_keyBackupExportProblem(state))
 	if len(form.exportError) > 0 {
 		return
 	}
 	if !keyBackupExportPathIsAllowed(path, State_profileDir(state)) {
-		setText(&form.exportError, keyBackupErrorText(.RefusedPath))
+		setResult(form, &form.exportError, keyBackupErrorText(.RefusedPath))
 		return
 	}
 	job := new(KeyBackupJob)
 	job.kind = .Export
 	if _, message := State_collectKeyBackup(state, &job.contents); len(message) > 0 {
-		setText(&form.exportError, message)
+		setResult(form, &form.exportError, message)
 		keyBackupJobFree(job)
 		return
 	}
 	job.parameters = form.parameters == {} ? KEY_BACKUP_ARGON2ID : form.parameters
 	job.passphrase = strings.clone(string(form.exportPassphrase[:]))
 	job.path = strings.clone(path)
+	if !form.leaveOutMessages {
+		job.worker = State_messageCacheWorker(state)
+	}
 	State_keyBackupStart(state, job, .Exporting)
+}
+
+// How many bytes of messages an export would take along; 0 without any, or before the sizes are
+// known (State_messageCacheRequestUsage).
+State_keyBackupMessageBytes :: proc(state: ^State) -> (bytes: i64) {
+	for usage in state.messageCache.usage {
+		bytes += usage.bytes
+	}
+	return
 }
 
 // ── Import ───────────────────────────────────────────────────────
@@ -399,7 +692,7 @@ State_requestKeyBackupFile :: proc(state: ^State, window: ^SDL.Window) {
 		return
 	}
 	reason := fileDialogShowOpen(State_fileDialogs(state), window, {}, .OpenKeyBackup)
-	setText(&form.importError, reason)
+	setResult(form, &form.importError, reason)
 }
 
 // The file to restore from was picked, or dropped on the window.
@@ -409,7 +702,7 @@ State_keyBackupChoose :: proc(state: ^State, path: string) {
 		return
 	}
 	setText(&form.importPath, path)
-	setText(&form.importError, "")
+	setResult(form, &form.importError, "")
 }
 
 // A key backup dialog closed, or automation picked a file for the section on screen.
@@ -421,7 +714,7 @@ State_keyBackupDialogAnswered :: proc(state: ^State, answer: ^FileDialogAnswer) 
 	saving := answer.kind == .SaveKeyBackup
 	if len(answer.error) > 0 {
 		reason := fmt.tprintf("The file dialog could not open: %s", answer.error)
-		setText(saving ? &form.exportError : &form.importError, reason)
+		setResult(form, saving ? &form.exportError : &form.importError, reason)
 		return
 	}
 	if len(answer.paths) == 0 {
@@ -434,20 +727,30 @@ State_keyBackupDialogAnswered :: proc(state: ^State, answer: ^FileDialogAnswer) 
 	}
 }
 
+// What was confirmed did not work.
+@(private = "file")
+State_keyBackupConfirmedFailed :: proc(state: ^State, err: KeyBackupError) {
+	form := &state.keyBackup
+	setText(&form.importError, keyBackupErrorText(err))
+	form.confirmedFailed = true
+	form.scrollTo = .Confirmed
+}
+
 // Restore…: opens the chosen file with the form's passphrase. Nothing changes yet.
 State_keyBackupOpen :: proc(state: ^State) {
 	form := &state.keyBackup
 	if form.phase != .Idle {
 		return
 	}
-	setText(&form.importError, "")
+	setResult(form, &form.importError, "")
+	form.added = {}
 	if len(form.importPath) == 0 {
-		setText(&form.importError, "Choose the backup file first.")
+		setResult(form, &form.importError, "Choose the backup file first.")
 		return
 	}
 	// One that is too short cannot have made a backup, so there is nothing to wait for.
 	if err := keyBackupCheckPassphrase(string(form.importPassphrase[:])); err != .None {
-		setText(&form.importError, keyBackupErrorText(err))
+		setResult(form, &form.importError, keyBackupErrorText(err))
 		return
 	}
 	job := new(KeyBackupJob)
@@ -467,13 +770,12 @@ State_keyBackupConfirmation :: proc(
 	confirmation.contents = contents^
 	contents^ = {}
 	State_waitForKeyStores(state)
-	if !keyBackupProfileIsUsed(state.config, state.keyStoreDir) {
+	hasMessages := profileHasMessageCache(State_profileDir(state))
+	if !hasMessages && !keyBackupProfileIsUsed(state.config, state.keyStoreDir) {
 		confirmation.fresh = true
 		return
 	}
-	identity, identityOK := common.identityPublicKeyFromHex(state.config.public_key)
-	confirmation.sameAccount =
-		identityOK && identity == keyBackupIdentity(&confirmation.contents)
+	confirmation.sameAccount = keyBackupIsSameAccount(&confirmation.contents, state.config)
 	listed := make([dynamic]string, 0, len(state.config.servers), context.temp_allocator)
 	for server in state.config.servers {
 		if len(server.pinned_server_public_key) == 0 {
@@ -501,7 +803,7 @@ State_keyBackupConfirmation :: proc(
 	}
 	if !confirmation.sameAccount {
 		confirmation.unlistedServers = keyBackupUnlistedStores(state.keyStoreDir, listed[:])
-		confirmation.messagesKept = profileHasMessageCache(State_profileDir(state))
+		confirmation.messagesKept = hasMessages
 	}
 	return
 }
@@ -533,15 +835,91 @@ State_keyBackupConfirm :: proc(state: ^State) {
 	contents := form.confirmation.contents
 	form.confirmation.contents = {}
 	defer KeyBackupContents_deinit(&contents)
+	if form.confirmation.withoutMessages {
+		KeyBackupMessages_drop(&contents.messages)
+	}
 	State_keyBackupCancel(state)
-	State_keyBackupRestore(state, &contents)
+	form.scrollToTop = true // another page: what comes of it is said where that begins
+	if !State_keyBackupStages(state, &contents) {
+		State_keyBackupRestore(state, &contents)
+		return
+	}
+	job, err := State_keyBackupNewStagingJob(state, .Stage, &contents)
+	if err != .None {
+		State_keyBackupConfirmedFailed(state, err)
+		return
+	}
+	State_keyBackupStart(state, job, .Staging)
 }
 
-// Imports contents and shows the outcome in Settings → Keys.
+// Only add the messages this computer lacks: nothing else of the backup is used.
+State_keyBackupAddOnly :: proc(state: ^State) {
+	form := &state.keyBackup
+	if form.phase != .Confirming || !keyBackupCanAdd(form.confirmation) {
+		return
+	}
+	messages: KeyBackupContents
+	messages.messages = form.confirmation.contents.messages
+	form.confirmation.contents.messages = {}
+	defer KeyBackupContents_deinit(&messages)
+	State_keyBackupCancel(state)
+	form.scrollToTop = true
+	if err := State_keyBackupStartAdd(state, &messages); err != .None {
+		State_keyBackupConfirmedFailed(state, err)
+	}
+}
+
+keyBackupCanAdd :: proc(confirmation: KeyBackupConfirmation) -> bool {
+	return confirmation.sameAccount && confirmation.contents.messages.present
+}
+
+// Whether the messages in contents come into the profile together with its keys. The profile's
+// own account keeps the messages it has, and gets the backup's afterwards, one by one.
 @(private = "file")
-State_keyBackupRestore :: proc(state: ^State, contents: ^KeyBackupContents) {
-	if err := State_applyKeyBackup(state, contents); err != .None {
-		setText(&state.keyBackup.importError, keyBackupErrorText(err))
+State_keyBackupStages :: proc(state: ^State, contents: ^KeyBackupContents) -> bool {
+	return(
+		contents.messages.present &&
+		len(state.messageCacheDir) > 0 &&
+		!keyBackupIsSameAccount(contents, state.config) \
+	)
+}
+
+// Starts adding the messages in contents, and takes them.
+State_keyBackupStartAdd :: proc(state: ^State, contents: ^KeyBackupContents) -> KeyBackupError {
+	taken: KeyBackupContents
+	taken.messages = contents.messages
+	contents.messages = {}
+	defer KeyBackupContents_deinit(&taken)
+	if !taken.messages.present {
+		return .NoMessages
+	}
+	job := State_keyBackupNewStagingJob(state, .Add, &taken) or_return
+	job.add = {
+		worker    = job.worker,
+		messages  = &job.contents.messages,
+		directory = job.directory,
+		progress  = &job.progress,
+		wake      = state.networkWake,
+		wakeData  = state.networkWakeData,
+		patience  = state.keyBackup.addPatience,
+	}
+	state.keyBackup.added = {}
+	state.keyBackup.addingOutOfView = false
+	State_keyBackupStart(state, job, .Adding)
+	return .None
+}
+
+// Imports contents and shows the outcome in Settings → Keys. importID names its messages, when
+// they are staged.
+@(private = "file")
+State_keyBackupRestore :: proc(
+	state: ^State,
+	contents: ^KeyBackupContents,
+	importID := "",
+) {
+	err := State_applyKeyBackup(state, contents, importID)
+	if err != .None {
+		State_keyBackupConfirmedFailed(state, err)
 		return
 	}
 	// Not State_selectSettingsTab, which a backup without a server would leave on General:
@@ -549,6 +927,27 @@ State_keyBackupRestore :: proc(state: ^State, contents: ^KeyBackupContents) {
 	State_openSettings(state, .Keys)
 	state.keyBackup.restored = true
 	state.keyBackup.scrollToTop = true
+}
+
+// The same without a window (headless_key_backup.odin): stages the messages on this thread.
+// contents keeps everything but its messages.
+State_importKeyBackup :: proc(state: ^State, contents: ^KeyBackupContents) -> KeyBackupError {
+	if state.keyBackup.job != nil {
+		return .Busy
+	}
+	if !State_keyBackupStages(state, contents) {
+		return State_applyKeyBackup(state, contents)
+	}
+	job := State_keyBackupNewStagingJob(state, .Stage, contents) or_return
+	defer {
+		contents^ = job.contents
+		job.contents = {}
+		keyBackupJobFree(job)
+	}
+	keyBackupJobStage(job) or_return
+	delete(job.directory)
+	job.directory = ""
+	return State_applyKeyBackup(state, &job.contents, job.importID)
 }
 
 // The directory config.json is in, borrowed from state.keyStoreDir; "" for a state that keeps
@@ -562,7 +961,15 @@ State_profileDir :: proc(state: ^State) -> string {
 // Puts an opened backup into the profile and the client. Every session is closed first. On an
 // error the profile, on disk and in memory, is the old one, and its servers connect again. On
 // success state holds nothing of the old account; what was running runs again as the new one.
-State_applyKeyBackup :: proc(state: ^State, contents: ^KeyBackupContents) -> KeyBackupError {
+//
+// importID names the backup's messages when they are staged (keyBackupInstall). Otherwise the
+// messages of a backup of this very account are added to the ones here by a job that starts now,
+// checked one by one like all others: the profile's own stay whatever the backup says.
+State_applyKeyBackup :: proc(
+	state: ^State,
+	contents: ^KeyBackupContents,
+	importID := "",
+) -> KeyBackupError {
 	// Its own copy: State_replaceProfile frees the string it is borrowed from.
 	profileDir := strings.clone(State_profileDir(state))
 	defer delete(profileDir)
@@ -575,7 +982,11 @@ State_applyKeyBackup :: proc(state: ^State, contents: ^KeyBackupContents) -> Key
 	State_messageCacheStop(state)
 
 	locked := profileLockHeldByProcess()
-	next, err := keyBackupInstall(contents, state.config, profileDir, locked)
+	addsMessages :=
+		contents.messages.present &&
+		len(state.messageCacheDir) > 0 &&
+		!State_keyBackupStages(state, contents)
+	next, err := keyBackupInstall(contents, state.config, profileDir, locked, importID)
 	if err == .None {
 		defer Config_deinit(&next)
 		// Usually the same directory again (keyStoreDirForProfile).
@@ -589,6 +1000,15 @@ State_applyKeyBackup :: proc(state: ^State, contents: ^KeyBackupContents) -> Key
 		State_startNetwork(state, state.networkWake, state.networkWakeData)
 	}
 	State_voiceResumeAfterReconfigure(state)
+	if err == .None && addsMessages {
+		if addErr := State_keyBackupStartAdd(state, contents); addErr != .None {
+			state.keyBackup.added = {
+				isDone = true,
+				err    = addErr,
+			}
+			state.keyBackup.scrollTo = .Confirmed
+		}
+	}
 	return err
 }
 
@@ -642,18 +1062,20 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 		roomChainForgeForwards = state.roomChainForgeForwards,
 	}
 	muted, deafened := state.voice.muted, state.voice.deafened
+	microphone := state.voice.microphone
 	globalPushToTalk := state.voice.globalPushToTalk
 	engineTemplate := state.voice.engineTemplate
 	recordVoiceNotes := state.voice.e2ee.recordNotes
 	store := state.video.store
 	recordVideoNotes, videoNow := state.video.recordNotes, state.video.nowOverrideMS
 	caches := state.videoUI.caches
-	parameters := state.keyBackup.parameters
+	parameters, addPatience := state.keyBackup.parameters, state.keyBackup.addPatience
 	messageCacheDir, recordCacheNotes := state.messageCacheDir, state.messageCache.recordNotes
 	// What moves over must not be freed.
 	state.fileDialogs = nil
 	state.linkHandoffWatch = false
 	state.voice.globalPushToTalk = nil
+	state.voice.microphone = {}
 	state.voice.engineTemplate = {}
 	state.video.store = nil
 	state.videoUI.caches = nil
@@ -678,6 +1100,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.roomChainNowOverrideMS = kept.roomChainNowOverrideMS
 	state.roomChainForgeForwards = kept.roomChainForgeForwards
 	state.voice.muted, state.voice.deafened = muted, deafened
+	state.voice.microphone = microphone
 	state.voice.globalPushToTalk = globalPushToTalk
 	State_setVoiceEngineTemplate(state, engineTemplate)
 	VoiceEngineConfig_deleteStrings(&engineTemplate)
@@ -685,7 +1108,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.video.store = store
 	state.video.recordNotes, state.video.nowOverrideMS = recordVideoNotes, videoNow
 	state.videoUI.caches = caches
-	state.keyBackup.parameters = parameters
+	state.keyBackup.parameters, state.keyBackup.addPatience = parameters, addPatience
 	state.keyStoreDir = keyStoreDir
 	// State_applyKeyBackup says which directory it is now.
 	state.messageCacheDir = messageCacheDir
