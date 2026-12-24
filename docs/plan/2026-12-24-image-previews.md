@@ -1,7 +1,7 @@
 # HayChat: pictures in the chat (#142) (2026-12-24)
 
-> **Status (2026-12-24).** Design for #142, no code yet. Revised after a review of the first
-> version and the maintainer's answers: the decisions are in section 13, no question is open.
+> **Status (2026-12-24).** Design for #142, no code yet. Revised after two reviews and the
+> maintainer's answers: the decisions are in section 13, no question is open.
 > Protocol and migration numbers are placeholders: each package takes the next free number when
 > it merges.
 
@@ -22,10 +22,10 @@ starting a package.
 
 - Odin's own decoders read PNG and JPEG, the libwebp library reads WebP, and a small decoder of
   our own reads GIF. The first bytes of a file decide its format, never its name.
-- Every picture is decoded in its own short-lived process that can do nothing but read the file
-  from a pipe and write pixels to a pipe. On Linux a prototype does this in a few milliseconds.
-  **Windows has not been tried**, and trying it is the first step of the work. Until the process
-  is proven to be locked down there, HayChat on Windows shows file cards as today.
+- Every picture is decoded in its own short-lived process, a small program of its own that can do
+  nothing but read the file from a pipe and write pixels to a pipe. On Linux a prototype does this
+  in a few milliseconds. **Windows has not been tried.** Until the process is proven to be locked
+  down there, HayChat on Windows shows file cards as today.
 - Pictures up to 10 MB load automatically when they are in view. A button loads them instead in a
   direct conversation with someone the user never wrote to, and in Public rooms of a server where
   anyone can sign up.
@@ -56,7 +56,6 @@ starting a package.
 | The client knows whether its window has the focus, but not whether it is minimised. | `client/app.odin:387-399` |
 | The client knows the server's registration mode from sign-in and hears of a change at once. | `client/connection_state.odin:45`, `client/actions.odin:878` |
 | Settings that stay on the device, per server and per person, already exist (voice volume). | `client/config.odin:117`, `:133` |
-| `main` handles special switches (`--headless`, `--screen-check`) before it takes the profile lock or starts SDL. | `client/app.odin:44-84` |
 | The client does not ignore or block `SIGPIPE`, the signal for writing to a closed pipe; by default it ends the program. In the running window, `SigIgn` is empty. | `client/headless_signals.odin` handles only `SIGTERM` and `SIGINT` |
 
 Two open branches matter. PR #281 changes the cards and chips this work draws on, so the
@@ -135,10 +134,12 @@ as sizes, not as exact values.
 
 - **PNG and JPEG: Odin's `core:image`.** No new library, the same code on both platforms, fast
   enough, and it follows our Odin pin.
-- **WebP: libwebp and libwebpdemux**, bound directly from Odin and loaded at run time. On Linux
-  the system's (almost every desktop has it). On Windows our own build: a decoder-only DLL of
-  libwebp 1.6.0 cross-compiled in the test in one second, 323 KB, needing nothing but Windows'
-  own libraries. The 1.3.2 in Odin's folder does contain the fix for
+- **WebP: libwebp**, bound directly from Odin and loaded at run time. On Linux the system's (almost
+  every desktop has it). An animated WebP shows its first picture at first. The prototype finds it
+  with about 15 lines of our own and gives it to libwebp; the result was the same as Pillow's. So
+  libwebpdemux is needed only when animated WebP is to play. On Windows our own build, inside the
+  decoder program: the decoding half of libwebp 1.6.0 cross-compiled in the test in one second,
+  323 KB as a DLL, needing nothing but Windows' own libraries. The 1.3.2 in Odin's folder does contain the fix for
   [CVE-2023-4863](https://github.com/advisories/GHSA-j7hp-h8jx-5ppr), the libwebp hole that was
   exploited in 2023, but we could not update it without waiting for Odin.
 - **GIF: a decoder of our own in Odin.** The format is small. The prototype (local and global
@@ -167,29 +168,41 @@ takes too much memory cannot be stopped safely. **One process for many pictures*
 a third of the time on large pictures, because its memory is warm, but a process that was taken
 over could keep or change the pictures that follow, and it needs a longer protocol and cleaning.
 
-**Which executable.** Either the client's own, started with a hidden switch, or a small separate
-one next to it. The prototype on Linux uses the first and would work with either. Windows may only
-work with the second, so **the Windows trial below decides, for both platforms, before package
-I1 merges**.
+**It is a program of its own on both platforms**, `haychat-picture-decoder`, next to the client.
+It costs one more file in each archive. In return it is small, starts without SDL and the client's
+other libraries, and is the only shape that can work on Windows, so the Linux work does not have to
+wait for the Windows trial. The client looks for it in its own folder only, never in `PATH`.
+`HAYCHAT_PICTURE_DECODER` names another one, for tests.
 
 ### Linux
 
-Two prototypes exist (not part of this pull request). The second, about 400 lines of Odin with
-its GIF decoder, follows the review and does this:
+The prototype (not part of this pull request, about 450 lines of Odin with its GIF decoder) went
+through three versions, the last two after the reviews. The third does this:
 
 1. The client starts the process with `posix_spawn`: two pipes, `/dev/null` as standard error,
    every other file closed, an almost empty environment.
 2. The process asks to be killed with its parent, and makes itself the first choice of the
    kernel's out-of-memory killer (`oom_score_adj` 1000).
-3. It loads libwebp. After this it never needs a file again.
+3. It loads libwebp and resolves all of its symbols at once (`RTLD_NOW`). After this it never
+   needs a file again.
 4. It turns crash dumps off (`PR_SET_DUMPABLE`). Without this the system's crash handler ran for
    every crash: it took 80 ms and could have kept a copy of the picture.
-5. It sets hard limits: memory (section 4), no new files, no children, no file writes.
+5. It sets hard limits: memory (below), 8 MB of stack, no new files, no children, no file writes.
 6. It sets `no_new_privs` and a seccomp filter: a list of the 11 system calls it may still make.
    `read` works only on standard input and `write` only on standard output. `mmap` and `mprotect`
-   work without executable memory. The rest are `munmap`, `mremap`, `madvise`, `brk`, `exit`,
-   `exit_group` and `rt_sigreturn`. No lock call (`futex`) and no clock is needed.
+   work without executable memory, and `mmap` only with the flags an ordinary allocation uses
+   (private, anonymous, fixed, no-reserve, stack), so not with `MAP_SHARED` or `MAP_GROWSDOWN`.
+   The rest are `munmap`, `mremap`, `madvise`, `brk`, `exit`, `exit_group` and `rt_sigreturn`. No
+   lock call (`futex`) and no clock is needed.
 7. Only then does it read the file.
+
+**The memory limit is on the address space** (`RLIMIT_AS`): what is mapped at the lock-down, plus
+the class's limit from section 4. The version before used `RLIMIT_DATA`, and the second review
+showed that this misses shared memory. Testing that, I found a second way around it: a read-only
+mapping of 2 TB counts as no data at all, but looking at one byte in every 2 MB of it made the
+kernel spend 1.6 GB on page tables in half a second, while the process itself seemed to use 1 MB.
+The address space counts everything, page tables follow from it, and both attempts now fail. All 27
+of my own pictures and the largest allowed ones still decode.
 
 **A call that is not on the list fails with `ENOSYS`** ("this kernel does not have it"), not with
 `EPERM` ("not permitted"). When glibc tries a new call and gets `ENOSYS`, it falls back to the
@@ -203,7 +216,10 @@ What happened when the locked-down process tried to misbehave:
 | --- | --- |
 | Open a file, open a socket, start a program, copy itself, signal a process, map executable memory, take a priority lock, write to standard error | `ENOSYS`; nothing happens |
 | Write to a bad address; index out of bounds | It ends; the client knows after 0.9 ms |
-| Allocate for ever | It ends at 252 MB |
+| Allocate for ever | It ends at 248 MB |
+| Share 1 GB of memory (`MAP_SHARED`), map a stack that grows down | `ENOSYS`. Before the change: 949 MB in use under a limit of 256 MB |
+| Map 2 TB read-only and touch it here and there | The mapping fails. Before the change: 1.6 GB of page tables |
+| Call itself for ever | It ends at 8 MB of stack |
 | Loop for ever; answer one byte and then loop; never read the file | Killed at the deadline (set to 500 ms in the test) |
 | Flood the output; claim 65,535 × 65,535 pixels and flood | Refused and killed after 1 ms |
 | End while the client is still writing 2 MB to it | Reported as failed; the client goes on |
@@ -212,20 +228,21 @@ After every attempt the client had no process left over, went on, and only that 
 failed. The first prototype hung for ever in three of these cases and let the process write to
 the terminal, as the review found. I reproduced all four.
 
-The lock-down worked the same with glibc 2.43 (Fedora 44), with glibc 2.41 and libwebp 1.5
-(Debian 13), inside rootless podman, and inside Flatpak (Freedesktop runtime 26.08); the last two
-were tried with the first prototype. It needs no user namespaces, which some distributions and
+The third version ran on Fedora 44 (glibc 2.43) inside rootless podman. The first one also worked
+on Debian 13 (glibc 2.41, libwebp 1.5) and inside Flatpak (Freedesktop runtime 26.08); I1 repeats
+that. The lock-down needs no user namespaces, which some distributions and
 Flatpak forbid. `seccomp()` needs Linux 3.17
-([man page](https://man7.org/linux/man-pages/man2/seccomp.2.html)), and the memory limit as used
-here 4.7. I tried only kernel 7.3. Landlock is not needed: the filter already refuses every call
-that opens a file.
+([man page](https://man7.org/linux/man-pages/man2/seccomp.2.html)), and closing the inherited files
+needs glibc 2.34, which the release already asks for. I tried only kernel 7.3. Landlock is not
+needed: the filter already refuses every call that opens a file.
 
-**The filter is written for x86-64.** On another architecture there are no pictures until someone
-writes and tests its list.
+**The filter is written for x86-64.** This is fixed when the client is built: on another
+architecture there are no pictures until someone writes and tests its list, and Settings says "not
+available on this kind of computer".
 
-**A check at every client start.** Before the first picture, one process locks itself down, tries
-to open a file and a socket, and decodes four tiny built-in pictures. If an attempt succeeds or a
-picture fails, pictures are off and Settings says why.
+**A check before the first picture.** One process locks itself down, tries to open a file and a
+socket, and decodes four tiny built-in pictures. If an attempt succeeds or a picture fails,
+pictures are off and Settings says why.
 
 ### The client's side of the pipe
 
@@ -233,33 +250,62 @@ The process may be under someone else's control, so the client treats its answer
 
 - **One deadline covers the whole exchange**: writing the file, the answer and every byte of the
   pixels. Both pipes are non-blocking in the client, so no write or read can hang.
-- **Every ending is the same:** kill (`SIGKILL`), then collect the process (`wait4`). Never only
-  collect, because a process that is blocked in a write never ends by itself. That also leaves no
-  zombies.
+- **Every ending is the same:** kill (`SIGKILL`), then collect the process (`wait4` with its own
+  process ID). Never only collect, because a process that is blocked in a write never ends by
+  itself. That also leaves no zombies.
+- **Why the kill cannot hit a stranger:** a process that has ended keeps its ID until it is
+  collected, so the ID cannot belong to another program yet. This holds only as long as nothing
+  else in the client collects "any child" (`waitpid(-1)`) or ignores `SIGCHLD`. Nothing does
+  today: Odin and SDL wait for their own processes. It becomes a rule in `client/AGENTS.md`.
+- **Pipes are made close-on-exec** (`pipe2` with `O_CLOEXEC`). Otherwise a program that another
+  thread starts at that moment would hold them open, and the end of the file would never arrive.
 - **One decode thread** serves all processes in one loop. It starts with the first picture and
   lives as long as the client. "Killed with its parent" follows the *thread* that started the
   process, so a thread that ended early would take its pictures with it.
 - **`SIGPIPE` is blocked in that thread.** The process may refuse a file from its first bytes
   while the client is still writing. Without this the whole client ends: reproduced, exit code
-  141. Ignoring the signal in the whole program would be inherited by the programs it starts.
+  141. Ignoring the signal in the whole program would be inherited by the programs it starts. A
+  blocked signal is inherited as well, so the start resets the signal mask of the new process
+  (`POSIX_SPAWN_SETSIGMASK`).
 - **`posix_spawn`, not Odin's `process_start`.** The latter uses `fork`, which copies the memory
   tables of the whole client. In a running client with 128 MB of extra memory in use, the call
   took 19 to 25 ms with `fork` and 0.4 to 0.8 ms with `posix_spawn` (medians of 60).
 
-The answer is a fixed block of numbers, then pixels:
+### What the two sides send
 
-| Field | Allowed | Otherwise |
+All numbers are little-endian and have a fixed width. The kind of work is an argument of the
+program (`show`, `play` or `check`), because the limits must be set before anything is read.
+
+**The request** is one block, then the file:
+
+| Field | Width | Allowed |
 | --- | --- | --- |
-| Magic number and version | Exactly ours | Failed |
-| Result | Shown, failed, too large, not a picture, needs the large class (section 4) | Failed |
-| Animated; brightness | 0 or 1; light or dark | Failed |
-| Real width and height | 1 to 16,383 each | Failed |
-| Width and height of the pixels | 1 to the box the client asked for | Failed |
-| Time of one picture of an animation | 0 to 65,535 ms | Under 20 ms counts as 100 ms, as in browsers |
-| Pixels | Exactly width × height × 4 bytes | The client never reads more |
+| Magic number and version | u32 | Exactly ours |
+| Width and height of the box, in pixels of the screen | u16 each | 1 to 4096. The display scale is already in it. |
+| Length of the file | u32 | 1 byte to 32 MB |
+
+**The answer** is one block, then pixels:
+
+| Field | Width | Allowed | Otherwise |
+| --- | --- | --- | --- |
+| Magic number and version | u32 | Exactly ours | Failed |
+| Result | u8 | Shown, failed, too large, not a picture | Failed |
+| Animated | u8 | 0 or 1 | Failed |
+| Real width and height, after the EXIF orientation | u16 each | 1 to 16,383 each | Failed |
+| Width and height of the pixels | u16 each | 1 to the box the client asked for | Failed |
+| Pixels | | Exactly width × height × 4 bytes | The client never reads more |
 
 The buffer for the pixels is allocated after these checks. A process that was taken over can then
 only show a wrong picture. It cannot read a file, reach the network or see another message.
+
+**Pixels** are red, green, blue, alpha, 8 bits each, with the alpha not multiplied in: what SDL
+calls `RGBA32`. A picture is shrunk by averaging the area behind each pixel, with the alpha
+multiplied in while it averages, so that transparent edges get no dark rim.
+
+**An animation** (`play`) sends the answer once. Then every picture follows as its time in
+milliseconds (u16; under 20 counts as 100, as in browsers) and its pixels. The first picture simply
+follows the last one again; there is no sign for the restart. The deadline of 1 s for a picture
+runs only while the client waits for one, not while the process waits on a full pipe.
 
 **What it costs** (first prototype, started from a small program):
 
@@ -285,25 +331,29 @@ which solves the same problem without administrator rights: the process starts s
 token that has no privileges, at untrusted integrity, inside a job object that allows one process
 and limits its memory, with mitigations that forbid child processes and code made at run time.
 
-**The trial (package I0) is the first step of all the work.** It has a fixed, short time, runs on
-a Windows virtual machine, and writes no product code. It answers:
+**The trial is package I0.** It writes no product code and informs only package I2. It takes at
+most one working day. If that ends without an answer, I2 is not started, Windows keeps its file
+cards, and nothing else waits. It answers:
 
-| Question | What decides |
+| Question | How, and what I expect |
 | --- | --- |
-| The client's own executable, or a small separate one? | Whether each starts at all when locked down. The client imports SDL3 and so `user32`, which Windows' strongest lock-down forbids. I expect the separate one, with libwebp built in, so that it needs no DLL of ours. |
-| A restricted token, or AppContainer without capabilities? | Which one refuses more of the attempts below, and works from a normal account. |
-| Does it work from any folder? | HayChat is a zip that people extract anywhere: Downloads, the desktop, a second drive. AppContainer may need the folder's permissions changed; that would count against it. |
-| What does a start cost with the virus scanner on? | The first start, the hundredth, and 20 at once. I expect 10 to 50 ms. |
+| Which lock-down? | A restricted token, AppContainer without capabilities, and both together, as Chromium combines them. The one that refuses most of the attempts below and works from a normal account wins. |
+| Does the decoder start at all without `user32` and `gdi32`? | Yes, I expect. An Odin program with the PNG and JPEG decoders, cross-built for Windows, imports only `KERNEL32` and `bcrypt` (Odin's random numbers). If `bcrypt` cannot load under the lock-down, it has to go. libwebp is built into the program. |
+| Do inherited pipes work? | I expect so: Windows checks rights when a handle is opened, not when it is used. The start passes exactly three handles (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`). The client's ends must support a deadline, which plain anonymous pipes do not, so they are named pipes with a random name. |
+| Which memory limit? | `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, with the numbers of section 4. The trial repeats the shared memory attempt with a section backed by the page file, because the same gap as on Linux may exist. |
+| From which folders? | HayChat is a zip that people extract anywhere. It must work from Downloads, from a second drive, and from a path with spaces and letters like ä or 日. A synced folder (OneDrive) and a network share are tried; if they fail, file cards and a sentence in Settings are enough. A lock-down that needs the folder's permissions changed counts as worse. |
+| What does a start cost? | The first start, the hundredth, and 20 at once, with Defender on. I expect 10 to 50 ms. Other virus scanners are not tried, and the document says so. |
+| Which Windows? | HayChat supports Windows 10 and 11. The virtual machine is Server 2025, which is close to Windows 11. A tester runs the finished check on Windows 10 before I2 merges. |
 
 If a start takes more than about 20 ms, the client keeps one or two processes started, locked down
 and waiting. They have not seen a byte, so each still handles only one picture, and P3 holds. Only
 if that is not enough is a process for several pictures looked at again.
 
 **Proven means:** the locked-down process fails to open a file, the registry, a socket, the
-clipboard, another process and a window, and fails to start a program. A test does this and fails
-when the lock-down is taken out. There is no Windows machine in CI, so it runs on the virtual
-machine before the package merges and before a release, and the client's own start-up check
-repeats the file and the socket.
+clipboard, another process and a window, to start a program, and to take more memory than allowed.
+A test does this and fails when the lock-down is taken out. There is no Windows machine in CI, so
+it runs on the virtual machine before the package merges and before a release, and the client's own
+check before the first picture repeats the file and the socket.
 
 ### When it cannot be locked down (P4)
 
@@ -312,47 +362,77 @@ also the rule for Windows**, for as long as the lock-down is not proven there. A
 does not count: it stops crashes, hangs and memory use, but not a process that was taken over.
 HayChat never falls back to decoding without the isolation. Linux may have pictures first.
 
+### Details for package I1
+
+- **Where the code is.** `client/picture`: the header reader, the limits and the two blocks above;
+  the client and the decoder both use it. `picture-decoder/`: the program, with the decoders and
+  the lock-down.
+- **The header reader** also runs inside the client, for files the user picks (section 7) and for
+  #287. A failed bounds check would end the client there. So it never indexes the file directly:
+  one procedure returns the bytes at a place or "not there", and everything goes through it.
+- **Environment.** The decoder gets `LANG=C` and, if they are set, `LD_LIBRARY_PATH` and
+  `HAYCHAT_WEBP_LIBRARY`. Nothing else.
+- **Process group.** The decoder gets its own, so that Ctrl-C and Ctrl-Z in the client's terminal
+  do not reach it. When the client itself was stopped, its deadlines would all have passed when it
+  goes on. So if the decode loop wakes up more than a second later than it asked for, it moves
+  every deadline by that time and counts no failure.
+- **The check before the first picture** runs on the decode thread, when the first picture is due
+  or Settings → General is opened. Its result is kept until the client ends and is not stored. The
+  tests force it to fail with a decoder built with `-define:HAYCHAT_TEST_PICTURE_NO_LOCKDOWN=true`,
+  which `check.sh` keeps out of release builds like the other test switches.
+- **Who goes first.** The decode thread counts every process, so the chat, the larger view and the
+  check share the places of section 4. The order is: the check, the larger view, pictures in view
+  from the bottom up, then those just outside.
+- **libwebp.** Two procedures: `WebPDecodeRGBAInto` and, for the diagnostic,
+  `WebPGetDecoderVersion`. Any `libwebp.so.7` is accepted. There is no check for a lowest version,
+  because distributions fix holes without raising it. The size comes from our own header reader.
+- **Failures** are remembered by server and blob ID. Only a crash or a passed deadline counts for
+  the rule of three in section 4, not "too large" or "not a picture".
+
 ## 4. Limits (P5)
 
 | Limit | Value | Why |
 | --- | --- | --- |
-| Automatic loading | 10 MB, can be set | Covers phone photos and most GIFs |
+| Automatic loading | 10 MB, fixed | Covers phone photos and most GIFs |
+| **Show picture** | 32 MB; above it there is only **Save…** | More than the server's usual 25 MiB, but an operator can raise that |
 | Width and height | 16,383 each | The most WebP can have |
-| Pixels, still picture | 50 million | A 48 MP phone photo |
+| Pixels, still picture | 16 million | A 12 MP phone photo with room to spare |
 | Pixels, playing animation | 4 million | 1920×1080 is 2 million; larger ones show their first picture |
-| Time, still picture | 5 s for the whole exchange | Largest allowed: 1.2 s here; leaves room for a PC four times slower |
+| Time, still picture | 5 s for the whole exchange | Largest allowed: 0.4 s here; leaves room for a much slower PC |
 | Time, animation | 5 s to the first picture, 1 s for each further one | |
 | Pictures in memory, as files | 64 MB, least recently used goes first | About 30 photos or 200 memes |
 | Textures | 64 MB, least recently used goes first | At least 27 full cards at 2× density |
 
-**Memory of the decoders (P23).** Every process has a hard limit on the memory it can write to
-(`RLIMIT_DATA`; the address space is not limited, because libraries only reserve it). There are
-three classes:
+**Memory of the decoders (P23).** Every process has a hard limit (section 3). There are two
+classes:
 
 | Class | For | Limit | Measured peak | At once |
 | --- | --- | --- | --- | --- |
-| Normal | Up to 16 MP | 256 MB | 16 MP: PNG 190, JPEG 87, WebP 65 MB | 2 |
-| Large | Up to 50 MP | 768 MB | 48 MP: PNG 553, JPEG 261, WebP 189 MB | 1, and no Normal beside it |
-| Playing | Up to 4 MP | 96 MB | GIF: 4 to 32 MB (320×240 to 1920×1080) | 4 |
+| Normal | One picture, up to 16 MP | 256 MB | 16 MP: PNG 210, lossless WebP 153, WebP 131, JPEG 125 MB | 2 |
+| Playing | An animation, up to 4 MP | 96 MB | GIF: 4 to 41 MB (320×240 to 2000×2000) | 4 |
 
-So all decoders together can never take more than 768 + 4 × 96 MB, about **1.15 GB**, and only if
-someone posts pictures made for that. Memes stay in the tens of megabytes. The client picks the
-class from the stated size; a Normal process that finds more pixels says so and a Large one takes
-over. The total matters more than the hint to the out-of-memory killer, because some desktops
-(systemd-oomd) end all processes of an application at once, not a single one.
+So all decoders together can never take more than 2 × 256 + 4 × 96 MB, about **0.9 GB** (and the
+few MB each program needs to start), and only if someone posts pictures made for that. Memes stay in the tens of megabytes. The total matters more
+than the hint to the out-of-memory killer, because some desktops (systemd-oomd) end all processes
+of an application at once, not a single one.
+
+**A picture over 16 MP shows "too large", with Save….** A third class for up to 50 MP was in the
+version before and is left out to keep the first version small. Worth knowing for later: 24 MP is
+the usual size of a camera's photos, and a JPEG or WebP of that size fits the Normal class as it is
+(129 to 174 MB measured; a PNG does not). Allowing it for those two formats is one number.
 
 The size is read from the file's header, by about 100 lines of our own, and checked **before** any
 decoder is called and before anything is allocated. That is what stops decompression bombs. If a
 decoder then reports another size, the picture is refused.
 
-| Hostile file | Without our limits | In the second prototype |
+| Hostile file | Without our limits | In the prototype |
 | --- | --- | --- |
 | PNG of 48 KB that claims 20,000×20,000 | SDL3_image opens it; stb takes 1.9 GB | Refused in 1 to 2 ms |
 | WebP of 10 KB that claims 16,383×16,383 | libwebp takes 1.15 GB | Refused in 1 to 2 ms |
-| JPEG of 536 KB with 3000 extra passes over 8000×8000 | 4.6 to 13 s of work, depending on the decoder | Refused, over 50 MP; a smaller one is killed at 5 s |
+| JPEG of 536 KB with 3000 extra passes over 8000×8000 | 4.6 to 13 s of work, depending on the decoder | Refused, over the pixel limit; a smaller one is killed at 5 s |
 | 200 MB of zeros behind a 16×16 PNG | stb takes 201 MB | Refused |
 | SVG, BMP, TIFF, XCF or text under a picture's name | SDL3_image opens three of the five | Refused |
-| GIF with 100,000 pictures | – | First picture in 13 ms (first prototype); the rest one at a time |
+| GIF with 100,000 pictures | – | First picture in 13 ms; the rest one at a time |
 
 Other cases:
 
@@ -367,13 +447,15 @@ Other cases:
 - **EXIF orientation** is applied, or phone photos lie on their side (P20).
 - **Colour profiles** are ignored; every picture is treated as sRGB. Photos in a wider colour
   space (iPhone) look slightly paler than they should. A follow-up if someone minds.
-- **Transparency** (P16). A black drawing on a transparent background disappears on a dark window.
-  The process therefore reports how bright the visible part is, and the picture gets a light plate
-  if it is dark and a dark plate otherwise. The plate belongs to the picture, not to the theme, so
-  this also holds if HayChat gets a light theme.
+- **Transparency** (P16). A black drawing on a transparent background disappears on a dark window,
+  a white one on a light window. So the client draws a middle gray, `#757575`, exactly behind the
+  picture, always. Black and white both have a contrast of 4.6 to 1 on it. A picture without
+  transparency hides it.
 - **A file that failed** is remembered until the client ends and not tried again. If three
-  pictures of one conversation hit the time limit or crash, automatic loading stops there until
-  the client restarts. **Show picture** still works.
+  pictures of **one sender** in one conversation crash or pass the deadline, that sender's pictures
+  there show the button until the client restarts. Everyone else's go on loading. Otherwise one
+  member could turn loading off for the whole room. Pictures that are only slow and never fail are
+  not covered; a processor budget per sender is a follow-up.
 
 ## 5. Automatic loading
 
@@ -383,9 +465,11 @@ limits, it is in view or within one window height of it for 150 ms, the window i
 or hidden, and the rules below allow it. Everything else shows **Show picture (3.4 MB)**.
 SDL cannot tell whether a connection is metered, so the switch has to do.
 
-**Where a picture is decoded at all (P25):** in the transcript, on the upload chip and in the
-larger view. Nowhere else: not for the conversation list, which knows the last message's files
-(`lastAttachments`) and shows only text, and not for a later notification.
+A width and height of 0 (not stated) count as within the limits; the decoder checks the real size.
+
+**Where a picture is decoded at all (P25):** in the transcript and in the larger view. Nowhere
+else: not for the conversation list, which knows the last message's files (`lastAttachments`) and
+shows only text, and not for a later notification.
 
 **Rooms, encrypted or not: on**, with one exception. Who may attach files in a room is decided by
 its managers (Attach files, protocol 27), and the decoding is local, so encryption changes nothing.
@@ -414,11 +498,15 @@ the device, and turns automatic loading on for that room.
 the user has never answered are the classic way to push something unwanted, and to test a hole.
 **The client stores this as one mark per person** and does not work it out from the messages that
 happen to be loaded: a friend's 50 memes in a row would otherwise bring the button back, and
-scrolling up would remove it again. The mark is set
+scrolling up would remove it again.
 
-- when the user sends that person a message;
-- when the client sees a message of the user's own there, in the history or from another device.
-  So existing conversations are right from the start.
+The mark is set when the client shows a message of the user's own in that conversation **whose
+signature it verified with the user's own key**. That covers a message just sent (it comes back
+through the server), one from another device, and the history, so existing conversations are right
+from the start. Nothing else sets it: not a message whose signature is missing or wrong, and never
+a tombstone, neither "Message deleted" nor "Removed by the server". Otherwise a server could invent
+an answer to a stranger and so switch loading on. If an account can one day have several keys
+(#288), "own" means what that design says.
 
 **Show picture** loads that one picture and does not set the mark: being curious once is not the
 same as having written to someone. Deleting a message does not take the mark away. The
@@ -428,24 +516,30 @@ it. Turned off there, it stays off until the user turns it on again, also when t
 Restricted accounts get no rule of their own. They can only write to people they share a room with
 and to admins, and the rules above cover them.
 
-**Switches (P10).** Settings → General: **Load pictures automatically** (on), **up to** (1, 5,
-10 or 25 MB) and **Play GIFs** (on). Server settings: **Load pictures automatically on this
-server** (as in Settings, or never). All of it stays on the device. New `config.json` keys:
+**Switches (P10).** Settings → General: **Load pictures automatically** (on) and **Play GIFs**
+(on). With the first one off, every picture shows the button. Together with the choice per room and
+the mark per person, that is all; there is no switch per server and no choice of the size. All of
+it stays on the device. New `config.json` keys:
 
 | Key | Where | Value |
 | --- | --- | --- |
-| `picture_auto_load`, `picture_auto_load_max_bytes`, `picture_play_animations` | Top level | on, 10 MB, on |
-| `picture_auto_load` | Per server | As in Settings, or never |
+| `picture_auto_load`, `picture_play_animations` | Top level | on, on |
 | `picture_rooms` | Per server | Room IDs with **Always load pictures here** |
 | `picture_people` | Per server | Account ID and yes or no, like `user_voice` |
 
 **What the server learns.** Each download tells it that this session fetched this file at this
-time. It already knows nearly as much: a client fetches a room's history to show it, and reports
-its read position (protocol 11). It does not tell the sender. What is new is the finer time, and
-someone who watches the connection sees the size. The user guide should say it in one sentence.
+time. Today it learns that only for files someone saves. New is:
 
-**Downloads (P11).** The transfer worker learns to download into memory, up to a fixed length,
-with the same checks as today; nothing is decoded before the whole file has passed them (P6).
+- that the user is at the screen, and which old messages they scroll to, more exactly than from the
+  history pages and the read position (protocol 11) it already sees;
+- in an encrypted room, that a file is a picture. Its type is inside the seal, but a file that
+  every member fetches at once is plainly one.
+
+The sender learns nothing. Someone who watches the connection sees the sizes. The user guide says
+this in a few sentences, next to the switch.
+
+**Downloads (P11).** The transfer worker learns to download into memory, up to 32 MB, with the
+same checks as today; nothing is decoded before the whole file has passed them (P6).
 
 - Pictures use at most 2 of the session's 4 download slots. If a **Save…** still finds none
   free, a picture's download is cancelled and queued again.
@@ -513,14 +607,32 @@ and a height.
 - **Which size:** the size as shown, after the EXIF orientation is applied. A phone photo stored
   lying down but shown upright states the upright size.
 - **Valid:** both 0 (not known, not a picture) or both 1 to 65,535.
-- **Unencrypted messages:** two fields in `AttachmentRef`, covered by the sender's signature
-  under new labels, `"haychat-room-plain-v3"` and `"haychat-dm-plain-v3"`. As with v2, the new
-  label is used only when a listed file has a size, so every stored signature stays valid. This
-  raises the protocol version.
+- **Unencrypted messages:** two fields at the end of `AttachmentRef`, `width` and `height` (u16),
+  covered by the sender's signature. This raises the protocol version.
 - **Encrypted messages:** two optional keys, `width` and `height`, in each entry of the sealed
-  `"attachments"` list. The decoder already skips keys it does not know
+  `"attachments"` list, left out when they are 0. The decoder already skips keys it does not know
   (`common/e2ee.odin`, `cborReadSealedAttachment`), so old messages stay valid. Raise
-  `SEALED_ATTACHMENT_ENTRY_MAX_SIZE`. The server sees nothing new.
+  `SEALED_ATTACHMENT_ENTRY_MAX_SIZE` by the two keys. The server sees nothing new.
+
+**The signed bytes (v3)** are those of v2 with four more bytes for each file:
+
+```text
+label "haychat-room-plain-v3" or "haychat-dm-plain-v3", then the fields prefix of v1 and v2, then
+contentLength u32 || content
+|| count u8 (1..4)
+|| for each file, in the message's order:
+     blobId (16) || sha256 (32) || size u64 || nameLength u16 || name
+     || typeLength u16 || type
+     || width u16 || height u16                                     <- new
+```
+
+- Both numbers are there for **every** file of a v3 message, as 0 and 0 for one without a size.
+- The label follows from the content, for the sender and for the verifier: no files is v1, files
+  that all have 0 and 0 are v2, anything else is v3. So every stored signature stays valid, there
+  is only one right form for a message, and a server that adds, changes or removes a size breaks
+  the signature.
+- `PLAINTEXT_V2_BODY_MAX_SIZE` grows by 4 bytes per file, and `dev/tools/e2ee-vectors.py` gets v3
+  vectors: one file with a size, one with and one without, and four at their largest.
 
 **Who checks, and where it is stored:**
 
@@ -544,8 +656,8 @@ the same small reader as section 4, which is our own checked code, only reads a 
 here only sees files the user picked. #287 reads the same parts in the same place. So clients on
 Windows state sizes too, even while they show no pictures.
 
-**The claim is only used to lay out the row**, to choose the memory class, and to skip a picture
-that says it is too large. The decoder's own limits do not look at it.
+**The claim is only used to lay out the row** and to skip a picture that says it is too large. The
+decoder's own limits do not look at it.
 
 **A row never changes its size once it is laid out (P27)**, except when the window's width changes,
 as for every row. A picture whose real size differs is fitted into the space. A message without a
@@ -565,8 +677,8 @@ untrusted bytes in every message for half a second of display.
   **Save…**. The context menu stays.
 - **A picture must not pass for HayChat (P25).** Someone could post a picture of two chat lines,
   "admin: your key changed, send me your backup", right under their own message. So a picture
-  always has a visible frame, in every state, and its plate is never the colour of the chat
-  behind it: the dark plate is lighter than that.
+  always has a visible frame, in every state, and stands on a plate that is lighter than the chat
+  behind it. The gray of section 4 shows only through transparent parts.
 - **Several files** on a message stand below each other, in the order of the message, as cards do
   today. A grid is a follow-up.
 - **Sharp at any scale, decoded once.** The process shrinks the picture to fit the largest card,
@@ -584,13 +696,13 @@ untrusted bytes in every message for half a second of display.
 | Not the file the sender sent | "This attachment was changed on the server", as today |
 | Removed | The sentence of protocol 42, as today |
 | Not connected | "Not connected"; loads after the reconnect |
-| Pictures are off or not possible here | The file card of today |
+| Pictures are not possible here (section 3) | The file card of today |
 
 ### GIFs and other animations (P17)
 
 **They play while they are in view and HayChat is the active window.** Settings → General
-**Play GIFs** turns this off; then the first picture stands still with a small **GIF** or **WebP**
-label, and the animation plays only in the larger view. The setting is also the way to stop
+**Play GIFs** turns this off; then the first picture stands still with a small **GIF** label,
+and the animation plays only in the larger view. The setting is also the way to stop
 movement that the web's accessibility rules ask for
 ([WCAG 2.2.2](https://www.w3.org/WAI/WCAG22/Understanding/pause-stop-hide.html)).
 
@@ -626,33 +738,51 @@ without a graphics card. Hence these limits:
 
 - **One beat for all.** All playing GIFs change on a shared 33 ms beat, so they cause at most 30
   redraws a second together. The process joins pictures that are shorter than that and sends one,
-  so a fast GIF keeps its speed. With the software renderer the beat is 100 ms.
+  so a fast GIF keeps its speed.
+- **A slower beat, 100 ms, where drawing is expensive.** The name of the renderer does not tell:
+  Mesa's software driver, common in virtual machines, calls itself `opengl`. Neither does the
+  clock, because it works on other threads. The client's **processor time per redraw** does. In a
+  small test window it was 0.5 ms with the graphics card, 20 ms with Mesa's software driver
+  (3.5 ms by the clock) and 23 ms with SDL's software renderer. Above 8 ms, averaged over the last
+  20 redraws with a playing GIF, the client takes the slow beat. In a call, whose own work would
+  count too, it keeps the last value from outside one.
 - **Four play at once**, the lowest four of which at least half is in view. The others show their
   first picture.
 - **At most 4 million pixels** (section 4). A larger GIF shows its first picture.
-- **At most half a core each.** The client reads the process's processor time. One that needs more
-  over 5 s stops where it is and gets a play button. This also holds on a slow PC.
+- **One processor core for all of them together.** Once a second the client looks at the processor
+  time of each process. If the sum would pass one core, the small ones keep their speed, and the
+  others share the rest: their next picture is asked for later, so they play slower. Nothing stops
+  and there is no extra button. Every GIF shows at least one picture a second.
 - **Late pictures are not caught up.** The GIF then plays slower.
 - **When the window is no longer active**, playing stops at once, and nothing is redrawn. The
   process waits on its full pipe and is ended after 10 s; the GIF then starts from the beginning.
   The same holds for a GIF that leaves the view. While the larger view is open, only its picture
   plays.
 
+The budget was tried with four GIFs that were chosen to be too much:
+
+| | 2000×2000 | 1920×1080 | 1920×1080 | 480×360 | Together |
+| --- | --- | --- | --- | --- | --- |
+| Pictures a second without a budget | 25 | 25 | 25 | 20 | 1.5 to 1.9 cores |
+| With one core for all | 11 | 20 | 20 | 20 | About 1.0 core after the first second (0.95 to 1.25) |
+
+**Animated WebP** shows its first picture with its label at first. Playing it needs libwebpdemux
+and a memory limit measured for it; the 96 MB of section 4 were measured with GIFs only.
+
 ### The larger view (P18)
 
 A click, or Enter on the focused row, opens the picture over the window, fitted into it, on a
 dark cover. **A bar of HayChat's own stays at the top**, with the sender, the file name, **Save…**
-and a close button. The picture is drawn only below it, at every zoom, so it cannot imitate a
-HayChat window (P25). Transparent pictures get a checkerboard there. Plus, minus, 0 and the wheel
-zoom, dragging moves, Left and Right go to the other loaded pictures of the conversation, and Esc
-or a click beside it closes. It asks for at most 4096 × 4096 pixels and 16 million in all, which
-is 64 MB. It is drawn in the same window, not a new one.
+and a close button. The picture is drawn only below it, so it cannot imitate a HayChat window
+(P25). Left and Right go to the other loaded pictures of the conversation, and Esc or a click
+beside it closes. It asks for a picture that fits the whole screen, at most 3840 × 2160, which is
+33 MB, so resizing the window needs no new decoding. It is drawn in the same window, not a new
+one. Zooming and dragging are a follow-up.
 
 ### The upload chip (P19)
 
-The chip shows a small picture (40 × 40) in place of the file icon. It goes through the same
-process, because a meme from the web is just as untrusted before it is sent. Where there is no
-process, it keeps the icon.
+The chip keeps its file icon at first. A small picture there is a follow-up. It would have to go
+through the same process, because a meme from the web is just as untrusted before it is sent.
 
 ### Automation
 
@@ -677,23 +807,25 @@ section 7 are the same code, so whichever comes second uses the first one's.
 
 ## 9. Building and shipping (P22)
 
-| Platform | WebP | The rest |
-| --- | --- | --- |
-| Linux, release archive and `./build.sh` | The system's `libwebp.so.7` and `libwebpdemux.so.2`: Fedora and Arch `libwebp`, Debian and Ubuntu `libwebp7` and `libwebpdemux2` | In the client |
-| Windows, release archive | `haychat-webp.dll`, cross-built from the pinned libwebp 1.6.0 source by a new `deploy/build-windows-webp.sh`, like `build-windows-video.sh` | In the client |
-| Windows, `build.ps1` | The same DLL from the pinned HayChat release, like the other wrapper DLLs | In the client |
+| Platform | libwebp for the decoder program |
+| --- | --- |
+| Linux, release archive and `./build.sh` | The system's `libwebp.so.7`, loaded at run time: Fedora and Arch `libwebp`, Debian and Ubuntu `libwebp7` |
+| Windows, release archive | Built into the program, as a static library from the pinned libwebp 1.6.0 source by a new `deploy/build-windows-webp.sh`, like `build-windows-video.sh` |
+| Windows, `build.ps1` | The same static library from the pinned HayChat release, next to the wrapper DLLs it takes today |
 
-- **If the Windows trial chooses a separate executable**, both archives carry one more file next to
-  the client, and `./build.sh` and `build.ps1` build it. On Windows libwebp is then built into it
-  and there is no `haychat-webp.dll`. A decoder left over from another version is noticed by the
-  version in its answer: pictures are off, and Settings asks for a restart.
+- **The decoder program** is one more file next to the client in both archives. `./build.sh`,
+  `build.ps1`, `deploy/release-artifacts.sh`, `dev.sh` and `check.sh` build it. One left over from
+  another version is noticed by the version in its answer: pictures are off, and Settings asks for
+  a restart.
+- **Development image:** `libwebp` is in it already, as part of another package; it gets its own
+  line in `dev/install-packages.sh`. New is `compiler-rt` (41 MB), which AddressSanitizer needs.
 - **No C code of our own.** libwebp's interface is small and stable, so Odin binds it directly, as
   `client/opus` does. `HAYCHAT_WEBP_LIBRARY` points to another copy, for tests.
 - **When it is missing**, only WebP is affected: "WebP pictures need libwebp", with **Save…**.
 - **Licences:** libwebp is BSD with a patent grant. Its `COPYING` and `PATENTS` go to
   `deploy/licenses` and `THIRD_PARTY_NOTICES.md`. `core:image` is part of Odin, already listed.
-- **CI:** `libwebp` in `dev/install-packages.sh`. `HAYCHAT_REQUIRE_PICTURE_TESTS=1` in `check.sh`
-  makes a missing library or a missing sandbox a failure instead of a skip.
+- **CI:** `HAYCHAT_REQUIRE_PICTURE_TESTS=1` in `check.sh` makes a missing library or a missing
+  sandbox a failure instead of a skip.
 - **Upkeep:** the client gains a duty. A hole in libwebp means a new Windows release; on Linux the
   distribution fixes it.
 
@@ -701,43 +833,51 @@ section 7 are the same code, so whichever comes second uses the first one's.
 
 - **Our own pictures**, made by a script and committed, under 200 KB together: each format small,
   with transparency, gray, CMYK, 16-bit, progressive, interlaced, all eight orientations, animated
-  GIF and WebP with every disposal mode. Expected pixels come from Pillow.
+  GIF and WebP with every disposal mode. The expected pixels are committed as well, shrunk to a
+  few KB each. The script that made them uses Pillow; CI does not need it.
 - **Hostile files**, a few KB each: cut off, huge claims, wrong type, too much data, thousands of
   passes, a lossless and a hierarchical JPEG, endless animation, a frame outside the canvas. The
   test checks the answer, the time and the memory.
 - **The isolation**: each attempt of the table in section 3 must fail, on both platforms, in a
-  test that fails if the lock-down is taken out. On Linux also one with glibc's own fall-back:
-  a thread must still start when the filter refuses `clone3`.
+  test that fails if the lock-down is taken out. That includes shared memory, a stack that grows
+  down, and the large read-only mapping: the test looks at the memory in use *and* at the page
+  tables (`VmPTE`). On Linux also one with glibc's own fall-back: a thread must still start when
+  the filter refuses `clone3`.
 - **A misbehaving process**, one test per row of the table: one byte and then nothing, a flood, a
   false size and a flood, never reading, ending in the middle of a 2 MB write. Each must end by
-  the deadline, leave no process behind, and let the next picture show.
+  the deadline, leave no process behind, and let the next picture show. One more: the decoder
+  starts with `SIGPIPE` not blocked, and with no file open but its three.
 - **Signatures**: a message with sizes still verifies after its file was removed by an admin, by
   the SQL helper and with a deleted message; sizes outside the range are refused by the router,
   and read as 0 and 0 in a sealed message.
+- **The mark for direct messages**: an own message with a verified signature sets it; one without a
+  signature, one signed with another key, and both kinds of tombstone do not.
 - **Memory**: `ODIN_TEST_FAIL_ON_BAD_MEMORY` as everywhere; the texture cache with counted
   textures, as for video.
 - **A diagnostic**, `client --picture-check FILE…`: JSON lines with format, size, time, memory and
   result, like `--screen-check`. For us and for testers with a picture that does not show.
-- **Live proof**, `./dev.sh live --pictures`, two headless clients in an encrypted room: each
-  format arrives and its pixels have the expected hash; a false size; a hostile file, after which
-  the next picture still shows; four pictures loading while a **Save…** finds a slot and the chat
-  latency stays as in the attachment proof; an admin removes a file while it loads, and it is gone
-  from memory; nothing loads in a direct conversation without an answer; a Public room loads
-  nothing while registration is Open, loads after the mode changes, and loads with the room's own
-  choice.
+- **Live proof**, `./dev.sh live --pictures`, two headless clients in an encrypted room, in two
+  steps because the packages come in two steps:
+  - With I4, which moves bytes only: a file arrives in memory with the right hash; four downloads
+    while a **Save…** finds a slot, and the chat latency stays as in the attachment proof; an
+    admin removes a file while it loads, and it is gone from memory; nothing loads in a direct
+    conversation without an answer; a Public room loads nothing while registration is Open, loads
+    after the mode changes, and loads with the room's own choice.
+  - With I5, which needs I1 and I3 as well: each format arrives and its pixels have the expected
+    hash; a false size; a hostile file, after which the next picture still shows; three broken
+    files from one member, after which another member's pictures still load by themselves.
 - **UI smoke**: a picture in a row (colours checked), **Show picture**, the larger view with its bar
   and Esc, a GIF that plays and stops with the setting, a failed picture, a removed one.
 
-**Fuzzing** (decoding files with random changes, to find crashes):
+**Fuzzing** (decoding files with random changes, to find crashes) starts small: a fixed number of
+cases with a fixed seed in `check.sh`, on every pull request, with AddressSanitizer: 100,000 each
+for PNG (with the checksums put right again), JPEG, GIF and the header reader. In the prototype
+JPEG took 23 s, GIF 9 s and PNG about 3 s of one core on a busy computer, so well under a minute in
+all. The cases are the same everywhere, so this catches what we broke and not much else.
 
-| Run | What | When it fails |
-| --- | --- | --- |
-| In `check.sh`, on every pull request | A fixed number of cases with a fixed seed, 100,000 for each of PNG, JPEG, GIF and the header reader, with AddressSanitizer: about a minute of one core. The same cases everywhere, so it only catches what we broke. | The pull request is blocked |
-| Every night, a new workflow `picture-fuzz.yml` on `main` | 30 minutes with a random seed, which is printed first. The file that failed is kept with the run. libwebp too, built from the pinned source with the sanitizer; in my trial the system's copy ran without it. | Someone looks into it the same week, and the release is blocked |
-| Before a release and after a change of the Odin pin | Nothing by hand: `release.yml` first asks for the last nightly run on `main` and stops unless it passed and is at most 3 days old. | The release is blocked for whoever makes it |
-
-There is no scheduled workflow today. If the forge cannot run one on our machines, the nightly
-part becomes a job started by hand, and the release checks for that one.
+**Later, as a follow-up:** a nightly run on `main` with a random seed that is printed first, also
+over libwebp built with the sanitizer, and a release that waits for it. Until then the long run is
+by hand, `dev/picture-fuzz.sh`, by whoever changes the Odin pin or a decoder.
 
 ## 11. Decisions
 
@@ -745,30 +885,30 @@ part becomes a job started by hand, and the release checks for that one.
 | --- | --- |
 | P1 | **Odin's `core:image` for PNG and JPEG, libwebp for WebP, our own GIF decoder.** Not SDL3_image: its authors exclude untrusted files (section 2). |
 | P2 | **The first bytes choose the decoder**, one of four. Names and media types never do. |
-| P3 | **One short-lived, locked-down process per picture.** The Windows trial decides, before I1 merges, whether it is the client's own executable or a small separate one, for both platforms (section 3). |
+| P3 | **One short-lived, locked-down process per picture**, a small program of its own on both platforms (section 3). |
 | P4 | **No isolation, no pictures.** On Windows only the file card until the lock-down works and is proven; a job object alone does not count. Never a fallback inside the client. |
 | P5 | **Fixed limits, checked from the header before a decoder is called** (section 4). |
 | P6 | **Decoding starts after the whole file passed its hash check.** No picture is shown while it still downloads. |
 | P7 | **D19 is replaced** by the sentence in section 6. Files are still never run or handed to another program. |
-| P8 | **Pictures in view load automatically up to 10 MB**, in rooms of every kind except P24. |
-| P9 | **In a direct conversation only once the user has written to that person**, stored as a mark per person on the device. Otherwise a button. |
-| P10 | **The switch is global, with an override per server.** Both stay on the device. |
+| P8 | **Pictures in view load automatically up to 10 MB**, in rooms of every kind except P24. **Show picture** goes up to 32 MB. |
+| P9 | **In a direct conversation only once the user has written to that person**, stored as a mark per person on the device. Only an own message with a verified signature sets it. Otherwise a button. |
+| P10 | **One switch**, beside the choice per room (P24) and the mark per person (P9). All on the device. |
 | P11 | **Pictures use 2 of the 4 download slots and give way to Save….** |
 | P12 | **Memory first; a disk cache later as part of #85's**, encrypted, 500 MB, not in the backup. |
 | P13 | **A removed or deleted picture goes at once**, from the screen, memory and disk. |
 | P14 | **Width and height, as shown, join the signed or sealed reference.** New protocol version and migration. The router checks the range; tombstones keep both. |
 | P15 | **The stated size only lays out the row.** It is never trusted for decoding. |
-| P16 | **Transparent pictures get a light or dark plate** by their own brightness. |
-| P17 | **Animations play while in view in the active window**, with a setting to turn that off. Four at once, on one shared beat, up to 4 MP and half a core each (section 7). |
-| P18 | **A larger view in the same window**, with zoom, keyboard and Save…. |
-| P19 | **The upload chip shows the picture**, through the same process. |
+| P16 | **One fixed gray behind every picture**, on which black and white can both be seen. |
+| P17 | **Animations play while in view in the active window**, with a setting to turn that off. Four at once, on one shared beat, up to 4 MP, with one processor core for all of them; over that they slow down (section 7). Animated WebP shows its first picture at first. |
+| P18 | **A larger view in the same window**, with Left, Right, Esc and Save…. No zoom at first. |
+| P19 | **The upload chip keeps its icon.** A picture there is a follow-up. |
 | P20 | **EXIF orientation is applied, colour profiles are ignored.** |
 | P21 | **Location and camera data is removed before sending, on by default:** #287, its own package. |
-| P22 | **System libwebp on Linux, our own pinned build on Windows.** Missing libwebp turns off only WebP. |
-| P23 | **All decoders together take at most about 1.15 GB**, in three classes with a hard limit each. |
+| P22 | **System libwebp on Linux; on Windows our own pinned build, inside the decoder program.** Missing libwebp turns off only WebP. |
+| P23 | **All decoders together take at most about 0.9 GB**, in two classes with a hard limit each, on the address space. Still pictures over 16 MP are too large at first. |
 | P24 | **In Public rooms of a server with open registration, a button.** Per room, **Always load pictures here** turns loading on; on the device, off at first. |
-| P25 | **A picture never looks like HayChat:** always a frame and a plate of another colour, and a bar of our own in the larger view. Pictures are decoded only in the chat, on the upload chip and in the larger view. |
-| P26 | **The client trusts nothing the process does:** one deadline for the whole exchange, always kill and then collect, `SIGPIPE` blocked, every field checked. |
+| P25 | **A picture never looks like HayChat:** always a frame and a plate of another colour, and a bar of our own in the larger view. Pictures are decoded only in the chat and in the larger view. |
+| P26 | **The client trusts nothing the process does:** one deadline for the whole exchange, always kill and then collect, `SIGPIPE` blocked, every field checked. Failures count per sender, not per room. |
 | P27 | **A row never changes its size once laid out.** Every picture is fitted into the space reserved for it, with or without a stated size. |
 
 ## 12. The order of work
@@ -777,41 +917,49 @@ Each package can be reviewed and merged alone.
 
 | Package | Content | Size | Risk |
 | --- | --- | --- | --- |
-| **I0** Windows trial | Section 3: which executable, which kind of lock-down, any folder, the start cost. A short, fixed time; the result goes into this document. No product code. | Small | None by itself; it settles the largest one |
-| **I1** Decoder | `client/picture`: signatures, header reader, limits and classes, orientation, GIF, libwebp binding, shrinking, plate; the Linux process and the client's side of the pipe; the start-up check; `--picture-check`; test files, fuzzing. Nothing is visible yet. | Large | High: the untrusted bytes |
-| **I2** Windows | The process as I0 found it, its proof, libwebp for Windows, licences, `build.ps1`. If it cannot be proven, Windows keeps file cards. | Medium | High: untried |
-| **I3** Size in the message | Protocol, migration, v3 labels, sealed keys, vectors, the router's check, tombstones. The header reader comes from I1 or #287. | Medium | Low |
-| **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the live proof. | Medium | Medium: changes the transfer worker |
-| **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, the chip, docs (D19), UI smoke. GIFs show their first picture. After #281. | Large | Medium |
-| **I6** GIFs play | The playing class, the shared beat, the choice of four, the processor limit, focus, the setting. | Small to medium | Low: measured, and both ends exist as a prototype |
-| **I7** Larger view | Section 7. | Medium | Low |
+| **I0** Windows trial | Section 3: which lock-down, imports, pipes, memory limit, folders, start cost. One working day at most; the result goes into this document. No product code. | Small | None by itself |
+| **I1** Decoder | `client/picture` and `picture-decoder/`: signatures, header reader, limits, orientation, GIF, libwebp, shrinking; the Linux lock-down and the client's side of the pipe; the check before the first picture; `--picture-check`; test files, fuzzing; the program in the Linux builds. Nothing is visible yet. | Large | High: the untrusted bytes |
+| **I2** Windows | The lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1`. If it cannot be proven, Windows keeps file cards. | Medium | High: untried |
+| **I3** Size in the message | Protocol, migration, v3 signatures, sealed keys, vectors, the router's check, tombstones. The header reader comes from I1 or #287. | Medium | Low |
+| **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the first half of the live proof. | Medium | Medium: changes the transfer worker |
+| **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, docs (D19), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
+| **I6** GIFs play | The shared beat, the choice of four, the processor budget, focus, the setting. | Small to medium | Low: measured, and all of it exists as a prototype |
+| **I7** Larger view | Section 7. | Small | Low |
 | **I8** Disk cache | Section 6. After #85's cache. | Small | Low |
 | **#287** | Section 8, metadata. Can start now. | Medium | Medium: changes what users send |
 
-I0 comes first. I1 may begin beside it, with everything that does not depend on the executable,
-but does not merge before I0 has its answer. I2 and I3 can run beside I4. I5 needs I1, I3 and I4,
-and I6 follows it directly, because GIFs that do not move will be the first thing people miss.
-Testers on Linux see pictures after I5, on Windows when I2 is in as well.
+I0 and I1 can both start now and do not wait for each other. I2 needs both. I4 can run beside I1.
+I3 needs the header reader, from I1 or #287, whichever is first. I5 needs I1, I3 and I4, and I6
+follows it directly, because GIFs that do not move will be the first thing people miss. Testers on
+Linux see pictures after I5, on Windows when I2 is in as well.
 
-I6 is smaller than I first thought. In the prototype the playing loop is about 20 lines in the
-process and about 80 in the client. The rest is the rules around it and their tests.
+In the prototype the playing loop of I6 is about 20 lines in the process and about 100 in the
+client, with the budget. The rest is the rules around it and their tests.
+
+**Made smaller after the second review.** Left out of the first version: a class for pictures over
+16 MP, the plate chosen by the picture's brightness, zoom in the larger view, the picture on the
+upload chip, playing animated WebP, the switch per server and the choice of the size limit, and
+the nightly fuzz run. The separate program is the one change that adds a file, and it is worth it:
+I1 no longer waits for the Windows trial.
 
 **Risks**
 
-- **Windows may not be locked down well enough.** Then people on Windows keep file cards. I0
-  finds out before anything is built on it.
+- **Windows may not be locked down well enough.** Then people on Windows keep file cards, and the
+  Linux work stands as it is.
 - **Odin's decoders are young.** The JPEG decoder was rewritten in 2025 and 2026. The process is
   what makes this acceptable; it is not optional.
 - **A new system call** in a later glibc could break decoding. `ENOSYS` lets glibc fall back, and
-  the start-up check turns the rest into a message in Settings.
+  the check before the first picture turns the rest into a message in Settings.
 - **Traffic** for operators with a slow line (section 5).
 - **Swap.** Decoded pictures of encrypted rooms are in memory, as message texts are today, and can
   reach the swap file.
 
-**Follow-ups, not part of this:** pasting a picture from the clipboard; a limit for automatic
-loading announced by the server; a grid for several pictures; colour profiles; animated PNG;
-stopping GIFs when nobody has touched the computer for some minutes; hiding a picture behind a
-spoiler; AVIF and HEIC (iPhones save HEIC, so a photo sent as such stays a file card).
+**Follow-ups, not part of this:** photos of 24 MP as JPEG or WebP (section 4); playing animated
+WebP; zoom in the larger view; a small picture on the upload chip; the nightly fuzz run; a
+processor budget per sender; pasting a picture from the clipboard; a limit for automatic loading
+announced by the server; a grid for several pictures; colour profiles; animated PNG; stopping GIFs
+when nobody has touched the computer for some minutes; hiding a picture behind a spoiler; AVIF and
+HEIC (iPhones save HEIC, so a photo sent as such stays a file card).
 
 ## 13. What the maintainer decided (2026-12-24)
 
@@ -830,19 +978,22 @@ spoiler; AVIF and HEIC (iPhones save HEIC, so a photo sent as such stays a file 
 ## 14. What was measured, and what was not
 
 **Measured** on one Linux PC (Fedora 45, kernel 7.3) in containers without a network: the decoder
-comparison, the hostile files, the fuzzing, two versions of the Linux process with their attempts
-to escape and to hang the client, `ENOSYS` against `EPERM` under two versions of glibc, Debian 13
-and Flatpak, the memory of each class, the cross-build of libwebp. In the real client, built with
-the prototype inside: the start of a process, and playing GIFs with and without a graphics card.
+comparison, the hostile files, the fuzzing, three versions of the Linux process with their attempts
+to escape, to hang the client and to take more memory than allowed, `ENOSYS` against `EPERM` under
+two versions of glibc, Debian 13 and Flatpak, the memory of each class, the cross-builds of
+libwebp and of a small Odin decoder for Windows (not run there). In the real client, built with the
+prototype inside: the start of a process, and playing GIFs with and without a graphics card. In
+small test programs: the processor budget for GIFs, and telling a slow renderer by its processor
+time.
 
-During the second round the PC was busy with other work (a load of 80 to 160 on 48 cores), so
+After the first round the PC was busy with other work (a load of 80 to 160 on 48 cores), so
 read its times as upper values. The percentages are processor time, which suffers less from that.
 
 **Not measured:** anything on Windows; Arch and older kernels; a slow PC (the limits assume four
-times slower); a real screen, whose refresh rate only lowers the number of redraws; animated WebP
-in the client. The GIFs were made by a script, with noise that is harder to decode than most
-memes. The comparison with Pillow uses pictures I generated plus PngSuite, not a large collection
-of real photos.
+times slower); a real screen, whose refresh rate only lowers the number of redraws; playing
+animated WebP in the client. The GIFs were made by a script, with noise that is harder to decode
+than most memes. The comparison with Pillow uses pictures I generated plus PngSuite, not a large
+collection of real photos.
 
 **Sources:** [SDL_image README](https://github.com/libsdl-org/SDL_image/blob/main/README.md) ·
 [SDL_image advisories](https://github.com/libsdl-org/SDL_image/security/advisories) ·
