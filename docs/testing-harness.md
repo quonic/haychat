@@ -1858,9 +1858,9 @@ own profile through the confirmation, whose button does nothing before its box i
 `#general` must come back. Then a second window with an empty profile restores the same file from
 its first-run screen, through the same confirmation, signs in as alice and opens bob's old
 encrypted message. Neither window may print the passphrase.
-The two windows take 92 screenshots on the way (`01-…` to `84-…`, and eight more with a letter after
-the number, such as `06b-server-settings.bmp`). The script reads their names from the `screenshot`
-lines of the GUI scripts it generates, deletes any files with those names before the window
+The two windows take 93 screenshots on the way (`01-…` to `84-…`, `49-…` twice, and eight more with
+a letter after the number, such as `06b-server-settings.bmp`). The script reads their names from
+the `screenshot` lines of the GUI scripts it generates, deletes any files with those names before the window
 opens, and at the end prints every path and fails naming each one that was not written, so a
 new shot needs no count to update and leftovers from an earlier run never count. They stay in
 `HAYCHAT_UI_SCREENSHOT_DIR` when set and otherwise in a new temporary directory, which disappears with the container under `./dev.sh`; set

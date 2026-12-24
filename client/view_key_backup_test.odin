@@ -194,7 +194,8 @@ testKeyBackupConfirmationIsRead :: proc(t: ^testing.T) {
 
 	// At its end, where the buttons are: many clicks in one place, wherever that is.
 	KeysViewTest_scroll(&test, -100)
-	testing.expect(t, KeysViewTest_shows(&test, "chat.example.org (Home)"), "the address")
+	named := `chat.example.org, named "Home"`
+	testing.expect(t, KeysViewTest_shows(&test, named), "expected the address and the name")
 	box, boxShown := KeysViewTest_find(&test, "keys-accept")
 	confirm: ui.Rect
 	confirm, confirmShown = KeysViewTest_find(&test, "keys-confirm")
@@ -273,8 +274,8 @@ testKeyBackupConfirmationShowsAddresses :: proc(t: ^testing.T) {
 	for text in ([]string {
 			"Restore this backup?",
 			"HayChat will connect to:",
-			"•  chat.example.org (Home)",
-			`•  chat.exampl\xd0\xb5.org:4000 (Never joined)`,
+			`•  chat.example.org, named "Home"`,
+			`•  chat.exampl\xd0\xb5.org:4000, named "Never joined"`,
 			"Restore only a backup you made yourself.",
 		}) {
 		testing.expectf(t, KeysViewTest_shows(&test, text), "expected %q", text)

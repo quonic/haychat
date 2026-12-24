@@ -348,7 +348,8 @@ viewKeyBackupConfirmation :: proc(
 		address := keyBackupServerAddress(server)
 		line := fmt.tprintf("•  %s", address)
 		if len(server.name) > 0 && server.name != address {
-			line = fmt.tprintf("%s (%s)", line, server.name)
+			// Called a name: whoever made the backup chose it, and it may read like an address.
+			line = fmt.tprintf("%s, named \"%s\"", line, server.name)
 		}
 		serverSettingsWrapped(ctx, column, line, theme.fg)
 		_ = ui.cutTop(column, labelGap)
