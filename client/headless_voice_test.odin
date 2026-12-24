@@ -77,6 +77,9 @@ testHeadlessVoiceCommandsParseTheirArguments :: proc(t: ^testing.T) {
 	}
 }
 
+TEST_VOICE_SOURCE_USAGE ::
+	"voice-source tone:HZ[:AMP]|file:PATH|silence|none|device[:NAME]"
+
 @(test)
 testHeadlessVoiceCommandsRejectBadValues :: proc(t: ^testing.T) {
 	builder := strings.builder_make()
@@ -89,11 +92,12 @@ testHeadlessVoiceCommandsRejectBadValues :: proc(t: ^testing.T) {
 	} {
 		{"voice-join 0", "voice-join ROOM_ID"},
 		{"voice-join general", "voice-join ROOM_ID"},
-		{"voice-source tone:abc", "voice-source tone:HZ[:AMP]|file:PATH|silence|device[:NAME]"},
-		{"voice-source tone:440:2", "voice-source tone:HZ[:AMP]|file:PATH|silence|device[:NAME]"},
-		{"voice-source tone:0", "voice-source tone:HZ[:AMP]|file:PATH|silence|device[:NAME]"},
-		{"voice-source file:", "voice-source tone:HZ[:AMP]|file:PATH|silence|device[:NAME]"},
-		{"voice-source mic", "voice-source tone:HZ[:AMP]|file:PATH|silence|device[:NAME]"},
+		{"voice-source tone:abc", TEST_VOICE_SOURCE_USAGE},
+		{"voice-source tone:1:2", TEST_VOICE_SOURCE_USAGE},
+		{"voice-source tone:0", TEST_VOICE_SOURCE_USAGE},
+		{"voice-source none:x", TEST_VOICE_SOURCE_USAGE},
+		{"voice-source file:", TEST_VOICE_SOURCE_USAGE},
+		{"voice-source mic", TEST_VOICE_SOURCE_USAGE},
 		{"voice-sink file:", "voice-sink file:PATH|null|device[:NAME]"},
 		{"voice-sink null:x", "voice-sink file:PATH|null|device[:NAME]"},
 		{"voice-sink speakers", "voice-sink file:PATH|null|device[:NAME]"},
@@ -470,6 +474,38 @@ testHeadlessVoicePollReportsStatusChanges :: proc(t: ^testing.T) {
 		`"sendGeneration":-1,"microphone":"","microphoneError":"","microphoneFound":false,` +
 		`"muted":false}` + "\n",
 		"the unavailable status",
+	)
+	// #320: in voice without a microphone the client is muted to the others, and stays so.
+	delete(harness.state.voice.lastError)
+	harness.state.voice.lastError = ""
+	testHeadlessVoiceRun(&harness, &builder, "voice-source none")
+	harness.state.voice.microphone.silent = true
+	harness.state.voice.status = .Joining
+	headlessPollVoice(&harness)
+	joining := testHeadlessTakeOutput(&builder)
+	testing.expectf(
+		t,
+		strings.contains(joining, `"status":"joining"`) &&
+		strings.contains(joining, `"muted":true`),
+		"expected it joining as muted, got %s",
+		joining,
+	)
+	testExpectString(
+		t,
+		testHeadlessVoiceRun(&harness, &builder, "voice-mute off"),
+		`{"ok":false,"cmd":"voice-mute","error":"` + VOICE_UNMUTE_LISTEN_ONLY + `"}` + "\n",
+		"no unmute without a microphone",
+	)
+	// Out of voice it is the user's own mute, which the next join takes along.
+	harness.state.voice.status = .Idle
+	harness.state.voice.wantVoiceRoomID = 0
+	headlessPollVoice(&harness)
+	idle := testHeadlessTakeOutput(&builder)
+	testing.expectf(
+		t,
+		strings.contains(idle, `"status":"idle"`) && strings.contains(idle, `"muted":false`),
+		"expected the user's own mute, got %s",
+		idle,
 	)
 	testing.expect(t, HEADLESS_EVENT_NAMES[.VoiceSpeaking] == "voice_speaking", "event name")
 	kind, ok := headlessEventKindFromName("voice_status")

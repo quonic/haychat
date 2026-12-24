@@ -13,7 +13,7 @@ import "opus"
 import SDL "vendor:sdl3"
 
 voiceControlSendBridgeTestMutex: sync.Mutex
-VOICE_CONTROL_TEST_CAPACITY :: 64
+VOICE_CONTROL_TEST_CAPACITY :: 256
 voiceControlTestRequests: [VOICE_CONTROL_TEST_CAPACITY]VoiceControlRequest
 voiceControlTestCount: int
 voiceControlTestReturnValue: bool
@@ -2875,46 +2875,742 @@ testVoiceFollowsTheDefaultByName :: proc(t: ^testing.T) {
 	State_stopVoiceTest(&state)
 }
 
-// Whoever joins without a microphone is told why they cannot, as before; the automatic join
-// after a reconnect goes on without one, since the session had one.
-@(test)
-testVoiceJoinNeedsAMicrophone :: proc(t: ^testing.T) {
+// ── Voice without a microphone (#320) ─────────────────────────────
+
+// Whoever joins while there is no microphone hears the others and is shown as muted to them. They
+// cannot unmute until one is there, and whichever comes next is taken muted, their own too: they
+// have not been heard in this session.
+@(private = "file")
+testVoiceJoinsWithoutMicrophone :: proc(t: ^testing.T, serverID: int, settling: time.Duration) {
 	if !voiceTestOpusAvailable(t) {
 		return
 	}
-	state := testVoiceState(932)
+	state := testVoiceState(serverID)
+	defer State_deinit(&state)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
+	testVoiceControlUseStub()
+	FOUND :: "Microphone found: Mic. You are muted."
+
+	devices := testVoiceDevices(t)
+	devices.settling = settling
+	devices.outputs = {"Speakers"}
+	// One that the user spoke with in an earlier session is no exception.
+	devices.inputs = {"Mic"}
+	testVoiceJoinWithDevices(&state, serverID, &devices, "", "")
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+	State_leaveVoice(&state)
+
+	// There is none, one is refused, or the system still has the one that went as its default.
+	Without :: enum {
+		None,
+		Refused,
+		Pending,
+	}
+	for without in Without {
+		if without == .Pending && settling > 0 {
+			// There the default is the system's own.
+			continue
+		}
+		problem := "No default audio device available"
+		devices.inputs = {}
+		switch without {
+		case .None:
+		case .Refused:
+			devices.inputs = {"Mic"}
+			devices.refused = "Mic"
+			problem = "Refused by the test"
+		case .Pending:
+			// While Settings → Voice is open SDL keeps the default that went.
+			devices.audioHeld = true
+			devices.systemDefault = "Gone"
+			devices.inputs = {"Mic"}
+			problem = VOICE_MICROPHONE_PENDING_PROBLEM
+		}
+		testVoiceJoinWithDevices(&state, serverID, &devices, "", "")
+		view := buildVoiceBarView(&state)
+		if !testing.expectf(
+			t,
+			state.voice.status == .Joined &&
+			state.voice.engine != nil &&
+			strings.contains(view.note, problem) &&
+			strings.contains(view.note, "You hear the others") &&
+			view.muted &&
+			view.muteBlocker == VOICE_UNMUTE_NO_MICROPHONE,
+			"%v: expected to listen, got %v %q, %q, muted %v (%q)",
+			without,
+			state.voice.status,
+			state.voice.lastError,
+			view.note,
+			view.muted,
+			view.muteBlocker,
+		) {
+			return
+		}
+		last := testVoiceLastRequest()
+		testing.expectf(
+			t,
+			last.kind == .State && last.muted && !state.voice.muted,
+			"%v: expected the others told, and the user's own choice kept, got %v",
+			without,
+			last,
+		)
+
+		// Neither Unmute nor push-to-talk does anything.
+		requests := voiceControlTestCount
+		State_setVoiceMuted(&state, false)
+		VoiceEngine_setGateMode(state.voice.engine, .PushToTalk)
+		State_setVoicePushToTalk(&state, true)
+		snapshot := testVoiceWaitCaptured(state.voice.engine, 5)
+		State_setVoicePushToTalk(&state, false)
+		testing.expectf(
+			t,
+			snapshot.stats.framesCaptured >= 5 &&
+			snapshot.stats.framesSent == 0 &&
+			voiceControlTestCount == requests,
+			"%v: expected nothing sent, got %v",
+			without,
+			snapshot.stats,
+		)
+
+		// Not one frame of the next microphone goes out before Unmute.
+		devices.loud = true
+		devices.refused = ""
+		devices.audioHeld = false
+		if without == .None {
+			devices.inputs = {"Mic"}
+			testVoiceDevicesChanged(&state, &devices)
+		} else {
+			devices.systemDefault = "Mic"
+			// The focus comes back from the system's settings, or the system's default moves.
+			got := false
+			if without == .Refused {
+				got = State_voiceRetryMicrophone(&state)
+			} else {
+				got = testVoiceTickLater(&state)
+			}
+			testing.expectf(t, got, "%v: expected the microphone", without)
+		}
+		testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, FOUND)
+		testing.expectf(
+			t,
+			state.voice.muted &&
+			testVoiceLastRequest().muted &&
+			len(buildVoiceBarView(&state).muteBlocker) == 0,
+			"%v: expected the mute to be the user's to take back",
+			without,
+		)
+		if state.voice.engine != nil {
+			waiting := u64(VOICE_CAPTURE_MAX_BACKLOG_FRAMES)
+			heard := testVoiceWaitCaptured(state.voice.engine, waiting)
+			testing.expectf(
+				t,
+				heard.stats.framesCaptured >= waiting && heard.stats.framesSent == 0,
+				"%v: expected a loud microphone kept to itself, got %v",
+				without,
+				heard.stats,
+			)
+		}
+		State_setVoiceMuted(&state, false)
+		testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+		last = testVoiceLastRequest()
+		testing.expect(t, last.kind == .State && !last.muted, "expected the server told of Unmute")
+		devices.loud = false
+		State_leaveVoice(&state)
+	}
+
+	// The one chosen by name comes muted too, also after a reconnect in between, and one that the
+	// user only now picks in Settings.
+	Way :: enum {
+		Plugged,
+		Reconnected,
+		Picked,
+	}
+	for way in Way {
+		devices.inputs = {}
+		chosen := way == .Picked ? "" : "Studio"
+		testVoiceJoinWithDevices(&state, serverID, &devices, chosen, "")
+		switch way {
+		case .Plugged:
+			devices.inputs = {"Studio"}
+			testVoiceDevicesChanged(&state, &devices)
+		case .Reconnected:
+			testApplyDisconnected(&state, serverID)
+			view := buildVoiceBarView(&state)
+			testing.expect(
+				t,
+				view.kind == .Rejoining && view.muted && len(view.muteBlocker) > 0,
+				"expected the bar to say so while voice waits for the server",
+			)
+			devices.inputs = {"Studio"}
+			testApplyConnected(&state, serverID, TEST_VOICE_SELF_USER_ID)
+			last := testVoiceLastRequest()
+			testing.expect(t, last.kind == .Join && last.muted, "expected to re-join as muted")
+			testApplyVoiceParticipants(&state, serverID, 2, TEST_VOICE_SELF_USER_ID)
+		case .Picked:
+			// SDL's events may come later than the list.
+			devices.inputs = {"Studio"}
+			settings := State_voiceSettings(&state)
+			settings.inputDevice = "Studio"
+			State_applyVoiceSettings(&state, settings)
+		}
+		testVoiceExpectMicrophone(
+			t,
+			&state,
+			&devices,
+			"Studio",
+			true,
+			"Microphone found: Studio. You are muted.",
+		)
+		State_setVoiceMuted(&state, false)
+		testVoiceExpectMicrophone(t, &state, &devices, "Studio", false, "")
+		State_leaveVoice(&state)
+	}
+
+	// The next join with a microphone is a new session: no mute is left of the one without.
+	devices.inputs = {}
+	testVoiceJoinWithDevices(&state, serverID, &devices, "", "")
+	State_leaveVoice(&state)
+	devices.inputs = {"Mic"}
+	testing.expect(t, State_joinVoice(&state, serverID, 2), "expected the join sent")
+	last := testVoiceLastRequest()
+	view := buildVoiceBarView(&state)
+	testing.expect(
+		t,
+		last.kind == .Join && !last.muted && !view.muted && len(view.muteBlocker) == 0,
+		"expected to join unmuted",
+	)
+	testApplyVoiceParticipants(&state, serverID, 2, TEST_VOICE_SELF_USER_ID)
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+}
+
+@(test)
+testVoiceJoinsWithoutAMicrophone :: proc(t: ^testing.T) {
+	testVoiceJoinsWithoutMicrophone(t, 932, 0)
+}
+
+@(test)
+testVoiceJoinsWithoutAMicrophoneOnPipeWire :: proc(t: ^testing.T) {
+	testVoiceJoinsWithoutMicrophone(t, 951, TEST_VOICE_SETTLING)
+}
+
+// A session that loses its microphone is muted to the others for as long, and the user's own comes
+// back as it was (#319). Until then they can mute for when it is back, but not unmute.
+@(test)
+testVoiceWithoutItsMicrophoneIsMutedToOthers :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(952)
 	defer State_deinit(&state)
 	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
 
 	devices := testVoiceDevices(t)
-	devices.outputs = {"Speakers"}
-	testVoiceJoinWithDevices(&state, 932, &devices, "", "")
-	testing.expectf(
-		t,
-		state.voice.status == .Unavailable &&
-		strings.contains(state.voice.lastError, "Microphone not available"),
-		"expected the join to fail for want of a microphone, got %v %q",
-		state.voice.status,
-		state.voice.lastError,
-	)
-
 	devices.inputs = {"Mic"}
-	testVoiceJoinWithDevices(&state, 932, &devices, "", "")
-	testing.expect(t, state.voice.status == .Joined, "expected to join with a microphone")
-	testApplyDisconnected(&state, 932)
-	devices.inputs = {}
-	testApplyConnected(&state, 932, TEST_VOICE_SELF_USER_ID)
-	testApplyVoiceParticipants(&state, 932, 2, TEST_VOICE_SELF_USER_ID)
+	devices.outputs = {"Speakers"}
+	testVoiceJoinWithDevices(&state, 952, &devices, "", "")
+	testing.expect(t, testVoiceLastRequest().kind == .Join, "expected only the join sent")
+	for mute in ([]bool{false, true}) {
+		devices.inputs = {}
+		testVoiceDevicesChanged(&state, &devices)
+		last := testVoiceLastRequest()
+		view := buildVoiceBarView(&state)
+		testing.expectf(
+			t,
+			last.kind == .State && last.muted && !view.muted && len(view.muteBlocker) == 0,
+			"expected the others told and Mute left to the user, got %v, muted %v (%q)",
+			last,
+			view.muted,
+			view.muteBlocker,
+		)
+		if mute {
+			State_setVoiceMuted(&state, true)
+			State_setVoiceMuted(&state, false)
+			view = buildVoiceBarView(&state)
+			testing.expect(
+				t,
+				state.voice.muted && view.muted && view.muteBlocker == VOICE_UNMUTE_NO_MICROPHONE,
+				"expected the mute to stay until there is a microphone",
+			)
+		}
+		devices.inputs = {"Mic"}
+		testVoiceDevicesChanged(&state, &devices)
+		testVoiceExpectMicrophone(t, &state, &devices, "Mic", mute, "")
+		testing.expect(t, testVoiceLastRequest().muted == mute, "expected the server told")
+	}
+	State_setVoiceMuted(&state, false)
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+
+	State_leaveVoice(&state)
+
+	// While the system has yet to name another default the others see no change, neither of a
+	// session that goes on with the next one (a headset is pulled out, and the output that was
+	// chosen goes with it), nor of one that had none.
+	for none in ([]bool{false, true}) {
+		devices.audioHeld = false
+		devices.inputs = {"Mic", "Webcam"}
+		devices.outputs = {"Speakers", "Headset"}
+		testVoiceJoinWithDevices(&state, 952, &devices, "", "Headset")
+		testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+		devices.audioHeld = true
+		if none {
+			devices.inputs = {}
+			testVoiceDevicesChanged(&state, &devices)
+		}
+		requests := voiceControlTestCount
+		devices.inputs = {"Webcam"}
+		devices.outputs = {"Speakers"}
+		testVoiceDevicesChanged(&state, &devices)
+		testing.expectf(
+			t,
+			state.voice.engine != nil &&
+			state.voice.engine.microphonePending &&
+			ClientVoiceState_showsMuted(&state.voice) == none &&
+			voiceControlTestCount == requests,
+			"expected the others told nothing meanwhile (without one: %v), got %v",
+			none,
+			testVoiceLastRequest(),
+		)
+		testVoiceDefaultMoves(&devices, state.voice.engine, "Webcam")
+		testing.expect(t, testVoiceTickLater(&state), "expected the next default")
+		note := none ? TEST_VOICE_WEBCAM_FOUND : VOICE_DEVICE_FALLBACK_NOTE
+		testVoiceExpectMicrophone(t, &state, &devices, "Webcam", none, note)
+		testing.expect(
+			t,
+			ClientVoiceState_showsMuted(&state.voice) == none &&
+			state.voice.mutedTold == none,
+			"expected the others told only of a mute",
+		)
+		State_leaveVoice(&state)
+	}
+
+	// Or the next one cannot be opened: then the others are told.
+	State_setVoiceMuted(&state, false)
+	devices.audioHeld = false
+	devices.inputs = {"Mic", "Webcam"}
+	devices.outputs = {"Speakers", "Headset"}
+	devices.refused = "Webcam"
+	testVoiceJoinWithDevices(&state, 952, &devices, "", "Headset")
+	devices.audioHeld = true
+	devices.inputs = {"Webcam"}
+	devices.outputs = {"Speakers"}
+	testVoiceDevicesChanged(&state, &devices)
+	testing.expect(t, testVoiceLastRequest().kind == .Join, "expected nothing told yet")
+	devices.systemDefault = "Webcam"
+	_ = testVoiceTickLater(&state)
+	last := testVoiceLastRequest()
 	testing.expectf(
 		t,
-		state.voice.status == .Joined &&
-		state.voice.engine != nil &&
-		len(VoiceEngine_microphoneProblem(state.voice.engine)) > 0,
-		"expected the re-join to go on without a microphone, got %v %q",
-		state.voice.status,
-		state.voice.lastError,
+		last.kind == .State && last.muted && !state.voice.muted,
+		"expected the others told that there is none, got %v",
+		last,
 	)
+}
+
+// "No microphone (listen only)": no microphone is ever opened, whatever comes, goes or is clicked,
+// and nobody can be heard by it. Leaving it brings a microphone that is muted.
+@(private = "file")
+testVoiceListensOnly :: proc(t: ^testing.T, serverID: int, settling: time.Duration) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(serverID)
+	defer State_deinit(&state)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
+	testVoiceControlUseStub()
+
+	devices := testVoiceDevices(t)
+	devices.settling = settling
+	devices.loud = true
+	devices.inputs = {"Mic", "Webcam"}
+	devices.outputs = {"Speakers", "Headset"}
+	State_setVoiceEngineTemplate(
+		&state,
+		{source = {kind = .Device}, sink = {kind = .Device}, devices = &devices},
+	)
+	settings := State_voiceSettings(&state)
+	settings.listenOnly = true
+	settings.mode = .PushToTalk
+	State_applyVoiceSettings(&state, settings)
+	testing.expect(t, state.config.voice_listen_only == true, "expected the choice kept")
+
+	expectListening :: proc(
+		t: ^testing.T,
+		state: ^State,
+		devices: ^TestVoiceDevices,
+		loc := #caller_location,
+	) {
+		view := buildVoiceBarView(state)
+		settings := buildVoiceSettingsView(state)
+		testing.expectf(
+			t,
+			settings.meter == .None && settings.microphoneNote == "",
+			"expected Settings to leave it at the choice, got %v, %q",
+			settings.meter,
+			settings.microphoneNote,
+			loc = loc,
+		)
+		testing.expectf(
+			t,
+			devices.captureOpens == 0 &&
+			devices.defaultAsked == 0 &&
+			state.voice.status == .Joined &&
+			state.voice.engine != nil &&
+			state.voice.engine.captureStream == nil &&
+			VoiceEngine_microphoneProblem(state.voice.engine) == VOICE_LISTEN_ONLY_PROBLEM &&
+			view.note == VOICE_LISTEN_ONLY_NOTE &&
+			view.muted &&
+			view.muteBlocker == VOICE_UNMUTE_LISTEN_ONLY &&
+			!state.voice.muted &&
+			testVoiceLastRequest().muted,
+			"expected no microphone touched, got %d opened, %d asked for, %v, %q, muted %v (%q)",
+			devices.captureOpens,
+			devices.defaultAsked,
+			state.voice.status,
+			view.note,
+			view.muted,
+			view.muteBlocker,
+			loc = loc,
+		)
+	}
+
+	testing.expect(t, !State_startVoiceTest(&state), "expected no microphone test")
+	testing.expect(t, State_joinVoice(&state, serverID, 2), "expected the join sent")
+	last := testVoiceLastRequest()
+	testing.expect(t, last.kind == .Join && last.muted, "expected to join as muted")
+	testing.expect(t, !State_voicePushToTalkInUse(&state), "expected no key watched")
+	requests := voiceControlTestCount
+	testApplyVoiceParticipants(&state, serverID, 2, TEST_VOICE_SELF_USER_ID)
+	testing.expect(t, voiceControlTestCount == requests, "expected nothing more to tell")
+	expectListening(t, &state, &devices)
+
+	// Every other way to a microphone: the list, the loop, the focus, the buttons, the settings.
+	for inputs in ([][]string{{"Mic"}, {}, {"Webcam"}, {"Mic", "Webcam"}}) {
+		devices.inputs = inputs
+		testVoiceDevicesChanged(&state, &devices)
+		_ = testVoiceTickLater(&state)
+		_ = State_voiceRetryMicrophone(&state)
+		expectListening(t, &state, &devices)
+	}
+	State_setVoiceMuted(&state, false)
+	State_setVoicePushToTalk(&state, true)
+	settings.outputDevice = "Headset"
+	State_applyVoiceSettings(&state, settings)
+	testing.expect(t, devices.playbackName == "Headset", "expected the other output")
+	// The microphone's name is kept, and means nothing.
+	settings.inputDevice = "Mic"
+	State_applyVoiceSettings(&state, settings)
+	expectListening(t, &state, &devices)
+	if state.voice.engine != nil {
+		snapshot := testVoiceWaitCaptured(state.voice.engine, 5)
+		testing.expectf(
+			t,
+			snapshot.stats.framesCaptured >= 5 && snapshot.stats.framesSent == 0,
+			"expected nothing sent with push-to-talk held, got %v",
+			snapshot.stats,
+		)
+	}
+	State_setVoicePushToTalk(&state, false)
+	testApplyDisconnected(&state, serverID)
+	testApplyConnected(&state, serverID, TEST_VOICE_SELF_USER_ID)
+	testApplyVoiceParticipants(&state, serverID, 2, TEST_VOICE_SELF_USER_ID)
+	expectListening(t, &state, &devices)
+
+	// A microphone picked in Settings is taken muted, and Unmute works from then on. It is not
+	// named any more once the user wants none again.
+	settings.mode = .VoiceActivity
+	for listenOnly in ([]bool{false, true, false}) {
+		settings.listenOnly = listenOnly
+		State_applyVoiceSettings(&state, settings)
+		found := state.voice.microphone.found
+		testing.expectf(t, found == (listenOnly ? "" : "Mic"), "got %q found", found)
+	}
+	testVoiceExpectMicrophone(
+		t,
+		&state,
+		&devices,
+		"Mic",
+		true,
+		"Microphone found: Mic. You are muted.",
+	)
+	State_setVoiceMuted(&state, false)
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+	testing.expect(t, !testVoiceLastRequest().muted, "expected the server told")
+	// The harness's voice-source is for the next join: this session has its microphone.
+	state.voice.engineTemplate.source.kind = .None
+	testing.expect(t, State_voiceUnmuteBlocker(&state) == "", "expected the engine's source asked")
+	state.voice.engineTemplate.source.kind = .Device
+
+	// And back while it is in use: the microphone is closed, and the server knows.
+	opens := devices.captureOpens
+	settings.listenOnly = true
+	State_applyVoiceSettings(&state, settings)
+	last = testVoiceLastRequest()
+	testing.expect(
+		t,
+		devices.captureOpens == opens &&
+		state.voice.engine != nil &&
+		state.voice.engine.captureStream == nil &&
+		last.kind == .State &&
+		last.muted &&
+		buildVoiceBarView(&state).note == VOICE_LISTEN_ONLY_NOTE,
+		"expected the microphone given up",
+	)
+	State_leaveVoice(&state)
+	testing.expect(t, State_voiceUnmuteBlocker(&state) == "", "expected the user's mute left alone")
+	view := buildVoiceSettingsView(&state)
+	testing.expect(t, !view.testEnabled && view.meter == .None, "expected no test offered")
+	// The test that runs ends with the choice.
+	settings.listenOnly = false
+	State_applyVoiceSettings(&state, settings)
+	testing.expect(t, State_startVoiceTest(&state), "expected the test to start")
+	opens = devices.captureOpens
+	settings.listenOnly = true
+	State_applyVoiceSettings(&state, settings)
+	testing.expect(
+		t,
+		state.voicePanel.testEngine == nil && devices.captureOpens == opens,
+		"expected the test to end",
+	)
+}
+
+@(test)
+testVoiceListenOnlyOpensNoMicrophone :: proc(t: ^testing.T) {
+	testVoiceListensOnly(t, 953, 0)
+}
+
+@(test)
+testVoiceListenOnlyOpensNoMicrophoneOnPipeWire :: proc(t: ^testing.T) {
+	testVoiceListensOnly(t, 954, TEST_VOICE_SETTLING)
+}
+
+// The choice changes, or the connection goes, before the server has answered the join. Whoever
+// joined to listen only, or finds no microphone then, has still not been heard.
+@(test)
+testVoiceMicrophoneChangesWhileJoining :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(957)
+	defer State_deinit(&state)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
+	testVoiceControlUseStub()
+	FOUND :: "Microphone found: Mic. You are muted."
+
+	devices := testVoiceDevices(t)
+	devices.inputs = {"Mic"}
+	devices.outputs = {"Speakers"}
+	choose :: proc(state: ^State, listenOnly: bool) {
+		settings := State_voiceSettings(state)
+		settings.listenOnly = listenOnly
+		State_applyVoiceSettings(state, settings)
+	}
+	reconnect :: proc(state: ^State) {
+		testApplyDisconnected(state, 957)
+		testApplyConnected(state, 957, TEST_VOICE_SELF_USER_ID)
+	}
+	answer :: proc(state: ^State) {
+		testApplyVoiceParticipants(state, 957, 2, TEST_VOICE_SELF_USER_ID)
+	}
+	// The user has spoken with it before.
+	testVoiceJoinWithDevices(&state, 957, &devices, "", "")
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+	State_leaveVoice(&state)
+
+	// A microphone instead of none: in the join, in the re-join of one that was never answered, and
+	// in that of a session.
+	for way in 0 ..< 3 {
+		choose(&state, true)
+		testing.expect(t, State_joinVoice(&state, 957, 2), "expected the join sent")
+		if way == 2 {
+			answer(&state)
+		}
+		if way > 0 {
+			reconnect(&state)
+		}
+		last := testVoiceLastRequest()
+		testing.expect(t, last.kind == .Join && last.muted, "expected to join as muted")
+		choose(&state, false)
+		answer(&state)
+		testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, FOUND)
+		testing.expectf(
+			t,
+			state.voice.muted && state.voice.mutedTold && testVoiceLastRequest().muted,
+			"%d: expected the others told of no change, got %v",
+			way,
+			testVoiceLastRequest(),
+		)
+		State_voiceToggleMuted(&state)
+		testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+		State_leaveVoice(&state)
+	}
+
+	// None instead of a microphone.
+	for again in ([]bool{false, true}) {
+		testing.expect(t, State_joinVoice(&state, 957, 2), "expected the join sent")
+		if again {
+			reconnect(&state)
+		}
+		opens := devices.captureOpens
+		testing.expect(t, !testVoiceLastRequest().muted, "expected to join unmuted")
+		choose(&state, true)
+		answer(&state)
+		last := testVoiceLastRequest()
+		testing.expectf(
+			t,
+			devices.captureOpens == opens &&
+			last.kind == .State &&
+			last.muted &&
+			buildVoiceBarView(&state).note == VOICE_LISTEN_ONLY_NOTE,
+			"expected no microphone, and the others told, got %v",
+			last,
+		)
+		State_leaveVoice(&state)
+		choose(&state, false)
+	}
+
+	// The microphone goes with the connection, before the first answer.
+	testing.expect(t, State_joinVoice(&state, 957, 2), "expected the join sent")
+	devices.inputs = {}
+	reconnect(&state)
+	answer(&state)
+	view := buildVoiceBarView(&state)
+	testing.expect(
+		t,
+		view.muted && view.muteBlocker == VOICE_UNMUTE_NO_MICROPHONE && !state.voice.muted,
+		"expected to listen",
+	)
+	devices.inputs = {"Mic"}
+	testVoiceDevicesChanged(&state, &devices)
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, FOUND)
+}
+
+// The voice bar's button. Without a microphone Unmute tries once to get one, which comes muted.
+@(test)
+testVoiceUnmuteLooksForAMicrophone :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(958)
+	defer State_deinit(&state)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
+	testVoiceControlUseStub()
+
+	// Another program has it: it is in the list, and no event will tell that it is free.
+	devices := testVoiceDevices(t)
+	devices.inputs = {"Mic"}
+	devices.outputs = {"Speakers"}
+	devices.refused = "Mic"
+	testVoiceJoinWithDevices(&state, 958, &devices, "", "")
+	engine, opens, requests := state.voice.engine, devices.captureOpens, voiceControlTestCount
+	State_voiceToggleMuted(&state)
+	view := buildVoiceBarView(&state)
+	testing.expectf(
+		t,
+		devices.captureOpens == opens + 1 &&
+		state.voice.engine == engine &&
+		voiceControlTestCount == requests &&
+		!state.voice.muted &&
+		view.muted &&
+		view.muteBlocker == VOICE_UNMUTE_NO_MICROPHONE,
+		"expected one try and nothing else, got %d, muted %v, %v (%q)",
+		devices.captureOpens - opens,
+		state.voice.muted,
+		view.muted,
+		view.muteBlocker,
+	)
+	devices.refused = ""
+	State_voiceToggleMuted(&state)
+	testVoiceExpectMicrophone(
+		t,
+		&state,
+		&devices,
+		"Mic",
+		true,
+		"Microphone found: Mic. You are muted.",
+	)
+	opens = devices.captureOpens
+	for muted in ([]bool{false, true, false}) {
+		State_voiceToggleMuted(&state)
+		testVoiceExpectMicrophone(t, &state, &devices, "Mic", muted, "")
+		testing.expect(t, testVoiceLastRequest().muted == muted, "expected the server told")
+	}
+	testing.expect(t, devices.captureOpens == opens, "expected no try with a microphone")
+
+	// A session that loses it: the first click mutes, the next one looks, and it comes back muted.
+	devices.refused = "Mic"
+	devices.inputs = {}
+	testVoiceDevicesChanged(&state, &devices)
+	devices.inputs = {"Mic"}
+	testVoiceDevicesChanged(&state, &devices)
+	opens = devices.captureOpens
+	State_voiceToggleMuted(&state)
+	testing.expect(
+		t,
+		state.voice.muted && devices.captureOpens == opens,
+		"expected the first click to mute",
+	)
+	devices.refused = ""
+	State_voiceToggleMuted(&state)
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, "")
+	State_voiceToggleMuted(&state)
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+
+	settings := State_voiceSettings(&state)
+	settings.listenOnly = true
+	State_applyVoiceSettings(&state, settings)
+	opens, requests = devices.captureOpens, voiceControlTestCount
+	State_voiceToggleMuted(&state)
+	testing.expect(
+		t,
+		devices.captureOpens == opens &&
+		voiceControlTestCount == requests &&
+		!state.voice.muted &&
+		buildVoiceBarView(&state).muteBlocker == VOICE_UNMUTE_LISTEN_ONLY,
+		"expected nothing while the user listens only",
+	)
+}
+
+// What could not be sent is not told: it goes out with the next change or look.
+@(test)
+testVoiceMuteThatWasNotSentIsSentAgain :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(959)
+	defer State_deinit(&state)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
+	testVoiceControlUseStub()
+
+	devices := testVoiceDevices(t)
+	devices.inputs = {"Mic"}
+	devices.outputs = {"Speakers"}
+	testVoiceJoinWithDevices(&state, 959, &devices, "", "")
+	voiceControlTestReturnValue = false
+	devices.inputs = {}
+	testVoiceDevicesChanged(&state, &devices)
+	requests := voiceControlTestCount
+	last := testVoiceLastRequest()
+	testing.expect(
+		t,
+		last.kind == .State && last.muted && !state.voice.mutedTold,
+		"expected a try to tell the server",
+	)
+	voiceControlTestReturnValue = true
+	for _ in 0 ..< 2 {
+		_ = State_voiceRetryMicrophone(&state)
+		last = testVoiceLastRequest()
+		testing.expectf(
+			t,
+			voiceControlTestCount == requests + 1 &&
+			last.kind == .State &&
+			last.muted &&
+			state.voice.mutedTold,
+			"expected the server told once more, got %d, %v",
+			voiceControlTestCount - requests,
+			last,
+		)
+	}
 }
 
 // What Windows says when its privacy settings keep the microphone ("Access is denied.") helps

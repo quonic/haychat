@@ -625,26 +625,30 @@ the echo of what it plays when WebRTC audio processing is available (see
   participants under it, also for rooms you are not in. Each user is listed once; a dot ringed
   green means they are speaking (known for the room you are in), and "muted" or "deafened"
   follows the name.
-- **Voice bar** (bottom of the sidebar): "Voice connected: #room on Server" with your own
-  speaking dot, an input level meter, and **Mute**, **Deafen** and **Leave**; "Joining voice…"
-  and "Rejoining voice…" while on the way; the error ("Voice unavailable: libopus not found",
-  "Microphone not available: …", or the server's refusal) with **Dismiss** when voice failed.
-  When your only microphone goes away while you are in voice, you stay in the room and hear the
-  others; the bar says that they do not hear you. When it is back, it is used as before, muted or
-  not, and so is the one you chose in Settings → Voice. Any other microphone that you plug in
-  then is taken muted: the bar says "Microphone found: Webcam C920. You are muted." until you
-  press **Unmute**. If your own microphone comes back first, that note goes, but you stay muted
-  until you press **Unmute**. The same goes for another microphone after a reconnect, and for one
-  that you plug in in place of the only one, however quickly. **System default** follows your
-  system to another microphone without muting you when that one was connected already, for example
-  the laptop's own when you unplug a headset, or when you plug it in beside the one you have. On
-  Linux with PipeWire HayChat takes about half a second for any such change, and up to three
-  seconds while devices keep coming and going. If
-  you want to be heard with one microphone only, choose it by name in Settings → Voice: when it
-  goes, any other is taken muted. On Windows HayChat does nothing else while you move or resize
-  its window: a microphone that you plug in meanwhile is not heard until you let go. HayChat tells
-  microphones apart by their names, so two with the same name count as the same one. Joining needs
-  a microphone.
+- **Voice bar** (bottom of the sidebar): "Voice connected: #room on Server" with your own speaking
+  dot, an input level meter, and **Mute**, **Deafen** and **Leave**; "Joining voice…" and "Rejoining
+  voice…" while on the way; the error ("Voice unavailable: libopus not found", "Speakers not
+  available: …", or the server's refusal) with **Dismiss** when voice failed. You can join without a
+  microphone, to listen: the bar says why there is none, and on Windows where to allow it when
+  Windows keeps it from programs. The others see you as "muted", and you cannot unmute until there
+  is one. **Unmute** looks for one again, for example after you closed another program that was
+  using it. The first microphone that comes then, also the one you always use or chose in Settings →
+  Voice, is taken muted, and the bar names it until you press **Unmute**. When your only microphone
+  goes away while you are in voice, you stay in the room and hear the others; the bar says that they
+  do not hear you. When it is back, it is used as before, muted or not, and so is the one you chose
+  in Settings → Voice. Any other microphone that you plug in then is taken muted: the bar says
+  "Microphone found: Webcam C920. You are muted." until you press **Unmute**. If your own microphone
+  comes back first, that note goes, but you stay muted until you press **Unmute**. The same goes for
+  another microphone after a reconnect, and for one that you plug in in place of the only one,
+  however quickly. **System default** follows your system to another microphone without muting you
+  when that one was connected already, for example the laptop's own when you unplug a headset, or
+  when you plug it in beside the one you have. On Linux with PipeWire HayChat takes about half a
+  second for any such change, and up to three seconds while devices keep coming and going. If you
+  want to be heard with one microphone only, choose it by name in Settings → Voice: when it goes,
+  any other is taken muted. On Windows HayChat does nothing else while you move or resize its
+  window: a microphone that you plug in meanwhile is not heard until you let go. HayChat tells
+  microphones apart by their names, so two with the same name count as the same one. While you have
+  no microphone the others see you as "muted".
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before
@@ -685,6 +689,10 @@ unencrypted room is not: the server can hear it as it relays it.
   listed as "(not connected)", and the default takes its place meanwhile, a microphone muted).
   When the voice bar, which this screen covers, says something about your microphone ("Microphone
   found: …", "Microphone not available: …"), the same note is under **Input device**.
+- **No microphone (listen only)**, the last input device: HayChat opens no microphone at all, also
+  none that you plug in, and does not watch the push-to-talk key. In voice you hear the others,
+  they see you as "muted", and you cannot unmute. When you choose a microphone again while you are
+  in voice, it is taken muted until you press **Unmute**.
 - Voice activity or push-to-talk, and the push-to-talk key (click it, press a key; Esc cancels).
 - **Noise suppression** and **Echo cancellation** on or off (see below). While echo
   cancellation is unavailable or off, a note at the top of the section says to use headphones.
