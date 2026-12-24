@@ -38,7 +38,8 @@ set -euo pipefail
 #   8. dm:        (F2) A and B exchange an encrypted direct message, then A uploads the file to
 #                 the conversation: it is sealed (attachment_done encrypted, the stored blob is
 #                 not the file), B's direct_message lists it from inside the seal and B saves
-#                 the decrypted file by message.
+#                 the decrypted file by message. Then the same with a file of 4 MiB + 1 byte,
+#                 whose padding fills whole chunks: B's copy has the file's size, not more.
 #   9. encrypted: (F2) A, made an admin, creates an encrypted room and adds B; A sends the
 #                 file sealed with a message, B opens the message and saves the decrypted file.
 #   9a. photos:   (#287) A sends a photo to #general and one in the direct conversation: both
@@ -500,6 +501,22 @@ dm=$(expect_event b "\"event\":\"direct_message\".*\"attachments\":\[\{\"blobID\
 	fail "B did not open the files-only message: $dm"
 download b "@$a_id" "$(json_field "$dm" id)" 0 "$work_dir/b-secret.txt" >/dev/null
 same_file "$work_dir/b-secret.txt"
+# A sealed file is padded (Padmé). From 4 MiB on the padding can fill the last chunks alone, and
+# nothing of it may reach the saved file.
+padded_file="$work_dir/padded.bin"
+padded_size=$((4 * 1024 * 1024 + 1))
+head -c "$padded_size" /dev/urandom >"$padded_file"
+done_line=$(upload a "@$b_id" "$padded_file")
+padded_blob=$(json_field "$done_line" blobID)
+stored_size=$(json_field "$done_line" size)
+((stored_size > padded_size + 65536)) || fail "expected a chunk of padding: $done_line"
+bstart=$(lines b)
+expect_ok a "dm $b_id --attach $padded_blob"
+dm=$(expect_event b "\"event\":\"direct_message\".*\"attachments\":\[\{\"blobID\":\"$padded_blob\"" "$bstart")
+download b "@$a_id" "$(json_field "$dm" id)" 0 "$work_dir/b-padded.bin" >/dev/null
+cmp "$padded_file" "$work_dir/b-padded.bin" ||
+	fail "B's copy of the padded file differs: $(stat -c %s "$work_dir/b-padded.bin") bytes"
+rm -f -- "$work_dir/b-padded.bin"
 
 echo "==> [attachments] 9. an encrypted file in an encrypted room"
 make_admin "att-a-$run_tag"

@@ -14,8 +14,13 @@ push-to-talk, the profile's files, links, timings on this CPU. What it cannot:
 - A host with KVM and libvirt's system instance (`qemu:///system`), your user in the groups
   `libvirt` and `qemu`, the storage pool and the network that libvirt names `default`, and
   `virsh`, `xorriso`, `ssh`, `python3` and ImageMagick or ffmpeg. The script never uses `sudo`.
-- The Windows Server 2025 evaluation ISO from Microsoft. It installs "Standard (Desktop
-  Experience)", which runs 180 days.
+- The Windows Server 2025 evaluation ISO, English (United States), 64-bit, from Microsoft's
+  [evaluation centre](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025). It
+  installs "Standard (Desktop Experience)", which runs 180 days. Compare its SHA-256 with
+  Microsoft's before you use it, if the page shows one: on 2026-12-24 it did not. The ISO that the
+  checks in these documents ran on (8,152,356,864 bytes, made on 15 January 2026) has
+  `7b052573ba7894c9924e3e87ba732ccd354d18cb75a883efa9b900ea125bfd51`, which nobody at Microsoft
+  confirmed; a newer ISO has another one.
 - 10 GB of memory while the VM runs, and about 15 GB of disk in the pool for the installation with
   its snapshot (the disk may grow to 60 GB). The installation needs another 8 GB meanwhile, for its
   copy of the ISO.
@@ -42,14 +47,19 @@ secrets, after a question.
   (`HAYCHAT_VM_STATE`), readable only by you.
 - **Quiet:** no updates, telemetry at its lowest setting, no error reports, no cloud checks by
   Defender. Windows activates its evaluation licence once during the installation, which is its
-  only contact with Microsoft; after that the VM's firewall blocks everything but the libvirt
-  network.
+  only contact with Microsoft; after that the VM's firewall blocks the internet and the host's
+  other networks.
+- **What it still reaches:** all of libvirt's `default` network, 192.168.122.0/24, not only the
+  host (192.168.122.1): also every other VM on it. Those reach this VM too, on its SSH port, which
+  takes only the key, and on UDP port 40123, which `link` uses. The range is fixed in the firewall
+  rule (`haychat-vm-no-internet` in `dev/windows-vm/setup.ps1`): where the network `default` has
+  another one, change the rule before `create`.
 - **Other VMs are safe:** the script works only on a domain that carries its own metadata mark and
   whose name starts with `haychat-win`, and only on volumes with that name. The original ISO is
   never attached.
 
 `HAYCHAT_VM_NAME`, `HAYCHAT_VM_MEMORY_MB`, `HAYCHAT_VM_VCPUS` and `HAYCHAT_VM_DISK_GB` change the
-defaults; a second VM needs its own name and its own `HAYCHAT_VM_STATE`.
+defaults (the last three are whole numbers); a second VM needs its own name and its own `HAYCHAT_VM_STATE`.
 
 ### Sound
 

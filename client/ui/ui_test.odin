@@ -114,17 +114,31 @@ testTextEditInsertReplacesSelectionAndRespectsLimit :: proc(t: ^testing.T) {
 }
 
 @(test)
-testTextEditPasteWithoutTextKeepsTheSelection :: proc(t: ^testing.T) {
+testTextEditInsertingNothingKeepsTheSelection :: proc(t: ^testing.T) {
 	buf: [dynamic]u8
 	defer delete(buf)
 	append(&buf, "hello world")
 	st := TextEditState{caret = 11, anchor = 6}
 
-	testing.expect(t, !TextEdit_paste(&st, &buf, "", 0), "expected no change from no text")
-	testing.expectf(t, string(buf[:]) == "hello world", "expected no change, got %q", buf[:])
-	testing.expect(t, st.caret == 11 && st.anchor == 6, "expected the selection kept")
+	// Pasted without a text on the clipboard, and typed control characters.
+	for text in ([?]string{"", "\x01", "\x1b\x7f"}) {
+		for allowNewlines in ([?]bool{true, false}) {
+			testing.expectf(
+				t,
+				!TextEdit_insertCleaned(&st, &buf, text, allowNewlines, 0),
+				"expected no change from %q",
+				text,
+			)
+			testing.expectf(t, string(buf[:]) == "hello world", "expected no change, got %q", buf[:])
+			testing.expect(t, st.caret == 11 && st.anchor == 6, "expected the selection kept")
+		}
+	}
 
-	testing.expect(t, TextEdit_paste(&st, &buf, "you\r\nthere", 0), "expected a change")
+	testing.expect(
+		t,
+		TextEdit_insertCleaned(&st, &buf, "you\r\nthere", true, 0),
+		"expected a change",
+	)
 	testing.expectf(t, string(buf[:]) == "hello you\nthere", "got %q", buf[:])
 	free_all(context.temp_allocator)
 }
@@ -579,6 +593,9 @@ testPasswordInputWipesWhatItNoLongerHolds :: proc(t: ^testing.T) {
 	}
 	result = passwordFrame(&ctx, &buf, selectAll, cut)
 	testing.expect(t, !result.changed && len(buf) == 13, "expected Ctrl+X to leave the text")
+	// Nor does a line break alone, which is dropped, delete what is selected.
+	result = passwordFrame(&ctx, &buf, strings.clone("\r\n", context.temp_allocator))
+	testing.expect(t, !result.changed && len(buf) == 13, "expected nothing typed to change nothing")
 
 	// Ctrl+Backspace deletes to the start, not to a word's start, which would show the words.
 	end := KeyPress {

@@ -134,7 +134,7 @@ textFitted :: proc(ctx: ^Context, font: FontID, str: string, width: f32) -> stri
 	if room > 0 {
 		_ = ttf.MeasureString(
 			ctx.fonts[font],
-			raw_data(str),
+			ttfString(str),
 			c.size_t(len(str)),
 			c.int(room),
 			nil,

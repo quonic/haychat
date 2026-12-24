@@ -105,10 +105,11 @@ wait_for_state() {
 	done
 }
 
+# The VM's address, or nothing (virsh fails while the VM is off).
 vm_ip() {
 	# Read to its end: a reader that stops early would end virsh with SIGPIPE.
 	virsh domifaddr "$VM" --source lease 2>/dev/null \
-		| awk '/ipv4/ && !found { sub(/\/.*/, "", $4); print $4; found = 1 }'
+		| awk '/ipv4/ && !found { sub(/\/.*/, "", $4); print $4; found = 1 }' || true
 }
 
 require_ip() {
@@ -156,12 +157,16 @@ desktop_is_ready() {
 
 # ── Sound goes to a file ──────────────────────────────────────────
 
+# /var/tmp is everybody's: the name may be taken by somebody else's directory or a link.
+wav_dir_is_ours() {
+	[[ -d "$wav_dir" && ! -L "$wav_dir" && -O "$wav_dir" ]]
+}
+
 # The directory QEMU writes the WAV file into: ours, writable for the group qemu, and labelled
 # like a VM's own files. Made anew when /var/tmp was cleaned.
 prepare_wav_dir() {
 	if [[ -e "$wav_dir" || -L "$wav_dir" ]]; then
-		[[ -d "$wav_dir" && ! -L "$wav_dir" && -O "$wav_dir" ]] \
-			|| die "$wav_dir exists and is not our directory"
+		wav_dir_is_ours || die "$wav_dir exists and is not our directory"
 	else
 		mkdir -m 0770 -- "$wav_dir"
 	fi
@@ -178,8 +183,9 @@ prepare_wav_dir() {
 check_sound_is_contained() {
 	local line drivers driver
 	line=$(virsh domxml-to-native qemu-argv --domain "$VM")
+	# grep fails when it finds nothing, which is for the next line to report.
 	drivers=$(grep -o '"driver":"[a-z]*"[^}]*' <<<"$(grep -o -- "-audiodev '[^']*'" <<<"$line")" \
-		| sed 's/"driver":"\([a-z]*\)".*/\1/' | sort -u)
+		| sed 's/"driver":"\([a-z]*\)".*/\1/' | sort -u || true)
 	[[ -n "$drivers" ]] || die "no audio backend on the QEMU command line; not starting $VM"
 	for driver in $drivers; do
 		[[ "$driver" == none || "$driver" == wav ]] \
@@ -523,7 +529,11 @@ cmd_destroy() {
 	for volume in "$DISK_VOLUME" "$INSTALL_VOLUME" "$ANSWER_VOLUME"; do
 		delete_volume "$volume"
 	done
-	rm -rf -- "$wav_dir"
+	if wav_dir_is_ours; then
+		rm -rf -- "$wav_dir"
+	elif [[ -e "$wav_dir" || -L "$wav_dir" ]]; then
+		log_step "Leaving $wav_dir alone: it is not our directory"
+	fi
 	rm -f -- "$key" "$key.pub" "$state/admin-password" "$state/tester-password" \
 		"$state/known_hosts"
 	rmdir -- "$state" 2>/dev/null || true
@@ -534,6 +544,11 @@ main() {
 	local command=${1:-help}
 	[[ $# -gt 0 ]] && shift
 	[[ "$VM" =~ ^haychat-win[a-z0-9-]*$ ]] || die "the VM's name must start with haychat-win"
+	local setting
+	for setting in HAYCHAT_VM_MEMORY_MB="$MEMORY_MB" HAYCHAT_VM_VCPUS="$VCPUS" \
+		HAYCHAT_VM_DISK_GB="$DISK_GB"; do
+		[[ "${setting#*=}" =~ ^[0-9]+$ ]] || die "not a whole number: $setting"
+	done
 
 	case "$command" in
 		help | -h | --help) usage ;;

@@ -301,16 +301,18 @@ TextEdit_insert :: proc(
 	return true
 }
 
-// Inserts pasted text at the caret, replacing the selection. A clipboard without text (an
-// image, or nothing) changes nothing: it must not delete what is selected.
-TextEdit_paste :: proc(
+// Inserts typed or pasted text at the caret (sanitizeInsertText), replacing the selection. When
+// nothing of it is left (a clipboard with an image, a typed control character), nothing changes:
+// it must not delete what is selected.
+TextEdit_insertCleaned :: proc(
 	st: ^TextEditState,
 	buf: ^[dynamic]u8,
-	clipboardText: string,
+	text: string,
+	allowNewlines: bool,
 	maxBytes: int,
 ) -> bool {
-	pasted := sanitizeInsertText(clipboardText, true)
-	return len(pasted) > 0 && TextEdit_insert(st, buf, pasted, maxBytes)
+	cleaned := sanitizeInsertText(text, allowNewlines)
+	return len(cleaned) > 0 && TextEdit_insert(st, buf, cleaned, maxBytes)
 }
 
 // Prepares pasted or typed text for insertion: line endings become \n (or spaces when

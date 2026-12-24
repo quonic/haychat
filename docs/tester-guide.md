@@ -358,7 +358,9 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   without text, in a room and in a direct message, and save the other person's with **Save…**.
   Check that the saved file opens and is the same as the original, that a file over the
   server's limit is refused before it uploads, and that **Cancel** stops a save. Tell us which
-  system's save and open dialogs you used and whether they worked.
+  system's save and open dialogs you used and whether they worked. If you saved a file of more
+  than 4 MiB from an encrypted room or an encrypted direct message with an older version, save it
+  again: that copy may have extra zeros at its end.
 - **Editing and deleting:** edit your own messages from their menu and with Up in the empty
   message box, in a room and in a direct message; check that the others see the new text with
   **(edited)**, that resting on **(edited)** (or Ctrl+Up) lists every version with the right

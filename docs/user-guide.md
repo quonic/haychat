@@ -376,7 +376,9 @@ and you open it yourself.
   That line (or the reason a save failed) goes once you have seen it and moved on to another
   conversation; a failure stays until it was in view for ten seconds.
   HayChat writes to `NAME.part` next to the file and renames it only after checking every byte
-  against what the sender signed or sealed.
+  against what the sender signed or sealed. A file of more than 4 MiB that you saved from an
+  encrypted room or an encrypted direct message with an older version of HayChat may have extra
+  zeros at its end: save it again.
 - **When saving fails.** "This attachment was changed on the server" means the bytes the server
   sent are not the ones the sender sent; nothing is kept. "Attachment unavailable" means the
   server has no such file for you (it answered "Attachment not found"), also when the file is
