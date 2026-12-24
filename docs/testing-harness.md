@@ -660,7 +660,7 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video-load` | Asks for the server's video load as an admin (`ClientAdminVideoLoad`, protocol 37): `ok` at once, then `video_load`. A non-admin gets `protocol_error "Admin permission required"`. |
 | `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. In a plaintext room they claim to be sealed instead, so the server's relay drops them and tells this client (`video_drops`, reason `UnexpectedSeal`). |
 | `video-delay MS` | Hands on the video datagrams this client receives MS (0 to 2000) later, as if the round trip were that much longer; see [Video Loss Injection](#video-loss-injection). |
-| `video-loss FRACTION` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened; see [Video Loss Injection](#video-loss-injection). |
+| `video-loss FRACTION [even]` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened: each by chance, or with `even` exactly that share of the original fragments; see [Video Loss Injection](#video-loss-injection). |
 
 ### Video Events
 
@@ -737,6 +737,12 @@ splitmix64 seed (default 1); `video-loss FRACTION` changes it while the client r
 build refuses it). The drops are counted in `video-stats` as `network.dropped.FaultDropped`. The
 same share of the `VideoNack`s the client sends is lost too, and of the repairs like of
 everything else.
+
+Each datagram is lost by chance, so in some seconds much more is lost than the share says: at 5 %
+two receiver reports in a row can hold over 10 %, and the server then lowers the layer, as it
+should. A proof of what the server does at a given loss uses `video-loss FRACTION even`: of the
+original fragments exactly that share is lost, at 0.05 one of every 20 at a random place among
+them, while NACKs and repairs are still lost by chance.
 
 The round trip on one host is near zero, which makes repairs look better than they are.
 `HAYCHAT_TEST_VIDEO_DELAY_MS` (0 to 2000), or `video-delay MS` while the client runs, hands each

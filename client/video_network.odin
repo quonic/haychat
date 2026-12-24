@@ -159,7 +159,8 @@ ClientServerTransport_receiveVideoDatagram :: proc(
 	}
 	arrivedAtMS := videoMonotonicMS()
 	when HAYCHAT_TEST_FAULTS {
-		if videoFaultsDrop(&transport.videoFaults) {
+		original := fragment.flags & common.VIDEO_FRAGMENT_FLAG_RESENT == 0
+		if videoFaultsDrop(&transport.videoFaults, original) {
 			stats.receiveDropped[.FaultDropped] += 1
 			return
 		}
@@ -251,7 +252,7 @@ VideoSession_sendNack :: proc(session: ^VideoSession, nack: common.VideoNack) ->
 	stats := &transport.videoStats
 	when HAYCHAT_TEST_FAULTS {
 		// A lossy network loses what asks for repairs as often as what it asks for.
-		if videoFaultsDrop(&transport.videoFaults) {
+		if videoFaultsDrop(&transport.videoFaults, false) {
 			stats.datagramsSent += 1
 			stats.nacksSent += 1
 			return true
@@ -278,6 +279,13 @@ VideoSession_sendNack :: proc(session: ^VideoSession, nack: common.VideoNack) ->
 // HAYCHAT_TEST_VIDEO_LOSS=0.05 drops that share of the video datagrams the network worker
 // receives (after they opened), as a lossy network would; the harness's `video-loss FRACTION`
 // changes it at run time. HAYCHAT_TEST_VIDEO_SEED sets the generator's seed (default 1).
+//
+// Each datagram is lost by chance, so a few seconds of a stream may lose twice the share that was
+// asked for. `video-loss FRACTION even` spreads the loss of the original fragments instead: of 20
+// in a row at 0.05 exactly one, at a random place among them. A proof that says what the server
+// does at some loss needs that. Repairs and NACKs are lost by chance either way: a repair that
+// follows its loss in the same 20 would otherwise always arrive.
+//
 // HAYCHAT_TEST_VIDEO_DELAY_MS=100 (`video-delay MS`) hands each on that much later: to the relay
 // and the receiver the same as a round trip that much longer, since a repair is only ever asked
 // for after its original should have arrived. Without the define none of it is compiled and
@@ -285,13 +293,20 @@ VideoSession_sendNack :: proc(session: ^VideoSession, nack: common.VideoNack) ->
 VIDEO_FAULTS_DELAY_MAX_MS :: 2000
 
 when HAYCHAT_TEST_FAULTS {
+	VIDEO_FAULTS_MILLION :: 1_000_000
+
 	ClientVideoFaults :: struct {
 		initialized: bool,
 		// Parts per million, atomic.
 		lossPPM:     u64,
 		random:      u64,
-		// Under the worker lock.
+		// Under the worker lock, as all below.
 		delayMS:     i64,
+		// Even loss: every original fragment covers lossPPM of an interval of a million, and the
+		// one that covers the interval's random place is lost.
+		even:        bool,
+		covered:     u64,
+		place:       u64,
 	}
 
 	videoFaultsInit :: proc(faults: ^ClientVideoFaults) {
@@ -306,7 +321,7 @@ when HAYCHAT_TEST_FAULTS {
 		}
 		if text := os.get_env("HAYCHAT_TEST_VIDEO_LOSS", context.temp_allocator); len(text) > 0 {
 			if value, ok := strconv.parse_f64(text); ok && value >= 0 && value <= 1 {
-				sync.atomic_store(&faults.lossPPM, u64(value * 1_000_000))
+				sync.atomic_store(&faults.lossPPM, u64(value * VIDEO_FAULTS_MILLION))
 			} else {
 				fmt.eprintfln("video faults: ignoring HAYCHAT_TEST_VIDEO_LOSS=%q", text)
 			}
@@ -322,12 +337,19 @@ when HAYCHAT_TEST_FAULTS {
 		}
 	}
 
-	videoFaultsSetLoss :: proc(faults: ^ClientVideoFaults, fraction: f64) {
-		sync.atomic_store(&faults.lossPPM, u64(clamp(fraction, 0, 1) * 1_000_000))
+	// Needs the worker lock.
+	videoFaultsSetLoss :: proc(faults: ^ClientVideoFaults, fraction: f64, even: bool) {
+		sync.atomic_store(&faults.lossPPM, u64(clamp(fraction, 0, 1) * VIDEO_FAULTS_MILLION))
+		faults.even = even
+		if even {
+			faults.covered = 0
+			faults.place = videoFaultsRandomPPM(faults)
+		}
 	}
 
-	// Network worker, lock held.
-	videoFaultsDrop :: proc(faults: ^ClientVideoFaults) -> bool {
+	// Whether the next datagram is lost: an original fragment, or a repair or NACK. Network
+	// worker, lock held.
+	videoFaultsDrop :: proc(faults: ^ClientVideoFaults, original: bool) -> bool {
 		if !faults.initialized {
 			videoFaultsInit(faults)
 		}
@@ -335,13 +357,30 @@ when HAYCHAT_TEST_FAULTS {
 		if loss == 0 {
 			return false
 		}
-		// splitmix64, as voice_faults.odin.
+		if !faults.even || !original {
+			return videoFaultsRandomPPM(faults) < loss
+		}
+		start := faults.covered
+		end := start + loss
+		dropped := faults.place >= start && faults.place < end
+		if end >= VIDEO_FAULTS_MILLION {
+			// The rest of what it covers is the next interval's.
+			end -= VIDEO_FAULTS_MILLION
+			faults.place = videoFaultsRandomPPM(faults)
+			dropped ||= faults.place < end
+		}
+		faults.covered = end
+		return dropped
+	}
+
+	// 0 to 999,999: splitmix64, as voice_faults.odin.
+	videoFaultsRandomPPM :: proc(faults: ^ClientVideoFaults) -> u64 {
 		faults.random += 0x9E3779B97F4A7C15
 		z := faults.random
 		z = (z ~ (z >> 30)) * 0xBF58476D1CE4E5B9
 		z = (z ~ (z >> 27)) * 0x94D049BB133111EB
 		z = z ~ (z >> 31)
-		return z % 1_000_000 < loss
+		return z % VIDEO_FAULTS_MILLION
 	}
 } else {
 	ClientVideoFaults :: struct {}
