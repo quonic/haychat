@@ -775,8 +775,6 @@ click-id admin-role-permission 1 0 9
 # What the permission lets the role do, under its checkbox.
 scroll-until "Delete messages of people who rank below them, in the rooms they are in, and handle reports on them." 760 400 2 10000
 scroll-until "Create" 760 400 2 10000
-# Its text may be in view while the middle of the button is not: one turn more.
-scroll 760 400 2
 screenshot $screenshot_dir/39-role-form.bmp
 click-id admin-role-save 1 0
 # The form closes on the server's answer and the role takes its place; scrolling before then
