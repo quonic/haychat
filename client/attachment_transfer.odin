@@ -952,6 +952,8 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 		}
 		transfer.generation = generation
 	case .Download:
+		// Looked up before this one joins the list, which it would find.
+		active := clientTransferFind(worker, command.serverID, command.blobId, .Download, true)
 		transfer := new(ClientTransfer)
 		transfer^ = ClientTransfer {
 			id        = command.id,
@@ -965,8 +967,7 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			expect    = command.expect,
 		}
 		append(&worker.transfers, transfer)
-		if active := clientTransferFind(worker, command.serverID, command.blobId, .Download, true);
-		   active != nil && active != transfer {
+		if active != nil {
 			clientTransferFail(worker, transfer, "this blob is already downloading")
 			return
 		}

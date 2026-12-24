@@ -1323,6 +1323,38 @@ testTransferPartFileIsGoneAfterEveryEarlyEnd :: proc(t: ^testing.T) {
 	}
 }
 
+// A blob that is downloading is not asked for again: the server would refuse it by blob ID, which
+// also names the download that runs. The second one fails here and the first goes on.
+@(test)
+testTransferSecondDownloadOfABlobIsRefused :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(2 * CHUNK, 21)
+	defer delete(content)
+	path := transferTestPath(h, "first.bin")
+	otherPath := transferTestPath(h, "second.bin")
+	blobId := transferTestBlob(45)
+	id := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+	transferTestBeginDownload(h, blobId, u64(len(content)))
+	transferTestServeDownload(h, blobId, content[:CHUNK])
+	again := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, otherPath)
+	transferTestExpectError(h, again, "this blob is already downloading")
+	transferTestExpectQuiet(h)
+	transferTestServeDownload(h, blobId, content, offset = CHUNK)
+	done := transferTestWaitEvent(h, id, .Done)
+	ClientTransferEvent_deinit(&done)
+	assert(transferTestFileIs(path, content), "expected the first download saved")
+	transferTestExpectNoFile(otherPath)
+	// Once it has ended the blob can be saved again.
+	later := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, otherPath)
+	transferTestBeginDownload(h, blobId, u64(len(content)))
+	transferTestServeDownload(h, blobId, content)
+	done = transferTestWaitEvent(h, later, .Done)
+	ClientTransferEvent_deinit(&done)
+	assert(transferTestFileIs(otherPath, content), "expected the later download saved")
+}
+
 // Abandoning (an admin removed the file, so the server already ended its downloads) ends this
 // server's active downloads of the blob and nothing else, and tells the server nothing.
 @(test)
