@@ -100,8 +100,10 @@ DirectComposerView :: struct {
 	encrypted:     bool,
 	placeholder:   string,
 	// SettingUp: the note under the composer; Blocked, Confirm, Fallback: why encryption is not
-	// possible (the banner).
+	// possible (the banner), and whether that is a warning (not for a peer who only has to
+	// update, #260).
 	note:          string,
+	noteTone:      E2EEBannerTone,
 	// Blocked and Fallback: the "Send without encryption" switch and its state.
 	showSwitch:    bool,
 	switchOn:      bool,
@@ -199,6 +201,9 @@ buildDirectComposerView :: proc(
 	view.note = directBlockedText(info, peerLabel, allocator)
 	view.showSwitch = true
 	view.switchOn = fallbackOn
+	// Sending without encryption, or being about to, is a warning whatever the reason.
+	view.noteTone =
+		info.state == .Outdated && !confirmOpen && !fallbackOn ? .Notice : .Warning
 	switch {
 	case confirmOpen:
 		view.mode = .Confirm
@@ -220,14 +225,17 @@ buildDirectComposerView :: proc(
 	return
 }
 
-// Why encryption to the peer is not possible, for the banner (design 4.6's three cases, and a
-// key the server sent that did not verify).
+// Why encryption to the peer is not possible, for the banner (design 4.6's three cases, a key the
+// server sent that did not verify, and a peer who has not updated).
 directBlockedText :: proc(
 	info: E2EEPeerKeyInfo,
 	peerLabel: string,
 	allocator := context.temp_allocator,
 ) -> string {
 	reason := e2eeKeyStateText(info, peerLabel, allocator)
+	if info.state == .Outdated {
+		return fmt.aprintf("%s.", reason, allocator = allocator) // It says both already
+	}
 	return fmt.aprintf(
 		"%s, so messages to %s cannot be encrypted.",
 		reason,

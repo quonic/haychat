@@ -289,6 +289,14 @@ RoomChainRoom_dropSending :: proc(room: ^RoomChainRoom) {
 	room.distribution = .None
 }
 
+// Adds answer to the ones waiting for its requester's key, once: a requester may ask again
+// before the key is here.
+RoomChainRoom_addPendingAnswer :: proc(room: ^RoomChainRoom, answer: RoomChainAnswer) {
+	if !slice.contains(room.pendingAnswers[:], answer) {
+		append(&room.pendingAnswers, answer)
+	}
+}
+
 RoomChainRoom_clearInFlight :: proc(room: ^RoomChainRoom) {
 	for &entry in room.inFlight {
 		RoomChainQueued_deinit(&entry.item)
@@ -1949,7 +1957,7 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 			ids := [1]int{answer.requesterUserID}
 			State_e2eeRequestUserKeys(state, serverID, ids[:])
 			room = State_roomChainRoom(state, serverID, roomID)
-			append(&room.pendingAnswers, answer)
+			RoomChainRoom_addPendingAnswer(room, answer)
 			return
 		}
 		State_roomChainNote(state, note)
@@ -2053,7 +2061,9 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 	State_roomChainNote(state, note)
 }
 
-// Requests that waited for a requester's key (after keys arrived, or the log changed).
+// Requests that waited for a requester's key (after keys arrived, the log changed, or a new
+// session). A requester still Pending is fetched again unless that is under way: the fetch may
+// have died with the last session, and sign-in no longer fetches every pinned bundle (#259).
 @(private = "file")
 State_roomChainsAnswerPending :: proc(state: ^State, serverID, roomID: int) {
 	room := State_findRoomChains(state, serverID, roomID)
@@ -2067,7 +2077,8 @@ State_roomChainsAnswerPending :: proc(state: ^State, serverID, roomID: int) {
 		if State_e2eePeerKeyInfo(state, serverID, answer.requesterUserID).blockReason ==
 		   .Pending {
 			room = State_roomChainRoom(state, serverID, roomID)
-			append(&room.pendingAnswers, answer)
+			RoomChainRoom_addPendingAnswer(room, answer)
+			State_e2eeRequestUserKeys(state, serverID, {answer.requesterUserID})
 			continue
 		}
 		State_roomChainsAnswer(state, serverID, roomID, answer)

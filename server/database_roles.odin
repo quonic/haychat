@@ -209,8 +209,7 @@ DATABASE_SET_USER_ROLES_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok), " +
 	"target AS (SELECT u.id, u.nickname, u.nickname_locked, u.banned_at IS NOT NULL AS banned, " +
 	"u.restricted, COALESCE(encode(u.public_key, 'hex'), '') AS public_key_hex, " +
-	"(u.public_key IS NOT NULL AND " + DATABASE_HAS_ENCRYPTION_KEY_OPEN_SQL + "u.id" +
-	DATABASE_HAS_ENCRYPTION_KEY_CLOSE_SQL + ") AS has_key, " +
+	DATABASE_ENCRYPTION_KEY_STATUS_SQL + " AS key_status, " +
 	DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "u.id" + DATABASE_SERVER_PERMISSIONS_CLOSE_SQL +
 	" AS before FROM users u WHERE u.id = $2::bigint), " +
 	"wanted AS (SELECT DISTINCT unnest($3::bigint[]) AS role_id), " +
@@ -251,7 +250,7 @@ DATABASE_SET_USER_ROLES_SQL ::
 	"SELECT d.outcome, (EXISTS (SELECT 1 FROM removed) OR EXISTS (SELECT 1 FROM added))::text, " +
 	"t.id::text, t.nickname, t.nickname_locked::text, " +
 	"EXISTS (SELECT 1 FROM held WHERE builtin)::text, t.banned::text, " +
-	"COALESCE(t.public_key_hex, ''), COALESCE(t.has_key, false)::text, " +
+	"COALESCE(t.public_key_hex, ''), COALESCE(t.key_status, 0)::text, " +
 	"COALESCE((SELECT string_agg(role_id::text, ',' ORDER BY role_id) FROM roles_after), ''), " +
 	"t.before::text, (SELECT mask FROM after)::text, " + DATABASE_ROLE_ROOM_CHANGES_COLUMN_SQL +
 	", COALESCE(t.restricted, false)::text FROM decision d LEFT JOIN target t ON true"
@@ -526,7 +525,7 @@ databaseExecuteSetUserRoles :: proc(
 		nickname         = databaseGetText(result, 0, 3),
 		isAdmin          = databaseGetBool(result, 0, 5),
 		isBanned         = databaseGetBool(result, 0, 6),
-		hasEncryptionKey = databaseGetBool(result, 0, 8),
+		encryptionKey    = databaseGetEncryptionKeyStatus(result, 0, 8),
 		roleIds          = databaseParseIDList(roleIDs),
 		isRestricted     = databaseGetBool(result, 0, 13),
 	}

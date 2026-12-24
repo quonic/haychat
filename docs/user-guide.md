@@ -605,10 +605,10 @@ people you mean.
   other person that it trusts (pinned, not changed). You do nothing. The conversation's header
   says "🔒 End-to-end encrypted", and each encrypted message carries a 🔒. The server stores
   and forwards it without being able to read it; it still sees who wrote to whom and when.
-- **"Setting up encryption…".** The first time you write to someone the client fetches their
-  key. A message you send meanwhile, with or without files, waits ("Waiting to send: …") and
-  goes out, in order, as soon as the key is there. Messages that are still waiting when you
-  close HayChat are not sent.
+- **"Setting up encryption…".** The first time you write to someone after starting HayChat, the
+  client fetches their key. A message you send meanwhile, with or without files, waits ("Waiting
+  to send: …") and goes out, in order, as soon as the key is there. Messages that are still
+  waiting when you close HayChat are not sent.
 - **When encryption is not possible.** If the other person has not set up encryption yet (they
   have not signed in since their server was updated), their key changed, or the server stops
   providing a key it gave before, the composer is replaced by a banner saying why. Once a
@@ -616,12 +616,20 @@ people you mean.
 - **Contacts who have not updated.** After a server update that changes encryption (like the
   one that added quantum-resistant keys), you cannot send encrypted messages to someone until
   they sign in with the new version of HayChat: their key is the old kind, and HayChat never
-  falls back to it. Someone you never wrote to shows "<name> has not set up encryption yet";
-  someone you already had encrypted conversations with shows "The server is not providing
-  <name>'s key" and **key problem** on their row. Either way, ask them to update (with **Send
-  without encryption** if you have no other way to reach them); once they sign in, encryption
-  works again by itself and their verified state is kept. In an encrypted room, such a member
-  cannot read new messages until they update.
+  falls back to it. The conversation says "<name> needs to update HayChat before you can send
+  encrypted messages", whether or not you wrote to them before; it is not a warning, and nothing
+  is wrong with their key. Ask them to update (with **Send without encryption** if you have no
+  other way to reach them); once they sign in, encryption works again by itself and their
+  verified state is kept. In an encrypted room, such a member shows **Needs to update** in the
+  members list and cannot read new messages until they do.
+- **When it is a warning.** "The server is not providing <name>'s key", with **key problem** on
+  their row, is different: this person already used the new kind of key with you, and the server
+  has stopped handing it out. That should not happen by itself, so ask the server's operator.
+  Which of the two applies to someone whose new key you have never seen is the server's word, so
+  a dishonest server could ask you to have them update when they already did. It cannot read
+  anything that way: encrypted messages to them stay blocked. If they say they have updated,
+  treat it like the warning. **Verify encryption…** in their menu still shows their safety number
+  and whether you verified it.
 - **Send without encryption.** The banner has a **Send without encryption** switch, off by
   default, for when you must reach the person anyway (for example to ask them to update their
   client). The first time you turn it on in a conversation, HayChat asks you to confirm that the
