@@ -336,6 +336,7 @@ readers") has to say this when MD4 merges.
 | **Signing and sealing** | | |
 | D14 | Who signs messages, log entries, edits, key bundles | The device, in one common wrapper around today's bytes. The account key signs only lists. |
 | D41 | A message by a device that was removed since | Shown, with a warning on its row in every kind of conversation, unless this computer remembers it from before the removal (**M**) |
+| D42 | A room message and its chain | Have to be signed by the same device. The envelopes of a chain name it, also those that somebody else signs. |
 | D15 | Envelopes | One wrap per device (**M**). F0's envelope version 3 with its hash tree (FS D36). No further version. |
 | D16 | Direct messages | Sealed for every device of both sides, also the sender's own. Each device downloads only its part. |
 | D17 | Rooms | Each device has its own sender chain. The member log has a new entry, `SetDevices`, which starts a new epoch. |
@@ -636,7 +637,7 @@ Account Signature). The list does this for all at once. **A signature by the new
 list,** to prove that it has the key. It proves that in every handshake and every bundle. **The
 number of the list instead of its hash**: see the table in section 1.3.
 
-### 5.5 What a client does with a name it does not know (D7)
+### 5.5 What a client does with a name it does not know (D7, D41)
 
 A signed message names a list the client does not have. Then, for that account:
 
@@ -688,6 +689,9 @@ only its own signature without a `signer` counts. What a reader makes of a messa
   (D41, the user's decision of 2026-12-24). Only the server says when it was written, and a server
   can lie about it. The one exception is what this computer had verified before it heard of the
   removal and still remembers: that stays as it was.
+- In an encrypted room, from MD4 on, the member log is asked first. A message or edit whose device
+  was **not active in the verified log at the epoch that it names is not shown** (section 8.2). For
+  all others the rule above holds.
 
 The mark names the device and the day: "⚠ From a device that Alice removed on 3 March." One of two
 sentences follows, the same in every kind of conversation:
@@ -716,6 +720,13 @@ warning, although nothing is wrong with them:
 dated the message before the removal and nothing remembered it, so that people would not get used to
 warnings. But then the server chooses who is warned. With the stolen device's key it can write a
 message today and give it an earlier date, and nobody who reads it there would see a warning.
+*In an encrypted room* the epoch looks like a better witness than the date, because the log and not
+the server says who was there at that time. A rule was tried on paper: the mark only for those whose
+computer was in the log at the message's epoch, the menu's line for those who joined later. It fails
+for the same reason: the server also chooses where a message stands. It can put a new one with an
+old epoch and today's date at the bottom of the room, and everybody who joined since then would see
+it without a warning. The epoch only narrows what the thief can still sign: never something in an
+epoch after the log has shown the removal.
 
 What else follows for such messages:
 
@@ -723,9 +734,17 @@ What else follows for such messages:
   everything, and a mark on every old message would teach people to ignore marks. Such a message is
   shown without one, and a quiet line in its menu says "Signed with the account key that Alice used
   before 3 March". It gets the mark if it arrives live, or if the server itself does not date it
-  before the removal. This holds in every kind of conversation.
+  before the removal. This holds in every kind of conversation. In an encrypted room it needs an
+  epoch at which the log had the account key's own entry as active, like every other device's
+  message.
+- **What the message cache has is not judged by the log again.** After a damaged log was truncated
+  (#196), the same version numbers belong to other entries.
+- **A report** (#267) of such a message always names the device. Whoever handles it may not be in
+  the room and then has no log to ask, so there it stays with the device lists.
 - **For a device of the user's own** the mark says "a device that you removed" and "whether you
   wrote it".
+- **An edit** in an encrypted room names an epoch of its own, and goes by that one. **A delete**
+  names none, so the log says nothing about it.
 - **A delete signed by a removed device** counts as the server's word (F1's rule: hidden, and erased
   a week later), since it takes something away and nobody can say when it was signed. **In
   conversations that the cache does not keep** the server's date decides: a delete from before the
@@ -1003,8 +1022,8 @@ wrap, the wrap's position and the hashes from there to the root: 32 bytes for ea
 What this plan changes about it:
 
 - **The signature** is made by the device, in the wrapper of section 5.4. Whether an envelope is
-  signed that way is told by the payload's `deviceTag`. The bytes under the signature are different
-  in the two cases, so nobody can pass one off as the other.
+  signed that way is told by the payload's `signer` (section 5.4). The bytes under the signature are
+  different in the two cases, so nobody can pass one off as the other.
 - **One account may have several wraps.** F0's check "names a current key of that account" already
   allows it (FS D30).
 - **From MD3 on for direct messages and MD4 on for room and voice keys,** the server accepts new
@@ -1226,10 +1245,17 @@ seconds the room says: "This server has not recorded that Alice removed a device
 until it does." A server that wants to stop a room can do that anyway, by refusing messages. What is
 new is that a *mistake* in the server could do it. So the server repairs itself: before it appends
 any entry, and once at every start, it asks for each list it has whether it says something new in
-that log, and writes what is missing. A log that was truncated gets its `SetDevices` entries again
-in the same transaction (`ClientAdminTruncateRoomLog`; after `deploy/sql/truncate-room-log.sql` at
-the restart that the script asks for). A room with a damaged log refuses everything already today. A
-`[RoomLog]` line names the room.
+that log, and writes what is missing. **It also does so after a lost database connection** (#276),
+because the answer to the request that stored a list may have been lost with it. It then reads the
+device lists again, as at a start, ends the sessions of devices that they remove, and sends
+`ServerUserDevicesChanged`. Members who wait for an entry of the log hear of it at the same moment:
+every session gets fresh room lists then, and a client fetches a log whose version there is higher
+than its own. *What stays:* a manager who is not a member gets no such list, and hears of the entry
+only when the server refuses their next one for its version. That costs them a second try. A log
+that was truncated gets its `SetDevices` entries again in the same transaction
+(`ClientAdminTruncateRoomLog`; after `deploy/sql/truncate-room-log.sql` at the restart that the
+script asks for). A room with a damaged log refuses everything already today. A `[RoomLog]` line
+names the room.
 
 - Format 1 entries stay valid before the log's first format 2 entry. They are signed by the account
   key, which was the only device.
@@ -1245,7 +1271,7 @@ costs an honest server one round trip. **Waiting until the log shows the removal
 happens,** as this plan had it before: a thief alone could then stop a room for good on an honest
 server, by signing Alice's `Leave` before she removes the laptop.
 
-### 8.2 Chains, requests, forwards (D17)
+### 8.2 Chains, requests, forwards (D17, D42)
 
 | Today | With devices |
 | --- | --- |
@@ -1253,11 +1279,52 @@ server, by signing Alice's `Leave` before she removes the laptop.
 | A new chain starts with a new epoch, and by age and number of messages | Also at once when the client learns that any device of a member was removed (section 8.1). Several chains per epoch exist already. |
 | Envelopes wrap for each member | For each device of each member that is active in the log *and* not removed in any list the sender knows, and whose bundle names every removal the sender knows (section 10.5), in one envelope |
 | `ClientFetchRoomKeys` returns the account's wraps | The device's wraps (section 6.3, D38) |
-| `ClientRequestRoomKey` goes to the sender's sessions | To the sending device. If it is gone or offline, to the author's other devices, which have the chain too. |
+| `ClientRequestRoomKey` goes to the sender's sessions | To the sending device. If it is gone or offline, to the author's other devices, which have the chain too. They seal it again under their own signature, and the envelope still names the device whose chain it is. |
 | A request is answered for a member of that epoch | For a device in the log's set at that epoch, or, for the account's own devices and in Full history rooms, for any device active now. Never for one the client knows as removed. |
 | Forwards in Full history rooms (protocol 20): one wrap for one member, the first copy wins | For all devices of the new member; the first copy wins per device |
-| A bad copy is rejected (protocol 34) | Per device: one device's reject does not take the wrap from the others. If one wrap is for two devices because they have the same key (section 6.3), a reject is for both: the wrap opens for both or for neither. Whoever is asked then wraps again for that key. MD4 decides where the server notes it. |
+| A bad copy is rejected (protocol 34) | Per device: one device's reject does not take the wrap from the others. If one wrap is for two devices because they have the same key (section 6.3), a reject is for both: the wrap opens for both or for neither. Whoever is asked then wraps again for that key. The server needs no note about it: the wrap that names the key goes, and a key without a wrap does not have the chain. |
 | Unique `(sender, chain, index)` and `(sender, client message ID)` | Stay per account. Both are random per device, so two devices never collide, and a copy by another device is still caught. |
+
+**A message belongs to its device's chain** (D42). Whoever can read a chain can also compute its
+keys, so the key alone says nothing about who wrote: the signature does. Today a chain belongs to an
+account, and that is all there is to compare. With devices, a removed laptop could write on the
+desktop's chain, which nobody has a reason to drop. Therefore:
+
+- **Every envelope names the sending device.** Its key (32 bytes) is added to the signed additional
+  data of `"haychat-room-key-v2"` and `"haychat-room-key-forward-v2"` (section 18.2) and stands in
+  the payload. The signature of the envelope is not enough: another device of the author, or in a
+  Full history room any member, may have made it. Voice keys do not need this. Only the device that
+  speaks makes them, and nobody passes them on.
+- **The server checks it.** It keeps the sending device with each envelope. A chain that is new has
+  to be signed by the device that it names. An envelope for a chain that is stored has to name the
+  same one. And a message or edit is stored only if its device is the one of its chain: a sender
+  uses a chain only once the server has it, so there is always one to compare with. With an honest
+  server nobody ever sees a mismatch.
+- **The reader checks it too.** Once a message has opened with a chain's key and the devices agreed,
+  the chain belongs to that device for good. A later message on it by another device is refused like
+  one with a bad signature.
+- **An envelope that disagrees with the first message** is dropped and rejected, like one with a
+  wrong key (protocol 34, #78), and the message stays. One of the two lies: whoever signed the
+  envelope, or the device that signed the message. If the message were hidden instead, a dishonest
+  member who forwards a chain with a wrong name could make genuine messages disappear for good.
+  #78's bounds hold for both reasons together: for each chain and session at most 4 rejects, and 3
+  more requests, after 2, 8 and 30 seconds.
+- **What the reader sees meanwhile,** and after the last try: "Waiting for this message's key from
+  Alice", as for every key that is not there. After the last try the chain is asked for once more
+  whenever another member of a Full history room comes online, as today, and after the next start.
+  From the fifth bad copy on the client only drops them.
+
+**A message's device and the log.** The device has to be active in the log at the message's epoch,
+which is the state after the entry of that version. The server checks it against the current version
+when it stores the message, because it takes no other. A reader checks it for every epoch it reads,
+so it needs to know for each device at which version the log named it and at which it named its
+removal. The refusal works as for log entries (section 8.1): the client fetches the log and signs
+again, as long as the log has grown in between.
+
+*What the thief of a removed device can still do* together with a dishonest server: sign messages
+for epochs at which the log had the device as active. Whoever has heard of the removal sees them
+with the mark. Whoever has not sees them as Alice's, until anything signed by one of her devices
+reaches them.
 
 **The cost of a new chain** is the table in section 1.3. Most rooms are small. The extreme case is a
 full room of 100 members with 3 devices each: a member who starts to write uploads 346 KB, and the
@@ -1664,7 +1731,8 @@ package named there.
 > others: "⚠ From a device that Alice removed on 3 March. This computer cannot tell whether Alice
 > wrote it." Nothing is wrong with them. Whoever has the removed computer could write such a message
 > together with a dishonest server, and HayChat cannot tell the two apart. Computers that had
-> already shown an encrypted message leave it as it was.
+> already shown an encrypted message leave it as it was, until you use **Delete messages from this
+> device…** there.
 >
 > **Do you use HayChat on several computers already?** Start it once on each of them after the
 > update. [F4: A computer that you start for the first time months later cannot show the encrypted
@@ -1958,7 +2026,7 @@ MD6 should not be the end. MD3 and MD4 could change places.
 | MD1 | Vectors from `dev/tools/e2ee-vectors.py` for every layout of section 18. A changed byte at every position. Lists: order, duplicates, 64 and 65 entries, no active one, two equal tags, equal times. Merging in every order gives the same result. The random events of `dev/tools/device-model`, with their controls, against the real code. | – |
 | MD2 | An upgraded database. Every answer of section 6.1, the refusals byte for byte equal. The gate. Two different lists from two servers. A list with a removal at every limit of section 5.3. Sign-in numbers: crash, copy, restored database. The admin key, invites, approval, ban and kick with devices. | One client, all of today's proofs unchanged |
 | MD3 | A message signed by every kind of device: active, removed, unknown, on a list the reader lacks. Old signatures; count 0 with and without a list. `ServerSealRefused` for a missing device. Edits and deletes from another device. | A server built with the gate open: three devices of Alice and two of Bob, set up by the harness. Every one reads everything, and SQL checks the server's rows. |
-| MD4 | The log: every action in format 2, format 1 before it, `SetDevices` for a manager who is not a member, a damaged log and its repair, a missing `SetDevices` that the server adds at its start, a `Leave` or a lost manager role signed by the device that is then removed. Every rule of section 8.1, also with a server that holds things back. Requests, forwards and rejects per device. Voice: takeover by another device, removal during a call, 64 MB. An upload in parts, wraps in any order, cut off in the middle. | An encrypted room with two devices per member: device added, device removed, voice at the same time. A stolen device adds a reader, and Alice's other device undoes it. Two members with different logs. |
+| MD4 | A message and an envelope of every kind that name the wrong device, at the server and at the reader: a forward with a wrong name never hides a message, and the asking ends. A device before, at and after the epochs at which the log had it. A lost answer to a stored list. The log: every action in format 2, format 1 before it, `SetDevices` for a manager who is not a member, a damaged log and its repair, a missing `SetDevices` that the server adds at its start, a `Leave` or a lost manager role signed by the device that is then removed. Every rule of section 8.1, also with a server that holds things back. Requests, forwards and rejects per device. Voice: takeover by another device, removal during a call, 64 MB. An upload in parts, wraps in any order, cut off in the middle. | An encrypted room with two devices per member: device added, device removed, voice at the same time. A stolen device adds a reader, and Alice's other device undoes it. Two members with different logs. |
 | MD5 | Section 10.3, line by line. A server that always claims a copy: one new device, then only questions. A single device publishes its list. Removal of an unused device: every other one has a new key, "verified" stays, and the removed one's copy of the old key opens nothing new. A server that goes on showing the old bundle: a contact who has heard of the removal encrypts nothing for it. Locking and the account key's own entry change nothing there. A backup restored next to its computer, after the old computer is gone, and only its messages added to a computer that is a device already. | A copied profile directory: both sign in in turns until one becomes a device, and both go on reading. A backup carried to a third profile. A copy that starts only after its original has changed keys: it shows the gap, and the messages from a backup close it. |
 | MD6 | Locking with a crash after every step. A wrong passphrase. A changed one; a locked copy without the account key's signature, and an older one sent again. Removal while offline. A forged "you were removed" without a list. Own-device messages: never a replaced pin, marks taken back, a false log head, answers sent in advance. The server's help in rooms: before and after the named day, more than 90 days before the removal, for somebody else's entry. An answer changed to "May stay": the room is open again. | A device is removed while it writes, is offline, and is in a call. Its copied keys no longer open new messages, also when the server never writes `SetDevices`. |
 
@@ -2185,12 +2253,14 @@ Room log entry, format 2, at most 7,537 bytes
   and new ones go to the end.
 - **For MD4:** `UnknownDevice` and `RemovedDevice` of an entry come before its signature is checked.
   Anybody can cause them, so nothing may follow from them but the refusal.
-- **Key envelopes** name the log's content (D35). `logHash` (32), the hash of the entry at their
-  epoch, is added at the end of the additional data, under new labels: `"haychat-room-key-v2"` (91 →
-  123 bytes), `"haychat-room-key-forward-v2"` (115 → 147) and `"haychat-voice-key-v2"` (104 → 136).
-  The payload carries it too, next to the envelope. The reader checks the signature with the hash
-  that was sent, and only then compares that hash with its own log. Otherwise it could not tell a
-  different log from a damaged envelope.
+- **Key envelopes** name the log's content (D35) and, for a chain, the sending device (D42). At the
+  end of today's additional data come `logHash` (32), the hash of the entry at their epoch, and
+  then, in the first two, the sending device's key (32), under new labels: `"haychat-room-key-v2"`
+  (91 → 155 bytes), `"haychat-room-key-forward-v2"` (115 → 179) and `"haychat-voice-key-v2"` (104 →
+  136). MD1 built them without the device's key; nothing uses these labels before MD4, so it changes
+  them and their vectors. The payload carries both too, next to the envelope. The reader checks the
+  signature with the hash that was sent, and only then compares that hash with its own log.
+  Otherwise it could not tell a different log from a damaged envelope.
 
 ### 18.3 The envelope
 
