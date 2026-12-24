@@ -22,6 +22,9 @@ VoiceDevices :: struct {
 	// The name of the microphone behind an open capture stream, "" when it is not known. The
 	// system may move its default to another one at any time. Borrowed, for this frame.
 	capturing:    proc(devices: ^VoiceDevices, stream: ^SDL.AudioStream) -> string,
+	// The name of the system's default microphone, "" when it is not known. SDL keeps one that
+	// went until the system names another, also after the list has that other one. Borrowed.
+	defaultInput: proc(devices: ^VoiceDevices) -> string,
 }
 
 // What an engine without config.devices uses.
@@ -30,6 +33,7 @@ voiceSDLDevices := VoiceDevices {
 	openCapture  = voiceSDLOpenCapture,
 	openPlayback = voiceSDLOpenPlayback,
 	capturing    = voiceSDLCapturing,
+	defaultInput = voiceSDLDefaultInput,
 }
 
 @(private = "file")
@@ -137,6 +141,14 @@ voiceSDLCapturing :: proc(_: ^VoiceDevices, stream: ^SDL.AudioStream) -> string 
 	return device == 0 ? "" : string(SDL.GetAudioDeviceName(device))
 }
 
+@(private = "file")
+voiceSDLDefaultInput :: proc(_: ^VoiceDevices) -> string {
+	return string(SDL.GetAudioDeviceName(SDL.AUDIO_DEVICE_DEFAULT_RECORDING))
+}
+
+// SDL's words for a system without a microphone.
+VOICE_NO_MICROPHONE_PROBLEM :: "No default audio device available"
+
 // Why there is no microphone, for the voice bar, temp-allocated. problem is SDL's error; refused
 // says that Windows' privacy settings keep the microphone from programs, which SDL's words
 // ("Access is denied.") do not.
@@ -161,6 +173,12 @@ voiceDeviceNamesHash :: proc(names: []string) -> u64 {
 	return seed
 }
 
+// The same of the system's default microphone. devices nil is SDL's.
+voiceDefaultInputHash :: proc(devices: ^VoiceDevices) -> u64 {
+	devices := devices == nil ? &voiceSDLDevices : devices
+	return voiceDeviceNamesHash({devices->defaultInput()})
+}
+
 // How a source or sink with a device name stands.
 VoiceDeviceUse :: struct {
 	named:    bool, // a device source or sink with a device name
@@ -176,13 +194,14 @@ voiceDeviceNeedsReopen :: proc(use: VoiceDeviceUse) -> bool {
 	return use.named && use.present == use.fellBack
 }
 
-// Whether engine should reopen now that the devices changed.
-voiceEngineNeedsReopen :: proc(engine: ^VoiceEngine) -> bool {
+// Whether engine should reopen now that the devices changed. microphoneGone says that there is no
+// microphone at all.
+voiceEngineNeedsReopen :: proc(engine: ^VoiceEngine) -> (needsReopen, microphoneGone: bool) {
 	devices := engine.config.devices
 	// The engine holds the audio subsystem while it uses a device; without it there is no
 	// list to compare with, and nothing to reopen.
 	if devices == nil && .AUDIO not_in SDL.WasInit({.AUDIO}) {
-		return false
+		return
 	}
 	inputs, outputs: [dynamic]string
 	defer {
@@ -191,6 +210,8 @@ voiceEngineNeedsReopen :: proc(engine: ^VoiceEngine) -> bool {
 		delete(inputs)
 		delete(outputs)
 	}
+	// The default first: a move after this is another one than was seen here.
+	defaultSeen := voiceDefaultInputHash(devices)
 	voiceListDeviceNames(devices, &inputs, true)
 	voiceListDeviceNames(devices, &outputs, false)
 	source := engine.config.source
@@ -207,17 +228,20 @@ voiceEngineNeedsReopen :: proc(engine: ^VoiceEngine) -> bool {
 	}
 	inputNeedsReopen := voiceDeviceNeedsReopen(input)
 	seen := voiceDeviceNamesHash(inputs[:])
-	listChanged := seen != engine.microphonesSeen
+	changed := seen != engine.microphonesSeen || defaultSeen != engine.defaultInputSeen
 	engine.microphonesSeen = seen
+	engine.defaultInputSeen = defaultSeen
+	microphoneGone = source.kind == .Device && len(inputs) == 0
 	if engine.microphoneMissing {
-		// Any microphone will do, but only once the list is another one: opening the engine
-		// makes SDL report every device again, and one that could not be opened (refused, or
-		// about to go) must not be tried over and over.
-		inputNeedsReopen = len(inputs) > 0 && listChanged
-	} else if source.kind == .Device && len(inputs) == 0 && listChanged {
-		// The last one went. SDL would keep the system default's stream and connect it to the
-		// next microphone by itself, whichever that is (voice_microphone.odin).
+		// Any microphone will do, but only once the list or the default is another one: opening
+		// the engine makes SDL report every device again, and one that could not be opened
+		// (refused, or about to go) must not be tried over and over.
+		inputNeedsReopen = len(inputs) > 0 && changed
+	} else if microphoneGone {
+		// SDL would keep the system default's stream and connect it to the next microphone by
+		// itself, whichever that is (voice_microphone.odin).
 		inputNeedsReopen = true
 	}
-	return inputNeedsReopen || voiceDeviceNeedsReopen(output)
+	needsReopen = inputNeedsReopen || voiceDeviceNeedsReopen(output)
+	return
 }

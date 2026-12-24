@@ -451,16 +451,20 @@ for hearing, real devices and games.
 9. **Switching devices while joined:** choose another microphone and then another output. The
    session stays joined, and audio continues on the new device after a short gap.
 10. **Unplugging a headset while joined:** voice moves to the system default, and the chosen
-    device stays listed in Settings → Voice as "(not connected)". Plug it back in: voice
-    returns to it. Then with the headset chosen as the output and one microphone (#310): unplug the
-    headset, then the microphone, and plug the headset in again. You hear the others in it, and the
-    voice bar says, from the moment the microphone is gone, that none is available and that the
-    others do not hear you. Holding the push-to-talk key does not light your speaking dot. Plug the
-    microphone in: they hear you again. Unplug it once more and plug in another one: the voice bar
-    says "Microphone found: …" with its name and that you are muted, and nobody hears you until you
-    press **Unmute**. Do the last part with Settings → Voice open, too. Once more, but instead of
+    device stays listed in Settings → Voice as "(not connected)". Plug it back in: voice returns
+    to it. Then with the headset chosen as the output and one microphone (#310): unplug the
+    headset, then the microphone, and plug the headset in again. You hear the others in it, and
+    the voice bar says, from the moment the microphone is gone, that none is available and that
+    the others do not hear you. Holding the push-to-talk key does not light your speaking dot.
+    Plug the microphone in: they hear you again. Unplug it once more and plug in another one: the
+    voice bar says "Microphone found: …" with its name and that you are muted, and nobody hears
+    you until you press **Unmute**. Do the last part with Settings → Voice open, too, and once
+    with it open while you unplug and closed before you plug in: the open page keeps SDL's audio
+    running, which then connects the next microphone by itself (#319). Once more, but instead of
     pressing **Unmute** plug the first microphone in again and make it the system's default: the
-    note goes, and you are still muted.
+    note goes, and you are still muted. Then choose a microphone by name, with another one
+    plugged in, and unplug the chosen one: the other one is taken muted, with the same note. With
+    **System default** the same change does not mute you.
 11. **Bluetooth headset (if you have one):** opening the microphone can switch the headset to
     its hands-free profile, which changes the sound quality. Note what Windows does, and
     whether HayChat keeps playing.

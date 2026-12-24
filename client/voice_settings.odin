@@ -671,15 +671,29 @@ State_voiceRetryMicrophone :: proc(state: ^State) -> bool {
 // engine whose named device went away (it falls back to the system default) or came back.
 // Without a microphone the joined engine goes on playing (VoiceEngineConfig.captureOptional),
 // and takes the next one that is plugged in, muted unless it is the user's own
-// (voice_microphone.odin).
+// (voice_microphone.odin). The microphone test ends then, and says why.
 State_voiceAudioDevicesChanged :: proc(state: ^State) {
 	State_refreshVoiceDevices(state)
+	if state.voice.engine != nil {
+		State_voiceEngineDevicesChanged(state)
+	}
+	if state.voicePanel.testEngine != nil {
+		if reopen, _ := voiceEngineNeedsReopen(state.voicePanel.testEngine); reopen {
+			State_stopVoiceTest(state)
+			State_startVoiceTest(state)
+		}
+	}
+}
+
+// The joined engine's part of it. Returns whether the engine was opened again.
+State_voiceEngineDevicesChanged :: proc(state: ^State) -> bool {
 	State_voiceMicrophoneNoteUsed(state)
-	if state.voice.engine != nil && voiceEngineNeedsReopen(state.voice.engine) {
+	reopen, microphoneGone := voiceEngineNeedsReopen(state.voice.engine)
+	if microphoneGone {
+		State_voiceMicrophoneGone(state)
+	}
+	if reopen {
 		State_voiceRestartEngine(state, hotplug = true)
 	}
-	if state.voicePanel.testEngine != nil && voiceEngineNeedsReopen(state.voicePanel.testEngine) {
-		State_stopVoiceTest(state)
-		State_startVoiceTest(state)
-	}
+	return reopen
 }

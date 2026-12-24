@@ -520,10 +520,14 @@ VoiceEngine :: struct {
 	captureFellBack:     bool,
 	playbackFellBack:    bool,
 	// config.captureOptional: no microphone could be opened, lastError says why, and silence is
-	// captured but never sent. microphonesSeen is the list of them the engine was last weighed
+	// captured but never sent. microphonePending says that there are some, but that the system
+	// has yet to name one of them its default in place of one that went. microphonesSeen and
+	// defaultInputSeen are the list of them and the default the engine was last weighed
 	// against (voiceEngineNeedsReopen, on the thread that opens the engine).
 	microphoneMissing:   bool,
+	microphonePending:   bool,
 	microphonesSeen:     u64,
+	defaultInputSeen:    u64,
 	// Loopback.
 	faultState:          u64,
 	loopbackCount:       u64,
@@ -707,6 +711,7 @@ VoiceEngine_open :: proc(engine: ^VoiceEngine) -> bool {
 	engine.captureFellBack = false
 	engine.playbackFellBack = false
 	engine.microphoneMissing = false
+	engine.microphonePending = false
 	source := engine.config.source
 	sink := engine.config.sink
 	if engine.config.unpaced && (source.kind == .Device || sink.kind == .Device) {
@@ -934,24 +939,69 @@ VoiceEngine_devices :: proc(engine: ^VoiceEngine) -> ^VoiceDevices {
 	return engine.config.devices == nil ? &voiceSDLDevices : engine.config.devices
 }
 
+// What came of opening a microphone: the engine's captureStream, captureFellBack,
+// microphonePending, microphonesSeen and defaultInputSeen, and, temp-allocated, why there is no
+// stream.
 @(private = "file")
-VoiceEngine_openCapture :: proc(engine: ^VoiceEngine) -> bool {
+VoiceMicrophoneOpened :: struct {
+	stream:      ^SDL.AudioStream,
+	fellBack:    bool,
+	pending:     bool,
+	listSeen:    u64,
+	defaultSeen: u64,
+	problem:     string,
+}
+
+// Opens the engine's microphone, if the list has it. When a default microphone goes while something
+// else holds SDL's audio (Settings → Voice does), SDL still opens it, without a sound, and later
+// connects the stream to the next one by itself, whichever that is and without an event. Such a
+// stream is never kept. A microphone may go at any time, so the list is looked at before and after.
+@(private = "file")
+VoiceEngine_openMicrophone :: proc(engine: ^VoiceEngine) -> (opened: VoiceMicrophoneOpened) {
 	devices := VoiceEngine_devices(engine)
-	engine.captureStream, engine.captureFellBack = devices->openCapture(
-		engine.config.source.deviceName,
-	)
-	// Kept before the next call to SDL replaces it.
-	problem := strings.clone(string(SDL.GetError()), context.temp_allocator)
 	names: [dynamic]string
 	defer {
 		voiceDeleteNames(&names)
 		delete(names)
 	}
+	opened.problem = VOICE_NO_MICROPHONE_PROBLEM
+	// Before anything is opened: a move after this is another default than was seen here.
+	opened.defaultSeen = voiceDefaultInputHash(devices)
 	voiceListDeviceNames(devices, &names, true)
-	engine.microphonesSeen = voiceDeviceNamesHash(names[:])
+	if len(names) > 0 {
+		opened.stream, opened.fellBack = devices->openCapture(
+			engine.config.source.deviceName,
+		)
+		if opened.stream == nil {
+			// Kept before the next call to SDL replaces it.
+			opened.problem = strings.clone(string(SDL.GetError()), context.temp_allocator)
+		}
+		voiceListDeviceNames(devices, &names, true)
+	}
+	if opened.stream != nil {
+		name := devices->capturing(opened.stream)
+		if len(names) == 0 || (len(name) > 0 && !voiceDeviceListed(names[:], name)) {
+			SDL.DestroyAudioStream(opened.stream)
+			opened.stream = nil
+			opened.pending = len(names) > 0
+		}
+	}
+	opened.listSeen = voiceDeviceNamesHash(names[:])
+	return
+}
+
+@(private = "file")
+VoiceEngine_openCapture :: proc(engine: ^VoiceEngine) -> bool {
+	opened := VoiceEngine_openMicrophone(engine)
+	engine.captureStream = opened.stream
+	engine.captureFellBack = opened.fellBack
+	engine.microphonePending = opened.pending
+	engine.microphonesSeen = opened.listSeen
+	engine.defaultInputSeen = opened.defaultSeen
 	if engine.captureStream != nil {
 		return true
 	}
+	problem := opened.problem
 	refused := voiceErrorIsAccessDenied(problem)
 	if refused {
 		fmt.eprintln("[Warning] Windows refused the microphone:", problem)
@@ -966,17 +1016,7 @@ VoiceEngine_openCapture :: proc(engine: ^VoiceEngine) -> bool {
 
 // Whether an engine that has no microphone would get one now. It goes on undisturbed.
 VoiceEngine_microphoneOpens :: proc(engine: ^VoiceEngine) -> bool {
-	devices := VoiceEngine_devices(engine)
-	names: [dynamic]string
-	defer {
-		voiceDeleteNames(&names)
-		delete(names)
-	}
-	voiceListDeviceNames(devices, &names, true)
-	if len(names) == 0 {
-		return false
-	}
-	stream, _ := devices->openCapture(engine.config.source.deviceName)
+	stream := VoiceEngine_openMicrophone(engine).stream
 	if stream == nil {
 		return false
 	}

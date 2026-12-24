@@ -10,7 +10,8 @@ import SDL "vendor:sdl3"
 import "vendor:sdl3/ttf"
 
 // The settings file section and the confirmation of an import as they are drawn and clicked
-// (view_settings_file.odin), on SDL's software renderer: no window and no video driver.
+// (view_settings_file.odin), on SDL's software renderer: no window and no video driver. The clock
+// is the test's.
 
 @(private = "file")
 SettingsViewTest :: struct {
@@ -30,6 +31,7 @@ SettingsViewTest_init :: proc(test: ^SettingsViewTest, state: ^State) {
 	fonts := ui.FontData{FONT_REGULAR, FONT_BOLD, FONT_ITALIC, FONT_EMOJI}
 	assert(ui.init(&test.ctx, nil, test.renderer, fonts), "expected the UI context")
 	ui.enableAutomation(&test.ctx)
+	ui.Automation_holdClock(test.ctx.automation)
 	test.ctx.input.mouseInWindow = true
 	test.state = state
 }
@@ -89,18 +91,33 @@ SettingsViewTest_reach :: proc(
 
 @(private = "file")
 SettingsViewTest_click :: proc(test: ^SettingsViewTest, id: string, loc := #caller_location) {
-	input := &test.ctx.input
 	at := ui.rectCentre(SettingsViewTest_reach(test, id, loc))
-	input.mousePos = at
-	input.mousePressed[.Left], input.mouseDown[.Left] = true, true
-	SettingsViewTest_frame(test)
-	input.mousePos = at
-	input.mouseReleased[.Left], input.mouseDown[.Left] = true, false
-	SettingsViewTest_frame(test)
+	for down in ([]bool{true, false}) {
+		event: SDL.Event
+		event.button = SDL.MouseButtonEvent {
+			type   = down ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP,
+			button = SDL.BUTTON_LEFT,
+			down   = down,
+			clicks = 1,
+			x      = at.x,
+			y      = at.y,
+		}
+		_ = ui.handleEvent(&test.ctx, &event)
+		test.ctx.input.mousePos = at
+		SettingsViewTest_frame(test)
+	}
 	// The section scrolls to what it has to say.
 	for _ in 0 ..< 3 {
 		SettingsViewTest_frame(test)
 	}
+}
+
+// The same for Import, once it takes clicks.
+@(private = "file")
+SettingsViewTest_import :: proc(test: ^SettingsViewTest, loc := #caller_location) {
+	SettingsViewTest_reach(test, "settings-import-confirm", loc)
+	_ = ui.Automation_advanceClock(test.ctx.automation, ui.GUARD_MS)
+	SettingsViewTest_click(test, "settings-import-confirm", loc)
 }
 
 @(test)
@@ -166,13 +183,13 @@ testSettingsFileView :: proc(t: ^testing.T) {
 
 	// Import without a box leaves the server and the name; with it, the server is added.
 	State_settingsFileChoose(&state, path)
-	SettingsViewTest_click(&test, "settings-import-confirm")
+	SettingsViewTest_import(&test)
 	testing.expect(t, SettingsViewTest_shows(&test, "settings are imported"), "expected a notice")
 	testing.expect_value(t, State_voiceSettings(&state).inputGain, 2)
 	testing.expect_value(t, len(state.config.servers), 1)
 	testing.expect_value(t, state.config.display_name, "Tester")
 	State_settingsFileChoose(&state, path)
-	SettingsViewTest_click(&test, "settings-import-confirm")
+	SettingsViewTest_import(&test)
 	testing.expect(t, state.settingsFile.confirming, "expected Import inactive without a box")
 	SettingsViewTest_click(&test, "settings-import-servers")
 	SettingsViewTest_click(&test, "settings-import-confirm")
@@ -197,4 +214,66 @@ testSettingsFileView :: proc(t: ^testing.T) {
 	testing.expect(t, !State_settingsFileShown(&fresh), "expected no settings file on first run")
 	testing.expect(t, !SettingsViewTest_shows(&test, "Settings file"), "expected no section")
 	SettingsViewTest_reach(&test, "settings-restore-keys")
+}
+
+// #311: the confirmation takes the page's place by itself once the file dialog has closed, so a
+// click that was meant for the page does not import. Nor does one, or the second half of a double
+// click, that meets what the import would do since the settings changed.
+@(test)
+testSettingsImportHoldsClicksBack :: proc(t: ^testing.T) {
+	dir := configTestCreateTempDir("haychat_settings_guard")
+	defer configTestRemovePathIfExists(dir)
+	path := configTestJoinPath({dir, "settings.json"})
+	text := `{"format": "haychat-settings", "version": 1, "voice_input_gain": 2}`
+	assert(os.write_entire_file(path, transmute([]u8)text) == nil, "expected the file written")
+	config := testConfigWithServers(
+		{Server{id = 1, name = "Home", host = "home.example", port = 12345}},
+	)
+	defer Config_deinit(&config)
+	state := State_initFromConfig(config)
+	defer State_deinit(&state)
+	test: SettingsViewTest
+	SettingsViewTest_init(&test, &state)
+	defer SettingsViewTest_destroy(&test)
+	State_openSettings(&state)
+	SettingsViewTest_frame(&test)
+	held :: proc(t: ^testing.T, test: ^SettingsViewTest, gain: f32, loc := #caller_location) {
+		SettingsViewTest_click(test, "settings-import-confirm", loc)
+		testing.expect(
+			t,
+			test.state.settingsFile.confirming &&
+			State_voiceSettings(test.state).inputGain == gain,
+			"expected the click held back",
+			loc = loc,
+		)
+	}
+
+	FileDialogQueue_pushPicked(State_fileDialogs(&state), path)
+	held(t, &test, 1)
+	_ = ui.Automation_advanceClock(test.ctx.automation, ui.GUARD_MS - 1)
+	held(t, &test, 1)
+
+	// Cancel changes nothing, so it needs no moment.
+	SettingsViewTest_click(&test, "settings-import-cancel")
+	testing.expect(t, !state.settingsFile.confirming, "expected Cancel at once")
+
+	// The settings change while the question is on screen: Import shows the new one instead, and
+	// that one takes no click for a moment either.
+	State_settingsFileChoose(&state, path)
+	settings := State_voiceSettings(&state)
+	settings.inputGain = 0.5
+	State_applyVoiceSettings(&state, settings)
+	SettingsViewTest_import(&test)
+	testing.expect(
+		t,
+		SettingsViewTest_shows(&test, "Input gain: 200% (now 50%)"),
+		"expected the new question",
+	)
+	held(t, &test, 0.5)
+	SettingsViewTest_import(&test)
+	testing.expect(
+		t,
+		!state.settingsFile.confirming && State_voiceSettings(&state).inputGain == 2,
+		"expected the import after a moment",
+	)
 }
