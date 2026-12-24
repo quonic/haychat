@@ -12,7 +12,7 @@ Align :: enum u8 {
 	Right,
 }
 
-// Draws a single line of text vertically centered in r and clipped to it.
+// Draws a single line of text vertically centered in r and clipped to it (drawSingleLine).
 label :: proc(
 	ctx: ^Context,
 	r: Rect,
@@ -25,19 +25,38 @@ label :: proc(
 		return
 	}
 	text := textGet(ctx, 0, font, str)
-	size := textSize(text)
-	height := max(size.y, lineHeight(ctx, font))
 	x := r.x
 	switch align {
 	case .Left:
 	case .Center:
-		x += (r.w - size.x) / 2
+		x += (r.w - textSize(text).x) / 2
 	case .Right:
-		x += r.w - size.x
+		x += r.w - textSize(text).x
 	}
 	automationText(ctx, r, text.str)
-	pushClip(ctx, r)
-	drawText(ctx, text, Vec2{x, r.y + (r.h - height) / 2}, color)
+	drawSingleLine(ctx, r, x, text, color, font)
+}
+
+// Letters of some scripts reach out of a line at its top or bottom, and a label's row is often no
+// higher than that. This is by how many pixels they may leave it: about an eighth of a line, 2, 3,
+// 3 and 4 at 100, 125, 150 and 200 %, which is what Telugu, Kannada and Burmese need. A name with
+// many marks on one letter gets no further over the names above and below it.
+@(private)
+labelRoom :: proc(line: f32) -> f32 {
+	return math.floor((line + 1) / 8)
+}
+
+@(private = "file")
+drawSingleLine :: proc(ctx: ^Context, r: Rect, x: f32, text: Text, color: Color, font: FontID) {
+	line := lineHeight(ctx, font)
+	height := max(textSize(text).y, line)
+	top, bottom := r.y, r.y + r.h
+	if room := min(math.ceil((height - r.h) / 2), labelRoom(line)); room > 0 {
+		// Whole pixels: a clip rounds to more (applyClip).
+		top, bottom = math.ceil(top - room), math.floor(bottom + room)
+	}
+	pushClip(ctx, {r.x, top, r.w, bottom - top})
+	drawText(ctx, text, {x, r.y + (r.h - height) / 2}, color)
 	popClip(ctx)
 }
 
@@ -58,10 +77,7 @@ labelFitted :: proc(
 	if textSize(text).x > r.w {
 		text = textGet(ctx, 0, font, textFitted(ctx, font, text.str, r.w))
 	}
-	height := max(textSize(text).y, lineHeight(ctx, font))
-	pushClip(ctx, r)
-	drawText(ctx, text, Vec2{r.x, r.y + (r.h - height) / 2}, color)
-	popClip(ctx)
+	drawSingleLine(ctx, r, r.x, text, color, font)
 }
 
 // Measures text wrapped to width, for laying out multi-line labels.
