@@ -747,6 +747,10 @@ importTestFetched: [dynamic]int
 
 @(private = "file")
 importTestFetchBridge :: proc(transport: ^ClientServerTransport, userIDs: []int) -> bool {
+	// Other tests run in parallel, and not every one that asks for keys holds the lock.
+	if transport.serverID != ROOM_CHAIN_TEST_SERVER {
+		return false
+	}
 	append(&importTestFetched, ..userIDs)
 	return true
 }
