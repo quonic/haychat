@@ -4,7 +4,6 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Attachments on messages in the router (protocol 27, attachments plan F2): the shape checks
@@ -67,9 +66,7 @@ routerAttachmentTestChat :: proc(
 
 @(test)
 testMainRouterChecksRoomMessageAttachments :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -276,9 +273,7 @@ testMainRouterChecksRoomMessageAttachments :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterChecksDirectMessageAttachments :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -388,9 +383,7 @@ testMainRouterChecksDirectMessageAttachments :: proc(t: ^testing.T) {
 // D18: ServerAuthSuccess announces the configured limits and the account's stored bytes.
 @(test)
 testMainRouterAnnouncesAttachmentLimits :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	h.pm.config.attachmentsEnabled = true

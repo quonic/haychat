@@ -3,7 +3,6 @@ package server
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -309,9 +308,7 @@ videoRouterTestUsedSlots :: proc(h: ^RouterTestHarness) -> int {
 // Design 1 step 2: every check, in its order, each refused with its own reason.
 @(test)
 testVideoRouterStartChecksInDesignOrder :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := videoRouterTestClients()
@@ -401,9 +398,7 @@ testVideoRouterStartChecksInDesignOrder :: proc(t: ^testing.T) {
 // joiner gets the list after its participant list and asks the camera for a keyframe.
 @(test)
 testVideoRouterStartAnnouncesClampsAndRoutes :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := [4]RouterVoiceTestClient {
@@ -505,9 +500,7 @@ testVideoRouterStartAnnouncesClampsAndRoutes :: proc(t: ^testing.T) {
 // sender is asked for a keyframe when a viewer starts and is told when it may stop encoding.
 @(test)
 testVideoRouterSubscriptionsPauseAndWatch :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := videoRouterTestClients()
@@ -634,9 +627,7 @@ testVideoRouterSubscriptionsPauseAndWatch :: proc(t: ^testing.T) {
 // Design 1 step 5: every way a stream ends, who hears ServerVideoStreamEnded and why.
 @(test)
 testVideoRouterStreamsEnd :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	// Peer 7 is A's account on another device, connected but not in voice until the end.
@@ -782,9 +773,7 @@ testVideoRouterStreamsEnd :: proc(t: ^testing.T) {
 // for the interval), and a viewer may ask four times a second.
 @(test)
 testVideoRouterKeyframeRequestsCoalesceAndLimit :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := videoRouterTestClients()
@@ -844,9 +833,7 @@ testVideoRouterKeyframeRequestsCoalesceAndLimit :: proc(t: ^testing.T) {
 // counts, and Low always means the base layer.
 @(test)
 testVideoRouterReceiverReportsChooseLayers :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := videoRouterTestClients()
@@ -970,9 +957,7 @@ testVideoRouterReceiverReportsChooseLayers :: proc(t: ^testing.T) {
 // neither does a second with bad luck at a steady 5 %.
 @(test)
 testVideoRouterFragmentLossChoosesLayers :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := videoRouterTestClients()
@@ -1107,9 +1092,7 @@ testVideoRouterFragmentLossChoosesLayers :: proc(t: ^testing.T) {
 // route, and a changed one at once.
 @(test)
 testVideoRouterBudgetsForRepairs :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := videoRouterTestClients()
@@ -1174,9 +1157,7 @@ testVideoRouterBudgetsForRepairs :: proc(t: ^testing.T) {
 // only when a count rose.
 @(test)
 testVideoRouterTellsTheSenderOfDrops :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := videoRouterTestClients()
@@ -1258,9 +1239,7 @@ testVideoRouterTellsTheSenderOfDrops :: proc(t: ^testing.T) {
 // below their floors; a stream nobody watches is paused.
 @(test)
 testVideoRouterAllocatorScalesToTheBudget :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := videoRouterTestClients()
@@ -1395,9 +1374,7 @@ testVideoRouterAllocatorScalesToTheBudget :: proc(t: ^testing.T) {
 // budget's scaling a sender hears only changes of more than 10%, at most twice a second.
 @(test)
 testVideoRouterLossCeilingAndHysteresis :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := videoRouterTestClients()
@@ -1500,9 +1477,7 @@ testVideoRouterLossCeilingAndHysteresis :: proc(t: ^testing.T) {
 // the result to the admin and the settings to everyone; the startup load; ServerAuthSuccess.
 @(test)
 testVideoRouterAdminSettings :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := [4]RouterVoiceTestClient {
@@ -1645,9 +1620,7 @@ testVideoRouterAdminSettings :: proc(t: ^testing.T) {
 // A channel 3 datagram that reaches the router anyway is counted and dropped quietly.
 @(test)
 testVideoRouterCountsStrayVideoDatagrams :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clientTransport := routerCompleteHandshake(&h, 1)
@@ -1669,9 +1642,7 @@ testVideoRouterCountsStrayVideoDatagrams :: proc(t: ^testing.T) {
 // The network drain hands a video route to its handler and frees it.
 @(test)
 testNetworkDrainHandsVideoRoutesToTheRelay :: proc(t: ^testing.T) {
-	_ = t
-	mainFd, networkFd := networkTestInitNetworkIPC("video_route_drain_test_network")
-	defer networkTestResetIPCState()
+	mainFd, networkFd := networkTestInitNetworkIPC(t, "video_route_drain_test_network")
 	_ = mainFd
 	relay: VideoRelay
 	sink: VideoRelayTestSink
@@ -1707,9 +1678,7 @@ testNetworkDrainHandsVideoRoutesToTheRelay :: proc(t: ^testing.T) {
 // counters as its own.
 @(test)
 testVideoRouterResetKeepsSettingsAndGenerations :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := videoRouterTestClients()
@@ -1762,9 +1731,7 @@ videoRouterTestLoad :: proc(
 // the allocator's egress before and after the budget, and the relay's measured egress.
 @(test)
 testVideoRouterAdminVideoLoad :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := videoRouterTestClients()

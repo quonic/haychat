@@ -136,6 +136,10 @@ The client's tests need `libopus-0.dll`, `rnnoise.dll`, `haychat-webrtc-apm.dll`
 `haychat-video.dll`, `SDL3.dll` and `SDL3_ttf.dll`: run them with the unpacked archive as the
 working directory. Do not set `SDL_AUDIO_DRIVER` for them, it wins over the driver a test asks for.
 
+`-define:ODIN_TEST_NAMES=client.testSavedFileKeepsItsMark` builds one test alone: that a saved file
+keeps its mark as one from the internet. `desktop --env 'HAYCHAT_TEST_SHARE=\\localhost\NAME'` has
+it also save to a share of the VM's own that `tester` may write to.
+
 The fonts for other scripts (`testWindowsFonts` looks in the VM's own fonts for a character of each
 script, and fails naming the ones without) need only the two SDL libraries of the Odin release:
 

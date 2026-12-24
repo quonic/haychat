@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "ui"
 
@@ -199,7 +200,7 @@ viewGeneralSettings :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect, f
 	settingsWrapped(
 		ctx,
 		column,
-		"At least 3 characters, at most 32 bytes (accented letters and emoji count as 2 to 4). " +
+		"At least 2 characters, at most 32 bytes (accented letters and emoji take 2 to 4 bytes). " +
 		"A server reserves a name for the first device that uses it.",
 		ctx.theme.fgMuted,
 	)
@@ -211,7 +212,8 @@ viewGeneralSettings :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect, f
 		settingsLabel(ctx, column, "Servers")
 		for server in state.config.servers {
 			row := ui.cutTop(column, rowH)
-			text := fmt.tprintf("%s   %s:%d  ›", server.name, server.host, server.port)
+			name := common.nameInText(server.name)
+			text := fmt.tprintf("%s   %s:%d  ›", name, server.host, server.port)
 			serverButtonID := ui.idOf("settings-server", server.id)
 			if ui.button(ctx, serverButtonID, row, text) {
 				openServerID = server.id

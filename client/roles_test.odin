@@ -4,7 +4,6 @@ package client
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Roles on the client (protocol 23, roles.odin): permissions from sign-in and
@@ -304,10 +303,8 @@ testAdminSectionShowsWhatThePermissionsAllow :: proc(t: ^testing.T) {
 @(test)
 testRoleFormSendsThroughTheAdminBridge :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 
 	state := rolesTestState(1304, true)
 	defer State_deinit(&state)

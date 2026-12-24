@@ -233,12 +233,12 @@ voiceRoomPlaceText :: proc(
 	}
 	room := fmt.aprintf("room %d", roomID, allocator = allocator)
 	if len(roomName) > 0 {
-		room = fmt.aprintf("#%s", roomName, allocator = allocator)
+		room = fmt.aprintf("#%s", common.nameInText(roomName), allocator = allocator)
 	}
 	if len(serverName) == 0 {
 		return room
 	}
-	return fmt.aprintf("%s on %s", room, serverName, allocator = allocator)
+	return fmt.aprintf("%s on %s", room, common.nameInText(serverName), allocator = allocator)
 }
 
 VoiceBarKind :: enum u8 {
@@ -283,6 +283,26 @@ VOICE_NO_MICROPHONE_NOTE :: "%s. You hear the others, but they do not hear you."
 // With the name of one that was plugged in since (voice_microphone.odin).
 VOICE_FOUND_MICROPHONE_NOTE :: "Microphone found: %s. You are muted."
 
+// What the user should know of the microphone while in voice, "" for nothing: in the voice bar and,
+// because Settings covers that, in Settings → Voice (#348). Allocated with allocator.
+@(private = "file")
+voiceMicrophoneNote :: proc(
+	voice: ^ClientVoiceState,
+	allocator := context.temp_allocator,
+) -> string {
+	if voice.status != .Joined || voice.engine == nil {
+		return ""
+	}
+	if problem := VoiceEngine_microphoneProblem(voice.engine); len(problem) > 0 {
+		return fmt.aprintf(VOICE_NO_MICROPHONE_NOTE, problem, allocator = allocator)
+	}
+	if found := voice.microphone.found; len(found) > 0 {
+		name := common.nameInText(found, allocator)
+		return fmt.aprintf(VOICE_FOUND_MICROPHONE_NOTE, name, allocator = allocator)
+	}
+	return ""
+}
+
 buildVoiceBarView :: proc(
 	state: ^State,
 	allocator := context.temp_allocator,
@@ -307,11 +327,8 @@ buildVoiceBarView :: proc(
 			view.showLevel = true
 			view.levelDB, view.speaking = VoiceEngine_inputLevel(voice.engine)
 			view.speaking &&= !voice.muted && !voice.speakDenied
-			if problem := VoiceEngine_microphoneProblem(voice.engine); len(problem) > 0 {
-				view.note = fmt.aprintf(VOICE_NO_MICROPHONE_NOTE, problem, allocator = allocator)
-			} else if found := voice.microphone.found; len(found) > 0 {
-				view.note = fmt.aprintf(VOICE_FOUND_MICROPHONE_NOTE, found, allocator = allocator)
-			} else if VoiceEngine_usedDeviceFallback(voice.engine) {
+			view.note = voiceMicrophoneNote(voice, allocator)
+			if view.note == "" && VoiceEngine_usedDeviceFallback(voice.engine) {
 				view.note = VOICE_DEVICE_FALLBACK_NOTE
 			}
 		}
@@ -396,6 +413,8 @@ VoiceSettingsView :: struct {
 	outputOptions:     []VoiceDeviceOption,
 	// Why devices cannot be listed; the lists then offer only the system default.
 	devicesNote:       string,
+	// The voice bar's note about the microphone, while in voice.
+	microphoneNote:    string,
 	pttKeyLabel:       string,
 	// Where push-to-talk works (voicePushToTalkNotice), plus what a key that types does.
 	pttNotice:         string,
@@ -600,6 +619,7 @@ buildVoiceSettingsView :: proc(
 			allocator = allocator,
 		)
 	}
+	view.microphoneNote = voiceMicrophoneNote(&state.voice, allocator)
 	view.capturingKey = panel.capturingKey
 	view.pttKeyLabel = panel.capturingKey ? VOICE_KEY_CAPTURE_TEXT : view.settings.pttKey
 	present := state.voice.globalPushToTalk != nil

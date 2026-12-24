@@ -1084,7 +1084,7 @@ directPreviewFilesText :: proc(
 	case removed:
 		return common.attachmentRemovedMessage(removalKind)
 	}
-	return fmt.aprintf("Attachment: %s", name, allocator = allocator)
+	return fmt.aprintf("Attachment: %s", common.nameInText(name), allocator = allocator)
 }
 
 // The first line of text that has any, at most DIRECT_PREVIEW_MAX_BYTES of it. The view cuts it

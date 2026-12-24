@@ -4,6 +4,7 @@ import "core:strings"
 import "core:testing"
 import "ui"
 import SDL "vendor:sdl3"
+import "vendor:sdl3/ttf"
 
 @(test)
 testUIScriptTokenizerHandlesQuotesEscapesAndComments :: proc(t: ^testing.T) {
@@ -195,8 +196,8 @@ testUIScriptOptionsShareTheHeadlessParser :: proc(t: ^testing.T) {
 	assert(len(err) > 0, "expected a window below the minimum size rejected")
 	_, err = uiScriptParseOptions({"--ui-script", "s", "--window", "wide"})
 	assert(len(err) > 0, "expected a malformed window size rejected")
-	_, err = uiScriptParseOptions({"--ui-script", "s", "--name", "al"})
-	assert(strings.has_prefix(err, "--name must have at least 3"), "expected headless validation")
+	_, err = uiScriptParseOptions({"--ui-script", "s", "--name", "a"})
+	assert(strings.has_prefix(err, "--name must have at least 2"), "expected headless validation")
 	_, err = uiScriptParseOptions({"--ui-script", "s", "--connect-timeout", "5"})
 	assert(len(err) > 0, "expected headless-only options rejected")
 	_, err = uiScriptParseOptions({"--ui-script", "s", "--bogus"})
@@ -366,6 +367,219 @@ testUIScriptParsesScrollUntil :: proc(t: ^testing.T) {
 }
 
 // Attachments (F4): the commands that answer the native file dialogs and drop a file.
+// A settings page like Admin → Reports, on SDL's software renderer: reports of a message, a note
+// under it and a button under that, between other sections. They come late, as from a server.
+@(private = "file")
+ScrollPageTest :: struct {
+	surface:  ^SDL.Surface,
+	renderer: ^SDL.Renderer,
+	ctx:      ui.Context,
+	late:     int, // The frames until the reports arrive
+}
+
+@(private = "file")
+SCROLL_PAGE_VIEW :: ui.Rect{200, 60, 600, 500}
+@(private = "file")
+SCROLL_PAGE_REPORTS :: 8
+@(private = "file")
+SCROLL_PAGE_REPORT_H :: 110
+
+@(private = "file")
+ScrollPageTest_init :: proc(test: ^ScrollPageTest, scale: f32) {
+	assert(ttf.Init(), "expected SDL_ttf")
+	test.surface = SDL.CreateSurface(1000, 600, .RGBA32)
+	test.renderer = SDL.CreateSoftwareRenderer(test.surface)
+	assert(test.renderer != nil, "expected a software renderer")
+	fonts := ui.FontData{FONT_REGULAR, FONT_BOLD, FONT_ITALIC, FONT_EMOJI}
+	assert(ui.init(&test.ctx, nil, test.renderer, fonts), "expected the UI context")
+	ui.enableAutomation(&test.ctx)
+	test.ctx.scale = scale
+	test.ctx.input.mouseInWindow = true
+	test.ctx.input.mousePos = {500, 300}
+}
+
+@(private = "file")
+ScrollPageTest_destroy :: proc(test: ^ScrollPageTest) {
+	ui.destroy(&test.ctx)
+	SDL.DestroyRenderer(test.renderer)
+	SDL.DestroySurface(test.surface)
+	ttf.Quit()
+}
+
+// One frame of the page, after a turn of the wheel by notches (positive scrolls down).
+@(private = "file")
+ScrollPageTest_frame :: proc(test: ^ScrollPageTest, notches := 0) {
+	ctx := &test.ctx
+	line :: proc(ctx: ^ui.Context, y: f32, text: string) {
+		ui.label(ctx, {SCROLL_PAGE_VIEW.x, y, 300, 20}, text, {255, 255, 255, 255})
+	}
+	ctx.input.wheel.y -= f32(notches)
+	ui.beginFrame(ctx)
+	// The same words where the wheel does not move them.
+	line(ctx, 10, "Reports")
+	reportsH := f32(test.late > 0 ? 0 : SCROLL_PAGE_REPORTS * SCROLL_PAGE_REPORT_H)
+	id := ui.idOf("scroll-page")
+	offset := ui.scrollBegin(ctx, id, SCROLL_PAGE_VIEW, 1000 + reportsH + 3000)
+	top := SCROLL_PAGE_VIEW.y - offset
+	line(ctx, top, "Top")
+	for index in 0 ..< (test.late > 0 ? 0 : SCROLL_PAGE_REPORTS) {
+		y := top + 1000 + f32(index) * SCROLL_PAGE_REPORT_H
+		line(ctx, y, "Message")
+		line(ctx, y + 50, index == 0 ? "Note" : "Another note")
+		line(ctx, y + 80, "Kick…")
+	}
+	line(ctx, top + 1000 + reportsH + 2980, "Bottom")
+	ui.scrollEnd(ctx, id, SCROLL_PAGE_VIEW)
+	ui.endFrame(ctx)
+	ui.Input_reset(&ctx.input)
+	test.late -= 1
+}
+
+// Runs a scroll-until to its end. False when it takes more turns than there are to the page's end
+// and back.
+@(private = "file")
+ScrollPageTest_until :: proc(test: ^ScrollPageTest, text: string, count: int) -> bool {
+	command := UIScriptCommand{kind = .ScrollUntil, text = text, count = count}
+	ScrollPageTest_frame(test)
+	for _ in 0 ..< 400 {
+		area, found := ui.Automation_scrollAreaAt(
+			test.ctx.automation,
+			test.ctx.input.mousePos,
+			test.ctx.overlay.nextID,
+			test.ctx.overlay.next,
+		)
+		assert(found, "expected the page's scroll area at the pointer")
+		step := ui.dp(&test.ctx, ui.SCROLL_WHEEL_STEP)
+		notches, done := uiScriptScrollTurn(test.ctx.automation, &command, area, step)
+		if done {
+			return true
+		}
+		ScrollPageTest_frame(test, notches)
+	}
+	return false
+}
+
+@(private = "file")
+ScrollPageTest_centreOf :: proc(test: ^ScrollPageTest, text: string) -> f32 {
+	rect, found := ui.Automation_findTextInArea(test.ctx.automation, text, SCROLL_PAGE_VIEW)
+	return found ? ui.rectCentre(rect).y : -1
+}
+
+// What is around the text is in view too, wherever the page stood before and however late the
+// list with it arrived.
+@(test)
+testUIScriptScrollUntilBringsTheTextToTheMiddle :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	test: ScrollPageTest
+	ScrollPageTest_init(&test, 1)
+	defer ScrollPageTest_destroy(&test)
+	middle := ui.rectCentre(SCROLL_PAGE_VIEW).y
+	for scale in ([]f32{1, 1.5}) {
+		test.ctx.scale = scale
+		for start := 0; start < 4300; start += 61 {
+			for count in ([]int{2, -2}) {
+				test.late = start % 3 == 0 ? 0 : start % 90
+				scroll := ui.scrollState(&test.ctx, ui.idOf("scroll-page"))
+				scroll.offset = f32(start)
+				done := ScrollPageTest_until(&test, "Note", count)
+				testing.expectf(t, done, "from %d by %d: never came to an end", start, count)
+				off := ScrollPageTest_centreOf(&test, "Note") - middle
+				step := f32(ui.SCROLL_WHEEL_STEP) * scale
+				testing.expectf(t, abs(off) < step, "from %d: %v off the middle", start, off)
+				messages := ui.Automation_countText(test.ctx.automation, "Message")
+				kicks := ui.Automation_countText(test.ctx.automation, "Kick…")
+				around := messages > 0 && kicks > 0
+				testing.expectf(t, around, "from %d by %d: not all in view", start, count)
+			}
+		}
+	}
+}
+
+// The runner itself, whose turns go through SDL's event queue: it turns the wheel by what
+// uiScriptScrollTurn says, not by N, and goes on after the text is first seen.
+@(test)
+testUIScriptRunnerScrollsTheTextToTheMiddle :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	assert(SDL.InitSubSystem({.EVENTS}), "expected SDL's event queue")
+	defer SDL.QuitSubSystem({.EVENTS})
+	test: ScrollPageTest
+	ScrollPageTest_init(&test, 1)
+	defer ScrollPageTest_destroy(&test)
+	middle := ui.rectCentre(SCROLL_PAGE_VIEW).y
+	// Five notches at a time, so that a turn too many leaves the text out of view again.
+	for start in 0 ..< 5 {
+		test.late = start == 4 ? 40 : 0
+		ui.scrollState(&test.ctx, ui.idOf("scroll-page")).offset = f32(start * 48)
+		ScrollPageTest_frame(&test)
+		commands, _, err := uiScriptParse(`scroll-until "Note" 500 300 5 60000`)
+		defer uiScriptDeleteCommands(&commands)
+		assert(err == "", "expected the script parsed")
+		output := strings.builder_make(context.temp_allocator)
+		runner := UIScriptRunner{commands = commands[:], out = strings.to_writer(&output)}
+		defer UIScriptRunner_deinit(&runner)
+		turns := 0
+		for _ in 0 ..< 1000 {
+			UIScriptRunner_step(&runner, &test.ctx, nil)
+			if runner.finished {
+				break
+			}
+			events: [8]SDL.Event
+			count := SDL.PeepEvents(&events[0], 8, .GETEVENT, .MOUSE_MOTION, .MOUSE_WHEEL)
+			for &event in events[:max(count, 0)] {
+				turns += int(event.type == .MOUSE_WHEEL)
+				_ = ui.handleEvent(&test.ctx, &event)
+			}
+			ScrollPageTest_frame(&test)
+		}
+		assert(runner.finished && runner.failed == 0, "expected scroll-until to succeed")
+		off := ScrollPageTest_centreOf(&test, "Note") - middle
+		testing.expectf(t, abs(off) < ui.SCROLL_WHEEL_STEP, "start %d: %v off", start, off)
+		// At most five to see it, and one to the middle; a late list is passed first.
+		testing.expectf(t, start == 4 || turns <= 6, "start %d: %d turns", start, turns)
+		testing.expectf(t, start != 4 || turns > 6, "start %d: not late", start)
+	}
+}
+
+@(test)
+testUIScriptScrollUntilStopsWhereThePageDoes :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	test: ScrollPageTest
+	ScrollPageTest_init(&test, 1)
+	defer ScrollPageTest_destroy(&test)
+	assert(ScrollPageTest_until(&test, "Bottom", 3), "expected the last line found")
+	assert(ScrollPageTest_until(&test, "Top", 3), "expected the first line found from the end")
+	assert(ScrollPageTest_centreOf(&test, "Top") < 100, "expected it at the page's top")
+	assert(ScrollPageTest_until(&test, "Reports", 3), "expected a text beside the page to do")
+	assert(ScrollPageTest_centreOf(&test, "Top") > 0, "expected the page left where it was")
+	// Of a button that every row has, the first that comes into view, not the last on the page.
+	assert(ScrollPageTest_until(&test, "Kick…", 1), "expected a row's button")
+	assert(ScrollPageTest_centreOf(&test, "Note") > 0, "expected the first row's")
+	assert(!ScrollPageTest_until(&test, "Nowhere", 5), "expected no end without the text")
+}
+
+@(test)
+testAutomationScrollAreaTakesTheWheelLikeThePage :: proc(t: ^testing.T) {
+	_ = t
+	automation: ui.Automation
+	defer delete(automation.scrollAreas)
+	window := ui.Rect{0, 0, 1000, 600}
+	ui.Automation_recordScrollArea(&automation, {0, 0, 1000, 600}, window, 10, 90)
+	ui.Automation_recordScrollArea(&automation, {100, 100, 200, 200}, window, 0, 50)
+	ui.Automation_recordScrollArea(&automation, {600, 100, 200, 2000}, window, 5, 70, 7)
+	ui.Automation_recordScrollArea(&automation, {0, 700, 1000, 100}, window, 0, 50)
+	assert(len(automation.scrollAreas) == 3, "expected an area out of view left out")
+	area, found := ui.Automation_scrollAreaAt(&automation, {150, 150}, 0, {})
+	assert(found && area.offset == 10, "expected the outer area of two")
+	dialog := ui.Rect{500, 50, 400, 500}
+	area, found = ui.Automation_scrollAreaAt(&automation, {650, 150}, 7, dialog)
+	assert(found && area.offset == 5, "expected the dialog's area")
+	assert(area.rect.h == 500, "expected only what is in view of it")
+	area, found = ui.Automation_scrollAreaAt(&automation, {150, 150}, 7, dialog)
+	assert(found && area.offset == 10, "expected the page's beside the dialog")
+	_, found = ui.Automation_scrollAreaAt(&automation, {510, 60}, 7, dialog)
+	assert(!found, "expected no area where the dialog does not scroll")
+}
+
 @(test)
 testUIScriptParsesFileDialogCommands :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)

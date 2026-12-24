@@ -91,7 +91,11 @@ buildSignUpView :: proc(state: ^State, allocator := context.temp_allocator) -> (
 	case .None:
 		view.visible = false
 	case .Required, .Submitting, .Refused:
-		view.title = fmt.aprintf("Sign up on %s", server.name, allocator = allocator)
+		view.title = fmt.aprintf(
+			"Sign up on %s",
+			common.nameInText(server.name),
+			allocator = allocator,
+		)
 		view.text = connection.signUpMessage
 		if len(view.text) == 0 || connection.signUp == .Refused {
 			view.text = registrationModeText(connection.registrationMode)
@@ -108,7 +112,7 @@ buildSignUpView :: proc(state: ^State, allocator := context.temp_allocator) -> (
 		view.nameNote = fmt.aprintf(
 			"You will sign up as %s. Change the name in Server settings before signing up if " +
 			"you want another one here.",
-			Server_displayName(server^, state.config),
+			common.nameInText(Server_displayName(server^, state.config)),
 			allocator = allocator,
 		)
 		if connection.status != .Registering {
@@ -128,7 +132,11 @@ buildSignUpView :: proc(state: ^State, allocator := context.temp_allocator) -> (
 		}
 		view.showStartAgain = true
 	case .Ended:
-		view.title = fmt.aprintf("Sign up on %s", server.name, allocator = allocator)
+		view.title = fmt.aprintf(
+			"Sign up on %s",
+			common.nameInText(server.name),
+			allocator = allocator,
+		)
 		reason := strings.trim_prefix(connection.signUpMessage, CLIENT_REGISTRATION_ENDED_MESSAGE)
 		reason = strings.trim_prefix(reason, ": ")
 		view.text = fmt.aprintf(
@@ -200,14 +208,15 @@ buildLinkConfirmView :: proc(
 	}
 	view.canConfirm = true
 	known := pending.match != .NewServer
+	serverName := common.nameInText(pending.serverName)
 	switch link.kind {
 	case .Join:
-		view.title = fmt.aprintf("Join %s?", pending.serverName, allocator = allocator)
+		view.title = fmt.aprintf("Join %s?", serverName, allocator = allocator)
 		view.confirmLabel = "Join"
 		if known {
 			view.text = fmt.aprintf(
 				"%s (%s) is already in your list. HayChat connects to it.",
-				pending.serverName,
+				serverName,
 				address,
 				allocator = allocator,
 			)
@@ -221,7 +230,7 @@ buildLinkConfirmView :: proc(
 	case .Invite:
 		view.title = fmt.aprintf(
 			"Sign up on %s with an invite?",
-			pending.serverName,
+			serverName,
 			allocator = allocator,
 		)
 		view.confirmLabel = "Continue"
@@ -325,7 +334,7 @@ inviteDetail :: proc(
 	} else if len(creator) == 0 {
 		creator = fmt.tprintf("User %d", invite.createdBy)
 	}
-	fmt.sbprintf(&builder, "By %s · ", creator)
+	fmt.sbprintf(&builder, "By %s · ", common.nameInText(creator))
 	if invite.maxUses > 0 {
 		fmt.sbprintf(&builder, "%d of %d uses", invite.uses, invite.maxUses)
 	} else {
@@ -344,15 +353,14 @@ inviteDetail :: proc(
 			}
 		}
 		if len(names) > 0 {
-			joined := strings.join(names[:], ", ", context.temp_allocator)
-			fmt.sbprintf(&builder, " · roles: %s", joined)
+			fmt.sbprintf(&builder, " · roles: %s", common.namesInText(names[:]))
 		}
 	}
 	if invite.restricted {
 		roomName := "a deleted room"
 		room := State_knownRoom(state, serverID, invite.roomId)
 		if room != nil && invite.roomId > 0 {
-			roomName = fmt.tprintf("#%s", room.name)
+			roomName = fmt.tprintf("#%s", common.nameInText(room.name))
 		}
 		fmt.sbprintf(&builder, " · restricted to %s", roomName)
 	}
@@ -398,7 +406,7 @@ inviteRoomChoices :: proc(
 			choices,
 			AdminInviteChoice {
 				id = room.id,
-				label = fmt.aprintf("#%s", room.name, allocator = allocator),
+				label = fmt.aprintf("#%s", common.nameInText(room.name), allocator = allocator),
 				checked = room.id == selected,
 				enabled = true,
 			},
@@ -447,7 +455,7 @@ registrationDecisionText :: proc(
 		}
 	}
 	builder := strings.builder_make(allocator)
-	fmt.sbprintf(&builder, "%s by %s", verb, decider)
+	fmt.sbprintf(&builder, "%s by %s", verb, common.nameInText(decider))
 	if len(request.decidedAt) > 0 {
 		fmt.sbprintf(&builder, " · %s", attachmentRemovalTimeText(request.decidedAt))
 	}

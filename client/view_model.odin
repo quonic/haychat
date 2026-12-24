@@ -361,7 +361,7 @@ buildSidebarRows :: proc(
 			SidebarRow {
 				kind = .Channel,
 				id = room.id,
-				label = fmt.aprintf("# %s", room.name, allocator = allocator),
+				label = fmt.aprintf("# %s", common.nameInText(room.name), allocator = allocator),
 				description = room.description,
 				selected = inRoom && room.id == state.selected_channel_id,
 				unreadCount = room.unreadCount,
@@ -764,7 +764,11 @@ buildRoomEditorView :: proc(
 	view.title = "Edit room"
 	room := State_knownRoom(state, editor.serverID, editor.roomID)
 	if room != nil {
-		view.title = fmt.aprintf("Edit #%s", room.name, allocator = allocator)
+		view.title = fmt.aprintf(
+			"Edit #%s",
+			common.nameInText(room.name),
+			allocator = allocator,
+		)
 		current := roomAccessShown(room.access)
 		switch {
 		case view.access == current:
@@ -842,7 +846,7 @@ buildRoomEditorManagerRows :: proc(
 		}
 		row.label = strings.clone(name, allocator)
 		if row.locked {
-			row.label = fmt.aprintf("%s (you)", name, allocator = allocator)
+			row.label = fmt.aprintf("%s (you)", common.nameInText(name), allocator = allocator)
 		}
 		row.checked = true
 		for unchecked in editor.uncheckedManagers {

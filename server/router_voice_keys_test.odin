@@ -3,7 +3,6 @@ package server
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
-import "core:sync"
 import "core:testing"
 
 // Router tests for voice keys in encrypted rooms (protocol 21, voice.odin): joins, the checks
@@ -224,9 +223,7 @@ routerVoiceKeysTestError :: proc(drain: ^RouterVoiceTestDrain, peerID: u32) -> s
 
 @(test)
 testVoiceKeysRouterJoinsEncryptedRoomsAndRelaysKeys :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterVoiceKeysTest
 	routerVoiceKeysTestInit(&test)
 	defer routerVoiceKeysTestDeinit(&test)
@@ -345,9 +342,7 @@ testVoiceKeysRouterJoinsEncryptedRoomsAndRelaysKeys :: proc(t: ^testing.T) {
 
 @(test)
 testVoiceKeysRouterRefusesBadKeys :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterVoiceKeysTest
 	routerVoiceKeysTestInit(&test)
 	defer routerVoiceKeysTestDeinit(&test)
@@ -450,9 +445,7 @@ testVoiceKeysRouterRefusesBadKeys :: proc(t: ^testing.T) {
 
 @(test)
 testVoiceKeysRouterRefusesKeysInPlainRooms :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterVoiceKeysTest
 	routerVoiceKeysTestInit(&test)
 	defer routerVoiceKeysTestDeinit(&test)
@@ -475,9 +468,7 @@ testVoiceKeysRouterRefusesKeysInPlainRooms :: proc(t: ^testing.T) {
 
 @(test)
 testVoiceKeysRouterForgetsKeys :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterVoiceKeysTest
 	routerVoiceKeysTestInit(&test)
 	defer routerVoiceKeysTestDeinit(&test)
@@ -549,9 +540,7 @@ testVoiceKeysRouterForgetsKeys :: proc(t: ^testing.T) {
 // voice room still takes the newer one, so a key at the new epoch is accepted.
 @(test)
 testVoiceKeysRouterKeepsAppendDuringFirstJoin :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterVoiceKeysTest
 	routerVoiceKeysTestInit(&test)
 	defer routerVoiceKeysTestDeinit(&test)
@@ -619,9 +608,7 @@ testVoiceKeysRouterKeepsAppendDuringFirstJoin :: proc(t: ^testing.T) {
 
 @(test)
 testVoiceKeysRouterRelaysRateLimitedRequests :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterVoiceKeysTest
 	routerVoiceKeysTestInit(&test)
 	defer routerVoiceKeysTestDeinit(&test)

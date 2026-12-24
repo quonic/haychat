@@ -36,6 +36,13 @@ VIDEO_NOT_IN_VOICE_MESSAGE :: "Join this room's voice to share video"
 VIDEO_SCREEN_UNAVAILABLE_MESSAGE :: "Screen sharing is not available on this system"
 VIDEO_SOURCE_ENDED_MESSAGE :: "The video source stopped"
 VIDEO_EXHAUSTED_MESSAGE :: "The stream ran out of frame numbers"
+// While frames are too large to send (#351, State_videoShowTooDetailed).
+VIDEO_CAMERA_TOO_DETAILED_MESSAGE ::
+	"Your camera's picture has too much detail to be sent at this size. " +
+	"Choose a lower resolution in Settings → Video."
+VIDEO_SCREEN_TOO_DETAILED_MESSAGE ::
+	"Your screen has too much detail to be shared at this size. " +
+	"Choose a lower resolution in Settings → Video."
 VIDEO_CAMERA_OFF_MESSAGE :: "Camera video is turned off on this server"
 VIDEO_SCREEN_OFF_MESSAGE :: "Screen sharing is turned off on this server"
 VIDEO_NO_CAMERA_PERMISSION_MESSAGE :: "You may not share your camera in this room"
@@ -76,6 +83,8 @@ VideoLocalStream :: struct {
 	// sent, of this stream and before it knew the stream (protocol 44, #232).
 	streamDrops:  [common.VideoDropReason]int,
 	sessionDrops: [common.VideoDropReason]int,
+	// The sender's tooDetailed when it was last looked at (State_videoShowTooDetailed).
+	tooDetailed:  bool,
 	// The harness's video-source spec (owned); empty uses the settings.
 	spec:         string,
 }
@@ -1109,8 +1118,27 @@ State_videoForgetWants :: proc(state: ^State) {
 
 // ── Periodic work ─────────────────────────────────────────────────
 
+// Tells the user while none of a stream's frames is small enough to send (#351), until one gets
+// through or the stream ends. The message leaves an error that came after it alone.
+@(private = "file")
+State_videoShowTooDetailed :: proc(state: ^State, kind: common.VideoStreamKind) {
+	local := &state.video.local[kind]
+	message :=
+		kind == .Camera ? VIDEO_CAMERA_TOO_DETAILED_MESSAGE : VIDEO_SCREEN_TOO_DETAILED_MESSAGE
+	tooDetailed := local.sender != nil && sync.atomic_load(&local.sender.tooDetailed)
+	if tooDetailed {
+		// Again when something cleared it, such as a start of the other kind.
+		if !local.tooDetailed || len(state.video.lastError) == 0 {
+			ClientVideoState_setError(&state.video, message)
+		}
+	} else if local.tooDetailed && state.video.lastError == message {
+		ClientVideoState_setError(&state.video, "")
+	}
+	local.tooDetailed = tooDetailed
+}
+
 // The frame loop and the harness call this: finishes a portal open, ends streams whose source
-// stopped, and sends debounced subscriptions.
+// stopped, says when a stream's frames are too large, and sends debounced subscriptions.
 State_videoTick :: proc(state: ^State) {
 	// Admin → Video's load (#237), while Server settings is open on an admin's server.
 	State_videoLoadTick(state)
@@ -1146,9 +1174,7 @@ State_videoTick :: proc(state: ^State) {
 		if sender := local.sender; sender != nil {
 			if sync.atomic_load(&sender.exhausted) {
 				State_videoEndLocal(state, kind, VIDEO_EXHAUSTED_MESSAGE)
-				continue
-			}
-			if ended, failed := VideoSender_captureEnded(&sender.sender); ended {
+			} else if ended, failed := VideoSender_captureEnded(&sender.sender); ended {
 				reason := VIDEO_SOURCE_ENDED_MESSAGE
 				if failed {
 					if text := VideoStreamSender_lastError(sender); len(text) > 0 {
@@ -1158,6 +1184,7 @@ State_videoTick :: proc(state: ^State) {
 				State_videoEndLocal(state, kind, reason)
 			}
 		}
+		State_videoShowTooDetailed(state, kind)
 	}
 	State_videoFlushSubscriptions(state)
 }

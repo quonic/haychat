@@ -13,6 +13,11 @@
  *
  * A keyframe (forced, the first frame, or after a restart) starts the period again.
  *
+ * The rate control plans averages, not single frames: a screen full of text at 3840x2160 is a
+ * first keyframe of 1.4 to 3.8 MB, whatever the bitrate, and VP8E_SET_MAX_INTRA_BITRATE_PCT
+ * does not change that. So hcv_encoder_encode looks at each frame's size and encodes a picture
+ * again when it has to (#351, encodeAgain below).
+ *
  * Copyright (c) 2026 the HayChat authors. Same licence as HayChat (see LICENSE).
  */
 #include "haychat_video.h"
@@ -43,6 +48,24 @@
 #define HCV_TIMEBASE 90000
 #define HCV_ERROR_SIZE 256
 
+/* The coarsest quantizer of an ordinary frame, and two more for a picture whose frame was too
+ * large: COARSE makes about half as many bytes as the ordinary one, and VP9 has nothing above
+ * COARSEST. */
+#define HCV_QUANTIZER_MAX 52
+#define HCV_QUANTIZER_COARSE 60
+#define HCV_QUANTIZER_COARSEST 63
+
+/* After a frame that was too large (sharpen): how long no frame may be finer than the one that
+ * fitted, and by how many quantizers a second they may get finer after that. */
+#define HCV_COARSE_HOLD (HCV_TIMEBASE / 2)
+#define HCV_SHARPEN_PER_SECOND 30
+/* By how many quantizers a frame may be finer than the last one of the base layer: at first (0.7
+ * MB for noise in 3840x2160, the hardest picture), and then so that it takes about STEP_BYTES,
+ * but never more than MAX_STEP: faint detail costs nothing for a while, and then a lot. */
+#define HCV_SHARPEN_FIRST_STEP 3
+#define HCV_SHARPEN_MAX_STEP 6
+#define HCV_SHARPEN_STEP_BYTES (HCV_MAX_FRAME_BYTES * 6 / 10)
+
 struct HcvEncoder {
 	vpx_codec_ctx_t codec;
 	vpx_codec_enc_cfg_t cfg;
@@ -51,6 +74,14 @@ struct HcvEncoder {
 	/* Frames since the last keyframe; picks the position in the layer period. */
 	uint64_t framesSinceKeyframe;
 	int forceNextKeyframe;
+	/* The quantizer that made the last frame that was too large small enough, and that
+	 * frame's time; 0 once the encoder is back at its ordinary quantizers (sharpen). Until
+	 * then: the quantizer of the last frame of the base layer, and by how many quantizers
+	 * the next frame may be finer. */
+	int coarseQuantizer;
+	int64_t coarseSincePTS;
+	int baseQuantizer;
+	int sharpenStep;
 	char error[HCV_ERROR_SIZE];
 };
 
@@ -165,6 +196,10 @@ static void setLayerBitrates(vpx_codec_enc_cfg_t *cfg, int layers, int kbps) {
 	}
 }
 
+static int finestQuantizer(const HcvEncoderConfig *config) {
+	return config->kind == HCV_KIND_SCREEN ? 4 : 2;
+}
+
 static int fillEncoderConfig(HcvEncoder *encoder, const HcvEncoderConfig *config) {
 	vpx_codec_enc_cfg_t *cfg = &encoder->cfg;
 	if (vpx_codec_enc_config_default(vpx_codec_vp9_cx(), cfg, 0) != VPX_CODEC_OK) {
@@ -181,8 +216,8 @@ static int fillEncoderConfig(HcvEncoder *encoder, const HcvEncoderConfig *config
 	cfg->rc_end_usage = VPX_CBR;
 	cfg->rc_dropframe_thresh = 0;
 	cfg->rc_resize_allowed = 0;
-	cfg->rc_min_quantizer = config->kind == HCV_KIND_SCREEN ? 4 : 2;
-	cfg->rc_max_quantizer = 52;
+	cfg->rc_min_quantizer = (unsigned int)finestQuantizer(config);
+	cfg->rc_max_quantizer = HCV_QUANTIZER_MAX;
 	cfg->rc_undershoot_pct = 50;
 	cfg->rc_overshoot_pct = 50;
 	cfg->rc_buf_initial_sz = 500;
@@ -258,6 +293,7 @@ static int openEncoder(HcvEncoder *encoder, const HcvEncoderConfig *config) {
 	encoder->config = *config;
 	encoder->framesSinceKeyframe = 0;
 	encoder->forceNextKeyframe = 1;
+	encoder->coarseQuantizer = 0;
 
 	int screen = config->kind == HCV_KIND_SCREEN;
 	int cpuUsed = config->cpuUsed != 0 ? config->cpuUsed : (screen ? 8 : 7);
@@ -414,6 +450,179 @@ static void layerForFrame(int layers, uint64_t position, int *temporalID, vpx_en
 	}
 }
 
+/* Encodes the picture once: as a keyframe, or as the frame at this position of the layer
+ * period. frame is what came out; its data is valid until the next encode, its size 0 when
+ * nothing came out (with no lag and no dropped frames, there is always one). */
+static int32_t encodeOnce(HcvEncoder *encoder, const vpx_image_t *raw, int64_t pts, int keyframe,
+	HcvEncodedFrame *frame) {
+	if (keyframe) {
+		encoder->framesSinceKeyframe = 0;
+	}
+	int layers = encoder->config.temporalLayers;
+	int temporalID;
+	vpx_enc_frame_flags_t flags;
+	uint32_t frameFlags;
+	layerForFrame(layers, encoder->framesSinceKeyframe, &temporalID, &flags, &frameFlags);
+	if (keyframe) {
+		flags = VPX_EFLAG_FORCE_KF;
+	}
+	if (layers > 1) {
+		vpx_svc_layer_id_t layerID;
+		memset(&layerID, 0, sizeof(layerID));
+		layerID.spatial_layer_id = 0;
+		layerID.temporal_layer_id = temporalID;
+		layerID.temporal_layer_id_per_spatial[0] = temporalID;
+		if (vpx_codec_control(&encoder->codec, VP9E_SET_SVC_LAYER_ID, &layerID) !=
+			VPX_CODEC_OK) {
+			setCodecError(encoder, "vpx_codec_control(VP9E_SET_SVC_LAYER_ID)");
+			return HCV_ERROR_CODEC;
+		}
+	}
+	unsigned long duration = (unsigned long)(HCV_TIMEBASE / encoder->config.fps);
+	if (vpx_codec_encode(&encoder->codec, raw, (vpx_codec_pts_t)pts, duration, flags,
+		VPX_DL_REALTIME) != VPX_CODEC_OK) {
+		setCodecError(encoder, "vpx_codec_encode");
+		return HCV_ERROR_CODEC;
+	}
+	encoder->forceNextKeyframe = 0;
+	encoder->framesSinceKeyframe++;
+
+	memset(frame, 0, sizeof(*frame));
+	vpx_codec_iter_t iterator = NULL;
+	const vpx_codec_cx_pkt_t *packet;
+	while ((packet = vpx_codec_get_cx_data(&encoder->codec, &iterator)) != NULL) {
+		if (packet->kind != VPX_CODEC_CX_FRAME_PKT) {
+			continue;
+		}
+		frame->data = (const uint8_t *)packet->data.frame.buf;
+		frame->size = (int32_t)packet->data.frame.sz;
+		frame->pts = (int64_t)packet->data.frame.pts;
+		frame->temporalID = temporalID;
+		frame->flags = frameFlags;
+		if (packet->data.frame.flags & VPX_FRAME_IS_KEY) {
+			frame->flags = HCV_FRAME_KEYFRAME | HCV_FRAME_LAYER_SYNC;
+			frame->temporalID = 0;
+		}
+	}
+	return HCV_OK;
+}
+
+/* The finest and coarsest quantizer from the next frame on. libvpx gives them to every temporal
+ * layer; in the bypass mode used here it does not look at VP9E_SET_SVC_PARAMETERS' own again. */
+static int32_t setQuantizers(HcvEncoder *encoder, int finest, int coarsest) {
+	encoder->cfg.rc_min_quantizer = (unsigned int)finest;
+	encoder->cfg.rc_max_quantizer = (unsigned int)coarsest;
+	if (vpx_codec_enc_config_set(&encoder->codec, &encoder->cfg) != VPX_CODEC_OK) {
+		setCodecError(encoder, "vpx_codec_enc_config_set");
+		return HCV_ERROR_CODEC;
+	}
+	return HCV_OK;
+}
+
+/* The quantizer to encode a picture with again whose frame had size bytes at quantizer. The
+ * ordinary coarsest one is worth a try only when it will probably do: it makes a frame smaller by
+ * about 7% of its new size for each step from a finer one (text and noise, measured; 6% here). */
+static int coarserQuantizer(int32_t size, int quantizer) {
+	if (quantizer < HCV_QUANTIZER_MAX && (int64_t)size * 100 <=
+		(int64_t)HCV_MAX_FRAME_BYTES * (100 + 6 * (HCV_QUANTIZER_MAX - quantizer))) {
+		return HCV_QUANTIZER_MAX;
+	}
+	return quantizer < HCV_QUANTIZER_COARSE ? HCV_QUANTIZER_COARSE : HCV_QUANTIZER_COARSEST;
+}
+
+/* Encodes the picture again, coarser, until its frame is small enough. As a keyframe: the frame
+ * that was too large is never sent, but the encoder has already taken it as a reference. */
+static int32_t encodeAgain(HcvEncoder *encoder, const vpx_image_t *raw, int64_t pts,
+	HcvEncodedFrame *frame) {
+	int32_t encodes = 1;
+	int quantizer = 0;
+	if (vpx_codec_control(&encoder->codec, VP8E_GET_LAST_QUANTIZER_64, &quantizer) !=
+		VPX_CODEC_OK) {
+		setCodecError(encoder, "vpx_codec_control(VP8E_GET_LAST_QUANTIZER_64)");
+		return HCV_ERROR_CODEC;
+	}
+	while (frame->size > HCV_MAX_FRAME_BYTES && quantizer < HCV_QUANTIZER_COARSEST &&
+		encodes < HCV_MAX_ENCODES_PER_FRAME) {
+		quantizer = coarserQuantizer(frame->size, quantizer);
+		/* What was too fine for a whole picture a moment ago most likely still is. */
+		if (quantizer < encoder->coarseQuantizer) {
+			quantizer = encoder->coarseQuantizer;
+		}
+		/* Noted before anything can fail, so that sharpen takes these quantizers back. */
+		encoder->coarseQuantizer = quantizer;
+		encoder->coarseSincePTS = pts;
+		encoder->baseQuantizer = quantizer;
+		encoder->sharpenStep = HCV_SHARPEN_FIRST_STEP;
+		int32_t result = setQuantizers(encoder, quantizer, quantizer);
+		if (result == HCV_OK) {
+			result = encodeOnce(encoder, raw, pts, 1, frame);
+		}
+		if (result != HCV_OK) {
+			return result;
+		}
+		encodes++;
+	}
+	frame->encodes = encodes;
+	return HCV_OK;
+}
+
+/* Sets the quantizers for the picture at pts after a frame that was too large. The rate control
+ * has room for a while after a coarse frame and would spend it at once, on a frame that is too
+ * large again; so the frames get finer step by step instead. Two rules, the coarser one counts:
+ *
+ * - By time: nothing finer than what fitted for HCV_COARSE_HOLD, then HCV_SHARPEN_PER_SECOND.
+ *   Until that has reached the finest quantizer (two and a half seconds), frames may also be
+ *   coarser than usual, so that a screen that changes all the time is not encoded again for
+ *   every frame: with new noise in each picture at 3840x2160 it is one in a second or fewer.
+ * - By picture: at most sharpenStep finer than the last frame of the base layer, which is what
+ *   the next one of that layer refers to. An unchanged Windows desktop is a frame every 500 ms:
+ *   by time alone one frame would carry all the detail, and be too large each time.
+ *
+ * Whatever the pictures, it is at most three encodes more in each HCV_COARSE_HOLD, one for each of
+ * the quantizers above. */
+static int32_t sharpen(HcvEncoder *encoder, int64_t pts) {
+	int finest = finestQuantizer(&encoder->config);
+	int coarsest = HCV_QUANTIZER_MAX;
+	int quantizer = encoder->baseQuantizer - encoder->sharpenStep;
+	int64_t elapsed = pts - encoder->coarseSincePTS - HCV_COARSE_HOLD;
+	int64_t byTime = encoder->coarseQuantizer;
+	if (elapsed > 0) {
+		byTime -= elapsed * HCV_SHARPEN_PER_SECOND / HCV_TIMEBASE;
+	}
+	if (byTime > finest) {
+		coarsest = HCV_QUANTIZER_COARSEST;
+	}
+	if (quantizer < byTime) {
+		quantizer = (int)byTime;
+	}
+	if (quantizer < finest) {
+		quantizer = finest;
+	}
+	int32_t result = setQuantizers(encoder, quantizer,
+		quantizer > coarsest ? quantizer : coarsest);
+	if (result == HCV_OK && quantizer == finest) {
+		encoder->coarseQuantizer = 0;
+	}
+	return result;
+}
+
+/* Works out sharpenStep from what this frame of the base layer cost: a quantizer finer is 0.09 MB
+ * for a page of text at 3840x2160, 0.23 MB for noise, and hardly anything for an even surface. */
+static void learnStep(HcvEncoder *encoder, const HcvEncodedFrame *frame) {
+	int quantizer = 0;
+	if (vpx_codec_control(&encoder->codec, VP8E_GET_LAST_QUANTIZER_64, &quantizer) !=
+		VPX_CODEC_OK) {
+		return;
+	}
+	int finer = encoder->baseQuantizer - quantizer;
+	if (finer > 0 && !(frame->flags & HCV_FRAME_KEYFRAME)) {
+		int64_t step = (int64_t)HCV_SHARPEN_STEP_BYTES * finer / frame->size;
+		encoder->sharpenStep = step < 1 ? 1 :
+			step > HCV_SHARPEN_MAX_STEP ? HCV_SHARPEN_MAX_STEP : (int)step;
+	}
+	encoder->baseQuantizer = quantizer;
+}
+
 HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image, int64_t pts,
 	int32_t forceKeyframe, HcvEncodedFrameCallback callback, void *userdata) {
 	if (encoder == NULL || image == NULL || callback == NULL) {
@@ -440,61 +649,35 @@ HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image
 		raw.stride[plane] = image->strides[plane];
 	}
 
-	int keyframe = forceKeyframe || encoder->forceNextKeyframe;
-	if (keyframe) {
-		encoder->framesSinceKeyframe = 0;
-	}
-	int layers = encoder->config.temporalLayers;
-	int temporalID;
-	vpx_enc_frame_flags_t flags;
-	uint32_t frameFlags;
-	layerForFrame(layers, encoder->framesSinceKeyframe, &temporalID, &flags, &frameFlags);
-	if (keyframe) {
-		flags = VPX_EFLAG_FORCE_KF;
-	}
-	if (layers > 1) {
-		vpx_svc_layer_id_t layerID;
-		memset(&layerID, 0, sizeof(layerID));
-		layerID.spatial_layer_id = 0;
-		layerID.temporal_layer_id = temporalID;
-		layerID.temporal_layer_id_per_spatial[0] = temporalID;
-		if (vpx_codec_control(&encoder->codec, VP9E_SET_SVC_LAYER_ID, &layerID) !=
-			VPX_CODEC_OK) {
-			setCodecError(encoder, "vpx_codec_control(VP9E_SET_SVC_LAYER_ID)");
-			return HCV_ERROR_CODEC;
+	if (encoder->coarseQuantizer != 0) {
+		int32_t result = sharpen(encoder, pts);
+		if (result != HCV_OK) {
+			return result;
 		}
 	}
-	unsigned long duration = (unsigned long)(HCV_TIMEBASE / encoder->config.fps);
-	if (vpx_codec_encode(&encoder->codec, &raw, (vpx_codec_pts_t)pts, duration, flags,
-		VPX_DL_REALTIME) != VPX_CODEC_OK) {
-		setCodecError(encoder, "vpx_codec_encode");
-		return HCV_ERROR_CODEC;
+	HcvEncodedFrame frame;
+	int32_t result = encodeOnce(encoder, &raw, pts, forceKeyframe || encoder->forceNextKeyframe,
+		&frame);
+	if (result != HCV_OK) {
+		return result;
 	}
-	encoder->forceNextKeyframe = 0;
-	encoder->framesSinceKeyframe++;
-
-	int32_t delivered = 0;
-	vpx_codec_iter_t iterator = NULL;
-	const vpx_codec_cx_pkt_t *packet;
-	while ((packet = vpx_codec_get_cx_data(&encoder->codec, &iterator)) != NULL) {
-		if (packet->kind != VPX_CODEC_CX_FRAME_PKT) {
-			continue;
-		}
-		HcvEncodedFrame frame;
-		memset(&frame, 0, sizeof(frame));
-		frame.data = (const uint8_t *)packet->data.frame.buf;
-		frame.size = (int32_t)packet->data.frame.sz;
-		frame.pts = (int64_t)packet->data.frame.pts;
-		frame.temporalID = temporalID;
-		frame.flags = frameFlags;
-		if (packet->data.frame.flags & VPX_FRAME_IS_KEY) {
-			frame.flags = HCV_FRAME_KEYFRAME | HCV_FRAME_LAYER_SYNC;
-			frame.temporalID = 0;
-		}
-		callback(userdata, &frame);
-		delivered++;
+	if (frame.size == 0) {
+		return 0;
 	}
-	return delivered;
+	frame.encodes = 1;
+	if (frame.size > HCV_MAX_FRAME_BYTES) {
+		result = encodeAgain(encoder, &raw, pts, &frame);
+		if (result != HCV_OK) {
+			/* The next frame must not refer to the one that is not put out. */
+			encoder->forceNextKeyframe = 1;
+			return result;
+		}
+	}
+	if (encoder->coarseQuantizer != 0 && frame.temporalID == 0) {
+		learnStep(encoder, &frame);
+	}
+	callback(userdata, &frame);
+	return 1;
 }
 
 HCV_EXPORT const char *hcv_encoder_error(const HcvEncoder *encoder) {
