@@ -591,7 +591,8 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video-stats` | See [Video Stats](#video-stats). |
 | `video-settings [KEY=VALUE...]` | The server's video settings as this client last heard them (`settings`: `cameraEnabled`, `screenEnabled`, `maxStreamsPerRoom`, `maxStreamsPerServer`, `maxTotalKbps`, and per kind `maxKbps`, `maxWidth`, `maxHeight`, `maxFps`). With changes it sends the whole settings as an admin (`ClientAdminSetVideoSettings`): keys `camera`, `screen` (`on`/`off`), `room-streams`, `server-streams`, `total-kbps`, `camera-kbps`, `camera-width`, `camera-height`, `camera-fps`, `screen-kbps`, `screen-width`, `screen-height`, `screen-fps`. Values outside the server's bounds are an `ok:false` result; the answer is `admin_result` `video-settings`, and every session gets `video_settings`. A non-admin gets `protocol_error "Admin permission required"`. |
 | `video-load` | Asks for the server's video load as an admin (`ClientAdminVideoLoad`, protocol 37): `ok` at once, then `video_load`. A non-admin gets `protocol_error "Admin permission required"`. |
-| `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. |
+| `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. In a plaintext room they claim to be sealed instead, so the server's relay drops them and tells this client (`video_drops`, reason `UnexpectedSeal`). |
+| `video-delay MS` | Hands on the video datagrams this client receives MS (0 to 2000) later, as if the round trip were that much longer; see [Video Loss Injection](#video-loss-injection). |
 | `video-loss FRACTION` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened; see [Video Loss Injection](#video-loss-injection). |
 
 ### Video Events
@@ -605,6 +606,8 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video_keyframe_request` | `{"event":"video_keyframe_request","serverID":1,"roomID":2,"kind":"screen"}`: a viewer needs a keyframe (coalesced by the server to one per stream every 500 ms); the encoder makes the next frame one. |
 | `video_settings` | `{"event":"video_settings","serverID":1,"settings":{…}}`: the server's settings changed (the same shape as `video-settings`). |
 | `video_load` | `{"event":"video_load","serverID":1,"load":{"rooms":1,"cameraStreams":1,"screenStreams":1,"pausedStreams":0,"viewers":2,"maxTotalKbps":600,"demandKbps":4500,"allocatedKbps":600,"scaledStreams":2,"floorStreams":0,"measuredKbps":540}}`: the answer to `video-load` (`common.VideoLoad`): streams of each kind and the rooms they are in, paused streams (no viewer at Low or Full), forwarded viewers, the budget, the targets' egress before and after the budget, the streams it lowered (and those at their floor), and what the relay sent in the last second. |
+
+| `video_drops` | `{"event":"video_drops","serverID":1,"roomID":2,"kind":"camera","streamSessionID":"0e2d…","streamDrops":{"StreamRateLimited":12},"sessionDrops":{"ByteLimited":4}}`: what the server's relay dropped of this client's stream since the run began, by reason, and of the session's datagrams before it knew their stream (protocol 44); at most once a second, when a count rose. |
 
 ### Video Stats
 
@@ -621,12 +624,19 @@ sealed and opened), `error` (why the last stream failed or ended), and:
   `keyframesSent`, `fragmentsSent`, `bytesSent`, `sentKbps` (payload over the last second),
   `framesNoKey` (an encrypted room without a send key), `framesTooLarge`, `framesSealFailed`,
   `framesNotJoined`, `fragmentsFailed`, `paceWaits` and `paceWaitTotalMS` (the pacer held the
-  encode thread back).
+  encode thread back); and what the server's relay dropped of this run, as far as it told
+  (`video_drops`): `relayDropped` of the stream's own fragments and `relaySessionDropped` of the
+  whole session's datagrams before their stream was known. `relayDrops` has the reasons.
 - `remote`: per received stream, `userID`, `kind`, `streamSessionID`, `wanted` and `sent` (the
   subscription), `fragments`, `bytes`, `kbps`, `layer` (the highest temporal layer received in
   the last second, -1 for none), the reassembly counters `duplicates`, `late`, `mismatched`,
   `framesComplete`, `framesIncomplete`, `framesLost` (frames of the layers received that never
   came or stayed incomplete: the base layer always, a higher one while its frames keep coming),
+  the repairs (protocol 44): `fragmentsLost` (by the network, before any repair, as the receiver
+  report counts them), `fragmentsAsked` (each try counts), `nacksSent`, `fragmentsRepaired`,
+  `repairsUnused` (came too late, or the original did after all), `framesRepaired` (complete only
+  thanks to a repair) and `repairRTTMS` (the measured time from a NACK to its repair, 0 before
+  the first),
   `keyframes`, `framesDecoded`, `framesSkipped` (complete but not decodable: waiting for a
   keyframe, or after a lost layer 1 frame), `decodeErrors`, `tooLarge`, `openFailures`,
   `notSealed`, `noKey`, `keyframeRequests`, `width`, `height`, `waitingForKeyframe`,
@@ -637,10 +647,13 @@ sealed and opened), `error` (why the last stream failed or ended), and:
   one host, whose monotonic clock both clients read).
 - `network`: channel 3's `datagramsReceived`, `fragmentsDelivered`, `dropped` (by reason:
   `Malformed`, `Replayed`, `TooOld`, `BadTag`, `Inactive`, `FragmentMalformed`, `NotJoined`,
-  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `sendFailed`,
-  `inboundOverflow` (the receive thread fell behind), `unknownStream` (fragments of no listed
-  stream) and `reportsSent` (receiver reports). The relay's own drop counters stay on the
-  server (its `[Status]` line); nothing reports them to clients.
+  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `sendFailed`, `nacksSent` (of
+  the datagrams sent), `inboundOverflow` (the receive thread fell behind), `unknownStream`
+  (fragments of no listed stream) and `reportsSent` (receiver reports).
+- `relayDrops`: the relay's drops by reason, one entry `{"kind":"camera","session":false,
+  "reasons":{"StreamRateLimited":12}}` per local stream that lost something, `session` true for
+  the drops counted for the whole session; empty when the server reported none. The reasons are
+  `common.VideoDropReason`'s names, as in the server's `video_drops_<reason>` status pairs.
 
 ### Video Loss Injection
 
@@ -648,26 +661,39 @@ A client built with `-define:HAYCHAT_TEST_FAULTS=true` drops a share of the vide
 network worker opened, before they reach the receive thread, as a lossy network would:
 `HAYCHAT_TEST_VIDEO_LOSS` sets the share at start (0 to 1) and `HAYCHAT_TEST_VIDEO_SEED` the
 splitmix64 seed (default 1); `video-loss FRACTION` changes it while the client runs (a normal
-build refuses it). The drops are counted in `video-stats` as `network.dropped.FaultDropped`. A
-normal build compiles none of it.
+build refuses it). The drops are counted in `video-stats` as `network.dropped.FaultDropped`. The
+same share of the `VideoNack`s the client sends is lost too, and of the repairs like of
+everything else.
+
+The round trip on one host is near zero, which makes repairs look better than they are.
+`HAYCHAT_TEST_VIDEO_DELAY_MS` (0 to 2000), or `video-delay MS` while the client runs, hands each
+received datagram on that much later. All of the added round trip is on the way to the viewer,
+which is the same to the repair: a fragment is asked for after it should have arrived, so the
+relay hears of it one round trip after it sent it, whichever way is the slow one.
+
+A normal build compiles none of this.
 
 ### Video Proof
 
 `dev/video-proof.sh` (`./dev.sh live --video`, and `--all`) drives headless clients through a real
 server with a 640x360@15 pattern camera and screen: B receives A's camera at Low without asking
 (base layer only, increasing pattern numbers, no decode error) and every layer at Full; A's screen
-reaches B only after `video-watch`, from a keyframe; under 5 % injected loss B keeps decoding, its
-layer falls to the base, the server coalesces its keyframe requests, and its layer is back at the
-top about 12 s after the loss stops; as an admin A refuses a second stream at one per room, ends the
+reaches B only after `video-watch`, from a keyframe; under 5 % injected loss B gets the lost
+fragments again from the relay, decodes at least three of four frames and keeps the top layer, also
+with 80 ms more round trip; at 30 % its layer falls to the base, the server coalesces its keyframe
+requests, and its layer is back at the top about 15 s after the loss stops; frames of A that claim
+a seal in the plaintext room are dropped by the relay, which A hears of (`video_drops`,
+`relayDrops`); as an admin A refuses a second stream at one per room, ends the
 camera by turning camera video off, lowers the camera bitrate (the target reaches A and its sent
 rate follows within seconds: from a few hundred kbps to under 100), scales both targets into a 600
 kbps budget (and `video-load` shows A both streams lowered, the budget in use and measured egress,
 while B, no admin, is refused) and pauses the screen nobody watches; taking `share-screen` from the
 room ends B's share and refuses a new one; A leaving voice empties B's list; and in an encrypted
-room A's camera opens for B and C, frames with a forged header fail to open at both, and after A
-removes C only B keeps decoding. It restores the server's video settings, also after a failure, and
-takes about 60 s. `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and
-`HAYCHAT_VIDEO_PROOF_LOSS` sets the injected loss.
+room A's camera opens for B and C, at B also under 5 % loss with repairs, frames with a forged
+header fail to open at both, and after A removes C only B keeps decoding. It restores the server's
+video settings, also after a failure, and takes about two minutes.
+`HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and `HAYCHAT_VIDEO_PROOF_LOSS` sets
+the injected loss that is repaired.
 
 ### Video Measurements
 
@@ -675,12 +701,20 @@ takes about 60 s. `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage an
 between headless clients on one host with the synthetic sources: CPU per stream (per thread
 name from `/proc`: `hc-vcapture`, `hc-vencode` and libvpx's `vpx_enc_worker` at the sender,
 `hc-vreceive` and `vpx_tile_worker` at a viewer, `hc-network` in both and in the server, where
-it carries the relay), capture-to-decode latency from the marks, loss at 1, 5 and 10 %, the
-sent bitrate across a cap change, and the server at the default 100 Mbps budget with viewers
+it carries the relay), capture-to-decode latency from the marks, loss at 1, 5 and 10 % (also
+with a longer round trip), the sent bitrate across a cap change, and the server at the default 100 Mbps budget with viewers
 that have no video library (they reassemble and report but decode nothing). The client threads
-are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s) and
-`HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS` the relay's viewers (12); `dev/tools/video-measure-report.py`
-works out the numbers. The results and what they say about the defaults are in
+are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s),
+`HAYCHAT_VIDEO_MEASURE_DELAYS` the milliseconds added to the round trip in the second and later
+loss runs ("50 100"), `HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS` the relay's viewers (12) and
+`HAYCHAT_VIDEO_MEASURE_STAGES` which parts run ("1 2 3 4 5": idle, streams, loss, bitrate,
+relay); `dev/tools/video-measure-report.py` works out the numbers.
+
+The repair schedule alone, without a server, codec or clock, runs in a unit test over simulated
+round trips of 10 to 200 ms; `HAYCHAT_VIDEO_REPAIR_TABLE=1 odin test client
+-define:ODIN_TEST_NAMES=client.testVideoRepairOverARoundTrip` prints its table.
+
+The results and what they say about the defaults are in
 [video-manual-test.md](video-manual-test.md#measurements).
 
 ## Encryption Keys

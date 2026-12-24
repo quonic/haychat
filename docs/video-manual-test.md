@@ -405,7 +405,8 @@ datagrams, uniformly, for 20 s; then none):
   to 8 fps. At 5 % it is frozen 90 % of the time. A screen is mostly frozen already at 1 %. The server's
   coalescing works (one request a second per stream). After the loss stops, the picture
   returns at the next keyframe and the top layer about 10 to 13 s later (two 5 s steps of the
-  router's layer choice). This is the case for NACK (the follow-up in design 13).
+  router's layer choice). This is the case for NACK (the follow-up in design 13), which protocol
+  44 added: see the next run.
 - The loss is uniform. Real Wi-Fi loss comes in bursts, which may hurt less per lost packet
   and more per burst.
 
@@ -443,6 +444,83 @@ host can run them. Requested egress is 108 Mbps against the 100 Mbps budget.)
   step 5), so the senders kept 1500 and 3000 kbps. Since #238 every cut by the budget's scaling is
   sent, however small; this run is from before that and has not been repeated.
 
+### 2026-12-24, repairs (protocol 44, #223)
+
+`./dev.sh live --measure` before (main 79e3bcd) and after the relay's fragment cache and the
+viewers' `VideoNack`s. The same machine as above on Linux 7.3.10, Odin dev-2026-12:709b1cf,
+libvpx 1.15.0, everything `-o:speed`. Other work ran on it at the same time: the load average was
+13 to 30 during the loss runs before, and 25 to 125 (median 52, of 48 threads) after. That shows
+in the streams' encode and decode times (a camera frame 20.2 ms instead of 19.3, 3.5 instead of
+2.7), so compare those with the first run, not with each other. It works against the repairs, not
+for them.
+
+**Loss** (a uniform share of the video datagrams viewer B receives, for 20 s, and since protocol
+44 of the NACKs it sends; one host, so a round trip near zero):
+
+| Stream | Loss | Decoded: before → after | Frames lost | Keyframe requests | Mean layer | Waiting for a keyframe | Longest freeze | Fragments lost / repaired (after) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Camera 720p30 | 1 % | 5.8 → **30.0 fps** | 24 → 0 | 14 → 0 | 0.3 → 2.0 | 35 → 0 % | 3 → 0 s | 38 / 38 |
+| Camera 720p30 | 5 % | 0.8 → **30.1 fps** | 71 → 0 | 21 → 0 | 0.2 → 2.0 | 90 → 0 % | 9 → 0 s | 189 / 189 |
+| Camera 720p30 | 10 % | 0.0 → **11.1 fps** | 116 → 5 | 22 → 2 | 0.2 → 0.5 | 100 → 0 % | 20 → 0 s | 190 / 184 |
+| Screen 1080p15 | 1 % | 0.6 → **14.9 fps** | 33 → 1 | 20 → 0 | 0.1 → 2.0 | 75 → 0 % | 7 → 0 s | 59 / 58 |
+| Screen 1080p15 | 5 % | 0.3 → **14.8 fps** | 69 → 1 | 22 → 0 | 0.1 → 2.0 | 95 → 0 % | 11 → 0 s | 316 / 317 |
+| Screen 1080p15 | 10 % | 0.0 → **5.9 fps** | 86 → 5 | 21 → 2 | 0.1 → 0.5 | 100 → 0 % | 20 → 0 s | 307 / 301 |
+
+(A repair counts when it arrives and a loss when its frame is done, so a window's ends can differ
+by one.)
+
+**Loss with a longer round trip** (after; `video-delay` hands B's datagrams on that much later,
+which is the same to a repair as a round trip that much longer):
+
+| Stream | Added round trip | Loss | Decoded | Frames lost | Fragments lost / repaired | Keyframe requests | Mean layer | Longest freeze |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Camera 720p30 | 50 ms | 1 % | 29.8 fps | 1 | 34 / 33 | 0 | 2.0 | 0 s |
+| Camera 720p30 | 50 ms | 5 % | 30.1 fps | 0 | 176 / 176 | 0 | 2.0 | 0 s |
+| Camera 720p30 | 50 ms | 10 % | 13.4 fps | 3 | 209 / 206 | 0 | 0.7 | 0 s |
+| Camera 720p30 | 100 ms | 1 % | 29.5 fps | 14 | 33 / 18 | 0 | 2.0 | 0 s |
+| Camera 720p30 | 100 ms | 5 % | 23.8 fps | 82 | 195 / 107 | 3 | 2.0 | 1 s |
+| Camera 720p30 | 100 ms | 10 % | 8.7 fps | 44 | 204 / 153 | 9 | 0.6 | 2 s |
+| Screen 1080p15 | 50 ms | 1 % | 15.1 fps | 0 | 61 / 61 | 0 | 2.0 | 0 s |
+| Screen 1080p15 | 50 ms | 5 % | 15.0 fps | 2 | 295 / 292 | 0 | 2.0 | 0 s |
+| Screen 1080p15 | 50 ms | 10 % | 9.1 fps | 6 | 378 / 369 | 0 | 1.1 | 0 s |
+| Screen 1080p15 | 100 ms | 1 % | 13.8 fps | 23 | 51 / 23 | 0 | 2.0 | 0 s |
+| Screen 1080p15 | 100 ms | 5 % | 11.9 fps | 66 | 301 / 159 | 0 | 2.0 | 0 s |
+| Screen 1080p15 | 100 ms | 10 % | 5.5 fps | 42 | 405 / 260 | 6 | 0.8 | 1 s |
+
+**The repair schedule alone** (`client.testVideoRepairOverARoundTrip` with
+`HAYCHAT_VIDEO_REPAIR_TABLE=1`: 60 s of a 720p30 camera on a virtual clock, uniform loss on the
+fragments, the repairs and the NACKs, all three layers forwarded throughout):
+
+| Round trip | 1 %: fps, longest gap | 5 % | 10 % |
+| --- | --- | --- | --- |
+| 10 ms | 30.0, 82 ms | 29.9, 128 ms | 29.6, 217 ms |
+| 50 ms | 29.9, 121 ms | 29.5, 238 ms | 29.6, 400 ms |
+| 100 ms | 29.4, 298 ms | 26.8, 302 ms | 20.9, 2.6 s |
+| 200 ms | 28.9, 670 ms | 20.9, 1.8 s | 14.2, 4.8 s |
+
+- Up to about 50 ms round trip, a camera and a screen keep their full rate at 5 % loss, with no
+  keyframe request and no layer lost. Before, 1 % was enough to stop a screen.
+- At 100 ms the top layer is not repaired: waiting for it would hold up frames that do not need
+  it (`VIDEO_REPAIR_TOP_RTT_MAX_MS`). A lost top layer frame is simply missing, which is most of
+  the difference to 30 fps there, and the picture goes on.
+- At 10 % the frame rate falls on purpose. The repairs work (184 of 190), but loss before repair
+  above 10 % means a link too small for the stream, so the server takes the viewer down to the
+  base layer (7.5 of 30 fps, 40 % of the bits). 10 % is the rule's threshold, so these runs
+  waver around it. The layers return about 12 s after the loss stops, as before.
+- Repairs cost what was lost: about 5 % more datagrams to that viewer at 5 % loss. Over the whole
+  run the relay sent 3353 fragments again for 2854 NACKs, and refused 42 parts of them (frames
+  not forwarded, above the layer, no longer cached, or over the viewer's budget).
+- The loss is uniform and the delay constant. Bursts and jitter on a real link are not measured.
+
+**Relay.** At the 100 Mbps budget (twelve viewers, four streams) the server's network thread took
+7.1 % of a core for 98.1 Mbps, against 6.1 % for 99.7 before; the machine was busier. The
+benchmark (`testVideoRelayThroughputBenchmark`, `-o:speed`, five runs of each build in turn) gives
+604,000 to 615,000 resealed datagrams a second before and 598,000 to 614,000 after: the copy into
+the cache costs nothing that shows. The first run after the change found a crash the tests had
+missed, a fragment stored exactly at the end of the cache's ring, which only a stream that fills
+512 KiB reaches; `testVideoRelayCacheWrapsAtEveryDistance` and
+`testVideoRelaySurvivesArbitraryTraffic` now cover it.
+
 ### What the numbers say about the defaults
 
 No default changes; the measurements support all of them.
@@ -465,7 +543,6 @@ No default changes; the measurements support all of them.
 
 What the numbers leave open (follow-ups listed in #212's pull request):
 
-- recovery from loss (NACK);
 - the encode call's wall-clock time on lightly loaded cores (fewer encoder threads);
 - the budget's 10 % slack (fixed by #238);
 - the same runs on a laptop and on Windows (#220).
