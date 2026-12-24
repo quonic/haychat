@@ -641,9 +641,10 @@ MainRouterState_sendToMessageReaders :: proc(
 }
 
 // D8: a deleted message's files became Removed tombstones in the delete statement. Their
-// downloads end (ATTACHMENT_REMOVED_MESSAGE), the storage worker deletes the files, and each
-// reader hears ServerAttachmentRemoved for each (notice names the message), so clients give the
-// quota back and abandon their downloads exactly as for an admin's removal.
+// downloads end, the storage worker deletes the files, and each reader hears
+// ServerAttachmentRemoved for each (notice names the message), so clients give the quota back
+// and abandon their downloads exactly as for an admin's removal, but are told the message was
+// deleted (protocol 42).
 @(private = "file")
 MainRouterState_messageDeleteRemoveFiles :: proc(
 	pm: ^ProcessManager,
@@ -656,12 +657,7 @@ MainRouterState_messageDeleteRemoveFiles :: proc(
 	}
 	blobs := make([dynamic]common.DatabaseAttachmentBlob, 0, len(changed.removedBlobs))
 	for blobID in changed.removedBlobs {
-		MainRouterState_attachmentCancelDownloads(
-			pm,
-			state,
-			blobID,
-			common.ATTACHMENT_REMOVED_MESSAGE,
-		)
+		MainRouterState_attachmentCancelDownloads(pm, state, blobID, .MessageDeleted)
 		append(&blobs, common.DatabaseAttachmentBlob{blobId = blobID, state = .Removed})
 	}
 	attachmentStorageSend(
@@ -673,6 +669,7 @@ MainRouterState_messageDeleteRemoveFiles :: proc(
 	for blobID in changed.removedBlobs {
 		removed := notice
 		removed.blobId = blobID
+		removed.kind = .MessageDeleted
 		for userID in changed.readerUserIds {
 			MainRouterState_sendMessageToUserID(
 				pm,

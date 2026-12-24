@@ -17,8 +17,9 @@
 --   envelope left on the server can give anyone a tombstone, without its edits,
 -- - deletes sealed edits of the same two kinds from messages that stay (their edit counts
 --   follow, and readers see the version before),
--- - makes the files of the deleted messages Removed tombstones, with a row in the removal log
---   (Server settings, Removed files) without an admin, as remove-attachment.sql does.
+-- - makes the files of the deleted messages Removed tombstones of the kind "message deleted"
+--   (common.AttachmentRemovalKind), with a row in the removal log (Server settings, Removed
+--   files) without an admin, as remove-attachment.sql does.
 --
 -- A tombstone is what deleting a message leaves: its ID, sender, time and client message ID, so
 -- histories keep their order and nothing can be sent again under the same ID (the edits' IDs
@@ -94,10 +95,11 @@ BEGIN
 			confirmText;
 	END IF;
 	-- Migration 22 came with protocol 40: every envelope stored before it is version 1, and
-	-- the server has taken only version 2 since. Migration 23 brought the reserved edit IDs.
+	-- the server has taken only version 2 since. Migration 23 brought the reserved edit IDs,
+	-- migration 24 the removal kinds.
 	SELECT applied_at INTO protocol40At FROM schema_migrations WHERE version = 22;
-	IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = 23) THEN
-		RAISE EXCEPTION 'this database is older than this helper (schema version 23): start '
+	IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = 24) THEN
+		RAISE EXCEPTION 'this database is older than this helper (schema version 24): start '
 			'the server of the same release on it first';
 	END IF;
 	IF confirmText = '1' THEN
@@ -196,7 +198,8 @@ BEGIN
 		WHERE cm.deleted_at IS NULL
 		AND cm.id IN (SELECT message_id FROM haychat_v1_edits WHERE kind = 'room');
 
-		WITH removed AS (UPDATE attachments a SET state = 3, removed_at = now()
+		WITH removed AS (UPDATE attachments a SET state = 3, removed_at = now(),
+			removal_kind = 4 -- MessageDeleted, as the server's own delete writes
 			FROM haychat_v1_files f WHERE f.id = a.id RETURNING a.*)
 		INSERT INTO attachment_removals (blob_id, owner_user_id, removed_by_user_id, removed_at,
 			reason, room_id, direct, encrypted, chat_message_id, direct_message_id, name)

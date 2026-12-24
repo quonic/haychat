@@ -452,8 +452,8 @@ What a mismatched pair does:
 
 - **A row without its file** (the blob directory is older than the dump, or was lost): the
   message still lists the file, but a download fails with "Attachment not found" (clients show
-  "Attachment unavailable"). The server is not a backup, so it then marks that file removed, as
-  an admin removal would: the card reads "Attachment removed by an admin", and Server settings →
+  "Attachment unavailable"). The server is not a backup, so it then marks that file removed: the
+  card reads "This file is no longer on the server", and Server settings →
   **Removed files** lists it with the reason "File missing from storage" and no admin. It marks
   nothing while `blobs/` is missing, unreadable or empty, or the file's shard directory
   `blobs/<2 hex>` is missing (a volume that did not mount), and at most 10 files an hour; it
@@ -507,7 +507,8 @@ makes the file a removed tombstone, as an admin's removal does: its message stay
 as removed, nobody can download it, and it frees its owner's quota. It refuses an unknown,
 uploading or already removed blob. SQL cannot reach the running server, so the file itself is
 deleted by the server's hourly pass (and at its next start), and connected clients see the
-removal on their next history fetch, as with other changes made in the database. An admin who
+removal on their next history fetch, as with other changes made in the database. The file's card
+then reads "Attachment removed", without naming an admin. An admin who
 removes a file from the client deletes it at once and tells everyone who may read its message.
 
 Both ways add a row to the removal log, the `attachment_removals` table (migration 16): the
@@ -575,7 +576,7 @@ The first command changes nothing: it prints what the database holds and what wo
 second deletes it in one transaction and prints the counts before and after. **It cannot be
 undone, and it deletes other people's messages**: tell your users first, and take a
 [backup](#backups) if anyone may still want them. It needs a database this release has migrated
-(schema version 23).
+(schema version 24).
 
 **Run the second command at a quiet time.** The server may keep running, but it stalls until
 the helper is done: it has one database connection, so as soon as one message, edit or upload

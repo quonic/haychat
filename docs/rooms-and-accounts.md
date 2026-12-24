@@ -498,9 +498,11 @@ section (see the [user guide](user-guide.md#removing-files-and-storage)).
 - **Removing a file.** An admin may remove any finished file, including their own: the file is
   deleted from the server's disk, its message stays and shows "Attachment removed by an admin"
   where the file was, nobody can download it again, and it stops counting toward its owner's
-  quota. A download in progress is cut off with the same sentence. The message's signature still
-  verifies, because the server keeps everything the sender signed. An optional reason (at most
-  500 bytes) is written to the server's log with the file, the admin and the owner.
+  quota. A download in progress is cut off with the same sentence. (Files that went another way
+  say so: "This file is no longer on the server", "The message with this file was deleted", or
+  "Attachment removed" after an operator's removal.) The message's signature still verifies,
+  because the server keeps everything the sender signed. An optional reason (at most 500 bytes)
+  is written to the server's log with the file, the admin and the owner.
 - **The removal log** (protocol 29). Every removal is also kept in a log on the server, with its
   reason: when, whose file, which admin removed it (or "an operator" for a removal made with
   SQL), where (the room, or a direct message), and the file's name unless it was encrypted (the
@@ -630,9 +632,10 @@ newest message.
   direct message with files is not queued while the other person's key is being fetched; it
   stays in the draft. The server is not a backup of its files: a file whose row the server keeps
   but whose file is gone from its disk (a database restored without its blob directory) shows as
-  unavailable to the first reader who tries it, and the server then marks it removed, as an
-  admin removal would, so its card reads "Attachment removed by an admin" (the removal log says
-  "File missing from storage", removed by an operator). While the blob directory looks absent or
+  unavailable to the first reader who tries it, and the server then marks it removed, so its
+  card reads "This file is no longer on the server" (the removal log says "File missing from
+  storage", removed by "an operator"). A file removed before protocol 42 whose cause the database
+  could not prove reads only "Attachment removed". While the blob directory looks absent or
   incomplete, or after 10 such marks in an hour, it marks nothing and the file only shows as
   unavailable ([protocol.md](protocol.md), Missing files).
 - Room messages are end-to-end encrypted only in encrypted rooms, and direct messages only when

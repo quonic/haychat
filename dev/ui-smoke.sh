@@ -77,7 +77,9 @@ set -euo pipefail
 #      upload finishes and she sends the file with a line of text. bob must list it signed and
 #      save it with a matching hash. bob sends alice an encrypted file in their direct
 #      conversation; she saves it through its card (`save-path` answers the save dialog) and
-#      its hash must match. Admin alice removes her own file from its card's menu with a
+#      its hash must match. Then the server loses bob's stored file (the script deletes it) and
+#      bob's own download finds out: alice's card turns to "This file is no longer on the
+#      server" (#167). Admin alice removes her own file from its card's menu with a
 #      reason: her card shows "Attachment removed by an admin", bob hears attachment_removed
 #      and his history lists it removed. Last she opens Admin → Storage and
 #      (protocol 29) Removed files, which lists her removal with its reason.
@@ -327,6 +329,14 @@ if ((pending_before == 0)); then
 	badge_after_approval="wait-gone \"1 pending\" 10000"
 else
 	badge_after_approval="wait-text \"$pending_before pending\" 10000"
+fi
+# Step 14 deletes bob's stored file behind the server's back, when this script can reach it
+# (dev/live-proof.sh exports HAYCHAT_ATTACHMENT_DIR); alice's card then says why it is gone.
+missing_card=""
+if [[ -n "${HAYCHAT_ATTACHMENT_DIR:-}" ]]; then
+	missing_card="wait-text \"This file is no longer on the server\" 60000
+wait-gone \"Save…\" 5000
+screenshot $screenshot_dir/49-file-missing.bmp"
 fi
 
 # alice's profile is fresh, so its only server gets ID 1; the DM composer's widget ID is
@@ -683,6 +693,7 @@ wait-text "Cancel" 5000
 screenshot $screenshot_dir/48-file-saving.bmp
 wait-text "Saved as $(basename "$alice_saved")" 30000
 screenshot $screenshot_dir/49-file-saved.bmp
+$missing_card
 # Admin: remove her own file from its card's menu, with a reason.
 click "# general"
 wait-text "$alice_file_name" 10000
@@ -1044,7 +1055,25 @@ upload_line=$(wait_for_match bob '^\{"event":"attachment_done",.*"direction":"up
 	"$upload_start") || fail "[files] bob's upload did not finish"
 [[ "$upload_line" == *'"encrypted":true'* ]] || fail "[files] bob's file to alice was not sealed"
 [[ "$upload_line" =~ \"blobID\":\"([0-9a-f]{32})\" ]] || fail "[files] no blob in $upload_line"
-expect_ok bob dm "$user_alice" --attach "${BASH_REMATCH[1]}" "$bob_file_message"
+bob_blob=${BASH_REMATCH[1]}
+dm_start=$(wc -l <"$work_dir/bob.out")
+expect_ok bob dm "$user_alice" --attach "$bob_blob" "$bob_file_message"
+dm_line=$(wait_for_match bob "^\\{\"event\":\"direct_message\",.*\"blobID\":\"$bob_blob\"" \
+	"$dm_start") || fail "[files] bob's message with his file did not come back"
+[[ "$dm_line" =~ \"id\":([0-9]+),\"senderID\" ]] || fail "[files] no message ID in $dm_line"
+bob_file_message_id=${BASH_REMATCH[1]}
+
+if [[ -n "$missing_card" ]]; then
+	echo "==> [ui] the server loses bob's file; alice's card says so (#167)"
+	wait_for_shot 49-file-saved.bmp
+	rm -- "$HAYCHAT_ATTACHMENT_DIR/blobs/${bob_blob:0:2}/$bob_blob"
+	missing_start=$(wc -l <"$work_dir/bob.out")
+	expect_ok bob attach-download "@$user_alice" "$bob_file_message_id" 0 "$work_dir/bob-again.bin"
+	missing_line=$(wait_for_match bob \
+		"^\\{\"event\":\"attachment_removed\",.*\"blobID\":\"$bob_blob\",.*\"kind\":\"missing\"" \
+		"$missing_start") || fail "[files] bob never heard that the server lost his file"
+	echo "    bob< $missing_line"
+fi
 
 echo "==> [ui] bob posts in #general for alice to delete as an admin (#76 M3)"
 edits_start=$(wc -l <"$work_dir/bob.out")
@@ -1179,14 +1208,15 @@ echo "==> [ui] alice saved bob's file through its card"
 
 echo "==> [ui] alice removed her file from its menu; bob sees it removed"
 removed_line=$(wait_for_match bob \
-	"^\\{\"event\":\"attachment_removed\",.*\"blobID\":\"$alice_blob\"" "$reconnect_start") ||
+	"^\\{\"event\":\"attachment_removed\",.*\"blobID\":\"$alice_blob\",.*\"kind\":\"admin\"" \
+	"$reconnect_start") ||
 	fail "[files] bob never heard that alice's file was removed"
 echo "    bob< $removed_line"
 history_start=$(wc -l <"$work_dir/bob.out")
 expect_ok bob history 1
 history_line=$(wait_for_match bob "^\\{\"event\":\"room_history\"," "$history_start") ||
 	fail "[files] bob got no history"
-[[ "$history_line" == *"\"blobID\":\"$alice_blob\""*'"removed":true'* ]] ||
+[[ "$history_line" == *"\"blobID\":\"$alice_blob\""*'"removed":true,"removalKind":"admin"'* ]] ||
 	fail "[files] bob's history does not list alice's file removed"
 
 echo "==> [ui] alice edited and deleted messages from the window; bob saw each (#76 M3)"

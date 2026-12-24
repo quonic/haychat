@@ -780,13 +780,8 @@ testMainRouterRoomTypesAreValidatedAndEnforced :: proc(t: ^testing.T) {
 	assert(!inVoice, "expected the refused join to leave bob out of voice")
 
 	// A voice-only room refuses chat in the post statement.
-	routerTestSendSealed(
-		&h,
-		&clients[1].transport,
-		2,
-		.ClientChatMessage,
-		routerTestSignedChat(&h, clients[1].identityKey, 7, clients[1].userID, "hello"),
-	)
+	chat := routerTestSignedChat(&h, clients[1].identityKey, 7, clients[1].userID, "hello")
+	routerTestSendSealed(&h, &clients[1].transport, 2, .ClientChatMessage, chat)
 	post := routerPollDatabaseQuery(&h)
 	defer IPC__database_query_request_deinit(post.request)
 	MainRouterState_handleDatabaseResult(
@@ -798,7 +793,7 @@ testMainRouterRoomTypesAreValidatedAndEnforced :: proc(t: ^testing.T) {
 			result = common.DatabasePostRoomChatMessageResult{isMember = true, chatDisabled = true},
 		},
 	)
-	routerTestExpectProtocolError(&h, peers[:], CHAT_DISABLED_MESSAGE)
+	routerTestExpectProtocolError(&h, peers[:], CHAT_DISABLED_MESSAGE, chat.clientMessageId)
 	routerTestExpectNoNetworkMessage(&h, "expected the refused post to reach nobody")
 }
 

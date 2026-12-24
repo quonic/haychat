@@ -282,6 +282,12 @@ yourself.
   direct conversation whose **Send without encryption** switch changed after the upload, "A file
   was uploaded unencrypted; remove it and attach it again" (or "encrypted"). The chips go once
   the message is sent.
+- **A message the server refuses.** If the server refuses a message you sent (say you lost the
+  permission to attach files a moment before), only that message comes back: its text returns to
+  the message box, in front of anything you typed since, its files return as chips, and the
+  reason is shown. Other messages you sent are not affected. This also holds for messages
+  without files. A chip that says "This file can no longer be sent; attach it again" has to be
+  removed first.
 - **Encryption.** In encrypted rooms and encrypted direct conversations your client encrypts
   each file before it uploads it, and the file's key, name and type travel inside the encrypted
   message: the server stores only ciphertext, padded to a coarse size, and sees how many files a
@@ -307,12 +313,15 @@ yourself.
   server has no such file for you (it answered "Attachment not found"), also when the file is
   gone from the server's disk, for example after a restore that brought back the database
   without the blob directory; the server then usually marks the file removed, and its card
-  changes to "Attachment removed by an admin". "Server storage error" means the server has the
-  file but could not read it from its disk. "Attachment removed by an
-  admin" replaces the card's button when an admin removed the file. "This message's
+  changes to "This file is no longer on the server". "Server storage error" means the server has
+  the file but could not read it from its disk. "This message's
   attachments were changed on the server" replaces all of a message's cards when the server's
   list of an encrypted message's files is not the one inside it. Other failures (a lost
   connection, a folder you cannot write to) are shown on the card; click **Save…** again.
+- **Removed files.** A file that was removed from the server keeps its card, which says why in
+  place of **Save…**: "Attachment removed by an admin", "This file is no longer on the server"
+  (the server lost it), "The message with this file was deleted", or only "Attachment removed"
+  when the server's operator removed it or the reason is not known.
 - **Who can download.** Whoever can read the message: the room's members (in a From join room,
   only files sent after they joined) and the two sides of a direct conversation. Admins get no
   way around that.

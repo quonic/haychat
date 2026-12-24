@@ -235,13 +235,14 @@ testDeleteV1HistoryHelperAgainstPostgreSQL :: proc(t: ^testing.T) {
 		conn,
 		"the files of the deleted messages removed and logged",
 		"SELECT (SELECT string_agg(encode(substring(blob_id FROM 1 FOR 1), 'hex') || ':' || " +
-		"state || ':' || (removed_at IS NOT NULL), ',' ORDER BY blob_id) FROM attachments) " +
+		"state || ':' || (removed_at IS NOT NULL) || ':' || removal_kind, ',' ORDER BY blob_id) " +
+		"FROM attachments) " +
 		"|| ' ' || (SELECT string_agg(concat_ws(':', " +
 		"encode(substring(blob_id FROM 1 FOR 1), 'hex'), COALESCE(removed_by_user_id, 0), " +
 		"reason, COALESCE(room_id, 0), direct, encrypted, " +
 		"COALESCE(chat_message_id, direct_message_id)), ',' ORDER BY id) " +
 		"FROM attachment_removals)",
-		"b1:3:true,b2:3:true,b3:2:false " +
+		"b1:3:true:4,b2:3:true:4,b3:2:false:0 " +
 		"b1:0:" + DATABASE_MESSAGE_DELETED_REMOVAL_REASON + ":1:f:t:101," +
 		"b2:0:" + DATABASE_MESSAGE_DELETED_REMOVAL_REASON + ":0:t:t:301",
 	)
@@ -298,7 +299,7 @@ testDeleteV1HistoryHelperAgainstPostgreSQL :: proc(t: ^testing.T) {
 	databaseDefaultRoomTestExec(
 		conn,
 		"an older database",
-		"DELETE FROM schema_migrations WHERE version = 23",
+		"DELETE FROM schema_migrations WHERE version = 24",
 	)
 	older := v1HistoryTestRunHelper(conn, "")
 	assert(

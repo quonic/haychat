@@ -1547,6 +1547,55 @@ DATABASE_DATABASE_CHANGES_CHECKS ::
 	"('direct message removed edits message index', " +
 	"to_regclass('direct_message_removed_edits_by_message_id') IS NOT NULL)"
 
+// Migration 24 (attachment removal kinds, protocol 42, #153, #167).
+//
+// - attachments.removal_kind SMALLINT NOT NULL DEFAULT 0: why a Removed blob's file is gone
+//   (common.AttachmentRemovalKind: 0 unknown, 1 admin, 2 operator, 3 missing from storage, 4 its
+//   message was deleted), written by the statement that removes the blob.
+//   attachments_removal_kind_check holds the range and allows a kind only on a Removed row.
+//
+// Backfill of the tombstones there are, only where the cause is certain (else 0, which clients
+// show with the neutral text):
+//
+// - 4 when the row was removed in the transaction that deleted its message: both take that
+//   transaction's CURRENT_TIMESTAMP, so removed_at equals the tombstone's deleted_at. A file
+//   removed before its message was deleted has an earlier removed_at and keeps its own cause.
+// - 3 when its removal log row has no remover and the reason only the server writes (#132).
+// - 1 when its removal log row names the remover the attachment names. A message delete by an
+//   admin logs that too, but is the first case while the message row exists; a bound blob whose
+//   message row is gone (a deleted room) could be either and stays 0.
+//
+// A log row without a remover and with any other reason stays 0: deploy/sql/remove-attachment.sql
+// leaves one, but so does an admin's removal once that admin's account is deleted (ON DELETE SET
+// NULL). Uploads that were cancelled or did not match have no log row and stay 0 as well. Never
+// edit it; append a migration instead.
+DATABASE_MIGRATION_24_REMOVAL_KINDS_SQL ::
+	"ALTER TABLE attachments ADD COLUMN removal_kind SMALLINT NOT NULL DEFAULT 0, " +
+	"ADD CONSTRAINT attachments_removal_kind_check " +
+	"CHECK (removal_kind BETWEEN 0 AND 4 AND (removal_kind = 0 OR state = 3)); " +
+	"UPDATE attachments a SET removal_kind = CASE " +
+	"WHEN EXISTS (SELECT 1 FROM chat_messages m WHERE m.id = a.chat_message_id " +
+	"AND m.deleted_at = a.removed_at) OR EXISTS (SELECT 1 FROM direct_messages m " +
+	"WHERE m.id = a.direct_message_id AND m.deleted_at = a.removed_at) THEN 4 " +
+	"WHEN a.removed_by_user_id IS NULL AND EXISTS (SELECT 1 FROM attachment_removals r " +
+	"WHERE r.blob_id = a.blob_id AND r.removed_at = a.removed_at " +
+	"AND r.removed_by_user_id IS NULL AND r.reason = 'File missing from storage') THEN 3 " +
+	"WHEN (a.bound_at IS NULL OR a.chat_message_id IS NOT NULL " +
+	"OR a.direct_message_id IS NOT NULL) AND EXISTS (SELECT 1 FROM attachment_removals r " +
+	"WHERE r.blob_id = a.blob_id AND r.removed_at = a.removed_at " +
+	"AND r.removed_by_user_id = a.removed_by_user_id) THEN 1 " +
+	"ELSE 0 END WHERE a.state = 3;"
+
+// What migration 24 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_REMOVAL_KINDS_CHECKS ::
+	"('attachments removal_kind', EXISTS (SELECT 1 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'attachments' " +
+	"AND column_name = 'removal_kind' AND data_type = 'smallint' AND is_nullable = 'NO' " +
+	"AND column_default LIKE '%0%')), " +
+	"('attachments removal_kind check', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('attachments') AND contype = 'c' " +
+	"AND conname = 'attachments_removal_kind_check'))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -1681,6 +1730,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		name = "database changes",
 		sql = DATABASE_MIGRATION_23_DATABASE_CHANGES_SQL,
 		checks = DATABASE_DATABASE_CHANGES_CHECKS,
+	},
+	{
+		version = 24,
+		name = "attachment removal kinds",
+		sql = DATABASE_MIGRATION_24_REMOVAL_KINDS_SQL,
+		checks = DATABASE_REMOVAL_KINDS_CHECKS,
 	},
 }
 
@@ -1826,6 +1881,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_ENVELOPE_V2_CHECKS +
 	", " +
 	DATABASE_DATABASE_CHANGES_CHECKS +
+	", " +
+	DATABASE_REMOVAL_KINDS_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's
