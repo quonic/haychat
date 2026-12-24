@@ -38,7 +38,6 @@ dmTestPublishBridge :: proc(
 	return transport.serverID == DM_E2EE_TEST_SERVER
 }
 
-@(private = "file")
 dmTestBegin :: proc() {
 	sync.mutex_lock(&directMessageSendBridgeTestMutex)
 	sync.mutex_lock(&e2eeSendBridgeTestMutex)
@@ -49,7 +48,6 @@ dmTestBegin :: proc() {
 	e2eePublishBridge = dmTestPublishBridge
 }
 
-@(private = "file")
 dmTestEnd :: proc() {
 	directMessageSendBridgeTestReset()
 	directMessageSendBridge = ClientServerTransport_sendDirectMessage
@@ -64,7 +62,6 @@ dmTestEnd :: proc() {
 
 // A connected state for selfUserID on DM_E2EE_TEST_SERVER, with serverKey pinned and fresh
 // identity and encryption keys. The key store lives in memory.
-@(private = "file")
 dmTestState :: proc(serverKey: common.IdentityPublicKeyBytes, selfUserID: int) -> State {
 	server := testDirectServer(DM_E2EE_TEST_SERVER)
 	serverHex := common.identityPublicKeyToHex(serverKey)
@@ -86,7 +83,6 @@ dmTestState :: proc(serverKey: common.IdentityPublicKeyBytes, selfUserID: int) -
 }
 
 // The bundle state's profile publishes, as the server would hand it out for userID.
-@(private = "file")
 dmTestBundle :: proc(state: ^State, userID: int) -> common.UserKeyBundle {
 	keyPair, bundle, ok := Config_encryptionKey(state.config)
 	common.EncryptionKeyPair_wipe(&keyPair)
@@ -94,7 +90,6 @@ dmTestBundle :: proc(state: ^State, userID: int) -> common.UserKeyBundle {
 	return common.UserKeyBundle_fromEncryptionKeyBundle(bundle, userID)
 }
 
-@(private = "file")
 dmTestApplyKeys :: proc(
 	state: ^State,
 	bundles: []common.UserKeyBundle,
@@ -111,7 +106,6 @@ dmTestApplyKeys :: proc(
 }
 
 // Applies a message as the server echoes it: sealed when envelope is set, plaintext otherwise.
-@(private = "file")
 dmTestApplyMessage :: proc(
 	state: ^State,
 	id, senderID, recipientID: int,
@@ -146,7 +140,6 @@ dmTestApplyMessage :: proc(
 }
 
 // Sends draft from state to peerUserID and returns what went out (envelope copied).
-@(private = "file")
 dmTestSend :: proc(
 	state: ^State,
 	peerUserID: int,
@@ -170,7 +163,6 @@ dmTestSend :: proc(
 	return
 }
 
-@(private = "file")
 dmTestEntry :: proc(state: ^State, peerUserID, messageID: int) -> ^DirectMessageEntry {
 	return DirectConversationCache_entry(
 		testDirectCache(state, DM_E2EE_TEST_SERVER, peerUserID),
@@ -178,7 +170,6 @@ dmTestEntry :: proc(state: ^State, peerUserID, messageID: int) -> ^DirectMessage
 	)
 }
 
-@(private = "file")
 dmTestPair :: proc() -> (alice, bob: State, serverKey: common.IdentityPublicKeyBytes) {
 	_, serverKey, _ = common.generateIdentityKeyPair()
 	alice = dmTestState(serverKey, DM_E2EE_TEST_ALICE)
@@ -453,7 +444,8 @@ testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
 	)
 
 	// A server that swaps bob's identity for carol's: bob's pin is kept, so an envelope that
-	// carol signs as "bob" fails against it, and stays failed after carol's key is trusted.
+	// carol signs as "bob" fails against it. Once the user accepts carol's key as bob's, it is
+	// checked again, this once (#85), and one that nobody signed stays hidden.
 	_, carolKey, _ := common.generateIdentityKeyPair()
 	_ = carolKey
 	carol := dmTestState(alice.e2ee[0].store.serverPublicKey, DM_E2EE_TEST_BOB)
@@ -468,12 +460,25 @@ testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
 		forged.clientMessageID,
 		forgedEnvelope,
 	)
-	forgedEntry := dmTestEntry(&alice, DM_E2EE_TEST_BOB, 420)
-	assert(
-		forgedEntry.security.protection == .Hidden &&
-		forgedEntry.security.envelopeError == .BadSignature,
-		fmt.tprintf("expected an envelope by another identity key hidden, got %v", forgedEntry),
+	unsigned := make([]u8, len(forgedEnvelope), context.temp_allocator)
+	copy(unsigned, forgedEnvelope)
+	_, forgedWraps, _ := common.checkEnvelopeV2Structure(forgedEnvelope)
+	unsigned[len(unsigned) - len(forgedWraps) - 10] ~= 0x01
+	dmTestApplyMessage(
+		&alice,
+		421,
+		DM_E2EE_TEST_BOB,
+		DM_E2EE_TEST_ALICE,
+		forged.clientMessageID,
+		unsigned,
 	)
+	for id in ([]int{420, 421}) {
+		entry := dmTestEntry(&alice, DM_E2EE_TEST_BOB, id)
+		assert(
+			entry.security.protection == .Hidden && entry.security.envelopeError == .BadSignature,
+			fmt.tprintf("expected an envelope by another identity key hidden, got %v", entry),
+		)
+	}
 	carolAsBob := [1]common.UserKeyBundle{dmTestBundle(&carol, DM_E2EE_TEST_BOB)}
 	dmTestApplyKeys(&alice, carolAsBob[:])
 	assert(
@@ -484,9 +489,21 @@ testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
 		State_e2eeTrustNewKey(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB),
 		"expected trust to pin the new key",
 	)
+	accepted := dmTestEntry(&alice, DM_E2EE_TEST_BOB, 420)
 	assert(
-		dmTestEntry(&alice, DM_E2EE_TEST_BOB, 420).security.protection == .Hidden,
-		"expected a refused message never to be retried with another key",
+		accepted.security.protection == .Encrypted &&
+		accepted.content == "I am bob" &&
+		!accepted.earlierIdentity,
+		fmt.tprintf("expected what the accepted key signed to open, got %v", accepted),
+	)
+	assert(
+		dmTestEntry(&alice, DM_E2EE_TEST_BOB, 421).security.protection == .Hidden,
+		"expected an envelope nobody signed to stay hidden",
+	)
+	own := dmTestEntry(&alice, DM_E2EE_TEST_BOB, 402)
+	assert(
+		own.security.protection == .Encrypted && !own.earlierIdentity,
+		"expected alice's own message to stay as it was",
 	)
 }
 

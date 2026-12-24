@@ -50,6 +50,8 @@ DirectMessageSecurity :: struct {
 	protection:    DirectMessageProtection,
 	failure:       DirectMessageFailure,
 	envelopeError: common.E2EEError,
+	// Pending: it did not open, but the message cache's file, which is being read, may have it.
+	waitsCache:    bool,
 }
 
 // One cached direct message: the server's fields, with content holding the opened plaintext of
@@ -65,6 +67,7 @@ DirectMessageEntry :: struct {
 	// Protocol 30 (message_edits.odin): the latest edit shown, the tombstone's verdict and the
 	// cached edit list.
 	edit:          MessageEditView,
+	using cached:  MessageCacheEntryView,
 }
 
 // A conversation list entry: the server's summary, with lastContent holding the opened preview
@@ -550,6 +553,7 @@ State_requestDirectHistory :: proc(
 		common.HISTORY_PAGE_MAX_MESSAGES,
 	) {
 		conversation.isLoadingHistory = true
+		State_messageCacheHistoryRequested(state, serverID, .Direct, peerUserID, beforeMessageID)
 	} else if len(transport.lastError) > 0 {
 		State_setChatStatus(state, transport.lastError)
 	}
@@ -744,6 +748,12 @@ State_receiveDirectHistory :: proc(
 	}
 	conversation.initialHistoryLoaded = true
 	conversation.isLoadingHistory = false
+	rows := make([]MessageCachePageRow, len(messages), context.temp_allocator)
+	for message, index in messages {
+		ref := MessageCacheMessageRef{message.senderId, message.clientMessageId}
+		rows[index] = {message.id, ref, message.deleted}
+	}
+	State_messageCacheHistoryReceived(state, serverID, .Direct, peerUserID, rows)
 }
 
 // Takes ownership of users and clears the caller's array.

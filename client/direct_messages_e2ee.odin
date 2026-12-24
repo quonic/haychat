@@ -111,12 +111,15 @@ State_directIdentityFor :: proc(
 // Protocol 27: when files is set it receives the message's checked files (owned) once it is
 // Signed or Encrypted (attachments.odin): a plaintext message's references verified by its v2
 // signature, or the list inside the seal compared with the outer one (changed when they differ).
+//
+// openedOut, when set, receives what the message cache keeps of an opened envelope; wipe it.
 openDirectMessageContent :: proc(
 	keys: DirectOpenKeys,
 	senderIdentity, recipientIdentity: Maybe(common.IdentityPublicKeyBytes),
 	message: common.StoredDirectMessage,
 	allocator := context.allocator,
 	files: ^MessageFilesResult = nil,
+	openedOut: ^MessageCacheOpened = nil,
 ) -> (
 	content: string,
 	security: DirectMessageSecurity,
@@ -149,6 +152,8 @@ openDirectMessageContent :: proc(
 			}
 			return "", {protection = .Failed, failure = .OwnKey}
 		}
+		messageKey: common.MessageKey
+		defer crypto.zero_explicit(&messageKey, size_of(messageKey))
 		plaintext, err := common.openDirectMessage(
 			message.envelope,
 			aadFields,
@@ -156,6 +161,7 @@ openDirectMessageContent :: proc(
 			keys.ownKeyPair,
 			allocator,
 			keys.ownKEMKey,
+			&messageKey,
 		)
 		if err == .None && plaintext.hasReplaces {
 			// #76 M2: an edit's envelope presented as a new message is not a message.
@@ -175,6 +181,14 @@ openDirectMessageContent :: proc(
 			)
 		}
 		common.SealedDirectMessagePlaintext_deinit(&plaintext, allocator)
+		if openedOut != nil {
+			openedOut^ = {
+				isSet                = true,
+				messageKey           = messageKey,
+				identityKey          = sender,
+				recipientIdentityKey = recipient,
+			}
+		}
 		return content, {protection = .Encrypted}
 	}
 	if message.signature == {} {
@@ -228,20 +242,56 @@ State_openDirectEntry :: proc(
 	entry := DirectMessageEntry {
 		message = StoredDirectMessage_clone(withoutContent),
 	}
-	delete(entry.content)
-	opened: MessageFilesResult
-	entry.content, entry.security = openDirectMessageContent(
+	State_directOpenContent(state, serverID, keys, &entry, message)
+	// Protocol 30: the tombstone, or the latest edit once the message itself is shown.
+	State_directEntrySettleEdits(state, serverID, &entry)
+	return entry
+}
+
+// Sets entry's content, files and security: from the message cache (#85) when that has the
+// message, and from message (entry's own, or what the server sent of it) otherwise.
+@(private = "file")
+State_directOpenContent :: proc(
+	state: ^State,
+	serverID: int,
+	keys: DirectOpenKeys,
+	entry: ^DirectMessageEntry,
+	message: common.StoredDirectMessage,
+) {
+	defer {
+		entry.earlierIdentity = State_messageSentEarlierIdentity(
+			state,
+			serverID,
+			0,
+			entry.senderId,
+			entry.signedWith,
+		)
+	}
+	if !message.deleted && State_messageCacheDirectEntry(state, serverID, entry) {
+		return
+	}
+	files: MessageFilesResult
+	opened: MessageCacheOpened
+	defer MessageCacheOpened_wipe(&opened)
+	content: string
+	content, entry.security = openDirectMessageContent(
 		keys,
 		State_directIdentityFor(state, serverID, keys, message.senderId),
 		State_directIdentityFor(state, serverID, keys, message.recipientId),
 		message,
-		files = &opened,
+		files = &files,
+		openedOut = &opened,
 	)
-	entry.files = opened.files
-	entry.filesChanged = opened.changed
-	// Protocol 30: the tombstone, or the latest edit once the message itself is shown.
-	State_directEntrySettleEdits(state, serverID, &entry)
-	return entry
+	wipeString(entry.content)
+	delete(entry.content)
+	entry.content = content
+	MessageFiles_deinit(&entry.files)
+	entry.files = files.files
+	entry.filesChanged = files.changed
+	entry.signedWith = opened.identityKey
+	if !message.deleted {
+		State_messageCacheDirectOpened(state, serverID, entry, opened)
+	}
 }
 
 // Opens a conversation entry's newest message in place: lastContent becomes its preview.
@@ -251,6 +301,12 @@ State_openDirectPreview :: proc(
 	keys: DirectOpenKeys,
 	entry: ^DirectConversationEntry,
 ) {
+	// A message this profile has seen before (#85): cheap, unless its conversation's file was not
+	// read yet, and that waits until the message does not open without it.
+	if State_messageCacheDirectPreview(state, serverID, entry, false) {
+		State_directPreviewSettleEdits(state, serverID, keys, entry)
+		return
+	}
 	selfUserID := keys.ownUserID
 	recipientID := entry.peerUserId
 	if entry.lastSenderId == entry.peerUserId {
@@ -280,6 +336,9 @@ State_openDirectPreview :: proc(
 	delete(entry.lastContent)
 	entry.lastContent = content
 	entry.security = security
+	if security.protection == .Failed || security.protection == .Hidden {
+		State_messageCacheDirectPreview(state, serverID, entry, true)
+	}
 	// Protocol 30: the preview is the tombstone, or the latest edit when it verifies.
 	State_directPreviewSettleEdits(state, serverID, keys, entry)
 }
@@ -295,6 +354,9 @@ State_directEntryOpened :: proc(
 	case .Encrypted:
 		State_directMarkEncrypted(state, serverID, peerUserID)
 	case .Pending:
+		if security.waitsCache {
+			return
+		}
 		info := State_e2eePeerKeyInfo(state, serverID, peerUserID)
 		if info.state == .Unknown {
 			ids := [1]int{peerUserID}
@@ -339,37 +401,22 @@ State_directReopenPending :: proc(state: ^State, serverID: int) {
 			if entry.security.protection != .Pending {
 				continue
 			}
-			opened: MessageFilesResult
-			content, security := openDirectMessageContent(
-				keys,
-				State_directIdentityFor(state, serverID, keys, entry.senderId),
-				State_directIdentityFor(state, serverID, keys, entry.recipientId),
-				entry.message,
-				files = &opened,
-			)
-			MessageFiles_deinit(&entry.files)
-			entry.files = opened.files
-			entry.filesChanged = opened.changed
-			if security.protection == .Pending &&
+			State_directOpenContent(state, serverID, keys, entry, entry.message)
+			if entry.security.protection == .Pending &&
+			   !entry.security.waitsCache &&
 			   !State_directKeyMayArrive(state, serverID, peerUserID) {
-				security = DIRECT_SETTLED_WITHOUT_KEY
-				wipeString(content)
-				delete(content)
-				content = ""
+				entry.security = DIRECT_SETTLED_WITHOUT_KEY
+				wipeString(entry.content)
+				delete(entry.content)
+				entry.content = ""
 			}
-			if security.protection == .Pending {
-				wipeString(content)
-				delete(content)
+			if entry.security.protection == .Pending {
 				continue
 			}
-			wipeString(entry.content)
-			delete(entry.content)
-			entry.content = content
-			entry.security = security
 			State_directEntrySettleEdits(state, serverID, entry)
 			DirectConversationCache_checkReplay(conversation, entryIndex)
 			State_directNote(state, .Opened, serverID, peerUserID, entry.id)
-			if security.protection == .Encrypted {
+			if entry.security.protection == .Encrypted {
 				State_directMarkEncrypted(state, serverID, peerUserID)
 			}
 		}
@@ -380,6 +427,7 @@ State_directReopenPending :: proc(state: ^State, serverID: int) {
 		}
 		State_openDirectPreview(state, serverID, keys, &entry)
 		if entry.security.protection == .Pending &&
+		   !entry.security.waitsCache &&
 		   !State_directKeyMayArrive(state, serverID, entry.peerUserId) {
 			wipeString(entry.lastContent)
 			delete(entry.lastContent)
@@ -412,6 +460,7 @@ State_directKeyMayArrive :: proc(state: ^State, serverID, userID: int) -> bool {
 State_directKeysChanged :: proc(state: ^State, serverID: int) {
 	State_directReopenPending(state, serverID)
 	State_directClearQueueStatus(state, serverID)
+	State_messageIdentitiesChanged(state, serverID)
 	State_directFlushQueued(state, serverID)
 	// Encrypted rooms (room_log.odin): verified logs are checked against the new pins, and
 	// changes and creates that waited for a key go out.

@@ -229,6 +229,7 @@ State_e2eeEnsureStore :: proc(state: ^State, serverID: int) -> (^ServerE2EEState
 	KeyStore_deinit(&e2ee.store)
 	delete(e2ee.users)
 	e2ee.users = nil
+	State_waitForKeyStores(state)
 	e2ee.store = keyStoreLoad(keyStorePath(state.keyStoreDir, fingerprint), serverKey)
 	if !e2ee.store.writable {
 		State_setChatStatus(
@@ -242,7 +243,17 @@ State_e2eeEnsureStore :: proc(state: ^State, serverID: int) -> (^ServerE2EEState
 	return e2ee, true
 }
 
+// Writes the store to its file. With a message cache its worker does, flushed to the disk, which
+// would take too long on this thread (message_cache_worker.odin).
 State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) {
+	store := &e2ee.store
+	if worker := State_messageCacheWorker(state);
+	   worker != nil && len(store.path) > 0 && store.writable {
+		if data, ok := keyStoreEncode(store^); ok {
+			MessageCacheWorker_saveKeyStore(worker, store.path, data)
+			return
+		}
+	}
 	if ok, reason := KeyStore_save(&e2ee.store); !ok {
 		State_setChatStatus(state, fmt.tprintf("Could not save encryption pins: %s", reason))
 	}
@@ -449,7 +460,6 @@ State_e2eeDirectoryIdentity :: proc(
 	return {}
 }
 
-@(private = "file")
 e2eeNowUnix :: proc() -> i64 {
 	return time.time_to_unix(time.now())
 }
@@ -969,8 +979,10 @@ State_e2eeTrustNewKey :: proc(state: ^State, serverID, userID: int, verified := 
 	user.hasOffered = false
 	user.notice = .None
 	State_e2eeSaveStore(state, e2ee)
-	// Messages that waited for a key open with the new pin; ones already opened or refused
-	// under the old one stay as they are (never retried with another key).
+	// Messages that waited for a key open with the new pin, and so do, this once, the ones of
+	// this contact whose signature the old one did not verify (#85): the user just said whose
+	// key it is. Everything already opened stays as it is, sent with an earlier identity key.
+	State_messagesIdentityTrusted(state, serverID, userID)
 	State_directKeysChanged(state, serverID)
 	return true
 }

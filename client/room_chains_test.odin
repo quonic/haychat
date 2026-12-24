@@ -2167,6 +2167,24 @@ testKeyStoreKeepsCacheFiles :: proc(t: ^testing.T) {
 }
 
 @(test)
+testServerTimestampsKeepTheirMicroseconds :: proc(t: ^testing.T) {
+	for text in ([]string {
+			"2026-11-14 21:10:51.123456+00",
+			"1969-12-31 23:59:59.000001+00",
+			"2024-02-29 00:00:00.000000+00",
+		}) {
+		microseconds, ok := parseServerTimestampUS(text)
+		testing.expectf(t, ok, "expected %q parsed", text)
+		again := formatServerTimestampUS(microseconds)
+		defer delete(again)
+		testing.expect_value(t, again, text)
+	}
+	short, _ := parseServerTimestampUS("2026-11-14 21:10:51.5+00")
+	whole, _ := parseServerTimestampUS("2026-11-14 21:10:51+00")
+	testing.expect_value(t, short - whole, 500_000)
+}
+
+@(test)
 testServerTimestampsParseToUnixSeconds :: proc(t: ^testing.T) {
 	cases := [?]struct {
 		text:    string,

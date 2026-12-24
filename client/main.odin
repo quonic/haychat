@@ -136,6 +136,11 @@ State :: struct {
 	// Where key stores are written (keystore.odin); empty keeps them in memory, which is what
 	// states built by tests do. init and the headless harness set it.
 	keyStoreDir:                    string,
+	// The message cache (#85, message_cache_state.odin): its directory (empty: nothing is
+	// cached, as in the states tests build), and its worker, which also writes the key stores.
+	// init and the headless harness set the directory.
+	messageCacheDir:                string,
+	messageCache:                   ClientMessageCache,
 	// The Verify encryption… dialog (e2ee_view_model.odin).
 	verifyDialog:                   VerifyDialogState,
 	// Settings → Keys (#84, key_backup_state.odin): the export and import forms, their
@@ -143,6 +148,8 @@ State :: struct {
 	// confirmation. An import builds State again: a new field that belongs to the process
 	// rather than to the account is carried over in State_replaceProfile.
 	keyBackup:                      KeyBackupForm,
+	// Settings → Storage (view_storage.odin).
+	storage:                        StorageForm,
 	// Encrypted direct messages (direct_messages_e2ee.odin): changes the headless harness
 	// prints after the event that caused them, recorded only while recordDirectNotes is set.
 	recordDirectNotes:              bool,
@@ -319,7 +326,10 @@ State_deinit :: proc(state: ^State) {
 	State_voiceShutdown(state)
 	State_stopTransfers(state)
 	ClientNetworkWorker_stop(state.networkWorker)
+	// While the key stores it reports to are still there.
+	State_messageCacheDeinit(state)
 	KeyBackupForm_deinit(&state.keyBackup)
+	StorageForm_deinit(&state.storage)
 	State_attachmentUIDeinit(state)
 	State_messageEditUIDeinit(state)
 	State_attachmentsDeinit(state)
@@ -380,6 +390,7 @@ init :: proc(
 	profileDir := getConfigDir()
 	defer delete(profileDir)
 	init_state.keyStoreDir = keyStoreDirForProfile(profileDir, config)
+	init_state.messageCacheDir = messageCacheDirForProfile(profileDir, config)
 	// Connecting happens on the worker, so this returns at once and the window can show the
 	// connection status while it runs.
 	State_startNetwork(&init_state, onEventQueued, onEventQueuedData)

@@ -127,12 +127,10 @@ State_messageChangeFacts :: proc(
 		found = true
 		facts.own = selfUserID != 0 && entry.senderId == selfUserID
 		facts.deleted = entry.deleted
-		if len(entry.sealed) > 0 {
+		if State_roomIsEncrypted(state, serverID, conversationID) {
 			facts.opened = entry.security.protection == .Encrypted
 		} else {
-			facts.opened =
-				entry.security.protection == .Plain &&
-				!State_roomIsEncrypted(state, serverID, conversationID)
+			facts.opened = entry.security.protection == .Plain
 		}
 		facts.roomSends =
 			State_roomAllowsChat(state, serverID, conversationID) &&
@@ -151,10 +149,11 @@ State_messageChangeFacts :: proc(
 		found = true
 		facts.own = selfUserID != 0 && entry.senderId == selfUserID
 		facts.deleted = entry.deleted
-		if len(entry.envelope) > 0 {
-			facts.opened = entry.security.protection == .Encrypted
-		} else {
-			facts.opened = entry.security.protection == .Signed
+		#partial switch entry.security.protection {
+		case .Encrypted:
+			facts.opened = true
+		case .Signed:
+			facts.opened = len(entry.envelope) == 0
 		}
 	}
 	return

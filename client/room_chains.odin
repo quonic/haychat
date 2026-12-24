@@ -4,6 +4,7 @@ import "../common"
 import "core:crypto"
 import "core:crypto/mlkem"
 import "core:fmt"
+import "core:math"
 import "core:math/rand"
 import "core:slice"
 import "core:strconv"
@@ -105,6 +106,7 @@ RoomMessageWait :: enum u8 {
 	Log, // The verified log has not reached the message's epoch yet
 	Key, // No chain key for it yet
 	Sender, // A plaintext message whose sender's identity key is being fetched
+	Cache, // It did not open, but the message cache's file, which is being read, may have it
 }
 
 RoomMessageFailure :: enum u8 {
@@ -143,6 +145,7 @@ RoomMessageEntry :: struct {
 	// Protocol 30 (message_edits.odin): the latest edit shown, the tombstone's verdict and the
 	// cached edit list.
 	edit:          MessageEditView,
+	using cached:  MessageCacheEntryView,
 }
 
 RoomMessageEntry_deinit :: proc(entry: ^RoomMessageEntry) {
@@ -680,8 +683,40 @@ State_roomOpenEntry :: proc(
 		State_roomEntrySettleEdits(state, serverID, roomID, entry)
 		return
 	}
-	State_roomOpenEntryContent(state, serverID, roomID, keys, entry)
+	// An encrypted room's message this profile has seen before (#85), whatever the page says.
+	if !State_roomIsEncrypted(state, serverID, roomID) {
+		State_roomOpenEntryContent(state, serverID, roomID, keys, entry)
+	} else if !State_messageCacheRoomEntry(state, serverID, roomID, entry) {
+		opened: MessageCacheOpened
+		defer MessageCacheOpened_wipe(&opened)
+		State_roomOpenEntryContent(state, serverID, roomID, keys, entry, &opened)
+		entry.signedWith = opened.identityKey
+		State_messageCacheRoomOpened(state, serverID, roomID, entry, opened)
+	}
+	entry.earlierIdentity = State_messageSentEarlierIdentity(
+		state,
+		serverID,
+		roomID,
+		entry.senderId,
+		entry.signedWith,
+	)
 	State_roomEntrySettleEdits(state, serverID, roomID, entry)
+}
+
+// The room's file was read: what was opened from the page before that is compared with it.
+State_roomChainsCompareWithCache :: proc(state: ^State, serverID, roomID: int) {
+	cache := State_roomCache(state, serverID, roomID)
+	if cache == nil {
+		return
+	}
+	for &entry in cache.messages {
+		if entry.deleted || entry.security.protection != .Encrypted {
+			continue
+		}
+		if State_messageCacheRoomEntry(state, serverID, roomID, &entry) && entry.deleted {
+			State_roomEntrySettleEdits(state, serverID, roomID, &entry)
+		}
+	}
 }
 
 @(private = "file")
@@ -690,6 +725,7 @@ State_roomOpenEntryContent :: proc(
 	serverID, roomID: int,
 	keys: RoomChainKeys,
 	entry: ^RoomMessageEntry,
+	openedOut: ^MessageCacheOpened = nil,
 ) {
 	encrypted := State_roomIsEncrypted(state, serverID, roomID)
 	if len(entry.sealed) == 0 {
@@ -881,6 +917,13 @@ State_roomOpenEntryContent :: proc(
 	)
 	common.SealedDirectMessagePlaintext_deinit(&opened)
 	entry.security = {protection = .Encrypted, header = header}
+	if openedOut != nil {
+		openedOut^ = {
+			isSet       = true,
+			messageKey  = messageKey,
+			identityKey = senderIdentity,
+		}
+	}
 }
 
 // Opens a sealed room edit (#76 M2) like a new sealed message of the message's sender
@@ -894,6 +937,7 @@ State_roomSealedEditOpen :: proc(
 	serverID: int,
 	check: MessageChangeCheck,
 	edit: common.MessageEdit,
+	openedOut: ^MessageCacheOpened = nil,
 ) -> MessageEditVerdict {
 	roomID := check.conversationID
 	decoded, decodeErr := common.decodeSealedRoomMessage(edit.sealed)
@@ -992,6 +1036,13 @@ State_roomSealedEditOpen :: proc(
 	}
 	verdict := messageEditCheckOpened(check, edit, &opened)
 	verdict.header = header
+	if openedOut != nil {
+		openedOut^ = {
+			isSet       = true,
+			messageKey  = messageKey,
+			identityKey = identity,
+		}
+	}
 	return verdict
 }
 
@@ -2958,10 +3009,17 @@ roomMessageDisplay :: proc(
 	return entry.content, false, ""
 }
 
-// Unix seconds of a PostgreSQL timestamptz text ("2026-11-14 21:10:51.123456+00", with an
-// optional ":MM" on the offset), or false, also when a field is out of its range: a 13th month
-// is no time, not one in the next year. Used to place member list changes among messages.
+// Unix seconds of a PostgreSQL timestamptz text (parseServerTimestampUS). Used to place member
+// list changes among messages.
 parseServerTimestampUnix :: proc(text: string) -> (seconds: i64, ok: bool) {
+	microseconds := parseServerTimestampUS(text) or_return
+	return math.floor_div(microseconds, 1_000_000), true
+}
+
+// Unix microseconds of a PostgreSQL timestamptz text ("2026-11-14 21:10:51.123456+00", with an
+// optional ":MM" on the offset), or false, also when a field is out of its range: a 13th month
+// is no time, not one in the next year.
+parseServerTimestampUS :: proc(text: string) -> (microseconds: i64, ok: bool) {
 	digits :: proc(text: string, start, count: int) -> (value: int, ok: bool) {
 		if start + count > len(text) {
 			return 0, false
@@ -2989,9 +3047,12 @@ parseServerTimestampUnix :: proc(text: string) -> (seconds: i64, ok: bool) {
 		return 0, false
 	}
 	position := 19
+	fraction, unit := 0, 100_000
 	if position < len(text) && text[position] == '.' {
 		position += 1
 		for position < len(text) && text[position] >= '0' && text[position] <= '9' {
+			fraction += int(text[position] - '0') * unit
+			unit /= 10
 			position += 1
 		}
 	}
@@ -3026,7 +3087,27 @@ parseServerTimestampUnix :: proc(text: string) -> (seconds: i64, ok: bool) {
 	dayOfYear := (153 * shiftedMonth + 2) / 5 + day - 1
 	dayOfEra := yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
 	days := era * 146097 + dayOfEra - 719468
-	return i64(days * 86400 + hour * 3600 + minute * 60 + second - offset), true
+	seconds := days * 86400 + hour * 3600 + minute * 60 + second - offset
+	return i64(seconds) * 1_000_000 + i64(fraction), true
+}
+
+// The text PostgreSQL would send for that time in UTC, as parseServerTimestampUS reads it. The
+// caller frees it.
+formatServerTimestampUS :: proc(microseconds: i64) -> string {
+	seconds := math.floor_div(microseconds, 1_000_000)
+	moment := time.unix(seconds, 0)
+	year, month, day := time.date(moment)
+	hour, minute, second := time.clock_from_time(moment)
+	return fmt.aprintf(
+		"%04d-%02d-%02d %02d:%02d:%02d.%06d+00",
+		year,
+		int(month),
+		day,
+		hour,
+		minute,
+		second,
+		microseconds - seconds * 1_000_000,
+	)
 }
 
 // A sealed message that failed before its signature was checked (log failed, sender not a
