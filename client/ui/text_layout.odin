@@ -340,11 +340,15 @@ newText :: proc(
 	str: string,
 ) -> ^ttf.Text {
 	str := str
-	// Of the last letter of a text SDL3_ttf 3.2 loses the marks that only a fallback has. So
-	// another character goes behind it, one that does not show.
+	// Of the last letter of a text SDL3_ttf 3.2 loses the marks that only a fallback has, also with
+	// spaces behind it. So another character goes there, one that does not show.
 	LAST_CHARACTER :: "\u200b"
-	if entry.systemFonts != {} && style.direction == .LTR && str[len(str) - 1] >= 0x80 {
-		last := str[prevGraphemeBoundary(str, len(str)):]
+	letters := trimLineEnd(str)
+	if entry.systemFonts != {} &&
+	   style.direction == .LTR &&
+	   len(letters) > 0 &&
+	   letters[len(letters) - 1] >= 0x80 {
+		last := letters[prevGraphemeBoundary(letters, len(letters)):]
 		if _, size := utf8.decode_rune_in_string(last); size < len(last) {
 			str = strings.concatenate({str, LAST_CHARACTER}, context.temp_allocator)
 		}
@@ -397,8 +401,10 @@ levelLine :: proc(
 		letter.copy.dst.y -= top
 	}
 	for &cluster in data.clusters[:data.num_clusters] {
-		cluster.rect.y = -top
-		cluster.rect.h = entry.height
+		if cluster.rect.h > 0 { // Else nothing of it shows (appendPlaces).
+			cluster.rect.y = -top
+			cluster.rect.h = entry.height
+		}
 	}
 	data.h = bottom - top
 }
@@ -466,10 +472,15 @@ textRuns :: proc(str: string) -> []TextRun {
 }
 
 // Where the script changes in a run from right to left. HarfBuzz shapes a text by the rules of its
-// first letter's script, and by those of Hebrew the letters of Arabic are not joined. A NUL, where
-// SDL3_ttf stops, ends such a part too, so that the spaces before it are at its end.
+// first letter's script, and by those of Hebrew the letters of Arabic are not joined. Letters that
+// many scripts have, as the tatweel inside of an Arabic word, go with those around them. A NUL,
+// where SDL3_ttf stops, ends such a part too, so that the spaces before it are at its end.
 @(private = "file")
 scriptEnd :: proc(str: string, start, end: int) -> int {
+	// In ISO 15924, those that HarfBuzz passes over too
+	COMMON :: 0x5a797979 // "Zyyy"
+	INHERITED :: 0x5a696e68 // "Zinh"
+	UNKNOWN :: 0x5a7a7a7a // "Zzzz"
 	script: u32
 	for char, index in str[start:end] {
 		if char == 0 && index > 0 {
@@ -479,6 +490,9 @@ scriptEnd :: proc(str: string, start, end: int) -> int {
 			continue
 		}
 		own := ttf.GetGlyphScript(u32(char))
+		if own == COMMON || own == INHERITED || own == UNKNOWN {
+			continue
+		}
 		if script != 0 && own != script {
 			return start + index
 		}
@@ -524,7 +538,13 @@ shapeText :: proc(ctx: ^Context, entry: ^TextEntry) {
 		if !entry.bothWays {
 			layout.width = max(
 				layout.width,
-				shapeRun(entry, {i32(start), shownEnd, {}}, 0, entry.wrapW > 0 ? &places : nil),
+				shapeRun(
+					entry,
+					layout,
+					{i32(start), shownEnd, {}},
+					0,
+					entry.wrapW > 0 ? &places : nil,
+				),
 			)
 			continue
 		}
@@ -532,7 +552,7 @@ shapeText :: proc(ctx: ^Context, entry: ^TextEntry) {
 		for len(runs) > 0 && int(runs[0].start) < end {
 			run := runs[0]
 			run.end = min(run.end, shownEnd)
-			width += shapeRun(entry, run, width, &places)
+			width += shapeRun(entry, layout, run, width, &places)
 			runs = runs[1:]
 		}
 		layout.width = max(layout.width, width)
@@ -543,10 +563,12 @@ shapeText :: proc(ctx: ^Context, entry: ^TextEntry) {
 	ctx.textLayoutsSize += len(layout.runs) * size_of(TextRun) + len(places) * size_of(TextPlace)
 }
 
-// The width of a run that begins at this place, and into places its clusters.
+// The width of a run that begins at this place, and into places its clusters. The layout learns how
+// high it is.
 @(private = "file")
 shapeRun :: proc(
 	entry: ^TextEntry,
+	layout: ^TextLayout,
 	run: TextRun,
 	at: i32,
 	places: ^[dynamic]TextPlace,
@@ -568,7 +590,6 @@ shapeRun :: proc(
 	defer ttf.DestroyText(text)
 	height: i32
 	_ = ttf.GetTextSize(text, &width, &height)
-	layout := &entry.layout
 	if entry.bothWays {
 		above := lineAbove(text)
 		layout.top = max(layout.top, above)
@@ -580,7 +601,7 @@ shapeRun :: proc(
 		first := len(places)
 		appendPlaces(places, entry, style, text, run.start, i32(len(str)), at)
 		if entry.bothWays && first < len(places) {
-			width = fitRun(places[first:], at, width)
+			width = fitRun(places[first:], at)
 		}
 	}
 	return
@@ -591,18 +612,17 @@ shapeRun :: proc(
 // draws. Its own width of a text from right to left ends with the ink of the first letter, without
 // the room that this has at its right.
 @(private = "file")
-fitRun :: proc(places: []TextPlace, at, drawn: i32) -> (width: i32) {
+fitRun :: proc(places: []TextPlace, at: i32) -> (width: i32) {
 	room := max(at - places[0].from, 0)
-	from := at
+	from, to := at, at
 	for &place, index in places {
 		if index > 0 {
-			from = max(from, place.from + room) // A mark may be before its letter.
+			from = max(from, place.from + room) // A mark may be before its letter,
 		}
-		place.from, place.to = from, max(from, place.to + room)
+		to = max(to, from, place.to + room) // and what does not show in the middle of one.
+		place.from, place.to = from, to
 	}
-	last := &places[len(places) - 1]
-	last.to = max(last.to, at + drawn + room)
-	return last.to - at
+	return to - at
 }
 
 // How far down SDL3_ttf puts a line because a mark on it is higher than the font's letters.
@@ -645,6 +665,10 @@ appendPlaces :: proc(
 			from, to := cluster.rect.x, cluster.rect.x + cluster.rect.w
 			if style.direction == .RTL {
 				from, to = data.w - to, data.w - from
+			}
+			if cluster.rect.h == 0 { // Nothing of it shows, and SDL3_ttf has no place for it.
+				from = len(places) > first ? places[len(places) - 1].to - at : 0
+				to = from
 			}
 			append(places, TextPlace{start + cluster.offset, at + from, at + to})
 		}
@@ -789,6 +813,8 @@ appendPieces :: proc(
 			at += 1
 		}
 		if begin < at {
+			// As in the whole run. Where a mark has no letter before it on the line, or has another
+			// font than that, SDL3_ttf may draw a part of a run wider than this.
 			piece.width = places[at - 1].to - places[begin].from
 			asPlaced += piece.width
 			if cutsWord(entry, run, piece) {
@@ -839,7 +865,8 @@ cutsWord :: proc(entry: ^TextEntry, run: TextRun, piece: TextPiece) -> bool {
 @(private = "file")
 cutWidth :: proc(entry: ^TextEntry, piece: TextPiece) -> i32 {
 	places := make([dynamic]TextPlace, context.temp_allocator)
-	return shapeRun(entry, {piece.start, piece.end, piece.way}, 0, &places)
+	unused := entry.layout // Lines are as high as in the whole word, whatever their width.
+	return shapeRun(entry, &unused, {piece.start, piece.end, piece.way}, 0, &places)
 }
 
 // Puts the paragraphs from right to left at the right edge: that of the field that the text fills

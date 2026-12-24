@@ -10,13 +10,15 @@ import "core:slice"
 
 UNITS_PER_EM :: 1000
 
-// characters in rising order. In UNITS_PER_EM: advance, by which one test's fonts are told apart,
-// ascent, from the top of a line to its baseline, and foot, how far below that the boxes end.
+// characters in rising order; those in narrow are only a sixth as wide as the others. In
+// UNITS_PER_EM: advance, by which one test's fonts are told apart, ascent, from the top of a line to
+// its baseline, and foot, how far below that the boxes end.
 build :: proc(
 	characters: []rune,
 	advance: int,
 	bold := false,
 	allocator := context.allocator,
+	narrow: []rune = nil,
 	ascent := 800,
 	foot := 0,
 ) -> []u8 {
@@ -27,14 +29,16 @@ build :: proc(
 	glyf, loca, hmtx: [dynamic]u8
 	put32(&loca, 0)
 	for glyph in 0 ..< glyphs {
-		put16(&hmtx, advance)
+		isNarrow := glyph > 0 && slice.contains(narrow, characters[glyph - 1])
+		width := isNarrow ? advance / 6 : advance
+		put16(&hmtx, width)
 		put16(&hmtx, 100)
 		if glyph > 0 && characters[glyph - 1] == ' ' {
 			put32(&loca, len(glyf)) // HarfBuzz draws it for characters that are not to be seen.
 			continue
 		}
 		put16(&glyf, 1) // One contour in this box:
-		for bound in ([4]int{100, -foot, advance - 100, 700}) {
+		for bound in ([4]int{100, -foot, width - 100, 700}) {
 			put16(&glyf, bound)
 		}
 		put16(&glyf, 3) // The last of its points
@@ -42,7 +46,7 @@ build :: proc(
 		for _ in 0 ..< 4 {
 			append(&glyf, 1) // On the curve, both coordinates in two bytes
 		}
-		for step in ([4]int{100, 0, advance - 200, 0}) {
+		for step in ([4]int{100, 0, width - 200, 0}) {
 			put16(&glyf, step)
 		}
 		for step in ([4]int{-foot, 700 + foot, 0, -700 - foot}) {

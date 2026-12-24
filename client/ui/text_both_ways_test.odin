@@ -8,6 +8,7 @@ import "core:testing"
 import "core:unicode/utf8"
 import "../../common"
 import "../bidi"
+import "../systemfont/testfont"
 import SDL "vendor:sdl3"
 import ttf "vendor:sdl3/ttf"
 
@@ -629,21 +630,35 @@ testPointsOfTheLastLetterAreDrawn :: proc(t: ^testing.T) {
 	Case :: struct {
 		str:    string,
 		glyphs: int, // In the pieces from right to left
+		others: int,
 	}
-	cases := [?]Case{{"ש", 1}, {"ש\u05bc", 2}, {"a ש\u05bc", 2}, {"ש\u05bcש\u05bc a 1", 4}}
+	cases := [?]Case {
+		{"ש", 1, 0},
+		{"ש\u05bc", 2, 0},
+		{"a ש\u05bc", 2, 1},
+		{"ש\u05bcש\u05bc a 1", 4, 2},
+		// What goes the other way has the embedded font first here, and another character behind
+		// its last letter, also where spaces or a NUL are there.
+		{"ש\u05bc न\u0947", 2, 2},
+		{"न\u0947  ש\u05bc", 2, 2},
+		{"न\u0947\x00 ש\u05bc", 2, 2},
+		{"न\u0947 \x00 ש\u05bc", 2, 2},
+	}
 	for entry in cases {
 		FontsTest_settle(&test, entry.str)
+		clearTextCaches(ctx) // The same line may be of another case.
 		text := FontsTest_frameWrapped(&test, entry.str, 0)
 		testing.expect(t, text.entry.rightFont != ctx.fonts[.Regular], "expected its own font")
-		glyphs: int
+		glyphs: [2]int
 		for piece in textPieces(ctx, text.entry) {
-			if line := lineText(ctx, text.entry, piece); line != nil && goesLeft(piece) {
+			if line := lineText(ctx, text.entry, piece); line != nil {
 				for op in line.internal.ops[:line.internal.num_ops] {
-					glyphs += int(op.cmd == .COPY)
+					glyphs[goesLeft(piece) ? 0 : 1] += int(op.cmd == .COPY)
 				}
 			}
 		}
-		testing.expectf(t, glyphs == entry.glyphs, "expected all of %q, got %d", entry.str, glyphs)
+		isAll := glyphs == {entry.glyphs, entry.others}
+		testing.expectf(t, isAll, "expected all of %q, got %d", entry.str, glyphs)
 	}
 }
 
@@ -768,6 +783,11 @@ testScriptsFromRightToLeftAreRunsOfTheirOwn :: proc(t: ^testing.T) {
 		{"(עב) א\u0301ב", {"(עב) א\u0301ב"}},
 		{" ع\u064e א", {" ", "ع\u064e", " ", "א"}},
 		{"אב \x00ג", {"אב", " ", "\x00ג"}},
+		// Signs of many scripts, wherever they are: the first is inside of an Arabic word.
+		{"ع\u0640س", {"ع\u0640س"}},
+		{"ع\u0640\u0640 אב", {"ع\u0640\u0640", " ", "אב"}},
+		{"ع\u200fس؟ ב؟", {"ع\u200fس؟", " ", "ב؟"}},
+		{"\u200f؟אب", {"\u200f؟א", "ب"}},
 	}
 	for entry in cases {
 		text := textGet(&test.ctx, 0, .Regular, entry.str, 0, .Message)
@@ -777,6 +797,31 @@ testScriptsFromRightToLeftAreRunsOfTheirOwn :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, slice.equal(runs[:], entry.runs), "%q: got %q", entry.str, runs)
 	}
+
+	// Of all letters from right to left only those of another script end a word.
+	common, others: int
+	for char in rune(0x80) ..= 0x1ffff {
+		if class := bidi.classOf(char); class != .R && class != .AL {
+			continue
+		}
+		script: [5]u8
+		ttf.TagToString(ttf.GetGlyphScript(u32(char)), raw_data(&script), len(script))
+		str := fmt.tprintf("ع%rع", char)
+		runs := len(textGet(&test.ctx, 0, .Regular, str, 0, .Message).entry.layout.runs)
+		expected := 1
+		switch string(script[:4]) {
+		case "Arab":
+		case "Zyyy", "Zinh", "Zzzz":
+			common += 1
+		case:
+			expected = 3
+			others += 1
+		}
+		testing.expectf(t, runs == expected, "U+%X of %s: %d runs", char, script[:4], runs)
+		clearTextCaches(&test.ctx)
+		free_all(context.temp_allocator)
+	}
+	testing.expectf(t, common > 3 && others > 1000, "got %d and %d", common, others)
 }
 
 // A sentence puts a name into an isolate (common.nameInText) whenever the text would go both ways
@@ -837,6 +882,90 @@ testLinesAreAsWideAsTheySay :: proc(t: ^testing.T) {
 			}
 			width := rand.int_max(4) == 0 ? 0 : rand.int_range(5, 300)
 			expectWholeWidth(t, &test, strings.to_string(str), f32(width))
+		}
+	}
+}
+
+// Characters that do not show take no room from the others, whatever SDL3_ttf says of them, also
+// where a mark behind one has no letter to stand on. The places of a run are in order.
+@(test)
+testWhatDoesNotShowTakesNoRoom :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test, letters = INTER)
+	defer FontsTest_destroy(&test)
+	ctx := &test.ctx
+
+	hidden := [?]string {
+		"\u061c", "\u200b", "\u200d", "\u200e", "\u200f", "\u202a", "\u202c", "\u2067", "\u2069",
+	}
+	parts := [?]string{"1", "a", "א", "ש", "一", "\u05b0", "\u05bc", "\u2028", " ", "e\u0301"}
+	for part in parts {
+		FontsTest_settle(&test, part)
+	}
+	for _ in 0 ..< 3000 {
+		str := strings.builder_make(context.temp_allocator)
+		count := rand.int_range(1, 14)
+		for _ in 0 ..< count {
+			strings.write_string(&str, rand.choice(rand.int_max(3) == 0 ? hidden[:] : parts[:]))
+		}
+		name := strings.trim_right_space(strings.to_string(str))
+		text := textGet(ctx, 0, .Regular, name, 0, .Message)
+		if text.entry.bothWays {
+			last: TextPlace
+			for place in text.entry.layout.places {
+				char, _ := utf8.decode_rune_in_string(name[place.offset:])
+				inOrder := place.from >= last.from && place.to >= max(last.to, place.from)
+				hasRoom := place.to > place.from || (char != 'א' && char != '一')
+				testing.expectf(t, inOrder && hasRoom, "%q: %v behind %v", name, place, last)
+				last = place
+			}
+			expectWholeWidth(t, &test, name, 0)
+		}
+		clearTextCaches(ctx)
+		free_all(context.temp_allocator)
+	}
+}
+
+// An Arabic letter has another shape where a line's end cuts its word. Here either all but those in
+// the middle of a word are wide, so that a cut makes a line much wider, or only those.
+@(test)
+testCutWordsFitTheirLines :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	// HarfBuzz takes these for a letter's shapes in a font that says nothing about shapes.
+	WORD :: "ببببببببببببببببببببببببببببببببببببببببببببببببببببببب"
+	forms := [?]rune{'ب', '\ufe8f', '\ufe90', '\ufe91', '\ufe92'} // The last one is the middle's.
+	WIDE :: 30
+	NARROW :: 5
+	for narrow in ([?][]rune{forms[4:], forms[:4]}) {
+		test: FontsTest
+		letters := testfont.build(forms[:], 1500, narrow = narrow)
+		defer delete(letters)
+		FontsTest_init(&test, enable = false, letters = letters)
+		defer FontsTest_destroy(&test)
+		ctx := &test.ctx
+		wide := len(narrow) == 1
+		for wrapW in ([?]f32{120, 100, 92}) {
+			text := textGet(ctx, 0, .Regular, WORD, wrapW, .Message)
+			pieces := textPieces(ctx, text.entry)
+			testing.expectf(t, len(pieces) > 2, "expected many lines, got %d", len(pieces))
+			for piece, index in pieces {
+				count := (piece.end - piece.start) / 2
+				expected := wide ? 2 * WIDE + (count - 2) * NARROW : 2 * NARROW + (count - 2) * WIDE
+				if count < 2 {
+					expected = wide ? WIDE : NARROW
+				}
+				testing.expect_value(t, piece.width, expected)
+				// As many letters as fit, but for the room that is won by a cut
+				isFull := index == len(pieces) - 1 || piece.width + NARROW > i32(wrapW)
+				testing.expectf(t, isFull || !wide, "%v on a line of %v", piece.width, wrapW)
+				for offset := piece.start; offset < piece.end; offset += 2 {
+					caret := caretRect(ctx, text, int(offset)).x
+					isInside := caret >= f32(piece.x) && caret <= f32(piece.x + piece.width)
+					testing.expectf(t, isInside, "the caret at %d is at %v", offset, caret)
+				}
+			}
+			expectWholeWidth(t, &test, WORD, wrapW)
 		}
 	}
 }
@@ -909,8 +1038,10 @@ expectWholeWidth :: proc(
 		// With the spaces at the end of a label, which are not drawn.
 		spaces: i32
 		if letters := strings.trim_right(str, " "); !strings.contains(str, "\n") {
+			end: i32
 			for place in text.entry.layout.places {
-				spaces += int(place.offset) >= len(letters) ? place.to - place.from : 0
+				spaces += int(place.offset) >= len(letters) ? place.to - end : 0
+				end = place.to
 			}
 		}
 		widest += spaces
