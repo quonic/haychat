@@ -320,8 +320,9 @@ The buffer for the pixels is allocated after these checks. A process that was ta
 only show a wrong picture. It cannot read a file, reach the network or see another message.
 
 **Another version** in the answer means that HayChat was updated while it runs, or that a picture
-took its decoder over and wants pictures turned off. So that picture counts as failed, the check
-runs again, and only the check decides: it has never seen a picture from anyone.
+took its decoder over and wants pictures turned off. So the check runs again, and only the check
+decides: it has never seen a picture from anyone. If the program is ours after all, the picture
+crashed its decoder. If not, there are no pictures, and nothing counts against this one.
 
 **Pixels** are red, green, blue, alpha, 8 bits each, with the alpha not multiplied in: what SDL
 calls `RGBA32`. A picture is shrunk by averaging the area behind each pixel, with the alpha
