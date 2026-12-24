@@ -813,6 +813,12 @@ testFlashesInAPicture :: proc(t: ^testing.T) {
 	RED :: [4]u8{255, 0, 0, 255}
 	BLACK :: [4]u8{0, 0, 0, 255}
 	WHITE :: [4]u8{255, 255, 255, 255}
+	shiver :: proc(step: int, from, by: f32) -> [4]u8 {
+		step := min(step, 20)
+		light := from + by * f32(step + step % 2 * 3)
+		value := u8(math.pow(light, 1 / 2.2) * 255)
+		return {value, value, value, 255}
+	}
 	Case :: struct {
 		name:  string,
 		paint: proc(step, x, y: int) -> [4]u8,
@@ -915,6 +921,21 @@ testFlashesInAPicture :: proc(t: ^testing.T) {
 				proc(step, x, y: int) -> [4]u8 {
 					value := u8(math.pow(f32(min(step, 8)) / 8, 1 / 2.2) * 255)
 					return {value, value, value, 255}
+				},
+				0,
+			},
+			{
+				// Down by an eighth, up by half of that, and so on: only the way down counts.
+				"a fade to black that shivers",
+				proc(step, x, y: int) -> [4]u8 {
+					return step == 0 ? BLACK : shiver(step, 0.9, -0.03)
+				},
+				0,
+			},
+			{
+				"a fade to white that shivers",
+				proc(step, x, y: int) -> [4]u8 {
+					return step == 0 ? WHITE : shiver(step, 0.1, 0.03)
 				},
 				0,
 			},
