@@ -612,7 +612,7 @@ testHeadlessVoiceFlushWritesTheFileSinkOut :: proc(t: ^testing.T) {
 }
 
 // voice-stats' flat latency and loss fields: the mean playout delay, its maximum, the longest
-// gap inside a spurt, and the fault hook's drops.
+// gap inside a spurt, the delay given back, and the fault hook's drops.
 @(test)
 testHeadlessVoiceStatsSummarisesDelayAndGaps :: proc(t: ^testing.T) {
 	voice := ClientVoiceState {
@@ -628,6 +628,7 @@ testHeadlessVoiceStatsSummarisesDelayAndGaps :: proc(t: ^testing.T) {
 	snapshot.jitter.fec = 2
 	snapshot.jitter.plc = 5
 	snapshot.jitter.held = 4
+	snapshot.jitter.givenBack = 6
 	result := headlessVoiceStatsJSON(&voice, &snapshot, {}, 1000, context.temp_allocator)
 	testing.expectf(
 		t,
@@ -636,7 +637,8 @@ testHeadlessVoiceStatsSummarisesDelayAndGaps :: proc(t: ^testing.T) {
 		result.maxGapRun == 2 &&
 		result.injectedLoss == 3 &&
 		result.lost == 3 &&
-		result.held == 4,
+		result.held == 4 &&
+		result.givenBack == 6,
 		"unexpected summary %v",
 		result,
 	)

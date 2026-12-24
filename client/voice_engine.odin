@@ -351,6 +351,9 @@ VoiceEngineStats :: struct {
 	framesDecoded:   u64,
 	decodeErrors:    u64,
 	framesPlayed:    u64, // mixed frames written to a file or null sink
+	// How much later a file or null sink plays because the voice thread stalled. Like a frame that
+	// was waited for, it adds to every speaker's delay.
+	playoutSkippedMS: f64,
 	sinkWriteErrors: u64, // file sink writes that failed (a full disk truncates the file)
 	speakersCreated: u64,
 	speakersExpired: u64,
@@ -442,6 +445,8 @@ VoiceSpeaker :: struct {
 	stream:        ^SDL.AudioStream,
 	lastArrivalMS: f64,
 	levelDB:       f32,
+	// Which of this speaker's frames delay may be given back with (#345).
+	background:    VoiceBackground,
 }
 
 VoiceEngine :: struct {
@@ -508,6 +513,8 @@ VoiceEngine :: struct {
 	frameSequence:       u32,
 	captureFrame:        [common.VOICE_FRAME_SAMPLES]f32,
 	decodeFrame:         [common.VOICE_FRAME_SAMPLES]f32,
+	// The frame after the one in decodeFrame, when that is left out (VoiceEngine_giveBack).
+	nextFrame:           [common.VOICE_FRAME_SAMPLES]f32,
 	mixFrame:            [common.VOICE_FRAME_SAMPLES]f32,
 	encodeBuffer:        [opus.MAX_PACKET_BYTES]u8,
 	speakers:            [VOICE_MAX_SPEAKERS]VoiceSpeaker,
@@ -2013,6 +2020,7 @@ VoiceEngine_findSpeaker :: proc(engine: ^VoiceEngine, userID: u32, now: f64) -> 
 	freeSlot.lastArrivalMS = now
 	freeSlot.levelDB = VOICE_LEVEL_FLOOR_DB
 	JitterBuffer_init(&freeSlot.jitter)
+	VoiceBackground_init(&freeSlot.background)
 	engine.stats.speakersCreated += 1
 	return freeSlot
 }
@@ -2038,6 +2046,7 @@ jitterStatsAdd :: proc(total: ^JitterStats, add: JitterStats) {
 	total.plc += add.plc
 	total.silent += add.silent
 	total.held += add.held
+	total.givenBack += add.givenBack
 	total.resets += add.resets
 	total.spurts += add.spurts
 	total.maxGapRun = max(total.maxGapRun, add.maxGapRun)
@@ -2176,13 +2185,35 @@ VoiceEngine_notePlayed :: proc(
 	}
 }
 
-// VoiceEngine_decode turns one jitter-buffer decision into 20 ms of PCM in decodeFrame.
+// Decodes a received frame into pcm, or conceals it when it is not one 20 ms packet or Opus refuses
+// it, so the decoder keeps step with the sender's.
+@(private = "file")
+VoiceEngine_decodeReceived :: proc(
+	engine: ^VoiceEngine,
+	speaker: ^VoiceSpeaker,
+	output: JitterOutput,
+	pcm: []f32,
+	now: f64,
+) -> c.int {
+	VoiceEngine_notePlayed(engine, speaker, output, now)
+	if voicePacketIsOneFrame(output.data) {
+		decoded := opus.decodeFloat(speaker.decoder, output.data, pcm)
+		if decoded == common.VOICE_FRAME_SAMPLES {
+			return decoded
+		}
+	}
+	engine.stats.decodeErrors += 1
+	return opus.decodeFloat(speaker.decoder, nil, pcm)
+}
+
+// VoiceEngine_decode turns one jitter-buffer decision into 20 ms of PCM in decodeFrame, which is
+// what the sink plays and the echo canceller hears. playsAtMS and sinkMS are JitterBuffer_next's.
 @(private = "file")
 VoiceEngine_decode :: proc(
 	engine: ^VoiceEngine,
 	speaker: ^VoiceSpeaker,
 	output: JitterOutput,
-	now: f64,
+	now, playsAtMS, sinkMS: f64,
 ) -> []f32 {
 	pcm := engine.decodeFrame[:]
 	decoded: c.int = -1
@@ -2191,14 +2222,7 @@ VoiceEngine_decode :: proc(
 		mem.zero_slice(pcm)
 		return pcm
 	case .Decode:
-		VoiceEngine_notePlayed(engine, speaker, output, now)
-		if voicePacketIsOneFrame(output.data) {
-			decoded = opus.decodeFloat(speaker.decoder, output.data, pcm)
-		} else {
-			// Not a 20 ms packet: conceal rather than desynchronise the decoder.
-			engine.stats.decodeErrors += 1
-			decoded = opus.decodeFloat(speaker.decoder, nil, pcm)
-		}
+		decoded = VoiceEngine_decodeReceived(engine, speaker, output, pcm, now)
 	case .DecodeFEC:
 		if voicePacketIsOneFrame(output.data) {
 			decoded = opus.decodeFloat(speaker.decoder, output.data, pcm, fec = true)
@@ -2215,7 +2239,35 @@ VoiceEngine_decode :: proc(
 		engine.stats.framesDecoded += 1
 	}
 	speaker.levelDB = voiceFrameLevelDB(pcm)
+	if output.action == .Decode &&
+	   decoded == common.VOICE_FRAME_SAMPLES &&
+	   VoiceBackground_note(&speaker.background, speaker.levelDB) &&
+	   JitterBuffer_canGiveBack(&speaker.jitter) {
+		VoiceEngine_giveBack(engine, speaker, pcm, now, playsAtMS, sinkMS)
+	}
 	return pcm
+}
+
+// Leaves the background frame in pcm out for the speaker's next one (#345).
+@(private = "file")
+VoiceEngine_giveBack :: proc(
+	engine: ^VoiceEngine,
+	speaker: ^VoiceSpeaker,
+	pcm: []f32,
+	now, playsAtMS, sinkMS: f64,
+) {
+	output := JitterBuffer_giveBack(&speaker.jitter, playsAtMS, sinkMS)
+	next := engine.nextFrame[:]
+	if VoiceEngine_decodeReceived(engine, speaker, output, next, now) !=
+	   common.VOICE_FRAME_SAMPLES {
+		// Not even concealed: the background stays in its place.
+		engine.stats.decodeErrors += 1
+		return
+	}
+	engine.stats.framesDecoded += 1
+	speaker.levelDB = voiceFrameLevelDB(next)
+	_ = VoiceBackground_note(&speaker.background, speaker.levelDB)
+	voiceFadeInto(pcm, next)
 }
 
 // Whether a speaker's SDL stream gets its next frame now, all sizes in bytes or all in samples:
@@ -2237,6 +2289,7 @@ VoiceEngine_playout :: proc(engine: ^VoiceEngine, now: f64) {
 		// The echo reference follows the engine clock in samples; SDL plays a frame put into a
 		// speaker's stream after what the stream already holds.
 		reference := engine.echoActive
+		neededMS := f64(needed / size_of(f32)) / VOICE_SAMPLES_PER_MS
 		nowSample := i64(now * VOICE_SAMPLES_PER_MS)
 		if reference {
 			VoiceEngine_beginEchoReference(engine, nowSample)
@@ -2253,12 +2306,13 @@ VoiceEngine_playout :: proc(engine: ^VoiceEngine, now: f64) {
 				if queued < 0 || !voiceDeviceTakesFrame(&speaker.jitter, queued, needed, target) {
 					break
 				}
-				output := JitterBuffer_next(&speaker.jitter)
+				playsAtMS := now + f64(queued / size_of(f32)) / VOICE_SAMPLES_PER_MS
+				output := JitterBuffer_next(&speaker.jitter, playsAtMS, neededMS)
 				if output.action == .Idle {
 					speaker.levelDB = VOICE_LEVEL_FLOOR_DB
 					break
 				}
-				pcm := VoiceEngine_decode(engine, &speaker, output, now)
+				pcm := VoiceEngine_decode(engine, &speaker, output, now, playsAtMS, neededMS)
 				_ = SDL.PutAudioStreamData(speaker.stream, raw_data(pcm), VOICE_FRAME_BYTES)
 				if reference {
 					VoiceEngine_addEchoReference(
@@ -2280,6 +2334,7 @@ VoiceEngine_playout :: proc(engine: ^VoiceEngine, now: f64) {
 		}
 		if now - engine.nextPlayoutMS > VOICE_CAPTURE_MAX_BACKLOG_FRAMES * VOICE_FRAME_MS {
 			// After a stall, skip the missed time instead of bursting it out.
+			engine.stats.playoutSkippedMS += now - engine.nextPlayoutMS
 			engine.nextPlayoutMS = now
 		}
 		for now >= engine.nextPlayoutMS {
@@ -2297,12 +2352,12 @@ VoiceEngine_playMixedFrame :: proc(engine: ^VoiceEngine, now: f64) {
 		if !speaker.active {
 			continue
 		}
-		output := JitterBuffer_next(&speaker.jitter)
+		output := JitterBuffer_next(&speaker.jitter, now)
 		if output.action == .Idle {
 			speaker.levelDB = VOICE_LEVEL_FLOOR_DB
 			continue
 		}
-		pcm := VoiceEngine_decode(engine, &speaker, output, now)
+		pcm := VoiceEngine_decode(engine, &speaker, output, now, now, 0)
 		gain := speaker.gain
 		for sample, index in pcm {
 			mix[index] += sample * gain
