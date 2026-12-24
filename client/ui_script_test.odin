@@ -366,3 +366,20 @@ testUIScriptParsesFileDialogCommands :: proc(t: ^testing.T) {
 		)
 	}
 }
+
+// #136: hold-keys takes on or off.
+@(test)
+testUIScriptParsesHoldKeys :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	commands, errLine, err := uiScriptParse("hold-keys on\nhold-keys off")
+	defer uiScriptDeleteCommands(&commands)
+	assert(err == "" && errLine == 0 && len(commands) == 2, "expected both commands to parse")
+	assert(
+		commands[0].kind == .HoldKeys && commands[0].text == "on" && commands[1].text == "off",
+		"expected hold-keys on and off",
+	)
+	for line in ([?]string{"hold-keys", "hold-keys maybe", "hold-keys on off"}) {
+		_, _, lineErr := uiScriptParseLine(line, 1)
+		testing.expectf(t, lineErr == "usage: hold-keys on|off", "%q: got %q", line, lineErr)
+	}
+}

@@ -59,6 +59,9 @@ sentTestUpload :: proc(
 		upload.storedSize = layout.storedSize
 	}
 	append(&state.attachmentUploads, upload)
+	if index := State_serverConnectionIndex(state^, serverID); index >= 0 {
+		state.serverConnections[index].attachmentLimits.enabled = true
+	}
 	return upload.blobId
 }
 

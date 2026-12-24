@@ -20,8 +20,8 @@ import "core:strings"
 //   to this account's own echo.
 // - A refusal that names no message answers something else (a fetch, an admin request, a room
 //   key envelope) and takes the older path in State_transportProtocolError.
-// - What was in flight when a connection ends is dropped: it may have been stored, and the next
-//   history page shows it.
+// - What was in flight when a connection ends is dropped, with its uploads' file keys: it may
+//   have been stored, and the next history page shows it.
 //
 // The text is wiped from memory when it is freed.
 
@@ -41,13 +41,18 @@ SentMessage :: struct {
 	files:           [dynamic]SentFile,
 }
 
+SentFiles_deinit :: proc(files: ^[dynamic]SentFile) {
+	for file in files {
+		delete(file.name)
+	}
+	delete(files^)
+	files^ = nil
+}
+
 SentMessage_deinit :: proc(sent: ^SentMessage) {
 	wipeString(sent.content)
 	delete(sent.content)
-	for file in sent.files {
-		delete(file.name)
-	}
-	delete(sent.files)
+	SentFiles_deinit(&sent.files)
 	sent^ = {}
 }
 
@@ -57,6 +62,24 @@ State_sentMessagesDeinit :: proc(state: ^State) {
 	}
 	delete(state.sentMessages)
 	state.sentMessages = nil
+}
+
+// The files of a message that lists the uploads blobIds (owned).
+State_sentFiles :: proc(
+	state: ^State,
+	serverID: int,
+	blobIds: []common.AttachmentBlobID,
+) -> (
+	files: [dynamic]SentFile,
+) {
+	for blobId in blobIds {
+		name := ""
+		if upload := State_findUploadedAttachment(state, serverID, blobId); upload != nil {
+			name = upload.name
+		}
+		append(&files, SentFile{blobId = blobId, name = strings.clone(name)})
+	}
+	return
 }
 
 // The transport took a message: remembers it until its echo or its refusal. content and
@@ -74,13 +97,7 @@ State_noteSentMessage :: proc(
 		peerUserID      = peerUserID,
 		clientMessageID = clientMessageID,
 		content         = strings.clone(content),
-	}
-	for blobId in blobIds {
-		name := ""
-		if upload := State_findUploadedAttachment(state, serverID, blobId); upload != nil {
-			name = upload.name
-		}
-		append(&sent.files, SentFile{blobId = blobId, name = strings.clone(name)})
+		files           = State_sentFiles(state, serverID, blobIds),
 	}
 	append(&state.sentMessages, sent)
 }
@@ -115,6 +132,9 @@ State_sentMessageEchoed :: proc(
 State_sentMessagesReset :: proc(state: ^State, serverID: int) {
 	for index := len(state.sentMessages) - 1; index >= 0; index -= 1 {
 		if state.sentMessages[index].serverID == serverID {
+			for file in state.sentMessages[index].files {
+				State_forgetUploadedAttachment(state, serverID, file.blobId)
+			}
 			SentMessage_deinit(&state.sentMessages[index])
 			ordered_remove(&state.sentMessages, index)
 		}

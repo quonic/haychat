@@ -36,6 +36,8 @@ import "core:path/filepath"
 import "core:strings"
 import "core:unicode/utf8"
 
+ATTACHMENT_FILE_EMPTY_TEXT :: "The file is empty"
+
 // One file of a shown message, as the client checked it. name and mediaType are owned; key is
 // set only for an encrypted file and wiped by MessageFile_deinit.
 MessageFile :: struct {
@@ -175,6 +177,12 @@ PendingAttachmentUpload :: struct {
 	mediaType:       string, // owned
 }
 
+PendingAttachmentUpload_deinit :: proc(pending: ^PendingAttachmentUpload) {
+	delete(pending.name)
+	delete(pending.mediaType)
+	pending^ = {}
+}
+
 State_attachmentsDeinit :: proc(state: ^State) {
 	for &upload in state.attachmentUploads {
 		UploadedAttachment_deinit(&upload)
@@ -182,8 +190,7 @@ State_attachmentsDeinit :: proc(state: ^State) {
 	delete(state.attachmentUploads)
 	state.attachmentUploads = nil
 	for &pending in state.attachmentPendingUploads {
-		delete(pending.name)
-		delete(pending.mediaType)
+		PendingAttachmentUpload_deinit(&pending)
 	}
 	delete(state.attachmentPendingUploads)
 	state.attachmentPendingUploads = nil
@@ -332,7 +339,7 @@ State_uploadAttachment :: proc(
 		}
 		stored = layout.storedSize
 	} else if size == 0 {
-		return 0, "The file is empty"
+		return 0, ATTACHMENT_FILE_EMPTY_TEXT
 	}
 	if checkLimits && stored > limits.maxBytes {
 		return 0, common.ATTACHMENT_TOO_LARGE_MESSAGE
@@ -366,6 +373,33 @@ State_uploadAttachment :: proc(
 		},
 	)
 	return transferID, ""
+}
+
+// Continues transferID, an upload of blobId that failed, where the server stopped acknowledging
+// it (D9). Returns the transfer ID its events carry from now on.
+State_resumeUpload :: proc(
+	state: ^State,
+	serverID, transferID: int,
+	blobId: common.AttachmentBlobID,
+) -> int {
+	resumedID := ClientTransferWorker_resume(state.transferWorker, serverID, blobId)
+	for &pending in state.attachmentPendingUploads {
+		if pending.serverID == serverID && pending.transferID == transferID {
+			pending.transferID = resumedID
+		}
+	}
+	return resumedID
+}
+
+// Forgets an upload that will not be finished.
+State_dropPendingUpload :: proc(state: ^State, serverID, transferID: int) {
+	for index := len(state.attachmentPendingUploads) - 1; index >= 0; index -= 1 {
+		pending := &state.attachmentPendingUploads[index]
+		if pending.serverID == serverID && pending.transferID == transferID {
+			PendingAttachmentUpload_deinit(pending)
+			ordered_remove(&state.attachmentPendingUploads, index)
+		}
+	}
 }
 
 // Pops the transfer worker's next event for the caller (who owns it), and keeps a finished

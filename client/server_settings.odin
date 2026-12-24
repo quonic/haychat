@@ -47,6 +47,8 @@ ServerSettingsForm :: struct {
 	adminConfirm:     AdminConfirm,
 	// Which accounts the Admin section's Members table lists (#70, admin_members.odin).
 	memberFilter:     AdminMemberFilter,
+	// The page of Admin → Storage's accounts (attachment_ui.odin), from 0.
+	storagePage:      int,
 	// Protocol 23 (roles.odin): the open role form, and the member whose role picker is open
 	// (0 for none).
 	roleEditor:       RoleEditorForm,
