@@ -345,7 +345,9 @@ State_setPictureAutoLoad :: proc(state: ^State, load: bool) {
 // have written to the other person. A tombstone shows nothing, whoever made it. One that verified
 // and could not be decrypted counts. An unencrypted one is signed for an account ID and not for a
 // key, so it does not carry a yes over to another key: only a message sealed to that key does, or
-// the user. State_pollPictures saves the config, once for all the messages of a history page.
+// the user. Never for what the message cache (#85) answered: that opened with the keys kept with
+// the message, whatever is pinned now. State_pollPictures saves the config, once for all the
+// messages of a history page.
 State_pictureNoteOwnMessage :: proc(
 	state: ^State,
 	serverID: int,

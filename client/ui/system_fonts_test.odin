@@ -468,7 +468,7 @@ FontsTest_frameWrapped :: proc(test: ^FontsTest, str: string, wrapW: f32) -> Tex
 	ctx := &test.ctx
 	beginFrame(ctx)
 	fillRect(ctx, {0, 0, 2000, 200}, {0, 0, 0, 255})
-	text := textGet(ctx, 0, .Regular, str, wrapW)
+	text := textGet(ctx, 0, .Regular, str, wrapW, .Message)
 	drawText(ctx, text, {}, {255, 0, 0, 255})
 	endFrame(ctx)
 	assert(SDL.FlushRenderer(test.renderer), "expected the frame drawn")

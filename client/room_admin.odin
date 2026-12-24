@@ -201,8 +201,8 @@ validateRoomMetadata :: proc(
 	if len(cleanName) == 0 {
 		return cleanName, cleanDescription, "Enter a room name."
 	}
-	if strings.contains_any(cleanName, "\r\n\t") {
-		return cleanName, cleanDescription, "The room name cannot contain line breaks or tabs."
+	if problem := common.nameProblem(cleanName); len(problem) > 0 {
+		return cleanName, cleanDescription, problem
 	}
 	if len(cleanName) > common.ROOM_NAME_MAX_BYTES {
 		return cleanName,
@@ -560,7 +560,8 @@ State_openRoomEditor :: proc(state: ^State, roomID: int) {
 	State_closeDirectConversation(state)
 	State_closeServerSettings(state)
 	State_resetRoomEditor(state, .Edit, serverID, roomID)
-	append(&state.roomEditor.name, room.name)
+	// A name from before the rule (#304) must not stand in the way of another change.
+	append(&state.roomEditor.name, common.nameCleaned(room.name))
 	append(&state.roomEditor.description, room.description)
 	state.roomEditor.roomType = room.roomType
 	state.roomEditor.access = roomAccessShown(room.access)

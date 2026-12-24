@@ -1690,6 +1690,52 @@ testTransferDownloadAsksAgainOnceAnswered :: proc(t: ^testing.T) {
 	transferTestSaveAgain(h, lost, content)
 }
 
+// Protocol 42: a refused download says whether its file was removed, and why, before it began and
+// while it runs.
+@(test)
+testTransferRefusalSaysThatTheFileWasRemoved :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(2 * CHUNK, 25)
+	defer delete(content)
+	for removed, index in ([]Maybe(common.AttachmentRemovalKind){.Operator, .Missing, nil}) {
+		blobId := transferTestBlob(u8(60 + index))
+		id := ClientTransferWorker_downloadToMemory(
+			h.worker,
+			SERVER_ID,
+			blobId,
+			{set = true, storedSize = u64(len(content)), fileSize = u64(len(content))},
+		)
+		running := index == 1
+		if running {
+			transferTestBeginDownload(h, blobId, u64(len(content)))
+			transferTestServeDownload(h, blobId, content[:CHUNK])
+		} else {
+			transferTestTakeDownload(h, blobId)
+		}
+		transferTestAnswer(
+			h,
+			.ServerAttachmentRefused,
+			common.ServerAttachmentRefusedPayload {
+				blobId = blobId,
+				message = common.ATTACHMENT_NOT_FOUND_MESSAGE,
+				removed = removed != nil,
+				removalKind = removed.? or_else .Unknown,
+			},
+		)
+		event := transferTestWaitEvent(h, id, .Error)
+		defer ClientTransferEvent_deinit(&event)
+		assert(
+			event.removed == removed && event.toMemory,
+			fmt.tprintf("expected the refusal to say %v, got %v", removed, event.removed),
+		)
+		if running {
+			transferTestExpectCancel(h, blobId)
+		}
+	}
+}
+
 // A refusal names only its blob. One about a download cancelled earlier is taken for the answer
 // to the request that is still open, so the next save asks a second time, takes the begin of the
 // first and hears the refusal of the second. The download the server then sends is cancelled.

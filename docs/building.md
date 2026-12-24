@@ -95,8 +95,8 @@ normal profile, `~/.config/haychat/config.json` (see
 [client-configuration.md](client-configuration.md)), and takes its wrapper libraries and the
 picture decoder from `build/linux/`.
 
-The server needs PostgreSQL. Create a role and database for it (the role must be able to
-create objects in its schema; the server migrates it at startup), then start it from the
+The server needs PostgreSQL 17 or newer. Create a role and database for it (the role must be able
+to create objects in its schema; the server migrates it at startup), then start it from the
 directory where it should keep `logs/` and `storage/`:
 
 ```sh

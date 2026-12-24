@@ -32,6 +32,9 @@ import "core:time"
 // Not healed: a message, an edit or a delete that was committed while its answer was lost. Its
 // sender was told to check, and readers see it when they next fetch that history. And an
 // encryption key published in the outage: the client publishes it again when it next connects.
+// And a device list (#86) that was stored while its answer was lost: a session of a device that it
+// removed goes on until it ends by itself, and nobody hears ServerUserDevicesChanged. No client can
+// send one before DEVICE_LISTS_ENABLED; whoever enables it has to read the lists again here.
 
 MainRouterState_databaseConnectionChanged :: proc(
 	pm: ^ProcessManager,

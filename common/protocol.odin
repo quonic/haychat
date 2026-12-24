@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 50
+protocolVersion: ProtocolVersion = 51
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -36,8 +36,10 @@ HANDSHAKE_ADDRESS_RATE_MESSAGE :: "Too many connections from your network; try a
 ACCOUNT_CHECK_FAILED_MESSAGE ::
 	"The server could not check your account because of an error in its database; " +
 	"its operator has to look into it"
-// Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) are 3..32 bytes.
+// Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) are 3..32 bytes and have
+// at least 3 characters, which the database checks; nicknameIsValid is the whole rule.
 NICKNAME_MIN_BYTES :: 3
+NICKNAME_MIN_CHARACTERS :: 3
 NICKNAME_MAX_BYTES :: 32
 // Kick and ban reasons (protocol 14) are at most this many bytes; users.ban_reason is
 // VARCHAR(256).
@@ -2124,7 +2126,7 @@ ClientAdminKickUserPayload :: struct {
 // encrypted room it is a member of, in the ban's transaction; an unban adds it back to none.
 //
 // Protocol 47 (#113): a ban by an account that is not an admin needs a reason that shows
-// something (adminReasonNormalized). An unban's reason is optional and only logged.
+// something (reasonNormalized). An unban's reason is optional and only logged.
 ClientAdminBanUserPayload :: struct {
 	userId: int,
 	banned: bool,
@@ -2257,24 +2259,12 @@ serverPermissionsMask :: proc(permissions: ServerPermissions) -> i64 {
 }
 
 // Whether name may be a role's name: ROLE_NAME_MIN_BYTES..ROLE_NAME_MAX_BYTES bytes, at least
-// ROLE_NAME_MIN_BYTES characters, valid UTF-8 without control characters, and no leading or
-// trailing space.
+// ROLE_NAME_MIN_BYTES characters, and clear (nameIsClear).
 roleNameIsValid :: proc(name: string) -> bool {
 	if len(name) < ROLE_NAME_MIN_BYTES || len(name) > ROLE_NAME_MAX_BYTES {
 		return false
 	}
-	if !utf8.valid_string(name) || utf8.rune_count_in_string(name) < ROLE_NAME_MIN_BYTES {
-		return false
-	}
-	if name[0] == ' ' || name[len(name) - 1] == ' ' {
-		return false
-	}
-	for r in name {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	return true
+	return utf8.rune_count_in_string(name) >= ROLE_NAME_MIN_BYTES && nameIsClear(name)
 }
 
 // One role. builtin is true only for admin, whose permissions read as SERVER_PERMISSIONS_ALL.
@@ -2741,7 +2731,7 @@ DatabaseQueryRequest :: union {
 }
 
 DatabaseUserIdentityRequest :: struct {
-	nickname:          string,
+	nickname:          string, // As the client sent it; the statement's caller cleans it
 	publicKey:         IdentityPublicKeyBytes,
 	// Only this key may claim a keyless account that already holds server roles.
 	adminPublicKey:    IdentityPublicKeyBytes,

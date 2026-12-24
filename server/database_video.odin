@@ -128,7 +128,7 @@ databaseExecuteVideoSettings :: proc(
 	request: common.DatabaseVideoSettingsRequest,
 ) -> common.DatabaseQueryResponse {
 	if !request.set {
-		result := pg.exec(conn, DATABASE_LOAD_VIDEO_SETTINGS_SQL)
+		result := databaseExec(conn, DATABASE_LOAD_VIDEO_SETTINGS_SQL)
 		if result == nil {
 			return databaseConnectionError(conn)
 		}

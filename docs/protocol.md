@@ -213,6 +213,7 @@ version below therefore needs clients and servers rebuilt together.
 | 48 | Reporting a message to those who moderate, with the sender's signature as proof (#267, [below](#message-reports-protocol-48)): `ClientReportMessage`, `ServerMessageReportResult`, `ClientListMessageReports`, `ServerMessageReports`, `ClientCloseMessageReport` and `ServerMessageReportChanged` (wire values 255 to 260), with schema migration 26 (`message_reports`, `message_report_files`) |
 | 49 | Named encryption keys (#85, forward secrecy package F0, [below](#named-keys-and-envelope-version-3-protocol-49)): every new envelope is version 3, whose wraps name the encryption key they were made for, whose signed core holds a hash tree root over the wraps instead of a directory, and a commitment to the message key; every new sealed room message is version 2, with the same commitment. The server refuses an envelope with a wrap for an outdated key with `ServerSealRefused{clientMessageId, roomId, epoch, chainId, userIds}` (wire value 261), and the client seals again. `RoomKeyEnvelope` and `ServerVoiceKeyPayload` gain `wrapPosition` and `wrapPath`. Changing an encryption key is limited per account. Schema migration 27. Stored version 1 and 2 envelopes and version 1 room messages keep opening |
 | 50 | Several devices per account, the server's part (#86, [below](#several-devices-per-account-protocol-50)): `ClientHello.clientDeviceKey` in place of `clientIdentityPublicKey`, `ClientAuthRequest.claims` (`ClientSignInClaims{accountKey, registering, renameAccount}`) under the signature, `ServerAuthSuccess.device` (`SignInDevice{listNames, number, confirmed}`); key bundle version 3, signed by a device for one server (`ClientPublishEncryptionKey.deviceLists`, `UserKeyBundle.bundleVersion`, `deviceTag` and `deviceLists`, `ServerUserKeys.deviceLists`); the digest of a whole account (`UserKeyDigest` lost `createdAt`); and `ClientConfirmSignIn`, `ServerDeviceListRequired`, `ServerDeviceRefused`, `ClientStoreDeviceLists`, `ClientFetchDeviceLists`, `ServerDeviceLists`, `ServerUserDevicesChanged` (wire values 262 to 268), with schema migration 28. A server refuses every device list and every second device until the last part of #86 is there |
+| 51 | The moderation log of one person and every ban (#303, [below](#role-hierarchy-and-moderation-log-protocol-47)): `filter` (`ModerationLogFilter{targetUserId, actorUserId}`) in `ClientAdminListModerationLog` and `ServerAdminModerationLog`, `ModerationAction.InviteRoles` 14 for the roles an invite code gave, and `beforeId` in `ClientAdminListBans` and `ServerAdminBans`, which now come in pages by account ID; no new message, with schema migration 29 (an index) |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -825,8 +826,17 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   that the requester may not see), "You cannot kick yourself" and so on, "You can only kick people
   who rank below you", and "A ban needs a reason" for a ban without one by someone who is no admin.
 - **Reasons** are at most 256 bytes without control characters (`common.adminReasonIsValid`); the
-  server trims them, and one of only spaces and invisible characters is empty
-  (`common.adminReasonNormalized`). An unban carries one too; it is only logged.
+  server cleans them as below, and one of only spaces and invisible characters is empty. An unban
+  carries one too; it is only logged.
+- **Names, reasons and notes** (#304, `common/name_text.odin`; no version of its own, since neither
+  a payload nor a message type changed). A room's, a role's and an admin's new name for an account
+  that has characters that do not show, or spaces that do not show for what they are, is refused
+  with a `ServerProtocolError` that says which (`common.nameProblem`). The nickname of a
+  `ClientHello` is taken as sent, since the handshake's signatures cover it, and cleaned before it
+  is stored (`common.nameCleaned`): `ServerAuthSuccess.nickname` is the account's name. Reasons,
+  notes and room descriptions are stored as `common.reasonNormalized` makes them, so what comes back
+  may be shorter than what was sent. Clients must still expect any text in all of them: a database
+  may hold older ones.
 - **Limits.** Kicks, bans and unbans count together, `common.ADMIN_REMOVALS_PER_MINUTE` (30) a
   minute per session; the rest is refused with "Too many kicks and bans at once; wait a minute".
   A requester who is banned while a request waits in the server's queue holds no permission and no
@@ -853,9 +863,15 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   [33](#bans-and-log-managers-protocol-33)). `ServerAdminActionResult.failedRoomIds` and the rooms
   in its message are sent only to a requester who holds ManageRoomMembers; admins read the rooms'
   names in the ban's moderation log entry, whoever made the ban.
-- **Moderation log.** `ClientAdminListModerationLog{beforeId}` (admins; 0 for the newest page,
-  otherwise the oldest entry ID held) is answered by
-  `ServerAdminModerationLog{beforeId, entries, hasMore}`, at most 50 entries newest first.
+- **Moderation log.** `ClientAdminListModerationLog{beforeId, filter}` (admins; 0 for the newest
+  page, otherwise the oldest entry ID held) is answered by
+  `ServerAdminModerationLog{beforeId, filter, entries, hasMore}`, at most 50 entries newest first.
+  `filter` (protocol 51, #303) is `ModerationLogFilter{targetUserId, actorUserId}`: only entries
+  about the one account, only those of what the other did, or with both what one did to the
+  other; 0 is anybody. Accounts are matched by ID, so a renamed one keeps its entries, and an
+  operator's entries cannot be asked for by themselves. `hasMore` counts what passes the filter.
+  The answer repeats `beforeId` and `filter`, by which a client that changed its filter meanwhile
+  drops it. A negative cursor or ID is refused with "Invalid admin request".
   `ModerationLogEntry{id, action, createdAt, actorUserId, actorName, targetUserId, targetName,
   roleId, roleName, newName, nameLocked, reason, permissionsBefore, permissionsAfter, rolesAdded,
   rolesRemoved, placeBefore, placeAfter, roomsFailed}`: `actorUserId` is 0 for an operator's SQL
@@ -864,11 +880,21 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   that still listed the account, and a field that the action has no use for is empty.
   `ModerationAction` is pinned: GrantAdmin 1,
   RevokeAdmin 2, Rename 3, Kick 4, Ban 5, Unban 6, Restrict 7, Unrestrict 8, CreateRole 9, EditRole
-  10, DeleteRole 11, MoveRole 12, SetRoles 13; a client shows a newer value neutrally.
-- **Bans.** `ClientAdminListBans{}` (BanMembers) is answered by `ServerAdminBans{bans, hasMore}`,
-  the 500 newest bans of accounts the requester may see: `AdminBan{userId, reason, bannedAt,
-  bannedByUserId, bannedByName}`, the last two 0 and empty for a ban made in SQL or before the log.
-  The banned account itself learns the reason only.
+  10, DeleteRole 11, MoveRole 12, SetRoles 13, InviteRoles 14; a client shows a newer value
+  neutrally. InviteRoles (protocol 51) is written when a new account gets roles from its invite
+  code, at the sign-up or, with approval, when the approved account is made: the account is the
+  target, whoever made the code the actor (0 for a code made in SQL), with `rolesAdded` and the
+  permissions before and after. The entry names neither the code nor who approved the request.
+- **Bans.** `ClientAdminListBans{beforeId}` (BanMembers) is answered by
+  `ServerAdminBans{beforeId, bans, hasMore}`, at most 500 bans of accounts the requester may see:
+  `AdminBan{userId, reason, bannedAt, bannedByUserId, bannedByName}`, the last two 0 and empty for
+  a ban made in SQL or before the log. Since protocol 51 they come in pages, the highest account
+  ID first: `beforeId` 0 asks for the first page and the last `userId` of a page for the one after
+  it. (Until then the answer was the 500 newest bans.) An account's ID stays what it is, so that a
+  ban or unban between two pages neither repeats nor skips anybody else. A client asks for the
+  pages one after the other, since it shows the reason beside each banned account, but takes only
+  the page it asked for last and stops after 20 of them (10,000 bans), whatever `hasMore` says; it
+  then tells the user that some are missing. The banned account itself learns the reason only.
 - Wire values: `ClientAdminMoveRole` 250, `ClientAdminListModerationLog` 251,
   `ServerAdminModerationLog` 252, `ClientAdminListBans` 253, `ServerAdminBans` 254.
 
@@ -980,11 +1006,12 @@ D7-D19). The rules in user terms are in
   encrypted `ClientRegister` and `Ping` (a keepalive it never answers); anything else ends the
   session with a sealed `ServerProtocolError`, and a plaintext `ClientRegister` is refused. The
   invite code never travels in plaintext.
-- **`ClientRegister{inviteCode, reason}`** (sealed; the name is the `ClientHello` nickname):
-  `inviteCode` at most 64 bytes, read by `common.parseInviteCode` (spaces and dashes ignored,
-  either case, O for 0, I and L for 1); empty only on an Open server, which then creates a plain
-  account. `reason` 0..500 characters, needed (1..) when the code needs approval; clients leave
-  that check to the server, since only it knows whether the code skips approval. One at a time.
+- **`ClientRegister{inviteCode, reason}`** (sealed; the name is the `ClientHello` nickname,
+  cleaned): `inviteCode` at most 64 bytes, read by `common.parseInviteCode` (spaces and dashes
+  ignored, either case, O for 0, I and L for 1); empty only on an Open server, which then creates a
+  plain account. `reason` 0..500 characters, needed (1..) when the code needs approval; clients
+  leave that check to the server, since only it knows whether the code skips approval. One at a
+  time.
   The client wipes the sealed packet's CBOR plaintext before freeing it, and the copies
   `cbor.marshal` outgrew while encoding it (#111). The server wipes the opened payload, and
   decodes the code and reason with `common.unmarshalSecretPayload` and wipes them when it frees
@@ -1149,7 +1176,7 @@ later protocol can wrap message keys with both (hybrid). Protocol 40 does: see
 - **Making the key.** Each profile keeps a 64-byte ML-KEM seed (`encryption_kem_seed`,
   [client configuration](client-configuration.md#keys)). A profile without one makes it at
   start, keeps its X25519 key and signs a version 2 bundle with a newer `createdAt`.
-- **Pinning.** The [key store](client-configuration.md#key-store) (format 5) pins the ML-KEM
+- **Pinning.** The [key store](client-configuration.md#key-store) (since format 5) pins the ML-KEM
   key's algorithm and SHA-256, not the key; the key itself is kept in memory only, taken from
   `ServerUserKeys` once its digest matches the pin. A version 2 bundle with the pinned identity
   and X25519 keys and a newer `createdAt` upgrades a version 1 pin with no notice and keeps it
@@ -1171,7 +1198,7 @@ seal something to its account.
   (32) ‖ X25519 key (32) ‖ kemAlgorithm (1) ‖ SHA-256(ML-KEM key) (32) ‖ createdAt (u64 LE))`
   (`common.encryptionKeyBundleDigest`, 131 bytes of input). It covers every field the bundle's
   signature covers, but takes the ML-KEM key by its own SHA-256 instead of whole: that hash is
-  what a pin holds, so a client can compute the digest from its key store, and format 5 needs
+  what a pin holds, so a client can compute the digest from its key store, and format 5 needed
   no change. (A hash of the signed bytes themselves could not be compared with a pin.)
 - **At sign-in** the client sends `ClientFetchUserKeyDigests` with every account it has pinned
   on that server, 1 to 64 distinct IDs per request. `ServerUserKeyDigests` answers with

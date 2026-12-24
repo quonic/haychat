@@ -247,7 +247,7 @@ testRouterAttachmentRemovalFansOutToReadersAndEndsDownloads :: proc(t: ^testing.
 		&adminTransport,
 		adminPeer,
 		.ClientAdminRemoveAttachment,
-		common.ClientAdminRemoveAttachmentPayload{blobId = blobId, reason = "spam"},
+		common.ClientAdminRemoveAttachmentPayload{blobId = blobId, reason = "sp\u200bam\u202e"},
 	)
 	query := routerPollDatabaseQuery(&h)
 	request, ok := query.request.(common.DatabaseAttachmentRequest)

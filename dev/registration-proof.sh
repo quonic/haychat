@@ -19,7 +19,8 @@ set -euo pipefail
 #                 reconnects registering and `register form` signs him up with the link's code.
 #   6. approval:  alice switches to Invite + approval. dave's code makes a pending request: alice
 #                 sees registration_request with pendingCount and approves it, and dave, still
-#                 connected, is created live. george's request is declined with a reason, which
+#                 connected, is created live, with the role that the code gives, which alice's
+#                 moderation log says (#303). george's request is declined with a reason, which
 #                 he sees at once and again on his next attempt.
 #   7. room code: alice's code for an Admin invite room (with skip approval) signs erin up
 #                 restricted: her rooms are that room only (not #general), her users only the
@@ -396,7 +397,7 @@ expect_registered henry "$start_h"
 
 echo "==> [registration] 6. approval: dave is approved live, george declined"
 set_mode alice approval
-create_invite alice "expires=3600,uses=1" "for dave $run_tag"
+create_invite alice "expires=3600,uses=1,roles=$role_inviters" "for dave $run_tag"
 code_dave=$invite_code
 start_a=$(lines alice)
 start_client_at dave "$nickname_dave" "$server_address" --invite-code "$code_dave" \
@@ -433,6 +434,16 @@ expect_registered dave "$start_d"
 expect_ok dave wait room_list 5000
 expect_ok dave rooms
 [[ "$last_result" == *'{"id":1,'* ]] || fail "dave is not in #general: $last_result"
+user_id_of alice "$nickname_alice"
+start_a=$(lines alice)
+expect_ok alice moderation-log "about=$registered_user"
+logged_pattern="^\\{\"event\":\"moderation_log\",.*\"aboutID\":$registered_user,\"byID\":0,"
+logged_pattern+="\"hasMore\":false,\"entries\":\\[\\{[^}]*\"action\":\"invite-roles\",[^}]*"
+logged_pattern+="\"actorID\":$found_user,\"actorName\":\"$nickname_alice\",[^}]*"
+logged_pattern+="\"targetName\":\"$nickname_dave\",[^}]*\"permissionsAfter\":"
+logged_pattern+="\\[\"create-invites\"\\],\"rolesAdded\":\"$role_name\",[^}]*\\}\\]\\}$"
+expect_event alice "$logged_pattern" "$start_a" \
+	"the moderation log does not say, alone about dave, that alice's code gave him a role"
 
 create_invite alice "expires=3600,uses=1" "for george $run_tag"
 start_a=$(lines alice)

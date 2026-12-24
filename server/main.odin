@@ -13,6 +13,7 @@ import "core:strings"
 import "core:sync"
 
 import "core:time"
+import "core:unicode/utf8"
 
 PendingDBRequestType :: enum {
 	ResolveUserIdentity,
@@ -160,8 +161,10 @@ PendingDBRequest :: struct {
 	attachmentOffset:      u64,
 	// Removals (protocol 29): the page's cursor, echoed in ServerAdminAttachmentRemovals.
 	attachmentBeforeID:    int,
-	// ModerationLog (protocol 47): the page's cursor, echoed in ServerAdminModerationLog.
+	// ModerationLog and ListBans (protocol 47): the page's cursor and (protocol 51) whose entries,
+	// echoed in ServerAdminModerationLog and ServerAdminBans.
 	moderationBeforeID:    int,
+	moderationFilter:      common.ModerationLogFilter,
 	// MessageChange (protocol 30): which statement, the message, a DM's peer, and whether a
 	// room delete is moderation (no signature). sessionID and targetUserID (the requester) say
 	// who asked; roomID names the room.
@@ -1697,11 +1700,14 @@ MainRouterState_authenticatedUserForAdminRequest :: proc(
 	return session.authenticatedUserID, true
 }
 
+// The name's characters are common.nameProblem's. Cleaning a description that is not UTF-8 would
+// make three bytes of each wrong one, past the limit.
 MainRouterState_hasValidRoomMetadata :: proc(name: string, description: string) -> bool {
 	return(
 		len(name) >= 1 &&
 		len(name) <= common.ROOM_NAME_MAX_BYTES &&
-		len(description) <= common.ROOM_DESCRIPTION_MAX_BYTES \
+		len(description) <= common.ROOM_DESCRIPTION_MAX_BYTES &&
+		utf8.valid_string(description) \
 	)
 }
 
@@ -1722,6 +1728,11 @@ MainRouterState_handleClientCreateRoom :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid room metadata")
 		return
 	}
+	if problem := common.nameProblem(req.name); len(problem) > 0 {
+		MainRouterState_sendProtocolError(pm, state, peerID, problem)
+		return
+	}
+	common.normalizeReason(&req.description)
 	// Protocol 18: encrypting a room anyone joins protects nothing (e2ee-design.md 6.1).
 	if req.encrypted && req.access == .Public {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.ENCRYPTED_ROOM_PUBLIC_MESSAGE)
@@ -1774,6 +1785,11 @@ MainRouterState_handleClientEditRoom :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid room edit")
 		return
 	}
+	if problem := common.nameProblem(req.name); len(problem) > 0 {
+		MainRouterState_sendProtocolError(pm, state, peerID, problem)
+		return
+	}
+	common.normalizeReason(&req.description)
 	userID, ok := MainRouterState_authenticatedUserForAdminRequest(pm, state, peerID)
 	if !ok {
 		return
