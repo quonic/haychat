@@ -139,7 +139,7 @@ textInputDisplay :: proc(ctx: ^Context, id: ID, buf: []u8) -> (display: string, 
 	return display, caret
 }
 
-@(private = "file")
+@(private)
 textInputPadding :: proc(ctx: ^Context) -> Vec2 {
 	return Vec2{dp(ctx, ctx.theme.padding + 2), dp(ctx, ctx.theme.padding)}
 }
