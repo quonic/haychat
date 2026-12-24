@@ -80,8 +80,8 @@ testSchemeRegistrationPlanWindows :: proc(t: ^testing.T) {
 	defer SchemeRegistrationPlan_deinit(&plan)
 	testing.expect(t, ok, "expected a Windows plan")
 	testing.expect(t, len(plan.desktopFilePath) == 0, "expected no desktop file on Windows")
-	testing.expect(t, len(plan.commands) == 3, "expected three reg commands")
-	if len(plan.commands) == 3 {
+	testing.expect(t, len(plan.commands) == 4, "expected four reg commands")
+	if len(plan.commands) == 4 {
 		reg := "C:\\Windows\\System32\\reg.exe"
 		key := "HKCU\\Software\\Classes\\haychat"
 		testExpectArgv(
@@ -110,8 +110,27 @@ testSchemeRegistrationPlanWindows :: proc(t: ^testing.T) {
 			},
 			"the open command",
 		)
-		for command in plan.commands {
-			testing.expect(t, !command.optional, "expected every reg command required")
+		testExpectArgv(
+			t,
+			plan.commands[3],
+			{
+				reg,
+				"add",
+				"HKCU\\Software\\Classes\\haychat\\Application",
+				"/v",
+				"ApplicationName",
+				"/d",
+				"HayChat",
+				"/f",
+			},
+			"the name browsers ask with",
+		)
+		for command, index in plan.commands {
+			testing.expect(
+				t,
+				command.optional == (index == 3),
+				"expected every reg command but the name required",
+			)
 		}
 	}
 	refused, refusedOK := schemeRegistrationPlanWindows("C:\\a\"b.exe", "C:\\Windows")
@@ -195,12 +214,12 @@ testSchemeRegistrationCurrentWindows :: proc(t: ^testing.T) {
 	command := "\"C:\\Users\\Hay User\\HayChat\\haychat-client.exe\" \"%1\""
 	testing.expect(
 		t,
-		schemeRegistrationCurrentWindows(exe, command, true),
+		schemeRegistrationCurrentWindows(exe, command, "HayChat", true),
 		"expected this executable's open command to count as registered",
 	)
 	testing.expect(
 		t,
-		!schemeRegistrationCurrentWindows(exe, command, false),
+		!schemeRegistrationCurrentWindows(exe, command, "HayChat", false),
 		"expected a missing URL Protocol value to register again",
 	)
 	testing.expect(
@@ -208,19 +227,25 @@ testSchemeRegistrationCurrentWindows :: proc(t: ^testing.T) {
 		!schemeRegistrationCurrentWindows(
 			"D:\\HayChat\\haychat-client.exe",
 			command,
+			"HayChat",
 			true,
 		),
 		"expected an open command naming another executable to register again",
 	)
 	testing.expect(
 		t,
-		!schemeRegistrationCurrentWindows(exe, "", true),
+		!schemeRegistrationCurrentWindows(exe, "", "HayChat", true),
 		"expected an empty open command to register again",
+	)
+	testing.expect(
+		t,
+		!schemeRegistrationCurrentWindows(exe, command, "", true),
+		"expected a registration without the name (before #348) to be made again",
 	)
 	// The plan's open command is the one the check compares with.
 	plan, ok := schemeRegistrationPlanWindows(exe, "C:\\Windows")
 	defer SchemeRegistrationPlan_deinit(&plan)
-	assert(ok && len(plan.commands) == 3, "expected a Windows plan")
+	assert(ok && len(plan.commands) == 4, "expected a Windows plan")
 	testExpectString(t, plan.commands[2].argv[5], command, "the plan's open command")
 }
 
@@ -246,7 +271,8 @@ testLinkOpenerTakesEveryLink :: proc(t: ^testing.T) {
 	testing.expect(
 		t,
 		opener.LINK_SCHEME == HAYCHAT_LINK_SCHEME &&
-		opener.LINK_MAX_BYTES == HAYCHAT_LINK_MAX_BYTES,
+		opener.LINK_MAX_BYTES == HAYCHAT_LINK_MAX_BYTES &&
+		opener.UNUSABLE_LINK == HAYCHAT_LINK_UNUSABLE,
 		"expected the client's limits",
 	)
 	key := strings.repeat("0f", 32, context.temp_allocator)

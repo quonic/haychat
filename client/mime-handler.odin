@@ -13,10 +13,11 @@ import "core:thread"
 //   `xdg-mime default haychat.desktop x-scheme-handler/haychat` (xdg-mime takes a desktop
 //   file ID, not a path), then `update-desktop-database DIR` where it is installed.
 // - Windows: `reg add` under HKCU\Software\Classes\haychat, which needs no admin rights: the
-//   default value "URL:HayChat Protocol", an empty "URL Protocol" value, and
-//   shell\open\command set to "EXE" "%1". EXE is haychat-link-opener.exe (link-opener/, #311)
-//   when it is next to this executable: a browser that starts the client itself, a console
-//   program, opens a terminal window for each link.
+//   default value "URL:HayChat Protocol", an empty "URL Protocol" value,
+//   Application\ApplicationName "HayChat", the name a browser asks with before it opens a link
+//   (#348; without it, EXE's own), and shell\open\command set to "EXE" "%1". EXE is
+//   haychat-link-opener.exe (link-opener/, #311) when it is next to this executable: a browser
+//   that starts the client itself, a console program, opens a terminal window for each link.
 //
 // Every command is an argument list handed to os.process_exec as it is: no shell, no joined
 // command line. schemeRegistrationPlanLinux and schemeRegistrationPlanWindows only build the
@@ -26,7 +27,7 @@ import "core:thread"
 // The window also registers when it starts (#169, schemeStartupRegistrationStart, on its own
 // thread), but only while the handler does not already point at this executable
 // (schemeRegistrationStatus: the desktop file and `xdg-mime query default` on Linux, the
-// registry's open command on Windows; mime_handler_linux.odin, mime_handler_windows.odin), so
+// registry's values on Windows; mime_handler_linux.odin, mime_handler_windows.odin), so
 // the last HayChat started takes the handler. register_url_handler = false in config.json turns
 // that off; the flag still registers. schemeRegistrationCurrentLinux and
 // schemeRegistrationCurrentWindows decide from what the queries found, so tests check the
@@ -39,6 +40,7 @@ SCHEME_DESKTOP_FILE_ID :: "haychat.desktop"
 SCHEME_WINDOWS_SUBKEY :: "Software\\Classes\\haychat"
 SCHEME_WINDOWS_KEY :: "HKCU\\" + SCHEME_WINDOWS_SUBKEY
 SCHEME_WINDOWS_DESCRIPTION :: "URL:HayChat Protocol"
+SCHEME_WINDOWS_APPLICATION :: "HayChat"
 SCHEME_WINDOWS_LINK_OPENER :: "haychat-link-opener.exe"
 
 // One command of a registration: the program and its arguments.
@@ -188,6 +190,10 @@ schemeRegistrationPlanWindows :: proc(
 		{SCHEME_WINDOWS_KEY, "\\shell\\open\\command"},
 		context.temp_allocator,
 	)
+	applicationKey := strings.concatenate(
+		{SCHEME_WINDOWS_KEY, "\\Application"},
+		context.temp_allocator,
+	)
 	openCommand := schemeOpenCommandWindows(exe, context.temp_allocator)
 	SchemeRegistrationPlan_add(
 		&plan,
@@ -221,6 +227,19 @@ schemeRegistrationPlanWindows :: proc(
 		"/ve",
 		"/d",
 		openCommand,
+		"/f",
+	)
+	// Links open without it, under the program's own name.
+	SchemeRegistrationPlan_add(
+		&plan,
+		true,
+		reg,
+		"add",
+		applicationKey,
+		"/v",
+		"ApplicationName",
+		"/d",
+		SCHEME_WINDOWS_APPLICATION,
 		"/f",
 	)
 	return plan, true
@@ -396,10 +415,17 @@ schemeRegistrationCurrentLinux :: proc(
 }
 
 // Whether the Windows registration for exe is in place: openCommand is the registry's
-// shell\open\command default value and hasURLProtocol whether the class key has its
-// "URL Protocol" value.
-schemeRegistrationCurrentWindows :: proc(exe, openCommand: string, hasURLProtocol: bool) -> bool {
-	return hasURLProtocol && openCommand == schemeOpenCommandWindows(exe, context.temp_allocator)
+// shell\open\command default value, applicationName its Application\ApplicationName ("" for none)
+// and hasURLProtocol whether the class key has its "URL Protocol" value.
+schemeRegistrationCurrentWindows :: proc(
+	exe, openCommand, applicationName: string,
+	hasURLProtocol: bool,
+) -> bool {
+	return(
+		hasURLProtocol &&
+		applicationName == SCHEME_WINDOWS_APPLICATION &&
+		openCommand == schemeOpenCommandWindows(exe, context.temp_allocator)
+	)
 }
 
 // Registers this executable as the haychat:// handler unless it already is (#169). Logs only
@@ -462,18 +488,15 @@ schemeRegistrationRequested :: proc(args: []string) -> bool {
 // HayChat window already runs, the link goes to it through the per-user hand-off file
 // (invite_link.odin: mode 0600, created new, deleted once read; never /tmp) and this process
 // should exit: handedOff is true. Otherwise this process opens the link itself after startup
-// (init), which shows the confirmation. The link's invite code is never printed.
+// (init), which shows the confirmation. Both also hold for a link that HayChat cannot use: the
+// window says so (#348). The link's invite code is never printed.
 schemeHandler :: proc(url: string) -> (handedOff: bool) {
-	if _, err := parseHaychatLink(url, context.temp_allocator); err != .None {
-		fmt.eprintln("[Warning] Ignoring a link HayChat cannot use:", redactHaychatLink(url))
-		return false
-	}
 	if !linkOtherInstanceRunning() {
 		return false
 	}
 	// Before the link: the window takes it, and comes to the front with its question, at once.
 	windowRaiseAllow(linkHandoffDir(context.temp_allocator))
-	if !writeLinkHandoff(url) {
+	if !writeLinkHandoff(linkForHandoff(url)) {
 		fmt.eprintln("[Warning] Could not pass the link to the running HayChat window")
 		return false
 	}

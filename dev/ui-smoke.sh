@@ -145,6 +145,7 @@ set -euo pipefail
 #      Links (#311): of two haychat:// links in a row the plain window takes both, but only the
 #      first brings it to the front. In a scripted window whose clock is held, a link's dialog
 #      appears by itself: a click on Join does nothing until half a second has passed without one.
+#      The plain window also takes links that cannot be used, to say so (#348).
 #  19. moderation (protocol 45, #154): a window of carol's, who is no admin. bob's message in
 #      #general offers her no Delete message… until alice's account gives her the role from step
 #      13: the entry appears in the menu she has open. She deletes bob's message, which goes from
@@ -2026,6 +2027,11 @@ open_link haychat://127.0.0.1:2
 wait_for_raise_line "[Info] Another haychat link so soon only asks for attention"
 [[ $(grep -Fcx -- "$link_raised" "$work_dir/raise.err") == 1 ]] ||
 	fail "[raise] a second link raised the window again: $(cat "$work_dir/raise.err")"
+# A link that cannot be used is the window's to report too, whatever its length (#348).
+open_link haychat://a:1/x%5C
+wait_for_raise_line "[Info] Refused a haychat link: haychat://a:1/x%5C"
+open_link "haychat://$(printf 'a%.0s' {1..600})"
+wait_for_raise_line "[Info] Refused a haychat link: haychat://#"
 kill "$gui_pid" || fail "[raise] the window exited: $(cat "$work_dir/raise.err")"
 wait "$gui_pid" || fail "[raise] the window did not close cleanly"
 gui_pid=""

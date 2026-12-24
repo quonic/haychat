@@ -206,13 +206,26 @@ testInviteLinkKeyMustMatchThePin :: proc(t: ^testing.T) {
 	testing.expect(t, added, "expected the new server added, pinned and selected")
 	testing.expect(t, len(state.signUpForm.code) == 0, "expected a join link to fill no code")
 
-	// A malformed link shows why and offers only Close.
+	// A malformed link shows why and offers only Close. A window that runs already gets it from the
+	// process it started, a link of any length as one the window reads (#348).
 	State_openLink(&state, "haychat://new.example:5000/invite/short?key=" + INVITE_LINK_TEST_KEY)
 	view = buildLinkConfirmView(&state)
 	testing.expect(
 		t,
 		view.visible && !view.canConfirm && view.text == haychatLinkErrorText(.BadCode),
 		"expected a malformed code refused",
+	)
+	short := "haychat://a:1/x%5C"
+	testExpectString(t, linkForHandoff(short), short, "a link that cannot be used, handed over")
+	long := strings.repeat("a", HAYCHAT_LINK_MAX_BYTES, context.temp_allocator)
+	handed := linkForHandoff(fmt.tprint(HAYCHAT_LINK_SCHEME, long, sep = ""))
+	testing.expect(t, len(handed) <= HAYCHAT_LINK_MAX_BYTES, "expected what the window reads")
+	State_openLink(&state, handed)
+	view = buildLinkConfirmView(&state)
+	testing.expect(
+		t,
+		view.visible && !view.canConfirm && view.text == haychatLinkErrorText(.NotHaychat),
+		"expected a link that is too long refused",
 	)
 }
 

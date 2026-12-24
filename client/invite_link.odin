@@ -32,12 +32,15 @@ import "core:time"
 // read, in the per-user runtime directory ($XDG_RUNTIME_DIR/haychat) or, without one, the
 // config directory (on Windows %APPDATA%\haychat), created new (O_CREAT|O_EXCL, so it never
 // follows a link someone planted) with mode 0600, and exits. The running instance reads it
-// within LINK_HANDOFF_POLL_MS, deletes it, and shows the confirmation. Never /tmp.
+// within LINK_HANDOFF_POLL_MS, deletes it, and shows the confirmation, or that the link cannot be
+// used: links come from web pages, so that is found out by the window and not before. Never /tmp.
 
 HAYCHAT_LINK_SCHEME :: "haychat://"
 HAYCHAT_LINK_JOIN_PATH :: "join"
 HAYCHAT_LINK_INVITE_PATH :: "invite"
 HAYCHAT_LINK_MAX_BYTES :: 512
+// Stands in for a link too long to hand on: it cannot be used either, for the same reason.
+HAYCHAT_LINK_UNUSABLE :: HAYCHAT_LINK_SCHEME + "#"
 HAYCHAT_LINK_HOST_MAX_BYTES :: 253
 LINK_HANDOFF_FILE :: "link-handoff"
 LINK_INSTANCE_FILE :: "instance"
@@ -644,6 +647,12 @@ readPrivateFileOnce :: proc(
 		return nil, false
 	}
 	return read, true
+}
+
+// What the running window gets for a link: the link itself, so that it can say what is wrong with
+// one it cannot use. The window reads no more than HAYCHAT_LINK_MAX_BYTES. Borrowed.
+linkForHandoff :: proc(url: string) -> string {
+	return len(url) > HAYCHAT_LINK_MAX_BYTES ? HAYCHAT_LINK_UNUSABLE : url
 }
 
 // The scheme handler's second process: hands the link to the running instance. Returns false
