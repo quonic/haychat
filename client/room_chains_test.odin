@@ -27,7 +27,6 @@ ROOM_CHAIN_TEST_OTHER_ROOM :: 62
 roomChainSendBridgeTestMutex: sync.Mutex
 
 // One request a state sent, with owned bytes.
-@(private = "file")
 RoomChainTestSent :: struct {
 	request: RoomChainRequest,
 	userID:  int, // The sending session's account
@@ -79,7 +78,7 @@ roomChainTestPublishes: int
 @(private = "file")
 roomChainTestPublishBridge :: proc(
 	transport: ^ClientServerTransport,
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> bool {
 	if transport.serverID != ROOM_CHAIN_TEST_SERVER {
 		return false
@@ -88,7 +87,6 @@ roomChainTestPublishBridge :: proc(
 	return true
 }
 
-@(private = "file")
 roomChainTestBegin :: proc() {
 	sync.mutex_lock(&roomChainSendBridgeTestMutex)
 	sync.mutex_lock(&roomLogSendBridgeTestMutex)
@@ -109,7 +107,6 @@ roomChainTestClear :: proc() {
 	clear(&roomChainTestSent)
 }
 
-@(private = "file")
 roomChainTestEnd :: proc() {
 	roomChainTestClear()
 	delete(roomChainTestSent)
@@ -127,7 +124,6 @@ roomChainTestEnd :: proc() {
 }
 
 // The requests of kind sent so far, oldest first (borrowed).
-@(private = "file")
 roomChainTestOfKind :: proc(kind: RoomChainRequestKind) -> []RoomChainTestSent {
 	found := make([dynamic]RoomChainTestSent, 0, 4, context.temp_allocator)
 	for sent in roomChainTestSent {
@@ -138,14 +134,12 @@ roomChainTestOfKind :: proc(kind: RoomChainRequestKind) -> []RoomChainTestSent {
 	return found[:]
 }
 
-@(private = "file")
 roomChainTestLast :: proc(kind: RoomChainRequestKind) -> RoomChainTestSent {
 	found := roomChainTestOfKind(kind)
 	assert(len(found) > 0, fmt.tprintf("expected a %v request", kind))
 	return found[len(found) - 1]
 }
 
-@(private = "file")
 roomChainTestState :: proc(serverKey: common.IdentityPublicKeyBytes, selfUserID: int) -> State {
 	server := testDirectServer(ROOM_CHAIN_TEST_SERVER)
 	serverHex := common.identityPublicKeyToHex(serverKey)
@@ -169,7 +163,6 @@ roomChainTestState :: proc(serverKey: common.IdentityPublicKeyBytes, selfUserID:
 	return state
 }
 
-@(private = "file")
 roomChainTestBundle :: proc(state: ^State, userID: int) -> common.UserKeyBundle {
 	keyPair, bundle, ok := Config_encryptionKey(state.config)
 	common.EncryptionKeyPair_wipe(&keyPair)
@@ -177,13 +170,11 @@ roomChainTestBundle :: proc(state: ^State, userID: int) -> common.UserKeyBundle 
 	return common.UserKeyBundle_fromEncryptionKeyBundle(bundle, userID)
 }
 
-@(private = "file")
 roomChainTestApply :: proc(state: ^State, event: ^ClientTransportRuntimeEvent) {
 	State_applyRuntimeEvent(state, event)
 	ClientTransportRuntimeEvent_deinit(event)
 }
 
-@(private = "file")
 roomChainTestPin :: proc(state: ^State, bundles: ..common.UserKeyBundle) {
 	event := ClientTransportRuntimeEvent {
 		kind     = .UserKeysReceived,
@@ -204,7 +195,6 @@ roomChainTestName :: proc(userID: int) -> string {
 	return "carol"
 }
 
-@(private = "file")
 roomChainTestListRoom :: proc(
 	state: ^State,
 	logVersion: int,
@@ -234,7 +224,6 @@ roomChainTestListRoom :: proc(
 	roomChainTestApply(state, &event)
 }
 
-@(private = "file")
 roomChainTestDeliverLog :: proc(
 	state: ^State,
 	afterVersion, headVersion: int,
@@ -258,7 +247,6 @@ roomChainTestDeliverLog :: proc(
 
 // A member log signed by alice: Create (alice joins and manages), then Add for each of adds.
 // The entries are in the temp allocator.
-@(private = "file")
 roomChainTestLog :: proc(
 	serverKey: common.IdentityPublicKeyBytes,
 	alice: ^State,
@@ -314,7 +302,6 @@ roomChainTestLog :: proc(
 
 // alice and bob, pinned to each other, both verifying the room's log at version 2 (alice
 // created it, bob added).
-@(private = "file")
 RoomChainTestPair :: struct {
 	serverKey: common.IdentityPublicKeyBytes,
 	alice:     State,
@@ -322,7 +309,6 @@ RoomChainTestPair :: struct {
 	log:       [][]u8,
 }
 
-@(private = "file")
 roomChainTestPair :: proc() -> (pair: RoomChainTestPair) {
 	_, pair.serverKey, _ = common.generateIdentityKeyPair()
 	pair.alice = roomChainTestState(pair.serverKey, ROOM_CHAIN_TEST_ALICE)
@@ -342,7 +328,6 @@ roomChainTestPair :: proc() -> (pair: RoomChainTestPair) {
 	return
 }
 
-@(private = "file")
 roomChainTestPairDeinit :: proc(pair: ^RoomChainTestPair) {
 	State_deinit(&pair.alice)
 	State_deinit(&pair.bob)
@@ -350,7 +335,6 @@ roomChainTestPairDeinit :: proc(pair: ^RoomChainTestPair) {
 
 // The server's ServerRoomKeyEnvelope of sent (a KeyEnvelope request) to state. A forward
 // (senderUserID set) is stored with the sending session as its forwarder.
-@(private = "file")
 roomChainTestDeliverEnvelope :: proc(state: ^State, sent: RoomChainTestSent, id: int) {
 	event := ClientTransportRuntimeEvent {
 		kind     = .RoomKeyEnvelopeReceived,
@@ -381,7 +365,6 @@ roomChainTestDeliverEnvelope :: proc(state: ^State, sent: RoomChainTestSent, id:
 }
 
 // The server's ServerChatMessage of sent (a SealedMessage request) to state.
-@(private = "file")
 roomChainTestDeliverMessage :: proc(
 	state: ^State,
 	sent: RoomChainTestSent,
@@ -405,7 +388,6 @@ roomChainTestDeliverMessage :: proc(
 	roomChainTestApply(state, &event)
 }
 
-@(private = "file")
 roomChainTestEntry :: proc(state: ^State, messageID: int) -> ^RoomMessageEntry {
 	cache := State_serverRoomCache(state, ROOM_CHAIN_TEST_SERVER)
 	roomCache := ServerRoomCache_roomCache(cache, ROOM_CHAIN_TEST_ROOM)
@@ -417,7 +399,6 @@ roomChainTestEntry :: proc(state: ^State, messageID: int) -> ^RoomMessageEntry {
 	return nil
 }
 
-@(private = "file")
 roomChainTestSend :: proc(state: ^State, text: string, roomID := ROOM_CHAIN_TEST_ROOM) {
 	state.selected_server_id = ROOM_CHAIN_TEST_SERVER
 	state.selected_transport_index = 0
@@ -2090,7 +2071,7 @@ testKeyStoreKeepsRoomChains :: proc(t: ^testing.T) {
 	data, ok := keyStoreEncode(store)
 	assert(ok, "expected the store to encode")
 	defer delete(data)
-	assert(strings.contains(string(data), `"format": 5`), "expected format 5")
+	assert(strings.contains(string(data), `"format": 6`), "expected format 6")
 	parsed := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&parsed)
 	got, found := KeyStore_roomChain(&parsed, 5, 3, 2, chain.chainID)
@@ -2105,6 +2086,113 @@ testKeyStoreKeepsRoomChains :: proc(t: ^testing.T) {
 	broken := keyStoreParse(transmute([]u8)damaged, serverKey)
 	defer KeyStore_deinit(&broken)
 	assert(!broken.writable, "expected a damaged chain entry to make the store read-only")
+}
+
+// Format 6 (#85): what the store says of the message cache's files, which a key backup leaves
+// out, and which a format 5 file does not have.
+@(test)
+testKeyStoreKeepsCacheFiles :: proc(t: ^testing.T) {
+	_, serverKey, _ := common.generateIdentityKeyPair()
+	store := KeyStore {
+		loaded          = true,
+		serverPublicKey = serverKey,
+		writable        = true,
+	}
+	defer KeyStore_deinit(&store)
+	room := KeyStoreCacheFile {
+		kind         = .Room,
+		id           = 5,
+		fileID       = 0xa5,
+		lastSequence = 812,
+		eraseAt      = 1_731_600_000,
+		endedAt      = 1_731_600_001,
+	}
+	direct := KeyStoreCacheFile {
+		kind         = .Direct,
+		id           = 5,
+		fileID       = 0x5a,
+		lastSequence = 3,
+	}
+	ended := KeyStoreCacheFile {
+		kind    = .Room,
+		id      = 6,
+		endedAt = 1_731_600_002,
+	}
+	for file in ([]KeyStoreCacheFile{room, direct, ended}) {
+		testing.expect(t, KeyStore_setCacheFile(&store, file), "expected news")
+		testing.expect(t, !KeyStore_setCacheFile(&store, file), "expected no news")
+	}
+	testing.expect(
+		t,
+		!KeyStore_setCacheFile(&store, {kind = .Direct, id = 9}),
+		"expected nothing noted about a file that is not there",
+	)
+	data, ok := keyStoreEncode(store)
+	testing.expect(t, ok, "expected the store to encode")
+	defer delete(data)
+	parsed := keyStoreParse(data, serverKey)
+	defer KeyStore_deinit(&parsed)
+	testing.expect(t, parsed.writable, parsed.loadError)
+	testing.expect(
+		t,
+		slice.equal(parsed.cacheFiles[:], []KeyStoreCacheFile{room, direct, ended}),
+		fmt.tprintf("expected the files back, got %v", parsed.cacheFiles),
+	)
+	// A file that is gone, of a room that did not end, needs no entry.
+	testing.expect(t, KeyStore_setCacheFile(&parsed, {kind = .Direct, id = 5}), "expected news")
+	testing.expect_value(t, len(parsed.cacheFiles), 2)
+
+	backup := KeyStore_cloneForBackup(store)
+	defer KeyStore_deinit(&backup)
+	testing.expect_value(t, len(backup.cacheFiles), 0)
+
+	for change in ([][2]string {
+			{`"last_sequence": 812,`, `"last_sequence": 812, "peer_user_id": 7,`},
+			{`"room_id": 6`, `"room_id": 5`},
+			{`"room_id": 6`, `"room_id": -6`},
+			{`"a5a5`, `"zza5`},
+		}) {
+		damaged, changed := strings.replace(
+			string(data),
+			change[0],
+			change[1],
+			1,
+			context.temp_allocator,
+		)
+		broken := keyStoreParse(transmute([]u8)damaged, serverKey)
+		defer KeyStore_deinit(&broken)
+		testing.expectf(t, !broken.writable, "%s: expected a read-only store", change[1])
+		_ = changed
+	}
+	older, _ := strings.replace(
+		string(data),
+		`"format": 6`,
+		`"format": 5`,
+		1,
+		context.temp_allocator,
+	)
+	formatFive := keyStoreParse(transmute([]u8)older, serverKey)
+	defer KeyStore_deinit(&formatFive)
+	testing.expect(t, formatFive.writable, "expected a format 5 file to load")
+	free_all(context.temp_allocator)
+}
+
+@(test)
+testServerTimestampsKeepTheirMicroseconds :: proc(t: ^testing.T) {
+	for text in ([]string {
+			"2026-11-14 21:10:51.123456+00",
+			"1969-12-31 23:59:59.000001+00",
+			"2024-02-29 00:00:00.000000+00",
+		}) {
+		microseconds, ok := parseServerTimestampUS(text)
+		testing.expectf(t, ok, "expected %q parsed", text)
+		again := formatServerTimestampUS(microseconds)
+		defer delete(again)
+		testing.expect_value(t, again, text)
+	}
+	short, _ := parseServerTimestampUS("2026-11-14 21:10:51.5+00")
+	whole, _ := parseServerTimestampUS("2026-11-14 21:10:51+00")
+	testing.expect_value(t, short - whole, 500_000)
 }
 
 @(test)
@@ -2716,7 +2804,6 @@ testRoomChainsFromJoinNeverForwards :: proc(t: ^testing.T) {
 
 // The server's ServerRoomMessageEdited of sent (a SealedEdit request) to state, as edit editID
 // of messageID (by default the one the edit names).
-@(private = "file")
 roomChainTestDeliverEdit :: proc(
 	state: ^State,
 	sent: RoomChainTestSent,

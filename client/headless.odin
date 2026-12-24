@@ -33,13 +33,11 @@ HEADLESS_DEFAULT_CONNECT_TIMEOUT_MS :: 15000
 HEADLESS_MAX_WAIT_MS :: 10 * 60 * 1000
 HEADLESS_POLL_INTERVAL :: 5 * time.Millisecond
 HEADLESS_MAX_ARGS :: 4
-HEADLESS_DISPLAY_NAME_MIN :: 3
-HEADLESS_DISPLAY_NAME_MAX :: 32
 HEADLESS_USAGE ::
 	"usage: client --headless [--name NAME] [--server HOST:PORT] [--config-dir DIR]\n" +
 	"                         [--connect-timeout MS] [--register]\n" +
 	"                         [--invite-code CODE [--reason TEXT]] [--offline]\n" +
-	"  --name NAME            display name (3-32 bytes); saved to the profile\n" +
+	"  --name NAME            display name (3 characters to 32 bytes); saved to the profile\n" +
 	"  --server HOST:PORT     the profile's only server; saved to the profile\n" +
 	"  --config-dir DIR       config root for this profile (like XDG_CONFIG_HOME)\n" +
 	"  --connect-timeout MS   how long to wait for the first connection (default 15000)\n" +
@@ -134,8 +132,9 @@ headlessParseOptions :: proc(args: []string) -> (options: HeadlessOptions, err: 
 		}
 		switch flag {
 		case "--name":
-			if len(value) < HEADLESS_DISPLAY_NAME_MIN || len(value) > HEADLESS_DISPLAY_NAME_MAX {
-				return {}, "--name must be between 3 and 32 bytes"
+			if !common.nicknameIsValid(value) {
+				return {}, "--name must have at least 3 characters, all of them visible, and at " +
+					"most 32 bytes"
 			}
 			options.name = value
 		case "--server":
@@ -334,6 +333,10 @@ HeadlessEventKind :: enum {
 	AttachmentUsage,
 	// Protocol 29 (#138): ServerAdminAttachmentRemovals, a page of the removal log.
 	AttachmentRemovals,
+	// Pictures (#142, headless_pictures.odin): what is in memory now, and what is not any more.
+	PictureLoaded,
+	PictureFailed,
+	PictureDropped,
 	// Protocol 47 (#113, headless_moderation.odin): ServerAdminModerationLog, a page of the
 	// moderation log, and ServerAdminBans.
 	ModerationLog,
@@ -343,6 +346,8 @@ HeadlessEventKind :: enum {
 	MessageEdited,
 	MessageDeleted,
 	MessageEdits,
+	// #85 (headless_message_cache.odin): the message cache read a file, or answers cache-stats.
+	MessageCache,
 	AdminRoomChanged,
 	RoomLogStatus,
 	// Video (protocol 36, #207, headless_video.odin): the server's video messages, and
@@ -426,11 +431,15 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.AttachmentRemoved = "attachment_removed",
 	.AttachmentUsage = "attachment_usage",
 	.AttachmentRemovals = "attachment_removals",
+	.PictureLoaded  = "picture_loaded",
+	.PictureFailed  = "picture_failed",
+	.PictureDropped = "picture_dropped",
 	.ModerationLog = "moderation_log",
 	.AdminBans      = "admin_bans",
 	.MessageEdited  = "message_edited",
 	.MessageDeleted = "message_deleted",
 	.MessageEdits   = "message_edits",
+	.MessageCache   = "message_cache",
 	.AdminRoomChanged = "admin_room_changed",
 	.RoomLogStatus  = "room_log_status",
 	.VideoStreams   = "video_streams",
@@ -1243,7 +1252,8 @@ headlessDirectSecurity :: proc(
 	hasEnvelope: bool,
 ) -> HeadlessDirectSecurityFields {
 	fields := HeadlessDirectSecurityFields {
-		encrypted  = hasEnvelope,
+		// One from the message cache may come without its envelope (#85).
+		encrypted  = hasEnvelope || security.protection == .Encrypted,
 		signed     = security.protection == .Signed || security.protection == .Encrypted,
 		protection = HEADLESS_DIRECT_PROTECTION_NAMES[security.protection],
 	}
@@ -2377,6 +2387,19 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"admins: a page of the attachment removal log, newest first (BEFORE_ID: the oldest " +
 		"id held, for the next page); answered by attachment_removals (entries, hasMore)",
 		headlessCommandAttachRemovals},
+	{"picture-view", 1, 1, .None, "picture-view ROOM_ID|@USER_ID|off [MESSAGES]",
+		"the newest MESSAGES (default 20) of that conversation are in view, so their pictures " +
+		"load into memory as the rules allow: picture_loaded, picture_failed, picture_dropped",
+		headlessCommandPictureView},
+	{"picture-show", 3, 0, .None, "picture-show ROOM_ID|@USER_ID MESSAGE_ID INDEX",
+		"loads that picture because the user asked for it, whatever the conversation's rule",
+		headlessCommandPictureShow},
+	{"picture-auto", 1, 1, .None, "picture-auto [ROOM_ID|@USER_ID] on|off",
+		"loads pictures by themselves or not: everywhere, or Always load pictures here",
+		headlessCommandPictureAuto},
+	{"pictures", 0, 0, .None, "pictures",
+		"the decoder's status, and every file in view or in memory with its rule, status and " +
+		"the sha256 of its bytes", headlessCommandPictures},
 	{"msg-edit", 2, 0, .Optional, "msg-edit ROOM_ID MESSAGE_ID [--forge] [--unchecked] TEXT...",
 		"edits your room message (signed; protocol 30); answered by message_edited, or a " +
 		"protocol_error. --forge sends a bad signature, --unchecked skips the local own-message " +
@@ -2394,6 +2417,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"msg-edits", 3, 0, .None, "msg-edits room|dm ID MESSAGE_ID",
 		"fetches a message's edit history, oldest first; answered by message_edits",
 		headlessCommandMessageEdits},
+	{"cache-stats", 2, 0, .None, "cache-stats room|dm ID",
+		"what this device's message cache holds of a conversation; answered by message_cache " +
+		"with action stats", headlessCommandCacheStats},
 	{"msg-report", 3, 0, .Optional,
 		"msg-report room|dm ID MESSAGE_ID [--original|--edit N] [--forge-key] [REASON...]",
 		"reports someone else's message (protocol 48): the version shown, the original, or " +
@@ -2548,6 +2574,8 @@ HeadlessHarness :: struct {
 	stopSignal:      int,
 	// Where the key stores go (keystore.odin); empty keeps them in memory (tests). Borrowed.
 	keyStoreDir:     string,
+	// Where the message cache goes; empty caches nothing (tests). Borrowed.
+	messageCacheDir: string,
 	// Live direct messages (server ID, message ID) still waiting for their sender's key, to be
 	// printed as direct_message once they open.
 	owedDirectMessages: map[[2]int]bool,
@@ -2566,10 +2594,12 @@ HeadlessHarness :: struct {
 	// reconnect-latency's and dm-history-time's probe, and line-times (headless_measure.odin).
 	measure:              HeadlessMeasureProbe,
 	lineTimes:            bool,
+	pictures:             HeadlessPictures, // headless_pictures.odin
 }
 
 HeadlessHarness_deinit :: proc(harness: ^HeadlessHarness) {
 	HeadlessLatencyProbe_deinit(&harness.latency)
+	HeadlessPictures_deinit(&harness.pictures)
 	State_deinit(&harness.state)
 	delete(harness.connectAttempts)
 	harness.connectAttempts = nil
@@ -3037,8 +3067,11 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	headlessPollVoice(harness)
 	headlessPollVideo(harness)
 	headlessDrainTransferEvents(harness)
+	headlessPollPictures(harness)
 	// #285: key requests that failed go out again.
 	State_e2eeTick(&harness.state)
+	State_pollMessageCache(&harness.state)
+	headlessWriteMessageCacheNotes(harness)
 	// #267: lists of reports that waited for a pause.
 	State_messageReportsTick(&harness.state)
 	// #78: chain retries whose back-off passed, and what they changed.
@@ -3094,10 +3127,15 @@ headlessInitState :: proc(harness: ^HeadlessHarness, config: Config) {
 	state.recordRoomChainNotes = true
 	state.recordMessageEditNotes = true
 	state.voice.e2ee.recordNotes = true
+	state.messageCache.recordNotes = true
 	// The key store is written like the GUI writes it (keystore.odin), so a profile run twice
 	// keeps its pins.
 	if len(harness.keyStoreDir) > 0 {
 		state.keyStoreDir = strings.clone(harness.keyStoreDir)
+	}
+	if len(harness.messageCacheDir) > 0 {
+		state.messageCacheDir = strings.clone(harness.messageCacheDir)
+		State_messageCacheStart(state)
 	}
 	// No audio device unless a script asks for one (voice-source and voice-sink device): a
 	// harness client in voice records nothing and plays nothing, and never initialises SDL.
@@ -4427,11 +4465,14 @@ headlessMain :: proc(args: []string) -> int {
 	defer delete(profileDir)
 	keyStoreDir := keyStoreDirForProfile(profileDir, config)
 	defer delete(keyStoreDir)
+	messageCacheDir := messageCacheDirForProfile(profileDir, config)
+	defer delete(messageCacheDir)
 	harness := HeadlessHarness {
 		out         = os.to_writer(jsonOut),
 		commands    = HEADLESS_COMMANDS[:],
 		running     = true,
 		keyStoreDir = keyStoreDir,
+		messageCacheDir = messageCacheDir,
 		watchSignals = true,
 		autoInviteCode = options.inviteCode,
 		autoReason  = options.reason,

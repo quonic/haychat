@@ -110,6 +110,14 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	// Protects the user: a file must not switch it off, and one that switched it off here would
 	// say so only among many other lines.
 	"remove_photo_details",
+	// The same: whether pictures load by themselves, and the rooms where they do although anyone
+	// can post there (#142).
+	"picture_auto_load",
+	"servers.picture_rooms",
+	// Whom the user has written to.
+	"servers.picture_people",
+	// Only says whose the two lists are.
+	"servers.picture_server_key",
 	// Means something in this profile only.
 	"servers.id",
 	// Made from the key.
@@ -585,7 +593,7 @@ SETTINGS_FILE_UNCLEAR_NAME ::
 // Whether a name shows what it is. An empty one is a key that is not there.
 @(private = "file")
 settingsFileNameIsClear :: proc(name: string) -> bool {
-	return common.nameSpacesAreClear(name) && !common.nameHasHiddenCharacters(name)
+	return common.nameIsClear(name)
 }
 
 @(private = "file")

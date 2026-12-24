@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
@@ -100,7 +101,7 @@ serverSettingsSetBuffer :: proc(buffer: ^[dynamic]u8, value: string) {
 // Fills the fields from the server's config entry and disarms both confirmations.
 @(private = "file")
 ServerSettingsForm_load :: proc(form: ^ServerSettingsForm, server: Server) {
-	serverSettingsSetBuffer(&form.displayName, server.display_name)
+	serverSettingsSetBuffer(&form.displayName, common.nameCleaned(server.display_name))
 	serverSettingsSetBuffer(&form.label, server.name)
 	serverSettingsSetBuffer(&form.shortLabel, server.short_name)
 	serverSettingsSetBuffer(&form.host, server.host)
@@ -146,6 +147,8 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 	State_closeMemberRoles(state)
 	form.selectedRoleID = 0
 	State_clearAdminRequestStatus(state)
+	// How much Remove server would delete with it (#85).
+	State_messageCacheRequestUsage(state)
 	// The Admin section lists every room, also those the admin is not in (protocol 15).
 	State_requestAdminRooms(state, serverID)
 	// Protocol 25: the invite codes and sign-up requests this account may see.
@@ -303,7 +306,8 @@ State_applyServerSettings :: proc(state: ^State) -> bool {
 		shortWasAutomatic = oldShort == automatic
 	}
 
-	if input.displayName != server.display_name {
+	// The field started with the cleaned name: one that nobody changed stays as it was.
+	if input.displayName != common.nameCleaned(server.display_name) {
 		delete(server.display_name)
 		server.display_name = strings.clone(input.displayName)
 	}

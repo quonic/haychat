@@ -35,6 +35,9 @@ For several devices per account (#86) it also makes a device list, its hash and 
 signatures, the version 3 key bundle, the account's key digest, the additional data of the key
 envelopes that name the log's hash, and a member log of format 2. common/device_list_test.odin,
 common/device_signature_test.odin and common/room_log_devices_test.odin compare them.
+
+For the client's message cache (#85) it makes a storage.key file and a cache file with a message,
+its edit, a direct message and a removal, which client/message_cache_format_test.odin compares.
 """
 
 import hashlib
@@ -758,14 +761,15 @@ def room_message_vector(message_keys):
         + client_message_id
     )
     body = xchacha_seal(message_keys[index], nonce, pad(cbor_content("hi room")), aad)
-    message = bytes([1]) + i64(epoch) + chain_id + u32(index) + nonce + u32(len(body)) + body
-    message += ALICE_PRIVATE.sign(b"haychat-room-message-v1" + aad + message)
-    show("KAT_ROOM_MESSAGE", message)
+    stored = bytes([1]) + i64(epoch) + chain_id + u32(index) + nonce + u32(len(body)) + body
+    stored += ALICE_PRIVATE.sign(b"haychat-room-message-v1" + aad + stored)
+    show("KAT_ROOM_MESSAGE", stored)
     # Version 2 (protocol 49): the same message with the commitment to its key.
     message = bytes([2]) + i64(epoch) + chain_id + u32(index)
     message += key_commitment(message_keys[index]) + nonce + u32(len(body)) + body
     message += ALICE_PRIVATE.sign(b"haychat-room-message-v1" + aad + message)
     show("KAT_ROOM_MESSAGE_V2", message)
+    return stored
 
 
 def room_log_vector():
@@ -1392,6 +1396,55 @@ def room_log_devices_vectors():
     print("}")
 
 
+# The message cache's files (#85, client/message_cache_format.odin) ----------------------------
+
+
+def cache_record(file_key, file_id, sequence, kind, body):
+    nonce = label_bytes(f"haychat-cache-test-nonce-{sequence}", 24)
+    length = len(body) + 16
+    aad = b"haychat-message-cache-record-v1" + file_id + u64(sequence) + bytes([kind]) + u32(length)
+    record = b"HCR1" + u32(length) + bytes([kind]) + b"\0" * 3 + u64(sequence) + nonce
+    return record + xchacha_seal(file_key, nonce, body, aad)
+
+
+def cache_message_body(number, evidence_kind, evidence, original=None):
+    """The body of message number, or of an edit of message original."""
+    body = i64(1000 + number) + i64(ALICE_ID) + i64(1766534400_000000 + number)
+    body += label_bytes(f"haychat-cache-test-message-{number}", 16) + ALICE_PUBLIC
+    body += bytes([evidence_kind]) + label_bytes(f"haychat-cache-test-key-{number}")
+    if original is not None:
+        body += i64(1000 + original) + label_bytes(f"haychat-cache-test-message-{original}", 16)
+    return body + u32(len(evidence)) + evidence
+
+
+def message_cache_vectors(room_message):
+    """A whole room file: a message, its edit, a direct message's record (which no room file has,
+    for its layout) and the erasure of the first two, before anything is overwritten."""
+    storage_key = label_bytes("haychat-cache-test-storage-key")
+    show("KAT_STORAGE_KEY_FILE", b"HCSTORKY" + b"\x01" + b"\0" * 7 + storage_key)
+    wrap_key = hkdf_sha256(storage_key, None, b"haychat-message-cache-key-v1" + SERVER_PUBLIC)
+    show("KAT_MESSAGE_CACHE_WRAP_KEY", wrap_key)
+    file_key = label_bytes("haychat-cache-test-file-key")
+    file_id = label_bytes("haychat-cache-test-file-id", 16)
+    header = b"HCMSGLOG" + bytes([1, 1, 1]) + b"\0" * 5 + i64(BOB_ID) + i64(ROOM_ID)
+    header += SERVER_PUBLIC + file_id + label_bytes("haychat-cache-test-replaced", 16) + u64(811)
+    assert len(header) == 104
+    nonce = label_bytes("haychat-cache-test-header-nonce", 24)
+    sealed = xchacha_seal(wrap_key, nonce, file_key, b"haychat-message-cache-v1" + header)
+    file = header + nonce + sealed
+    assert len(file) == 176
+    file += cache_record(file_key, file_id, 0, 1, cache_message_body(1, 1, room_message))
+    edit = cache_message_body(2, 1, room_message, original=1)
+    file += cache_record(file_key, file_id, 1, 2, edit)
+    direct = cache_message_body(3, 3, BOB_PUBLIC + b"the signed core")
+    file += cache_record(file_key, file_id, 2, 1, direct)
+    removed = i64(1001) + i64(ALICE_ID) + label_bytes("haychat-cache-test-message-1", 16)
+    removed += bytes([1]) + i64(1766534400_999999) + b"\x5a" * 64 + u16(1) + u16(2)
+    removed += label_bytes("haychat-cache-test-message-2", 16) + u64(0) + u64(1)
+    file += cache_record(file_key, file_id, 3, 3, removed)
+    show("KAT_MESSAGE_CACHE_FILE", file)
+
+
 def main():
     check_hchacha20()
     check_argon2id()
@@ -1409,7 +1462,7 @@ def main():
     tree_vectors()
     direct_message_v3_vector()
     message_keys = chain_vector()
-    room_message_vector(message_keys)
+    room_message = room_message_vector(message_keys)
     room_log_vector()
     fallback_vector()
     room_plain_vector()
@@ -1429,6 +1482,7 @@ def main():
     device_signature_vectors()
     key_aad_v2_vectors()
     room_log_devices_vectors()
+    message_cache_vectors(room_message)
 
 
 if __name__ == "__main__":

@@ -683,6 +683,9 @@ testMainRouterAdminReasonsAreNormalized :: proc(t: ^testing.T) {
 		{"   ", ""},
 		{"\u200b \u2060", ""},
 		{"", ""},
+		// #304: nothing that turns the text or does not show, and no line break of any kind.
+		{"spam \u202emaps\u202c", "spam maps"},
+		{"one\u2028[Admin] two", "one [Admin] two"},
 	}
 	for reason in reasons {
 		for messageType in ([]common.MessageType{.ClientAdminBanUser, .ClientAdminKickUser}) {

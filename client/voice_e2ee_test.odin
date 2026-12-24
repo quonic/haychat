@@ -75,7 +75,7 @@ voiceKeyTestFetchBridge :: proc(transport: ^ClientServerTransport, userIDs: []in
 @(private = "file")
 voiceKeyTestPublishBridge :: proc(
 	transport: ^ClientServerTransport,
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> bool {
 	return transport.serverID == VOICE_KEY_TEST_SERVER
 }

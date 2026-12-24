@@ -20,6 +20,7 @@ the server as `licenses/pg-LICENSE.txt` (see `THIRD_PARTY_NOTICES.md`).
 
 - The package is named `pg` (upstream: `package pq`) to match its directory and import name.
 - Upstream's `docs/` (the GitHub Pages generator) and `.github/` are not included.
+- `parameter_status` links to `PQparameterStatus` (upstream misspells it, so it never linked).
 
 Record further changes here.
 

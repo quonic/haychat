@@ -153,8 +153,12 @@ Host :: struct {
 
 @(private)
 QueuedJob :: struct {
-	using job: Job,
-	id:        JobID,
+	using job:       Job,
+	id:              JobID,
+	// It ran already, its decoder answered as another version's does, and it waits here for what
+	// the check says about that. It never starts again.
+	waitsForVerdict: bool,
+	usage:           Usage, // of that decoder
 }
 
 @(private)

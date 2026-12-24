@@ -161,7 +161,7 @@ ServerE2EEState_deinit :: proc(server: ^ServerE2EEState) {
 // Sends go through these; tests swap them under e2eeSendBridgeTestMutex.
 E2EEPublishBridge :: proc(
 	transport: ^ClientServerTransport,
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> bool
 E2EEFetchBridge :: proc(transport: ^ClientServerTransport, userIDs: []int) -> bool
 
@@ -237,6 +237,7 @@ State_e2eeEnsureStore :: proc(state: ^State, serverID: int) -> (^ServerE2EEState
 	KeyStore_deinit(&e2ee.store)
 	delete(e2ee.users)
 	e2ee.users = nil
+	State_waitForKeyStores(state)
 	e2ee.store = keyStoreLoad(keyStorePath(state.keyStoreDir, fingerprint), serverKey)
 	if !e2ee.store.writable {
 		State_setChatStatus(
@@ -250,7 +251,17 @@ State_e2eeEnsureStore :: proc(state: ^State, serverID: int) -> (^ServerE2EEState
 	return e2ee, true
 }
 
+// Writes the store to its file. With a message cache its worker does, flushed to the disk, which
+// would take too long on this thread (message_cache_worker.odin).
 State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) {
+	store := &e2ee.store
+	if worker := State_messageCacheWorker(state);
+	   worker != nil && len(store.path) > 0 && store.writable {
+		if data, ok := keyStoreEncode(store^); ok {
+			MessageCacheWorker_saveKeyStore(worker, store.path, data)
+			return
+		}
+	}
 	if ok, reason := KeyStore_save(&e2ee.store); !ok {
 		State_setChatStatus(state, fmt.tprintf("Could not save encryption pins: %s", reason))
 	}
@@ -327,7 +338,8 @@ State_e2eeConnectionReset :: proc(state: ^State, serverID: int) {
 	}
 }
 
-// Sends this profile's bundle once per session. Returns whether it went out (now or before).
+// Signs this device's bundle for the server and sends it, once per session. Returns whether it went
+// out (now or before).
 State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
 	if transportIndex < 0 || !State_isServerConnected(state, serverID) {
@@ -337,8 +349,10 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 	if e2ee.published {
 		return true
 	}
-	keyPair, bundle, ok := Config_encryptionKey(state.config)
-	common.EncryptionKeyPair_wipe(&keyPair)
+	if !e2ee.store.loaded {
+		return false
+	}
+	bundle, ok := Config_deviceKeyBundle(state.config, e2ee.store.serverPublicKey)
 	if !ok {
 		State_setChatStatus(state, "This profile has no valid encryption key")
 		return false
@@ -415,8 +429,8 @@ State_e2eeIsFetching :: proc(state: ^State, serverID, userID: int) -> bool {
 
 // What a bundle from the server means against the pin (pure; design 3.4).
 E2EEBundleVerdict :: enum u8 {
-	Invalid, // The signature does not verify against the bundle's own identity key, or the key is
-	         // unusable
+	Invalid, // The signature does not verify for this server and the bundle's own identity key, or
+	         // the key is unusable
 	Rollback, // A different encryption key under the pinned identity key, not newer than the pin
 	Inconsistent, // No pin, and the bundle's identity key is not the directory's
 	FirstUse, // No pin: pin it, unverified
@@ -428,16 +442,22 @@ E2EEBundleVerdict :: enum u8 {
 	KEMKeyAdded,
 }
 
-// directoryIdentity is the directory's identity key for the account, zero when unknown. Only
-// version 2 bundles verify (a bundle without an ML-KEM key is Invalid), so a pin with an ML-KEM
-// digest is never downgraded.
+// directoryIdentity is the directory's identity key for the account, zero when unknown. A bundle
+// without an ML-KEM key is Invalid, so a pin with an ML-KEM digest is never downgraded.
+//
+// Version 3 bundles (protocol 50, #86) are for the server with serverKey only. This client has no
+// device lists yet, so one of any device but the account key itself is Invalid.
 e2eeEvaluateBundle :: proc(
 	pin: ^KeyPin,
-	directoryIdentity: common.IdentityPublicKeyBytes,
+	directoryIdentity, serverKey: common.IdentityPublicKeyBytes,
 	bundle: ^common.UserKeyBundle,
 ) -> E2EEBundleVerdict {
-	if bundle.identityPublicKey == {} ||
-	   !common.verifyEncryptionKeyBundle(common.UserKeyBundle_toEncryptionKeyBundle(bundle^)) {
+	if bundle.identityPublicKey == {} {
+		return .Invalid
+	}
+	known := common.KnownDeviceLists{accountKey = bundle.identityPublicKey}
+	result, _, err := common.checkUserKeyBundle(bundle, serverKey, &known)
+	if err != .None || result != .Valid {
 		return .Invalid
 	}
 	if pin != nil {
@@ -484,7 +504,6 @@ State_e2eeDirectoryIdentity :: proc(
 	return {}
 }
 
-@(private = "file")
 e2eeNowUnix :: proc() -> i64 {
 	return time.time_to_unix(time.now())
 }
@@ -506,6 +525,7 @@ State_e2eeApplyBundle :: proc(
 	verdict := e2eeEvaluateBundle(
 		hasPin ? pinned : nil,
 		State_e2eeDirectoryIdentity(state, serverID, bundle.userId),
+		e2ee.store.serverPublicKey,
 		&bundleCopy,
 	)
 	switch verdict {
@@ -528,6 +548,12 @@ State_e2eeApplyBundle :: proc(
 		// The digest matched: the key may be kept in memory.
 		if !pinned.kemKeyLoaded {
 			keyPinTakeKEMKey(pinned, &bundleCopy)
+		}
+		// Signed again, for instance after a key backup was restored. The digest covers createdAt
+		// (KeyPin_matchesDigest), so with the old one every sign-in would fetch the bundle again.
+		if bundle.createdAt > pinned.createdAt {
+			pinned.createdAt = bundle.createdAt
+			State_e2eeSaveStore(state, e2ee)
 		}
 		user.status = .Matches
 		user.hasOffered = false
@@ -1004,8 +1030,10 @@ State_e2eeTrustNewKey :: proc(state: ^State, serverID, userID: int, verified := 
 	user.hasOffered = false
 	user.notice = .None
 	State_e2eeSaveStore(state, e2ee)
-	// Messages that waited for a key open with the new pin; ones already opened or refused
-	// under the old one stay as they are (never retried with another key).
+	// Messages that waited for a key open with the new pin, and so do, this once, the ones of
+	// this contact whose signature the old one did not verify (#85): the user just said whose
+	// key it is. Everything already opened stays as it is, sent with an earlier identity key.
+	State_messagesIdentityTrusted(state, serverID, userID)
 	State_directKeysChanged(state, serverID)
 	return true
 }

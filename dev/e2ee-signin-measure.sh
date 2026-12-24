@@ -16,7 +16,7 @@ set -euo pipefail
 #
 # `./dev.sh live --e2ee-measure` runs it after dev/e2ee-measure.sh; HAYCHAT_E2EE_MEASURE_ONLY=
 # sign-in runs it alone. HAYCHAT_E2EE_MEASURE_PINS lists the contact counts, in rising order
-# (default "100 1000"). It works against any client and server from protocol 40 on, so a later
+# (default "100 1000"). It works against any client and server from protocol 50 on, so a later
 # change can be compared with an earlier commit by copying it and dev/tools/key-seed there.
 #
 # Usage: dev/e2ee-signin-measure.sh [HOST:PORT]   (default 127.0.0.1:12345)
@@ -126,11 +126,19 @@ say "building the client (-o:speed) and key-seed"
 odin build client -o:speed -out:"$client_bin"
 odin build dev/tools/key-seed -o:speed -out:"$seed_bin"
 
+# The contacts' bundles are signed for this server, whose key a first client learns.
+start_client key "es-key-$run_tag"
+signed_in key >/dev/null
+stop_client key
+server_key=$(grep -oE '"pinned_server_public_key": ?"[0-9a-fA-F]{64}"' \
+	"$work_dir/profile-key/haychat/config.json" | grep -oE '[0-9a-fA-F]{64}') ||
+	fail "the first client pinned no server key"
+
 contact_prefix="es-$run_tag-"
 seeded=0
 for count in "${pin_counts[@]}"; do
 	# Each batch has a prefix of its own (key-seed numbers from 1); all start with contact_prefix.
-	"$seed_bin" $((count - seeded)) "$contact_prefix$count-" >"$work_dir/seed.sql"
+	"$seed_bin" $((count - seeded)) "$contact_prefix$count-" "$server_key" >"$work_dir/seed.sql"
 	db <"$work_dir/seed.sql"
 	seeded=$count
 	mapfile -t contacts < <(db <<<"SELECT id FROM users WHERE nickname LIKE '$contact_prefix%'

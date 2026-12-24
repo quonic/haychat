@@ -106,6 +106,9 @@ MessageEditView :: struct {
 	sealedError:       common.E2EEError,
 	checkedEditID:     int,
 	deleteStatus:      MessageDeleteStatus,
+	// #85: the author's signed delete was checked when the message cache was told of it, and the
+	// server lists the message again.
+	authorDeleteSeen:  bool,
 	// D13: this message was counted unread live, so its delete may take the count back.
 	countedUnread:     bool,
 	edits:             [dynamic]common.MessageEdit,
@@ -161,6 +164,7 @@ MessageChangeCheck :: struct {
 	identityMayArrive:       bool,
 	// The message itself is sealed: its edits must be sealed too (D11).
 	sealed:                  bool,
+	messageID:               int, // The message's, for the message cache
 	// #76 M2: the message has files, so an edit's text may be empty (D9).
 	hasAttachments:          bool,
 	// A sealed DM edit: the recipient's pinned identity key (own key when this profile is the
@@ -179,6 +183,8 @@ MessageEditVerdict :: struct {
 	content:     string,
 	// A sealed room edit, once decoded: its chain position.
 	header:      common.RoomMessageHeader,
+	// From the message cache: the time the edit had when it was first seen, Unix µs, or 0.
+	firstTimeUS: i64,
 }
 
 MessageEditVerdict_wipe :: proc(verdict: ^MessageEditVerdict) {
@@ -286,6 +292,7 @@ messageEditOpenDirect :: proc(
 	check: MessageChangeCheck,
 	keys: DirectOpenKeys,
 	edit: common.MessageEdit,
+	openedOut: ^MessageCacheOpened = nil,
 ) -> MessageEditVerdict {
 	sender, hasSender := check.senderIdentity.?
 	recipient, hasRecipient := check.recipientIdentity.?
@@ -307,12 +314,15 @@ messageEditOpenDirect :: proc(
 	if !keys.hasOwnKeyPair {
 		return messageEditFailed(.Sealed, .NoWrapForRecipient)
 	}
+	messageKey: common.MessageKey
+	defer crypto.zero_explicit(&messageKey, size_of(messageKey))
 	opened, err := common.openDirectMessage(
 		edit.sealed,
 		aadFields,
 		keys.ownUserID,
 		keys.ownKeyPair,
 		ownKEMKey = keys.ownKEMKey,
+		disclosedKey = &messageKey,
 	)
 	defer {
 		wipeString(opened.content)
@@ -321,26 +331,48 @@ messageEditOpenDirect :: proc(
 	if err != .None {
 		return messageEditFailed(.Sealed, err)
 	}
+	if openedOut != nil {
+		openedOut^ = {
+			isSet                = true,
+			messageKey           = messageKey,
+			identityKey          = sender,
+			recipientIdentityKey = recipient,
+		}
+	}
 	return messageEditCheckOpened(check, edit, &opened)
 }
 
 // One edit's verdict with the keys it needs: a plaintext edit checked against the pin, a
-// sealed DM edit opened with this profile's key, a sealed room edit opened on its chain.
+// sealed DM edit opened with this profile's key, a sealed room edit opened on its chain. One of a
+// sealed message comes from the message cache when that has it (#85), and goes there once it is
+// verified.
 State_messageEditVerdict :: proc(
 	state: ^State,
 	serverID: int,
 	check: MessageChangeCheck,
 	edit: common.MessageEdit,
-) -> MessageEditVerdict {
-	if len(edit.sealed) == 0 || !check.sealed {
+) -> (
+	verdict: MessageEditVerdict,
+) {
+	if !check.sealed {
 		return messageEditCheckPlain(check, edit)
 	}
-	if check.kind == .Room {
-		return State_roomSealedEditOpen(state, serverID, check, edit)
+	if cached, ok := State_messageCacheEdit(state, serverID, check, edit); ok {
+		return cached
 	}
-	keys := State_directOpenKeys(state, serverID)
-	defer DirectOpenKeys_wipe(&keys)
-	return messageEditOpenDirect(check, keys, edit)
+	opened: MessageCacheOpened
+	defer MessageCacheOpened_wipe(&opened)
+	if len(edit.sealed) == 0 {
+		verdict = messageEditCheckPlain(check, edit)
+	} else if check.kind == .Room {
+		verdict = State_roomSealedEditOpen(state, serverID, check, edit, &opened)
+	} else {
+		keys := State_directOpenKeys(state, serverID)
+		defer DirectOpenKeys_wipe(&keys)
+		verdict = messageEditOpenDirect(check, keys, edit, &opened)
+	}
+	State_messageCacheEditOpened(state, serverID, check, edit, opened, &verdict)
+	return
 }
 
 // Whether edit repeats one of earlier (the same client message ID, or for a sealed room edit
@@ -419,6 +451,7 @@ messageEditViewTake :: proc(
 	view.shownContent = verdict.content
 	verdict.content = ""
 	view.shownAt = strings.clone(lastEdit.timestamp)
+	messageCacheKeepTime(&view.shownAt, verdict.firstTimeUS)
 	view.shownEditID = lastEdit.id
 	view.shownEditClientID = lastEdit.clientMessageId
 }
@@ -456,7 +489,8 @@ State_messageEditListCheck :: proc(
 		}
 		view.editStatuses[index] = verdict.status
 		view.editFailures[index] = verdict.failure
-		if verdict.status == .Verified && len(edit.sealed) > 0 {
+		messageCacheKeepTime(&edit.timestamp, verdict.firstTimeUS)
+		if verdict.status == .Verified && check.sealed {
 			wipeString(edit.content)
 			delete(edit.content)
 			edit.content = verdict.content
@@ -541,6 +575,7 @@ State_roomMessageCheck :: proc(
 		senderIdentity = State_messageSenderIdentity(state, serverID, roomID, entry.senderId, keys),
 		identityMayArrive = State_directKeyMayArrive(state, serverID, entry.senderId),
 		sealed = len(entry.sealed) > 0 || State_roomIsEncrypted(state, serverID, roomID),
+		messageID = entry.id,
 		hasAttachments = len(entry.attachments) > 0,
 		originalHeader = entry.security.header,
 	}
@@ -562,7 +597,8 @@ State_directMessageCheck :: proc(
 		original = entry.clientMessageId,
 		senderIdentity = State_directIdentityFor(state, serverID, keys, entry.senderId),
 		identityMayArrive = State_directKeyMayArrive(state, serverID, entry.senderId),
-		sealed = len(entry.envelope) > 0,
+		sealed = len(entry.envelope) > 0 || entry.security.protection == .Encrypted,
+		messageID = entry.id,
 		hasAttachments = len(entry.attachments) > 0,
 		recipientIdentity = State_directIdentityFor(state, serverID, keys, entry.recipientId),
 		recipientMayArrive = State_directKeyMayArrive(state, serverID, entry.recipientId),
@@ -585,11 +621,7 @@ roomEntryTombstone :: proc(entry: ^RoomMessageEntry) {
 	entry.filesChanged = false
 	common.MessageEdit_deinit(&entry.lastEdit)
 	entry.editCount = 0
-	counted := entry.edit.countedUnread
-	deleteStatus := entry.edit.deleteStatus
-	MessageEditView_deinit(&entry.edit)
-	entry.edit.countedUnread = counted
-	entry.edit.deleteStatus = deleteStatus
+	MessageEditView_clearForTombstone(&entry.edit)
 }
 
 directEntryTombstone :: proc(entry: ^DirectMessageEntry) {
@@ -606,11 +638,19 @@ directEntryTombstone :: proc(entry: ^DirectMessageEntry) {
 	entry.filesChanged = false
 	common.MessageEdit_deinit(&entry.lastEdit)
 	entry.editCount = 0
-	counted := entry.edit.countedUnread
-	deleteStatus := entry.edit.deleteStatus
-	MessageEditView_deinit(&entry.edit)
-	entry.edit.countedUnread = counted
-	entry.edit.deleteStatus = deleteStatus
+	MessageEditView_clearForTombstone(&entry.edit)
+}
+
+// Frees the edits; what says something about the delete stays.
+@(private = "file")
+MessageEditView_clearForTombstone :: proc(view: ^MessageEditView) {
+	kept := MessageEditView {
+		countedUnread    = view.countedUnread,
+		deleteStatus     = view.deleteStatus,
+		authorDeleteSeen = view.authorDeleteSeen,
+	}
+	MessageEditView_deinit(view)
+	view^ = kept
 }
 
 // Settles a cached room message's tombstone, or its latest edit once the message itself is
@@ -620,6 +660,17 @@ State_roomEntrySettleEdits :: proc(state: ^State, serverID, roomID: int, entry: 
 		check := State_roomMessageCheck(state, serverID, roomID, entry^)
 		roomEntryTombstone(entry)
 		entry.edit.deleteStatus = messageDeleteCheck(check, entry.deletion)
+		if entry.edit.authorDeleteSeen {
+			entry.edit.deleteStatus = .Author
+		}
+		remove := MessageCacheRemove {
+			senderUserID    = entry.senderId,
+			messageID       = entry.id,
+			clientMessageID = entry.clientMessageId,
+			signature       = entry.deletion.signature,
+			identityKey     = check.senderIdentity,
+		}
+		State_messageCacheRemove(state, serverID, .Room, roomID, remove)
 		return
 	}
 	#partial switch entry.security.protection {
@@ -643,6 +694,18 @@ State_directEntrySettleEdits :: proc(state: ^State, serverID: int, entry: ^Direc
 		check := State_directMessageCheck(state, serverID, entry^)
 		directEntryTombstone(entry)
 		entry.edit.deleteStatus = messageDeleteCheck(check, entry.deletion)
+		if entry.edit.authorDeleteSeen {
+			entry.edit.deleteStatus = .Author
+		}
+		peerUserID := directMessagePeerUserID(entry.message, State_selfUserID(state, serverID))
+		remove := MessageCacheRemove {
+			senderUserID    = entry.senderId,
+			messageID       = entry.id,
+			clientMessageID = entry.clientMessageId,
+			signature       = entry.deletion.signature,
+			identityKey     = check.senderIdentity,
+		}
+		State_messageCacheRemove(state, serverID, .Direct, peerUserID, remove)
 		return
 	}
 	#partial switch entry.security.protection {
@@ -955,7 +1018,11 @@ State_messageDeleted :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	defer common.MessageDeletion_deinit(&deletion)
 	if event.editKind == .Room {
 		entry := State_roomMessageEntry(state, event.serverID, event.roomID, event.messageID)
-		if entry == nil || entry.deleted || entry.senderId != event.senderID {
+		if entry == nil {
+			State_messageCacheRemoveUnloaded(state, event, .Room, event.roomID, deletion)
+			return
+		}
+		if entry.deleted || entry.senderId != event.senderID {
 			return
 		}
 		entry.deleted = true
@@ -983,6 +1050,8 @@ State_messageDeleted :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 		entry.deletion = common.MessageDeletion_clone(deletion)
 		counted = entry.edit.countedUnread
 		State_directEntrySettleEdits(state, event.serverID, entry)
+	} else if entry == nil {
+		State_messageCacheRemoveUnloaded(state, event, .Direct, peerUserID, deletion)
 	}
 	cache := State_serverDirectCache(state, event.serverID)
 	index := ServerDirectCache_conversationIndex(cache^, peerUserID)
@@ -1052,13 +1121,16 @@ State_directPreviewSettleEdits :: proc(
 			keys,
 			summary.lastSenderId,
 		),
-		sealed                  = len(summary.lastEnvelope) > 0,
+		sealed                  = len(summary.lastEnvelope) > 0 ||
+		summary.security.protection == .Encrypted,
 		hasAttachments          = len(summary.lastAttachments) > 0,
 		recipientIdentity       = State_directIdentityFor(state, serverID, keys, recipientID),
 	}
 	// #76 M2: a sealed edit opens with this profile's key, like the preview's message.
 	verdict: MessageEditVerdict
-	if len(summary.lastEdit.sealed) > 0 && check.sealed {
+	if cached, ok := State_messageCacheEdit(state, serverID, check, summary.lastEdit, false); ok {
+		verdict = cached
+	} else if len(summary.lastEdit.sealed) > 0 && check.sealed {
 		verdict = messageEditOpenDirect(check, keys, summary.lastEdit)
 	} else {
 		verdict = messageEditCheckPlain(check, summary.lastEdit)
@@ -1246,7 +1318,7 @@ State_editRoomMessage :: proc(
 		return MESSAGE_ALREADY_DELETED_TEXT
 	}
 	sealed := len(entry.sealed) > 0 || State_roomIsEncrypted(state, serverID, roomID)
-	if sealed && (len(entry.sealed) == 0 || entry.security.protection != .Encrypted) {
+	if sealed && entry.security.protection != .Encrypted {
 		// A message that is not shown opened cannot be edited: D11 needs a sealed one.
 		return MESSAGE_EDIT_NOT_OPENED_MESSAGE
 	}
@@ -1525,7 +1597,7 @@ State_editDirectMessage :: proc(
 	if entry.deleted {
 		return MESSAGE_ALREADY_DELETED_TEXT
 	}
-	sealed := len(entry.envelope) > 0
+	sealed := len(entry.envelope) > 0 || entry.security.protection == .Encrypted
 	if sealed && entry.security.protection != .Encrypted {
 		return MESSAGE_EDIT_NOT_OPENED_MESSAGE
 	}

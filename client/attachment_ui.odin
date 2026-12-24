@@ -794,7 +794,9 @@ State_dropAttachmentSave :: proc(state: ^State, ref: AttachmentFileRef) {
 
 // The name a saved file is offered under (D19): the attachment's name without path separators,
 // control characters or characters Windows refuses, without leading dots or trailing dots and
-// spaces, never a Windows reserved device name, at most 255 bytes. Temp.
+// spaces, never a Windows reserved device name, at most 255 bytes. Nor with what does not show or
+// turns the text (#304): with an override in it, "photo" + U+202E + "gnp.exe" reads as
+// "photoexe.png" in a file manager. Temp.
 attachmentSuggestedSaveName :: proc(name: string) -> string {
 	builder := strings.builder_make(context.temp_allocator)
 	for r in name {
@@ -811,7 +813,7 @@ attachmentSuggestedSaveName :: proc(name: string) -> string {
 		}
 		strings.write_bytes(&builder, bytes[:width])
 	}
-	result := strings.to_string(builder)
+	result := common.textCleaned(strings.to_string(builder))
 	result = strings.trim_left(result, ". ")
 	result = strings.trim_right(result, ". ")
 	if len(result) == 0 {

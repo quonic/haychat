@@ -95,6 +95,9 @@ REGISTRATION_DECLINED_MESSAGE :: "Your sign-up request was declined"
 REGISTRATION_REASON_REQUIRED_MESSAGE :: "This invite code needs a reason for your sign-up"
 REGISTRATION_NAME_TAKEN_MESSAGE :: "This name is already in use on this server"
 REGISTRATION_INVALID_MESSAGE :: "Invalid sign-up request"
+REGISTRATION_NAME_INVALID_MESSAGE ::
+	"This name cannot be used: display names have at least 3 characters that show, and at most " +
+	"32 bytes"
 REGISTRATION_BUSY_MESSAGE :: "Too many sign-ups are in progress; try again later"
 REGISTRATION_TIMED_OUT_MESSAGE :: "Sign-up took too long"
 REGISTRATION_ATTEMPTS_MESSAGE :: "Too many sign-up attempts"
@@ -511,6 +514,9 @@ DatabaseRegisterRequest :: struct {
 	codeHash:  InviteCodeHash,
 	hasCode:   bool,
 	reason:    string,
+	// Protocol 50 (#86): as in DatabaseUserIdentityRequest. Owned.
+	deviceKey:   DevicePublicKeyBytes,
+	deviceLists: [dynamic][]u8,
 }
 
 // How a register statement ended.
@@ -522,6 +528,9 @@ DatabaseRegisterOutcome :: enum u8 {
 	NameTaken, // Another account holds the name
 	ReasonRequired, // The code needs approval and the reason is empty
 	HasAccount, // The key already owns an account (it should have signed in)
+	// Protocol 50 (#86): the lists that were stored with the account do not have the session's
+	// device, so there is no account
+	DeviceNotListed,
 }
 
 // Created fills the identity fields (nickname and roleIds owned; roleIds the code's roles,
@@ -537,6 +546,7 @@ DatabaseRegisterResult :: struct {
 	inviteId:         int,
 	request:          RegistrationRequestSummary,
 	pendingCount:     int,
+	device:           DatabaseSignInDevice, // Created: protocol 50, owned
 }
 
 DatabaseInviteAction :: enum u8 {

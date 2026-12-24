@@ -52,7 +52,7 @@ roomLogTestFetchBridge :: proc(transport: ^ClientServerTransport, userIDs: []int
 @(private = "file")
 roomLogTestPublishBridge :: proc(
 	transport: ^ClientServerTransport,
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> bool {
 	return transport.serverID == ROOM_LOG_TEST_SERVER
 }

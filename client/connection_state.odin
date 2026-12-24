@@ -364,6 +364,7 @@ State_connectionFailed :: proc(state: ^State, event: ^ClientTransportRuntimeEven
 		event.serverFingerprint = ""
 	}
 	State_resetPendingRequests(state, event.serverID, false)
+	State_messageCacheSessionEnded(state, event.serverID)
 	State_voiceConnectionLost(state, event.serverID)
 	// A kick or ban is not undone by Retry's reconnect, and neither is the voice it ended.
 	// A declined sign-up is shown like a ban (D16).
@@ -396,6 +397,7 @@ State_connectionLost :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	connection.nicknameLocked = false
 	ServerConnection_setDetail(connection, &event.message)
 	State_resetPendingRequests(state, event.serverID, false)
+	State_messageCacheSessionEnded(state, event.serverID)
 	State_voiceConnectionLost(state, event.serverID)
 	State_registrationConnectionChanged(state, event)
 }
@@ -527,12 +529,17 @@ describeConnectFailure :: proc(
 	detail, nickname, fingerprint: string,
 	allocator := context.temp_allocator,
 ) -> string {
+	kind := kind
+	if kind == .NameUnavailable && !common.nicknameIsValid(common.nameCleaned(nickname)) {
+		// Nobody has it: the server has no other answer for a name that nobody can have (#304).
+		kind = .InvalidName
+	}
 	switch kind {
 	case .NameUnavailable:
 		return fmt.aprintf(
-			"The name %s is already in use on this server (or bound to another device's " +
-			"key). Choose another name in Settings, or one for this server only in its " +
-			"Server settings.",
+			"The name %s is already in use on this server (or looks like one that is, or is " +
+			"bound to another device's key). Choose another name in Settings, or one for this " +
+			"server only in its Server settings.",
 			nickname,
 			allocator = allocator,
 		)
@@ -553,8 +560,8 @@ describeConnectFailure :: proc(
 		)
 	case .InvalidName:
 		return strings.clone(
-			"Display names must be 3 to 32 bytes long (accented letters and emoji count as " +
-			"2 to 4). Choose another name in Settings.",
+			"Display names must have at least 3 characters and at most 32 bytes (accented " +
+			"letters and emoji count as 2 to 4). Choose another name in Settings.",
 			allocator,
 		)
 	case .InvalidIdentity:
@@ -598,7 +605,7 @@ describeConnectFailure :: proc(
 			"Too many people are signing up on this server right now; HayChat tries again.",
 			allocator,
 		)
-	case .None, .Unreachable, .Other, .AccountCheckFailed:
+	case .None, .Unreachable, .Other, .AccountCheckFailed, .DeviceRefused:
 	}
 	if len(detail) == 0 {
 		return strings.clone("unknown error", allocator)
@@ -758,7 +765,8 @@ buildConnectionBanner :: proc(
 		     .InvalidName,
 		     .InvalidIdentity,
 		     .RegistrationBusy,
-		     .AccountCheckFailed:
+		     .AccountCheckFailed,
+		     .DeviceRefused:
 			banner.text = fmt.aprintf(
 				"Could not connect to %s: %s",
 				serverName,

@@ -3,6 +3,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -80,6 +81,26 @@ testNoOpenedBackup :: proc(t: ^testing.T, form: ^KeyBackupForm, loc := #caller_l
 	)
 }
 
+// The allocator in data, and what is freed is overwritten: whoever still reads it notices.
+@(private = "file")
+testScribblingAllocator :: proc(
+	data: rawptr,
+	mode: mem.Allocator_Mode,
+	size, alignment: int,
+	oldMemory: rawptr,
+	oldSize: int,
+	loc := #caller_location,
+) -> (
+	[]u8,
+	mem.Allocator_Error,
+) {
+	if mode == .Free && oldMemory != nil {
+		mem.set(oldMemory, 0xdd, oldSize)
+	}
+	backing := (^mem.Allocator)(data)^
+	return backing.procedure(backing.data, mode, size, alignment, oldMemory, oldSize, loc)
+}
+
 // Export in one client, restore on another one's first run: the same person, and Settings stays
 // on Keys to say so.
 @(test)
@@ -115,7 +136,15 @@ testKeyBackupRestoreOnFirstRun :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(confirmation.losses), 0)
 	testing.expect_value(t, len(fresh.serverTransports), 0)
 	testing.expect(t, fresh.config.private_key != alice.config.private_key, "nothing yet")
-	testConfirm(&fresh)
+	fresh.messageCacheDir = messageCacheDirForProfile(freshDir, freshConfig)
+	backing := context.allocator
+	{
+		// The restore frees the old state, and with it the paths it goes on with.
+		context.allocator = {testScribblingAllocator, &backing}
+		testConfirm(&fresh)
+	}
+	testing.expect_value(t, fresh.messageCacheDir, keyBackupTestJoin(freshDir, "cache"))
+	testing.expect_value(t, fresh.keyStoreDir, keyBackupTestJoin(freshDir, "keys"))
 
 	testing.expect_value(t, fresh.keyBackup.importError, "")
 	testing.expect_value(t, fresh.keyBackup.phase, KeyBackupPhase.Idle)
@@ -171,6 +200,7 @@ testKeyBackupSecondConfirmation :: proc(t: ^testing.T) {
 		testing.expect_value(t, loss.address, "chat.example.org")
 	}
 	testing.expect_value(t, form.confirmation.unlistedServers, 1)
+	testing.expect(t, !form.confirmation.messagesKept, "expected no messages on this device")
 
 	State_keyBackupCancel(&bob)
 	testing.expect_value(t, form.phase, KeyBackupPhase.Idle)
@@ -185,7 +215,17 @@ testKeyBackupSecondConfirmation :: proc(t: ^testing.T) {
 	State_keyBackupConfirm(&bob)
 	testing.expect_value(t, bob.config.private_key, bobConfig.private_key)
 
+	// With messages kept on this device (#85), in a cache that is at work.
+	keyBackupTestAddCache(bobDir, bobConfig, "Bob")
+	storageKey: StorageKey = 7
+	storageKeyData := storageKeyEncode(storageKey)
+	storageKeyPath := keyBackupTestJoin(bobDir, STORAGE_KEY_FILE_NAME)
+	assert(os.write_entire_file(storageKeyPath, storageKeyData[:]) == nil, "expected a key")
+	bob.messageCacheDir = messageCacheDirForProfile(bobDir, bobConfig)
+	State_messageCacheRequestUsage(&bob)
+
 	testOpenIn(t, &bob, file)
+	testing.expect(t, form.confirmation.messagesKept, "expected the messages named")
 	State_keyBackupConfirm(&bob) // the box is not ticked
 	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
 	testing.expect_value(t, bob.config.private_key, bobConfig.private_key)
@@ -193,10 +233,18 @@ testKeyBackupSecondConfirmation :: proc(t: ^testing.T) {
 	testing.expect_value(t, bob.keyBackup.importError, "")
 	testing.expect(t, bob.keyBackup.restored, "expected the restore done")
 	testing.expect_value(t, bob.config.private_key, aliceConfig.private_key)
+	testing.expect_value(t, bob.messageCacheDir, keyBackupTestJoin(bobDir, "cache"))
+	testing.expect_value(t, len(keyBackupTestNames(bob.messageCacheDir)), 0)
+	testing.expect(
+		t,
+		slice.equal(keyBackupTestReadFile(storageKeyPath), storageKeyData[:]),
+		"expected the storage key kept",
+	)
 
 	// The same account again: nothing is lost, but it is still asked, because contacts and
 	// marks go back to the backup's.
 	testOpenIn(t, &bob, file)
+	testing.expect(t, !bob.keyBackup.confirmation.messagesKept, "expected no messages lost")
 	testing.expect_value(t, bob.keyBackup.phase, KeyBackupPhase.Confirming)
 	testing.expect(t, bob.keyBackup.confirmation.sameAccount, "expected the same account")
 	testing.expect_value(t, len(bob.keyBackup.confirmation.losses), 0)

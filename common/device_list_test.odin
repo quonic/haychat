@@ -867,3 +867,67 @@ testKnownDeviceListsRandomOrder :: proc(t: ^testing.T) {
 		free_all(context.temp_allocator)
 	}
 }
+
+// What a server stores of the lists that anybody may bring (section 5.3).
+@(test)
+testKnownDeviceListsAdmit :: proc(t: ^testing.T) {
+	_ = t
+	alice, bob := deviceTestKey("alice"), deviceTestKey("bob")
+	phone := deviceTestKey("alice-phone")
+	created := DEVICE_TEST_CREATED_AT
+	known := KnownDeviceLists_init(alice.public)
+	defer KnownDeviceLists_deinit(&known)
+	expect :: proc(
+		what: string,
+		known: ^KnownDeviceLists,
+		list: []u8,
+		storedCount: int,
+		expected: DeviceListVerdict,
+	) {
+		verdict := KnownDeviceLists_admit(known, list, storedCount)
+		assert(verdict == expected, fmt.tprintf("%s: got %v", what, verdict))
+	}
+
+	expect("no list at all", &known, {}, 0, .NothingNew)
+	bobs := deviceTestList(bob, created, {bob.device, created, 0})
+	expect("another account's list", &known, bobs, 0, .NothingNew)
+	first := deviceTestList(alice, created, {alice.device, created, 0})
+	expect("the first list", &known, first, 0, .Store)
+	expect("the first list at the limit", &known, first, DEVICE_LISTS_KNOWN_MAX, .Full)
+	deviceTestLearn(&known, first)
+	expect("a known list", &known, first, 1, .NothingNew)
+
+	own := DeviceEntry{alice.device, created, 0}
+	mobile := DeviceEntry{phone.device, created + 1, 0}
+	second := deviceTestList(alice, created + 1, own, mobile)
+	expect("a list with a new device", &known, second, 1, .Store)
+	deviceTestLearn(&known, second)
+	expect("a list that a newer one replaced", &known, first, 2, .NothingNew)
+	later := deviceTestList(alice, created + 9, {alice.device, created + 5, 0}, mobile)
+	expect("a list with later times", &known, later, 2, .NothingNew)
+
+	// A removal goes past both limits.
+	locked := deviceTestList(alice, created + 2, {alice.device, created, created + 2}, mobile)
+	expect("a removal at the limit", &known, locked, DEVICE_LISTS_KNOWN_MAX, .Store)
+	expect("a removal beyond the limit", &known, locked, 10 * DEVICE_LISTS_KNOWN_MAX, .Store)
+	deviceTestLearn(&known, locked)
+	expect("the same removal again", &known, locked, 3, .NothingNew)
+
+	// 64 devices, and one more.
+	full := manyEntries(alice, DEVICES_EVER_MAX, created)
+	all := KnownDeviceLists_init(alice.public)
+	defer KnownDeviceLists_deinit(&all)
+	for &entry in full {
+		entry.removedAt = entry.deviceKey == alice.device ? 0 : entry.addedAt
+	}
+	deviceTestLearn(&all, deviceTestList(alice, created, ..full))
+	extra := DeviceEntry{deviceTestFakeKey(DEVICES_EVER_MAX), created + 99, 0}
+	expect("a 65th device", &all, deviceTestList(alice, created, own, extra), 1, .Full)
+	expect(
+		"a 65th device with a removal",
+		&all,
+		deviceTestList(alice, created, {alice.device, created, created + 1}, extra),
+		1,
+		.Store,
+	)
+}

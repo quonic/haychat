@@ -276,7 +276,7 @@ store_files=("$work_dir"/profile-a/haychat/keys/*.json)
 [[ -f "${store_files[0]}" ]] || fail "alice has no key store file"
 grep -Eq "\"user_id\": ?$bob_id," "${store_files[0]}" ||
 	fail "alice's key store has no pin for bob"
-grep -Eq '"format": ?5' "${store_files[0]}" || fail "alice's key store is not format 5"
+grep -Eq '"format": ?6' "${store_files[0]}" || fail "alice's key store is not format 6"
 grep -Eq '"kem_public_key_sha256": ?"[0-9a-f]{64}"' "${store_files[0]}" ||
 	fail "alice's key store has no ML-KEM digest for bob"
 mode=$(stat -c %a "${store_files[0]}")
@@ -292,13 +292,14 @@ mallory_identity=$(config_value m public_key)
 stop_client m
 run_sql "BEGIN;
 CREATE TEMP TABLE swap AS SELECT u.public_key, k.encryption_public_key, k.created_at_unix,
-	k.signature, k.kem_algorithm, k.kem_public_key FROM users u
+	k.signature, k.kem_algorithm, k.kem_public_key, k.bundle_version FROM users u
 	JOIN user_encryption_keys k ON k.user_id = u.id WHERE u.id = $mallory_id;
 UPDATE users SET public_key = NULL WHERE id = $mallory_id;
 UPDATE users SET public_key = (SELECT public_key FROM swap) WHERE id = $bob_id;
 UPDATE user_encryption_keys k SET encryption_public_key = s.encryption_public_key,
 	created_at_unix = s.created_at_unix, signature = s.signature,
-	kem_algorithm = s.kem_algorithm, kem_public_key = s.kem_public_key FROM swap s
+	kem_algorithm = s.kem_algorithm, kem_public_key = s.kem_public_key,
+	bundle_version = s.bundle_version FROM swap s
 	WHERE k.user_id = $bob_id;
 COMMIT;" >/dev/null
 swapped=$(fetch_keys a "$bob_id")
@@ -1250,7 +1251,8 @@ hstart=$(lines ph)
 expect_ok ra5 room-add "$pq_id" "$ph_id"
 room_log_line ph "$pq_id" '"status":"verified","logVersion":2,' "$hstart" >/dev/null
 stop_client ph
-run_sql "UPDATE user_encryption_keys SET kem_algorithm = NULL, kem_public_key = NULL
+run_sql "UPDATE user_encryption_keys SET kem_algorithm = NULL, kem_public_key = NULL,
+	bundle_version = 2
 	WHERE user_id = $ph_id" >/dev/null
 v1=$(fetch_keys ra5 "$ph_id")
 [[ $(field "$v1" canEncrypt) == false ]] ||
@@ -1415,15 +1417,17 @@ for name in kc kd ke kf; do
 done
 run_sql "BEGIN;
 CREATE TEMP TABLE swap AS SELECT u.public_key, k.encryption_public_key, k.created_at_unix,
-	k.signature, k.kem_algorithm, k.kem_public_key FROM users u
+	k.signature, k.kem_algorithm, k.kem_public_key, k.bundle_version FROM users u
 	JOIN user_encryption_keys k ON k.user_id = u.id WHERE u.id = $kd_id;
 UPDATE users SET public_key = NULL WHERE id = $kd_id;
 UPDATE users SET public_key = (SELECT public_key FROM swap) WHERE id = $kc_id;
 UPDATE user_encryption_keys k SET encryption_public_key = s.encryption_public_key,
 	created_at_unix = s.created_at_unix, signature = s.signature,
-	kem_algorithm = s.kem_algorithm, kem_public_key = s.kem_public_key FROM swap s
+	kem_algorithm = s.kem_algorithm, kem_public_key = s.kem_public_key,
+	bundle_version = s.bundle_version FROM swap s
 	WHERE k.user_id = $kc_id;
-UPDATE user_encryption_keys SET kem_algorithm = NULL, kem_public_key = NULL
+UPDATE user_encryption_keys SET kem_algorithm = NULL, kem_public_key = NULL,
+	bundle_version = 2
 	WHERE user_id IN ($ke_id, $kf_id);
 COMMIT;" >/dev/null
 start_client ka3 "$digest_alice" ka
