@@ -1626,9 +1626,15 @@ State_pollFileDialogs :: proc(state: ^State) -> bool {
 			State_keyBackupDialogAnswered(state, &answer)
 		case .SaveKeyBackup:
 			State_keyBackupDialogAnswered(state, &answer)
+		case .OpenSettings, .SaveSettings:
+			State_settingsFileDialogAnswered(state, &answer)
 		case .Open:
 			if target.current && State_keyBackupShown(state) {
 				State_keyBackupDialogAnswered(state, &answer)
+				continue
+			}
+			if target.current && State_settingsFileShown(state) {
+				State_settingsFileDialogAnswered(state, &answer)
 				continue
 			}
 			if target.current {
@@ -1693,10 +1699,14 @@ State_composerAddFiles :: proc(state: ^State, serverID, roomID, peerUserID: int,
 }
 
 // A file dropped on the window (SDL_EVENT_DROP_FILE) goes to the composer on screen, or to
-// Settings → Keys, which restores from it.
+// Settings → Keys, which restores from it, or to Settings → General, which imports it.
 State_dropFile :: proc(state: ^State, path: string) {
 	if State_keyBackupShown(state) {
 		State_keyBackupChoose(state, path)
+		return
+	}
+	if State_settingsFileShown(state) {
+		State_settingsFileChoose(state, path)
 		return
 	}
 	serverID, roomID, peerUserID, ok := State_currentComposer(state)

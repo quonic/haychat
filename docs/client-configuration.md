@@ -76,8 +76,8 @@ what a camera offers and which mode HayChat picks ([video-manual-test.md](video-
 `SDL_CAMERA_DRIVER` (`v4l2`, `pipewire`, `mediafoundation`) picks SDL's camera driver.
 
 Server settings (`servers[].display_name`, labels, `servers[].user_voice[]`,
-`servers[].use_invite_code`, `servers[].video_screen_restore_token`) live in this one profile
-and are not synced between devices.
+`servers[].use_invite_code`, `servers[].video_screen_restore_token`) live in this one profile.
+Nothing syncs them between devices; a [settings file](#settings-files) carries the first three.
 
 ## haychat:// Links
 
@@ -120,6 +120,59 @@ handler while running a development build.
 - **Windows:** writes `HKEY_CURRENT_USER\Software\Classes\haychat` (no administrator rights
   needed): the default value `URL:HayChat Protocol`, an empty `URL Protocol` value, and
   `shell\open\command` = `"EXECUTABLE" "%1"`.
+
+## Settings Files
+
+Settings → General exports and imports a settings file (#68); how to use it is in the
+[user guide](user-guide.md#exporting-and-importing-settings). It is JSON with the keys of the
+table above under the same names, and has nothing that is not a preference:
+
+```json
+{
+  "format": "haychat-settings",
+  "version": 1,
+  "display_name": "alice",
+  "voice_mode": "push_to_talk",
+  "voice_ptt_key": "F5",
+  "video_receive_cameras": true,
+  "servers": [
+    {
+      "host": "chat.example.com",
+      "port": 12345,
+      "pinned_server_public_key": "<64 hex characters>",
+      "name": "Work",
+      "user_voice": [
+        { "user_id": 7, "volume": 0.5, "muted": false }
+      ]
+    }
+  ]
+}
+```
+
+- **In it:** `display_name`; `voice_mode`, `voice_ptt_key`, `voice_ptt_global`,
+  `voice_vad_threshold_db`, `voice_input_gain`, `voice_output_volume`, `voice_bitrate`,
+  `voice_noise_suppression`, `voice_echo_cancellation`; `video_screen_resolution`,
+  `video_screen_fps`, `video_camera_resolution`, `video_camera_fps`, `video_receive_cameras`; and
+  of each server `host`, `port`, `pinned_server_public_key`, `display_name`, `user_voice[]`, and
+  `name` and `short_name` unless they are the automatic ones. An export writes a setting that has
+  its default too.
+- **Left out on purpose:** every key, signature and seed (the account belongs in a key backup),
+  `device_id`, `restored_key_stores`, `servers[].use_invite_code`,
+  `servers[].video_screen_restore_token`, the server's `id` and fingerprint; and what belongs to
+  one computer: `voice_input_device`, `voice_output_device`, `video_camera_device` and
+  `register_url_handler`. A key that a later version adds stays out until it is put in one of the
+  two lists (`client/settings_file.odin`).
+- **Reading one:** at most 1 MiB, 1024 servers and 256 people per server. A key that is missing
+  leaves its setting as it is. A key HayChat does not know is ignored, and the confirmation counts
+  them. Anything else that is not as the table above says refuses the whole file: a wrong type, a
+  number out of its range (an import does not clamp), an address or a person twice, a `version`
+  above 1.
+- **Servers** are matched by `pinned_server_public_key`; by address only when neither side has a
+  key. An import never changes `host`, `port` or the pinned key of a server in the profile. A
+  server it adds is pinned to the file's key, as an invite link does.
+- **Writing:** the file gets mode `0600`, through a temporary file and a rename, and is refused
+  inside the profile's own directory. An import is one write of `config.json`: it takes everything
+  the confirmation shows, or nothing.
 
 ## Key Backups
 

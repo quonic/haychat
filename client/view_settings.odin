@@ -6,7 +6,8 @@ import "ui"
 // The first-run and settings screen. On first run it fills the window and asks only for a
 // display name and one server; later it opens from the rail's gear button, lists the
 // configured servers (each opens its own Server settings, view_server_settings.odin, where
-// its address, label and key are changed or it is removed) and adds new ones.
+// its address, label and key are changed or it is removed) and adds new ones, and exports and
+// imports a settings file (view_settings_file.odin).
 
 SETTINGS_COLUMN_WIDTH :: 480
 SETTINGS_PORT_WIDTH :: 104
@@ -104,59 +105,94 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 		viewKeyBackup(state, ctx, column)
 		return
 	}
+	// General, and the confirmation of an import in its place (#68).
+	scrollID := ui.idOf("settings-general")
+	// What a click below asks for is for the next frame, which shows something else.
+	scroll := form.scroll
+	form.scroll = .Stay
+	if scroll == .Top {
+		ui.scrollToTop(ctx, scrollID)
+	}
+	area := column
+	offset := ui.scrollBegin(ctx, scrollID, area, form.contentH)
+	column = {area.x, area.y - offset, area.w - ui.dp(ctx, 12), max(f32(1e6), area.h)}
+	top := column.y
+	if state.settingsFile.confirming && !firstRun {
+		viewSettingsImport(state, ctx, &column)
+	} else {
+		viewGeneralSettings(state, ctx, &column, firstRun)
+	}
+	contentH := column.y + sectionGap - top
+	ui.scrollEnd(ctx, scrollID, area)
+	if scroll == .End {
+		ui.scrollBy(ctx, scrollID, contentH)
+	}
+	if contentH != form.contentH {
+		form.contentH = contentH
+		ui.requestFrame(ctx)
+	}
+}
+
+// The display name, the server list, and at the end the settings file; on first run the name, one
+// server, and the way to a key backup.
+@(private = "file")
+viewGeneralSettings :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect, firstRun: bool) {
+	form := &state.settings
+	rowH := ui.dp(ctx, ROW_HEIGHT)
+	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
 	intro :=
 		"Changing your name reconnects to every server that has no name of its own. A " +
 		"server's address, label and name for that server alone are in its own settings."
 	if firstRun {
 		intro = "Choose the name other people will see, then the server to connect to."
 	}
-	settingsWrapped(ctx, &column, intro, ctx.theme.fgMuted)
-	_ = ui.cutTop(&column, sectionGap)
+	settingsWrapped(ctx, column, intro, ctx.theme.fgMuted)
+	_ = ui.cutTop(column, sectionGap)
 
 	submitted := false
 	inputW := column.w
-	settingsLabel(ctx, &column, "Display name")
+	settingsLabel(ctx, column, "Display name")
 	nameID := ui.idOf("settings-name")
-	nameRect := ui.cutTop(&column, ui.textInputHeight(ctx, nameID, form.displayName[:], inputW))
+	nameRect := ui.cutTop(column, ui.textInputHeight(ctx, nameID, form.displayName[:], inputW))
 	nameMax := DISPLAY_NAME_MAX_BYTES
 	if settingsField(ctx, nameRect, nameID, &form.displayName, "e.g. alice", nameMax) {
 		submitted = true
 	}
-	_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 	settingsWrapped(
 		ctx,
-		&column,
+		column,
 		"3 to 32 bytes (accented letters and emoji count as 2 to 4). A server reserves a " +
 		"name for the first device that uses it.",
 		ctx.theme.fgMuted,
 	)
-	_ = ui.cutTop(&column, sectionGap)
+	_ = ui.cutTop(column, sectionGap)
 
 	// The server list: each row opens that server's own settings.
 	openServerID := 0
 	if !firstRun {
-		settingsLabel(ctx, &column, "Servers")
+		settingsLabel(ctx, column, "Servers")
 		for server in state.config.servers {
-			row := ui.cutTop(&column, rowH)
+			row := ui.cutTop(column, rowH)
 			text := fmt.tprintf("%s   %s:%d  ›", server.name, server.host, server.port)
 			serverButtonID := ui.idOf("settings-server", server.id)
 			if ui.button(ctx, serverButtonID, row, text) {
 				openServerID = server.id
 			}
 			ui.tooltip(ctx, serverButtonID, row, "Server settings")
-			_ = ui.cutTop(&column, ui.dp(ctx, ROW_SPACING))
+			_ = ui.cutTop(column, ui.dp(ctx, ROW_SPACING))
 		}
-		_ = ui.cutTop(&column, sectionGap)
+		_ = ui.cutTop(column, sectionGap)
 	}
 
 	addressTitle := firstRun ? "Server" : "Add a server"
-	settingsLabel(ctx, &column, addressTitle)
+	settingsLabel(ctx, column, addressTitle)
 	hostID := ui.idOf("settings-host", form.editingServerID)
 	portID := ui.idOf("settings-port", form.editingServerID)
 	gap := ui.dp(ctx, PANEL_PADDING)
 	portW := ui.dp(ctx, SETTINGS_PORT_WIDTH)
 	fieldH := ui.textInputHeight(ctx, hostID, form.serverHost[:], inputW - portW - gap)
-	fields := ui.cutTop(&column, fieldH)
+	fields := ui.cutTop(column, fieldH)
 	portRect := ui.cutRight(&fields, portW)
 	_ = ui.cutRight(&fields, gap)
 	hostPlaceholder := "Host name or IP address, e.g. chat.example.com"
@@ -168,30 +204,30 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 		submitted = true
 	}
 	if !firstRun && form.editingServerID == 0 {
-		_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 		hint := "Leave the host empty to only save your name."
-		settingsWrapped(ctx, &column, hint, ctx.theme.fgMuted)
+		settingsWrapped(ctx, column, hint, ctx.theme.fgMuted)
 	}
 	// Protocol 25: on a server where anyone may sign up, the first connection would make a
 	// plain account before Server settings' Use an invite code could be turned on.
-	_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 	inviteCodeClicked := adminCheckbox(
 		ctx,
-		&column,
+		column,
 		ui.idOf("settings-invite-code", form.editingServerID),
 		SETTINGS_INVITE_CODE_LABEL,
 		form.useInviteCode,
 		true,
 	)
-	settingsWrapped(ctx, &column, SETTINGS_INVITE_CODE_NOTE, ctx.theme.fgMuted)
+	settingsWrapped(ctx, column, SETTINGS_INVITE_CODE_NOTE, ctx.theme.fgMuted)
 
 	if len(form.error) > 0 {
-		_ = ui.cutTop(&column, ui.dp(ctx, PANEL_PADDING))
-		settingsWrapped(ctx, &column, form.error, ctx.theme.danger)
+		_ = ui.cutTop(column, ui.dp(ctx, PANEL_PADDING))
+		settingsWrapped(ctx, column, form.error, ctx.theme.danger)
 	}
-	_ = ui.cutTop(&column, sectionGap)
+	_ = ui.cutTop(column, sectionGap)
 
-	buttons := ui.cutTop(&column, ui.dp(ctx, ROW_HEIGHT + 4))
+	buttons := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
 	buttonW := ui.dp(ctx, 120)
 	applyText := firstRun ? "Connect" : "Save"
 	applyOptions := ui.ButtonOptions {
@@ -221,9 +257,9 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 	}
 	restoreClicked := false
 	if firstRun {
-		_ = ui.cutTop(&column, sectionGap)
-		settingsLabel(ctx, &column, "Already have an account?")
-		row := ui.cutTop(&column, ui.dp(ctx, ROW_HEIGHT + 4))
+		_ = ui.cutTop(column, sectionGap)
+		settingsLabel(ctx, column, "Already have an account?")
+		row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
 		restoreClicked = serverSettingsButton(
 			ctx,
 			&row,
@@ -231,6 +267,14 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 			SETTINGS_RESTORE_KEYS_LABEL,
 			.Plain,
 		)
+	}
+
+	fileAction := SettingsFileAction.None
+	if !firstRun {
+		_ = ui.cutTop(column, sectionGap)
+		ui.divider(ctx, ui.cutTop(column, ui.dp(ctx, 4)))
+		_ = ui.cutTop(column, sectionGap)
+		fileAction = viewSettingsFile(ctx, column, state.settingsFile)
 	}
 
 	// Actions run last: they can reallocate the server list drawn above.
@@ -243,6 +287,8 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 		State_closeSettings(state)
 	case restoreClicked:
 		State_openKeyRestore(state)
+	case fileAction != .None:
+		State_settingsFileAct(state, ctx, fileAction)
 	case openServerID != 0:
 		State_openServerSettings(state, openServerID)
 	}

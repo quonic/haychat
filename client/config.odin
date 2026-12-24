@@ -14,6 +14,8 @@ XDG_CONFIG_HOME: string = "" // Global variable to store the XDG config home dir
 APP_DATA: string = "" // Global variable to store the APPDATA directory path on Windows, initialized to an empty string
 haychatFolder: string = "haychat" // Global variable to store the name of the haychat configuration folder, initialized to "haychat"
 
+// A new key must also go into SettingsFile (settings_file.odin), or into its
+// SETTINGS_FILE_LEFT_OUT with the reason; a test fails until it is in one of them.
 Config :: struct {
 	private_key:            string,
 	public_key:             string,
@@ -113,8 +115,8 @@ Server :: struct {
 	port:                      i32,
 	pinned_server_public_key:  string,
 	pinned_server_fingerprint: string,
-	// Per-server user settings (server_settings.odin). Kept only in this profile's config, so
-	// they are not synced between devices. display_name is the name used on this server only;
+	// Per-server user settings (server_settings.odin). Kept only in this profile's config: nothing
+	// syncs them, a settings file (#68, settings_file.odin) carries them. display_name is the name used on this server only;
 	// empty means the global display_name (Server_displayName).
 	display_name:              string `json:"display_name,omitempty"`,
 	// Voice volume and local mute per user of this server. Only entries that differ from the

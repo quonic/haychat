@@ -618,6 +618,9 @@ newest message.
 
 ## Known Limitations
 
+- An app's own settings (volumes, mutes, labels, voice and video settings) are not synced between
+  your computers. A [settings file](user-guide.md#exporting-and-importing-settings) carries them
+  over by hand.
 - Only encrypted rooms are end-to-end encrypted. For every other room, access modes decide whom
   the server lets read it, not who can technically read it (the server and its operator can
   read every unencrypted room). In a Full history encrypted

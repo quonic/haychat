@@ -2199,6 +2199,12 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"key-import", 1, 0, .Required, "key-import PATH PASSPHRASE",
 		"replaces this profile's account and contacts with a key backup's and connects again; " +
 		"asks for no confirmation", headlessCommandKeyImport},
+	{"settings-export", 1, 0, .None, "settings-export PATH",
+		"writes a settings file: voice, video and server settings, with no key in it",
+		headlessCommandSettingsExport},
+	{"settings-import", 1, 2, .None, "settings-import PATH [add-servers] [take-names]",
+		"takes a settings file's settings and prints what changed; its servers that are not in " +
+		"the list and its names only with those words", headlessCommandSettingsImport},
 	{"trust-key", 1, 0, .None, "trust-key USER_ID",
 		"pins an account's changed key, unverified (Trust the new key)", headlessCommandTrustKey},
 	{"read", 2, 1, .None, "read room|dm ID [MESSAGE_ID]",

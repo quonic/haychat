@@ -141,6 +141,9 @@ State :: struct {
 	// confirmation. An import builds State again: a new field that belongs to the process
 	// rather than to the account is carried over in State_replaceProfile.
 	keyBackup:                      KeyBackupForm,
+	// Settings → General's settings file (#68, settings_file_state.odin): an import that waits
+	// for its confirmation, and what the last export or import said.
+	settingsFile:                   SettingsFileForm,
 	// Encrypted direct messages (direct_messages_e2ee.odin): changes the headless harness
 	// prints after the event that caused them, recorded only while recordDirectNotes is set.
 	recordDirectNotes:              bool,
@@ -318,6 +321,7 @@ State_deinit :: proc(state: ^State) {
 	State_stopTransfers(state)
 	ClientNetworkWorker_stop(state.networkWorker)
 	KeyBackupForm_deinit(&state.keyBackup)
+	SettingsFileForm_deinit(&state.settingsFile)
 	State_attachmentUIDeinit(state)
 	State_messageEditUIDeinit(state)
 	State_attachmentsDeinit(state)

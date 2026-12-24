@@ -117,7 +117,10 @@ set -euo pipefail
 #      Last she looks at another room and back: bob's camera is paused while nobody watches it
 #      (V11, his video_bitrate) and resumed when she returns. The window's camera driver is
 #      SDL's dummy one, so no camera is ever opened.
-#  17. key backup (#84): in Settings → Keys alice is refused a short passphrase, writes a backup
+#  17. settings file (#68): at the end of Settings → General alice writes a settings file
+#      (`save-path`), which must hold no key, and imports another (`attach-file`) through its
+#      confirmation: one change, and a server that is not added while its box is empty.
+#      Key backup (#84): in Settings → Keys alice is refused a short passphrase, writes a backup
 #      (`save-path` answers the dialog), and restores it over her own profile (`attach-file`):
 #      the confirmation, whose button is dead until its box is ticked, then the note, and
 #      #general is back. After her window has closed, a second one with an empty profile
@@ -273,6 +276,9 @@ mods_role="ui-mods-$run_tag"
 # Step 16's streams-per-room limit: the server's, and the one alice saves for a moment.
 video_limit_original=""
 video_limit=""
+# Step 17's settings files: the one alice exports, and the one she imports.
+settings_export="$work_dir/alice-settings.json"
+settings_import="$work_dir/other-settings.json"
 # Step 17's backup and its passphrase, which no output may show.
 key_backup="$work_dir/alice.hckeys"
 key_passphrase="ui smoke passphrase $run_tag"
@@ -1071,9 +1077,26 @@ wait 3000
 screenshot $screenshot_dir/75-video-back.bmp
 click-id voice-leave
 wait-text "Join voice" 5000
+# Settings file (#68), at the end of the General page.
+click-id rail-settings
+wait-text "Add a server" 5000
+scroll 700 400 40
+wait 200
+save-path $settings_export
+click-id settings-export
+wait-text "Saved to $settings_export" 5000
+screenshot $screenshot_dir/75b-settings-file.bmp
+attach-file $settings_import
+wait-text "•  Input gain: 150% (now 100%)" 5000
+assert-text "•  192.0.2.68:4000, named \"Elsewhere\""
+screenshot $screenshot_dir/75c-settings-import.bmp
+scroll 700 400 40
+wait 200
+click-id settings-import-confirm
+wait-text "The settings are imported." 5000
+screenshot $screenshot_dir/75d-settings-imported.bmp
 # Key backup (#84). attach-file and save-path answer the Keys page's file dialogs while it is
 # shown. The page is longer than the window: the pointer scrolls to its end for the restore.
-click-id rail-settings
 click-id settings-tab 3
 wait-text "Back up your keys" 5000
 click-id keys-export-passphrase
@@ -1115,6 +1138,11 @@ click-id keys-done
 wait-text "# general" 15000
 screenshot $screenshot_dir/81-keys-connected.bmp
 quit
+EOF
+
+cat >"$settings_import" <<'EOF'
+{"format": "haychat-settings", "version": 1, "voice_input_gain": 1.5,
+ "servers": [{"host": "192.0.2.68", "port": 4000, "name": "Elsewhere"}]}
 EOF
 
 # Step 17's second window: a new profile on its first-run screen.
@@ -1450,6 +1478,20 @@ sed 's/^/    alice< /' "$work_dir/alice.out"
 [[ $gui_status -eq 0 ]] || fail "the GUI script exited with status $gui_status"
 grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' "$work_dir/alice.out" ||
 	fail "the GUI script did not report every command as done"
+
+echo "==> [ui] alice's settings file holds her server and no key; her import is saved"
+[[ $(stat -c %a "$settings_export") == 600 ]] || fail "[settings] the file is not mode 600"
+grep -Fq "\"host\": \"${server_address%:*}\"" "$settings_export" ||
+	fail "[settings] the file does not list the server: $(cat "$settings_export")"
+if grep -Eq 'private|encryption|device|token|seed' "$settings_export"; then
+	fail "[settings] the file holds what it must not: $(cat "$settings_export")"
+fi
+alice_config="$work_dir/profile-alice/haychat/config.json"
+tr -d ' \n' <"$alice_config" | grep -Eq '"voice_input_gain":1\.5[,}]' ||
+	fail "[settings] the imported gain is not in alice's config.json"
+if grep -Fq "192.0.2.68" "$alice_config"; then
+	fail "[settings] a server was added without its box"
+fi
 
 echo "==> [ui] a new profile's first-run screen restores alice's key backup"
 restore_status=0
