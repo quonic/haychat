@@ -1,6 +1,9 @@
 # GitHub's issue config. Forgejo uses .forgejo/ISSUE_TEMPLATE/config.yml instead.
 blank_issues_enabled: true
 contact_links:
+  - name: Security bug
+    url: https://git.spyingwind.com/quonic/haychat/src/branch/main/SECURITY.md
+    about: Report security bugs privately, by email or on GitHub, never in a public issue.
   - name: HayChat on Forgejo
     url: https://git.spyingwind.com/quonic/haychat/issues
     about: HayChat is developed on Forgejo; issues filed there reach the maintainer first.

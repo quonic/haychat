@@ -14,11 +14,17 @@ The window opens at once; connecting happens in the background.
   a server host, and a port (default `12345`; `host:port` in the host field works too).
   **Connect** saves the config and connects. Tick **I have an invite code** when you were given
   a code: the server then shows its sign-up screen even if anyone may sign up there (see
-  [Signing up](#signing-up)).
+  [Signing up](#signing-up)). If you already have an account and a backup of its keys, click
+  **Restore from a key backup…** instead (see [Backing up your keys](#backing-up-your-keys)).
 - **Settings.** The gear button at the bottom of the server rail opens the same screen later, to
   change the global display name, add servers (with the same **I have an invite code**
   choice), and open a server's own settings from the server list. Changing the global name
   reconnects every server that has no name of its own, and each server renames your account (see [Display names](rooms-and-accounts.md#display-names)).
+- **One window.** Starting HayChat again while it runs brings the window you have to the front
+  instead of opening another. On Wayland desktops, where a program may not take the focus by
+  itself, the window may only be marked as asking for attention. "HayChat is already running
+  with this profile" appears when no window answers, for example because HayChat runs without
+  one (see [One client per profile](client-configuration.md#one-client-per-profile)).
 
 ### Server Settings
 
@@ -189,6 +195,12 @@ Each room has an access mode, chosen when it is created:
   are labelled "You"), **Load older messages**, and a composer like the room one. A message that
   arrives for a conversation moves it to the top of **Direct Messages**. Conversations belong to
   one server; the rail has no separate direct-message button.
+- **Previews.** Under each name in **Direct Messages** a grey line shows the conversation's
+  newest message, cut to the width of the list (rest the pointer on the row for more of it). It
+  reads as the message itself does: an edited message shows its latest version, a deleted one
+  "Message deleted" or "Removed by the server", one with only files "Attachment: NAME" or
+  "3 attachments", and one that could not be opened says so. Nothing shows there that your
+  client could not check.
 - **Unread counts.** A channel or conversation with unread messages is drawn bold with a count
   badge ("99+" from 100 on). The client marks the conversation you are looking at (selected, with
   the window focused) read up to its newest loaded message, and reading on one device clears the
@@ -235,12 +247,19 @@ room messages.
   up encryption…" and the edit goes out by itself once it can. An encrypted message that could
   not be opened cannot be edited.
 - **"(edited)".** An edited message shows its latest version with **(edited)** after it. Rest
-  the pointer on it (or click it) for its **Edit history**: the original and each edit, oldest
-  first, with the time of each. An edit is shown only once your client has checked that its
-  author signed it; one still waiting for a key reads "Waiting for key…", and one that does not
-  check out reads "This edit could not be verified" and is never shown: the message keeps its
-  last good version and reads **(edited) · An edit could not be verified**. Editing never
-  makes a message unread again.
+  the pointer on it (or click it, which keeps it open) for its **Edit history**: the original
+  and each edit, oldest first, with the time of each on your computer's clock. A long history
+  scrolls. An edit is shown only once your client has checked that its author signed it; one
+  still waiting for a key reads "Waiting for key…", and one that does not check out reads "This
+  edit could not be verified" with the reason, and is never shown: the message keeps its last
+  good version and reads **(edited) · An edit could not be verified**. Editing never makes a
+  message unread again.
+- **Edit history from the keyboard.** Ctrl+Up opens the history of the newest edited message in
+  the conversation, and pressed again that of the one before it; Ctrl+Down goes back to a newer
+  one. While you are editing a message, Ctrl+Up opens that message's history first. Up, Down,
+  Page Up and Page Down scroll a history that is longer than its box, and Esc closes it. You can
+  keep typing meanwhile: what is in the message box, and an edit you have started, stay as they
+  are. This finds the messages that are loaded; **Load older messages** brings more.
 - **Deleting.** **Delete message…** asks first: deleting erases the message's text, its files
   and its edit history from the server for everyone. The message's place stays, as one grey
   line with its sender: **Message deleted**. Deleting does not recall anything: whoever already
@@ -277,10 +296,24 @@ yourself.
   larger than the server allows ("Attachment is too large"), one that does not fit your storage
   quota ("Attachment storage quota exceeded"), or one HayChat cannot read becomes a red chip with
   the reason, and nothing is uploaded. The server checks every limit again anyway.
+- **Retry.** A red chip has a **Retry** button when another try can help: after a lost
+  connection, a file that could not be read, or a server that was busy or out of space. It goes
+  on where the upload stopped while HayChat still has it, and otherwise uploads the file again
+  from the start, also when the file changed in the meantime. There is no **Retry** for a file
+  that is too large or over your quota, while you may not attach files in the room, or while you
+  are not connected.
+- **When your rights change.** If you lose the permission to attach files, or the room is made
+  voice only, an upload that is still running stops ("The upload was stopped") and your files
+  stay in the draft; the line under them says why they keep the message back ("You cannot attach
+  files in this room; remove the files to send"). While you cannot write in the room at all, its
+  files stay in view under the note that replaces the message box ("1 attached file waits here
+  until you can send again"), and you can remove them there. Leaving a room or removing a server
+  drops the files of its drafts.
 - **Sending.** Enter (or the **Send** button at the right of the chips) sends the text and the
   files together; with files the text may be empty. Until every file is uploaded, Send is shut
   and says why under the chips: "Waiting for 1 upload to finish…" (or "Waiting for N uploads to
-  finish…"), "Remove the file that could not be uploaded to send" (or "the files"), or, in a
+  finish…"), "Remove the file that could not be uploaded to send" ("Retry or remove the file…"
+  when it can be tried again), or, in a
   direct conversation whose **Send without encryption** switch changed after the upload, "A file
   was uploaded unencrypted; remove it and attach it again" (or "encrypted"). The chips go once
   the message is sent.
@@ -289,7 +322,10 @@ yourself.
   the message box, in front of anything you typed since, its files return as chips, and the
   reason is shown. Other messages you sent are not affected. This also holds for messages
   without files. A chip that says "This file can no longer be sent; attach it again" has to be
-  removed first.
+  removed first. One that says "Could not be sent with the message" has **Retry**: the server
+  deletes a file that waited too long for its message (a day, unless the server sets another
+  time), and **Retry** uploads it again. The server does not say which file it was, so every file
+  of that message comes back this way.
 - **Encryption.** In encrypted rooms and encrypted direct conversations your client encrypts
   each file before it uploads it, and the file's key, name and type travel inside the encrypted
   message: the server stores only ciphertext, padded to a coarse size, and sees how many files a
@@ -298,8 +334,9 @@ yourself.
   read the text, but the sender's signature covers each file's contents, name and type, so
   nobody can swap one.
 - **Encrypted direct messages being set up.** While HayChat fetches the other person's key
-  ("Setting up encryption…") a message with files waits in the draft rather than in the queue;
-  send it again once the conversation is encrypted.
+  ("Setting up encryption…") a message with files waits like one without: "Waiting to send:
+  📎 NAME · TEXT" is shown above the message box, and it goes out, encrypted, as soon as the key
+  is there. If it cannot, the text and the files are back in the draft and nothing was sent.
 - **File cards.** A file in a message is a card with 📄, its name, "SIZE · type" and **Save…**. A
   message with only files shows only its cards. Right-click a card for **Save…**, **Copy file
   name** and, for admins, **Remove attachment…**.
@@ -308,6 +345,8 @@ yourself.
   `: * ? " < > |` become `_`, leading dots and trailing dots or spaces go, Windows device names
   (such as `CON` or `COM1`) get a `_` in front, and a name with nothing left is "attachment".
   While it downloads the card says "Saving… N%" with a bar and **Cancel**, then "Saved as NAME".
+  That line (or the reason a save failed) goes once you have seen it and moved on to another
+  conversation; a failure stays until it was in view for ten seconds.
   HayChat writes to `NAME.part` next to the file and renames it only after checking every byte
   against what the sender signed or sealed.
 - **When saving fails.** "This attachment was changed on the server" means the bytes the server
@@ -574,15 +613,69 @@ people you mean.
   messages to that person will be blocked until you choose. Verify first: ask them, and compare
   the new safety number. **Trust the new key** pins it without comparing.
 - **"<name> set up encryption again".** That person's client made a new encryption key, which
-  happens when its `config.json` lost the old one. It is signed by the same identity key, so the
-  client accepts it, but it is no longer marked verified: compare the safety number again.
-- **Losing `config.json`.** Your encryption key exists only in your `config.json`, next to your
-  identity key. If you lose the file you get a new identity, which every server treats as a new
-  account, and you will not be able to read your encrypted messages again: not the ones you
-  received, and not the ones you sent. Keep a copy of the file somewhere safe (it is a secret:
-  never share it). Losing a key store file only means each person is pinned again on first
-  contact; your encrypted messages open again from the server's copies, because they are
-  sealed to the key in `config.json`.
+  happens when its `config.json` lost the old one, or when they restored a key backup from
+  before their last encryption key. It is signed by the same identity key, so the client accepts
+  it, but it is no longer marked verified: compare the safety number again.
+- **Losing `config.json`.** Your keys exist only in your `config.json` and in the backups you
+  make. Without either you get a new identity, which every server treats as a new account, and
+  you will not be able to read your encrypted messages again: not the ones you received, and not
+  the ones you sent. So [make a backup](#backing-up-your-keys). Losing only a key store file
+  means each person is pinned again on first contact; your encrypted messages open again from
+  the server's copies, because they are sealed to the key in `config.json`.
+
+### Backing Up Your Keys
+
+There is no password on your account: it *is* the keys on your computer. If the disk fails and
+you have no backup, nobody can give the account back, not even the server's admins. Settings →
+**Keys** writes them to a file you can keep elsewhere, and puts such a file back.
+
+- **Make a backup.** Settings → Keys → **Back up your keys**: type a passphrase twice, click
+  **Export…** and choose where the file goes (`haychat-keys-DATE.hckeys`). The passphrase needs
+  at least 12 characters and has no other rule; a few unrelated words are easy to remember and
+  hard to guess. Nobody can reset it: a backup whose passphrase is lost is useless. Keep the
+  file away from this computer (a USB stick, another machine), and the passphrase somewhere
+  else. Whoever has both has your account. If HayChat or the computer stops in the middle of an
+  export, a file called `haychat-….tmp` can stay in that folder. It is an unfinished backup, sealed
+  with the same passphrase, and you can delete it.
+- **What is in it.** Your identity and encryption keys, your display names, your list of
+  servers with each server's key, and for every server the people whose keys you pinned, whom
+  you verified, which conversations are encrypted, and the state of your encrypted rooms' member
+  lists. No messages and no files: those are on the servers, and the restored keys open them. No
+  voice, video or volume settings either.
+- **When to make a new one.** Your keys do not change, so an old backup still gives you your
+  account and your old messages back. Make a new one after you joined a server or verified
+  someone, so a restore knows them too.
+- **Restore only a backup you made yourself.** Whoever made the file holds the same keys. If
+  someone gives you "their" backup, or one they made for you, they can sign in as that account,
+  read what is sent to it and write in its name, and the file decides which servers HayChat
+  connects to.
+- **Restore on a new computer.** On the first-run screen click **Restore from a key backup…**,
+  choose the file, type its passphrase and click **Restore…**. HayChat shows whose account the
+  backup holds and the address of every server it will connect to; nothing has changed yet. If
+  they are yours, tick **I made this backup myself** and click **Restore the backup**. You are
+  signed in to the same servers as the same account, the people you verified are still verified,
+  and your contacts notice nothing.
+- **Restore over an account.** Settings → Keys → **Restore a backup** replaces the account this
+  copy of HayChat has now. The same page then first shows which accounts are lost that way, with
+  their servers, and offers **Export the current keys first**. **Replace the account** works only
+  once you ticked **I accept that these accounts are lost**. If the backup is of the same account,
+  no account is lost, but people you verified and servers you added since the backup are forgotten
+  (tick **I accept that what changed since then is forgotten**, then **Restore the backup**).
+- **An old backup is safe to use.** Encrypted rooms catch up with the server from the point the
+  backup knows. People you met since are pinned on first contact again. If your encryption key
+  changed after the backup (it does only when `config.json` lost it), your contacts see "<name>
+  set up encryption again" and messages sealed to the newer key do not open.
+- **Then stop using the old copy.** Do not go on using HayChat on the old computer with the same
+  keys. Both would be you, but they do not know of each other: someone you verify on one, or
+  whose new key you accept there, stays unknown to the other. (A restore gives this copy a device
+  ID of its own, so servers tell the two apart in voice.) It is worse if your encryption key
+  changed after the backup was made: each copy then has a different one. When the old copy
+  connects, it hands out its own again, which is older than the one your contacts got from the
+  restored copy. Their HayChat takes that for an old key served again and will not send to you
+  until the restored copy connects the next time.
+- **"The passphrase is wrong, or the backup file is damaged."** The two cannot be told apart.
+  Check the keyboard layout and Caps Lock, then try another copy of the file. Nothing changed:
+  your current account and settings are as they were.
 
 ### Encrypted Direct Messages
 
@@ -591,8 +684,9 @@ people you mean.
   says "🔒 End-to-end encrypted", and each encrypted message carries a 🔒. The server stores
   and forwards it without being able to read it; it still sees who wrote to whom and when.
 - **"Setting up encryption…".** The first time you write to someone after starting HayChat, the
-  client fetches their key. A message you send meanwhile waits and goes out as soon as the key is
-  there.
+  client fetches their key. A message you send meanwhile, with or without files, waits ("Waiting
+  to send: …") and goes out, in order, as soon as the key is there. Messages that are still
+  waiting when you close HayChat are not sent.
 - **When encryption is not possible.** If the other person has not set up encryption yet (they
   have not signed in since their server was updated), their key changed, or the server stops
   providing a key it gave before, the composer is replaced by a banner saying why. Once a
@@ -771,8 +865,9 @@ stores.
   and its card says "Attachment removed by an admin" for everyone who can read it.
 - **Server settings → Storage**, after the Admin section, shows **Used**, **Capacity** ("No
   limit" when the server has none), **Free space** on the server's disk ("unknown" when the
-  server cannot read it) and the accounts by the bytes they store, with **Refresh**. It is asked
-  for again each time Server settings opens. Removed files count toward nothing.
+  server cannot read it) and the 100 accounts that store the most bytes, 20 to a page with
+  **Previous** and **Next**, with **Refresh**. It is asked for again each time Server settings
+  opens. Removed files count toward nothing.
 - **Server settings → Removed files**, after Storage, lists the files removed from the server,
   newest first: when, the file's name ("Encrypted file" for an encrypted one, whose name the
   server never sees, and "File never sent" for one that was not on a message yet), whose it

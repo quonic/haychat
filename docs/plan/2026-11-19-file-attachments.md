@@ -411,7 +411,7 @@ Collected from the PRs of F1-F5 and filed as #131-#144 (some issues cover severa
 5. **Lost session notice** (F1, #135): the transfer worker notices a lost session by polling every
    20 ms; have the network worker notify it.
 6. **Queued direct messages with files** (F2, F4, #136): a DM with files is not queued while the
-   peer's key is being fetched.
+   peer's key is being fetched. Done 2026-12-24: it is queued with its files like any other.
 7. **Protocol errors name no message** (F2, #137): one refused sealed message sends all of a room's
    in-flight messages back to the draft.
 8. **`file_deleted_at`** (F3, #134): a column (a migration) so the hourly tombstone pass skips files
@@ -422,9 +422,11 @@ Collected from the PRs of F1-F5 and filed as #131-#144 (some issues cover severa
     past removals and their reasons in the client; today the reason is only logged.
 11. **Transfer worker unit tests** (F3, #139): the client transfer worker has no unit test harness,
     and `ClientTransferWorker_abandonDownloads` has only live coverage.
-12. **Retry on a failed upload chip** (F4, #140), using the worker's resume.
+12. **Retry on a failed upload chip** (F4, #140), using the worker's resume. Items 12 to 15 and 17
+    were done 2026-12-24. Left open: a finished upload that is not sent cannot be cancelled (the
+    protocol cancels unfinished ones only) and waits for the server's sweep.
 13. **Stale chips** (F4, #140): clear chips when a server is removed or the account loses
-    AttachFiles.
+    AttachFiles. (After losing AttachFiles they stay in view with the reason.)
 14. **Hidden chips** (F4, #140): chips stay hidden while a room's composer is replaced (read-only or
     voice-only) and come back with it.
 15. **"Saved as" for the whole session** (F4, #140): saves are kept per file until the app restarts.

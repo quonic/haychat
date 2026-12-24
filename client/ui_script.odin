@@ -9,6 +9,7 @@ package client
 // command on stdout, like the headless harness (headless.odin). See docs/testing-harness.md.
 
 import "../common"
+import "core:crypto"
 import "core:encoding/json"
 import "core:fmt"
 import "core:io"
@@ -29,7 +30,8 @@ UI_SCRIPT_MAX_SCROLL_NOTCHES :: 100
 UI_SCRIPT_SCROLL_USAGE ::
 	"usage: scroll X Y N (N wheel notches, -100 to 100, positive scrolls down)"
 UI_SCRIPT_SCROLL_UNTIL_USAGE ::
-	"usage: scroll-until \"TEXT\" X Y N [TIMEOUT_MS] (N notches per turn, -100 to 100)"
+	"usage: scroll-until \"TEXT\" X Y N [TIMEOUT_MS] or scroll-until \"TEXT\" \"OVER\" N " +
+	"[TIMEOUT_MS] (N notches per turn, -100 to 100)"
 UI_SCRIPT_MAX_IDS :: 4
 UI_SCRIPT_MAX_WINDOW_SIZE :: 16384
 // Longest the loop sleeps while a script runs, so waits and timeouts are checked promptly.
@@ -170,6 +172,9 @@ UIScriptCommandKind :: enum u8 {
 	// widget (a stream's tile) to be drawn.
 	VideoSource,
 	WaitID,
+	// #136: keeps the server's answers to key fetches back, so that a direct conversation
+	// stays at "Setting up encryption…" for as long as the script needs.
+	HoldKeys,
 }
 
 UI_SCRIPT_COMMAND_NAMES := [UIScriptCommandKind]string {
@@ -198,6 +203,7 @@ UI_SCRIPT_COMMAND_NAMES := [UIScriptCommandKind]string {
 	.HoverID      = "hover-id",
 	.VideoSource  = "video-source",
 	.WaitID       = "wait-id",
+	.HoldKeys     = "hold-keys",
 }
 
 UIScriptKey :: struct {
@@ -210,6 +216,7 @@ UIScriptCommand :: struct {
 	kind:      UIScriptCommandKind,
 	line:      int, // 1-based line in the script file
 	text:      string, // Owned: the TEXT, NAME, FILE or SPEC argument, or the key's name
+	over:      string, // Owned: scroll-until's OVER, the drawn text the wheel turns over, or ""
 	count:     int, // wait-count: how many times the text must be drawn; scroll: the notches
 	timeoutMS: int, // wait: the duration; wait-text, wait-count, scroll-until: the timeout
 	x, y:      f32, // click X Y, right-click X Y and scroll(-until) X Y N, in window coordinates
@@ -221,8 +228,9 @@ UIScriptCommand :: struct {
 }
 
 uiScriptDeleteCommands :: proc(commands: ^[dynamic]UIScriptCommand) {
-	for command in commands {
-		delete(command.text)
+	for &command in commands {
+		common.wipeAndDeleteString(&command.text)
+		delete(command.over)
 	}
 	delete(commands^)
 	commands^ = nil
@@ -343,7 +351,7 @@ uiScriptParseLine :: proc(
 	}
 	command.line = lineNumber
 	args := tokens[1:]
-	text := ""
+	text, over := "", ""
 	ok := true
 	switch tokens[0].text {
 	case "wait":
@@ -448,22 +456,29 @@ uiScriptParseLine :: proc(
 	case "scroll-until":
 		// Turns the wheel N notches at a time until TEXT is drawn (in view), for widgets
 		// whose place on a long screen depends on how much the server lists above them.
+		// OVER, always quoted, names a drawn text instead of a point, for a scroll area whose
+		// own place is not known either (a popover next to a message).
 		command.kind = .ScrollUntil
-		ok = len(args) >= 4 && len(args) <= 5 && len(args[0].text) > 0 && !args[3].quoted
-		if ok {
-			xOK, yOK, nOK: bool
+		overText := len(args) >= 2 && args[1].quoted
+		// Where N is; TIMEOUT_MS may follow.
+		last := overText ? 2 : 3
+		ok = len(args) > last && len(args) <= last + 2 && len(args[0].text) > 0
+		ok &&= !args[last].quoted
+		if ok && overText {
+			over = args[1].text
+			ok = len(over) > 0
+		} else if ok {
+			xOK, yOK: bool
 			command.x, xOK = uiScriptParseCoordinate(args[1])
 			command.y, yOK = uiScriptParseCoordinate(args[2])
-			command.count, nOK = strconv.parse_int(args[3].text, 10)
-			ok =
-				xOK &&
-				yOK &&
-				nOK &&
-				command.count != 0 &&
-				abs(command.count) <= UI_SCRIPT_MAX_SCROLL_NOTCHES
+			ok = xOK && yOK
 		}
 		if ok {
-			command.timeoutMS, ok = uiScriptParseTimeout(args, 4)
+			command.count, ok = strconv.parse_int(args[last].text, 10)
+			ok &&= command.count != 0 && abs(command.count) <= UI_SCRIPT_MAX_SCROLL_NOTCHES
+		}
+		if ok {
+			command.timeoutMS, ok = uiScriptParseTimeout(args, last + 1)
 		}
 		if !ok {
 			return {}, false, UI_SCRIPT_SCROLL_UNTIL_USAGE
@@ -548,6 +563,13 @@ uiScriptParseLine :: proc(
 			return {}, false, "usage: video-source camera|screen SPEC (see the harness's specs)"
 		}
 		text = args[1].text
+	case "hold-keys":
+		command.kind = .HoldKeys
+		ok = len(args) == 1 && (args[0].text == "on" || args[0].text == "off")
+		if !ok {
+			return {}, false, "usage: hold-keys on|off"
+		}
+		text = args[0].text
 	case "wait-id":
 		// wait-id TIMEOUT_MS NAME [INTEGER...]: the timeout first, since the IDs are integers.
 		command.kind = .WaitID
@@ -575,6 +597,7 @@ uiScriptParseLine :: proc(
 		return {}, false, "unknown command"
 	}
 	command.text = strings.clone(text)
+	command.over = strings.clone(over)
 	return command, true, ""
 }
 
@@ -723,7 +746,8 @@ UIScriptRunner :: struct {
 	pendingDrop:      cstring,
 	// Where attach-file and save-path answer the file dialogs (set by runApp; borrowed).
 	dialogs:          ^FileDialogQueue,
-	// The window's state during a step, for video-source (UIScriptRunner_step's; borrowed).
+	// The window's state during a step, for video-source and hold-keys (UIScriptRunner_step's;
+	// borrowed).
 	state:            ^State,
 	failed:           int,
 	skipped:          int,
@@ -732,8 +756,7 @@ UIScriptRunner :: struct {
 }
 
 UIScriptRunner_deinit :: proc(runner: ^UIScriptRunner) {
-	delete(runner.pendingText)
-	runner.pendingText = nil
+	uiScriptForgetPendingText(runner)
 	delete(runner.pendingDrop)
 	runner.pendingDrop = nil
 }
@@ -754,8 +777,22 @@ uiScriptWriteJSON :: proc(runner: ^UIScriptRunner, value: any) {
 	_, _ = io.write(runner.out, line)
 }
 
+// Typed text may be a passphrase (#84), so it is wiped like one.
 @(private = "file")
-uiScriptResult :: proc(command: ^UIScriptCommand) -> UIScriptResultJSON {
+uiScriptForgetPendingText :: proc(runner: ^UIScriptRunner) {
+	if runner.pendingText != nil {
+		text := transmute([]u8)string(runner.pendingText)
+		crypto.zero_explicit(raw_data(text), len(text))
+	}
+	delete(runner.pendingText)
+	runner.pendingText = nil
+}
+
+// What a result says instead of the text a type command typed into a password input.
+UI_SCRIPT_HIDDEN_TEXT :: "(hidden)"
+
+// hideTyped leaves out what a type command types: it goes, or may go, into a password input.
+uiScriptResult :: proc(command: ^UIScriptCommand, hideTyped: bool) -> UIScriptResultJSON {
 	result := UIScriptResultJSON {
 		ok   = true,
 		cmd  = UI_SCRIPT_COMMAND_NAMES[command.kind],
@@ -768,13 +805,14 @@ uiScriptResult :: proc(command: ^UIScriptCommand) -> UIScriptResultJSON {
 	     .AssertText,
 	     .Click,
 	     .RightClick,
-	     .Type,
 	     .ScrollUntil,
 	     .Hover:
 		result.text = command.text
+	case .Type:
+		result.text = hideTyped ? UI_SCRIPT_HIDDEN_TEXT : command.text
 	case .ClickID, .RightClickID, .HoverID, .WaitID:
 		result.name = command.text
-	case .VideoSource:
+	case .VideoSource, .HoldKeys:
 		result.text = command.text
 	case .Key:
 		result.key = command.text
@@ -830,7 +868,8 @@ UIScriptRunner_stop :: proc(runner: ^UIScriptRunner, message: string) {
 		return
 	}
 	if runner.index < len(runner.commands) {
-		uiScriptFail(runner, uiScriptResult(&runner.commands[runner.index]), message)
+		// The command did not run, so what it would have typed into is unknown.
+		uiScriptFail(runner, uiScriptResult(&runner.commands[runner.index], true), message)
 	} else {
 		uiScriptFinish(runner)
 	}
@@ -940,7 +979,7 @@ uiScriptPushKey :: proc(window: ^SDL.Window, key: UIScriptKey) -> bool {
 
 @(private = "file")
 uiScriptPushText :: proc(runner: ^UIScriptRunner, window: ^SDL.Window, text: string) -> bool {
-	delete(runner.pendingText)
+	uiScriptForgetPendingText(runner)
 	runner.pendingText = strings.clone_to_cstring(text)
 	event: SDL.Event
 	event.text = SDL.TextInputEvent {
@@ -989,10 +1028,7 @@ UIScriptRunner_step :: proc(
 		ui.requestFrame(ctx)
 		return
 	}
-	if runner.pendingText != nil {
-		delete(runner.pendingText)
-		runner.pendingText = nil
-	}
+	uiScriptForgetPendingText(runner)
 	if runner.pendingDrop != nil {
 		delete(runner.pendingDrop)
 		runner.pendingDrop = nil
@@ -1009,7 +1045,7 @@ UIScriptRunner_step :: proc(
 		runner.commandStartMS = now
 	}
 	elapsed := int(now - runner.commandStartMS)
-	result := uiScriptResult(command)
+	result := uiScriptResult(command, ui.hasPasswordFocus(ctx))
 	automation := ctx.automation
 	pushed := false
 	pushOK := true
@@ -1114,9 +1150,21 @@ UIScriptRunner_step :: proc(
 		pushOK = uiScriptPushWheel(window, ui.Vec2{command.x, command.y}, command.count)
 		pushed = true
 	case .ScrollUntil:
+		point := ui.Vec2{command.x, command.y}
+		overShown := true
+		if len(command.over) > 0 {
+			rect: ui.Rect
+			rect, overShown = ui.Automation_findText(automation, command.over)
+			point = uiScriptWindowPoint(ctx, rect)
+		}
+		if overShown {
+			result.x, result.y = point.x, point.y
+		}
 		if ui.Automation_countText(automation, command.text) > 0 {
 			result.waitedMS = elapsed
 			uiScriptAdvance(runner, result)
+		} else if !overShown {
+			uiScriptFail(runner, result, "no drawn text equals OVER in the current frame")
 		} else if elapsed >= command.timeoutMS {
 			uiScriptFail(
 				runner,
@@ -1126,7 +1174,7 @@ UIScriptRunner_step :: proc(
 					command.timeoutMS,
 				),
 			)
-		} else if !uiScriptPushWheel(window, ui.Vec2{command.x, command.y}, command.count) {
+		} else if !uiScriptPushWheel(window, point, command.count) {
 			uiScriptFail(runner, result, "SDL could not queue the input event")
 		} else {
 			// The same command runs again once the turn is drawn and settled.
@@ -1181,6 +1229,15 @@ UIScriptRunner_step :: proc(
 			return
 		}
 		uiScriptAdvance(runner, result)
+	case .HoldKeys:
+		if runner.state == nil {
+			uiScriptFail(runner, result, "the window has no state")
+			return
+		}
+		State_holdUserKeys(runner.state, command.text == "on")
+		uiScriptAdvance(runner, result)
+		runner.settleUntilFrame = ctx.frame + UI_SCRIPT_SETTLE_FRAMES
+		ui.requestFrame(ctx)
 	case .WaitID:
 		id := ui.idOf(command.text, ..command.ids[:command.idCount])
 		if _, found := ui.Automation_findWidget(automation, id); found {
@@ -1251,7 +1308,8 @@ uiScriptMain :: proc(args: []string) -> int {
 		return UI_SCRIPT_EXIT_USAGE
 	}
 	commands, errLine, parseErr := uiScriptParse(string(source))
-	delete(source)
+	// The script's typed text may hold a passphrase.
+	common.wipeAndDeleteBytes(&source)
 	defer uiScriptDeleteCommands(&commands)
 
 	runner := UIScriptRunner {

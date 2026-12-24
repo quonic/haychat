@@ -119,6 +119,7 @@ testSignDirectMessage :: proc(state: ^State, serverID: int, message: ^common.Sto
 		},
 		message.content,
 		privateKey,
+		message.attachments[:],
 	)
 	assert(ok, "expected the test direct message to sign")
 	message.signature = signature
@@ -140,6 +141,7 @@ testSignDirectPreview :: proc(
 		recipientId     = recipientID,
 		content         = summary.lastContent,
 		clientMessageId = summary.lastClientMessageId,
+		attachments     = summary.lastAttachments,
 	}
 	testSignDirectMessage(state, serverID, &message)
 	summary.lastClientMessageId = message.clientMessageId

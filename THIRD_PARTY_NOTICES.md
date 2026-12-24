@@ -274,9 +274,12 @@ GCC Runtime Library Exception, which asks for no notice.
 
 ### Inter (both clients, embedded)
 
-- Licence: SIL Open Font License 1.1 (`licenses/InterVariable-OFL.txt`), for both
-  `InterVariable.ttf` and `Inter-Bold.ttf`
+- Licence: SIL Open Font License 1.1 (`licenses/InterVariable-OFL.txt`), for all three of
+  `InterVariable.ttf`, `Inter-Bold.ttf` and `Inter-Italic.ttf`
 - Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+- Source: the family's official release v4.1
+  (https://github.com/rsms/inter/releases/tag/v4.1), unchanged; the hashes are in
+  `docs/development.md` (Bundled Fonts)
 - Required: the copyright notice and the licence travel with the font.
 
 ### Twemoji-Mozilla (both clients, embedded)

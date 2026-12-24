@@ -352,7 +352,8 @@ output, then loop that to your headphones the same way. Unload the module afterw
 ## Windows Manual Checklist
 
 CI only type-checks the Windows client (`./check.sh`), so a person runs this list on Windows
-before a release that changes voice (design section 9). Use the release zip, or a build with
+before a release that changes voice (design section 9). Links, and the profile with its key
+backups, have lists of their own below. Use the release zip, or a build with
 the DLLs copied as the README says.
 
 1. **libopus:** `libopus-0.dll` sits next to `haychat-client.exe`, and its licence is in
@@ -428,9 +429,11 @@ in a browser and a server that has an invite code to give:
 3. **A link with a window open:** with HayChat running, open another invite link. No second
    window opens; the running one shows the confirmation within about a second, and
    `%APPDATA%\haychat\link-handoff` is gone afterwards.
-4. **Two windows:** start HayChat twice by hand, then open a link: the first window takes it.
-   Close the second window and open another link: the first still takes it. Close the first,
-   start a new one, open a link: the new window takes it.
+4. **Two windows:** start HayChat, then a second window on another profile (from a PowerShell
+   with `$env:APPDATA` set to an empty folder; the same profile only raises the first, step 7).
+   A link opened from the desktop goes to the first window. Close the second window and open
+   another link: the first still takes it. Close the first, start a new one, open a link: the
+   new window takes it.
 5. **A path with spaces:** move the folder to one whose name has a space, run the
    registration again, and repeat step 2.
 6. **Registration at startup (#169):** delete the key (`reg delete HKCU\Software\Classes\haychat
@@ -439,6 +442,39 @@ in a browser and a server that has an invite code to give:
    nothing is printed about links. Move the folder and start it from there: it prints the line
    again, with the new path. With `"register_url_handler": false` in `config.json`, delete the
    key and start it: the key stays gone.
+7. **A second start (#168, never run on a real Windows desktop yet):** with HayChat running
+   behind another window, double-click it again. The running window comes to the front with the
+   keyboard within about a second, no second window and no error box appear, and no `raise-…`
+   file stays in `%APPDATA%\haychat`. Do it again with the window minimized: it is restored.
+   If the window only flashes in the taskbar, Windows did not let it take the foreground: report
+   that. Then close it, run `.\haychat-client.exe --headless` in PowerShell and double-click
+   HayChat: after about three seconds the box says "HayChat is already running with this
+   profile".
+
+### The Profile and Key Backups on Windows
+
+How HayChat writes `config.json`, the key stores and key backups (#84) has only been type-checked
+for Windows. Run this on Windows before a release that changes `client/atomic_file.odin` or
+`client/key_backup*.odin`, with a server where somebody else is. Use a profile of its own, so that
+no step touches your account: in PowerShell in the client's folder,
+`mkdir C:\hctest; $env:APPDATA = 'C:\hctest'; .\haychat-client.exe`, and start HayChat from that
+PowerShell window every time. The profile is then `C:\hctest\haychat`.
+
+1. **A fresh profile:** choose a name, join the server, and right-click somebody → **Verify
+   encryption…** → **Mark as verified**. The profile holds `config.json` and `keys\` with one
+   `.json` file, and no `.tmp` file.
+2. **Saving over a file:** change a setting, close HayChat and start it again. The setting is kept,
+   it is the same account, and the person is still verified.
+3. **Export:** Settings → **Keys** → **Export…** into a folder, once more over the same file, and
+   to a USB stick if you have one. Each place holds the `.hckeys` file and no `.tmp` file.
+4. **Import over the account:** restore the backup through its confirmation. HayChat connects again
+   as the same account, the person is still verified, and the profile holds no `keys.import-…` or
+   `keys.old-…` directory.
+5. **Import into an empty profile:** close HayChat, rename `C:\hctest\haychat`, start HayChat and
+   use **Restore from a key backup…**. It is the same account with the same person verified, also
+   after another restart.
+6. **Own copies:** close HayChat, copy `keys` to `keys.old` in the profile, start HayChat and close
+   it. The copy is still there.
 
 Report anything that differs, with the Windows version and the device names.
 

@@ -273,7 +273,8 @@ ClientTransferWorker_start :: proc(
 }
 
 // Unbinds the worker, stops its thread and frees it with every queued event and transfer. A
-// download in progress leaves no part file behind.
+// download in progress leaves no part file behind, and an unfinished upload is cancelled on
+// the server while its session is still there.
 ClientTransferWorker_stop :: proc(worker: ^ClientTransferWorker) {
 	if worker == nil {
 		return
@@ -294,6 +295,18 @@ ClientTransferWorker_stop :: proc(worker: ^ClientTransferWorker) {
 		thread.destroy(worker.thread)
 	}
 	for transfer in worker.transfers {
+		// Only this worker could go on with an unfinished upload (D9), so the server need not
+		// keep it (#140). A session that is gone cannot be told; the server's sweep is left.
+		if transfer.direction == .Upload &&
+		   transfer.hasBlobId &&
+		   (transfer.failed || transfer.state != .Finished) {
+			_, _ = clientTransferSendControl(
+				worker,
+				transfer.serverID,
+				.ClientAttachmentCancel,
+				common.ClientAttachmentCancelPayload{blobId = transfer.blobId},
+			)
+		}
 		clientTransferClose(transfer, discardPart = true)
 		clientTransferFree(transfer)
 	}
@@ -410,7 +423,8 @@ ClientTransferWorker_downloadVerified :: proc(
 	)
 }
 
-// Stops an upload (which then cannot be resumed) or a download of the blob.
+// Stops an upload (which then cannot be resumed) or a download of the blob. An upload that had
+// failed already is given up without another event.
 ClientTransferWorker_cancel :: proc(
 	worker: ^ClientTransferWorker,
 	serverID: int,
@@ -753,7 +767,8 @@ clientTransferFail :: proc(
 	transfer.failed = true
 	clientTransferClose(transfer, discardPart = true)
 	clientTransferEmit(worker, transfer, .Error, message)
-	if transfer.direction == .Download {
+	// Only an upload the server named a blob for can be resumed; nothing else needs its key.
+	if transfer.direction == .Download || !transfer.hasBlobId {
 		clientTransferWipeCrypto(transfer)
 	}
 }
@@ -1106,6 +1121,15 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 				clientTransferWipeCrypto(transfer)
 			}
 		}
+		if stopped := clientTransferFind(
+			worker,
+			command.serverID,
+			command.blobId,
+			.Upload,
+			false,
+		); stopped != nil && stopped.failed {
+			clientTransferForgetUpload(stopped)
+		}
 	case .Abandon:
 		for transfer in worker.transfers {
 			if transfer.serverID == command.serverID &&
@@ -1119,15 +1143,35 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 	}
 }
 
+// An upload that had failed already ends for good (#140): its chip is gone, or a new upload of
+// the file replaces it. There is no event, since it reported its end.
+@(private = "file")
+clientTransferForgetUpload :: proc(transfer: ^ClientTransfer) {
+	transfer.hasBlobId = false
+	clientTransferDropUnacked(transfer)
+	clientTransferWipeCrypto(transfer)
+}
+
 // Cancel by local transfer ID: the server is told when it named the blob already; an upload
 // still waiting for its Ready is marked so that Ready is answered with a cancel, and so is a
-// download's begin (clientTransferUnansweredDownload).
+// download's begin (clientTransferUnansweredDownload). An upload may have failed before its
+// caller heard of it; the server is told then too.
 @(private = "file")
 clientTransferCancelByID :: proc(worker: ^ClientTransferWorker, serverID, transferID: int) {
 	for transfer in worker.transfers {
-		if transfer.serverID != serverID ||
-		   transfer.id != transferID ||
-		   transfer.state == .Finished {
+		if transfer.serverID != serverID || transfer.id != transferID {
+			continue
+		}
+		if transfer.state == .Finished {
+			if transfer.direction == .Upload && transfer.failed && transfer.hasBlobId {
+				_, _ = clientTransferSendControl(
+					worker,
+					serverID,
+					.ClientAttachmentCancel,
+					common.ClientAttachmentCancelPayload{blobId = transfer.blobId},
+				)
+				clientTransferForgetUpload(transfer)
+			}
 			continue
 		}
 		if transfer.hasBlobId && !transfer.unanswered {

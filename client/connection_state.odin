@@ -411,6 +411,8 @@ State_accountUpdated :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 		State_noteRoomManagementGained(state, event.serverID)
 	}
 	State_registrationAccountUpdated(state, event.serverID, hadApprove, hadInvites)
+	// An admin's rights in every room went with the role.
+	State_composerRoomsChanged(state, event.serverID)
 }
 
 // "Retry now": connect immediately instead of waiting for the backoff (or after a failure
@@ -569,7 +571,7 @@ describeConnectFailure :: proc(
 			"Too many people are signing up on this server right now; HayChat tries again.",
 			allocator,
 		)
-	case .None, .Unreachable, .Other:
+	case .None, .Unreachable, .Other, .AccountCheckFailed:
 	}
 	if len(detail) == 0 {
 		return strings.clone("unknown error", allocator)
@@ -727,7 +729,8 @@ buildConnectionBanner :: proc(
 		     .ProtocolMismatch,
 		     .InvalidName,
 		     .InvalidIdentity,
-		     .RegistrationBusy:
+		     .RegistrationBusy,
+		     .AccountCheckFailed:
 			banner.text = fmt.aprintf(
 				"Could not connect to %s: %s",
 				serverName,

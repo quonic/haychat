@@ -47,6 +47,16 @@ configTestRemovePathIfExists :: proc(path: string) {
 	assert(removeErr == nil, "expected test path removal to succeed")
 }
 
+// No write left its temporary file (atomic_file.odin) next to path.
+configTestExpectNoTemporaryFile :: proc(path: string) {
+	entries, err := os.read_all_directory_by_path(filepath.dir(path), context.temp_allocator)
+	assert(err == nil, "expected to list the file's directory")
+	for entry in entries {
+		left := strings.has_suffix(entry.name, TEMPORARY_FILE_SUFFIX)
+		assert(!left, fmt.tprintf("%s was left", entry.name))
+	}
+}
+
 configTestCaptureEnv :: proc() -> ConfigTestEnvSnapshot {
 	return ConfigTestEnvSnapshot {
 		home = os.get_env("HOME", context.temp_allocator),
@@ -940,7 +950,7 @@ testEncryptionKeyIsGeneratedOnceAndReplacedWhenInvalid :: proc(t: ^testing.T) {
 		info.mode & os.perm(0o077) == {},
 		fmt.tprintf("expected config.json to be 0600, got %v", info.mode),
 	)
-	assert(!os.exists(fmt.tprintf("%s.tmp", path)), "expected no temporary file left")
+	configTestExpectNoTemporaryFile(path)
 
 	// Protocol 39 (#246): the bundle is version 2, with the ML-KEM key of the saved seed,
 	// expanded once into memory.

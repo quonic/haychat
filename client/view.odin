@@ -26,7 +26,7 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	// Under the context menu: the Remove attachment confirmation (F4).
 	defer viewAttachmentRemoveDialog(state, ctx)
 	// #76 M3: the Delete message… confirmation, and under it a message's edit history, which
-	// takes a press inside it before the widgets under it see one.
+	// takes its keys before the focused widget sees them.
 	defer viewMessageDeleteDialog(state, ctx)
 	defer viewEditHistoryPopover(state, ctx)
 	viewEditHistoryBeginFrame(state, ctx)
@@ -52,6 +52,7 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	// The window's video surfaces start their frame; streams not drawn for a while lose their
 	// textures (video_surface.odin).
 	VideoTextureCache_beginFrame(State_videoMainCache(state), ctx.frame, ctx.nowMS)
+	State_settleAttachmentSaves(state, ctx.nowMS)
 	// V11: video pauses while the main pane shows anything but the voice room.
 	viewSetVideoViewing(state)
 	// Meters and speaking indicators change without any event. The frame loop polls them
@@ -417,12 +418,18 @@ selectedRoom :: proc(state: ^State) -> (common.RoomSummary, bool) {
 }
 
 SECTION_GAP :: 12
+// Above the name and below the preview of a conversation row.
+PREVIEW_ROW_PADDING :: 5
 
 @(private = "file")
 sidebarRowHeight :: proc(ctx: ^ui.Context, row: SidebarRow, index: int) -> f32 {
 	height := ui.dp(ctx, ROW_HEIGHT)
 	if row.kind == .SectionHeader && index > 0 {
 		height += ui.dp(ctx, SECTION_GAP)
+	}
+	if row.kind == .Conversation && len(row.preview) > 0 {
+		// The name and, under it, the newest message (#157).
+		height = ui.lineHeight(ctx) * 2 + ui.dp(ctx, PREVIEW_ROW_PADDING * 2)
 	}
 	return height
 }
@@ -466,8 +473,8 @@ viewSidebar :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Connec
 	y := list.y - offset
 	for row, index in rows {
 		height := sidebarRowHeight(ctx, row, index)
-		rowH := ui.dp(ctx, ROW_HEIGHT)
 		// A section header's extra gap sits above it.
+		rowH := row.kind == .SectionHeader ? ui.dp(ctx, ROW_HEIGHT) : height
 		rowRect := ui.Rect{list.x, y + height - rowH, list.w, rowH}
 		y += height + spacing
 		if rowRect.y + rowRect.h < list.y || rowRect.y > list.y + list.h {
@@ -563,8 +570,17 @@ viewSidebarRow :: proc(ctx: ^ui.Context, serverID: int, row: SidebarRow, rect: u
 		// The label is drawn below so the dot and the unread badge can sit beside it.
 		clicked := ui.button(ctx, id, rect, "", {selected = row.selected})
 		content := ui.shrinkXY(rect, inset, 0)
-
 		dotSize := ui.dp(ctx, 8)
+		if len(row.preview) > 0 {
+			// The dot, the badge and the key indicator stay on the name's line; the preview
+			// starts under the name and may use the whole width below them.
+			content = ui.shrinkXY(content, 0, ui.dp(ctx, PREVIEW_ROW_PADDING))
+			line := ui.cutBottom(&content, ui.lineHeight(ctx))
+			_ = ui.cutLeft(&line, dotSize + ui.dp(ctx, 8))
+			font: ui.FontID = row.previewTombstone ? .Italic : .Regular
+			ui.labelFitted(ctx, line, row.preview, ctx.theme.fgMuted, font)
+		}
+
 		dot := ui.Rect{content.x, content.y + (content.h - dotSize) / 2, dotSize, dotSize}
 		dotColor := row.isOnline ? ctx.theme.success : ctx.theme.border
 		ui.fillRoundedRect(ctx, dot, dotSize / 2, dotColor)
@@ -728,6 +744,7 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 
 	serverID := state.selected_server_id
 	roomID := state.selected_channel_id
+	viewEditHistoryKeys(state, ctx, view.lines, serverID, .Room, roomID)
 	// #208: while this client is in the room's voice and anyone shares video, the call area
 	// takes the top of the pane (all of it in a voice-only room).
 	if hasRoom && videoCallAreaVisible(state, serverID, roomID) {
@@ -739,6 +756,7 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 			if len(view.status) > 0 {
 				viewComposerStatusOnly(ctx, &area, view.status)
 			}
+			viewHeldChips(state, ctx, &area, serverID, roomID, 0)
 			viewCallArea(state, ctx, cache, area, serverID, roomID)
 			viewRoomChatRunHeaderActions(
 				state,
@@ -761,6 +779,7 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 			State_cancelMessageEdit(state)
 		}
 		viewComposerNote(ctx, &area, view.voiceOnlyNote, view.status)
+		viewHeldChips(state, ctx, &area, serverID, roomID, 0)
 	} else if viewMessageEditComposer(state, ctx, &area, serverID, .Room, roomID) {
 		// #76 M3: an inline edit takes the composer's place; files stay out of it (D9) and
 		// the draft waits, untouched, until the edit is saved or cancelled.
@@ -823,16 +842,19 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 	} else if view.isLoadingHistory {
 		emptyText = "Loading messages…"
 	}
+	historyMarker, revealMarker := viewEditHistoryMarker(state, serverID, .Room, roomID)
 	transcript := ui.transcript(
 		ctx,
 		ui.idOf("room-transcript", serverID, roomID),
 		area,
 		transcriptUnits(ctx, view.lines, serverID, .Room, roomID),
 		emptyText,
+		historyMarker,
+		revealMarker,
 	)
 	viewTranscriptContextMenu(state, ctx, transcript, serverID, .Room, roomID)
 	viewTranscriptCardAction(state, ctx, transcript, view.lines, serverID, .Room, roomID)
-	viewTranscriptEditMarker(state, ctx, transcript, serverID, .Room, roomID)
+	viewTranscriptEditMarker(state, ctx, transcript, area, serverID, .Room, roomID)
 
 	// Last, so the form replaces the room only from the next frame on.
 	viewRoomChatRunHeaderActions(
