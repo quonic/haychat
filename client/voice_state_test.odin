@@ -2346,10 +2346,8 @@ testVoiceWaitsForDevicesToSettle :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(947)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	devices := testVoiceDevices(t)
 	devices.settling = TEST_VOICE_SETTLING
@@ -2519,10 +2517,8 @@ testVoiceReopensAReplacedDevice :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(950)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	devices := testVoiceDevices(t)
 	for settling in ([]time.Duration{0, TEST_VOICE_SETTLING}) {
@@ -2564,10 +2560,8 @@ testVoiceFollowsTheDefaultByName :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(948)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	devices := testVoiceDevices(t)
 	devices.settling = TEST_VOICE_SETTLING
