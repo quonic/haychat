@@ -229,6 +229,13 @@ scrollEnd :: proc(ctx: ^Context, id: ID, r: Rect) {
 	}
 }
 
+// Shows a scroll area from its start. Called before its scrollBegin, already in this frame.
+scrollToTop :: proc(ctx: ^Context, id: ID) {
+	scroll := scrollState(ctx, id)
+	scroll.offset = 0
+	scroll.pendingDelta = 0
+}
+
 // Moves a scroll area by delta pixels on the next frame.
 scrollBy :: proc(ctx: ^Context, id: ID, delta: f32) {
 	scroll := scrollState(ctx, id)

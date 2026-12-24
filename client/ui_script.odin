@@ -9,6 +9,7 @@ package client
 // command on stdout, like the headless harness (headless.odin). See docs/testing-harness.md.
 
 import "../common"
+import "core:crypto"
 import "core:encoding/json"
 import "core:fmt"
 import "core:io"
@@ -225,8 +226,8 @@ UIScriptCommand :: struct {
 }
 
 uiScriptDeleteCommands :: proc(commands: ^[dynamic]UIScriptCommand) {
-	for command in commands {
-		delete(command.text)
+	for &command in commands {
+		common.wipeAndDeleteString(&command.text)
 	}
 	delete(commands^)
 	commands^ = nil
@@ -744,8 +745,7 @@ UIScriptRunner :: struct {
 }
 
 UIScriptRunner_deinit :: proc(runner: ^UIScriptRunner) {
-	delete(runner.pendingText)
-	runner.pendingText = nil
+	uiScriptForgetPendingText(runner)
 	delete(runner.pendingDrop)
 	runner.pendingDrop = nil
 }
@@ -766,8 +766,22 @@ uiScriptWriteJSON :: proc(runner: ^UIScriptRunner, value: any) {
 	_, _ = io.write(runner.out, line)
 }
 
+// Typed text may be a passphrase (#84), so it is wiped like one.
 @(private = "file")
-uiScriptResult :: proc(command: ^UIScriptCommand) -> UIScriptResultJSON {
+uiScriptForgetPendingText :: proc(runner: ^UIScriptRunner) {
+	if runner.pendingText != nil {
+		text := transmute([]u8)string(runner.pendingText)
+		crypto.zero_explicit(raw_data(text), len(text))
+	}
+	delete(runner.pendingText)
+	runner.pendingText = nil
+}
+
+// What a result says instead of the text a type command typed into a password input.
+UI_SCRIPT_HIDDEN_TEXT :: "(hidden)"
+
+// hideTyped leaves out what a type command types: it goes, or may go, into a password input.
+uiScriptResult :: proc(command: ^UIScriptCommand, hideTyped: bool) -> UIScriptResultJSON {
 	result := UIScriptResultJSON {
 		ok   = true,
 		cmd  = UI_SCRIPT_COMMAND_NAMES[command.kind],
@@ -780,10 +794,11 @@ uiScriptResult :: proc(command: ^UIScriptCommand) -> UIScriptResultJSON {
 	     .AssertText,
 	     .Click,
 	     .RightClick,
-	     .Type,
 	     .ScrollUntil,
 	     .Hover:
 		result.text = command.text
+	case .Type:
+		result.text = hideTyped ? UI_SCRIPT_HIDDEN_TEXT : command.text
 	case .ClickID, .RightClickID, .HoverID, .WaitID:
 		result.name = command.text
 	case .VideoSource, .HoldKeys:
@@ -842,7 +857,8 @@ UIScriptRunner_stop :: proc(runner: ^UIScriptRunner, message: string) {
 		return
 	}
 	if runner.index < len(runner.commands) {
-		uiScriptFail(runner, uiScriptResult(&runner.commands[runner.index]), message)
+		// The command did not run, so what it would have typed into is unknown.
+		uiScriptFail(runner, uiScriptResult(&runner.commands[runner.index], true), message)
 	} else {
 		uiScriptFinish(runner)
 	}
@@ -952,7 +968,7 @@ uiScriptPushKey :: proc(window: ^SDL.Window, key: UIScriptKey) -> bool {
 
 @(private = "file")
 uiScriptPushText :: proc(runner: ^UIScriptRunner, window: ^SDL.Window, text: string) -> bool {
-	delete(runner.pendingText)
+	uiScriptForgetPendingText(runner)
 	runner.pendingText = strings.clone_to_cstring(text)
 	event: SDL.Event
 	event.text = SDL.TextInputEvent {
@@ -1001,10 +1017,7 @@ UIScriptRunner_step :: proc(
 		ui.requestFrame(ctx)
 		return
 	}
-	if runner.pendingText != nil {
-		delete(runner.pendingText)
-		runner.pendingText = nil
-	}
+	uiScriptForgetPendingText(runner)
 	if runner.pendingDrop != nil {
 		delete(runner.pendingDrop)
 		runner.pendingDrop = nil
@@ -1021,7 +1034,7 @@ UIScriptRunner_step :: proc(
 		runner.commandStartMS = now
 	}
 	elapsed := int(now - runner.commandStartMS)
-	result := uiScriptResult(command)
+	result := uiScriptResult(command, ui.hasPasswordFocus(ctx))
 	automation := ctx.automation
 	pushed := false
 	pushOK := true
@@ -1272,7 +1285,8 @@ uiScriptMain :: proc(args: []string) -> int {
 		return UI_SCRIPT_EXIT_USAGE
 	}
 	commands, errLine, parseErr := uiScriptParse(string(source))
-	delete(source)
+	// The script's typed text may hold a passphrase.
+	common.wipeAndDeleteBytes(&source)
 	defer uiScriptDeleteCommands(&commands)
 
 	runner := UIScriptRunner {

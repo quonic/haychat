@@ -430,7 +430,7 @@ testKeyStoreFileIsWrittenAtomicallyAndNeverOverwrittenWhenUnreadable :: proc(t: 
 	info, statErr := os.stat(store.path, context.temp_allocator)
 	assert(statErr == nil, "expected the key store file")
 	assert(info.mode & os.perm(0o077) == {}, fmt.tprintf("expected 0600, got %v", info.mode))
-	assert(!os.exists(fmt.tprintf("%s.tmp", store.path)), "expected no temporary file left")
+	configTestExpectNoTemporaryFile(store.path)
 
 	loaded := keyStoreLoad(keyStorePath(dir, fingerprint), serverKey)
 	defer KeyStore_deinit(&loaded)

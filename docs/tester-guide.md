@@ -129,7 +129,9 @@ in its config file:
 
 That key is what proves to the server that you are you. Do not share the file. If you delete
 it, the client makes a new key, and the server will no longer let you use your old name: pick
-a new one, or ask the maintainer to free the old one.
+a new one, or ask the maintainer to free the old one. Settings → **Keys** saves the key in a
+file sealed with a passphrase, and restores it here or on another computer (see
+[Backing up your keys](user-guide.md#backing-up-your-keys)).
 
 ### Invite Codes
 
@@ -385,8 +387,8 @@ include:
 5. **The time it happened**, with your time zone, so the maintainer can find it in the
    server's log.
 
-Never attach your `config.json`: it holds your private identity key. The log does not contain
-it.
+Never attach your `config.json` or a key backup (`.hckeys`): they hold your private identity
+key. The log does not contain it.
 
 If you found a way to read, change or forge something you should not be able to, do not open a
 public issue: report it as [SECURITY.md](../SECURITY.md) says, by email or privately on GitHub.

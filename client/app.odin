@@ -326,6 +326,11 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_pollFileDialogs(&state) {
 			redraw = true
 		}
+		// Key backups (#84): a finished key derivation, and wiping what Settings → Keys held
+		// once it has left the screen.
+		if State_pollKeyBackup(&state) {
+			redraw = true
+		}
 		// A link another process passed on shows its confirmation.
 		if State_pollLinkHandoff(&state) {
 			redraw = true

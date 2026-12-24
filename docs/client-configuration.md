@@ -11,10 +11,11 @@ rarely needed. How to use those screens is in the [user guide](user-guide.md).
 - **Windows:** `%APPDATA%\haychat\config.json`.
 
 The file holds the client's private identity and encryption keys and is written with mode `0600`,
-atomically (to `config.json.tmp`, then renamed over the old file). Never share it or attach it to
-a bug report. It is the only copy of those keys: a profile that loses it is a new account on
-every server, and its end-to-end encrypted messages cannot be read again (see
-[Encryption keys](user-guide.md#encryption-keys)).
+atomically: to a new file `haychat-<random>.tmp` next to it, which is then renamed over the old
+one. (A `.tmp` file that a crash left is deleted at the next start.) Never share it or attach it to
+a bug report. Without a [key backup](#key-backups) it is the only copy of those keys: a profile
+that loses it is a new account on every server, and its end-to-end encrypted messages cannot be
+read again (see [Backing up your keys](user-guide.md#backing-up-your-keys)).
 
 Older Linux clients wrote to a malformed path, `$HOME$XDG_CONFIG_HOME/haychat/config.json`
 (`$HOME$HOME/.config/haychat/config.json` with the default). Startup moves a config found there
@@ -35,7 +36,8 @@ to the right place.
 | `encryption_private_key`, `encryption_public_key` | This profile's X25519 encryption key pair in hex (64 characters each), generated on first start. The private half is a secret like `private_key` and is never printed. One key for every server |
 | `encryption_key_signature`, `encryption_key_created_at` | The identity key's Ed25519 signature (hex, 128 characters) over the encryption key bundle, and the bundle's creation time in Unix seconds. The client publishes the bundle to every server it signs in to. At start, a missing key, one that does not parse, a public key that is not the private key's, or a signature that does not verify against `public_key` (for example after the identity key was replaced) is replaced with a new key; other users then see "<name> set up encryption again". Since protocol 39 the signature covers a version 2 bundle (both keys and the ML-KEM-768 key, see `encryption_kem_seed`): a profile with a version 1 signature keeps its X25519 key and is signed again with a newer `encryption_key_created_at`, which other users accept with no notice |
 | `encryption_kem_seed` | This profile's ML-KEM-768 key (protocol 39, post-quantum plan Q2): the 64-byte FIPS 203 seed `d ‖ z` in hex (128 characters), generated once at start when missing or malformed, from which the client derives the key pair at every start. A secret like `encryption_private_key`, never printed; the derived private key is kept in memory only and wiped on exit, and the public key goes in the bundle. One key for every server. A new seed under the same X25519 key means a new bundle that others accept with "<name> set up encryption again" |
-| `device_id` | This profile's voice device ID: 32 lowercase hex characters, random, generated on first start and sent with every voice join. The server compares it only when the client re-joins voice by itself after a reconnect, to tell this device's stale voice session (replaced) from another device's (left alone). Not a secret, but not logged either. A missing or malformed value is replaced with a new one at start, so deleting the key resets it. A profile directory copied to another machine keeps the same ID, and the two then count as one device for re-joins: delete `device_id` in the copy |
+| `device_id` | This profile's voice device ID: 32 lowercase hex characters, random, generated on first start and sent with every voice join. The server compares it only when the client re-joins voice by itself after a reconnect, to tell this device's stale voice session (replaced) from another device's (left alone). Not a secret, but not logged either. A missing or malformed value is replaced with a new one at start, so deleting the key resets it. A profile directory copied to another machine keeps the same ID, and the two then count as one device for re-joins: delete `device_id` in the copy. Restoring a [key backup](#key-backups) always makes a new one |
+| `restored_key_stores` | Written only by restoring a [key backup](#key-backups), together with the restored keys: the name of the directory (`keys.import-<random>`) that holds the restored key stores until it has become `keys`. Not a setting. The next save after that leaves it out; do not add, change or delete it by hand |
 | `voice_input_device` | Microphone, by SDL device name. Default `""`: the system default. A name that is not connected falls back to the system default |
 | `voice_output_device` | Speakers or headphones, by SDL device name. Default `""`: the system default |
 | `voice_mode` | `"voice_activity"` (default: send while louder than the threshold) or `"push_to_talk"` (send while the push-to-talk key is held) |
@@ -116,6 +118,53 @@ handler while running a development build.
 - **Windows:** writes `HKEY_CURRENT_USER\Software\Classes\haychat` (no administrator rights
   needed): the default value `URL:HayChat Protocol`, an empty `URL Protocol` value, and
   `shell\open\command` = `"EXECUTABLE" "%1"`.
+
+## Key Backups
+
+Settings → Keys writes a key backup (#84) and restores one; what it is for and how to use it is
+in the [user guide](user-guide.md#backing-up-your-keys). It has no setting: the file's path is
+asked for each time, and the passphrase is never stored.
+
+- **The file** (`*.hckeys`) holds the identity key, both encryption keys (X25519 and the ML-KEM
+  seed), the global and per-server display names, the server list with each pinned server key,
+  and every [key store](#key-store) without its `room_chains`, which the client fetches from the
+  server again. It is sealed with XChaCha20-Poly1305 under a key that argon2id derives from the
+  passphrase (64 MiB, 3 passes, parallelism 1: RFC 9106's second recommended option; the header
+  says what a file used). The layout is documented at the top of `client/key_backup.odin`. It is
+  written with mode `0600` through a new temporary file and a rename, so a link planted at either
+  name is replaced, never followed. The profile directory itself is refused: a backup there would
+  be lost with the profile. An export that is killed half-way leaves its temporary file,
+  `haychat-<32 hex characters>.tmp`, in the folder; the next export into that folder that succeeds
+  deletes it once it is a day old (a younger one may be another client's).
+- **What is checked.** Display names, hosts and ports must be ones Settings would accept, both when
+  a backup is written and when it is opened. An export says which one it is and of which server; a
+  file with any other is refused as damaged. The
+  confirmation shows every server address in the backup before anything is applied or connected,
+  and spells out any byte of a host that is not plain ASCII (`\xNN`).
+- **What an import changes.** `private_key`, `public_key`, the `encryption_*` keys,
+  `display_name` (when the backup has one), `servers[]` and the whole key store directory are
+  replaced. The bundle in `encryption_key_signature` is signed again with a newer
+  `encryption_key_created_at`, so no contact takes it for an old key served again. `device_id` is
+  new. The voice, video and link handler keys of this computer stay, and so do
+  `servers[].user_voice[]` and `servers[].video_screen_restore_token` of a server that both
+  profiles pin to the same key.
+- **What a failure leaves.** Until `config.json` is renamed into place the profile is the old
+  one, afterwards it is the restored one; there is nothing between. The restored key stores are
+  written first, to `keys.import-<random>` next to `keys`, and the new `config.json` names that
+  directory in `restored_key_stores`. With it in place, `keys` becomes `keys.old-<random>` (the
+  same 32 characters), the staging directory becomes `keys`, and `keys.old-<random>` is deleted
+  once that is on the disk. A client that starts and finds
+  `restored_key_stores` finishes that. While the directories cannot be renamed (on Windows a
+  virus scanner may hold a file open), the client uses the staging directory. On Linux the
+  directory itself is synced between these steps, so a power cut keeps their order too.
+- **What is cleaned up.** Only what an import made: directories named exactly `keys.import-` or
+  `keys.old-` and 32 lowercase hex characters. The first belong to an import that never took
+  effect, unless `config.json` names them; the second hold the replaced account's key stores, and
+  stay as long as there is no `keys`. The import itself or the next start deletes them, but only
+  while it holds the [profile lock](#one-client-per-profile): without the lock they may be another
+  client's import going on right now. On a file system without locks they therefore stay, and can
+  be deleted by hand while no client runs. A copy of your own under any other name, such as
+  `keys.old` or `keys.import-from-laptop`, is never touched.
 
 ## One Client per Profile
 
