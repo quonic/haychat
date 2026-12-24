@@ -325,8 +325,9 @@ testTextPagesFitTheFrameLimit :: proc(t: ^testing.T) {
 		}
 		log.infof("page %d: mean error %.1f, then %.1f", page, firstError, lastError)
 		if page == 0 {
+			// About half in the end; without sharpening it stays within a tenth.
 			assert(
-				lastError < firstError / 2,
+				lastError < firstError * 0.7,
 				fmt.tprintf(
 					"expected a sharper page: error %.1f, then %.1f",
 					firstError,
