@@ -204,7 +204,7 @@ collection. No other GUI library is needed.
   a window ([testing-harness.md](testing-harness.md#picture-check)). `./check.sh` builds the
   decoder and two test versions of it, points `HAYCHAT_PICTURE_TEST_DECODERS` at their folder and
   sets `HAYCHAT_REQUIRE_PICTURE_TESTS=1`; set it to `0` to let those tests skip. It also decodes
-  four times 100,000 changed pictures with AddressSanitizer (`dev/tools/picture-fuzz`, which needs
+  five times 100,000 changed pictures with AddressSanitizer (`dev/tools/picture-fuzz`, which needs
   `compiler-rt`, in the dev image). **After changing the Odin pin or a decoder**, run
   `./dev.sh shell dev/picture-fuzz.sh 3600` as well, which looks for new ones. Nothing in
   `./check.sh` runs the Windows decoder. It checks that the decoder and its tests for Windows
