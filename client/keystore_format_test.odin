@@ -142,7 +142,8 @@ collectKeys :: proc(type: typeid, prefix: string, keys: ^[dynamic]string) {
 			name = strings.split(tag, ",", context.temp_allocator)[0]
 		}
 		name = fmt.tprintf("%s%s", prefix, name)
-		list, isList := reflect.type_info_base(field.type).variant.(reflect.Type_Info_Dynamic_Array)
+		base := reflect.type_info_base(field.type)
+		list, isList := base.variant.(^reflect.Type_Info_Dynamic_Array)
 		if isList && reflect.is_struct(list.elem) {
 			collectKeys(list.elem.id, fmt.tprintf("%s.", name), keys)
 		} else {

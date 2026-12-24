@@ -247,9 +247,10 @@ SidebarRow :: struct {
 	previewTombstone:   bool,
 }
 
-// Fallback label for an account the client has no nickname for.
+// What an account is called, also when the client has no nickname for it, or one that shows
+// nothing (#304).
 userLabel :: proc(nickname: string, userID: int, allocator := context.temp_allocator) -> string {
-	if len(nickname) > 0 {
+	if common.textShows(nickname) {
 		return nickname
 	}
 	return fmt.aprintf("User %d", userID, allocator = allocator)

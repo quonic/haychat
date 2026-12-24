@@ -641,7 +641,6 @@ testMainRouterRoleRequestsAreCheckedForShape :: proc(t: ^testing.T) {
 
 	saves := [?]common.ClientAdminSaveRolePayload {
 		{name = "x", permissions = {.ManageRooms}},
-		{name = " padded", permissions = {.ManageRooms}},
 		{name = "registrars", permissions = {.ManageRegistration}},
 		{name = "everything", permissions = common.SERVER_PERMISSIONS_ALL},
 		{roleId = 4, name = "most", permissions = {.ManageRooms, .ManageRegistration}},

@@ -147,6 +147,7 @@ MainRouterState_handleClientReportMessage :: proc(
 		)
 		return
 	}
+	common.normalizeReason(&req.reason)
 	request := common.DatabaseReportMessageRequest {
 		reporterId              = session.authenticatedUserID,
 		kind                    = req.kind,
@@ -240,6 +241,7 @@ MainRouterState_handleClientCloseMessageReport :: proc(
 		)
 		return
 	}
+	common.normalizeReason(&req.note)
 	MainRouterState_enqueueMessageReport(
 		pm,
 		state,

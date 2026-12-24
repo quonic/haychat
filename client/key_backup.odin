@@ -461,8 +461,8 @@ putString16 :: proc(data: ^[dynamic]u8, value: string) -> KeyBackupError {
 	return .None
 }
 
-// Whether contents' names and addresses are ones HayChat takes in its own settings
-// (validateDisplayName, validateServerAddress), without control characters. problem
+// Whether contents' names have a length that HayChat takes, its addresses are ones it takes in its
+// own settings (validateServerAddress), and neither has control characters. problem
 // (temp-allocated) says which is the first that is not, and of which server; what may be
 // anything is quoted and escaped in it. Both sides ask: what an import shows and connects to may
 // come from somebody else, and a backup no import would take must not be written in the first
@@ -502,8 +502,14 @@ keyBackupDisplayNameIsValid :: proc(name: string) -> bool {
 	if len(name) == 0 {
 		return true
 	}
-	clean, problem := validateDisplayName(name)
-	return len(problem) == 0 && clean == name && keyBackupTextIsPlain(name)
+	// Not validateDisplayName: a profile may have a name from before #304, which its server
+	// cleans at the next sign-in, and its backup must be written and read all the same.
+	return(
+		len(name) >= DISPLAY_NAME_MIN_BYTES &&
+		len(name) <= DISPLAY_NAME_MAX_BYTES &&
+		strings.trim_space(name) == name &&
+		keyBackupTextIsPlain(name) \
+	)
 }
 
 @(private = "file")

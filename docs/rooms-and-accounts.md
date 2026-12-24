@@ -27,15 +27,52 @@ account holds; banned accounts stay listed because history names them. A
 
 When the same key connects with a different display name and asks for it, the server renames that
 account in place: same user ID, same rooms, same direct messages. The rename succeeds only while no
-other account holds the new name; otherwise the login is refused and the client says the name is
-already in use. The old name is then free for anyone. Since protocol 50 a sign-in says whether it
-asks (`renameAccount`, [protocol.md](protocol.md#several-devices-per-account-protocol-50)), so that
-later several devices of one account cannot rename it back and forth; without it the account keeps
-its name and the client learns which one that is. The client asks only when you have changed the name
-in its settings since its last sign-in on that server, and it keeps asking until a sign-in went
-through. So a name that an admin gave without locking it stays until you change yours. A client that
-has not signed in on a server with its account before, such as one from before protocol 50 or a new
-profile with a restored key, does not ask either.
+other account holds the new name or one that looks the same; otherwise the login is refused and the
+client says the name is already in use. The old name is then free for anyone. Since protocol 50 a
+sign-in says whether it asks (`renameAccount`,
+[protocol.md](protocol.md#several-devices-per-account-protocol-50)), so that later several devices
+of one account cannot rename it back and forth; without it the account keeps its name and the client
+learns which one that is. The client asks only when you have changed the name in its settings since
+its last sign-in on that server, and it keeps asking until a sign-in went through. So a name that an
+admin gave without locking it stays until you change yours. A client that has not signed in on a
+server with its account before, such as one from before protocol 50 or a new profile with a restored
+key, does not ask either.
+
+A display name has at least 3 characters and at most 32 bytes, and reads as it is written (#304):
+
+- **No characters that do not show**, such as a zero-width space, and none that turn the text around
+  them, such as a right-to-left override. The same goes for spaces at an end or two in a row, and
+  for more than four accents on one letter, which would draw over the lines above and below. Some
+  characters show nothing themselves and change how the ones beside them are drawn. They stay where
+  they do that, and are refused everywhere else, as in `Al` and `ice` with a joiner between them:
+  the joiners between emoji and between letters of Arabic, Persian, Hindi and other scripts that are
+  written with them; the selectors of the text or emoji style after a character that has both, and
+  of a form after a Chinese, Japanese or Mongolian character; and what puts one letter under another
+  in Khmer or Burmese. A Persian half-space (a zero-width non-joiner) after a letter that does not
+  join the next one, as in برادر‌زاده, draws nothing and is refused: leave it out when you type the
+  name. The client refuses such a name where it is typed, and the server refuses it in an admin's
+  rename. At sign-in and sign-up the server takes those characters out instead, so nobody is locked
+  out by a name they had yesterday.
+- **Names that look the same** count as the same: the server compares names without what does not
+  show, without regard to case, and with characters that Unicode writes in several ways written in
+  one (its NFKC form, for example wide Latin letters). Nobody can sign up as `Alice` on a server
+  that has an `alice`. Accounts that already had such names keep them and sign in as before.
+  Letters of two scripts that only look alike are different ones to the server: a Cyrillic `а` in
+  place of a Latin `a` makes another name. Compare the account's
+  [safety number](user-guide.md#encryption-keys) when it matters who somebody is.
+- **Names from before this rule** are not changed in the database. Clients show them without the
+  characters in question. An account's name becomes the cleaned one when its client asks for a name,
+  so once you change yours, unless another account has that. A name from before in the client's own
+  settings stays there until you change it.
+
+Room names and role names follow the same rule about characters and spaces, and are refused when
+they break it; they are compared exactly. So two of them may still differ in case, in letters that
+only look alike, or in a character that could change the ones beside it and does not in the font
+at hand (a joiner between two emoji that make no picture together, or the emoji style of a
+character that has it anyway). Reasons, notes and descriptions (of a kick, ban, sign-up,
+decision, report or removed file, of an invite code, and of a room) are never refused for it. The
+server takes out what does not show, overrides and other changes of direction, and keeps line
+breaks, right-to-left text and its direction marks. Messages are kept and shown as they were sent.
 
 - Connected users learn the new name at once, through the same notice used for presence.
 - Messages a client has already loaded keep the name they were sent with until it fetches that
@@ -211,8 +248,8 @@ their holders may do, and to whom, is in [Rank](#rank).
   own role, and the server always keeps at least one admin.
 - **Rename:** an admin, or a holder of **Rename people**, can rename an account and lock its name.
   While it is locked, the account signs in under that name whatever display name its client asks
-  for, so the next connection does not undo the rename. The name can be unlocked again, after
-  which the client's display name wins on its next sign-in.
+  for, so the next connection does not undo the rename. The name can be unlocked again. The account
+  then keeps it until its user changes their display name.
 - **Kick:** ends every session of an account. Its client tells the user, with the reason, and does
   not reconnect by itself until the user presses **Retry now**. Admins cannot kick themselves or
   another admin (revoke the role first).
@@ -294,8 +331,8 @@ The permissions are fixed in code; there are no custom ones.
 - Making and removing admins, restricting accounts, the registration mode, removing single files,
   storage, the video settings, member logs and the moderation log stay with admins; no permission
   gives them.
-- A server keeps at most 32 roles. Role names are 3 to 32 characters and unique (`admin`
-  included).
+- A server keeps at most 32 roles. Role names are 3 to 32 characters, without hidden ones
+  (see [Display Names](#display-names)), and unique (`admin` included).
 - The server checks every permission in the same statement as the change, so a role changed in
   between cannot slip through. Clients only use the permissions to decide which controls to
   show.

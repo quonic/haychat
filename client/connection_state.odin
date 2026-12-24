@@ -529,12 +529,17 @@ describeConnectFailure :: proc(
 	detail, nickname, fingerprint: string,
 	allocator := context.temp_allocator,
 ) -> string {
+	kind := kind
+	if kind == .NameUnavailable && !common.nicknameIsValid(common.nameCleaned(nickname)) {
+		// Nobody has it: the server has no other answer for a name that nobody can have (#304).
+		kind = .InvalidName
+	}
 	switch kind {
 	case .NameUnavailable:
 		return fmt.aprintf(
-			"The name %s is already in use on this server (or bound to another device's " +
-			"key). Choose another name in Settings, or one for this server only in its " +
-			"Server settings.",
+			"The name %s is already in use on this server (or looks like one that is, or is " +
+			"bound to another device's key). Choose another name in Settings, or one for this " +
+			"server only in its Server settings.",
 			nickname,
 			allocator = allocator,
 		)
@@ -555,8 +560,8 @@ describeConnectFailure :: proc(
 		)
 	case .InvalidName:
 		return strings.clone(
-			"Display names must be 3 to 32 bytes long (accented letters and emoji count as " +
-			"2 to 4). Choose another name in Settings.",
+			"Display names must have at least 3 characters and at most 32 bytes (accented " +
+			"letters and emoji count as 2 to 4). Choose another name in Settings.",
 			allocator,
 		)
 	case .InvalidIdentity:

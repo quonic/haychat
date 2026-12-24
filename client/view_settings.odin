@@ -201,8 +201,8 @@ viewGeneralSettings :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect, f
 	settingsWrapped(
 		ctx,
 		column,
-		"3 to 32 bytes (accented letters and emoji count as 2 to 4). A server reserves a " +
-		"name for the first device that uses it.",
+		"At least 3 characters, at most 32 bytes (accented letters and emoji count as 2 to 4). " +
+		"A server reserves a name for the first device that uses it.",
 		ctx.theme.fgMuted,
 	)
 	_ = ui.cutTop(column, sectionGap)

@@ -368,7 +368,7 @@ State_openRoleEditor :: proc(state: ^State, serverID, roleID: int) -> bool {
 	editor.open = true
 	editor.roleID = roleID
 	clear(&editor.name)
-	append(&editor.name, role.name)
+	append(&editor.name, common.nameCleaned(role.name))
 	editor.permissions = role.permissions
 	editor.builtin = role.builtin
 	editor.confirmDelete = false
