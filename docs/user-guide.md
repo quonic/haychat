@@ -38,7 +38,9 @@ conversations closes them again. They apply to that server only and are kept in 
 - **Profile:** a display name for this server only; empty uses the global one. Saving a new one
   renames your account on this server and reconnects only this server. When somebody who may
   rename people did so and locked the name, the section shows that name with "Set by this server"
-  instead of the field.
+  instead of the field. When the server has you under another name without a lock, for example
+  because an admin changed it, the section shows that name with a button that asks the server for
+  yours. It reconnects only this server.
 - **Server:** the label (headers and the rail tooltip) and short label (the rail button, up to 3
   characters; empty fields are filled in from the address), the host and port (a new address
   reconnects only this server and pins its key afresh), the pinned key's fingerprint with
@@ -508,6 +510,12 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
   against what the sender signed or sealed. A file of more than 4 MiB that you saved from an
   encrypted room or an encrypted direct message with an older version of HayChat may have extra
   zeros at its end: save it again.
+- **Opening a saved file.** HayChat never opens it for you. On Windows it is marked as a file from
+  the internet, as a browser marks a download. So Windows warns before it starts a program that it
+  does not know, and Office opens a document in Protected View. The mark does not say which server
+  or person the file came from. A drive that cannot keep it, such as a USB stick with FAT or exFAT
+  and some network drives, gets the file without it. On Linux a saved file cannot be started as a
+  program until you allow that yourself.
 - **When saving fails.** "This attachment was changed on the server" means the bytes the server
   sent are not the ones the sender sent; nothing is kept. "Attachment unavailable" means the
   server has no such file for you (it answered "Attachment not found"), also when the file is
@@ -607,12 +615,15 @@ the echo of what it plays when WebRTC audio processing is available (see
   not, and so is the one you chose in Settings → Voice. Any other microphone that you plug in
   then is taken muted: the bar says "Microphone found: Webcam C920. You are muted." until you
   press **Unmute**. If your own microphone comes back first, that note goes, but you stay muted
-  until you press **Unmute**. The same goes for another microphone after a reconnect. As long as
-  there is a microphone, **System default** follows your system to another one without muting you,
-  for example when you unplug a headset; if you want to be heard with one microphone only, choose
-  it by name in Settings → Voice: when it goes, any other is taken muted. HayChat tells microphones
-  apart by their names, so two with the same name count as the same one. Joining needs a
-  microphone.
+  until you press **Unmute**. The same goes for another microphone after a reconnect, and for one
+  that you plug in in place of the only one, however quickly. **System default** follows your
+  system to another microphone without muting you when that one was connected already, for example
+  the laptop's own when you unplug a headset, or when you plug it in beside the one you have. If
+  you want to be heard with one microphone only, choose it by name in Settings → Voice: when it
+  goes, any other is taken muted. On Windows HayChat does nothing else while you move or resize
+  its window: a microphone that you plug in meanwhile is not heard until you let go. HayChat tells
+  microphones apart by their names, so two with the same name count as the same one. Joining needs
+  a microphone.
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before
@@ -832,10 +843,15 @@ people you mean.
   The conversation shows a warning with **Verify** and **Trust the new key**, and encrypted
   messages to that person will be blocked until you choose. Verify first: ask them, and compare
   the new safety number. **Trust the new key** pins it without comparing.
-- **"<name> set up encryption again".** That person's client made a new encryption key, which
-  happens when its `config.json` lost the old one, or when they restored a key backup from
-  before their last encryption key. It is signed by the same identity key, so the client accepts
-  it, but it is no longer marked verified: compare the safety number again.
+- **A new encryption key is nothing you have to act on.** It happens when somebody's `config.json`
+  lost the old one, or when they restored a key backup from before their last encryption key. The
+  same identity key signed it, and that is the key whose safety number you compared. So the client
+  takes the new encryption key without a word, and the person stays marked as verified.
+- **"Waiting for <name>'s device list. Your messages wait until it is here."** HayChat is being
+  prepared for accounts with several computers, whose list their owner's key signs. If a server
+  mentions such a list but has not sent it, the client does not encrypt to that person until it has
+  the list, because it could say that a computer was removed. Your messages stay in the conversation
+  and go out by themselves. If the note stays, the server is keeping the list back: ask its admin.
 - **Losing `config.json`.** Your keys exist only in your `config.json` and in the backups you
   make. Without either you get a new identity, which every server treats as a new account, and
   you will not be able to read your encrypted messages again: not the ones you received, and not
@@ -912,16 +928,17 @@ you have no backup, nobody can give the account back, not even the server's admi
   on from there. As always, you see a message in its conversation when the server lists it.
 - **An old backup is safe to use.** Encrypted rooms catch up with the server from the point the
   backup knows. People you met since are pinned on first contact again. If your encryption key
-  changed after the backup (it does only when `config.json` lost it), your contacts see "<name>
-  set up encryption again" and messages sealed to the newer key do not open.
+  changed after the backup (it does only when `config.json` lost it), your contacts encrypt to the
+  restored key again without noticing, and messages sealed to the newer key do not open.
 - **Then stop using the old copy.** Do not go on using HayChat on the old computer with the same
   keys. Both would be you, but they do not know of each other: someone you verify on one, or
   whose new key you accept there, stays unknown to the other. (A restore gives this copy a device
   ID of its own, so servers tell the two apart in voice.) It is worse if your encryption key
-  changed after the backup was made: each copy then has a different one. When the old copy
-  connects, it hands out its own again, which is older than the one your contacts got from the
-  restored copy. Their HayChat takes that for an old key served again and will not send to you
-  until the restored copy connects the next time.
+  changed after the backup was made: each copy then has a different one, and your contacts encrypt
+  to that of the copy that signed in last. What they send then does not open on the other one.
+  HayChat says so when it notices: "Another copy of this account gave this server a newer
+  encryption key." If it says instead that the server has a newer encryption key and people cannot
+  send you encrypted messages, this computer's clock is probably behind: set it and connect again.
 - **"The passphrase is wrong, or the backup file is damaged."** The two cannot be told apart.
   Check the keyboard layout and Caps Lock, then try another copy of the file. Nothing changed:
   your current account and settings are as they were.

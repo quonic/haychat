@@ -122,8 +122,8 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `servers[].picture_people[]` | Whose pictures load by themselves in the direct conversation with them (#142): `user_id`, `load` and, of a `true`, `identity_sha256`, the SHA-256 (hex) of that person's pinned identity key. The client adds a person with `true` when it shows a message of the user's own to them whose signature it verified, so pictures of someone the user never wrote to wait. A `true` counts only while that key is pinned: after the server's database was reset somebody else may have the ID, and after a change of key the user has to write to them again (encrypted) or choose. One without a valid `identity_sha256` is dropped when the config is read. A `false` holds whatever their key is, and the client never changes it by itself. At most 1024; one more pushes out the oldest `true`, never a `false`. Local only: it says whom the user has written to |
 | `servers[].picture_server_key` | The server key (hex) that the two lists above belong to, written with them. While it is not the pinned key they have no effect, because IDs mean something only on the server that gave them, and the next change starts them anew |
 | `encryption_private_key`, `encryption_public_key` | This profile's X25519 encryption key pair in hex (64 characters each), generated on first start. The private half is a secret like `private_key` and is never printed. One key for every server |
-| `encryption_key_signature`, `encryption_key_created_at` | The identity key's Ed25519 signature (hex, 128 characters) over the encryption key bundle, and the bundle's creation time in Unix seconds. The client publishes the keys to every server it signs in to; since protocol 50 it signs them again for each server at each sign-in (that signature names the server and is not kept here), and this signature only shows that the keys in this file belong together. A key that is not valid, or a signature that does not verify against `public_key`, is [an error](#a-config-that-cannot-be-read), never replaced. To go on with the same encryption key after you replaced the identity key by hand, delete `encryption_key_signature`: the client signs again at the next start. To get a new encryption key, delete every `encryption_*` key; other users then see "<name> set up encryption again", and messages sealed to the old key do not open any more. Since protocol 39 the signature covers a version 2 bundle (both keys and the ML-KEM-768 key, see `encryption_kem_seed`): a profile with a version 1 signature keeps its X25519 key and is signed again with a newer `encryption_key_created_at`, which other users accept with no notice |
-| `encryption_kem_seed` | This profile's ML-KEM-768 key (protocol 39, post-quantum plan Q2): the 64-byte FIPS 203 seed `d ‖ z` in hex (128 characters), generated once at start for a profile without one, from which the client derives the key pair at every start. A malformed one, or one that `encryption_key_signature` does not cover, is [an error](#a-config-that-cannot-be-read). A secret like `encryption_private_key`, never printed; the derived private key is kept in memory only and wiped on exit, and the public key goes in the bundle. One key for every server. A new seed under the same X25519 key means a new bundle that others accept with "<name> set up encryption again" |
+| `encryption_key_signature`, `encryption_key_created_at` | The identity key's Ed25519 signature (hex, 128 characters) over the encryption key bundle, and the bundle's creation time in Unix seconds. The client publishes the keys to every server it signs in to; since protocol 50 it signs them again for each server at each sign-in (that signature names the server and is not kept here), and this signature only shows that the keys in this file belong together. A key that is not valid, or a signature that does not verify against `public_key`, is [an error](#a-config-that-cannot-be-read), never replaced. To go on with the same encryption key after you replaced the identity key by hand, delete `encryption_key_signature`: the client signs again at the next start. To get a new encryption key, delete every `encryption_*` key; other users' clients take the new one without a word, and messages sealed to the old key do not open any more. When a server refuses the keys because this account gave it newer ones since (another copy of the profile, or a restored backup), the client signs them again as of now, once a session, and moves `encryption_key_created_at`. Since protocol 39 the signature covers a version 2 bundle (both keys and the ML-KEM-768 key, see `encryption_kem_seed`): a profile with a version 1 signature keeps its X25519 key and is signed again with a newer `encryption_key_created_at` |
+| `encryption_kem_seed` | This profile's ML-KEM-768 key (protocol 39, post-quantum plan Q2): the 64-byte FIPS 203 seed `d ‖ z` in hex (128 characters), generated once at start for a profile without one, from which the client derives the key pair at every start. A malformed one, or one that `encryption_key_signature` does not cover, is [an error](#a-config-that-cannot-be-read). A secret like `encryption_private_key`, never printed; the derived private key is kept in memory only and wiped on exit, and the public key goes in the bundle. One key for every server. A new seed under the same X25519 key is a new key for others, like a new X25519 key |
 | `device_id` | This profile's voice device ID: 32 lowercase hex characters, random, generated on first start and sent with every voice join. The server compares it only when the client re-joins voice by itself after a reconnect, to tell this device's stale voice session (replaced) from another device's (left alone). Not a secret, but not logged either. A missing or malformed value is replaced with a new one at start, so deleting the key resets it. A profile directory copied to another machine keeps the same ID, and the two then count as one device for re-joins: delete `device_id` in the copy. Restoring a [key backup](#key-backups) always makes a new one |
 | `restored_key_stores` | Written only by restoring a [key backup](#key-backups), together with the restored keys: the name of the directory (`keys.import-<random>`) that holds the restored key stores until it has become `keys`. Not a setting. The next save after that leaves it out; do not add, change or delete it by hand |
 | `voice_input_device` | Microphone, by SDL device name. Default `""`: the system default. A name that is not connected falls back to the system default, muted when the microphone goes during a voice session |
@@ -283,8 +283,11 @@ table above under the same names, and has nothing that is not a preference:
   private use characters, and Unicode's `Default_Ignorable_Code_Point`. What emoji and some scripts
   need is fine where it changes what is drawn, and nowhere else: U+200D between two emoji, U+200C
   between two letters that Arabic script would join, both beside a virama, U+FE0E and U+FE0F after a
-  character with a text and an emoji style, the selectors of a Chinese, Japanese or Mongolian
-  character's form, and the flags of England, Scotland and Wales (`common/name_text.odin`).
+  character with a text and an emoji style, U+20E3 after a digit, `#` or `*`, a skin color after an
+  emoji that takes one, the selectors of a Chinese, Japanese or Mongolian character's form, and the
+  flags of England, Scotland and Wales (`common/name_text.odin`). A settings file from an older
+  HayChat may have a name with one of these out of its place: it is refused too, and the message
+  names the entry.
 - **Servers** are matched by `pinned_server_public_key`; by address only when neither side has a
   key. An import never changes `host`, `port` or the pinned key of a server in the profile. A
   server it adds is pinned to the file's key, as an invite link does.
@@ -331,7 +334,9 @@ asked for each time, and the passphrase is never stored.
   `servers[].user_voice[]` and `servers[].video_screen_restore_token` of a server that both
   profiles pin to the same key. Its `servers[].picture_*` keys, and entries this version does not
   know, stay only when the backup is of the same account
-  ([above](#entries-this-version-does-not-know)).
+  ([above](#entries-this-version-does-not-know)). The key stores then also keep the higher
+  `sign_in_number`, and what this profile has learned since the backup of the device lists of the
+  contacts that are in it; the rest is as in the backup.
 - **What a failure leaves.** Until `config.json` is renamed into place the profile is the old
   one, afterwards it is the restored one; there is nothing between. The restored key stores are
   written first, to `keys.import-<random>` next to `keys`, and the new `config.json` names that
@@ -401,18 +406,36 @@ headless harness (`--config-dir`), never by tests.
 
 ```json
 {
-  "format": 6,
+  "format": 7,
   "server_public_key": "<the server's identity key, hex>",
+  "sign_in_number": 12,
+  "signed_in_name": "alice",
   "users": [
     {
       "user_id": 4,
       "identity_public_key": "<hex>",
-      "encryption_public_key": "<hex>",
-      "encryption_key_created_at": 1731600000,
-      "kem_algorithm": 1,
-      "kem_public_key_sha256": "<hex SHA-256 of the ML-KEM public key>",
       "verified": false,
-      "first_seen": 1731600000
+      "first_seen": 1731600000,
+      "bundles": [
+        {
+          "encryption_public_key": "<hex>",
+          "created_at": 1731600000,
+          "kem_algorithm": 1,
+          "kem_public_key_sha256": "<hex SHA-256 of the ML-KEM public key>"
+        },
+        {
+          "device_key": "<hex>",
+          "encryption_public_key": "<hex>",
+          "created_at": 1731700000,
+          "kem_algorithm": 1,
+          "kem_public_key_sha256": "<hex>",
+          "device_lists": "<hex, 16 bytes for each name>"
+        }
+      ],
+      "devices": "<hex, 48 bytes for each device>",
+      "device_lists": ["<hex, one signed list>"],
+      "older_device_lists": "<hex, 16 bytes for each name>",
+      "awaited_device_lists": [{"name": "<hex, 16 bytes>", "device_key": "<hex>"}]
     }
   ],
   "rooms": [
@@ -434,13 +457,17 @@ headless harness (`--config-dir`), never by tests.
 
 | Key | Purpose |
 | --- | --- |
-| `format` | The file format, 6 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`; an older file loads as is and is written back as 6). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
+| `format` | The file format, 7 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`; an older file loads as is and is written back as 7). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
 | `server_public_key` | The server the file belongs to; a file for another key is not used for writing |
-| `users[]` | One pin per account (see [Encryption keys](user-guide.md#encryption-keys)): the account's identity and encryption keys as first seen (or as last accepted or trusted), the encryption key's creation time (an older key is refused), whether you marked it verified, and when it was first seen. Since format 5 a pin made from a version 2 bundle (protocol 39) also has `kem_algorithm` (1, ML-KEM-768) and `kem_public_key_sha256`, the SHA-256 of the account's ML-KEM public key: the 1184-byte key itself is not stored (2368 hex characters per pin would make the file about eight times larger) but taken from the server's next bundle whose key hashes to the pin, and kept in memory. A pin without them came from a version 1 bundle and is upgraded with no notice by a newer version 2 bundle with the same identity and X25519 keys; both fields or neither, else the entry does not validate |
+| `sign_in_number` | The number of this profile's last sign-in on the server (protocol 50), 0 before the first one. The client confirms it to the server once it is written here. If the server has seen a later one, a copy of this profile has signed in since, and the client writes a warning to its log ([protocol.md](protocol.md#several-devices-per-account-protocol-50)) |
+| `signed_in_name` | The display name this profile last signed in with (protocol 50). The client asks the server to rename the account only when your name here is another one ([Display Names](rooms-and-accounts.md#display-names)) |
+| `users[]` | One pin per account (see [Encryption keys](user-guide.md#encryption-keys)): its identity key as first seen (or as last trusted), whether you marked it verified, and when it was first seen. A new encryption key or a new device does not change `verified`, because the identity key signs for both |
+| `users[].bundles[]` | The encryption keys of each of the account's devices, at most one entry for a device. `device_key` is left out for the device whose key is the identity key, which is the only one of an account without a device list. `created_at` is when the keys were signed: other keys of the same device that are not newer are refused. `kem_algorithm` (1, ML-KEM-768) and `kem_public_key_sha256`, the SHA-256 of the ML-KEM public key, are both there or neither: the 1184-byte key itself is not stored (2368 hex characters per pin would make the file about eight times larger) but taken from the server's next bundle whose key hashes to the pin, and kept in memory. An entry without them came from a version 1 bundle and is upgraded by a newer one with the same X25519 key. `device_lists` names the device lists that the entry's signature covers, and is left out when there are none. Up to format 5 the one bundle's fields stood in the user's entry itself |
+| `users[].devices`, `device_lists`, `older_device_lists`, `awaited_device_lists` | What is known of the account's device lists (protocol 50, [plan](plan/2026-12-24-multi-device.md)), left out for an account without any, which is every account until servers take lists. `devices` are the devices of all lists together, with when each was added and removed; a removal is final and is never forgotten. `device_lists` are the newest lists, and those that an entry of `bundles` names, as they were signed, `older_device_lists` the names of the others, and `awaited_device_lists` those that a device (`device_key`) has named and that no server has sent yet: nothing is encrypted to the account until they are here |
 | `direct_conversations[]` | The accounts (`peer_user_id`) with whom an encrypted direct message was sent or opened on this server (`encrypted` true). Such a conversation is never treated as an ordinary unencrypted one again (no silent downgrade); entries are only ever added |
 | `rooms[]` | One entry per encrypted room whose member log this profile verified: the newest verified entry's version (`log_version`) and SHA-256 (`log_head_hash`). A log the server later serves without that exact entry (a fork) or ending before it (a rollback) is refused with "This room's member list was changed on the server". Heads only move forward and are never removed, even when the room is deleted |
 | `room_chains[]` | The sender chains of encrypted rooms this profile holds (protocol 19): for a room, an epoch (member log version), a sender and a chain ID, the chain key at `start_index`, from which every later message key of that chain is derived. They come from verified key distributions (this profile's own chains included) and are secret like the private keys in `config.json`. This section is a cache: the server keeps every distribution sealed to its recipients, so a lost file is rebuilt by fetching them again, and old room messages open again. The sending side of a chain is never stored: every run of the client starts new chains, so a message index is never used twice |
-| `cache_files[]` | What this profile last knew of each conversation's [message cache](#message-cache) file, for a room (`room_id`) or a direct conversation (`peer_user_id`): which file it is (`file_id`) and how far it was on the disk (`last_sequence`, the number of its last record). A file that ends earlier, or is another one, is noticed that way. It is brought up to date at most every 10 seconds, after the file itself, so the file may be ahead of it. `erase_at` is when the first message that only the server says is gone is due to be erased, `ended_at` when the profile learned that the account is no longer in the room; both in Unix seconds, and left out when there is nothing. A key backup does not have this list |
+| `cache_files[]` | What this profile last knew of each conversation's [message cache](#message-cache) file, for a room (`room_id`) or a direct conversation (`peer_user_id`): which file it is (`file_id`) and how far it was on the disk (`last_sequence`, the number of its last record). A file that ends earlier, or is another one, is noticed that way. It is brought up to date at most every 10 seconds, after the file itself, so the file may be ahead of it. `erase_at` is when the first message that only the server says is gone is due to be erased, `ended_at` when the profile learned that the account is no longer in the room; both in Unix seconds, and left out when there is nothing. A key backup has this list only together with the messages, and a restore makes it true of the files that are there |
 
 A client keeps the key store in memory and saves it whole, so only one client may run on a
 profile directory at a time; the [profile lock](#one-client-per-profile) makes sure of it.
@@ -452,6 +479,14 @@ next contact with each account is a first contact again, the encrypted conversat
 marked again as their messages open, and encrypted rooms' member logs are verified again from
 the start and their chains fetched again; it does not lose messages, because they are sealed to
 the encryption key in `config.json`.
+
+**Going back to a client from before protocol 50** is not safe with a format 7 file. Such a client
+does not write the file, but it also finds no pins in it, since the keys of an account are in
+`bundles` now, where it does not look. So while it runs it takes every account's identity key as if
+for the first time: it shows nobody as verified, and does not notice when the server gives it
+another key for somebody you know. A server with protocol 50 or newer refuses such a client, but
+one that means harm would not. Back in the newer client everything is as it was, because the file
+was left alone.
 
 ## Message Cache
 
@@ -502,7 +537,8 @@ at the top of `client/message_cache_format.odin`.
   each, also when the client never had it. If the server lists the message later after all, it is
   not shown.
 - **An older client** does not know these files and leaves them alone, but it uses a key store of
-  format 6 only read-only (above): pins and verified marks it makes are not saved. A cache file
+  a newer format only read-only (above): pins and verified marks it makes are not saved, and those
+  of format 7 it does not see at all. A cache file
   or a `storage.key` that a newer client wrote is left as it is, and nothing is cached for it.
 - **Copying a profile** copies the cache with it. Without `storage.key` the copy starts an empty
   one.

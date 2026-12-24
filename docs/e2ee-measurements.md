@@ -13,7 +13,7 @@ use today is envelope version 3: [F0](#f0-envelope-v3).
 | Tool | What it measures | How to run it |
 | --- | --- | --- |
 | `common.testCryptoBench` | µs per operation and bytes: the transport handshake's client and server halves, bundle signing and verification, sealing, opening and the server's check of every envelope kind at 2, 10, 50 and 100 wraps, and opening a 50-message direct history page | `HAYCHAT_CRYPTO_BENCH=1 odin test common -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=common.testCryptoBench` |
-| `client.testKeyStoreBench` | Key store save (encode, write, rename), encode alone and load with 100 and 1000 pins. Since Q2 (#246) it runs the real format 5 code: pins without an ML-KEM digest (what a format 4 file holds) and pins with one, plus "Fill", parsing and checking every pin's ML-KEM key against its digest as a sign-in's fetch does (the baseline below projected format 5 with full keys) | `HAYCHAT_CRYPTO_BENCH=1 odin test client -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=client.testKeyStoreBench` |
+| `client.testKeyStoreBench` | Key store save (encode, write, rename), encode alone and load with 100 and 1000 pins. It runs the real code of the current format (5 since Q2, #246; 7 since protocol 50, #86): pins without an ML-KEM digest (what a format 4 file holds) and pins with one, plus "Fill", parsing and checking every pin's ML-KEM key against its digest as a sign-in's fetch does (the baseline below projected format 5 with full keys) | `HAYCHAT_CRYPTO_BENCH=1 odin test client -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=client.testKeyStoreBench` |
 | `common.testCryptoSizes` | The exact encoded sizes of the handshake packets, the key bundle and the envelopes. It always runs (in `./check.sh` and CI), so a layout change that grows them fails | `odin test common -define:ODIN_TEST_NAMES=common.testCryptoSizes` |
 | `dev/e2ee-measure.sh` | Live: reconnects, direct messages, an encrypted Full history room, encrypted voice, database sizes (see [testing-harness.md](testing-harness.md#e2ee-measurements)) | `./dev.sh live --e2ee-measure` |
 | `dev/e2ee-signin-measure.sh` | Live: the bytes of a sign-in with 100 and 1000 pinned contacts, against the same sign-in with none (#259) | The same command runs it last; alone: `HAYCHAT_E2EE_MEASURE_ONLY=sign-in ./dev.sh live --e2ee-measure` |
@@ -686,6 +686,30 @@ were not measured again. The bundle still has one Ed25519 signature, now over 18
 `dev/tools/key-seed` signs its bundles for one server, so it takes the server's key as its third
 argument.
 
+### Key store (protocol 50)
+
+`client.testKeyStoreBench` on 2026-12-24, on the host at a load of 116 to 130. Format 7 keeps a
+pin's keys for each device in a list, here with one entry, which is what every account has until
+servers take device lists. Both formats were built and run in turn, five times each, because the
+machine was much busier than for the tables above; median with lowest to highest. (The bench still
+called the new one format 6 then. Only the number has changed since.)
+
+| Format | Pins | File bytes | Save ms | Encode ms | Load ms | Fill ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5, v1 pins | 100 | 31278 | 0.75 (0.48 to 0.83) | 0.65 (0.57 to 0.72) | 0.27 (0.24 to 0.36) | - |
+| 7, v1 pins | 100 | 33523 | 0.83 (0.74 to 0.94) | 0.76 (0.71 to 1.09) | 0.42 (0.40 to 0.59) | - |
+| 5, v2 pins | 100 | 43178 | 1.01 (0.88 to 1.18) | 0.95 (0.81 to 1.03) | 0.33 (0.29 to 0.41) | 0.87 (0.85 to 1.21) |
+| 7, v2 pins | 100 | 45823 | 1.22 (1.04 to 1.64) | 1.17 (1.00 to 2.20) | 0.66 (0.47 to 1.84) | 1.28 (0.82 to 1.66) |
+| 5, v1 pins | 1000 | 312080 | 7.42 (7.20 to 7.93) | 6.80 (6.65 to 12.43) | 3.14 (2.98 to 3.16) | - |
+| 7, v1 pins | 1000 | 334125 | 9.24 (8.03 to 11.86) | 9.53 (8.21 to 13.05) | 4.57 (4.35 to 5.21) | - |
+| 5, v2 pins | 1000 | 431080 | 11.05 (10.47 to 13.41) | 10.21 (9.66 to 12.32) | 4.25 (4.02 to 9.92) | 9.42 (9.34 to 9.94) |
+| 7, v2 pins | 1000 | 457125 | 12.38 (11.66 to 16.97) | 11.28 (10.70 to 12.03) | 6.15 (5.14 to 8.29) | 10.35 (9.40 to 18.62) |
+
+- **Budget (key store save, 1000 pins, at most 20 ms):** 12.4 ms on the busy machine, met, also by
+  the slowest of the five runs. In the same minutes format 5 took 11.1 ms.
+- A pin is 26 bytes longer (457 instead of 431). A load takes about 2 ms longer with 1000 pins; it
+  happens once for each server, at the first connection.
+
 ## Sign-in with pinned contacts (protocol 43)
 
 Branch `feat/key-digests` (#259), protocol 43, migration 22, 2026-12-24. Before it a client fetched
@@ -874,3 +898,31 @@ room. Deriving the key from the passphrase (0.1 s) comes on top once for each ex
   and has a Stop button.
 - Its memory is the index of both files, the backup's and this computer's (44 MB each with 100,000
   messages), and the list of what is lacking. The messages themselves are in memory 1 MB at a time.
+
+## Message sync, the server's part (#85, F2, protocol 53)
+
+Branch `feat/message-sync`, 2026-12-24. The statements ran with `EXPLAIN ANALYZE` or `pgbench` on a
+throwaway PostgreSQL 17 with its data in memory and `fsync` off, while other builds used the
+machine. So they show what the statements cost and not what a disk costs. The database: 1,000,000
+messages (600,000 in 50 rooms, the largest with 12,000; 400,000 direct with envelopes of 3.3 KB)
+and 50,000 edits.
+
+| What | Time |
+| --- | --- |
+| Migration 31 on this database | 23 to 25 s, of which numbering the rows 20.6 to 23.0 s |
+| A page of 50 from a room | 0.4 to 0.7 ms |
+| A page of 50 from a direct conversation | 1.6 to 2 ms, from the beginning 4 ms |
+| Which direct conversations changed: 40 conversations | about 1 ms |
+| The same: 5,000 conversations with 150,000 messages | from 0: 123 ms; with nothing new: 91 ms |
+| For comparison, `ServerDirectConversations` for those 5,000 | 165 to 246 ms |
+| The number before a change, for a room's 50 members | 0.5 ms |
+| Storing a message in a room of 50 members, before and after | 1.5 to 1.7 ms and 2.1 to 2.3 ms |
+| `ServerListRooms`, before and after | 40.8 ms and 41.9 ms |
+
+**What the lock costs** (change numbers become visible in their order, `server/AGENTS.md`). One
+connection, which is what the server has: 2.13 ms per message with it and 2.00 ms without it, within
+the scatter. Four connections that post to one room at once, which the server never does: 1587
+messages a second with it and 1901 without it. The lock call alone takes 0.13 µs.
+
+The client's part (the first sync of 10,000 messages, bytes per sign-in, a direct message page
+without the sealed bytes) is measured when the client is built.

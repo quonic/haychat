@@ -5,7 +5,7 @@ import SDL "vendor:sdl3"
 
 // Draws the encryption key UI from e2ee_view_model.odin. Widget IDs for automation:
 // verify-dialog (the overlay), verify-mark, verify-close (server ID, user ID); key-banner-verify,
-// key-banner-trust, key-banner-dismiss (server ID, peer user ID).
+// key-banner-trust (server ID, peer user ID).
 
 VERIFY_DIALOG_WIDTH :: 460
 
@@ -63,7 +63,7 @@ viewE2EEKeyBanner :: proc(
 	accentW := ui.dp(ctx, 3)
 	textW := area.w - padding * 4 - accentW
 	textH := ui.wrappedTextHeight(ctx, view.text, textW)
-	hasActions := view.showVerify || view.showTrust || view.showDismiss
+	hasActions := view.showVerify || view.showTrust
 	actionsH := hasActions ? ui.dp(ctx, ROW_HEIGHT) + ui.dp(ctx, PANEL_PADDING) : 0
 	outer := ui.cutTop(area, textH + actionsH + padding * 3)
 	box := ui.shrinkXY(outer, padding, 0)
@@ -81,7 +81,7 @@ viewE2EEKeyBanner :: proc(
 	}
 	_ = ui.cutTop(&content, ui.dp(ctx, PANEL_PADDING))
 	row := ui.cutTop(&content, ui.dp(ctx, ROW_HEIGHT))
-	verify, trust, dismiss := false, false, false
+	verify, trust := false, false
 	// Another key offered is another question (ui/guard.odin).
 	guardID := ui.idOf(
 		"key-banner-guard",
@@ -109,23 +109,12 @@ viewE2EEKeyBanner :: proc(
 			false,
 		)
 	}
-	if view.showDismiss {
-		dismiss = viewE2EEButton(
-			ctx,
-			&row,
-			ui.idOf("key-banner-dismiss", serverID, peerUserID),
-			"Dismiss",
-			false,
-		)
-	}
 	ui.endGuard(ctx)
 	switch {
 	case verify:
 		State_openVerifyDialog(state, serverID, peerUserID)
 	case trust:
 		State_e2eeTrustNewKey(state, serverID, peerUserID)
-	case dismiss:
-		State_e2eeDismissNotice(state, serverID, peerUserID)
 	}
 }
 

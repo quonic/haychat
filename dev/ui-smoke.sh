@@ -163,6 +163,9 @@ set -euo pipefail
 #      step 19, after her role went and before it returns with Ban people, carol reports bob's
 #      message from its menu: the dialog shows the message and says what the report sends to
 #      whom, and answers that it was filed. alice's other session must then list it, verified.
+#  21. a name that somebody else set (#86): SQL renames heidi's account without the lock. Her
+#      window keeps that name through its sign-in, Server settings → Profile says which one the
+#      server has, and the button there gets her own back, which SQL must find.
 #
 # Under --all the server holds every earlier proof's accounts, so the Admin section is several
 # screens long: the script reaches each control with `scroll-until`, never by a fixed scroll.
@@ -1325,6 +1328,22 @@ cat >"$settings_import" <<'EOF'
  "servers": [{"host": "192.0.2.68", "port": 4000, "name": "Elsewhere"}]}
 EOF
 
+# Step 21's window: the account has another name on the server than the one set here.
+nickname_heidi="ui-heidi-$run_tag"
+renamed_heidi="ui-other-$run_tag"
+rename_script="$work_dir/rename.ui"
+cat >"$rename_script" <<EOF
+wait-text "# general" 15000
+click-id server-settings 1
+wait-text "This server has you as \\"$renamed_heidi\\"." 5000
+screenshot $screenshot_dir/98-other-name.bmp
+click "Use \\"$nickname_heidi\\""
+wait-gone "This server has you as \\"$renamed_heidi\\"." 5000
+wait-text "Connected as $nickname_heidi" 15000
+screenshot $screenshot_dir/99-own-name.bmp
+quit
+EOF
+
 # Step 17's second window: a new profile on its first-run screen.
 restore_script="$work_dir/restore.ui"
 cat >"$restore_script" <<EOF
@@ -1478,7 +1497,7 @@ expected_shots=()
 while IFS= read -r line; do
 	[[ "$line" == "screenshot "* ]] || continue
 	expected_shots+=("${line#screenshot }")
-done < <(cat -- "$script" "$restore_script" "$carol_script")
+done < <(cat -- "$script" "$restore_script" "$carol_script" "$rename_script")
 [[ ${#expected_shots[@]} -gt 0 ]] || fail "the GUI script takes no screenshots"
 rm -f -- "${expected_shots[@]}"
 
@@ -2106,6 +2125,26 @@ echo "    a script: status $broken_status, $broken"
 	fail "[config] the script did not say what is wrong"
 [[ "$(sha256sum <"$raise_config")" == "$broken_sum" ]] ||
 	fail "[config] the config that could not be read was changed"
+
+echo "==> [ui] heidi asks for her name on a server that has her under another one (#86)"
+start_client heidi "$nickname_heidi" heidi
+expect_connected heidi
+stop_client heidi
+run_sql "UPDATE users SET nickname = '$renamed_heidi' WHERE nickname = '$nickname_heidi'" >/dev/null
+rename_status=0
+SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen} SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-dummy} \
+	SDL_CAMERA_DRIVER=dummy timeout 120 "$client_bin" --ui-script "$rename_script" \
+	--config-dir "$work_dir/profile-heidi" --window 1280x800 \
+	>"$work_dir/heidi-window.out" 2>"$work_dir/heidi-window.err" || rename_status=$?
+sed 's/^/    heidi< /' "$work_dir/heidi-window.out"
+if [[ $rename_status -ne 0 ]] ||
+	! grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' \
+		"$work_dir/heidi-window.out"; then
+	cat "$work_dir/heidi-window.err" >&2
+	fail "[name] heidi's window exited with status $rename_status"
+fi
+[[ $(run_sql "SELECT count(*) FROM users WHERE nickname = '$nickname_heidi'") == 1 ]] ||
+	fail "[name] the server does not have heidi's own name"
 
 echo "==> [ui] carol, no admin, deletes bob's message with a role's Manage messages (#154)"
 moderation_start=$(wc -l <"$work_dir/bob.out")

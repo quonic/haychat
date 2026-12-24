@@ -612,12 +612,7 @@ testMessageEditListIsCheckedEditByEdit :: proc(t: ^testing.T) {
 @(private = "file")
 messageEditTestDropPin :: proc(state: ^State, userID: int) {
 	store := &state.e2ee[State_e2eeServerIndex(state^, MESSAGE_EDIT_TEST_SERVER)].store
-	for pin, index in store.pins {
-		if pin.userID == userID {
-			ordered_remove(&store.pins, index)
-			return
-		}
-	}
+	testRemovePin(store, userID)
 }
 
 // #156: edits that waited (here for the author's pin) are reported exactly once when they

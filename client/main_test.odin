@@ -1343,13 +1343,14 @@ testStateInitFromConfigQueuesEveryServerToConnect :: proc(t: ^testing.T) {
 }
 
 // Feeds ServerHello and ServerAuthChallenge through the transport the way the worker does, up to
-// the client's ClientAuthRequest, and returns the server's end of the session: active with the
-// same keys, nothing sealed or opened yet, as the real server's is when it answers the sign-in
-// (protocol 46, #290). The caller frees it with TransportState_deinit.
+// the client's ClientAuthRequest (whose claims go to claims), and returns the server's end of the
+// session: active with the same keys, nothing sealed or opened yet, as the real server's is when it
+// answers the sign-in (protocol 46, #290). The caller frees it with TransportState_deinit.
 testHandshakeUntilAuthRequest :: proc(
 	transport: ^ClientServerTransport,
 	serverIdentityPrivateKey: common.IdentityPrivateKeyBytes,
 	serverIdentityPublicKey: common.IdentityPublicKeyBytes,
+	claims: ^common.ClientSignInClaims = nil,
 ) -> (
 	server: common.TransportState,
 	ok: bool,
@@ -1394,6 +1395,17 @@ testHandshakeUntilAuthRequest :: proc(
 		challengeBytes,
 	)
 	if challengeResult.hasResponse {
+		if claims != nil {
+			outer: common.Packet
+			request: common.ClientAuthRequestPayload
+			assert(
+				cbor.unmarshal(challengeResult.responsePacketBytes, &outer) == nil &&
+				cbor.unmarshal(outer.payload, &request) == nil,
+				"expected a ClientAuthRequest",
+			)
+			delete(outer.payload)
+			claims^ = request.claims
+		}
 		delete(challengeResult.responsePacketBytes)
 	}
 	if !challengeOK || !challengeResult.hasResponse {

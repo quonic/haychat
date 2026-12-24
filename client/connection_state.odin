@@ -331,7 +331,7 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 	State_requestRoomList(state, event.serverID)
 	State_refreshRoomEditorGrants(state, event.serverID)
 	State_requestDirectStateAfterConnect(state, event.serverID)
-	State_e2eeConnected(state, event.serverID)
+	State_e2eeConnected(state, event.serverID, event.signInDevice, event.signedInName)
 	// After the key store is loaded: messages queued for a key fetch again (protocol 17).
 	State_directRequestQueuedKeys(state, event.serverID)
 	State_roomChainsConnected(state, event.serverID)
@@ -376,6 +376,9 @@ State_connectionFailed :: proc(state: ^State, event: ^ClientTransportRuntimeEven
 	State_resetPendingRequests(state, event.serverID, false)
 	State_messageCacheSessionEnded(state, event.serverID)
 	State_voiceConnectionLost(state, event.serverID)
+	if event.failureKind == .NameUnavailable {
+		State_displayNameRefused(state, event.serverID)
+	}
 	// A kick or ban is not undone by Retry's reconnect, and neither is the voice it ended.
 	// A declined sign-up is shown like a ban (D16).
 	if event.failureKind == .Kicked || event.failureKind == .Banned {
