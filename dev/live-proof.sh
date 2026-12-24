@@ -322,6 +322,8 @@ SQL_TESTS+=,server.testMessagesGetANewNumberForWhatTheyLoseAgainstPostgreSQL
 SQL_TESTS+=,server.testSealedBytesAreTheStoredOnesEverywhereAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageSyncMigrationNumbersAFilledDatabaseAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageSyncMigrationOnAnEmptyDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testShortNamesMigrationReplacesTheOldCheckAgainstPostgreSQL
+SQL_TESTS+=,server.testNamesOfTwoCharactersAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

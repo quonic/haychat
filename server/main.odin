@@ -1255,7 +1255,8 @@ MainRouterState_handleClientHello :: proc(
 		MainRouterState_protocolViolation(pm, state, peerID, "Unsupported protocol version")
 		return
 	}
-	if len(req.nickname) < 3 || len(req.nickname) > 32 {
+	if len(req.nickname) < common.NICKNAME_MIN_BYTES ||
+	   len(req.nickname) > common.NICKNAME_MAX_BYTES {
 		MainRouterState_protocolViolation(pm, state, peerID, "Invalid nickname length")
 		return
 	}

@@ -999,10 +999,13 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   that has characters that do not show, or spaces that do not show for what they are, is refused
   with a `ServerProtocolError` that says which (`common.nameProblem`). The nickname of a
   `ClientHello` is taken as sent, since the handshake's signatures cover it, and cleaned before it
-  is stored (`common.nameCleaned`): `ServerAuthSuccess.nickname` is the account's name. Reasons,
-  notes and room descriptions are stored as `common.reasonNormalized` makes them, so what comes back
-  may be shorter than what was sent. Clients must still expect any text in all of them: a database
-  may hold older ones.
+  is stored (`common.nameCleaned`): `ServerAuthSuccess.nickname` is the account's name. It has at
+  least 2 characters (3 before migration 32) and at most 32 bytes (`common.nicknameIsValid`); a
+  sign-in whose cleaned name is shorter counts as one without a name, which keeps the name of an
+  account and makes no new one, and `ClientRegister` is refused with a sentence that says so.
+  Reasons, notes and room descriptions are stored as `common.reasonNormalized` makes them, so what
+  comes back may be shorter than what was sent. Clients must still expect any text in all of them: a
+  database may hold older ones.
 - **Limits.** Kicks, bans and unbans count together, `common.ADMIN_REMOVALS_PER_MINUTE` (30) a
   minute per session; the rest is refused with "Too many kicks and bans at once; wait a minute".
   A requester who is banned while a request waits in the server's queue holds no permission and no
