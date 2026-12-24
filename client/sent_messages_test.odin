@@ -187,6 +187,11 @@ testReturnedTextsMoveTheCaretWithTheTypedText :: proc(t: ^testing.T) {
 	ctx.edit.caret, ctx.edit.anchor = 2, 2
 	returnText(&state, "five")
 	expect(&state, ctx, inputID, "on", "e\ntwo\nthree\nfour\nfive\ntyped")
+	// Also at the end of that text, in front of the line break that belongs to it.
+	ctx.edit.caret = len("one\ntwo\nthree\nfour\nfive")
+	ctx.edit.anchor = ctx.edit.caret
+	returnText(&state, "again")
+	expect(&state, ctx, inputID, "one\ntwo\nthree\nfour\nfive", "\nagain\ntyped")
 	// An empty draft: the user goes on after what came back.
 	draft, _ = State_draftWithReturned(&state, SENT_TEST_SERVER, roomID, 0)
 	clear(draft)

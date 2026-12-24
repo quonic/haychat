@@ -2653,10 +2653,12 @@ State_roomChainsMessageEchoed :: proc(
 
 // A ServerProtocolError on serverID that names no message by its ID. The refusal of a message
 // goes to State_roomChainsMessageRefused, so here the two sentences about a room key can only
-// answer a ClientRoomKeyEnvelope. It does not say which one, so they apply to every room whose
-// chain is being distributed. Messages wait in the queue until their chain is stored, so nothing
-// in flight anywhere depends on such an envelope: what is in flight stays, and is never sent a
-// second time for a refusal in another room.
+// answer a ClientRoomKeyEnvelope. "This room is not encrypted" can answer one too (or a request
+// about a member log), and then no chain will ever be stored for the room. No refusal says
+// which envelope it answers, so they apply to every room whose chain is being distributed.
+// Messages wait in the queue until their chain is stored, so nothing in flight anywhere depends
+// on such an envelope: what is in flight stays, and is never sent a second time for a refusal
+// in another room.
 State_roomChainsProtocolError :: proc(state: ^State, serverID: int, message: string) {
 	// #76 M2: a refusal of a sealed edit names its message (common.messageRefusal).
 	if messageID, base, named := messageRefusalParse(message); named {
@@ -2664,7 +2666,9 @@ State_roomChainsProtocolError :: proc(state: ^State, serverID: int, message: str
 		return
 	}
 	staleKey := message == common.ROOM_KEY_OUT_OF_DATE_MESSAGE
-	refused := message == common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE
+	refused :=
+		message == common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE ||
+		message == common.ROOM_LOG_NOT_ENCRYPTED_MESSAGE
 	affected := make([dynamic]int, 0, 4, context.temp_allocator)
 	for &chains in state.roomChains {
 		if chains.serverID != serverID {
