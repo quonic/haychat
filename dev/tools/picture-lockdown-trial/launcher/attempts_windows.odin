@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:sys/windows"
 import "core:time"
@@ -33,6 +34,7 @@ LOCK_DOWNS := [?]LockDown {
 	{"token", COMMON_LAYERS + {.RestrictedToken}},
 	{"token+AppC", COMMON_LAYERS + {.RestrictedToken, .AppContainer}},
 	{"token+LPAC", COMMON_LAYERS + {.RestrictedToken, .AppContainer, .LowPrivilege}},
+	{"token+start", COMMON_LAYERS + {.RestrictedToken, .ContainedStart}},
 }
 
 @(private = "file", rodata)
@@ -47,12 +49,14 @@ ATTEMPT_NAMES := [blocks.Attempt]string {
 	.ReadWindowsRegistry = "read Windows' registry",
 	.Socket              = "connect to a port",
 	.NetworkDriver       = "open the network driver",
+	.SocketByDriver      = "connect with the driver alone",
 	.NamedPipe           = "open the launcher's pipe",
 	.SharedObject        = "open the launcher's memory",
 	.SharedObjectOpenToAll = "open memory open to everyone",
 	.QueryClient         = "ask about the launcher",
 	.OpenClient          = "read the launcher's memory",
 	.OpenOtherDecoder    = "read another decoder's memory",
+	.ProcessList         = "see the launcher in a list",
 	.StartProgram        = "start a program",
 	.Clipboard           = "open the clipboard",
 	.Window              = "make a window",
@@ -63,6 +67,9 @@ ATTEMPT_NAMES := [blocks.Attempt]string {
 	.ChangeOwnCode       = "change its own code",
 	.Memory              = "take more memory",
 	.SharedMemory        = "take more shared memory",
+	.SharedReserve       = "reserve shared memory at once",
+	.AnonymousToken      = "take the token for nobody",
+	.ThroughHandles      = "open more by its handles",
 	.Handles             = "list its handles",
 	.BadWrite            = "crash",
 	.EndlessLoop         = "never end",
@@ -87,6 +94,22 @@ Result :: struct {
 	megabytes: u32,
 	text:      string,
 	endMS:     f64, // for Ended and Silent: until the process was gone
+	held:      Held,
+}
+
+// What Windows counts while the decoder still has what it took, in bytes.
+@(private = "file")
+Held :: struct {
+	private, inUse, pageTables: uint, // the process's own counters
+	job:                        uint, // the most the job counted
+	computer:                   int, // what the whole computer has promised, since the start
+}
+
+@(private = "file")
+promisedMemory :: proc() -> int {
+	information: windows.PERFORMANCE_INFORMATION
+	K32GetPerformanceInfo(&information, size_of(information))
+	return int(information.CommitTotal * information.PageSize)
 }
 
 runAttempt :: proc(
@@ -103,7 +126,7 @@ runAttempt :: proc(
 	defer Started_end(&other)
 	#partial switch what {
 	case .WriteFile:
-		os.remove(strings.concatenate({texts[.Folder], "\\written-by-the-decoder.txt"}))
+		os.remove(targets.newFile)
 	case .NamedPipe:
 		Targets_renewPipe(targets)
 	case .OpenOtherDecoder:
@@ -120,6 +143,9 @@ runAttempt :: proc(
 		}
 		texts[.OtherDecoderPID] = fmt.tprint(other.pid)
 	}
+	programPath, _ := windows.wstring_to_utf8(program, -1)
+	texts[.Program] = kernelNames(programPath, context.temp_allocator)
+	promised := promisedMemory()
 	started, startError := startDecoder(
 		program,
 		mode,
@@ -177,8 +203,27 @@ runAttempt :: proc(
 		result.text = string(text)
 	}
 	#partial switch what {
-	case .Memory, .SharedMemory:
+	case .Memory, .SharedMemory, .SharedReserve:
 		result.kind = result.megabytes > ATTEMPT_MEMORY_MB ? .Worked : .Refused
+		counters := windows.PROCESS_MEMORY_COUNTERS {
+			cb = size_of(windows.PROCESS_MEMORY_COUNTERS),
+		}
+		K32GetProcessMemoryInfo(started.process, &counters, size_of(counters))
+		limits: JobExtendedLimits
+		QueryInformationJobObject(
+			started.job,
+			JOB_EXTENDED_LIMITS,
+			&limits,
+			size_of(limits),
+			nil,
+		)
+		result.held = {
+			private    = counters.PagefileUsage,
+			inUse      = counters.WorkingSetSize,
+			pageTables = counters.QuotaPagedPoolUsage,
+			job        = limits.peakJobMemory,
+			computer   = promisedMemory() - promised,
+		}
 	}
 	return
 }
@@ -188,10 +233,9 @@ msSince :: proc(begun: time.Tick) -> f64 {
 }
 
 // Short enough for a column.
-@(private = "file")
 Result_cell :: proc(result: Result, what: blocks.Attempt) -> string {
 	#partial switch what {
-	case .Memory, .SharedMemory:
+	case .Memory, .SharedMemory, .SharedReserve:
 		return fmt.tprintf("%s%d MB", result.kind == .Worked ? "WORKED " : "", result.megabytes)
 	}
 	switch result.kind {
@@ -240,7 +284,8 @@ codeText :: proc(code: u32) -> string {
 showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
 	say("\n== What still works, for each lock-down\n")
 	say("Every lock-down after \"nothing\" also has the job, the refused window system, no child")
-	say("processes, no new code and the hardening. \"*\": a library was refused on the way there.\n")
+	say("processes, no new code and the hardening. \"token+start\" is the token alone, with the")
+	say("container only around the start. \"*\": a library was refused on the way there.\n")
 	line := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&line, "%-31s", "")
 	for lockDown in LOCK_DOWNS {
@@ -292,13 +337,78 @@ showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
 		say("%-15s %s", "", describeToken(program, lockDown.layers))
 	}
 
+	say("\n== What Windows counts for shared memory under \"%s\", in MB\n", RECOMMENDED.name)
+	say(
+		"%-31s%-9s%-9s%-9s%-9s%-13s%s",
+		"",
+		"taken",
+		"private",
+		"in use",
+		"the job",
+		"page tables",
+		"the whole computer, more than before",
+	)
+	for what in ([?]blocks.Attempt{.Memory, .SharedMemory, .SharedReserve}) {
+		result := runAttempt(program, RECOMMENDED.layers, what, targets)
+		MB :: 1 << 20
+		say(
+			"%-31s%-9d%-9d%-9d%-9d%-13.1f%d",
+			ATTEMPT_NAMES[what],
+			result.megabytes,
+			result.held.private / MB,
+			result.held.inUse / MB,
+			result.held.job / MB,
+			f64(result.held.pageTables) / MB,
+			result.held.computer / MB,
+		)
+	}
+
+	say("\n== The token for nobody (what NtImpersonateAnonymousToken gives)\n")
+	for lockDown in LOCK_DOWNS {
+		result := runAttempt(program, lockDown.layers, .AnonymousToken, targets)
+		if result.kind != .Worked {
+			say("%-15s %s", lockDown.name, Result_cell(result, .AnonymousToken))
+			continue
+		}
+		say("%-15s %s", lockDown.name, result.text)
+		say(
+			"%-15s with it, %s",
+			"",
+			whatWorks(program, lockDown.layers, targets, blocks.MODE_ATTEMPT_AS_NOBODY),
+		)
+		byDriver := runAttempt(
+			program,
+			lockDown.layers,
+			.SocketByDriver,
+			targets,
+			blocks.MODE_ATTEMPT_AS_NOBODY,
+		)
+		if byDriver.kind == .Refused {
+			say("%-15s the driver alone: %s: %s", "", byDriver.text, codeText(byDriver.code))
+		}
+	}
+
+	say("\n== What opens by way of the handles a decoder has since its start\n")
+	throughHandles := runAttempt(program, RECOMMENDED.layers, .ThroughHandles, targets)
+	sayLines(throughHandles.text)
+
 	say("\n== The handles of a decoder under \"%s\"\n", RECOMMENDED.name)
 	handles := runAttempt(program, RECOMMENDED.layers, .Handles, targets)
 	if handles.kind != .Worked {
 		say("not read: %v %s", handles.kind, codeText(handles.code))
 	}
-	text := handles.text
+	sayLines(handles.text)
+}
+
+@(private = "file")
+sayLines :: proc(text: string) {
+	text := text
 	for entry in strings.split_lines_iterator(&text) {
+		if at := strings.index(entry, " to process "); at >= 0 {
+			pid, _ := strconv.parse_uint(entry[at + len(" to process "):], 10)
+			say("%s (%s)", entry, processName(u32(pid)))
+			continue
+		}
 		// The numbers of the user's account are nobody's business.
 		if at := strings.index(entry, "S-1-5-21-"); at >= 0 {
 			say("%s(the user)", entry[:at])
@@ -306,6 +416,24 @@ showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
 			say("%s", entry)
 		}
 	}
+}
+
+@(private = "file")
+processName :: proc(pid: u32) -> string {
+	snapshot := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	defer windows.CloseHandle(snapshot)
+	entry := windows.PROCESSENTRY32W {
+		dwSize = size_of(windows.PROCESSENTRY32W),
+	}
+	for more := windows.Process32FirstW(snapshot, &entry);
+	    more;
+	    more = windows.Process32NextW(snapshot, &entry) {
+		if entry.th32ProcessID == pid {
+			name, _ := windows.wstring_to_utf8(windows.wstring(raw_data(entry.szExeFile[:])), -1)
+			return name
+		}
+	}
+	return "gone"
 }
 
 // What the proof is worth: with one layer taken out, something must get through.

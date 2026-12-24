@@ -77,6 +77,13 @@ foreign kernel32 {
 		fileSystemLength: u32,
 	) -> windows.BOOL ---
 	GetTickCount64 :: proc() -> u64 ---
+	// The Windows folder of the computer, also when a session has one of its own.
+	GetSystemWindowsDirectoryW :: proc(buffer: [^]u16, length: u32) -> u32 ---
+	QueryDosDeviceW :: proc(name: windows.wstring, target: [^]u16, length: u32) -> u32 ---
+	K32GetPerformanceInfo :: proc(
+		information: ^windows.PERFORMANCE_INFORMATION,
+		length: u32,
+	) -> windows.BOOL ---
 	GetSystemTimes :: proc(idle, kernel, user: ^windows.FILETIME) -> windows.BOOL ---
 	K32GetProcessMemoryInfo :: proc(
 		process: windows.HANDLE,

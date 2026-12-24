@@ -13,8 +13,8 @@ RESULT_NAME :: "haychat-trial-result.txt"
 
 // The lock-down the document recommends, whose layers are taken out one by one.
 RECOMMENDED :: LockDown {
-	"token+LPAC",
-	COMMON_LAYERS + {.RestrictedToken, .AppContainer, .LowPrivilege},
+	"token+start",
+	COMMON_LAYERS + {.RestrictedToken, .ContainedStart},
 }
 
 USAGE :: `usage: haychat-lockdown-trial.exe [attempts] [layers] [cost] [folders] [FOLDER...]
@@ -155,7 +155,7 @@ run :: proc() -> int {
 				downloaded = true,
 			},
 		)
-		showFolders(programPath, places[:])
+		showFolders(programPath, places[:], &targets)
 	}
 
 	resultPath := strings.concatenate({ownFolder, "\\", RESULT_NAME})

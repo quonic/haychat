@@ -11,7 +11,7 @@ Two programs:
   also plays a decoder that somebody took over: it tries to read files, connect, start programs,
   take memory and so on.
 - `haychat-lockdown-trial.exe` (`launcher/`) plays the client. It starts the decoder without a
-  lock-down and in six kinds of it, and writes down what still works.
+  lock-down and in seven kinds of it, and writes down what still works.
 
 The attempts are aimed only at things the trial makes for itself, plus one file and one registry
 key of Windows that every program may read. It connects to nothing but itself, changes no
@@ -32,13 +32,18 @@ minute. No administrator rights: use the account you normally use.
 
    If Windows says it protected your PC: **More info**, then **Run anyway**. The programs are not
    signed, like HayChat itself.
+
+   If Windows or a virus scanner refuses the program outright, there is no result file. Please send
+   the exact words of the message instead, or a picture of it, and which program it came from:
+   Smart App Control (Windows 11: Windows Security, **App & browser control**), SmartScreen, or the
+   scanner by name. That is a result too. Please do not turn any of them off for this.
 4. Send back `haychat-trial-result.txt`, which is now in that folder. It holds your Windows
    version, the results, and no names of accounts, files or folders. Please add which virus scanner
    you use, and whether it said anything.
 
 If you have a OneDrive folder, a second drive, a USB stick or a network share, please try them too.
-The trial makes a folder of its own there for some seconds (in OneDrive it may be uploaded), and
-removes it. Name only those you have:
+The trial makes a folder of its own there for some seconds, with a copy of the decoder and a small
+text file in it (in OneDrive they may be uploaded), and removes it. Name only those you have:
 
 ```powershell
 .\haychat-lockdown-trial.exe folders "$env:OneDrive" D:\ \\SERVER\SHARE
@@ -46,9 +51,9 @@ removes it. Name only those you have:
 
 This writes a new result file, so rename the first one before.
 
-**What we want to see** is in the first two tables: under `token+LPAC`, "PNG, JPEG and GIF decoded",
-and "worked 1 of 26" (the one is shared memory). Anything else there is worth a message, and so is a
-window that opens or a warning.
+**What we want to see** is under `token+start`: "PNG, JPEG and GIF decoded" in the first table,
+"worked 2 of 31" in the second (both are shared memory), and "denied" for the token for nobody.
+Anything else there is worth a message, and so is a window that opens or a warning.
 
 ## For maintainers
 
@@ -69,10 +74,10 @@ The parts, each of them also alone (`haychat-lockdown-trial.exe attempts`):
 
 | Part | What it shows |
 | --- | --- |
-| `attempts` | Every attempt under every lock-down; a crash and an endless loop; the token; the handles the decoder holds |
+| `attempts` | Every attempt under every lock-down; a crash and an endless loop; the token; what Windows counts for shared memory; every attempt again with Windows' token for nobody; the handles the decoder holds, and what opens by way of them |
 | `layers` | Which attempts work once one layer is taken out, and when the decoder forgets to give up the token it was started with |
 | `cost` | What a start costs: the first of a new file, 100 in turns, 20 at once, and a decoder that was waiting |
-| `folders` | Whether it starts from the trial's folder, the temporary folder, there with the mark of a download, and from the folders you name |
+| `folders` | Whether it starts from the trial's folder, the temporary folder, there with the mark of a download, and from the folders you name; and whether an attempt can read a file beside it (FAT and exFAT keep no permissions) |
 
 `haychat-lockdown-trial.exe decode PICTURE...` decodes pictures under the recommended lock-down and
 shows time and memory.

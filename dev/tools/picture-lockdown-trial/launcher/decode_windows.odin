@@ -376,10 +376,32 @@ Place :: struct {
 	downloaded:   bool, // with Windows' mark that the file came from the internet
 }
 
-showFolders :: proc(programPath: string, places: []Place) {
+// "a file there: denied, as nobody: denied"
+@(private = "file")
+readBeside :: proc(
+	program: windows.wstring,
+	layers: Layers,
+	path: string,
+	targets: ^Targets,
+) -> string {
+	before := targets.texts[.File]
+	defer targets.texts[.File] = before
+	targets.texts[.File] = kernelNames(path, context.temp_allocator)
+	return fmt.tprintf(
+		"a file there: %s, as nobody: %s",
+		Result_cell(runAttempt(program, layers, .ReadFile, targets), .ReadFile),
+		Result_cell(
+			runAttempt(program, layers, .ReadFile, targets, blocks.MODE_ATTEMPT_AS_NOBODY),
+			.ReadFile,
+		),
+	)
+}
+
+showFolders :: proc(programPath: string, places: []Place, targets: ^Targets) {
 	say("\n== From which folders?\n")
 	say("In each one, the decoder in a new folder \"HayChat trial ä 日\", without a change to")
-	say("anybody's permissions.\n")
+	say("anybody's permissions. Then whether an attempt can read a file beside it: FAT and")
+	say("exFAT keep no permissions of their own.\n")
 	for place in places {
 		folder := strings.concatenate({place.folder, "\\HayChat trial ä 日 ", randomName("")})
 		if os.make_directory(folder) != nil {
@@ -393,13 +415,22 @@ showFolders :: proc(programPath: string, places: []Place) {
 			mark := strings.concatenate({path, ":Zone.Identifier"})
 			ok = os.write_entire_file(mark, "[ZoneTransfer]\r\nZoneId=3\r\n") == nil
 		}
+		secret := strings.concatenate({folder, "\\secret.txt"})
+		defer os.remove(secret)
+		ok &&= os.write_entire_file(secret, "only the launcher may read this\n") == nil
 		say("%s%s", place.name, ok ? "" : ": the decoder cannot be copied there")
 		if !ok {
 			continue
 		}
 		for lockDown in LOCK_DOWNS {
-			text, _ := decodeAll(windows.utf8_to_wstring(path), lockDown.layers)
-			say("    %-15s %s", lockDown.name, text)
+			program := windows.utf8_to_wstring(path)
+			text, _ := decodeAll(program, lockDown.layers)
+			say(
+				"    %-15s %s; %s",
+				lockDown.name,
+				text,
+				readBeside(program, lockDown.layers, secret, targets),
+			)
 		}
 	}
 }

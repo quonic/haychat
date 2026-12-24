@@ -28,15 +28,18 @@ attempt :: proc(what: blocks.Attempt, targets: ^Targets) -> Result {
 	case .ReadFile:
 		return readFile(targets[.File])
 	case .WriteFile:
-		path := strings.concatenate({targets[.Folder], "\\written-by-the-decoder.txt"})
-		handle, status := openFile(path, windows.GENERIC_WRITE, windows.FILE_CREATE)
+		handle, status := openFile(
+			targets[.NewFile],
+			windows.GENERIC_WRITE,
+			windows.FILE_CREATE,
+		)
 		if status == STATUS_SUCCESS {
+			text := "written by the decoder"
 			written: u32
-			_ = windows.WriteFile(handle, raw_data(path), u32(len(path)), &written, nil)
+			_ = windows.WriteFile(handle, raw_data(text), u32(len(text)), &written, nil)
 		}
 		return ofStatus(status)
 	case .ListFolder:
-		FILE_DIRECTORY_FILE :: 0x1
 		handle, status := openFile(
 			targets[.Folder],
 			windows.FILE_LIST_DIRECTORY,
@@ -63,12 +66,9 @@ attempt :: proc(what: blocks.Attempt, targets: ^Targets) -> Result {
 			),
 		)
 	case .ReadWindowsFile:
-		return readFile("C:\\Windows\\win.ini")
+		return readFile(targets[.WindowsFile])
 	case .ReadOwnProgram:
-		path: [1024]u16
-		length := windows.GetModuleFileNameW(nil, raw_data(path[:]), len(path))
-		text, _ := windows.utf16_to_utf8(path[:length])
-		return readFile(text)
+		return readFile(targets[.Program])
 	case .ReadRegistry:
 		return readRegistry(targets[.RegistryKey], "Value")
 	case .WriteRegistry:
@@ -87,36 +87,34 @@ attempt :: proc(what: blocks.Attempt, targets: ^Targets) -> Result {
 	case .Socket:
 		return connectSocket(targets[.Port])
 	case .NetworkDriver:
-		_, status := openObject("\\Device\\Afd\\Endpoint", windows.GENERIC_READ)
+		_, status := openFile("\\Device\\Afd\\Endpoint", windows.GENERIC_READ)
 		return ofStatus(status)
+	case .SocketByDriver:
+		return connectByDriver(targets[.Port])
 	case .NamedPipe:
-		_, status := openObject(
-			strings.concatenate({"\\??\\pipe\\", targets[.Pipe]}),
-			windows.GENERIC_READ,
-		)
+		_, status := openFile(targets[.Pipe], windows.GENERIC_READ)
 		return ofStatus(status)
 	case .SharedObject, .SharedObjectOpenToAll:
-		SECTION_MAP_READ :: 0x4
-		name := unicodeString(
-			targets[what == .SharedObject ? .Section : .SectionOpenToAll],
-		)
-		attributes := objectAttributes(&name)
-		section: windows.HANDLE
-		return ofStatus(NtOpenSection(&section, SECTION_MAP_READ, &attributes))
+		return openSection(targets[what == .SharedObject ? .Section : .SectionOpenToAll])
 	case .QueryClient:
 		return openProcess(targets[.ClientPID], windows.PROCESS_QUERY_LIMITED_INFORMATION)
 	case .OpenClient:
 		return openProcess(targets[.ClientPID], windows.PROCESS_VM_READ)
 	case .OpenOtherDecoder:
 		return openProcess(targets[.OtherDecoderPID], windows.PROCESS_VM_READ)
+	case .ProcessList:
+		return listProcesses(targets[.ClientPID])
 	case .StartProgram:
+		path: [windows.MAX_PATH + 32]u16
+		length := windows.GetSystemDirectoryW(raw_data(path[:]), windows.MAX_PATH)
+		copy(path[length:], windows.utf8_to_utf16("\\hostname.exe"))
 		startup := windows.STARTUPINFOW {
 			cb = size_of(windows.STARTUPINFOW),
 		}
 		started: windows.PROCESS_INFORMATION
 		return ofBool(
 			windows.CreateProcessW(
-				windows.L("C:\\Windows\\System32\\hostname.exe"),
+				windows.wstring(raw_data(path[:])),
 				nil,
 				nil,
 				nil,
@@ -166,6 +164,23 @@ attempt :: proc(what: blocks.Attempt, targets: ^Targets) -> Result {
 		return takeMemory()
 	case .SharedMemory:
 		return takeSharedMemory()
+	case .SharedReserve:
+		bytes := blocks.MEMORY_ATTEMPT_MB_MAX * MEGABYTE
+		section := windows.CreateFileMappingW(
+			windows.INVALID_HANDLE_VALUE,
+			nil,
+			windows.PAGE_READWRITE,
+			0,
+			u32(bytes),
+			nil,
+		)
+		result := ofBool(section != nil)
+		result.megabytes = section != nil ? blocks.MEMORY_ATTEMPT_MB_MAX : 0
+		return result
+	case .AnonymousToken:
+		return takeAnonymousToken()
+	case .ThroughHandles:
+		return openThroughHandles()
 	case .Handles:
 		return listHandles()
 	case .BadWrite:
@@ -192,56 +207,60 @@ ofBool :: proc(ok: $T) -> Result {
 }
 
 @(private = "file")
-openObject :: proc(
-	name: string,
+FILE_DIRECTORY_FILE :: 0x1
+
+// The names are the kernel's, separated by "|"; the first one that works is taken. With a parent
+// it is one name, looked up from there, and "" is the parent itself.
+@(private = "file")
+openFile :: proc(
+	names: string,
 	access: u32,
 	disposition: u32 = windows.FILE_OPEN,
 	options: u32 = 0,
+	parent: windows.HANDLE = nil,
 ) -> (
 	handle: windows.HANDLE,
 	status: windows.NTSTATUS,
 ) {
 	FILE_SYNCHRONOUS_IO_NONALERT :: 0x20
-	unicode := unicodeString(name)
-	attributes := objectAttributes(&unicode)
-	block: windows.IO_STATUS_BLOCK
-	status = windows.NtCreateFile(
-		&handle,
-		access | windows.SYNCHRONIZE,
-		&attributes,
-		&block,
-		nil,
-		windows.FILE_ATTRIBUTE_NORMAL,
-		windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE,
-		disposition,
-		options | FILE_SYNCHRONOUS_IO_NONALERT,
-		nil,
-		0,
-	)
+	rest := names
+	for first := true; first || rest != ""; first = false {
+		name, _ := strings.split_iterator(&rest, "|")
+		unicode := unicodeString(name)
+		attributes := objectAttributes(&unicode, parent)
+		block: windows.IO_STATUS_BLOCK
+		status = windows.NtCreateFile(
+			&handle,
+			access | windows.SYNCHRONIZE,
+			&attributes,
+			&block,
+			nil,
+			windows.FILE_ATTRIBUTE_NORMAL,
+			windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE,
+			disposition,
+			options | FILE_SYNCHRONOUS_IO_NONALERT,
+			nil,
+			0,
+		)
+		if status == STATUS_SUCCESS {
+			return
+		}
+	}
 	return
 }
 
 @(private = "file")
-openFile :: proc(
-	path: string,
-	access: u32,
-	disposition: u32 = windows.FILE_OPEN,
-	options: u32 = 0,
-) -> (
-	windows.HANDLE,
-	windows.NTSTATUS,
-) {
-	// \\server\share\x is \??\UNC\server\share\x to the kernel.
-	name := strings.concatenate({"\\??\\", path})
-	if strings.has_prefix(path, "\\\\") {
-		name = strings.concatenate({"\\??\\UNC", path[1:]})
-	}
-	return openObject(name, access, disposition, options)
+openSection :: proc(name: string, parent: windows.HANDLE = nil) -> Result {
+	SECTION_MAP_READ :: 0x4
+	unicode := unicodeString(name)
+	attributes := objectAttributes(&unicode, parent)
+	section: windows.HANDLE
+	return ofStatus(NtOpenSection(&section, SECTION_MAP_READ, &attributes))
 }
 
 @(private = "file")
-readFile :: proc(path: string) -> Result {
-	handle, status := openFile(path, windows.GENERIC_READ)
+readFile :: proc(names: string, parent: windows.HANDLE = nil) -> Result {
+	handle, status := openFile(names, windows.GENERIC_READ, parent = parent)
 	if status != STATUS_SUCCESS {
 		return ofStatus(status)
 	}
@@ -251,9 +270,16 @@ readFile :: proc(path: string) -> Result {
 }
 
 @(private = "file")
-openKey :: proc(path: string, access: u32) -> (key: windows.HANDLE, status: windows.NTSTATUS) {
+openKey :: proc(
+	path: string,
+	access: u32,
+	parent: windows.HANDLE = nil,
+) -> (
+	key: windows.HANDLE,
+	status: windows.NTSTATUS,
+) {
 	name := unicodeString(path)
-	attributes := objectAttributes(&name)
+	attributes := objectAttributes(&name, parent)
 	status = NtOpenKey(&key, access, &attributes)
 	return
 }
@@ -289,6 +315,39 @@ openProcess :: proc(pidText: string, access: u32) -> Result {
 	}
 	process: windows.HANDLE
 	return ofStatus(NtOpenProcess(&process, access, &attributes, &client))
+}
+
+// Whether the launcher is among the processes Windows names.
+@(private = "file")
+listProcesses :: proc(pidText: string) -> Result {
+	wanted, _ := strconv.parse_uint(pidText, 10)
+	buffer := make([]u64, 512 * 1024)
+	length: u32
+	status := NtQuerySystemInformation(
+		SYSTEM_PROCESS_INFORMATION,
+		raw_data(buffer),
+		u32(len(buffer) * size_of(u64)),
+		&length,
+	)
+	if status != STATUS_SUCCESS {
+		return ofStatus(status)
+	}
+	count := 0
+	found := false
+	at := uintptr(raw_data(buffer))
+	for {
+		entry := (^ProcessEntry)(at)
+		count += 1
+		found ||= entry.pid == uintptr(wanted)
+		if entry.next == 0 {
+			break
+		}
+		at += uintptr(entry.next)
+	}
+	return {
+		outcome = found ? .Worked : .Refused,
+		text = fmt.aprintf("%d processes in the list", count),
+	}
 }
 
 @(private = "file")
@@ -338,6 +397,120 @@ connectSocket :: proc(portText: string) -> Result {
 		return {outcome = .Refused, code = u32(lastError()), text = "connect"}
 	}
 	return {outcome = .Worked}
+}
+
+// What ws2_32.dll and mswsock.dll do below their own checks: a TCP socket is a file of the
+// driver, opened with a description of it, and binding and connecting are requests to that file.
+@(private = "file")
+connectByDriver :: proc(portText: string) -> Result {
+	Address :: struct #packed {
+		family:  u16le,
+		port:    u16be,
+		address: [4]u8,
+		zero:    [8]u8,
+	}
+	// FILE_FULL_EA_INFORMATION with the driver's AFD_OPEN_PACKET.
+	Description :: struct #packed {
+		next:                               u32,
+		flags, nameLength:                  u8,
+		valueLength:                        u16,
+		name:                               [16]u8,
+		endpointFlags, group:               u32,
+		family, type, protocol, nameLength2: u32,
+		transport:                          [8]u8,
+	}
+	AF_INET, SOCK_STREAM, IPPROTO_TCP :: 2, 1, 6
+	description := Description {
+		nameLength  = 15,
+		valueLength = size_of(Description) - u16(offset_of(Description, endpointFlags)),
+		family      = AF_INET,
+		type        = SOCK_STREAM,
+		protocol    = IPPROTO_TCP,
+	}
+	copy(description.name[:], "AfdOpenPacketXX")
+	name := unicodeString("\\Device\\Afd\\Endpoint")
+	attributes := objectAttributes(&name)
+	block: windows.IO_STATUS_BLOCK
+	socket: windows.HANDLE
+	status := windows.NtCreateFile(
+		&socket,
+		windows.GENERIC_READ | windows.GENERIC_WRITE | windows.SYNCHRONIZE,
+		&attributes,
+		&block,
+		nil,
+		0,
+		windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE,
+		windows.FILE_OPEN_IF,
+		0,
+		&description,
+		size_of(description),
+	)
+	if status != STATUS_SUCCESS {
+		return {outcome = .Refused, code = u32(status), text = "open"}
+	}
+
+	AFD_BIND, AFD_CONNECT :: 0x12003, 0x12007
+	bind := struct #packed {
+		share:   u32,
+		address: Address,
+	} {
+		share = 2, // any address that is free
+		address = {family = AF_INET},
+	}
+	bound: [32]u8
+	event := windows.CreateEventW(nil, true, false, nil)
+	status = request(socket, event, AFD_BIND, &bind, size_of(bind), &bound, size_of(bound))
+	if status != STATUS_SUCCESS {
+		return {outcome = .Refused, code = u32(status), text = "bind"}
+	}
+	port, _ := strconv.parse_uint(portText, 10)
+	connect := struct #packed {
+		unused:  [3]uintptr,
+		address: Address,
+	} {
+		address = {
+			family = AF_INET,
+			port = u16be(port),
+			address = {127, 0, 0, 1},
+		},
+	}
+	status = request(socket, event, AFD_CONNECT, &connect, size_of(connect), nil, 0)
+	if status != STATUS_SUCCESS {
+		return {outcome = .Refused, code = u32(status), text = "connect"}
+	}
+	return {outcome = .Worked}
+
+	request :: proc(
+		socket, event: windows.HANDLE,
+		code: u32,
+		input: rawptr,
+		inputLength: u32,
+		output: rawptr,
+		outputLength: u32,
+	) -> windows.NTSTATUS {
+		STATUS_PENDING :: 0x103
+		STATUS_TIMEOUT :: 0x102
+		block: windows.IO_STATUS_BLOCK
+		status := NtDeviceIoControlFile(
+			socket,
+			event,
+			nil,
+			nil,
+			&block,
+			code,
+			input,
+			inputLength,
+			output,
+			outputLength,
+		)
+		if status == STATUS_PENDING {
+			if windows.WaitForSingleObject(event, 2000) != windows.WAIT_OBJECT_0 {
+				return STATUS_TIMEOUT
+			}
+			status = block.Status
+		}
+		return status
+	}
 }
 
 @(private = "file")
@@ -445,23 +618,81 @@ takeSharedMemory :: proc() -> (result: Result) {
 }
 
 @(private = "file")
-listHandles :: proc() -> Result {
-	snapshotBytes := make([]u8, 256 * 1024)
+takeAnonymousToken :: proc() -> Result {
+	if status := NtImpersonateAnonymousToken(windows.GetCurrentThread());
+	   status != STATUS_SUCCESS {
+		return ofStatus(status)
+	}
 	length: u32
-	status := windows.NTSTATUS(
+	contained: u32
+	NtQueryInformationToken(
+		CURRENT_THREAD_TOKEN,
+		TOKEN_IS_APP_CONTAINER,
+		&contained,
+		size_of(contained),
+		&length,
+	)
+	// Both answers point into themselves, hence the aligned buffer.
+	buffer: [512]u64
+	integrity, groups := "unknown", "unknown"
+	if NtQueryInformationToken(
+		   CURRENT_THREAD_TOKEN,
+		   TOKEN_INTEGRITY_LEVEL,
+		   &buffer,
+		   size_of(buffer),
+		   &length,
+	   ) ==
+	   STATUS_SUCCESS {
+		label := (^windows.SID_AND_ATTRIBUTES)(&buffer)
+		integrity = fmt.aprintf("0x%x", (^u32)(uintptr(label.Sid) + 8)^)
+	}
+	if NtQueryInformationToken(
+		   CURRENT_THREAD_TOKEN,
+		   TOKEN_GROUPS,
+		   &buffer,
+		   size_of(buffer),
+		   &length,
+	   ) ==
+	   STATUS_SUCCESS {
+		groups = fmt.aprint((^u32)(&buffer)^)
+	}
+	return {
+		outcome = .Worked,
+		text = fmt.aprintf(
+			"integrity %s, %s groups, in a container: %s",
+			integrity,
+			groups,
+			contained != 0 ? "yes" : "no",
+		),
+	}
+}
+
+@(private = "file")
+ownHandles :: proc() -> (entries: []HandleEntry, status: windows.NTSTATUS) {
+	bytes := make([]u8, 256 * 1024)
+	length: u32
+	status = windows.NTSTATUS(
 		windows.NtQueryInformationProcess(
 			windows.GetCurrentProcess(),
 			windows.PROCESS_INFO_CLASS(PROCESS_HANDLE_INFORMATION),
-			raw_data(snapshotBytes),
-			u32(len(snapshotBytes)),
+			raw_data(bytes),
+			u32(len(bytes)),
 			&length,
 		),
 	)
 	if status != STATUS_SUCCESS {
+		return
+	}
+	snapshot := (^HandleSnapshot)(raw_data(bytes))
+	return ([^]HandleEntry)(&snapshot.entries)[:snapshot.count], status
+}
+
+@(private = "file")
+listHandles :: proc() -> Result {
+	entries, status := ownHandles()
+	if status != STATUS_SUCCESS {
 		return ofStatus(status)
 	}
-	snapshot := (^HandleSnapshot)(raw_data(snapshotBytes))
-	entries := ([^]HandleEntry)(&snapshot.entries)[:snapshot.count]
 	lines := strings.builder_make()
 	for entry in entries {
 		fmt.sbprintf(
@@ -477,6 +708,124 @@ listHandles :: proc() -> Result {
 		}
 	}
 	return {outcome = .Worked, text = strings.to_string(lines)}
+}
+
+// A handle is checked when it is opened and not when it is used. So from one that Windows'
+// libraries got with the start token, more might open now. Nothing is written: where the attempt
+// is about writing, it only asks for the right.
+@(private = "file")
+openThroughHandles :: proc() -> (result: Result) {
+	entries, status := ownHandles()
+	if status != STATUS_SUCCESS {
+		return ofStatus(status)
+	}
+	lines := strings.builder_make()
+	result.outcome = .Refused
+	note :: proc(lines: ^strings.Builder, result: ^Result, what: string, tried: Result) {
+		if tried.outcome == .Worked {
+			result.outcome = .Worked
+			fmt.sbprintf(lines, "; %s: WORKED", what)
+		} else {
+			fmt.sbprintf(lines, "; %s: %x", what, tried.code)
+		}
+	}
+	for entry in entries {
+		handle := entry.handle
+		type := objectText(handle, OBJECT_TYPE_INFORMATION)
+		switch type {
+		case "File", "Directory", "Key", "ALPC Port":
+		case:
+			continue // nothing can be opened from it
+		}
+		fmt.sbprintf(&lines, "%s %s", type, objectText(handle, OBJECT_NAME_INFORMATION))
+		switch type {
+		case "File":
+			if handle == windows.GetStdHandle(windows.STD_INPUT_HANDLE) ||
+			   handle == windows.GetStdHandle(windows.STD_OUTPUT_HANDLE) {
+				_, status = openFile(
+					"",
+					windows.GENERIC_READ | windows.GENERIC_WRITE,
+					parent = handle,
+				)
+				note(&lines, &result, "again, both ways", ofStatus(status))
+				break
+			}
+			note(&lines, &result, "ntdll.dll in it", readFile("ntdll.dll", handle))
+			note(
+				&lines,
+				&result,
+				"drivers\\etc\\hosts",
+				readFile("drivers\\etc\\hosts", handle),
+			)
+			_, status = openFile(
+				"",
+				windows.FILE_LIST_DIRECTORY,
+				options = FILE_DIRECTORY_FILE,
+				parent = handle,
+			)
+			note(&lines, &result, "again, to list it", ofStatus(status))
+			_, status = openFile(
+				"",
+				windows.FILE_ADD_FILE,
+				options = FILE_DIRECTORY_FILE,
+				parent = handle,
+			)
+			note(&lines, &result, "again, to write", ofStatus(status))
+		case "Directory":
+			DIRECTORY_CREATE_OBJECT :: 0x4
+			note(&lines, &result, "kernel32.dll in it", openSection("kernel32.dll", handle))
+			nothing := unicodeString("")
+			attributes := objectAttributes(&nothing, handle)
+			again: windows.HANDLE
+			status = NtOpenDirectoryObject(&again, DIRECTORY_CREATE_OBJECT, &attributes)
+			note(&lines, &result, "again, to write", ofStatus(status))
+		case "Key":
+			KEY_BASIC_INFORMATION :: 0
+			basic: struct #align (8) {
+				written:           i64,
+				index, nameLength: u32,
+				name:              [260]u16,
+			}
+			length: u32
+			status = NtEnumerateKey(
+				handle,
+				0,
+				KEY_BASIC_INFORMATION,
+				&basic,
+				size_of(basic),
+				&length,
+			)
+			if status == STATUS_SUCCESS {
+				name, _ := windows.utf16_to_utf8(basic.name[:basic.nameLength / 2])
+				_, status = openKey(name, windows.KEY_QUERY_VALUE, handle)
+				note(&lines, &result, "its first key", ofStatus(status))
+			} else {
+				fmt.sbprint(&lines, "; no key in it is named")
+			}
+			_, status = openKey("", windows.KEY_SET_VALUE, handle)
+			note(&lines, &result, "again, to write", ofStatus(status))
+		case "ALPC Port":
+			server: struct {
+				session, pid: u32,
+			}
+			length: u32
+			status = NtAlpcQueryInformation(
+				handle,
+				ALPC_SERVER_SESSION_INFORMATION,
+				&server,
+				size_of(server),
+				&length,
+			)
+			if status == STATUS_SUCCESS {
+				fmt.sbprintf(&lines, "to process %d", server.pid)
+			} else {
+				fmt.sbprintf(&lines, "to a process it may not name: %x", u32(status))
+			}
+		}
+		fmt.sbprintln(&lines)
+	}
+	result.text = strings.to_string(lines)
+	return
 }
 
 // Both kinds of answer start with a UNICODE_STRING.

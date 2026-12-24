@@ -45,6 +45,8 @@ run :: proc() -> u32 {
 		return show()
 	case strings.has_suffix(commandLine, " " + blocks.MODE_ATTEMPT):
 		return attemptAsOrdered()
+	case strings.has_suffix(commandLine, " " + blocks.MODE_ATTEMPT_AS_NOBODY):
+		return attemptAsOrdered(asNobody = true)
 	}
 	return EXIT_USAGE
 }
@@ -107,7 +109,7 @@ show :: proc() -> u32 {
 }
 
 @(private = "file")
-attemptAsOrdered :: proc() -> u32 {
+attemptAsOrdered :: proc(asNobody := false) -> u32 {
 	order: blocks.Order
 	if !readAll(mem.ptr_to_bytes(&order)) || u32(order.magic) != blocks.MAGIC {
 		return EXIT_NO_REQUEST
@@ -121,7 +123,13 @@ attemptAsOrdered :: proc() -> u32 {
 	for &target in targets {
 		target, _ = strings.split_iterator(&rest, "\n")
 	}
-	result := attempt(blocks.Attempt(order.attempt), &targets)
+	result: Result
+	if status := asNobody ? NtImpersonateAnonymousToken(windows.GetCurrentThread()) : 0;
+	   status == STATUS_SUCCESS {
+		result = attempt(blocks.Attempt(order.attempt), &targets)
+	} else {
+		result = {outcome = .NotReached, code = u32(status)}
+	}
 	report := blocks.Report {
 		magic      = u32le(blocks.MAGIC),
 		outcome    = u8(result.outcome),

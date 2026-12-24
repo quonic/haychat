@@ -16,7 +16,7 @@ Layer :: enum u8 {
 	// The container may not even open what every app may ("less privileged AppContainer").
 	LowPrivilege,
 	// A token with no privileges, no groups, and the one restricting SID nothing is granted to,
-	// at untrusted integrity.
+	// at low integrity.
 	RestrictedToken,
 	// One process, a memory limit, no windows, clipboard or desktop of others, ends with its handle.
 	Job,
@@ -25,8 +25,12 @@ Layer :: enum u8 {
 	NoPrograms,
 	NoNewCode,
 	Hardening,
+	// The container only around the better token the first thread has for the start
+	// (createTokens), not around the process: a process inside one may ask for Windows' token for
+	// nobody, and that one opens the network driver. A process with a restricted token may not.
+	ContainedStart,
 }
-Layers :: distinct bit_set[Layer;u8]
+Layers :: distinct bit_set[Layer;u16]
 
 // What every lock-down here has besides its token.
 COMMON_LAYERS :: Layers{.Job, .NoWindowSystem, .NoPrograms, .NoNewCode, .Hardening}
@@ -146,7 +150,9 @@ startDecoder :: proc(
 	name, _ := windows.wstring_to_utf8(program, -1)
 	commandLine := windows.utf8_to_wstring(fmt.tprintf("\"%s\" %s", name, mode))
 	// Nothing of the client's own environment; the loader wants this one.
-	environment := windows.utf8_to_utf16("SystemRoot=C:\\Windows\x00\x00")
+	environment := windows.utf8_to_utf16(
+		fmt.tprintf("SystemRoot=%s\x00\x00", windowsFolder()),
+	)
 	flags :=
 		windows.EXTENDED_STARTUPINFO_PRESENT |
 		windows.CREATE_UNICODE_ENVIRONMENT |
@@ -196,6 +202,14 @@ startDecoder :: proc(
 		}
 	}
 	return
+}
+
+// Without a line break or a slash at its end; in the temporary allocator.
+windowsFolder :: proc() -> string {
+	path: [windows.MAX_PATH]u16
+	length := GetSystemWindowsDirectoryW(raw_data(path[:]), len(path))
+	text, _ := windows.utf16_to_utf8(path[:length])
+	return text
 }
 
 // Ends the process if it still runs, and waits until it is gone.
@@ -362,7 +376,7 @@ createTokens :: proc(layers: Layers) -> (token, startToken: windows.HANDLE, erro
 	}
 	defer windows.CloseHandle(own)
 	container: rawptr
-	if .AppContainer in layers {
+	if layers & {.AppContainer, .ContainedStart} != {} {
 		// The name is enough: no profile, so no folder and no registry key is made for it.
 		name := windows.utf8_to_wstring(randomName("haychat-picture-"))
 		if result := DeriveAppContainerSidFromAppContainerName(name, &container); result < 0 {
@@ -428,7 +442,10 @@ createTokens :: proc(layers: Layers) -> (token, startToken: windows.HANDLE, erro
 	setLowIntegrity(restricted) or_return
 	setLowIntegrity(start) or_return
 
-	token = createContainedToken(restricted, container) or_return
+	token = createContainedToken(
+		restricted,
+		.AppContainer in layers ? container : nil,
+	) or_return
 	contained := createContainedToken(start, container) or_return
 	defer windows.CloseHandle(contained)
 	if !DuplicateTokenEx(

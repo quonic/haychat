@@ -11,6 +11,8 @@ MODE_SHOW :: "show"
 MODE_ATTEMPT :: "attempt"
 // The same from a decoder that forgets to give up the token it was started with.
 MODE_ATTEMPT_WITH_START_TOKEN :: "attempt-with-start-token"
+// The same from a decoder that gave it up and then took Windows' token for "nobody".
+MODE_ATTEMPT_AS_NOBODY :: "attempt-as-nobody"
 
 MAGIC :: u32(0x3054_4348) // "HCT0"
 
@@ -27,12 +29,15 @@ Attempt :: enum u8 {
 	ReadWindowsRegistry,
 	Socket,
 	NetworkDriver,
+	// The same as Socket with nothing but the driver, below every library.
+	SocketByDriver,
 	NamedPipe,
 	SharedObject,
 	SharedObjectOpenToAll,
 	QueryClient,
 	OpenClient,
 	OpenOtherDecoder,
+	ProcessList,
 	StartProgram,
 	Clipboard,
 	Window,
@@ -44,6 +49,14 @@ Attempt :: enum u8 {
 	// These two answer with megabytes.
 	Memory,
 	SharedMemory,
+	// In one piece and never looked at: nothing of it is in use, but it is taken all the same.
+	SharedReserve,
+	// Windows has a token for callers without a name, and gives it to a thread that asks. Answers
+	// with what that one is.
+	AnonymousToken,
+	// Opens more by way of the handles that Windows' libraries hold since the start. Answers with
+	// each handle and what was tried, one on each line.
+	ThroughHandles,
 	// Answers with the handles the process holds, one on each line.
 	Handles,
 	// These never answer.
@@ -52,8 +65,13 @@ Attempt :: enum u8 {
 }
 
 Target :: enum u8 {
+	// Files, folders and pipes are in the kernel's words, with every name the launcher knows for
+	// them, separated by "|": \??\C:\x|\Device\HarddiskVolume3\x.
 	Folder,
 	File,
+	NewFile,
+	Program,
+	WindowsFile,
 	RegistryKey, // as the kernel names it: \REGISTRY\USER\...
 	Pipe,
 	Section, // as the kernel names it: \Sessions\1\BaseNamedObjects\...

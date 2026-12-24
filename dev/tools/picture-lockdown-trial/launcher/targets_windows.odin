@@ -11,22 +11,44 @@ import "core:strings"
 import "core:sys/windows"
 
 Targets :: struct {
-	texts:    [blocks.Target]string,
-	keyPath:  windows.wstring,
-	key:      windows.HKEY,
+	texts:                     [blocks.Target]string,
+	file, newFile, pipeName:   string,
+	keyPath:                   windows.wstring,
+	key:                       windows.HKEY,
 	section, sectionOpenToAll: windows.HANDLE,
-	listener: net.TCP_Socket,
-	pipe:     windows.HANDLE,
+	listener:                  net.TCP_Socket,
+	pipe:                      windows.HANDLE,
+}
+
+// Every name the kernel has for a file: the one below the drive letter, and the one below the
+// drive itself, which needs no look at the letter.
+kernelNames :: proc(path: string, allocator := context.allocator) -> string {
+	if strings.has_prefix(path, "\\\\") {
+		return fmt.aprintf("\\??\\UNC%s|\\Device\\Mup%s", path[1:], path[1:], allocator = allocator)
+	}
+	device: [256]u16
+	letter := windows.utf8_to_wstring(path[:min(2, len(path))])
+	if QueryDosDeviceW(letter, raw_data(device[:]), len(device)) == 0 {
+		return fmt.aprintf("\\??\\%s", path, allocator = allocator)
+	}
+	name, _ := windows.wstring_to_utf8(windows.wstring(raw_data(device[:])), -1)
+	return fmt.aprintf("\\??\\%s|%s%s", path, name, path[2:], allocator = allocator)
 }
 
 Targets_open :: proc(targets: ^Targets, folder: string) -> bool {
 	name := strings.clone(randomName("haychat-lockdown-trial-"))
 	texts := &targets.texts
-	texts[.Folder] = folder
-	texts[.File] = strings.concatenate({folder, "\\secret.txt"})
-	texts[.Pipe] = name
+	targets.file = strings.concatenate({folder, "\\secret.txt"})
+	targets.newFile = strings.concatenate({folder, "\\written-by-the-decoder.txt"})
+	targets.pipeName = name
+	texts[.Folder] = kernelNames(folder)
+	texts[.File] = kernelNames(targets.file)
+	texts[.NewFile] = kernelNames(targets.newFile)
+	windowsFile := strings.concatenate({windowsFolder(), "\\win.ini"})
+	texts[.WindowsFile] = strings.concatenate({"\\SystemRoot\\win.ini|", kernelNames(windowsFile)})
+	texts[.Pipe] = fmt.aprintf("\\??\\pipe\\%s|\\Device\\NamedPipe\\%s", name, name)
 	texts[.ClientPID] = fmt.aprint(windows.GetCurrentProcessId())
-	if os.write_entire_file(texts[.File], "only the launcher may read this\n") != nil {
+	if os.write_entire_file(targets.file, "only the launcher may read this\n") != nil {
 		return false
 	}
 
@@ -112,9 +134,9 @@ Targets_renewPipe :: proc(targets: ^Targets) -> bool {
 		windows.CloseHandle(targets.pipe)
 	}
 	targets.pipe = windows.CreateNamedPipeW(
-		windows.utf8_to_wstring(fmt.tprintf("\\\\.\\pipe\\%s", targets.texts[.Pipe])),
+		windows.utf8_to_wstring(fmt.tprintf("\\\\.\\pipe\\%s", targets.pipeName)),
 		windows.PIPE_ACCESS_DUPLEX,
-		windows.PIPE_TYPE_BYTE,
+		windows.PIPE_TYPE_BYTE | windows.PIPE_REJECT_REMOTE_CLIENTS,
 		1,
 		4096,
 		4096,
@@ -132,6 +154,6 @@ Targets_close :: proc(targets: ^Targets) {
 	net.close(targets.listener)
 	windows.RegCloseKey(targets.key)
 	RegDeleteKeyW(windows.HKEY_CURRENT_USER, targets.keyPath)
-	os.remove(targets.texts[.File])
-	os.remove(strings.concatenate({targets.texts[.Folder], "\\written-by-the-decoder.txt"}))
+	os.remove(targets.file)
+	os.remove(targets.newFile)
 }
