@@ -117,8 +117,9 @@ textGet :: proc(
 	}
 	if changed {
 		textSetLaidOut(ctx, entry)
-		layoutChanged(ctx, entry)
-	} else if widthChanged {
+		layoutReset(ctx, &entry.layout)
+	}
+	if changed || widthChanged {
 		layoutText(ctx, entry)
 	}
 	systemFontsUse(ctx, entry.systemFonts)
@@ -284,7 +285,7 @@ drawColorGlyphs :: proc(
 	for cluster in data.clusters[:data.num_clusters] {
 		offset := int(cluster.offset)
 		length := int(cluster.length)
-		if length == 0 || cluster.rect.w <= 0 {
+		if length == 0 || cluster.rect.w <= 0 || offset >= len(str) {
 			continue
 		}
 		width := f32(cluster.rect.w)

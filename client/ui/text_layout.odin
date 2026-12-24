@@ -43,6 +43,7 @@ TextLayout :: struct {
 	height:    f32, // With it
 	lineSkip:  f32,
 	rowHeight: f32, // Of the highest line, which may be more than the way to the next one
+	shaped:    bool, // rowHeight, width and lineSkip are known
 	width:     i32, // Unwrapped
 	places:    []TextPlace, // Only of a text that wraps; nil: to be shaped again
 	pieces:    []TextPiece, // nil: to be laid out again
@@ -63,20 +64,12 @@ LineText :: struct {
 	lastUsedFrame: u64,
 }
 
-// Lays out a text whose string or fonts are others now.
-@(private)
-layoutChanged :: proc(ctx: ^Context, entry: ^TextEntry) {
-	layoutForget(ctx, &entry.layout)
-	entry.layout = {}
-	shapeText(ctx, entry)
-	layoutText(ctx, entry)
-}
-
-// Lays out a text whose lines have another width now, or are not kept any more.
+// Lays out a text: one that is new or was changed (layoutReset), whose lines have another width
+// now, or are not kept any more.
 @(private)
 layoutText :: proc(ctx: ^Context, entry: ^TextEntry) {
 	layout := &entry.layout
-	if entry.wrapW > 0 && layout.places == nil {
+	if !layout.shaped || (entry.wrapW > 0 && layout.places == nil) {
 		shapeText(ctx, entry)
 	}
 	layoutLines(ctx, entry)
@@ -99,6 +92,13 @@ layoutForget :: proc(ctx: ^Context, layout: ^TextLayout) {
 	delete(layout.pieces)
 	layout.places = nil
 	layout.pieces = nil
+}
+
+// For a text whose string or fonts are others now.
+@(private)
+layoutReset :: proc(ctx: ^Context, layout: ^TextLayout) {
+	layoutForget(ctx, layout)
+	layout^ = {}
 }
 
 @(private = "file")
@@ -186,8 +186,20 @@ clearLineTexts :: proc(ctx: ^Context) {
 	ctx.lineTextsSize = 0
 }
 
+// SDL3_ttf's text of str, which is a part of the entry's laidOut. What is behind it in the text
+// (LAST_CHARACTER) does not belong to it.
 @(private = "file")
 newText :: proc(engine: ^ttf.TextEngine, entry: ^TextEntry, str: string) -> ^ttf.Text {
+	str := str
+	// Of the last letter of a text SDL3_ttf 3.2 loses the marks that only a fallback has. So
+	// another character goes behind it, one that does not show.
+	LAST_CHARACTER :: "\u200b"
+	if entry.systemFonts != {} && entry.direction == .LTR && str[len(str) - 1] >= 0x80 {
+		last := str[prevGraphemeBoundary(str, len(str)):]
+		if _, size := utf8.decode_rune_in_string(last); size < len(last) {
+			str = strings.concatenate({str, LAST_CHARACTER}, context.temp_allocator)
+		}
+	}
 	text := ttf.CreateText(engine, entry.leadFont, raw_data(str), uint(len(str)))
 	if text != nil {
 		_ = ttf.SetTextDirection(text, entry.direction)
@@ -203,6 +215,7 @@ newText :: proc(engine: ^ttf.TextEngine, entry: ^TextEntry, str: string) -> ^ttf
 shapeText :: proc(ctx: ^Context, entry: ^TextEntry) {
 	layout := &entry.layout
 	str := entry.laidOut
+	layout.shaped = true
 	layout.lineSkip = f32(ttf.GetFontLineSkip(entry.leadFont))
 	layout.rowHeight = layout.lineSkip
 	layout.width = 0
@@ -227,7 +240,7 @@ shapeText :: proc(ctx: ^Context, entry: ^TextEntry) {
 		layout.width = max(layout.width, w)
 		layout.rowHeight = max(layout.rowHeight, f32(h))
 		if entry.wrapW > 0 {
-			appendPlaces(&places, entry, text, i32(start))
+			appendPlaces(&places, entry, text, start, len(shown))
 		}
 	}
 	runtime.shrink(&places)
@@ -241,15 +254,15 @@ appendPlaces :: proc(
 	places: ^[dynamic]TextPlace,
 	entry: ^TextEntry,
 	text: ^ttf.Text,
-	start: i32,
+	start, size: int,
 ) {
 	data := text.internal
 	first := len(places)
 	reserve(places, first + int(data.num_clusters))
 	for cluster in data.clusters[:data.num_clusters] {
-		if cluster.length > 0 {
+		if cluster.length > 0 && int(cluster.offset) < size {
 			rect := cluster.rect
-			append(places, TextPlace{start + cluster.offset, rect.x, rect.x + rect.w})
+			append(places, TextPlace{i32(start) + cluster.offset, rect.x, rect.x + rect.w})
 		}
 	}
 	added := places[first:]
