@@ -1004,6 +1004,7 @@ testMainRouterRefusesUnsignedRoomChat :: proc(t: ^testing.T) {
 			&h,
 			peers[:],
 			common.ROOM_MESSAGE_SIGNATURE_INVALID_MESSAGE,
+			refused.clientMessageId,
 		)
 		routerTestExpectNoDatabaseQuery(&h, "expected an unsigned room message to stay local")
 	}

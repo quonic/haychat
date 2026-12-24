@@ -186,6 +186,7 @@ SQL_TESTS+=,server.testVideoSettingsStatementsAgainstPostgreSQL
 SQL_TESTS+=,server.testEncryptionKeyBundleV2MigrationUpgradesVersion20AgainstPostgreSQL
 SQL_TESTS+=,server.testRoomKeyEnvelopeWrapsAgainstPostgreSQL
 SQL_TESTS+=,server.testEnvelopeV2MigrationUpgradesVersion21AgainstPostgreSQL
+SQL_TESTS+=,server.testRemovalKindsMigrationUpgradesVersion22AgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

@@ -397,8 +397,11 @@ testRouterAdminRoomDeleteRemovesFilesAndTellsReaders :: proc(t: ^testing.T) {
 			"expected the file notice to decode",
 		)
 		assert(
-			removed.blobId == blob && removed.roomId == 1 && removed.chatMessageId == 701,
-			fmt.tprintf("expected the file notice to name the message, got %v", removed),
+			removed.blobId == blob &&
+			removed.roomId == 1 &&
+			removed.chatMessageId == 701 &&
+			removed.kind == .MessageDeleted,
+			fmt.tprintf("expected the file notice to name the deleted message, got %v", removed),
 		)
 	}
 	tombstone: common.ServerRoomMessageDeletedPayload

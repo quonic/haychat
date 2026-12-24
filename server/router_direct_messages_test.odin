@@ -87,10 +87,13 @@ routerTestSkipPresence :: proc(h: ^RouterTestHarness, peers: []RouterTestPeer) {
 	delete(presence.nickname)
 }
 
+// Expects a protocol error with this text that names exactly this message send (protocol 42):
+// the zero default for a refusal that answers none.
 routerTestExpectProtocolError :: proc(
 	h: ^RouterTestHarness,
 	peers: []RouterTestPeer,
 	expectedMessage: string,
+	names := common.ClientMessageID{},
 ) {
 	peerID, packet := routerTestReceive(h, peers)
 	defer delete(packet.payload)
@@ -100,13 +103,22 @@ routerTestExpectProtocolError :: proc(
 	)
 	errorPayload: common.ProtocolErrorResponse
 	assert(
-		cbor.unmarshal(packet.payload, &errorPayload) == nil,
+		cbor.unmarshal(packet.payload, &errorPayload, temp_allocator = context.allocator) == nil,
 		"expected protocol error decode to succeed",
 	)
 	defer delete(errorPayload.message)
 	assert(
 		errorPayload.message == expectedMessage,
 		fmt.tprintf("expected protocol error %q, got %q", expectedMessage, errorPayload.message),
+	)
+	assert(
+		errorPayload.clientMessageId == names,
+		fmt.tprintf(
+			"expected %q to name the send %v, got %v",
+			expectedMessage,
+			names,
+			errorPayload.clientMessageId,
+		),
 	)
 }
 
@@ -308,18 +320,18 @@ testMainRouterRejectsInvalidDirectMessages :: proc(t: ^testing.T) {
 	}
 	for invalid in invalidCases {
 		routerTestSendSealed(&h, &transport, peerID, .ClientDirectMessage, invalid.payload)
-		routerTestExpectProtocolError(&h, peers[:], invalid.expected)
+		routerTestExpectProtocolError(
+			&h,
+			peers[:],
+			invalid.expected,
+			invalid.payload.clientMessageId,
+		)
 		routerTestExpectNoDatabaseQuery(&h, "expected an invalid direct message to be refused")
 	}
 
 	// A recipient the database does not know is refused after the single post statement.
-	routerTestSendSealed(
-		&h,
-		&transport,
-		peerID,
-		.ClientDirectMessage,
-		routerTestPlainDirectMessage(&h, senderKey, 42, 999, "hello?"),
-	)
+	unknown := routerTestPlainDirectMessage(&h, senderKey, 42, 999, "hello?")
+	routerTestSendSealed(&h, &transport, peerID, .ClientDirectMessage, unknown)
 	postQuery := routerPollDatabaseQuery(&h)
 	defer IPC__database_query_request_deinit(postQuery.request)
 	MainRouterState_handleDatabaseResult(
@@ -331,7 +343,12 @@ testMainRouterRejectsInvalidDirectMessages :: proc(t: ^testing.T) {
 			result = common.DatabasePostDirectMessageResult{outcome = .UnknownRecipient},
 		},
 	)
-	routerTestExpectProtocolError(&h, peers[:], "Unknown direct message recipient")
+	routerTestExpectProtocolError(
+		&h,
+		peers[:],
+		"Unknown direct message recipient",
+		unknown.clientMessageId,
+	)
 	routerTestExpectNoNetworkMessage(&h, "expected an unknown recipient to fan out nothing")
 
 	session, ok := MainRouterState_getPeerSession(&h.state, peerID)
@@ -917,6 +934,108 @@ testMainRouterFailedAuthSuccessAnnouncesNoPresence :: proc(t: ^testing.T) {
 	peers := [?]RouterTestPeer{{watcherPeerID, &watcherTransport}}
 	MainRouterState_sendProtocolError(&h.pm, &h.state, watcherPeerID, "still in sequence")
 	routerTestExpectProtocolError(&h, peers[:], "still in sequence")
+}
+
+// Protocol 42 (#137): a refusal names the send it answers, whatever order the answers come in,
+// and only ever one the same session sent: never the ID a database result carries, nor another
+// session's. A payload that does not decode, and a refusal of anything but a message send,
+// names none.
+@(test)
+testMainRouterRefusalsNameOnlyTheSessionsOwnSend :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	alicePeer, bobPeer := u32(1), u32(2)
+	h.state.connectedPeers[bobPeer] = true
+	aliceKey, bobKey: common.IdentityPrivateKeyBytes
+	alice := routerCompleteHandshake(&h, alicePeer, 42, identityPrivateKeyOut = &aliceKey)
+	peers := [?]RouterTestPeer{{alicePeer, &alice}, {bobPeer, nil}}
+	bob := routerCompleteHandshake(&h, bobPeer, 43, identityPrivateKeyOut = &bobKey)
+	peers[1].transport = &bob
+	routerTestSkipPresence(&h, peers[:])
+
+	// Two sends of alice's and one of bob's wait for the database together.
+	first := routerTestSignedChat(&h, aliceKey, 1, 42, "first")
+	second := routerTestPlainDirectMessage(&h, aliceKey, 42, 43, "second", 60)
+	bobs := routerTestSignedChat(&h, bobKey, 1, 43, "bob's")
+	routerTestSendSealed(&h, &alice, alicePeer, .ClientChatMessage, first)
+	routerTestSendSealed(&h, &alice, alicePeer, .ClientDirectMessage, second)
+	routerTestSendSealed(&h, &bob, bobPeer, .ClientChatMessage, bobs)
+	queries: [3]DatabaseQuery
+	for &query in queries {
+		query = routerPollDatabaseQuery(&h)
+		IPC__database_query_request_deinit(query.request)
+	}
+
+	// The last one first, and the result claims bob's ID: alice's own is named.
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		queries[1].request_id,
+		common.DatabaseQueryResponse {
+			success = true,
+			result = common.DatabasePostDirectMessageResult {
+				outcome = .Duplicate,
+				storedMessage = {clientMessageId = bobs.clientMessageId},
+			},
+		},
+	)
+	routerTestExpectProtocolError(
+		&h,
+		peers[:],
+		common.DIRECT_MESSAGE_DUPLICATE_MESSAGE,
+		second.clientMessageId,
+	)
+	// A failed statement names its send too.
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		queries[0].request_id,
+		common.DatabaseQueryResponse {
+			success = false,
+			message = strings.clone("Database query failed"),
+		},
+	)
+	routerTestExpectProtocolError(&h, peers[:], "Database query failed", first.clientMessageId)
+	// So does a database restart, next to a request that is no message send.
+	routerTestSendSealed(
+		&h,
+		&alice,
+		alicePeer,
+		.ClientListRooms,
+		common.ClientListRoomsPayload{},
+	)
+	rooms := routerPollDatabaseQuery(&h)
+	IPC__database_query_request_deinit(rooms.request)
+	MainRouterState_failPendingDatabaseRequests(&h.pm, &h.state, "database restarting")
+	for _ in 0 ..< 2 {
+		peerID, packet := routerTestReceive(&h, peers[:])
+		defer delete(packet.payload)
+		refusal: common.ProtocolErrorResponse
+		assert(
+			packet.messageType == .ServerProtocolError &&
+			cbor.unmarshal(packet.payload, &refusal, temp_allocator = context.allocator) == nil,
+			"expected each pending request refused",
+		)
+		defer delete(refusal.message)
+		expected := peerID == bobPeer ? bobs.clientMessageId : common.ClientMessageID{}
+		assert(
+			refusal.clientMessageId == expected,
+			fmt.tprintf("expected peer %d's own send or none, got %v", peerID, refusal),
+		)
+	}
+
+	// No decoded payload, no ID.
+	MainRouterState_handleClientChatMessage(&h.pm, &h.state, alicePeer, {0xFF})
+	routerTestExpectProtocolError(&h, peers[:], "Invalid ClientChatMessage payload")
+	MainRouterState_handleClientDirectMessage(&h.pm, &h.state, alicePeer, {0xFF})
+	routerTestExpectProtocolError(&h, peers[:], "Invalid ClientDirectMessage payload")
+	MainRouterState_handleClientSealedDirectMessage(&h.pm, &h.state, alicePeer, {0xFF})
+	routerTestExpectProtocolError(&h, peers[:], "Invalid ClientSealedDirectMessage payload")
+	routerTestExpectNoNetworkMessage(&h, "expected one refusal per request")
 }
 
 @(test)

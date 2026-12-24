@@ -492,8 +492,9 @@ testRoomMessageEditsAndDeletesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 }
 
-// Files of a deleted message become Removed tombstones in the same statement (D8); only an
-// admin's delete logs them.
+// Files of a deleted message become Removed tombstones in the same statement (D8), of the kind
+// MessageDeleted whoever deleted it; only an admin's delete logs them. A file removed before
+// keeps its own kind, and its message's other files get theirs.
 @(test)
 testMessageDeleteRemovesItsFilesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	_ = t
@@ -517,16 +518,25 @@ testMessageDeleteRemovesItsFilesAgainstPostgreSQL :: proc(t: ^testing.T) {
 			"media_type) VALUES (decode(repeat('a1', 16), 'hex'), %d, %d, false, 2, 5, 5, " +
 			"decode(repeat('0b', 32), 'hex'), %d, now(), now(), 0, 'a.txt', 'text/plain'), " +
 			"(decode(repeat('b2', 16), 'hex'), %d, %d, false, 2, 5, 5, " +
-			"decode(repeat('0c', 32), 'hex'), %d, now(), now(), 0, 'b.txt', 'text/plain'); " +
-			"UPDATE chat_messages SET attachment_count = 1 WHERE id IN (%d, %d)",
+			"decode(repeat('0c', 32), 'hex'), %d, now(), now(), 0, 'b.txt', 'text/plain'), " +
+			"(decode(repeat('c3', 16), 'hex'), %d, %d, false, 2, 5, 5, " +
+			"decode(repeat('0d', 32), 'hex'), %d, now(), now(), 1, 'c.txt', 'text/plain'); " +
+			"UPDATE chat_messages SET attachment_count = 1 WHERE id = %d; " +
+			"UPDATE chat_messages SET attachment_count = 2 WHERE id = %d; " +
+			"UPDATE attachments SET state = 3, removed_by_user_id = %d, removal_kind = 1, " +
+			"removed_at = now() - interval '1 hour' WHERE name = 'c.txt'",
 			alice,
 			room,
 			own,
 			alice,
 			room,
 			moderated,
+			alice,
+			room,
+			moderated,
 			own,
 			moderated,
+			admin,
 		),
 	)
 	// A message with a file may lose its text in an edit (D9).
@@ -541,11 +551,11 @@ testMessageDeleteRemovesItsFilesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	states := databaseAdminTestValue(
 		conn,
 		"SELECT string_agg(substr(encode(blob_id, 'hex'), 1, 2) || ':' || state || ':' || " +
-		"removed_by_user_id, ',' ORDER BY blob_id) FROM attachments",
+		"removed_by_user_id || ':' || removal_kind, ',' ORDER BY blob_id) FROM attachments",
 	)
 	assert(
-		states == fmt.tprintf("a1:3:%d,b2:3:%d", alice, admin),
-		fmt.tprintf("expected both files Removed by their deleters, got %s", states),
+		states == fmt.tprintf("a1:3:%d:4,b2:3:%d:4,c3:3:%d:1", alice, admin, admin),
+		fmt.tprintf("expected the files Removed by their deleters, got %s", states),
 	)
 	logged := databaseAdminTestValue(
 		conn,

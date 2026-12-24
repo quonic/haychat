@@ -9,7 +9,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 41
+protocolVersion: ProtocolVersion = 42
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -3176,6 +3176,13 @@ DatabaseRoomKeyRequestCheckResult :: struct {
 	memberUserIDs: [dynamic]int,
 }
 
+// ServerProtocolError. Protocol 42 (#137): clientMessageId names the send it refuses, copied from
+// that request: a ClientChatMessage (plaintext or sealed), a ClientDirectMessage or a
+// ClientSealedDirectMessage the session sent, so its client takes back that message and no other.
+// Zero when the error answers anything else, or a send too malformed to read an ID from. Refusals
+// of edits and deletes name their message in the text instead (messageRefusal): what they refuse
+// is a change of a stored message, which has a server ID. message is owned once decoded.
 ProtocolErrorResponse :: struct {
-	message: string,
+	message:         string,
+	clientMessageId: ClientMessageID,
 }

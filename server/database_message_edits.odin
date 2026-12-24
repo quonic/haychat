@@ -132,9 +132,10 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 // the message's client message ID (hex), or an admin with $5 '' (moderation, D5; the admin
 // need not be a member). The tombstone keeps the ID, sender, time, client message ID and chain
 // position (D7); the content, sealed bytes, signature and every edit go, and the message's files
-// become Removed tombstones in the same statement (D8); an admin's delete also writes them to the
-// removal log (protocol 29) with the admin as the remover. Columns: outcome, sender, deleted_at,
-// readers, the removed blobs (hex, comma separated).
+// become Removed tombstones in the same statement (D8; removal kind MessageDeleted, whoever
+// deleted it, since protocol 42); an admin's delete also writes them to the removal log
+// (protocol 29) with the admin as the remover. Columns: outcome, sender, deleted_at, readers,
+// the removed blobs (hex, comma separated).
 DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"WITH member AS (SELECT 1 FROM room_members WHERE room_id = $2::bigint " +
 	"AND user_id = $1::bigint), " +
@@ -163,7 +164,9 @@ DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"dropped AS (DELETE FROM chat_message_edits WHERE message_id IN " +
 	"(SELECT id FROM tombstone) RETURNING id), " +
 	"files AS (UPDATE attachments a SET state = 3, removed_by_user_id = $1::bigint, " +
-	"removed_at = CURRENT_TIMESTAMP FROM tombstone t WHERE a.chat_message_id = t.id " +
+	"removed_at = CURRENT_TIMESTAMP, removal_kind = " +
+	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL +
+	" FROM tombstone t WHERE a.chat_message_id = t.id " +
 	"AND a.state <> 3 RETURNING a.blob_id, a.owner_user_id, a.room_id, a.encrypted, a.name, " +
 	"a.chat_message_id), " +
 	"logged AS (INSERT INTO attachment_removals (blob_id, owner_user_id, removed_by_user_id, " +
@@ -256,7 +259,9 @@ DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"dropped AS (DELETE FROM direct_message_edits WHERE message_id IN " +
 	"(SELECT id FROM tombstone) RETURNING id), " +
 	"files AS (UPDATE attachments a SET state = 3, removed_by_user_id = $1::bigint, " +
-	"removed_at = CURRENT_TIMESTAMP FROM tombstone t WHERE a.direct_message_id = t.id " +
+	"removed_at = CURRENT_TIMESTAMP, removal_kind = " +
+	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL +
+	" FROM tombstone t WHERE a.direct_message_id = t.id " +
 	"AND a.state <> 3 RETURNING a.blob_id) " +
 	"SELECT d.outcome, COALESCE((SELECT sender_user_id FROM target), 0)::text, " +
 	"COALESCE((SELECT recipient_user_id FROM target), 0)::text, " +

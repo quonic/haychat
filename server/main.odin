@@ -146,6 +146,9 @@ PendingDBRequest :: struct {
 	messageID:             int,
 	messageChangePeerID:   int,
 	messageChangeAdmin:    bool,
+	// PostChatMessage and PostDirectMessage (protocol 42): the send's own client message ID, for
+	// the refusal that names it. Zero for every other request.
+	clientMessageID:       common.ClientMessageID,
 	// Register (#105): the applicant's address, and whether a sign-up request token was
 	// reserved for it (router_registration_limits.odin).
 	registrationAddress:         RegistrationAddress,
@@ -543,18 +546,24 @@ MainRouterState_sendPeerMessage :: proc(
 	return true
 }
 
+// clientMessageID names the message send refused (protocol 42, #137), so the client knows which
+// of the messages it is waiting for is not coming. It is only ever the ID the same session sent
+// with the request being refused, from the decoded payload or its PendingDBRequest: never one
+// from the database or another session. Zero, the default, for a refusal that answers no
+// message send.
 MainRouterState_sendProtocolError :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
 	peerID: u32,
 	message: string,
+	clientMessageID := common.ClientMessageID{},
 ) {
 	MainRouterState_sendPeerMessage(
 		pm,
 		state,
 		peerID,
 		common.MessageType.ServerProtocolError,
-		common.ProtocolErrorResponse{message = message},
+		common.ProtocolErrorResponse{message = message, clientMessageId = clientMessageID},
 	)
 }
 
@@ -895,7 +904,13 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .RegistrationRequests,
 		     .RegistrationMode,
 		     .VideoSettings:
-			MainRouterState_sendProtocolError(pm, state, request.peerID, message)
+			MainRouterState_sendProtocolError(
+				pm,
+				state,
+				request.peerID,
+				message,
+				request.clientMessageID,
+			)
 			MainRouterState_forgetInviteCode(state, requestID)
 		case .Register:
 			// #105: a request that never reached the database made no sign-up request.
@@ -1230,12 +1245,24 @@ MainRouterState_handleClientChatMessage :: proc(
 
 	session, ok := MainRouterState_getPeerSession(state, peerID)
 	if !ok || !session.isAuthenticated {
-		MainRouterState_sendProtocolError(pm, state, peerID, "Unauthenticated chat message")
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			"Unauthenticated chat message",
+			req.clientMessageId,
+		)
 		return
 	}
 
 	if !common.attachmentRefsAreValid(req.attachments[:], sealed = len(req.sealed) > 0) {
-		MainRouterState_sendProtocolError(pm, state, peerID, common.ATTACHMENT_REFS_INVALID_MESSAGE)
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			common.ATTACHMENT_REFS_INVALID_MESSAGE,
+			req.clientMessageId,
+		)
 		return
 	}
 	if len(req.sealed) > 0 {
@@ -1251,6 +1278,7 @@ MainRouterState_handleClientChatMessage :: proc(
 				state,
 				peerID,
 				common.SEALED_ROOM_MESSAGE_INVALID_MESSAGE,
+				req.clientMessageId,
 			)
 			return
 		}
@@ -1273,14 +1301,24 @@ MainRouterState_handleClientChatMessage :: proc(
 			state,
 			peerID,
 			request,
-			PendingDBRequest{requestType = .PostChatMessage, roomID = req.roomId},
+			PendingDBRequest {
+				requestType = .PostChatMessage,
+				roomID = req.roomId,
+				clientMessageID = req.clientMessageId,
+			},
 		)
 		return
 	}
 
 	if req.roomId <= 0 ||
 	   !common.messageContentLengthIsValid(len(req.content), len(req.attachments)) {
-		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid room chat message")
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			"Invalid room chat message",
+			req.clientMessageId,
+		)
 		return
 	}
 	// Protocol 22 (#90): a plaintext message is signed by the session's identity key, so no
@@ -1302,6 +1340,7 @@ MainRouterState_handleClientChatMessage :: proc(
 			state,
 			peerID,
 			common.ROOM_MESSAGE_SIGNATURE_INVALID_MESSAGE,
+			req.clientMessageId,
 		)
 		return
 	}
@@ -1320,7 +1359,11 @@ MainRouterState_handleClientChatMessage :: proc(
 		state,
 		peerID,
 		request,
-		PendingDBRequest{requestType = .PostChatMessage, roomID = req.roomId},
+		PendingDBRequest {
+			requestType = .PostChatMessage,
+			roomID = req.roomId,
+			clientMessageID = req.clientMessageId,
+		},
 	)
 }
 
@@ -1885,13 +1928,20 @@ MainRouterState_databaseFailed :: proc(
 	peerID: u32,
 	response: common.DatabaseQueryResponse,
 	resultOK: bool,
+	clientMessageID := common.ClientMessageID{}, // the message send that failed, if it is one
 ) -> bool {
 	if !response.success {
-		MainRouterState_sendProtocolError(pm, state, peerID, response.message)
+		MainRouterState_sendProtocolError(pm, state, peerID, response.message, clientMessageID)
 		return true
 	}
 	if !resultOK {
-		MainRouterState_sendProtocolError(pm, state, peerID, "Unexpected database result")
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			"Unexpected database result",
+			clientMessageID,
+		)
 		return true
 	}
 	return false
@@ -2029,38 +2079,28 @@ MainRouterState_handleDatabaseResult :: proc(
 			roomList.rooms[:],
 		)
 	case .PostChatMessage:
+		// Every refusal names the message it answers (protocol 42).
 		posted, postedOK := response.result.(common.DatabasePostRoomChatMessageResult)
-		if MainRouterState_databaseFailed(pm, state, request.peerID, response, postedOK) {
-			return
-		}
-		if !posted.isMember {
-			MainRouterState_sendProtocolError(pm, state, request.peerID, "Not a room member")
-			return
-		}
-		if posted.encryptedRoom {
-			MainRouterState_sendProtocolError(
-				pm,
-				state,
-				request.peerID,
-				common.ENCRYPTED_ROOM_CHAT_MESSAGE,
-			)
-			return
-		}
-		if posted.chatDisabled {
-			MainRouterState_sendProtocolError(pm, state, request.peerID, CHAT_DISABLED_MESSAGE)
-			return
-		}
-		if posted.sendDenied {
-			MainRouterState_sendProtocolError(
-				pm,
-				state,
-				request.peerID,
-				common.ROOM_SEND_NOT_PERMITTED_MESSAGE,
-			)
+		if MainRouterState_databaseFailed(
+			pm,
+			state,
+			request.peerID,
+			response,
+			postedOK,
+			request.clientMessageID,
+		) {
 			return
 		}
 		refusal := ""
 		switch {
+		case !posted.isMember:
+			refusal = "Not a room member"
+		case posted.encryptedRoom:
+			refusal = common.ENCRYPTED_ROOM_CHAT_MESSAGE
+		case posted.chatDisabled:
+			refusal = CHAT_DISABLED_MESSAGE
+		case posted.sendDenied:
+			refusal = common.ROOM_SEND_NOT_PERMITTED_MESSAGE
 		case posted.notEncrypted:
 			refusal = common.SEALED_ROOM_MESSAGE_NOT_ENCRYPTED_MESSAGE
 		case posted.staleEpoch:
@@ -2073,7 +2113,13 @@ MainRouterState_handleDatabaseResult :: proc(
 			refusal = common.ROOM_MESSAGE_DUPLICATE_MESSAGE
 		}
 		if len(refusal) > 0 {
-			MainRouterState_sendProtocolError(pm, state, request.peerID, refusal)
+			MainRouterState_sendProtocolError(
+				pm,
+				state,
+				request.peerID,
+				refusal,
+				request.clientMessageID,
+			)
 			return
 		}
 		chatPayload := common.ServerChatMessagePayload {
