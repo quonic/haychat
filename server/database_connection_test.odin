@@ -124,6 +124,21 @@ testDatabaseErrorLineFoldsWhiteSpace :: proc(t: ^testing.T) {
 	assert(alone == "invalid socket", alone)
 }
 
+// The classes are PostgreSQL's (its appendix "Error Codes"), and only three pass by themselves.
+@(test)
+testDatabaseErrorsThatPassByThemselves :: proc(t: ^testing.T) {
+	passing := []string{"40001", "40P01", "53100", "53200", "53300", "57014", "57P01", "57P03"}
+	for state in passing {
+		assert(databaseErrorIsPassing(state), fmt.tprintf("expected %s to pass by itself", state))
+	}
+	// A missing right or table, a refused row, a damaged one, PostgreSQL's own bug, and an answer
+	// without a SQLSTATE, which is libpq's.
+	lasting := []string{"42501", "42P01", "23505", "XX001", "XX000", "P0001", "00000", "", "53"}
+	for state in lasting {
+		assert(!databaseErrorIsPassing(state), fmt.tprintf("expected %s to last", state))
+	}
+}
+
 // What a server that waits for the lock, or gives up on it, says of its holder.
 @(test)
 testDatabaseServerLockNamesItsHolder :: proc(t: ^testing.T) {

@@ -51,6 +51,19 @@ DatabaseStatementLimits :: struct {
 @(thread_local)
 databaseStatementLimits: DatabaseStatementLimits
 
+// The SQLSTATE of the first statement that PostgreSQL refused since this was emptied. A request of
+// several statements reads it at its end (databaseExecuteUserIdentity): their helpers say only
+// that one failed, and what follows a failure, such as a rollback, has a result of its own.
+@(thread_local)
+databaseRefusedSQLState: [5]u8
+
+@(private = "file")
+databaseNoteRefusal :: proc(result: pg.Result) {
+	if pg.result_status(result) == .Fatal_Error && databaseRefusedSQLState == {} {
+		copy(databaseRefusedSQLState[:], string(pg.result_error_field(result, .SQL_State)))
+	}
+}
+
 // How much longer a statement may take that has taken statementTook, in a request that has taken
 // requestTook; 0 or less to abandon it.
 databaseStatementTimeLeft :: proc(
@@ -159,6 +172,7 @@ databaseAwaitResult :: proc(conn: pg.Conn, start: time.Tick) -> pg.Result {
 		}
 		pg.clear(last)
 		last = result
+		databaseNoteRefusal(result)
 		#partial switch pg.result_status(result) {
 		case .Copy_In, .Copy_Out, .Copy_Both:
 			// Nothing here copies, and libpq would answer this until somebody did. Without a

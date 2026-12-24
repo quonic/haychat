@@ -26,14 +26,12 @@ connectionTestRefuse :: proc(
 	h: ^RouterTestHarness,
 	query: DatabaseQuery,
 	error := DATABASE_UNAVAILABLE_MESSAGE,
+	passing := false,
 ) {
 	IPC__database_query_request_deinit(query.request)
-	MainRouterState_handleDatabaseResult(
-		&h.pm,
-		&h.state,
-		query.request_id,
-		databaseErrorResponse(strings.clone(error)),
-	)
+	response := databaseErrorResponse(strings.clone(error))
+	response.passing = passing
+	MainRouterState_handleDatabaseResult(&h.pm, &h.state, query.request_id, response)
 }
 
 // Asks for the peer's room list as the router does once the connection is back, and answers it.
@@ -168,25 +166,31 @@ testRouterReadsEverythingAgainOnceTheDatabaseIsBack :: proc(t: ^testing.T) {
 }
 
 // A sign-in the database could not check is refused with a sentence clients retry on their own
-// (client/connection.odin) while the database is away, and with one they do not retry when
-// PostgreSQL refused the statement, which it would do again.
+// (client/connection.odin) while the database is away or PostgreSQL's error passes by itself
+// (#328), and with one they do not retry when PostgreSQL would refuse the statement again.
 @(test)
 testSignInWithoutADatabaseIsRefusedAsTemporary :: proc(t: ^testing.T) {
 	routerTestLock(t)
 	cases := []struct {
 		error, refusal: string,
+		passing:        bool,
 	} {
-		{DATABASE_UNAVAILABLE_MESSAGE, DATABASE_UNAVAILABLE_MESSAGE},
+		{DATABASE_UNAVAILABLE_MESSAGE, DATABASE_UNAVAILABLE_MESSAGE, false},
 		// The next sign-in finds the account this one may have made.
-		{DATABASE_ANSWER_LOST_MESSAGE, DATABASE_UNAVAILABLE_MESSAGE},
-		{"ERROR:  permission denied for table users\n", common.ACCOUNT_CHECK_FAILED_MESSAGE},
+		{DATABASE_ANSWER_LOST_MESSAGE, DATABASE_UNAVAILABLE_MESSAGE, false},
+		{"ERROR:  could not extend file: No space left", DATABASE_UNAVAILABLE_MESSAGE, true},
+		{
+			"ERROR:  permission denied for table users\n",
+			common.ACCOUNT_CHECK_FAILED_MESSAGE,
+			false,
+		},
 	}
 	for c in cases {
 		h := routerTestHarness_init()
 		defer routerTestHarness_deinit(&h)
 		signIn := routerTestSignIn(&h, 1, "alice")
 		defer common.TransportState_deinit(&signIn.transport)
-		connectionTestRefuse(&h, routerPollDatabaseQuery(&h), c.error)
+		connectionTestRefuse(&h, routerPollDatabaseQuery(&h), c.error, c.passing)
 		// Sealed (protocol 46, #290), or the client would not believe the sentence.
 		packet := routerTestOpenInnerPacket(&h, &signIn.transport)
 		defer delete(packet.payload)

@@ -258,3 +258,71 @@ testUserIdentityStatementAgainstPostgreSQL :: proc(t: ^testing.T) {
 		)
 	}
 }
+
+// A sign-in that PostgreSQL refused says whether the error passes by itself (#328): the router
+// lets the client try again then. The errors are PostgreSQL's own, except for the two that a test
+// cannot cause, which a trigger raises.
+@(test)
+testUserIdentityErrorsThatPassAgainstPostgreSQL :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "identity_errors")
+	databaseDefaultRoomTestExec(
+		conn,
+		"make a trigger that fails",
+		"CREATE FUNCTION refuse_user() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+		"IF NEW.nickname = 'slow' THEN PERFORM pg_sleep(30); END IF; " +
+		"RAISE EXCEPTION 'refused' USING ERRCODE = NEW.nickname; END $$; " +
+		"CREATE TRIGGER refuse_user BEFORE INSERT ON users " +
+		"FOR EACH ROW EXECUTE FUNCTION refuse_user(); " +
+		"CREATE FUNCTION refuse_device() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+		"RAISE EXCEPTION 'refused' USING ERRCODE = current_setting('haychat.refusal'); END $$",
+	)
+	REFUSE_DEVICE ::
+		"DROP TRIGGER refuse_user ON users; " +
+		"CREATE TRIGGER refuse_device BEFORE UPDATE ON user_devices " +
+		"FOR EACH ROW EXECUTE FUNCTION refuse_device(); SET LOCAL haychat.refusal = "
+	cases := []struct {
+		setup, nickname: string,
+		passing:         bool,
+		bringsList:      bool,
+	} {
+		{"SET LOCAL statement_timeout = 200", "slow", true, false}, // 57014
+		{"SELECT 1", "40P01", true, false},
+		{"SELECT 1", "53100", true, false},
+		{"SELECT 1", "23514", false, false},
+		{"ALTER TABLE users RENAME TO users_gone", "missing", false, false}, // 42P01
+		// The device comes after the account (DATABASE_DEVICE_SIGN_IN_SQL), and with a list of
+		// devices all of it is a transaction, whose rollback is refused nothing.
+		{REFUSE_DEVICE + "'40001'", "counted", true, false},
+		{REFUSE_DEVICE + "'42501'", "never counted", false, false},
+		{REFUSE_DEVICE + "'53200'", "listed", true, true},
+	}
+	for c in cases {
+		databaseDefaultRoomTestExec(conn, "savepoint", "SAVEPOINT refused")
+		databaseDefaultRoomTestExec(conn, c.setup, c.setup)
+		key := devicesTestKey()
+		lists: [dynamic][]u8
+		if c.bringsList {
+			created := DEVICES_TEST_CREATED
+			lists = devicesTestLists(devicesTestList(key, created, {key.device, created, 0}))
+		}
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseUserIdentityRequest {
+				nickname = c.nickname,
+				publicKey = key.public,
+				deviceKey = key.device,
+				deviceLists = lists,
+			},
+		)
+		defer IPC__database_query_response_deinit(response)
+		assert(
+			!response.success && response.passing == c.passing,
+			fmt.tprintf("%s: expected passing %v, got %v", c.nickname, c.passing, response),
+		)
+		databaseDefaultRoomTestExec(conn, "roll back", "ROLLBACK TO SAVEPOINT refused")
+	}
+}

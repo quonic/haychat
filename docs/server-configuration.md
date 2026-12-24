@@ -98,6 +98,14 @@ its log says which", and the server logs PostgreSQL's reason, without the row it
 check your account because of an error in its database; its operator has to look into it" and does
 not try again by itself, and a `[Main] Could not check the account of peer ...` line follows.
 
+Some of these errors pass by themselves, and a sign-in that meets one gets the outage's answer, "The
+server cannot reach its database right now; try again in a moment", which clients follow without
+anybody's help, after a pause that grows. By PostgreSQL's error codes they are the classes 40 (the
+statement was rolled back in favour of another one, as in a deadlock), 53 (PostgreSQL is short of
+disk space, memory or connections) and 57 (somebody, or a limit set in PostgreSQL, ended the
+statement). The line in the log is the same, so look there when sign-ins keep failing: a full disk
+passes only once somebody makes room.
+
 With the new session it takes the server lock before anything else, and checks that this is the
 same database at the same schema version. Then it reads again what it keeps in memory (restricted
 accounts, roles, bans, video settings) and sends every client fresh lists, so a change made in

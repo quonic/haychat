@@ -2216,8 +2216,9 @@ MainRouterState_sendAdminRequired :: proc(
 }
 
 // Why a sign-in's identity statement let nobody in. Clients retry the outage on their own, which
-// is right for a database that is away (#276), and wait for the user after the others: a name
-// that is taken, and a statement PostgreSQL refused, which it would refuse again.
+// is right for a database that is away (#276) and for an error that passes by itself (#328), and
+// wait for the user after the others: a name that is taken, and a statement PostgreSQL refused,
+// which it would refuse again.
 MainRouterState_identityFailureMessage :: proc(
 	peerID: u32,
 	response: common.DatabaseQueryResponse,
@@ -2233,7 +2234,7 @@ MainRouterState_identityFailureMessage :: proc(
 	line := databaseErrorLine(response.message)
 	defer delete(line)
 	fmt.eprintfln("[Main] Could not check the account of peer %d: %s", peerID, line)
-	return common.ACCOUNT_CHECK_FAILED_MESSAGE
+	return response.passing ? DATABASE_UNAVAILABLE_MESSAGE : common.ACCOUNT_CHECK_FAILED_MESSAGE
 }
 
 MainRouterState_handleDatabaseResult :: proc(

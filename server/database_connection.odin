@@ -85,6 +85,22 @@ databaseOutageMessage :: proc(response: common.DatabaseQueryResponse, other: str
 	return databaseFailedByOutage(response) ? response.message : other
 }
 
+// Whether a statement PostgreSQL refused with this SQLSTATE may work the next time without
+// anybody doing something about it (#328), by its class: 40 a transaction rolled back in favour of
+// another (a deadlock), 53 PostgreSQL is short of something (disk space, memory, connections),
+// 57 somebody or a limit of PostgreSQL's own ended it. PostgreSQL has undone the statement then,
+// so that asking again does nothing twice.
+databaseErrorIsPassing :: proc(sqlState: string) -> bool {
+	if len(sqlState) != 5 {
+		return false
+	}
+	switch sqlState[:2] {
+	case "40", "53", "57":
+		return true
+	}
+	return false
+}
+
 // libpq's side of a connection whose peer went away without a word: given up 30 s after the last
 // sign of life, idle or not. application_name names the server's sessions in pg_stat_activity.
 DATABASE_CONNECTION_OPTIONS ::
