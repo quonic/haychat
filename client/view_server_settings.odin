@@ -1250,6 +1250,8 @@ adminCheckbox :: proc(
 	if enabled {
 		clicked = ui.button(ctx, id, row, "", ui.ButtonOptions{align = .Left})
 	}
+	// Like a button, it looks disabled while it is held back (ui/guard.odin).
+	enabled := enabled && !ui.guardHolds(ctx)
 	size := ui.dp(ctx, 16)
 	pad := ui.dp(ctx, ctx.theme.padding)
 	box := ui.Rect{row.x + pad, row.y + (row.h - size) / 2, size, size}

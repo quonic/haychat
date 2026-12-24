@@ -34,6 +34,7 @@ Context :: struct {
 	fontData:          FontData,
 	fonts:             [FontID]^ttf.Font,
 	emojiFonts:        [FontID]^ttf.Font, // Fallbacks, sized to match each main font
+	standInWidths:     [FontID]i32, // Of emoji_sequences.odin, 0: without
 	systemFonts:       SystemFonts, // Behind those, for what they do not have (system_fonts.odin)
 	theme:             Theme,
 	scale:             f32, // Render pixels per logical point
@@ -49,7 +50,10 @@ Context :: struct {
 	pressConsumed:     bool,
 	rightPressTaken:   bool, // A widget took this frame's right press (contextMenuRequested)
 	scrolls:           map[ID]ScrollState,
-	texts:             map[u64]TextEntry,
+	texts:             map[u64]^TextEntry,
+	textLayoutsSize:   int, // In bytes (text_layout.odin)
+	lineTexts:         map[LineKey]LineText,
+	lineTextsSize:     int,
 	emojiTextures:     map[string]EmojiTexture,
 	edit:              TextEditState,
 	editOwner:         ID,
@@ -121,6 +125,7 @@ destroy :: proc(ctx: ^Context) {
 		}
 	}
 	delete(ctx.texts)
+	delete(ctx.lineTexts)
 	delete(ctx.emojiTextures)
 	delete(ctx.scrolls)
 	delete(ctx.guards)
@@ -195,6 +200,11 @@ openFonts :: proc(ctx: ^Context) -> bool {
 			if ctx.emojiFonts[fontID] != nil {
 				_ = ttf.AddFallbackFont(ctx.fonts[fontID], ctx.emojiFonts[fontID])
 			}
+			ctx.standInWidths[fontID] = standInWidth(
+				ctx,
+				ctx.fonts[fontID],
+				ctx.emojiFonts[fontID],
+			)
 		}
 	}
 	return true

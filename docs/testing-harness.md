@@ -149,8 +149,10 @@ to upload, passphrases) is taken as it is, quotes included.
 | `room-log-truncate ROOM_ID VERSION` | Admins (protocol 35): truncates a damaged member log to VERSION, which must be its `goodVersion`. `ok` (`serverID`, `roomID`, `toVersion`) means it went out; the answer is `admin_result` with `action` `room-log-truncate` and `roomID`, and every member, manager and former member's client gets `room_log` (a client that had verified a later version reports `"status":"failed","logError":"Rollback"`). Refusals: `This room's member list is not damaged`, `The member list can only be truncated to the last version that replays; check it again`, `No version of this room's member list replays; delete the room instead`, and those of `room-log-status`. |
 | `user-keys USER_ID` | Asks the server for the account's encryption key bundle (protocol 16). The result is `serverID`, `userID` and `requested` (false when a fetch for it was already on its way, or waits for the pause after a refused one, #285); the answer, checked and pinned, arrives as a `user_keys` event. Not for yourself. See [Encryption Keys](#encryption-keys). |
 | `verify USER_ID` | Mark as verified, after comparing `safetyNumber` with the other side's: the result has the `user_keys` fields with `keyState` `verified`. In `key_changed` it trusts the key the server now offers and marks it verified, like the GUI dialog. `ok:false` ("refused in key state ...") without a pin, or while the key is missing or invalid. |
-| `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, sealed with the rest of the line. See [Key Backups](#key-backups). |
+| `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, with the cached messages, sealed with the rest of the line. See [Key Backups](#key-backups). |
+| `key-export-keys PATH PASSPHRASE` | The same without the messages. |
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
+| `key-add-messages PATH PASSPHRASE` | Adds the messages of this account's backup that the profile lacks, and changes nothing else. A `key_messages` event follows. See [Key Backups](#key-backups). |
 | `cache-stats room\|dm ID` | What the message cache's file of encrypted room ID, or of the direct conversation with account ID, holds (#85). `ok` means it was asked; the answer is a `message_cache` event with `action` `stats`, once everything cached before is on the disk. See [Message Cache](#message-cache). |
 | `settings-export PATH` | Writes this profile's preferences as a settings file. See [Settings Files](#settings-files). |
 | `settings-import PATH [add-servers] [take-names]` | Takes a settings file's preferences, without asking, and prints what changed. See [Settings Files](#settings-files). |
@@ -735,17 +737,21 @@ between headless clients on one host with the synthetic sources: CPU per stream 
 name from `/proc`: `hc-vcapture`, `hc-vencode` and libvpx's `vpx_enc_worker` at the sender,
 `hc-vreceive` and `vpx_tile_worker` at a viewer, `hc-network` in both and in the server, where
 it carries the relay), capture-to-decode latency from the marks, loss at 1, 5 and 10 % (also
-with a longer round trip), the sent bitrate across a cap change, and the server at the default 100 Mbps budget with viewers
-that have no video library (they reassemble and report but decode nothing). The client threads
-are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s),
+with a longer round trip), the sent bitrate across a cap change, the server at the default
+100 Mbps budget with viewers that have no video library (they reassemble and report but decode
+nothing), and a 1440p screen at 20 Mbit/s at 1 and 5 % loss and 50 ms more round trip, for which
+the script's server runs with higher per-connection video limits. The client threads are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s),
 `HAYCHAT_VIDEO_MEASURE_DELAYS` the milliseconds added to the round trip in the second and later
 loss runs ("50 100"), `HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS` the relay's viewers (12) and
-`HAYCHAT_VIDEO_MEASURE_STAGES` which parts run ("1 2 3 4 5": idle, streams, loss, bitrate,
-relay); `dev/tools/video-measure-report.py` works out the numbers.
+`HAYCHAT_VIDEO_MEASURE_STAGES` which parts run ("1 2 3 4 5 6": idle, streams, loss,
+bitrate, relay, large); `dev/tools/video-measure-report.py` works out the numbers.
 
 The repair schedule alone, without a server, codec or clock, runs in a unit test over simulated
 round trips of 10 to 200 ms; `HAYCHAT_VIDEO_REPAIR_TABLE=1 odin test client
--define:ODIN_TEST_NAMES=client.testVideoRepairOverARoundTrip` prints its table.
+-define:ODIN_TEST_NAMES=client.testVideoRepairOverARoundTrip` prints its table, and
+`client.testVideoRepairAtHighBitrates` one for streams of 3 to 50 Mbit/s. How large real keyframes
+are at those bitrates is measured by `HAYCHAT_VIDEO_KEYFRAMES=1 odin test client -o:speed
+-define:ODIN_TEST_NAMES=client.testVideoKeyframeSizes` (it needs the video library).
 
 The results and what they say about the defaults are in
 [video-manual-test.md](video-manual-test.md#measurements).
@@ -861,8 +867,8 @@ spaces; the passphrase is the rest of the line, at least 12 characters, and appe
 event or diagnostic. (A script that logs its commands must leave it out itself.)
 
 ```json
-{"ok":true,"cmd":"key-export","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"deviceID":""}
-{"ok":true,"cmd":"key-import","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"deviceID":"<hex>"}
+{"ok":true,"cmd":"key-export","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":{"conversations":2,"bytes":5120,"unreadable":0},"deviceID":""}
+{"ok":true,"cmd":"key-import","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":null,"deviceID":"<hex>"}
 {"ok":false,"cmd":"key-import","error":"The passphrase is wrong, or the backup file is damaged."}
 ```
 
@@ -871,8 +877,26 @@ event or diagnostic. (A script that logs its commands must leave it out itself.)
 own thread, 0.1 to 1.2 seconds depending on the build, before they answer. A refused import
 changes nothing: the profile stays as it was and stays connected.
 
+`messages` (#85) is `null` when the backup has none. `unreadable` counts, for an export, the
+conversations whose files did not open and are not in the backup, and for the other commands the
+damaged parts of the backup.
+
+`key-add-messages` answers once the backup is open and is refused for another account's
+("This backup is of another account.") or one without messages ("There are no messages in this
+backup."). The messages are then checked and added on a thread of their own, which waits up to 30
+seconds for servers that have not told it about a sender or a room. A `key_messages` event says what
+became of it, also after a `key-import` over the same account:
+
+```json
+{"event":"key_messages","error":"","messages":3,"edits":1,"present":8,"removed":0,"refused":0,"skipped":0,"damaged":false,"text":"3 messages were added."}
+```
+
+`messages` and `edits` were added, `present` were there, `removed` were deleted here, `refused` did
+not pass the checks, `skipped` conversations were left out, and `text` is what Settings → Keys says.
+
 An import asks nothing here: the window's confirmation (which servers, which accounts are lost)
-is for a person. The old account's sessions end without a
+is for a person. So is its **Restore without the messages**: a `storage.key` that cannot be used
+fails a `key-import` with messages. The old account's sessions end without a
 `disconnected` event, and events that no `wait` had taken yet are forgotten, so follow it with
 `wait connected`. Server IDs start above the ones the profile had, so read them from the next
 events.
@@ -885,6 +909,7 @@ key-import alice.hckeys correct horse battery staple
 wait connected 10000
 ```
 
+`./dev.sh live --message-cache` proves the messages in a backup (its last steps), and
 `./dev.sh live --key-backup` runs `dev/key-backup-proof.sh` (also part of `--all`). alice (an
 admin) and bob verify each other and exchange encrypted messages, in a conversation and in an
 encrypted room; alice exports (a short passphrase and a path inside the profile are refused), adds
@@ -947,7 +972,12 @@ The harness caches encrypted messages in its profile like the window does (#85,
    comes back, the other one cannot be decrypted, and a `.damaged` file is beside the file.
 6. The file is deleted (`missing`). What the server still has comes back into a new one, what only
    the file had does not.
-7. alice removes bob from the room. The file stays for now, and still no text is in the clear.
+7. bob adds only the messages his profile lacks (`key-add-messages`) from the backup he made in
+   step 3: what step 6 lost is back, and nothing alice deleted. A backup without messages and
+   somebody else's are refused, and one that was cut says that it is damaged.
+8. A new profile restores the backup and shows messages whose bytes the server lost. It has a
+   `storage.key` of its own, and no import leaves a directory behind.
+9. alice removes bob from the room. The file stays for now, and still no text is in the clear.
 
 ## Encrypted Rooms
 
@@ -1859,8 +1889,8 @@ Waits re-check every frame and at least every 10 ms.
 
 ### Buttons That Are Held Back
 
-The buttons of something that appeared by itself (a link's question, a banner about a changed key)
-take no click for half a second and look disabled (#311, `client/ui/guard.odin`). `click` and
+The buttons of something that appeared by itself (a link's question, a banner about a changed key,
+the confirmation before a key backup is restored) take no click for half a second and look disabled (#311, `client/ui/guard.odin`). `click` and
 `click-id` wait for them, so a script needs nothing special. To check that a button is held back,
 stop the interface's clock, so that the test does not depend on how fast the machine is:
 
@@ -2190,18 +2220,20 @@ does nothing while there is nothing to import, and `settings-import-cancel`.
 Settings → Files (#287) is `settings-tab 4`; its checkbox is `settings-photo-details`.
 
 Settings → Keys (#84, `client/view_key_backup.odin`) is `settings-tab 3`. Its widgets:
-`keys-export-passphrase`, `keys-export-repeat`, `keys-export` (**Export…**, answered by
-`save-path`), `keys-choose` (**Choose file…**; use `attach-file` instead), `keys-import-passphrase`,
-`keys-restore` (**Restore…**), `keys-done`; and in the confirmation, which every restore goes
-through, `keys-confirm-export` (not on an empty profile), the box `keys-accept`, `keys-confirm`,
-which does nothing until the box is ticked, and `keys-confirm-cancel`. The first-run screen shows
-the restore half behind `settings-restore-keys`, where `keys-done` is **Back**. The page is
-longer than an 800 pixel window: `scroll 700 400 40` moves to its end. The confirmation opens at
-its top and is as long as its list of accounts and servers, so scroll before you click the box.
-Exporting and opening a backup run on their own thread, so wait for what follows (the text
-`Saved to PATH`, the confirmation's title, such as "Restore this backup?", or `wait-gone` of that
-title once a restore is over) rather than for a time. Passphrase inputs draw dots, so `wait-text`
-never finds what was typed.
+`keys-export-passphrase`, `keys-export-repeat`, the box `keys-export-messages` (only when messages
+are kept, and once their size is known), `keys-export` (**Export…**, answered by `save-path`),
+`keys-choose` (**Choose file…**; use `attach-file` instead), `keys-import-passphrase`,
+`keys-restore` (**Restore…**), `keys-stop` (while a job with messages runs), `keys-done`; and in
+the confirmation, which every restore goes through, `keys-add-messages` (**Only add the messages
+this computer lacks**, only for this account's own backup), `keys-confirm-export` (not on an empty
+profile), the box `keys-accept`, `keys-confirm`, which does nothing until the box is ticked, and
+`keys-confirm-cancel`. The first-run screen shows the restore half behind `settings-restore-keys`,
+where `keys-done` is **Back**. The page is longer than an 800 pixel window: `scroll 700 400 40`
+moves to its end. The confirmation opens at its top and is as long as its list of accounts and
+servers, so scroll before you click the box. Exporting and opening a backup run on their own
+thread, so wait for what follows (the text `Saved to PATH`, the confirmation's title, such as
+"Restore this backup?", or `wait-gone` of that title once a restore is over) rather than for a
+time. Passphrase inputs draw dots, so `wait-text` never finds what was typed.
 
 ### Output and Exit Codes
 
@@ -2360,14 +2392,16 @@ Step 17 starts with a settings file (#68,
 no key, and imports another through its confirmation. The change must be in her `config.json` and
 the file's unknown server must not, since its box stays empty. Then comes the key backup (#84,
 [Key Backups in the Window](#key-backups-in-the-window)): in
-Settings → Keys alice is refused a short passphrase, exports a backup, and restores it over her
+Settings → Keys alice is refused a short passphrase, exports a backup with her messages, finds
+with **Only add the messages this computer lacks** that nothing is lacking, and restores it over her
 own profile through the confirmation, whose button does nothing before its box is ticked;
 `#general` must come back. Then a second window with an empty profile restores the same file from
 its first-run screen, through the same confirmation, signs in as alice and opens bob's old
 encrypted message. Settings → Storage of that window (#85) then lists the server with the size of
 what was just read; **Delete messages from this device…** is cancelled once and confirmed once, the
-page says that nothing is kept, the message is still on screen, and the profile has no cache file
-left, while alice's own has. Neither window may print the passphrase.
+page says that nothing is kept, and the message is still on screen. **Only add…** then brings the
+messages back from the backup, and the profile has cache files again, like alice's own. Neither
+window may print the passphrase, and no import may leave a directory behind.
 The three windows (step 19 opens the last) take screenshots on the way (`01-…` to `97-…`, with
 some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
 `58b-history-long.bmp`). The script reads

@@ -12,6 +12,7 @@ set -euo pipefail
 #   3. restart:  while bob is away alice edits, deletes and writes, and the server loses the
 #                sealed bytes of older messages (SQL). bob's next start shows them all the same,
 #                with the edits, and without what was deleted.
+#                Then bob writes two key backups, with the messages and without.
 #   4. older:    bob's room file is replaced by a copy from step 2. The next start names it, and
 #                the messages come back from the server; the one deleted since stays deleted.
 #   5. damaged:  one byte is changed in two records. Every other message still opens, the one the
@@ -20,7 +21,11 @@ set -euo pipefail
 #   6. removed:  the file is deleted. What the server still has comes back into a new one, and
 #                what only the file had does not: steps 3 to 5 did show it from the file. The new
 #                file notes the two messages alice deleted, which it never had.
-#   7. ended:    alice removes bob from the room. The file stays for now (for a week), and no text
+#   7. added:    "only add the messages this computer lacks": the backup brings back what step 6
+#                lost, and nothing alice deleted. A backup without messages, one of another
+#                account and one that was cut are refused, or bring nothing, and say so.
+#   8. restored: a new profile takes the backup, and shows messages the server lost.
+#   9. ended:    alice removes bob from the room. The file stays for now (for a week), and no text
 #                is in the clear in any of the files.
 #
 # dev/live-proof.sh --message-cache (and --all) runs it against its throwaway server. It needs
@@ -37,6 +42,7 @@ work_dir=$(mktemp -d -t haychat-message-cache.XXXXXX)
 client_bin="$work_dir/haychat-client"
 run_tag=$(date +%s%N)
 run_tag=${run_tag: -9}
+passphrase="cache proof passphrase"
 
 declare -A client_pid=()
 declare -A client_fd=()
@@ -121,9 +127,9 @@ say() {
 	fi
 }
 
-# peer_of CLIENT: the other account. bob's clients are b, b2, b3, ...
+# peer_of CLIENT: the other account. bob's clients are b, b2, b3, ... and n.
 peer_of() {
-	[[ "$1" == b* ]] && echo "$alice_id" || echo "$bob_id"
+	[[ "$1" == [bn]* ]] && echo "$alice_id" || echo "$bob_id"
 }
 
 # changed CLIENT EVENT room|dm MESSAGE START: waits for message_edited or message_deleted.
@@ -307,6 +313,15 @@ history b2 dm "direct 1 of $run_tag" "direct 2 edited of $run_tag" "direct 4 of 
 stats b2 room usable=true damage= messages=5 edits=2 hidden=1 erased=2
 stats b2 dm usable=true damage= messages=3 edits=1 hidden=0 erased=1
 file_id=$(field "$last_stats" fileID)
+key_command b2 key-export-keys "$work_dir/keys.hckeys" "$passphrase"
+[[ "$last_result" == '{"ok":true,'*'"messages":null,'* ]] || fail "bob's export of the keys failed"
+key_command b2 key-export "$work_dir/all.hckeys" "$passphrase"
+[[ "$last_result" == '{"ok":true,'*'"messages":{"conversations":2,'*'"unreadable":0}'* ]] ||
+	fail "the backup does not have bob's two conversations"
+[[ $(stat -c %a "$work_dir/all.hckeys") == 600 ]] || fail "the backup is not mode 600"
+if grep -aqF -- "$run_tag" "$work_dir/all.hckeys" || grep -abqo HCR1 "$work_dir/all.hckeys"; then
+	fail "the backup shows messages, or the records they are in"
+fi
 stop_client b2
 
 echo "==> [message-cache] older: bob's room file is replaced by a copy from before"
@@ -358,6 +373,64 @@ if [[ "$last_page" == *"room 2"* ]] ||
 	fail "message 2 is on neither side and should not be readable: $last_page"
 fi
 
+# add_messages CLIENT FILE NAME=VALUE...: key-add-messages, and what the key_messages event has
+# to say.
+add_messages() {
+	local client=$1 path=$2 start added expected
+	shift 2
+	start=$(lines "$client")
+	key_command "$client" key-add-messages "$path" "$passphrase"
+	[[ "$last_result" == '{"ok":true,'* ]] || fail "client $client did not take $path"
+	added=$(expect_event "$client" '^\{"event":"key_messages",' "$start" \
+		"client $client never finished with $path")
+	for expected in "$@"; do
+		[[ $(field "$added" "${expected%%=*}") == "${expected#*=}" ]] ||
+			fail "expected $expected in $added"
+	done
+}
+
+echo "==> [message-cache] added: only the messages that bob's profile lacks"
+key_command b5 key-add-messages "$work_dir/keys.hckeys" "$passphrase"
+expect_key_error "a backup without messages was taken" "no messages in this backup"
+key_command a key-add-messages "$work_dir/all.hckeys" "$passphrase"
+expect_key_error "alice took bob's messages" "another account"
+# Cut in the only chunk there is.
+head -c -100 "$work_dir/all.hckeys" >"$work_dir/cut.hckeys"
+add_messages b5 "$work_dir/cut.hckeys" messages=0 damaged=true
+# Lacking are messages 1, 2 with its edit, and 6, which the server alone called deleted: the next
+# page hides it again.
+add_messages b5 "$work_dir/all.hckeys" messages=3 edits=1 present=8 removed=0 refused=0 skipped=0 \
+	damaged=false
+history b5 room "room 1 of $run_tag" "room 2 edited of $run_tag" "room 4 edited of $run_tag"
+for number in 3 5 6; do
+	[[ "$last_page" =~ \"id\":${room_message[number]},[^}]*\"deleted\":true, ]] ||
+		fail "message $number is not deleted any more: $last_page"
+done
+stats b5 room messages=5 edits=2 hidden=1 erased=2
+add_messages b5 "$work_dir/all.hckeys" messages=0 edits=0 present=11 removed=1
+
+echo "==> [message-cache] restored: a new profile with the backup"
+start_offline_client n new
+key_command n key-import "$work_dir/all.hckeys" "$passphrase"
+[[ "$last_result" == '{"ok":true,'*'"messages":{"conversations":2,'*'"unreadable":0}'* ]] ||
+	fail "the new profile did not take the backup"
+expect_ok n wait connected 10000
+expect_ok n wait room_list 5000
+history n room "room 1 of $run_tag" "room 2 edited of $run_tag" "room 4 edited of $run_tag" \
+	"room 7 of $run_tag" "room 8 of $run_tag"
+stats n room usable=true damage= messages=5 edits=2 hidden=1 erased=2
+history n dm "direct 1 of $run_tag" "direct 2 edited of $run_tag" "direct 4 of $run_tag"
+stats n dm usable=true damage= messages=3 edits=1 hidden=0 erased=1
+new_profile="$work_dir/profile-new/haychat"
+[[ $(stat -c '%a %s' "$new_profile/storage.key") == "600 48" ]] ||
+	fail "the new profile has no storage key of its own"
+if cmp -s "$new_profile/storage.key" "$profile/storage.key"; then
+	fail "the backup carried bob's storage key"
+fi
+extra=$(find "$new_profile" "$profile" \( -name '*.import-*' -o -name '*.tmp*' \) | head -n 3)
+[[ -z "$extra" ]] || fail "an import left files behind: $extra"
+stop_client n
+
 echo "==> [message-cache] ended: alice removes bob from the room"
 start=$(lines b5)
 expect_ok a room-remove "$room_id" "$bob_id"
@@ -367,5 +440,8 @@ stop_client b5
 [[ -f "$room_file" ]] || fail "bob's file of the room went at once"
 no_text_in_cache
 stop_client a
+if grep -rqF -- "$passphrase" "$work_dir"/*.out "$work_dir"/*.err "$work_dir"/profile-*; then
+	fail "the backup's passphrase was printed or kept"
+fi
 
 echo "==> [message-cache] passed"

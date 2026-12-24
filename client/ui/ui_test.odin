@@ -48,6 +48,27 @@ testTextEditStepsWholeGraphemes :: proc(t: ^testing.T) {
 }
 
 @(test)
+testGraphemesStayWholeAfterNewlines :: proc(t: ^testing.T) {
+	parts := [?]string {
+		"x", "\n", "🇩🇪", "\n", "👩‍💻", "\r\n", "👨‍👩‍👧‍👦", "👍🏽", "\n", "1️⃣", "\xff", "🇫🇷",
+	}
+	str := strings.concatenate(parts[:], context.temp_allocator)
+	start := 0
+	for part in parts {
+		end := start + len(part)
+		for offset in start ..< end {
+			testing.expect_value(t, nextGraphemeBoundary(str, offset), end)
+			testing.expect_value(t, prevGraphemeBoundary(str, offset + 1), start)
+		}
+		start = end
+	}
+	testing.expect_value(t, nextGraphemeBoundary(str, len(str) + 1), len(str))
+	testing.expect_value(t, prevGraphemeBoundary(str, 0), 0)
+	testing.expect_value(t, prevGraphemeBoundary("", 5), 0)
+	testing.expect_value(t, nextGraphemeBoundary("", 0), 0)
+}
+
+@(test)
 testTextEditWordMovementAndDeletion :: proc(t: ^testing.T) {
 	buf: [dynamic]u8
 	defer delete(buf)
@@ -156,10 +177,7 @@ testTextHeightShrinksWhenTheTextIsCleared :: proc(t: ^testing.T) {
 	assert(ctx.fonts[.Regular] != nil, "expected the font to open")
 	defer ttf.CloseFont(ctx.fonts[.Regular])
 	defer {
-		for _, entry in ctx.texts {
-			ttf.DestroyText(entry.text)
-			delete(entry.str)
-		}
+		clearTextCaches(&ctx)
 		delete(ctx.texts)
 	}
 
@@ -190,10 +208,7 @@ testTextIsCleanedByKind :: proc(t: ^testing.T) {
 	assert(ctx.fonts[.Regular] != nil, "expected the font to open")
 	defer ttf.CloseFont(ctx.fonts[.Regular])
 	defer {
-		for _, entry in ctx.texts {
-			ttf.DestroyText(entry.text)
-			delete(entry.str)
-		}
+		clearTextCaches(&ctx)
 		delete(ctx.texts)
 		free_all(context.temp_allocator)
 	}

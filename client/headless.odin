@@ -356,6 +356,7 @@ HeadlessEventKind :: enum {
 	MessageEdits,
 	// #85 (headless_message_cache.odin): the message cache read a file, or answers cache-stats.
 	MessageCache,
+	KeyMessages,
 	AdminRoomChanged,
 	RoomLogStatus,
 	// Video (protocol 36, #207, headless_video.odin): the server's video messages, and
@@ -449,6 +450,7 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.MessageDeleted = "message_deleted",
 	.MessageEdits   = "message_edits",
 	.MessageCache   = "message_cache",
+	.KeyMessages    = "key_messages",
 	.AdminRoomChanged = "admin_room_changed",
 	.RoomLogStatus  = "room_log_status",
 	.VideoStreams   = "video_streams",
@@ -2279,12 +2281,18 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"marks an account's key verified (compare safetyNumber first); trusts a changed key",
 		headlessCommandVerify},
 	{"key-export", 1, 0, .Required, "key-export PATH PASSPHRASE",
-		"writes a key backup: the account's keys, the servers and each server's contacts, " +
-		"sealed with the rest of the line (12 characters or more), which is never printed",
-		headlessCommandKeyExport},
+		"writes a key backup: the account's keys, the servers, each server's contacts and the " +
+		"cached messages, sealed with the rest of the line (12 characters or more), which is " +
+		"never printed", headlessCommandKeyExport},
+	{"key-export-keys", 1, 0, .Required, "key-export-keys PATH PASSPHRASE",
+		"key-export without the messages", headlessCommandKeyExportKeys},
 	{"key-import", 1, 0, .Required, "key-import PATH PASSPHRASE",
 		"replaces this profile's account and contacts with a key backup's and connects again; " +
-		"asks for no confirmation", headlessCommandKeyImport},
+		"asks for no confirmation; over the same account the backup's messages are then added " +
+		"(key_messages event)", headlessCommandKeyImport},
+	{"key-add-messages", 1, 0, .Required, "key-add-messages PATH PASSPHRASE",
+		"adds the messages of this account's key backup that this profile lacks, and changes " +
+		"nothing else; a key_messages event says when it is done", headlessCommandKeyAddMessages},
 	{"settings-export", 1, 0, .None, "settings-export PATH",
 		"writes a settings file: voice, video and server settings, with no key in it",
 		headlessCommandSettingsExport},
@@ -3105,6 +3113,7 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	State_e2eeTick(&harness.state)
 	State_pollMessageCache(&harness.state)
 	headlessWriteMessageCacheNotes(harness)
+	headlessPollKeyBackup(harness)
 	// #267: lists of reports that waited for a pause.
 	State_messageReportsTick(&harness.state)
 	// #78: chain retries whose back-off passed, and what they changed.
@@ -4423,7 +4432,7 @@ headlessReadStdin :: proc(data: rawptr) {
 		if len(line) > 0 {
 			HeadlessInput_push(input, strings.clone(strings.trim_right(line, "\r\n")))
 		}
-		// A line may carry a passphrase (key-export, key-import): only the queue keeps it.
+		// A line may carry a passphrase (key-export and the others): only the queue keeps it.
 		common.wipeAndDeleteString(&line)
 		wipeBytes(reader.buf[:reader.r])
 		if err != nil {
