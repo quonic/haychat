@@ -46,6 +46,19 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   channel 3, protocol 36) carries binary video fragments, camera and screen alike, as voice-style
   datagrams with a 1024-packet replay window ([below](#video-protocol-36)). Channel 4 stays
   reserved and unused.
+- **What limits each channel.** ENet has a packet throttle: when acknowledgements come back
+  later than in the last seconds, it silently drops a share of the unreliable packets and
+  narrows the window of reliable ones. HayChat uses only the second half of it (#335). Voice and
+  video datagrams always leave, on both sides, because a longer round trip is mostly somebody
+  else's download or a busy computer, and because they have limits of their own that go by what
+  really gets lost: voice its bitrate, at most one small datagram every 20 ms for each speaker,
+  and the relay's packet limit for each sender; video the sender's pace, the relay's limits for
+  each session, stream and viewer, and the layer and bitrate that follow the viewers' reports.
+  Chat and files are reliable: at most 64 KB unacknowledged on a connection (ENet's window, which
+  the throttle narrows, except that sending voice or video opens it again), and for a file 8
+  chunks and the session's pace. A client or server that sets the other side's throttle, which
+  ENet allows before the sign-in too, changes nothing for voice and video. One that announces a
+  limit for its own incoming bandwidth, which HayChat never does, loses some of its own datagrams.
 - **End-to-end for direct messages and encrypted rooms.** Since protocol 17 a direct message is
   end-to-end encrypted whenever both sides can: the sender's client seals it to the recipient's
   pinned key, and the server stores and forwards an envelope it cannot open

@@ -1,5 +1,6 @@
 package server
 
+import "../common/enetdatagram"
 import "core:fmt"
 
 import "core:net"
@@ -425,43 +426,37 @@ networkLoop__voiceReset :: proc(userData: rawptr) {
 }
 
 // Queues one relayed voice datagram: unreliable and unsequenced on the voice channel, so a
-// late frame still reaches the jitter buffer (voice-rooms-design.md 3.1). packet_create copies
-// the relay's scratch buffer. The loop flushes once after the ENet pass.
+// late frame still reaches the jitter buffer (voice-rooms-design.md 3.1). ENet copies the
+// relay's scratch buffer. The loop flushes once after the ENet pass.
 networkLoop__voiceSend :: proc(userData: rawptr, peerId: u32, datagram: []u8) -> bool {
 	state := cast(^NetworkLoopState)userData
 	peer, ok := PeerManager_getPeer(state.peerManager, peerId)
-	if !ok || peer.enetPeer == nil || len(datagram) == 0 {
-		return false
-	}
-	packet := ENet.packet_create(raw_data(datagram), uint(len(datagram)), {.UNSEQUENCED})
-	if packet == nil {
-		return false
-	}
-	if ENet.peer_send(peer.enetPeer, u8(NetworkChannel.Voice), packet) != 0 {
-		ENet.packet_destroy(packet)
-		return false
-	}
-	return true
+	return(
+		ok &&
+		enetdatagram.send(
+			peer.enetPeer,
+			u8(NetworkChannel.Voice),
+			datagram,
+			&state.voiceRelay.stats.enetDrops,
+		) \
+	)
 }
 
 // Queues one relayed video fragment: unreliable and unsequenced on channel 3 (video design
 // 2.1). Every datagram fits one MTU, so ENet never fragments it or makes it reliable.
-// packet_create copies the relay's scratch buffer; the loop flushes once after the ENet pass.
+// ENet copies the relay's scratch buffer; the loop flushes once after the ENet pass.
 networkLoop__videoSend :: proc(userData: rawptr, peerId: u32, datagram: []u8) -> bool {
 	state := cast(^NetworkLoopState)userData
 	peer, ok := PeerManager_getPeer(state.peerManager, peerId)
-	if !ok || peer.enetPeer == nil || len(datagram) == 0 {
-		return false
-	}
-	packet := ENet.packet_create(raw_data(datagram), uint(len(datagram)), {.UNSEQUENCED})
-	if packet == nil {
-		return false
-	}
-	if ENet.peer_send(peer.enetPeer, u8(NetworkChannel.Video), packet) != 0 {
-		ENet.packet_destroy(packet)
-		return false
-	}
-	return true
+	return(
+		ok &&
+		enetdatagram.send(
+			peer.enetPeer,
+			u8(NetworkChannel.Video),
+			datagram,
+			&state.videoRelay.stats.enetDrops,
+		) \
+	)
 }
 
 networkLoop__voiceClock :: proc(userData: rawptr) -> i64 {

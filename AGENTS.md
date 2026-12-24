@@ -24,7 +24,7 @@ Making breaking changes to the project is currently allowed, but it is recommend
 - `client/`: Contains the client-side code for the HayChat application, including the GUI and client logic.
 - `server/`: Contains the server-side code for the HayChat application, including the ENet network thread, the router, database management and migrations, and client-server communication. It has no HTTP or admin port.
 - `picture-decoder/`: The program the client starts for each picture (#142, Linux only so far), locked down before it reads anything. The client's side is `client/picture` and `client/picturehost`.
-- `common/`: Contains shared code and definitions used by both the client and server.
+- `common/`: Contains shared code and definitions used by both the client and server. `common/enetdatagram` is a package of its own, so that nothing else links ENet: the one way voice and video datagrams are sent, past ENet's packet throttle (#335).
 - `docs/`: User, operator, and developer documentation; `docs/README.md` is the index. `docs/plan/` holds design documents and past round plans, which are historical records and not kept up to date. When behaviour changes, update the document that describes it (see the index).
 - `deploy/`: Production server image (`deploy/Containerfile`), quadlet units, SQL helpers, and the release archive script used by `.forgejo/workflows/release.yml`. See `deploy/README.md`; `./dev.sh release-image --smoke` builds and smoke-tests the image.
 

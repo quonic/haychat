@@ -434,8 +434,11 @@ thread logs one line of space-separated `key=value` pairs, for example:
 - `voice_rooms` and `voice_participants` count rooms with an active voice session and the
   sessions in them.
 - `voice_frames_in` counts datagrams received on the voice channel, `voice_frames_relayed` frames
-  that passed every check, `voice_frames_out` datagrams sent to recipients, and
-  `voice_send_failures` failed sends.
+  that passed every check, `voice_frames_out` datagrams handed to ENet for recipients,
+  `voice_send_failures` failed sends, and `voice_enet_drops` those of `voice_frames_out` that ENet
+  never sent (#335; `video_enet_drops` for video). That stays near 0: it counts what was queued
+  when a connection ended, and the datagrams of a client that announces a limit for its own
+  bandwidth, which HayChat's never does.
 - One `voice_drops_<reason>` pair per drop reason: `unknown_peer`, `not_in_room`,
   `rate_limited`, `malformed`, `replayed`, `too_old`, `bad_tag`, `inactive`, `malformed_frame`,
   `wrong_room`, `muted`, `oversize`, `bad_duration`, `not_sealed` (protocol 21: an encrypted
