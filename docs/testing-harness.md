@@ -1172,6 +1172,48 @@ server with the define and passes the proof its process ID in
 `HAYCHAT_ATTACHMENT_PROOF_SERVER_PID`; the proof checks the running binary for the trigger before
 it sends the signal, and that the plain server it uses for its second server has none.
 
+## Pictures
+
+Pictures that load by themselves (#142, `client/pictures.odin`,
+`docs/plan/2026-12-24-image-previews.md` section 5). The client downloads a picture in view into
+memory, checked against its message and decrypted, and nothing of it reaches the disk. What it
+decides is the window's too, but the window does not show pictures yet. A headless client has no
+view, so `picture-view` says what is in it; until then nothing loads. Nothing here decodes a
+picture (that is [Picture Check](#picture-check)), but nothing loads either where pictures cannot be
+shown: `haychat-picture-decoder` must be next to the client or named by `HAYCHAT_PICTURE_DECODER`.
+
+### Commands
+
+| Command | Meaning |
+| --- | --- |
+| `picture-view ROOM_ID\|@USER_ID\|off [MESSAGES]` | The newest MESSAGES (default 20) of that conversation, as far as they are cached, are in view from now on, also those that arrive later: `{"ok":true,"cmd":"picture-view","serverID":1,"roomID":1,"peerUserID":0,"on":true}`. A picture has to be in view for 150 ms. One view at a time; `off` ends it, and what is loaded stays. |
+| `picture-show ROOM_ID\|@USER_ID MESSAGE_ID INDEX` | Loads file INDEX (from 0) of a cached message because the user asked for it: whatever the conversation's rule says, up to 32 MB, also out of view, and again after a failure. Refused with `This file is not a picture HayChat can show` or `This picture is too large to show`. |
+| `picture-auto on\|off`, `picture-auto ROOM_ID\|@USER_ID on\|off` | The setting for everything (`picture_auto_load`), or the choice for one room or person (`servers[].picture_rooms[]`, `servers[].picture_people[]`). Like every change the harness makes it holds until the client ends: only the window saves `config.json`. |
+| `pictures` | `{"ok":true,"cmd":"pictures","serverID":1,"decoder":"Ready","autoLoad":true,"pictures":[…]}`: every file in view, then the pictures out of view that are still there. `decoder` is `Checking` for a moment after the first question. Each entry: `{"roomID":1,"peerUserID":0,"messageID":31,"index":0,"blobID":"<hex>","inView":true,"rule":"auto","status":"loaded","asked":false,"bytes":1234,"total":1234,"sha256":"<hex>","error":""}`. `rule` is `auto`, `ask` (it waits for `picture-show`), `too_large` or `none` (no picture, or its file is gone); `status` is `none`, `queued`, `loading`, `loaded` or `failed`; `bytes` of `total` are as stored on the server; `sha256` is taken from the bytes in memory. |
+
+### Events
+
+| Event | Example |
+| --- | --- |
+| `picture_loaded` | `{"event":"picture_loaded","serverID":1,"roomID":1,"peerUserID":0,"messageID":31,"index":0,"blobID":"<hex>","size":1234,"sha256":"<hex>"}` (size and hash of the file in memory) |
+| `picture_failed` | The same with `"error":"…"`, for a failure that does not pass by itself. A lost connection, or a picture that gave its slot to a save, is no failure: it loads again |
+| `picture_dropped` | The same with `"was":"loaded"` (or `loading`, `queued`, `failed`): it is not in memory any more, because its file or message is gone, the room, server or account is, another picture needed the room, or it was loading and may not load by itself any more |
+
+`./dev.sh live --pictures` runs `dev/picture-proof.sh` (also part of `--all`) with two clients, A and
+B: a photo from A, whom B never wrote to, waits in view until B answers, and loads again after a
+restart, because the history has B's answer; once B switches A off the next one waits, whatever B
+writes; a photo in `#general` waits while
+registration is Open, loads when A closes it, and the next one after a switch back to Open waits
+until B turns the room on; in an encrypted room four pictures of 6 MB are in view while B saves
+three files of 10 MB, one transfer more than a session may have: the third save starts before
+another transfer has ended, at most two pictures load at once, all seven files arrive whole, and
+the chat's echo (`chat-latency`) keeps the limit of the attachment proof
+(`ATTACHMENT_PROOF_P95_LIMIT_MS`; measured p95s were 17 and 20 ms, and 13 and 17 ms without
+transfers); a loaded
+picture is saved from memory; and pictures go when an admin removes the file while it loads and
+after, when the message is deleted, when B is taken out of the room and when B is banned. It
+restores the registration mode, also after a failure.
+
 ## Message Edits
 
 Protocol 30 (#76): authors edit and delete their own room and direct messages, and admins and

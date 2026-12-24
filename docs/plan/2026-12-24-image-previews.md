@@ -1,8 +1,9 @@
 # HayChat: pictures in the chat (#142) (2026-12-24)
 
-> **Status (2026-12-24).** Design for #142. Package I1, the decoder on Linux, is written; what it
-> changed or decided is worked in below. The maintainer's decisions are in section 13. Still open
-> from I1: a run inside Flatpak and on an older kernel (section 14).
+> **Status (2026-12-24).** Design for #142. Packages I1, the decoder on Linux, and I4,
+> loading, are written; what they changed or decided is worked in below. The maintainer's
+> decisions are in section 13. Still open from I1: a run inside Flatpak and on an older kernel
+> (section 14).
 > Protocol and migration numbers are placeholders: each package takes the next free number when
 > it merges.
 
@@ -577,6 +578,32 @@ it stays on the device. New `config.json` keys:
 | `picture_auto_load`, `picture_play_animations` | Top level | on, on |
 | `picture_rooms` | Per server | Room IDs with **Always load pictures here** |
 | `picture_people` | Per server | Account ID and yes or no, like `user_voice` |
+| `picture_server_key` | Per server | The server key that the two lists belong to |
+
+### Details for package I4
+
+- `picture_server_key` was added because room and account IDs mean something only on one server. An
+  older client that changes a server's address clears the pin and keeps entries it does not know
+  (#307), so the lists have to say themselves whose they are. No new `config_version`: an older
+  client can leave all of these keys alone.
+- `picture_play_animations` comes with I6, the first package that reads it. The two switches and the
+  menu entries come with I5; until then the keys can be changed in `config.json` and in the harness.
+- The mark in `picture_people` is set already, in every client, so that conversations are right on
+  the day I5 comes. An own message whose signature verified but which could not be decrypted counts.
+- The lists have limits: 256 rooms and 1024 people. One more pushes out the oldest room, or the
+  oldest person with a yes, whose button comes back until the user writes again. A no is never
+  pushed out.
+- There is no queue to keep: each poll picks the next picture from what is in view.
+- A picture in a message that someone reported (#267) never loads by itself for those who handle the
+  report.
+- **Settings files (#68, PR #301)** carry none of the four. `picture_auto_load` protects the user,
+  like `remove_photo_details`: a file from someone else must not switch it on again. `picture_rooms`
+  loosens a protection for one room, `picture_people` tells whom the user has written to, and
+  `picture_server_key` means nothing without them.
+- **The server's pace.** It hands the pace of a session to one download until that one's window is
+  full. On a fast connection that is to the end of the file, so a **Save…** that finds a slot may
+  still wait for two pictures that are already loading, about 5 seconds for 20 MB. New pictures
+  wait for the save. Sharing the pace evenly would be a small change in the server.
 
 **What the server learns.** Each download tells it that this session fetched this file at this
 time. Today it learns that only for files someone saves. New is:
@@ -625,7 +652,11 @@ cleared in the same Settings → Storage. *Rejected:* **a cache of our own now**
 second key scheme and a second storage page before the first exists. **Plain files on
 disk**: pictures of encrypted rooms would be readable by any program of the user.
 
-**When a picture must go (P13).** One procedure forgets a blob: it stops its download and decoder,
+**When a picture must go (P13).** I4 does this the other way round: every poll looks each picture's
+message up again and drops the picture when its file is not there any more. So nothing can forget to
+call a procedure; the conditions below are the same, and a ban is one more. What was planned:
+
+One procedure forgets a blob: it stops its download and decoder,
 frees its texture and bytes, deletes its cache file, and closes the larger view if it shows it.
 It is called when
 

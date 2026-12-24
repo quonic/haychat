@@ -9,9 +9,9 @@ set -euo pipefail
 #
 #   1. unknown:   A, a stranger to B, sends a photo in an encrypted direct message. In view it
 #                 waits for B (rule ask) and nothing loads. A, who wrote it, has it loaded. B
-#                 answers, and it loads: the bytes are the photo's. B's config.json keeps the mark:
-#                 after a restart it loads without another answer, and with the person switched
-#                 off it does not.
+#                 answers, and it loads: the bytes are the photo's. After a restart B's answer in
+#                 the history is enough (the harness does not save config.json). B switches A off:
+#                 A's next photo waits, also after B writes again, until B switches A on.
 #   2. public:    registration is Open, so a photo in #general waits. A closes sign-up and it
 #                 loads; A opens it again: the loaded one stays, and the next photo waits until B
 #                 chooses Always load pictures here for the room.
@@ -259,13 +259,19 @@ terminate_client b
 rm -- "$work_dir/b.in"
 start_client b "pic-b-$run_tag"
 expect_connected b
-expect_ok b "dm-history $a_id"
 start=$(lines b)
-expect_ok b "picture-auto @$a_id off"
+expect_ok b "dm-history $a_id"
+expect_event b '"event":"direct_history"' "$start" >/dev/null
 expect_ok b "picture-view @$a_id"
-expect_waiting b "$direct_message"
-expect_ok b "picture-auto @$a_id on"
 expect_loaded b "$direct_message" "$photo_dir/photo.clean.jpg" "$start"
+# Switched off by the user it stays off, also when they write.
+expect_ok b "picture-auto @$a_id off"
+expect_ok b "dm $a_id stop it"
+send_file "@$b_id" "$photo_dir/photo.png"
+expect_waiting b "$sent_message"
+start=$(lines b)
+expect_ok b "picture-auto @$a_id on"
+expect_loaded b "$sent_message" "$photo_dir/photo.clean.png" "$start"
 
 echo "==> [pictures] 2. a Public room waits while anyone can sign up"
 send_file 1 "$photo_dir/photo.png"
@@ -318,13 +324,14 @@ expect_ok b "picture-view $room_id"
 most_loading=0
 # count_loading: how many pictures load now, in loading, and the most there were in most_loading.
 count_loading() {
-	local line
-	line=$(client_command b pictures) || fail "no answer to pictures"
-	loading=$({ grep -oF '"status":"loading"' <<<"$line" || true; } | wc -l)
+	pictures_line=$(client_command b pictures) || fail "no answer to pictures"
+	loading=$({ grep -oF '"status":"loading"' <<<"$pictures_line" || true; } | wc -l)
 	((loading <= most_loading)) || most_loading=$loading
 }
 deadline=$((SECONDS + command_timeout_secs))
-until count_loading && ((loading == 2)); do
+# With bytes there, the server has answered both.
+until count_loading && ((loading == 2)) &&
+	[[ "$pictures_line" =~ \"status\":\"loading\",\"asked\":false,\"bytes\":[1-9] ]]; do
 	((SECONDS < deadline)) || fail "two pictures never loaded at once"
 	sleep 0.05
 done

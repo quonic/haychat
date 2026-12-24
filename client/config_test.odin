@@ -2245,6 +2245,74 @@ testSignInSavesOnlyANewPin :: proc(t: ^testing.T) {
 	}
 }
 
+// The choices about pictures (#142) reach config.json: one save for each the user makes, and one
+// for all the messages of a history page.
+@(test)
+testPictureChoicesAreSaved :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc142_pictures")
+	defer configTestRemovePathIfExists(root)
+	XDG_CONFIG_HOME = root
+	@(thread_local)
+	saves: int
+	saves = 0
+	defer fileWriteTestHook = nil
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		saves += int(step == .Rename && strings.has_suffix(path, "config.json"))
+		return false
+	}
+	server := Server {
+		id                       = 1,
+		name                     = strings.clone("home"),
+		port                     = 12345,
+		pinned_server_public_key = strings.repeat("5e", 32),
+	}
+	config := Config {
+		display_name = strings.clone("Alice"),
+	}
+	append(&config.servers, server)
+	defer Config_deinit(&config)
+	state := State_initFromConfig(config)
+	defer State_deinit(&state)
+	state.persistConfig = true
+	expectSaved :: proc(count: int, text: string, loc := #caller_location) {
+		path := getConfigPath()
+		defer delete(path)
+		data, _ := os.read_entire_file(path, context.temp_allocator)
+		compact, _ := strings.remove_all(string(data), " ", context.temp_allocator)
+		compact, _ = strings.remove_all(compact, "\n", context.temp_allocator)
+		compact, _ = strings.remove_all(compact, "\t", context.temp_allocator)
+		assert(
+			saves == count && strings.contains(compact, text),
+			fmt.tprintf("expected save %d with %s, got save %d", count, text, saves),
+			loc,
+		)
+	}
+
+	State_setPicturesLoadHere(&state, 1, .Room, 3, true)
+	expectSaved(1, `"picture_rooms":[3]`)
+	State_setPicturesLoadHere(&state, 1, .Room, 3, true)
+	State_setPictureAutoLoad(&state, false)
+	expectSaved(2, `"picture_auto_load":false`)
+	for id in 1 ..= 3 {
+		message := common.StoredDirectMessage {
+			id          = id,
+			senderId    = 50,
+			recipientId = 50 + max(id, 2), // 52, 52, 53
+		}
+		State_pictureNoteOwnMessage(&state, 1, 50, message, .Encrypted)
+	}
+	expectSaved(2, "")
+	State_pollPictures(&state, {})
+	State_pollPictures(&state, {})
+	expectSaved(3, `"picture_people":[{"user_id":52,"load":true},{"user_id":53,"load":true}]`)
+}
+
 // Keys in a config built elsewhere (a key import) are not replaced either.
 @(test)
 testEnsureKeysNeverReplacesKeys :: proc(t: ^testing.T) {
