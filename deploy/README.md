@@ -362,6 +362,8 @@ What to know:
   between. A role inserted without a position ranks lowest.
 - Changes to rooms, their permissions and members, or the deletion of an account made in SQL
   are not announced. Clients see them when they connect or fetch the list again.
+- Deleting an account with SQL also deletes every report about it, open or closed, with the copy
+  of the reported message. The reports it filed or closed stay, without its name.
 - If the server's listener connection drops, it reconnects and reads every account and role
   again, so nothing is missed. A change it could not read (`[Main] Could not read accounts and
   roles changed in the database (retrying)`) is read again after 1 to 30 seconds until that
@@ -477,6 +479,12 @@ in progress (`incoming/*.part`) are dropped on restore.
 The storage archive holds the server's private key: store it as privately as the database
 dump. The attachments archive holds every file of unencrypted rooms and conversations in the
 clear (files of encrypted ones are ciphertext).
+
+The dump also holds every reported message with the key that opens it, so an encrypted message
+somebody reported can be read from the dump, and its files with the attachments archive. The
+server deletes a report 90 days after it was closed, but not from dumps made before: keep them no
+longer than you need them
+([Reported Messages](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/rooms-and-accounts.md#reported-messages)).
 
 ### Restoring
 
@@ -681,6 +689,8 @@ command locks nothing.
   envelope. The exception is a new edit of an old message: it goes with its message, although it
   was sealed the new way. An envelope handed on may begin in the middle of a member's messages,
   which the server cannot see, so a few older messages may be left that nobody can decrypt.
+- **Reported messages** keep their copy: a report of a message deleted here stays, with its text,
+  until 90 days after it is closed.
 - **What the helper cannot reach:** copies. Backups and dumps made before still hold the
   messages; so do WAL archives, replicas and the disk blocks PostgreSQL has not reused yet
   (`VACUUM FULL direct_messages, direct_message_edits, chat_messages, chat_message_edits,

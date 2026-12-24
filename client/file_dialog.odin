@@ -43,6 +43,7 @@ FileDialogTarget :: struct {
 	messageID:  int,
 	index:      int,
 	current:    bool,
+	reportID:   int, // AttachmentFileRef.reportID
 }
 
 @(private = "file")

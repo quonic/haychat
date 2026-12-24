@@ -23,6 +23,8 @@ import "core:time"
 //   member log entry of an encrypted room (clients fetch the log once a room's version in the list
 //   is above theirs), a conversation. A client that signed in just before the outage got no
 //   lists at all. The room list also corrects voice (MainRouterState_voiceFollowRoomList).
+// - Every session gets its count of open message reports, and the pass that deletes old ones runs
+//   again (router_message_reports.odin).
 // - An attachment sweep or startup scan whose answer was lost may have deleted rows whose files
 //   nobody deleted then: both run again. Uploads need nothing: a refused one is over for its
 //   client, and its row and files go with the sweeper after an hour.
@@ -77,5 +79,6 @@ MainRouterState_databaseConnectionChanged :: proc(
 		)
 	}
 	MainRouterState_resendAllUserLists(pm, state)
+	MainRouterState_messageReportsDatabaseBack(pm, state, time.tick_now())
 	MainRouterState_attachmentsDatabaseBack(state, time.tick_now())
 }

@@ -148,6 +148,7 @@ State_receiveRoleList :: proc(state: ^State, serverID: int, roles: ^[dynamic]com
 	cache.loaded = true
 	cache.loading = false
 	State_closeUnavailableAdminForms(state, serverID)
+	State_messageReportsSync(state, serverID)
 }
 
 // ServerRoleUpdated: replaces or adds the role. Takes ownership of role's name.
@@ -171,6 +172,7 @@ State_roleUpdated :: proc(state: ^State, serverID: int, role: ^common.RoleSummar
 	role^ = {}
 	slice.sort_by(cache.roles[:], roleLess)
 	State_closeUnavailableAdminForms(state, serverID)
+	State_messageReportsSync(state, serverID)
 }
 
 // ServerRoleDeleted: the role leaves the list and every account that held it. The server sends
@@ -204,6 +206,7 @@ State_roleDeleted :: proc(state: ^State, serverID, roleID: int) {
 	State_refreshRoomEditorGrants(state, serverID)
 	// It may have been what this account ranked by.
 	State_closeUnavailableAdminForms(state, serverID)
+	State_messageReportsSync(state, serverID)
 }
 
 // The account was handed room permissions while Server settings shows that server: fetch
@@ -289,7 +292,8 @@ serverPermissionLabel :: proc(permission: common.ServerPermission) -> (label, no
 		return "Rename people", "Rename people who rank below them, and lock the name."
 	case .ManageMessages:
 		return "Manage messages",
-			"Delete messages of people who rank below them, in the rooms they are in."
+			"Delete messages of people who rank below them, in the rooms they are in, and handle " +
+			"reports on them."
 	}
 	return "Unknown", ""
 }
