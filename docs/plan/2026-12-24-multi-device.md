@@ -1,8 +1,8 @@
 # HayChat: several devices per account (2026-12-24)
 
 > **Status (2026-12-24).** Design for #86, revised after three reviews. Built: MD1 (the
-> formats and rules, in `common/`) and the server's part of MD2 (sections 5.3 and 6, protocol 50),
-> which refuses a second device until MD5 (D36). **No question is open:** the maintainer has
+> formats and rules, in `common/`) and MD2 (sections 5.3, 5.5, 5.6, 6 and 10.1, protocol 50), whose
+> server refuses a second device until MD5 (D36). **No question is open:** the maintainer has
 > answered the last seven, and section 15.3 records the answers. Two
 > things were decided earlier: several devices come before the weekly key change (section 13.1), and
 > adding a computer with a typed code and a separate transfer of old messages are left for later
@@ -688,9 +688,8 @@ ML-KEM key, as today. What a client learns on one server it uses on all:
 lists belong to the account key, which is the same everywhere.
 
 - **A renewed encryption key** of a device on the list replaces the old one in the pin, without a
-  notice, and "verified" stays (FS D18). Today it clears "verified"
-  (`client/e2ee_state.odin:517-520`). MD2 changes that, because MD5 already renews keys (section
-  10.5). As today, a bundle with another key and a `createdAt` that is not later than the pin's is
+  notice, and "verified" stays (FS D18). Until MD2 it cleared "verified". MD2 changed that, because
+  MD5 already renews keys (section 10.5). As before, a bundle with another key and a `createdAt` that is not later than the pin's is
   refused, now for each device: otherwise a server could bring back a key from before a change.
 - **The merged devices are stored themselves,** not made again from the newest lists after a start.
   Above 64 devices the result of merging depends on the order in which the lists came, and of more

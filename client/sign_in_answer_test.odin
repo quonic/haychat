@@ -447,6 +447,57 @@ testSignInAsksForTheRenameUntilItWentThrough :: proc(t: ^testing.T) {
 	}
 }
 
+// A server that was removed and added again is not pinned, so which key store is its own shows only
+// in the handshake. The name in it decides whether the rename is asked for all the same.
+@(test)
+testRenameIsAskedForOnAServerThatIsNotPinned :: proc(t: ^testing.T) {
+	serverPrivateKey, serverPublicKey, identityOK := common.generateIdentityKeyPair()
+	assert(identityOK, "expected a server identity key")
+	config := testConfigWithServers(
+		{Server{id = 4804, name = "Again", host = "localhost", port = 1}},
+	)
+	defer Config_deinit(&config)
+	fingerprint := common.fingerprintToHex(common.fingerprintIdentityPublicKey(serverPublicKey))
+	defer delete(fingerprint)
+
+	Case :: struct {
+		signedInName: string, // "" for a server where this profile has never been
+		ask:          bool,
+	}
+	for entry in ([]Case{{"", false}, {config.display_name, false}, {"an older name", true}}) {
+		dir := configTestCreateTempDir("haychat-rename-test")
+		defer configTestRemovePathIfExists(dir)
+		if len(entry.signedInName) > 0 {
+			store := keyStoreLoad(keyStorePath(dir, fingerprint), serverPublicKey)
+			defer KeyStore_deinit(&store)
+			store.signedInName = strings.clone(entry.signedInName)
+			saved, reason := KeyStore_save(&store)
+			assert(saved, reason)
+		}
+		transport, message, ok := ClientServerTransport_init(config.servers[0], config)
+		assert(ok, message)
+		defer ClientServerTransport_deinit(&transport)
+		transport.keyStoreDir = strings.clone(dir)
+		claims: common.ClientSignInClaims
+		server, handshakeOK := testHandshakeUntilAuthRequest(
+			&transport,
+			serverPrivateKey,
+			serverPublicKey,
+			&claims,
+		)
+		defer common.TransportState_deinit(&server)
+		assert(handshakeOK, "expected the handshake to reach ClientAuthRequest")
+		testing.expectf(
+			t,
+			claims.renameAccount == entry.ask,
+			"last signed in as %q: expected renameAccount %v, got %v",
+			entry.signedInName,
+			entry.ask,
+			claims.renameAccount,
+		)
+	}
+}
+
 // An unencrypted ServerAuthSuccess or ServerRegistrationRequired is not the server's: the
 // attempt ends, nothing in it is taken, and the client tries again.
 @(test)

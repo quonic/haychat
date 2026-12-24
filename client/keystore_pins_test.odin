@@ -114,8 +114,11 @@ testKeyPinFollowsTheDevicesOfAnAccount :: proc(t: ^testing.T) {
 	answer = KeyPin_takeKeys(&pin, serverKey, {ofPhone}, {both}, true)
 	expectAnswer("an answer without the first device", answer, {})
 	expectSealingTo("an answer without the first device", &pin, ofPhone)
-	KeyPin_takeKeys(&pin, serverKey, {alone}, nil, false)
-	expectSealingTo("the first device's bundle again", &pin, alone)
+	// And the other way round: which of the two is looked at first depends on their keys.
+	KeyPin_takeKeys(&pin, serverKey, {alone}, nil, true)
+	expectSealingTo("an answer without the phone", &pin, alone)
+	KeyPin_takeKeys(&pin, serverKey, {ofPhone}, nil, false)
+	expectSealingTo("the phone's bundle again", &pin, alone)
 
 	// The phone is removed. Bundles whose signature does not name the removal are not used.
 	TestDeviceAccount_remove(&bob, phone, 4_000)
@@ -320,6 +323,33 @@ testKeyPinIgnoresTheListsOfAVersion2Bundle :: proc(t: ^testing.T) {
 	answer := KeyPin_takeKeys(&pin, serverKey, {bundle}, nil, true)
 	expectAnswer("a version 2 bundle", answer, {changed = true})
 	expectSealingTo("a version 2 bundle", &pin, bundle)
+	// Without the ML-KEM key, as pinned before protocol 39, no digest says that nothing is new.
+	digestOf :: proc(pin: KeyPin) -> common.UserKeyDigest {
+		only := pin.bundles[0]
+		ofDevice := common.DeviceBundleDigest {
+			deviceKey = only.deviceKey,
+			digest = common.encryptionKeyBundleDigest(
+				pin.known.accountKey,
+				only.encryptionPublicKey,
+				only.kemAlgorithm,
+				only.kemDigest,
+				only.createdAt,
+			),
+		}
+		return {
+			userId = pin.userID,
+			digest = common.accountKeyDigest(pin.known.accountKey, nil, {ofDevice}),
+		}
+	}
+	assert(KeyPin_matchesDigest(pin, digestOf(pin)), "expected the pin's own digest to match")
+	withoutKEM := KeyPin_clone(pin)
+	defer KeyPin_deinit(&withoutKEM)
+	withoutKEM.bundles[0].kemAlgorithm = .None
+	withoutKEM.bundles[0].kemDigest = {}
+	assert(
+		!KeyPin_matchesDigest(withoutKEM, digestOf(withoutKEM)),
+		"expected no digest to match a pin without an ML-KEM key",
+	)
 	answer = KeyPin_takeKeys(&pin, serverKey, {bundle}, {removal}, true)
 	expectAnswer("the same with a list", answer, {learned = true, changed = true})
 	expectNothingToSealTo("a removal that the signature does not name", &pin)

@@ -118,8 +118,8 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `servers[].video_screen_restore_token` | The Wayland screen sharing portal's restore token from the last screen share on this server (#210): passed to the next share, so a desktop that supports it (ScreenCast portal version 4 or later) can share the same monitor or window again without asking. Every share replaces it with the new token the portal hands out (tokens are single use; a share that gets none clears it), and a cancelled share keeps it. Default unset: the portal's picker asks. A value longer than 256 characters or with anything but printable ASCII is ignored. Not used on X11 or Windows. Delete it to be asked again |
 | `servers[].user_voice[]` | Voice playback per user of this server, set in Server settings → Voice: `user_id` (the server's account ID), `volume` (linear, 0 to 2, i.e. 0 to 200 %; unset is 1) and `muted` (Mute for me: this client does not play that user). Only entries that differ from the default are written, at most 256 per server. When the config is read, entries without a valid `user_id` or equal to the default are dropped, volumes are clamped, and of repeated users the last entry wins. Local only: the server never learns about them |
 | `encryption_private_key`, `encryption_public_key` | This profile's X25519 encryption key pair in hex (64 characters each), generated on first start. The private half is a secret like `private_key` and is never printed. One key for every server |
-| `encryption_key_signature`, `encryption_key_created_at` | The identity key's Ed25519 signature (hex, 128 characters) over the encryption key bundle, and the bundle's creation time in Unix seconds. The client publishes the keys to every server it signs in to; since protocol 50 it signs them again for each server at each sign-in (that signature names the server and is not kept here), and this signature only shows that the keys in this file belong together. A key that is not valid, or a signature that does not verify against `public_key`, is [an error](#a-config-that-cannot-be-read), never replaced. To go on with the same encryption key after you replaced the identity key by hand, delete `encryption_key_signature`: the client signs again at the next start. To get a new encryption key, delete every `encryption_*` key; other users then see "<name> set up encryption again", and messages sealed to the old key do not open any more. Since protocol 39 the signature covers a version 2 bundle (both keys and the ML-KEM-768 key, see `encryption_kem_seed`): a profile with a version 1 signature keeps its X25519 key and is signed again with a newer `encryption_key_created_at`, which other users accept with no notice |
-| `encryption_kem_seed` | This profile's ML-KEM-768 key (protocol 39, post-quantum plan Q2): the 64-byte FIPS 203 seed `d ‖ z` in hex (128 characters), generated once at start for a profile without one, from which the client derives the key pair at every start. A malformed one, or one that `encryption_key_signature` does not cover, is [an error](#a-config-that-cannot-be-read). A secret like `encryption_private_key`, never printed; the derived private key is kept in memory only and wiped on exit, and the public key goes in the bundle. One key for every server. A new seed under the same X25519 key means a new bundle that others accept with "<name> set up encryption again" |
+| `encryption_key_signature`, `encryption_key_created_at` | The identity key's Ed25519 signature (hex, 128 characters) over the encryption key bundle, and the bundle's creation time in Unix seconds. The client publishes the keys to every server it signs in to; since protocol 50 it signs them again for each server at each sign-in (that signature names the server and is not kept here), and this signature only shows that the keys in this file belong together. A key that is not valid, or a signature that does not verify against `public_key`, is [an error](#a-config-that-cannot-be-read), never replaced. To go on with the same encryption key after you replaced the identity key by hand, delete `encryption_key_signature`: the client signs again at the next start. To get a new encryption key, delete every `encryption_*` key; other users' clients take the new one without a word, and messages sealed to the old key do not open any more. When a server refuses the keys because this account gave it newer ones since (another copy of the profile, or a restored backup), the client signs them again as of now, once a session, and moves `encryption_key_created_at`. Since protocol 39 the signature covers a version 2 bundle (both keys and the ML-KEM-768 key, see `encryption_kem_seed`): a profile with a version 1 signature keeps its X25519 key and is signed again with a newer `encryption_key_created_at` |
+| `encryption_kem_seed` | This profile's ML-KEM-768 key (protocol 39, post-quantum plan Q2): the 64-byte FIPS 203 seed `d ‖ z` in hex (128 characters), generated once at start for a profile without one, from which the client derives the key pair at every start. A malformed one, or one that `encryption_key_signature` does not cover, is [an error](#a-config-that-cannot-be-read). A secret like `encryption_private_key`, never printed; the derived private key is kept in memory only and wiped on exit, and the public key goes in the bundle. One key for every server. A new seed under the same X25519 key is a new key for others, like a new X25519 key |
 | `device_id` | This profile's voice device ID: 32 lowercase hex characters, random, generated on first start and sent with every voice join. The server compares it only when the client re-joins voice by itself after a reconnect, to tell this device's stale voice session (replaced) from another device's (left alone). Not a secret, but not logged either. A missing or malformed value is replaced with a new one at start, so deleting the key resets it. A profile directory copied to another machine keeps the same ID, and the two then count as one device for re-joins: delete `device_id` in the copy. Restoring a [key backup](#key-backups) always makes a new one |
 | `restored_key_stores` | Written only by restoring a [key backup](#key-backups), together with the restored keys: the name of the directory (`keys.import-<random>`) that holds the restored key stores until it has become `keys`. Not a setting. The next save after that leaves it out; do not add, change or delete it by hand |
 | `voice_input_device` | Microphone, by SDL device name. Default `""`: the system default. A name that is not connected falls back to the system default |
@@ -370,18 +370,36 @@ headless harness (`--config-dir`), never by tests.
 
 ```json
 {
-  "format": 5,
+  "format": 6,
   "server_public_key": "<the server's identity key, hex>",
+  "sign_in_number": 12,
+  "signed_in_name": "alice",
   "users": [
     {
       "user_id": 4,
       "identity_public_key": "<hex>",
-      "encryption_public_key": "<hex>",
-      "encryption_key_created_at": 1731600000,
-      "kem_algorithm": 1,
-      "kem_public_key_sha256": "<hex SHA-256 of the ML-KEM public key>",
       "verified": false,
-      "first_seen": 1731600000
+      "first_seen": 1731600000,
+      "bundles": [
+        {
+          "encryption_public_key": "<hex>",
+          "created_at": 1731600000,
+          "kem_algorithm": 1,
+          "kem_public_key_sha256": "<hex SHA-256 of the ML-KEM public key>"
+        },
+        {
+          "device_key": "<hex>",
+          "encryption_public_key": "<hex>",
+          "created_at": 1731700000,
+          "kem_algorithm": 1,
+          "kem_public_key_sha256": "<hex>",
+          "device_lists": "<hex, 16 bytes for each name>"
+        }
+      ],
+      "devices": "<hex, 48 bytes for each device>",
+      "device_lists": ["<hex, one signed list>"],
+      "older_device_lists": "<hex, 16 bytes for each name>",
+      "awaited_device_lists": [{"name": "<hex, 16 bytes>", "device_key": "<hex>"}]
     }
   ],
   "rooms": [
@@ -399,9 +417,13 @@ headless harness (`--config-dir`), never by tests.
 
 | Key | Purpose |
 | --- | --- |
-| `format` | The file format, 5 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields; an older file loads as is and is written back as 5). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
+| `format` | The file format, 6 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`; an older file loads as is and is written back as 6). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
 | `server_public_key` | The server the file belongs to; a file for another key is not used for writing |
-| `users[]` | One pin per account (see [Encryption keys](user-guide.md#encryption-keys)): the account's identity and encryption keys as first seen (or as last accepted or trusted), the encryption key's creation time (an older key is refused), whether you marked it verified, and when it was first seen. Since format 5 a pin made from a version 2 bundle (protocol 39) also has `kem_algorithm` (1, ML-KEM-768) and `kem_public_key_sha256`, the SHA-256 of the account's ML-KEM public key: the 1184-byte key itself is not stored (2368 hex characters per pin would make the file about eight times larger) but taken from the server's next bundle whose key hashes to the pin, and kept in memory. A pin without them came from a version 1 bundle and is upgraded with no notice by a newer version 2 bundle with the same identity and X25519 keys; both fields or neither, else the entry does not validate |
+| `sign_in_number` | The number of this profile's last sign-in on the server (protocol 50), 0 before the first one. The client confirms it to the server once it is written here. If the server has seen a later one, a copy of this profile has signed in since, and the client writes a warning to its log ([protocol.md](protocol.md#several-devices-per-account-protocol-50)) |
+| `signed_in_name` | The display name this profile last signed in with (protocol 50). The client asks the server to rename the account only when your name here is another one ([Display Names](rooms-and-accounts.md#display-names)) |
+| `users[]` | One pin per account (see [Encryption keys](user-guide.md#encryption-keys)): its identity key as first seen (or as last trusted), whether you marked it verified, and when it was first seen. A new encryption key or a new device does not change `verified`, because the identity key signs for both |
+| `users[].bundles[]` | The encryption keys of each of the account's devices, at most one entry for a device. `device_key` is left out for the device whose key is the identity key, which is the only one of an account without a device list. `created_at` is when the keys were signed: other keys of the same device that are not newer are refused. `kem_algorithm` (1, ML-KEM-768) and `kem_public_key_sha256`, the SHA-256 of the ML-KEM public key, are both there or neither: the 1184-byte key itself is not stored (2368 hex characters per pin would make the file about eight times larger) but taken from the server's next bundle whose key hashes to the pin, and kept in memory. An entry without them came from a version 1 bundle and is upgraded by a newer one with the same X25519 key. `device_lists` names the device lists that the entry's signature covers, and is left out when there are none. Up to format 5 the one bundle's fields stood in the user's entry itself |
+| `users[].devices`, `device_lists`, `older_device_lists`, `awaited_device_lists` | What is known of the account's device lists (protocol 50, [plan](plan/2026-12-24-multi-device.md)), left out for an account without any, which is every account until servers take lists. `devices` are the devices of all lists together, with when each was added and removed; a removal is final and is never forgotten. `device_lists` are the newest lists, and those that an entry of `bundles` names, as they were signed, `older_device_lists` the names of the others, and `awaited_device_lists` those that a device (`device_key`) has named and that no server has sent yet: nothing is encrypted to the account until they are here |
 | `direct_conversations[]` | The accounts (`peer_user_id`) with whom an encrypted direct message was sent or opened on this server (`encrypted` true). Such a conversation is never treated as an ordinary unencrypted one again (no silent downgrade); entries are only ever added |
 | `rooms[]` | One entry per encrypted room whose member log this profile verified: the newest verified entry's version (`log_version`) and SHA-256 (`log_head_hash`). A log the server later serves without that exact entry (a fork) or ending before it (a rollback) is refused with "This room's member list was changed on the server". Heads only move forward and are never removed, even when the room is deleted |
 

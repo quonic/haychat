@@ -18,22 +18,22 @@ set -euo pipefail
 #   5. first:    (protocol 43, #259) a backup has only the digest of bob's ML-KEM key. It matches
 #                at sign-in and bob's bundle is not fetched, until the first thing the restored
 #                client seals, a room message, which bob opens.
-#   6. trust:    bob is still verified with no notice, the room's log verifies at the newer
-#                version, and the old direct messages and room messages open.
+#   6. trust:    bob is still verified, the room's log verifies at the newer version, and the old
+#                direct messages and room messages open.
 #   7. contact:  bob's client, which ran the whole time, saw no key change: alice is still
-#                verified with no notice, and messages open both ways. Carol was away: the digest
-#                covers when alice's bundle was signed, so the restore costs carol one fetch, which
-#                brings the pinned keys and no notice, and carol opens the room message. At
-#                carol's next sign-in the digest matches, and carol's first direct message
-#                reaches alice.
+#                verified with the same key, and messages open both ways. Carol was away: the
+#                digest covers when alice's bundle was signed, so the restore costs carol one
+#                fetch, which brings the pinned keys, and carol opens the room message. At carol's
+#                next sign-in the digest matches, and carol's first direct message reaches alice.
 #   8. restart:  the restored profile starts again, every digest matches, and its first direct
 #                message goes out.
-#   9. old:      the account makes a new encryption key after the backup (bob gets the "set up
-#                encryption again" notice), then the old backup is restored over it. The old key
-#                is signed again, so bob gets the notice once more, not a refused key, and first
-#                messages open both ways. Carol, who pinned the new key and was away for the
-#                restore, fetches the old one at sign-in because its digest differs, gets the
-#                notice, and carol's message opens too.
+#   9. old:      the account makes a new encryption key after the backup, which bob takes without
+#                a word: alice stays verified (protocol 50, #86), because "verified" belongs to the
+#                account's key, and only that signs encryption keys. Then the old backup is
+#                restored over it. The old key is signed again, so bob takes it like any newer one,
+#                not as a refused key, and first messages open both ways. Carol, who pinned the new
+#                key and was away for the restore, fetches the old one at sign-in because its
+#                digest differs, and carol's message opens too.
 #  10. secrets:  no client printed or logged a passphrase or a private key, and no plaintext is
 #                left next to the profiles.
 #
@@ -367,7 +367,7 @@ key_loaded_since n "$bob_id" "$start"
 
 echo "==> [key-backup] trust: pins, verified flags and the room's log are the old ones"
 n_sees_b=$(fetch_keys n "$bob_id")
-[[ $(field "$n_sees_b" keyState) == verified && $(field "$n_sees_b" notice) == "" ]] ||
+[[ $(field "$n_sees_b" keyState) == verified ]] ||
 	fail "bob is not verified after the restore: $n_sees_b"
 [[ $(field "$n_sees_b" safetyNumber) == "$safety_number" ]] ||
 	fail "bob's safety number changed: $n_sees_b"
@@ -384,13 +384,16 @@ opened_history n history "$room_id" room "backup-room-one-$run_tag" \
 
 echo "==> [key-backup] contact: bob saw nothing change, and messages open both ways"
 b_sees_a=$(fetch_keys b "$alice_id")
-[[ $(field "$b_sees_a" keyState) == verified && $(field "$b_sees_a" notice) == "" ]] ||
+alice_encryption_key=$(config_value a encryption_public_key)
+[[ $(field "$b_sees_a" keyState) == verified &&
+	$(field "$b_sees_a" encryptionPublicKey) == "$alice_encryption_key" ]] ||
 	fail "alice is not verified for bob after the restore: $b_sees_a"
 # Every user_keys line about alice since bob verified her: the import published a bundle signed
 # anew, which his client was told about at once.
 b_heard=$(tail -n "+$((verified_at + 1))" "$work_dir/b.out" |
 	grep -F '{"event":"user_keys",' | grep -F "\"userID\":$alice_id,")
-if grep -vE '"keyState":"verified",.*"notice":"",' <<<"$b_heard"; then
+if grep -vE "\"keyState\":\"verified\",.*\"encryptionPublicKey\":\"$alice_encryption_key\"," \
+	<<<"$b_heard"; then
 	fail "bob's client reported a key change of alice's"
 fi
 send_direct n b "$bob_id" "backup-dm-three-$run_tag"
@@ -408,7 +411,7 @@ digest_has "$digests" fetching "$alice_id" ||
 room_log c2 3 0 >/dev/null
 opened_history c2 history "$room_id" room "backup-room-four-$run_tag"
 key_loaded_since c2 "$alice_id" 0
-[[ $(field "$(keys_heard c2 "$alice_id" 0)" notice) == "" ]] ||
+[[ $(field "$(keys_heard c2 "$alice_id" 0)" encryptionPublicKey) == "$alice_encryption_key" ]] ||
 	fail "carol's client reported a key change of alice's"
 stop_client c2
 # That was all it cost: the next digest is the pinned one.
@@ -431,6 +434,14 @@ digest_has "$digests" matched "$bob_id" "$carol_id" ||
 first_direct r b "$bob_id" "backup-dm-restart-$run_tag" 0
 stop_client r
 
+# alice_renewed CLIENT KEY FROM: waits until CLIENT's pin of alice holds the encryption key KEY.
+# Its line is printed.
+alice_renewed() {
+	local client=$1 key=$2 from=$3 pattern
+	pattern="^\\{\"event\":\"user_keys\",.*\"userID\":$alice_id,.*\"encryptionPublicKey\":\"$key\""
+	expect_event "$client" "$pattern" "$from" "client $client never took alice's other key"
+}
+
 echo "==> [key-backup] old: a backup older than the account's encryption key"
 # createdAt counts in seconds, and only a newer bundle replaces a pin.
 sleep 1.1
@@ -444,14 +455,14 @@ expect_ok m wait room_list 5000
 moved_encryption_key=$(config_value new encryption_public_key)
 [[ ${#moved_encryption_key} -eq 64 && "$moved_encryption_key" != "$old_encryption_key" ]] ||
 	fail "the profile did not make a new encryption key"
-expect_event b "^\\{\"event\":\"user_keys\",.*\"userID\":$alice_id,.*\"notice\":\"set_up_again\"" \
-	"$bstart" "bob got no notice for alice's new encryption key" >/dev/null
+renewed=$(alice_renewed b "$moved_encryption_key" "$bstart")
+[[ $(field "$renewed" keyState) == verified && $(field "$renewed" canEncrypt) == true ]] ||
+	fail "alice is not verified for bob with the new encryption key: $renewed"
 send_direct m b "$bob_id" "backup-dm-moved-$run_tag"
 # Carol pins the new key and is away again while the backup is restored.
 start_client c3 "$carol" c
 expect_connected c3
-expect_event c3 "^\\{\"event\":\"user_keys\",.*\"userID\":$alice_id,.*\"notice\":\"set_up_again\"" \
-	0 "carol got no notice for alice's new encryption key" >/dev/null
+alice_renewed c3 "$moved_encryption_key" 0 >/dev/null
 stop_client c3
 sleep 1.1
 bstart=$(lines b)
@@ -462,12 +473,9 @@ expect_ok m wait connected 10000
 expect_ok m wait room_list 5000
 [[ $(config_value new encryption_public_key) == "$old_encryption_key" ]] ||
 	fail "the old backup's encryption key was not restored"
-restored=$(expect_event b \
-	"^\\{\"event\":\"user_keys\",.*\"userID\":$alice_id,.*\"notice\":\"set_up_again\"" \
-	"$bstart" "bob got no notice for alice's restored encryption key")
-[[ $(field "$restored" encryptionPublicKey) == "$old_encryption_key" &&
-	$(field "$restored" canEncrypt) == true ]] ||
-	fail "bob does not encrypt to alice's restored key: $restored"
+restored=$(alice_renewed b "$old_encryption_key" "$bstart")
+[[ $(field "$restored" keyState) == verified && $(field "$restored" canEncrypt) == true ]] ||
+	fail "bob does not encrypt to alice's restored key, or lost the mark: $restored"
 send_direct b m "$alice_id" "backup-dm-five-$run_tag"
 first_direct m b "$bob_id" "backup-dm-six-$run_tag" "$start"
 start_client c4 "$carol" c
@@ -475,11 +483,7 @@ expect_connected c4
 digests=$(expect_event c4 '^\{"event":"user_key_digests",' 0 "carol's client asked for no digests")
 digest_has "$digests" fetching "$alice_id" ||
 	fail "carol's client did not fetch alice's other key at sign-in: $digests"
-restored=$(expect_event c4 "^\\{\"event\":\"user_keys\",.*\"userID\":$alice_id," 0 \
-	"carol's client never got alice's restored key")
-[[ $(field "$restored" encryptionPublicKey) == "$old_encryption_key" &&
-	$(field "$restored" notice) == set_up_again ]] ||
-	fail "carol did not hear of the restored key: $restored"
+alice_renewed c4 "$old_encryption_key" 0 >/dev/null
 send_direct c4 m "$alice_id" "backup-dm-seven-$run_tag"
 
 echo "==> [key-backup] secrets: no passphrase or private key was printed or left behind"

@@ -31,7 +31,11 @@ other account holds the new name; otherwise the login is refused and the client 
 already in use. The old name is then free for anyone. Since protocol 50 a sign-in says whether it
 asks (`renameAccount`, [protocol.md](protocol.md#several-devices-per-account-protocol-50)), so that
 later several devices of one account cannot rename it back and forth; without it the account keeps
-its name and the client learns which one that is. Today's client always asks.
+its name and the client learns which one that is. The client asks only when you have changed the name
+in its settings since its last sign-in on that server, and it keeps asking until a sign-in went
+through. So a name that an admin gave without locking it stays until you change yours. A client that
+has not signed in on a server with its account before, such as one from before protocol 50 or a new
+profile with a restored key, does not ask either.
 
 - Connected users learn the new name at once, through the same notice used for presence.
 - Messages a client has already loaded keep the name they were sent with until it fetches that

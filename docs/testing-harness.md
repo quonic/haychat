@@ -212,7 +212,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `direct_queue` | `{"event":"direct_queue","serverID":1,"peerUserID":4,"state":"sent","count":1,"files":0,"reason":""}` (messages `dm` queued for a key went out encrypted; `state` `refused` when they went back into the draft, with the reason; `files` (#136) is how many files the messages carry together) |
 | `user_list` | `{"event":"user_list","serverID":1,"users":[{"id":3,"nickname":"alice","isOnline":true,"identityPublicKey":"3bac...","hasEncryptionKey":true,"keyState":"unverified","isAdmin":false,"isBanned":false,"roleIds":[4],"isRestricted":false}]}` (`roleIds`: every role the account holds, `admin` included; `keyState` as before the list was applied; see [Encryption Keys](#encryption-keys)) |
 | `user_updated` | `{"event":"user_updated","serverID":1,"user":{"id":4,"nickname":"bob","isOnline":true,"identityPublicKey":"d14b...","hasEncryptionKey":true,"keyState":"verified","isAdmin":true,"isBanned":false,"roleIds":[1],"isRestricted":false}}` (an admin changed an account's role, roles, ban, or name; the full directory entry) |
-| `user_keys` | `{"event":"user_keys","serverID":1,"userID":4,"nickname":"bob","keyState":"unverified","canEncrypt":true,"verified":false,"hasPin":true,"identityPublicKey":"d14b...","encryptionPublicKey":"8a6d...","createdAt":1731600000,"kemAlgorithm":"ml-kem-768","kemKeyLoaded":true,"safetyNumber":"68114 90353 ...","notice":"","message":""}` (what the client concluded about an account's key after a `ServerUserKeys` or `ServerUserKeyChanged`; see [Encryption Keys](#encryption-keys)) |
+| `user_keys` | `{"event":"user_keys","serverID":1,"userID":4,"nickname":"bob","keyState":"unverified","canEncrypt":true,"verified":false,"hasPin":true,"identityPublicKey":"d14b...","encryptionPublicKey":"8a6d...","createdAt":1731600000,"kemAlgorithm":"ml-kem-768","kemKeyLoaded":true,"safetyNumber":"68114 90353 ...","message":""}` (what the client concluded about an account's key after a `ServerUserKeys` or `ServerUserKeyChanged`; see [Encryption Keys](#encryption-keys)) |
 | `user_key_digests` | `{"event":"user_key_digests","serverID":1,"matched":[4,7],"fetching":[9],"missing":[],"outdated":[12]}` (protocol 43: one answer to the digest requests a sign-in sends for its pinned accounts, 64 per request, after it was applied: the accounts whose digest matched the pin, those whose bundle is being fetched because it did not, and those with no bundle or only a version 1 bundle, which are in `fetching` too when the account keeps `key_changed` or `invalid_key`; no event without pins; see [Encryption Keys](#encryption-keys)) |
 | `account_updated` | `{"event":"account_updated","serverID":1,"isAdmin":true,"nickname":"bob","nicknameLocked":false,"permissions":["manage-rooms"],"isRestricted":false}` (an admin changed this account's role, name or, protocol 23, its permissions through its roles, while it is connected) |
 | `admin_result` | `{"event":"admin_result","serverID":1,"action":"role","userID":4,"message":"bob is an admin","roleID":0,"inviteID":0,"requestID":0}` (your admin request succeeded; `action` is `role`, `rename`, `kick`, or `ban`, an unban included, or `role-save`, `role-delete`, `role-assign` or (protocol 47) `role-move`, whose `roleID` names the role, or (protocol 25) `invite-revoke` (`inviteID`), `registration-mode`, `registration-decide` (`requestID`) or `restricted`; protocol 32: a `ban` that could not change some encrypted rooms ends with `"failedRoomIDs":[ROOM_ID,…]`, left out when there are none; protocol 35: `room-log-truncate` ends with `"roomID":ROOM_ID`, which every other action leaves out) |
@@ -753,14 +753,16 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   false until `verify` or `trust-key`), `not_provided` (pinned, but the server has no key for
   it now), `invalid_key` (the server sent a key whose signature does not verify, or one older
   than the pin; the pin stays; neither this nor `key_changed` is replaced by the server saying it
-  has no key), `outdated` (protocol 43, #260: the server has only a version 1
+  has no key), `awaiting_device_list` (protocol 50: a device of the account named a device list that
+  the server has not sent; `canEncrypt` false until it is here), `outdated` (protocol 43, #260: the server has only a version 1
   bundle, for an account without a pin or with a version 1 pin; one whose pin has an ML-KEM key
   reads `not_provided`).
 - **`user_keys` fields.** `identityPublicKey` and `encryptionPublicKey` are the **pinned** keys
   in hex (empty without a pin), never the server's. `safetyNumber` is the number to compare (12
-  groups of 5 digits, the same on both sides; in `key_changed` it is the new key's). `notice` is
-  `set_up_again` after a newer encryption key under the same identity key (the pin was updated
-  and is no longer verified). `message` is the sentence the GUI shows, empty when all is well.
+  groups of 5 digits, the same on both sides; in `key_changed` it is the new key's). A newer
+  encryption key under the same identity key only changes `encryptionPublicKey` and `createdAt`: the
+  account stays `verified` (protocol 50; before, a field `notice` said `set_up_again`). `message` is
+  the sentence the GUI shows, empty when all is well.
   `kemAlgorithm` (protocol 39) is `ml-kem-768` for a pin made from a version 2 bundle, empty for
   a version 1 pin or none; `kemKeyLoaded` says whether that ML-KEM key is in memory (the key
   store keeps only its SHA-256, so it is false after a restart until the account is fetched).
@@ -875,22 +877,20 @@ admin) and bob verify each other and exchange encrypted messages, in a conversat
 encrypted room; alice exports (a short passphrase and a path inside the profile are refused), adds
 carol to the room so its log moves on, and quits for good. A new profile refuses the backup
 under a wrong passphrase, unchanged, then restores it: it is the same account with a device ID of
-its own and the server's key already pinned, bob is verified without a notice, the room's log
-verifies at the newer version, and the old messages open. bob's client, running all the time,
-reports alice verified without a notice, and messages open both ways. Then the account makes a
-new encryption key, and restoring the backup from before it gives bob the "set up encryption
-again" notice, not a refused key, and messages open both ways again. No client may print a
-passphrase or a private key.
+its own and the server's key already pinned, bob is verified, the room's log verifies at the newer
+version, and the old messages open. bob's client, running all the time, reports alice verified with
+the same key, and messages open both ways. Then the account makes a new encryption key, and the
+backup from before it is restored: bob's client takes both keys, alice stays verified, and messages
+open both ways again. No client may print a passphrase or a private key.
 
 A backup holds only the digests of the contacts' ML-KEM keys, and a restore signs the account's
 bundle again, so the proof also follows the key digests (protocol 43). After the restore bob's
 digest matches (`user_key_digests`) and bob's bundle is not fetched until the restored client's
 first message, in the encrypted room, needs it. carol, who was away and whose client pinned the
 bundle signed by the old computer, fetches the new one once, because the account's digest covers
-when the keys were signed (protocol 50). There is no notice, carol's first direct message goes out,
-and carol's next sign-in finds the digest to match. The restored profile's first direct message after a restart does too. The
+when the keys were signed (protocol 50). Carol's first direct message goes out, and carol's next sign-in finds the digest to match. The restored profile's first direct message after a restart does too. The
 restored older key has another digest than the one carol pinned in between: carol, away for that
-restore too, fetches it at sign-in, gets the notice and writes to it.
+restore too, fetches it at sign-in and writes to it.
 
 ## Encrypted Rooms
 

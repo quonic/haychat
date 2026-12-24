@@ -275,6 +275,15 @@ ClientServerTransport_pinServerIdentity :: proc(
 		)
 		transport.connection.newlyPinned = true
 		transport.transport.peerTrustState = .Trusted
+		// This profile may have signed in here before: the server was removed and added again.
+		if len(transport.keyStoreDir) > 0 {
+			store := keyStoreLoad(
+				keyStorePath(transport.keyStoreDir, transport.pinnedServerFingerprint),
+				serverPublicKey,
+			)
+			defer KeyStore_deinit(&store)
+			transport.renameAccount ||= KeyStore_wantsRename(store, transport.nickname)
+		}
 		return true
 	case .Trusted:
 		transport.transport.peerTrustState = .Trusted

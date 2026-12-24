@@ -399,8 +399,11 @@ ClientServerTransport :: struct {
 	registering:               bool,
 	// Protocol 50 (#86): whether the next sign-in gives the account the display name in nickname
 	// (ClientSignInClaims.renameAccount). Set before the network starts (State_e2eeWantsRename),
-	// and off after a sign-in, which did it.
+	// and off after a sign-in, which did it. The key store that says so is found by the server's
+	// key, so for a server that is not pinned it is looked up in keyStoreDir (owned) when the
+	// handshake brings the key (ClientServerTransport_pinServerIdentity).
 	renameAccount:             bool,
+	keyStoreDir:               string,
 	// While connection.status is Registering: a ClientRegister is waiting for its answer, and
 	// whether the last answer was Pending (a lost session then waits for Check again).
 	registerInFlight:          bool,
@@ -511,6 +514,7 @@ ClientServerTransport_deinit :: proc(transport: ^ClientServerTransport) {
 	delete(transport.serverName)
 	delete(transport.serverHost)
 	delete(transport.nickname)
+	delete(transport.keyStoreDir)
 	delete(transport.authenticatedNickname)
 	delete(transport.authenticatedDevice.listNames)
 	delete(transport.registrationRefusal)

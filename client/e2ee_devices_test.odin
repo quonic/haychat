@@ -841,13 +841,16 @@ testOlderKeysAreSignedAgain :: proc(t: ^testing.T) {
 	)
 	_, bundle, bundleOK := Config_encryptionKey(state.config)
 	assert(bundleOK && bundle.createdAt == again.number, "expected the config's own signature")
-	assert(len(state.chat_status_message) == 0, "expected nothing said about the first refusal")
+	assert(
+		state.chat_status_message == ENCRYPTION_KEY_OTHER_COPY_TEXT,
+		fmt.tprintf("expected the user told of the other copy, got %q", state.chat_status_message),
+	)
 
 	State_transportProtocolError(&state, SERVER_A, common.ENCRYPTION_KEY_OLDER_MESSAGE)
 	expectSends("a second refusal", SERVER_A, .Publish, 2)
 	assert(
-		state.chat_status_message == common.ENCRYPTION_KEY_OLDER_MESSAGE,
-		"expected the second refusal shown",
+		state.chat_status_message == ENCRYPTION_KEY_CLOCK_TEXT,
+		"expected the user told what to do after a second refusal",
 	)
 	clear(&sends)
 	connect(&state, SERVER_A)

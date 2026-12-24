@@ -710,7 +710,8 @@ State_transportProtocolError :: proc(
 	State_registrationProtocolError(state, serverID, message)
 	State_e2eeProtocolError(state, serverID)
 	State_roomLogsProtocolError(state, serverID)
-	State_setChatStatus(state, message)
+	isOlderKey := message == common.ENCRYPTION_KEY_OLDER_MESSAGE
+	State_setChatStatus(state, isOlderKey ? ENCRYPTION_KEY_CLOCK_TEXT : message)
 	// After the status: a refused sealed message puts its own reason there.
 	State_roomChainsProtocolError(state, serverID, message)
 	State_voiceE2EEProtocolError(state, serverID, message)

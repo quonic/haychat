@@ -425,10 +425,14 @@ State_e2eeSignedIn :: proc(
 // Whether the next sign-in asks the server to give the account the display name that is set here:
 // only when the user has changed it on this device since the last sign-in there. Two computers with
 // different names no longer rename the account back and forth. A server where this profile has not
-// signed in with a name yet keeps the account's; a new account gets the name in any case.
+// signed in with a name yet keeps the account's; a new account gets the name in any case. False
+// for a server whose key is not pinned: the handshake decides then
+// (ClientServerTransport_pinServerIdentity).
 State_e2eeWantsRename :: proc(state: ^State, server: Server) -> bool {
 	e2ee, ok := State_e2eeEnsureStore(state, server.id, quiet = true)
-	return ok &&
-		len(e2ee.store.signedInName) > 0 &&
-		e2ee.store.signedInName != Server_displayName(server, state.config)
+	return ok && KeyStore_wantsRename(e2ee.store, Server_displayName(server, state.config))
+}
+
+KeyStore_wantsRename :: proc(store: KeyStore, displayName: string) -> bool {
+	return len(store.signedInName) > 0 && store.signedInName != displayName
 }
