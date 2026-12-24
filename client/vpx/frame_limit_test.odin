@@ -327,7 +327,11 @@ testTextPagesFitTheFrameLimit :: proc(t: ^testing.T) {
 		if page == 0 {
 			assert(
 				lastError < firstError / 2,
-				fmt.tprintf("expected a sharper page: error %.1f, then %.1f", firstError, lastError),
+				fmt.tprintf(
+					"expected a sharper page: error %.1f, then %.1f",
+					firstError,
+					lastError,
+				),
 			)
 		}
 	}
@@ -362,6 +366,17 @@ testChangingNoiseIsRarelyEncodedAgain :: proc(t: ^testing.T) {
 	}
 	log.infof("encoded again: %v", again)
 	assert(again[0] > 0, "expected the first keyframe to be too large at first")
+	// What haychat_video.c promises for any picture (sharpen).
+	for start in 0 ..= FRAMES - FPS / 2 {
+		inHalfASecond := 0
+		for count in again[start:][:FPS / 2] {
+			inHalfASecond += count
+		}
+		assert(
+			inHalfASecond <= MAX_ENCODES_PER_FRAME,
+			fmt.tprintf("%d encodes more in half a second from frame %d", inHalfASecond, start),
+		)
+	}
 	assert(
 		total <= FRAMES / 4,
 		fmt.tprintf("expected few encodes more for %d pictures, got %d", FRAMES, total),

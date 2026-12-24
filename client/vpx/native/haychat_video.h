@@ -157,8 +157,8 @@ HCV_EXPORT int32_t hcv_encoder_set_bitrate(HcvEncoder *encoder, int32_t targetKb
  * out (at most one per call) and returns how many, or an error. pts must increase.
  *
  * A frame larger than HCV_MAX_FRAME_BYTES is encoded again as a coarser keyframe, up to
- * HCV_MAX_ENCODES_PER_FRAME encodes in all, and the frames of the next second may be coarser
- * than usual. When the last one is still too large it is put out as it is. */
+ * HCV_MAX_ENCODES_PER_FRAME encodes in all, and the frames of the next two seconds or so may be
+ * coarser than usual. When the last one is still too large it is put out as it is. */
 HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image, int64_t pts,
 	int32_t forceKeyframe, HcvEncodedFrameCallback callback, void *userdata);
 /* The last error's text; valid until the next call on this encoder. */

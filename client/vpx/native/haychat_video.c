@@ -566,7 +566,7 @@ static int32_t encodeAgain(HcvEncoder *encoder, const vpx_image_t *raw, int64_t 
  * large again; so the frames get finer step by step instead, over about two seconds. That is as
  * fast as the bitrate allows anyway. Meanwhile they may be coarser than usual, so that a screen
  * that changes all the time is not encoded again for every frame: with new noise in each picture
- * at 3840x2160 it is two of them in a second. Whatever the pictures, it is at most three encodes
+ * at 3840x2160 it is one in a second or fewer. Whatever the pictures, it is at most three encodes
  * more in each HCV_COARSE_HOLD, one for each of the quantizers above. */
 static int32_t sharpen(HcvEncoder *encoder, int64_t pts) {
 	int finest = finestQuantizer(&encoder->config);
