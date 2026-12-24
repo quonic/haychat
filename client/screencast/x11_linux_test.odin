@@ -13,6 +13,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 
 @(private = "file")
@@ -286,4 +287,45 @@ testX11ReportsAMissingDisplay :: proc(t: ^testing.T) {
 		strings.contains(string(message[:length]), "cannot open the X display"),
 		fmt.tprintf("want the reason, got %q", string(message[:length])),
 	)
+}
+
+// Captures that open while others close, each on a thread of its own (x11ExtensionLock).
+@(private = "file")
+OpenAndCloseRun :: struct {
+	displayName: string,
+	failed:      int,
+}
+
+@(private = "file")
+openAndCloseCaptures :: proc(data: rawptr) {
+	run := (^OpenAndCloseRun)(data)
+	for _ in 0 ..< 50 {
+		message: [256]u8
+		capture: X11Capture
+		if _, ok := x11Open(&capture, run.displayName, {}, true, message[:]); !ok {
+			sync.atomic_add(&run.failed, 1)
+		}
+		x11Close(&capture)
+	}
+}
+
+@(test)
+testX11CapturesOpenAndCloseOnSeveralThreads :: proc(t: ^testing.T) {
+	test: TestDisplay
+	if !startXvfb(t, &test) {
+		return
+	}
+	defer stopXvfb(&test)
+	run := OpenAndCloseRun {
+		displayName = test.name,
+	}
+	workers: [4]^thread.Thread
+	for &worker in workers {
+		worker = thread.create_and_start_with_data(&run, openAndCloseCaptures)
+	}
+	for worker in workers {
+		thread.join(worker)
+		thread.destroy(worker)
+	}
+	assert(run.failed == 0, fmt.tprintf("%d captures did not open", run.failed))
 }
