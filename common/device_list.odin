@@ -1,5 +1,6 @@
 package common
 
+import "base:runtime"
 import crypto_hash "core:crypto/hash"
 import "core:encoding/endian"
 
@@ -211,9 +212,7 @@ decodeDeviceList :: proc(
 		return {}, .BufferTooSmall
 	}
 	for &entry in entries[:count] {
-		copy(entry.deviceKey[:], e2eeReadBytes(&reader, AUTH_IDENTITY_PUBLIC_KEY_SIZE))
-		entry.addedAt = e2eeReadU64(&reader)
-		entry.removedAt = e2eeReadU64(&reader)
+		entry = readDeviceEntry(&reader)
 	}
 	copy(list.signature[:], e2eeReadBytes(&reader, AUTH_SIGNATURE_SIZE))
 	checkDeviceEntries(list.accountKey, entries[:count]) or_return
@@ -525,6 +524,74 @@ KnownDeviceLists_deinit :: proc(known: ^KnownDeviceLists) {
 	known^ = {}
 }
 
+// Makes KnownDeviceLists again from what a client has stored: the merged devices, the lists that it
+// had in full, and the names of the others and of the held ones, oldest first. devices counts and
+// is not made again from the lists (see above); what a list says goes in on top, so a damaged file
+// loses no removal that is still in it. False, and nothing to free, if the parts do not fit
+// together. The signatures were checked when the lists were learned and are not checked again:
+// whoever can write the client's own files could change the pinned account key as well.
+KnownDeviceLists_restore :: proc(
+	accountKey: IdentityPublicKeyBytes,
+	devices: []DeviceEntry,
+	lists: [][]u8,
+	older, held: []DeviceListName,
+	allocator := context.allocator,
+) -> (
+	known: KnownDeviceLists,
+	ok: bool,
+) {
+	known = KnownDeviceLists_init(accountKey, allocator)
+	if len(devices) == 0 {
+		return known, len(lists) == 0 && len(older) == 0 && len(held) == 0
+	}
+	if !mergedDevicesAreValid(accountKey, devices) ||
+	   len(older) > DEVICE_LISTS_KNOWN_MAX ||
+	   len(held) > DEVICE_LISTS_HELD_MAX ||
+	   len(lists) > DEVICE_LISTS_KNOWN_MAX + DEVICE_LISTS_HELD_MAX {
+		return known, false
+	}
+	append(&known.devices, ..devices)
+	append(&known.older, ..older)
+	append(&known.held, ..held)
+	buffer: [DEVICES_EVER_MAX]DeviceEntry
+	for data in lists {
+		list, err := decodeDeviceList(data, buffer[:])
+		hash := hashDeviceList(data)
+		if err != .None || list.accountKey != accountKey {
+			KnownDeviceLists_deinit(&known)
+			return known, false
+		}
+		mergeDeviceEntries(&known.devices, list.entries)
+		append(&known.lists, makeKnownDeviceList(hash, data, list.entries, allocator))
+	}
+	for &list, index in known.lists {
+		list.isNewest = true
+		for other, otherIndex in known.lists {
+			if otherIndex != index && deviceListComesAfter(other, list) {
+				list.isNewest = false
+			}
+		}
+	}
+	return known, true
+}
+
+KnownDeviceLists_clone :: proc(
+	known: KnownDeviceLists,
+	allocator := context.allocator,
+) -> KnownDeviceLists {
+	clone := KnownDeviceLists_init(known.accountKey, allocator)
+	append(&clone.devices, ..known.devices[:])
+	append(&clone.older, ..known.older[:])
+	append(&clone.held, ..known.held[:])
+	reserve(&clone.lists, len(known.lists))
+	for list in known.lists {
+		copied := makeKnownDeviceList(list.hash, list.data, list.entries, allocator)
+		copied.isNewest = list.isNewest
+		append(&clone.lists, copied)
+	}
+	return clone
+}
+
 // Takes in a list from anybody: only the account key can have signed it. isNew is false for a list
 // that was known (one whose name has been forgotten counts as new). After an error nothing has
 // changed.
@@ -562,15 +629,8 @@ KnownDeviceLists_learn :: proc(
 			}
 		}
 	}
-	allocator := known.lists.allocator
-	added := KnownDeviceList {
-		hash     = hash,
-		data     = make([]u8, len(data), allocator),
-		entries  = make([]DeviceEntry, len(list.entries), allocator),
-		isNewest = isNewest,
-	}
-	copy(added.data, data)
-	copy(added.entries, list.entries)
+	added := makeKnownDeviceList(hash, data, list.entries, known.lists.allocator)
+	added.isNewest = isNewest
 	append(&known.lists, added)
 	KnownDeviceLists_prune(known)
 	return isNew, .None
@@ -753,6 +813,32 @@ KnownDeviceLists_coverRemovals :: proc(
 	return true
 }
 
+@(private = "file")
+makeKnownDeviceList :: proc(
+	hash: DeviceListHash,
+	data: []u8,
+	entries: []DeviceEntry,
+	allocator: runtime.Allocator,
+) -> KnownDeviceList {
+	list := KnownDeviceList {
+		hash    = hash,
+		data    = make([]u8, len(data), allocator),
+		entries = make([]DeviceEntry, len(entries), allocator),
+	}
+	copy(list.data, data)
+	copy(list.entries, entries)
+	return list
+}
+
+// Whether list is not newest because of other: other contains it, and if they contain each other,
+// has the smaller hash.
+@(private = "file")
+deviceListComesAfter :: proc(other, list: KnownDeviceList) -> bool {
+	return deviceEntriesContain(other.entries, list.entries) &&
+		(!deviceEntriesContain(list.entries, other.entries) ||
+				deviceListHashIsBefore(other.hash, list.hash))
+}
+
 // Whether no newest list contains one with these entries, and how many newest ones there are.
 @(private = "file")
 KnownDeviceLists_wouldBeNewest :: proc(
@@ -769,9 +855,7 @@ KnownDeviceLists_wouldBeNewest :: proc(
 			continue
 		}
 		newestCount += 1
-		if deviceEntriesContain(other.entries, entries) &&
-		   (!deviceEntriesContain(entries, other.entries) ||
-				   deviceListHashIsBefore(other.hash, hash)) {
+		if deviceListComesAfter(other, KnownDeviceList{hash = hash, entries = entries}) {
 			isNewest = false
 		}
 	}
@@ -886,6 +970,62 @@ deviceIsActiveAt :: proc(entries: []DeviceEntry, tags: []DeviceTag, index: int) 
 		}
 	}
 	return true
+}
+
+// Whether entries can be what mergeDeviceEntries made for the account. Unlike a list's they may
+// have two devices with one tag, or no active one.
+@(private = "file")
+mergedDevicesAreValid :: proc(accountKey: IdentityPublicKeyBytes, entries: []DeviceEntry) -> bool {
+	if len(entries) > DEVICES_EVER_MAX {
+		return false
+	}
+	for &entry, index in entries {
+		if entry.addedAt == 0 ||
+		   (entry.removedAt != 0 && entry.removedAt < entry.addedAt) ||
+		   (index > 0 &&
+				   bytesCompare(entries[index - 1].deviceKey[:], entry.deviceKey[:]) >= 0) {
+			return false
+		}
+	}
+	_, hasAccountKey := deviceEntryIndex(entries, DevicePublicKeyBytes(accountKey))
+	return hasAccountKey
+}
+
+// Merged devices as bytes, for a client's own files: each as in a list, one after another.
+encodeDeviceEntries :: proc(entries: []DeviceEntry, dst: []u8) -> []u8 {
+	writer := e2eeWriter(dst[:len(entries) * DEVICE_ENTRY_SIZE])
+	for entry in entries {
+		writeDeviceEntry(&writer, entry)
+	}
+	return dst[:writer.offset]
+}
+
+// The reverse. False if data has not a whole number of entries, or more than entries can take.
+// Nothing else is checked (KnownDeviceLists_restore does that).
+decodeDeviceEntries :: proc(
+	data: []u8,
+	entries: []DeviceEntry,
+) -> (
+	decoded: []DeviceEntry,
+	ok: bool,
+) {
+	count := len(data) / DEVICE_ENTRY_SIZE
+	if len(data) % DEVICE_ENTRY_SIZE != 0 || count > len(entries) {
+		return nil, false
+	}
+	reader := e2eeReader(data)
+	for &entry in entries[:count] {
+		entry = readDeviceEntry(&reader)
+	}
+	return entries[:count], true
+}
+
+@(private = "file")
+readDeviceEntry :: proc(reader: ^E2EEReader) -> (entry: DeviceEntry) {
+	copy(entry.deviceKey[:], e2eeReadBytes(reader, AUTH_IDENTITY_PUBLIC_KEY_SIZE))
+	entry.addedAt = e2eeReadU64(reader)
+	entry.removedAt = e2eeReadU64(reader)
+	return entry
 }
 
 @(private)

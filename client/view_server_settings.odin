@@ -208,6 +208,7 @@ viewServerSettings :: proc(
 	gap := ui.dp(ctx, PANEL_PADDING)
 	rowH := ui.dp(ctx, ROW_HEIGHT)
 	submitted := false
+	useNameClicked := false
 
 	// ── Profile ──
 	serverSettingsHeading(ctx, &column, "Profile")
@@ -245,6 +246,20 @@ viewServerSettings :: proc(
 			"server only and reconnects to it.",
 			ctx.theme.fgMuted,
 		)
+		if len(view.otherNameNote) > 0 {
+			_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
+			serverSettingsWrapped(ctx, &column, view.otherNameNote, ctx.theme.fg)
+			_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+			nameRow := ui.cutTop(&column, ui.dp(ctx, ROW_HEIGHT + 4))
+			useNameID := ui.idOf("server-settings-use-name", serverID)
+			useNameClicked = serverSettingsButton(
+				ctx,
+				&nameRow,
+				useNameID,
+				view.useNameLabel,
+				.Plain,
+			)
+		}
 	}
 	_ = ui.cutTop(&column, sectionGap)
 
@@ -644,6 +659,8 @@ viewServerSettings :: proc(
 		State_closeServerSettings(state)
 	case removeClicked:
 		State_serverSettingsRemoveServer(state)
+	case useNameClicked:
+		State_serverSettingsUseName(state)
 	case forgetClicked:
 		State_serverSettingsForgetKey(state)
 	case submitted:

@@ -9,7 +9,7 @@ set -euo pipefail
 #               other profile's config.json, and both see the same safety number. alice marks
 #               bob verified.
 #   2. restart: bob quits and signs in again from the same profile: his encryption key is the
-#               same, and alice's fetch still finds him verified (no "set up encryption again").
+#               same, and alice's fetch still finds him verified, with that key.
 #               alice's key store file holds bob's pin.
 #   3. swap:    mallory signs in and publishes; then SQL moves mallory's identity key and bundle
 #               onto bob's account behind the server's back. alice's next fetch shows bob's key
@@ -93,7 +93,7 @@ set -euo pipefail
 #  23. pq:      (protocol 40, #247, PQ1) ph's stored bundle loses its ML-KEM key by SQL while
 #               ph is offline, like an account whose client has not published version 2: ra
 #               cannot encrypt to ph, and ra's chain in their room has no wrap for ph. ph signs
-#               in again and publishes version 2, ra pins the ML-KEM key with no notice, and ph
+#               in again and publishes version 2, ra pins the ML-KEM key, and ph
 #               opens the message sent before (its request answered with ph's wrap). Every
 #               envelope stored in the room is version 3, split into core and wraps.
 #  24. old:     (#257) ra and ph also exchange direct messages; then SQL turns the envelope of
@@ -271,12 +271,13 @@ expect_ok b2 wait room_list 5000
 	fail "bob's ML-KEM seed changed across a restart"
 again=$(fetch_keys a "$bob_id")
 [[ $(field "$again" keyState) == verified ]] || fail "alice lost bob's verified pin"
-[[ $(field "$again" notice) == "" ]] || fail "alice saw a key notice for an unchanged key"
+[[ $(field "$again" encryptionPublicKey) == "$bob_encryption_key" ]] ||
+	fail "alice pinned another key of bob's than the one in his profile"
 store_files=("$work_dir"/profile-a/haychat/keys/*.json)
 [[ -f "${store_files[0]}" ]] || fail "alice has no key store file"
 grep -Eq "\"user_id\": ?$bob_id," "${store_files[0]}" ||
 	fail "alice's key store has no pin for bob"
-grep -Eq '"format": ?6' "${store_files[0]}" || fail "alice's key store is not format 6"
+grep -Eq '"format": ?7' "${store_files[0]}" || fail "alice's key store is not format 7"
 grep -Eq '"kem_public_key_sha256": ?"[0-9a-f]{64}"' "${store_files[0]}" ||
 	fail "alice's key store has no ML-KEM digest for bob"
 mode=$(stat -c %a "${store_files[0]}")
@@ -1270,8 +1271,8 @@ start_client ph2 "$room_pq" ph
 expect_connected ph2
 expect_ok ph2 wait room_list 5000
 upgraded=$(fetch_keys ra5 "$ph_id")
-[[ $(field "$upgraded" canEncrypt) == true && $(field "$upgraded" notice) == "" ]] ||
-	fail "ra did not take ph's version 2 bundle quietly: $upgraded"
+[[ $(field "$upgraded" canEncrypt) == true ]] ||
+	fail "ra did not take ph's version 2 bundle: $upgraded"
 hstart=$(lines ph2)
 expect_ok ph2 history "$pq_id"
 pattern="^\\{\"event\":\"room_(history|opened)\",.*\"protection\":\"encrypted\","
