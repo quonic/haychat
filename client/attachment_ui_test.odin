@@ -4,7 +4,6 @@ import "../common"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // The attachments UI (attachments plan F4, attachment_ui.odin): chips and the send gate, the
@@ -770,9 +769,9 @@ testFinishedSavesGoOnceTheConversationIsLeft :: proc(t: ^testing.T) {
 
 @(test)
 testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex, proc() {
+		e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	})
 	e2eeFetchBridge = attachmentTestFetchBridge
 	defer free_all(context.temp_allocator)
 	server := testDirectServer(UI_TEST_SERVER)
@@ -996,9 +995,9 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 
 @(test)
 testRemoveAttachmentConfirmation :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex, proc() {
+		e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	})
 	e2eeFetchBridge = attachmentTestFetchBridge
 	defer free_all(context.temp_allocator)
 	server := testDirectServer(UI_TEST_SERVER)

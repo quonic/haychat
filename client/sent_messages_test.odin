@@ -4,7 +4,6 @@ import "../common"
 import "./ui"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Client tests for refusals that name the send they answer (protocol 42, #137,
@@ -245,9 +244,7 @@ testProtocolErrorsCarryTheRefusedSend :: proc(t: ^testing.T) {
 // with its files, and the third, and a history fetch, wait on undisturbed.
 @(test)
 testRefusedRoomMessagesReturnToTheDraftAlone :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&roomChatSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomChatSendBridgeTestMutex)
+	testHoldLock(t, &roomChatSendBridgeTestMutex, roomChatSendBridgeTestRestore)
 	defer free_all(context.temp_allocator)
 	server := testDirectServer(SENT_TEST_SERVER)
 	state := testUpdateStateForServer(server)
@@ -255,11 +252,6 @@ testRefusedRoomMessagesReturnToTheDraftAlone :: proc(t: ^testing.T) {
 	testPrepareRoomSend(&state, SENT_TEST_SERVER, SENT_TEST_SELF)
 	roomChatSendBridgeTestReturnValue = true
 	roomChatSendBridge = roomChatSendBridgeTestStub
-	defer {
-		roomChatSendBridge = ClientServerTransport_sendRoomChatMessage
-		delete(roomChatSendBridgeTestContent)
-		roomChatSendBridgeTestContent = ""
-	}
 
 	report := sentTestUpload(
 		&state,

@@ -3,7 +3,6 @@ package client
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Client tests for signed plaintext room messages (protocol 22, #90): a message is shown only
@@ -117,14 +116,12 @@ roomSignatureTestLines :: proc(state: ^State) -> []int {
 
 @(test)
 testPlaintextRoomMessagesNeedTheirSendersSignature :: proc(t: ^testing.T) {
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
-	e2eeFetchBridge = roomSignatureTestFetchBridge
-	defer {
+	testHoldLock(t, &e2eeSendBridgeTestMutex, proc() {
 		e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 		delete(roomSignatureTestFetches)
 		roomSignatureTestFetches = nil
-	}
+	})
+	e2eeFetchBridge = roomSignatureTestFetchBridge
 	defer free_all(context.temp_allocator)
 
 	server := testDirectServer(ROOM_SIGNATURE_TEST_SERVER)

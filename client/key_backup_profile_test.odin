@@ -354,7 +354,7 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 	)
 
 	// What is on disk is what was returned.
-	loaded := keyBackupTestLoadConfig(freshDir)
+	loaded := keyBackupTestLoadConfig(t, freshDir)
 	defer Config_deinit(&loaded)
 	testing.expect_value(t, loaded.private_key, alice.private_key)
 	testing.expect_value(t, loaded.device_id, next.device_id)
@@ -380,9 +380,8 @@ keyBackupTestLinkDirectory :: proc(target, link: string) -> bool {
 
 // Makes profileDir this process's profile until keyBackupTestLeaveProfile, with its lock held as
 // in a running client. Without the lock it is a client where the file system has none
-// (profile_lock.odin). Tests that do the same wait meanwhile.
+// (profile_lock.odin). The caller holds configTestMutex with keyBackupTestForgetProfile.
 keyBackupTestEnterProfile :: proc(profileDir: string, locked := true) -> ConfigTestEnvSnapshot {
-	sync.mutex_lock(&configTestMutex)
 	snapshot := configTestCaptureEnv()
 	// The configuration folder of a config home is haychat/ in it.
 	home := strings.concatenate({profileDir, "_home"}, context.temp_allocator)
@@ -417,24 +416,39 @@ keyBackupTestLeaveProfile :: proc(profileDir: string, snapshot: ConfigTestEnvSna
 		XDG_CONFIG_HOME = ""
 	}
 	configTestRestoreEnv(snapshot)
-	sync.mutex_unlock(&configTestMutex)
+}
+
+// What a test that failed in a profile leaves behind for the next one: its lock and its folder,
+// which is memory of the failed test's.
+keyBackupTestForgetProfile :: proc() {
+	if profileLockHeldByProcess() {
+		profileLockReleaseForProcess()
+	}
+	when ODIN_OS == .Windows {
+		APP_DATA = ""
+	} else {
+		XDG_CONFIG_HOME = ""
+	}
 }
 
 // loadConfig on the profile in profileDir. The caller frees the config.
-keyBackupTestLoadConfig :: proc(profileDir: string, locked := true) -> Config {
-	config, err := keyBackupTestTryLoadConfig(profileDir, locked)
+keyBackupTestLoadConfig :: proc(t: ^testing.T, profileDir: string, locked := true) -> Config {
+	config, err := keyBackupTestTryLoadConfig(t, profileDir, locked)
 	assert(err.kind == .None, ConfigError_text(err))
 	return config
 }
 
 // The same for a profile that may be refused. The caller frees both.
 keyBackupTestTryLoadConfig :: proc(
+	t: ^testing.T,
 	profileDir: string,
 	locked := true,
 ) -> (
 	config: Config,
 	err: ConfigError,
 ) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
+	defer testReleaseLock(t, &configTestMutex)
 	snapshot := keyBackupTestEnterProfile(profileDir, locked)
 	defer keyBackupTestLeaveProfile(profileDir, snapshot)
 	return loadConfig()
@@ -619,7 +633,7 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 		}
 
 		// The next start.
-		loaded := keyBackupTestLoadConfig(dir)
+		loaded := keyBackupTestLoadConfig(t, dir)
 		defer Config_deinit(&loaded)
 		pin, _ := keyBackupTestStoredPin(t, dir, loaded.servers[0])
 		if cut < .ConfigWritten {
@@ -667,6 +681,7 @@ keyBackupTestResetDeviceID :: proc(dir: string) {
 // What testKeyBackupInstallEveryStep does before each step of an import's writes.
 @(private = "file")
 StepTest :: struct {
+	t:           ^testing.T, // for another client's start, else nil
 	profileDir:  string,
 	snapshots:   string, // where the profile is copied to, one directory per step
 	otherClient: int, // the step before which another client starts on the profile, or -1
@@ -688,7 +703,7 @@ stepTestHook :: proc(step: FileWriteStep, path: string) -> bool {
 		assert(err == nil, "expected the profile copied")
 	}
 	if index == stepTest.otherClient {
-		loaded := keyBackupTestLoadConfig(stepTest.profileDir, locked = false)
+		loaded := keyBackupTestLoadConfig(stepTest.t, stepTest.profileDir, locked = false)
 		Config_deinit(&loaded)
 	}
 	return stepTest.failFrom >= 0 && index >= stepTest.failFrom
@@ -705,7 +720,7 @@ testProfileIsRestored :: proc(
 	what: string,
 	loc := #caller_location,
 ) -> bool {
-	loaded := keyBackupTestLoadConfig(dir)
+	loaded := keyBackupTestLoadConfig(t, dir)
 	defer Config_deinit(&loaded)
 	pin, _ := keyBackupTestStoredPin(t, dir, loaded.servers[0], loc)
 	restored := loaded.private_key == alice.private_key
@@ -805,7 +820,7 @@ testKeyBackupInstallEveryStep :: proc(t: ^testing.T) {
 		bob := keyBackupTestProfile(dir, "Bob", "home server")
 		defer Config_deinit(&bob)
 		bobPin, _ := keyBackupTestStoredPin(t, dir, bob.servers[0])
-		err = import_(&contents, bob, dir, {otherClient = step, failFrom = -1})
+		err = import_(&contents, bob, dir, {t = t, otherClient = step, failFrom = -1})
 		testing.expect_value(t, err, KeyBackupError.None)
 		what := fmt.tprintf("another client at step %d", step)
 		// Right away, not only after the next start.
@@ -926,7 +941,7 @@ testKeyBackupKeepsNamedStaging :: proc(t: ^testing.T) {
 	// A start with the same trouble.
 	assert(os.make_directory(abandoned) == nil, "expected a directory")
 	moving = false
-	loaded := keyBackupTestLoadConfig(dir)
+	loaded := keyBackupTestLoadConfig(t, dir)
 	testing.expect(t, !os.exists(abandoned), "expected the abandoned one deleted")
 	expectStaged(t, dir, staging, loaded, alicePin)
 	testing.expect_value(t, loaded.private_key, alice.private_key)
@@ -987,7 +1002,7 @@ testKeyBackupKeepsOwnCopies :: proc(t: ^testing.T) {
 		testing.expectf(t, os.exists(keyBackupTestJoin(dir, file)), "%s: the file", what)
 	}
 
-	loaded := keyBackupTestLoadConfig(dir)
+	loaded := keyBackupTestLoadConfig(t, dir)
 	Config_deinit(&loaded)
 	expectKept(t, dir, copies, file, "a start")
 
@@ -997,7 +1012,7 @@ testKeyBackupKeepsOwnCopies :: proc(t: ^testing.T) {
 	Config_deinit(&next)
 	testing.expect_value(t, err, KeyBackupError.None)
 	expectKept(t, dir, copies, file, "an import")
-	loaded = keyBackupTestLoadConfig(dir)
+	loaded = keyBackupTestLoadConfig(t, dir)
 	Config_deinit(&loaded)
 	expectKept(t, dir, copies, file, "the start after an import")
 }
@@ -1018,13 +1033,13 @@ testKeyBackupDropNeedsLock :: proc(t: ^testing.T) {
 	next, err := keyBackupInstall(&contents, bob, dir, false)
 	Config_deinit(&next)
 	testing.expect_value(t, err, KeyBackupError.None)
-	loaded := keyBackupTestLoadConfig(dir, locked = false)
+	loaded := keyBackupTestLoadConfig(t, dir, locked = false)
 	Config_deinit(&loaded)
 	retired := keyBackupTestRetired(dir)
 	testing.expect(t, len(retired) > 0, "expected the old stores kept")
 	testing.expect(t, os.exists(abandoned), "expected the staging directory kept")
 
-	loaded = keyBackupTestLoadConfig(dir)
+	loaded = keyBackupTestLoadConfig(t, dir)
 	Config_deinit(&loaded)
 	testing.expect(
 		t,
@@ -1044,12 +1059,12 @@ testKeyBackupKeepsLastStores :: proc(t: ^testing.T) {
 	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
 	retired := keyBackupTestJoin(dir, "keys.old-0123456789abcdef0123456789abcdef")
 	assert(os.rename(keys, retired) == nil, "expected the stores moved")
-	loaded := keyBackupTestLoadConfig(dir)
+	loaded := keyBackupTestLoadConfig(t, dir)
 	Config_deinit(&loaded)
 	testing.expect_value(t, len(keyBackupTestNames(retired)), 1)
 
 	assert(os.make_directory(keys) == nil, "expected a directory")
-	loaded = keyBackupTestLoadConfig(dir)
+	loaded = keyBackupTestLoadConfig(t, dir)
 	Config_deinit(&loaded)
 	testing.expect(t, !os.exists(retired), "expected the old stores deleted")
 }
@@ -1074,7 +1089,7 @@ testKeyBackupStoresSurviveAnUnreadableConfig :: proc(t: ^testing.T) {
 	whole := keyBackupTestReadFile(path)
 
 	assert(os.write_entire_file(path, whole[:len(whole) - 1]) == nil, "expected it written")
-	refused, configErr := keyBackupTestTryLoadConfig(dir)
+	refused, configErr := keyBackupTestTryLoadConfig(t, dir)
 	defer Config_deinit(&refused)
 	defer ConfigError_deinit(&configErr)
 	testing.expect_value(t, configErr.kind, ConfigErrorKind.Syntax)
@@ -1086,7 +1101,7 @@ testKeyBackupStoresSurviveAnUnreadableConfig :: proc(t: ^testing.T) {
 	)
 
 	assert(os.write_entire_file(path, whole) == nil, "expected it written")
-	loaded := keyBackupTestLoadConfig(dir)
+	loaded := keyBackupTestLoadConfig(t, dir)
 	defer Config_deinit(&loaded)
 	pin, _ := keyBackupTestStoredPin(t, dir, loaded.servers[0])
 	testing.expect_value(t, pin, bobPin)
@@ -1209,7 +1224,7 @@ testKeyBackupInstallAndTheMessageCache :: proc(t: ^testing.T) {
 	defer fileWriteTestHook = nil
 
 	expectOneAccount :: proc(t: ^testing.T, dir: string, alice: Config, what: string) -> bool {
-		loaded := keyBackupTestLoadConfig(dir)
+		loaded := keyBackupTestLoadConfig(t, dir)
 		defer Config_deinit(&loaded)
 		restored := loaded.private_key == alice.private_key
 		mark := keyBackupTestCache(dir, loaded)
@@ -1282,7 +1297,7 @@ testKeyBackupInstallAndTheMessageCache :: proc(t: ^testing.T) {
 	keyBackupTestAddCache(aliceDir, alice, "Alice")
 	err = install(&contents, alice, aliceDir, {otherClient = -1, failFrom = -1})
 	testing.expect_value(t, err, KeyBackupError.None)
-	loaded := keyBackupTestLoadConfig(aliceDir)
+	loaded := keyBackupTestLoadConfig(t, aliceDir)
 	defer Config_deinit(&loaded)
 	testing.expect_value(t, keyBackupTestCache(aliceDir, loaded), "Alice")
 }
@@ -1353,7 +1368,7 @@ testKeyBackupInstallSettlesTheCacheFiles :: proc(t: ^testing.T) {
 		next, installErr := keyBackupInstall(&contents, current, dir, true, importID)
 		defer Config_deinit(&next)
 		testing.expect_value(t, installErr, KeyBackupError.None)
-		loaded := keyBackupTestLoadConfig(dir)
+		loaded := keyBackupTestLoadConfig(t, dir)
 		defer Config_deinit(&loaded)
 		restored := keyStoreLoad(keyStorePath(keys, fingerprint), serverKey)
 		defer KeyStore_deinit(&restored)
@@ -1969,7 +1984,7 @@ testKeyBackupStagingName :: proc(t: ^testing.T) {
 		keyStoreDir := keyStoreDirForProfile(dir, bob)
 		defer delete(keyStoreDir)
 		testing.expect_value(t, keyStoreDir, keyBackupTestJoin(dir, KEY_STORE_DIR_NAME))
-		loaded := keyBackupTestLoadConfig(dir)
+		loaded := keyBackupTestLoadConfig(t, dir)
 		defer Config_deinit(&loaded)
 		testing.expect_value(t, loaded.restored_key_stores, "")
 		pin, _ := keyBackupTestStoredPin(t, dir, loaded.servers[0])

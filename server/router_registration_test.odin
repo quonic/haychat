@@ -7,7 +7,6 @@ import "core:encoding/cbor"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -150,9 +149,7 @@ routerRegistrationTestCode :: proc() -> (common.InviteCodeBytes, string) {
 // plaintext ClientRegister is refused.
 @(test)
 testRegistrationHandshakeGatesTheSession :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -201,9 +198,7 @@ testRegistrationHandshakeGatesTheSession :: proc(t: ^testing.T) {
 // and the database is not asked.
 @(test)
 testRegistrationNeedsANameOfTwoCharacters :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -239,9 +234,7 @@ testRegistrationNeedsANameOfTwoCharacters :: proc(t: ^testing.T) {
 // to the database only as its hash.
 @(test)
 testRegistrationCreatedAuthenticatesTheSession :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -321,9 +314,7 @@ testRegistrationCreatedAuthenticatesTheSession :: proc(t: ^testing.T) {
 // database, and a session older than REGISTER_SESSION_SECONDS is ended.
 @(test)
 testRegistrationAttemptAndTimeLimits :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -371,9 +362,7 @@ testRegistrationAttemptAndTimeLimits :: proc(t: ^testing.T) {
 // D13: at most REGISTERING_SESSIONS_MAX sessions register at once.
 @(test)
 testRegistrationCapsConcurrentSessions :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -401,9 +390,7 @@ testRegistrationCapsConcurrentSessions :: proc(t: ^testing.T) {
 // still-connected applicant live through the identity statement.
 @(test)
 testRegistrationApprovalCompletesTheApplicantLive :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -529,9 +516,7 @@ testRegistrationApprovalCompletesTheApplicantLive :: proc(t: ^testing.T) {
 // database says they share a room; approvers get it at once.
 @(test)
 testRestrictedPresenceIsFilteredPerRecipient :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -619,9 +604,7 @@ routerRegistrationTestAnswerVisibility :: proc(
 // has an old conversation with bob, hears of bob's new key; gail, who knows nobody, does not.
 @(test)
 testKeyChangeReachesRestrictedAccountsThatMayFetchTheKey :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -697,9 +680,7 @@ testKeyChangeReachesRestrictedAccountsThatMayFetchTheKey :: proc(t: ^testing.T) 
 // never complete another session that got the same peer ID.
 @(test)
 testRegistrationAnswerIgnoresAReusedPeerID :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -741,9 +722,7 @@ testRegistrationAnswerIgnoresAReusedPeerID :: proc(t: ^testing.T) {
 // neither answers it nor ends its own ClientRegister, which the second answer settles.
 @(test)
 testRegistrationAnswerIgnoresTheSameKeyOnAReusedPeerID :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -875,9 +854,7 @@ routerRegistrationTestPresence :: proc(
 // session that may not see it.
 @(test)
 testNewAccountReachesOthersWithItsFullSummary :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -1014,9 +991,7 @@ testNewAccountReachesOthersWithItsFullSummary :: proc(t: ^testing.T) {
 // approving such a request is refused with its own sentence.
 @(test)
 testApprovedRequestWhoseRoomWentAwayIsDeclinedLive :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -1137,9 +1112,7 @@ testApprovedRequestWhoseRoomWentAwayIsDeclinedLive :: proc(t: ^testing.T) {
 // the D17 filter, and never completes a new session that got the same peer ID.
 @(test)
 testNewAccountIsAnnouncedWhenItsSessionDroppedFirst :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -1256,9 +1229,7 @@ testNewAccountIsAnnouncedWhenItsSessionDroppedFirst :: proc(t: ^testing.T) {
 // announces the account.
 @(test)
 testSignUpCreatedAfterTheApplicantLeftIsAnnounced :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -1309,9 +1280,7 @@ testSignUpCreatedAfterTheApplicantLeftIsAnnounced :: proc(t: ^testing.T) {
 // whether or not the applicant is still connected.
 @(test)
 testServerDeclinedRequestReachesApprovers :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -1412,9 +1381,7 @@ testServerDeclinedRequestReachesApprovers :: proc(t: ^testing.T) {
 // the admin, who was a member already and is not restricted, does not.
 @(test)
 testRoomMadePublicRefreshesRestrictedUserLists :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -1562,9 +1529,7 @@ testRoomMadePublicRefreshesRestrictedUserLists :: proc(t: ^testing.T) {
 // that did not ask.
 @(test)
 testRoomChangeRefreshesInviteLists :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 

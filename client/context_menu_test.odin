@@ -4,7 +4,6 @@ package client
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 import "ui"
@@ -220,10 +219,8 @@ testChannelMenuEntriesAndAdminGating :: proc(t: ^testing.T) {
 @(test)
 testChannelMenuActions :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&readMarkerSendBridgeTestMutex)
-	defer sync.mutex_unlock(&readMarkerSendBridgeTestMutex)
+	testHoldLock(t, &readMarkerSendBridgeTestMutex, contextMenuTestRestore)
 	readMarkerSendBridge = contextMenuTestMarkRead
-	defer contextMenuTestRestore()
 
 	state := contextMenuTestState(932, true)
 	defer State_deinit(&state)
@@ -283,10 +280,8 @@ testChannelMenuActions :: proc(t: ^testing.T) {
 @(test)
 testUserMenusForConversationsMembersSendersAndVoice :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&readMarkerSendBridgeTestMutex)
-	defer sync.mutex_unlock(&readMarkerSendBridgeTestMutex)
+	testHoldLock(t, &readMarkerSendBridgeTestMutex, contextMenuTestRestore)
 	readMarkerSendBridge = contextMenuTestMarkRead
-	defer contextMenuTestRestore()
 
 	state := contextMenuTestState(933, false)
 	defer State_deinit(&state)
@@ -665,10 +660,8 @@ testAdminEntriesInUserMenusFollowTheRole :: proc(t: ^testing.T) {
 @(test)
 testAdminMenuActionsUseTheAdminSection :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 
 	state := contextMenuTestState(962, true)
 	defer State_deinit(&state)

@@ -3,7 +3,6 @@ package server
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
-import "core:sync"
 import "core:testing"
 
 // Router tests for the voice control plane (voice.odin). They reuse the harness in
@@ -310,9 +309,7 @@ routerVoiceTestRouteHas :: proc(route: NetworkVoiceRoute, peerIDs: ..u32) -> boo
 
 @(test)
 testVoiceRouterJoinRequiresRoomMembership :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -359,9 +356,7 @@ testVoiceRouterJoinRequiresRoomMembership :: proc(t: ^testing.T) {
 
 @(test)
 testVoiceRouterRejectsFullRoomsDisabledVoiceAndBadRooms :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	h.config.voiceMaxParticipants = 1
@@ -434,9 +429,7 @@ testVoiceRouterRejectsFullRoomsDisabledVoiceAndBadRooms :: proc(t: ^testing.T) {
 
 @(test)
 testVoiceRouterJoinWhileInAnotherRoomLeavesItFirst :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -482,9 +475,7 @@ testVoiceRouterJoinWhileInAnotherRoomLeavesItFirst :: proc(t: ^testing.T) {
 
 @(test)
 testVoiceRouterFansLeaveAndStateOutToEverySessionOfEveryMember :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -597,9 +588,7 @@ testVoiceRouterFansLeaveAndStateOutToEverySessionOfEveryMember :: proc(t: ^testi
 
 @(test)
 testVoiceRouterEvictsOnMemberRemovalAndRoomDeletion :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -706,9 +695,7 @@ testVoiceRouterEvictsOnMemberRemovalAndRoomDeletion :: proc(t: ^testing.T) {
 // from the room erin is in, is gone from her next list and never named again.
 @(test)
 testVoiceRouterRestrictedMemberHearsOnlyRoomMates :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -807,9 +794,7 @@ testVoiceRouterRestrictedMemberHearsOnlyRoomMates :: proc(t: ^testing.T) {
 
 @(test)
 testVoiceRouterDisconnectAndProtocolViolationFanOut :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -854,9 +839,7 @@ testVoiceRouterDisconnectAndProtocolViolationFanOut :: proc(t: ^testing.T) {
 
 @(test)
 testVoiceRouterAuthSuccessHandsTheVoiceHalvesToTheNetworkThread :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -906,9 +889,7 @@ testVoiceRouterAuthSuccessHandsTheVoiceHalvesToTheNetworkThread :: proc(t: ^test
 
 @(test)
 testVoiceRouterRoomListSendsActiveParticipants :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -976,9 +957,7 @@ testVoiceRouterRoomListSendsActiveParticipants :: proc(t: ^testing.T) {
 
 @(test)
 testVoiceRouterNetworkStopClearsVoiceState :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 

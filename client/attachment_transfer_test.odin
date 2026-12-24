@@ -3471,10 +3471,8 @@ testComposerRetryNeverResumesAChangedFile :: proc(t: ^testing.T) {
 // switch on, Retry uploads the file again, signed, since the sealed upload fits no message.
 @(test)
 testComposerRetryFollowsTheConversationsEncryption :: proc(t: ^testing.T) {
-	_ = t
 	// The key answer below must not meet another test's bridge.
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex)
 	defer free_all(context.temp_allocator)
 	PEER :: 12
 	h := transferTestStart()
