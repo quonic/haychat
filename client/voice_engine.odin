@@ -82,6 +82,12 @@ VOICE_CAPTURE_MAX_BACKLOG_FRAMES :: 3
 // PipeWire quantum of 1024 frames (21.3 ms): dev/voice-manual-test.sh measured 290 dropouts in
 // 6 s of tone and a 400 ms click delay with 1, and none with 2 (docs/voice-manual-test.md).
 VOICE_PLAYBACK_TARGET_FRAMES :: 2
+// SDL's buffer when it does not say (SDL_GetDefaultSampleFramesFromFreq at 48 kHz).
+VOICE_DEVICE_BUFFER_SAMPLES :: 1024
+// What must be queued so that the device's next pull finds enough: its buffer, plus one tick for
+// a voice thread that comes a little late and for what SDL's resampler reads ahead.
+VOICE_PLAYBACK_MARGIN_SAMPLES ::
+	int(VOICE_TICK_INTERVAL / time.Millisecond) * VOICE_SAMPLES_PER_MS
 // The sender ID of loopback frames; real user IDs are small positive integers.
 VOICE_LOOPBACK_USER_ID :: u32(0xFFFF_FFFF)
 VOICE_DEFAULT_TONE_AMPLITUDE :: f32(0.5)
@@ -976,29 +982,30 @@ VoiceEngine_openPlayback :: proc(engine: ^VoiceEngine) -> bool {
 	return true
 }
 
+// The size of the buffer that SDL fills or empties at once for an open device, in samples at
+// 48 kHz; fallback when SDL does not say.
+@(private = "file")
+voiceDeviceBufferSamples :: proc(device: SDL.AudioDeviceID, fallback: int) -> int {
+	spec: SDL.AudioSpec
+	sampleFrames: c.int
+	if device == 0 ||
+	   !SDL.GetAudioDeviceFormat(device, &spec, &sampleFrames) ||
+	   spec.freq <= 0 ||
+	   sampleFrames <= 0 {
+		return fallback
+	}
+	return int(sampleFrames) * common.VOICE_SAMPLE_RATE / int(spec.freq)
+}
+
 // The playback and capture devices' buffer delays in milliseconds (SDL's sample frames per
 // buffer), the part of the echo path the engine can see; 0 without devices.
 @(private = "file")
 VoiceEngine_deviceDelayMS :: proc(engine: ^VoiceEngine) -> int {
-	frames := 0
-	spec: SDL.AudioSpec
-	if engine.playbackDevice != 0 {
-		sampleFrames: c.int
-		if SDL.GetAudioDeviceFormat(engine.playbackDevice, &spec, &sampleFrames) &&
-		   spec.freq > 0 {
-			frames += int(sampleFrames) * common.VOICE_SAMPLE_RATE / int(spec.freq)
-		}
-	}
+	samples := voiceDeviceBufferSamples(engine.playbackDevice, 0)
 	if engine.captureStream != nil {
-		device := SDL.GetAudioStreamDevice(engine.captureStream)
-		sampleFrames: c.int
-		if device != 0 &&
-		   SDL.GetAudioDeviceFormat(device, &spec, &sampleFrames) &&
-		   spec.freq > 0 {
-			frames += int(sampleFrames) * common.VOICE_SAMPLE_RATE / int(spec.freq)
-		}
+		samples += voiceDeviceBufferSamples(SDL.GetAudioStreamDevice(engine.captureStream), 0)
 	}
-	return frames / VOICE_SAMPLES_PER_MS
+	return samples / VOICE_SAMPLES_PER_MS
 }
 
 // ── Controls (any thread) ─────────────────────────────────────────
@@ -1866,6 +1873,7 @@ jitterStatsAdd :: proc(total: ^JitterStats, add: JitterStats) {
 	total.fec += add.fec
 	total.plc += add.plc
 	total.silent += add.silent
+	total.held += add.held
 	total.resets += add.resets
 	total.spurts += add.spurts
 	total.maxGapRun = max(total.maxGapRun, add.maxGapRun)
@@ -2046,11 +2054,22 @@ VoiceEngine_decode :: proc(
 	return pcm
 }
 
+// Whether a speaker's SDL stream gets its next frame now, all sizes in bytes or all in samples:
+// queued is what it holds, needed what the device's next pull may take, target what it holds
+// when nothing is late. A frame that is not there yet may still come while SDL has enough, so it
+// is not concealed yet, and a spurt's pre-roll stays in the jitter buffer, where it is time for
+// late frames. Moved into SDL's queue at once, it was hardly any (docs/voice-manual-test.md).
+voiceDeviceTakesFrame :: proc(jb: ^JitterBuffer, queued, needed, target: int) -> bool {
+	return queued < needed || (queued < target && !JitterBuffer_waiting(jb))
+}
+
 @(private = "file")
 VoiceEngine_playout :: proc(engine: ^VoiceEngine, now: f64) {
 	switch engine.config.sink.kind {
 	case .Device:
-		target := c.int(VOICE_PLAYBACK_TARGET_FRAMES * VOICE_FRAME_BYTES)
+		needed := voiceDeviceBufferSamples(engine.playbackDevice, VOICE_DEVICE_BUFFER_SAMPLES)
+		needed = (needed + VOICE_PLAYBACK_MARGIN_SAMPLES) * size_of(f32)
+		target := max(VOICE_PLAYBACK_TARGET_FRAMES * VOICE_FRAME_BYTES, needed)
 		// The echo reference follows the engine clock in samples; SDL plays a frame put into a
 		// speaker's stream after what the stream already holds.
 		reference := engine.echoActive
@@ -2066,8 +2085,8 @@ VoiceEngine_playout :: proc(engine: ^VoiceEngine, now: f64) {
 				continue
 			}
 			for {
-				queued := SDL.GetAudioStreamQueued(speaker.stream)
-				if queued < 0 || queued >= target {
+				queued := int(SDL.GetAudioStreamQueued(speaker.stream))
+				if queued < 0 || !voiceDeviceTakesFrame(&speaker.jitter, queued, needed, target) {
 					break
 				}
 				output := JitterBuffer_next(&speaker.jitter)

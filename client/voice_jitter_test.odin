@@ -81,13 +81,13 @@ testJitterBufferPlaysInOrderFramesAfterPreroll :: proc(t: ^testing.T) {
 	for sequence in u32(100) ..< 110 {
 		jitterExpect(&jb, .Decode, sequence)
 	}
-	// The sender went quiet without an end-of-spurt flag: conceal up to the limit, then play
-	// silence until the spurt times out.
-	for sequence in u32(110) ..< 110 + JITTER_MAX_PLC_RUN {
-		jitterExpect(&jb, .Conceal, sequence)
+	// The sender went quiet without an end-of-spurt flag: conceal up to the limit, waiting for
+	// frame 110, then play silence until the spurt times out.
+	for _ in 0 ..< JITTER_MAX_PLC_RUN {
+		jitterExpect(&jb, .Conceal, 110)
 	}
-	for sequence in u32(110 + JITTER_MAX_PLC_RUN) ..< 110 + JITTER_SPURT_TIMEOUT_FRAMES {
-		jitterExpect(&jb, .Silence, sequence)
+	for offset in u32(0) ..< JITTER_SPURT_TIMEOUT_FRAMES - JITTER_MAX_PLC_RUN {
+		jitterExpect(&jb, .Silence, 110 + offset)
 	}
 	jitterExpect(&jb, .Idle, 0)
 	assert(!jb.inSpurt, "expected the spurt to time out")
@@ -212,6 +212,139 @@ testJitterBufferConcealsAGapWithoutANextFrame :: proc(t: ^testing.T) {
 	jitterExpect(&jb, .DecodeFEC, 104)
 	jitterExpect(&jb, .Decode, 105)
 	assert(jb.stats.plc == 2 && jb.stats.fec == 1, fmt.tprintf("unexpected stats %v", jb.stats))
+}
+
+// A frame that is only late is not lost: one concealment later it still plays, and so does every
+// frame after it that is as late. A frame that a newer one has overtaken is not waited for.
+@(test)
+testJitterBufferKeepsThePlaceOfALateFrame :: proc(t: ^testing.T) {
+	jb: JitterBuffer
+	JitterBuffer_init(&jb)
+	_ = jitterPush(&jb, 100)
+	assert(JitterBuffer_waiting(&jb), "expected the pre-roll to wait for its frames")
+	jitterExpectPreroll(&jb, 100)
+	assert(!JitterBuffer_waiting(&jb), "expected frame 100 to be there")
+	jitterExpect(&jb, .Decode, 100)
+	assert(JitterBuffer_waiting(&jb), "expected to wait for frame 101")
+	jitterExpect(&jb, .Conceal, 101)
+	for sequence in u32(101) ..< 110 {
+		assert(jitterPush(&jb, sequence), "expected a frame of the slower path in time")
+		jitterExpect(&jb, .Decode, sequence)
+	}
+	assert(
+		jb.stats.held == 1 && jb.stats.plc == 1 && jb.stats.late == 0 && jb.stats.maxGapRun == 1,
+		fmt.tprintf("expected one concealed frame and none lost, got %v", jb.stats),
+	)
+	_ = jitterPush(&jb, 112)
+	jitterExpect(&jb, .Conceal, 110)
+	jitterExpect(&jb, .DecodeFEC, 111)
+	jitterExpect(&jb, .Decode, 112)
+	assert(jb.stats.held == 1, "expected no waiting for a frame that a newer one overtook")
+}
+
+// Waiting adds delay, so a spurt has a limit for it. Later spurts start at their own depth, and
+// a long one may wait again after a while, because clocks drift.
+@(test)
+testJitterBufferLimitsTheDelayOfLateFrames :: proc(t: ^testing.T) {
+	jb: JitterBuffer
+	JitterBuffer_init(&jb)
+	// playOneLate conceals once before sequence arrives.
+	playOneLate :: proc(jb: ^JitterBuffer, sequence: u32, loc := #caller_location) {
+		jitterExpect(jb, .Conceal, sequence, loc)
+		assert(jitterPush(jb, sequence), "expected the late frame to be accepted", loc)
+		jitterExpect(jb, .Decode, sequence, loc)
+	}
+	start :: proc(jb: ^JitterBuffer, sequence: u32) -> (next: u32) {
+		_ = jitterPush(jb, sequence)
+		jitterExpectPreroll(jb, sequence)
+		jitterExpect(jb, .Decode, sequence)
+		next = sequence + 1
+		for _ in 0 ..< JITTER_MAX_HELD_FRAMES {
+			playOneLate(jb, next)
+			next += 1
+		}
+		return next
+	}
+	next := start(&jb, 100)
+	jitterExpect(&jb, .Conceal, next)
+	assert(!jitterPush(&jb, next), "expected no more waiting in this spurt")
+	assert(jb.stats.held == JITTER_MAX_HELD_FRAMES && jb.stats.late == 1, "one frame lost")
+
+	for _ in 0 ..< JITTER_HELD_DECAY_FRAMES {
+		next += 1
+		_ = jitterPush(&jb, next)
+		jitterExpect(&jb, .Decode, next)
+	}
+	playOneLate(&jb, next + 1)
+	jitterExpect(&jb, .Conceal, next + 2)
+	assert(!jitterPush(&jb, next + 2), "expected one more frame of waiting, not two")
+
+	_ = jitterPush(&jb, next + 3, common.VOICE_FRAME_FLAG_END_OF_SPURT)
+	jitterExpect(&jb, .Decode, next + 3)
+	_ = start(&jb, next + 100)
+}
+
+// A model of a device sink: SDL takes a buffer at a time from the speaker's stream, and the
+// voice thread fills it every 5 ms by voiceDeviceTakesFrame. The path becomes slower for good
+// while a spurt is running, for every position of the device's clock. No frame may be lost, and
+// the delay may only grow by what the path did; a device that takes 43 ms at once needs up to two
+// frames more than the spurt's pre-roll from the start.
+@(test)
+testVoiceDevicePlayoutLosesNoLateFrame :: proc(t: ^testing.T) {
+	TICK_MS :: 5.0
+	FRAMES :: 300
+	DeviceBuffer :: struct {
+		samples, heldAtStart: int,
+	}
+	for buffer in ([]DeviceBuffer{{480, 0}, {1024, 0}, {2048, 2}}) {
+		bufferSamples := buffer.samples
+		needed := bufferSamples + VOICE_PLAYBACK_MARGIN_SAMPLES
+		target := max(VOICE_PLAYBACK_TARGET_FRAMES * common.VOICE_FRAME_SAMPLES, needed)
+		bufferMS := f64(bufferSamples) / VOICE_SAMPLES_PER_MS
+		for laterMS in ([]f64{0, 15, 40, 60}) {
+			for phase in 0 ..< 10 {
+				jb: JitterBuffer
+				JitterBuffer_init(&jb)
+				pullAt := bufferMS * f64(phase) / 10
+				queued, sequence, underruns: int
+				for now := 0.0; now < FRAMES * VOICE_FRAME_MS; now += TICK_MS {
+					for ; pullAt <= now; pullAt += bufferMS {
+						underruns += int(jb.inSpurt && queued < bufferSamples)
+						queued = max(queued - bufferSamples, 0)
+					}
+					for {
+						arrival := f64(sequence) * VOICE_FRAME_MS
+						arrival += sequence >= FRAMES / 2 ? laterMS : 0
+						if arrival > now {
+							break
+						}
+						_ = jitterPush(&jb, u32(sequence), arrivalMS = arrival)
+						sequence += 1
+					}
+					for voiceDeviceTakesFrame(&jb, queued, needed, target) {
+						if JitterBuffer_next(&jb).action == .Idle {
+							break
+						}
+						queued += common.VOICE_FRAME_SAMPLES
+					}
+				}
+				stats := jb.stats
+				missing := stats.late + stats.fec + stats.silent + stats.plc - stats.held
+				testing.expectf(
+					t,
+					missing == 0 &&
+					underruns == 0 &&
+					int(stats.held) <= int(laterMS / VOICE_FRAME_MS) + buffer.heldAtStart,
+					"device buffer %d, phase %d, %.0f ms later: %d underruns, %v",
+					bufferSamples,
+					phase,
+					laterMS,
+					underruns,
+					stats,
+				)
+			}
+		}
+	}
 }
 
 @(test)

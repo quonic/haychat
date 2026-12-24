@@ -20,6 +20,15 @@ JITTER_MAX_DEPTH :: 8
 JITTER_SPURT_TIMEOUT_FRAMES :: 10
 // Concealed frames in a row before the buffer gives up and plays silence.
 JITTER_MAX_PLC_RUN :: 5
+// A frame that is missing while nothing newer has arrived is late, not lost: the path has become
+// slower, or the sender's clock runs a little slower than the playback device's. The buffer then
+// conceals once and keeps its place, so the frame still plays and every later one has 20 ms more
+// to arrive. Without that, frames that come a few milliseconds late are all lost until the
+// spurt ends. At most this many frames of added delay, ...
+JITTER_MAX_HELD_FRAMES :: 5
+// ... of which one is forgotten after this many played frames (50 s): clocks that differ by up to
+// 400 ppm need one every 50 s, and that adds no delay, because it only makes up for the drift.
+JITTER_HELD_DECAY_FRAMES :: 2500
 // Arrivals measured before the depth adapts; until then it stays at JITTER_DEFAULT_DEPTH.
 JITTER_MIN_SAMPLES_TO_ADAPT :: 16
 VOICE_FRAME_MS :: 20.0
@@ -52,6 +61,7 @@ JitterStats :: struct {
 	fec:        u64, // missing frames rebuilt from the next frame's redundancy
 	plc:        u64, // missing frames concealed
 	silent:     u64, // missing frames after the PLC limit, played as silence
+	held:       u64, // of plc, those that kept the place of a late frame; no frame is missing
 	resets:     u64, // far-ahead frames that restarted the buffer
 	spurts:     u64,
 	// The longest run of frames inside a spurt that the listener heard as neither a decoded
@@ -70,7 +80,7 @@ JitterAction :: enum {
 	Decode,
 	// Decode data (the following frame) with the FEC flag to rebuild the missing frame.
 	DecodeFEC,
-	// Conceal the missing frame (decode with no packet).
+	// Conceal the missing frame (decode with no packet); it may still play when it is only late.
 	Conceal,
 }
 
@@ -98,6 +108,11 @@ JitterBuffer :: struct {
 	plcRun:        int,
 	// Frames in a row heard as neither decoded nor FEC-rebuilt (stats.maxGapRun).
 	gapRun:        int,
+	// Frames of delay added in this spurt (JITTER_MAX_HELD_FRAMES), how many of them since the
+	// last frame that played, and the frames played since the last one was added or forgotten.
+	held:          int,
+	heldRun:       int,
+	playedSince:   int,
 	// RFC 3550-style interarrival jitter, in milliseconds.
 	hasTransit:    bool,
 	lastTransitMS: f64,
@@ -138,6 +153,9 @@ JitterBuffer_startSpurt :: proc(jb: ^JitterBuffer, sequence: u32) {
 	jb.newestSeq = sequence
 	jb.plcRun = 0
 	jb.gapRun = 0
+	jb.held = 0
+	jb.heldRun = 0
+	jb.playedSince = 0
 	jb.stats.spurts += 1
 }
 
@@ -174,6 +192,7 @@ JitterBuffer_endSpurt :: proc(jb: ^JitterBuffer) {
 	jb.spurtStartSeq = nextSeq
 	jb.plcRun = 0
 	jb.gapRun = 0
+	jb.heldRun = 0
 	jb.stats.spurts += 1
 }
 
@@ -263,14 +282,22 @@ JitterBuffer_slotFor :: proc(jb: ^JitterBuffer, sequence: u32) -> ^JitterSlot {
 	return nil
 }
 
+// JitterBuffer_waiting is true while the next frame of a spurt is not there: JitterBuffer_next
+// would give silence, a repair or a concealment for it. Whoever can still wait should, because
+// the frame may come.
+JitterBuffer_waiting :: proc(jb: ^JitterBuffer) -> bool {
+	return jb.inSpurt && JitterBuffer_slotFor(jb, jb.playoutSeq) == nil
+}
+
 // JitterBuffer_next decides what to play for the next 20 ms of this speaker. Call it once
 // per frame of output; it advances the playout position whenever it returns anything but
-// Idle.
+// Idle or a concealment that keeps the place of a late frame (JITTER_MAX_HELD_FRAMES).
 JitterBuffer_next :: proc(jb: ^JitterBuffer) -> JitterOutput {
 	if !jb.inSpurt {
 		return {action = .Idle}
 	}
-	if voiceSequenceDiff(jb.playoutSeq, jb.newestSeq) > JITTER_SPURT_TIMEOUT_FRAMES {
+	pastNewest := int(voiceSequenceDiff(jb.playoutSeq, jb.newestSeq)) + jb.heldRun
+	if pastNewest > JITTER_SPURT_TIMEOUT_FRAMES {
 		// Nothing has arrived for a while: the sender stopped without an END_OF_SPURT (mute,
 		// a lost last frame, or a disconnect).
 		JitterBuffer_endSpurt(jb)
@@ -282,6 +309,12 @@ JitterBuffer_next :: proc(jb: ^JitterBuffer) -> JitterOutput {
 		slot.used = false
 		jb.plcRun = 0
 		jb.gapRun = 0
+		jb.heldRun = 0
+		jb.playedSince += 1
+		if jb.playedSince >= JITTER_HELD_DECAY_FRAMES {
+			jb.playedSince = 0
+			jb.held = max(jb.held - 1, 0)
+		}
 		jb.stats.played += 1
 		output := JitterOutput {
 			action    = .Decode,
@@ -310,6 +343,13 @@ JitterBuffer_next :: proc(jb: ^JitterBuffer) -> JitterOutput {
 	if jb.plcRun < JITTER_MAX_PLC_RUN {
 		jb.plcRun += 1
 		jb.stats.plc += 1
+		if voiceSequenceDiff(sequence, jb.newestSeq) > 0 && jb.held < JITTER_MAX_HELD_FRAMES {
+			jb.playoutSeq = sequence
+			jb.held += 1
+			jb.heldRun += 1
+			jb.playedSince = 0
+			jb.stats.held += 1
+		}
 		return {action = .Conceal, sequence = sequence}
 	}
 	jb.stats.silent += 1
