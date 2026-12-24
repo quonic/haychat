@@ -199,6 +199,8 @@ KeyStore :: struct {
 	// written. loadError (owned) says why.
 	writable:            bool,
 	loadError:           string,
+	// The file's format is newer than KEY_STORE_FORMAT (writable is false then).
+	newerFormat:         bool,
 	pins:                [dynamic]KeyPin,
 	rooms:               [dynamic]KeyStoreRoom,
 	roomChains:          [dynamic]KeyStoreRoomChain,
@@ -206,6 +208,17 @@ KeyStore :: struct {
 }
 
 KeyStore_deinit :: proc(store: ^KeyStore) {
+	KeyStore_dropRoomChains(store)
+	delete(store.path)
+	delete(store.loadError)
+	delete(store.pins)
+	delete(store.rooms)
+	delete(store.directConversations)
+	store^ = {}
+}
+
+// Wipes and frees the received-chain cache, which the server's envelopes rebuild.
+KeyStore_dropRoomChains :: proc(store: ^KeyStore) {
 	if len(store.roomChains) > 0 {
 		crypto.zero_explicit(
 			raw_data(store.roomChains),
@@ -213,12 +226,27 @@ KeyStore_deinit :: proc(store: ^KeyStore) {
 		)
 	}
 	delete(store.roomChains)
-	delete(store.path)
-	delete(store.loadError)
-	delete(store.pins)
-	delete(store.rooms)
-	delete(store.directConversations)
-	store^ = {}
+	store.roomChains = nil
+}
+
+// A copy of what a key backup keeps of a store (key_backup.odin): everything but its room
+// chains, its path and the ML-KEM keys in memory (the pins keep their digests).
+KeyStore_cloneForBackup :: proc(store: KeyStore) -> KeyStore {
+	clone := KeyStore {
+		loaded          = true,
+		serverPublicKey = store.serverPublicKey,
+		writable        = true,
+	}
+	reserve(&clone.pins, len(store.pins))
+	for pin in store.pins {
+		append(&clone.pins, pin)
+		copied := &clone.pins[len(clone.pins) - 1]
+		copied.kemKey = {}
+		copied.kemKeyLoaded = false
+	}
+	append(&clone.rooms, ..store.rooms[:])
+	append(&clone.directConversations, ..store.directConversations[:])
+	return clone
 }
 
 KeyStore_pinIndex :: proc(store: KeyStore, userID: int) -> int {
@@ -446,6 +474,7 @@ keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes
 		if file.format <= 0 {
 			return store
 		}
+		store.newerFormat = true
 	}
 	fileServerKey, serverKeyOK := common.identityPublicKeyFromHex(file.server_public_key)
 	if !serverKeyOK || fileServerKey != serverPublicKey {

@@ -9,16 +9,18 @@ a VoiceKey envelope and a sealed voice payload; for attachments (protocol 27) th
 signatures, the sealed plaintext with an "attachments" array, Padme and the encrypted file
 format; for protocol 30 the signed edits and deletes and the sealed plaintext of an edit, with
 "replaces"; for video (protocol 36) the video key derivation and a sealed video frame; for
-protocol 40 a version 2 direct message envelope with hybrid ML-KEM-768 + X25519 wraps) with
+protocol 40 a version 2 direct message envelope with hybrid ML-KEM-768 + X25519 wraps), and the
+key backup file of client/key_backup.odin (#84), with argon2id checked against RFC 9106, with
 Python's `cryptography` package (OpenSSL), not with the Odin code. ML-KEM-768 is written out
 below from FIPS 203 and checked against NIST ACVP vectors (dev/tools/acvp-ml-kem-768.json).
 The Odin tests (common/e2ee_test.odin, common/voice_e2ee_test.odin,
-common/video_e2ee_test.odin and common/attachment_e2ee_test.odin) compare their own output
-byte for byte with the values printed here.
+common/video_e2ee_test.odin, common/attachment_e2ee_test.odin and client/key_backup_test.odin)
+compare their own output byte for byte with the values printed here.
 
 `cryptography` has no XChaCha20-Poly1305, so HChaCha20 (draft-irtf-cfrg-xchacha-03,
 section 2.2) is written out below and checked against the draft's test vector; the AEAD is
-then the IETF ChaCha20-Poly1305 of `cryptography`.
+then the IETF ChaCha20-Poly1305 of `cryptography`. argon2id is OpenSSL's, which needs
+`cryptography` 44 or later with OpenSSL 3.2 or later.
 
 Usage (once; the output is pasted into common/e2ee_test.odin):
 
@@ -37,6 +39,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 RAW = serialization.Encoding.Raw
@@ -982,8 +985,104 @@ def attachment_vectors():
     show("KAT_ATTACHMENT_LARGE_BLOB_SHA256", hashlib.sha256(large).digest())
 
 
+# The key backup file (#84, client/key_backup.odin) -------------------------------------------
+
+
+def argon2id(password, salt, memory_kib, passes, lanes, length=32, ad=None, secret=None):
+    return Argon2id(
+        salt=salt,
+        length=length,
+        iterations=passes,
+        lanes=lanes,
+        memory_cost=memory_kib,
+        ad=ad,
+        secret=secret,
+    ).derive(password)
+
+
+def check_argon2id():
+    # RFC 9106, section 5.3
+    tag = argon2id(b"\x01" * 32, b"\x02" * 16, 32, 3, 4, ad=b"\x04" * 12, secret=b"\x03" * 8)
+    assert tag.hex() == (
+        "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"
+    ), "argon2id test vector failed"
+
+
+KEY_BACKUP_PASSPHRASE = "correct horse b\u00e4ttery staple".encode()
+
+
+def string16(text):
+    data = text.encode()
+    return u16(len(data)) + data
+
+
+def key_backup_plaintext(stores):
+    """The plaintext of client/key_backup.odin: keys, names, two servers, key stores."""
+    plaintext = label_bytes("haychat-key-backup-test-identity")
+    plaintext += label_bytes("haychat-key-backup-test-encryption")
+    plaintext += label_bytes("haychat-key-backup-test-kem-d") + label_bytes("haychat-key-backup-test-kem-z")
+    plaintext += u64(CREATED_AT) + i64(1766534400)
+    plaintext += string16("Alice \u00c5")
+    plaintext += u32(2)
+    plaintext += string16("Home") + string16("Ho") + string16("chat.example.org") + u32(12345)
+    plaintext += string16("Alice at home") + b"\x01" + SERVER_PUBLIC
+    plaintext += string16("Never joined") + string16("NJ") + string16("192.0.2.7") + u32(4000)
+    plaintext += string16("") + b"\x00"
+    plaintext += u32(len(stores))
+    for server_key, data in stores:
+        plaintext += server_key + u32(len(data)) + data
+    return plaintext
+
+
+def key_backup_file(label, plaintext, memory_kib, passes, lanes):
+    salt = label_bytes(label + "-salt", 16)
+    nonce = label_bytes(label + "-nonce", 24)
+    header = b"HCKEYBAK" + u32(1) + u32(memory_kib) + u32(passes) + u32(lanes) + salt + nonce
+    assert len(header) == 64
+    key = argon2id(KEY_BACKUP_PASSPHRASE, salt, memory_kib, passes, lanes)
+    return header + xchacha_seal(key, nonce, plaintext, header)
+
+
+def key_backup_vectors():
+    # The parameters new files use, on the first file's salt.
+    salt = label_bytes("haychat-key-backup-test-1-salt", 16)
+    show("KAT_KEY_BACKUP_KEY", argon2id(KEY_BACKUP_PASSPHRASE, salt, 64 * 1024, 3, 1))
+    # Whole files use cheap parameters, and more than one lane once.
+    sealed = key_backup_file("haychat-key-backup-test-1", key_backup_plaintext([]), 64, 2, 2)
+    show("KAT_KEY_BACKUP_NO_STORES", sealed)
+    store = json.dumps(
+        {
+            "format": 5,
+            "server_public_key": SERVER_PUBLIC.hex(),
+            "users": [
+                {
+                    "user_id": 2,
+                    "identity_public_key": BOB_PUBLIC.hex(),
+                    "encryption_public_key": BOB_ENCRYPTION_PUBLIC.hex(),
+                    "encryption_key_created_at": CREATED_AT,
+                    "verified": True,
+                    "first_seen": CREATED_AT,
+                }
+            ],
+            "rooms": [
+                {
+                    "room_id": 5,
+                    "log_version": 3,
+                    "log_head_hash": label_bytes("haychat-key-backup-test-head").hex(),
+                }
+            ],
+            "direct_conversations": [{"peer_user_id": 2, "encrypted": True}],
+        },
+        separators=(",", ":"),
+    ).encode()
+    with_store = key_backup_plaintext([(SERVER_PUBLIC, store)])
+    sealed = key_backup_file("haychat-key-backup-test-2", with_store, 32, 1, 1)
+    show("KAT_KEY_BACKUP_WITH_STORE", sealed)
+
+
 def main():
     check_hchacha20()
+    check_argon2id()
     check_mlkem()
     print("// Generated by dev/tools/e2ee-vectors.py")
     show("KAT_SERVER_PUBLIC", SERVER_PUBLIC)
@@ -1009,6 +1108,7 @@ def main():
     attachment_vectors()
     edit_delete_vectors()
     sealed_edit_vector()
+    key_backup_vectors()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,649 @@
+package client
+
+import "../common"
+import "core:crypto"
+import "core:crypto/argon2id"
+import "core:crypto/chacha20poly1305"
+import "core:encoding/endian"
+import "core:mem"
+import "core:strings"
+import "core:unicode/utf8"
+
+// The key backup file (#84): everything a profile needs to be the same person again on another
+// computer, encrypted under a passphrase. This file is the format, pure procedures on buffers;
+// key_backup_profile.odin takes a backup from a profile and puts one into a profile,
+// key_backup_state.odin runs both for the window and the harness.
+//
+// File, version 1. Integers are little-endian, offsets in bytes:
+//
+//    0   8  magic "HCKEYBAK"
+//    8   4  version (1)
+//   12   4  argon2id memory in KiB
+//   16   4  argon2id passes
+//   20   4  argon2id parallelism
+//   24  16  argon2id salt, random
+//   40  24  XChaCha20-Poly1305 nonce, random
+//   64   n  ciphertext, as long as the plaintext
+//   64+n 16 tag
+//
+// The key is argon2id(passphrase, salt) with the parameters above, version 0x13, 32 bytes, no
+// secret and no associated data. The passphrase is hashed as the UTF-8 bytes that were typed;
+// it is not trimmed or normalised. The associated data of the AEAD is the whole 64-byte header,
+// so a header with any changed byte does not open, not even one whose parameters give a valid
+// key. New files use RFC 9106's second recommended option (KEY_BACKUP_ARGON2ID); a later build
+// may raise it without a new version, since a file says what it was made with.
+//
+// The header is untrusted until the AEAD has opened the file, and argon2id's cost comes from it.
+// So keyBackupReadHeader refuses parameters outside KEY_BACKUP_*_MAX before anything is
+// allocated or hashed, and a file larger than KEY_BACKUP_FILE_MAX_BYTES is not even read.
+//
+// Plaintext, version 1. string16 is a u16 length and that many bytes of UTF-8:
+//
+//   32  identity private key (Ed25519 seed)
+//   32  encryption private key (X25519)
+//   64  ML-KEM-768 seed, d || z
+//    8  the encryption key bundle's createdAt (u64, Unix seconds)
+//    8  when the backup was made (i64, Unix seconds)
+//    -  string16 display name
+//    4  number of servers (u32), then for each:
+//         string16 name, string16 short name, string16 host, 4 port (i32),
+//         string16 this server's display name (empty: the profile's),
+//         1 whether the server key is pinned (0 or 1), 32 the pinned key when it is
+//    4  number of key stores (u32), then for each:
+//         32 the server's identity key, 4 length (u32), that many bytes of a key store file
+//
+// A key store travels as its own file format (keystore.odin, KEY_STORE_FORMAT), written by
+// keyStoreEncode and read by keyStoreParse, so a new key store format needs no new backup
+// version. It has no room_chains: the server keeps every envelope they came from and the client
+// fetches them again (ClientFetchRoomKeys). A key store belongs to the server whose identity key
+// it names, and a server entry finds its store by the same key (pinned_server_public_key), so
+// the entries carry the pins: without them the first connection after a restore would trust
+// whatever server answered.
+//
+// Public keys are left out because they are derived, and the bundle's signature because an
+// import signs a new bundle (key_backup_profile.odin says why). Nothing may follow the last key
+// store.
+
+KEY_BACKUP_MAGIC :: "HCKEYBAK"
+KEY_BACKUP_VERSION :: 1
+KEY_BACKUP_SALT_SIZE :: 16
+KEY_BACKUP_NONCE_SIZE :: chacha20poly1305.XIV_SIZE
+KEY_BACKUP_TAG_SIZE :: chacha20poly1305.TAG_SIZE
+KEY_BACKUP_KEY_SIZE :: chacha20poly1305.KEY_SIZE
+KEY_BACKUP_HEADER_SIZE :: 24 + KEY_BACKUP_SALT_SIZE + KEY_BACKUP_NONCE_SIZE
+
+// A larger file is neither written nor read. A key store with 1000 pins is about 0.5 MB.
+KEY_BACKUP_FILE_MAX_BYTES :: 32 * 1024 * 1024
+KEY_BACKUP_SERVERS_MAX :: 4096
+KEY_BACKUP_STORES_MAX :: 4096
+KEY_BACKUP_STRING_MAX_BYTES :: 4096
+
+// The passphrase rule: at least this many characters, nothing else. The upper bound only keeps
+// a pasted document out of the hash.
+KEY_BACKUP_PASSPHRASE_MIN_CHARACTERS :: 12
+KEY_BACKUP_PASSPHRASE_MAX_BYTES :: 1024
+
+// What an import accepts from a header. argon2id's time grows with memory x passes and its
+// memory is taken in one block, so both are bounded, and their product: at most 1 GiB hashed,
+// about five times KEY_BACKUP_ARGON2ID, however the two are combined.
+KEY_BACKUP_MEMORY_MAX_KIB :: 256 * 1024
+KEY_BACKUP_PASSES_MAX :: 16
+KEY_BACKUP_PARALLELISM_MAX :: 4
+KEY_BACKUP_MEMORY_PASSES_MAX_KIB :: 1024 * 1024
+
+// RFC 9106 section 4's second recommended option's memory and passes, with one lane: core's
+// argon2id fills lanes one after the other, so more lanes would give no speed.
+KEY_BACKUP_ARGON2ID :: KeyBackupParameters {
+	memoryKiB   = 64 * 1024,
+	passes      = 3,
+	parallelism = 1,
+}
+
+KeyBackupError :: enum u8 {
+	None,
+	// Reading a file
+	NotABackup,
+	NewerVersion,
+	BadParameters,
+	Truncated,
+	TooLarge,
+	WrongPassphrase, // or a damaged file: the AEAD cannot tell which
+	BadContents,
+	NewerKeyStore,
+	ReadFailed,
+	// The passphrase
+	PassphraseTooShort,
+	PassphraseTooLong,
+	// Making one
+	NoIdentity,
+	BadServerPin,
+	StoreUnreadable,
+	RefusedPath,
+	WriteFailed,
+	// Putting one into a profile
+	ProfileWriteFailed,
+	OutOfMemory,
+	NoRandomness,
+}
+
+keyBackupErrorText :: proc(err: KeyBackupError) -> string {
+	switch err {
+	case .None:
+		return ""
+	case .NotABackup:
+		return "This file is not a HayChat key backup."
+	case .NewerVersion:
+		return "This backup was made by a newer version of HayChat. Update HayChat to import it."
+	case .BadParameters:
+		return "This backup's settings are outside what HayChat accepts. The file is damaged."
+	case .Truncated:
+		return "This backup is incomplete: the file ends too early."
+	case .TooLarge:
+		return "This file is too large to be a key backup."
+	case .WrongPassphrase:
+		return "The passphrase is wrong, or the backup file is damaged."
+	case .BadContents:
+		return "The backup opened, but its contents are not valid."
+	case .NewerKeyStore:
+		return(
+			"The contacts in this backup were saved by a newer version of HayChat. " +
+			"Update HayChat to import it." \
+		)
+	case .ReadFailed:
+		return "The file could not be read."
+	case .PassphraseTooShort:
+		return "The passphrase needs at least 12 characters."
+	case .PassphraseTooLong:
+		return "The passphrase is too long."
+	case .NoIdentity:
+		return "This profile has no valid keys to export."
+	case .BadServerPin:
+		return "A server's saved key in config.json is not valid, so nothing was exported."
+	case .StoreUnreadable:
+		return "A saved contact list could not be read, so nothing was exported."
+	case .RefusedPath:
+		return "Choose another file: this one is part of the profile itself."
+	case .WriteFailed:
+		return "The file could not be written."
+	case .ProfileWriteFailed:
+		return "The restored keys could not be saved. This profile was not changed."
+	case .OutOfMemory:
+		return "There is not enough memory to open this backup."
+	case .NoRandomness:
+		return "The system gave no random numbers."
+	}
+	return ""
+}
+
+KeyBackupParameters :: struct {
+	memoryKiB:   u32,
+	passes:      u32,
+	parallelism: u32,
+}
+
+KeyBackupHeader :: struct {
+	parameters: KeyBackupParameters,
+	salt:       [KEY_BACKUP_SALT_SIZE]u8,
+	nonce:      [KEY_BACKUP_NONCE_SIZE]u8,
+}
+
+// One server of the profile. The rest of a config.json entry is this computer's settings
+// (volumes, the screen sharing token) and stays out.
+KeyBackupServer :: struct {
+	name:        string,
+	shortName:   string,
+	host:        string,
+	port:        i32,
+	// The account's own name on this server. It belongs to the account: signing in with another
+	// one renames it.
+	displayName: string,
+	pinned:      bool,
+	pinnedKey:   common.IdentityPublicKeyBytes,
+}
+
+// An opened backup, or one about to be sealed. It owns everything; KeyBackupContents_deinit
+// wipes the keys.
+KeyBackupContents :: struct {
+	identityPrivateKey:     common.IdentityPrivateKeyBytes,
+	encryptionPrivateKey:   common.EncryptionPrivateKeyBytes,
+	kemSeed:                common.KEMSeedBytes,
+	encryptionKeyCreatedAt: u64,
+	createdAt:              i64, // Unix seconds
+	displayName:            string,
+	servers:                [dynamic]KeyBackupServer,
+	stores:                 [dynamic]KeyStore, // without room chains
+}
+
+KeyBackupContents_deinit :: proc(contents: ^KeyBackupContents) {
+	delete(contents.displayName)
+	for server in contents.servers {
+		delete(server.name)
+		delete(server.shortName)
+		delete(server.host)
+		delete(server.displayName)
+	}
+	delete(contents.servers)
+	for &store in contents.stores {
+		KeyStore_deinit(&store)
+	}
+	delete(contents.stores)
+	crypto.zero_explicit(contents, size_of(KeyBackupContents))
+}
+
+// The passphrase rule for a new backup.
+keyBackupCheckPassphrase :: proc(passphrase: string) -> KeyBackupError {
+	if len(passphrase) > KEY_BACKUP_PASSPHRASE_MAX_BYTES {
+		return .PassphraseTooLong
+	}
+	if utf8.rune_count_in_string(passphrase) < KEY_BACKUP_PASSPHRASE_MIN_CHARACTERS {
+		return .PassphraseTooShort
+	}
+	return .None
+}
+
+// Whether an import may spend these parameters' memory and time. Checked before either is
+// spent; argon2id.derive panics on values below its own minimums.
+keyBackupParametersAreValid :: proc(parameters: KeyBackupParameters) -> bool {
+	if parameters.parallelism < 1 ||
+	   parameters.parallelism > KEY_BACKUP_PARALLELISM_MAX ||
+	   parameters.passes < 1 ||
+	   parameters.passes > KEY_BACKUP_PASSES_MAX ||
+	   parameters.memoryKiB < 8 * parameters.parallelism ||
+	   parameters.memoryKiB > KEY_BACKUP_MEMORY_MAX_KIB {
+		return false
+	}
+	return parameters.memoryKiB * parameters.passes <= KEY_BACKUP_MEMORY_PASSES_MAX_KIB
+}
+
+keyBackupWriteHeader :: proc(header: KeyBackupHeader) -> (data: [KEY_BACKUP_HEADER_SIZE]u8) {
+	header := header
+	copy(data[:8], KEY_BACKUP_MAGIC)
+	endian.unchecked_put_u32le(data[8:], KEY_BACKUP_VERSION)
+	endian.unchecked_put_u32le(data[12:], header.parameters.memoryKiB)
+	endian.unchecked_put_u32le(data[16:], header.parameters.passes)
+	endian.unchecked_put_u32le(data[20:], header.parameters.parallelism)
+	copy(data[24:], header.salt[:])
+	copy(data[40:], header.nonce[:])
+	return
+}
+
+// Reads and checks a file's header: its magic, its version, its length and its parameters.
+// Allocates and hashes nothing.
+keyBackupReadHeader :: proc(file: []u8) -> (header: KeyBackupHeader, err: KeyBackupError) {
+	magic := KEY_BACKUP_MAGIC
+	magicLength := min(len(file), len(magic))
+	if magicLength == 0 || string(file[:magicLength]) != magic[:magicLength] {
+		return {}, .NotABackup
+	}
+	if len(file) < 12 {
+		return {}, .Truncated
+	}
+	// Before the length: another version may have another header.
+	version := endian.unchecked_get_u32le(file[8:])
+	if version > KEY_BACKUP_VERSION {
+		return {}, .NewerVersion
+	}
+	if version != KEY_BACKUP_VERSION {
+		return {}, .NotABackup
+	}
+	if len(file) < KEY_BACKUP_HEADER_SIZE + KEY_BACKUP_TAG_SIZE {
+		return {}, .Truncated
+	}
+	if len(file) > KEY_BACKUP_FILE_MAX_BYTES {
+		return {}, .TooLarge
+	}
+	header.parameters = KeyBackupParameters {
+		memoryKiB   = endian.unchecked_get_u32le(file[12:]),
+		passes      = endian.unchecked_get_u32le(file[16:]),
+		parallelism = endian.unchecked_get_u32le(file[20:]),
+	}
+	copy(header.salt[:], file[24:40])
+	copy(header.nonce[:], file[40:64])
+	if !keyBackupParametersAreValid(header.parameters) {
+		return {}, .BadParameters
+	}
+	return header, .None
+}
+
+// The file key. Takes parameters.memoryKiB of memory, which argon2id wipes, and with
+// KEY_BACKUP_ARGON2ID 0.12 s in a release build, 0.4 s in odin build's default one and 1.1 s
+// with -debug: never call it on the UI thread. The caller wipes key.
+keyBackupDeriveKey :: proc(
+	passphrase: string,
+	header: KeyBackupHeader,
+	key: ^[KEY_BACKUP_KEY_SIZE]u8,
+) -> KeyBackupError {
+	if !keyBackupParametersAreValid(header.parameters) {
+		return .BadParameters
+	}
+	parameters := argon2id.Parameters {
+		memory_size = header.parameters.memoryKiB,
+		passes      = header.parameters.passes,
+		parallelism = header.parameters.parallelism,
+	}
+	salt := header.salt
+	if argon2id.derive(&parameters, transmute([]u8)passphrase, salt[:], key[:]) != nil {
+		return .OutOfMemory
+	}
+	return .None
+}
+
+// The backup file for contents, sealed under passphrase with header's parameters, salt and
+// nonce. Use a fresh random salt and nonce for every file (keyBackupNewHeader). The caller
+// frees file.
+keyBackupSeal :: proc(
+	contents: ^KeyBackupContents,
+	passphrase: string,
+	header: KeyBackupHeader,
+) -> (
+	file: []u8,
+	err: KeyBackupError,
+) {
+	keyBackupCheckPassphrase(passphrase) or_return
+	// The plaintext grows as it is written, so every copy it outgrows is wiped too.
+	wiping := common.WipingAllocator {
+		backing = context.allocator,
+	}
+	plaintext := make([dynamic]u8, 0, 4096, common.WipingAllocator_allocator(&wiping))
+	defer delete(plaintext)
+	keyBackupEncodeContents(&plaintext, contents) or_return
+	size := KEY_BACKUP_HEADER_SIZE + len(plaintext) + KEY_BACKUP_TAG_SIZE
+	if size > KEY_BACKUP_FILE_MAX_BYTES {
+		return nil, .TooLarge
+	}
+	key: [KEY_BACKUP_KEY_SIZE]u8
+	defer crypto.zero_explicit(&key, size_of(key))
+	keyBackupDeriveKey(passphrase, header, &key) or_return
+
+	file = make([]u8, size)
+	headerBytes := keyBackupWriteHeader(header)
+	copy(file, headerBytes[:])
+	nonce := header.nonce
+	ctx: chacha20poly1305.Context
+	chacha20poly1305.init_xchacha(&ctx, key[:])
+	defer chacha20poly1305.reset(&ctx)
+	chacha20poly1305.seal(
+		&ctx,
+		file[KEY_BACKUP_HEADER_SIZE:size - KEY_BACKUP_TAG_SIZE],
+		file[size - KEY_BACKUP_TAG_SIZE:],
+		nonce[:],
+		headerBytes[:],
+		plaintext[:],
+	)
+	return file, .None
+}
+
+// A header for a new file: a random salt and nonce, and parameters.
+keyBackupNewHeader :: proc(
+	parameters: KeyBackupParameters,
+) -> (
+	header: KeyBackupHeader,
+	err: KeyBackupError,
+) {
+	header.parameters = parameters
+	if !common.generateRandomBytes(header.salt[:]) || !common.generateRandomBytes(header.nonce[:]) {
+		return {}, .NoRandomness
+	}
+	return header, .None
+}
+
+// Opens a backup file. A wrong passphrase and a damaged file give the same error, because the
+// AEAD cannot tell them apart. contents must be empty; the caller frees what it gets with
+// KeyBackupContents_deinit, and on an error contents is empty again. It is filled in place so
+// that no copy of the keys stays on the stack.
+keyBackupOpen :: proc(
+	file: []u8,
+	passphrase: string,
+	contents: ^KeyBackupContents,
+) -> KeyBackupError {
+	header := keyBackupReadHeader(file) or_return
+	// No minimum here: a backup is opened with whatever passphrase it was made with.
+	if len(passphrase) > KEY_BACKUP_PASSPHRASE_MAX_BYTES {
+		return .WrongPassphrase
+	}
+	key: [KEY_BACKUP_KEY_SIZE]u8
+	defer crypto.zero_explicit(&key, size_of(key))
+	keyBackupDeriveKey(passphrase, header, &key) or_return
+
+	sealed := file[KEY_BACKUP_HEADER_SIZE:len(file) - KEY_BACKUP_TAG_SIZE]
+	plaintext := make([]u8, len(sealed))
+	defer common.wipeAndDeleteBytes(&plaintext)
+	ctx: chacha20poly1305.Context
+	chacha20poly1305.init_xchacha(&ctx, key[:])
+	defer chacha20poly1305.reset(&ctx)
+	if !chacha20poly1305.open(
+		&ctx,
+		plaintext,
+		header.nonce[:],
+		file[:KEY_BACKUP_HEADER_SIZE],
+		sealed,
+		file[len(file) - KEY_BACKUP_TAG_SIZE:],
+	) {
+		return .WrongPassphrase
+	}
+	return keyBackupDecodeContents(plaintext, contents)
+}
+
+// ── Plaintext ────────────────────────────────────────────────────
+
+@(private = "file")
+putU32 :: proc(data: ^[dynamic]u8, value: u32) {
+	bytes: [4]u8
+	endian.unchecked_put_u32le(bytes[:], value)
+	append(data, ..bytes[:])
+}
+
+@(private = "file")
+putU64 :: proc(data: ^[dynamic]u8, value: u64) {
+	bytes: [8]u8
+	endian.unchecked_put_u64le(bytes[:], value)
+	append(data, ..bytes[:])
+}
+
+@(private = "file")
+putString16 :: proc(data: ^[dynamic]u8, value: string) -> KeyBackupError {
+	if len(value) > KEY_BACKUP_STRING_MAX_BYTES || !utf8.valid_string(value) {
+		return .BadContents
+	}
+	bytes: [2]u8
+	endian.unchecked_put_u16le(bytes[:], u16(len(value)))
+	append(data, ..bytes[:])
+	append(data, value)
+	return .None
+}
+
+// Appends contents' plaintext to data, whose allocator should wipe what it frees. A key store
+// is written without its room chains, whatever contents holds.
+keyBackupEncodeContents :: proc(
+	data: ^[dynamic]u8,
+	contents: ^KeyBackupContents,
+) -> KeyBackupError {
+	if len(contents.servers) > KEY_BACKUP_SERVERS_MAX ||
+	   len(contents.stores) > KEY_BACKUP_STORES_MAX {
+		return .TooLarge
+	}
+	append(data, ..contents.identityPrivateKey[:])
+	append(data, ..contents.encryptionPrivateKey[:])
+	append(data, ..contents.kemSeed[:])
+	putU64(data, contents.encryptionKeyCreatedAt)
+	putU64(data, u64(contents.createdAt))
+	putString16(data, contents.displayName) or_return
+	putU32(data, u32(len(contents.servers)))
+	for &server in contents.servers {
+		putString16(data, server.name) or_return
+		putString16(data, server.shortName) or_return
+		putString16(data, server.host) or_return
+		putU32(data, transmute(u32)server.port)
+		putString16(data, server.displayName) or_return
+		append(data, 1 if server.pinned else 0)
+		if server.pinned {
+			append(data, ..server.pinnedKey[:])
+		}
+	}
+	putU32(data, u32(len(contents.stores)))
+	for store in contents.stores {
+		withoutChains := store
+		withoutChains.roomChains = nil
+		storeBytes, encoded := keyStoreEncode(withoutChains)
+		if !encoded {
+			return .OutOfMemory
+		}
+		defer common.wipeAndDeleteBytes(&storeBytes)
+		append(data, ..withoutChains.serverPublicKey[:])
+		putU32(data, u32(len(storeBytes)))
+		append(data, ..storeBytes)
+	}
+	return .None
+}
+
+// Reads the plaintext front to back; ok turns false at the first field that does not fit, and
+// every later read then returns nothing.
+@(private = "file")
+KeyBackupReader :: struct {
+	data: []u8,
+	ok:   bool,
+}
+
+@(private = "file")
+readBytes :: proc(reader: ^KeyBackupReader, count: int) -> []u8 {
+	if !reader.ok || count < 0 || count > len(reader.data) {
+		reader.ok = false
+		return nil
+	}
+	taken := reader.data[:count]
+	reader.data = reader.data[count:]
+	return taken
+}
+
+@(private = "file")
+readU32 :: proc(reader: ^KeyBackupReader) -> u32 {
+	bytes := readBytes(reader, 4)
+	return endian.unchecked_get_u32le(bytes) if reader.ok else 0
+}
+
+@(private = "file")
+readU64 :: proc(reader: ^KeyBackupReader) -> u64 {
+	bytes := readBytes(reader, 8)
+	return endian.unchecked_get_u64le(bytes) if reader.ok else 0
+}
+
+// An owned copy, "" when it does not fit, is too long, or is not UTF-8.
+@(private = "file")
+readString16 :: proc(reader: ^KeyBackupReader) -> string {
+	lengthBytes := readBytes(reader, 2)
+	if !reader.ok {
+		return ""
+	}
+	length := int(endian.unchecked_get_u16le(lengthBytes))
+	if length > KEY_BACKUP_STRING_MAX_BYTES {
+		reader.ok = false
+		return ""
+	}
+	value := string(readBytes(reader, length))
+	if !reader.ok || !utf8.valid_string(value) {
+		reader.ok = false
+		return ""
+	}
+	return strings.clone(value)
+}
+
+// Parses an opened plaintext. Everything in it is checked again: the AEAD only says that
+// somebody who knew the passphrase wrote it. Fills contents, or leaves it empty on an error.
+keyBackupDecodeContents :: proc(
+	plaintext: []u8,
+	contents: ^KeyBackupContents,
+) -> KeyBackupError {
+	err := keyBackupReadContents(plaintext, contents)
+	if err != .None {
+		KeyBackupContents_deinit(contents)
+	}
+	return err
+}
+
+@(private = "file")
+keyBackupReadContents :: proc(plaintext: []u8, contents: ^KeyBackupContents) -> KeyBackupError {
+	reader := KeyBackupReader {
+		data = plaintext,
+		ok   = true,
+	}
+	copy(contents.identityPrivateKey[:], readBytes(&reader, size_of(contents.identityPrivateKey)))
+	copy(
+		contents.encryptionPrivateKey[:],
+		readBytes(&reader, size_of(contents.encryptionPrivateKey)),
+	)
+	copy(contents.kemSeed[:], readBytes(&reader, size_of(contents.kemSeed)))
+	contents.encryptionKeyCreatedAt = readU64(&reader)
+	contents.createdAt = i64(readU64(&reader))
+	contents.displayName = readString16(&reader)
+
+	serverCount := readU32(&reader)
+	if !reader.ok || serverCount > KEY_BACKUP_SERVERS_MAX {
+		return .BadContents
+	}
+	for _ in 0 ..< serverCount {
+		// Appended before it is checked, so keyBackupDecodeContents frees what was read of it.
+		append(&contents.servers, KeyBackupServer{})
+		server := &contents.servers[len(contents.servers) - 1]
+		server.name = readString16(&reader)
+		server.shortName = readString16(&reader)
+		server.host = readString16(&reader)
+		server.port = transmute(i32)readU32(&reader)
+		server.displayName = readString16(&reader)
+		pinned := readBytes(&reader, 1)
+		if !reader.ok || pinned[0] > 1 {
+			return .BadContents
+		}
+		server.pinned = pinned[0] == 1
+		if server.pinned {
+			copy(server.pinnedKey[:], readBytes(&reader, size_of(server.pinnedKey)))
+		}
+	}
+
+	storeCount := readU32(&reader)
+	if !reader.ok || storeCount > KEY_BACKUP_STORES_MAX {
+		return .BadContents
+	}
+	for _ in 0 ..< storeCount {
+		serverKey: common.IdentityPublicKeyBytes
+		copy(serverKey[:], readBytes(&reader, size_of(serverKey)))
+		length := readU32(&reader)
+		if length > KEY_BACKUP_FILE_MAX_BYTES {
+			return .BadContents
+		}
+		storeBytes := readBytes(&reader, int(length))
+		if !reader.ok {
+			return .BadContents
+		}
+		for existing in contents.stores {
+			if existing.serverPublicKey == serverKey {
+				return .BadContents
+			}
+		}
+		store := keyStoreParse(storeBytes, serverKey)
+		KeyStore_dropRoomChains(&store)
+		append(&contents.stores, store)
+		if !store.writable {
+			return .NewerKeyStore if store.newerFormat else .BadContents
+		}
+	}
+	if !reader.ok || len(reader.data) > 0 {
+		return .BadContents
+	}
+	if !keyBackupKeysAreValid(contents) {
+		return .BadContents
+	}
+	return .None
+}
+
+// Whether the keys can be used: a public key derives from each. All-zero keys are what an
+// encoder bug would write, so they are refused too.
+@(private = "file")
+keyBackupKeysAreValid :: proc(contents: ^KeyBackupContents) -> bool {
+	if mem.check_zero(contents.identityPrivateKey[:]) ||
+	   mem.check_zero(contents.encryptionPrivateKey[:]) ||
+	   mem.check_zero(contents.kemSeed[:]) {
+		return false
+	}
+	_, identityOK := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
+	return identityOK
+}
