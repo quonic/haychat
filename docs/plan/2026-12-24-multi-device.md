@@ -686,9 +686,9 @@ them. What a reader makes of one that it is shown:
   sent before the removal, and a server can lie about it. So the message is shown, with the mark or
   the quiet line below.
 
-If the message arrives only after this client knew of the removal, the row itself is marked, not
-just its details: "⚠ From a device that Alice removed on 3 March. It arrived afterwards." A message
-that the client had already shown before stays as it was.
+The mark is on the row itself, not just in its details: "⚠ From a device that Alice removed on
+3 March. It arrived afterwards." It is for a message that arrives only after this client knew of the
+removal. One that the client had already shown before stays as it was. How it tells the two apart:
 
 - **What the message cache keeps** (encrypted rooms and encrypted direct messages): the cache
   remembers what was shown before. Everything else by a removed device has the mark, whatever date
