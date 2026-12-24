@@ -587,6 +587,9 @@ MessageReportRow :: struct {
 	filesChanged: bool,
 	// It was Pending when its page arrived and is not any more (the harness prints that).
 	settledLate:  bool,
+	// The message was deleted since the server sent this, and what became of its files is not
+	// known before the list is there again (State_messageReportsMessageDeleted).
+	deletedSince: bool,
 }
 
 @(private = "file")
@@ -1232,8 +1235,16 @@ State_messageReportChanged :: proc(
 		MessageReportRow_deinit(&moved)
 		return
 	}
+	// #316: with the last report about a deleted message its files go. Whether another one is open
+	// only the server knows.
+	askAgain := moved.entry.messageDeleted && MessageReportRow_hasFiles(&moved)
+	moved.deletedSince ||= askAgain
 	common.reserveWiping(&closed.rows, len(closed.rows) + 1)
 	inject_at(&closed.rows, position, moved)
+	if askAgain {
+		reports.fetches[.Closed].wanted = true
+		State_messageReportsSendWanted(state, serverID)
+	}
 }
 
 // ── Handling: actions ────────────────────────────────────────────
@@ -1305,7 +1316,9 @@ State_messageReportFile :: proc(state: ^State, serverID, reportID, index: int) -
 	return &row.files[index]
 }
 
-// A file is gone from the server: reports that list it say so.
+// A file is gone from the server: reports that list it say so. One that was deleted with its
+// message may be there still for whoever handles a report about it (#316):
+// State_messageReportsMessageDeleted, which hears of the same delete, finds out.
 State_messageReportsFileRemoved :: proc(
 	state: ^State,
 	serverID: int,
@@ -1313,7 +1326,7 @@ State_messageReportsFileRemoved :: proc(
 	kind: common.AttachmentRemovalKind,
 ) {
 	reports := State_messageReports(state, serverID)
-	if reports == nil {
+	if reports == nil || kind == .MessageDeleted {
 		return
 	}
 	for &list in reports.lists {
@@ -1334,26 +1347,44 @@ State_messageReportsFileRemoved :: proc(
 	}
 }
 
-// A room message was deleted in front of this client: its reports say so, and keep their copy.
-State_messageReportsMessageDeleted :: proc(state: ^State, serverID, roomID, messageID: int) {
+// A message was deleted in front of this client: its reports say so, and keep their copy. Its
+// files stay when its sender deleted it and a report about it is open (#316), and go when somebody
+// who moderates did. Only the server knows which, so the lists that name them are asked for again.
+State_messageReportsMessageDeleted :: proc(
+	state: ^State,
+	serverID: int,
+	kind: common.MessageEditsKind,
+	messageID: int,
+) {
 	reports := State_messageReports(state, serverID)
 	if reports == nil {
 		return
 	}
-	for &list in reports.lists {
+	askAgain := false
+	for &list, listIndex in reports.lists {
 		for &row in list.rows {
-			if row.entry.kind != .Room ||
-			   row.entry.roomId != roomID ||
-			   row.entry.messageId != messageID {
+			if row.entry.kind != kind || row.entry.messageId != messageID {
 				continue
 			}
 			row.entry.messageDeleted = true
-			for &file in row.files {
-				if !file.removed {
-					file.removed = true
-					file.removalKind = .MessageDeleted
-				}
+			if MessageReportRow_hasFiles(&row) {
+				row.deletedSince = true
+				reports.fetches[messageReportFetchKind(listIndex == 1)].wanted = true
+				askAgain = true
 			}
 		}
 	}
+	if askAgain {
+		State_messageReportsSendWanted(state, serverID)
+	}
+}
+
+// Whether a report lists a file that is on the server still, as far as this client knows.
+MessageReportRow_hasFiles :: proc(row: ^MessageReportRow) -> bool {
+	for file in row.files {
+		if !file.removed {
+			return true
+		}
+	}
+	return false
 }

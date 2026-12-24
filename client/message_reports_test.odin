@@ -325,12 +325,17 @@ messageReportTestEdit :: proc(state: ^State, messageID, editID: int, content: st
 }
 
 @(private = "file")
-messageReportTestDelete :: proc(state: ^State, messageID: int) {
+messageReportTestDelete :: proc(
+	state: ^State,
+	messageID: int,
+	kind := common.MessageEditsKind.Room,
+) {
 	event := ClientTransportRuntimeEvent {
 		kind = .MessageDeleted,
 		serverID = MESSAGE_REPORT_TEST_SERVER,
-		editKind = .Room,
-		roomID = common.GENERAL_ROOM_ID,
+		editKind = kind,
+		roomID = kind == .Room ? common.GENERAL_ROOM_ID : 0,
+		peerUserID = kind == .Direct ? MESSAGE_REPORT_TEST_OTHER : 0,
 		senderID = MESSAGE_REPORT_TEST_PEER,
 		messageID = messageID,
 		messageDeletion = {deletedAt = strings.clone("d")},
@@ -672,6 +677,70 @@ messageReportTestSimple :: proc(reportID: int) -> common.MessageReportEntry {
 		MESSAGE_REPORT_TEST_PEER,
 		MESSAGE_REPORT_TEST_OTHER,
 	)
+}
+
+// The same with a file, signed with it: a room message, or a direct one to the other account. gone:
+// what became of the message and its file, as the server says it.
+@(private = "file")
+messageReportTestWithFile :: proc(
+	state: ^State,
+	reportID: int,
+	kind := common.MessageEditsKind.Room,
+	messageDeleted := false,
+	fileRemoved := false,
+) -> common.MessageReportEntry {
+	serverKey, privateKey := testMessageSigner(
+		state,
+		MESSAGE_REPORT_TEST_SERVER,
+		MESSAGE_REPORT_TEST_PEER,
+	)
+	entry := messageReportTestSimple(reportID)
+	file := common.AttachmentRef {
+		size      = 5,
+		name      = strings.clone("notes.txt"),
+		mediaType = strings.clone("text/plain"),
+	}
+	file.blobId[0] = u8(reportID)
+	file.sha256[0] = 9
+	append(&entry.attachments, file)
+	signed: bool
+	if kind == .Room {
+		entry.signature, signed = common.signPlaintextRoomMessage(
+			common.PlaintextRoomMessageFields {
+				serverIdentityPublicKey = serverKey,
+				roomID = common.GENERAL_ROOM_ID,
+				senderUserID = MESSAGE_REPORT_TEST_PEER,
+				clientMessageID = entry.clientMessageId,
+			},
+			entry.content,
+			privateKey,
+			entry.attachments[:],
+		)
+	} else {
+		entry.kind = .Direct
+		entry.recipientId = MESSAGE_REPORT_TEST_OTHER
+		entry.roomId = 0
+		delete(entry.roomName)
+		entry.roomName = ""
+		entry.signature, signed = common.signPlaintextDirectMessage(
+			common.PlaintextDirectMessageFields {
+				serverIdentityPublicKey = serverKey,
+				senderUserID = MESSAGE_REPORT_TEST_PEER,
+				recipientUserID = MESSAGE_REPORT_TEST_OTHER,
+				clientMessageID = entry.clientMessageId,
+			},
+			entry.content,
+			privateKey,
+			entry.attachments[:],
+		)
+	}
+	assert(signed, "expected the test message to sign")
+	entry.messageDeleted = messageDeleted
+	if fileRemoved {
+		entry.attachments[0].removed = true
+		entry.attachments[0].removalKind = .MessageDeleted
+	}
+	return entry
 }
 
 // The pages join into one list without gaps, the count follows every answer and change, and a
@@ -1814,7 +1883,7 @@ testMessageReportsPageControls :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	messageReportTestHoldChanges(t)
 	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
-	server, room := MESSAGE_REPORT_TEST_SERVER, common.GENERAL_ROOM_ID
+	server := MESSAGE_REPORT_TEST_SERVER
 	for isAdmin in ([]bool{true, false}) {
 		state := messageReportTestState(
 			isAdmin,
@@ -1822,30 +1891,7 @@ testMessageReportsPageControls :: proc(t: ^testing.T) {
 		)
 		defer State_deinit(&state)
 		clear(&messageReportTestDeletes)
-		// A plaintext message with a file, signed with it.
-		serverKey, privateKey := testMessageSigner(&state, server, MESSAGE_REPORT_TEST_PEER)
-		entry := messageReportTestSimple(7)
-		file := common.AttachmentRef {
-			size      = 5,
-			name      = strings.clone("notes.txt"),
-			mediaType = strings.clone("text/plain"),
-		}
-		file.blobId[0] = 9
-		file.sha256[0] = 9
-		append(&entry.attachments, file)
-		signature, ok := common.signPlaintextRoomMessage(
-			common.PlaintextRoomMessageFields {
-				serverIdentityPublicKey = serverKey,
-				roomID = room,
-				senderUserID = MESSAGE_REPORT_TEST_PEER,
-				clientMessageID = entry.clientMessageId,
-			},
-			entry.content,
-			privateKey,
-			entry.attachments[:],
-		)
-		assert(ok, "expected the test message to sign")
-		entry.signature = signature
+		entry := messageReportTestWithFile(&state, 7)
 		messageReportTestPage(&state, server, entry, openCount = 1)
 		view := buildMessageReportsView(&state, server)
 		row := view.rows[0]
@@ -1940,19 +1986,170 @@ testMessageReportsPageControls :: proc(t: ^testing.T) {
 			"the refused delete",
 		)
 
-		// The message is deleted: the report keeps its words and its files are gone.
+		// The message is deleted: the report keeps its words, and its files are gone once the
+		// server says so (testMessageReportsKeepWhatTheSenderDeleted has the rest).
 		messageReportTestDelete(&state, 1007)
+		entry = messageReportTestWithFile(
+			&state,
+			7,
+			messageDeleted = true,
+			fileRemoved = true,
+		)
+		messageReportTestPage(&state, server, entry, openCount = 1)
 		row = buildMessageReportsView(&state, server).rows[0]
 		assert(
 			row.showText &&
 			row.text == "text" &&
 			strings.contains(row.version, "deleted since") &&
 			len(row.deleteMessage.label) == 0 &&
+			len(row.keptNote) == 0 &&
 			!row.files[0].canSave &&
-			row.files[0].state == .Removed,
+			row.files[0].state == .Removed &&
+			row.files[0].status == common.ATTACHMENT_REMOVED_MISSING_MESSAGE,
 			fmt.tprintf("expected the report to outlive its message, got %v", row),
 		)
 	}
+}
+
+// The files of a message its sender deleted stay for whoever handles a report about it (#316), and
+// go with the last report. Which of the two it is the server says, so the client asks again.
+@(test)
+testMessageReportsKeepWhatTheSenderDeleted :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	only :: proc(state: ^State, closed := false) -> MessageReportRowView {
+		State_messageReports(state, MESSAGE_REPORT_TEST_SERVER).page.showClosed = closed
+		rows := buildMessageReportsView(state, MESSAGE_REPORT_TEST_SERVER).rows
+		assert(len(rows) == 1 && len(rows[0].files) == 1, fmt.tprintf("expected one: %v", rows))
+		return rows[0]
+	}
+	dialogText :: proc(state: ^State) -> string {
+		ref := AttachmentFileRef {
+			serverID = MESSAGE_REPORT_TEST_SERVER,
+			reportID = 7,
+		}
+		assert(State_openAttachmentRemoveDialog(state, ref), "expected the confirmation open")
+		defer State_closeAttachmentRemoveDialog(state)
+		return buildAttachmentRemoveDialogView(state).text
+	}
+	for kind in ([]common.MessageEditsKind{.Room, .Direct}) {
+		state := messageReportTestState(true)
+		defer State_deinit(&state)
+		messageReportTestPage(
+			&state,
+			server,
+			messageReportTestWithFile(&state, 7, kind),
+			openCount = 1,
+		)
+		messageReportTestLater(&state)
+		row := only(&state)
+		assert(
+			row.files[0].canSave && len(row.keptNote) == 0,
+			fmt.tprintf("expected a file and nothing said about it, got %v", row),
+		)
+		assert(
+			strings.contains(dialogText(&state), "The message stays"),
+			"expected the message to stay without its file",
+		)
+
+		// A delete of another message, also of one that has the same number in the other table,
+		// then this one's, with the notice about its file.
+		sent := len(messageReportTestSends)
+		messageReportTestDelete(&state, 1008, kind)
+		messageReportTestDelete(&state, 1007, kind == .Room ? .Direct : .Room)
+		assert(len(messageReportTestSends) == sent, "expected nothing asked for another message")
+		messageReportTestDelete(&state, 1007, kind)
+		removed := ClientTransportRuntimeEvent {
+			kind = .AttachmentRemoved,
+			serverID = server,
+			attachmentRemoved = {
+				blobId = {0 = 7},
+				roomId = kind == .Room ? common.GENERAL_ROOM_ID : 0,
+				senderId = MESSAGE_REPORT_TEST_PEER,
+				recipientId = kind == .Room ? 0 : MESSAGE_REPORT_TEST_OTHER,
+				kind = .MessageDeleted,
+			},
+		}
+		State_applyRuntimeEvent(&state, &removed)
+		row = only(&state)
+		assert(
+			len(messageReportTestSends) == sent + 1 &&
+			messageReportTestLast(.ClientListMessageReports).list == {} &&
+			strings.contains(row.version, "deleted since") &&
+			row.files[0].canSave &&
+			len(row.keptNote) == 0,
+			fmt.tprintf("expected the list asked for and nothing promised, got %v", row),
+		)
+		kept := messageReportTestWithFile(&state, 7, kind, messageDeleted = true)
+		messageReportTestPage(&state, server, kept, openCount = 1)
+		row = only(&state)
+		assert(
+			row.files[0].canSave &&
+			row.keptNote == MESSAGE_REPORT_FILES_KEPT_NOTE &&
+			len(row.deleteMessage.label) == 0,
+			fmt.tprintf("expected the file there and why, got %v", row),
+		)
+		assert(
+			strings.contains(dialogText(&state), ATTACHMENT_REMOVE_KEPT_FILE_TEXT) &&
+			!strings.contains(dialogText(&state), "The message stays"),
+			fmt.tprintf("expected the text for a kept file, got %q", dialogText(&state)),
+		)
+
+		// The report is closed: the file goes, unless another report is open.
+		messageReportTestPage(&state, server, closed = true)
+		messageReportTestLater(&state)
+		sent = len(messageReportTestSends)
+		messageReportTestChanged(&state, 7, true, MESSAGE_REPORT_TEST_SELF)
+		row = only(&state, closed = true)
+		assert(
+			len(messageReportTestSends) == sent + 1 &&
+			messageReportTestLast(.ClientListMessageReports).list == {closed = true} &&
+			len(row.keptNote) == 0,
+			fmt.tprintf("expected the closed list asked for, got %v", row),
+		)
+		gone := messageReportTestWithFile(
+			&state,
+			7,
+			kind,
+			messageDeleted = true,
+			fileRemoved = true,
+		)
+		gone.closedAt = strings.clone("2026-12-24 12:00:00+00")
+		messageReportTestPage(&state, server, gone, closed = true)
+		row = only(&state, closed = true)
+		assert(
+			!row.files[0].canSave &&
+			row.files[0].status == common.ATTACHMENT_REMOVED_MISSING_MESSAGE &&
+			len(row.keptNote) == 0,
+			fmt.tprintf("expected the file gone with the report, got %v", row),
+		)
+	}
+
+	// A closed report says nothing new about a message that is still there.
+	state := messageReportTestState(true)
+	defer State_deinit(&state)
+	messageReportTestPage(&state, server, messageReportTestWithFile(&state, 7), openCount = 1)
+	messageReportTestPage(&state, server, closed = true)
+	messageReportTestLater(&state)
+	sent := len(messageReportTestSends)
+	messageReportTestChanged(&state, 7, true, MESSAGE_REPORT_TEST_SELF)
+	assert(len(messageReportTestSends) == sent, "expected nothing asked for a message still there")
+	// An admin's removal is no guess: the file is gone at once, with its reason.
+	result := ClientTransportRuntimeEvent {
+		kind        = .AdminActionResult,
+		serverID    = server,
+		adminAction = .RemoveAttachment,
+		blobID      = {0 = 7},
+		message     = strings.clone("Removed"),
+	}
+	State_applyRuntimeEvent(&state, &result)
+	ClientTransportRuntimeEvent_deinit(&result)
+	row := only(&state, closed = true)
+	assert(
+		!row.files[0].canSave && row.files[0].status == common.ATTACHMENT_REMOVED_MESSAGE,
+		fmt.tprintf("expected the removed file named, got %v", row),
+	)
 }
 
 // The harness prints what this client found out: a report's text only once it is verified.
