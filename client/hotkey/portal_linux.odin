@@ -37,6 +37,10 @@ PORTAL_SHORTCUT_ID :: "push-to-talk"
 PORTAL_SHORTCUT_DESCRIPTION :: "HayChat push-to-talk"
 // How long the desktop may take before the status says that it does not answer.
 PORTAL_PATIENCE :: 10 * time.Second
+// How long the portal may take to answer who we are, which nothing depends on. Short, because
+// PORTAL_PATIENCE begins again with the call after it.
+@(private)
+PORTAL_REGISTER_LIMIT :: 1 * time.Second
 // How long one pass of the signal loop waits for the bus before it checks the owner's flags.
 @(private)
 PORTAL_PUMP_WAIT :: 100 * time.Millisecond
@@ -165,7 +169,7 @@ portalConnect :: proc(client: ^PortalClient, monitor: ^Monitor, message: []u8) -
 		DBusWriter_open(&writer, .Array, "{sv}")
 		DBusWriter_close(&writer)
 		if writer.ok {
-			reply := portalCall(client, register, nil, PORTAL_PATIENCE)
+			reply := portalCall(client, register, nil, PORTAL_REGISTER_LIMIT)
 			if reply != nil {
 				dbus.message_unref(reply)
 			}
