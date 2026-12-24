@@ -140,6 +140,18 @@ HeadlessVideoLoadJSON :: struct {
 	load:     common.VideoLoad,
 }
 
+// video_drops (protocol 44, #232): what the server's relay dropped of this client's stream since
+// the run began, and of its video datagrams before their stream was known, by reason.
+HeadlessVideoDropsJSON :: struct {
+	event:           string,
+	serverID:        int,
+	roomID:          int,
+	kind:            string,
+	streamSessionID: string,
+	streamDrops:     map[string]int,
+	sessionDrops:    map[string]int,
+}
+
 // Renders the video runtime events; headlessRenderRuntimeEvent calls it for their kinds.
 headlessRenderVideoEvent :: proc(
 	event: ^ClientTransportRuntimeEvent,
@@ -233,6 +245,28 @@ headlessRenderVideoEvent :: proc(
 				event = HEADLESS_EVENT_NAMES[kind],
 				serverID = event.serverID,
 				load = event.videoLoad,
+			},
+			allocator,
+		)
+	case .VideoDropsReceived:
+		kind = .VideoDrops
+		byReason :: proc(counts: []common.VideoDropCount) -> map[string]int {
+			names := make(map[string]int, allocator = context.temp_allocator)
+			for entry in counts {
+				names[fmt.tprintf("%v", entry.reason)] = entry.count
+			}
+			return names
+		}
+		drops := event.videoDrops
+		line = headlessMarshal(
+			HeadlessVideoDropsJSON {
+				event = HEADLESS_EVENT_NAMES[kind],
+				serverID = event.serverID,
+				roomID = drops.roomId,
+				kind = HEADLESS_VIDEO_KIND_NAMES[drops.kind],
+				streamSessionID = headlessHex(drops.streamSessionId[:], context.temp_allocator),
+				streamDrops = byReason(drops.streamDrops[:]),
+				sessionDrops = byReason(drops.sessionDrops[:]),
 			},
 			allocator,
 		)
@@ -452,7 +486,8 @@ headlessCommandVideoSink :: proc(harness: ^HeadlessHarness, command: ^HeadlessPa
 }
 
 // video-forge camera|screen COUNT: the next COUNT frames of this client's stream go out with a
-// clear header field changed after sealing, so receivers in an encrypted room must refuse them.
+// clear header field changed after sealing, so receivers in an encrypted room must refuse them;
+// in a plaintext room they claim to be sealed, so the server's relay drops them (video_drops).
 headlessCommandVideoForge :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
 	kind, kindOK := headlessParseVideoKind(command.args[0])
 	count, countOK := headlessParseNumber(command.args[1], 1000)
@@ -505,6 +540,34 @@ headlessCommandVideoLoss :: proc(harness: ^HeadlessHarness, command: ^HeadlessPa
 			harness,
 			command.name,
 			"video-loss needs a client built with -define:HAYCHAT_TEST_FAULTS=true",
+		)
+	}
+}
+
+// video-delay MS: hands every received video datagram on MS later, as if the round trip were that
+// much longer (HAYCHAT_TEST_FAULTS builds).
+headlessCommandVideoDelay :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	delayMS, ok := strconv.parse_i64(command.args[0])
+	if !ok || delayMS < 0 || delayMS > VIDEO_FAULTS_DELAY_MAX_MS {
+		headlessVideoUsage(harness, command)
+		return
+	}
+	when HAYCHAT_TEST_FAULTS {
+		state := &harness.state
+		ClientNetworkWorker_lock(state.networkWorker)
+		for &transport in state.serverTransports {
+			if !transport.videoFaults.initialized {
+				videoFaultsInit(&transport.videoFaults)
+			}
+			transport.videoFaults.delayMS = delayMS
+		}
+		ClientNetworkWorker_unlock(state.networkWorker)
+		headlessWriteJSON(harness, HeadlessOKJSON{ok = true, cmd = command.name})
+	} else {
+		headlessWriteError(
+			harness,
+			command.name,
+			"video-delay needs a client built with -define:HAYCHAT_TEST_FAULTS=true",
 		)
 	}
 }
@@ -671,7 +734,18 @@ HeadlessVideoLocalJSON :: struct {
 	fragmentsFailed:  u64,
 	paceWaits:        u64,
 	paceWaitTotalMS:  u64,
+	// What the server's relay dropped of this run, in all (dropped has the reasons).
+	relayDropped:        int,
+	relaySessionDropped: int,
 	error:            string,
+}
+
+// What the server's relay dropped of a local stream, by reason: the stream's own fragments, or
+// (session true) datagrams of the whole session dropped before their stream was known.
+HeadlessVideoRelayDropsJSON :: struct {
+	kind:    string,
+	session: bool,
+	reasons: map[string]int,
 }
 
 HeadlessVideoRemoteJSON :: struct {
@@ -690,6 +764,13 @@ HeadlessVideoRemoteJSON :: struct {
 	framesComplete:     u64,
 	framesIncomplete:   u64,
 	framesLost:         u64,
+	fragmentsLost:      u64,
+	fragmentsAsked:     u64,
+	fragmentsRepaired:  u64,
+	repairsUnused:      u64,
+	framesRepaired:     u64,
+	nacksSent:          u64,
+	repairRTTMS:        int,
 	keyframes:          u64,
 	framesDecoded:      u64,
 	framesSkipped:      u64,
@@ -727,6 +808,7 @@ HeadlessVideoNetworkJSON :: struct {
 	dropped:            map[string]u64,
 	datagramsSent:      u64,
 	sendFailed:         u64,
+	nacksSent:          u64,
 	inboundOverflow:    u64,
 	unknownStream:      u64,
 	reportsSent:        u64,
@@ -741,7 +823,39 @@ HeadlessVideoStatsJSON :: struct {
 	local:     []HeadlessVideoLocalJSON,
 	remote:    []HeadlessVideoRemoteJSON,
 	network:   HeadlessVideoNetworkJSON,
+	// Only when the server dropped something (#232).
+	relayDrops: []HeadlessVideoRelayDropsJSON,
 	error:     string,
+}
+
+// Appends counts to list when there are any; returns their sum.
+@(private = "file")
+headlessVideoRelayDrops :: proc(
+	list: ^[dynamic]HeadlessVideoRelayDropsJSON,
+	kind: common.VideoStreamKind,
+	counts: [common.VideoDropReason]int,
+	session: bool,
+) -> (
+	total: int,
+) {
+	reasons := make(map[string]int, allocator = context.temp_allocator)
+	for count, reason in counts {
+		if count > 0 {
+			total += count
+			reasons[fmt.tprintf("%v", reason)] = count
+		}
+	}
+	if total > 0 {
+		append(
+			list,
+			HeadlessVideoRelayDropsJSON {
+				kind = HEADLESS_VIDEO_KIND_NAMES[kind],
+				session = session,
+				reasons = reasons,
+			},
+		)
+	}
+	return
 }
 
 headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
@@ -753,6 +867,7 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 		error = state.video.lastError,
 	}
 	locals := make([dynamic]HeadlessVideoLocalJSON, 0, 2, context.temp_allocator)
+	relayDrops := make([dynamic]HeadlessVideoRelayDropsJSON, 0, 4, context.temp_allocator)
 	for kind in common.VideoStreamKind {
 		local := &state.video.local[kind]
 		entry := HeadlessVideoLocalJSON {
@@ -795,11 +910,24 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 			entry.fragmentsFailed = network.fragmentsFailed
 			entry.paceWaits = network.paceWaits
 			entry.paceWaitTotalMS = network.paceWaitTotalUS / 1000
+			entry.relayDropped = headlessVideoRelayDrops(
+				&relayDrops,
+				kind,
+				local.streamDrops,
+				false,
+			)
+			entry.relaySessionDropped = headlessVideoRelayDrops(
+				&relayDrops,
+				kind,
+				local.sessionDrops,
+				true,
+			)
 			entry.error = strings.clone(VideoStreamSender_lastError(sender), context.temp_allocator)
 		}
 		append(&locals, entry)
 	}
 	result.local = locals[:]
+	result.relayDrops = relayDrops[:]
 	remotes := make([dynamic]HeadlessVideoRemoteJSON, 0, 8, context.temp_allocator)
 	dropped := make(map[string]u64, allocator = context.temp_allocator)
 	if session != nil {
@@ -827,6 +955,13 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 				framesComplete     = stats.framesComplete,
 				framesIncomplete   = stats.framesIncomplete,
 				framesLost         = stats.framesLost,
+				fragmentsLost      = stats.fragmentsLost,
+				fragmentsAsked     = stats.fragmentsAsked,
+				fragmentsRepaired  = stats.fragmentsRepaired,
+				repairsUnused      = stats.repairsUnused,
+				framesRepaired     = stats.framesRepaired,
+				nacksSent          = stats.nacksSent,
+				repairRTTMS        = stats.repairRTTMS,
 				keyframes          = stats.keyframes,
 				framesDecoded      = stats.framesDecoded,
 				framesSkipped      = stats.framesSkipped,
@@ -871,6 +1006,7 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 		result.network.fragmentsDelivered = network.fragmentsDelivered
 		result.network.datagramsSent = network.datagramsSent
 		result.network.sendFailed = network.sendFailed
+		result.network.nacksSent = network.nacksSent
 		for count, reason in network.receiveDropped {
 			if count > 0 {
 				dropped[fmt.tprintf("%v", reason)] = count

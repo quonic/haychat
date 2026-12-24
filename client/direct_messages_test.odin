@@ -537,7 +537,7 @@ testSendDirectMessageWaitsForTheServerEcho :: proc(t: ^testing.T) {
 	conversation := testDirectCache(&state, server.id, 10)
 	testing.expect(
 		t,
-		len(conversation.queued) == 1 && conversation.queued[0] == "hello    there",
+		len(conversation.queued) == 1 && conversation.queued[0].content == "hello    there",
 		"expected the message queued with its tabs normalised",
 	)
 	testing.expect(

@@ -15,11 +15,11 @@ import "core:strings"
 //   messages). A key the server sent is never used directly.
 // - Sending: encrypt whenever State_e2eePeerKeyInfo.canEncrypt. While the peer's key is still
 //   being fetched (blockReason Pending) a message waits in DirectConversationCache.queued
-//   ("Setting up encryption…", design 7.2) and goes out when encryption becomes possible, or
-//   back into the draft when it does not. Otherwise sending is refused unless the user turned
-//   on the per-conversation "Send without encryption" switch (design 4.6), which sends a
-//   signed plaintext message. A sent message still appears only through the server's echo, and
-//   one the server refuses goes back into the draft (sent_messages.odin).
+//   ("Setting up encryption…", design 7.2), with its files, and goes out when encryption
+//   becomes possible, or back into the draft when it does not. Otherwise sending is refused
+//   unless the user turned on the per-conversation "Send without encryption" switch (design
+//   4.6), which sends a signed plaintext message. A sent message still appears only through the
+//   server's echo, and one the server refuses goes back into the draft (sent_messages.odin).
 // - No silent downgrade: a conversation is marked encrypted in the key store after the first
 //   encrypted message sent or opened (KeyStore_markConversationEncrypted); plaintext then goes
 //   out only through the switch, like in any other conversation that cannot be encrypted.
@@ -266,12 +266,16 @@ State_openDirectPreview :: proc(
 		signature       = entry.lastSignature,
 		attachments     = entry.lastAttachments,
 	}
+	opened: MessageFilesResult
+	defer MessageFiles_deinit(&opened.files)
 	content, security := openDirectMessageContent(
 		keys,
 		State_directIdentityFor(state, serverID, keys, message.senderId),
 		State_directIdentityFor(state, serverID, keys, message.recipientId),
 		message,
+		files = &opened,
 	)
+	DirectConversationEntry_setFiles(entry, opened.files[:], opened.changed)
 	wipeString(entry.lastContent)
 	delete(entry.lastContent)
 	entry.lastContent = content
@@ -452,6 +456,16 @@ directSendMode :: proc(info: E2EEPeerKeyInfo, fallbackOn: bool) -> DirectSendMod
 	return fallbackOn ? .Plaintext : .Blocked
 }
 
+// Whether a message to peerUserID can be sent or queued now, by whichever way is on.
+State_directCanSend :: proc(state: ^State, serverID, peerUserID: int) -> bool {
+	conversation := ServerDirectCache_conversationCache(
+		State_serverDirectCache(state, serverID),
+		peerUserID,
+	)
+	info := State_e2eePeerKeyInfo(state, serverID, peerUserID)
+	return directSendMode(info, conversation.fallbackOn) != .Blocked
+}
+
 // Sends the draft of the conversation with peerUserID on serverID: encrypted when possible,
 // queued while the peer's key is fetched, as a signed plaintext message only through the
 // switch. The draft is cleared (and wiped) once the message went out or was queued; nothing
@@ -459,8 +473,8 @@ directSendMode :: proc(info: E2EEPeerKeyInfo, fallbackOn: bool) -> DirectSendMod
 //
 // Protocol 27: attachments names finished uploads to this conversation (attachments.odin),
 // sealed when the message is and signed when it is the plaintext fallback; with them the text
-// may be empty. A message with files is not queued while the peer's key is fetched: it waits in
-// the draft ("Setting up encryption…") and is sent again by the user.
+// may be empty. A queued message keeps its files (#136); they were uploaded sealed, since the
+// conversation will be encrypted (State_attachmentShouldEncrypt).
 State_sendDirectMessageTo :: proc(
 	state: ^State,
 	serverID, peerUserID: int,
@@ -502,19 +516,31 @@ State_sendDirectMessageTo :: proc(
 	info := State_e2eePeerKeyInfo(state, serverID, peerUserID)
 	switch directSendMode(info, conversation.fallbackOn) {
 	case .Queue:
-		if len(attachments) > 0 {
-			State_setChatStatus(state, DIRECT_SETTING_UP_TEXT)
-			ids := [1]int{peerUserID}
-			State_e2eeRequestUserKeys(state, serverID, ids[:])
+		// Refused now if it could never be sent sealed, rather than once the key is there.
+		_, entries, attachError := State_attachmentsForMessage(
+			state,
+			serverID,
+			0,
+			peerUserID,
+			attachments,
+			sealed = true,
+		)
+		attachmentEntriesWipe(entries)
+		if len(attachError) > 0 {
+			State_setChatStatus(state, attachError)
 			return false
 		}
-		append(&conversation.queued, strings.clone(content))
+		queued := DirectQueuedMessage {
+			content = strings.clone(content),
+			files   = State_sentFiles(state, serverID, attachments),
+		}
+		append(&conversation.queued, queued)
 		wipeBytes(conversation.draft[:])
 		clear(&conversation.draft)
 		State_clearChatStatus(state)
 		ids := [1]int{peerUserID}
 		State_e2eeRequestUserKeys(state, serverID, ids[:])
-		State_directNote(state, .Queued, serverID, peerUserID, 0)
+		State_directNote(state, .Queued, serverID, peerUserID, 0, len(attachments))
 		return true
 	case .Blocked:
 		name := State_e2eeUserName(state, serverID, peerUserID)
@@ -690,14 +716,24 @@ State_directFlushQueued :: proc(state: ^State, serverID: int) {
 		case .Queue:
 			continue
 		case .Encrypt:
-			sentCount := 0
+			sentCount, sentFiles := 0, 0
 			for sentCount < len(conversation.queued) {
+				queued := conversation.queued[sentCount]
+				blobIds := make(
+					[]common.AttachmentBlobID,
+					len(queued.files),
+					context.temp_allocator,
+				)
+				for file, index in queued.files {
+					blobIds[index] = file.blobId
+				}
 				sent, sendError := State_directSend(
 					state,
 					serverID,
 					peerUserID,
-					conversation.queued[sentCount],
+					queued.content,
 					info,
+					blobIds,
 				)
 				conversation = &state.serverDirectCaches[cacheIndex].caches[conversationIndex]
 				if !sent {
@@ -705,37 +741,48 @@ State_directFlushQueued :: proc(state: ^State, serverID: int) {
 					break
 				}
 				sentCount += 1
+				sentFiles += len(blobIds)
 			}
 			for index in 0 ..< sentCount {
-				wipeString(conversation.queued[index])
-				delete(conversation.queued[index])
+				DirectQueuedMessage_deinit(&conversation.queued[index])
 			}
 			remove_range(&conversation.queued, 0, sentCount)
-			State_directNote(state, .QueueSent, serverID, peerUserID, sentCount)
-			if len(conversation.queued) > 0 {
-				State_directRestoreQueued(conversation)
-				State_directNote(state, .QueueRefused, serverID, peerUserID, 0)
-			}
+			State_directNote(state, .QueueSent, serverID, peerUserID, sentCount, sentFiles)
+			State_directRestoreQueued(state, serverID, conversation)
 		case .Blocked, .Plaintext:
-			State_directRestoreQueued(conversation)
+			State_directRestoreQueued(state, serverID, conversation)
 			name := State_e2eeUserName(state, serverID, peerUserID)
 			State_setChatStatus(state, e2eeKeyStateText(info, name))
-			State_directNote(state, .QueueRefused, serverID, peerUserID, 0)
 		}
 	}
 }
 
-// Puts queued messages back in front of the draft, one per line, so nothing typed is lost.
-State_directRestoreQueued :: proc(conversation: ^DirectConversationCache) {
+// Puts what is still queued back into the draft (State_returnToDraft): the texts in front of
+// what is typed, so nothing is lost, and the files among its chips.
+@(private = "file")
+State_directRestoreQueued :: proc(
+	state: ^State,
+	serverID: int,
+	conversation: ^DirectConversationCache,
+) {
 	if len(conversation.queued) == 0 {
 		return
 	}
-	draftReturnTexts(&conversation.draft, &conversation.draftReturned, conversation.queued[:])
-	for text in conversation.queued {
-		wipeString(text)
-		delete(text)
+	returned := make([]ReturnedMessage, len(conversation.queued), context.temp_allocator)
+	files := 0
+	for message, index in conversation.queued {
+		returned[index] = ReturnedMessage {
+			content = message.content,
+			files   = message.files[:],
+		}
+		files += len(message.files)
+	}
+	State_returnToDraft(state, serverID, 0, conversation.peerUserID, returned)
+	for &message in conversation.queued {
+		DirectQueuedMessage_deinit(&message)
 	}
 	clear(&conversation.queued)
+	State_directNote(state, .QueueRefused, serverID, conversation.peerUserID, 0, files)
 }
 
 // After a new session: queued messages wait for keys again (the fetch died with the session), and
@@ -880,14 +927,25 @@ DirectNote :: struct {
 	serverID:   int,
 	peerUserID: int,
 	messageID:  int,
+	files:      int, // Queued, QueueSent, QueueRefused: how many files the messages carry
 }
 
 State_directNote :: proc(
 	state: ^State,
 	kind: DirectNoteKind,
 	serverID, peerUserID, messageID: int,
+	files := 0,
 ) {
 	if state.recordDirectNotes {
-		append(&state.directNotes, DirectNote{kind, serverID, peerUserID, messageID})
+		append(
+			&state.directNotes,
+			DirectNote {
+				kind = kind,
+				serverID = serverID,
+				peerUserID = peerUserID,
+				messageID = messageID,
+				files = files,
+			},
+		)
 	}
 }

@@ -870,7 +870,7 @@ testVideoRouterReceiverReportsChooseLayers :: proc(t: ^testing.T) {
 	report :: proc(
 		h: ^RouterTestHarness,
 		clients: []RouterVoiceTestClient,
-		complete, lost: int,
+		received, lost: int,
 	) -> (
 		layer: int,
 		routes: int,
@@ -883,8 +883,9 @@ testVideoRouterReceiverReportsChooseLayers :: proc(t: ^testing.T) {
 			common.VideoReceiverReportEntry {
 				userId = 11,
 				kind = .Camera,
-				framesComplete = complete,
-				framesLost = lost,
+				framesComplete = 30,
+				fragmentsReceived = received,
+				fragmentsLost = lost,
 				bytes = 100_000,
 				intervalMs = 1000,
 			},
@@ -908,21 +909,31 @@ testVideoRouterReceiverReportsChooseLayers :: proc(t: ^testing.T) {
 		return layer, len(drain.videoRoutes)
 	}
 	b := &clients[1]
-	layer, routes := report(&h, two, 24, 6) // 20% lost
+	layer, routes := report(&h, two, 80, 20) // 20% lost
+	assert(routes == 0, "expected one report alone to change nothing")
+	layer, routes = report(&h, two, 80, 20)
 	assert(layer == 1 && routes == 1, fmt.tprintf("expected layer 1, got %d", layer))
-	layer, routes = report(&h, two, 24, 6)
+	layer, routes = report(&h, two, 80, 20)
+	assert(routes == 0, "expected the lower layer given a chance")
+	layer, routes = report(&h, two, 80, 20)
 	assert(layer == 0, fmt.tprintf("expected the base layer, got %d", layer))
-	layer, routes = report(&h, two, 24, 6)
-	assert(routes == 0, "expected no route when the layer is already the base")
-	for second in 1 ..= 5 {
-		layer, routes = report(&h, two, 30, 0)
-		if second < 5 {
+	for _ in 0 ..< 3 {
+		layer, routes = report(&h, two, 80, 20)
+		assert(routes == 0, "expected no route when the layer is already the base")
+	}
+	// Three reports without loss push the lossy ones out, the first of them still counted with
+	// two and the second with one (13% and 6%).
+	for second in 1 ..= 7 {
+		layer, routes = report(&h, two, 100, 0)
+		if second < 7 {
 			assert(routes == 0, fmt.tprintf("expected no change after %d good seconds", second))
 		}
 	}
-	assert(layer == 1 && routes == 1, fmt.tprintf("expected layer 1 after 5 s, got %d", layer))
-	layer, routes = report(&h, two, 29, 1) // 3.3%: neither up nor down, and the streak restarts
-	assert(routes == 0, "expected no change between 2% and 10%")
+	assert(layer == 1 && routes == 1, fmt.tprintf("expected layer 1 after 7 s, got %d", layer))
+	for _ in 0 ..< 10 {
+		layer, routes = report(&h, two, 92, 8)
+		assert(routes == 0, "expected no change between 6% and 10%")
+	}
 
 	// A report sooner than 900 ms after the last one is ignored.
 	videoRouterTestAdvance(&h, -500 * time.Millisecond)
@@ -952,6 +963,295 @@ testVideoRouterReceiverReportsChooseLayers :: proc(t: ^testing.T) {
 		videoRouterTestCount(drain, 2, .ServerProtocolError) == 1,
 		"expected an oversized report refused",
 	)
+}
+
+// #223: the loss that chooses layers is the network's, before repairs. Video that is whole thanks
+// to them still loses a layer over a bad link, while a few percent lost for good costs none, and
+// neither does a second with bad luck at a steady 5 %.
+@(test)
+testVideoRouterFragmentLossChoosesLayers :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := videoRouterTestClients()
+	defer routerVoiceTestDisconnectAll(clients[:])
+	videoRouterTestSetup(&h, clients[:2])
+	two := clients[:2]
+	videoRouterTestStartOK(&h, two, &clients[0])
+	videoRouterTestSend(
+		&h,
+		&clients[1],
+		.ClientVideoSubscribe,
+		common.ClientVideoSubscribePayload {
+			roomId = VIDEO_ROUTER_TEST_ROOM,
+			userId = 11,
+			kind = .Camera,
+			quality = .Full,
+		},
+	)
+	videoRouterTestDiscard(&h, two)
+
+	report :: proc(
+		h: ^RouterTestHarness,
+		clients: []RouterVoiceTestClient,
+		entry: common.VideoReceiverReportEntry,
+	) -> (
+		layer: u8,
+		lossPercent: int,
+		refused: bool,
+	) {
+		videoRouterTestAdvance(h, time.Second)
+		entry := entry
+		entry.userId = 11
+		entry.intervalMs = 1000
+		payload := common.ClientVideoReceiverReportPayload {
+			roomId = VIDEO_ROUTER_TEST_ROOM,
+		}
+		defer common.ClientVideoReceiverReportPayload_deinit(&payload)
+		append(&payload.entries, entry)
+		videoRouterTestSend(h, &clients[1], .ClientVideoReceiverReport, payload)
+		drain := videoRouterTestDrain(h, clients)
+		defer VideoRouterTestDrain_deinit(&drain)
+		viewer := h.state.video.rooms[VIDEO_ROUTER_TEST_ROOM].streams[0].viewers[0]
+		return viewer.maxLayer,
+			viewer.lossPercent,
+			videoRouterTestCount(drain, 2, .ServerProtocolError) == 1
+	}
+	// Every frame was decoded, but only thanks to repairs: 5 % lost keeps the layer.
+	repaired := common.VideoReceiverReportEntry {
+		framesComplete    = 30,
+		fragmentsReceived = 171,
+		fragmentsLost     = 9,
+	}
+	layer, loss, _ := report(&h, two, repaired)
+	assert(layer == 2 && loss == 5, fmt.tprintf("expected layer 2 at 5 %%, got %d %d", layer, loss))
+	_, _, _ = report(&h, two, repaired)
+	repaired.fragmentsReceived = 158
+	repaired.fragmentsLost = 22
+	layer, loss, _ = report(&h, two, repaired)
+	assert(layer == 2 && loss == 7, fmt.tprintf("expected one bad second borne, got %d", layer))
+	// Another worse one lowers it, although no frame was lost.
+	repaired.fragmentsReceived = 144
+	repaired.fragmentsLost = 36
+	layer, loss, _ = report(&h, two, repaired)
+	assert(layer == 1 && loss == 12, fmt.tprintf("expected layer 1, got %d (%d)", layer, loss))
+	// 8 % brings nothing back, however many frames are whole; 4 % does.
+	repaired.fragmentsReceived = 166
+	repaired.fragmentsLost = 14
+	for _ in 0 ..< 7 {
+		layer, _, _ = report(&h, two, repaired)
+	}
+	assert(layer == 1, fmt.tprintf("expected the layer held at 8 %%, got %d", layer))
+	repaired.fragmentsReceived = 173
+	repaired.fragmentsLost = 7
+	for _ in 0 ..< 7 {
+		layer, loss, _ = report(&h, two, repaired)
+	}
+	assert(layer == 2 && loss == 3, fmt.tprintf("expected the layer back, got %d", layer))
+	// Frames lost for good, a top layer's on a long round trip, are no reason to stop sending
+	// the ones that arrive.
+	few := common.VideoReceiverReportEntry {
+		framesComplete    = 25,
+		framesLost        = 5,
+		fragmentsReceived = 175,
+		fragmentsLost     = 5,
+	}
+	for _ in 0 ..< 4 {
+		layer, _, _ = report(&h, two, few)
+	}
+	assert(layer == 2, "expected frames lost to change no layer")
+	// Seconds in which nothing at all arrived but gaps.
+	for _ in 0 ..< 8 {
+		layer, loss, _ = report(&h, two, {fragmentsLost = 30})
+	}
+	assert(layer == 0 && loss == 100, fmt.tprintf("expected the base layer, got %d", layer))
+	// Counts nobody can have.
+	bad := [?]common.VideoReceiverReportEntry {
+		{framesComplete = 30, fragmentsLost = -1},
+		{framesComplete = 30, fragmentsReceived = -1},
+		{framesComplete = 30, fragmentsLost = max(int)},
+		{framesComplete = max(int)},
+	}
+	for entry in bad {
+		refused: bool
+		_, loss, refused = report(&h, two, entry)
+		assert(refused && loss == 100, fmt.tprintf("expected %v refused", entry))
+	}
+	// A viewer that looks away and back starts over: it is not held to the loss of a link it may
+	// have left, which would also keep room for its repairs in the budget.
+	for quality in ([?]common.VideoQuality{.Paused, .Full}) {
+		videoRouterTestSend(
+			&h,
+			&clients[1],
+			.ClientVideoSubscribe,
+			common.ClientVideoSubscribePayload {
+				roomId = VIDEO_ROUTER_TEST_ROOM,
+				userId = 11,
+				kind = .Camera,
+				quality = quality,
+			},
+		)
+		videoRouterTestDiscard(&h, two)
+	}
+	viewer := h.state.video.rooms[VIDEO_ROUTER_TEST_ROOM].streams[0].viewers[0]
+	assert(
+		viewer.quality == .Full && viewer.maxLayer == 2 && viewer.lossPercent == 0,
+		fmt.tprintf("expected the viewer to start over, got %v", viewer),
+	)
+}
+
+// #223: the allocator leaves room in the budget for the repairs a lossy viewer needs, so the
+// relay, which never sends repairs over it, can send them; the relay hears the budget with every
+// route, and a changed one at once.
+@(test)
+testVideoRouterBudgetsForRepairs :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := videoRouterTestClients()
+	defer routerVoiceTestDisconnectAll(clients[:])
+	videoRouterTestSetup(&h, clients[:])
+	settings := h.state.video.settings
+	settings.maxTotalKbps = 3000
+	h.state.video.settings = settings
+	videoRouterTestStart(&h, &clients[0])
+	{
+		drain := videoRouterTestDrain(&h, clients[:])
+		defer VideoRouterTestDrain_deinit(&drain)
+		route, ok := videoRouterTestLastRoute(drain)
+		assert(
+			ok && route.maxTotalKbps == 3000,
+			fmt.tprintf("expected the budget in the route, got %d", route.maxTotalKbps),
+		)
+	}
+	allocate :: proc(h: ^RouterTestHarness, clients: []RouterVoiceTestClient) -> int {
+		videoRouterTestAdvance(h, time.Second)
+		MainRouterState_videoTick(&h.pm, &h.state, MainRouterState_videoNow(&h.state))
+		videoRouterTestDiscard(h, clients)
+		return h.state.video.rooms[VIDEO_ROUTER_TEST_ROOM].streams[0].targetKbps
+	}
+	stream := &h.state.video.rooms[VIDEO_ROUTER_TEST_ROOM].streams[0]
+	target := allocate(&h, clients[:])
+	assert(target == 1500, fmt.tprintf("expected two copies of 1500 to fit, got %d", target))
+	// One viewer at 20 % loss needs 1.25 copies: 3000 / 2.25.
+	stream.viewers[0].lossPercent = 20
+	target = allocate(&h, clients[:])
+	assert(target == 1333, fmt.tprintf("expected 1333, got %d", target))
+	load := MainRouterState_videoLoad(&h.state)
+	assert(
+		load.allocatedKbps <= 3000 && load.allocatedKbps > 2990 && load.demandKbps == 3375,
+		fmt.tprintf("expected the repairs in the admin's load, got %v", load),
+	)
+	// Nobody takes more than twice its share by reporting more.
+	stream.viewers[0].lossPercent = 100
+	target = allocate(&h, clients[:])
+	assert(target == 1000, fmt.tprintf("expected the plan capped at 50 %%, got %d", target))
+	// Without a budget nothing is scaled.
+	videoRouterTestAdvance(&h, time.Second)
+	settings.maxTotalKbps = 0
+	MainRouterState_videoApplySettings(&h.pm, &h.state, settings)
+	{
+		drain := videoRouterTestDrain(&h, clients[:])
+		defer VideoRouterTestDrain_deinit(&drain)
+		route, ok := videoRouterTestLastRoute(drain)
+		assert(ok && route.maxTotalKbps == 0, "expected the relay to hear of no budget")
+	}
+	// A budget that changes no target reaches the relay too.
+	videoRouterTestAdvance(&h, time.Second)
+	settings.maxTotalKbps = 90_000
+	MainRouterState_videoApplySettings(&h.pm, &h.state, settings)
+	drain := videoRouterTestDrain(&h, clients[:])
+	defer VideoRouterTestDrain_deinit(&drain)
+	route, ok := videoRouterTestLastRoute(drain)
+	assert(ok && route.maxTotalKbps == 90_000, "expected the relay to hear the new budget")
+}
+
+// #232: the sender hears what the relay dropped, as totals of this run, at most once a second and
+// only when a count rose.
+@(test)
+testVideoRouterTellsTheSenderOfDrops :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := videoRouterTestClients()
+	defer routerVoiceTestDisconnectAll(clients[:])
+	videoRouterTestSetup(&h, clients[:2])
+	two := clients[:2]
+	videoRouterTestStartOK(&h, two, &clients[0])
+	stream := &h.state.video.rooms[VIDEO_ROUTER_TEST_ROOM].streams[0]
+	slot := &videoRelayPublishedStreams[stream.statsSlot]
+	defer slot^ = {}
+	counters := VideoRelayStreamCounters {
+		generation = stream.statsGeneration,
+	}
+	// One second with these counters published; the drops the sender hears, if any.
+	second :: proc(
+		h: ^RouterTestHarness,
+		clients: []RouterVoiceTestClient,
+		slot: ^VideoRelayStreamCounters,
+		counters: ^VideoRelayStreamCounters,
+	) -> (
+		payload: common.ServerVideoDropsPayload,
+		count: int,
+	) {
+		counters.fragmentsIn += 100
+		VideoRelayStreamCounters_publish(slot, counters^)
+		videoRouterTestAdvance(h, time.Second)
+		MainRouterState_videoTick(&h.pm, &h.state, MainRouterState_videoNow(&h.state))
+		drain := videoRouterTestDrain(h, clients)
+		defer VideoRouterTestDrain_deinit(&drain)
+		count = videoRouterTestCount(drain, 1, .ServerVideoDrops)
+		assert(
+			videoRouterTestCount(drain, 2, .ServerVideoDrops) == 0,
+			"expected only the sender to hear of drops",
+		)
+		if count > 0 {
+			assert(
+				videoRouterTestDecode(drain, 1, .ServerVideoDrops, &payload),
+				"expected ServerVideoDrops to decode",
+			)
+		}
+		return
+	}
+	_, count := second(&h, two, slot, &counters)
+	assert(count == 0, "expected silence while nothing is dropped")
+
+	counters.streamDrops[.StreamRateLimited] = 5
+	counters.sessionDrops[.RateLimited] = 40
+	counters.sessionDrops[.ByteLimited] = 2
+	payload: common.ServerVideoDropsPayload
+	payload, count = second(&h, two, slot, &counters)
+	defer common.ServerVideoDropsPayload_deinit(&payload)
+	assert(
+		count == 1 &&
+		common.videoDropsPayloadIsValid(payload) &&
+		payload.roomId == VIDEO_ROUTER_TEST_ROOM &&
+		payload.kind == .Camera &&
+		payload.streamSessionId == stream.streamSessionID &&
+		len(payload.streamDrops) == 1 &&
+		payload.streamDrops[0] == {.StreamRateLimited, 5} &&
+		len(payload.sessionDrops) == 2 &&
+		payload.sessionDrops[0] == {.RateLimited, 40} &&
+		payload.sessionDrops[1] == {.ByteLimited, 2},
+		fmt.tprintf("expected the drops by reason, got %v", payload),
+	)
+	_, count = second(&h, two, slot, &counters)
+	assert(count == 0, "expected nothing said twice")
+	counters.sessionDrops[.RateLimited] = 41
+	next: common.ServerVideoDropsPayload
+	next, count = second(&h, two, slot, &counters)
+	defer common.ServerVideoDropsPayload_deinit(&next)
+	assert(
+		count == 1 && next.sessionDrops[0] == {.RateLimited, 41} && len(next.streamDrops) == 1,
+		fmt.tprintf("expected totals, not differences, got %v", next),
+	)
+	assert(h.state.video.stats.dropReportsSent == 2, "expected two messages counted")
 }
 
 // Design 4.3 step 3: streams with viewers are scaled by one factor to fit the budget, never
@@ -1315,6 +1615,7 @@ testVideoRouterAdminSettings :: proc(t: ^testing.T) {
 	// The startup load: a stored row replaces the defaults, a missing one keeps them.
 	h.state.video.settings = common.VIDEO_SETTINGS_DEFAULT
 	MainRouterState_handleLoadVideoSettingsResult(
+		&h.pm,
 		&h.state,
 		common.DatabaseQueryResponse {
 			success = true,
@@ -1331,6 +1632,7 @@ testVideoRouterAdminSettings :: proc(t: ^testing.T) {
 	)
 	h.state.video.settings = common.VIDEO_SETTINGS_DEFAULT
 	MainRouterState_handleLoadVideoSettingsResult(
+		&h.pm,
 		&h.state,
 		common.DatabaseQueryResponse {
 			success = true,

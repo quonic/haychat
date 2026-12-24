@@ -30,6 +30,9 @@ Message :: union {
 	DatabaseError,
 	DatabaseStartupReady,
 	DatabaseStartupFailed,
+	// The database worker's connection (#276, database_connection.odin)
+	DatabaseConnectionChanged,
+	DatabaseConnectionFailed,
 	// Database change notifications (#116, database_notifications.odin)
 	DatabaseChangeNotification,
 	DatabaseChangeListening,
@@ -171,11 +174,14 @@ NetworkVideoRouteViewer :: struct {
 // removes the room. members are the room's voice participants (the peers that may send),
 // streams and viewers as above. All three slices are owned.
 NetworkVideoRoute :: struct {
-	roomId:    int,
-	encrypted: bool, // fragments must be end-to-end sealed (VIDEO_FRAGMENT_FLAG_SEALED)
-	members:   []u32,
-	streams:   []NetworkVideoRouteStream,
-	viewers:   []NetworkVideoRouteViewer,
+	roomId:       int,
+	encrypted:    bool, // fragments must be end-to-end sealed (VIDEO_FRAGMENT_FLAG_SEALED)
+	// VideoSettings.maxTotalKbps, the whole server's: what the relay's repairs must fit in
+	// (protocol 44). Every route carries it, so the last one applied has the current value.
+	maxTotalKbps: int,
+	members:      []u32,
+	streams:      []NetworkVideoRouteStream,
+	viewers:      []NetworkVideoRouteViewer,
 }
 
 // Router -> network thread: forget every voice and (protocol 36) video session and route. Sent
@@ -706,6 +712,8 @@ IPC__message_deinit :: proc(msg: ^Message) {
 	case DatabaseError:
 		delete(m.error)
 	case DatabaseStartupFailed:
+		delete(m.error)
+	case DatabaseConnectionFailed:
 		delete(m.error)
 	case DatabaseChangeNotification:
 		delete(m.ids)

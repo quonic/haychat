@@ -57,8 +57,9 @@ HeadlessMessageEditRequestJSON :: struct {
 // message_edited: an edit of a cached message, after the client checked it. editStatus is
 // verified (content is the edit), pending (the author's key is still on its way, or a sealed
 // edit's chain key or the room's log) or failed (the edit is not shown; content stays the last
-// good version), with editFailure saying why (#76 M2). found is false for a message this client
-// has not loaded.
+// good version), with editFailure saying why (#76 M2). An edit that was pending is printed once
+// more when it settled, verified or failed (#156). found is false for a message this client has
+// not loaded.
 HeadlessMessageEditedJSON :: struct {
 	event:          string,
 	serverID:       int,
@@ -138,6 +139,7 @@ headlessEditEntry :: proc(
 	conversationID, messageID: int,
 ) -> (
 	view: ^MessageEditView,
+	senderID: int,
 	editCount: int,
 	content: string,
 	deleted: bool,
@@ -149,6 +151,7 @@ headlessEditEntry :: proc(
 			return
 		}
 		return &entry.edit,
+			entry.senderId,
 			entry.editCount,
 			headlessRoomContent(entry^),
 			entry.deleted,
@@ -159,6 +162,7 @@ headlessEditEntry :: proc(
 		return
 	}
 	return &entry.edit,
+		entry.senderId,
 		entry.editCount,
 		headlessDirectContent(
 			entry.security,
@@ -175,7 +179,7 @@ headlessWriteMessageEditEvent :: proc(
 ) {
 	state := &harness.state
 	conversationID := headlessEditConversation(state, event)
-	view, editCount, content, deleted, found := headlessEditEntry(
+	view, _, _, _, deleted, found := headlessEditEntry(
 		state,
 		event.serverID,
 		event.editKind,
@@ -184,25 +188,19 @@ headlessWriteMessageEditEvent :: proc(
 	)
 	#partial switch event.kind {
 	case .MessageEdited:
-		line := HeadlessMessageEditedJSON {
-			event          = HEADLESS_EVENT_NAMES[.MessageEdited],
-			serverID       = event.serverID,
-			kind           = headlessEditKindName(event.editKind),
-			conversationID = conversationID,
-			messageID      = event.messageID,
-			senderID       = event.senderID,
-			found          = found,
-			editCount      = event.editCount,
+		note := MessageEditNote {
+			event.editKind,
+			event.serverID,
+			conversationID,
+			event.messageID,
 		}
-		if found {
-			line.editCount = editCount
-			line.editID = view.shownEditID
-			line.editStatus = HEADLESS_EDIT_STATUS_NAMES[view.status]
-			line.editFailure = HEADLESS_EDIT_FAILURE_NAMES[view.failure]
-			line.content = content
+		// This line already says how the edit settled, if applying the event settled it.
+		for index := len(state.messageEditNotes) - 1; index >= 0; index -= 1 {
+			if state.messageEditNotes[index] == note {
+				ordered_remove(&state.messageEditNotes, index)
+			}
 		}
-		headlessWriteJSON(harness, line)
-		headlessRecordEvent(harness, .MessageEdited)
+		headlessWriteMessageEdited(harness, note, event.senderID, event.editCount)
 	case .MessageDeleted:
 		headlessWriteJSON(
 			harness,
@@ -247,6 +245,61 @@ headlessWriteMessageEditEvent :: proc(
 		)
 		headlessRecordEvent(harness, .MessageEdits)
 	}
+}
+
+// message_edited for a message as State has it now. senderID and editCount are the notice's, for
+// a message that is not loaded.
+@(private = "file")
+headlessWriteMessageEdited :: proc(
+	harness: ^HeadlessHarness,
+	note: MessageEditNote,
+	senderID, editCount: int,
+) {
+	line := HeadlessMessageEditedJSON {
+		event          = HEADLESS_EVENT_NAMES[.MessageEdited],
+		serverID       = note.serverID,
+		kind           = headlessEditKindName(note.kind),
+		conversationID = note.conversationID,
+		messageID      = note.messageID,
+		senderID       = senderID,
+		editCount      = editCount,
+	}
+	view, _, cachedCount, content, _, found := headlessEditEntry(
+		&harness.state,
+		note.serverID,
+		note.kind,
+		note.conversationID,
+		note.messageID,
+	)
+	if found {
+		line.found = true
+		line.editCount = cachedCount
+		line.editID = view.shownEditID
+		line.editStatus = HEADLESS_EDIT_STATUS_NAMES[view.status]
+		line.editFailure = HEADLESS_EDIT_FAILURE_NAMES[view.failure]
+		line.content = content
+	}
+	headlessWriteJSON(harness, line)
+	headlessRecordEvent(harness, .MessageEdited)
+}
+
+// Prints message_edited again for every edit that was waiting and settled (#156), after the
+// event or command that settled it.
+headlessWriteMessageEditNotes :: proc(harness: ^HeadlessHarness) {
+	state := &harness.state
+	for note in state.messageEditNotes {
+		_, senderID, editCount, _, deleted, found := headlessEditEntry(
+			state,
+			note.serverID,
+			note.kind,
+			note.conversationID,
+			note.messageID,
+		)
+		if found && !deleted {
+			headlessWriteMessageEdited(harness, note, senderID, editCount)
+		}
+	}
+	clear(&state.messageEditNotes)
 }
 
 // Leading --forge and --unchecked options of an edit's text, and the rest.

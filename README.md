@@ -25,7 +25,8 @@ a server you run yourself, with a lightweight native client for Windows and Linu
   accounts restricted to that room.
 - **Encrypted transport:** Ed25519 identities, a hybrid X25519 + ML-KEM-768 (post-quantum) key
   exchange and XChaCha20-Poly1305, with the server's key pinned on first connect. No passwords:
-  your identity key is your account.
+  your identity key is your account, and Settings → Keys
+  [backs it up](docs/user-guide.md#backing-up-your-keys) in a file sealed with a passphrase.
 - **End-to-end encryption:** direct messages (once both people have signed in with a client that
   supports it), and rooms created as encrypted: their messages, files, voice and video. The
   server cannot read them, but it sees who writes to whom and when. It can read every other
@@ -103,3 +104,4 @@ each licence, copyright line, and required credit; every archive ships it as
 ## Contributing
 
 Contributions are welcome! Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+Report security bugs privately, as [SECURITY.md](SECURITY.md) says, not in a public issue.

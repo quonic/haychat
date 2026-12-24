@@ -222,6 +222,23 @@ make_admin() {
 	echo "    made $nickname an admin (deploy/sql/make-admin.sql)"
 }
 
+# digest_ids LINE LIST: the user IDs in one list of a user_key_digests line (protocol 43),
+# comma-separated.
+digest_ids() {
+	[[ "$1" =~ \"$2\":\[([0-9,]*)\] ]] || fail "no $2 in $1"
+	printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+# digest_has LINE LIST USER_ID...: every user is in that list of a user_key_digests line. An admin
+# also pins the members of other encrypted rooms, whose logs it replays, so it can hold more.
+digest_has() {
+	local ids user
+	ids=",$(digest_ids "$1" "$2"),"
+	for user in "${@:3}"; do
+		[[ "$ids" == *",$user,"* ]] || return 1
+	done
+}
+
 stop_client() {
 	local client=$1 status=0 fd=${client_fd[$1]}
 	expect_ok "$client" quit

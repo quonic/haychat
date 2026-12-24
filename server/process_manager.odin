@@ -31,6 +31,9 @@ ProcessManager :: struct {
 	storageProcess:  ProcessInfo,
 	config:          ^ServerConfig,
 	shouldShutdown:  bool,
+	// The process's exit status once it has shut down: not 0 when it stopped by itself because
+	// it could not go on (#276).
+	exitCode:        int,
 	startTime:       time.Time,
 	nextThreadID:    int,
 	processMutex:    sync.Mutex,

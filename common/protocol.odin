@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 43
+protocolVersion: ProtocolVersion = 44
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -31,6 +31,11 @@ PRE_AUTH_PACKET_MAX_BYTES :: 4096
 // (#258, server/router_registration_limits.odin), followed by a disconnect. Clients treat it
 // like any failure they do not know: they retry on their own with their usual back-off.
 HANDSHAKE_ADDRESS_RATE_MESSAGE :: "Too many connections from your network; try again later"
+// ServerAuthFailure's sentence when the server's database refused the statement that looks the
+// account up (its own error is in the server's log). Clients do not retry it on their own.
+ACCOUNT_CHECK_FAILED_MESSAGE ::
+	"The server could not check your account because of an error in its database; " +
+	"its operator has to look into it"
 // Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) are 3..32 bytes.
 NICKNAME_MIN_BYTES :: 3
 NICKNAME_MAX_BYTES :: 32
@@ -532,6 +537,8 @@ MessageType :: enum {
 	// fetching every bundle.
 	ClientFetchUserKeyDigests, // ClientFetchUserKeyDigestsPayload: accounts' bundle digests
 	ServerUserKeyDigests, // ServerUserKeyDigestsPayload: answer to ClientFetchUserKeyDigests
+	// Protocol 44 (#232): what the relay dropped of a sender's stream.
+	ServerVideoDrops, // ServerVideoDropsPayload: to the sender, only when something was dropped
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by

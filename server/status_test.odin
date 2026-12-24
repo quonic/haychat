@@ -12,6 +12,7 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 		connectedPeers    = 3,
 		networkRunning    = true,
 		databaseRunning   = true,
+		databaseConnected = true,
 		voiceRooms        = 2,
 		voiceParticipants = 5,
 	}
@@ -23,6 +24,9 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 	snapshot.videoStreams = 2
 	snapshot.videoRelay.datagramsOut = 1234
 	snapshot.videoRelay.drops[.StreamRateLimited] = 4
+	snapshot.videoRelay.fragmentsResent = 21
+	snapshot.videoRelay.nackDrops[.NotWatching] = 5
+	snapshot.videoRelay.repairSkips[.ServerBudget] = 6
 	text := formatServerStatus(snapshot)
 	defer delete(text)
 
@@ -40,6 +44,7 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 			"connected_peers=3",
 			"network_running=true",
 			"database_running=true",
+			"database_connected=true",
 			"network_restart_pending=false",
 			"database_restart_pending=false",
 			"shutdown_requested=false",
@@ -62,6 +67,11 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 			"video_datagrams_out=1234",
 			"video_drops_stream_rate_limited=4",
 			"video_drops_not_sealed=0",
+			"video_drop_reports=0",
+			"video_nacks=0",
+			"video_fragments_resent=21",
+			"video_nack_drops_not_watching=5",
+			"video_repair_skips_server_budget=6",
 		}) {
 		found := false
 		for candidate in pairs {
@@ -77,10 +87,17 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 		fmt.tprintf("expected no web admin keys in the status, got %q", text),
 	)
 	assert(
-		len(pairs) == 13 + len(VoiceRelayDropReason) + 10 + 18 + len(VideoRelayDropReason),
+		len(pairs) ==
+		14 +
+			len(VoiceRelayDropReason) +
+			10 +
+			22 +
+			len(VideoRelayDropReason) +
+			len(VideoRelayNackDropReason) +
+			len(VideoRelayRepairSkip),
 		fmt.tprintf(
-			"expected 13 process and voice pairs, one per voice drop reason, 10 attachment " +
-			"pairs, 18 video pairs and one per video drop reason, " +
+			"expected 14 process and voice pairs, one per voice drop reason, 10 attachment " +
+			"pairs, 22 video pairs and one per video drop, NACK drop and repair skip reason, " +
 			"got %d in %q",
 			len(pairs),
 			text,

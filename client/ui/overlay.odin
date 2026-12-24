@@ -18,13 +18,19 @@ import SDL "vendor:sdl3"
 //
 // An overlay that is not drawn in a frame is closed from the next frame on. Draw overlays
 // last in the frame, after every widget they cover.
+//
+// An overlay that is not modal (beginOverlay's modal = false, a popover) only covers what is
+// under its rect: the pointer is blocked there, but a press outside it still reaches the widget
+// under the pointer, and the keyboard stays with the focused widget.
 
 OverlayState :: struct {
 	id:           ID, // The overlay drawn last frame, 0 when none
 	block:        Rect, // Its rect, which blocks the pointer this frame
 	blocking:     bool,
+	popover:      bool, // Not modal: it leaves the keyboard and the presses outside it
 	nextID:       ID, // The overlay drawn this frame
 	next:         Rect,
+	nextPopover:  bool,
 	drawing:      bool, // Between beginOverlay and endOverlay
 	pressOutside: bool, // A button went down outside block this frame
 	events:       [dynamic]InputEvent, // This frame's keyboard input, taken from the widgets
@@ -43,8 +49,10 @@ overlayBeginFrame :: proc(ctx: ^Context) {
 	overlay.id = overlay.nextID
 	overlay.block = overlay.next
 	overlay.blocking = overlay.nextID != 0
+	overlay.popover = overlay.nextPopover
 	overlay.nextID = 0
 	overlay.next = {}
+	overlay.nextPopover = false
 	overlay.drawing = false
 	overlay.pressOutside = false
 	clear(&overlay.events)
@@ -56,9 +64,12 @@ overlayBeginFrame :: proc(ctx: ^Context) {
 		input.mousePressed[.Middle]
 	if pressed && !(input.mouseInWindow && contains(overlay.block, input.mousePos)) {
 		overlay.pressOutside = true
-		if input.mousePressed[.Left] {
+		if !overlay.popover && input.mousePressed[.Left] {
 			ctx.pressConsumed = true
 		}
+	}
+	if overlay.popover {
+		return
 	}
 	append(&overlay.events, ..input.events[:])
 	clear(&input.events)
@@ -66,11 +77,12 @@ overlayBeginFrame :: proc(ctx: ^Context) {
 
 // Starts drawing an overlay with this rect. Widgets drawn until endOverlay are not blocked by
 // the overlay and are not clipped by whatever the caller had pushed.
-beginOverlay :: proc(ctx: ^Context, id: ID, r: Rect) {
+beginOverlay :: proc(ctx: ^Context, id: ID, r: Rect, modal := true) {
 	overlay := &ctx.overlay
 	overlay.drawing = true
 	overlay.nextID = id
 	overlay.next = r
+	overlay.nextPopover = !modal
 	append(&ctx.clipStack, ctx.windowRect)
 	_ = SDL.SetRenderClipRect(ctx.renderer, nil)
 }
@@ -78,6 +90,12 @@ beginOverlay :: proc(ctx: ^Context, id: ID, r: Rect) {
 endOverlay :: proc(ctx: ^Context) {
 	ctx.overlay.drawing = false
 	popClip(ctx)
+}
+
+// Whether an overlay was already drawn this frame. There is only one at a time (the last one
+// drawn), so a popover gives way to a dialog that is drawn before it.
+overlayDrawn :: proc(ctx: ^Context) -> bool {
+	return ctx.overlay.nextID != 0
 }
 
 // Whether the overlay with id was open in the previous frame. A new overlay is not, so the
