@@ -226,8 +226,8 @@ testRouterNamesWhatARefusedSealWas :: proc(t: ^testing.T) {
 }
 
 @(private = "file")
-keyChangesTestBundle :: proc(fill: u8) -> common.EncryptionKeyBundle {
-	bundle := common.EncryptionKeyBundle {
+keyChangesTestBundle :: proc(fill: u8) -> common.UserKeyBundle {
+	bundle := common.UserKeyBundle {
 		createdAt    = 1_700_000_000,
 		kemAlgorithm = .MLKEM768,
 	}
@@ -235,20 +235,24 @@ keyChangesTestBundle :: proc(fill: u8) -> common.EncryptionKeyBundle {
 	return bundle
 }
 
-// An account changes its keys common.ENCRYPTION_KEY_CHANGES_MAX times at once and then once a
-// minute; publishing the same bundle again is free, and accounts do not share an allowance.
+// A device changes its keys common.ENCRYPTION_KEY_CHANGES_MAX times at once and then once a minute;
+// publishing the same bundle again is free, and accounts do not share an allowance (nor do the
+// devices of one: testKeyChangesAreCountedPerDevice).
 @(test)
 testEncryptionKeyChangeAllowance :: proc(t: ^testing.T) {
 	_ = t
 	state: MainRouterState
 	defer delete(state.encryptionKeyChanges)
 	take :: proc(state: ^MainRouterState, userID: int, fill: u8, now: time.Tick) -> bool {
-		return MainRouterState_takeEncryptionKeyChange(
+		taken, ok := MainRouterState_takeEncryptionKeyChange(
 			state,
-			userID,
+			{userID = userID},
 			keyChangesTestBundle(fill),
 			now,
 		)
+		assert(ok || taken == {}, "expected a refused change to cost nothing")
+		MainRouterState_settleEncryptionKeyChange(state, taken, stored = ok)
+		return ok
 	}
 	start := time.tick_now()
 	later :: proc(start: time.Tick, seconds: int) -> time.Tick {
@@ -282,10 +286,12 @@ testEncryptionKeyChangeAllowance :: proc(t: ^testing.T) {
 	// The same keys under another signature are a change: everybody would hear of it.
 	signedAgain := keyChangesTestBundle(100)
 	signedAgain.signature[0] = 1
+	first := take(&state, 3, 100, start)
+	_, again := MainRouterState_takeEncryptionKeyChange(&state, {userID = 3}, signedAgain, start)
 	assert(
-		take(&state, 3, 100, start) &&
-		MainRouterState_takeEncryptionKeyChange(&state, 3, signedAgain, start) &&
-		state.encryptionKeyChanges[3].left == common.ENCRYPTION_KEY_CHANGES_MAX - 2,
+		first &&
+		again &&
+		state.encryptionKeyChanges[{userID = 3}].left == common.ENCRYPTION_KEY_CHANGES_MAX - 2,
 		"expected another signature to cost a change",
 	)
 }

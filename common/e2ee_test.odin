@@ -811,9 +811,15 @@ testEncryptionKeyBundleDigest :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the digest vector, got %x", fromPin),
 	)
 	named := UserKeyBundle_digest(UserKeyBundle_fromEncryptionKeyBundle(bundle, 7))
+	// Protocol 50 (#86): of an account with one device, its account key, and no list.
+	ofAccount := accountKeyDigest(
+		alice.publicKey,
+		nil,
+		{{deviceKey = DevicePublicKeyBytes(alice.publicKey), digest = fromPin}},
+	)
 	assert(
-		named == UserKeyDigest{userId = 7, createdAt = TEST_CREATED_AT, digest = fromPin},
-		fmt.tprintf("expected the bundle's own digest, got %v", named),
+		named == UserKeyDigest{userId = 7, digest = ofAccount} && ofAccount != fromPin,
+		fmt.tprintf("expected the digest of an account with this bundle, got %v", named),
 	)
 
 	changes := [?]proc(b: ^EncryptionKeyBundle) {
@@ -827,7 +833,7 @@ testEncryptionKeyBundleDigest :: proc(t: ^testing.T) {
 		changed := bundle
 		change(&changed)
 		other := UserKeyBundle_digest(UserKeyBundle_fromEncryptionKeyBundle(changed, 7))
-		assert(other.digest != fromPin, fmt.tprintf("expected change %d to change it", index))
+		assert(other.digest != named.digest, fmt.tprintf("expected change %d to change it", index))
 	}
 }
 

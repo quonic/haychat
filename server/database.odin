@@ -1,6 +1,7 @@
 package server
 
 import "../common"
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
@@ -32,8 +33,9 @@ DATABASE_CLAIMED_ADMIN_CTE_SQL ::
 // account's current display name. One statement, so the checks and the write cannot race:
 //
 // - The key owns an account (`by_key`) under this nickname: resolve to it.
-// - The key owns an account under another nickname: `renamed` renames it when no other
-//   account holds the new nickname, and returns no row (a refused login) when one does.
+// - The key owns an account under another nickname: without $6 it keeps its own (protocol 50,
+//   #86: ClientSignInClaims.renameAccount). With $6 `renamed` renames it when no other account
+//   holds the new nickname, and returns no row (a refused login) when one does.
 // - The key owns no account: `inserted` creates one, or claims the nickname's keyless account.
 //   A keyless account can be claimed only when it holds no server roles; privileged keyless
 //   accounts (such as the seeded admin) can only be claimed by HAYCHAT_ADMIN_PUBLIC_KEY ($3).
@@ -121,7 +123,7 @@ DATABASE_RESOLVE_USER_IDENTITY_SQL ::
 	"existing AS (SELECT id FROM users WHERE nickname = $1), " +
 	"renamed AS (" +
 	"UPDATE users SET nickname = $1 FROM by_key " +
-	"WHERE users.id = by_key.id AND by_key.nickname <> $1 " +
+	"WHERE users.id = by_key.id AND by_key.nickname <> $1 AND $6::boolean " +
 	"AND NOT by_key.nickname_locked AND NOT by_key.banned " +
 	"AND NOT EXISTS (SELECT 1 FROM existing) " +
 	"RETURNING users.id, by_key.nickname::text AS previous_nickname, by_key.restricted), " +
@@ -155,7 +157,7 @@ DATABASE_RESOLVE_USER_IDENTITY_SQL ::
 	"resolved AS (" +
 	"SELECT id, false AS is_rename, ''::text AS previous_nickname, nickname::text, " +
 	"restricted, 0::bigint AS granted, false AS is_new " +
-	"FROM by_key WHERE nickname = $1 OR nickname_locked OR banned " +
+	"FROM by_key WHERE nickname = $1 OR nickname_locked OR banned OR NOT $6::boolean " +
 	"UNION ALL SELECT id, true, previous_nickname, $1::text, restricted, 0, false FROM renamed " +
 	"UNION ALL SELECT id, false, '', $1::text, restricted, " +
 	"COALESCE((SELECT bit_or(sr.permissions) FROM approved a " +
@@ -462,12 +464,14 @@ databaseExecuteUserIdentityResolution :: proc(
 	defer delete(adminPublicKeyHexCString)
 	registeringCString: cstring = request.registering ? "true" : "false"
 	staleReasonCString: cstring = common.REGISTRATION_ROOM_GONE_REASON
+	renameCString: cstring = request.renameAccount ? "true" : "false"
 	params := [?][^]byte {
 		transmute([^]byte)nicknameCString,
 		transmute([^]byte)publicKeyHexCString,
 		transmute([^]byte)adminPublicKeyHexCString,
 		transmute([^]byte)registeringCString,
 		transmute([^]byte)staleReasonCString,
+		transmute([^]byte)renameCString,
 	}
 	result := databaseExecParams(conn, DATABASE_RESOLVE_USER_IDENTITY_SQL, params[:])
 	if result == nil {
@@ -1364,9 +1368,11 @@ databaseExecuteRequest :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseQueryRequest,
 ) -> common.DatabaseQueryResponse {
+	// The worker never frees its temporary memory, and no response is in it.
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	switch r in request {
 	case common.DatabaseUserIdentityRequest:
-		return databaseExecuteUserIdentityResolution(conn, r)
+		return databaseExecuteUserIdentity(conn, r)
 	case common.DatabaseRoomListRequest:
 		return databaseExecuteListRoomsForUser(conn, r)
 	case common.DatabaseRoomMemberListRequest:
@@ -1418,7 +1424,9 @@ databaseExecuteRequest :: proc(
 	case common.DatabaseRoomKeyRequestCheckRequest:
 		return databaseExecuteRoomKeyRequestCheck(conn, r)
 	case common.DatabaseRegisterRequest:
-		return databaseExecuteRegister(conn, r)
+		return databaseExecuteRegisterDevice(conn, r)
+	case common.DatabaseDevicesRequest:
+		return databaseExecuteDevices(conn, r)
 	case common.DatabaseInviteRequest:
 		return databaseExecuteInviteRequest(conn, r)
 	case common.DatabaseRegistrationRequestsRequest:

@@ -1540,9 +1540,10 @@ testKeyBackupOldEncryptionKey :: proc(t: ^testing.T) {
 			kemPublicKey        = signed.kemPublicKey,
 			createdAt           = signed.createdAt,
 			signature           = signed.signature,
+			bundleVersion       = common.KEY_BUNDLE_VERSION_ACCOUNT,
 		}
 		pin := pin
-		return e2eeEvaluateBundle(&pin, {}, &bundle)
+		return e2eeEvaluateBundle(&pin, {}, {}, &bundle)
 	}
 	keyPair, bundle, _ := Config_encryptionKey(made)
 	common.EncryptionKeyPair_wipe(&keyPair)

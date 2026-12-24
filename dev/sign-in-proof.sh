@@ -137,9 +137,9 @@ expect_hidden() {
 
 # The field names of ServerAuthSuccess that no readable message has.
 SUCCESS_FIELDS=(userId isAdmin nicknameLocked permissions registrationMode isRestricted
-	attachments videoSession)
+	attachments videoSession listNames confirmed)
 # What a sign-in shows, on purpose (docs/protocol.md, "What a Sign-in Shows").
-CLIENT_READABLE=(clientIdentityPublicKey clientKemPublicKey registering ciphertext)
+CLIENT_READABLE=(clientDeviceKey clientKemPublicKey registering accountKey renameAccount ciphertext)
 SERVER_READABLE=(serverIdentityPublicKey serverKemCiphertext ciphertext)
 
 cd "$repo_dir"
@@ -198,7 +198,7 @@ required_text="This server needs an invite code to sign up"
 required_pattern="^\\{\"event\":\"registration_required\",.*\"mode\":\"invite\","
 required_pattern+=".*\"message\":\"$required_text\""
 expect_event carol "$required_pattern" 0 "carol was not told that she needs a code"
-expect_readable carol to-server 0 "$nickname_carol" "${CLIENT_READABLE[@]:0:3}"
+expect_readable carol to-server 0 "$nickname_carol" "${CLIENT_READABLE[@]:0:5}"
 expect_readable carol to-client 0 "${SERVER_READABLE[@]}"
 expect_hidden carol to-client 0 "$required_text" invite "sign up"
 code=$(proof_psql -v uses=1 -v days=1 -v note='sign-in proof' \

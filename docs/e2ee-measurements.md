@@ -669,6 +669,22 @@ wrap), for a plaintext that pads to 256 bytes; version 1 is `400 + 56 × wraps`.
 - Storage per chain: the core (`145 + 40 × wraps` bytes plus the padded plaintext) in
   `room_key_envelopes.envelope` and 1144 bytes per recipient in `room_key_envelope_wraps`.
 
+## Sizes with devices (protocol 50)
+
+`common.testCryptoSizes`, for an account with one device and no device list (#86). The times
+were not measured again. The bundle still has one Ed25519 signature, now over 189 bytes in place of
+1287, because it names the ML-KEM key by its SHA-256.
+
+| What | Before | Protocol 50 |
+| --- | --- | --- |
+| ClientHello packet | 1380 | 1372 |
+| ClientAuthRequest packet | 141 | 209 |
+| `ClientPublishEncryptionKey` payload | 1360 | 1455 |
+| `UserKeyBundle` (CBOR, as in `ServerUserKeys`) | 1420 | 1549 |
+
+`dev/tools/key-seed` signs its bundles for one server, so it takes the server's key as its third
+argument.
+
 ## Sign-in with pinned contacts (protocol 43)
 
 Branch `feat/key-digests` (#259), protocol 43, migration 22, 2026-12-24. Before it a client fetched

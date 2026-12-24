@@ -4,6 +4,7 @@ import "../common"
 import "core:crypto/mlkem"
 import "core:encoding/endian"
 import "core:fmt"
+import "core:strconv"
 import "pg"
 
 // Keys and wraps for the server's envelope tests. Since protocol 49 every envelope a client
@@ -43,17 +44,62 @@ serverTestKEMKey :: proc() -> ^mlkem.Encapsulation_Key {
 	return serverTestKeys().kemEncapsulation
 }
 
-// Publishes keys for userID (the signature is made up: the router checks it, not the database).
+// userID's account key; an account without one gets a made-up one, and with it the device that its
+// encryption key belongs to. All zero for an account that does not exist.
+databaseTestAccountKey :: proc(
+	conn: pg.Conn,
+	userID: int,
+) -> (
+	accountKey: common.IdentityPublicKeyBytes,
+) {
+	value := databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"WITH keyed AS (UPDATE users SET public_key = " +
+			"COALESCE(public_key, sha256(('identity ' || id)::bytea)) WHERE id = %d " +
+			"RETURNING public_key) SELECT COALESCE((SELECT encode(public_key, 'hex') " +
+			"FROM keyed), '')",
+			userID,
+		),
+	)
+	if value == "" {
+		return
+	}
+	assert(
+		len(value) == 2 * len(accountKey) && common.decodeHexIntoBuffer(value, accountKey[:]),
+		fmt.tprintf("expected user %d's account key, got %q", userID, value),
+	)
+	return
+}
+
+// Publishes keys for userID, a second later than the ones it has (the signature is made up: the
+// router checks it, not the database).
 databaseTestPublishKeys :: proc(conn: pg.Conn, userID: int, keys: ServerTestKeys) {
+	accountKey := databaseTestAccountKey(conn, userID)
+	createdAt := databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"SELECT (COALESCE(max(created_at_unix), 1700000000) + 1)::text " +
+			"FROM user_encryption_keys WHERE user_id = %d",
+			userID,
+		),
+	)
+	seconds, secondsOK := strconv.parse_u64(createdAt)
+	assert(secondsOK, fmt.tprintf("expected a time, got %q", createdAt))
 	response := databaseExecuteRequest(
 		conn,
 		common.DatabasePublishEncryptionKeyRequest {
-			userId = userID,
-			encryptionPublicKey = keys.encryption.publicKey,
-			kemAlgorithm = .MLKEM768,
-			kemPublicKey = keys.kemPublicKey,
-			createdAt = 1_700_000_000,
-			signature = DATABASE_TEST_SIGNATURE,
+			deviceKey = common.DevicePublicKeyBytes(accountKey),
+			bundle = {
+				userId = userID,
+				identityPublicKey = accountKey,
+				encryptionPublicKey = keys.encryption.publicKey,
+				kemAlgorithm = .MLKEM768,
+				kemPublicKey = keys.kemPublicKey,
+				createdAt = seconds,
+				signature = DATABASE_TEST_SIGNATURE,
+				bundleVersion = common.KEY_BUNDLE_VERSION_DEVICE,
+			},
 		},
 	)
 	defer IPC__database_query_response_deinit(response)
@@ -67,14 +113,16 @@ databaseTestPublishKeys :: proc(conn: pg.Conn, userID: int, keys: ServerTestKeys
 // The name of userID's current key as the database computed it; an account without a key gets a
 // made-up one first, an hour old. All zero for an account that does not exist.
 databaseTestCurrentKeyID :: proc(conn: pg.Conn, userID: int) -> (keyID: common.EncryptionKeyID) {
+	databaseTestAccountKey(conn, userID)
 	value := databaseAdminTestValue(
 		conn,
 		fmt.tprintf(
-			"WITH made AS (INSERT INTO user_encryption_keys (user_id, encryption_public_key, " +
-			"created_at_unix, signature, kem_algorithm, kem_public_key, updated_at) " +
-			"SELECT u.id, sha256(u.id::text::bytea), 1, decode(repeat('22', 64), 'hex'), 1, " +
-			"decode(repeat('33', 1184), 'hex'), now() - interval '1 hour' FROM users u " +
-			"WHERE u.id = %d ON CONFLICT (user_id) DO NOTHING RETURNING key_id) " +
+			"WITH made AS (INSERT INTO user_encryption_keys (device_id, user_id, " +
+			"encryption_public_key, created_at_unix, signature, kem_algorithm, kem_public_key, " +
+			"updated_at) SELECT d.id, d.user_id, sha256(d.user_id::text::bytea), 1, " +
+			"decode(repeat('22', 64), 'hex'), 1, " +
+			"decode(repeat('33', 1184), 'hex'), now() - interval '1 hour' FROM user_devices d " +
+			"WHERE d.user_id = %d ON CONFLICT (device_id) DO NOTHING RETURNING key_id) " +
 			"SELECT COALESCE((SELECT encode(key_id, 'hex') FROM made), (SELECT " +
 			"encode(key_id, 'hex') FROM user_encryption_keys WHERE user_id = %d), '')",
 			userID,

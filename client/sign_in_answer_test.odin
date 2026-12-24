@@ -309,6 +309,55 @@ testSealedRefusalIsBelieved :: proc(t: ^testing.T) {
 	}
 }
 
+// Protocol 50 (#86): a refused device waits for the user, whatever the reason, and so does a client
+// asked for device lists, which it does not have.
+@(test)
+testSealedDeviceRefusalWaitsForTheUser :: proc(t: ^testing.T) {
+	expectRefused :: proc(
+		t: ^testing.T,
+		messageType: common.MessageType,
+		payload: any,
+		message: string,
+	) {
+		session: SignInTestSession
+		signInTestSession_init(&session)
+		defer signInTestSession_deinit(&session)
+		_, ok := signInTestDeliver(&session, messageType, payload)
+		event := signInTestFailureEvent(&session)
+		defer ClientTransportRuntimeEvent_deinit(&event)
+		testing.expectf(
+			t,
+			!ok &&
+			event.message == message &&
+			event.failureKind == .DeviceRefused &&
+			!event.retryable,
+			"expected %v to end the attempt with %q, got %q as %v",
+			messageType,
+			message,
+			event.message,
+			event.failureKind,
+		)
+	}
+	list := [1]u8{1}
+	for refusal in common.DeviceRefusal {
+		lists := make([dynamic][]u8)
+		defer delete(lists)
+		append(&lists, list[:])
+		expectRefused(
+			t,
+			.ServerDeviceRefused,
+			common.ServerDeviceRefusedPayload{refusal = refusal, lists = lists},
+			common.deviceRefusalMessage(refusal),
+		)
+	}
+	expectRefused(
+		t,
+		.ServerDeviceListRequired,
+		common.ServerDeviceListRequiredPayload{},
+		common.deviceRefusalMessage(.NotListed),
+	)
+}
+
 // An unencrypted ServerAuthSuccess or ServerRegistrationRequired is not the server's: the
 // attempt ends, nothing in it is taken, and the client tries again.
 @(test)
@@ -516,6 +565,8 @@ testSealedAnswerOfAnotherTypeIsRefused :: proc(t: ^testing.T) {
 		case .ServerAuthSuccess,
 		     .ServerRegistrationRequired,
 		     .ServerAuthFailure,
+		     .ServerDeviceListRequired,
+		     .ServerDeviceRefused,
 		     .ServerProtocolError:
 			continue
 		}

@@ -316,14 +316,14 @@ MainRouterState_registrationAllowsAttempt :: proc(
 	return false
 }
 
-// How many sessions from address are registering now.
+// How many sessions from address are registering now, or bringing their device lists.
 MainRouterState_registeringSessionsFrom :: proc(
 	state: ^MainRouterState,
 	address: RegistrationAddress,
 ) -> int {
 	count := 0
 	for _, session in state.peerSessions {
-		if session.isRegistering && session.peerAddress == address {
+		if (session.isRegistering || session.isBringingLists) && session.peerAddress == address {
 			count += 1
 		}
 	}
