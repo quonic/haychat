@@ -363,7 +363,7 @@ init :: proc(
 	init_state.persistConfig = true
 	profileDir := getConfigDir()
 	defer delete(profileDir)
-	init_state.keyStoreDir = keyStoreDirForProfile(profileDir, config.device_id)
+	init_state.keyStoreDir = keyStoreDirForProfile(profileDir, config)
 	// Connecting happens on the worker, so this returns at once and the window can show the
 	// connection status while it runs.
 	State_startNetwork(&init_state, onEventQueued, onEventQueuedData)

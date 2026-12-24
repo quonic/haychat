@@ -4230,7 +4230,7 @@ headlessMain :: proc(args: []string) -> int {
 
 	profileDir := getConfigDir()
 	defer delete(profileDir)
-	keyStoreDir := keyStoreDirForProfile(profileDir, config.device_id)
+	keyStoreDir := keyStoreDirForProfile(profileDir, config)
 	defer delete(keyStoreDir)
 	harness := HeadlessHarness {
 		out         = os.to_writer(jsonOut),

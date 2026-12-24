@@ -15,18 +15,25 @@ import "core:time"
 // account's pins would be taken for the restored one's, or a restored account would trust its
 // contacts on first use. So the order is:
 //
-//   1. Write every restored key store into keys.import-<device_id> next to keys, flushed.
-//      <device_id> is the new one the import gives the profile (decision 3), so the directory's
-//      name says which config.json it belongs to.
-//   2. Write the new config.json, flushed, over the old one (writeFileAtomically). This rename
-//      is the commit: before it the profile is the old one, after it the restored one.
-//   3. Rename keys to keys.old, keys.import-<device_id> to keys, and delete keys.old.
+//   1. Write every restored key store into keys.import-<random> next to keys, all on the disk
+//      before the next step (syncDirectory).
+//   2. Write the new config.json, flushed, over the old one (writeFileAtomically). Its
+//      restored_key_stores names the directory of step 1. This rename is the commit: before it
+//      the profile is the old one, after it the restored one.
+//   3. Once the commit is on the disk, rename keys to keys.old and keys.import-<random> to keys.
+//      Once those are on the disk, delete keys.old. The next save of config.json leaves
+//      restored_key_stores out.
 //
-// keyBackupFinishInstall does step 3, now and at every start (loadConfig): a staging directory
-// that carries the config's device_id is finished, any other belongs to an import that never
-// committed and is deleted. When the renames fail (a virus scanner holds a file open), the
-// client uses the staging directory as its key store directory until a later start succeeds
+// keyBackupFinishInstall does step 3, now and at every start (loadConfig). Only
+// restored_key_stores decides what is finished: nothing but step 2 writes it, so nothing the
+// user may do to the rest of config.json, like resetting device_id, turns a committed import
+// into an abandoned one. When the renames fail (a virus scanner holds a file open), the client
+// uses the staging directory as its key store directory until a later start succeeds
 // (keyStoreDirForProfile), so a restored account never runs with the old stores.
+//
+// A staging directory config.json does not name belongs to an import that never committed, or
+// to one another client is making right now. keyBackupDropAbandonedStaging deletes it at the
+// next start that holds the profile lock, which rules the second out.
 
 KEY_BACKUP_STAGING_PREFIX :: "keys.import-"
 KEY_BACKUP_RETIRED_DIR_NAME :: "keys.old"
@@ -40,22 +47,43 @@ joinPath :: proc(dir, name: string) -> string {
 	}
 }
 
+// The name of a new staging directory; the caller frees it.
 @(private = "file")
-stagingPath :: proc(profileDir, deviceID: string) -> string {
-	name := strings.concatenate({KEY_BACKUP_STAGING_PREFIX, deviceID})
-	defer delete(name)
-	return joinPath(profileDir, name)
+newStagingName :: proc() -> (name: string, ok: bool) {
+	random: [KEY_BACKUP_STAGING_RANDOM_BYTES]u8
+	if !common.generateRandomBytes(random[:]) {
+		return "", false
+	}
+	randomHex := common.encodeBytesToHex(random[:])
+	defer delete(randomHex)
+	return strings.concatenate({KEY_BACKUP_STAGING_PREFIX, randomHex}), true
 }
 
-// The key store directory of the profile in profileDir whose config has deviceID: keys, unless
-// an import's stores could not be moved there yet. The caller frees it.
-keyStoreDirForProfile :: proc(profileDir, deviceID: string) -> string {
+@(private = "file")
+KEY_BACKUP_STAGING_RANDOM_BYTES :: 16
+
+// The staging directory config.json names: an import that is committed, and whose stores may not
+// be in keys yet. "" without one. A name that is not a staging directory's was not written by an
+// import and is not followed out of the profile. The caller frees it.
+@(private = "file")
+committedStagingPath :: proc(profileDir: string, config: Config) -> string {
+	random := strings.trim_prefix(config.restored_key_stores, KEY_BACKUP_STAGING_PREFIX)
+	if len(random) != 2 * KEY_BACKUP_STAGING_RANDOM_BYTES ||
+	   len(random) == len(config.restored_key_stores) ||
+	   strings.contains_any(random, "/\\.:") {
+		return ""
+	}
+	return joinPath(profileDir, config.restored_key_stores)
+}
+
+// The key store directory of the profile in profileDir with config: keys, unless an import's
+// stores could not be moved there yet. The caller frees it.
+keyStoreDirForProfile :: proc(profileDir: string, config: Config) -> string {
 	if len(profileDir) == 0 {
 		return ""
 	}
-	if common.voiceDeviceIDIsValid(deviceID) {
-		staging := stagingPath(profileDir, deviceID)
-		if os.is_directory(staging) {
+	if staging := committedStagingPath(profileDir, config); len(staging) > 0 {
+		if os.exists(staging) {
 			return staging
 		}
 		delete(staging)
@@ -69,7 +97,8 @@ keyStoreDirForProfile :: proc(profileDir, deviceID: string) -> string {
 // ones the client holds in memory (borrowed, and copied), and every other one in keyStoreDir,
 // also of servers that are no longer in the list, so adding one again still finds its pins.
 // Fails rather than leave out a store it cannot read, because the backup would then restore a
-// server whose contacts are trusted on first use; failedFile (temp-allocated) names it.
+// server whose contacts are trusted on first use; failed (temp-allocated) names it, or the name or
+// address of BadNames.
 // contents must be empty, and is empty again on an error.
 keyBackupCollect :: proc(
 	contents: ^KeyBackupContents,
@@ -78,9 +107,9 @@ keyBackupCollect :: proc(
 	keyStoreDir: string,
 ) -> (
 	err: KeyBackupError,
-	failedFile: string,
+	failed: string,
 ) {
-	err, failedFile = keyBackupCollectInto(contents, config, loaded, keyStoreDir)
+	err, failed = keyBackupCollectInto(contents, config, loaded, keyStoreDir)
 	if err != .None {
 		KeyBackupContents_deinit(contents)
 	}
@@ -107,7 +136,7 @@ keyBackupCollectInto :: proc(
 	contents.encryptionPrivateKey = keyPair.privateKey
 	contents.encryptionKeyCreatedAt = config.encryption_key_created_at
 	contents.createdAt = time.time_to_unix(time.now())
-	contents.displayName = strings.clone(config.display_name)
+	contents.displayName = strings.clone(strings.trim_space(config.display_name))
 	for server in config.servers {
 		entry := KeyBackupServer {
 			port = server.port,
@@ -125,6 +154,9 @@ keyBackupCollectInto :: proc(
 		entry.host = strings.clone(server.host)
 		entry.displayName = strings.clone(server.display_name)
 		append(&contents.servers, entry)
+	}
+	if failedName, namesOK := keyBackupCheckNames(contents); !namesOK {
+		return .BadNames, fmt.tprint(failedName)
 	}
 
 	for store, index in loaded {
@@ -256,9 +288,14 @@ keyBackupWriteFile :: proc(
 	if os.is_directory(path) {
 		return .WriteFailed
 	}
-	if err := writeFileAtomically(path, file, {.Flush, .AnyMode}); err != nil {
+	if err := writeFileAtomically(path, file, {.Flush}); err != nil {
 		fmt.println("[Error] Failed to write the key backup:", err)
 		return .WriteFailed
+	}
+	// So that a USB stick pulled right after "Saved" has the file. It is written either way.
+	separator := strings.last_index_any(path, "/\\" when ODIN_OS == .Windows else "/")
+	if err := syncDirectory("." if separator < 0 else path[:separator + 1]); err != nil {
+		fmt.println("[Warning] The key backup may not be on the disk yet:", err)
 	}
 	return .None
 }
@@ -322,11 +359,15 @@ keyBackupMakeConfig :: proc(
 		return {}, .BadContents
 	}
 	deviceID, deviceOK := common.generateVoiceDeviceID()
-	if !deviceOK {
+	stagingName, stagingOK := newStagingName()
+	if !deviceOK || !stagingOK {
+		delete(stagingName)
 		return {}, .NoRandomness
 	}
 
 	next = Config_clone(current)
+	delete(next.restored_key_stores)
+	next.restored_key_stores = stagingName
 	common.wipeAndDeleteString(&next.private_key)
 	common.wipeAndDeleteString(&next.encryption_private_key)
 	common.wipeAndDeleteString(&next.encryption_kem_seed)
@@ -406,18 +447,29 @@ keyBackupMakeConfig :: proc(
 	return next, .None
 }
 
-// Step 1: the restored key stores, in the staging directory of deviceID. A failure leaves no
-// staging directory behind.
+// Step 1: the restored key stores, in config's staging directory and on the disk. A failure
+// leaves no staging directory behind.
 keyBackupStageStores :: proc(
 	contents: ^KeyBackupContents,
-	profileDir, deviceID: string,
+	profileDir: string,
+	config: Config,
 ) -> KeyBackupError {
-	staging := stagingPath(profileDir, deviceID)
+	staging := committedStagingPath(profileDir, config)
 	defer delete(staging)
 	if err := os.make_directory(staging, os.perm(0o700)); err != nil {
 		fmt.println("[Error] Failed to create the restored key stores' directory:", err)
 		return .ProfileWriteFailed
 	}
+	if !stageStoresInto(contents, staging) || syncDirectory(profileDir) != nil {
+		fmt.println("[Error] Failed to write the restored key stores")
+		os.remove_all(staging)
+		return .ProfileWriteFailed
+	}
+	return .None
+}
+
+@(private = "file")
+stageStoresInto :: proc(contents: ^KeyBackupContents, staging: string) -> bool {
 	for store in contents.stores {
 		fingerprint := common.fingerprintToHex(
 			common.fingerprintIdentityPublicKey(store.serverPublicKey),
@@ -427,22 +479,16 @@ keyBackupStageStores :: proc(
 		defer delete(path)
 		data, encoded := keyStoreEncode(store)
 		defer common.wipeAndDeleteBytes(&data)
-		if !encoded {
-			os.remove_all(staging)
-			return .ProfileWriteFailed
-		}
-		if err := writeFileAtomically(path, data, {.Flush}); err != nil {
-			fmt.println("[Error] Failed to write a restored key store:", err)
-			os.remove_all(staging)
-			return .ProfileWriteFailed
+		if !encoded || writeFileAtomically(path, data, {.Flush}) != nil {
+			return false
 		}
 	}
-	return .None
+	return syncDirectory(staging) == nil
 }
 
 // Puts contents into the profile in profileDir, whose config is current (steps 1 to 3 above).
-// On success next is the config now on disk, which the caller frees; on an error the profile on
-// disk is the old one, and next is empty.
+// On success next is the profile's new config, which the caller frees; on an error the profile
+// on disk is the old one, and next is empty.
 keyBackupInstall :: proc(
 	contents: ^KeyBackupContents,
 	current: Config,
@@ -452,76 +498,107 @@ keyBackupInstall :: proc(
 	err: KeyBackupError,
 ) {
 	made := keyBackupMakeConfig(contents, current) or_return
-	if stageErr := keyBackupStageStores(contents, profileDir, made.device_id);
-	   stageErr != .None {
+	if stageErr := keyBackupStageStores(contents, profileDir, made); stageErr != .None {
 		Config_deinit(&made)
 		return {}, stageErr
 	}
 	configPath := joinPath(profileDir, "config.json")
 	defer delete(configPath)
 	if !writeConfigFile(configPath, made, {.Flush}) {
-		staging := stagingPath(profileDir, made.device_id)
+		staging := committedStagingPath(profileDir, made)
 		defer delete(staging)
 		os.remove_all(staging)
 		Config_deinit(&made)
 		return {}, .ProfileWriteFailed
 	}
-	keyBackupFinishInstall(profileDir, made.device_id)
+	// config.json keeps a restored_key_stores without a directory until its next save, which
+	// says the same as none.
+	keyBackupFinishInstall(profileDir, &made)
 	return made, .None
 }
 
-// Step 3, and the clean-up of an import that was cut off (see the top of this file). Safe to
-// call at any time while the profile lock is held; without a staging directory it does nothing.
-keyBackupFinishInstall :: proc(profileDir, deviceID: string) {
-	if len(profileDir) == 0 || !common.voiceDeviceIDIsValid(deviceID) {
-		return
+// Step 3 (see the top of this file): brings in the stores of the import config names, and then
+// takes the name out of config. Returns whether it did, so config.json has to be saved. Without
+// an import to finish it only deletes a keys.old whose keys are in place.
+keyBackupFinishInstall :: proc(profileDir: string, config: ^Config) -> (changed: bool) {
+	if len(profileDir) == 0 {
+		return false
 	}
-	staging := stagingPath(profileDir, deviceID)
-	defer delete(staging)
-	keyBackupDropStaleStaging(profileDir, staging)
 	keys := joinPath(profileDir, KEY_STORE_DIR_NAME)
 	defer delete(keys)
 	retired := joinPath(profileDir, KEY_BACKUP_RETIRED_DIR_NAME)
 	defer delete(retired)
-	if os.is_directory(staging) {
-		if os.exists(keys) {
-			os.remove_all(retired)
-			if err := os.rename(keys, retired); err != nil {
-				fmt.println("[Warning] The old key stores could not be moved away yet:", err)
-				return
+	if len(config.restored_key_stores) > 0 {
+		staging := committedStagingPath(profileDir, config^)
+		defer delete(staging)
+		if len(staging) > 0 && os.exists(staging) {
+			if !keyBackupSwapStores(profileDir, staging, keys, retired) {
+				return false
 			}
+			fmt.println("[Info] Moved the restored key stores into the profile")
 		}
-		if err := os.rename(staging, keys); err != nil {
-			fmt.println("[Warning] The restored key stores could not be moved in yet:", err)
-			return
-		}
-		fmt.println("[Info] Moved the restored key stores into the profile")
+		delete(config.restored_key_stores)
+		config.restored_key_stores = ""
+		changed = true
 	}
-	// Only once the stores in keys are the config's own.
+	// Only when there are stores in keys, which are the config's own by now. Without any, these
+	// are the last ones the profile has, whosever they are.
 	if os.exists(retired) && os.exists(keys) {
-		if err := os.remove_all(retired); err != nil {
+		err := syncDirectory(profileDir)
+		if err == nil {
+			err = os.remove_all(retired)
+		}
+		if err != nil {
 			fmt.println("[Warning] The old key stores could not be deleted yet:", err)
 		}
 	}
+	return
 }
 
-// Deletes staging directories other than current: their import never wrote its config.json.
+// Renames keys to retired and staging to keys. After a failure staging, when it is still there,
+// goes on being the profile's key store directory (keyStoreDirForProfile).
 @(private = "file")
-keyBackupDropStaleStaging :: proc(profileDir, current: string) {
+keyBackupSwapStores :: proc(profileDir, staging, keys, retired: string) -> bool {
+	// The old stores may go only once the config that replaces their account is on the disk.
+	if err := syncDirectory(profileDir); err != nil {
+		fmt.println("[Warning] The restored key stores were not moved in yet:", err)
+		return false
+	}
+	if os.exists(keys) {
+		os.remove_all(retired)
+		if err := os.rename(keys, retired); err != nil {
+			fmt.println("[Warning] The old key stores could not be moved away yet:", err)
+			return false
+		}
+	}
+	if err := os.rename(staging, keys); err != nil {
+		fmt.println("[Warning] The restored key stores could not be moved in yet:", err)
+		// Where the file system has no locks, another client may have finished this import in
+		// between; what was moved away just now are the restored stores then.
+		if !os.exists(keys) {
+			os.rename(retired, keys)
+		}
+		return false
+	}
+	return true
+}
+
+// Deletes the staging directories config does not name: their import never wrote its config.json.
+// Only while the profile lock is held (see the top of this file).
+keyBackupDropAbandonedStaging :: proc(profileDir: string, config: Config) {
 	entries, readErr := os.read_all_directory_by_path(profileDir, context.allocator)
 	if readErr != nil {
 		return
 	}
 	defer os.file_info_slice_delete(entries, context.allocator)
 	for entry in entries {
-		if !strings.has_prefix(entry.name, KEY_BACKUP_STAGING_PREFIX) {
+		if !strings.has_prefix(entry.name, KEY_BACKUP_STAGING_PREFIX) ||
+		   entry.name == config.restored_key_stores {
 			continue
 		}
 		path := joinPath(profileDir, entry.name)
 		defer delete(path)
-		if path != current {
-			os.remove_all(path)
-		}
+		os.remove_all(path)
 	}
 }
 

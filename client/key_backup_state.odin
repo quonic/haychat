@@ -555,7 +555,7 @@ State_applyKeyBackup :: proc(state: ^State, contents: ^KeyBackupContents) -> Key
 	if err == .None {
 		defer Config_deinit(&next)
 		// Usually the same directory again (keyStoreDirForProfile).
-		State_replaceProfile(state, next, keyStoreDirForProfile(profileDir, next.device_id))
+		State_replaceProfile(state, next, keyStoreDirForProfile(profileDir, next))
 	}
 	if wasRunning {
 		State_startNetwork(state, state.networkWake, state.networkWakeData)

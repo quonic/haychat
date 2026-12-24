@@ -18,7 +18,7 @@ import "ui"
 @(private = "file")
 testState :: proc(config: Config, dir: string) -> State {
 	state := State_initFromConfig(config)
-	state.keyStoreDir = keyStoreDirForProfile(dir, config.device_id)
+	state.keyStoreDir = keyStoreDirForProfile(dir, config)
 	state.keyBackup.parameters = KEY_BACKUP_TEST_PARAMETERS
 	State_openSettings(&state, .Keys)
 	return state

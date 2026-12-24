@@ -67,6 +67,11 @@ Config :: struct {
 	// missing or malformed value with a new one, so deleting the key resets it. A copied profile
 	// directory keeps the same ID; reset it in the copy so the two count as different devices.
 	device_id:              string `json:"device_id,omitempty"`,
+	// The directory next to keys/ that still holds the key stores a key import restored (#84,
+	// key_backup_profile.odin), from the moment the import's config.json is written until the
+	// directory has become keys/. Only an import sets it. While it is set, the stores in keys/
+	// belong to the account the import replaced.
+	restored_key_stores:    string `json:"restored_key_stores,omitempty"`,
 	// This profile's end-to-end encryption key (e2ee-design.md 2.2, 9.3): an X25519 key pair in
 	// hex, the identity key's signature over the bundle, and the bundle's creation time (Unix
 	// seconds). Like private_key, encryption_private_key is a secret and config.json stays 0600.
@@ -210,14 +215,25 @@ loadConfig :: proc() -> (config: Config) {
 		shouldPersist = true
 	}
 
+	configDir := getConfigDir()
+	defer delete(configDir)
+	locked := profileLockHeldByProcess()
+	// A key import that was cut off after its config.json landed still has to bring its key
+	// stores in (#84). Before the config is saved without the field that says so.
+	if keyBackupFinishInstall(configDir, &config) {
+		shouldPersist = true
+	}
+	if locked {
+		keyBackupDropAbandonedStaging(configDir, config)
+		removeLeftoverTemporaryFiles(configDir)
+		keyStoreDir := keyStoreDirForProfile(configDir, config)
+		defer delete(keyStoreDir)
+		removeLeftoverTemporaryFiles(keyStoreDir)
+	}
+
 	if shouldPersist {
 		saveConfig(config)
 	}
-	// A key import that was cut off after its config.json landed still has to bring its key
-	// stores in; one cut off before it leaves only its staging directory (#84).
-	configDir := getConfigDir()
-	defer delete(configDir)
-	keyBackupFinishInstall(configDir, config.device_id)
 
 	return config
 }
@@ -255,60 +271,6 @@ writeConfigFile :: proc(path: string, config: Config, options := FileWriteOption
 		return false
 	}
 	return true
-}
-
-FileWriteOption :: enum {
-	// Flush the file to the disk before it replaces the old one, so that not even a power cut
-	// leaves a new name with old or no contents.
-	Flush,
-	// Write the file even where its mode cannot be set, as on a USB stick's FAT file system.
-	// Only for contents that are encrypted themselves.
-	AnyMode,
-}
-FileWriteOptions :: bit_set[FileWriteOption]
-
-// Writes data to path so that a reader sees either the old file or the new one, never a part:
-// it goes to path + ".tmp" (mode 0600, only the user may read it) and is renamed over path.
-// A failed write leaves path as it was.
-writeFileAtomically :: proc(
-	path: string,
-	data: []u8,
-	options := FileWriteOptions{},
-) -> os.Error {
-	tempPath := strings.concatenate({path, ".tmp"})
-	defer delete(tempPath)
-	err := os.write_entire_file_from_bytes(tempPath, data, os.perm(0o600))
-	if err == nil {
-		// The mode only applies to a new file; an old temporary file keeps its own.
-		modeErr := os.change_mode(tempPath, os.perm(0o600))
-		if .AnyMode not_in options {
-			err = modeErr
-		}
-	}
-	if err == nil && .Flush in options {
-		err = flushFile(tempPath)
-	}
-	if err == nil {
-		err = os.rename(tempPath, path)
-	}
-	if err != nil {
-		os.remove(tempPath)
-	}
-	return err
-}
-
-// Flushes a written file to the disk.
-@(private = "file")
-flushFile :: proc(path: string) -> os.Error {
-	file, openErr := os.open(path, {.Read, .Write})
-	if openErr != nil {
-		return openErr
-	}
-	err := os.sync(file)
-	if closeErr := os.close(file); err == nil {
-		err = closeErr
-	}
-	return err
 }
 
 ensureConfigDirExists :: proc() -> bool {
@@ -893,6 +855,7 @@ Config_clone :: proc(config: Config) -> Config {
 		video_camera_fps = config.video_camera_fps,
 		video_receive_cameras = config.video_receive_cameras,
 		device_id = strings.clone(config.device_id),
+		restored_key_stores = strings.clone(config.restored_key_stores),
 		encryption_private_key = strings.clone(config.encryption_private_key),
 		encryption_public_key = strings.clone(config.encryption_public_key),
 		encryption_key_signature = strings.clone(config.encryption_key_signature),
@@ -931,6 +894,7 @@ Config_deinit :: proc(config: ^Config) {
 	delete(config.video_camera_device)
 	delete(config.video_camera_resolution)
 	delete(config.device_id)
+	delete(config.restored_key_stores)
 	common.wipeAndDeleteString(&config.encryption_private_key)
 	delete(config.encryption_public_key)
 	delete(config.encryption_key_signature)

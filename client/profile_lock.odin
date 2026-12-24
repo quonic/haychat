@@ -100,6 +100,13 @@ profileLockTakeForProcess :: proc() -> ProfileLockResult {
 	return result
 }
 
+// Whether this process holds its profile's lock, so no other client can be using the profile.
+// False on a file system without locks, where one may be: what only looks abandoned there may
+// be another client's work in progress.
+profileLockHeldByProcess :: proc() -> bool {
+	return processProfileLock.held
+}
+
 // Releases this process's lock (only needed where the process goes on without the profile).
 profileLockReleaseForProcess :: proc() {
 	profileLockRelease(&processProfileLock)
