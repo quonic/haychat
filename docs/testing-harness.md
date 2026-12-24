@@ -101,6 +101,11 @@ received; every command prints exactly one result line, `{"ok":true,"cmd":"NAME"
 `{"ok":false,"cmd":"NAME","error":"..."}`. Events that arrive while a command runs (for
 example during `wait` or `sleep`) are printed as they arrive, before the result.
 
+An argument that is one word may be in double quotes, which lets it hold spaces:
+`voice-sink "device:Speakers (High Definition Audio Device)"`. The quotes surround the whole word
+and there are no escapes. Text that takes the rest of the line (messages, reasons, names of files
+to upload, passphrases) is taken as it is, quotes included.
+
 | Command | Result |
 | --- | --- |
 | `status` | `connection` (`connecting`, `connected`, `retrying`, `failed`, or `none` without a server), `connected` (true when signed in), `retryInMS` (time until the next attempt while `retrying`), `serverID`, `server` (`host:port`), `userID`, `nickname`, `isAdmin` (the server's admin flag for this session, see `connected`; `account_updated` changes it), `nicknameLocked` (an admin set and locked the name), `selectedRoomID`, `lastError` (the last raw failure or disconnect reason) |
@@ -152,8 +157,8 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `read room\|dm ID [MESSAGE_ID]` | Marks room ID, or the direct conversation with user ID, read up to MESSAGE_ID; without it, up to the newest message loaded for that conversation (an `ok:false` result when nothing is loaded: fetch it with `history` or `dm-history` first). `ok` means the request went out (`serverID`, `kind`, `conversationID`, `messageID`). When the marker moved, every session of your account, this one included, gets a `read_marker` event; a read that moves nothing (the marker is already there) gets no answer. Not a member, or no such user, is a `protocol_error` (`Not a room member`, `Unknown user`). |
 | `voice-join ROOM_ID` | Joins the room's voice on the selected server (leaving any other first). `ok` (`serverID`, `roomID`, `status` `joining`) means the request went out; the join completes with `voice_participants` carrying `"recipientJoined":true`, then `voice_status` `joined` once the engine runs. A refusal arrives as `voice_join_rejected`. See [Voice](#voice). |
 | `voice-leave` | Leaves voice and stops the engine (`serverID` and `roomID` it left, 0 when it was not in voice, and the `status` after it). A file sink is closed, complete, at this point. |
-| `voice-source SPEC` | What the next join sends: `tone:HZ[:AMP]` (a sine, amplitude 0 to 1, default 0.5), `file:PATH` (raw F32LE mono 48 kHz, silent after its end), `silence` (the default), or `device[:NAME]` (an SDL recording device; the only way SDL audio is initialised). |
-| `voice-sink SPEC` | Where the next join plays: `file:PATH` (every speaker mixed into raw F32LE mono 48 kHz, silence written while nobody speaks), `null` (the default: decode and discard), or `device[:NAME]` (an SDL playback device). |
+| `voice-source SPEC` | What the next join sends: `tone:HZ[:AMP]` (a sine, amplitude 0 to 1, default 0.5), `file:PATH` (raw F32LE mono 48 kHz, silent after its end), `silence` (the default), or `device[:NAME]` (an SDL recording device; the only way SDL audio is initialised). A name with spaces needs quotes around the whole word: `voice-source "device:Microphone (High Definition Audio Device)"`. |
+| `voice-sink SPEC` | Where the next join plays: `file:PATH` (every speaker mixed into raw F32LE mono 48 kHz, silence written while nobody speaks), `null` (the default: decode and discard), or `device[:NAME]` (an SDL playback device; quoted as for `voice-source`). |
 | `voice-gate vad [THRESHOLD_DB]\|ptt\|open` | Voice activity (threshold in dBFS, -100 to below 0, default -45), push-to-talk, or `open`: push-to-talk with the key held, so every frame is sent. Applies at once and to the next join. |
 | `voice-mute on\|off`, `voice-deafen on\|off` | Mute closes the gate at once and deafen stops playback at once; both are then sent to the server (which shows them in `voice_participants`) and carried by the next join. |
 | `voice-ptt down\|up` | Presses or releases push-to-talk (local only). |
@@ -1668,8 +1673,10 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `wait-count N "TEXT" [TIMEOUT_MS]` | Waits until TEXT is drawn at least N times, N from 1 to 1000 (e.g. a user under both Direct Messages and Members). |
 | `wait-gone "TEXT" [TIMEOUT_MS]` | Waits until TEXT is no longer drawn (e.g. `wait-gone "Join voice"` after a room became text-only). |
 | `assert-text "TEXT"` | Fails unless TEXT is drawn in the current frame. |
-| `click "TEXT"` | Clicks the centre of the most recently drawn TEXT that lies on a widget (button, sidebar row, rail button, input placeholder), or else the most recent TEXT anywhere. A sidebar row therefore wins over a header repeating its label. |
-| `click-id NAME [INT...]` | Clicks the widget whose ID is `ui.idOf(NAME, INT...)`, the same name and values the view passes (up to 4 integers), e.g. `click-id dm-input 1 7` for the DM composer with user 7 on server 1, or `click-id room-input 1 1`. |
+| `click "TEXT"` | Clicks the centre of the most recently drawn TEXT that lies on a widget (button, sidebar row, rail button, input placeholder), or else the most recent TEXT anywhere. A sidebar row therefore wins over a header repeating its label. A button that is held back because it appeared by itself (#311, see [Buttons That Are Held Back](#buttons-that-are-held-back)) is clicked once it is ready, or the command fails after 5000 ms. |
+| `click-now "TEXT"` | As `click`, but also clicks a button that is held back, which then ignores it. |
+| `click-id NAME [INT...]` | Clicks the widget whose ID is `ui.idOf(NAME, INT...)`, the same name and values the view passes (up to 4 integers), e.g. `click-id dm-input 1 7` for the DM composer with user 7 on server 1, or `click-id room-input 1 1`. It waits for a button that is held back, as `click` does. |
+| `clock hold`, `clock advance MS`, `clock run` | Stops the clock that the interface goes by, moves it on while it is stopped, and lets it run on. See [Buttons That Are Held Back](#buttons-that-are-held-back). |
 | `click X Y` | Clicks at window coordinates. |
 | `right-click "TEXT"`, `right-click-id NAME [INT...]`, `right-click X Y` | The same lookups as `click`, `click-id` and `click X Y`, with the right mouse button: this opens a context menu (see [Context Menus](#context-menus)). |
 | `hover "TEXT"`, `hover-id NAME [INT...]`, `hover X Y` | The same lookups as `click`, `click-id` and `click X Y`, but only moves the pointer there, pressing nothing: what opens on hover (a tooltip, a message's edit history on "(edited)", see [Message Edits](#message-edits-1)) opens after its delay, so follow it with `wait-text`. Hover somewhere else (e.g. `hover 640 80`) to move the pointer away. |
@@ -1691,6 +1698,28 @@ After every click, right-click and hover command (by text, ID or coordinates), `
 `key`, `attach-file`, `save-path`, `drop-file` and `hold-keys` the next command waits until two
 more frames are drawn, so the input has been handled and its effects are on screen.
 Waits re-check every frame and at least every 10 ms.
+
+### Buttons That Are Held Back
+
+The buttons of something that appeared by itself (a link's question, a banner about a changed key)
+take no click for half a second and look disabled (#311, `client/ui/guard.odin`). `click` and
+`click-id` wait for them, so a script needs nothing special. To check that a button is held back,
+stop the interface's clock, so that the test does not depend on how fast the machine is:
+
+```
+clock hold
+wait-text "Join"            # a haychat:// link was handed over
+click-now "Join"            # ignored
+wait 300
+assert-text "Join"
+clock advance 500           # half a second after the ignored click
+click "Join"
+wait-gone "Join"
+clock run
+```
+
+An ignored click starts the half second again. The clock also drives tooltips and the caret. The
+script's own waits and timeouts, the network and everything else go on.
 
 ### Context Menus
 

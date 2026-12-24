@@ -234,9 +234,9 @@ one server, and keep chatting anywhere while you are.
 - **Nobody hears you, or you hear nobody:**
   - On Linux, check that libopus is installed (the voice bar says so if it is missing).
   - In **Settings → Voice**, check that the right microphone and speakers are chosen.
-  - On Windows, "Microphone not available: … Access is denied." means that Windows keeps the
-    microphone from programs: Windows' Settings → **Privacy & security** → **Microphone** → let
-    desktop apps access it.
+  - On Windows, "Microphone not available: Windows keeps it from programs" means what it says:
+    turn on **Let desktop apps access your microphone** in Windows' Settings → **Privacy &
+    security** → **Microphone**, and join again.
   - Check that you are not muted or deafened.
   - Open **Test microphone** and speak: the meter should move, and its bar should cross the
     threshold line while you talk. If it stays under the line, move the **voice activity

@@ -857,3 +857,27 @@ testGuardWaitsWhileItsDialogIsCovered :: proc(t: ^testing.T) {
 	GuardedWindow_click(&window, GUARDED_DO_IT)
 	testing.expect(t, window.doIt == 1, "expected a later one to count")
 }
+
+// A script asks whether the button it is about to click is held back. What was drawn over the
+// button in its own layer (the chip around it) does not answer for it, and a button under a
+// dialog does not answer for the dialog's.
+@(test)
+testAutomationFindsAHeldButton :: proc(t: ^testing.T) {
+	_ = t
+	automation: Automation
+	defer {
+		delete(automation.widgets)
+	}
+	clip := Rect{0, 0, 200, 200}
+	button := Rect{10, 10, 20, 20}
+	centre := rectCentre(button)
+	assert(!Automation_heldAt(&automation, centre), "expected nothing held where nothing is")
+	Automation_recordWidget(&automation, ID(1), button, clip, true)
+	Automation_recordWidget(&automation, ID(2), {0, 0, 100, 100}, clip)
+	assert(Automation_heldAt(&automation, centre), "expected the button inside the chip held")
+	assert(!Automation_heldAt(&automation, {50, 50}), "expected the chip around it not held")
+	Automation_recordWidget(&automation, ID(3), button, clip, false, ID(9))
+	assert(!Automation_heldAt(&automation, centre), "expected the dialog's button to answer")
+	Automation_recordWidget(&automation, ID(4), button, clip, true, ID(9))
+	assert(Automation_heldAt(&automation, centre), "expected the dialog's held button to answer")
+}

@@ -171,7 +171,8 @@ Nothing syncs them between devices; a [settings file](#settings-files) carries t
 ## haychat:// Links
 
 `haychat://` links (protocol 25, plan D19) are handed from the process the link starts to a
-HayChat window that already runs, which comes to the front, through a file only the user can
+HayChat window that already runs, which comes to the front (at most every five seconds, since a web
+page can open links by itself, #311), through a file only the user can
 read: `link-handoff` in
 `$XDG_RUNTIME_DIR/haychat/` (or, without a runtime directory, the config directory; on Windows
 `%APPDATA%\haychat\`), created new with mode 0600 and deleted once read. The window records

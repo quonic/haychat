@@ -161,12 +161,15 @@ An invite link (`haychat://HOST:PORT/invite/CODE?key=…`) holds the server's ad
 and the server's identity key. Opening one (HayChat registers itself as the handler for
 `haychat://` links when it starts; see
 [client configuration](client-configuration.md#haychat-links)) hands it to the running window,
-which comes to the front, or starts HayChat, which asks first: **Sign up on SERVER with an
+which comes to the front (at most every five seconds; after that it only asks for attention), or
+starts HayChat, which asks first: **Sign up on SERVER with an
 invite?** with the server key's fingerprint, **Continue** and **Cancel**. Continue adds the
 server if it is new, pins the link's key, switches to it and opens the sign-up screen with the
 code filled in; you still press **Sign up**. A link that names another key than the one already
 pinned for that address is refused, because it may not lead to the real server. A link for a
-server where you already have an account only says so.
+server where you already have an account only says so. The buttons are grey for half a second when
+the question appears, so that a double click in the browser does not answer it. The same goes for
+other questions that appear by themselves, such as the one about a server's changed key.
 
 ## Rooms, Direct Messages and Unread Counts
 
@@ -498,6 +501,9 @@ the echo of what it plays when WebRTC audio processing is available (see
   speaking dot, an input level meter, and **Mute**, **Deafen** and **Leave**; "Joining voice…"
   and "Rejoining voice…" while on the way; the error ("Voice unavailable: libopus not found",
   "Microphone not available: …", or the server's refusal) with **Dismiss** when voice failed.
+  When your only microphone goes away while you are in voice, you stay in the room and hear the
+  others; the bar can say that they do not hear you. It is used again when it is back. Joining
+  needs a microphone.
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before

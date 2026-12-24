@@ -19,9 +19,10 @@ DrawnText :: struct {
 
 // The visible hit-test area a widget passed to interact in the last frame, in render pixels.
 WidgetRect :: struct {
-	id:   ID,
-	rect: Rect,
-	held: bool, // Held back: it appeared by itself a moment ago (guard.odin)
+	id:      ID,
+	rect:    Rect,
+	held:    bool, // Held back: it appeared by itself a moment ago (guard.odin)
+	overlay: ID, // The overlay it was drawn in, 0 for none
 }
 
 CaptureStatus :: enum u8 {
@@ -90,12 +91,13 @@ Automation_recordWidget :: proc(
 	r: Rect,
 	clip: Rect,
 	held := false,
+	overlay: ID = 0,
 ) {
 	visible := intersect(r, clip)
 	if visible.w <= 0 || visible.h <= 0 {
 		return
 	}
-	append(&automation.widgets, WidgetRect{id, visible, held})
+	append(&automation.widgets, WidgetRect{id, visible, held, overlay})
 }
 
 Automation_text :: proc(automation: ^Automation, drawn: DrawnText) -> string {
@@ -149,11 +151,22 @@ Automation_findText :: proc(automation: ^Automation, text: string) -> (Rect, boo
 	return automation.texts[fallback].rect, true
 }
 
-// Whether a press at p would do nothing because the widget there is held back (guard.odin).
+// Whether a press at p would do nothing because the widget there is held back (guard.odin). What
+// was drawn last there says which overlay is on top. Within it any widget counts: a button takes
+// its press before the row or chip around it, which may be drawn after it.
 Automation_heldAt :: proc(automation: ^Automation, p: Vec2) -> bool {
+	overlay: ID
+	found := false
 	#reverse for widget in automation.widgets {
-		if contains(widget.rect, p) {
-			return widget.held
+		if !contains(widget.rect, p) {
+			continue
+		}
+		if !found {
+			overlay = widget.overlay
+			found = true
+		}
+		if widget.held && widget.overlay == overlay {
+			return true
 		}
 	}
 	return false
@@ -264,6 +277,8 @@ automationText :: #force_inline proc(ctx: ^Context, r: Rect, str: string) {
 @(private)
 automationWidget :: #force_inline proc(ctx: ^Context, id: ID, r: Rect) {
 	if ctx.automation != nil {
-		Automation_recordWidget(ctx.automation, id, r, currentClip(ctx), guardHolds(ctx))
+		overlay := ctx.overlay.drawing ? ctx.overlay.nextID : 0
+		held := guardHolds(ctx)
+		Automation_recordWidget(ctx.automation, id, r, currentClip(ctx), held, overlay)
 	}
 }

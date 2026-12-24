@@ -393,12 +393,18 @@ for hearing, real devices and games.
    session stays joined, and audio continues on the new device after a short gap.
 10. **Unplugging a headset while joined:** voice moves to the system default, and the chosen
     device stays listed in Settings → Voice as "(not connected)". Plug it back in: voice
-    returns to it.
+    returns to it. Then with the headset chosen as the output and one microphone (#310): unplug the
+    headset, then the microphone, and plug the headset in again. You hear the others in it, and the
+    voice bar says that no microphone is available and that the others do not hear you. Plug the
+    microphone in: they hear you again.
 11. **Bluetooth headset (if you have one):** opening the microphone can switch the headset to
     its hands-free profile, which changes the sound quality. Note what Windows does, and
     whether HayChat keeps playing.
 12. **Reconnect:** disconnect the network for a few seconds. The voice bar says "Rejoining
     voice…", and voice comes back without a click.
+13. **A refused microphone (#310):** in Windows' Settings → Privacy & security → Microphone turn
+    **Let desktop apps access your microphone** off and join voice. The message names that place
+    in the settings. Turn it on again, and joining works.
 
 ### Windows Voice Processing (Spike)
 
@@ -427,7 +433,10 @@ invite code to give:
    **Continue** opens the sign-up screen with the code filled in.
 3. **A link with a window open:** with HayChat running, open another invite link. No second
    window opens; the running one comes to the front with the confirmation within about a second, and
-   `%APPDATA%\haychat\link-handoff` is gone afterwards.
+   `%APPDATA%\haychat\link-handoff` is gone afterwards. Double-click the link so that the second
+   click lands where **Continue** appears: the question stays, its button grey for half a second
+   (#311). Open links again and again within five seconds: every link's question appears, but the
+   window comes to the front only for the first and then flashes in the taskbar.
 4. **Two windows:** start HayChat, then a second window on another profile (from a PowerShell
    with `$env:APPDATA` set to an empty folder; the same profile only raises the first, step 7).
    A link opened from the desktop goes to the first window. Close the second window and open
@@ -465,7 +474,8 @@ PowerShell window every time. The profile is then `C:\hctest\haychat`.
 2. **Saving over a file:** change a setting, close HayChat and start it again. The setting is kept,
    it is the same account, and the person is still verified.
 3. **Export:** Settings → **Keys** → **Export…** into a folder, once more over the same file, and
-   to a USB stick if you have one. Each place holds the `.hckeys` file and no `.tmp` file.
+   to a USB stick if you have one. Each place holds the `.hckeys` file and no `.tmp` file. In the
+   smallest window at 150 % display scale "Saved to …" is in view (#310).
 4. **Import over the account:** restore the backup through its confirmation. HayChat connects again
    as the same account, the person is still verified, and the profile holds no `keys.import-…` or
    `keys.old-…` directory.
@@ -474,6 +484,10 @@ PowerShell window every time. The profile is then `C:\hctest\haychat`.
    after another restart.
 6. **Own copies:** close HayChat, copy `keys` to `keys.old` in the profile, start HayChat and close
    it. The copy is still there.
+7. **Long paths (#310):** start HayChat with `$env:APPDATA` at folders whose path has 230, 250, 262
+   and 300 characters, and once at a relative path. It starts without "Could not lock the profile",
+   keeps a changed setting over a restart, and a second `--headless` client on the same folder
+   exits with code 3.
 
 Report anything that differs, with the Windows version and the device names.
 
