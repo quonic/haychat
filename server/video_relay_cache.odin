@@ -21,7 +21,7 @@ import "core:crypto"
 // fragments[p % VIDEO_RELAY_CACHE_FRAGMENTS] while tail <= p < head.
 
 // How long a fragment can be asked for. An answer older than this comes too late: the viewer
-// has given the frame up (VIDEO_REPAIR_DEADLINE in client/video_repair.odin).
+// has given the frame up (VIDEO_REPAIR_DEADLINE_MS in client/video_reassembly.odin).
 VIDEO_RELAY_CACHE_MAX_AGE_NANOS :: i64(300 * 1_000_000)
 // 300 ms at 13 Mbit/s, several times what the default settings let one stream send.
 VIDEO_RELAY_CACHE_BYTES :: 512 * 1024

@@ -234,9 +234,9 @@ ServerVideoBitratePayload :: struct {
 // The frame counts are what the viewer could decode, after lost fragments were asked for again
 // (VideoNack); the fragment counts (protocol 44, #223) are what the network did, before any
 // repair: a fragment that came only as a repair counts as lost, and so does a whole frame the
-// viewer saw nothing of (as one fragment, since it cannot know how many there were). The server
-// chooses layers and plans the repair traffic by the fragments, so a repaired stream still counts
-// as a lossy one.
+// viewer never saw anything of (as one fragment, since it cannot know how many there were). The
+// server chooses layers and plans the repair traffic by the fragments alone, so a repaired stream
+// still counts as a lossy one.
 VideoReceiverReportEntry :: struct {
 	userId:            int,
 	kind:              VideoStreamKind,

@@ -57,10 +57,16 @@ VIDEO_LOSS_HISTORY_SECONDS :: 5
 VIDEO_LOSS_DECREASE_WINDOW_SECONDS :: 2
 VIDEO_LOSS_DECREASE_PERCENT :: 5 // above this over two seconds, the ceiling falls 15%
 VIDEO_LOSS_INCREASE_PERCENT :: 1 // below this for five seconds, it rises 5%
-// Design 4.4: per-viewer temporal layer choice.
+// Design 4.4: per-viewer temporal layer choice, by the fragments the network lost over the last
+// reports, before any repair (#223). Repair keeps video whole at a few percent, so that costs no
+// layer and an earlier one comes back; above 10 % the link is taken to be too small for the
+// stream. A second of video is only some tens of fragments, so one report alone says little: a
+// steady 5 % would cost a layer every half minute.
 VIDEO_LAYER_DOWN_LOSS_PERCENT :: 10
-VIDEO_LAYER_UP_LOSS_PERCENT :: 2
+VIDEO_LAYER_UP_LOSS_PERCENT :: 6
 VIDEO_LAYER_UP_AFTER_MS :: 5000
+VIDEO_LAYER_LOSS_REPORTS :: 3
+VIDEO_LAYER_DOWN_AFTER_REPORTS :: 2
 // The allocator plans at most this much repair traffic for a viewer (#223): one that reports more
 // is not helped by repairs, and must not take the budget from the others.
 VIDEO_REPAIR_LOSS_PERCENT_MAX :: 50
@@ -84,12 +90,16 @@ VideoViewerState :: struct {
 	peerID:      u32,
 	quality:     common.VideoQuality,
 	maxLayer:    u8, // the highest temporal layer its loss allows (design 4.4); Low forwards only 0
-	goodMs:      int, // time below 2% loss since the layer last changed
-	// The fragments its last report counted as lost before any repair, in percent (#223).
+	goodMs:      int, // time below VIDEO_LAYER_UP_LOSS_PERCENT since the layer last changed
+	// The fragments its last reports counted as received and lost, a ring, and how many reports
+	// came since the layer last changed.
+	lossReports: [VIDEO_LAYER_LOSS_REPORTS]VideoLossSample,
+	reportCount: int,
+	// The loss over them in percent, for the repair traffic the allocator plans.
 	lossPercent: int,
 }
 
-// One second of a stream's ingress, from the relay's counters.
+// One second of a stream's ingress, from the relay's counters, or of what one viewer received.
 VideoLossSample :: struct {
 	received: u64,
 	lost:     u64,
@@ -1443,6 +1453,8 @@ MainRouterState_handleClientVideoSubscribe :: proc(
 	if starting {
 		viewer.maxLayer = videoTopLayer(stream^)
 		viewer.goodMs = 0
+		viewer.reportCount = 0
+		viewer.lossPercent = 0
 	}
 	if starting ||
 	   wasForwarding != common.videoQualityForwards(req.quality) ||
@@ -1504,13 +1516,13 @@ MainRouterState_handleClientVideoKeyframeRequest :: proc(
 
 // ClientVideoReceiverReport: what this viewer received of each stream over the last interval
 // (design 4.4). At most one a second per session counts; each entry moves that viewer's
-// temporal layer: above 10% lost it drops one, below 2% for five seconds it adds one back.
+// temporal layer (videoViewerTakeReport).
 //
-// Lost means either measure (#223): fragments the network lost, before any repair, so that
-// repairs never hide a bad link and high loss still lowers what is sent over it; and frames that
-// could not be decoded, so that a viewer whose repairs fail is not left at a layer it cannot use.
-// The fragments' share is also what the allocator plans for repairs. The relay hears only
-// layer changes.
+// Lost means fragments the network lost, before any repair (#223), so that repairs never hide a
+// bad link and high loss still lowers what is sent over it. Their share is also what the
+// allocator plans for repairs. Frames that stayed lost are only a statistic: when repairs fail
+// at a loss below the threshold, a long round trip is the reason, and that sends no less with a
+// layer fewer. The relay hears only layer changes.
 MainRouterState_handleClientVideoReceiverReport :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -1562,42 +1574,59 @@ MainRouterState_handleClientVideoReceiverReport :: proc(
 			continue
 		}
 		viewer := videoFindViewer(stream, peerID)
-		frames := entry.framesComplete + entry.framesLost
-		fragments := entry.fragmentsReceived + entry.fragmentsLost
-		if viewer == nil || frames + fragments == 0 {
+		if viewer == nil || entry.fragmentsReceived + entry.fragmentsLost == 0 {
 			continue
 		}
-		viewer.lossPercent = entry.fragmentsLost * 100 / max(fragments, 1)
-		above :: proc(lost, total, percent: int) -> bool {
-			return lost * 100 > total * percent
-		}
 		before := videoViewerLayer(stream^, viewer^)
-		top := videoTopLayer(stream^)
-		switch {
-		case above(entry.framesLost, frames, VIDEO_LAYER_DOWN_LOSS_PERCENT),
-		     above(entry.fragmentsLost, fragments, VIDEO_LAYER_DOWN_LOSS_PERCENT):
-			if viewer.maxLayer > 0 {
-				viewer.maxLayer -= 1
-			}
-			viewer.goodMs = 0
-		case entry.framesLost * 100 < max(frames, 1) * VIDEO_LAYER_UP_LOSS_PERCENT &&
-		     entry.fragmentsLost * 100 < max(fragments, 1) * VIDEO_LAYER_UP_LOSS_PERCENT:
-			viewer.goodMs += min(entry.intervalMs, VIDEO_LAYER_REPORT_INTERVAL_MAX_MS)
-			if viewer.goodMs >= VIDEO_LAYER_UP_AFTER_MS {
-				viewer.goodMs = 0
-				if viewer.maxLayer < top {
-					viewer.maxLayer += 1
-				}
-			}
-		case:
-			viewer.goodMs = 0
-		}
+		videoViewerTakeReport(viewer, entry, videoTopLayer(stream^))
 		if before != videoViewerLayer(stream^, viewer^) {
 			room.routeDirty = true
 		}
 	}
 	if room.routeDirty {
 		MainRouterState_videoSendRoute(pm, state, req.roomId)
+	}
+}
+
+// Counts one report of viewer's and moves its layer when the loss says so (design 4.4).
+@(private = "file")
+videoViewerTakeReport :: proc(
+	viewer: ^VideoViewerState,
+	entry: common.VideoReceiverReportEntry,
+	top: u8,
+) {
+	viewer.lossReports[viewer.reportCount % VIDEO_LAYER_LOSS_REPORTS] = {
+		received = u64(entry.fragmentsReceived),
+		lost     = u64(entry.fragmentsLost),
+	}
+	viewer.reportCount += 1
+	total: VideoLossSample
+	for sample in viewer.lossReports[:min(viewer.reportCount, VIDEO_LAYER_LOSS_REPORTS)] {
+		total.received += sample.received
+		total.lost += sample.lost
+	}
+	fragments := max(total.received + total.lost, 1)
+	viewer.lossPercent = int(total.lost * 100 / fragments)
+
+	switch {
+	case total.lost * 100 > fragments * VIDEO_LAYER_DOWN_LOSS_PERCENT:
+		viewer.goodMs = 0
+		if viewer.reportCount >= VIDEO_LAYER_DOWN_AFTER_REPORTS && viewer.maxLayer > 0 {
+			viewer.maxLayer -= 1
+			// What was lost with the layer says nothing about the link without it.
+			viewer.reportCount = 0
+		}
+	case total.lost * 100 < fragments * VIDEO_LAYER_UP_LOSS_PERCENT:
+		viewer.goodMs += min(entry.intervalMs, VIDEO_LAYER_REPORT_INTERVAL_MAX_MS)
+		if viewer.goodMs >= VIDEO_LAYER_UP_AFTER_MS {
+			viewer.goodMs = 0
+			if viewer.maxLayer < top {
+				viewer.maxLayer += 1
+				viewer.reportCount = 0
+			}
+		}
+	case:
+		viewer.goodMs = 0
 	}
 }
 

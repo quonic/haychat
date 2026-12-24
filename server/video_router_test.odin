@@ -870,7 +870,7 @@ testVideoRouterReceiverReportsChooseLayers :: proc(t: ^testing.T) {
 	report :: proc(
 		h: ^RouterTestHarness,
 		clients: []RouterVoiceTestClient,
-		complete, lost: int,
+		received, lost: int,
 	) -> (
 		layer: int,
 		routes: int,
@@ -883,8 +883,9 @@ testVideoRouterReceiverReportsChooseLayers :: proc(t: ^testing.T) {
 			common.VideoReceiverReportEntry {
 				userId = 11,
 				kind = .Camera,
-				framesComplete = complete,
-				framesLost = lost,
+				framesComplete = 30,
+				fragmentsReceived = received,
+				fragmentsLost = lost,
 				bytes = 100_000,
 				intervalMs = 1000,
 			},
@@ -908,21 +909,31 @@ testVideoRouterReceiverReportsChooseLayers :: proc(t: ^testing.T) {
 		return layer, len(drain.videoRoutes)
 	}
 	b := &clients[1]
-	layer, routes := report(&h, two, 24, 6) // 20% lost
+	layer, routes := report(&h, two, 80, 20) // 20% lost
+	assert(routes == 0, "expected one report alone to change nothing")
+	layer, routes = report(&h, two, 80, 20)
 	assert(layer == 1 && routes == 1, fmt.tprintf("expected layer 1, got %d", layer))
-	layer, routes = report(&h, two, 24, 6)
+	layer, routes = report(&h, two, 80, 20)
+	assert(routes == 0, "expected the lower layer given a chance")
+	layer, routes = report(&h, two, 80, 20)
 	assert(layer == 0, fmt.tprintf("expected the base layer, got %d", layer))
-	layer, routes = report(&h, two, 24, 6)
-	assert(routes == 0, "expected no route when the layer is already the base")
-	for second in 1 ..= 5 {
-		layer, routes = report(&h, two, 30, 0)
-		if second < 5 {
+	for _ in 0 ..< 3 {
+		layer, routes = report(&h, two, 80, 20)
+		assert(routes == 0, "expected no route when the layer is already the base")
+	}
+	// Three reports without loss push the lossy ones out, the first of them still counted with
+	// two and the second with one (13% and 6%).
+	for second in 1 ..= 7 {
+		layer, routes = report(&h, two, 100, 0)
+		if second < 7 {
 			assert(routes == 0, fmt.tprintf("expected no change after %d good seconds", second))
 		}
 	}
-	assert(layer == 1 && routes == 1, fmt.tprintf("expected layer 1 after 5 s, got %d", layer))
-	layer, routes = report(&h, two, 29, 1) // 3.3%: neither up nor down, and the streak restarts
-	assert(routes == 0, "expected no change between 2% and 10%")
+	assert(layer == 1 && routes == 1, fmt.tprintf("expected layer 1 after 7 s, got %d", layer))
+	for _ in 0 ..< 10 {
+		layer, routes = report(&h, two, 92, 8)
+		assert(routes == 0, "expected no change between 6% and 10%")
+	}
 
 	// A report sooner than 900 ms after the last one is ignored.
 	videoRouterTestAdvance(&h, -500 * time.Millisecond)
@@ -954,9 +965,9 @@ testVideoRouterReceiverReportsChooseLayers :: proc(t: ^testing.T) {
 	)
 }
 
-// #223: the loss a report counts is the network's, before repairs. Repaired video still loses a
-// layer over a bad link and gets none back while it is lossy, and frames that could not be
-// repaired still count.
+// #223: the loss that chooses layers is the network's, before repairs. Video that is whole thanks
+// to them still loses a layer over a bad link, while a few percent lost for good costs none, and
+// neither does a second with bad luck at a steady 5 %.
 @(test)
 testVideoRouterFragmentLossChoosesLayers :: proc(t: ^testing.T) {
 	_ = t
@@ -1016,29 +1027,45 @@ testVideoRouterFragmentLossChoosesLayers :: proc(t: ^testing.T) {
 	}
 	layer, loss, _ := report(&h, two, repaired)
 	assert(layer == 2 && loss == 5, fmt.tprintf("expected layer 2 at 5 %%, got %d %d", layer, loss))
-	// 20 % lost lowers it, although no frame was.
+	_, _, _ = report(&h, two, repaired)
+	repaired.fragmentsReceived = 158
+	repaired.fragmentsLost = 22
+	layer, loss, _ = report(&h, two, repaired)
+	assert(layer == 2 && loss == 7, fmt.tprintf("expected one bad second borne, got %d", layer))
+	// Another worse one lowers it, although no frame was lost.
 	repaired.fragmentsReceived = 144
 	repaired.fragmentsLost = 36
 	layer, loss, _ = report(&h, two, repaired)
-	assert(layer == 1 && loss == 20, fmt.tprintf("expected layer 1, got %d (%d)", layer, loss))
-	// 3 % lost brings nothing back, however many frames are whole.
-	repaired.fragmentsReceived = 175
-	repaired.fragmentsLost = 5
+	assert(layer == 1 && loss == 12, fmt.tprintf("expected layer 1, got %d (%d)", layer, loss))
+	// 8 % brings nothing back, however many frames are whole; 4 % does.
+	repaired.fragmentsReceived = 166
+	repaired.fragmentsLost = 14
 	for _ in 0 ..< 7 {
 		layer, _, _ = report(&h, two, repaired)
 	}
-	assert(layer == 1, fmt.tprintf("expected the layer held at 3 %%, got %d", layer))
-	repaired.fragmentsReceived = 179
-	repaired.fragmentsLost = 1
-	for _ in 0 ..< 5 {
+	assert(layer == 1, fmt.tprintf("expected the layer held at 8 %%, got %d", layer))
+	repaired.fragmentsReceived = 173
+	repaired.fragmentsLost = 7
+	for _ in 0 ..< 7 {
 		layer, loss, _ = report(&h, two, repaired)
 	}
-	assert(layer == 2 && loss == 0, fmt.tprintf("expected the layer back, got %d", layer))
-	// Little lost on the network, but the frames were unusable (waiting for a keyframe).
-	layer, _, _ = report(&h, two, {framesComplete = 5, framesLost = 25, fragmentsReceived = 180})
-	assert(layer == 1, "expected lost frames to count as well")
-	// A second in which nothing at all arrived but gaps.
-	layer, loss, _ = report(&h, two, {fragmentsLost = 30})
+	assert(layer == 2 && loss == 3, fmt.tprintf("expected the layer back, got %d", layer))
+	// Frames lost for good, a top layer's on a long round trip, are no reason to stop sending
+	// the ones that arrive.
+	few := common.VideoReceiverReportEntry {
+		framesComplete    = 25,
+		framesLost        = 5,
+		fragmentsReceived = 175,
+		fragmentsLost     = 5,
+	}
+	for _ in 0 ..< 4 {
+		layer, _, _ = report(&h, two, few)
+	}
+	assert(layer == 2, "expected frames lost to change no layer")
+	// Seconds in which nothing at all arrived but gaps.
+	for _ in 0 ..< 8 {
+		layer, loss, _ = report(&h, two, {fragmentsLost = 30})
+	}
 	assert(layer == 0 && loss == 100, fmt.tprintf("expected the base layer, got %d", layer))
 	// Counts nobody can have.
 	bad := [?]common.VideoReceiverReportEntry {

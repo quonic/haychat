@@ -47,7 +47,8 @@ videoCacheTestVerify :: proc(cache: ^VideoRelayCache) {
 				expected = VRT_RESENT
 			}
 			if value != expected { // formatting a message for every byte would take seconds
-				panic(fmt.tprintf("position %d byte %d: %d, not %d", position, index, value, expected))
+				place := fmt.tprintf("position %d byte %d", position, index)
+				panic(fmt.tprintf("%s: %d, not %d", place, value, expected))
 			}
 		}
 	}
@@ -330,7 +331,10 @@ testVideoRelayRepairsForTheAskerOnly :: proc(t: ^testing.T) {
 	)
 	flags := VRT_KEY | VRT_SEALED
 	version := u8(common.VIDEO_E2EE_VERSION)
-	videoNackTestFrame(&setup, {frame = 0, count = 3, flags = flags, first = version, length = 1200})
+	videoNackTestFrame(
+		&setup,
+		{frame = 0, count = 3, flags = flags, first = version, length = 1200},
+	)
 	lastSequence: u64
 	for entry in sink.sent {
 		if entry.peerId == 2 {
