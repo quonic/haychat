@@ -521,10 +521,7 @@ State_attachmentRemoved :: proc(
 	}
 	// This account's own file no longer counts toward its quota (D22).
 	if notice.senderId > 0 && notice.senderId == State_selfUserID(state, serverID) {
-		if index := State_serverConnectionIndex(state^, serverID); index >= 0 {
-			limits := &state.serverConnections[index].attachmentLimits
-			limits.usedBytes = limits.usedBytes > storedSize ? limits.usedBytes - storedSize : 0
-		}
+		State_attachmentsNoteFreed(state, serverID, storedSize)
 	}
 	if state.transferWorker != nil {
 		ClientTransferWorker_abandonDownloads(

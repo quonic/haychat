@@ -12,10 +12,10 @@ import "core:unicode/utf8"
 // ServerAuthChallenge, and answers with ClientAuthRequest (registering set when it wants to
 // sign up with a code on an Open server). When the key has no account and the server will not
 // create one for it (the mode is not Open, or registering was set, and neither an approved
-// request nor HAYCHAT_ADMIN_PUBLIC_KEY lets it in), the server answers with the plaintext
-// ServerRegistrationRequired instead of ServerAuthSuccess. Both sides then activate the
-// transport exactly as they would on ServerAuthSuccess, and the session is registering: the
-// only encrypted packets the server accepts are ClientRegister and Ping (a keepalive it never
+// request nor HAYCHAT_ADMIN_PUBLIC_KEY lets it in), the server answers with
+// ServerRegistrationRequired instead of ServerAuthSuccess, sealed like it since protocol 46
+// (#290). The transport is active on both sides, and the session is registering: the only
+// encrypted packets the server accepts are ClientRegister and Ping (a keepalive it never
 // answers, #106).
 // The invite code therefore never travels in plaintext. A registering session gets
 // REGISTER_ATTEMPTS_MAX ClientRegister answers and REGISTER_SESSION_SECONDS before the server
@@ -133,7 +133,7 @@ DIRECT_MESSAGE_RESTRICTED_MESSAGE :: "You no longer share a room with this perso
 // D11: only room member managers (and admins) add a restricted account to a room.
 ROOM_MEMBER_RESTRICTED_MESSAGE :: "Only a member manager can add this restricted account"
 
-// ServerRegistrationRequired (plaintext handshake response): the key has no account here.
+// ServerRegistrationRequired (sealed since protocol 46): the key has no account here.
 // mode is the server's mode; status the key's request (None, Pending, or Declined with the
 // approver's reason in message); otherwise message is a sentence for the sign-in screen.
 // message is owned once decoded.

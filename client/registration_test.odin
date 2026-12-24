@@ -181,8 +181,17 @@ testRegistrationRequiredActivatesTheTransportAndSendsRegistering :: proc(t: ^tes
 	assert(cbor.unmarshal(outer.payload, &authRequest) == nil, "expected an auth request")
 	testing.expect(t, authRequest.registering, "expected ClientAuthRequest.registering set")
 
-	// The plaintext notice activates the transport exactly as ServerAuthSuccess would.
-	requiredBytes, _ := common.buildPacketBytes(
+	// The sealed notice activates the transport exactly as ServerAuthSuccess would.
+	keys := common.DirectionalTransportKeys {
+		sendKey    = transport.pendingKeys.receiveKey,
+		receiveKey = transport.pendingKeys.sendKey,
+	}
+	serverTransport := common.TransportState_init(.Server)
+	defer common.TransportState_deinit(&serverTransport)
+	common.TransportState_activate(&serverTransport, transport.sessionID, keys, .Trusted)
+	common.DirectionalTransportKeys_wipe(&keys)
+	requiredBytes := testSealedServerPacket(
+		&serverTransport,
 		.ServerRegistrationRequired,
 		common.ServerRegistrationRequiredPayload {
 			mode = .InviteApproval,
@@ -207,7 +216,7 @@ testRegistrationRequiredActivatesTheTransportAndSendsRegistering :: proc(t: ^tes
 	)
 	testing.expect(t, transport.authenticatedUserID == 0, "expected no account yet")
 
-	// A second notice (or a success) after that is out of order.
+	// The same notice again (or any second answer) is out of order.
 	again, againOK := ClientServerTransport_handleIncomingPacket(&transport, requiredBytes)
 	common.ServerRegistrationRequiredPayload_deinit(&again.registration)
 	testing.expect(t, !againOK, "expected a second notice to fail the handshake")

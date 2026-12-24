@@ -104,6 +104,9 @@ odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_FAULTS=true \
 echo "==> odin test client/ui"
 odin test client/ui "${test_flags[@]}"
 
+echo "==> odin test client/picture"
+odin test client/picture "${test_flags[@]}" -vet -strict-style
+
 # The global push-to-talk backends against Xvfb and a mock portal on a private dbus-daemon
 # (dev/install-packages.sh installs them); without them the tests would only skip.
 echo "==> odin test client/hotkey"
@@ -134,6 +137,10 @@ odin test dev/tools/voice-check "${test_flags[@]}"
 # The accounts dev/e2ee-signin-measure.sh seeds (#259).
 echo "==> odin check dev/tools/key-seed"
 odin check dev/tools/key-seed
+
+# The recording forwarder of dev/sign-in-proof.sh (#290).
+echo "==> odin check dev/tools/udp-tap"
+odin check dev/tools/udp-tap -vet -strict-style
 
 # The #172 WASAPI capture probe: Windows only, so it is checked for Windows (checking does not
 # link) and its platform-neutral parts are tested here.

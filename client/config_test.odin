@@ -695,6 +695,88 @@ testConfigRegisterURLHandlerDefaultsOnAndRoundTrips :: proc(t: ^testing.T) {
 	_ = t
 }
 
+// remove_photo_details (#287) defaults to on, is stored only when turned off, and survives a
+// round trip and a clone. The Files tab's checkbox is State_toggleRemovePhotoDetails.
+@(test)
+testConfigRemovePhotoDetailsDefaultsOnAndRoundTrips :: proc(t: ^testing.T) {
+	_ = t
+	state: State
+	defer Config_deinit(&state.config)
+	assert(Config_removePhotoDetails(state.config), "expected photos cleaned by default")
+	State_toggleRemovePhotoDetails(&state)
+	assert(!Config_removePhotoDetails(state.config), "expected it turned off")
+	data, marshalErr := json.marshal(state.config)
+	defer delete(data)
+	assert(
+		marshalErr == nil && strings.contains(string(data), `"remove_photo_details":false`),
+		fmt.tprintf("expected remove_photo_details stored as false, got %s", string(data)),
+	)
+	loaded: Config
+	defer Config_deinit(&loaded)
+	unmarshalErr := json.unmarshal(data, &loaded)
+	assert(unmarshalErr == nil, fmt.tprintf("expected %s to load, got %v", data, unmarshalErr))
+	clone := Config_clone(loaded)
+	defer Config_deinit(&clone)
+	assert(
+		!Config_removePhotoDetails(loaded) && !Config_removePhotoDetails(clone),
+		"expected it off after a load and in a clone",
+	)
+	State_toggleRemovePhotoDetails(&state)
+	unset, unsetErr := json.marshal(state.config)
+	defer delete(unset)
+	assert(
+		Config_removePhotoDetails(state.config) &&
+		unsetErr == nil &&
+		!strings.contains(string(unset), "remove_photo_details"),
+		fmt.tprintf("expected the key left out while on, got %s", string(unset)),
+	)
+}
+
+// Only a plain false turns it off: a mistyped value must not send photos with their details.
+@(test)
+testConfigRemovePhotoDetailsStaysOnWhenMistyped :: proc(t: ^testing.T) {
+	_ = t
+	when ODIN_OS != .Linux {
+		return
+	}
+	sync.mutex_lock(&configTestMutex)
+	defer sync.mutex_unlock(&configTestMutex)
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	APP_DATA = ""
+	root := configTestCreateTempDir("haychat_photo_details")
+	defer configTestRemovePathIfExists(root)
+	home := configTestJoinPath({root, "home"})
+	assert(os.make_directory(home) == nil, "expected a home directory")
+	configTestSetEnv("HOME", home)
+	cases := [?]struct {
+		value: string,
+		on:    bool,
+	} {
+		{"false", false},
+		{"true", true},
+		{"null", true},
+		{`"no"`, true},
+		{`"false"`, true},
+		{"0", true},
+		{"{}", true},
+	}
+	for entry, index in cases {
+		profile := configTestJoinPath({root, fmt.tprintf("profile%d", index)})
+		path := configTestExpectedCurrentLinuxConfigPath(profile)
+		directory := os.dir(path)
+		assert(os.make_directory_all(directory) == nil, "expected a profile directory")
+		content := fmt.tprintf(`{{"remove_photo_details":%s}}`, entry.value)
+		assert(os.write_entire_file(path, content) == nil, "expected a config written")
+		config := configTestLoadFrom(profile)
+		defer Config_deinit(&config)
+		assert(
+			Config_removePhotoDetails(config) == entry.on,
+			fmt.tprintf("expected %s to read as %v", content, entry.on),
+		)
+	}
+}
+
 // voice_echo_cancellation (#171) defaults to on, is stored only when turned off, and survives a
 // round trip and a clone.
 @(test)
