@@ -253,6 +253,14 @@ outcomeTestExpectTold :: proc(
 	)
 }
 
+// The change numbers of the message and of its edit (protocol 53), each with the one before it for
+// alice and for bob; in a direct conversation both sides have alice's, and an unencrypted direct
+// message has none.
+@(private = "file")
+OUTCOME_TEST_MESSAGE_CHANGES :: [2]common.MessageChange{{50, 41}, {50, 43}}
+@(private = "file")
+OUTCOME_TEST_EDIT_CHANGES :: [2]common.MessageChange{{60, 51}, {60, 53}}
+
 // What the database says about a stored message of this kind.
 @(private = "file")
 outcomeTestStored :: proc(
@@ -270,6 +278,13 @@ outcomeTestStored :: proc(
 			timestamp       = strings.clone("later"),
 			content         = strings.clone("edited"),
 		}
+	}
+	changes, editChanges := OUTCOME_TEST_MESSAGE_CHANGES, OUTCOME_TEST_EDIT_CHANGES
+	if editCount == 0 || kind == .Direct {
+		editChanges = {}
+	}
+	if kind == .Direct {
+		changes = {}
 	}
 	switch kind {
 	case .Room, .SealedRoom:
@@ -290,6 +305,14 @@ outcomeTestStored :: proc(
 					lastEdit = edit,
 				},
 				recipientUserIDs = slice.clone_to_dynamic([]int{42, 43}),
+				changeId = changes[0].id,
+				previousChangeIds = slice.clone_to_dynamic(
+					[]int{changes[0].previousId, changes[1].previousId},
+				),
+				editChangeId = editChanges[0].id,
+				previousEditChangeIds = slice.clone_to_dynamic(
+					[]int{editChanges[0].previousId, editChanges[1].previousId},
+				),
 			},
 		)
 	case .Direct, .SealedDirect:
@@ -310,10 +333,26 @@ outcomeTestStored :: proc(
 					editCount = editCount,
 					lastEdit = edit,
 				},
+				change = changes[0],
+				editChange = editChanges[0],
 			},
 		)
 	}
 	return {}
+}
+
+// The numbers of changes that peerID (1 alice, 2 bob) gets in a conversation of this kind.
+@(private = "file")
+outcomeTestChange :: proc(
+	kind: OutcomeTestKind,
+	changes: [2]common.MessageChange,
+	peerID: u32,
+) -> common.MessageChange {
+	changes := changes
+	if kind == .Direct {
+		return {}
+	}
+	return changes[kind != .SealedDirect && peerID == 2 ? 1 : 0]
 }
 
 // messages are the announcement of the message to each of readers, once, and nothing else but
@@ -351,6 +390,7 @@ outcomeTestExpectAnnounced :: proc(
 			continue
 		}
 		named := common.ClientMessageID{}
+		change := common.MessageChange{}
 		same := false
 		switch kind {
 		case .Room, .SealedRoom:
@@ -358,6 +398,7 @@ outcomeTestExpectAnnounced :: proc(
 			assert(cbor.unmarshal(message.payload, &payload) == nil, "expected the message")
 			defer common.ServerChatMessagePayload_deinit(&payload)
 			named = payload.clientMessageId
+			change = payload.change
 			same =
 				payload.id == 700 &&
 				payload.senderId == 42 &&
@@ -374,6 +415,7 @@ outcomeTestExpectAnnounced :: proc(
 			assert(cbor.unmarshal(message.payload, &payload) == nil, "expected the message")
 			defer common.ServerSealedDirectMessagePayload_deinit(&payload)
 			named = payload.clientMessageId
+			change = payload.change
 			same =
 				payload.id == 700 &&
 				payload.senderId == 42 &&
@@ -382,6 +424,11 @@ outcomeTestExpectAnnounced :: proc(
 		assert(
 			same && named == id,
 			fmt.tprintf("expected the %v message as it was sent to peer %d", kind, message.peerID),
+			loc,
+		)
+		assert(
+			change == outcomeTestChange(kind, OUTCOME_TEST_MESSAGE_CHANGES, message.peerID),
+			fmt.tprintf("expected the message's numbers for peer %d: %v", message.peerID, change),
 			loc,
 		)
 	}
@@ -535,6 +582,27 @@ testRouterAnnouncesAMessageAsItIsByNow :: proc(t: ^testing.T) {
 			assert(
 				routerChangeTestCount(messages[:], reader, edited) == 1,
 				fmt.tprintf("expected peer %d to hear of the edit, got %v", reader, messages),
+			)
+		}
+		// With the edit's numbers, not the message's.
+		for message in messages {
+			change := common.MessageChange{}
+			if message.messageType == .ServerRoomMessageEdited {
+				payload: common.ServerRoomMessageEditedPayload
+				assert(cbor.unmarshal(message.payload, &payload) == nil, "expected the edit")
+				change = payload.change
+				common.ServerRoomMessageEditedPayload_deinit(&payload)
+			} else if message.messageType == .ServerDirectMessageEdited {
+				payload: common.ServerDirectMessageEditedPayload
+				assert(cbor.unmarshal(message.payload, &payload) == nil, "expected the edit")
+				change = payload.change
+				common.ServerDirectMessageEditedPayload_deinit(&payload)
+			} else {
+				continue
+			}
+			assert(
+				change == outcomeTestChange(kind, OUTCOME_TEST_EDIT_CHANGES, message.peerID),
+				fmt.tprintf("expected the edit's numbers for peer %d: %v", message.peerID, change),
 			)
 		}
 		assert(messages[len(messages) - 1].messageType == edited, "expected the edit last")

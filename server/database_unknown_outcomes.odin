@@ -26,8 +26,11 @@ import "pg"
 // an answer that something was applied names what $1 did, also when $1 may not do it any more.
 
 // Column 0, in front of these: whether $1 made the edit, or the delete. 1 to 19:
-// databaseGetStoredChatMessage's. 20: the accounts that may read the message, as for an edit. 21:
-// the files a delete removed (hex).
+// databaseGetStoredChatMessage's. From DATABASE_STORED_CHAT_MESSAGE_COLUMNS_END on: the accounts
+// that may read the message, as for an edit, the files a delete removed (hex), and twice a change
+// number with the one before it for each of those accounts (protocol 53,
+// database_message_sync.odin; 0 in an unencrypted room): of the message, or of its tombstone, and
+// of its latest edit.
 @(private = "file")
 DATABASE_ROOM_OUTCOME_SQL ::
 	", c.id::text, c.sender_user_id::text, c.created_at::text, c.content, su.nickname, " +
@@ -36,35 +39,69 @@ DATABASE_ROOM_OUTCOME_SQL ::
 	"CASE WHEN c.deleted_at IS NULL THEN " +
 	DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL + "chat_message_id = c.id" +
 	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + " ELSE '' END, " +
-	DATABASE_MESSAGE_EDIT_COLUMNS_SQL + ", " +
-	"COALESCE((SELECT string_agg(rm.user_id::text, ',' ORDER BY rm.user_id) " +
+	DATABASE_MESSAGE_EDIT_COLUMNS_SQL + ", COALESCE(encode(le.sealed, 'hex'), ''), " +
+	"COALESCE(readers.ids, ''), " + DATABASE_OUTCOME_REMOVED_FILES_OPEN_SQL + "chat_message_id" +
+	DATABASE_OUTCOME_REMOVED_FILES_CLOSE_SQL + ", " +
+	"CASE WHEN r.encrypted THEN c.change_id ELSE 0 END::text, " +
+	"COALESCE(readers.before_message, ''), " +
+	"CASE WHEN r.encrypted THEN COALESCE(ln.change_id, 0) ELSE 0 END::text, " +
+	"COALESCE(readers.before_edit, '')" +
+	" FROM chat_messages c JOIN users su ON su.id = c.sender_user_id " +
+	"JOIN rooms r ON r.id = c.room_id " +
+	DATABASE_ROOM_MESSAGE_EDITS_JOIN_OPEN_SQL + "c.id" +
+	DATABASE_ROOM_MESSAGE_EDITS_JOIN_MIDDLE_SQL + "c.id" + DATABASE_MESSAGE_EDITS_JOIN_CLOSE_SQL +
+	"LEFT JOIN chat_message_edits ln ON ln.id = le.id LEFT JOIN LATERAL (" +
+	"SELECT string_agg(rm.user_id::text, ',' ORDER BY rm.user_id) AS ids, " +
+	"string_agg((CASE WHEN r.encrypted THEN " + DATABASE_MEMBER_CHANGE_OPEN_SQL +
+	"AND lc_m.change_id < c.change_id " + DATABASE_MEMBER_CHANGE_MIDDLE_SQL +
+	"AND lc_e.change_id < c.change_id " + DATABASE_MEMBER_CHANGE_CLOSE_SQL +
+	" ELSE 0 END)::text, ',' ORDER BY rm.user_id) AS before_message, " +
+	"string_agg((CASE WHEN r.encrypted THEN " + DATABASE_MEMBER_CHANGE_OPEN_SQL +
+	"AND lc_m.change_id < ln.change_id " + DATABASE_MEMBER_CHANGE_MIDDLE_SQL +
+	"AND lc_e.change_id < ln.change_id " + DATABASE_MEMBER_CHANGE_CLOSE_SQL +
+	" ELSE 0 END)::text, ',' ORDER BY rm.user_id) AS before_edit " +
 	"FROM room_members rm WHERE rm.room_id = c.room_id AND c.created_at > COALESCE(" +
 	DATABASE_HISTORY_SINCE_OPEN_SQL + "rm.room_id" + DATABASE_HISTORY_SINCE_MIDDLE_SQL +
 	"rm.user_id" + DATABASE_HISTORY_SINCE_CLOSE_SQL + DATABASE_MESSAGE_READABLE_CLOSE_SQL +
-	"), ''), " + DATABASE_OUTCOME_REMOVED_FILES_OPEN_SQL + "chat_message_id" +
-	DATABASE_OUTCOME_REMOVED_FILES_CLOSE_SQL +
-	" FROM chat_messages c JOIN users su ON su.id = c.sender_user_id " +
-	DATABASE_ROOM_MESSAGE_EDITS_JOIN_OPEN_SQL + "c.id" +
-	DATABASE_ROOM_MESSAGE_EDITS_JOIN_MIDDLE_SQL + "c.id" + DATABASE_MESSAGE_EDITS_JOIN_CLOSE_SQL +
-	"WHERE c.room_id = $2::bigint AND "
+	") readers ON true WHERE c.room_id = $2::bigint AND "
 
-// 1 to 21: databaseGetStoredDirectMessage's. 22: the files a delete removed. The readers are the
-// two sides.
+// 1 to 19: databaseGetStoredDirectMessage's. From DATABASE_STORED_DIRECT_MESSAGE_COLUMNS_END on:
+// the files a delete removed, the same two change numbers, each with the one before it (0 for a
+// message or an edit that is not encrypted; a tombstone always has one), and the sealed bytes. The
+// readers are the two sides.
 @(private = "file")
 DATABASE_DIRECT_OUTCOME_SQL ::
 	", c.id::text, c.sender_user_id::text, c.recipient_user_id::text, c.created_at::text, " +
 	"c.content, su.nickname, ru.nickname, COALESCE(encode(c.client_message_id, 'hex'), ''), " +
-	"COALESCE(encode(c.envelope, 'hex'), ''), COALESCE(encode(c.signature, 'hex'), ''), " +
+	"COALESCE(encode(c.signature, 'hex'), ''), " +
 	DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL + "direct_message_id = c.id" +
 	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + ", " + DATABASE_MESSAGE_EDIT_COLUMNS_SQL + ", " +
 	DATABASE_OUTCOME_REMOVED_FILES_OPEN_SQL + "direct_message_id" +
-	DATABASE_OUTCOME_REMOVED_FILES_CLOSE_SQL +
+	DATABASE_OUTCOME_REMOVED_FILES_CLOSE_SQL + ", items.message::text, " +
+	DATABASE_OUTCOME_DIRECT_BEFORE_OPEN_SQL + "items.message" +
+	DATABASE_OUTCOME_DIRECT_BEFORE_CLOSE_SQL + ", items.edit::text, " +
+	DATABASE_OUTCOME_DIRECT_BEFORE_OPEN_SQL + "items.edit" +
+	DATABASE_OUTCOME_DIRECT_BEFORE_CLOSE_SQL + ", " +
+	DATABASE_DIRECT_SEALED_OPEN_SQL + "c.envelope" + DATABASE_DIRECT_SEALED_CLOSE_SQL + ", " +
+	DATABASE_DIRECT_SEALED_OPEN_SQL + "le.sealed" + DATABASE_DIRECT_SEALED_CLOSE_SQL +
 	" FROM direct_messages c JOIN users su ON su.id = c.sender_user_id " +
 	"JOIN users ru ON ru.id = c.recipient_user_id " +
 	DATABASE_DIRECT_MESSAGE_EDITS_JOIN_OPEN_SQL + "c.id" +
 	DATABASE_DIRECT_MESSAGE_EDITS_JOIN_MIDDLE_SQL + "c.id" +
 	DATABASE_MESSAGE_EDITS_JOIN_CLOSE_SQL +
+	"LEFT JOIN direct_message_edits ln ON ln.id = le.id CROSS JOIN LATERAL (SELECT " +
+	"CASE WHEN c.envelope IS NOT NULL OR c.deleted_at IS NOT NULL THEN c.change_id ELSE 0 END " +
+	"AS message, CASE WHEN ln.envelope IS NOT NULL THEN ln.change_id ELSE 0 END AS edit) items " +
 	"WHERE c.sender_user_id = $1::bigint AND c.recipient_user_id = $2::bigint AND "
+
+// OPEN + a change number + CLOSE: the newest item of the conversation before it; nothing comes
+// before 0.
+@(private = "file")
+DATABASE_OUTCOME_DIRECT_BEFORE_OPEN_SQL ::
+	DATABASE_DIRECT_LAST_CHANGE_OPEN_SQL + "$1" + DATABASE_DIRECT_LAST_CHANGE_MIDDLE_SQL + "$2" +
+	DATABASE_DIRECT_CHANGE_BEFORE_SQL
+@(private = "file")
+DATABASE_OUTCOME_DIRECT_BEFORE_CLOSE_SQL :: DATABASE_DIRECT_CHANGE_BEFORE_CLOSE_SQL + "::text"
 
 @(private = "file")
 DATABASE_OUTCOME_REMOVED_FILES_OPEN_SQL ::
@@ -181,11 +218,31 @@ unknownOutcomeKindIsDirect :: proc(kind: common.UnknownOutcomeKind) -> bool {
 	return kind == .PostDirect || kind == .EditDirect || kind == .DeleteDirect
 }
 
+// A column of account IDs or change numbers, separated by commas (owned).
+@(private = "file")
+databaseGetIDList :: proc(result: pg.Result, column: i32) -> [dynamic]int {
+	text := databaseGetText(result, 0, column)
+	defer delete(text)
+	return databaseParseIDList(text)
+}
+
+@(private = "file")
+databaseGetMessageChange :: proc(result: pg.Result, first: i32) -> common.MessageChange {
+	return {
+		id = databaseGetIntOrZero(result, 0, first),
+		previousId = databaseGetIntOrZero(result, 0, first + 1),
+	}
+}
+
 @(private = "file")
 databaseRoomOutcome :: proc(
 	result: pg.Result,
 	request: common.DatabaseUnknownOutcomeRequest,
 ) -> common.DatabaseQueryResponse {
+	READERS :: DATABASE_STORED_CHAT_MESSAGE_COLUMNS_END
+	REMOVED_FILES :: READERS + 1
+	MESSAGE_CHANGE :: READERS + 2
+	EDIT_CHANGE :: READERS + 4
 	message: common.StoredChatMessage
 	found := false
 	if pg.n_tuples(result) == 1 {
@@ -198,9 +255,13 @@ databaseRoomOutcome :: proc(
 			storedMessage = message,
 		}
 		if found {
-			readers := databaseGetText(result, 0, 20)
-			defer delete(readers)
-			posted.recipientUserIDs = databaseParseIDList(readers)
+			posted.recipientUserIDs = databaseGetIDList(result, READERS)
+			posted.changeId = databaseGetIntOrZero(result, 0, MESSAGE_CHANGE)
+			posted.previousChangeIds = databaseGetIDList(result, MESSAGE_CHANGE + 1)
+			if message.editCount > 0 {
+				posted.editChangeId = databaseGetIntOrZero(result, 0, EDIT_CHANGE)
+				posted.previousEditChangeIds = databaseGetIDList(result, EDIT_CHANGE + 1)
+			}
 		}
 		return databaseSuccess(posted)
 	}
@@ -216,16 +277,17 @@ databaseRoomOutcome :: proc(
 	if changed.outcome != .Applied {
 		return databaseSuccess(changed)
 	}
-	readers := databaseGetText(result, 0, 20)
-	defer delete(readers)
-	changed.readerUserIds = databaseParseIDList(readers)
+	changed.readerUserIds = databaseGetIDList(result, READERS)
+	numbers := i32(EDIT_CHANGE)
 	if request.kind == .EditRoom {
 		changed.editCount = message.editCount
 		changed.edit, message.lastEdit = message.lastEdit, {}
 	} else {
+		numbers = MESSAGE_CHANGE
 		changed.deletion, message.deletion = message.deletion, {}
-		changed.removedBlobs = databaseParseBlobIDList(result, 21)
+		changed.removedBlobs = databaseParseBlobIDList(result, REMOVED_FILES)
 	}
+	databaseMessageChangeNumbers(result, numbers, &changed)
 	return databaseSuccess(changed)
 }
 
@@ -234,18 +296,25 @@ databaseDirectOutcome :: proc(
 	result: pg.Result,
 	request: common.DatabaseUnknownOutcomeRequest,
 ) -> common.DatabaseQueryResponse {
+	REMOVED_FILES :: DATABASE_STORED_DIRECT_MESSAGE_COLUMNS_END
+	MESSAGE_CHANGE :: REMOVED_FILES + 1
+	EDIT_CHANGE :: REMOVED_FILES + 3
+	SEALED :: REMOVED_FILES + 5
 	message: common.StoredDirectMessage
 	found := false
 	if pg.n_tuples(result) == 1 {
-		message, found = databaseGetStoredDirectMessage(result, 0)
+		message, found = databaseGetStoredDirectMessage(result, 0, SEALED)
 	}
 	if request.kind == .PostDirect {
-		return databaseSuccess(
-			common.DatabasePostDirectMessageResult {
-				outcome = found ? .Stored : .NotStored,
-				storedMessage = message,
-			},
-		)
+		posted := common.DatabasePostDirectMessageResult {
+			outcome       = found ? .Stored : .NotStored,
+			storedMessage = message,
+		}
+		if found {
+			posted.change = databaseGetMessageChange(result, MESSAGE_CHANGE)
+			posted.editChange = databaseGetMessageChange(result, EDIT_CHANGE)
+		}
+		return databaseSuccess(posted)
 	}
 	defer IPC__stored_direct_message_deinit(message)
 	changed := common.DatabaseMessageChangeResult {
@@ -261,13 +330,16 @@ databaseDirectOutcome :: proc(
 		return databaseSuccess(changed)
 	}
 	changed.readerUserIds = databaseDirectReaders(message.senderId, message.recipientId)
+	numbers := i32(EDIT_CHANGE)
 	if request.kind == .EditDirect {
 		changed.editCount = message.editCount
 		changed.edit, message.lastEdit = message.lastEdit, {}
 	} else {
+		numbers = MESSAGE_CHANGE
 		changed.deletion, message.deletion = message.deletion, {}
-		changed.removedBlobs = databaseParseBlobIDList(result, 22)
+		changed.removedBlobs = databaseParseBlobIDList(result, REMOVED_FILES)
 	}
+	databaseDirectChangeNumbers(result, numbers, &changed)
 	return databaseSuccess(changed)
 }
 

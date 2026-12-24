@@ -25,24 +25,27 @@ import "pg"
 // Each statement returns one row whose first column is the outcome word
 // (databaseMessageChangeOutcome), plus what the router fans out: the sender, the readers
 // (every account that may read the message: room members past the From join cut, or a DM's two
-// sides), the stored edit, the tombstone's time and the blobs a delete made Removed (D8).
+// sides), the stored edit, the tombstone's time and the blobs a delete made Removed (D8). Protocol
+// 53 (database_message_sync.odin): also the change number of what it stored and, for each reader,
+// the one before it, for sealed edits and for the tombstones that a sync hands out.
 
 // A message's edit and tombstone columns, for the history and conversation statements, from a
 // message row aliased me and its latest edit aliased le (the joins below): edit_count, deleted,
-// deleted_at, delete_signature, and the edit's id, client_message_id, created_at, content,
-// signature and sealed bytes (a DM edit's envelope). Read by databaseGetMessageEditColumns.
+// deleted_at, delete_signature, and the edit's id, client_message_id, created_at, content and
+// signature. Read by databaseGetMessageEditColumns. The statement adds the edit's sealed bytes
+// (le.sealed) itself: a room message's as they are, a direct one's with DATABASE_DIRECT_SEALED_*.
 DATABASE_MESSAGE_EDIT_COLUMNS_SQL ::
 	"COALESCE(me.edit_count, 0)::text, (me.deleted_at IS NOT NULL)::text, " +
 	"COALESCE(me.deleted_at::text, ''), COALESCE(encode(me.delete_signature, 'hex'), ''), " +
 	"COALESCE(le.id, 0)::text, COALESCE(encode(le.client_message_id, 'hex'), ''), " +
 	"COALESCE(le.created_at::text, ''), COALESCE(le.content, ''), " +
-	"COALESCE(encode(le.signature, 'hex'), ''), COALESCE(encode(le.sealed, 'hex'), '')"
+	"COALESCE(encode(le.signature, 'hex'), '')"
 
 // The same columns for a schema older than migration 17 (tests only).
 DATABASE_MESSAGE_NO_EDIT_COLUMNS_SQL ::
-	"'0', 'false', '', '', '0', '', '', '', '', ''"
+	"'0', 'false', '', '', '0', '', '', '', ''"
 
-DATABASE_MESSAGE_EDIT_COLUMN_COUNT :: 10
+DATABASE_MESSAGE_EDIT_COLUMN_COUNT :: 9
 
 // The joins DATABASE_MESSAGE_EDIT_COLUMNS_SQL reads, for a room message: OPEN + "<message id
 // expression>" + MIDDLE + "<the same>" + CLOSE. The message row is joined again by its primary
@@ -85,7 +88,8 @@ DATABASE_MESSAGE_READABLE_CLOSE_SQL :: ", '-infinity'::timestamptz)"
 // Edit of room message $3 in room $2 by $1: $4 the original's client message ID (hex), $5 the
 // edit's, $6 the content, $7 a plaintext edit's signature (hex, '' when sealed), $8 a sealed
 // edit's bytes (hex, '' when plaintext), $9 its epoch, $10 its chain ID (hex), $11 its index.
-// Columns: outcome, sender, edit count after, edit id, edit created_at, readers.
+// Columns: outcome, sender, edit count after, edit id, edit created_at, readers, and the change
+// number with the one before it for each reader (0 for a plaintext edit).
 DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 	"WITH member AS (SELECT 1 FROM room_members WHERE room_id = $2::bigint " +
 	"AND user_id = $1::bigint), " +
@@ -130,22 +134,38 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 	"bumped AS (UPDATE chat_messages SET edit_count = edit_count + 1, " +
 	"edited_at = CURRENT_TIMESTAMP WHERE id = $3::bigint " +
 	"AND (SELECT outcome FROM decision) = 'applied' RETURNING edit_count), " +
-	"stored AS (INSERT INTO chat_message_edits (message_id, sender_user_id, " +
+	DATABASE_PREVIOUS_CHANGES_OPEN_SQL + "$2::bigint" + DATABASE_PREVIOUS_CHANGES_CLOSE_SQL +
+	"$2::bigint" + DATABASE_PREVIOUS_CHANGES_END_SQL + ", " +
+	"stored AS (INSERT INTO chat_message_edits (message_id, room_id, sender_user_id, " +
 	"client_message_id, content, sealed, signature, chain_id, chain_index) " +
-	"SELECT $3::bigint, $1::bigint, decode($5::text, 'hex'), $6::text, " +
+	"SELECT $3::bigint, $2::bigint, $1::bigint, decode($5::text, 'hex'), $6::text, " +
 	"decode(NULLIF($8::text, ''), 'hex'), decode(NULLIF($7::text, ''), 'hex'), " +
 	"decode(NULLIF($10::text, ''), 'hex'), " +
 	"CASE WHEN $10::text = '' THEN NULL ELSE $11::integer END FROM bumped " +
-	"RETURNING id, created_at), " +
-	"readers AS (SELECT rm.user_id FROM target t JOIN room_members rm " +
-	"ON rm.room_id = $2::bigint WHERE t.created_at > COALESCE(" +
+	"RETURNING id, created_at, change_id), " +
+	DATABASE_CHANGE_READERS_OPEN_SQL +
 	DATABASE_HISTORY_SINCE_OPEN_SQL + "rm.room_id" + DATABASE_HISTORY_SINCE_MIDDLE_SQL +
 	"rm.user_id" + DATABASE_HISTORY_SINCE_CLOSE_SQL + DATABASE_MESSAGE_READABLE_CLOSE_SQL + ") " +
 	"SELECT d.outcome, COALESCE((SELECT sender_user_id FROM target), 0)::text, " +
 	"COALESCE((SELECT edit_count FROM bumped), 0)::text, COALESCE(s.id, 0)::text, " +
 	"COALESCE(s.created_at::text, ''), CASE WHEN d.outcome = 'applied' THEN " +
 	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM readers), '') " +
-	"ELSE '' END FROM decision d LEFT JOIN stored s ON true"
+	"ELSE '' END, CASE WHEN (SELECT encrypted FROM room) THEN COALESCE(s.change_id, 0) " +
+	"ELSE 0 END::text, " + DATABASE_CHANGE_READERS_PREVIOUS_SQL +
+	" FROM decision d LEFT JOIN stored s ON true"
+
+// The readers of a changed room message, with the change number before the change for each: the CTE
+// readers(user_id, change_id) of the edit and the delete statement, which have the message in
+// target and DATABASE_PREVIOUS_CHANGES_* before it. The rest is the readable test above.
+@(private = "file")
+DATABASE_CHANGE_READERS_OPEN_SQL ::
+	"readers AS (SELECT rm.user_id, p.change_id FROM target t JOIN room_members rm " +
+	"ON rm.room_id = $2::bigint JOIN previous p ON p.user_id = rm.user_id " +
+	"WHERE t.created_at > COALESCE("
+@(private = "file")
+DATABASE_CHANGE_READERS_PREVIOUS_SQL ::
+	"CASE WHEN d.outcome = 'applied' THEN COALESCE((SELECT string_agg(change_id::text, ',' " +
+	"ORDER BY user_id) FROM readers), '') ELSE '' END"
 
 // Who asks to delete room message $3 in room $2, and the message: the CTEs member (a row when $1 is
 // one and not banned), moderator (admin, and ok: whether $1 moderates the room's messages) and
@@ -182,8 +202,10 @@ DATABASE_ROOM_MESSAGE_DELETER_SQL ::
 // message's files become Removed tombstones in the same statement (D8; removal kind
 // MessageDeleted, whoever deleted it, since protocol 42); a moderator's delete also writes them
 // to the removal log (protocol 29) with the moderator as the remover. Columns: outcome, sender,
-// deleted_at, readers, the removed blobs (hex, comma separated). A requester who was banned
-// while the delete waited in the queue is no member, not even for a message of its own.
+// deleted_at, readers, the removed blobs (hex, comma separated), how many files were logged and
+// edits dropped, and the tombstone's change number with the one before it for each reader (0 in an
+// unencrypted room). A requester who was banned while the delete waited in the queue is no member,
+// not even for a message of its own.
 DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"WITH " + DATABASE_ROOM_MESSAGE_DELETER_SQL + ", " +
 	"decision AS (SELECT CASE WHEN $5::text = '' THEN CASE " +
@@ -199,11 +221,13 @@ DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"WHEN (SELECT deleted FROM target) THEN 'deleted' " +
 	"WHEN (SELECT client_message_id FROM target) IS DISTINCT FROM decode($4::text, 'hex') " +
 	"THEN 'not_found' ELSE 'applied' END AS outcome), " +
+	DATABASE_PREVIOUS_CHANGES_OPEN_SQL + "$2::bigint" + DATABASE_PREVIOUS_CHANGES_CLOSE_SQL +
+	"$2::bigint" + DATABASE_PREVIOUS_CHANGES_END_SQL + ", " +
 	"tombstone AS (UPDATE chat_messages SET content = '', sealed = NULL, signature = NULL, " +
 	"attachment_count = 0, edit_count = 0, edited_at = NULL, " +
 	"deleted_at = CURRENT_TIMESTAMP, deleted_by_user_id = $1::bigint, " +
 	"delete_signature = decode(NULLIF($5::text, ''), 'hex') WHERE id = $3::bigint " +
-	"AND (SELECT outcome FROM decision) = 'applied' RETURNING id, deleted_at), " +
+	"AND (SELECT outcome FROM decision) = 'applied' RETURNING id, deleted_at, change_id), " +
 	"dropped AS (DELETE FROM chat_message_edits WHERE message_id IN " +
 	"(SELECT id FROM tombstone) " +
 	"RETURNING message_id, sender_user_id, client_message_id, chain_id, chain_index), " +
@@ -222,16 +246,17 @@ DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	DATABASE_MESSAGE_DELETED_REMOVAL_REASON + "', f.room_id, false, f.encrypted, " +
 	"f.chat_message_id, CASE WHEN f.encrypted THEN NULL ELSE f.name END FROM files f " +
 	"WHERE $5::text = '' RETURNING id), " +
-	"readers AS (SELECT rm.user_id FROM target t JOIN room_members rm " +
-	"ON rm.room_id = $2::bigint WHERE t.created_at > COALESCE(" +
+	DATABASE_CHANGE_READERS_OPEN_SQL +
 	DATABASE_HISTORY_SINCE_OPEN_SQL + "rm.room_id" + DATABASE_HISTORY_SINCE_MIDDLE_SQL +
 	"rm.user_id" + DATABASE_HISTORY_SINCE_CLOSE_SQL + DATABASE_MESSAGE_READABLE_CLOSE_SQL + ") " +
 	"SELECT d.outcome, COALESCE((SELECT sender_user_id FROM target), 0)::text, " +
 	"COALESCE(t.deleted_at::text, ''), CASE WHEN d.outcome = 'applied' THEN " +
 	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM readers), '') " +
 	"ELSE '' END, COALESCE((SELECT string_agg(encode(blob_id, 'hex'), ',') FROM files), ''), " +
-	"(SELECT count(*) FROM logged)::text, (SELECT count(*) FROM dropped)::text " +
-	"FROM decision d LEFT JOIN tombstone t ON true"
+	"(SELECT count(*) FROM logged)::text, (SELECT count(*) FROM dropped)::text, " +
+	"CASE WHEN (SELECT encrypted FROM rooms WHERE id = $2::bigint) " +
+	"THEN COALESCE(t.change_id, 0) ELSE 0 END::text, " + DATABASE_CHANGE_READERS_PREVIOUS_SQL +
+	" FROM decision d LEFT JOIN tombstone t ON true"
 
 // The removal log's reason for the files of a message a moderator deleted.
 DATABASE_MESSAGE_DELETED_REMOVAL_REASON :: "Message deleted"
@@ -253,7 +278,7 @@ DATABASE_DIRECT_TARGET_SQL ::
 // envelope against (hex, '' when plaintext), and (protocol 49) $10 and $11 the accounts and keys
 // its wraps name (databaseWrapKeyParams), each of which must be a current key of its account.
 // Columns: outcome, sender, recipient, edit count after, edit id, edit created_at, the accounts
-// whose keys are outdated.
+// whose keys are outdated, and the change number with the one before it (0 for a plaintext edit).
 DATABASE_EDIT_DIRECT_MESSAGE_SQL ::
 	"WITH " + DATABASE_DIRECT_TARGET_SQL + ", " +
 	"allowed AS (SELECT " + DATABASE_USERS_MAY_MEET_OPEN_SQL + "$1" +
@@ -285,20 +310,24 @@ DATABASE_EDIT_DIRECT_MESSAGE_SQL ::
 	"edited_at = CURRENT_TIMESTAMP WHERE id = $3::bigint " +
 	"AND (SELECT outcome FROM decision) = 'applied' RETURNING edit_count), " +
 	"stored AS (INSERT INTO direct_message_edits (message_id, sender_user_id, " +
-	"client_message_id, content, envelope, signature) " +
-	"SELECT $3::bigint, $1::bigint, decode($5::text, 'hex'), $6::text, " +
+	"recipient_user_id, client_message_id, content, envelope, signature) " +
+	"SELECT $3::bigint, $1::bigint, $2::bigint, decode($5::text, 'hex'), $6::text, " +
 	"decode(NULLIF($8::text, ''), 'hex'), decode(NULLIF($7::text, ''), 'hex') FROM bumped " +
-	"RETURNING id, created_at) " +
+	"RETURNING id, created_at, change_id) " +
 	"SELECT d.outcome, COALESCE((SELECT sender_user_id FROM target), 0)::text, " +
 	"COALESCE((SELECT recipient_user_id FROM target), 0)::text, " +
 	"COALESCE((SELECT edit_count FROM bumped), 0)::text, COALESCE(s.id, 0)::text, " +
 	"COALESCE(s.created_at::text, ''), " + DATABASE_OUTDATED_KEYS_LIST_SQL +
-	" FROM decision d LEFT JOIN stored s ON true"
+	", CASE WHEN $8::text <> '' THEN COALESCE(s.change_id, 0) ELSE 0 END::text, " +
+	"CASE WHEN $8::text <> '' AND s.id IS NOT NULL THEN " + DATABASE_DIRECT_LAST_CHANGE_OPEN_SQL +
+	"$1" + DATABASE_DIRECT_LAST_CHANGE_MIDDLE_SQL + "$2" + DATABASE_DIRECT_LAST_CHANGE_CLOSE_SQL +
+	" ELSE 0 END::text FROM decision d LEFT JOIN stored s ON true"
 
 // Delete of direct message $3 between $1 (its sender) and $2 with $5 the sender's signature
 // (hex) over $4, the message's client message ID. Only the sender deletes a direct message
 // (D5). The edits' client message IDs stay in direct_message_removed_edits (#155). Columns:
-// outcome, sender, recipient, deleted_at, the removed blobs.
+// outcome, sender, recipient, deleted_at, the removed blobs, how many edits were dropped, and the
+// tombstone's change number with the one before it.
 DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"WITH " + DATABASE_DIRECT_TARGET_SQL + ", " +
 	"decision AS (SELECT CASE " +
@@ -311,7 +340,7 @@ DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"attachment_count = 0, edit_count = 0, edited_at = NULL, " +
 	"deleted_at = CURRENT_TIMESTAMP, deleted_by_user_id = $1::bigint, " +
 	"delete_signature = decode($5::text, 'hex') WHERE id = $3::bigint " +
-	"AND (SELECT outcome FROM decision) = 'applied' RETURNING id, deleted_at), " +
+	"AND (SELECT outcome FROM decision) = 'applied' RETURNING id, deleted_at, change_id), " +
 	"dropped AS (DELETE FROM direct_message_edits WHERE message_id IN " +
 	"(SELECT id FROM tombstone) RETURNING message_id, sender_user_id, client_message_id), " +
 	"reserved AS (INSERT INTO direct_message_removed_edits (message_id, sender_user_id, " +
@@ -326,7 +355,10 @@ DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"COALESCE((SELECT recipient_user_id FROM target), 0)::text, " +
 	"COALESCE(t.deleted_at::text, ''), " +
 	"COALESCE((SELECT string_agg(encode(blob_id, 'hex'), ',') FROM files), ''), " +
-	"(SELECT count(*) FROM dropped)::text FROM decision d LEFT JOIN tombstone t ON true"
+	"(SELECT count(*) FROM dropped)::text, COALESCE(t.change_id, 0)::text, " +
+	"CASE WHEN t.id IS NOT NULL THEN " + DATABASE_DIRECT_LAST_CHANGE_OPEN_SQL + "$1" +
+	DATABASE_DIRECT_LAST_CHANGE_MIDDLE_SQL + "$2" + DATABASE_DIRECT_LAST_CHANGE_CLOSE_SQL +
+	" ELSE 0 END::text FROM decision d LEFT JOIN tombstone t ON true"
 
 // Every edit of room message $3 in room $2, for $1 when it may read the message, oldest first.
 // Every row: whether $1 is a member, whether the message is readable, then the edit's id,
@@ -350,7 +382,8 @@ DATABASE_FETCH_DIRECT_MESSAGE_EDITS_SQL ::
 	"WITH " + DATABASE_DIRECT_TARGET_SQL + " " +
 	"SELECT 'true', EXISTS (SELECT 1 FROM target)::text, e.id::text, " +
 	"encode(e.client_message_id, 'hex'), e.created_at::text, e.content, " +
-	"COALESCE(encode(e.signature, 'hex'), ''), COALESCE(encode(e.envelope, 'hex'), '') " +
+	"COALESCE(encode(e.signature, 'hex'), ''), " + DATABASE_DIRECT_SEALED_OPEN_SQL +
+	"e.envelope" + DATABASE_DIRECT_SEALED_CLOSE_SQL + " " +
 	"FROM (SELECT 1) AS one LEFT JOIN LATERAL (SELECT * FROM direct_message_edits x " +
 	"WHERE x.message_id IN (SELECT id FROM target) ORDER BY x.id LIMIT 100) e ON true " +
 	"ORDER BY e.id"
@@ -396,7 +429,8 @@ databaseMessageChangeOutcome :: proc(word: string) -> (common.MessageChangeOutco
 	return .NotFound, false
 }
 
-// Reads DATABASE_MESSAGE_EDIT_COLUMNS_SQL's ten columns starting at first. Owned strings.
+// Reads DATABASE_MESSAGE_EDIT_COLUMNS_SQL's nine columns starting at first. Owned strings. If
+// lastEdit has an ID, the caller adds its sealed bytes.
 databaseGetMessageEditColumns :: proc(
 	result: pg.Result,
 	row: i32,
@@ -424,8 +458,8 @@ databaseGetMessageEditColumns :: proc(
 	return
 }
 
-// One edit from six columns starting at first: id, client message ID, created_at, content,
-// signature and sealed bytes (hex, '' for none). Owned strings and bytes.
+// One edit without its sealed bytes from five columns starting at first: id, client message ID,
+// created_at, content and signature. Owned strings.
 databaseGetMessageEdit :: proc(result: pg.Result, row: i32, first: i32) -> common.MessageEdit {
 	edit := common.MessageEdit {
 		id        = databaseGetIntOrZero(result, row, first),
@@ -438,7 +472,6 @@ databaseGetMessageEdit :: proc(result: pg.Result, row: i32, first: i32) -> commo
 	if !databaseGetHexBytes(result, row, first + 4, edit.signature[:]) {
 		edit.signature = {}
 	}
-	edit.sealed = databaseGetOwnedHexBytes(result, row, first + 5)
 	return edit
 }
 
@@ -582,7 +615,35 @@ databaseExecuteEditRoomMessage :: proc(
 	readers := databaseGetText(result, 0, 5)
 	defer delete(readers)
 	changed.readerUserIds = databaseParseIDList(readers)
+	databaseMessageChangeNumbers(result, 6, &changed)
 	return databaseSuccess(changed)
+}
+
+// changeId and previousChangeIds of a room message, from the number at first and the readers' list
+// after it.
+databaseMessageChangeNumbers :: proc(
+	result: pg.Result,
+	first: i32,
+	changed: ^common.DatabaseMessageChangeResult,
+) {
+	changed.changeId = databaseGetIntOrZero(result, 0, first)
+	previous := databaseGetText(result, 0, first + 1)
+	defer delete(previous)
+	changed.previousChangeIds = databaseParseIDList(previous)
+}
+
+// The same for a direct message, where one number before it goes for both sides.
+databaseDirectChangeNumbers :: proc(
+	result: pg.Result,
+	first: i32,
+	changed: ^common.DatabaseMessageChangeResult,
+) {
+	changed.changeId = databaseGetIntOrZero(result, 0, first)
+	previous := databaseGetIntOrZero(result, 0, first + 1)
+	changed.previousChangeIds = make([dynamic]int, 0, len(changed.readerUserIds))
+	for _ in changed.readerUserIds {
+		append(&changed.previousChangeIds, previous)
+	}
 }
 
 // The edit a statement stored, from its id and created_at columns at first and the request.
@@ -645,6 +706,7 @@ databaseExecuteDeleteRoomMessage :: proc(
 	defer delete(readers)
 	changed.readerUserIds = databaseParseIDList(readers)
 	changed.removedBlobs = databaseParseBlobIDList(result, 4)
+	databaseMessageChangeNumbers(result, 7, &changed)
 	return databaseSuccess(changed)
 }
 
@@ -760,6 +822,7 @@ databaseExecuteEditDirectMessage :: proc(
 	changed.editCount = databaseGetIntOrZero(result, 0, 3)
 	changed.edit = databaseMessageChangeStoredEdit(result, 4, request, sealed)
 	changed.readerUserIds = databaseDirectReaders(changed.senderId, changed.recipientId)
+	databaseDirectChangeNumbers(result, 7, &changed)
 	return databaseSuccess(changed)
 }
 
@@ -808,6 +871,7 @@ databaseExecuteDeleteDirectMessage :: proc(
 	}
 	changed.readerUserIds = databaseDirectReaders(changed.senderId, changed.recipientId)
 	changed.removedBlobs = databaseParseBlobIDList(result, 4)
+	databaseDirectChangeNumbers(result, 6, &changed)
 	return databaseSuccess(changed)
 }
 
@@ -847,7 +911,12 @@ databaseExecuteFetchMessageEdits :: proc(
 		if pg.get_is_null(result, row, 2) {
 			continue
 		}
-		append(&changed.edits, databaseGetMessageEdit(result, row, 2))
+		edit := databaseGetMessageEdit(result, row, 2)
+		edit.sealed =
+			room \
+			? databaseGetOwnedHexBytes(result, row, 7) \
+			: databaseGetDirectSealed(result, row, 7)
+		append(&changed.edits, edit)
 	}
 	return databaseSuccess(changed)
 }

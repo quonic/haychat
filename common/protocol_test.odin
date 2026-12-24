@@ -208,6 +208,12 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ClientFetchDeviceLists, 266},
 	{.ServerDeviceLists, 267},
 	{.ServerUserDevicesChanged, 268},
+	// Protocol 53 (#85, F2: message sync).
+	{.ClientSyncMessages, 269},
+	{.ServerSyncedMessages, 270},
+	{.ClientFetchChangedDirects, 271},
+	{.ServerChangedDirects, 272},
+	{.ClientSyncMarks, 273},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -766,10 +772,13 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// account's key digest without a createdAt); 51 added the moderation log's filter and
 	// ModerationAction.InviteRoles, and pages to the bans (#303, moderation.odin); 52 added a
 	// picture's size (#142: AttachmentRef.width and height, SealedAttachment's in the seal, the v3
-	// labels of plaintext messages).
+	// labels of plaintext messages); 53 added message sync (#85, F2, message_sync.odin:
+	// ClientSyncMessages to ClientSyncMarks, MessageChange on live messages, edits and deletes,
+	// RoomSummary.lastChangeId, ServerAuthSuccess.historyId, ServerRoomKeys.upTo, omitSealed on the
+	// history requests and sealedOmitted on their rows).
 	assert(
-		protocolVersion == 52,
-		fmt.tprintf("expected protocol version 52 for the picture size, got %d", protocolVersion),
+		protocolVersion == 53,
+		fmt.tprintf("expected protocol version 53 for message sync, got %d", protocolVersion),
 	)
 }
 

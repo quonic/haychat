@@ -716,8 +716,9 @@ State_roomDeleted :: proc(state: ^State, serverID, roomID: int) {
 // Message is borrowed. The loading flag is cleared on the selected room of the reporting
 // server's cache, because protocol errors do not say which request failed, except the refusal of
 // a message (protocol 42), which names it: that one goes back to its draft and nothing else
-// changes (sent_messages.odin); and the one of a key published too often (protocol 49), which only
-// that waits for.
+// changes (sent_messages.odin); the one of a key published too often (protocol 49), which only that
+// waits for; and the one of keys that are older than the server's (protocol 50), which are sent
+// again.
 State_transportProtocolError :: proc(
 	state: ^State,
 	serverID: int,
@@ -737,6 +738,10 @@ State_transportProtocolError :: proc(
 		State_e2eePublishRefusedForNow(state, serverID)
 		return
 	}
+	if message == common.ENCRYPTION_KEY_OLDER_MESSAGE &&
+	   State_e2eePublishAsNewer(state, serverID) {
+		return
+	}
 	cache := State_serverRoomCache(state, serverID)
 	if state.selected_channel_id != 0 {
 		ServerRoomCache_roomCache(cache, state.selected_channel_id).isLoadingHistory = false
@@ -752,7 +757,8 @@ State_transportProtocolError :: proc(
 	State_registrationProtocolError(state, serverID, message)
 	State_e2eeProtocolError(state, serverID)
 	State_roomLogsProtocolError(state, serverID)
-	State_setChatStatus(state, message)
+	isOlderKey := message == common.ENCRYPTION_KEY_OLDER_MESSAGE
+	State_setChatStatus(state, isOlderKey ? ENCRYPTION_KEY_CLOCK_TEXT : message)
 	// After the status: a refused sealed message puts its own reason there.
 	State_roomChainsProtocolError(state, serverID, message)
 	State_voiceE2EEProtocolError(state, serverID, message)
@@ -1049,6 +1055,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 			event.userKeys[:],
 			event.missingUserIDs[:],
 			event.outdatedUserIDs[:],
+			event.userDeviceLists[:],
 		)
 		State_directKeysChanged(state, event.serverID)
 	case .UserKeyDigestsReceived:
@@ -1062,6 +1069,19 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_directKeysChanged(state, event.serverID)
 	case .UserKeyChanged:
 		State_e2eeUserKeyChanged(state, event.serverID, event.userKey)
+		State_directFetchOpenPeerKey(state, event.serverID)
+		State_directKeysChanged(state, event.serverID)
+	case .DeviceListsReceived:
+		State_e2eeReceiveDeviceLists(
+			state,
+			event.serverID,
+			event.peerUserID,
+			event.deviceListsResult,
+			event.deviceLists[:],
+		)
+		State_directKeysChanged(state, event.serverID)
+	case .UserDevicesChanged:
+		State_e2eeUserDevicesChanged(state, event.serverID, event.peerUserID)
 		State_directFetchOpenPeerKey(state, event.serverID)
 		State_directKeysChanged(state, event.serverID)
 	case .None:

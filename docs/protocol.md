@@ -228,6 +228,7 @@ version below therefore needs clients and servers rebuilt together.
 | 50 | Several devices per account, the server's part (#86, [below](#several-devices-per-account-protocol-50)): `ClientHello.clientDeviceKey` in place of `clientIdentityPublicKey`, `ClientAuthRequest.claims` (`ClientSignInClaims{accountKey, registering, renameAccount}`) under the signature, `ServerAuthSuccess.device` (`SignInDevice{listNames, number, confirmed}`); key bundle version 3, signed by a device for one server (`ClientPublishEncryptionKey.deviceLists`, `UserKeyBundle.bundleVersion`, `deviceTag` and `deviceLists`, `ServerUserKeys.deviceLists`); the digest of a whole account (`UserKeyDigest` lost `createdAt`); and `ClientConfirmSignIn`, `ServerDeviceListRequired`, `ServerDeviceRefused`, `ClientStoreDeviceLists`, `ClientFetchDeviceLists`, `ServerDeviceLists`, `ServerUserDevicesChanged` (wire values 262 to 268), with schema migration 28. A server refuses every device list and every second device until the last part of #86 is there |
 | 51 | The moderation log of one person and every ban (#303, [below](#role-hierarchy-and-moderation-log-protocol-47)): `filter` (`ModerationLogFilter{targetUserId, actorUserId}`) in `ClientAdminListModerationLog` and `ServerAdminModerationLog`, `ModerationAction.InviteRoles` 14 for the roles an invite code gave, and `beforeId` in `ClientAdminListBans` and `ServerAdminBans`, which now come in pages by account ID; no new message, with schema migration 29 (an index) |
 | 52 | The size of a picture in the message (#142, [below](#a-pictures-size-protocol-52)): `AttachmentRef` gains `width` and `height`, signed under the labels `"haychat-room-plain-v3"` and `"haychat-dm-plain-v3"` when a file has a size, and the entries of the sealed `"attachments"` array the optional keys `"width"` and `"height"`. No new message types. Schema migration 30. Stored messages keep their v1 and v2 signatures |
+| 53 | [Message sync](#message-sync-protocol-53) (#85): `ClientSyncMessages`, `ServerSyncedMessages`, `ClientFetchChangedDirects`, `ServerChangedDirects` and `ClientSyncMarks` (269 to 273); `change` on live messages, edits and deletes, `RoomSummary.lastChangeId`, `ServerAuthSuccess.historyId`, `ServerRoomKeys.upTo`, `omitSealed` on the history requests and `sealedOmitted` on their rows (schema migration 31) |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -851,6 +852,96 @@ row with the copied bytes and the key. Deleting the message or the room does not
 Deleting the reported account deletes the reports about it; the reports an account filed or closed
 stay without its name.
 
+## Message sync (protocol 53)
+
+A client can fetch everything it is missing from its encrypted conversations, in order and with a
+definite end, also from conversations nobody opens. The design is
+[section 6](plan/2026-12-24-forward-secrecy.md#6-sync-f2) of the forward secrecy plan. **The server
+side is built; the client decodes the new fields and does not use them yet.** Types and checks are
+in `common/message_sync.odin`.
+
+**Change numbers.** Every message, every edit and every deletion gets a number from one counter of
+the server, which only goes up. "What changed since my last visit" is therefore one number. What a
+sync hands out are *items*, known by their number:
+
+| Kind | Item | Carries |
+| --- | --- | --- |
+| 1 | Message | The sealed bytes, as they were sent. It may have been edited since. |
+| 2 | Edit | One edit with its sealed bytes. Every edit is an item, not only the latest. |
+| 3 | Tombstone | When the message was deleted, and the author's signature if there is one. A deleted message has a new number and no other item is left of it. |
+
+Items exist in encrypted rooms and for encrypted direct messages. A tombstone in a direct
+conversation counts even if its message was not encrypted, because nothing shows that any more.
+
+**One conversation.** `ClientSyncMessages{roomId or peerUserId, afterChangeId, limit}` asks for the
+items above `afterChangeId`, at most 50. `ServerSyncedMessages` repeats the question and has the
+items in the order of their numbers:
+
+- `upTo`: with this page the client knows everything up to this number. With `hasMore` it is the
+  last item's; otherwise it is the newest number the server has given out, in any conversation.
+- `refused`: the conversation is not there for this account (not a member, not encrypted, an account
+  it does not know). It is no error, so that a client that visits many conversations by itself knows
+  which one is meant. Only the question and `historyId` are set beside it.
+- `failed`: the server could not answer this time, because its database is away or gave an error, or
+  because one of the items cannot be read. Nothing but the question is set beside it. The client
+  knows no more than before and asks again later, with a pause that grows. The server's log says
+  why, for an unreadable item with the room or the two accounts and the change number (`[Sync]
+  Change … cannot be read`).
+- `historyId`: see below.
+
+A question that is not well formed is refused with a `ServerProtocolError` "Invalid sync request",
+which names nothing.
+
+The rules are those of the history: only members read a room, and in a From join room only messages
+from after they joined, with their edits and deletions.
+
+**Which conversations changed.** Rooms: `RoomSummary.lastChangeId` in `ServerListRooms` is the
+number of the room's newest item that the recipient may read, 0 in an unencrypted room. Direct
+conversations: `ClientFetchChangedDirects{afterChangeId}` is answered by `ServerChangedDirects`,
+which names at most 200 conversations with an item above that number, ordered by their newest one,
+with `failed`, `upTo`, `hasMore` and `historyId` as above. A conversation that changes between two
+pages is named again at the end. (The conversation list cannot answer this. It ends after 100, and
+an edit in an old conversation does not move it up.)
+
+**Live.** `ServerChatMessage`, `ServerSealedDirectMessage` and the four notices of an edit or a
+deletion carry `change{id, previousId}`: the item's number, and that of the item before it in the
+conversation. Both are what *this* recipient may know. A client that has everything up to
+`previousId` has now everything up to `id`; any other asks. Both are 0 for what is not an item, and
+for an admin who deletes a message of a room they are not in.
+
+**Marks.** `ClientSyncMarks{historyId, marks}` tells the server how far this device has come:
+"everything up to `changeId` that I will ever read in this conversation is on my disk", and for a
+room the same for the IDs of its key envelopes (`envelopeId`, from `ServerRoomKeys.upTo`). At most
+100 conversations in one message, none twice. They count for the device whose key signed the
+sign-in. A mark may be lower than the one before. Nothing answers it. The server ignores marks for
+another `historyId`, with a `changeId` above its newest number, for a room that is not encrypted or
+that the account is not in, and for an account without a conversation. An `envelopeId` above the
+newest envelope there is counts as that one's, because an admin who truncates a damaged member log
+can delete the newest ones. A session may send 5 of these messages at once and 3 more every ten
+seconds (`SYNC_MARKS_REQUESTS_BURST`). The server drops what is above that without a word, so a
+client puts many conversations into one message and paces itself. Nothing uses the marks yet. They
+are for the retention of a later version: a message can only leave the server when every device has
+it.
+
+**Room keys.** `ServerRoomKeys.upTo` says the same for key envelopes: with this page the client has
+every envelope up to this ID that is meant for it (from `sinceEpoch` on).
+
+**History pages without the sealed bytes.** With `omitSealed` in `ClientFetchRoomHistory` or
+`ClientFetchDirectHistory` the server leaves out the sealed bytes of the messages and of their
+latest edits. Such rows have `sealedOmitted` set. It is for a client that has them on its own disk.
+
+**The history's name.** `historyId` is 16 random bytes that belong to one database. Change numbers
+and envelope IDs mean something only together with it. After a restore from a backup, or a failover
+to a standby that was behind, the server gives the numbers after that point a second time, so the
+operator makes a new name
+([`deploy/sql/new-history-id.sql`](../deploy/sql/new-history-id.sql), see
+[Backups](../deploy/README.md#backups)). A client that is told another name starts again from 0. So
+does one whose own number is above `upTo`: that is a database restored without a new name.
+
+**What this shows.** `upTo` counts the messages, edits and deletions of the whole server, as message
+IDs already do. Everything else is about what the recipient may read. A member of a From join room
+is never told that something from before they joined was edited or deleted.
+
 ## Roles and server permissions (protocol 23)
 
 The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#roles-and-permissions).
@@ -1213,8 +1304,10 @@ The first part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design.
   that identity key against its pin. The first bundle it sees for an account is pinned,
   unverified, in the per-server [key store](client-configuration.md#key-store). Another identity
   key later is a hard "key changed" state that blocks encryption to that account until the user
-  verifies or trusts the new key; a newer encryption key under the same identity key is accepted
-  with a notice; an older one, or one that does not verify, is refused and the pin stays.
+  verifies or trusts the new key. A newer encryption key under the same identity key is accepted.
+  Until protocol 50 the client said so and took the verified mark away; since then it stays, because
+  the mark belongs to the identity key, which signed the new one. An older encryption key, or one
+  that does not verify, is refused and the pin stays.
 - **Verification.** Two people compare a safety number (12 groups of 5 digits, the same for both
   and on every server) from **Verify encryption…** in the account's menu; see the
   [user guide](user-guide.md#encryption-keys).
@@ -1254,9 +1347,9 @@ later protocol can wrap message keys with both (hybrid). Protocol 40 does: see
 - **Pinning.** The [key store](client-configuration.md#key-store) (since format 5) pins the ML-KEM
   key's algorithm and SHA-256, not the key; the key itself is kept in memory only, taken from
   `ServerUserKeys` once its digest matches the pin. A version 2 bundle with the pinned identity
-  and X25519 keys and a newer `createdAt` upgrades a version 1 pin with no notice and keeps it
-  verified. Another ML-KEM key under the same keys follows the encryption key rules (newer:
-  accepted with the notice; not newer: refused). A pin with an ML-KEM key never goes back to a
+  and X25519 keys and a newer `createdAt` upgrades a version 1 pin and keeps it verified. Another
+  ML-KEM key under the same keys follows the encryption key rules (newer: accepted; not newer:
+  refused). A pin with an ML-KEM key never goes back to a
   bundle without one. The safety number covers the identity key only and does not change.
 - **Refilling the keys.** The pins name the ML-KEM keys only by digest, so a client has to
   fetch them again after a start. Until protocol 43 it fetched the bundle of every pinned
@@ -1391,8 +1484,8 @@ the highest one that this device key has confirmed. The client stores the number
 it (`ClientConfirmSignIn`, no answer). If `confirmed` is higher than what the client has stored,
 somebody else has used the key in between, and the client stores and confirms nothing
 (`common.signInNumberToConfirm`). A session can confirm once. A thief can copy the number too, and a
-server can claim any, so a client must do nothing drastic because of it. Clients do not store or
-confirm the number yet.
+server can claim any, so a client must do nothing drastic because of it. For now it writes a line to
+its log. A client whose key store cannot be written stores nothing, so it confirms nothing either.
 
 **Storing and fetching lists.** `ClientStoreDeviceLists` brings 1 to 4 lists of one account. Anybody
 who can see the account may send it, because the account key signed them; the server checks every
@@ -1427,8 +1520,9 @@ says which device it is.
   ("This encryption key belongs to another device").
 - It also refuses other keys than the device has if their `createdAt` is not later ("This device has
   a newer encryption key on this server"). Contacts refuse them as well, so nobody could write to
-  the device any more. Signed again as of now the keys are fine, which is what the client does with
-  the keys of a restored key backup. A stored bundle without an ML-KEM key (from before protocol
+  the device any more. Signed again as of now the keys are fine. A client does that by itself with
+  its own keys after this refusal, once a session, so of two copies of a profile with different
+  encryption keys the one that signed in last is written to. A stored bundle without an ML-KEM key (from before protocol
   39) never stands in the way, because nobody gets it. The *same* keys with an earlier `createdAt`
   change nothing, and nobody hears of them: that is a second copy of a profile, and what the
   contacts have is right for both.
@@ -1455,6 +1549,33 @@ those that count, in ascending order of the device key (`common.accountKeyDigest
 version 1 digest the device's key takes the place of the identity key. For an account without a list
 the number of devices is 0 and there is one bundle. `UserKeyDigest` no longer names `createdAt`,
 since there is one for each device, so the same keys signed again cost each contact one fetch, once.
+
+**What a client makes of all this** (`client/keystore_pins.odin`, `client/e2ee_devices.odin`). It
+pins the account key, the merged devices and one bundle for each device in the
+[key store](client-configuration.md#key-store).
+
+- **The verified mark belongs to the account key.** A new device, a removed one and a new encryption
+  key are all signed by it, or by a device that it signed for. They change nothing about the mark,
+  and the client says nothing about them.
+- **Every device's bundles only go forward.** Other keys than the pinned ones of the same device,
+  with a `createdAt` that is not later, are refused.
+- **A removal is final.** The device's keys are dropped, and another device's bundle is used only if
+  its signature names lists that contain every removal the client knows.
+- **A list that is named but missing is waited for.** A server that keeps a list back can thereby
+  stop messages to the account, but cannot hide a removal. The client asks for the list by its name,
+  seals nothing to the account until it has the list or knows that the device which named it is
+  removed, and remembers the wait and that device in the key store. Direct messages wait in their
+  queue, without the choice to send them unencrypted; a room's or a call's key leaves the account
+  out until then.
+- **Lists are shared between servers.** They are signed by the account key, which is the same
+  everywhere, so what one server says about a contact counts for the pins of that account key on
+  all. A server whose answer lacks one of the newest lists gets it (`ClientStoreDeviceLists`, at most
+  4 lists every 6 seconds).
+- **`ServerDeviceRefused`** ends the connection for good: the client shows the reason and does not
+  sign in again until the user asks.
+
+A client is its account's only device so far: it makes no lists, answers `ServerDeviceListRequired`
+like a refusal, and its device key is its account key.
 
 ### Sealed envelope version 2 (protocol 40)
 

@@ -201,8 +201,7 @@ both keys:
 ```
 
 A profile from before makes the seed at its first start, keeps its X25519 key and signs a
-version 2 bundle with a newer `createdAt`, which peers accept without the "set up encryption
-again" notice. The server refuses a bundle without an ML-KEM key and serves only version 2
+version 2 bundle with a newer `createdAt`, which peers accept. The server refuses a bundle without an ML-KEM key and serves only version 2
 bundles: an account that has not signed in since reads as one with no key. The key store pins
 the ML-KEM key's SHA-256, not the key (3.3). Envelopes wrap message keys to both keys since
 protocol 40 (4.1). See `docs/plan/2026-12-04-post-quantum.md` section 4 and `docs/protocol.md`
@@ -279,6 +278,11 @@ SHA-256 of its ML-KEM public key. The key itself is kept in memory only, taken f
 the 20 ms budget; see `docs/e2ee-measurements.md`). A pin with an ML-KEM key is never replaced
 by a bundle without one.
 
+**Changed in protocol 50 (#86):** key store format 7 keeps a pin's encryption keys per device, with
+what is known of the account's device lists, the number of this profile's last sign-in and the name
+it went out with. See `docs/plan/2026-12-24-multi-device.md` section 5.6 and
+`docs/client-configuration.md` (Key Store).
+
 Two parts of the store behave differently:
 
 - **Pins are security state.** If they are lost, the next contact is a new first contact.
@@ -303,7 +307,8 @@ key store is a separate file.)
   list, and offers **Verify** and **Trust the new key**, like the server key flow.
 - A new **encryption key** under the same identity key, correctly signed, is accepted and shown as
   a notice in the conversation ("<name> set up encryption again"), because only the identity key's
-  owner can sign it. It clears `verified`.
+  owner can sign it. It clears `verified`. (**Changed in protocol 50, #86:** there is no notice, and
+  `verified` stays, because it says that the identity key is right, and that key signed the new one.)
 - A user without a bundle can receive no encrypted message: see 4.6.
 
 ### 3.5 Verification
@@ -915,10 +920,11 @@ nor for the server itself. An old backup ends in the normal flows: room logs cat
 backup's head (a head the server no longer has is a fork or a rollback as ever), and the bundle
 is signed again with a newer `createdAt`, because contacts refuse one older than their pin (3.4)
 while the server hands out whichever bundle was published last. When the account's encryption
-key changed after the backup, contacts see "set up encryption again". If the install with the
-newer key goes on running next to the restored one, its bundle is now the older of the two: once
-it publishes it, contacts refuse it as a rollback (3.4) and cannot send to the account until the
-restored install publishes again.
+key changed after the backup, contacts take the restored key like any newer one. If the install with
+the newer key goes on running next to the restored one, its bundle is now the older of the two.
+Since protocol 50 the server refuses it when that install signs in, and the install signs its key
+again as of now, once per session, and tells its user. So contacts write to the install that signed
+in last, and the other one cannot open that.
 
 ## 8. Voice (later phase)
 

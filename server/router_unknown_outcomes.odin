@@ -201,7 +201,8 @@ MainRouterState_askUnknownOutcomes :: proc(pm: ^ProcessManager, state: ^MainRout
 }
 
 // The readers of a message that was looked up have just heard of it. If it was edited before they
-// did, which takes a second outage in between, they hear of the edit now. Everything is borrowed.
+// did, which takes a second outage in between, they hear of the edit now, with its change number
+// and the one before it for each of them (protocol 53). Everything is borrowed.
 MainRouterState_sendMissedEdit :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -209,6 +210,8 @@ MainRouterState_sendMissedEdit :: proc(
 	messageID, editCount: int,
 	edit: common.MessageEdit,
 	readerUserIDs: [dynamic]int,
+	changeID: int,
+	previousChangeIDs: [dynamic]int,
 ) {
 	direct := request.requestType == .PostDirectMessage
 	MainRouterState_handleMessageChangeResult(
@@ -226,6 +229,8 @@ MainRouterState_sendMissedEdit :: proc(
 				editCount = editCount,
 				edit = edit,
 				readerUserIds = readerUserIDs,
+				changeId = changeID,
+				previousChangeIds = previousChangeIDs,
 			},
 		),
 	)

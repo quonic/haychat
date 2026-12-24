@@ -386,6 +386,7 @@ MainRouterState_handleClientFetchDirectHistory :: proc(
 			peerUserId = req.peerUserId,
 			beforeMessageID = req.beforeMessageID,
 			limit = req.limit,
+			omitSealed = req.omitSealed,
 		},
 		PendingDBRequest{requestType = .GetDirectHistory, targetUserID = req.peerUserId},
 	)
@@ -531,6 +532,7 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 		clientMessageId   = stored.clientMessageId,
 		envelope          = stored.envelope,
 		attachments       = stored.attachments,
+		change            = posted.change,
 	}
 	for recipientPeerID, recipientSession in state.peerSessions {
 		if !recipientSession.isAuthenticated ||
@@ -559,6 +561,11 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 	if stored.editCount > 0 {
 		readers := databaseDirectReaders(stored.senderId, stored.recipientId)
 		defer delete(readers)
+		previous := make([dynamic]int, 0, len(readers))
+		defer delete(previous)
+		for _ in readers {
+			append(&previous, posted.editChange.previousId)
+		}
 		MainRouterState_sendMissedEdit(
 			pm,
 			state,
@@ -567,6 +574,8 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 			stored.editCount,
 			stored.lastEdit,
 			readers,
+			posted.editChange.id,
+			previous,
 		)
 	}
 }

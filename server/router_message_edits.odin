@@ -532,7 +532,7 @@ MainRouterState_handleMessageChangeResult :: proc(
 		MainRouterState_sendToMessageReaders(
 			pm,
 			state,
-			changed.readerUserIds[:],
+			changed,
 			request,
 			live,
 			.ServerRoomMessageEdited,
@@ -549,7 +549,7 @@ MainRouterState_handleMessageChangeResult :: proc(
 		MainRouterState_sendToMessageReaders(
 			pm,
 			state,
-			changed.readerUserIds[:],
+			changed,
 			request,
 			live,
 			.ServerDirectMessageEdited,
@@ -587,7 +587,7 @@ MainRouterState_handleMessageChangeResult :: proc(
 		MainRouterState_sendToMessageReaders(
 			pm,
 			state,
-			changed.readerUserIds[:],
+			changed,
 			request,
 			live,
 			.ServerRoomMessageDeleted,
@@ -613,7 +613,7 @@ MainRouterState_handleMessageChangeResult :: proc(
 		MainRouterState_sendToMessageReaders(
 			pm,
 			state,
-			changed.readerUserIds[:],
+			changed,
 			request,
 			live,
 			.ServerDirectMessageDeleted,
@@ -644,23 +644,33 @@ MainRouterState_handleMessageChangeResult :: proc(
 	}
 }
 
-// Sends payload to every session of each reader, and to the requesting session when its account
-// is not one (an admin who deletes a message of a room it is not a member of).
+// Sends notice to every session of each reader, with the change numbers of that reader (protocol
+// 53), and to the requesting session when its account is not one (an admin who deletes a message
+// of a room it is not a member of), which hears no numbers.
 @(private = "file")
 MainRouterState_sendToMessageReaders :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
-	readerUserIDs: []int,
+	changed: common.DatabaseMessageChangeResult,
 	request: PendingDBRequest,
 	live: bool,
 	messageType: common.MessageType,
-	payload: any,
+	notice: $T,
 ) {
-	for userID in readerUserIDs {
-		MainRouterState_sendMessageToUserID(pm, state, userID, messageType, payload)
+	notice := notice
+	for userID in changed.readerUserIds {
+		notice.change = messageChangeOf(
+			changed.changeId,
+			changed.readerUserIds[:],
+			changed.previousChangeIds[:],
+			userID,
+		)
+		MainRouterState_sendMessageToUserID(pm, state, userID, messageType, notice)
 	}
-	if live && !MainRouterState_hasRecipientUserID(readerUserIDs, request.targetUserID) {
-		MainRouterState_sendPeerMessage(pm, state, request.peerID, messageType, payload)
+	if live &&
+	   !MainRouterState_hasRecipientUserID(changed.readerUserIds[:], request.targetUserID) {
+		notice.change = {}
+		MainRouterState_sendPeerMessage(pm, state, request.peerID, messageType, notice)
 	}
 }
 

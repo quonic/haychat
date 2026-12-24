@@ -420,12 +420,26 @@ testRoomOutcomesAreForWhoAskedAgainstPostgreSQL :: proc(t: ^testing.T) {
 	withoutLeavers :: proc(answer: string, users: [Asker]int) -> string {
 		result, replaced := strings.replace(
 			answer,
-			fmt.tprintf("[%d, %d, %d, ", users[.Author], users[.Leaver], users[.Returner]),
-			fmt.tprintf("[%d, ", users[.Author]),
+			fmt.tprintf(
+				"readerUserIds = [%d, %d, %d, ",
+				users[.Author],
+				users[.Leaver],
+				users[.Returner],
+			),
+			fmt.tprintf("readerUserIds = [%d, ", users[.Author]),
 			1,
 			context.temp_allocator,
 		)
 		assert(replaced, fmt.tprintf("expected the two among the readers of %s", answer))
+		// There is a change number for each reader, all 0 in this room.
+		result, replaced = strings.replace(
+			result,
+			"previousChangeIds = [0, 0, ",
+			"previousChangeIds = [",
+			1,
+			context.temp_allocator,
+		)
+		assert(replaced, fmt.tprintf("expected a change number for both in %s", answer))
 		return result
 	}
 	for &message in messages {
@@ -801,4 +815,239 @@ testDirectMessageOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		strings.contains(gone, "deleted = true") && !strings.contains(gone, "d.txt"),
 		fmt.tprintf("expected a tombstone without its file, got %s", gone),
 	)
+}
+
+// Protocol 53: whoever hears late of an encrypted message, an edit or a delete gets the change
+// numbers of the answer that was lost, also when more was written since: its own, and for each
+// reader what that one may know came before it. Without a transaction around it, because now()
+// stands still in one and a From join room compares times.
+@(test)
+testOutcomesKeepTheirChangeNumbersAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "outcome_numbers")
+	_ = schema
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:])
+	_, serverKey, serverOK := common.generateIdentityKeyPair()
+	assert(serverOK, "expected a server key")
+	alice := databaseTestAccount(conn, "numbers-alice")
+	bob := databaseTestAccount(conn, "numbers-bob")
+	late := databaseAdminTestUser(conn, "numbers-late")
+
+	// room: 0 for the direct conversation of alice and bob.
+	World :: struct {
+		conn:       pg.Conn,
+		serverKey:  common.IdentityPublicKeyBytes,
+		alice, bob: ServerTestAccount,
+		room:       int,
+	}
+	Sent :: struct {
+		id:   int,
+		ref:  common.ClientMessageID,
+		lost: string,
+	}
+	post :: proc(world: World, sender, recipient: ServerTestAccount) -> (sent: Sent) {
+		if world.room == 0 {
+			sent.ref = databaseTestClientMessageID()
+			sent.lost = outcomeSQLTestRun(
+				world.conn,
+				common.DatabasePostDirectMessageRequest {
+					senderId = sender.userID,
+					recipientId = recipient.userID,
+					clientMessageId = sent.ref,
+					envelope = serverTestDirectEnvelope(
+						world.serverKey,
+						sender,
+						recipient,
+						sent.ref,
+						"sealed",
+					),
+					serverIdentityPublicKey = world.serverKey,
+					senderIdentityPublicKey = sender.identityPublicKey,
+				},
+			)
+			sent.id = outcomeSQLTestID(world.conn, "SELECT max(id)::text FROM direct_messages")
+			return
+		}
+		request := databaseTestPlainRoomPost(world.room, sender.userID, "")
+		request.signature = {}
+		request.sealed = make([]u8, 3)
+		request.sealed[0] = 2
+		request.epoch = 2
+		request.chainId = common.ChainID(databaseTestClientMessageID())
+		sent.ref = request.clientMessageId
+		sent.lost = outcomeSQLTestRun(world.conn, request)
+		sent.id = outcomeSQLTestID(world.conn, "SELECT max(id)::text FROM chat_messages")
+		return
+	}
+	// Alice edits or deletes: ref names the edit.
+	change :: proc(world: World, message: Sent, edit: bool) -> Sent {
+		request := common.DatabaseMessageChangeRequest {
+			action                  = edit ? .EditRoom : .DeleteRoom,
+			actorUserId             = world.alice.userID,
+			roomId                  = world.room,
+			messageId               = message.id,
+			originalClientMessageId = message.ref,
+			signature               = edit ? {} : DATABASE_TEST_SIGNATURE,
+			serverIdentityPublicKey = world.serverKey,
+			senderIdentityPublicKey = world.alice.identityPublicKey,
+		}
+		if edit {
+			request.clientMessageId = databaseTestClientMessageID()
+		}
+		if world.room == 0 {
+			request.action = edit ? .EditDirect : .DeleteDirect
+			request.peerUserId = world.bob.userID
+			if edit {
+				request.sealed = serverTestDirectEnvelope(
+					world.serverKey,
+					world.alice,
+					world.bob,
+					request.clientMessageId,
+					"edited",
+					message.ref,
+				)
+			}
+		} else if edit {
+			request.sealed = make([]u8, 3)
+			request.sealed[0] = 2
+			request.epoch = 2
+			request.chainId = common.ChainID(databaseTestClientMessageID())
+		}
+		ref := request.clientMessageId
+		return {message.id, ref, outcomeSQLTestRun(world.conn, request)}
+	}
+	lookup :: proc(world: World, room: common.UnknownOutcomeKind, sent: Sent) -> string {
+		id := room == .PostRoom ? 0 : sent.id
+		if world.room > 0 {
+			return outcomeSQLTestRoom(
+				world.conn,
+				room,
+				world.alice.userID,
+				world.room,
+				sent.ref,
+				id,
+			)
+		}
+		direct := common.UnknownOutcomeKind.PostDirect
+		#partial switch room {
+		case .EditRoom:
+			direct = .EditDirect
+		case .DeleteRoom:
+			direct = .DeleteDirect
+		}
+		return outcomeSQLTestDirect(
+			world.conn,
+			direct,
+			world.alice.userID,
+			world.bob.userID,
+			sent.ref,
+			id,
+		)
+	}
+	// What a result says between two of its words.
+	between :: proc(text, open, close: string) -> string {
+		start := strings.index(text, open)
+		assert(start >= 0, fmt.tprintf("expected %q in %s", open, text))
+		rest := text[start + len(open):]
+		end := strings.index(rest, close)
+		assert(end >= 0, fmt.tprintf("expected %q in %s", close, rest))
+		return rest[:end]
+	}
+
+	room := outcomeSQLTestID(
+		conn,
+		"INSERT INTO rooms (name, access, history_visibility, encrypted, log_version) " +
+		"VALUES ('numbers', 3, 1, true, 2) RETURNING id::text",
+	)
+	join :: proc(conn: pg.Conn, room, user: int) {
+		databaseDefaultRoomTestExec(
+			conn,
+			"join the room",
+			fmt.tprintf(
+				"INSERT INTO room_members (room_id, user_id, joined_at) " +
+				"VALUES (%d, %d, clock_timestamp())",
+				room,
+				user,
+			),
+		)
+	}
+	join(conn, room, alice.userID)
+	join(conn, room, bob.userID)
+	for world in ([]World{{conn, serverKey, alice, bob, room}, {conn, serverKey, alice, bob, 0}}) {
+		place := world.room > 0 ? "room" : "direct"
+		early := post(world, alice, bob)
+		if world.room > 0 {
+			join(conn, room, late)
+		}
+		// What late may know begins with this one.
+		message := post(world, alice, bob)
+		if world.room > 0 {
+			numbers := between(message.lost, "previousChangeIds = [", "]")
+			assert(
+				strings.has_suffix(numbers, ", 0") && !strings.has_prefix(numbers, "0"),
+				fmt.tprintf("expected late to be told of nothing before it, got %s", numbers),
+			)
+		}
+		assert(
+			!strings.contains(message.lost, "changeId = 0,") &&
+			!strings.contains(message.lost, "change = MessageChange{id = 0,"),
+			fmt.tprintf("expected a change number, got %s", message.lost),
+		)
+		post(world, bob, alice)
+		outcomeSQLTestExpect(lookup(world, .PostRoom, message), message.lost, place)
+
+		// An edit of what late cannot read, and one of what late can.
+		for original in ([]Sent{early, message}) {
+			edit := change(world, original, true)
+			post(world, bob, alice)
+			outcomeSQLTestExpect(lookup(world, .EditRoom, edit), edit.lost, place)
+			if original != message {
+				continue
+			}
+			// The message itself is announced with its own numbers, and the edit that readers
+			// missed with the edit's.
+			got := lookup(world, .PostRoom, message)
+			if world.room > 0 {
+				for name in ([]string{"changeId = ", "previousChangeIds = "}) {
+					end := name == "changeId = " ? "," : "]"
+					outcomeSQLTestExpect(
+						between(got, name, end),
+						between(message.lost, name, end),
+						"the message's numbers",
+					)
+				}
+				outcomeSQLTestExpect(
+					between(got, "editChangeId = ", ","),
+					between(edit.lost, "changeId = ", ","),
+					"the missed edit's number",
+				)
+				outcomeSQLTestExpect(
+					between(got, "previousEditChangeIds = ", "]"),
+					between(edit.lost, "previousChangeIds = ", "]"),
+					"the numbers before the missed edit",
+				)
+			} else {
+				outcomeSQLTestExpect(
+					between(got, " change = ", "}"),
+					between(message.lost, " change = ", "}"),
+					"the message's numbers",
+				)
+				previous := between(edit.lost, "previousChangeIds = [", ",")
+				outcomeSQLTestExpect(
+					between(got, "editChange = MessageChange{", "}"),
+					fmt.tprintf(
+						"id = %s, previousId = %s",
+						between(edit.lost, "changeId = ", ","),
+						previous,
+					),
+					"the missed edit's numbers",
+				)
+			}
+		}
+		deleted := change(world, message, false)
+		post(world, bob, alice)
+		outcomeSQLTestExpect(lookup(world, .DeleteRoom, deleted), deleted.lost, place)
+	}
 }

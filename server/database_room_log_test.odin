@@ -2042,17 +2042,17 @@ testRoomLogRepairAgainstPostgreSQL :: proc(t: ^testing.T) {
 		conn,
 		"store the edits and the marker",
 		fmt.tprintf(
-			"INSERT INTO chat_message_edits (message_id, sender_user_id, client_message_id, " +
-			"sealed, chain_id, chain_index) VALUES " +
-			"(%s, %d, '\\x000000000000000000000000000000e4', decode('%s', 'hex'), " +
+			"INSERT INTO chat_message_edits (message_id, room_id, sender_user_id, " +
+			"client_message_id, sealed, chain_id, chain_index) VALUES " +
+			"(%s, %d, %d, '\\x000000000000000000000000000000e4', decode('%s', 'hex'), " +
 			"'\\x00112233445566778899aabbccddee04', 1), " +
-			"(%s, %d, '\\x000000000000000000000000000000e8', decode('%s', 'hex'), " +
+			"(%s, %d, %d, '\\x000000000000000000000000000000e8', decode('%s', 'hex'), " +
 			"'\\x00112233445566778899aabbccddee08', 0); " +
 			"UPDATE chat_messages SET edit_count = 2, edited_at = now() WHERE id = %s; " +
 			"INSERT INTO room_read_markers (user_id, room_id, last_read_message_id) " +
 			"VALUES (%d, %d, %s)",
-			kept, alice.userID, roomLogTestSealedHex(4),
-			kept, alice.userID, roomLogTestSealedHex(8),
+			kept, room, alice.userID, roomLogTestSealedHex(4),
+			kept, room, alice.userID, roomLogTestSealedHex(8),
 			kept,
 			dave.userID, room, kept,
 		),

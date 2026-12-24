@@ -55,6 +55,7 @@ dmTestBegin :: proc() {
 	directMessageSendBridgeTestReturnValue = true
 	e2eeFetchBridge = dmTestFetchBridge
 	e2eeFetchDigestsBridge = testDigestsBridgeTakesAll
+	e2eeFetchListsBridge = testListsBridgeTakesAll
 	e2eePublishBridge = dmTestPublishBridge
 }
 
@@ -66,6 +67,7 @@ dmTestEnd :: proc() {
 	dmTestPublishes = 0
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
+	e2eeFetchListsBridge = ClientServerTransport_fetchDeviceLists
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
 	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
 	sync.mutex_unlock(&directMessageSendBridgeTestMutex)
@@ -678,8 +680,7 @@ testDirectSendsLoadAPinnedPeersKeyFirst :: proc(t: ^testing.T) {
 	dmTestApplyKeys(&alice, bobBundle[:])
 	pin, pinned := KeyStore_pin(&alice.e2ee[0].store, DM_E2EE_TEST_BOB)
 	assert(pinned, "expected bob pinned")
-	pin.kemKeyLoaded = false
-	pin.kemKey = {}
+	KeyPin_forgetKEMKeys(pin)
 	clear(&dmTestFetches)
 	digests := ClientTransportRuntimeEvent {
 		kind     = .UserKeyDigestsReceived,
@@ -963,6 +964,91 @@ dmTestExpectOpens :: proc(
 	)
 }
 
+// Protocol 50 (#86): bob's bundle names a device list that alice does not have. It may say that a
+// device was removed, so her messages wait in the queue until the list is here, and nothing offers
+// to send them without encryption. With the list and his keys they go out sealed to the same key.
+@(test)
+testDirectMessagesWaitForADeviceList :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, serverKey := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	keys := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+	dmTestApplyBundle(&alice, keys)
+	dmTestApplyBundle(&bob, dmTestBundle(&alice, DM_E2EE_TEST_ALICE))
+	account := testDeviceAccountOf(&bob, DM_E2EE_TEST_BOB)
+	TestDeviceAccount_add(&account, 2_000)
+	list := TestDeviceAccount_list(account, 2_000)
+	named := testBundleOfKeys(account, account.first, serverKey, keys, keys.createdAt + 1, list)
+	dmTestApplyBundle(&alice, named)
+
+	info := State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		info.state == .AwaitingLists && !info.canEncrypt,
+		fmt.tprintf("expected the wait for bob's list, got %v", info.state),
+	)
+	for fallbackOn in ([]bool{false, true}) {
+		assert(
+			directSendMode(info, fallbackOn) == .Queue,
+			"expected messages queued, whatever the plaintext switch says",
+		)
+	}
+	first, _, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "are you there")
+	second, _, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "hello?")
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		first.clientMessageID == {} && second.clientMessageID == {} &&
+		len(conversation.queued) == 2 &&
+		len(conversation.draft) == 0,
+		fmt.tprintf("expected both messages queued, got %d", len(conversation.queued)),
+	)
+	view := buildDirectComposerView(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, "bob")
+	assert(
+		view.mode == .SettingUp &&
+		!view.showSwitch &&
+		len(view.queued) == 2 &&
+		view.note ==
+			"Waiting for bob's device list. Your messages wait until it is here.",
+		fmt.tprintf("expected the composer to say what the messages wait for, got %v", view),
+	)
+
+	// The same keys again, still without the list, release nothing.
+	dmTestApplyBundle(&alice, named)
+	assert(directMessageSendBridgeTestCount == 0, "expected the messages to go on waiting")
+	// The list may name devices that alice has no key of, so she fetches bob's keys again first.
+	clear(&dmTestFetches)
+	testApplyDeviceLists(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, list)
+	assert(
+		directMessageSendBridgeTestCount == 0 &&
+		len(dmTestFetches) == 1 &&
+		dmTestFetches[0] == DM_E2EE_TEST_BOB,
+		fmt.tprintf("expected bob's keys fetched again, got %v", dmTestFetches),
+	)
+	dmTestApplyBundle(&alice, named)
+	conversation = testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		directMessageSendBridgeTestCount == 2 && len(conversation.queued) == 0,
+		fmt.tprintf("expected both sent, got %d", directMessageSendBridgeTestCount),
+	)
+	envelope := dmTestLastEnvelope()
+	assert(
+		testEnvelopeKeyIDFor(envelope, DM_E2EE_TEST_BOB) == testOwnEncryptionKeyID(&bob),
+		"expected them sealed to bob's key",
+	)
+	dmTestExpectOpens(
+		&bob,
+		1,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		directMessageSendBridgeTestSend,
+		envelope,
+		"hello?",
+	)
+}
+
 // #84 and #259: a key backup carries only the digest of a contact's ML-KEM key, and a restore
 // signs the account's bundle again. The restored client loads the key for its first message. For
 // the contact, who may have been away, the account's digest is another one, because it covers when
@@ -1018,9 +1104,8 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 	// bob signs in for the first time since the restore.
 	pin, pinned := KeyStore_pin(&bob.e2ee[0].store, DM_E2EE_TEST_ALICE)
 	assert(pinned, "expected alice pinned")
-	pin.kemKeyLoaded = false
-	pin.kemKey = {}
-	clear(&bob.e2ee[0].users)
+	KeyPin_forgetKEMKeys(pin)
+	ServerE2EEState_forgetUsers(&bob.e2ee[0])
 	testApplyConnectedAs(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, false)
 	clear(&dmTestFetches)
 	dmTestApplyDigest(&bob, aliceBundle)
@@ -1035,7 +1120,7 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 	)
 	info = State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
 	assert(
-		len(dmTestFetches) == 1 && info.state == .Verified && info.notice == .None,
+		len(dmTestFetches) == 1 && info.state == .Verified,
 		fmt.tprintf("expected bob to notice nothing, got %v", info),
 	)
 	answer, answerEnvelope := dmTestFirstSend(&bob, aliceBundle, "welcome back", true)
@@ -1049,7 +1134,7 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 		"welcome back",
 	)
 	info = State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
-	assert(info.state == .Verified && info.notice == .None, "expected still nothing to notice")
+	assert(info.state == .Verified, "expected still nothing to notice")
 
 	// From the next sign-in on, the digests are the pinned ones again.
 	testApplyConnectedAs(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, false)
@@ -1059,8 +1144,8 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 }
 
 // The same with a backup from before the account changed its encryption key: the digest of the
-// restored key is not the pinned one, so the contact fetches it at sign-in, says so, and writes
-// to the key the restored client has.
+// restored key is not the pinned one, so the contact fetches it at sign-in and writes to the key
+// the restored client has.
 @(test)
 testDirectFirstMessageToARestoredOlderKey :: proc(t: ^testing.T) {
 	dmTestBegin()
@@ -1112,8 +1197,8 @@ testDirectFirstMessageToARestoredOlderKey :: proc(t: ^testing.T) {
 	dmTestApplyKeys(&bob, restoredBundle[:])
 	info := State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
 	assert(
-		info.canEncrypt && info.notice == .KeySetUpAgain,
-		fmt.tprintf("expected the restored key pinned with the notice, got %v", info),
+		info.canEncrypt && info.encryptionPublicKey == aliceBundle.encryptionPublicKey,
+		fmt.tprintf("expected the restored key pinned, got %v", info),
 	)
 	send, envelope, _ := dmTestSend(&bob, DM_E2EE_TEST_ALICE, "to the old key")
 	assert(len(envelope) > 0, "expected bob's message encrypted")
@@ -1153,8 +1238,7 @@ testHeadlessDirectSendsLoadThePeersKey :: proc(t: ^testing.T) {
 	unloadKey :: proc(state: ^State, bobBundle: []common.UserKeyBundle) {
 		dmTestApplyKeys(state, bobBundle)
 		pin, _ := KeyStore_pin(&state.e2ee[0].store, DM_E2EE_TEST_BOB)
-		pin.kemKeyLoaded = false
-		pin.kemKey = {}
+		KeyPin_forgetKEMKeys(pin)
 		clear(&dmTestFetches)
 	}
 
@@ -2046,7 +2130,7 @@ testDirectPreviewsOpenFromTheConversationList :: proc(t: ^testing.T) {
 dmTestPictureMark :: proc(state: ^State, server: Server) -> Maybe(bool) {
 	identity := ""
 	if pin, ok := KeyStore_pin(&state.e2ee[0].store, DM_E2EE_TEST_BOB); ok {
-		identity = pictureIdentity(pin.identityPublicKey)
+		identity = pictureIdentity(pin.known.accountKey)
 	}
 	return Server_picturePerson(server, DM_E2EE_TEST_BOB, identity)
 }
@@ -2319,7 +2403,7 @@ testPictureMarksEndWithTheKey :: proc(t: ^testing.T) {
 	// A no is about the person as the user knows them, and holds.
 	State_setPicturesLoadHere(&alice, DM_E2EE_TEST_SERVER, .Direct, DM_E2EE_TEST_BOB, false)
 	pin, _ := KeyStore_pin(&alice.e2ee[0].store, DM_E2EE_TEST_BOB)
-	pin.identityPublicKey[0] ~= 1
+	pin.known.accountKey[0] ~= 1
 	testing.expect_value(t, dmTestPictureMark(&alice, server^), false)
 }
 
@@ -3125,7 +3209,10 @@ testRefusedSealGivesUpAfterThreeTries :: proc(t: ^testing.T) {
 			fmt.tprintf("expected try %d sealed to the same key", try + 1),
 		)
 		info := State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
-		assert(info.notice == .None, "expected no notice for a key signed again")
+		assert(
+			info.state == .Unverified && info.canEncrypt,
+			fmt.tprintf("expected a key signed again to be the same, got %v", info.state),
+		)
 	}
 	testSetDraft(&testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB).draft, "typing")
 	dmTestRefuseSeal(&alice, send.clientMessageID, DM_E2EE_TEST_BOB)
@@ -3326,7 +3413,7 @@ testRefusedSealFetchesTheBundleWhileTheDigestIsOnItsWay :: proc(t: ^testing.T) {
 	testApplyConnectedAs(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, false)
 	// The bundle comes before the digest, so the message goes out.
 	pin, _ := KeyStore_pin(&alice.e2ee[0].store, DM_E2EE_TEST_BOB)
-	assert(pin.kemKeyLoaded, "expected bob's key kept from the last session")
+	assert(pin.bundles[0].kemKey != nil, "expected bob's key kept from the last session")
 	user := ServerE2EEState_user(&alice.e2ee[0], DM_E2EE_TEST_BOB)
 	user.status = .Matches
 	assert(user.digestFetching, "expected the digest on its way")
