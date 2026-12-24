@@ -691,8 +691,9 @@ lists belong to the account key, which is the same everywhere.
 
 - **A renewed encryption key** of a device on the list replaces the old one in the pin, without a
   notice, and "verified" stays (FS D18). Until MD2 it cleared "verified". MD2 changed that, because
-  MD5 already renews keys (section 10.5). As before, a bundle with another key and a `createdAt` that is not later than the pin's is
-  refused, now for each device: otherwise a server could bring back a key from before a change.
+  MD5 already renews keys (section 10.5). As before, a bundle with another key and a `createdAt`
+  that is not later than the pin's is refused, now for each device: otherwise a server could bring
+  back a key from before a change.
 - **The merged devices are stored themselves,** not made again from the newest lists after a start.
   Above 64 devices the result of merging depends on the order in which the lists came, and of more
   than 256 newest lists only 256 are kept. A removal could be forgotten that way. Only the owner of
