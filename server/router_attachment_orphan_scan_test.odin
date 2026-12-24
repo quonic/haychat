@@ -4,7 +4,6 @@ import "../common"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -80,6 +79,7 @@ OrphanScanCase :: struct {
 	files:      int, // blob files older than an hour
 	rows:       int, // of them, the first ones with a Ready row
 	tombstoned: int, // of them, the next ones, which the startup tombstone pass deletes meanwhile
+	held:       int, // of them, the next ones, kept for a report (#316)
 	swept:      int, // of them, the last ones whose rows the startup sweep deletes meanwhile
 	tableEmpty: bool,
 	allowPurge: bool,
@@ -95,7 +95,10 @@ OrphanScanOutcome :: struct {
 
 @(private = "file")
 orphanTestRun :: proc(c: OrphanScanCase) -> OrphanScanOutcome {
-	assert(c.rows + c.tombstoned + c.swept <= c.files, "expected the parts among the files")
+	assert(
+		c.rows + c.tombstoned + c.held + c.swept <= c.files,
+		"expected the parts among the files",
+	)
 	// The helper allocates its path pieces; they live on the temp allocator.
 	allocator := context.allocator
 	context.allocator = context.temp_allocator
@@ -213,12 +216,15 @@ orphanTestRun :: proc(c: OrphanScanCase) -> OrphanScanOutcome {
 		fmt.tprintf("expected Known for every scanned file, got %v", knownRequest.action),
 	)
 	IPC__database_query_request_deinit(known.request)
-	rows := make([dynamic]common.DatabaseAttachmentBlob, 0, c.rows + c.tombstoned)
-	for index in 0 ..< c.rows + c.tombstoned {
-		rowState := index < c.rows ? common.AttachmentState.Ready : .Removed
+	rows := make([dynamic]common.DatabaseAttachmentBlob, 0, c.rows + c.tombstoned + c.held)
+	for index in 0 ..< c.rows + c.tombstoned + c.held {
 		append(
 			&rows,
-			common.DatabaseAttachmentBlob{blobId = orphanTestBlob(index), state = rowState},
+			common.DatabaseAttachmentBlob {
+				blobId = orphanTestBlob(index),
+				state = index < c.rows ? .Ready : .Removed,
+				held = index >= c.rows + c.tombstoned,
+			},
 		)
 	}
 	MainRouterState_handleDatabaseResult(
@@ -265,9 +271,7 @@ orphanTestRun :: proc(c: OrphanScanCase) -> OrphanScanOutcome {
 
 @(test)
 testRouterOrphanScanKeepsEverythingWhenTheTableIsEmpty :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	// Even a single file stays: an empty table beside files is a restore in the wrong order.
 	for files in ([]int{1, 3, 40}) {
 		outcome := orphanTestRun({files = files, tableEmpty = true})
@@ -281,9 +285,7 @@ testRouterOrphanScanKeepsEverythingWhenTheTableIsEmpty :: proc(t: ^testing.T) {
 
 @(test)
 testRouterOrphanScanDeletesOrphansWithinTheFloor :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	// 10 of 12 have no row, far over the share but within the floor: they go.
 	outcome := orphanTestRun({files = 12, rows = 2})
 	assert(
@@ -304,9 +306,7 @@ testRouterOrphanScanDeletesOrphansWithinTheFloor :: proc(t: ^testing.T) {
 
 @(test)
 testRouterOrphanScanKeepsOrphansOverTheShareUnlessAllowed :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	// 11 of 30 have no row: over the floor and over 10%.
 	over := orphanTestRun({files = 30, rows = 19})
 	assert(
@@ -332,9 +332,7 @@ testRouterOrphanScanKeepsOrphansOverTheShareUnlessAllowed :: proc(t: ^testing.T)
 
 @(test)
 testRouterOrphanScanDeletesAFewOrphansAmongManyFiles :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	// 15 of 200: over the floor, within 10%.
 	outcome := orphanTestRun({files = 200, rows = 185})
 	assert(
@@ -345,9 +343,7 @@ testRouterOrphanScanDeletesAFewOrphansAmongManyFiles :: proc(t: ^testing.T) {
 
 @(test)
 testRouterOrphanScanDoesNotCountTheStartupSweepsFiles :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	// The sweep deletes 12 of 30 rows while the scan runs: their files are the sweep's, not
 	// orphans, so no guard trips and the scan deletes nothing itself.
 	outcome := orphanTestRun({files = 30, rows = 18, swept = 12})
@@ -365,9 +361,7 @@ testRouterOrphanScanDoesNotCountTheStartupSweepsFiles :: proc(t: ^testing.T) {
 
 @(test)
 testRouterOrphanScanDoesNotCountTheTombstonePassesFiles :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	// An operator removed 11 files in SQL while the server was down. They are the tombstone
 	// pass's, so the one real orphan beside them goes and nothing looks like a bad restore.
 	tombstoned := ATTACHMENT_ORPHAN_PURGE_FLOOR + 1
@@ -439,4 +433,20 @@ testAttachmentOrphanGuardBoundsAndWarnings :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the counts and the share: %q", share),
 	)
 	assert(attachmentOrphanGuardWarning(.Delete, 1, 1) == "", "expected no warning to delete")
+}
+
+// The files kept for a report (#316) have a Removed row like any deleted message's, and stay.
+@(test)
+testRouterOrphanScanKeepsWhatIsHeldForAReport :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	outcome := orphanTestRun({files = 12, rows = 6, tombstoned = 2, held = 3})
+	assert(
+		outcome.deleted == 1 && outcome.left == 9 && outcome.kept == 0,
+		fmt.tprintf("expected only the file without a row deleted, got %v", outcome),
+	)
+	nothing := orphanTestRun({files = 9, rows = 6, held = 3})
+	assert(
+		!nothing.deleteSent && nothing.left == 9 && nothing.kept == 0,
+		fmt.tprintf("expected no orphans among held files, got %v", nothing),
+	)
 }

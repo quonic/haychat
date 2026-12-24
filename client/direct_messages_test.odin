@@ -507,21 +507,17 @@ testPresenceRenamesTheDirectoryAndConversation :: proc(t: ^testing.T) {
 
 @(test)
 testSendDirectMessageWaitsForTheServerEcho :: proc(t: ^testing.T) {
-	sync.mutex_lock(&directMessageSendBridgeTestMutex)
-	defer sync.mutex_unlock(&directMessageSendBridgeTestMutex)
+	testHoldLock(t, &directMessageSendBridgeTestMutex, proc() {
+		directMessageSendBridge = ClientServerTransport_sendDirectMessage
+		directMessageSendBridgeTestReset()
+	})
 
 	server := testDirectServer(607)
 	state := testStateWithServers({server})
 	defer State_deinit(&state)
 	testApplyConnected(&state, server.id, 7)
 
-	original := directMessageSendBridge
 	directMessageSendBridge = directMessageSendBridgeTestStub
-	defer directMessageSendBridge = original
-	defer {
-		delete(directMessageSendBridgeTestContent)
-		directMessageSendBridgeTestContent = ""
-	}
 
 	// Protocol 17: the peer's key is not known yet, so the message waits for it (queued, the
 	// draft cleared) instead of going out; direct_messages_e2ee_test.odin covers the sends.

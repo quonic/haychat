@@ -14,6 +14,8 @@ package voice_check
 // off) over white noise at --noise-db dBFS RMS, from a fixed seed (toneanalysis.NoisyTone).
 // --max-floor and --min-floor check the recording's noise floor: the 25th percentile of its
 // 20 ms block levels between the first and last tone-loud block, which lies in the gaps.
+// --bursts N (#345, delay given back) checks that there are N bursts or more before the last one
+// and that none of them is shorter than --burst: one frame missing in a burst shows.
 //
 // --tone-level S (#171, echo cancellation) measures instead of checking: the RMS level of
 // --freq alone (toneanalysis.toneLevelDB) over the last S seconds, which reads an echo's
@@ -45,7 +47,7 @@ FREQ_RANGE_ERROR :: "--freq must be inside the analyser's scan range (50 to 4050
 USAGE ::
 	"usage: voice-check FILE --freq HZ [--tolerance HZ] [--min-seconds S] [--amplitude A]\n" +
 	"                   [--level-tolerance DB] [--min-snr DB] [--channels N] [--rate HZ]\n" +
-	"                   [--max-floor DB] [--min-floor DB]\n" +
+	"                   [--max-floor DB] [--min-floor DB] [--bursts N --burst S]\n" +
 	"       voice-check --write-tone FILE --freq HZ --seconds S [--amplitude A]\n" +
 	"                   [--channels N] [--rate HZ]\n" +
 	"       voice-check --write-noisy-tone FILE --freq HZ --seconds S [--amplitude A]\n" +
@@ -68,6 +70,7 @@ USAGE ::
 	"  --burst S, --gap S  seconds of tone, then of noise alone (default 1.5 and 1)\n" +
 	"  --max-floor DB      fail when the noise floor between the bursts is above DB\n" +
 	"  --min-floor DB      fail when it is below DB (the noise must be there)\n" +
+	"  --bursts N          fail with fewer than N bursts, or one shorter than --burst S\n" +
 	"  --tone-level S      print the level of --freq alone over the last S seconds instead\n" +
 	"  --max-level DB, --min-level DB  fail when that level is above or below DB"
 
@@ -89,6 +92,8 @@ Options :: struct {
 	gapSeconds:       f64,
 	maxFloor:         Maybe(f64),
 	minFloor:         Maybe(f64),
+	// --bursts N: how many whole bursts of burstSeconds there must be (0: do not check them).
+	bursts:           int,
 	// --tone-level S: seconds at the end of FILE to measure (0: check the tone instead).
 	toneLevelSeconds: f64,
 	maxLevel:         Maybe(f64),
@@ -176,6 +181,9 @@ parseOptions :: proc(args: []string) -> (options: Options, err: string) {
 		case "--burst":
 			ok = number > 0 && number <= MAX_TONE_SECONDS
 			options.burstSeconds = number
+		case "--bursts":
+			ok = number >= 1 && number == f64(int(number))
+			options.bursts = int(number)
 		case "--gap":
 			ok = number >= 0 && number <= MAX_TONE_SECONDS
 			options.gapSeconds = number
@@ -338,6 +346,17 @@ checkFile :: proc(options: Options) -> int {
 	activeLevel := expectedRMSDB - toneanalysis.ACTIVE_BELOW_EXPECTED_DB
 	floorDB, floorBlocks := toneanalysis.noiseFloorDB(samples, options.rate, activeLevel)
 	free_all(context.temp_allocator)
+	shortestBurst, bursts := toneanalysis.shortestBurst(samples, options.rate, activeLevel)
+	if options.bursts > 0 && check.passed {
+		// Half a voice frame: a burst cannot be told more exactly than its edges.
+		if bursts < options.bursts {
+			check.passed = false
+			check.failure = "there are fewer bursts than --bursts"
+		} else if shortestBurst < options.burstSeconds - 0.01 {
+			check.passed = false
+			check.failure = "a burst is shorter than --burst"
+		}
+	}
 	floorFailure := ""
 	if maxFloor, has := options.maxFloor.?; has && floorDB > maxFloor {
 		floorFailure = "the noise floor between the bursts is above --max-floor"
@@ -379,6 +398,15 @@ checkFile :: proc(options: Options) -> int {
 			floorBlocks,
 			options.maxFloor,
 			options.minFloor,
+		)
+	}
+	if options.bursts > 0 {
+		fmt.printfln(
+			"voice-check: %d burst(s) before the last one, the shortest %.3f s (min %d of %.3f s)",
+			bursts,
+			shortestBurst,
+			options.bursts,
+			options.burstSeconds,
 		)
 	}
 	if !check.passed {

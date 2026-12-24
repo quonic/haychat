@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "ui"
 
@@ -124,7 +125,10 @@ viewDirectChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 		}
 	}
 
-	emptyText := fmt.tprintf("No messages with %s yet. Say hi!", view.peerLabel)
+	emptyText := fmt.tprintf(
+		"No messages with %s yet. Say hi!",
+		common.nameInText(view.peerLabel),
+	)
 	if view.isLoadingHistory {
 		emptyText = "Loading messages…"
 	}

@@ -413,7 +413,7 @@ ScrollPageTest_frame :: proc(test: ^ScrollPageTest, notches := 0) {
 	line :: proc(ctx: ^ui.Context, y: f32, text: string) {
 		ui.label(ctx, {SCROLL_PAGE_VIEW.x, y, 300, 20}, text, {255, 255, 255, 255})
 	}
-	ctx.input.wheel.y = -f32(notches)
+	ctx.input.wheel.y -= f32(notches)
 	ui.beginFrame(ctx)
 	// The same words where the wheel does not move them.
 	line(ctx, 10, "Reports")
@@ -492,6 +492,51 @@ testUIScriptScrollUntilBringsTheTextToTheMiddle :: proc(t: ^testing.T) {
 				testing.expectf(t, around, "from %d by %d: not all in view", start, count)
 			}
 		}
+	}
+}
+
+// The runner itself, whose turns go through SDL's event queue: it turns the wheel by what
+// uiScriptScrollTurn says, not by N, and goes on after the text is first seen.
+@(test)
+testUIScriptRunnerScrollsTheTextToTheMiddle :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	assert(SDL.InitSubSystem({.EVENTS}), "expected SDL's event queue")
+	defer SDL.QuitSubSystem({.EVENTS})
+	test: ScrollPageTest
+	ScrollPageTest_init(&test, 1)
+	defer ScrollPageTest_destroy(&test)
+	middle := ui.rectCentre(SCROLL_PAGE_VIEW).y
+	// Five notches at a time, so that a turn too many leaves the text out of view again.
+	for start in 0 ..< 5 {
+		test.late = start == 4 ? 40 : 0
+		ui.scrollState(&test.ctx, ui.idOf("scroll-page")).offset = f32(start * 48)
+		ScrollPageTest_frame(&test)
+		commands, _, err := uiScriptParse(`scroll-until "Note" 500 300 5 60000`)
+		defer uiScriptDeleteCommands(&commands)
+		assert(err == "", "expected the script parsed")
+		output := strings.builder_make(context.temp_allocator)
+		runner := UIScriptRunner{commands = commands[:], out = strings.to_writer(&output)}
+		defer UIScriptRunner_deinit(&runner)
+		turns := 0
+		for _ in 0 ..< 1000 {
+			UIScriptRunner_step(&runner, &test.ctx, nil)
+			if runner.finished {
+				break
+			}
+			events: [8]SDL.Event
+			count := SDL.PeepEvents(&events[0], 8, .GETEVENT, .MOUSE_MOTION, .MOUSE_WHEEL)
+			for &event in events[:max(count, 0)] {
+				turns += int(event.type == .MOUSE_WHEEL)
+				_ = ui.handleEvent(&test.ctx, &event)
+			}
+			ScrollPageTest_frame(&test)
+		}
+		assert(runner.finished && runner.failed == 0, "expected scroll-until to succeed")
+		off := ScrollPageTest_centreOf(&test, "Note") - middle
+		testing.expectf(t, abs(off) < ui.SCROLL_WHEEL_STEP, "start %d: %v off", start, off)
+		// At most five to see it, and one to the middle; a late list is passed first.
+		testing.expectf(t, start == 4 || turns <= 6, "start %d: %d turns", start, turns)
+		testing.expectf(t, start != 4 || turns > 6, "start %d: not late", start)
 	}
 }
 

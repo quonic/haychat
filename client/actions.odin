@@ -941,7 +941,13 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		)
 		if event.adminAction == .RemoveAttachment {
 			// An admin who cannot read the message gets no ServerAttachmentRemoved.
-			State_messageReportsFileRemoved(state, event.serverID, event.blobID, .Admin)
+			State_messageReportsFileRemoved(
+				state,
+				event.serverID,
+				event.blobID,
+				.Admin,
+				byThisAccount = true,
+			)
 		}
 		State_registrationAdminResult(
 			state,
@@ -984,14 +990,12 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 	case .MessageEdited:
 		State_messageEdited(state, event)
 	case .MessageDeleted:
-		if event.editKind == .Room {
-			State_messageReportsMessageDeleted(
-				state,
-				event.serverID,
-				event.roomID,
-				event.messageID,
-			)
-		}
+		State_messageReportsMessageDeleted(
+			state,
+			event.serverID,
+			event.editKind,
+			event.messageID,
+		)
 		State_messageDeleted(state, event)
 	case .MessageEditsReceived:
 		State_messageEditsReceived(state, event)

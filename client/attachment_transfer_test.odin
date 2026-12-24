@@ -2559,35 +2559,45 @@ testTransferWriteFromMemory :: proc(t: ^testing.T) {
 	ClientTransferEvent_deinit(&failed)
 }
 
-// #352: a file somebody else sent is marked before it has its name, complete, whether it comes
-// from the server or from memory. A mark that cannot be written costs no file. And no name makes
-// a saved file one that can be started.
+// #352: a file somebody else sent is marked once, before any of its bytes is on the disk, whether
+// it comes from the server or from memory: a client that is killed leaves no part file without the
+// mark. A mark that cannot be written costs no file. And no name makes a saved file one that can be
+// started.
 @(test)
 testTransferMarksWhatItSaves :: proc(t: ^testing.T) {
 	_ = t
 	h := transferTestStart()
 	defer transferTestStop(h)
-	// On the worker's thread: what is there when the file is marked goes into NAME.part.marked.
+	// On the worker's thread: NAME.part.marked says how large the file was, for each mark.
 	h.worker.markSaved = proc(path: string) -> os.Error {
-		if !os.exists(strings.trim_suffix(path, ".part")) {
-			marked := strings.concatenate({path, ".marked"}, context.temp_allocator)
-			_ = os.copy_file(marked, path)
+		marked := strings.concatenate({path, ".marked"}, context.temp_allocator)
+		earlier, _ := os.read_entire_file(marked, context.temp_allocator)
+		size: i64 = -1
+		if info, err := os.stat(path, context.temp_allocator); err == nil {
+			size = info.size
 		}
+		_ = os.write_entire_file(marked, fmt.tprintf("%s%d;", earlier, size))
 		return .Unsupported
 	}
 	content := transferTestContent(CHUNK + 1, 94)
 	defer delete(content)
 	expect := transferTestExpect(content)
+	expectMark :: proc(h: ^TransferTestHarness, name: string, loc := #caller_location) {
+		path := transferTestPath(h, name)
+		marked := strings.concatenate({path, ".part.marked"}, context.temp_allocator)
+		marks, _ := os.read_entire_file(marked, context.temp_allocator)
+		assert(
+			string(marks) == "0;",
+			fmt.tprintf("expected one mark, on the empty part file, got %q", string(marks)),
+			loc,
+		)
+	}
 	check :: proc(h: ^TransferTestHarness, id: int, name: string, content: []u8) {
 		done := transferTestWaitEvent(h, id, .Done)
 		defer ClientTransferEvent_deinit(&done)
 		path := transferTestPath(h, name)
-		marked := strings.concatenate({path, ".part.marked"}, context.temp_allocator)
 		assert(transferTestFileIs(path, content), "expected the file saved without its mark")
-		assert(
-			transferTestFileIs(marked, content),
-			"expected the mark on the complete part file, before the file had its name",
-		)
+		expectMark(h, name)
 		when ODIN_OS != .Windows {
 			info, err := os.stat(path, context.temp_allocator)
 			assert(err == nil, "expected the saved file's mode")
@@ -2600,7 +2610,12 @@ testTransferMarksWhatItSaves :: proc(t: ^testing.T) {
 	path := transferTestPath(h, "loaded.sh")
 	id := ClientTransferWorker_downloadVerified(h.worker, SERVER_ID, blobId, path, expect)
 	transferTestBeginDownload(h, blobId, u64(len(content)))
-	transferTestServeDownload(h, blobId, content)
+	transferTestServeDownload(h, blobId, content[:CHUNK])
+	transferTestSettle(h)
+	part := transferTestPath(h, "loaded.sh.part")
+	assert(transferTestFileIs(part, content[:CHUNK]), "expected the first bytes on the disk")
+	expectMark(h, "loaded.sh")
+	transferTestServeDownload(h, blobId, content, offset = CHUNK)
 	check(h, id, "loaded.sh", content)
 
 	path = transferTestPath(h, "kept.sh")
@@ -2611,7 +2626,6 @@ testTransferMarksWhatItSaves :: proc(t: ^testing.T) {
 // The mark itself. Where a file has no other streams, what would be one is a file beside it.
 @(test)
 testSavedFileMark :: proc(t: ^testing.T) {
-	_ = t
 	h := transferTestStart()
 	defer transferTestStop(h)
 	content := transferTestContent(10, 95)
@@ -2627,6 +2641,26 @@ testSavedFileMark :: proc(t: ^testing.T) {
 	assert(transferTestFileIs(path, content), "expected the file's bytes untouched")
 	missing := transferTestPath(h, "missing/marked.exe")
 	assert(savedFileMarkWrite(missing) != nil, "expected an error without a place for the mark")
+
+	// Only a long name on a share is written in another way: core:os leaves it as it is, and
+	// Windows does not open it then. 260 is the first length that it refuses.
+	name := strings.repeat("n", 260 - len(`\\host\share\`) - len(":Zone.Identifier"))
+	defer delete(name)
+	cases := [?][2]string {
+		{`\\host\share\` + "%s", `\\?\UNC\host\share\` + "%s:Zone.Identifier"},
+		{`\\host/share/` + "%s", `\\?\UNC\host\share\` + "%s:Zone.Identifier"},
+		{`\\?\UNC\host\share\` + "%s", `\\?\UNC\host\share\` + "%s:Zone.Identifier"},
+		{`\\.\pipe\long\` + "%s", `\\.\pipe\long\` + "%s:Zone.Identifier"},
+		{`C:\folder\file\` + "%s", `C:\folder\file\` + "%s:Zone.Identifier"},
+	}
+	for entry in cases {
+		given, _ := strings.replace(entry[0], "%s", name, 1, context.temp_allocator)
+		expected, _ := strings.replace(entry[1], "%s", name, 1, context.temp_allocator)
+		testExpectString(t, savedFileMarkStream(given), expected, "the mark of a long name")
+	}
+	shorter := strings.concatenate({`\\host\share\`, name[1:]}, context.temp_allocator)
+	expected := strings.concatenate({shorter, ":Zone.Identifier"}, context.temp_allocator)
+	testExpectString(t, savedFileMarkStream(shorter), expected, "the mark of a name just in reach")
 }
 
 // ── Downloads: what a message says about its file ────────────────
@@ -3437,10 +3471,8 @@ testComposerRetryNeverResumesAChangedFile :: proc(t: ^testing.T) {
 // switch on, Retry uploads the file again, signed, since the sealed upload fits no message.
 @(test)
 testComposerRetryFollowsTheConversationsEncryption :: proc(t: ^testing.T) {
-	_ = t
 	// The key answer below must not meet another test's bridge.
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex)
 	defer free_all(context.temp_allocator)
 	PEER :: 12
 	h := transferTestStart()

@@ -5,7 +5,6 @@ import "core:crypto/mlkem"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Client tests for the account encryption keys (e2ee-design.md 12.3): the key store file, the
@@ -64,8 +63,8 @@ e2eeTestFetchDigestsBridge :: proc(transport: ^ClientServerTransport, userIDs: [
 
 // Swaps the bridges in; call the returned cleanup (deferred) to restore them.
 @(private = "file")
-e2eeTestBridgesBegin :: proc() {
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
+e2eeTestBridgesBegin :: proc(t: ^testing.T) {
+	testHoldLock(t, &e2eeSendBridgeTestMutex, e2eeTestBridgesEnd)
 	e2eePublishBridge = e2eeTestPublishBridge
 	e2eeFetchBridge = e2eeTestFetchBridge
 	e2eeFetchDigestsBridge = e2eeTestFetchDigestsBridge
@@ -83,7 +82,6 @@ e2eeTestBridgesEnd :: proc() {
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
-	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
 }
 
 @(private = "file")
@@ -473,9 +471,7 @@ testKeyStoreFileIsWrittenAtomicallyAndNeverOverwrittenWhenUnreadable :: proc(t: 
 
 @(test)
 testBundleVerdictsFollowTheTrustRules :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	mallory := e2eeTestPeer(E2EE_TEST_BOB)
 	first := e2eeTestBundle(bob, 100)
@@ -646,9 +642,7 @@ testBundleVerdictsFollowTheTrustRules :: proc(t: ^testing.T) {
 // the key itself stays in memory only.
 @(test)
 testE2EEUpgradesAVersion1PinAndKeepsVerified :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -768,9 +762,7 @@ e2eeTestKEMKeyIs :: proc(state: ^State, bundle: common.UserKeyBundle) -> bool {
 // with another ML-KEM key that is not newer is refused and loads nothing.
 @(test)
 testE2EELoadsPinnedKEMKeysOnlyByDigest :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -851,9 +843,7 @@ testE2EELoadsPinnedKEMKeysOnlyByDigest :: proc(t: ^testing.T) {
 // pinned user's bundle, not for the bundles (protocol 43, #259).
 @(test)
 testE2EEPublishesOncePerSessionAndAsksForPinnedDigests :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -923,9 +913,7 @@ testE2EEPublishesOncePerSessionAndAsksForPinnedDigests :: proc(t: ^testing.T) {
 // opening the conversation loads the key.
 @(test)
 testE2EEMatchingDigestLoadsTheKeyOnlyWhenNeeded :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1013,9 +1001,7 @@ testE2EEMatchingDigestLoadsTheKeyOnlyWhenNeeded :: proc(t: ^testing.T) {
 // judged as before.
 @(test)
 testE2EEChangedKeysAreNoticedAtSignInByDigest :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	mallory := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
@@ -1080,9 +1066,7 @@ testE2EEChangedKeysAreNoticedAtSignInByDigest :: proc(t: ^testing.T) {
 // says what a fetch always said; and the server's digest of an account nobody pinned is nothing.
 @(test)
 testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	mallory := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
@@ -1247,9 +1231,7 @@ testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
 // in the details.
 @(test)
 testE2EEOutdatedContactsBlockWithoutAWarning :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	bobBundle := e2eeTestBundle(bob, 1_700_000_000)
@@ -1344,9 +1326,7 @@ testE2EEOutdatedContactsBlockWithoutAWarning :: proc(t: ^testing.T) {
 // refused key stays one.
 @(test)
 testE2EEOutdatedNeverHidesAWithheldOrChangedKey :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	mallory := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
@@ -1424,9 +1404,7 @@ testE2EEOutdatedNeverHidesAWithheldOrChangedKey :: proc(t: ^testing.T) {
 
 @(test)
 testE2EEPinsOnFirstUseAndBlocksAChangedIdentityUntilTrusted :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1502,9 +1480,7 @@ testE2EEPinsOnFirstUseAndBlocksAChangedIdentityUntilTrusted :: proc(t: ^testing.
 
 @(test)
 testE2EEAcceptsANewEncryptionKeyAndRefusesBadOnes :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1566,9 +1542,7 @@ testE2EEAcceptsANewEncryptionKeyAndRefusesBadOnes :: proc(t: ^testing.T) {
 
 @(test)
 testE2EEMissingBundlesAndDirectoryKeyChanges :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1645,8 +1619,7 @@ e2eeTestRequested :: proc(requests: [dynamic][dynamic]int) -> (total: int) {
 // nobody gets around the pause; an answer, also "no bundle", ends it.
 @(test)
 testRefusedKeyFetchesGoOutAgainAfterAPause :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1718,8 +1691,7 @@ testRefusedKeyFetchesGoOutAgainAfterAPause :: proc(t: ^testing.T) {
 // #285: more accounts than one request takes go out in batches, again after a refusal.
 @(test)
 testRefusedKeyFetchesKeepTheirBatches :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	state := e2eeTestState(e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL))
 	defer State_deinit(&state)
@@ -1748,8 +1720,7 @@ testRefusedKeyFetchesKeepTheirBatches :: proc(t: ^testing.T) {
 // #285: the digest request at sign-in is tracked like a fetch, also when nothing answers it.
 @(test)
 testUnansweredDigestRequestsGoOutAgain :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1789,8 +1760,7 @@ testUnansweredDigestRequestsGoOutAgain :: proc(t: ^testing.T) {
 // bundle) confirms it. The digest alone is enough; without its answer the bundle is fetched.
 @(test)
 testKeptKeysWaitForTheirDigestAfterAReconnect :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1875,8 +1845,7 @@ testKeptKeysWaitForTheirDigestAfterAReconnect :: proc(t: ^testing.T) {
 // it in this session, also when the user trusts it first.
 @(test)
 testTrustedKeyFromBeforeAReconnectIsConfirmedFirst :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1901,8 +1870,7 @@ testTrustedKeyFromBeforeAReconnectIsConfirmedFirst :: proc(t: ^testing.T) {
 // before, "needs to update" or "not providing" stayed until the next session.
 @(test)
 testUserListFetchesTheBundleOfAContactWhoUpdated :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1957,8 +1925,7 @@ testUserListFetchesTheBundleOfAContactWhoUpdated :: proc(t: ^testing.T) {
 // the bundle is current, "not known yet"; the bundle is fetched when somebody needs it.
 @(test)
 testUserListDecidesForContactsWithoutAPin :: proc(t: ^testing.T) {
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	defer free_all(context.temp_allocator)
 	bob, carol := e2eeTestPeer(E2EE_TEST_BOB), e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -1996,9 +1963,7 @@ testUserListDecidesForContactsWithoutAPin :: proc(t: ^testing.T) {
 // verified persists.
 @(test)
 testVerifyDialogShowsTheSafetyNumberBothSidesSee :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -2047,9 +2012,7 @@ testVerifyDialogShowsTheSafetyNumberBothSidesSee :: proc(t: ^testing.T) {
 // More than USER_KEYS_FETCH_MAX users go out in batches, without this account or repeats.
 @(test)
 testE2EEFetchesInBatches :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	state := e2eeTestState(bob, carol)
@@ -2083,9 +2046,7 @@ testE2EEFetchesInBatches :: proc(t: ^testing.T) {
 // first); the same flag for an account the directory already lists still does.
 @(test)
 testE2EENewAccountAnnouncedBeforeItsKeyIsStillFetched :: proc(t: ^testing.T) {
-	_ = t
-	e2eeTestBridgesBegin()
-	defer e2eeTestBridgesEnd()
+	e2eeTestBridgesBegin(t)
 	bob := e2eeTestPeer(E2EE_TEST_BOB)
 	carol := e2eeTestPeer(E2EE_TEST_CAROL)
 	dave := e2eeTestPeer(4)

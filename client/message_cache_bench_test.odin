@@ -184,7 +184,7 @@ testKeyBackupMessagesBench :: proc(t: ^testing.T) {
 @(private = "file")
 keyBackupMessagesBenchRun :: proc(t: ^testing.T, count: int) {
 	test: CacheTestRoom
-	cacheTestRoomInit(&test, "hc_backup_bench")
+	cacheTestRoomInit(t, &test, "hc_backup_bench")
 	defer cacheTestRoomDeinit(&test)
 	bob := &test.pair.bob
 	room := State_messageCacheConversation(

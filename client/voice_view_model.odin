@@ -233,12 +233,12 @@ voiceRoomPlaceText :: proc(
 	}
 	room := fmt.aprintf("room %d", roomID, allocator = allocator)
 	if len(roomName) > 0 {
-		room = fmt.aprintf("#%s", roomName, allocator = allocator)
+		room = fmt.aprintf("#%s", common.nameInText(roomName), allocator = allocator)
 	}
 	if len(serverName) == 0 {
 		return room
 	}
-	return fmt.aprintf("%s on %s", room, serverName, allocator = allocator)
+	return fmt.aprintf("%s on %s", room, common.nameInText(serverName), allocator = allocator)
 }
 
 VoiceBarKind :: enum u8 {
@@ -297,7 +297,8 @@ voiceMicrophoneNote :: proc(
 		return fmt.aprintf(VOICE_NO_MICROPHONE_NOTE, problem, allocator = allocator)
 	}
 	if found := voice.microphone.found; len(found) > 0 {
-		return fmt.aprintf(VOICE_FOUND_MICROPHONE_NOTE, found, allocator = allocator)
+		name := common.nameInText(found, allocator)
+		return fmt.aprintf(VOICE_FOUND_MICROPHONE_NOTE, name, allocator = allocator)
 	}
 	return ""
 }

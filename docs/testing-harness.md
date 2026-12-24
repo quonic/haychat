@@ -190,6 +190,8 @@ counts, usage, and handler. A new command is one row and one handler procedure.
 ## Events
 
 Every runtime event the client applies is printed first. Keys always come in the order shown.
+A key of its own has a name as it is (`nickname`). A sentence for people (`message`) has U+2068
+and U+2069 around a name with a letter from right to left, as in the window.
 
 | Event | Example |
 | --- | --- |
@@ -388,9 +390,9 @@ members of the room's verified member log and sends it before any frame under it
 
 ```json
 {"ok":true,"cmd":"voice-stats","status":"joined","serverID":1,"roomID":1,"running":true,
- "joinedMS":4104,"sent":0,"received":211,"lost":0,"fec":0,"plc":0,"held":0,"late":0,"jitterMS":1.18,
- "depth":3,"maxGapRun":0,"playoutDelayMS":60.4,"playoutDelayMaxMS":66.1,"injectedLoss":0,
- "inputLevelDB":-100.0,"transmitting":false,"frameSequence":233,
+ "joinedMS":4104,"sent":0,"received":211,"lost":0,"fec":0,"plc":0,"held":0,"givenBack":0,"late":0,
+ "jitterMS":1.18,"depth":3,"maxGapRun":0,"playoutDelayMS":60.4,"playoutDelayMaxMS":66.1,
+ "injectedLoss":0,"inputLevelDB":-100.0,"transmitting":false,"frameSequence":233,
  "engine":{"framesCaptured":233,"framesSent":0,...},"jitter":{"received":211,...},
  "speakers":[{"userID":3,"volumePercent":100,"speaking":true,"levelDB":-9.0,"bufferedFrames":3,
  "targetDepth":3,"jitterMS":1.18}],
@@ -410,7 +412,8 @@ members of the room's verified member log and sends it before any frame under it
 | `sent` | Frames this client encoded and handed to the network |
 | `received` | Frames accepted into the jitter buffers (every speaker, expired ones included) |
 | `lost`, `fec`, `plc` | Frames missing at playout (`fec + plc + silent - held`), those rebuilt from the next frame's redundancy, and those concealed |
-| `held` | Of `plc`, the concealments that only waited for a late frame, which then still played. Each adds 20 ms of delay until the talk spurt ends, at most five frames and one more every 50 s |
+| `held` | Of `plc`, the concealments that only waited for a late frame, which then still played. Each adds 20 ms of delay until the talk spurt ends or it is given back, at most five frames and one more every 50 s |
+| `givenBack` | Frames of background between two words that were left out to give 20 ms of delay back each (#345): in a long talk spurt at most one every 50 s, and only while the delay is not needed. They are not in `lost` |
 | `late` | Frames that arrived after their playout time |
 | `jitterMS`, `depth` | The largest interarrival jitter estimate and jitter-buffer target depth (frames) over the current speakers |
 | `maxGapRun` | The longest run of frames inside a talk spurt that were heard as neither decoded nor rebuilt by FEC (concealed, or silent after the PLC limit; pre-roll does not count). A maximum over every speaker, not a sum |
@@ -498,7 +501,9 @@ threshold) from a fixed seed. `--max-floor DB` and `--min-floor DB` then check a
 noise floor, the 25th percentile of its 20 ms block levels between the first and the last block
 within 20 dB of the expected tone level (silence before the join and after the leave does not
 count), which lies in the gaps: the check fails when it is above `--max-floor` or below
-`--min-floor`, and prints the floor.
+`--min-floor`, and prints the floor. `--bursts N --burst S` (#345) fails when there are fewer than
+`N` bursts before the last one, or one of them is more than 10 ms shorter than `S`, so one frame
+missing in a burst shows.
 
 For echo cancellation (#171), `FILE --freq HZ --tone-level S` measures instead of checking: the
 RMS level of `--freq` alone (the mean Goertzel power of half-second Hann-windowed blocks, so
@@ -553,6 +558,26 @@ dBFS. `--max-level DB` and `--min-level DB` make it fail above or below a level.
    spurt is pre-roll rather than a repair); `maxGapRun` is at most 2; and F received at least
    95 % of what E sent and the hook did not drop. The script also checks that the normal
    client binary does not contain the hook. `HAYCHAT_VOICE_PROOF_FAULTS=0` skips the stage.
+   Then delay given back (#345), with the same build: I (`voice-sink device` on the disk driver)
+   and K (a file sink) hear J's open microphone, a noisy tone with bursts of 0.8 s for words and
+   0.8 s of noise at −50 dBFS between them: the stall falls into a pause, and the periods of 2 s
+   end in words too, so a frame that goes too early is taken from one.
+   `HAYCHAT_TEST_VOICE_STALL_MS` (100 for I, 140 for K) makes their jitter buffers wait for late
+   frames once, and `HAYCHAT_TEST_VOICE_PERIOD=100` makes the period 2 s instead of 50 s. Both
+   must count at least one `givenBack`, one of them three (fewer may all fall into pauses by
+   chance), and nothing `lost` or `late`, and `voice-check` must find at least five whole
+   bursts and a noise floor between −60 and −50 dBFS in both recordings. K's mean playout delay
+   is measured before the stall, after it and at the end (66, 146 and 66 ms with 4 frames). It
+   must move by 20 ms for each frame waited for and given back (within 10 ms) and by nothing
+   that is not counted: a busy machine also makes K's sink skip time (`playoutSkippedMS`) or J
+   send later (`captureDropped`, 20 ms each). At the end it must still be what the buffer's
+   `depth` asks for (20 ms a frame, 10 ms less allowed): a client that gives back what it needs
+   is 20 to 45 ms below. Only the file sink can show the delay. SDL's disk driver sleeps 20 ms
+   for each buffer and never makes up for a longer sleep, so it plays 1 to 3 % too slowly, and
+   I's delay grows by itself by 200 to 700 ms in these 24 s. I therefore gives back more than K
+   (usually 8 frames), and may need to wait for no frame of the stall. The stage holds with 16
+   busy loops beside it on 4 cores, but not on a machine that freezes for most of a second (40
+   of them).
 4. One session per user (protocol 13): G and H share one identity key (H's profile is a copy
    of G's, with the copy's `device_id` changed in its `config.json`), so both sign in as the
    same user. G joins room 1, then H joins room 1: G must print `voice_left` "joined voice on
@@ -584,6 +609,8 @@ engine's inbound queue on the voice thread:
 | --- | --- |
 | `HAYCHAT_TEST_VOICE_LOSS` | Fraction of received frames dropped, 0 to 1 (e.g. `0.05`) |
 | `HAYCHAT_TEST_VOICE_JITTER_MS` | Each kept frame is held for a uniformly random 0 to N ms (at most 500), so frames also arrive out of order |
+| `HAYCHAT_TEST_VOICE_STALL_MS` | One stall (#345): frames that arrive within N ms (at most 500) from 3 s after the first one all come at its end, in order |
+| `HAYCHAT_TEST_VOICE_PERIOD` | Frames in the period of the jitter buffer after which it may give delay back (#345), 25 to 2500; 2500 (50 s) in a normal build, where nothing can change it |
 | `HAYCHAT_TEST_VOICE_SEED` | Seed of the splitmix64 generator (default 1). One sender gives the same loss pattern on every run |
 
 The network counters still count every frame as delivered; the drops and delays are counted
@@ -1262,7 +1289,9 @@ Last on that server, the passes its hourly timer runs (#144, "Hourly Passes on R
 an upload that stopped mid-file and one that was never sent, both backdated with `psql`, lose
 their rows and files, and the file removed with `remove-attachment.sql`, on disk until then, is
 deleted while its row stays; a file on a live message and an unsent upload within the pending
-window, backdated too, stay.
+window, backdated too, stay. So do two files of reported messages, one deleted with its message and
+one removed by its sender (#316), until their 30 days are made to be over: the next pass deletes
+them.
 
 Then it starts a second server from a plain build, on a fresh database it creates and drops,
 with its own blob directory, 2 MiB per file, a 3 MiB quota and a 512 KiB/s pace
@@ -1429,7 +1458,7 @@ empty until the report's `check` is `verified` (see "Message Reports" in `client
 | `reports [open\|closed] [BEFORE_ID]` | Asks for a page of the reports this account handles, newest first; answered by `message_reports`. Refused locally for an account that handles none. |
 | `report-close REPORT_ID [NOTE...]` | Closes an open report. Answered by `message_report_changed`, or by a `protocol_error` (`Report not found`, also for one this account does not handle, `This report is already closed`). |
 | `report-delete REPORT_ID` | Deletes the reported room message, as `msg-delete … admin` does. The report must have been listed. |
-| `report-download REPORT_ID INDEX OUT...` | Saves a listed, verified report's file (INDEX from 0). Answered by `attachment_done` or `attachment_failed` with the result's `id`. |
+| `report-download REPORT_ID INDEX OUT...` | Saves a listed, verified report's file (INDEX from 0), also after its sender deleted the message, as long as `reports` lists it without `removed`. Answered by `attachment_done` or `attachment_failed` with the result's `id`. |
 
 `status` has `openReports`, the count the GUI's gear shows.
 
@@ -1445,8 +1474,11 @@ empty until the report's `check` is `verified` (see "Message Reports" in `client
 
 `dev/message-report-proof.sh` (`./dev.sh live --reports`, part of `--all`) drives it with six
 clients: C reports B's message in an encrypted room, and admin D, who is not in that room, reads it
-verified; B deletes it and D still reads it; a report with a file, which D saves until B deletes
-the message; an encrypted direct message, reported before and after an edit, where D reads both
+verified; B deletes it and D still reads it; a report with a file, in an encrypted room and in
+`#general`, which D saves also after B deleted the message, until D closes the report, while B, C
+and E are refused and B and C are told what they are told of a message nobody reported (#316; the
+file is looked for on the server's disk); the same with a file that admin A removes from their own
+reported message, which admin D saves in both rooms, only one of which D is in; an encrypted direct message, reported before and after an edit, where D reads both
 versions; E, with `manage-messages` in `#general` only, who hears of the report there and of no
 other, closes it with a note, gets neither a report about itself nor one about admin A, while A
 does not get the one about A; C with the same role as E, whose client asks again by itself and has
@@ -1890,7 +1922,7 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `right-click "TEXT"`, `right-click-id NAME [INT...]`, `right-click X Y` | The same lookups as `click`, `click-id` and `click X Y`, with the right mouse button: this opens a context menu (see [Context Menus](#context-menus)). |
 | `hover "TEXT"`, `hover-id NAME [INT...]`, `hover X Y` | The same lookups as `click`, `click-id` and `click X Y`, but only moves the pointer there, pressing nothing: what opens on hover (a tooltip, a message's edit history on "(edited)", see [Message Edits](#message-edits-1)) opens after its delay, so follow it with `wait-text`. Hover somewhere else (e.g. `hover 640 80`) to move the pointer away. |
 | `scroll X Y N` | Moves the pointer to window coordinates X Y and turns the wheel N notches (-100 to 100; positive scrolls the content down), for widgets below the fold of a scrolling screen. |
-| `scroll-until "TEXT" X Y N [TIMEOUT_MS]` | Turns the wheel N notches at a time at X Y (as `scroll`) until TEXT is drawn, then on until TEXT is in the middle of the scroll area there (within a notch, or as far as the page goes), so what stands around TEXT, such as a button under it, is in view as well. At the page's end it turns back and looks the other way: a list that arrives late may put TEXT above the view by then. Of several TEXTs it takes the first that comes into view; one outside the scroll area counts where it is. Fails at the timeout. Use it for controls whose place on a long screen depends on what the server lists above them (Server settings → Admin with many accounts), then `click-id` the control. Keep N small enough that one turn moves less than the visible area. The result gives the point of the last turn as `x` and `y`. |
+| `scroll-until "TEXT" X Y N [TIMEOUT_MS]` | Turns the wheel N notches at a time at X Y (as `scroll`) until TEXT is drawn, then on until TEXT is in the middle of the scroll area there (within a notch, or as far as the page goes), so what stands around TEXT, such as a button under it, is in view as well. At the page's end it turns back and looks the other way: a list that arrives late may put TEXT above the view by then. Of several TEXTs it takes the first that comes into view; one outside the scroll area counts where it is. Fails at the timeout, which is also how it ends with X Y over something inside the page that takes the wheel for itself (a text field of several lines, an open edit history). Use it for controls whose place on a long screen depends on what the server lists above them (Server settings → Admin with many accounts), then `click-id` the control. Keep N small enough that one turn moves less than the visible area. The result gives the point of the last turn as `x` and `y`. |
 | `scroll-until "TEXT" "OVER" N [TIMEOUT_MS]` | The same with the wheel over the drawn text OVER (in quotes), looked up again for each turn and required to be drawn, for a scroll area whose own place is not known, such as an edit history (`"Edit history"`, its title). It stops as soon as TEXT is drawn, which may be its first pixel at the edge, and never turns back. |
 | `type "TEXT"` | Delivers TEXT as one `SDL_EVENT_TEXT_INPUT` to the focused text field (click the field first). In a passphrase field the result line says `"text":"(hidden)"` instead of TEXT. |
 | `key NAME` | Presses and releases a key. Names (any case): `Return`, `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `A`, `C`, `V`, `X`, with optional `Shift+`, `Ctrl+`, `Alt+`, `Gui+`/`Cmd+` prefixes, e.g. `Shift+Return`, `Ctrl+A`. |

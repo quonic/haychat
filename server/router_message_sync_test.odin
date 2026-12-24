@@ -48,9 +48,7 @@ syncTestExpect :: proc(
 
 @(test)
 testRouterSyncAnswersTheSessionThatAsked :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	sessions: RouterReadMarkerTestSessions
@@ -217,9 +215,7 @@ SyncTestFailure :: enum {
 // client with many questions knows which one to ask again.
 @(test)
 testRouterSyncFailuresNameTheirQuestion :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	sessions: RouterReadMarkerTestSessions
@@ -304,9 +300,7 @@ testRouterSyncFailuresNameTheirQuestion :: proc(t: ^testing.T) {
 // dropped before it is decoded, and nobody hears of it. Every session has its own limit.
 @(test)
 testRouterSyncMarksAreLimited :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	sessions: RouterReadMarkerTestSessions
@@ -385,9 +379,7 @@ testRouterSyncMarksAreLimited :: proc(t: ^testing.T) {
 
 @(test)
 testRouterSyncRefusesWhatIsNotWellFormed :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transport := routerCompleteHandshake(&h, 1, 42)
@@ -467,9 +459,7 @@ testRouterSyncRefusesWhatIsNotWellFormed :: proc(t: ^testing.T) {
 // and nothing ever answers them.
 @(test)
 testRouterSyncMarksAreTheSessionsDevices :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transport := routerCompleteHandshake(&h, 1, 42)
@@ -521,9 +511,7 @@ testRouterSyncMarksAreTheSessionsDevices :: proc(t: ^testing.T) {
 // A history page without sealed bytes is asked for by the client and by nobody else.
 @(test)
 testRouterPassesOmitSealedOn :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transport := routerCompleteHandshake(&h, 1, 42)

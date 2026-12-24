@@ -43,8 +43,8 @@ outcomeTestBridge :: proc(
 
 // A connected account that is in #general, with nothing asked for yet.
 @(private = "file")
-outcomeTestBegin :: proc() -> ^State {
-	sync.mutex_lock(&outcomeTestMutex)
+outcomeTestBegin :: proc(t: ^testing.T) -> ^State {
+	testHoldLock(t, &outcomeTestMutex, outcomeTestRestore)
 	historyRequestBridge = outcomeTestBridge
 	state := new(State)
 	state^ = testUpdateStateForServer(testDirectServer(OUTCOME_TEST_SERVER))
@@ -63,10 +63,13 @@ outcomeTestBegin :: proc() -> ^State {
 outcomeTestEnd :: proc(state: ^State) {
 	State_deinit(state)
 	free(state)
+	free_all(context.temp_allocator)
+}
+
+@(private = "file")
+outcomeTestRestore :: proc() {
 	clear(&outcomeTestAsked)
 	historyRequestBridge = ClientServerTransport_requestHistory
-	free_all(context.temp_allocator)
-	sync.mutex_unlock(&outcomeTestMutex)
 }
 
 // The pages asked for since the last call.
@@ -219,8 +222,7 @@ OUTCOME_NEWEST :: OutcomeTestAsked{.Room, OUTCOME_TEST_ROOM, 0}
 // "Not known yet" gives nothing back and offers nothing again. What the server finds out does.
 @(test)
 testUnknownOutcomeStaysOutOfTheDraft :: proc(t: ^testing.T) {
-	_ = t
-	state := outcomeTestBegin()
+	state := outcomeTestBegin(t)
 	defer outcomeTestEnd(state)
 	file := sentTestUpload(state, OUTCOME_TEST_SERVER, OUTCOME_TEST_ROOM, 0, 9, "a.txt", false)
 	first := outcomeTestSend(state, 1, "first", blobIds = {file})
@@ -276,8 +278,7 @@ testUnknownOutcomeStaysOutOfTheDraft :: proc(t: ^testing.T) {
 // ones come back in order, with their files.
 @(test)
 testMessagesInFlightAreLookedForAfterAReconnect :: proc(t: ^testing.T) {
-	_ = t
-	state := outcomeTestBegin()
+	state := outcomeTestBegin(t)
 	defer outcomeTestEnd(state)
 	server := OUTCOME_TEST_SERVER
 	bound := sentTestUpload(state, server, OUTCOME_TEST_ROOM, 0, 9, "bound.txt", false)
@@ -330,8 +331,7 @@ testMessagesInFlightAreLookedForAfterAReconnect :: proc(t: ^testing.T) {
 // sent the message, and no further.
 @(test)
 testTheSearchForAMessageEndsWhereItMustBe :: proc(t: ^testing.T) {
-	_ = t
-	state := outcomeTestBegin()
+	state := outcomeTestBegin(t)
 	defer outcomeTestEnd(state)
 	outcomeTestPage(state, 90, 100, true)
 	outcomeTestSend(state, 1, "stored")
@@ -358,8 +358,7 @@ testTheSearchForAMessageEndsWhereItMustBe :: proc(t: ^testing.T) {
 // above it.
 @(test)
 testAnotherPageDoesNotSettleAMessage :: proc(t: ^testing.T) {
-	_ = t
-	state := outcomeTestBegin()
+	state := outcomeTestBegin(t)
 	defer outcomeTestEnd(state)
 	outcomeTestPage(state, 60, 100, true)
 	outcomeTestSend(state, 1, "stored")
@@ -386,8 +385,7 @@ testAnotherPageDoesNotSettleAMessage :: proc(t: ^testing.T) {
 // not know. What the user scrolls to meanwhile is not the search's and does not end it early.
 @(test)
 testTheSearchForAMessageIsBounded :: proc(t: ^testing.T) {
-	_ = t
-	state := outcomeTestBegin()
+	state := outcomeTestBegin(t)
 	defer outcomeTestEnd(state)
 	outcomeTestSend(state, 1, "lost")
 	outcomeTestReconnect(state)
@@ -418,8 +416,7 @@ testTheSearchForAMessageIsBounded :: proc(t: ^testing.T) {
 // although a message in it does not clear the chat status as one in a room does.
 @(test)
 testDirectMessagesInFlightAreLookedForToo :: proc(t: ^testing.T) {
-	_ = t
-	state := outcomeTestBegin()
+	state := outcomeTestBegin(t)
 	defer outcomeTestEnd(state)
 	server, peer := OUTCOME_TEST_SERVER, OUTCOME_TEST_PEER
 	unknown :: common.MESSAGE_OUTCOME_UNKNOWN_MESSAGE
@@ -469,8 +466,7 @@ testDirectMessagesInFlightAreLookedForToo :: proc(t: ^testing.T) {
 // after the next list.
 @(test)
 testMessagesInFlightGoWithTheirRoomOrServer :: proc(t: ^testing.T) {
-	_ = t
-	state := outcomeTestBegin()
+	state := outcomeTestBegin(t)
 	defer outcomeTestEnd(state)
 	server := OUTCOME_TEST_SERVER
 	file := sentTestUpload(state, server, OUTCOME_TEST_ROOM, 0, 9, "a.txt", false)
