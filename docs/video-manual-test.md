@@ -729,8 +729,8 @@ and holds back what nobody could decode, until one fits.
 
 **What it costs** (`HAYCHAT_VIDEO_FRAME_LIMIT=1 odin test client/vpx -o:speed
 -define:ODIN_TEST_NAMES=vpx.testMeasureFrameLimit`, libvpx 1.17.0, the wrapper from before and the new
-one side by side, load average 117 to 226 of 48 threads): the first picture, then two seconds in which every picture
-is a new one, the worst there is. Target 50 Mbit/s.
+one side by side, load average 117 to 226 of 48 threads): the first picture, then two seconds in
+which every picture is a new one, the worst there is. Target 50 Mbit/s.
 
 | Screen | Picture | First frame: before | Now | Mean encode after it: before | Now | Too large: before | Now | Encoded again |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

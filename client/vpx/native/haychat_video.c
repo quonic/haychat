@@ -595,11 +595,15 @@ static int32_t sharpen(HcvEncoder *encoder, int64_t pts) {
 	if (quantizer < byTime) {
 		quantizer = (int)byTime;
 	}
-	if (quantizer <= finest) {
+	if (quantizer < finest) {
 		quantizer = finest;
+	}
+	int32_t result = setQuantizers(encoder, quantizer,
+		quantizer > coarsest ? quantizer : coarsest);
+	if (result == HCV_OK && quantizer == finest) {
 		encoder->coarseQuantizer = 0;
 	}
-	return setQuantizers(encoder, quantizer, quantizer > coarsest ? quantizer : coarsest);
+	return result;
 }
 
 /* Works out sharpenStep from what this frame of the base layer cost: a quantizer finer is 0.09 MB
