@@ -4,10 +4,11 @@ package picture_fuzz
 // check.sh runs a fixed number of cases with fixed numbers on every pull request, built with
 // AddressSanitizer; dev/picture-fuzz.sh runs it for as long as asked with new ones.
 //
-//     picture-fuzz png|jpeg|gif|webp|header FIRST COUNT [CASE_FILE]
+//     picture-fuzz png|jpeg|gif|webp|header FIRST COUNT [NUMBER_FILE]
+//     picture-fuzz save png|jpeg|gif|webp|header NUMBER PICTURE_FILE
 //
-// Case N is always the same picture, so a crash can be repeated with FIRST = N and COUNT = 1.
-// With CASE_FILE each case is written there first: after a crash it holds the culprit.
+// A number always makes the same picture. NUMBER_FILE holds the one being decoded, so after a
+// crash it names the culprit: repeat it with a COUNT of 1, or save the picture.
 
 import decoder "../../../picture-decoder"
 import "../../../client/picture"
@@ -46,19 +47,42 @@ SLOW :: 2 * time.Second
 @(private)
 TEST_FILES := #load_directory("../../../picture-decoder/testdata")
 
+@(private)
+USAGE ::
+	"usage: picture-fuzz png|jpeg|gif|webp|header FIRST COUNT [NUMBER_FILE]\n" +
+	"       picture-fuzz save png|jpeg|gif|webp|header NUMBER PICTURE_FILE"
+
 main :: proc() {
-	kind, first, count, ok := readArguments(os.args[1:])
-	if !ok {
-		fmt.eprintln("usage: picture-fuzz png|jpeg|gif|webp|header FIRST COUNT [CASE_FILE]")
+	arguments := os.args[1:]
+	saves := len(arguments) == 4 && arguments[0] == "save"
+	kind, first, kindOK := readCase(saves ? arguments[1:] : arguments)
+	count, countOK := 1, true
+	if !saves && len(arguments) >= 3 {
+		count, countOK = strconv.parse_int(arguments[2], 10)
+	}
+	if !kindOK || !countOK || count < 1 || len(arguments) < 3 || len(arguments) > 4 {
+		fmt.eprintln(USAGE)
 		os.exit(2)
 	}
-	casePath := len(os.args) > 4 ? os.args[4] : ""
 
 	pictures: [dynamic][]u8
 	for file in TEST_FILES {
 		format := picture.formatOf(file.data)
 		if format != .Unknown && (kind == .Header || KIND_NAMES[kind] == formatName(format)) {
 			append(&pictures, file.data)
+		}
+	}
+	if saves {
+		err := os.write_entire_file(arguments[3], makeCase(first, pictures[:], context.allocator))
+		os.exit(err == nil ? 0 : 1)
+	}
+	numberFile: ^os.File
+	if len(arguments) == 4 {
+		err: os.Error
+		numberFile, err = os.create(arguments[3])
+		if err != nil {
+			fmt.eprintfln("picture-fuzz: cannot write %s: %v", arguments[3], err)
+			os.exit(1)
 		}
 	}
 	webp: decoder.WebP
@@ -76,8 +100,8 @@ main :: proc() {
 	started := time.tick_now()
 	for number in first ..< first + count {
 		file := makeCase(number, pictures[:], heap)
-		if casePath != "" {
-			_ = os.write_entire_file(casePath, file)
+		if numberFile != nil {
+			_, _ = os.write_at(numberFile, transmute([]u8)fmt.tprintln(number), 0)
 		}
 		context.allocator = mem.tracking_allocator(&tracker)
 		caseStarted := time.tick_now()
@@ -107,21 +131,18 @@ main :: proc() {
 	)
 }
 
+// The kind and the case's number.
 @(private)
-readArguments :: proc(arguments: []string) -> (kind: Kind, first, count: int, ok: bool) {
-	if len(arguments) < 3 || len(arguments) > 4 {
+readCase :: proc(arguments: []string) -> (kind: Kind, number: int, ok: bool) {
+	if len(arguments) < 2 {
 		return
 	}
+	number = strconv.parse_int(arguments[1], 10) or_return
 	for name, candidate in KIND_NAMES {
 		if name == arguments[0] {
-			kind = candidate
-			ok = true
+			return candidate, number, number >= 0
 		}
 	}
-	firstOK, countOK: bool
-	first, firstOK = strconv.parse_int(arguments[1], 10)
-	count, countOK = strconv.parse_int(arguments[2], 10)
-	ok = ok && firstOK && countOK && first >= 0 && count >= 1
 	return
 }
 

@@ -7,7 +7,8 @@ package picturehost
 //   test-attempts             misbehaves when a "picture" asks for it
 //                             (picture-decoder/attempts_linux_amd64.odin)
 //   test-no-lockdown          never locks itself down
-// Without the folder the tests skip, or fail with HAYCHAT_REQUIRE_PICTURE_TESTS=1.
+// Without the folder, or for WebP without libwebp, the tests skip; HAYCHAT_REQUIRE_PICTURE_TESTS=1
+// makes that a failure.
 
 import decoder "../../picture-decoder"
 import "../picture"
@@ -37,11 +38,15 @@ NO_LOCKDOWN :: "test-no-lockdown"
 PATIENCE :: 60 * time.Second
 
 @(private = "file")
+testsAreRequired :: proc() -> bool {
+	return os.get_env("HAYCHAT_REQUIRE_PICTURE_TESTS", context.temp_allocator) == "1"
+}
+
+@(private = "file")
 decoderFor :: proc(t: ^testing.T, name: string) -> (path: string, ok: bool) {
 	folder := os.get_env(DECODERS_ENV, context.temp_allocator)
 	if folder == "" {
-		required := os.get_env("HAYCHAT_REQUIRE_PICTURE_TESTS", context.temp_allocator) == "1"
-		testing.expect(t, !required, DECODERS_ENV + " is not set")
+		testing.expect(t, !testsAreRequired(), DECODERS_ENV + " is not set")
 		return "", false
 	}
 	path, _ = os.join_path({folder, name}, context.temp_allocator)
@@ -178,10 +183,17 @@ testShowsPicturesInAProcess :: proc(t: ^testing.T) {
 	TestHost_expectOwnPictures(t, &test)
 	status, webP := Host_status(&test.host)
 	testing.expectf(t, status == .Ready, "status %v", status)
-	testing.expect(t, webP >> 16 >= 1, "expected libwebp's version")
+	testing.expect(t, webP != 0 || !testsAreRequired(), "libwebp.so.7 is missing")
 
-	result := TestHost_show(t, &test, #load("../../picture-decoder/testdata/webp-lossy.webp"), 16)
-	testing.expectf(t, result.outcome == .Shown && result.format == .WebP, "%v", result.outcome)
+	file: []u8 = #load("../../picture-decoder/testdata/webp-lossy.webp")
+	if webP == 0 {
+		result := TestHost_show(t, &test, file)
+		testing.expectf(t, result.outcome == .MissingLibrary, "without it: %v", result.outcome)
+		file = #load("../../picture-decoder/testdata/png-rgb.png")
+	}
+	result := TestHost_show(t, &test, file, 16)
+	format := webP == 0 ? picture.Format.PNG : .WebP
+	testing.expectf(t, result.outcome == .Shown && result.format == format, "%v", result.outcome)
 	testing.expect(t, result.realWidth == 32 && result.realHeight == 24, "expected 32 x 24")
 	testing.expect(t, result.width == 16 && result.height == 12, "expected 16 x 12")
 	testing.expect(t, len(result.pixels) == 16 * 12 * 4, "expected all pixels")

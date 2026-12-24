@@ -164,11 +164,15 @@ fuzz_jobs=()
 for kind in png jpeg gif header; do
 	# A decoder leaves its memory to the end of its process, so leaks are not looked for.
 	ASAN_OPTIONS=detect_leaks=0 "$picture_dir/picture-fuzz" "$kind" 0 100000 \
-		"$picture_dir/$kind.case" &
-	fuzz_jobs+=($!)
+		"$picture_dir/$kind.number" &
+	fuzz_jobs+=("$kind:$!")
 done
 for job in "${fuzz_jobs[@]}"; do
-	wait "$job"
+	if ! wait "${job#*:}"; then
+		echo "dev/tools/picture-fuzz ${job%:*} failed at case" \
+			"$(cat "$picture_dir/${job%:*}.number")" >&2
+		exit 1
+	fi
 done
 
 echo "==> odin test client/toneanalysis"

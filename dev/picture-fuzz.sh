@@ -6,18 +6,23 @@ set -euo pipefail
 # changing the Odin pin (its core:image decodes PNG and JPEG) or a decoder in picture-decoder/.
 #
 # It changes the test pictures at random (dev/tools/picture-fuzz) and decodes them in a build
-# with AddressSanitizer, five workers at a time. A picture that crashes is kept, with the
-# report. The system's libwebp is not built with the sanitizer, so there only a crash shows.
+# with AddressSanitizer, five workers at a time. A picture that crashes goes into KEEP_DIR (the
+# current folder), with the report. The system's libwebp is not built with the sanitizer, so
+# there only a crash shows.
 #
 # Needs odin and compiler-rt, so run it in the dev image:
 #
-#     ./dev.sh shell dev/picture-fuzz.sh [SECONDS] [FIRST_CASE]   (default 600 and a random one)
+#     ./dev.sh shell dev/picture-fuzz.sh [SECONDS] [FIRST_CASE] [KEEP_DIR]
+#
+# (default: 600 seconds from a random case)
 
 repo_dir=$(cd -- "$(dirname -- "$0")/.." >/dev/null 2>&1 && pwd)
 seconds=${1:-600}
 first=${2:-$((RANDOM * 32768 * 32768 + RANDOM * 32768 + RANDOM))}
 batch=100000
+keep_dir=${3:-$PWD}
 work_dir=$(mktemp -d -t haychat-picture-fuzz.XXXXXX)
+trap 'rm -rf "$work_dir"' EXIT
 end=$((SECONDS + seconds))
 
 echo "==> building dev/tools/picture-fuzz"
@@ -26,17 +31,18 @@ odin build dev/tools/picture-fuzz -o:speed -sanitize:address -out:"$work_dir/pic
 export ASAN_OPTIONS=detect_leaks=0 # a decoder leaves its memory to the end of its process
 
 worker() {
-	local kind=$1 case=$first batches=0 crashes=0 status
+	local kind=$1 case=$first batches=0 crashes=0 status number
 	while ((SECONDS < end)); do
 		status=0
 		timeout $((end - SECONDS + 1)) "$work_dir/picture-fuzz" "$kind" "$case" "$batch" \
-			"$work_dir/$kind.case" >"$work_dir/$kind.log" 2>&1 || status=$?
+			"$work_dir/$kind.number" >"$work_dir/$kind.log" 2>&1 || status=$?
 		grep ' took ' "$work_dir/$kind.log" || true
 		if ((status != 0 && status != 124)); then
 			crashes=$((crashes + 1))
-			cp "$work_dir/$kind.case" "$work_dir/crash-$kind-$crashes"
-			cp "$work_dir/$kind.log" "$work_dir/crash-$kind-$crashes.log"
-			echo "$kind: crash $crashes, see $work_dir/crash-$kind-$crashes.log"
+			number=$(cat "$work_dir/$kind.number")
+			"$work_dir/picture-fuzz" save "$kind" "$number" "$keep_dir/$kind-$number" || true
+			cp "$work_dir/$kind.log" "$keep_dir/$kind-$number.log"
+			echo "$kind: case $number crashed, see $keep_dir/$kind-$number.log"
 		fi
 		case=$((case + batch))
 		batches=$((batches + 1))
@@ -55,7 +61,4 @@ failed=0
 for worker in "${workers[@]}"; do
 	wait "$worker" || failed=1
 done
-if ((failed == 0)); then
-	rm -rf -- "$work_dir"
-fi
 exit "$failed"

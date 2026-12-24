@@ -170,6 +170,7 @@ Process_start :: proc(
 
 	arguments := [3]cstring{picture.PROGRAM_NAME, picture.MODE_ARGUMENTS[job.mode], nil}
 	pid: posix.pid_t
+	started := time.tick_now()
 	err = posix.posix_spawn(
 		&pid,
 		path,
@@ -204,8 +205,8 @@ Process_start :: proc(
 	if job.mode == .Check {
 		process.requestSent = size_of(process.request) // it gets none
 	}
-	process.started = time.tick_now()
-	process.deadline = time.tick_add(process.started, deadline)
+	process.started = started
+	process.deadline = time.tick_add(started, deadline)
 	return .NONE
 }
 
