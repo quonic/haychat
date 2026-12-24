@@ -171,7 +171,7 @@ TestPicture_draw :: proc(picture: ^TestPicture, content: Content) {
 }
 
 // Draws another picture in the upper rows only.
-@(private = "file")
+@(private)
 TestPicture_redraw :: proc(picture: ^TestPicture, content: Content, rows: int) {
 	width := int(picture.image.width)
 	luma := width * int(picture.image.height)
@@ -221,17 +221,23 @@ LimitTest :: struct {
 }
 
 @(private)
-LimitTest_open :: proc(width, height, fps, kbps: int) -> (test: LimitTest) {
+LimitTest_open :: proc(
+	width, height, fps, kbps: int,
+	kind := Kind.Screen,
+	layers := MAX_TEMPORAL_LAYERS,
+) -> (
+	test: LimitTest,
+) {
 	errorBuffer: [256]u8
 	createError: string
 	test.encoder, createError = encoderCreate(
 		{
-			kind = .Screen,
+			kind = kind,
 			width = i32(width),
 			height = i32(height),
 			fps = i32(fps),
 			targetKbps = i32(kbps),
-			temporalLayers = 3,
+			temporalLayers = i32(layers),
 		},
 		errorBuffer[:],
 	)

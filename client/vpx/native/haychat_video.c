@@ -18,6 +18,9 @@
  * does not change that. So hcv_encoder_encode looks at each frame's size and encodes a picture
  * again when it has to (#351, encodeAgain below).
  *
+ * A camera's noise can take several times its bitrate even at the coarsest quantizer of an ordinary
+ * frame. Then its frames may be coarser still (#393, ordinaryCoarsest below).
+ *
  * When something on a screen stops moving, libvpx has to be shown that its reference is older than
  * the picture before (#377, showStaleBlocks below).
  *
@@ -52,9 +55,9 @@
 #define HCV_TIMEBASE 90000
 #define HCV_ERROR_SIZE 256
 
-/* The coarsest quantizer of an ordinary frame, and two more for a picture whose frame was too
- * large: COARSE makes about half as many bytes as the ordinary one, and VP9 has nothing above
- * COARSEST. */
+/* The coarsest quantizer of an ordinary frame (more for a camera that is behind its bitrate,
+ * ordinaryCoarsest), and two more for a picture whose frame was too large: COARSE makes about half
+ * as many bytes as the ordinary one, and VP9 has nothing above COARSEST. */
 #define HCV_QUANTIZER_MAX 52
 #define HCV_QUANTIZER_COARSE 60
 #define HCV_QUANTIZER_COARSEST 63
@@ -69,6 +72,14 @@
 #define HCV_SHARPEN_FIRST_STEP 3
 #define HCV_SHARPEN_MAX_STEP 6
 #define HCV_SHARPEN_STEP_BYTES (HCV_MAX_FRAME_BYTES * 6 / 10)
+
+/* A camera that is behind its bitrate (ordinaryCoarsest): how far behind it may be before its
+ * frames may be coarser, by how many quantizers for each second more, and how far behind counts at
+ * all. COARSEST is reached at 1.6 seconds. Counting much more would keep the picture coarse long
+ * after the noise is over. */
+#define HCV_DEBT_ALLOWED (HCV_TIMEBASE / 2)
+#define HCV_DEBT_QUANTIZERS_PER_SECOND 10
+#define HCV_DEBT_MAX (HCV_TIMEBASE * 2)
 
 /* libvpx compares a picture with the one before in blocks of this size (showStaleBlocks). */
 #define HCV_BLOCK_SIZE 64
@@ -97,6 +108,10 @@ struct HcvEncoder {
 	int64_t coarseSincePTS;
 	int baseQuantizer;
 	int sharpenStep;
+	/* By how much the frames so far were larger than the target allows, in bytes times
+	 * HCV_TIMEBASE, and the time up to which the target has paid for them (payDebt). */
+	int64_t debt;
+	int64_t debtPTS;
 	/* For showStaleBlocks: the blocks, row by row (NULL when it has nothing to do), how many of
 	 * them libvpx got changed this time, and the luma they are changed in. */
 	HcvBlock *blocks;
@@ -319,6 +334,8 @@ static int openEncoder(HcvEncoder *encoder, const HcvEncoderConfig *config) {
 	encoder->framesSinceKeyframe = 0;
 	encoder->forceNextKeyframe = 1;
 	encoder->coarseQuantizer = 0;
+	encoder->debt = 0;
+	encoder->debtPTS = 0;
 
 	int screen = config->kind == HCV_KIND_SCREEN;
 	int cpuUsed = config->cpuUsed != 0 ? config->cpuUsed : (screen ? 8 : 7);
@@ -644,9 +661,58 @@ static int32_t setQuantizers(HcvEncoder *encoder, int finest, int coarsest) {
 	return HCV_OK;
 }
 
+/* What the target pays for in this time, in the unit of debt. */
+static int64_t paidIn(const HcvEncoder *encoder, int64_t time) {
+	return (int64_t)encoder->config.targetKbps * 125 * time;
+}
+
+/* The target pays for the time since the last picture. The bound comes last: at a low target a
+ * single frame may be worth more than HCV_DEBT_MAX, and then the pictures are as far apart, since
+ * the sender is still sending. Bounded before, the debt would be paid each time, and it would stay
+ * like that. */
+static void payDebt(HcvEncoder *encoder, int64_t pts) {
+	int64_t elapsed = pts - encoder->debtPTS;
+	encoder->debtPTS = pts;
+	/* All is paid by then, whatever the last frame was; more could overflow. */
+	if (elapsed > HCV_TIMEBASE * 1000ll) {
+		encoder->debt = 0;
+	} else if (elapsed > 0) {
+		encoder->debt -= paidIn(encoder, elapsed);
+	}
+	if (encoder->debt < 0) {
+		encoder->debt = 0;
+	} else if (encoder->debt > paidIn(encoder, HCV_DEBT_MAX)) {
+		encoder->debt = paidIn(encoder, HCV_DEBT_MAX);
+	}
+}
+
+/* The coarsest quantizer of an ordinary frame.
+ *
+ * The noise of a camera in poor light is new in every picture, and at HCV_QUANTIZER_MAX it can
+ * still take several times a low target (3.5 times for 1280x720 at 150 kbit/s). The sender then
+ * holds most pictures back. So a camera that falls behind its target gets coarser frames, one
+ * quantizer for each tenth of a second, until they fit: the debt then stays where it is.
+ *
+ * A higher limit for every camera would cost those without noise up to 1.6 dB. libvpx goes by the
+ * limit as soon as its buffer is a little below what it aims at, not only when nothing else helps.
+ * Such a camera is never this far behind, and is encoded as if this was not there.
+ *
+ * Not for screens: text at COARSEST cannot be read, and fewer pictures of it are better. */
+static int ordinaryCoarsest(const HcvEncoder *encoder) {
+	int64_t debt = encoder->debt - paidIn(encoder, HCV_DEBT_ALLOWED);
+	if (encoder->config.kind != HCV_KIND_CAMERA || debt <= 0) {
+		return HCV_QUANTIZER_MAX;
+	}
+	int64_t coarser = debt * HCV_DEBT_QUANTIZERS_PER_SECOND / paidIn(encoder, HCV_TIMEBASE);
+	return coarser < HCV_QUANTIZER_COARSEST - HCV_QUANTIZER_MAX ?
+		HCV_QUANTIZER_MAX + (int)coarser : HCV_QUANTIZER_COARSEST;
+}
+
 /* The quantizer to encode a picture with again whose frame had size bytes at quantizer. The
  * ordinary coarsest one is worth a try only when it will probably do: it makes a frame smaller by
- * about 7% of its new size for each step from a finer one (text and noise, measured; 6% here). */
+ * about 7% of its new size for each step from a finer one (text and noise, measured; 6% here).
+ * Always coarser than what was too large, also when that was a camera's frame above
+ * HCV_QUANTIZER_MAX; at COARSEST there is nothing left to try (encodeAgain). */
 static int coarserQuantizer(int32_t size, int quantizer) {
 	if (quantizer < HCV_QUANTIZER_MAX && (int64_t)size * 100 <=
 		(int64_t)HCV_MAX_FRAME_BYTES * (100 + 6 * (HCV_QUANTIZER_MAX - quantizer))) {
@@ -712,7 +778,7 @@ static int32_t encodeAgain(HcvEncoder *encoder, const vpx_image_t *raw, int64_t 
  * at once, and without the second rule the next frame was too large again. */
 static int32_t sharpen(HcvEncoder *encoder, int64_t pts) {
 	int finest = finestQuantizer(&encoder->config);
-	int coarsest = HCV_QUANTIZER_MAX;
+	int coarsest = ordinaryCoarsest(encoder);
 	int quantizer = encoder->baseQuantizer - encoder->sharpenStep;
 	int64_t elapsed = pts - encoder->coarseSincePTS - HCV_COARSE_HOLD;
 	int64_t byTime = encoder->coarseQuantizer;
@@ -779,18 +845,23 @@ HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image
 		raw.stride[plane] = image->strides[plane];
 	}
 
+	payDebt(encoder, pts);
+	int coarsest = ordinaryCoarsest(encoder);
+	int32_t result = HCV_OK;
 	if (encoder->coarseQuantizer != 0) {
-		int32_t result = sharpen(encoder, pts);
-		if (result != HCV_OK) {
-			return result;
-		}
+		result = sharpen(encoder, pts);
+	} else if (encoder->cfg.rc_max_quantizer != (unsigned int)coarsest) {
+		result = setQuantizers(encoder, finestQuantizer(&encoder->config), coarsest);
+	}
+	if (result != HCV_OK) {
+		return result;
 	}
 	int keyframe = forceKeyframe || encoder->forceNextKeyframe;
 	if (encoder->blocks != NULL) {
 		showStaleBlocks(encoder, &raw, keyframe);
 	}
 	HcvEncodedFrame frame;
-	int32_t result = encodeOnce(encoder, &raw, pts, keyframe, &frame);
+	result = encodeOnce(encoder, &raw, pts, keyframe, &frame);
 	if (result != HCV_OK) {
 		return result;
 	}
@@ -806,6 +877,7 @@ HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image
 			return result;
 		}
 	}
+	encoder->debt += (int64_t)frame.size * HCV_TIMEBASE;
 	if (encoder->coarseQuantizer != 0 && frame.temporalID == 0) {
 		learnStep(encoder, &frame);
 	}
@@ -843,6 +915,19 @@ HCV_EXPORT int32_t hcv_encoder_last_picture(HcvEncoder *encoder, HcvImage *out) 
 
 HCV_EXPORT int32_t hcv_encoder_blocks_changed(const HcvEncoder *encoder) {
 	return encoder != NULL ? encoder->blocksChanged : 0;
+}
+
+HCV_EXPORT int32_t hcv_encoder_last_quantizer(HcvEncoder *encoder) {
+	int quantizer = 0;
+	if (encoder == NULL || !encoder->initialised) {
+		return HCV_ERROR_ARGUMENT;
+	}
+	if (vpx_codec_control(&encoder->codec, VP8E_GET_LAST_QUANTIZER_64, &quantizer) !=
+		VPX_CODEC_OK) {
+		setCodecError(encoder, "vpx_codec_control(VP8E_GET_LAST_QUANTIZER_64)");
+		return HCV_ERROR_CODEC;
+	}
+	return quantizer;
 }
 
 HCV_EXPORT const char *hcv_encoder_error(const HcvEncoder *encoder) {

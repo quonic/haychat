@@ -160,6 +160,9 @@ HCV_EXPORT int32_t hcv_encoder_set_bitrate(HcvEncoder *encoder, int32_t targetKb
  * HCV_MAX_ENCODES_PER_FRAME encodes in all, and the frames after it get finer step by step, over
  * two seconds or more. When the last one is still too large it is put out as it is.
  *
+ * A camera whose frames take more than the target, because of its noise, gets coarser ones until
+ * they fit (#393). For that pts has to follow the real time.
+ *
  * The picture is only read: what is changed for libvpx's sake is changed in a copy. */
 HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image, int64_t pts,
 	int32_t forceKeyframe, HcvEncodedFrameCallback callback, void *userdata);
@@ -172,6 +175,8 @@ HCV_EXPORT int32_t hcv_encoder_last_picture(HcvEncoder *encoder, HcvImage *out);
 /* For tests: in how many blocks of 64x64 pixels the last picture went to libvpx with one pixel
  * changed by one level, so that it looks for motion there (showStaleBlocks in haychat_video.c). */
 HCV_EXPORT int32_t hcv_encoder_blocks_changed(const HcvEncoder *encoder);
+/* For tests: the quantizer of the last frame, 0 (the finest) to 63, or an error. */
+HCV_EXPORT int32_t hcv_encoder_last_quantizer(HcvEncoder *encoder);
 /* The last error's text; valid until the next call on this encoder. */
 HCV_EXPORT const char *hcv_encoder_error(const HcvEncoder *encoder);
 HCV_EXPORT void hcv_encoder_destroy(HcvEncoder *encoder);
