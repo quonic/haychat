@@ -294,6 +294,8 @@ ROOM_CHAIN_REJECTS_MAX :: 4
 ROOM_CHAIN_RETRIES_MAX :: 3
 ROOM_CHAIN_RETRY_DELAYS_MS := [ROOM_CHAIN_RETRIES_MAX]i64{2_000, 8_000, 30_000}
 ROOM_CHAIN_REANSWER_MS :: 1_500
+// How many key requests of one room wait for a key or the log.
+ROOM_CHAIN_PENDING_ANSWERS_MAX :: 256
 
 // How often the server refused a wrap for userID's key in the current chain's distribution.
 // leftOut: the next envelopes have none for it.
@@ -334,7 +336,8 @@ RoomChainRoom :: struct {
 	requested:        [dynamic]RoomChainRef,
 	// Envelopes that arrived before the verified log reached their epoch (owned).
 	pendingEnvelopes: [dynamic]common.RoomKeyEnvelope,
-	// Key requests waiting for the requester's key, and the ones answered this session.
+	// Key requests waiting for the requester's key or the verified log, and the ones answered this
+	// session.
 	pendingAnswers:   [dynamic]RoomChainAnswer,
 	answered:         [dynamic]RoomChainAnswered,
 	// #78: envelopes this session rejected (never opened again), and the chains it retries.
@@ -381,10 +384,11 @@ RoomChainRoom_countRefusal :: proc(room: ^RoomChainRoom, userID: int) -> ^RoomCh
 	return &room.refusals[len(room.refusals) - 1]
 }
 
-// Adds answer to the ones waiting for its requester's key, once: a requester may ask again
-// before the key is here.
+// Adds answer to the ones waiting for its requester's key or for the room's log, once: a requester
+// may ask again before they are here.
 RoomChainRoom_addPendingAnswer :: proc(room: ^RoomChainRoom, answer: RoomChainAnswer) {
-	if !slice.contains(room.pendingAnswers[:], answer) {
+	if len(room.pendingAnswers) < ROOM_CHAIN_PENDING_ANSWERS_MAX &&
+	   !slice.contains(room.pendingAnswers[:], answer) {
 		append(&room.pendingAnswers, answer)
 	}
 }
@@ -2248,11 +2252,17 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 	}
 	store := State_roomChainStore(state, serverID)
 	log := State_findRoomLog(state, serverID, roomID)
-	if store == nil ||
-	   log == nil ||
-	   log.status != .Verified ||
-	   answer.requesterUserID == selfUserID ||
-	   answer.senderUserID <= 0 {
+	if store == nil || answer.requesterUserID == selfUserID || answer.senderUserID <= 0 {
+		State_roomChainNote(state, note)
+		return
+	}
+	if log == nil || log.status == .Unknown || log.status == .Loading {
+		// A member that waits for a key asks as soon as this account comes online, and nobody asks
+		// a second time: this session may not have the log yet (State_roomChainsLogChanged).
+		RoomChainRoom_addPendingAnswer(room, answer)
+		return
+	}
+	if log.status != .Verified {
 		State_roomChainNote(state, note)
 		return
 	}
@@ -2409,8 +2419,8 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 	State_roomChainNote(state, note)
 }
 
-// Requests that waited for a requester's key (after keys arrived, the log changed, or a new
-// session). A requester still Pending is fetched again unless that is under way: the fetch may
+// Requests that waited for a requester's key or the log (after keys arrived, the log changed, or a
+// new session). A requester still Pending is fetched again unless that is under way: the fetch may
 // have died with the last session, and sign-in no longer fetches every pinned bundle (#259).
 @(private = "file")
 State_roomChainsAnswerPending :: proc(state: ^State, serverID, roomID: int) {

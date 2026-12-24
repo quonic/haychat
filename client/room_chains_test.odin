@@ -1812,6 +1812,66 @@ testRoomChainsAnswerARequestOnceTheRequestersKeyLoads :: proc(t: ^testing.T) {
 	)
 }
 
+// Who waits for a key asks as soon as its holder comes online, once (State_roomChainsPeerOnline).
+// The holder's client has then just signed in and has no verified log yet: it answers when it has.
+@(test)
+testRoomChainsAnswerARequestOnceTheLogIsVerified :: proc(t: ^testing.T) {
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	roomChainTestSend(alice, "asked for early")
+	distribution := roomChainTestLast(.KeyEnvelope)
+	roomChainTestDeliverEnvelope(alice, distribution, 1)
+	message := roomChainTestLast(.SealedMessage)
+
+	// alice's next start, before the room list and the log.
+	again := roomChainTestState(pair.serverKey, ROOM_CHAIN_TEST_ALICE)
+	defer State_deinit(&again)
+	again.recordRoomChainNotes = true
+	Config_deinit(&again.config)
+	again.config = Config_clone(alice.config)
+	e2ee, _ := State_e2eeEnsureStore(&again, ROOM_CHAIN_TEST_SERVER)
+	for chain in alice.e2ee[0].store.roomChains {
+		KeyStore_addRoomChain(&e2ee.store, chain)
+	}
+	carol := roomChainTestState(pair.serverKey, ROOM_CHAIN_TEST_CAROL)
+	defer State_deinit(&carol)
+	roomChainTestPin(
+		&again,
+		roomChainTestBundle(bob, ROOM_CHAIN_TEST_BOB),
+		roomChainTestBundle(&carol, ROOM_CHAIN_TEST_CAROL),
+	)
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	chainID := distribution.request.chainID
+	for requesterID in ([]int{ROOM_CHAIN_TEST_BOB, ROOM_CHAIN_TEST_CAROL, ROOM_CHAIN_TEST_BOB}) {
+		roomChainTestAsk(&again, ROOM_CHAIN_TEST_ALICE, requesterID, chainID)
+	}
+	roomChainTestListRoom(&again, 2)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == before &&
+		roomChainTestLastNote(&again, .Answered) == nil,
+		"expected no answer and no refusal without the log",
+	)
+
+	// With the log bob gets the key, once, and carol, who is no member, nothing.
+	roomChainTestDeliverLog(&again, 0, 2, ..pair.log)
+	answers := roomChainTestOfKind(.KeyEnvelope)[before:]
+	assert(len(answers) == 1, fmt.tprintf("expected one answer, got %d", len(answers)))
+	refused := roomChainTestLastNote(&again, .Answered)
+	assert(
+		refused.outcome == .Refused && refused.peerID == ROOM_CHAIN_TEST_CAROL,
+		"expected carol refused",
+	)
+	roomChainTestDeliverEnvelope(bob, answers[0], 2)
+	roomChainTestDeliverMessage(bob, message, 300)
+	assert(
+		roomChainTestEntry(bob, 300).content == "asked for early",
+		"expected bob's message to open with the answer",
+	)
+}
+
 // #285, acceptance for rooms: the distribution of the chain is refused (the server's database is
 // away), nothing else happens, and the messages go out once, in order, after a retry succeeds.
 // The same chain is distributed again: nothing was sealed on it, so its indexes start at 0.
