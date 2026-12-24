@@ -603,12 +603,15 @@ the echo of what it plays when WebRTC audio processing is available (see
   not, and so is the one you chose in Settings → Voice. Any other microphone that you plug in
   then is taken muted: the bar says "Microphone found: Webcam C920. You are muted." until you
   press **Unmute**. If your own microphone comes back first, that note goes, but you stay muted
-  until you press **Unmute**. The same goes for another microphone after a reconnect. As long as
-  there is a microphone, **System default** follows your system to another one without muting you,
-  for example when you unplug a headset; if you want to be heard with one microphone only, choose
-  it by name in Settings → Voice: when it goes, any other is taken muted. HayChat tells microphones
-  apart by their names, so two with the same name count as the same one. Joining needs a
-  microphone.
+  until you press **Unmute**. The same goes for another microphone after a reconnect, and for one
+  that you plug in in place of the only one, however quickly. **System default** follows your
+  system to another microphone without muting you when that one was connected already, for example
+  the laptop's own when you unplug a headset, or when you plug it in beside the one you have. If
+  you want to be heard with one microphone only, choose it by name in Settings → Voice: when it
+  goes, any other is taken muted. On Windows HayChat does nothing else while you move or resize
+  its window: a microphone that you plug in meanwhile is not heard until you let go. HayChat tells
+  microphones apart by their names, so two with the same name count as the same one. Joining needs
+  a microphone.
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before

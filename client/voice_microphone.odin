@@ -10,16 +10,25 @@ package client
 //
 // Microphones are told apart by name only, so two of one name count as the same.
 //
-// While voice goes on with the system default nothing here mutes: as long as this client sees a
-// microphone in every list, the default follows the system to another one. For a chosen one that
-// goes the default stands in at once, but muted if it is not the one used last: whoever chose a
-// microphone wants to be heard with that one.
+// Voice was without one when none of the microphones that this client saw the last time is there
+// any more, also when it finds others in their place: it may not have looked for seconds, because a
+// window that is being moved holds its loop up. As long as one of them stays nothing here mutes,
+// and the system default follows the system to another one. For a chosen one that goes the default
+// stands in at once, but muted if it is not the one used last: whoever chose a microphone wants to
+// be heard with that one.
+
+import "core:strings"
+import "core:time"
 
 VoiceMicrophone :: struct {
 	used:    string, // Owned. The one used last, by name; "" before the first
-	missing: bool, // There was none since the last one was used
+	listed:  [dynamic]string, // Owned. Those that the engine before this one saw last
+	missing: bool, // Voice was without one since the last one was used
 	found:   string, // Owned. The other one that was taken muted, while the voice bar names it
 }
+
+// How long the system gets to name another default before it is tried again.
+VOICE_MICROPHONE_RETRY :: 250 * time.Millisecond
 
 // Why an engine opens the microphone.
 VoiceMicrophoneOpening :: enum {
@@ -35,6 +44,8 @@ VOICE_UNNAMED_MICROPHONE :: "unnamed"
 VoiceMicrophone_deinit :: proc(microphone: ^VoiceMicrophone) {
 	delete(microphone.used)
 	delete(microphone.found)
+	voiceDeleteNames(&microphone.listed)
+	delete(microphone.listed)
 	microphone^ = {}
 }
 
@@ -56,8 +67,10 @@ State_voiceMicrophoneOpened :: proc(
 		// is, and with the mute that the voice bar shows.
 		microphone.missing = false
 		voiceSetOwnedText(&microphone.found, "")
+		voiceDeleteNames(&microphone.listed)
 	}
-	unasked := microphone.missing
+	went := voiceDevicesWent(microphone.listed[:], engine.microphonesSeen[:])
+	unasked := microphone.missing || went
 	if opening != .Join && len(microphone.used) > 0 {
 		unasked ||= opening == .Rejoin || engine.captureFellBack
 	}
@@ -82,29 +95,23 @@ State_voiceMicrophoneOpened :: proc(
 }
 
 // Notes which microphone the engine uses now: the system may have moved its default to another
-// one since it was opened. Called when the devices change and before the engine stops.
+// one since it was opened. Called when the devices change and before the engine stops. One that the
+// engine has not seen in a list was never sent.
 State_voiceMicrophoneNoteUsed :: proc(state: ^State) {
 	microphone := &state.voice.microphone
-	if state.voice.engine == nil || microphone.missing || len(microphone.found) > 0 {
+	engine := state.voice.engine
+	if engine == nil || microphone.missing || len(microphone.found) > 0 {
 		return
 	}
-	if name := VoiceEngine_microphoneName(state.voice.engine); len(name) > 0 {
+	name := VoiceEngine_microphoneName(engine)
+	if voiceDeviceListed(engine.microphonesSeen[:], name) {
 		voiceSetOwnedText(&microphone.used, name)
 	}
 }
 
-// There is no microphone. The engine is about to be opened without one; until then its stream may
-// be connected to the next one, which nobody has decided about.
-State_voiceMicrophoneGone :: proc(state: ^State) {
-	state.voice.microphone.missing = true
-	if !state.voice.engine.microphoneMissing {
-		VoiceEngine_setMuted(state.voice.engine, true)
-	}
-}
-
 // On every pass of the client's loop, because no event tells that the system moved its default:
-// without a microphone that may be one to open, and while a microphone that was found is muted, it
-// may be another one, or the user's again. Returns whether the voice bar changed.
+// while voice waits for that there may be one to open now, and while a microphone that was found is
+// muted, it may be another one, or the user's again. Returns whether the voice bar changed.
 State_voiceMicrophoneTick :: proc(state: ^State) -> bool {
 	microphone := &state.voice.microphone
 	engine := state.voice.engine
@@ -112,8 +119,11 @@ State_voiceMicrophoneTick :: proc(state: ^State) -> bool {
 		return false
 	}
 	if engine.microphoneMissing {
-		seen := voiceDefaultInputHash(engine.config.devices)
-		return seen != engine.defaultInputSeen && State_voiceEngineDevicesChanged(state)
+		if !engine.microphonePending ||
+		   time.tick_since(engine.microphoneTriedAt) < VOICE_MICROPHONE_RETRY {
+			return false
+		}
+		return State_voiceRetryMicrophone(state) || !state.voice.engine.microphonePending
 	}
 	if len(microphone.found) == 0 {
 		return false
