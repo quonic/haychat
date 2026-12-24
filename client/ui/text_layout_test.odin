@@ -565,6 +565,7 @@ testHostileTextsAreLaidOut :: proc(t: ^testing.T) {
 		"a\n", "\n", "\r", " ", "a ", "a", "W", "\u200d", "\u0301", "e\u0301", "©\u200d", "👩\u200d",
 		"👍🏽\u20e3", "😀\u20e3", " \u0301", "🇩🇪", "\x00", "a\x00", "消", "ب", "\u202e", "\xff",
 		"a" + "\u0301\u0302\u0303\u0304\u0305\u0306\u0307\u0308\u0309\u030a",
+		"\x00א", "א\x00", "א\x00 ", "א\na\x00", "אع", "א\u0301", "\u0301א",
 	}
 	for unit, index in units {
 		str := strings.repeat(unit, SIZE / len(unit), context.temp_allocator)
@@ -574,6 +575,16 @@ testHostileTextsAreLaidOut :: proc(t: ^testing.T) {
 			took := time.tick_since(start)
 			testing.expectf(t, took < LIMIT, "expected %q sooner than in %v", unit, took)
 			expectWholeLines(t, ctx, text)
+		}
+		// Nothing of another width stays, also of a text that has nothing to be placed.
+		alone := strings.concatenate({unit, "א"}, context.temp_allocator)
+		for each in ([?]string{str, alone, "\x00א"}) {
+			_ = textGet(ctx, u64(index + 1), .Regular, each, 590, .Message)
+			kept := ctx.textLayoutsSize
+			for width in ([?]f32{300, 200, 590}) {
+				_ = textGet(ctx, u64(index + 1), .Regular, each, width, .Message)
+			}
+			testing.expectf(t, ctx.textLayoutsSize == kept, "%q: more is kept", unit)
 		}
 		FontsTest_frameWrapped(&test, str, 590)
 		free_all(context.temp_allocator)

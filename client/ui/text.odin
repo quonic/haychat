@@ -435,7 +435,8 @@ pieceEdge :: proc(entry: ^TextEntry, piece: TextPiece, offset: i32) -> f32 {
 	if places := piecePlaces(entry, piece); offset >= piece.end {
 		x = piece.width
 	} else if index := textPlaceFrom(places, offset + 1) - 1; index > 0 {
-		x = places[index].from - places[0].from
+		// The places in a cut word may take more than it does (cutWidth).
+		x = min(places[index].from - places[0].from, piece.width)
 	}
 	return f32(goesLeft(piece) ? piece.x + piece.width - x : piece.x + x)
 }

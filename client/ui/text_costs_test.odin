@@ -49,6 +49,7 @@ COSTLY_TEXTS := [?]CostlyText {
 	{"Isolates", "\u2067a\u2069"},
 	{"Open brackets", "(א"},
 	{"Marks", "א\u05b0\u05b1\u05b2\u05b3\u05b4a"},
+	{"One word", "بع"}, // Cut at the end of every line
 }
 
 // All of them begin with a Hebrew letter but the first, so that they go both ways.

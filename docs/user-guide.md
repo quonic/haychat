@@ -117,8 +117,10 @@ one line, and each part reads its own way. The first letter of a paragraph says 
 paragraph goes. One from right to left begins at the right: in the field you type in at the field's
 right edge, in a message where the message's longest line ends, so that a short one stays beside its
 sender's name. There, the Left key goes forward in the text and Right goes back, also through a
-Latin word, where the caret then moves the other way. Where the two directions meet, there is one
-caret: it stands beside the letter that follows it.
+Latin word, where the caret then moves the other way. Between a paragraph from right to left and one
+from left to right, a key you hold down goes back and forth, as in other programs' text fields: go
+on with Up, Down or the other key. Where the two directions meet, there is one caret: it stands
+beside the letter that follows it.
 
 HayChat orders such text by Unicode's rules, as other programs do, but for two things that keep a
 message from reading as something else than was sent:

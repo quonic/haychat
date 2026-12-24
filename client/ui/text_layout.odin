@@ -30,6 +30,9 @@ TEXT_LAYOUTS_MAX :: 16 * 1024 * 1024
 // Of texts for lines, in bytes of what they say, of which each takes some 200. Lines that the last
 // frame needed stay, however many. A window of 3840 by 2160 has room for 50,000 letters.
 LINE_TEXTS_MAX :: 128 * 1024
+// How often a line with a cut word is laid out again with fewer letters because it is too wide.
+@(private = "file")
+CUT_TRIES_MAX :: 4
 // What a line of one letter takes, as such bytes.
 @(private = "file")
 LINE_TEXT_OVERHEAD :: 4
@@ -76,9 +79,10 @@ TextLayout :: struct {
 	// pieces of a line have to stay beside each other. No text draws over what is above it.
 	top:       f32,
 	shaped:    bool, // rowHeight, top, width and lineSkip are known
+	placed:    bool, // So are runs and places, which may be none: a NUL is not shaped
 	width:     i32, // Unwrapped
 	runs:      []TextRun, // Only of a text that goes both ways
-	places:    []TextPlace, // Only of such a text and of one that wraps; nil: to be shaped again
+	places:    []TextPlace, // Only of such a text and of one that wraps
 	pieces:    []TextPiece, // nil: to be laid out again
 	endCaret:  Rect, // caretRect's at the end, where it was asked for
 	hasEnd:    bool,
@@ -108,7 +112,7 @@ LineText :: struct {
 @(private)
 layoutText :: proc(ctx: ^Context, entry: ^TextEntry) {
 	layout := &entry.layout
-	if !layout.shaped || ((entry.wrapW > 0 || entry.bothWays) && layout.places == nil) {
+	if !layout.shaped || ((entry.wrapW > 0 || entry.bothWays) && !layout.placed) {
 		shapeText(ctx, entry)
 	}
 	layoutLines(ctx, entry)
@@ -133,6 +137,7 @@ layoutForget :: proc(ctx: ^Context, layout: ^TextLayout) {
 	layout.runs = nil
 	layout.places = nil
 	layout.pieces = nil
+	layout.placed = false
 }
 
 // For a text whose string or fonts are others now.
@@ -277,8 +282,8 @@ lineStyle :: proc(entry: ^TextEntry, way: TextWay) -> LineStyle {
 // SDL3_ttf's text of a piece, nil where nothing is drawn.
 @(private)
 lineText :: proc(ctx: ^Context, entry: ^TextEntry, piece: TextPiece) -> ^ttf.Text {
-	str := entry.laidOut[piece.start:piece.end]
-	if piece.blank || len(str) == 0 || str[0] == 0 {
+	str := beforeNUL(entry.laidOut[piece.start:piece.end])
+	if piece.blank || len(str) == 0 {
 		return nil
 	}
 	key := LineKey{lineStyle(entry, piece), str}
@@ -370,26 +375,53 @@ textRuns :: proc(str: string) -> []TextRun {
 				level = run.level,
 				base  = base,
 			}
-			first, last := run.start, run.end
-			if goesLeft(way) {
-				first, last = withoutSpaces(paragraph, first, last)
+			if !goesLeft(way) {
+				append(&result, TextRun{i32(start + run.start), i32(start + run.end), way})
+				continue
 			}
 			blank := way
 			blank.blank = true
-			parts := [?]TextRun {
-				{i32(start + run.start), i32(start + first), blank},
-				{i32(start + first), i32(start + last), way},
-				{i32(start + last), i32(start + run.end), blank},
-			}
-			for part in parts {
-				if part.start < part.end {
-					append(&result, part)
+			partEnd: int
+			for partStart := run.start; partStart < run.end; partStart = partEnd {
+				partEnd = scriptEnd(paragraph, partStart, run.end)
+				first, last := withoutSpaces(paragraph, partStart, partEnd)
+				parts := [?]TextRun {
+					{i32(start + partStart), i32(start + first), blank},
+					{i32(start + first), i32(start + last), way},
+					{i32(start + last), i32(start + partEnd), blank},
+				}
+				for part in parts {
+					if part.start < part.end {
+						append(&result, part)
+					}
 				}
 			}
 		}
 	}
 	runtime.shrink(&result)
 	return result[:]
+}
+
+// Where the script changes in a run from right to left. HarfBuzz shapes a text by the rules of its
+// first letter's script, and by those of Hebrew the letters of Arabic are not joined. A NUL, where
+// SDL3_ttf stops, ends such a part too, so that the spaces before it are at its end.
+@(private = "file")
+scriptEnd :: proc(str: string, start, end: int) -> int {
+	script: u32
+	for char, index in str[start:end] {
+		if char == 0 && index > 0 {
+			return start + index
+		}
+		if class := bidi.classOf(char); class != .R && class != .AL {
+			continue
+		}
+		own := ttf.GetGlyphScript(u32(char))
+		if script != 0 && own != script {
+			return start + index
+		}
+		script = own
+	}
+	return end
 }
 
 // A run without the spaces at both ends of it. One that has a mark on it is none.
@@ -408,7 +440,9 @@ withoutSpaces :: proc(str: string, start, end: int) -> (first, last: int) {
 shapeText :: proc(ctx: ^Context, entry: ^TextEntry) {
 	layout := &entry.layout
 	str := entry.laidOut
+	layoutForget(ctx, layout)
 	layout.shaped = true
+	layout.placed = entry.wrapW > 0 || entry.bothWays
 	layout.lineSkip = f32(ttf.GetFontLineSkip(entry.leadFont))
 	layout.rowHeight = layout.lineSkip
 	layout.width = 0
@@ -455,10 +489,13 @@ shapeRun :: proc(
 ) -> (
 	width: i32,
 ) {
-	if run.start >= run.end || entry.laidOut[run.start] == 0 {
+	if run.start >= run.end {
 		return 0
 	}
-	str := entry.laidOut[run.start:run.end]
+	str := beforeNUL(entry.laidOut[run.start:run.end])
+	if str == "" {
+		return 0
+	}
 	style := lineStyle(entry, run)
 	text := newText(nil, entry, style, str)
 	if text == nil {
@@ -478,9 +515,32 @@ shapeRun :: proc(
 		layout.rowHeight = max(layout.rowHeight, f32(height))
 	}
 	if places != nil {
+		first := len(places)
 		appendPlaces(places, entry, style, text, run.start, i32(len(str)), at)
+		if entry.bothWays && first < len(places) {
+			width = fitRun(places[first:], at, width)
+		}
 	}
 	return
+}
+
+// Has the places of a run begin at its own place and end where the next run begins, and returns the
+// width between: that of all its characters, from pen to pen, but never less than what SDL3_ttf
+// draws. Its own width of a text from right to left ends with the ink of the first letter, without
+// the room that this has at its right.
+@(private = "file")
+fitRun :: proc(places: []TextPlace, at, drawn: i32) -> (width: i32) {
+	room := max(at - places[0].from, 0)
+	from := at
+	for &place, index in places {
+		if index > 0 {
+			from = max(from, place.from + room) // A mark may be before its letter.
+		}
+		place.from, place.to = from, max(from, place.to + room)
+	}
+	last := &places[len(places) - 1]
+	last.to = max(last.to, at + drawn + room)
+	return last.to - at
 }
 
 // How far down SDL3_ttf puts a line because a mark on it is higher than the font's letters.
@@ -493,7 +553,8 @@ lineAbove :: proc(text: ^ttf.Text) -> f32 {
 }
 
 // SDL3_ttf says where the ink of each cluster is. A line's width counts from pen to pen. All of it
-// is in whole pixels, so a line may be drawn one pixel wider or narrower than it is taken for here.
+// is in whole pixels, so a line may be drawn one pixel wider or narrower than it is taken for here,
+// and two where a sign at its end has another shape before the next word, as Inter's "W<".
 @(private = "file")
 appendPlaces :: proc(
 	places: ^[dynamic]TextPlace,
@@ -535,7 +596,9 @@ appendPlaces :: proc(
 		minX, maxX, advance: i32
 		if ttf.GetGlyphMetrics(style.font, u32(char), &minX, &maxX, nil, nil, &advance) &&
 		   maxX > minX {
-			place.from -= style.direction == .RTL ? advance - maxX : minX
+			// A bracket from right to left is drawn as the other one of its pair.
+			atRight := style.direction == .RTL && !bidi.isMirrored(char)
+			place.from -= atRight ? advance - maxX : minX
 		}
 	}
 	for &place, index in added {
@@ -572,8 +635,10 @@ layoutLines :: proc(ctx: ^Context, entry: ^TextEntry) {
 		paragraph := places[:count]
 		places = places[count:]
 		from := start
+		room := entry.wrapW
+		tries := 0
 		for {
-			fitting := lineFits(paragraph, str[:end], entry.wrapW)
+			fitting := lineFits(paragraph, str[:end], room)
 			to := fitting < len(paragraph) ? int(paragraph[fitting].offset) : end
 			shown := trimLineEnd(str[from:to])
 			line := TextPiece {
@@ -582,10 +647,22 @@ layoutLines :: proc(ctx: ^Context, entry: ^TextEntry) {
 				line  = i32(lines),
 			}
 			if entry.bothWays {
-				appendPieces(&pieces, line, &runs, paragraph[:fitting])
+				first, runsBefore := len(pieces), runs
+				width, asPlaced := appendPieces(entry, &pieces, line, &runs, paragraph[:fitting])
+				excess := width - entry.wrapW
+				if entry.wrapW > 0 && excess > 0 && fitting > 1 && tries < CUT_TRIES_MAX {
+					// The letters at which a word is cut are wider than they were in it.
+					tries += 1
+					room = max(min(room, asPlaced) - excess, 1)
+					resize(&pieces, first)
+					runs = runsBefore
+					continue
+				}
 			} else {
 				append(&pieces, line)
 			}
+			room = entry.wrapW
+			tries = 0
 			lines += 1
 			paragraph = paragraph[fitting:]
 			from = to
@@ -621,13 +698,17 @@ layoutLines :: proc(ctx: ^Context, entry: ^TextEntry) {
 }
 
 // The pieces of a line, from those runs that are on it and the places on it: beside each other in
-// the order in which they are seen. Runs that end on the line are taken off.
+// the order in which they are seen. Runs that end on the line are taken off. Returns how wide the
+// line is, and how wide it would be if no word were cut.
 @(private = "file")
 appendPieces :: proc(
+	entry: ^TextEntry,
 	pieces: ^[dynamic]TextPiece,
 	line: TextPiece,
 	runs: ^[]TextRun,
 	places: []TextPlace,
+) -> (
+	width, asPlaced: i32,
 ) {
 	first := len(pieces)
 	// The spaces at the end of the line before
@@ -647,6 +728,10 @@ appendPieces :: proc(
 		}
 		if begin < at {
 			piece.width = places[at - 1].to - places[begin].from
+			asPlaced += piece.width
+			if cutsWord(entry, run, piece) {
+				piece.width = cutWidth(entry, piece)
+			}
 		}
 		append(pieces, piece)
 		if run.end > line.end {
@@ -661,7 +746,7 @@ appendPieces :: proc(
 			empty.level, empty.base = runs[0].base, runs[0].base
 		}
 		append(pieces, empty)
-		return
+		return 0, 0
 	}
 	levels := make([]u8, len(added), context.temp_allocator)
 	order := make([]int, len(added), context.temp_allocator)
@@ -669,11 +754,30 @@ appendPieces :: proc(
 		levels[index] = piece.level
 	}
 	bidi.visualOrder(levels, order)
-	x: i32
 	for index in order {
-		added[index].x = x
-		x += added[index].width
+		added[index].x = width
+		width += added[index].width
 	}
+	return
+}
+
+// Whether a line ends or begins with this piece inside of a word.
+@(private = "file")
+cutsWord :: proc(entry: ^TextEntry, run: TextRun, piece: TextPiece) -> bool {
+	str := entry.laidOut
+	return(
+		(piece.start > run.start && !isLineSpace(str[piece.start - 1])) ||
+		(piece.end < run.end && !isLineSpace(str[piece.end])) \
+	)
+}
+
+// The width of a piece by itself. An Arabic letter has another shape where its word is cut, which
+// may be much wider, and others lose what kerning took off. The places of the letters stay those in
+// the whole word, so a caret inside of such a piece may be off by as much.
+@(private = "file")
+cutWidth :: proc(entry: ^TextEntry, piece: TextPiece) -> i32 {
+	places := make([dynamic]TextPlace, context.temp_allocator)
+	return shapeRun(entry, {piece.start, piece.end, piece.way}, 0, &places)
 }
 
 // Puts the paragraphs from right to left at the right edge: that of the field that the text fills
@@ -689,6 +793,9 @@ alignLines :: proc(entry: ^TextEntry) {
 	}
 	pieces := entry.layout.pieces
 	edge := entry.fillsWidth && entry.wrapW > 0 ? entry.wrapW : rightOf(pieces)
+	if entry.wrapW > 0 {
+		edge = min(edge, entry.wrapW) // A letter may be wider than the lines are to be.
+	}
 	end: int
 	for first := 0; first < len(pieces); first = end {
 		_, end = textLinePieces(pieces, first)
@@ -736,6 +843,12 @@ paragraphEnd :: proc(str: string, start: int) -> (end, next: int) {
 	}
 	end = start + at
 	return end, end + (strings.has_prefix(str[end:], "\r\n") ? 2 : 1)
+}
+
+// What SDL3_ttf draws of a text: it stops at a NUL.
+@(private = "file")
+beforeNUL :: proc(str: string) -> string {
+	return strings.truncate_to_byte(str, 0)
 }
 
 @(private = "file")

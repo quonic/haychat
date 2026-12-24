@@ -441,17 +441,20 @@ textInputMoveVertically :: proc(
 	st: ^TextEditState,
 	up, extend: bool,
 ) {
-	caret := caretRect(ctx, text, st.caret, st.atLineEnd)
-	column := st.column.? or_else caret.x
+	column := st.column.? or_else caretRect(ctx, text, st.caret, st.atLineEnd).x
+	index := textPieceAt(ctx, text.entry, st.caret, st.atLineEnd)
+	layout := text.entry.layout
+	line := layout.pieces[index].line
 	offset: int
 	atLineEnd: bool
 	switch {
-	case up && caret.y < caret.h / 2: // There may be some room above the first line.
-	case !up && caret.y + caret.h >= textHeight(ctx, text):
+	case up && line == 0:
+	case !up && line == layout.pieces[len(layout.pieces) - 1].line:
 		offset = len(text.str)
 	case:
-		y := up ? caret.y - caret.h / 2 : caret.y + caret.h * 1.5
-		offset, atLineEnd = textOffsetAtPoint(ctx, text, {column, y})
+		line += up ? -1 : 1
+		middle := layout.top + (f32(line) + 0.5) * layout.lineSkip
+		offset, atLineEnd = textOffsetAtPoint(ctx, text, {column, middle})
 	}
 	TextEdit_setCaret(st, offset, extend, atLineEnd, column)
 }

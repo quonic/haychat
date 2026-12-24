@@ -9,10 +9,13 @@ import "core:unicode/utf8"
 import "../../common"
 import "../bidi"
 import SDL "vendor:sdl3"
+import ttf "vendor:sdl3/ttf"
 
 // Texts with letters from right to left (#333), with a font whose characters are all of one width:
 // a line is a row of cells, and the test says for itself which character is in which.
 
+@(private = "file")
+INTER :: #load("../assets/fonts/InterVariable.ttf")
 @(private = "file")
 CELL :: 10
 // Of a cell's width the ink is all but this at each side.
@@ -421,6 +424,54 @@ testArrowsGoThroughBothWays :: proc(t: ^testing.T) {
 	testing.expect_value(t, test.ctx.edit.caret, len(FIRST) + 1)
 	inputFrame(&test, &buf, SDL.K_UP)
 	testing.expect_value(t, test.ctx.edit.caret, 0)
+
+	// Where the next paragraph goes the other way, a held key turns back, as in Qt's fields.
+	clear(&buf)
+	append(&buf, "אב\nab")
+	for offset in ([?]int{2, 4, 5, 4, 5}) {
+		inputFrame(&test, &buf, SDL.K_LEFT)
+		testing.expect_value(t, test.ctx.edit.caret, offset)
+	}
+}
+
+// Marks higher than the font's letters take room above the first line, which is none of its own:
+// neither for the mouse nor for the keys that go from line to line.
+@(test)
+testHighMarksPushTheLinesDown :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test, enable = false, letters = INTER)
+	defer FontsTest_destroy(&test)
+	ctx := &test.ctx
+
+	HIGH :: "אe\u0301\u0302\u0303\u0304\u0306"
+	text := textGet(ctx, 0, .Regular, HIGH + "\nאb", 0, .Message)
+	top, lineSkip := text.entry.layout.top, text.entry.layout.lineSkip
+	testing.expectf(t, top > 2, "expected marks above the line, got %v", top)
+	for y, line in ([?]f32{top + lineSkip - 1, top + lineSkip + 1}) {
+		offset := textOffsetAtPoint(ctx, text, {1000, y})
+		testing.expectf(t, (offset > len(HIGH)) == (line == 1), "at %v: byte %d", y, offset)
+	}
+
+	buf := make([dynamic]u8, context.temp_allocator)
+	append(&buf, HIGH + "\nאb")
+	inputFrame(&test, &buf, SDL.K_HOME, SDL.KMOD_CTRL)
+	for offset in ([?]int{len(HIGH) + 1, len(buf), len(buf)}) {
+		inputFrame(&test, &buf, SDL.K_DOWN)
+		testing.expect_value(t, test.ctx.edit.caret, offset)
+	}
+	inputFrame(&test, &buf, SDL.K_HOME)
+	for _ in 0 ..< 2 {
+		inputFrame(&test, &buf, SDL.K_UP)
+		testing.expect_value(t, test.ctx.edit.caret, 0)
+	}
+
+	// Nor has the last line another one below it because marks hang out of it.
+	deep := make([dynamic]u8, context.temp_allocator)
+	append(&deep, "אg\u0323\u0323\u0323b")
+	inputFrame(&test, &deep, SDL.K_HOME)
+	inputFrame(&test, &deep, SDL.K_DOWN)
+	testing.expect_value(t, test.ctx.edit.caret, len(deep))
 }
 
 @(private = "file")
@@ -473,6 +524,8 @@ testFieldsShowWhatIsComposed :: proc(t: ^testing.T) {
 	for x in right - 6 * CELL ..< right {
 		lit := pixels[underline * 200 + x].r > 128
 		cell := (right - 1 - x) / CELL
+		above := pixels[(underline - 1) * 200 + x].r > 128 // Only the caret is as high.
+		testing.expectf(t, !above || x == right - 2 * CELL, "a thick line at %d", x)
 		// The caret stands behind what is composed.
 		if x % CELL == right % CELL && !lit {
 			continue
@@ -594,6 +647,35 @@ testPointsOfTheLastLetterAreDrawn :: proc(t: ^testing.T) {
 	}
 }
 
+// Only fonts of what goes from right to left count for that, and a piece in another font stands on
+// the line of the others: the test's boxes and Inter's "H" have their feet there.
+@(test)
+testAFontFromRightToLeftIsOnTheLine :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test, letters = INTER)
+	defer FontsTest_destroy(&test)
+	ctx := &test.ctx
+
+	str := "H \u4e00 ש"
+	FontsTest_settle(&test, str)
+	text := FontsTest_frameWrapped(&test, str, 0)
+	entry := text.entry
+	testing.expect(t, entry.rightFont != ctx.fonts[.Regular], "expected the letter's own font")
+	testing.expect(t, card(entry.systemFonts) == 2 && entry.rightRise != 0, "expected two fonts")
+	pieces := textPieces(ctx, entry)
+	last := pieces[len(pieces) - 1]
+	ends := [?][2]int{{0, int(caretRect(ctx, text, 1).x)}, {int(last.x), int(last.x + last.width)}}
+	feet: [len(ends)]int
+	for end, index in ends {
+		width := end[1] - end[0]
+		for pixel, at in FontsTest_pixels(&test, end[0], 0, width, 60) {
+			feet[index] = pixel.r > 128 ? at / width : feet[index]
+		}
+	}
+	testing.expect(t, feet[0] > 0 && feet == feet[0], fmt.tprintf("feet at %v", feet))
+}
+
 // What stands behind a message is behind its last line's right end, wherever its text ends.
 @(test)
 testMarkersAreBehindTheLastLine :: proc(t: ^testing.T) {
@@ -654,6 +736,47 @@ testLongNamesAreCutAtTheirEnd :: proc(t: ^testing.T) {
 			fitted,
 		)
 	}
+
+	// The parts of a line take more room beside each other than SDL3_ttf counts for all of it.
+	inter: FontsTest
+	FontsTest_init(&inter, enable = false, letters = INTER)
+	defer FontsTest_destroy(&inter)
+	str := strings.repeat("jא", 60, context.temp_allocator)
+	for room in ([?]f32{100, 500, 700}) {
+		fitted := textFitted(&inter.ctx, .Regular, str, room)
+		width := textSize(textGet(&inter.ctx, 0, .Regular, fitted)).x
+		testing.expectf(t, width <= room + 1 && width > room - 20, "%v wide in %v", width, room)
+	}
+}
+
+// HarfBuzz shapes a text by its first letter's script, so each script is a run of its own, with
+// the signs behind it. SDL3_ttf stops at a NUL, and spaces before that are at a run's end as well.
+@(test)
+testScriptsFromRightToLeftAreRunsOfTheirOwn :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	BothWays_init(&test)
+	defer FontsTest_destroy(&test)
+
+	Case :: struct {
+		str:  string,
+		runs: []string,
+	}
+	cases := [?]Case {
+		{"אב عس", {"אב", " ", "عس"}},
+		{"אב.عא", {"אב.", "ع", "א"}},
+		{"(עב) א\u0301ב", {"(עב) א\u0301ב"}},
+		{" ع\u064e א", {" ", "ع\u064e", " ", "א"}},
+		{"אב \x00ג", {"אב", " ", "\x00ג"}},
+	}
+	for entry in cases {
+		text := textGet(&test.ctx, 0, .Regular, entry.str, 0, .Message)
+		runs := make([dynamic]string, context.temp_allocator)
+		for run in text.entry.layout.runs {
+			append(&runs, entry.str[run.start:run.end])
+		}
+		testing.expectf(t, slice.equal(runs[:], entry.runs), "%q: got %q", entry.str, runs)
+	}
 }
 
 // A sentence puts a name into an isolate (common.nameInText) whenever the text would go both ways
@@ -675,4 +798,137 @@ testNamesThatGoBothWaysAreIsolated :: proc(t: ^testing.T) {
 		free_all(context.temp_allocator)
 	}
 	testing.expectf(t, count > 1000, "expected the letters of many scripts, got %d", count)
+}
+
+// What the pieces of a line take, what is drawn of them, the size that the text says and the width
+// at which it wraps, all held against each other. Letters of a real font are as wide as they like,
+// some reach out of their place ("j"), and the room at the right of a letter from right to left is
+// not in SDL3_ttf's width.
+@(test)
+testLinesAreAsWideAsTheySay :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	// The first one has no letter from right to left and draws a box for each, the other one has
+	// room at both sides of every letter.
+	hebrew := [?]rune{'א', 'ב', 'ג', 'ד', 'ה', 'ש', '\u0301'}
+	for letters in ([?][]u8{INTER, nil}) {
+		test: FontsTest
+		FontsTest_init(&test, enable = false, letters = letters, more = hebrew[:])
+		defer FontsTest_destroy(&test)
+		for str in ([?]string{"word אבגד ", "x אב: אב. ", "x אב (ab) ", "א, a ", "א.a", "jא"}) {
+			long := strings.repeat(str, 40, context.temp_allocator)
+			for width in ([?]f32{0, 590, 100, 33}) {
+				expectWholeWidth(t, &test, long, width)
+			}
+		}
+		for str in ([?]string{"\u0301אב", "א\u0301", "a\u0301א", "\x00אב", "אב \x00ב a", "אa\x00"}) {
+			expectWholeWidth(t, &test, str, 0)
+			expectWholeWidth(t, &test, str, 20)
+		}
+		parts := [?]string {
+			"a", "j", "W", "fi", "word", "א", "ב", "אב", "שדהג", "1", "23", ".", ",", ":", "(", ")",
+			"!", " ", " ", " ", " ", "  ", "\n", "e\u0301", "א\u0301", "\u200f",
+			"ش", "عر", "\x00",
+		}
+		for _ in 0 ..< 1500 {
+			str := strings.builder_make(context.temp_allocator)
+			count := rand.int_range(1, 40)
+			for _ in 0 ..< count {
+				strings.write_string(&str, rand.choice(parts[:]))
+			}
+			width := rand.int_max(4) == 0 ? 0 : rand.int_range(5, 300)
+			expectWholeWidth(t, &test, strings.to_string(str), f32(width))
+		}
+	}
+}
+
+@(private = "file")
+expectWholeWidth :: proc(
+	t: ^testing.T,
+	test: ^FontsTest,
+	str: string,
+	wrapW: f32,
+	loc := #caller_location,
+) {
+	ctx := &test.ctx
+	defer clearTextCaches(ctx)
+	text := textGet(ctx, 0, .Regular, str, wrapW, .Message)
+	if !text.entry.bothWays {
+		return
+	}
+	name := fmt.tprintf("%q at %v", str[:min(len(str), 60)], wrapW)
+	size := i32(textSize(text).x)
+	pieces := textPieces(ctx, text.entry)
+	widest: i32
+	end: int
+	for first := 0; first < len(pieces); first = end {
+		_, end = textLinePieces(pieces, first)
+		line := slice.clone(pieces[first:end], context.temp_allocator)
+		slice.sort_by(line, proc(a, b: TextPiece) -> bool {
+			return a.x < b.x || a.x == b.x && a.width < b.width
+		})
+		x := line[0].x
+		clusters: int
+		for piece in line {
+			testing.expectf(t, piece.x == x, "%s: at %d, not %d", name, piece.x, x, loc = loc)
+			x += piece.width
+			clusters += len(piecePlaces(text.entry, piece))
+			drawn := lineText(ctx, text.entry, piece)
+			if drawn == nil {
+				continue
+			}
+			ink: i32
+			_ = ttf.GetTextSize(drawn, &ink, nil)
+			// A part of a run is measured with the rest of it, in fractions of a pixel.
+			testing.expectf(
+				t,
+				ink <= piece.width + 1,
+				"%s: %d drawn on %d, bytes %d to %d",
+				name,
+				ink,
+				piece.width,
+				piece.start,
+				piece.end,
+				loc = loc,
+			)
+		}
+		// A letter that is wider than all lines are to be is alone on its line, at the left.
+		outside := x > size && (clusters > 1 || line[0].x > 0 || wrapW == 0)
+		testing.expectf(
+			t,
+			line[0].x >= 0 && !outside,
+			"%s: a line from %d to %d of %d",
+			name,
+			line[0].x,
+			x,
+			size,
+			loc = loc,
+		)
+		widest = max(widest, x - line[0].x)
+	}
+	if wrapW == 0 {
+		// With the spaces at the end of a label, which are not drawn.
+		spaces: i32
+		if letters := strings.trim_right(str, " "); !strings.contains(str, "\n") {
+			for place in text.entry.layout.places {
+				spaces += int(place.offset) >= len(letters) ? place.to - place.from : 0
+			}
+		}
+		widest += spaces
+		isSize := widest == size || widest == 0 && size == 1 // Nothing on several lines
+		testing.expectf(t, isSize, "%s: %d wide, says %d", name, widest, size, loc = loc)
+	}
+	// Nor is a caret outside.
+	for offset in 0 ..= len(str) {
+		caret := caretRect(ctx, text, offset)
+		testing.expectf(
+			t,
+			caret.x >= 0 && caret.x <= f32(size),
+			"%s: the caret of byte %d is at %v of %d",
+			name,
+			offset,
+			caret.x,
+			size,
+			loc = loc,
+		)
+	}
 }
