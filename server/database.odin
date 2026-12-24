@@ -289,12 +289,61 @@ databaseErrorResponse :: proc(message: string) -> common.DatabaseQueryResponse {
 	return common.DatabaseQueryResponse{success = false, message = message}
 }
 
+// A step that failed and left no result to ask. With the connection lost, the worker answers in
+// its place (databaseWorkerAnswer). While it stands, PostgreSQL refused a statement, and libpq's
+// text of it goes on with the detail: only its first line is kept.
 databaseConnectionError :: proc(conn: pg.Conn) -> common.DatabaseQueryResponse {
-	return databaseErrorResponse(cloneCStringOrEmpty(pg.error_message(conn)))
+	whole := string(pg.error_message(conn))
+	if pg.status(conn) != .Ok {
+		return databaseErrorResponse(strings.clone(whole))
+	}
+	first, _, _ := strings.partition(whole, "\n")
+	return databaseStatementFailed(first)
 }
 
+// The SQLSTATE of RAISE EXCEPTION. Only the schema's own functions use it, for a sentence that
+// is meant for whoever asked (haychat_next_role_position: no place below the lowest role).
+DATABASE_RAISED_SQLSTATE :: "P0001"
+
 databaseResultError :: proc(result: ^pg.Result) -> common.DatabaseQueryResponse {
-	return databaseErrorResponse(cloneCStringOrEmpty(pg.result_error_message(result^)))
+	if string(pg.result_error_field(result^, .SQL_State)) == DATABASE_RAISED_SQLSTATE {
+		sentence := pg.result_error_field(result^, .Message_Primary)
+		return databaseErrorResponse(cloneCStringOrEmpty(sentence))
+	}
+	text := databaseResultErrorText(result^)
+	defer delete(text)
+	return databaseStatementFailed(text)
+}
+
+// What clients are told of a statement that failed. PostgreSQL's own words help nobody who is
+// not the operator, and say things about the server.
+DATABASE_STATEMENT_FAILED_MESSAGE ::
+	"The server could not do this because of an error in its database; its log says which"
+
+// Logs why (borrowed) and answers without it.
+@(private = "file")
+databaseStatementFailed :: proc(why: string) -> common.DatabaseQueryResponse {
+	line := databaseErrorLine(why)
+	defer delete(line)
+	fmt.eprintfln("[Database] A statement failed: %s", line)
+	return databaseErrorResponse(strings.clone(DATABASE_STATEMENT_FAILED_MESSAGE))
+}
+
+// What PostgreSQL said to a statement it refused: its one line, the SQLSTATE and the constraint.
+// Never its detail, which for a refused row is the row: a message's text, a report's key, the
+// reason somebody gave with a sign-up. This text goes to the log. The caller frees it.
+databaseResultErrorText :: proc(result: pg.Result) -> string {
+	primary := pg.result_error_field(result, .Message_Primary)
+	if primary == nil {
+		// libpq's own words, for a statement PostgreSQL did not answer: they know of no row.
+		return cloneCStringOrEmpty(pg.result_error_message(result))
+	}
+	state := pg.result_error_field(result, .SQL_State)
+	constraint := pg.result_error_field(result, .Constraint_Name)
+	if constraint == nil {
+		return fmt.aprintf("%s (SQLSTATE %s)", primary, state)
+	}
+	return fmt.aprintf("%s (SQLSTATE %s, constraint %s)", primary, state, constraint)
 }
 
 databaseSuccess :: proc(result: common.DatabaseQueryResult) -> common.DatabaseQueryResponse {

@@ -297,7 +297,8 @@ viewMessageReports :: proc(
 	}
 	switch {
 	case !view.loaded:
-		text := view.pending ? "Asking the server…" : "Click Refresh to see the reports."
+		asking := view.pending || view.waiting
+		text := asking ? "Asking the server…" : "Click Refresh to see the reports."
 		serverSettingsWrapped(ctx, column, text, ctx.theme.fgMuted)
 	case len(view.rows) == 0:
 		text := view.showClosed ? "No closed reports." : "No open reports."
