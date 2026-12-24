@@ -1,10 +1,12 @@
 package ui
 
+import "core:hash"
 import "core:math/rand"
 import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:unicode/utf8"
+import "../../common"
 import SDL "vendor:sdl3"
 import ttf "vendor:sdl3/ttf"
 
@@ -13,6 +15,8 @@ import ttf "vendor:sdl3/ttf"
 
 @(private = "file")
 TWEMOJI :: #load("../assets/fonts/Twemoji-Mozilla.ttf")
+@(private = "file")
+INTER :: #load("../assets/fonts/InterVariable.ttf")
 @(private = "file")
 EMOJI_WIDTH :: 20
 @(private = "file")
@@ -165,6 +169,14 @@ testEmojiSequencesWrapAndFit :: proc(t: ^testing.T) {
 			expectLikePlain(t, &test, str, alone, words, f32(width * LETTER_WIDTH + 5))
 		}
 
+		// A line narrower than an emoji tears it apart, below an empty one. It is still whole.
+		for width in 4 ..= 14 {
+			_ = FontsTest_frameWrapped(&test, str, f32(width))
+			line := int(lineHeight(ctx))
+			torn := FontsTest_pixels(&test, 0, line, EMOJI_WIDTH, len(alone) / EMOJI_WIDTH)
+			testing.expectf(t, slice.equal(torn, alone), "expected all of %q in %d", str, width)
+		}
+
 		whole := strings.concatenate(five, context.temp_allocator)
 		text := textGet(ctx, 0, .Regular, whole, 3 * EMOJI_WIDTH + 5, .Message)
 		testing.expect_value(t, textHeight(ctx, text), 2 * lineHeight(ctx))
@@ -253,6 +265,172 @@ testUnknownEmojiSequences :: proc(t: ^testing.T) {
 	)
 }
 
+// The part of a frame with only str in it that one emoji and what is on it can reach.
+@(private = "file")
+drawnWhole :: proc(test: ^FontsTest, str: string) -> [][4]u8 {
+	_ = FontsTest_frameWrapped(test, strings.concatenate({"  ", str}, context.temp_allocator), 0)
+	return FontsTest_pixels(test, 0, 0, 250, 50)
+}
+
+// Names may differ in nothing but a mark on an emoji (common.nameProblem allows it): both the mark
+// and the picture show.
+@(test)
+testMarksOnEmojiAreDrawn :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test, enable = false, emoji = TWEMOJI, letters = INTER)
+	defer FontsTest_destroy(&test)
+
+	bases := [?]string {
+		"☺\ufe0f", "❤\ufe0f", "👍", "👍🏽", "🇩🇪", "👩\u200d💻", "1\ufe0f\u20e3", "👩\u200d🦀", "🧿",
+	}
+	SLASH :: "\u0338" // The one that goes over the picture
+	marks := [?]string{"\u0301", "\u0308", SLASH, "\u20dd", "\u0301\u0308"}
+	for base in bases {
+		plain := drawnWhole(&test, base)
+		marked: [len(marks)][][4]u8
+		for mark, index in marks {
+			str := strings.concatenate({base, mark}, context.temp_allocator)
+			testing.expect_value(t, common.nameProblem(str), "")
+			marked[index] = drawnWhole(&test, str)
+			for other, otherIndex in marked[:index] {
+				testing.expectf(
+					t,
+					!slice.equal(marked[index], other),
+					"expected %q to differ from the same with %q",
+					str,
+					marks[otherIndex],
+				)
+			}
+			if index > 2 {
+				continue // It needs a higher line.
+			}
+			lit, kept, more: int
+			for pixel, place in plain {
+				lit += int(pixel != {0, 0, 0, 255})
+				kept += int(pixel != {0, 0, 0, 255} && marked[index][place] == pixel)
+				more += int(pixel == {0, 0, 0, 255} && marked[index][place] != pixel)
+			}
+			testing.expectf(
+				t,
+				mark == SLASH ? lit - kept > 15 : more > 0 && kept * 10 > lit * 9,
+				"expected the picture of %q below a mark in %q, got %d of %d pixels and %d more",
+				base,
+				str,
+				kept,
+				lit,
+				more,
+			)
+		}
+	}
+	// The text's font has this one, but not in color.
+	testing.expect_value(t, textLaidOut(&test.ctx, .Regular, "❤\u0301"), "❤\u0301")
+}
+
+// What is left of an emoji without what is known not to show: two that have the same left may look
+// the same.
+@(private = "file")
+emojiShown :: proc(cluster: string) -> string {
+	builder := strings.builder_make(context.temp_allocator)
+	for char in cluster {
+		switch char {
+		case '\u034f', 0xe0020 ..= 0xe007f: // Nothing shows them. A region without a flag is a 🏴.
+		case '\ufe0e', '\ufe0f': // Of nearly every emoji there is only the picture.
+		case '\u200d': // Emoji that make no picture together stand side by side, joined or not.
+		case '\u20e3': // The emoji font has it without a picture: a space but on a digit, once.
+		case:
+			strings.write_rune(&builder, char)
+		}
+	}
+	return strings.to_string(builder)
+}
+
+// Whatever people make of an emoji, it looks like another only where that is known.
+@(test)
+testEmojiLookDifferent :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test, enable = false, emoji = TWEMOJI, letters = INTER)
+	defer FontsTest_destroy(&test)
+
+	bases := [?]string{"👩", "🦀", "☺", "❤", "👍", "🇩", "🇪", "🏴", "1\ufe0f\u20e3", "#\u20e3"}
+	more := [?]string {
+		"👩", "💻", "🇩", "🇪", "🏽", "🏻", "\u200d", "\u200d", "\ufe0f", "\ufe0e", "\u20e3", "\u0301",
+		"\u0301", "\u0308", "\u20dd", "\u034f", "\U000e0067",
+	}
+	seen: map[u64]string
+	defer {
+		for _, str in seen {
+			delete(str)
+		}
+		delete(seen)
+	}
+	for _ in 0 ..< 3000 {
+		builder := strings.builder_make(context.temp_allocator)
+		strings.write_string(&builder, rand.choice(bases[:]))
+		for _ in 0 ..< rand.int_max(6) {
+			strings.write_string(&builder, rand.choice(more[:]))
+		}
+		str := strings.to_string(builder)
+		str = str[:graphemeEnd(str, 0)]
+		drawn := hash.fnv64a(slice.to_bytes(drawnWhole(&test, str)))
+		if other, found := seen[drawn]; found {
+			testing.expectf(
+				t,
+				emojiShown(str) == emojiShown(other),
+				"expected %q to look different from %q",
+				str,
+				other,
+			)
+		} else {
+			seen[drawn] = strings.clone(str)
+		}
+		free_all(context.temp_allocator)
+	}
+	testing.expectf(t, len(seen) > 200, "expected many different emoji, got %d", len(seen))
+}
+
+// Without stand-ins, texts are laid out and drawn as they are: where the text's font has them, or
+// that of the script that leads the text, or SDL3_ttf draws emoji itself, which looks the same from
+// here (standInWidth).
+@(test)
+testNoStandInsThatWouldShow :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	STR :: "👍🏽 🇩🇪 ☺\ufe0f"
+	for stand in ([?]rune{'\U0001f9ff', '\u23eb'}) {
+		test: FontsTest
+		FontsTest_init(&test, emoji = TWEMOJI, more = {stand})
+		defer FontsTest_destroy(&test)
+		testing.expect_value(t, test.ctx.standInWidths[.Regular], 0)
+		text := FontsTest_frameWrapped(&test, STR, 0)
+		testing.expect_value(t, string(cstring(text.ptr.text)), STR)
+	}
+
+	test: FontsTest
+	FontsTest_init(&test, emoji = TWEMOJI)
+	defer FontsTest_destroy(&test)
+	testing.expect_value(t, test.ctx.standInWidths[.Regular], EMOJI_WIDTH)
+	// Thai's font has none of the stand-ins, Telugu's has one.
+	for script in ([?]string{"ก", "త"}) {
+		str := strings.concatenate({STR, script}, context.temp_allocator)
+		before := textGet(&test.ctx, 7, .Regular, str)
+		testing.expect(t, string(cstring(before.ptr.text)) != str, "expected stand-ins without the font")
+		FontsTest_settle(&test, str)
+		text := textGet(&test.ctx, 7, .Regular, str)
+		testing.expect(
+			t,
+			ttf.GetTextFont(text.ptr) != test.ctx.fonts[.Regular],
+			"expected the script's font first",
+		)
+		laidOut := string(cstring(text.ptr.text))
+		thai := script == "ก"
+		testing.expect(t, (laidOut != str) == thai, "expected stand-ins with Thai only")
+		// The same object goes back to the embedded font.
+		text = textGet(&test.ctx, 7, .Regular, STR)
+		testing.expect(t, string(cstring(text.ptr.text)) != STR, "expected stand-ins again")
+	}
+}
+
 // Whatever people write, what is laid out is as long as the text, and only sequences are touched.
 @(test)
 testTextLaidOutKeepsItsLength :: proc(t: ^testing.T) {
@@ -268,7 +446,7 @@ testTextLaidOutKeepsItsLength :: proc(t: ^testing.T) {
 		"👍 🦀",
 		"©️ ™️", // The text's font has them, and in the emoji font they are nearly black.
 		"☺\ufe0e", // This is to be text.
-		"👍\u0301",
+		"©\u0301",
 		"नमस्ते",
 		"\u200d\ufe0f\u20e3",
 	}

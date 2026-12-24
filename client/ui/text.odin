@@ -21,6 +21,7 @@ TextEntry :: struct {
 	mayHaveEmoji:  bool,
 	lastUsedFrame: u64,
 	// system_fonts.odin:
+	standInWidth:    i32, // With the font it has first
 	systemFonts:     SystemFontSet, // The ones it is drawn with
 	missesFonts:     bool, // Characters that a font may still be found for
 	fontsGeneration: u32, // SystemFonts.generation when the two were found out
@@ -38,6 +39,7 @@ Text :: struct {
 	str:          string,
 	font:         FontID,
 	mayHaveEmoji: bool,
+	standInWidth: i32, // 0: laid out as it is, without stand-ins (textLaidOut)
 }
 
 // What a text drawn with key 0 is (textGet), which says what is taken out of it first.
@@ -89,9 +91,7 @@ textGet :: proc(
 	}
 	entry, found := &ctx.texts[key]
 	if !found {
-		hasEmoji := mayHaveEmoji(ctx, font, str)
-		laidOut := hasEmoji ? textLaidOut(ctx, font, str) : str
-		text := ttf.CreateText(ctx.engine, ctx.fonts[font], ttfString(laidOut), uint(len(str)))
+		text := ttf.CreateText(ctx.engine, ctx.fonts[font], ttfString(str), uint(len(str)))
 		if text == nil {
 			return Text{font = font}
 		}
@@ -102,21 +102,17 @@ textGet :: proc(
 			str           = strings.clone(str),
 			font          = font,
 			wrapW         = wrap,
-			mayHaveEmoji  = hasEmoji,
+			mayHaveEmoji  = mayHaveEmoji(ctx, font, str),
 			lastUsedFrame = ctx.frame,
 		}
 		entry = &ctx.texts[key]
-		systemFontsScan(ctx, entry)
-		systemFontsUse(ctx, entry.systemFonts)
-		return Text{entry.text, entry.str, font, entry.mayHaveEmoji}
+		return textWithFonts(ctx, entry, true)
 	}
 	entry.lastUsedFrame = ctx.frame
 	changed := entry.font != font || entry.str != str
 	entry.font = font // systemFontsScan sets the text's.
 	if entry.str != str {
 		entry.mayHaveEmoji = mayHaveEmoji(ctx, font, str)
-		laidOut := entry.mayHaveEmoji ? textLaidOut(ctx, font, str) : str
-		_ = ttf.SetTextString(entry.text, ttfString(laidOut), uint(len(str)))
 		_ = ttf.SetTextDirection(entry.text, textDirection(str))
 		delete(entry.str)
 		entry.str = strings.clone(str)
@@ -125,11 +121,22 @@ textGet :: proc(
 		_ = ttf.SetTextWrapWidth(entry.text, wrap)
 		entry.wrapW = wrap
 	}
+	return textWithFonts(ctx, entry, changed)
+}
+
+// Gives a text its fonts and what is laid out for it with them, where either may be another now.
+@(private = "file")
+textWithFonts :: proc(ctx: ^Context, entry: ^TextEntry, changed: bool) -> Text {
 	if changed || systemFontsStale(ctx, entry) {
 		systemFontsScan(ctx, entry)
+		laidOut := entry.str
+		if entry.mayHaveEmoji && entry.standInWidth > 0 {
+			laidOut = textLaidOut(ctx, entry.font, entry.str)
+		}
+		_ = ttf.SetTextString(entry.text, ttfString(laidOut), uint(len(laidOut)))
 	}
 	systemFontsUse(ctx, entry.systemFonts)
-	return Text{entry.text, entry.str, font, entry.mayHaveEmoji}
+	return Text{entry.text, entry.str, entry.font, entry.mayHaveEmoji, entry.standInWidth}
 }
 
 // SDL3_ttf 3.2 guesses from a line's first two glyphs whether it goes to the left, and is wrong
@@ -223,23 +230,24 @@ drawText :: proc(ctx: ^Context, text: Text, pos: Vec2, color: Color) {
 		return
 	}
 	pos := wholePixel(pos)
+	if text.mayHaveEmoji {
+		drawColorGlyphs(ctx, text, pos) // Before the marks on them
+	}
 	_ = ttf.SetTextColor(text.ptr, color.r, color.g, color.b, color.a)
 	_ = ttf.DrawRendererText(text.ptr, pos.x, pos.y)
-	if text.mayHaveEmoji {
-		drawColorGlyphs(ctx, text, pos)
-	}
 }
 
 // SDL3_ttf 3.2's renderer text engine lays out color glyphs (emoji) but emits no draw
-// operation for them, so they render as blank space. Emoji with no glyph operation are
-// rendered here through the surface renderer, which does support color glyphs. If a later
-// SDL3_ttf draws them itself, every cluster has an operation and this does nothing.
+// operation for them, so they render as blank space. Emoji with no glyph operation, and those
+// with a stand-in, whose operations are those of the marks on it, are rendered here through the
+// surface renderer, which does support color glyphs. If a later SDL3_ttf draws them itself, there
+// are no stand-ins (standInWidth), every cluster has an operation and this does nothing.
 @(private = "file")
 drawColorGlyphs :: proc(ctx: ^Context, text: Text, pos: Vec2) {
-	data := text.ptr.internal
-	if data == nil || data.num_clusters == 0 {
+	if !ttf.UpdateText(text.ptr) || text.ptr.internal.num_clusters == 0 {
 		return
 	}
+	data := text.ptr.internal
 	str := text.str
 	laidOut := string(text.ptr.text[:len(str)])
 	drawn := drawnClusters(data, len(str))
@@ -247,11 +255,7 @@ drawColorGlyphs :: proc(ctx: ^Context, text: Text, pos: Vec2) {
 	for cluster in data.clusters[:data.num_clusters] {
 		offset := int(cluster.offset)
 		length := int(cluster.length)
-		if length == 0 || cluster.rect.w <= 0 || offset + length > len(str) || drawn[offset] {
-			continue
-		}
-		r, _ := utf8.decode_rune_in_string(laidOut[offset:])
-		if !isEmoji(ctx, text.font, r) {
+		if length == 0 || cluster.rect.w <= 0 || offset + length > len(str) {
 			continue
 		}
 		dest := Rect {
@@ -259,6 +263,18 @@ drawColorGlyphs :: proc(ctx: ^Context, text: Text, pos: Vec2) {
 			pos.y + f32(cluster.rect.y),
 			f32(cluster.rect.w),
 			f32(cluster.rect.h),
+		}
+		standIn := text.standInWidth > 0 ? standInSize(laidOut[offset:]) : 0
+		if standIn > 0 {
+			// Without the marks on it. Where a line is narrower than an emoji, it may have been
+			// torn apart: the picture is that of the whole.
+			length = standIn
+			dest.w = f32(text.standInWidth)
+		} else {
+			r, _ := utf8.decode_rune_in_string(laidOut[offset:])
+			if drawn[offset] || !isEmoji(ctx, text.font, r) {
+				continue
+			}
 		}
 		if intersect(dest, clip).h <= 0 {
 			continue
@@ -316,13 +332,10 @@ emojiTexture :: proc(ctx: ^Context, font: FontID, cluster: string) -> ^EmojiText
 		lastUsedFrame = ctx.frame,
 	}
 	// By the emoji font itself, not as a fallback: it has to see a sequence as a whole.
-	picture, ok := emojiPicture(ctx, font, cluster)
-	if !ok || picture == "" {
-		picture = cluster
-	}
+	picture := emojiPicture(ctx, font, cluster)
 	surface := ttf.RenderText_Blended(
 		ctx.emojiFonts[font],
-		raw_data(picture),
+		ttfString(picture),
 		uint(len(picture)),
 		SDL.Color{255, 255, 255, 255},
 	)

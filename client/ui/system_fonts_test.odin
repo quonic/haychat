@@ -54,8 +54,15 @@ FontsTest :: struct {
 	asked:     int, // How often a character was looked for
 }
 
+// letters is an embedded font instead of the tests' own, more what that has besides its own.
 @(private)
-FontsTest_init :: proc(test: ^FontsTest, enable := true, emoji: []u8 = nil) {
+FontsTest_init :: proc(
+	test: ^FontsTest,
+	enable := true,
+	emoji: []u8 = nil,
+	letters: []u8 = nil,
+	more: ..rune,
+) {
 	assert(ttf.Init(), "expected SDL_ttf")
 	test.surface = SDL.CreateSurface(2000, 200, .RGBA32)
 	test.renderer = SDL.CreateSoftwareRenderer(test.surface)
@@ -65,7 +72,12 @@ FontsTest_init :: proc(test: ^FontsTest, enable := true, emoji: []u8 = nil) {
 		append(&characters, char)
 	}
 	append(&characters, '©', '…')
-	test.embedded = testfont.build(characters[:], TEST_EMBEDDED_ADVANCE)
+	append(&characters, ..more)
+	if letters != nil {
+		test.embedded = slice.clone(letters)
+	} else {
+		test.embedded = testfont.build(characters[:], TEST_EMBEDDED_ADVANCE)
+	}
 	if emoji != nil {
 		test.emoji = slice.clone(emoji)
 	} else {
@@ -98,7 +110,7 @@ FontsTest_destroy :: proc(test: ^FontsTest) {
 }
 
 // A font for each Chinese character, one for Devanagari and an "a", one for Thai, one for Bengali
-// and Tamil together, and none for Georgian.
+// and Tamil together, one for Telugu and the emoji of emoji_sequences.odin, and none for Georgian.
 @(private = "file")
 fontsTestFind :: proc(
 	data: rawptr,
@@ -120,6 +132,8 @@ fontsTestFind :: proc(
 		characters = {'ก', 'า'}
 	case 'ক', 'க':
 		characters = {'ক', 'க'}
+	case 'త':
+		characters = {'త', '\U0001f9ff'}
 	case 'ა' ..= 'ჰ':
 		return {}, false
 	}

@@ -3,6 +3,7 @@ package ui
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
+import SDL "vendor:sdl3"
 import ttf "vendor:sdl3/ttf"
 
 // Emoji that are several characters (#341): flags, skin colors, keycaps, and emoji joined into one,
@@ -14,9 +15,11 @@ import ttf "vendor:sdl3/ttf"
 // only the emoji font has, and then characters without a width up to the length in bytes of what
 // it stands for. So every offset into the text is one into what is laid out too, and the caret, the
 // selection and the wrapping are right by themselves. drawColorGlyphs draws the pictures, from the
-// text itself.
+// text itself. Marks that the emoji font lacks, such as an accent, stay as they are behind the
+// stand-in and are drawn over the picture by the font that has them: two names that differ in one
+// must not look the same.
 
-// In four bytes and in three. No font of a script that leads a text (systemFontLead) has them.
+// In four bytes and in three. Not used where another font has them (standInWidth).
 @(private = "file")
 STAND_IN: string : "\U0001f9ff"
 @(private = "file")
@@ -30,19 +33,65 @@ FILLER_SHORT: string : "\u034f"
 @(private = "file")
 JOINER :: '\u200d'
 @(private = "file")
+TEXT_STYLE :: '\ufe0e'
+@(private = "file")
 EMOJI_STYLE :: '\ufe0f'
 @(private = "file")
 KEYCAP :: '\u20e3'
 
-// What SDL3_ttf lays out for str, in as many bytes: str itself, or in the temp allocator.
+// How wide a stand-in is in a text that has font first, 0 where there can be none: only the emoji
+// font may have it, and SDL3_ttf must leave its picture to drawColorGlyphs. 3.2 does. One that
+// draws emoji itself would draw the stand-ins.
+@(private)
+standInWidth :: proc(ctx: ^Context, font: ^ttf.Font, emoji: ^ttf.Font) -> i32 {
+	BOTH: string : STAND_IN + STAND_IN_SHORT
+	for char in BOTH {
+		if emoji == nil || !ttf.FontHasGlyph(emoji, u32(char)) {
+			return 0
+		}
+	}
+	text := ttf.CreateText(ctx.engine, font, raw_data(BOTH), len(BOTH))
+	if text == nil {
+		return 0
+	}
+	defer ttf.DestroyText(text)
+	width: i32
+	if !ttf.UpdateText(text) ||
+	   text.internal.num_ops > 0 ||
+	   !ttf.GetStringSize(emoji, raw_data(STAND_IN), len(STAND_IN), &width, nil) {
+		return 0
+	}
+	return width
+}
+
+// The bytes at the start of a laid out text that are a stand-in, 0 if there is none.
+@(private)
+standInSize :: proc(laidOut: string) -> int {
+	size: int
+	switch {
+	case strings.has_prefix(laidOut, STAND_IN):
+		size = len(STAND_IN)
+	case strings.has_prefix(laidOut, STAND_IN_SHORT):
+		size = len(STAND_IN_SHORT)
+	case:
+		return 0
+	}
+	for {
+		switch {
+		case strings.has_prefix(laidOut[size:], FILLER):
+			size += len(FILLER)
+		case strings.has_prefix(laidOut[size:], FILLER_SHORT):
+			size += len(FILLER_SHORT)
+		case:
+			return size
+		}
+	}
+}
+
+// What SDL3_ttf lays out for str where stand-ins have a width, in as many bytes: str itself, or in
+// the temp allocator.
 @(private)
 textLaidOut :: proc(ctx: ^Context, font: FontID, str: string) -> string {
-	emoji := ctx.emojiFonts[font]
-	stand, _ := utf8.decode_rune_in_string(STAND_IN)
-	short, _ := utf8.decode_rune_in_string(STAND_IN_SHORT)
-	if !isEmoji(ctx, font, stand) || !isEmoji(ctx, font, short) {
-		return str
-	}
 	result: strings.Builder
 	copied := 0
 	end: int
@@ -69,27 +118,60 @@ textLaidOut :: proc(ctx: ^Context, font: FontID, str: string) -> string {
 // Whether a grapheme is to be drawn from the emoji font as a whole or in several pictures.
 @(private)
 isEmojiSequence :: proc(ctx: ^Context, font: FontID, cluster: string) -> bool {
-	first, size := utf8.decode_rune_in_string(cluster)
-	switch first {
-	case '0' ..= '9', '#', '*':
-		last, _ := utf8.decode_last_rune_in_string(cluster)
-		return last == KEYCAP && isOnePicture(ctx, font, cluster)
-	case '©', '®', '™', '▪':
-		return false // Nearly black in the emoji font. The text's font has them.
-	}
-	if !isEmoji(ctx, font, first) || staysWithLast(first) {
+	run := cluster[:emojiRun(ctx, font, cluster)]
+	if len(run) == 0 {
 		return false
 	}
-	joined := false
+	first, size := utf8.decode_rune_in_string(cluster)
+	if first < 0x80 {
+		last, _ := utf8.decode_last_rune_in_string(run)
+		return last == KEYCAP && isOnePicture(ctx, font, run)
+	}
+	marked := false
 	for char in cluster[size:] {
 		switch char {
-		case JOINER, EMOJI_STYLE, KEYCAP, 0x1f1e6 ..= 0x1f1ff, 0x1f3fb ..= 0x1f3ff:
-			joined = true
+		case JOINER, EMOJI_STYLE, 0x1f1e6 ..= 0x1f1ff, 0x1f3fb ..= 0x1f3ff:
+			return true
 		case 0xe0020 ..= 0xe007f: // The letters of a region's flag
-			joined = true
+			return true
+		case TEXT_STYLE:
+		case:
+			marked = true
 		}
 	}
-	return joined
+	return marked && isDrawnInColor(ctx, font, first)
+}
+
+// The bytes at the start of str that are the emoji font's to draw, in one picture or several.
+@(private = "file")
+emojiRun :: proc(ctx: ^Context, font: FontID, str: string) -> int {
+	first, size := utf8.decode_rune_in_string(str)
+	switch first {
+	case '0' ..= '9', '#', '*':
+	case '©', '®', '™', '▪':
+		return 0 // Nearly black in the emoji font. The text's font has them.
+	case:
+		if !isEmoji(ctx, font, first) || staysWithLast(first) {
+			return 0
+		}
+	}
+	for char, offset in str[size:] {
+		switch char {
+		case JOINER, TEXT_STYLE, EMOJI_STYLE, 0xe0020 ..= 0xe007f:
+			continue
+		case KEYCAP:
+			if first < 0x80 {
+				return size + offset + utf8.rune_size(KEYCAP)
+			}
+		case '©', '®', '™', '▪':
+		case:
+			if isEmoji(ctx, font, char) {
+				continue
+			}
+		}
+		return size + offset
+	}
+	return len(str)
 }
 
 // Characters that are part of the picture before them.
@@ -102,52 +184,71 @@ staysWithLast :: proc(char: rune) -> bool {
 	return unicode.is_nonspacing_mark(char) || unicode.is_enclosing_mark(char)
 }
 
-// What the emoji font is given to draw str, in the temp allocator: without the marks that it lacks,
-// for which it would draw a box. Not ok where it lacks more.
+// Whether of a text's fonts only the emoji font has char.
+@(private = "file")
+isDrawnInColor :: proc(ctx: ^Context, font: FontID, char: rune) -> bool {
+	type: ttf.ImageType
+	SDL.DestroySurface(ttf.GetGlyphImage(ctx.fonts[font], u32(char), &type))
+	return type == .COLOR
+}
+
+// What the emoji font is given to draw str, in the temp allocator: without what it lacks, for which
+// it would draw a box.
 @(private)
-emojiPicture :: proc(ctx: ^Context, font: FontID, str: string) -> (picture: string, ok: bool) {
+emojiPicture :: proc(ctx: ^Context, font: FontID, str: string) -> string {
 	builder := strings.builder_make(0, len(str) + len(FILLER), context.temp_allocator)
 	last: rune
 	for char in str {
-		switch {
-		case char == KEYCAP && last > 0 && last < 0x80:
+		if char == KEYCAP && last > 0 && last < 0x80 {
 			strings.write_string(&builder, FILLER + "\u20e3") // Without the style it is none.
-		case char < 0x80 || isEmoji(ctx, font, char):
+		} else if char < 0x80 || isEmoji(ctx, font, char) {
 			strings.write_rune(&builder, char)
-		case !staysWithLast(char):
-			return "", false
 		}
 		last = char
 	}
-	return strings.to_string(builder), true
+	return strings.to_string(builder)
 }
 
 @(private = "file")
-isOnePicture :: proc(ctx: ^Context, font: FontID, str: string) -> bool {
-	one, width: i32
-	emoji := ctx.emojiFonts[font]
-	picture, ok := emojiPicture(ctx, font, str)
-	_ = ttf.GetStringSize(emoji, raw_data(STAND_IN), len(STAND_IN), &one, nil)
+isOnePicture :: proc(ctx: ^Context, font: FontID, run: string) -> bool {
+	width: i32
+	picture := emojiPicture(ctx, font, run)
 	return(
-		ok &&
-		len(str) >= len(STAND_IN_SHORT) && // Not a joined "©", which has only two bytes.
-		picture != "" && // SDL3_ttf would look for a null byte.
-		ttf.GetStringSize(emoji, raw_data(picture), len(picture), &width, nil) &&
+		ttf.GetStringSize(ctx.emojiFonts[font], raw_data(picture), len(picture), &width, nil) &&
 		width > 0 &&
-		width <= one \
+		width <= ctx.standInWidths[font] \
 	)
+}
+
+@(private = "file")
+writeStandIns :: proc(ctx: ^Context, font: FontID, to: ^strings.Builder, cluster: string) {
+	for rest := cluster; len(rest) > 0; {
+		size := emojiRun(ctx, font, rest)
+		if size > 0 {
+			writeEmojiRun(ctx, font, to, rest[:size])
+		} else {
+			char: rune
+			char, size = utf8.decode_rune_in_string(rest)
+			if char == JOINER {
+				writeFillers(to, size) // It would make one cluster of what is around it.
+			} else {
+				strings.write_string(to, rest[:size]) // Another font may have it.
+			}
+		}
+		rest = rest[size:]
+	}
 }
 
 // A sequence that the emoji font does not have is taken apart: at its joiners, so that a skin color
 // stays with its hand, and where that is not enough, into characters. Each part is a cluster to
 // SDL3_ttf and to drawColorGlyphs.
 @(private = "file")
-writeStandIns :: proc(ctx: ^Context, font: FontID, to: ^strings.Builder, cluster: string) {
-	if isOnePicture(ctx, font, cluster) {
-		writeStandIn(to, len(cluster))
+writeEmojiRun :: proc(ctx: ^Context, font: FontID, to: ^strings.Builder, run: string) {
+	if isOnePicture(ctx, font, run) {
+		writeStandIn(to, len(run))
 		return
 	}
-	for part := cluster; len(part) > 0; {
+	for part := run; len(part) > 0; {
 		end := len(part)
 		joined := false
 		for char, offset in part {
@@ -160,16 +261,16 @@ writeStandIns :: proc(ctx: ^Context, font: FontID, to: ^strings.Builder, cluster
 		if isOnePicture(ctx, font, part[:end]) {
 			writeStandIn(to, end)
 		} else {
-			writeCharacters(ctx, font, to, part[:end])
+			writeCharacters(to, part[:end])
 		}
 		part = part[end:]
 	}
 }
 
 @(private = "file")
-writeCharacters :: proc(ctx: ^Context, font: FontID, to: ^strings.Builder, part: string) {
+writeCharacters :: proc(to: ^strings.Builder, part: string) {
 	for rest := part; len(rest) > 0; {
-		first, size := utf8.decode_rune_in_string(rest)
+		_, size := utf8.decode_rune_in_string(rest)
 		end := len(rest)
 		for char, offset in rest[size:] {
 			if !staysWithLast(char) {
@@ -177,13 +278,7 @@ writeCharacters :: proc(ctx: ^Context, font: FontID, to: ^strings.Builder, part:
 				break
 			}
 		}
-		if isEmoji(ctx, font, first) && end >= len(STAND_IN_SHORT) {
-			writeStandIn(to, end)
-		} else {
-			// Another font may have it.
-			strings.write_string(to, rest[:size])
-			writeFillers(to, end - size)
-		}
+		writeStandIn(to, end)
 		rest = rest[end:]
 	}
 }
