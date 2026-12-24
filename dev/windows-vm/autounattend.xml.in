@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Unattended installation of the Windows test VM (dev/windows-vm.sh, docs/windows-vm.md). The
-  script fills in the @...@ placeholders and puts the result on a small ISO with setup.ps1.
+  script fills in the @...@ placeholders, keeps of the lines between "only" and "end" those for the
+  Windows that it installs, and puts the result on a small ISO with setup.ps1.
 
-  BIOS and MBR on purpose: the inbox "Microsoft Basic Display Adapter" can change its resolution
-  only through the VGA BIOS; under UEFI it keeps the one mode the firmware set. Only inbox
-  drivers are needed (SATA disk, e1000e network, HD Audio).
+  BIOS and MBR on purpose where Windows allows it: the inbox "Microsoft Basic Display Adapter" can
+  change its resolution only through the VGA BIOS; under UEFI, which Windows 11 needs, it keeps the
+  one mode the firmware set. Only inbox drivers are needed (SATA disk, e1000e network, HD Audio).
+
+  No product key: the image is chosen by its name, and Windows 10 and 11 stay as they are without
+  an activation.
 -->
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
   <settings pass="windowsPE">
@@ -26,12 +30,25 @@
         <Disk wcm:action="add">
           <DiskID>0</DiskID>
           <WillWipeDisk>true</WillWipeDisk>
+          <!-- only: bios -->
           <CreatePartitions>
             <CreatePartition wcm:action="add"><Order>1</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>
           </CreatePartitions>
           <ModifyPartitions>
             <ModifyPartition wcm:action="add"><Order>1</Order><PartitionID>1</PartitionID><Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter><Active>true</Active></ModifyPartition>
           </ModifyPartitions>
+          <!-- end -->
+          <!-- only: uefi -->
+          <CreatePartitions>
+            <CreatePartition wcm:action="add"><Order>1</Order><Type>EFI</Type><Size>300</Size></CreatePartition>
+            <CreatePartition wcm:action="add"><Order>2</Order><Type>MSR</Type><Size>16</Size></CreatePartition>
+            <CreatePartition wcm:action="add"><Order>3</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>
+          </CreatePartitions>
+          <ModifyPartitions>
+            <ModifyPartition wcm:action="add"><Order>1</Order><PartitionID>1</PartitionID><Format>FAT32</Format><Label>System</Label></ModifyPartition>
+            <ModifyPartition wcm:action="add"><Order>2</Order><PartitionID>3</PartitionID><Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter></ModifyPartition>
+          </ModifyPartitions>
+          <!-- end -->
         </Disk>
       </DiskConfiguration>
       <ImageInstall>
@@ -44,7 +61,7 @@
           </InstallFrom>
           <InstallTo>
             <DiskID>0</DiskID>
-            <PartitionID>1</PartitionID>
+            <PartitionID>@WINDOWS_PARTITION@</PartitionID>
           </InstallTo>
         </OSImage>
       </ImageInstall>
@@ -52,6 +69,13 @@
         <AcceptEula>true</AcceptEula>
         <FullName>haychat test</FullName>
         <Organization>haychat test</Organization>
+        <!-- only: client -->
+        <!-- "I don't have a product key": without this line Setup stops and asks. -->
+        <ProductKey>
+          <Key></Key>
+          <WillShowUI>Never</WillShowUI>
+        </ProductKey>
+        <!-- end -->
       </UserData>
       <Diagnostics>
         <OptIn>false</OptIn>
@@ -63,17 +87,59 @@
       <ComputerName>@COMPUTER_NAME@</ComputerName>
       <TimeZone>UTC</TimeZone>
     </component>
+    <!-- only: server -->
     <component name="Microsoft-Windows-ServerManager-SvrMgrNc" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <DoNotOpenServerManagerAtLogon>true</DoNotOpenServerManagerAtLogon>
     </component>
+    <!-- end -->
+    <!-- only: client -->
+    <!-- Before the network is up: the system stays the one on the ISO until dev/windows-vm.sh
+         update. Device encryption would tie the disk to the TPM, which no snapshot goes back
+         with. -->
+    <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <RunSynchronous>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Path>reg.exe add HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU /v NoAutoUpdate /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <Path>reg.exe add HKLM\SYSTEM\CurrentControlSet\Control\BitLocker /v PreventDeviceEncryption /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+      </RunSynchronous>
+    </component>
+    <!-- end -->
   </settings>
   <settings pass="oobeSystem">
+    <!-- only: client -->
+    <!-- Windows 10 and 11 ask for the region and the keyboard once more. -->
+    <component name="Microsoft-Windows-International-Core" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <InputLocale>en-US</InputLocale>
+      <SystemLocale>en-US</SystemLocale>
+      <UILanguage>en-US</UILanguage>
+      <UserLocale>en-US</UserLocale>
+    </component>
+    <!-- end -->
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <UserAccounts>
         <AdministratorPassword>
           <Value>@ADMIN_PASSWORD@</Value>
           <PlainText>true</PlainText>
         </AdministratorPassword>
+        <!-- only: client -->
+        <!-- Windows 10 and 11 ask for a first user when the answer file names none. -->
+        <LocalAccounts>
+          <LocalAccount wcm:action="add">
+            <Name>tester</Name>
+            <Group>Users</Group>
+            <Description>haychat test desktop</Description>
+            <Password>
+              <Value>@TESTER_PASSWORD@</Value>
+              <PlainText>true</PlainText>
+            </Password>
+          </LocalAccount>
+        </LocalAccounts>
+        <!-- end -->
       </UserAccounts>
       <!-- Only for the first logon, which runs setup.ps1; that then makes the standard user
            "tester" the one who is signed in automatically. -->

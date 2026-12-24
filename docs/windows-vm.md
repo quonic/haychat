@@ -1,9 +1,10 @@
-# The Windows Test VM
+# The Windows Test VMs
 
-For maintainers. `dev/windows-vm.sh` makes and drives a Windows Server 2025 virtual machine with
-libvirt, to run the Windows client on a real Windows desktop from a Linux host. It is manual and
-never part of CI, which only cross-builds and type-checks Windows. `dev/windows-vm.sh help` lists
-the commands.
+For maintainers. `dev/windows-vm.sh` makes and drives virtual machines with Windows Server 2025,
+Windows 10 and Windows 11 with libvirt, to run the Windows client on a real Windows desktop from a
+Linux host. It is manual and never part of CI, which only cross-builds and type-checks Windows.
+`dev/windows-vm.sh help` lists the commands. This guide says "the VM" for the Server, which is the
+default, and [Windows 10 and 11](#windows-10-and-11) has what is different there.
 
 What the VM can show: loading of the DLLs, the window, screen capture through DXGI, WASAPI devices,
 push-to-talk, the profile's files, links, timings on this CPU. What it cannot:
@@ -59,7 +60,8 @@ secrets, after a question.
   never attached.
 
 `HAYCHAT_VM_NAME`, `HAYCHAT_VM_MEMORY_MB`, `HAYCHAT_VM_VCPUS` and `HAYCHAT_VM_DISK_GB` change the
-defaults (the last three are whole numbers); a second VM needs its own name and its own `HAYCHAT_VM_STATE`.
+defaults (the last three are whole numbers). A VM with another name than `haychat-win` keeps its
+secrets in a directory of that name in `~/.local/share/haychat-vm/`.
 
 ### Sound
 
@@ -74,6 +76,63 @@ Before every start the script reads the QEMU command line that libvirt will use 
 start the VM when it names any other sound driver, or a SPICE or VNC connection. Never add one.
 There is no viewer: look with `screenshot`, act with scripts. **Never run the Windows build under
 Wine instead**: Wine reaches the host's real devices.
+
+### A Display That Somebody Added
+
+`start` and `revert` refuse a VM that has a viewer (VNC or SPICE). The script never makes one, so
+somebody added it by hand, for example with virt-manager, to work in the VM. **Their files may be on
+its disk, and going back to a snapshot deletes everything written since.** So do not go back to
+`clean`, and do not delete the VM. First ask whose it is and what they still need. Then, with the VM
+shut down, keep its state and take the display out:
+
+```sh
+virsh -c qemu:///system snapshot-create-as haychat-win by-hand
+virsh -c qemu:///system edit haychat-win    # delete <graphics …> up to </graphics>
+```
+
+The snapshot `by-hand` holds the disk and the display. `start` works again now, with their files in
+the VM. After `revert` their state is one command away, `dev/windows-vm.sh revert by-hand`, which
+brings the display back too. Delete that snapshot only when its owner says so.
+
+### Windows 10 and 11
+
+HayChat's users have these, and some things differ from the Server: what is installed and running,
+SmartScreen, Smart App Control, Secure Boot, older kernels. Each is a VM of its own with its own
+name, which every later command needs too:
+
+```sh
+export HAYCHAT_VM_NAME=haychat-win11
+dev/windows-vm.sh create --iso ~/iso/Win11_24H2_English_x64.iso --windows 11
+dev/windows-vm.sh update                        # everything from Windows Update
+dev/windows-vm.sh start
+```
+
+`HAYCHAT_VM_NAME=haychat-win10` and `--windows 10` for the other one. Run one VM at a time if the
+host has other work.
+
+- **The ISO** is Microsoft's ordinary one, English (United States), 64-bit, with several editions.
+  The script installs Pro, which it chooses by name.
+- **No key and no activation.** Windows works without, with a note on the desktop and without
+  its personal settings. Nothing here gets around the activation. Whether your use is covered by
+  a licence is for you to know.
+- **Two snapshots.** `clean` is the system as it comes from the ISO. `update` starts from there,
+  installs what Windows Update has (without previews and drivers) with as many restarts as it
+  takes, prints the build and takes the snapshot `updated`: an hour or more. `revert updated` goes
+  back to that one. The VM reaches the internet only during `update`, and because it begins with
+  `clean`, nothing that you test is in it then.
+- **During the installation** the script fetches the OpenSSH server from Windows Update, because it
+  is not on these ISOs. The first-start screens fetch two or three updates of their own then, too
+  (for Windows 10 KB5020683 and KB5026037). The build stays the ISO's.
+- **SmartScreen** stays on, as people have it, but cannot ask Microsoft: for a program that is
+  marked as downloaded it says that it cannot be reached.
+- **Telemetry** is at the lowest setting that Pro has ("required"), and the firewall lets none of
+  it out except during `update`.
+- **Windows 11** starts with UEFI, Secure Boot with Microsoft's keys and an emulated TPM 2.0
+  (`swtpm`, `swtpm-tools` and `edk2-ovmf` on Fedora), as it demands. Its display has the one size
+  1920x1080, for the basic adapter cannot change it under UEFI: use one of the others to test
+  changes of the resolution. Its disk is not encrypted, because a snapshot does not bring the TPM
+  back. Windows 10 has the Server's hardware: BIOS, no TPM.
+- **Disk:** up to 80 GB each, about 30 GB with both snapshots.
 
 ## Running the Client
 
@@ -170,7 +229,8 @@ Both must end with "All tests were successful."
 - A camera.
 - Several monitors, mixed GPUs, rotation, HDR, a game in exclusive full screen: the VM has one
   display on a basic adapter.
-- Windows 10 and 11 themselves, their Privacy & security pages, and drivers of real hardware.
+- Drivers of real hardware, what computer makers and other virus scanners add to Windows 10 and 11,
+  and OneDrive, which needs an account.
 
 The checklists say which steps ran in the VM:
 [voice, links and the profile](voice-manual-test.md#windows-manual-checklist),

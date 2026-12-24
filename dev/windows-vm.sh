@@ -2,12 +2,17 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
-# windows-vm.sh — a Windows Server 2025 virtual machine for trying the Windows client by hand.
-# Manual, never in CI. docs/windows-vm.md is the guide.
+# windows-vm.sh — Windows virtual machines for trying the Windows client by hand: Windows Server
+# 2025, Windows 10, Windows 11. Manual, never in CI. docs/windows-vm.md is the guide.
 #
 # Usage:
-#   dev/windows-vm.sh create --iso WINDOWS_SERVER_2025_EVAL_ISO
-#                                install Windows unattended, then take the snapshot "clean"
+#   dev/windows-vm.sh create --iso ISO [--windows server|10|11]
+#                                install Windows unattended, then take the snapshot "clean".
+#                                "server" (the default) is the evaluation of Windows Server 2025;
+#                                10 and 11 are the Pro edition, not activated, and need a VM name
+#                                of their own (HAYCHAT_VM_NAME)
+#   dev/windows-vm.sh update     go back to "clean", install everything that Windows Update has
+#                                (Windows 10 and 11), then take the snapshot "updated"
 #   dev/windows-vm.sh start      start the VM and wait until its desktop is signed in
 #   dev/windows-vm.sh stop       shut it down
 #   dev/windows-vm.sh status     its state, address, snapshot and disk use
@@ -33,7 +38,8 @@ shopt -s inherit_errexit
 #                                this host's 127.0.0.1:SERVER_PORT as 127.0.0.1:VM_PORT
 #   dev/windows-vm.sh wav FILE   copy what the VM played on "wav" speakers since its sound card
 #                                was last opened (WAV, 48 kHz stereo)
-#   dev/windows-vm.sh revert     go back to the snapshot "clean"
+#   dev/windows-vm.sh revert [SNAPSHOT]
+#                                go back to the snapshot "clean", or to another one
 #   dev/windows-vm.sh destroy    delete the VM, its volumes and its secrets
 #
 # It works only on a domain carrying its own mark (libvirt metadata), and only on volumes whose
@@ -41,22 +47,25 @@ shopt -s inherit_errexit
 # installation, so that libvirt never relabels or changes the original.
 #
 # Environment: HAYCHAT_VM_NAME (default haychat-win; must start with haychat-win),
-# HAYCHAT_VM_MEMORY_MB (10240), HAYCHAT_VM_VCPUS (8), HAYCHAT_VM_DISK_GB (60),
-# HAYCHAT_VM_STATE (default ~/.local/share/haychat-vm: the SSH key and generated passwords).
+# HAYCHAT_VM_MEMORY_MB (10240), HAYCHAT_VM_VCPUS (8), HAYCHAT_VM_DISK_GB (60, for Windows 10 and 11
+# 80), HAYCHAT_VM_STATE (the SSH key and generated passwords; default ~/.local/share/haychat-vm,
+# and for a VM with another name than haychat-win the directory of that name in it).
 
 VM=${HAYCHAT_VM_NAME:-haychat-win}
 MEMORY_MB=${HAYCHAT_VM_MEMORY_MB:-10240}
 VCPUS=${HAYCHAT_VM_VCPUS:-8}
-DISK_GB=${HAYCHAT_VM_DISK_GB:-60}
+DISK_GB=${HAYCHAT_VM_DISK_GB:-}
 POOL=default
-IMAGE_NAME="Windows Server 2025 SERVERSTANDARD" # Standard evaluation, Desktop Experience
 MARK_URI=https://git.spyingwind.com/quonic/haychat/windows-vm
 SNAPSHOT=clean
+UPDATED_SNAPSHOT=updated
 export LIBVIRT_DEFAULT_URI=qemu:///system
 
 script_dir=$(cd -- "$(dirname -- "$0")" >/dev/null 2>&1 && pwd)
 files_dir="$script_dir/windows-vm"
-state=${HAYCHAT_VM_STATE:-${XDG_DATA_HOME:-$HOME/.local/share}/haychat-vm}
+state=${XDG_DATA_HOME:-$HOME/.local/share}/haychat-vm
+[[ "$VM" == haychat-win ]] || state=$state/$VM
+state=${HAYCHAT_VM_STATE:-$state}
 key="$state/id_ed25519"
 # QEMU writes the WAV file itself, as its own user and confined by SELinux.
 wav_dir=/var/tmp/$VM-audio
@@ -123,6 +132,8 @@ ssh_options=(
 	-i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10
 	-o "UserKnownHostsFile=$state/known_hosts" -o StrictHostKeyChecking=accept-new
 	-o LogLevel=ERROR
+	# A VM that restarts would else leave the connection hanging.
+	-o ServerAliveInterval=30 -o ServerAliveCountMax=4
 )
 
 vm_ssh() {
@@ -192,7 +203,8 @@ check_sound_is_contained() {
 			|| die "the QEMU audio backend \"$driver\" could reach the host; not starting $VM"
 	done
 	if grep -qE -- '-(spice|vnc) ' <<<"$line"; then
-		die "$VM has a viewer connection, which can carry sound; not starting it"
+		die "$VM has a viewer connection, which can carry sound; not starting it" \
+			"(docs/windows-vm.md, A Display That Somebody Added)"
 	fi
 }
 
@@ -241,6 +253,22 @@ clean_up_create() {
 
 # ── Commands ──────────────────────────────────────────────────────
 
+# What differs between the systems: the image on the ISO, by its name, the parts of the templates,
+# the partition that Windows is on, and the smallest disk that it takes (Windows 11: 64 GB).
+choose_system() {
+	case "$1" in
+		server)
+			# Standard evaluation, Desktop Experience
+			image_name="Windows Server 2025 SERVERSTANDARD"
+			parts="server bios" windows_partition=1 disk_default=60
+			;;
+		10) image_name="Windows 10 Pro" parts="client bios" windows_partition=1 disk_default=80 ;;
+		11) image_name="Windows 11 Pro" parts="client uefi" windows_partition=3 disk_default=80 ;;
+		*) die "create: --windows is server, 10 or 11, not $1" ;;
+	esac
+	DISK_GB=${DISK_GB:-$disk_default}
+}
+
 new_password() {
 	# Letters and digits only, since it goes into XML and the registry as it is; the fixed ends
 	# satisfy Windows' complexity rule.
@@ -249,9 +277,22 @@ new_password() {
 	(umask 077 && printf 'Hc%s9x' "${random:0:24}" >"$1")
 }
 
+# A template without the lines between "<!-- only: PART -->" and "<!-- end -->" whose PART is not
+# in $parts.
+select_parts() {
+	awk -v parts=" $parts " '
+		/<!-- only: [a-z]+ -->/ {
+			match($0, /only: [a-z]+/)
+			skip = !index(parts, " " substr($0, RSTART + 6, RLENGTH - 6) " ")
+			next
+		}
+		/<!-- end -->/ { skip = 0; next }
+		!skip' "$1"
+}
+
 fill_template() {
 	local text name
-	text=$(<"$1")
+	text=$(select_parts "$1")
 	shift
 	while [[ $# -gt 0 ]]; do
 		name=$1
@@ -264,12 +305,33 @@ fill_template() {
 install_vm_files() {
 	vm_ssh 'New-Item -ItemType Directory -Force C:\haychat-vm | Out-Null' </dev/null
 	vm_copy "$files_dir/desktop.ps1" "$files_dir/link.ps1" "$files_dir/tools.ps1" \
-		"$files_dir/first-desktop.ps1" C:/haychat-vm/
+		"$files_dir/first-desktop.ps1" "$files_dir/update.ps1" C:/haychat-vm/
+}
+
+# Under UEFI the DVD starts only after a key ("Press any key to boot from CD or DVD"), within five
+# seconds that begin nobody knows when. Windows itself needs far longer than this to listen to keys.
+press_key_for_dvd() {
+	local i
+	for ((i = 0; i < 25; i++)); do
+		virsh send-key "$VM" KEY_SPACE >/dev/null || true
+		sleep 1
+	done
 }
 
 cmd_create() {
-	[[ $# -eq 2 && "$1" == --iso ]] || die "usage: dev/windows-vm.sh create --iso ISO"
-	local iso=$2 tool
+	local iso='' system=server tool
+	local image_name parts windows_partition disk_default
+	while [[ $# -ge 2 ]]; do
+		case "$1" in
+			--iso) iso=$2 ;;
+			--windows) system=$2 ;;
+			*) break ;;
+		esac
+		shift 2
+	done
+	[[ $# -eq 0 && -n "$iso" ]] \
+		|| die "usage: dev/windows-vm.sh create --iso ISO [--windows server|10|11]"
+	choose_system "$system"
 	[[ -f "$iso" ]] || die "no such ISO: $iso"
 	for tool in virsh xorriso ssh scp ssh-keygen python3; do
 		command -v "$tool" >/dev/null || die "$tool is not installed"
@@ -290,9 +352,10 @@ cmd_create() {
 		umask 077
 		mkdir "$answer_dir/files"
 		# Filled in by the shell, so the password is in no process's arguments.
-		fill_template "$files_dir/autounattend.xml.in" IMAGE_NAME "$IMAGE_NAME" \
+		fill_template "$files_dir/autounattend.xml.in" IMAGE_NAME "$image_name" \
 			COMPUTER_NAME "$VM" ADMIN_PASSWORD "$(<"$state/admin-password")" \
-			>"$answer_dir/files/autounattend.xml"
+			TESTER_PASSWORD "$(<"$state/tester-password")" \
+			WINDOWS_PARTITION "$windows_partition" >"$answer_dir/files/autounattend.xml"
 		cp "$files_dir/setup.ps1" "$answer_dir/files/haychat-setup.ps1"
 		cp "$key.pub" "$answer_dir/files/haychat-ssh.pub"
 		cp "$state/tester-password" "$answer_dir/files/haychat-tester-password.txt"
@@ -312,9 +375,11 @@ cmd_create() {
 		INSTALL_VOLUME "$INSTALL_VOLUME" ANSWER_VOLUME "$ANSWER_VOLUME" \
 		WAV_FILE "$wav_dir/played.wav" | virsh define /dev/stdin >/dev/null
 	start_domain
+	[[ "$parts" != *uefi* ]] || press_key_for_dvd
 
-	log_step "Installing Windows unattended (about 10 minutes; look with: screenshot FILE.png)"
-	wait_for "the installation" 3600 desktop_is_ready
+	log_step "Installing $image_name unattended (10 minutes or more; look with:" \
+		"screenshot FILE.png)"
+	wait_for "the installation" 7200 desktop_is_ready
 	log_step "Windows is installed; its desktop is signed in"
 
 	local target
@@ -329,9 +394,56 @@ cmd_create() {
 	cmd_desktop --cwd 'C:\haychat-vm' --timeout 60 -- \
 		powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\haychat-vm\first-desktop.ps1'
 	cmd_stop
-	virsh snapshot-create-as "$VM" "$SNAPSHOT" \
-		"clean installation, $(date -u +%Y-%m-%d)" >/dev/null
-	log_step "Snapshot \"$SNAPSHOT\" taken. Start the VM with: dev/windows-vm.sh start"
+	take_snapshot "$SNAPSHOT" "clean installation"
+	log_step "Start the VM with: dev/windows-vm.sh start"
+}
+
+take_snapshot() {
+	virsh snapshot-create-as "$VM" "$1" "$2, $(date -u +%Y-%m-%d)" >/dev/null
+	log_step "Snapshot \"$1\" taken"
+}
+
+has_snapshot() {
+	virsh snapshot-info "$VM" "$1" >/dev/null 2>&1
+}
+
+boot_time() {
+	vm_ssh '(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks' </dev/null
+}
+
+is_ready_after_restart() {
+	desktop_is_ready && [[ "$(boot_time)" =~ ^[0-9]+ && "${BASH_REMATCH[0]}" != "$1" ]]
+}
+
+update_round_is_done() {
+	vm_ssh 'if (Test-Path C:\haychat-vm\update-result.txt) { exit 0 } else { exit 1 }' </dev/null
+}
+
+# Round after round, with a restart after each, until Windows Update has nothing more. "clean"
+# first: while the VM can reach the internet, nothing that is under test is in it.
+cmd_update() {
+	local round=1 result before
+	! has_snapshot "$UPDATED_SNAPSHOT" \
+		|| die "$VM has the snapshot \"$UPDATED_SNAPSHOT\" already"
+	cmd_revert
+	cmd_start
+	vm_script 'C:\haychat-vm\update.ps1 open' </dev/null
+	while true; do
+		log_step "Windows Update, round $round"
+		vm_script 'C:\haychat-vm\update.ps1 start' </dev/null
+		wait_for "Windows Update" 10800 update_round_is_done
+		vm_ssh 'Get-Content C:\haychat-vm\update-log.txt' </dev/null
+		result=$(vm_ssh 'Get-Content C:\haychat-vm\update-result.txt' </dev/null | tr -d '\r')
+		[[ "$result" =~ ^[0-9]+$ ]] || die "Windows Update failed: $result"
+		((result > 0)) || break
+		((round++ < 12)) || die "Windows Update still finds something after 12 rounds"
+		before=$(boot_time | tr -d '\r')
+		vm_ssh 'Restart-Computer -Force' </dev/null || true
+		wait_for "the restart after the updates" 7200 is_ready_after_restart "$before"
+	done
+	vm_script 'C:\haychat-vm\update.ps1 close' </dev/null
+	cmd_stop
+	take_snapshot "$UPDATED_SNAPSHOT" "all updates"
 }
 
 cmd_start() {
@@ -517,12 +629,18 @@ cmd_wav() {
 }
 
 cmd_revert() {
-	virsh snapshot-info "$VM" "$SNAPSHOT" >/dev/null 2>&1 || die "$VM has no snapshot $SNAPSHOT"
+	local snapshot=${1:-$SNAPSHOT}
+	has_snapshot "$snapshot" || die "$VM has no snapshot $snapshot"
+	# The script never makes one, so somebody works in this VM by hand.
+	if grep -q '<graphics' <<<"$(virsh dumpxml --inactive "$VM")"; then
+		die "somebody added a display to $VM and may have files in it, which going back would" \
+			"delete (docs/windows-vm.md, A Display That Somebody Added)"
+	fi
 	if [[ "$(vm_state)" != "shut off" ]]; then
 		virsh destroy "$VM" >/dev/null
 	fi
-	virsh snapshot-revert "$VM" "$SNAPSHOT"
-	log_step "$VM is back at \"$SNAPSHOT\""
+	virsh snapshot-revert "$VM" "$snapshot"
+	log_step "$VM is back at \"$snapshot\""
 }
 
 cmd_destroy() {
@@ -535,7 +653,7 @@ cmd_destroy() {
 	while IFS= read -r snapshot; do
 		[[ -z "$snapshot" ]] || virsh snapshot-delete "$VM" "$snapshot" >/dev/null
 	done < <(virsh snapshot-list "$VM" --name)
-	virsh undefine "$VM" >/dev/null
+	virsh undefine "$VM" --nvram --tpm >/dev/null
 	for volume in "$DISK_VOLUME" "$INSTALL_VOLUME" "$ANSWER_VOLUME"; do
 		delete_volume "$volume"
 	done
@@ -556,15 +674,15 @@ main() {
 	[[ "$VM" =~ ^haychat-win[a-z0-9-]*$ ]] || die "the VM's name must start with haychat-win"
 	local setting
 	for setting in HAYCHAT_VM_MEMORY_MB="$MEMORY_MB" HAYCHAT_VM_VCPUS="$VCPUS" \
-		HAYCHAT_VM_DISK_GB="$DISK_GB"; do
+		HAYCHAT_VM_DISK_GB="${DISK_GB:-0}"; do
 		[[ "${setting#*=}" =~ ^[0-9]+$ ]] || die "not a whole number: $setting"
 	done
 
 	case "$command" in
 		help | -h | --help) usage ;;
 		create) cmd_create "$@" ;;
-		start | stop | status | copy | fetch | desktop | collect | screenshot | link | wav | \
-			revert | destroy)
+		start | stop | status | update | copy | fetch | desktop | collect | screenshot | link | \
+			wav | revert | destroy)
 			require_own_vm
 			"cmd_$command" "$@"
 			;;
