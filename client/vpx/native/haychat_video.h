@@ -166,8 +166,8 @@ HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image
 /* For tests: the encoder's own copy of the frame it put out last, which is what later frames are
  * predicted from. A decoder must show the same, pixel for pixel, or everything after it goes wrong
  * for the viewers. Not for a frame with HCV_FRAME_DISCARDABLE: nothing refers to it, so libvpx
- * leaves its copy unfinished. Valid until the next call on this encoder. The client does not load
- * this one. */
+ * leaves its copy unfinished. HCV_ERROR_ARGUMENT before the first frame. Valid until the next call
+ * on this encoder. The client does not load this one. */
 HCV_EXPORT int32_t hcv_encoder_last_picture(HcvEncoder *encoder, HcvImage *out);
 /* For tests: in how many blocks of 64x64 pixels the last picture went to libvpx with one pixel
  * changed by one level, so that it looks for motion there (showStaleBlocks in haychat_video.c). */

@@ -503,7 +503,8 @@ static int32_t encodeOnce(HcvEncoder *encoder, const vpx_image_t *raw, int64_t p
 		 * flags when it decides whether others will refer to a frame, and without any here
 		 * those of the frame before would still count. After one that updates nothing, it
 		 * leaves the loop filter out of its own copy of the keyframe, and from then on
-		 * predicts from pictures that no decoder has (#384). */
+		 * predicts from pictures that no decoder has (#384). Either of the two flags is enough
+		 * for that; both together say what a keyframe does. */
 		flags = VPX_EFLAG_FORCE_KF | VP8_EFLAG_FORCE_GF | VP8_EFLAG_FORCE_ARF;
 	}
 	if (layers > 1) {
@@ -824,6 +825,11 @@ HCV_EXPORT int32_t hcv_encoder_last_picture(HcvEncoder *encoder, HcvImage *out) 
 	if (vpx_codec_control(&encoder->codec, VP9_GET_REFERENCE, &last) != VPX_CODEC_OK) {
 		setCodecError(encoder, "vpx_codec_control(VP9_GET_REFERENCE)");
 		return HCV_ERROR_CODEC;
+	}
+	if (last.img.planes[0] == NULL || last.img.d_w == 0 || last.img.d_h == 0) {
+		/* libvpx calls that a success. */
+		snprintf(encoder->error, sizeof(encoder->error), "no picture was encoded yet");
+		return HCV_ERROR_ARGUMENT;
 	}
 	memset(out, 0, sizeof(*out));
 	for (int plane = 0; plane < 3; plane++) {
