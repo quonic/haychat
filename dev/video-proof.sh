@@ -323,19 +323,24 @@ even_loss() {
 	expect_ok "$1" video-loss "$2" even
 }
 
-# loss_window SECONDS: watches B's camera of A for SECONDS: its lowest layer in lowest, its stats
-# before and after in window_before and window_after, the frames A sent meanwhile in window_sent.
+# loss_window SECONDS: watches B's camera of A for SECONDS: its lowest layer in lowest, the most
+# seconds in a row without the top layer in low_longest, its stats before and after in
+# window_before and window_after, the frames A sent meanwhile in window_sent. A second in which
+# nothing came at all (-1) says nothing about the layer.
 loss_window() {
-	local seconds=$1 line layer
+	local seconds=$1 line layer low=0
 	window_before=$(remote_stats b "$user_a" camera)
 	window_sent=$(json_number "$(local_stats a camera)" framesSent)
 	window_heard=$(lines a)
 	lowest=2
+	low_longest=0
 	for _ in $(seq 1 "$seconds"); do
 		sleep 1
 		line=$(remote_stats b "$user_a" camera)
 		layer=$(json_number "$line" layer)
-		((layer >= 0 && layer < lowest)) && lowest=$layer
+		((layer < 0)) && continue
+		((layer < lowest)) && lowest=$layer
+		((low = layer < 2 ? low + 1 : 0, low_longest = low > low_longest ? low : low_longest, 1))
 	done
 	window_after=$(remote_stats b "$user_a" camera)
 	window_sent=$(($(json_number "$(local_stats a camera)" framesSent) - window_sent))
@@ -347,7 +352,8 @@ window_delta() {
 }
 
 # expect_repaired STAGE: in the last loss_window B lost fragments, got them again, and decoded
-# at least three of four frames A sent, at the top layer.
+# at least three of four frames A sent, and the server never lowered its layer, which would last
+# for at least 5 s: one second without the top layer is only a busy machine.
 expect_repaired() {
 	local stage=$1 decoded
 	decoded=$(window_delta framesDecoded)
@@ -357,7 +363,7 @@ expect_repaired() {
 	(($(window_delta framesRepaired) > 0)) || fail "[$stage] no frame was repaired"
 	((decoded * 4 >= window_sent * 3)) ||
 		fail "[$stage] B decoded only $decoded of $window_sent frames under loss"
-	(($(json_number "$window_after" layer) == 2)) ||
+	((low_longest < 2)) ||
 		fail "[$stage] B lost its top layer although repair kept up"
 	(($(json_number "$window_after" patternOutOfOrder) == 0)) ||
 		fail "[$stage] repaired frames came out of order"
