@@ -31,7 +31,8 @@ The window opens at once; connecting happens in the background.
 The gear in the selected server's sidebar header (or **Server settings** in the server button's
 right-click menu) opens that server's own settings in the main pane; switching rooms, servers or
 conversations closes them again. They apply to that server only and are kept in this profile's
-`config.json`, so they are not synced between devices.
+`config.json`. Nothing syncs them to your other computers; a
+[settings file](#exporting-and-importing-settings) carries them there.
 
 - **Profile:** a display name for this server only; empty uses the global one. Saving a new one
   renames your account on this server and reconnects only this server. When somebody who may
@@ -50,6 +51,48 @@ conversations closes them again. They apply to that server only and are kept in 
   connection even if anyone may sign up there. It changes nothing once you have an account.
 - **Admin** (admins, and accounts whose roles allow managing rooms, invites, sign-ups, people or
   roles): see [Administration](#administration).
+
+### Exporting and Importing Settings
+
+At the end of Settings → **General**, **Export settings…** writes your preferences to one file
+(`haychat-settings-DATE.json`), and **Import settings…** takes them from one: to set up HayChat
+on another computer, or to go back to how it was.
+
+- **What is in it.** The voice and video settings, your display names, and your servers, each with
+  its address, its key, your labels, and the volumes and mutes you gave people there. It is plain
+  text that you can read. **Anybody who has the file sees which servers you use and whom you muted
+  there**, and it has no passphrase, so do not post it.
+- **What is not in it.** Your account and everything secret: no keys, no contacts you verified, no
+  messages. Your microphone, speakers and camera are left out too: their names belong to this
+  computer, and another one has its own. So is Settings → **Files**: whether photos lose their
+  details stays your choice on each computer, and no file can switch it off.
+- **It is not the key backup.** The [key backup](#backing-up-your-keys) is your account; the
+  settings file is how you like HayChat. For a second computer you want both: restore the key
+  backup first, which also brings your servers, then import the settings file.
+- **Importing.** Choose the file, or drop it on the General page. HayChat lists every change with
+  the value you have now, and changes nothing before you click **Import**; **Cancel** leaves
+  everything as it is. It names the people the file mutes, unmutes or makes louder or quieter (the
+  first twenty, when they are many); on a server that is not connected it can only say their
+  number there ("user 7"). The changes apply
+  at once, also while you are in voice. What the file does not mention stays: people you muted on
+  this computer stay muted.
+- **Servers you do not have** are listed with their address and key, and are added only if you
+  tick **Add these servers and connect to them**. HayChat then trusts the key in the file for that
+  address, or, when the file has none, the first key it sees there. So tick it only for a file you
+  made yourself, and look at the addresses first. What stands in quotation marks at the end of the
+  line is only what the file calls the server.
+- **Names** are taken only if you tick **Take these names**. A new name renames your account. If
+  this computer has an account of its own (no key backup restored), leave the box alone: the
+  server gave your name to the other account and would not let this one in under it.
+- **Servers you have on both sides** are recognised by their key, not by their address, so nobody
+  else is muted because a server moved or was replaced. HayChat never changes the address or the
+  key of a server you already have. When it cannot tell whether two servers are the same, it
+  leaves the server out and says why; "Connect to it once, then import again" means that this
+  computer has not seen the server's key yet.
+- **A file that is damaged**, was edited to a value HayChat does not take, or comes from a newer
+  version is refused as a whole, with the reason, and nothing changes. That includes a name with a
+  space at an end, two spaces in a row, or characters that do not show. An export refuses such a
+  name too and says which one to change.
 
 ## Connection Status and Reconnecting
 
@@ -708,7 +751,8 @@ you have no backup, nobody can give the account back, not even the server's admi
   servers with each server's key, and for every server the people whose keys you pinned, whom
   you verified, which conversations are encrypted, and the state of your encrypted rooms' member
   lists. No messages and no files: those are on the servers, and the restored keys open them. No
-  voice, video or volume settings either.
+  voice, video or volume settings either: those go in a
+  [settings file](#exporting-and-importing-settings).
 - **When to make a new one.** Your keys do not change, so an old backup still gives you your
   account and your old messages back. Make a new one after you joined a server or verified
   someone, so a restore knows them too.

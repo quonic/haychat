@@ -146,6 +146,8 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `verify USER_ID` | Mark as verified, after comparing `safetyNumber` with the other side's: the result has the `user_keys` fields with `keyState` `verified`. In `key_changed` it trusts the key the server now offers and marks it verified, like the GUI dialog. `ok:false` ("refused in key state ...") without a pin, or while the key is missing or invalid. |
 | `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, sealed with the rest of the line. See [Key Backups](#key-backups). |
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
+| `settings-export PATH` | Writes this profile's preferences as a settings file. See [Settings Files](#settings-files). |
+| `settings-import PATH [add-servers] [take-names]` | Takes a settings file's preferences, without asking, and prints what changed. See [Settings Files](#settings-files). |
 | `trust-key USER_ID` | Trust the new key: in `key_changed`, pins the key the server now offers, unverified (`ok:false` in any other state, or before the new bundle arrived). |
 | `read room\|dm ID [MESSAGE_ID]` | Marks room ID, or the direct conversation with user ID, read up to MESSAGE_ID; without it, up to the newest message loaded for that conversation (an `ok:false` result when nothing is loaded: fetch it with `history` or `dm-history` first). `ok` means the request went out (`serverID`, `kind`, `conversationID`, `messageID`). When the marker moved, every session of your account, this one included, gets a `read_marker` event; a read that moves nothing (the marker is already there) gets no answer. Not a member, or no such user, is a `protocol_error` (`Not a room member`, `Unknown user`). |
 | `voice-join ROOM_ID` | Joins the room's voice on the selected server (leaving any other first). `ok` (`serverID`, `roomID`, `status` `joining`) means the request went out; the join completes with `voice_participants` carrying `"recipientJoined":true`, then `voice_status` `joined` once the engine runs. A refusal arrives as `voice_join_rejected`. See [Voice](#voice). |
@@ -810,6 +812,23 @@ SQL finds no message text in `direct_messages` (envelopes only, empty content); 
 deleted and his old messages open again; and dave, whose key bundle SQL removed while he stays
 signed in, cannot get carol's `dm`, while her `dm-plain` reaches him unencrypted and signed and
 SQL finds its text. No client may print its encryption private key or log a message's text.
+
+### Settings Files
+
+`settings-export PATH` and `settings-import PATH [add-servers] [take-names]` (#68,
+`client/headless_settings_file.odin`) do what the buttons in Settings → General do
+([user guide](user-guide.md#exporting-and-importing-settings)). PATH has no spaces.
+
+```json
+{"ok":true,"cmd":"settings-export","path":"alice.json","servers":1}
+{"ok":true,"cmd":"settings-import","path":"alice.json","changes":["Voice bitrate: 32000 bit/s (now 24000 bit/s)"],"names":[],"namesTaken":false,"newServers":["new.example, no key: HayChat trusts the first one it sees"],"serversAdded":false,"skipped":[]}
+{"ok":false,"cmd":"settings-import","error":"This settings file was made by a newer version of HayChat. Update HayChat to import it."}
+```
+
+The lists are the lines the window's confirmation shows. `newServers` and `names` are listed
+always, but servers are added (and connected to) only with `add-servers`, and names taken (which
+reconnects) only with `take-names`. Like the harness's other settings, an import holds for this run:
+the harness does not write `config.json` back.
 
 ### Key Backups
 
@@ -1703,7 +1722,7 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `key NAME` | Presses and releases a key. Names (any case): `Return`, `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `A`, `C`, `V`, `X`, with optional `Shift+`, `Ctrl+`, `Alt+`, `Gui+`/`Cmd+` prefixes, e.g. `Shift+Return`, `Ctrl+A`. |
 | `screenshot FILE.bmp` | Writes the next frame to FILE as a BMP (SDL has no PNG writer). Convert with `magick FILE.bmp FILE.png`. |
 | `attach-file PATH` | Adds PATH to the composer on screen as if it was picked in the paperclip's open dialog (automation cannot drive a native dialog): its chip appears and its upload starts, or it is a failed chip saying why. See [File Attachments](#file-attachments). While Settings → Keys (or the first-run restore) is shown, PATH is the backup file to restore instead, and so is a `drop-file`. |
-| `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. It also answers the next **Export…** in Settings → Keys. |
+| `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. It also answers the next **Export…** in Settings → Keys and **Export settings…** in Settings → General. |
 | `drop-file PATH` | Pushes an `SDL_EVENT_DROP_FILE` for PATH, as when a file is dragged onto the window: it goes to the composer on screen. |
 | `hold-keys on\|off` | Keeps the server's answers to encryption key fetches back while on, and applies them in order when turned off, so a direct conversation with someone new stays at "Setting up encryption…" and its messages stay queued (#136). Test only: it changes what the window does with an answer, never what is sent. |
 | `video-source camera\|screen SPEC` | The source the window's next camera or screen start opens, as the harness's `video-source` (for example `pattern:640x360@15`): the voice bar's **Camera** then sends a test pattern and no real camera is opened, and **Share screen** skips the monitor picker. Settings → Video's preview uses the camera spec too. See [Video](#video-1). |
@@ -2008,6 +2027,16 @@ wait-text "Click or press Esc for the grid" 5000
 key Escape
 ```
 
+### Settings Files in the Window
+
+The end of Settings → General (#68, `client/view_settings_file.odin`) has `settings-export`
+(**Export settings…**, answered by `save-path`) and `settings-import` (**Import settings…**; use
+`attach-file` or `drop-file` instead while General is shown). The page is longer than the window
+when there are several servers: `scroll 700 400 40` moves to its end. The confirmation takes the
+page's place and starts at its top: the boxes `settings-import-names` and
+`settings-import-servers`, drawn only when the file has such lines, `settings-import-confirm`, which
+does nothing while there is nothing to import, and `settings-import-cancel`.
+
 ### Key Backups in the Window
 
 Settings → Files (#287) is `settings-tab 4`; its checkbox is `settings-photo-details`.
@@ -2178,7 +2207,11 @@ Video she saves a streams-per-room limit one lower (bob must print `video_settin
 then the server's own again (bob prints it too); last she looks at her other room for three
 seconds and comes back, and bob's newest camera `video_bitrate` must say `"paused":true` and
 then `"paused":false` (V11).
-Step 17 (#84) is the key backup ([Key Backups in the Window](#key-backups-in-the-window)): in
+Step 17 starts with a settings file (#68,
+[Settings Files in the Window](#settings-files-in-the-window)): alice exports hers, which must hold
+no key, and imports another through its confirmation. The change must be in her `config.json` and
+the file's unknown server must not, since its box stays empty. Then comes the key backup (#84,
+[Key Backups in the Window](#key-backups-in-the-window)): in
 Settings → Keys alice is refused a short passphrase, exports a backup, and restores it over her
 own profile through the confirmation, whose button does nothing before its box is ticked;
 `#general` must come back. Then a second window with an empty profile restores the same file from

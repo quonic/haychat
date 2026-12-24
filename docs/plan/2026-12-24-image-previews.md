@@ -596,7 +596,7 @@ it stays on the device. New `config.json` keys:
 - There is no queue to keep: each poll picks the next picture from what is in view.
 - A picture in a message that someone reported (#267) never loads by itself for those who handle the
   report.
-- **Settings files (#68, PR #301)** carry none of the four. `picture_auto_load` protects the user,
+- **Settings files (#68)** carry none of the four. `picture_auto_load` protects the user,
   like `remove_photo_details`: a file from someone else must not switch it on again. `picture_rooms`
   loosens a protection for one room, `picture_people` tells whom the user has written to, and
   `picture_server_key` means nothing without them.
