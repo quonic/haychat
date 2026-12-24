@@ -1,6 +1,8 @@
 package server
 
 import "../common"
+import "core:crypto/ecdh"
+import "core:crypto/mlkem"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
@@ -9,9 +11,9 @@ import "core:testing"
 import "core:time"
 import ENet "vendor:ENet"
 
-// Per-address sign-up limits (#105, router_registration_limits.odin). The router test harness
-// zeroes ServerConfig, which turns every per-address limit off; each test sets the ones it
-// checks. Two addresses: one goes over the limit, the other is not affected.
+// Per-address sign-up and handshake limits (#105, #258, router_registration_limits.odin). The
+// router test harness zeroes ServerConfig, which turns every per-address limit off; each test
+// sets the ones it checks. Two addresses: one goes over the limit, the other is not affected.
 
 @(private = "file")
 LIMITS_TEST_ADDRESS_A :: [4]u8{192, 0, 2, 10}
@@ -386,4 +388,252 @@ testRegistrationAddressRequestTokenReturnsOnDatabaseFailure :: proc(t: ^testing.
 		refunded.requestTokens >= 1,
 		fmt.tprintf("expected the token back, got %v", refunded.requestTokens),
 	)
+}
+
+// A ClientHello packet with fresh keys; kemKeyIsValid false gives it an ML-KEM key that fails
+// the modulus check. The caller frees it.
+@(private = "file")
+routerLimitsTestHelloBytes :: proc(kemKeyIsValid := true) -> []u8 {
+	_, identityPublic, identityOK := common.generateIdentityKeyPair()
+	assert(identityOK, "expected a client identity key")
+	ephemeralPrivate, ephemeralPublic, ephemeralOK := common.generateKeyExchangeKeyPair()
+	assert(ephemeralOK, "expected a client ephemeral key")
+	defer ecdh.private_key_clear(&ephemeralPrivate)
+	hello := common.ClientHello {
+		version                  = common.protocolVersion,
+		nickname                 = "limits-tester",
+		clientIdentityPublicKey  = identityPublic,
+		clientEphemeralPublicKey = ephemeralPublic,
+	}
+	if kemKeyIsValid {
+		kemPrivate := new(mlkem.Decapsulation_Key)
+		defer free(kemPrivate)
+		defer mlkem.decapsulation_key_clear(kemPrivate)
+		kemOK: bool
+		hello.clientKemPublicKey, kemOK = common.generateTransportKemKeyPair(kemPrivate)
+		assert(kemOK, "expected a client ML-KEM key")
+	} else {
+		for index in 0 ..< len(hello.clientKemPublicKey) {
+			hello.clientKemPublicKey[index] = 0xff
+		}
+	}
+	helloBytes, helloOK := common.buildPacketBytes(.ClientHello, hello)
+	assert(helloOK, "expected ClientHello to encode")
+	return helloBytes
+}
+
+// Connects peerID from octets and hands the router one handshake packet from it.
+@(private = "file")
+routerLimitsTestSendHandshake :: proc(
+	h: ^RouterTestHarness,
+	peerID: u32,
+	octets: [4]u8,
+	packetBytes: []u8,
+) {
+	routerLimitsTestConnect(h, peerID, octets)
+	MainRouterState_handleNetworkDataReceived(
+		&h.pm,
+		&h.state,
+		NetworkDataReceived{peerId = peerID, channel = .Chat, data = packetBytes},
+	)
+}
+
+// Connects peerID from octets, sends a good ClientHello and expects ServerHello and the
+// challenge.
+@(private = "file")
+routerLimitsTestExpectHandshake :: proc(h: ^RouterTestHarness, peerID: u32, octets: [4]u8) {
+	helloBytes := routerLimitsTestHelloBytes()
+	defer delete(helloBytes)
+	routerLimitsTestSendHandshake(h, peerID, octets, helloBytes)
+	for expected in ([]common.MessageType{.ServerHello, .ServerAuthChallenge}) {
+		send := routerPollNetworkSend(h)
+		defer delete(send.data)
+		packet := routerDecodePacketBytes(send.data)
+		defer delete(packet.payload)
+		assert(
+			send.peerId == peerID && packet.messageType == expected,
+			fmt.tprintf("expected %v for peer %d, got %v for %d", expected, peerID,
+				packet.messageType, send.peerId),
+		)
+	}
+}
+
+// Moves address's last refill into the past, as if time had gone by since.
+@(private = "file")
+routerLimitsTestAge :: proc(
+	h: ^RouterTestHarness,
+	address: RegistrationAddress,
+	by: time.Duration,
+) {
+	entry, ok := &h.state.registrationAddresses[address]
+	assert(ok, "expected the address tracked")
+	entry.refilledAt = time.tick_add(entry.refilledAt, -by)
+}
+
+// #258: a burst of hellos from one address is cut off while another address still connects,
+// refusals take nothing, and the same address connects again once a token is back.
+@(test)
+testHandshakeAddressBucket :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	// One a minute, so no token comes back while the test runs.
+	h.pm.config.handshakeIPBurst = 3
+	h.pm.config.handshakeIPPerMinute = 1
+	addressA := registrationAddressFromIPv4(LIMITS_TEST_ADDRESS_A)
+
+	for peerID in u32(1) ..= 3 {
+		routerLimitsTestExpectHandshake(&h, peerID, LIMITS_TEST_ADDRESS_A)
+	}
+	helloBytes := routerLimitsTestHelloBytes()
+	defer delete(helloBytes)
+	for peerID in u32(4) ..= 5 {
+		routerLimitsTestSendHandshake(&h, peerID, LIMITS_TEST_ADDRESS_A, helloBytes)
+		routerLimitsTestExpectAuthFailure(&h, peerID, common.HANDSHAKE_ADDRESS_RATE_MESSAGE)
+		session, _ := MainRouterState_getPeerSession(&h.state, peerID)
+		assert(
+			session.transport.phase == .Failed && session.sessionID == {},
+			fmt.tprintf("expected no handshake for peer %d, got %v", peerID,
+				session.transport.phase),
+		)
+	}
+
+	routerLimitsTestExpectHandshake(&h, 6, LIMITS_TEST_ADDRESS_B)
+
+	// The two refusals took nothing: a minute later exactly one more hello gets in.
+	routerLimitsTestAge(&h, addressA, 61 * time.Second)
+	routerLimitsTestExpectHandshake(&h, 7, LIMITS_TEST_ADDRESS_A)
+	routerLimitsTestSendHandshake(&h, 8, LIMITS_TEST_ADDRESS_A, helloBytes)
+	routerLimitsTestExpectAuthFailure(&h, 8, common.HANDSHAKE_ADDRESS_RATE_MESSAGE)
+	routerTestExpectNoDatabaseQuery(&h, "expected no hello to reach the database")
+}
+
+// #258: the limiter decides before it reads the hello, so nothing in it changes the answer: a
+// payload that does not decode and a key that would fail its modulus check are refused for the
+// address, not for what they carry. With a token each gets its own refusal, and costs it.
+@(test)
+testHandshakeAddressLimitDecidesBeforeReadingTheHello :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	h.pm.config.handshakeIPBurst = 2
+	h.pm.config.handshakeIPPerMinute = 1
+
+	badKey := routerLimitsTestHelloBytes(kemKeyIsValid = false)
+	defer delete(badKey)
+	undecodable := routerEncodePacketBytes(
+		common.Packet{messageType = .ClientHello, payload = {0xff, 0xff, 0xff}},
+	)
+	defer delete(undecodable)
+	hellos := [][]u8{badKey, undecodable}
+	refusals := []string{"Invalid key exchange key", "Invalid ClientHello payload"}
+
+	for hello, index in hellos {
+		peerID := u32(index + 1)
+		routerLimitsTestSendHandshake(&h, peerID, LIMITS_TEST_ADDRESS_A, hello)
+		send := routerPollNetworkSend(&h)
+		defer delete(send.data)
+		packet := routerDecodePacketBytes(send.data)
+		defer delete(packet.payload)
+		payload: common.ProtocolErrorResponse
+		assert(cbor.unmarshal(packet.payload, &payload) == nil, "expected the error payload")
+		defer delete(payload.message)
+		assert(
+			packet.messageType == .ServerProtocolError && payload.message == refusals[index],
+			fmt.tprintf("expected %q with a token, got %q", refusals[index], payload.message),
+		)
+		assert(routerPollDisconnect(&h).peerId == peerID, "expected the peer disconnected")
+	}
+	for hello, index in hellos {
+		peerID := u32(index + 3)
+		routerLimitsTestSendHandshake(&h, peerID, LIMITS_TEST_ADDRESS_A, hello)
+		routerLimitsTestExpectAuthFailure(&h, peerID, common.HANDSHAKE_ADDRESS_RATE_MESSAGE)
+	}
+}
+
+// #258: a burst or a refill of 0 turns the handshake limit off, and then no address is tracked.
+@(test)
+testHandshakeAddressLimitOff :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	peerID := u32(1)
+	for off in ([][2]int{{0, 1}, {1, 0}, {0, 0}}) {
+		h.pm.config.handshakeIPBurst = off[0]
+		h.pm.config.handshakeIPPerMinute = off[1]
+		for _ in 0 ..< 3 {
+			routerLimitsTestExpectHandshake(&h, peerID, LIMITS_TEST_ADDRESS_A)
+			peerID += 1
+		}
+	}
+	assert(len(h.state.registrationAddresses) == 0, "expected no address tracked with no limit")
+}
+
+// #258: handshakes and sign-ups share an address's entry but not its tokens, and the entry is
+// kept until every bucket is full again.
+@(test)
+testHandshakeAddressBucketSharesTheTable :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	h.pm.config.handshakeIPBurst = 2
+	h.pm.config.handshakeIPPerMinute = 60
+	h.pm.config.registrationIPAttemptsBurst = 2
+	h.pm.config.registrationIPAttemptsPerMinute = 1
+	limits := registrationLimitsFromConfig(h.pm.config)
+	address := registrationAddressFromIPv4(LIMITS_TEST_ADDRESS_A)
+	routerLimitsTestConnect(&h, 1, LIMITS_TEST_ADDRESS_A)
+
+	now := time.tick_now()
+	for _ in 0 ..< 2 {
+		assert(
+			MainRouterState_handshakeAddressAdmits(&h.pm, &h.state, 1, now),
+			"expected a handshake token",
+		)
+	}
+	assert(
+		!MainRouterState_handshakeAddressAdmits(&h.pm, &h.state, 1, now),
+		"expected the handshake bucket empty",
+	)
+	assert(
+		MainRouterState_registrationTakeAttempt(&h.state, limits, address, now),
+		"expected the sign-up tokens left alone by handshakes",
+	)
+	assert(len(h.state.registrationAddresses) == 1, "expected one entry for the address")
+
+	// After three seconds the handshakes are back and the sign-up attempt is not.
+	later := time.tick_add(now, 3 * time.Second)
+	MainRouterState_pruneRegistrationAddresses(&h.state, limits, later)
+	entry, tracked := h.state.registrationAddresses[address]
+	assert(
+		tracked && entry.handshakeTokens == 2 && entry.attemptTokens < 2,
+		fmt.tprintf("expected the entry kept for its sign-up attempt, got %v", entry),
+	)
+	MainRouterState_pruneRegistrationAddresses(
+		&h.state,
+		limits,
+		time.tick_add(now, 61 * time.Second),
+	)
+	assert(len(h.state.registrationAddresses) == 0, "expected the idle address forgotten")
+
+	// With only the handshake limit on, an address that used a token stays until it is back.
+	h.pm.config.registrationIPAttemptsBurst = 0
+	limits = registrationLimitsFromConfig(h.pm.config)
+	assert(
+		MainRouterState_handshakeAddressAdmits(&h.pm, &h.state, 1, now),
+		"expected a new entry to start full",
+	)
+	MainRouterState_pruneRegistrationAddresses(&h.state, limits, now)
+	assert(len(h.state.registrationAddresses) == 1, "expected the used address kept")
+	MainRouterState_pruneRegistrationAddresses(&h.state, limits, later)
+	assert(len(h.state.registrationAddresses) == 0, "expected the refilled address forgotten")
 }

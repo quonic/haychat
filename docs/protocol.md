@@ -26,6 +26,12 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   `PRE_AUTH_PACKET_MAX_BYTES` (4096 bytes) and drops the peer with "Handshake packet too
   large". A `ClientHello` is about 1.4 KB (1380 bytes with a 10-byte name), so ENet sends it,
   and the 1.37 KB `ServerHello`, as two fragments.
+- **Handshake rate.** Each `ClientHello` takes a token from its network address's bucket
+  (#258, no protocol change). With none left the server answers `ServerAuthFailure` "Too many
+  connections from your network; try again later" and disconnects, before it decodes the hello
+  or does any key exchange work. Clients retry it by themselves with their usual back-off, as
+  any failure that is not about their key, name or version
+  ([server-configuration.md](server-configuration.md#handshake-limit)).
 - **Channels.** Everything runs over ENet on one UDP port. The control channel (ENet channel 1)
   carries CBOR packets and keeps a strict sequence counter; the voice channel (ENet channel 2)
   carries binary voice datagrams with a 64-packet replay window, and each datagram's kind byte
@@ -618,6 +624,10 @@ D7-D19). The rules in user terms are in
   `ClientListInvites` (every code for admins, one's own otherwise) → `ServerInviteList{invites}`;
   `ClientRevokeInvite{inviteId}` (admins any, others their own) → `ServerAdminActionResult
   {RevokeInvite 7, inviteId}`. A use is counted when a sign-up or a request is accepted.
+  Deleting a room, or an edit that leaves it Public or Role, revokes the room's codes in the
+  same statement (#164, no protocol change), and turning the room back later does not bring
+  them back. The server then sends `ServerInviteList`, unasked, to every session that may list
+  one of those codes: admins, and the CreateInvites holders who made them.
 - **Requests (D14, D18):** in Invite + approval mode a valid code without skip approval makes a
   request (one per key). `ClientListRegistrationRequests{includeDecided}` (ApproveRegistrations)
   → `ServerRegistrationRequests{requests, pendingCount}`; an approver's client sends it after

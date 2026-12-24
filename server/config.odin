@@ -93,6 +93,11 @@ ServerConfig :: struct {
 	registrationIPAttemptsBurst:     int, // attempt bucket size
 	registrationIPAttemptsPerMinute: int, // attempt bucket refill
 	registrationIPRequestsPerHour:   int, // sign-up requests one address may make in an hour
+
+	// Per-address limit on ClientHello (#258, router_registration_limits.odin;
+	// loadHandshakeLimitConfig). 0 in either turns it off.
+	handshakeIPBurst:                int, // handshake bucket size
+	handshakeIPPerMinute:            int, // handshake bucket refill
 }
 
 ServerIdentityFile :: struct {
@@ -180,6 +185,19 @@ REGISTRATION_IP_ATTEMPTS_PER_MINUTE_MAX :: 10000
 DEFAULT_REGISTRATION_IP_REQUESTS_PER_HOUR :: 10
 REGISTRATION_IP_REQUESTS_PER_HOUR_MAX :: 10000
 
+// Per-address handshake limit defaults (#258) and the ranges validateHandshakeLimitConfig clamps
+// to; 0 in either is off. The burst is nearly twice the 64 connections a server takes by
+// default (HAYCHAT_MAX_NETWORK_THREADS), so a full server whose members all share one address
+// can reconnect at once after a restart, and once more, and an empty bucket is full again
+// after a minute. A handshake costs the server well under a millisecond, so the refill bounds
+// one address to a few hundredths of a second of handshakes a minute.
+HANDSHAKE_IP_BURST_KEY :: "HAYCHAT_HANDSHAKE_IP_BURST"
+HANDSHAKE_IP_PER_MINUTE_KEY :: "HAYCHAT_HANDSHAKE_IP_PER_MINUTE"
+DEFAULT_HANDSHAKE_IP_BURST :: 120
+HANDSHAKE_IP_BURST_MAX :: 10000
+DEFAULT_HANDSHAKE_IP_PER_MINUTE :: 120
+HANDSHAKE_IP_PER_MINUTE_MAX :: 10000
+
 loadConfig :: proc() -> (ServerConfig, string) {
 	logDir := getEnvOr("HAYCHAT_LOG_DIR", DEFAULT_LOG_PATH)
 
@@ -220,6 +238,7 @@ loadConfig :: proc() -> (ServerConfig, string) {
 	loadVideoConfig(&config)
 	loadAttachmentConfig(&config)
 	loadRegistrationLimitConfig(&config)
+	loadHandshakeLimitConfig(&config)
 
 	validateAndNormalizeConfig(&config)
 	if preflightErr := startupPreflightError(config); len(preflightErr) > 0 {
@@ -445,6 +464,29 @@ validateRegistrationLimitConfig :: proc(config: ^ServerConfig) {
 		config.registrationIPRequestsPerHour,
 		0,
 		REGISTRATION_IP_REQUESTS_PER_HOUR_MAX,
+	)
+}
+
+// Reads the HAYCHAT_HANDSHAKE_IP_* keys and clamps them to their ranges. A value that does not
+// parse falls back to the default.
+loadHandshakeLimitConfig :: proc(config: ^ServerConfig) {
+	config.handshakeIPBurst = parseOr(HANDSHAKE_IP_BURST_KEY, int(DEFAULT_HANDSHAKE_IP_BURST))
+	config.handshakeIPPerMinute = parseOr(
+		HANDSHAKE_IP_PER_MINUTE_KEY,
+		int(DEFAULT_HANDSHAKE_IP_PER_MINUTE),
+	)
+	validateHandshakeLimitConfig(config)
+}
+
+// Clamps the per-address handshake limit into its ranges; a negative value is off. Unlike the
+// attempt bucket's refill, 0 a minute is allowed and means off: raising it to 1 would turn a
+// wish to have no limit into one that keeps people out.
+validateHandshakeLimitConfig :: proc(config: ^ServerConfig) {
+	config.handshakeIPBurst = clamp(config.handshakeIPBurst, 0, HANDSHAKE_IP_BURST_MAX)
+	config.handshakeIPPerMinute = clamp(
+		config.handshakeIPPerMinute,
+		0,
+		HANDSHAKE_IP_PER_MINUTE_MAX,
 	)
 }
 

@@ -883,7 +883,7 @@ or start it with `--register` (or on a closed server, with nothing) and send `re
 | `registration_result` | `{"event":"registration_result","serverID":1,"status":"pending","message":"Your sign-up request is waiting for approval","userID":0}` (`status` `created` (`userID` the new account, followed by `connected` with `"registered":true`), `pending`, `refused` (`message` such as "This invite code is not valid"; fix the code and `register` again in the same session) or `declined` (the session ends; not retried, like a ban)) |
 | `registration_mode` | `{"event":"registration_mode","serverID":1,"mode":"invite"}` (an admin changed the mode) |
 | `invite_created` | `{"event":"invite_created","serverID":1,"invite":{"id":9,"note":"for carol","createdBy":3,"createdByNickname":"alice","createdAt":"...","expiresAt":"...","maxUses":1,"uses":0,"revoked":false,"roleIds":[],"roomId":0,"restricted":false,"skipApproval":false},"code":"0123-4567-…","link":"haychat://127.0.0.1:12345/invite/0123-4567-…?key=<server key hex>"}` (the answer to `invite-create`; `link` carries the server key this profile pinned) |
-| `invite_list` | `{"event":"invite_list","serverID":1,"invites":[…]}` (as in `invite_created`, without codes) |
+| `invite_list` | `{"event":"invite_list","serverID":1,"invites":[…]}` (as in `invite_created`, without codes; the answer to `invite-list`, and unasked when a room was deleted or made Public or Role and that revoked a code this account may list) |
 | `registration_requests` | `{"event":"registration_requests","serverID":1,"pendingCount":1,"requests":[{"id":4,"nickname":"dave","reason":"Bob's sister","status":"pending","identityPublicKey":"<hex>","inviteId":9,"inviteNote":"for carol","inviteCreatedBy":3,"createdAt":"...","decidedBy":0,"decidedAt":"","decisionReason":""}]}` (an approver's client asks for it after every `connected`, for the badge) |
 | `registration_request` | `{"event":"registration_request","serverID":1,"pendingCount":0,"request":{…}}` (a request was made, approved or declined; to every approver session; `pendingCount` is the badge) |
 | `link_pending` | `{"event":"link_pending","open":true,"kind":"invite","server":"127.0.0.1:12345","host":"127.0.0.1","port":12345,"hasKey":true,"hasCode":true,"match":"new_server","serverID":0,"error":""}` (`match` `new_server`, `pinned`, `unpinned` (the link's key will be pinned) or `key_differs` (refused, `error` says why); the code is never printed) |
@@ -1221,21 +1221,31 @@ the encryption proof) with headless clients, through the [Registration](#registr
    erin's `rooms` hold only that room, her `users` show alice but not carol or bob, bob does not
    see her, and SQL finds her restricted. Her direct message to carol is refused ("You no longer
    share a room with this person") until alice adds carol to the room; erin's `user_list` then
-   gains carol and carol receives the next message.
+   gains carol and carol receives the next message. Making the room Public revokes its code:
+   alice gets `invite_list` with it `"revoked":true`, and bob, who did not make it, gets none
+   (#164).
    7a. While erin is connected, `deploy/sql/set-restricted.sql` lifts her restriction with psql:
    erin gets `account_updated` with `isRestricted` false and `room_membership` for `#general`,
    and alice `user_updated`, without a restart (#116); restricting her again the same way
    reaches both too.
+   7b. Two requests through a code for another room: ivy's is approved while she is away, then
+   alice deletes the room. alice's `invite_list` shows the code revoked (#164), approving jack's
+   request is refused, declining it works, and ivy's next sign-in is declined by the server with
+   no account made (#115).
 8. A second server (`HAYCHAT_REGISTRATION_PROOF_PORT`, default 12346) on a database the proof
    creates and drops, in Invite only mode from the start (`set-registration-mode.sql`) and with
    `HAYCHAT_ADMIN_PUBLIC_KEY` set to boss's key: zed is told to register, boss signs in
    unrestricted, an operator code from `create-invite.sql` signs zed up, and `make-admin.sql`
    makes boss an admin.
+9. The second server again with `HAYCHAT_HANDSHAKE_IP_BURST=1` and
+   `HAYCHAT_HANDSHAKE_IP_PER_MINUTE=6` (#258): boss connects, his `reconnect` gets
+   `connect_failed` "Too many connections from your network; try again later" with
+   `"retryable":true`, and `connected` follows without another command.
 
 The proof restores the running server's registration mode when it ends, also after a failure,
-so the proofs after it find the server as it was. Step 8 needs a database role that may create
-databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev/live-proof.sh` passes
-its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
+so the proofs after it find the server as it was. Steps 8 and 9 need a database role that may
+create databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev/live-proof.sh`
+passes its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
 
 `./dev.sh live --all` runs it after the live client tests. Step 2 relies on Public rooms: a new
 account joins every Public room, and the server creates `#general` (room 1) on an empty

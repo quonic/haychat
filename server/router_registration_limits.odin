@@ -5,8 +5,9 @@ import "core:fmt"
 import "core:time"
 import ENet "vendor:ENet"
 
-// Per-address sign-up limits (#105). They add to the per-session limits (D13) in
-// router_registration.odin and live in the router's memory only, so a restart resets them.
+// Per-address limits: sign-ups (#105) and handshakes (#258). They live in the router's memory
+// only, so a restart resets them. The sign-up ones add to the per-session limits (D13) in
+// router_registration.odin.
 //
 // - Sessions: at most HAYCHAT_REGISTRATION_IP_SESSIONS of the common.REGISTERING_SESSIONS_MAX
 //   registering sessions may come from one address, counted from MainRouterState.peerSessions.
@@ -19,18 +20,25 @@ import ENet "vendor:ENet"
 //   so in Invite + approval mode it reserves a token when it sends one and gives the token back
 //   when the answer is not Pending; a Pending answer it did not reserve for (the mode changed
 //   meanwhile) takes one. Requests made with SQL or before a restart are not counted.
+// - Handshakes (#258): a third bucket (HAYCHAT_HANDSHAKE_IP_BURST tokens, refilled at
+//   HAYCHAT_HANDSHAKE_IP_PER_MINUTE). Every ClientHello takes a token, a malformed one too, and
+//   without one it is refused before its payload is decoded: since protocol 38 each hello costs
+//   the server an ML-KEM encapsulation, an X25519 key pair and a signature, and any peer that
+//   completes ENet's connect can send one without an account. A refusal takes no token, so a
+//   client that keeps retrying gets in as soon as one is back.
 //
-// A refused session start is ServerAuthFailure and a disconnect, as REGISTRATION_BUSY_MESSAGE
-// is; a refused ClientRegister is ServerRegisterResponse Refused and counts as one of the
-// session's attempts. No protocol change.
+// A refused hello or session start is ServerAuthFailure and a disconnect, as
+// REGISTRATION_BUSY_MESSAGE is, which clients retry on their own with their usual back-off; a
+// refused ClientRegister is ServerRegisterResponse Refused and counts as one of the session's
+// attempts. No protocol change.
 //
-// The address is the peer address ENet reports (RegistrationAddress). The table of buckets
+// The address is the peer address ENet reports (RegistrationAddress). The one table of buckets
 // holds at most REGISTRATION_ADDRESS_TABLE_MAX addresses: an address whose buckets are full
 // again is forgotten by the once-a-second sweep (MainRouterState_pruneRegistrationAddresses),
 // and when the table is still full the address used longest ago is forgotten for a new one,
 // so the limiter cannot itself be used to fill memory.
 
-// The address one sign-up limit counts against, as 16 IPv6 bytes. IPv4 addresses (all ENet
+// The address these limits count against, as 16 IPv6 bytes. IPv4 addresses (all ENet
 // reports today) and IPv4-mapped IPv6 addresses are the mapped form ::ffff:a.b.c.d, one
 // address each. Any other IPv6 address keeps its /64 prefix with the interface identifier
 // zeroed, because one host or household is commonly given a whole /64.
@@ -41,18 +49,21 @@ REGISTRATION_ADDRESS_TABLE_MAX :: 4096
 
 // One address's buckets. Tokens are refilled lazily from refilledAt.
 RegistrationAddressEntry :: struct {
-	attemptTokens: f64,
-	requestTokens: f64,
-	refilledAt:    time.Tick,
-	lastUsed:      time.Tick,
+	attemptTokens:   f64,
+	requestTokens:   f64,
+	handshakeTokens: f64,
+	refilledAt:      time.Tick,
+	lastUsed:        time.Tick,
 }
 
-// The configured limits; 0 turns sessions, attempts or requests off.
+// The configured limits; 0 turns sessions, attempts, requests or handshakes off.
 RegistrationLimits :: struct {
-	sessions:          int,
-	attemptsBurst:     int,
-	attemptsPerMinute: int,
-	requestsPerHour:   int,
+	sessions:            int,
+	attemptsBurst:       int,
+	attemptsPerMinute:   int,
+	requestsPerHour:     int,
+	handshakeBurst:      int,
+	handshakesPerMinute: int,
 }
 
 registrationLimitsFromConfig :: proc(config: ^ServerConfig) -> RegistrationLimits {
@@ -64,6 +75,10 @@ registrationLimitsFromConfig :: proc(config: ^ServerConfig) -> RegistrationLimit
 		attemptsBurst = config.registrationIPAttemptsBurst,
 		attemptsPerMinute = config.registrationIPAttemptsPerMinute,
 		requestsPerHour = config.registrationIPRequestsPerHour,
+		// A refill of 0 means off too: a bucket that never refills would lock an address out
+		// until the server restarts.
+		handshakeBurst = config.handshakeIPPerMinute > 0 ? config.handshakeIPBurst : 0,
+		handshakesPerMinute = config.handshakeIPPerMinute,
 	}
 }
 
@@ -148,6 +163,12 @@ registrationAddressRefill :: proc(
 			entry.requestTokens + elapsed * f64(limits.requestsPerHour) / 3600,
 		)
 	}
+	if limits.handshakeBurst > 0 {
+		entry.handshakeTokens = min(
+			f64(limits.handshakeBurst),
+			entry.handshakeTokens + elapsed * f64(limits.handshakesPerMinute) / 60,
+		)
+	}
 	entry.refilledAt = now
 }
 
@@ -159,7 +180,9 @@ registrationAddressIsIdle :: proc(
 	attemptsFull := limits.attemptsBurst <= 0 || entry.attemptTokens >= f64(limits.attemptsBurst)
 	requestsFull :=
 		limits.requestsPerHour <= 0 || entry.requestTokens >= f64(limits.requestsPerHour)
-	return attemptsFull && requestsFull
+	handshakesFull :=
+		limits.handshakeBurst <= 0 || entry.handshakeTokens >= f64(limits.handshakeBurst)
+	return attemptsFull && requestsFull && handshakesFull
 }
 
 // Forgets every address whose buckets are full again; with no bucket configured, every one.
@@ -168,7 +191,7 @@ MainRouterState_pruneRegistrationAddresses :: proc(
 	limits: RegistrationLimits,
 	now: time.Tick,
 ) {
-	if limits.attemptsBurst <= 0 && limits.requestsPerHour <= 0 {
+	if limits.attemptsBurst <= 0 && limits.requestsPerHour <= 0 && limits.handshakeBurst <= 0 {
 		clear(&state.registrationAddresses)
 		return
 	}
@@ -216,12 +239,42 @@ MainRouterState_registrationAddressEntry :: proc(
 		delete_key(&state.registrationAddresses, oldest)
 	}
 	state.registrationAddresses[address] = RegistrationAddressEntry {
-		attemptTokens = f64(max(limits.attemptsBurst, 0)),
-		requestTokens = f64(max(limits.requestsPerHour, 0)),
-		refilledAt    = now,
-		lastUsed      = now,
+		attemptTokens   = f64(max(limits.attemptsBurst, 0)),
+		requestTokens   = f64(max(limits.requestsPerHour, 0)),
+		handshakeTokens = f64(max(limits.handshakeBurst, 0)),
+		refilledAt      = now,
+		lastUsed        = now,
 	}
 	return &state.registrationAddresses[address]
+}
+
+// Whether the peer at peerID may start a handshake (#258): takes a handshake token from its
+// address; false (logged) when the bucket is empty, and then nothing is taken. Always true
+// without a handshake limit. MainRouterState_handleClientHello asks before it reads anything
+// of the hello.
+MainRouterState_handshakeAddressAdmits :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	now: time.Tick,
+) -> bool {
+	limits := registrationLimitsFromConfig(pm.config)
+	if limits.handshakeBurst <= 0 {
+		return true
+	}
+	address := state.peerSessions[peerID].peerAddress
+	entry := MainRouterState_registrationAddressEntry(state, limits, address, now)
+	if entry.handshakeTokens >= 1 {
+		entry.handshakeTokens -= 1
+		return true
+	}
+	MainRouterState_logAddressRefusal(
+		pm,
+		"Handshake",
+		address,
+		common.HANDSHAKE_ADDRESS_RATE_MESSAGE,
+	)
+	return false
 }
 
 // Takes one attempt token from address; false when its bucket is empty (nothing is taken).
@@ -364,11 +417,21 @@ MainRouterState_registrationSettleRequest :: proc(
 	entry.requestTokens = max(0, entry.requestTokens - 1)
 }
 
-// A refusal is logged only at debug level, like the other sign-up refusals: a flood of them
-// must not flood the log.
 @(private = "file")
 MainRouterState_logRegistrationAddressRefusal :: proc(
 	pm: ^ProcessManager,
+	address: RegistrationAddress,
+	refusal: string,
+) {
+	MainRouterState_logAddressRefusal(pm, "Sign-up", address, refusal)
+}
+
+// A refusal is logged only at debug level, like the other sign-up refusals: a flood of them
+// must not flood the log. what is "Sign-up" or "Handshake".
+@(private = "file")
+MainRouterState_logAddressRefusal :: proc(
+	pm: ^ProcessManager,
+	what: string,
 	address: RegistrationAddress,
 	refusal: string,
 ) {
@@ -377,7 +440,8 @@ MainRouterState_logRegistrationAddressRefusal :: proc(
 	}
 	buffer: [64]u8
 	fmt.printfln(
-		"[Main] Sign-up refused for %s: %s",
+		"[Main] %s refused for %s: %s",
+		what,
 		registrationAddressText(address, buffer[:]),
 		refusal,
 	)
