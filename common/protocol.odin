@@ -528,6 +528,10 @@ MessageType :: enum {
 	// Protocol 37 (#237): the server's current video load, admins only.
 	ClientAdminVideoLoad, // ClientAdminVideoLoadPayload: admins ask for it
 	ServerAdminVideoLoad, // ServerAdminVideoLoadPayload: the answer, to the asking session
+	// Protocol 43 (#259): what a client asks about its pinned accounts at sign-in, instead of
+	// fetching every bundle.
+	ClientFetchUserKeyDigests, // ClientFetchUserKeyDigestsPayload: accounts' bundle digests
+	ServerUserKeyDigests, // ServerUserKeyDigestsPayload: answer to ClientFetchUserKeyDigests
 	// Protocol 44 (#232): what the relay dropped of a sender's stream.
 	ServerVideoDrops, // ServerVideoDropsPayload: to the sender, only when something was dropped
 }
@@ -1675,6 +1679,15 @@ ServerDirectHistoryPayload :: struct {
 // ClientUserList: no fields.
 ClientListUsersPayload :: struct {}
 
+// What the server holds of an account's encryption key bundle (UserSummary.encryptionKey,
+// protocol 43, #260). The values are pinned in protocol_test.odin; a client reads one it does
+// not know as None.
+EncryptionKeyStatus :: enum u8 {
+	None     = 0, // No bundle: the account never published one
+	Outdated = 1, // Only a version 1 bundle: its client has not signed in since protocol 39
+	Current  = 2, // A version 2 bundle, which ClientFetchUserKeys returns
+}
+
 UserSummary :: struct {
 	id:       int,
 	nickname: string,
@@ -1684,12 +1697,13 @@ UserSummary :: struct {
 	isAdmin:  bool,
 	isBanned: bool,
 	// Protocol 16 (e2ee-design.md 3.2): the account's identity key (users.public_key; all zeros
-	// for an account that has none, such as a seeded keyless account), and whether it has
-	// published an encryption key bundle. A client compares identityPublicKey with its pin and
-	// never trusts it on its own; bundles are fetched with ClientFetchUserKeys. ServerUserPresence
-	// carries neither, so a directory entry added from presence has zeros until the next list.
+	// for an account that has none, such as a seeded keyless account), and what the server holds
+	// of its encryption key bundle (protocol 43; a hasEncryptionKey bool before). A client
+	// compares identityPublicKey with its pin and never trusts it on its own; bundles are fetched
+	// with ClientFetchUserKeys. ServerUserPresence carries neither, so a directory entry added
+	// from presence has zeros until the next list.
 	identityPublicKey: IdentityPublicKeyBytes,
-	hasEncryptionKey:  bool,
+	encryptionKey:     EncryptionKeyStatus,
 	// Protocol 23 (#95): the IDs of every role the account holds, the built-in admin role
 	// included, ascending. Owned once decoded (UserSummary_deinit). ServerUserPresence carries
 	// none.
@@ -2265,13 +2279,42 @@ UserKeyBundle :: struct {
 }
 
 // ServerUserKeys: the bundles of the requested accounts that have one, and missingUserIds, the
-// requested accounts that have none (unknown accounts included; since protocol 39 also accounts
-// whose stored bundle is version 1, without an ML-KEM key), so the client can tell "not
-// set up yet" and "the server is not providing it" (design 4.6) from an answer that is still
-// on its way. Both arrays are owned once decoded (ServerUserKeysPayload_deinit).
+// requested accounts that have none (unknown accounts, and accounts the requester may not see,
+// included), so the client can tell "not set up yet" and "the server is not providing it"
+// (design 4.6) from an answer that is still on its way. outdatedUserIds (protocol 43, #260;
+// among the missing before) are the accounts whose stored bundle is version 1, without an ML-KEM
+// key: nothing can be encrypted to them until their client publishes a version 2 bundle (PQ1).
+// Every requested ID is in exactly one of the three. All arrays are owned once decoded
+// (ServerUserKeysPayload_deinit).
 ServerUserKeysPayload :: struct {
-	keys:           [dynamic]UserKeyBundle,
-	missingUserIds: [dynamic]int,
+	keys:            [dynamic]UserKeyBundle,
+	missingUserIds:  [dynamic]int,
+	outdatedUserIds: [dynamic]int,
+}
+
+// ClientFetchUserKeyDigests (protocol 43, #259): the digests of 1..USER_KEYS_FETCH_MAX positive,
+// distinct accounts' bundles, under the rules, the visibility and the refusal of
+// ClientFetchUserKeys. A client asks for its pinned accounts at sign-in and fetches only the
+// bundles that differ. userIds is owned once decoded (ClientFetchUserKeyDigestsPayload_deinit).
+ClientFetchUserKeyDigestsPayload :: struct {
+	userIds: [dynamic]int,
+}
+
+// One account's bundle by name: its createdAt and encryptionKeyBundleDigest. Not signed, so it
+// never changes a pin; a client only decides from it whether to fetch the bundle itself.
+UserKeyDigest :: struct {
+	userId:    int,
+	createdAt: u64,
+	digest:    EncryptionKeyBundleDigest,
+}
+
+// ServerUserKeyDigests: the answer. digests holds the accounts ServerUserKeys would return a
+// bundle for, and the other two lists are ServerUserKeys' own. All arrays are owned once decoded
+// (ServerUserKeyDigestsPayload_deinit).
+ServerUserKeyDigestsPayload :: struct {
+	digests:         [dynamic]UserKeyDigest,
+	missingUserIds:  [dynamic]int,
+	outdatedUserIds: [dynamic]int,
 }
 
 // ServerUserKeyChanged: an account stored a bundle it did not have before (a first publish or
@@ -2291,8 +2334,35 @@ ClientFetchUserKeysPayload_deinit :: proc(payload: ^ClientFetchUserKeysPayload) 
 ServerUserKeysPayload_deinit :: proc(payload: ^ServerUserKeysPayload) {
 	delete(payload.keys)
 	delete(payload.missingUserIds)
-	payload.keys = nil
-	payload.missingUserIds = nil
+	delete(payload.outdatedUserIds)
+	payload^ = {}
+}
+
+ClientFetchUserKeyDigestsPayload_deinit :: proc(payload: ^ClientFetchUserKeyDigestsPayload) {
+	delete(payload.userIds)
+	payload.userIds = nil
+}
+
+ServerUserKeyDigestsPayload_deinit :: proc(payload: ^ServerUserKeyDigestsPayload) {
+	delete(payload.digests)
+	delete(payload.missingUserIds)
+	delete(payload.outdatedUserIds)
+	payload^ = {}
+}
+
+// The digest of a bundle as ServerUserKeyDigests carries it.
+UserKeyBundle_digest :: proc(bundle: UserKeyBundle) -> UserKeyDigest {
+	return UserKeyDigest {
+		userId = bundle.userId,
+		createdAt = bundle.createdAt,
+		digest = encryptionKeyBundleDigest(
+			bundle.identityPublicKey,
+			bundle.encryptionPublicKey,
+			bundle.kemAlgorithm,
+			kemPublicKeyDigest(bundle.kemPublicKey),
+			bundle.createdAt,
+		),
+	}
 }
 
 // The bundle as e2ee.odin's verifier takes it.
@@ -2323,8 +2393,9 @@ UserKeyBundle_fromEncryptionKeyBundle :: proc(
 	}
 }
 
-// Whether userIds is a valid ClientFetchUserKeys list: 1..USER_KEYS_FETCH_MAX positive,
-// distinct IDs. Quadratic in at most 64 entries, so it allocates nothing.
+// Whether userIds is a valid ClientFetchUserKeys or ClientFetchUserKeyDigests list:
+// 1..USER_KEYS_FETCH_MAX positive, distinct IDs. Quadratic in at most 64 entries, so it
+// allocates nothing.
 userKeysFetchIsValid :: proc(userIds: []int) -> bool {
 	if len(userIds) == 0 || len(userIds) > USER_KEYS_FETCH_MAX {
 		return false
@@ -2700,9 +2771,12 @@ DatabasePublishEncryptionKeyRequest :: struct {
 
 // Reads the bundles of userIds (owned), at most USER_KEYS_FETCH_MAX of them, that
 // requesterUserId may see (protocol 25, D17, #103); the rest are missing like unknown IDs.
+// digestsOnly (protocol 43, #259) asks for their digests instead: the same statement rules with
+// the ML-KEM key hashed in the database.
 DatabaseFetchUserKeysRequest :: struct {
 	requesterUserId: int,
 	userIds:         [dynamic]int,
+	digestsOnly:     bool,
 }
 
 // Protocol 18: one member log entry (owned) that actorUserId sent. The worker locks the room,
@@ -3197,11 +3271,14 @@ DatabasePublishEncryptionKeyResult :: struct {
 	bundle:   UserKeyBundle,
 }
 
-// keys holds every requested account with a bundle and missingUserIds the others, unknown
-// accounts and accounts without an identity key included. Both arrays are owned.
+// keys (or, for digestsOnly, digests) holds every requested account with a version 2 bundle,
+// outdatedUserIds those with only a version 1 bundle, and missingUserIds the others, unknown
+// accounts and accounts without an identity key included. All arrays are owned.
 DatabaseFetchUserKeysResult :: struct {
-	keys:           [dynamic]UserKeyBundle,
-	missingUserIds: [dynamic]int,
+	keys:            [dynamic]UserKeyBundle,
+	digests:         [dynamic]UserKeyDigest,
+	missingUserIds:  [dynamic]int,
+	outdatedUserIds: [dynamic]int,
 }
 
 // How a member log append ended (protocol 18). Only Applied stored anything.

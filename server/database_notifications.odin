@@ -389,8 +389,7 @@ DATABASE_CHANGED_ACCOUNT_SQL ::
 	"SELECT u.id, u.nickname, u.nickname_locked, " +
 	"u.banned_at IS NOT NULL AS banned, u.ban_reason, u.restricted, " +
 	"COALESCE(encode(u.public_key, 'hex'), '') AS public_key_hex, " +
-	"(u.public_key IS NOT NULL AND " + DATABASE_HAS_ENCRYPTION_KEY_OPEN_SQL + "u.id" +
-	DATABASE_HAS_ENCRYPTION_KEY_CLOSE_SQL + ") AS has_key, " +
+	DATABASE_ENCRYPTION_KEY_STATUS_SQL + " AS key_status, " +
 	"EXISTS (SELECT 1 FROM user_server_roles usr JOIN server_roles sr ON sr.id = usr.role_id " +
 	"WHERE usr.user_id = u.id AND sr.name = 'admin') AS is_admin, " +
 	"COALESCE((SELECT string_agg(usr.role_id::text, ',' ORDER BY usr.role_id) " +
@@ -401,7 +400,7 @@ DATABASE_CHANGED_ACCOUNT_SQL ::
 // The columns of the admin statements (database_admin.odin) for databaseGetAdminUserRow, 0..12.
 DATABASE_CHANGED_ACCOUNT_COLUMNS_SQL ::
 	"'applied', 'true', t.id::text, t.nickname, t.nickname_locked::text, " +
-	"t.is_admin::text, t.banned::text, t.nickname, t.public_key_hex, t.has_key::text, " +
+	"t.is_admin::text, t.banned::text, t.nickname, t.public_key_hex, t.key_status::text, " +
 	"t.role_ids, t.permissions::text, t.restricted::text"
 
 // #116: what the router needs to apply a restriction changed in the database, in the columns

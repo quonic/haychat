@@ -15,9 +15,13 @@ import "core:encoding/cbor"
 // - ClientFetchUserKeys: 1..USER_KEYS_FETCH_MAX distinct positive IDs, answered with
 //   ServerUserKeys (the bundles, and the requested IDs that have none). Protocol 25 (D17,
 //   #103): an account the requester may not see is listed in missingUserIds exactly like an
-//   unknown ID (DATABASE_FETCH_USER_KEYS_VISIBLE_SQL).
+//   unknown ID (DATABASE_FETCH_USER_KEYS_VISIBLE_SQL). Protocol 43 (#260): a visible account
+//   whose stored bundle is version 1 is in outdatedUserIds instead.
+// - ClientFetchUserKeyDigests (protocol 43, #259): the same request and rules, answered with the
+//   bundles' digests (ServerUserKeyDigests). The database statement is the fetch's own with
+//   other columns, so it shows nothing a fetch would not.
 //
-// Both decode with the heap as CBOR's temporary allocator: fixed-size byte strings are decoded
+// All decode with the heap as CBOR's temporary allocator: fixed-size byte strings are decoded
 // through it, and the router never frees the temporary allocator.
 
 ENCRYPTION_KEY_UNAUTHENTICATED_MESSAGE :: "Unauthenticated encryption key request"
@@ -112,6 +116,47 @@ MainRouterState_handleClientFetchUserKeys :: proc(
 	)
 }
 
+MainRouterState_handleClientFetchUserKeyDigests :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	payload: []u8,
+) {
+	userID, ok := MainRouterState_authenticatedUserID(
+		pm,
+		state,
+		peerID,
+		ENCRYPTION_KEY_UNAUTHENTICATED_MESSAGE,
+	)
+	if !ok {
+		return
+	}
+	req: common.ClientFetchUserKeyDigestsPayload
+	decodeErr := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
+	if decodeErr != nil || !common.userKeysFetchIsValid(req.userIds[:]) {
+		common.ClientFetchUserKeyDigestsPayload_deinit(&req)
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			common.USER_KEYS_INVALID_REQUEST_MESSAGE,
+		)
+		return
+	}
+	// The request takes the decoded array; the database side frees it.
+	MainRouterState_enqueueChannelDatabaseRequest(
+		pm,
+		state,
+		peerID,
+		common.DatabaseFetchUserKeysRequest {
+			requesterUserId = userID,
+			userIds = req.userIds,
+			digestsOnly = true,
+		},
+		PendingDBRequest{requestType = .FetchUserKeyDigests},
+	)
+}
+
 MainRouterState_handlePublishEncryptionKeyResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -155,6 +200,30 @@ MainRouterState_handleFetchUserKeysResult :: proc(
 		common.ServerUserKeysPayload {
 			keys = fetched.keys,
 			missingUserIds = fetched.missingUserIds,
+			outdatedUserIds = fetched.outdatedUserIds,
+		},
+	)
+}
+
+MainRouterState_handleFetchUserKeyDigestsResult :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	request: PendingDBRequest,
+	response: common.DatabaseQueryResponse,
+) {
+	fetched, fetchedOK := response.result.(common.DatabaseFetchUserKeysResult)
+	if MainRouterState_databaseFailed(pm, state, request.peerID, response, fetchedOK) {
+		return
+	}
+	MainRouterState_sendPeerMessage(
+		pm,
+		state,
+		request.peerID,
+		.ServerUserKeyDigests,
+		common.ServerUserKeyDigestsPayload {
+			digests = fetched.digests,
+			missingUserIds = fetched.missingUserIds,
+			outdatedUserIds = fetched.outdatedUserIds,
 		},
 	)
 }
