@@ -189,6 +189,8 @@ State :: struct {
 	// A haychat:// link waiting for the user's answer (invite_link.odin), and whether this
 	// process watches the hand-off file for links other processes pass on (the GUI only).
 	pendingLink:                    PendingLink,
+	// How many links were opened. A link that replaces another is another question (ui/guard.odin).
+	linksOpened:                    int,
 	linkHandoffWatch:               bool,
 	linkHandoffPolledAt:            time.Tick,
 }

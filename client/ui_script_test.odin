@@ -87,6 +87,7 @@ testUIScriptRejectsBadLinesWithTheirLineNumber :: proc(t: ^testing.T) {
 		line:  string,
 		error: string,
 	}
+	CLOCK_USAGE :: "usage: clock hold, clock advance MS or clock run"
 	cases := []BadLine {
 		{"jump 3", "unknown command"},
 		{`"click" here`, "a line must start with a command name"},
@@ -110,6 +111,13 @@ testUIScriptRejectsBadLinesWithTheirLineNumber :: proc(t: ^testing.T) {
 		{"key Hyper+Return", "usage: key [Shift+|Ctrl+|Alt+|Gui+]NAME (see the key table)"},
 		{"key F13", "usage: key [Shift+|Ctrl+|Alt+|Gui+]NAME (see the key table)"},
 		{"screenshot shot.png", "usage: screenshot FILE.bmp (screenshots are written as BMP)"},
+		{"click-now 1 2", `usage: click-now "TEXT"`},
+		{"clock", CLOCK_USAGE},
+		{"clock stop", CLOCK_USAGE},
+		{"clock hold 5", CLOCK_USAGE},
+		{"clock advance", CLOCK_USAGE},
+		{"clock advance -5", CLOCK_USAGE},
+		{"clock run 5", CLOCK_USAGE},
 		{"quit now", "usage: quit"},
 	}
 	for bad in cases {
@@ -426,4 +434,43 @@ testUIScriptParsesHoldKeys :: proc(t: ^testing.T) {
 		_, _, lineErr := uiScriptParseLine(line, 1)
 		testing.expectf(t, lineErr == "usage: hold-keys on|off", "%q: got %q", line, lineErr)
 	}
+}
+
+@(test)
+testUIScriptParsesClicksOnHeldButtonsAndTheClock :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	lines := []string {
+		"clock hold",
+		`click-now "Join"`,
+		"clock advance 500",
+		`click "Join"`,
+		"click-id link-confirm",
+		`right-click "Join"`,
+		"clock run",
+	}
+	source := strings.join(lines, "\n", context.temp_allocator)
+	commands, _, err := uiScriptParse(source)
+	defer uiScriptDeleteCommands(&commands)
+	assert(err == "" && len(commands) == len(lines), "expected every line to parse")
+	kinds := []UIScriptCommandKind {
+		.ClockHold,
+		.ClickNow,
+		.ClockAdvance,
+		.Click,
+		.ClickID,
+		.RightClick,
+		.ClockRun,
+	}
+	for kind, index in kinds {
+		testing.expectf(t, commands[index].kind == kind, "%q: wrong command", lines[index])
+	}
+	assert(commands[1].text == "Join", "expected the text to click")
+	assert(commands[2].timeoutMS == 500, "expected the milliseconds")
+	// Only these two wait for a button that is held back.
+	assert(commands[3].timeoutMS == UI_SCRIPT_DEFAULT_TIMEOUT_MS, "expected click to wait")
+	assert(commands[4].timeoutMS == UI_SCRIPT_DEFAULT_TIMEOUT_MS, "expected click-id to wait")
+	assert(commands[1].timeoutMS == 0, "expected click-now not to wait")
+	result := uiScriptResult(&commands[2], false)
+	assert(result.cmd == "clock" && result.text == "advance", "expected what the clock did")
+	assert(result.ms == 500, "expected the milliseconds in the result")
 }

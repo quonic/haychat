@@ -21,6 +21,7 @@ DrawnText :: struct {
 WidgetRect :: struct {
 	id:   ID,
 	rect: Rect,
+	held: bool, // Held back: it appeared by itself a moment ago (guard.odin)
 }
 
 CaptureStatus :: enum u8 {
@@ -39,6 +40,11 @@ Automation :: struct {
 	capturePath:   string, // Owned
 	captureStatus: CaptureStatus,
 	captureError:  string, // Owned
+	// The clock a script controls: the UI's time is SDL's plus clockOffsetMS, or clockHeldMS
+	// while it stands still.
+	clockHeld:     bool,
+	clockHeldMS:   u64,
+	clockOffsetMS: i64,
 }
 
 // Turns recording on. destroy frees it.
@@ -78,12 +84,18 @@ Automation_recordText :: proc(automation: ^Automation, r: Rect, clip: Rect, str:
 	append(&automation.texts, DrawnText{offset, len(str), visible})
 }
 
-Automation_recordWidget :: proc(automation: ^Automation, id: ID, r: Rect, clip: Rect) {
+Automation_recordWidget :: proc(
+	automation: ^Automation,
+	id: ID,
+	r: Rect,
+	clip: Rect,
+	held := false,
+) {
 	visible := intersect(r, clip)
 	if visible.w <= 0 || visible.h <= 0 {
 		return
 	}
-	append(&automation.widgets, WidgetRect{id, visible})
+	append(&automation.widgets, WidgetRect{id, visible, held})
 }
 
 Automation_text :: proc(automation: ^Automation, drawn: DrawnText) -> string {
@@ -135,6 +147,53 @@ Automation_findText :: proc(automation: ^Automation, text: string) -> (Rect, boo
 		return {}, false
 	}
 	return automation.texts[fallback].rect, true
+}
+
+// Whether a press at p would do nothing because the widget there is held back (guard.odin).
+Automation_heldAt :: proc(automation: ^Automation, p: Vec2) -> bool {
+	#reverse for widget in automation.widgets {
+		if contains(widget.rect, p) {
+			return widget.held
+		}
+	}
+	return false
+}
+
+// Stops the UI's clock where it is, so that nothing times out however slow the machine is.
+Automation_holdClock :: proc(automation: ^Automation) {
+	if !automation.clockHeld {
+		automation.clockHeldMS = u64(i64(SDL.GetTicks()) + automation.clockOffsetMS)
+		automation.clockHeld = true
+	}
+}
+
+// Moves a clock that is held on by ms. False when it is not.
+Automation_advanceClock :: proc(automation: ^Automation, ms: u64) -> bool {
+	if automation.clockHeld {
+		automation.clockHeldMS += ms
+	}
+	return automation.clockHeld
+}
+
+// Lets the clock run on from where it stands.
+Automation_runClock :: proc(automation: ^Automation) {
+	if automation.clockHeld {
+		automation.clockOffsetMS = i64(automation.clockHeldMS) - i64(SDL.GetTicks())
+		automation.clockHeld = false
+	}
+}
+
+// What the UI's clock shows for SDL's time ms.
+@(private)
+automationClock :: proc(ctx: ^Context, ms: u64) -> u64 {
+	automation := ctx.automation
+	if automation == nil {
+		return ms
+	}
+	if automation.clockHeld {
+		return automation.clockHeldMS
+	}
+	return u64(i64(ms) + automation.clockOffsetMS)
 }
 
 // Finds the most recently drawn hit-test area of the widget with id.
@@ -205,6 +264,6 @@ automationText :: #force_inline proc(ctx: ^Context, r: Rect, str: string) {
 @(private)
 automationWidget :: #force_inline proc(ctx: ^Context, id: ID, r: Rect) {
 	if ctx.automation != nil {
-		Automation_recordWidget(ctx.automation, id, r, currentClip(ctx))
+		Automation_recordWidget(ctx.automation, id, r, currentClip(ctx), guardHolds(ctx))
 	}
 }

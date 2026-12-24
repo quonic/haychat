@@ -78,6 +78,9 @@ handleEvent :: proc(ctx: ^Context, event: ^SDL.Event) -> bool {
 			input.mousePressed[button] = true
 			if button == .Left {
 				input.clickCount = int(event.button.clicks)
+				if event.button.clicks <= 1 {
+					ctx.pressBeganMS = automationClock(ctx, event.button.timestamp / 1_000_000)
+				}
 			}
 		} else {
 			input.mouseDown[button] = false

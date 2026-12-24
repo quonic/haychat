@@ -178,6 +178,14 @@ viewComposerNoteLine :: proc(ctx: ^ui.Context, area: ^ui.Rect, text: string, col
 	ui.wrappedLabel(ctx, ui.shrinkXY(line, padding, 0), text, color)
 }
 
+// Sending without encryption is offered as soon as the other side has no usable key, which can
+// happen while the user is writing (ui/guard.odin). The confirmation the switch opens is in the
+// same guard, so it does not wait again.
+@(private = "file")
+directFallbackGuard :: proc(serverID, peerUserID: int) -> ui.ID {
+	return ui.idOf("dm-fallback-guard", serverID, peerUserID)
+}
+
 // The "Send unencrypted" button under the label, right-aligned. Returns whether it was clicked.
 @(private = "file")
 viewDirectFallbackSendRow :: proc(
@@ -193,6 +201,8 @@ viewDirectFallbackSendRow :: proc(
 		ui.dp(ctx, ctx.theme.padding * 4)
 	button := ui.cutRight(&row, width)
 	button.h = ui.dp(ctx, ROW_HEIGHT)
+	ui.beginGuard(ctx, directFallbackGuard(serverID, peerUserID))
+	defer ui.endGuard(ctx)
 	return ui.button(
 		ctx,
 		ui.idOf("dm-send-unencrypted", serverID, peerUserID),
@@ -229,6 +239,8 @@ viewDirectEncryptionBanner :: proc(
 	ui.wrappedLabel(ctx, ui.cutTop(&content, textH), text, ctx.theme.fg)
 	_ = ui.cutTop(&content, ui.dp(ctx, PANEL_PADDING))
 	row := ui.cutTop(&content, rowH)
+	ui.beginGuard(ctx, directFallbackGuard(serverID, peerUserID))
+	defer ui.endGuard(ctx)
 	if composer.mode == .Confirm {
 		if viewDirectBannerButton(
 			ctx,

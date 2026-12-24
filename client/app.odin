@@ -223,6 +223,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		WindowRaiseWatch_init(&raiseWatch)
 	}
 	defer WindowRaiseWatch_deinit(&raiseWatch)
+	raises: WindowRaises
 	// A conversation counts as viewed, and is marked read, only while the window has focus.
 	// A UI script drives the window like a user sitting at it, so it counts as focused even
 	// where the video driver (offscreen) never reports focus.
@@ -283,7 +284,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if !redraw {
 			waitMS := u64(IDLE_MAX_WAIT_MS)
 			if ctx.nextDeadlineMS != ui.NO_DEADLINE {
-				now := u64(SDL.GetTicks())
+				now := ui.clockMS(&ctx)
 				waitMS = ctx.nextDeadlineMS > now ? min(waitMS, ctx.nextDeadlineMS - now) : 0
 			}
 			if wakeProc == nil {
@@ -328,6 +329,11 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if SDL.WaitEventTimeout(&event, timeout) {
 			for {
 				appTrackWindowFocus(&state, &event, script != nil)
+				if event.type == .WINDOW_FOCUS_GAINED &&
+				   WindowRaises_broughtFocus(raises, time.tick_now()) {
+					// Only now is the window in front for sure.
+					ui.restartGuards(&ctx)
+				}
 				if appHandleVoiceEvent(&state, &event, ui.hasTextFocus(&ctx)) {
 					redraw = true
 				}
@@ -371,16 +377,23 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			redraw = true
 		}
 		// A link another process passed on shows its confirmation, in front of the browser it was
-		// opened in.
+		// opened in. A scripted window stays where it is.
 		if State_pollLinkHandoff(&state) {
 			redraw = true
-			if script == nil {
+			if script == nil && WindowRaises_takeLink(&raises, time.tick_now()) {
+				fmt.eprintln("[Info] A haychat link brought the window to the front")
 				windowRaise(window)
+				ui.restartGuards(&ctx)
+			} else if script == nil {
+				fmt.eprintln("[Info] Another haychat link so soon only asks for attention")
+				windowAskAttention(window)
 			}
 		}
 		if WindowRaiseWatch_poll(&raiseWatch) {
 			fmt.eprintln("[Info] Another start of HayChat on this profile asked for this window")
+			raises.raisedAt = time.tick_now()
 			windowRaise(window)
+			ui.restartGuards(&ctx)
 		}
 		// Encrypted voice (voice_e2ee.odin): timed rotations, epoch grace and key requests.
 		State_voiceE2EETick(&state)
@@ -398,7 +411,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_voiceSyncPushToTalk(&state, ui.hasTextFocus(&ctx)) {
 			redraw = true
 		}
-		if ctx.nextDeadlineMS != ui.NO_DEADLINE && u64(SDL.GetTicks()) >= ctx.nextDeadlineMS {
+		if ctx.nextDeadlineMS != ui.NO_DEADLINE && ui.clockMS(&ctx) >= ctx.nextDeadlineMS {
 			redraw = true
 		}
 		if State_voiceRedrawDue(&state, u64(SDL.GetTicks()), &voicePollAtMS) {
@@ -420,12 +433,13 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			state.videoUI.framePending = false
 		}
 		if redraw {
+			frameMS := u64(SDL.GetTicks())
 			ui.beginFrame(&ctx)
 			viewApp(&state, &ctx)
 			ui.endFrame(&ctx)
 			// The frame drew every new picture.
 			state.videoUI.framePending = false
-			state.videoUI.lastVideoFrameMS = ctx.nowMS
+			state.videoUI.lastVideoFrameMS = frameMS
 		}
 		// What the frame drew becomes the quality each stream is asked for (design 9.2).
 		videoWantedWait = State_videoUpdateWanted(&state, u64(SDL.GetTicks()))

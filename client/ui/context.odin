@@ -71,6 +71,9 @@ Context :: struct {
 	automation:        ^Automation, // Scripted-driver records; nil unless enableAutomation ran
 	overlay:           OverlayState, // The modal layer drawn on top (overlay.odin)
 	menu:              MenuState, // The open popup menu's highlight (menu.odin)
+	guards:            map[ID]Guard, // What appeared by itself and is on screen (guard.odin)
+	guardScope:        GuardScope,
+	pressBeganMS:      u64, // When the last left press's series of clicks began
 	textMenu:          TextMenuState, // A text input's context menu requests (text_input.odin)
 }
 
@@ -116,6 +119,7 @@ destroy :: proc(ctx: ^Context) {
 	delete(ctx.texts)
 	delete(ctx.emojiTextures)
 	delete(ctx.scrolls)
+	delete(ctx.guards)
 	delete(ctx.clipStack)
 	delete(ctx.input.events)
 	delete(ctx.overlay.events)
@@ -229,7 +233,7 @@ requestFrame :: proc(ctx: ^Context) {
 
 beginFrame :: proc(ctx: ^Context) {
 	ctx.frame += 1
-	ctx.nowMS = u64(SDL.GetTicks())
+	ctx.nowMS = clockMS(ctx)
 	ctx.needsFrame = false
 	ctx.nextDeadlineMS = NO_DEADLINE
 	ctx.focusDrawn = false
@@ -238,6 +242,7 @@ beginFrame :: proc(ctx: ^Context) {
 	ctx.textInputWanted = false
 	ctx.textInputSecret = false
 	ctx.hoverSeen = false
+	ctx.guardScope = {}
 	ctx.tooltip = {}
 	ctx.wantCursor = .DEFAULT
 	clear(&ctx.clipStack)
@@ -280,6 +285,7 @@ endFrame :: proc(ctx: ^Context) {
 		automationCapture(ctx)
 	}
 	_ = SDL.RenderPresent(ctx.renderer)
+	guardsEndFrame(ctx)
 
 	// Hover and press state settle one frame after input, so draw once more after any input.
 	if input.hadEvents {
@@ -378,7 +384,7 @@ mouseOver :: proc(ctx: ^Context, r: Rect) -> bool {
 		return false
 	}
 	p := ctx.input.mousePos
-	if overlayBlocks(ctx.overlay.block, ctx.overlay.blocking, ctx.overlay.drawing, p) {
+	if overlayBlocks(ctx.overlay.block, ctx.overlay.blocking, overlayOnTop(ctx), p) {
 		return false
 	}
 	if len(ctx.clipStack) > 0 && !contains(ctx.clipStack[len(ctx.clipStack) - 1], p) {
@@ -394,11 +400,16 @@ Interaction :: struct {
 	clicked: bool, // The left button was released over the widget that it was pressed on
 }
 
-// Tracks mouse interaction for a widget occupying r.
+// Tracks mouse interaction for a widget occupying r. One that is held back (guard.odin) reports
+// nothing.
 interact :: proc(ctx: ^Context, id: ID, r: Rect) -> (result: Interaction) {
 	input := &ctx.input
 	automationWidget(ctx, id, r)
-	result.hovered = mouseOver(ctx, r) && (ctx.active == 0 || ctx.active == id)
+	over := mouseOver(ctx, r)
+	if guardInteract(ctx, id, over) {
+		return
+	}
+	result.hovered = over && (ctx.active == 0 || ctx.active == id)
 	if result.hovered && input.mousePressed[.Left] && !ctx.pressConsumed {
 		ctx.active = id
 		ctx.pressConsumed = true
@@ -407,7 +418,7 @@ interact :: proc(ctx: ^Context, id: ID, r: Rect) -> (result: Interaction) {
 	if ctx.active == id {
 		result.held = true
 		if input.mouseReleased[.Left] {
-			result.clicked = mouseOver(ctx, r)
+			result.clicked = over
 		}
 	}
 	return

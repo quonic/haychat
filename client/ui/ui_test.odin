@@ -637,3 +637,223 @@ testPasswordFocusKeepsNoComposedText :: proc(t: ^testing.T) {
 	_ = handleEvent(&ctx, &event)
 	testing.expect(t, ctx.preedit == "", "expected a password input to keep no preedit")
 }
+
+// A picture in memory for a window, for the guards (guard.odin): two buttons, a clock the test
+// moves, and frames that go through beginFrame and endFrame like the real ones.
+@(private = "file")
+GuardedWindow :: struct {
+	using ctx:    Context,
+	surface:      ^SDL.Surface, // What the renderer draws into
+	guard:        ID, // The guard doIt is in; 0 draws it without one
+	underOverlay: bool, // Another overlay covers the one with doIt
+	doIt, cancel: int, // How often each was clicked
+}
+
+@(private = "file")
+GUARDED_DO_IT :: Rect{0, 0, 100, 40}
+@(private = "file")
+GUARDED_CANCEL :: Rect{200, 0, 100, 40}
+
+@(private = "file")
+GuardedWindow_init :: proc(window: ^GuardedWindow) {
+	window.surface = SDL.CreateSurface(400, 300, .RGBA8888)
+	window.renderer = SDL.CreateSoftwareRenderer(window.surface)
+	assert(window.renderer != nil, "expected a renderer that needs no screen")
+	enableAutomation(&window.ctx)
+	Automation_holdClock(window.automation)
+	window.guard = idOf("question", 1)
+}
+
+@(private = "file")
+GuardedWindow_destroy :: proc(window: ^GuardedWindow) {
+	SDL.DestroyRenderer(window.renderer)
+	SDL.DestroySurface(window.surface)
+	Automation_destroy(window.automation)
+	delete(window.guards)
+	delete(window.clipStack)
+	delete(window.input.events)
+	delete(window.overlay.events)
+}
+
+@(private = "file")
+GuardedWindow_frame :: proc(window: ^GuardedWindow) {
+	ctx := &window.ctx
+	beginFrame(ctx)
+	beginOverlay(ctx, idOf("dialog"), Rect{0, 0, 400, 300})
+	if window.guard != 0 {
+		beginGuard(ctx, window.guard)
+	}
+	window.doIt += interact(ctx, idOf("do-it"), GUARDED_DO_IT).clicked ? 1 : 0
+	endGuard(ctx)
+	window.cancel += interact(ctx, idOf("cancel"), GUARDED_CANCEL).clicked ? 1 : 0
+	endOverlay(ctx)
+	if window.underOverlay {
+		beginOverlay(ctx, idOf("menu"), Rect{0, 0, 400, 300})
+		endOverlay(ctx)
+	}
+	endFrame(ctx)
+	Input_reset(&ctx.input)
+}
+
+@(private = "file")
+GuardedWindow_button :: proc(window: ^GuardedWindow, r: Rect, down: bool, clicks := 1) {
+	p := rectCentre(r)
+	event: SDL.Event
+	event.button = SDL.MouseButtonEvent {
+		type   = down ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP,
+		button = SDL.BUTTON_LEFT,
+		down   = down,
+		clicks = u8(clicks),
+		x      = p.x,
+		y      = p.y,
+	}
+	window.input.mouseInWindow = true
+	_ = handleEvent(&window.ctx, &event)
+	GuardedWindow_frame(window)
+}
+
+// Presses and releases on r, each drawn in a frame of its own. clicks is SDL's count: 2 for the
+// second half of a double click.
+@(private = "file")
+GuardedWindow_click :: proc(window: ^GuardedWindow, r: Rect, clicks := 1) {
+	GuardedWindow_button(window, r, true, clicks)
+	GuardedWindow_button(window, r, false, clicks)
+}
+
+@(private = "file")
+GuardedWindow_held :: proc(window: ^GuardedWindow) -> bool {
+	return Automation_heldAt(window.automation, rectCentre(GUARDED_DO_IT))
+}
+
+@(test)
+testGuardHoldsBackWhatAppearedByItself :: proc(t: ^testing.T) {
+	window: GuardedWindow
+	GuardedWindow_init(&window)
+	defer GuardedWindow_destroy(&window)
+	advance :: proc(window: ^GuardedWindow, ms: u64) {
+		assert(Automation_advanceClock(window.automation, ms), "expected the clock held")
+	}
+
+	GuardedWindow_frame(&window)
+	testing.expect(t, GuardedWindow_held(&window), "expected the button held back at first")
+	shownMS := clockMS(&window.ctx)
+	testing.expectf(
+		t,
+		window.nextDeadlineMS == shownMS + GUARD_MS,
+		"expected a frame asked for at %d, got %d",
+		shownMS + GUARD_MS,
+		window.nextDeadlineMS,
+	)
+	advance(&window, GUARD_MS - 1)
+	GuardedWindow_click(&window, GUARDED_DO_IT)
+	testing.expect(t, window.doIt == 0, "expected a click just before the end ignored")
+	GuardedWindow_click(&window, GUARDED_CANCEL)
+	testing.expect(t, window.cancel == 1, "expected Cancel to work at once")
+
+	// The ignored click held it back for as long again, and it says so.
+	advance(&window, GUARD_MS - 1)
+	GuardedWindow_frame(&window)
+	testing.expect(t, GuardedWindow_held(&window), "expected the click to extend the delay")
+	advance(&window, 1)
+	GuardedWindow_frame(&window)
+	testing.expect(t, !GuardedWindow_held(&window), "expected it ready after the delay")
+	testing.expect(t, window.nextDeadlineMS == NO_DEADLINE, "expected no more frames asked for")
+
+	// Neither the rest of a series of clicks that began too early counts, however late.
+	GuardedWindow_click(&window, GUARDED_DO_IT, clicks = 2)
+	testing.expect(t, window.doIt == 0 && GuardedWindow_held(&window), "expected no double click")
+	advance(&window, GUARD_MS)
+	GuardedWindow_frame(&window)
+	GuardedWindow_click(&window, GUARDED_DO_IT)
+	testing.expectf(t, window.doIt == 1, "expected a new click to count, got %d", window.doIt)
+}
+
+// Pressed before it was held back, or while it was, and released after: neither is a click.
+@(test)
+testGuardIgnoresAButtonThatWasAlreadyDown :: proc(t: ^testing.T) {
+	window: GuardedWindow
+	GuardedWindow_init(&window)
+	defer GuardedWindow_destroy(&window)
+	GuardedWindow_frame(&window)
+	GuardedWindow_button(&window, GUARDED_DO_IT, true)
+	_ = Automation_advanceClock(window.automation, 10 * GUARD_MS)
+	GuardedWindow_frame(&window)
+	GuardedWindow_button(&window, GUARDED_DO_IT, false)
+	testing.expect(t, window.doIt == 0, "expected a release after the delay not to be a click")
+
+	GuardedWindow_button(&window, GUARDED_DO_IT, true)
+	testing.expect(t, window.active == idOf("do-it"), "expected the button pressed")
+	restartGuards(&window.ctx)
+	testing.expect(t, window.needsFrame, "expected the restart to ask for a frame")
+	GuardedWindow_frame(&window)
+	testing.expect(t, window.active == 0, "expected the restart to let the button go")
+	_ = Automation_advanceClock(window.automation, GUARD_MS)
+	GuardedWindow_frame(&window)
+	GuardedWindow_button(&window, GUARDED_DO_IT, false)
+	testing.expect(t, window.doIt == 0, "expected its release not to be a click either")
+}
+
+@(test)
+testGuardStartsAgainForAnotherQuestion :: proc(t: ^testing.T) {
+	window: GuardedWindow
+	GuardedWindow_init(&window)
+	defer GuardedWindow_destroy(&window)
+	ready :: proc(window: ^GuardedWindow) {
+		GuardedWindow_frame(window)
+		_ = Automation_advanceClock(window.automation, GUARD_MS)
+		GuardedWindow_frame(window)
+		assert(!GuardedWindow_held(window), "expected it ready")
+	}
+
+	ready(&window)
+	GuardedWindow_frame(&window)
+	testing.expect(t, !GuardedWindow_held(&window), "expected the same question to stay ready")
+	window.guard = idOf("question", 2)
+	GuardedWindow_frame(&window)
+	testing.expect(t, GuardedWindow_held(&window), "expected a second question held back")
+
+	ready(&window)
+	restartGuards(&window.ctx)
+	GuardedWindow_frame(&window)
+	testing.expect(t, GuardedWindow_held(&window), "expected a restart to hold it back")
+
+	// Gone for a frame, in which nothing with a guard is drawn, and there again.
+	ready(&window)
+	window.guard = 0
+	GuardedWindow_frame(&window)
+	testing.expect(t, len(window.guards) == 0, "expected what is gone forgotten")
+	testing.expect(t, !GuardedWindow_held(&window), "expected no delay outside a guard")
+	window.guard = idOf("question", 2)
+	GuardedWindow_frame(&window)
+	testing.expect(t, GuardedWindow_held(&window), "expected it held back when it came back")
+}
+
+// Two overlays in one frame: only the last one, which covers the other, takes the pointer. The
+// covered one is held back once it is on top.
+@(test)
+testGuardWaitsWhileItsDialogIsCovered :: proc(t: ^testing.T) {
+	window: GuardedWindow
+	GuardedWindow_init(&window)
+	defer GuardedWindow_destroy(&window)
+	window.underOverlay = true
+	GuardedWindow_frame(&window)
+	_ = Automation_advanceClock(window.automation, 10 * GUARD_MS)
+	GuardedWindow_frame(&window)
+	GuardedWindow_click(&window, GUARDED_DO_IT)
+	GuardedWindow_click(&window, GUARDED_CANCEL)
+	testing.expect(
+		t,
+		window.doIt == 0 && window.cancel == 0,
+		"expected no click through the overlay on top",
+	)
+	window.underOverlay = false
+	GuardedWindow_frame(&window)
+	GuardedWindow_frame(&window)
+	testing.expect(t, GuardedWindow_held(&window), "expected it held back once it is on top")
+	GuardedWindow_click(&window, GUARDED_DO_IT)
+	_ = Automation_advanceClock(window.automation, GUARD_MS)
+	GuardedWindow_frame(&window)
+	testing.expect(t, window.doIt == 0, "expected a click too early ignored")
+	GuardedWindow_click(&window, GUARDED_DO_IT)
+	testing.expect(t, window.doIt == 1, "expected a later one to count")
+}

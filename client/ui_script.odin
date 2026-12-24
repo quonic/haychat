@@ -175,6 +175,12 @@ UIScriptCommandKind :: enum u8 {
 	// #136: keeps the server's answers to key fetches back, so that a direct conversation
 	// stays at "Setting up encryption…" for as long as the script needs.
 	HoldKeys,
+	// #311: a click that does not wait until a button that appeared by itself is ready, and the
+	// clock its delay goes by.
+	ClickNow,
+	ClockHold,
+	ClockAdvance,
+	ClockRun,
 }
 
 UI_SCRIPT_COMMAND_NAMES := [UIScriptCommandKind]string {
@@ -204,6 +210,10 @@ UI_SCRIPT_COMMAND_NAMES := [UIScriptCommandKind]string {
 	.VideoSource  = "video-source",
 	.WaitID       = "wait-id",
 	.HoldKeys     = "hold-keys",
+	.ClickNow     = "click-now",
+	.ClockHold    = "clock",
+	.ClockAdvance = "clock",
+	.ClockRun     = "clock",
 }
 
 UIScriptKey :: struct {
@@ -218,7 +228,9 @@ UIScriptCommand :: struct {
 	text:      string, // Owned: the TEXT, NAME, FILE or SPEC argument, or the key's name
 	over:      string, // Owned: scroll-until's OVER, the drawn text the wheel turns over, or ""
 	count:     int, // wait-count: how many times the text must be drawn; scroll: the notches
-	timeoutMS: int, // wait: the duration; wait-text, wait-count, scroll-until: the timeout
+	// wait, clock advance: the duration; wait-text, wait-count, scroll-until, and click and
+	// click-id on a button that is held back: the timeout
+	timeoutMS: int,
 	x, y:      f32, // click X Y, right-click X Y and scroll(-until) X Y N, in window coordinates
 	ids:       [UI_SCRIPT_MAX_IDS]int, // click-id, right-click-id: the integers after the name
 	idCount:   int,
@@ -413,6 +425,7 @@ uiScriptParseLine :: proc(
 				command.kind = .Hover
 			case:
 				command.kind = .Click
+				command.timeoutMS = UI_SCRIPT_DEFAULT_TIMEOUT_MS
 			}
 			ok = len(args[0].text) > 0
 			text = args[0].text
@@ -493,6 +506,7 @@ uiScriptParseLine :: proc(
 			command.kind = .HoverID
 		case:
 			command.kind = .ClickID
+			command.timeoutMS = UI_SCRIPT_DEFAULT_TIMEOUT_MS
 		}
 		ok = len(args) >= 1 && len(args) <= 1 + UI_SCRIPT_MAX_IDS && len(args[0].text) > 0
 		for index := 1; ok && index < len(args); index += 1 {
@@ -568,6 +582,36 @@ uiScriptParseLine :: proc(
 		ok = len(args) == 1 && (args[0].text == "on" || args[0].text == "off")
 		if !ok {
 			return {}, false, "usage: hold-keys on|off"
+		}
+		text = args[0].text
+	case "click-now":
+		command.kind = .ClickNow
+		if len(args) != 1 || len(args[0].text) == 0 {
+			return {}, false, "usage: click-now \"TEXT\""
+		}
+		text = args[0].text
+	case "clock":
+		// The UI's clock only: the script's own waits and timeouts, the network and every
+		// other timer go on.
+		ok = len(args) > 0
+		switch ok ? args[0].text : "" {
+		case "hold":
+			command.kind = .ClockHold
+			ok = len(args) == 1
+		case "run":
+			command.kind = .ClockRun
+			ok = len(args) == 1
+		case "advance":
+			command.kind = .ClockAdvance
+			ok = len(args) == 2 && !args[1].quoted
+			if ok {
+				command.timeoutMS, ok = headlessParseNumber(args[1].text, HEADLESS_MAX_WAIT_MS)
+			}
+		case:
+			ok = false
+		}
+		if !ok {
+			return {}, false, "usage: clock hold, clock advance MS or clock run"
 		}
 		text = args[0].text
 	case "wait-id":
@@ -804,6 +848,7 @@ uiScriptResult :: proc(command: ^UIScriptCommand, hideTyped: bool) -> UIScriptRe
 	     .WaitGone,
 	     .AssertText,
 	     .Click,
+	     .ClickNow,
 	     .RightClick,
 	     .ScrollUntil,
 	     .Hover:
@@ -812,8 +857,11 @@ uiScriptResult :: proc(command: ^UIScriptCommand, hideTyped: bool) -> UIScriptRe
 		result.text = hideTyped ? UI_SCRIPT_HIDDEN_TEXT : command.text
 	case .ClickID, .RightClickID, .HoverID, .WaitID:
 		result.name = command.text
-	case .VideoSource, .HoldKeys:
+	case .VideoSource, .HoldKeys, .ClockHold, .ClockRun:
 		result.text = command.text
+	case .ClockAdvance:
+		result.text = command.text
+		result.ms = command.timeoutMS
 	case .Key:
 		result.key = command.text
 	case .Screenshot, .AttachFile, .SavePath, .DropFile:
@@ -1011,6 +1059,28 @@ uiScriptWindowPoint :: proc(ctx: ^ui.Context, r: ui.Rect) -> ui.Vec2 {
 	return ui.rectCentre(r) / density
 }
 
+// Whether a click on r has to wait: the button there appeared by itself a moment ago and is held
+// back (ui/guard.odin), like for a user who sees it disabled. Fails the command, and returns true
+// as well, when it has waited for too long.
+@(private = "file")
+uiScriptAwaitReady :: proc(
+	runner: ^UIScriptRunner,
+	ctx: ^ui.Context,
+	result: UIScriptResultJSON,
+	r: ui.Rect,
+	elapsed: int,
+) -> bool {
+	if !ui.Automation_heldAt(ctx.automation, ui.rectCentre(r)) {
+		return false
+	}
+	timeoutMS := runner.commands[runner.index].timeoutMS
+	if elapsed >= timeoutMS {
+		message := fmt.tprintf("timed out after %d ms: the button is held back", timeoutMS)
+		uiScriptFail(runner, result, message)
+	}
+	return true
+}
+
 // Runs the current command as far as it can go without blocking. Called by the UI loop once
 // per iteration, between frames; it never draws.
 UIScriptRunner_step :: proc(
@@ -1094,10 +1164,13 @@ UIScriptRunner_step :: proc(
 		} else {
 			uiScriptFail(runner, result, "the text is not drawn in the current frame")
 		}
-	case .Click, .RightClick:
+	case .Click, .ClickNow, .RightClick:
 		rect, found := ui.Automation_findText(automation, command.text)
 		if !found {
 			uiScriptFail(runner, result, "no drawn text equals TEXT in the current frame")
+			return
+		}
+		if command.kind == .Click && uiScriptAwaitReady(runner, ctx, result, rect, elapsed) {
 			return
 		}
 		point := uiScriptWindowPoint(ctx, rect)
@@ -1109,6 +1182,9 @@ UIScriptRunner_step :: proc(
 		rect, found := ui.Automation_findWidget(automation, id)
 		if !found {
 			uiScriptFail(runner, result, "no widget with that ID is on screen in the current frame")
+			return
+		}
+		if command.kind == .ClickID && uiScriptAwaitReady(runner, ctx, result, rect, elapsed) {
 			return
 		}
 		point := uiScriptWindowPoint(ctx, rect)
@@ -1235,6 +1311,21 @@ UIScriptRunner_step :: proc(
 			return
 		}
 		State_holdUserKeys(runner.state, command.text == "on")
+		uiScriptAdvance(runner, result)
+		runner.settleUntilFrame = ctx.frame + UI_SCRIPT_SETTLE_FRAMES
+		ui.requestFrame(ctx)
+	case .ClockHold, .ClockAdvance, .ClockRun:
+		#partial switch command.kind {
+		case .ClockHold:
+			ui.Automation_holdClock(automation)
+		case .ClockRun:
+			ui.Automation_runClock(automation)
+		case:
+			if !ui.Automation_advanceClock(automation, u64(command.timeoutMS)) {
+				uiScriptFail(runner, result, "the clock runs: hold it first")
+				return
+			}
+		}
 		uiScriptAdvance(runner, result)
 		runner.settleUntilFrame = ctx.frame + UI_SCRIPT_SETTLE_FRAMES
 		ui.requestFrame(ctx)
