@@ -16,7 +16,8 @@ a server you run yourself, with a lightweight native client for Windows and Linu
 - **Voice rooms** with Opus audio, voice activity or push-to-talk (also while another window has
   focus), per-user volume and mute, and automatic re-join after a reconnect.
 - **Unread counts** kept by the server, so they follow you to every device.
-- **Several servers** in one client, each with its own display name and settings.
+- **Several servers** in one client, each with its own display name and settings, which a
+  [settings file](docs/user-guide.md#exporting-and-importing-settings) carries to another computer.
 - **Administration from the client:** create, edit and delete rooms (text, voice, or both),
   grant the admin role, rename, kick, ban and unban accounts, and give roles with delegated
   permissions (room management, invite codes, approving sign-ups) and per-room permissions.
