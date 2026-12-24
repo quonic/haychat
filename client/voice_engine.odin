@@ -518,6 +518,8 @@ VoiceEngine :: struct {
 	sdlAudioInitialised: bool,
 	// A named device was not found and the default was used.
 	captureFellBack:     bool,
+	// The default microphone was opened by its name (VoiceDevices.openCapture).
+	captureByName:       bool,
 	playbackFellBack:    bool,
 	// config.captureOptional: no microphone could be opened, lastError says why, and silence is
 	// captured but never sent. microphonePending says that there are some, but that the system
@@ -718,6 +720,7 @@ VoiceEngine_open :: proc(engine: ^VoiceEngine) -> bool {
 	}
 	engine.errorLength = 0
 	engine.captureFellBack = false
+	engine.captureByName = false
 	engine.playbackFellBack = false
 	engine.microphoneMissing = false
 	engine.microphonePending = false
@@ -949,12 +952,13 @@ VoiceEngine_devices :: proc(engine: ^VoiceEngine) -> ^VoiceDevices {
 	return engine.config.devices == nil ? &voiceSDLDevices : engine.config.devices
 }
 
-// What came of opening a microphone: the engine's captureStream, captureFellBack and
-// microphonePending, and, temp-allocated, why there is no stream.
+// What came of opening a microphone: the engine's captureStream, captureFellBack, captureByName
+// and microphonePending, and, temp-allocated, why there is no stream.
 @(private = "file")
 VoiceMicrophoneOpened :: struct {
 	stream:   ^SDL.AudioStream,
 	fellBack: bool,
+	byName:   bool,
 	pending:  bool,
 	problem:  string,
 }
@@ -981,7 +985,7 @@ VoiceEngine_openMicrophone :: proc(
 	opened.problem = VOICE_NO_MICROPHONE_PROBLEM
 	voiceListDeviceNames(devices, names, true)
 	if len(names) > 0 {
-		opened.stream, opened.fellBack = devices->openCapture(
+		opened.stream, opened.fellBack, opened.byName = devices->openCapture(
 			engine.config.source.deviceName,
 		)
 		if opened.stream == nil {
@@ -1009,6 +1013,7 @@ VoiceEngine_openCapture :: proc(engine: ^VoiceEngine) -> bool {
 	opened := VoiceEngine_openMicrophone(engine, &engine.microphonesSeen)
 	engine.captureStream = opened.stream
 	engine.captureFellBack = opened.fellBack
+	engine.captureByName = opened.byName && opened.stream != nil
 	if engine.captureStream != nil {
 		return true
 	}

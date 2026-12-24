@@ -10,6 +10,7 @@ package client
 import "base:runtime"
 import "core:math"
 import "core:strings"
+import "core:time"
 import "hotkey"
 import "opus"
 import SDL "vendor:sdl3"
@@ -529,6 +530,7 @@ State_stopVoiceTest :: proc(state: ^State) {
 	}
 	VoiceEngine_destroy(panel.testEngine)
 	panel.testEngine = nil
+	state.voice.devices.reopenTest = false
 }
 
 // Keeps the test from running beside a voice session (the user may join, or re-join after a
@@ -660,7 +662,7 @@ voiceDeviceListed :: proc(names: []string, name: string) -> bool {
 // there is one now.
 State_voiceRetryMicrophone :: proc(state: ^State) -> bool {
 	engine := state.voice.engine
-	if engine == nil || !engine.microphoneMissing {
+	if engine == nil || !engine.microphoneMissing || !State_voiceDevicesSettled(state) {
 		return false
 	}
 	opens, went := VoiceEngine_microphoneOpens(engine)
@@ -672,29 +674,73 @@ State_voiceRetryMicrophone :: proc(state: ^State) -> bool {
 }
 
 // SDL reported an audio device added or removed: refresh the panel's lists, and reopen an
-// engine whose named device went away (it falls back to the system default) or came back.
+// engine whose named device went away (it falls back to the system default) or came back; on
+// PipeWire once the devices have settled (State_voiceDevicesTick).
 // Without a microphone the joined engine goes on playing (VoiceEngineConfig.captureOptional),
 // and takes the next one that is plugged in, muted unless it is the user's own
 // (voice_microphone.odin). The microphone test ends then, and says why.
 State_voiceAudioDevicesChanged :: proc(state: ^State) {
 	State_refreshVoiceDevices(state)
+	watch := &state.voice.devices
+	watch.changedAt = time.tick_now()
 	if state.voice.engine != nil {
-		State_voiceEngineDevicesChanged(state)
+		State_voiceMicrophoneNoteUsed(state)
+		reopen, went := voiceEngineNeedsReopen(state.voice.engine)
+		state.voice.microphone.missing ||= went
+		watch.reopen ||= reopen
 	}
 	if state.voicePanel.testEngine != nil {
-		if reopen, _ := voiceEngineNeedsReopen(state.voicePanel.testEngine); reopen {
-			State_stopVoiceTest(state)
-			State_startVoiceTest(state)
-		}
+		reopen, _ := voiceEngineNeedsReopen(state.voicePanel.testEngine)
+		watch.reopenTest ||= reopen
 	}
+	_ = State_voiceReopenSettled(state)
 }
 
+// Opens what the last device events left to be opened again, unless they are too recent. Returns
+// whether it did.
 @(private = "file")
-State_voiceEngineDevicesChanged :: proc(state: ^State) {
-	State_voiceMicrophoneNoteUsed(state)
-	reopen, went := voiceEngineNeedsReopen(state.voice.engine)
-	state.voice.microphone.missing ||= went
+State_voiceReopenSettled :: proc(state: ^State) -> bool {
+	watch := &state.voice.devices
+	if (!watch.reopen && !watch.reopenTest) || !State_voiceDevicesSettled(state) {
+		return false
+	}
+	reopen, reopenTest := watch.reopen, watch.reopenTest
+	watch.reopen, watch.reopenTest = false, false
 	if reopen {
 		State_voiceRestartEngine(state, hotplug = true)
 	}
+	if reopenTest && state.voicePanel.testEngine != nil {
+		State_stopVoiceTest(state)
+		State_startVoiceTest(state)
+	}
+	return true
+}
+
+// Whether a device may be opened that the user did not just ask for.
+@(private = "file")
+State_voiceDevicesSettled :: proc(state: ^State) -> bool {
+	devices := state.voice.engineTemplate.devices
+	devices = devices == nil ? &voiceSDLDevices : devices
+	return time.tick_since(state.voice.devices.changedAt) >= devices->settle()
+}
+
+// On every pass of the client's loop: opens again what waited for the devices to settle, and
+// follows the system to another default microphone where SDL does not. Returns whether the window
+// has to be drawn again.
+State_voiceDevicesTick :: proc(state: ^State) -> bool {
+	changed := State_voiceReopenSettled(state)
+	watch := &state.voice.devices
+	engine := State_voiceMeterEngine(state)
+	if engine != nil &&
+	   engine.captureByName &&
+	   time.tick_since(watch.askedAt) >= VOICE_DEFAULT_INPUT_POLL &&
+	   State_voiceDevicesSettled(state) {
+		watch.askedAt = time.tick_now()
+		if voiceEngineDefaultMoved(engine) {
+			watch.reopen = engine == state.voice.engine
+			watch.reopenTest = !watch.reopen
+			changed = State_voiceReopenSettled(state) || changed
+		}
+	}
+	return State_voiceMicrophoneTick(state) || changed
 }
