@@ -1055,9 +1055,7 @@ testRoomChainsRefusedAndLostFiles :: proc(t: ^testing.T) {
 // message this client knew when it sealed it, and an edit is not.
 @(test)
 testRoomChainsUnknownOutcome :: proc(t: ^testing.T) {
-	_ = t
-	roomChainTestBegin()
-	defer roomChainTestEnd()
+	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	pair := roomChainTestPair()
 	defer roomChainTestPairDeinit(&pair)

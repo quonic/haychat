@@ -375,9 +375,7 @@ testRouterAttachmentRemovalFansOutToReadersAndEndsDownloads :: proc(t: ^testing.
 // back the file goes and its readers hear of it, or the admin hears that nothing was removed.
 @(test)
 testRouterAttachmentRemovalWhoseAnswerWasLost :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	for applied in ([]bool{false, true}) {
 		h := modTestHarness()
 		defer routerTestHarness_deinit(&h)
