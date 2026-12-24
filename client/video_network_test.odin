@@ -655,6 +655,25 @@ testVideoChannelSendsAndReceivesFragments :: proc(t: ^testing.T) {
 
 // ── The receive thread ────────────────────────────────────────────
 
+// A receiver sends both control requests and NACKs, through bridges every test shares: one that
+// runs a receiver takes both, or its traffic ends up in another test's counts.
+@(private = "file")
+testVideoReceiverUseStubs :: proc() {
+	sync.mutex_lock(&videoControlSendBridgeTestMutex)
+	testVideoControlUseStub()
+	sync.mutex_lock(&videoDatagramSendBridgeTestMutex)
+	videoDatagramTestCount = 0
+	videoDatagramSendBridge = videoDatagramSendBridgeTestStub
+}
+
+@(private = "file")
+testVideoReceiverRestore :: proc() {
+	videoDatagramSendBridge = ClientServerTransport_sendVideoDatagram
+	sync.mutex_unlock(&videoDatagramSendBridgeTestMutex)
+	testVideoControlRestore()
+	sync.mutex_unlock(&videoControlSendBridgeTestMutex)
+}
+
 @(private = "file")
 testVideoPushFragment :: proc(receiver: ^VideoReceiver, fragment: VideoInboundFragment) {
 	server := common.ServerVideoFragment {
@@ -690,15 +709,8 @@ testVideoReceiverAsksForLostFragments :: proc(t: ^testing.T) {
 	session.allocator = context.allocator
 	transport.video = {session = session, roomID = 6, sessionGeneration = 1}
 
-	sync.mutex_lock(&videoControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&videoControlSendBridgeTestMutex)
-	testVideoControlUseStub()
-	defer testVideoControlRestore()
-	sync.mutex_lock(&videoDatagramSendBridgeTestMutex)
-	defer sync.mutex_unlock(&videoDatagramSendBridgeTestMutex)
-	videoDatagramTestCount = 0
-	videoDatagramSendBridge = videoDatagramSendBridgeTestStub
-	defer videoDatagramSendBridge = ClientServerTransport_sendVideoDatagram
+	testVideoReceiverUseStubs()
+	defer testVideoReceiverRestore()
 
 	assert(VideoReceiver_start(&session.receiver, session), "expected the receive thread")
 	streams := [1]VideoReceiveStreamConfig {
@@ -759,6 +771,173 @@ testVideoReceiverAsksForLostFragments :: proc(t: ^testing.T) {
 	)
 }
 
+// A session bound to transport's room 6 whose receiver has streams but no thread: the caller takes
+// the thread's steps on a clock of its own. End it with VideoReceiver_stop.
+@(private = "file")
+testVideoReceiverWithoutThread :: proc(
+	transport: ^ClientServerTransport,
+	streams: []VideoReceiveStreamConfig,
+) -> ^VideoSession {
+	session := new(VideoSession)
+	session.transport = transport
+	session.serverID = transport.serverID
+	session.roomID = 6
+	session.selfUserID = 1
+	session.allocator = context.allocator
+	transport.video = {session = session, roomID = 6, sessionGeneration = 1}
+	session.receiver.session = session
+	session.receiver.allocator = session.allocator
+	VideoReceiver_setStreams(&session.receiver, streams)
+	VideoReceiver_applyControl(&session.receiver)
+	return session
+}
+
+@(private = "file")
+testVideoReceiverTake :: proc(
+	receiver: ^VideoReceiver,
+	fragment: VideoInboundFragment,
+	nowMS: i64,
+) {
+	receiver.current = fragment
+	receiver.current.arrivedAtMS = nowMS
+	VideoReceiver_handleFragment(receiver)
+}
+
+// However much is missing, all streams together ask within the NACKs a second the relay takes from
+// a session; it drops what is over that, and then the ones that matter with the rest.
+@(test)
+testVideoReceiverPacesNacks :: proc(t: ^testing.T) {
+	config, transport, serverTransport := testVideoTransportPair(404)
+	defer Config_deinit(&config)
+	defer ClientServerTransport_deinit(&transport)
+	_ = serverTransport
+	testVideoReceiverUseStubs()
+	defer testVideoReceiverRestore()
+
+	streams: [8]VideoReceiveStreamConfig
+	for &stream, index in streams {
+		stream = {userID = 10 + index, kind = .Camera, codec = .VP9, temporalLayers = 3}
+	}
+	session := testVideoReceiverWithoutThread(&transport, streams[:])
+	defer free(session)
+	defer transport.video = {}
+	defer VideoReceiver_stop(&session.receiver)
+	// Every stream's keyframe misses every other fragment, so each has a new one to ask for with
+	// every fragment that arrives: 8 a millisecond.
+	DURATION_MS :: 250
+	START_MS :: 1000
+	flags := common.VIDEO_FRAGMENT_FLAG_KEYFRAME | common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC
+	for step in 0 ..< DURATION_MS {
+		for stream in streams {
+			fragment := testVideoFragment(
+				0,
+				2 * step,
+				common.VIDEO_FRAME_FRAGMENTS_MAX,
+				common.VIDEO_FRAGMENT_PAYLOAD_MAX,
+				flags = flags,
+				senderUserID = u32(stream.userID),
+			)
+			testVideoReceiverTake(&session.receiver, fragment, i64(START_MS + step))
+		}
+	}
+	// One second's worth at once, and the rate from then on.
+	burst := int(VIDEO_NACK_RATE)
+	most := burst + burst * DURATION_MS / 1000 + 1
+	assert(
+		videoDatagramTestCount > burst && videoDatagramTestCount <= most,
+		fmt.tprintf("expected up to %d NACKs, got %d", most, videoDatagramTestCount),
+	)
+}
+
+// No second keyframe is asked for while one is arriving or being repaired, which is when it is
+// largest and most likely to miss something; only once that one is given up.
+@(test)
+testVideoReceiverWaitsForAnArrivingKeyframe :: proc(t: ^testing.T) {
+	config, transport, serverTransport := testVideoTransportPair(405)
+	defer Config_deinit(&config)
+	defer ClientServerTransport_deinit(&transport)
+	_ = serverTransport
+	testVideoReceiverUseStubs()
+	defer testVideoReceiverRestore()
+
+	streams := [1]VideoReceiveStreamConfig {
+		{userID = 7, kind = .Camera, codec = .VP9, temporalLayers = 3},
+	}
+	session := testVideoReceiverWithoutThread(&transport, streams[:])
+	defer free(session)
+	defer transport.video = {}
+	defer VideoReceiver_stop(&session.receiver)
+	receiver := &session.receiver
+	expectRequests :: proc(want: int, what: string, loc := #caller_location) {
+		got := len(testVideoControlRequests(.KeyframeRequest))
+		assert(got == want, fmt.tprintf("%s: expected %d requests, got %d", what, want, got), loc)
+	}
+
+	// Nothing decodes before a keyframe: the first frame asks for one, and as long as none comes
+	// the request is repeated every VIDEO_KEYFRAME_RETRY_MS.
+	START_MS :: i64(1000)
+	testVideoReceiverTake(receiver, testVideoFragment(1, 0, 1, 64), START_MS)
+	expectRequests(1, "a frame that needs a keyframe")
+	retryMS := START_MS + VIDEO_KEYFRAME_RETRY_MS
+	VideoReceiver_tick(receiver, retryMS - 1)
+	expectRequests(1, "before the retry")
+	VideoReceiver_tick(receiver, retryMS)
+	expectRequests(2, "the retry")
+
+	// The keyframe's first fragment comes 10 ms before the next retry is due.
+	retryMS += VIDEO_KEYFRAME_RETRY_MS
+	arrivedMS := retryMS - 10
+	flags := common.VIDEO_FRAGMENT_FLAG_KEYFRAME | common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC
+	full := common.VIDEO_FRAGMENT_PAYLOAD_MAX
+	testVideoReceiverTake(receiver, testVideoFragment(2, 0, 3, full, flags = flags), arrivedMS)
+	nowMS := arrivedMS
+	for VideoReceiver_serviceAll(receiver, nowMS) {
+		VideoReceiver_tick(receiver, nowMS)
+		expectRequests(2, fmt.tprintf("%d ms into the keyframe", nowMS - arrivedMS))
+		nowMS += VIDEO_REPAIR_POLL_MS
+	}
+	assert(
+		nowMS > retryMS + 100 && nowMS <= arrivedMS + VIDEO_REASSEMBLY_TIMEOUT_MS,
+		fmt.tprintf("expected the keyframe given up later, got %d ms", nowMS - arrivedMS),
+	)
+	expectRequests(3, "the keyframe given up")
+}
+
+// A NACK counts against the session's packet and byte limits, which the relay enforces over all
+// a session sends, and waits when they are used up: it must not cost the user's own video.
+@(test)
+testVideoNacksStayInTheSessionsLimits :: proc(t: ^testing.T) {
+	config, transport, serverTransport := testVideoTransportPair(406)
+	defer Config_deinit(&config)
+	defer ClientServerTransport_deinit(&transport)
+	_ = serverTransport
+	testVideoReceiverUseStubs()
+	defer testVideoReceiverRestore()
+	session := testVideoReceiverWithoutThread(&transport, {})
+	defer free(session)
+	defer transport.video = {}
+	defer VideoReceiver_stop(&session.receiver)
+
+	nack := common.VideoNack {
+		roomId       = 6,
+		senderUserId = 7,
+	}
+	assert(common.VideoNack_add(&nack, 3, 1), "expected room in the NACK")
+	// The pacers go by the real clock: each limit has what one NACK needs, and takes about a
+	// second to have it again.
+	session.packetsPerSecond = 1
+	assert(VideoSession_sendNack(session, nack), "expected the first NACK to go out")
+	assert(!VideoSession_sendNack(session, nack), "expected the second to wait for a packet")
+	assert(videoDatagramTestCount == 1, "expected one datagram")
+	session.packetsPerSecond = 0 // no limit
+	session.bytesPerSecond = f64(videoDatagramTestLengths[0])
+	session.bytePacer = {} // full again
+	assert(VideoSession_sendNack(session, nack), "expected one within the byte limit")
+	assert(!VideoSession_sendNack(session, nack), "expected the next to wait for its bytes")
+	assert(videoDatagramTestCount == 2, "expected two datagrams")
+	assert(transport.videoStats.nacksSent == 2, "expected two NACKs counted")
+}
+
 // Frames of a listed stream are reassembled and accounted: a lost base frame (or one that
 // cannot be decoded) asks the sender for a keyframe through the server, and once a second the
 // thread reports what it received and lost.
@@ -777,10 +956,8 @@ testVideoReceiverRequestsKeyframesAndReports :: proc(t: ^testing.T) {
 	session.allocator = context.allocator
 	transport.video = {session = session, roomID = 6, sessionGeneration = 1}
 
-	sync.mutex_lock(&videoControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&videoControlSendBridgeTestMutex)
-	testVideoControlUseStub()
-	defer testVideoControlRestore()
+	testVideoReceiverUseStubs()
+	defer testVideoReceiverRestore()
 	assert(VideoReceiver_start(&session.receiver, session), "expected the receive thread")
 	streams := [1]VideoReceiveStreamConfig {
 		{userID = 7, kind = .Camera, codec = .VP9, temporalLayers = 3},
@@ -808,17 +985,28 @@ testVideoReceiverRequestsKeyframesAndReports :: proc(t: ^testing.T) {
 
 	reports := testVideoControlRequests(.ReceiverReport)
 	assert(len(reports) >= 1, "expected a receiver report within a second")
-	complete, lost := 0, 0
+	complete, lost, fragmentsReceived, fragmentsLost := 0, 0, 0, 0
 	for report in reports {
 		assert(report.roomID == 6, "expected the session's room")
 		for entry in report.reportEntries {
 			assert(entry.userId == 7 && entry.kind == .Camera && entry.intervalMs > 0, "entry")
 			complete += entry.framesComplete
 			lost += entry.framesLost
+			fragmentsReceived += entry.fragmentsReceived
+			fragmentsLost += entry.fragmentsLost
 		}
 	}
 	assert(complete == 8, fmt.tprintf("expected 8 complete frames reported, got %d", complete))
 	assert(lost == 2, fmt.tprintf("expected frames 5 and 8 reported lost, got %d", lost))
+	// Nobody knows how many fragments a frame had of which none came: at least one each.
+	assert(
+		fragmentsReceived == 9 && fragmentsLost == 2,
+		fmt.tprintf(
+			"expected 9 fragments received and 2 lost, got %d and %d",
+			fragmentsReceived,
+			fragmentsLost,
+		),
+	)
 	requests := testVideoControlRequests(.KeyframeRequest)
 	if !vpx.load() {
 		// Without the video library nothing decodes, so nothing is asked for.

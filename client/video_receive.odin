@@ -734,6 +734,10 @@ VideoReceiver_overflow :: proc(receiver: ^VideoReceiver) -> u64 {
 
 // ── Receive thread ────────────────────────────────────────────────
 
+// The thread is a loop around four steps (videoReceiveThread): VideoReceiver_applyControl,
+// _handleFragment, _serviceAll and _tick. They take the time from their caller and are not
+// private to this file, so that the tests can take them on a clock of their own.
+
 @(private = "file")
 VideoReceiveStream_closeSink :: proc(stream: ^VideoReceiveStream) {
 	if stream.sinkFile != nil {
@@ -807,7 +811,6 @@ VideoReceiver_findStream :: proc(
 }
 
 // Takes the UI thread's stream list and sinks when they changed.
-@(private = "file")
 VideoReceiver_applyControl :: proc(receiver: ^VideoReceiver) {
 	if sync.atomic_load(&receiver.controlVersion) == receiver.appliedVersion {
 		return
@@ -1201,7 +1204,7 @@ VideoReceiver_service :: proc(
 	}
 }
 
-@(private = "file")
+// Adds receiver.current to its stream, at the time it arrived.
 VideoReceiver_handleFragment :: proc(receiver: ^VideoReceiver) {
 	fragment := &receiver.current
 	nowMS := fragment.arrivedAtMS
@@ -1224,9 +1227,7 @@ VideoReceiver_handleFragment :: proc(receiver: ^VideoReceiver) {
 
 // Runs what time alone makes due in every stream: repairs to ask for, frames to give up. Returns
 // whether any stream has an unfinished frame.
-@(private = "file")
-VideoReceiver_serviceAll :: proc(receiver: ^VideoReceiver) -> (waiting: bool) {
-	nowMS := VideoInboundRing_processedMS(&receiver.ring, videoMonotonicMS())
+VideoReceiver_serviceAll :: proc(receiver: ^VideoReceiver, nowMS: i64) -> (waiting: bool) {
 	for &stream in receiver.streams {
 		if stream.active && VideoReassembler_isWaiting(&stream.assembler) {
 			VideoReceiver_service(receiver, &stream, nowMS)
@@ -1236,7 +1237,7 @@ VideoReceiver_serviceAll :: proc(receiver: ^VideoReceiver) -> (waiting: bool) {
 	return
 }
 
-@(private = "file")
+// What is due only now and then: keyframe requests, the report once a second, the statistics.
 VideoReceiver_tick :: proc(receiver: ^VideoReceiver, nowMS: i64) {
 	for &stream in receiver.streams {
 		if stream.active {
@@ -1380,7 +1381,8 @@ videoReceiveThread :: proc(data: rawptr) {
 		}
 		nowMS := videoMonotonicMS()
 		if nowMS >= nextServiceMS {
-			waiting = VideoReceiver_serviceAll(receiver)
+			processedMS := VideoInboundRing_processedMS(&receiver.ring, nowMS)
+			waiting = VideoReceiver_serviceAll(receiver, processedMS)
 			nextServiceMS = nowMS + VIDEO_REPAIR_POLL_MS
 		}
 		if nowMS >= nextTickMS {
