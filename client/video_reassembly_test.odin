@@ -1006,8 +1006,10 @@ simulatedRelayKeeps :: proc(kbps: int) -> int {
 // Repairs work up to the 50 Mbit/s an admin may allow a stream, with frames and keyframes many
 // times the default's: the relay keeps enough of them, and the frames that wait for one always fit
 // the receiver's store, so its limit, which is there for a sender that means harm, changes nothing.
-// With HAYCHAT_VIDEO_REPAIR_TABLE=1 the test logs a minute of each, also with a relay that keeps
-// every fragment for 300 ms and with one that keeps 512 KiB.
+// Until the viewer has measured the round trip, which it takes for 100 ms at first, it repairs no
+// top layer, so the frame rate is taken over 20 s. With HAYCHAT_VIDEO_REPAIR_TABLE=1 the test logs
+// a minute of each, also with a relay that keeps every fragment for 300 ms and with one that keeps
+// 512 KiB.
 @(test)
 testVideoRepairAtHighBitrates :: proc(t: ^testing.T) {
 	_, table := os.lookup_env("HAYCHAT_VIDEO_REPAIR_TABLE", context.temp_allocator)
@@ -1034,13 +1036,15 @@ testVideoRepairAtHighBitrates :: proc(t: ^testing.T) {
 		sized := simulatedRelayKeeps(testCase.kbps)
 		for rttMS in ([3]i64{50, 100, 200}) {
 			for loss in ([2]f64{0.01, 0.05}) {
-				for relayKeeps in ([3]int{sized, 0, fixed}) {
-					if !table && (relayKeeps != sized || rttMS == 100) {
+				unlimited: VideoSimulation
+				for relayKeeps, relay in ([3]int{0, sized, fixed}) {
+					if !table && (rttMS == 100 || relay == 2 || rttMS == 50 && relay == 0) {
 						continue
 					}
+					seconds := 20 if rttMS == 50 else 5
 					simulation := VideoSimulation {
 						stream     = stream,
-						seconds    = SIMULATED_SECONDS if table else 5,
+						seconds    = SIMULATED_SECONDS if table else seconds,
 						relayKeeps = relayKeeps,
 						rttMS      = rttMS,
 						laterRTTMS = rttMS,
@@ -1050,6 +1054,21 @@ testVideoRepairAtHighBitrates :: proc(t: ^testing.T) {
 					VideoSimulation_run(&simulation)
 					VideoSimulation_destroy(&simulation)
 					fps := f64(simulation.decoded) / f64(simulation.seconds)
+					if relay == 0 {
+						unlimited = simulation
+					} else if relay == 1 && unlimited.seconds > 0 {
+						assert(
+							simulation.decoded == unlimited.decoded &&
+							simulation.resent == unlimited.resent &&
+							simulation.keyframes == unlimited.keyframes,
+							fmt.tprintf(
+								"%s, %d ms, %v loss: expected the relay to keep enough",
+								stream.name,
+								rttMS,
+								loss,
+							),
+						)
+					}
 					if table {
 						log.infof(
 							"| %s, %d Mbit/s | %d ms, %.0f %% | %d fragments | %.1f, %d | %d |",
@@ -1074,7 +1093,7 @@ testVideoRepairAtHighBitrates :: proc(t: ^testing.T) {
 						),
 					)
 					assert(
-						rttMS != 50 || relayKeeps != sized || fps >= f64(stream.fps) * 0.9,
+						rttMS != 50 || relay != 1 || fps >= f64(stream.fps) * 0.9,
 						fmt.tprintf("%s, %v loss: got only %.1f fps", stream.name, loss, fps),
 					)
 				}
