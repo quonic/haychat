@@ -10,13 +10,15 @@ import "core:slice"
 
 UNITS_PER_EM :: 1000
 
-// characters in rising order. advance is in UNITS_PER_EM; advances of one test's fonts tell them
-// apart.
+// characters in rising order. In UNITS_PER_EM: advance, by which one test's fonts are told apart,
+// ascent, from the top of a line to its baseline, and foot, how far below that the boxes end.
 build :: proc(
 	characters: []rune,
 	advance: int,
 	bold := false,
 	allocator := context.allocator,
+	ascent := 800,
+	foot := 0,
 ) -> []u8 {
 	context.allocator = context.temp_allocator
 	assert(slice.is_sorted(characters), "a font's characters go up")
@@ -32,7 +34,7 @@ build :: proc(
 			continue
 		}
 		put16(&glyf, 1) // One contour in this box:
-		for bound in ([4]int{100, 0, advance - 100, 700}) {
+		for bound in ([4]int{100, -foot, advance - 100, 700}) {
 			put16(&glyf, bound)
 		}
 		put16(&glyf, 3) // The last of its points
@@ -43,7 +45,7 @@ build :: proc(
 		for step in ([4]int{100, 0, advance - 200, 0}) {
 			put16(&glyf, step)
 		}
-		for step in ([4]int{0, 700, 0, -700}) {
+		for step in ([4]int{-foot, 700 + foot, 0, -700 - foot}) {
 			put16(&glyf, step)
 		}
 		append(&glyf, 0, 0) // To a multiple of four
@@ -54,12 +56,12 @@ build :: proc(
 	put32(&head, 0x10000, 0x10000, 0, 0x5f0f3cf5)
 	put16(&head, 0, UNITS_PER_EM)
 	put32(&head, 0, 0, 0, 0) // Made and changed
-	put16(&head, 100, 0, advance - 100, 700)
+	put16(&head, 100, -foot, advance - 100, 700)
 	put16(&head, bold ? 1 : 0, 8, 2, 1, 0) // Style, smallest size, direction, long loca, format
 
 	hhea: [dynamic]u8
 	put32(&hhea, 0x10000)
-	put16(&hhea, 800, -200, 0, advance, 100, 100, advance - 100, 1, 0, 0, 0, 0, 0, 0, 0, glyphs)
+	put16(&hhea, ascent, -200, 0, advance, 100, 100, advance - 100, 1, 0, 0, 0, 0, 0, 0, 0, glyphs)
 
 	maxp: [dynamic]u8
 	put32(&maxp, 0x10000)
@@ -70,7 +72,7 @@ build :: proc(
 	for _ in 0 ..< 26 {
 		put16(&os2, 0) // Superscripts and so on, the design's class, blocks, the maker
 	}
-	put16(&os2, bold ? 0x20 : 0x40, 0, 0xffff, 800, -200, 0, 800, 200)
+	put16(&os2, bold ? 0x20 : 0x40, 0, 0xffff, ascent, -200, 0, ascent, 200)
 
 	cmap: [dynamic]u8
 	put16(&cmap, 0, 1, 3, 10) // One table, for all of Unicode
@@ -114,8 +116,8 @@ build :: proc(
 }
 
 // Writes such a font to a file.
-write :: proc(path: string, characters: []rune, advance: int, bold := false) {
-	font := build(characters, advance, bold, context.temp_allocator)
+write :: proc(path: string, characters: []rune, advance: int, bold := false, foot := 0) {
+	font := build(characters, advance, bold, context.temp_allocator, foot = foot)
 	assert(os.write_entire_file(path, font) == nil, "expected the test's font written")
 }
 

@@ -662,7 +662,7 @@ testAFontFromRightToLeftIsOnTheLine :: proc(t: ^testing.T) {
 	text := FontsTest_frameWrapped(&test, str, 0)
 	entry := text.entry
 	testing.expect(t, entry.rightFont != ctx.fonts[.Regular], "expected the letter's own font")
-	testing.expect(t, card(entry.systemFonts) == 2 && entry.rightRise != 0, "expected two fonts")
+	testing.expect(t, card(entry.systemFonts) == 2, "expected two fonts")
 	pieces := textPieces(ctx, entry)
 	last := pieces[len(pieces) - 1]
 	ends := [?][2]int{{0, int(caretRect(ctx, text, 1).x)}, {int(last.x), int(last.x + last.width)}}

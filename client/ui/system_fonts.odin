@@ -3,6 +3,7 @@ package ui
 import "core:strings"
 import "core:sync"
 import "core:unicode"
+import "core:unicode/utf8"
 import "../bidi"
 import "../systemfont"
 import SDL "vendor:sdl3"
@@ -39,6 +40,9 @@ SystemFonts :: struct {
 	// The embedded fonts once more, for those that have a system font behind them: without any,
 	// to tell which characters are their own.
 	embedded:   [FontID]^ttf.Font,
+	// SDL3_ttf puts a letter that only a fallback has on that font's own ascent, not on that of the
+	// text's first font (levelLine). Up to 3.2.2 it does.
+	ownAscents: bool,
 	generation: u32, // Changes with fonts
 	nowhere:    []u64, // A bit for every character that no font of the system has
 	wanted:     systemfont.Request, // What this frame missed, for wantedFont
@@ -232,6 +236,9 @@ systemFontLead :: proc(
 	}
 	entry.leadFont = font
 	entry.script = script
+	entry.height = ttf.GetFontHeight(ctx.fonts[entry.font])
+	entry.ascent = ttf.GetFontAscent(ctx.fonts[entry.font])
+	entry.ownAscents = ctx.systemFonts.ownAscents
 	entry.rightFont = font
 	if card(right) == 1 {
 		for index in right {
@@ -242,7 +249,6 @@ systemFontLead :: proc(
 			}
 		}
 	}
-	entry.rightRise = f32(ttf.GetFontAscent(font) - ttf.GetFontAscent(entry.rightFont))
 }
 
 // A font of the system with the embedded ones behind it.
@@ -341,6 +347,7 @@ updateSystemFonts :: proc(ctx: ^Context) -> bool {
 		sync.guard(&systemfont.openCloseMutex)
 		embedded^ = openEmbeddedFont(ctx, fonts.askedFont)
 	}
+	added: SystemFontSet
 	for font in answer.fonts {
 		index := embedded^ != nil ? systemFontSlot(ctx) : -1
 		// The display's scale has changed since, or everything is in use.
@@ -355,10 +362,48 @@ updateSystemFonts :: proc(ctx: ^Context) -> bool {
 		}
 		slot^ = {font = font, fontID = fonts.askedFont, lastUsedFrame = ctx.frame}
 		_ = ttf.AddFallbackFont(main, font)
+		added += {index}
 	}
 	forgetShapedText(main)
+	for index in added {
+		font := fonts.fonts[index].font
+		fonts.ownAscents ||= fallbackKeepsAscent(main, font, answer.request.chars[:])
+	}
 	fonts.generation += 1
 	return true
+}
+
+// Whether SDL3_ttf puts a letter that a font has only from this fallback where the fallback alone
+// has it. chars are some that no other font of it has. By looking, not by the library's version: a
+// distribution may have mended an older one.
+@(private = "file")
+fallbackKeepsAscent :: proc(font, fallback: ^ttf.Font, chars: []rune) -> bool {
+	// How far below the line's top the picture of a letter begins.
+	topOf :: proc(font, from: ^ttf.Font, char: rune) -> (top: i32, ok: bool) {
+		bytes, size := utf8.encode_rune(char)
+		text := ttf.CreateText(nil, font, raw_data(bytes[:]), uint(size))
+		if text == nil {
+			return
+		}
+		defer ttf.DestroyText(text)
+		if !layLine(text) || text.internal.num_ops != 1 {
+			return
+		}
+		letter := text.internal.ops[0].copy
+		return letter.dst.y - i32(lineAbove(text)), letter.glyph_font == from
+	}
+
+	if ttf.GetFontAscent(font) == ttf.GetFontAscent(fallback) {
+		return false // Both are the same.
+	}
+	for char in chars {
+		alone, isAlone := topOf(fallback, fallback, char)
+		behind, isBehind := topOf(font, fallback, char)
+		if isAlone && isBehind {
+			return alone == behind
+		}
+	}
+	return false
 }
 
 // SDL3_ttf 3.2 lays texts out again when a font gets or loses a fallback, but out of two caches of

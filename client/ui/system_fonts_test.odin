@@ -33,13 +33,16 @@ ttfTestAlone :: proc(t: ^testing.T) {
 @(private = "file")
 TEST_FONT_SIZE :: 20
 // What the embedded fonts draw everything with, boxes for what they do not have too.
-@(private = "file")
+@(private)
 TEST_EMBEDDED_ADVANCE :: 500
 
 // The system's font of every character from here on has this advance and one more for each, in
 // steps that are a pixel at the test's size.
 @(private = "file")
 TEST_FIRST_CHAR :: '\u4e00'
+// This one reaches below the line.
+@(private)
+TEST_DEEP_CHAR :: '\u5e95'
 @(private = "file")
 TEST_FIRST_ADVANCE :: 1000
 
@@ -128,6 +131,7 @@ fontsTestFind :: proc(
 	sync.atomic_add(&test.asked, 1)
 	characters := []rune{char}
 	advance := fontsTestAdvance(char) + (bold ? 500 : 0)
+	foot := 0
 	switch char {
 	case 'न', 'म', 'े':
 		characters = {'a', 'न', 'म', 'े'}
@@ -139,12 +143,14 @@ fontsTestFind :: proc(
 		characters = {'త', '\U0001f9ff'}
 	case 'ש', '\u05bc':
 		characters = {'\u05bc', 'ש'}
+	case TEST_DEEP_CHAR:
+		foot = 500
 	case 'ა' ..= 'ჰ':
 		return {}, false
 	}
 	name := fmt.tprintf("%s/%x-%v.ttf", test.directory, int(characters[len(characters) - 1]), bold)
 	if !os.exists(name) {
-		testfont.write(name, characters, advance, bold)
+		testfont.write(name, characters, advance, bold, foot)
 	}
 	return {path = name}, true
 }

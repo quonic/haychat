@@ -289,6 +289,9 @@ lineText :: proc(ctx: ^Context, entry: ^TextEntry, piece: TextPiece) -> ^ttf.Tex
 	key := LineKey{lineStyle(entry, piece), str}
 	if line, found := &ctx.lineTexts[key]; found {
 		line.lastUsedFrame = ctx.frame
+		if line.text.internal.needs_layout_update {
+			levelLine(ctx.engine, entry, key.style, line.text) // One of its fonts got a fallback.
+		}
 		return line.text
 	}
 	text := newText(ctx.engine, entry, key.style, str)
@@ -354,8 +357,68 @@ newText :: proc(
 		if style.script != 0 {
 			_ = ttf.SetTextScript(text, style.script)
 		}
+		levelLine(engine, entry, style, text)
 	}
 	return text
+}
+
+// Puts all letters of a text with fonts of the system on one baseline, that of the embedded font.
+// SDL3_ttf's is that of the text's first font, which may be one of the system, and up to 3.2.2 it
+// puts the letters of each fallback on a baseline of their own (SystemFonts.ownAscents). Letters
+// that are then above the line push all of it down (lineAbove), and it ends below the lowest one,
+// as SDL3_ttf has it.
+@(private = "file")
+levelLine :: proc(
+	engine: ^ttf.TextEngine,
+	entry: ^TextEntry,
+	style: LineStyle,
+	text: ^ttf.Text,
+) {
+	if entry.systemFonts == {} {
+		return
+	}
+	_ = ttf.SetTextEngine(text, nil) // It draws the letters where they are when it gets them.
+	defer ttf.SetTextEngine(text, engine)
+	if !layLine(text) {
+		return
+	}
+	data := text.internal
+	letters := data.ops[:data.num_ops]
+	above := i32(lineAbove(text))
+	top, bottom: i32 = 0, entry.height
+	for &letter in letters {
+		font := entry.ownAscents ? letter.copy.glyph_font : style.font
+		place := &letter.copy.dst
+		place.y += entry.ascent - ttf.GetFontAscent(font) - above
+		top = min(top, place.y)
+		bottom = max(bottom, place.y + place.h)
+	}
+	for &letter in letters {
+		letter.copy.dst.y -= top
+	}
+	for &cluster in data.clusters[:data.num_clusters] {
+		cluster.rect.y = -top
+		cluster.rect.h = entry.height
+	}
+	data.h = bottom - top
+}
+
+when ODIN_TEST {
+	// Changes a line to how another version of SDL3_ttf would lay it out.
+	@(private, thread_local)
+	layLineTestHook: proc(text: ^ttf.Text)
+}
+
+// Has SDL3_ttf lay a line out.
+@(private)
+layLine :: proc(text: ^ttf.Text) -> bool {
+	laid := ttf.UpdateText(text)
+	when ODIN_TEST {
+		if laid && layLineTestHook != nil {
+			layLineTestHook(text)
+		}
+	}
+	return laid
 }
 
 // The runs of a text that goes both ways, of all its paragraphs.
@@ -443,8 +506,9 @@ shapeText :: proc(ctx: ^Context, entry: ^TextEntry) {
 	layoutForget(ctx, layout)
 	layout.shaped = true
 	layout.placed = entry.wrapW > 0 || entry.bothWays
-	layout.lineSkip = f32(ttf.GetFontLineSkip(entry.leadFont))
-	layout.rowHeight = layout.lineSkip
+	layout.rowHeight = lineHeight(ctx, entry.font)
+	// The first font's may need more: its script has marks above and below its letters.
+	layout.lineSkip = max(layout.rowHeight, f32(ttf.GetFontLineSkip(entry.leadFont)))
 	layout.width = 0
 	layout.runs = entry.bothWays ? textRuns(entry.str) : nil
 	runs := layout.runs
@@ -506,11 +570,9 @@ shapeRun :: proc(
 	_ = ttf.GetTextSize(text, &width, &height)
 	layout := &entry.layout
 	if entry.bothWays {
-		above, rise := lineAbove(text), pieceRise(entry, run)
-		if above > 0 {
-			layout.top = max(layout.top, above - rise)
-		}
-		layout.rowHeight = max(layout.rowHeight, f32(height) - above + rise)
+		above := lineAbove(text)
+		layout.top = max(layout.top, above)
+		layout.rowHeight = max(layout.rowHeight, f32(height) - above)
 	} else {
 		layout.rowHeight = max(layout.rowHeight, f32(height))
 	}
@@ -685,7 +747,7 @@ layoutLines :: proc(ctx: ^Context, entry: ^TextEntry) {
 		return
 	}
 	bottom := layout.top + f32(lines - 1) * layout.lineSkip
-	bottom += f32(ttf.GetFontHeight(entry.leadFont))
+	bottom += f32(entry.height)
 	if lines > 1 && int(pieces[len(pieces) - 1].start) == len(str) {
 		lines -= 1
 	}
