@@ -304,7 +304,9 @@ admins change (from the client, or `deploy/sql/set-registration-mode.sql`):
   for example "Too many sign-up attempts from your network; try again later". Everyone behind
   one NAT or proxy shares an address; operators change the limits with the
   `HAYCHAT_REGISTRATION_IP_*` variables
-  ([server-configuration.md](server-configuration.md#sign-up-limits)).
+  ([server-configuration.md](server-configuration.md#sign-up-limits)). A separate limit covers
+  every connection, signed up or not
+  ([server-configuration.md](server-configuration.md#handshake-limit)).
 - **Invite codes** are 32 symbols (20 random bytes, shown as `XXXX-XXXX-…`; dashes, spaces and
   case do not matter). The server shows a code once, when it is made, and stores only its hash.
   A code has a note, an optional expiry, an optional use limit, and can be revoked. A use counts
@@ -574,8 +576,9 @@ newest message.
 - A few requests still tell a restricted account that another account exists by its ID (the key
   bundle fetch, a direct conversation's mark-read refusal, voice participant names in a shared
   room).
-- The per-address sign-up limits are kept in memory only, so a restart starts them over, and
-  they see the address ENet reports: clients behind one NAT or a UDP proxy share them.
+- The per-address sign-up and handshake limits are kept in memory only, so a restart starts
+  them over, and they see the address ENet reports: clients behind one NAT or a UDP proxy share
+  them.
 - Roles do not rank accounts, so kick, ban and rename cannot be delegated. Room permissions
   only allow, never deny: a room cannot take something from a role another grant gives.
 - Files are never previewed, and there is no download cache: each **Save…** downloads again. A

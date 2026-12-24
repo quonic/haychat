@@ -189,11 +189,34 @@ office never notices them.
   given a whole /64 and could otherwise pick a new address for every attempt. ENet as HayChat
   uses it today listens on IPv4 only, so this applies once the transport carries IPv6.
 - **Memory:** the server tracks at most 4096 addresses (`REGISTRATION_ADDRESS_TABLE_MAX` in
-  `server/router_registration_limits.odin`, a few hundred kilobytes). An address whose buckets
-  are full again is forgotten within a second; when the table is still full, the address used
-  longest ago is forgotten to make room, and its limits start over.
+  `server/router_registration_limits.odin`, a few hundred kilobytes), one entry each for these
+  limits and the [handshake limit](#handshake-limit). An address whose buckets are full again is
+  forgotten within a second; when the table is still full, the address used longest ago is
+  forgotten to make room, and its limits start over.
 - Refusals are logged only with `HAYCHAT_LOG_LEVEL=debug` (`[Main] Sign-up refused for
   ADDRESS: ...`), so a flood of them does not flood the log.
+
+### Handshake Limit
+
+Every connection starts with a `ClientHello`, which the server answers with key exchange work
+(ML-KEM-768 and X25519, about a quarter of a millisecond) before it knows who is asking. These
+variables (#258) limit how often one network address may start a handshake, with an account or
+without. The address, the memory and the clamping are those of the
+[sign-up limits](#sign-up-limits).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `HAYCHAT_HANDSHAKE_IP_BURST` | `120` (0 to 10000) | Size of each address's handshake bucket. Every `ClientHello` takes one token; with none left the server refuses it with "Too many connections from your network; try again later", before it reads the hello or does any key work, and disconnects. A refusal takes no token. `0` turns the limit off |
+| `HAYCHAT_HANDSHAKE_IP_PER_MINUTE` | `120` (0 to 10000) | Tokens the bucket gets back per minute, up to its size. `0` turns the limit off too |
+
+A refused client needs no help: it shows the sentence, tries again by itself after 1, 2, 4 and
+up to 30 seconds, and connects once a token is back. The defaults leave room for a whole server
+behind one address: with the default `HAYCHAT_MAX_NETWORK_THREADS` a server takes 64
+connections, so everyone can come back after a restart nearly twice over before anyone waits.
+With a UDP proxy in front of a larger server, set the burst to at least twice the connections it
+takes (16 per unit of `HAYCHAT_MAX_NETWORK_THREADS`), or to `0` and limit connections at the
+proxy. Refusals are logged with `HAYCHAT_LOG_LEVEL=debug` (`[Main] Handshake refused for
+ADDRESS: ...`).
 
 ### Retired Variables
 

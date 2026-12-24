@@ -189,9 +189,9 @@ RouterPeerSession :: struct {
 	registeringSince:          time.Tick,
 	registerAttempts:          int,
 	registerInFlight:          bool,
-	// #105 (router_registration_limits.odin): the peer address the sign-up limits count
-	// against, set when ENet reports the connection, and the registration mode the session
-	// was told when it started signing up.
+	// #105, #258 (router_registration_limits.odin): the peer address the sign-up and handshake
+	// limits count against, set when ENet reports the connection, and the registration mode the
+	// session was told when it started signing up.
 	peerAddress:               RegistrationAddress,
 	registrationMode:          common.RegistrationMode,
 	// Protocol 34 (#78): ClientRejectRoomKeyEnvelope's limit, at most
@@ -283,7 +283,8 @@ MainRouterState :: struct {
 	restrictedUsersLoaded:    bool,
 	// Protocol 26 (router_attachments.odin): uploads, downloads and storage steps.
 	attachments:              RouterAttachmentState,
-	// #105 (router_registration_limits.odin): each address's sign-up buckets, in memory only.
+	// #105, #258 (router_registration_limits.odin): each address's sign-up and handshake
+	// buckets, in memory only.
 	registrationAddresses:    map[RegistrationAddress]RegistrationAddressEntry,
 	// Protocol 36 (video.odin): the video settings, streams, subscriptions and the allocator.
 	video:                    VideoRouterState,
@@ -968,6 +969,23 @@ MainRouterState_handleClientHello :: proc(
 	peerID: u32,
 	payload: []u8,
 ) {
+	// #258: past its address's handshake limit a hello is refused before anything of it is
+	// decoded, parsed or encapsulated. Clients retry a ServerAuthFailure with this sentence on
+	// their own; some of the protocol violations below stop them until the user asks.
+	if !MainRouterState_handshakeAddressAdmits(pm, state, peerID, time.tick_now()) {
+		MainRouterState_sendAuthFailure(
+			pm,
+			state,
+			peerID,
+			common.HANDSHAKE_ADDRESS_RATE_MESSAGE,
+		)
+		if stored, storedOK := &state.peerSessions[peerID]; storedOK {
+			stored.transport.phase = .Failed
+		}
+		MainRouterState_disconnectPeer(pm, peerID)
+		return
+	}
+
 	req: common.ClientHello
 	if cbor.unmarshal(payload, &req) != nil {
 		MainRouterState_protocolViolation(pm, state, peerID, "Invalid ClientHello payload")
@@ -2635,7 +2653,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 		if time.tick_since(lastRegistrationSweep) >= time.Second {
 			lastRegistrationSweep = time.tick_now()
 			MainRouterState_expireRegisteringSessions(pm, &routerState, lastRegistrationSweep)
-			// #105: forget addresses whose sign-up buckets are full again.
+			// #105, #258: forget addresses whose buckets are full again.
 			MainRouterState_pruneRegistrationAddresses(
 				&routerState,
 				registrationLimitsFromConfig(pm.config),

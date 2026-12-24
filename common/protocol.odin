@@ -27,6 +27,10 @@ UNREAD_COUNT_CAP :: 100
 // keys: ClientHello and ClientAuthRequest), in bytes as ENet delivers it. The router drops the
 // peer for anything larger before decoding it. Protocol 38's ClientHello is about 1.4 KB.
 PRE_AUTH_PACKET_MAX_BYTES :: 4096
+// ServerAuthFailure's sentence for a ClientHello past its network address's handshake limit
+// (#258, server/router_registration_limits.odin), followed by a disconnect. Clients treat it
+// like any failure they do not know: they retry on their own with their usual back-off.
+HANDSHAKE_ADDRESS_RATE_MESSAGE :: "Too many connections from your network; try again later"
 // Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) are 3..32 bytes.
 NICKNAME_MIN_BYTES :: 3
 NICKNAME_MAX_BYTES :: 32

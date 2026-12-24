@@ -55,6 +55,9 @@ conversations closes them again. They apply to that server only and are kept in 
   2 s, 4 s, and so on, capped at 30 s, each shortened by up to 20 % of random jitter so clients
   do not all return at once. Restarting the server therefore reconnects every client without
   user action.
+  The same goes for "Too many connections from your network; try again later": many people
+  behind one address (a school, a VPN) connected at the same moment, and the client gets in as
+  soon as the server lets that address through again.
 
 **Failures that stop retrying.** Some causes cannot fix themselves, so the client stops and says
 what to do:
