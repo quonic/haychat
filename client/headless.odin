@@ -568,8 +568,7 @@ headlessDirectoryUser :: proc(
 // ServerUserKeys or ServerUserKeyChanged was applied, and the answer to `verify` and
 // `trust-key`. identityPublicKey and encryptionPublicKey are the PINNED keys in hex ("" without
 // a pin), never the server's; safetyNumber is "" without a key to compare (in key_changed it is
-// the new key's, which `verify` would trust). notice is "set_up_again" after a new encryption
-// key under the same identity key, else "". message is the sentence the GUI shows, or "".
+// the new key's, which `verify` would trust). message is the sentence the GUI shows, or "".
 // kemAlgorithm is the pin's ML-KEM algorithm ("ml-kem-768", protocol 39), "" for a pin made
 // from a version 1 bundle or without a pin; kemKeyLoaded says whether the ML-KEM key itself is
 // in memory (the key store keeps only its SHA-256, so it is false after a restart until the
@@ -589,7 +588,6 @@ HeadlessUserKeysJSON :: struct {
 	kemAlgorithm:        string,
 	kemKeyLoaded:        bool,
 	safetyNumber:        string,
-	notice:              string,
 	message:             string,
 }
 
@@ -624,7 +622,6 @@ HeadlessUserKeysResultJSON :: struct {
 	kemAlgorithm:        string,
 	kemKeyLoaded:        bool,
 	safetyNumber:        string,
-	notice:              string,
 	message:             string,
 }
 
@@ -666,9 +663,10 @@ HeadlessAdminResultJSON :: struct {
 }
 
 // ServerSessionEnded: an admin kicked or banned this account and the server ended the session.
-// kind is "kicked" or "banned", message the explanation the GUI shows, reason the admin's
-// (may be empty). The harness does not reconnect on its own (retryable is always false):
-// `reconnect` connects again, and a banned account gets connect_failed with failure "Banned".
+// kind is "kicked", "banned" or (protocol 50, ServerDeviceRefused) "device_refused", message the
+// explanation the GUI shows, reason the admin's (may be empty). The harness does not reconnect on
+// its own (retryable is always false): `reconnect` connects again, and a banned account gets
+// connect_failed with failure "Banned".
 HeadlessSessionEndedJSON :: struct {
 	event:     string,
 	serverID:  int,
@@ -1427,6 +1425,9 @@ headlessRenderRuntimeEvent :: proc(
 	case .UserKeysReceived, .UserKeyChanged:
 		// Printed as user_keys after State applied them (headlessHandleRuntimeEvent).
 		return "", {}, false
+	case .DeviceListsReceived, .UserDevicesChanged:
+		// Their result shows in the user_keys that follow, when the keys are fetched again.
+		return "", {}, false
 	case .UserKeyDigestsReceived:
 		// Printed as user_key_digests after State compared them with the pins.
 		return "", {}, false
@@ -1845,11 +1846,18 @@ headlessRenderRuntimeEvent :: proc(
 		kind = .SessionEnded
 		message := describeConnectFailure(event.failureKind, event.message, "", "", allocator)
 		defer delete(message, allocator)
+		endedKind := "kicked"
+		#partial switch event.failureKind {
+		case .Banned:
+			endedKind = "banned"
+		case .DeviceRefused:
+			endedKind = "device_refused"
+		}
 		line = headlessMarshal(
 			HeadlessSessionEndedJSON {
 				event = HEADLESS_EVENT_NAMES[kind],
 				serverID = event.serverID,
-				kind = event.failureKind == .Banned ? "banned" : "kicked",
+				kind = endedKind,
 				message = message,
 				reason = event.detail,
 				retryable = event.retryable,
@@ -2932,7 +2940,6 @@ headlessUserKeys :: proc(harness: ^HeadlessHarness, serverID, userID: int) -> He
 		kemAlgorithm = info.kemAlgorithm == .MLKEM768 ? "ml-kem-768" : "",
 		kemKeyLoaded = info.kemKeyLoaded,
 		safetyNumber = safetyNumber,
-		notice       = info.notice == .KeySetUpAgain ? "set_up_again" : "",
 		message      = e2eeKeyStateText(info, name),
 	}
 	if info.hasPin {
@@ -3089,7 +3096,6 @@ headlessKeyAction :: proc(
 			kemAlgorithm = value.kemAlgorithm,
 			kemKeyLoaded = value.kemKeyLoaded,
 			safetyNumber = value.safetyNumber,
-			notice = value.notice,
 			message = value.message,
 		},
 	)

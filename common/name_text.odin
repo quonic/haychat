@@ -36,6 +36,9 @@ import "core:unicode/utf8"
 //   scripts tie two letters together.
 // - U+FE0E and U+FE0F after a character that has a text and an emoji style, which they choose
 //   between; after a digit, # or * only U+FE0F, and only in a keycap.
+// - U+20E3, which makes a keycap of a digit, # or *, and the skin colors (U+1F3FB to U+1F3FF)
+//   after an emoji that takes one, each right after it or after its U+FE0F or U+FE0E. Elsewhere
+//   the client has no picture for them (#347).
 // - U+E0100 to U+E01EF and U+FE00 to U+FE02 after a Han character, and U+180B to U+180F after a
 //   Mongolian letter: they choose between its forms. Some Japanese family names need that.
 // - What puts one letter under another in Khmer, Burmese and some others (NAME_STACKERS), between
@@ -157,6 +160,15 @@ characterIsHan :: proc(character: rune) -> bool {
 	return false
 }
 
+@(private = "file")
+takesKeycap :: proc(character: rune) -> bool {
+	switch character {
+	case '0' ..= '9', '#', '*':
+		return true
+	}
+	return false
+}
+
 // Whether both are in the same block of 128 characters, as the letters and signs of one of
 // India's scripts are.
 @(private = "file")
@@ -244,10 +256,15 @@ NameReader_next :: proc(reader: ^NameReader) -> (part: NamePart, ok: bool) {
 	}
 	reader.rest = reader.rest[size:]
 	next, _ := utf8.decode_rune_in_string(reader.rest) // no letter, mark or emoji at the end
+	// With nothing but its style between them
+	followsBase := reader.before == .Shown || reader.before == .StyleSelector
 	inPlace := true
 	switch part.kind {
 	case .Hidden:
 	case .Shown:
+		if unicode.is_emoji_modifier(character) {
+			inPlace = followsBase && nameInRanges(NAME_SKIN_COLORED[:], reader.base)
+		}
 		reader.marks = 0
 		reader.base = character
 		if part.invalid {
@@ -256,6 +273,9 @@ NameReader_next :: proc(reader: ^NameReader) -> (part: NamePart, ok: bool) {
 	case .Mark:
 		inPlace =
 			reader.before != .Hidden && reader.before != .Space && reader.marks < NAME_MARKS_MAX
+		if character == 0x20e3 {
+			inPlace &&= followsBase && takesKeycap(reader.base)
+		}
 		reader.marks += 1
 	case .Space:
 		part.secondSpace = reader.before == .Space
@@ -268,10 +288,9 @@ NameReader_next :: proc(reader: ^NameReader) -> (part: NamePart, ok: bool) {
 		}
 	case .StyleSelector:
 		inPlace = reader.before == .Shown
-		switch reader.character {
-		case '0' ..= '9', '#', '*':
+		if takesKeycap(reader.character) {
 			inPlace &&= character == 0xfe0f && next == 0x20e3
-		case:
+		} else {
 			inPlace &&= nameInRanges(NAME_BOTH_STYLES[:], reader.character)
 		}
 	case .FormSelector:
@@ -387,16 +406,37 @@ nameCleaned :: proc(name: string, allocator := context.temp_allocator) -> string
 	return strings.to_string(builder)
 }
 
-// A regular expression for PostgreSQL that matches every character that shows nothing by itself.
-// The server compares display names without them (DATABASE_NAME_KEY_OPEN_SQL).
+// A regular expression for PostgreSQL that matches every character that shows nothing by itself,
+// and U+20E3 and the skin colors where they are out of their place. The server compares display
+// names without them (DATABASE_NAME_KEY_OPEN_SQL).
 nameHiddenPattern :: proc(allocator := context.allocator) -> cstring {
+	writeRanges :: proc(builder: ^strings.Builder, ranges: [][2]rune) {
+		for range in ranges {
+			// PostgreSQL has no null characters.
+			fmt.sbprintf(builder, "\\U%08x-\\U%08x", max(1, int(range[0])), int(range[1]))
+		}
+	}
+	SKIN_COLOR :: "[\\U0001f3fb-\\U0001f3ff]"
+	// Only behind these does a skin color follow a style that is in its place.
+	bothStyles := make([dynamic][2]rune, context.temp_allocator)
+	for colored in NAME_SKIN_COLORED {
+		for styled in NAME_BOTH_STYLES {
+			first, last := max(colored[0], styled[0]), min(colored[1], styled[1])
+			if first <= last {
+				append(&bothStyles, [2]rune{first, last})
+			}
+		}
+	}
 	builder := strings.builder_make(allocator)
 	strings.write_byte(&builder, '[')
-	for range in NAME_HIDDEN_RANGES {
-		// PostgreSQL has no null characters.
-		fmt.sbprintf(&builder, "\\U%08x-\\U%08x", max(1, int(range[0])), int(range[1]))
-	}
+	writeRanges(&builder, NAME_HIDDEN_RANGES[:])
 	strings.write_string(&builder, "\\u200c\\u200d\\ufe0e\\ufe0f]")
+	// Looks back only from behind the character: PostgreSQL would do it at every one otherwise.
+	strings.write_string(&builder, "|\\u20e3(?<![0-9#*]\\ufe0f?\\u20e3)|" + SKIN_COLOR + "(?<![")
+	writeRanges(&builder, NAME_SKIN_COLORED[:])
+	strings.write_string(&builder, "]" + SKIN_COLOR + ")(?<![")
+	writeRanges(&builder, bothStyles[:])
+	strings.write_string(&builder, "][\\ufe0e\\ufe0f]" + SKIN_COLOR + ")")
 	pattern, _ := strings.to_cstring(&builder)
 	return pattern
 }

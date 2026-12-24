@@ -458,9 +458,10 @@ ClientServerTransport_matchesConfig :: proc(
 
 // Rebuilds the transport list from the config. Servers whose address and nickname did not
 // change keep their sessions; the others reconnect from scratch and lose their room caches,
-// since a different address or name is a different account. The worker is stopped while the
-// array changes, because it holds a slice of it.
-State_reconfigureNetwork :: proc(state: ^State) {
+// since a different address or name is a different account. renameServerID (0 for none) does too,
+// although nothing changed, and is asked for the display name that is set here. The worker is
+// stopped while the array changes, because it holds a slice of it.
+State_reconfigureNetwork :: proc(state: ^State, renameServerID := 0) {
 	wasRunning := state.networkWorker != nil
 	State_stopNetwork(state)
 
@@ -472,7 +473,8 @@ State_reconfigureNetwork :: proc(state: ^State) {
 		reused := false
 		for index in 0 ..< len(previous) {
 			transport := &previous[index]
-			if ClientServerTransport_matchesConfig(transport, server, state.config) {
+			if server.id != renameServerID &&
+			   ClientServerTransport_matchesConfig(transport, server, state.config) {
 				append(&rebuilt, transport^)
 				transport^ = {}
 				reused = true
@@ -489,6 +491,9 @@ State_reconfigureNetwork :: proc(state: ^State) {
 		ClientServerTransport_requestConnect(transport, {})
 		State_removeServerRoomCache(state, server.id)
 		State_resetServerConnection(state, transport)
+		if server.id == renameServerID {
+			State_e2eeServer(state, server.id).renameAsked = true
+		}
 	}
 	// Whatever was not moved belongs to a removed or changed server; this closes it.
 	ClientTransportCatalog_deinit(&previous)

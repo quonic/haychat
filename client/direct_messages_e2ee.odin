@@ -98,7 +98,7 @@ State_directIdentityFor :: proc(
 		return nil
 	}
 	if pin, ok := KeyStore_pin(&state.e2ee[index].store, userID); ok {
-		return pin.identityPublicKey
+		return pin.known.accountKey
 	}
 	return nil
 }
@@ -532,16 +532,22 @@ State_directClearQueueStatus :: proc(state: ^State, serverID: int) {
 // How a message to a peer goes out now (pure).
 DirectSendMode :: enum u8 {
 	Encrypt,
-	Queue, // The peer's key is still being fetched
+	Queue, // The peer's key is still being fetched, or a device list of theirs
 	Plaintext, // Encryption is not possible and the user turned the switch on
 	Blocked, // Encryption is not possible; the composer says why
+}
+
+// Whether a message waits in the queue: for the peer's key, or (protocol 50, #86) for a device list
+// that says whether one of the peer's devices was removed.
+directWaitsForPeer :: proc(info: E2EEPeerKeyInfo) -> bool {
+	return info.blockReason == .Pending || info.blockReason == .AwaitingLists
 }
 
 directSendMode :: proc(info: E2EEPeerKeyInfo, fallbackOn: bool) -> DirectSendMode {
 	if info.canEncrypt {
 		return .Encrypt
 	}
-	if info.blockReason == .Pending {
+	if directWaitsForPeer(info) {
 		return .Queue
 	}
 	return fallbackOn ? .Plaintext : .Blocked
@@ -933,7 +939,7 @@ DirectFallbackResult :: enum u8 {
 
 // Whether the switch is offered: only while encryption is not possible for a known reason.
 directFallbackAvailable :: proc(info: E2EEPeerKeyInfo) -> bool {
-	return !info.canEncrypt && info.blockReason != .Pending
+	return !info.canEncrypt && !directWaitsForPeer(info)
 }
 
 // Turns the conversation's "Send without encryption" switch on or off. The first time in a

@@ -45,6 +45,7 @@ testNameHasHiddenCharacters :: proc(t: ^testing.T) {
 		{"no characters", {{0xfdd0, 0xfdef}, {0xfffe, 0xffff}, {0x1fffe, 0x1ffff}}},
 		{"private use", {{0xe000, 0xf8ff}, {0xf0000, 0xf00ff}, {0x10ff00, 0x10ffff}}},
 		{"tags", {{0xe0000, 0xe007f}, {0xe0fff, 0xe0fff}}},
+		{"a keycap and skin colors", {{0x20e3, 0x20e3}, {0x1f3fb, 0x1f3ff}}},
 	}
 	for class in classes {
 		for range in class.ranges {
@@ -72,7 +73,8 @@ testNameHasHiddenCharacters :: proc(t: ^testing.T) {
 		0x17b6, 0x180a, 0x1810, 0x200a, 0x2010, 0x2027, 0x202f, 0x205f, 0x2070, 0x27ff, 0x2801,
 		0x3163, 0x3165, 0xfdff, 0xfe10, 0xfefe, 0xff00, 0xff9f, 0xffa1, 0xffef, 0xfffc, 0xfffd,
 		0x1bc9f, 0x1bca4, 0x1d158, 0x1d15a, 0x1d172, 0x1d17b, 0xdfffd, 0xe1000, 0xd7ff, 0xf900,
-		0xfdcf, 0xfdf0, 0x1342f, 0x13440, 0x1fffd, 0x20000, 0xefffd,
+		0xfdcf, 0xfdf0, 0x1342f, 0x13440, 0x1fffd, 0x20000, 0xefffd, 0x20e2, 0x20e4, 0x1f3fa,
+		0x1f400,
 	}
 	for character in around {
 		name := fmt.tprintf("a%rb", character)
@@ -91,6 +93,11 @@ testNameCharactersInTheirPlace :: proc(t: ^testing.T) {
 		"👨\u200d👩\u200d👧\u200d👦",
 		"Zoë 🏳\ufe0f\u200d🌈",
 		"👩🏽\u200d🚀",
+		"👩🏽\u200d🤝\u200d👨🏻",
+		"Al 👍🏿!",
+		"\u261d🏻\u261d\ufe0f🏼\u261d\ufe0e🏽",
+		"👍🏾👍🏾\u0301",
+		"👋🏽 🧑🏽 🫱🏻 🕴🏽",
 		"علی\u200cرضا",
 		"क्\u200dष",
 		"र्\u200cष",
@@ -103,6 +110,7 @@ testNameCharactersInTheirPlace :: proc(t: ^testing.T) {
 		"\u2764\ufe0e",
 		"1\ufe0f\u20e3",
 		"#\ufe0f\u20e3",
+		"*\u20e3 1\u20e3\u0301",
 		"👁\ufe0f\u200d🗨\ufe0f",
 		"❤\ufe0f\u200d🔥",
 		england,
@@ -286,6 +294,34 @@ testNameMarksAndForms :: proc(t: ^testing.T) {
 		{"\U000e0100葛", "葛", `"\U000e0100葛"`},
 		{"葛\U000e0100\U000e0101", "葛\U000e0100", "\"葛\U000e0100" + `\U000e0101"`},
 		{"Al\xffx", "Alx", `"Al\xffx"`},
+		// A keycap only on a digit, # or *, once, and nothing between them but U+FE0F (#347).
+		{"Bob\u20e3", "Bob", `"Bob\u20e3"`},
+		{"B\u20e3ob", "Bob", `"B\u20e3ob"`},
+		{"\u20e3Al", "Al", `"\u20e3Al"`},
+		{"1 \u20e3", "1", `"1 \u20e3"`},
+		{"👩\u20e3", "👩", `"👩\u20e3"`},
+		{"❤\ufe0f\u20e3", "❤\ufe0f", "\"❤\ufe0f" + `\u20e3"`},
+		{"\u0663\u20e3", "\u0663", "\"\u0663" + `\u20e3"`}, // An Arabic digit has none.
+		{"1\u20e3\u20e3", "1\u20e3", "\"1\u20e3" + `\u20e3"`},
+		{"1\u0301\u20e3", "1\u0301", "\"1\u0301" + `\u20e3"`},
+		{"1\ufe0e\u20e3", "1", `"1\ufe0e\u20e3"`},
+		{"1\u200b\u20e3", "1", `"1\u200b\u20e3"`},
+		// A skin color only on an emoji that takes one, once, and right after it or its style.
+		{"Bob🏽", "Bob", `"Bob\U0001f3fd"`},
+		{"B🏽ob", "Bob", `"B\U0001f3fdob"`},
+		{"🏽Al", "Al", `"\U0001f3fdAl"`},
+		{"Al 🏽", "Al", `"Al \U0001f3fd"`},
+		{"1🏽", "1", `"1\U0001f3fd"`},
+		{"🦀🏽", "🦀", `"🦀\U0001f3fd"`},
+		{"❤\ufe0f🏽", "❤\ufe0f", "\"❤\ufe0f" + `\U0001f3fd"`},
+		{"👩🏽🏻", "👩🏽", `"👩🏽\U0001f3fb"`},
+		{"👩 🏽", "👩", `"👩 \U0001f3fd"`},
+		{"👩\u0301🏽", "👩\u0301", "\"👩\u0301" + `\U0001f3fd"`},
+		{"👩\u200d🏽", "👩", `"👩\u200d\U0001f3fd"`},
+		{"👩\u200b🏽", "👩", `"👩\u200b\U0001f3fd"`},
+		// A style for an emoji that has only one is out of its place, and so is what is behind it.
+		{"👋\ufe0f🏽", "👋", `"👋\ufe0f\U0001f3fd"`},
+		{"🦀🏽\u200d🚀", "🦀🚀", `"🦀\U0001f3fd\u200d🚀"`},
 		{"Al\xe2\x80", "Al", `"Al\xe2\x80"`},
 	}
 	for entry in refused {
@@ -362,6 +398,7 @@ testNameCleaned :: proc(t: ^testing.T) {
 		"a", "1", "葛", "👩", "\U0001f3f4", "\u2764", "\u0646", "\u0915", "\u094d", "\u1781",
 		"\u17d2", "\u1820", "\u180b", "\u180e", " ", "\u3000", "\u0301", "\u20e3", "\u200c",
 		"\u200d",
+		"#", "👍", "🦀", "🏽", "🏿",
 		"\ufe0f", "\ufe00", "\U000e0100", "\u200b", "\u202e", "\u2066", "\u200f", "\n", "\t",
 		"\xff",
 		"\xe2\x80",
@@ -369,7 +406,8 @@ testNameCleaned :: proc(t: ^testing.T) {
 	}
 	for _ in 0 ..< 20_000 {
 		builder := strings.builder_make(context.temp_allocator)
-		for _ in 0 ..< rand.int_max(12) {
+		count := rand.int_max(12)
+		for _ in 0 ..< count {
 			strings.write_string(&builder, rand.choice(pieces))
 		}
 		name := strings.to_string(builder)
@@ -408,6 +446,8 @@ testTextCleaned :: proc(t: ^testing.T) {
 		{"a\xffb", "a\ufffdb", "a\ufffdb"},
 		{"\x1b[31m", "[31m", "[31m"},
 		{"\u0301", "", ""},
+		// A square of its own beside most emoji
+		{"Bob\u20e3 1\u20e3 🦀🏽", "Bob 1\u20e3 🦀🏽", "Bob 1\u20e3 🦀🏽"},
 		{
 			"a\u0301\u0301\u0301\u0301\u0301b",
 			"a\u0301\u0301\u0301\u0301b",
@@ -450,7 +490,7 @@ testNameHiddenPattern :: proc(t: ^testing.T) {
 	)
 	testing.expect(
 		t,
-		strings.has_suffix(string(pattern), `\U000efffe-\U0010ffff\u200c\u200d\ufe0e\ufe0f]`),
+		strings.contains(string(pattern), `\U000efffe-\U0010ffff\u200c\u200d\ufe0e\ufe0f]|`),
 		"expected the joiners and the style selectors",
 	)
 }
