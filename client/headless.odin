@@ -1047,13 +1047,15 @@ HeadlessDirectHistoryMessageJSON :: struct {
 }
 
 // Queued messages (protocol 17): state "sent" (count of them went out encrypted) or
-// "refused" (they went back into the draft; reason says why).
+// "refused" (they went back into the draft; reason says why). files is how many files they
+// carry together (#136).
 HeadlessDirectQueueJSON :: struct {
 	event:      string,
 	serverID:   int,
 	peerUserID: int,
 	state:      string,
 	count:      int,
+	files:      int,
 	reason:     string,
 }
 
@@ -2707,6 +2709,7 @@ headlessWriteDirectNotes :: proc(harness: ^HeadlessHarness) {
 				peerUserID = note.peerUserID,
 				state      = "sent",
 				count      = note.messageID,
+				files      = note.files,
 			}
 			if note.kind == .QueueRefused {
 				value.state = "refused"
@@ -3452,11 +3455,6 @@ headlessSendDirect :: proc(
 	)
 	blobIds, text, attachOK := headlessTakeAttachOptions(harness, command, command.args[1])
 	if !attachOK {
-		return
-	}
-	if len(blobIds) > 0 && mode == .Queue {
-		// A message with files waits for the key in the composer, not in the queue.
-		headlessRefuseUntilKey(harness, command.name, serverID, peerUserID)
 		return
 	}
 	clear(&conversation.draft)

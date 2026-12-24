@@ -150,12 +150,40 @@ adminMemberMatches :: proc(
 	return len(search) == 0 || containsFolded(userLabel(user.nickname, user.id), search)
 }
 
+// Where a list cut into pages stands: its pager, drawn by viewAdminPager.
+AdminPagerView :: struct {
+	page:      int, // From 0
+	pageCount: int, // At least 1
+	pageLabel: string, // "Page 2 of 5"
+}
+
+// The pager for count rows, pageSize at a time, and the rows [first, last) of the page: the one
+// asked for, or the last one when the list has shrunk under it.
+buildAdminPager :: proc(
+	page, count, pageSize: int,
+	allocator := context.temp_allocator,
+) -> (
+	pager: AdminPagerView,
+	first, last: int,
+) {
+	pager.pageCount = max(1, (count + pageSize - 1) / pageSize)
+	pager.page = clamp(page, 0, pager.pageCount - 1)
+	pager.pageLabel = fmt.aprintf(
+		"Page %d of %d",
+		pager.page + 1,
+		pager.pageCount,
+		allocator = allocator,
+	)
+	first = pager.page * pageSize
+	last = min(first + pageSize, count)
+	return
+}
+
 // One page of the filtered accounts.
 AdminMemberPage :: struct {
-	users:     []^common.UserSummary, // Borrowed from the directory, in the view allocator
-	matches:   int, // How many accounts pass the filter, on every page
-	page:      int, // The page shown, from 0
-	pageCount: int, // At least 1
+	users:       []^common.UserSummary, // Borrowed from the directory, in the view allocator
+	matches:     int, // How many accounts pass the filter, on every page
+	using pager: AdminPagerView,
 }
 
 // The accounts of users that pass the filter, by name, and those of keptUserIDs whether they
@@ -187,13 +215,14 @@ buildAdminMemberPage :: proc(
 		}
 	}
 	slice.sort_by(listed[:], adminMemberLess)
-	result.pageCount = max(
-		1,
-		(len(listed) + ADMIN_MEMBERS_PAGE_SIZE - 1) / ADMIN_MEMBERS_PAGE_SIZE,
+	first, last: int
+	result.pager, first, last = buildAdminPager(
+		filter.page,
+		len(listed),
+		ADMIN_MEMBERS_PAGE_SIZE,
+		allocator,
 	)
-	result.page = clamp(filter.page, 0, result.pageCount - 1)
-	first := result.page * ADMIN_MEMBERS_PAGE_SIZE
-	page := listed[first:min(first + ADMIN_MEMBERS_PAGE_SIZE, len(listed))]
+	page := listed[first:last]
 	shown := make([dynamic]^common.UserSummary, 0, len(page) + len(kept), allocator)
 	for user in kept {
 		if !slice.contains(page, user) {
@@ -213,9 +242,7 @@ AdminMembersView :: struct {
 	stateChoices: []AdminInviteChoice, // id is the AdminMemberStateFilter
 	filtered:     bool, // A search or filter is set: offer to clear it
 	countLabel:   string, // "3 of 40 accounts"
-	page:         int,
-	pageCount:    int,
-	pageLabel:    string, // "Page 2 of 5"
+	using pager:  AdminPagerView,
 	// Why there are no rows, or "".
 	emptyNote:    string,
 }
@@ -284,19 +311,12 @@ buildAdminMembersView :: proc(
 		directory = state.serverDirectCaches[index].users[:]
 	}
 	page := buildAdminMemberPage(directory, filter, role, kept[:], allocator)
-	view.page = page.page
-	view.pageCount = page.pageCount
+	view.pager = page.pager
 	view.countLabel = fmt.aprintf(
 		"%d of %d %s",
 		page.matches,
 		len(directory),
 		len(directory) == 1 ? "account" : "accounts",
-		allocator = allocator,
-	)
-	view.pageLabel = fmt.aprintf(
-		"Page %d of %d",
-		page.page + 1,
-		page.pageCount,
 		allocator = allocator,
 	)
 	switch {

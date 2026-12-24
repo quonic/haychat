@@ -119,6 +119,7 @@ dmTestApplyMessage :: proc(
 	envelope: []u8 = nil,
 	content := "",
 	signature := common.SignatureBytes{},
+	attachments: []common.AttachmentRef = nil,
 ) {
 	event := ClientTransportRuntimeEvent {
 		kind = .DirectMessageReceived,
@@ -139,6 +140,7 @@ dmTestApplyMessage :: proc(
 		event.directMessage.envelope = make([]u8, len(envelope))
 		copy(event.directMessage.envelope, envelope)
 	}
+	event.directMessage.attachments = common.AttachmentRefs_clone(attachments)
 	State_applyRuntimeEvent(state, &event)
 	ClientTransportRuntimeEvent_deinit(&event)
 }
@@ -149,6 +151,7 @@ dmTestSend :: proc(
 	state: ^State,
 	peerUserID: int,
 	text: string,
+	files: ..common.AttachmentBlobID,
 ) -> (
 	send: DirectMessageSend,
 	envelope: []u8,
@@ -156,7 +159,7 @@ dmTestSend :: proc(
 ) {
 	before := directMessageSendBridgeTestCount
 	testSetDraft(&testDirectCache(state, DM_E2EE_TEST_SERVER, peerUserID).draft, text)
-	State_sendDirectMessageTo(state, DM_E2EE_TEST_SERVER, peerUserID)
+	State_sendDirectMessageTo(state, DM_E2EE_TEST_SERVER, peerUserID, files)
 	if directMessageSendBridgeTestCount == before {
 		return {}, nil, ""
 	}
@@ -869,10 +872,11 @@ testDirectMessagesAfterAReconnectWaitForTheDigest :: proc(t: ^testing.T) {
 	assert(len(dmTestFetches) == 0, "expected the digest to be enough")
 }
 
-// After a restart a pinned peer's key is not in memory. `dm --attach` and `dm-plain`, which do not
-// queue, tell the harness's user to try again, so they have to fetch it for that to help.
+// After a restart a pinned peer's key is not in memory. `dm-plain`, which does not queue, tells the
+// harness's user to try again, so it has to fetch the key for that to help. `dm --attach` fetches
+// it too and waits with its file (#136).
 @(test)
-testHeadlessDirectSendsLoadThePeersKeyBeforeARetry :: proc(t: ^testing.T) {
+testHeadlessDirectSendsLoadThePeersKey :: proc(t: ^testing.T) {
 	dmTestBegin()
 	defer dmTestEnd()
 	defer free_all(context.temp_allocator)
@@ -886,37 +890,68 @@ testHeadlessDirectSendsLoadThePeersKeyBeforeARetry :: proc(t: ^testing.T) {
 	state := &harness.state
 	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
 
-	blob := "00112233445566778899aabbccddeeff"
-	attach := fmt.tprintf("dm %d --attach %s with a file", DM_E2EE_TEST_BOB, blob)
-	plain := fmt.tprintf("dm-plain %d hello", DM_E2EE_TEST_BOB)
-	for line in ([2]string{attach, plain}) {
-		dmTestApplyKeys(state, bobBundle[:])
+	// Bob's pin as a new process finds it in the key store.
+	unloadKey :: proc(state: ^State, bobBundle: []common.UserKeyBundle) {
+		dmTestApplyKeys(state, bobBundle)
 		pin, _ := KeyStore_pin(&state.e2ee[0].store, DM_E2EE_TEST_BOB)
 		pin.kemKeyLoaded = false
 		pin.kemKey = {}
 		clear(&dmTestFetches)
-		testHeadlessTakeOutput(&builder)
-
-		headlessHandleLine(&harness, line)
-		output := testHeadlessTakeOutput(&builder)
-		assert(
-			strings.contains(output, "the user's key is still being checked; try again"),
-			fmt.tprintf("expected `%s` to wait for the key, got %s", line, output),
-		)
-		assert(
-			len(dmTestFetches) == 1 && dmTestFetches[0] == DM_E2EE_TEST_BOB,
-			fmt.tprintf("expected `%s` to fetch bob's key, got %v", line, dmTestFetches),
-		)
-		dmTestApplyKeys(state, bobBundle[:])
-		headlessHandleLine(&harness, line)
-		output = testHeadlessTakeOutput(&builder)
-		assert(
-			strings.contains(output, `"ok":false`) &&
-			!strings.contains(output, "still being checked") &&
-			len(dmTestFetches) == 1,
-			fmt.tprintf("expected the next `%s` to get past the key, got %s", line, output),
-		)
 	}
+
+	unloadKey(state, bobBundle[:])
+	plain := fmt.tprintf("dm-plain %d hello", DM_E2EE_TEST_BOB)
+	testHeadlessTakeOutput(&builder)
+	headlessHandleLine(&harness, plain)
+	output := testHeadlessTakeOutput(&builder)
+	assert(
+		strings.contains(output, "the user's key is still being checked; try again"),
+		fmt.tprintf("expected dm-plain to wait for the key, got %s", output),
+	)
+	assert(
+		len(dmTestFetches) == 1 && dmTestFetches[0] == DM_E2EE_TEST_BOB,
+		fmt.tprintf("expected dm-plain to fetch bob's key, got %v", dmTestFetches),
+	)
+	dmTestApplyKeys(state, bobBundle[:])
+	headlessHandleLine(&harness, plain)
+	output = testHeadlessTakeOutput(&builder)
+	assert(
+		strings.contains(output, `"ok":false`) &&
+		!strings.contains(output, "still being checked") &&
+		len(dmTestFetches) == 1,
+		fmt.tprintf("expected the next dm-plain to get past the key, got %s", output),
+	)
+
+	unloadKey(state, bobBundle[:])
+	blobId := sentTestUpload(
+		state,
+		DM_E2EE_TEST_SERVER,
+		0,
+		DM_E2EE_TEST_BOB,
+		0x51,
+		"notes.txt",
+		true,
+	)
+	blob := headlessHex(blobId[:], context.temp_allocator)
+	headlessHandleLine(
+		&harness,
+		fmt.tprintf("dm %d --attach %s with a file", DM_E2EE_TEST_BOB, blob),
+	)
+	output = testHeadlessTakeOutput(&builder)
+	assert(
+		strings.contains(output, `"queued":true`) &&
+		len(dmTestFetches) == 1 &&
+		dmTestFetches[0] == DM_E2EE_TEST_BOB &&
+		directMessageSendBridgeTestCount == 0,
+		fmt.tprintf("expected the message with its file queued for the key, got %s", output),
+	)
+	dmTestApplyKeys(state, bobBundle[:])
+	assert(
+		directMessageSendBridgeTestCount == 1 &&
+		len(directMessageSendBridgeTestEnvelope) > 0 &&
+		len(testDirectCache(state, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB).queued) == 0,
+		"expected it sent encrypted once the key was loaded",
+	)
 
 	// user_key_digests names the accounts whose bundle is fetched, also one that the server says
 	// has none while its last bundle was refused.
@@ -932,7 +967,7 @@ testHeadlessDirectSendsLoadThePeersKeyBeforeARetry :: proc(t: ^testing.T) {
 	State_applyRuntimeEvent(state, &digests)
 	testHeadlessTakeOutput(&builder)
 	headlessWriteUserKeyDigestsEvent(&harness, &digests)
-	output := testHeadlessTakeOutput(&builder)
+	output = testHeadlessTakeOutput(&builder)
 	assert(
 		strings.contains(output, `"matched":[],"fetching":[22],"missing":[22,23]`),
 		fmt.tprintf("expected bob named as fetched, got %s", output),
@@ -1089,7 +1124,7 @@ testRefusedDirectMessagesReturnToTheirDraftAlone :: proc(t: ^testing.T) {
 	sentTestRefuse(
 		&alice,
 		DM_E2EE_TEST_SERVER,
-		common.ATTACHMENT_BIND_REFUSED_MESSAGE,
+		common.DIRECT_MESSAGE_RESTRICTED_MESSAGE,
 		directMessageSendBridgeTestSend.clientMessageID,
 	)
 	chips := State_composerFiles(&alice, DM_E2EE_TEST_SERVER, 0, DM_E2EE_TEST_CAROL)
@@ -1100,6 +1135,364 @@ testRefusedDirectMessagesReturnToTheirDraftAlone :: proc(t: ^testing.T) {
 		len(testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_CAROL).draft) == 0,
 		fmt.tprintf("expected the file back as a chip, got %v", chips),
 	)
+}
+
+// Files uploaded sealed to peerUserID, as in every conversation that will be encrypted.
+@(private = "file")
+dmTestUpload :: proc(
+	state: ^State,
+	peerUserID: int,
+	fill: u8,
+	name: string,
+	encrypted := true,
+) -> common.AttachmentBlobID {
+	return sentTestUpload(state, DM_E2EE_TEST_SERVER, 0, peerUserID, fill, name, encrypted)
+}
+
+// #136: messages with files wait for the peer's key like others, in their order, and go out
+// sealed with their files. One the server refuses comes back with its file.
+@(test)
+testQueuedDirectMessagesKeepTheirFilesAndOrder :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	alice.recordDirectNotes = true
+	State_openDirectConversation(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	plan := dmTestUpload(&alice, DM_E2EE_TEST_BOB, 0x31, "plan.txt")
+	photo := dmTestUpload(&alice, DM_E2EE_TEST_BOB, 0x32, "photo.png")
+	notes := dmTestUpload(&alice, DM_E2EE_TEST_BOB, 0x33, "notes.txt")
+	State_composerReturnFiles(
+		&alice,
+		DM_E2EE_TEST_SERVER,
+		0,
+		DM_E2EE_TEST_BOB,
+		{{plan, "plan.txt"}, {photo, "photo.png"}},
+	)
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "first")
+	testSetDraft(
+		&testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB).draft,
+		"second\nwith two lines",
+	)
+	assert(
+		State_composerSend(&alice, DM_E2EE_TEST_SERVER, 0, DM_E2EE_TEST_BOB) &&
+		len(alice.composerFiles) == 0,
+		fmt.tprintf("expected the message queued, got %q", alice.chat_status_message),
+	)
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "", notes)
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	view := buildDirectConversationView(&alice).composer
+	assert(
+		directMessageSendBridgeTestCount == 0 &&
+		len(conversation.queued) == 3 &&
+		len(view.queued) == 3 &&
+		view.queued[0] == "Waiting to send: first" &&
+		view.queued[1] == "Waiting to send: 📎 plan.txt, photo.png · second…" &&
+		view.queued[2] == "Waiting to send: 📎 notes.txt",
+		fmt.tprintf("expected three messages waiting, got %v", view.queued),
+	)
+
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&alice, bobBundle[:])
+	sent := alice.sentMessages[:]
+	assert(
+		directMessageSendBridgeTestCount == 3 &&
+		len(sent) == 3 &&
+		sent[0].content == "first" &&
+		len(sent[0].files) == 0 &&
+		sent[1].content == "second\nwith two lines" &&
+		len(sent[1].files) == 2 &&
+		sent[1].files[0].blobId == plan &&
+		sent[1].files[1].blobId == photo &&
+		sent[2].content == "" &&
+		sent[2].files[0].blobId == notes,
+		fmt.tprintf("expected the queue sent in order, got %v", sent),
+	)
+	note := alice.directNotes[len(alice.directNotes) - 1]
+	assert(
+		note.kind == .QueueSent && note.messageID == 3 && note.files == 3,
+		fmt.tprintf("expected three messages with three files reported, got %v", note),
+	)
+
+	// The last one as bob gets it: sealed, with the file's key, hash and name inside.
+	refs := directMessageSendBridgeTestSend.attachments
+	assert(
+		len(directMessageSendBridgeTestContent) == 0 &&
+		len(refs) == 1 &&
+		refs[0].blobId == notes &&
+		len(refs[0].name) == 0,
+		fmt.tprintf("expected the sealed form outside, got %v", refs),
+	)
+	aliceBundle := [1]common.UserKeyBundle{dmTestBundle(&alice, DM_E2EE_TEST_ALICE)}
+	dmTestApplyKeys(&bob, aliceBundle[:])
+	dmTestApplyMessage(
+		&bob,
+		50,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		directMessageSendBridgeTestSend.clientMessageID,
+		directMessageSendBridgeTestEnvelope[:],
+		attachments = refs,
+	)
+	entry := dmTestEntry(&bob, DM_E2EE_TEST_ALICE, 50)
+	assert(
+		len(entry.files) == 1 &&
+		entry.files[0].name == "notes.txt" &&
+		entry.files[0].encrypted &&
+		entry.files[0].key[0] == 0x33,
+		fmt.tprintf("expected bob to have the file's key, got %v", entry.files),
+	)
+
+	sentTestRefuse(
+		&alice,
+		DM_E2EE_TEST_SERVER,
+		common.DIRECT_MESSAGE_RESTRICTED_MESSAGE,
+		sent[1].clientMessageID,
+	)
+	chips := State_composerFiles(&alice, DM_E2EE_TEST_SERVER, 0, DM_E2EE_TEST_BOB)
+	conversation = testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		string(conversation.draft[:]) == "second\nwith two lines" &&
+		len(chips) == 2 &&
+		chips[0].status == .Ready &&
+		chips[0].name == "plan.txt" &&
+		chips[1].name == "photo.png",
+		fmt.tprintf("expected the refused message back, got %q %v", conversation.draft, chips),
+	)
+}
+
+// #136: no key means nothing is sent: text and files are back in the draft, and only the
+// per-conversation switch can send anything, for which the sealed file does not fit.
+@(test)
+testQueuedFilesComeBackWithoutAKey :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	alice.recordDirectNotes = true
+	plan := dmTestUpload(&alice, DM_E2EE_TEST_CAROL, 0x34, "plan.txt")
+	dmTestSend(&alice, DM_E2EE_TEST_CAROL, "hello", plan)
+	dmTestSend(&alice, DM_E2EE_TEST_CAROL, "carol")
+	testSetDraft(&testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_CAROL).draft, "more")
+	missing := [1]int{DM_E2EE_TEST_CAROL}
+	dmTestApplyKeys(&alice, nil, missing[:])
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_CAROL)
+	chips := State_composerFiles(&alice, DM_E2EE_TEST_SERVER, 0, DM_E2EE_TEST_CAROL)
+	assert(
+		directMessageSendBridgeTestCount == 0 &&
+		len(conversation.queued) == 0 &&
+		string(conversation.draft[:]) == "hello\ncarol\nmore" &&
+		len(chips) == 1 &&
+		chips[0].status == .Ready &&
+		chips[0].blobId == plan &&
+		strings.contains(alice.chat_status_message, "has not set up encryption yet"),
+		fmt.tprintf("expected everything back, got %q %v", conversation.draft, chips),
+	)
+	note := alice.directNotes[len(alice.directNotes) - 1]
+	assert(
+		note.kind == .QueueRefused && note.files == 1,
+		fmt.tprintf("expected the refusal reported with its file, got %v", note),
+	)
+	assert(
+		!State_composerSend(&alice, DM_E2EE_TEST_SERVER, 0, DM_E2EE_TEST_CAROL),
+		"expected no send without the switch",
+	)
+	State_setDirectFallback(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_CAROL, true)
+	State_confirmDirectFallback(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_CAROL)
+	assert(
+		!State_composerSend(&alice, DM_E2EE_TEST_SERVER, 0, DM_E2EE_TEST_CAROL) &&
+		directMessageSendBridgeTestCount == 0 &&
+		strings.has_prefix(alice.chat_status_message, "A file was uploaded encrypted"),
+		fmt.tprintf("expected the sealed file kept back, got %q", alice.chat_status_message),
+	)
+}
+
+// #136: what could never go out sealed is refused at once, and stays in the draft.
+@(test)
+testUnsendableFilesAreNotQueued :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	plaintext := dmTestUpload(&alice, DM_E2EE_TEST_BOB, 0x35, "open.txt", false)
+	other := dmTestUpload(&alice, DM_E2EE_TEST_CAROL, 0x36, "other.txt")
+	unknown := common.AttachmentBlobID{0 = 0x37}
+	for blobId in ([?]common.AttachmentBlobID{plaintext, other, unknown}) {
+		dmTestSend(&alice, DM_E2EE_TEST_BOB, "look", blobId)
+		conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+		assert(
+			len(conversation.queued) == 0 &&
+			string(conversation.draft[:]) == "look" &&
+			strings.has_prefix(alice.chat_status_message, "That file was"),
+			fmt.tprintf("expected the file refused, got %q", alice.chat_status_message),
+		)
+		State_clearChatStatus(&alice)
+	}
+}
+
+// #136: a queued message survives the connection with its file, whose blob belongs to the
+// account and not to the session, and goes out on the next one. What was already on its way
+// then may be stored, so its upload with the file key is dropped with it.
+@(test)
+testQueuedFilesOutliveTheConnection :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&alice, bobBundle[:])
+	inFlight := dmTestUpload(&alice, DM_E2EE_TEST_BOB, 0x38, "sent.txt")
+	waiting := dmTestUpload(&alice, DM_E2EE_TEST_CAROL, 0x39, "waiting.txt")
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "to bob", inFlight)
+	dmTestSend(&alice, DM_E2EE_TEST_CAROL, "to carol", waiting)
+	assert(directMessageSendBridgeTestCount == 1, "expected only bob's message sent")
+
+	lost := ClientTransportRuntimeEvent {
+		kind     = .Disconnected,
+		serverID = DM_E2EE_TEST_SERVER,
+		message  = strings.clone("connection lost"),
+	}
+	State_applyRuntimeEvent(&alice, &lost)
+	ClientTransportRuntimeEvent_deinit(&lost)
+	testApplyConnectedAs(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, false)
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_CAROL)
+	assert(
+		len(alice.sentMessages) == 0 &&
+		State_findUploadedAttachment(&alice, DM_E2EE_TEST_SERVER, inFlight) == nil &&
+		State_findUploadedAttachment(&alice, DM_E2EE_TEST_SERVER, waiting) != nil &&
+		len(conversation.queued) == 1,
+		"expected only the queued message and its file kept",
+	)
+	clear(&dmTestFetches)
+	State_directRequestQueuedKeys(&alice, DM_E2EE_TEST_SERVER)
+	// Carol's client: any profile will do for a bundle.
+	_, serverKey, _ := common.generateIdentityKeyPair()
+	carol := dmTestState(serverKey, DM_E2EE_TEST_CAROL)
+	defer State_deinit(&carol)
+	carolBundle := [1]common.UserKeyBundle{dmTestBundle(&carol, DM_E2EE_TEST_CAROL)}
+	dmTestApplyKeys(&alice, carolBundle[:])
+	assert(
+		directMessageSendBridgeTestCount == 2 &&
+		directMessageSendBridgeTestRecipientID == DM_E2EE_TEST_CAROL &&
+		len(directMessageSendBridgeTestEnvelope) > 0 &&
+		directMessageSendBridgeTestSend.attachments[0].blobId == waiting,
+		"expected the queued message sent sealed on the new session",
+	)
+}
+
+// #136: a send the transport does not take puts the whole rest of the queue back, in order.
+@(test)
+testQueueComesBackWhenASendFails :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	plan := dmTestUpload(&alice, DM_E2EE_TEST_BOB, 0x3A, "plan.txt")
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "one")
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "two", plan)
+	directMessageSendBridgeTestReturnValue = false
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&alice, bobBundle[:])
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	chips := State_composerFiles(&alice, DM_E2EE_TEST_SERVER, 0, DM_E2EE_TEST_BOB)
+	assert(
+		len(alice.sentMessages) == 0 &&
+		len(conversation.queued) == 0 &&
+		string(conversation.draft[:]) == "one\ntwo" &&
+		len(chips) == 1 &&
+		chips[0].blobId == plan &&
+		chips[0].status == .Ready,
+		fmt.tprintf("expected the queue back, got %q %v", conversation.draft, chips),
+	)
+}
+
+// #136: removing the server leaves neither the queued text nor the file key behind. (Closing
+// the client is State_deinit, whose leaks every test here would show.)
+@(test)
+testRemovedServerDropsItsQueue :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	plan := dmTestUpload(&alice, DM_E2EE_TEST_BOB, 0x3B, "plan.txt")
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "one", plan)
+	Server_deinit(&alice.config.servers[0])
+	clear(&alice.config.servers)
+	State_reconfigureNetwork(&alice)
+	assert(
+		len(alice.attachmentUploads) == 0 &&
+		State_serverDirectCacheIndex(alice, DM_E2EE_TEST_SERVER) < 0,
+		"expected the queue and its upload gone with the server",
+	)
+}
+
+// What the GUI proof of the queue uses (hold-keys): key answers wait and are then applied in
+// order; nothing else is kept back.
+@(test)
+testHeldUserKeysAreAppliedOnRelease :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	answer := ClientTransportRuntimeEvent {
+		kind     = .UserKeysReceived,
+		serverID = DM_E2EE_TEST_SERVER,
+	}
+	append(&answer.userKeys, dmTestBundle(&bob, DM_E2EE_TEST_BOB))
+	assert(!State_keepHeldUserKeys(&alice, answer), "expected nothing held by default")
+	State_holdUserKeys(&alice, true)
+	assert(
+		!State_keepHeldUserKeys(&alice, ClientTransportRuntimeEvent{kind = .UserListReceived}) &&
+		State_keepHeldUserKeys(&alice, answer),
+		"expected only the key answer held",
+	)
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "waits")
+	assert(directMessageSendBridgeTestCount == 0, "expected the message to wait")
+	State_holdUserKeys(&alice, false)
+	assert(
+		directMessageSendBridgeTestCount == 1 && len(alice.heldUserKeys) == 0,
+		"expected the answer applied and the message sent",
+	)
+}
+
+// A long queue is counted, not listed.
+@(test)
+testDirectQueuedLinesAreCapped :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	queued: [5]DirectQueuedMessage
+	for &message in queued {
+		message.content = "hi"
+	}
+	lines := directQueuedLines(queued[:3])
+	assert(len(lines) == 3 && lines[2] == "Waiting to send: hi", fmt.tprintf("got %v", lines))
+	lines = directQueuedLines(queued[:])
+	assert(
+		len(lines) == 4 && lines[3] == "and 2 more waiting",
+		fmt.tprintf("expected the rest counted, got %v", lines),
+	)
+	assert(len(directQueuedLines(nil)) == 0, "expected no line for an empty queue")
 }
 
 @(test)

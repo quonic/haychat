@@ -339,6 +339,42 @@ expect_ok d dm "$carol_id" "$marker_two"
 expect_event c "$(encrypted_pattern "$marker_two")" "$start" \
 	"carol did not open dan's reply" >/dev/null
 
+echo "==> [e2ee] dm: a message with a file waits for the key like others (#136)"
+# eve never fetched dan's key either: her file is uploaded sealed, and the message that names it
+# is queued and goes out with it.
+eve="e2q-$run_tag"
+marker_file="e2ee-marker-file-$run_tag"
+queued_file="$work_dir/queued-$run_tag.bin"
+head -c 150000 /dev/urandom >"$queued_file"
+start_client q "$eve"
+expect_connected q
+expect_ok q wait room_list 5000
+eve_id=$(user_id d "$eve")
+start=$(lines q)
+expect_ok q attach-upload "@$dan_id" "$queued_file"
+uploaded=$(expect_event q '^\{"event":"attachment_done",.*"direction":"upload"' "$start" \
+	"eve's upload did not finish")
+[[ "$uploaded" == *'"encrypted":true'* ]] || fail "eve's file was not sealed: $uploaded"
+[[ "$uploaded" =~ \"blobID\":\"([0-9a-f]{32})\" ]] || fail "no blob ID in $uploaded"
+queued_blob=${BASH_REMATCH[1]}
+dstart=$(lines d)
+expect_ok q dm "$dan_id" --attach "$queued_blob" "$marker_file"
+[[ "$last_result" == *'"queued":true'* ]] ||
+	fail "eve's message with a file was not queued: $last_result"
+queue_sent="^\\{\"event\":\"direct_queue\",.*\"peerUserID\":$dan_id,\"state\":\"sent\","
+expect_event q "$queue_sent\"count\":1,\"files\":1," "$start" \
+	"eve's queued message never went out with its file" >/dev/null
+with_file=$(expect_event d "$(encrypted_pattern "$marker_file")" "$dstart" \
+	"dan did not open eve's queued message")
+[[ "$with_file" == *"\"blobID\":\"$queued_blob\""* ]] ||
+	fail "dan's message does not list eve's file: $with_file"
+[[ "$with_file" =~ \"id\":([0-9]+),\"senderID\" ]] || fail "no message ID in $with_file"
+expect_ok d attach-download "@$eve_id" "${BASH_REMATCH[1]}" 0 "$work_dir/queued-saved.bin"
+expect_event d '^\{"event":"attachment_done",.*"direction":"download"' "$dstart" \
+	"dan could not save eve's file" >/dev/null
+cmp -s "$queued_file" "$work_dir/queued-saved.bin" || fail "dan's copy of eve's file differs"
+stop_client q
+
 echo "==> [e2ee] dm: carol's history opens after a restart of her client"
 stop_client c
 start_client c2 "$carol" c

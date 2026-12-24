@@ -81,6 +81,7 @@ ClientConnectFailureKind :: enum u8 {
 	RegistrationPending, // The sign-up request waits for approval; Check again reconnects
 	RegistrationDeclined, // An approver declined the request (shown like a ban, D16)
 	RegistrationBusy, // Too many sign-ups at once on the server: retried
+	AccountCheckFailed, // The server's database refused to look the account up
 }
 
 ClientConnection :: struct {
@@ -90,7 +91,8 @@ ClientConnection :: struct {
 	nextAttemptAt:  time.Tick,
 	// When the current Connecting or Handshaking step times out.
 	deadline:       time.Tick,
-	// The server key was pinned on first use during this handshake; Connected reports it.
+	// The server key was pinned on first use and State does not have it yet; the next Connected
+	// or RegistrationRequired reports it, also when this attempt's sign-in is refused.
 	newlyPinned:    bool,
 	// The server address for the next attempt, resolved by the network worker before it takes
 	// its mutex (see ClientNetworkWorker_resolveDueAddresses). startConnect consumes it.
@@ -135,6 +137,8 @@ classifyConnectFailure :: proc(message: string) -> ClientConnectFailureKind {
 		return .InvalidName
 	case CLIENT_INVALID_IDENTITY_MESSAGE:
 		return .InvalidIdentity
+	case common.ACCOUNT_CHECK_FAILED_MESSAGE:
+		return .AccountCheckFailed
 	}
 	if strings.has_prefix(message, SERVER_BANNED_MESSAGE) {
 		return .Banned
@@ -176,7 +180,8 @@ connectFailureIsRetryable :: proc(kind: ClientConnectFailureKind) -> bool {
 	     .Banned,
 	     .RegistrationRequired,
 	     .RegistrationPending,
-	     .RegistrationDeclined:
+	     .RegistrationDeclined,
+	     .AccountCheckFailed:
 		// A kick is not undone by the next automatic reconnect a second later (D5): the
 		// client waits until the user asks to connect again.
 		return false
@@ -246,6 +251,7 @@ ClientServerTransport_setPins :: proc(
 	delete(transport.pinnedServerFingerprint)
 	transport.pinnedServerPublicKey = strings.clone(publicKey)
 	transport.pinnedServerFingerprint = strings.clone(fingerprint)
+	transport.connection.newlyPinned = false
 	transport.hasRejectedServerKey = false
 	transport.rejectedServerPublicKey = {}
 }
@@ -336,7 +342,6 @@ ClientServerTransport_startConnect :: proc(
 	bool,
 ) {
 	ClientServerTransport_clearSessionRuntimeState(transport)
-	transport.connection.newlyPinned = false
 	transport.hasRejectedServerKey = false
 
 	// Fresh ephemeral X25519 and ML-KEM-768 keys per attempt keep sessions independent.
