@@ -814,10 +814,19 @@ testVoiceSDLStreamRolePerPlatform :: proc(t: ^testing.T) {
 	)
 }
 
-// Only this test initialises SDL audio, and it resets every hint it sets, so SDL is never
-// left initialised or configured for other tests.
-@(private = "file")
+// Held by the tests that initialise SDL audio. They reset every hint they set, so SDL is never
+// left initialised or configured for other tests. When SDL's audio ends it frees every stream there
+// is, so tests with streams of their own hold it too (testVoiceDevices).
 voiceDeviceTestMutex: sync.Mutex
+
+// SDL's disk driver, whatever SDL_AUDIO_DRIVER says: a test must never open the real microphone
+// and speakers.
+@(private = "file")
+voiceTestUseDiskDriver :: proc() {
+	_ = SDL.SetHintWithPriority(SDL.HINT_AUDIO_DRIVER, "disk", .OVERRIDE)
+	driver := SDL.GetHint(SDL.HINT_AUDIO_DRIVER)
+	assert(driver == "disk", fmt.tprintf("expected SDL's disk driver, got %q", driver))
+}
 
 @(test)
 testVoiceEngineDevicePathWithTheDiskDriver :: proc(t: ^testing.T) {
@@ -852,7 +861,7 @@ testVoiceEngineDevicePathWithTheDiskDriver :: proc(t: ^testing.T) {
 	defer for hint in hints {
 		_ = SDL.ResetHint(hint)
 	}
-	_ = SDL.SetHint(SDL.HINT_AUDIO_DRIVER, "disk")
+	voiceTestUseDiskDriver()
 	_ = SDL.SetHint(
 		SDL.HINT_AUDIO_DISK_INPUT_FILE,
 		strings.clone_to_cstring(inputPath, context.temp_allocator),
@@ -949,7 +958,7 @@ testVoiceEngineDeviceSinkFeedsTheEchoReference :: proc(t: ^testing.T) {
 	defer for hint in hints {
 		_ = SDL.ResetHint(hint)
 	}
-	_ = SDL.SetHint(SDL.HINT_AUDIO_DRIVER, "disk")
+	voiceTestUseDiskDriver()
 	_ = SDL.SetHint(
 		SDL.HINT_AUDIO_DISK_OUTPUT_FILE,
 		strings.clone_to_cstring(outputPath, context.temp_allocator),

@@ -894,8 +894,11 @@ TestVoiceDevices :: struct {
 @(private = "file")
 TEST_VOICE_PLAYBACK_DEVICE :: SDL.AudioDeviceID(0x7FFF_FF02)
 
+// Until the test ends, engine and all, no other test ends SDL's audio: that would free the streams
+// of these microphones.
 @(private = "file")
-testVoiceDevices :: proc() -> TestVoiceDevices {
+testVoiceDevices :: proc(t: ^testing.T) -> TestVoiceDevices {
+	testHoldLock(t, &voiceDeviceTestMutex)
 	return {
 		list = proc(devices: ^VoiceDevices, names: ^[dynamic]string, recording: bool) {
 			devices := (^TestVoiceDevices)(devices)
@@ -1013,7 +1016,7 @@ testVoiceGoesOnWithoutAMicrophone :: proc(t: ^testing.T) {
 	testVoiceControlUseStub()
 	defer testVoiceControlRestore()
 
-	devices := testVoiceDevices()
+	devices := testVoiceDevices(t)
 	devices.inputs = {"Mic"}
 	devices.outputs = {"Speakers", "Headset"}
 	testVoiceJoinWithDevices(&state, 930, &devices, "", "Headset")
@@ -1110,7 +1113,7 @@ testVoiceTriesAMicrophoneOncePerChange :: proc(t: ^testing.T) {
 	testVoiceControlUseStub()
 	defer testVoiceControlRestore()
 
-	devices := testVoiceDevices()
+	devices := testVoiceDevices(t)
 	devices.inputs = {"Mic"}
 	devices.outputs = {"Speakers"}
 	testVoiceJoinWithDevices(&state, 931, &devices, "Mic", "")
@@ -1216,7 +1219,7 @@ testVoiceTriesTheMicrophoneWithTheFocus :: proc(t: ^testing.T) {
 	defer testVoiceControlRestore()
 
 	testing.expect(t, !State_voiceRetryMicrophone(&state), "expected nothing without voice")
-	devices := testVoiceDevices()
+	devices := testVoiceDevices(t)
 	devices.inputs = {"Mic"}
 	devices.outputs = {"Speakers"}
 	testVoiceJoinWithDevices(&state, 935, &devices, "", "")
@@ -1269,7 +1272,7 @@ testVoiceFoundMicrophoneIsMuted :: proc(t: ^testing.T) {
 	defer testVoiceControlRestore()
 	FOUND :: "Microphone found: Webcam C920. You are muted."
 
-	devices := testVoiceDevices()
+	devices := testVoiceDevices(t)
 	devices.inputs = {"Mic"}
 	devices.outputs = {"Speakers", "Headset"}
 	testVoiceJoinWithDevices(&state, 933, &devices, "", "")
@@ -1418,7 +1421,7 @@ testVoiceRejoinMutesAnotherMicrophone :: proc(t: ^testing.T) {
 	}
 	FOUND :: "Microphone found: Webcam. You are muted."
 
-	devices := testVoiceDevices()
+	devices := testVoiceDevices(t)
 	devices.inputs = {"Mic"}
 	devices.outputs = {"Speakers"}
 	testVoiceJoinWithDevices(&state, 934, &devices, "", "")
@@ -1479,7 +1482,7 @@ testVoiceJoinNeedsAMicrophone :: proc(t: ^testing.T) {
 	testVoiceControlUseStub()
 	defer testVoiceControlRestore()
 
-	devices := testVoiceDevices()
+	devices := testVoiceDevices(t)
 	devices.outputs = {"Speakers"}
 	testVoiceJoinWithDevices(&state, 932, &devices, "", "")
 	testing.expectf(
