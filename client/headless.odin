@@ -1959,6 +1959,19 @@ HeadlessSendJSON :: struct {
 	queued:          bool,
 }
 
+// A conversation's draft: roomID or peerUserID, the other one 0. inFlight counts the messages to it
+// whose outcome is not known (sent_messages.odin), the ones of an earlier session included.
+HeadlessDraftJSON :: struct {
+	ok:         bool,
+	cmd:        string,
+	serverID:   int,
+	roomID:     int,
+	peerUserID: int,
+	text:       string,
+	files:      []string,
+	inFlight:   int,
+}
+
 // One account in `users`: the directory entry plus the read state of the direct conversation
 // with it (both 0 when there is none), and its admin role and ban (protocol 14).
 HeadlessUserJSON :: struct {
@@ -2128,6 +2141,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"send", 1, 0, .Required, "send ROOM_ID [--attach BLOB]... TEXT...",
 		"sends the rest of the line to a room, with the uploads --attach names (protocol 27; " +
 		"the text may then be empty)", headlessCommandSend},
+	{"draft", 1, 0, .None, "draft ROOM_ID|@USER_ID",
+		"what is in a conversation's draft (messages come back to it), and how many messages " +
+		"to it wait for the server's answer", headlessCommandDraft},
 	{"users", 0, 0, .None, "users",
 		"every account with its online flag, from the cache; requests it if not loaded",
 		headlessCommandUsers},
@@ -3505,6 +3521,39 @@ headlessCommandSend :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedC
 			clientMessageID = headlessClientMessageID(sentID),
 			encrypted = encrypted,
 			queued = queued,
+		},
+	)
+}
+
+headlessCommandDraft :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	kind, conversationID, ok := headlessParseConversation(command.args[0])
+	if !ok {
+		headlessWriteError(harness, command.name, "usage: draft ROOM_ID|@USER_ID")
+		return
+	}
+	state := &harness.state
+	serverID := state.selected_server_id
+	roomID, peerUserID := conversationID, 0
+	if kind == .Direct {
+		roomID, peerUserID = 0, conversationID
+	}
+	draft, _ := State_draftWithReturned(state, serverID, roomID, peerUserID)
+	chips := State_composerFiles(state, serverID, roomID, peerUserID)
+	files := make([]string, len(chips), context.temp_allocator)
+	for chip, index in chips {
+		files[index] = chip.name
+	}
+	headlessWriteJSON(
+		harness,
+		HeadlessDraftJSON {
+			ok = true,
+			cmd = command.name,
+			serverID = serverID,
+			roomID = roomID,
+			peerUserID = peerUserID,
+			text = string(draft[:]),
+			files = files,
+			inFlight = State_messagesInFlight(state, serverID, roomID, peerUserID),
 		},
 	)
 }

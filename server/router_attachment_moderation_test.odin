@@ -374,6 +374,107 @@ testRouterAttachmentRemovalFansOutToReadersAndEndsDownloads :: proc(t: ^testing.
 	routerTestExpectNoNetworkMessage(&h, "expected a late chunk of a removed blob dropped")
 }
 
+// The answer to a removal was lost with the database connection (#329): once the database is
+// back the file goes and its readers hear of it, or the admin hears that nothing was removed.
+@(test)
+testRouterAttachmentRemovalWhoseAnswerWasLost :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	for applied in ([]bool{false, true}) {
+		h := modTestHarness()
+		defer routerTestHarness_deinit(&h)
+		adminPeer, bobPeer := u32(1), u32(2)
+		h.state.connectedPeers[bobPeer] = true
+		adminTransport := routerCompleteHandshake(&h, adminPeer, 42, isAdmin = true)
+		peers := [?]RouterTestPeer{{adminPeer, &adminTransport}, {bobPeer, nil}}
+		bobTransport := routerCompleteHandshake(&h, bobPeer, 43)
+		peers[1].transport = &bobTransport
+		skipped := modTestDrain(&h, peers[:])
+		modTestFree(&skipped)
+
+		blobId := modTestBlob(0x50)
+		routerTestSendSealed(
+			&h,
+			&adminTransport,
+			adminPeer,
+			.ClientAdminRemoveAttachment,
+			common.ClientAdminRemoveAttachmentPayload{blobId = blobId, reason = "spam"},
+		)
+		query := routerPollDatabaseQuery(&h)
+		IPC__database_query_request_deinit(query.request)
+		mainLoopHandleMessage(&h.pm, &h.state, DatabaseConnectionChanged{connected = false})
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			query.request_id,
+			databaseErrorResponse(strings.clone(DATABASE_ANSWER_LOST_MESSAGE)),
+		)
+		told := modTestDrain(&h, peers[:])
+		assert(
+			len(told) == 1 && modTestCount(told[:], adminPeer, .ServerProtocolError) == 1,
+			fmt.tprintf("expected only the admin told to check, got %v", told),
+		)
+		modTestFree(&told)
+		modTestExpectNoStorage(&h, "expected the file kept while nobody knows")
+
+		mainLoopHandleMessage(&h.pm, &h.state, DatabaseConnectionChanged{connected = true})
+		query = routerPollDatabaseQuery(&h)
+		lookup, isLookup := query.request.(common.DatabaseUnknownOutcomeRequest)
+		assert(
+			isLookup && lookup == {kind = .RemoveFile, actorUserId = 42, blobId = blobId},
+			fmt.tprintf("expected the removal looked up first, got %v", query.request),
+		)
+		removal := common.DatabaseAttachmentRemoval {
+			ownerUserId   = 43,
+			roomId        = 1,
+			senderId      = 43,
+			chatMessageId = 900,
+			kind          = .Admin,
+		}
+		if applied {
+			modTestAnswerRemove(&h, query.request_id, .Applied, removal, {43})
+		} else {
+			modTestAnswerRemove(&h, query.request_id, .NotFound, {}, {})
+		}
+		messages := modTestDrain(&h, peers[:])
+		defer modTestFree(&messages)
+		if !applied {
+			modTestExpectNoStorage(&h, "expected no file deleted")
+			refusal: common.ProtocolErrorResponse
+			assert(
+				len(messages) == 1 &&
+				cbor.unmarshal(
+					modTestFind(messages[:], adminPeer, .ServerProtocolError),
+					&refusal,
+					temp_allocator = context.allocator,
+				) ==
+				nil,
+				fmt.tprintf("expected one refusal, got %v", messages),
+			)
+			defer delete(refusal.message)
+			assert(
+				refusal.message == common.MESSAGE_CHANGE_NOT_STORED_MESSAGE,
+				fmt.tprintf("expected to hear that nothing was removed, got %q", refusal.message),
+			)
+			continue
+		}
+		command := modTestPollStorage(&h)
+		deleted, deletes := command.request.(StorageDeleteBlobs)
+		assert(
+			deletes && len(deleted.blobs) == 1 && deleted.blobs[0].blobId == blobId,
+			fmt.tprintf("expected the file deleted, got %v", command.request),
+		)
+		StorageRequest_deinit(command.request)
+		assert(
+			len(messages) == 2 &&
+			modTestCount(messages[:], bobPeer, .ServerAttachmentRemoved) == 1 &&
+			modTestCount(messages[:], adminPeer, .ServerAdminActionResult) == 1,
+			fmt.tprintf("expected bob and the admin told, got %v", messages),
+		)
+	}
+}
+
 // Only an admin may remove (the statement decides): not_admin and not_found change nothing on
 // disk and answer with a protocol error; a bad reason never reaches the database.
 @(test)

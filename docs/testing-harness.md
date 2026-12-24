@@ -113,6 +113,7 @@ to upload, passphrases) is taken as it is, quotes included.
 | `rooms` | The joined rooms from the cache: `loaded`, `loading`, `rooms` (`[{"id","name","description","lastReadMessageId","unreadCount","roomType","access","historyVisibility","encrypted","logVersion","myPermissions"}]`, see [Read State](#read-state); `roomType` is 1 text, 2 voice, 3 both; `access` 1 Public, 2 Member invite, 3 Admin invite, 4 Roles; `myPermissions` (protocol 24) this account's permissions in the room, a list of `send`, `speak`, `manage-members`, `edit-room`; `historyVisibility` 1 From join, 2 Full, always 2 for a Public room). When the list is not loaded yet it is requested and arrives as a `room_list` event. |
 | `history ROOM_ID [BEFORE_MESSAGE_ID]` | Requests one page of history (newest first page with no cursor, older pages with the oldest loaded message ID). The page arrives as a `room_history` event. |
 | `send ROOM_ID [--attach BLOB]... TEXT...` | Sends the rest of the line to the room (protocol 27: with the finished uploads each `--attach` names; the text may then be empty, see [Attachments](#attachments)), through the same action as the GUI composer. `ok` means the transport accepted it; the message itself comes back as a `room_chat` event, and a rejection as a `protocol_error` event (protocol 24: in a room without `send` the GUI hides the composer, but the harness sends anyway so the server's `You cannot send messages in this room` shows). In an encrypted room (protocol 19) the text is sealed with this session's sender chain: the result says `"encrypted":true`, and `"queued":true` while the chain is being set up (the message goes out once the server stored its distribution; `room_queue` says so). `clientMessageID` (32 hex characters, empty while queued) is the ID the message went out with, which a `protocol_error` that refuses it repeats (protocol 42). |
+| `draft ROOM_ID\|@USER_ID` | What is in the message box of a room or of a direct conversation: `serverID`, `roomID`, `peerUserID`, `text` (what refused messages gave back, one line for each), `files` (the names of the chips) and `inFlight` (how many messages to it wait for the server's answer, #329). Every send of the harness to that room or person empties it first, so ask before the next one. |
 | `users` | The server's accounts from the cache, yourself included: `loaded`, `loading`, `users` (`[{"id","nickname","isOnline","lastReadMessageId","unreadCount","identityPublicKey","hasEncryptionKey","keyState","isAdmin","isBanned"}]`, ordered by nickname; `hasEncryptionKey` is whether the server holds a version 2 bundle (`encryptionKey` Current, protocol 43); `lastReadMessageId` and `unreadCount` are the read state of your conversation with that account, 0 without one; the key fields are explained under [Encryption Keys](#encryption-keys)). The list is fetched when the client connects and kept current by `presence` and `user_updated` events; when it is not loaded yet it is requested and arrives as a `user_list` event. |
 | `conversations` | Your direct conversations from the cache, most recent first: `loaded`, `loading`, `conversations` (same shape as the `conversations` event). Fetched at connect; a live `direct_message` moves its conversation to the top. Requested when not loaded yet. |
 | `dm USER_ID [--attach BLOB]... TEXT...` | Sends the rest of the line (and the files `--attach` names, sealed with the message) as an end-to-end encrypted direct message to that account, through the same action as the GUI's direct-message composer (protocol 17). The result carries `encrypted` (it went out encrypted) and `queued` (the account's key is not loaded yet, which also fetches it: the message waits with its files and a `direct_queue` event says when it went out, or that it went back into the draft). It is refused, with the reason, when encryption to the account is not possible (no key, a changed key, or a key the server no longer provides); use `dm-plain` then. `clientMessageID` is the ID it went out with, as for `send` (empty while queued). The stored message comes back as a `direct_message` event to every session of both users (the sender's included), and a rejection as a `protocol_error` event (`Unknown direct message recipient`, `Cannot send a direct message to yourself`, `Invalid encrypted direct message`, `Duplicate direct message`). |
@@ -1732,8 +1733,8 @@ the server answers with `protocol_error "Not a room member"` and step 2 fails wi
 ### Database Connection Proof
 
 `./dev.sh live --database` runs `dev/database-proof.sh` (also part of `--all`): the server lock
-(#74), a lost database connection (#276) and a frozen PostgreSQL (#291), with servers and headless
-clients of its own.
+(#74), a lost database connection (#276), a frozen PostgreSQL (#291) and what becomes of a message
+whose answer was lost (#329), with servers and headless clients of its own.
 
 1. A server started while another one runs on the same database logs that it waits, and starts
    once the first is stopped. That one is killed, and the next starts at once.
@@ -1742,12 +1743,13 @@ clients of its own.
    waits, `deploy/sql/make-admin.sql` makes ann an admin and messages go through.
 3. While the insert of a message of ann's is under way (a trigger holds it), PostgreSQL ends the
    server's sessions (`pg_terminate_backend`) and takes no new ones. That message gets a
-   `protocol_error` with "The server lost its database connection before it knew whether this
-   worked; check before you try again" and its `clientMessageID`, and its insert ran once and never
-   again. ann's next sends get "The server cannot reach its database right now; try again in a
+   `protocol_error` with "The server does not know yet whether this message was stored; you will
+   hear as soon as it does" and its `clientMessageID`, stays in flight and out of ann's draft
+   (`draft`), and its insert ran once and never again. ann's next sends get "The server cannot reach its database right now; try again in a
    moment" the same way, and are never stored. ben is made an admin in the
-   database meanwhile. When PostgreSQL takes connections again, the same server process sends
-   messages, holds the lock again, and ben gets `account_updated`.
+   database meanwhile. When PostgreSQL takes connections again, the same server process holds the
+   lock again, a second `protocol_error` ("This message was not stored; you can send it again")
+   returns the first message to ann's draft, messages go through, and ben gets `account_updated`.
 4. PostgreSQL is stopped for a few seconds. A room message, an encrypted direct message and an
    upload (`attachment_error`) are refused, and cat, a new client, gets `connect_failed` with
    `"retryable":true`. ann's first message to dot needs dot's encryption key, which is refused as
@@ -1758,13 +1760,18 @@ clients of its own.
 5. PostgreSQL is frozen (`SIGSTOP` to all its processes), so its host still answers and it does not,
    under a server with `HAYCHAT_DATABASE_STATEMENT_SECONDS=8`. A message eve sends into a freeze of
    2 seconds reaches fay after it. In a longer one, eve's message is given up after 8 seconds
-   ("... before it knew whether this worked ..."), fay's behind it is refused as never sent, and
+   ("... does not know yet ..."), fay's behind it is refused as never sent, and
    eve's next at once; the log names the kind of request that was given up. PostgreSQL goes on, and
    the same server process sends messages. Then only the server's own session is stopped: PostgreSQL
    answers, but the server's new session waits for the server lock and requests are refused, until
    the old session goes on and ends. Whether PostgreSQL stored the messages that were given up
-   (the proof prints it) is settled when the server is back, does not change afterwards, and is what
-   fay's `history` shows.
+   (the proof prints it: as a rule in the freeze, but not in the hung session) is settled when the
+   server is back, does not change afterwards, and is what fay's `history` shows. Before anybody
+   asks for the history, each one that was stored has reached fay as a `room_chat`, once, and eve's
+   draft does not have its text; each one that was not is back in eve's draft, and fay never hears
+   of it. The same is then checked, in freezes of their own, for an encrypted direct message, for a
+   message to an encrypted room whose sender runs `reconnect` before the answer comes (eve's client
+   finds the answer in the history), and for an edit.
 6. On a database of its own, a `psql` session waits for the lock when the server's sessions are
    ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
    exits with status 1. This runs beside the other steps, so the proof takes about a minute and a

@@ -62,12 +62,14 @@ DATABASE_REOPEN_PAUSE_MIN :: 500 * time.Millisecond
 DATABASE_REOPEN_PAUSE_MAX :: 10 * time.Second
 
 // What clients are told of a request that never reached the database, and of one whose answer was
-// lost with the connection.
+// lost with the connection, or because the server is stopping (databaseAnswerLostMessage).
 DATABASE_UNAVAILABLE_MESSAGE ::
 	"The server cannot reach its database right now; try again in a moment"
 DATABASE_ANSWER_LOST_MESSAGE ::
 	"The server lost its database connection before it knew whether this worked; " +
 	"check before you try again"
+DATABASE_ANSWER_LOST_STOPPING_MESSAGE ::
+	"The server is stopping and does not know whether this worked; check before you try again"
 
 // Whether a request failed because the connection was away or went, and not because of what
 // PostgreSQL said to its statement, which it would say again.

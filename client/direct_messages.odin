@@ -108,6 +108,7 @@ DirectConversationCache :: struct {
 	draftReturned:        DraftReturned, // Refused messages at its front (sent_messages.odin)
 	initialHistoryLoaded: bool,
 	isLoadingHistory:     bool,
+	historyBeforeID:      int, // What the last history request asked for (0: the newest page)
 	oldestMessageID:      int,
 	hasOlder:             bool,
 	// The conversation's last mark-read (read_state.odin). Its marker and unread count are
@@ -550,13 +551,9 @@ State_requestDirectHistory :: proc(
 	transport := &state.serverTransports[transportIndex]
 	ClientNetworkWorker_lock(state.networkWorker)
 	defer ClientNetworkWorker_unlock(state.networkWorker)
-	if ClientServerTransport_requestDirectHistory(
-		transport,
-		peerUserID,
-		beforeMessageID,
-		common.HISTORY_PAGE_MAX_MESSAGES,
-	) {
+	if historyRequestBridge(transport, .Direct, peerUserID, beforeMessageID) {
 		conversation.isLoadingHistory = true
+		conversation.historyBeforeID = beforeMessageID
 		State_messageCacheHistoryRequested(state, serverID, .Direct, peerUserID, beforeMessageID)
 	} else if len(transport.lastError) > 0 {
 		State_setChatStatus(state, transport.lastError)
@@ -720,6 +717,8 @@ State_receiveDirectHistory :: proc(
 	defer DirectOpenKeys_wipe(&keys)
 	cache := State_serverDirectCache(state, serverID)
 	conversation := ServerDirectCache_conversationCache(cache, peerUserID)
+	before, newestID :=
+		conversation.historyBeforeID, DirectConversationCache_newestID(conversation^)
 	for message in messages {
 		if existing := DirectConversationCache_entry(conversation, message.id); existing != nil {
 			// Protocol 28: the server's removed flags, as for rooms (RoomCache_mergeMessage).
@@ -758,6 +757,7 @@ State_receiveDirectHistory :: proc(
 		rows[index] = {message.id, ref, message.deleted}
 	}
 	State_messageCacheHistoryReceived(state, serverID, .Direct, peerUserID, rows)
+	State_sentMessagesPage(state, serverID, 0, peerUserID, before, newestID, rows, hasOlder)
 }
 
 // Takes ownership of users and clears the caller's array.
@@ -820,6 +820,7 @@ State_receiveDirectConversations :: proc(
 	if settle {
 		State_directReopenPending(state, serverID)
 	}
+	State_sentMessagesFindOut(state, serverID, direct = true)
 }
 
 // Updates the directory's online flag and, when the event carries a different nickname (the
