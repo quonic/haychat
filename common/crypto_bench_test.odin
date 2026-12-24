@@ -29,7 +29,7 @@ import "core:time"
 // change that grows them fails until the numbers here are updated on purpose.
 
 CRYPTO_BENCH_ENV :: "HAYCHAT_CRYPTO_BENCH"
-CRYPTO_BENCH_MAX_WRAPS :: SEALED_ENVELOPE_MAX_WRAPS
+CRYPTO_BENCH_MAX_WRAPS :: ENCRYPTED_ROOM_MEMBERS_MAX
 // One direct message history page (HISTORY_PAGE_MAX_MESSAGES).
 CRYPTO_BENCH_HISTORY_PAGE :: HISTORY_PAGE_MAX_MESSAGES
 // A direct message as people write them: 100 bytes of text.
@@ -1143,12 +1143,18 @@ cryptoBenchForwardSealOnce :: proc(fixture: ^CryptoBenchFixture, layout: int) ->
 			2,
 		)
 	}
+	recipients := [1]EnvelopeRecipient {
+		{
+			fields.recipientUserID,
+			fixture.encryption[1].publicKey,
+			&fixture.kem[1].encapsulation,
+		},
+	}
 	n, err := sealRoomKeyForward(
 		fields,
 		5,
 		chainKey,
-		fixture.encryption[1].publicKey,
-		&fixture.kem[1].encapsulation,
+		recipients[:],
 		fixture.identityPrivate[0],
 		fixture.envelope[:],
 	)

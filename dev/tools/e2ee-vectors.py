@@ -662,11 +662,12 @@ def tree_path(position, entries):
 
 
 def tree_vectors():
-    # 100 entries of a wrap's size, 1152 bytes: a label's hash 36 times.
-    entries = [label_bytes(f"haychat-e2ee-test-tree-{index}") * 36 for index in range(100)]
-    for count in (1, 2, 3, 100):
+    # 500 entries of a wrap's size, 1152 bytes: a label's hash 36 times.
+    entries = [label_bytes(f"haychat-e2ee-test-tree-{index}") * 36 for index in range(500)]
+    for count in (1, 2, 3, 100, 500):
         show(f"KAT_TREE_ROOT_{count}", tree_root(entries[:count]))
-    show("KAT_TREE_PATH_100_68", b"".join(tree_path(68, entries)))
+    show("KAT_TREE_PATH_100_68", b"".join(tree_path(68, entries[:100])))
+    show("KAT_TREE_PATH_500_257", b"".join(tree_path(257, entries)))
     # Every root and every path of the trees over the first 1 to 100 entries, in one hash: for
     # each count the root, then each position's path.
     everything = hashlib.sha256()
@@ -1475,15 +1476,17 @@ def direct_message_devices_vector():
 
 
 def key_aad_v2_vectors():
-    """The additional data of the key envelopes, which name the hash of the room's log."""
+    """The additional data of the key envelopes, which name the hash of the room's log and, for a
+    chain, the device whose chain it is."""
     log_hash = label_bytes("haychat-e2ee-test-log-hash")
     chain_id = label_bytes("haychat-e2ee-test-chain-id", 16)
     room = SERVER_PUBLIC + i64(ROOM_ID) + i64(3) + i64(ALICE_ID)
-    aad = b"haychat-room-key-v2" + room + chain_id + log_hash
-    assert len(aad) == 123
+    aad = b"haychat-room-key-v2" + room + chain_id + log_hash + ALICE_PHONE_PUBLIC
+    assert len(aad) == 155
     show("KAT_ROOM_KEY_V2_AAD", aad)
-    aad = b"haychat-room-key-forward-v2" + room + chain_id + i64(BOB_ID) + i64(CAROL_ID) + log_hash
-    assert len(aad) == 147
+    aad = b"haychat-room-key-forward-v2" + room + chain_id + i64(BOB_ID) + i64(CAROL_ID)
+    aad += log_hash + ALICE_PHONE_PUBLIC
+    assert len(aad) == 179
     show("KAT_ROOM_KEY_FORWARD_V2_AAD", aad)
     session = label_bytes("haychat-e2ee-test-voice-session", 16)
     aad = b"haychat-voice-key-v2" + room + session + u32(VOICE_GENERATION) + i64(CREATED_AT)

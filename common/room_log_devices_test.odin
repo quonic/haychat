@@ -126,7 +126,7 @@ nextEntry :: proc(
 		entry.actorLists = deviceTestNames(actor.list)
 	}
 	#partial switch action {
-	case .Create, .Add, .AddManager, ROOM_LOG_ACTION_SET_DEVICES:
+	case .Create, .Add, .AddManager, RoomLogAction.SetDevices:
 		if target.list != nil {
 			entry.targetList = hashDeviceList(target.list)
 		}
@@ -297,7 +297,7 @@ testRoomLogDevicesVector :: proc(t: ^testing.T) {
 	} {
 		{.Create, alice, alice},
 		{.Add, bob, alice},
-		{ROOM_LOG_ACTION_SET_DEVICES, now, SERVER},
+		{RoomLogAction.SetDevices, now, SERVER},
 		{.AddManager, bob, carol},
 		{.RemoveManager, carol, now},
 		{.SetAccess, {}, now},
@@ -380,7 +380,7 @@ testRoomLogDevicesChangedBytes :: proc(t: ^testing.T) {
 	setManagers(&create, .AdminInvite, alice, carol)
 	changeEveryByte(&log, "Create", signedBy(create, alice), true)
 	changeEveryByte(&log, "Add", signedBy(nextEntry(&log, .Add, bob, alice), alice), true)
-	entry := nextEntry(&log, ROOM_LOG_ACTION_SET_DEVICES, now, SERVER)
+	entry := nextEntry(&log, RoomLogAction.SetDevices, now, SERVER)
 	changeEveryByte(&log, "SetDevices", encoded(entry), false)
 
 	changeEveryByte :: proc(log: ^TestLog, what: string, data: []u8, signed: bool) {
@@ -409,7 +409,7 @@ testRoomLogDevicesWhoMaySign :: proc(t: ^testing.T) {
 	cast_ := castMake(&log)
 	alice, now, laptop := cast_.alice, cast_.aliceNow, cast_.aliceLaptop
 	bob, carol, dave := cast_.bob, cast_.carol, cast_.dave
-	SET_DEVICES :: ROOM_LOG_ACTION_SET_DEVICES
+	SET_DEVICES :: RoomLogAction.SetDevices
 
 	createRoom(&log, alice, .MemberInvite, alice, carol)
 	expect("every device of alice's", try(&log, .Add, bob, laptop), .None)
@@ -494,7 +494,7 @@ testRoomLogDevicesOnlyNews :: proc(t: ^testing.T) {
 		sorted := deviceTestSorted(..entries)
 		needed := RoomLogDeviceState_needsList(&log.state, person.id, sorted)
 		assert(needed == (expected == .None), fmt.tprintf("%s: needed: %v", what, needed))
-		expect(what, try(log, ROOM_LOG_ACTION_SET_DEVICES, person, SERVER), expected)
+		expect(what, try(log, RoomLogAction.SetDevices, person, SERVER), expected)
 		needed = RoomLogDeviceState_needsList(&log.state, person.id, sorted)
 		assert(!needed, fmt.tprintf("%s: expected nothing left to say", what))
 	}
@@ -636,13 +636,56 @@ testRoomLogDevicesRecipients :: proc(t: ^testing.T) {
 	assert(!awaits(state, alice.id, known.devices[:]), "expected no wait for somebody gone")
 	expect("she comes back", try(&log, .Add, alice, carol), .None)
 	assert(awaits(state, alice.id, known.devices[:]), "expected to wait again")
-	expect("SetDevices", try(&log, ROOM_LOG_ACTION_SET_DEVICES, now, SERVER), .None)
+	expect("SetDevices", try(&log, RoomLogAction.SetDevices, now, SERVER), .None)
 	assert(!awaits(state, alice.id, known.devices[:]), "expected the wait to end")
 	recipients = RoomLogDeviceState_recipients(state, alice.id, nil, &buffer)
 	assert(len(recipients) == 2, "expected two devices for everybody")
 	// A device the log knows and this reader does not is a recipient.
 	recipients = RoomLogDeviceState_recipients(state, alice.id, []DeviceEntry{}, &buffer)
 	assert(len(recipients) == 2, "expected the log to decide")
+}
+
+// Which device could write at which epoch: from the entry that names it to the one that names its
+// removal, whatever comes later.
+@(test)
+testRoomLogDevicesByEpoch :: proc(t: ^testing.T) {
+	_ = t
+	log := testLogMake()
+	defer RoomLogDeviceState_deinit(&log.state)
+	cast_ := castMake(&log)
+	alice, bob, carol := cast_.alice, cast_.bob, cast_.carol
+	phone, laptop := alice.device.device, cast_.aliceLaptop.device.device
+	may :: proc(log: ^TestLog, userID: int, key: DevicePublicKeyBytes, versions: ..int) {
+		state := &log.state
+		for epoch in 0 ..= state.version + 1 {
+			expected := false
+			for version in versions {
+				expected ||= epoch == version
+			}
+			assert(
+				RoomLogDeviceState_mayWriteAt(state, userID, key, epoch) == expected,
+				fmt.tprintf("expected %v for epoch %d of %d", expected, epoch, state.version),
+			)
+		}
+	}
+	createRoom(&log, carol, .MemberInvite, carol) // 1
+	may(&log, carol.id, carol.account.device, 1)
+	may(&log, carol.id, phone)
+	may(&log, alice.id, alice.account.device)
+	expect("Add", try(&log, .Add, bob, carol), .None) // 2
+	expect("Add", try(&log, .Add, alice, carol), .None) // 3
+	expect("the laptop's entry", try(&log, .Add, cast_.dave, cast_.aliceLaptop), .None) // 4
+	may(&log, alice.id, alice.account.device, 1, 2, 3, 4)
+	may(&log, alice.id, phone, 3, 4)
+	may(&log, alice.id, laptop, 3, 4)
+	expect("SetDevices", try(&log, .SetDevices, cast_.aliceNow, SERVER), .None) // 5
+	expect("Remove", try(&log, .Remove, alice, carol), .None) // 6
+	expect("Add", try(&log, .Add, cast_.aliceNow, carol), .None) // 7
+	may(&log, alice.id, phone, 3, 4, 5, 6, 7)
+	may(&log, alice.id, laptop, 3, 4)
+	may(&log, carol.id, carol.account.device, 1, 2, 3, 4, 5, 6, 7)
+	may(&log, bob.id, bob.device.device, 2, 3, 4, 5, 6, 7)
+	may(&log, bob.id, phone)
 }
 
 // A room from before: entries of format 1, then of format 2, and never back.
@@ -707,9 +750,18 @@ testRoomLogDevicesAfterFormat1 :: proc(t: ^testing.T) {
 	expect("format 1 after it, as it was", apply(&log, last), .FormatNotAllowed)
 	last = older(&log, .Add, dave, alice)
 	expect("format 1 after it, as the next", apply(&log, last), .FormatNotAllowed)
-	set := ROOM_LOG_ACTION_SET_DEVICES
+	set := RoomLogAction.SetDevices
 	expect("alice's list", try(&log, set, cast_.alice, SERVER), .None)
 	expect("alice's phone now", try(&log, .Add, dave, cast_.alice), .None)
+	for version in 1 ..= log.state.version {
+		phone := RoomLogDeviceState_mayWriteAt(
+			&log.state,
+			alice.id,
+			cast_.alice.device.device,
+			version,
+		)
+		assert(phone == (version >= 6), "expected the phone from the entry on that names it")
+	}
 
 	replayed, replayErr, _ := replayRoomLogDevices(
 		DEVICE_TEST_ROOM_ID,
@@ -719,7 +771,7 @@ testRoomLogDevicesAfterFormat1 :: proc(t: ^testing.T) {
 	expect("the replay of both formats", replayErr, .None)
 	assert(RoomLogState_head(replayed) == RoomLogState_head(log.state), "expected the same head")
 	RoomLogDeviceState_deinit(&replayed)
-	// Today's clients refuse format 2.
+	// Clients before protocol 55 refuse format 2.
 	_, plainErr, _ = replayRoomLog(
 		DEVICE_TEST_ROOM_ID,
 		log.entries[:],
@@ -737,7 +789,7 @@ testRoomLogDevicesRefusals :: proc(t: ^testing.T) {
 	cast_ := castMake(&log)
 	alice, now, laptop := cast_.alice, cast_.aliceNow, cast_.aliceLaptop
 	bob, carol, dave := cast_.bob, cast_.carol, cast_.dave
-	SET_DEVICES :: ROOM_LOG_ACTION_SET_DEVICES
+	SET_DEVICES :: RoomLogAction.SetDevices
 	seen: bit_set[RoomLogError;u64]
 	refused :: proc(
 		seen: ^bit_set[RoomLogError;u64],
@@ -1024,7 +1076,7 @@ testRoomLogDevicesRandomMutations :: proc(t: ^testing.T) {
 		signedBy(nextEntry(&log, .SetAccess, {}, alice), alice),
 		signedBy(nextEntry(&log, .Leave, alice, alice), alice),
 		encoded(nextEntry(&log, .Remove, bob, SERVER)),
-		encoded(nextEntry(&log, ROOM_LOG_ACTION_SET_DEVICES, cast_.aliceNow, SERVER)),
+		encoded(nextEntry(&log, RoomLogAction.SetDevices, cast_.aliceNow, SERVER)),
 	}
 	fresh := testLogMake()
 	defer RoomLogDeviceState_deinit(&fresh.state)

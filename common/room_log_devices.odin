@@ -3,8 +3,8 @@ package common
 import "core:encoding/endian"
 
 // The member log of an encrypted room with several devices per account: format 2 (#86,
-// docs/plan/2026-12-24-multi-device.md, sections 8.1 and 18.2). Nothing uses this yet (package
-// MD1); package MD4 replaces RoomLogState with RoomLogDeviceState.
+// docs/plan/2026-12-24-multi-device.md, sections 8.1 and 18.2). Since protocol 55 every new entry
+// has this format, and server and clients replay logs of both with RoomLogDeviceState.
 //
 // Members are accounts, as in format 1 (common/e2ee.odin), and the rules for who may do what are
 // the same code. New is that the log also says which devices of an account count: an entry that
@@ -60,8 +60,6 @@ import "core:encoding/endian"
 
 ROOM_LOG_DEVICE_ENTRY_FORMAT :: u8(2)
 ROOM_LOG_DEVICE_SIGNATURE_DOMAIN :: "haychat-room-log-v2"
-// Not a member of RoomLogAction until package MD4, whose clients have to show it.
-ROOM_LOG_ACTION_SET_DEVICES :: RoomLogAction(8)
 
 // Everything but the names of the actor's lists, the settings and the signature.
 ROOM_LOG_DEVICE_ENTRY_FIXED_SIZE :: ROOM_LOG_ENTRY_FIXED_SIZE + AUTH_IDENTITY_PUBLIC_KEY_SIZE + 1 +
@@ -128,7 +126,7 @@ signRoomLogDeviceEntry :: proc(
 	if entry.actorUserID == 0 {
 		return .Unsigned
 	}
-	if entry.action == ROOM_LOG_ACTION_SET_DEVICES {
+	if entry.action == .SetDevices {
 		return .SignedSetDevices
 	}
 	if entry.actorLists.count == 0 && deviceKey != entry.actorIdentityKey {
@@ -181,7 +179,7 @@ decodeRoomLogDeviceEntry :: proc(
 	decoded.version = e2eeReadInt(&reader)
 	copy(decoded.prevHash[:], e2eeReadBytes(&reader, ROOM_LOG_HASH_SIZE))
 	decoded.action = RoomLogAction(e2eeReadU8(&reader))
-	if !roomLogDeviceActionIsKnown(decoded.action) {
+	if decoded.action < .Create || decoded.action > .SetDevices {
 		return {}, .UnknownAction
 	}
 	decoded.targetUserID = e2eeReadInt(&reader)
@@ -271,6 +269,17 @@ RoomLogDeviceState :: struct {
 	// The merged device lists (mergeDeviceEntries) that the log named for each account, also after
 	// it left. An account that is not here has its account key as its only device.
 	devices:          map[int][dynamic]DeviceEntry,
+	// The same devices by version (RoomLogDeviceState_mayWriteAt), for the accounts in devices.
+	spans:            map[int][dynamic]RoomLogDeviceSpan,
+}
+
+// The versions after which the log shows a device as one that may sign for its account. An account
+// can take a device out only once, but another one with the same tag can take its place earlier or
+// later (deviceStatus), so a device may have several.
+RoomLogDeviceSpan :: struct {
+	deviceKey: DevicePublicKeyBytes,
+	from:      int, // the first of them; 0 for an account key, which counts from the beginning
+	until:     int, // the first version after which it no longer may, or 0
 }
 
 RoomLogDeviceState_init :: proc(
@@ -280,6 +289,7 @@ RoomLogDeviceState_init :: proc(
 	return RoomLogDeviceState {
 		base = RoomLogState_init(roomID, allocator),
 		devices = make(map[int][dynamic]DeviceEntry, allocator),
+		spans = make(map[int][dynamic]RoomLogDeviceSpan, allocator),
 	}
 }
 
@@ -288,6 +298,10 @@ RoomLogDeviceState_deinit :: proc(state: ^RoomLogDeviceState) {
 		delete(devices)
 	}
 	delete(state.devices)
+	for _, spans in state.spans {
+		delete(spans)
+	}
+	delete(state.spans)
 	RoomLogState_deinit(&state.base)
 	state^ = {}
 }
@@ -327,18 +341,14 @@ RoomLogDeviceState_apply :: proc(
 	defer namedDevicesDelete(named)
 	entry = validateRoomLogDeviceEntry(state, data, ctx, buffers, &named) or_return
 
-	if entry.action == ROOM_LOG_ACTION_SET_DEVICES {
-		state.version = entry.version
-		state.headHash = hashRoomLogEntry(data)
-	} else {
-		RoomLogState_commit(&state.base, entry.base, hashRoomLogEntry(data))
-	}
+	RoomLogState_commit(&state.base, entry.base, hashRoomLogEntry(data))
 	state.hasDeviceEntries ||= data[0] == ROOM_LOG_DEVICE_ENTRY_FORMAT
 	for account in named {
 		if account.userID not_in state.devices {
 			state.devices[account.userID] = make([dynamic]DeviceEntry, state.devices.allocator)
 		}
 		mergeDeviceEntries(&state.devices[account.userID], account.entries)
+		updateDeviceSpans(state, account.userID)
 	}
 	entry.settings.managers = nil
 	entry.managerLists = nil
@@ -421,6 +431,33 @@ RoomLogDeviceState_recipients :: proc(
 	return buffer[:count]
 }
 
+// Whether deviceKey could sign for the account at an epoch, which is the state after the entry of
+// that version. A message, an edit and a delete of an epoch count only if its device could. It says
+// nothing about whether the account was a member then.
+RoomLogDeviceState_mayWriteAt :: proc(
+	state: ^RoomLogDeviceState,
+	userID: int,
+	deviceKey: DevicePublicKeyBytes,
+	epoch: int,
+) -> bool {
+	accountKey, isNamed := state.identities[userID]
+	if !isNamed || epoch < 1 || epoch > state.version {
+		return false
+	}
+	spans, hasSpans := state.spans[userID]
+	if !hasSpans {
+		return IdentityPublicKeyBytes(deviceKey) == accountKey
+	}
+	for span in spans {
+		if span.deviceKey == deviceKey &&
+		   span.from <= epoch &&
+		   (span.until == 0 || epoch < span.until) {
+			return true
+		}
+	}
+	return false
+}
+
 // Whether a device that the reader knows as removed (known: the account's merged lists) could still
 // sign something in this room: the log does not show the removal, and the account is a member or
 // manager. While that is so, whoever knows of the removal writes nothing at a later version than
@@ -457,6 +494,64 @@ RoomLogDeviceState_awaitsRemoval :: proc(
 RoomLogDeviceBuffers :: struct {
 	managers:     [ROOM_LOG_MANAGERS_MAX]RoomLogManager,
 	managerLists: [ROOM_LOG_MANAGERS_MAX]DeviceListHash,
+}
+
+// After an entry that named a list of the account: ends the spans of devices that may no longer
+// sign, and begins those of the ones that may from now on.
+@(private = "file")
+updateDeviceSpans :: proc(state: ^RoomLogDeviceState, userID: int) {
+	accountKey := state.identities[userID]
+	devices := state.devices[userID][:]
+	if userID not_in state.spans {
+		spans := make([dynamic]RoomLogDeviceSpan, state.spans.allocator)
+		append(&spans, RoomLogDeviceSpan{deviceKey = DevicePublicKeyBytes(accountKey)})
+		state.spans[userID] = spans
+	}
+	spans := &state.spans[userID]
+	for &span in spans {
+		if _, active := deviceStatus(accountKey, devices, span.deviceKey);
+		   span.until == 0 && !active {
+			span.until = state.version
+		}
+	}
+	adding: for device in devices {
+		if _, active := deviceStatus(accountKey, devices, device.deviceKey); !active {
+			continue
+		}
+		for span in spans {
+			if span.until == 0 && span.deviceKey == device.deviceKey {
+				continue adding
+			}
+		}
+		append(spans, RoomLogDeviceSpan{deviceKey = device.deviceKey, from = state.version})
+	}
+}
+
+// Calls visit for the hash of every list that an entry names, for whoever has to have them before
+// the log can be replayed. An entry of format 1 names none, and one that does not decode is left
+// to the replay.
+roomLogEntryLists :: proc(
+	data: []u8,
+	userData: rawptr,
+	visit: proc(userData: rawptr, hash: DeviceListHash),
+) {
+	if len(data) == 0 || data[0] != ROOM_LOG_DEVICE_ENTRY_FORMAT {
+		return
+	}
+	buffers := new(RoomLogDeviceBuffers)
+	defer free(buffers)
+	entry, err := decodeRoomLogDeviceEntry(data, buffers.managers[:], buffers.managerLists[:])
+	if err != .None {
+		return
+	}
+	if entry.targetList != {} {
+		visit(userData, entry.targetList)
+	}
+	for hash in entry.managerLists {
+		if hash != {} {
+			visit(userData, hash)
+		}
+	}
 }
 
 // What a list that an entry names says: the entries are owned.
@@ -510,7 +605,7 @@ validateRoomLogDeviceEntry :: proc(
 
 	if decoded.actorUserID == 0 {
 		#partial switch decoded.action {
-		case .Remove, .RemoveManager, ROOM_LOG_ACTION_SET_DEVICES:
+		case .Remove, .RemoveManager, .SetDevices:
 		case:
 			return {}, .Unsigned
 		}
@@ -521,7 +616,7 @@ validateRoomLogDeviceEntry :: proc(
 			return {}, .MalformedUnsigned
 		}
 	} else {
-		if decoded.action == ROOM_LOG_ACTION_SET_DEVICES {
+		if decoded.action == .SetDevices {
 			return {}, .SignedSetDevices
 		}
 		devices := state.devices[decoded.actorUserID][:]
@@ -538,14 +633,7 @@ validateRoomLogDeviceEntry :: proc(
 		checkRoomLogDeviceSignature(&decoded, devices, ctx.serverIdentityPublicKey, data) or_return
 	}
 	checkRoomLogEntryNames(&state.base, decoded.base, ctx.base) or_return
-	if decoded.action == ROOM_LOG_ACTION_SET_DEVICES {
-		if decoded.targetUserID not_in state.members &&
-		   decoded.targetUserID not_in state.managers {
-			return {}, .NotMember
-		}
-	} else {
-		checkRoomLogEntryRules(&state.base, decoded.base) or_return
-	}
+	checkRoomLogEntryRules(&state.base, decoded.base) or_return
 
 	if decoded.action != .Create {
 		collectNamedDevices(
@@ -556,7 +644,7 @@ validateRoomLogDeviceEntry :: proc(
 			named,
 		) or_return
 	}
-	if decoded.action == ROOM_LOG_ACTION_SET_DEVICES &&
+	if decoded.action == .SetDevices &&
 	   !RoomLogDeviceState_needsList(state, decoded.targetUserID, named[0].entries) {
 		return {}, .NoDeviceChange
 	}
@@ -648,19 +736,11 @@ collectNamedDevices :: proc(
 	return .None
 }
 
-@(private = "file")
-roomLogDeviceActionIsKnown :: proc(action: RoomLogAction) -> bool {
-	return(
-		(action >= .Create && action <= .SetAccess) ||
-		action == ROOM_LOG_ACTION_SET_DEVICES \
-	)
-}
-
 // Whether an entry with this action names a list for its target.
 @(private = "file")
 roomLogActionNamesList :: proc(action: RoomLogAction) -> bool {
 	#partial switch action {
-	case .Create, .Add, .AddManager, ROOM_LOG_ACTION_SET_DEVICES:
+	case .Create, .Add, .AddManager, .SetDevices:
 		return true
 	}
 	return false
@@ -670,15 +750,10 @@ roomLogActionNamesList :: proc(action: RoomLogAction) -> bool {
 @(private = "file")
 checkRoomLogDeviceEntryShape :: proc(entry: RoomLogDeviceEntry) -> RoomLogError {
 	entry := entry
-	base := entry.base
-	if base.action == ROOM_LOG_ACTION_SET_DEVICES {
-		if entry.targetList == {} {
-			return .BadTargetList
-		}
-		// Otherwise its shape is a server's Remove.
-		base.action = .Remove
+	if entry.action == .SetDevices && entry.targetList == {} {
+		return .BadTargetList
 	}
-	checkRoomLogEntryShape(base) or_return
+	checkRoomLogEntryShape(entry.base) or_return
 	if entry.actorLists.count < 0 ||
 	   entry.actorLists.count > DEVICE_LISTS_NAMED_MAX ||
 	   !deviceListNamesAreValid(entry.actorLists.names[:entry.actorLists.count]) {
