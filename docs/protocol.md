@@ -400,7 +400,8 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
   in a direct conversation the restricted-account rule and, sealed, the recipient's current
   key. The message must be the author's, not deleted, and one the author can still read (the
   From join cut). A client message ID or chain index the sender used before, for a message or an
-  edit, is refused, and so is a new message reusing an edit's.
+  edit, is refused, and so is a new message reusing an edit's, also after the edit was deleted
+  with its message (#155, below).
 - **Deletes.** `ClientDeleteRoomMessage{roomId, messageId, originalClientMessageId,
   signature}`: the author signs (`signRoomMessageDelete`), in encrypted rooms too, and needs
   only to be able to read the message; a zero signature asks for an admin's moderation delete
@@ -408,7 +409,11 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
   `ClientDeleteDirectMessage{peerUserId, messageId, originalClientMessageId, signature}`: only
   the sender, always signed (`signDirectMessageDelete`). A delete erases the content, sealed
   bytes, signature and every edit (D7); the tombstone keeps the ID, sender, time, client message
-  ID and chain position, so replay checks still hold. Its files become Removed tombstones in the
+  ID and chain position, so replay checks still hold. The client message IDs and chain
+  positions of its edits stay reserved in tables of their own
+  (`chat_message_removed_edits`, `direct_message_removed_edits`, schema migration 23, #155),
+  which hold nothing else, so they appear in no edit history or count; edits deleted before
+  that migration left no IDs to reserve. Its files become Removed tombstones in the
   same statement (D8): their downloads end with "Attachment removed by an admin", the files are
   deleted, and every reader hears `ServerAttachmentRemoved` for each before the tombstone. An
   admin's delete also writes the files to the removal log (reason "Message deleted").
@@ -793,7 +798,12 @@ recording of today's traffic stays closed to a later quantum computer unless bot
   envelope (version 1: `400 + 56n` of the whole envelope); a direct message envelope grows from
   about 0.5 KB to 2.8 KB. Measurements are in [e2ee-measurements.md](e2ee-measurements.md#q3-envelope-v2).
 - **History.** Envelopes stored before protocol 40 stay version 1 and keep opening; nothing
-  re-seals them.
+  re-seals them. An operator who does not want to keep them can delete them with
+  [`deploy/sql/delete-v1-history.sql`](../deploy/sql/delete-v1-history.sql) (#257): version 1
+  direct messages, and the sealed room messages whose chain has no envelope left once the
+  version 1 `room_key_envelopes` are gone, become tombstones with no deleter and no signature,
+  so clients show "Removed by the server"; sealed edits of the same age go, their IDs reserved
+  as after any delete ([deploy/README.md](../deploy/README.md#deleting-encrypted-history-from-before-protocol-40)).
 
 ## Encrypted direct messages (protocol 17)
 
@@ -1397,8 +1407,8 @@ camera and one screen stream.
   scaled the targets, the streams the budget lowered and how many of them sit at their floor,
   and the video bytes the relay sent in the last second the router measured, in kbps. Only
   admins may ask (refused with "Admin permission required"); the answer comes from the router's
-  memory, so the check is the session's permissions, which a role change made from a client
-  updates at once and one made in SQL at the next sign-in. A client checks the counts are
+  memory, so the check is the session's permissions, which a role change updates at once, made
+  from a client or in SQL (#75). A client checks the counts are
   consistent (`common.videoLoadIsValid`) and treats anything else as a protocol error. HayChat
   clients ask when Server settings opens on an admin's server and every 2 seconds while it stays
   open.

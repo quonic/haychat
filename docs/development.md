@@ -41,7 +41,7 @@ read-write repository mount) run without SELinux confinement. All of them are ro
 | `./dev.sh live` | `dev/live-proof.sh`: builds and starts the server against a throwaway PostgreSQL, checks that it created `#general`, loads the `server/sql/auth_bootstrap.sql` fixture, and runs the live startup auth proof |
 | `./dev.sh live --all` | Also the two-client room chat, direct message and voice proofs, and every proof below |
 | `./dev.sh live --harness` | `dev/harness-smoke.sh`: headless clients connect, list rooms, chat, exchange a direct message, rename, manage rooms as an admin, and check read state |
-| `./dev.sh live --admin` | `dev/admin-proof.sh`: two headless clients prove the admin actions: a role change pushed live, a locked rename that survives a reconnect, a kick, a ban and its unban, and a room made text-only that ends its voice |
+| `./dev.sh live --admin` | `dev/admin-proof.sh`: two headless clients prove the admin actions: `make-admin.sql` and a ban made in SQL reaching connected clients, a role change pushed live, a locked rename that survives a reconnect, a kick, a ban and its unban, and a room made text-only that ends its voice |
 | `./dev.sh live --registration` | `dev/registration-proof.sh`: headless clients sign up in Invite only and Invite + approval mode: no code, an inviter's code, expired, revoked and used-up codes, an invite link, a request approved live and one declined, a room code that makes a restricted account, and the admin key on a second server with a fresh database |
 | `./dev.sh live --voice` | `dev/voice-proof.sh`: two client processes send a 440 Hz tone through the server, checked by `dev/tools/voice-check`; then through SDL's disk audio driver, through injected loss (5 % dropped, up to 20 ms delay, repaired by FEC and PLC), and one voice session per user |
 | `./dev.sh live --ui` | `dev/ui-smoke.sh`: the real client window on SDL's offscreen driver, driven by `--ui-script`, chats, exchanges a direct message, manages rooms, accounts, roles, invite codes and sign-up requests as an admin, uses voice and context menus, and takes screenshots (set `HAYCHAT_DEV_UI_SCREENSHOTS=DIR` to keep them) |
@@ -113,8 +113,8 @@ variables:
 2. Open clients with `./dev.sh client alice`, `./dev.sh client bob`, and so on. A profile's
    display name is its profile name, so each profile is a distinct user.
 3. To manage rooms and accounts, make a profile an admin after it connected once:
-   `./dev.sh psql -v owner=alice <deploy/sql/make-admin.sql`, then reopen that client. Its
-   sidebar then shows **+ New room**, and Server settings an **Admin** section.
+   `./dev.sh psql -v owner=alice <deploy/sql/make-admin.sql`. The connected client's sidebar
+   then shows **+ New room** at once, and Server settings an **Admin** section.
 4. After code changes, `./dev.sh restart` for the server and reopen clients to rebuild them.
 5. Before pushing, run `./dev.sh ci`.
 6. `./dev.sh down` when done, or `./dev.sh reset` to start over.

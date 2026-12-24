@@ -247,6 +247,10 @@ not. Admins can also delete other people's room messages.
   confirm the author made: HayChat cannot tell which admin removed a message, and a server could
   remove one by itself, so it never names anyone. Only a deletion signed by the author reads
   "Message deleted".
+- **Old encrypted messages.** Messages encrypted before HayChat added quantum-resistant keys
+  (see [Encryption keys](#encryption-keys)) can be deleted all at once by the server's operator,
+  in rooms and in direct conversations, with their files. They then read **Removed by the
+  server** too. Your client cannot bring them back.
 
 ## Files
 
@@ -533,7 +537,8 @@ people you mean.
   future, so someone who records your encrypted messages today, or copies the server's
   database, cannot read them later with one. The connection to the server is protected the
   same way. What is not covered: messages encrypted before the update keep only the older
-  protection, and the signatures that prove who sent a message (and the safety numbers) are
+  protection (the server's operator may decide to delete them for that reason, and you then
+  see **Removed by the server** where they were), and the signatures that prove who sent a message (and the safety numbers) are
   not quantum-resistant yet. You do nothing for any of this.
 
 - **Your key.** The client makes an encryption key on first start, keeps it in `config.json`

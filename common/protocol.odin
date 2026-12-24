@@ -149,9 +149,9 @@ ClientAuthRequestPayload :: struct {
 
 // isAdmin (protocol 8) tells the client whether the account holds the server's admin role at
 // the moment it signed in, so it can offer room management. It is a hint for the UI only: the
-// server checks the role again on every admin request. A role an admin changes from a client
-// while the account is connected arrives as ServerAccountUpdated (protocol 14); one changed
-// directly in the database shows up on the next connection.
+// server checks the role again on every admin request. A role changed while the account is
+// connected, by an admin's client (protocol 14) or in the database (#75), arrives as
+// ServerAccountUpdated.
 //
 // nickname and nicknameLocked (protocol 14): the account's name on this server, and whether an
 // admin set it. While it is locked, a sign-in keeps the account's name whatever ClientHello
