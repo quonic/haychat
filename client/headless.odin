@@ -337,6 +337,7 @@ HeadlessEventKind :: enum {
 	PictureLoaded,
 	PictureFailed,
 	PictureDropped,
+	PictureShown,
 	// Protocol 47 (#113, headless_moderation.odin): ServerAdminModerationLog, a page of the
 	// moderation log, and ServerAdminBans.
 	ModerationLog,
@@ -434,6 +435,7 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.PictureLoaded  = "picture_loaded",
 	.PictureFailed  = "picture_failed",
 	.PictureDropped = "picture_dropped",
+	.PictureShown   = "picture_shown",
 	.ModerationLog = "moderation_log",
 	.AdminBans      = "admin_bans",
 	.MessageEdited  = "message_edited",
@@ -2404,6 +2406,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"picture-auto", 1, 1, .None, "picture-auto [ROOM_ID|@USER_ID] on|off",
 		"loads pictures by themselves or not: everywhere, or Always load pictures here",
 		headlessCommandPictureAuto},
+	{"picture-decode", 1, 0, .None, "picture-decode on|off",
+		"off when the client starts: decodes the pictures in view too, as the window does " +
+		"before it draws them: picture_shown, or picture_failed", headlessCommandPictureDecode},
 	{"pictures", 0, 0, .None, "pictures",
 		"the decoder's status, and every file in view or in memory with its rule, status and " +
 		"the sha256 of its bytes", headlessCommandPictures},

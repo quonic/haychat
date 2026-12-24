@@ -229,6 +229,10 @@ ContextMenuAction :: enum u8 {
 	VideoStopWatching,
 	// Message reports (#267): somebody else's message, to the people who moderate.
 	ReportMessage,
+	// Pictures (#142): Show picture, and whether the conversation's load by themselves.
+	ShowPicture,
+	PicturesLoadHere,
+	PicturesAskHere,
 }
 
 // Item keys of the Invite to room… list: this plus the room ID, above every action's value.
@@ -331,6 +335,7 @@ buildContextMenu :: proc(
 				},
 			)
 		}
+		contextMenuAppendPicturesEntry(state, &entries, target.serverID, .Room, target.roomID)
 		if rights.canLeave {
 			confirmLeaveText := CONTEXT_MENU_CONFIRM_LEAVE_TEXT
 			if State_messageCacheGoesWithRoom(state, target.serverID, target.roomID) {
@@ -381,6 +386,13 @@ buildContextMenu :: proc(
 			break
 		}
 		contextMenuAppendUserEntries(state, &entries, target.serverID, target.peerUserID)
+		contextMenuAppendPicturesEntry(
+			state,
+			&entries,
+			target.serverID,
+			.Direct,
+			target.peerUserID,
+		)
 		contextMenuAppendAdminEntries(state, &entries, target.serverID, target.peerUserID)
 	case MemberMenuTarget:
 		if !contextMenuUserKnown(state, target.serverID, target.userID) {
@@ -552,9 +564,18 @@ buildContextMenu :: proc(
 			)
 		}
 	case AttachmentMenuTarget:
-		file, found := State_attachmentFile(state, attachmentMenuRef(target))
+		ref := attachmentMenuRef(target)
+		file, found := State_attachmentFile(state, ref)
 		if !found {
 			return
+		}
+		row, isPicture := State_pictureRow(state, ref, allocator)
+		isPicture &&= State_pictureRowsReserved(state)
+		if isPicture && row.canShow {
+			append(
+				&entries,
+				ContextMenuEntry{action = .ShowPicture, label = "Show picture", enabled = true},
+			)
 		}
 		append(
 			&entries,
@@ -565,6 +586,15 @@ buildContextMenu :: proc(
 			},
 			ContextMenuEntry{action = .CopyFileName, label = "Copy file name", enabled = true},
 		)
+		if isPicture {
+			contextMenuAppendPicturesEntry(
+				state,
+				&entries,
+				target.serverID,
+				target.kind,
+				target.conversationID,
+			)
+		}
 		// Admins only, with no assignable permission (D22); the server checks the role.
 		if State_isServerAdmin(state, target.serverID) {
 			append(
@@ -603,6 +633,45 @@ buildContextMenu :: proc(
 	view.visible = true
 	view.entries = entries[:]
 	return
+}
+
+// Whether a conversation's pictures load by themselves (#142), where that is the user's choice: in
+// a direct conversation, and in a room where anyone can post.
+@(private = "file")
+contextMenuAppendPicturesEntry :: proc(
+	state: ^State,
+	entries: ^[dynamic]ContextMenuEntry,
+	serverID: int,
+	kind: common.ReadMarkerKind,
+	conversationID: int,
+) {
+	if !Config_pictureAutoLoad(state.config) ||
+	   !State_pictureRowsReserved(state) ||
+	   (kind == .Room && !State_pictureRoomIsOpenToAll(state, serverID, conversationID)) {
+		return
+	}
+	load := State_picturesLoadHere(state, serverID, kind, conversationID)
+	append(
+		entries,
+		ContextMenuEntry {
+			action = load ? .PicturesAskHere : .PicturesLoadHere,
+			label = load ? "Stop loading pictures here" : "Always load pictures here",
+			enabled = true,
+		},
+	)
+}
+
+@(private = "file")
+State_choosePicturesHere :: proc(
+	state: ^State,
+	serverID: int,
+	kind: common.ReadMarkerKind,
+	conversationID: int,
+	load: bool,
+) {
+	if !State_setPicturesLoadHere(state, serverID, kind, conversationID, load) {
+		State_setChatStatus(state, "This person's key is not known yet; open the conversation first")
+	}
 }
 
 // Send message, Mark as read (when a conversation with them exists), and Copy name: the
@@ -985,6 +1054,14 @@ State_runContextMenuAction :: proc(
 			}
 		case .RoomMembers:
 			State_openRoomMembers(state, target.serverID, target.roomID)
+		case .PicturesLoadHere, .PicturesAskHere:
+			State_choosePicturesHere(
+				state,
+				target.serverID,
+				.Room,
+				target.roomID,
+				action == .PicturesLoadHere,
+			)
 		case .LeaveRoom:
 			menu.confirmLeave = true
 			effect.keepOpen = true
@@ -1130,6 +1207,16 @@ State_runContextMenuAction :: proc(
 			break
 		}
 		#partial switch action {
+		case .ShowPicture:
+			State_showPictureOrSay(state, ref)
+		case .PicturesLoadHere, .PicturesAskHere:
+			State_choosePicturesHere(
+				state,
+				target.serverID,
+				target.kind,
+				target.conversationID,
+				action == .PicturesLoadHere,
+			)
 		case .SaveAttachment:
 			effect.saveFile = ref
 		case .CopyFileName:
@@ -1202,6 +1289,8 @@ State_runUserMenuAction :: proc(
 		State_openDirectConversation(state, serverID, userID)
 	case .MarkRead:
 		State_markConversationReadAll(state, .Direct, serverID, userID, now)
+	case .PicturesLoadHere, .PicturesAskHere:
+		State_choosePicturesHere(state, serverID, .Direct, userID, action == .PicturesLoadHere)
 	case .CopyName:
 		effect.copyText = contextMenuUserName(state, serverID, userID, fallbackName)
 	case .AdminRename:

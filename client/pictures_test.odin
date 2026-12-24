@@ -2,7 +2,6 @@ package client
 
 import "../common"
 import "core:fmt"
-import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -11,7 +10,7 @@ import "picture"
 // Pictures in memory (#142, pictures.odin): which ones load by themselves, in what order, and
 // when they go. The transfer worker here has no thread: what State_pollPictures asks of it stays
 // in its queue, and the tests answer with the events it would send. attachment_transfer_test.odin
-// has the real one.
+// has the real one. picture_show_test.odin uses these helpers too.
 
 @(private = "file")
 SERVER_ID :: 1420
@@ -24,7 +23,6 @@ ROOM :: 7
 @(private = "file")
 MEGABYTE :: 1024 * 1024
 
-@(private = "file")
 picturesTestState :: proc(rooms := []int{ROOM}, access := common.RoomAccess.MemberInvite) -> State {
 	state := testUpdateStateForServer(testDirectServer(SERVER_ID))
 	testPrepareRoomSend(&state, SERVER_ID, SELF)
@@ -43,12 +41,10 @@ picturesTestState :: proc(rooms := []int{ROOM}, access := common.RoomAccess.Memb
 	return state
 }
 
-@(private = "file")
 picturesTestBlob :: proc(messageID, index: int) -> common.AttachmentBlobID {
 	return {0 = u8(messageID), 1 = u8(messageID >> 8), 2 = u8(index), 15 = 1}
 }
 
-@(private = "file")
 picturesTestRef :: proc(
 	messageID: int,
 	index := 0,
@@ -64,7 +60,6 @@ picturesTestRef :: proc(
 }
 
 // A shown message with files of these sizes. Messages come in the order of their IDs.
-@(private = "file")
 picturesTestMessage :: proc(
 	state: ^State,
 	messageID: int,
@@ -104,18 +99,15 @@ picturesTestMessage :: proc(
 }
 
 // One poll long after everything in view came into it, and without a pause left.
-@(private = "file")
 picturesTestPoll :: proc(state: ^State) {
 	State_pollPictures(state, time.tick_add(time.tick_now(), time.Hour))
 }
 
-@(private = "file")
 picturesTestStatus :: proc(state: ^State, messageID: int, index := 0) -> string {
 	load := State_picture(state, picturesTestRef(messageID, index))
 	return load == nil ? "-" : fmt.tprint(load.status)
 }
 
-@(private = "file")
 picturesTestExpect :: proc(
 	state: ^State,
 	messageIDs: []int,
@@ -133,7 +125,6 @@ picturesTestExpect :: proc(
 }
 
 // Answers a running download with its bytes, or with an error.
-@(private = "file")
 picturesTestAnswer :: proc(state: ^State, messageID: int, message := "", index := 0) {
 	load := State_picture(state, picturesTestRef(messageID, index))
 	event := ClientTransferEvent {
@@ -151,7 +142,6 @@ picturesTestAnswer :: proc(state: ^State, messageID: int, message := "", index :
 }
 
 // The downloads asked of the worker, and the transfers it was told to stop, since the last call.
-@(private = "file")
 picturesTestAsked :: proc(state: ^State) -> (started, cancelled: int) {
 	for command in state.transferWorker.commands {
 		#partial switch command.kind {
@@ -166,7 +156,6 @@ picturesTestAsked :: proc(state: ^State) -> (started, cancelled: int) {
 	return
 }
 
-@(private = "file")
 picturesTestView :: proc(state: ^State, messageIDs: []int) {
 	refs := make([dynamic]AttachmentFileRef, context.temp_allocator)
 	for messageID in messageIDs {

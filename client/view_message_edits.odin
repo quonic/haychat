@@ -307,7 +307,7 @@ viewEditHistoryKeys :: proc(
 	}
 }
 
-// The marker the transcript of a conversation follows (ui.transcript's trackMarker), 0 when no
+// The marker the transcript of a conversation follows (ui.transcript's track), 0 when no
 // history is open there, and whether to scroll it into view.
 viewEditHistoryMarker :: proc(
 	state: ^State,

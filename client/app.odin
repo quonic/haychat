@@ -259,6 +259,13 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		State_videoRemoveCache(&state, &videoCache)
 		VideoTextureCache_destroy(&videoCache)
 	}
+	// Pictures (#142): the transcript draws them from textures, freed before the renderer. The
+	// decoder is checked now, so that messages know whether to keep the space for them.
+	State_usePictureSurfaces(&state, pictureTextures(renderer))
+	defer State_usePictureSurfaces(&state, {})
+	_ = State_pictureDecoderStatus(&state)
+	// How long until a picture in view may load (State_picturesWait), or -1.
+	picturesWait := time.Duration(-1)
 	// How long until a stream that left the screen is paused (State_videoUpdateWanted), or -1.
 	videoWantedWait := i64(-1)
 	// How long until a throttled mark-read may go out (State_updateReadMarkers), or -1.
@@ -294,6 +301,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			}
 			if readMarkerWait >= 0 {
 				waitMS = min(waitMS, u64(time.duration_milliseconds(readMarkerWait)) + 1)
+			}
+			if picturesWait >= 0 {
+				waitMS = min(waitMS, u64(time.duration_milliseconds(picturesWait)) + 1)
 			}
 			if state.linkHandoffWatch || len(raiseWatch.path) > 0 {
 				waitMS = min(waitMS, LINK_HANDOFF_POLL_MS)
@@ -342,6 +352,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 				if videoWake.eventType != 0 && u32(event.type) == videoWake.eventType {
 					_ = VideoFrameStore_takeWake(State_videoStore(&state))
 					state.videoUI.framePending = true
+				}
+				if appHandlePictureEvent(&state, &event) {
+					redraw = true
 				}
 				if handleAppEvent(&ctx, &event, &wake, &running) {
 					redraw = true
@@ -441,6 +454,11 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		// After the events and the frame's actions, so a conversation just opened or a message
 		// just arrived in the open one is marked read without waiting for another event.
 		readMarkerWait = State_updateReadMarkers(&state, time.tick_now())
+		picturesWait = State_updatePicturesInView(
+			&state,
+			SDL.GetWindowFlags(window) & {.HIDDEN, .MINIMIZED, .OCCLUDED} == {},
+			time.tick_now(),
+		)
 		free_all(context.temp_allocator)
 	}
 	if script != nil {
@@ -506,6 +524,17 @@ appHandleDropEvent :: proc(state: ^State, event: ^SDL.Event) -> bool {
 	}
 	State_dropFile(state, string(event.drop.data))
 	return true
+}
+
+// The renderer lost its textures. The pictures (#142) are decoded again from memory.
+@(private = "file")
+appHandlePictureEvent :: proc(state: ^State, event: ^SDL.Event) -> bool {
+	#partial switch event.type {
+	case .RENDER_DEVICE_RESET, .RENDER_DEVICE_LOST:
+		State_pictureSurfacesLost(state)
+		return true
+	}
+	return false
 }
 
 // Returns true when the event needs a new frame.
