@@ -109,7 +109,10 @@ cluster_psql() {
 # on_database_host COMMAND: runs a shell command as PostgreSQL's own user where PostgreSQL runs.
 # Its output goes to $cluster_dir.out there: a server that kept the pipe open would hold COPY.
 on_database_host() {
-	main_psql "$main_db" -v command="{ $1; } </dev/null >>$cluster_dir.out 2>&1" \
+	# It takes COPY's row first: a command that ends before PostgreSQL has written it, as kill
+	# often does, would be reported as failed ("Broken pipe").
+	main_psql "$main_db" \
+		-v command="cat >/dev/null; { $1; } </dev/null >>$cluster_dir.out 2>&1" \
 		<<<"COPY (SELECT 1) TO PROGRAM :'command'" >/dev/null
 }
 
