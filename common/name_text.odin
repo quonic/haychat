@@ -21,7 +21,8 @@ import "core:unicode/utf8"
 // can see, nor does U+FE0F after most letters, so a rule that keeps two people from having the
 // same name must compare names without them. Refused here though somebody may have them in a name:
 // a joiner at the end of a word (old Malayalam text; today's has letters of their own for that),
-// and U+E0100 to U+E01EF, which choose between forms of one Japanese character.
+// and U+E0100 to U+E01EF, which choose between forms of one Japanese character: #304 should allow
+// those after a Han character.
 
 // What never shows, wherever it stands: Unicode's Default_Ignorable_Code_Point (version 17) but
 // for the four characters above, and what else leaves no mark or turns the text.

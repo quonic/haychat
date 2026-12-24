@@ -2,7 +2,6 @@
 package client
 
 import "../common"
-import "core:encoding/json"
 import "core:fmt"
 import "core:math/rand"
 import "core:os"
@@ -1155,6 +1154,10 @@ testSettingsImportKeepsTheRest :: proc(t: ^testing.T) {
 	initConfigHome()
 	alice := testFullConfig()
 	defer Config_deinit(&alice)
+	// Entries of a later version (#307).
+	alice.unknown = strings.clone(`"later_key": "abc"`)
+	alice.servers[1].unknown = strings.clone(`"later_server_key": 7`)
+	testing.expect(t, !strings.contains(testText(alice), "later"), "expected them not exported")
 	state := State_initFromConfig(alice)
 	defer State_deinit(&state)
 	state.persistConfig = true
@@ -1167,8 +1170,10 @@ testSettingsImportKeepsTheRest :: proc(t: ^testing.T) {
 	SettingsFileSummary_deinit(&summary)
 
 	alice.voice_input_gain = 2
-	expected, marshalErr := json.marshal(alice, allocator = context.temp_allocator)
-	assert(marshalErr == nil, "expected the config as JSON")
+	expected, encodeErr := configEncode(alice)
+	assert(encodeErr == nil, "expected the config as JSON")
+	defer common.wipeAndDeleteBytes(&expected)
+	testing.expect(t, strings.contains(string(expected), `"later_server_key": 7`), "expected it")
 	keys := make([dynamic]string, context.temp_allocator)
 	testCollectKeys(&keys, Config, "")
 	for key in keys {
@@ -1182,6 +1187,7 @@ testSettingsImportKeepsTheRest :: proc(t: ^testing.T) {
 		string(keyBackupTestReadFile(path)) == string(expected),
 		"expected only the gain changed in config.json",
 	)
-	inMemory, _ := json.marshal(state.config, allocator = context.temp_allocator)
+	inMemory, _ := configEncode(state.config)
+	defer common.wipeAndDeleteBytes(&inMemory)
 	testing.expect(t, string(inMemory) == string(expected), "expected only the gain changed")
 }

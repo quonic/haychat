@@ -95,6 +95,8 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	"encryption_key_signature",
 	"encryption_key_created_at",
 	"encryption_kem_seed",
+	// Of config.json's format; this file has a version of its own.
+	"config_version",
 	// This installation: its voice device, and a key restore that is not finished.
 	"device_id",
 	"restored_key_stores",
