@@ -544,16 +544,20 @@ testOnlyDrawnLinesHaveTexts :: proc(t: ^testing.T) {
 		append(&lines, fmt.tprint(index))
 	}
 	str := strings.join(lines[:], "\n", context.temp_allocator)
-	_ = FontsTest_frameWrapped(&test, str, 500)
 	inView := int(200 / lineHeight(ctx))
-	testing.expectf(
-		t,
-		len(ctx.lineTexts) >= inView && len(ctx.lineTexts) <= inView + 2,
-		"expected texts for %d lines in view, got %d",
-		inView,
-		len(ctx.lineTexts),
-	)
-	clearTextCaches(ctx)
+	for y in ([?]f32{0, -5000}) {
+		beginFrame(ctx)
+		drawText(ctx, textGet(ctx, 0, .Regular, str, 500, .Message), {0, y}, {255, 255, 255, 255})
+		endFrame(ctx)
+		testing.expectf(
+			t,
+			len(ctx.lineTexts) >= inView && len(ctx.lineTexts) <= inView + 2,
+			"expected texts for %d lines in view, got %d",
+			inView,
+			len(ctx.lineTexts),
+		)
+		clearTextCaches(ctx)
+	}
 
 	// Each on one line.
 	LENGTH :: 4000
@@ -631,6 +635,9 @@ testMarksAtALinesEndAreDrawn :: proc(t: ^testing.T) {
 			testing.expect_value(t, box, marked)
 		}
 	}
+	text = textGet(ctx, 0, .Regular, MARKED + "\nbbbbbb", f32(width), .Message)
+	lines := []string{MARKED, "bbbb", "bb"}
+	testing.expect(t, slice.equal(linesOf(ctx, text), lines), "expected the next line's own width")
 }
 
 // Fonts that arrive are for the texts that miss them, not for a page of others.

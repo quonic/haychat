@@ -200,10 +200,10 @@ MarkedScript_add :: proc(script: ^MarkedScript, char: rune) {
 
 // SDL3_ttf shapes a line with the text's font and what that lacks with the fallbacks, and there
 // it loses the marks of the last letter of a line: "नमस्ते" would end without its vowel. So a text
-// with one such script has the script's font first and the embedded ones behind it. The script is
-// said, because by itself HarfBuzz goes by the first letter of a line, which may be a Latin one.
-// What the script's font has besides, it draws too: Latin letters and digits, and the symbols that
-// are emoji as well, which are then not in color.
+// with one such script has the script's font first and the embedded ones behind it (what helps the
+// others is in newText). The script is said, because by itself HarfBuzz goes by the first letter
+// of a line, which may be a Latin one. What the script's font has besides, it draws too: Latin
+// letters and digits, and the symbols that are emoji as well, which are then not in color.
 @(private = "file")
 systemFontLead :: proc(ctx: ^Context, entry: ^TextEntry, marked: MarkedScript) {
 	fonts := &ctx.systemFonts

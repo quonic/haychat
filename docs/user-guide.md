@@ -117,8 +117,8 @@ What does not work yet:
   words in it come out backwards**: `1234` reads `4321`. In a line that begins with a Latin
   letter, each Hebrew or Arabic word is right and several in a row stand in the wrong order.
   Such text is never changed: it is sent and copied as it was written.
-- **Accents and vowel signs** can be missing at the end of a line that mixes two of the scripts that
-  use them (such as Thai and Hindi), and at the end of a Hebrew or Arabic line.
+- **Accents and vowel signs** can be missing from the last letter of a Hebrew or Arabic word or
+  line.
 - **Latin letters and digits beside Thai, Hindi and the like** come from the font of that script
   where it has them, so they look different from HayChat's own. So do a few symbols, such as ◼:
   one that is also an emoji is then not in color.
@@ -130,8 +130,8 @@ What does not work yet:
 - **Emoji newer than HayChat's font** (it has those of Unicode 14) come from the system's fonts,
   without their colors. One that is made of several, such as a person walking to the right, shows
   as its parts: a person and an arrow.
-- **Very long Chinese or Japanese messages** (more than a thousand characters) can make the window
-  stop for a moment when they first show and when its width changes.
+- **Many very long Chinese or Japanese messages** (more than a thousand characters each) can make
+  the window stop for a moment when a conversation full of them first shows.
 
 ## Connection Status and Reconnecting
 
