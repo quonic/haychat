@@ -532,6 +532,8 @@ MessageType :: enum {
 	// fetching every bundle.
 	ClientFetchUserKeyDigests, // ClientFetchUserKeyDigestsPayload: accounts' bundle digests
 	ServerUserKeyDigests, // ServerUserKeyDigestsPayload: answer to ClientFetchUserKeyDigests
+	// Protocol 44 (#232): what the relay dropped of a sender's stream.
+	ServerVideoDrops, // ServerVideoDropsPayload: to the sender, only when something was dropped
 	// Protocol 47 (#267, message_reports.odin): reporting a message to those who moderate.
 	ClientReportMessage, // ClientReportMessagePayload: a reader reports a message
 	ServerMessageReportResult, // ServerMessageReportResultPayload: the answer, to that session
