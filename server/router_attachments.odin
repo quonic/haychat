@@ -153,6 +153,10 @@ RouterAttachmentState :: struct {
 	// Protocol 28: the hourly pass that deletes bound tombstones' files again (a removal made
 	// in SQL cannot reach the storage worker).
 	nextTombstonePass: time.Tick,
+	// #276: a cleanup step failed, perhaps after the database did its half. The passes and the
+	// scan run again once a lost database connection is back
+	// (MainRouterState_attachmentsDatabaseBack).
+	cleanupFailed: bool,
 	scanStarted:   bool,
 	// The startup scan's files while the database says which have rows. Owned.
 	scanFiles:     [dynamic]StorageFile,
@@ -1026,7 +1030,8 @@ MainRouterState_handleAttachmentResult :: proc(
 ) {
 	result, resultOK := response.result.(common.DatabaseAttachmentResult)
 	if !response.success || !resultOK {
-		MainRouterState_attachmentDatabaseFailed(pm, state, request)
+		message := databaseOutageMessage(response, common.ATTACHMENT_UNAVAILABLE_MESSAGE)
+		MainRouterState_attachmentDatabaseFailed(pm, state, request, message)
 		return
 	}
 	peerID := request.peerID
@@ -1431,6 +1436,7 @@ MainRouterState_attachmentDatabaseFailed :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
 	request: PendingDBRequest,
+	message: string = common.ATTACHMENT_UNAVAILABLE_MESSAGE,
 ) {
 	attachments := &state.attachments
 	switch request.attachmentAction {
@@ -1444,7 +1450,7 @@ MainRouterState_attachmentDatabaseFailed :: proc(
 			request.sessionID,
 			request.attachmentRequestID,
 			request.attachmentAction == .Begin ? {} : request.blobID,
-			common.ATTACHMENT_UNAVAILABLE_MESSAGE,
+			message,
 		)
 	case .Finish:
 		attachmentRemoveUpload(pm, state, request.blobID, closeFile = false)
@@ -1455,7 +1461,7 @@ MainRouterState_attachmentDatabaseFailed :: proc(
 			request.sessionID,
 			0,
 			request.blobID,
-			common.ATTACHMENT_UNAVAILABLE_MESSAGE,
+			message,
 		)
 	case .DownloadCheck:
 		attachmentCountDown(&attachments.pendingDownloads, request.sessionID)
@@ -1466,25 +1472,42 @@ MainRouterState_attachmentDatabaseFailed :: proc(
 			request.sessionID,
 			0,
 			request.blobID,
-			common.ATTACHMENT_UNAVAILABLE_MESSAGE,
+			message,
 		)
 	case .Sweep:
 		attachments.sweepInFlight = false
+		attachments.cleanupFailed = true
 	case .Known:
 		attachmentEndScan(attachments)
+		attachments.cleanupFailed = true
+	case .TombstoneFiles:
+		attachments.cleanupFailed = true
 	case .Remove, .Usage, .Removals:
 		if _, live := attachmentSession(state, request.peerID, request.sessionID); live {
-			MainRouterState_sendProtocolError(
-				pm,
-				state,
-				request.peerID,
-				common.ATTACHMENT_UNAVAILABLE_MESSAGE,
-			)
+			MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 		}
 	case .MarkMissing:
 		// Not marked: the row stays as #132 left it, and the next missing read tries again.
 		delete_key(&attachments.missing.marking, request.blobID)
-	case .Progress, .Abandon, .DeleteNew, .TombstoneFiles:
+	case .Progress, .Abandon, .DeleteNew:
+	}
+}
+
+// #276: a lost database connection is back. A sweep whose answer went with it may have deleted
+// rows whose files the storage worker never heard of, and only the scan finds files without a row.
+// It is as safe now as at the start: it lists the files first and asks for their rows after,
+// leaves files younger than an hour alone, and a row is always made before its file and
+// deleted before it.
+MainRouterState_attachmentsDatabaseBack :: proc(state: ^MainRouterState, now: time.Tick) {
+	attachments := &state.attachments
+	if !attachments.cleanupFailed {
+		return
+	}
+	attachments.cleanupFailed = false
+	attachments.nextSweep = now
+	attachments.nextTombstonePass = now
+	if !attachments.scanPending {
+		attachments.scanStarted = false
 	}
 }
 
@@ -1922,6 +1945,10 @@ MainRouterState_attachmentsTick :: proc(
 	}
 	for _, download in attachments.downloads {
 		attachmentPumpDownload(pm, state, download, now)
+	}
+	// The cleanup is no use without the database, and waits for it (#276).
+	if state.databaseDisconnected {
+		return
 	}
 	// The storage thread registers its IPC endpoint as it starts; the scan waits for it.
 	if !attachments.scanStarted && sync.atomic_load(&pm.config.storageFd) != 0 {

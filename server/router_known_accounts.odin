@@ -34,9 +34,11 @@ MainRouterState_loadKnownAccounts :: proc(pm: ^ProcessManager, state: ^MainRoute
 }
 
 // The first answer fills the snapshot and announces nothing: no session is there yet, and
-// clients read everything when they sign in. A later one (a resync after the change listener
-// (re)connected) only finds what differs, which is then read again and applied like a
-// notification.
+// clients read everything when they sign in. When the first loads failed, sessions may be there,
+// and changes they were not told of (MainRouterState_unannouncedAccounts): those stay out of the
+// snapshot, so that their own read finds them different and announces them. A later answer (a resync
+// after the change listener (re)connected) only finds what differs, which is then read again
+// and applied like a notification.
 MainRouterState_handleKnownAccountsResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -48,16 +50,30 @@ MainRouterState_handleKnownAccountsResult :: proc(
 		MainRouterState_databaseChangesFailed(state, request, response.message)
 		return
 	}
-	state.databaseChangesRetry.failures = 0
+	MainRouterState_databaseChangesWorked(state)
 	if !state.knownAccountsLoaded {
+		users, roles, unread := MainRouterState_unannouncedAccounts(state)
+		defer delete(users)
+		defer delete(roles)
+		defer delete(unread)
 		MainRouterState_clearKnownAccounts(state)
 		for account in loaded.accounts {
-			MainRouterState_noteKnownAccount(state, account)
+			if account.userId not_in users {
+				MainRouterState_noteKnownAccount(state, account)
+			}
 		}
 		for role in loaded.roles {
-			MainRouterState_noteKnownRole(state, role)
+			if role.id not_in roles {
+				MainRouterState_noteKnownRole(state, role)
+			}
+		}
+		// A role is only announced as deleted when it was known, so these are, as nothing a real
+		// role matches.
+		for roleID in roles {
+			MainRouterState_noteKnownRole(state, common.RoleSummary{id = roleID})
 		}
 		state.knownAccountsLoaded = true
+		MainRouterState_accountsChangedInDatabase(pm, state, unread[:], nil)
 		return
 	}
 
@@ -103,6 +119,45 @@ MainRouterState_handleKnownAccountsResult :: proc(
 	slice.sort(userIDs[:])
 	slice.sort(roleIDs[:])
 	MainRouterState_accountsChangedInDatabase(pm, state, userIDs[:], roleIDs[:])
+}
+
+// What the first snapshot must not take as announced (each distinct, owned by the caller): the
+// accounts and roles whose change is being read or waits to be read again
+// (DatabaseChangesRetry), and the accounts with a session. A change of the latter that no
+// notification brought would otherwise never be noticed, and a banned account stay connected;
+// unread lists those of them no read is under way for.
+@(private = "file")
+MainRouterState_unannouncedAccounts :: proc(
+	state: ^MainRouterState,
+) -> (
+	users: map[int]bool,
+	roles: map[int]bool,
+	unread: [dynamic]int,
+) {
+	for userID in state.databaseChangesRetry.userIDs {
+		users[userID] = true
+	}
+	for roleID in state.databaseChangesRetry.roleIDs {
+		roles[roleID] = true
+	}
+	for _, request in state.pendingDatabaseRequests {
+		if request.requestType == .AccountChanges {
+			for userID in request.changedUserIDs {
+				users[userID] = true
+			}
+			for roleID in request.changedRoleIDs {
+				roles[roleID] = true
+			}
+		}
+	}
+	for _, session in state.peerSessions {
+		if session.isAuthenticated && session.authenticatedUserID not_in users {
+			users[session.authenticatedUserID] = true
+			append(&unread, session.authenticatedUserID)
+		}
+	}
+	slice.sort(unread[:])
+	return users, roles, unread
 }
 
 // What of an account differs from what clients were told.

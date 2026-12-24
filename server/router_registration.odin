@@ -458,6 +458,16 @@ MainRouterState_noteMembersAddedVisibility :: proc(
 	MainRouterState_resendUserLists(pm, state, affected[:])
 }
 
+@(private = "file")
+MainRouterState_hasAuthenticatedSession :: proc(state: ^MainRouterState) -> bool {
+	for _, session in state.peerSessions {
+		if session.isAuthenticated {
+			return true
+		}
+	}
+	return false
+}
+
 // Asks the database for every restricted account: the main loop once at start, and (#116)
 // the router again whenever the database change listener (re)connects.
 MainRouterState_loadRestrictedUsers :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
@@ -470,9 +480,10 @@ MainRouterState_loadRestrictedUsers :: proc(pm: ^ProcessManager, state: ^MainRou
 	)
 }
 
-// The first answer fills the set. A later one (#116: a resync once the database change
-// listener (re)connected, when changes made with SQL may have gone unreported) replaces
-// nothing: the accounts that differ are read again and applied like a notification.
+// The first answer fills the set, unless earlier loads failed and sessions are there by now. A
+// later one (#116: a resync once the database change listener (re)connected, when changes made
+// with SQL may have gone unreported) replaces nothing: the accounts that differ are read again and
+// applied like a notification.
 MainRouterState_handleRestrictedUsersResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -484,13 +495,14 @@ MainRouterState_handleRestrictedUsersResult :: proc(
 		MainRouterState_databaseChangesFailed(state, request, response.message)
 		return
 	}
-	state.databaseChangesRetry.failures = 0
-	if !state.restrictedUsersLoaded {
+	MainRouterState_databaseChangesWorked(state)
+	firstLoad := !state.restrictedUsersLoaded
+	state.restrictedUsersLoaded = true
+	if firstLoad && !MainRouterState_hasAuthenticatedSession(state) {
 		clear(&state.restrictedUserIDs)
 		for userID in loaded.userIds {
 			state.restrictedUserIDs[userID] = true
 		}
-		state.restrictedUsersLoaded = true
 		return
 	}
 	nowRestricted := make(map[int]bool)
@@ -953,7 +965,7 @@ MainRouterState_handleRegisterResult :: proc(
 			pm,
 			state,
 			request.peerID,
-			common.REGISTRATION_INVALID_MESSAGE,
+			databaseOutageMessage(response, common.REGISTRATION_INVALID_MESSAGE),
 		)
 		return
 	}
@@ -1031,6 +1043,14 @@ MainRouterState_handleRegisteringIdentityResult :: proc(
 	session.registerInFlight = false
 	identity, identityOK := response.result.(common.DatabaseUserIdentityResult)
 	if !response.success || !identityOK {
+		// The approval stands: signing up again, or connecting again, finishes it.
+		MainRouterState_sendRegisterResponse(
+			pm,
+			state,
+			peerID,
+			.Refused,
+			databaseOutageMessage(response, DATABASE_UNAVAILABLE_MESSAGE),
+		)
 		return
 	}
 	if identity.userId > 0 && !identity.banned {

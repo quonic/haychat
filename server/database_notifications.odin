@@ -333,10 +333,9 @@ databaseListenerRun :: proc(listener: ^DatabaseChangeListener) {
 			break
 		}
 		if !alive {
-			fmt.printfln(
-				"[Database] Change listener lost its connection (reconnecting): %s",
-				strings.trim_space(string(pg.error_message(conn))),
-			)
+			reason := databaseErrorLine(string(pg.error_message(conn)))
+			fmt.printfln("[Database] Change listener lost its connection (reconnecting): %s", reason)
+			delete(reason)
 			pg.finish(conn)
 			conn = nil
 			failing = true

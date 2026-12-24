@@ -902,7 +902,9 @@ MainRouterState_videoTick :: proc(pm: ^ProcessManager, state: ^MainRouterState, 
 			now,
 		)
 		// A failed startup load (the database restarted) is asked again once a second.
-		if !state.video.settingsLoaded && !state.video.loadPending {
+		if !state.video.settingsLoaded &&
+		   !state.video.loadPending &&
+		   !state.databaseDisconnected {
 			MainRouterState_videoLoadSettings(pm, state)
 		}
 		if len(state.video.rooms) > 0 {
@@ -1519,7 +1521,8 @@ MainRouterState_handleClientVideoReceiverReport :: proc(
 // ── Settings ─────────────────────────────────────────────────────
 
 // The startup load (V20). Until it answers every sign-in gets V12's defaults; the database
-// worker answers it before any sign-in queued after it.
+// worker answers it before any sign-in queued after it. Asked again once a lost database
+// connection is back (#276), when a change may have been saved without its answer.
 MainRouterState_videoLoadSettings :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
 	state.video.loadPending = true
 	MainRouterState_enqueueChannelDatabaseRequest(
@@ -1532,6 +1535,7 @@ MainRouterState_videoLoadSettings :: proc(pm: ^ProcessManager, state: ^MainRoute
 }
 
 MainRouterState_handleLoadVideoSettingsResult :: proc(
+	pm: ^ProcessManager,
 	state: ^MainRouterState,
 	response: common.DatabaseQueryResponse,
 ) {
@@ -1545,7 +1549,10 @@ MainRouterState_handleLoadVideoSettingsResult :: proc(
 	if !loaded.found || !common.videoSettingsAreValid(loaded.settings) {
 		return // keep the defaults
 	}
-	state.video.settings = loaded.settings
+	// Every session there is was told the settings it replaces; at start there is none.
+	if loaded.settings != state.video.settings {
+		MainRouterState_videoApplySettings(pm, state, loaded.settings)
+	}
 }
 
 // ClientAdminSetVideoSettings: the shape is checked here, the admin in the statement.

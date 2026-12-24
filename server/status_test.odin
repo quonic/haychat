@@ -12,6 +12,7 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 		connectedPeers    = 3,
 		networkRunning    = true,
 		databaseRunning   = true,
+		databaseConnected = true,
 		voiceRooms        = 2,
 		voiceParticipants = 5,
 	}
@@ -40,6 +41,7 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 			"connected_peers=3",
 			"network_running=true",
 			"database_running=true",
+			"database_connected=true",
 			"network_restart_pending=false",
 			"database_restart_pending=false",
 			"shutdown_requested=false",
@@ -77,9 +79,9 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 		fmt.tprintf("expected no web admin keys in the status, got %q", text),
 	)
 	assert(
-		len(pairs) == 13 + len(VoiceRelayDropReason) + 10 + 18 + len(VideoRelayDropReason),
+		len(pairs) == 14 + len(VoiceRelayDropReason) + 10 + 18 + len(VideoRelayDropReason),
 		fmt.tprintf(
-			"expected 13 process and voice pairs, one per voice drop reason, 10 attachment " +
+			"expected 14 process and voice pairs, one per voice drop reason, 10 attachment " +
 			"pairs, 18 video pairs and one per video drop reason, " +
 			"got %d in %q",
 			len(pairs),

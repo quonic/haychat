@@ -17,6 +17,7 @@ ServerStatusSnapshot :: struct {
 	connectedPeers:         int,
 	networkRunning:         bool,
 	databaseRunning:        bool,
+	databaseConnected:      bool, // the database worker has its connection (#276)
 	networkRestartPending:  bool,
 	databaseRestartPending: bool,
 	shutdownRequested:      bool,
@@ -46,6 +47,7 @@ MainRouterState_statusSnapshot :: proc(
 	voiceRooms, voiceParticipants := MainRouterState_voiceCounts(state)
 	snapshot := ServerStatusSnapshot {
 		uptime            = i64(time.duration_seconds(time.since(pm.startTime))),
+		databaseConnected = !state.databaseDisconnected,
 		connectedPeers    = len(state.connectedPeers),
 		voiceRooms        = voiceRooms,
 		voiceParticipants = voiceParticipants,
@@ -81,11 +83,13 @@ formatServerStatus :: proc(
 	fmt.sbprintf(
 		&builder,
 		"uptime=%d connected_peers=%d network_running=%v database_running=%v " +
+		"database_connected=%v " +
 		"network_restart_pending=%v database_restart_pending=%v shutdown_requested=%v",
 		snapshot.uptime,
 		snapshot.connectedPeers,
 		snapshot.networkRunning,
 		snapshot.databaseRunning,
+		snapshot.databaseConnected,
 		snapshot.networkRestartPending,
 		snapshot.databaseRestartPending,
 		snapshot.shutdownRequested,
