@@ -396,12 +396,12 @@ and you open it yourself.
   quota ("Attachment storage quota exceeded"), or one HayChat cannot read becomes a red chip with
   the reason, and nothing is uploaded. The server checks every limit again anyway.
 - **Retry.** A red chip has a **Retry** button when another try can help: after a lost
-  connection, a file that could not be read, or a server that was busy or out of space. It goes
-  on where the upload stopped while HayChat still has it, and otherwise uploads the file again
-  from the start, also when the file changed in the meantime ("The photo changed during the
-  upload" on a photo that did so while it was being sent). There is no **Retry** for a file
-  that is too large or over your quota, while you may not attach files in the room, or while you
-  are not connected.
+  connection ("The connection was lost; try again"), a file that could not be read, or a server
+  that was busy or out of space. It goes on where the upload stopped while HayChat still has it,
+  and otherwise uploads the file again from the start, also when the file changed in the meantime
+  ("The photo changed during the upload" on a photo that did so while it was being sent). There
+  is no **Retry** for a file that is too large or over your quota, while you may not attach files
+  in the room, or while you are not connected.
 - **When your rights change.** If you lose the permission to attach files, or the room is made
   voice only, an upload that is still running stops ("The upload was stopped") and your files
   stay in the draft; the line under them says why they keep the message back ("You cannot attach

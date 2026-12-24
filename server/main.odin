@@ -191,8 +191,8 @@ PendingDBRequest :: struct {
 	// Devices (protocol 50): which action.
 	devicesAction:               common.DatabaseDevicesAction,
 	// PublishEncryptionKey and Devices: the key change that was taken for it, which comes back if
-	// nothing is stored (MainRouterState_returnEncryptionKeyChange).
-	keyChange:                   EncryptionKeyDevice,
+	// nothing is stored (MainRouterState_settleEncryptionKeyChange).
+	keyChange:                   EncryptionKeyChange,
 }
 
 PendingDBRequest_deinit :: proc(request: PendingDBRequest) {
@@ -1045,7 +1045,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		if !ok {
 			continue
 		}
-		MainRouterState_returnEncryptionKeyChange(state, request.keyChange)
+		MainRouterState_settleEncryptionKeyChange(state, request.keyChange, stored = false)
 
 		switch request.requestType {
 		case .ResolveUserIdentity:

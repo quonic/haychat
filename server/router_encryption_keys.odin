@@ -38,9 +38,18 @@ EncryptionKeyDevice :: struct {
 	deviceKey: common.DevicePublicKeyBytes,
 }
 
-// A device's publish allowance: the SHA-256 over the last bundle it published (everything signed
-// and the signature) and the changes it has left. In memory only, one entry for each device that
-// published since the server started.
+// A change taken from a device's allowance for a bundle that waits for the database: the device,
+// and the SHA-256 over the bundle (everything signed and the signature). Zero for a bundle that
+// cost nothing.
+EncryptionKeyChange :: struct {
+	device:    EncryptionKeyDevice,
+	published: [32]u8,
+}
+
+// A device's publish allowance: the bundle of it that was stored last, as in EncryptionKeyChange,
+// and the changes it has left. In memory only, one entry for each device that stored a bundle since
+// the server started. One that has its full allowance back because nothing was stored is dropped,
+// so made-up devices leave nothing behind.
 EncryptionKeyChanges :: struct {
 	published:  [32]u8,
 	left:       int,
@@ -48,16 +57,17 @@ EncryptionKeyChanges :: struct {
 	refilledAt: time.Tick,
 }
 
-// Takes one change from device's allowance at now, unless bundle is the one it published last. ok
-// is false when none is left; then nothing changes. taken is the device if it cost one, for
-// MainRouterState_returnEncryptionKeyChange.
+// Takes one change from device's allowance at now, unless bundle is the one it stored last. ok is
+// false when none is left; then nothing changes. taken goes to
+// MainRouterState_settleEncryptionKeyChange once the database has answered: only then does the
+// bundle cost nothing to send again.
 MainRouterState_takeEncryptionKeyChange :: proc(
 	state: ^MainRouterState,
 	device: EncryptionKeyDevice,
 	bundle: common.UserKeyBundle,
 	now: time.Tick,
 ) -> (
-	taken: EncryptionKeyDevice,
+	taken: EncryptionKeyChange,
 	ok: bool,
 ) {
 	// The names and the signature count as part of the bundle, as they do for the statement that
@@ -83,11 +93,10 @@ MainRouterState_takeEncryptionKeyChange :: proc(
 	changes, known := &state.encryptionKeyChanges[device]
 	if !known {
 		state.encryptionKeyChanges[device] = EncryptionKeyChanges {
-			published  = published,
 			left       = common.ENCRYPTION_KEY_CHANGES_MAX - 1,
 			refilledAt = now,
 		}
-		return device, true
+		return {device, published}, true
 	}
 	if changes.published == published {
 		return {}, true
@@ -105,19 +114,37 @@ MainRouterState_takeEncryptionKeyChange :: proc(
 		return {}, false
 	}
 	changes.left -= 1
-	changes.published = published
-	return device, true
+	return {device, published}, true
 }
 
-// Gives device one change back; the zero device has none to get. Only a bundle that is stored costs
-// anything, so that another device of the account cannot use up its changes by sending its old
-// bundles.
+// The database has answered for the bundle that change was taken for, or never will. Only one that
+// was stored costs anything, so that another device of the account cannot use up a device's changes
+// by sending its old bundles.
+MainRouterState_settleEncryptionKeyChange :: proc(
+	state: ^MainRouterState,
+	change: EncryptionKeyChange,
+	stored: bool,
+) {
+	if !stored {
+		MainRouterState_returnEncryptionKeyChange(state, change.device)
+	} else if changes, known := &state.encryptionKeyChanges[change.device]; known {
+		changes.published = change.published
+	}
+}
+
+// Gives device one change back; the zero device has none to get.
 MainRouterState_returnEncryptionKeyChange :: proc(
 	state: ^MainRouterState,
 	device: EncryptionKeyDevice,
 ) {
-	if changes, known := &state.encryptionKeyChanges[device]; known {
-		changes.left = min(changes.left + 1, common.ENCRYPTION_KEY_CHANGES_MAX)
+	changes, known := &state.encryptionKeyChanges[device]
+	if !known {
+		return
+	}
+	changes.left += 1
+	if changes.left >= common.ENCRYPTION_KEY_CHANGES_MAX {
+		// As good as a device that has never published.
+		delete_key(&state.encryptionKeyChanges, device)
 	}
 }
 
@@ -279,9 +306,7 @@ MainRouterState_handlePublishEncryptionKeyResult :: proc(
 	response: common.DatabaseQueryResponse,
 ) {
 	published, publishedOK := response.result.(common.DatabasePublishEncryptionKeyResult)
-	if !published.stored {
-		MainRouterState_returnEncryptionKeyChange(state, request.keyChange)
-	}
+	MainRouterState_settleEncryptionKeyChange(state, request.keyChange, published.stored)
 	if MainRouterState_databaseFailed(pm, state, request.peerID, response, publishedOK) {
 		return
 	}

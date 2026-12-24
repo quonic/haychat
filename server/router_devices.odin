@@ -316,7 +316,7 @@ MainRouterState_handleClientStoreDeviceLists :: proc(
 	}
 	// Too many key changes do not keep a list out: it may remove a device. The bundle can come
 	// again alone.
-	keyChange: EncryptionKeyDevice
+	keyChange: EncryptionKeyChange
 	if req.hasBundle {
 		keyChange, req.hasBundle = MainRouterState_takeEncryptionKeyChange(
 			state,
@@ -443,7 +443,7 @@ MainRouterState_askForDevices :: proc(
 	state: ^MainRouterState,
 	peerID: u32,
 	request: common.DatabaseDevicesRequest,
-	keyChange := EncryptionKeyDevice{},
+	keyChange := EncryptionKeyChange{},
 ) {
 	MainRouterState_enqueueChannelDatabaseRequest(
 		pm,
@@ -467,9 +467,7 @@ MainRouterState_handleDevicesResult :: proc(
 ) {
 	result, resultOK := response.result.(common.DatabaseDevicesResult)
 	failed := !response.success || !resultOK
-	if !result.published.stored {
-		MainRouterState_returnEncryptionKeyChange(state, request.keyChange)
-	}
+	MainRouterState_settleEncryptionKeyChange(state, request.keyChange, result.published.stored)
 	session, asking := MainRouterState_askingSession(state, request.peerID, request.sessionID)
 	// A confirmation has no answer, not even that it failed: the next sign-in's follows.
 	if asking && session.isAuthenticated && request.devicesAction != .ConfirmSignIn {

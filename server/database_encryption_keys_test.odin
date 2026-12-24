@@ -192,12 +192,12 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	expectTime(conn, "the first version 3 bundle", "1700000050 3")
 	// A bundle without an ML-KEM key, from before protocol 39, is no use to anybody, so other keys
-	// take its place although they are not newer.
+	// take its place although they are older.
 	databaseDefaultRoomTestExec(
 		conn,
 		"a bundle of version 1",
 		"UPDATE user_encryption_keys SET bundle_version = 2, kem_algorithm = NULL, " +
-		"kem_public_key = NULL",
+		"kem_public_key = NULL, created_at_unix = 1700000200",
 	)
 	assert(
 		databaseKeysTestPublish(conn, olderKeys).stored,

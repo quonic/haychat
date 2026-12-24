@@ -190,7 +190,7 @@ testMainRouterPublishEncryptionKeyStoresAVerifiedBundleAndAnnouncesIt :: proc(t:
 }
 
 // Protocol 49: past its allowance a device's publish is refused before the database (the
-// allowance itself is in router_seal_refused_test.odin), and the bundle it published last still
+// allowance itself is in router_seal_refused_test.odin), and the bundle that was stored last still
 // goes through.
 @(test)
 testMainRouterPublishEncryptionKeyRefusesTooManyChanges :: proc(t: ^testing.T) {
@@ -219,7 +219,22 @@ testMainRouterPublishEncryptionKeyRefusesTooManyChanges :: proc(t: ^testing.T) {
 		last = routerKeysTestBundle(&h, alicePrivateKey, 1_700_000_000 + u64(index))
 		publish(&h, &clients[0], last)
 		query := routerPollDatabaseQuery(&h)
-		IPC__database_query_request_deinit(query.request)
+		defer IPC__database_query_request_deinit(query.request)
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			query.request_id,
+			common.DatabaseQueryResponse {
+				success = true,
+				result = common.DatabasePublishEncryptionKeyResult {
+					stored = true,
+					replaced = index > 0,
+					bundle = query.request.(common.DatabasePublishEncryptionKeyRequest).bundle,
+				},
+			},
+		)
+		announced := routerVoiceTestDrain(&h, clients[:])
+		RouterVoiceTestDrain_deinit(&announced)
 	}
 	publish(&h, &clients[0], routerKeysTestBundle(&h, alicePrivateKey))
 	drain := routerVoiceTestDrain(&h, clients[:])
@@ -355,7 +370,8 @@ testEncryptionKeyChangesGrowBack :: proc(t: ^testing.T) {
 		now: time.Tick,
 	) -> bool {
 		taken, ok := MainRouterState_takeEncryptionKeyChange(state, device, bundle, now)
-		assert(taken == (ok ? device : {}), "expected what was taken to be named")
+		assert(taken.device == (ok ? device : {}), "expected what was taken to be named")
+		MainRouterState_settleEncryptionKeyChange(state, taken, stored = ok)
 		return ok
 	}
 	start := time.tick_now()
@@ -363,8 +379,8 @@ testEncryptionKeyChangesGrowBack :: proc(t: ^testing.T) {
 		bundle.encryptionPublicKey[0] = u8(index)
 		assert(take(&state, alice, bundle, start), fmt.tprintf("expected change %d", index))
 	}
-	_, free := MainRouterState_takeEncryptionKeyChange(&state, alice, bundle, start)
-	assert(free, "expected the bundle of the last change to be free")
+	taken, free := MainRouterState_takeEncryptionKeyChange(&state, alice, bundle, start)
+	assert(free && taken == {}, "expected the bundle of the last change to be free")
 	// Everything that is stored of a bundle makes another one.
 	fields: [6]common.UserKeyBundle
 	for &field in fields {
@@ -393,15 +409,45 @@ testEncryptionKeyChangesGrowBack :: proc(t: ^testing.T) {
 		state.encryptionKeyChanges[alice].left == common.ENCRYPTION_KEY_CHANGES_MAX - 1,
 		"expected no more than a full allowance",
 	)
+
+	// A bundle that was not stored costs nothing, and is not free when it comes again.
+	for stored in ([?]bool{false, false, true}) {
+		refused, allowed := MainRouterState_takeEncryptionKeyChange(&state, alice, bundle, later)
+		assert(allowed && refused.device == alice, "expected the bundle to cost a change")
+		MainRouterState_settleEncryptionKeyChange(&state, refused, stored)
+		left := state.encryptionKeyChanges[alice].left
+		expected := common.ENCRYPTION_KEY_CHANGES_MAX - (stored ? 2 : 1)
+		assert(left == expected, fmt.tprintf("expected %d changes left, got %d", expected, left))
+	}
+	taken, free = MainRouterState_takeEncryptionKeyChange(&state, alice, bundle, later)
+	assert(free && taken == {}, "expected the bundle free once it is stored")
+
+	// A device with its full allowance is like one that has never published: nothing is kept.
 	for _ in 0 ..< 3 {
 		MainRouterState_returnEncryptionKeyChange(&state, alice)
 	}
-	assert(
-		state.encryptionKeyChanges[alice].left == common.ENCRYPTION_KEY_CHANGES_MAX,
-		"expected no more than a full allowance to come back",
-	)
 	MainRouterState_returnEncryptionKeyChange(&state, {})
-	assert(len(state.encryptionKeyChanges) == 3, "expected nothing for no device")
+	assert(
+		len(state.encryptionKeyChanges) == 2 && alice not_in state.encryptionKeyChanges,
+		"expected alice's device dropped, and nothing for no device",
+	)
+	for index in 0 ..< 20 {
+		madeUp := EncryptionKeyDevice{1, {1 = u8(index + 1)}}
+		change, allowed := MainRouterState_takeEncryptionKeyChange(&state, madeUp, bundle, later)
+		assert(allowed, "expected a device that has never published to have changes")
+		MainRouterState_settleEncryptionKeyChange(&state, change, stored = false)
+	}
+	assert(len(state.encryptionKeyChanges) == 2, "expected nothing kept of made-up devices")
+
+	// Two of a new device's bundles wait at once, and the first is refused.
+	first, _ := MainRouterState_takeEncryptionKeyChange(&state, alice, bundle, later)
+	second, _ := MainRouterState_takeEncryptionKeyChange(&state, alice, fields[0], later)
+	MainRouterState_settleEncryptionKeyChange(&state, first, stored = false)
+	again, _ := MainRouterState_takeEncryptionKeyChange(&state, alice, bundle, later)
+	assert(
+		second.device == alice && again.device == alice,
+		"expected the refused bundle to cost a change when it comes again",
+	)
 }
 
 @(test)

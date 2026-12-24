@@ -251,6 +251,7 @@ testEncryptionKeyChangeAllowance :: proc(t: ^testing.T) {
 			now,
 		)
 		assert(ok || taken == {}, "expected a refused change to cost nothing")
+		MainRouterState_settleEncryptionKeyChange(state, taken, stored = ok)
 		return ok
 	}
 	start := time.tick_now()
