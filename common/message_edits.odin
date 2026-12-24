@@ -357,7 +357,8 @@ MessageChangeOutcome :: enum u8 {
 
 // readerUserIds (owned) are the accounts that may read the message: who hears of the change.
 // edit (owned) is the stored edit, deletion (owned) the tombstone's, removedBlobs (owned) the
-// files a delete made Removed tombstones (D8), edits (owned) a fetch's list, oldest first.
+// files a delete made Removed tombstones (D8), heldBlobs (owned) those among them whose files stay
+// on the disk for an open report (#316), edits (owned) a fetch's list, oldest first.
 // senderId and recipientId are the message's sides (recipientId only for a DM), and encrypted
 // whether the room is. outdatedUserIDs (owned, ascending) is set when outcome is OutdatedKeys.
 // changeId is the edit's or the tombstone's change number (protocol 53) and previousChangeIds
@@ -372,6 +373,7 @@ DatabaseMessageChangeResult :: struct {
 	deletion:        MessageDeletion,
 	readerUserIds:   [dynamic]int,
 	removedBlobs:    [dynamic]AttachmentBlobID,
+	heldBlobs:       [dynamic]AttachmentBlobID,
 	edits:           [dynamic]MessageEdit,
 	outdatedUserIDs: [dynamic]int,
 	changeId:          int,
@@ -383,6 +385,7 @@ DatabaseMessageChangeResult_deinit :: proc(result: ^DatabaseMessageChangeResult)
 	MessageDeletion_deinit(&result.deletion)
 	delete(result.readerUserIds)
 	delete(result.removedBlobs)
+	delete(result.heldBlobs)
 	delete(result.outdatedUserIDs)
 	delete(result.previousChangeIds)
 	MessageEdits_deinit(&result.edits)

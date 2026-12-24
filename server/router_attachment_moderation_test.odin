@@ -93,7 +93,6 @@ modTestFind :: proc(
 	return nil
 }
 
-@(private = "file")
 modTestHarness :: proc() -> RouterTestHarness {
 	h := routerTestHarness_init()
 	h.pm.config.attachmentsEnabled = true
@@ -103,7 +102,6 @@ modTestHarness :: proc() -> RouterTestHarness {
 	return h
 }
 
-@(private = "file")
 modTestPollStorage :: proc(h: ^RouterTestHarness) -> StorageCommand {
 	msg, err := IPC_Client_poll(h.pm.config.storageFd)
 	assert(err == nil, "expected a queued storage command")
@@ -112,13 +110,11 @@ modTestPollStorage :: proc(h: ^RouterTestHarness) -> StorageCommand {
 	return command
 }
 
-@(private = "file")
 modTestExpectNoStorage :: proc(h: ^RouterTestHarness, why: string) {
 	_, err := IPC_Client_poll(h.pm.config.storageFd)
 	assert(err != nil, why)
 }
 
-@(private = "file")
 modTestBlob :: proc(fill: u8) -> common.AttachmentBlobID {
 	blobId: common.AttachmentBlobID
 	for index in 0 ..< len(blobId) {
@@ -129,7 +125,6 @@ modTestBlob :: proc(fill: u8) -> common.AttachmentBlobID {
 
 // Starts a download of blobId by peerID and answers its check, up to the first reads, whose
 // storage request IDs it returns.
-@(private = "file")
 modTestStartDownload :: proc(
 	h: ^RouterTestHarness,
 	peers: []RouterTestPeer,
@@ -179,7 +174,6 @@ modTestStartDownload :: proc(
 }
 
 // Answers the removal statement for blobId with removal (readers cloned).
-@(private = "file")
 modTestAnswerRemove :: proc(
 	h: ^RouterTestHarness,
 	requestID: u64,

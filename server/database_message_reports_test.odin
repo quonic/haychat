@@ -12,7 +12,6 @@ import "pg"
 // closes and downloads, and what the retention pass and deleted accounts take with them.
 
 // An account with real keys that the database knows, so its messages verify and open.
-@(private = "file")
 ReportTestAccount :: struct {
 	id:         int,
 	privateKey: common.IdentityPrivateKeyBytes,
@@ -20,20 +19,17 @@ ReportTestAccount :: struct {
 	keys:       ServerTestKeys,
 }
 
-@(private = "file")
 ReportTestWorld :: struct {
 	conn:      pg.Conn,
 	serverKey: common.IdentityPublicKeyBytes,
 }
 
-@(private = "file")
 reportTestWorld :: proc(t: ^testing.T, label: string) -> ReportTestWorld {
 	_, serverKey, ok := common.generateIdentityKeyPair()
 	assert(ok, "expected a server key")
 	return ReportTestWorld{conn = databaseAdminTestOpen(t, label), serverKey = serverKey}
 }
 
-@(private = "file")
 reportTestAccount :: proc(
 	world: ReportTestWorld,
 	nickname: string,
@@ -63,20 +59,17 @@ reportTestAccount :: proc(
 	return account
 }
 
-@(private = "file")
 reportTestHex :: proc(bytes: []u8) -> string {
 	hex := common.encodeBytesToHex(bytes)
 	defer delete(hex)
 	return strings.clone(hex, context.temp_allocator)
 }
 
-@(private = "file")
 reportTestExec :: proc(world: ReportTestWorld, query: string, args: ..any) {
 	text := fmt.tprintf(query, ..args)
 	databaseDefaultRoomTestExec(world.conn, text, text)
 }
 
-@(private = "file")
 reportTestInt :: proc(world: ReportTestWorld, query: string, args: ..any) -> int {
 	text := fmt.tprintf(query, ..args)
 	value := databaseAdminTestValue(world.conn, text)
@@ -85,7 +78,6 @@ reportTestInt :: proc(world: ReportTestWorld, query: string, args: ..any) -> int
 	return number
 }
 
-@(private = "file")
 reportTestRoom :: proc(
 	world: ReportTestWorld,
 	name: string,
@@ -125,7 +117,6 @@ reportTestLeave :: proc(world: ReportTestWorld, room, user: int) {
 }
 
 // A role with Manage messages in room, given to user. Returns the role.
-@(private = "file")
 reportTestModerates :: proc(world: ReportTestWorld, room, user: int) -> int {
 	role := reportTestInt(
 		world,
@@ -147,7 +138,6 @@ reportTestModerates :: proc(world: ReportTestWorld, room, user: int) -> int {
 }
 
 // One signed version of a message as its reader has it, and how to report it.
-@(private = "file")
 ReportTestMessage :: struct {
 	kind:           common.MessageEditsKind,
 	conversationID: int, // as the reporter names it
@@ -160,7 +150,6 @@ ReportTestMessage :: struct {
 	key:            common.MessageKey,
 }
 
-@(private = "file")
 reportTestPostRoom :: proc(
 	world: ReportTestWorld,
 	room: int,
@@ -342,7 +331,6 @@ reportTestSealDirect :: proc(
 }
 
 // A direct message from sender, plaintext or sealed, as recipient has it.
-@(private = "file")
 reportTestPostDirect :: proc(
 	world: ReportTestWorld,
 	sender, recipient: ReportTestAccount,
@@ -414,7 +402,6 @@ reportTestChange :: proc(
 }
 
 // The sender's edit of message to content. For a sealed one index is its chain index.
-@(private = "file")
 reportTestEdit :: proc(
 	world: ReportTestWorld,
 	message: ReportTestMessage,
@@ -491,7 +478,6 @@ reportTestEdit :: proc(
 	return edited
 }
 
-@(private = "file")
 reportTestDelete :: proc(
 	world: ReportTestWorld,
 	message: ReportTestMessage,
@@ -513,7 +499,6 @@ reportTestDelete :: proc(
 }
 
 // What filing answered, the handlers as "id,id" in the temp allocator.
-@(private = "file")
 ReportTestFiled :: struct {
 	status:   common.MessageReportStatus,
 	id:       int,
@@ -565,7 +550,6 @@ reportTestIDs :: proc(ids: []int) -> string {
 	return strings.to_string(builder)
 }
 
-@(private = "file")
 reportTestExpect :: proc(
 	world: ReportTestWorld,
 	message: ReportTestMessage,
@@ -589,7 +573,6 @@ reportTestExpect :: proc(
 }
 
 // Runs a list; the caller frees the response.
-@(private = "file")
 reportTestList :: proc(
 	world: ReportTestWorld,
 	actor: int,
@@ -1718,7 +1701,6 @@ testMessageReportFilesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 	directReport := reportTestExpect(world, direct, bob.id, .Filed, "the direct message")
 	roomReport := reportTestExpect(world, inRoom, bob.id, .Filed, "the room message")
-	_ = editReport
 	assert(
 		download(world, admin.id, directBlob) == .Applied &&
 		download(world, admin.id, roomBlob) == .Applied,
@@ -1792,14 +1774,28 @@ testMessageReportFilesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"expected its file list gone with it",
 	)
 
-	// The sender deletes the message: the file goes, the report says so.
+	// The sender deletes the message: the file stays for the two open reports about it (#316,
+	// database_held_files_test.odin). With the last of them it goes, and the report says so.
 	reportTestDelete(world, inRoom, alice)
+	got = files(world, admin.id, roomReport.id)
+	assert(
+		got == "a:b,c.txt text/plain 5 false Unknown",
+		fmt.tprintf("expected the file kept for the report, got %q", got),
+	)
+	for report in ([]int{editReport.id, roomReport.id}) {
+		assert(
+			download(world, admin.id, roomBlob) == .Applied,
+			"expected the kept file for a handler",
+		)
+		outcome, _ = reportTestClose(world, admin.id, report)
+		assert(outcome == .Applied, "expected the reports closed")
+	}
 	assert(
 		download(world, admin.id, roomBlob) == .Removed &&
 		download(world, outsider.id, roomBlob) == .NotFound,
 		"expected a handler told that the file was removed, and nobody else",
 	)
-	got = files(world, admin.id, roomReport.id)
+	got = files(world, admin.id, roomReport.id, true)
 	assert(
 		got == "a:b,c.txt text/plain 5 true MessageDeleted",
 		fmt.tprintf("expected the removed file named, got %q", got),
@@ -1810,7 +1806,7 @@ testMessageReportFilesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"DELETE FROM attachments WHERE blob_id = decode('%s', 'hex')",
 		reportTestHex(roomBlob[:]),
 	)
-	got = files(world, admin.id, roomReport.id)
+	got = files(world, admin.id, roomReport.id, true)
 	assert(
 		got == "a:b,c.txt text/plain 5 true Missing",
 		fmt.tprintf("expected a file whose row is gone missing, got %q", got),

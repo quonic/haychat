@@ -651,7 +651,8 @@ podman exec -i haychat-db psql -U haychat -d haychat \
 
 The image carries them in `/usr/share/haychat/sql/` too. `attachment-usage.sql` prints the
 stored bytes (removed files count toward nothing), the top accounts (`-v limit=N`, default 100)
-and, with `-v owner=NAME`, that account's files with their blob IDs. `remove-attachment.sql`
+and, with `-v owner=NAME`, that account's files with their blob IDs. **held** counts the files of
+deleted messages that a report is open about (below). `remove-attachment.sql`
 makes the file a removed tombstone, as an admin's removal does: its message stays and lists it
 as removed, nobody can download it, and it frees its owner's quota. It refuses an unknown,
 uploading or already removed blob. SQL cannot reach the running server, so the file itself is
@@ -669,6 +670,18 @@ made in SQL reads "removed by an operator". Rows are kept indefinitely, since re
 and are not tied to the `attachments` row, so a row stays after the server deletes a removed
 file's row. An admin's reason also still goes to the server's log
 (`[Admin] Attachment ... removed by user ...: REASON`).
+
+**Files kept for a report.** When somebody deletes their own message while a
+[report](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/rooms-and-accounts.md#reported-messages)
+about it is open, its files stay in the blob directory for those who handle the report. The log says
+so (`[Reports] Keeping 2 files of deleted message 31 for an open report, for at most 30 days`), and
+`attachments.held_until` is the latest date. The files go within the hour when the last open report
+about the message is closed in SQL, at once when it is closed in a client, and in any case 30 days
+after the delete. They count toward `HAYCHAT_ATTACHMENT_CAPACITY_BYTES` and not toward the sender's
+quota, who is not told. So on a server at its capacity, or at the free space it keeps
+(`HAYCHAT_ATTACHMENT_MIN_FREE_BYTES`), deleting a message may not make room at once. `remove-attachment.sql` deletes such a file before its time, like any other, and
+`attachment-usage.sql -v owner=NAME` shows it as `held until DATE`. A backup made meanwhile has the
+file, as it has the report.
 
 ### Damaged Encrypted Room Member Logs
 

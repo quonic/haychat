@@ -24,7 +24,8 @@ import "core:strings"
 // - Hourly (and at startup), DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL lists the newest bound
 //   tombstones and the storage worker deletes their files again: a removal made in SQL
 //   (deploy/sql/remove-attachment.sql) cannot reach the storage worker or the clients, so its
-//   file goes within the hour and clients see it on their next history fetch.
+//   file goes within the hour and clients see it on their next history fetch. The same pass
+//   ends what is held for a report (#316, database_held_files.odin) after its 30 days.
 //
 // Both requests are .Attachment database requests, which survive the admin's disconnect: a
 // removal the database applied always deletes its file and tells the readers, and only the
@@ -221,14 +222,7 @@ MainRouterState_attachmentRemoveResult :: proc(
 
 	// Downloads first, so no chunk read after the delete reaches anyone, then the file.
 	MainRouterState_attachmentCancelDownloads(pm, state, blobId, removal.kind)
-	blobs := make([dynamic]common.DatabaseAttachmentBlob, 0, 1)
-	append(&blobs, common.DatabaseAttachmentBlob{blobId = blobId, state = .Removed})
-	attachmentStorageSend(
-		pm,
-		state,
-		StorageDeleteBlobs{blobs = blobs},
-		AttachmentPendingStorage{kind = .DeleteBlobs},
-	)
+	MainRouterState_attachmentDeleteRemovedFiles(pm, state, {blobId})
 
 	MainRouterState_attachmentSendRemoved(pm, state, blobId, removal)
 	if live {
@@ -245,6 +239,27 @@ MainRouterState_attachmentRemoveResult :: proc(
 			},
 		)
 	}
+}
+
+// Has the storage worker delete the files of blobs whose rows are Removed. None is no request.
+MainRouterState_attachmentDeleteRemovedFiles :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	blobIDs: []common.AttachmentBlobID,
+) {
+	if len(blobIDs) == 0 {
+		return
+	}
+	blobs := make([dynamic]common.DatabaseAttachmentBlob, 0, len(blobIDs))
+	for blobID in blobIDs {
+		append(&blobs, common.DatabaseAttachmentBlob{blobId = blobID, state = .Removed})
+	}
+	attachmentStorageSend(
+		pm,
+		state,
+		StorageDeleteBlobs{blobs = blobs},
+		AttachmentPendingStorage{kind = .DeleteBlobs},
+	)
 }
 
 // Tells every session of each account the removal statement named as a reader that the blob
@@ -370,7 +385,8 @@ MainRouterState_attachmentsTombstonePass :: proc(pm: ^ProcessManager, state: ^Ma
 }
 
 // Deletes the tombstones' files again (idempotent), after ending any download of one: a
-// removal made in SQL leaves running downloads the router did not hear about.
+// removal made in SQL leaves running downloads the router did not hear about, and so does a hold
+// for a report that ran out (#316).
 MainRouterState_attachmentTombstoneFilesResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,

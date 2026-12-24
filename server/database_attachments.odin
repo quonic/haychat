@@ -241,8 +241,9 @@ databaseAttachmentHexText :: proc(hex: string) -> (string, bool) {
 // so is every recipient of an owner who was banned while the request waited in the queue (the
 // room permissions refuse that owner's room uploads).
 // The quota sums the owner's rows that are not Removed, the rate every row of the owner created
-// in the last hour, the capacity every row that is not Removed; the insert reserves the
-// declared size at once, so later begins see it. One row: each check (member, send, chat,
+// in the last hour, the capacity every row that is not Removed or is held for a report (#316,
+// DATABASE_ATTACHMENT_STORED_SQL); the insert reserves the declared size at once, so later begins
+// see it. One row: each check (member, send, chat,
 // encryption, recipient, visibility, size, quota, rate, capacity; protocol 27 reports Send and
 // AttachFiles apart) and the new row's ID (NULL when nothing was stored).
 DATABASE_ATTACHMENT_BEGIN_SQL ::
@@ -261,8 +262,8 @@ DATABASE_ATTACHMENT_BEGIN_SQL ::
 	"usage AS (SELECT COALESCE(sum(size) FILTER (WHERE state <> 3), 0) AS stored, " +
 	"COALESCE(sum(size) FILTER (WHERE created_at > now() - interval '1 hour'), 0) AS recent " +
 	"FROM attachments WHERE owner_user_id = $1::bigint), " +
-	"total AS (SELECT CASE WHEN $9::bigint > 0 THEN (SELECT COALESCE(sum(size), 0) " +
-	"FROM attachments WHERE state <> 3) ELSE 0 END AS stored), " +
+	"total AS (SELECT CASE WHEN $9::bigint > 0 THEN (SELECT COALESCE(sum(a.size), 0) " +
+	"FROM attachments a WHERE " + DATABASE_ATTACHMENT_STORED_SQL + ") ELSE 0 END AS stored), " +
 	"checks AS (SELECT " +
 	"(NOT $2::bigint > 0 OR (EXISTS (SELECT 1 FROM room) AND EXISTS (SELECT 1 FROM member))) " +
 	"AS member_ok, " +
@@ -335,13 +336,21 @@ DATABASE_ATTACHMENT_DELETE_NEW_SQL ::
 // - (protocol 48, #267) a Bound blob that a message report lists, for the accounts that handle
 //   the report (DATABASE_HANDLES_REPORT_SQL), as long as the report is kept.
 //
-// Admins get no other bypass, as for history. A Removed blob (state 3) and an Uploading one are never
-// downloadable. One row when allowed: the stored size, the hash as hex, and (protocol 28)
-// whether the file was removed and (protocol 42) why, for a reader of a bound tombstone, so its
-// refusal can say so (common.attachmentRemovedMessage) instead of "not found".
+// Admins get no other bypass, as for history. An Uploading blob is never downloadable, and a
+// Removed one (state 3) only while it is held for a report (#316, database_held_files.odin) and
+// only for an account that handles a report which lists it: whoever sent it handles none, and
+// everyone else who may read the message is refused as for every other tombstone. One row when
+// allowed: the stored size, the hash as hex, and (protocol 28) whether the file was removed for
+// $2 and (protocol 42) why, for a reader of a bound tombstone, so its refusal can say so
+// (common.attachmentRemovedMessage) instead of "not found".
 DATABASE_ATTACHMENT_DOWNLOAD_CHECK_SQL ::
-	"SELECT a.size::text, encode(a.sha256, 'hex'), (a.state = 3)::text, " +
+	"SELECT a.size::text, encode(a.sha256, 'hex'), " +
+	"(a.state = 3 AND NOT (" + DATABASE_ATTACHMENT_HELD_SQL + " AND report.handled))::text, " +
 	"a.removal_kind::text FROM attachments a " +
+	"CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM message_report_files rf " +
+	"JOIN message_reports mr ON mr.id = rf.report_id " +
+	"CROSS JOIN (SELECT $2::bigint AS user_id) h WHERE rf.blob_id = a.blob_id AND " +
+	DATABASE_HANDLES_REPORT_SQL + ") AS handled) report " +
 	"LEFT JOIN chat_messages cm ON cm.id = a.chat_message_id " +
 	"LEFT JOIN direct_messages dm ON dm.id = a.direct_message_id " +
 	"WHERE a.blob_id = decode($1::text, 'hex') AND (" +
@@ -352,9 +361,7 @@ DATABASE_ATTACHMENT_DOWNLOAD_CHECK_SQL ::
 	DATABASE_HISTORY_SINCE_MIDDLE_SQL + "$2::bigint" + DATABASE_HISTORY_SINCE_CLOSE_SQL +
 	", '-infinity'::timestamptz)) OR " +
 	"(dm.id IS NOT NULL AND $2::bigint IN (dm.sender_user_id, dm.recipient_user_id)) OR " +
-	"EXISTS (SELECT 1 FROM message_report_files rf JOIN message_reports mr " +
-	"ON mr.id = rf.report_id CROSS JOIN (SELECT $2::bigint AS user_id) h " +
-	"WHERE rf.blob_id = a.blob_id AND " + DATABASE_HANDLES_REPORT_SQL + "))))"
+	"report.handled)))"
 
 // The rows the sweeper may delete (D17), for an alias a of attachments and $1 the pending window
 // in hours: never one younger than an hour, never one bound to a message; an upload with no
@@ -378,9 +385,11 @@ DATABASE_ATTACHMENT_SWEEP_SQL ::
 	"unnest(string_to_array($3::text, ',')) x) ORDER BY a.id LIMIT $2::integer) " +
 	"RETURNING encode(blob_id, 'hex'), state::text"
 
-// The rows among the blob IDs $1 (comma-separated hex), with their states.
+// The rows among the blob IDs $1 (comma-separated hex), with their states and whether their file
+// is held for a report (#316), which the startup scan must keep.
 DATABASE_ATTACHMENT_KNOWN_SQL ::
-	"SELECT encode(blob_id, 'hex'), state::text FROM attachments WHERE blob_id IN " +
+	"SELECT encode(a.blob_id, 'hex'), a.state::text, " + DATABASE_ATTACHMENT_HELD_SQL + "::text " +
+	"FROM attachments a WHERE a.blob_id IN " +
 	"(SELECT decode(x, 'hex') FROM unnest(string_to_array($1::text, ',')) x)"
 
 // Whether the attachments table has any row at all (#131): asked only when Known found none of
@@ -408,7 +417,7 @@ ATTACHMENT_SWEEP_BATCH :: 500
 // media_type, width, height, position and the message link stay, because a plaintext message's
 // signature covers them and its history must still list the file (as removed). The admin check
 // (DATABASE_ACTOR_IS_ADMIN_SQL) is in the statement; admins may remove their own files too.
-// The tombstone stops counting toward the quota and the capacity at once (they sum state <> 3).
+// The tombstone stops counting toward the quota and the capacity at once.
 // Protocol 29 (#138): the same statement adds the removal log row (attachment_removals) with
 // the reason $3 ('' for none), so a removal is never applied without its row or logged without
 // being applied.
@@ -421,6 +430,11 @@ ATTACHMENT_SWEEP_BATCH :: 500
 // From join cut DATABASE_HISTORY_SINCE_*, shared with history and the download check), both
 // sides of a direct message, or the owner of a blob no message holds; then the removal kind
 // stored.
+//
+// A blob held for a report (#316, database_held_files.odin) is removed for everyone but those who
+// handle the report, so its removal ends the hold and changes nothing else on the row: the kind
+// stays MessageDeleted, there are no readers to tell, and the log row says it was held. For its
+// owner it is not_found, as it would be without the report.
 DATABASE_ATTACHMENT_REMOVE_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok, " +
 	"$1::bigint AS remover, " + DATABASE_ATTACHMENT_REMOVAL_ADMIN_SQL + "::smallint AS kind), " +
@@ -446,22 +460,26 @@ DATABASE_ATTACHMENT_MARK_MISSING_SQL ::
 @(private = "file")
 DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL ::
 	"target AS (SELECT a.id, a.blob_id, a.owner_user_id, a.room_id, a.peer_user_id, " +
-	"a.chat_message_id, a.direct_message_id, a.encrypted, a.name FROM attachments a " +
-	"WHERE a.blob_id = decode($2::text, 'hex') AND a.state IN (1, 2)), " +
+	"a.chat_message_id, a.direct_message_id, a.encrypted, a.name, (a.state = 3) AS held " +
+	"FROM attachments a WHERE a.blob_id = decode($2::text, 'hex') AND (a.state IN (1, 2) OR (" +
+	DATABASE_ATTACHMENT_HELD_SQL +
+	" AND a.owner_user_id IS DISTINCT FROM (SELECT remover FROM actor)))), " +
 	"decision AS (SELECT CASE WHEN NOT (SELECT ok FROM actor) THEN 'not_admin' " +
 	"WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'not_found' ELSE 'applied' END AS outcome), " +
-	"removed AS (UPDATE attachments a SET state = 3, " +
-	"removed_by_user_id = (SELECT remover FROM actor), removed_at = now(), " +
-	"removal_kind = (SELECT kind FROM actor) " +
+	"removed AS (UPDATE attachments a SET state = 3, removed_by_user_id = " +
+	"CASE WHEN t.held THEN a.removed_by_user_id ELSE (SELECT remover FROM actor) END, " +
+	"removed_at = CASE WHEN t.held THEN a.removed_at ELSE now() END, " +
+	"removal_kind = CASE WHEN t.held THEN a.removal_kind ELSE (SELECT kind FROM actor) END, " +
+	"held_until = CASE WHEN t.held THEN now() END " +
 	"FROM target t, decision d WHERE a.id = t.id AND d.outcome = 'applied' " +
 	"RETURNING a.id, a.removal_kind), " +
 	"logged AS (INSERT INTO attachment_removals (blob_id, owner_user_id, removed_by_user_id, " +
 	"removed_at, reason, room_id, direct, encrypted, chat_message_id, direct_message_id, " +
-	"name) SELECT t.blob_id, t.owner_user_id, (SELECT remover FROM actor), now(), " +
+	"name, held) SELECT t.blob_id, t.owner_user_id, (SELECT remover FROM actor), now(), " +
 	"NULLIF($3::text, ''), " +
 	"t.room_id, (t.room_id IS NULL AND (t.peer_user_id IS NOT NULL " +
 	"OR t.direct_message_id IS NOT NULL)), t.encrypted, t.chat_message_id, " +
-	"t.direct_message_id, CASE WHEN t.encrypted THEN NULL ELSE t.name END " +
+	"t.direct_message_id, CASE WHEN t.encrypted THEN NULL ELSE t.name END, t.held " +
 	"FROM target t JOIN removed r ON r.id = t.id RETURNING id), " +
 	"cm AS (SELECT c.id, c.room_id, c.sender_user_id, c.created_at FROM chat_messages c " +
 	"JOIN target t ON c.id = t.chat_message_id WHERE (SELECT ok FROM actor)), " +
@@ -481,20 +499,25 @@ DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL ::
 	"COALESCE(cm.sender_user_id, dm.sender_user_id, t.owner_user_id, 0)::text, " +
 	"COALESCE(dm.recipient_user_id, CASE WHEN cm.id IS NULL THEN t.peer_user_id END, 0)::text, " +
 	"COALESCE(cm.id, 0)::text, COALESCE(dm.id, 0)::text, " +
-	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM readers), ''), " +
+	"CASE WHEN t.held THEN '' ELSE " +
+	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM readers), '') END, " +
 	"COALESCE((SELECT removal_kind FROM removed), 0)::text " +
 	"FROM decision d LEFT JOIN target t ON true LEFT JOIN cm ON true LEFT JOIN dm ON true"
 
 // Storage use for an admin ($1; DATABASE_ACTOR_IS_ADMIN_SQL in the statement): whether the
 // requester is an admin, every stored byte that is not a tombstone, and the top $2 accounts by
 // those bytes as "userId:bytes:count", comma separated, largest first. An Uploading blob counts
-// with its declared size, which its begin reserved.
+// with its declared size, which its begin reserved. The first figure is what the capacity counts,
+// so it has the files held for a report (#316), but not the requester's own: an admin must not
+// find out here that a report about them is open. The accounts' figures are their quotas'.
 DATABASE_ATTACHMENT_USAGE_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok), " +
-	"live AS (SELECT owner_user_id, size FROM attachments WHERE state <> 3 " +
+	"live AS (SELECT a.owner_user_id, a.size, a.state FROM attachments a WHERE " +
+	DATABASE_ATTACHMENT_STORED_SQL + " AND NOT (a.state = 3 AND a.owner_user_id = $1::bigint) " +
 	"AND (SELECT ok FROM actor)), " +
 	"accounts AS (SELECT owner_user_id, sum(size) AS bytes, count(*) AS n FROM live " +
-	"GROUP BY owner_user_id ORDER BY bytes DESC, owner_user_id LIMIT $2::integer) " +
+	"WHERE state <> 3 GROUP BY owner_user_id " +
+	"ORDER BY bytes DESC, owner_user_id LIMIT $2::integer) " +
 	"SELECT (SELECT ok FROM actor)::text, (SELECT COALESCE(sum(size), 0) FROM live)::text, " +
 	"COALESCE((SELECT string_agg(owner_user_id::text || ':' || bytes::text || ':' || n::text, " +
 	"',' ORDER BY bytes DESC, owner_user_id) FROM accounts), '')"
@@ -504,7 +527,8 @@ DATABASE_ATTACHMENT_USAGE_SQL ::
 // cursor history uses. Always one row at least: the first column says whether the requester is
 // an admin, and the rest are NULL when there is no entry (or no admin). Columns: is admin, id,
 // blob (hex), owner, remover (0 for SQL), removed_at, reason, room, direct, encrypted, the chat
-// and direct message IDs (0 for none) and the name.
+// and direct message IDs (0 for none) and the name. An admin does not see the removal of a file
+// of their own that was held for a report about them (#316).
 DATABASE_ATTACHMENT_REMOVALS_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok) " +
 	"SELECT a.ok::text, r.id::text, encode(r.blob_id, 'hex'), r.owner_user_id::text, " +
@@ -512,7 +536,8 @@ DATABASE_ATTACHMENT_REMOVALS_SQL ::
 	"COALESCE(r.room_id, 0)::text, r.direct::text, r.encrypted::text, " +
 	"COALESCE(r.chat_message_id, 0)::text, COALESCE(r.direct_message_id, 0)::text, " +
 	"COALESCE(r.name, '') FROM actor a LEFT JOIN LATERAL (SELECT * FROM attachment_removals x " +
-	"WHERE a.ok AND ($2::bigint = 0 OR x.id < $2::bigint) ORDER BY x.id DESC " +
+	"WHERE a.ok AND ($2::bigint = 0 OR x.id < $2::bigint) " +
+	"AND NOT (x.held AND x.owner_user_id = $1::bigint) ORDER BY x.id DESC " +
 	"LIMIT $3::integer) r ON true ORDER BY r.id DESC NULLS LAST"
 
 // The newest $1 bound tombstones (state Removed with a message link). The hourly pass hands
@@ -521,11 +546,24 @@ DATABASE_ATTACHMENT_REMOVALS_SQL ::
 // within the hour. An unbound tombstone's file goes with its row (the sweeper), and the startup
 // scan deletes every file whose row is Removed. The third column (protocol 42) is the removal
 // kind, for the refusal of a download the pass cuts off.
+//
+// Files held for a report (#316, database_held_files.odin) stay, however new their tombstone is.
+// The pass ends the hold of those that no open report is about any more (a room that was
+// deleted, a report closed in SQL), and lists every hold that ended, also those at their 30
+// days and also past $1, since a file that was held is not among the newest tombstones. It lists
+// them for a day: the storage worker may not have got this answer.
 DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL ::
-	"SELECT encode(blob_id, 'hex'), state::text, removal_kind::text FROM attachments " +
-	"WHERE state = 3 " +
+	"WITH ended AS (UPDATE attachments a SET held_until = CASE " +
+	"WHEN a.held_until < now() - interval '1 day' THEN NULL " +
+	"ELSE LEAST(a.held_until, now()) END WHERE a.held_until IS NOT NULL " +
+	"AND (a.held_until <= now() OR NOT " + DATABASE_ATTACHMENT_REPORT_OPEN_SQL + "true" +
+	DATABASE_ATTACHMENT_REPORT_CLOSE_SQL + ") RETURNING a.blob_id, a.state, a.removal_kind), " +
+	"newest AS (SELECT blob_id, state, removal_kind FROM attachments " +
+	"WHERE state = 3 AND held_until IS NULL " +
 	"AND (chat_message_id IS NOT NULL OR direct_message_id IS NOT NULL) " +
-	"ORDER BY removed_at DESC NULLS LAST, id DESC LIMIT $1::integer"
+	"ORDER BY removed_at DESC NULLS LAST, id DESC LIMIT $1::integer) " +
+	"SELECT encode(blob_id, 'hex'), state::text, removal_kind::text FROM (" +
+	"SELECT * FROM ended UNION ALL SELECT * FROM newest) files"
 
 // Most tombstones one hourly pass re-deletes files for.
 ATTACHMENT_TOMBSTONE_FILES_BATCH :: 1000
@@ -784,8 +822,11 @@ databaseExecuteAttachmentRequest :: proc(
 				blobId = id,
 				state  = common.AttachmentState(stateValue),
 			}
-			if request.action == .TombstoneFiles {
+			#partial switch request.action {
+			case .TombstoneFiles:
 				blob.removalKind = databaseAttachmentGetRemovalKind(result, row, 2)
+			case .Known:
+				blob.held = databaseGetBool(result, row, 2)
 			}
 			append(&attachment.blobs, blob)
 		}

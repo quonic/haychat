@@ -2246,6 +2246,32 @@ DATABASE_MESSAGE_SYNC_CHECKS ::
 	"AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('server_settings') " +
 	"AND conname = 'server_settings_history_id'))"
 
+// Migration 32 (files kept for a report, #316; server/database_held_files.odin): until when the
+// file of a deleted message stays for the reports about it, NULL for every other file and for all
+// from before, which were deleted with their message. held on the removal log marks the removal of
+// such a file, which its owner must not learn of. Never edit it; append a migration instead.
+DATABASE_MIGRATION_32_HELD_FILES_SQL ::
+	"ALTER TABLE attachments ADD COLUMN held_until TIMESTAMPTZ NULL, " +
+	"ADD CONSTRAINT attachments_held_removed CHECK (held_until IS NULL OR state = 3); " +
+	"CREATE INDEX attachments_by_held_until ON attachments (held_until) " +
+	"WHERE held_until IS NOT NULL; " +
+	"ALTER TABLE attachment_removals ADD COLUMN held BOOLEAN NOT NULL DEFAULT false;"
+
+// What migration 32 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_HELD_FILES_CHECKS ::
+	"('attachments held_until', EXISTS (SELECT 1 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'attachments' " +
+	"AND column_name = 'held_until' AND data_type = 'timestamp with time zone' " +
+	"AND is_nullable = 'YES')), " +
+	"('attachments held check', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('attachments') AND contype = 'c' " +
+	"AND conname = 'attachments_held_removed')), " +
+	"('attachments held index', to_regclass('attachments_by_held_until') IS NOT NULL), " +
+	"('attachment_removals held', EXISTS (SELECT 1 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'attachment_removals' " +
+	"AND column_name = 'held' AND data_type = 'boolean' AND is_nullable = 'NO' " +
+	"AND column_default = 'false'))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -2429,6 +2455,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		sql = DATABASE_MIGRATION_31_MESSAGE_SYNC_SQL,
 		checks = DATABASE_MESSAGE_SYNC_CHECKS,
 	},
+	{
+		version = 32,
+		name = "held files",
+		sql = DATABASE_MIGRATION_32_HELD_FILES_SQL,
+		checks = DATABASE_HELD_FILES_CHECKS,
+	},
 }
 
 DATABASE_SCHEMA_VALIDATION_PREFIX :: "WITH checks(name, valid) AS (VALUES "
@@ -2589,6 +2621,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_PICTURE_SIZE_CHECKS +
 	", " +
 	DATABASE_MESSAGE_SYNC_CHECKS +
+	", " +
+	DATABASE_HELD_FILES_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's
