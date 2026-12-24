@@ -199,6 +199,11 @@ odin check dev/tools/wasapi-probe -target:windows_amd64 -vet -strict-style
 echo "==> odin test dev/tools/wasapi-probe"
 odin test dev/tools/wasapi-probe "${test_flags[@]}" -vet -strict-style
 
+# The trial of a lock-down for the picture decoder on Windows (#142, I0): Windows only as well.
+echo "==> odin check dev/tools/picture-lockdown-trial (windows_amd64)"
+odin check dev/tools/picture-lockdown-trial/launcher -target:windows_amd64 -vet -strict-style
+odin check dev/tools/picture-lockdown-trial/decoder -target:windows_amd64 -vet -strict-style
+
 # Router and database tests share process-wide state, so the server suite runs serially.
 echo "==> odin test server"
 odin test server "${test_flags[@]}" -define:ODIN_TEST_THREADS=1
