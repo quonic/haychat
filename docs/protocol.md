@@ -632,6 +632,9 @@ only.
   of the accounts that handle the report when it is filed and when it is closed. It moves their
   open count by one. Nobody else is told: the reported account hears of no message, no count and
   no change to its message, and the reporter hears nothing after the answer.
+- After the server lost its database connection and has it back (#276), it sends every session a
+  `ServerMessageReports` with `countOnly` that nobody asked for: 0 for an account that handles
+  nothing, the reported one included.
 - A handler may download the files of a reported original while the report and the files exist,
   through the ordinary `ClientAttachmentDownloadBegin`; the download check has this as one more
   case. A sealed file opens with the key inside the message.

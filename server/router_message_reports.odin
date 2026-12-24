@@ -346,12 +346,16 @@ MainRouterState_handleMessageReportResult :: proc(
 				},
 			)
 		case .AlreadyClosed, .NotFound:
+			message := common.MESSAGE_REPORT_NOT_FOUND_MESSAGE
+			if result.outcome == .AlreadyClosed {
+				message = common.MESSAGE_REPORT_CLOSED_MESSAGE
+			}
 			if live {
 				MainRouterState_sendProtocolError(
 					pm,
 					state,
 					request.peerID,
-					result.outcome == .AlreadyClosed ? common.MESSAGE_REPORT_CLOSED_MESSAGE : common.MESSAGE_REPORT_NOT_FOUND_MESSAGE,
+					message,
 				)
 			}
 		}
@@ -380,13 +384,42 @@ MainRouterState_announceMessageReport :: proc(
 	}
 }
 
-// Runs on every main loop pass: starts the retention pass at startup and then hourly.
+// Once a lost database connection is back (#276): the one request whose answer was lost may have
+// filed or closed a report that nobody was told of, and a count asked for in the outage was
+// refused, so every session gets its count again (0 for everybody who handles none). The
+// retention pass may have been refused too, and runs again.
+MainRouterState_messageReportsDatabaseBack :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	now: time.Tick,
+) {
+	for peerID, session in state.peerSessions {
+		if !session.isAuthenticated {
+			continue
+		}
+		MainRouterState_enqueueMessageReport(
+			pm,
+			state,
+			peerID,
+			session,
+			common.DatabaseListMessageReportsRequest {
+				actorUserId = session.authenticatedUserID,
+				countOnly = true,
+			},
+			MessageReportPending{action = .List, countOnly = true},
+		)
+	}
+	state.nextMessageReportSweep = now
+}
+
+// Runs on every main loop pass: starts the retention pass at startup and then hourly, but not
+// while there is no database to do it in.
 MainRouterState_messageReportsTick :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
 	now: time.Tick,
 ) {
-	if time.tick_diff(state.nextMessageReportSweep, now) < 0 {
+	if state.databaseDisconnected || time.tick_diff(state.nextMessageReportSweep, now) < 0 {
 		return
 	}
 	state.nextMessageReportSweep = time.tick_add(now, MESSAGE_REPORTS_SWEEP_INTERVAL)

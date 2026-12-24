@@ -69,6 +69,13 @@ testConnectFailuresAreClassifiedForRetry :: proc(t: ^testing.T) {
 		{CLIENT_INVALID_IDENTITY_MESSAGE, .InvalidIdentity, false},
 		{"timed out connecting to the server", .Unreachable, true},
 		{common.HANDSHAKE_ADDRESS_RATE_MESSAGE, .Other, true},
+		{common.ACCOUNT_CHECK_FAILED_MESSAGE, .AccountCheckFailed, false},
+		// The server's DATABASE_UNAVAILABLE_MESSAGE (server/database_connection.odin).
+		{
+			"The server cannot reach its database right now; try again in a moment",
+			.Other,
+			true,
+		},
 		{"could not reach the server", .Unreachable, true},
 		{"failed to resolve the server address", .Unreachable, true},
 		{"the server closed the connection during sign-in", .Other, true},
@@ -523,6 +530,39 @@ testConnectAttemptTimesOutAndSchedulesARetry :: proc(t: ^testing.T) {
 	)
 	_, early := ClientServerTransport_serviceConnection(transport, late)
 	testing.expect(t, !early, "expected no new attempt before the retry time")
+}
+
+// #276: a server without its database proves its key and then refuses the sign-in for now. The
+// key it pinned on first use still waits to be reported when the next attempt gets in: without
+// it State has no key store for the server, and could neither verify nor sign a message.
+@(test)
+testKeyPinnedByARefusedSignInIsReportedByTheNext :: proc(t: ^testing.T) {
+	state := testStateWithServers({Server{id = 853, name = "Outage", host = "127.0.0.1", port = 1}})
+	defer State_deinit(&state)
+	transport := &state.serverTransports[0]
+	_, serverKey, keyOK := common.generateIdentityKeyPair()
+	assert(keyOK, "expected a server identity key")
+	now := time.tick_now()
+	assert(ClientServerTransport_pinServerIdentity(transport, serverKey), "expected the key pinned")
+	refused, _ := ClientServerTransport_connectFailed(
+		transport,
+		now,
+		"The server cannot reach its database right now; try again in a moment",
+	)
+	defer ClientTransportRuntimeEvent_deinit(&refused)
+	testing.expect(t, refused.retryable, "expected the sign-in tried again without the user")
+
+	next, hasNext := ClientServerTransport_serviceConnection(transport, refused.retryAt)
+	defer ClientTransportRuntimeEvent_deinit(&next)
+	testing.expect(
+		t,
+		hasNext && next.kind == .Connecting && transport.connection.newlyPinned,
+		"expected the next attempt to remember that the pin is not reported yet",
+	)
+	keyHex := common.identityPublicKeyToHex(serverKey)
+	defer delete(keyHex)
+	ClientServerTransport_setPins(transport, keyHex, "")
+	testing.expect(t, !transport.connection.newlyPinned, "expected a pin from State not reported")
 }
 
 // #258: a server that refuses the hello for its network address (too many handshakes from one

@@ -186,7 +186,8 @@ State_submitMessageReportDialog :: proc(state: ^State) {
 }
 
 // The answer to a report of this session, for the open dialog. One that was closed meanwhile
-// needs none.
+// needs none; one that a refusal of something else ended (State_messageReportsProtocolError)
+// still takes it.
 State_messageReportResult :: proc(
 	state: ^State,
 	serverID: int,
@@ -195,7 +196,7 @@ State_messageReportResult :: proc(
 	dialog := &state.messageReportDialog
 	source := dialog.source
 	if !dialog.open ||
-	   !dialog.sent ||
+	   dialog.filed ||
 	   source.serverID != serverID ||
 	   messageEditsKindOf(source.kind) != result.kind ||
 	   source.conversationID != result.conversationId ||
@@ -527,7 +528,9 @@ State_pressDeleteReportedMessage :: proc(state: ^State, serverID, reportID: int)
 }
 
 // A ServerProtocolError on serverID: a refused close stays in its form, a refused delete under
-// its report.
+// its report. Any other one does not say what it refused, and may be the database being away
+// (#276), so everything the reports wait for ends with it and can be tried again; an answer
+// that comes after all is still taken.
 State_messageReportsProtocolError :: proc(state: ^State, serverID: int, message: string) {
 	reports := State_messageReports(state, serverID)
 	if reports == nil {
@@ -547,6 +550,22 @@ State_messageReportsProtocolError :: proc(state: ^State, serverID: int, message:
 		if page.deletedMessage > 0 && messageRefusalNames(message, page.deletedMessage) {
 			page.deletedMessage = 0
 			MessageReportsPage_setError(page, page.errorReport, message)
+			return
+		}
+		dialog := &state.messageReportDialog
+		if dialog.open && dialog.sent && dialog.source.serverID == serverID {
+			MessageReportDialog_setError(dialog, message)
+		}
+		if page.closeSent {
+			page.closeSent = false
+			delete(page.closeError)
+			page.closeError = strings.clone(message)
+		}
+		for &list in reports.lists {
+			if list.unanswered > 0 {
+				list.unanswered = 0
+				MessageReportList_setError(&list, message)
+			}
 		}
 	}
 }
@@ -588,6 +607,7 @@ MessageReportsView :: struct {
 	showClosed: bool,
 	loaded:     bool,
 	pending:    bool,
+	error:      string, // Why the last request for this list was refused
 	hasMore:    bool,
 	rows:       []MessageReportRowView,
 }
@@ -670,6 +690,7 @@ buildMessageReportsView :: proc(
 	view.showClosed = page.showClosed
 	view.loaded = list.loaded
 	view.pending = list.unanswered > 0
+	view.error = list.error
 	view.hasMore = list.hasMore
 	isAdmin := State_isServerAdmin(state, serverID)
 	rows := make([]MessageReportRowView, len(list.rows), allocator)

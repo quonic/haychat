@@ -291,6 +291,9 @@ viewMessageReports :: proc(
 	}
 	serverSettingsWrapped(ctx, column, MESSAGE_REPORTS_PAGE_NOTE, ctx.theme.fgMuted)
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
+	if len(view.error) > 0 {
+		serverSettingsWrapped(ctx, column, view.error, ctx.theme.danger)
+	}
 	switch {
 	case !view.loaded:
 		text := view.pending ? "Asking the server…" : "Click Refresh to see the reports."

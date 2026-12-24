@@ -165,7 +165,8 @@ podman logs -f haychat-server       # "=== Server Running ===" means it is ready
 Start PostgreSQL first: the server exits when it cannot reach the database at startup. Every
 failed start prints a line starting with `[Startup]` and exits with status 1, so
 `--restart on-failure` brings it back; a clean shutdown exits 0. The quadlet units start the
-server only after PostgreSQL reports healthy and restart it on any exit. `podman stop haychat-server` sends SIGINT
+server only after PostgreSQL reports healthy and restart it on any exit. Once it runs, the server
+outlives a PostgreSQL restart ([Database Outages](#database-outages-and-the-single-server-rule)). `podman stop haychat-server` sends SIGINT
 and waits for the graceful shutdown. Leave out `--env-file` when you have no overrides.
 
 ## Environment Variables
@@ -376,6 +377,61 @@ podman logs haychat-server 2>&1 | grep -F '[Status]' | tail -n 1     # plain pod
 ```
 
 The quadlet unit has no `HealthCmd`; systemd restarts the server whenever it exits.
+`database_connected=false` means the server is up but has lost its database connection.
+
+## Database Outages and the Single Server Rule
+
+**One server per database.** The server holds a PostgreSQL advisory lock for as long as it runs
+(#74). A second server started on the same database waits 10 seconds, so a restart that overlaps
+the old server's shutdown works, and then exits with status 1 and:
+
+```text
+[Startup] another HayChat server is running on the database haychat@127.0.0.1:5432/haychat
+(PostgreSQL session 109 from 127.0.0.1 since 2026-12-24 08:37:27+00); a database serves one
+server at a time, so stop the other one first
+```
+
+Under systemd it then starts again and again until you stop the other server (or this one).
+Find that one by its address, or in PostgreSQL:
+
+```sh
+podman exec haychat-db psql -U haychat -d haychat -c "SELECT pid, client_addr, backend_start \
+	FROM pg_stat_activity WHERE application_name = 'haychat-server'"
+```
+
+A server that crashed or was killed leaves no lock behind. If its whole host vanished, PostgreSQL
+gives the lock back after about 30 seconds. `psql`, `pg_dump` and the helpers in `deploy/sql`
+take no lock and work beside the running server. Two servers on two databases of one PostgreSQL
+are fine. Do not put a transaction-mode pooler (PgBouncer) between the server and PostgreSQL: it
+breaks the lock and the change notifications.
+
+**When PostgreSQL goes away** (a crash, a minor version upgrade, a network that drops), the server
+stays up (#276). Clients stay connected, and voice goes on; whatever needs the database is
+refused with "The server cannot reach its database right now; try again in a moment", and nobody
+new gets in until it is back (clients try again by themselves). The server connects again on its
+own and logs one line for each end of the outage:
+
+```sh
+sudo journalctl -u haychat-server.service | grep -E 'Lost the database|to the database again'
+```
+
+You need to do nothing afterwards. A role, a ban or a restriction you changed with SQL in between
+reaches connected clients too. At most one request can have been under way when the connection
+went; its sender is told to check whether it worked, because the server never runs it twice.
+
+A database host that goes silent without closing the connection is noticed after about 30 seconds;
+until then requests wait without an answer. A PostgreSQL that is frozen on a host that still
+answers is not given up at all: restart it.
+
+The server gives up, with `[Main] Shutting down: ...` and exit status 1, only when it must not go
+on: another server took the lock over and kept it for 60 seconds, or the database at the address
+is another one or has another schema version. systemd then starts it again, and the start says
+what is wrong or migrates. The details are in [docs/server-configuration.md](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/server-configuration.md#when-the-database-goes-away).
+
+With the quadlet units, `systemctl restart haychat-db.service` restarts the server as well,
+because its unit has `Requires=haychat-db.service`: stopping or restarting the database unit
+yourself does the same to the server. A PostgreSQL that crashes and is restarted by its own unit
+does not; the server waits for it as above.
 
 ## Backups
 
@@ -449,6 +505,9 @@ off while it is set. The hourly sweeper is not guarded: it deletes files only wi
    haychat-attachments FILE.tar`.
 5. Start the server again (`systemctl start haychat-server.service` or `podman start
    haychat-server`).
+
+Stop the server in step 3 and leave it stopped until step 5. The server lock does not keep
+`psql` or `pg_restore` out, and a running server would write to the half-restored tables.
 
 Emptying the schema first matters: the server's own `schema_migrations` table must come from
 the dump, not from the server that ran before it. A dump from an older server version is
@@ -626,8 +685,9 @@ The server migrates its database at startup. It records every applied migration 
 one line per migration, for example `[Database] Applied database migration 2 (read markers)`.
 A database from v0.1.0-rc1, which has no `schema_migrations` yet, is adopted as version 1
 (`[Database] Adopted the existing database schema as migration 1 (baseline)`) with every
-account, room, and message kept. A start that changes nothing logs nothing extra. Two servers
-started against one database take turns: the migration holds a PostgreSQL advisory lock.
+account, room, and message kept. A start that changes nothing logs nothing extra. The new server
+takes the server lock first ([above](#database-outages-and-the-single-server-rule)), so it never
+migrates a database that the old one still serves: it waits up to 10 seconds for it to stop.
 
 The server never drops tables on its own. It refuses to start, prints a `[Startup]` line, and
 exits with status 1, leaving the database exactly as it was, when:

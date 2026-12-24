@@ -889,6 +889,14 @@ testMessageReportDialogReportsAndAnswers :: proc(t: ^testing.T) {
 	view = buildMessageReportDialogView(&state)
 	messageReportTestExpect(view.status, MESSAGE_REPORT_CONNECTION_LOST_TEXT, "a lost connection")
 	State_submitMessageReportDialog(&state)
+
+	// A refusal that names nothing ends the wait, and the answer still counts if it comes.
+	State_transportProtocolError(&state, server, "The database is away")
+	view = buildMessageReportDialogView(&state)
+	assert(
+		!view.busy && view.canReport && view.status == "The database is away",
+		fmt.tprintf("expected the refusal and another try, got %v", view),
+	)
 	view = result(&state, .Filed, noHandler = true)
 	assert(
 		view.filed &&
@@ -1034,6 +1042,24 @@ testMessageReportsPageControls :: proc(t: ^testing.T) {
 			row.closeError == common.MESSAGE_REPORT_CLOSED_MESSAGE,
 			fmt.tprintf("expected the refusal in the form, got %v", row),
 		)
+
+		// The database is away (#276): the refusal names nothing, so the close and the list
+		// that wait for an answer can both be tried again.
+		State_submitMessageReportClose(&state, server)
+		_ = State_requestMessageReports(&state, server, false)
+		assert(buildMessageReportsView(&state, server).pending, "expected the list asked for")
+		State_transportProtocolError(&state, server, "The database is away")
+		refused := buildMessageReportsView(&state, server)
+		assert(
+			!refused.pending &&
+			refused.error == "The database is away" &&
+			!refused.rows[0].closeBusy &&
+			refused.rows[0].closeError == "The database is away",
+			fmt.tprintf("expected both waits ended with the reason, got %v", refused),
+		)
+		_ = State_requestMessageReports(&state, server, false)
+		again := buildMessageReportsView(&state, server)
+		assert(again.pending && again.error == "", "expected the reason gone with a new request")
 		State_cancelMessageReportClose(&state, server)
 
 		// Delete message… arms, Delete for everyone sends and asks for this report again.

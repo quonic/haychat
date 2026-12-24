@@ -610,6 +610,7 @@ MessageReportList :: struct {
 	loaded:     bool,
 	hasMore:    bool,
 	unanswered: int,
+	error:      string, // Why the last request was refused. Owned.
 }
 
 @(private = "file")
@@ -618,7 +619,13 @@ MessageReportList_clear :: proc(list: ^MessageReportList) {
 		MessageReportRow_deinit(&row)
 	}
 	delete(list.rows)
+	delete(list.error)
 	list^ = {}
+}
+
+MessageReportList_setError :: proc(list: ^MessageReportList, message: string) {
+	delete(list.error)
+	list.error = strings.clone(message)
 }
 
 // The reports of one server (ServerConnection.messageReports): the open list first, then the
@@ -787,7 +794,9 @@ State_requestMessageReports :: proc(
 		},
 	)
 	if len(errorMessage) == 0 {
-		State_messageReports(state, serverID).lists[messageReportListIndex(closed)].unanswered += 1
+		list := &State_messageReports(state, serverID).lists[messageReportListIndex(closed)]
+		list.unanswered += 1
+		MessageReportList_setError(list, "")
 	}
 	return errorMessage
 }
@@ -853,6 +862,7 @@ State_messageReportsReceived :: proc(
 	}
 	list := &reports.lists[messageReportListIndex(page.closed)]
 	list.unanswered = max(list.unanswered - 1, 0)
+	MessageReportList_setError(list, "")
 
 	high := page.beforeId == 0 ? max(int) : page.beforeId
 	low := 0
