@@ -64,6 +64,16 @@ conversations closes them again. They apply to that server only and are kept in 
   The same goes for "Too many connections from your network; try again later": many people
   behind one address (a school, a VPN) connected at the same moment, and the client gets in as
   soon as the server lets that address through again.
+- **"This client and the server speak different protocol versions".** Update the client, or wait
+  until the server is updated: the client tries again every half minute and connects as soon as
+  the versions match (see [protocol.md](protocol.md)).
+- **"The sign-in was refused before the connection was encrypted".** Nobody can tell who sent
+  such a refusal, the server or someone on the network, so the client does not repeat what it said
+  and just tries again. If it keeps happening, ask the server's operator to look for
+  `Refused a sign-in` in the server's log: the line gives the reason. Without such a line the
+  refusal did not come from the server, or it was the limit on connections from one network,
+  which the server logs only at the debug level. A ban or a name in use is always reported
+  encrypted, with its own text.
 
 **Failures that stop retrying.** Some causes cannot fix themselves, so the client stops and says
 what to do:
@@ -73,7 +83,6 @@ what to do:
   settings** in the banner goes to the one the server uses).
 - The server's identity key does not match the pinned one (expected after a server reset or
   reinstall): **Trust the new key** replaces the pin, saves the config, and reconnects.
-- The client and server speak different protocol versions (see [protocol.md](protocol.md)).
 - The display name is too short or too long, or the identity key in the config is corrupt.
 - An admin kicked or banned the account: the banner says **Kicked** or **Banned** with the
   admin's reason, and **Retry now** connects again (after a kick, or once the ban is lifted).

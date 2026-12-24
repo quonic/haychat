@@ -34,12 +34,23 @@ routerLimitsTestConnect :: proc(h: ^RouterTestHarness, peerID: u32, octets: [4]u
 	MainRouterState_setPeerSession(&h.state, peerID, session)
 }
 
-// Reads the plaintext ServerAuthFailure that refused peerID and its disconnect.
+// Reads the ServerAuthFailure that refused peerID and its disconnect: sealed for a session that
+// has keys (transport, the client's end), readable before that.
 @(private = "file")
-routerLimitsTestExpectAuthFailure :: proc(h: ^RouterTestHarness, peerID: u32, message: string) {
-	send := routerPollNetworkSend(h)
-	defer delete(send.data)
-	packet := routerDecodePacketBytes(send.data)
+routerLimitsTestExpectAuthFailure :: proc(
+	h: ^RouterTestHarness,
+	peerID: u32,
+	message: string,
+	transport: ^common.TransportState = nil,
+) {
+	packet: common.Packet
+	if transport != nil {
+		packet = routerTestOpenInnerPacket(h, transport)
+	} else {
+		send := routerPollNetworkSend(h)
+		defer delete(send.data)
+		packet = routerDecodePacketBytes(send.data)
+	}
 	defer delete(packet.payload)
 	failure: common.ServerAuthFailurePayload
 	assert(cbor.unmarshal(packet.payload, &failure) == nil, "expected an auth failure payload")
@@ -123,7 +134,12 @@ testRegistrationAddressShareOfRegisteringSessions :: proc(t: ^testing.T) {
 	defer common.TransportState_deinit(&second.transport)
 	routerLimitsTestConnect(&h, 3, LIMITS_TEST_ADDRESS_A)
 	third := routerRegistrationTestBegin(&h, 3, expectRequired = false)
-	routerLimitsTestExpectAuthFailure(&h, third.peerID, common.REGISTRATION_ADDRESS_BUSY_MESSAGE)
+	routerLimitsTestExpectAuthFailure(
+		&h,
+		third.peerID,
+		common.REGISTRATION_ADDRESS_BUSY_MESSAGE,
+		&third.transport,
+	)
 	session, _ := MainRouterState_getPeerSession(&h.state, 3)
 	assert(!session.isRegistering, "expected the third session from one address not registering")
 
@@ -174,7 +190,12 @@ testRegistrationAddressAttemptBucket :: proc(t: ^testing.T) {
 	// A new session from the same address cannot start signing up.
 	routerLimitsTestConnect(&h, 2, LIMITS_TEST_ADDRESS_A)
 	refused := routerRegistrationTestBegin(&h, 2, expectRequired = false)
-	routerLimitsTestExpectAuthFailure(&h, refused.peerID, common.REGISTRATION_ADDRESS_RATE_MESSAGE)
+	routerLimitsTestExpectAuthFailure(
+		&h,
+		refused.peerID,
+		common.REGISTRATION_ADDRESS_RATE_MESSAGE,
+		&refused.transport,
+	)
 
 	// Another address starts and registers as usual.
 	routerLimitsTestConnect(&h, 3, LIMITS_TEST_ADDRESS_B)
