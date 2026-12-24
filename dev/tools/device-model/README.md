@@ -29,6 +29,7 @@ after which the server helps a member who is no manager, Full history rooms, sev
 room, and what people do. `rooms.py` lets everybody learn a list at the moment they hear of it. The
 time between the two is `lists.py`'s subject.
 
-**For MD1.** The rules are to be played against the real procedures too: the same random events in
-an Odin test, with `common/`'s lists, merge, wrapper and member log in place of the classes here.
-Keep the controls. A rule that no test misses when it is gone is not tested.
+**Against the real code.** `common/device_model_test.odin` plays the same random events with
+`common/`'s lists, merge, wrapper and member log in place of the classes here, and it is part of
+`check.sh`. Change both together, and keep the controls. A rule that no test misses when it is gone
+is not tested.

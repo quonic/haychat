@@ -1,7 +1,8 @@
 # HayChat: several devices per account (2026-12-24)
 
-> **Status (2026-12-24).** Design for #86, no code yet, revised after three reviews. **No question
-> is open:** the maintainer has answered the last seven, and section 15.3 records the answers. Two
+> **Status (2026-12-24).** Design for #86, revised after three reviews. MD1 is built: the formats
+> and rules are in `common/`, and nothing uses them yet. **No question is open:** the maintainer has
+> answered the last seven, and section 15.3 records the answers. Two
 > things were decided earlier: several devices come before the weekly key change (section 13.1), and
 > adding a computer with a typed code and a separate transfer of old messages are left for later
 > (section 17). Protocol and migration numbers are left open: each package takes the next free
@@ -1856,7 +1857,9 @@ The review asked eleven questions that somebody who starts MD1 would have to ask
 
 They are in `dev/tools/device-model`, with a README. They need Python 3 only and take a few seconds.
 They are not part of `check.sh`, since they test the design and no code. MD1 repeats their random
-events in Odin against `common/`, controls included, and *that* test runs in `check.sh`. The
+events in Odin against `common/`, controls included, and *that* test runs in `check.sh`
+(`common/device_model_test.odin`; what a client does with the results is written in the test until
+MD3 and MD4 have the real thing). The
 prototype for pairing is not in the repository, because pairing is not in this plan.
 
 ### 18.2 The member log, format 2
@@ -1902,10 +1905,19 @@ Room log entry, format 2, at most 7,537 bytes
   names each of the others in a `SetDevices` right after the entry. The same rule holds for every
   manager in `Create`. It is zero in all other actions, and for an account without a list, whose
   only device is then its account key.
+- **The creator** is the exception: among several newest lists they name one in which the signing
+  device is active, of these the one with the smallest hash. Another one may not have that device,
+  and nothing before `Create` could say that it is theirs. The creator's entry among the managers
+  names the same list.
+- **A reader who lacks a list that an entry names** as `targetList` or for a manager cannot check
+  the entry. It fetches the list and tries again. The names of the *actor's* lists decide nothing
+  about an entry: otherwise members with the same log could disagree. They only tell a reader that
+  there is a list to fetch (section 5.5).
 - **Which devices count at a version:** those of the merged lists that entries up to this version
   have named for the account.
 - **A signature is valid** if the device key is active in that sense *before* the entry. In
-  `Create`, before which there is nothing, the actor's lists named in the entry itself count. If a
+  `Create`, before which there is nothing, the list that the entry names for its creator counts.
+  With h = 0 it is valid only from the account key itself. If a
   client signs with a list that the log does not know yet, the server first writes `SetDevices` and
   then refuses the entry for its outdated version, and the client signs again.
 - **Format 1 entries** count as signed by the account key as the device. After the first format 2
@@ -1935,7 +1947,13 @@ most 9 hashes, 288 bytes.
   section 10.5) and the hashes of the last 256 others. A hash it has forgotten costs one more fetch.
   A merged state has at most 64 entries. A list with more new devices than that (only the owner of
   the account key could make one) still removes what it removes, and its last new devices are
-  ignored, as on the server (section 5.3).
+  ignored, as on the server (section 5.3). In the same way at most 256 newest lists are kept in
+  full. What a further one says still counts, but only its hash is kept.
+- **A sixth active device** can still sign: its signature is `Valid`. Only encrypting for it and
+  signing in stop at five.
+- **Locking an account that has five active devices:** the account key is removed first, and then
+  the new device is added, because no sixth can be. With one active device it is the other way
+  round, because the last one cannot be removed. Both end up in the same new list.
 - **A bundle is usable** if the lists it names together contain every removal of the merged state,
   except that of the account key's own entry (section 10.5). A named list that the client does not
   have in full contains nothing. MD1 has the function, MD5 uses it.
@@ -1974,9 +1992,10 @@ Section 17.1, not part of MD1.
 
 ### 18.9 The digest
 
-Version 2 is in section 5.6: `n` has 2 bytes (up to 64 merged entries, with room for a forged excess
-that both sides count in the same way), `m` has 1 byte (at most 5). The entries are the merged ones,
-48 bytes each as in the list. A device without a bundle does not appear in the second part.
+Version 2 is in section 5.6: `n` has 2 bytes (at most 64 merged entries), `m` has 1 byte (at most
+5). The entries are the merged ones, 48 bytes each as in the list. A device without a bundle does
+not appear in the second part. "Today's digest" of a bundle is made with the device's key in the
+place of the identity key.
 
 ### 18.10 Vectors
 
