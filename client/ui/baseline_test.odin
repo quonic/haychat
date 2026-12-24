@@ -18,6 +18,9 @@ ASCENTS :: [?]int{600, 1000}
 TWEMOJI :: #load("../assets/fonts/Twemoji-Mozilla.ttf")
 
 @(private = "file")
+INTER :: #load("../assets/fonts/InterVariable.ttf")
+
+@(private = "file")
 WHITE :: Color{255, 255, 255, 255}
 
 @(private = "file")
@@ -193,6 +196,48 @@ testWhatReachesOutHasRoom :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, slice.equal(pictures[0], pictures[1]), "%d: an emoji moved", ascent)
 	}
+}
+
+// A row for a label is often no higher than a line, and letters that reach out of that are not cut
+// off. One that hangs far below it is, before it covers the rows around it.
+@(test)
+testLabelsHaveRoomForTheirLetters :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test, enable = false, letters = INTER)
+	defer FontsTest_destroy(&test)
+	ctx := &test.ctx
+
+	rowsOf :: proc(test: ^FontsTest, str: string, r: Rect) -> (rows: [100]int) {
+		ctx := &test.ctx
+		beginFrame(ctx)
+		fillRect(ctx, {0, 0, 2000, 200}, {0, 0, 0, 255})
+		label(ctx, r, str, WHITE)
+		endFrame(ctx)
+		for pixel, at in FontsTest_pixels(test, 0, 0, 200, len(rows)) {
+			rows[at / 200] += int(pixel.r > 0)
+		}
+		return
+	}
+	line := lineHeight(ctx)
+	row := Rect{0, 40, 200, line}
+	higher := Rect{0, 20, 200, line + 40}
+	TALL :: "\u1ec2 \u1eac" // Vietnamese letters with two marks
+	testing.expect(t, textSize(textGet(ctx, 0, .Regular, TALL)).y > line, "expected more room")
+	testing.expect_value(t, rowsOf(&test, TALL, row), rowsOf(&test, TALL, higher))
+
+	FontsTest_destroy(&test)
+	letters := testfont.build({'e'}, 500, allocator = context.temp_allocator, foot = 1500)
+	FontsTest_init(&test, enable = false, letters = letters)
+	line = lineHeight(ctx)
+	row.h = line
+	ink := 0
+	for count, y in rowsOf(&test, "e", row) {
+		isNear := f32(y) >= row.y - line / 8 - 1 && f32(y) <= row.y + row.h + line / 8
+		testing.expectf(t, isNear || count == 0, "ink at %d, the row begins at %v", y, row.y)
+		ink += count
+	}
+	testing.expect(t, ink > 0, "expected a letter")
 }
 
 // SDL3_ttf lays the lines it keeps out again when one of their fonts gets a fallback, as the font

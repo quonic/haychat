@@ -475,6 +475,50 @@ testHighMarksPushTheLinesDown :: proc(t: ^testing.T) {
 	testing.expect_value(t, test.ctx.edit.caret, len(deep))
 }
 
+// Up and Down always get on: also where one character is on both lines, here a line break with a
+// joiner behind it, and people that are one character, but have no picture in common and are wider
+// together than the field.
+@(test)
+testUpAndDownPassLongCharacters :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test, enable = false, emoji = TWEMOJI, letters = INTER)
+	defer FontsTest_destroy(&test)
+	edit := &test.ctx.edit
+
+	MEN :: "👨‍👨‍👨‍👨"
+	for str in ([?]string{"א\r\n\u200dב", "a\r\n\u200db", "a" + MEN + "b", "א" + MEN + "\nב"}) {
+		buf := make([dynamic]u8, context.temp_allocator)
+		append(&buf, str)
+		for width in ([?]f32{30, 50, 200}) {
+			inputFrame(&test, &buf, SDL.K_HOME, SDL.KMOD_CTRL, width)
+			for start := 0; start <= len(str); start = nextGraphemeBoundary(str, start) {
+				for key in ([?]SDL.Keycode{SDL.K_DOWN, SDL.K_UP}) {
+					edit^ = TextEditState_at(start)
+					inputFrame(&test, &buf, key, width = width)
+					isOn := key == SDL.K_DOWN ? edit.caret > start : edit.caret < start
+					isOn ||= start == (key == SDL.K_DOWN ? len(str) : 0)
+					isWhole := prevGraphemeBoundary(str, edit.caret + 1) == edit.caret
+					isWhole ||= edit.caret == len(str)
+					testing.expectf(
+						t,
+						isOn && isWhole,
+						"%q in %v: %v from %d to %d",
+						str,
+						width,
+						key == SDL.K_DOWN ? "down" : "up",
+						start,
+						edit.caret,
+					)
+				}
+				if start == len(str) {
+					break
+				}
+			}
+		}
+	}
+}
+
 @(private = "file")
 INPUT :: ID(7)
 @(private = "file")
@@ -487,16 +531,22 @@ inputFrame :: proc(
 	buf: ^[dynamic]u8,
 	key: SDL.Keycode = 0,
 	mod: SDL.Keymod = {},
+	width: f32 = 0, // Of the text, else INPUT_RECT's
 ) {
 	ctx := &test.ctx
+	rect := INPUT_RECT
+	if width > 0 {
+		rect.w = width + 2 * textInputPadding(ctx).x
+	}
 	beginFrame(ctx)
 	if ctx.focus != INPUT {
 		focusTextInput(ctx, INPUT)
 	}
+	clear(&ctx.input.events) // As the client does before it takes the next ones.
 	if key != 0 {
 		append(&ctx.input.events, KeyPress{key = key, mod = mod})
 	}
-	_ = textInput(ctx, INPUT, INPUT_RECT, buf)
+	_ = textInput(ctx, INPUT, rect, buf)
 	endFrame(ctx)
 }
 

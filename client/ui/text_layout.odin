@@ -349,7 +349,9 @@ newText :: proc(
 	   len(letters) > 0 &&
 	   letters[len(letters) - 1] >= 0x80 {
 		last := letters[prevGraphemeBoundary(letters, len(letters)):]
-		if _, size := utf8.decode_rune_in_string(last); size < len(last) {
+		_, size := utf8.decode_rune_in_string(last)
+		// HarfBuzz takes the last vowel of Thai and Lao apart, into a mark and a letter.
+		if size < len(last) || last == "\u0e33" || last == "\u0eb3" {
 			str = strings.concatenate({str, LAST_CHARACTER}, context.temp_allocator)
 		}
 	}

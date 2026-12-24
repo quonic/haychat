@@ -11,8 +11,8 @@ import "core:slice"
 UNITS_PER_EM :: 1000
 
 // characters in rising order; those in narrow are only a sixth as wide as the others. In
-// UNITS_PER_EM: advance, by which one test's fonts are told apart, ascent, from the top of a line to
-// its baseline, and foot, how far below that the boxes end.
+// UNITS_PER_EM: advance, by which one test's fonts are told apart, ascent, from the top of a line
+// to its baseline, and foot, how far below that the boxes end.
 build :: proc(
 	characters: []rune,
 	advance: int,
