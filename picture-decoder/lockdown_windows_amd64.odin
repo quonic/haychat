@@ -10,6 +10,9 @@ package picture_decoder
 // with a better one, and that has to go before the first byte of a picture is read, together with
 // what the libraries opened with it. The process's integrity goes down to the lowest there is then,
 // at which it could not have started.
+//
+// No thread may start after that. Windows' libraries then use a handle that is closed here, and
+// Windows ends the process for it (C0000008).
 
 import "core:sys/windows"
 

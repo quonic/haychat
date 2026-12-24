@@ -5,8 +5,8 @@
 > what they changed or decided is worked in below (for I5 in section 7, Details for package I5).
 > The maintainer's decisions are in section 13. Still open from I1: a run inside Flatpak and on an
 > older kernel (section 14). Package I0, the trial on Windows, is done: the decoder can be locked
-> down there (section 3, What the trial found). I2 waits for a tester's run of the trial on
-> Windows 10 and 11.
+> down there (section 3, What the trial found), and the same holds on Windows 10 and 11 with their
+> updates (section 3, Windows 10 and 11).
 > Protocol and migration numbers are placeholders: each package takes the next free number when
 > it merges.
 
@@ -374,7 +374,7 @@ cards, and nothing else waits. It answers:
 | Which memory limit? | `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, with the numbers of section 4. The trial repeats the shared memory attempt with a section backed by the page file, because the same gap as on Linux may exist. |
 | From which folders? | HayChat is a zip that people extract anywhere. It must work from Downloads, from a second drive, and from a path with spaces and letters like ä or 日. A synced folder (OneDrive) and a network share are tried; if they fail, file cards and a sentence in Settings are enough. A lock-down that needs the folder's permissions changed counts as worse. |
 | What does a start cost? | The first start, the hundredth, and 20 at once, with Defender on. I expect 10 to 50 ms. Other virus scanners are not tried, and the document says so. |
-| Which Windows? | HayChat supports Windows 10 and 11. The virtual machine is Server 2025, which is close to Windows 11. A tester runs the finished check on Windows 10 before I2 merges. |
+| Which Windows? | HayChat supports Windows 10 and 11. The virtual machine is Server 2025, which is close to Windows 11. The finished check runs on Windows 10 before I2 merges. |
 
 If a start takes more than about 20 ms, the client keeps one or two processes started, locked down
 and waiting. They have not seen a byte, so each still handles only one picture, and P3 holds. Only
@@ -544,8 +544,9 @@ January 2027 and
 until January 2029. By Microsoft's documentation neither has the counter. The user guide says so
 (Pictures).
 
-**Such a Windows probably does not say so.** It fills in the numbers it knows, answers that this
-worked, and the one that counts here stays 0. Then the client would watch a number that never moves.
+**Such a Windows does not say so.** It fills in the numbers it knows, answers that this worked, and
+the one that counts here stays 0 (seen on Windows 10 22H2 without updates, build 19045.2006). Then
+the client would watch a number that never moves.
 So it does not believe the answer: once, before the decoder's check, it reserves 16 MB of shared
 memory itself and asks for its own numbers. Only when they rise by about that much are there
 pictures.
@@ -562,10 +563,10 @@ pictures.
 2. **The check is true once.** A thread can take another token later. The only one there is to take
    is the one for nobody, and Windows refuses it to a process with a restricted token outside a
    container. **This refusal is the gate for the whole lock-down**: it is what makes `token+start`
-   better than the others, and it was seen on Server 2025 only. So the decoder's check of itself
-   must try it, and a Windows that grants it gets file cards. The refusal follows the token the
-   thread has at that moment. So the check must try it **after** the start token was given up,
-   never before.
+   better than the others, and it was seen on five builds of Windows only (below). So the decoder's
+   check of itself must try it, and a Windows that grants it gets file cards. The refusal follows
+   the token the thread has at that moment. So the check must try it **after** the start token was
+   given up, never before.
 3. **The container goes into the start token** with `NtCreateLowBoxToken`, which [Microsoft
    documents](https://learn.microsoft.com/windows/win32/secauthz/ntcreatelowboxtoken). The usual
    way, a process attribute, would put the process itself into it. In the trial it also failed for
@@ -602,26 +603,64 @@ pictures.
 
 Nice to have, if they cost nothing: shadow stacks and Control Flow Guard.
 
-**What a tester still has to run**, on Windows 10 (22H2) and on an ordinary Windows 11, before I2
-merges: one zip, one double click, about a minute, one text file back. No administrator rights,
-nothing to install. The zip has its instructions (`START-HERE.txt`), and the trial's README says
-what the result must show.
+### Windows 10 and 11
 
-- The whole trial, from Downloads. **It has I2's own decoder in it**, started by the client's own
-  code: its check, all four formats, a GIF that plays and 200 starts. The result ends with a short
-  list, "In short", and every line of it must say "yes".
-- The row "reserve shared memory at once" must show about 1024 under "shared". A number near 0
-  there means that this Windows does not count it, and then I2 must say `NotLockedDown`.
-- It names every kind of handle it met, so that the list of kinds that may stay is tried on
-  Windows 10 and 11 too.
-- With a OneDrive folder as an argument, if there is one.
-- With a virus scanner other than Defender, if there is one. Some load a library of their own into
-  every program, which the rules refuse here.
-- On Windows 11, whether Smart App Control is on. It may refuse every unsigned program, HayChat
-  itself included. Then there is no result file, and the message itself is the result.
+**The lock-down holds on both, once Windows has the updates of September 2023.** The trial's zip,
+exactly as a tester would get it, ran in two more of our own virtual machines
+([`docs/windows-vm.md`](../windows-vm.md)): put into Downloads, extracted with Explorer, by an
+ordinary user, with a double click. Each system ran it as installed from Microsoft's ISO and again
+with everything that Windows Update had on 2026-12-24.
 
-**Not tried:** Windows 10, Windows 11, OneDrive, other virus scanners, a slow or quiet computer, and
-connecting to anything outside the virtual machine.
+| | Server 2025 (I0) | Windows 10 22H2, as on the ISO | Windows 10 22H2, all updates | Windows 11 24H2, as on the ISO | Windows 11 24H2, all updates |
+| --- | --- | --- | --- | --- | --- |
+| Build | 26100.32230 | 19045.2006 | 19045.6456 | 26100.1742 | 26100.9711 |
+| Counts shared memory | Yes | **No** | Yes | Yes | Yes |
+| The trial's short list, 12 lines | 12 "yes" | 4 "NO", all from the line above | 12 "yes" | 12 "yes" | 12 "yes" |
+| What HayChat says | Ready | `SystemTooOld` | Ready | Ready | Ready |
+| Attempts that work under `token+start` | 2 of 31 | 2 of 31 | 2 of 31 | 2 of 31 | 2 of 31 |
+| Start to pixels: middle, 95 % | 2.8–3.8 ms, 3.4–6.1 ms | 11.1 ms, 27.3 ms | 6.5 ms, 14.3 ms | 3.8 ms, 5.9 ms | 3.5 ms, 4.0 ms |
+| Tests with real processes (`dev/windows-picture-check.sh`) | Pass | Not run | Pass | Not run | Pass |
+| The real window | Pictures | File cards, and Settings says why | Pictures | Not run | Pictures |
+
+The two attempts that work are the two about shared memory everywhere, and the whole table of
+attempts above is the same on every one of them. The times are from a busy computer.
+
+- **Windows 10 without the updates** answers the question about shared memory with 0. The client
+  finds that out with its own 16 MB, says `SystemTooOld`, shows file cards, and Settings → General
+  says to install Windows' updates. An answer that never comes, or stands still, is not taken for
+  an old Windows: that stays `NotLockedDown`. The lowest build that was tried and has pictures is
+  19045.6456. The counter came with the updates of 12 September 2023
+  ([19045.3448](https://support.microsoft.com/help/5030211)), by Microsoft's documentation, which
+  names the month.
+- **Kinds of handles:** none that Server 2025 does not have. Windows 10 has one kind less.
+- **Libraries in the decoder:** the program itself, `ntdll`, `kernel32` and `KernelBase`, and once
+  for each new program file `apphelp.dll`, a part of Windows that looks for programs with known
+  problems. It is loaded only at the very first start of a decoder in a place that Windows does not
+  know, about 2 ms **before** the decoder has locked itself down, and that start passes its check
+  and shows its picture. Later starts do not load it, nor do they after a changed file or a restart
+  of Windows. After the lock-down no library can be loaded.
+- **Nothing in the decoder may start a thread after the lock-down.** Windows' libraries then use a
+  handle that the lock-down has closed, and Windows ends the process for it (`C0000008`; seen with
+  a build that did so on purpose). HayChat's decoder has one thread, and Windows' libraries start
+  none by themselves: decoders that played or waited for five minutes went on working (Server
+  2025). Package I6 must keep to this.
+- **SmartScreen** asks before the first start, as for every program that is not signed. Without a
+  connection it says that it cannot be reached and offers **Run**.
+- **Smart App Control** (Windows 11 only) is in its evaluation on a fresh installation, and then
+  everything runs. Switched on, it refuses HayChat as a whole, not only its pictures: "Smart App
+  Control blocked an app that may be unsafe", without a way to run it anyway. That was tried
+  without a connection. With one, Windows asks Microsoft about each file; a program that is neither
+  signed nor known there is refused as well, by
+  [Microsoft's description](https://learn.microsoft.com/windows/apps/develop/smart-app-control/overview).
+  Files that Windows had started while it evaluated went on working; new copies of the same files
+  did not. Only a signed HayChat would change this.
+
+**What virtual machines do not show**, and a tester with an ordinary computer still can: virus
+scanners other than Defender, of which some load a library of their own into every program, which
+the rules refuse here; Defender with its cloud; a OneDrive folder; real hardware with its drivers;
+Windows that somebody has used for years; a slow or quiet computer. The trial's zip stays ready for
+that ([`START-HERE.txt`](../../dev/tools/picture-lockdown-trial/START-HERE.txt)). If something there
+is different, the client's own check says so, and there are file cards.
 
 ### Windows: what I2 does
 
@@ -1376,9 +1415,9 @@ Each package can be reviewed and merged alone.
 
 | Package | Content | Size | Risk |
 | --- | --- | --- | --- |
-| **I0** Windows trial | **Done:** a token without rights, started inside a container, see section 3. A run on Windows 10 and 11 by a tester is still open, and I2 does not merge before it. No product code. | Small | None by itself |
+| **I0** Windows trial | **Done:** a token without rights, started inside a container, see section 3. It gives the same result on Windows 10 and 11 with their updates. No product code. | Small | None by itself |
 | **I1** Decoder | `client/picture` and `picture-decoder/`: signatures, header reader, limits, orientation, GIF, libwebp, shrinking; the Linux lock-down and the client's side of the pipe; the check before the first picture; `--picture-check`; test files, fuzzing; the program in the Linux builds. Nothing is visible yet. | Large | High: the untrusted bytes |
-| **I2** Windows | **Written:** the lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1` (without WebP). | Medium | Medium: works in the trial, on one Windows |
+| **I2** Windows | **Written:** the lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1` (without WebP). | Medium | Medium: works on Windows 10, 11 and Server 2025, all of them virtual machines |
 | **I3** Size in the message | Protocol (52), migration (30), v3 signatures, sealed keys, vectors, the router's check, tombstones and reports. The header reader comes from I1. | Medium | Low |
 | **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the first half of the live proof. | Medium | Medium: changes the transfer worker |
 | **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, a file card after the second crash, docs (D19; which Windows shows no pictures), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
@@ -1452,11 +1491,12 @@ read its times as upper values. The percentages are processor time, which suffer
 **Measured for I1:** the memory of each kind of picture at its limit, with files close to 32 MB (at
 least 52 MB were left), and its tests on Debian 12 and 13 and Ubuntu 22.04 and 26.04.
 
-**Measured for I0:** what section 3 lists, on Windows Server 2025 in a virtual machine.
+**Measured for I0:** what section 3 lists, on Windows Server 2025 in a virtual machine, and again on
+Windows 10 and 11 in two more (section 3, Windows 10 and 11).
 
 **Measured for I2:** what section 3 lists under What I2 does, on the same virtual machine.
 
-**Not measured:** Windows 10 and 11; I1's program inside Flatpak (only the first prototype ran
+**Not measured:** Windows on real hardware; I1's program inside Flatpak (only the first prototype ran
 there); Arch, and older kernels, because a container uses the computer's own, 7.3; a slow PC (the
 limits assume four times slower); a real screen, whose refresh rate only lowers the number of
 redraws; playing animated WebP in the client. The GIFs were made by a script, with noise that is
