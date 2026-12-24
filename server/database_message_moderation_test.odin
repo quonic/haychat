@@ -261,6 +261,10 @@ testMessageModerationAgainstPostgreSQL :: proc(t: ^testing.T) {
 	inAttic := moderationTestPost(conn, attic, alice)
 	chiefInHall := moderationTestPost(conn, hall, chief)
 	modInHall := moderationTestPost(conn, hall, serverMod)
+	serverPeer := moderationTestUser(conn, "mod-server-peer", {greeters, serverMods}, {hall})
+	peerInHall := moderationTestPost(conn, hall, serverPeer)
+	hallModInHall := moderationTestPost(conn, hall, hallMod)
+	greeterInHall := moderationTestPost(conn, hall, greeter)
 	sealed := moderationTestPost(conn, vault, alice, sealed = true)
 	tombstone := moderationTestPost(conn, hall, alice)
 
@@ -334,9 +338,16 @@ testMessageModerationAgainstPostgreSQL :: proc(t: ^testing.T) {
 		{"one of two roles", twoRoles, hall, inHall, false, .Applied},
 		{"other room permissions", greeter, hall, inHall, false, .NotModerator},
 
-		// A role gives no power over an admin.
-		{"the server permission on an admin's", serverMod, hall, chiefInHall, false, .AdminMessage},
-		{"the room permission on an admin's", hallMod, hall, chiefInHall, false, .AdminMessage},
+		// Only messages of people who rank below the moderator (protocol 47): the roles were made
+		// in the order server-mods, hall-mods, attic-mods, greeters, highest first.
+		{"the server permission on an admin's", serverMod, hall, chiefInHall, false, .Outranked},
+		{"the room permission on an admin's", hallMod, hall, chiefInHall, false, .Outranked},
+		{"the same rank by one of two roles", serverMod, hall, peerInHall, false, .Outranked},
+		{"a higher rank", hallMod, hall, modInHall, false, .Outranked},
+		{"a lower rank, server permission", serverMod, hall, hallModInHall, false, .Applied},
+		{"a lower rank, room permission", hallMod, hall, greeterInHall, false, .Applied},
+		{"the rank without the permission", atticMod, hall, greeterInHall, false, .NotModerator},
+		{"the room permission, own message", hallMod, hall, hallModInHall, false, .Applied},
 
 		// Before the join a message reads as one that does not exist, whoever sent it and
 		// whether it was deleted.
@@ -389,7 +400,15 @@ testMessageModerationAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	assert(
 		fragment ==
-		fmt.tprintf("%d,%d,%d,%d,%d", chief, outsideAdmin, serverMod, hallMod, twoRoles),
+		fmt.tprintf(
+			"%d,%d,%d,%d,%d,%d",
+			chief,
+			outsideAdmin,
+			serverMod,
+			hallMod,
+			twoRoles,
+			serverPeer,
+		),
 		fmt.tprintf("expected the hall's moderators, got %s", fragment),
 	)
 

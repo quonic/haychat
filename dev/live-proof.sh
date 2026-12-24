@@ -226,6 +226,17 @@ SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAChangedSchemaAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAnotherDatabaseAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageModerationAgainstPostgreSQL
 SQL_TESTS+=,server.testManageMessagesGrantsAgainstPostgreSQL
+SQL_TESTS+=,server.testRoleHierarchyMigrationUpgradesVersion24AgainstPostgreSQL
+SQL_TESTS+=,server.testRoleHierarchyOnAccountsAgainstPostgreSQL
+SQL_TESTS+=,server.testRoleHierarchyOnRolesAgainstPostgreSQL
+SQL_TESTS+=,server.testRoleHierarchyNeverEscalatesAgainstPostgreSQL
+SQL_TESTS+=,server.testModerationLogAgainstPostgreSQL
+SQL_TESTS+=,server.testOperatorHelpersWriteTheModerationLogAgainstPostgreSQL
+SQL_TESTS+=,server.testBansListAgainstPostgreSQL
+SQL_TESTS+=,server.testBannedActorsAgainstPostgreSQL
+SQL_TESTS+=,server.testBannedTargetsKeepTheirRolesAgainstPostgreSQL
+SQL_TESTS+=,server.testAdminKeyClaimIsLoggedAgainstPostgreSQL
+SQL_TESTS+=,server.testModeratorBanRemovesFromEncryptedRoomsAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

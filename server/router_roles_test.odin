@@ -363,6 +363,222 @@ testMainRouterRoleDeleteTellsEverySessionAndTheHolders :: proc(t: ^testing.T) {
 	assert(len(drain.packets) == 6, fmt.tprintf("expected 6 packets, got %d", len(drain.packets)))
 }
 
+// Protocol 47 (#113): a move changes the position of many roles, so everyone gets the whole
+// list, in one message.
+@(test)
+testMainRouterRoleMoveSendsEveryoneTheList :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := routerAdminTestClients()
+	routerVoiceTestConnect(&h, clients[:])
+	defer routerVoiceTestDisconnectAll(clients[:])
+
+	answer :: proc(h: ^RouterTestHarness, query: DatabaseQuery, changed: bool) {
+		roles := make([dynamic]common.RoleSummary)
+		append(
+			&roles,
+			common.RoleSummary {
+				id = 1,
+				name = strings.clone("admin"),
+				permissions = common.SERVER_PERMISSIONS_ALL,
+				builtin = true,
+			},
+			common.RoleSummary{id = 9, name = strings.clone("helpers"), position = 14},
+			common.RoleSummary{id = 7, name = strings.clone("mods"), position = 15},
+		)
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			query.request_id,
+			common.DatabaseQueryResponse {
+				success = true,
+				result = common.DatabaseRoleResult {
+					outcome = .Applied,
+					changed = changed,
+					role = {id = 7, name = strings.clone("mods")},
+					roles = roles,
+				},
+			},
+		)
+	}
+
+	move := common.ClientAdminMoveRolePayload {
+		roleId      = 7,
+		belowRoleId = 9,
+	}
+	query, request := routerRoleTestSend(&h, &clients[1], .ClientAdminMoveRole, move)
+	defer IPC__database_query_request_deinit(query.request)
+	assert(
+		request.action == .Move &&
+		request.actorUserId == ROUTER_ADMIN_TEST_TARGET &&
+		request.roleId == 7 &&
+		request.belowRoleId == 9,
+		fmt.tprintf("expected bob's move of 7 below 9, got %v", request),
+	)
+	answer(&h, query, true)
+	drain := routerVoiceTestDrain(&h, clients[:])
+	defer RouterVoiceTestDrain_deinit(&drain)
+	for peerID in ([]u32{1, 2, 3}) {
+		list := routerAdminTestDecode(&drain, peerID, .ServerRoleList, common.ServerRoleListPayload)
+		defer common.ServerRoleListPayload_deinit(&list)
+		assert(
+			len(list.roles) == 3 &&
+			list.roles[1].id == 9 &&
+			list.roles[2].id == 7 &&
+			list.roles[2].position == 15,
+			fmt.tprintf("expected peer %d to get the new order, got %v", peerID, list.roles),
+		)
+	}
+	result := routerAdminTestDecode(
+		&drain,
+		2,
+		.ServerAdminActionResult,
+		common.ServerAdminActionResultPayload,
+	)
+	defer common.ServerAdminActionResultPayload_deinit(&result)
+	assert(
+		result.action == .MoveRole &&
+		result.roleId == 7 &&
+		result.message == "Moved the role mods" &&
+		len(drain.packets) == 4,
+		fmt.tprintf("expected the move answered, got %v", result),
+	)
+
+	// One that changes nothing tells only who asked.
+	again, _ := routerRoleTestSend(&h, &clients[0], .ClientAdminMoveRole, move)
+	defer IPC__database_query_request_deinit(again.request)
+	answer(&h, again, false)
+	quiet := routerVoiceTestDrain(&h, clients[:])
+	defer RouterVoiceTestDrain_deinit(&quiet)
+	same := routerAdminTestDecode(
+		&quiet,
+		1,
+		.ServerAdminActionResult,
+		common.ServerAdminActionResultPayload,
+	)
+	defer common.ServerAdminActionResultPayload_deinit(&same)
+	assert(
+		same.message == "The role mods is already there" && len(quiet.packets) == 1,
+		fmt.tprintf("expected only the answer, got %v", quiet.packets),
+	)
+}
+
+// The sentence of every refusal a role action has since protocol 47 (#113).
+@(test)
+testMainRouterRoleRefusalsSayWhy :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := routerAdminTestClients()
+	routerVoiceTestConnect(&h, clients[:])
+	defer routerVoiceTestDisconnectAll(clients[:])
+
+	save := common.ClientAdminSaveRolePayload {
+		roleId = 7,
+		name   = "mods",
+	}
+	move := common.ClientAdminMoveRolePayload {
+		roleId      = 7,
+		belowRoleId = 9,
+	}
+	remove := common.ClientAdminDeleteRolePayload {
+		roleId = 7,
+	}
+	ids := make([dynamic]int, context.temp_allocator)
+	append(&ids, 7)
+	give := common.ClientAdminSetUserRolesPayload {
+		userId  = ROUTER_ADMIN_TEST_TARGET,
+		roleIds = ids,
+	}
+	Refusal :: struct {
+		messageType: common.MessageType,
+		payload:     any,
+		outcome:     common.DatabaseAdminOutcome,
+		message:     string,
+	}
+	refusals := [?]Refusal {
+		{
+			.ClientAdminSaveRole,
+			save,
+			.NotPermitted,
+			"You do not have permission to manage roles",
+		},
+		{
+			.ClientAdminSaveRole,
+			save,
+			.RoleOutranks,
+			"You can only manage roles that rank below your own",
+		},
+		{
+			.ClientAdminSaveRole,
+			save,
+			.NotGrantable,
+			"You can only add or remove permissions that you have yourself",
+		},
+		{
+			.ClientAdminSaveRole,
+			save,
+			.HolderOutranks,
+			"This would change what someone who does not rank below you may do",
+		},
+		{
+			.ClientAdminMoveRole,
+			move,
+			.RoleOutranks,
+			"You can only manage roles that rank below your own",
+		},
+		{.ClientAdminMoveRole, move, .BuiltinRole, "The admin role always ranks highest"},
+		{
+			.ClientAdminDeleteRole,
+			remove,
+			.NotGrantable,
+			"This role gives something you do not have yourself, so you cannot delete it",
+		},
+		{
+			.ClientAdminDeleteRole,
+			remove,
+			.HolderOutranks,
+			"Someone who does not rank below you has this role",
+		},
+		{.ClientAdminSetUserRoles, give, .SelfTarget, "You cannot change your own roles"},
+		{
+			.ClientAdminSetUserRoles,
+			give,
+			.Outranked,
+			"You can only change the roles of people who rank below you",
+		},
+		{
+			.ClientAdminSetUserRoles,
+			give,
+			.RoleOutranks,
+			"You can only give roles that rank below your own",
+		},
+		{
+			.ClientAdminSetUserRoles,
+			give,
+			.NotGrantable,
+			"You can only give a role if you have all of its permissions and rooms yourself",
+		},
+		{
+			.ClientAdminSetUserRoles,
+			give,
+			.RestrictedRoom,
+			"This account is restricted, and the role opens a room whose members you do not manage",
+		},
+	}
+	for refusal in refusals {
+		query, _ := routerRoleTestSend(&h, &clients[0], refusal.messageType, refusal.payload)
+		IPC__database_query_request_deinit(query.request)
+		routerRoleTestAnswer(&h, query, refusal.outcome)
+		routerRoleTestExpectRefused(&h, clients[:], refusal.message)
+	}
+}
+
 @(test)
 testMainRouterRoleListAnswersAnyAccount :: proc(t: ^testing.T) {
 	_ = t
@@ -426,11 +642,10 @@ testMainRouterRoleRequestsAreCheckedForShape :: proc(t: ^testing.T) {
 	saves := [?]common.ClientAdminSaveRolePayload {
 		{name = "x", permissions = {.ManageRooms}},
 		{name = " padded", permissions = {.ManageRooms}},
-		{name = "kickers", permissions = {.KickUsers}},
+		{name = "registrars", permissions = {.ManageRegistration}},
 		{name = "everything", permissions = common.SERVER_PERMISSIONS_ALL},
-		{roleId = 4, name = "most", permissions = {.ManageRooms, .BanUsers}},
+		{roleId = 4, name = "most", permissions = {.ManageRooms, .ManageRegistration}},
 		{roleId = -1, name = "negative"},
-		{name = "lower", position = -2},
 	}
 	for save in saves {
 		routerTestSendSealed(&h, &clients[0].transport, 1, .ClientAdminSaveRole, save)
@@ -466,6 +681,19 @@ testMainRouterRoleRequestsAreCheckedForShape :: proc(t: ^testing.T) {
 	)
 	routerTestExpectNoDatabaseQuery(&h, "expected a delete of role 0 refused")
 	routerRoleTestExpectRefused(&h, clients[:], ROLE_INVALID_REQUEST_MESSAGE)
+
+	moves := [?]common.ClientAdminMoveRolePayload {
+		{},
+		{roleId = 7},
+		{belowRoleId = 7},
+		{roleId = 7, belowRoleId = 7},
+		{roleId = -7, belowRoleId = 1},
+	}
+	for move in moves {
+		routerTestSendSealed(&h, &clients[0].transport, 1, .ClientAdminMoveRole, move)
+		routerTestExpectNoDatabaseQuery(&h, fmt.tprintf("expected %v refused", move))
+		routerRoleTestExpectRefused(&h, clients[:], ROLE_INVALID_REQUEST_MESSAGE)
+	}
 
 	// The built-in role keeps every permission, so a save of exactly that set may name it.
 	assert(

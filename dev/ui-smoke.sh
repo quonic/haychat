@@ -60,8 +60,11 @@ set -euo pipefail
 #      clears the filter.
 #  12. roles (protocol 23): in Server settings → Admin alice clicks "New role…", names the
 #      role, ticks Create invites and Manage messages (protocol 45, #154) and creates it; SQL
-#      must find the role with those permissions. After step 13 she opens #general's Permissions
-#      page and gives another role Manage messages there; Everyone's cell for it does nothing.
+#      must find the role with those permissions. The new role ranks lowest: she picks the one
+#      above it in the list and moves it below with Alt+Down, then back with its Up button
+#      (protocol 47, #113), and bob must get both orders. After step 13 she opens #general's
+#      Permissions page and gives another role Manage messages there; Everyone's cell for it
+#      does nothing.
 #  13. registration (protocol 25): before the window opens, headless erin asks to sign up with
 #      an operator's code (deploy/sql/create-invite.sql) while the server is briefly in
 #      Invite + approval mode, so her request waits. alice's sidebar gear shows the approver
@@ -136,6 +139,9 @@ set -euo pipefail
 #      13: the entry appears in the menu she has open. She deletes bob's message, which goes from
 #      her transcript (bob prints its tombstone with removedByServer true), sees no entry on an
 #      admin's message, and loses it from an open menu when the role goes.
+#      Then (protocol 47, #113) the role gets Ban people. She opens Ban… on dave, where nothing
+#      happens until a reason is written, and bans him: dave must get session_ended "banned"
+#      with the reason, and the moderation log must name her. Ban… on the admin does nothing.
 #
 # Under --all the server holds every earlier proof's accounts, so the Admin section is several
 # screens long: the script reaches each control with `scroll-until`, never by a fixed scroll.
@@ -222,6 +228,7 @@ dm_message="ui smoke dm from bob $run_tag"
 reply_message="ui smoke reply from alice $run_tag"
 admin_room="ui-room-$run_tag"
 unread_message="ui smoke unread from bob $run_tag"
+moderator_reason="ui smoke moderator $run_tag"
 ban_reason="ui smoke ban $run_tag"
 access_room="ui-invite-$run_tag"
 nickname_dave="ui-dave-$run_tag"
@@ -712,15 +719,28 @@ click-id admin-role-permission 1 0 2
 scroll-until "Manage messages" 760 400 2 10000
 click-id admin-role-permission 1 0 9
 # What the permission lets the role do, under its checkbox.
-scroll-until "Delete other people's messages in their rooms, except an admin's." 760 400 2 10000
+scroll-until "Delete messages of people who rank below them, in the rooms they are in." 760 400 2 10000
 scroll-until "Create" 760 400 2 10000
+# Its text may be in view while the middle of the button is not: one turn more.
+scroll 760 400 2
 screenshot $screenshot_dir/39-role-form.bmp
 click-id admin-role-save 1 0
 # The form closes on the server's answer and the role takes its place; scrolling before then
-# (a slow runner) moves past where the role appears.
+# (a slow runner) moves past where the role appears. The form was taller than what takes its
+# place, so back up to the list's top first.
 wait-gone "New role" 10000
+scroll-until "New role…" 760 400 -2 10000
 scroll-until "$gui_role" 760 400 2 10000
 screenshot $screenshot_dir/40-role-created.bmp
+# The order of the roles (protocol 47): $mods_role is the one above the new role. Down with the
+# keyboard, then up again with its button.
+click-id admin-role-select 1 $mods_role_id
+key Alt+Down
+wait-text "Moved the role $mods_role" 10000
+screenshot $screenshot_dir/40b-role-moved.bmp
+click-id admin-role-up 1 $mods_role_id
+wait 1000
+screenshot $screenshot_dir/40c-role-moved-back.bmp
 # Registration (protocol 25): the mode picker, there and back.
 scroll-until "Invite + approval" 760 400 2 10000
 click-id admin-registration-mode 1 $other_mode
@@ -1224,6 +1244,32 @@ assert-text "Copy message"
 screenshot $screenshot_dir/90-role-gone-menu.bmp
 key Escape
 assert-text "$kept_message"
+# Ban people (protocol 47): the entry appears in dave's open menu once the role holds it.
+right-click-id dm-member 1 $user_dave
+wait-text "Ban…" 60000
+screenshot $screenshot_dir/91-moderator-member-menu.bmp
+click "Ban…"
+wait-text "Reason (required)" 5000
+wait 500
+screenshot $screenshot_dir/92-moderator-ban-no-reason.bmp
+# Without a reason there is nothing to click, and Return in the empty field sends nothing.
+click-id admin-confirm-text 1 $user_dave
+key Return
+wait 500
+assert-text "Reason (required)"
+type "$moderator_reason"
+screenshot $screenshot_dir/93-moderator-ban-reason.bmp
+click-id admin-confirm 1 $user_dave
+wait-text "Banned $nickname_dave" 10000
+screenshot $screenshot_dir/94-moderator-banned.bmp
+click-id server-settings-close 1
+# An admin outranks her: the entry is there, but does nothing.
+right-click-id dm-member 1 $user_alice_for_dave
+wait-text "Ban…" 5000
+screenshot $screenshot_dir/95-moderator-admin-menu.bmp
+click "Ban…"
+wait 500
+wait-gone "Reason (required)" 1000
 quit
 EOF
 
@@ -1576,6 +1622,20 @@ role_bits=$(run_sql "SELECT permissions FROM server_roles WHERE name = '$gui_rol
 [[ "$role_bits" == 516 ]] ||
 	fail "[roles] $gui_role does not hold Create invites and Manage messages (516): '$role_bits'"
 
+echo "==> [ui] alice moved a role below the new one and back; bob got both orders (#113)"
+gui_role_id=$(run_sql "SELECT id FROM server_roles WHERE name = '$gui_role'")
+order_pattern="^\\{\"event\":\"role_list\",.*\"id\":"
+moved_line=$(wait_for_match bob "$order_pattern$gui_role_id,.*\"id\":$mods_role_id," \
+	"$admin_start") || fail "[roles] bob never got the order with $mods_role below $gui_role"
+echo "    bob< ${moved_line:0:120}..."
+moved_at=$(grep -nF -m1 -- "$moved_line" "$work_dir/bob.out" | cut -d: -f1)
+wait_for_match bob "$order_pattern$mods_role_id,.*\"id\":$gui_role_id," "$moved_at" >/dev/null ||
+	fail "[roles] bob never got the order with $mods_role above $gui_role again"
+role_order=$(run_sql "SELECT string_agg(id::text, ',' ORDER BY position) FROM server_roles
+	WHERE id IN ($gui_role_id, $mods_role_id)")
+[[ "$role_order" == "$mods_role_id,$gui_role_id" ]] ||
+	fail "[roles] the roles did not end in their old order: '$role_order'"
+
 echo "==> [ui] alice gave a role Manage messages in #general, and not everyone (#154)"
 grant_bits=$(run_sql "SELECT p.permissions || ':' || (r.everyone_permissions & 128)
 	FROM room_role_permissions p JOIN rooms r ON r.id = p.room_id
@@ -1682,7 +1742,6 @@ draft_pattern="^\\{\"event\":\"room_chat\",.*\"content\":\"$kept_draft\"\\}$"
 expect_bob_event "$draft_pattern" "alice's draft did not survive the edit history (#157)"
 
 stop_client erin
-stop_client dave
 stop_client gail
 
 # A plain GUI start, not a script. It is kept off any desktop: no display to fall back to for
@@ -1756,6 +1815,12 @@ wait_for_shot 85-member-menu.bmp
 expect_ok alice-watch roles-assign "$user_carol" "$mods_role_id"
 wait_for_shot 89-moderator-menu-again.bmp
 expect_ok alice-watch roles-assign "$user_carol" none
+wait_for_shot 90-role-gone-menu.bmp
+ban_start=$(wc -l <"$work_dir/dave.out")
+expect_ok alice-watch roles-save "$mods_role_id" ban-members "$mods_role"
+wait_for_line alice-watch '"action":"role-save"' >/dev/null ||
+	fail "[moderation] $mods_role did not get Ban people"
+expect_ok alice-watch roles-assign "$user_carol" "$mods_role_id"
 gui_status=0
 wait "$gui_pid" || gui_status=$?
 gui_pid=""
@@ -1770,6 +1835,19 @@ deleted_by=$(run_sql "SELECT count(*) FROM chat_messages
 	WHERE room_id = 1 AND deleted_by_user_id = $user_carol AND delete_signature IS NULL")
 [[ "$deleted_by" == 1 ]] ||
 	fail "[moderation] the server did not store carol's one unsigned delete: '$deleted_by'"
+
+echo "==> [ui] carol banned dave, with the reason a moderator must give (#113)"
+banned_pattern="^\\{\"event\":\"session_ended\",.*\"kind\":\"banned\","
+banned_pattern+=".*\"reason\":\"$moderator_reason\","
+banned_line=$(wait_for_match dave "$banned_pattern" "$ban_start") ||
+	fail "[moderation] dave's session did not end as banned with carol's reason"
+echo "    dave< $banned_line"
+logged_ban=$(run_sql "SELECT actor_name || ':' || target_name || ':' || reason
+	FROM moderation_log WHERE target_user_id = $user_dave ORDER BY id DESC LIMIT 1")
+[[ "$logged_ban" == "$nickname_carol:$nickname_dave:$moderator_reason" ]] ||
+	fail "[moderation] the log's last entry about dave is not carol's ban: '$logged_ban'"
+
+stop_client dave
 stop_client alice-watch
 stop_client bob
 

@@ -72,6 +72,16 @@ ServerConnection :: struct {
 	hasAttachmentRemovals:     bool,
 	attachmentRemovalsHasMore: bool,
 	attachmentRemovalsPending: bool,
+	// Protocol 47 (#113, moderation.odin): the moderation log pages received, newest first, and
+	// the bans (both owned), whether a page arrived and older ones follow, and whether a request
+	// waits for its answer. adminBansStale: ask again once it is there.
+	moderationLog:             [dynamic]common.ModerationLogEntry,
+	hasModerationLog:          bool,
+	moderationLogHasMore:      bool,
+	moderationLogPending:      bool,
+	adminBans:                 [dynamic]common.AdminBan,
+	adminBansPending:          bool,
+	adminBansStale:            bool,
 	// Protocol 35 (#196, room_log_repair.odin): the last ServerAdminRoomLogStatus (rooms owned),
 	// whether one arrived, whether a request waits for its answer, and the refusal of the last
 	// one (owned).
@@ -89,6 +99,8 @@ ServerConnection :: struct {
 ServerConnection_deinit :: proc(connection: ^ServerConnection) {
 	common.ServerAdminAttachmentUsagePayload_deinit(&connection.attachmentUsage)
 	common.AttachmentRemovalEntries_deinit(&connection.attachmentRemovals)
+	common.ModerationLogEntries_deinit(&connection.moderationLog)
+	common.AdminBans_deinit(&connection.adminBans)
 	common.ServerAdminRoomLogStatusPayload_deinit(&connection.roomLogStatus)
 	delete(connection.roomLogStatusError)
 	delete(connection.signUpMessage)
@@ -323,6 +335,9 @@ State_connectionFailed :: proc(state: ^State, event: ^ClientTransportRuntimeEven
 	connection.lastAttemptFailed = true
 	connection.attachmentUsagePending = false
 	connection.attachmentRemovalsPending = false
+	connection.moderationLogPending = false
+	connection.adminBansPending = false
+	connection.adminBansStale = false
 	connection.roomLogStatusPending = false
 	connection.videoLoadPending = false
 	connection.videoLoadAsked = false
@@ -359,6 +374,9 @@ State_connectionLost :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	connection.lastAttemptFailed = false
 	connection.attachmentUsagePending = false
 	connection.attachmentRemovalsPending = false
+	connection.moderationLogPending = false
+	connection.adminBansPending = false
+	connection.adminBansStale = false
 	connection.roomLogStatusPending = false
 	connection.videoLoadPending = false
 	connection.videoLoadAsked = false
@@ -373,7 +391,7 @@ State_connectionLost :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	State_registrationConnectionChanged(state, event)
 }
 
-// ServerAccountUpdated (protocol 14, #41): an admin changed this account's role or name while
+// ServerAccountUpdated (protocol 14, #41): someone changed this account's role or name while
 // it is connected. The admin flag and the name in the connection mirror change at once, so the
 // admin controls appear or go without a reconnect. Takes ownership of the event's nickname.
 State_accountUpdated :: proc(state: ^State, event: ^ClientTransportRuntimeEvent) {
@@ -382,7 +400,7 @@ State_accountUpdated :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 		return
 	}
 	connection := &state.serverConnections[index]
-	wasAdmin := connection.isAdmin
+	hadBan := State_hasPermission(state, event.serverID, .BanMembers)
 	hadApprove := State_hasPermission(state, event.serverID, .ApproveRegistrations)
 	hadInvites := State_hasPermission(state, event.serverID, .CreateInvites)
 	connection.isAdmin = event.isAdmin
@@ -401,9 +419,8 @@ State_accountUpdated :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 		State_closeRoomEditorForServer(state, event.serverID)
 	}
 	State_roomEditorPermissionsLost(state, event.serverID)
-	if wasAdmin && !connection.isAdmin {
-		State_rolesAdminLost(state, event.serverID)
-	}
+	State_closeUnavailableAdminForms(state, event.serverID)
+	State_moderationAccountUpdated(state, event.serverID, hadBan)
 	// An admin may have handed this account the room permissions: the Admin section's room list
 	// needs every room.
 	if State_hasPermission(state, event.serverID, .ManageRooms) ||
@@ -537,7 +554,7 @@ describeConnectFailure :: proc(
 		)
 	case .Kicked:
 		return adminEndedSessionText(
-			"An admin removed you from this server",
+			"You were removed from this server",
 			detail,
 			CLIENT_KICKED_MESSAGE,
 			". Press Retry to connect again.",
@@ -548,7 +565,7 @@ describeConnectFailure :: proc(
 			"This account is banned from this server",
 			detail,
 			SERVER_BANNED_MESSAGE,
-			". An admin has to lift the ban before you can connect again.",
+			". The ban has to be lifted before you can connect again.",
 			allocator,
 		)
 	case .RegistrationRequired:
