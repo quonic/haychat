@@ -97,8 +97,9 @@ described here is one.
   from PNG, JPEG, GIF and WebP pictures before it sends them, unless the user turned that off or
   chose to send a picture as it is. Of a colour profile the numbers stay, without names or dates.
   Those of a screen or camera that somebody measured are like no other's, so its pictures can be
-  recognized as coming from one device. All other files, such as HEIC photos, videos and
-  documents, go out with everything in them, and so do file names.
+  recognized as coming from one device. Those of a standard profile, and the order and lengths of
+  its entries, tell which kind of program or device wrote it. All other files, such as HEIC
+  photos, videos and documents, go out with everything in them, and so do file names.
 - **A stolen `config.json` opens everything.** Whoever has it can sign in as that person and
   read every encrypted message that person can read, old and new
   ([#85](https://git.spyingwind.com/quonic/haychat/issues/85)).

@@ -125,36 +125,37 @@ def profile(name):
 
 
 # The tags of the profiles here that colours are computed from.
-COLOUR_TAGS = "wtpt bkpt chad arts rXYZ gXYZ bXYZ rTRC gTRC bTRC A2B0 B2A0".split()
+COLOUR_TAGS = "wtpt chad arts rXYZ gXYZ bXYZ rTRC gTRC bTRC A2B0 B2A0".split()
 
 
 def clean_profile(data):
     """What has to be left of a profile: as long as before, with the colours where they were."""
     out = bytearray(len(data))
-    # All but the programs, the date, the devices, the checksum, and the flags' reserved bytes.
-    for start, end in ((0, 4), (8, 24), (36, 40), (47, 48), (63, 80)):
+    # The length, the version, the kind of device with the colour spaces, and the signature.
+    for start, end in ((0, 4), (8, 10), (12, 24), (36, 40)):
         out[start:end] = data[start:end]
+    out[67] = data[67]  # the way of converting
+    out[68:80] = struct.pack(">3I", 0xF6D6, 0x10000, 0xD32D)  # D50
     out[24:36] = struct.pack(">6H", 2000, 6, 1, 0, 0, 0)
     new = data[8] == 4
-    empty_text = b"text\0\0\0\0"
-    empty_translation = b"mluc" + bytes(4) + struct.pack(">II", 0, 12)
+    translation = b"mluc" + bytes(4) + struct.pack(">II", 1, 12) + b"enUS"
+    translation += struct.pack(">II", 6, 28) + "icc".encode("utf-16-be")
     count = struct.unpack(">I", data[128:132])[0]
     out[128:132] = data[128:132]
     colours = []
     for index in range(count):
         at = 132 + 12 * index
         name, (start, length) = data[at : at + 4], struct.unpack(">II", data[at + 4 : at + 12])
-        content = empty_text
+        content = b"text\0\0\0\0"
         if name.decode() in COLOUR_TAGS:
             colours.append((start, length))
             content = b""
         elif name == b"desc" and new:
-            content = b"mluc" + bytes(4) + struct.pack(">II", 1, 12) + b"enUS"
-            content += struct.pack(">II", 6, 28) + "icc".encode("utf-16-be")
+            content = translation
         elif name == b"desc":
             content = b"desc" + bytes(4) + struct.pack(">I", 4) + b"icc\0"
         elif name == b"cprt":
-            content = empty_translation if new else empty_text
+            content = translation if new else b"text\0\0\0\0icc\0"
         else:
             name = b"no%02d" % index
         out[at : at + 12] = name + data[at + 4 : at + 12]

@@ -430,8 +430,10 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
     camera or program, serial numbers, dates, a copyright line) goes.
   - What the numbers can still tell: a screen or camera that somebody measured has a profile of
     its own, and some programs store the screen's in every screenshot. Pictures with the same
-    numbers can then be recognized as coming from one device, though not from which. Pictures
-    with a standard profile, such as sRGB or Display P3, tell nothing this way.
+    numbers can then be recognized as coming from one device, though not from which. A standard
+    profile, such as sRGB or Display P3, tells which kind of program or device wrote it, not
+    which one. It can also be seen how many entries the profile had, in which order, and how
+    long each was: the length of a screen's name, but not the name.
   - What also goes: a second picture or a short video that some phones store in the same file,
     and the brightness map that makes a photo shine on an HDR screen.
   - What this does not cover: other files are sent with everything in them, also HEIC, AVIF,

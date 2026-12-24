@@ -16,13 +16,19 @@ package picture
 //     refusing those would only have people send the picture as it is.
 //   - A tag that colours are computed from, in a form this code cannot follow, is refused with the
 //     whole file: to keep it could keep a name, to replace it would change the colours.
+//   - Numbers that no program needs for a picture's colours go like the names: how the screen was
+//     looked at and measured (view, meas, lumi), its black (bkpt), what a printer cannot print
+//     (gamt) and previews (pre0 to pre2). LittleCMS, skcms (Chrome) and the ICC's own description
+//     of the conversion compute nothing from them. ArgyllCMS does from its own arts, so that stays.
 //   - Even a standard profile such as sRGB is treated like this. A list of the well-known ones
 //     would save next to nothing, and it could never be complete: many programs write their own
 //     sRGB, with the time they did it.
 // The numbers themselves can still be told apart: pictures with the profile of the same calibrated
-// screen have the same ones.
+// screen have the same ones. And since everything keeps its place, one can see which tags there
+// were, in which order, and how long the texts in them.
 
 import "core:hash"
+import "core:math/bits"
 import "core:slice"
 
 // The largest profiles, of printers, have about 4 MB. libpng stops at 8 MB as well.
@@ -354,6 +360,7 @@ ProfileTag :: struct {
 @(private)
 ProfileTagKind :: enum u8 {
 	Other,
+	Missing, // it has no data, or states a place that the profile does not have
 	Color, // colours are computed from it
 	Description,
 	Copyright,
@@ -370,23 +377,15 @@ cleanProfile :: proc(original, cleaned: []u8) -> CleanError {
 		return .Damaged
 	}
 	stated := bigU32(original)
-	if stated < LIST_START || u64(stated) > u64(len(original)) {
+	if stated < LIST_START {
 		return .Damaged
 	}
-	from, to := original[:int(stated)], cleaned[:int(stated)]
-	// Version 5 computes colours from other tags.
-	if from[8] > 4 {
-		return .Unsupported
-	}
-	// The size; the version, the class and the two colour spaces; the signature; flags and
-	// attributes, of which the ICC has given out only a few of the last bits; the intent and the
-	// illuminant. Zeros, which mean "not stated", are left for the programs and the system it was
-	// made with and for, the device's maker and model, and the checksum.
-	for part in ([?][2]int{{0, 4}, {8, 16}, {36, 4}, {47, 1}, {63, 1}, {64, 16}}) {
-		copyPart(from, to, part[0], part[1])
-	}
-	// A date must be there. This is the same one for everybody, the first of June 2000.
-	copy(to[24:36], []u8{2000 >> 8, 2000 & 0xFF, 0, 6, 0, 1})
+	// LittleCMS goes by the shorter one when a profile states more bytes than it has. Others leave
+	// such a profile out. Both have to see that it still does, but not by how many.
+	size := u32(min(u64(stated), u64(len(original))))
+	from, to := original[:int(size)], cleaned[:int(size)]
+	cleanHeader(from, to) or_return
+	putBigU32(to, stated > size ? size + 4 : size)
 
 	tagBuffer: [PROFILE_TAGS_MAX]ProfileTag
 	count := bigU32(from[PROFILE_HEADER_BYTES:])
@@ -400,12 +399,8 @@ cleanProfile :: proc(original, cleaned: []u8) -> CleanError {
 	tags := tagBuffer[:int(count)]
 	for &tag, index in tags {
 		entry := from[LIST_START + index * PROFILE_TAG_BYTES:][:PROFILE_TAG_BYTES]
-		start, length := bigU32(entry[4:]), bigU32(entry[8:])
-		if start < u32(listEnd) || start > stated || length > stated - start {
-			return .Damaged
-		}
+		newEntry := to[LIST_START + index * PROFILE_TAG_BYTES:][:PROFILE_TAG_BYTES]
 		copy(tag.name[:], entry)
-		tag.start, tag.end = int(start), int(start) + int(length)
 		// lcms refuses such a profile, and would take it once one of the two has another name.
 		for other in tags[:index] {
 			if other.name == tag.name {
@@ -413,9 +408,8 @@ cleanProfile :: proc(original, cleaned: []u8) -> CleanError {
 			}
 		}
 		switch string(tag.name[:]) {
-		case "rXYZ", "gXYZ", "bXYZ", "wtpt", "bkpt", "lumi", "chad", "arts", "cicp", "view", "meas",
-		     "rTRC", "gTRC", "bTRC", "kTRC", "A2B0", "A2B1", "A2B2", "A2B3", "B2A0", "B2A1", "B2A2",
-		     "B2A3", "gamt", "pre0", "pre1", "pre2", "HAGC":
+		case "rXYZ", "gXYZ", "bXYZ", "wtpt", "chad", "arts", "cicp", "rTRC", "gTRC", "bTRC",
+		     "kTRC", "A2B0", "A2B1", "A2B2", "B2A0", "B2A1", "B2A2", "HAGC":
 			tag.kind = .Color
 		case "desc":
 			tag.kind = .Description
@@ -426,7 +420,23 @@ cleanProfile :: proc(original, cleaned: []u8) -> CleanError {
 			return .Unsupported
 		case:
 			newName := [4]u8{'n', 'o', '0' + u8(index / 10), '0' + u8(index % 10)}
-			copy(to[LIST_START + index * PROFILE_TAG_BYTES:], newName[:])
+			copy(newEntry, newName[:])
+		}
+		start, length := bigU32(entry[4:]), bigU32(entry[8:])
+		switch {
+		case length == 0:
+			// lcms passes over it, and over one past the end. Others leave the profile out, or read
+			// nothing. Each will do the same again, whatever the numbers were.
+			tag.kind = .Missing
+			putBigU32(newEntry[4:], 0)
+		case u64(start) + u64(length) > u64(size):
+			tag.kind = .Missing
+			putBigU32(newEntry[4:], size)
+			putBigU32(newEntry[8:], 4)
+		case start < u32(listEnd):
+			return .Damaged
+		case:
+			tag.start, tag.end = int(start), int(start) + int(length)
 		}
 	}
 
@@ -436,11 +446,11 @@ cleanProfile :: proc(original, cleaned: []u8) -> CleanError {
 	for tag in tags {
 		data := to[tag.start:tag.end]
 		switch tag.kind {
-		case .Color:
+		case .Color, .Missing:
 		case .Description:
 			writeText(data, isVersion4 ? .Translated : .Description, PROFILE_NAME)
 		case .Copyright:
-			writeText(data, isVersion4 ? .Translated : .Plain, "")
+			writeText(data, isVersion4 ? .Translated : .Plain, PROFILE_NAME)
 		case .Other:
 			writeText(data, .Plain, "")
 		}
@@ -450,10 +460,65 @@ cleanProfile :: proc(original, cleaned: []u8) -> CleanError {
 			slice.zero(to[tag.start:tag.end])
 		}
 	}
-	for tag in tags {
+	for &tag in tags {
 		if tag.kind == .Color {
-			copyNumbers(from[tag.start:tag.end], to[tag.start:tag.end]) or_return
+			name := string(tag.name[:])
+			copyNumbers(name, from[tag.start:tag.end], to[tag.start:tag.end]) or_return
 		}
+	}
+	return .None
+}
+
+// The profile's header without its length: its version, what kind of device it is for, the two
+// colour spaces, the signature, and the way of converting that it is made for. Zeros, which mean
+// "not stated", are left for the programs and the system it was made with and for, the device's
+// maker, model and properties, the flags, and the checksum.
+@(private)
+cleanHeader :: proc(from, to: []u8) -> CleanError {
+	// Version 5 computes colours from other tags.
+	if from[8] > 4 {
+		return .Unsupported
+	}
+	copyPart(from, to, 8, 2)
+	copyPart(from, to, 36, 4)
+	// Only the kinds and spaces that a picture's own colours can be in, so that no other letters
+	// stay either.
+	switch string(from[12:16]) {
+	case "mntr", "scnr", "prtr", "spac":
+	case:
+		return .Unsupported
+	}
+	switch string(from[16:20]) {
+	case "RGB ", "GRAY", "CMYK", "Lab ":
+	case:
+		return .Unsupported
+	}
+	switch string(from[20:24]) {
+	case "XYZ ", "Lab ":
+	case:
+		return .Unsupported
+	}
+	copyPart(from, to, 12, 12)
+	// A date must be there. This is the same one for everybody, the first of June 2000.
+	copy(to[24:36], []u8{2000 >> 8, 2000 & 0xFF, 0, 6, 0, 1})
+	// There are four ways. libpng leaves a profile out that states a much larger number.
+	way := bigU32(from[64:])
+	if way > 3 {
+		return .Damaged
+	}
+	putBigU32(to[64:], way)
+	// The light that colours are described in is always the same, D50. Some programs rounded it in
+	// their own way, which would tell them. LittleCMS and skcms do not look at it, and what
+	// ArgyllCMS computes differs by less than a tenth of one of 255 steps. Farther from D50,
+	// another light is meant.
+	D50 :: [3]u32{0xF6D6, 0x10000, 0xD32D}
+	NEAR :: 0x100 // 0.004
+	for value, index in D50 {
+		stated := bigU32(from[68 + 4 * index:])
+		if stated < value - NEAR || stated > value + NEAR {
+			return .Unsupported
+		}
+		putBigU32(to[68 + 4 * index:], value)
 	}
 	return .None
 }
@@ -465,24 +530,28 @@ ProfileTextType :: enum u8 {
 	Translated,
 }
 
-// Fills a tag's data with a text, or with an empty one when there is no room for it. That depends
-// on nothing in the profile but the tag's length, so a second time changes nothing, also where tags
+// Fills a tag's data with a text, or with as much of it as there is room for. That depends on
+// nothing in the profile but the tag's length, so a second time changes nothing, also where tags
 // lie in one another.
 @(private)
 writeText :: proc(data: []u8, type: ProfileTextType, text: string) {
+	TRANSLATION_START :: 28
 	text := text
-	needed := 0
-	switch type {
-	case .Plain:
-		needed = 8 + len(text) + 1
-	case .Description:
-		// After the text there is room for the same in two other alphabets.
-		needed = 12 + len(text) + 1 + 78
-	case .Translated:
-		needed = 28 + 2 * len(text)
-	}
-	if needed > len(data) {
-		text = ""
+	for len(text) > 0 {
+		needed := 0
+		switch type {
+		case .Plain:
+			needed = 8 + len(text) + 1
+		case .Description:
+			// After the text there is room for the same in two other alphabets.
+			needed = 12 + len(text) + 1 + 78
+		case .Translated:
+			needed = TRANSLATION_START + 2 * len(text)
+		}
+		if needed <= len(data) {
+			break
+		}
+		text = text[:len(text) - 1]
 	}
 	block: [64]u8
 	switch type {
@@ -495,16 +564,17 @@ writeText :: proc(data: []u8, type: ProfileTextType, text: string) {
 		block[11] = u8(len(text) + 1)
 		copy(block[12:], text)
 	case .Translated:
-		// One translation: its language, length and place, and the text in UTF-16. No text is no
-		// translation.
+		// One translation: its language, length and place, and the text in UTF-16. Nobody has
+		// tried in every program what none at all does, so that is only for a tag that is too
+		// short for one, and so had none itself.
 		copy(block[:], "mluc")
 		block[15] = 12
-		if len(text) > 0 {
+		if len(data) >= TRANSLATION_START {
 			block[11] = 1
 			copy(block[16:], "enUS")
-			block[23], block[27] = u8(2 * len(text)), 28
+			block[23], block[27] = u8(2 * len(text)), TRANSLATION_START
 			for index in 0 ..< len(text) {
-				block[29 + 2 * index] = text[index]
+				block[TRANSLATION_START + 1 + 2 * index] = text[index]
 			}
 		}
 	}
@@ -512,34 +582,57 @@ writeText :: proc(data: []u8, type: ProfileTextType, text: string) {
 	copy(data, block[:])
 }
 
+// Whether the ICC allows data of this type under this name (ICC.1:2022, section 9.2; for HAGC skcms
+// says it, for arts ArgyllCMS). Programs read a tag with another one not at all or each in its own
+// way, and the numbers of one type can hide a text under the name of another.
+@(private)
+tagMayHaveType :: proc(name, type: string) -> bool {
+	switch name {
+	case "rXYZ", "gXYZ", "bXYZ", "wtpt":
+		return type == "XYZ "
+	case "chad", "arts":
+		return type == "sf32"
+	case "cicp":
+		return type == "cicp"
+	case "rTRC", "gTRC", "bTRC", "kTRC":
+		return type == "curv" || type == "para"
+	case "A2B0", "A2B1", "A2B2":
+		return type == "mft1" || type == "mft2" || type == "mAB "
+	case "B2A0", "B2A1", "B2A2":
+		return type == "mft1" || type == "mft2" || type == "mBA "
+	case "HAGC":
+		return type == "hagc"
+	}
+	return false
+}
+
 // Copies the numbers of a tag that colours are computed from, by its type.
 @(private)
-copyNumbers :: proc(from, to: []u8) -> CleanError {
+copyNumbers :: proc(name: string, from, to: []u8) -> CleanError {
 	if len(from) < 8 {
 		return .Damaged
 	}
+	type := string(from[:4])
+	if !tagMayHaveType(name, type) {
+		return .Unsupported
+	}
 	copyPart(from, to, 0, 4)
 	ok := false
-	switch string(from[:4]) {
+	switch type {
 	case "XYZ ":
 		ok = copyPart(from, to, 8, 12)
 	case "sf32":
 		ok = copyPart(from, to, 8, 36)
 	case "cicp":
 		ok = copyPart(from, to, 8, 4)
-	case "view", "meas":
-		ok = copyPart(from, to, 8, 28)
 	case "hagc":
-		// How bright parts of the picture are shown on a screen that can: a length and numbers.
-		ok = copyPart(from, to, 8, 4) && copyPart(from, to, 12, int(bigU32(from[8:])))
+		ok = copyGainCurves(from, to)
 	case "curv", "para":
 		_, ok = copyCurve(from, to)
 	case "mft1", "mft2":
 		ok = copyTable(from, to)
 	case "mAB ", "mBA ":
 		ok = copyStages(from, to)
-	case:
-		return .Unsupported
 	}
 	return ok ? .None : .Damaged
 }
@@ -667,5 +760,79 @@ copyStages :: proc(from, to: []u8) -> bool {
 			copyCurves(from, to, start, deviceCurves) or_return
 		}
 	}
+	return true
+}
+
+// How the bright parts of a picture are shown on screens that can show less, or more (HAGC): a
+// length, and what SMPTE ST 2094-50 describes in its annex C.2. The layout is taken from Chrome's
+// reader, src/codec/SkHdrAgtmParse.cpp in Skia: bytes with flags, whose unused bits are zeros, and
+// numbers of 16 bits. It cannot read a later version, and nor can this.
+@(private)
+copyGainCurves :: proc(from, to: []u8) -> bool {
+	Numbers :: struct {
+		from, to: []u8,
+		position: int,
+	}
+	// A byte of flags, of which these bits must be zeros.
+	flags :: proc(numbers: ^Numbers, unused: u8) -> (value: u8, ok: bool) {
+		copyPart(numbers.from, numbers.to, numbers.position, 1) or_return
+		value = numbers.from[numbers.position]
+		numbers.position += 1
+		return value, value & unused == 0
+	}
+	some :: proc(numbers: ^Numbers, count: int) -> bool {
+		copyPart(numbers.from, numbers.to, numbers.position, 2 * count) or_return
+		numbers.position += 2 * count
+		return true
+	}
+	if len(from) < 12 || u64(bigU32(from[8:])) > u64(len(from) - 12) {
+		return false
+	}
+	end := 12 + int(bigU32(from[8:]))
+	numbers := Numbers{from[:end], to[:end], 12}
+	// Which version wrote it, and which one a reader has to know at least: 0.
+	_ = flags(&numbers, 0b000_111_11) or_return
+	parts := flags(&numbers, 0b00_111111) or_return
+	if parts & 0x80 != 0 {
+		some(&numbers, 1) or_return // how bright white is
+	}
+	if parts & 0x40 != 0 {
+		some(&numbers, 1) or_return // how much brighter the picture gets
+		curves := flags(&numbers, 0) or_return
+		if curves & 0x80 != 0 {
+			// The usual curves, without numbers of their own.
+			if curves & 0x7F != 0 {
+				return false
+			}
+		} else {
+			count := int(curves >> 4)
+			if count > 4 {
+				return false
+			}
+			if curves >> 2 & 3 == 3 {
+				some(&numbers, 8) or_return // the colours that the curves are for
+			}
+			mixIsShared, pointsAreShared := curves & 2 != 0, curves & 1 != 0
+			points, hasSlopes := 0, false
+			for index in 0 ..< count {
+				some(&numbers, 1) or_return // for a screen that gets this much brighter
+				if index == 0 || !mixIsShared {
+					mix := flags(&numbers, 0) or_return
+					if mix >> 6 == 3 {
+						some(&numbers, bits.count_ones(int(mix & 0x3F))) or_return
+					} else if mix & 0x3F != 0 {
+						return false
+					}
+				}
+				if index == 0 || !pointsAreShared {
+					curve := flags(&numbers, 0b11) or_return
+					points, hasSlopes = int(curve >> 3) + 1, curve & 4 == 0
+					some(&numbers, points) or_return
+				}
+				some(&numbers, hasSlopes ? 2 * points : points) or_return
+			}
+		}
+	}
+	putBigU32(to[8:], u32(end - 12))
 	return true
 }

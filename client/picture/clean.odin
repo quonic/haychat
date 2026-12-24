@@ -335,7 +335,14 @@ planJPEG :: proc(reader: ^Reader, plan: ^CleanPlan, profile: ^Profile) -> CleanE
 				plan.removed += {.Other}
 				continue
 			}
-			if sawScan || len(data) < JPEG_PROFILE_HEAD_BYTES {
+			if sawScan {
+				// Programs look for the profile before they read the picture: libjpeg's
+				// jpeg_read_icc_profile, which browsers have copied, sees what comes before the
+				// first scan. So no colour is lost with this.
+				plan.removed += {.Profile}
+				continue
+			}
+			if len(data) < JPEG_PROFILE_HEAD_BYTES {
 				return .Damaged
 			}
 			number := int(data[JPEG_PROFILE_HEAD_BYTES - 2])

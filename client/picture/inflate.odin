@@ -17,6 +17,7 @@ Inflater :: struct {
 	bitCount:      uint,
 	out:           ^[dynamic]u8,
 	maxBytes:      int,
+	window:        int, // how far back copies may reach
 	error:         CleanError,
 }
 
@@ -44,12 +45,14 @@ inflateZlib :: proc(
 ) {
 	z := Inflater{reader = reader, position = start, end = end, out = out, maxBytes = maxBytes}
 	head, headOK := Reader_bytes(reader, start, 2)
-	// Deflate, copies from at most 32 KB back, no dictionary, and a sum that the format asks for.
+	// Deflate, copies from at most 32 KB back or what is stated, no dictionary, and a sum that the
+	// format asks for.
 	if !headOK || end - start < 2 || head[0] & 0x0F != 8 || head[0] >> 4 > 7 ||
 	   head[1] & 0x20 != 0 || bigU16(head) % 31 != 0 {
 		return 0, .Damaged
 	}
 	z.position += 2
+	z.window = 1 << (8 + head[0] >> 4)
 	if !Inflater_blocks(&z) {
 		return 0, z.error == .None ? .Damaged : z.error
 	}
@@ -240,7 +243,8 @@ Inflater_compressed :: proc(z: ^Inflater, literalLengths, distanceLengths: []u8)
 		}
 		distanceBits := far < 4 ? 0 : uint(far / 2 - 1)
 		distance := distanceBases[far] + (Inflater_bits(z, distanceBits) or_return)
-		if distance > len(z.out) {
+		// Beyond the window that the data themselves state, libpng may or may not find the bytes.
+		if distance > len(z.out) || distance > z.window {
 			return false
 		}
 		Inflater_hasRoom(z, length) or_return
