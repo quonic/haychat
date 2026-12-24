@@ -55,6 +55,7 @@ to the right place.
 | `video_camera_resolution` | The largest camera picture to capture: `"360p"` (640×360), `"480p"` (854×480, so a 4:3 camera's 640×480 fits) or `"720p"` (default, 1280×720). The camera's own mode nearest to it that does not exceed it is used where the camera has one (see [Camera](#camera)); the server's video caps always win |
 | `video_camera_fps` | The camera's frame rate: `15` or `30` (default). Another number reads as the nearer of the two |
 | `video_receive_cameras` | Whether the cameras of the voice room you are in play at once (#207, V5): `true` (default, left unset) receives every camera at the small size; `false` asks the server for no camera until you watch one. Screen shares always wait for **Watch** |
+| `remove_photo_details` | Whether PNG, JPEG, GIF and WebP pictures are uploaded without their location, time, camera and comments (#287; Settings → Files): `true` (default, left unset) or `false`. Read when a file is attached or tried again. If the config file cannot be read to its end, for example because of a value of the wrong type, it is `true`. See [Files](user-guide.md#files) in the user guide for what is removed and what stays |
 | `register_url_handler` | `true` (default: the window registers this executable as the handler for `haychat://` links when it starts, unless it already is; see [`haychat://` links](#haychat-links)) or `false` (leave the handler as it is; `--register-url-handler` still registers) |
 
 Settings → Voice writes the voice keys only when they differ from the default, so a later change

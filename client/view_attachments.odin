@@ -11,8 +11,9 @@ import SDL "vendor:sdl3"
 //
 // - the paperclip: room-attach / dm-attach (server, conversation);
 // - a chip: room-file-chip / dm-file-chip, its remove button room-file-chip-remove /
-//   dm-file-chip-remove and, on a failed one that can be tried again, Retry
-//   room-file-chip-retry / dm-file-chip-retry (server, conversation, the chip's index from 0);
+//   dm-file-chip-remove and, on a failed one that can be tried again, Retry (Attach as is on a
+//   photo whose details could not be removed) room-file-chip-retry / dm-file-chip-retry
+//   (server, conversation, the chip's index from 0);
 // - the draft's Send button, shown while it has files: room-send / dm-send (server,
 //   conversation); while the gate is shut it is drawn disabled with no widget, and the reason
 //   is the line under the chips;
@@ -430,8 +431,8 @@ viewComposerChips :: proc(
 		ui.tooltip(ctx, removeID, removeRect, "Remove from the message")
 		if chip.canRetry {
 			// Along the chip's lower edge, under the remove button.
-			retryText := "Retry"
-			retryW := ui.textSize(ui.textGet(ctx, 0, .Bold, retryText)).x + ui.dp(ctx, 12)
+			retryW := ui.textSize(ui.textGet(ctx, 0, .Bold, chip.retryText)).x
+			retryW += ui.dp(ctx, ctx.theme.padding) * 2
 			retryRect := ui.cutBottom(&inner, lineH)
 			retryRect.w += removeSize
 			retryRect = ui.cutRight(&retryRect, retryW)
@@ -446,10 +447,10 @@ viewComposerChips :: proc(
 				font  = .Bold,
 				color = ctx.theme.primary,
 			}
-			if ui.button(ctx, retryID, retryRect, retryText, options) {
+			if ui.button(ctx, retryID, retryRect, chip.retryText, options) {
 				action.retryIndex = index
 			}
-			ui.tooltip(ctx, retryID, retryRect, "Upload the file again")
+			ui.tooltip(ctx, retryID, retryRect, chip.retryTooltip)
 			detailW = retryRect.x - inner.x - gap / 2
 		}
 		// Registers the chip for automation after its buttons, which take a press first; a
@@ -464,8 +465,8 @@ viewComposerChips :: proc(
 			detail := ui.Rect{textArea.x, textArea.y, detailW, lineH}
 			ui.label(ctx, detail, chip.detail, detailColor)
 		}
-		if chip.failed {
-			ui.tooltip(ctx, chipID, rect, chip.detail)
+		if len(chip.tooltip) > 0 {
+			ui.tooltip(ctx, chipID, rect, chip.tooltip)
 		}
 		if chip.progress >= 0 {
 			barH := ui.dp(ctx, COMPOSER_CHIP_PROGRESS_HEIGHT)
