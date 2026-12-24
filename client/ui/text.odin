@@ -114,6 +114,34 @@ textHeight :: proc(ctx: ^Context, text: Text) -> f32 {
 	return max(height, lineHeight(ctx, text.font))
 }
 
+// The start of str that fits in width with an ellipsis after it, cut between graphemes. In the
+// temp allocator.
+textFitted :: proc(ctx: ^Context, font: FontID, str: string, width: f32) -> string {
+	ELLIPSIS :: "…"
+	room := width - textSize(textGet(ctx, 0, font, ELLIPSIS)).x
+	fitted: c.size_t
+	if room > 0 {
+		_ = ttf.MeasureString(
+			ctx.fonts[font],
+			raw_data(str),
+			c.size_t(len(str)),
+			c.int(room),
+			nil,
+			&fitted,
+		)
+	}
+	cut := textCut(str, int(fitted))
+	return strings.concatenate({cut, ELLIPSIS}, context.temp_allocator)
+}
+
+// At most size bytes of str, ending between graphemes and without a trailing space.
+textCut :: proc(str: string, size: int) -> string {
+	if size >= len(str) {
+		return str
+	}
+	return strings.trim_right_space(str[:prevGraphemeBoundary(str, size + 1)])
+}
+
 drawText :: proc(ctx: ^Context, text: Text, pos: Vec2, color: Color) {
 	if text.ptr == nil {
 		return

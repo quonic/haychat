@@ -86,7 +86,9 @@ HayChat window that already runs through a file only the user can read: `link-ha
 its process ID in `instance` there so the second process knows it runs. Only one window owns
 that file: a second window started while the first runs leaves it alone (and does not take
 links), a window removes it at exit only while it still names its own process ID, and a file
-naming a process that is gone is replaced by the next window. Neither is config.
+naming a process that is gone is replaced by the next window. A second start without a link
+leaves its request to the running window there too, as `raise-…` (below). None of these is
+config.
 
 A confirmed invite link's code stays in memory until the server has used it (you signed in,
 the request is waiting for approval, or it was declined), another link replaces it, or the
@@ -128,9 +130,19 @@ encrypted" flags could be lost (#81).
 
 A second client on a locked profile does not start and reads or writes nothing in it:
 
-- The window shows "HayChat is already running with this profile" in an error dialog (and on
-  stderr) and exits with code 1. A second start that only passes a `haychat://` link to the
-  running window (above) does so before it would take the lock, so links still work.
+- A second start of the window asks the one that runs to come to the front and exits with code
+  0 (#168). It leaves `raise-…` (the profile path's hash) in the links' directory above, created
+  new with mode 0600 and holding one fixed line; the window with that profile looks for it once a
+  second, deletes it, which is the answer, and accepts nothing else in it. Without an answer
+  within three seconds, because a `--headless` or `--ui-script` client holds the profile or the
+  window hangs, the second start takes its request back, shows "HayChat is already running with
+  this profile" in an error dialog (and on stderr) and exits with code 1. A second start that
+  only passes a `haychat://` link to the running window (above) does so before it would take the
+  lock, so links still work.
+- How far the window comes is up to the desktop. X11 and Windows bring it to the front, out of
+  the taskbar too. On Wayland an application may take the focus only with a token the launcher
+  gave to the second start, which SDL cannot pass on to a window that is already open, so the
+  compositor usually marks the window as asking for attention instead.
 - `--headless` prints `{"event":"startup_failed","message":"HayChat is already running with
   this profile","failure":"ProfileLocked"}` and exits with code 3; `--ui-script` prints
   `{"ok":false,"cmd":"start","error":"HayChat is already running with this profile"}` and

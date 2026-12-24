@@ -428,9 +428,11 @@ in a browser and a server that has an invite code to give:
 3. **A link with a window open:** with HayChat running, open another invite link. No second
    window opens; the running one shows the confirmation within about a second, and
    `%APPDATA%\haychat\link-handoff` is gone afterwards.
-4. **Two windows:** start HayChat twice by hand, then open a link: the first window takes it.
-   Close the second window and open another link: the first still takes it. Close the first,
-   start a new one, open a link: the new window takes it.
+4. **Two windows:** start HayChat, then a second window on another profile (from a PowerShell
+   with `$env:APPDATA` set to an empty folder; the same profile only raises the first, step 7).
+   A link opened from the desktop goes to the first window. Close the second window and open
+   another link: the first still takes it. Close the first, start a new one, open a link: the
+   new window takes it.
 5. **A path with spaces:** move the folder to one whose name has a space, run the
    registration again, and repeat step 2.
 6. **Registration at startup (#169):** delete the key (`reg delete HKCU\Software\Classes\haychat
@@ -439,6 +441,14 @@ in a browser and a server that has an invite code to give:
    nothing is printed about links. Move the folder and start it from there: it prints the line
    again, with the new path. With `"register_url_handler": false` in `config.json`, delete the
    key and start it: the key stays gone.
+7. **A second start (#168, never run on a real Windows desktop yet):** with HayChat running
+   behind another window, double-click it again. The running window comes to the front with the
+   keyboard within about a second, no second window and no error box appear, and no `raise-…`
+   file stays in `%APPDATA%\haychat`. Do it again with the window minimized: it is restored.
+   If the window only flashes in the taskbar, Windows did not let it take the foreground: report
+   that. Then close it, run `.\haychat-client.exe --headless` in PowerShell and double-click
+   HayChat: after about three seconds the box says "HayChat is already running with this
+   profile".
 
 Report anything that differs, with the Windows version and the device names.
 

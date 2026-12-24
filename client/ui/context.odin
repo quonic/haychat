@@ -14,6 +14,7 @@ NO_DEADLINE :: max(u64)
 FontData :: struct {
 	regular: []u8,
 	bold:    []u8,
+	italic:  []u8,
 	emoji:   []u8,
 }
 
@@ -153,14 +154,19 @@ openFontBytes :: proc(data: []u8, size: f32) -> ^ttf.Font {
 openFonts :: proc(ctx: ^Context) -> bool {
 	size := ctx.theme.fontSize * ctx.scale
 	for fontID in FontID {
-		data := fontID == .Bold ? ctx.fontData.bold : ctx.fontData.regular
+		data: []u8
+		switch fontID {
+		case .Regular:
+			data = ctx.fontData.regular
+		case .Bold:
+			data = ctx.fontData.bold
+		case .Italic:
+			data = ctx.fontData.italic
+		}
 		ctx.fonts[fontID] = openFontBytes(data, size)
 		if ctx.fonts[fontID] == nil {
 			fmt.eprintln("[Error] Failed to open the UI font:", SDL.GetError())
 			return false
-		}
-		if fontID == .Italic {
-			ttf.SetFontStyle(ctx.fonts[fontID], {.ITALIC})
 		}
 		if len(ctx.fontData.emoji) > 0 {
 			ctx.emojiFonts[fontID] = openFontBytes(ctx.fontData.emoji, size)

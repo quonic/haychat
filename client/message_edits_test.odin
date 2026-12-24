@@ -544,7 +544,13 @@ testMessageEditListIsCheckedEditByEdit :: proc(t: ^testing.T) {
 	)
 	State_applyRuntimeEvent(&state, &event)
 	ClientTransportRuntimeEvent_deinit(&event)
-	edits, statuses, loaded := State_messageEdits(&state, MESSAGE_EDIT_TEST_SERVER, .Room, room, 40)
+	edits, statuses, failures, loaded := State_messageEdits(
+		&state,
+		MESSAGE_EDIT_TEST_SERVER,
+		.Room,
+		room,
+		40,
+	)
 	assert(
 		loaded &&
 		len(edits) == 2 &&
@@ -553,6 +559,169 @@ testMessageEditListIsCheckedEditByEdit :: proc(t: ^testing.T) {
 		edits[0].content == "v1",
 		fmt.tprintf("expected the list checked edit by edit, got %v", statuses),
 	)
+	assert(
+		len(failures) == 2 && failures[0] == .None && failures[1] == .Signature,
+		fmt.tprintf("expected why the second failed, got %v", failures),
+	)
+	// A live edit joins the list with a verdict and a reason of its own.
+	messageEditTestApplyEdit(
+		&state,
+		.Room,
+		room,
+		MESSAGE_EDIT_TEST_PEER,
+		0,
+		40,
+		3,
+		messageEditTestPeerEdit(&state, MESSAGE_EDIT_TEST_PEER, original, 3, ""),
+	)
+	edits, statuses, failures, _ = State_messageEdits(
+		&state,
+		MESSAGE_EDIT_TEST_SERVER,
+		.Room,
+		room,
+		40,
+	)
+	assert(
+		len(edits) == 3 &&
+		len(statuses) == 3 &&
+		len(failures) == 3 &&
+		failures[1] == .Signature &&
+		statuses[2] == .Failed &&
+		failures[2] == .Empty,
+		fmt.tprintf("expected each failed edit's own reason, got %v", failures),
+	)
+}
+
+// The account's pin goes, as if this client had not fetched it yet.
+@(private = "file")
+messageEditTestDropPin :: proc(state: ^State, userID: int) {
+	store := &state.e2ee[State_e2eeServerIndex(state^, MESSAGE_EDIT_TEST_SERVER)].store
+	for pin, index in store.pins {
+		if pin.userID == userID {
+			ordered_remove(&store.pins, index)
+			return
+		}
+	}
+}
+
+// #156: edits that waited (here for the author's pin) are reported exactly once when they
+// settle, verified or failed, in rooms and direct conversations, also when all settle at once;
+// one that a live notice settles by itself is printed only by that notice.
+@(test)
+testEditsThatWaitedAreReportedOnceWhenTheySettle :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	builder := strings.builder_make()
+	harness := HeadlessHarness {
+		state = messageEditTestState(),
+		out   = strings.to_writer(&builder),
+	}
+	defer testHeadlessHarnessDeinit(&harness, &builder)
+	state := &harness.state
+	state.recordMessageEditNotes = true
+	room := common.GENERAL_ROOM_ID
+	server := MESSAGE_EDIT_TEST_SERVER
+	peer := MESSAGE_EDIT_TEST_PEER
+	self := MESSAGE_EDIT_TEST_SELF
+	messageEditTestRoomMessage(state, peer, 80, "good")
+	messageEditTestRoomMessage(state, peer, 81, "forged")
+	messageEditTestRoomMessage(state, peer, 82, "live")
+	testApplyDirectMessage(state, server, 83, peer, self, "dm", "peer", "self")
+	good := messageEditTestRoomEntry(state, 80).clientMessageId
+	forged := messageEditTestRoomEntry(state, 81).clientMessageId
+	live := messageEditTestRoomEntry(state, 82).clientMessageId
+	dm := State_directMessageEntry(state, server, peer, 83).clientMessageId
+	roomEdits := [3]common.MessageEdit {
+		messageEditTestPeerEdit(state, peer, good, 1, "good, edited"),
+		messageEditTestPeerEdit(state, MESSAGE_EDIT_TEST_OTHER, forged, 2, "forged, edited"),
+		messageEditTestPeerEdit(state, peer, live, 3, "live, edited"),
+	}
+	later := messageEditTestPeerEdit(state, peer, live, 5, "live, edited twice")
+	dmEdit := messageEditTestEdit(state, .Direct, self, peer, peer, dm, 4, "dm, edited")
+
+	messageEditTestDropPin(state, peer)
+	for edit, index in roomEdits {
+		event := ClientTransportRuntimeEvent {
+			kind        = .MessageEdited,
+			serverID    = server,
+			editKind    = .Room,
+			roomID      = room,
+			senderID    = peer,
+			messageID   = 80 + index,
+			editCount   = 1,
+			messageEdit = edit,
+		}
+		headlessHandleRuntimeEvent(&harness, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	dmEvent := ClientTransportRuntimeEvent {
+		kind        = .MessageEdited,
+		serverID    = server,
+		editKind    = .Direct,
+		senderID    = peer,
+		peerUserID  = self,
+		messageID   = 83,
+		editCount   = 1,
+		messageEdit = dmEdit,
+	}
+	headlessHandleRuntimeEvent(&harness, &dmEvent)
+	ClientTransportRuntimeEvent_deinit(&dmEvent)
+	output := testHeadlessTakeOutput(&builder)
+	assert(
+		strings.count(output, `"event":"message_edited"`) == 4 &&
+		strings.count(output, `"editStatus":"pending"`) == 4,
+		fmt.tprintf("expected four edits waiting, got %s", output),
+	)
+
+	// The author's pin is back when a second edit of message 82 arrives: that notice's line
+	// says how it settled, and nothing is printed for it again.
+	testMessageSigner(state, server, peer)
+	event := ClientTransportRuntimeEvent {
+		kind        = .MessageEdited,
+		serverID    = server,
+		editKind    = .Room,
+		roomID      = room,
+		senderID    = peer,
+		messageID   = 82,
+		editCount   = 2,
+		messageEdit = later,
+	}
+	headlessHandleRuntimeEvent(&harness, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+	output = testHeadlessTakeOutput(&builder)
+	assert(
+		strings.count(output, `"event":"message_edited"`) == 1 &&
+		strings.contains(output, `"content":"live, edited twice"`),
+		fmt.tprintf("expected one line for the live edit, got %s", output),
+	)
+
+	State_messageEditsKeysChanged(state, server)
+	State_messageEditsKeysChanged(state, server)
+	headlessWriteMessageEditNotes(&harness)
+	output = testHeadlessTakeOutput(&builder)
+	expected := [3]string {
+		`"kind":"room","conversationID":1,"messageID":80,"senderID":51,"found":true,` +
+		`"editCount":1,"editID":1,"editStatus":"verified","editFailure":"none",` +
+		`"content":"good, edited"}`,
+		`"kind":"room","conversationID":1,"messageID":81,"senderID":51,"found":true,` +
+		`"editCount":1,"editID":0,"editStatus":"failed","editFailure":"signature",` +
+		`"content":"forged"}`,
+		`"kind":"dm","conversationID":51,"messageID":83,"senderID":51,"found":true,` +
+		`"editCount":1,"editID":4,"editStatus":"verified","editFailure":"none",` +
+		`"content":"dm, edited"}`,
+	}
+	for line in expected {
+		assert(
+			strings.count(output, line) == 1,
+			fmt.tprintf("expected exactly one line %s, got %s", line, output),
+		)
+	}
+	assert(
+		strings.count(output, "\n") == 3,
+		fmt.tprintf("expected one line for each edit that settled, got %s", output),
+	)
+	headlessWriteMessageEditNotes(&harness)
+	assert(testHeadlessTakeOutput(&builder) == "", "expected nothing printed twice")
 }
 
 // What goes out is signed by this profile over the message's own ID; others' messages, sealed

@@ -88,6 +88,9 @@ State :: struct {
 	messageEditComposer:            MessageEditComposer,
 	messageDeleteDialog:            MessageDeleteDialog,
 	editHistory:                    EditHistoryPopover,
+	editHistorySerial:              int,
+	// Esc closed the history and may still be held: its repeats must not reach the inline edit.
+	editHistoryEscHeld:             bool,
 	// Wakes the UI loop when the worker queues events; kept so the worker can be restarted
 	// after a settings change.
 	networkWake:                    NetworkWorkerEventQueuedProc,
@@ -137,6 +140,9 @@ State :: struct {
 	// prints after the event that caused them, recorded only while recordDirectNotes is set.
 	recordDirectNotes:              bool,
 	directNotes:                    [dynamic]DirectNote,
+	// Edits that waited and settled (message_edits.odin), for the harness as well.
+	recordMessageEditNotes:         bool,
+	messageEditNotes:               [dynamic]MessageEditNote,
 	// Encrypted rooms' member logs per server (room_log.odin): verified state, creates and
 	// changes waiting for keys, the rooms the harness reports on (recordRoomLogNotes), and a
 	// hook E4b sets to hear about verified changes.
@@ -340,6 +346,7 @@ State_deinit :: proc(state: ^State) {
 	State_roomChainsDeinit(state)
 	State_sentMessagesDeinit(state)
 	delete(state.directNotes)
+	delete(state.messageEditNotes)
 	state^ = {}
 }
 

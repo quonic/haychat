@@ -1,0 +1,71 @@
+package client
+
+import "core:fmt"
+import "core:os"
+import "core:testing"
+import "core:time/datetime"
+import "core:time/timezone"
+
+// The zone ./check.sh runs this suite in: one hour ahead of UTC, two in summer. As a rule
+// string it needs no zone database.
+LOCAL_TIME_TEST_ZONE :: "CET-1CEST,M3.5.0,M10.5.0/3"
+
+// Daylight saving follows the time shown: a winter and a summer time are converted with their
+// own offsets, whatever today's is, also right around the switch and over a day's end.
+@(test)
+testLocalTimeTextFollowsTheShownDay :: proc(t: ^testing.T) {
+	if zone, _ := os.lookup_env("TZ", context.temp_allocator); zone != LOCAL_TIME_TEST_ZONE {
+		// Any other zone: only that the text is a time in it, checked against Odin's own zone
+		// data when there is any.
+		region, ok := timezone.region_load("local", context.temp_allocator)
+		if !ok {
+			return
+		}
+		for hour in ([?]string{"2026-01-15 12:00", "2026-07-15 12:00"}) {
+			month := i8(hour[6] - '0')
+			utc := datetime.DateTime {
+				date = {2026, month, 15},
+				time = {hour = 12},
+			}
+			local, converted := timezone.datetime_to_tz(utc, region)
+			assert(converted, "expected Odin to convert the time")
+			expected := fmt.tprintf(
+				"%04d-%02d-%02d %02d:%02d",
+				local.year,
+				local.month,
+				local.day,
+				local.hour,
+				local.minute,
+			)
+			got := localTimeText(fmt.tprintf("%s:00.25+00", hour))
+			assert(got == expected, fmt.tprintf("expected %s, got %s", expected, got))
+		}
+		return
+	}
+	cases := [?][2]string {
+		{"2026-01-15 12:00:00.123456+00", "2026-01-15 13:00"},
+		{"2026-07-15 12:00:00+00", "2026-07-15 14:00"},
+		// The switches of 2026: 29 March and 25 October at 01:00 UTC.
+		{"2026-03-29 00:59:59+00", "2026-03-29 01:59"},
+		{"2026-03-29 01:00:00+00", "2026-03-29 03:00"},
+		{"2026-10-25 00:59:59+00", "2026-10-25 02:59"},
+		{"2026-10-25 01:00:00+00", "2026-10-25 02:00"},
+		// A day (and a year) further on, and a server that sends another offset.
+		{"2026-12-31 23:30:00+00", "2027-01-01 00:30"},
+		{"2026-07-15 12:00:00-05:30", "2026-07-15 19:30"},
+	}
+	for entry in cases {
+		got := localTimeText(entry[0])
+		assert(
+			got == entry[1],
+			fmt.tprintf("expected %s to read %s, got %s", entry[0], entry[1], got),
+		)
+	}
+}
+
+@(test)
+testLocalTimeTextKeepsWhatItCannotRead :: proc(t: ^testing.T) {
+	_ = t
+	assert(localTimeText("soon") == "soon", "expected an unreadable time as it came")
+	assert(localTimeText("") == "", "expected no time to stay empty")
+}

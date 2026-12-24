@@ -2553,6 +2553,7 @@ headlessHandleRuntimeEvent :: proc(harness: ^HeadlessHarness, event: ^ClientTran
 	headlessWriteDirectNotes(harness)
 	headlessWriteRoomLogNotes(harness)
 	headlessWriteRoomChainNotes(harness)
+	headlessWriteMessageEditNotes(harness)
 	// Applying a voice event can start or stop the engine; report that right after it.
 	headlessPollVoice(harness)
 	headlessPollVideo(harness)
@@ -2861,6 +2862,7 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	// #78: chain retries whose back-off passed, and what they changed.
 	State_roomChainsTick(&harness.state)
 	headlessWriteRoomChainNotes(harness)
+	headlessWriteMessageEditNotes(harness)
 }
 
 headlessHandleLine :: proc(harness: ^HeadlessHarness, line: string) {
@@ -2877,6 +2879,7 @@ headlessHandleLine :: proc(harness: ^HeadlessHarness, line: string) {
 		parsed.command.run(harness, &parsed)
 		headlessWriteDirectNotes(harness)
 		headlessWriteRoomLogNotes(harness)
+		headlessWriteMessageEditNotes(harness)
 	}
 }
 
@@ -2916,6 +2919,7 @@ headlessConnectAndWait :: proc(
 	state.recordDirectNotes = true
 	state.recordRoomLogNotes = true
 	state.recordRoomChainNotes = true
+	state.recordMessageEditNotes = true
 	state.voice.e2ee.recordNotes = true
 	// The key store is written like the GUI writes it (keystore.odin), so a profile run twice
 	// keeps its pins.

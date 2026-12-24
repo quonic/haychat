@@ -22,6 +22,7 @@ viewDirectChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 	serverID := state.selected_server_id
 	peerUserID := view.peerUserID
 	viewE2EEKeyBanner(state, ctx, &area, serverID, peerUserID)
+	viewEditHistoryKeys(state, ctx, view.lines, serverID, .Direct, peerUserID)
 	composer := view.composer
 	action := DirectComposerAction.None
 	attachClicked := false
@@ -126,16 +127,19 @@ viewDirectChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 	if view.isLoadingHistory {
 		emptyText = "Loading messages…"
 	}
+	historyMarker, revealMarker := viewEditHistoryMarker(state, serverID, .Direct, peerUserID)
 	transcript := ui.transcript(
 		ctx,
 		ui.idOf("dm-transcript", serverID, peerUserID),
 		area,
 		transcriptUnits(ctx, view.lines, serverID, .Direct, peerUserID),
 		emptyText,
+		historyMarker,
+		revealMarker,
 	)
 	viewTranscriptContextMenu(state, ctx, transcript, serverID, .Direct, peerUserID)
 	viewTranscriptCardAction(state, ctx, transcript, view.lines, serverID, .Direct, peerUserID)
-	viewTranscriptEditMarker(state, ctx, transcript, serverID, .Direct, peerUserID)
+	viewTranscriptEditMarker(state, ctx, transcript, area, serverID, .Direct, peerUserID)
 }
 
 DirectComposerAction :: enum u8 {

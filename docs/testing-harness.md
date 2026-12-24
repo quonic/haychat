@@ -1032,7 +1032,7 @@ for a tombstone.
 
 | Event | Example |
 | --- | --- |
-| `message_edited` | `{"event":"message_edited","serverID":1,"kind":"room","conversationID":1,"messageID":31,"senderID":4,"found":true,"editCount":1,"editID":7,"editStatus":"verified","editFailure":"none","content":"the new text"}` (`conversationID` the room, or the DM's other side from this account's view; `found` false for a message this client has not loaded, which its next history page brings; `content` the version shown, which stays the last good one when `editStatus` is `failed` or `pending`; `editFailure` (M2) why it failed: `signature`, `no_key`, `kind`, `sealed`, `not_edit`, `moved`, `attachments`, `empty`, `replayed`, `not_member`, `bad_index`, `log_failed`. A sealed edit printed `pending` is not printed again when it opens: history, `room_opened` and `msg-edits` show it) |
+| `message_edited` | `{"event":"message_edited","serverID":1,"kind":"room","conversationID":1,"messageID":31,"senderID":4,"found":true,"editCount":1,"editID":7,"editStatus":"verified","editFailure":"none","content":"the new text"}` (`conversationID` the room, or the DM's other side from this account's view; `found` false for a message this client has not loaded, which its next history page brings; `content` the version shown, which stays the last good one when `editStatus` is `failed` or `pending`; `editFailure` (M2) why it failed: `signature`, `no_key`, `kind`, `sealed`, `not_edit`, `moved`, `attachments`, `empty`, `replayed`, `not_member`, `bad_index`, `log_failed`. An edit printed `pending`, whether as `message_edited` or in a history, is waiting for the author's pin, its chain key or the room's log; when it settles, `message_edited` is printed for it once, `verified` or `failed` (#156), also when several settle at once, so `wait message_edited` sees it. A `message_edited` that already prints the settled state is not repeated, an edit that a later one replaced while it waited is not printed by itself, and neither is one whose message was deleted) |
 | `message_deleted` | `{"event":"message_deleted","serverID":1,"kind":"dm","conversationID":4,"messageID":40,"senderID":4,"found":true,"deleted":true,"removedByServer":false}` (`removedByServer` true unless the author's signature verified against the pin) |
 | `message_edits` | `{"event":"message_edits","serverID":1,"kind":"room","conversationID":1,"messageID":31,"found":true,"edits":[{"id":7,"timestamp":"2026-11-19 12:00:00.123456+00","status":"verified","content":"the new text"}]}` (only verified edits print their content) |
 
@@ -1045,8 +1045,9 @@ forged one refused) and deleted, a From join newcomer that hears nothing of edit
 messages, a deleted message's file refused ("The message with this file was deleted"), and (M2)
 an encrypted Full history room: a sealed edit opened by the other member with its history, no
 text in the stored edit, a forged seal refused, a member added later reading the latest version
-through the forwarded chain, the author's delete, and an admin's delete read as removed by the
-server.
+through the forwarded chain (sealed on another chain than the message, after its author's
+restart; an edit first printed `pending` must be printed verified exactly once), the author's
+delete, and an admin's delete read as removed by the server.
 
 ## Measurements
 
@@ -1560,11 +1561,20 @@ composer with an "Editing message" bar over a field holding the message's text,
 Select the text with `key Ctrl+A` before typing a replacement. An edited message is drawn with
 its latest text and "(edited)" after it, its own drawn text and widget (`room-edited SERVER ROOM
 MESSAGE` / `dm-edited SERVER USER MESSAGE`); `hover "(edited)"` (or a click on it, which pins
-it) opens "Edit history" with "Original" and "Edit N", each with its time, and every version's
-text, so `wait-count 2 "LATEST TEXT"` sees the latest both in the transcript and in the
-history. **Delete message…** opens "Delete message" with `message-delete-confirm SERVER` and
+it) opens "Edit history" with "Original" and "Edit N", each with its local time, and every
+version's text, so `wait-count 2 "LATEST TEXT"` sees the latest both in the transcript and in
+the history. A failed edit has "This edit could not be verified" and its reason under it. A
+history that does not fit scrolls (`scroll-until "Edit N" X Y NOTCHES` with X Y over its rows,
+below its title; the message it belongs to stays in view beside it). `key Ctrl+Up` opens the
+newest edited message's history (first that of the message being edited) and then the next older
+one's, `key Ctrl+Down` goes back; an open one, which then says "Esc to close", takes Escape, and
+Up, Down, PageUp and PageDown when it scrolls, and leaves every other key to the field that has
+the keyboard. **Delete message…** opens "Delete message" with `message-delete-confirm SERVER` and
 `message-delete-cancel SERVER`; the message then reads "Message deleted" (the author's signed
-delete) or "Removed by the server" in grey italics.
+delete) or "Removed by the server" in grey italics. The newest message of a direct conversation
+is also drawn under the name in its **Direct Messages** row: its latest version is there a
+second time (`wait-count 2`; a text the row cuts with "…" is still found whole), and so is a
+tombstone's sentence.
 
 ```text
 right-click "my message"
@@ -1745,7 +1755,12 @@ hovers "(edited)" and the history shows the original and both edits, deletes it 
 ("Message deleted"; bob prints `removedByServer` false), and as an admin deletes a message bob
 just posted ("Removed by the server"; bob prints `removedByServer` true). In her encrypted
 conversation with bob she opens an edit with Up and cancels it with Escape, then sends, edits
-(sealed) and deletes a message; bob prints the edit verified and the signed tombstone.
+(sealed) and deletes a message; bob prints the edit verified and the signed tombstone, and the
+preview under bob's name follows both. In between (#157) bob edits a message 20 times: with a
+draft in the composer alice opens its history with Ctrl+Up, scrolls to the last edit, goes back
+with Page Up and on to her own message's history with Ctrl+Up, closes it with Escape and sends
+the draft, which bob must receive; and with an inline edit open, Escape closes the history
+first and the edit only when pressed again.
 Step 16 (#208) is video, on pattern sources only (`video-source`; the window's camera driver is
 SDL's dummy one): alice joins `#general`'s voice, where bob still is; bob starts a 640x360
 pattern camera and her grid shows his tile with pictures; she turns on her own camera from the
@@ -1756,14 +1771,18 @@ Video she saves a streams-per-room limit one lower (bob must print `video_settin
 then the server's own again (bob prints it too); last she looks at her other room for three
 seconds and comes back, and bob's newest camera `video_bitrate` must say `"paused":true` and
 then `"paused":false` (V11).
-alice takes 77 screenshots on the way (`01-…` to `75-…`, `06b-server-settings.bmp` and
-`73b-video-general.bmp`). The script reads their names from the `screenshot`
+alice takes screenshots on the way (`01-…` to `75-…`, with a few `b` to `e` ones between). The script reads their names from the `screenshot`
 lines of the GUI script it generates, deletes any files with those names before the window
 opens, and at the end prints every path and fails naming each one that was not written, so a
 new shot needs no count to update and leftovers from an earlier run never count. They stay in
 `HAYCHAT_UI_SCREENSHOT_DIR` when set and otherwise in a new temporary directory, which disappears with the container under `./dev.sh`; set
 `HAYCHAT_DEV_UI_SCREENSHOTS=DIR` to have `./dev.sh live` or `./dev.sh ci` mount a host
 directory for them.
+Step 17 (#168) needs no server: a plain window (no script, offscreen, with a configuration and
+runtime directory of its own) runs, and a second start on its profile must exit with code 0
+after the window printed that it was asked for; then, with a headless client on the profile, a
+second start must exit with code 1 and "HayChat is already running with this profile" within ten
+seconds, leaving no request behind.
 `dev/ui-smoke.sh 127.0.0.1:12345` also runs on the host against any server.
 
 ## Voice Engine Loopback

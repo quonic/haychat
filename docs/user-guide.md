@@ -19,6 +19,11 @@ The window opens at once; connecting happens in the background.
   change the global display name, add servers (with the same **I have an invite code**
   choice), and open a server's own settings from the server list. Changing the global name
   reconnects every server that has no name of its own, and each server renames your account (see [Display names](rooms-and-accounts.md#display-names)).
+- **One window.** Starting HayChat again while it runs brings the window you have to the front
+  instead of opening another. On Wayland desktops, where a program may not take the focus by
+  itself, the window may only be marked as asking for attention. "HayChat is already running
+  with this profile" appears when no window answers, for example because HayChat runs without
+  one (see [One client per profile](client-configuration.md#one-client-per-profile)).
 
 ### Server Settings
 
@@ -189,6 +194,12 @@ Each room has an access mode, chosen when it is created:
   are labelled "You"), **Load older messages**, and a composer like the room one. A message that
   arrives for a conversation moves it to the top of **Direct Messages**. Conversations belong to
   one server; the rail has no separate direct-message button.
+- **Previews.** Under each name in **Direct Messages** a grey line shows the conversation's
+  newest message, cut to the width of the list (rest the pointer on the row for more of it). It
+  reads as the message itself does: an edited message shows its latest version, a deleted one
+  "Message deleted" or "Removed by the server", one with only files "Attachment: NAME" or
+  "3 attachments", and one that could not be opened says so. Nothing shows there that your
+  client could not check.
 - **Unread counts.** A channel or conversation with unread messages is drawn bold with a count
   badge ("99+" from 100 on). The client marks the conversation you are looking at (selected, with
   the window focused) read up to its newest loaded message, and reading on one device clears the
@@ -234,12 +245,19 @@ not. Admins can also delete other people's room messages.
   up encryption…" and the edit goes out by itself once it can. An encrypted message that could
   not be opened cannot be edited.
 - **"(edited)".** An edited message shows its latest version with **(edited)** after it. Rest
-  the pointer on it (or click it) for its **Edit history**: the original and each edit, oldest
-  first, with the time of each. An edit is shown only once your client has checked that its
-  author signed it; one still waiting for a key reads "Waiting for key…", and one that does not
-  check out reads "This edit could not be verified" and is never shown: the message keeps its
-  last good version and reads **(edited) · An edit could not be verified**. Editing never
-  makes a message unread again.
+  the pointer on it (or click it, which keeps it open) for its **Edit history**: the original
+  and each edit, oldest first, with the time of each on your computer's clock. A long history
+  scrolls. An edit is shown only once your client has checked that its author signed it; one
+  still waiting for a key reads "Waiting for key…", and one that does not check out reads "This
+  edit could not be verified" with the reason, and is never shown: the message keeps its last
+  good version and reads **(edited) · An edit could not be verified**. Editing never makes a
+  message unread again.
+- **Edit history from the keyboard.** Ctrl+Up opens the history of the newest edited message in
+  the conversation, and pressed again that of the one before it; Ctrl+Down goes back to a newer
+  one. While you are editing a message, Ctrl+Up opens that message's history first. Up, Down,
+  Page Up and Page Down scroll a history that is longer than its box, and Esc closes it. You can
+  keep typing meanwhile: what is in the message box, and an edit you have started, stay as they
+  are. This finds the messages that are loaded; **Load older messages** brings more.
 - **Deleting.** **Delete message…** asks first: deleting erases the message's text, its files
   and its edit history from the server for everyone. The message's place stays, as one grey
   line with its sender: **Message deleted**. Deleting does not recall anything: whoever already
