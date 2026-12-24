@@ -3,15 +3,14 @@ package client
 // Video receive (#89 design 3, 6 and 8.1, V14-V15, #207): the receive thread of one video
 // session. The network worker opens channel 3 datagrams and copies each fragment into the
 // inbound ring here (VideoReceiver_pushFragment, never borrowing the datagram); the receive
-// thread takes them out, reassembles each stream's frames, opens the end-to-end seal in
-// encrypted rooms, decodes and publishes the pictures to the frame store, asks for keyframes and
-// writes one receiver report a second.
+// thread takes them out, reassembles each stream's frames and asks the server for the fragments
+// that were lost (video_reassembly.odin, protocol 44), opens the end-to-end seal in encrypted
+// rooms, decodes and publishes the pictures to the frame store, asks for keyframes and writes one
+// receiver report a second.
 //
-// Reassembly (VideoReassembler, pure): fragments are placed by fragmentIndex into the frame's
-// slot (out of order is fine, duplicates are counted and ignored, a fragment whose header
-// differs from the frame's is dropped); a frame is complete when every fragment arrived. A frame
-// still incomplete VIDEO_REASSEMBLY_TIMEOUT_MS after its first fragment, or older than a frame
-// that completed, is given up, and any later fragment of it (or of an older frame) is late.
+// Time: every fragment is stamped when the network worker received it, and reassembly runs on
+// those stamps, never past the oldest fragment still in the ring. A slow decode therefore delays
+// the pictures but never looks like loss, and does not lengthen the measured round trip.
 //
 // Loss and decodability (VideoFrameTracker, pure): the stream list says how many temporal layers
 // a stream has (VideoStreamInfo.temporalLayers, #233) and each count has one pattern after a
@@ -24,8 +23,9 @@ package client
 // until the next frame of layer 1 or below; layer 2 frames are discardable. A frame whose layer
 // is not the one its number says means a keyframe was missed: the stream waits for the next one.
 //
-// Keyframe requests (design 3): when a stream needs a keyframe, at once and then every
-// VIDEO_KEYFRAME_RETRY_MS while it still needs one, at most VIDEO_KEYFRAME_REQUESTS_PER_SECOND a
+// Keyframe requests (design 3): when a stream needs a keyframe because repair failed (or the
+// frame could not be used), at once and then every VIDEO_KEYFRAME_RETRY_MS while it still needs
+// one and none is arriving, at most VIDEO_KEYFRAME_REQUESTS_PER_SECOND a
 // second for the whole session (the server's limit per viewer), and never for a picture above
 // the size limit (a keyframe would be as large), while the sender's voice key is missing (the
 // voice e2ee code asks for that key; the request follows once it arrived), or without the video
@@ -46,9 +46,6 @@ import "core:thread"
 import "core:time"
 
 VIDEO_INBOUND_CAPACITY :: 2048
-VIDEO_REASSEMBLY_SLOTS :: 4
-VIDEO_REASSEMBLY_TIMEOUT_MS :: 500
-VIDEO_FRAGMENT_BITMAP_WORDS :: (common.VIDEO_FRAME_FRAGMENTS_MAX + 63) / 64
 // Two kinds for every speaker the voice engine can hear.
 VIDEO_RECEIVE_STREAMS_MAX :: 2 * VOICE_MAX_SPEAKERS
 VIDEO_KEYFRAME_RETRY_MS :: 1000
@@ -57,6 +54,10 @@ VIDEO_RECEIVER_REPORT_INTERVAL_MS :: 1000
 VIDEO_TRACKED_LAYERS :: common.VIDEO_TEMPORAL_LAYERS_MAX
 // How long the receive thread waits for fragments before it looks at its timers.
 VIDEO_RECEIVE_POLL_MS :: 20
+// The same while a frame is unfinished, whose repairs have to be asked for in time.
+VIDEO_REPAIR_POLL_MS :: 5
+// NACKs stay a little under the relay's limit, whose bucket refills on another clock.
+VIDEO_NACK_RATE :: 0.9 * common.VIDEO_NACKS_PER_SECOND
 VIDEO_SINK_PATH_MAX :: 512
 
 // What a sink does with each decoded picture of a stream (the harness's video-sink).
@@ -122,6 +123,8 @@ VideoInboundFragment :: struct {
 	fragmentIndex: u16,
 	fragmentCount: u16,
 	timestamp:     u32,
+	// When the network worker received it (videoMonotonicMS), plus a test build's delay.
+	arrivedAtMS:   i64,
 	length:        u16,
 	payload:       [common.VIDEO_FRAGMENT_PAYLOAD_MAX]u8,
 }
@@ -137,8 +140,13 @@ VideoInboundRing :: struct {
 	pushed:   u64,
 }
 
-// Copies fragment into the ring, dropping the oldest when it is full. Any thread.
-VideoInboundRing_push :: proc(ring: ^VideoInboundRing, fragment: ^common.ServerVideoFragment) {
+// Copies fragment into the ring, dropping the oldest when it is full. arrivedAtMS is now, or
+// later in a HAYCHAT_TEST_FAULTS build with a delay: the fragment comes out then. Any thread.
+VideoInboundRing_push :: proc(
+	ring: ^VideoInboundRing,
+	fragment: ^common.ServerVideoFragment,
+	arrivedAtMS: i64,
+) {
 	sync.mutex_lock(&ring.mutex)
 	if ring.count == VIDEO_INBOUND_CAPACITY {
 		ring.head = (ring.head + 1) % VIDEO_INBOUND_CAPACITY
@@ -155,6 +163,7 @@ VideoInboundRing_push :: proc(ring: ^VideoInboundRing, fragment: ^common.ServerV
 	item.fragmentIndex = fragment.fragmentIndex
 	item.fragmentCount = fragment.fragmentCount
 	item.timestamp = fragment.timestamp
+	item.arrivedAtMS = arrivedAtMS
 	item.length = u16(copy(item.payload[:], fragment.payload))
 	ring.count += 1
 	ring.pushed += 1
@@ -162,7 +171,8 @@ VideoInboundRing_push :: proc(ring: ^VideoInboundRing, fragment: ^common.ServerV
 	sync.cond_signal(&ring.cond)
 }
 
-// Moves the oldest fragment into out, waiting up to timeoutMS when the ring is empty.
+// Moves the oldest fragment into out, waiting up to timeoutMS when there is none (or, with a
+// test delay, none is due).
 VideoInboundRing_pop :: proc(
 	ring: ^VideoInboundRing,
 	out: ^VideoInboundFragment,
@@ -170,14 +180,16 @@ VideoInboundRing_pop :: proc(
 ) -> bool {
 	sync.mutex_lock(&ring.mutex)
 	defer sync.mutex_unlock(&ring.mutex)
-	if ring.count == 0 && timeoutMS > 0 {
+	waitMS := VideoInboundRing_waitMS(ring, timeoutMS)
+	if waitMS > 0 {
 		_ = sync.cond_wait_with_timeout(
 			&ring.cond,
 			&ring.mutex,
-			time.Duration(timeoutMS) * time.Millisecond,
+			time.Duration(waitMS) * time.Millisecond,
 		)
+		waitMS = VideoInboundRing_waitMS(ring, timeoutMS)
 	}
-	if ring.count == 0 {
+	if ring.count == 0 || waitMS > 0 {
 		return false
 	}
 	item := &ring.items[ring.head]
@@ -188,290 +200,34 @@ VideoInboundRing_pop :: proc(
 	return true
 }
 
+// How long until there may be a fragment to take: 0 when one is there, at most timeoutMS. The
+// caller holds the mutex.
+@(private = "file")
+VideoInboundRing_waitMS :: proc(ring: ^VideoInboundRing, timeoutMS: int) -> int {
+	if ring.count == 0 {
+		return timeoutMS
+	}
+	when HAYCHAT_TEST_FAULTS {
+		early := ring.items[ring.head].arrivedAtMS - videoMonotonicMS()
+		return clamp(int(early), 0, max(timeoutMS, 1))
+	} else {
+		return 0
+	}
+}
+
+// The time up to which everything that arrived was taken out: nowMS, or when the oldest fragment
+// still in the ring arrived.
+VideoInboundRing_processedMS :: proc(ring: ^VideoInboundRing, nowMS: i64) -> i64 {
+	sync.mutex_lock(&ring.mutex)
+	defer sync.mutex_unlock(&ring.mutex)
+	if ring.count == 0 {
+		return nowMS
+	}
+	return min(nowMS, ring.items[ring.head].arrivedAtMS)
+}
+
 VideoInboundRing_wake :: proc(ring: ^VideoInboundRing) {
 	sync.cond_broadcast(&ring.cond)
-}
-
-// ── Reassembly (pure) ─────────────────────────────────────────────
-
-VideoAssemblySlot :: struct {
-	used:          bool,
-	frameNumber:   u32,
-	flags:         u8,
-	layer:         u8,
-	codec:         common.VideoCodec,
-	timestamp:     u32,
-	fragmentCount: u16,
-	received:      u16,
-	// The last fragment's payload length (the only one that may be short); -1 until it came.
-	lastLength:    int,
-	bitmap:        [VIDEO_FRAGMENT_BITMAP_WORDS]u64,
-	firstAtMS:     i64,
-	buffer:        []u8,
-}
-
-// A frame the reassembler is done with: complete, or given up incomplete.
-VideoResolvedFrame :: struct {
-	frameNumber: u32,
-	flags:       u8,
-	layer:       u8,
-	complete:    bool,
-}
-
-// A complete frame. data borrows the reassembler's slot until the next call.
-VideoAssembledFrame :: struct {
-	frameNumber: u32,
-	flags:       u8,
-	layer:       u8,
-	codec:       common.VideoCodec,
-	timestamp:   u32,
-	data:        []u8,
-}
-
-// What one add or expire resolved: frames given up (oldest first), then at most one complete.
-VideoReassemblyOutput :: struct {
-	dropped:      [VIDEO_REASSEMBLY_SLOTS + 1]VideoResolvedFrame,
-	droppedCount: int,
-	complete:     bool,
-	frame:        VideoAssembledFrame,
-}
-
-VideoFragmentOutcome :: enum u8 {
-	Accepted,
-	Completed,
-	Duplicate, // that fragment of the frame already arrived
-	Late, // a frame already completed or given up, or older than every frame in progress
-	Mismatched, // a header that differs from the frame's, or a short fragment before the last
-}
-
-VideoReassemblyStats :: struct {
-	fragments:        u64,
-	duplicates:       u64,
-	late:             u64,
-	mismatched:       u64,
-	framesComplete:   u64,
-	framesIncomplete: u64,
-}
-
-VideoReassembler :: struct {
-	slots:     [VIDEO_REASSEMBLY_SLOTS]VideoAssemblySlot,
-	// The newest frame completed or given up: fragments of it or older are late.
-	hasDone:   bool,
-	doneUpTo:  u32,
-	stats:     VideoReassemblyStats,
-	allocator: runtime.Allocator,
-}
-
-VideoReassembler_init :: proc(assembler: ^VideoReassembler, allocator := context.allocator) {
-	assembler^ = {}
-	assembler.allocator = allocator
-}
-
-VideoReassembler_destroy :: proc(assembler: ^VideoReassembler) {
-	for &slot in assembler.slots {
-		if slot.buffer != nil {
-			delete(slot.buffer, assembler.allocator)
-		}
-	}
-	assembler^ = {}
-}
-
-// Forgets every frame in progress (a new stream run); keeps the buffers and the counters.
-VideoReassembler_reset :: proc(assembler: ^VideoReassembler) {
-	for &slot in assembler.slots {
-		slot.used = false
-	}
-	assembler.hasDone = false
-	assembler.doneUpTo = 0
-}
-
-@(private = "file")
-VideoReassembler_giveUp :: proc(
-	assembler: ^VideoReassembler,
-	slot: ^VideoAssemblySlot,
-	out: ^VideoReassemblyOutput,
-) {
-	if out.droppedCount < len(out.dropped) {
-		out.dropped[out.droppedCount] = VideoResolvedFrame {
-			frameNumber = slot.frameNumber,
-			flags       = slot.flags,
-			layer       = slot.layer,
-			complete    = false,
-		}
-		out.droppedCount += 1
-	}
-	assembler.stats.framesIncomplete += 1
-	if !assembler.hasDone || slot.frameNumber > assembler.doneUpTo {
-		assembler.hasDone = true
-		assembler.doneUpTo = slot.frameNumber
-	}
-	slot.used = false
-}
-
-// Gives up every slot holding a frame older than frameNumber, oldest first.
-@(private = "file")
-VideoReassembler_giveUpOlder :: proc(
-	assembler: ^VideoReassembler,
-	frameNumber: u32,
-	out: ^VideoReassemblyOutput,
-) {
-	for {
-		oldest: ^VideoAssemblySlot
-		for &slot in assembler.slots {
-			if slot.used &&
-			   slot.frameNumber < frameNumber &&
-			   (oldest == nil || slot.frameNumber < oldest.frameNumber) {
-				oldest = &slot
-			}
-		}
-		if oldest == nil {
-			return
-		}
-		VideoReassembler_giveUp(assembler, oldest, out)
-	}
-}
-
-// Adds one fragment at nowMS. out receives what it resolved (out is cleared first).
-VideoReassembler_add :: proc(
-	assembler: ^VideoReassembler,
-	fragment: ^VideoInboundFragment,
-	nowMS: i64,
-	out: ^VideoReassemblyOutput,
-) -> VideoFragmentOutcome {
-	out^ = {}
-	assembler.stats.fragments += 1
-	frameNumber := fragment.frameNumber
-	if assembler.hasDone && frameNumber <= assembler.doneUpTo {
-		assembler.stats.late += 1
-		return .Late
-	}
-	count := int(fragment.fragmentCount)
-	index := int(fragment.fragmentIndex)
-	length := int(fragment.length)
-	if count < 1 ||
-	   count > common.VIDEO_FRAME_FRAGMENTS_MAX ||
-	   index >= count ||
-	   length < 1 ||
-	   length > common.VIDEO_FRAGMENT_PAYLOAD_MAX ||
-	   (index < count - 1 && length != common.VIDEO_FRAGMENT_PAYLOAD_MAX) {
-		assembler.stats.mismatched += 1
-		return .Mismatched
-	}
-	slot: ^VideoAssemblySlot
-	for &candidate in assembler.slots {
-		if candidate.used && candidate.frameNumber == frameNumber {
-			slot = &candidate
-			break
-		}
-	}
-	if slot == nil {
-		freeSlot: ^VideoAssemblySlot
-		oldest: ^VideoAssemblySlot
-		for &candidate in assembler.slots {
-			if !candidate.used {
-				if freeSlot == nil {
-					freeSlot = &candidate
-				}
-			} else if oldest == nil || candidate.frameNumber < oldest.frameNumber {
-				oldest = &candidate
-			}
-		}
-		if freeSlot == nil {
-			if frameNumber < oldest.frameNumber {
-				// Older than every frame in progress: resolving it now would go backwards.
-				assembler.stats.late += 1
-				return .Late
-			}
-			VideoReassembler_giveUp(assembler, oldest, out)
-			freeSlot = oldest
-		}
-		slot = freeSlot
-		needed := count * common.VIDEO_FRAGMENT_PAYLOAD_MAX
-		if len(slot.buffer) < needed {
-			if slot.buffer != nil {
-				delete(slot.buffer, assembler.allocator)
-			}
-			slot.buffer = make([]u8, needed, assembler.allocator)
-		}
-		slot.used = true
-		slot.frameNumber = frameNumber
-		slot.flags = fragment.flags
-		slot.layer = fragment.layer
-		slot.codec = fragment.codec
-		slot.timestamp = fragment.timestamp
-		slot.fragmentCount = fragment.fragmentCount
-		slot.received = 0
-		slot.lastLength = -1
-		slot.bitmap = {}
-		slot.firstAtMS = nowMS
-	}
-	if slot.fragmentCount != fragment.fragmentCount ||
-	   slot.flags != fragment.flags ||
-	   slot.layer != fragment.layer ||
-	   slot.codec != fragment.codec ||
-	   slot.timestamp != fragment.timestamp {
-		assembler.stats.mismatched += 1
-		return .Mismatched
-	}
-	word := index / 64
-	bit := u64(1) << uint(index % 64)
-	if slot.bitmap[word] & bit != 0 {
-		assembler.stats.duplicates += 1
-		return .Duplicate
-	}
-	slot.bitmap[word] |= bit
-	offset := index * common.VIDEO_FRAGMENT_PAYLOAD_MAX
-	copy(slot.buffer[offset:offset + length], fragment.payload[:length])
-	if index == count - 1 {
-		slot.lastLength = length
-	}
-	slot.received += 1
-	if int(slot.received) < count {
-		return .Accepted
-	}
-	VideoReassembler_giveUpOlder(assembler, frameNumber, out)
-	total := (count - 1) * common.VIDEO_FRAGMENT_PAYLOAD_MAX + slot.lastLength
-	out.complete = true
-	out.frame = VideoAssembledFrame {
-		frameNumber = frameNumber,
-		flags       = slot.flags,
-		layer       = slot.layer,
-		codec       = slot.codec,
-		timestamp   = slot.timestamp,
-		data        = slot.buffer[:total],
-	}
-	slot.used = false
-	assembler.hasDone = true
-	if frameNumber > assembler.doneUpTo {
-		assembler.doneUpTo = frameNumber
-	}
-	assembler.stats.framesComplete += 1
-	return .Completed
-}
-
-// Gives up every frame still incomplete VIDEO_REASSEMBLY_TIMEOUT_MS after its first fragment.
-VideoReassembler_expire :: proc(
-	assembler: ^VideoReassembler,
-	nowMS: i64,
-	out: ^VideoReassemblyOutput,
-) {
-	out^ = {}
-	for {
-		oldest: ^VideoAssemblySlot
-		for &slot in assembler.slots {
-			if slot.used &&
-			   nowMS - slot.firstAtMS >= VIDEO_REASSEMBLY_TIMEOUT_MS &&
-			   (oldest == nil || slot.frameNumber < oldest.frameNumber) {
-				oldest = &slot
-			}
-		}
-		if oldest == nil {
-			return
-		}
-		// Frames in progress older than the expired one go with it, so frames resolve in order.
-		VideoReassembler_giveUpOlder(assembler, oldest.frameNumber, out)
-		VideoReassembler_giveUp(assembler, oldest, out)
-	}
 }
 
 // ── Loss and decodability (pure) ──────────────────────────────────
@@ -496,7 +252,6 @@ videoTemporalLayer :: proc(offset: i64, layers: int) -> int {
 }
 
 // The frames of layer (below layers) are those whose offset % spacing is remainder.
-@(private = "file")
 videoLayerSpacing :: proc(layer, layers: int) -> (spacing: i64, remainder: i64) {
 	switch layers {
 	case 1:
@@ -591,6 +346,9 @@ VideoFrameTracker :: struct {
 	// Frames counted lost since the last VideoFrameTracker_takeLost.
 	lost:         int,
 	complete:     int,
+	// Those of lost of which nothing ever arrived, so that nobody knows how many fragments
+	// they had.
+	unseen:       int,
 }
 
 VideoFrameTracker_init :: proc(tracker: ^VideoFrameTracker, layers: int) {
@@ -646,13 +404,15 @@ VideoFrameTracker_resolve :: proc(
 	if isKeyframe {
 		if tracker.patternKnown && tracker.hasChecked[0] && n > tracker.checked[0] {
 			// Base frames of the old pattern that never came; the keyframe repairs them.
-			tracker.lost += videoLayerFramesBetween(
+			missed := videoLayerFramesBetween(
 				tracker.checked[0],
 				n,
 				tracker.patternBase,
 				0,
 				tracker.layers,
 			)
+			tracker.lost += missed
+			tracker.unseen += missed
 		}
 		tracker.patternKnown = true
 		tracker.patternBase = n
@@ -669,6 +429,7 @@ VideoFrameTracker_resolve :: proc(
 			tracker.patternKnown = false
 			tracker.needKeyframe = true
 			tracker.lost += 1
+			tracker.unseen += 1
 		} else if tracker.hasChecked[layer] && n <= tracker.checked[layer] {
 			return .Late
 		} else {
@@ -679,11 +440,15 @@ VideoFrameTracker_resolve :: proc(
 				}
 				if l == layer || VideoFrameTracker_layerActive(tracker, l, n) {
 					from := tracker.hasChecked[l] ? tracker.checked[l] : tracker.patternBase
-					VideoFrameTracker_markLost(
-						tracker,
+					missed := videoLayerFramesBetween(
+						from,
+						n,
+						tracker.patternBase,
 						l,
-						videoLayerFramesBetween(from, n, tracker.patternBase, l, tracker.layers),
+						tracker.layers,
 					)
+					VideoFrameTracker_markLost(tracker, l, missed)
+					tracker.unseen += missed
 				}
 				tracker.hasChecked[l] = true
 				tracker.checked[l] = last
@@ -728,11 +493,13 @@ VideoFrameTracker_frameUnusable :: proc(tracker: ^VideoFrameTracker, layer: u8) 
 	}
 }
 
-// The frames counted complete and lost since the last call, for the receiver report.
-VideoFrameTracker_take :: proc(tracker: ^VideoFrameTracker) -> (complete, lost: int) {
-	complete, lost = tracker.complete, tracker.lost
+// The frames counted complete and lost since the last call, and how many of the lost were never
+// seen at all, for the receiver report.
+VideoFrameTracker_take :: proc(tracker: ^VideoFrameTracker) -> (complete, lost, unseen: int) {
+	complete, lost, unseen = tracker.complete, tracker.lost, tracker.unseen
 	tracker.complete = 0
 	tracker.lost = 0
+	tracker.unseen = 0
 	return
 }
 
@@ -772,6 +539,14 @@ VideoReceiveStreamStats :: struct {
 	// Frames lost: never arrived (of the layers received) or given up incomplete.
 	framesLost:         u64,
 	keyframes:          u64,
+	// Fragments the network lost, before any repair, and what repair did about them.
+	fragmentsLost:      u64,
+	fragmentsAsked:     u64, // every try counts
+	fragmentsRepaired:  u64,
+	repairsUnused:      u64, // repairs that came too late, or of a fragment that was only slow
+	framesRepaired:     u64, // complete only thanks to a repair
+	nacksSent:          u64,
+	repairRTTMS:        int, // the measured time from a NACK to its repair; 0 before the first
 	framesDecoded:      u64,
 	framesSkipped:      u64, // complete, but not decodable (waiting for a keyframe, broken)
 	decodeErrors:       u64, // Error or Corrupted outcomes
@@ -862,6 +637,7 @@ VideoReceiver :: struct {
 	openBuffer:     []u8,
 	requestTimes:   [common.VIDEO_KEYFRAME_REQUESTS_PER_SECOND]i64,
 	requestNext:    int,
+	nackPacer:      VideoPacer, // in NACKs
 	reportAtMS:     i64,
 	lastReportMS:   i64,
 	reportsSent:    u64,
@@ -945,8 +721,9 @@ VideoReceiver_snapshot :: proc(
 VideoReceiver_pushFragment :: proc(
 	receiver: ^VideoReceiver,
 	fragment: ^common.ServerVideoFragment,
+	arrivedAtMS: i64,
 ) {
-	VideoInboundRing_push(&receiver.ring, fragment)
+	VideoInboundRing_push(&receiver.ring, fragment, arrivedAtMS)
 }
 
 VideoReceiver_overflow :: proc(receiver: ^VideoReceiver) -> u64 {
@@ -956,6 +733,10 @@ VideoReceiver_overflow :: proc(receiver: ^VideoReceiver) -> u64 {
 }
 
 // ── Receive thread ────────────────────────────────────────────────
+
+// The thread is a loop around four steps (videoReceiveThread): VideoReceiver_applyControl,
+// _handleFragment, _serviceAll and _tick. They take the time from their caller and are not
+// private to this file, so that the tests can take them on a clock of their own.
 
 @(private = "file")
 VideoReceiveStream_closeSink :: proc(stream: ^VideoReceiveStream) {
@@ -1003,7 +784,7 @@ VideoReceiveStream_open :: proc(
 		userID   = config.userID,
 		kind     = config.kind,
 	}
-	VideoReassembler_init(&stream.assembler, receiver.allocator)
+	VideoReassembler_init(&stream.assembler, config.temporalLayers, receiver.allocator)
 	VideoFrameTracker_init(&stream.tracker, config.temporalLayers)
 	stream.windowMaxLayer = -1
 	stream.stats.userID = config.userID
@@ -1030,7 +811,6 @@ VideoReceiver_findStream :: proc(
 }
 
 // Takes the UI thread's stream list and sinks when they changed.
-@(private = "file")
 VideoReceiver_applyControl :: proc(receiver: ^VideoReceiver) {
 	if sync.atomic_load(&receiver.controlVersion) == receiver.appliedVersion {
 		return
@@ -1128,6 +908,9 @@ VideoReceiver_maybeRequestKeyframe :: proc(
 	if !stream.tracker.needKeyframe {
 		stream.requestNeeded = false
 		return
+	}
+	if VideoReassembler_hasKeyframe(&stream.assembler) {
+		return // one is arriving, or being repaired; if that fails it is given up soon
 	}
 	// Without the video library nothing decodes, whatever the sender sends.
 	if !stream.requestNeeded || stream.tooLargeHold || stream.stats.decoderUnavailable {
@@ -1375,35 +1158,56 @@ VideoReceiver_resolve :: proc(
 	VideoReceiver_maybeRequestKeyframe(receiver, stream, nowMS)
 }
 
+// Uses every frame of stream that is resolved by nowMS, in order, and asks for what is missing.
 @(private = "file")
-VideoReceiver_handleOutput :: proc(
+VideoReceiver_service :: proc(
 	receiver: ^VideoReceiver,
 	stream: ^VideoReceiveStream,
-	out: ^VideoReassemblyOutput,
 	nowMS: i64,
 ) {
-	for index in 0 ..< out.droppedCount {
-		VideoReceiver_resolve(receiver, stream, out.dropped[index], nil, nowMS)
-	}
-	if out.complete {
-		VideoReceiver_resolve(
-			receiver,
-			stream,
-			VideoResolvedFrame {
-				frameNumber = out.frame.frameNumber,
-				flags = out.frame.flags,
-				layer = out.frame.layer,
-				complete = true,
-			},
-			&out.frame,
+	frame: VideoAssembledFrame
+	for {
+		resolved, ok := VideoReassembler_next(
+			&stream.assembler,
 			nowMS,
+			stream.tracker.needKeyframe,
+			&frame,
 		)
+		if !ok {
+			break
+		}
+		VideoReceiver_resolve(receiver, stream, resolved, &frame, nowMS)
+	}
+	if !VideoReassembler_isWaiting(&stream.assembler) || stream.stats.decoderUnavailable {
+		return
+	}
+	nowNS := nowMS * 1_000_000
+	if VideoPacer_waitNS(&receiver.nackPacer, nowNS, VIDEO_NACK_RATE, 1) > 0 {
+		return
+	}
+	nack := common.VideoNack {
+		roomId       = u32(receiver.session.roomID),
+		senderUserId = u32(stream.config.userID),
+		kind         = stream.config.kind,
+	}
+	if VideoReassembler_collectNack(
+		&stream.assembler,
+		nowMS,
+		stream.tracker.needKeyframe,
+		&nack,
+	) {
+		// One that does not go out is as good as lost: its fragments are asked for again.
+		_ = VideoPacer_take(&receiver.nackPacer, nowNS, VIDEO_NACK_RATE, 1)
+		if VideoSession_sendNack(receiver.session, nack) {
+			stream.stats.nacksSent += 1
+		}
 	}
 }
 
-@(private = "file")
-VideoReceiver_handleFragment :: proc(receiver: ^VideoReceiver, nowMS: i64) {
+// Adds receiver.current to its stream, at the time it arrived.
+VideoReceiver_handleFragment :: proc(receiver: ^VideoReceiver) {
 	fragment := &receiver.current
+	nowMS := fragment.arrivedAtMS
 	stream := VideoReceiver_findStream(receiver, int(fragment.senderUserID), fragment.kind)
 	if stream == nil || fragment.codec != stream.config.codec {
 		receiver.unknownStream += 1
@@ -1417,21 +1221,28 @@ VideoReceiver_handleFragment :: proc(receiver: ^VideoReceiver, nowMS: i64) {
 		stream.windowMaxLayer,
 		int(common.videoLayerTemporalID(fragment.layer)),
 	)
-	out: VideoReassemblyOutput
-	_ = VideoReassembler_add(&stream.assembler, fragment, nowMS, &out)
-	VideoReceiver_handleOutput(receiver, stream, &out, nowMS)
+	_ = VideoReassembler_add(&stream.assembler, fragment, nowMS)
+	VideoReceiver_service(receiver, stream, nowMS)
 }
 
-@(private = "file")
+// Runs what time alone makes due in every stream: repairs to ask for, frames to give up. Returns
+// whether any stream has an unfinished frame.
+VideoReceiver_serviceAll :: proc(receiver: ^VideoReceiver, nowMS: i64) -> (waiting: bool) {
+	for &stream in receiver.streams {
+		if stream.active && VideoReassembler_isWaiting(&stream.assembler) {
+			VideoReceiver_service(receiver, &stream, nowMS)
+			waiting = waiting || VideoReassembler_isWaiting(&stream.assembler)
+		}
+	}
+	return
+}
+
+// What is due only now and then: keyframe requests, the report once a second, the statistics.
 VideoReceiver_tick :: proc(receiver: ^VideoReceiver, nowMS: i64) {
 	for &stream in receiver.streams {
-		if !stream.active {
-			continue
+		if stream.active {
+			VideoReceiver_maybeRequestKeyframe(receiver, &stream, nowMS)
 		}
-		out: VideoReassemblyOutput
-		VideoReassembler_expire(&stream.assembler, nowMS, &out)
-		VideoReceiver_handleOutput(receiver, &stream, &out, nowMS)
-		VideoReceiver_maybeRequestKeyframe(receiver, &stream, nowMS)
 	}
 	if receiver.reportAtMS == 0 {
 		receiver.reportAtMS = nowMS + VIDEO_RECEIVER_REPORT_INTERVAL_MS
@@ -1458,7 +1269,10 @@ VideoReceiver_report :: proc(receiver: ^VideoReceiver, nowMS: i64) {
 		if !stream.active {
 			continue
 		}
-		complete, lost := VideoFrameTracker_take(&stream.tracker)
+		complete, lost, unseen := VideoFrameTracker_take(&stream.tracker)
+		fragmentsReceived, fragmentsLost := VideoReassembler_takeLoss(&stream.assembler)
+		fragmentsLost += unseen
+		stream.stats.fragmentsLost += u64(unseen)
 		bytes := stream.windowBytes
 		stream.stats.framesLost += u64(lost)
 		stream.stats.kbps = int(bytes * 8 / u64(intervalMS))
@@ -1470,12 +1284,14 @@ VideoReceiver_report :: proc(receiver: ^VideoReceiver, nowMS: i64) {
 		}
 		if count < common.VIDEO_RECEIVER_REPORT_ENTRIES_MAX {
 			entries[count] = common.VideoReceiverReportEntry {
-				userId         = stream.config.userID,
-				kind           = stream.config.kind,
-				framesComplete = complete,
-				framesLost     = lost,
-				bytes          = bytes,
-				intervalMs     = intervalMS,
+				userId            = stream.config.userID,
+				kind              = stream.config.kind,
+				framesComplete    = complete,
+				framesLost        = lost,
+				bytes             = bytes,
+				intervalMs        = intervalMS,
+				fragmentsReceived = fragmentsReceived,
+				fragmentsLost     = fragmentsLost,
 			}
 			count += 1
 		}
@@ -1511,6 +1327,14 @@ VideoReceiver_publish :: proc(receiver: ^VideoReceiver) {
 		stats.framesComplete = stream.assembler.stats.framesComplete
 		stats.framesIncomplete = stream.assembler.stats.framesIncomplete
 		stats.framesLost += u64(stream.tracker.lost)
+		stats.fragmentsLost += stream.assembler.stats.fragmentsLost + u64(stream.tracker.unseen)
+		stats.fragmentsAsked = stream.assembler.stats.fragmentsAsked
+		stats.fragmentsRepaired = stream.assembler.stats.fragmentsRepaired
+		stats.repairsUnused = stream.assembler.stats.repairsUnused
+		stats.framesRepaired = stream.assembler.stats.framesRepaired
+		if stream.assembler.rttMeasured {
+			stats.repairRTTMS = max(int(stream.assembler.rttMS), 1)
+		}
 		stats.decodeTotalUS = stream.decoder.stats.decodeTotalUS
 		stats.decodeMaxUS = stream.decoder.stats.decodeMaxUS
 		histogram := stream.latency
@@ -1546,12 +1370,21 @@ videoReceiveThread :: proc(data: rawptr) {
 		)
 	}
 	nextTickMS := videoMonotonicMS()
+	nextServiceMS := nextTickMS
+	waiting := false
 	for !sync.atomic_load(&receiver.stopping) {
 		VideoReceiver_applyControl(receiver)
-		if VideoInboundRing_pop(&receiver.ring, &receiver.current, VIDEO_RECEIVE_POLL_MS) {
-			VideoReceiver_handleFragment(receiver, videoMonotonicMS())
+		pollMS := VIDEO_REPAIR_POLL_MS if waiting else VIDEO_RECEIVE_POLL_MS
+		if VideoInboundRing_pop(&receiver.ring, &receiver.current, pollMS) {
+			VideoReceiver_handleFragment(receiver)
+			waiting = true // until the next look at every stream says otherwise
 		}
 		nowMS := videoMonotonicMS()
+		if nowMS >= nextServiceMS {
+			processedMS := VideoInboundRing_processedMS(&receiver.ring, nowMS)
+			waiting = VideoReceiver_serviceAll(receiver, processedMS)
+			nextServiceMS = nowMS + VIDEO_REPAIR_POLL_MS
+		}
 		if nowMS >= nextTickMS {
 			VideoReceiver_tick(receiver, nowMS)
 			free_all(context.temp_allocator)

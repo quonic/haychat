@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 43
+protocolVersion: ProtocolVersion = 44
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -537,6 +537,8 @@ MessageType :: enum {
 	// fetching every bundle.
 	ClientFetchUserKeyDigests, // ClientFetchUserKeyDigestsPayload: accounts' bundle digests
 	ServerUserKeyDigests, // ServerUserKeyDigestsPayload: answer to ClientFetchUserKeyDigests
+	// Protocol 44 (#232): what the relay dropped of a sender's stream.
+	ServerVideoDrops, // ServerVideoDropsPayload: to the sender, only when something was dropped
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by

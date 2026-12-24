@@ -174,11 +174,14 @@ NetworkVideoRouteViewer :: struct {
 // removes the room. members are the room's voice participants (the peers that may send),
 // streams and viewers as above. All three slices are owned.
 NetworkVideoRoute :: struct {
-	roomId:    int,
-	encrypted: bool, // fragments must be end-to-end sealed (VIDEO_FRAGMENT_FLAG_SEALED)
-	members:   []u32,
-	streams:   []NetworkVideoRouteStream,
-	viewers:   []NetworkVideoRouteViewer,
+	roomId:       int,
+	encrypted:    bool, // fragments must be end-to-end sealed (VIDEO_FRAGMENT_FLAG_SEALED)
+	// VideoSettings.maxTotalKbps, the whole server's: what the relay's repairs must fit in
+	// (protocol 44). Every route carries it, so the last one applied has the current value.
+	maxTotalKbps: int,
+	members:      []u32,
+	streams:      []NetworkVideoRouteStream,
+	viewers:      []NetworkVideoRouteViewer,
 }
 
 // Router -> network thread: forget every voice and (protocol 36) video session and route. Sent
