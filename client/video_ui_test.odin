@@ -276,10 +276,8 @@ testVideoWantedQualityFromDrawnSizes :: proc(t: ^testing.T) {
 // watching goes Off at once.
 @(test)
 testVideoUpdateWantedFollowsTheSurfaces :: proc(t: ^testing.T) {
-	sync.mutex_lock(&videoControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&videoControlSendBridgeTestMutex)
+	testHoldLock(t, &videoControlSendBridgeTestMutex, testVideoUIRestore)
 	testVideoUIUseStub()
-	defer testVideoUIRestore()
 	state := testVideoUIState(420, 2)
 	defer testVideoUIStateEnd(&state)
 	state.video.nowOverrideMS = 1000
@@ -362,10 +360,8 @@ testVideoUpdateWantedFollowsTheSurfaces :: proc(t: ^testing.T) {
 // seconds after it appeared.
 @(test)
 testVideoNeverDrawnStreamPauses :: proc(t: ^testing.T) {
-	sync.mutex_lock(&videoControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&videoControlSendBridgeTestMutex)
+	testHoldLock(t, &videoControlSendBridgeTestMutex, testVideoUIRestore)
 	testVideoUIUseStub()
-	defer testVideoUIRestore()
 	state := testVideoUIState(421, 2)
 	defer testVideoUIStateEnd(&state)
 	state.video.nowOverrideMS = 1000
@@ -458,10 +454,8 @@ testVideoTilesFromTheStreams :: proc(t: ^testing.T) {
 // entries for someone else; nothing for a gone stream.
 @(test)
 testVideoTileContextMenu :: proc(t: ^testing.T) {
-	sync.mutex_lock(&videoControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&videoControlSendBridgeTestMutex)
+	testHoldLock(t, &videoControlSendBridgeTestMutex, testVideoUIRestore)
 	testVideoUIUseStub()
-	defer testVideoUIRestore()
 	state := testVideoUIState(425, 2)
 	defer testVideoUIStateEnd(&state)
 	testVideoUIStreams(&state, 425, 2, common.VideoStreamInfo{userId = 8, kind = .Screen})

@@ -5,7 +5,6 @@ import "core:encoding/cbor"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 import "pg"
@@ -474,8 +473,7 @@ testAccountChangesInTheDatabaseReachSessionsAgainstPostgreSQL :: proc(t: ^testin
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	conn, schema := databaseMigrationTestOpen(t, "account_notify")
 	_ = schema

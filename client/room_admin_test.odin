@@ -242,10 +242,8 @@ testRoomEditorViewLabelsAndGeneralNotice :: proc(t: ^testing.T) {
 
 @(test)
 testRoomEditorCreatesARoomAndSelectsIt :: proc(t: ^testing.T) {
-	sync.mutex_lock(&roomAdminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomAdminSendBridgeTestMutex)
+	testHoldLock(t, &roomAdminSendBridgeTestMutex, testRoomAdminRestore)
 	testRoomAdminUseStub()
-	defer testRoomAdminRestore()
 
 	server := testRoomAdminServer(903)
 	state := testUpdateStateForServer(server)
@@ -312,10 +310,8 @@ testRoomEditorCreatesARoomAndSelectsIt :: proc(t: ^testing.T) {
 
 @(test)
 testRoomEditorSavesAndDeletesWithConfirmation :: proc(t: ^testing.T) {
-	sync.mutex_lock(&roomAdminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomAdminSendBridgeTestMutex)
+	testHoldLock(t, &roomAdminSendBridgeTestMutex, testRoomAdminRestore)
 	testRoomAdminUseStub()
-	defer testRoomAdminRestore()
 
 	server := testRoomAdminServer(904)
 	state := testUpdateStateForServer(server)
@@ -410,10 +406,8 @@ testRoomEditorClosesWhenAnotherAdminChangesItsRoom :: proc(t: ^testing.T) {
 
 @(test)
 testRoomEditorShowsTheServersRefusal :: proc(t: ^testing.T) {
-	sync.mutex_lock(&roomAdminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomAdminSendBridgeTestMutex)
+	testHoldLock(t, &roomAdminSendBridgeTestMutex, testRoomAdminRestore)
 	testRoomAdminUseStub()
-	defer testRoomAdminRestore()
 
 	server := testRoomAdminServer(906)
 	state := testUpdateStateForServer(server)
@@ -602,10 +596,8 @@ testClientServerTransportHandlesRoomManagementPackets :: proc(t: ^testing.T) {
 
 @(test)
 testHeadlessRoomManagementCommandsAndEvents :: proc(t: ^testing.T) {
-	sync.mutex_lock(&roomAdminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomAdminSendBridgeTestMutex)
+	testHoldLock(t, &roomAdminSendBridgeTestMutex, testRoomAdminRestore)
 	testRoomAdminUseStub()
-	defer testRoomAdminRestore()
 
 	builder := strings.builder_make()
 	harness := testHeadlessHarness(&builder, 908)

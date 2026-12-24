@@ -2,7 +2,6 @@ package server
 
 import "../common"
 import "core:fmt"
-import "core:sync"
 import "core:testing"
 
 // Router and relay tests for room permissions and role rooms (protocol 24, #96): the requests
@@ -115,9 +114,7 @@ testRoomPermissionsRefusalsHaveASentence :: proc(t: ^testing.T) {
 // frames; a room list that grants it again clears the flag, so live changes reach the relay.
 @(test)
 testMainRouterVoiceJoinWithoutSpeakIsHeardByNobody :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerAdminTestClients()

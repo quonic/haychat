@@ -234,7 +234,8 @@ scrollBegin :: proc(
 	scroll.pendingDelta = 0
 	if ctx.input.wheel.y != 0 && mouseOver(ctx, r) {
 		delta -= ctx.input.wheel.y * dp(ctx, SCROLL_WHEEL_STEP)
-		// Only the innermost area under the pointer scrolls.
+		// One area takes it: of areas within each other the outer one, whose scrollBegin runs
+		// first.
 		ctx.input.wheel.y = 0
 	}
 	scrollResolve(scroll, items, contentH, r.h, delta, followBottom)

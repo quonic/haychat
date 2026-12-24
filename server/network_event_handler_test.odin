@@ -1,20 +1,12 @@
 package server
 
-import "core:sync"
 import "core:sys/linux"
 import "core:testing"
 import "vendor:ENet"
 
-networkTestResetIPCState :: proc() {
-	sync.mutex_lock(&ipcState.state_mutex)
-	defer sync.mutex_unlock(&ipcState.state_mutex)
-
-	IPC__state_deinit()
-	ipcState.next_fd = linux.Fd(10)
-}
-
-networkTestInitNetworkIPC :: proc(socketName: string) -> (linux.Fd, linux.Fd) {
-	networkTestResetIPCState()
+// Takes routerTestLock, which also takes the IPC state down again at the end of the test.
+networkTestInitNetworkIPC :: proc(t: ^testing.T, socketName: string) -> (linux.Fd, linux.Fd) {
+	routerTestLock(t)
 
 	mainFd := IPC_Main_init()
 	ctx := IPC_Server_Context{}
@@ -40,10 +32,7 @@ networkTestCreatePacket :: proc(data: []u8) -> ^ENet.Packet {
 
 @(test)
 testHandlePeerDataForwardsControlPacketsToTheRouter :: proc(t: ^testing.T) {
-	_ = t
-
-	mainFd, networkFd := networkTestInitNetworkIPC("network_event_handler_test_network")
-	defer networkTestResetIPCState()
+	mainFd, networkFd := networkTestInitNetworkIPC(t, "network_event_handler_test_network")
 
 	peerManager := PeerManager_init()
 	defer PeerManager_deinit(&peerManager)

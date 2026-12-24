@@ -25,7 +25,8 @@ OrdersTest :: struct {
 }
 
 @(private = "file")
-ordersTestInit :: proc(test: ^OrdersTest) {
+ordersTestInit :: proc(t: ^testing.T) -> ^OrdersTest {
+	test := new(OrdersTest)
 	// The helper allocates its path's pieces; they live on the temp allocator.
 	allocator := context.allocator
 	context.allocator = context.temp_allocator
@@ -43,6 +44,12 @@ ordersTestInit :: proc(test: ^OrdersTest) {
 	config.attachmentDir = test.dir
 	// As in a server that just started: the storage thread has not registered its endpoint.
 	config.storageFd = 0
+	// Not a defer in the test: one that fails must not leave its storage thread behind, which
+	// would take the next test's messages.
+	testing.cleanup(t, proc(test: rawptr) {
+		ordersTestDeinit((^OrdersTest)(test))
+	}, test)
+	return test
 }
 
 @(private = "file")
@@ -53,6 +60,7 @@ ordersTestDeinit :: proc(test: ^OrdersTest) {
 	routerTestHarness_deinit(&test.h)
 	StorageWorker_deinit(&test.worker)
 	os.remove_all(test.dir)
+	free(test)
 }
 
 @(private = "file")
@@ -159,40 +167,36 @@ ordersTestSettle :: proc(test: ^OrdersTest, loc := #caller_location) {
 // files for orphans, which would look like a wrong restore order (#131).
 @(test)
 testRouterStorageOrdersBeforeTheThreadIsUp :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
-	test: OrdersTest
-	ordersTestInit(&test)
-	defer ordersTestDeinit(&test)
+	routerTestLock(t)
+	test := ordersTestInit(t)
 	kept := common.AttachmentBlobID{0 = 0x01}
 	removed := common.AttachmentBlobID{0 = 0x02}
-	keptPath := ordersTestFile(&test, kept)
-	removedPath := ordersTestFile(&test, removed)
+	keptPath := ordersTestFile(test, kept)
+	removedPath := ordersTestFile(test, removed)
 	swept: [ATTACHMENT_ORPHAN_PURGE_FLOOR + 1]common.AttachmentBlobID
 	sweptPaths: [len(swept)]string
 	for &blobId, index in swept {
 		blobId = common.AttachmentBlobID{0 = 0x03, 1 = u8(index)}
-		sweptPaths[index] = ordersTestFile(&test, blobId)
+		sweptPaths[index] = ordersTestFile(test, blobId)
 	}
 
 	MainRouterState_attachmentsTick(&test.h.pm, &test.h.state, time.tick_now())
-	sweep := ordersTestQuery(&test, .Sweep)
-	tombstones := ordersTestQuery(&test, .TombstoneFiles)
-	ordersTestAnswer(&test, sweep, .Sweep, ..swept[:])
-	ordersTestAnswer(&test, tombstones, .TombstoneFiles, removed)
+	sweep := ordersTestQuery(test, .Sweep)
+	tombstones := ordersTestQuery(test, .TombstoneFiles)
+	ordersTestAnswer(test, sweep, .Sweep, ..swept[:])
+	ordersTestAnswer(test, tombstones, .TombstoneFiles, removed)
 	// Another tick of the main loop before the thread registers.
 	MainRouterState_attachmentsTick(&test.h.pm, &test.h.state, time.tick_now())
 	assert(os.exists(sweptPaths[0]), "expected the storage thread not to run yet")
 
-	ordersTestStartStorage(&test)
-	ordersTestSettle(&test)
+	ordersTestStartStorage(test)
+	ordersTestSettle(test)
 	for path in sweptPaths {
 		assert(!os.exists(path), "expected the files of the swept rows deleted")
 	}
 	assert(!os.exists(removedPath), "expected the removed attachment's file deleted")
-	ordersTestAnswer(&test, ordersTestQuery(&test, .Known), .Known, kept)
-	ordersTestSettle(&test)
+	ordersTestAnswer(test, ordersTestQuery(test, .Known), .Known, kept)
+	ordersTestSettle(test)
 	stats := test.h.state.attachments.stats
 	assert(
 		stats.orphansFound == 0 && stats.orphansKept == 0,
@@ -205,25 +209,21 @@ testRouterStorageOrdersBeforeTheThreadIsUp :: proc(t: ^testing.T) {
 // router noticed, the other while the thread was down. The next thread does both.
 @(test)
 testRouterStorageOrdersSurviveARestart :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
-	test: OrdersTest
-	ordersTestInit(&test)
-	defer ordersTestDeinit(&test)
+	routerTestLock(t)
+	test := ordersTestInit(t)
 	swept := common.AttachmentBlobID{0 = 0x01}
 	removed := common.AttachmentBlobID{0 = 0x02}
 	kept := common.AttachmentBlobID{0 = 0x03}
-	sweptPath := ordersTestFile(&test, swept)
-	removedPath := ordersTestFile(&test, removed)
-	keptPath := ordersTestFile(&test, kept)
+	sweptPath := ordersTestFile(test, swept)
+	removedPath := ordersTestFile(test, removed)
+	keptPath := ordersTestFile(test, kept)
 
-	ordersTestStartStorage(&test)
+	ordersTestStartStorage(test)
 	MainRouterState_attachmentsTick(&test.h.pm, &test.h.state, time.tick_now())
-	sweep := ordersTestQuery(&test, .Sweep)
-	tombstones := ordersTestQuery(&test, .TombstoneFiles)
-	ordersTestStopStorage(&test)
-	ordersTestAnswer(&test, tombstones, .TombstoneFiles, removed)
+	sweep := ordersTestQuery(test, .Sweep)
+	tombstones := ordersTestQuery(test, .TombstoneFiles)
+	ordersTestStopStorage(test)
+	ordersTestAnswer(test, tombstones, .TombstoneFiles, removed)
 	MainRouterState_prepareForProcessStop(
 		&test.h.pm,
 		&test.h.state,
@@ -231,13 +231,13 @@ testRouterStorageOrdersSurviveARestart :: proc(t: ^testing.T) {
 		"storage service restarted",
 	)
 	assert(len(test.h.state.attachments.pending) == 0, "expected no answer waited for")
-	ordersTestAnswer(&test, sweep, .Sweep, swept)
+	ordersTestAnswer(test, sweep, .Sweep, swept)
 	assert(os.exists(sweptPath) && os.exists(removedPath), "expected no storage thread")
 
-	ordersTestStartStorage(&test)
+	ordersTestStartStorage(test)
 	// The sweep's order was sent last, so its answer comes after the other's, which nobody waits
 	// for any more.
-	ordersTestSettle(&test)
+	ordersTestSettle(test)
 	assert(!os.exists(removedPath), "expected the order from before the restart done")
 	assert(!os.exists(sweptPath), "expected the order from during the restart done")
 	assert(os.exists(keptPath), "expected the other file to stay")
