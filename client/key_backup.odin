@@ -62,7 +62,7 @@ import "core:unicode/utf8"
 //
 // Public keys are left out because they are derived, and the bundle's signature because an
 // import signs a new bundle (key_backup_profile.odin says why). Nothing may follow the last key
-// store.
+// store. Names, hosts and ports must be ones the settings would take (keyBackupCheckNames).
 
 KEY_BACKUP_MAGIC :: "HCKEYBAK"
 KEY_BACKUP_VERSION :: 1
@@ -117,6 +117,7 @@ KeyBackupError :: enum u8 {
 	// Making one
 	NoIdentity,
 	BadServerPin,
+	BadNames,
 	StoreUnreadable,
 	RefusedPath,
 	WriteFailed,
@@ -159,6 +160,11 @@ keyBackupErrorText :: proc(err: KeyBackupError) -> string {
 		return "This profile has no valid keys to export."
 	case .BadServerPin:
 		return "A server's saved key in config.json is not valid, so nothing was exported."
+	case .BadNames:
+		return(
+			"A name or a server address in this profile is not one HayChat accepts, so nothing " +
+			"was exported. Correct it in Settings first." \
+		)
 	case .StoreUnreadable:
 		return "A saved contact list could not be read, so nothing was exported."
 	case .RefusedPath:
@@ -452,6 +458,56 @@ putString16 :: proc(data: ^[dynamic]u8, value: string) -> KeyBackupError {
 	return .None
 }
 
+// Whether contents' names and addresses are ones HayChat takes in its own settings
+// (validateDisplayName, validateServerAddress), without control characters. failed (borrowed) is
+// the first that is not. Both sides ask: what an import shows and connects to may come from
+// somebody else, and a backup no import would take must not be written in the first place.
+keyBackupCheckNames :: proc(contents: ^KeyBackupContents) -> (failed: string, ok: bool) {
+	if !keyBackupDisplayNameIsValid(contents.displayName) {
+		return contents.displayName, false
+	}
+	for server in contents.servers {
+		for name in ([]string{server.name, server.shortName}) {
+			if !keyBackupTextIsPlain(name) {
+				return name, false
+			}
+		}
+		if !keyBackupDisplayNameIsValid(server.displayName) {
+			return server.displayName, false
+		}
+		host, _, hasServer, problem := validateServerAddress(server.host, "", true)
+		if !hasServer ||
+		   len(problem) > 0 ||
+		   host != server.host ||
+		   !keyBackupTextIsPlain(host) ||
+		   server.port < 1 ||
+		   server.port > 65535 {
+			return server.host, false
+		}
+	}
+	return "", true
+}
+
+// A profile may have no name yet, and a server's own name is empty when it is the profile's.
+@(private = "file")
+keyBackupDisplayNameIsValid :: proc(name: string) -> bool {
+	if len(name) == 0 {
+		return true
+	}
+	clean, problem := validateDisplayName(name)
+	return len(problem) == 0 && clean == name && keyBackupTextIsPlain(name)
+}
+
+@(private = "file")
+keyBackupTextIsPlain :: proc(text: string) -> bool {
+	for character in transmute([]u8)text {
+		if character < 0x20 || character == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // Appends contents' plaintext to data, whose allocator should wipe what it frees. A key store
 // is written without its room chains, whatever contents holds.
 keyBackupEncodeContents :: proc(
@@ -461,6 +517,9 @@ keyBackupEncodeContents :: proc(
 	if len(contents.servers) > KEY_BACKUP_SERVERS_MAX ||
 	   len(contents.stores) > KEY_BACKUP_STORES_MAX {
 		return .TooLarge
+	}
+	if _, namesOK := keyBackupCheckNames(contents); !namesOK {
+		return .BadNames
 	}
 	append(data, ..contents.identityPrivateKey[:])
 	append(data, ..contents.encryptionPrivateKey[:])
@@ -629,7 +688,8 @@ keyBackupReadContents :: proc(plaintext: []u8, contents: ^KeyBackupContents) -> 
 	if !reader.ok || len(reader.data) > 0 {
 		return .BadContents
 	}
-	if !keyBackupKeysAreValid(contents) {
+	_, namesOK := keyBackupCheckNames(contents)
+	if !namesOK || !keyBackupKeysAreValid(contents) {
 		return .BadContents
 	}
 	return .None

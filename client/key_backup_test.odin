@@ -548,6 +548,124 @@ testOutOfMemoryAllocatorProc :: proc(
 	return nil, .Out_Of_Memory
 }
 
+// Two backups of the same contents under the same passphrase share neither salt nor nonce: the
+// same key and nonce twice would give both away.
+@(test)
+testKeyBackupFreshSaltAndNonce :: proc(t: ^testing.T) {
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	first, second := testSealedFile(&made), testSealedFile(&made)
+	defer delete(first)
+	defer delete(second)
+	firstHeader, firstErr := keyBackupReadHeader(first)
+	secondHeader, secondErr := keyBackupReadHeader(second)
+	testing.expect_value(t, firstErr, KeyBackupError.None)
+	testing.expect_value(t, secondErr, KeyBackupError.None)
+	testing.expect(t, firstHeader.salt != secondHeader.salt, "expected another salt")
+	testing.expect(t, firstHeader.nonce != secondHeader.nonce, "expected another nonce")
+	testing.expect(t, firstHeader.salt != {} && firstHeader.nonce != {}, "expected random ones")
+	testing.expect(
+		t,
+		!slice.equal(first[KEY_BACKUP_HEADER_SIZE:], second[KEY_BACKUP_HEADER_SIZE:]),
+		"expected another ciphertext",
+	)
+}
+
+// Names and addresses HayChat would not take in its settings are refused in a backup, however it
+// was made, and never written into one.
+@(test)
+testKeyBackupNames :: proc(t: ^testing.T) {
+	Change :: struct {
+		field: enum {
+			DisplayName,
+			ServerName,
+			ShortName,
+			ServerDisplayName,
+			Host,
+			Port,
+		},
+		text:  string,
+		port:  i32,
+		ok:    bool,
+	}
+	for change in ([]Change {
+			{field = .DisplayName, text = "", ok = true},
+			{field = .DisplayName, text = "Zoë", ok = true},
+			{field = .DisplayName, text = "Al"},
+			{field = .DisplayName, text = " Alice"},
+			{field = .DisplayName, text = "Alice\nBob"},
+			{field = .DisplayName, text = "a name that is longer than 32 bytes"},
+			{field = .ServerName, text = "", ok = true},
+			{field = .ServerName, text = "Home\n•  good.example"},
+			{field = .ShortName, text = "H\x1b"},
+			{field = .ServerDisplayName, text = "", ok = true},
+			{field = .ServerDisplayName, text = "A\tB C"},
+			{field = .Host, text = "::1", ok = true},
+			{field = .Host, text = ""},
+			{field = .Host, text = "chat.example.org "},
+			{field = .Host, text = "chat.example.org:1"},
+			{field = .Host, text = "chat.example.org/x"},
+			{field = .Host, text = "chat\x00.example.org"},
+			{field = .Port, port = 1, ok = true},
+			{field = .Port, port = 65535, ok = true},
+			{field = .Port, port = 0},
+			{field = .Port, port = -1},
+			{field = .Port, port = 65536},
+		}) {
+		made := testKeyBackupContents()
+		defer KeyBackupContents_deinit(&made)
+		server := &made.servers[1]
+		text: ^string
+		switch change.field {
+		case .DisplayName:
+			text = &made.displayName
+		case .ServerName:
+			text = &server.name
+		case .ShortName:
+			text = &server.shortName
+		case .ServerDisplayName:
+			text = &server.displayName
+		case .Host:
+			text = &server.host
+		case .Port:
+			server.port = change.port
+		}
+		if text != nil {
+			delete(text^)
+			text^ = strings.clone(change.text)
+		}
+		failed, ok := keyBackupCheckNames(&made)
+		testing.expectf(t, ok == change.ok, "%v: expected ok %v", change, change.ok)
+		if text != nil && !ok {
+			testing.expect_value(t, failed, change.text)
+		}
+		plaintext: [dynamic]u8
+		defer delete(plaintext)
+		expected := KeyBackupError.None if change.ok else KeyBackupError.BadNames
+		testing.expect_value(t, keyBackupEncodeContents(&plaintext, &made), expected)
+	}
+
+	// The decoder asks the same question of a file somebody else made.
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	plaintext: [dynamic]u8
+	defer delete(plaintext)
+	testing.expect_value(t, keyBackupEncodeContents(&plaintext, &made), KeyBackupError.None)
+	for swap in ([][2]string {
+			{"Alice", "Ali\nb"},
+			{"chat.example.org", "chat.example/org"},
+			{"Never joined", "Never\njoined"},
+		}) {
+		at := strings.index(string(plaintext[:]), swap[0])
+		testing.expect(t, at > 0, "expected the text in the plaintext")
+		copy(plaintext[at:], swap[1])
+		contents: KeyBackupContents
+		err := keyBackupDecodeContents(plaintext[:], &contents)
+		testing.expect_value(t, err, KeyBackupError.BadContents)
+		copy(plaintext[at:], swap[0])
+	}
+}
+
 @(test)
 testKeyBackupPassphraseRule :: proc(t: ^testing.T) {
 	Case :: struct {
