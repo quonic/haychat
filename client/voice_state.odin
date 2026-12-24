@@ -545,6 +545,9 @@ State_voiceStopEngine :: proc(
 	VoiceEngine_stop(engine)
 	nextSequence = VoiceEngine_nextSequence(engine)
 	stoppedAt = time.tick_now()
+	// For the next engine to compare with (State_voiceMicrophoneOpened).
+	listed := &state.voice.microphone.listed
+	listed^, engine.microphonesSeen = engine.microphonesSeen, listed^
 	VoiceEngine_destroy(engine)
 	free(link)
 	state.voice.engine = nil

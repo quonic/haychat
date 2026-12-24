@@ -527,6 +527,7 @@ appHandleVoiceEvent :: proc(state: ^State, event: ^SDL.Event, textFocused: bool)
 	case .WINDOW_FOCUS_GAINED:
 		return State_voiceRetryMicrophone(state)
 	case .AUDIO_DEVICE_ADDED, .AUDIO_DEVICE_REMOVED:
+		voiceSDLDeviceEvent(event^)
 		State_voiceAudioDevicesChanged(state)
 		return true
 	}
