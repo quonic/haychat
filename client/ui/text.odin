@@ -2,7 +2,6 @@ package ui
 
 import "core:c"
 import "core:strings"
-import "core:unicode"
 import "core:unicode/utf8"
 import "../../common"
 import SDL "vendor:sdl3"
@@ -21,6 +20,10 @@ TextEntry :: struct {
 	wrapW:         i32,
 	mayHaveEmoji:  bool,
 	lastUsedFrame: u64,
+	// system_fonts.odin:
+	systemFonts:     SystemFontSet, // The ones it is drawn with
+	missesFonts:     bool, // Characters that a font may still be found for
+	fontsGeneration: u32, // SystemFonts.generation when the two were found out
 }
 
 EmojiTexture :: struct {
@@ -96,40 +99,50 @@ textGet :: proc(
 			str           = strings.clone(str),
 			font          = font,
 			wrapW         = wrap,
-			mayHaveEmoji  = mayHaveEmoji(str),
+			mayHaveEmoji  = mayHaveEmoji(ctx, font, str),
 			lastUsedFrame = ctx.frame,
 		}
 		entry = &ctx.texts[key]
+		systemFontsScan(ctx, entry)
+		systemFontsUse(ctx, entry.systemFonts)
 		return Text{entry.text, entry.str, font, entry.mayHaveEmoji}
 	}
 	entry.lastUsedFrame = ctx.frame
-	if entry.font != font {
-		_ = ttf.SetTextFont(entry.text, ctx.fonts[font])
-		entry.font = font
-	}
+	changed := entry.font != font || entry.str != str
+	entry.font = font // systemFontsScan sets the text's.
 	if entry.str != str {
 		_ = ttf.SetTextString(entry.text, ttfString(str), uint(len(str)))
 		delete(entry.str)
 		entry.str = strings.clone(str)
-		entry.mayHaveEmoji = mayHaveEmoji(str)
+		entry.mayHaveEmoji = mayHaveEmoji(ctx, font, str)
 	}
 	if entry.wrapW != wrap {
 		_ = ttf.SetTextWrapWidth(entry.text, wrap)
 		entry.wrapW = wrap
 	}
+	if changed || systemFontsStale(ctx, entry) {
+		systemFontsScan(ctx, entry)
+	}
+	systemFontsUse(ctx, entry.systemFonts)
 	return Text{entry.text, entry.str, font, entry.mayHaveEmoji}
 }
 
-// Emoji live outside the BMP or in the U+2xxx symbol blocks, so any lead byte from 0xE2 up
-// may start one.
+// Whether the emoji font has any character of str. It may still be the text font's to draw: "©".
 @(private = "file")
-mayHaveEmoji :: proc(str: string) -> bool {
-	for index in 0 ..< len(str) {
-		if str[index] >= 0xe2 {
+mayHaveEmoji :: proc(ctx: ^Context, font: FontID, str: string) -> bool {
+	for char in str {
+		if isEmoji(ctx, font, char) {
 			return true
 		}
 	}
 	return false
+}
+
+// The emoji font has the digits too, for keycaps.
+@(private = "file")
+isEmoji :: proc(ctx: ^Context, font: FontID, char: rune) -> bool {
+	emoji := ctx.emojiFonts[font]
+	return char >= 0x80 && emoji != nil && ttf.FontHasGlyph(emoji, u32(char))
 }
 
 textSize :: proc(text: Text) -> Vec2 {
@@ -158,10 +171,11 @@ textHeight :: proc(ctx: ^Context, text: Text) -> f32 {
 textFitted :: proc(ctx: ^Context, font: FontID, str: string, width: f32) -> string {
 	ELLIPSIS :: "…"
 	room := width - textSize(textGet(ctx, 0, font, ELLIPSIS)).x
+	whole := textGet(ctx, 0, font, str)
 	fitted: c.size_t
-	if room > 0 {
+	if room > 0 && whole.ptr != nil {
 		_ = ttf.MeasureString(
-			ctx.fonts[font],
+			ttf.GetTextFont(whole.ptr),
 			ttfString(str),
 			c.size_t(len(str)),
 			c.int(room),
@@ -196,7 +210,7 @@ drawText :: proc(ctx: ^Context, text: Text, pos: Vec2, color: Color) {
 }
 
 // SDL3_ttf 3.2's renderer text engine lays out color glyphs (emoji) but emits no draw
-// operation for them, so they render as blank space. Clusters with no glyph operation are
+// operation for them, so they render as blank space. Emoji with no glyph operation are
 // rendered here through the surface renderer, which does support color glyphs. If a later
 // SDL3_ttf draws them itself, every cluster has an operation and this does nothing.
 @(private = "file")
@@ -206,27 +220,17 @@ drawColorGlyphs :: proc(ctx: ^Context, text: Text, pos: Vec2) {
 		return
 	}
 	str := text.str
-	covered := make([]bool, len(str) + 1, context.temp_allocator)
-	for index in 0 ..< data.num_ops {
-		op := &data.ops[index]
-		if op.cmd == .COPY {
-			offset := int(op.copy.text_offset)
-			if offset >= 0 && offset < len(covered) {
-				covered[offset] = true
-			}
-		}
-	}
+	drawn := drawnClusters(data, len(str))
 	clip := currentClip(ctx)
-	for index in 0 ..< data.num_clusters {
-		cluster := data.clusters[index]
+	for cluster in data.clusters[:data.num_clusters] {
 		offset := int(cluster.offset)
 		length := int(cluster.length)
-		if length == 0 || cluster.rect.w <= 0 || offset + length > len(str) || covered[offset] {
+		if length == 0 || cluster.rect.w <= 0 || offset + length > len(str) || drawn[offset] {
 			continue
 		}
 		clusterText := str[offset:offset + length]
 		r, _ := utf8.decode_rune_in_string(clusterText)
-		if unicode.is_space(r) || r < 0x80 {
+		if !isEmoji(ctx, text.font, r) {
 			continue
 		}
 		dest := Rect {
@@ -246,6 +250,38 @@ drawColorGlyphs :: proc(ctx: ^Context, text: Text, pos: Vec2) {
 		target := SDL.FRect{corner.x, corner.y, glyph.w, glyph.h}
 		_ = SDL.RenderTexture(ctx.renderer, glyph.texture, nil, &target)
 	}
+}
+
+// The bytes of a text of this size at which a cluster begins that SDL3_ttf draws. A cluster's
+// offset counts from the start of the text, that of an operation from the start of its line, and
+// which line that is only its place tells.
+@(private = "file")
+drawnClusters :: proc(data: ^ttf.TextData, size: int) -> []bool {
+	lines := make([dynamic]ttf.SubString, context.temp_allocator) // The first cluster of each
+	for cluster in data.clusters[:data.num_clusters] {
+		if len(lines) == 0 || cluster.line_index != lines[len(lines) - 1].line_index {
+			append(&lines, cluster)
+		}
+	}
+	drawn := make([]bool, size + 1, context.temp_allocator)
+	line := 0
+	for &op in data.ops[:data.num_ops] {
+		if op.cmd != .COPY {
+			continue
+		}
+		middle := op.copy.dst.y + op.copy.dst.h / 2
+		for line + 1 < len(lines) && middle >= lines[line + 1].rect.y {
+			line += 1
+		}
+		for line > 0 && middle < lines[line].rect.y {
+			line -= 1
+		}
+		offset := int(lines[line].offset + op.copy.text_offset)
+		if offset >= 0 && offset < len(drawn) {
+			drawn[offset] = true
+		}
+	}
+	return drawn
 }
 
 @(private = "file")

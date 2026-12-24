@@ -262,7 +262,7 @@ DATABASE_ENSURE_DEFAULT_ROOM_SQL ::
 // Runs DATABASE_ENSURE_DEFAULT_ROOM_SQL. Returns the created room's ID, or 0 when rooms
 // already existed. The caller frees a non-empty error.
 databaseEnsureDefaultRoom :: proc(conn: pg.Conn) -> (int, string) {
-	result := pg.exec(conn, DATABASE_ENSURE_DEFAULT_ROOM_SQL)
+	result := databaseExec(conn, DATABASE_ENSURE_DEFAULT_ROOM_SQL)
 	if result == nil {
 		return 0, fmt.aprintf(
 			"default room creation failed: %s",
@@ -341,15 +341,57 @@ databaseResultIsAnswer :: proc(result: pg.Result) -> bool {
 DATABASE_STATEMENT_FAILED_MESSAGE ::
 	"The server could not do this because of an error in its database; its log says which"
 
+// This thread's lines about errors that pass by themselves (databaseErrorIsPassing), by SQLSTATE,
+// so that a full disk does not hide a limit of the operator's. One more takes the place of the
+// line that was written longest ago.
+@(thread_local)
+databasePassingErrorLines: [8]struct {
+	sqlState: [5]u8,
+	repeats:  LogRepeats,
+}
+
+// Whether to log now that PostgreSQL refused a statement with sqlState, and how many of these were
+// left out before. Clients come back by themselves after an error that passes, and one that does
+// not pass after all (a full disk) would be logged for each of their tries. Every other error is.
+databaseStatementFailureLine :: proc(
+	sqlState: [5]u8,
+	now: time.Tick,
+) -> (
+	leftOut: int,
+	write: bool,
+) {
+	sqlState := sqlState
+	if !databaseErrorIsPassing(string(sqlState[:])) {
+		return 0, true
+	}
+	oldest := &databasePassingErrorLines[0]
+	for &line in databasePassingErrorLines {
+		if line.sqlState == sqlState {
+			return LogRepeats_next(&line.repeats, now)
+		}
+		if time.tick_diff(line.repeats.written, oldest.repeats.written) > 0 {
+			oldest = &line
+		}
+	}
+	oldest^ = {
+		sqlState = sqlState,
+	}
+	return LogRepeats_next(&oldest.repeats, now)
+}
+
 // Logs why (borrowed) and answers without it. answered: PostgreSQL refused the statement. Without
 // an answer the connection is lost as a rule, which the worker then says too
 // (databaseWorkerConnectionLost), and nothing was wrong with the statement.
 @(private = "file")
 databaseStatementFailed :: proc(why: string, answered := true) -> common.DatabaseQueryResponse {
-	line := databaseErrorLine(why)
-	defer delete(line)
-	what := answered ? "A statement failed" : "A statement got no answer"
-	fmt.eprintfln("[Database] %s: %s", what, line)
+	sqlState := answered ? databaseRefusedSQLState : [5]u8{}
+	leftOut, write := databaseStatementFailureLine(sqlState, time.tick_now())
+	if write {
+		line := databaseErrorLine(why)
+		defer delete(line)
+		what := answered ? "A statement failed" : "A statement got no answer"
+		logAfterRepeats(leftOut, "[Database] %s: %s", what, line)
+	}
 	return databaseErrorResponse(strings.clone(DATABASE_STATEMENT_FAILED_MESSAGE))
 }
 
@@ -377,19 +419,6 @@ databaseSuccess :: proc(result: common.DatabaseQueryResult) -> common.DatabaseQu
 // Formats an integer query parameter. The caller frees the result.
 databaseIntParam :: proc(value: int) -> cstring {
 	return fmt.caprintf("%d", value)
-}
-
-databaseExecParams :: proc(conn: pg.Conn, query: cstring, params: [][^]byte) -> pg.Result {
-	return pg.exec_params(
-		conn,
-		query,
-		i32(len(params)),
-		nil,
-		raw_data(params),
-		nil,
-		nil,
-		.Text,
-	)
 }
 
 databaseGetText :: proc(result: pg.Result, row: i32, column: i32) -> string {
@@ -753,7 +782,7 @@ databaseExecuteListRoomMemberUserIDs :: proc(
 // Protocol 24: the sender must hold SendMessages in the room (database_room_permissions.odin),
 // plaintext or sealed; the ninth column says whether it does.
 //
-// Protocol 27 (attachments plan D1, D11, D20): $10..$14 list the message's attachments
+// Protocol 27 (attachments plan D1, D11, D20): $10..$16 list the message's attachments
 // (databaseAttachmentBindParams; all '' for none). A message with attachments needs AttachFiles
 // in the room too (tenth column) and every listed blob must qualify (bind_ok, the eleventh
 // column: the sender's, Ready, unbound, uploaded to this room, encrypted exactly when the
@@ -776,7 +805,8 @@ DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	DATABASE_ATTACHMENT_BIND_INPUT_OPEN_SQL + "$10" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL +
 	"$11" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$12" +
 	DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$13" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL +
-	"$14" + DATABASE_ATTACHMENT_BIND_INPUT_CLOSE_SQL +
+	"$14" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$15" +
+	DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$16" + DATABASE_ATTACHMENT_BIND_INPUT_CLOSE_SQL +
 	"may_attach AS (SELECT (NOT EXISTS (SELECT 1 FROM bind_in) OR (mask & " +
 	DATABASE_ROOM_PERMISSION_ATTACH_FILES_SQL + ") <> 0) AS ok FROM perms), " +
 	DATABASE_ATTACHMENT_BIND_CHECK_OPEN_SQL + "$2" + DATABASE_ATTACHMENT_BIND_CHECK_SEALED_SQL +
@@ -869,6 +899,8 @@ databaseExecutePostRoomChatMessage :: proc(
 		transmute([^]byte)bindParams[2],
 		transmute([^]byte)bindParams[3],
 		transmute([^]byte)bindParams[4],
+		transmute([^]byte)bindParams[5],
+		transmute([^]byte)bindParams[6],
 	}
 	result := databaseExecParams(conn, DATABASE_POST_ROOM_CHAT_MESSAGE_SQL, params[:])
 	if result == nil {
@@ -1442,6 +1474,7 @@ databaseExecuteRequest :: proc(
 ) -> common.DatabaseQueryResponse {
 	// The worker never frees its temporary memory, and no response is in it.
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	databaseRefusedSQLState = {}
 	switch r in request {
 	case common.DatabaseUserIdentityRequest:
 		return databaseExecuteUserIdentity(conn, r)
@@ -1641,6 +1674,7 @@ databaseServerLoop :: proc(pm: ^ProcessManager) {
 	changeListener := databaseChangeListenerStart(
 		databaseListenerConninfo(pm.config^),
 		pm.config.databaseFd,
+		pm.config.databaseStatementLimit,
 	)
 	defer databaseChangeListenerStop(changeListener)
 

@@ -374,14 +374,14 @@ members of the room's verified member log and sends it before any frame under it
 
 ```json
 {"ok":true,"cmd":"voice-stats","status":"joined","serverID":1,"roomID":1,"running":true,
- "joinedMS":4104,"sent":0,"received":211,"lost":0,"fec":0,"plc":0,"late":0,"jitterMS":1.18,
+ "joinedMS":4104,"sent":0,"received":211,"lost":0,"fec":0,"plc":0,"held":0,"late":0,"jitterMS":1.18,
  "depth":3,"maxGapRun":0,"playoutDelayMS":60.4,"playoutDelayMaxMS":66.1,"injectedLoss":0,
  "inputLevelDB":-100.0,"transmitting":false,"frameSequence":233,
  "engine":{"framesCaptured":233,"framesSent":0,...},"jitter":{"received":211,...},
  "speakers":[{"userID":3,"volumePercent":100,"speaking":true,"levelDB":-9.0,"bufferedFrames":3,
  "targetDepth":3,"jitterMS":1.18}],
  "network":{"datagramsReceived":211,"framesDelivered":211,"receiveDropped":{"Malformed":0,...},
- "framesSent":0,"sendDropped":{"NotJoined":0,...}},"userVoice":[],
+ "framesSent":0,"enetDropped":0,"sendDropped":{"NotJoined":0,...}},"userVoice":[],
  "e2ee":{"encrypted":false,"sendGeneration":-1,"framesSealed":0,"framesOpened":0,...}}
 ```
 
@@ -395,11 +395,12 @@ members of the room's verified member log and sends it before any frame under it
 | `firstDecodeMS` | Time from this process's `voice-join` request to the first frame it decoded (#244); 0 until one was decoded |
 | `sent` | Frames this client encoded and handed to the network |
 | `received` | Frames accepted into the jitter buffers (every speaker, expired ones included) |
-| `lost`, `fec`, `plc` | Frames missing at playout (`fec + plc + silent`), those rebuilt from the next frame's redundancy, and those concealed |
+| `lost`, `fec`, `plc` | Frames missing at playout (`fec + plc + silent - held`), those rebuilt from the next frame's redundancy, and those concealed |
+| `held` | Of `plc`, the concealments that only waited for a late frame, which then still played. Each adds 20 ms of delay until the talk spurt ends, at most five frames and one more every 50 s |
 | `late` | Frames that arrived after their playout time |
 | `jitterMS`, `depth` | The largest interarrival jitter estimate and jitter-buffer target depth (frames) over the current speakers |
 | `maxGapRun` | The longest run of frames inside a talk spurt that were heard as neither decoded nor rebuilt by FEC (concealed, or silent after the PLC limit; pre-roll does not count). A maximum over every speaker, not a sum |
-| `playoutDelayMS`, `playoutDelayMaxMS` | The mean and largest time a received frame waited between arriving and being decoded for playout: the jitter buffer's share of the latency. A device sink adds SDL's stream queue (up to 40 ms) on top |
+| `playoutDelayMS`, `playoutDelayMaxMS` | The mean and largest time a received frame waited between arriving and being decoded for playout: the jitter buffer's share of the latency. With a device sink the rest of a spurt's pre-roll (60 ms at depth 3) is in SDL's stream queue, so this is smaller than with a file sink |
 | `injectedLoss` | Frames the test-only fault hook dropped ([Loss and Jitter Injection](#loss-and-jitter-injection)); always 0 in a normal build |
 | `inputLevelDB`, `transmitting`, `frameSequence` | The last captured frame's level (after noise suppression), whether the gate sent it, and the capture sequence |
 | `noiseSuppression`, `noiseError` | `"off"`, `"active"` (a suppressor processes every captured frame) or `"unavailable"` (asked for, but neither library loaded: `noiseError` says why RNNoise did not). From the running engine, or else from the template and the libraries |
@@ -412,7 +413,7 @@ members of the room's verified member log and sends it before any frame under it
 | `engine` | `VoiceEngineStats` (`client/voice_engine.odin`): capture, gate, encode, inbound, decode and sink counters |
 | `jitter` | `JitterStats` (`client/voice_jitter.odin`) summed over every speaker |
 | `speakers` | Each current remote speaker: `userID`, `volumePercent` (the per-user volume the engine applies), `speaking`, `levelDB`, `bufferedFrames`, `targetDepth`, `jitterMS` |
-| `network` | The transport's `ClientVoiceNetworkStats` for the voice server, read under the network worker's lock: datagrams received and delivered, frames sent, and every drop by reason |
+| `network` | The transport's `ClientVoiceNetworkStats` for the voice server, read under the network worker's lock: datagrams received and delivered, frames sent, `enetDropped` (of the frames sent, those ENet threw away instead: 0 unless the connection ended or the server limits its bandwidth, #335), and every drop by reason |
 | `userVoice` | Every per-user volume and mute stored for that server (`voice-volume`, `voice-mute-user`, Server settings), each as in the `voice-volume` result: `userID`, `volumePercent`, `muted`, `engineRunning`, `engineVolumePercent`, `engineMuted` |
 | `e2ee` | Encrypted voice (protocol 21): `encrypted`, `sendGeneration` (-1 for none), `framesSealed` and `framesOpened`, `sendNoKey` (encoded frames held back because no key had gone out yet), `sequenceRefused`, the inbound drops `dropNoKey`, `dropUnknownKeyID` (a key ID neither held key matches, typically a few frames right after a rotation), `dropBadTag`, `dropNotSealed` and `dropBadDuration`, then `keysSent`, `keysAccepted`, `keysRefused` (by reason, only the reasons that happened), `requestsSent` and `requestsReceived` |
 
@@ -668,9 +669,10 @@ sealed and opened), `error` (why the last stream failed or ended), and:
   one host, whose monotonic clock both clients read).
 - `network`: channel 3's `datagramsReceived`, `fragmentsDelivered`, `dropped` (by reason:
   `Malformed`, `Replayed`, `TooOld`, `BadTag`, `Inactive`, `FragmentMalformed`, `NotJoined`,
-  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `sendFailed`, `nacksSent` (of
-  the datagrams sent), `inboundOverflow` (the receive thread fell behind), `unknownStream`
-  (fragments of no listed stream) and `reportsSent` (receiver reports).
+  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `enetDropped` (of the datagrams
+  sent, those ENet threw away, as in `voice-stats`), `sendFailed`, `nacksSent` (of the datagrams
+  sent), `inboundOverflow` (the receive thread fell behind), `unknownStream` (fragments of no
+  listed stream) and `reportsSent` (receiver reports).
 - `relayDrops`: the relay's drops by reason, one entry `{"kind":"camera","session":false,
   "reasons":{"StreamRateLimited":12}}` per local stream that lost something, `session` true for
   the drops counted for the whole session; empty when the server reported none. The reasons are
@@ -1197,9 +1199,10 @@ and what must be left of them (`NAME.clean.EXT`).
 Room and direct message events (`room_chat`, `room_history`, `room_opened`, `direct_message`,
 `direct_history`, `direct_opened`) carry, right after `timestamp`, `"attachments":[…]` and
 `"attachmentsChanged":false`. Each entry is a file the client checked, empty until the message
-verified or opened: `{"blobID":"<hex>","size":1234,"fileSize":1234,"sha256":"<hex>","name":"notes.txt","mediaType":"text/plain","encrypted":false,"removed":false,"removalKind":""}`
+verified or opened: `{"blobID":"<hex>","size":1234,"fileSize":1234,"sha256":"<hex>","name":"notes.txt","mediaType":"text/plain","encrypted":false,"removed":false,"removalKind":"","width":0,"height":0}`
 (`size` stored bytes, `fileSize` the file's; `removed`: the server no longer has it, and
-`removalKind` says why).
+`removalKind` says why; `width` and `height`, protocol 52: a picture's size as shown, as its sender
+stated it, or 0 and 0).
 `attachmentsChanged` is true for a sealed message whose outer list is not the one inside the
 seal; its files are then not listed.
 
@@ -1691,7 +1694,8 @@ the server answers with `protocol_error "Not a room member"` and step 2 fails wi
 ### Database Connection Proof
 
 `./dev.sh live --database` runs `dev/database-proof.sh` (also part of `--all`): the server lock
-(#74) and a lost database connection (#276), with servers and headless clients of its own.
+(#74), a lost database connection (#276) and a frozen PostgreSQL (#291), with servers and headless
+clients of its own.
 
 1. A server started while another one runs on the same database logs that it waits, and starts
    once the first is stopped. That one is killed, and the next starts at once.
@@ -1713,14 +1717,36 @@ the server answers with `protocol_error "Not a room member"` and step 2 fails wi
    (`"queued":true`). PostgreSQL starts: ann's client asks for the key again by itself (#285) and
    the message goes out encrypted (`direct_queue` with `"state":"sent"`), cat gets in by herself,
    all three work, and the server's log has exactly one line for each loss and each return.
-5. On a database of its own, a `psql` session waits for the lock when the server's sessions are
+5. PostgreSQL is frozen (`SIGSTOP` to all its processes), so its host still answers and it does not,
+   under a server with `HAYCHAT_DATABASE_STATEMENT_SECONDS=8`. A message eve sends into a freeze of
+   2 seconds reaches fay after it. In a longer one, eve's message is given up after 8 seconds
+   ("... before it knew whether this worked ..."), fay's behind it is refused as never sent, and
+   eve's next at once; the log names the kind of request that was given up. PostgreSQL goes on, and
+   the same server process sends messages. Then only the server's own session is stopped: PostgreSQL
+   answers, but the server's new session waits for the server lock and requests are refused, until
+   the old session goes on and ends. Whether PostgreSQL stored the messages that were given up
+   (the proof prints it) is settled when the server is back, does not change afterwards, and is what
+   fay's `history` shows.
+6. On a database of its own, a `psql` session waits for the lock when the server's sessions are
    ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
-   exits with status 1. This runs beside the other steps, so the proof takes a little over a minute.
+   exits with status 1. This runs beside the other steps, so the proof takes about a minute and a
+   half.
+7. On another database of its own, the server's session is stopped (`SIGSTOP`), so PostgreSQL cannot
+   end it, for longer than those 60 seconds (beside the other steps too). There is no second server,
+   so this one stays, with ivy connected: ivy's messages are refused, the log says every minute
+   that the server's own session still holds the lock, and once that session goes on and ends, the
+   same server process sends messages again.
+8. On a database of its own, one migration takes 20 seconds more, which is longer than the 16
+   everything else at a start may take: an event trigger the proof puts there waits in it. The log
+   says when the migration begins, that it still runs and when it is done, and the server starts
+   (beside the other steps). On another database it takes 10 minutes: SIGINT ends the server at once
+   with status 1 and a line that names the migration, SIGTERM ends the next one with 143, nothing of
+   the migrations is left, and the server after them starts.
 
 It never stops the PostgreSQL that `HAYCHAT_DATABASE_*` names. It makes a second cluster in a
 temporary directory on the database host, on port 5433 (`HAYCHAT_DATABASE_PROOF_PG_PORT`), through
 `COPY ... TO PROGRAM`, and deletes it again; the role must therefore be a superuser, as in the
-throwaway pod. Its servers use UDP ports 12348 to 12350 (`HAYCHAT_DATABASE_PROOF_PORT`).
+throwaway pod. Its servers use UDP ports 12348 to 12353 (`HAYCHAT_DATABASE_PROOF_PORT`).
 
 ### Step Timeouts
 

@@ -793,7 +793,8 @@ HeadlessRoomChatJSON :: struct {
 // One checked file of a message (protocol 27): its blob ID, the stored size and the file's own
 // size, the stored blob's hash, name, media type, whether it is encrypted, whether it was
 // removed (F3) and (protocol 42) why: removalKind is "" for a file that was not, else a name of
-// headlessRemovalKind. attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT saves it.
+// headlessRemovalKind; and (protocol 52) a picture's size as its sender stated it, or 0 and 0.
+// attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT saves it.
 HeadlessAttachmentJSON :: struct {
 	blobID:      string,
 	size:        u64,
@@ -804,6 +805,8 @@ HeadlessAttachmentJSON :: struct {
 	encrypted:   bool,
 	removed:     bool,
 	removalKind: string,
+	width:       u16,
+	height:      u16,
 }
 
 // The harness's name of a removal kind; one this build does not know is "unknown", as its
@@ -842,6 +845,8 @@ headlessAttachmentsJSON :: proc(files: []MessageFile) -> []HeadlessAttachmentJSO
 			encrypted   = file.encrypted,
 			removed     = file.removed,
 			removalKind = file.removed ? headlessRemovalKind(file.removalKind) : "",
+			width       = file.width,
+			height      = file.height,
 		}
 	}
 	return list

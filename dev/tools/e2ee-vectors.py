@@ -9,6 +9,7 @@ voice, a VoiceKey envelope and a sealed voice payload; for attachments (protocol
 plaintext signatures, the sealed plaintext with an "attachments" array, Padme and the encrypted
 file format; for protocol 30 the signed edits and deletes and the sealed plaintext of an edit,
 with "replaces"; for video (protocol 36) the video key derivation and a sealed video frame; for
+protocol 52 the v3 plaintext signatures and the sealed plaintext of a picture with its size; for
 protocol 40 a version 2 direct message envelope with hybrid ML-KEM-768 + X25519 wraps; for
 protocol 43 the digest of a version 2 bundle; for protocol 49 the name of an encryption key, the
 hash tree over an envelope's wraps, the commitment to a message key, a version 3 direct message
@@ -1028,6 +1029,42 @@ def plain_v2_vectors():
     show("KAT_PLAIN_V2_SIGNATURE", ALICE_PRIVATE.sign(signed))
 
 
+PICTURE_SIZES = [(0, 0), (3024, 4032)]
+"""The picture size as shown of each of ATTACHMENTS: a PDF has none."""
+
+
+def largest_attachments():
+    """Four attachments with every field at its largest."""
+    kind = "t" * 50 + "/" + "t" * 49
+    return [dict(a, size=2**64 - 1, name="n" * 255, type=kind)
+            for a in (dict(ATTACHMENTS[0], blob=bytes([i + 1]) + ATTACHMENTS[0]["blob"][1:])
+                      for i in range(4))]
+
+
+def plain_v3_body(content, attachments, sizes):
+    body = u32(len(content.encode())) + content.encode() + bytes([len(attachments)])
+    for a, (width, height) in zip(attachments, sizes, strict=True):
+        # What v2 writes for one file, after its content length and count (5 bytes).
+        body += plain_v2_body("", [a])[5:] + u16(width) + u16(height)
+    return body
+
+
+def plain_v3_vectors():
+    """alice's signed plaintext messages whose files state a picture's size (protocol 52, #142):
+    one picture in a DM, and in a room a file without a size next to a picture, and four files
+    with every field at its largest."""
+    dm_id = label_bytes("haychat-e2ee-test-plain-client-message-id", 16)
+    signed = b"haychat-dm-plain-v3" + SERVER_PUBLIC + i64(ALICE_ID) + i64(BOB_ID) + dm_id
+    signed += plain_v3_body("", ATTACHMENTS[1:], PICTURE_SIZES[1:])
+    show("KAT_PLAIN_V3_SIGNATURE", ALICE_PRIVATE.sign(signed))
+    room_id = label_bytes("haychat-e2ee-test-room-plain-client-message-id", 16)
+    prefix = b"haychat-room-plain-v3" + SERVER_PUBLIC + i64(ROOM_ID) + i64(ALICE_ID) + room_id
+    signed = prefix + plain_v3_body("two files", ATTACHMENTS, PICTURE_SIZES)
+    show("KAT_ROOM_PLAIN_V3_SIGNATURE", ALICE_PRIVATE.sign(signed))
+    signed = prefix + plain_v3_body("y" * 4000, largest_attachments(), [(65535, 65535)] * 4)
+    show("KAT_ROOM_PLAIN_V3_LARGEST_SIGNATURE", ALICE_PRIVATE.sign(signed))
+
+
 def edit_delete_vectors():
     """alice's signed edits and deletes (protocol 30, #76): a room edit, a DM edit, and the two
     deletes, of the messages room_plain_vector and fallback_vector sign."""
@@ -1070,19 +1107,28 @@ def cbor_bytes(data):
     return cbor_head(2, len(data)) + data
 
 
-def sealed_attachments_vector():
-    """The canonical sealed plaintext with an "attachments" array (D15)."""
+def sealed_attachments_plaintext(sizes):
     out = b"\xa2" + cbor_text("content") + cbor_text("two files") + cbor_text("attachments")
     out += cbor_head(4, len(ATTACHMENTS))
-    for a in ATTACHMENTS:
-        out += b"\xa6"
+    for a, (width, height) in zip(ATTACHMENTS, sizes, strict=True):
+        out += b"\xa8" if width else b"\xa6"
         out += cbor_text("blobId") + cbor_bytes(a["blob"])
         out += cbor_text("key") + cbor_bytes(a["key"])
         out += cbor_text("sha256") + cbor_bytes(a["sha"])
         out += cbor_text("size") + cbor_head(0, a["size"])
         out += cbor_text("name") + cbor_text(a["name"])
         out += cbor_text("type") + cbor_text(a["type"])
-    show("KAT_SEALED_ATTACHMENTS_PLAINTEXT", out)
+        if width:
+            out += cbor_text("width") + cbor_head(0, width)
+            out += cbor_text("height") + cbor_head(0, height)
+    return out
+
+
+def sealed_attachments_vectors():
+    """The canonical sealed plaintext with an "attachments" array (D15), and with the size of its
+    second file, a picture (protocol 52, #142)."""
+    show("KAT_SEALED_ATTACHMENTS_PLAINTEXT", sealed_attachments_plaintext([(0, 0)] * 2))
+    show("KAT_SEALED_PICTURE_PLAINTEXT", sealed_attachments_plaintext(PICTURE_SIZES))
 
 
 def sealed_edit_vector():
@@ -1529,7 +1575,8 @@ def main():
     video_key_vectors()
     video_frame_vector()
     plain_v2_vectors()
-    sealed_attachments_vector()
+    plain_v3_vectors()
+    sealed_attachments_vectors()
     attachment_vectors()
     edit_delete_vectors()
     sealed_edit_vector()

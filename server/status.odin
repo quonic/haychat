@@ -97,13 +97,14 @@ formatServerStatus :: proc(
 	fmt.sbprintf(
 		&builder,
 		" voice_rooms=%d voice_participants=%d voice_frames_in=%d voice_frames_relayed=%d " +
-		"voice_frames_out=%d voice_send_failures=%d",
+		"voice_frames_out=%d voice_send_failures=%d voice_enet_drops=%d",
 		snapshot.voiceRooms,
 		snapshot.voiceParticipants,
 		snapshot.voiceRelay.datagramsIn,
 		snapshot.voiceRelay.framesRelayed,
 		snapshot.voiceRelay.datagramsOut,
 		snapshot.voiceRelay.sendFailures,
+		snapshot.voiceRelay.enetDrops,
 	)
 	for reason in VoiceRelayDropReason {
 		fmt.sbprintf(
@@ -144,7 +145,8 @@ formatServerStatus :: proc(
 		"video_streams_ended=%d video_keyframe_requests=%d video_keyframe_requests_dropped=%d " +
 		"video_bitrate_updates=%d video_reports_ignored=%d video_routes=%d " +
 		"video_datagrams_in=%d video_fragments_accepted=%d video_datagrams_out=%d " +
-		"video_bytes_out=%d video_send_failures=%d video_gate_skips=%d video_layer_skips=%d " +
+		"video_bytes_out=%d video_send_failures=%d video_enet_drops=%d video_gate_skips=%d " +
+		"video_layer_skips=%d " +
 		"video_unexpected_at_router=%d video_drop_reports=%d video_nacks=%d " +
 		"video_fragments_resent=%d video_bytes_resent=%d",
 		snapshot.videoStreams,
@@ -162,6 +164,7 @@ formatServerStatus :: proc(
 		snapshot.videoRelay.datagramsOut,
 		snapshot.videoRelay.bytesOut,
 		snapshot.videoRelay.sendFailures,
+		snapshot.videoRelay.enetDrops,
 		snapshot.videoRelay.gateSkips,
 		snapshot.videoRelay.layerSkips,
 		snapshot.unexpectedVideo,

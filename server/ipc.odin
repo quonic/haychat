@@ -30,6 +30,8 @@ Message :: union {
 	DatabaseError,
 	DatabaseStartupReady,
 	DatabaseStartupFailed,
+	DatabaseMigrationStarted,
+	DatabaseMigrationsCommitted,
 	// The database worker's connection (#276, database_connection.odin)
 	DatabaseConnectionChanged,
 	DatabaseConnectionFailed,
@@ -209,6 +211,16 @@ DatabaseStartupReady :: struct {}
 DatabaseStartupFailed :: struct {
 	error: string,
 }
+
+// Database worker -> main, while the server starts (#327): the migrations take as long as they
+// take, so main's limit for the start does not run from the first of them until they are all
+// committed. name belongs to the list of migrations.
+DatabaseMigrationStarted :: struct {
+	version: int,
+	name:    string,
+}
+
+DatabaseMigrationsCommitted :: struct {}
 
 ProcessShutdown :: struct {}
 

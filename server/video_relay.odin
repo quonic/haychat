@@ -54,8 +54,8 @@ import "core:sync"
 // before it is freed.
 
 // Sends one sealed datagram to peerId, unreliable and unsequenced on the video channel. The
-// datagram is a scratch buffer the relay reuses, so the sender must copy it (ENet's
-// packet_create does). Returns false when it could not be queued.
+// datagram is a scratch buffer the relay reuses, so the sender must copy it (ENet does). Returns
+// false when it could not be queued.
 VideoRelaySendProc :: #type proc(userData: rawptr, peerId: u32, datagram: []u8) -> bool
 
 // A monotonic time in nanoseconds; only differences matter.
@@ -96,6 +96,7 @@ VideoRelayStats :: struct {
 	datagramsOut:      u64, // sealed datagrams handed to the sender
 	bytesOut:          u64, // their bytes
 	sendFailures:      u64, // seals or sends that failed for one viewer
+	enetDrops:         u64, // of datagramsOut, as in VoiceRelayStats
 	gateSkips:         u64, // (viewer, fragment) pairs held back by a keyframe gate
 	layerSkips:        u64, // (viewer, fragment) pairs above the viewer's temporal layer
 	drops:             [VideoRelayDropReason]u64,
@@ -1114,6 +1115,7 @@ VideoRelayStats_publish :: proc(destination: ^VideoRelayStats, stats: VideoRelay
 	sync.atomic_store_explicit(&destination.datagramsOut, stats.datagramsOut, .Relaxed)
 	sync.atomic_store_explicit(&destination.bytesOut, stats.bytesOut, .Relaxed)
 	sync.atomic_store_explicit(&destination.sendFailures, stats.sendFailures, .Relaxed)
+	sync.atomic_store_explicit(&destination.enetDrops, stats.enetDrops, .Relaxed)
 	sync.atomic_store_explicit(&destination.gateSkips, stats.gateSkips, .Relaxed)
 	sync.atomic_store_explicit(&destination.layerSkips, stats.layerSkips, .Relaxed)
 	for reason in VideoRelayDropReason {
@@ -1145,6 +1147,7 @@ VideoRelayStats_load :: proc(source: ^VideoRelayStats) -> VideoRelayStats {
 	stats.datagramsOut = sync.atomic_load_explicit(&source.datagramsOut, .Relaxed)
 	stats.bytesOut = sync.atomic_load_explicit(&source.bytesOut, .Relaxed)
 	stats.sendFailures = sync.atomic_load_explicit(&source.sendFailures, .Relaxed)
+	stats.enetDrops = sync.atomic_load_explicit(&source.enetDrops, .Relaxed)
 	stats.gateSkips = sync.atomic_load_explicit(&source.gateSkips, .Relaxed)
 	stats.layerSkips = sync.atomic_load_explicit(&source.layerSkips, .Relaxed)
 	for reason in VideoRelayDropReason {

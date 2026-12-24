@@ -46,7 +46,7 @@ read-write repository mount) run without SELinux confinement. All of them are ro
 | `./dev.sh live --registration` | `dev/registration-proof.sh`: headless clients sign up in Invite only and Invite + approval mode: no code, an inviter's code, expired, revoked and used-up codes, an invite link, a request approved live and one declined, a room code that makes a restricted account and is revoked with its room, the admin key on a second server with a fresh database, and a client the handshake limit refused getting in by itself |
 | `./dev.sh live --sign-in` | `dev/sign-in-proof.sh`: headless clients sign in through `dev/tools/udp-tap`, which records every datagram; the answer to a sign-in, a ban with its reason, the request for an invite code and the code must not be readable in it |
 | `./dev.sh live --pictures` | `dev/picture-proof.sh`: which pictures two headless clients load into memory by themselves (not from a stranger's direct message, nor in a Public room while anyone can sign up), next to three saves while the chat's echo is measured, and that they go with their file, message, room and account |
-| `./dev.sh live --database` | `dev/database-proof.sh`: a second server on the same database is refused, or waits for one that stops; requests are refused while the server's database sessions are ended and while PostgreSQL is stopped, and work again without a server restart, also a message that waited for its reader's key; a server whose lock another session took over gives up. Its servers and the PostgreSQL it stops are its own |
+| `./dev.sh live --database` | `dev/database-proof.sh`: a second server on the same database is refused, or waits for one that stops; requests are refused while the server's database sessions are ended and while PostgreSQL is stopped, and work again without a server restart, also a message that waited for its reader's key; a request to a frozen PostgreSQL is given up at the statement limit; a server whose lock another session took over gives up, and one whose own old session hangs waits for it; a migration that takes longer than a start may finishes, and a server stopped in the middle of one leaves nothing of it. Its servers and the PostgreSQL it stops and freezes are its own |
 | `./dev.sh live --voice` | `dev/voice-proof.sh`: two client processes send a 440 Hz tone through the server, checked by `dev/tools/voice-check`; then through SDL's disk audio driver, through injected loss (5 % dropped, up to 20 ms delay, repaired by FEC and PLC), and one voice session per user |
 | `./dev.sh live --ui` | `dev/ui-smoke.sh`: the real client window on SDL's offscreen driver, driven by `--ui-script`, chats, exchanges a direct message, manages rooms, their permissions, accounts, roles, invite codes and sign-up requests as an admin, uses voice and context menus, and takes screenshots (set `HAYCHAT_DEV_UI_SCREENSHOTS=DIR` to keep them) |
 | `./dev.sh live --measure` | `dev/video-measure.sh` (manual, never in `--all` or CI): video CPU per stream, capture-to-decode latency, loss, bitrate and the relay at the default budget, from synthetic sources between headless clients with the server and clients built `-o:speed`; the numbers and how to read them are in [video-manual-test.md](video-manual-test.md#measurements) |
@@ -210,6 +210,12 @@ collection. No other GUI library is needed.
 - **Push-to-talk hotkeys** (`client/hotkey`) load libX11 and libdbus-1 at runtime. Their tests
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
   `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them.
+
+- **The system's fonts** (`client/systemfont`) are found through libfontconfig, loaded at runtime.
+  Its tests make fonts of their own (`client/systemfont/testfont`), so none has to be installed;
+  `./check.sh` sets `HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS=1` so they fail instead of skipping without
+  the library. The list of fonts for Windows is tested on Windows only
+  (`testWindowsFonts`, see [windows-vm.md](windows-vm.md)).
 
 ### Bundled Fonts
 

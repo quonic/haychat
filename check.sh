@@ -79,6 +79,15 @@ if [[ -z "$sql_tests_asking" || "$sql_tests_asking" != "$sql_tests_listed" ]]; t
 	exit 1
 fi
 
+# libpq's own calls wait for PostgreSQL without a limit (#291). The server's statements go through
+# databaseExec and databaseExecParams (server/database_statement.odin); tests may use libpq's.
+echo "==> the server runs no statement without a limit"
+if grep -nE 'pg\.(exec|exec_params|prepare|exec_prepared|describe_[a-z]+|close_[a-z]+|fn)\>' \
+	--exclude='*_test.odin' server/*.odin; then
+	echo "use databaseExec or databaseExecParams (server/database_statement.odin)" >&2
+	exit 1
+fi
+
 # The test hooks (HAYCHAT_TEST_*, such as the server's sweep trigger, #144) exist only in the
 # builds the tests and proofs make: no release build file turns one on, and a server built
 # without a define, as they build it, has none in it. The proofs check their plain clients.
@@ -121,6 +130,9 @@ odin check client -target:windows_amd64
 echo "==> odin test common"
 odin test common "${test_flags[@]}"
 
+echo "==> odin test common/enetdatagram"
+odin test common/enetdatagram "${test_flags[@]}" -vet -strict-style
+
 # In a zone with daylight saving, so the local times in the edit history are checked in winter
 # and summer (client/local_time_test.odin). The rule string needs no zone database.
 echo "==> odin test client"
@@ -136,6 +148,12 @@ odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_FAULTS=true \
 
 echo "==> odin test client/ui"
 odin test client/ui "${test_flags[@]}"
+
+# The system's fonts, with fonts the tests make; without libfontconfig those of the Linux side would
+# only skip.
+echo "==> odin test client/systemfont"
+HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS=${HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS:-1} \
+	odin test client/systemfont "${test_flags[@]}" -vet -strict-style
 
 # The global push-to-talk backends against Xvfb and a mock portal on a private dbus-daemon
 # (dev/install-packages.sh installs them); without them the tests would only skip.

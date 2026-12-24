@@ -10,17 +10,18 @@ package client
 // every finished upload as an UploadedAttachment (State.attachmentUploads): its blob ID, the
 // stored size and hash and, when sealed, the file key and the file's own size. Sending a message
 // with attachments names those blob IDs (State_sendChannelChat, State_sendDirectMessageTo, the
-// harness's --attach); the references go out signed (plaintext, v2 label) or inside the seal
+// harness's --attach); the references go out signed (plaintext, v2 or v3 label) or inside the seal
 // with only blob IDs and sizes outside. An upload is forgotten once this account's own message
 // listing it comes back from the server. A photo goes up without its details (#287) unless the
 // user or the setting remove_photo_details says otherwise: the worker leaves them out as it reads
 // the file (attachment_transfer.odin, client/picture), so the size it is sent with, and whether
-// that fits the limits, is known only there.
+// that fits the limits, is known only there. So is how large a picture is shown (protocol 52,
+// #142), which its reference states: the worker reads it from the header of the file as it is sent.
 //
 // Receiving: every shown message keeps the files the client checked as MessageFile entries
 // (RoomMessageEntry.files, DirectMessageEntry.files), which the harness prints and the file
 // cards draw (attachment_ui.odin):
-// a plaintext message's from its references once the v2 signature verified, a sealed
+// a plaintext message's from its references once the signature verified, a sealed
 // message's from the list inside the seal. A sealed message whose outer list (what the server
 // bound) is not the inner one, or whose stored size does not fit the sealed file's layout, keeps
 // no files and sets filesChanged ("This message's attachments were changed on the server").
@@ -56,6 +57,10 @@ MessageFile :: struct {
 	removed:    bool, // F3: the file was removed (the server's tombstone flag)
 	// Protocol 42: why, as the server says; attachmentRemovedMessage is the text to show.
 	removalKind: common.AttachmentRemovalKind,
+	// Protocol 52: a picture's size as shown, as its sender stated it, or 0 and 0. Only for the
+	// space it gets; it can be false.
+	width:       u16,
+	height:      u16,
 }
 
 MessageFile_deinit :: proc(file: ^MessageFile) {
@@ -73,7 +78,7 @@ MessageFiles_deinit :: proc(files: ^[dynamic]MessageFile) {
 	files^ = nil
 }
 
-// The files of a plaintext message whose v2 signature verified over refs (owned copies).
+// The files of a plaintext message whose signature verified over refs (owned copies).
 messageFilesFromPlain :: proc(refs: []common.AttachmentRef) -> [dynamic]MessageFile {
 	if len(refs) == 0 {
 		return nil
@@ -91,6 +96,8 @@ messageFilesFromPlain :: proc(refs: []common.AttachmentRef) -> [dynamic]MessageF
 				mediaType = strings.clone(ref.mediaType),
 				removed = ref.removed,
 				removalKind = ref.removalKind,
+				width = ref.width,
+				height = ref.height,
 			},
 		)
 	}
@@ -137,6 +144,8 @@ messageFilesFromSealed :: proc(
 				key = attachment.key,
 				removed = outer[index].removed,
 				removalKind = outer[index].removalKind,
+				width = attachment.width,
+				height = attachment.height,
 			},
 		)
 	}
@@ -161,6 +170,8 @@ UploadedAttachment :: struct {
 	mediaType:       string,
 	path:            string, // where the file was, to upload it again (State_composerReturnFiles)
 	detailsRemoved:  picture.Details, // what a photo was sent without (#287)
+	width:           u16, // a picture's size as shown, for the message to state, or 0 and 0
+	height:          u16,
 }
 
 UploadedAttachment_deinit :: proc(upload: ^UploadedAttachment) {
@@ -498,6 +509,8 @@ State_popTransferEvent :: proc(state: ^State) -> (event: ClientTransferEvent, ok
 		mediaType       = pending.mediaType,
 		path            = pending.path,
 		detailsRemoved  = event.detailsRemoved,
+		width           = event.width,
+		height          = event.height,
 	}
 	common.appendWiping(&state.attachmentUploads, upload)
 	ordered_remove(&state.attachmentPendingUploads, pendingIndex)
@@ -591,11 +604,15 @@ State_attachmentsForMessage :: proc(
 				size      = upload.fileSize,
 				name      = upload.name,
 				mediaType = upload.mediaType,
+				width     = upload.width,
+				height    = upload.height,
 			}
 		} else {
 			refList[index].sha256 = upload.sha256
 			refList[index].name = upload.name
 			refList[index].mediaType = upload.mediaType
+			refList[index].width = upload.width
+			refList[index].height = upload.height
 		}
 	}
 	return refList, entryList, ""
