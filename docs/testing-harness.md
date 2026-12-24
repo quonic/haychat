@@ -968,7 +968,8 @@ B is refused `attach-remove`, and the `deploy/sql/attachment-usage.sql` and
 helper's removal (no admin, its `-v reason`) and then A's with A's reason, a page before the
 first starts at A's, and B is refused the list. A save that fails on the client only (a directory
 that does not exist) must not keep the blob busy on the server: the next save in the same session
-works.
+works. Nor must a save cancelled before the server answered it, whether the next save is sent at
+once or after the answer.
 
 Last on that server, the passes its hourly timer runs (#144, "Hourly Passes on Request" below):
 an upload that stopped mid-file and one that was never sent, both backdated with `psql`, lose

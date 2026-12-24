@@ -15,7 +15,8 @@ set -euo pipefail
 #   3. download:  A downloads the blob while both measure again; its sha256 is the file's. Then a
 #                 save to a directory that does not exist fails here only, and the next save of
 #                 the same blob in the same session works: the failed one was cancelled on the
-#                 server (#139).
+#                 server (#139). So does the next save after one cancelled before the server
+#                 answered it, sent at once and half a second later.
 #   4. refusals:  B cannot download A's unbound blob (only its owner may, D10), and B's upload
 #                 to a room that does not exist is refused. (#132) A sends a small file with a
 #                 message and the proof deletes its stored file: B's download is "Attachment
@@ -284,6 +285,20 @@ retry=$(expect_event a '"event":"attachment_(done|error)".*"direction":"download
 [[ "$retry" == *'"event":"attachment_done"'* && "$(json_field "$retry" sha256)" == "$big_sha" ]] ||
 	fail "expected the blob saved after a failed save: $retry"
 rm -f -- "$work_dir/saved-again.bin"
+# A save cancelled before the server answered it: the server still opens the download, and must
+# then hear of the cancel. First with the next save sent at once, which gets that answer, then
+# with one sent after it: the pause only gives a client that misses the cancel time to fail.
+given_up="attach-download $blob $work_dir/given-up.bin"$'\n'"attach-cancel $blob"$'\n'
+for pause in "" $'sleep 500\n'; do
+	start=$(send_line a "$given_up${pause}attach-download $blob $work_dir/saved-again.bin")
+	expect_event a '"event":"attachment_error".*given-up.bin.*"error":"cancelled"' "$start" >/dev/null
+	retry=$(expect_event a '"event":"attachment_(done|error)".*saved-again.bin' "$start")
+	[[ "$retry" == *'"event":"attachment_done"'* && "$(json_field "$retry" sha256)" == "$big_sha" ]] ||
+		fail "expected the blob saved after a cancelled save: $retry"
+	[[ ! -e "$work_dir/given-up.bin" && ! -e "$work_dir/given-up.bin.part" ]] ||
+		fail "expected no file from the cancelled save"
+	rm -f -- "$work_dir/saved-again.bin"
+done
 
 lines() {
 	wc -l <"$work_dir/$1.out"
