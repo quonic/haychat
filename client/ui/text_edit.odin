@@ -32,6 +32,17 @@ TextEdit_setCaret :: proc(st: ^TextEditState, offset: int, extend: bool) {
 	}
 }
 
+// size bytes went into the buffer from outside, in front of offset from: a caret or selection
+// end at or after it stays with its text.
+TextEdit_inserted :: proc(st: ^TextEditState, from, size: int) {
+	if st.caret >= from {
+		st.caret += size
+	}
+	if st.anchor >= from {
+		st.anchor += size
+	}
+}
+
 TextEdit_selectAll :: proc(st: ^TextEditState, buf: []u8) {
 	st.anchor = 0
 	st.caret = len(buf)

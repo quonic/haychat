@@ -202,7 +202,8 @@ import "core:unicode/utf8"
 //          || typeLength u16 || type
 //
 //   The verifier picks the label from the attachment count, so a server that adds or strips
-//   attachments makes the signature fail either way. AttachmentRef.removed is not signed.
+//   attachments makes the signature fail either way. AttachmentRef.removed and removalKind are
+//   the server's and are not signed.
 //
 // Signed edits and deletes (protocol 30, #76, docs/plan/2026-11-19-message-edit-delete.md).
 //   Every one is signed by the author's identity key. original is the edited or deleted

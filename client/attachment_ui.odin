@@ -12,7 +12,8 @@ package client
 //   finished one (the server sweeps the unbound blob). State_composerSend sends the draft with
 //   the chips' blob IDs, refused with the gate's reason while an upload runs, failed, or was
 //   made with other encryption than the conversation now has (the DM "Send without encryption"
-//   switch); the chips go once the message went out or was queued.
+//   switch); the chips go once the message went out or was queued, and come back
+//   (State_composerReturnFiles) with a message the server refused.
 // - File cards: buildFileCardViews draws a message's files from State_messageFiles and the
 //   save each one has (AttachmentSave): Save… asks where (State_beginAttachmentSave, then the
 //   dialog's answer State_attachmentSaveChosen), the download goes through PATH.part and is
@@ -37,6 +38,7 @@ import "core:unicode/utf8"
 
 ATTACHMENT_UNAVAILABLE_TEXT :: "Attachment unavailable"
 ATTACHMENT_FILES_MAX_TEXT :: "A message can carry at most 4 files"
+ATTACHMENT_RETURNED_GONE_TEXT :: "This file can no longer be sent; attach it again"
 ATTACHMENT_SAVE_CHOOSING_TEXT :: "Choose where to save it…"
 ATTACHMENT_REMOVE_TITLE :: "Remove attachment"
 
@@ -272,6 +274,42 @@ State_composerClearFiles :: proc(state: ^State, serverID, roomID, peerUserID: in
 	}
 }
 
+// Puts the files of a message the server refused back among the chips of its draft
+// (sent_messages.odin). The uploads are still this client's to send; one that is gone (an admin
+// removed it) comes back failed.
+State_composerReturnFiles :: proc(
+	state: ^State,
+	serverID, roomID, peerUserID: int,
+	files: []SentFile,
+) {
+	returning: for file in files {
+		for chip in State_composerFiles(state, serverID, roomID, peerUserID) {
+			if chip.hasBlobId && chip.blobId == file.blobId {
+				continue returning
+			}
+		}
+		chip := ComposerFile {
+			serverID   = serverID,
+			roomID     = max(roomID, 0),
+			peerUserID = max(peerUserID, 0),
+			name       = strings.clone(file.name),
+			blobId     = file.blobId,
+			hasBlobId  = true,
+		}
+		if upload := State_findUploadedAttachment(state, serverID, file.blobId); upload != nil {
+			chip.status = .Ready
+			chip.fileSize = upload.fileSize
+			chip.bytes = upload.storedSize
+			chip.total = upload.storedSize
+			chip.encrypted = upload.encrypted
+		} else {
+			chip.status = .Failed
+			chip.error = strings.clone(ATTACHMENT_RETURNED_GONE_TEXT)
+		}
+		append(&state.composerFiles, chip)
+	}
+}
+
 // Whether the draft's files keep Send disabled, and the sentence that says why (temp or
 // static). encryptNow is whether the conversation's messages are sealed now: a file uploaded
 // the other way cannot go with them.
@@ -500,7 +538,7 @@ State_beginAttachmentSave :: proc(
 		return "", ATTACHMENT_UNAVAILABLE_TEXT
 	}
 	if file.removed {
-		return "", common.ATTACHMENT_REMOVED_MESSAGE
+		return "", common.attachmentRemovedMessage(file.removalKind)
 	}
 	if save := State_attachmentSave(state, ref); save != nil {
 		if save.status == .Saving || save.status == .Choosing {
@@ -824,7 +862,7 @@ buildFileCardViews :: proc(
 		}
 		if file.removed {
 			card.state = .Removed
-			card.status = common.ATTACHMENT_REMOVED_MESSAGE
+			card.status = common.attachmentRemovedMessage(file.removalKind)
 			card.canSave = false
 			cards[index] = card
 			continue

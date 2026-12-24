@@ -57,19 +57,16 @@ testDatabaseChangeBatchHandsOutDistinctSortedIDs :: proc(t: ^testing.T) {
 
 // The listener the test started, stopped by the test's defer or, after a failed assertion, by
 // its cleanup (which then finds it stopped or still running).
-@(private = "file")
 DatabaseNotifyTestListener :: struct {
 	listener: ^DatabaseChangeListener,
 }
 
-@(private = "file")
 databaseNotifyTestStop :: proc(data: rawptr) {
 	holder := (^DatabaseNotifyTestListener)(data)
 	databaseChangeListenerStop(holder.listener)
 	holder.listener = nil
 }
 
-@(private = "file")
 databaseNotifyTestCleanup :: proc(data: rawptr) {
 	databaseNotifyTestStop(data)
 	free(data)
@@ -78,7 +75,6 @@ databaseNotifyTestCleanup :: proc(data: rawptr) {
 // One pass of what the server's threads do: main handles what the listener sent, the database
 // worker's queries run against conn, and the sessions' messages are opened into messages.
 // Fails once deadline passed.
-@(private = "file")
 databaseNotifyTestPump :: proc(
 	h: ^RouterTestHarness,
 	conn: pg.Conn,

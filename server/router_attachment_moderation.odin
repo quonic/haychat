@@ -10,11 +10,12 @@ import "core:strings"
 //
 // - ClientAdminRemoveAttachment -> DATABASE_ATTACHMENT_REMOVE_SQL (a Ready or Bound blob becomes
 //   a Removed tombstone with every signed field and its message link kept) -> every active
-//   download of the blob ends with ServerAttachmentRefused{ATTACHMENT_REMOVED_MESSAGE}, the
-//   storage worker deletes the file (StorageDeleteBlobs), every session of each account that may
-//   read the message gets ServerAttachmentRemoved (protocol 29: with the message's ID), and the
-//   admin ServerAdminActionResult. The reason is logged with the blob, the admin and the owner,
-//   and (protocol 29) kept in the removal log the same statement writes; only admins list it.
+//   download of the blob ends with ServerAttachmentRefused{removed, removalKind}, the storage
+//   worker deletes the file (StorageDeleteBlobs), every session of each account that may read
+//   the message gets ServerAttachmentRemoved (protocol 29: with the message's ID; protocol 42:
+//   with the kind), and the admin ServerAdminActionResult. The reason is logged with the blob,
+//   the admin and the owner, and (protocol 29) kept in the removal log the same statement
+//   writes; only admins list it.
 // - ClientAdminListAttachmentRemovals{beforeId} (protocol 29, #138) ->
 //   DATABASE_ATTACHMENT_REMOVALS_SQL -> ServerAdminAttachmentRemovals{beforeId, entries,
 //   hasMore}, newest first and paged by row ID like history.
@@ -136,13 +137,13 @@ MainRouterState_handleClientAdminAttachmentUsage :: proc(
 	)
 }
 
-// Ends every active download of blobId with ServerAttachmentRefused{message}. Reads the
+// Ends every active download of blobId, removed for kind (attachmentRefuseRemoved). Reads the
 // storage worker still answers find no transfer and are dropped.
 MainRouterState_attachmentCancelDownloads :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
 	blobId: common.AttachmentBlobID,
-	message: string,
+	kind: common.AttachmentRemovalKind,
 ) -> int {
 	keys := make([dynamic]AttachmentDownloadKey, 0, 4)
 	defer delete(keys)
@@ -153,7 +154,7 @@ MainRouterState_attachmentCancelDownloads :: proc(
 	}
 	for key in keys {
 		download := state.attachments.downloads[key]
-		attachmentRefuse(pm, state, key.peerID, download.sessionID, 0, blobId, message)
+		attachmentRefuseRemoved(pm, state, key.peerID, download.sessionID, blobId, kind)
 		attachmentRemoveDownload(state, key)
 	}
 	return len(keys)
@@ -218,7 +219,7 @@ MainRouterState_attachmentRemoveResult :: proc(
 	}
 
 	// Downloads first, so no chunk read after the delete reaches anyone, then the file.
-	MainRouterState_attachmentCancelDownloads(pm, state, blobId, common.ATTACHMENT_REMOVED_MESSAGE)
+	MainRouterState_attachmentCancelDownloads(pm, state, blobId, removal.kind)
 	blobs := make([dynamic]common.DatabaseAttachmentBlob, 0, 1)
 	append(&blobs, common.DatabaseAttachmentBlob{blobId = blobId, state = .Removed})
 	attachmentStorageSend(
@@ -246,7 +247,8 @@ MainRouterState_attachmentRemoveResult :: proc(
 }
 
 // Tells every session of each account the removal statement named as a reader that the blob
-// is a Removed tombstone now (ServerAttachmentRemoved, protocol 29: with the message's ID).
+// is a Removed tombstone now (ServerAttachmentRemoved, protocol 29: with the message's ID;
+// protocol 42: with why).
 // Shared by an admin's removal and the server's mark of a missing file (#132 follow-up).
 MainRouterState_attachmentSendRemoved :: proc(
 	pm: ^ProcessManager,
@@ -261,6 +263,7 @@ MainRouterState_attachmentSendRemoved :: proc(
 		recipientId     = removal.recipientId,
 		chatMessageId   = removal.chatMessageId,
 		directMessageId = removal.directMessageId,
+		kind            = removal.kind,
 	}
 	for userID in removal.readerUserIds {
 		MainRouterState_sendMessageToUserID(pm, state, userID, .ServerAttachmentRemoved, notice)
@@ -376,12 +379,7 @@ MainRouterState_attachmentTombstoneFilesResult :: proc(
 		return
 	}
 	for blob in result.blobs {
-		MainRouterState_attachmentCancelDownloads(
-			pm,
-			state,
-			blob.blobId,
-			common.ATTACHMENT_REMOVED_MESSAGE,
-		)
+		MainRouterState_attachmentCancelDownloads(pm, state, blob.blobId, blob.removalKind)
 	}
 	blobs := make([dynamic]common.DatabaseAttachmentBlob, 0, len(result.blobs))
 	append(&blobs, ..result.blobs[:])

@@ -87,6 +87,14 @@ focusTextInput :: proc(ctx: ^Context, id: ID) {
 	requestFrame(ctx)
 }
 
+// Tells the input with id that size bytes went into its buffer from outside, in front of offset
+// from, so its caret stays with the text the user is typing. Call it before the input is drawn.
+textInputInserted :: proc(ctx: ^Context, id: ID, from, size: int) {
+	if ctx.editOwner == id {
+		TextEdit_inserted(&ctx.edit, from, size)
+	}
+}
+
 clipboardHasText :: proc() -> bool {
 	return SDL.HasClipboardText()
 }

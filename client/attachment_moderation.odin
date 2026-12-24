@@ -12,13 +12,14 @@ package client
 //   (State_attachmentUsage).
 // - Every session of each account that may read a removed file's message gets
 //   ServerAttachmentRemoved: State_attachmentRemoved marks the file removed in every room and
-//   direct message cache of that server (MessageFile.removed and the message's own reference,
-//   so a message opened later shows it removed too, and the conversation list's preview),
-//   forgets an unsent upload of it, gives this account's quota the bytes back, and ends any
-//   download of it in the transfer worker (ATTACHMENT_REMOVED_MESSAGE). A file card learns it
-//   was removed from MessageFile.removed (State_messageFiles), and
-//   State_downloadMessageAttachment refuses it. Removals made in SQL reach clients only with
-//   the next history fetch, whose references carry removed.
+//   direct message cache of that server (MessageFile.removed and removalKind and the message's
+//   own reference, so a message opened later shows it removed too, and the conversation list's
+//   preview), forgets an unsent upload of it, gives this account's quota the bytes back, and
+//   ends any download of it in the transfer worker. A file card learns it was removed, and why
+//   (protocol 42), from MessageFile (State_messageFiles), and State_downloadMessageAttachment
+//   refuses it. Removals made in SQL reach clients only with the next history fetch, whose
+//   references carry removed and the kind. All three (the notice, the reference and a refused
+//   download) carry the same kind, and common.attachmentRemovedMessage is its one text.
 
 import "../common"
 import "core:encoding/cbor"
@@ -322,27 +323,30 @@ State_attachmentRemovalApplied :: proc(state: ^State, serverID: int) {
 	_ = State_requestAttachmentRemovals(state, serverID)
 }
 
-// Marks blobID removed in refs; true when it was there.
+// Marks blobID removed for kind in refs; true when it was there.
 @(private = "file")
 attachmentMarkRefsRemoved :: proc(
 	refs: []common.AttachmentRef,
 	blobID: common.AttachmentBlobID,
+	kind: common.AttachmentRemovalKind,
 ) -> bool {
 	found := false
 	for &ref in refs {
 		if ref.blobId == blobID {
 			ref.removed = true
+			ref.removalKind = kind
 			found = true
 		}
 	}
 	return found
 }
 
-// Marks blobID removed in files; the file's stored size when it was there.
+// Marks blobID removed for kind in files; the file's stored size when it was there.
 @(private = "file")
 attachmentMarkFilesRemoved :: proc(
 	files: []MessageFile,
 	blobID: common.AttachmentBlobID,
+	kind: common.AttachmentRemovalKind,
 ) -> (
 	storedSize: u64,
 	found: bool,
@@ -350,6 +354,7 @@ attachmentMarkFilesRemoved :: proc(
 	for &file in files {
 		if file.blobId == blobID {
 			file.removed = true
+			file.removalKind = kind
 			storedSize = file.storedSize
 			found = true
 		}
@@ -358,8 +363,8 @@ attachmentMarkFilesRemoved :: proc(
 }
 
 // A cached message seen again (a history page fetched once more): the files the server now
-// lists as removed become removed here too. Only false to true, and only the server's flag,
-// which no signature covers.
+// lists as removed become removed here too, for the reason it gives. Only false to true, and
+// only the server's flag and kind, which no signature covers.
 messageAttachmentsNoteRemoved :: proc(
 	refs: []common.AttachmentRef,
 	files: []MessageFile,
@@ -369,8 +374,8 @@ messageAttachmentsNoteRemoved :: proc(
 		if !ref.removed {
 			continue
 		}
-		attachmentMarkRefsRemoved(refs, ref.blobId)
-		attachmentMarkFilesRemoved(files, ref.blobId)
+		attachmentMarkRefsRemoved(refs, ref.blobId, ref.removalKind)
+		attachmentMarkFilesRemoved(files, ref.blobId, ref.removalKind)
 	}
 }
 
@@ -400,7 +405,7 @@ AttachmentRemovedLookup :: enum u8 {
 	Scan,
 }
 
-// ServerAttachmentRemoved: an admin removed blobID. Since protocol 29 the notice names the
+// ServerAttachmentRemoved: blobID was removed, for notice.kind. Since protocol 29 it names the
 // message (chatMessageId in roomId, or directMessageId with the other side of senderId and
 // recipientId), so only that entry is marked; a notice naming none (a blob no message holds)
 // falls back to scanning every room and direct message cache of the server. Returns how many
@@ -419,19 +424,25 @@ State_attachmentRemoved :: proc(
 	if notice.chatMessageId > 0 || notice.directMessageId > 0 {
 		lookup = .Direct
 	}
-	markRoom := proc(entry: ^RoomMessageEntry, blobID: common.AttachmentBlobID) -> (u64, bool) {
-		attachmentMarkRefsRemoved(entry.attachments[:], blobID)
-		return attachmentMarkFilesRemoved(entry.files[:], blobID)
-	}
-	markDirect := proc(
-		entry: ^DirectMessageEntry,
-		blobID: common.AttachmentBlobID,
+	markRoom := proc(
+		entry: ^RoomMessageEntry,
+		notice: common.ServerAttachmentRemovedPayload,
 	) -> (
 		u64,
 		bool,
 	) {
-		attachmentMarkRefsRemoved(entry.attachments[:], blobID)
-		return attachmentMarkFilesRemoved(entry.files[:], blobID)
+		attachmentMarkRefsRemoved(entry.attachments[:], notice.blobId, notice.kind)
+		return attachmentMarkFilesRemoved(entry.files[:], notice.blobId, notice.kind)
+	}
+	markDirect := proc(
+		entry: ^DirectMessageEntry,
+		notice: common.ServerAttachmentRemovedPayload,
+	) -> (
+		u64,
+		bool,
+	) {
+		attachmentMarkRefsRemoved(entry.attachments[:], notice.blobId, notice.kind)
+		return attachmentMarkFilesRemoved(entry.files[:], notice.blobId, notice.kind)
 	}
 	if index := State_serverRoomCacheIndex(state^, serverID);
 	   index >= 0 && notice.directMessageId == 0 {
@@ -445,14 +456,14 @@ State_attachmentRemoved :: proc(
 				if entryIndex < 0 {
 					break
 				}
-				if size, found := markRoom(&room.messages[entryIndex], blobID); found {
+				if size, found := markRoom(&room.messages[entryIndex], notice); found {
 					marked += 1
 					storedSize = size
 				}
 				break
 			}
 			for &entry in room.messages {
-				if size, found := markRoom(&entry, blobID); found {
+				if size, found := markRoom(&entry, notice); found {
 					marked += 1
 					storedSize = size
 				}
@@ -477,7 +488,7 @@ State_attachmentRemoved :: proc(
 					notice.directMessageId,
 				)
 				if entryIndex >= 0 {
-					if size, found := markDirect(&conversation.messages[entryIndex], blobID);
+					if size, found := markDirect(&conversation.messages[entryIndex], notice);
 					   found {
 						marked += 1
 						storedSize = size
@@ -486,7 +497,7 @@ State_attachmentRemoved :: proc(
 				break
 			}
 			for &entry in conversation.messages {
-				if size, found := markDirect(&entry, blobID); found {
+				if size, found := markDirect(&entry, notice); found {
 					marked += 1
 					storedSize = size
 				}
@@ -496,7 +507,7 @@ State_attachmentRemoved :: proc(
 			if lookup == .Direct && conversation.peerUserId != peerUserID {
 				continue
 			}
-			attachmentMarkRefsRemoved(conversation.lastAttachments[:], blobID)
+			attachmentMarkRefsRemoved(conversation.lastAttachments[:], blobID, notice.kind)
 		}
 	}
 	// An unsent upload of this account: it can no longer be sent.
@@ -520,7 +531,7 @@ State_attachmentRemoved :: proc(
 			state.transferWorker,
 			serverID,
 			blobID,
-			common.ATTACHMENT_REMOVED_MESSAGE,
+			common.attachmentRemovedMessage(notice.kind),
 		)
 	}
 	return

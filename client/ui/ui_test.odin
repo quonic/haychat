@@ -68,6 +68,32 @@ testTextEditWordMovementAndDeletion :: proc(t: ^testing.T) {
 	testing.expectf(t, string(buf[:]) == ", big ", "got %q", string(buf[:]))
 }
 
+// Text put in front from outside moves what comes after it: a caret or selection end before it
+// stays where it is.
+@(test)
+testTextEditInsertedMovesOnlyWhatFollows :: proc(t: ^testing.T) {
+	st := TextEditState {
+		caret  = 5,
+		anchor = 2,
+	}
+	TextEdit_inserted(&st, 3, 4)
+	testing.expectf(
+		t,
+		st.caret == 9 && st.anchor == 2,
+		"expected only the caret moved, got %d and %d",
+		st.caret,
+		st.anchor,
+	)
+	TextEdit_inserted(&st, 2, 1)
+	testing.expectf(
+		t,
+		st.caret == 10 && st.anchor == 3,
+		"expected both moved, got %d and %d",
+		st.caret,
+		st.anchor,
+	)
+}
+
 @(test)
 testTextEditInsertReplacesSelectionAndRespectsLimit :: proc(t: ^testing.T) {
 	buf: [dynamic]u8

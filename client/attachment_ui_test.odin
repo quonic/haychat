@@ -446,7 +446,11 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 	removed := ClientTransportRuntimeEvent {
 		kind              = .AttachmentRemoved,
 		serverID          = UI_TEST_SERVER,
-		attachmentRemoved = {blobId = refs[1].blobId, roomId = common.GENERAL_ROOM_ID},
+		attachmentRemoved = {
+			blobId = refs[1].blobId,
+			roomId = common.GENERAL_ROOM_ID,
+			kind = .Admin,
+		},
 	}
 	State_applyRuntimeEvent(&state, &removed)
 	ClientTransportRuntimeEvent_deinit(&removed)
