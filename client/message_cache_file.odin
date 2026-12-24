@@ -668,7 +668,7 @@ MessageCacheConversation_load :: proc(
 		conversation.reportDue ||= damage != {}
 	}
 
-	conversation.hasDamaged = messageCacheVisitDamaged(conversation, nil)
+	conversation.hasDamaged = messageCacheDamagedCopies(conversation)
 	handle, openErr := os.open(conversation.path, {.Read, .Write})
 	if openErr == .Not_Exist {
 		isMissing := conversation.expected.known && conversation.expected.fileID != {}
@@ -861,12 +861,12 @@ messageCacheSaveDamaged :: proc(
 	return true
 }
 
-// Calls visit, unless it is nil, for each .damaged copy of the conversation's file. Returns
-// whether there is one, or was one that visit did not take care of.
+// Whether the conversation's file has .damaged copies, after deleting those that were made up to
+// deleteUpToUS. One that could not be deleted is still there.
 @(private = "file")
-messageCacheVisitDamaged :: proc(
+messageCacheDamagedCopies :: proc(
 	conversation: ^MessageCacheConversation,
-	visit: proc(path: string) -> bool,
+	deleteUpToUS := min(i64),
 ) -> (
 	remains: bool,
 ) {
@@ -877,34 +877,29 @@ messageCacheVisitDamaged :: proc(
 		return false
 	}
 	defer os.file_info_slice_delete(entries, context.allocator)
+	hasDeleted := false
 	for entry in entries {
 		suffix := strings.trim_prefix(entry.name, name)
 		if len(suffix) == len(entry.name) || !messageCacheIsDamagedSuffix(suffix) {
 			continue
 		}
+		if time.time_to_unix_nano(entry.modification_time) / 1000 > deleteUpToUS {
+			remains = true
+			continue
+		}
 		path := messageCacheJoinPath(directory, entry.name)
 		defer delete(path)
-		if visit == nil || !visit(path) {
+		if err := os.remove(path); err != nil {
+			fmt.println("[Warning] A damaged part could not be deleted yet:", err)
 			remains = true
+			continue
 		}
+		hasDeleted = true
+	}
+	if hasDeleted {
+		_ = syncDirectory(directory)
 	}
 	return
-}
-
-// Somebody's delete reaches what did not read as well: it may be in there.
-@(private = "file")
-MessageCacheConversation_deleteDamaged :: proc(conversation: ^MessageCacheConversation) {
-	conversation.hasDamaged = messageCacheVisitDamaged(
-		conversation,
-		proc(path: string) -> bool {
-			if err := os.remove(path); err != nil {
-				fmt.println("[Warning] A damaged part could not be deleted yet:", err)
-				return false
-			}
-			return true
-		},
-	)
-	_ = syncDirectory(messageCacheDirectoryOf(conversation.path))
 }
 
 // ── Appending ────────────────────────────────────────────────────
@@ -1237,8 +1232,16 @@ MessageCacheConversation_remove :: proc(
 		remove,
 	)
 	if byAuthor && conversation.hasDamaged {
-		// Also for a message the file does not have: that may be why.
-		MessageCacheConversation_deleteDamaged(conversation)
+		// What did not read may be what they delete, also when the file does not have the message:
+		// that may be why. A delete that was carried out here before, and is only listed again,
+		// is no reason to drop a copy made since: the message was zeros by then. (Unless a crash
+		// came between its Removed record and the zeros and the same record is the damaged one;
+		// that copy goes after its week.)
+		isListedAgain := isKnown && entry.removedBy == .Author
+		conversation.hasDamaged = messageCacheDamagedCopies(
+			conversation,
+			isListedAgain ? entry.learnedAtUS : max(i64),
+		)
 	}
 	if !isKnown || entry.removedBy == .Author || (entry.status != .Live && !byAuthor) {
 		return flushErr

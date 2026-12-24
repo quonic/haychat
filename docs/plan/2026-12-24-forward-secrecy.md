@@ -592,10 +592,11 @@ again.
 - **Settings → Storage** shows the size per server and has **Delete messages from this device…**.
   From F4 on its confirmation says that they cannot be fetched again.
 
-**Is F1 useful and safe alone?** Yes. It gives fast history, a permanent replay check, fixed
-message times, the evidence #267 needs, and messages that survive a contact's identity change. The
-server still has everything, so a lost or damaged cache only costs time. It has one new risk, which
-the user guide must name: a stolen disk now holds readable history without asking the server.
+**Is F1 useful and safe alone?** Yes. It gives history that needs no key of the account any more, a
+permanent replay check, fixed message times, the evidence #267 needs, and messages that survive a
+contact's identity change. The server still has everything, so a lost or damaged cache only costs
+time. It has one new risk, which the user guide must name: a stolen disk now holds readable history
+without asking the server.
 
 ### 4.8 What F1 builds, and what later packages add
 
@@ -2032,7 +2033,7 @@ Each package is one pull request that can be reviewed and merged alone.
 | Package | Contents | Protocol | Migration | What the user gets |
 | --- | --- | --- | --- | --- |
 | **F0** Named keys (built) | 7.1, publish limit | yes: envelope version 3 with the hash tree and the key commitment, room message version 2, `ServerSealRefused` | yes: `key_id`, wrap size, position and hashes | No message is sealed to a key its reader lost; smaller room keys |
-| **F1** Message cache | F1a: sections 4 and 5, `storage.key`, key store format 6, Settings → Storage. F1b: backup version 2 and the import of messages only (section 9); after PR #278, which brings the fsync | no | no | Instant history, lasting replay check |
+| **F1** Message cache | F1a: sections 4 and 5, `storage.key`, key store format 6, Settings → Storage. F1b: backup version 2 and the import of messages only (section 9); after PR #278, which brings the fsync | no | no | A copy of the history of its own, lasting replay check |
 | **F2** Sync | Section 6 | yes | yes: `change_id`, marks | Complete local copy, smaller pages |
 | **F3** Chain keys | 7.2 with its two tables, positions in the backup, ascending indexes checked by the server (D38) | no: one more case of an existing refusal | no | The client no longer keeps the keys that open other people's old room messages (it keeps those of its own chains until F4, D14, and the server has all of them until F5) |
 | **MD1 to MD6** Devices | [MD] 15 | yes | yes | Every computer has its own keys, and a lost one can be locked out |

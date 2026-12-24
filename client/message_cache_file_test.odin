@@ -1077,6 +1077,52 @@ testMessageCacheFileDeleteReachesDamagedParts :: proc(t: ^testing.T) {
 	messageCacheTestExpect(t, &test, 4, 5)
 }
 
+// A page lists a deleted message again and again. Once its delete was carried out here, a copy of
+// damaged parts made after that stays for its week. One from before goes, should it still be there.
+@(test)
+testMessageCacheFileDeleteListedAgain :: proc(t: ^testing.T) {
+	SECOND :: 1_000_000
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_delete_again")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 5)
+	conversation := &test.conversation
+	deleted := messageCacheTestRemove(&test, 2, true)
+	for minute in 0 ..< i64(2) {
+		err := MessageCacheConversation_remove(
+			conversation,
+			deleted,
+			MESSAGE_CACHE_TEST_NOW + minute * 60 * SECOND,
+		)
+		testing.expect_value(t, err, nil)
+	}
+	data := messageCacheTestRead(&test)
+	offsets := messageCacheTestOffsets(data)
+	messageCacheTestClose(&test)
+	data[offsets[3] + 100] ~= 1
+	messageCacheTestWrite(&test, data)
+	now: i64 = MESSAGE_CACHE_TEST_NOW + 3600 * SECOND
+	messageCacheTestOpen(&test, now)
+	names := messageCacheTestNames(&test)
+	testing.expect_value(t, len(names), 2)
+	for restart in ([]bool{false, true}) {
+		if restart {
+			messageCacheTestRestart(&test, now)
+		}
+		err := MessageCacheConversation_remove(conversation, deleted, now + SECOND)
+		testing.expect_value(t, err, nil)
+		testing.expect_value(t, len(messageCacheTestNames(&test)), 2)
+		testing.expect(t, conversation.hasDamaged, "expected the copy still known")
+	}
+	// The same copy as it would be if it were older than the delete.
+	damaged := keyBackupTestJoin(test.root, "cache", "server", names[1])
+	assert(messageCacheStampCopy(damaged, MESSAGE_CACHE_TEST_NOW - SECOND) == nil, "stamped")
+	err := MessageCacheConversation_remove(conversation, deleted, now + SECOND)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, len(messageCacheTestNames(&test)), 1)
+	testing.expect(t, !conversation.hasDamaged, "expected no copy left")
+}
+
 // The key store hears of a file up to ten seconds after it was made. When the client ends before
 // that, the file is still known as the successor of the one the key store names, also when it was
 // written anew twice.
