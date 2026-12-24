@@ -278,6 +278,8 @@ VoiceBarView :: struct {
 
 VOICE_UNAVAILABLE_FALLBACK_TEXT :: "Voice unavailable"
 VOICE_DEVICE_FALLBACK_NOTE :: "A chosen audio device was not found; using the system default."
+// After why there is none (VoiceEngine_microphoneProblem).
+VOICE_NO_MICROPHONE_NOTE :: "%s. You hear the others, but they do not hear you."
 
 buildVoiceBarView :: proc(
 	state: ^State,
@@ -303,7 +305,9 @@ buildVoiceBarView :: proc(
 			view.showLevel = true
 			view.levelDB, view.speaking = VoiceEngine_inputLevel(voice.engine)
 			view.speaking &&= !voice.muted && !voice.speakDenied
-			if VoiceEngine_usedDeviceFallback(voice.engine) {
+			if problem := VoiceEngine_microphoneProblem(voice.engine); len(problem) > 0 {
+				view.note = fmt.aprintf(VOICE_NO_MICROPHONE_NOTE, problem, allocator = allocator)
+			} else if VoiceEngine_usedDeviceFallback(voice.engine) {
 				view.note = VOICE_DEVICE_FALLBACK_NOTE
 			}
 		}

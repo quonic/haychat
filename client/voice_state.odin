@@ -75,6 +75,8 @@ ClientVoiceState :: struct {
 	// The room to re-join after a reconnect, on serverID. Cleared by a leave, a rejection, a
 	// server-side removal, or an engine failure.
 	wantVoiceRoomID:  int,
+	// The last join was the automatic one after a reconnect, not the user's.
+	rejoining:        bool,
 	// Non-nil only while Joined. engine's outbound userdata is link.
 	engine:           ^VoiceEngine,
 	link:             ^ClientVoiceLink,
@@ -253,6 +255,7 @@ State_voiceSendJoin :: proc(
 	bool,
 	string,
 ) {
+	state.voice.rejoining = rejoin
 	return State_voiceSendControl(
 		state,
 		serverID,
@@ -423,6 +426,9 @@ State_voiceStartEngine :: proc(
 	config.outboundUserdata = link
 	config.resumeSequence = resumeSequence
 	config.resumeSequenceAt = resumeAt
+	// Whoever joins without a microphone is told so. A voice session that runs does not end
+	// because its microphone was pulled out before something else reopened the engine.
+	config.captureOptional = restart || state.voice.rejoining
 	// Protocol 21: an encrypted room's engine seals and opens every frame; once known as
 	// encrypted, the room stays so (its flag never changes).
 	state.voice.encrypted ||= State_roomIsEncrypted(state, serverID, state.voice.roomID)

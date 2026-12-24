@@ -8,7 +8,6 @@ package client
 // the session stays joined.
 
 import "base:runtime"
-import "core:c"
 import "core:math"
 import "core:strings"
 import "hotkey"
@@ -432,7 +431,6 @@ VoiceSettingsPanel :: struct {
 	contentH:         f32,
 }
 
-@(private = "file")
 voiceDeleteNames :: proc(names: ^[dynamic]string) {
 	for name in names {
 		delete(name)
@@ -456,33 +454,15 @@ VoiceSettingsPanel_deinit :: proc(panel: ^VoiceSettingsPanel) {
 	panel^ = {}
 }
 
-// Lists SDL's recording or playback device names, in SDL's order, into names.
-@(private = "file")
-voiceListDeviceNames :: proc(names: ^[dynamic]string, recording: bool) {
-	voiceDeleteNames(names)
-	count: c.int
-	devices :=
-		recording ? SDL.GetAudioRecordingDevices(&count) : SDL.GetAudioPlaybackDevices(&count)
-	if devices == nil {
-		return
-	}
-	defer SDL.free(devices)
-	for index in 0 ..< int(count) {
-		name := SDL.GetAudioDeviceName(devices[index])
-		if name != nil && len(name) > 0 {
-			append(names, strings.clone(string(name)))
-		}
-	}
-}
-
 // Lists the devices again (on opening the panel and on hotplug).
 State_refreshVoiceDevices :: proc(state: ^State) {
 	panel := &state.voicePanel
 	if !panel.audioInitialised {
 		return
 	}
-	voiceListDeviceNames(&panel.inputDevices, true)
-	voiceListDeviceNames(&panel.outputDevices, false)
+	devices := state.voice.engineTemplate.devices
+	voiceListDeviceNames(devices, &panel.inputDevices, true)
+	voiceListDeviceNames(devices, &panel.outputDevices, false)
 }
 
 // Shows or hides the Voice section; the view calls it every frame. Showing it takes a
@@ -676,58 +656,10 @@ voiceDeviceListed :: proc(names: []string, name: string) -> bool {
 	return false
 }
 
-// Whether an engine should reopen after a hotplug event. A named device it uses went away
-// (SDL would leave that stream silent, while a reopen falls back to the system default), or
-// it fell back to the default at open time and every named device is back. A device that is
-// not named (the system default) follows the system by itself.
-VoiceDeviceUse :: struct {
-	named:   bool, // a device source or sink with a device name
-	present: bool, // that name is in SDL's current list
-}
-
-voiceDevicesNeedReopen :: proc(input, output: VoiceDeviceUse, usedFallback: bool) -> bool {
-	if !input.named && !output.named {
-		return false
-	}
-	inputMissing := input.named && !input.present
-	outputMissing := output.named && !output.present
-	if usedFallback {
-		return !inputMissing && !outputMissing
-	}
-	return inputMissing || outputMissing
-}
-
-@(private = "file")
-voiceEngineNeedsReopen :: proc(engine: ^VoiceEngine) -> bool {
-	// The engine holds the audio subsystem while it uses a device; without it there is no
-	// list to compare with, and nothing to reopen.
-	if .AUDIO not_in SDL.WasInit({.AUDIO}) {
-		return false
-	}
-	inputs, outputs: [dynamic]string
-	defer {
-		voiceDeleteNames(&inputs)
-		voiceDeleteNames(&outputs)
-		delete(inputs)
-		delete(outputs)
-	}
-	voiceListDeviceNames(&inputs, true)
-	voiceListDeviceNames(&outputs, false)
-	source := engine.config.source
-	sink := engine.config.sink
-	input := VoiceDeviceUse {
-		named   = source.kind == .Device && len(source.deviceName) > 0,
-		present = voiceDeviceListed(inputs[:], source.deviceName),
-	}
-	output := VoiceDeviceUse {
-		named   = sink.kind == .Device && len(sink.deviceName) > 0,
-		present = voiceDeviceListed(outputs[:], sink.deviceName),
-	}
-	return voiceDevicesNeedReopen(input, output, VoiceEngine_usedDeviceFallback(engine))
-}
-
 // SDL reported an audio device added or removed: refresh the panel's lists, and reopen an
 // engine whose named device went away (it falls back to the system default) or came back.
+// Without a microphone the joined engine goes on playing (VoiceEngineConfig.captureOptional),
+// and takes the next one that is plugged in.
 State_voiceAudioDevicesChanged :: proc(state: ^State) {
 	State_refreshVoiceDevices(state)
 	if state.voice.engine != nil && voiceEngineNeedsReopen(state.voice.engine) {

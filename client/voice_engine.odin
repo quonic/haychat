@@ -271,6 +271,11 @@ VoiceEngineConfig :: struct {
 	// Advance the media clock by one 20 ms frame per step instead of following the wall
 	// clock, for tests. Needs a non-device source and sink.
 	unpaced:          bool,
+	// Go on without a microphone when none can be opened: silence is captured, and
+	// VoiceEngine_microphoneProblem says why. For a session that had one (State_voiceStartEngine).
+	captureOptional:  bool,
+	// Tests: other devices than SDL's (borrowed).
+	devices:          ^VoiceDevices,
 	onOutbound:       VoiceOutboundProc,
 	outboundUserdata: rawptr,
 	// Where frameSequence starts. A restarted engine (State_voiceRestartEngine) continues
@@ -502,7 +507,14 @@ VoiceEngine :: struct {
 	playbackDevice:      SDL.AudioDeviceID,
 	sinkFile:            ^os.File,
 	sdlAudioInitialised: bool,
-	deviceFallback:      bool, // a named device was not found and the default was used
+	// A named device was not found and the default was used.
+	captureFellBack:     bool,
+	playbackFellBack:    bool,
+	// config.captureOptional: no microphone could be opened, lastError says why, and silence is
+	// captured. microphonesSeen is the list of them it was last weighed against
+	// (voiceEngineNeedsReopen, on the thread that opens the engine).
+	microphoneMissing:   bool,
+	microphonesSeen:     u64,
 	// Loopback.
 	faultState:          u64,
 	loopbackCount:       u64,
@@ -683,7 +695,9 @@ VoiceEngine_open :: proc(engine: ^VoiceEngine) -> bool {
 		return true
 	}
 	engine.errorLength = 0
-	engine.deviceFallback = false
+	engine.captureFellBack = false
+	engine.playbackFellBack = false
+	engine.microphoneMissing = false
 	source := engine.config.source
 	sink := engine.config.sink
 	if engine.config.unpaced && (source.kind == .Device || sink.kind == .Device) {
@@ -705,10 +719,9 @@ VoiceEngine_open :: proc(engine: ^VoiceEngine) -> bool {
 		return false
 	}
 
-	if source.kind == .Device || sink.kind == .Device {
-		if !VoiceEngine_initSDLAudio(engine) {
-			return false
-		}
+	usesDevice := source.kind == .Device || sink.kind == .Device
+	if usesDevice && engine.config.devices == nil && !VoiceEngine_initSDLAudio(engine) {
+		return false
 	}
 	switch source.kind {
 	case .Silence, .Tone:
@@ -907,70 +920,49 @@ VoiceEngine_initSDLAudio :: proc(engine: ^VoiceEngine) -> bool {
 	return true
 }
 
-// voiceFindDevice maps a device name to its ID, falling back to the default device when
-// the name is empty or unknown (IDs are not stable across runs, names are).
 @(private = "file")
-voiceFindDevice :: proc(name: string, recording: bool) -> (id: SDL.AudioDeviceID, fellBack: bool) {
-	defaultID := recording ? SDL.AUDIO_DEVICE_DEFAULT_RECORDING : SDL.AUDIO_DEVICE_DEFAULT_PLAYBACK
-	if name == "" {
-		return defaultID, false
-	}
-	count: c.int
-	devices :=
-		recording ? SDL.GetAudioRecordingDevices(&count) : SDL.GetAudioPlaybackDevices(&count)
-	if devices == nil {
-		return defaultID, true
-	}
-	defer SDL.free(devices)
-	for index in 0 ..< int(count) {
-		if string(SDL.GetAudioDeviceName(devices[index])) == name {
-			return devices[index], false
-		}
-	}
-	return defaultID, true
+VoiceEngine_devices :: proc(engine: ^VoiceEngine) -> ^VoiceDevices {
+	return engine.config.devices == nil ? &voiceSDLDevices : engine.config.devices
 }
 
 @(private = "file")
 VoiceEngine_openCapture :: proc(engine: ^VoiceEngine) -> bool {
-	deviceID, fellBack := voiceFindDevice(engine.config.source.deviceName, true)
-	engine.deviceFallback ||= fellBack
-	spec := SDL.AudioSpec {
-		format   = .F32,
-		channels = 1,
-		freq     = common.VOICE_SAMPLE_RATE,
+	devices := VoiceEngine_devices(engine)
+	engine.captureStream, engine.captureFellBack = devices->openCapture(
+		engine.config.source.deviceName,
+	)
+	if engine.captureStream != nil {
+		return true
 	}
-	engine.captureStream = SDL.OpenAudioDeviceStream(deviceID, &spec, nil, nil)
-	if engine.captureStream == nil {
-		VoiceEngine_setError(engine, "Microphone not available: %s", SDL.GetError())
+	problem := string(SDL.GetError())
+	refused := voiceErrorIsAccessDenied(problem)
+	if refused {
+		fmt.eprintln("[Warning] Windows refused the microphone:", problem)
+	}
+	VoiceEngine_setError(engine, "%s", voiceMicrophoneProblemText(problem, refused))
+	if !engine.config.captureOptional {
 		return false
 	}
-	// Device streams open paused.
-	if !SDL.ResumeAudioStreamDevice(engine.captureStream) {
-		VoiceEngine_setError(engine, "Microphone did not start: %s", SDL.GetError())
-		return false
+	engine.microphoneMissing = true
+	names: [dynamic]string
+	defer {
+		voiceDeleteNames(&names)
+		delete(names)
 	}
+	voiceListDeviceNames(devices, &names, true)
+	engine.microphonesSeen = voiceDeviceNamesHash(names[:])
 	return true
 }
 
 @(private = "file")
-VOICE_PLAYBACK_SPEC :: SDL.AudioSpec {
-	format   = .F32,
-	channels = 2,
-	freq     = common.VOICE_SAMPLE_RATE,
-}
-
-@(private = "file")
 VoiceEngine_openPlayback :: proc(engine: ^VoiceEngine) -> bool {
-	deviceID, fellBack := voiceFindDevice(engine.config.sink.deviceName, false)
-	engine.deviceFallback ||= fellBack
-	// Stereo leaves room for panning later; each speaker's mono stream is converted by SDL.
-	spec := VOICE_PLAYBACK_SPEC
-	engine.playbackDevice = SDL.OpenAudioDevice(deviceID, &spec)
+	engine.playbackDevice, engine.playbackFellBack = VoiceEngine_devices(engine)->openPlayback(
+		engine.config.sink.deviceName,
+	)
 	if engine.playbackDevice == 0 {
 		VoiceEngine_setError(engine, "Speakers not available: %s", SDL.GetError())
 		return false
 	}
-	_ = SDL.ResumeAudioDevice(engine.playbackDevice)
 	engine.appliedOutputVolume = transmute(f32)sync.atomic_load(&engine.outputVolumeBits)
 	_ = SDL.SetAudioDeviceGain(engine.playbackDevice, engine.appliedOutputVolume)
 	return true
@@ -1242,7 +1234,13 @@ VoiceEngine_bitrate :: proc(engine: ^VoiceEngine) -> i32 {
 // VoiceEngine_usedDeviceFallback says whether the last open could not find a named device and
 // used the system default instead, so the UI can say so. Written only by VoiceEngine_open.
 VoiceEngine_usedDeviceFallback :: proc(engine: ^VoiceEngine) -> bool {
-	return engine.deviceFallback
+	return engine.captureFellBack || engine.playbackFellBack
+}
+
+// VoiceEngine_microphoneProblem says why an open engine runs without a microphone
+// (VoiceEngineConfig.captureOptional), "" when it has one. Borrowed from the engine.
+VoiceEngine_microphoneProblem :: proc(engine: ^VoiceEngine) -> string {
+	return engine.microphoneMissing ? VoiceEngine_lastError(engine) : ""
 }
 
 // VoiceEngine_inputLevel is the latest captured frame's level in dBFS and whether that frame
@@ -1561,7 +1559,8 @@ VoiceEngine_serveSinkFlush :: proc(engine: ^VoiceEngine) {
 @(private = "file")
 VoiceEngine_capture :: proc(engine: ^VoiceEngine, now: f64) {
 	frame := engine.captureFrame[:]
-	switch engine.config.source.kind {
+	// Without a microphone the clock below paces silence, so listeners keep their place.
+	switch engine.microphoneMissing ? .Silence : engine.config.source.kind {
 	case .Device:
 		available := int(SDL.GetAudioStreamAvailable(engine.captureStream))
 		for available > VOICE_CAPTURE_MAX_BACKLOG_FRAMES * VOICE_FRAME_BYTES {

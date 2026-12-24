@@ -232,6 +232,13 @@ headlessApplyOptions :: proc(config: ^Config, options: HeadlessOptions) -> bool 
 // Points loadConfig and saveConfig at dir by setting the variable they read the config root
 // from. On Linux that is XDG_CONFIG_HOME, so the profile lives in DIR/haychat/config.json.
 headlessUseConfigDir :: proc(dir: string) -> bool {
+	dir := dir
+	when ODIN_OS == .Windows {
+		// core:os makes directories past 248 characters only by an absolute path.
+		if absolute, err := os.get_absolute_path(dir, context.temp_allocator); err == nil {
+			dir = absolute
+		}
+	}
 	if err := os.make_directory_all(dir); err != nil && !os.exists(dir) {
 		fmt.eprintln("[Error] Failed to create config directory:", dir, err)
 		return false
