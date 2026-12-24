@@ -307,14 +307,9 @@ that did not play as sent:
 
 The delay is from sending a frame to when SDL plays it, with 10 ms for the network and without
 the device's own buffer. It grows only where frames came late or got lost, by at most 100 ms at
-once and 20 ms more every 50 s, and stays until the spurt ends. The next talk spurt starts at the
-usual depth again. With a buffer of 2048 samples the old queue was too small and ran empty for
-3.7 s of every minute; it now follows the buffer's size and does not.
-
-An open microphone is one long spurt, so there the delay does not come down again. In a simulation
-with a buffer of 1024 samples, one stall of 100 ms raised it by about 60 ms for the rest of the
-spurt. On a path that became 20 ms slower every minute for 15 minutes it ended at about 325 ms,
-without a lost frame.
+once and 20 ms more every 50 s. The next talk spurt starts at the usual depth again; within a long
+one it comes down slowly (Delay Given Back, below). With a buffer of 2048 samples the old queue was
+too small and ran empty for 3.7 s of every minute; it now follows the buffer's size and does not.
 
 When the last frame of a talk is lost and the next talk starts a few frames later, the buffer
 waits for frames that were never sent. That takes at most five frames of the budget and ends at the
@@ -329,9 +324,112 @@ a load average of 110 to 180, 44 talks of 4 s with each client side by side:
 | Now | 0 of 44 | 0 | 0, and 6 concealments that waited for a frame |
 
 What stays open: a device that takes two buffers of 1024 samples at once empties a queue of two
-frames each time, before and now. No device measured here does that. The delays under
-Measurements and Tuning are from before this change. They should not have changed, because the
-pre-roll is the same, but nobody has measured that on real devices yet.
+frames each time, before and now. No device measured here does that. In the simulation a device
+with a buffer of 8192 samples (171 ms) loses frames for minutes even on a steady path, because one
+buffer is more than the frames that may be waited for at once; nobody has seen such a device, and
+4096 samples are fine. The delays under Measurements and Tuning are from before this change. They
+should not have changed, because the pre-roll is the same, but nobody has measured that on real
+devices yet.
+
+## Delay Given Back (#345)
+
+With push-to-talk and voice activity the next pause takes the delay back that late frames added. An
+open microphone is one long spurt, so there it used to stay. It also grew without a late frame: a
+sender's clock that runs 100 ppm faster than the listener's playback adds 6 ms a minute.
+
+Now a listener gives one frame, 20 ms, back at the end of a period of 50 s in which every frame had
+at least 20 ms more than it needed between its arrival and its playing. What a frame needs is the
+target depth, or a device's buffer when that is more. The frame left out is one of background
+between two words, and it fades into the next one over 5 ms. Without background, as in music without
+a pause, the delay stays.
+
+**When.** The client's jitter buffer in a model of the sink and the path, 30 minutes in one spurt, a
+device buffer of 1024 samples, half a second of background every 3 s, the delay from sending to
+playing without the device's own buffer. More concealed frames is what giving back costs: a path
+that stalls again needs the delay again.
+
+| Path | Delay before | Delay now | More concealed frames |
+| --- | --- | --- | --- |
+| Steady, or up to 15 ms of jitter | 48 ms | 48 ms | 0 |
+| Up to 40 ms of jitter | 69 ms | 69 ms | 0 |
+| One stall of 100 ms | 128 ms to the end | 68 ms after 3.5 minutes | 0 |
+| 20 ms slower every minute for 15 minutes, then as at the start | 328 ms to the end | 68 ms after 12 more minutes | 0 |
+| The sender's clock 100 ppm faster | 225 ms after 30 minutes | at most 85 ms | 0 |
+
+What a path that stalls again and again costs depends on where the stalls fall in the periods of
+50 s, so these are means of 24 runs that start at different places, the delay from the tenth minute
+on:
+
+| A stall of 100 ms every | Delay before | Delay now | More concealed frames (most) |
+| --- | --- | --- | --- |
+| 40 s | 116 ms | 116 ms | 0 |
+| 60 s | 110 ms | 110 ms | 0 |
+| 90 s | 128 ms | 120 ms | 9 (10) |
+| 120 s | 113 ms | 110 ms | 14 (14) |
+| 180 s | 128 ms | 106 ms | 17.5 (18) |
+| 300 s | 110 ms | 85 ms | 10 (12) |
+
+So the worst case found is one more concealed frame every 100 s, 18 in 30 minutes. It is not more
+with a file sink or with device buffers of 480, 2048 and 4096 samples, and on none of these paths
+does giving back lose a frame.
+
+One frame every 10 s after the first 50 s was tried too. With a stall every 90 s it cost 52 more
+concealed frames where one a period cost 18 (both measured by the buffer's fill level, an earlier
+form of the rule), so it stays at one.
+
+**Which frame.** Speech from espeak-ng (four voices, 90 s) over noise, through Opus with HayChat's
+settings. A frame is background when it is at most 3 dB louder than the quietest frame of the last
+10 to 20 s and at least 10 dB quieter than the loudest:
+
+| Pink noise | Frames that are background | Longest wait for one | Loudest speech in one |
+| --- | --- | --- | --- |
+| −70 dBFS | 18 % | 4.3 s | −71.5 dBFS |
+| −60 dBFS | 18 % | 3.6 s | −63.7 dBFS |
+| −50 dBFS | 21 % | 3.4 s | −50.6 dBFS |
+| −45 dBFS | 23 % | 2.3 s | −46.8 dBFS |
+| −40 dBFS | 29 % | 1.3 s | −41.4 dBFS |
+| −35 dBFS | 30 % | 1.3 s | −37.3 dBFS |
+
+So the speech that can go missing is below the noise it is in. With 4 dB instead of 3 it was as loud
+as the noise at −40 and −35 dBFS. A fixed level would miss the case that matters: the gate stays
+open just where the noise is above its threshold (−45 dBFS).
+
+**What it sounds like.** 100 such frames of each recording were left out, and the 20 ms at the
+splice compared with the 80 ms before and after it, in four bands up to 12 kHz: by how many dB the
+loudest 5 ms in it stand out. The same was measured without a splice at the same places. Each cell
+is the 95th percentile and the largest:
+
+| Background | Without a splice | With one |
+| --- | --- | --- |
+| Pink noise, −70 dBFS | 1.4, 2.8 | 0.9, 2.1 |
+| −60 dBFS | 2.3, 4.9 | 2.0, 4.9 |
+| −50 dBFS | 1.9, 4.2 | 1.2, 3.2 |
+| −45 dBFS | 1.8, 2.6 | 1.2, 2.6 |
+| −40 dBFS | 2.0, 3.3 | 1.3, 7.0 |
+| −35 dBFS | 1.6, 3.5 | 1.4, 2.6 |
+| 60 Hz hum, −40 dBFS | 1.7, 3.6 | 1.0, 3.5 |
+| A fan (117 and 233 Hz over noise), −40 dBFS | 1.8, 3.1 | 1.5, 3.1 |
+| Typing over noise | 15.4, 20.8 | 7.9, 20.8 |
+
+A splice does not stand out more than the background does by itself, but for one of the 100 at
+−40 dBFS. Without the fade, 60 Hz hum at −40 dBFS stood out by 12 dB (95th percentile); fades of 10
+and 20 ms were no better than 5 ms.
+
+These are measurements of a simulation and of recordings. Nobody has listened on a real device yet.
+
+**Echo cancellation** hears the frame left out and the fade exactly as they are played. With the
+simulated echo (120 ms, −6 dB) and words of noise at −18 dBFS, what was left of the echo was at
+most −73 dBFS in the 2.5 s after a splice, as before it. When a test let the canceller hear the
+frame that was left out as well, it was −33 dBFS.
+
+Between two clients (`voice-echo-sim 120 0.5`, such words from the other one, a stall of 140 ms and
+the period shortened to 2 s) five calls gave one to four frames back, and six ran without. The
+loudest 250 ms of what the other client got back, from 5 s on, was −90 to −92 dBFS with and
+without. One of the five was at −70 dBFS, but from its first second on, before a frame was given
+back, and no different after it. The cause of that was not looked for.
+
+`testJitterBufferGivesDelayBackInALongTalk` and `client/voice_give_back_test.odin` keep these
+properties, and `dev/voice-proof.sh` (delay given back) shows them between two clients.
 
 ## Noise Suppression (RNNoise, #170)
 
