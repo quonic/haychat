@@ -395,8 +395,11 @@ for hearing, real devices and games.
     device stays listed in Settings → Voice as "(not connected)". Plug it back in: voice
     returns to it. Then with the headset chosen as the output and one microphone (#310): unplug the
     headset, then the microphone, and plug the headset in again. You hear the others in it, and the
-    voice bar says that no microphone is available and that the others do not hear you. Plug the
-    microphone in: they hear you again.
+    voice bar says, from the moment the microphone is gone, that none is available and that the
+    others do not hear you. Holding the push-to-talk key does not light your speaking dot. Plug the
+    microphone in: they hear you again. Unplug it once more and plug in another one: the voice bar
+    says "Microphone found: …" with its name and that you are muted, and nobody hears you until you
+    press **Unmute**. Do the last part with Settings → Voice open, too.
 11. **Bluetooth headset (if you have one):** opening the microphone can switch the headset to
     its hands-free profile, which changes the sound quality. Note what Windows does, and
     whether HayChat keeps playing.

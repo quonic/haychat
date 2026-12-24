@@ -400,6 +400,11 @@ viewRegistrationAdmin :: proc(
 			serverSettingsWrapped(ctx, column, view.createError, ctx.theme.danger)
 			_ = ui.cutTop(column, labelGap)
 		}
+		// Codes made elsewhere move the list by themselves, as the requests below do.
+		guard := ui.hashString(0, "admin-invites-guard")
+		for invite in view.invites {
+			guard = ui.hashInt(guard, invite.inviteID)
+		}
 		for invite in view.invites {
 			line := ui.cutTop(column, rowH)
 			if invite.canRevoke {
@@ -409,9 +414,11 @@ viewRegistrationAdmin :: proc(
 				buttons := ui.cutRight(&line, revokeW)
 				_ = ui.cutRight(&line, gap)
 				revokeID := ui.idOf("admin-invite-revoke", serverID, invite.inviteID)
+				ui.beginGuard(ctx, ui.ID(guard))
 				if adminButton(ctx, &buttons, revokeID, control, danger = true) {
 					action = {kind = .Revoke, id = invite.inviteID}
 				}
+				ui.endGuard(ctx)
 			}
 			ui.pushClip(ctx, line)
 			color := invite.revoked ? ctx.theme.fgMuted : ctx.theme.fg

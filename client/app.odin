@@ -406,6 +406,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		}
 		// Encrypted rooms (room_chains.odin, #78): chain retries whose back-off passed.
 		State_roomChainsTick(&state)
+		if State_voiceMicrophoneTick(&state) {
+			redraw = true
+		}
 		// After the events and the network: both the window's key and a voice join or leave
 		// change what push-to-talk follows.
 		if State_voiceSyncPushToTalk(&state, ui.hasTextFocus(&ctx)) {

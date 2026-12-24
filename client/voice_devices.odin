@@ -19,6 +19,9 @@ VoiceDevices :: struct {
 	// for a name that is not there: fellBack then. On failure SDL.GetError says why.
 	openCapture:  proc(devices: ^VoiceDevices, name: string) -> (^SDL.AudioStream, bool),
 	openPlayback: proc(devices: ^VoiceDevices, name: string) -> (SDL.AudioDeviceID, bool),
+	// The name of the microphone behind an open capture stream, "" when it is not known. The
+	// system may move its default to another one at any time. Borrowed, for this frame.
+	capturing:    proc(devices: ^VoiceDevices, stream: ^SDL.AudioStream) -> string,
 }
 
 // What an engine without config.devices uses.
@@ -26,6 +29,7 @@ voiceSDLDevices := VoiceDevices {
 	list         = voiceSDLListNames,
 	openCapture  = voiceSDLOpenCapture,
 	openPlayback = voiceSDLOpenPlayback,
+	capturing    = voiceSDLCapturing,
 }
 
 @(private = "file")
@@ -127,6 +131,12 @@ voiceSDLOpenPlayback :: proc(
 	return
 }
 
+@(private = "file")
+voiceSDLCapturing :: proc(_: ^VoiceDevices, stream: ^SDL.AudioStream) -> string {
+	device := SDL.GetAudioStreamDevice(stream)
+	return device == 0 ? "" : string(SDL.GetAudioDeviceName(device))
+}
+
 // Why there is no microphone, for the voice bar, temp-allocated. problem is SDL's error; refused
 // says that Windows' privacy settings keep the microphone from programs, which SDL's words
 // ("Access is denied.") do not.
@@ -196,13 +206,18 @@ voiceEngineNeedsReopen :: proc(engine: ^VoiceEngine) -> bool {
 		fellBack = engine.playbackFellBack,
 	}
 	inputNeedsReopen := voiceDeviceNeedsReopen(input)
+	seen := voiceDeviceNamesHash(inputs[:])
+	listChanged := seen != engine.microphonesSeen
+	engine.microphonesSeen = seen
 	if engine.microphoneMissing {
 		// Any microphone will do, but only once the list is another one: opening the engine
 		// makes SDL report every device again, and one that could not be opened (refused, or
 		// about to go) must not be tried over and over.
-		seen := voiceDeviceNamesHash(inputs[:])
-		inputNeedsReopen = len(inputs) > 0 && seen != engine.microphonesSeen
-		engine.microphonesSeen = seen
+		inputNeedsReopen = len(inputs) > 0 && listChanged
+	} else if source.kind == .Device && len(inputs) == 0 && listChanged {
+		// The last one went. SDL would keep the system default's stream and connect it to the
+		// next microphone by itself, whichever that is (voice_microphone.odin).
+		inputNeedsReopen = true
 	}
 	return inputNeedsReopen || voiceDeviceNeedsReopen(output)
 }

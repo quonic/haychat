@@ -3,6 +3,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:math"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -11,7 +12,7 @@ import "opus"
 import SDL "vendor:sdl3"
 
 voiceControlSendBridgeTestMutex: sync.Mutex
-VOICE_CONTROL_TEST_CAPACITY :: 16
+VOICE_CONTROL_TEST_CAPACITY :: 64
 voiceControlTestRequests: [VOICE_CONTROL_TEST_CAPACITY]VoiceControlRequest
 voiceControlTestCount: int
 voiceControlTestReturnValue: bool
@@ -884,6 +885,7 @@ TestVoiceDevices :: struct {
 	using devices:   VoiceDevices,
 	inputs, outputs: []string,
 	refused:         string, // a microphone that is listed but cannot be opened
+	loud:            bool, // a second of a loud tone waits in a microphone when it is opened
 	captureOpens:    int,
 	captureName:     string, // the devices last opened, "" for none
 	playbackName:    string,
@@ -926,6 +928,13 @@ testVoiceDevices :: proc() -> TestVoiceDevices {
 				freq     = common.VOICE_SAMPLE_RATE,
 			}
 			stream = SDL.CreateAudioStream(&spec, &spec)
+			if devices.loud {
+				tone := make([]f32, common.VOICE_SAMPLE_RATE, context.temp_allocator)
+				for &sample, index in tone {
+					sample = 0.5 * f32(math.sin(f64(index) * 2 * math.PI * 440 / 48000))
+				}
+				_ = SDL.PutAudioStreamData(stream, raw_data(tone), i32(len(tone) * size_of(f32)))
+			}
 			return
 		},
 		openPlayback = proc(
@@ -942,6 +951,9 @@ testVoiceDevices :: proc() -> TestVoiceDevices {
 				return
 			}
 			return TEST_VOICE_PLAYBACK_DEVICE, fellBack
+		},
+		capturing = proc(devices: ^VoiceDevices, stream: ^SDL.AudioStream) -> string {
+			return (^TestVoiceDevices)(devices).captureName
 		},
 	}
 }
@@ -972,6 +984,18 @@ testVoiceJoinWithDevices :: proc(
 	)
 	_ = State_joinVoice(state, serverID, 2)
 	testApplyVoiceParticipants(state, serverID, 2, TEST_VOICE_SELF_USER_ID)
+}
+
+// Waits until the running engine captured frames.
+@(private = "file")
+testVoiceWaitCaptured :: proc(engine: ^VoiceEngine, frames: u64) -> VoiceEngineSnapshot {
+	for _ in 0 ..< 1000 {
+		if VoiceEngine_snapshot(engine).stats.framesCaptured >= frames {
+			break
+		}
+		time.sleep(10 * time.Millisecond)
+	}
+	return VoiceEngine_snapshot(engine)
 }
 
 // #310: the chosen output is unplugged (the default stands in), then the only microphone, and
@@ -1006,14 +1030,17 @@ testVoiceGoesOnWithoutAMicrophone :: proc(t: ^testing.T) {
 	devices.outputs = {"Speakers"}
 	State_voiceAudioDevicesChanged(&state)
 	testing.expect(t, devices.playbackName == "Speakers", "expected the default output")
-	engine := state.voice.engine
+	// SDL would connect the default's stream to the next microphone by itself.
 	devices.inputs = {}
 	State_voiceAudioDevicesChanged(&state)
 	testing.expect(
 		t,
-		state.voice.engine == engine,
-		"expected SDL to look after a default microphone that goes",
+		state.voice.engine != nil && len(VoiceEngine_microphoneProblem(state.voice.engine)) > 0,
+		"expected the microphone given up with the last one",
 	)
+	engine := state.voice.engine
+	State_voiceAudioDevicesChanged(&state)
+	testing.expect(t, state.voice.engine == engine, "expected it to be opened again only once")
 
 	devices.outputs = {"Speakers", "Headset"}
 	State_voiceAudioDevicesChanged(&state)
@@ -1037,18 +1064,22 @@ testVoiceGoesOnWithoutAMicrophone :: proc(t: ^testing.T) {
 		"expected the voice bar to say why nobody hears the user, got %q",
 		note,
 	)
-	// Silence is captured in the microphone's place, so listeners keep their place.
-	for _ in 0 ..< 500 {
-		if VoiceEngine_snapshot(state.voice.engine).stats.framesCaptured > 0 {
-			break
-		}
-		time.sleep(10 * time.Millisecond)
-	}
-	testing.expect(
+	// Silence is captured in the microphone's place, so listeners keep their place. None of it is
+	// sent, also while push-to-talk is held.
+	VoiceEngine_setGateMode(state.voice.engine, .PushToTalk)
+	State_setVoicePushToTalk(&state, true)
+	captured := VoiceEngine_snapshot(state.voice.engine).stats.framesCaptured
+	snapshot := testVoiceWaitCaptured(state.voice.engine, captured + 5)
+	testing.expectf(
 		t,
-		VoiceEngine_snapshot(state.voice.engine).stats.framesCaptured > 0,
-		"expected silence to be captured",
+		snapshot.stats.framesCaptured >= captured + 5 &&
+		snapshot.stats.framesSent == 0 &&
+		!snapshot.transmitting &&
+		!buildVoiceBarView(&state).speaking,
+		"expected silence to be captured and kept, got %v",
+		snapshot.stats,
 	)
+	State_setVoicePushToTalk(&state, false)
 
 	devices.inputs = {"Mic"}
 	State_voiceAudioDevicesChanged(&state)
@@ -1056,6 +1087,7 @@ testVoiceGoesOnWithoutAMicrophone :: proc(t: ^testing.T) {
 		t,
 		state.voice.status == .Joined &&
 		devices.captureName == "Mic" &&
+		!state.voice.muted &&
 		VoiceEngine_microphoneProblem(state.voice.engine) == "" &&
 		buildVoiceBarView(&state).note == "",
 		"expected the microphone back, got %v %q",
@@ -1122,12 +1154,236 @@ testVoiceTriesAMicrophoneOncePerChange :: proc(t: ^testing.T) {
 	testing.expect(
 		t,
 		devices.captureName == "Webcam" &&
-		VoiceEngine_microphoneProblem(state.voice.engine) == "",
-		"expected the default to stand in for the chosen microphone",
+		VoiceEngine_microphoneProblem(state.voice.engine) == "" &&
+		state.voice.muted,
+		"expected the default to stand in, muted, for the chosen microphone",
 	)
 	devices.inputs = {"Webcam", "Mic"}
 	State_voiceAudioDevicesChanged(&state)
-	testing.expect(t, devices.captureName == "Mic", "expected the chosen microphone again")
+	testing.expect(
+		t,
+		devices.captureName == "Mic" &&
+		!state.voice.muted &&
+		buildVoiceBarView(&state).note == "",
+		"expected the chosen microphone again, as it was",
+	)
+}
+
+// What the user sees and the others hear of the microphone in use.
+@(private = "file")
+testVoiceExpectMicrophone :: proc(
+	t: ^testing.T,
+	state: ^State,
+	devices: ^TestVoiceDevices,
+	name: string,
+	muted: bool,
+	note: string,
+	loc := #caller_location,
+) {
+	engine := state.voice.engine
+	view := buildVoiceBarView(state)
+	testing.expectf(
+		t,
+		state.voice.status == .Joined &&
+		engine != nil &&
+		sync.atomic_load(&engine.muted) == muted &&
+		devices.captureName == name &&
+		view.muted == muted &&
+		view.note == note,
+		"expected %q, muted %v and %q, got %q, muted %v and %q",
+		name,
+		muted,
+		note,
+		devices.captureName,
+		view.muted,
+		view.note,
+		loc = loc,
+	)
+}
+
+// Nobody goes live by plugging something in: when voice was without a microphone, one that is
+// not the user's is taken muted and named. Theirs comes back as it was.
+@(test)
+testVoiceFoundMicrophoneIsMuted :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(933)
+	defer State_deinit(&state)
+	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
+	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testVoiceControlUseStub()
+	defer testVoiceControlRestore()
+	FOUND :: "Microphone found: Webcam C920. You are muted."
+
+	devices := testVoiceDevices()
+	devices.inputs = {"Mic"}
+	devices.outputs = {"Speakers", "Headset"}
+	testVoiceJoinWithDevices(&state, 933, &devices, "", "")
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+	plug :: proc(state: ^State, devices: ^TestVoiceDevices, inputs: []string) {
+		devices.inputs = {}
+		State_voiceAudioDevicesChanged(state)
+		devices.inputs = inputs
+		State_voiceAudioDevicesChanged(state)
+	}
+
+	// Not one frame of what the other microphone hears goes out, and the server knows.
+	devices.loud = true
+	plug(&state, &devices, {"Webcam C920"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam C920", true, FOUND)
+	testing.expect(
+		t,
+		testVoiceLastRequest().kind == .State && testVoiceLastRequest().muted,
+		"expected the server told",
+	)
+	if state.voice.engine != nil {
+		// The engine takes no more than this of what waits; the gate would open at the second.
+		waiting := u64(VOICE_CAPTURE_MAX_BACKLOG_FRAMES)
+		snapshot := testVoiceWaitCaptured(state.voice.engine, waiting)
+		testing.expectf(
+			t,
+			snapshot.stats.framesCaptured >= waiting &&
+			snapshot.inputLevelDB > -20 &&
+			snapshot.stats.framesSent == 0,
+			"expected a loud microphone kept to itself, got %v at %v dB",
+			snapshot.stats,
+			snapshot.inputLevelDB,
+		)
+	}
+	devices.loud = false
+
+	// It stays so when the engine opens again for something else, or the found one was away.
+	settings := State_voiceSettings(&state)
+	settings.outputDevice = "Headset"
+	State_applyVoiceSettings(&state, settings)
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam C920", true, FOUND)
+	plug(&state, &devices, {"Webcam C920"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam C920", true, FOUND)
+	// Choosing it by name is no word about being heard either.
+	settings.inputDevice = "Webcam C920"
+	State_applyVoiceSettings(&state, settings)
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam C920", true, FOUND)
+	settings.inputDevice = ""
+	State_applyVoiceSettings(&state, settings)
+
+	// The user's own comes back: here the system makes it the default again by itself.
+	devices.inputs = {"Webcam C920", "Mic"}
+	State_voiceAudioDevicesChanged(&state)
+	testing.expect(t, !State_voiceMicrophoneTick(&state), "expected nothing new")
+	devices.captureName = "Mic"
+	testing.expect(t, State_voiceMicrophoneTick(&state), "expected the voice bar to change")
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+	testing.expect(
+		t,
+		testVoiceLastRequest().kind == .State && !testVoiceLastRequest().muted,
+		"expected the server told that the user is heard again",
+	)
+
+	// Whoever was muted before stays muted, with or without another one in between.
+	State_setVoiceMuted(&state, true)
+	plug(&state, &devices, {"Mic"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, "")
+	plug(&state, &devices, {"Webcam C920"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam C920", true, FOUND)
+	plug(&state, &devices, {"Mic"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, "")
+
+	// Unmute makes the other one the user's: it needs no question the next time.
+	State_setVoiceMuted(&state, false)
+	plug(&state, &devices, {"Webcam C920"})
+	State_setVoiceMuted(&state, false)
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam C920", false, "")
+	plug(&state, &devices, {"Webcam C920"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam C920", false, "")
+
+	// The mute outlives the session, so its reason does too.
+	plug(&state, &devices, {"Mic"})
+	State_leaveVoice(&state)
+	_ = State_joinVoice(&state, 933, 2)
+	testApplyVoiceParticipants(&state, 933, 2, TEST_VOICE_SELF_USER_ID)
+	testVoiceExpectMicrophone(
+		t,
+		&state,
+		&devices,
+		"Mic",
+		true,
+		"Microphone found: Mic. You are muted.",
+	)
+	State_setVoiceMuted(&state, false)
+
+	// The one chosen by name is the user's, also when it was never there before.
+	settings.inputDevice = "Studio"
+	State_applyVoiceSettings(&state, settings)
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, VOICE_DEVICE_FALLBACK_NOTE)
+	plug(&state, &devices, {"Studio"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Studio", false, "")
+}
+
+// The automatic join after a reconnect is not the user's doing either.
+@(test)
+testVoiceRejoinMutesAnotherMicrophone :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(934)
+	defer State_deinit(&state)
+	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
+	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testVoiceControlUseStub()
+	defer testVoiceControlRestore()
+	reconnect :: proc(state: ^State, devices: ^TestVoiceDevices, inputs: []string) {
+		testApplyDisconnected(state, 934)
+		devices.inputs = inputs
+		testApplyConnected(state, 934, TEST_VOICE_SELF_USER_ID)
+		testApplyVoiceParticipants(state, 934, 2, TEST_VOICE_SELF_USER_ID)
+	}
+	FOUND :: "Microphone found: Webcam. You are muted."
+
+	devices := testVoiceDevices()
+	devices.inputs = {"Mic"}
+	devices.outputs = {"Speakers"}
+	testVoiceJoinWithDevices(&state, 934, &devices, "", "")
+	reconnect(&state, &devices, {"Mic"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+
+	// The session begins without one, and then one is plugged in.
+	reconnect(&state, &devices, {})
+	devices.inputs = {"Webcam"}
+	State_voiceAudioDevicesChanged(&state)
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam", true, FOUND)
+	reconnect(&state, &devices, {"Webcam"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam", true, FOUND)
+	reconnect(&state, &devices, {"Mic"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+	reconnect(&state, &devices, {})
+	devices.inputs = {"Mic"}
+	State_voiceAudioDevicesChanged(&state)
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+
+	// The microphones were changed while the connection was away.
+	reconnect(&state, &devices, {"Webcam"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam", true, FOUND)
+	State_setVoiceMuted(&state, false)
+
+	// The system's default moved while voice ran: that one is the user's then.
+	devices.captureName = "Mic"
+	reconnect(&state, &devices, {"Mic"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+
+	// A join by the user is a word, whatever microphone there is, also when the session before it
+	// was without one.
+	for lost in ([]bool{false, true}) {
+		devices.inputs = lost ? []string{} : {"Mic"}
+		State_voiceAudioDevicesChanged(&state)
+		State_leaveVoice(&state)
+		devices.inputs = {"Webcam"}
+		_ = State_joinVoice(&state, 934, 2)
+		testApplyVoiceParticipants(&state, 934, 2, TEST_VOICE_SELF_USER_ID)
+		testVoiceExpectMicrophone(t, &state, &devices, "Webcam", false, "")
+		// For the next round.
+		devices.captureName = "Mic"
+	}
 }
 
 // Whoever joins without a microphone is told why they cannot, as before; the automatic join

@@ -438,7 +438,6 @@ voiceDeleteNames :: proc(names: ^[dynamic]string) {
 	clear(names)
 }
 
-@(private = "file")
 voiceSetOwnedText :: proc(field: ^string, text: string) {
 	delete(field^)
 	field^ = strings.clone(text)
@@ -659,11 +658,13 @@ voiceDeviceListed :: proc(names: []string, name: string) -> bool {
 // SDL reported an audio device added or removed: refresh the panel's lists, and reopen an
 // engine whose named device went away (it falls back to the system default) or came back.
 // Without a microphone the joined engine goes on playing (VoiceEngineConfig.captureOptional),
-// and takes the next one that is plugged in.
+// and takes the next one that is plugged in, muted unless it is the user's own
+// (voice_microphone.odin).
 State_voiceAudioDevicesChanged :: proc(state: ^State) {
 	State_refreshVoiceDevices(state)
+	State_voiceMicrophoneNoteUsed(state)
 	if state.voice.engine != nil && voiceEngineNeedsReopen(state.voice.engine) {
-		State_voiceRestartEngine(state)
+		State_voiceRestartEngine(state, hotplug = true)
 	}
 	if state.voicePanel.testEngine != nil && voiceEngineNeedsReopen(state.voicePanel.testEngine) {
 		State_stopVoiceTest(state)

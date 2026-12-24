@@ -234,7 +234,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `voice_participants` | `{"event":"voice_participants","serverID":1,"roomID":1,"recipientJoined":true,"participants":[{"userID":3,"nickname":"alice","muted":false,"deafened":false}]}` (a room's full voice participant set; `"participants":[]` when the last one left) |
 | `voice_join_rejected` | `{"event":"voice_join_rejected","serverID":1,"roomID":1,"reason":"voice room is full"}` |
 | `voice_left` | `{"event":"voice_left","serverID":1,"roomID":1,"reason":"the room was deleted"}` (the server removed this session from that room's voice) |
-| `voice_status` | `{"event":"voice_status","serverID":1,"roomID":1,"status":"joined","wantRoomID":1,"error":"","encrypted":false,"sendGeneration":-1}` (the client's voice state changed: `idle`, `joining`, `joined`, or `unavailable`; `encrypted` is set for an encrypted room's voice and `sendGeneration` is the generation of this client's voice key there, -1 while it has none; printed by the harness, not the server) |
+| `voice_status` | `{"event":"voice_status","serverID":1,"roomID":1,"status":"joined","wantRoomID":1,"error":"","encrypted":false,"sendGeneration":-1,"microphone":"","microphoneError":"","microphoneFound":false,"muted":false}` (the client's voice state changed: `idle`, `joining`, `joined`, or `unavailable`, or its microphone did; `encrypted` is set for an encrypted room's voice and `sendGeneration` is the generation of this client's voice key there, -1 while it has none; the microphone's fields are in [Voice](#voice); printed by the harness, not the server) |
 | `voice_key` | `{"event":"voice_key","serverID":1,"roomID":2,"kind":"accepted","userID":4,"epoch":3,"generation":0,"rotation":"","reason":"","error":""}` (encrypted voice, protocol 21: `kind` is `sent` (this client's new key; `rotation` is `join`, `engine`, `epoch`, `timer`, `request` or `keys`), `accepted` or `refused` (another participant's key; `reason` is `log_failed`, `not_member`, `no_pin`, `old_epoch`, `too_old`, `too_new`, `not_newer`, `no_wrap`, `failed` with the `E2EEError` in `error`, or `duplicate`), `requested` (this client asked `userID` for a key) or `request_received` (`userID` asked this client); printed by the harness) |
 | `voice_speaking` | `{"event":"voice_speaking","serverID":1,"roomID":1,"userID":3,"speaking":true,"self":false}` (a speaker started or stopped being heard; `self` is this client's own sending; printed by the harness) |
 
@@ -317,7 +317,11 @@ writes 20 ms of silence for every frame nobody speaks, so the file's time base i
   removal or a lost connection (`wantRoomID` is the room a reconnect joins again, 0 when none),
   and `unavailable` when the engine could not start. `error` is why voice last stopped or
   failed: the server's reason after a rejection or a removal, or for `unavailable` no libopus
-  or a device or file that cannot be opened.
+  or a device or file that cannot be opened. With a `device` source `microphone` is the name of
+  the recording device in use, and the line is printed again when that changes, since the harness
+  follows devices that come and go as the window does (#310): without one `microphone` is empty
+  and `microphoneError` says why, and `"microphoneFound":true` with `"muted":true` is another
+  microphone than the one before, taken muted until `voice-mute off`.
 - `voice_speaking` is printed on each edge of a speaker being heard. For another participant
   (`"self":false`, `userID` is the sender) it follows the engine's talk spurt for that speaker:
   it starts with the first frame and ends on the sender's end-of-spurt flag, or 200 ms after

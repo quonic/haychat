@@ -502,8 +502,11 @@ the echo of what it plays when WebRTC audio processing is available (see
   and "Rejoining voice…" while on the way; the error ("Voice unavailable: libopus not found",
   "Microphone not available: …", or the server's refusal) with **Dismiss** when voice failed.
   When your only microphone goes away while you are in voice, you stay in the room and hear the
-  others; the bar can say that they do not hear you. It is used again when it is back. Joining
-  needs a microphone.
+  others; the bar says that they do not hear you. When it is back, it is used as before, muted or
+  not, and so is the one you chose in Settings → Voice. Any other microphone that you plug in
+  then is taken muted: the bar says "Microphone found: Webcam C920. You are muted." until you
+  press **Unmute**. The same goes for another microphone after a reconnect. Joining needs a
+  microphone.
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before

@@ -648,6 +648,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 		roomChainForgeForwards = state.roomChainForgeForwards,
 	}
 	muted, deafened := state.voice.muted, state.voice.deafened
+	microphone := state.voice.microphone
 	globalPushToTalk := state.voice.globalPushToTalk
 	engineTemplate := state.voice.engineTemplate
 	recordVoiceNotes := state.voice.e2ee.recordNotes
@@ -659,6 +660,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.fileDialogs = nil
 	state.linkHandoffWatch = false
 	state.voice.globalPushToTalk = nil
+	state.voice.microphone = {}
 	state.voice.engineTemplate = {}
 	state.video.store = nil
 	state.videoUI.caches = nil
@@ -682,6 +684,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.roomChainNowOverrideMS = kept.roomChainNowOverrideMS
 	state.roomChainForgeForwards = kept.roomChainForgeForwards
 	state.voice.muted, state.voice.deafened = muted, deafened
+	state.voice.microphone = microphone
 	state.voice.globalPushToTalk = globalPushToTalk
 	State_setVoiceEngineTemplate(state, engineTemplate)
 	VoiceEngineConfig_deleteStrings(&engineTemplate)

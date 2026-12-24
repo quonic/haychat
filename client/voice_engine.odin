@@ -511,8 +511,8 @@ VoiceEngine :: struct {
 	captureFellBack:     bool,
 	playbackFellBack:    bool,
 	// config.captureOptional: no microphone could be opened, lastError says why, and silence is
-	// captured. microphonesSeen is the list of them it was last weighed against
-	// (voiceEngineNeedsReopen, on the thread that opens the engine).
+	// captured but never sent. microphonesSeen is the list of them the engine was last weighed
+	// against (voiceEngineNeedsReopen, on the thread that opens the engine).
 	microphoneMissing:   bool,
 	microphonesSeen:     u64,
 	// Loopback.
@@ -931,10 +931,18 @@ VoiceEngine_openCapture :: proc(engine: ^VoiceEngine) -> bool {
 	engine.captureStream, engine.captureFellBack = devices->openCapture(
 		engine.config.source.deviceName,
 	)
+	// Kept before the next call to SDL replaces it.
+	problem := strings.clone(string(SDL.GetError()), context.temp_allocator)
+	names: [dynamic]string
+	defer {
+		voiceDeleteNames(&names)
+		delete(names)
+	}
+	voiceListDeviceNames(devices, &names, true)
+	engine.microphonesSeen = voiceDeviceNamesHash(names[:])
 	if engine.captureStream != nil {
 		return true
 	}
-	problem := string(SDL.GetError())
 	refused := voiceErrorIsAccessDenied(problem)
 	if refused {
 		fmt.eprintln("[Warning] Windows refused the microphone:", problem)
@@ -944,13 +952,6 @@ VoiceEngine_openCapture :: proc(engine: ^VoiceEngine) -> bool {
 		return false
 	}
 	engine.microphoneMissing = true
-	names: [dynamic]string
-	defer {
-		voiceDeleteNames(&names)
-		delete(names)
-	}
-	voiceListDeviceNames(devices, &names, true)
-	engine.microphonesSeen = voiceDeviceNamesHash(names[:])
 	return true
 }
 
@@ -1241,6 +1242,16 @@ VoiceEngine_usedDeviceFallback :: proc(engine: ^VoiceEngine) -> bool {
 // (VoiceEngineConfig.captureOptional), "" when it has one. Borrowed from the engine.
 VoiceEngine_microphoneProblem :: proc(engine: ^VoiceEngine) -> string {
 	return engine.microphoneMissing ? VoiceEngine_lastError(engine) : ""
+}
+
+// The name of the microphone an open engine captures from now, VOICE_UNNAMED_MICROPHONE when SDL
+// has none, and "" when it captures from no device. Borrowed, for this frame.
+VoiceEngine_microphoneName :: proc(engine: ^VoiceEngine) -> string {
+	if engine.captureStream == nil {
+		return ""
+	}
+	name := VoiceEngine_devices(engine)->capturing(engine.captureStream)
+	return len(name) > 0 ? name : VOICE_UNNAMED_MICROPHONE
 }
 
 // VoiceEngine_inputLevel is the latest captured frame's level in dBFS and whether that frame
@@ -1677,7 +1688,8 @@ VoiceEngine_processCapturedFrame :: proc(engine: ^VoiceEngine, delayHintMS := 0)
 			mode = sync.atomic_load(&engine.gateMode),
 			levelDB = level,
 			thresholdDB = transmute(f32)sync.atomic_load(&engine.thresholdBits),
-			muted = sync.atomic_load(&engine.muted),
+			// Without a microphone there is nothing to send, also while push-to-talk is held.
+			muted = sync.atomic_load(&engine.muted) || engine.microphoneMissing,
 			pttHeld = sync.atomic_load(&engine.pttHeld),
 			hasSpeechProbability = capture.hasSpeechProbability,
 			speechProbability = capture.speechProbability,
