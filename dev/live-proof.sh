@@ -293,6 +293,8 @@ SQL_TESTS+=,server.testModerationLogOfOnePersonAgainstPostgreSQL
 SQL_TESTS+=,server.testModerationByActorMigrationKeepsTheLogAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageReferencesAreIndexedAgainstPostgreSQL
 SQL_TESTS+=,server.testInviteRolesAreLoggedAgainstPostgreSQL
+SQL_TESTS+=,server.testPictureSizeStaysSignedAgainstPostgreSQL
+SQL_TESTS+=,server.testPictureSizeMigrationUpgradesAFilledDatabaseAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

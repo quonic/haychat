@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 51
+protocolVersion: ProtocolVersion = 52
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -858,7 +858,7 @@ roomEffectiveHistoryVisibility :: proc(
 // stores it (each the sender's, Ready, unbound, uploaded to this room, encrypted exactly when
 // the room is; else ATTACHMENT_BIND_REFUSED_MESSAGE, and without AttachFiles
 // ATTACHMENT_SEND_NOT_PERMITTED_MESSAGE). With attachments the content may be empty. A
-// plaintext message's references are complete and signed with the v2 label; a sealed
+// plaintext message's references are complete and signed (v2 or v3 label); a sealed
 // message's carry only blobId and size, and the client compares them with the list inside the
 // seal ("This message's attachments were changed on the server").
 ClientChatMessagePayload :: struct {
@@ -1655,7 +1655,7 @@ VOICE_KEY_INVALID_MESSAGE :: "Invalid voice key"
 //
 // attachments (protocol 27): as in ClientChatMessagePayload, uploaded to this conversation
 // (recipientUserId) and not encrypted; with them content may be empty and the signature uses
-// the v2 label.
+// the v2 or v3 label.
 ClientDirectMessagePayload :: struct {
 	recipientUserId: int,
 	content:         string, // 1..CHAT_MESSAGE_MAX_BYTES bytes of UTF-8 (0 with attachments)
@@ -1877,7 +1877,7 @@ DirectConversationSummary :: struct {
 	lastEnvelope:        []u8,
 	lastSignature:       SignatureBytes,
 	// Protocol 27: the latest message's attachments, as in StoredDirectMessage, so a plaintext
-	// preview's v2 signature can be checked. Owned.
+	// preview's signature can be checked. Owned.
 	lastAttachments:     [dynamic]AttachmentRef,
 	// Protocol 30: the latest message's edits and tombstone, as in StoredDirectMessage, so the
 	// preview shows its latest version or that it was deleted. Owned.

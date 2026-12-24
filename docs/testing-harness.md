@@ -1171,9 +1171,10 @@ and what must be left of them (`NAME.clean.EXT`).
 Room and direct message events (`room_chat`, `room_history`, `room_opened`, `direct_message`,
 `direct_history`, `direct_opened`) carry, right after `timestamp`, `"attachments":[…]` and
 `"attachmentsChanged":false`. Each entry is a file the client checked, empty until the message
-verified or opened: `{"blobID":"<hex>","size":1234,"fileSize":1234,"sha256":"<hex>","name":"notes.txt","mediaType":"text/plain","encrypted":false,"removed":false,"removalKind":""}`
+verified or opened: `{"blobID":"<hex>","size":1234,"fileSize":1234,"sha256":"<hex>","name":"notes.txt","mediaType":"text/plain","encrypted":false,"removed":false,"removalKind":"","width":0,"height":0}`
 (`size` stored bytes, `fileSize` the file's; `removed`: the server no longer has it, and
-`removalKind` says why).
+`removalKind` says why; `width` and `height`, protocol 52: a picture's size as shown, as its sender
+stated it, or 0 and 0).
 `attachmentsChanged` is true for a sealed message whose outer list is not the one inside the
 seal; its files are then not listed.
 

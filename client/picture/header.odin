@@ -43,6 +43,23 @@ readHeader :: proc(file: []u8) -> (header: Header, ok: bool) {
 	return readHeaderFrom(&reader)
 }
 
+// The size at which the picture that source reads is shown, for a file that is only on the disk. ok
+// is false as in readHeader.
+shownSizeFrom :: proc(
+	source: Source,
+	allocator := context.allocator,
+) -> (
+	width, height: int,
+	ok: bool,
+) {
+	reader: Reader
+	Reader_init(&reader, source, allocator)
+	defer Reader_deinit(&reader, allocator)
+	header := readHeaderFrom(&reader) or_return
+	width, height = Header_shownSize(header)
+	return width, height, true
+}
+
 @(private)
 readHeaderFrom :: proc(reader: ^Reader) -> (header: Header, ok: bool) {
 	head := Reader_bytes(reader, 0, int(min(reader.source.size, SIGNATURE_BYTES))) or_return
@@ -76,6 +93,12 @@ Header_shownSize :: proc(header: Header) -> (width, height: int) {
 		return header.height, header.width
 	}
 	return header.width, header.height
+}
+
+// Whether no picture of this size can be shown, whatever its format. For a size that only its
+// sender stated; the decoder goes by the file's own header and by its format's limit.
+sizeIsOverLimits :: proc(width, height: int) -> bool {
+	return width > SIDE_MAX || height > SIDE_MAX || width * height > PHOTO_PIXELS_MAX
 }
 
 Header_isWithinLimits :: proc(header: Header, mode: Mode) -> bool {

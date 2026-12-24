@@ -283,7 +283,10 @@ ATTACHMENT_DEFAULT_MEDIA_TYPE :: "application/octet-stream"
 // stored ciphertext's; the file key, the hash, the name and the media type travel inside the
 // seal (SealedAttachment, e2ee.odin). removed is the server's (attachments.state Removed, F3)
 // and is never signed; a removed attachment cannot be downloaded. removalKind (protocol 42) is
-// why, the server's and unsigned as well, and means something only with removed. name and
+// why, the server's and unsigned as well, and means something only with removed. width and height
+// (protocol 52, #142) are a picture's size as shown, stated by the sender and signed (v3 labels);
+// both 0 when it is not known or the file is no picture. A sealed message has them inside the
+// seal, and 0 here. They are a claim: use them to lay out a row, never to decode. name and
 // mediaType are owned once decoded (AttachmentRef_deinit).
 AttachmentRef :: struct {
 	blobId:      AttachmentBlobID,
@@ -293,6 +296,8 @@ AttachmentRef :: struct {
 	mediaType:   string,
 	removed:     bool,
 	removalKind: AttachmentRemovalKind,
+	width:       u16,
+	height:      u16,
 }
 
 AttachmentRef_deinit :: proc(ref: ^AttachmentRef) {
@@ -388,12 +393,29 @@ attachmentMediaTypeIsValid :: proc(mediaType: string) -> bool {
 	return true
 }
 
+// The longest side of a picture a message can state (protocol 52, #142).
+ATTACHMENT_PICTURE_SIDE_MAX :: 65_535
+
+// A picture's stated size: both sides, or 0 and 0 for a file without one.
+attachmentPictureSizeIsValid :: proc(#any_int width, height: u64) -> bool {
+	if width == 0 && height == 0 {
+		return true
+	}
+	return(
+		width >= 1 &&
+		width <= ATTACHMENT_PICTURE_SIDE_MAX &&
+		height >= 1 &&
+		height <= ATTACHMENT_PICTURE_SIDE_MAX \
+	)
+}
+
 // The shape every message's attachment list must have, checked by the router before the
 // database and by clients before they show a message: at most ATTACHMENTS_PER_MESSAGE_MAX, each
 // with a set blob ID (no two alike) and a positive size, and removed false with no removalKind
 // (only the server sets them, on what it sends). A plaintext message's (sealed false) references
-// carry a set hash, a valid name and a valid media type; a sealed message's carry none of the
-// three, which travel inside the seal. fromServer allows removed and any removalKind.
+// carry a set hash, a valid name, a valid media type and a valid picture size; a sealed message's
+// carry none of the four, which travel inside the seal. fromServer allows removed and any
+// removalKind.
 attachmentRefsAreValid :: proc(refs: []AttachmentRef, sealed: bool, fromServer := false) -> bool {
 	if len(refs) > ATTACHMENTS_PER_MESSAGE_MAX {
 		return false
@@ -411,12 +433,17 @@ attachmentRefsAreValid :: proc(refs: []AttachmentRef, sealed: bool, fromServer :
 			}
 		}
 		if sealed {
-			if ref.sha256 != {} || len(ref.name) != 0 || len(ref.mediaType) != 0 {
+			if ref.sha256 != {} ||
+			   len(ref.name) != 0 ||
+			   len(ref.mediaType) != 0 ||
+			   ref.width != 0 ||
+			   ref.height != 0 {
 				return false
 			}
 		} else if ref.sha256 == {} ||
 		   !attachmentNameIsValid(ref.name) ||
-		   !attachmentMediaTypeIsValid(ref.mediaType) {
+		   !attachmentMediaTypeIsValid(ref.mediaType) ||
+		   !attachmentPictureSizeIsValid(ref.width, ref.height) {
 			return false
 		}
 	}

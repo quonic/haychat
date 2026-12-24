@@ -93,6 +93,58 @@ testReadsHeaders :: proc(t: ^testing.T) {
 	testing.expect(t, !ok, "expected nothing from no file")
 }
 
+// What a message states about its picture: the size as shown, read from a file on the disk, with
+// its details and without them.
+@(test)
+testShownSizeComesFromTheFileAsItIsSent :: proc(t: ^testing.T) {
+	for test in ([?]struct {
+			name:          string,
+			file:          []u8,
+			width, height: int,
+		} {
+			{"photo.jpg", #load("testdata/photo.jpg"), 16, 24}, // turned
+			{"photo.clean.jpg", #load("testdata/photo.clean.jpg"), 16, 24},
+			{"photo.png", #load("testdata/photo.png"), 16, 24}, // turned
+			{"photo.clean.png", #load("testdata/photo.clean.png"), 16, 24},
+			{"photo.webp", #load("testdata/photo.webp"), 16, 24}, // turned
+			{"photo.clean.webp", #load("testdata/photo.clean.webp"), 16, 24},
+			{"animated.gif", #load("testdata/animated.gif"), 24, 16},
+			{"progressive.jpg", #load("testdata/progressive.jpg"), 24, 16}, // upside down
+		}) {
+		file := test.file
+		width, height, ok := shownSizeFrom(sourceFromBytes(&file))
+		testing.expectf(
+			t,
+			ok && width == test.width && height == test.height,
+			"%s: %v %d x %d",
+			test.name,
+			ok,
+			width,
+			height,
+		)
+		file = file[:9]
+		_, _, ok = shownSizeFrom(sourceFromBytes(&file))
+		testing.expectf(t, !ok, "expected no size from the start of %s", test.name)
+	}
+	unreadable := Source {
+		size = 1000,
+		readAt = proc(_: rawptr, _: []u8, _: u64) -> bool {return false},
+	}
+	_, _, ok := shownSizeFrom(unreadable)
+	testing.expect(t, !ok, "expected no size from a file that cannot be read")
+}
+
+@(test)
+testStatedSizesOverTheLimits :: proc(t: ^testing.T) {
+	testing.expect(t, !sizeIsOverLimits(0, 0), "expected no size to be no reason")
+	testing.expect(t, !sizeIsOverLimits(5000, 5000), "expected 25 megapixels to be fine")
+	testing.expect(t, sizeIsOverLimits(5000, 5001), "expected more to be too many")
+	testing.expect(t, !sizeIsOverLimits(1, SIDE_MAX), "expected the longest side to be fine")
+	testing.expect(t, sizeIsOverLimits(1, SIDE_MAX + 1), "expected a longer one to be too long")
+	testing.expect(t, sizeIsOverLimits(SIDE_MAX + 1, 1), "expected a wider one to be too wide")
+	testing.expect(t, sizeIsOverLimits(65_535, 65_535), "expected the largest to be too large")
+}
+
 // Every file cut off everywhere, and 200,000 files with wrong bytes. What it answers does not
 // matter; an index outside the file would end the test.
 @(test)
