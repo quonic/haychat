@@ -393,16 +393,12 @@ testPacketFormFollowsTheSession :: proc(t: ^testing.T) {
 		sealed := signInWireExpect(&wire, messageType)
 		delete(sealed.payload)
 
-		sent := MainRouterState_sendPeerMessage(
-			&h.pm,
-			&h.state,
-			withoutKeys,
-			messageType,
-			payload,
-		)
 		#partial switch messageType {
 		case .ServerHello, .ServerAuthChallenge, .ServerAuthFailure, .ServerProtocolError:
-			assert(sent, fmt.tprintf("expected %v sent during the handshake", messageType))
+			assert(
+				MainRouterState_sendPeerMessage(&h.pm, &h.state, withoutKeys, messageType, payload),
+				fmt.tprintf("expected %v sent during the handshake", messageType),
+			)
 			send := routerPollNetworkSend(&h)
 			defer delete(send.data)
 			packet := routerDecodePacketBytes(send.data)
@@ -410,10 +406,20 @@ testPacketFormFollowsTheSession :: proc(t: ^testing.T) {
 			assert(packet.messageType == messageType, "expected the handshake message readable")
 			readable += 1
 		case:
-			assert(!sent, fmt.tprintf("expected %v never sent readable", messageType))
-			routerTestExpectNoNetworkMessage(&h, "expected nothing sent without keys")
+			assert(
+				!MainRouterState_isHandshakeMessage(messageType),
+				fmt.tprintf("expected %v never allowed out readable", messageType),
+			)
 		}
 	}
+	// Each refused packet logs a line, so only the ones that used to go out readable are sent.
+	for messageType in ([]common.MessageType{.ServerAuthSuccess, .ServerRegistrationRequired}) {
+		assert(
+			!MainRouterState_sendPeerMessage(&h.pm, &h.state, withoutKeys, messageType, payload),
+			fmt.tprintf("expected %v never sent readable", messageType),
+		)
+	}
+	routerTestExpectNoNetworkMessage(&h, "expected nothing sent without keys")
 	assert(readable == 4, "expected exactly the handshake's four messages readable")
 	signInWireExpectCounters(&wire)
 
