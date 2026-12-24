@@ -132,7 +132,8 @@ set -euo pipefail
 #      the confirmation, whose button is dead until its box is ticked, then the note, and
 #      #general is back. After her window has closed, a second one with an empty profile
 #      restores the same file from its first-run screen, through the same confirmation, signs
-#      in as alice, and opens bob's old encrypted message. No output shows the passphrase.
+#      in as alice, and opens bob's old encrypted message. No output shows the passphrase. There
+#      Settings → Storage lists what the window keeps of the server (#85), and deletes it.
 #  18. a second start on a profile (#168): a plain window (no script) runs on a fresh profile;
 #      starting the client on it again exits at once with code 0, and the first window says it
 #      was asked to come to the front. With a headless client on the profile nobody answers:
@@ -1305,6 +1306,25 @@ wait-id 15000 dm-conversation 1 $user_bob
 click-id dm-conversation 1 $user_bob
 wait-text "$dm_message" 15000
 screenshot $screenshot_dir/84-first-run-direct.bmp
+# The message cache (#85): what was just read is kept, and can be deleted in Settings → Storage.
+click-id rail-settings
+click-id settings-tab 5
+wait-text "Messages on this device" 5000
+# The page hears of new files within ten seconds.
+wait-id 20000 storage-delete 0
+screenshot $screenshot_dir/84b-storage.bmp
+click-id storage-delete 0
+wait-id 5000 storage-delete-confirm 0
+screenshot $screenshot_dir/84c-storage-confirm.bmp
+click-id storage-delete-cancel 0
+wait-id 5000 storage-delete 0
+click-id storage-delete 0
+wait-id 5000 storage-delete-confirm 0
+click-id storage-delete-confirm 0
+wait-text "No messages are kept on this device yet." 10000
+screenshot $screenshot_dir/84d-storage-empty.bmp
+click-id rail-settings
+wait-text "$dm_message" 5000
 quit
 EOF
 
@@ -1700,6 +1720,12 @@ profile_key() {
 if grep -qF -- "$key_passphrase" "$work_dir"/{alice,restored}.{out,err}; then
 	fail "[keys] a window printed the passphrase of the backup"
 fi
+
+if compgen -G "$work_dir/profile-restored/haychat/cache/*/*" >/dev/null; then
+	fail "[storage] cache files are left: $(ls "$work_dir"/profile-restored/haychat/cache/*)"
+fi
+compgen -G "$work_dir/profile-alice/haychat/cache/*/*.hcmsgs" >/dev/null ||
+	fail "[storage] alice's window kept no messages"
 
 echo "==> [ui] alice made her room text-only in the room form, bob lists it as text-only"
 expect_ok bob rooms

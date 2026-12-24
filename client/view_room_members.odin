@@ -267,6 +267,12 @@ viewRoomMembers :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Co
 		}
 	}
 
+	if view.canLeave && State_messageCacheGoesWithRoom(state, serverID, roomID) {
+		_ = ui.cutTop(&column, labelGap)
+		note := "Leaving also deletes this room's messages from this device."
+		roomMembersWrapped(ctx, &column, note, ctx.theme.fgMuted)
+	}
+
 	_ = ui.cutTop(&column, sectionGap)
 	if len(view.logWarning) > 0 {
 		roomMembersWrapped(ctx, &column, view.logWarning, ctx.theme.danger)

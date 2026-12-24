@@ -188,7 +188,7 @@ testUIScriptOptionsShareTheHeadlessParser :: proc(t: ^testing.T) {
 	_, err = uiScriptParseOptions({"--ui-script", "s", "--window", "wide"})
 	assert(len(err) > 0, "expected a malformed window size rejected")
 	_, err = uiScriptParseOptions({"--ui-script", "s", "--name", "al"})
-	assert(err == "--name must be between 3 and 32 bytes", "expected headless validation")
+	assert(strings.has_prefix(err, "--name must have at least 3"), "expected headless validation")
 	_, err = uiScriptParseOptions({"--ui-script", "s", "--connect-timeout", "5"})
 	assert(len(err) > 0, "expected headless-only options rejected")
 	_, err = uiScriptParseOptions({"--ui-script", "s", "--bogus"})

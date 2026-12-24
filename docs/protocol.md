@@ -825,8 +825,17 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   that the requester may not see), "You cannot kick yourself" and so on, "You can only kick people
   who rank below you", and "A ban needs a reason" for a ban without one by someone who is no admin.
 - **Reasons** are at most 256 bytes without control characters (`common.adminReasonIsValid`); the
-  server trims them, and one of only spaces and invisible characters is empty
-  (`common.adminReasonNormalized`). An unban carries one too; it is only logged.
+  server cleans them as below, and one of only spaces and invisible characters is empty. An unban
+  carries one too; it is only logged.
+- **Names, reasons and notes** (#304, `common/name_text.odin`; no version of its own, since neither
+  a payload nor a message type changed). A room's, a role's and an admin's new name for an account
+  that has characters that do not show, or spaces that do not show for what they are, is refused
+  with a `ServerProtocolError` that says which (`common.nameProblem`). The nickname of a
+  `ClientHello` is taken as sent, since the handshake's signatures cover it, and cleaned before it
+  is stored (`common.nameCleaned`): `ServerAuthSuccess.nickname` is the account's name. Reasons,
+  notes and room descriptions are stored as `common.reasonNormalized` makes them, so what comes back
+  may be shorter than what was sent. Clients must still expect any text in all of them: a database
+  may hold older ones.
 - **Limits.** Kicks, bans and unbans count together, `common.ADMIN_REMOVALS_PER_MINUTE` (30) a
   minute per session; the rest is refused with "Too many kicks and bans at once; wait a minute".
   A requester who is banned while a request waits in the server's queue holds no permission and no
@@ -980,11 +989,12 @@ D7-D19). The rules in user terms are in
   encrypted `ClientRegister` and `Ping` (a keepalive it never answers); anything else ends the
   session with a sealed `ServerProtocolError`, and a plaintext `ClientRegister` is refused. The
   invite code never travels in plaintext.
-- **`ClientRegister{inviteCode, reason}`** (sealed; the name is the `ClientHello` nickname):
-  `inviteCode` at most 64 bytes, read by `common.parseInviteCode` (spaces and dashes ignored,
-  either case, O for 0, I and L for 1); empty only on an Open server, which then creates a plain
-  account. `reason` 0..500 characters, needed (1..) when the code needs approval; clients leave
-  that check to the server, since only it knows whether the code skips approval. One at a time.
+- **`ClientRegister{inviteCode, reason}`** (sealed; the name is the `ClientHello` nickname,
+  cleaned): `inviteCode` at most 64 bytes, read by `common.parseInviteCode` (spaces and dashes
+  ignored, either case, O for 0, I and L for 1); empty only on an Open server, which then creates a
+  plain account. `reason` 0..500 characters, needed (1..) when the code needs approval; clients
+  leave that check to the server, since only it knows whether the code skips approval. One at a
+  time.
   The client wipes the sealed packet's CBOR plaintext before freeing it, and the copies
   `cbor.marshal` outgrew while encoding it (#111). The server wipes the opened payload, and
   decodes the code and reason with `common.unmarshalSecretPayload` and wipes them when it frees
@@ -1149,7 +1159,7 @@ later protocol can wrap message keys with both (hybrid). Protocol 40 does: see
 - **Making the key.** Each profile keeps a 64-byte ML-KEM seed (`encryption_kem_seed`,
   [client configuration](client-configuration.md#keys)). A profile without one makes it at
   start, keeps its X25519 key and signs a version 2 bundle with a newer `createdAt`.
-- **Pinning.** The [key store](client-configuration.md#key-store) (format 5) pins the ML-KEM
+- **Pinning.** The [key store](client-configuration.md#key-store) (since format 5) pins the ML-KEM
   key's algorithm and SHA-256, not the key; the key itself is kept in memory only, taken from
   `ServerUserKeys` once its digest matches the pin. A version 2 bundle with the pinned identity
   and X25519 keys and a newer `createdAt` upgrades a version 1 pin with no notice and keeps it
@@ -1171,7 +1181,7 @@ seal something to its account.
   (32) ‖ X25519 key (32) ‖ kemAlgorithm (1) ‖ SHA-256(ML-KEM key) (32) ‖ createdAt (u64 LE))`
   (`common.encryptionKeyBundleDigest`, 131 bytes of input). It covers every field the bundle's
   signature covers, but takes the ML-KEM key by its own SHA-256 instead of whole: that hash is
-  what a pin holds, so a client can compute the digest from its key store, and format 5 needs
+  what a pin holds, so a client can compute the digest from its key store, and format 5 needed
   no change. (A hash of the signed bytes themselves could not be compared with a pin.)
 - **At sign-in** the client sends `ClientFetchUserKeyDigests` with every account it has pinned
   on that server, 1 to 64 distinct IDs per request. `ServerUserKeyDigests` answers with

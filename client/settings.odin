@@ -9,9 +9,10 @@ import "core:strings"
 // draft buffers; State_applySettings validates them, updates the config, saves it, and
 // reconnects whatever changed.
 
-// The server accepts nicknames of 3 to 32 bytes (server/main.odin handleClientHello).
-DISPLAY_NAME_MIN_BYTES :: 3
-DISPLAY_NAME_MAX_BYTES :: 32
+// The server refuses a sign-in under a name of another length (server/main.odin
+// handleClientHello). validateDisplayName is the whole rule.
+DISPLAY_NAME_MIN_BYTES :: common.NICKNAME_MIN_BYTES
+DISPLAY_NAME_MAX_BYTES :: common.NICKNAME_MAX_BYTES
 SERVER_HOST_MAX_BYTES :: 253
 SERVER_PORT_MAX_BYTES :: 5
 
@@ -25,6 +26,8 @@ SettingsTab :: enum u8 {
 	Keys,
 	// #287: what happens to files before they are sent.
 	Files,
+	// #85: what the message cache keeps (view_storage.odin).
+	Storage,
 }
 
 SETTINGS_TAB_LABELS := [SettingsTab]string {
@@ -33,6 +36,7 @@ SETTINGS_TAB_LABELS := [SettingsTab]string {
 	.Video   = "Video",
 	.Keys    = "Keys",
 	.Files   = "Files",
+	.Storage = "Storage",
 }
 
 SettingsForm :: struct {
@@ -112,17 +116,18 @@ validateSettings :: proc(
 	return
 }
 
-// Checks a display name the way the server will (3 to 32 bytes, one line). The result
+// Checks a display name that somebody typed: the server would clean one that shows characters it
+// does not have (#304), and the name others see would not be the one chosen here. The result
 // borrows from name, without surrounding spaces. Returns an empty error on success.
 validateDisplayName :: proc(name: string) -> (cleanName: string, errorMessage: string) {
 	cleanName = strings.trim_space(name)
-	if strings.contains_any(cleanName, "\r\n\t") {
-		return cleanName, "The display name cannot contain line breaks or tabs."
+	if problem := common.nameProblem(cleanName); len(problem) > 0 {
+		return cleanName, problem
 	}
-	if len(cleanName) < DISPLAY_NAME_MIN_BYTES || len(cleanName) > DISPLAY_NAME_MAX_BYTES {
+	if !common.nicknameIsValid(cleanName) {
 		return cleanName,
-			"The display name must be 3 to 32 bytes long. Most letters take 1 byte; " +
-			"accented letters and emoji take 2 to 4."
+			"The display name must have at least 3 characters and at most 32 bytes. Most letters " +
+			"take 1 byte; accented letters and emoji take 2 to 4."
 	}
 	return cleanName, ""
 }
@@ -256,11 +261,22 @@ State_openSettings :: proc(state: ^State, tab := SettingsTab.General) {
 		}
 	}
 	State_settingsEditServer(state, editID)
+	State_settingsTabShown(state)
 }
 
-// Puts the config's display name into the form.
+@(private = "file")
+State_settingsTabShown :: proc(state: ^State) {
+	if state.settings.tab == .Storage {
+		State_storageCancelDelete(state)
+		State_messageCacheRequestUsage(state)
+	}
+}
+
+// Puts the config's display name into the form, as the server keeps it (#304): a name from before
+// that rule must not stand in the way of saving the other settings. They leave it as it is
+// (State_applySettings).
 State_settingsReloadName :: proc(state: ^State) {
-	setBuffer(&state.settings.displayName, state.config.display_name)
+	setBuffer(&state.settings.displayName, common.nameCleaned(state.config.display_name))
 }
 
 State_selectSettingsTab :: proc(state: ^State, tab: SettingsTab) {
@@ -268,6 +284,7 @@ State_selectSettingsTab :: proc(state: ^State, tab: SettingsTab) {
 		return
 	}
 	state.settings.tab = tab
+	State_settingsTabShown(state)
 }
 
 // Closing is refused until first-run setup is complete, since there is nothing to show.
@@ -328,7 +345,8 @@ State_applySettings :: proc(state: ^State) -> bool {
 		return false
 	}
 
-	if input.displayName != state.config.display_name {
+	// The field started with the cleaned name: one that nobody changed stays as it was.
+	if input.displayName != common.nameCleaned(state.config.display_name) {
 		delete(state.config.display_name)
 		state.config.display_name = strings.clone(input.displayName)
 	}
@@ -373,8 +391,13 @@ State_applySettings :: proc(state: ^State) -> bool {
 }
 
 // Removes a server from the config and disconnects it. Removing the last one returns to the
-// first-run screen.
+// first-run screen. The messages cached from it go too (#85), which the confirmations say; its
+// pins stay, for when it is added again.
 State_settingsRemoveServer :: proc(state: ^State, serverID: int) {
+	if State_messageCacheGoesWithServer(state, serverID) {
+		server, _ := State_serverConfig(state, serverID)
+		State_messageCacheDeleteServer(state, server.pinned_server_fingerprint)
+	}
 	for index in 0 ..< len(state.config.servers) {
 		if state.config.servers[index].id == serverID {
 			Server_deinit(&state.config.servers[index])

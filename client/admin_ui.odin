@@ -331,7 +331,7 @@ ADMIN_BAN_REASON_REQUIRED :: "Write a reason first: a ban needs one."
 // Whether the confirmation lacks the reason it needs: the server refuses a ban without one from
 // everyone who is not an admin (#113), and a reason that shows nothing is none.
 adminConfirmReasonMissing :: proc(kind: AdminConfirmKind, reason: string, isAdmin: bool) -> bool {
-	return kind == .Ban && !isAdmin && len(common.adminReasonNormalized(reason)) == 0
+	return kind == .Ban && !isAdmin && !common.textShows(reason)
 }
 
 // Make admin (isAdmin true) or Remove admin, from the Admin section or a menu. Returns false,

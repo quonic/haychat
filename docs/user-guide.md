@@ -10,7 +10,8 @@ The window opens at once; connecting happens in the background.
 ## First Run and Settings
 
 - **First run.** When the config has no display name or no server, the client shows a setup
-  screen asking for a display name (3 to 32 bytes; accented letters and emoji count as 2 to 4),
+  screen asking for a display name (at least 3 characters and at most 32 bytes; accented letters
+  and emoji count as 2 to 4; see [Display names](rooms-and-accounts.md#display-names)),
   a server host, and a port (default `12345`; `host:port` in the host field works too).
   **Connect** saves the config and connects. Tick **I have an invite code** when you were given
   a code: the server then shows its sign-up screen even if anyone may sign up there (see
@@ -43,7 +44,8 @@ conversations closes them again. They apply to that server only and are kept in 
   reconnects only this server and pins its key afresh), the pinned key's fingerprint with
   **Forget key** (two clicks: clears the pin and reconnects, and the next connection pins
   whatever key the server presents; use it only when you know the server was reinstalled), and
-  **Remove server** (two clicks).
+  **Remove server** (two clicks). Removing it also deletes the
+  [messages kept on this device](#messages-kept-on-this-device) for it, and says how much that is.
 - **Voice:** every other user of the server, those in voice first, with a volume slider (0 to
   200 %) and **Mute for me**. Only you hear the change, at once, also while in voice; the user
   and the server are not told. A muted user's voice is dropped before it is decoded.
@@ -196,9 +198,10 @@ Each room has an access mode, chosen when it is created:
   people, **Remove** for admins, and **Leave room**.
 - **Invite to room…** in an account's right-click menu lists the rooms you may add people to;
   pick one and the answer ("Added bob to #team.") shows under the composer.
-- **Leave room…** in a channel's menu leaves an invite room (it takes a second click, "Click
-  again to leave"). Public rooms cannot be left. In an Admin invite room only an admin can add
-  you back.
+- **Leave room…** in a channel's menu leaves an invite room (it takes a second click, "Click again
+  to leave"; for an encrypted room "Click again to leave and delete its messages here", because the
+  [messages kept on this device](#messages-kept-on-this-device) go with it). Public rooms cannot be
+  left. In an Admin invite room only an admin can add you back.
 - **Roles** rooms take their members from roles: an admin picks one or more roles when creating
   or editing the room, and everyone holding one of them is a member at once. Being given such a
   role adds you to the room, and losing it (or the role being deleted) takes you out; you cannot
@@ -267,11 +270,11 @@ Enter picks, and Esc or a click outside closes it (that click does nothing else)
 
 | Where | Entries |
 | --- | --- |
-| Channel | Mark as read (when it has unread messages, including ones not loaded yet), Join voice or Leave voice (not in a text-only room), Copy room name, Members… (invite rooms; every room for admins), Leave room… (invite rooms; "Click again to leave", then you leave); admins and holders of **Manage rooms** also get Edit room… and Delete room… (the room form opens with **Confirm delete** armed, so one more click deletes) |
+| Channel | Mark as read (when it has unread messages, including ones not loaded yet), Join voice or Leave voice (not in a text-only room), Copy room name, Members… (invite rooms; every room for admins), Leave room… (invite rooms; "Click again to leave", for an encrypted room "Click again to leave and delete its messages here", then you leave); admins and holders of **Manage rooms** also get Edit room… and Delete room… (the room form opens with **Confirm delete** armed, so one more click deletes) |
 | Direct Messages and Members rows, sender names above messages | Send message, Mark as read (for an existing conversation with unread messages), Copy name, Verify encryption… (for someone else, see [Encryption keys](#encryption-keys)), Invite to room… (for someone else, when you may add people to a room: it lists those rooms) |
 | Voice participant in the channel list | Send message and Copy name, Invite to room… (as above), and for anyone but you **Mute for me** / **Unmute for me** and a volume slider (0 to 200 %, kept like the Voice section of Server settings) |
 | Message | Copy message, Copy selected text (with a selection in the transcript), Copy name, Quote (adds the message as `> ` lines to your draft and focuses the composer; both use the latest version of an edited message), and in rooms Send message to sender for other people's messages; for your own messages **Edit message** and **Delete message…**, and with the [Manage messages](#deleting-messages) permission **Delete message…** on other people's room messages (see [Editing and deleting messages](#editing-and-deleting-messages)). For other people's messages **Report message…** (see [Reporting a message](#reporting-a-message)); a message whose sender your client could not verify shows it greyed out as "Report message (not verified)". A deleted message offers only Copy name |
-| Server button in the rail | Server settings, Retry now (while not connected), Copy address, Remove server… (the entry turns into "Click again to remove"; the second click removes it) |
+| Server button in the rail | Server settings, Retry now (while not connected), Copy address, Remove server… (the entry turns into "Click again to remove", with the size of the messages kept on this device; the second click removes it and them) |
 | Text fields (the composer and the Settings fields) | Cut, Copy, Paste, Select all |
 
 Account rows, voice participants and sender names also show the account's roles ("Roles: …",
@@ -750,8 +753,9 @@ you have no backup, nobody can give the account back, not even the server's admi
 - **What is in it.** Your identity and encryption keys, your display names, your list of
   servers with each server's key, and for every server the people whose keys you pinned, whom
   you verified, which conversations are encrypted, and the state of your encrypted rooms' member
-  lists. No messages and no files: those are on the servers, and the restored keys open them. No
-  voice, video or volume settings either: those go in a
+  lists. No messages and no files: those are on the servers, and the restored keys open them. The
+  [messages kept on this device](#messages-kept-on-this-device) are not in it either, and no
+  voice, video or volume settings: those go in a
   [settings file](#exporting-and-importing-settings).
 - **When to make a new one.** Your keys do not change, so an old backup still gives you your
   account and your old messages back. Make a new one after you joined a server or verified
@@ -772,6 +776,9 @@ you have no backup, nobody can give the account back, not even the server's admi
   once you ticked **I accept that these accounts are lost**. If the backup is of the same account,
   no account is lost, but people you verified and servers you added since the backup are forgotten
   (tick **I accept that what changed since then is forgotten**, then **Restore the backup**).
+  The [messages kept on this device](#messages-kept-on-this-device) belong to the account: they
+  stay when the backup is of the same one, and are deleted with a replaced one, which the page
+  says.
 - **An old backup is safe to use.** Encrypted rooms catch up with the server from the point the
   backup knows. People you met since are pinned on first contact again. If your encryption key
   changed after the backup (it does only when `config.json` lost it), your contacts see "<name>
@@ -853,6 +860,51 @@ you have no backup, nobody can give the account back, not even the server's admi
 - **"This message was sealed to a key this device no longer has."** Nothing is wrong with the
   message. It was written for another encryption key of yours, and only that key opens it: an
   earlier one that `config.json` lost, or a newer one than the one in a backup you restored.
+
+### Messages Kept on This Device
+
+HayChat keeps the encrypted messages you have seen, from encrypted rooms and encrypted direct
+conversations, in files on your computer. You do nothing for it, and there is no size limit:
+100,000 short messages take about 55 MB.
+
+- **What it is good for.** What you have read stays as you read it. The server cannot give a
+  message another time afterwards, hand you an old message as a new one, or take a message's
+  content away while it still lists it. The messages of a contact who starts over with a new
+  identity stay readable too; they say **🔒 Sent with an earlier identity key**.
+- **What it is not.** You cannot read offline: the server still says which messages a
+  conversation has. Files are not kept, only their cards, and messages in rooms that are not
+  encrypted are not kept at all.
+- **Someone with your disk can read them.** The files are encrypted, but their key is on the same
+  disk, in `storage.key`. Whoever gets the disk, or a copy of your HayChat folder, can read the
+  messages in it without asking the server; before HayChat kept them, they needed the server for
+  that. If that worries you, encrypt the disk (LUKS, BitLocker), which protects your account's
+  keys as well.
+- **What deleting does here.** When the author of a message deletes it, your client overwrites its
+  text and its edits in your files as soon as it hears of it. A message that somebody else removed,
+  or that the server simply does not list any more, disappears at once and is overwritten a week
+  later: if that was a mistake on the server, it can come back until then. This has two limits:
+  - *Your client has to hear of it.* It does while it is connected, or when it loads that part of
+    the conversation. A message that was deleted while HayChat was not running stays in the file
+    until you look at that place in the conversation again.
+  - *The disk may keep old copies.* SSDs, file systems that never write in the same place (btrfs, or
+    any with snapshots) and backups can still have the text that HayChat overwrote. HayChat cannot
+    reach those. Encrypting the disk protects them from somebody who takes it.
+- **Leaving.** Leaving an encrypted room deletes its messages from this device at once; the
+  second click says so. If someone removes you from a room, or the room is deleted, they are
+  erased a week later. Removing a server from HayChat deletes everything kept for it.
+- **Settings → Storage** shows how much is kept for each server, also for servers no longer in
+  your list, with **Delete messages from this device…**. The messages stay on the server, and are
+  kept again when you open the conversations the next time.
+- **If a file is damaged,** the messages in the damaged part are fetched from the server again, and
+  the others are not touched. HayChat keeps the damaged part beside the file for a week, in case
+  somebody can still make sense of it, and then deletes it
+  ([client-configuration.md](client-configuration.md#message-cache)). A message that its author
+  deletes meanwhile may be in the damaged part, and HayChat cannot look for it there. The whole
+  part therefore goes with it: often at once, otherwise when you look at that place in the
+  conversation again, and at the latest after the week.
+- **"Messages are not being kept on this device: …"** means the files cannot be written, for
+  example because the disk is full. You can go on chatting; what arrives meanwhile is kept when
+  you see it again later.
 
 ## Administration
 

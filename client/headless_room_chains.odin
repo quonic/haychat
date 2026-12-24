@@ -30,7 +30,8 @@ headlessRoomSecurity :: proc(
 	sealed: bool,
 ) -> HeadlessRoomSecurityFields {
 	fields := HeadlessRoomSecurityFields {
-		encrypted  = sealed,
+		// One from the message cache may come without its sealed bytes (#85).
+		encrypted  = sealed || security.protection == .Encrypted,
 		epoch      = security.header.epoch,
 		protection = HEADLESS_ROOM_PROTECTION_NAMES[security.protection],
 	}
@@ -43,6 +44,8 @@ headlessRoomSecurity :: proc(
 			fields.decryptError = "log"
 		case .Sender:
 			fields.decryptError = "sender_key"
+		case .Cache:
+			fields.decryptError = "cache"
 		case .None:
 		}
 	case .Failed, .Hidden:

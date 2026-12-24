@@ -27,6 +27,9 @@ DatabaseMigration :: struct {
 	checks:  string,
 }
 
+// The oldest PostgreSQL that HayChat works with (databaseServerRefusal).
+DATABASE_POSTGRESQL_VERSION_MIN :: 17
+
 // What one startup did to the schema version.
 DatabaseMigrationOutcome :: struct {
 	// The version recorded before this start: 0 for an empty or an unversioned database.
@@ -2627,6 +2630,28 @@ databaseApplyMigrations :: proc(
 	return outcome, ""
 }
 
+// Why a PostgreSQL of this version (as in 170004) or a database in this encoding cannot be used,
+// "" when it can. Display names are compared with normalize(), which knows only UTF8, in
+// PostgreSQL 17's own lower case (DATABASE_NAME_KEY_OPEN_SQL, #304): elsewhere every sign-in would
+// fail. The caller frees it.
+databaseServerRefusal :: proc(version: i32, encoding: string) -> string {
+	if version < DATABASE_POSTGRESQL_VERSION_MIN * 10_000 {
+		return fmt.aprintf(
+			"the database server is PostgreSQL %d, and HayChat needs PostgreSQL %d or newer",
+			version / 10_000,
+			DATABASE_POSTGRESQL_VERSION_MIN,
+		)
+	}
+	if encoding == "UTF8" {
+		return ""
+	}
+	return fmt.aprintf(
+		"the database's encoding is %s, and HayChat needs UTF8: dump it, restore the dump into a " +
+		"database made with CREATE DATABASE ... ENCODING 'UTF8' TEMPLATE template0, and use that",
+		len(encoding) > 0 ? encoding : "unknown",
+	)
+}
+
 // Startup: runs databaseApplyMigrations in a transaction of its own and commits only when the
 // whole schema is ready, so a refused or failed start leaves the database as it found it.
 // The caller frees a non-empty error.
@@ -2637,6 +2662,10 @@ databaseMigrateSchema :: proc(
 	DatabaseMigrationOutcome,
 	string,
 ) {
+	encoding := string(pg.parameter_status(conn, "server_encoding"))
+	if serverErr := databaseServerRefusal(pg.server_version(conn), encoding); len(serverErr) > 0 {
+		return {}, serverErr
+	}
 	if beginErr := databaseMigrationExec(
 		conn,
 		"could not begin the database migration transaction",

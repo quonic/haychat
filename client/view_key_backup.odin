@@ -334,6 +334,11 @@ viewKeyBackupConfirmation :: proc(
 				keyBackupServerCount(confirmation.unlistedServers),
 			)
 			serverSettingsWrapped(ctx, column, line, theme.fg)
+			_ = ui.cutTop(column, labelGap)
+		}
+		if confirmation.messagesKept {
+			line := "The messages kept on this device are deleted with them."
+			serverSettingsWrapped(ctx, column, line, theme.fg)
 		}
 		_ = ui.cutTop(column, sectionGap)
 	}

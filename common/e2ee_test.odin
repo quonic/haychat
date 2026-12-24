@@ -1977,6 +1977,73 @@ testRoomMessageVector :: proc(hex: string, version: u8) {
 	assert(err == .BadIndex, fmt.tprintf("expected a decoded BadIndex, got %v", err))
 }
 
+// What a client keeps of a message it opened (#85): the signed bytes and the message key open it
+// again, without the wraps or the chain (testDirectMessageEvidenceVectors has the rest of the
+// direct ones). Every version stays readable, and one this build does not know is refused.
+@(test)
+testStoredEvidenceOfEveryVersion :: proc(t: ^testing.T) {
+	_ = t
+	fields := testDirectMessageFields()
+	directKeys := [3]string {
+		"haychat-e2ee-test-dm-message-key",
+		"haychat-e2ee-test-dm-v2-message-key",
+		"haychat-e2ee-test-dm-v3-message-key",
+	}
+	for hexEnvelope, index in ([3]string{KAT_DM_ENVELOPE, KAT_DM_V2_ENVELOPE, KAT_DM_V3_ENVELOPE}) {
+		buffer: [SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
+		evidence, ok := directMessageEvidence(testHex(hexEnvelope, buffer[:]))
+		assert(ok, fmt.tprintf("expected evidence of version %d", index + 1))
+		messageKey := MessageKey(testLabel(directKeys[index]))
+		for length in 0 ..< len(evidence) {
+			_, err := openDirectMessageEvidence(evidence[:length], fields, messageKey)
+			assert(err != .None, fmt.tprintf("version %d opened with %d bytes", index + 1, length))
+		}
+		for other in ([2]u8{0, SEALED_ENVELOPE_V3_VERSION + 1}) {
+			evidence[0] = other
+			_, err := openDirectMessageEvidence(evidence, fields, messageKey)
+			assert(err == .UnsupportedVersion, fmt.tprintf("envelope version %d: %v", other, err))
+			_, ok = directMessageEvidence(evidence)
+			assert(!ok, fmt.tprintf("expected no evidence of envelope version %d", other))
+		}
+	}
+
+	alice := testUser("alice", TEST_ALICE_ID)
+	bob := testUser("bob", TEST_BOB_ID)
+	roomContext := testRoomContext()
+	header := testRoomHeader()
+	messageKey, _ := deriveSenderChainMessageKey(testChainKey0(), 0, header.index)
+	otherKey, _ := deriveSenderChainMessageKey(testChainKey0(), 0, header.index + 1)
+	open :: proc(
+		data: []u8,
+		roomContext: RoomMessageContext,
+		sender: IdentityPublicKeyBytes,
+		messageKey: MessageKey,
+		wanted: E2EEError,
+		loc := #caller_location,
+	) {
+		opened, err := openRoomMessageEvidence(data, roomContext, sender, messageKey)
+		defer SealedDirectMessagePlaintext_deinit(&opened)
+		assert(err == wanted, fmt.tprintf("version %d: %v, not %v", data[0], err, wanted), loc)
+		assert((opened.content == "hi room") == (wanted == .None), "expected the room's text", loc)
+	}
+	for hexMessage in ([2]string{KAT_ROOM_MESSAGE, KAT_ROOM_MESSAGE_V2}) {
+		buffer: [SEALED_ROOM_MESSAGE_MAX_BYTES]u8
+		vector := testHex(hexMessage, buffer[:])
+		open(vector, roomContext, alice.publicKey, messageKey, .None)
+		otherRoom := roomContext
+		otherRoom.roomID += 1
+		open(vector, otherRoom, alice.publicKey, messageKey, .BadSignature)
+		open(vector, roomContext, bob.publicKey, messageKey, .BadSignature)
+		// Version 2 commits to its key.
+		wanted: E2EEError =
+			vector[0] == SEALED_ROOM_MESSAGE_VERSION ? .BadKeyCommitment : .BadCiphertext
+		open(vector, roomContext, alice.publicKey, otherKey, wanted)
+		vector[0] = SEALED_ROOM_MESSAGE_VERSION + 1
+		open(vector, roomContext, alice.publicKey, messageKey, .UnsupportedVersion)
+	}
+	free_all(context.temp_allocator)
+}
+
 // A sender who signs a body without valid padding: the reader's strict unpad refuses it.
 @(test)
 testRoomMessageBadPaddingIsRefused :: proc(t: ^testing.T) {
