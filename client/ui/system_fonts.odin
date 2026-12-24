@@ -27,6 +27,7 @@ SystemFont :: struct {
 	font:          ^ttf.Font, // nil: free
 	fontID:        FontID, // The font it stands behind
 	leads:         bool, // It has the embedded fonts behind it, for texts it is the first font of
+	standInWidth:  i32, // In those (standInWidth)
 	lastUsedFrame: u64,
 }
 
@@ -208,6 +209,7 @@ systemFontLead :: proc(ctx: ^Context, entry: ^TextEntry, marked: MarkedScript) {
 	fonts := &ctx.systemFonts
 	font := ctx.fonts[entry.font]
 	script: u32
+	entry.standInWidth = ctx.standInWidths[entry.font]
 	if marked.tag != 0 && !marked.others && card(entry.systemFonts) == 1 {
 		for index in entry.systemFonts {
 			slot := &fonts.fonts[index]
@@ -218,7 +220,9 @@ systemFontLead :: proc(ctx: ^Context, entry: ^TextEntry, marked: MarkedScript) {
 				if ctx.emojiFonts[entry.font] != nil {
 					_ = ttf.AddFallbackFont(slot.font, ctx.emojiFonts[entry.font])
 				}
+				slot.standInWidth = standInWidth(ctx, slot.font, ctx.emojiFonts[entry.font])
 			}
+			entry.standInWidth = slot.standInWidth
 			font = slot.font
 			script = marked.tag
 		}

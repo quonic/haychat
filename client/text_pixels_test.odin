@@ -138,9 +138,9 @@ testTextIsDrawnOnWholePixels :: proc(t: ^testing.T) {
 	}
 }
 
-// An emoji's picture is centred in the box that its font leaves for it, wherever the text is: with
-// one that is a pixel smaller than the box, half a pixel off. It goes to a whole one. HayChat's
-// own font has pictures as large as their boxes, so the test makes them smaller.
+// An emoji's picture is centred in the box that the text leaves for it, wherever the text is: with
+// one that is a pixel smaller than the box, half a pixel off. It goes to a whole one. The test
+// makes the pictures smaller, so that both happen in both directions.
 @(test)
 testEmojiIsDrawnOnAWholePixel :: proc(t: ^testing.T) {
 	test: PixelTest
@@ -162,10 +162,14 @@ testEmojiIsDrawnOnAWholePixel :: proc(t: ^testing.T) {
 		drawn := PixelTest_draw(&test, scale, at, drawEmoji)
 		testing.expectf(t, pixelsLit(drawn) > 100, "expected an emoji at scale %v", scale)
 		testing.expect_value(t, len(test.ctx.emojiTextures), 1)
-		for smaller in 0 ..= 3 {
-			// Centring leaves half of what it is smaller by on each side.
-			corner := ui.wholePixel(at + f32(smaller) / 2)
+		for _ in 0 ..= 3 {
 			drawn = PixelTest_draw(&test, scale, at, drawEmoji)
+			box := ui.textSize(ui.textGet(&test.ctx, 0, .Regular, "🦀"))
+			corner: ui.Vec2
+			for _, glyph in test.ctx.emojiTextures {
+				// Centring leaves half of what it is smaller by on each side.
+				corner = ui.wholePixel(at + (box - {glyph.w, glyph.h}) / 2)
+			}
 			expected := PixelTest_draw(&test, scale, corner, drawPicture)
 			same := pixelsMoved(expected, drawn, {0, 0})
 			testing.expectf(t, same, "scale %v: the emoji is not at %v", scale, corner)
