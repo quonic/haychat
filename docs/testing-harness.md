@@ -245,10 +245,10 @@ Direct messages belong to one server: user IDs from different servers are unrela
 
 `isAdmin` in `connected` and `status` is what the server said when this session signed in
 (protocol 8). A role an admin changes from a client (`admin-role`) reaches the account's
-sessions at once as `account_updated` (protocol 14). A role changed directly in the database
-(for example with `deploy/sql/make-admin.sql`) shows only on the next connection: send
-`reconnect` and wait for `connected`. The server checks the role again for every admin
-request, so a stale `true` only earns a `protocol_error "Admin permission required"`.
+sessions at once as `account_updated` (protocol 14), and so does one changed directly in the
+database (for example with `deploy/sql/make-admin.sql`, #75): wait for the event before using
+the role. The server checks the role again for every admin request, so a stale `true` only
+earns a `protocol_error "Admin permission required"`.
 
 `session_ended` means the server is about to drop this session because an admin kicked or
 banned the account. The client does not reconnect by itself afterwards (`status` reports
@@ -823,6 +823,11 @@ room damaged the same way, with rc put in `room_members` by SQL, is repaired by
 `deploy/sql/truncate-room-log.sql` through psql, after which `room-log-status` finds it
 intact; and ra and rd, restarted because both refused the damaged log in their run, verify the
 room at version 2, ra adds rc with a signed entry and sends, and rd opens the message.
+For old history (#257) ra and ph, in a room and a direct conversation, each send a message; SQL
+turns the envelopes of ra's into version 1, and `deploy/sql/delete-v1-history.sql` through psql
+first counts them and changes nothing, then with `-v confirm=1` deletes them: both clients,
+still connected, fetch the histories again and show ra's messages with `removedByServer` and no
+content, and ph's as before.
 
 ## Read State
 
@@ -883,7 +888,7 @@ or start it with `--register` (or on a closed server, with nothing) and send `re
 | `registration_result` | `{"event":"registration_result","serverID":1,"status":"pending","message":"Your sign-up request is waiting for approval","userID":0}` (`status` `created` (`userID` the new account, followed by `connected` with `"registered":true`), `pending`, `refused` (`message` such as "This invite code is not valid"; fix the code and `register` again in the same session) or `declined` (the session ends; not retried, like a ban)) |
 | `registration_mode` | `{"event":"registration_mode","serverID":1,"mode":"invite"}` (an admin changed the mode) |
 | `invite_created` | `{"event":"invite_created","serverID":1,"invite":{"id":9,"note":"for carol","createdBy":3,"createdByNickname":"alice","createdAt":"...","expiresAt":"...","maxUses":1,"uses":0,"revoked":false,"roleIds":[],"roomId":0,"restricted":false,"skipApproval":false},"code":"0123-4567-…","link":"haychat://127.0.0.1:12345/invite/0123-4567-…?key=<server key hex>"}` (the answer to `invite-create`; `link` carries the server key this profile pinned) |
-| `invite_list` | `{"event":"invite_list","serverID":1,"invites":[…]}` (as in `invite_created`, without codes) |
+| `invite_list` | `{"event":"invite_list","serverID":1,"invites":[…]}` (as in `invite_created`, without codes; the answer to `invite-list`, and unasked when a room was deleted or made Public or Role and that revoked a code this account may list) |
 | `registration_requests` | `{"event":"registration_requests","serverID":1,"pendingCount":1,"requests":[{"id":4,"nickname":"dave","reason":"Bob's sister","status":"pending","identityPublicKey":"<hex>","inviteId":9,"inviteNote":"for carol","inviteCreatedBy":3,"createdAt":"...","decidedBy":0,"decidedAt":"","decisionReason":""}]}` (an approver's client asks for it after every `connected`, for the badge) |
 | `registration_request` | `{"event":"registration_request","serverID":1,"pendingCount":0,"request":{…}}` (a request was made, approved or declined; to every approver session; `pendingCount` is the badge) |
 | `link_pending` | `{"event":"link_pending","open":true,"kind":"invite","server":"127.0.0.1:12345","host":"127.0.0.1","port":12345,"hasKey":true,"hasCode":true,"match":"new_server","serverID":0,"error":""}` (`match` `new_server`, `pinned`, `unpinned` (the link's key will be pinned) or `key_differs` (refused, `error` says why); the code is never printed) |
@@ -1176,11 +1181,14 @@ grep -F '"cmd":"send"' alice.out
    started afterwards (from another copy) must list 0 straight from the server.
 
 `./dev.sh live --admin` runs `dev/admin-proof.sh` (also part of `--all`) with two headless
-clients: A becomes an admin with `make-admin.sql` and makes B an admin, and B must print
-`account_updated` `"isAdmin":true` and report it in `status` without reconnecting; A renames B
+clients: `make-admin.sql` makes A an admin while it is connected, and A must print
+`account_updated` `"isAdmin":true` and report it in `status` on that same session (#75); A makes
+B an admin, and B must print and report the same without reconnecting; A renames B
 with a lock and B's `reconnect` must sign in under the new name; A kicks B (`session_ended`
 `kicked`, no reconnect by itself, then `reconnect` works); A bans B (`session_ended` `banned`,
-B's `reconnect` gets `connect_failed` `Banned`) and unbans it; A creates a room for text and
+B's `reconnect` gets `connect_failed` `Banned`) and unbans it, and an `UPDATE users` through psql
+does the same to B's session with its own reason and lifts it again (#75); A creates a room for
+text and
 voice, B joins its voice, A makes it text-only, and B must print `voice_left` and have its next
 `voice-join` refused, both with "voice is disabled in this room"; and (protocol 23) B is refused
 a room and a role, A creates a role with `manage-rooms` and assigns it to B, B must see
@@ -1231,21 +1239,31 @@ the encryption proof) with headless clients, through the [Registration](#registr
    erin's `rooms` hold only that room, her `users` show alice but not carol or bob, bob does not
    see her, and SQL finds her restricted. Her direct message to carol is refused ("You no longer
    share a room with this person") until alice adds carol to the room; erin's `user_list` then
-   gains carol and carol receives the next message.
+   gains carol and carol receives the next message. Making the room Public revokes its code:
+   alice gets `invite_list` with it `"revoked":true`, and bob, who did not make it, gets none
+   (#164).
    7a. While erin is connected, `deploy/sql/set-restricted.sql` lifts her restriction with psql:
    erin gets `account_updated` with `isRestricted` false and `room_membership` for `#general`,
    and alice `user_updated`, without a restart (#116); restricting her again the same way
    reaches both too.
+   7b. Two requests through a code for another room: ivy's is approved while she is away, then
+   alice deletes the room. alice's `invite_list` shows the code revoked (#164), approving jack's
+   request is refused, declining it works, and ivy's next sign-in is declined by the server with
+   no account made (#115).
 8. A second server (`HAYCHAT_REGISTRATION_PROOF_PORT`, default 12346) on a database the proof
    creates and drops, in Invite only mode from the start (`set-registration-mode.sql`) and with
    `HAYCHAT_ADMIN_PUBLIC_KEY` set to boss's key: zed is told to register, boss signs in
    unrestricted, an operator code from `create-invite.sql` signs zed up, and `make-admin.sql`
    makes boss an admin.
+9. The second server again with `HAYCHAT_HANDSHAKE_IP_BURST=1` and
+   `HAYCHAT_HANDSHAKE_IP_PER_MINUTE=6` (#258): boss connects, his `reconnect` gets
+   `connect_failed` "Too many connections from your network; try again later" with
+   `"retryable":true`, and `connected` follows without another command.
 
 The proof restores the running server's registration mode when it ends, also after a failure,
-so the proofs after it find the server as it was. Step 8 needs a database role that may create
-databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev/live-proof.sh` passes
-its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
+so the proofs after it find the server as it was. Steps 8 and 9 need a database role that may
+create databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev/live-proof.sh`
+passes its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
 
 `./dev.sh live --all` runs it after the live client tests. Step 2 relies on Public rooms: a new
 account joins every Public room, and the server creates `#general` (room 1) on an empty

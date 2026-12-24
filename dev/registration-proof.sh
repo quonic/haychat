@@ -29,21 +29,26 @@ set -euo pipefail
 #                 this person", which would say carol exists) until alice adds carol to the
 #                 room; then carol receives it. alice sees erin
 #                 restricted at once, from the user_updated her sign-up sends (#102). alice
-#                 makes the room Public: erin's user list gains bob, and bob's gains erin (#104).
+#                 makes the room Public: erin's user list gains bob, and bob's gains erin (#104),
+#                 and the room's code is revoked: alice, not bob, gets the invite list (#164).
 #   7a. SQL:      deploy/sql/set-restricted.sql lifts erin's restriction while she is connected:
 #                 she gets account_updated and joins #general, and alice user_updated, with no
 #                 restart (#116); restricting her again the same way reaches both too.
 #   7b. gone room: two requests through a room code (ivy, jack). ivy is approved while away,
 #                 then alice deletes the room: approving jack is refused ("The room this invite
 #                 was for is no longer available"), declining him still works, and ivy's next
-#                 sign-in is declined by the server with no account made (#115).
+#                 sign-in is declined by the server with no account made (#115). The delete
+#                 revoked the code, and alice's invite list says so (#164).
 #   8. bootstrap: a second server on a fresh database, in Invite only mode from the start, with
 #                 HAYCHAT_ADMIN_PUBLIC_KEY set to boss's key: zed is told to register, boss signs
 #                 in, an operator code (deploy/sql/create-invite.sql) signs zed up, and boss is
 #                 made an admin with make-admin.sql.
+#   9. handshakes: the second server again, letting one address start one handshake and then six
+#                 a minute (#258): boss connects, his reconnect is refused ("Too many connections
+#                 from your network"), and he connects again by himself.
 #
 # The proof restores the running server's registration mode when it ends, so the proofs after
-# it (under --all) find the server as it was. Step 8 needs a database role that may create
+# it (under --all) find the server as it was. Steps 8 and 9 need a database role that may create
 # databases (the throwaway PostgreSQL's superuser in ./dev.sh and CI) and a free UDP port
 # (HAYCHAT_REGISTRATION_PROOF_PORT, default 12346); it drops its database again.
 #
@@ -76,6 +81,7 @@ INVALID_CODE="This invite code is not valid"
 RESTRICTED_DM="You no longer share a room with this person"
 ROOM_UNAVAILABLE="The room this invite was for is no longer available"
 ROOM_GONE_REASON="$ROOM_UNAVAILABLE; ask for a new invite"
+HANDSHAKE_REFUSED="Too many connections from your network; try again later"
 
 # proof_psql DATABASE ARGS...: psql against the HAYCHAT_DATABASE_* server, on DATABASE.
 proof_psql() {
@@ -204,6 +210,16 @@ create_invite() {
 		fail "invite_created has no code and link"
 	invite_code=${BASH_REMATCH[1]}
 	invite_link=${BASH_REMATCH[2]}
+}
+
+# expect_code_revoked CLIENT INVITE_ID ROOM_ID START: an invite list nobody asked for (#164)
+# shows the code revoked, with the room it now names (0 for a deleted one).
+expect_code_revoked() {
+	local client=$1 id=$2 room=$3 start=$4 pattern
+	pattern="^\\{\"event\":\"invite_list\",\"serverID\":1,.*\\{\"id\":$id,[^}]*"
+	pattern+="\"revoked\":true,[^}]*\"roomId\":$room,\"restricted\":true,"
+	expect_event "$client" "$pattern" "$start" \
+		"client $client was not sent the invite list with code $id revoked"
 }
 
 # set_mode CLIENT MODE: registration-mode, answered by admin_result and registration_mode.
@@ -544,6 +560,12 @@ expect_event erin "^\\{\"event\":\"user_list\",.*\"nickname\":\"$nickname_bob\",
 	"erin's user list did not gain bob once the room was Public"
 expect_event bob "^\\{\"event\":\"user_list\",.*\"nickname\":\"$nickname_erin\"," "$start_b" \
 	"bob's user list did not gain erin once the room was Public"
+# #164: the room's code went with its access. alice made it; bob, who may make codes but not see
+# hers, is sent nothing.
+expect_code_revoked alice "$invite_id" "$room_id" "$start_a"
+expect_ok bob sleep 500
+! grep -Fq '"event":"invite_list"' <(tail -n "+$((start_b + 1))" "$work_dir/bob.out") ||
+	fail "bob was sent an invite list for a code that is not his"
 
 # #116: an operator changes erin's restriction with deploy/sql/set-restricted.sql while she is
 # connected, and the running server applies it at once (database change notifications).
@@ -602,6 +624,7 @@ start_a=$(lines alice)
 expect_ok alice room-delete "$gone_id"
 expect_event alice "^\\{\"event\":\"room_deleted\",\"serverID\":1,\"roomID\":$gone_id\\}$" \
 	"$start_a" "alice could not delete $gone_room"
+expect_code_revoked alice "$invite_id" 0 "$start_a"
 start_a=$(lines alice)
 expect_ok alice registration-decide "${request_ids[1]}" approve
 expect_event alice \
@@ -640,13 +663,18 @@ proof_psql "$main_db" -c "CREATE DATABASE $fresh_db" >/dev/null ||
 	fail "could not create the database $fresh_db (the role needs CREATEDB)"
 fresh_db_created=true
 mkdir -p "$work_dir/fresh/storage" "$work_dir/fresh/logs"
-HAYCHAT_DATABASE_NAME=$fresh_db HAYCHAT_LISTEN_PORT=$fresh_port \
-	HAYCHAT_LOG_DIR="$work_dir/fresh/logs" HAYCHAT_FILE_STORAGE_PATH="$work_dir/fresh/storage" \
-	HAYCHAT_SERVER_IDENTITY_FILE="$work_dir/fresh/storage/server_identity.json" \
-	HAYCHAT_ADMIN_PUBLIC_KEY=$boss_key \
-	"$server_bin" >"$work_dir/fresh-server.log" 2>&1 &
-fresh_pid=$!
-wait_server_ready "$work_dir/fresh-server.log" "$fresh_pid"
+# start_fresh_server [NAME=VALUE...]: the second server, with extra environment variables.
+start_fresh_server() {
+	env HAYCHAT_DATABASE_NAME="$fresh_db" HAYCHAT_LISTEN_PORT="$fresh_port" \
+		HAYCHAT_LOG_DIR="$work_dir/fresh/logs" \
+		HAYCHAT_FILE_STORAGE_PATH="$work_dir/fresh/storage" \
+		HAYCHAT_SERVER_IDENTITY_FILE="$work_dir/fresh/storage/server_identity.json" \
+		HAYCHAT_ADMIN_PUBLIC_KEY="$boss_key" "$@" \
+		"$server_bin" >"$work_dir/fresh-server.log" 2>&1 &
+	fresh_pid=$!
+	wait_server_ready "$work_dir/fresh-server.log" "$fresh_pid"
+}
+start_fresh_server
 proof_psql "$fresh_db" -v mode=invite -f deploy/sql/set-registration-mode.sql >/dev/null ||
 	fail "set-registration-mode.sql failed on the fresh database"
 accounts=$(proof_psql "$fresh_db" -c "SELECT count(*) FROM users")
@@ -676,6 +704,22 @@ accounts=$(proof_psql "$fresh_db" -c "SELECT count(*) FROM users")
 [[ "$accounts" == 2 ]] || fail "the fresh database has $accounts accounts, expected boss and zed"
 stop_client zed
 stop_client boss
+stop_fresh_server
+
+# #258: a token every ten seconds. The client's back-off (1, 2, 4, 8 s) meets the next one within
+# fifteen, and nobody tells it to try again.
+echo "==> [registration] 9. a client refused by the handshake limit gets in by itself"
+start_fresh_server HAYCHAT_HANDSHAKE_IP_BURST=1 HAYCHAT_HANDSHAKE_IP_PER_MINUTE=6
+server_address=$fresh_address start_client boss-again "reg-boss-$run_tag" boss
+expect_connected boss-again
+start_b=$(lines boss-again)
+expect_ok boss-again reconnect
+expect_event boss-again \
+	"^\\{\"event\":\"connect_failed\",.*$HANDSHAKE_REFUSED\".*\"retryable\":true" \
+	"$start_b" "boss's second handshake was not refused for his address"
+command_timeout_secs=40 expect_event boss-again '^\{"event":"connected",' "$start_b" \
+	"boss did not connect again by himself once his address had a token back"
+stop_client boss-again
 stop_fresh_server
 
 echo "==> [registration] passed"

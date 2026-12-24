@@ -2105,20 +2105,20 @@ testVideoRoomPermissionsMigrationKeepsItsShape :: proc(t: ^testing.T) {
 	)
 }
 
-// The position of migration 23 in DATABASE_MIGRATIONS, and the version its tests upgrade to.
+// The position of migration 24 in DATABASE_MIGRATIONS, and the version its tests upgrade to.
 @(private = "file")
-REMOVAL_KINDS_VERSION :: 23
+REMOVAL_KINDS_VERSION :: 24
 
-// Migration 23 (#153, #167) upgrades a version 22 database with a tombstone of every origin:
+// Migration 24 (#153, #167) upgrades a version 23 database with a tombstone of every origin:
 // each gets the kind its row, its removal log row and its message make certain, else 0, and
 // nothing else changes. Afterwards the check refuses a kind out of range or on a live file.
 @(test)
-testRemovalKindsMigrationUpgradesVersion22AgainstPostgreSQL :: proc(t: ^testing.T) {
+testRemovalKindsMigrationUpgradesVersion23AgainstPostgreSQL :: proc(t: ^testing.T) {
 	_ = t
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
-	conn, schema := databaseMigrationTestOpen(t, "removal_kinds_v22")
+	conn, schema := databaseMigrationTestOpen(t, "removal_kinds_v23")
 	_ = schema
 
 	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:REMOVAL_KINDS_VERSION - 1])
@@ -2127,7 +2127,7 @@ testRemovalKindsMigrationUpgradesVersion22AgainstPostgreSQL :: proc(t: ^testing.
 	// removed, and its removal log row's remover and reason when it has one.
 	databaseDefaultRoomTestExec(
 		conn,
-		"fill version 22 schema",
+		"fill version 23 schema",
 		DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL +
 		"; UPDATE chat_messages SET content = '', signature = NULL, deleted_by_user_id = 1, " +
 		"deleted_at = date_trunc('hour', now()) WHERE id = 1; " +

@@ -18,7 +18,8 @@ import "pg"
 // - plaintext stays plaintext and sealed stays sealed (D11); an empty plaintext edit only for a
 //   message with attachments (D9); at most common.MESSAGE_EDITS_MAX edits (D12);
 // - a clientMessageId or chain index used before by the sender for a message or an edit is
-//   refused (the post statements check the edit tables the same way).
+//   refused (the post statements check DATABASE_USED_*_EDITS_SQL the same way), also one of an
+//   edit that a delete removed (#155).
 //
 // Each statement returns one row whose first column is the outcome word
 // (databaseMessageChangeOutcome), plus what the router fans out: the sender, the readers
@@ -60,6 +61,22 @@ DATABASE_MESSAGE_EDITS_JOIN_CLOSE_SQL :: " ORDER BY e.id DESC LIMIT 1) le ON tru
 DATABASE_UNREAD_ROOM_NOT_DELETED_SQL :: "AND cm.deleted_at IS NULL "
 DATABASE_UNREAD_DIRECT_NOT_DELETED_SQL :: "AND d.deleted_at IS NULL "
 
+// Every client message ID and chain position a room edit ever used, as a table expression to
+// put after FROM: the stored edits and, since #155, the edits that were deleted with their
+// message (chat_message_removed_edits, migration 23), which hold nothing else. The post and edit
+// statements refuse all of them; every statement that shows or counts edits reads
+// chat_message_edits only.
+DATABASE_USED_ROOM_EDITS_SQL ::
+	"(SELECT sender_user_id, client_message_id, chain_id, chain_index " +
+	"FROM chat_message_edits UNION ALL " +
+	"SELECT sender_user_id, client_message_id, chain_id, chain_index " +
+	"FROM chat_message_removed_edits)"
+
+// The same for direct messages, whose edits have no chain position.
+DATABASE_USED_DIRECT_EDITS_SQL ::
+	"(SELECT sender_user_id, client_message_id FROM direct_message_edits UNION ALL " +
+	"SELECT sender_user_id, client_message_id FROM direct_message_removed_edits)"
+
 // The created_at test of a message aliased <alias> against <account>'s From join cut in room
 // <room>: OPEN + alias + ".created_at > COALESCE(" + HISTORY_SINCE... + ", '-infinity')".
 @(private = "file")
@@ -100,11 +117,13 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 	"WHEN (SELECT edit_count FROM target) >= 100 THEN 'edit_limit' " +
 	"WHEN EXISTS (SELECT 1 FROM chat_messages u WHERE u.sender_user_id = $1::bigint " +
 	"AND u.client_message_id = decode($5::text, 'hex')) " +
-	"OR EXISTS (SELECT 1 FROM chat_message_edits u WHERE u.sender_user_id = $1::bigint " +
+	"OR EXISTS (SELECT 1 FROM " + DATABASE_USED_ROOM_EDITS_SQL +
+	" u WHERE u.sender_user_id = $1::bigint " +
 	"AND u.client_message_id = decode($5::text, 'hex')) " +
 	"OR ($10::text <> '' AND (EXISTS (SELECT 1 FROM chat_messages u " +
 	"WHERE u.sender_user_id = $1::bigint AND u.chain_id = decode($10::text, 'hex') " +
-	"AND u.chain_index = $11::integer) OR EXISTS (SELECT 1 FROM chat_message_edits u " +
+	"AND u.chain_index = $11::integer) OR EXISTS (SELECT 1 FROM " +
+	DATABASE_USED_ROOM_EDITS_SQL + " u " +
 	"WHERE u.sender_user_id = $1::bigint AND u.chain_id = decode($10::text, 'hex') " +
 	"AND u.chain_index = $11::integer))) THEN 'duplicate' " +
 	"ELSE 'applied' END AS outcome), " +
@@ -131,11 +150,12 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 // Delete of room message $3 in room $2 by $1: the author with $5 its signature (hex) over $4,
 // the message's client message ID (hex), or an admin with $5 '' (moderation, D5; the admin
 // need not be a member). The tombstone keeps the ID, sender, time, client message ID and chain
-// position (D7); the content, sealed bytes, signature and every edit go, and the message's files
-// become Removed tombstones in the same statement (D8; removal kind MessageDeleted, whoever
-// deleted it, since protocol 42); an admin's delete also writes them to the removal log
-// (protocol 29) with the admin as the remover. Columns: outcome, sender, deleted_at, readers,
-// the removed blobs (hex, comma separated).
+// position (D7); the content, sealed bytes, signature and every edit go (the edits' client
+// message IDs and chain positions stay in chat_message_removed_edits, so they are never accepted
+// again, #155), and the message's files become Removed tombstones in the same statement (D8;
+// removal kind MessageDeleted, whoever deleted it, since protocol 42); an admin's delete also
+// writes them to the removal log (protocol 29) with the admin as the remover. Columns: outcome,
+// sender, deleted_at, readers, the removed blobs (hex, comma separated).
 DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"WITH member AS (SELECT 1 FROM room_members WHERE room_id = $2::bigint " +
 	"AND user_id = $1::bigint), " +
@@ -162,7 +182,11 @@ DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"delete_signature = decode(NULLIF($5::text, ''), 'hex') WHERE id = $3::bigint " +
 	"AND (SELECT outcome FROM decision) = 'applied' RETURNING id, deleted_at), " +
 	"dropped AS (DELETE FROM chat_message_edits WHERE message_id IN " +
-	"(SELECT id FROM tombstone) RETURNING id), " +
+	"(SELECT id FROM tombstone) " +
+	"RETURNING message_id, sender_user_id, client_message_id, chain_id, chain_index), " +
+	"reserved AS (INSERT INTO chat_message_removed_edits (message_id, sender_user_id, " +
+	"client_message_id, chain_id, chain_index) SELECT message_id, sender_user_id, " +
+	"client_message_id, chain_id, chain_index FROM dropped ON CONFLICT DO NOTHING), " +
 	"files AS (UPDATE attachments a SET state = 3, removed_by_user_id = $1::bigint, " +
 	"removed_at = CURRENT_TIMESTAMP, removal_kind = " +
 	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL +
@@ -224,7 +248,8 @@ DATABASE_EDIT_DIRECT_MESSAGE_SQL ::
 	"WHEN (SELECT edit_count FROM target) >= 100 THEN 'edit_limit' " +
 	"WHEN EXISTS (SELECT 1 FROM direct_messages u WHERE u.sender_user_id = $1::bigint " +
 	"AND u.client_message_id = decode($5::text, 'hex')) " +
-	"OR EXISTS (SELECT 1 FROM direct_message_edits u WHERE u.sender_user_id = $1::bigint " +
+	"OR EXISTS (SELECT 1 FROM " + DATABASE_USED_DIRECT_EDITS_SQL +
+	" u WHERE u.sender_user_id = $1::bigint " +
 	"AND u.client_message_id = decode($5::text, 'hex')) THEN 'duplicate' " +
 	"ELSE 'applied' END AS outcome), " +
 	"bumped AS (UPDATE direct_messages SET edit_count = edit_count + 1, " +
@@ -242,7 +267,8 @@ DATABASE_EDIT_DIRECT_MESSAGE_SQL ::
 
 // Delete of direct message $3 between $1 (its sender) and $2 with $5 the sender's signature
 // (hex) over $4, the message's client message ID. Only the sender deletes a direct message
-// (D5). Columns: outcome, sender, recipient, deleted_at, the removed blobs.
+// (D5). The edits' client message IDs stay in direct_message_removed_edits (#155). Columns:
+// outcome, sender, recipient, deleted_at, the removed blobs.
 DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"WITH " + DATABASE_DIRECT_TARGET_SQL + ", " +
 	"decision AS (SELECT CASE " +
@@ -257,7 +283,10 @@ DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"delete_signature = decode($5::text, 'hex') WHERE id = $3::bigint " +
 	"AND (SELECT outcome FROM decision) = 'applied' RETURNING id, deleted_at), " +
 	"dropped AS (DELETE FROM direct_message_edits WHERE message_id IN " +
-	"(SELECT id FROM tombstone) RETURNING id), " +
+	"(SELECT id FROM tombstone) RETURNING message_id, sender_user_id, client_message_id), " +
+	"reserved AS (INSERT INTO direct_message_removed_edits (message_id, sender_user_id, " +
+	"client_message_id) SELECT message_id, sender_user_id, client_message_id FROM dropped " +
+	"ON CONFLICT DO NOTHING), " +
 	"files AS (UPDATE attachments a SET state = 3, removed_by_user_id = $1::bigint, " +
 	"removed_at = CURRENT_TIMESTAMP, removal_kind = " +
 	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL +

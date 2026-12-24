@@ -209,8 +209,8 @@ reconnect_client() {
 # make_admin NICKNAME: gives an existing account the admin role by running
 # deploy/sql/make-admin.sql with psql against the database named by HAYCHAT_DATABASE_* (the
 # same variables, and defaults, the server and dev/live-proof.sh use). The account must exist,
-# so the client has to have connected once under that name. A connected client learns the
-# role on its next connection.
+# so the client has to have connected once under that name. A connected client hears of the role
+# at once (account_updated, #75); wait for that event before using it on the same session.
 make_admin() {
 	local nickname=$1
 	command -v psql >/dev/null 2>&1 || fail "make_admin needs psql on PATH"

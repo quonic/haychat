@@ -55,6 +55,9 @@ conversations closes them again. They apply to that server only and are kept in 
   2 s, 4 s, and so on, capped at 30 s, each shortened by up to 20 % of random jitter so clients
   do not all return at once. Restarting the server therefore reconnects every client without
   user action.
+  The same goes for "Too many connections from your network; try again later": many people
+  behind one address (a school, a VPN) connected at the same moment, and the client gets in as
+  soon as the server lets that address through again.
 
 **Failures that stop retrying.** Some causes cannot fix themselves, so the client stops and says
 what to do:
@@ -247,6 +250,10 @@ not. Admins can also delete other people's room messages.
   confirm the author made: HayChat cannot tell which admin removed a message, and a server could
   remove one by itself, so it never names anyone. Only a deletion signed by the author reads
   "Message deleted".
+- **Old encrypted messages.** Messages encrypted before HayChat added quantum-resistant keys
+  (see [Encryption keys](#encryption-keys)) can be deleted all at once by the server's operator,
+  in rooms and in direct conversations, with their files. They then read **Removed by the
+  server** too. Your client cannot bring them back.
 
 ## Files
 
@@ -542,7 +549,8 @@ people you mean.
   future, so someone who records your encrypted messages today, or copies the server's
   database, cannot read them later with one. The connection to the server is protected the
   same way. What is not covered: messages encrypted before the update keep only the older
-  protection, and the signatures that prove who sent a message (and the safety numbers) are
+  protection (the server's operator may decide to delete them for that reason, and you then
+  see **Removed by the server** where they were), and the signatures that prove who sent a message (and the safety numbers) are
   not quantum-resistant yet. You do nothing for any of this.
 
 - **Your key.** The client makes an encryption key on first start, keeps it in `config.json`
@@ -656,7 +664,8 @@ delete**) and removes the room with its history. **Who can join** can change bet
 modes: making a room Public adds every account (the form says so), and making a Public room
 invite-only keeps everyone in it. Making a room a **Roles** room, or changing its roles, makes
 its members exactly the roles' holders (the others leave); switching a Roles room to another mode
-keeps its members. An encrypted room's access changes only from its Members page
+keeps its members. Making a room Public or a **Roles** room, or deleting it, revokes its
+[invite codes](#sign-up-and-invites). An encrypted room's access changes only from its Members page
 (a manager who is an admin signs it). Its history setting is shown but cannot change. The form warns before a save that would remove people from a room's
 voice, and before deleting `#general` (the server recreates it only on a start with no rooms
 left). It closes when another admin renames or deletes its room, and shows the server's answer
@@ -787,7 +796,9 @@ Between **Roles** and the room list, the Admin section has three more parts:
   approval**. Others can only make plain codes that expire within 7 days. **Create code** shows
   the code once, with **Copy**, **Copy link** (an [invite link](#invite-links)) and **Done**: it
   cannot be shown again. Each code is listed with its note, who made it, its uses and expiry,
-  and **Revoke** (admins revoke any code, others their own).
+  and **Revoke** (admins revoke any code, others their own). Deleting a room, making it Public
+  or making it a **Roles** room revokes the codes made for it, for good; the list shows them as
+  revoked at once.
 - **Sign-up requests** (accounts with **Approve sign-ups**): each waiting request with the name,
   the reason and the code it used, **Approve** and **Decline…** (an optional reason the person is
   shown). The number of waiting requests shows as a badge, "N pending", on this part and on the

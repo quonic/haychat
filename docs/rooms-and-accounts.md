@@ -194,9 +194,7 @@ below in the database for every request, in the same statement as the change.
 
 - **Role:** an admin can grant and revoke the admin role. The account's connected sessions learn
   it at once and show or hide the admin controls without reconnecting. Nobody can revoke their
-  own role, and the server always keeps at least one admin. A role changed directly in the
-  database (`deploy/sql/make-admin.sql`) reaches the client only on its next sign-in, though the
-  server enforces it at once.
+  own role, and the server always keeps at least one admin.
 - **Rename:** an admin can rename an account and lock its name. While it is locked, the account
   signs in under that name whatever display name its client asks for, so the next connection does
   not undo the rename. An admin can unlock it again, after which the client's display name wins
@@ -304,11 +302,16 @@ admins change (from the client, or `deploy/sql/set-registration-mode.sql`):
   for example "Too many sign-up attempts from your network; try again later". Everyone behind
   one NAT or proxy shares an address; operators change the limits with the
   `HAYCHAT_REGISTRATION_IP_*` variables
-  ([server-configuration.md](server-configuration.md#sign-up-limits)).
+  ([server-configuration.md](server-configuration.md#sign-up-limits)). A separate limit covers
+  every connection, signed up or not
+  ([server-configuration.md](server-configuration.md#handshake-limit)).
 - **Invite codes** are 32 symbols (20 random bytes, shown as `XXXX-XXXX-…`; dashes, spaces and
   case do not matter). The server shows a code once, when it is made, and stores only its hash.
   A code has a note, an optional expiry, an optional use limit, and can be revoked. A use counts
-  when a sign-up or a request is accepted; a declined request does not give it back.
+  when a sign-up or a request is accepted; a declined request does not give it back. A code for
+  a room is revoked by itself when the room is deleted, made Public or turned into a Role room
+  (#164): it could no longer sign anyone up. Making the room invite-only again does not bring
+  the code back; make a new one.
 - **Who makes codes:** holders of Create invites. Codes from accounts other than admins are
   plain (no roles, room or Skip approval), expire within 7 days, and at most 25 can be usable at
   once; those accounts list and revoke only their own. Admins list and revoke every code, and
@@ -376,6 +379,30 @@ or Admin invite room) is **restricted** to that room:
   restricted accounts again whenever its listener reconnects to the database, so a change made
   while that connection was down is not lost. A plain `UPDATE` made while the server is stopped
   joins no Public rooms; the helper does.
+
+## Changes Made in the Database
+
+An operator can change accounts and roles with SQL, for example `deploy/sql/make-admin.sql`
+([deploy/README.md](../deploy/README.md#changing-accounts-and-roles-with-sql)). A running server
+applies such a change at once (#75, schema migration 23): a trigger notifies it, it reads the
+changed rows again, and it sends the connected clients exactly what the same change by an admin
+sends. Nobody has to reconnect.
+
+- **Roles:** a role given, taken, made, edited or deleted reaches the account and everyone's
+  user lists, the account joins or leaves the Role rooms its roles open, and its room list
+  shows what it may do now.
+- **Bans:** the account's sessions end with the ban's reason, and it leaves every encrypted
+  room as after an admin's ban (see [Admin Actions](#admin-actions)). A room whose member list
+  cannot be changed is named in the server's log; banning the account again from a client
+  retries it.
+- **Names:** a rename and a name lock reach everyone. A name set without the lock lasts until
+  the account next signs in, when its client's display name wins as usual.
+- **Restrictions** have worked this way since migration 18
+  ([Restricted Accounts](#restricted-accounts)).
+
+The server compares every notified row with what it last told clients, so its own changes, which
+fire the same triggers, are not announced twice. When its connection to the database's
+notifications was down, it reads all accounts and roles again and announces only what differs.
 
 ## Room Permissions
 
@@ -522,10 +549,13 @@ the change ([protocol.md](protocol.md#editing-and-deleting-messages-protocol-30)
 - A delete leaves a tombstone with the message's ID, so history and read markers stay as they
   were. The text, its edits and its files go (the files' downloads stop and the files are
   deleted); an admin's delete also lists the files in the removal log. A deleted message never
-  counts as unread.
+  counts as unread. The server keeps the bare IDs the message and its edits used, without any of
+  their text, so that none of them can be sent again as something new (#155).
 - Every author's edit and delete is signed, so the server cannot make one up. A client shows a
   deleted message as "Message deleted" when the author signed it, and as "Removed by the server"
-  otherwise, which is what an admin's delete looks like.
+  otherwise, which is what an admin's delete looks like. The same shows where an operator deleted
+  old encrypted history with `deploy/sql/delete-v1-history.sql`
+  ([deploy/README.md](../deploy/README.md#deleting-encrypted-history-from-before-protocol-40)).
 
 ## Unread Counts
 
@@ -560,6 +590,14 @@ newest message.
   keeps the account (as member and manager) until it is banned again (the Admin section lists
   those rooms). Other account changes (a role, a restriction) change no encrypted room's member
   list.
+- Changes made with SQL while the server is stopped hold from its next start, but nothing
+  completes them: an account banned that way stays in the encrypted rooms' member lists, and
+  Role rooms keep their members, until an admin bans the account again or changes its roles.
+  SQL changes to rooms, their permissions or their members, and accounts deleted with SQL, are
+  not announced to connected clients at all.
+- The IDs of edits deleted with their message before schema migration 23 were not kept, so the
+  server cannot refuse those if someone sends them again (#155). Clients that saw the edit
+  still refuse its copy.
 - Repairing a damaged member list ([Damaged member lists](#admin-actions)) only truncates it:
   there is no way to keep a change after the first one that no longer verifies, and the
   messages and keys of the later versions are deleted. Members whose app had verified a later
@@ -576,8 +614,13 @@ newest message.
 - A few requests still tell a restricted account that another account exists by its ID (the key
   bundle fetch, a direct conversation's mark-read refusal, voice participant names in a shared
   room).
-- The per-address sign-up limits are kept in memory only, so a restart starts them over, and
-  they see the address ENet reports: clients behind one NAT or a UDP proxy share them.
+- Codes for a room that was deleted, or made Public or a Role room, before the server revoked
+  them by itself (#164) still show as usable in the invite list. Nobody can sign up with them
+  while the room is gone or not an invite room, but they work again if the room is made one
+  before any other edit. Revoke them by hand.
+- The per-address sign-up and handshake limits are kept in memory only, so a restart starts
+  them over, and they see the address ENet reports: clients behind one NAT or a UDP proxy share
+  them.
 - Roles do not rank accounts, so kick, ban and rename cannot be delegated. Room permissions
   only allow, never deny: a room cannot take something from a role another grant gives.
 - Files are never previewed, and there is no download cache: each **Save…** downloads again. A

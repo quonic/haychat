@@ -37,7 +37,8 @@ set -euo pipefail
 #   --registration  only the registration proof (dev/registration-proof.sh): Invite only,
 #                   invite codes (an inviter's, expired, revoked and used up), an invite link,
 #                   Invite + approval (approved live and declined), a room code that makes a
-#                   restricted account, and the admin key on a fresh database
+#                   restricted account and is revoked with its room, the admin key on a fresh
+#                   database, and a client the handshake limit refused getting in by itself
 #   --attachments   only the attachment proof (dev/attachment-proof.sh): a 25 MiB upload and
 #                   download between client processes while both measure their chat echo
 #                   latency against a baseline, a resume after a reconnect, a cancel, files on
@@ -132,6 +133,7 @@ SQL_TESTS+=,server.testRoomLogAppendRulesAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomLogFullRoomAgainstPostgreSQL
 SQL_TESTS+=,server.testRestrictedMemberGetsRoomLogKeysAgainstPostgreSQL
 SQL_TESTS+=,server.testBanRemovesFromEncryptedRoomsAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseBanRemovesFromEncryptedRoomsAgainstPostgreSQL
 SQL_TESTS+=,server.testBanReportsLockedEncryptedRoomAgainstPostgreSQL
 SQL_TESTS+=,server.testBanRemovesLogManagersAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomLogRepairAgainstPostgreSQL
@@ -158,6 +160,7 @@ SQL_TESTS+=,server.testRegistrationRequestStatementsAgainstPostgreSQL
 SQL_TESTS+=,server.testRestrictedAccountsAgainstPostgreSQL
 SQL_TESTS+=,server.testRestrictedVisibilityAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomCodeRequestWhoseRoomChangedAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomChangeRevokesItsCodesAgainstPostgreSQL
 SQL_TESTS+=,server.testAttachmentsMigrationUpgradesVersion13AgainstPostgreSQL
 SQL_TESTS+=,server.testAttachmentBeginStatementAgainstPostgreSQL
 SQL_TESTS+=,server.testAttachmentUploadStepsAgainstPostgreSQL
@@ -178,15 +181,20 @@ SQL_TESTS+=,server.testMessageEditsMigrationUpgradesVersion16AgainstPostgreSQL
 SQL_TESTS+=,server.testRoomMessageEditsAndDeletesAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageDeleteRemovesItsFilesAgainstPostgreSQL
 SQL_TESTS+=,server.testDirectMessageEditsAndDeletesAgainstPostgreSQL
+SQL_TESTS+=,server.testRemovedEditsStayReservedAgainstPostgreSQL
+SQL_TESTS+=,server.testDeleteV1HistoryHelperAgainstPostgreSQL
 SQL_TESTS+=,server.testChangeNotificationsMigrationUpgradesVersion17AgainstPostgreSQL
 SQL_TESTS+=,server.testRestrictedChangeInTheDatabaseReachesSessionsAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseChangesMigrationUpgradesVersion22AgainstPostgreSQL
+SQL_TESTS+=,server.testAccountChangeStatementsAgainstPostgreSQL
+SQL_TESTS+=,server.testAccountChangesInTheDatabaseReachSessionsAgainstPostgreSQL
 SQL_TESTS+=,server.testVideoRoomPermissionsMigrationUpgradesVersion18AgainstPostgreSQL
 SQL_TESTS+=,server.testVideoSettingsMigrationUpgradesVersion19AgainstPostgreSQL
 SQL_TESTS+=,server.testVideoSettingsStatementsAgainstPostgreSQL
 SQL_TESTS+=,server.testEncryptionKeyBundleV2MigrationUpgradesVersion20AgainstPostgreSQL
 SQL_TESTS+=,server.testRoomKeyEnvelopeWrapsAgainstPostgreSQL
 SQL_TESTS+=,server.testEnvelopeV2MigrationUpgradesVersion21AgainstPostgreSQL
-SQL_TESTS+=,server.testRemovalKindsMigrationUpgradesVersion22AgainstPostgreSQL
+SQL_TESTS+=,server.testRemovalKindsMigrationUpgradesVersion23AgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false
@@ -378,6 +386,9 @@ odin build server "${server_build_flags[@]}" -out:"$server_bin"
 database_target="${HAYCHAT_DATABASE_USER:-haychat}@${HAYCHAT_DATABASE_URL:-localhost}"
 database_target+=":${HAYCHAT_DATABASE_PORT:-5432}/${HAYCHAT_DATABASE_NAME:-haychat}"
 echo "==> [live] starting server against $database_target"
+# The encryption measurements time many reconnects from one address, which must not wait for its
+# handshake limit (#258). Everything else runs under the default.
+[[ "$run_e2ee_measure" == true ]] && export HAYCHAT_HANDSHAKE_IP_BURST=0
 "$server_bin" >"$server_log" 2>&1 &
 server_pid=$!
 wait_for_server_ready

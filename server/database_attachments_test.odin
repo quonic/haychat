@@ -1205,7 +1205,7 @@ testAttachmentDownloadCheckAgainstPostgreSQL :: proc(t: ^testing.T) {
 		),
 	)
 	assert(!allowed(conn, alice, dmBlob), "expected a removed blob refused to its sender")
-	// A tombstone without a kind (one from before migration 23 whose cause is not certain).
+	// A tombstone without a kind (one from before migration 24 whose cause is not certain).
 	unknown := attachmentSQLTestAction(conn, .DownloadCheck, alice, dmBlob)
 	assert(
 		unknown.outcome == .Removed && unknown.removalKind == .Unknown,

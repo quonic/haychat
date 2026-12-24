@@ -618,8 +618,9 @@ databaseExecuteListRoomMemberUserIDs :: proc(
 // message is sealed, with the size and, for plaintext, the hash the message names); the insert
 // stores the count and the bound CTE binds the blobs to the new message, all in this statement.
 //
-// Protocol 30 (#76): a client message ID or chain index the sender already used for an edit
-// (chat_message_edits) stores nothing either, like one used for a message: a duplicate.
+// Protocol 30 (#76): a client message ID or chain index the sender already used for an edit,
+// also one since deleted (#155, DATABASE_USED_ROOM_EDITS_SQL), stores nothing either, like one
+// used for a message: a duplicate.
 DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	"WITH member AS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2), " +
 	"perms AS (SELECT " + DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$2" +
@@ -651,7 +652,8 @@ DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	"(SELECT count(*) FROM bind_in)::smallint " +
 	"WHERE EXISTS (SELECT 1 FROM member) AND EXISTS (SELECT 1 FROM chat) " +
 	"AND (SELECT ok FROM may_send) AND (SELECT ok FROM may_attach) " +
-	"AND (SELECT ok FROM bind_ok) AND NOT EXISTS (SELECT 1 FROM chat_message_edits e " +
+	"AND (SELECT ok FROM bind_ok) AND NOT EXISTS (SELECT 1 FROM " +
+	DATABASE_USED_ROOM_EDITS_SQL + " e " +
 	"WHERE e.sender_user_id = $2 AND (e.client_message_id = decode($5::text, 'hex') " +
 	"OR ($4::text <> '' AND e.chain_id = decode($7::text, 'hex') " +
 	"AND e.chain_index = $8::integer))) ON CONFLICT DO NOTHING RETURNING id, created_at), " +
@@ -1106,6 +1108,11 @@ databaseExecuteCreateRoom :: proc(
 // room's members become exactly their holders: column 8 lists who joined (for a switch to
 // Public too) and column 12 who left, whose read markers go as on a protocol 15 removal. A
 // switch away from Role keeps the members.
+//
+// #164: a room code works only for a Member or Admin invite room (DATABASE_REGISTER_SQL), so an
+// edit that leaves the room Public or Role revokes the room's codes for good: turning it back
+// into an invite room later does not bring them back. Column 14 says who made them
+// (DATABASE_REVOKED_INVITE_CREATORS_SQL).
 DATABASE_EDIT_ROOM_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "$7::bigint" +
 	DATABASE_SERVER_PERMISSIONS_CLOSE_SQL + " AS server_mask, " +
@@ -1141,14 +1148,21 @@ DATABASE_EDIT_ROOM_SQL ::
 	"removed AS (DELETE FROM room_members m USING updated u WHERE m.room_id = u.id " +
 	"AND u.access = 4 AND m.user_id NOT IN (SELECT user_id FROM holders) RETURNING m.user_id), " +
 	"unmarked AS (DELETE FROM room_read_markers k USING removed r " +
-	"WHERE k.room_id = $1 AND k.user_id = r.user_id) " +
+	"WHERE k.room_id = $1 AND k.user_id = r.user_id), " +
+	"revoked AS (" +
+	DATABASE_REVOKE_ROOM_INVITES_SQL +
+	"FROM updated u WHERE invites.room_id = u.id AND u.access IN (1, 4) " +
+	DATABASE_REVOKE_ROOM_INVITES_RETURNING_SQL +
+	") " +
 	"SELECT u.id::text, u.name, u.description, u.room_type::text, u.access::text, " +
 	"u.history_visibility::text, u.encrypted::text, u.log_version::text, " +
 	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM added), ''), " +
 	"(SELECT encrypted FROM current)::text, (SELECT access FROM current)::text, " +
 	"(SELECT ok FROM permitted)::text, " +
 	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM removed), ''), " +
-	"EXISTS (SELECT 1 FROM bad_roles)::text FROM (SELECT 1) AS one LEFT JOIN updated u ON true"
+	"EXISTS (SELECT 1 FROM bad_roles)::text, " +
+	DATABASE_REVOKED_INVITE_CREATORS_SQL +
+	" FROM (SELECT 1) AS one LEFT JOIN updated u ON true"
 
 databaseExecuteEditRoom :: proc(
 	conn: pg.Conn,
@@ -1204,6 +1218,9 @@ databaseExecuteEditRoom :: proc(
 		removed := databaseGetText(result, 0, 12)
 		defer delete(removed)
 		mutation.removedUserIDs = databaseParseIDList(removed)
+		creators := databaseGetText(result, 0, 14)
+		defer delete(creators)
+		mutation.revokedInviteCreatorIDs = databaseParseIDList(creators)
 	} else if databaseGetBool(result, 0, 13) {
 		mutation.refusal = .UnknownAccessRole
 	} else if !pg.get_is_null(result, 0, 9) {
@@ -1221,13 +1238,24 @@ databaseExecuteEditRoom :: proc(
 // whether the requester may, whether a room was deleted, and the room's members before the
 // delete (comma separated), which the router tells. The snapshot is read before the delete
 // cascades the memberships away.
+//
+// #164: the room's codes are revoked with it, and column 3 says who made them
+// (DATABASE_REVOKED_INVITE_CREATORS_SQL). invites.room_id is ON DELETE SET NULL, which runs
+// after the statement, so the revoke still finds the codes by their room and the foreign key
+// then clears it on the revoked rows.
 DATABASE_DELETE_ROOM_SQL ::
 	"WITH permitted AS (SELECT " + DATABASE_ACTOR_MANAGES_ROOMS_SQL + " AS ok), " +
 	"members AS (SELECT user_id FROM room_members WHERE room_id = $2::bigint), " +
 	"deleted AS (DELETE FROM rooms WHERE id = $2::bigint AND (SELECT ok FROM permitted) " +
-	"RETURNING id) " +
+	"RETURNING id), " +
+	"revoked AS (" +
+	DATABASE_REVOKE_ROOM_INVITES_SQL +
+	"FROM deleted d WHERE invites.room_id = d.id " +
+	DATABASE_REVOKE_ROOM_INVITES_RETURNING_SQL +
+	") " +
 	"SELECT (SELECT ok FROM permitted)::text, EXISTS (SELECT 1 FROM deleted)::text, " +
-	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM members), '')"
+	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM members), ''), " +
+	DATABASE_REVOKED_INVITE_CREATORS_SQL
 
 databaseExecuteDeleteRoom :: proc(
 	conn: pg.Conn,
@@ -1256,6 +1284,9 @@ databaseExecuteDeleteRoom :: proc(
 		members := databaseGetText(result, 0, 2)
 		defer delete(members)
 		mutation.memberUserIDs = databaseParseIDList(members)
+		creators := databaseGetText(result, 0, 3)
+		defer delete(creators)
+		mutation.revokedInviteCreatorIDs = databaseParseIDList(creators)
 	}
 	return databaseSuccess(mutation)
 }
@@ -1331,6 +1362,10 @@ databaseExecuteRequest :: proc(
 		return databaseExecuteRestrictedUsers(conn)
 	case common.DatabaseRestrictedChangesRequest:
 		return databaseExecuteRestrictedChanges(conn, r)
+	case common.DatabaseKnownAccountsRequest:
+		return databaseExecuteKnownAccounts(conn)
+	case common.DatabaseAccountChangesRequest:
+		return databaseExecuteAccountChanges(conn, r)
 	case common.DatabaseAttachmentRequest:
 		return databaseExecuteAttachmentRequest(conn, r)
 	case common.DatabaseMessageChangeRequest:

@@ -488,3 +488,81 @@ testConfigVideoKeysDefaultParseAndClamp :: proc(t: ^testing.T) {
 		fmt.tprintf("expected 100000/500 after clamping, got %v", config),
 	)
 }
+
+// #258: the per-address handshake limit defaults, parses, clamps, and is documented under the
+// names the server reads. 0 stays 0 in both keys: either turns the limit off.
+@(test)
+testConfigHandshakeLimitKeysDefaultParseAndClamp :: proc(t: ^testing.T) {
+	// ServerConfig is process-lifetime and never freed, so config tests run on the temp allocator.
+	context.allocator = context.temp_allocator
+	_ = t
+	keys := [?]string{HANDSHAKE_IP_BURST_KEY, HANDSHAKE_IP_PER_MINUTE_KEY}
+	// Restore whatever the environment had, so the test leaves no trace.
+	saved: [len(keys)]string
+	for key, index in keys {
+		saved[index] = os.get_env(key, context.temp_allocator)
+	}
+	defer for key, index in keys {
+		if len(saved[index]) > 0 {
+			os.set_env(key, saved[index])
+		} else {
+			os.unset_env(key)
+		}
+	}
+
+	cases := []struct {
+		burst, perMinute:                 string,
+		expectedBurst, expectedPerMinute: int,
+	} {
+		{"", "", 120, 120},
+		{"500", "30", 500, 30},
+		{"0", "0", 0, 0},
+		{"-4", "-1", 0, 0},
+		{"lots", "many", DEFAULT_HANDSHAKE_IP_BURST, DEFAULT_HANDSHAKE_IP_PER_MINUTE},
+		{"50000", "50000", HANDSHAKE_IP_BURST_MAX, HANDSHAKE_IP_PER_MINUTE_MAX},
+	}
+	for c in cases {
+		for value, index in ([2]string{c.burst, c.perMinute}) {
+			if len(value) > 0 {
+				os.set_env(keys[index], value)
+			} else {
+				os.unset_env(keys[index])
+			}
+		}
+		config: ServerConfig
+		loadHandshakeLimitConfig(&config)
+		assert(
+			config.handshakeIPBurst == c.expectedBurst &&
+			config.handshakeIPPerMinute == c.expectedPerMinute,
+			fmt.tprintf(
+				"expected %d/%d from %q/%q, got %d/%d",
+				c.expectedBurst,
+				c.expectedPerMinute,
+				c.burst,
+				c.perMinute,
+				config.handshakeIPBurst,
+				config.handshakeIPPerMinute,
+			),
+		)
+	}
+
+	// Everyone on a server at its default capacity may share one address (a NAT, a UDP proxy)
+	// and come back together after a restart.
+	assert(
+		DEFAULT_HANDSHAKE_IP_BURST >= 4 * NETWORK_PEERS_PER_CAPACITY_UNIT,
+		"expected the default burst to cover every connection the default server takes",
+	)
+
+	documented := [?]string {
+		#load("../docs/server-configuration.md", string),
+		#load("../.env.example", string),
+	}
+	for text, index in documented {
+		for key in keys {
+			assert(
+				strings.contains(text, key),
+				fmt.tprintf("expected document %d to name %s", index, key),
+			)
+		}
+	}
+}

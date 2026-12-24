@@ -8,7 +8,8 @@ import "core:testing"
 // Wire values of every MessageType member the client or server sends or dispatches today.
 // MessageType numbers itself automatically, so inserting or removing a member upstream of
 // these silently renumbers them and breaks every peer built from the old enum. Add a member
-// here when it goes on the wire; never edit an existing value.
+// here when it goes on the wire; never edit an existing value. testEveryLiveMessageTypeIsPinned
+// checks that none is missing.
 PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	messageType: MessageType,
 	value:       int,
@@ -546,6 +547,26 @@ testMessageTypeWireValuesArePinned :: proc(t: ^testing.T) {
 				pinned.value,
 				actual,
 			),
+		)
+	}
+}
+
+// Every live member is pinned above, so a new one fails here until it is. Members nobody sends
+// are retired placeholders (#33), which may be pinned too, as fixed points in the numbering.
+@(test)
+testEveryLiveMessageTypeIsPinned :: proc(t: ^testing.T) {
+	_ = t
+	for messageType in MessageType {
+		if messageTypeIsRetired(messageType) {
+			continue
+		}
+		pinned := false
+		for entry in PINNED_MESSAGE_TYPE_VALUES {
+			pinned ||= entry.messageType == messageType
+		}
+		assert(
+			pinned,
+			fmt.tprintf("expected live MessageType.%v (%d) pinned", messageType, int(messageType)),
 		)
 	}
 }

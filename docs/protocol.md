@@ -26,6 +26,12 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   `PRE_AUTH_PACKET_MAX_BYTES` (4096 bytes) and drops the peer with "Handshake packet too
   large". A `ClientHello` is about 1.4 KB (1380 bytes with a 10-byte name), so ENet sends it,
   and the 1.37 KB `ServerHello`, as two fragments.
+- **Handshake rate.** Each `ClientHello` takes a token from its network address's bucket
+  (#258, no protocol change). With none left the server answers `ServerAuthFailure` "Too many
+  connections from your network; try again later" and disconnects, before it decodes the hello
+  or does any key exchange work. Clients retry it by themselves with their usual back-off, as
+  any failure that is not about their key, name or version
+  ([server-configuration.md](server-configuration.md#handshake-limit)).
 - **Channels.** Everything runs over ENet on one UDP port. The control channel (ENet channel 1)
   carries CBOR packets and keeps a strict sequence counter; the voice channel (ENet channel 2)
   carries binary voice datagrams with a 64-packet replay window, and each datagram's kind byte
@@ -103,11 +109,16 @@ version below therefore needs clients and servers rebuilt together.
 | 39 | Encryption key bundle version 2 (#246, post-quantum plan Q2, [below](#encryption-key-bundle-version-2-protocol-39)): `ClientPublishEncryptionKey` and `UserKeyBundle` carry `kemAlgorithm` (1, ML-KEM-768) and `kemPublicKey` (1184 bytes) beside the X25519 key, under one signature (domain `"haychat-e2ee-encryption-key-v2"`); the server refuses a bundle without an ML-KEM key ("Invalid encryption key") and serves only version 2 bundles (a version 1 row reads as no key), with schema migration 21 (`user_encryption_keys.kem_algorithm`, `kem_public_key`). Nothing was sealed with ML-KEM until protocol 40. Version 38 is the hybrid transport (Q1) |
 | 40 | Sealed envelope version 2 (#247, post-quantum plan Q3, [below](#sealed-envelope-version-2-protocol-40)): every new direct message, sealed edit, SenderKey distribution, `RoomKeyForward` and voice key is a version 2 envelope, a signed core plus one hybrid ML-KEM-768 + X25519 wrap (1144 bytes) per recipient whose pin has an ML-KEM key; members without one get no wrap. The server refuses version 1 uploads, checks each wrap against the core's signed directory without any key, and delivers room key and voice key envelopes split: `RoomKeyEnvelope.wrap` and `ServerVoiceKeyPayload.wrap` carry the recipient's own wrap beside the core. Schema migration 22 (`room_key_envelope_wraps`, direct message envelopes up to 16 KiB, room key cores up to 12 KiB). No new message type. Stored version 1 envelopes keep opening |
 | 41 | Video limits and layers (#231, #233, in [Video](#video-protocol-36)): `ServerAuthSuccess.videoSession` (`VideoSessionLimits{maxPacketsPerSecond, maxKbps}`, the relay's per-session caps) and `VideoStreamInfo.temporalLayers` in `ServerVideoStreams`. No new message type and no schema migration |
-| 42 | Why a file was removed (#153, #167, [below](#why-a-file-was-removed-protocol-42)): `AttachmentRemovalKind` in `AttachmentRef.removalKind`, `ServerAttachmentRemoved.kind` and `ServerAttachmentRefused` (`removed`, `removalKind`), with schema migration 23 (`attachments.removal_kind`). The refusal of a message names it (#137, [below](#refused-messages-protocol-42)): `ServerProtocolError.clientMessageId`. No new message type |
+| 42 | Why a file was removed (#153, #167, [below](#why-a-file-was-removed-protocol-42)): `AttachmentRemovalKind` in `AttachmentRef.removalKind`, `ServerAttachmentRemoved.kind` and `ServerAttachmentRefused` (`removed`, `removalKind`), with schema migration 24 (`attachments.removal_kind`). The refusal of a message names it (#137, [below](#refused-messages-protocol-42)): `ServerProtocolError.clientMessageId`. No new message type |
 
-Wire values 120 and 121 (`ClientStoreFile`, `ServerStoreFileResponse`) are retired placeholders
-(#31): no client sent them, and the server answers `ClientStoreFile` with "Unsupported message
-type". Nothing else on the wire changed, so the protocol version stayed 25.
+**Retired message types.** `MessageType` numbers its members itself, so a member that is not
+needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
+`ClientRequestCreateRoom`, the forum messages, `ClientKickUser`, `ClientStoreFile`,
+`ServerError`, …) were never sent or lost their handler (#31, #33). `messageTypeIsRetired` in
+`common/protocol.odin` lists them, and the comment on each group names the messages that do the
+job today. The server answers any of them with "Unsupported message type" (a session that is
+still registering ends), and a client treats one as an unexpected message. Tests keep every
+other member pinned.
 
 Wire values 10 and 11 (`Ping`, `Pong`, #106): nothing answers a `Ping`. ENet keeps the
 connection alive and measures round-trip time (`peer.roundTripTime`) on both sides, so that is
@@ -313,7 +324,7 @@ admin", also one the server had lost and one whose message was deleted.
   | 1 | Admin | an admin's removal | Attachment removed by an admin |
   | 2 | Operator | `deploy/sql/remove-attachment.sql` | Attachment removed |
   | 3 | Missing | a download that found the file gone from the server's storage (#132) | This file is no longer on the server |
-  | 4 | MessageDeleted | the deletion of the message with the file, by its author or an admin | The message with this file was deleted |
+  | 4 | MessageDeleted | the deletion of the message with the file, by its author, an admin or `deploy/sql/delete-v1-history.sql` | The message with this file was deleted |
 
 - **Where it travels.** In `ServerAttachmentRemoved.kind`, in `AttachmentRef.removalKind` next to
   `removed` (history pages, the conversation list), and in `ServerAttachmentRefused.removalKind`
@@ -322,7 +333,7 @@ admin", also one the server had lost and one whose message was deleted.
 - **Not signed.** Like `removed`, the kind is the server's word: no signature or seal covers it,
   so a message with a removed file still verifies. It means nothing while `removed` is false.
 - **Newer servers.** A value a client does not know decodes and shows the neutral sentence.
-- **Older tombstones.** Migration 23 fills in what the database proves: MessageDeleted when the
+- **Older tombstones.** Migration 24 fills in what the database proves: MessageDeleted when the
   message was deleted in the same transaction, Missing for the server's own removal log entry,
   Admin when the log names the admin. A log entry with no admin and any other reason stays
   Unknown: the SQL helper leaves one, but so does an admin whose account was deleted since.
@@ -430,7 +441,8 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
   in a direct conversation the restricted-account rule and, sealed, the recipient's current
   key. The message must be the author's, not deleted, and one the author can still read (the
   From join cut). A client message ID or chain index the sender used before, for a message or an
-  edit, is refused, and so is a new message reusing an edit's.
+  edit, is refused, and so is a new message reusing an edit's, also after the edit was deleted
+  with its message (#155, below).
 - **Deletes.** `ClientDeleteRoomMessage{roomId, messageId, originalClientMessageId,
   signature}`: the author signs (`signRoomMessageDelete`), in encrypted rooms too, and needs
   only to be able to read the message; a zero signature asks for an admin's moderation delete
@@ -438,7 +450,11 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
   `ClientDeleteDirectMessage{peerUserId, messageId, originalClientMessageId, signature}`: only
   the sender, always signed (`signDirectMessageDelete`). A delete erases the content, sealed
   bytes, signature and every edit (D7); the tombstone keeps the ID, sender, time, client message
-  ID and chain position, so replay checks still hold. Its files become Removed tombstones in the
+  ID and chain position, so replay checks still hold. The client message IDs and chain
+  positions of its edits stay reserved in tables of their own
+  (`chat_message_removed_edits`, `direct_message_removed_edits`, schema migration 23, #155),
+  which hold nothing else, so they appear in no edit history or count; edits deleted before
+  that migration left no IDs to reserve. Its files become Removed tombstones in the
   same statement (D8), kind MessageDeleted: their downloads end with "The message with this file
   was deleted", the files are deleted, and every reader hears `ServerAttachmentRemoved` for each
   before the tombstone. An admin's delete also writes the files to the removal log (reason
@@ -685,6 +701,10 @@ D7-D19). The rules in user terms are in
   `ClientListInvites` (every code for admins, one's own otherwise) → `ServerInviteList{invites}`;
   `ClientRevokeInvite{inviteId}` (admins any, others their own) → `ServerAdminActionResult
   {RevokeInvite 7, inviteId}`. A use is counted when a sign-up or a request is accepted.
+  Deleting a room, or an edit that leaves it Public or Role, revokes the room's codes in the
+  same statement (#164, no protocol change), and turning the room back later does not bring
+  them back. The server then sends `ServerInviteList`, unasked, to every session that may list
+  one of those codes: admins, and the CreateInvites holders who made them.
 - **Requests (D14, D18):** in Invite + approval mode a valid code without skip approval makes a
   request (one per key). `ClientListRegistrationRequests{includeDecided}` (ApproveRegistrations)
   → `ServerRegistrationRequests{requests, pendingCount}`; an approver's client sends it after
@@ -860,7 +880,12 @@ recording of today's traffic stays closed to a later quantum computer unless bot
   envelope (version 1: `400 + 56n` of the whole envelope); a direct message envelope grows from
   about 0.5 KB to 2.8 KB. Measurements are in [e2ee-measurements.md](e2ee-measurements.md#q3-envelope-v2).
 - **History.** Envelopes stored before protocol 40 stay version 1 and keep opening; nothing
-  re-seals them.
+  re-seals them. An operator who does not want to keep them can delete them with
+  [`deploy/sql/delete-v1-history.sql`](../deploy/sql/delete-v1-history.sql) (#257): version 1
+  direct messages, and the sealed room messages whose chain has no envelope left once the
+  version 1 `room_key_envelopes` are gone, become tombstones with no deleter and no signature,
+  so clients show "Removed by the server"; sealed edits of the same age go, their IDs reserved
+  as after any delete ([deploy/README.md](../deploy/README.md#deleting-encrypted-history-from-before-protocol-40)).
 
 ## Encrypted direct messages (protocol 17)
 
@@ -1465,8 +1490,8 @@ camera and one screen stream.
   scaled the targets, the streams the budget lowered and how many of them sit at their floor,
   and the video bytes the relay sent in the last second the router measured, in kbps. Only
   admins may ask (refused with "Admin permission required"); the answer comes from the router's
-  memory, so the check is the session's permissions, which a role change made from a client
-  updates at once and one made in SQL at the next sign-in. A client checks the counts are
+  memory, so the check is the session's permissions, which a role change updates at once, made
+  from a client or in SQL (#75). A client checks the counts are
   consistent (`common.videoLoadIsValid`) and treats anything else as a protocol error. HayChat
   clients ask when Server settings opens on an admin's server and every 2 seconds while it stays
   open.

@@ -226,6 +226,9 @@ ServerInviteCreatedPayload_deinit :: proc(payload: ^ServerInviteCreatedPayload) 
 // ClientListInvites: no fields. Admins get every code, other CreateInvites holders their own.
 ClientListInvitesPayload :: struct {}
 
+// The codes the recipient may list, newest first: the answer to ClientListInvites, and sent
+// unasked when a room was deleted or stopped being an invite room and that revoked codes the
+// recipient may list (#164).
 ServerInviteListPayload :: struct {
 	invites: [dynamic]InviteSummary,
 }

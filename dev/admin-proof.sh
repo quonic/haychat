@@ -4,7 +4,8 @@ set -euo pipefail
 # Live proof of the admin actions and room types (protocol 14) with two headless clients
 # (docs/testing-harness.md) against a running server:
 #
-#   1. role:    A is made an admin with deploy/sql/make-admin.sql and reconnects. A makes B an
+#   1. role:    A is made an admin with deploy/sql/make-admin.sql while connected: its harness
+#               prints account_updated isAdmin true on the same session (#75). A makes B an
 #               admin: B's harness prints account_updated isAdmin true without reconnecting,
 #               and A sees user_updated. A revokes it again (admins cannot be kicked or banned).
 #   2. rename:  A renames B and locks the name: B sees account_updated with the new name, and
@@ -13,7 +14,8 @@ set -euo pipefail
 #               `reconnect` signs in again.
 #   4. ban:     A bans B: B prints session_ended banned, its reconnect is refused with
 #               connect_failed failure Banned, and A's `users` shows B banned. A unbans B and
-#               B's reconnect signs in.
+#               B's reconnect signs in. Then the same with SQL alone (#75): an UPDATE of users
+#               ends B's session as banned, with its reason, and A sees both the ban and its end.
 #   5. types:   A creates a room for text and voice, B joins its voice, A makes it text-only:
 #               B prints voice_left "voice is disabled in this room", and B's next voice-join
 #               is refused with the same reason.
@@ -80,6 +82,14 @@ expect_event() {
 	echo "    $client< $line"
 }
 
+# admin_sql SQL: a statement an operator runs against the server's database (as make_admin).
+admin_sql() {
+	PGPASSWORD="${HAYCHAT_DATABASE_PASS:-haychat}" psql -q -X -v ON_ERROR_STOP=1 \
+		-h "${HAYCHAT_DATABASE_URL:-localhost}" -p "${HAYCHAT_DATABASE_PORT:-5432}" \
+		-U "${HAYCHAT_DATABASE_USER:-haychat}" -d "${HAYCHAT_DATABASE_NAME:-haychat}" \
+		-c "$1" || fail "SQL failed: $1"
+}
+
 cd "$repo_dir"
 echo "==> [admin] building the client"
 odin build client -out:"$client_bin"
@@ -91,12 +101,15 @@ renamed_b="adm-r-$run_tag"
 echo "==> [admin] A becomes an admin; B signs in"
 start_client a "$nickname_a"
 expect_connected a
+start_a=$(lines a)
 make_admin "$nickname_a"
-expect_ok a wait connected 0
-expect_ok a reconnect
-expect_ok a wait connected 8000
+expect_event a "^\\{\"event\":\"account_updated\",.*\"isAdmin\":true," "$start_a" \
+	"client a did not see that make-admin.sql made it an admin"
 expect_ok a status
-[[ "$last_result" == *'"isAdmin":true,'* ]] || fail "client a is not an admin after reconnecting"
+[[ "$last_result" == *'"connected":true'* && "$last_result" == *'"isAdmin":true,'* ]] ||
+	fail "client a is not an admin on the session it had: $last_result"
+[[ $(grep -cF '{"event":"connected",' "$work_dir/a.out") == 1 ]] ||
+	fail "client a reconnected to become an admin"
 start_client b "$nickname_b"
 expect_connected b
 expect_ok b wait room_list 5000
@@ -189,6 +202,18 @@ start_a=$(lines a)
 expect_ok a admin-unban "$user_b"
 expect_event a "^\\{\"event\":\"user_updated\",.*\"id\":$user_b,.*\"isBanned\":false," \
 	"$start_a" "client a did not see user_updated with b unbanned"
+reconnect_client b
+start_a=$(lines a)
+start_b=$(lines b)
+admin_sql "UPDATE users SET banned_at = now(), ban_reason = 'sql ban' WHERE id = $user_b"
+expect_event b "^\\{\"event\":\"session_ended\",.*\"kind\":\"banned\",.*\"reason\":\"sql ban\"," \
+	"$start_b" "client b's session did not end for a ban made with SQL"
+expect_event a "^\\{\"event\":\"user_updated\",.*\"id\":$user_b,.*\"isBanned\":true," \
+	"$start_a" "client a did not see b banned with SQL"
+start_a=$(lines a)
+admin_sql "UPDATE users SET banned_at = NULL, ban_reason = '' WHERE id = $user_b"
+expect_event a "^\\{\"event\":\"user_updated\",.*\"id\":$user_b,.*\"isBanned\":false," \
+	"$start_a" "client a did not see b unbanned with SQL"
 reconnect_client b
 echo "==> [admin] ban passed"
 
