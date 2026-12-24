@@ -46,6 +46,15 @@ SettingsForm :: struct {
 	// connection asks for the sign-up screen even on an Open server.
 	useInviteCode:   bool,
 	error:           string, // Owned
+	contentH:        f32, // General's height as last drawn, for its scrollbar
+	scroll:          SettingsScroll,
+}
+
+// Where General is scrolled to with its next frame (viewSettings).
+SettingsScroll :: enum u8 {
+	Stay,
+	Top, // it shows something else now
+	End, // the settings file section at its end has something to say
 }
 
 SettingsForm_deinit :: proc(form: ^SettingsForm) {
@@ -229,10 +238,12 @@ serverLabel :: proc(host: string, port: i32, allocator := context.allocator) -> 
 State_openSettings :: proc(state: ^State, tab := SettingsTab.General) {
 	// The settings screen takes the whole window; a server's own settings close behind it.
 	State_closeServerSettings(state)
+	State_settingsImportCancel(state)
 	state.settingsOpen = true
 	form := &state.settings
 	form.tab = tab
-	setBuffer(&form.displayName, state.config.display_name)
+	form.scroll = .Top
+	State_settingsReloadName(state)
 	delete(form.error)
 	form.error = ""
 	// First run edits the one server it asks for. Later, General only adds servers: an
@@ -245,6 +256,11 @@ State_openSettings :: proc(state: ^State, tab := SettingsTab.General) {
 		}
 	}
 	State_settingsEditServer(state, editID)
+}
+
+// Puts the config's display name into the form.
+State_settingsReloadName :: proc(state: ^State) {
+	setBuffer(&state.settings.displayName, state.config.display_name)
 }
 
 State_selectSettingsTab :: proc(state: ^State, tab: SettingsTab) {

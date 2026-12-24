@@ -6,7 +6,8 @@ set -euo pipefail
 # an agent would.
 #
 #   1. single client: connect, `status`, `wait room_list`, `rooms`, then `reconnect` and wait
-#      for the worker to connect again
+#      for the worker to connect again; then (#68) `settings-export` writes a file without a
+#      key, and `settings-import` takes a changed one, adding its new server only when asked
 #   2. two clients:   A sends to room 1 and B must print the matching room_chat event
 #   3. direct message: A sees B come online (presence), finds B's ID with `users`, and sends
 #      it a direct message; B must print the matching direct_message event, and B's
@@ -126,6 +127,28 @@ expect_ok a reconnect
 expect_ok a wait connected 8000
 expect_ok a status
 [[ "$last_result" == *'"connected":true'* ]] || fail "client a is not connected after reconnect"
+# Settings files (#68), read back with one change and one server more, which nobody answers on.
+settings_file="$work_dir/a-settings.json"
+expect_ok a settings-export "$settings_file"
+if grep -Eq 'private|encryption|device|token|seed' "$settings_file"; then
+	fail "the settings file holds what it must not: $(cat "$settings_file")"
+fi
+sed -i -e 's/"voice_bitrate": [0-9]*/"voice_bitrate": 32000/' \
+	-e 's/"servers": \[/&{"host": "127.0.0.1", "port": 9},/' "$settings_file"
+expect_ok a settings-import "$settings_file"
+[[ "$last_result" == *'"changes":["Voice bitrate: 32000 bit/s (now '* &&
+	"$last_result" == *'"newServers":["127.0.0.1:9, no key: '*'"serversAdded":false,'* ]] ||
+	fail "the import does not say what it changed: $last_result"
+expect_ok a settings-import "$settings_file" add-servers
+[[ "$last_result" == *'"changes":[],'*'"serversAdded":true,'* ]] ||
+	fail "the second import did not add the server only: $last_result"
+sed -i 's/"version": 1/"version": 2/' "$settings_file"
+if ! refused=$(client_command a settings-import "$settings_file") ||
+	[[ "$refused" != '{"ok":false,'*'newer version'* ]]; then
+	fail "a newer settings file was not refused: ${refused:-no result}"
+fi
+expect_ok a status
+[[ "$last_result" == *'"connected":true'* ]] || fail "client a lost its session to an import"
 echo "==> [harness] single client passed"
 
 # Needs every user to be a member of room 1. On main before the open-rooms change (work
