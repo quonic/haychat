@@ -133,6 +133,11 @@ testTablesAreUnicodes :: proc(t: ^testing.T) {
 		return
 	}
 	defer delete(file)
+	characters, _, hasCharacters := unicodeFile(t, "UnicodeData.txt")
+	defer delete(characters)
+	brackets, _, hasBrackets := unicodeFile(t, "BidiBrackets.txt")
+	defer delete(brackets)
+
 	want := make([]Class, utf8.MAX_RUNE + 1)
 	defer delete(want)
 	// First the lines for characters that have no other one. Of these, later ones are for a part
@@ -163,13 +168,31 @@ testTablesAreUnicodes :: proc(t: ^testing.T) {
 		}
 	}
 
-	brackets, _, hasBrackets := unicodeFile(t, "BidiBrackets.txt")
-	if !hasBrackets {
-		return
+	// Which of them a reader can see. Of a range there are two lines, for its first and its last
+	// character.
+	shown := make([]bool, len(want))
+	defer delete(shown)
+	first := 0
+	rest := characters
+	for line in strings.split_lines_iterator(&rest) {
+		fields := strings.split_n(line, ";", 4, context.temp_allocator)
+		char, _ := strconv.parse_int(fields[0], 16)
+		if !strings.has_suffix(fields[1], ", Last>") {
+			first = char
+		}
+		for &entry, offset in shown[first:char + 1] {
+			entry = fields[2] != "Cf" && want[first + offset] in RIGHT_TO_LEFT
+		}
 	}
-	defer delete(brackets)
+	for isShown, char in shown {
+		if hasCharacters && isShownRightToLeft(rune(char)) != isShown {
+			others += 1
+			example = char
+		}
+	}
+
 	bracketCount := 0
-	rest := brackets
+	rest = brackets
 	for line in strings.split_lines_iterator(&rest) {
 		if line == "" || line[0] == '#' {
 			continue
@@ -187,6 +210,9 @@ testTablesAreUnicodes :: proc(t: ^testing.T) {
 			others += 1
 			example = char
 		}
+	}
+	if !hasBrackets { // unicodeFile has said so.
+		bracketCount = len(BRACKETS)
 	}
 	if others == 0 && bracketCount == len(BRACKETS) {
 		return
@@ -223,6 +249,7 @@ RunCase :: struct {
 
 @(test)
 testParagraphRuns :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, time.Minute)
 	cases := [?]RunCase {
 		{"", "", 0},
 		{"hello, world 12", "", 0},
@@ -269,11 +296,16 @@ testParagraphRuns :: proc(t: ^testing.T) {
 	}
 }
 
-// The two departures from the standard that the package's comment names.
+// The departures from the standard that the package's comment names.
 @(test)
 testDeparturesFromTheStandard :: proc(t: ^testing.T) {
-	// 1. Without a letter from right to left there is one order, whatever steers.
-	for char in ([?]rune{0x61c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202d, 0x202e, 0x2067, 0x2068}) {
+	// 1. Without a letter from right to left there is one order, whatever steers. U+05FF and
+	// U+1EEFF are not assigned; U+0600, U+070F and U+08E2 are format characters.
+	unseen := [?]rune {
+		0x5ff, 0x600, 0x61c, 0x70f, 0x8e2, 0x200e, 0x200f, 0x202a, 0x202b, 0x202d, 0x202e, 0x2067,
+		0x2068, 0x1eeff,
+	}
+	for char in unseen {
 		text := fmt.tprintf("1 %v2 - exe.png", char)
 		runs, base := paragraphRuns(text)
 		testing.expectf(t, runs == nil && base == 0, "U+%04X: %v", char, runs)
@@ -298,12 +330,23 @@ testDeparturesFromTheStandard :: proc(t: ^testing.T) {
 	last := runs[len(runs) - 1]
 	testing.expect_value(t, text[last.start:last.end], "gnp.exe")
 	testing.expect(t, last.level & 1 == 0, "an override turned letters around")
+	// 3. The direction of the first letter is for all of the text.
+	for char in ([?]rune{0x1c, 0x1e, 0x85, 0x2029}) {
+		ended := fmt.tprintf("א%vb 12!", char)
+		endedRuns, base := paragraphRuns(ended)
+		defer delete(endedRuns)
+		end := endedRuns[len(endedRuns) - 1]
+		testing.expectf(t, base == 1, "U+%04X: base %d", char, base)
+		testing.expect_value(t, ended[end.start:end.end], "!")
+		testing.expect_value(t, end.level, 1)
+	}
 }
 
 // Texts of what other people could make up: the runs hold the whole text in its order, neighbours
 // have other levels, and no grapheme is in two of them.
 @(test)
 testRunsHoldTheWholeText :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 2 * time.Minute)
 	parts := [?]string {
 		"a", "z", " ", "  ", "\t", "1", "23", "٣", "א", "ב", "ش", "%", "-", ",", "!", "(", ")", "[",
 		"]", "e\u0301", "\u0301", "\u0bbe", "\u200d", "\u200c", "\ufe0f", "👩", "👩\u200d⚕\ufe0f",

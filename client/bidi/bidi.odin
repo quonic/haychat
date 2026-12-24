@@ -7,15 +7,18 @@
 // that lies in another one and reads the other way has a level more. Even levels read from left to
 // right, odd ones from right to left.
 //
-// paragraphRuns, which the client's texts go through, departs from the standard twice. Both keep
-// other people's messages readable, and docs/user-guide.md tells users of them:
+// paragraphRuns, which the client's texts go through, departs from the standard three times. The
+// first two keep other people's messages readable:
 //
-//   1. A paragraph without a right-to-left letter reads in the order of its bytes. Otherwise the
-//      characters that only steer the direction could put its words and numbers into another order,
-//      and no text without such letters needs them.
+//   1. A paragraph without a right-to-left letter, sign or digit that a reader can see reads in the
+//      order of its bytes (hasRightToLeft). Otherwise characters that show nothing could put its
+//      words and numbers into another order, and no text without such letters needs them.
 //   2. The two characters that turn letters around (U+202D and U+202E, the overrides) only put
 //      their text into the other direction, as U+202A and U+202B do. Nobody writes with them; they
 //      are used to show a word that is not there, as "exe.png" for a file named "gnp.exe".
+//   3. What ends a paragraph in the standard but no line in a text of the client's (U+001C to
+//      U+001E, U+0085, U+2029) ends only embeddings and isolates: the direction of the paragraph,
+//      which its first letter gives, is for the whole text.
 //
 // Other people write these texts, so the time and the memory grow with the length of a text and
 // with nothing else in it.
@@ -51,9 +54,11 @@ Class :: enum u8 {
 	FSI,
 	PDI,
 }
+@(private)
 Classes :: bit_set[Class;u32]
 
 // The characters from first to last have this class.
+@(private)
 ClassRange :: struct {
 	first, last: rune,
 	class:       Class,
@@ -61,6 +66,7 @@ ClassRange :: struct {
 
 // The two characters of a pair have the same closing one. Two pairs that Unicode counts as the same
 // (U+2329 and U+3008) have the same one too.
+@(private)
 Bracket :: struct {
 	char, closing: rune,
 	opens:         bool,
@@ -68,7 +74,9 @@ Bracket :: struct {
 
 // The deepest level that an embedding or isolate gets (BD2), and the most brackets that are open at
 // once (BD16).
+@(private)
 DEPTH_MAX :: 125
+@(private)
 BRACKETS_MAX :: 63
 
 @(private)
@@ -139,16 +147,31 @@ paragraphRuns :: proc(
 	return found[:], text.base
 }
 
-// Whether a text has a letter from right to left or an Arabic digit. The two marks that only steer
-// the direction (U+200F, U+061C) are none.
+// Whether a text has a letter or sign from right to left or an Arabic digit that a reader can see:
+// no mark that only steers the direction (U+200F, U+061C), and nothing that Unicode has not
+// assigned or that has no picture of its own.
 hasRightToLeft :: proc(text: string) -> bool {
 	for char in text {
-		// The first of them is U+0590.
-		if char >= 0x590 && char != 0x200f && char != 0x61c && classOf(char) in RIGHT_TO_LEFT {
+		if char >= SHOWN_RIGHT_TO_LEFT[0][0] && isShownRightToLeft(char) {
 			return true
 		}
 	}
 	return false
+}
+
+@(private)
+isShownRightToLeft :: proc(char: rune) -> bool {
+	compare :: proc(range: [2]rune, char: rune) -> slice.Ordering {
+		switch {
+		case char < range[0]:
+			return .Greater
+		case char > range[1]:
+			return .Less
+		}
+		return .Equal
+	}
+	_, found := slice.binary_search_by(SHOWN_RIGHT_TO_LEFT[:], char, compare)
+	return found
 }
 
 // L2: order says for each place of a line, from left to right, which of its parts stands there.
