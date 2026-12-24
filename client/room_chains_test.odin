@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -1319,6 +1320,89 @@ testRoomChainsLoadEveryMembersKeyBeforeSealing :: proc(t: ^testing.T) {
 		roomChainTestEntry(&carol, 10).content == "for all of you",
 		"expected carol to read the message that waited for her key",
 	)
+}
+
+// #84 and #259: a restored profile has no member's ML-KEM key in memory, and it never heard of a
+// member who was added after the backup was made. Its first message in the room waits until all
+// of them are loaded, goes out on a chain of its own with a wrap for everyone, and the others,
+// who pinned the bundle the restore signed again, open it.
+@(test)
+testRoomChainsFirstMessageAfterAKeyRestore :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	dir := configTestCreateTempDir("hc84_room")
+	defer configTestRemovePathIfExists(dir)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	carol := roomChainTestState(pair.serverKey, ROOM_CHAIN_TEST_CAROL)
+	defer State_deinit(&carol)
+	bobBundle := roomChainTestBundle(&pair.bob, ROOM_CHAIN_TEST_BOB)
+	carolBundle := roomChainTestBundle(&carol, ROOM_CHAIN_TEST_CAROL)
+
+	alice := keyBackupTestRestoreElsewhere(&pair.alice, dir)
+	defer State_deinit(&alice)
+	// The same log with one more entry: signing is deterministic, so alice's head is in it.
+	adds := [2]^State{&pair.bob, &carol}
+	log := roomChainTestLog(
+		pair.serverKey,
+		&pair.alice,
+		adds[:],
+		{ROOM_CHAIN_TEST_BOB, ROOM_CHAIN_TEST_CAROL},
+	)
+	testApplyConnectedAs(&alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ALICE, true)
+	alice.serverTransports[0].authenticatedUserID = ROOM_CHAIN_TEST_ALICE
+	aliceBundle := roomChainTestBundle(&alice, ROOM_CHAIN_TEST_ALICE)
+	assert(
+		aliceBundle.signature != roomChainTestBundle(&pair.alice, ROOM_CHAIN_TEST_ALICE).signature,
+		"expected the restored bundle signed again",
+	)
+	// The fetches of every state are recorded together, so only alice has any left to make.
+	roomChainTestPin(&pair.bob, aliceBundle, carolBundle)
+	roomChainTestPin(&carol, aliceBundle, bobBundle)
+	roomChainTestForgetKEMKeys(&alice, bobBundle)
+	for state in ([]^State{&alice, &pair.bob, &carol}) {
+		roomChainTestListRoom(state, 3)
+		roomChainTestDeliverLog(state, 0, 3, ..log)
+		assert(
+			State_roomLogEpoch(state, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM) == 3,
+			"expected the log verified at epoch 3",
+		)
+	}
+
+	roomChainTestSend(&alice, "from the new computer")
+	fetched := roomChainTestFetched[:]
+	assert(
+		len(fetched) == 2 &&
+		slice.contains(fetched, ROOM_CHAIN_TEST_BOB) &&
+		slice.contains(fetched, ROOM_CHAIN_TEST_CAROL),
+		fmt.tprintf("expected each member's bundle fetched once, got %v", fetched),
+	)
+	// Either answer alone seals nothing.
+	roomChainTestPin(&alice, bobBundle)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == 0 &&
+		len(roomChainTestOfKind(.SealedMessage)) == 0,
+		"expected nothing sealed before every member's key is loaded",
+	)
+	roomChainTestPin(&alice, carolBundle)
+	distribution := roomChainTestLast(.KeyEnvelope)
+	decoded, _, decodeErr := common.checkEnvelopeV2Structure(distribution.request.bytes)
+	assert(
+		decodeErr == .None && decoded.wrapCount == 3,
+		fmt.tprintf("expected a wrap for every member, got %d", decoded.wrapCount),
+	)
+	roomChainTestDeliverEnvelope(&alice, distribution, 1)
+	message := roomChainTestLast(.SealedMessage)
+	for state in ([]^State{&pair.bob, &carol}) {
+		roomChainTestDeliverEnvelope(state, distribution, 1)
+		roomChainTestDeliverMessage(state, message, 10)
+		entry := roomChainTestEntry(state, 10)
+		assert(
+			entry != nil && entry.content == "from the new computer",
+			fmt.tprintf("expected the first message opened, got %v", entry),
+		)
+	}
 }
 
 // #259 with protocol 42's refusals (#137): the epoch moved on because carol was added, and her

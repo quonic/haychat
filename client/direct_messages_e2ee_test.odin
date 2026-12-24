@@ -687,6 +687,231 @@ testDirectSendsLoadAPinnedPeersKeyFirst :: proc(t: ^testing.T) {
 	)
 }
 
+@(private = "file")
+dmTestApplyDigest :: proc(state: ^State, bundle: common.UserKeyBundle) {
+	event := ClientTransportRuntimeEvent {
+		kind     = .UserKeyDigestsReceived,
+		serverID = DM_E2EE_TEST_SERVER,
+	}
+	append(&event.userKeyDigests, common.UserKeyBundle_digest(bundle))
+	State_applyRuntimeEvent(state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+// Expects state's first message of a run to peer, whose ML-KEM key is not in memory, to wait for
+// one fetch of peerBundle and then to go out encrypted. Returns what went out.
+@(private = "file")
+dmTestFirstSend :: proc(
+	state: ^State,
+	peerBundle: common.UserKeyBundle,
+	text: string,
+	loc := #caller_location,
+) -> (
+	send: DirectMessageSend,
+	envelope: []u8,
+) {
+	before := directMessageSendBridgeTestCount
+	clear(&dmTestFetches)
+	dmTestSend(state, peerBundle.userId, text)
+	assert(directMessageSendBridgeTestCount == before, "expected the message to wait", loc)
+	assert(
+		len(dmTestFetches) == 1 && dmTestFetches[0] == peerBundle.userId,
+		fmt.tprintf("expected one fetch of the peer's bundle, got %v", dmTestFetches),
+		loc,
+	)
+	bundles := [1]common.UserKeyBundle{peerBundle}
+	dmTestApplyKeys(state, bundles[:])
+	assert(
+		directMessageSendBridgeTestCount == before + 1 &&
+		len(directMessageSendBridgeTestEnvelope) > 0 &&
+		len(dmTestFetches) == 1,
+		"expected the message sent encrypted once the peer's key was loaded",
+		loc,
+	)
+	envelope = make([]u8, len(directMessageSendBridgeTestEnvelope), context.temp_allocator)
+	copy(envelope, directMessageSendBridgeTestEnvelope[:])
+	return directMessageSendBridgeTestSend, envelope
+}
+
+// Expects state to open message id, which the other side sent it.
+@(private = "file")
+dmTestExpectOpens :: proc(
+	state: ^State,
+	id, senderID, recipientID: int,
+	send: DirectMessageSend,
+	envelope: []u8,
+	text: string,
+	loc := #caller_location,
+) {
+	dmTestApplyMessage(state, id, senderID, recipientID, send.clientMessageID, envelope)
+	entry := dmTestEntry(state, senderID, id)
+	assert(
+		entry != nil && entry.security.protection == .Encrypted && entry.content == text,
+		fmt.tprintf("expected the message %q opened, got %v", text, entry),
+		loc,
+	)
+}
+
+// #84 and #259: a key backup carries only the digest of a contact's ML-KEM key, and a restore
+// signs the account's bundle again. The restored client loads the key for its first message; the
+// contact, who may have been away, finds the new signature's digest to be the pinned keys, says
+// nothing, and its first message goes out too. Both bundles were signed again here, as if the
+// contact had restored a backup as well.
+@(test)
+testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	dir := configTestCreateTempDir("hc84_direct")
+	defer configTestRemovePathIfExists(dir)
+	oldAlice, bob, _ := dmTestPair()
+	defer State_deinit(&oldAlice)
+	defer State_deinit(&bob)
+	oldBundle := [1]common.UserKeyBundle{dmTestBundle(&oldAlice, DM_E2EE_TEST_ALICE)}
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&oldAlice, bobBundle[:])
+	dmTestApplyKeys(&bob, oldBundle[:])
+	for state, index in ([]^State{&oldAlice, &bob}) {
+		peer := index == 0 ? DM_E2EE_TEST_BOB : DM_E2EE_TEST_ALICE
+		assert(State_e2eeMarkVerified(state, DM_E2EE_TEST_SERVER, peer), "expected a verified pin")
+	}
+
+	alice := keyBackupTestRestoreElsewhere(&oldAlice, dir)
+	defer State_deinit(&alice)
+	delete(bob.config.encryption_key_signature)
+	bob.config.encryption_key_signature = ""
+	assert(ensureEncryptionKey(&bob.config), "expected bob's bundle signed again")
+	aliceBundle := dmTestBundle(&alice, DM_E2EE_TEST_ALICE)
+	bobAgain := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+	assert(
+		aliceBundle.createdAt > oldBundle[0].createdAt &&
+		aliceBundle.signature != oldBundle[0].signature &&
+		bobAgain.createdAt > bobBundle[0].createdAt,
+		"expected newer bundles of the same keys",
+	)
+
+	testApplyConnectedAs(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, false)
+	clear(&dmTestFetches)
+	dmTestApplyDigest(&alice, bobAgain)
+	info := State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		len(dmTestFetches) == 0 &&
+		info.state == .Verified &&
+		info.blockReason == .Pending &&
+		!info.kemKeyLoaded,
+		fmt.tprintf("expected bob pinned with only the digest of his key, got %v", info),
+	)
+	first, firstEnvelope := dmTestFirstSend(&alice, bobAgain, "from the new computer")
+
+	// bob signs in for the first time since the restore.
+	pin, pinned := KeyStore_pin(&bob.e2ee[0].store, DM_E2EE_TEST_ALICE)
+	assert(pinned, "expected alice pinned")
+	pin.kemKeyLoaded = false
+	pin.kemKey = {}
+	clear(&bob.e2ee[0].users)
+	testApplyConnectedAs(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, false)
+	clear(&dmTestFetches)
+	dmTestApplyDigest(&bob, aliceBundle)
+	dmTestExpectOpens(
+		&bob,
+		300,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		first,
+		firstEnvelope,
+		"from the new computer",
+	)
+	info = State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
+	assert(
+		len(dmTestFetches) == 0 && info.state == .Verified && info.notice == .None,
+		fmt.tprintf("expected bob to notice nothing, got %v", info),
+	)
+	answer, answerEnvelope := dmTestFirstSend(&bob, aliceBundle, "welcome back")
+	dmTestExpectOpens(
+		&alice,
+		301,
+		DM_E2EE_TEST_BOB,
+		DM_E2EE_TEST_ALICE,
+		answer,
+		answerEnvelope,
+		"welcome back",
+	)
+	info = State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
+	assert(info.state == .Verified && info.notice == .None, "expected still nothing to notice")
+}
+
+// The same with a backup from before the account changed its encryption key: the digest of the
+// restored key is not the pinned one, so the contact fetches it at sign-in, says so, and writes
+// to the key the restored client has.
+@(test)
+testDirectFirstMessageToARestoredOlderKey :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	dir := configTestCreateTempDir("hc84_direct_older")
+	defer configTestRemovePathIfExists(dir)
+	oldAlice, bob, _ := dmTestPair()
+	defer State_deinit(&oldAlice)
+	defer State_deinit(&bob)
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&oldAlice, bobBundle[:])
+	alice := keyBackupTestRestoreElsewhere(&oldAlice, dir)
+	defer State_deinit(&alice)
+	aliceBundle := dmTestBundle(&alice, DM_E2EE_TEST_ALICE)
+
+	// Between the backup and the restore alice made another key, which bob pinned.
+	common.wipeAndDeleteString(&oldAlice.config.encryption_private_key)
+	common.wipeAndDeleteString(&oldAlice.config.encryption_kem_seed)
+	assert(ensureEncryptionKey(&oldAlice.config), "expected another encryption key")
+	movedBundle := [1]common.UserKeyBundle{dmTestBundle(&oldAlice, DM_E2EE_TEST_ALICE)}
+	movedBundle[0].createdAt = aliceBundle.createdAt - 1
+	privateKey, _ := common.identityPrivateKeyFromHex(oldAlice.config.private_key)
+	seed: common.KEMSeedBytes
+	assert(common.decodeHexIntoBuffer(oldAlice.config.encryption_kem_seed, seed[:]), "a seed")
+	moved, signErr := common.signEncryptionKeyBundleFromSeed(
+		privateKey,
+		movedBundle[0].encryptionPublicKey,
+		seed,
+		movedBundle[0].createdAt,
+	)
+	assert(signErr == .None, "expected the other key signed")
+	movedBundle[0].signature = moved.signature
+	dmTestApplyKeys(&bob, movedBundle[:])
+	assert(
+		State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE).canEncrypt,
+		"expected bob to have pinned the other key",
+	)
+
+	testApplyConnectedAs(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, false)
+	clear(&dmTestFetches)
+	dmTestApplyDigest(&bob, aliceBundle)
+	assert(
+		len(dmTestFetches) == 1 && dmTestFetches[0] == DM_E2EE_TEST_ALICE,
+		fmt.tprintf("expected bob to fetch the restored key at once, got %v", dmTestFetches),
+	)
+	restoredBundle := [1]common.UserKeyBundle{aliceBundle}
+	dmTestApplyKeys(&bob, restoredBundle[:])
+	info := State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
+	assert(
+		info.canEncrypt && info.notice == .KeySetUpAgain,
+		fmt.tprintf("expected the restored key pinned with the notice, got %v", info),
+	)
+	send, envelope, _ := dmTestSend(&bob, DM_E2EE_TEST_ALICE, "to the old key")
+	assert(len(envelope) > 0, "expected bob's message encrypted")
+
+	testApplyConnectedAs(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, false)
+	dmTestExpectOpens(
+		&alice,
+		310,
+		DM_E2EE_TEST_BOB,
+		DM_E2EE_TEST_ALICE,
+		send,
+		envelope,
+		"to the old key",
+	)
+	dmTestFirstSend(&alice, bobBundle[0], "from the old key")
+}
+
 // After a restart a pinned peer's key is not in memory. `dm --attach` and `dm-plain`, which do not
 // queue, tell the harness's user to try again, so they have to fetch it for that to help.
 @(test)

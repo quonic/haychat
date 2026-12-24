@@ -134,6 +134,45 @@ keyBackupTestExport :: proc(config: Config, dir: string, path: string) {
 	assert(err == .None, fmt.tprintf("expected the backup written, got %v", err))
 }
 
+// What another computer has once it restored state's backup: state's account and its one server,
+// under the same server ID, in a new profile in dir. The backup is a file on the way, so nothing
+// that state only holds in memory comes along. The caller frees restored and removes dir.
+keyBackupTestRestoreElsewhere :: proc(state: ^State, dir: string) -> (restored: State) {
+	assert(len(state.config.servers) == 1, "expected a state with one server")
+	serverID := state.config.servers[0].id
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	stores := [1]^KeyStore{&State_e2eeServer(state, serverID).store}
+	err, _ := keyBackupCollect(&contents, state.config, stores[:], "")
+	assert(err == .None, fmt.tprintf("expected the state collected, got %v", err))
+	path := keyBackupTestJoin(dir, "backup.hckeys")
+	err = keyBackupWriteFile(
+		&contents,
+		KEY_BACKUP_TEST_PASSPHRASE,
+		KEY_BACKUP_TEST_PARAMETERS,
+		path,
+	)
+	assert(err == .None, fmt.tprintf("expected the backup written, got %v", err))
+	KeyBackupContents_deinit(&contents)
+	err = keyBackupReadFile(path, KEY_BACKUP_TEST_PASSPHRASE, &contents)
+	assert(err == .None, fmt.tprintf("expected the backup opened, got %v", err))
+
+	// An import numbers its servers from above the profile's own.
+	config := testConfigWithServers({Server{id = serverID - 1, host = "192.0.2.9", port = 4000}})
+	defer Config_deinit(&config)
+	profileDir := keyBackupTestJoin(dir, "profile")
+	assert(os.make_directory(profileDir) == nil, "expected the profile directory")
+	restored = State_initFromConfig(config)
+	restored.keyStoreDir = keyStoreDirForProfile(profileDir, restored.config)
+	err = State_applyKeyBackup(&restored, &contents)
+	assert(err == .None, fmt.tprintf("expected the backup restored, got %v", err))
+	assert(
+		len(restored.config.servers) == 1 && restored.config.servers[0].id == serverID,
+		"expected the backup's server under its ID",
+	)
+	return
+}
+
 // The contact pinned in dir's only key store, and whether the store has room chains.
 keyBackupTestStoredPin :: proc(
 	t: ^testing.T,
