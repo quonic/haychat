@@ -18,6 +18,8 @@ import "core:strings"
 //   room_chains.odin), which also sends them again when the room's key was out of date. Signed
 //   room messages and all direct messages are kept here, in State.sentMessages, from the send
 //   to this account's own echo.
+// - A direct message refused because it was sealed to an outdated key (ServerSealRefused,
+//   protocol 49) is sealed again instead (seal_refused.odin).
 // - A refusal that names no message answers something else (a fetch, an admin request, a room
 //   key envelope) and takes the older path in State_transportProtocolError.
 // - What was in flight when a connection ends is dropped, with its uploads and their file keys
@@ -40,6 +42,8 @@ SentMessage :: struct {
 	clientMessageID: common.ClientMessageID,
 	content:         string, // owned, wiped
 	files:           [dynamic]SentFile,
+	// How often a sealed direct message was sealed, this time included (seal_refused.odin).
+	seals:           int,
 }
 
 SentFiles_deinit :: proc(files: ^[dynamic]SentFile) {
@@ -91,6 +95,7 @@ State_noteSentMessage :: proc(
 	clientMessageID: common.ClientMessageID,
 	content: string,
 	blobIds: []common.AttachmentBlobID,
+	seals := 0,
 ) {
 	sent := SentMessage {
 		serverID        = serverID,
@@ -99,11 +104,11 @@ State_noteSentMessage :: proc(
 		clientMessageID = clientMessageID,
 		content         = strings.clone(content),
 		files           = State_sentFiles(state, serverID, blobIds),
+		seals           = seals,
 	}
 	append(&state.sentMessages, sent)
 }
 
-@(private = "file")
 State_sentMessageIndex :: proc(
 	state: ^State,
 	serverID: int,

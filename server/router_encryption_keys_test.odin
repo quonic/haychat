@@ -189,6 +189,48 @@ testMainRouterPublishEncryptionKeyStoresAVerifiedBundleAndAnnouncesIt :: proc(t:
 	assert(len(quiet.packets) == 0, "expected an identical bundle to be announced to nobody")
 }
 
+// Protocol 49: past its allowance a device's publish is refused before the database (the
+// allowance itself is in router_seal_refused_test.odin), and the bundle it published last still
+// goes through.
+@(test)
+testMainRouterPublishEncryptionKeyRefusesTooManyChanges :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients, alicePrivateKey := routerKeysTestConnect(&h)
+	defer routerVoiceTestDisconnectAll(clients[:])
+	publish :: proc(
+		h: ^RouterTestHarness,
+		client: ^RouterVoiceTestClient,
+		bundle: common.DeviceKeyBundle,
+	) {
+		routerTestSendSealed(
+			h,
+			&client.transport,
+			1,
+			.ClientPublishEncryptionKey,
+			routerKeysTestPublishPayload(bundle),
+		)
+	}
+	last: common.DeviceKeyBundle
+	for index in 0 ..< common.ENCRYPTION_KEY_CHANGES_MAX {
+		last = routerKeysTestBundle(&h, alicePrivateKey, 1_700_000_000 + u64(index))
+		publish(&h, &clients[0], last)
+		query := routerPollDatabaseQuery(&h)
+		IPC__database_query_request_deinit(query.request)
+	}
+	publish(&h, &clients[0], routerKeysTestBundle(&h, alicePrivateKey))
+	drain := routerVoiceTestDrain(&h, clients[:])
+	defer RouterVoiceTestDrain_deinit(&drain)
+	routerKeysTestExpectProtocolError(&drain, 1, common.ENCRYPTION_KEY_RATE_MESSAGE)
+	routerTestExpectNoDatabaseQuery(&h, "expected the change past the allowance to stay local")
+	publish(&h, &clients[0], last)
+	query := routerPollDatabaseQuery(&h)
+	IPC__database_query_request_deinit(query.request)
+}
+
 @(test)
 testMainRouterPublishEncryptionKeyRefusesBundlesTheSessionDidNotSign :: proc(t: ^testing.T) {
 	_ = t

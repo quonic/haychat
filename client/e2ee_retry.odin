@@ -100,6 +100,28 @@ State_e2eeKeyRequestsFailed :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 	E2EERetry_failed(&e2ee.keyRetry, State_e2eeNowMS(state), rand.float64())
 }
 
+// ENCRYPTION_KEY_RATE_MESSAGE (protocol 49): the account changed its key too often, and the server
+// gives back one change a minute. This profile's bundle goes out again then (State_e2eeTick);
+// until it is there, others seal to the key the server has. Nothing else is concerned.
+State_e2eePublishRefusedForNow :: proc(state: ^State, serverID: int) {
+	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
+		state.e2ee[index].publishRetryMS =
+			State_e2eeNowMS(state) + common.ENCRYPTION_KEY_RETRY_SECONDS * 1000
+	}
+}
+
+// The server goes on refusing what is sealed to this profile's own key (room_chains.odin): the
+// bundle goes out again (State_e2eeTick) once the server gives back a change, or after as long
+// when it did not say that the changes are used up. Returns when that is.
+State_e2eePublishLater :: proc(state: ^State, serverID: int) -> i64 {
+	e2ee := State_e2eeServer(state, serverID)
+	nowMS := State_e2eeNowMS(state)
+	if e2ee.publishRetryMS <= nowMS {
+		e2ee.publishRetryMS = nowMS + common.ENCRYPTION_KEY_RETRY_SECONDS * 1000
+	}
+	return e2ee.publishRetryMS
+}
+
 // Protocol errors do not say which request failed, so the key requests in flight count as failed
 // and are sent again after a pause. The publish is not repeated: a refused bundle ("Invalid
 // encryption key") would be refused again, but for one that is older than the server's
@@ -278,6 +300,13 @@ State_e2eeSendKeyRequests :: proc(
 State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
 	State_roomLogsTick(state)
 	for &e2ee in state.e2ee {
+		if e2ee.publishRetryMS != 0 &&
+		   State_e2eeNowMS(state) >= e2ee.publishRetryMS &&
+		   State_isServerConnected(state, e2ee.serverID) {
+			e2ee.publishRetryMS = 0
+			e2ee.published = false
+			State_e2eePublish(state, e2ee.serverID)
+		}
 		waiting := false
 		for user in e2ee.users {
 			waiting ||= user.wanted || user.digestWanted || user.listsWanted

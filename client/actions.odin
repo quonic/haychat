@@ -677,8 +677,9 @@ State_roomDeleted :: proc(state: ^State, serverID, roomID: int) {
 // Message is borrowed. The loading flag is cleared on the selected room of the reporting
 // server's cache, because protocol errors do not say which request failed, except the refusal of
 // a message (protocol 42), which names it: that one goes back to its draft and nothing else
-// changes (sent_messages.odin); and the one of keys that are older than the server's (protocol 50),
-// which are sent again.
+// changes (sent_messages.odin); the one of a key published too often (protocol 49), which only that
+// waits for; and the one of keys that are older than the server's (protocol 50), which are sent
+// again.
 State_transportProtocolError :: proc(
 	state: ^State,
 	serverID: int,
@@ -687,6 +688,10 @@ State_transportProtocolError :: proc(
 ) {
 	if common.clientMessageIDIsSet(clientMessageID) {
 		State_messageRefused(state, serverID, clientMessageID, message)
+		return
+	}
+	if message == common.ENCRYPTION_KEY_RATE_MESSAGE {
+		State_e2eePublishRefusedForNow(state, serverID)
 		return
 	}
 	if message == common.ENCRYPTION_KEY_OLDER_MESSAGE &&
@@ -711,6 +716,7 @@ State_transportProtocolError :: proc(
 	State_voiceE2EEProtocolError(state, serverID, message)
 	State_messageChangeProtocolError(state, serverID, message)
 	State_messageReportsProtocolError(state, serverID, message)
+	State_directEditProtocolError(state, serverID, message)
 }
 
 // Applies one decoded runtime event. Fields whose ownership moves into State are cleared on
@@ -734,6 +740,8 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		)
 	case .RoomKeyEnvelopeReceived, .RoomKeysReceived:
 		State_receiveRoomKeys(state, event)
+	case .SealRefused:
+		State_sealRefused(state, event.serverID, event.sealRefused)
 	case .RoomKeyRequested:
 		State_receiveRoomKeyRequest(
 			state,

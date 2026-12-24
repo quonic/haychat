@@ -450,7 +450,7 @@ say "room_key_envelopes, all: $(db "SELECT count(*) || ' rows, ' ||
 	coalesce(sum(octet_length(envelope)), 0) || ' envelope bytes; table ' ||
 	pg_size_pretty(pg_total_relation_size('room_key_envelopes'))
 	FROM room_key_envelopes")"
-# Version 2 room key envelopes (protocol 40) keep their wraps in a table of their own.
+# Room key envelopes keep their wraps in a table of their own (since protocol 40).
 say "room_key_envelope_wraps, this run's rooms: $(db "SELECT count(*) || ' rows, ' ||
 	coalesce(sum(octet_length(w.wrap)), 0) || ' wrap bytes'
 	FROM room_key_envelope_wraps w JOIN room_key_envelopes e ON e.id = w.envelope_id

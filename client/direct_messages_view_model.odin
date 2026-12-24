@@ -47,6 +47,14 @@ directMessageBadge :: proc(
 	return "", .Muted
 }
 
+// What stands in place of a Failed message: it is signed by its sender, but did not open.
+directFailedText :: proc(security: DirectMessageSecurity) -> string {
+	if security.envelopeError == .UnknownWrapKey {
+		return DIRECT_UNKNOWN_KEY_TEXT
+	}
+	return DIRECT_UNDECRYPTABLE_TEXT
+}
+
 // The text shown for a message: its content, or a placeholder for an envelope that could not
 // be opened (never retried) or a message waiting for its sender's key. A plaintext message
 // waiting for the key keeps its text in content but shows only the placeholder until its
@@ -59,7 +67,7 @@ directMessageText :: proc(entry: DirectMessageEntry) -> (text: string, placehold
 	}
 	switch entry.security.protection {
 	case .Failed:
-		return DIRECT_UNDECRYPTABLE_TEXT, true
+		return directFailedText(entry.security), true
 	case .Pending:
 		if len(entry.envelope) > 0 {
 			return DIRECT_OPENING_TEXT, true

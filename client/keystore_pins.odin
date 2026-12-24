@@ -155,6 +155,17 @@ KeyPin_sealingBundle :: proc(pin: ^KeyPin) -> (found: ^KeyPinBundle) {
 	return found
 }
 
+// The name of the encryption key that KeyPin_sealingBundle has, as a wrap sealed to it carries it
+// (protocol 49). Zero without such a bundle or without its ML-KEM key's digest: nothing is sealed
+// then.
+KeyPin_encryptionKeyID :: proc(pin: ^KeyPin) -> common.EncryptionKeyID {
+	bundle := KeyPin_sealingBundle(pin)
+	if bundle == nil || bundle.kemAlgorithm == .None {
+		return {}
+	}
+	return common.encryptionKeyID(bundle.encryptionPublicKey, bundle.kemDigest)
+}
+
 // Whether digest, from ServerUserKeyDigests (protocol 43, #259), is that of an account of which the
 // server knows exactly what is pinned: the same merged devices, with the same bundles
 // (common.accountKeyDigest). It covers createdAt, so the same keys signed again are fetched once.

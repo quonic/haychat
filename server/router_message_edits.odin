@@ -239,14 +239,13 @@ MainRouterState_handleClientEditDirectMessage :: proc(
 		senderIdentityPublicKey = session.clientIdentityPublicKey,
 	}
 	if len(req.envelope) > 0 {
-		// Protocol 40: a version 2 envelope only, as for a new direct message.
-		envelope, _, structureErr := common.checkEnvelopeV2Structure(req.envelope)
+		// Protocol 49: a version 3 envelope only, as for a new direct message.
+		envelope, structureErr := common.checkEnvelopeV3Structure(req.envelope)
 		if len(req.content) != 0 ||
 		   req.signature != {} ||
 		   len(req.envelope) > common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES ||
 		   structureErr != .None ||
-		   envelope.kind != .DirectMessage ||
-		   envelope.wrapCount != 2 {
+		   envelope.kind != .DirectMessage {
 			MainRouterState_sendMessageRefusal(
 				pm,
 				state,
@@ -415,6 +414,7 @@ MainRouterState_sendMessageChange :: proc(
 			messageID = request.messageId,
 			messageChangePeerID = request.peerUserId,
 			messageModeration = request.moderation,
+			editClientMessageID = request.clientMessageId,
 		},
 	)
 }
@@ -439,7 +439,7 @@ MainRouterState_messageChangeRefusal :: proc(
 	action: common.DatabaseMessageChangeAction,
 ) -> string {
 	switch outcome {
-	case .Applied:
+	case .Applied, .OutdatedKeys: // OutdatedKeys is answered with ServerSealRefused.
 		return ""
 	case .NotMember:
 		return "Not a room member"
@@ -486,6 +486,22 @@ MainRouterState_handleMessageChangeResult :: proc(
 	if !response.success || !changedOK {
 		if live {
 			MainRouterState_databaseFailed(pm, state, request.peerID, response, changedOK)
+		}
+		return
+	}
+	if changed.outcome == .OutdatedKeys {
+		// Protocol 49: names the edit, which the session seals again.
+		if live {
+			MainRouterState_sendPeerMessage(
+				pm,
+				state,
+				request.peerID,
+				.ServerSealRefused,
+				common.ServerSealRefusedPayload {
+					clientMessageId = request.editClientMessageID,
+					userIds = changed.outdatedUserIDs,
+				},
+			)
 		}
 		return
 	}
