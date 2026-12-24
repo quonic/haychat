@@ -4,8 +4,8 @@
 > the message, I4, loading, I5, pictures in the chat, I6, GIFs that play, and I7, the larger view,
 > are written; what they changed or decided is worked in below (for I5 to I7 in section 7, Details
 > for package I5, I6 and I7). The maintainer's decisions are in section 13. Still open from I1: a
-run inside Flatpak and on an > older kernel (section 14). Package I0, the trial on Windows, is done:
-the decoder can be locked > down there (section 3, What the trial found).
+> run inside Flatpak and on an older kernel (section 14). Package I0, the trial on Windows, is
+> done: the decoder can be locked down there (section 3, What the trial found).
 > Protocol and migration numbers are placeholders: each package takes the next free number when
 > it merges.
 
