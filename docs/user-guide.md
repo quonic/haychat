@@ -127,6 +127,9 @@ What does not work yet:
   them until HayChat starts again or the display's scale changes.
 - A text that uses 16 or more of the system's fonts gets no others, and HayChat keeps at most 64
   open. A message made to show every script there is keeps some of its boxes.
+- **Emoji newer than HayChat's font** (it has those of Unicode 14) come from the system's fonts,
+  without their colors. One that is made of several, such as a person walking to the right, shows
+  as its parts: a person and an arrow.
 - **Very long Chinese or Japanese messages** (more than a thousand characters) can make the window
   stop for a moment when they first show and when its width changes.
 
