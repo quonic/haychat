@@ -107,7 +107,8 @@ ButtonOptions :: struct {
 	background: Maybe(Color), // Fill for a filled button; hover and press lighten it
 }
 
-// A flat button that highlights on hover. Returns true when clicked.
+// A flat button that highlights on hover. Returns true when clicked. It looks disabled while it
+// is held back (guard.odin).
 button :: proc(
 	ctx: ^Context,
 	id: ID,
@@ -116,6 +117,13 @@ button :: proc(
 	options: ButtonOptions = {},
 ) -> bool {
 	it := interact(ctx, id, r)
+	options := options
+	if guardHolds(ctx) {
+		options.color = ctx.theme.fgMuted
+		if options.background != nil {
+			options.background = ctx.theme.hover
+		}
+	}
 	radius := dp(ctx, ctx.theme.cornerRadius)
 	if it.hovered {
 		ctx.wantCursor = .POINTER

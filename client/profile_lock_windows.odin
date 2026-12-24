@@ -3,6 +3,7 @@ package client
 // The Windows half of profile_lock.odin: LockFileEx on the lock file.
 
 import "core:fmt"
+import "core:os"
 import win "core:sys/windows"
 
 // Opens (creating it) and locks the first byte of path without waiting. The handle is not
@@ -14,8 +15,13 @@ profileLockAcquirePath :: proc(
 	result: ProfileLockResult,
 	detail: string,
 ) {
+	absolute, absoluteErr := os.get_absolute_path(path, context.temp_allocator)
+	if absoluteErr != nil {
+		return {}, .Failed, fmt.tprintf("cannot find %s: %v", path, absoluteErr)
+	}
+	verbatim := windowsVerbatimPath(absolute, context.temp_allocator)
 	handle := win.CreateFileW(
-		win.utf8_to_wstring(path, context.temp_allocator),
+		win.utf8_to_wstring(verbatim, context.temp_allocator),
 		win.GENERIC_READ | win.GENERIC_WRITE,
 		win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
 		nil,

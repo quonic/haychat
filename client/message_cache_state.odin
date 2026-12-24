@@ -112,6 +112,7 @@ State_messageCacheStart :: proc(state: ^State) {
 State_messageCacheStop :: proc(state: ^State) {
 	cache := &state.messageCache
 	if cache.worker != nil {
+		State_keyBackupLeaveWorker(state)
 		MessageCacheWorker_finish(cache.worker)
 		State_pollMessageCache(state)
 		// What the last reports changed in the key stores.
@@ -262,43 +263,12 @@ messageCacheAsk :: proc(
 	if answer.result != .Found {
 		return
 	}
-	message := found.message
-	defer crypto.zero_explicit(&message.messageKey, size_of(message.messageKey))
 	err: common.E2EEError
-	if conversation.key.kind == .Room {
-		answer.content, err = common.openRoomMessageEvidence(
-			message.evidence,
-			{
-				serverIdentityPublicKey = conversation.key.serverKey,
-				roomID = conversation.key.id,
-				senderUserID = message.senderUserID,
-				clientMessageID = message.clientMessageID,
-			},
-			message.identityKey,
-			message.messageKey,
-		)
-		if err == .None {
-			sealed, _ := common.decodeSealedRoomMessage(message.evidence)
-			answer.header = sealed.header
-		}
-	} else {
-		recipientID := conversation.key.id
-		if message.senderUserID == recipientID {
-			recipientID = conversation.accountUserID
-		}
-		answer.content, err = common.openDirectMessageEvidence(
-			message.evidence,
-			{
-				serverIdentityPublicKey = conversation.key.serverKey,
-				senderUserID = message.senderUserID,
-				recipientUserID = recipientID,
-				senderIdentityPublicKey = message.identityKey,
-				recipientIdentityPublicKey = message.recipientIdentityKey,
-				clientMessageID = message.clientMessageID,
-			},
-			message.messageKey,
-		)
-	}
+	answer.content, answer.header, err = messageCacheOpenEvidence(
+		conversation.key,
+		conversation.accountUserID,
+		&found.message,
+	)
 	if err != .None || answer.content.hasReplaces != isEdit {
 		fmt.println("[Warning] A cached message did not open:", err)
 		messageCachePlaintextFree(&answer.content)
@@ -307,7 +277,51 @@ messageCacheAsk :: proc(
 	return
 }
 
-@(private = "file")
+// Opens what a record keeps of a message of the conversation key, as accountUserID has it. The
+// caller frees content with messageCachePlaintextFree.
+messageCacheOpenEvidence :: proc(
+	key: MessageCacheKey,
+	accountUserID: int,
+	message: ^MessageCacheMessage,
+) -> (
+	content: common.SealedDirectMessagePlaintext,
+	header: common.RoomMessageHeader,
+	err: common.E2EEError,
+) {
+	if key.kind == .Room {
+		content, err = common.openRoomMessageEvidence(
+			message.evidence,
+			{
+				serverIdentityPublicKey = key.serverKey,
+				roomID = key.id,
+				senderUserID = message.senderUserID,
+				clientMessageID = message.clientMessageID,
+			},
+			message.identityKey,
+			message.messageKey,
+		)
+		if err == .None {
+			sealed, _ := common.decodeSealedRoomMessage(message.evidence)
+			header = sealed.header
+		}
+		return
+	}
+	recipientID := key.id if message.senderUserID != key.id else accountUserID
+	content, err = common.openDirectMessageEvidence(
+		message.evidence,
+		{
+			serverIdentityPublicKey = key.serverKey,
+			senderUserID = message.senderUserID,
+			recipientUserID = recipientID,
+			senderIdentityPublicKey = message.identityKey,
+			recipientIdentityPublicKey = message.recipientIdentityKey,
+			clientMessageID = message.clientMessageID,
+		},
+		message.messageKey,
+	)
+	return
+}
+
 messageCachePlaintextFree :: proc(plaintext: ^common.SealedDirectMessagePlaintext) {
 	wipeString(plaintext.content)
 	common.SealedDirectMessagePlaintext_deinit(plaintext)
@@ -960,6 +974,11 @@ State_messageCacheRoomsListed :: proc(state: ^State, serverID: int) {
 	State_messageCacheCheckServer(state, serverID)
 }
 
+// Whether the server sent its room list in this session.
+State_messageCacheHasRoomList :: proc(state: ^State, serverID: int) -> bool {
+	return messageCacheContains(state.messageCache.listedServers[:], serverID)
+}
+
 @(private = "file")
 messageCacheContains :: proc(serverIDs: []int, serverID: int) -> bool {
 	for candidate in serverIDs {
@@ -1112,6 +1131,9 @@ State_pollMessageCache :: proc(state: ^State) -> (changed: bool) {
 		case .Loaded:
 			State_messageCacheLoaded(state, event.key)
 			changed = true
+		case .Imported:
+			State_messageCacheImported(state, event.key)
+			changed = true
 		case .Report:
 			State_messageCacheReported(state, event.key, event.report, &reported)
 			State_storageFilesChanged(state)
@@ -1183,8 +1205,19 @@ State_messageCacheReported :: proc(
 
 // The file of key was read: what was opened from the page is compared with it, and what waited
 // for it is opened.
-@(private = "file")
 State_messageCacheLoaded :: proc(state: ^State, key: MessageCacheKey) {
+	State_messageCacheApply(state, key, false)
+}
+
+// Messages from a key backup were added to the file of key: also what did not open before may be
+// in it. Tombstones that are loaded are told again, for what came after them.
+@(private = "file")
+State_messageCacheImported :: proc(state: ^State, key: MessageCacheKey) {
+	State_messageCacheApply(state, key, true)
+}
+
+@(private = "file")
+State_messageCacheApply :: proc(state: ^State, key: MessageCacheKey, isNew: bool) {
 	serverIDs := make([dynamic]int, context.temp_allocator)
 	for &server in state.e2ee {
 		if server.store.loaded && server.store.serverPublicKey == key.serverKey {
@@ -1193,10 +1226,10 @@ State_messageCacheLoaded :: proc(state: ^State, key: MessageCacheKey) {
 	}
 	for serverID in serverIDs {
 		if key.kind == .Room {
-			State_roomChainsCompareWithCache(state, serverID, key.id)
+			State_roomChainsCompareWithCache(state, serverID, key.id, isNew)
 			State_roomChainsReopenPending(state, serverID, key.id)
 		} else {
-			State_directCompareWithCache(state, serverID, key.id)
+			State_directCompareWithCache(state, serverID, key.id, isNew)
 			State_directReopenPending(state, serverID)
 			State_messageEditsKeysChanged(state, serverID)
 		}
@@ -1204,9 +1237,13 @@ State_messageCacheLoaded :: proc(state: ^State, key: MessageCacheKey) {
 }
 
 // What was opened from pages before the file was read, compared with it: a copy of another message,
-// one its author deleted, and the time it had first.
+// one its author deleted, and the time it had first. With isNew also what did not open.
 @(private = "file")
-State_directCompareWithCache :: proc(state: ^State, serverID, peerUserID: int) {
+State_directCompareWithCache :: proc(
+	state: ^State,
+	serverID, peerUserID: int,
+	isNew: bool,
+) {
 	index := State_serverDirectCacheIndex(state^, serverID)
 	if index < 0 {
 		return
@@ -1215,9 +1252,10 @@ State_directCompareWithCache :: proc(state: ^State, serverID, peerUserID: int) {
 	defer DirectOpenKeys_wipe(&keys)
 	for &summary in state.serverDirectCaches[index].conversations {
 		if summary.peerUserId == peerUserID &&
-		   summary.security.protection == .Encrypted &&
+		   (isNew || summary.security.protection == .Encrypted) &&
 		   State_messageCacheDirectPreview(state, serverID, &summary, false) {
 			State_directPreviewSettleEdits(state, serverID, keys, &summary)
+			State_directEntryOpened(state, serverID, peerUserID, summary.security)
 		}
 	}
 	for &conversation in state.serverDirectCaches[index].caches {
@@ -1225,10 +1263,29 @@ State_directCompareWithCache :: proc(state: ^State, serverID, peerUserID: int) {
 			continue
 		}
 		for &entry in conversation.messages {
-			if entry.deleted || entry.security.protection != .Encrypted {
+			wasEncrypted := entry.security.protection == .Encrypted
+			if entry.deleted && isNew {
+				State_directEntrySettleEdits(state, serverID, &entry)
+			}
+			if entry.deleted || (!wasEncrypted && !isNew) {
 				continue
 			}
-			if State_messageCacheDirectEntry(state, serverID, &entry) && entry.deleted {
+			isFound := State_messageCacheDirectEntry(state, serverID, &entry)
+			if isFound && !entry.deleted && !wasEncrypted {
+				entry.earlierIdentity = State_messageSentEarlierIdentity(
+					state,
+					serverID,
+					0,
+					entry.senderId,
+					entry.signedWith,
+				)
+				State_directEntryOpened(state, serverID, peerUserID, entry.security)
+				State_directNote(state, .Opened, serverID, peerUserID, entry.id)
+			}
+			if isNew {
+				MessageEditView_retryFailed(&entry.edit)
+			}
+			if isNew || (isFound && entry.deleted) {
 				State_directEntrySettleEdits(state, serverID, &entry)
 			}
 		}
