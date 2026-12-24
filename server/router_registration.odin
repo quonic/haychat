@@ -476,13 +476,15 @@ MainRouterState_loadRestrictedUsers :: proc(pm: ^ProcessManager, state: ^MainRou
 MainRouterState_handleRestrictedUsersResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
+	request: PendingDBRequest,
 	response: common.DatabaseQueryResponse,
 ) {
 	loaded, loadedOK := response.result.(common.DatabaseRestrictedUsersResult)
 	if !response.success || !loadedOK {
-		fmt.printfln("[Main] Could not load restricted accounts: %s", response.message)
+		MainRouterState_databaseChangesFailed(state, request, response.message)
 		return
 	}
+	state.databaseChangesRetry.failures = 0
 	if !state.restrictedUsersLoaded {
 		clear(&state.restrictedUserIDs)
 		for userID in loaded.userIds {

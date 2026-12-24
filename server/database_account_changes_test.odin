@@ -439,6 +439,33 @@ accountChangesTestUserUpdates :: proc(
 	return
 }
 
+// What the last ServerListRooms peerID got lets it do in roomID.
+@(private = "file")
+accountChangesTestRoomPermissions :: proc(
+	messages: []RouterChangeTestMessage,
+	peerID: u32,
+	roomID: int,
+) -> (
+	common.RoomPermissions,
+	bool,
+) {
+	#reverse for message in messages {
+		if message.peerID != peerID || message.messageType != .ServerListRooms {
+			continue
+		}
+		listed: common.ServerListRoomsPayload
+		err := cbor.unmarshal(message.payload, &listed, allocator = context.temp_allocator)
+		assert(err == nil, "expected its payload")
+		for room in listed.rooms {
+			if room.id == roomID {
+				return room.myPermissions, true
+			}
+		}
+		return {}, false
+	}
+	return {}, false
+}
+
 // #75 acceptance: deploy/sql/make-admin.sql run while clients are connected, and then the other
 // changes an operator can make to roles, bans and names, reach the sessions as the messages of a
 // client-made change; and an admin's own action, which fires the same triggers, is told once.
@@ -568,7 +595,9 @@ testAccountChangesInTheDatabaseReachSessionsAgainstPostgreSQL :: proc(t: ^testin
 	)
 	accountChangesTestClear(&messages)
 
-	// A role made, given and taken in the database, with its Role room.
+	// A role made, given and deleted in the database, with its Role room and its grant in a
+	// Public room where everyone else may only write. It gives no server permission, so its
+	// room permissions are all its holder loses with it.
 	databaseDefaultRoomTestExec(
 		conn,
 		"a role and its room",
@@ -576,8 +605,14 @@ testAccountChangesInTheDatabaseReachSessionsAgainstPostgreSQL :: proc(t: ^testin
 			"BEGIN; INSERT INTO server_roles (id, name, permissions) VALUES (71, 'crew', 0); " +
 			"INSERT INTO rooms (id, name, access) VALUES (81, 'bridge', 4); " +
 			"INSERT INTO room_access_roles (room_id, role_id) VALUES (81, 71); " +
+			"INSERT INTO rooms (id, name, access, everyone_permissions) " +
+			"VALUES (82, 'stage', 1, 1); " +
+			"INSERT INTO room_members (room_id, user_id) VALUES (82, %d); " +
+			"INSERT INTO room_role_permissions (room_id, role_id, permissions) " +
+			"VALUES (82, 71, 2); " +
 			"DELETE FROM user_server_roles WHERE user_id = %d; " +
 			"INSERT INTO user_server_roles (user_id, role_id) VALUES (%d, 71); COMMIT",
+			bobID,
 			bobID,
 			bobID,
 		),
@@ -605,13 +640,32 @@ testAccountChangesInTheDatabaseReachSessionsAgainstPostgreSQL :: proc(t: ^testin
 		bobCrewFound && !bobCrew.isAdmin && bobCrew.permissions == {},
 		fmt.tprintf("expected bob no longer an admin, got %v", bobCrew),
 	)
+	stage, _ := accountChangesTestRoomPermissions(messages[:], 2, 82)
+	assert(
+		stage == {.SendMessages, .SpeakInVoice},
+		fmt.tprintf("expected the crew to speak on the stage, got %v", stage),
+	)
 	accountChangesTestClear(&messages)
 
-	databaseDefaultRoomTestExec(conn, "drop the role", "DELETE FROM server_roles WHERE id = 71")
+	// The cascade notifies bob before the role, and the listener may read the two in one pass or
+	// in two. Written once more first, the role comes first either way: then bob's own
+	// notification finds nothing changed, and only the role's can bring his room list.
+	databaseDefaultRoomTestExec(
+		conn,
+		"drop the role",
+		"BEGIN; UPDATE server_roles SET name = 'crew' WHERE id = 71; " +
+		"DELETE FROM server_roles WHERE id = 71; COMMIT",
+	)
 	for routerChangeTestCount(messages[:], 2, .ServerRoleDeleted) == 0 ||
-	    routerChangeTestCount(messages[:], 2, .ServerRoomMembershipChanged) == 0 {
+	    routerChangeTestCount(messages[:], 2, .ServerRoomMembershipChanged) == 0 ||
+	    routerChangeTestCount(messages[:], 2, .ServerListRooms) == 0 {
 		databaseNotifyTestPump(&h, conn, peers[:], &messages, deadline, "expected crew gone")
 	}
+	stage, _ = accountChangesTestRoomPermissions(messages[:], 2, 82)
+	assert(
+		stage == {.SendMessages},
+		fmt.tprintf("expected bob told he may no longer speak on the stage, got %v", stage),
+	)
 	members := databaseMigrationTestValue(
 		conn,
 		"SELECT count(*)::text FROM room_members WHERE room_id = 81",
@@ -619,16 +673,29 @@ testAccountChangesInTheDatabaseReachSessionsAgainstPostgreSQL :: proc(t: ^testin
 	assert(members == "0", fmt.tprintf("expected the Role room empty, got %s", members))
 	accountChangesTestClear(&messages)
 
-	// A ban ends bob's session with its reason, as an admin's does.
+	// A ban ends bob's session with its reason, as an admin's does, also when the first read of
+	// it fails: a statement error (here a table that is away) restarts nothing, so the router
+	// has to ask again.
 	databaseDefaultRoomTestExec(
 		conn,
-		"ban bob",
+		"ban bob while the read cannot work",
 		fmt.tprintf(
+			"ALTER TABLE room_access_roles RENAME TO room_access_roles_away; " +
 			"UPDATE users SET banned_at = now(), ban_reason = 'sql ban' WHERE id = %d",
 			bobID,
 		),
 	)
+	for !h.state.databaseChangesRetry.waiting {
+		databaseNotifyTestPump(&h, conn, peers[:], &messages, deadline, "expected a failed read")
+	}
+	assert(MainRouterState_isUserOnline(&h.state, bobID), "expected bob still connected")
+	databaseDefaultRoomTestExec(
+		conn,
+		"put the table back",
+		"ALTER TABLE room_access_roles_away RENAME TO room_access_roles",
+	)
 	for {
+		MainRouterState_databaseChangesTick(&h.pm, &h.state, time.tick_now())
 		_, _, isBanned, _ := accountChangesTestUserUpdates(messages[:], 1, bobID)
 		if isBanned {
 			break

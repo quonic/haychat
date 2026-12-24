@@ -7,6 +7,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 
 // Roles, bans and names changed in the database (#75, router_known_accounts.odin and
 // router_database_changes.odin): each reaches the sessions with the messages of a client-made
@@ -458,6 +459,7 @@ testRoleRowsChangedInTheDatabaseReachSessions :: proc(t: ^testing.T) {
 	deleted := common.DatabaseAccountChangesResult{}
 	append(&deleted.deletedRoleIds, KNOWN_TEST_ROLE)
 	knownTestAnswer(&h, query, deleted)
+	knownTestExpectRoomList(&h, 5, "the deleted role's grants")
 	query, _ = knownTestNotify(&h, .Accounts, []int{5})
 	holder := knownTestChange(knownTestAccount(5, "erin"))
 	append(
@@ -486,6 +488,228 @@ testRoleRowsChangedInTheDatabaseReachSessions :: proc(t: ^testing.T) {
 	)
 	routerChangeTestDropQueries(&h)
 	knownTestExpectQuiet(&h, knownTestAccount(5, "erin"), "a deleted role announced twice")
+}
+
+// Requires that exactly userID's room list is read, after whatever its test did.
+@(private = "file")
+knownTestExpectRoomList :: proc(h: ^RouterTestHarness, userID: int, why: string) {
+	query := routerPollDatabaseQuery(h)
+	defer IPC__database_query_request_deinit(query.request)
+	listed, isRoomList := query.request.(common.DatabaseRoomListRequest)
+	assert(
+		isRoomList && listed.userId == userID,
+		fmt.tprintf("expected account %d's room list resent for %s, got %v", userID, why, query),
+	)
+	routerTestExpectNoDatabaseQuery(h, why)
+}
+
+// A role that gives no server permission still carries room grants (protocol 24): given, taken
+// or deleted in the database, its holder gets a fresh room list, which is also what the voice
+// relay learns a lost Speak from. A deletion takes the role off the holder in the snapshot
+// before the holder's own notification, which therefore finds nothing.
+@(test)
+testRoleWithoutPermissionsInTheDatabaseResendsRoomLists :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	transports: [3]common.TransportState
+	defer for &transport in transports {
+		common.TransportState_deinit(&transport)
+	}
+	routerChangeTestSignIn(&h, &transports)
+	knownTestLoad(&h)
+	SPEAKERS :: 9
+	give :: proc(h: ^RouterTestHarness) {
+		query, _ := knownTestNotify(h, .Roles, []int{SPEAKERS})
+		made := common.DatabaseAccountChangesResult{}
+		append(&made.roles, knownTestRole(SPEAKERS, "speakers", {}))
+		knownTestAnswer(h, query, made)
+		routerTestExpectNoDatabaseQuery(h, "a room list resent for a role nobody holds")
+		query, _ = knownTestNotify(h, .Accounts, []int{2})
+		knownTestAnswer(h, query, knownTestChange(knownTestAccount(2, "bob", {SPEAKERS})))
+		knownTestExpectRoomList(h, 2, "the role given")
+	}
+
+	give(&h)
+	query, _ := knownTestNotify(&h, .Accounts, []int{2})
+	knownTestAnswer(&h, query, knownTestChange(knownTestAccount(2, "bob")))
+	knownTestExpectRoomList(&h, 2, "the role taken")
+
+	give(&h)
+	query, _ = knownTestNotify(&h, .Roles, []int{SPEAKERS})
+	deleted := common.DatabaseAccountChangesResult{}
+	append(&deleted.deletedRoleIds, SPEAKERS)
+	knownTestAnswer(&h, query, deleted)
+	knownTestExpectRoomList(&h, 2, "the role deleted")
+	dropped := routerChangeTestCollect(&h, nil)
+	RouterChangeTestMessages_deinit(&dropped)
+	knownTestExpectQuiet(&h, knownTestAccount(2, "bob"), "the deleted role's holder told twice")
+
+	// Deleted while the listener was away: the resync reads the role and its holder together.
+	give(&h)
+	assert(
+		mainLoopHandleMessage(&h.pm, &h.state, DatabaseChangeListening{}),
+		"expected the main loop to keep running",
+	)
+	restricted := routerPollDatabaseQuery(&h)
+	_, isRestricted := restricted.request.(common.DatabaseRestrictedUsersRequest)
+	assert(isRestricted, "expected the restricted accounts read first")
+	query = routerPollDatabaseQuery(&h)
+	now := common.DatabaseKnownAccountsResult{}
+	append(
+		&now.accounts,
+		knownTestState(1, "admin", {KNOWN_TEST_ADMIN_ROLE}, common.SERVER_PERMISSIONS_ALL),
+		knownTestState(2, "bob"),
+		knownTestState(5, "erin", {KNOWN_TEST_ROLE}, {.ManageRooms}),
+	)
+	append(
+		&now.roles,
+		knownTestRole(KNOWN_TEST_ADMIN_ROLE, "admin", common.SERVER_PERMISSIONS_ALL, true),
+		knownTestRole(KNOWN_TEST_ROLE, "builders", {.ManageRooms}),
+	)
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		query.request_id,
+		common.DatabaseQueryResponse{success = true, result = now},
+	)
+	reread := routerPollDatabaseQuery(&h)
+	request, requestOK := reread.request.(common.DatabaseAccountChangesRequest)
+	assert(
+		requestOK &&
+		slice.equal(request.userIds[:], []int{2}) &&
+		slice.equal(request.roleIds[:], []int{SPEAKERS}),
+		fmt.tprintf("expected the role and its holder read again, got %v", reread.request),
+	)
+	both := knownTestChange(knownTestAccount(2, "bob"))
+	append(&both.deletedRoleIds, SPEAKERS)
+	knownTestAnswer(&h, reread, both)
+	knownTestExpectRoomList(&h, 2, "the role deleted while nobody listened")
+}
+
+// The database worker answers a failed statement and carries on, so nothing restarts: the read
+// is asked again for the same rows after a pause that grows, also when the database service
+// took it with it, until one works. Without that a banned account stayed connected.
+@(test)
+testFailedReadOfADatabaseChangeIsAskedAgain :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	transports: [3]common.TransportState
+	defer for &transport in transports {
+		common.TransportState_deinit(&transport)
+	}
+	routerChangeTestSignIn(&h, &transports)
+	knownTestLoad(&h)
+	fail :: proc(h: ^RouterTestHarness, query: DatabaseQuery) {
+		IPC__database_query_request_deinit(query.request)
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			query.request_id,
+			databaseErrorResponse(strings.clone("deadlock detected")),
+		)
+	}
+	// Nothing goes out before the pause is over; returns the time it is.
+	expectPause :: proc(h: ^RouterTestHarness, pause: time.Duration) -> time.Tick {
+		now := time.tick_now()
+		MainRouterState_databaseChangesTick(&h.pm, &h.state, now)
+		routerTestExpectNoDatabaseQuery(h, "a failed read asked again without a pause")
+		left := time.tick_diff(now, h.state.databaseChangesRetry.dueAt)
+		assert(
+			h.state.databaseChangesRetry.waiting &&
+			left <= pause &&
+			left > pause - 900 * time.Millisecond,
+			fmt.tprintf("expected a pause of %v, got %v", pause, left),
+		)
+		return h.state.databaseChangesRetry.dueAt
+	}
+	poll :: proc(h: ^RouterTestHarness) -> (DatabaseQuery, common.DatabaseAccountChangesRequest) {
+		query := routerPollDatabaseQuery(h)
+		request, requestOK := query.request.(common.DatabaseAccountChangesRequest)
+		assert(requestOK, fmt.tprintf("expected the rows read again, got %v", query.request))
+		return query, request
+	}
+
+	// Two failed reads, one of them twice, become one.
+	ban, _ := knownTestNotify(&h, .Accounts, []int{5})
+	again, _ := knownTestNotify(&h, .Accounts, []int{2, 5})
+	role, _ := knownTestNotify(&h, .Roles, []int{KNOWN_TEST_ROLE})
+	for query in ([]DatabaseQuery{ban, again, role}) {
+		fail(&h, query)
+	}
+	routerTestExpectNoNetworkMessage(&h, "a failed read announced something")
+	due := expectPause(&h, time.Second)
+	MainRouterState_databaseChangesTick(&h.pm, &h.state, due)
+	query, request := poll(&h)
+	assert(
+		slice.equal(request.userIds[:], []int{5, 2}) &&
+		slice.equal(request.roleIds[:], []int{KNOWN_TEST_ROLE}),
+		fmt.tprintf("expected every row of the failed reads, got %v", request),
+	)
+	routerTestExpectNoDatabaseQuery(&h, "more than the failed rows were read")
+	fail(&h, query)
+	due = expectPause(&h, 2 * time.Second)
+
+	// The database service stops with the read under way.
+	MainRouterState_databaseChangesTick(&h.pm, &h.state, due)
+	query, _ = poll(&h)
+	IPC__database_query_request_deinit(query.request)
+	MainRouterState_prepareForProcessStop(&h.pm, &h.state, .Database, "database restarting")
+	due = expectPause(&h, 4 * time.Second)
+	MainRouterState_databaseChangesTick(&h.pm, &h.state, due)
+	query, request = poll(&h)
+	assert(
+		slice.equal(request.userIds[:], []int{5, 2}),
+		fmt.tprintf("expected the same rows again, got %v", request),
+	)
+	knownTestAnswer(
+		&h,
+		query,
+		knownTestChange(
+			knownTestAccount(5, "erin", {KNOWN_TEST_ROLE}, {.ManageRooms}, isBanned = true),
+			"spam",
+		),
+	)
+	assert(!MainRouterState_isUserOnline(&h.state, 5), "expected erin's session over at last")
+	assert(
+		!h.state.databaseChangesRetry.waiting && h.state.databaseChangesRetry.failures == 0,
+		"expected nothing left to ask again",
+	)
+	MainRouterState_databaseChangesTick(&h.pm, &h.state, time.tick_add(due, time.Hour))
+	routerTestExpectNoDatabaseQuery(&h, "a read that worked asked again")
+
+	// A resync's loads, and a restriction (#116), are asked again too.
+	mainLoopHandleMessage(&h.pm, &h.state, DatabaseChangeListening{})
+	mainLoopHandleMessage(
+		&h.pm,
+		&h.state,
+		DatabaseChangeNotification {
+			channel = .Restricted,
+			ids = slice.clone_to_dynamic([]int{2}),
+		},
+	)
+	for _ in 0 ..< 3 {
+		fail(&h, routerPollDatabaseQuery(&h))
+	}
+	due = expectPause(&h, time.Second)
+	MainRouterState_databaseChangesTick(&h.pm, &h.state, due)
+	restricted := routerPollDatabaseQuery(&h)
+	defer IPC__database_query_request_deinit(restricted.request)
+	changed, isChanged := restricted.request.(common.DatabaseRestrictedChangesRequest)
+	assert(
+		isChanged && slice.equal(changed.userIds[:], []int{2}),
+		fmt.tprintf("expected the restriction read again first, got %v", restricted.request),
+	)
+	_, isRestrictedLoad :=
+		routerPollDatabaseQuery(&h).request.(common.DatabaseRestrictedUsersRequest)
+	_, isAccountsLoad := routerPollDatabaseQuery(&h).request.(common.DatabaseKnownAccountsRequest)
+	assert(isRestrictedLoad && isAccountsLoad, "expected both loads asked again")
+	routerTestExpectNoDatabaseQuery(&h, "more than what failed was asked again")
 }
 
 // The router's own actions fire the same triggers; each notification finds the action already

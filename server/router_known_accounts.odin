@@ -40,13 +40,15 @@ MainRouterState_loadKnownAccounts :: proc(pm: ^ProcessManager, state: ^MainRoute
 MainRouterState_handleKnownAccountsResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
+	request: PendingDBRequest,
 	response: common.DatabaseQueryResponse,
 ) {
 	loaded, loadedOK := response.result.(common.DatabaseKnownAccountsResult)
 	if !response.success || !loadedOK {
-		fmt.printfln("[Main] Could not load accounts and roles: %s", response.message)
+		MainRouterState_databaseChangesFailed(state, request, response.message)
 		return
 	}
+	state.databaseChangesRetry.failures = 0
 	if !state.knownAccountsLoaded {
 		MainRouterState_clearKnownAccounts(state)
 		for account in loaded.accounts {
@@ -225,6 +227,20 @@ MainRouterState_noteKnownRole :: proc(state: ^MainRouterState, role: common.Role
 		common.RoleSummary_deinit(known)
 	}
 	state.knownRoles[role.id] = noted
+}
+
+// The accounts clients were last told hold the role, appended to holders. Ask before
+// MainRouterState_sendRoleDeleted, which takes the role off them.
+MainRouterState_appendKnownRoleHolders :: proc(
+	state: ^MainRouterState,
+	roleID: int,
+	holders: ^[dynamic]int,
+) {
+	for userID, account in state.knownAccounts {
+		if slice.contains(account.roleIds[:], roleID) {
+			append(holders, userID)
+		}
+	}
 }
 
 // ServerRoleDeleted went out. Clients take the role off every account themselves, so it leaves

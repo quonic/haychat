@@ -2,6 +2,8 @@ package server
 
 import "../common"
 import "core:fmt"
+import "core:slice"
+import "core:time"
 
 // Database change notifications in the router (#116, #75; database_notifications.odin has the
 // listener and the mechanism). Each channel reads the changed rows again and applies them
@@ -16,6 +18,9 @@ import "core:fmt"
 // before it runs the read the notification caused, so the set is already current then. Roles
 // and Accounts (#75) compare with what clients were last told of each role and account
 // (router_known_accounts.odin), which every action of the router's own keeps current the same way.
+//
+// A read that fails is asked again (DatabaseChangesRetry): the database worker answers a failed
+// statement and carries on, so no restart, and with it no resync, would make up for it.
 
 MainRouterState_handleDatabaseChange :: proc(
 	pm: ^ProcessManager,
@@ -35,11 +40,109 @@ MainRouterState_handleDatabaseChange :: proc(
 // The listener (re)connected: whatever changed while nobody listened was never reported, so
 // every channel's state is read again. The first time it is also the router's start, which
 // MainRouterState_handleRestrictedUsersResult and MainRouterState_handleKnownAccountsResult
-// tell apart. Also after the network service stopped, which drops every pending request
-// (MainRouterState_prepareForProcessStop) and with them the reads of notified changes.
+// tell apart.
 MainRouterState_databaseChangesListening :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
 	MainRouterState_loadRestrictedUsers(pm, state)
 	MainRouterState_loadKnownAccounts(pm, state)
+}
+
+// The reads of changed rows that failed, or that a stopped service took with it, and are asked
+// again: a change nobody reads would be lost, and a banned account stay connected. The IDs
+// are kept rather than left to a resync, which finds only what differs from the snapshot: a
+// deleted role is off its holders there as soon as its own read worked, so a failed read of the
+// holders would leave them in its Role rooms.
+//
+// All of them go again together after a pause that doubles from DATABASE_LISTENER_RETRY_MIN to
+// DATABASE_LISTENER_RETRY_MAX until a read works. It never gives up: at its longest that is a
+// few statements every 30 s.
+DatabaseChangesRetry :: struct {
+	restrictedUserIDs: [dynamic]int,
+	userIDs:           [dynamic]int,
+	roleIDs:           [dynamic]int,
+	loadRestricted:    bool,
+	loadAccounts:      bool,
+	waiting:           bool,
+	dueAt:             time.Tick,
+	failures:          int, // Rounds since a read last worked
+}
+
+DatabaseChangesRetry_deinit :: proc(retry: ^DatabaseChangesRetry) {
+	delete(retry.restrictedUserIDs)
+	delete(retry.userIDs)
+	delete(retry.roleIDs)
+	retry^ = {}
+}
+
+// request, one of the reads of this file or a load, brought no answer: message says why, and is
+// logged once until a read works again.
+MainRouterState_databaseChangesFailed :: proc(
+	state: ^MainRouterState,
+	request: PendingDBRequest,
+	message: string,
+) {
+	addMissing :: proc(ids: ^[dynamic]int, more: []int) {
+		for id in more {
+			if !slice.contains(ids[:], id) {
+				append(ids, id)
+			}
+		}
+	}
+
+	retry := &state.databaseChangesRetry
+	#partial switch request.requestType {
+	case .RestrictedChanges:
+		addMissing(&retry.restrictedUserIDs, request.changedUserIDs[:])
+	case .AccountChanges:
+		addMissing(&retry.userIDs, request.changedUserIDs[:])
+		addMissing(&retry.roleIDs, request.changedRoleIDs[:])
+	case .LoadRestrictedUsers:
+		retry.loadRestricted = true
+	case .LoadKnownAccounts:
+		retry.loadAccounts = true
+	}
+	if retry.waiting {
+		return
+	}
+	if retry.failures == 0 {
+		fmt.printfln(
+			"[Main] Could not read accounts and roles changed in the database (retrying): %s",
+			message,
+		)
+	}
+	pause := DATABASE_LISTENER_RETRY_MIN
+	for _ in 0 ..< retry.failures {
+		pause = min(pause * 2, DATABASE_LISTENER_RETRY_MAX)
+	}
+	retry.failures = min(retry.failures + 1, 16)
+	retry.waiting = true
+	retry.dueAt = time.tick_add(time.tick_now(), pause)
+}
+
+// Called by the main loop every pass: asks again what failed once its pause is over.
+MainRouterState_databaseChangesTick :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	now: time.Tick,
+) {
+	if !state.databaseChangesRetry.waiting ||
+	   time.tick_diff(state.databaseChangesRetry.dueAt, now) < 0 {
+		return
+	}
+	failed := state.databaseChangesRetry
+	defer DatabaseChangesRetry_deinit(&failed)
+	state.databaseChangesRetry = {
+		failures = failed.failures,
+	}
+	// The changes before the loads: a first load announces nothing, so it must not bring in a
+	// change that was still to be announced.
+	MainRouterState_restrictedChangedInDatabase(pm, state, failed.restrictedUserIDs[:])
+	MainRouterState_accountsChangedInDatabase(pm, state, failed.userIDs[:], failed.roleIDs[:])
+	if failed.loadRestricted {
+		MainRouterState_loadRestrictedUsers(pm, state)
+	}
+	if failed.loadAccounts {
+		MainRouterState_loadKnownAccounts(pm, state)
+	}
 }
 
 // Reads userIDs (distinct) again; MainRouterState_handleRestrictedChangesResult applies them.
@@ -68,23 +171,25 @@ MainRouterState_restrictedChangedInDatabase :: proc(
 		state,
 		0,
 		request,
-		PendingDBRequest{requestType = .RestrictedChanges},
+		PendingDBRequest {
+			requestType = .RestrictedChanges,
+			changedUserIDs = slice.clone_to_dynamic(userIDs),
+		},
 	)
 }
 
 MainRouterState_handleRestrictedChangesResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
+	request: PendingDBRequest,
 	response: common.DatabaseQueryResponse,
 ) {
 	changes, changesOK := response.result.(common.DatabaseRestrictedChangesResult)
 	if !response.success || !changesOK {
-		fmt.printfln(
-			"[Main] Could not read restrictions changed in the database: %s",
-			response.message,
-		)
+		MainRouterState_databaseChangesFailed(state, request, response.message)
 		return
 	}
+	state.databaseChangesRetry.failures = 0
 	applied := 0
 	for account in changes.accounts {
 		if MainRouterState_applyRestrictedChange(pm, state, account) {
@@ -131,7 +236,11 @@ MainRouterState_accountsChangedInDatabase :: proc(
 		state,
 		0,
 		request,
-		PendingDBRequest{requestType = .AccountChanges},
+		PendingDBRequest {
+			requestType = .AccountChanges,
+			changedUserIDs = slice.clone_to_dynamic(userIDs),
+			changedRoleIDs = slice.clone_to_dynamic(roleIDs),
+		},
 	)
 }
 
@@ -139,20 +248,21 @@ MainRouterState_accountsChangedInDatabase :: proc(
 // sends, in the order router_roles.odin and router_admin.odin send them: the roles
 // (ServerRoleUpdated, ServerRoleDeleted), then each account (MainRouterState_applyAccountChange),
 // the Role room memberships, and one fresh room list for every account whose roles or
-// permissions moved.
+// permissions moved, a deleted role's holders included.
 MainRouterState_handleAccountChangesResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
+	request: PendingDBRequest,
 	response: common.DatabaseQueryResponse,
 ) {
 	changes, changesOK := response.result.(common.DatabaseAccountChangesResult)
 	if !response.success || !changesOK {
-		fmt.printfln(
-			"[Main] Could not read accounts and roles changed in the database: %s",
-			response.message,
-		)
+		MainRouterState_databaseChangesFailed(state, request, response.message)
 		return
 	}
+	state.databaseChangesRetry.failures = 0
+	resend := make([dynamic]int)
+	defer delete(resend)
 	rolesChanged := 0
 	for role in changes.roles {
 		known, knownOK := state.knownRoles[role.id]
@@ -164,14 +274,17 @@ MainRouterState_handleAccountChangesResult :: proc(
 	}
 	for roleID in changes.deletedRoleIds {
 		if roleID in state.knownRoles {
+			// The role's room grants (protocol 24) went with it, so its holders' room permissions
+			// moved even when it gave no server permission. They are collected before the deletion
+			// takes the role off them in the snapshot: their own notification then finds nothing
+			// different. Sending the list also updates who the voice relay lets speak.
+			MainRouterState_appendKnownRoleHolders(state, roleID, &resend)
 			MainRouterState_sendRoleDeleted(pm, state, roleID)
 			rolesChanged += 1
 		}
 	}
 
 	accountsChanged := 0
-	resend := make([dynamic]int)
-	defer delete(resend)
 	for change in changes.accounts {
 		difference := MainRouterState_applyAccountChange(pm, state, change)
 		if difference != {} {

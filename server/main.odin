@@ -155,12 +155,18 @@ PendingDBRequest :: struct {
 	// reserved for it (router_registration_limits.odin).
 	registrationAddress:         RegistrationAddress,
 	registrationRequestReserved: bool,
+	// RestrictedChanges and AccountChanges: the accounts and roles asked for (owned), so a read
+	// that fails is asked again (DatabaseChangesRetry, router_database_changes.odin).
+	changedUserIDs:              [dynamic]int,
+	changedRoleIDs:              [dynamic]int,
 }
 
 PendingDBRequest_deinit :: proc(request: PendingDBRequest) {
 	delete(request.name)
 	delete(request.description)
 	delete(request.recipientUserIDs)
+	delete(request.changedUserIDs)
+	delete(request.changedRoleIDs)
 	visibility := request.visibility
 	MainRouterVisibilityPayload_deinit(&visibility)
 }
@@ -291,6 +297,8 @@ MainRouterState :: struct {
 	knownAccounts:            map[int]common.DatabaseAccountState,
 	knownRoles:               map[int]common.RoleSummary,
 	knownAccountsLoaded:      bool,
+	// Reads of changes made in the database that failed (router_database_changes.odin).
+	databaseChangesRetry:     DatabaseChangesRetry,
 	// Protocol 26 (router_attachments.odin): uploads, downloads and storage steps.
 	attachments:              RouterAttachmentState,
 	// #105 (router_registration_limits.odin): each address's sign-up buckets, in memory only.
@@ -355,6 +363,7 @@ MainRouterState_deinit :: proc(state: ^MainRouterState) {
 	MainRouterState_clearKnownAccounts(state)
 	delete(state.knownAccounts)
 	delete(state.knownRoles)
+	DatabaseChangesRetry_deinit(&state.databaseChangesRetry)
 	MainRouterState_wipeInviteCodes(state)
 	delete(state.pendingInviteCodes)
 	delete(state.registrationAddresses)
@@ -936,11 +945,9 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 					message,
 				)
 			}
-		case .VisibleRecipients,
-		     .LoadRestrictedUsers,
-		     .RestrictedChanges,
-		     .LoadKnownAccounts,
-		     .AccountChanges:
+		case .VisibleRecipients:
+		case .LoadRestrictedUsers, .RestrictedChanges, .LoadKnownAccounts, .AccountChanges:
+			MainRouterState_databaseChangesFailed(state, request, message)
 		case .LoadVideoSettings:
 			// The video tick asks again (MainRouterState_videoTick).
 			state.video.loadPending = false
@@ -980,8 +987,6 @@ MainRouterState_prepareForProcessStop :: proc(
 			MainRouterState_attachmentsEndSession(pm, state, peerID)
 		}
 		MainRouterState_clearTransientRuntimeState(state)
-		// Reads of changes made in the database went with the pending requests.
-		MainRouterState_databaseChangesListening(pm, state)
 		MainRouterState_voiceReset(pm, state)
 	case .Database:
 		MainRouterState_failPendingDatabaseRequests(pm, state, message)
@@ -2430,13 +2435,13 @@ MainRouterState_handleDatabaseResult :: proc(
 	case .VisibleRecipients:
 		MainRouterState_handleVisibleRecipientsResult(pm, state, request, response)
 	case .LoadRestrictedUsers:
-		MainRouterState_handleRestrictedUsersResult(pm, state, response)
+		MainRouterState_handleRestrictedUsersResult(pm, state, request, response)
 	case .RestrictedChanges:
-		MainRouterState_handleRestrictedChangesResult(pm, state, response)
+		MainRouterState_handleRestrictedChangesResult(pm, state, request, response)
 	case .LoadKnownAccounts:
-		MainRouterState_handleKnownAccountsResult(pm, state, response)
+		MainRouterState_handleKnownAccountsResult(pm, state, request, response)
 	case .AccountChanges:
-		MainRouterState_handleAccountChangesResult(pm, state, response)
+		MainRouterState_handleAccountChangesResult(pm, state, request, response)
 	case .Register:
 		MainRouterState_handleRegisterResult(pm, state, request, response)
 	case .InviteAction:
@@ -2682,6 +2687,8 @@ mainLoop :: proc(pm: ^ProcessManager) {
 		MainRouterState_attachmentsTick(pm, &routerState, time.tick_now())
 		// Video (protocol 36): the allocator once a second, rate-limited sends in between.
 		MainRouterState_videoTick(pm, &routerState, MainRouterState_videoNow(&routerState))
+		// #75: reads of changes made in the database that failed are asked again.
+		MainRouterState_databaseChangesTick(pm, &routerState, time.tick_now())
 
 		if time.since(lastStatusLog) >= SERVER_STATUS_LOG_INTERVAL {
 			mainLogStatus(pm, &routerState)

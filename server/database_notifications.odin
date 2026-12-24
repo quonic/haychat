@@ -38,13 +38,15 @@ import "pg"
 //   idempotent: the router's own changes fire the same triggers, and a resync may report a
 //   change a notification also reports. Restricted compares with MainRouterState.
 //   restrictedUserIDs, Roles and Accounts with what the router last told clients
-//   (router_known_accounts.odin), and none sends anything for a row that already matches.
+//   (router_known_accounts.odin), and none sends anything for a row that already matches. A read
+//   that fails is asked again (DatabaseChangesRetry).
 //
 // Adding a channel: a trigger in a new migration that calls haychat_notify_row_id('haychat_...')
 // on an UPDATE, or haychat_notify_row_change('haychat_...', '<ID column>') for inserts and
 // deletes too or a table without an id column; a DatabaseChangeChannel member with its name in
 // DATABASE_CHANGE_CHANNEL_NAMES; a case in MainRouterState_handleDatabaseChange that reads the
-// rows again; and a resync in MainRouterState_databaseChangesListening.
+// rows again and hands a failure to MainRouterState_databaseChangesFailed; and a resync in
+// MainRouterState_databaseChangesListening.
 
 // The channels the listener LISTENs on. The router switches over every member. One pass is
 // sent in this order: Roles before Accounts, so a role a transaction made and gave to an account
