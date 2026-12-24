@@ -190,7 +190,7 @@ databaseErrorTestLogEnd :: proc(log, file: ^os.File) -> string {
 // the log says why, and the client that something in the database went wrong. Here PostgreSQL
 // refuses the COMMIT itself. A failed step is in testRoomLogRepairAgainstPostgreSQL.
 @(test)
-testARefusedCommitIsLoggedAgainstPostgreSQL :: proc(t: ^testing.T) {
+testRefusedCommitIsLoggedAgainstPostgreSQL :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
@@ -238,7 +238,7 @@ testARefusedCommitIsLoggedAgainstPostgreSQL :: proc(t: ^testing.T) {
 // neither when PostgreSQL ends the session, during the statement or before it, nor when only the
 // connection goes.
 @(test)
-testALostConnectionIsNoFailedStatementAgainstPostgreSQL :: proc(t: ^testing.T) {
+testLostConnectionIsNoFailedStatementAgainstPostgreSQL :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
