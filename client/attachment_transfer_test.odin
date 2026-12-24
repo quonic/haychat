@@ -19,6 +19,7 @@ package client
 import "../common"
 import "core:crypto/sha2"
 import "core:encoding/cbor"
+import "core:encoding/endian"
 import "core:fmt"
 import "core:hash"
 import "core:os"
@@ -546,7 +547,8 @@ transferTestDisconnect :: proc(h: ^TransferTestHarness) {
 // The worker reports an event before it goes on, and the network worker's onEventQueued runs in
 // that moment, on the worker's thread. The first event, an unknown resume's refusal, is in the
 // pass before: what is queued there is all taken by the next pass. That one handles commands
-// first, so a second refusal is the moment between taking the packet and handling it.
+// first, so a second refusal is the moment between taking the packet and handling it. The hook is
+// taken off in that moment, on the thread that reads it, so later events of the test run without.
 @(private = "file")
 transferTestLoseSessionBeforeSend :: proc(
 	h: ^TransferTestHarness,
@@ -585,6 +587,8 @@ transferTestLoseSessionBeforeSend :: proc(
 			} else {
 				transferTestDisconnect(h)
 			}
+			h.network.onEventQueued = nil
+			h.network.onEventQueuedData = nil
 			sync.atomic_store(&loss.done, true)
 		}
 	}
@@ -3507,10 +3511,17 @@ testRefusedFilesUploadAgain :: proc(t: ^testing.T) {
 
 // ── Photos without their details (#287) ──────────────────────────
 
-// A PNG of pixelBytes image bytes in two chunks, with a text that says SECRET before, between and
-// after them, and the same file without the texts. Both are owned.
+// A PNG that says it is width x height, of pixelBytes image bytes in two chunks, with a text that
+// says SECRET before, between and after them, and the same file without the texts. Both are owned.
 @(private = "file")
-transferTestPhoto :: proc(pixelBytes: int, seed: u64) -> (photo, clean: []u8) {
+transferTestPhoto :: proc(
+	pixelBytes: int,
+	seed: u64,
+	width: u32 = 8,
+	height: u32 = 6,
+) -> (
+	photo, clean: []u8,
+) {
 	chunk :: proc(file: ^[dynamic]u8, kind: string, data: []u8) {
 		length := u32(len(data))
 		append(file, u8(length >> 24), u8(length >> 16), u8(length >> 8), u8(length))
@@ -3524,7 +3535,9 @@ transferTestPhoto :: proc(pixelBytes: int, seed: u64) -> (photo, clean: []u8) {
 	defer delete(pixels)
 	secret := strings.repeat("SECRET place, ", 700, context.temp_allocator)
 	text := strings.concatenate({"Comment\x00", secret}, context.temp_allocator)
-	header := [13]u8{3 = 8, 7 = 8, 8 = 8, 9 = 2}
+	header := [13]u8{8 = 8, 9 = 2}
+	endian.unchecked_put_u32be(header[0:], width)
+	endian.unchecked_put_u32be(header[4:], height)
 	files: [2][dynamic]u8
 	for &file, index in files {
 		append(&file, 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n')
@@ -3587,6 +3600,10 @@ testPhotosGoUpWithoutTheirDetails :: proc(t: ^testing.T) {
 				done.fileSize == u64(len(clean)) && done.detailsRemoved == {.Text},
 				fmt.tprintf("expected the text reported as left out, got %v", done),
 			)
+			assert(
+				done.width == 8 && done.height == 6,
+				fmt.tprintf("expected the picture's size, got %d x %d", done.width, done.height),
+			)
 			sent := stored[:]
 			if encrypted {
 				sent = transferTestOpenBlob(done.key, len(clean), stored[:])
@@ -3619,6 +3636,62 @@ testPhotosGoUpWithoutTheirDetails :: proc(t: ^testing.T) {
 			"expected the file sent as it is",
 		)
 	}
+	transferTestExpectQuiet(h)
+}
+
+// The size a message states is the picture's as it is shown, whether its details went or not. A
+// file that is no picture, one that ends too early and one with a side no message can state have
+// none, and are sent all the same.
+@(test)
+testUploadsKnowTheirPicturesSize :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	h := transferTestStart()
+	defer transferTestStop(h)
+	long, longClean := transferTestPhoto(100, 7, 65_535, 1)
+	defer delete(long)
+	defer delete(longClean)
+	tooLong, tooLongClean := transferTestPhoto(100, 7, 65_536, 1)
+	defer delete(tooLong)
+	defer delete(tooLongClean)
+	turned := #load("picture/testdata/photo.jpg", []u8)
+	path := transferTestPath(h, "holiday.jpg")
+	for test, index in ([?]struct {
+			file:          []u8,
+			cleaned:       bool,
+			width, height: u16,
+		} {
+			{turned, true, 16, 24},
+			{turned, false, 16, 24},
+			{long, true, 65_535, 1},
+			{tooLong, true, 0, 0},
+			{tooLong, false, 0, 0},
+			{turned[:20], false, 0, 0},
+			{transmute([]u8)string("notes that are no picture"), true, 0, 0},
+			{{'G'}, false, 0, 0},
+		}) {
+		transferTestWriteFile(path, test.file)
+		blobId := transferTestBlob(u8(190 + index))
+		id := ClientTransferWorker_upload(h.worker, SERVER_ID, 5, 0, path, false, test.cleaned)
+		size := transferTestAnswerBegin(h, blobId)
+		stored := make([dynamic]u8, 0, int(size))
+		defer delete(stored)
+		transferTestCompleteUpload(h, blobId, &stored, size)
+		done := transferTestWaitEvent(h, id, .Done)
+		defer ClientTransferEvent_deinit(&done)
+		assert(
+			done.width == test.width && done.height == test.height,
+			fmt.tprintf("file %d: got %d x %d", index, done.width, done.height),
+		)
+	}
+	// One that is too large is refused without a look at its header, which may be as long.
+	transferTestWriteFile(path, turned)
+	limits := common.AttachmentLimits{enabled = true, maxBytes = u64(len(turned)) - 1}
+	id := ClientTransferWorker_upload(h.worker, SERVER_ID, 5, 0, path, false, false, limits)
+	refused := transferTestWaitEvent(h, id, .Error)
+	defer ClientTransferEvent_deinit(&refused)
+	assert(refused.message == common.ATTACHMENT_TOO_LARGE_MESSAGE, "expected it too large")
+	assert(refused.width == 0 && refused.height == 0, "expected its size not read")
 	transferTestExpectQuiet(h)
 }
 
@@ -3784,6 +3857,11 @@ testPhotoChipsResumeAndTellWhatWent :: proc(t: ^testing.T) {
 		view.chips[0].tooltip == PHOTO_DETAILS_REMOVED_TOOLTIP &&
 		!view.sendBlocked,
 		fmt.tprintf("expected the resumed photo without details, got %v", view),
+	)
+	uploaded := State_findUploadedAttachment(&state, SERVER_ID, blobId)
+	assert(
+		uploaded != nil && uploaded.width == 8 && uploaded.height == 6,
+		"expected the photo's size kept for the message",
 	)
 
 	// It comes back with a message the server refused, and still says so.

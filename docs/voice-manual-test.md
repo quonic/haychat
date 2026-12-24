@@ -274,6 +274,65 @@ opened the gate, would recover it without the attack-1 problems. That is an engi
 later. The spurt-start delay sits at the design's 150 ms loopback target, and the steady state
 is under it.
 
+## Late Frames
+
+The runs above had a quiet path and lost nothing. In December 2026 the live proof failed on busy
+machines although every frame had arrived: some came too late to play. The cause was in the
+client, not in the proof or in SDL's disk driver.
+
+The playout queue took a talk spurt's 60 ms of pre-roll out of the jitter buffer as soon as the
+spurt started. How much was left for late frames depended on where the device's buffer happened
+to start: between almost nothing and 20 ms with a buffer of 1024 samples, which is SDL's usual
+size. A frame later than that was given up while SDL still had 20 to 40 ms to play. When a path
+then stayed a few milliseconds slower, frames were lost until the spurt ended.
+
+Now a frame that is not there yet is given up only when the device's next pull would run out,
+and a missing frame that no newer one has overtaken is concealed once and still waited for.
+
+A simulation with the client's jitter buffer and the rule of the playout loop, 40 runs of one
+long talk spurt each, every run with another position of the device's buffer. "Lost" is what the
+listener heard as neither the frame nor its FEC copy, and the worst run is the share of frames
+that did not play as sent:
+
+| Device buffer and path | Lost, before → now | Worst run, before → now | Mean delay, before → now |
+| --- | --- | --- | --- |
+| 1024 samples, frames up to 3 ms late | 0 → 0 % | 0.3 → 0.1 % | 66 → 66 ms |
+| 1024, up to 20 ms late | 1.7 → 0 % | 16 → 0.1 % | 74 → 74 ms |
+| 1024, up to 40 ms late | 11.6 → 0 % | 48 → 0.1 % | 82 → 87 ms |
+| 480 (Windows), up to 40 ms late | 4.2 → 0 % | 33 → 0.1 % | 85 → 85 ms |
+| 1024, path 15 ms slower from the 2nd second on | 10 → 0 % | 45 → 0.1 % | 70 → 67 ms |
+| 1024, nothing arrives for 80 ms, every 5 s | 1.2 → 0.1 % | 1.8 → 0.2 % | 66 → 120 ms |
+| 1024, 5 % of the frames lost | 1.6 → 0.3 % | 5.9 → 6.0 % | 66 → 84 ms |
+| 1024, clocks 50 ppm apart, 30 minutes | 6.1 → 0 % | 7.4 → 0 % | 68 → 53 ms |
+
+The delay is from sending a frame to when SDL plays it, with 10 ms for the network and without
+the device's own buffer. It grows only where frames came late or got lost, by at most 100 ms at
+once and 20 ms more every 50 s, and stays until the spurt ends. The next talk spurt starts at the
+usual depth again. With a buffer of 2048 samples the old queue was too small and ran empty for
+3.7 s of every minute; it now follows the buffer's size and does not.
+
+An open microphone is one long spurt, so there the delay does not come down again. In a simulation
+with a buffer of 1024 samples, one stall of 100 ms raised it by about 60 ms for the rest of the
+spurt. On a path that became 20 ms slower every minute for 15 minutes it ended at about 325 ms,
+without a lost frame.
+
+When the last frame of a talk is lost and the next talk starts a few frames later, the buffer
+waits for frames that were never sent. That takes at most five frames of the budget and ends at the
+next real pause.
+
+With two real clients on SDL's disk driver, as in the live proof, on a machine with 48 threads at
+a load average of 110 to 180, 44 talks of 4 s with each client side by side:
+
+| Client | Talks that failed the proof's check | Talks with late frames | Late frames, of about 9000 |
+| --- | --- | --- | --- |
+| Before | 6 of 44 | 13 | 263 |
+| Now | 0 of 44 | 0 | 0, and 6 concealments that waited for a frame |
+
+What stays open: a device that takes two buffers of 1024 samples at once empties a queue of two
+frames each time, before and now. No device measured here does that. The delays under
+Measurements and Tuning are from before this change. They should not have changed, because the
+pre-roll is the same, but nobody has measured that on real devices yet.
+
 ## Noise Suppression (RNNoise, #170)
 
 Measured on 2026-11-25 on the same host (PipeWire 1.6.11, quantum 2048), `main` with #170, the
@@ -392,13 +451,28 @@ for hearing, real devices and games.
 9. **Switching devices while joined:** choose another microphone and then another output. The
    session stays joined, and audio continues on the new device after a short gap.
 10. **Unplugging a headset while joined:** voice moves to the system default, and the chosen
-    device stays listed in Settings → Voice as "(not connected)". Plug it back in: voice
-    returns to it.
+    device stays listed in Settings → Voice as "(not connected)". Plug it back in: voice returns
+    to it. Then with the headset chosen as the output and one microphone (#310): unplug the
+    headset, then the microphone, and plug the headset in again. You hear the others in it, and
+    the voice bar says, from the moment the microphone is gone, that none is available and that
+    the others do not hear you. Holding the push-to-talk key does not light your speaking dot.
+    Plug the microphone in: they hear you again. Unplug it once more and plug in another one: the
+    voice bar says "Microphone found: …" with its name and that you are muted, and nobody hears
+    you until you press **Unmute**. Do the last part with Settings → Voice open, too, and once
+    with it open while you unplug and closed before you plug in: the open page keeps SDL's audio
+    running, which then connects the next microphone by itself (#319). Once more, but instead of
+    pressing **Unmute** plug the first microphone in again and make it the system's default: the
+    note goes, and you are still muted. Then choose a microphone by name, with another one
+    plugged in, and unplug the chosen one: the other one is taken muted, with the same note. With
+    **System default** the same change does not mute you.
 11. **Bluetooth headset (if you have one):** opening the microphone can switch the headset to
     its hands-free profile, which changes the sound quality. Note what Windows does, and
     whether HayChat keeps playing.
 12. **Reconnect:** disconnect the network for a few seconds. The voice bar says "Rejoining
     voice…", and voice comes back without a click.
+13. **A refused microphone (#310):** in Windows' Settings → Privacy & security → Microphone turn
+    **Let desktop apps access your microphone** off and join voice. The message names that place
+    in the settings. Turn it on again, and joining works.
 
 ### Windows Voice Processing (Spike)
 
@@ -420,14 +494,21 @@ invite code to give:
    `.\haychat-client.exe --register-url-handler`. It prints that HayChat now opens
    `haychat://` links. `reg query HKCU\Software\Classes\haychat /s` shows the default value
    `URL:HayChat Protocol`, an empty `URL Protocol` value, and `shell\open\command` =
-   `"C:\…\haychat-client.exe" "%1"` with the real path. Nothing is written under
+   `"C:\…\haychat-link-opener.exe" "%1"` with the real path. Nothing is written under
    `HKEY_CLASSES_ROOT` directly, and no administrator prompt appears.
 2. **A link with no window open:** paste an invite link into the Run dialog (Win+R) or a
    browser's address bar. HayChat starts and asks **Sign up on SERVER with an invite?**;
-   **Continue** opens the sign-up screen with the code filled in.
+   **Continue** opens the sign-up screen with the code filled in. No terminal window appears, not
+   even for a moment, in this step and the next.
 3. **A link with a window open:** with HayChat running, open another invite link. No second
    window opens; the running one comes to the front with the confirmation within about a second, and
-   `%APPDATA%\haychat\link-handoff` is gone afterwards.
+   `%APPDATA%\haychat\link-handoff` is gone afterwards. Double-click the link so that the second
+   click lands where **Continue** appears: the question stays, its button grey for half a second
+   (#311). Leave a question open for a few seconds, go back to the browser and double-click another
+   link where **Continue** is: neither the old question nor the new one is answered. Bring HayChat
+   to the front with a click on **Continue** itself: that click does not count, the next one half
+   a second later does. Open links again and again within five seconds: every link's question
+   appears, but the window comes to the front only for the first and then flashes in the taskbar.
 4. **Two windows:** start HayChat, then a second window on another profile (from a PowerShell
    with `$env:APPDATA` set to an empty folder; the same profile only raises the first, step 7).
    A link opened from the desktop goes to the first window. Close the second window and open
@@ -465,7 +546,8 @@ PowerShell window every time. The profile is then `C:\hctest\haychat`.
 2. **Saving over a file:** change a setting, close HayChat and start it again. The setting is kept,
    it is the same account, and the person is still verified.
 3. **Export:** Settings → **Keys** → **Export…** into a folder, once more over the same file, and
-   to a USB stick if you have one. Each place holds the `.hckeys` file and no `.tmp` file.
+   to a USB stick if you have one. Each place holds the `.hckeys` file and no `.tmp` file. In the
+   smallest window at 150 % display scale "Saved to …" is in view (#310).
 4. **Import over the account:** restore the backup through its confirmation. HayChat connects again
    as the same account, the person is still verified, and the profile holds no `keys.import-…` or
    `keys.old-…` directory.
@@ -474,6 +556,10 @@ PowerShell window every time. The profile is then `C:\hctest\haychat`.
    after another restart.
 6. **Own copies:** close HayChat, copy `keys` to `keys.old` in the profile, start HayChat and close
    it. The copy is still there.
+7. **Long paths (#310):** start HayChat with `$env:APPDATA` at folders whose path has 230, 250, 262
+   and 300 characters, and once at a relative path. It starts without "Could not lock the profile",
+   keeps a changed setting over a restart, and a second `--headless` client on the same folder
+   exits with code 3.
 
 Report anything that differs, with the Windows version and the device names.
 

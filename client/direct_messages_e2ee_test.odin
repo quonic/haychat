@@ -2247,6 +2247,10 @@ testOwnDirectMessagesMarkTheirPerson :: proc(t: ^testing.T) {
 	clientMessageID, signature := dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_BOB, 702)
 	dmTestApplyOwn(&alice, 702, clientMessageID, signature)
 	expect(t, &alice, server, true, "her signed message")
+	for id in 700 ..= 702 {
+		entry := dmTestEntry(&alice, DM_E2EE_TEST_BOB, id)
+		testing.expectf(t, entry.isOwn == (id != 700), "expected only her own to be hers: %d", id)
+	}
 	clientMessageID, _ = dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_BOB, 703)
 	dmTestApplyOwn(&alice, 703, clientMessageID, {})
 	expect(t, &alice, server, nil, "one without a signature")

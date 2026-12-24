@@ -1262,6 +1262,9 @@ The client stores it in its key store for that server and then confirms it (`Cli
   and the server compared. But that packet is readable on the network (section 6.1).
 - The numbers come with MD2. Until MD5, where the client can do something about a copy, it only
   writes a line to its log.
+- A backup of the same account that is restored on the computer itself has an older number than the
+  server has confirmed to that computer. The restored store keeps the higher one
+  (`keyBackupKeepLearned`), and also the contacts' device lists that this computer has learned since.
 - *Rejected:* a random ticket instead of a number. After a restored database every single account
   would look copied.
 

@@ -76,7 +76,6 @@ cacheTestPump :: proc(state: ^State) {
 	}
 }
 
-@(private = "file")
 CacheTestDirect :: struct {
 	root:      string,
 	alice:     State,
@@ -85,7 +84,6 @@ CacheTestDirect :: struct {
 	rows:      [dynamic]CacheTestRow,
 }
 
-@(private = "file")
 cacheTestDirectInit :: proc(test: ^CacheTestDirect, name: string) {
 	dmTestBegin()
 	test.root = configTestCreateTempDir(name)
@@ -95,7 +93,6 @@ cacheTestDirectInit :: proc(test: ^CacheTestDirect, name: string) {
 	cacheTestStart(&test.bob, test.root)
 }
 
-@(private = "file")
 cacheTestDirectDeinit :: proc(test: ^CacheTestDirect) {
 	State_deinit(&test.alice)
 	State_deinit(&test.bob)
@@ -105,14 +102,23 @@ cacheTestDirectDeinit :: proc(test: ^CacheTestDirect) {
 	free_all(context.temp_allocator)
 }
 
-// alice sends text, which gets the next message ID.
-@(private = "file")
-cacheTestDirectSend :: proc(test: ^CacheTestDirect, text: string) -> ^CacheTestRow {
-	send, envelope, _ := dmTestSend(&test.alice, DM_E2EE_TEST_BOB, text)
+// alice sends text, or bob does, and it gets the next message ID.
+cacheTestDirectSend :: proc(
+	test: ^CacheTestDirect,
+	text: string,
+	fromBob := false,
+) -> ^CacheTestRow {
+	sender, peerID := &test.alice, DM_E2EE_TEST_BOB
+	if fromBob {
+		sender, peerID = &test.bob, DM_E2EE_TEST_ALICE
+		// A client that was just started knows her ML-KEM key by its digest only.
+		dmTestApplyKeys(sender, {dmTestBundle(&test.alice, peerID)})
+	}
+	send, envelope, _ := dmTestSend(sender, peerID, text)
 	assert(len(envelope) > 0, "expected the message sealed")
 	row := CacheTestRow {
 		id              = 100 + len(test.rows),
-		senderID        = DM_E2EE_TEST_ALICE,
+		senderID        = fromBob ? DM_E2EE_TEST_BOB : DM_E2EE_TEST_ALICE,
 		clientMessageID = send.clientMessageID,
 		sealed          = envelope,
 		timestamp       = CACHE_TEST_TIME,
@@ -123,12 +129,13 @@ cacheTestDirectSend :: proc(test: ^CacheTestDirect, text: string) -> ^CacheTestR
 
 @(private = "file")
 cacheTestStored :: proc(row: CacheTestRow, stripped: bool) -> common.StoredDirectMessage {
+	isBobs := row.senderID == DM_E2EE_TEST_BOB
 	message := common.StoredDirectMessage {
 		id                = row.id,
 		senderId          = row.senderID,
-		senderNickname    = strings.clone("alice"),
-		recipientId       = DM_E2EE_TEST_BOB,
-		recipientNickname = strings.clone("bob"),
+		senderNickname    = strings.clone(isBobs ? "bob" : "alice"),
+		recipientId       = isBobs ? DM_E2EE_TEST_ALICE : DM_E2EE_TEST_BOB,
+		recipientNickname = strings.clone(isBobs ? "alice" : "bob"),
 		timestamp         = strings.clone(row.timestamp),
 		content           = strings.clone(""),
 		clientMessageId   = row.clientMessageID,
@@ -160,7 +167,6 @@ cacheTestEditClone :: proc(edit: common.MessageEdit, stripped: bool) -> common.M
 
 // bob fetches a page of his conversation with alice, and the server answers with rows; stripped
 // leaves out every sealed byte.
-@(private = "file")
 cacheTestDirectPage :: proc(
 	test: ^CacheTestDirect,
 	rows: []CacheTestRow,
@@ -186,7 +192,6 @@ cacheTestDirectPage :: proc(
 	ClientTransportRuntimeEvent_deinit(&event)
 }
 
-@(private = "file")
 cacheTestStats :: proc(state: ^State, peerUserID: int) -> MessageCacheCounts {
 	conversation := State_messageCacheConversation(
 		state,
@@ -198,7 +203,6 @@ cacheTestStats :: proc(state: ^State, peerUserID: int) -> MessageCacheCounts {
 	return MessageCacheIndex_counts(conversation.index)
 }
 
-@(private = "file")
 cacheTestExpectText :: proc(
 	t: ^testing.T,
 	state: ^State,
@@ -607,7 +611,6 @@ testMessageCacheFindsOldReplays :: proc(t: ^testing.T) {
 	cacheTestExpectText(t, bob, 100, "only once")
 }
 
-@(private = "file")
 cacheTestDirectDeleteSignature :: proc(
 	test: ^CacheTestDirect,
 	row: CacheTestRow,
@@ -626,7 +629,6 @@ cacheTestDirectDeleteSignature :: proc(
 	return signature
 }
 
-@(private = "file")
 cacheTestDirectDelete :: proc(
 	test: ^CacheTestDirect,
 	row: CacheTestRow,
@@ -853,6 +855,8 @@ testMessageCachePicturesGoWithTheirFile :: proc(t: ^testing.T) {
 			fileSize = 2000,
 			name = strings.clone("meme.png"),
 			mediaType = strings.clone("image/png"),
+			width = 3024,
+			height = 4032,
 		},
 	)
 	send, envelope, _ := dmTestSend(
@@ -888,6 +892,9 @@ testMessageCachePicturesGoWithTheirFile :: proc(t: ^testing.T) {
 	cacheTestDirectPage(&test, rows[:], stripped = true)
 	cacheTestPump(bob)
 	cacheTestExpectText(t, bob, 100, "look at this")
+	// The size comes from the record's sealed bytes (protocol 52): the page has none.
+	shown, shownOK := State_attachmentFile(bob, ref)
+	testing.expect(t, shownOK && shown.width == 3024 && shown.height == 4032)
 	testing.expect_value(t, State_showPicture(bob, ref), "")
 	State_pollPictures(bob, time.tick_now())
 	load := State_picture(bob, ref)
@@ -922,7 +929,6 @@ testMessageCachePicturesGoWithTheirFile :: proc(t: ^testing.T) {
 }
 
 // alice's sealed edit of row.
-@(private = "file")
 cacheTestDirectEdit :: proc(
 	test: ^CacheTestDirect,
 	row: CacheTestRow,
@@ -1212,4 +1218,17 @@ State_deinitKeepingConfig :: proc(
 	State_messageCacheStop(state)
 	change(path, data)
 	cacheTestStart(state, root)
+}
+
+// #142: "own" is this profile's identity key, not the account's ID alone.
+@(test)
+testMessagesOfAnEarlierIdentityAreNotOwn :: proc(t: ^testing.T) {
+	own, earlier := common.IdentityPublicKeyBytes{0 = 1}, common.IdentityPublicKeyBytes{0 = 2}
+	testing.expect(t, messageIsOwn(7, own, 7, own))
+	// Not from the cache: it was just checked with own.
+	testing.expect(t, messageIsOwn(7, own, 7, {}))
+	testing.expect(t, !messageIsOwn(7, own, 7, earlier))
+	testing.expect(t, !messageIsOwn(7, own, 8, own))
+	testing.expect(t, !messageIsOwn(7, own, 8, {}))
+	testing.expect(t, !messageIsOwn(0, own, 0, {}), "expected nothing own while signed out")
 }

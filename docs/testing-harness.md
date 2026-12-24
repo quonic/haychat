@@ -101,6 +101,11 @@ received; every command prints exactly one result line, `{"ok":true,"cmd":"NAME"
 `{"ok":false,"cmd":"NAME","error":"..."}`. Events that arrive while a command runs (for
 example during `wait` or `sleep`) are printed as they arrive, before the result.
 
+An argument that is one word may be in double quotes, which lets it hold spaces:
+`voice-sink "device:Speakers (High Definition Audio Device)"`. The quotes surround the whole word
+and there are no escapes. Text that takes the rest of the line (messages, reasons, names of files
+to upload, passphrases) is taken as it is, quotes included.
+
 | Command | Result |
 | --- | --- |
 | `status` | `connection` (`connecting`, `connected`, `retrying`, `failed`, or `none` without a server), `connected` (true when signed in), `retryInMS` (time until the next attempt while `retrying`), `serverID`, `server` (`host:port`), `userID`, `nickname`, `isAdmin` (the server's admin flag for this session, see `connected`; `account_updated` changes it), `nicknameLocked` (an admin set and locked the name), `selectedRoomID`, `lastError` (the last raw failure or disconnect reason) |
@@ -144,8 +149,10 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `room-log-truncate ROOM_ID VERSION` | Admins (protocol 35): truncates a damaged member log to VERSION, which must be its `goodVersion`. `ok` (`serverID`, `roomID`, `toVersion`) means it went out; the answer is `admin_result` with `action` `room-log-truncate` and `roomID`, and every member, manager and former member's client gets `room_log` (a client that had verified a later version reports `"status":"failed","logError":"Rollback"`). Refusals: `This room's member list is not damaged`, `The member list can only be truncated to the last version that replays; check it again`, `No version of this room's member list replays; delete the room instead`, and those of `room-log-status`. |
 | `user-keys USER_ID` | Asks the server for the account's encryption key bundle (protocol 16). The result is `serverID`, `userID` and `requested` (false when a fetch for it was already on its way, or waits for the pause after a refused one, #285); the answer, checked and pinned, arrives as a `user_keys` event. Not for yourself. See [Encryption Keys](#encryption-keys). |
 | `verify USER_ID` | Mark as verified, after comparing `safetyNumber` with the other side's: the result has the `user_keys` fields with `keyState` `verified`. In `key_changed` it trusts the key the server now offers and marks it verified, like the GUI dialog. `ok:false` ("refused in key state ...") without a pin, or while the key is missing or invalid. |
-| `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, sealed with the rest of the line. See [Key Backups](#key-backups). |
+| `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, with the cached messages, sealed with the rest of the line. See [Key Backups](#key-backups). |
+| `key-export-keys PATH PASSPHRASE` | The same without the messages. |
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
+| `key-add-messages PATH PASSPHRASE` | Adds the messages of this account's backup that the profile lacks, and changes nothing else. A `key_messages` event follows. See [Key Backups](#key-backups). |
 | `cache-stats room\|dm ID` | What the message cache's file of encrypted room ID, or of the direct conversation with account ID, holds (#85). `ok` means it was asked; the answer is a `message_cache` event with `action` `stats`, once everything cached before is on the disk. See [Message Cache](#message-cache). |
 | `settings-export PATH` | Writes this profile's preferences as a settings file. See [Settings Files](#settings-files). |
 | `settings-import PATH [add-servers] [take-names]` | Takes a settings file's preferences, without asking, and prints what changed. See [Settings Files](#settings-files). |
@@ -153,8 +160,8 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `read room\|dm ID [MESSAGE_ID]` | Marks room ID, or the direct conversation with user ID, read up to MESSAGE_ID; without it, up to the newest message loaded for that conversation (an `ok:false` result when nothing is loaded: fetch it with `history` or `dm-history` first). `ok` means the request went out (`serverID`, `kind`, `conversationID`, `messageID`). When the marker moved, every session of your account, this one included, gets a `read_marker` event; a read that moves nothing (the marker is already there) gets no answer. Not a member, or no such user, is a `protocol_error` (`Not a room member`, `Unknown user`). |
 | `voice-join ROOM_ID` | Joins the room's voice on the selected server (leaving any other first). `ok` (`serverID`, `roomID`, `status` `joining`) means the request went out; the join completes with `voice_participants` carrying `"recipientJoined":true`, then `voice_status` `joined` once the engine runs. A refusal arrives as `voice_join_rejected`. See [Voice](#voice). |
 | `voice-leave` | Leaves voice and stops the engine (`serverID` and `roomID` it left, 0 when it was not in voice, and the `status` after it). A file sink is closed, complete, at this point. |
-| `voice-source SPEC` | What the next join sends: `tone:HZ[:AMP]` (a sine, amplitude 0 to 1, default 0.5), `file:PATH` (raw F32LE mono 48 kHz, silent after its end), `silence` (the default), or `device[:NAME]` (an SDL recording device; the only way SDL audio is initialised). |
-| `voice-sink SPEC` | Where the next join plays: `file:PATH` (every speaker mixed into raw F32LE mono 48 kHz, silence written while nobody speaks), `null` (the default: decode and discard), or `device[:NAME]` (an SDL playback device). |
+| `voice-source SPEC` | What the next join sends: `tone:HZ[:AMP]` (a sine, amplitude 0 to 1, default 0.5), `file:PATH` (raw F32LE mono 48 kHz, silent after its end), `silence` (the default), or `device[:NAME]` (an SDL recording device; the only way SDL audio is initialised). A name with spaces needs quotes around the whole word: `voice-source "device:Microphone (High Definition Audio Device)"`. |
+| `voice-sink SPEC` | Where the next join plays: `file:PATH` (every speaker mixed into raw F32LE mono 48 kHz, silence written while nobody speaks), `null` (the default: decode and discard), or `device[:NAME]` (an SDL playback device; quoted as for `voice-source`). |
 | `voice-gate vad [THRESHOLD_DB]\|ptt\|open` | Voice activity (threshold in dBFS, -100 to below 0, default -45), push-to-talk, or `open`: push-to-talk with the key held, so every frame is sent. Applies at once and to the next join. |
 | `voice-mute on\|off`, `voice-deafen on\|off` | Mute closes the gate at once and deafen stops playback at once; both are then sent to the server (which shows them in `voice_participants`) and carried by the next join. |
 | `voice-ptt down\|up` | Presses or releases push-to-talk (local only). |
@@ -231,7 +238,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `voice_participants` | `{"event":"voice_participants","serverID":1,"roomID":1,"recipientJoined":true,"participants":[{"userID":3,"nickname":"alice","muted":false,"deafened":false}]}` (a room's full voice participant set; `"participants":[]` when the last one left) |
 | `voice_join_rejected` | `{"event":"voice_join_rejected","serverID":1,"roomID":1,"reason":"voice room is full"}` |
 | `voice_left` | `{"event":"voice_left","serverID":1,"roomID":1,"reason":"the room was deleted"}` (the server removed this session from that room's voice) |
-| `voice_status` | `{"event":"voice_status","serverID":1,"roomID":1,"status":"joined","wantRoomID":1,"error":"","encrypted":false,"sendGeneration":-1}` (the client's voice state changed: `idle`, `joining`, `joined`, or `unavailable`; `encrypted` is set for an encrypted room's voice and `sendGeneration` is the generation of this client's voice key there, -1 while it has none; printed by the harness, not the server) |
+| `voice_status` | `{"event":"voice_status","serverID":1,"roomID":1,"status":"joined","wantRoomID":1,"error":"","encrypted":false,"sendGeneration":-1,"microphone":"","microphoneError":"","microphoneFound":false,"muted":false}` (the client's voice state changed: `idle`, `joining`, `joined`, or `unavailable`, or its microphone did; `encrypted` is set for an encrypted room's voice and `sendGeneration` is the generation of this client's voice key there, -1 while it has none; the microphone's fields are in [Voice](#voice); printed by the harness, not the server) |
 | `voice_key` | `{"event":"voice_key","serverID":1,"roomID":2,"kind":"accepted","userID":4,"epoch":3,"generation":0,"rotation":"","reason":"","error":""}` (encrypted voice, protocol 21: `kind` is `sent` (this client's new key; `rotation` is `join`, `engine`, `epoch`, `timer`, `request`, `keys` or (protocol 49) `participant_key`, when another participant's encryption key changed), `accepted` or `refused` (another participant's key; `reason` is `log_failed`, `not_member`, `no_pin`, `old_epoch`, `too_old`, `too_new`, `not_newer`, `no_wrap`, `unknown_key` (protocol 49), `failed` with the `E2EEError` in `error`, or `duplicate`), `requested` (this client asked `userID` for a key) or `request_received` (`userID` asked this client); printed by the harness) |
 | `voice_speaking` | `{"event":"voice_speaking","serverID":1,"roomID":1,"userID":3,"speaking":true,"self":false}` (a speaker started or stopped being heard; `self` is this client's own sending; printed by the harness) |
 
@@ -316,7 +323,14 @@ writes 20 ms of silence for every frame nobody speaks, so the file's time base i
   removal or a lost connection (`wantRoomID` is the room a reconnect joins again, 0 when none),
   and `unavailable` when the engine could not start. `error` is why voice last stopped or
   failed: the server's reason after a rejection or a removal, or for `unavailable` no libopus
-  or a device or file that cannot be opened.
+  or a device or file that cannot be opened. With a `device` source `microphone` is the name of
+  the recording device in use, and the line is printed again when that changes, since the harness
+  follows devices that come and go as the window does (#310): without one `microphone` is empty
+  and `microphoneError` says why, and `"microphoneFound":true` with `"muted":true` is another
+  microphone than the one before, taken muted until `voice-mute off`; when the one before comes
+  back first, only `microphoneFound` goes back to false. Another one is taken muted when there was
+  none, after a reconnect, and in place of a named one; the system default moves on unmuted while
+  there is always one.
 - `voice_speaking` is printed on each edge of a speaker being heard. For another participant
   (`"self":false`, `userID` is the sender) it follows the engine's talk spurt for that speaker:
   it starts with the first frame and ends on the sender's end-of-spurt flag, or 200 ms after
@@ -373,14 +387,14 @@ members of the room's verified member log and sends it before any frame under it
 
 ```json
 {"ok":true,"cmd":"voice-stats","status":"joined","serverID":1,"roomID":1,"running":true,
- "joinedMS":4104,"sent":0,"received":211,"lost":0,"fec":0,"plc":0,"late":0,"jitterMS":1.18,
+ "joinedMS":4104,"sent":0,"received":211,"lost":0,"fec":0,"plc":0,"held":0,"late":0,"jitterMS":1.18,
  "depth":3,"maxGapRun":0,"playoutDelayMS":60.4,"playoutDelayMaxMS":66.1,"injectedLoss":0,
  "inputLevelDB":-100.0,"transmitting":false,"frameSequence":233,
  "engine":{"framesCaptured":233,"framesSent":0,...},"jitter":{"received":211,...},
  "speakers":[{"userID":3,"volumePercent":100,"speaking":true,"levelDB":-9.0,"bufferedFrames":3,
  "targetDepth":3,"jitterMS":1.18}],
  "network":{"datagramsReceived":211,"framesDelivered":211,"receiveDropped":{"Malformed":0,...},
- "framesSent":0,"sendDropped":{"NotJoined":0,...}},"userVoice":[],
+ "framesSent":0,"enetDropped":0,"sendDropped":{"NotJoined":0,...}},"userVoice":[],
  "e2ee":{"encrypted":false,"sendGeneration":-1,"framesSealed":0,"framesOpened":0,...}}
 ```
 
@@ -394,11 +408,12 @@ members of the room's verified member log and sends it before any frame under it
 | `firstDecodeMS` | Time from this process's `voice-join` request to the first frame it decoded (#244); 0 until one was decoded |
 | `sent` | Frames this client encoded and handed to the network |
 | `received` | Frames accepted into the jitter buffers (every speaker, expired ones included) |
-| `lost`, `fec`, `plc` | Frames missing at playout (`fec + plc + silent`), those rebuilt from the next frame's redundancy, and those concealed |
+| `lost`, `fec`, `plc` | Frames missing at playout (`fec + plc + silent - held`), those rebuilt from the next frame's redundancy, and those concealed |
+| `held` | Of `plc`, the concealments that only waited for a late frame, which then still played. Each adds 20 ms of delay until the talk spurt ends, at most five frames and one more every 50 s |
 | `late` | Frames that arrived after their playout time |
 | `jitterMS`, `depth` | The largest interarrival jitter estimate and jitter-buffer target depth (frames) over the current speakers |
 | `maxGapRun` | The longest run of frames inside a talk spurt that were heard as neither decoded nor rebuilt by FEC (concealed, or silent after the PLC limit; pre-roll does not count). A maximum over every speaker, not a sum |
-| `playoutDelayMS`, `playoutDelayMaxMS` | The mean and largest time a received frame waited between arriving and being decoded for playout: the jitter buffer's share of the latency. A device sink adds SDL's stream queue (up to 40 ms) on top |
+| `playoutDelayMS`, `playoutDelayMaxMS` | The mean and largest time a received frame waited between arriving and being decoded for playout: the jitter buffer's share of the latency. With a device sink the rest of a spurt's pre-roll (60 ms at depth 3) is in SDL's stream queue, so this is smaller than with a file sink |
 | `injectedLoss` | Frames the test-only fault hook dropped ([Loss and Jitter Injection](#loss-and-jitter-injection)); always 0 in a normal build |
 | `inputLevelDB`, `transmitting`, `frameSequence` | The last captured frame's level (after noise suppression), whether the gate sent it, and the capture sequence |
 | `noiseSuppression`, `noiseError` | `"off"`, `"active"` (a suppressor processes every captured frame) or `"unavailable"` (asked for, but neither library loaded: `noiseError` says why RNNoise did not). From the running engine, or else from the template and the libraries |
@@ -411,7 +426,7 @@ members of the room's verified member log and sends it before any frame under it
 | `engine` | `VoiceEngineStats` (`client/voice_engine.odin`): capture, gate, encode, inbound, decode and sink counters |
 | `jitter` | `JitterStats` (`client/voice_jitter.odin`) summed over every speaker |
 | `speakers` | Each current remote speaker: `userID`, `volumePercent` (the per-user volume the engine applies), `speaking`, `levelDB`, `bufferedFrames`, `targetDepth`, `jitterMS` |
-| `network` | The transport's `ClientVoiceNetworkStats` for the voice server, read under the network worker's lock: datagrams received and delivered, frames sent, and every drop by reason |
+| `network` | The transport's `ClientVoiceNetworkStats` for the voice server, read under the network worker's lock: datagrams received and delivered, frames sent, `enetDropped` (of the frames sent, those ENet threw away instead: 0 unless the connection ended or the server limits its bandwidth, #335), and every drop by reason |
 | `userVoice` | Every per-user volume and mute stored for that server (`voice-volume`, `voice-mute-user`, Server settings), each as in the `voice-volume` result: `userID`, `volumePercent`, `muted`, `engineRunning`, `engineVolumePercent`, `engineMuted` |
 | `e2ee` | Encrypted voice (protocol 21): `encrypted`, `sendGeneration` (-1 for none), `framesSealed` and `framesOpened`, `sendNoKey` (encoded frames held back because no key had gone out yet), `sequenceRefused`, the inbound drops `dropNoKey`, `dropUnknownKeyID` (a key ID neither held key matches, typically a few frames right after a rotation), `dropBadTag`, `dropNotSealed` and `dropBadDuration`, then `keysSent`, `keysAccepted`, `keysRefused` (by reason, only the reasons that happened), `requestsSent` and `requestsReceived` |
 
@@ -667,9 +682,10 @@ sealed and opened), `error` (why the last stream failed or ended), and:
   one host, whose monotonic clock both clients read).
 - `network`: channel 3's `datagramsReceived`, `fragmentsDelivered`, `dropped` (by reason:
   `Malformed`, `Replayed`, `TooOld`, `BadTag`, `Inactive`, `FragmentMalformed`, `NotJoined`,
-  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `sendFailed`, `nacksSent` (of
-  the datagrams sent), `inboundOverflow` (the receive thread fell behind), `unknownStream`
-  (fragments of no listed stream) and `reportsSent` (receiver reports).
+  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `enetDropped` (of the datagrams
+  sent, those ENet threw away, as in `voice-stats`), `sendFailed`, `nacksSent` (of the datagrams
+  sent), `inboundOverflow` (the receive thread fell behind), `unknownStream` (fragments of no
+  listed stream) and `reportsSent` (receiver reports).
 - `relayDrops`: the relay's drops by reason, one entry `{"kind":"camera","session":false,
   "reasons":{"StreamRateLimited":12}}` per local stream that lost something, `session` true for
   the drops counted for the whole session; empty when the server reported none. The reasons are
@@ -722,17 +738,21 @@ between headless clients on one host with the synthetic sources: CPU per stream 
 name from `/proc`: `hc-vcapture`, `hc-vencode` and libvpx's `vpx_enc_worker` at the sender,
 `hc-vreceive` and `vpx_tile_worker` at a viewer, `hc-network` in both and in the server, where
 it carries the relay), capture-to-decode latency from the marks, loss at 1, 5 and 10 % (also
-with a longer round trip), the sent bitrate across a cap change, and the server at the default 100 Mbps budget with viewers
-that have no video library (they reassemble and report but decode nothing). The client threads
-are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s),
+with a longer round trip), the sent bitrate across a cap change, the server at the default
+100 Mbps budget with viewers that have no video library (they reassemble and report but decode
+nothing), and a 1440p screen at 20 Mbit/s at 1 and 5 % loss and 50 ms more round trip, for which
+the script's server runs with higher per-connection video limits. The client threads are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s),
 `HAYCHAT_VIDEO_MEASURE_DELAYS` the milliseconds added to the round trip in the second and later
 loss runs ("50 100"), `HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS` the relay's viewers (12) and
-`HAYCHAT_VIDEO_MEASURE_STAGES` which parts run ("1 2 3 4 5": idle, streams, loss, bitrate,
-relay); `dev/tools/video-measure-report.py` works out the numbers.
+`HAYCHAT_VIDEO_MEASURE_STAGES` which parts run ("1 2 3 4 5 6": idle, streams, loss,
+bitrate, relay, large); `dev/tools/video-measure-report.py` works out the numbers.
 
 The repair schedule alone, without a server, codec or clock, runs in a unit test over simulated
 round trips of 10 to 200 ms; `HAYCHAT_VIDEO_REPAIR_TABLE=1 odin test client
--define:ODIN_TEST_NAMES=client.testVideoRepairOverARoundTrip` prints its table.
+-define:ODIN_TEST_NAMES=client.testVideoRepairOverARoundTrip` prints its table, and
+`client.testVideoRepairAtHighBitrates` one for streams of 3 to 50 Mbit/s. How large real keyframes
+are at those bitrates is measured by `HAYCHAT_VIDEO_KEYFRAMES=1 odin test client -o:speed
+-define:ODIN_TEST_NAMES=client.testVideoKeyframeSizes` (it needs the video library).
 
 The results and what they say about the defaults are in
 [video-manual-test.md](video-manual-test.md#measurements).
@@ -850,8 +870,8 @@ spaces; the passphrase is the rest of the line, at least 12 characters, and appe
 event or diagnostic. (A script that logs its commands must leave it out itself.)
 
 ```json
-{"ok":true,"cmd":"key-export","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"deviceID":""}
-{"ok":true,"cmd":"key-import","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"deviceID":"<hex>"}
+{"ok":true,"cmd":"key-export","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":{"conversations":2,"bytes":5120,"unreadable":0},"deviceID":""}
+{"ok":true,"cmd":"key-import","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":null,"deviceID":"<hex>"}
 {"ok":false,"cmd":"key-import","error":"The passphrase is wrong, or the backup file is damaged."}
 ```
 
@@ -860,8 +880,26 @@ event or diagnostic. (A script that logs its commands must leave it out itself.)
 own thread, 0.1 to 1.2 seconds depending on the build, before they answer. A refused import
 changes nothing: the profile stays as it was and stays connected.
 
+`messages` (#85) is `null` when the backup has none. `unreadable` counts, for an export, the
+conversations whose files did not open and are not in the backup, and for the other commands the
+damaged parts of the backup.
+
+`key-add-messages` answers once the backup is open and is refused for another account's
+("This backup is of another account.") or one without messages ("There are no messages in this
+backup."). The messages are then checked and added on a thread of their own, which waits up to 30
+seconds for servers that have not told it about a sender or a room. A `key_messages` event says what
+became of it, also after a `key-import` over the same account:
+
+```json
+{"event":"key_messages","error":"","messages":3,"edits":1,"present":8,"removed":0,"refused":0,"skipped":0,"damaged":false,"text":"3 messages were added."}
+```
+
+`messages` and `edits` were added, `present` were there, `removed` were deleted here, `refused` did
+not pass the checks, `skipped` conversations were left out, and `text` is what Settings → Keys says.
+
 An import asks nothing here: the window's confirmation (which servers, which accounts are lost)
-is for a person. The old account's sessions end without a
+is for a person. So is its **Restore without the messages**: a `storage.key` that cannot be used
+fails a `key-import` with messages. The old account's sessions end without a
 `disconnected` event, and events that no `wait` had taken yet are forgotten, so follow it with
 `wait connected`. Server IDs start above the ones the profile had, so read them from the next
 events.
@@ -874,6 +912,7 @@ key-import alice.hckeys correct horse battery staple
 wait connected 10000
 ```
 
+`./dev.sh live --message-cache` proves the messages in a backup (its last steps), and
 `./dev.sh live --key-backup` runs `dev/key-backup-proof.sh` (also part of `--all`). alice (an
 admin) and bob verify each other and exchange encrypted messages, in a conversation and in an
 encrypted room; alice exports (a short passphrase and a path inside the profile are refused), adds
@@ -935,7 +974,12 @@ The harness caches encrypted messages in its profile like the window does (#85,
    comes back, the other one cannot be decrypted, and a `.damaged` file is beside the file.
 6. The file is deleted (`missing`). What the server still has comes back into a new one, what only
    the file had does not.
-7. alice removes bob from the room. The file stays for now, and still no text is in the clear.
+7. bob adds only the messages his profile lacks (`key-add-messages`) from the backup he made in
+   step 3: what step 6 lost is back, and nothing alice deleted. A backup without messages and
+   somebody else's are refused, and one that was cut says that it is damaged.
+8. A new profile restores the backup and shows messages whose bytes the server lost. It has a
+   `storage.key` of its own, and no import leaves a directory behind.
+9. alice removes bob from the room. The file stays for now, and still no text is in the clear.
 
 ## Encrypted Rooms
 
@@ -1153,6 +1197,7 @@ and what must be left of them (`NAME.clean.EXT`).
 | `attach-resume BLOB` | Continues an upload this process started that stopped (a lost connection, a reconnect, a refused chunk) at the offset the server holds: its first `attachment_progress` reports that offset in `bytes`. A cancelled upload cannot be resumed, and neither can one from an earlier run of the client (`attachment_error` `unknown upload: only an upload this process started can be resumed`): the client keeps no transfer state on disk, so a client that quit or was killed uploads the file again as a new blob, and the sweeper deletes the old one (D9). |
 | `attach-download BLOB OUT...` | Downloads a blob into OUT (written as `OUT.part` and renamed once complete) as stored, unchecked; `attachment_done` carries the SHA-256 of what arrived. A blob this account may not read is refused with `Attachment not found`. While a picture's download of the same blob runs (#142), an unencrypted one is saved from that; an encrypted one is refused with `this blob is already downloading`, because the picture has only the opened bytes: try again when it is loaded, or save it by its message. |
 | `attach-download ROOM_ID\|@USER_ID MESSAGE_ID INDEX OUT...` | Protocol 27: saves file INDEX (from 0) of a cached, shown message into OUT through `OUT.part`. The worker checks the stored size and the whole blob's SHA-256 against the signed or sealed message, and for an encrypted file opens it chunk by chunk and checks the padding; a failed check deletes the part file and ends in `attachment_error` `This attachment was changed on the server`. Refused at once for an unknown or hidden message (`Unknown message`), a list the server changed, or a removed file. |
+| `attach-picture-size BLOB WIDTHxHEIGHT` | Replaces the size that a message with this uploaded, unsent file will state for its picture (protocol 52), which is the sender's word: `{"ok":true,"cmd":"attach-picture-size","serverID":1,"blobID":"<hex>","width":4000,"height":1}`. `0x0` states none, as an older client does. A proof uses it to lie. |
 | `attach-cancel BLOB` | Stops this client's upload or download of the blob: `attachment_error` `cancelled`. The server deletes a cancelled upload's file and keeps its row as a tombstone, so it cannot be resumed. A picture that is loading from the blob ends too (`picture_failed` `cancelled`), with the saves that wait for it. |
 | `attach-usage` | Protocol 28, admins: asks for the server's storage use: `{"ok":true,"cmd":"attach-usage","id":0,"serverID":1,…}`, answered by `attachment_usage` (or a `protocol_error` `Admin permission required`). |
 | `attach-remove BLOB [REASON...]` | Protocol 28, admins: removes the file (Ready or bound to a message). The reason (optional, the rest of the line, at most 500 bytes) goes to the server's log and (protocol 29) its removal log, which `attach-removals` lists. Answered by `admin_result` with `"action":"attachment-remove"`, the owner in `userID` and the blob in `blobID` (a field only this action has), or a `protocol_error` (`Admin permission required`, `Attachment not found` for an unknown, uploading or already removed file). Every reader of the message hears `attachment_removed`, and a download of the file in progress ends in `attachment_error` `Attachment removed by an admin`. |
@@ -1168,14 +1213,15 @@ and what must be left of them (`NAME.clean.EXT`).
 | `attachment_removed` | `{"event":"attachment_removed","serverID":1,"blobID":"<hex>","roomID":1,"senderID":4,"recipientID":0,"chatMessageID":31,"directMessageID":0,"kind":"admin"}` (protocol 28: to every account that may read the message; a direct message names its two sides in `senderID` and `recipientID` with `roomID` 0; protocol 29: `chatMessageID` or `directMessageID` is the message the file was on, both 0 for a file never sent; printed before the client marks the files removed in its caches and ends its downloads of the blob) |
 | `attachment_removals` | `{"event":"attachment_removals","serverID":1,"beforeID":0,"hasMore":false,"entries":[{"id":2,"blobID":"<hex>","ownerID":4,"removedByID":1,"removedAt":"2026-11-19 12:00:00.123456+00","reason":"spam","roomID":1,"direct":false,"encrypted":false,"chatMessageID":31,"directMessageID":0,"name":"notes.txt"}]}` (protocol 29: at most 50 entries, newest first; `beforeID` the cursor it answers, `hasMore` whether older entries follow; `removedByID` 0 for a removal made with `deploy/sql/remove-attachment.sql`; `roomID` 0 for a direct message or a deleted room; `name` empty for an encrypted file, whose name the server never has, or one never sent) |
 | `attachment_usage` | `{"event":"attachment_usage","serverID":1,"usedBytes":26214400,"capacityBytes":0,"freeBytes":53687091200,"freeBytesKnown":true,"accounts":[{"userID":4,"bytes":26214400,"count":1}]}` (protocol 28: stored bytes without removed files, `HAYCHAT_ATTACHMENT_CAPACITY_BYTES` (0 = none), the free space on the server's blob volume, and the top 100 accounts by bytes) |
-| `attachment_error` | `{"event":"attachment_error","serverID":1,"id":1,"direction":"download","blobID":"<hex>","bytes":0,"total":0,"path":"…","error":"Attachment not found"}` (`blobID` is empty for a begin the server refused; `connection lost` when the session ended, whatever the transfer was doing then, `cancelled` after `attach-cancel`) |
+| `attachment_error` | `{"event":"attachment_error","serverID":1,"id":1,"direction":"download","blobID":"<hex>","bytes":0,"total":0,"path":"…","error":"Attachment not found"}` (`blobID` is empty for a begin the server refused; `connection lost` when the session ended, whatever the transfer was doing then, `Not connected to the server` when there was none to start it in, `cancelled` after `attach-cancel`) |
 
 Room and direct message events (`room_chat`, `room_history`, `room_opened`, `direct_message`,
 `direct_history`, `direct_opened`) carry, right after `timestamp`, `"attachments":[…]` and
 `"attachmentsChanged":false`. Each entry is a file the client checked, empty until the message
-verified or opened: `{"blobID":"<hex>","size":1234,"fileSize":1234,"sha256":"<hex>","name":"notes.txt","mediaType":"text/plain","encrypted":false,"removed":false,"removalKind":""}`
+verified or opened: `{"blobID":"<hex>","size":1234,"fileSize":1234,"sha256":"<hex>","name":"notes.txt","mediaType":"text/plain","encrypted":false,"removed":false,"removalKind":"","width":0,"height":0}`
 (`size` stored bytes, `fileSize` the file's; `removed`: the server no longer has it, and
-`removalKind` says why).
+`removalKind` says why; `width` and `height`, protocol 52: a picture's size as shown, as its sender
+stated it, or 0 and 0).
 `attachmentsChanged` is true for a sealed message whose outer list is not the one inside the
 seal; its files are then not listed.
 
@@ -1258,10 +1304,12 @@ it sends the signal, and that the plain server it uses for its second server has
 Pictures that load by themselves (#142, `client/pictures.odin`,
 `docs/plan/2026-12-24-image-previews.md` section 5). The client downloads a picture in view into
 memory, checked against its message and decrypted, and nothing of it reaches the disk. What it
-decides is the window's too, but the window does not show pictures yet. A headless client has no
-view, so `picture-view` says what is in it; until then nothing loads. Nothing here decodes a
-picture (that is [Picture Check](#picture-check)), but nothing loads either where pictures cannot be
-shown: `haychat-picture-decoder` must be next to the client or named by `HAYCHAT_PICTURE_DECODER`.
+decides is what the window does. A headless client has no view, so `picture-view` says what is in
+it; until then nothing loads. After `picture-decode on` it also decodes what is in view, as the
+window does (`client/picture_show.odin`), and prints a hash of the pixels instead of drawing them.
+Nothing loads where pictures cannot be shown: `haychat-picture-decoder` must be next to the client
+or named by `HAYCHAT_PICTURE_DECODER`. [Picture Check](#picture-check) decodes files without a
+server, and [Pictures in the Window](#pictures-in-the-window) is the window's part.
 
 ### Commands
 
@@ -1270,6 +1318,7 @@ shown: `haychat-picture-decoder` must be next to the client or named by `HAYCHAT
 | `picture-view ROOM_ID\|@USER_ID\|off [MESSAGES]` | The newest MESSAGES (default 20) of that conversation, as far as they are cached, are in view from now on, also those that arrive later: `{"ok":true,"cmd":"picture-view","serverID":1,"roomID":1,"peerUserID":0,"on":true}`. A picture has to be in view for 150 ms. One view at a time; `off` ends it, and what is loaded stays. |
 | `picture-show ROOM_ID\|@USER_ID MESSAGE_ID INDEX` | Loads file INDEX (from 0) of a cached message because the user asked for it: whatever the conversation's rule says, up to 32 MB, also out of view, and again after a failure. Refused with `This file is not a picture HayChat can show` or `This picture is too large to show`. |
 | `picture-auto on\|off`, `picture-auto ROOM_ID\|@USER_ID on\|off` | The setting for everything (`picture_auto_load`), or the choice for one room or person (`servers[].picture_rooms[]`, `servers[].picture_people[]`). `on` for a person without a pinned identity key is refused with `Failed to store the choice`. Like every change the harness makes it holds until the client ends: only the window saves `config.json`. |
+| `picture-decode on\|off` | Whether loaded pictures in view are decoded, into the space their message reserves at one pixel a point, at most 460 × 320: `picture_shown`, or `picture_failed`. Off at the start. |
 | `pictures` | `{"ok":true,"cmd":"pictures","serverID":1,"decoder":"Ready","autoLoad":true,"pictures":[…]}`: every file in view, then the pictures out of view that are still there. `decoder` is `Checking` for a moment after the first question. Each entry: `{"roomID":1,"peerUserID":0,"messageID":31,"index":0,"blobID":"<hex>","inView":true,"rule":"auto","status":"loaded","asked":false,"bytes":1234,"total":1234,"sha256":"<hex>","error":""}`. `rule` is `auto`, `ask` (it waits for `picture-show`), `too_large` or `none` (no picture, or its file is gone); `status` is `none`, `queued`, `loading`, `loaded` or `failed`; `bytes` of `total` are as stored on the server; `sha256` is taken from the bytes in memory. |
 
 ### Events
@@ -1278,22 +1327,28 @@ shown: `haychat-picture-decoder` must be next to the client or named by `HAYCHAT
 | --- | --- |
 | `picture_loaded` | `{"event":"picture_loaded","serverID":1,"roomID":1,"peerUserID":0,"messageID":31,"index":0,"blobID":"<hex>","size":1234,"sha256":"<hex>"}` (size and hash of the file in memory) |
 | `picture_failed` | The same with `"error":"…"`, for a failure that does not pass by itself. A lost connection, or a picture that gave its slot to a save, is no failure: it loads again |
+| `picture_shown` | After `picture-decode on`: `{"event":"picture_shown","serverID":1,"roomID":1,"peerUserID":0,"messageID":31,"index":0,"blobID":"<hex>","width":460,"height":320,"realWidth":920,"realHeight":640,"animated":false,"sha256":"<hex>"}`: `width` and `height` of the decoded pixels, the picture's own size as the decoder read it, and the SHA-256 of the pixels (red, green, blue, alpha, row by row). `dev/tools/picture-quarters.py sha256 WxH` prints the hash its own test picture must have |
 | `picture_dropped` | The same with `"was":"loaded"` (or `loading`, `queued`, `failed`): it is not in memory any more, because its file or message is gone, the room, server or account is, another picture needed the room (64 MB, and 512 pictures), or it was loading and may not load by itself any more. A download that the server refuses because the file was removed ends like this too |
 
-`./dev.sh live --pictures` runs `dev/picture-proof.sh` (also part of `--all`) with two clients, A and
-B: a photo from A, whom B never wrote to, waits in view until B answers, and loads again after a
-restart, because the history has B's answer; once B switches A off the next one waits, whatever B
-writes; a photo in `#general` waits while
-registration is Open, loads when A closes it, and the next one after a switch back to Open waits
-until B turns the room on; in an encrypted room four pictures of 6 MB are in view while B saves
-three files of 10 MB, one transfer more than a session may have: the third save starts before
-another transfer has ended, at most two pictures load at once, all seven files arrive whole, and
-the chat's echo (`chat-latency`) keeps the limit of the attachment proof
-(`ATTACHMENT_PROOF_P95_LIMIT_MS`; measured p95s were 17 and 20 ms, and 13 and 17 ms without
-transfers); a loaded
-picture is saved from memory; and pictures go when an admin removes the file while it loads and
-after, when the message is deleted, when B is taken out of the room and when B is banned. It
-restores the registration mode, also after a failure.
+`./dev.sh live --pictures` runs `dev/picture-proof.sh` (also part of `--all`) with two clients, A
+and B: a photo from A, whom B never wrote to, waits in view until B answers, and loads again after
+a restart, because the history has B's answer; once B switches A off the next one waits, whatever
+B writes; a photo in `#general` waits while registration is Open, but not for A, who sent it,
+loads when A closes it, and the next one after a switch back to Open waits until B turns the room
+on; in an encrypted room four pictures of 6 MB are in view while B saves three files of 10 MB, one
+transfer more than a session may have: the third save starts before another transfer has ended, at
+most two pictures load at once, all seven files arrive whole, and the chat's echo (`chat-latency`)
+keeps the limit of the attachment proof (`ATTACHMENT_PROOF_P95_LIMIT_MS`; measured p95s were 17
+and 20 ms, and 13 and 17 ms without transfers); a loaded picture is saved from memory; and
+pictures go when an admin removes the file while it loads and after, when the message is deleted,
+when B is taken out of the room and when B is banned. A third client then decodes what it sees:
+PNG, JPEG, GIF and WebP pictures come out with the pixels they should have, a picture larger than
+its space is fitted into it, messages that state a false size (`attach-picture-size`) get that
+space and no more, a file whose own header lies and one that is cut off fail, and the next one
+still shows. With a decoder built to crash on request
+(`-define:HAYCHAT_TEST_PICTURE_ATTEMPTS=true`) three such files from A leave A's next picture
+waiting (`rule` `ask`) while D's loads by itself. It restores the registration mode, also after a
+failure.
 
 ## Message Edits
 
@@ -1667,7 +1722,8 @@ the server answers with `protocol_error "Not a room member"` and step 2 fails wi
 ### Database Connection Proof
 
 `./dev.sh live --database` runs `dev/database-proof.sh` (also part of `--all`): the server lock
-(#74) and a lost database connection (#276), with servers and headless clients of its own.
+(#74), a lost database connection (#276) and a frozen PostgreSQL (#291), with servers and headless
+clients of its own.
 
 1. A server started while another one runs on the same database logs that it waits, and starts
    once the first is stopped. That one is killed, and the next starts at once.
@@ -1689,14 +1745,36 @@ the server answers with `protocol_error "Not a room member"` and step 2 fails wi
    (`"queued":true`). PostgreSQL starts: ann's client asks for the key again by itself (#285) and
    the message goes out encrypted (`direct_queue` with `"state":"sent"`), cat gets in by herself,
    all three work, and the server's log has exactly one line for each loss and each return.
-5. On a database of its own, a `psql` session waits for the lock when the server's sessions are
+5. PostgreSQL is frozen (`SIGSTOP` to all its processes), so its host still answers and it does not,
+   under a server with `HAYCHAT_DATABASE_STATEMENT_SECONDS=8`. A message eve sends into a freeze of
+   2 seconds reaches fay after it. In a longer one, eve's message is given up after 8 seconds
+   ("... before it knew whether this worked ..."), fay's behind it is refused as never sent, and
+   eve's next at once; the log names the kind of request that was given up. PostgreSQL goes on, and
+   the same server process sends messages. Then only the server's own session is stopped: PostgreSQL
+   answers, but the server's new session waits for the server lock and requests are refused, until
+   the old session goes on and ends. Whether PostgreSQL stored the messages that were given up
+   (the proof prints it) is settled when the server is back, does not change afterwards, and is what
+   fay's `history` shows.
+6. On a database of its own, a `psql` session waits for the lock when the server's sessions are
    ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
-   exits with status 1. This runs beside the other steps, so the proof takes a little over a minute.
+   exits with status 1. This runs beside the other steps, so the proof takes about a minute and a
+   half.
+7. On another database of its own, the server's session is stopped (`SIGSTOP`), so PostgreSQL cannot
+   end it, for longer than those 60 seconds (beside the other steps too). There is no second server,
+   so this one stays, with ivy connected: ivy's messages are refused, the log says every minute
+   that the server's own session still holds the lock, and once that session goes on and ends, the
+   same server process sends messages again.
+8. On a database of its own, one migration takes 20 seconds more, which is longer than the 16
+   everything else at a start may take: an event trigger the proof puts there waits in it. The log
+   says when the migration begins, that it still runs and when it is done, and the server starts
+   (beside the other steps). On another database it takes 10 minutes: SIGINT ends the server at once
+   with status 1 and a line that names the migration, SIGTERM ends the next one with 143, nothing of
+   the migrations is left, and the server after them starts.
 
 It never stops the PostgreSQL that `HAYCHAT_DATABASE_*` names. It makes a second cluster in a
 temporary directory on the database host, on port 5433 (`HAYCHAT_DATABASE_PROOF_PG_PORT`), through
 `COPY ... TO PROGRAM`, and deletes it again; the role must therefore be a superuser, as in the
-throwaway pod. Its servers use UDP ports 12348 to 12350 (`HAYCHAT_DATABASE_PROOF_PORT`).
+throwaway pod. Its servers use UDP ports 12348 to 12353 (`HAYCHAT_DATABASE_PROOF_PORT`).
 
 ### Step Timeouts
 
@@ -1711,6 +1789,7 @@ times a normal run, the compile included:
 | Live client tests (startup auth, room chat, direct message, in-process voice) | 20 min |
 | `dev/harness-smoke.sh`, `dev/admin-proof.sh`, `dev/room-access-proof.sh`, `dev/registration-proof.sh`, `dev/sign-in-proof.sh`, `dev/database-proof.sh` | 10 min each |
 | `dev/voice-proof.sh`, `dev/ui-smoke.sh` | 15 min each |
+| `dev/ui-pictures-smoke.sh` | 10 min |
 | `dev/e2ee-proof.sh` | 20 min |
 | Server SQL proof (`HAYCHAT_DATABASE_SQL_TEST=1 odin test server`) | 20 min |
 | The same SQL test binary with one test failing on purpose (below) | 2 min |
@@ -1784,8 +1863,10 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `wait-count N "TEXT" [TIMEOUT_MS]` | Waits until TEXT is drawn at least N times, N from 1 to 1000 (e.g. a user under both Direct Messages and Members). |
 | `wait-gone "TEXT" [TIMEOUT_MS]` | Waits until TEXT is no longer drawn (e.g. `wait-gone "Join voice"` after a room became text-only). |
 | `assert-text "TEXT"` | Fails unless TEXT is drawn in the current frame. |
-| `click "TEXT"` | Clicks the centre of the most recently drawn TEXT that lies on a widget (button, sidebar row, rail button, input placeholder), or else the most recent TEXT anywhere. A sidebar row therefore wins over a header repeating its label. |
-| `click-id NAME [INT...]` | Clicks the widget whose ID is `ui.idOf(NAME, INT...)`, the same name and values the view passes (up to 4 integers), e.g. `click-id dm-input 1 7` for the DM composer with user 7 on server 1, or `click-id room-input 1 1`. |
+| `click "TEXT"` | Clicks the centre of the most recently drawn TEXT that lies on a widget (button, sidebar row, rail button, input placeholder), or else the most recent TEXT anywhere. A sidebar row therefore wins over a header repeating its label. A button that is held back because it appeared by itself (#311, see [Buttons That Are Held Back](#buttons-that-are-held-back)) is clicked once it is ready, or the command fails after 5000 ms. |
+| `click-now "TEXT"` | As `click`, but also clicks a button that is held back, which then ignores it. |
+| `click-id NAME [INT...]` | Clicks the widget whose ID is `ui.idOf(NAME, INT...)`, the same name and values the view passes (up to 4 integers), e.g. `click-id dm-input 1 7` for the DM composer with user 7 on server 1, or `click-id room-input 1 1`. It waits for a button that is held back, as `click` does. |
+| `clock hold`, `clock advance MS`, `clock run` | Stops the clock that the interface goes by, moves it on while it is stopped, and lets it run on. See [Buttons That Are Held Back](#buttons-that-are-held-back). |
 | `click X Y` | Clicks at window coordinates. |
 | `right-click "TEXT"`, `right-click-id NAME [INT...]`, `right-click X Y` | The same lookups as `click`, `click-id` and `click X Y`, with the right mouse button: this opens a context menu (see [Context Menus](#context-menus)). |
 | `hover "TEXT"`, `hover-id NAME [INT...]`, `hover X Y` | The same lookups as `click`, `click-id` and `click X Y`, but only moves the pointer there, pressing nothing: what opens on hover (a tooltip, a message's edit history on "(edited)", see [Message Edits](#message-edits-1)) opens after its delay, so follow it with `wait-text`. Hover somewhere else (e.g. `hover 640 80`) to move the pointer away. |
@@ -1807,6 +1888,28 @@ After every click, right-click and hover command (by text, ID or coordinates), `
 `key`, `attach-file`, `save-path`, `drop-file` and `hold-keys` the next command waits until two
 more frames are drawn, so the input has been handled and its effects are on screen.
 Waits re-check every frame and at least every 10 ms.
+
+### Buttons That Are Held Back
+
+The buttons of something that appeared by itself (a link's question, a banner about a changed key,
+the confirmation before a key backup is restored) take no click for half a second and look disabled (#311, `client/ui/guard.odin`). `click` and
+`click-id` wait for them, so a script needs nothing special. To check that a button is held back,
+stop the interface's clock, so that the test does not depend on how fast the machine is:
+
+```
+clock hold
+wait-text "Join"            # a haychat:// link was handed over
+click-now "Join"            # ignored
+wait 300
+assert-text "Join"
+clock advance 500           # half a second after the ignored click
+click "Join"
+wait-gone "Join"
+clock run
+```
+
+An ignored click starts the half second again. The clock also drives tooltips and the caret. The
+script's own waits and timeouts, the network and everything else go on.
 
 ### Context Menus
 
@@ -2119,18 +2222,20 @@ does nothing while there is nothing to import, and `settings-import-cancel`.
 Settings → Files (#287) is `settings-tab 4`; its checkbox is `settings-photo-details`.
 
 Settings → Keys (#84, `client/view_key_backup.odin`) is `settings-tab 3`. Its widgets:
-`keys-export-passphrase`, `keys-export-repeat`, `keys-export` (**Export…**, answered by
-`save-path`), `keys-choose` (**Choose file…**; use `attach-file` instead), `keys-import-passphrase`,
-`keys-restore` (**Restore…**), `keys-done`; and in the confirmation, which every restore goes
-through, `keys-confirm-export` (not on an empty profile), the box `keys-accept`, `keys-confirm`,
-which does nothing until the box is ticked, and `keys-confirm-cancel`. The first-run screen shows
-the restore half behind `settings-restore-keys`, where `keys-done` is **Back**. The page is
-longer than an 800 pixel window: `scroll 700 400 40` moves to its end. The confirmation opens at
-its top and is as long as its list of accounts and servers, so scroll before you click the box.
-Exporting and opening a backup run on their own thread, so wait for what follows (the text
-`Saved to PATH`, the confirmation's title, such as "Restore this backup?", or `wait-gone` of that
-title once a restore is over) rather than for a time. Passphrase inputs draw dots, so `wait-text`
-never finds what was typed.
+`keys-export-passphrase`, `keys-export-repeat`, the box `keys-export-messages` (only when messages
+are kept, and once their size is known), `keys-export` (**Export…**, answered by `save-path`),
+`keys-choose` (**Choose file…**; use `attach-file` instead), `keys-import-passphrase`,
+`keys-restore` (**Restore…**), `keys-stop` (while a job with messages runs), `keys-done`; and in
+the confirmation, which every restore goes through, `keys-add-messages` (**Only add the messages
+this computer lacks**, only for this account's own backup), `keys-confirm-export` (not on an empty
+profile), the box `keys-accept`, `keys-confirm`, which does nothing until the box is ticked, and
+`keys-confirm-cancel`. The first-run screen shows the restore half behind `settings-restore-keys`,
+where `keys-done` is **Back**. The page is longer than an 800 pixel window: `scroll 700 400 40`
+moves to its end. The confirmation opens at its top and is as long as its list of accounts and
+servers, so scroll before you click the box. Exporting and opening a backup run on their own
+thread, so wait for what follows (the text `Saved to PATH`, the confirmation's title, such as
+"Restore this backup?", or `wait-gone` of that title once a restore is over) rather than for a
+time. Passphrase inputs draw dots, so `wait-text` never finds what was typed.
 
 ### Output and Exit Codes
 
@@ -2289,14 +2394,16 @@ Step 17 starts with a settings file (#68,
 no key, and imports another through its confirmation. The change must be in her `config.json` and
 the file's unknown server must not, since its box stays empty. Then comes the key backup (#84,
 [Key Backups in the Window](#key-backups-in-the-window)): in
-Settings → Keys alice is refused a short passphrase, exports a backup, and restores it over her
+Settings → Keys alice is refused a short passphrase, exports a backup with her messages, finds
+with **Only add the messages this computer lacks** that nothing is lacking, and restores it over her
 own profile through the confirmation, whose button does nothing before its box is ticked;
 `#general` must come back. Then a second window with an empty profile restores the same file from
 its first-run screen, through the same confirmation, signs in as alice and opens bob's old
 encrypted message. Settings → Storage of that window (#85) then lists the server with the size of
 what was just read; **Delete messages from this device…** is cancelled once and confirmed once, the
-page says that nothing is kept, the message is still on screen, and the profile has no cache file
-left, while alice's own has. Neither window may print the passphrase.
+page says that nothing is kept, and the message is still on screen. **Only add…** then brings the
+messages back from the backup, and the profile has cache files again, like alice's own. Neither
+window may print the passphrase, and no import may leave a directory behind.
 The four windows (step 21's opens before step 19's) take screenshots on the way (`01-…` to `99-…`,
 with some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
 `58b-history-long.bmp`). The script reads their names from the `screenshot` lines of the GUI scripts
@@ -2337,6 +2444,36 @@ Step 21 (#86) opens a window of heidi's, whose account SQL renamed without the l
 settings → Profile must say "This server has you as …", and **Use "…"** below it signs in again
 with the name set in the client, which SQL must then find.
 `dev/ui-smoke.sh 127.0.0.1:12345` also runs on the host against any server.
+
+### Pictures in the Window
+
+`./dev.sh live --ui` then runs `dev/ui-pictures-smoke.sh` (#142), which builds a client with the
+picture decoder beside it. Headless bob sends pictures that `dev/tools/picture-quarters.py` makes:
+four quarters in red, green and blue, and one transparent. The script reads those four colours back
+from alice's screenshots, so it also knows that the picture is the right way up and stands on gray.
+
+- In `#general`, where anyone can post while registration is Open, the picture waits. alice goes to
+  it with Alt+Up, opens its menu with Shift+F10 and shows it with Return. The message above it must
+  be in the same place before and after.
+- With **Settings → General → Load pictures automatically** off, pictures in bob's own room wait as
+  well, and she shows one with its button. With it on again the others come by themselves: a file
+  that is cut off says "This picture could not be shown", and a GIF has its label.
+- bob sends another while she looks. She removes one from its menu as an admin, and bob deletes
+  another's message: both go from the window.
+
+Its screenshots are `pictures-01-…` to `pictures-10-…`, kept like those of the smoke test. A
+script waits for what is drawn in a picture's place by widget (server, room or peer, message,
+file index from 0; `dm-…` in direct conversations):
+
+| Widget | Drawn when |
+| --- | --- |
+| `room-file-picture` | the picture is on screen |
+| `room-file-picture-loading` | it loads, or waits for the connection |
+| `room-file-picture-failed` | there is a reason instead of a picture |
+| `room-file-picture-waiting`, with the button `room-file-picture-show` | it waits for **Show picture** |
+
+`settings-pictures-load` is the switch in Settings → General. The menu entries are **Show
+picture**, **Always load pictures here** and **Stop loading pictures here**.
 
 ## Voice Engine Loopback
 

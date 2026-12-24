@@ -210,7 +210,6 @@ State_e2eeShareLists :: proc(state: ^State, accountKey: common.IdentityPublicKey
 	}
 }
 
-@(private = "file")
 KeyStore_pinOfAccount :: proc(
 	store: ^KeyStore,
 	accountKey: common.IdentityPublicKeyBytes,

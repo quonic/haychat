@@ -952,7 +952,7 @@ viewAdminSection :: proc(
 			if form.adminConfirm.scrollTo {
 				adminScrollIntoView(
 					ctx,
-					form,
+					form.contentH,
 					scrollID,
 					area,
 					rowTop,
@@ -975,7 +975,7 @@ viewAdminSection :: proc(
 			if form.adminConfirm.scrollTo {
 				adminScrollIntoView(
 					ctx,
-					form,
+					form.contentH,
 					scrollID,
 					area,
 					rowTop,
@@ -1267,6 +1267,8 @@ adminCheckbox :: proc(
 	if enabled {
 		clicked = ui.button(ctx, id, row, "", ui.ButtonOptions{align = .Left})
 	}
+	// Like a button, it looks disabled while it is held back (ui/guard.odin).
+	enabled := enabled && !ui.guardHolds(ctx)
 	size := ui.dp(ctx, 16)
 	pad := ui.dp(ctx, ctx.theme.padding)
 	box := ui.Rect{row.x + pad, row.y + (row.h - size) / 2, size, size}
@@ -1411,7 +1413,7 @@ viewAdminRoles :: proc(
 		if editor.scrollTo {
 			adminScrollIntoView(
 				ctx,
-				form,
+				form.contentH,
 				scrollID,
 				area,
 				formTop,
@@ -1504,7 +1506,7 @@ viewAdminRoles :: proc(
 			if editor.scrollTo {
 				adminScrollIntoView(
 					ctx,
-					form,
+					form.contentH,
 					scrollID,
 					area,
 					rowTop,
@@ -1714,11 +1716,12 @@ viewAdminStatus :: proc(
 }
 
 // Scrolls the screen so the member row starting at rowTop (screen y) and its confirmation,
-// ending at bottom, are in view, or likewise a role and its form or a report and its note, and
-// clears pending once they are or the area cannot scroll further.
+// ending at bottom, are in view, or likewise a role and its form, a report and its note or what a
+// key backup came to, and clears pending once they are or the area cannot scroll further.
+// contentH is the screen's height as last drawn.
 adminScrollIntoView :: proc(
 	ctx: ^ui.Context,
-	form: ^ServerSettingsForm,
+	contentH: f32,
 	scrollID: ui.ID,
 	area: ui.Rect,
 	rowTop, bottom: f32,
@@ -1730,7 +1733,7 @@ adminScrollIntoView :: proc(
 		return
 	}
 	scroll := ui.scrollState(ctx, scrollID)
-	if bottom - area.y + scroll.offset > form.contentH {
+	if bottom - area.y + scroll.offset > contentH {
 		// What just opened made the screen longer: how far it scrolls is known a frame later.
 		ui.requestFrame(ctx)
 		return
@@ -1742,7 +1745,7 @@ adminScrollIntoView :: proc(
 			target = scroll.offset + (bottom - (area.y + area.h)) + margin
 		}
 	}
-	target = clamp(target, 0, ui.scrollMaxOffset(form.contentH, area.h))
+	target = clamp(target, 0, ui.scrollMaxOffset(contentH, area.h))
 	if abs(target - scroll.offset) < 1 {
 		pending^ = false
 		return

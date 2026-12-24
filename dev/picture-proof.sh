@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Live proof of loading pictures into memory (#142, package I4,
-# docs/plan/2026-12-24-image-previews.md section 5) with headless clients (docs/testing-harness.md
-# "Pictures"). A headless client has no window, so picture-view says which conversation is in view,
-# and the picture_* events and the `pictures` command say what is in memory, with its SHA-256. No
-# picture is decoded here, so the large ones are random bytes with a picture's name, sent --as-is.
+# Live proof of pictures in the chat (#142, docs/plan/2026-12-24-image-previews.md sections 4 to 6)
+# with headless clients (docs/testing-harness.md "Pictures"). A headless client has no window, so
+# picture-view says which conversation is in view, and the picture_* events and the `pictures`
+# command say what is in memory, with its SHA-256. In parts 1 to 5 no picture is decoded, so the
+# large ones are random bytes with a picture's name, sent --as-is. What the window makes of it all
+# is in dev/ui-pictures-smoke.sh.
 #
 #   1. unknown:   A, a stranger to B, sends a photo in an encrypted direct message. In view it
 #                 waits for B (rule ask) and nothing loads. A, who wrote it, has it loaded. B
 #                 answers, and it loads: the bytes are the photo's. After a restart B's answer in
 #                 the history is enough (the harness does not save config.json). B switches A off:
-#                 A's next photo waits, also after B writes again, until B switches A on.
+#                 A's next photo waits, also after B writes again, until B switches A on. The
+#                 messages state the photos' sizes as shown (protocol 52), sealed here, signed in
+#                 #general below, and still do in the history.
 #   2. public:    registration is Open, so a photo in #general waits. A closes sign-up and it
 #                 loads; A opens it again: the loaded one stays, and the next photo waits until B
 #                 chooses Always load pictures here for the room.
@@ -24,6 +27,12 @@ set -euo pipefail
 #   5. gone:      A, an admin, removes a picture while B loads it: B stops, and nothing of it is
 #                 loaded. A picture that is loaded goes when it is removed, when its message is
 #                 deleted, and with the room when A takes B out of it. A ban drops the rest.
+#   6. shown:     C decodes the pictures in view (picture-decode). Each format arrives with the
+#                 pixels it should have, a large one fitted into the space in the chat. One whose
+#                 message states another size gets that space and no more, and one whose own header
+#                 lies cannot be shown, after which the next is. Then C runs the decoder's test
+#                 build, which crashes when a "picture" asks for it: after three of A's, A's next
+#                 picture waits for C, who may still ask for it, while D's loads by itself.
 #
 # It needs registration to be Open when it starts, which is what dev/live-proof.sh's server is, and
 # puts it back also when it fails. It builds the picture decoder next to its client: nothing loads
@@ -109,7 +118,8 @@ user_id() {
 }
 
 # send_file TARGET FILE [OPTION]: A uploads FILE and sends it with a message to a room or @USER,
-# and B hears of it. The message's ID ends up in sent_message.
+# and B hears of it. The message's ID ends up in sent_message, and the size that it states for its
+# picture in sent_size.
 send_file() {
 	local target=$1 file=$2 option=${3:-} start id line blob
 	start=$(lines a)
@@ -128,6 +138,17 @@ send_file() {
 		line=$(expect_event b "\"event\":\"room_(chat|opened)\".*\"blobID\":\"$blob\"" "$start")
 		sent_message=$(json_field "$line" messageID)
 	fi
+	sent_size=$(size_in "$line")
+}
+
+# size_in LINE: the picture's size that the (last) file in a message's JSON states.
+size_in() {
+	echo "$(json_field "$1" width)x$(json_field "$1" height)"
+}
+
+# expect_size WHAT SIZE EXPECTED
+expect_size() {
+	[[ "$2" == "$3" ]] || fail "$1: expected the picture's size to be $3, got $2"
 }
 
 # picture_of CLIENT MESSAGE: what `pictures` lists for the message's first file.
@@ -208,6 +229,9 @@ original_mode=$(proof_psql -c "SELECT registration_mode FROM server_settings")
 echo "==> [pictures] building the client and the picture decoder"
 odin build client -out:"$client_bin"
 odin build picture-decoder -o:speed -out:"$work_dir/haychat-picture-decoder"
+crashing_decoder="$work_dir/hc-pic-crashes"
+odin build picture-decoder -o:speed -define:HAYCHAT_TEST_PICTURE_ATTEMPTS=true \
+	-out:"$crashing_decoder"
 
 photo_dir="$repo_dir/client/picture/testdata"
 start_client a "pic-a-$run_tag"
@@ -241,6 +265,8 @@ expect_event b '"event":"direct_message".*"content":"look at this"}' "$start" >/
 # A photo goes without its details (#287), so B gets the cleaned one.
 send_file "@$b_id" "$photo_dir/photo.jpg"
 direct_message=$sent_message
+# The file says 24x16 and to turn it.
+expect_size "a sealed message" "$sent_size" 16x24
 expect_ok b "picture-view @$a_id"
 expect_waiting b "$direct_message"
 astart=$(lines a)
@@ -261,7 +287,8 @@ start_client b "pic-b-$run_tag"
 expect_connected b
 start=$(lines b)
 expect_ok b "dm-history $a_id"
-expect_event b '"event":"direct_history"' "$start" >/dev/null
+line=$(expect_event b '"event":"direct_history"' "$start")
+expect_size "the history" "$(size_in "$line")" 16x24
 expect_ok b "picture-view @$a_id"
 expect_loaded b "$direct_message" "$photo_dir/photo.clean.jpg" "$start"
 # Switched off by the user it stays off, also when they write.
@@ -276,8 +303,15 @@ expect_loaded b "$sent_message" "$photo_dir/photo.clean.png" "$start"
 echo "==> [pictures] 2. a Public room waits while anyone can sign up"
 send_file 1 "$photo_dir/photo.png"
 first_public=$sent_message
+expect_size "a signed message" "$sent_size" 16x24
 expect_ok b "picture-view 1"
 expect_waiting b "$first_public"
+# But not for A, whose own it is.
+astart=$(lines a)
+expect_ok a "picture-view 1"
+expect_loaded a "$first_public" "$photo_dir/photo.clean.png" "$astart"
+expect_picture a "$first_public" auto loaded
+expect_ok a "picture-view off"
 start=$(lines b)
 set_mode invite
 expect_loaded b "$first_public" "$photo_dir/photo.clean.png" "$start"
@@ -312,6 +346,7 @@ for index in 0 1 2 3; do
 	memes+=("$work_dir/meme-$index.png")
 	head -c $((6 * 1024 * 1024 + index)) /dev/urandom >"${memes[index]}"
 	send_file "$room_id" "${memes[index]}" --as-is
+	expect_size "a file that is no picture" "$sent_size" 0x0
 	memes_sent+=("$sent_message")
 done
 
@@ -427,5 +462,131 @@ expect_ok a admin-ban "$b_id" the end of the picture proof
 expect_dropped "$direct_message" "$start"
 expect_dropped "$first_public" "$start"
 expect_dropped "$second_public" "$start"
+
+echo "==> [pictures] 6. decoded pictures"
+decoded_dir="$repo_dir/picture-decoder/testdata"
+quarters="$work_dir/quarters.png"
+quarters() {
+	python3 -I "$repo_dir/dev/tools/picture-quarters.py" "$@"
+}
+quarters make 920x640 "$quarters"
+start_client c "pic-c-$run_tag"
+start_client d "pic-d-$run_tag"
+expect_connected c
+expect_connected d
+decoder_ready c
+start=$(lines a)
+expect_ok a room-create "text,admin-invite" "shown-$run_tag"
+line=$(expect_event a "\"event\":\"room_created\".*\"name\":\"shown-$run_tag\"" "$start")
+room_id=$(json_field "$line" roomID)
+for client in c d; do
+	start=$(lines "$client")
+	expect_ok a room-add "$room_id" "$(user_id a "pic-$client-$run_tag")"
+	expect_event "$client" \
+		"\"event\":\"room_membership\",.*\"roomID\":$room_id,.*\"joined\":true" "$start" >/dev/null
+done
+
+# post SENDER FILE [SIZE]: SENDER sends FILE as it is to the room, and with SIZE the message states
+# that one for it. The message's ID ends up in sent_message.
+post() {
+	local sender=$1 file=$2 size=${3:-} start id line blob
+	start=$(lines "$sender")
+	expect_ok "$sender" "attach-upload $room_id --as-is $file"
+	id=$(json_field "$last_result" id)
+	line=$(expect_event "$sender" \
+		"\"event\":\"attachment_done\",\"serverID\":[0-9]+,\"id\":$id," "$start")
+	blob=$(json_field "$line" blobID)
+	[[ -z "$size" ]] || expect_ok "$sender" "attach-picture-size $blob $size"
+	start=$(lines c)
+	expect_ok "$sender" "send $room_id --attach $blob"
+	line=$(expect_event c "\"event\":\"room_(chat|opened)\".*\"blobID\":\"$blob\"" "$start")
+	sent_message=$(json_field "$line" messageID)
+}
+
+# expect_shown MESSAGE START SIZE REAL_SIZE [SHA256]: C decoded that picture into SIZE.
+expect_shown() {
+	local message=$1 start=$2 size=$3 real=$4 sha=${5:-} line
+	line=$(expect_event c "\"event\":\"picture_shown\".*\"messageID\":$message," "$start")
+	[[ "$(size_in "$line")" == "$size" &&
+		"$(json_field "$line" realWidth)x$(json_field "$line" realHeight)" == "$real" ]] ||
+		fail "expected $size of a picture of $real: $line"
+	[[ -z "$sha" || "$(json_field "$line" sha256)" == "$sha" ]] ||
+		fail "the pixels are not the picture's: $line"
+	shown_line=$line
+}
+
+# expect_broken MESSAGE START: C cannot show it, and does not try again.
+expect_broken() {
+	local message=$1 start=$2 line
+	line=$(expect_event c "\"event\":\"picture_failed\".*\"messageID\":$message," "$start")
+	[[ "$(json_field "$line" error)" == "This picture could not be shown" ]] ||
+		fail "expected a picture that cannot be shown: $line"
+}
+
+first_pixels() {
+	head -c $((32 * 24 * 4)) "$1" | sha256sum | cut -d' ' -f1
+}
+
+expect_ok c picture-decode on
+expect_ok c "picture-view $room_id"
+start=$(lines c)
+post a "$decoded_dir/png-rgba.png"
+expect_shown "$sent_message" "$start" 32x24 32x24 "$(first_pixels "$decoded_dir/png-rgba.rgba")"
+post a "$decoded_dir/gif-keep.gif"
+expect_shown "$sent_message" "$start" 32x24 32x24 "$(first_pixels "$decoded_dir/gif-keep.rgba")"
+[[ "$shown_line" == *'"animated":true'* ]] || fail "expected more than one picture: $shown_line"
+post a "$decoded_dir/webp-lossless.webp"
+expect_shown "$sent_message" "$start" 32x24 32x24 \
+	"$(first_pixels "$decoded_dir/webp-lossless.rgba")"
+# Decoders of JPEG round differently, so only its size is compared: 24x16, to be turned.
+post a "$photo_dir/photo.jpg"
+expect_shown "$sent_message" "$start" 16x24 16x24
+post a "$quarters"
+expect_shown "$sent_message" "$start" 460x320 920x640 "$(quarters sha256 460x320)"
+
+echo "    a message that lies about its picture's size"
+start=$(lines c)
+post a "$quarters" 65535x1
+expect_picture c "$sent_message" too_large none
+post a "$quarters" 9000x9
+expect_shown "$sent_message" "$start" 1x1 920x640
+post a "$quarters" 46x32
+expect_shown "$sent_message" "$start" 46x32 920x640 "$(quarters sha256 46x32)"
+
+echo "    a picture whose own header lies, and one that ends early"
+quarters claim 460x320 "$quarters" "$work_dir/lie.png"
+head -c 3000 "$quarters" >"$work_dir/cut.png"
+start=$(lines c)
+for file in lie cut; do
+	post a "$work_dir/$file.png"
+	expect_broken "$sent_message" "$start"
+done
+post a "$quarters"
+expect_shown "$sent_message" "$start" 460x320 920x640
+
+echo "    three that crash the decoder"
+terminate_client c
+rm -- "$work_dir/c.in"
+export HAYCHAT_PICTURE_DECODER=$crashing_decoder
+start_client c "pic-c-$run_tag"
+unset HAYCHAT_PICTURE_DECODER
+expect_connected c
+decoder_ready c
+expect_ok c picture-decode on
+expect_ok c "picture-view $room_id"
+printf 'HAYCHAT_TEST_ATTEMPT\015' >"$work_dir/crash.png" # 13 is Attempt.BadWrite
+for _ in 1 2 3; do
+	start=$(lines c)
+	post a "$work_dir/crash.png"
+	expect_broken "$sent_message" "$start"
+done
+post a "$quarters"
+expect_waiting c "$sent_message"
+start=$(lines c)
+expect_ok c "picture-show $room_id $sent_message 0"
+expect_shown "$sent_message" "$start" 460x320 920x640
+start=$(lines c)
+post d "$quarters"
+expect_shown "$sent_message" "$start" 460x320 920x640
 
 echo "==> [pictures] ok"

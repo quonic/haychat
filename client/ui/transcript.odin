@@ -29,7 +29,8 @@ TranscriptResult :: struct {
 	// The transcript's selected text when the right press came, in the temp allocator, or ""
 	// when nothing in this transcript is selected.
 	selectionText: string,
-	// A card's button was clicked: the card unit's key and the action's index.
+	// A card's button was clicked: the card unit's key and the action's index, or
+	// TRANSCRIPT_PICTURE_BUTTON.
 	cardClicked:   bool,
 	cardKey:       u64,
 	cardAction:    int,
@@ -40,9 +41,12 @@ TranscriptResult :: struct {
 	markerClicked: bool,
 	markerKey:     u64,
 	markerRect:    Rect,
-	// The marker the caller follows (transcript's trackMarker) is in view, at trackedRect.
+	// The marker or card the caller follows (transcript's track) is in view, at trackedRect.
 	trackedShown:  bool,
 	trackedRect:   Rect,
+	// The keys of the pictures in view or within the transcript's height of it, in the temp
+	// allocator.
+	nearPictures:  []u64,
 }
 
 // Where a marker of size markerSize goes after text: on its last line after a gap when it fits
@@ -71,10 +75,18 @@ transcriptMarkerPlace :: proc(
 	return Vec2{0, height}, height + markerSize.y
 }
 
-// The height of a card: a title line, a detail line, the status line and the progress bar
-// when there are any, with padding around.
+@(private)
+transcriptCardButtonHeight :: proc(ctx: ^Context) -> f32 {
+	return lineHeight(ctx) + dp(ctx, 10)
+}
+
+// The size of a card. Its height: a title line, a detail line, the status line and the progress
+// bar when there are any, with padding around.
 @(private = "file")
-transcriptCardHeight :: proc(ctx: ^Context, card: ^TranscriptCard) -> f32 {
+transcriptCardSize :: proc(ctx: ^Context, card: ^TranscriptCard, wrapW: f32) -> Vec2 {
+	if card.picture != nil {
+		return transcriptPictureLayout(ctx, card.picture, wrapW).size
+	}
 	padding := dp(ctx, ctx.theme.padding)
 	height := lineHeight(ctx, .Bold) + lineHeight(ctx)
 	if len(card.status) > 0 {
@@ -83,42 +95,55 @@ transcriptCardHeight :: proc(ctx: ^Context, card: ^TranscriptCard) -> f32 {
 	if card.showProgress {
 		height += dp(ctx, TRANSCRIPT_CARD_PROGRESS_HEIGHT) + dp(ctx, 4)
 	}
-	buttonH := lineHeight(ctx) + dp(ctx, 10)
-	return max(height, buttonH) + padding * 2
+	return {
+		min(wrapW, dp(ctx, TRANSCRIPT_CARD_MAX_WIDTH)),
+		max(height, transcriptCardButtonHeight(ctx)) + padding * 2,
+	}
+}
+
+// Draws a card's buttons at the right end of row and cuts them off it. Returns the index of the
+// one clicked, or -1.
+@(private)
+transcriptCardButtons :: proc(ctx: ^Context, card: ^TranscriptCard, row: ^Rect) -> int {
+	padding := dp(ctx, ctx.theme.padding)
+	buttonH := transcriptCardButtonHeight(ctx)
+	clicked := -1
+	for index := card.actionCount - 1; index >= 0; index -= 1 {
+		action := card.actions[index]
+		width := textSize(textGet(ctx, 0, .Bold, action.label)).x + padding * 3
+		slot := cutRight(row, width)
+		_ = cutRight(row, padding / 2)
+		buttonRect := Rect{slot.x, slot.y + (slot.h - buttonH) / 2, slot.w, buttonH}
+		options := ButtonOptions {
+			align      = .Center,
+			font       = .Bold,
+			background = ctx.theme.hover,
+		}
+		if action.primary {
+			options.background = ctx.theme.primary
+			options.color = ctx.theme.onPrimary
+		}
+		if button(ctx, action.id, buttonRect, action.label, options) {
+			clicked = index
+		}
+	}
+	return clicked
 }
 
 // Draws a card at rect and its buttons. Returns the index of the button clicked, or -1.
 @(private = "file")
 transcriptDrawCard :: proc(ctx: ^Context, card: ^TranscriptCard, rect: Rect) -> int {
+	if card.picture != nil {
+		return transcriptDrawPicture(ctx, card, rect)
+	}
 	radius := dp(ctx, ctx.theme.cornerRadius)
-	fillRoundedRect(ctx, rect, radius, ctx.theme.border)
-	fillRoundedRect(ctx, shrink(rect, max(1, dp(ctx, 1))), radius, ctx.theme.surface)
+	border := card.selected ? max(2, dp(ctx, 2)) : max(1, dp(ctx, 1))
+	fillRoundedRect(ctx, rect, radius, card.selected ? ctx.theme.primary : ctx.theme.border)
+	fillRoundedRect(ctx, shrink(rect, border), radius, ctx.theme.surface)
 	automationWidget(ctx, card.id, rect)
 	padding := dp(ctx, ctx.theme.padding)
 	inner := shrink(rect, padding)
-	clicked := -1
-	if card.actionCount > 0 {
-		buttonH := lineHeight(ctx) + dp(ctx, 10)
-		for index := card.actionCount - 1; index >= 0; index -= 1 {
-			action := card.actions[index]
-			width := textSize(textGet(ctx, 0, .Bold, action.label)).x + padding * 3
-			slot := cutRight(&inner, width)
-			_ = cutRight(&inner, padding / 2)
-			buttonRect := Rect{slot.x, slot.y + (slot.h - buttonH) / 2, slot.w, buttonH}
-			options := ButtonOptions {
-				align      = .Center,
-				font       = .Bold,
-				background = ctx.theme.hover,
-			}
-			if action.primary {
-				options.background = ctx.theme.primary
-				options.color = ctx.theme.onPrimary
-			}
-			if button(ctx, action.id, buttonRect, action.label, options) {
-				clicked = index
-			}
-		}
-	}
+	clicked := transcriptCardButtons(ctx, card, &inner)
 	if len(card.icon) > 0 {
 		iconW := lineHeight(ctx) * 2
 		iconRect := cutLeft(&inner, iconW)
@@ -141,16 +166,16 @@ transcriptDrawCard :: proc(ctx: ^Context, card: ^TranscriptCard, rect: Rect) -> 
 	return clicked
 }
 
-// trackMarker names the marker (TranscriptUnit.markerID) whose place the result reports, and
-// revealMarker scrolls it into view this frame.
+// track names the marker (TranscriptUnit.markerID) or the card (TranscriptCard.id) whose place the
+// result reports, and reveal scrolls it into view this frame.
 transcript :: proc(
 	ctx: ^Context,
 	id: ID,
 	r: Rect,
 	units: []TranscriptUnit,
 	emptyText: string = "",
-	trackMarker: ID = 0,
-	revealMarker := false,
+	track: ID = 0,
+	reveal := false,
 ) -> (
 	result: TranscriptResult,
 ) {
@@ -166,7 +191,7 @@ transcript :: proc(
 	for unit, index in units {
 		y += dp(ctx, unit.gapBefore)
 		if unit.card != nil {
-			height := transcriptCardHeight(ctx, unit.card)
+			height := transcriptCardSize(ctx, unit.card, wrapW).y
 			layouts[index] = UnitLayout{y = y, h = height}
 			items[index] = ScrollItem{unit.key, y, height}
 			y += height
@@ -196,23 +221,28 @@ transcript :: proc(
 
 	focused := hasFocus(ctx, id)
 	inputRect := Rect{r.x, r.y, r.w - scrollbarSpace, r.h}
-	if revealMarker && trackMarker != 0 {
+	if reveal && track != 0 {
 		for unit, index in units {
-			if unit.markerID != trackMarker || len(unit.marker) == 0 {
+			layout := layouts[index]
+			trackedY, trackedH := layout.y, layout.h
+			if unit.card == nil {
+				if unit.markerID != track || len(unit.marker) == 0 {
+					continue
+				}
+				trackedY += layout.markerAt.y
+				trackedH = textSize(layout.marker).y
+			} else if unit.card.id != track {
 				continue
 			}
 			// Resolved first, so the change starts from where this frame would have drawn.
-			layout := layouts[index]
 			scroll := scrollState(ctx, id)
 			scrollResolve(scroll, items, contentH, r.h, 0, true)
-			markerY := layout.y + layout.markerAt.y
-			markerH := textSize(layout.marker).y
-			// With the padding, so the marker does not end up right on the edge.
+			// With the padding, so it does not end up right on the edge.
 			scroll.pendingDelta = scrollRevealDelta(
 				scroll.offset,
 				r.h,
-				markerY - padding,
-				markerH + padding * 2,
+				trackedY - padding,
+				trackedH + padding * 2,
 			)
 		}
 	}
@@ -222,17 +252,24 @@ transcript :: proc(
 
 	// Cards go first: their buttons take a press before the transcript's selection does.
 	overCard := false
-	cardW := min(wrapW, dp(ctx, TRANSCRIPT_CARD_MAX_WIDTH))
+	nearPictures := make([dynamic]u64, context.temp_allocator)
 	for unit, index in units {
 		if unit.card == nil {
 			continue
 		}
 		layout := layouts[index]
 		top := origin.y + layout.y
+		if unit.card.picture != nil && top + layout.h >= r.y - r.h && top <= r.y + r.h * 2 {
+			append(&nearPictures, unit.key)
+		}
 		if top + layout.h < clip.y || top > clip.y + clip.h {
 			continue
 		}
-		cardRect := Rect{origin.x, top, cardW, layout.h}
+		cardRect := Rect{origin.x, top, transcriptCardSize(ctx, unit.card, wrapW).x, layout.h}
+		if track != 0 && unit.card.id == track {
+			result.trackedShown = true
+			result.trackedRect = cardRect
+		}
 		overCard ||= mouseOver(ctx, cardRect)
 		if action := transcriptDrawCard(ctx, unit.card, cardRect); action >= 0 {
 			result.cardClicked = true
@@ -240,6 +277,8 @@ transcript :: proc(
 			result.cardAction = action
 		}
 	}
+
+	result.nearPictures = nearPictures[:]
 
 	// Markers go before the selection too: a press on one opens what it stands for.
 	overMarker := false
@@ -255,7 +294,7 @@ transcript :: proc(
 		size := textSize(layout.marker)
 		markerRect := Rect{origin.x + layout.markerAt.x, top + layout.markerAt.y, size.x, size.y}
 		automationWidget(ctx, unit.markerID, markerRect)
-		if trackMarker != 0 && unit.markerID == trackMarker {
+		if track != 0 && unit.markerID == track {
 			result.trackedShown = true
 			result.trackedRect = markerRect
 		}
@@ -448,7 +487,7 @@ transcriptHitTest :: proc(
 				return TranscriptPos{units[index].key, 0}
 			}
 			local := Vec2{max(0, p.x - origin.x), localY - layout.y}
-			return TranscriptPos{units[index].key, textOffsetAtPoint(layout.text, local)}
+			return TranscriptPos{units[index].key, textOffsetAtPoint(ctx, layout.text, local)}
 		}
 	}
 	last := units[len(units) - 1]

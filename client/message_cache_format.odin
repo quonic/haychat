@@ -62,6 +62,8 @@ MESSAGE_CACHE_MAGIC :: "HCMSGLOG"
 MESSAGE_CACHE_VERSION :: 1
 MESSAGE_CACHE_KEY_SOURCE_STORAGE :: 1
 MESSAGE_CACHE_HEADER_SIZE :: 176
+// The part of it that is not sealed, which a key backup repeats (key_backup_messages.odin).
+MESSAGE_CACHE_HEADER_FIELDS_SIZE :: 104
 MESSAGE_CACHE_RECORD_MAGIC :: "HCR1"
 // What precedes a record's sealed body, and that plus the tag.
 MESSAGE_CACHE_RECORD_HEADER_SIZE :: 44
@@ -78,7 +80,7 @@ MESSAGE_CACHE_HEADER_DOMAIN :: "haychat-message-cache-v1"
 @(private = "file")
 MESSAGE_CACHE_RECORD_DOMAIN :: "haychat-message-cache-record-v1"
 @(private = "file")
-MESSAGE_CACHE_HEADER_NONCE_OFFSET :: 104
+MESSAGE_CACHE_HEADER_NONCE_OFFSET :: MESSAGE_CACHE_HEADER_FIELDS_SIZE
 
 StorageKey :: distinct [32]u8
 MessageCacheFileKey :: distinct [32]u8
@@ -183,18 +185,10 @@ messageCacheHeaderAAD :: proc(
 	return
 }
 
-// nonce must be random and never used before with this storage key.
-messageCacheEncodeHeader :: proc(
-	header: MessageCacheHeader,
-	storageKey: StorageKey,
-	fileKey: MessageCacheFileKey,
-	nonce: MessageCacheNonce,
-) -> (
-	data: [MESSAGE_CACHE_HEADER_SIZE]u8,
-) {
-	header, fileKey, nonce := header, fileKey, nonce
-	defer crypto.zero_explicit(&fileKey, size_of(fileKey))
-	copy(data[:], MESSAGE_CACHE_MAGIC)
+// Writes what a header says in the clear into data, which is zeroed.
+messageCacheWriteHeaderFields :: proc(header: MessageCacheHeader, data: []u8) {
+	header := header
+	copy(data, MESSAGE_CACHE_MAGIC)
 	data[8] = MESSAGE_CACHE_VERSION
 	data[9] = MESSAGE_CACHE_KEY_SOURCE_STORAGE
 	data[10] = u8(header.conversation)
@@ -204,6 +198,49 @@ messageCacheEncodeHeader :: proc(
 	copy(data[64:], header.fileID[:])
 	copy(data[80:], header.replacesFileID[:])
 	endian.unchecked_put_u64le(data[96:], header.replacesSequence)
+}
+
+// Reads them; nothing vouches for them yet.
+messageCacheReadHeaderFields :: proc(
+	data: []u8,
+) -> (
+	header: MessageCacheHeader,
+	problem: MessageCacheHeaderProblem,
+) {
+	if len(data) < 16 || string(data[:8]) != MESSAGE_CACHE_MAGIC {
+		return {}, .Damaged
+	}
+	if data[8] > MESSAGE_CACHE_VERSION ||
+	   (data[8] == MESSAGE_CACHE_VERSION && data[9] > MESSAGE_CACHE_KEY_SOURCE_STORAGE) {
+		return {}, .Newer
+	}
+	if len(data) < MESSAGE_CACHE_HEADER_FIELDS_SIZE ||
+	   data[8] != MESSAGE_CACHE_VERSION ||
+	   data[9] != MESSAGE_CACHE_KEY_SOURCE_STORAGE {
+		return {}, .Damaged
+	}
+	header.conversation = MessageCacheConversationKind(data[10])
+	header.accountUserID = int(endian.unchecked_get_u64le(data[16:]))
+	header.conversationID = int(endian.unchecked_get_u64le(data[24:]))
+	copy(header.serverKey[:], data[32:64])
+	copy(header.fileID[:], data[64:80])
+	copy(header.replacesFileID[:], data[80:96])
+	header.replacesSequence = endian.unchecked_get_u64le(data[96:])
+	return header, .None
+}
+
+// nonce must be random and never used before with this storage key.
+messageCacheEncodeHeader :: proc(
+	header: MessageCacheHeader,
+	storageKey: StorageKey,
+	fileKey: MessageCacheFileKey,
+	nonce: MessageCacheNonce,
+) -> (
+	data: [MESSAGE_CACHE_HEADER_SIZE]u8,
+) {
+	fileKey, nonce := fileKey, nonce
+	defer crypto.zero_explicit(&fileKey, size_of(fileKey))
+	messageCacheWriteHeaderFields(header, data[:])
 	copy(data[MESSAGE_CACHE_HEADER_NONCE_OFFSET:], nonce[:])
 	wrapKey := messageCacheWrapKey(storageKey, header.serverKey)
 	defer crypto.zero_explicit(&wrapKey, size_of(wrapKey))
@@ -227,25 +264,13 @@ messageCacheDecodeHeader :: proc(
 	fileKey: MessageCacheFileKey,
 	problem: MessageCacheHeaderProblem,
 ) {
-	if len(data) < 16 || string(data[:8]) != MESSAGE_CACHE_MAGIC {
-		return {}, {}, .Damaged
+	header, problem = messageCacheReadHeaderFields(data)
+	if problem == .None && len(data) < MESSAGE_CACHE_HEADER_SIZE {
+		problem = .Damaged
 	}
-	if data[8] > MESSAGE_CACHE_VERSION ||
-	   (data[8] == MESSAGE_CACHE_VERSION && data[9] > MESSAGE_CACHE_KEY_SOURCE_STORAGE) {
-		return {}, {}, .Newer
+	if problem != .None {
+		return {}, {}, problem
 	}
-	if len(data) < MESSAGE_CACHE_HEADER_SIZE ||
-	   data[8] != MESSAGE_CACHE_VERSION ||
-	   data[9] != MESSAGE_CACHE_KEY_SOURCE_STORAGE {
-		return {}, {}, .Damaged
-	}
-	header.conversation = MessageCacheConversationKind(data[10])
-	header.accountUserID = int(endian.unchecked_get_u64le(data[16:]))
-	header.conversationID = int(endian.unchecked_get_u64le(data[24:]))
-	copy(header.serverKey[:], data[32:64])
-	copy(header.fileID[:], data[64:80])
-	copy(header.replacesFileID[:], data[80:96])
-	header.replacesSequence = endian.unchecked_get_u64le(data[96:])
 	wrapKey := messageCacheWrapKey(storageKey, header.serverKey)
 	defer crypto.zero_explicit(&wrapKey, size_of(wrapKey))
 	aad := messageCacheHeaderAAD(data)

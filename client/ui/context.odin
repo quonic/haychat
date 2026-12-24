@@ -3,6 +3,8 @@ package ui
 import "core:fmt"
 import "core:math"
 import "core:strings"
+import "core:sync"
+import "../systemfont"
 import SDL "vendor:sdl3"
 import ttf "vendor:sdl3/ttf"
 
@@ -32,6 +34,8 @@ Context :: struct {
 	fontData:          FontData,
 	fonts:             [FontID]^ttf.Font,
 	emojiFonts:        [FontID]^ttf.Font, // Fallbacks, sized to match each main font
+	standInWidths:     [FontID]i32, // Of emoji_sequences.odin, 0: without
+	systemFonts:       SystemFonts, // Behind those, for what they do not have (system_fonts.odin)
 	theme:             Theme,
 	scale:             f32, // Render pixels per logical point
 	pixelDensity:      f32, // Render pixels per window coordinate
@@ -46,7 +50,10 @@ Context :: struct {
 	pressConsumed:     bool,
 	rightPressTaken:   bool, // A widget took this frame's right press (contextMenuRequested)
 	scrolls:           map[ID]ScrollState,
-	texts:             map[u64]TextEntry,
+	texts:             map[u64]^TextEntry,
+	textLayoutsSize:   int, // In bytes (text_layout.odin)
+	lineTexts:         map[LineKey]LineText,
+	lineTextsSize:     int,
 	emojiTextures:     map[string]EmojiTexture,
 	edit:              TextEditState,
 	editOwner:         ID,
@@ -71,6 +78,9 @@ Context :: struct {
 	automation:        ^Automation, // Scripted-driver records; nil unless enableAutomation ran
 	overlay:           OverlayState, // The modal layer drawn on top (overlay.odin)
 	menu:              MenuState, // The open popup menu's highlight (menu.odin)
+	guards:            map[ID]Guard, // What appeared by itself and is on screen (guard.odin)
+	guardScope:        GuardScope,
+	pressBeganMS:      u64, // When the last left press's series of clicks began
 	textMenu:          TextMenuState, // A text input's context menu requests (text_input.odin)
 }
 
@@ -105,6 +115,7 @@ destroy :: proc(ctx: ^Context) {
 		_ = SDL.StopTextInput(ctx.window)
 	}
 	closeFonts(ctx)
+	destroySystemFonts(ctx)
 	if ctx.engine != nil {
 		ttf.DestroyRendererTextEngine(ctx.engine)
 	}
@@ -114,8 +125,10 @@ destroy :: proc(ctx: ^Context) {
 		}
 	}
 	delete(ctx.texts)
+	delete(ctx.lineTexts)
 	delete(ctx.emojiTextures)
 	delete(ctx.scrolls)
+	delete(ctx.guards)
 	delete(ctx.clipStack)
 	delete(ctx.input.events)
 	delete(ctx.overlay.events)
@@ -157,20 +170,27 @@ openFontBytes :: proc(data: []u8, size: f32) -> ^ttf.Font {
 	return ttf.OpenFontIO(stream, true, size)
 }
 
+// The font alone, without its fallbacks. The caller holds systemfont.openCloseMutex.
+@(private)
+openEmbeddedFont :: proc(ctx: ^Context, fontID: FontID) -> ^ttf.Font {
+	size := ctx.theme.fontSize * ctx.scale
+	switch fontID {
+	case .Regular:
+		return openFontBytes(ctx.fontData.regular, size)
+	case .Bold:
+		return openFontBytes(ctx.fontData.bold, size)
+	case .Italic:
+		return openFontBytes(ctx.fontData.italic, size)
+	}
+	return nil
+}
+
 @(private = "file")
 openFonts :: proc(ctx: ^Context) -> bool {
+	sync.guard(&systemfont.openCloseMutex)
 	size := ctx.theme.fontSize * ctx.scale
 	for fontID in FontID {
-		data: []u8
-		switch fontID {
-		case .Regular:
-			data = ctx.fontData.regular
-		case .Bold:
-			data = ctx.fontData.bold
-		case .Italic:
-			data = ctx.fontData.italic
-		}
-		ctx.fonts[fontID] = openFontBytes(data, size)
+		ctx.fonts[fontID] = openEmbeddedFont(ctx, fontID)
 		if ctx.fonts[fontID] == nil {
 			fmt.eprintln("[Error] Failed to open the UI font:", SDL.GetError())
 			return false
@@ -180,6 +200,11 @@ openFonts :: proc(ctx: ^Context) -> bool {
 			if ctx.emojiFonts[fontID] != nil {
 				_ = ttf.AddFallbackFont(ctx.fonts[fontID], ctx.emojiFonts[fontID])
 			}
+			ctx.standInWidths[fontID] = standInWidth(
+				ctx,
+				ctx.fonts[fontID],
+				ctx.emojiFonts[fontID],
+			)
 		}
 	}
 	return true
@@ -189,6 +214,7 @@ openFonts :: proc(ctx: ^Context) -> bool {
 @(private = "file")
 closeFonts :: proc(ctx: ^Context) {
 	clearTextCaches(ctx)
+	sync.guard(&systemfont.openCloseMutex)
 	for fontID in FontID {
 		if ctx.fonts[fontID] != nil {
 			ttf.CloseFont(ctx.fonts[fontID])
@@ -199,6 +225,7 @@ closeFonts :: proc(ctx: ^Context) {
 			ctx.emojiFonts[fontID] = nil
 		}
 	}
+	closeSystemFonts(ctx)
 }
 
 // Converts logical points to render pixels.
@@ -229,7 +256,7 @@ requestFrame :: proc(ctx: ^Context) {
 
 beginFrame :: proc(ctx: ^Context) {
 	ctx.frame += 1
-	ctx.nowMS = u64(SDL.GetTicks())
+	ctx.nowMS = clockMS(ctx)
 	ctx.needsFrame = false
 	ctx.nextDeadlineMS = NO_DEADLINE
 	ctx.focusDrawn = false
@@ -238,6 +265,7 @@ beginFrame :: proc(ctx: ^Context) {
 	ctx.textInputWanted = false
 	ctx.textInputSecret = false
 	ctx.hoverSeen = false
+	ctx.guardScope = {}
 	ctx.tooltip = {}
 	ctx.wantCursor = .DEFAULT
 	clear(&ctx.clipStack)
@@ -275,11 +303,13 @@ endFrame :: proc(ctx: ^Context) {
 	drawTooltip(ctx)
 	updateTextInput(ctx)
 	updateCursor(ctx)
+	systemFontsAsk(ctx)
 	evictCaches(ctx)
 	if ctx.automation != nil {
 		automationCapture(ctx)
 	}
 	_ = SDL.RenderPresent(ctx.renderer)
+	guardsEndFrame(ctx)
 
 	// Hover and press state settle one frame after input, so draw once more after any input.
 	if input.hadEvents {
@@ -378,7 +408,7 @@ mouseOver :: proc(ctx: ^Context, r: Rect) -> bool {
 		return false
 	}
 	p := ctx.input.mousePos
-	if overlayBlocks(ctx.overlay.block, ctx.overlay.blocking, ctx.overlay.drawing, p) {
+	if overlayBlocks(ctx.overlay.block, ctx.overlay.blocking, overlayOnTop(ctx), p) {
 		return false
 	}
 	if len(ctx.clipStack) > 0 && !contains(ctx.clipStack[len(ctx.clipStack) - 1], p) {
@@ -394,11 +424,16 @@ Interaction :: struct {
 	clicked: bool, // The left button was released over the widget that it was pressed on
 }
 
-// Tracks mouse interaction for a widget occupying r.
+// Tracks mouse interaction for a widget occupying r. One that is held back (guard.odin) reports
+// nothing.
 interact :: proc(ctx: ^Context, id: ID, r: Rect) -> (result: Interaction) {
 	input := &ctx.input
 	automationWidget(ctx, id, r)
-	result.hovered = mouseOver(ctx, r) && (ctx.active == 0 || ctx.active == id)
+	over := mouseOver(ctx, r)
+	if guardInteract(ctx, id, over) {
+		return
+	}
+	result.hovered = over && (ctx.active == 0 || ctx.active == id)
 	if result.hovered && input.mousePressed[.Left] && !ctx.pressConsumed {
 		ctx.active = id
 		ctx.pressConsumed = true
@@ -407,7 +442,7 @@ interact :: proc(ctx: ^Context, id: ID, r: Rect) -> (result: Interaction) {
 	if ctx.active == id {
 		result.held = true
 		if input.mouseReleased[.Left] {
-			result.clicked = mouseOver(ctx, r)
+			result.clicked = over
 		}
 	}
 	return

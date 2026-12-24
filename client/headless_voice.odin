@@ -18,6 +18,7 @@ import "core:strconv"
 import "core:sync"
 import "core:time"
 import "rnnoise"
+import SDL "vendor:sdl3"
 import "webrtcapm"
 
 // How long voice-flush waits for the voice thread to serve the flush.
@@ -51,6 +52,8 @@ HEADLESS_ECHO_CANCELLATION_NAMES := [VoiceEchoCancellationStatus]string {
 // What the harness last reported about voice, so it can print edges.
 HeadlessVoiceTracker :: struct {
 	status:          VoiceSessionStatus,
+	// What voice_status last said about the microphone, hashed (0 without an engine).
+	microphone:      u64,
 	// When status became Joined, for voice-stats' joinedMS.
 	joinedAt:        time.Tick,
 	// #244: when the last voice-join was sent, and how long after it the engine decoded its
@@ -157,16 +160,22 @@ HeadlessVoiceSpeakingJSON :: struct {
 // A change of State.voice.status. roomID is the room voice is in or being joined, or the one
 // a reconnect will re-join (wantRoomID) while idle; error is why voice last stopped or failed.
 // encrypted (protocol 21) says the room's voice is end-to-end encrypted, and sendGeneration is
-// the generation of this client's voice key there (-1 while it has none).
+// the generation of this client's voice key there (-1 while it has none). microphone is the
+// recording device in use ("" without one, and for a source that is none), microphoneError why
+// there is none, and microphoneFound says that it was taken muted (voice_microphone.odin).
 HeadlessVoiceStatusJSON :: struct {
-	event:          string,
-	serverID:       int,
-	roomID:         int,
-	status:         string,
-	wantRoomID:     int,
-	error:          string,
-	encrypted:      bool,
-	sendGeneration: int,
+	event:           string,
+	serverID:        int,
+	roomID:          int,
+	status:          string,
+	wantRoomID:      int,
+	error:           string,
+	encrypted:       bool,
+	sendGeneration:  int,
+	microphone:      string,
+	microphoneError: string,
+	microphoneFound: bool,
+	muted:           bool,
 }
 
 // A voice key event (protocol 21): kind is sent (this client's new key, rotation says why),
@@ -239,6 +248,7 @@ headlessRenderVoiceStatus :: proc(
 	if voice.e2ee.active && voice.e2ee.hasSendKey {
 		sendGeneration = int(voice.e2ee.sendGeneration)
 	}
+	microphone, problem, found := headlessVoiceMicrophone(voice)
 	return headlessMarshal(
 		HeadlessVoiceStatusJSON {
 			event = HEADLESS_EVENT_NAMES[.VoiceStatus],
@@ -249,9 +259,50 @@ headlessRenderVoiceStatus :: proc(
 			error = voice.lastError,
 			encrypted = voice.encrypted,
 			sendGeneration = sendGeneration,
+			microphone = microphone,
+			microphoneError = problem,
+			microphoneFound = found,
+			muted = voice.muted,
 		},
 		allocator,
 	)
+}
+
+// The microphone as voice_status shows it. Borrowed, for this pass of the loop.
+@(private = "file")
+headlessVoiceMicrophone :: proc(
+	voice: ^ClientVoiceState,
+) -> (
+	name: string,
+	problem: string,
+	found: bool,
+) {
+	if voice.engine == nil {
+		return
+	}
+	name = VoiceEngine_microphoneName(voice.engine)
+	return name, VoiceEngine_microphoneProblem(voice.engine), len(voice.microphone.found) > 0
+}
+
+// SDL's news about audio devices, which the window gets with its other events, while voice uses
+// one.
+@(private = "file")
+headlessPollAudioDevices :: proc(state: ^State) {
+	engine := state.voice.engine
+	if engine == nil ||
+	   engine.config.devices != nil ||
+	   (engine.config.source.kind != .Device && engine.config.sink.kind != .Device) {
+		return
+	}
+	SDL.PumpEvents()
+	changed := false
+	event: SDL.Event
+	for SDL.PeepEvents(&event, 1, .GETEVENT, .AUDIO_DEVICE_ADDED, .AUDIO_DEVICE_REMOVED) > 0 {
+		changed = true
+	}
+	if changed {
+		State_voiceAudioDevicesChanged(state)
+	}
 }
 
 // The account this client is on serverID, or 0 when it is not connected there.
@@ -263,13 +314,15 @@ headlessVoiceSelfUserID :: proc(state: ^State, serverID: int) -> int {
 	return 0
 }
 
-// Prints voice_status when State.voice.status changed and voice_speaking for every edge since
-// the last call. Runs after every applied runtime event and on every pass of the loop, so the
-// edges keep coming while a command waits or sleeps.
+// Prints voice_status when State.voice.status or the microphone changed and voice_speaking for
+// every edge since the last call. Runs after every applied runtime event and on every pass of the
+// loop, so the edges keep coming while a command waits or sleeps.
 headlessPollVoice :: proc(harness: ^HeadlessHarness) {
 	state := &harness.state
 	tracker := &harness.voice
 	voice := &state.voice
+	headlessPollAudioDevices(state)
+	_ = State_voiceMicrophoneTick(state)
 	// Encrypted voice's periodic work, then its notes (protocol 21).
 	State_voiceE2EETick(state)
 	for note in voice.e2ee.notes {
@@ -279,11 +332,17 @@ headlessPollVoice :: proc(harness: ^HeadlessHarness) {
 		headlessRecordEvent(harness, .VoiceKey)
 	}
 	clear(&voice.e2ee.notes)
-	if voice.status != tracker.status {
-		tracker.status = voice.status
-		if voice.status == .Joined {
+	microphone := u64(0)
+	if voice.engine != nil {
+		name, problem, found := headlessVoiceMicrophone(voice)
+		microphone = voiceDeviceNamesHash({name, problem, found ? "found" : ""})
+	}
+	if voice.status != tracker.status || microphone != tracker.microphone {
+		if voice.status == .Joined && voice.status != tracker.status {
 			tracker.joinedAt = time.tick_now()
 		}
+		tracker.status = voice.status
+		tracker.microphone = microphone
 		line := headlessRenderVoiceStatus(voice)
 		headlessWriteLine(harness, line)
 		delete(line)
@@ -356,7 +415,8 @@ HeadlessVoiceSpeakerJSON :: struct {
 
 // voice-stats. The flat fields first, for scripts: sent (frames this engine encoded and handed to
 // the network), received (frames accepted into the jitter buffers), lost (missing at playout: fec
-// + plc + silent), fec, plc, late, and the largest jitterMS and depth over the current speakers;
+// + plc + silent - held), fec, plc, held (of plc, those that only waited for a late frame), late,
+// and the largest jitterMS and depth over the current speakers;
 // maxGapRun (the longest run of frames inside a spurt heard as neither decoded nor FEC-rebuilt),
 // playoutDelayMS and playoutDelayMaxMS (mean and largest wait of a received frame between arrival
 // and decoding), and injectedLoss (frames the HAYCHAT_TEST_FAULTS hook dropped; 0 in normal
@@ -379,6 +439,7 @@ HeadlessVoiceStatsJSON :: struct {
 	lost:              u64,
 	fec:               u64,
 	plc:               u64,
+	held:              u64,
 	late:              u64,
 	jitterMS:          f32,
 	depth:             int,
@@ -602,9 +663,10 @@ headlessVoiceStatsJSON :: proc(
 	result.running = snapshot.running
 	result.sent = snapshot.stats.framesSent
 	result.received = jitter.received
-	result.lost = jitter.fec + jitter.plc + jitter.silent
+	result.lost = jitter.fec + jitter.plc + jitter.silent - jitter.held
 	result.fec = jitter.fec
 	result.plc = jitter.plc
+	result.held = jitter.held
 	result.late = jitter.late
 	result.maxGapRun = jitter.maxGapRun
 	if snapshot.stats.playoutDelayFrames > 0 {

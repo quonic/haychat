@@ -783,20 +783,48 @@ State_roomOpenEntry :: proc(
 		entry.senderId,
 		entry.signedWith,
 	)
+	entry.isOwn = messageIsOwn(
+		keys.ownUserID,
+		keys.ownIdentityPublicKey,
+		entry.senderId,
+		entry.signedWith,
+	)
 	State_roomEntrySettleEdits(state, serverID, roomID, entry)
 }
 
-// The room's file was read: what was opened from the page before that is compared with it.
-State_roomChainsCompareWithCache :: proc(state: ^State, serverID, roomID: int) {
+// The room's file was read: what was opened from the page before that is compared with it. isNew
+// says that a key backup's messages came into it, so what did not open is looked for as well.
+State_roomChainsCompareWithCache :: proc(state: ^State, serverID, roomID: int, isNew: bool) {
 	cache := State_roomCache(state, serverID, roomID)
 	if cache == nil {
 		return
 	}
 	for &entry in cache.messages {
-		if entry.deleted || entry.security.protection != .Encrypted {
+		wasEncrypted := entry.security.protection == .Encrypted
+		if entry.deleted && isNew {
+			State_roomEntrySettleEdits(state, serverID, roomID, &entry)
+		}
+		if entry.deleted || (!wasEncrypted && !isNew) {
 			continue
 		}
-		if State_messageCacheRoomEntry(state, serverID, roomID, &entry) && entry.deleted {
+		isFound := State_messageCacheRoomEntry(state, serverID, roomID, &entry)
+		if isFound && !entry.deleted && !wasEncrypted {
+			entry.earlierIdentity = State_messageSentEarlierIdentity(
+				state,
+				serverID,
+				roomID,
+				entry.senderId,
+				entry.signedWith,
+			)
+			State_roomChainNote(
+				state,
+				{kind = .Opened, serverID = serverID, roomID = roomID, messageID = entry.id},
+			)
+		}
+		if isNew {
+			MessageEditView_retryFailed(&entry.edit)
+		}
+		if isNew || (isFound && entry.deleted) {
 			State_roomEntrySettleEdits(state, serverID, roomID, &entry)
 		}
 	}
@@ -821,7 +849,7 @@ State_roomOpenEntryContent :: proc(
 		if entry.security.protection == .Hidden {
 			roomEntryHide(entry, entry.security)
 		} else if entry.security.protection == .Plain {
-			// Protocol 27: the v2 signature covered every reference.
+			// Protocol 27: the signature covered every reference.
 			MessageFiles_deinit(&entry.files)
 			entry.files = messageFilesFromPlain(entry.attachments[:])
 		}

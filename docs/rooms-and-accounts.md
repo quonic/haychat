@@ -590,7 +590,9 @@ grant or the grant of any of their roles allows. Membership still decides who se
 Since protocol 27 a message, in a room or a direct conversation, can carry up to four files, with
 or without text (`docs/plan/2026-11-19-file-attachments.md`; the wire format is in
 [protocol.md](protocol.md#attachments), and how to attach and save files in the
-[user guide](user-guide.md#files)). The client never opens, runs or previews a file.
+[user guide](user-guide.md#files)). The client never runs a file and never hands one to another
+program. It decodes a file only to show it as a picture, and only in a process of its own that can
+do nothing else ([Pictures](user-guide.md#pictures)).
 
 - **Sending.** A file is uploaded to the conversation first and then named in the message, and
   the server binds it to that message in the statement that stores it. In a room this needs
@@ -866,7 +868,8 @@ newest message.
   them.
 - Roles do not rank accounts, so kick, ban and rename cannot be delegated. Room permissions
   only allow, never deny: a room cannot take something from a role another grant gives.
-- Files are never previewed, and there is no download cache: each **Save…** downloads again. A
+- Only pictures are shown, on Linux only so far, and GIFs do not play yet. There is no download
+  cache on the disk: each **Save…** downloads again unless the picture is still in memory. A
   direct message with files is not queued while the other person's key is being fetched; it
   stays in the draft. The server is not a backup of its files: a file whose row the server keeps
   but whose file is gone from its disk (a database restored without its blob directory) shows as

@@ -5,7 +5,7 @@ import SDL "vendor:sdl3"
 
 // Draws the encryption key UI from e2ee_view_model.odin. Widget IDs for automation:
 // verify-dialog (the overlay), verify-mark, verify-close (server ID, user ID); key-banner-verify,
-// key-banner-trust, key-banner-dismiss (server ID, peer user ID).
+// key-banner-trust (server ID, peer user ID).
 
 VERIFY_DIALOG_WIDTH :: 460
 
@@ -82,6 +82,15 @@ viewE2EEKeyBanner :: proc(
 	_ = ui.cutTop(&content, ui.dp(ctx, PANEL_PADDING))
 	row := ui.cutTop(&content, ui.dp(ctx, ROW_HEIGHT))
 	verify, trust := false, false
+	// Another key offered is another question (ui/guard.odin).
+	guardID := ui.idOf(
+		"key-banner-guard",
+		serverID,
+		peerUserID,
+		int(view.showTrust),
+		int(ui.hashBytes(0, view.offeredKey[:])),
+	)
+	ui.beginGuard(ctx, guardID)
 	if view.showVerify {
 		verify = viewE2EEButton(
 			ctx,
@@ -100,6 +109,7 @@ viewE2EEKeyBanner :: proc(
 			false,
 		)
 	}
+	ui.endGuard(ctx)
 	switch {
 	case verify:
 		State_openVerifyDialog(state, serverID, peerUserID)

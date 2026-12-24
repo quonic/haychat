@@ -409,9 +409,10 @@ The quadlet unit has no `HealthCmd`; systemd restarts the server whenever it exi
 the old server's shutdown works, and then exits with status 1 and:
 
 ```text
-[Startup] another HayChat server is running on the database haychat@127.0.0.1:5432/haychat
-(PostgreSQL session 109 from 127.0.0.1 since 2026-12-24 08:37:27+00); a database serves one
-server at a time, so stop the other one first
+[Startup] another HayChat server is running on the database haychat@127.0.0.1:5432/haychat, or
+PostgreSQL has not ended the session of one that stopped (PostgreSQL session 109 from 127.0.0.1
+since 2026-12-24 08:37:27+00); a database serves one server at a time, so stop the other one
+first, or restart PostgreSQL if there is none
 ```
 
 Under systemd it then starts again and again until you stop the other server (or this one).
@@ -422,8 +423,9 @@ podman exec haychat-db psql -U haychat -d haychat -c "SELECT pid, client_addr, b
 	FROM pg_stat_activity WHERE application_name = 'haychat-server'"
 ```
 
-A server that crashed or was killed leaves no lock behind. If its whole host vanished, PostgreSQL
-gives the lock back after about 30 seconds. `psql`, `pg_dump` and the helpers in `deploy/sql`
+A server that crashed or was killed leaves no lock behind, unless PostgreSQL cannot end its session
+(a process that hangs in the disk): then no other server is running, and restarting PostgreSQL
+helps. If its whole host vanished, PostgreSQL gives the lock back after about 30 seconds. `psql`, `pg_dump` and the helpers in `deploy/sql`
 take no lock and work beside the running server. Two servers on two databases of one PostgreSQL
 are fine. Do not put a transaction-mode pooler (PgBouncer) between the server and PostgreSQL: it
 breaks the lock and the change notifications.
@@ -444,12 +446,17 @@ went; its sender is told to check whether it worked, because the server never ru
 
 A database host that goes silent without closing the connection is noticed after about 30 seconds;
 until then requests wait without an answer. A PostgreSQL that is frozen on a host that still
-answers is not given up at all: restart it.
+answers (a paused container, a disk that hangs) is given up after
+`HAYCHAT_DATABASE_STATEMENT_SECONDS` (60, #291), with a line that names the kind of request it did
+not finish; the server connects again when PostgreSQL goes on. When the line names a
+`DatabaseDeleteRoomRequest`, PostgreSQL was probably only busy: raise the setting.
 
 The server gives up, with `[Main] Shutting down: ...` and exit status 1, only when it must not go
 on: another server took the lock over and kept it for 60 seconds, or the database at the address
 is another one or has another schema version. systemd then starts it again, and the start says
-what is wrong or migrates. The details are in [docs/server-configuration.md](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/server-configuration.md#when-the-database-goes-away).
+what is wrong or migrates. It does not give up while PostgreSQL cannot end the server's own old
+session (a disk that hangs): it logs `[Database] The session this server lost still holds the
+server lock (...)` every minute. Restart PostgreSQL then, not the server, which could not start. The details are in [docs/server-configuration.md](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/server-configuration.md#when-the-database-goes-away).
 
 With the quadlet units, `systemctl restart haychat-db.service` restarts the server as well,
 because its unit has `Requires=haychat-db.service`: stopping or restarting the database unit
@@ -713,7 +720,8 @@ Running it again finds nothing more to delete.
 
 The server migrates its database at startup. It records every applied migration in the
 `schema_migrations` table, applies the missing ones in order inside one transaction, and logs
-one line per migration, for example `[Database] Applied database migration 2 (read markers)`.
+when each begins and when it is done, for example `[Database] Applied database migration 2 (read
+markers) in 41ms`, and at the end the version the schema is at.
 A database from v0.1.0-rc1, which has no `schema_migrations` yet, is adopted as version 1
 (`[Database] Adopted the existing database schema as migration 1 (baseline)`) with every
 account, room, and message kept. A start that changes nothing logs nothing extra. The new server
@@ -746,6 +754,15 @@ exits with status 1, leaving the database exactly as it was, when:
 
 4. Watch the log for the migration lines and `=== Server Running ===`. Keep the
    `haychat-storage` volume: it holds the identity key that every client has pinned.
+
+   A migration of a large database can take minutes. Nothing ends it: the server has no limit for
+   it, and `TimeoutStartSec=` in `haychat-server.container` does not count it, because systemd
+   takes the service as started once its container runs. So `systemctl status` says "active" while
+   the server still migrates, and only the log tells. Clients cannot connect until it is done. If
+   you stop the server meanwhile, PostgreSQL undoes the migrations and the next start begins again
+   ([How Long an Update
+   Takes](../docs/server-configuration.md#how-long-an-update-takes)). Should you add a health
+   check of your own, give it no action that restarts the container.
 
 ### Upgrading From a Server With the Web Admin
 
@@ -815,7 +832,7 @@ Release assets:
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `haychat-server-TAG-linux-x86_64.tar.gz` | Server binary, SQL helpers, `DEPLOY.md`, `env.example`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (Odin, compiler-rt, pg)                                                                                       |
 | `haychat-client-TAG-linux-x86_64.tar.gz` | `haychat-client`, `haychat-picture-decoder` (#142), `libhaychat-webrtc-apm.so` (#171), `libhaychat-video.so` (#206), `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (Odin, compiler-rt, ENet, Inter, Twemoji, WebRTC, libvpx, libyuv) |
-| `haychat-client-TAG-windows-x86_64.zip`  | `haychat-client.exe`, `SDL3.dll`, `SDL3_ttf.dll`, `libopus-0.dll`, `rnnoise.dll`, `haychat-webrtc-apm.dll`, `haychat-video.dll`, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (the Linux set plus SDL3, SDL3_ttf, FreeType, HarfBuzz, PlutoSVG, PlutoVG, Opus, RNNoise, WebRTC's third-party code, Abseil, x86inc, MinGW-w64) |
+| `haychat-client-TAG-windows-x86_64.zip`  | `haychat-client.exe`, `haychat-link-opener.exe` (#311), `SDL3.dll`, `SDL3_ttf.dll`, `libopus-0.dll`, `rnnoise.dll`, `haychat-webrtc-apm.dll`, `haychat-video.dll`, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (the Linux set plus SDL3, SDL3_ttf, FreeType, HarfBuzz, PlutoSVG, PlutoVG, Opus, RNNoise, WebRTC's third-party code, Abseil, x86inc, MinGW-w64) |
 | `SHA256SUMS`                             | Checksums of the three archives                                                                                                                                                                                         |
 
 **Licences.** [THIRD_PARTY_NOTICES.md](https://git.spyingwind.com/quonic/haychat/src/branch/main/THIRD_PARTY_NOTICES.md)

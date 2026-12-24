@@ -93,8 +93,10 @@ set -euo pipefail
 #      get it with the right hash.
 #      Photos (#287): she attaches a photo, whose chip says that its details were removed, and
 #      a damaged one, whose chip asks first; she attaches that one as it is and sends both. bob
-#      must get the cleaned photo and the damaged one byte for byte. Then she turns the setting
-#      off in Settings → Files, sees the photo's chip without the note, and turns it on again.
+#      must get the cleaned photo and the damaged one byte for byte. In the room they stand as
+#      pictures (#142), which load; dev/ui-pictures-smoke.sh has the rest of those. Then she
+#      turns the setting off in Settings → Files, sees the photo's chip without the note, and
+#      turns it on again.
 #      A queued direct message with a file (#136): `hold-keys on` keeps gail's encryption key
 #      from alice, who has never talked to her. alice attaches a file and sends it, and then a
 #      second message: both wait as "Waiting to send: …". `hold-keys off` lets the key in, and
@@ -128,16 +130,21 @@ set -euo pipefail
 #      (`save-path`), which must hold no key, and imports another (`attach-file`) through its
 #      confirmation: one change, and a server that is not added while its box is empty.
 #      Key backup (#84): in Settings → Keys alice is refused a short passphrase, writes a backup
-#      (`save-path` answers the dialog), and restores it over her own profile (`attach-file`):
-#      the confirmation, whose button is dead until its box is ticked, then the note, and
-#      #general is back. After her window has closed, a second one with an empty profile
-#      restores the same file from its first-run screen, through the same confirmation, signs
-#      in as alice, and opens bob's old encrypted message. No output shows the passphrase. There
-#      Settings → Storage lists what the window keeps of the server (#85), and deletes it.
+#      (`save-path` answers the dialog), and opens it again (`attach-file`): "Only add the
+#      messages this computer lacks" (#85) finds nothing lacking. Then she restores it over her
+#      own profile: the confirmation, whose button is dead until its box is ticked, then the
+#      note, and #general is back. After her window has closed, a second one with an empty
+#      profile restores the same file from its first-run screen, through the same confirmation,
+#      signs in as alice, and opens bob's old encrypted message. No output shows the passphrase.
+#      There Settings → Storage lists what the window keeps of the server (#85), and deletes it,
+#      and "Only add…" brings it back from the backup.
 #  18. a second start on a profile (#168): a plain window (no script) runs on a fresh profile;
 #      starting the client on it again exits at once with code 0, and the first window says it
 #      was asked to come to the front. With a headless client on the profile nobody answers:
 #      the second start gives up after a few seconds with the error and code 1.
+#      Links (#311): of two haychat:// links in a row the plain window takes both, but only the
+#      first brings it to the front. In a scripted window whose clock is held, a link's dialog
+#      appears by itself: a click on Join does nothing until half a second has passed without one.
 #  19. moderation (protocol 45, #154): a window of carol's, who is no admin. bob's message in
 #      #general offers her no Delete message… until alice's account gives her the role from step
 #      13: the entry appears in the menu she has open. She deletes bob's message, which goes from
@@ -236,6 +243,8 @@ odin build client -out:"$client_bin"
 deploy/build-linux-webrtc-apm.sh "$(dirname -- "$client_bin")"
 # The video wrapper (#206) too, for step 16's pattern camera and screen in both clients.
 deploy/build-linux-video.sh "$(dirname -- "$client_bin")" >/dev/null
+# And the picture decoder (#142), without which every picture is a file card.
+odin build picture-decoder -o:speed -out:"$(dirname -- "$client_bin")/haychat-picture-decoder"
 
 nickname_alice="ui-alice-$run_tag"
 nickname_bob="ui-bob-$run_tag"
@@ -896,6 +905,11 @@ screenshot $screenshot_dir/47e-photos-ready.bmp
 click-id room-send 1 1
 wait-gone "1.4 KB · details removed" 10000
 wait-text "$photo_message" 10000
+# In the message they are pictures (#142). Anyone can sign up on this server, but these are her own,
+# so they load by themselves, and of the damaged one nothing can be shown.
+wait-text "This picture could not be shown" 20000
+wait-gone "Show picture (1.4 KB)" 5000
+screenshot $screenshot_dir/47e-photos-sent.bmp
 click-id rail-settings
 click-id settings-tab 4
 wait-text "Remove location and camera details from photos" 5000
@@ -947,9 +961,10 @@ wait-text "$queued_file_name" 10000
 wait-text "$queued_after" 10000
 wait-gone "Setting up encryption…" 5000
 screenshot $screenshot_dir/49c-dm-queue-sent.bmp
-# Admin: remove her own file from its card's menu, with a reason.
+# Admin: remove her own file from its card's menu, with a reason. The photos stand below it.
 click "# general"
-wait-text "$alice_file_name" 10000
+wait-text "$photo_message" 10000
+scroll-until "$alice_file_name" "$photo_message" -1 10000
 right-click "$alice_file_name"
 wait-text "Remove attachment…" 5000
 screenshot $screenshot_dir/50-file-menu.bmp
@@ -974,8 +989,11 @@ assert-text "$alice_file_name"
 screenshot $screenshot_dir/54-removed-files.bmp
 click-id server-settings-close 1
 # Editing and deleting messages (#76 M3). Edit message from the menu opens the "Editing
-# message" bar with the text in its own field; Ctrl+A and typing replace it.
+# message" bar with the text in its own field; Ctrl+A and typing replace it. The transcript is
+# still where the removed file is: back to its end.
 click "# general"
+wait-text "$photo_message" 10000
+scroll 760 400 100
 click "Message #general (Enter to send, Shift+Enter for newline)"
 type "$edit_target"
 key Return
@@ -1250,9 +1268,11 @@ click-id settings-import-confirm
 wait-text "The settings are imported." 5000
 screenshot $screenshot_dir/75d-settings-imported.bmp
 # Key backup (#84). attach-file and save-path answer the Keys page's file dialogs while it is
-# shown. The page is longer than the window: the pointer scrolls to its end for the restore.
+# shown. The page is longer than the window: the pointer scrolls to its end for the restore. The
+# messages of alice's encrypted direct conversation go along (#85), which is what the box is for.
 click-id settings-tab 3
 wait-text "Back up your keys" 5000
+wait-id 20000 keys-export-messages
 click-id keys-export-passphrase
 type "too short"
 click-id keys-export
@@ -1274,15 +1294,23 @@ click-id keys-import-passphrase
 type "$key_passphrase"
 screenshot $screenshot_dir/78-keys-restore.bmp
 click-id keys-restore
-wait-text "Go back to this backup?" 30000
-wait-text "HayChat will connect to:" 1000
+wait-text "Use this backup?" 30000
+click-id keys-add-messages
+wait-text "No messages were added. This computer has them already." 30000
+screenshot $screenshot_dir/78b-keys-nothing-added.bmp
+scroll 700 400 40
+wait 200
+click-id keys-import-passphrase
+type "$key_passphrase"
+click-id keys-restore
+wait-text "Use this backup?" 30000
 screenshot $screenshot_dir/79-keys-confirm.bmp
 scroll 700 400 40
 wait 200
 # Without the box the button does nothing.
 click-id keys-confirm
 wait 500
-assert-text "Go back to this backup?"
+assert-text "Use this backup?"
 click-id keys-accept
 screenshot $screenshot_dir/79b-keys-accepted.bmp
 click-id keys-confirm
@@ -1359,6 +1387,24 @@ wait-id 5000 storage-delete-confirm 0
 click-id storage-delete-confirm 0
 wait-text "No messages are kept on this device yet." 10000
 screenshot $screenshot_dir/84d-storage-empty.bmp
+# The backup is of this very account now, so its messages can come back without the rest of it.
+click-id settings-tab 3
+wait-text "Back up your keys" 5000
+attach-file $key_backup
+scroll 700 400 40
+wait 200
+click-id keys-import-passphrase
+type "$key_passphrase"
+click-id keys-restore
+wait-text "Use this backup?" 30000
+screenshot $screenshot_dir/84e-keys-add.bmp
+click-id keys-add-messages
+# What was added is told where the page begins.
+wait-id 30000 keys-export-passphrase
+wait 1000
+screenshot $screenshot_dir/84f-keys-added.bmp
+click-id settings-tab 5
+wait-id 20000 storage-delete 0
 click-id rail-settings
 wait-text "$dm_message" 5000
 quit
@@ -1757,8 +1803,10 @@ if grep -qF -- "$key_passphrase" "$work_dir"/{alice,restored}.{out,err}; then
 	fail "[keys] a window printed the passphrase of the backup"
 fi
 
-if compgen -G "$work_dir/profile-restored/haychat/cache/*/*" >/dev/null; then
-	fail "[storage] cache files are left: $(ls "$work_dir"/profile-restored/haychat/cache/*)"
+compgen -G "$work_dir/profile-restored/haychat/cache/*/*.hcmsgs" >/dev/null ||
+	fail "[keys] the messages of the backup are not in the restored profile"
+if compgen -G "$work_dir/profile-*/haychat/*.import-*" >/dev/null; then
+	fail "[keys] an import left $(ls -d "$work_dir"/profile-*/haychat/*.import-*)"
 fi
 compgen -G "$work_dir/profile-alice/haychat/cache/*/*.hcmsgs" >/dev/null ||
 	fail "[storage] alice's window kept no messages"
@@ -1944,7 +1992,33 @@ mkdir -m 700 -- "$raise_runtime"
 start_window() {
 	exec env -u DISPLAY -u WAYLAND_DISPLAY HOME="$raise_runtime" XDG_CONFIG_HOME="$raise_profile" \
 		XDG_RUNTIME_DIR="$raise_runtime" SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy \
-		SDL_CAMERA_DRIVER=dummy "$client_bin"
+		SDL_CAMERA_DRIVER=dummy "$client_bin" "$@"
+}
+# wait_for_raise_line LINE: until the plain window has logged LINE.
+wait_for_raise_line() {
+	local attempt
+	for ((attempt = 0; attempt < 100; attempt++)); do
+		grep -Fqx -- "$1" "$work_dir/raise.err" && return
+		sleep 0.05
+	done
+	fail "[raise] the window did not log '$1': $(cat "$work_dir/raise.err")"
+}
+# wait_for_instance FILE: until the window gui_pid takes links and requests; FILE is its stderr.
+wait_for_instance() {
+	local attempt
+	for ((attempt = 0; attempt < 100; attempt++)); do
+		[[ "$(cat "$raise_runtime/haychat/instance" 2>/dev/null)" == "$gui_pid" ]] && return
+		kill -0 "$gui_pid" 2>/dev/null || fail "[raise] the window exited: $(cat "$1")"
+		sleep 0.1
+	done
+	fail "[raise] the window never took links"
+}
+# open_link URL: what a browser does with a haychat:// link. The running window must take it.
+open_link() {
+	local output status=0
+	output=$(start_window "$1" 2>&1) || status=$?
+	[[ $status -eq 0 && "$output" == *"Passed the link to the running HayChat window"* ]] ||
+		fail "[raise] the window did not get the link: status $status, $output"
 }
 # One headless start writes the profile's config.json, so the window can find its opt-out.
 start_client raise-setup "ui-raise-$run_tag" raise
@@ -1954,26 +2028,64 @@ raise_config="$raise_profile/haychat/config.json"
 sed -i '0,/{/s//{"register_url_handler": false,/' "$raise_config"
 start_window >"$work_dir/raise.out" 2>"$work_dir/raise.err" &
 gui_pid=$!
-for ((attempt = 0; attempt < 100; attempt++)); do
-	[[ -e "$raise_runtime/haychat/instance" ]] && break
-	kill -0 "$gui_pid" 2>/dev/null || fail "[raise] the window exited: $(cat "$work_dir/raise.err")"
-	sleep 0.1
-done
+wait_for_instance "$work_dir/raise.err"
 second_status=0
 second=$(start_window 2>&1) || second_status=$?
 echo "    second start: status $second_status${second:+, $second}"
 [[ $second_status -eq 0 && "$second" != *"already running"* ]] ||
 	fail "[raise] the second start was not answered by the window"
 raised="[Info] Another start of HayChat on this profile asked for this window"
-for ((attempt = 0; attempt < 50; attempt++)); do
-	grep -Fqx -- "$raised" "$work_dir/raise.err" && break
-	sleep 0.1
-done
+wait_for_raise_line "$raised"
 [[ $(grep -Fcx -- "$raised" "$work_dir/raise.err") == 1 ]] ||
 	fail "[raise] the window was not asked once: $(cat "$work_dir/raise.err")"
+link_raised="[Info] A haychat link brought the window to the front"
+open_link haychat://127.0.0.1:1
+wait_for_raise_line "$link_raised"
+open_link haychat://127.0.0.1:2
+wait_for_raise_line "[Info] Another haychat link so soon only asks for attention"
+[[ $(grep -Fcx -- "$link_raised" "$work_dir/raise.err") == 1 ]] ||
+	fail "[raise] a second link raised the window again: $(cat "$work_dir/raise.err")"
 kill "$gui_pid" || fail "[raise] the window exited: $(cat "$work_dir/raise.err")"
 wait "$gui_pid" || fail "[raise] the window did not close cleanly"
 gui_pid=""
+
+echo "==> [ui] a dialog that a link opened takes no click for half a second (#311)"
+# The second click comes a millisecond early and starts the half second again.
+cat >"$work_dir/link.ui" <<EOF
+clock hold
+wait-text "Join" 20000
+click-now "Join"
+wait 300
+assert-text "Join"
+clock advance 499
+click-now "Join"
+wait 300
+assert-text "Join"
+screenshot "$screenshot_dir/98-link-held.bmp"
+clock advance 500
+click "Join"
+wait-gone "Join"
+clock run
+screenshot "$screenshot_dir/99-link-taken.bmp"
+quit
+EOF
+start_window --ui-script "$work_dir/link.ui" --window 1280x800 \
+	>"$work_dir/link.out" 2>"$work_dir/link.err" &
+gui_pid=$!
+wait_for_instance "$work_dir/link.err"
+open_link haychat://127.0.0.1:1
+gui_status=0
+wait "$gui_pid" || gui_status=$?
+gui_pid=""
+sed 's/^/    link< /' "$work_dir/link.out"
+if [[ $gui_status -ne 0 ]] ||
+	! grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' "$work_dir/link.out"; then
+	fail "[raise] the link's script exited with status $gui_status: $(cat "$work_dir/link.err")"
+fi
+grep -Eq '"port": ?1,' "$raise_config" ||
+	fail "[raise] the link that was accepted added no server"
+
+echo "==> [ui] with a headless client on the profile a second start reports it (#168)"
 rm -f -- "$work_dir/raise-setup.in"
 start_client raise-setup "ui-raise-$run_tag" raise
 expect_connected raise-setup

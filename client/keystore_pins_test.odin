@@ -457,7 +457,6 @@ testKeyStoreKeepsDeviceListsAndWaits :: proc(t: ^testing.T) {
 	expectSealingTo("after a restart", read, first)
 }
 
-@(private = "file")
 KeyPin_deviceIsKnownRemoved :: proc(pin: KeyPin, key: common.DevicePublicKeyBytes) -> bool {
 	for device in pin.known.devices {
 		if device.deviceKey == key {

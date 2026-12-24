@@ -23,6 +23,7 @@ viewDirectChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 	peerUserID := view.peerUserID
 	viewE2EEKeyBanner(state, ctx, &area, serverID, peerUserID)
 	viewEditHistoryKeys(state, ctx, view.lines, serverID, .Direct, peerUserID)
+	viewFilePickKeys(state, ctx, view.lines, serverID, .Direct, peerUserID)
 	composer := view.composer
 	action := DirectComposerAction.None
 	attachClicked := false
@@ -127,16 +128,22 @@ viewDirectChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 	if view.isLoadingHistory {
 		emptyText = "Loading messages…"
 	}
-	historyMarker, revealMarker := viewEditHistoryMarker(state, serverID, .Direct, peerUserID)
+	tracked, reveal := viewEditHistoryMarker(state, serverID, .Direct, peerUserID)
+	picked, revealPicked := viewFilePickCard(state, serverID, .Direct, peerUserID)
+	if picked != 0 {
+		tracked, reveal = picked, revealPicked
+	}
 	transcript := ui.transcript(
 		ctx,
 		ui.idOf("dm-transcript", serverID, peerUserID),
 		area,
-		transcriptUnits(ctx, view.lines, serverID, .Direct, peerUserID),
+		transcriptUnits(ctx, view.lines, serverID, .Direct, peerUserID, picked),
 		emptyText,
-		historyMarker,
-		revealMarker,
+		tracked,
+		reveal,
 	)
+	viewTranscriptPictures(state, transcript, serverID, .Direct, peerUserID)
+	viewFilePickDrawn(state, ctx, transcript)
 	viewTranscriptContextMenu(state, ctx, transcript, serverID, .Direct, peerUserID)
 	viewTranscriptCardAction(state, ctx, transcript, view.lines, serverID, .Direct, peerUserID)
 	viewTranscriptEditMarker(state, ctx, transcript, area, serverID, .Direct, peerUserID)
@@ -178,6 +185,14 @@ viewComposerNoteLine :: proc(ctx: ^ui.Context, area: ^ui.Rect, text: string, col
 	ui.wrappedLabel(ctx, ui.shrinkXY(line, padding, 0), text, color)
 }
 
+// Sending without encryption is offered as soon as the other side has no usable key, which can
+// happen while the user is writing (ui/guard.odin). The confirmation the switch opens is in the
+// same guard, so it does not wait again.
+@(private = "file")
+directFallbackGuard :: proc(serverID, peerUserID: int) -> ui.ID {
+	return ui.idOf("dm-fallback-guard", serverID, peerUserID)
+}
+
 // The "Send unencrypted" button under the label, right-aligned. Returns whether it was clicked.
 @(private = "file")
 viewDirectFallbackSendRow :: proc(
@@ -193,6 +208,8 @@ viewDirectFallbackSendRow :: proc(
 		ui.dp(ctx, ctx.theme.padding * 4)
 	button := ui.cutRight(&row, width)
 	button.h = ui.dp(ctx, ROW_HEIGHT)
+	ui.beginGuard(ctx, directFallbackGuard(serverID, peerUserID))
+	defer ui.endGuard(ctx)
 	return ui.button(
 		ctx,
 		ui.idOf("dm-send-unencrypted", serverID, peerUserID),
@@ -229,6 +246,8 @@ viewDirectEncryptionBanner :: proc(
 	ui.wrappedLabel(ctx, ui.cutTop(&content, textH), text, ctx.theme.fg)
 	_ = ui.cutTop(&content, ui.dp(ctx, PANEL_PADDING))
 	row := ui.cutTop(&content, rowH)
+	ui.beginGuard(ctx, directFallbackGuard(serverID, peerUserID))
+	defer ui.endGuard(ctx)
 	if composer.mode == .Confirm {
 		if viewDirectBannerButton(
 			ctx,

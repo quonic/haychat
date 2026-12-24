@@ -13,6 +13,8 @@ package client
 //   pinned then: somebody else may have the ID after the server's database was reset, and it says
 //   nothing about them. An entry the user turned off stays off, whatever the key.
 //
+// Both hold back pictures of others. The user's own load everywhere (P28, State_pictureRule).
+//
 // Room and account IDs mean something only on the server that gave them, so both lists count only
 // for the pinned key in picture_server_key. That holds for an older client too, which keeps these
 // entries when it clears the pin.

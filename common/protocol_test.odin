@@ -764,10 +764,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// device_protocol.odin with seven messages, ClientHello's clientDeviceKey in place of the
 	// identity key, ClientAuthRequest.claims under the signature, key bundles version 3 and the
 	// account's key digest without a createdAt); 51 added the moderation log's filter and
-	// ModerationAction.InviteRoles, and pages to the bans (#303, moderation.odin).
+	// ModerationAction.InviteRoles, and pages to the bans (#303, moderation.odin); 52 added a
+	// picture's size (#142: AttachmentRef.width and height, SealedAttachment's in the seal, the v3
+	// labels of plaintext messages).
 	assert(
-		protocolVersion == 51,
-		fmt.tprintf("expected protocol version 51 for the log's filter, got %d", protocolVersion),
+		protocolVersion == 52,
+		fmt.tprintf("expected protocol version 52 for the picture size, got %d", protocolVersion),
 	)
 }
 
@@ -2320,6 +2322,8 @@ testAttachmentRefsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			sha256 = {0 = 0xAA, 31 = 0xBB},
 			name = "report.pdf",
 			mediaType = "application/pdf",
+			width = 65_535,
+			height = 1,
 		},
 		AttachmentRef{blobId = {0 = 9, 15 = 9}, size = 77, removed = true},
 	)
@@ -2344,6 +2348,8 @@ testAttachmentRefsRoundTripOverCBOR :: proc(t: ^testing.T) {
 		decoded.attachments[0].size == 1234 &&
 		decoded.attachments[0].name == "report.pdf" &&
 		decoded.attachments[0].mediaType == "application/pdf" &&
+		decoded.attachments[0].width == 65_535 &&
+		decoded.attachments[0].height == 1 &&
 		!decoded.attachments[0].removed,
 		"expected the plaintext reference unchanged",
 	)

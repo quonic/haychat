@@ -25,7 +25,7 @@ import "pg"
 // A sender who was banned while the message waited in the queue has no recipient at all: the
 // comparison with DATABASE_ACTOR_ACCOUNT_SQL is NULL then, so it is refused as unknown too.
 //
-// Protocol 27 (attachments plan D1, D11): $8..$12 list the message's attachments
+// Protocol 27 (attachments plan D1, D11): $8..$12, $15 and $16 list the message's attachments
 // (databaseAttachmentBindParams; all '' for none). Every listed blob must be the sender's, Ready
 // and unbound, uploaded to this conversation (peer_user_id the recipient), encrypted exactly
 // when the message is sealed, with the size and (plaintext) hash the message names: the
@@ -44,7 +44,8 @@ DATABASE_POST_DIRECT_MESSAGE_SQL ::
 	DATABASE_ATTACHMENT_BIND_INPUT_OPEN_SQL + "$8" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL +
 	"$9" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$10" +
 	DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$11" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL +
-	"$12" + DATABASE_ATTACHMENT_BIND_INPUT_CLOSE_SQL +
+	"$12" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$15" +
+	DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$16" + DATABASE_ATTACHMENT_BIND_INPUT_CLOSE_SQL +
 	DATABASE_ATTACHMENT_BIND_CHECK_OPEN_SQL + "$1" + DATABASE_ATTACHMENT_BIND_CHECK_SEALED_SQL +
 	"$6::text <> ''" + DATABASE_ATTACHMENT_BIND_CHECK_CONVERSATION_SQL +
 	"a.peer_user_id IS DISTINCT FROM $2::bigint" + DATABASE_ATTACHMENT_BIND_CHECK_CLOSE_SQL +
@@ -257,6 +258,8 @@ databaseExecutePostDirectMessage :: proc(
 		transmute([^]byte)bindParams[4],
 		transmute([^]byte)wrapUsersParam,
 		transmute([^]byte)wrapKeysParam,
+		transmute([^]byte)bindParams[5],
+		transmute([^]byte)bindParams[6],
 	}
 	result := databaseExecParams(conn, DATABASE_POST_DIRECT_MESSAGE_SQL, params[:])
 	if result == nil {

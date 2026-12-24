@@ -74,7 +74,7 @@ passwordInput :: proc(
 	}
 	if it.pressed || it.held {
 		text, scrollX := passwordText(ctx, id, buf[:], inner.w)
-		at := textOffsetAtPoint(text, Vec2{ctx.input.mousePos.x - inner.x + scrollX, 0})
+		at := textOffsetAtPoint(ctx, text, Vec2{ctx.input.mousePos.x - inner.x + scrollX, 0})
 		offset := passwordByteOffset(buf[:], at / len(PASSWORD_BULLET))
 		if it.pressed {
 			takeFocus(ctx, id)

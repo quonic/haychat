@@ -20,6 +20,11 @@ MESSAGE_CACHE_TEST_NOW :: 1_800_000_000_000_000
 // A room, its one sender, and the profile that caches it.
 MessageCacheTest :: struct {
 	root:         string,
+	// The cache directory of a profile, whose servers have their fingerprints for names; "" for
+	// one of root's own.
+	cacheDir:     string,
+	roomID:       int,
+	senderID:     int, // 0 for MESSAGE_CACHE_TEST_SENDER
 	serverKey:    common.IdentityPublicKeyBytes,
 	storageKey:   StorageKey,
 	privateKey:   common.IdentityPrivateKeyBytes,
@@ -30,6 +35,7 @@ MessageCacheTest :: struct {
 
 messageCacheTestInit :: proc(test: ^MessageCacheTest, name: string) {
 	test.root = configTestCreateTempDir(name)
+	test.roomID = MESSAGE_CACHE_TEST_ROOM
 	test.serverKey = 0x51
 	test.storageKey = 0x52
 	test.chainID = 0x53
@@ -39,18 +45,33 @@ messageCacheTestInit :: proc(test: ^MessageCacheTest, name: string) {
 	messageCacheTestOpen(test)
 }
 
+// Closes the file, and opens the one of room roomID in the cache directory cacheDir.
+messageCacheTestUse :: proc(test: ^MessageCacheTest, cacheDir: string, roomID: int) {
+	messageCacheTestClose(test)
+	test.cacheDir = cacheDir
+	test.roomID = roomID
+	test.conversation.expected = {}
+	messageCacheTestOpen(test)
+}
+
 messageCacheTestDeinit :: proc(test: ^MessageCacheTest) {
 	messageCacheTestClose(test)
 	configTestRemovePathIfExists(test.root)
 }
 
 messageCacheTestPath :: proc(test: ^MessageCacheTest) -> string {
-	return keyBackupTestJoin(test.root, "cache", "server", "r5.hcmsgs")
+	name := messageCacheFileName(.Room, test.roomID, context.temp_allocator)
+	if len(test.cacheDir) == 0 {
+		return keyBackupTestJoin(test.root, "cache", "server", name)
+	}
+	fingerprint := common.fingerprintToHex(common.fingerprintIdentityPublicKey(test.serverKey))
+	defer delete(fingerprint)
+	return keyBackupTestJoin(test.cacheDir, fingerprint, name)
 }
 
 messageCacheTestOpen :: proc(test: ^MessageCacheTest, now: i64 = MESSAGE_CACHE_TEST_NOW) {
 	test.conversation = {
-		key = {test.serverKey, .Room, MESSAGE_CACHE_TEST_ROOM},
+		key = {test.serverKey, .Room, test.roomID},
 		accountUserID = MESSAGE_CACHE_TEST_ACCOUNT,
 		path = strings.clone(messageCacheTestPath(test)),
 		expected = test.conversation.expected,
@@ -113,7 +134,7 @@ messageCacheTestMessage :: proc(
 	message = {
 		isEdit          = original != 0,
 		messageID       = 1000 + number,
-		senderUserID    = MESSAGE_CACHE_TEST_SENDER,
+		senderUserID    = test.senderID if test.senderID > 0 else MESSAGE_CACHE_TEST_SENDER,
 		timeUS          = MESSAGE_CACHE_TEST_NOW + i64(number),
 		clientMessageID = messageCacheTestID(number),
 		identityKey     = test.publicKey,
@@ -134,7 +155,7 @@ messageCacheTestMessage :: proc(
 	assert(encoded, "expected the plaintext encoded")
 	sealed := make([]u8, common.sealedRoomMessageSize(length), context.temp_allocator)
 	count, err := common.sealRoomMessage(
-		{test.serverKey, MESSAGE_CACHE_TEST_ROOM, message.senderUserID, message.clientMessageID},
+		{test.serverKey, test.roomID, message.senderUserID, message.clientMessageID},
 		messageCacheTestHeader(test, number),
 		message.messageKey,
 		plaintext[:length],
@@ -193,7 +214,7 @@ messageCacheTestLookup :: proc(
 		found.message.evidence,
 		{
 			test.serverKey,
-			MESSAGE_CACHE_TEST_ROOM,
+			test.roomID,
 			found.message.senderUserID,
 			found.message.clientMessageID,
 		},

@@ -309,6 +309,19 @@ KeyPin_learnFrom :: proc(pin: ^KeyPin, other: KeyPin) -> (learned: bool) {
 	return learned
 }
 
+// KeyPin_learnFrom for this profile's own later pin of the account on the same server, when an
+// older one takes its place (a restored key backup): the older one also waits for what the later
+// one waits for. So the server cannot use the restore to make this profile forget a removal, or
+// that there is a list which it keeps back. The later one's encryption keys are not taken over.
+KeyPin_catchUp :: proc(pin: ^KeyPin, later: KeyPin) {
+	KeyPin_learnFrom(pin, later)
+	for awaited in later.awaited {
+		if !KeyPin_deviceIsRemoved(pin^, awaited.deviceKey) {
+			KeyPin_awaitLists(pin, awaited.deviceKey, {awaited.name})
+		}
+	}
+}
+
 // Waits for the lists with these names, which deviceKey signed for. Names of known lists are left
 // out. The device must not be a removed one: what that names counts for nothing. Whether there is
 // something new to wait for.

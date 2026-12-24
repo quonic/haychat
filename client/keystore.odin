@@ -49,8 +49,9 @@ import "core:strings"
 // seconds, always after the file's own fsync, so the file may be ahead of it. A direct
 // conversation has peer_user_id in place of room_id. erase_at (Unix seconds) is when the first
 // hidden message in the file is due to be erased, and ended_at when this profile learned that the
-// account is not in the room any more; both are left out when there is nothing. A key backup does
-// not have the list: the files it speaks of stay on this computer.
+// account is not in the room any more; both are left out when there is nothing. A key backup has
+// the list only together with the messages, and a restore makes it true of the files that the
+// profile then has (keyBackupSettleCacheFiles).
 //
 // room_chains (E4b, design 6.3, 6.4) holds the sender chains this profile opened from verified
 // SenderKey distributions (its own included): the chain key at start_index, from which every
@@ -315,9 +316,9 @@ KeyStore_dropRoomChains :: proc(store: ^KeyStore) {
 }
 
 // A copy of what a key backup keeps of a store (key_backup.odin): everything but its room
-// chains, its path, the ML-KEM keys in memory (the pins keep their digests) and what it says of
-// this computer's cache files. The sign-in number stays: a profile restored from the backup is a
-// copy if the first one has signed in since.
+// chains, its path and the ML-KEM keys in memory (the pins keep their digests). The sign-in number
+// goes with it: a profile restored from the backup is a copy if the first one has signed in since.
+// Over the same account's profile the higher number counts (keyBackupKeepLearned).
 KeyStore_cloneForBackup :: proc(store: KeyStore) -> KeyStore {
 	clone := KeyStore {
 		loaded          = true,
@@ -332,6 +333,7 @@ KeyStore_cloneForBackup :: proc(store: KeyStore) -> KeyStore {
 	}
 	append(&clone.rooms, ..store.rooms[:])
 	append(&clone.directConversations, ..store.directConversations[:])
+	append(&clone.cacheFiles, ..store.cacheFiles[:])
 	return clone
 }
 

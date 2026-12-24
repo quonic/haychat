@@ -1,10 +1,11 @@
 # HayChat: pictures in the chat (#142) (2026-12-24)
 
-> **Status (2026-12-24).** Design for #142. Packages I1, the decoder on Linux, and I4,
-> loading, are written; what they changed or decided is worked in below. The maintainer's
-> decisions are in section 13. Still open from I1: a run inside Flatpak and on an older kernel
-> (section 14). Package I0, the trial on Windows, is done: the decoder can be locked down there
-> (section 3, What the trial found).
+> **Status (2026-12-24).** Design for #142. Packages I1, the decoder on Linux, I3, the size in
+> the message, I4, loading, and I5, pictures in the chat, are written; what they changed or decided
+> is worked in below (for I5 in section 7, Details for package I5). The
+> maintainer's decisions are in section 13. Still open from I1: a run inside Flatpak and on an
+> older kernel (section 14). Package I0, the trial on Windows, is done: the decoder can be locked
+> down there (section 3, What the trial found).
 > Protocol and migration numbers are placeholders: each package takes the next free number when
 > it merges.
 
@@ -769,6 +770,12 @@ same as having written to someone. Deleting a message does not take the mark awa
 conversation's menu has the same **Always load pictures here**, which shows the mark and can set
 it. Turned off there, it stays off until the user turns it on again, also when they write.
 
+**The user's own pictures (P28) load by themselves everywhere**, also in a Public room with open
+registration and in a direct conversation that is turned off, because both rules are about pictures
+of others. "Own" means what it means for the mark: the message carries a signature that verified
+with this profile's own identity key. The server's word for who sent it is not enough. The switch in
+Settings, the 10 MB, a report and three crashes hold for them as for any other picture.
+
 Restricted accounts get no rule of their own. They can only write to people they share a room with
 and to admins, and the rules above cover them.
 
@@ -891,7 +898,8 @@ program. It decodes a file only to show it as a picture; only if its first bytes
 PNG, JPEG, GIF or WebP; only after the whole file has passed the checks of D2 and D12; and only in
 the isolated process. Every other file is a file card, as before. **Save…** works as before.* The
 old sentence stands in `docs/user-guide.md`, `docs/rooms-and-accounts.md` (lines 448 and 631),
-`client/AGENTS.md` and two code comments. The package that shows the first picture changes them.
+`client/AGENTS.md` and two code comments. I5, the package that shows the first picture, changed
+them.
 
 One thing happens in the client itself, and only to a file the user picks to send: our own code
 reads its header for the size (section 7) and, with #287, its list of parts. It decodes nothing.
@@ -932,8 +940,9 @@ contentLength u32 || content
   that all have 0 and 0 are v2, anything else is v3. So every stored signature stays valid, there
   is only one right form for a message, and a server that adds, changes or removes a size breaks
   the signature.
-- `PLAINTEXT_V2_BODY_MAX_SIZE` grows by 4 bytes per file, and `dev/tools/e2ee-vectors.py` gets v3
-  vectors: one file with a size, one with and one without, and four at their largest.
+- `PLAINTEXT_FILES_BODY_MAX_SIZE` (`PLAINTEXT_V2_BODY_MAX_SIZE` before) grows by 4 bytes per file,
+  and `dev/tools/e2ee-vectors.py` has v3 vectors: one file with a size, one with and one without,
+  and four at their largest.
 
 **Who checks, and where it is stored:**
 
@@ -948,6 +957,9 @@ contentLength u32 || content
   are: in the statement that binds the files to the message
   (`DATABASE_ATTACHMENT_BIND_UPDATE_OPEN_SQL`, `server/database_attachments.odin:66`). The history
   text of `DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL` and `databaseParseAttachmentRefs` get two fields.
+- **A report's copy of the files has them too** (`message_report_files`, since protocol 48). An
+  admin's client checks the sender's signature over that copy, so without them no reported message
+  with a photo would verify. This design had missed it.
 - **A tombstone keeps both columns**, as it keeps the name. Without them the signature of a
   message with a removed file would no longer verify. The statements that make tombstones, and
   `deploy/sql/remove-attachment.sql`, must not clear them, and a test says so.
@@ -998,6 +1010,40 @@ untrusted bytes in every message for half a second of display.
 | Removed | The sentence of protocol 42, as today |
 | Not connected | "Not connected"; loads after the reconnect |
 | Pictures are not possible here (section 3) | The file card of today |
+
+### Details for package I5
+
+What the plan left open, or what turned out differently:
+
+- **The least a plate takes is 240 × 60 points**, not 120 × 60: a button with a size, or "This
+  picture could not be shown", needs that much.
+- **No progress bar while a picture is saved.** The one line under it says "Saving… 43%" and what
+  a file card says after that. The line is as wide as the plate, so **Save…** is at the picture's
+  edge. Beside a small picture, where the line has no room for a sentence, it is after the button.
+- **The user's own pictures load by themselves everywhere (P28).** At first a photo just sent to a
+  Public room with open registration asked its own sender for **Show picture**.
+- **A removed file becomes a file card** with its reason, so that row does change its height, like
+  one whose message was deleted.
+- **The decoder is checked when the window opens**, not before the first picture. Until it has
+  answered, messages keep the space, so nothing moves when it is ready. Where it cannot run, all
+  files are file cards, and Settings → General says why.
+- **When the pictures in view need more than the 64 MB there is**, the ones that do not fit get
+  **Show picture** instead of loading for ever. The user decides which one takes the place.
+- **Three crashes (P26)** count per sender and conversation. The user can still ask for more of that
+  sender's pictures, one at a time.
+- **The choice for a conversation** is "Always load pictures here" and, once chosen, "Stop loading
+  pictures here", in the menu of a picture, of a direct conversation and of a Public room while
+  anyone can sign up. It is left out where it would change nothing.
+- **A failed download can be tried again** from the menu (**Show picture**). A file that arrived
+  and could not be decoded cannot: its bytes are freed, and **Save…** downloads it again.
+- **From the keyboard**: Alt+Up and Alt+Down go from file to file, Enter does what the button does,
+  Shift+F10 or the menu key opens the menu, Esc leaves. It works on every file card, because until
+  now none could be reached without a mouse.
+- **The switch is in Settings → General**, as decided, although a **Files** tab came in between
+  with #287. It says next to it what the server learns.
+- **A click on a picture does nothing** until I7 brings the larger view.
+- **The decoder ends when it finds that its parent is not the client that started it.** Asking the
+  kernel for a signal at the client's death does not cover a client that died before the request.
 
 ### GIFs and other animations (P17)
 
@@ -1218,6 +1264,7 @@ by hand, `dev/picture-fuzz.sh`, by whoever changes the Odin pin or a decoder.
 | P25 | **A picture never looks like HayChat:** always a frame and a plate of another colour, and a bar of our own in the larger view. Pictures are decoded only in the chat and in the larger view. |
 | P26 | **The client trusts nothing the process does:** one deadline for the whole exchange, always kill and then collect, `SIGPIPE` blocked, every field checked. Failures count per sender, not per room. |
 | P27 | **A row never changes its size once laid out.** Every picture is fitted into the space reserved for it, with or without a stated size. |
+| P28 | **The user's own pictures are not held back** by P9 and P24: they load by themselves in every conversation. Own is what verifies with this profile's own identity key. |
 
 ## 12. The order of work
 
@@ -1228,7 +1275,7 @@ Each package can be reviewed and merged alone.
 | **I0** Windows trial | **Done:** a token without rights, started inside a container, see section 3. A run on Windows 10 and 11 by a tester is still open. No product code. | Small | None by itself |
 | **I1** Decoder | `client/picture` and `picture-decoder/`: signatures, header reader, limits, orientation, GIF, libwebp, shrinking; the Linux lock-down and the client's side of the pipe; the check before the first picture; `--picture-check`; test files, fuzzing; the program in the Linux builds. Nothing is visible yet. | Large | High: the untrusted bytes |
 | **I2** Windows | The lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1`. If it cannot be proven, Windows keeps file cards. | Medium | Medium: works in the trial, on one Windows |
-| **I3** Size in the message | Protocol, migration, v3 signatures, sealed keys, vectors, the router's check, tombstones. The header reader comes from I1. | Medium | Low |
+| **I3** Size in the message | Protocol (52), migration (30), v3 signatures, sealed keys, vectors, the router's check, tombstones and reports. The header reader comes from I1. | Medium | Low |
 | **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the first half of the live proof. | Medium | Medium: changes the transfer worker |
 | **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, docs (D19), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
 | **I6** GIFs play | The shared beat, the choice of four, the processor budget, focus, the setting. | Small to medium | Low: measured, and all of it exists as a prototype |

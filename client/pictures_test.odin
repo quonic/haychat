@@ -2,7 +2,6 @@ package client
 
 import "../common"
 import "core:fmt"
-import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -11,7 +10,7 @@ import "picture"
 // Pictures in memory (#142, pictures.odin): which ones load by themselves, in what order, and
 // when they go. The transfer worker here has no thread: what State_pollPictures asks of it stays
 // in its queue, and the tests answer with the events it would send. attachment_transfer_test.odin
-// has the real one.
+// has the real one. picture_show_test.odin uses these helpers too.
 
 @(private = "file")
 SERVER_ID :: 1420
@@ -24,7 +23,6 @@ ROOM :: 7
 @(private = "file")
 MEGABYTE :: 1024 * 1024
 
-@(private = "file")
 picturesTestState :: proc(rooms := []int{ROOM}, access := common.RoomAccess.MemberInvite) -> State {
 	state := testUpdateStateForServer(testDirectServer(SERVER_ID))
 	testPrepareRoomSend(&state, SERVER_ID, SELF)
@@ -43,12 +41,23 @@ picturesTestState :: proc(rooms := []int{ROOM}, access := common.RoomAccess.Memb
 	return state
 }
 
-@(private = "file")
 picturesTestBlob :: proc(messageID, index: int) -> common.AttachmentBlobID {
 	return {0 = u8(messageID), 1 = u8(messageID >> 8), 2 = u8(index), 15 = 1}
 }
 
-@(private = "file")
+// An open report with a picture of 100 bytes.
+picturesTestReport :: proc(state: ^State, reportID: int) {
+	row := MessageReportRow {
+		files = make([dynamic]MessageFile),
+	}
+	row.entry.id = reportID
+	append(
+		&row.files,
+		MessageFile{storedSize = 100, fileSize = 100, mediaType = strings.clone("image/png")},
+	)
+	append(&State_messageReports(state, SERVER_ID).lists[0].rows, row)
+}
+
 picturesTestRef :: proc(
 	messageID: int,
 	index := 0,
@@ -64,7 +73,6 @@ picturesTestRef :: proc(
 }
 
 // A shown message with files of these sizes. Messages come in the order of their IDs.
-@(private = "file")
 picturesTestMessage :: proc(
 	state: ^State,
 	messageID: int,
@@ -103,19 +111,27 @@ picturesTestMessage :: proc(
 	append(&room.messages, entry)
 }
 
+// A room's loaded message.
+picturesTestEntry :: proc(state: ^State, messageID: int) -> ^RoomMessageEntry {
+	room := ServerRoomCache_roomCache(State_serverRoomCache(state, SERVER_ID), ROOM)
+	for &message in room.messages {
+		if message.id == messageID {
+			return &message
+		}
+	}
+	return nil
+}
+
 // One poll long after everything in view came into it, and without a pause left.
-@(private = "file")
 picturesTestPoll :: proc(state: ^State) {
 	State_pollPictures(state, time.tick_add(time.tick_now(), time.Hour))
 }
 
-@(private = "file")
 picturesTestStatus :: proc(state: ^State, messageID: int, index := 0) -> string {
 	load := State_picture(state, picturesTestRef(messageID, index))
 	return load == nil ? "-" : fmt.tprint(load.status)
 }
 
-@(private = "file")
 picturesTestExpect :: proc(
 	state: ^State,
 	messageIDs: []int,
@@ -133,7 +149,6 @@ picturesTestExpect :: proc(
 }
 
 // Answers a running download with its bytes, or with an error.
-@(private = "file")
 picturesTestAnswer :: proc(state: ^State, messageID: int, message := "", index := 0) {
 	load := State_picture(state, picturesTestRef(messageID, index))
 	event := ClientTransferEvent {
@@ -151,7 +166,6 @@ picturesTestAnswer :: proc(state: ^State, messageID: int, message := "", index :
 }
 
 // The downloads asked of the worker, and the transfers it was told to stop, since the last call.
-@(private = "file")
 picturesTestAsked :: proc(state: ^State) -> (started, cancelled: int) {
 	for command in state.transferWorker.commands {
 		#partial switch command.kind {
@@ -166,7 +180,6 @@ picturesTestAsked :: proc(state: ^State) -> (started, cancelled: int) {
 	return
 }
 
-@(private = "file")
 picturesTestView :: proc(state: ^State, messageIDs: []int) {
 	refs := make([dynamic]AttachmentFileRef, context.temp_allocator)
 	for messageID in messageIDs {
@@ -196,6 +209,14 @@ testPictureRules :: proc(t: ^testing.T) {
 	testing.expect_value(t, rule(&state, 2, 0), PictureRule.Ask)
 	testing.expect_value(t, rule(&state, 2, 1), PictureRule.TooLarge)
 	testing.expect_value(t, rule(&state, 2, 2), PictureRule.TooLarge)
+	// Its sender says how large it is (protocol 52): one that cannot be shown is not fetched.
+	cache := ServerRoomCache_roomCache(State_serverRoomCache(&state, SERVER_ID), ROOM)
+	stated := &cache.messages[0].files[0]
+	stated.width, stated.height = 5000, 5000
+	testing.expect_value(t, rule(&state, 1, 0), PictureRule.Auto)
+	stated.height = 5001
+	testing.expect_value(t, rule(&state, 1, 0), PictureRule.TooLarge)
+	stated.width, stated.height = 0, 0
 	types := [?]struct {
 		name: string,
 		rule: PictureRule,
@@ -264,16 +285,20 @@ testPictureRules :: proc(t: ^testing.T) {
 		)
 	}
 
+	// What this account sent itself loads there too, but by every other rule.
+	picturesTestMessage(&state, 30, {100, PICTURE_AUTO_BYTES_MAX + 1})
+	uiTestListRooms(&state, common.ROOM_PERMISSIONS_DEFAULT, {ROOM}, serverID = SERVER_ID)
+	State_roomSummary(&state, SERVER_ID, ROOM).access = .Public
+	testing.expect_value(t, rule(&state, 30, 0), PictureRule.Ask)
+	picturesTestEntry(&state, 30).isOwn = true
+	testing.expect_value(t, rule(&state, 30, 0), PictureRule.Auto)
+	testing.expect_value(t, rule(&state, 30, 1), PictureRule.Ask)
+	State_setPictureAutoLoad(&state, false)
+	testing.expect_value(t, rule(&state, 30, 0), PictureRule.Ask)
+	State_setPictureAutoLoad(&state, true)
+
 	// The file of a report (#267) waits for whoever handles it, wherever it was sent.
-	row := MessageReportRow {
-		files = make([dynamic]MessageFile),
-	}
-	row.entry.id = 5
-	append(
-		&row.files,
-		MessageFile{storedSize = 100, fileSize = 100, mediaType = strings.clone("image/png")},
-	)
-	append(&State_messageReports(&state, SERVER_ID).lists[0].rows, row)
+	picturesTestReport(&state, 5)
 	for kind in common.ReadMarkerKind {
 		reported := picturesTestRef(1, 0, kind)
 		reported.reportID = 5
@@ -289,6 +314,8 @@ testPictureRules :: proc(t: ^testing.T) {
 	testing.expect_value(t, rule(&state, 1, 0, .Direct), PictureRule.Auto)
 	testing.expect(t, State_setPicturesLoadHere(&state, SERVER_ID, .Direct, PEER, false))
 	testing.expect_value(t, rule(&state, 1, 0, .Direct), PictureRule.Ask)
+	testDirectCache(&state, SERVER_ID, PEER).messages[0].isOwn = true
+	testing.expect_value(t, rule(&state, 1, 0, .Direct), PictureRule.Auto)
 }
 
 // Two at once, the newest message first and its files in order. What leaves the view before its

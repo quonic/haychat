@@ -3,7 +3,7 @@ package client
 // Pictures in memory (#142, docs/plan/2026-12-24-image-previews.md sections 5 and 6): which of the
 // conversation's pictures are downloaded, when, and when they go again. Nothing here looks into a
 // file, which only the decoder does (client/picturehost, on its own process), and nothing reaches
-// the disk.
+// the disk. Decoding them and what the screen keeps is picture_show.odin.
 //
 // - The view says which files are in view or near it (State_setPicturesInView). There is no queue
 //   of its own: State_pollPictures picks the next one from the view each time, the newest message
@@ -59,6 +59,12 @@ PictureStatus :: enum u8 {
 	Failed, // for good, until the user asks again
 }
 
+// The space a picture is decoded for, in pixels of the screen.
+PictureBox :: struct {
+	width:  int,
+	height: int,
+}
+
 PictureLoad :: struct {
 	ref:        AttachmentFileRef,
 	blobID:     common.AttachmentBlobID,
@@ -71,6 +77,12 @@ PictureLoad :: struct {
 	data:       []u8, // the file, once Loaded (owned, wiped)
 	error:      string, // owned
 	lastInView: u64, // Pictures.viewChanges when it was last in view, or asked for
+	// Decoded (picture_show.odin). It goes with the file.
+	surface:    PictureSurface,
+	decodedFor: PictureBox, // what surface was asked for; {} without one
+	animated:   bool,
+	// It arrived and cannot be shown. There is no point in asking again.
+	unreadable: bool,
 }
 
 @(private = "file")
@@ -87,6 +99,14 @@ Pictures :: struct {
 	// It never moves while its thread runs, hence the pointer.
 	host:            ^picturehost.Host,
 	statusOverride:  Maybe(picturehost.Status), // tests
+	knownStatus:     picturehost.Status, // at the last poll
+	rowsReserved:    bool, // State_pictureRowsReserved
+	decoder:         PictureDecoder, // the host, or a test
+	surfaces:        PictureSurfaces,
+	drawn:           [dynamic]AttachmentFileRef, // by the last frame, in view or near it
+	jobs:            [dynamic]PictureJob,
+	scale:           f32, // of the display, for PictureBox; 0 is 1
+	strikes:         [dynamic]PictureStrike,
 	retryAfterPause: bool,
 	pausedUntil:     time.Tick,
 	settingsChanged: bool, // the config is to be saved (State_pictureNoteOwnMessage)
@@ -94,21 +114,30 @@ Pictures :: struct {
 }
 
 Pictures_deinit :: proc(pictures: ^Pictures) {
-	for &load in pictures.loads {
-		PictureLoad_deinit(&load)
-	}
-	delete(pictures.loads)
-	delete(pictures.view)
+	// First: its thread reads the files that are being decoded.
 	if pictures.host != nil {
 		picturehost.Host_destroy(pictures.host)
 		free(pictures.host)
 	}
+	for &job in pictures.jobs {
+		common.wipeAndDeleteBytes(&job.file)
+	}
+	clear(&pictures.jobs)
+	for &load in pictures.loads {
+		PictureLoad_deinit(pictures, &load)
+	}
+	delete(pictures.jobs)
+	delete(pictures.loads)
+	delete(pictures.view)
+	delete(pictures.drawn)
+	delete(pictures.strikes)
 	pictures^ = {}
 }
 
 @(private = "file")
-PictureLoad_deinit :: proc(load: ^PictureLoad) {
-	common.wipeAndDeleteBytes(&load.data)
+PictureLoad_deinit :: proc(pictures: ^Pictures, load: ^PictureLoad) {
+	picturesForgetSurface(pictures, load)
+	picturesReleaseFile(pictures, load)
 	delete(load.error)
 	load^ = {}
 }
@@ -125,19 +154,31 @@ pictureMediaType :: proc(mediaType: string) -> bool {
 	return false
 }
 
+// Whether this account sent the picture: its message carries this profile's own signature.
+@(private = "file")
+State_pictureIsOwn :: proc(state: ^State, ref: AttachmentFileRef) -> bool {
+	_, isOwn := State_pictureSender(state, ref)
+	return isOwn
+}
+
 // What may happen with the file ref names, by itself or at all.
 State_pictureRule :: proc(state: ^State, ref: AttachmentFileRef) -> PictureRule {
 	file, ok := State_attachmentFile(state, ref)
 	switch {
 	case !ok || file.removed || !pictureMediaType(file.mediaType):
 		return .None
-	case file.fileSize == 0 || file.fileSize > picture.FILE_BYTES_MAX:
+	case file.fileSize == 0 || file.fileSize > picture.FILE_BYTES_MAX,
+	     // The sender says so (protocol 52); one who understates it is found out by the decoder.
+	     picture.sizeIsOverLimits(int(file.width), int(file.height)):
 		return .TooLarge
 	case !Config_pictureAutoLoad(state.config),
 	     file.storedSize > PICTURE_AUTO_BYTES_MAX,
 	     // Someone reported it (#267): whoever handles the report decides whether to look.
 	     ref.reportID > 0,
-	     !State_picturesLoadHere(state, ref.serverID, ref.kind, ref.conversationID):
+	     // The conversation's rules are about pictures of others.
+	     !State_picturesLoadHere(state, ref.serverID, ref.kind, ref.conversationID) &&
+	     !State_pictureIsOwn(state, ref),
+	     State_pictureSenderHasStruck(state, ref):
 		return .Ask
 	}
 	return .Auto
@@ -152,6 +193,7 @@ State_pictureDecoderStatus :: proc(state: ^State) -> picturehost.Status {
 	}
 	if pictures.host == nil {
 		pictures.host = new(picturehost.Host)
+		pictures.decoder = pictureDecoderOf(pictures.host)
 		picturehost.Host_init(
 			pictures.host,
 			{wake = state.networkWake, wakeUserdata = state.networkWakeData},
@@ -215,6 +257,7 @@ State_showPicture :: proc(state: ^State, ref: AttachmentFileRef) -> string {
 	load.lastInView = pictures.viewChanges
 	if load.status == .Failed {
 		load.status = .Queued
+		load.unreadable = false
 		load.bytes = 0
 		delete(load.error)
 		load.error = ""
@@ -225,7 +268,8 @@ State_showPicture :: proc(state: ^State, ref: AttachmentFileRef) -> string {
 // What there is of the file ref names, or nil. Valid until the next call that changes pictures.
 State_picture :: proc(state: ^State, ref: AttachmentFileRef) -> ^PictureLoad {
 	for &load in state.pictures.loads {
-		if load.ref == ref {
+		// The message first: a frame asks this for every picture of the conversation.
+		if load.ref.messageID == ref.messageID && load.ref == ref {
 			return &load
 		}
 	}
@@ -238,9 +282,9 @@ State_pictureBytes :: proc(state: ^State, ref: AttachmentFileRef) -> []u8 {
 	return load != nil && load.status == .Loaded ? load.data : nil
 }
 
-// Drops what has to go, starts what may start, and saves the config when an own message changed
-// it. For every turn of the UI loop: without pictures it does nothing. Returns whether something
-// changed that the view shows.
+// Drops what has to go, takes what was decoded, starts what may start, and saves the config when
+// an own message changed it. For every turn of the UI loop: without pictures it does nothing.
+// Returns whether something changed that the view shows.
 State_pollPictures :: proc(state: ^State, now: time.Tick) -> bool {
 	pictures := &state.pictures
 	if pictures.settingsChanged {
@@ -256,6 +300,37 @@ State_pollPictures :: proc(state: ^State, now: time.Tick) -> bool {
 			changed = true
 		}
 	}
+	if State_pictureStatusNow(state) != pictures.knownStatus {
+		pictures.knownStatus = State_pictureStatusNow(state)
+		changed = true
+	}
+	if State_takeDecodedPictures(state) {
+		changed = true
+	}
+	State_decodePictures(state, now)
+	return State_startPictures(state, now) || changed
+}
+
+// How long until State_pollPictures has something to start that no event announces, or -1.
+State_picturesWait :: proc(state: ^State, now: time.Tick) -> time.Duration {
+	pictures := &state.pictures
+	wait := time.tick_diff(now, pictures.pausedUntil)
+	if wait <= 0 {
+		wait = -1
+	}
+	for shown in pictures.view {
+		left := PICTURE_IN_VIEW_TIME - time.tick_diff(shown.since, now)
+		if left > 0 && (wait < 0 || left < wait) {
+			wait = left
+		}
+	}
+	return wait
+}
+
+// Starts downloads. Returns whether any started.
+@(private = "file")
+State_startPictures :: proc(state: ^State, now: time.Tick) -> (changed: bool) {
+	pictures := &state.pictures
 	if pictures.retryAfterPause {
 		pictures.retryAfterPause = false
 		pictures.pausedUntil = time.tick_add(now, PICTURE_RETRY_PAUSE)
@@ -362,7 +437,7 @@ pictureWaitAgain :: proc(pictures: ^Pictures, index: int) {
 		load.bytes = 0
 		return
 	}
-	PictureLoad_deinit(load)
+	PictureLoad_deinit(pictures, load)
 	ordered_remove(&pictures.loads, index)
 }
 
@@ -380,7 +455,6 @@ pictureErrorPasses :: proc(message: string) -> bool {
 
 // ── The next one ─────────────────────────────────────────────────
 
-@(private = "file")
 picturesInView :: proc(pictures: ^Pictures, ref: AttachmentFileRef) -> bool {
 	for shown in pictures.view {
 		if shown.ref == ref {
@@ -414,7 +488,7 @@ State_dropPicture :: proc(state: ^State, index: int) {
 			load.transferID,
 		)
 	}
-	PictureLoad_deinit(load)
+	PictureLoad_deinit(&state.pictures, load)
 	ordered_remove(&state.pictures.loads, index)
 }
 
@@ -455,7 +529,6 @@ State_nextPicture :: proc(
 }
 
 // The files of one message start in its order.
-@(private = "file")
 pictureIsNewer :: proc(ref, than: AttachmentFileRef) -> bool {
 	if ref.messageID != than.messageID {
 		return ref.messageID > than.messageID
@@ -529,11 +602,13 @@ State_startPicture :: proc(state: ^State, ref: AttachmentFileRef, asked: bool) -
 // ── Memory ───────────────────────────────────────────────────────
 
 // Whether a picture may be dropped for another one. Only one the user asked for takes the place of
-// one in view: otherwise two that do not fit together would take turns for ever.
+// one in view: otherwise two that do not fit together would take turns for ever. One that is being
+// decoded gives nothing back yet.
 @(private = "file")
 pictureCanGo :: proc(pictures: ^Pictures, load: PictureLoad, forAsked: bool) -> bool {
 	return(
 		(load.status == .Loaded || load.status == .Failed) &&
+		picturesJobOf(pictures, load.ref) == nil &&
 		(forAsked || !picturesInView(pictures, load.ref)) \
 	)
 }
@@ -553,7 +628,6 @@ pictureTakes :: proc(load: PictureLoad) -> (bytes, count: int) {
 }
 
 // Whether another picture of size bytes fits, once everything that can go has gone.
-@(private = "file")
 picturesRoomFor :: proc(pictures: ^Pictures, size: int, asked: bool) -> bool {
 	takenBytes, taken := size, 1
 	for load in pictures.loads {
@@ -598,7 +672,7 @@ picturesMakeRoom :: proc(pictures: ^Pictures, size: int, asked: bool) {
 		if oldest < 0 {
 			return
 		}
-		PictureLoad_deinit(&pictures.loads[oldest])
+		PictureLoad_deinit(pictures, &pictures.loads[oldest])
 		ordered_remove(&pictures.loads, oldest)
 	}
 }

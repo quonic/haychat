@@ -157,6 +157,8 @@ dependency optional "pc:libpipewire-0.3 >= 0.3.40" "screen sharing on Wayland (P
 	pipewire-devel libpipewire-0.3-dev libpipewire client
 dependency optional lib:libwebp.so.7 "WebP pictures" \
 	libwebp libwebp7 libwebp client
+dependency optional lib:libfontconfig.so.1 "text in Chinese, Arabic, Thai and other scripts" \
+	fontconfig libfontconfig1 fontconfig client
 dependency optional lib:libX11.so.6 "screen sharing and push-to-talk on X11" \
 	libX11 libx11-6 libx11 client
 dependency optional lib:libXext.so.6 "screen sharing on X11 (MIT-SHM)" \
@@ -341,6 +343,10 @@ EOF
 	mkdir -p "$windows_out"
 	"$odin" build client -target:windows_amd64 "${build_flags[@]}" -linker:lld \
 		-windows-sdk-root:"$sysroot" -out:"$windows_out/haychat-client.exe"
+	# What a haychat:// link starts, without a console (#311). Odin has -subsystem on Windows only.
+	"$odin" build link-opener -target:windows_amd64 "${build_flags[@]}" -linker:lld \
+		-windows-sdk-root:"$sysroot" -extra-linker-flags:/subsystem:windows \
+		-out:"$windows_out/haychat-link-opener.exe"
 	# SDL3, SDL3_ttf, and the libopus the client loads for voice, from Odin's vendor collection.
 	cp "$odin_root/vendor/sdl3/SDL3.dll" "$odin_root/vendor/sdl3/ttf/SDL3_ttf.dll" \
 		"$odin_root/vendor/sdl3/mixer/libopus-0.dll" "$windows_out/"

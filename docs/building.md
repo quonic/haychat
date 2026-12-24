@@ -70,6 +70,7 @@ missing **optional** one only turns that feature off in the client, which still 
 | Echo cancellation | `webrtc-audio-processing-devel gcc-c++` | not packaged (Debian has only 1.3; 2.x is needed) | `webrtc-audio-processing` |
 | Video | `libvpx-devel libyuv-devel` | `libvpx-dev libyuv-dev` | `libvpx libyuv` |
 | WebP pictures | `libwebp` | `libwebp7` | `libwebp` |
+| Text in Chinese, Arabic, Thai and other scripts | `fontconfig` | `libfontconfig1` | `fontconfig` |
 | Screen sharing on Wayland | `pipewire-devel` | `libpipewire-0.3-dev` | `libpipewire` |
 | Screen sharing and push-to-talk on X11 | `libX11 libXext libXfixes` | `libx11-6 libxext6 libxfixes3` | `libx11 libxext libxfixes` |
 | Push-to-talk and screen sharing on Wayland | `dbus-libs` | `libdbus-1-3` | `dbus` |
@@ -110,7 +111,8 @@ while developing, `./dev.sh up` starts PostgreSQL and a server in podman instead
 
 ### Windows Client From Linux
 
-`./build.sh windows` cross-compiles `build/windows/haychat-client.exe`. It needs `lld-link`
+`./build.sh windows` cross-compiles `build/windows/haychat-client.exe` and
+`haychat-link-opener.exe`. It needs `lld-link`
 (`lld`) and `unzip`, and:
 
 - **The Odin release's Windows files.** The script adds the Windows archive to `odin/`.
@@ -151,6 +153,7 @@ install the Visual Studio Build Tools with the "Desktop development with C++" wo
 | File | From |
 | --- | --- |
 | `haychat-client.exe` | The build |
+| `haychat-link-opener.exe` | The build; Windows starts it for `haychat://` links (`link-opener/`) |
 | `SDL3.dll`, `SDL3_ttf.dll`, `libopus-0.dll` | Odin's `vendor` collection |
 | `rnnoise.dll`, `haychat-webrtc-apm.dll`, `haychat-video.dll` | The HayChat release named by `HAYCHAT_DLL_RELEASE` in `dev/toolchain.env` |
 

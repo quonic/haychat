@@ -17,9 +17,9 @@ import SDL "vendor:sdl3"
 // - the draft's Send button, shown while it has files: room-send / dm-send (server,
 //   conversation); while the gate is shut it is drawn disabled with no widget, and the reason
 //   is the line under the chips;
-// - a file card: room-file / dm-file, its Save… room-file-save / dm-file-save and, while it
-//   saves, Cancel room-file-cancel / dm-file-cancel (server, conversation, message ID, the
-//   file's index);
+// - a file card or a picture (view_pictures.odin): room-file / dm-file, its Save…
+//   room-file-save / dm-file-save and, while it saves, Cancel room-file-cancel / dm-file-cancel
+//   (server, conversation, message ID, the file's index);
 // - the Remove attachment confirmation: attachment-remove-dialog (the overlay),
 //   attachment-remove-reason, attachment-remove-confirm and attachment-remove-cancel (server);
 // - Admin → Storage: admin-storage-refresh (server) and, with more than a page of accounts,
@@ -33,7 +33,7 @@ import SDL "vendor:sdl3"
 COMPOSER_CHIP_WIDTH :: 220
 COMPOSER_CHIP_PROGRESS_HEIGHT :: 3
 ATTACHMENT_REMOVE_DIALOG_WIDTH :: 460
-// The card's icon: a page, never a preview of the file (D19, D23).
+// The card's icon: a page, whatever is in the file (D19, D23).
 FILE_CARD_ICON :: "📄"
 COMPOSER_ATTACH_ICON :: "📎"
 
@@ -59,14 +59,26 @@ fileWidgetName :: proc(kind: common.ReadMarkerKind, room, direct: string) -> str
 	return kind == .Room ? room : direct
 }
 
+fileCardID :: proc(ref: AttachmentFileRef) -> ui.ID {
+	return ui.idOf(
+		fileWidgetName(ref.kind, "room-file", "dm-file"),
+		ref.serverID,
+		ref.conversationID,
+		ref.messageID,
+		ref.index,
+	)
+}
+
 // Builds transcript units for room and direct messages. Consecutive messages from the same
-// sender share one sender header; a message's files follow its text as cards.
+// sender share one sender header; a message's files follow its text as cards and pictures. picked
+// is the card the keyboard is on.
 transcriptUnits :: proc(
 	ctx: ^ui.Context,
 	lines: []TranscriptLine,
 	serverID: int,
 	kind: common.ReadMarkerKind,
 	conversationID: int,
+	picked: ui.ID = 0,
 ) -> []ui.TranscriptUnit {
 	units := make([dynamic]ui.TranscriptUnit, 0, len(lines) * 2, context.temp_allocator)
 	for line, index in lines {
@@ -126,12 +138,14 @@ transcriptUnits :: proc(
 			)
 		}
 		for card in line.cards {
+			drawn := transcriptCard(ctx, card, serverID, kind, conversationID, line.messageID)
+			drawn.selected = picked != 0 && drawn.id == picked
 			append(
 				&units,
 				ui.TranscriptUnit {
 					key = transcriptUnitKey(line.messageID, TRANSCRIPT_SLOT_FIRST_CARD + card.index),
 					gapBefore = MESSAGE_LINE_GAP * 2,
-					card = transcriptCard(ctx, card, serverID, kind, conversationID, line.messageID),
+					card = drawn,
 				},
 			)
 		}
@@ -148,14 +162,9 @@ transcriptCard :: proc(
 	conversationID, messageID: int,
 ) -> ^ui.TranscriptCard {
 	result := new(ui.TranscriptCard, context.temp_allocator)
+	ref := AttachmentFileRef{serverID, kind, conversationID, messageID, card.index, 0}
 	result^ = ui.TranscriptCard {
-		id           = ui.idOf(
-			fileWidgetName(kind, "room-file", "dm-file"),
-			serverID,
-			conversationID,
-			messageID,
-			card.index,
-		),
+		id           = fileCardID(ref),
 		icon         = FILE_CARD_ICON,
 		title        = card.title,
 		detail       = card.detail,
@@ -164,6 +173,9 @@ transcriptCard :: proc(
 		muted        = card.state == .Removed,
 		showProgress = card.state == .Saving,
 		progress     = card.progress,
+	}
+	if row, isPicture := card.picture.?; isPicture {
+		result.picture = transcriptPicture(row, ref)
 	}
 	#partial switch card.state {
 	case .Saved:
@@ -201,7 +213,7 @@ transcriptCard :: proc(
 	return result
 }
 
-// Answers a click on a card's button (ui.transcript's result): Save… or Cancel.
+// Answers a click on a card's button (ui.transcript's result): Show picture, Save… or Cancel.
 viewTranscriptCardAction :: proc(
 	state: ^State,
 	ctx: ^ui.Context,
@@ -225,15 +237,38 @@ viewTranscriptCardAction :: proc(
 				continue
 			}
 			ref := AttachmentFileRef{serverID, kind, conversationID, messageID, index, 0}
-			if card.canSave {
-				viewSaveAttachment(state, ctx, ref)
-			} else if card.canCancel {
-				State_cancelAttachmentSave(state, ref)
-			}
-			ui.requestFrame(ctx)
+			viewFileCardAction(
+				state,
+				ctx,
+				card,
+				ref,
+				onPicture = result.cardAction == ui.TRANSCRIPT_PICTURE_BUTTON,
+			)
 			return
 		}
 	}
+}
+
+// What a file's button does, or Enter on it: the one in the picture's place, unless onPicture says
+// that it was another one, then the one beside its name.
+viewFileCardAction :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	card: FileCardView,
+	ref: AttachmentFileRef,
+	onPicture: Maybe(bool) = nil,
+) {
+	row, isPicture := card.picture.?
+	waiting := isPicture && row.state == .Waiting
+	switch {
+	case onPicture.? or_else waiting:
+		State_showPictureOrSay(state, ref)
+	case card.canSave:
+		viewSaveAttachment(state, ctx, ref)
+	case card.canCancel:
+		State_cancelAttachmentSave(state, ref)
+	}
+	ui.requestFrame(ctx)
 }
 
 // Save… (a card's button or its menu): the file's suggested name in the native save dialog, or
@@ -448,9 +483,14 @@ viewComposerChips :: proc(
 				font  = .Bold,
 				color = ctx.theme.primary,
 			}
+			// The button comes when the upload or the look at the photo's details has failed.
+			guard := ui.hashInt(ui.hashString(0, "file-chip-guard"), index)
+			guard = ui.hashString(ui.hashString(guard, chip.name), chip.retryText)
+			ui.beginGuard(ctx, ui.ID(guard))
 			if ui.button(ctx, retryID, retryRect, chip.retryText, options) {
 				action.retryIndex = index
 			}
+			ui.endGuard(ctx)
 			ui.tooltip(ctx, retryID, retryRect, chip.retryTooltip)
 			detailW = retryRect.x - inner.x - gap / 2
 		}

@@ -193,6 +193,14 @@ testHeadlessVoiceCommandsSetTheTemplateAndControls :: proc(t: ^testing.T) {
 		"expected the named device, got %v",
 		state.voice.engineTemplate.sink,
 	)
+	testHeadlessVoiceRun(&harness, &builder, `voice-source "device:Microphone (USB Audio)"`)
+	testExpectString(
+		t,
+		state.voice.engineTemplate.source.deviceName,
+		"Microphone (USB Audio)",
+		"the microphone with spaces in its name",
+	)
+	testHeadlessVoiceRun(&harness, &builder, "voice-source silence")
 
 	testExpectString(
 		t,
@@ -443,7 +451,8 @@ testHeadlessVoicePollReportsStatusChanges :: proc(t: ^testing.T) {
 		t,
 		testHeadlessTakeOutput(&builder),
 		`{"event":"voice_status","serverID":813,"roomID":4,"status":"joining","wantRoomID":4,` +
-		`"error":"","encrypted":false,"sendGeneration":-1}` + "\n",
+		`"error":"","encrypted":false,"sendGeneration":-1,"microphone":"",` +
+		`"microphoneError":"","microphoneFound":false,"muted":false}` + "\n",
 		"the joining status",
 	)
 	testing.expect(t, harness.pendingEvents[.VoiceStatus] == 1, "expected it counted for wait")
@@ -458,7 +467,8 @@ testHeadlessVoicePollReportsStatusChanges :: proc(t: ^testing.T) {
 		testHeadlessTakeOutput(&builder),
 		`{"event":"voice_status","serverID":813,"roomID":4,"status":"unavailable",` +
 		`"wantRoomID":4,"error":"voice sink /nope: Not_Exist","encrypted":false,` +
-		`"sendGeneration":-1}` + "\n",
+		`"sendGeneration":-1,"microphone":"","microphoneError":"","microphoneFound":false,` +
+		`"muted":false}` + "\n",
 		"the unavailable status",
 	)
 	testing.expect(t, HEADLESS_EVENT_NAMES[.VoiceSpeaking] == "voice_speaking", "event name")
@@ -580,7 +590,8 @@ testHeadlessVoiceStatsSummarisesDelayAndGaps :: proc(t: ^testing.T) {
 	snapshot.stats.faultDropped = 3
 	snapshot.jitter.maxGapRun = 2
 	snapshot.jitter.fec = 2
-	snapshot.jitter.plc = 1
+	snapshot.jitter.plc = 5
+	snapshot.jitter.held = 4
 	result := headlessVoiceStatsJSON(&voice, &snapshot, {}, 1000, context.temp_allocator)
 	testing.expectf(
 		t,
@@ -588,7 +599,8 @@ testHeadlessVoiceStatsSummarisesDelayAndGaps :: proc(t: ^testing.T) {
 		result.playoutDelayMaxMS == 80 &&
 		result.maxGapRun == 2 &&
 		result.injectedLoss == 3 &&
-		result.lost == 3,
+		result.lost == 3 &&
+		result.held == 4,
 		"unexpected summary %v",
 		result,
 	)

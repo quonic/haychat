@@ -23,6 +23,7 @@ depends on how it runs:
 | `HAYCHAT_DATABASE_USER` | `haychat` |
 | `HAYCHAT_DATABASE_PASS` | `haychat` |
 | `HAYCHAT_DATABASE_NAME` | `haychat` |
+| `HAYCHAT_DATABASE_STATEMENT_SECONDS` | `60` (5 to 3600; see [When PostgreSQL Does Not Answer](#when-postgresql-does-not-answer)) |
 
 The role must be able to create and alter objects in its schema (`public`), because the server
 migrates the schema itself (see [Schema Migrations](#schema-migrations)). The
@@ -48,7 +49,10 @@ level, key `5215583173892731906`, `DATABASE_SERVER_LOCK_KEY`) and holds it until
 
 - While another server holds the lock, a start waits up to 10 seconds, so a restart that overlaps
   the old server's shutdown works. Then it refuses: a `[Startup]` line with the database and the
-  other server's PostgreSQL session, and exit status 1.
+  PostgreSQL session that holds the lock, and exit status 1. That session belongs to a server that
+  runs, which you must stop first, or to one that has stopped and whose session PostgreSQL could
+  not end (a disk that hangs): restart PostgreSQL then. The line names both, because PostgreSQL
+  shows the same for either.
 - PostgreSQL gives the lock back when the session ends, also after a crash or `kill -9`. When the
   server's host or network vanished, PostgreSQL notices after about 30 seconds (the server sets
   TCP keepalives on its session).
@@ -83,10 +87,9 @@ That holds once the connection is closed. A database host that only **goes silen
 or a firewall drops its packets) does not close it, and the server does not know yet: the request
 under way waits, and so does everything that needs the database after it, without an answer. TCP
 gives the connection up about 30 seconds after the last sign of life; then the request under way
-is reported as above, the waiting ones are refused, and the server connects again. If the host
-still answers on the network and only PostgreSQL does not (a frozen process or container, a disk
-that hangs), nothing gives up: requests wait until PostgreSQL goes on, and are then carried out in
-order. Restart PostgreSQL to end such a wait. The server sets no limit on a statement's time.
+is reported as above, the waiting ones are refused, and the server connects again. A host that
+still answers on the network while PostgreSQL does not is the [next
+section](#when-postgresql-does-not-answer).
 
 A statement that PostgreSQL itself refuses (a missing right, a damaged table) is not an outage.
 The client that asked is told "The server could not do this because of an error in its database;
@@ -97,13 +100,30 @@ not try again by itself, and a `[Main] Could not check the account of peer ...` 
 A `[Database] A statement got no answer: ...` line is the other case: the connection went while a
 statement was running, and the line about the lost connection follows.
 
+Some of these errors pass by themselves, and a sign-in that meets one gets the outage's answer, "The
+server cannot reach its database right now; try again in a moment", which clients follow without
+anybody's help, after a pause that grows. By PostgreSQL's error codes they are the classes 40 (the
+statement was rolled back in favour of another one, as in a deadlock), 53 (PostgreSQL is short of
+disk space, memory or connections) and 57 (somebody, or a limit set in PostgreSQL, ended the
+statement). Look at the log when sign-ins keep failing: a full disk passes only once somebody makes
+room, and a `statement_timeout` that the sign-in always exceeds never does. So that the clients that
+come back do not fill the log, these errors, those of other requests too, are logged at once and then
+at most once a minute for each error code, and the line says how many were left out:
+
+```text
+[Database] A statement failed: canceling statement due to statement timeout (SQLSTATE 57014) (241 more like it since the last such line)
+```
+
+The `[Main]` line follows the same rule.
+
 With the new session it takes the server lock before anything else, and checks that this is the
 same database at the same schema version. Then it reads again what it keeps in memory (restricted
 accounts, roles, bans, video settings) and sends every client fresh lists, so a change made in
 between reaches them. A line `[Database] The session this server lost still holds the server lock
-(...)` means that PostgreSQL has not ended the server's own old session yet; the server has asked
-it to and waits. It **stops with exit status 1** and a `[Main] Shutting down: ...` line when it
-must not go on:
+(...)` means that PostgreSQL has not ended the server's own old session yet. The server asks it to
+again and again, and waits for as long as that takes, with such a line every minute: clients stay
+connected and voice goes on meanwhile. It **stops with exit status 1** and a
+`[Main] Shutting down: ...` line when it must not go on:
 
 - another server took the lock and kept it for 60 seconds;
 - another database answers at the address (a restored or recreated one), or its schema version
@@ -111,6 +131,37 @@ must not go on:
 
 A standby (a PostgreSQL in recovery) is not used; the server keeps trying until it is promoted or
 the address points to the primary.
+
+#### When PostgreSQL Does Not Answer
+
+PostgreSQL can be frozen while its host still answers on the network (a stopped process or
+container, a disk that hangs), and a statement can wait for a lock that someone holds in `psql`.
+The server runs one request at a time, so everything that needs the database waits behind it.
+`HAYCHAT_DATABASE_STATEMENT_SECONDS` (#291) is how long it waits for one statement. If PostgreSQL
+goes on before that, the waiting requests are carried out in order. If not, the server gives the
+connection up and says so:
+
+```text
+[Database] Lost the database connection; refusing requests until it is back: PostgreSQL did not finish a DatabasePostRoomChatMessageRequest within 1m0s, so the server gave it up (HAYCHAT_DATABASE_STATEMENT_SECONDS)
+```
+
+From there it goes as in [the section above](#when-the-database-goes-away): the request under way
+is reported as unknown, the waiting ones are refused, and the server connects again.
+
+- PostgreSQL may still carry out the statement that was given up, when it goes on. It does that
+  before its session ends, and the server uses a new session only once the old one has ended (it
+  asks PostgreSQL to end it, and the server lock tells it when). So the outcome is settled by the
+  time clients are served again, and whoever checks then sees it.
+- If PostgreSQL cannot end the old session (a process that hangs in the disk), the server waits for
+  it and says so in the log every minute. Restart PostgreSQL if that does not end by itself. Do not
+  restart the server for it: it could not start until that session is gone.
+- A request with several statements (a ban with many encrypted rooms) may take ten times the
+  setting in all. So may one statement of those that work through a whole room or all files:
+  deleting a room, repairing a member log, and the sweeps of attachments and closed reports.
+  Deleting a room takes about 20 seconds per million messages. If the log line names a
+  `DatabaseDeleteRoomRequest`, the room is still there: raise the setting and delete it again.
+- Migrations and the checks at the start have no such limit
+  ([How Long an Update Takes](#how-long-an-update-takes)).
 
 ### Network and Paths
 
@@ -181,6 +232,19 @@ fragment was not sent again (`not_forwarded`, `above_layer`, `not_cached`, `repe
 drops. Repairs need no setting: they stay within the **Total video** limit the admin set and the
 per-connection limits above.
 
+For repairs the server keeps the last 300 ms of every watched stream in memory. A stream with a
+bitrate of up to 6 Mbit/s (the default video settings allow 3) takes about 540 KiB, one at
+20 Mbit/s up to four times and one at 50 Mbit/s up to eight times that, when what it sends in
+300 ms needs it (a part is also full at 1024 fragments, however small). All streams together never
+take more than 68 MiB, which is 128 such parts, whatever the settings are and however many streams
+there are. Not counted in that is a list of what was sent again: 264 bytes for each viewer that
+asked and each part its answer came from. A stream keeps the parts it took, also while it sends
+little, until it ends, loses its last viewer or gets a lower bitrate. Once all are in use, a stream
+that would take more goes on with what it has, and a new one gets its first part from the stream
+that has the most, but never another's only one.
+With more than 128 watched streams the rest have none: their video still flows, but a lost
+fragment is not sent again (`video_repair_skips_not_cached`), and the viewer waits for a keyframe.
+
 ### Attachments
 
 Attachment files (protocols 26-28) are uploaded and downloaded over the same UDP port (ENet
@@ -224,11 +288,12 @@ the override:
   `ATTACHMENT_ORPHAN_PURGE_FLOOR` in `server/router_attachments.odin`). Up to 10 orphans are
   always deleted, so a stray file in a small directory still goes.
 
-The scan counts only files older than an hour, and not the files of rows the startup sweep
-deletes meanwhile (they go with their rows). `HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE=1` lifts
-both guards for that start, logging `[Attachments] HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE is
-set: deleting N orphan files of M past the guards` when a guard would have kept them. The
-`[Status]` line counts kept orphans as `attachment_orphans_kept`.
+The scan counts only files older than an hour, and neither the files of rows the startup sweep
+deletes meanwhile nor those of the newest 1000 removed attachments, which the server deletes by
+their rows at startup and hourly. `HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE=1` lifts both guards
+for that start, logging `[Attachments] HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE is set: deleting N
+orphan files of M past the guards` when a guard would have kept them. The `[Status]` line
+counts kept orphans as `attachment_orphans_kept`.
 
 Hourly and at startup the server also deletes the files of the newest 1000 removed files that
 are still on a message again, which is how a removal made with
@@ -347,6 +412,10 @@ thread that cannot start), the server prints a line starting with `[Startup]` an
 status 1. A clean shutdown (SIGINT) exits 0. A service manager's `Restart=on-failure` and scripts
 can therefore tell the two apart. The server logs `=== Server Running ===` once it is ready.
 
+A start that is interrupted (Ctrl+C) before the server is ready exits with status 1 too. Connecting
+to the database, with the wait for another server's lock, may take 16 seconds, and so may what
+follows the migrations; the migrations themselves have [no limit](#how-long-an-update-takes).
+
 A running server also exits with status 1 when it lost its database connection and must not go on
 with what it found after it ([When the Database Goes Away](#when-the-database-goes-away)). The
 line then starts with `[Main] Shutting down:`.
@@ -377,6 +446,43 @@ order inside one transaction under an advisory lock of their own, and recorded i
   "Upgrades"](../deploy/README.md#upgrades) covers restoring a backup and resetting a throwaway
   database.
 
+### How Long an Update Takes
+
+Most migrations take milliseconds. One that has to work through every message or build an index
+over them takes longer the more there are, and the server waits for it however long it takes
+(#327). Until `=== Server Running ===` it does not answer, and clients keep trying to connect by
+themselves. The log says what it is doing:
+
+```text
+[Database] Applying database migration 26 (message reports)
+[Database] Still applying database migration 26 (message reports) after 10s
+[Database] Still applying database migration 26 (message reports) after 20s
+[Database] Applied database migration 26 (message reports) in 31.24s
+[Database] The database schema is at version 26
+```
+
+The pauses between the "Still applying" lines double up to 5 minutes. They tell you that the
+server waits, not how far PostgreSQL is.
+
+- **A migration that does not end** may be waiting for a lock: a `pg_dump` or an open transaction
+  in `psql` keeps a table from being changed. This names the sessions in the way:
+
+  ```sql
+  SELECT pid, pg_blocking_pids(pid) FROM pg_stat_activity
+      WHERE application_name = 'haychat-server';
+  ```
+
+- **You can stop the server in the middle.** Ctrl+C (`podman stop` and `systemctl stop` send the
+  same signal to the image) ends it at once with status 1, and SIGTERM ends it too. All missing
+  migrations are one transaction, so PostgreSQL undoes every one of them, also those the log calls
+  applied: only the line with the schema's version says that they are there to stay. The next start
+  begins with the first of them again, so stopping a slow update never makes the next one shorter.
+- A server that was killed leaves its session behind until PostgreSQL notices, which takes about 2
+  seconds during a migration (a PostgreSQL on Windows notices only when the statement is done).
+  The next start waits up to 10 seconds for it.
+- A `statement_timeout` or `transaction_timeout` set for the database role or the database does not
+  apply to migrations.
+
 After migrating, a server whose `rooms` table is empty creates `#general` (see
 [rooms-and-accounts.md](rooms-and-accounts.md#rooms)). `server/sql/auth_bootstrap.sql` is a
 test-data fixture only and is not used by normal startup.
@@ -399,8 +505,11 @@ thread logs one line of space-separated `key=value` pairs, for example:
 - `voice_rooms` and `voice_participants` count rooms with an active voice session and the
   sessions in them.
 - `voice_frames_in` counts datagrams received on the voice channel, `voice_frames_relayed` frames
-  that passed every check, `voice_frames_out` datagrams sent to recipients, and
-  `voice_send_failures` failed sends.
+  that passed every check, `voice_frames_out` datagrams handed to ENet for recipients,
+  `voice_send_failures` failed sends, and `voice_enet_drops` those of `voice_frames_out` that ENet
+  never sent (#335; `video_enet_drops` for video). That stays near 0: it counts what was queued
+  when a connection ended, and the datagrams of a client that announces a limit for its own
+  bandwidth, which HayChat's never does.
 - One `voice_drops_<reason>` pair per drop reason: `unknown_peer`, `not_in_room`,
   `rate_limited`, `malformed`, `replayed`, `too_old`, `bad_tag`, `inactive`, `malformed_frame`,
   `wrong_room`, `muted`, `oversize`, `bad_duration`, `not_sealed` (protocol 21: an encrypted

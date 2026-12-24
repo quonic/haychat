@@ -98,6 +98,43 @@ on another computer, or to go back to how it was.
   space at an end, two spaces in a row, or characters that do not show. An export refuses such a
   name too and says which one to change.
 
+### Text in Other Scripts
+
+HayChat brings its own font for Latin, Greek and Cyrillic letters, and one for emoji. For
+everything else (Chinese, Japanese, Korean, Arabic, Hebrew, Thai, Hindi and so on) it uses the
+fonts your system has. The first time a character turns up it can be a box for a moment, until
+HayChat has found a font for it. If it stays a box, the system has none:
+
+- **Linux:** every large desktop installs such fonts. If yours did not, install Noto and start
+  HayChat again: `google-noto-sans-cjk-vf-fonts` on Fedora, `fonts-noto-cjk` and
+  `fonts-noto-core` on Debian and Ubuntu, `noto-fonts-cjk` and `noto-fonts` on Arch. HayChat finds
+  fonts with fontconfig, so the ones you prefer there are the ones it takes.
+- **Windows** has fonts for nearly every script. Windows Server may lack them; the optional
+  features named "Supplemental Fonts" in the system's settings add more.
+
+What does not work yet:
+
+- **Right-to-left text.** A line that begins with a Hebrew or Arabic letter is laid out from right
+  to left as a whole. Its letters are right, and Arabic ones are joined, but **numbers and Latin
+  words in it come out backwards**: `1234` reads `4321`. In a line that begins with a Latin
+  letter, each Hebrew or Arabic word is right and several in a row stand in the wrong order.
+  Such text is never changed: it is sent and copied as it was written.
+- **Accents and vowel signs** can be missing from the last letter of a Hebrew or Arabic word or
+  line.
+- **Latin letters and digits beside Thai, Hindi and the like** come from the font of that script
+  where it has them, so they look different from HayChat's own. So do a few symbols, such as ◼:
+  one that is also an emoji is then not in color.
+- **Chinese characters** that several languages write in their own way have the forms of the
+  language whose font was needed first (Japanese after a message with kana, for example). They keep
+  them until HayChat starts again or the display's scale changes.
+- A text that uses 16 or more of the system's fonts gets no others, and HayChat keeps at most 64
+  open. A message made to show every script there is keeps some of its boxes.
+- **Emoji newer than HayChat's font** (it has those of Unicode 14) come from the system's fonts,
+  without their colors. One that is made of several, such as a person walking to the right, shows
+  as its parts: a person and an arrow.
+- **Many very long Chinese or Japanese messages** (more than a thousand characters each) can make
+  the window stop for a moment when a conversation full of them first shows.
+
 ## Connection Status and Reconnecting
 
 - **Status.** The sidebar footer shows the selected server's status ("Connected as alice",
@@ -165,12 +202,17 @@ An invite link (`haychat://HOST:PORT/invite/CODE?key=…`) holds the server's ad
 and the server's identity key. Opening one (HayChat registers itself as the handler for
 `haychat://` links when it starts; see
 [client configuration](client-configuration.md#haychat-links)) hands it to the running window,
-which comes to the front, or starts HayChat, which asks first: **Sign up on SERVER with an
+which comes to the front (at most every five seconds; after that it only asks for attention), or
+starts HayChat, which asks first: **Sign up on SERVER with an
 invite?** with the server key's fingerprint, **Continue** and **Cancel**. Continue adds the
 server if it is new, pins the link's key, switches to it and opens the sign-up screen with the
 code filled in; you still press **Sign up**. A link that names another key than the one already
 pinned for that address is refused, because it may not lead to the real server. A link for a
-server where you already have an account only says so.
+server where you already have an account only says so. The buttons are grey for half a second when
+the question appears, so that a double click in the browser does not answer it, and again when
+the HayChat window gets the keyboard. The same goes for other questions that appear by themselves,
+such as the one about a server's changed key, and what the page asks before it restores a key
+backup.
 
 ## Rooms, Direct Messages and Unread Counts
 
@@ -276,8 +318,12 @@ Enter picks, and Esc or a click outside closes it (that click does nothing else)
 | Direct Messages and Members rows, sender names above messages | Send message, Mark as read (for an existing conversation with unread messages), Copy name, Verify encryption… (for someone else, see [Encryption keys](#encryption-keys)), Invite to room… (for someone else, when you may add people to a room: it lists those rooms) |
 | Voice participant in the channel list | Send message and Copy name, Invite to room… (as above), and for anyone but you **Mute for me** / **Unmute for me** and a volume slider (0 to 200 %, kept like the Voice section of Server settings) |
 | Message | Copy message, Copy selected text (with a selection in the transcript), Copy name, Quote (adds the message as `> ` lines to your draft and focuses the composer; both use the latest version of an edited message), and in rooms Send message to sender for other people's messages; for your own messages **Edit message** and **Delete message…**, and with the [Manage messages](#deleting-messages) permission **Delete message…** on other people's room messages (see [Editing and deleting messages](#editing-and-deleting-messages)). For other people's messages **Report message…** (see [Reporting a message](#reporting-a-message)); a message whose sender your client could not verify shows it greyed out as "Report message (not verified)". A deleted message offers only Copy name |
+| File or picture in a message | **Save…**, Copy file name, for admins **Remove attachment…**, and for a picture that waits for you **Show picture** |
 | Server button in the rail | Server settings, Retry now (while not connected), Copy address, Remove server… (the entry turns into "Click again to remove", with the size of the messages kept on this device; the second click removes it and them) |
 | Text fields (the composer and the Settings fields) | Cut, Copy, Paste, Select all |
+
+Pictures, direct conversations and, while anyone can sign up on the server, public rooms also get
+**Always load pictures here** or **Stop loading pictures here** (see [Pictures](#pictures)).
 
 Account rows, voice participants and sender names also show the account's roles ("Roles: …",
 greyed) to everyone. Admins also get **Rename…**, **Make admin** or **Remove admin**, **Kick…**,
@@ -367,8 +413,9 @@ not.
 ## Files
 
 A message in a room or a direct conversation can carry up to four files, with or without text.
-HayChat never opens, runs or previews a file someone sent: it only saves it where you choose,
-and you open it yourself.
+HayChat never runs a file someone sent and never hands one to another program: it saves it where
+you choose, and you open it yourself. The one kind of file it shows is a picture, see
+[Pictures](#pictures).
 
 - **Attaching.** Click the paperclip at the left of the composer ("Attach files (or drop them
   on the window)") and pick one or more files, or drop files on the window. Each becomes a chip
@@ -445,7 +492,13 @@ and you open it yourself.
   is there. If it cannot, the text and the files are back in the draft and nothing was sent.
 - **File cards.** A file in a message is a card with 📄, its name, "SIZE · type" and **Save…**. A
   message with only files shows only its cards. Right-click a card for **Save…**, **Copy file
-  name** and, for admins, **Remove attachment…**.
+  name** and, for admins, **Remove attachment…**. Pictures are shown instead
+  ([Pictures](#pictures)), with the same menu.
+- **Files from the keyboard.** Alt+Up goes to the newest file or picture of the conversation, and
+  pressed again to the one before it; Alt+Down goes back to a newer one. A frame shows where you
+  are, and the conversation scrolls there. Enter does what the file's button does (**Save…**,
+  **Cancel** or **Show picture**), Shift+F10 or the menu key opens its menu, and Esc leaves it.
+  Any other key leaves it too and does what it always does, so you can go on typing.
 - **Saving.** **Save…** opens your system's save dialog in your Downloads folder with the file's
   name, cleaned up so it is safe on every system: separators, control characters and
   `: * ? " < > |` become `_`, leading dots and trailing dots or spaces go, Windows device names
@@ -475,6 +528,54 @@ and you open it yourself.
   only files sent after they joined) and the two sides of a direct conversation. Admins get no
   way around that.
 
+### Pictures
+
+On Linux, PNG, JPEG, GIF and WebP pictures are shown in the message, at most 460 × 320 points
+large and never enlarged, with the name, the size and **Save…** below. On Windows they are file
+cards for now.
+
+- **What loads by itself.** Pictures of up to 10 MB load as you scroll to them, two at a time.
+  Your own do so in every conversation. Everything else waits with a button, **Show picture
+  (SIZE)**:
+  - larger pictures;
+  - in a direct conversation, pictures from someone you have never written to. Write to them once
+    and their pictures load from then on;
+  - in a public room, as long as anyone can sign up on the server;
+  - pictures of someone who sent three in the same conversation that made the program that reads
+    pictures crash or hang, until you start HayChat again.
+- **For one conversation.** Right-click a picture, the public room in the channel list or the
+  direct conversation for **Always load pictures here** or **Stop loading pictures here**. The
+  entry is there only where the choice makes a difference. It is about the pictures of others.
+- **For all of them.** Turn off **Settings → General → Load pictures automatically**, and every
+  picture waits for its button.
+- **What the server learns.** Loading a picture is a download like **Save…**. So when pictures
+  load by themselves, the server can tell that you are at the screen and which messages you look
+  at, also older ones you scroll back to. In an encrypted room or conversation it cannot see the
+  picture or its type, but it can guess that a file everyone fetches at once is one. The sender
+  learns nothing. Nothing loads while the window is minimised or hidden.
+- **Space for pictures.** A message says how large its pictures are, so the space is there before
+  the picture is and nothing moves when it arrives or fails. For messages from older versions of
+  HayChat it is 460 × 240 points, whatever the picture's shape.
+- **The frame.** Every picture stands in a frame on a plate, so that a picture of a chat message
+  cannot pass for one. Transparent parts are gray.
+- **GIFs** show their first picture and say **GIF** in a corner. They do not play yet: save one to
+  watch it.
+- **When there is no picture.** Its place says why, and **Save…** still works:
+  - "This picture is too large to show": files over 32 MB, JPEG and most WebP pictures over
+    25 megapixels, and others over 16 (over 9 with more than 8 bits for each colour);
+  - "This picture could not be shown": it is damaged, or no picture at all;
+  - "WebP pictures need libwebp": install your distribution's `libwebp` package and start HayChat
+    again;
+  - "This attachment was changed on the server" and the other reasons a file cannot be saved, see
+    above. When another try can help, the menu has **Show picture**.
+- **How pictures are read.** A picture is a file someone else made, and reading such files is where
+  programs have often been broken into. So HayChat reads each one in a program of its own,
+  `haychat-picture-decoder`, that can do nothing but take the file and give back the pixels: it can
+  open no files, reach no network and start nothing. If it cannot be locked down like that on your
+  computer, or is missing, HayChat shows file cards, and Settings → General says why.
+- **What is kept.** Pictures are only in memory, up to 64 MB of files and as much of what is on
+  screen, and never on your disk. After a restart they load again.
+
 ## Voice
 
 Every room carries voice unless an admin made it text-only, and the client is in at most one
@@ -503,6 +604,17 @@ the echo of what it plays when WebRTC audio processing is available (see
   speaking dot, an input level meter, and **Mute**, **Deafen** and **Leave**; "Joining voice…"
   and "Rejoining voice…" while on the way; the error ("Voice unavailable: libopus not found",
   "Microphone not available: …", or the server's refusal) with **Dismiss** when voice failed.
+  When your only microphone goes away while you are in voice, you stay in the room and hear the
+  others; the bar says that they do not hear you. When it is back, it is used as before, muted or
+  not, and so is the one you chose in Settings → Voice. Any other microphone that you plug in
+  then is taken muted: the bar says "Microphone found: Webcam C920. You are muted." until you
+  press **Unmute**. If your own microphone comes back first, that note goes, but you stay muted
+  until you press **Unmute**. The same goes for another microphone after a reconnect. As long as
+  there is a microphone, **System default** follows your system to another one without muting you,
+  for example when you unplug a headset; if you want to be heard with one microphone only, choose
+  it by name in Settings → Voice: when it goes, any other is taken muted. HayChat tells microphones
+  apart by their names, so two with the same name count as the same one. Joining needs a
+  microphone.
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before
@@ -540,7 +652,7 @@ unencrypted room is not: the server can hear it as it relays it.
 ### Settings → Voice
 
 - Input and output device lists ("System default" first; a chosen device that is unplugged stays
-  listed as "(not connected)", and the default plays meanwhile).
+  listed as "(not connected)", and the default takes its place meanwhile, a microphone muted).
 - Voice activity or push-to-talk, and the push-to-talk key (click it, press a key; Esc cancels).
 - **Noise suppression** and **Echo cancellation** on or off (see below). While echo
   cancellation is unavailable or off, a note at the top of the section says to use headphones.
@@ -552,8 +664,8 @@ unencrypted room is not: the server can hear it as it relays it.
 Every change applies at once: levels, mode and bitrate to the running voice session in place, a
 new device by reopening the audio devices while the session stays joined (listeners do not drop
 what follows). Devices are listed only while the section is open, and refreshed on hotplug; a
-session on a named device that is unplugged reopens on the system default, and returns to the
-named device when it is plugged back in.
+session on a named device that is unplugged reopens on the system default, a microphone muted
+until you press **Unmute**, and returns to the named device when it is plugged back in.
 
 ### Noise suppression
 
@@ -760,13 +872,16 @@ you have no backup, nobody can give the account back, not even the server's admi
 - **What is in it.** Your identity and encryption keys, your display names, your list of
   servers with each server's key, and for every server the people whose keys you pinned, whom
   you verified, which conversations are encrypted, and the state of your encrypted rooms' member
-  lists. No messages and no files: those are on the servers, and the restored keys open them. The
-  [messages kept on this device](#messages-kept-on-this-device) are not in it either, and no
-  voice, video or volume settings: those go in a
+  lists. Also the [messages kept on this device](#messages-kept-on-this-device), unless you untick
+  **Include my messages**, which shows how large they are. They make the file larger, and on a new
+  computer you have them without asking the servers. Not in it: files that were sent with messages,
+  which stay on the servers, and voice, video or volume settings, which go in a
   [settings file](#exporting-and-importing-settings).
+- **Messages in a backup stay as they were that day.** If somebody deletes a message later, it is
+  still in the backup file. Whoever has the file and its passphrase can read it.
 - **When to make a new one.** Your keys do not change, so an old backup still gives you your
   account and your old messages back. Make a new one after you joined a server or verified
-  someone, so a restore knows them too.
+  someone, so a restore knows them too, and now and then for the messages.
 - **Restore only a backup you made yourself.** Whoever made the file holds the same keys. If
   someone gives you "their" backup, or one they made for you, they can sign in as that account,
   read what is sent to it and write in its name, and the file decides which servers HayChat
@@ -776,16 +891,30 @@ you have no backup, nobody can give the account back, not even the server's admi
   backup holds and the address of every server it will connect to; nothing has changed yet. If
   they are yours, tick **I made this backup myself** and click **Restore the backup**. You are
   signed in to the same servers as the same account, the people you verified are still verified,
-  and your contacts notice nothing.
+  and your contacts notice nothing. The backup's messages are there too. Pictures in direct
+  messages wait for a click until you have written to that person from this computer. While HayChat
+  writes the messages, stay on the page: the account changes only when they are written. If you
+  leave the page or close Settings before, nothing is restored and nothing has changed.
 - **Restore over an account.** Settings → Keys → **Restore a backup** replaces the account this
   copy of HayChat has now. The same page then first shows which accounts are lost that way, with
   their servers, and offers **Export the current keys first**. **Replace the account** works only
   once you ticked **I accept that these accounts are lost**. If the backup is of the same account,
   no account is lost, but people you verified and servers you added since the backup are forgotten
   (tick **I accept that what changed since then is forgotten**, then **Restore the backup**).
-  The [messages kept on this device](#messages-kept-on-this-device) belong to the account: they
-  stay when the backup is of the same one, and are deleted with a replaced one, which the page
-  says.
+  The [messages kept on this device](#messages-kept-on-this-device) belong to the account: when the
+  backup is of the same one they stay, and the backup's are added to them. With a replaced account
+  they are deleted, which the page says.
+- **Only add the messages.** If the backup is of the account you are signed in with, the page also
+  offers **Only add the messages this computer lacks**. Your keys, your servers and the contacts you
+  have stay as they are here. People this computer has not met yet are looked up on the server, as
+  when you meet them in a conversation: they become contacts that you have not verified. Use it to
+  bring messages from another computer with the same account, or to get back what you deleted under
+  Settings → Storage. HayChat checks each message as if a server had sent it: against the contacts
+  and the member lists of rooms this computer knows. It leaves out what it cannot check, what was
+  deleted here, and rooms you are not in any more, and says how much that was, at the top of the
+  page. If you were not looking, it is there the next time you open Settings → Keys. So be
+  connected to the servers first. **Stop** keeps what was added until then, and doing it again goes
+  on from there. As always, you see a message in its conversation when the server lists it.
 - **An old backup is safe to use.** Encrypted rooms catch up with the server from the point the
   backup knows. People you met since are pinned on first contact again. If your encryption key
   changed after the backup (it does only when `config.json` lost it), your contacts encrypt to the
@@ -802,6 +931,23 @@ you have no backup, nobody can give the account back, not even the server's admi
 - **"The passphrase is wrong, or the backup file is damaged."** The two cannot be told apart.
   Check the keyboard layout and Caps Lock, then try another copy of the file. Nothing changed:
   your current account and settings are as they were.
+- **"A part of these messages is damaged."** The keys in the backup are fine, and every message that
+  can be read is used.
+- **"The backup file has changed since it was checked, and less of it can be read now."** HayChat
+  reads the messages twice: once before it asks you, and once when it restores them. Something cut,
+  damaged or replaced the file in between, for example a USB stick that is failing. Nothing was
+  restored. Copy the file somewhere else and choose the copy.
+- **"This profile's storage.key cannot be used."** The backup's messages are kept under this
+  computer's own [`storage.key`](client-configuration.md#message-cache), and a newer HayChat wrote
+  the one that is here, or it cannot be read. You can click **Restore without the messages**: you
+  get the account back, and HayChat keeps no encrypted messages on this computer for now. To add
+  them later, update HayChat if a newer one wrote the file, or make the file readable again. If you
+  cannot, move it away: HayChat makes a new one, and only messages it kept here under the old one are
+  lost. Then start HayChat again, open the same backup and choose **Only add the messages this
+  computer lacks**.
+- **"This backup was made by a newer version of HayChat."** Backups with messages have a new format,
+  also when the box was unticked. Update HayChat on the computer where you restore. Backups you made
+  earlier can still be restored.
 
 ### Encrypted Direct Messages
 
@@ -896,13 +1042,16 @@ conversations, in files on your computer. You do nothing for it, and there is no
     until you look at that place in the conversation again.
   - *The disk may keep old copies.* SSDs, file systems that never write in the same place (btrfs, or
     any with snapshots) and backups can still have the text that HayChat overwrote. HayChat cannot
-    reach those. Encrypting the disk protects them from somebody who takes it.
+    reach those. Encrypting the disk protects them from somebody who takes it. A
+    [key backup](#backing-up-your-keys) that you made before has the message too, sealed with your
+    passphrase.
 - **Leaving.** Leaving an encrypted room deletes its messages from this device at once; the
   second click says so. If someone removes you from a room, or the room is deleted, they are
   erased a week later. Removing a server from HayChat deletes everything kept for it.
 - **Settings → Storage** shows how much is kept for each server, also for servers no longer in
   your list, with **Delete messages from this device…**. The messages stay on the server, and are
   kept again when you open the conversations the next time.
+- **To another computer** they go with a [key backup](#backing-up-your-keys).
 - **If a file is damaged,** the messages in the damaged part are fetched from the server again, and
   the others are not touched. HayChat keeps the damaged part beside the file for a week, in case
   somebody can still make sense of it, and then deletes it

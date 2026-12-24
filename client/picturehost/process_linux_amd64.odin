@@ -176,7 +176,15 @@ Process_start :: proc(
 	}
 	defer linux.close(outputPipe[1])
 
-	arguments := [3]cstring{picture.PROGRAM_NAME, picture.MODE_ARGUMENTS[job.mode], nil}
+	// The decoder has to know whose child it is, to notice when that one ended before it started.
+	numberStorage: [32]u8
+	number := fmt.bprintf(numberStorage[:len(numberStorage) - 1], "%d", int(linux.getpid()))
+	arguments := [4]cstring {
+		picture.PROGRAM_NAME,
+		picture.MODE_ARGUMENTS[job.mode],
+		cstring(raw_data(number)), // the rest of its storage is zero
+		nil,
+	}
 	pid: posix.pid_t
 	started := time.tick_now()
 	actions, attributes: SpawnStorage

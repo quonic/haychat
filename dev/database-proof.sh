@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Live proof of the server lock (#74) and of a lost database connection (#276) with headless
-# clients (docs/testing-harness.md) and servers of its own:
+# Live proof of the server lock (#74), of a lost database connection (#276), of a frozen
+# PostgreSQL (#291) and of a slow migration (#327) with headless clients (docs/testing-harness.md)
+# and servers of its own:
 #
 #   1. turns:     a server started while another one runs on the same database says that it waits,
 #                 and starts once the first is stopped (a restart that overlaps). That server is
@@ -24,20 +25,38 @@ set -euo pipefail
 #                 waits. PostgreSQL starts: that message goes out encrypted with no further command
 #                 (#285), cat gets in by herself, and all three work, still without a server
 #                 restart. The log has one line for each loss and one for each return.
-#   5. takeover:  on a database of its own a session waits for the lock when the server's
+#   5. frozen:    the processes of PostgreSQL are stopped (SIGSTOP), so its host answers and it does
+#                 not. The server waits 8 s for a statement (HAYCHAT_DATABASE_STATEMENT_SECONDS). A
+#                 message sent into a freeze of 2 s arrives after it. In a longer one the message
+#                 under way is given up as unknown, the one behind it is refused, and later ones at
+#                 once; PostgreSQL thaws, and the same server process sends messages again. Then
+#                 only the server's own session is stopped: the server opens a new one, which waits
+#                 for the lock until the old one goes on and ends. Whatever became of the messages
+#                 that were given up is settled once the server is back and does not change after.
+#   6. takeover:  on a database of its own a session waits for the lock when the server's
 #                 sessions are ended, and gets it, as a second server would. The first one gives
 #                 up after its bounded wait (60 s, which runs beside the other steps), says why
 #                 and exits with status 1.
+#   7. hung:      on another database of its own the server's session is stopped (SIGSTOP), so that
+#                 PostgreSQL cannot end it, for longer than those 60 s (beside the other steps too).
+#                 No second server is there, so this one stays, with its client: it refuses
+#                 requests, says every minute what it waits for, and goes on once the session ends.
+#   8. migration: on a database of its own one migration takes 20 s more (an event trigger waits in
+#                 it), which is longer than the 16 s everything else at a start may take. The log
+#                 says when it begins, that it is still running and when it is done, and the server
+#                 starts (beside the other steps). On another database it takes 10 minutes: Ctrl+C
+#                 ends the server at once with status 1, and SIGTERM ends it too. PostgreSQL undoes
+#                 the migrations each time, nothing is left of them, and the next server starts.
 #
-# PostgreSQL is stopped only in a second cluster, which the proof makes in a temporary directory
-# on the database host, runs on a port of its own and deletes again: the cluster
-# HAYCHAT_DATABASE_* names, which the other proofs use, never stops. It does that through
+# PostgreSQL is stopped and frozen only in a second cluster, which the proof makes in a temporary
+# directory on the database host, runs on a port of its own and deletes again; never in the
+# cluster HAYCHAT_DATABASE_* names, which the other proofs use. It does that through
 # COPY ... TO PROGRAM, so the database role must be a superuser (as in the throwaway PostgreSQL
 # of ./dev.sh and CI) and the database host this one (the pod's containers share 127.0.0.1).
 #
 # dev/live-proof.sh --database (and --all) runs it and passes its server binary in
 # HAYCHAT_SERVER_BIN; without it the proof builds the server. It needs bash, coreutils and psql,
-# and free ports: UDP HAYCHAT_DATABASE_PROOF_PORT (default 12348) and the two after it, and TCP
+# and free ports: UDP HAYCHAT_DATABASE_PROOF_PORT (default 12348) and the five after it, and TCP
 # HAYCHAT_DATABASE_PROOF_PG_PORT (default 5433).
 #
 # Usage: dev/database-proof.sh
@@ -49,6 +68,9 @@ ready_timeout_secs=${HAYCHAT_SERVER_READY_TIMEOUT_SECS:-60}
 proof_port=${HAYCHAT_DATABASE_PROOF_PORT:-12348}
 second_port=$((proof_port + 1))
 takeover_port=$((proof_port + 2))
+hung_port=$((proof_port + 3))
+slow_port=$((proof_port + 4))
+stopped_port=$((proof_port + 5))
 server_address="127.0.0.1:$proof_port"
 cluster_port=${HAYCHAT_DATABASE_PROOF_PG_PORT:-5433}
 
@@ -59,7 +81,10 @@ run_tag=${run_tag: -9}
 main_db=${HAYCHAT_DATABASE_NAME:-haychat}
 db_user=${HAYCHAT_DATABASE_USER:-haychat}
 takeover_db="haychat_dbproof_$run_tag"
-takeover_db_created=false
+hung_db="haychat_dbproof_hung_$run_tag"
+hung_session="" # a stopped process of the HAYCHAT_DATABASE_* cluster
+slow_db="haychat_dbproof_slow_$run_tag"
+stopped_db="haychat_dbproof_stopped_$run_tag"
 proof_db=haychat_proof
 cluster_dir="/tmp/haychat-dbproof-$run_tag"
 cluster_made=false
@@ -68,6 +93,7 @@ thief_pid=""
 declare -A client_pid=()
 declare -A client_fd=()
 declare -A server_pids=()
+own_dbs=() # made in the HAYCHAT_DATABASE_* cluster, dropped at the end
 
 # DATABASE_UNAVAILABLE_MESSAGE, DATABASE_ANSWER_LOST_MESSAGE, DATABASE_SERVER_LOCK_KEY and the log
 # lines of server/database_connection.odin.
@@ -78,7 +104,9 @@ LOCK_KEY=$((16#4861794368617402))
 LOST_LINE="[Database] Lost the database connection"
 BACK_LINE="[Database] Connected to the database again"
 WAITING_LINE="[Database] Another HayChat server uses this database"
+OWN_SESSION_LINE="[Database] The session this server lost still holds the server lock"
 REFUSED_TEXT="another HayChat server is running on the database"
+SLOW_MIGRATION="database migration 26 (message reports)"
 
 # main_psql DATABASE ARGS...: psql against the HAYCHAT_DATABASE_* cluster.
 main_psql() {
@@ -87,6 +115,34 @@ main_psql() {
 	PGPASSWORD="${HAYCHAT_DATABASE_PASS:-haychat}" psql -q -X -t -A -v ON_ERROR_STOP=1 \
 		-h "${HAYCHAT_DATABASE_URL:-localhost}" -p "${HAYCHAT_DATABASE_PORT:-5432}" \
 		-U "$db_user" -d "$database" "$@"
+}
+
+# create_own_db DATABASE: a database in the HAYCHAT_DATABASE_* cluster.
+create_own_db() {
+	main_psql "$main_db" -c "CREATE DATABASE $1" || fail "could not create the database $1"
+	own_dbs+=("$1")
+}
+
+# start_own_server NAME UDP_PORT DATABASE: a server on such a database.
+start_own_server() {
+	start_server "$1" "$2" "${HAYCHAT_DATABASE_URL:-localhost}" "${HAYCHAT_DATABASE_PORT:-5432}" \
+		"$3"
+}
+
+# slow_migration DATABASE SECONDS: SLOW_MIGRATION takes that much longer there, as if it had many
+# rows to work through: PostgreSQL waits once it has made the migration's table.
+slow_migration() {
+	main_psql "$1" >/dev/null <<SQL || fail "could not slow the migration down"
+CREATE SCHEMA proof;
+CREATE FUNCTION proof.wait() RETURNS event_trigger LANGUAGE plpgsql AS \$\$ BEGIN
+	IF EXISTS (SELECT FROM pg_event_trigger_ddl_commands()
+		WHERE object_identity = 'public.message_reports') THEN
+		PERFORM pg_sleep($2);
+	END IF;
+END \$\$;
+CREATE EVENT TRIGGER proof_wait ON ddl_command_end WHEN TAG IN ('CREATE TABLE')
+	EXECUTE FUNCTION proof.wait();
+SQL
 }
 
 # cluster_psql DATABASE ARGS...: psql against the proof's own cluster.
@@ -100,7 +156,10 @@ cluster_psql() {
 # on_database_host COMMAND: runs a shell command as PostgreSQL's own user where PostgreSQL runs.
 # Its output goes to $cluster_dir.out there: a server that kept the pipe open would hold COPY.
 on_database_host() {
-	main_psql "$main_db" -v command="{ $1; } </dev/null >>$cluster_dir.out 2>&1" \
+	# It takes COPY's row first: a command that ends before PostgreSQL has written it, as kill
+	# often does, would be reported as failed ("Broken pipe").
+	main_psql "$main_db" \
+		-v command="cat >/dev/null; { $1; } </dev/null >>$cluster_dir.out 2>&1" \
 		<<<"COPY (SELECT 1) TO PROGRAM :'command'" >/dev/null
 }
 
@@ -110,6 +169,15 @@ cluster_start() {
 
 cluster_stop() {
 	on_database_host "pg_ctl -D $cluster_dir/data -m ${1:-fast} -w -t 60 stop"
+}
+
+# cluster_signal SIGNAL: signals every process of the proof's own cluster (STOP freezes it, CONT
+# thaws it), the postmaster first, so that a stopped one starts no more of them.
+cluster_signal() {
+	on_database_host "main=\$(head -n 1 $cluster_dir/data/postmaster.pid) && kill -$1 \$main &&
+		for process in \$(grep -l \"^PPid:[[:space:]]*\$main\\\$\" /proc/[0-9]*/status); do
+			process=\${process#/proc/}; kill -$1 \${process%/status} || true
+		done"
 }
 
 # server_log NAME: where a server's output goes.
@@ -202,14 +270,16 @@ on_exit() {
 		done
 	fi
 	if [[ "$cluster_made" == true ]]; then
+		cluster_signal CONT 2>/dev/null || true
 		cluster_stop immediate 2>/dev/null || true
 		on_database_host "rm -rf $cluster_dir" || echo "could not delete $cluster_dir" >&2
 		main_psql "$main_db" <<<"COPY (SELECT 1) TO PROGRAM 'rm -f $cluster_dir.out'" || true
 	fi
-	if [[ "$takeover_db_created" == true ]]; then
-		main_psql "$main_db" -c "DROP DATABASE IF EXISTS $takeover_db WITH (FORCE)" ||
-			echo "could not drop the database $takeover_db" >&2
-	fi
+	[[ -z "$hung_session" ]] || on_database_host "kill -CONT $hung_session" || true
+	for name in "${own_dbs[@]}"; do
+		main_psql "$main_db" -c "DROP DATABASE IF EXISTS $name WITH (FORCE)" ||
+			echo "could not drop the database $name" >&2
+	done
 	rm -rf -- "$work_dir"
 	exit "$status"
 }
@@ -284,6 +354,16 @@ user_id() {
 	printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
+# lock_holder [PSQL DATABASE]: the process ID of the HayChat session that holds the server lock in
+# the database (the proof's own cluster's); one line for each, should there be more.
+lock_holder() {
+	"${1:-cluster_psql}" "${2:-$proof_db}" -c "SELECT a.pid \
+		FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+		WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+		AND ((l.classid::bigint << 32) | l.objid::bigint) = $LOCK_KEY \
+		AND a.datname = current_database() AND a.application_name = 'haychat-server'"
+}
+
 # end_server_sessions PSQL DATABASE: ends every session a HayChat server has in the database.
 end_server_sessions() {
 	"$1" "$2" -c "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
@@ -302,12 +382,9 @@ if [[ -z "$server_bin" ]]; then
 	odin build server -out:"$server_bin"
 fi
 
-echo "==> [database] 5. (begins first: its wait is 60 s) another session takes the lock over"
-main_psql "$main_db" -c "CREATE DATABASE $takeover_db" ||
-	fail "could not create the database $takeover_db"
-takeover_db_created=true
-start_server takeover "$takeover_port" "${HAYCHAT_DATABASE_URL:-localhost}" \
-	"${HAYCHAT_DATABASE_PORT:-5432}" "$takeover_db"
+echo "==> [database] 6. (begins first: its wait is 60 s) another session takes the lock over"
+create_own_db "$takeover_db"
+start_own_server takeover "$takeover_port" "$takeover_db"
 wait_server_ready takeover
 # PostgreSQL hands the lock to the session that already waits for it, before the server can ask.
 main_psql "$takeover_db" -c "SELECT pg_advisory_lock($LOCK_KEY)" -c "SELECT pg_sleep(900)" \
@@ -325,6 +402,11 @@ wait_for_log takeover "$LOST_LINE"
 wait_for_log takeover "$WAITING_LINE"
 grep -aF "$WAITING_LINE" "$(server_log takeover)" | sed 's/^/    /'
 
+echo "==> [database] 8. (begins now too: it takes 20 s) an update with a slow migration"
+create_own_db "$slow_db"
+slow_migration "$slow_db" 20
+start_own_server slow "$slow_port" "$slow_db"
+
 echo "==> [database] building the client, and a PostgreSQL cluster that may stop"
 odin build client -out:"$client_bin" &
 client_build=$!
@@ -339,6 +421,21 @@ main_psql "$main_db" -v settings="$(printf '%s\n' "port = $cluster_port" \
 cluster_start || fail "the second PostgreSQL cluster did not start"
 cluster_psql postgres -c "CREATE DATABASE $proof_db" || fail "could not create $proof_db"
 wait "$client_build" || fail "the client did not build"
+
+echo "==> [database] 7. (begins now too: its wait is over 60 s) a session of the server's own hangs"
+create_own_db "$hung_db"
+HAYCHAT_DATABASE_STATEMENT_SECONDS=8 start_own_server hung "$hung_port" "$hung_db"
+wait_server_ready hung
+server_address="127.0.0.1:$hung_port" start_client ivy "db-ivy-$run_tag"
+expect_connected ivy
+expect_delivery ivy "before the session hung" ivy
+held=$(lock_holder main_psql "$hung_db")
+[[ "$held" =~ ^[0-9]+$ ]] || fail "expected the server to hold the lock, found: ${held:-none}"
+hung_session=$held
+on_database_host "kill -STOP $hung_session" || fail "could not stop the server's session"
+send_message ivy send 1 "given to a session that hangs"
+ivy_id=$sent_id
+ivy_start=$sent_start
 
 echo "==> [database] 1. two servers started against one database take turns"
 start_proof_server first
@@ -376,7 +473,7 @@ expect_delivery ann "while a second server waits" ann ben
 expect_exit refused 1 30
 refusal=$(grep -aF "[Startup]" "$(server_log refused)" || true)
 refused_database="$db_user@127.0.0.1:$cluster_port/$proof_db"
-[[ "$refusal" == *"$REFUSED_TEXT $refused_database ("*"stop the other"* ]] ||
+[[ "$refusal" == *"$REFUSED_TEXT $refused_database, or "*"stop the other"*"restart Post"* ]] ||
 	fail "the refused server did not say why: ${refusal:-no [Startup] line}"
 echo "    $refusal"
 expect_delivery ben "after it was refused" ann ben
@@ -417,11 +514,8 @@ wait_for_log main "$BACK_LINE" 1
 expect_delivery ann "sent after the sessions were ended" ann ben
 expect_event ben '^\{"event":"account_updated",.*"isAdmin":true' "$start_b" \
 	"ben did not hear of the role he got while the server had no database"
-held=$(cluster_psql "$proof_db" -c "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a \
-	ON a.pid = l.pid WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
-	AND ((l.classid::bigint << 32) | l.objid::bigint) = $LOCK_KEY \
-	AND a.application_name = 'haychat-server'")
-[[ "$held" == 1 ]] || fail "expected the server to hold the lock again, found $held holders"
+held=$(lock_holder)
+[[ "$held" =~ ^[0-9]+$ ]] || fail "expected the server to hold the lock again, found: ${held:-none}"
 ran=$(cluster_psql "$proof_db" -c "$runs")
 [[ "$ran" == 1 ]] || fail "the server ran the lost message's insert $ran times"
 [[ $(log_lines main "$WAITING_LINE") == "$waits_before" ]] ||
@@ -497,11 +591,167 @@ stop_client ann
 kill -INT "$main_server_pid"
 expect_exit main 0 20
 
-echo "==> [database] 5. the server whose lock was taken over gives up"
+echo "==> [database] 5. PostgreSQL freezes, and nobody closes the connection"
+statement_secs=8
+HAYCHAT_DATABASE_STATEMENT_SECONDS=$statement_secs start_proof_server frozen
+wait_server_ready frozen
+frozen_server_pid=${server_pids[frozen]}
+start_client eve "db-eve-$run_tag"
+start_client fay "db-fay-$run_tag"
+expect_connected eve
+expect_connected fay
+expect_delivery eve "before it froze" eve fay
+
+start_f=$(lines fay)
+cluster_signal STOP || fail "could not freeze the second PostgreSQL cluster"
+send_message eve send 1 "held for a moment"
+sleep 2
+! tail -n "+$((start_f + 1))" "$work_dir/fay.out" | grep -qF "held for a moment" ||
+	fail "a message got through a frozen PostgreSQL"
+cluster_signal CONT || fail "could not thaw the second PostgreSQL cluster"
+expect_event fay '^\{"event":"room_chat",.*"content":"held for a moment"' "$start_f" \
+	"fay did not get the message sent into a short freeze"
+[[ $(log_lines frozen "$LOST_LINE") == 0 ]] || fail "the server gave up before its limit"
+echo "    a freeze of 2 s only held the message up"
+
+hung=$(lock_holder)
+[[ "$hung" =~ ^[0-9]+$ ]] || fail "expected the server to hold the lock, found: ${hung:-none}"
+cluster_signal STOP || fail "could not freeze the second PostgreSQL cluster"
+asked_at=$SECONDS
+send_message eve send 1 "given up on"
+given_id=$sent_id
+given_start=$sent_start
+# Behind eve's in the server's queue.
+sleep 0.5
+send_message fay send 1 "refused behind it"
+expect_refused fay "$UNAVAILABLE"
+waited=$((SECONDS - asked_at))
+# A second less: SECONDS counts whole ones.
+((waited >= statement_secs - 1)) || fail "the server gave up after ${waited}s"
+sent_id=$given_id
+sent_start=$given_start
+expect_refused eve "$ANSWER_LOST"
+gave_up=$(grep -aF "$LOST_LINE" "$(server_log frozen)" || true)
+[[ "$gave_up" == *"did not finish a DatabasePostRoomChatMessageRequest within "* ]] ||
+	fail "the server did not say what it gave up: ${gave_up:-no line}"
+echo "    $gave_up"
+asked_at=$SECONDS
+expect_send_refused eve send 1 "refused while it is frozen"
+((SECONDS - asked_at < statement_secs)) || fail "a later message waited as well"
+# The server's old session first: it finds the insert in its socket and may well carry it out,
+# before anything can end it. The checks below hold either way.
+on_database_host "kill -CONT $hung" || fail "could not let the server's session go on"
+sleep 1
+cluster_signal CONT || fail "could not thaw the second PostgreSQL cluster"
+wait_for_log frozen "$BACK_LINE" 1
+given_up="SELECT count(*) FROM chat_messages WHERE content = 'given up on'"
+settled=$(cluster_psql "$proof_db" -c "$given_up")
+expect_delivery eve "after the thaw" eve fay
+
+waits_before=$(log_lines frozen "$OWN_SESSION_LINE")
+hung=$(lock_holder)
+[[ "$hung" =~ ^[0-9]+$ ]] || fail "expected the server to hold the lock, found: ${hung:-none}"
+on_database_host "kill -STOP $hung" || fail "could not stop the server's session"
+send_message eve send 1 "given to a hung session"
+expect_refused eve "$ANSWER_LOST"
+wait_for_log frozen "$OWN_SESSION_LINE" $((waits_before + 1))
+expect_send_refused eve send 1 "refused while the old session holds the lock"
+[[ $(lock_holder) == "$hung" ]] || fail "the hung session lost the lock before it ended"
+[[ $(log_lines frozen "$BACK_LINE") == 1 ]] || fail "the server went on without the lock"
+on_database_host "kill -CONT $hung" || fail "could not let the server's session go on"
+wait_for_log frozen "$BACK_LINE" 2
+hung_up="SELECT count(*) FROM chat_messages WHERE content = 'given to a hung session'"
+hung_settled=$(cluster_psql "$proof_db" -c "$hung_up")
+held=$(lock_holder)
+[[ "$held" =~ ^[0-9]+$ && "$held" != "$hung" ]] ||
+	fail "expected a new session to hold the lock, found: ${held:-none}"
+expect_delivery eve "after the hung session" eve fay
+
+# What clients see is what was settled when the server came back.
+[[ $(cluster_psql "$proof_db" -c "$given_up") == "$settled" &&
+	$(cluster_psql "$proof_db" -c "$hung_up") == "$hung_settled" ]] ||
+	fail "a statement was carried out after the server had its new session"
+start_f=$(lines fay)
+expect_ok fay history 1
+page=$(wait_for_match fay '^\{"event":"room_history",.*"roomID":1,' "$start_f") ||
+	fail "fay got no history"
+[[ $(grep -oF '"content":"given up on"' <<<"$page" | wc -l) == "$settled" &&
+	$(grep -oF '"content":"given to a hung session"' <<<"$page" | wc -l) == "$hung_settled" ]] ||
+	fail "the history does not show what is stored ($settled and $hung_settled): $page"
+echo "    messages given up and stored: $settled in the freeze, $hung_settled in the hung session"
+stored=$(cluster_psql "$proof_db" -c "SELECT count(*) FROM chat_messages \
+	WHERE content LIKE 'refused %'")
+[[ "$stored" == 0 ]] || fail "$stored refused messages were stored"
+kill -0 "$frozen_server_pid" || fail "the server did not run through the freezes"
+stop_client fay
+stop_client eve
+kill -INT "$frozen_server_pid"
+expect_exit frozen 0 20
+
+echo "==> [database] 6. the server whose lock was taken over gives up"
 expect_exit takeover 1 120
 gave_up=$(grep -aF "[Main] Shutting down: " "$(server_log takeover)" || true)
-[[ "$gave_up" == *"$REFUSED_TEXT"*"/$takeover_db ("* ]] ||
+[[ "$gave_up" == *"$REFUSED_TEXT"*"/$takeover_db, or "* ]] ||
 	fail "the server did not say why it stopped: ${gave_up:-no line}"
 echo "    $gave_up"
+
+echo "==> [database] 7. the server whose own session hangs waits for it"
+sent_id=$ivy_id
+sent_start=$ivy_start
+expect_refused ivy "$ANSWER_LOST"
+# The second one comes when the wait that would end the server for another one's session is over.
+wait_for_log hung "$OWN_SESSION_LINE" 2
+expect_send_refused ivy send 1 "refused after a minute"
+[[ $(lock_holder main_psql "$hung_db") == "$hung_session" ]] ||
+	fail "the hung session lost the lock before it ended"
+on_database_host "kill -CONT $hung_session" || fail "could not let the server's session go on"
+hung_session=""
+wait_for_log hung "$BACK_LINE" 1
+expect_delivery ivy "after a minute without a database" ivy
+grep -aF -e "$LOST_LINE" -e "$OWN_SESSION_LINE" -e "$BACK_LINE" "$(server_log hung)" |
+	sed 's/^/    /'
+stop_client ivy
+kill -INT "${server_pids[hung]}"
+expect_exit hung 0 20
+echo "==> [database] 8. a slow migration finishes, and one that is stopped leaves nothing"
+wait_server_ready slow
+for line in "Applying $SLOW_MIGRATION" "Still applying $SLOW_MIGRATION after 10s" \
+	"Applied $SLOW_MIGRATION in "; do
+	grep -aF "[Database] $line" "$(server_log slow)" | sed 's/^/    /' ||
+		fail "the server did not log: $line"
+done
+kill -INT "${server_pids[slow]}"
+expect_exit slow 0 20
+
+create_own_db "$stopped_db"
+slow_migration "$stopped_db" 600
+# stop_migration SERVER SIGNAL STATUS: stops a server in the middle of the migration.
+stop_migration() {
+	local deadline
+	start_own_server "$1" "$stopped_port" "$stopped_db"
+	wait_for_log "$1" "[Database] Applying $SLOW_MIGRATION"
+	deadline=$((SECONDS + command_timeout_secs))
+	until [[ $(main_psql "$stopped_db" -c "SELECT count(*) FROM pg_stat_activity \
+		WHERE datname = current_database() AND wait_event = 'PgSleep'") == 1 ]]; do
+		((SECONDS < deadline)) || fail "server $1 is not in the middle of the migration"
+		sleep 0.1
+	done
+	kill "-$2" "${server_pids[$1]}"
+	expect_exit "$1" "$3" 5
+}
+stop_migration interrupted INT 1
+grep -aF "[Startup] startup interrupted during $SLOW_MIGRATION" "$(server_log interrupted)" |
+	sed 's/^/    /' || fail "the interrupted server did not say that it was migrating"
+# This one can only get as far once PostgreSQL has given up the migration of the one before.
+stop_migration terminated TERM 143
+main_psql "$stopped_db" -c "DROP EVENT TRIGGER proof_wait"
+left=$(main_psql "$stopped_db" -c "SELECT count(*) FROM pg_class \
+	WHERE relnamespace = 'public'::regnamespace")
+[[ "$left" == 0 ]] || fail "the stopped migrations left $left tables and indexes"
+start_own_server after "$stopped_port" "$stopped_db"
+wait_server_ready after
+kill -INT "${server_pids[after]}"
+expect_exit after 0 20
+echo "    PostgreSQL undid the migrations of both, and the next server started"
 
 echo "==> [database] passed"

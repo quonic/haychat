@@ -500,6 +500,17 @@ testKernelKnowsTheLockDown :: proc(t: ^testing.T) {
 // A decoder that is busy when the client dies would notice no closed pipe.
 @(test)
 testDecoderEndsWithTheClient :: proc(t: ^testing.T) {
+	expectEndsWithClient(t, startsLate = false)
+}
+
+// The same when the client dies before the decoder could ask to end with it.
+@(test)
+testDecoderEndsWithoutAClient :: proc(t: ^testing.T) {
+	expectEndsWithClient(t, startsLate = true)
+}
+
+@(private = "file")
+expectEndsWithClient :: proc(t: ^testing.T, startsLate: bool) {
 	path, ok := decoderFor(t, ATTEMPTS)
 	if !ok {
 		return
@@ -524,12 +535,14 @@ testDecoderEndsWithTheClient :: proc(t: ^testing.T) {
 	)
 	testing.expect(t, os.write_entire_file(input, content) == nil, "expected the input written")
 
-	// The shell is the client: it starts a decoder, says which, and stays.
+	// The shell is the client: it starts a decoder, says which, and stays. A late one starts once
+	// the shell is gone.
 	script ::
-		"\"$0\" show <\"$1\" >/dev/null & echo $! >\"$2.part\";" +
+		"(while [ \"$3\" ] && kill -0 $$ 2>/dev/null; do sleep 0.01; done;" +
+		" exec \"$0\" show $$ <\"$1\" >/dev/null) & echo $! >\"$2.part\";" +
 		" mv \"$2.part\" \"$2\"; exec sleep 100"
 	client, startErr := os.process_start(
-		{command = {"/bin/sh", "-c", script, path, input, number}},
+		{command = {"/bin/sh", "-c", script, path, input, number, startsLate ? "late" : ""}},
 	)
 	testing.expectf(t, startErr == nil, "starting it: %v", startErr)
 	if startErr != nil {
@@ -544,7 +557,9 @@ testDecoderEndsWithTheClient :: proc(t: ^testing.T) {
 	}
 	pid, isNumber := strconv.parse_int(strings.trim_space(string(text)), 10)
 	testing.expectf(t, readErr == nil && isNumber && pid > 1, "%v, %q", readErr, string(text))
-	busy := isNumber && waitForProcessFile(linux.Pid(pid), "status", "Seccomp:\t2\n")
+	// Not by its seccomp filter: in a container every process has one from the start.
+	limit :: "Max open files            3 "
+	busy := isNumber && (startsLate || waitForProcessFile(linux.Pid(pid), "limits", limit))
 	testing.expect(t, busy, "expected a decoder that has locked itself down")
 	_ = os.process_kill(client)
 	_, _ = os.process_wait(client)
@@ -753,7 +768,7 @@ testChecksOnceMoreWhenItTookTooLong :: proc(t: ^testing.T) {
 			t,
 			fmt.tprintf(
 				"#!/bin/sh\nif [ %s = true ] || [ ! -e %s ]; then : >%s; exec sleep 100; fi\n" +
-				"exec %s \"$1\"\n",
+				"exec %s \"$@\"\n",
 				slowAlways ? "true" : "false",
 				mark,
 				mark,

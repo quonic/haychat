@@ -116,33 +116,6 @@ field() {
 	printf '%s\n' "${value%\"}"
 }
 
-# key_command CLIENT COMMAND PATH PASSPHRASE: key-export or key-import, with the passphrase left
-# out of what this script prints. Its result line is in last_result.
-key_command() {
-	local client=$1 command=$2 path=$3 passphrase=$4
-	echo "    $client> $command $path (passphrase)"
-	last_result=$(client_command "$client" "$command" "$path" "$passphrase") ||
-		fail "client $client: no result for $command"
-	echo "    $client< $last_result"
-}
-
-expect_key_error() {
-	local why=$1 text=$2
-	[[ "$last_result" == '{"ok":false,'*"$text"* ]] || fail "$why: $last_result"
-}
-
-# start_offline_client NAME PROFILE: a client that does not connect, for a profile that may
-# still be empty.
-start_offline_client() {
-	local client=$1 profile=$2 fd
-	mkfifo "$work_dir/$client.in"
-	"$client_bin" --headless --offline --config-dir "$work_dir/profile-$profile" \
-		<"$work_dir/$client.in" >"$work_dir/$client.out" 2>"$work_dir/$client.err" &
-	client_pid[$client]=$!
-	exec {fd}>"$work_dir/$client.in"
-	client_fd[$client]=$fd
-}
-
 encrypted_pattern() {
 	printf '%s' "^\\{\"event\":\"direct_message\",.*\"encrypted\":true,\"signed\":true,"
 	printf '%s' "\"decryptError\":\"\",\"protection\":\"encrypted\",\"content\":\"$1\"\\}$"
@@ -343,7 +316,8 @@ expect_ok b users
 accounts=$(grep -oE "\{\"id\":[0-9]+,\"nickname\":\"$alice\"," <<<"$last_result")
 [[ "$accounts" == "{\"id\":$alice_id,\"nickname\":\"$alice\"," ]] ||
 	fail "alice's account changed: $accounts"
-if compgen -G "$work_dir/profile-new/haychat/keys.*" >/dev/null; then
+if compgen -G "$work_dir/profile-new/haychat/*.import-*" >/dev/null ||
+	compgen -G "$work_dir/profile-new/haychat/keys.*" >/dev/null; then
 	fail "the import left a staging directory behind"
 fi
 
@@ -473,11 +447,22 @@ expect_ok m wait connected 10000
 expect_ok m wait room_list 5000
 [[ $(config_value new encryption_public_key) == "$old_encryption_key" ]] ||
 	fail "the old backup's encryption key was not restored"
+# Over the same account the profile keeps its messages, and takes only what it lacks of the
+# backup's (#85): nothing, here.
+added=$(expect_event m '^\{"event":"key_messages",' "$start" \
+	"nothing was said about the backup's messages")
+[[ $(field "$added" error) == "" && $(field "$added" messages) == 0 &&
+	$(field "$added" present) -gt 0 && $(field "$added" refused) == 0 ]] ||
+	fail "the backup's messages were not compared with the profile's: $added"
 restored=$(alice_renewed b "$old_encryption_key" "$bstart")
 [[ $(field "$restored" keyState) == verified && $(field "$restored" canEncrypt) == true ]] ||
 	fail "bob does not encrypt to alice's restored key, or lost the mark: $restored"
 send_direct b m "$alice_id" "backup-dm-five-$run_tag"
 first_direct m b "$bob_id" "backup-dm-six-$run_tag" "$start"
+# The backup knows an older sign-in number than the server confirmed to this profile since (#86).
+if grep -qF -- "A copy of this profile" "$work_dir/m.out" "$work_dir/m.err"; then
+	fail "the profile takes itself for a copy after a restore over the same account"
+fi
 start_client c4 "$carol" c
 expect_connected c4
 digests=$(expect_event c4 '^\{"event":"user_key_digests",' 0 "carol's client asked for no digests")
@@ -503,7 +488,8 @@ done
 if grep -rqF -- "$passphrase" "$work_dir"/profile-*; then
 	fail "a profile holds the passphrase"
 fi
-extra=$(find "$work_dir"/profile-new/haychat \( -name '*.tmp*' -o -name 'keys.*' \) | head -n 3)
+extra=$(find "$work_dir"/profile-new/haychat \( -name '*.tmp*' -o -name 'keys.*' \
+	-o -name '*.import-*' -o -name 'cache.*' \) | head -n 3)
 [[ -z "$extra" ]] || fail "an import left files behind: $extra"
 
 stop_client m

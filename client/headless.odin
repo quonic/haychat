@@ -231,6 +231,13 @@ headlessApplyOptions :: proc(config: ^Config, options: HeadlessOptions) -> bool 
 // Points loadConfig and saveConfig at dir by setting the variable they read the config root
 // from. On Linux that is XDG_CONFIG_HOME, so the profile lives in DIR/haychat/config.json.
 headlessUseConfigDir :: proc(dir: string) -> bool {
+	dir := dir
+	when ODIN_OS == .Windows {
+		// core:os makes directories past 248 characters only by an absolute path.
+		if absolute, err := os.get_absolute_path(dir, context.temp_allocator); err == nil {
+			dir = absolute
+		}
+	}
 	if err := os.make_directory_all(dir); err != nil && !os.exists(dir) {
 		fmt.eprintln("[Error] Failed to create config directory:", dir, err)
 		return false
@@ -337,6 +344,7 @@ HeadlessEventKind :: enum {
 	PictureLoaded,
 	PictureFailed,
 	PictureDropped,
+	PictureShown,
 	// Protocol 47 (#113, headless_moderation.odin): ServerAdminModerationLog, a page of the
 	// moderation log, and ServerAdminBans.
 	ModerationLog,
@@ -348,6 +356,7 @@ HeadlessEventKind :: enum {
 	MessageEdits,
 	// #85 (headless_message_cache.odin): the message cache read a file, or answers cache-stats.
 	MessageCache,
+	KeyMessages,
 	AdminRoomChanged,
 	RoomLogStatus,
 	// Video (protocol 36, #207, headless_video.odin): the server's video messages, and
@@ -434,12 +443,14 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.PictureLoaded  = "picture_loaded",
 	.PictureFailed  = "picture_failed",
 	.PictureDropped = "picture_dropped",
+	.PictureShown   = "picture_shown",
 	.ModerationLog = "moderation_log",
 	.AdminBans      = "admin_bans",
 	.MessageEdited  = "message_edited",
 	.MessageDeleted = "message_deleted",
 	.MessageEdits   = "message_edits",
 	.MessageCache   = "message_cache",
+	.KeyMessages    = "key_messages",
 	.AdminRoomChanged = "admin_room_changed",
 	.RoomLogStatus  = "room_log_status",
 	.VideoStreams   = "video_streams",
@@ -789,7 +800,8 @@ HeadlessRoomChatJSON :: struct {
 // One checked file of a message (protocol 27): its blob ID, the stored size and the file's own
 // size, the stored blob's hash, name, media type, whether it is encrypted, whether it was
 // removed (F3) and (protocol 42) why: removalKind is "" for a file that was not, else a name of
-// headlessRemovalKind. attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT saves it.
+// headlessRemovalKind; and (protocol 52) a picture's size as its sender stated it, or 0 and 0.
+// attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT saves it.
 HeadlessAttachmentJSON :: struct {
 	blobID:      string,
 	size:        u64,
@@ -800,6 +812,8 @@ HeadlessAttachmentJSON :: struct {
 	encrypted:   bool,
 	removed:     bool,
 	removalKind: string,
+	width:       u16,
+	height:      u16,
 }
 
 // The harness's name of a removal kind; one this build does not know is "unknown", as its
@@ -838,6 +852,8 @@ headlessAttachmentsJSON :: proc(files: []MessageFile) -> []HeadlessAttachmentJSO
 			encrypted   = file.encrypted,
 			removed     = file.removed,
 			removalKind = file.removed ? headlessRemovalKind(file.removalKind) : "",
+			width       = file.width,
+			height      = file.height,
 		}
 	}
 	return list
@@ -2273,12 +2289,18 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"marks an account's key verified (compare safetyNumber first); trusts a changed key",
 		headlessCommandVerify},
 	{"key-export", 1, 0, .Required, "key-export PATH PASSPHRASE",
-		"writes a key backup: the account's keys, the servers and each server's contacts, " +
-		"sealed with the rest of the line (12 characters or more), which is never printed",
-		headlessCommandKeyExport},
+		"writes a key backup: the account's keys, the servers, each server's contacts and the " +
+		"cached messages, sealed with the rest of the line (12 characters or more), which is " +
+		"never printed", headlessCommandKeyExport},
+	{"key-export-keys", 1, 0, .Required, "key-export-keys PATH PASSPHRASE",
+		"key-export without the messages", headlessCommandKeyExportKeys},
 	{"key-import", 1, 0, .Required, "key-import PATH PASSPHRASE",
 		"replaces this profile's account and contacts with a key backup's and connects again; " +
-		"asks for no confirmation", headlessCommandKeyImport},
+		"asks for no confirmation; over the same account the backup's messages are then added " +
+		"(key_messages event)", headlessCommandKeyImport},
+	{"key-add-messages", 1, 0, .Required, "key-add-messages PATH PASSPHRASE",
+		"adds the messages of this account's key backup that this profile lacks, and changes " +
+		"nothing else; a key_messages event says when it is done", headlessCommandKeyAddMessages},
 	{"settings-export", 1, 0, .None, "settings-export PATH",
 		"writes a settings file: voice, video and server settings, with no key in it",
 		headlessCommandSettingsExport},
@@ -2377,6 +2399,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"attach-resume", 1, 0, .None, "attach-resume BLOB",
 		"continues an upload this process started at the offset the server acknowledged",
 		headlessCommandAttachResume},
+	{"attach-picture-size", 2, 0, .None, "attach-picture-size BLOB WIDTHxHEIGHT",
+		"the message that carries this finished upload states that size for its picture, as a " +
+		"client that lies would", headlessCommandAttachPictureSize},
 	{"attach-download", 1, 0, .Required,
 		"attach-download BLOB OUT... | attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT...",
 		"downloads a blob to OUT (through OUT.part), or file INDEX of a message, checked " +
@@ -2407,6 +2432,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"picture-auto", 1, 1, .None, "picture-auto [ROOM_ID|@USER_ID] on|off",
 		"loads pictures by themselves or not: everywhere, or Always load pictures here",
 		headlessCommandPictureAuto},
+	{"picture-decode", 1, 0, .None, "picture-decode on|off",
+		"off when the client starts: decodes the pictures in view too, as the window does " +
+		"before it draws them: picture_shown, or picture_failed", headlessCommandPictureDecode},
 	{"pictures", 0, 0, .None, "pictures",
 		"the decoder's status, and every file in view or in memory with its rule, status and " +
 		"the sha256 of its bytes", headlessCommandPictures},
@@ -2479,7 +2507,7 @@ HeadlessParseError :: enum {
 	BadArguments,
 }
 
-// Arguments are borrowed from the parsed line.
+// Arguments are borrowed from the parsed line, without the quotes around them.
 HeadlessParsedCommand :: struct {
 	command:  ^HeadlessCommand, // nil unless the command name is known
 	name:     string,
@@ -2492,15 +2520,26 @@ isHeadlessSpace :: proc(c: byte) -> bool {
 	return c == ' ' || c == '\t'
 }
 
+// The next word, or what "quotes" around it hold, spaces and all (an audio device's name). ok is
+// false at the end of the line, and for a quote that no quote at a word's end closes.
 @(private = "file")
-headlessNextWord :: proc(rest: ^string) -> string {
+headlessNextWord :: proc(rest: ^string) -> (word: string, ok: bool) {
 	value := strings.trim_left(rest^, " \t")
+	if len(value) > 0 && value[0] == '"' {
+		length := strings.index_byte(value[1:], '"')
+		after := length + 2
+		if length < 0 || (after < len(value) && !isHeadlessSpace(value[after])) {
+			return "", false
+		}
+		rest^ = value[after:]
+		return value[1:][:length], true
+	}
 	end := 0
 	for end < len(value) && !isHeadlessSpace(value[end]) {
 		end += 1
 	}
 	rest^ = value[end:]
-	return value[:end]
+	return value[:end], end > 0
 }
 
 headlessParseCommand :: proc(
@@ -2514,7 +2553,7 @@ headlessParseCommand :: proc(
 	if len(rest) == 0 || rest[0] == '#' {
 		return parsed, .Empty
 	}
-	parsed.name = headlessNextWord(&rest)
+	parsed.name, _ = headlessNextWord(&rest)
 	for index in 0 ..< len(commands) {
 		if commands[index].name == parsed.name {
 			parsed.command = &commands[index]
@@ -2531,8 +2570,8 @@ headlessParseCommand :: proc(
 		"too many command args",
 	)
 	for parsed.argCount < positional {
-		word := headlessNextWord(&rest)
-		if len(word) == 0 {
+		word, ok := headlessNextWord(&rest)
+		if !ok {
 			break
 		}
 		parsed.args[parsed.argCount] = word
@@ -3080,6 +3119,7 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	State_e2eeTick(&harness.state)
 	State_pollMessageCache(&harness.state)
 	headlessWriteMessageCacheNotes(harness)
+	headlessPollKeyBackup(harness)
 	// #267: lists of reports that waited for a pause.
 	State_messageReportsTick(&harness.state)
 	// #78: chain retries whose back-off passed, and what they changed.
@@ -4398,7 +4438,7 @@ headlessReadStdin :: proc(data: rawptr) {
 		if len(line) > 0 {
 			HeadlessInput_push(input, strings.clone(strings.trim_right(line, "\r\n")))
 		}
-		// A line may carry a passphrase (key-export, key-import): only the queue keeps it.
+		// A line may carry a passphrase (key-export and the others): only the queue keeps it.
 		common.wipeAndDeleteString(&line)
 		wipeBytes(reader.buf[:reader.r])
 		if err != nil {

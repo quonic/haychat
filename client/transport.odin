@@ -413,6 +413,7 @@ ClientServerTransport :: struct {
 	lastError:                 string,
 	enetHost:                  ^ENet.Host,
 	enetPeer:                  ^ENet.Peer,
+	enetDrops:                 ^ClientENetDrops, // made and freed with enetHost
 	// Owned copies of the server's pins, so the worker thread never reads State.config.
 	pinnedServerPublicKey:     string,
 	pinnedServerFingerprint:   string,
@@ -472,6 +473,11 @@ ClientServerTransport_releaseENetSession :: proc(transport: ^ClientServerTranspo
 	if transport.enetHost != nil {
 		ENet.host_destroy(transport.enetHost)
 		transport.enetHost = nil
+	}
+	if transport.enetDrops != nil {
+		ClientServerTransport_collectENetDrops(transport)
+		free(transport.enetDrops)
+		transport.enetDrops = nil
 	}
 }
 

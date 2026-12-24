@@ -7,6 +7,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import "hotkey"
+import "systemfont"
 import "ui"
 import SDL "vendor:sdl3"
 import ttf "vendor:sdl3/ttf"
@@ -204,6 +205,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		wakeProc = nil
 	}
 
+	// The system's fonts, for characters that the embedded ones do not have (#309).
+	ui.enableSystemFonts(&ctx, systemfont.systemFinder(), wakeProc, &wake)
+
 	// init returns at once: the network worker connects in the background and the first frame
 	// shows the connection status (or the first-run screen).
 	state := init(config, wakeProc, &wake)
@@ -223,6 +227,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		WindowRaiseWatch_init(&raiseWatch)
 	}
 	defer WindowRaiseWatch_deinit(&raiseWatch)
+	raises: WindowRaises
 	// A conversation counts as viewed, and is marked read, only while the window has focus.
 	// A UI script drives the window like a user sitting at it, so it counts as focused even
 	// where the video driver (offscreen) never reports focus.
@@ -259,6 +264,13 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		State_videoRemoveCache(&state, &videoCache)
 		VideoTextureCache_destroy(&videoCache)
 	}
+	// Pictures (#142): the transcript draws them from textures, freed before the renderer. The
+	// decoder is checked now, so that messages know whether to keep the space for them.
+	State_usePictureSurfaces(&state, pictureTextures(renderer))
+	defer State_usePictureSurfaces(&state, {})
+	_ = State_pictureDecoderStatus(&state)
+	// How long until a picture in view may load (State_picturesWait), or -1.
+	picturesWait := time.Duration(-1)
 	// How long until a stream that left the screen is paused (State_videoUpdateWanted), or -1.
 	videoWantedWait := i64(-1)
 	// How long until a throttled mark-read may go out (State_updateReadMarkers), or -1.
@@ -283,7 +295,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if !redraw {
 			waitMS := u64(IDLE_MAX_WAIT_MS)
 			if ctx.nextDeadlineMS != ui.NO_DEADLINE {
-				now := u64(SDL.GetTicks())
+				now := ui.clockMS(&ctx)
 				waitMS = ctx.nextDeadlineMS > now ? min(waitMS, ctx.nextDeadlineMS - now) : 0
 			}
 			if wakeProc == nil {
@@ -294,6 +306,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			}
 			if readMarkerWait >= 0 {
 				waitMS = min(waitMS, u64(time.duration_milliseconds(readMarkerWait)) + 1)
+			}
+			if picturesWait >= 0 {
+				waitMS = min(waitMS, u64(time.duration_milliseconds(picturesWait)) + 1)
 			}
 			if state.linkHandoffWatch || len(raiseWatch.path) > 0 {
 				waitMS = min(waitMS, LINK_HANDOFF_POLL_MS)
@@ -343,6 +358,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 					_ = VideoFrameStore_takeWake(State_videoStore(&state))
 					state.videoUI.framePending = true
 				}
+				if appHandlePictureEvent(&state, &event) {
+					redraw = true
+				}
 				if handleAppEvent(&ctx, &event, &wake, &running) {
 					redraw = true
 				}
@@ -355,6 +373,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			break
 		}
 		if State_drainNetworkEvents(&state) {
+			redraw = true
+		}
+		if ui.updateSystemFonts(&ctx) {
 			redraw = true
 		}
 		// The message cache (#85): files that were read, and what was written.
@@ -378,11 +399,15 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			redraw = true
 		}
 		// A link another process passed on shows its confirmation, in front of the browser it was
-		// opened in.
+		// opened in. A scripted window stays where it is.
 		if State_pollLinkHandoff(&state) {
 			redraw = true
-			if script == nil {
+			if script == nil && WindowRaises_takeLink(&raises, time.tick_now()) {
+				fmt.eprintln("[Info] A haychat link brought the window to the front")
 				windowRaise(window)
+			} else if script == nil {
+				fmt.eprintln("[Info] Another haychat link so soon only asks for attention")
+				windowAskAttention(window)
 			}
 		}
 		if WindowRaiseWatch_poll(&raiseWatch) {
@@ -402,12 +427,15 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		State_messageReportsTick(&state)
 		// Encrypted rooms (room_chains.odin, #78): chain retries whose back-off passed.
 		State_roomChainsTick(&state)
+		if State_voiceMicrophoneTick(&state) {
+			redraw = true
+		}
 		// After the events and the network: both the window's key and a voice join or leave
 		// change what push-to-talk follows.
 		if State_voiceSyncPushToTalk(&state, ui.hasTextFocus(&ctx)) {
 			redraw = true
 		}
-		if ctx.nextDeadlineMS != ui.NO_DEADLINE && u64(SDL.GetTicks()) >= ctx.nextDeadlineMS {
+		if ctx.nextDeadlineMS != ui.NO_DEADLINE && ui.clockMS(&ctx) >= ctx.nextDeadlineMS {
 			redraw = true
 		}
 		if State_voiceRedrawDue(&state, u64(SDL.GetTicks()), &voicePollAtMS) {
@@ -429,18 +457,24 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			state.videoUI.framePending = false
 		}
 		if redraw {
+			frameMS := u64(SDL.GetTicks())
 			ui.beginFrame(&ctx)
 			viewApp(&state, &ctx)
 			ui.endFrame(&ctx)
 			// The frame drew every new picture.
 			state.videoUI.framePending = false
-			state.videoUI.lastVideoFrameMS = ctx.nowMS
+			state.videoUI.lastVideoFrameMS = frameMS
 		}
 		// What the frame drew becomes the quality each stream is asked for (design 9.2).
 		videoWantedWait = State_videoUpdateWanted(&state, u64(SDL.GetTicks()))
 		// After the events and the frame's actions, so a conversation just opened or a message
 		// just arrived in the open one is marked read without waiting for another event.
 		readMarkerWait = State_updateReadMarkers(&state, time.tick_now())
+		picturesWait = State_updatePicturesInView(
+			&state,
+			SDL.GetWindowFlags(window) & {.HIDDEN, .MINIMIZED, .OCCLUDED} == {},
+			time.tick_now(),
+		)
 		free_all(context.temp_allocator)
 	}
 	if script != nil {
@@ -490,6 +524,8 @@ appHandleVoiceEvent :: proc(state: ^State, event: ^SDL.Event, textFocused: bool)
 		}
 	case .WINDOW_FOCUS_LOST:
 		state.voice.pushToTalkWindowHeld = false
+	case .WINDOW_FOCUS_GAINED:
+		return State_voiceRetryMicrophone(state)
 	case .AUDIO_DEVICE_ADDED, .AUDIO_DEVICE_REMOVED:
 		State_voiceAudioDevicesChanged(state)
 		return true
@@ -506,6 +542,17 @@ appHandleDropEvent :: proc(state: ^State, event: ^SDL.Event) -> bool {
 	}
 	State_dropFile(state, string(event.drop.data))
 	return true
+}
+
+// The renderer lost its textures. The pictures (#142) are decoded again from memory.
+@(private = "file")
+appHandlePictureEvent :: proc(state: ^State, event: ^SDL.Event) -> bool {
+	#partial switch event.type {
+	case .RENDER_DEVICE_RESET, .RENDER_DEVICE_LOST:
+		State_pictureSurfacesLost(state)
+		return true
+	}
+	return false
 }
 
 // Returns true when the event needs a new frame.

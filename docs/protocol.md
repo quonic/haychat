@@ -46,6 +46,19 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   channel 3, protocol 36) carries binary video fragments, camera and screen alike, as voice-style
   datagrams with a 1024-packet replay window ([below](#video-protocol-36)). Channel 4 stays
   reserved and unused.
+- **What limits each channel.** ENet has a packet throttle: when acknowledgements come back
+  later than in the last seconds, it silently drops a share of the unreliable packets and
+  narrows the window of reliable ones. HayChat uses only the second half of it (#335). Voice and
+  video datagrams always leave, on both sides, because a longer round trip is mostly somebody
+  else's download or a busy computer, and because they have limits of their own that go by what
+  really gets lost: voice its bitrate, at most one small datagram every 20 ms for each speaker,
+  and the relay's packet limit for each sender; video the sender's pace, the relay's limits for
+  each session, stream and viewer, and the layer and bitrate that follow the viewers' reports.
+  Chat and files are reliable: at most 64 KB unacknowledged on a connection (ENet's window, which
+  the throttle narrows, except that sending voice or video opens it again), and for a file 8
+  chunks and the session's pace. A client or server that sets the other side's throttle, which
+  ENet allows before the sign-in too, changes nothing for voice and video. One that announces a
+  limit for its own incoming bandwidth, which HayChat never does, loses some of its own datagrams.
 - **End-to-end for direct messages and encrypted rooms.** Since protocol 17 a direct message is
   end-to-end encrypted whenever both sides can: the sender's client seals it to the recipient's
   pinned key, and the server stores and forwards an envelope it cannot open
@@ -214,6 +227,7 @@ version below therefore needs clients and servers rebuilt together.
 | 49 | Named encryption keys (#85, forward secrecy package F0, [below](#named-keys-and-envelope-version-3-protocol-49)): every new envelope is version 3, whose wraps name the encryption key they were made for, whose signed core holds a hash tree root over the wraps instead of a directory, and a commitment to the message key; every new sealed room message is version 2, with the same commitment. The server refuses an envelope with a wrap for an outdated key with `ServerSealRefused{clientMessageId, roomId, epoch, chainId, userIds}` (wire value 261), and the client seals again. `RoomKeyEnvelope` and `ServerVoiceKeyPayload` gain `wrapPosition` and `wrapPath`. Changing an encryption key is limited per account. Schema migration 27. Stored version 1 and 2 envelopes and version 1 room messages keep opening |
 | 50 | Several devices per account, the server's part (#86, [below](#several-devices-per-account-protocol-50)): `ClientHello.clientDeviceKey` in place of `clientIdentityPublicKey`, `ClientAuthRequest.claims` (`ClientSignInClaims{accountKey, registering, renameAccount}`) under the signature, `ServerAuthSuccess.device` (`SignInDevice{listNames, number, confirmed}`); key bundle version 3, signed by a device for one server (`ClientPublishEncryptionKey.deviceLists`, `UserKeyBundle.bundleVersion`, `deviceTag` and `deviceLists`, `ServerUserKeys.deviceLists`); the digest of a whole account (`UserKeyDigest` lost `createdAt`); and `ClientConfirmSignIn`, `ServerDeviceListRequired`, `ServerDeviceRefused`, `ClientStoreDeviceLists`, `ClientFetchDeviceLists`, `ServerDeviceLists`, `ServerUserDevicesChanged` (wire values 262 to 268), with schema migration 28. A server refuses every device list and every second device until the last part of #86 is there |
 | 51 | The moderation log of one person and every ban (#303, [below](#role-hierarchy-and-moderation-log-protocol-47)): `filter` (`ModerationLogFilter{targetUserId, actorUserId}`) in `ClientAdminListModerationLog` and `ServerAdminModerationLog`, `ModerationAction.InviteRoles` 14 for the roles an invite code gave, and `beforeId` in `ClientAdminListBans` and `ServerAdminBans`, which now come in pages by account ID; no new message, with schema migration 29 (an index) |
+| 52 | The size of a picture in the message (#142, [below](#a-pictures-size-protocol-52)): `AttachmentRef` gains `width` and `height`, signed under the labels `"haychat-room-plain-v3"` and `"haychat-dm-plain-v3"` when a file has a size, and the entries of the sealed `"attachments"` array the optional keys `"width"` and `"height"`. No new message types. Schema migration 30. Stored messages keep their v1 and v2 signatures |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -292,7 +306,9 @@ conversation's readers download them.
 The second part of attachments (`docs/plan/2026-11-19-file-attachments.md`, F2: D10-D16, D18,
 D20). A message lists up to four uploaded blobs; the text may then be empty.
 
-- **References.** `AttachmentRef{blobId, size, sha256, name, mediaType, removed}` in
+- **References.** `AttachmentRef{blobId, size, sha256, name, mediaType, removed}` (since protocol
+  42 with `removalKind`, since [protocol 52](#a-pictures-size-protocol-52) with `width` and
+  `height`) in
   `ClientChatMessage`, `ServerChatMessage`, `StoredChatMessage` (history), `ClientDirectMessage`,
   `ClientSealedDirectMessage`, `ServerDirectMessage`, `ServerSealedDirectMessage`,
   `StoredDirectMessage` and `DirectConversationSummary.lastAttachments`, in the message's order.
@@ -315,7 +331,8 @@ D20). A message lists up to four uploaded blobs; the text may then be empty.
   `contentLength u32 LE ‖ content ‖ count u8 ‖` for each file `blobId (16) ‖ sha256 (32) ‖
   size u64 LE ‖ nameLength u16 LE ‖ name ‖ typeLength u16 LE ‖ type`. The verifier picks the
   label from the count, so adding, dropping, reordering or changing a file fails the signature
-  either way and the message is not shown.
+  either way and the message is not shown. A message that states a picture's size has the
+  [v3 label](#a-pictures-size-protocol-52).
 - **Sealed messages (D12, D15).** The sealed plaintext map gains an optional `"attachments"`
   array of 1..4 maps `{"blobId": bytes(16), "key": bytes(32), "sha256": bytes(32), "size": uint,
   "name": text, "type": text}` (`size` is the file's own size, `sha256` the stored blob's).
@@ -341,6 +358,34 @@ D20). A message lists up to four uploaded blobs; the text may then be empty.
   quotaBytes, usedBytes}`: whether uploads are on, the largest stored blob, the account quota
   (0 = none) and the account's stored bytes. Clients refuse a file early with them; the server
   checks every limit again at begin.
+
+### A picture's size (protocol 52)
+
+A message states how large its pictures are shown, so that a client can keep the space free before
+a picture arrives (#142, `docs/plan/2026-12-24-image-previews.md`, section 7).
+
+- **Which size.** The width and height in pixels as the picture is shown, after the turn that its
+  file asks for (EXIF orientation), of the file as it is sent. The sender's client reads them from
+  the file's header. Both are 1 to 65,535, or both are 0: no picture, or not known, as in every
+  message from before protocol 52.
+- **Plaintext messages.** `AttachmentRef.width` and `height`, signed. A message in which any file
+  has a size is signed under `"haychat-room-plain-v3"` (or `"haychat-dm-plain-v3"`): the bytes of
+  v2 with `width u16 LE ‖ height u16 LE` after each file's type, 0 and 0 for a file without one.
+  When all are 0 and 0 the message is signed as v2, and without files as v1. So the content alone
+  decides the label, older signatures still verify, and a size that the server adds, changes or
+  drops fails the signature.
+- **Sealed messages.** Two optional keys after `"type"` in an entry of the sealed `"attachments"`
+  array, `"width": uint, "height": uint`, left out when both are 0. The outer reference must have
+  0 and 0, so the server does not learn the size. A size out of range is read as 0 and 0 and does
+  not make the files unavailable. A side that is no unsigned integer is malformed, like a wrong
+  type in any other key: the message cannot be opened.
+- **The server** refuses any other pair, and a size outside a sealed message ("Invalid message
+  attachments"). It stores the size with the file's name (`attachments`, and the copy a
+  [report](#message-reports-protocol-48) keeps in `message_report_files`, migration 30) and keeps
+  it when the file is removed: without it the message would no longer verify.
+- **It is a claim.** Only the sender vouches for it, so a client uses it for the space in the chat
+  and to leave out a picture that says it is too large. What it decodes goes by the file's own
+  header.
 
 ### Attachment moderation (protocol 28)
 
@@ -479,8 +524,8 @@ admin", also one the server had lost and one whose message was deleted.
   server deletes those without a row, or whose row is in a state that has no such file (a part
   file of a finished blob, any file of a tombstone). Two guards against a wrong restore order
   (#131) keep every such file instead, with a warning: the `attachments` table has no row at
-  all, or more than 10% of the listed files and more than 10 of them are orphans (the files of
-  rows the startup sweep deletes meanwhile count as neither).
+  all, or more than 10% of the listed files and more than 10 of them are orphans (the files that
+  the startup sweep and the tombstone pass delete meanwhile count as neither).
   `HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE` lifts both for one start
   (`docs/server-configuration.md`, Attachments). The sweeper is not guarded: it deletes files
   only with their rows.
@@ -1633,7 +1678,8 @@ write a message in anyone's name.
   one ("Invalid room message signature") and a client message ID the sender used before
   ("Duplicate room message"). It stores the signature with the message and sends it with the
   live message and in history pages. A message with files is signed under the v2 label
-  ([protocol 27](#attachments-on-messages-protocol-27)).
+  ([protocol 27](#attachments-on-messages-protocol-27)), one that states a picture's size under
+  the v3 label ([protocol 52](#a-pictures-size-protocol-52)).
 - **What clients show.** A client checks every room message against the sender's pinned
   identity key (its own key for its own messages); a sender it has not pinned yet is fetched
   first, and the message shows "Checking who sent this message…" meanwhile, never its text.
@@ -2170,8 +2216,9 @@ camera and one screen stream.
   set asks for a frame the viewer saw nothing of. Any other length or count, an unknown kind, a
   block above 13 or an empty mask does not decode, and nothing in it is trusted further.
 
-  The relay keeps the fragments of each stream it forwarded in the last 300 ms (at most 1024
-  fragments and 512 KiB a stream, 128 streams at once, while somebody watches; a new keyframe
+  The relay keeps the fragments of each stream it forwarded in the last 300 ms, while somebody
+  watches (at most 1024 fragments and 512 KiB, and one more such cache for every further 6 Mbit/s
+  of the stream's target, up to eight, #284; 128 caches at once for all streams; a new keyframe
   clears them, and the end of the stream frees them). It sends a missing one again only to the
   viewer that asked, only of a stream that viewer watches and a frame the relay forwarded to it,
   at or below its current layer: the same bytes with `RESENT` set, in a new datagram with that

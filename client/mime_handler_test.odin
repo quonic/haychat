@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import opener "../link-opener"
 
 // #110: the haychat:// handler registration's argument lists and desktop file, built without
 // running anything. Nothing here touches the real $XDG_DATA_HOME or the registry.
@@ -221,4 +222,55 @@ testSchemeRegistrationCurrentWindows :: proc(t: ^testing.T) {
 	defer SchemeRegistrationPlan_deinit(&plan)
 	assert(ok && len(plan.commands) == 3, "expected a Windows plan")
 	testExpectString(t, plan.commands[2].argv[5], command, "the plan's open command")
+}
+
+// Windows starts the program without a console when it is there, and the check for what is
+// registered goes by the same path.
+@(test)
+testSchemeHandlerPathWindows :: proc(t: ^testing.T) {
+	dir, dirErr := os.make_directory_temp("", "haychat-opener-*", context.temp_allocator)
+	assert(dirErr == nil, "expected a temporary directory")
+	defer _ = os.remove_all(dir)
+	client := strings.concatenate({dir, "/haychat-client.exe"}, context.temp_allocator)
+	opener := strings.concatenate({dir, "/haychat-link-opener.exe"}, context.temp_allocator)
+	alone := schemeHandlerPathWindows(client, context.temp_allocator)
+	testExpectString(t, alone, client, "the handler without the link opener")
+	assert(os.write_entire_file(opener, []u8{}) == nil, "expected the file written")
+	handler := schemeHandlerPathWindows(client, context.temp_allocator)
+	testExpectString(t, handler, opener, "the handler with the link opener")
+}
+
+// The link opener (link-opener/) knows the client's name and what a link looks like by itself.
+@(test)
+testLinkOpenerTakesEveryLink :: proc(t: ^testing.T) {
+	testing.expect(
+		t,
+		opener.LINK_SCHEME == HAYCHAT_LINK_SCHEME &&
+		opener.LINK_MAX_BYTES == HAYCHAT_LINK_MAX_BYTES,
+		"expected the client's limits",
+	)
+	key := strings.repeat("0f", 32, context.temp_allocator)
+	withKey := strings.concatenate(
+		{"haychat://[2001:db8::1]:12345/join?key=", key},
+		context.temp_allocator,
+	)
+	links := [?]string{"haychat://chat.example.org:12345/join", "HAYCHAT://127.0.0.1:1", withKey}
+	for link in links {
+		_, err := parseHaychatLink(link, context.temp_allocator)
+		passed, ok := opener.linkOfArguments({link})
+		testing.expectf(t, err == .None && ok && passed == link, "%q: %v, %v", link, err, ok)
+	}
+	// What the opener refuses, the client could not use either.
+	for c in u8(0) ..= 255 {
+		link := strings.concatenate(
+			{"haychat://a", string([]u8{c}), "b:1/join"},
+			context.temp_allocator,
+		)
+		_, err := parseHaychatLink(link, context.temp_allocator)
+		_, ok := opener.linkOfArguments({link})
+		testing.expectf(t, ok || err != .None, "expected byte %d refused by both", c)
+		if c == 255 {
+			break
+		}
+	}
 }

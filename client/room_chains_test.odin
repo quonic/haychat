@@ -2201,7 +2201,7 @@ testKeyStoreKeepsCacheFiles :: proc(t: ^testing.T) {
 
 	backup := KeyStore_cloneForBackup(store)
 	defer KeyStore_deinit(&backup)
-	testing.expect_value(t, len(backup.cacheFiles), 0)
+	testing.expect_value(t, len(backup.cacheFiles), 3)
 
 	for change in ([][2]string {
 			{`"last_sequence": 812,`, `"last_sequence": 812, "peer_user_id": 7,`},
@@ -2915,6 +2915,11 @@ testRoomChainsSealedEditsOpenOnTheSendersChain :: proc(t: ^testing.T) {
 	defer roomChainTestPairDeinit(&pair)
 	alice, bob := &pair.alice, &pair.bob
 	distribution := roomChainTestEditPair(&pair)
+	testing.expect(
+		t,
+		roomChainTestEntry(alice, 100).isOwn && !roomChainTestEntry(bob, 100).isOwn,
+		"expected the message to be alice's own and not bob's",
+	)
 	original := roomChainTestEntry(alice, 100).clientMessageId
 
 	failure := State_editRoomMessage(
