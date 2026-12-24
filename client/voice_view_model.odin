@@ -297,7 +297,8 @@ voiceMicrophoneNote :: proc(
 		return fmt.aprintf(VOICE_NO_MICROPHONE_NOTE, problem, allocator = allocator)
 	}
 	if found := voice.microphone.found; len(found) > 0 {
-		return fmt.aprintf(VOICE_FOUND_MICROPHONE_NOTE, found, allocator = allocator)
+		name := common.nameInText(found, allocator)
+		return fmt.aprintf(VOICE_FOUND_MICROPHONE_NOTE, name, allocator = allocator)
 	}
 	return ""
 }
