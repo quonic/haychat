@@ -518,6 +518,13 @@ testConversationsThatBecomeEncrypted :: proc(t: ^testing.T) {
 	netBegin(t, &net)
 	defer netEnd(&net)
 	deliver(&net, .Direct, 100, "read before", net.laptopKey, true, BEFORE)
+	for kind in KINDS {
+		// Deleted while the laptop was one of alice's: live, and in a page.
+		deliver(&net, kind, 105, "deleted", net.desktopKey, false, BEFORE)
+		deliverChange(&net, kind, 105, deleteBy(&net, kind, 105, net.laptopKey, BEFORE))
+		deletion := deleteBy(&net, kind, 106, net.laptopKey, BEFORE)
+		deliver(&net, kind, 106, "deleted", net.desktopKey, false, BEFORE, deletion)
+	}
 	netRemoveLaptop(&net)
 	for kind in KINDS {
 		deliver(&net, kind, 101, "the laptop's", net.laptopKey, false, BEFORE)
@@ -525,7 +532,13 @@ testConversationsThatBecomeEncrypted :: proc(t: ^testing.T) {
 		deliver(&net, kind, 103, "deleted", net.desktopKey, false, BEFORE, deletion)
 		deletion = deleteBy(&net, kind, 104, net.desktopKey, BEFORE)
 		deliver(&net, kind, 104, "deleted", net.desktopKey, false, BEFORE, deletion)
+		deletion = deleteBy(&net, kind, 107, net.laptopKey, BEFORE)
+		deliver(&net, kind, 107, "deleted", net.desktopKey, false, BEFORE, deletion)
 	}
+	// This one the message cache had already heard of from the author.
+	seen := State_directMessageEntry(&net.reader, SERVER, ALICE, 107)
+	seen.edit.authorDeleteSeen = true
+	State_directEntrySettleEdits(&net.reader, SERVER, seen)
 	expect :: proc(
 		what: string,
 		net: ^Net,
@@ -534,11 +547,12 @@ testConversationsThatBecomeEncrypted :: proc(t: ^testing.T) {
 		loc := #caller_location,
 	) {
 		expectRow(what, net, kind, 101, "the laptop's", CANNOT_TELL, loc)
-		for expected, index in ([]string{laptopsDelete, MESSAGE_DELETED_TEXT}) {
-			line, _ := rowOf(net, kind, 103 + index)
+		for id in 103 ..= 107 {
+			line, _ := rowOf(net, kind, id)
+			expected := id == 103 ? laptopsDelete : MESSAGE_DELETED_TEXT
 			assert(
 				line.content == expected,
-				fmt.tprintf("%s: expected %q, got %q", what, expected, line.content),
+				fmt.tprintf("%s, %d: expected %q, got %q", what, id, expected, line.content),
 				loc,
 			)
 		}

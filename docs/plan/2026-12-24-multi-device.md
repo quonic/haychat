@@ -1312,6 +1312,8 @@ desktop's chain, which nobody has a reason to drop. Therefore:
 - **What the reader sees meanwhile,** and after the last try: "Waiting for this message's key from
   Alice", as for every key that is not there. After the last try the chain is asked for once more
   whenever another member of a Full history room comes online, as today, and after the next start.
+  A dishonest member who keeps connecting anew can cause such single requests; each costs one small
+  packet and answers nothing that the member could not send anyway.
   From the fifth bad copy on the client only drops them.
 
 **A message's device and the log.** The device has to be active in the log at the message's epoch,

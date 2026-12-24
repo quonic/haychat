@@ -710,6 +710,93 @@ testMessagesByARemovedAccountKey :: proc(t: ^testing.T) {
 	)
 }
 
+// A page that has old plaintext by a removed computer around the first encrypted message of the
+// conversation: which of them is opened first makes no difference.
+@(test)
+testAPageWithTheFirstEncryptedMessage :: proc(t: ^testing.T) {
+	net: Net
+	netBegin(t, &net)
+	defer netEnd(&net)
+	REMOVED_AT :: 1_700_000_000 // 2023-11-14
+	BEFORE :: "2023-11-13 00:00:00+00"
+	bob := &net.bob
+	TestDeviceAccount_remove(&net.account, net.laptopDevice, REMOVED_AT)
+	removal := TestDeviceAccount_list(net.account, REMOVED_AT)
+	testApplyDeviceLists(bob, SERVER, ALICE, removal)
+	key, failure := State_messageSigningKey(&net.laptop, SERVER)
+	defer MessageSigningKey_wipe(&key)
+	assert(failure == "", failure)
+	sent := netWrite(&net.desktop, 602, "the first encrypted one")
+	assert(!State_directConversationEncrypted(bob, SERVER, ALICE), "expected a plain conversation")
+
+	event := ClientTransportRuntimeEvent {
+		kind       = .DirectHistoryReceived,
+		serverID   = SERVER,
+		peerUserID = ALICE,
+	}
+	for id in 600 ..= 604 {
+		message := common.StoredDirectMessage {
+			id                = id,
+			senderId          = ALICE,
+			senderNickname    = strings.clone("alice"),
+			recipientId       = BOB,
+			recipientNickname = strings.clone("bob"),
+			timestamp         = strings.clone(BEFORE),
+			clientMessageId   = testMessageClientID(id, 1),
+		}
+		ok := true
+		switch id {
+		case 602:
+			message.clientMessageId = sent.clientMessageID
+			message.envelope = make([]u8, len(sent.envelope))
+			copy(message.envelope, sent.envelope)
+		case 600, 603:
+			message.content = strings.clone("the laptop's")
+			message.signature, ok = common.signPlaintextDirectMessage(
+				{net.serverKey, ALICE, BOB, message.clientMessageId},
+				message.content,
+				key,
+			)
+			message.signer = common.MessageSigningKey_signer(key)
+		case:
+			fields := common.MessageChangeFields {
+				serverIdentityPublicKey = net.serverKey,
+				conversationID          = BOB,
+				senderUserID            = ALICE,
+				original                = message.clientMessageId,
+			}
+			message.deleted = true
+			message.deletion = {
+				deletedAt = strings.clone(BEFORE),
+				signer    = common.MessageSigningKey_signer(key),
+			}
+			message.deletion.signature, ok = common.signDirectMessageDelete(fields, key)
+		}
+		assert(ok, "expected it signed")
+		append(&event.directMessages, message)
+	}
+	testServerHandsOut(bob, &event)
+	State_applyRuntimeEvent(bob, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+	expectOpened("the encrypted one", bob, sent)
+	for id in 600 ..= 604 {
+		entry := netEntry(bob, id)
+		switch id {
+		case 600, 603:
+			assert(
+				entry.content == "the laptop's" &&
+				entry.security.device == MessageDeviceView{.Removed, .Before, REMOVED_AT},
+				fmt.tprintf("expected message %d marked, got %v", id, entry.security),
+			)
+		case 601, 604:
+			assert(
+				entry.edit.deleteStatus == .Server,
+				fmt.tprintf("expected delete %d to be the server's word, got %v", id, entry.edit),
+			)
+		}
+	}
+}
+
 // Any computer of the author edits and deletes the author's messages. What a removed one says of
 // them counts less: its edit is marked, and its delete is the server's word.
 @(test)

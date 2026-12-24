@@ -115,6 +115,9 @@ MessageEditView :: struct {
 	liveEditID:        int,
 	deletedLive:       bool,
 	deleteStatus:      MessageDeleteStatus,
+	// It is Author by the server's date alone: a device signed it that was known as removed then
+	// (messageDeleteCheck).
+	deletedByDate:     bool,
 	// #85: the author's signed delete was checked when the message cache was told of it, and the
 	// server lists the message again.
 	authorDeleteSeen:  bool,
@@ -775,8 +778,9 @@ State_directMessageCheck :: proc(
 	}
 }
 
-// The conversation with peerUserID was not encrypted until now: from here on a removed device's
-// delete is the server's word there, as it is after a restart (messageDeleteCheck).
+// The conversation with peerUserID was not encrypted until now: from here on the server's date does
+// not make a removed device's delete the author's there, as after a restart (messageDeleteCheck).
+// What was judged before this profile heard of the removal stays.
 State_directDeletesRecheck :: proc(state: ^State, serverID, peerUserID: int) {
 	cacheIndex := State_serverDirectCacheIndex(state^, serverID)
 	if cacheIndex < 0 {
@@ -787,12 +791,8 @@ State_directDeletesRecheck :: proc(state: ^State, serverID, peerUserID: int) {
 			continue
 		}
 		for &entry in conversation.messages {
-			if entry.deleted && !entry.edit.authorDeleteSeen {
-				entry.edit.deleteStatus, _ = messageDeleteCheck(
-					State_directMessageCheck(state, serverID, entry),
-					entry.deletion,
-					entry.edit.deletedLive,
-				)
+			if entry.deleted && entry.edit.deletedByDate {
+				entry.edit.deleteStatus, entry.edit.deletedByDate = .Server, false
 			}
 		}
 	}
@@ -845,6 +845,7 @@ MessageEditView_clearForTombstone :: proc(view: ^MessageEditView) {
 		countedUnread    = view.countedUnread,
 		deletedLive      = view.deletedLive,
 		deleteStatus     = view.deleteStatus,
+		deletedByDate    = view.deletedByDate,
 		authorDeleteSeen = view.authorDeleteSeen,
 	}
 	MessageEditView_deinit(view)
@@ -865,8 +866,9 @@ State_roomEntrySettleEdits :: proc(state: ^State, serverID, roomID: int, entry: 
 			entry.deletion,
 			entry.edit.deletedLive,
 		)
+		entry.edit.deletedByDate = entry.edit.deleteStatus == .Author && eraser == nil
 		if entry.edit.authorDeleteSeen {
-			entry.edit.deleteStatus = .Author
+			entry.edit.deleteStatus, entry.edit.deletedByDate = .Author, false
 		}
 		remove := MessageCacheRemove {
 			senderUserID    = entry.senderId,
@@ -906,8 +908,9 @@ State_directEntrySettleEdits :: proc(state: ^State, serverID: int, entry: ^Direc
 			entry.deletion,
 			entry.edit.deletedLive,
 		)
+		entry.edit.deletedByDate = entry.edit.deleteStatus == .Author && eraser == nil
 		if entry.edit.authorDeleteSeen {
-			entry.edit.deleteStatus = .Author
+			entry.edit.deleteStatus, entry.edit.deletedByDate = .Author, false
 		}
 		peerUserID := directMessagePeerUserID(entry.message, State_selfUserID(state, serverID))
 		remove := MessageCacheRemove {
