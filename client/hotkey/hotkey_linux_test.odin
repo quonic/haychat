@@ -94,6 +94,16 @@ stopProcess :: proc(process: os.Process) {
 	_, _ = os.process_wait(process)
 }
 
+// Asked to end, Xvfb takes its lock file and socket in /tmp with it. Killed, it leaves them, and
+// no later test run uses that display number again.
+@(private = "file")
+stopXvfb :: proc(xvfb: os.Process) {
+	_ = os.process_terminate(xvfb)
+	if _, err := os.process_wait(xvfb, 5 * time.Second); err != nil {
+		stopProcess(xvfb)
+	}
+}
+
 // ── X11 ───────────────────────────────────────────────────────────
 
 @(private = "file")
@@ -146,7 +156,7 @@ testX11PollerFollowsTheConfiguredKeyOnXvfb :: proc(t: ^testing.T) {
 	displayName := fmt.tprintf(":%d", displayNumber)
 	xvfb, started := startProcess({"/usr/bin/Xvfb", displayName, "-nolisten", "tcp", "-noreset"})
 	assert(started, "Xvfb did not start")
-	defer stopProcess(xvfb)
+	defer stopXvfb(xvfb)
 
 	displayC := strings.clone_to_cstring(displayName, context.temp_allocator)
 	display: rawptr

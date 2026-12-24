@@ -186,6 +186,8 @@ VoiceSourceKind :: enum u8 {
 	File,
 	// An SDL recording device; deviceName "" is the system default.
 	Device,
+	// Listen only (#320): the user wants no microphone. None is ever opened, and nothing is sent.
+	None,
 }
 
 VoiceSourceConfig :: struct {
@@ -198,6 +200,13 @@ VoiceSourceConfig :: struct {
 	// File: start over at the end instead of falling silent.
 	loop:          bool,
 	deviceName:    string,
+	// Device: the user listens only (Settings → Voice). An engine takes the source for .None.
+	listenOnly:    bool,
+}
+
+// Whether an engine with this source never opens a microphone, because the user wants none.
+voiceSourceIsNone :: proc(source: VoiceSourceConfig) -> bool {
+	return source.kind == .None || (source.kind == .Device && source.listenOnly)
 }
 
 VoiceSinkKind :: enum u8 {
@@ -281,7 +290,7 @@ VoiceEngineConfig :: struct {
 	// clock, for tests. Needs a non-device source and sink.
 	unpaced:          bool,
 	// Go on without a microphone when none can be opened: silence is captured, and
-	// VoiceEngine_microphoneProblem says why. For a session that had one (State_voiceStartEngine).
+	// VoiceEngine_microphoneProblem says why. Voice sets it, the microphone test does not.
 	captureOptional:  bool,
 	// Tests: other devices than SDL's (borrowed).
 	devices:          ^VoiceDevices,
@@ -600,6 +609,9 @@ VoiceEngine_create :: proc(
 	engine := new(VoiceEngine, allocator)
 	engine.allocator = allocator
 	engine.config = config
+	if voiceSourceIsNone(config.source) {
+		engine.config.source.kind = .None
+	}
 	engine.config.source.path = strings.clone(config.source.path, allocator)
 	engine.config.source.deviceName = strings.clone(config.source.deviceName, allocator)
 	engine.config.sink.path = strings.clone(config.sink.path, allocator)
@@ -758,7 +770,7 @@ VoiceEngine_open :: proc(engine: ^VoiceEngine) -> bool {
 		return false
 	}
 	switch source.kind {
-	case .Silence, .Tone:
+	case .Silence, .Tone, .None:
 	case .File:
 		bytes, readErr := os.read_entire_file_from_path(source.path, engine.allocator)
 		if readErr != nil {
@@ -1387,8 +1399,12 @@ VoiceEngine_usedDeviceFallback :: proc(engine: ^VoiceEngine) -> bool {
 }
 
 // VoiceEngine_microphoneProblem says why an open engine runs without a microphone
-// (VoiceEngineConfig.captureOptional), "" when it has one. Borrowed from the engine.
+// (VoiceEngineConfig.captureOptional, or .None as its source), "" when it has one. Borrowed from
+// the engine.
 VoiceEngine_microphoneProblem :: proc(engine: ^VoiceEngine) -> string {
+	if engine.config.source.kind == .None {
+		return VOICE_LISTEN_ONLY_PROBLEM
+	}
 	return engine.microphoneMissing ? VoiceEngine_lastError(engine) : ""
 }
 
@@ -1738,7 +1754,7 @@ VoiceEngine_capture :: proc(engine: ^VoiceEngine, now: f64) {
 			available -= VOICE_FRAME_BYTES
 			VoiceEngine_processCapturedFrame(engine, engine.deviceDelayMS + backlogMS)
 		}
-	case .Silence, .Tone, .File:
+	case .Silence, .Tone, .File, .None:
 		if engine.config.unpaced {
 			VoiceEngine_generateFrame(engine)
 			VoiceEngine_processCapturedFrame(engine)
@@ -1763,7 +1779,7 @@ VoiceEngine_generateFrame :: proc(engine: ^VoiceEngine) {
 	frame := engine.captureFrame[:]
 	source := engine.config.source
 	switch source.kind {
-	case .Silence, .Device:
+	case .Silence, .Device, .None:
 		mem.zero_slice(frame)
 	case .Tone:
 		step := 2 * math.PI * f64(source.toneHz) / common.VOICE_SAMPLE_RATE
@@ -1839,6 +1855,7 @@ VoiceEngine_processCapturedFrame :: proc(engine: ^VoiceEngine, delayHintMS := 0)
 			// Without a microphone there is nothing to send, also while push-to-talk is held.
 			muted = sync.atomic_load(&engine.muted) ||
 			engine.microphoneMissing ||
+			engine.config.source.kind == .None ||
 			VoiceEngine_microphoneHeld(engine),
 			pttHeld = sync.atomic_load(&engine.pttHeld),
 			hasSpeechProbability = capture.hasSpeechProbability,

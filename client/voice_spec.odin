@@ -1,7 +1,7 @@
 package client
 
 // Source and sink specs, shared by `client --voice-loopback` (--source, --sink) and the
-// headless harness (voice-source, voice-sink): device[:NAME], tone:HZ[:AMP], file:PATH and
+// headless harness (voice-source, voice-sink): device[:NAME], none, tone:HZ[:AMP], file:PATH and
 // silence for a source; device[:NAME], file:PATH and null for a sink. Files are raw F32LE
 // mono 48 kHz samples. Strings in the result are borrowed from spec.
 
@@ -13,6 +13,8 @@ voiceParseSourceSpec :: proc(spec: string) -> (source: VoiceSourceConfig, ok: bo
 	switch kind {
 	case "device":
 		return {kind = .Device, deviceName = rest}, true
+	case "none":
+		return {kind = .None}, rest == ""
 	case "silence":
 		return {kind = .Silence}, rest == ""
 	case "file":

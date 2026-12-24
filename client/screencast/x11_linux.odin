@@ -6,7 +6,8 @@ package screencast
 // when the X server is not local. libX11 and libXext are loaded at runtime, so a Wayland-only
 // system never needs them; XFixes (libXfixes, optional) gives the cursor's image, which is
 // drawn into the picture. The capture opens its own display connection and is used by one
-// thread at a time. Pictures are 32-bit BGRx (or RGBx, by the visual's masks).
+// thread at a time; several may run on threads of their own (x11ExtensionLock). Pictures are
+// 32-bit BGRx (or RGBx, by the visual's masks).
 
 import "core:c"
 import "core:dynlib"
@@ -180,6 +181,14 @@ X11Frame :: struct {
 	width:  int,
 	height: int,
 }
+
+// libXext keeps one list of displays for the whole process (xge_info in its Xge.c). It frees the
+// list when the last display on it closes, without a lock, and another thread that is adding its
+// display then writes into freed memory (#381). So a capture's display is added (by the first
+// call to libXext) and closed under this lock. SDL's display is on the same list and does not
+// take the lock: the client opens and closes captures on the thread that SDL's window is on.
+@(private)
+x11ExtensionLock: sync.Mutex
 
 // The error handler: Xlib's default one exits the process, and a capture must never take the
 // client down (an X error on another connection goes to the handler that was installed
@@ -367,8 +376,11 @@ x11Open :: proc(
 		text := dbusload.bprint(message, "the X screen's depth %d is not supported", capture.depth)
 		return len(text), false
 	}
-	if capture.xshm.__handle != nil && capture.xshm.ShmQueryExtension(capture.display) {
-		capture.usesShm = x11CreateShmImage(capture)
+	if capture.xshm.__handle != nil {
+		sync.mutex_lock(&x11ExtensionLock)
+		hasShm := capture.xshm.ShmQueryExtension(capture.display)
+		sync.mutex_unlock(&x11ExtensionLock)
+		capture.usesShm = bool(hasShm) && x11CreateShmImage(capture)
 	}
 	capture.drawCursor = drawCursor
 	if drawCursor {
@@ -638,7 +650,9 @@ x11Close :: proc(capture: ^X11Capture) {
 			_ = capture.plainImage.f.destroy_image(capture.plainImage)
 		}
 		x11UntrackDisplay(capture)
+		sync.mutex_lock(&x11ExtensionLock)
 		_ = capture.x11.CloseDisplay(capture.display)
+		sync.mutex_unlock(&x11ExtensionLock)
 	}
 	if capture.xfixes.__handle != nil {
 		_ = dynlib.unload_library(capture.xfixes.__handle)
