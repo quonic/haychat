@@ -573,7 +573,7 @@ describeConnectFailure :: proc(
 	case .InvalidName:
 		return strings.clone(
 			"Display names must have at least 2 characters and at most 32 bytes (accented " +
-			"letters and emoji count as 2 to 4). Choose another name in Settings.",
+			"letters and emoji take 2 to 4 bytes). Choose another name in Settings.",
 			allocator,
 		)
 	case .InvalidIdentity:
