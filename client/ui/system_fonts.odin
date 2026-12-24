@@ -150,7 +150,10 @@ systemFontsScan :: proc(ctx: ^Context, entry: ^TextEntry) {
 			   ttf.FontHasGlyph(slot.font, u32(char)) {
 				entry.systemFonts += {index}
 				MarkedScript_add(&marked, char)
-				if entry.bothWays && bidi.classOf(char) != .L {
+				// The vowel signs of India have a class of their own, and go with their letters.
+				if entry.bothWays &&
+				   bidi.classOf(char) != .L &&
+				   !systemfont.scriptHasMarks(char) {
 					right += {index}
 				}
 				continue scan
