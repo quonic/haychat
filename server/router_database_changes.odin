@@ -54,9 +54,9 @@ MainRouterState_databaseChangesListening :: proc(pm: ^ProcessManager, state: ^Ma
 //
 // All of them go again together after a pause that doubles from DATABASE_LISTENER_RETRY_MIN to
 // DATABASE_LISTENER_RETRY_MAX until every read works. After DATABASE_CHANGES_SPLIT_AFTER failed
-// rounds they go in smaller requests, down to one row each, so a row that cannot be read holds back
-// only itself; it is named in the log once it is alone. It never gives up: the row may be a ban, and
-// what keeps it from being read (a full disk, a lock) may pass. At its longest that is
+// rounds they go in smaller requests, down to one row each, so a row that cannot be read holds
+// back only itself; it is named in the log once it is alone. It never gives up: the row may be a
+// ban, and what keeps it from being read (a full disk, a lock) may pass. At its longest that is
 // DATABASE_CHANGES_READS_MAX statements of each kind every 30 s.
 //
 // Without a database connection (#276) nothing is asked and nothing logged; the router asks at

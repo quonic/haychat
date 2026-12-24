@@ -1304,6 +1304,34 @@ database before it reports readiness, which `dev/live-proof.sh` checks before an
 connects. If the sender is not a member of room 1 the server answers with
 `protocol_error "Not a room member"` and step 2 fails with a `[two-client]` message.
 
+### Database Connection Proof
+
+`./dev.sh live --database` runs `dev/database-proof.sh` (also part of `--all`): the server lock
+(#74) and a lost database connection (#276), with servers and headless clients of its own.
+
+1. A server started while another one runs on the same database logs that it waits, and starts
+   once the first is stopped. That one is killed, and the next starts at once.
+2. ann and ben are connected. A second server on their database, on another UDP port, exits with
+   status 1 and a `[Startup]` line that names the database. While it waits,
+   `deploy/sql/make-admin.sql` makes ann an admin and messages go through.
+3. PostgreSQL ends the server's sessions (`pg_terminate_backend`) and takes no new ones. ann's
+   sends get a `protocol_error` with "The server cannot reach its database right now; try again in
+   a moment" and their `clientMessageID`, and are never stored. ben is made an admin in the
+   database meanwhile. When PostgreSQL takes connections again, the same server process sends
+   messages, holds the lock again, and ben gets `account_updated`.
+4. PostgreSQL is stopped for a few seconds. A room message, an encrypted direct message and an
+   upload (`attachment_error`) are refused, and cat, a new client, gets `connect_failed` with
+   `"retryable":true`. PostgreSQL starts: cat gets in by herself, all three work, and the server's
+   log has exactly one line for each loss and each return.
+5. On a database of its own, a `psql` session waits for the lock when the server's sessions are
+   ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
+   exits with status 1. This runs beside the other steps, so the proof takes a little over a minute.
+
+It never stops the PostgreSQL that `HAYCHAT_DATABASE_*` names. It makes a second cluster in a
+temporary directory on the database host, on port 5433 (`HAYCHAT_DATABASE_PROOF_PG_PORT`), through
+`COPY ... TO PROGRAM`, and deletes it again; the role must therefore be a superuser, as in the
+throwaway pod. Its servers use UDP ports 12348 to 12350 (`HAYCHAT_DATABASE_PROOF_PORT`).
+
 ### Step Timeouts
 
 `dev/live-proof.sh` runs every step under `timeout`, so a hung client, proof script or test
@@ -1315,7 +1343,7 @@ times a normal run, the compile included:
 | Step | Limit |
 | --- | --- |
 | Live client tests (startup auth, room chat, direct message, in-process voice) | 20 min |
-| `dev/harness-smoke.sh`, `dev/admin-proof.sh`, `dev/room-access-proof.sh`, `dev/registration-proof.sh` | 10 min each |
+| `dev/harness-smoke.sh`, `dev/admin-proof.sh`, `dev/room-access-proof.sh`, `dev/registration-proof.sh`, `dev/database-proof.sh` | 10 min each |
 | `dev/voice-proof.sh`, `dev/ui-smoke.sh` | 15 min each |
 | `dev/e2ee-proof.sh` | 20 min |
 | Server SQL proof (`HAYCHAT_DATABASE_SQL_TEST=1 odin test server`) | 20 min |

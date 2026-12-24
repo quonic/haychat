@@ -264,7 +264,8 @@ end_server_sessions() {
 
 cd "$repo_dir"
 command -v psql >/dev/null 2>&1 || fail "the database proof needs psql on PATH"
-[[ $(main_psql "$main_db" -c "SELECT rolsuper FROM pg_roles WHERE rolname = current_user") == t ]] ||
+superuser=$(main_psql "$main_db" -c "SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+[[ "$superuser" == t ]] ||
 	fail "the database proof runs a second PostgreSQL and needs a superuser role"
 server_bin=${HAYCHAT_SERVER_BIN:-}
 if [[ -z "$server_bin" ]]; then
@@ -343,7 +344,8 @@ expect_event ann '^\{"event":"account_updated",.*"isAdmin":true' "$start_a" \
 expect_delivery ann "while a second server waits" ann ben
 expect_exit refused 1 30
 refusal=$(grep -aF "[Startup]" "$(server_log refused)" || true)
-[[ "$refusal" == *"$REFUSED_TEXT $db_user@127.0.0.1:$cluster_port/$proof_db ("*"stop the other"* ]] ||
+refused_database="$db_user@127.0.0.1:$cluster_port/$proof_db"
+[[ "$refusal" == *"$REFUSED_TEXT $refused_database ("*"stop the other"* ]] ||
 	fail "the refused server did not say why: ${refusal:-no [Startup] line}"
 echo "    $refusal"
 expect_delivery ben "after it was refused" ann ben

@@ -514,7 +514,7 @@ fi
 # run on a PostgreSQL cluster it may stop, and on a database it creates and drops.
 if [[ "$run_database" == true ]]; then
 	echo "==> [live] running dev/database-proof.sh"
-	run_step 600 "dev/database-proof.sh" env HAYCHAT_SERVER_BIN="$server_bin" \
+	run_step 600 "dev/database-proof.sh" env HAYCHAT_SERVER_BIN="$plain_server_bin" \
 		dev/database-proof.sh
 fi
 

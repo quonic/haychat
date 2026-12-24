@@ -143,7 +143,10 @@ DatabaseServerLockStep :: enum {
 }
 
 // What one attempt means, waited after the first.
-databaseServerLockStep :: proc(taken: bool, waited, limit: time.Duration) -> DatabaseServerLockStep {
+databaseServerLockStep :: proc(
+	taken: bool,
+	waited, limit: time.Duration,
+) -> DatabaseServerLockStep {
 	if taken {
 		return .Held
 	}
@@ -287,7 +290,8 @@ DATABASE_END_SESSION_SQL ::
 	"WHERE pid = $1::integer AND backend_start = $2::timestamptz AND pid <> pg_backend_pid()"
 
 // Ends the lost session if PostgreSQL still has it: when only the network failed, it holds the
-// server lock until its keepalives give up. A failure is no matter, the wait for the lock covers it.
+// server lock until its keepalives give up. A failure is no matter: the wait for the lock covers
+// it.
 databaseEndSession :: proc(conn: pg.Conn, session: DatabaseSession) {
 	if session.backendPID <= 0 || len(session.backendStart) == 0 {
 		return

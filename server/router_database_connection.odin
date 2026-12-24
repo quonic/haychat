@@ -24,11 +24,12 @@ import "core:time"
 //   is above theirs), a conversation. A client that signed in just before the outage got no
 //   lists at all. The room list also corrects voice (MainRouterState_voiceFollowRoomList).
 // - An attachment sweep or startup scan whose answer was lost may have deleted rows whose files
-//   nobody deleted then: both run again. Uploads need nothing: a refused one is over for its client,
-//   and its row and files go with the sweeper after an hour.
+//   nobody deleted then: both run again. Uploads need nothing: a refused one is over for its
+//   client, and its row and files go with the sweeper after an hour.
 //
 // Not healed: a message, an edit or a delete that was committed while its answer was lost. Its
-// sender was told to check, and readers see it when they next fetch that history.
+// sender was told to check, and readers see it when they next fetch that history. And an
+// encryption key published in the outage: the client publishes it again when it next connects.
 
 MainRouterState_databaseConnectionChanged :: proc(
 	pm: ^ProcessManager,

@@ -36,9 +36,9 @@ MainRouterState_loadKnownAccounts :: proc(pm: ^ProcessManager, state: ^MainRoute
 // The first answer fills the snapshot and announces nothing: no session is there yet, and
 // clients read everything when they sign in. When the first loads failed, sessions may be there,
 // and changes they were not told of (MainRouterState_unannouncedAccounts): those stay out of the
-// snapshot, so that their own read finds them different and announces them. A later answer (a resync
-// after the change listener (re)connected) only finds what differs, which is then read again
-// and applied like a notification.
+// snapshot, so that their own read finds them different and announces them. A later answer (a
+// resync after the change listener (re)connected) only finds what differs, which is then read
+// again and applied like a notification.
 MainRouterState_handleKnownAccountsResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
