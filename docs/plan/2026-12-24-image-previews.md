@@ -1229,10 +1229,11 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   pixels begin in several pictures, end half up and half down, and are too few each way; and an area
   whose parts follow one another by a beat, each less than a quarter of a field.
 
-  Two versions of the check for each pixel before this one looked at the mean of cells (at first 16 × 16 for each picture, then
-  32 × 32 points) and at how many of a cell's pixels changed. Both let patterns through that keep
-  the mean, such as bars that change places in 62 % of each cell. A cell is a compromise between
-  such patterns and text that scrolls, and a sender knows on which side it errs.
+  Two versions of the check for each pixel before this one looked at the mean of cells (at first
+  16 × 16 for each picture, then 32 × 32 points) and at how many of a cell's pixels changed. Both
+  let patterns through that keep the mean, such as bars that change places in 62 % of each cell. A
+  cell is a compromise between such patterns and text that scrolls, and a sender knows on which
+  side it errs.
 
   **What that costs harmless GIFs.** Where something moves, pixels go dark and bright too, and by
   WCAG's words that is flashing. The client's own code was given simulated GIFs of 20 pictures a

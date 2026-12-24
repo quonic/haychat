@@ -172,12 +172,12 @@ PictureFlashes_destroy :: proc(flashes: ^PictureFlashes) {
 	flashes^ = {}
 }
 
-// How much would flash if these pixels (width * height, RGBA) were shown now, drawn as large as this
-// and so far down in the window, in points. tooOften is what has flashed too often by itself, in
-// square points, in the ten degrees of the picture where the most has. back is what goes back on a
-// change at once, for PictureScreenFlashes_add (borrowed until the next call). The pixels count as
-// shown from here on. Every picture of a GIF has the same width and height. screen has the flashes
-// of the window up to now.
+// How much would flash if these pixels (width * height, RGBA) were shown now, drawn as large as
+// this and so far down in the window, in points. tooOften is what has flashed too often by itself,
+// in square points, in the ten degrees of the picture where the most has. back is what goes back
+// on a change at once, for PictureScreenFlashes_add (borrowed until the next call). The pixels
+// count as shown from here on. Every picture of a GIF has the same width and height. screen has
+// the flashes of the window up to now.
 PictureFlashes_add :: proc(
 	flashes: ^PictureFlashes,
 	screen: ^PictureScreenFlashes,
