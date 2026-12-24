@@ -2931,3 +2931,85 @@ testShortNamesMigrationReplacesTheOldCheckAgainstPostgreSQL :: proc(t: ^testing.
 		fmt.tprintf("expected the old check found, got %q", refusal),
 	)
 }
+
+// The held files migration, as above.
+@(private = "file")
+HELD_FILES_VERSION :: 33
+
+// #316: files deleted before the migration are held by nothing, and nothing else changes.
+@(test)
+testHeldFilesMigrationUpgradesAFilledDatabaseAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "held_files_before")
+	_ = schema
+
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:HELD_FILES_VERSION - 1])
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill the schema before the held files",
+		DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL +
+		"; INSERT INTO attachments (blob_id, owner_user_id, room_id, encrypted, state, size, " +
+		"received, sha256, chat_message_id, completed_at, bound_at, removed_at, removal_kind, " +
+		"position, name, media_type) VALUES (decode(repeat('a1', 16), 'hex'), 1, 1, false, 2, " +
+		"5, 5, decode(repeat('0b', 32), 'hex'), 1, now(), now(), NULL, 0, 0, 'a.txt', " +
+		"'text/plain'), (decode(repeat('a2', 16), 'hex'), 1, 1, false, 3, 5, 5, " +
+		"decode(repeat('0b', 32), 'hex'), 1, now(), now(), now(), 4, 1, 'b.txt', 'text/plain'); " +
+		"INSERT INTO attachment_removals (blob_id, owner_user_id, removed_at, direct, encrypted) " +
+		"VALUES (decode(repeat('a2', 16), 'hex'), 1, now(), false, false); " +
+		"INSERT INTO message_reports (room_id, sender_user_id, chat_message_id, " +
+		"original_client_message_id, client_message_id, message_at, version_at, content, " +
+		"signature, reporter_user_id, reason) VALUES (1, 1, 1, decode(repeat('01', 16), 'hex'), " +
+		"decode(repeat('01', 16), 'hex'), now(), now(), 'text', " +
+		"decode(repeat('ab', 64), 'hex'), 2, '')",
+	)
+	FILES_SQL ::
+		"SELECT (SELECT string_agg(row(id, blob_id, owner_user_id, state, removed_at, " +
+		"removal_kind, chat_message_id, name)::text, ',' ORDER BY id) FROM attachments) || " +
+		"(SELECT row(id, blob_id, owner_user_id, removed_at)::text FROM attachment_removals)"
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL)
+	files := databaseMigrationTestValue(conn, FILES_SQL)
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:HELD_FILES_VERSION])
+	assert(
+		outcome ==
+		DatabaseMigrationOutcome {
+				previousVersion = HELD_FILES_VERSION - 1,
+				version = HELD_FILES_VERSION,
+			},
+		fmt.tprintf("expected only the held files migration to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:HELD_FILES_VERSION])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL) == kept &&
+		databaseMigrationTestValue(conn, FILES_SQL) == files,
+		"expected every message, file and removal intact",
+	)
+	held := databaseMigrationTestValue(
+		conn,
+		"SELECT (SELECT count(held_until) FROM attachments) || '/' || " +
+		"(SELECT count(*) FILTER (WHERE held) FROM attachment_removals)",
+	)
+	assert(held == "0/0", fmt.tprintf("expected nothing held from before, got %s", held))
+
+	// Only the file of a deleted message can be held.
+	for state in 2 ..= 3 {
+		answer := databaseMigrationTestValue(
+			conn,
+			fmt.tprintf(
+				"SELECT set_config('haychat.probe', 'false', true); " +
+				"DO $$ BEGIN UPDATE attachments SET held_until = now() WHERE state = %d; " +
+				"PERFORM set_config('haychat.probe', 'true', true); " +
+				"EXCEPTION WHEN check_violation THEN NULL; END $$; " +
+				"SELECT current_setting('haychat.probe')",
+				state,
+			),
+		)
+		assert(
+			answer == (state == 3 ? "true" : "false"),
+			fmt.tprintf("expected only a removed file held, got %s for state %d", answer, state),
+		)
+	}
+}
