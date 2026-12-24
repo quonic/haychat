@@ -3,7 +3,9 @@
 > **Status (2026-12-24).** Design for #142. Package I1, the decoder on Linux, is written; what it
 > changed or decided is worked in below. The maintainer's decisions are in section 13. Still open
 > from I1: a run inside Flatpak and on an older kernel (section 14). Package I0, the trial on
-> Windows, is done: the decoder can be locked down there (section 3, What the trial found).
+> Windows, is done: the decoder can be locked down there (section 3, What the trial found). Package
+> I2, the decoder on Windows, is written (section 3, What I2 does) and waits for a tester's run of
+> the trial on Windows 10 and 11.
 > Protocol and migration numbers are placeholders: each package takes the next free number when
 > it merges.
 
@@ -26,8 +28,8 @@ starting a package.
   our own reads GIF. The first bytes of a file decide its format, never its name.
 - Every picture is decoded in its own short-lived process, a small program of its own that can do
   nothing but read the file from a pipe and write pixels to a pipe. On Linux a prototype does this
-  in a few milliseconds. On Windows a trial did the same (section 3). Until the finished program is
-  proven to be locked down there, HayChat on Windows shows file cards as today.
+  in a few milliseconds. On Windows it does the same since I2 (section 3), with one gap: shared
+  memory cannot be refused there, only noticed within moments.
 - Pictures up to 10 MB load automatically when they are in view. A button loads them instead in a
   direct conversation with someone the user never wrote to, and in Public rooms of a server where
   anyone can sign up.
@@ -566,9 +568,6 @@ be locked down.
 
 Nice to have, if they cost nothing: shadow stacks and Control Flow Guard.
 
-I2's proof can start from the trial's attempts: each must work without the lock-down and be refused
-with it.
-
 **What a tester still has to run**, on Windows 10 (22H2) and on an ordinary Windows 11, before I2
 merges. The trial's README says how: one zip, one command, about a minute, one text file back. No
 administrator rights, nothing to install.
@@ -585,11 +584,50 @@ administrator rights, nothing to install.
 **Not tried:** Windows 10, Windows 11, OneDrive, other virus scanners, WebP (libwebp is not in the
 trial's decoder), a slow or quiet computer, and connecting to anything outside the virtual machine.
 
+### Windows: what I2 does
+
+The client's part is `client/picturehost/lockdown_windows_amd64.odin`, the decoder's
+`picture-decoder/lockdown_windows_amd64.odin`. It is `token+start` from the trial with the eleven
+points above. What the trial left open, and what I2 found or decided:
+
+- **The handles left from the start (point 4) can all go.** Once the start token is given up, the
+  decoder closes every handle that could open something more, by its kind and not from a list of
+  names: the connection to `csrss.exe`, folders, files, registry keys, sections. All four formats
+  still decode, and it ends cleanly. It ends itself with `TerminateProcess`, because the usual way
+  lets Windows' libraries clean up with what is closed. If it cannot find out what a handle is, it
+  does not count as locked down.
+- **A good side effect:** one of the hardening rules ends a program that uses a closed handle. So a
+  decoder that was taken over and calls Windows' own procedures to load a library, make a window or
+  start a program is gone at once. That is no protection by itself, since it can also ask the
+  kernel directly; the token, the job and the rules refuse that.
+- **The pipes (point 5):** the decoder's ends can be inherited for the few milliseconds of its
+  start only. Should another program get one nevertheless, the client still notices that the
+  decoder ended, because it also waits for the process and not only for the pipe to close.
+- **Shared memory (point 11):** the client looks every 100 ms, also while a GIF is paused, and ends
+  a decoder above 8 MB. One at work has 0.3 MB.
+- **Memory:** the job's limit is the class's 256 or 96 MB and 16 MB for the program itself, because
+  the job counts from the start and Linux only from the lock-down. The largest pictures allowed took
+  at most 191 MB (a PNG of 16 megapixels in a file of 32 MB), and a playing GIF of 4 megapixels 63.
+- **The check before the first picture** asks more than on Linux. The decoder tries to open a file,
+  the network driver and memory for new code, and to take the token for nobody. Then it reads back
+  the rules that none of these would miss: no window system, no programs, only libraries signed by
+  Microsoft, and the job's limits. A step of the start that fails, or a Windows that does not count
+  shared memory, turns pictures off as well. The log names the step.
+- **The cost:** about 4 ms from starting the process to the last pixel of a very small picture (95 %
+  under 6 ms; Linux: 1.5 ms). Decoding itself takes as long as on Linux.
+- **Left out:** shadow stacks and Control Flow Guard. The virtual machine cannot show whether they
+  work, and Odin's code has no marks for the second one.
+
+**The proof** is `client/picturehost/host_windows_amd64_test.odin`, run by
+`dev/windows-picture-check.sh` in the virtual machine. It makes the trial's attempts
+(`picture-decoder/attempts`, now shared by both) with the client's real start: each of the 29 must
+work with nothing locked down and fail with everything. The two about shared memory must end the
+decoder. Each part of the lock-down is left out once, and the check must notice it.
+
 ### When it cannot be locked down (P4)
 
 Then there are no pictures: the file card stays as it is today and Settings says why. **This is
-also the rule for Windows**, for as long as the lock-down is not proven there. A job object alone
-does not count: it stops crashes, hangs and memory use, but not a process that was taken over.
+also the rule for Windows**, where any step that fails counts. A job object alone does not: it stops crashes, hangs and memory use, but not a process that was taken over.
 HayChat never falls back to decoding without the isolation. Linux may have pictures first.
 
 ### Details for package I1
@@ -1065,8 +1103,8 @@ section 7 are the same code (`client/picture`, section 3).
 | Platform | libwebp for the decoder program |
 | --- | --- |
 | Linux, release archive and `./build.sh` | The system's `libwebp.so.7`, loaded at run time: Fedora and Arch `libwebp`, Debian and Ubuntu `libwebp7` |
-| Windows, release archive | Built into the program, as a static library from the pinned libwebp 1.6.0 source by a new `deploy/build-windows-webp.sh`, like `build-windows-video.sh` |
-| Windows, `build.ps1` | The same static library from the pinned HayChat release, next to the wrapper DLLs it takes today |
+| Windows, release archive and `./build.sh windows` | Built into the program, as a static library from the pinned libwebp 1.6.0 source by `deploy/build-windows-webp.sh` |
+| Windows, `build.ps1` | None for now: WebP pictures do not show in a client built that way. The plan was the static library from the pinned HayChat release, but no release has one, and one would have to be added to the release's files |
 
 - **The decoder program** is one more file next to the client in both archives. `./build.sh`,
   `build.ps1`, `deploy/release-artifacts.sh`, `dev.sh` and `check.sh` build it. One left over from
@@ -1179,9 +1217,9 @@ Each package can be reviewed and merged alone.
 
 | Package | Content | Size | Risk |
 | --- | --- | --- | --- |
-| **I0** Windows trial | **Done:** a token without rights, started inside a container, see section 3. A run on Windows 10 and 11 by a tester is still open. No product code. | Small | None by itself |
+| **I0** Windows trial | **Done:** a token without rights, started inside a container, see section 3. A run on Windows 10 and 11 by a tester is still open, and I2 does not merge before it. No product code. | Small | None by itself |
 | **I1** Decoder | `client/picture` and `picture-decoder/`: signatures, header reader, limits, orientation, GIF, libwebp, shrinking; the Linux lock-down and the client's side of the pipe; the check before the first picture; `--picture-check`; test files, fuzzing; the program in the Linux builds. Nothing is visible yet. | Large | High: the untrusted bytes |
-| **I2** Windows | The lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1`. If it cannot be proven, Windows keeps file cards. | Medium | Medium: works in the trial, on one Windows |
+| **I2** Windows | **Written:** the lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1` (without WebP). | Medium | Medium: works in the trial, on one Windows |
 | **I3** Size in the message | Protocol, migration, v3 signatures, sealed keys, vectors, the router's check, tombstones. The header reader comes from I1. | Medium | Low |
 | **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the first half of the live proof. | Medium | Medium: changes the transfer worker |
 | **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, docs (D19), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
@@ -1256,6 +1294,8 @@ read its times as upper values. The percentages are processor time, which suffer
 least 52 MB were left), and its tests on Debian 12 and 13 and Ubuntu 22.04 and 26.04.
 
 **Measured for I0:** what section 3 lists, on Windows Server 2025 in a virtual machine.
+
+**Measured for I2:** what section 3 lists under What I2 does, on the same virtual machine.
 
 **Not measured:** Windows 10 and 11; I1's program inside Flatpak (only the first prototype ran
 there); Arch, and older kernels, because a container uses the computer's own, 7.3; a slow PC (the

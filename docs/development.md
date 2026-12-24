@@ -205,7 +205,9 @@ collection. No other GUI library is needed.
   `HAYCHAT_REQUIRE_PICTURE_TESTS=1`; set it to `0` to let those tests skip. It also decodes
   four times 100,000 changed pictures with AddressSanitizer (`dev/tools/picture-fuzz`, which needs
   `compiler-rt`, in the dev image). **After changing the Odin pin or a decoder**, run
-  `./dev.sh shell dev/picture-fuzz.sh 3600` as well, which looks for new ones.
+  `./dev.sh shell dev/picture-fuzz.sh 3600` as well, which looks for new ones. Nothing in
+  `./check.sh` runs the Windows decoder: do that with `dev/windows-picture-check.sh` in the
+  [Windows test VM](windows-vm.md#pictures).
 - **Push-to-talk hotkeys** (`client/hotkey`) load libX11 and libdbus-1 at runtime. Their tests
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
   `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them.
