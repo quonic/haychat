@@ -1,5 +1,6 @@
 package ui
 
+import "core:strings"
 import "core:testing"
 import SDL "vendor:sdl3"
 
@@ -463,4 +464,109 @@ testMenuHighlightSkipsDisabledItemsAndWraps :: proc(t: ^testing.T) {
 	testing.expect(t, menuMoveHot(enabled, 0, 2) == 3, "expected two moves in one frame")
 	testing.expect(t, menuMoveHot([]bool{false, false}, -1, 1) == -1, "expected none to land on")
 	testing.expect(t, menuMoveHot(nil, -1, 1) == -1, "expected an empty menu to stay empty")
+}
+
+// The frame a password input would see: keys and typed text, in order.
+@(private = "file")
+passwordFrame :: proc(ctx: ^Context, buf: ^[dynamic]u8, events: ..InputEvent) -> TextInputResult {
+	clear(&ctx.input.events)
+	append(&ctx.input.events, ..events)
+	return passwordHandleKeys(ctx, buf, 64)
+}
+
+// How many bytes of the whole buffer, past its text too, are not zero.
+@(private = "file")
+passwordBytesLeft :: proc(buf: [dynamic]u8) -> (count: int) {
+	for value in raw_data(buf)[:cap(buf)] {
+		count += value != 0 ? 1 : 0
+	}
+	return
+}
+
+@(test)
+testPasswordInputWipesWhatItNoLongerHolds :: proc(t: ^testing.T) {
+	ctx: Context
+	defer delete(ctx.input.events)
+	buf: [dynamic]u8
+	defer delete(buf)
+	append(&buf, "ab")
+	passwordReserve(&buf, 64)
+	testing.expect(t, string(buf[:]) == "ab", "expected reserving to keep the text")
+	ctx.edit = {2, 2}
+	at := raw_data(buf)
+
+	typed := strings.clone("correct horse\r\n", context.temp_allocator)
+	result := passwordFrame(&ctx, &buf, typed)
+	testing.expect(t, result.changed, "expected typing to report a change")
+	testing.expectf(
+		t,
+		string(buf[:]) == "abcorrect horse",
+		"expected the line break dropped, got %d bytes",
+		len(buf),
+	)
+	testing.expect(
+		t,
+		strings.trim_left(typed, "\x00") == "",
+		"expected the event's copy of the text wiped",
+	)
+
+	// Shorter text leaves no tail behind, however it became shorter.
+	backspace := KeyPress {
+		key = SDL.K_BACKSPACE,
+	}
+	_ = passwordFrame(&ctx, &buf, backspace, backspace)
+	testing.expect(t, string(buf[:]) == "abcorrect hor", "expected two characters deleted")
+	testing.expect(t, passwordBytesLeft(buf) == len(buf), "expected nothing after the text")
+
+	// Ctrl+C and Ctrl+X do nothing, so neither can put the passphrase on the clipboard.
+	selectAll := KeyPress {
+		key = SDL.K_A,
+		mod = SDL.KMOD_CTRL,
+	}
+	cut := KeyPress {
+		key = SDL.K_X,
+		mod = SDL.KMOD_CTRL,
+	}
+	result = passwordFrame(&ctx, &buf, selectAll, cut)
+	testing.expect(t, !result.changed && len(buf) == 13, "expected Ctrl+X to leave the text")
+
+	// Ctrl+Backspace deletes to the start, not to a word's start, which would show the words.
+	end := KeyPress {
+		key = SDL.K_END,
+	}
+	wordBack := KeyPress {
+		key = SDL.K_BACKSPACE,
+		mod = SDL.KMOD_CTRL,
+	}
+	_ = passwordFrame(&ctx, &buf, end, wordBack)
+	testing.expect(t, len(buf) == 0, "expected Ctrl+Backspace to delete everything before it")
+	testing.expect(t, passwordBytesLeft(buf) == 0, "expected an empty buffer to hold nothing")
+
+	typed = strings.clone("0123456789", context.temp_allocator)
+	_ = passwordFrame(&ctx, &buf, typed)
+	for _ in 0 ..< 20 {
+		_ = passwordFrame(&ctx, &buf, strings.clone("0123456789", context.temp_allocator))
+	}
+	testing.expectf(t, len(buf) == 64, "expected the text to stop at 64 bytes, got %d", len(buf))
+	testing.expect(t, raw_data(buf) == at, "expected the buffer never to move")
+	wipePassword(&buf)
+	testing.expect(t, len(buf) == 0 && passwordBytesLeft(buf) == 0, "expected a wiped buffer")
+}
+
+@(test)
+testPasswordFocusKeepsNoComposedText :: proc(t: ^testing.T) {
+	ctx: Context
+	defer delete(ctx.preedit)
+	event: SDL.Event
+	event.edit = SDL.TextEditingEvent {
+		type = .TEXT_EDITING,
+		text = "half a word",
+	}
+	ctx.textInputWanted = true
+	_ = handleEvent(&ctx, &event)
+	testing.expect(t, ctx.preedit == "half a word", "expected a text input to keep the preedit")
+	ctx.textInputSecret = true
+	testing.expect(t, hasPasswordFocus(&ctx), "expected the password input to have focus")
+	_ = handleEvent(&ctx, &event)
+	testing.expect(t, ctx.preedit == "", "expected a password input to keep no preedit")
 }

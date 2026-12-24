@@ -1,0 +1,819 @@
+package client
+
+import "../common"
+import "core:crypto/argon2id"
+import "core:encoding/endian"
+import "core:encoding/hex"
+import "core:fmt"
+import "core:mem"
+import "core:slice"
+import "core:strings"
+import "core:testing"
+
+// The key backup file format (#84, key_backup.odin). The KAT_* values come from an independent
+// implementation, dev/tools/e2ee-vectors.py.
+
+@(private = "file")
+KAT_PASSPHRASE :: "correct horse bättery staple"
+
+@(private = "file")
+KAT_KEY_BACKUP_KEY :: "69840a3136b5385d6f13d544a4ff0e0cc7762a5c07736ce8da8b8227ef4d8886"
+@(private = "file")
+KAT_KEY_BACKUP_NO_STORES ::
+	"48434b455942414b0100000040000000020000000200000008d16bd1c59e23010b0051fa519bf679" +
+	"e2f3feda7e1c9cc9d4e6970ea72fcb2bea2a05454c582eaea8054cee2cbda6f254d71cb543ff404e" +
+	"2b3d5b24ff501089753d079aea9a578263b32d113b624131b55623fdc6c2611a38428e996570ecbe" +
+	"435ffde973de5258c9858ce29db719e2848bbb0793744bb3c48159e24675c15fa40cc34e8006850e" +
+	"608088e40af835af1ad1794e60f04d727ff10567cebfcd16c051b1342364ec67efca75e1d95231af" +
+	"1ca2cfe2fe992862014a52737beacea5a811b24eac50899c79076c0ae15f8c7f5e44f1477de6c2e9" +
+	"828c5d78f611ed3fca7e64aaa022f68f27c687601ddd13ea278a5d9596e2c467470d7ee786623063" +
+	"69a02a0729bd8fb95fd40e9ebccba222d461d16cb67fedae8a267c40aa7cd7b21f50ee5c67379734" +
+	"1bd14ee41d47fb7af881c3223985136c9e0def562d8639a20ea0e3991334d05f7d29dd81e795"
+@(private = "file")
+KAT_KEY_BACKUP_WITH_STORE ::
+	"48434b455942414b010000002000000001000000010000003d5b4956fae475bd834c2c4d913f1a67" +
+	"3df203f6276f559223c5042c84e24e227dc2ff95275545c9e396ed72303277e6834b0f659266a4ef" +
+	"ebafaa1796a8ca95eeddddb415807b6ba2de0dbfe1b822748d7401eb7b9626a2215282b544dcdd06" +
+	"28c858f7415b30bf02b12db79e586befd781f7ac6f935f50262f0a372f0f4278049394327f156232" +
+	"935346047cdf202c09ff2217e92af1aa742cba08959dfac27cbe6b8d4e86502d4fbc55b34368e29d" +
+	"2246aa0d73dc3f8ba090ef4c2a5147eea85775f25a93cba918b57472a4bec5c841bde4706e2fe3f4" +
+	"2095339303d7d3b5292a8c6b8dc8596a30c687d92bd2f303a9083e735562c5cc0eec4bc050a12d8a" +
+	"5e081de79d808f5a4131e46539ef882ae9139f570b74f4946e781de1b1f1a514d3f4414be24268e4" +
+	"d4d34b0d78b03c7ceeb781a75d374457a10c72f57a1f853827f93ddb17589a3a1dc21c0461c8bfd6" +
+	"e77dde56b469a7dabc43f3c92fd51aa2dc80274e6bd986ee73147f1ac1fee074302c870a624bc408" +
+	"0d600896368f6b9b8932e0237205cec8afa9abdf5925ea24ed2476691c722d61c6b236b6a4dc6764" +
+	"640be3d4212deba978edf8b113ca94f36cc86c59bd2ac156edf82fa8dfaf483cc45df0acd2c04238" +
+	"98ce5b81cbe21f34f2db7ddd3f429d724e10f0db617d8fb6d7a19f0c38c2714b849eec8f6aa2d3bd" +
+	"0b7636e3ff9bf6dbe46a1e0914c15ea62c73fe1d23b78e07013c399c275c1677ca3c421e069cbaca" +
+	"0f1efddca9d2647040c7a54db2ded7d3d7829d3f19bd7b5bfc007b16b13676b413529262dd5f6ea0" +
+	"c9b9660f626f98cf86ba2340aa643c378e476e4d2c56ac49d97996e63f941f815363c6e22efc7036" +
+	"893c0b38c65771a3dd24b8bb5a9c5d82c669d9c01e82823ef52736e0638a5d955660afe8bb4ce30d" +
+	"d50547db7792829bf39f3e64db6e2f4d7cbec3c438f2c6ea7ed331e2c846ebd7f7cb134df33b7301" +
+	"e94181d4078a78df158536e5ba75e0628c83d5d29fcc38081e4414814bb1d6888afcbb008293f4da" +
+	"14ccdb69b8ebab7da95af77063e21ca6b03497ac0b755dc870d603eeb8a27a7678f77a7f02cbf04c" +
+	"5a124fa6284eef16526e80f2e54b8b4338f817458e3b41cd5a203aac4bec756b4f3381147fa60e31" +
+	"a0f7abf5c67084e8567ad281d123a21f6310ee2aaefad654b727d93a2d4f463a5ee556fc81649fdd" +
+	"7f8f7a5d422c0660eb8de0c63b9629ba735c402f21d8c35985f77611f40981e2e8a6ce9925b0f081" +
+	"8c8b52ba1147a9950933322ec3af5b5375ca751d0db8cea5f3e057726bf4f862c0968698d79f8318"
+
+// Cheap parameters, so that a test may seal and open many files.
+@(private = "file")
+TEST_PARAMETERS :: KeyBackupParameters {
+	memoryKiB   = 16,
+	passes      = 1,
+	parallelism = 1,
+}
+
+@(private = "file")
+TEST_PASSPHRASE :: "a test passphrase"
+
+@(private = "file")
+decodeKAT :: proc(text: string) -> []u8 {
+	data, err := hex.decode(transmute([]u8)text)
+	assert(err == nil, "expected valid hex in a vector")
+	return data
+}
+
+// The label's SHA-256, as label_bytes in e2ee-vectors.py.
+@(private = "file")
+testLabelBytes :: proc(label: string) -> [32]u8 {
+	return cast([32]u8)common.hashBytes(transmute([]u8)label)
+}
+
+// A filled backup: two servers, one pinned, and the pinned one's key store with a verified pin,
+// a room head, an encrypted conversation and one room chain. Free with KeyBackupContents_deinit.
+testKeyBackupContents :: proc() -> (contents: KeyBackupContents) {
+	contents.identityPrivateKey = cast(common.IdentityPrivateKeyBytes)testLabelBytes("identity")
+	contents.encryptionPrivateKey = cast(common.EncryptionPrivateKeyBytes)testLabelBytes("x25519")
+	seedD := testLabelBytes("seed d")
+	seedZ := testLabelBytes("seed z")
+	copy(contents.kemSeed[:32], seedD[:])
+	copy(contents.kemSeed[32:], seedZ[:])
+	contents.encryptionKeyCreatedAt = 1_763_078_400
+	contents.createdAt = 1_766_534_400
+	contents.displayName = strings.clone("Alice")
+	serverKey := cast(common.IdentityPublicKeyBytes)testLabelBytes("server")
+	append(
+		&contents.servers,
+		KeyBackupServer {
+			name = strings.clone("Home"),
+			shortName = strings.clone("Ho"),
+			host = strings.clone("chat.example.org"),
+			port = 12345,
+			displayName = strings.clone("Alice at home"),
+			pinned = true,
+			pinnedKey = serverKey,
+		},
+		KeyBackupServer {
+			name = strings.clone("Never joined"),
+			shortName = strings.clone("NJ"),
+			host = strings.clone("192.0.2.7"),
+			port = 4000,
+			displayName = strings.clone(""),
+		},
+	)
+	store := KeyStore {
+		loaded          = true,
+		writable        = true,
+		serverPublicKey = serverKey,
+	}
+	KeyStore_setPin(
+		&store,
+		KeyPin {
+			userID = 2,
+			identityPublicKey = cast(common.IdentityPublicKeyBytes)testLabelBytes("bob"),
+			encryptionPublicKey = cast(common.EncryptionPublicKeyBytes)testLabelBytes("bob x"),
+			createdAt = 1_763_000_000,
+			verified = true,
+			firstSeen = 1_763_000_001,
+			kemAlgorithm = .MLKEM768,
+			kemDigest = cast(common.KEMPublicKeyDigest)testLabelBytes("bob kem"),
+		},
+	)
+	KeyStore_setRoomHead(&store, 5, {version = 3, hash = testLabelBytes("head")})
+	KeyStore_markConversationEncrypted(&store, 2)
+	KeyStore_addRoomChain(
+		&store,
+		KeyStoreRoomChain {
+			roomID = 5,
+			epoch = 3,
+			senderUserID = 2,
+			chainID = {0 = 1, 15 = 3},
+			chainKey = cast(common.ChainKey)testLabelBytes("chain"),
+		},
+	)
+	append(&contents.stores, store)
+	return
+}
+
+@(private = "file")
+testSealedFile :: proc(contents: ^KeyBackupContents) -> []u8 {
+	header, headerErr := keyBackupNewHeader(TEST_PARAMETERS)
+	assert(headerErr == .None, "expected a random header")
+	file, err := keyBackupSeal(contents, TEST_PASSPHRASE, header)
+	assert(err == .None, fmt.tprintf("expected the backup to seal, got %v", err))
+	return file
+}
+
+// Opens a file that must not open, and expects nothing to be left in contents.
+@(private = "file")
+testOpenError :: proc(file: []u8, passphrase := TEST_PASSPHRASE) -> KeyBackupError {
+	contents: KeyBackupContents
+	err := keyBackupOpen(file, passphrase, &contents)
+	assert(err != .None, "expected the file not to open")
+	assert(
+		contents.identityPrivateKey == {} && contents.servers == nil && contents.stores == nil,
+		"expected a failed open to leave nothing behind",
+	)
+	return err
+}
+
+// RFC 9106, section 5.3: core's argon2id against the RFC's own vector.
+@(test)
+testKeyBackupArgon2idRFC9106 :: proc(t: ^testing.T) {
+	password, secret, ad, salt: [32]u8
+	slice.fill(password[:], 0x01)
+	slice.fill(salt[:16], 0x02)
+	slice.fill(secret[:8], 0x03)
+	slice.fill(ad[:12], 0x04)
+	parameters := argon2id.Parameters {
+		memory_size = 32,
+		passes      = 3,
+		parallelism = 4,
+	}
+	tag: [32]u8
+	err := argon2id.derive(&parameters, password[:], salt[:16], tag[:], secret[:8], ad[:12])
+	testing.expect_value(t, err, nil)
+	expected := decodeKAT("0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")
+	defer delete(expected)
+	testing.expect(t, slice.equal(tag[:], expected), "expected RFC 9106's argon2id tag")
+}
+
+// The key of a new file: argon2id with 64 MiB, 3 passes, 1 lane.
+@(test)
+testKeyBackupKeyVector :: proc(t: ^testing.T) {
+	testing.expect_value(
+		t,
+		KEY_BACKUP_ARGON2ID,
+		KeyBackupParameters{memoryKiB = 65536, passes = 3, parallelism = 1},
+	)
+	header := KeyBackupHeader {
+		parameters = KEY_BACKUP_ARGON2ID,
+	}
+	salt := testLabelBytes("haychat-key-backup-test-1-salt")
+	copy(header.salt[:], salt[:])
+	key: [KEY_BACKUP_KEY_SIZE]u8
+	testing.expect_value(t, keyBackupDeriveKey(KAT_PASSPHRASE, header, &key), KeyBackupError.None)
+	expected := decodeKAT(KAT_KEY_BACKUP_KEY)
+	defer delete(expected)
+	testing.expect(t, slice.equal(key[:], expected), "expected the vector's key")
+}
+
+// The independent implementation's file opens, and sealing the same contents with its header
+// gives the same bytes.
+@(test)
+testKeyBackupFileVector :: proc(t: ^testing.T) {
+	file := decodeKAT(KAT_KEY_BACKUP_NO_STORES)
+	defer delete(file)
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	testing.expect_value(t, keyBackupOpen(file, KAT_PASSPHRASE, &contents), KeyBackupError.None)
+	identity := testLabelBytes("haychat-key-backup-test-identity")
+	encryption := testLabelBytes("haychat-key-backup-test-encryption")
+	kemD := testLabelBytes("haychat-key-backup-test-kem-d")
+	kemZ := testLabelBytes("haychat-key-backup-test-kem-z")
+	testing.expect(t, slice.equal(contents.identityPrivateKey[:], identity[:]))
+	testing.expect(t, slice.equal(contents.encryptionPrivateKey[:], encryption[:]))
+	testing.expect(t, slice.equal(contents.kemSeed[:32], kemD[:]))
+	testing.expect(t, slice.equal(contents.kemSeed[32:], kemZ[:]))
+	testing.expect_value(t, contents.encryptionKeyCreatedAt, 1_763_078_400)
+	testing.expect_value(t, contents.createdAt, 1_766_534_400)
+	testing.expect_value(t, contents.displayName, "Alice Å")
+	testing.expect_value(t, len(contents.stores), 0)
+	if testing.expect_value(t, len(contents.servers), 2) {
+		home, other := contents.servers[0], contents.servers[1]
+		testing.expect_value(t, home.name, "Home")
+		testing.expect_value(t, home.shortName, "Ho")
+		testing.expect_value(t, home.host, "chat.example.org")
+		testing.expect_value(t, home.port, 12345)
+		testing.expect_value(t, home.displayName, "Alice at home")
+		testing.expect(t, home.pinned, "expected the first server's pin")
+		testing.expect_value(t, other.name, "Never joined")
+		testing.expect_value(t, other.port, 4000)
+		testing.expect(t, !other.pinned, "expected no pin for the second server")
+	}
+
+	header, headerErr := keyBackupReadHeader(file)
+	testing.expect_value(t, headerErr, KeyBackupError.None)
+	sealed, sealErr := keyBackupSeal(&contents, KAT_PASSPHRASE, header)
+	defer delete(sealed)
+	testing.expect_value(t, sealErr, KeyBackupError.None)
+	testing.expect(t, slice.equal(sealed, file), "expected the vector's bytes")
+}
+
+@(test)
+testKeyBackupStoreVector :: proc(t: ^testing.T) {
+	file := decodeKAT(KAT_KEY_BACKUP_WITH_STORE)
+	defer delete(file)
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	testing.expect_value(t, keyBackupOpen(file, KAT_PASSPHRASE, &contents), KeyBackupError.None)
+	if !testing.expect_value(t, len(contents.stores), 1) {
+		return
+	}
+	store := &contents.stores[0]
+	testing.expect_value(t, store.serverPublicKey, contents.servers[0].pinnedKey)
+	pin, pinned := KeyStore_pin(store, 2)
+	testing.expect(t, pinned && pin.verified, "expected user 2 pinned and verified")
+	testing.expect_value(t, KeyStore_roomHead(store^, 5).version, 3)
+	testing.expect(t, KeyStore_conversationEncrypted(store^, 2), "expected the no-downgrade flag")
+}
+
+@(test)
+testKeyBackupRoundTrip :: proc(t: ^testing.T) {
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	file := testSealedFile(&made)
+	defer delete(file)
+	opened: KeyBackupContents
+	defer KeyBackupContents_deinit(&opened)
+	testing.expect_value(t, keyBackupOpen(file, TEST_PASSPHRASE, &opened), KeyBackupError.None)
+
+	testing.expect(t, opened.identityPrivateKey == made.identityPrivateKey, "identity key")
+	testing.expect(t, opened.encryptionPrivateKey == made.encryptionPrivateKey, "X25519 key")
+	testing.expect(t, opened.kemSeed == made.kemSeed, "ML-KEM seed")
+	testing.expect_value(t, opened.encryptionKeyCreatedAt, made.encryptionKeyCreatedAt)
+	testing.expect_value(t, opened.createdAt, made.createdAt)
+	testing.expect_value(t, opened.displayName, made.displayName)
+	testing.expect_value(t, len(opened.servers), 2)
+	for server, index in opened.servers {
+		testing.expect_value(t, server, made.servers[index])
+	}
+	testing.expect_value(t, len(opened.stores), 1)
+	before, after := &made.stores[0], &opened.stores[0]
+	testing.expect_value(t, after.serverPublicKey, before.serverPublicKey)
+	testing.expect(t, after.writable, "expected a usable key store")
+	testing.expect_value(t, len(after.pins), 1)
+	testing.expect_value(t, after.pins[0].verified, true)
+	testing.expect_value(t, after.pins[0].identityPublicKey, before.pins[0].identityPublicKey)
+	testing.expect_value(t, after.pins[0].encryptionPublicKey, before.pins[0].encryptionPublicKey)
+	testing.expect_value(t, after.pins[0].kemDigest, before.pins[0].kemDigest)
+	testing.expect_value(t, after.pins[0].createdAt, before.pins[0].createdAt)
+	testing.expect_value(t, after.pins[0].firstSeen, before.pins[0].firstSeen)
+	testing.expect_value(t, KeyStore_roomHead(after^, 5), KeyStore_roomHead(before^, 5))
+	testing.expect(t, KeyStore_conversationEncrypted(after^, 2), "expected the no-downgrade flag")
+}
+
+// The received-chain cache never enters a backup, in the plaintext or after an import.
+@(test)
+testKeyBackupLeavesOutRoomChains :: proc(t: ^testing.T) {
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	testing.expect_value(t, len(made.stores[0].roomChains), 1)
+	plaintext: [dynamic]u8
+	defer delete(plaintext)
+	testing.expect_value(t, keyBackupEncodeContents(&plaintext, &made), KeyBackupError.None)
+	chainKey := made.stores[0].roomChains[0].chainKey
+	chainKeyHex := common.encodeBytesToHex(chainKey[:])
+	defer delete(chainKeyHex)
+	testing.expect(
+		t,
+		!strings.contains(string(plaintext[:]), chainKeyHex),
+		"expected no chain key in the plaintext",
+	)
+	testing.expect_value(t, len(made.stores[0].roomChains), 1)
+
+	// A file that carries chains anyway (another build wrote it) imports without them.
+	storeBytes, encoded := keyStoreEncode(made.stores[0])
+	defer delete(storeBytes)
+	testing.expect(t, encoded, "expected the key store to encode")
+	withChains: [dynamic]u8
+	defer delete(withChains)
+	storesAt := len(plaintext) - testStoreEntryLength(plaintext[:], made.stores[0])
+	append(&withChains, ..plaintext[:storesAt])
+	append(&withChains, ..made.stores[0].serverPublicKey[:])
+	length: [4]u8
+	endian.unchecked_put_u32le(length[:], u32(len(storeBytes)))
+	append(&withChains, ..length[:])
+	append(&withChains, ..storeBytes)
+	opened: KeyBackupContents
+	defer KeyBackupContents_deinit(&opened)
+	testing.expect_value(t, keyBackupDecodeContents(withChains[:], &opened), KeyBackupError.None)
+	testing.expect_value(t, len(opened.stores), 1)
+	testing.expect_value(t, len(opened.stores[0].roomChains), 0)
+}
+
+// The bytes the last key store takes at the end of plaintext.
+@(private = "file")
+testStoreEntryLength :: proc(plaintext: []u8, store: KeyStore) -> int {
+	key := store.serverPublicKey
+	at := strings.last_index(string(plaintext), string(key[:]))
+	assert(at > 0, "expected the store's server key in the plaintext")
+	return len(plaintext) - at
+}
+
+@(test)
+testKeyBackupWrongPassphrase :: proc(t: ^testing.T) {
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	file := testSealedFile(&made)
+	defer delete(file)
+	for passphrase in ([]string {
+			"",
+			"a test passphrasf",
+			"a test passphrase ",
+			"A test passphrase",
+		}) {
+		testing.expect_value(t, testOpenError(file, passphrase), KeyBackupError.WrongPassphrase)
+	}
+	long := strings.repeat("x", KEY_BACKUP_PASSPHRASE_MAX_BYTES + 1)
+	defer delete(long)
+	testing.expect_value(t, testOpenError(file, long), KeyBackupError.WrongPassphrase)
+	text := keyBackupErrorText(.WrongPassphrase)
+	testing.expect(
+		t,
+		strings.contains(text, "passphrase") && strings.contains(text, "damaged"),
+		"expected the message to name both a wrong passphrase and a damaged file",
+	)
+}
+
+// Every byte of the header is authenticated or refused, and so is every byte of the body.
+@(test)
+testKeyBackupTampered :: proc(t: ^testing.T) {
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	file := testSealedFile(&made)
+	defer delete(file)
+	for index in 0 ..< KEY_BACKUP_HEADER_SIZE {
+		file[index] ~= 1
+		err := testOpenError(file)
+		file[index] ~= 1
+		switch {
+		case index < 8:
+			testing.expectf(t, err == .NotABackup, "byte %d: %v", index, err)
+		case index < 12:
+			// Version 0 is none of ours, every other change is a higher version.
+			expected: KeyBackupError = .NotABackup if index == 8 else .NewerVersion
+			testing.expectf(t, err == expected, "byte %d: %v", index, err)
+		case index < 24:
+			testing.expectf(
+				t,
+				err == .WrongPassphrase || err == .BadParameters,
+				"byte %d: %v",
+				index,
+				err,
+			)
+		case:
+			testing.expectf(t, err == .WrongPassphrase, "byte %d: %v", index, err)
+		}
+	}
+	for index := KEY_BACKUP_HEADER_SIZE; index < len(file); index += 37 {
+		file[index] ~= 0x80
+		testing.expect_value(t, testOpenError(file), KeyBackupError.WrongPassphrase)
+		file[index] ~= 0x80
+	}
+	file[len(file) - 1] ~= 1
+	testing.expect_value(t, testOpenError(file), KeyBackupError.WrongPassphrase)
+	file[len(file) - 1] ~= 1
+	opened: KeyBackupContents
+	defer KeyBackupContents_deinit(&opened)
+	testing.expect_value(t, keyBackupOpen(file, TEST_PASSPHRASE, &opened), KeyBackupError.None)
+}
+
+@(test)
+testKeyBackupTruncated :: proc(t: ^testing.T) {
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	file := testSealedFile(&made)
+	defer delete(file)
+	testing.expect_value(t, testOpenError(nil), KeyBackupError.NotABackup)
+	for length in 1 ..< KEY_BACKUP_HEADER_SIZE + KEY_BACKUP_TAG_SIZE {
+		testing.expect_value(t, testOpenError(file[:length]), KeyBackupError.Truncated)
+	}
+	// Longer than an empty backup, so only the AEAD can tell.
+	for length := KEY_BACKUP_HEADER_SIZE + KEY_BACKUP_TAG_SIZE; length < len(file); length += 41 {
+		testing.expect_value(t, testOpenError(file[:length]), KeyBackupError.WrongPassphrase)
+	}
+	testing.expect_value(t, testOpenError(file[:len(file) - 1]), KeyBackupError.WrongPassphrase)
+}
+
+@(test)
+testKeyBackupUnknownVersion :: proc(t: ^testing.T) {
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	file := testSealedFile(&made)
+	defer delete(file)
+	endian.unchecked_put_u32le(file[8:], KEY_BACKUP_VERSION + 1)
+	testing.expect_value(t, testOpenError(file), KeyBackupError.NewerVersion)
+	// Its header may be shorter than ours: the version still decides.
+	testing.expect_value(t, testOpenError(file[:12]), KeyBackupError.NewerVersion)
+	testing.expect(
+		t,
+		strings.contains(keyBackupErrorText(.NewerVersion), "newer version"),
+		"expected its own message for an unknown version",
+	)
+	testing.expect_value(
+		t,
+		testOpenError(transmute([]u8)string(`{"private_key": "00"}`)),
+		KeyBackupError.NotABackup,
+	)
+}
+
+// A header cannot make the client spend more than the bounds: these are refused before
+// anything is allocated, so the test would take gigabytes and minutes if they were not.
+@(test)
+testKeyBackupParameterBounds :: proc(t: ^testing.T) {
+	Case :: struct {
+		parameters: KeyBackupParameters,
+		valid:      bool,
+	}
+	cases := []Case {
+		{KEY_BACKUP_ARGON2ID, true},
+		{{8, 1, 1}, true},
+		{{32, 1, 4}, true},
+		{{KEY_BACKUP_MEMORY_MAX_KIB, 4, 1}, true},
+		{{KEY_BACKUP_MEMORY_MAX_KIB / 4, KEY_BACKUP_PASSES_MAX, 1}, true},
+		{{0, 0, 0}, false},
+		{{7, 1, 1}, false}, // argon2id needs 8 KiB per lane, and panics below it
+		{{31, 1, 4}, false},
+		{{64, 0, 1}, false},
+		{{64, 1, 0}, false},
+		{{64, 1, KEY_BACKUP_PARALLELISM_MAX + 1}, false},
+		{{64, KEY_BACKUP_PASSES_MAX + 1, 1}, false},
+		{{KEY_BACKUP_MEMORY_MAX_KIB + 1, 1, 1}, false},
+		{{KEY_BACKUP_MEMORY_MAX_KIB, 5, 1}, false}, // each in range, the product not
+		{{max(u32), max(u32), max(u32)}, false},
+		{{max(u32), 1, 1}, false},
+		{{64, max(u32), 1}, false},
+	}
+	file := make([]u8, KEY_BACKUP_HEADER_SIZE + KEY_BACKUP_TAG_SIZE + 64)
+	defer delete(file)
+	refusing := mem.Allocator {
+		procedure = testRefusingAllocatorProc,
+	}
+	for entry in cases {
+		testing.expect_value(t, keyBackupParametersAreValid(entry.parameters), entry.valid)
+		headerBytes := keyBackupWriteHeader({parameters = entry.parameters})
+		copy(file, headerBytes[:])
+		header, err := keyBackupReadHeader(file)
+		testing.expect_value(t, err, KeyBackupError.None if entry.valid else .BadParameters)
+		if entry.valid {
+			testing.expect_value(t, header.parameters, entry.parameters)
+			continue
+		}
+		context.allocator = refusing
+		testing.expect_value(t, testOpenError(file), KeyBackupError.BadParameters)
+		key: [KEY_BACKUP_KEY_SIZE]u8
+		testing.expect_value(
+			t,
+			keyBackupDeriveKey(TEST_PASSPHRASE, {parameters = entry.parameters}, &key),
+			KeyBackupError.BadParameters,
+		)
+	}
+
+	// The memory the header asks for may still not be there.
+	headerBytes := keyBackupWriteHeader({parameters = KEY_BACKUP_ARGON2ID})
+	copy(file, headerBytes[:])
+	{
+		context.allocator = mem.Allocator {
+			procedure = testOutOfMemoryAllocatorProc,
+		}
+		testing.expect_value(t, testOpenError(file), KeyBackupError.OutOfMemory)
+	}
+}
+
+@(private = "file")
+testRefusingAllocatorProc :: proc(
+	allocatorData: rawptr,
+	mode: mem.Allocator_Mode,
+	size, alignment: int,
+	oldMemory: rawptr,
+	oldSize: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	mem.Allocator_Error,
+) {
+	assert(mode != .Alloc && mode != .Alloc_Non_Zeroed, "expected no allocation", loc)
+	return nil, nil
+}
+
+@(private = "file")
+testOutOfMemoryAllocatorProc :: proc(
+	allocatorData: rawptr,
+	mode: mem.Allocator_Mode,
+	size, alignment: int,
+	oldMemory: rawptr,
+	oldSize: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	mem.Allocator_Error,
+) {
+	return nil, .Out_Of_Memory
+}
+
+// Two backups of the same contents under the same passphrase share neither salt nor nonce: the
+// same key and nonce twice would give both away.
+@(test)
+testKeyBackupFreshSaltAndNonce :: proc(t: ^testing.T) {
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	first, second := testSealedFile(&made), testSealedFile(&made)
+	defer delete(first)
+	defer delete(second)
+	firstHeader, firstErr := keyBackupReadHeader(first)
+	secondHeader, secondErr := keyBackupReadHeader(second)
+	testing.expect_value(t, firstErr, KeyBackupError.None)
+	testing.expect_value(t, secondErr, KeyBackupError.None)
+	testing.expect(t, firstHeader.salt != secondHeader.salt, "expected another salt")
+	testing.expect(t, firstHeader.nonce != secondHeader.nonce, "expected another nonce")
+	testing.expect(t, firstHeader.salt != {} && firstHeader.nonce != {}, "expected random ones")
+	testing.expect(
+		t,
+		!slice.equal(first[KEY_BACKUP_HEADER_SIZE:], second[KEY_BACKUP_HEADER_SIZE:]),
+		"expected another ciphertext",
+	)
+}
+
+// Names and addresses HayChat would not take in its settings are refused in a backup, however it
+// was made, and never written into one.
+@(test)
+testKeyBackupNames :: proc(t: ^testing.T) {
+	Change :: struct {
+		field: enum {
+			DisplayName,
+			ServerName,
+			ShortName,
+			ServerDisplayName,
+			Host,
+			Port,
+		},
+		text:  string,
+		port:  i32,
+		ok:    bool,
+		says:  string, // what the user is told is wrong
+	}
+	for change in ([]Change {
+			{field = .DisplayName, text = "", ok = true},
+			{field = .DisplayName, text = "Zoë", ok = true},
+			{field = .DisplayName, text = "Al", says = `your display name "Al"`},
+			{field = .DisplayName, text = " Alice"},
+			{field = .DisplayName, text = "Alice\nBob"},
+			{field = .DisplayName, text = "a name that is longer than 32 bytes"},
+			{field = .ServerName, text = "", ok = true},
+			{
+				field = .ServerName,
+				text = "Home\n•  good.example",
+				says = `the name of the server "Home\n•  good.example"`,
+			},
+			{
+				field = .ShortName,
+				text = "H\x1b",
+				says = `the short name "H\e" of the server "Never joined"`,
+			},
+			{field = .ServerDisplayName, text = "", ok = true},
+			{
+				field = .ServerDisplayName,
+				text = "A\tB C",
+				says = `your display name "A\tB C" on the server "Never joined"`,
+			},
+			{field = .Host, text = "::1", ok = true},
+			{field = .Host, text = ""},
+			{
+				field = .Host,
+				text = "chat.example.org ",
+				says = `the address "chat.example.org " of the server "Never joined"`,
+			},
+			{field = .Host, text = "chat.example.org:1"},
+			{field = .Host, text = "chat.example.org/x"},
+			{field = .Host, text = "chat\x00.example.org"},
+			{field = .Port, port = 1, ok = true},
+			{field = .Port, port = 65535, ok = true},
+			{field = .Port, port = 0, says = `the port 0 of the server "Never joined"`},
+			{field = .Port, port = -1},
+			{field = .Port, port = 65536},
+		}) {
+		made := testKeyBackupContents()
+		defer KeyBackupContents_deinit(&made)
+		server := &made.servers[1]
+		text: ^string
+		switch change.field {
+		case .DisplayName:
+			text = &made.displayName
+		case .ServerName:
+			text = &server.name
+		case .ShortName:
+			text = &server.shortName
+		case .ServerDisplayName:
+			text = &server.displayName
+		case .Host:
+			text = &server.host
+		case .Port:
+			server.port = change.port
+		}
+		if text != nil {
+			delete(text^)
+			text^ = strings.clone(change.text)
+		}
+		problem, ok := keyBackupCheckNames(&made)
+		testing.expectf(t, ok == change.ok, "%v: expected ok %v", change, change.ok)
+		testing.expect(t, ok == (len(problem) == 0), "expected a problem named")
+		if len(change.says) > 0 {
+			testing.expect_value(t, problem, change.says)
+		}
+		plaintext: [dynamic]u8
+		defer delete(plaintext)
+		expected := KeyBackupError.None if change.ok else KeyBackupError.BadNames
+		testing.expect_value(t, keyBackupEncodeContents(&plaintext, &made), expected)
+	}
+
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	// A server without a name is called by its place.
+	delete(made.servers[1].name)
+	made.servers[1].name = ""
+	made.servers[1].port = 0
+	problem, _ := keyBackupCheckNames(&made)
+	testing.expect_value(t, problem, "the port 0 of server 2 in the list")
+	made.servers[1].name = strings.clone("Never joined")
+	made.servers[1].port = 4000
+
+	// The decoder asks the same question of a file somebody else made.
+	plaintext: [dynamic]u8
+	defer delete(plaintext)
+	testing.expect_value(t, keyBackupEncodeContents(&plaintext, &made), KeyBackupError.None)
+	for swap in ([][2]string {
+			{"Alice", "Ali\nb"},
+			{"chat.example.org", "chat.example/org"},
+			{"Never joined", "Never\njoined"},
+		}) {
+		at := strings.index(string(plaintext[:]), swap[0])
+		testing.expect(t, at > 0, "expected the text in the plaintext")
+		copy(plaintext[at:], swap[1])
+		contents: KeyBackupContents
+		err := keyBackupDecodeContents(plaintext[:], &contents)
+		testing.expect_value(t, err, KeyBackupError.BadContents)
+		copy(plaintext[at:], swap[0])
+	}
+}
+
+@(test)
+testKeyBackupPassphraseRule :: proc(t: ^testing.T) {
+	Case :: struct {
+		passphrase: string,
+		expected:   KeyBackupError,
+	}
+	cases := []Case {
+		{"", .PassphraseTooShort},
+		{"elevenchars", .PassphraseTooShort},
+		{"twelve chars", .None},
+		{"            ", .None}, // no composition rule
+		{"åäöåäöåäöåä", .PassphraseTooShort}, // 11 characters, 22 bytes
+		{"åäöåäöåäöåäö", .None},
+	}
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	for entry in cases {
+		testing.expect_value(t, keyBackupCheckPassphrase(entry.passphrase), entry.expected)
+		file, err := keyBackupSeal(&made, entry.passphrase, {parameters = TEST_PARAMETERS})
+		defer delete(file)
+		testing.expect_value(t, err, entry.expected)
+		testing.expect_value(t, len(file) > 0, entry.expected == .None)
+	}
+	long := strings.repeat("x", KEY_BACKUP_PASSPHRASE_MAX_BYTES + 1)
+	defer delete(long)
+	testing.expect_value(t, keyBackupCheckPassphrase(long), KeyBackupError.PassphraseTooLong)
+}
+
+// The decoder on plaintexts that a passphrase holder could have written by hand: every cut,
+// something left over, and counts and lengths that promise more than there is.
+@(test)
+testKeyBackupDecodeBounds :: proc(t: ^testing.T) {
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	plaintext: [dynamic]u8
+	defer delete(plaintext)
+	testing.expect_value(t, keyBackupEncodeContents(&plaintext, &made), KeyBackupError.None)
+	expectBad :: proc(t: ^testing.T, data: []u8, loc := #caller_location) {
+		contents: KeyBackupContents
+		err := keyBackupDecodeContents(data, &contents)
+		testing.expect_value(t, err, KeyBackupError.BadContents, loc)
+	}
+	for length in 0 ..< len(plaintext) {
+		// The key store's bytes are all alike to the reader; sample them.
+		if length < 400 || length % 97 == 0 {
+			expectBad(t, plaintext[:length])
+		}
+	}
+	append(&plaintext, 0)
+	expectBad(t, plaintext[:])
+	pop(&plaintext)
+
+	serverCountAt := 32 + 32 + 64 + 8 + 8 + 2 + len("Alice")
+	testing.expect_value(t, endian.unchecked_get_u32le(plaintext[serverCountAt:]), 2)
+	for count in ([]u32{3, KEY_BACKUP_SERVERS_MAX, KEY_BACKUP_SERVERS_MAX + 1, max(u32)}) {
+		endian.unchecked_put_u32le(plaintext[serverCountAt:], count)
+		expectBad(t, plaintext[:])
+	}
+	endian.unchecked_put_u32le(plaintext[serverCountAt:], 2)
+
+	storeLengthAt := len(plaintext) - testStoreEntryLength(plaintext[:], made.stores[0]) + 32
+	storeLength := endian.unchecked_get_u32le(plaintext[storeLengthAt:])
+	for length in ([]u32{0, storeLength - 1, storeLength + 1, 1 << 31, max(u32)}) {
+		endian.unchecked_put_u32le(plaintext[storeLengthAt:], length)
+		expectBad(t, plaintext[:])
+	}
+	endian.unchecked_put_u32le(plaintext[storeLengthAt:], storeLength)
+
+	// A key store of another server than the entry says, and the same store twice.
+	plaintext[storeLengthAt - 32] ~= 1
+	expectBad(t, plaintext[:])
+	plaintext[storeLengthAt - 32] ~= 1
+	endian.unchecked_put_u32le(plaintext[storeLengthAt - 36:], 2)
+	entry := slice.clone(plaintext[storeLengthAt - 32:])
+	defer delete(entry)
+	append(&plaintext, ..entry)
+	expectBad(t, plaintext[:])
+	resize(&plaintext, len(plaintext) - len(entry))
+	endian.unchecked_put_u32le(plaintext[storeLengthAt - 36:], 1)
+
+	// No keys, and a name that is not UTF-8.
+	identity := made.identityPrivateKey
+	slice.zero(plaintext[:32])
+	expectBad(t, plaintext[:])
+	copy(plaintext[:], identity[:])
+	plaintext[serverCountAt - 1] = 0xff
+	expectBad(t, plaintext[:])
+	plaintext[serverCountAt - 1] = 'e'
+
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	testing.expect_value(
+		t,
+		keyBackupDecodeContents(plaintext[:], &contents),
+		KeyBackupError.None,
+	)
+}
+
+@(test)
+testKeyBackupNewerKeyStore :: proc(t: ^testing.T) {
+	made := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&made)
+	plaintext: [dynamic]u8
+	defer delete(plaintext)
+	testing.expect_value(t, keyBackupEncodeContents(&plaintext, &made), KeyBackupError.None)
+	current := fmt.tprintf(`"format": %d`, KEY_STORE_FORMAT)
+	at := strings.index(string(plaintext[:]), current)
+	if !testing.expect(t, at > 0, "expected the key store's format in the plaintext") {
+		return
+	}
+	newer := fmt.tprintf(`"format": %d`, KEY_STORE_FORMAT + 1)
+	copy(plaintext[at:], newer)
+	contents: KeyBackupContents
+	testing.expect_value(
+		t,
+		keyBackupDecodeContents(plaintext[:], &contents),
+		KeyBackupError.NewerKeyStore,
+	)
+}

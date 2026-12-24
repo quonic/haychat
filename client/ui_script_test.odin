@@ -391,6 +391,26 @@ testUIScriptParsesFileDialogCommands :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+testUIScriptResultsHideTypedPassphrases :: proc(t: ^testing.T) {
+	command := UIScriptCommand {
+		kind = .Type,
+		text = "correct horse battery",
+	}
+	testing.expect(
+		t,
+		uiScriptResult(&command, false).text == command.text,
+		"expected a result to say what was typed into an ordinary input",
+	)
+	hidden := uiScriptResult(&command, true)
+	testing.expectf(
+		t,
+		hidden.ok && hidden.text == UI_SCRIPT_HIDDEN_TEXT,
+		"expected a result not to say what was typed into a password input, got %v",
+		hidden,
+	)
+}
+
 // #136: hold-keys takes on or off.
 @(test)
 testUIScriptParsesHoldKeys :: proc(t: ^testing.T) {
