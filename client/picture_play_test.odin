@@ -2,9 +2,11 @@ package client
 
 import "core:fmt"
 import "core:math"
+import "core:math/rand"
 import "core:slice"
 import "core:testing"
 import "core:time"
+import "../common"
 import "picture"
 import "picturehost"
 import "ui"
@@ -33,6 +35,9 @@ PlayTest_init :: proc(test: ^PlayTest, messageIDs: []int, width: u16 = 460, heig
 	test.active = true
 	for messageID in messageIDs {
 		showTestMessage(&test.show, messageID, width, height)
+		picturesTestEntry(&test.state, messageID).files[0].sha256 = {
+			0 = u8(messageID),
+		}
 	}
 	showTestLoad(&test.show, messageIDs)
 	for _ in 0 ..= len(messageIDs) {
@@ -805,6 +810,20 @@ testFlashesAreCountedTogether :: proc(t: ^testing.T) {
 	playTestExpectMotion(&other, 1, .Flashes)
 }
 
+// What flashes too often by itself.
+@(private = "file")
+flashTestTooOften :: proc(
+	flashes: ^PictureFlashes,
+	pixels: []u8,
+	width, height: int,
+	drawn: [2]f32,
+	now: time.Tick,
+) -> f32 {
+	screen: PictureScreenFlashes
+	tooOften, _ := PictureFlashes_add(flashes, &screen, pixels, width, height, drawn, 0, now)
+	return tooOften
+}
+
 // What the detector sees in a picture, drawn by paint for each picture (share is of its area).
 @(test)
 testFlashesInAPicture :: proc(t: ^testing.T) {
@@ -861,6 +880,21 @@ testFlashesInAPicture :: proc(t: ^testing.T) {
 					return step % 2 == 0 ? {0, 0, 255, 255} : {0, 78, 0, 255}
 				},
 				0,
+			},
+			{
+				// Red is 77 % of the first and 81 % of the second. Each beside a green as bright.
+				"a red that is not strong",
+				proc(step, x, y: int) -> [4]u8 {
+					return step % 2 == 0 ? {255, 0, 149, 255} : {0, 155, 0, 255}
+				},
+				0,
+			},
+			{
+				"a red that is just strong enough",
+				proc(step, x, y: int) -> [4]u8 {
+					return step % 2 == 0 ? {255, 0, 134, 255} : {0, 153, 0, 255}
+				},
+				1,
 			},
 			{
 				"nothing and the gray behind it",
@@ -950,7 +984,7 @@ testFlashesInAPicture :: proc(t: ^testing.T) {
 				pixel = item.paint(step, index % W, index / W)
 			}
 			bytes := slice.to_bytes(pixels)
-			most = max(most, PictureFlashes_add(flashes, bytes, W, H, {W, H}, now))
+			most = max(most, flashTestTooOften(flashes, bytes, W, H, {W, H}, now))
 			now = time.tick_add(now, 50 * time.Millisecond)
 		}
 		share := most / (W * H)
@@ -974,7 +1008,7 @@ testFlashesInAPicture :: proc(t: ^testing.T) {
 			most: f32
 			for step in 0 ..< 10 {
 				slice.fill(pixels, playTestBlackAndWhite(step))
-				most = max(most, PictureFlashes_add(flashes, pixels, size.x, size.y, drawn, now))
+				most = max(most, flashTestTooOften(flashes, pixels, size.x, size.y, drawn, now))
 				now = time.tick_add(now, 50 * time.Millisecond)
 			}
 			testing.expectf(t, abs(most - drawn.x * drawn.y) < 1, "%v: %v", size, most)
@@ -1097,7 +1131,7 @@ testFlashesAreWCAGs :: proc(t: ^testing.T) {
 		for step in 0 ..< steps {
 			FlashTestBars_paint(bars, pixels, width, step)
 			now := time.tick_add(start, time.Duration(step) * 50 * time.Millisecond)
-			found := PictureFlashes_add(
+			found := flashTestTooOften(
 				flashes,
 				slice.to_bytes(pixels),
 				width,
@@ -1176,6 +1210,408 @@ testFlashesAreWCAGs :: proc(t: ^testing.T) {
 	testing.expectf(t, stopped >= 30 && plays >= 30, "%d stopped, %d play", stopped, plays)
 }
 
+// What flashes in exactly one field is found whole, wherever that lies between the tiles.
+@(test)
+testFlashesInOneField :: proc(t: ^testing.T) {
+	W :: 460
+	H :: 320
+	FIELD :: [2]int{341, 256}
+	pixels := make([][4]u8, W * H, context.temp_allocator)
+	for offset in ([][2]int{{0, 0}, {7, 0}, {0, 7}, {1, 3}, {15, 9}, {119, 64}}) {
+		for top in ([]f32{0, 5, -3}) {
+			flashes: PictureFlashes
+			defer PictureFlashes_destroy(&flashes)
+			screen: PictureScreenFlashes
+			defer PictureScreenFlashes_destroy(&screen)
+			start := time.tick_now()
+			tooOften: f32
+			back: PictureFlashTiles
+			for step in 0 ..< 8 {
+				for &pixel, index in pixels {
+					at := [2]int{index % W, index / W} - offset
+					inField := at.x >= 0 && at.y >= 0 && at.x < FIELD.x && at.y < FIELD.y
+					level := u8(inField && step % 2 == 1 ? 255 : 0)
+					pixel = {level, level, level, 255}
+				}
+				now := time.tick_add(start, time.Duration(step) * 50 * time.Millisecond)
+				bytes := slice.to_bytes(pixels)
+				tooOften, back = PictureFlashes_add(
+					&flashes,
+					&screen,
+					bytes,
+					W,
+					H,
+					{W, H},
+					top,
+					now,
+				)
+			}
+			for area in ([]f32{tooOften, back.most}) {
+				testing.expectf(t, abs(area - 341 * 256) < 1, "%v, %v: %v", offset, top, area)
+			}
+		}
+	}
+}
+
+// ── The flashes of the window ────────────────────────────────────
+
+// Whatever flashes in turn is counted together, however the pixels do it. What moves is not.
+@(test)
+testFlashesInTurn :: proc(t: ^testing.T) {
+	W :: 460
+	H :: 320
+	Case :: struct {
+		name:    string,
+		beat:    [2]int, // from each picture to the next, in ms, in turn
+		// Of the picture after so many: whether the pixel is bright.
+		bright:  proc(step, x, y: int) -> bool,
+		stopsAt: int, // the picture that would end the fourth flash, or -1
+	}
+	for item in ([]Case {
+			{
+				// Each half 2.9 times a second.
+				"two halves",
+				{80, 90},
+				proc(step, x, y: int) -> bool {
+					return (step + (x < W / 2 ? 1 : 0)) / 2 % 2 == 1
+				},
+				8,
+			},
+			{
+				"three groups of columns",
+				{60, 60},
+				proc(step, x, y: int) -> bool {return (step + 2 - x % 3) / 3 % 2 == 1},
+				10,
+			},
+			{
+				// Each of them is less than a quarter, which is no flash.
+				"five groups of columns",
+				{40, 40},
+				proc(step, x, y: int) -> bool {return (step + 4 - x % 5) / 5 % 2 == 1},
+				-1,
+			},
+			{
+				// As many pixels become darker as brighter, each less than a quarter.
+				"two halves with columns in counterphase",
+				{80, 90},
+				proc(step, x, y: int) -> bool {
+					other := (step + (x < W / 2 ? 1 : 0)) / 2 % 2 == 1
+					return x % 4 == 0 ? other : x % 4 == 1 ? !other : false
+				},
+				8,
+			},
+			{
+				// They become bright one after the other, each less than a quarter, and dark at
+				// the same moment.
+				"two halves that rise in two steps",
+				{85, 85},
+				proc(step, x, y: int) -> bool {
+					phase := (step + (x < W / 2 ? 0 : 2)) % 4
+					return x % 3 == 0 ? phase == 1 || phase == 2 : x % 3 == 1 ? phase == 2 : false
+				},
+				9,
+			},
+			{
+				// A third of all pixels goes back with each picture, half of them up, on changes of
+				// two to five pictures ago.
+				"pixels that change when they like",
+				{100, 100},
+				proc(step, x, y: int) -> bool {
+					chance := (x * 7919 + y * 104729) / 8
+					every := 2 + chance % 4
+					return (step + chance / 4 % (every * 2)) / every % 2 == 1
+				},
+				-1,
+			},
+		}) {
+		flashes: PictureFlashes
+		defer PictureFlashes_destroy(&flashes)
+		screen: PictureScreenFlashes
+		defer PictureScreenFlashes_destroy(&screen)
+		pixels := make([][4]u8, W * H, context.temp_allocator)
+		now := time.tick_now()
+		stopsAt := -1
+		for step in 0 ..< 40 {
+			for &pixel, index in pixels {
+				level := u8(item.bright(step, index % W, index / W) ? 255 : 0)
+				pixel = {level, level, level, 255}
+			}
+			tooOften, back := PictureFlashes_add(
+				&flashes,
+				&screen,
+				slice.to_bytes(pixels),
+				W,
+				H,
+				{W, H},
+				0,
+				now,
+			)
+			testing.expectf(t, tooOften == 0, "%s: too often by itself", item.name)
+			if PictureScreenFlashes_add(&screen, back, now) {
+				stopsAt = step
+				break
+			}
+			now = time.tick_add(now, time.Duration(item.beat[step % 2]) * time.Millisecond)
+		}
+		testing.expectf(t, stopsAt == item.stopsAt, "%s: stops at %d", item.name, stopsAt)
+	}
+}
+
+// The same rule for GIFs made by chance, against its words put as plainly as can be.
+@(test)
+testFlashesOfTheWindowByChance :: proc(t: ^testing.T) {
+	W :: 16
+	H :: 12
+	GROUPS :: 6
+	Pixel :: struct {
+		group:  int, // or none
+		other:  bool, // it is bright while its group is dark
+		bright: bool,
+		// Its last change: when, in which picture, in which the one before that was, and whether
+		// it ended a flash.
+		at:     f64,
+		last:   int,
+		before: int,
+		ended:  bool,
+	}
+	stopped := 0
+	for _ in 0 ..< 400 {
+		flashes: PictureFlashes
+		defer PictureFlashes_destroy(&flashes)
+		screen: PictureScreenFlashes
+		defer PictureScreenFlashes_destroy(&screen)
+		reference: [W * H]Pixel
+		still, others := rand.float32(), rand.float32()
+		groups := 1 + rand.int_max(GROUPS)
+		for &pixel in reference {
+			pixel.group = rand.float32() < still / 2 ? -1 : rand.int_max(groups)
+			pixel.other = rand.float32() < others / 2
+			pixel.at = -10
+		}
+		often := 0.1 + rand.float32() * 0.4
+		bright: [GROUPS]bool
+		flashed := make([dynamic]f64, context.temp_allocator)
+		pixels: [W * H][4]u8
+		start := time.tick_now()
+		milliseconds := 0
+		for step in 0 ..< 60 {
+			for &group in bright {
+				group ~= step > 0 && rand.float32() < often
+			}
+			seconds := f64(milliseconds) / 1000
+			// By the way they go, and by the picture of the change before.
+			ways: [2]int
+			since: [60]int
+			back: [W * H]bool
+			for &pixel, index in reference {
+				is := pixel.group >= 0 && bright[pixel.group] != pixel.other
+				if step > 0 && is != pixel.bright {
+					back[index] = seconds - pixel.at < 0.9999 && !pixel.ended
+					if back[index] {
+						ways[int(is)] += 1
+						since[pixel.last] += 1
+					}
+					pixel.before, pixel.last, pixel.at = pixel.last, step, seconds
+					pixel.ended = false
+				}
+				pixel.bright = is
+				level := u8(is ? 255 : 0)
+				pixels[index] = {level, level, level, 255}
+			}
+			most := max(ways[0], ways[1], slice.max(since[:]))
+			// Drawn within one field.
+			isFlash := f32(most) * 320 * 240 / (W * H) >= PICTURE_FLASH_AREA
+			before := 0
+			for at in flashed {
+				before += int(seconds - at < 0.9999)
+			}
+
+			now := time.tick_add(start, time.Duration(milliseconds) * time.Millisecond)
+			_, areas := PictureFlashes_add(
+				&flashes,
+				&screen,
+				slice.to_bytes(pixels[:]),
+				W,
+				H,
+				{320, 240},
+				0,
+				now,
+			)
+			stops := PictureScreenFlashes_add(&screen, areas, now)
+			testing.expectf(
+				t,
+				stops == (isFlash && before >= 3),
+				"%d: %v, although %d pixels went back after %d flashes",
+				step,
+				stops,
+				most,
+				before,
+			)
+			if stops {
+				stopped += 1
+				break
+			}
+			if isFlash {
+				append(&flashed, seconds)
+				// Those that made it, the first of these if as many did.
+				for &pixel, index in reference {
+					switch {
+					case !back[index]:
+					case ways[1] == most:
+						pixel.ended = pixel.bright
+					case ways[0] == most:
+						pixel.ended = !pixel.bright
+					case:
+						newest := 0
+						for count, picture in since {
+							newest = count == most ? picture : newest
+						}
+						pixel.ended = pixel.before == newest
+					}
+				}
+			}
+			milliseconds += 34 + rand.int_max(120)
+		}
+	}
+	testing.expectf(t, stopped > 100 && stopped < 390, "%d of 400 stopped", stopped)
+}
+
+// Several GIFs are counted together: four that flash three times each, one after the other. The one
+// that would make the fourth flash stops, and so do the next ones.
+@(test)
+testGIFsFlashInTurn :: proc(t: ^testing.T) {
+	test: PlayTest
+	PlayTest_init(&test, {1, 2, 3, 4})
+	defer ShowTest_destroy(&test.show)
+	for messageID in 1 ..= 4 {
+		playTestLoad(&test, messageID).top = f32(messageID) * 350
+	}
+	playTestView(&test, {4, 3, 2, 1})
+	playTestExpectPlaying(&test, {1, 2, 3, 4})
+	shown: [4]int
+	flashes := 0
+	for step in 0 ..< 26 {
+		for messageID in 1 ..= 4 {
+			if playTestLoad(&test, messageID).player != nil {
+				own := step - (messageID - 1) * 6
+				level := u8(own >= 1 && own <= 6 && own % 2 == 1 ? 255 : 0)
+				playTestSend(&test, messageID, level, 40 * time.Millisecond)
+			}
+		}
+		_ = playTestDraw(&test)
+		for messageID in 1 ..= 4 {
+			level := playTestLevel(&test, messageID)
+			flashes += int(level < shown[messageID - 1])
+			shown[messageID - 1] = level
+		}
+		State_updatePlayingPictures(&test.state, true, test.now)
+		test.now = time.tick_add(test.now, 40 * time.Millisecond)
+	}
+	testing.expect_value(t, flashes, PICTURE_FLASHES_MAX)
+	playTestExpectPlaying(&test, {1})
+	for messageID in 2 ..= 4 {
+		playTestExpectMotion(&test, messageID, .Flashes)
+	}
+}
+
+// Two and two small GIFs in turn. Two of them are large enough together for a flash when they lie
+// within ten degrees, and not when they do not.
+@(test)
+testSmallGIFsFlashInTurn :: proc(t: ^testing.T) {
+	for item in ([]struct {
+			tops:  [4]f32,
+			plays: bool,
+		} {
+			{{-20, 110, 240, 370}, false},
+			{{0, 130, 800, 930}, false},
+			{{0, 800, 130, 930}, true},
+			{{0, 280, 560, 840}, true},
+		}) {
+		test: PlayTest
+		PlayTest_init(&test, {1, 2, 3, 4}, 120, 120)
+		defer ShowTest_destroy(&test.show)
+		for top, index in item.tops {
+			playTestLoad(&test, index + 1).top = top
+		}
+		playTestView(&test, {4, 3, 2, 1})
+		playing := 4
+		for step in 0 ..< 40 {
+			for messageID in 1 ..= 4 {
+				if playTestLoad(&test, messageID).player != nil {
+					level := u8((step + messageID / 3) / 2 % 2 * 255)
+					playTestSend(&test, messageID, level, 85 * time.Millisecond)
+				}
+			}
+			_ = playTestDraw(&test)
+			State_updatePlayingPictures(&test.state, true, test.now)
+			test.now = time.tick_add(test.now, 85 * time.Millisecond)
+		}
+		for messageID in 1 ..= 4 {
+			playing -= int(playTestLoad(&test, messageID).still == .Flashes)
+		}
+		testing.expectf(t, (playing == 4) == item.plays, "%v: %d play", item.tops, playing)
+	}
+}
+
+// One that flashed does not start again by itself: not when it was dropped from memory and is
+// loaded again, and not from another message. The user can still play it.
+@(test)
+testAFlashingGIFIsRemembered :: proc(t: ^testing.T) {
+	test: PlayTest
+	PlayTest_init(&test, {1, 2, 3})
+	defer ShowTest_destroy(&test.show)
+	state := &test.state
+	pictures := &state.pictures
+	hash :: proc(test: ^PlayTest, messageID: int) -> ^common.AttachmentSHA256 {
+		return &picturesTestEntry(&test.state, messageID).files[0].sha256
+	}
+	hash(&test, 2)^ = hash(&test, 1)^
+	again :: proc(test: ^PlayTest) {
+		for removed in ([]bool{true, false}) {
+			for messageID in 1 ..= 3 {
+				picturesTestEntry(&test.state, messageID).files[0].removed = removed
+			}
+			picturesTestPoll(&test.state)
+			assert(!removed || len(test.state.pictures.loads) == 0)
+		}
+		showTestLoad(&test.show, {1, 2, 3})
+		for _ in 0 ..< 4 {
+			picturesTestPoll(&test.state)
+			for len(test.jobs) > 0 {
+				showTestAnswer(&test.show, real = {460, 320}, animated = true)
+			}
+		}
+		playTestView(test, {3, 2, 1})
+	}
+	// The list is full of others.
+	for number in 0 ..< PICTURES_FLASHING_MAX {
+		other := common.AttachmentSHA256 {
+			0 = 99,
+			1 = u8(number),
+			2 = u8(number / 256),
+		}
+		append(&pictures.flashing, other)
+	}
+	playTestView(&test, {1})
+	_, plays := playTestFlash(&test, {1}, 50 * time.Millisecond, playTestBlackAndWhite)
+	testing.expect(t, !plays)
+	testing.expect_value(t, len(pictures.flashing), PICTURES_FLASHING_MAX)
+	testing.expect_value(t, pictures.flashing[0][1], 1)
+	again(&test)
+	playTestExpectMotion(&test, 1, .Flashes)
+	playTestExpectMotion(&test, 2, .Flashes)
+	playTestExpectPlaying(&test, {3})
+	State_togglePicture(state, picturesTestRef(1))
+	playTestView(&test, {3, 2, 1})
+	playTestExpectPlaying(&test, {1, 3})
+	_, plays = playTestFlash(&test, {1}, 50 * time.Millisecond, playTestBlackAndWhite)
+	testing.expect(t, plays, "expected the user's choice to stay")
+	testing.expect_value(t, len(pictures.flashing), PICTURES_FLASHING_MAX)
+	again(&test)
+	playTestExpectPlaying(&test, {3})
+	playTestExpectMotion(&test, 1, .Flashes)
+}
+
 // Of a large picture one pixel in each small square is followed, and nobody knows which: whatever a
 // sender keeps still, the area is found as it is.
 @(test)
@@ -1199,7 +1635,7 @@ testFlashesInALargePicture :: proc(t: ^testing.T) {
 		}
 		now := time.tick_add(start, time.Duration(step) * 50 * time.Millisecond)
 		for &one, index in flashes {
-			area := PictureFlashes_add(&one, slice.to_bytes(pixels), W, H, {W, H}, now)
+			area := flashTestTooOften(&one, slice.to_bytes(pixels), W, H, {W, H}, now)
 			most[index] = max(most[index], area)
 		}
 	}

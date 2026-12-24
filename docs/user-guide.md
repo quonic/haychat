@@ -585,8 +585,10 @@ cards for now.
   - **Flashing pictures** can cause seizures. A GIF that would flash more than three times within a
     second, on a part of the screen large enough to matter, stops before the fourth flash. **Play
     flashing GIF** then means that HayChat stopped this one because it flashes, and that a click
-    plays it anyway, flashes and all. Fast movement with strong edges counts as flashing too: text
-    that scrolls faster than one can read it, hard shaking, or the noise of an old television.
+    plays it anyway, flashes and all. Until you start HayChat again, the same GIF does not start by
+    itself any more, in no message. Flashes of several GIFs count together. Fast movement with
+    strong edges counts as flashing too: text that scrolls faster than one can read it, hard
+    shaking, the noise of an old television, or a film with four cuts in a second.
     This is no medical guarantee: if flashing can harm you, turn **Play GIFs** off.
   - GIFs that take much work play slower, so that HayChat and your computer do not. One over 4
     megapixels shows its first picture, and so does every WebP that would move.

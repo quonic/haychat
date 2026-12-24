@@ -1563,6 +1563,24 @@ testAGIFIsClicked :: proc(t: ^testing.T) {
 			messageID, _ := transcriptUnitDecode(key)
 			append(&messageIDs, messageID)
 		}
+		// Where each of them is, for the check of what flashes (picture_flash.odin): in points,
+		// with the lowest at the end of the view.
+		state := new(State, context.temp_allocator)
+		defer delete(state.pictures.loads)
+		defer delete(state.pictures.drawn)
+		defer delete(state.pictures.halfInView)
+		viewPicturesBeginFrame(state, ctx)
+		state.pictures.scale = 2
+		for messageID in messageIDs {
+			append(&state.pictures.loads, PictureLoad{ref = picturesTestRef(messageID)})
+		}
+		viewTranscriptPictures(state, result, SERVER_ID, .Room, ROOM)
+		below := height / 2
+		for load in state.pictures.loads {
+			space := below - load.top - row.height / 2
+			assert(space >= 0 && space < 40, fmt.tprintf("%v below one at %v", space, load.top))
+			below = load.top
+		}
 		return messageIDs[:]
 	}
 	expectSeen :: proc(t: ^testing.T, got, want: []int, loc := #caller_location) {

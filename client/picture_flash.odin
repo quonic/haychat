@@ -12,6 +12,14 @@ package client
 // be kept still by what changes in it the other way. Pixels flash at once when each of them has
 // changed too often in the same second, also when they do not change in the same picture.
 //
+// Parts of a picture, or several GIFs, can also flash in turn, none of them too often. So the
+// flashes that somebody sees in the window are counted too, whichever pixels make them
+// (PictureScreenFlashes). One is there when enough pixels at once go back on a change that is less
+// than a second old, and either all of them become brighter or all darker, or their changes before
+// came at once too. Without the second half of that, most films would flash: where something moves,
+// some pixels go back at every moment, about as many up as down, on changes of any age. Of several
+// GIFs those pixels count together that lie within the same ten degrees.
+//
 // So what moves fast and has strong edges flashes too, such as text that scrolls by several pixels
 // a picture. WCAG leaves out fine patterns like noise; this does not.
 
@@ -61,6 +69,8 @@ PICTURE_FLASH_LANES :: 16
 PictureFlashValues :: #simd[PICTURE_FLASH_LANES]u8
 @(private = "file")
 PictureFlashBits :: #simd[PICTURE_FLASH_LANES]u32
+@(private = "file")
+PictureFlashLanes :: bit_set[0 ..< PICTURE_FLASH_LANES]
 
 // One signal of 16 pixels.
 @(private = "file")
@@ -74,6 +84,10 @@ PictureFlashTrack :: struct {
 	// Which way the last change went: all bits or none.
 	wasUp:   PictureFlashValues,
 	wasDown: PictureFlashValues,
+	// Where the next change back would be part of a flash of the window: not where the last one was
+	// the end of such a flash itself. And where the last picture went back on a change.
+	open:    PictureFlashValues,
+	back:    PictureFlashValues,
 }
 
 @(private = "file")
@@ -88,8 +102,62 @@ PictureFlashes :: struct {
 	pixels:     []PictureFlashPixels, // row by row; the last lanes may be left over
 	shown:      [31]time.Tick, // when the pictures before were, the newest first
 	shownCount: int,
-	tiles:      [dynamic]u32, // PictureFlashes_mostInAField's
+	backSet:    int, // which pixels made the last picture's back.most, or 0
+	tiles:      [PICTURE_FLASH_SETS][dynamic]f32, // PictureFlashTiles.areas of each set
+	sums:       [dynamic]f32, // pictureFlashTilesMost's
 	linear:     [256]u32, // of a colour's byte, up to 65535
+}
+
+// Which pixels are counted together: those that have flashed too often themselves in the last
+// second, and of those that go back on a change now the ones that become brighter, the ones that
+// become darker, and, PICTURE_FLASH_SINCE + n, the ones whose change before is n pictures old, from
+// 1 to 31.
+@(private = "file")
+PICTURE_FLASH_TOO_OFTEN :: 0
+@(private = "file")
+PICTURE_FLASH_BRIGHTER :: 1
+@(private = "file")
+PICTURE_FLASH_DARKER :: 2
+@(private = "file")
+PICTURE_FLASH_SINCE :: 2
+@(private = "file")
+PICTURE_FLASH_SETS :: PICTURE_FLASH_SINCE + 32
+@(private = "file")
+PictureFlashSets :: bit_set[0 ..< PICTURE_FLASH_SETS;u64]
+
+// Where pixels were counted, in tiles of the window. All pictures begin at the same left edge.
+PictureFlashTiles :: struct {
+	top:     int, // of the first row
+	columns: int,
+	rows:    int,
+	areas:   []f32, // in square points, row by row (borrowed)
+	most:    f32, // of all fields
+}
+
+// The flashes of all GIFs in a window.
+PictureScreenFlashes :: struct {
+	// When pixels went back on a change, the newest first, and in which area at most. Pictures
+	// shown within a beat are one moment, so there are at most 31 in a second.
+	moments: [31]PictureFlashMoment,
+	count:   int,
+	// Where they did at the newest one, for each GIF, with their areas one after the other.
+	parts:   [dynamic]PictureFlashTiles, // areas is nil
+	areas:   [dynamic]f32,
+	all:     [dynamic]f32, // PictureScreenFlashes_together's
+	sums:    [dynamic]f32,
+}
+
+PictureFlashMoment :: struct {
+	at:   time.Tick, // it lasts for PICTURE_PLAY_BEAT
+	area: f32, // in square points
+}
+
+PictureScreenFlashes_destroy :: proc(screen: ^PictureScreenFlashes) {
+	delete(screen.parts)
+	delete(screen.areas)
+	delete(screen.all)
+	delete(screen.sums)
+	screen^ = {}
 }
 
 // Forgets everything, for another GIF.
@@ -97,24 +165,42 @@ PictureFlashes_destroy :: proc(flashes: ^PictureFlashes) {
 	bytes := slice.to_bytes(flashes.pixels)
 	mem.zero_explicit(raw_data(bytes), len(bytes)) // it is made of the last picture
 	delete(flashes.pixels)
-	delete(flashes.tiles)
+	for tiles in flashes.tiles {
+		delete(tiles)
+	}
+	delete(flashes.sums)
 	flashes^ = {}
 }
 
-// How much would flash too often, in square points, in the ten degrees of the picture where the
-// most does, if these pixels (width * height, RGBA) were shown now, drawn as large as this (in
-// points). They count as shown from here on. Every picture of a GIF has the same width and height.
+// How much would flash if these pixels (width * height, RGBA) were shown now, drawn as large as this
+// and so far down in the window, in points. tooOften is what has flashed too often by itself, in
+// square points, in the ten degrees of the picture where the most has. back is what goes back on a
+// change at once, for PictureScreenFlashes_add (borrowed until the next call). The pixels count as
+// shown from here on. Every picture of a GIF has the same width and height. screen has the flashes
+// of the window up to now.
 PictureFlashes_add :: proc(
 	flashes: ^PictureFlashes,
+	screen: ^PictureScreenFlashes,
 	pixels: []u8,
 	width, height: int,
 	drawn: [2]f32,
+	top: f32,
 	now: time.Tick,
-) -> f32 {
+) -> (
+	tooOften: f32,
+	back: PictureFlashTiles,
+) {
 	first := len(flashes.pixels) == 0
 	if first {
 		PictureFlashes_init(flashes, width, height)
 	}
+	// Which pixels ended a flash with the picture before, or 0. If there were not enough of them
+	// for one, or others made it, they can still do it with their next change.
+	ended := flashes.backSet
+	if ended != 0 && !PictureScreenFlashes_flashedAt(screen, flashes.shown[0]) {
+		ended = 0
+	}
+	flashes.backSet = 0
 	// Which bits of PictureFlashTrack.changes are of the last second.
 	recent := u32(1)
 	for shown, index in flashes.shown[:flashes.shownCount] {
@@ -127,45 +213,170 @@ PictureFlashes_add :: proc(
 	flashes.shownCount = min(flashes.shownCount + 1, len(flashes.shown))
 
 	columns, rows := flashes.columns, flashes.rows
-	tileColumns := clamp(int(math.ceil(drawn.x / PICTURE_FLASH_TILE)), 1, columns)
-	tileRows := clamp(int(math.ceil(drawn.y / PICTURE_FLASH_TILE)), 1, rows)
-	// One more each way, for the sums.
-	resize(&flashes.tiles, (tileColumns + 1) * (tileRows + 1))
-	slice.zero(flashes.tiles[:])
-	flashing := false
+	tileTop := math.floor(top / PICTURE_FLASH_TILE)
+	below := top - tileTop * PICTURE_FLASH_TILE // the first row of tiles begins above it
+	tileColumns := max(int(math.ceil(drawn.x / PICTURE_FLASH_TILE)), 1)
+	tileRows := max(int(math.ceil((below + drawn.y) / PICTURE_FLASH_TILE)), 1)
+	// How large a pixel is.
+	pixel := drawn / {f32(columns), f32(rows)}
+	found: PictureFlashSets
 	rules := PICTURE_FLASH_RULES
 	for &group, number in flashes.pixels {
 		values := PictureFlashes_read(flashes, pixels, group.indices)
-		tooMany: PictureFlashBits
-		for &track, signal in group.tracks {
-			if first {
+		if first {
+			for &track, signal in group.tracks {
 				track.low, track.high = values[signal], values[signal]
-				continue
 			}
-			PictureFlashTrack_add(&track, values[signal], rules[signal])
-			// A flash is two changes.
-			count := simd.count_ones(track.changes & PictureFlashBits(recent))
-			tooMany |= simd.lanes_gt(count, PictureFlashBits(PICTURE_FLASHES_MAX * 2))
-		}
-		if simd.reduce_or(tooMany) == 0 {
 			continue
 		}
-		for pixelFlashes, lane in simd.to_array(tooMany) {
+		tooOften: PictureFlashValues
+		back: PictureFlashValues
+		for &track, signal in group.tracks {
+			tooOften |= PictureFlashTrack_add(&track, values[signal], rules[signal], recent, ended)
+			back |= track.back
+		}
+		counted := simd.extract_lsbs(tooOften | back)
+		if counted == {} {
+			continue
+		}
+		// Of each track: where it went back, where it became brighter, and how many pictures ago
+		// it changed before.
+		backs, ups: [PictureFlashSignal]PictureFlashLanes
+		since: [PictureFlashSignal][PICTURE_FLASH_LANES]u32
+		for &track, signal in group.tracks {
+			backs[signal] = simd.extract_lsbs(track.back)
+			ups[signal] = simd.extract_lsbs(track.wasUp)
+			before := track.changes & PictureFlashBits(recent &~ 1)
+			since[signal] = simd.to_array(simd.count_trailing_zeros(before))
+		}
+		flashed := simd.extract_lsbs(tooOften)
+		for lane in counted {
 			index := number * PICTURE_FLASH_LANES + lane
-			if pixelFlashes == 0 || index >= columns * rows {
-				continue
+			if index >= columns * rows {
+				break // the lanes left over
 			}
-			flashing = true
-			column, row := index % columns, index / columns
-			tile := [2]int{column * tileColumns / columns, row * tileRows / rows}
-			flashes.tiles[(tile.y + 1) * (tileColumns + 1) + tile.x + 1] += 1
+			sets: PictureFlashSets
+			if lane in flashed {
+				sets += {PICTURE_FLASH_TOO_OFTEN}
+			}
+			for lanes, signal in backs {
+				if lane in lanes {
+					sets += {lane in ups[signal] ? PICTURE_FLASH_BRIGHTER : PICTURE_FLASH_DARKER}
+					sets += {PICTURE_FLASH_SINCE + int(since[signal][lane])}
+				}
+			}
+			column := int(f32(index % columns) * pixel.x / PICTURE_FLASH_TILE)
+			row := int((below + f32(index / columns) * pixel.y) / PICTURE_FLASH_TILE)
+			tile := min(row, tileRows - 1) * tileColumns + min(column, tileColumns - 1)
+			for set in sets {
+				tiles := &flashes.tiles[set]
+				if set not_in found {
+					found += {set}
+					resize(tiles, tileColumns * tileRows)
+					slice.zero(tiles[:])
+				}
+				tiles[tile] += pixel.x * pixel.y
+			}
 		}
 	}
-	if !flashing || drawn.x <= 0 || drawn.y <= 0 {
-		return 0
+	for set in found {
+		tiles := PictureFlashTiles {
+			top     = int(tileTop),
+			columns = tileColumns,
+			rows    = tileRows,
+			areas   = flashes.tiles[set][:],
+		}
+		tiles.most = pictureFlashTilesMost(tiles, &flashes.sums)
+		if set == PICTURE_FLASH_TOO_OFTEN {
+			tooOften = tiles.most
+		} else if tiles.most > back.most {
+			back = tiles
+			flashes.backSet = set
+		}
 	}
-	most := PictureFlashes_mostInAField(flashes, tileColumns, tileRows, drawn)
-	return f32(most) * (drawn.x * drawn.y / f32(columns * rows))
+	return
+}
+
+// Whether the window would flash once more than it may within a second if these pixels went back on
+// a change now. If not, they count as shown.
+PictureScreenFlashes_add :: proc(
+	screen: ^PictureScreenFlashes,
+	back: PictureFlashTiles,
+	now: time.Tick,
+) -> (
+	tooMany: bool,
+) {
+	if back.most <= 0 {
+		return false
+	}
+	if screen.count == 0 || time.tick_diff(screen.moments[0].at, now) >= PICTURE_PLAY_BEAT {
+		copy(screen.moments[1:], screen.moments[:])
+		screen.moments[0] = {
+			at = now,
+		}
+		screen.count = min(screen.count + 1, len(screen.moments))
+		clear(&screen.parts)
+		clear(&screen.areas)
+	}
+	moment := &screen.moments[0]
+	append(&screen.parts, back)
+	screen.parts[len(screen.parts) - 1].areas = nil
+	append(&screen.areas, ..back.areas)
+	area := len(screen.parts) == 1 ? back.most : PictureScreenFlashes_together(screen)
+	if moment.area < PICTURE_FLASH_AREA && area >= PICTURE_FLASH_AREA {
+		others := 0
+		for other in screen.moments[1:screen.count] {
+			recent := time.tick_diff(other.at, now) < PICTURE_FLASH_TIME
+			others += int(recent && other.area >= PICTURE_FLASH_AREA)
+		}
+		if others >= PICTURE_FLASHES_MAX {
+			pop(&screen.parts)
+			resize(&screen.areas, len(screen.areas) - len(back.areas))
+			return true
+		}
+	}
+	moment.area = max(moment.area, area)
+	return false
+}
+
+// The most of what all parts of the newest moment have in one field.
+@(private = "file")
+PictureScreenFlashes_together :: proc(screen: ^PictureScreenFlashes) -> f32 {
+	top, bottom, columns := max(int), min(int), 0
+	for part in screen.parts {
+		top = min(top, part.top)
+		bottom = max(bottom, part.top + part.rows)
+		columns = max(columns, part.columns)
+	}
+	resize(&screen.all, columns * (bottom - top))
+	slice.zero(screen.all[:])
+	rest := screen.areas[:]
+	for part in screen.parts {
+		for row in part.top - top ..< part.top - top + part.rows {
+			for area, column in rest[:part.columns] {
+				screen.all[row * columns + column] += area
+			}
+			rest = rest[part.columns:]
+		}
+	}
+	tiles := PictureFlashTiles {
+		columns = columns,
+		rows    = bottom - top,
+		areas   = screen.all[:],
+	}
+	return pictureFlashTilesMost(tiles, &screen.sums)
+}
+
+// Whether the pixels that went back on a change then were enough for a flash.
+@(private = "file")
+PictureScreenFlashes_flashedAt :: proc(screen: ^PictureScreenFlashes, then: time.Tick) -> bool {
+	for moment in screen.moments[:screen.count] {
+		since := time.tick_diff(moment.at, then)
+		if since >= 0 && since < PICTURE_PLAY_BEAT {
+			return moment.area >= PICTURE_FLASH_AREA
+		}
+	}
+	return false
 }
 
 @(private = "file")
@@ -238,7 +449,24 @@ PictureFlashTrack_add :: #force_inline proc(
 	track: ^PictureFlashTrack,
 	next: PictureFlashValues,
 	rule: PictureFlashRule,
+	recent: u32,
+	ended: int,
+) -> (
+	tooOften: PictureFlashValues,
 ) {
+	switch ended {
+	case 0:
+	case PICTURE_FLASH_BRIGHTER:
+		track.open &= ~(track.back & track.wasUp)
+	case PICTURE_FLASH_DARKER:
+		track.open &= ~(track.back & track.wasDown)
+	case:
+		since := u32(1) << uint(ended - PICTURE_FLASH_SINCE)
+		upToThen := track.changes & PictureFlashBits(since * 2 - 2)
+		then := simd.lanes_eq(upToThen, PictureFlashBits(since))
+		track.open &= ~(track.back & cast(PictureFlashValues)then)
+	}
+
 	change, darkest := PictureFlashValues(rule.change), PictureFlashValues(rule.darkest)
 	up := simd.lanes_ge(simd.saturating_sub(next, track.low), change)
 	up &= simd.lanes_le(track.low, darkest) & ~track.wasUp
@@ -248,34 +476,40 @@ PictureFlashTrack_add :: #force_inline proc(
 	track.high = simd.select(up, next, simd.max(track.high, next))
 	track.wasUp = track.wasUp & ~down | up
 	track.wasDown = track.wasDown & ~up | down
-	changed := cast(PictureFlashBits)((up | down) & PictureFlashValues(1))
-	track.changes = simd.shl(track.changes, PictureFlashBits(1)) | changed
+	changed := up | down
+	track.changes = simd.shl(track.changes, PictureFlashBits(1))
+	track.changes |= cast(PictureFlashBits)(changed & PictureFlashValues(1))
+
+	inTime := track.changes & PictureFlashBits(recent)
+	// They go up and down in turn, so the change before this one went the other way.
+	track.back = changed & track.open
+	track.back &= cast(PictureFlashValues)simd.lanes_gt(inTime, PictureFlashBits(1))
+	track.open |= changed
+	// A flash is two changes.
+	many := simd.lanes_gt(simd.count_ones(inTime), PictureFlashBits(PICTURE_FLASHES_MAX * 2))
+	return cast(PictureFlashValues)many
 }
 
-// The most of the flashing pixels that lie in one field, from their number in each tile.
+// The most that lies in one field. sums is for its work only.
 @(private = "file")
-PictureFlashes_mostInAField :: proc(
-	flashes: ^PictureFlashes,
-	columns, rows: int,
-	drawn: [2]f32,
-) -> (
-	most: u32,
-) {
-	// Every entry becomes the sum of the tiles above it and to its left.
-	sums := flashes.tiles[:]
-	stride := columns + 1
-	for row in 1 ..= rows {
-		inRow: u32
-		for column in 1 ..= columns {
-			inRow += sums[row * stride + column]
-			sums[row * stride + column] = sums[(row - 1) * stride + column] + inRow
+pictureFlashTilesMost :: proc(tiles: PictureFlashTiles, sums: ^[dynamic]f32) -> (most: f32) {
+	// Of the tiles above and to the left of each corner.
+	stride := tiles.columns + 1
+	resize(sums, stride * (tiles.rows + 1))
+	slice.zero(sums[:stride])
+	for row in 1 ..= tiles.rows {
+		inRow: f32
+		sums[row * stride] = 0
+		for area, column in tiles.areas[(row - 1) * tiles.columns:][:tiles.columns] {
+			inRow += area
+			sums[row * stride + column + 1] = sums[(row - 1) * stride + column + 1] + inRow
 		}
 	}
 	field := PICTURE_FLASH_FIELD
-	across := min(int(math.ceil(field.x / drawn.x * f32(columns))) + 1, columns)
-	down := min(int(math.ceil(field.y / drawn.y * f32(rows))) + 1, rows)
-	for row in down ..= rows {
-		for column in across ..= columns {
+	across := min(int(math.ceil(field.x / PICTURE_FLASH_TILE)) + 1, tiles.columns)
+	down := min(int(math.ceil(field.y / PICTURE_FLASH_TILE)) + 1, tiles.rows)
+	for row in down ..= tiles.rows {
+		for column in across ..= tiles.columns {
 			below, above := row * stride + column, (row - down) * stride + column
 			left := sums[below - across] - sums[above - across]
 			most = max(most, sums[below] - sums[above] - left)
