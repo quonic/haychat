@@ -15,13 +15,15 @@ import "pg"
 // (protocol 39, migration 21) $5 the ML-KEM algorithm and $6 its public key (hex). A version 1
 // row of the account (no ML-KEM key) is replaced like any different bundle. The row it returns
 // says whether it replaced a bundle and carries the stored bundle with the account's identity
-// key.
+// key. A bundle of an account that was banned while it waited in the queue is dropped without a
+// word, like an identical one (DATABASE_ACTOR_ACCOUNT_SQL).
 DATABASE_PUBLISH_ENCRYPTION_KEY_SQL ::
 	"WITH upserted AS (INSERT INTO user_encryption_keys AS k " +
 	"(user_id, encryption_public_key, created_at_unix, signature, kem_algorithm, " +
 	"kem_public_key) " +
-	"VALUES ($1::bigint, decode($2::text, 'hex'), $3::bigint, decode($4::text, 'hex'), " +
-	"$5::smallint, decode($6::text, 'hex')) " +
+	"SELECT publisher.id, decode($2::text, 'hex'), $3::bigint, decode($4::text, 'hex'), " +
+	"$5::smallint, decode($6::text, 'hex') FROM (SELECT " + DATABASE_ACTOR_ACCOUNT_SQL +
+	" AS id) publisher WHERE publisher.id IS NOT NULL " +
 	"ON CONFLICT (user_id) DO UPDATE SET encryption_public_key = EXCLUDED.encryption_public_key, " +
 	"created_at_unix = EXCLUDED.created_at_unix, signature = EXCLUDED.signature, " +
 	"kem_algorithm = EXCLUDED.kem_algorithm, kem_public_key = EXCLUDED.kem_public_key, " +
@@ -182,7 +184,8 @@ databaseGetHexBytes :: proc(result: pg.Result, row: i32, column: i32, dst: []u8)
 		return false
 	}
 	text := databaseGetText(result, row, column)
-	defer delete(text)
+	// A report's message key comes back through here (#267).
+	defer common.wipeAndDeleteString(&text)
 	return common.decodeHexIntoBuffer(text, dst)
 }
 

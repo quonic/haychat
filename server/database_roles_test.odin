@@ -135,7 +135,6 @@ databaseRoleTestSave :: proc(
 	permissions: common.ServerPermissions,
 	outcome: common.DatabaseAdminOutcome,
 	label: string,
-	position := 0,
 ) -> common.DatabaseRoleResult {
 	return databaseRoleTestExpect(
 		conn,
@@ -145,7 +144,26 @@ databaseRoleTestSave :: proc(
 			roleId = roleID,
 			name = name,
 			permissions = permissions,
-			position = position,
+		},
+		outcome,
+		label,
+	)
+}
+
+// Moves a role directly below another one.
+databaseRoleTestMove :: proc(
+	conn: pg.Conn,
+	actor, roleID, belowRoleID: int,
+	outcome: common.DatabaseAdminOutcome,
+	label: string,
+) -> common.DatabaseRoleResult {
+	return databaseRoleTestExpect(
+		conn,
+		common.DatabaseRoleRequest {
+			action = .Move,
+			actorUserId = actor,
+			roleId = roleID,
+			belowRoleId = belowRoleID,
 		},
 		outcome,
 		label,
@@ -194,6 +212,10 @@ testServerPermissionBitsMatchTheEnum :: proc(t: ^testing.T) {
 			{DATABASE_PERMISSION_MANAGE_ROOM_MEMBERS_SQL, .ManageRoomMembers},
 			{DATABASE_PERMISSION_CREATE_INVITES_SQL, .CreateInvites},
 			{DATABASE_PERMISSION_APPROVE_REGISTRATIONS_SQL, .ApproveRegistrations},
+			{DATABASE_PERMISSION_MANAGE_ROLES_SQL, .ManageRoles},
+			{DATABASE_PERMISSION_KICK_MEMBERS_SQL, .KickMembers},
+			{DATABASE_PERMISSION_BAN_MEMBERS_SQL, .BanMembers},
+			{DATABASE_PERMISSION_RENAME_MEMBERS_SQL, .RenameMembers},
 			{DATABASE_PERMISSION_MANAGE_MESSAGES_SQL, .ManageMessages},
 		}) {
 		expected := fmt.tprintf("%d", common.serverPermissionsMask({bit.permission}))
@@ -208,8 +230,18 @@ testServerPermissionBitsMatchTheEnum :: proc(t: ^testing.T) {
 		)
 	}
 	assert(
-		strings.contains(DATABASE_ACTOR_MANAGES_ROOMS_SQL, "perm_holder.user_id = $1::bigint"),
-		"expected the room management check to read the requester",
+		strings.contains(
+			DATABASE_ACCOUNT_RANK_OPEN_SQL,
+			fmt.tprintf("%d", common.ACCOUNT_RANK_NONE),
+		),
+		"expected an account without roles to rank below every role in SQL too",
+	)
+	assert(
+		strings.contains(
+			DATABASE_ACTOR_MANAGES_ROOMS_SQL,
+			"perm_holder.user_id = " + DATABASE_ACTOR_ACCOUNT_SQL,
+		),
+		"expected the room management check to read the requester, and nobody once banned",
 	)
 }
 
@@ -240,8 +272,8 @@ testRoleStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		)
 	}
 
-	// Only admins save roles.
-	databaseRoleTestSave(conn, bob, 0, "rooms", {.ManageRooms}, .NotAdmin, "a non-admin create")
+	// Creating a role needs ManageRoles.
+	databaseRoleTestSave(conn, bob, 0, "rooms", {.ManageRooms}, .NotPermitted, "bob's create")
 	assert(
 		databaseAdminTestValue(conn, "SELECT count(*)::text FROM server_roles") == "1",
 		"expected a refused create to store nothing",
@@ -275,12 +307,12 @@ testRoleStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		admin,
 		rooms.role.id,
 		"rooms",
-		{.ManageRooms, .KickUsers},
+		{.ManageRooms, .ManageRegistration},
 		.AdminOnlyPermission,
 		"an admin-only permission",
 	)
 
-	// The built-in admin role cannot be renamed or reduced; its position can move.
+	// The built-in admin role cannot be renamed, reduced or moved.
 	databaseRoleTestSave(
 		conn,
 		admin,
@@ -299,19 +331,19 @@ testRoleStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		.BuiltinRole,
 		"reducing admin",
 	)
-	moved := databaseRoleTestSave(
+	databaseRoleTestMove(conn, admin, adminRole, rooms.role.id, .BuiltinRole, "moving admin")
+	kept := databaseRoleTestSave(
 		conn,
 		admin,
 		adminRole,
 		"admin",
 		common.SERVER_PERMISSIONS_ALL,
 		.Applied,
-		"moving admin",
-		position = 5,
+		"saving admin as it is",
 	)
 	assert(
-		moved.changed && moved.role.builtin && moved.role.position == 5,
-		fmt.tprintf("expected admin moved to 5, got %v", moved.role),
+		kept.role.builtin && kept.role.position == 0 && len(kept.affected) == 0,
+		fmt.tprintf("expected admin at the top, got %v", kept),
 	)
 	databaseRoleTestExpect(
 		conn,
@@ -331,8 +363,8 @@ testRoleStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	assert(stillAdmin == expected, fmt.tprintf("expected admin intact, got %q", stillAdmin))
 
-	// Assigning: admins only, existing non-built-in roles only, and the set replaces the old one.
-	databaseRoleTestSetUserRoles(conn, bob, carol, {rooms.role.id}, .NotAdmin, "a non-admin")
+	// Assigning: existing non-built-in roles only, and the set replaces the old one.
+	databaseRoleTestSetUserRoles(conn, bob, carol, {rooms.role.id}, .NotPermitted, "bob")
 	databaseRoleTestSetUserRoles(conn, admin, 9999, {rooms.role.id}, .UnknownUser, "no account")
 	databaseRoleTestSetUserRoles(conn, admin, bob, {9999}, .UnknownRole, "an unknown role")
 	databaseRoleTestSetUserRoles(conn, admin, bob, {adminRole}, .UnknownRole, "the admin role")
@@ -475,8 +507,8 @@ testRoleStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	databaseRoleTestExpect(
 		conn,
 		common.DatabaseRoleRequest{action = .Delete, actorUserId = bob, roleId = members.role.id},
-		.NotAdmin,
-		"a non-admin delete",
+		.NotPermitted,
+		"a delete without ManageRoles",
 	)
 	databaseRoleTestExpect(
 		conn,

@@ -34,9 +34,9 @@ conversations closes them again. They apply to that server only and are kept in 
 `config.json`, so they are not synced between devices.
 
 - **Profile:** a display name for this server only; empty uses the global one. Saving a new one
-  renames your account on this server and reconnects only this server. When an admin of the
-  server renamed you and locked the name, the section shows that name with "Set by an admin of
-  this server" instead of the field.
+  renames your account on this server and reconnects only this server. When somebody who may
+  rename people did so and locked the name, the section shows that name with "Set by this server"
+  instead of the field.
 - **Server:** the label (headers and the rail tooltip) and short label (the rail button, up to 3
   characters; empty fields are filled in from the address), the host and port (a new address
   reconnects only this server and pins its key afresh), the pinned key's fingerprint with
@@ -48,8 +48,8 @@ conversations closes them again. They apply to that server only and are kept in 
   and the server are not told. A muted user's voice is dropped before it is decoded.
 - **Signing up:** **Use an invite code** asks this server for its sign-up screen on the next
   connection even if anyone may sign up there. It changes nothing once you have an account.
-- **Admin** (admins, and accounts whose roles allow managing rooms, invites or sign-ups): see
-  [Administration](#administration).
+- **Admin** (admins, and accounts whose roles allow managing rooms, invites, sign-ups, people or
+  roles): see [Administration](#administration).
 
 ## Connection Status and Reconnecting
 
@@ -84,8 +84,8 @@ what to do:
 - The server's identity key does not match the pinned one (expected after a server reset or
   reinstall): **Trust the new key** replaces the pin, saves the config, and reconnects.
 - The display name is too short or too long, or the identity key in the config is corrupt.
-- An admin kicked or banned the account: the banner says **Kicked** or **Banned** with the
-  admin's reason, and **Retry now** connects again (after a kick, or once the ban is lifted).
+- The account was kicked or banned: the banner says **Kicked** or **Banned** with the reason,
+  and **Retry now** connects again (after a kick, or once the ban is lifted).
   Voice is not rejoined by itself afterwards.
 - A sign-up was declined, or is waiting for approval (see [Signing up](#signing-up)).
 
@@ -118,7 +118,8 @@ An invite link (`haychat://HOST:PORT/invite/CODE?key=…`) holds the server's ad
 and the server's identity key. Opening one (HayChat registers itself as the handler for
 `haychat://` links when it starts; see
 [client configuration](client-configuration.md#haychat-links)) hands it to the running window,
-or starts HayChat, which asks first: **Sign up on SERVER with an invite?** with the server key's fingerprint, **Continue** and **Cancel**. Continue adds the
+which comes to the front, or starts HayChat, which asks first: **Sign up on SERVER with an
+invite?** with the server key's fingerprint, **Continue** and **Cancel**. Continue adds the
 server if it is new, pins the link's key, switches to it and opens the sign-up screen with the
 code filled in; you still press **Sign up**. A link that names another key than the one already
 pinned for that address is refused, because it may not lead to the real server. A link for a
@@ -226,15 +227,18 @@ Enter picks, and Esc or a click outside closes it (that click does nothing else)
 | Channel | Mark as read (when it has unread messages, including ones not loaded yet), Join voice or Leave voice (not in a text-only room), Copy room name, Members… (invite rooms; every room for admins), Leave room… (invite rooms; "Click again to leave", then you leave); admins and holders of **Manage rooms** also get Edit room… and Delete room… (the room form opens with **Confirm delete** armed, so one more click deletes) |
 | Direct Messages and Members rows, sender names above messages | Send message, Mark as read (for an existing conversation with unread messages), Copy name, Verify encryption… (for someone else, see [Encryption keys](#encryption-keys)), Invite to room… (for someone else, when you may add people to a room: it lists those rooms) |
 | Voice participant in the channel list | Send message and Copy name, Invite to room… (as above), and for anyone but you **Mute for me** / **Unmute for me** and a volume slider (0 to 200 %, kept like the Voice section of Server settings) |
-| Message | Copy message, Copy selected text (with a selection in the transcript), Copy name, Quote (adds the message as `> ` lines to your draft and focuses the composer; both use the latest version of an edited message), and in rooms Send message to sender for other people's messages; for your own messages **Edit message** and **Delete message…**, and with the [Manage messages](#deleting-messages) permission **Delete message…** on other people's room messages (see [Editing and deleting messages](#editing-and-deleting-messages)). A deleted message offers only Copy name |
+| Message | Copy message, Copy selected text (with a selection in the transcript), Copy name, Quote (adds the message as `> ` lines to your draft and focuses the composer; both use the latest version of an edited message), and in rooms Send message to sender for other people's messages; for your own messages **Edit message** and **Delete message…**, and with the [Manage messages](#deleting-messages) permission **Delete message…** on other people's room messages (see [Editing and deleting messages](#editing-and-deleting-messages)). For other people's messages **Report message…** (see [Reporting a message](#reporting-a-message)); a message whose sender your client could not verify shows it greyed out as "Report message (not verified)". A deleted message offers only Copy name |
 | Server button in the rail | Server settings, Retry now (while not connected), Copy address, Remove server… (the entry turns into "Click again to remove"; the second click removes it) |
 | Text fields (the composer and the Settings fields) | Cut, Copy, Paste, Select all |
 
 Account rows, voice participants and sender names also show the account's roles ("Roles: …",
 greyed) to everyone. Admins also get **Rename…**, **Make admin** or **Remove admin**, **Kick…**,
 **Ban…** or **Unban**, and, once the server has a role to give, **Roles…** (Server settings →
-Admin with that account's role checkboxes open), greyed out where the server refuses them. **Rename…**, **Kick…** and **Ban…** open Server settings → Admin with that
-account's confirmation open, since they need a name or a reason.
+Admin with that account's role checkboxes open), greyed out where the server refuses them.
+Accounts whose [roles](#roles) allow one of these (**Rename people**, **Kick people**, **Ban
+people**, **Manage roles**) get that entry only, greyed out for everyone who does not rank below
+them. **Rename…**, **Kick…** and **Ban…** open Server settings → Admin with that account's
+confirmation open, since they need a name or a reason.
 
 ## Editing and Deleting Messages
 
@@ -284,6 +288,33 @@ room messages.
   (see [Encryption keys](#encryption-keys)) can be deleted all at once by the server's operator,
   in rooms and in direct conversations, with their files. They then read **Removed by the
   server** too. Your client cannot bring them back.
+
+## Reporting a Message
+
+If someone sends you something the people who run the server should know about, right-click it
+and pick **Report message…**. This works in every room and every direct conversation, encrypted or
+not.
+
+- **What you send.** That one message with its files, your name, and a **Reason** if you give one
+  (up to 500 bytes). Nothing around the message is sent, so say in the reason what the message
+  alone does not show.
+- **Who gets it.** The server's admins. For a message in a room also that room's moderators:
+  members whose role has **Manage messages** there and ranks above the person you report. That
+  person is not told, and never sees the report, also when they are an admin or a moderator.
+- **Encrypted messages.** A report hands over the key to this one message. From then on the server
+  and everyone who handles reports can read it, and open its files. All other messages stay
+  encrypted. The dialog says so before you send.
+- **Edited messages.** A report is about one version. It starts with the one you see; **‹ Older**
+  and **Newer ›** choose another. The files belong to the original, so choose that to report them.
+- **It proves who wrote it.** The sender signed the message, and whoever reads the report checks
+  that signature with their own copy of HayChat. Nobody can make up a message in someone else's
+  name this way. That is also why a message your client could not verify cannot be reported.
+- **Deleting does not undo it.** The report keeps its own copy of the text, so it stays readable
+  when the sender deletes the message afterwards. The files go with the message. You cannot report
+  a message that is already deleted; if it is deleted while the dialog is open, you still can.
+- **Afterwards** you see "Thank you. The report was filed. You are not told what becomes of it."
+  You can report the same version again once your first report of it is closed. There is a limit
+  of 10 reports in an hour and 50 open ones.
 
 ## Files
 
@@ -375,7 +406,9 @@ and you open it yourself.
   That line (or the reason a save failed) goes once you have seen it and moved on to another
   conversation; a failure stays until it was in view for ten seconds.
   HayChat writes to `NAME.part` next to the file and renames it only after checking every byte
-  against what the sender signed or sealed.
+  against what the sender signed or sealed. A file of more than 4 MiB that you saved from an
+  encrypted room or an encrypted direct message with an older version of HayChat may have extra
+  zeros at its end: save it again.
 - **When saving fails.** "This attachment was changed on the server" means the bytes the server
   sent are not the ones the sender sent; nothing is kept. "Attachment unavailable" means the
   server has no such file for you (it answered "Attachment not found"), also when the file is
@@ -649,6 +682,13 @@ people you mean.
   the ones you sent. So [make a backup](#backing-up-your-keys). Losing only a key store file
   means each person is pinned again on first contact; your encrypted messages open again from
   the server's copies, because they are sealed to the key in `config.json`.
+- **A damaged `config.json`.** HayChat never replaces one it cannot read. It does not start, says
+  what is wrong and where, and leaves the file as it is, so that your keys are still in it. Correct
+  the file, put a copy of it back, or move it away and restore a key backup (see
+  [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)).
+- **"This profile was used by a newer HayChat."** An older HayChat does not start on a
+  `config.json` that a newer one has changed in a way the older one would damage. Nothing is lost:
+  start the newer HayChat, or update the older one.
 
 ### Backing Up Your Keys
 
@@ -768,8 +808,9 @@ you have no backup, nobody can give the account back, not even the server's admi
 Admins are accounts holding the server's `admin` role; how to get the first one is in
 [deploy/README.md "First-Time Setup"](../deploy/README.md#first-time-setup). Admins can also
 give other accounts **roles** that let them manage rooms or room members, create invite codes,
-approve sign-ups or delete other people's messages (see [Roles](#roles)); such an account gets the
-matching controls below and, for all but the last, a smaller Admin section.
+approve sign-ups, kick, ban or rename people, manage lower roles, or delete other people's messages
+(see [Roles](#roles)); such an account gets the matching controls below and a smaller
+Admin section.
 Every other account sees none of these controls, and the server checks the permission for every
 request. The rules the server enforces are in
 [rooms-and-accounts.md](rooms-and-accounts.md#admin-actions).
@@ -857,17 +898,41 @@ the server, you included, with an online dot, **Admin** and **Banned** badges, a
   making a banned account an admin.
 - **Rename…**, **Kick…** and **Ban…** open a short confirmation under the account: a new name
   with **Lock name** (on by default; an empty name with the lock off unlocks the name the account
-  has), or an optional reason the person is shown.
+  has), or a reason the person is shown. The reason is optional, except for a ban by someone who
+  is not an admin: **Ban** stays grey until it is written.
+- A ban also takes the person out of every encrypted room, also rooms you are not in. **Unban**
+  does not bring them back: somebody has to add them to each room again.
 - **Make admin**, **Remove admin** and **Unban** act at once.
+- Under a banned account stands when it was banned, by whom, and why.
 - The server's answer, or its refusal, is shown under the account it concerns.
 
 Below the accounts, every room on the server is listed, also those you are not in (greyed, "not
 joined"), with its type, access mode and member count, **Members…**, **Permissions…** (rooms
 whose [permissions](#room-permissions) you may change), **Edit…**, **Delete…** and
-**Create room…**. An account that is not an admin but holds a role with **Manage rooms** or
-**Manage room members** sees this room list, with the buttons its permissions allow, and one
-with **Create invites** or **Approve sign-ups** sees the parts in
-[Sign-up and Invites](#sign-up-and-invites); none of them sees the accounts.
+**Create room…**.
+
+An account that is not an admin sees only the parts its roles are for: the room list with **Manage
+rooms** or **Manage room members**, with the buttons these allow; the parts in
+[Sign-up and Invites](#sign-up-and-invites) with **Create invites** or **Approve sign-ups**; the
+accounts with **Kick people**, **Ban people**, **Rename people** or **Manage roles**, with the
+buttons for these (others are not shown at all); and the [roles](#roles) with **Manage roles**;
+and the [reports](#reports) of its rooms with **Manage messages**. A line at the top names its
+highest role: a button is greyed out for everyone, and every role, that does not rank below it.
+
+### Moderation Log
+
+Admins (only admins) find **Moderation log** in Server settings after **Removed files**. It lists
+everything done to accounts and roles, newest first, by admins and by holders of roles: who made
+or removed an admin, renamed, kicked, banned, unbanned or restricted somebody, gave or took roles,
+and who made, changed, moved or deleted a role, with the time, the reason, and what was different
+before. Names are those of that time, with today's behind them when it changed. Under a ban stand
+the encrypted rooms that could not be changed and still listed the person, also when a moderator
+made the ban: ban them again to retry. **Load more** goes back further; nothing is ever deleted
+from it. What it covers is in
+[rooms-and-accounts.md](rooms-and-accounts.md#moderation-log).
+
+The number beside the gear counts what waits for you: open reports and, if you approve sign-ups,
+pending requests.
 
 ### Deleting Messages
 
@@ -880,8 +945,44 @@ messages](#editing-and-deleting-messages).
 To let others help, give a role **Manage messages**: in [Roles](#roles) for every room its
 holders are in, or on one room's [Permissions](#room-permissions) page for that room only. The
 holders get **Delete message…** in the same menu, at once and without reconnecting, for other
-people's messages they can read. They cannot delete an admin's message, and the permission lets
-them do nothing else: not edit a message, not remove a single file, not see the Admin section.
+people's messages they can read. They can delete the messages of people who [rank](#roles) below
+them, so never an admin's or those of someone of their own rank, and the permission lets them do
+nothing else but handle the [reports](#reports) on such messages: not edit a message, not
+remove a single file.
+
+### Reports
+
+**Reports** in Server settings → Admin, after the sign-up requests, lists the messages people
+[reported](#reporting-a-message), newest first: **Open** ones and **Closed** ones, with **Load
+more** for older ones. New ones appear by themselves. Admins get all of them, except those about
+themselves; an account with **Manage messages** gets those on messages it could delete: in its
+rooms, by people who [rank](#roles) below it, and no direct messages.
+
+- **What you see.** The room or "Direct message", who wrote the message, who reported it and when,
+  the message with its files, when that version was sent, whether it was deleted since, and the
+  reason.
+- **What is checked.** Your own HayChat checks the sender's signature and says what came of it:
+  - **Verified**: the person named wrote exactly this. "You have not compared keys with them"
+    means that, as for any message, their key came from the server and you have not checked it
+    with them (see [Encryption keys](#encryption-keys)).
+  - **Not verified**: the signature is missing or does not match, the key does not open the
+    message, or it is another version than the report says. The text is not shown. Do not act on
+    it.
+  - **Cannot be checked**: your client has no key of this person. The text is not shown.
+- **What a verified report does not tell you:** when the message was sent (the time is the
+  server's word), who else got it, and what was said before and after. It may be a quotation, or
+  half of a story.
+- **What you can do.** **Save…** a file while it is still there; **Delete message…** (a second
+  click deletes it for everyone in the room; the report keeps its copy); **Kick…** and **Ban…**
+  the writer, if your role has those permissions (as in the Members list, a ban by anyone but an
+  admin needs a reason, and both are written to the moderation log); and as an admin **Remove…**
+  a file. Direct messages cannot be deleted by others. On a report that is not verified, the
+  confirmation to delete, kick or ban also says: "This report could not be checked: the message
+  may not say what the report claims."
+- **Close report…** when it is dealt with, with an optional note for the others who handle reports.
+  They see who closed it, when, and the note. A closed report cannot be opened again; if needed
+  the message can be reported again. It is deleted 90 days after it was closed, with its copy of
+  the message.
 
 ### Removing Files and Storage
 
@@ -933,21 +1034,32 @@ server's connection allows) or lower the per-stream bitrates.
 
 ### Roles
 
-Under the accounts, admins see **Roles**: every role with what it allows and how many accounts
-hold it, **New role…**, and **Edit…** on each.
+Under the accounts, admins and holders of **Manage roles** see **Roles**: every role with what it
+allows and how many accounts hold it, **New role…**, and **Up**, **Down** and **Edit…** on each.
 
+- The order is a **rank**: the highest role comes first, and people rank by their highest role.
+  Someone who is not an admin can kick, ban, rename or give roles only to people who rank below
+  them. `admin` always comes first.
+- Move a role with **Up** and **Down**, or click it and use the keyboard: the arrow keys pick
+  another role, Alt with the arrow keys moves the picked one, and Enter opens its form. A new role
+  starts at the bottom.
+- With **Manage roles** alone you manage the roles below your own (**Your highest role** marks it).
+  Those above are grey, and so is a permission you do not have yourself: you can neither add nor
+  remove it. You cannot change your own roles. The server refuses a change that would touch what
+  someone of your rank or above may do, and says so.
 - The role form has a **Name** (3 to 32 characters) and a checkbox per permission a role can
   hold, with what it lets the role do under it: **Manage rooms**, **Manage room members**,
   **Create invites** and **Approve sign-ups** (see [Sign-up and
-  Invites](#sign-up-and-invites)), and **Manage messages** (see [Deleting
-  Messages](#deleting-messages)). **Create** or **Save** sends it, **Delete…** asks for a second
-  click, and **Cancel** closes it.
+  Invites](#sign-up-and-invites)), **Manage roles**, **Kick people**, **Ban people** and **Rename
+  people**, and **Manage messages** (see [Deleting Messages](#deleting-messages)). **Create** or
+  **Save** sends it, **Delete…** asks for a second click, and **Cancel** closes it.
 - `admin` is built in: its form shows every permission ticked and greyed, and it has no Save or
   Delete. Admins are made with **Make admin**.
 - Each account's row lists its roles ("Roles: …") and has **Roles…**, which opens a checkbox per
   role under it; a click gives or takes that role at once. The account's sessions get their new
   controls without reconnecting.
-- Kicking, banning and renaming cannot be given to a role.
+- What each permission allows in detail, and what stays with admins, is in
+  [rooms-and-accounts.md](rooms-and-accounts.md#roles-and-permissions).
 
 ### Sign-up and Invites
 

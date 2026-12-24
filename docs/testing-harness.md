@@ -75,7 +75,7 @@ again, so an agent can `wait connected` to see it come back.
 | Code | When |
 | --- | --- |
 | 0 | `quit`, EOF on stdin, or SIGTERM or SIGINT |
-| 1 | Bad arguments, the config and identity key could not be loaded or created, or the profile has no display name (pass `--name`) |
+| 1 | Bad arguments, a `config.json` that cannot be read or has keys that are not valid (`{"event":"startup_failed","message":"…","failure":"ConfigUnreadable"}` is the only line, and nothing in the profile was written; #298, see [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)), one that a newer HayChat has saved (the same with `"failure":"ConfigNewer"`; #307), new keys that cannot be saved (`"failure":"ConfigNotSaved"`), no identity key could be made, or the profile has no display name (pass `--name`) |
 | 2 | No server is configured, connecting failed for a reason retrying cannot fix, or `--connect-timeout` passed (a `connect_failed` event says why) |
 | 3 | Another client runs on this profile directory: `{"event":"startup_failed","message":"HayChat is already running with this profile","failure":"ProfileLocked"}` is the only line, and nothing in the profile was read or written (#81, see [One Client per Profile](client-configuration.md#one-client-per-profile)) |
 
@@ -117,14 +117,17 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `room-edit ROOM_ID TYPE[,ACCESS] NAME [DESCRIPTION...]` | Admins: sets the room's type and, with `public`, `member-invite`, `admin-invite` or `roles=ID+ID` after it, its access mode (an edit of a Roles room without `roles=` repeats the roles of its last `room_permissions`, so run `room-permissions ROOM_ID` first; a member holding only `edit-room` may change only the name, description and type) (without one it keeps the mode the client knows; the history cannot change), renames it, and replaces its description (an empty one without DESCRIPTION). Making a room Public adds every account, and each gets `room_membership` with `joined` true. Every member, you included, gets `room_edited`. Making a room `text` first removes everyone from its voice (`voice_left` "voice is disabled in this room"). A voice-only room refuses `send` (`protocol_error "Chat is disabled in this room"`), a text-only room refuses `voice-join` (`voice_join_rejected` "voice is disabled in this room"). |
 | `room-delete ROOM_ID` | Admins: deletes the room and its history. Every member, you included, gets `room_deleted`; a client whose selected room it was falls back to `#general` (room 1) while it exists, otherwise to the first room. Room 1 can be deleted too; the server recreates `#general` on its next start only when no rooms are left. |
 | `admin-role USER_ID on\|off` | Admins: grants or revokes the server's admin role (protocol 14). `ok` (`serverID`, `userID`) means the request went out. The answer is `admin_result`; every connected client gets `user_updated`, and the target's sessions get `account_updated` with the new `isAdmin`, without reconnecting. Refusals are `protocol_error`: `Admin permission required`, `Unknown user`, `You cannot remove your own admin role`, `The server must keep at least one admin`, `Unban the account before making it an admin`. |
-| `admin-rename USER_ID lock\|unlock [NAME...]` | Admins: renames the account to NAME (3 to 32 bytes; without NAME only the lock changes) and locks or unlocks its name. While locked, the account signs in under that name whatever its client asks for, so the target's next `connected` carries it with `"nicknameLocked":true`. The answer is `admin_result`, then `user_updated` everywhere, `account_updated` on the target's sessions, and `presence` with the new name while it is online. A name another account holds is `protocol_error "That name is already in use on this server"`. Renaming yourself is allowed. |
-| `admin-kick USER_ID [REASON...]` | Admins: ends every session of the account. The target's sessions print `session_ended` (`kind` `kicked`) and do not reconnect by themselves; `reconnect` signs in again. Refused for yourself (`You cannot kick yourself`) and for another admin (`Remove the admin role before kicking an admin`). Reasons are at most 256 bytes; a longer one is an `ok:false` result. |
-| `admin-ban USER_ID [REASON...]` | Admins: bans the account and ends its sessions (`session_ended` `kind` `banned`); its next sign-in is refused with `connect_failed` `failure` `Banned` (`detail` "This account is banned from this server", plus ": REASON" when there is one). Everyone gets `user_updated` with `"isBanned":true`. Refused for yourself (`You cannot ban yourself`) and for another admin (`Remove the admin role before banning an admin`), like a kick. Sign-up is open, so a banned person can still connect with a new identity key as a new account. Protocol 32: the ban also removes the account from every encrypted room it is in (members get `room_log` "the server removed …"); `admin_result` names the rooms it could not change in `failedRoomIDs`. Protocol 33: and from every encrypted room's managers ("the server removed … as a manager", in the same `room_log` as the removal); `admin_result`'s message counts them ("no longer a manager of 1 encrypted room (1 now with no manager)"). |
-| `admin-unban USER_ID` | Admins: lifts a ban; everyone gets `user_updated` with `"isBanned":false`, and the account can sign in again. |
-| `roles-list` | The server's roles from the cache (protocol 23): `loaded`, `roles` (`[{"id","name","permissions","builtin","position"}]`, `permissions` a list of `manage-rooms`, `manage-room-members`, `create-invites`, `approve-registrations`, `manage-roles`, `manage-registration`, `kick-users`, `ban-users`, `rename-users`; the built-in `admin` lists them all). Fetched at connect by every account; asks again when it has not arrived (the answer is `role_list`). |
-| `roles-save ROLE_ID PERMISSIONS\|none NAME...` | Admins: creates (ROLE_ID 0) or edits a role, with a comma list of permissions (`manage-rooms`, `manage-room-members`, `create-invites`, `approve-registrations` and, since protocol 45, `manage-messages`; the others are for admin only; an edit keeps the role's position). `ok` (`serverID`, `roleID`) means it went out; the answer is `admin_result` (`action` `role-save`, `roleID` the role, a new one's ID included) and every session gets `role_updated`. The server refuses non-admins (`protocol_error "Admin permission required"`), a taken name, renaming or reducing `admin`, and admin-only permissions. |
-| `roles-delete ROLE_ID` | Admins: deletes a role (not `admin`); `admin_result` (`role-delete`), `role_deleted` to every session, and `account_updated` to the sessions of every holder whose permissions changed. |
-| `roles-assign USER_ID ROLE_ID,ROLE_ID\|none` | Admins: makes the list every role of the account other than `admin` (`ok` has `userID`). The answer is `admin_result` (`role-assign`); everyone gets `user_updated` with the account's `roleIds`, and the account's sessions `account_updated` with its new `permissions` when they changed. |
+| `admin-rename USER_ID lock\|unlock [NAME...]` | Admins, and (protocol 47, #113) holders of `rename-members` for accounts that rank below them: renames the account to NAME (3 to 32 bytes; without NAME only the lock changes) and locks or unlocks its name. While locked, the account signs in under that name whatever its client asks for, so the target's next `connected` carries it with `"nicknameLocked":true`. The answer is `admin_result`, then `user_updated` everywhere, `account_updated` on the target's sessions, and `presence` with the new name while it is online. A name another account holds is `protocol_error "That name is already in use on this server"`. Admins may rename themselves. Others are refused with `You do not have permission to rename people`, `You can only rename people who rank below you` and `You cannot rename yourself here`. |
+| `admin-kick USER_ID [REASON...]` | Admins, and (protocol 47) holders of `kick-members` for accounts that rank below them: ends every session of the account. The target's sessions print `session_ended` (`kind` `kicked`) and do not reconnect by themselves; `reconnect` signs in again. Refused for yourself (`You cannot kick yourself`) and for another admin (`Remove the admin role before kicking an admin`; for anyone who is not an admin, `You can only kick people who rank below you`). Without the permission: `You do not have permission to kick people`. More than 30 kicks, bans and unbans in a minute: `Too many kicks and bans at once; wait a minute`. Reasons are at most 256 bytes without control characters; another one is an `ok:false` result. |
+| `admin-ban USER_ID [REASON...]` | Admins, and (protocol 47) holders of `ban-members` for accounts that rank below them, who must give a reason (`A ban needs a reason`; the harness sends a ban without one so that the refusal shows): bans the account and ends its sessions (`session_ended` `kind` `banned`); its next sign-in is refused with `connect_failed` `failure` `Banned` (`detail` "This account is banned from this server", plus ": REASON" when there is one). Everyone gets `user_updated` with `"isBanned":true`. Refused for yourself (`You cannot ban yourself`) and for another admin (`Remove the admin role before banning an admin`; for others `You can only ban or unban people who rank below you`), like a kick. Sign-up is open, so a banned person can still connect with a new identity key as a new account. Protocol 32: the ban also removes the account from every encrypted room it is in (members get `room_log` "the server removed …"); `admin_result` names the rooms it could not change in `failedRoomIDs`. Protocol 33: and from every encrypted room's managers ("the server removed … as a manager", in the same `room_log` as the removal); `admin_result`'s message counts them ("no longer a manager of 1 encrypted room (1 now with no manager)"). |
+| `admin-unban USER_ID [REASON...]` | Who may ban: lifts a ban; everyone gets `user_updated` with `"isBanned":false`, and the account can sign in again. The reason (protocol 47, optional) goes to the moderation log only. |
+| `admin-bans` | Protocol 47, admins and holders of `ban-members`: asks for the bans: `ok` (`serverID`), answered by `admin_bans` (or `protocol_error "You do not have permission to ban or unban people"`). |
+| `moderation-log [BEFORE_ID]` | Protocol 47, admins: asks for a page of the moderation log, newest first: `ok` (`serverID`), answered by `moderation_log` (or `protocol_error "Admin permission required"`; `Invalid admin request` for a bad cursor). Without BEFORE_ID it asks for the newest page; with the `id` of the oldest entry held, the page before it (BEFORE_ID must be 0 or more). |
+| `roles-list` | The server's roles from the cache (protocol 23): `loaded`, `roles` (`[{"id","name","permissions","builtin","position"}]`, `permissions` a list of `manage-rooms`, `manage-room-members`, `create-invites`, `approve-registrations`, `manage-roles`, `manage-registration`, `kick-members`, `ban-members`, `rename-members`, `manage-messages`; the built-in `admin` lists them all), the highest rank first: `position` is the rank, 0 for `admin`, smaller is higher. Fetched at connect by every account; asks again when it has not arrived (the answer is `role_list`). |
+| `roles-save ROLE_ID PERMISSIONS\|none NAME...` | Admins, and (protocol 47) holders of `manage-roles` for roles below their own: creates (ROLE_ID 0) or edits a role, with a comma list of permissions (`manage-rooms`, `manage-room-members`, `create-invites`, `approve-registrations`, since protocol 45 `manage-messages` and since protocol 47 `manage-roles`, `kick-members`, `ban-members`, `rename-members`; `manage-registration` is for admin only). A new role ranks lowest and an edit keeps the role's place. `ok` (`serverID`, `roleID`) means it went out; the answer is `admin_result` (`action` `role-save`, `roleID` the role, a new one's ID included) and every session gets `role_updated`. The server refuses accounts without `manage-roles` (`protocol_error "You do not have permission to manage roles"`), a taken name, renaming or reducing `admin`, admin-only permissions, and for holders of `manage-roles` a role that does not rank below them, a permission they do not hold themselves and a change to what someone of their rank or above may do (the sentences are in [protocol.md](protocol.md#role-hierarchy-and-moderation-log-protocol-47)). |
+| `roles-move ROLE_ID BELOW_ROLE_ID\|top` | Protocol 47, admins, and holders of `manage-roles` below their own rank: puts a role just below another one, or with `top` just below `admin`. The answer is `admin_result` (`role-move`), and every session gets `role_list` in the new order. |
+| `roles-delete ROLE_ID` | Who may edit it: deletes a role (not `admin`); `admin_result` (`role-delete`), `role_deleted` to every session, and `account_updated` to the sessions of every holder whose permissions changed. |
+| `roles-assign USER_ID ROLE_ID,ROLE_ID\|none` | Admins, and (protocol 47) holders of `manage-roles` for accounts and roles below their rank: makes the list every role of the account other than `admin` (`ok` has `userID`). The answer is `admin_result` (`role-assign`); everyone gets `user_updated` with the account's `roleIds`, and the account's sessions `account_updated` with its new `permissions` when they changed. |
 | `room-members ROOM_ID` | Members of the room, and admins (members or not), get its members as a `room_members` event (protocol 15); anyone else gets `protocol_error "Not a room member"`, whether or not the room exists. `ok` (`serverID`, `roomID`) means the request went out. |
 | `room-add ROOM_ID USER_ID` | Adds the account to the room as its mode allows: admins in Member invite and Admin invite rooms, members in Member invite rooms. The answer is `room_member_result` (`changed` false when the account already was a member); the account, the room's members and you get `room_membership` with that `userID`. Refusals are `protocol_error`: `Public rooms include every account`, `Admin permission required` (an Admin invite room), `Not a room member`, `Room not found` (admins only; others get `Not a room member`), `Unknown user`. The harness checks none of this itself, so the server's refusal shows. |
 | `room-remove ROOM_ID USER_ID` | Admins: removes the account from the room, in every mode. The answer is `room_member_result` with `added` false; the account (whose client drops the room), the remaining members and you get `room_membership` with `joined` false. Removing someone who is not a member changes nothing. Anyone else gets `protocol_error "Admin permission required"`. |
@@ -209,13 +212,15 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `user_keys` | `{"event":"user_keys","serverID":1,"userID":4,"nickname":"bob","keyState":"unverified","canEncrypt":true,"verified":false,"hasPin":true,"identityPublicKey":"d14b...","encryptionPublicKey":"8a6d...","createdAt":1731600000,"kemAlgorithm":"ml-kem-768","kemKeyLoaded":true,"safetyNumber":"68114 90353 ...","notice":"","message":""}` (what the client concluded about an account's key after a `ServerUserKeys` or `ServerUserKeyChanged`; see [Encryption Keys](#encryption-keys)) |
 | `user_key_digests` | `{"event":"user_key_digests","serverID":1,"matched":[4,7],"fetching":[9],"missing":[],"outdated":[12]}` (protocol 43: one answer to the digest requests a sign-in sends for its pinned accounts, 64 per request, after it was applied: the accounts whose digest matched the pin, those whose bundle is being fetched because it did not, and those with no bundle or only a version 1 bundle, which are in `fetching` too when the account keeps `key_changed` or `invalid_key`; no event without pins; see [Encryption Keys](#encryption-keys)) |
 | `account_updated` | `{"event":"account_updated","serverID":1,"isAdmin":true,"nickname":"bob","nicknameLocked":false,"permissions":["manage-rooms"],"isRestricted":false}` (an admin changed this account's role, name or, protocol 23, its permissions through its roles, while it is connected) |
-| `admin_result` | `{"event":"admin_result","serverID":1,"action":"role","userID":4,"message":"bob is an admin","roleID":0,"inviteID":0,"requestID":0}` (your admin request succeeded; `action` is `role`, `rename`, `kick`, or `ban`, an unban included, or `role-save`, `role-delete` or `role-assign`, whose `roleID` names the role, or (protocol 25) `invite-revoke` (`inviteID`), `registration-mode`, `registration-decide` (`requestID`) or `restricted`; protocol 32: a `ban` that could not change some encrypted rooms ends with `"failedRoomIDs":[ROOM_ID,…]`, left out when there are none; protocol 35: `room-log-truncate` ends with `"roomID":ROOM_ID`, which every other action leaves out) |
+| `admin_result` | `{"event":"admin_result","serverID":1,"action":"role","userID":4,"message":"bob is an admin","roleID":0,"inviteID":0,"requestID":0}` (your admin request succeeded; `action` is `role`, `rename`, `kick`, or `ban`, an unban included, or `role-save`, `role-delete`, `role-assign` or (protocol 47) `role-move`, whose `roleID` names the role, or (protocol 25) `invite-revoke` (`inviteID`), `registration-mode`, `registration-decide` (`requestID`) or `restricted`; protocol 32: a `ban` that could not change some encrypted rooms ends with `"failedRoomIDs":[ROOM_ID,…]`, left out when there are none; protocol 35: `room-log-truncate` ends with `"roomID":ROOM_ID`, which every other action leaves out) |
 | `room_log_status` | `{"event":"room_log_status","serverID":1,"roomID":0,"checkedRooms":3,"damagedRooms":1,"rooms":[{"roomID":8,"storedVersion":3,"entryCount":3,"goodVersion":2,"failingVersion":3,"error":"Unsigned","damaged":true}]}` (protocol 35, the answer to `room-log-status`: `roomID` 0 lists only the damaged rooms, at most 50; one room's answer holds its status, damaged or not) |
-| `role_list` | `{"event":"role_list","serverID":1,"roles":[{"id":1,"name":"admin","permissions":["manage-rooms",...],"builtin":true,"position":0}]}` (the answer to the role list request made at connect or by `roles-list`) |
+| `role_list` | `{"event":"role_list","serverID":1,"roles":[{"id":1,"name":"admin","permissions":["manage-rooms",...],"builtin":true,"position":0}]}` (the answer to the role list request made at connect or by `roles-list`; since protocol 47 also sent to every session when a role was moved) |
+| `admin_bans` | `{"event":"admin_bans","serverID":1,"hasMore":false,"bans":[{"userID":6,"reason":"spam","bannedAt":"2026-12-24 10:04:19.381569+00","bannedByID":4,"bannedByName":"mira"}]}` (protocol 47, the answer to `admin-bans`: the newest 500 bans of accounts you may see, newest first; `bannedByID` 0 and `bannedByName` empty for a ban made in SQL or before the log) |
+| `moderation_log` | `{"event":"moderation_log","serverID":1,"beforeID":0,"hasMore":true,"entries":[{"id":39,"action":"edit-role","createdAt":"2026-12-24 10:00:00+00","actorID":3,"actorName":"mira","targetID":0,"targetName":"","roleID":2,"roleName":"mods","newName":"","nameLocked":false,"reason":"","permissionsBefore":[],"permissionsAfter":["ban-members"],"rolesAdded":"","rolesRemoved":"","placeBefore":0,"placeAfter":0,"roomsFailed":""}]}` (protocol 47: at most 50 entries, newest first; `beforeID` the cursor it answers, `hasMore` whether older entries follow; `actorID` 0 for a helper in `deploy/sql` and for the admin role claimed with `HAYCHAT_ADMIN_PUBLIC_KEY`; `roomsFailed` the encrypted rooms a ban could not change; `action` is `grant-admin`, `revoke-admin`, `rename`, `kick`, `ban`, `unban`, `restrict`, `unrestrict`, `create-role`, `edit-role`, `delete-role`, `move-role`, `set-roles` or, from a newer server, `unknown`; what an action does not have is 0, empty or false) |
 | `role_updated` | `{"event":"role_updated","serverID":1,"role":{"id":5,"name":"hosts","permissions":["manage-rooms"],"builtin":false,"position":1}}` (an admin created or edited a role; to every session) |
 | `room_permissions` | `{"event":"room_permissions","serverID":1,"roomID":4,"everyone":["speak"],"roles":[{"roleID":5,"permissions":["send"]}],"accessRoleIDs":[],"myPermissions":["send","speak","manage-members","edit-room"]}` (protocol 24: the answer to `room-permissions` and `room-permissions-set`; `accessRoleIDs` are a Roles room's access roles) |
 | `role_deleted` | `{"event":"role_deleted","serverID":1,"roleID":5}` (an admin deleted a role; its holders no longer hold it, and the client drops it from their `roleIds`) |
-| `session_ended` | `{"event":"session_ended","serverID":1,"kind":"kicked","message":"An admin removed you from this server (reason: calm down). Press Retry to connect again.","reason":"calm down","retryable":false}` (an admin kicked or banned this account; the connection stays stopped until `reconnect`) |
+| `session_ended` | `{"event":"session_ended","serverID":1,"kind":"kicked","message":"You were removed from this server (reason: calm down). Press Retry to connect again.","reason":"calm down","retryable":false}` (this account was kicked or banned; the connection stays stopped until `reconnect`) |
 | `conversations` | `{"event":"conversations","serverID":1,"conversations":[{"peerUserID":4,"peerNickname":"bob","lastMessageID":7,"lastSenderID":3,"lastTimestamp":"...","encrypted":true,"signed":true,"decryptError":"","protection":"encrypted","conversationEncrypted":true,"lastContent":"hi","lastReadMessageId":0,"unreadCount":0}]}` (`lastContent` is the opened preview, the next four fields describe the newest message as in `direct_message`, and `conversationEncrypted` is the key store's no-downgrade flag) |
 | `presence` | `{"event":"presence","serverID":1,"userID":4,"nickname":"bob","isOnline":true}` |
 | `read_marker` | `{"event":"read_marker","serverID":1,"kind":"room","conversationID":1,"lastReadMessageId":12,"unreadCount":0}` (`kind` is `room` or `dm`; for `dm`, `conversationID` is the peer's user ID) |
@@ -1144,16 +1149,17 @@ transfer exceeds `ATTACHMENT_PROOF_P95_LIMIT_MS` (default 250 ms; the measured p
 
 ### Hourly Passes on Request
 
-The server's attachment sweeper and its tombstone file pass run at startup and then every hour,
-which no proof can wait for. A server built with `-define:HAYCHAT_TEST_SWEEP=true`
-(`server/attachment_sweep_trigger.odin`) runs both when it gets SIGUSR1:
+The server's attachment sweeper, its tombstone file pass and the pass that deletes reports closed
+more than 90 days ago (#267) run at startup and then every hour, which no proof can wait for. A
+server built with `-define:HAYCHAT_TEST_SWEEP=true` (`server/attachment_sweep_trigger.odin`) runs
+all three when it gets SIGUSR1:
 
 ```sh
 odin build server -define:HAYCHAT_TEST_SWEEP=true -out:/tmp/haychat-server-sweep
 kill -USR1 "$server_pid"
 ```
 
-The signal only makes the two timers due, so the passes start in the code that starts them every
+The signal only makes the timers due, so the passes start in the code that starts them every
 hour, and the hour counts from there. The rules about age still hold: a row under an hour old is
 never swept, so a proof backdates its rows first. The server logs `[Attachments] Running the
 hourly passes on request`, and then what they deleted.
@@ -1185,7 +1191,7 @@ for a tombstone.
 | Command | Meaning |
 | --- | --- |
 | `msg-edit ROOM_ID MESSAGE_ID [--forge] [--unchecked] TEXT...` | Edits your cached room message to the rest of the line (empty only for a message with files), signed. The result is `{"ok":true,"cmd":"msg-edit","serverID":1,"kind":"room","conversationID":ROOM_ID,"messageID":MESSAGE_ID}`; the stored edit arrives as `message_edited` to every reader, a refusal as a `protocol_error` naming the message (`You can only edit or delete your own messages (message N)`, `This message was deleted (message N)`, `This message cannot be edited again (message N)`, …). In an encrypted room (M2) the edit is sealed on your sender chain and may wait for the chain's distribution, like `send`. Refused locally: a message not loaded, someone else's (unless `--unchecked`, so the server refuses it), and a sealed message that did not open (`That message could not be opened, so it cannot be edited`). `--forge` flips a bit of the signature (of the seal, sealed), so the server refuses it with `Invalid message edit signature (message N)` (sealed: `Invalid encrypted room message (message N)`). |
-| `msg-delete ROOM_ID MESSAGE_ID [admin\|unchecked]` | Deletes your room message with your signature (encrypted rooms too), or with `admin` someone else's as an admin or (protocol 45) a holder of `manage-messages` in the room: no signature, and nothing checked locally, so the server's refusal shows: `Manage messages permission required (message N)` for a member without it, `Not a room member (message N)`, `Only an admin can delete an admin's message (message N)`, or `Message not found (message N)`, also for a message from before the account's From join cut. `unchecked` signs a delete of someone else's message, which the server refuses. Answered by `message_deleted`. |
+| `msg-delete ROOM_ID MESSAGE_ID [admin\|unchecked]` | Deletes your room message with your signature (encrypted rooms too), or with `admin` someone else's as an admin or (protocol 45) a holder of `manage-messages` in the room: no signature, and nothing checked locally, so the server's refusal shows: `Manage messages permission required (message N)` for a member without it, `Not a room member (message N)`, `You can only delete messages of people who rank below you (message N)`, or `Message not found (message N)`, also for a message from before the account's From join cut. `unchecked` signs a delete of someone else's message, which the server refuses. Answered by `message_deleted`. |
 | `dm-edit USER_ID MESSAGE_ID [--forge] [--unchecked] TEXT...` | Edits your direct message to USER_ID: signed plaintext for a plaintext message, an envelope to both pinned keys for an encrypted one (M2; refused locally while the peer's key cannot be encrypted to, and `--forge` gets `Invalid encrypted direct message (message N)`). Answered by `message_edited` to both sides. |
 | `dm-delete USER_ID MESSAGE_ID [unchecked]` | Deletes your direct message (always signed; only the sender may). Answered by `message_deleted` to both sides. |
 | `msg-edits room\|dm ID MESSAGE_ID` | Fetches a message's edit history (ID the room, or the peer for `dm`), oldest first: answered by `message_edits`, or a `protocol_error` (`Message not found (message N)` for a message you may not read, `Not a room member (message N)`). |
@@ -1216,6 +1222,48 @@ the admin's message, a message in the encrypted room, and another of C's once th
 away; then C, with `manage-messages` from a server role, deletes B's sealed message in the
 encrypted room and is refused one from before its From join (`Message not found`) and one in a
 room it is not in.
+
+## Message Reports
+
+Protocol 48 (#267): a reader reports one version of a message; admins, and holders of
+`manage-messages` for the rooms they moderate and the people they outrank, read the reports and
+check them. What an event prints is what this client found out itself: `content` and `files` stay
+empty until the report's `check` is `verified` (see "Message Reports" in `client/AGENTS.md`).
+
+### Commands
+
+| Command | Meaning |
+| --- | --- |
+| `msg-report room\|dm ID MESSAGE_ID [--original\|--edit N] [--forge-key] [REASON...]` | Reports somebody else's message (ID the room, or the peer for `dm`): the version shown, or with `--original` the original and with `--edit N` its Nth edit. The result has `edit` (0 for the original) and `encrypted` (a key went with it); the server's answer is `message_report_result`. Refused locally: your own message, one that is not verified, a version this client does not hold. `--forge-key` sends a key that does not open the message, which the server cannot notice and a handler's client must. |
+| `reports [open\|closed] [BEFORE_ID]` | Asks for a page of the reports this account handles, newest first; answered by `message_reports`. Refused locally for an account that handles none. |
+| `report-close REPORT_ID [NOTE...]` | Closes an open report. Answered by `message_report_changed`, or by a `protocol_error` (`Report not found`, also for one this account does not handle, `This report is already closed`). |
+| `report-delete REPORT_ID` | Deletes the reported room message, as `msg-delete … admin` does. The report must have been listed. |
+| `report-download REPORT_ID INDEX OUT...` | Saves a listed, verified report's file (INDEX from 0). Answered by `attachment_done` or `attachment_failed` with the result's `id`. |
+
+`status` has `openReports`, the count the GUI's gear shows.
+
+### Events
+
+| Event | Example |
+| --- | --- |
+| `message_report_result` | `{"event":"message_report_result","serverID":1,"kind":"room","conversationID":2,"messageID":31,"status":"filed","noHandler":false}` (`status`: `filed`, `invalid`, `not_found`, `own_message`, `already_reported`, `too_many`, `too_many_open`, `no_evidence`; `noHandler` true when it was filed but nobody can read it as things are) |
+| `message_report_count` | `{"event":"message_report_count","serverID":1,"openCount":2}`: how many open reports this account handles, asked for at sign-in and whenever what it handles changes, its rank and other people's included (as `message_reports` when a list is held) |
+| `message_reports` | `{"event":"message_reports","serverID":1,"closed":false,"beforeID":0,"hasMore":false,"openCount":1,"reports":[{"id":3,"kind":"room","roomID":2,"roomName":"secret","senderID":4,"recipientID":0,"messageID":31,"edited":false,"encrypted":true,"messageDeleted":false,"check":"verified","verdict":"verified","content":"the text","files":[{"index":0,"name":"a.png","mediaType":"image/png","size":512,"removed":false}],"filesChanged":false,"reporterID":5,"reason":"spam","reportedAt":"…","closedByID":0,"closedAt":"","note":""}]}`: every report of that list this client holds. `check` is `pending` (the sender's key is on its way), `verified`, `not_verified` or `cannot_check` (there is no key); `verdict` says why not: `not_signed`, `wrong_key`, `wrong_version`. `filesChanged` is true when the server's file list is not the signed one |
+| `message_report_checked` | `{"event":"message_report_checked","serverID":1,"report":{…}}`: a `pending` report that is settled |
+| `message_report_changed` | `{"event":"message_report_changed","serverID":1,"reportID":3,"closed":true,"closedByID":1,"openCount":0}`: one this account handles was filed or closed |
+
+`dev/message-report-proof.sh` (`./dev.sh live --reports`, part of `--all`) drives it with six
+clients: C reports B's message in an encrypted room, and admin D, who is not in that room, reads it
+verified; B deletes it and D still reads it; a report with a file, which D saves until B deletes
+the message; an encrypted direct message, reported before and after an edit, where D reads both
+versions; E, with `manage-messages` in `#general` only, who hears of the report there and of no
+other, closes it with a note, gets neither a report about itself nor one about admin A, while A
+does not get the one about A; C with the same role as E, whose client asks again by itself and has
+no report about C until C loses the role; E kicking and banning F after a report about F, both in
+A's `moderation-log`; no report for E once its role is gone; the same version reported
+twice and one's own message refused; and forged reports: a wrong key, and a text and a sender
+changed in the database, which D reads as `not_verified` without a text. B must print nothing
+about reports, and the server's log must hold no reported text, reason or note.
 
 ## Measurements
 
@@ -1350,7 +1398,11 @@ grep -F '"cmd":"send"' alice.out
 6. Read state: a new client D signs up and quits; a new client C sends two messages to room 1
    and a direct message to D. D comes back from its profile and must list 2 unread in room 1
    (`rooms`) and 1 from C (`conversations`). While it runs, another client on D's profile
-   must exit with code 3 and print only the `startup_failed` `ProfileLocked` line (#81). A
+   must exit with code 3 and print only the `startup_failed` `ProfileLocked` line (#81), and one
+   on a copy of it whose `config.json` lacks a quote must exit with code 1, print only the
+   `startup_failed` `ConfigUnreadable` line and no part of a key, and change no file (#298). One
+   on a copy with two entries it does not know must still have them after it saved another name,
+   and with a higher `config_version` must print only the `ConfigNewer` line (#307). A
    second session of D, from a copy of its profile (the same identity key), is connected when
    D loads both conversations and sends `read room 1` and `read dm C`; the second session must
    print both `read_marker` events with `unreadCount` 0 and then list 0, and a third session
@@ -1383,7 +1435,14 @@ A takes the role away; and (protocol 31, #73) with B an admin again and its `adm
 A creates an Admin invite room without joining it, renames it, changes its grants and deletes it,
 and B, never a member, must print `admin_room_changed` `created`, `edited`, `permissions` and
 `deleted` and a fresh `admin_rooms` with the new room, its new name, and finally without it,
-without asking again.
+without asking again; and (protocol 47, #113) with two more clients, C and D, A gives B and C a
+role with `kick-members`, `ban-members`, `rename-members` and `manage-roles`: B kicks D, is refused
+a ban of D without a reason, bans D with one (D prints the reason and nothing about B), and finds
+it in `admin-bans`; B is refused against C (the same rank), A (an admin) and itself, lifts the ban,
+makes two roles below its own, is refused a permission it does not hold, an edit of its own role, a
+move to the top and giving its own role away, moves one role above the other (A prints the new
+`role_list`) and gives it to D; B is refused the `moderation-log`, and A's must hold exactly these
+actions as its ten newest entries; when A deletes the role, B's next kick is refused.
 
 `./dev.sh live --access` runs `dev/room-access-proof.sh` (also part of `--all`, after the GUI
 proof) with three headless clients: admin A creates an Admin invite room and adds B, and C (not
@@ -1666,6 +1725,10 @@ admins, below Voice. Its widget IDs take the server ID and then the user or room
 | `admin-confirm-text`, `admin-confirm-lock`, `admin-confirm`, `admin-confirm-cancel` | The open confirmation under that member: its field (the new name, or the reason), Lock name (rename only, on by default), and the Rename / Kick / Ban and Cancel buttons. |
 | `admin-room-members`, `admin-room-permissions`, `admin-room-edit`, `admin-room-delete` | A room's Members… (its Members page), Permissions… (its Permissions page; only for ManageRooms, or EditRoom in the room), Edit… (the room form) and Delete… (the room form with **Confirm delete** armed). The list holds every room on the server (`ClientAdminListRooms`, protocol 15), also those the admin is not in. |
 | `admin-room-create` | Create room… (server ID only). |
+| `admin-reports-open`, `admin-reports-closed`, `admin-reports-refresh`, `admin-reports-more` | Reports (#267): the two lists, Refresh and Load more (server ID only). |
+| `admin-report-close`, `admin-report-delete`, `admin-report-kick`, `admin-report-ban` | A report's Close report…, Delete message… (a second click deletes), Kick… and Ban… / Unban (server and report ID). |
+| `admin-report-note`, `admin-report-close-confirm`, `admin-report-close-cancel` | The open Close form's field and buttons (server and report ID); Return in the field closes the report. |
+| `admin-report-file-save`, `admin-report-file-cancel`, `admin-report-file-remove` | A reported file's Save…, Cancel and Remove… (server, report ID, the file's index). |
 
 Only one page of the accounts is drawn, 20 of them, so on a server with more an account is
 reached by searching for it, not by scrolling: `click-id admin-members-search 1`, `type "bob"`,
@@ -1683,8 +1746,18 @@ A room's Members page (from **Members…**) has `room-members-add` and `room-mem
 (server, room and user ID), `room-members-leave`, `room-members-edit` and `room-members-close`
 (server and room ID). A
 voice-only room shows "This room is voice only" where the composer would be, and a text-only
-room has no **Join voice**. When an admin locked your name, Server settings shows it under
-"Name on this server" with "Set by an admin of this server." instead of the field.
+room has no **Join voice**. When your name was locked, Server settings shows it under "Name on
+this server" with "Set by this server. It stays this way whatever name you choose in Settings."
+instead of the field.
+
+The role list (protocol 47, #113) has `admin-role-select SERVER ROLE` (a click on a role picks it
+and gives the list the keyboard: `key Up` and `key Down` pick, `key Alt+Up` and `key Alt+Down`
+move, `key Return` opens the form), `admin-role-up`, `admin-role-down` and `admin-role-edit`
+(server, role ID), `admin-role-new SERVER`, and in the form `admin-role-name SERVER ROLE`,
+`admin-role-permission SERVER ROLE BIT` and `admin-role-save SERVER ROLE` (ROLE 0 for a new one).
+The answer ("Moved the role mods", or the refusal) is drawn under the role. A ban's **Ban** draws
+no widget while a required reason is missing. **Moderation log**, after Removed files, has
+`admin-moderation-refresh SERVER` and, while older entries exist, `admin-moderation-more SERVER`.
 
 ```text
 right-click-id dm-member 1 7
@@ -1836,6 +1909,27 @@ click-id message-delete-confirm 1
 wait-text "Message deleted" 10000
 ```
 
+### Message Reports
+
+Reporting a message (#267, `client/view_message_reports.odin`). Other people's messages have
+**Report message…** in their menu (`menu-item` with `ReportMessage`; greyed out as "Report message
+(not verified)" when the client could not verify the sender). It opens the dialog "Report message":
+`message-report-older SERVER` and `message-report-newer SERVER` choose the version of an edited
+message, `message-report-reason SERVER` is the reason and has the focus,
+`message-report-send SERVER` sends (Return does not), and `message-report-cancel SERVER` cancels,
+or closes the dialog once it says "Thank you. The report was filed. You are not told what becomes
+of it.". The **Reports** list of the Admin section is under [Admin Screens](#admin-screens).
+
+```text
+right-click "buy my coins"
+click "Report message…"
+wait-text "Reason (optional)" 5000
+type "third time today"
+click-id message-report-send 1
+wait-text "Thank you. The report was filed. You are not told what becomes of it." 10000
+click-id message-report-cancel 1
+```
+
 ### Video
 
 The video UI (#208, `client/view_video.odin`). While the window shows a room whose voice it is
@@ -1908,7 +2002,7 @@ bad line prints `{"ok":false,"cmd":"parse","line":N,"error":"..."}` before anyth
 | Code | Meaning |
 | --- | --- |
 | 0 | Every command succeeded. |
-| 1 | Usage error: bad options, an unreadable script, a parse error, a profile whose config and identity key could not be loaded or created, or SDL could not start. |
+| 1 | Usage error: bad options, an unreadable script, a parse error, a profile that another client uses or whose config cannot be read (a `start` result with the `error`; see [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)), or SDL could not start. |
 | 3 | A wait timed out, an assertion failed, a lookup found nothing, or the window was closed before the script finished. |
 
 ### Screenshot of a Given State
@@ -1982,7 +2076,9 @@ request waits and its ID goes into the script. alice's sidebar gear must show th
 ("⚙ N"); in Server settings → Admin she searches the accounts for bob's name in upper case
 (#70: "1 of N accounts", then "No account matches." with **Admins** on top, then **Clear
 filter**), makes a role with **New role…**, a name, **Create
-invites** and **Manage messages** (SQL must find it with those bits only), switches
+invites** and **Manage messages** (SQL must find it with those bits only), moves the role above it
+below it with Alt+Down and back with **Up** (protocol 47, #113: bob must print a `role_list` in
+each order, and SQL must find the old one), switches
 **Registration** to another mode and back (bob must print both `registration_mode` events, and
 the server must end in its old mode), makes a code with **New invite…** and **Create code**
 ("Copy link" is shown, then **Done**; SQL
@@ -2046,7 +2142,7 @@ own profile through the confirmation, whose button does nothing before its box i
 `#general` must come back. Then a second window with an empty profile restores the same file from
 its first-run screen, through the same confirmation, signs in as alice and opens bob's old
 encrypted message. Neither window may print the passphrase.
-The three windows (step 19 opens the last) take screenshots on the way (`01-…` to `90-…`, with
+The three windows (step 19 opens the last) take screenshots on the way (`01-…` to `97-…`, with
 some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
 `58b-history-long.bmp`). The script reads
 their names from the `screenshot` lines of the GUI scripts it generates, deletes any files with
@@ -2066,7 +2162,21 @@ Step 19 (#154) opens a window of carol's, who is no admin: the menu of a message
 the role with **Manage messages** there, and the entry must appear in that open menu. carol
 deletes the message (its text goes, and bob prints `message_deleted` with `removedByServer` true),
 finds no entry on an admin's message, opens the menu of another message of bob's, and the entry
-must go from it when alice's session takes the role away.
+must go from it when alice's session takes the role away. Then (protocol 47, #113) the role gets
+**Ban people**: **Ban…** appears in dave's open menu, its confirmation asks for a "Reason
+(required)" and sends nothing without one, and with one dave must print `session_ended` `banned`
+with that reason and SQL must find the log's entry with carol's name; **Ban…** on alice, an admin,
+does nothing.
+Step 20 (#267) is reports. Before the windows open, carol posts a message in `#general` and bob
+reports it with a reason, so alice's gear counts it. After step 15 alice scrolls to **Reports** in
+Server settings → Admin and reads it verified, with bob's reason; **Delete message…** and
+**Delete for everyone** delete the message while the report keeps its text; **Close report…**
+scrolls its form into view, and Return closes the report, which she finds under **Closed** with
+her note (SQL must find it closed by her and the message deleted); **Kick…** on it opens the
+Members table's confirmation, and the kick must be in the moderation log. At the end carol,
+without the role again, reports bob's remaining message from its menu: the dialog shows the text
+and who gets it, answers that the report was filed, and alice's headless session must list it
+verified.
 `dev/ui-smoke.sh 127.0.0.1:12345` also runs on the host against any server.
 
 ## Voice Engine Loopback

@@ -334,6 +334,10 @@ HeadlessEventKind :: enum {
 	AttachmentUsage,
 	// Protocol 29 (#138): ServerAdminAttachmentRemovals, a page of the removal log.
 	AttachmentRemovals,
+	// Protocol 47 (#113, headless_moderation.odin): ServerAdminModerationLog, a page of the
+	// moderation log, and ServerAdminBans.
+	ModerationLog,
+	AdminBans,
 	// Protocol 30 (#76, headless_message_edits.odin): an edit, a tombstone and an edit list,
 	// printed after State checked them.
 	MessageEdited,
@@ -353,6 +357,12 @@ HeadlessEventKind :: enum {
 	VideoLoad,
 	// Protocol 44 (#232): what the server dropped of a stream this client sends.
 	VideoDrops,
+	// Protocol 48 (#267, headless_message_reports.odin).
+	MessageReportResult,
+	MessageReports,
+	MessageReportCount,
+	MessageReportChecked,
+	MessageReportChanged,
 }
 
 HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
@@ -414,6 +424,8 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.AttachmentRemoved = "attachment_removed",
 	.AttachmentUsage = "attachment_usage",
 	.AttachmentRemovals = "attachment_removals",
+	.ModerationLog = "moderation_log",
+	.AdminBans      = "admin_bans",
 	.MessageEdited  = "message_edited",
 	.MessageDeleted = "message_deleted",
 	.MessageEdits   = "message_edits",
@@ -427,6 +439,11 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.VideoSettings  = "video_settings",
 	.VideoLoad      = "video_load",
 	.VideoDrops     = "video_drops",
+	.MessageReportResult = "message_report_result",
+	.MessageReports = "message_reports",
+	.MessageReportCount = "message_report_count",
+	.MessageReportChecked = "message_report_checked",
+	.MessageReportChanged = "message_report_changed",
 }
 
 headlessEventKindFromName :: proc(name: string) -> (HeadlessEventKind, bool) {
@@ -600,8 +617,9 @@ HeadlessAccountUpdatedJSON :: struct {
 }
 
 // ServerAdminActionResult: this session's admin request succeeded. action is "role", "rename",
-// "kick" or "ban" (an unban is a ban), or (protocol 23) "role-save", "role-delete" or
-// "role-assign"; userID is the target and roleID the role a role-save or role-delete named.
+// "kick" or "ban" (an unban is a ban), or (protocol 23) "role-save", "role-delete",
+// "role-assign" or (protocol 47) "role-move"; userID is the target and roleID the role a
+// role-save, role-delete or role-move named.
 // Protocol 25: "invite-revoke" (inviteID), "registration-mode", "registration-decide"
 // (requestID) and "restricted" (userID).
 HeadlessAdminResultJSON :: struct {
@@ -652,6 +670,7 @@ HEADLESS_ADMIN_ACTION_NAMES := [common.AdminAction]string {
 	.RemoveAttachment = "attachment-remove",
 	.TruncateRoomLog = "room-log-truncate",
 	.SetVideoSettings = "video-settings",
+	.MoveRole = "role-move",
 }
 
 // The words room-create and room-edit take for a room type, and what room_created,
@@ -676,8 +695,8 @@ HeadlessConnectingJSON :: struct {
 	attempt:  int,
 }
 
-// Startup refused before any connection (#81: the profile is locked). failure is
-// "ProfileLocked".
+// Startup refused before any connection. failure is "ProfileLocked" (#81: another client uses the
+// profile), or "ConfigUnreadable" or "ConfigNotSaved" (#298, ConfigError_failure).
 HeadlessStartupFailedJSON :: struct {
 	event:   string,
 	message: string,
@@ -1392,12 +1411,17 @@ headlessRenderRuntimeEvent :: proc(
 		// Printed as message_edited, message_deleted and message_edits after State checked
 		// them (headless_message_edits.odin).
 		return "", {}, false
+	case .MessageReportResult, .MessageReportsReceived, .MessageReportChanged:
+		// Printed after State checked them (headless_message_reports.odin).
+		return "", {}, false
 	case .RoleListReceived, .RoleUpdated, .RoleDeleted:
 		return headlessRenderRoleEvent(event, allocator)
 	case .RoomPermissionsReceived:
 		return headlessRenderRoomPermissionsEvent(event, allocator)
 	case .AttachmentRemoved, .AttachmentUsageReceived, .AttachmentRemovalsReceived:
 		return headlessRenderAttachmentModerationEvent(event, allocator)
+	case .ModerationLogReceived, .AdminBansReceived:
+		return headlessRenderModerationEvent(event, allocator)
 	case .RoomLogStatusReceived:
 		return headlessRenderRoomLogStatusEvent(event, allocator)
 	case .RegistrationRequired,
@@ -1840,6 +1864,8 @@ HeadlessStatusJSON :: struct {
 	registrationMode: string,
 	isRestricted:   bool,
 	pendingRegistrations: int,
+	// Protocol 48 (#267): the open reports this account handles.
+	openReports:    int,
 }
 
 HeadlessRoomsJSON :: struct {
@@ -2120,14 +2146,24 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"admins: grants or revokes the admin role; answered by admin_result",
 		headlessCommandAdminRole},
 	{"admin-rename", 2, 0, .Optional, "admin-rename USER_ID lock|unlock [NAME...]",
-		"admins: renames an account (no NAME: only the lock); locked names survive sign-in",
+		"rename-members: renames an account (no NAME: only the lock); locked names survive " +
+		"sign-in",
 		headlessCommandAdminRename},
 	{"admin-kick", 1, 0, .Optional, "admin-kick USER_ID [REASON...]",
-		"admins: ends every session of an account", headlessCommandAdminKick},
+		"kick-members: ends every session of an account", headlessCommandAdminKick},
 	{"admin-ban", 1, 0, .Optional, "admin-ban USER_ID [REASON...]",
-		"admins: bans an account and ends its sessions", headlessCommandAdminBan},
-	{"admin-unban", 1, 0, .None, "admin-unban USER_ID", "admins: lifts a ban",
+		"ban-members: bans an account and ends its sessions (REASON is required for everyone " +
+		"but admins)", headlessCommandAdminBan},
+	{"admin-unban", 1, 0, .Optional, "admin-unban USER_ID [REASON...]",
+		"ban-members: lifts a ban; REASON goes to the moderation log",
 		headlessCommandAdminUnban},
+	{"admin-bans", 0, 0, .None, "admin-bans",
+		"ban-members: the bans, newest first, with their reasons; answered by admin_bans",
+		headlessCommandAdminBans},
+	{"moderation-log", 0, 1, .None, "moderation-log [BEFORE_ID]",
+		"admins: a page of the moderation log, newest first (BEFORE_ID: the oldest id held, " +
+		"for the next page); answered by moderation_log (entries, hasMore)",
+		headlessCommandModerationLog},
 	{"room-log-status", 0, 1, .None, "room-log-status [ROOM_ID]",
 		"admins: replays the member log of an encrypted room, or of every one (no ROOM_ID: " +
 		"lists the damaged ones); answered by room_log_status", headlessCommandRoomLogStatus},
@@ -2139,14 +2175,17 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"the server's roles from the cache; asks for them (role_list) when they have not arrived",
 		headlessCommandRolesList},
 	{"roles-save", 2, 0, .Required, "roles-save ROLE_ID PERMISSIONS|none NAME...",
-		"admins: creates (ROLE_ID 0) or edits a role; PERMISSIONS is a comma list of " +
+		"manage-roles: creates (ROLE_ID 0) or edits a role; PERMISSIONS is a comma list of " +
 		"manage-rooms, manage-room-members, create-invites, approve-registrations, " +
-		"manage-messages",
+		"manage-messages, manage-roles, kick-members, ban-members, rename-members",
 		headlessCommandRolesSave},
+	{"roles-move", 2, 0, .None, "roles-move ROLE_ID BELOW_ROLE_ID|top",
+		"manage-roles: puts a role just below another one, or below admin",
+		headlessCommandRolesMove},
 	{"roles-delete", 1, 0, .None, "roles-delete ROLE_ID",
-		"admins: deletes a role; its holders lose it", headlessCommandRolesDelete},
+		"manage-roles: deletes a role; its holders lose it", headlessCommandRolesDelete},
 	{"roles-assign", 2, 0, .None, "roles-assign USER_ID ROLE_ID,ROLE_ID|none",
-		"admins: makes the list every role of the account other than admin",
+		"manage-roles: makes the list every role of the account other than admin",
 		headlessCommandRolesAssign},
 	{"register", 1, 0, .Optional, "register CODE|-|form [REASON...]",
 		"while registering: signs up with an invite code (- for none, Open servers only; " +
@@ -2328,6 +2367,23 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"msg-edits", 3, 0, .None, "msg-edits room|dm ID MESSAGE_ID",
 		"fetches a message's edit history, oldest first; answered by message_edits",
 		headlessCommandMessageEdits},
+	{"msg-report", 3, 0, .Optional,
+		"msg-report room|dm ID MESSAGE_ID [--original|--edit N] [--forge-key] [REASON...]",
+		"reports someone else's message (protocol 48): the version shown, the original, or " +
+		"edit N of a loaded edit history (msg-edits); answered by message_report_result. " +
+		"--forge-key hands over a key that does not open it", headlessCommandMessageReport},
+	{"reports", 0, 2, .None, "reports [open|closed] [BEFORE_ID]",
+		"the reports this account handles, newest first (BEFORE_ID: the oldest id held, for " +
+		"the next page); answered by message_reports, and message_report_checked for one that " +
+		"waited for its sender's key", headlessCommandReports},
+	{"report-close", 1, 0, .Optional, "report-close REPORT_ID [NOTE...]",
+		"closes a report; answered by message_report_changed", headlessCommandReportClose},
+	{"report-delete", 1, 0, .None, "report-delete REPORT_ID",
+		"deletes a listed report's room message for everyone; answered by message_reports " +
+		"(messageDeleted)", headlessCommandReportDelete},
+	{"report-download", 2, 0, .Required, "report-download REPORT_ID INDEX OUT...",
+		"downloads a file of a listed, verified report; attachment_done carries its sha256",
+		headlessCommandReportDownload},
 	{"chat-latency", 2, 1, .None, "chat-latency ROOM_ID|@USER_ID COUNT [INTERVAL_MS]",
 		"sends COUNT room or direct messages INTERVAL_MS apart (default 50) and reports their " +
 		"echo times, until each opened (p50MS, p95MS, maxMS, meanMS)",
@@ -2601,7 +2657,10 @@ headlessHandleRuntimeEvent :: proc(harness: ^HeadlessHarness, event: ^ClientTran
 		headlessWriteUserKeysEvent(harness, event.serverID, event.userKey.userId)
 	case .MessageEdited, .MessageDeleted, .MessageEditsReceived:
 		headlessWriteMessageEditEvent(harness, event)
+	case .MessageReportResult, .MessageReportsReceived, .MessageReportChanged:
+		headlessWriteMessageReportEvent(harness, event)
 	}
+	headlessWriteSettledReports(harness, event.serverID)
 	if event.kind == .RegistrationRequired {
 		headlessAutoRegister(harness, event)
 	}
@@ -3164,6 +3223,7 @@ headlessCommandStatus :: proc(harness: ^HeadlessHarness, command: ^HeadlessParse
 			state,
 			state.selected_server_id,
 		)
+		result.openReports = State_openMessageReportCount(state, state.selected_server_id)
 	}
 	headlessWriteJSON(harness, result)
 }
@@ -3929,7 +3989,8 @@ headlessCommandAdminUnban :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 		return
 	}
 	state := &harness.state
-	errorMessage := State_sendAdminBanUser(state, state.selected_server_id, userID, false, "")
+	reason := command.argCount > 1 ? command.args[1] : ""
+	errorMessage := State_sendAdminBanUser(state, state.selected_server_id, userID, false, reason)
 	headlessWriteAdminRequest(harness, command, errorMessage, userID)
 }
 
@@ -4304,8 +4365,17 @@ headlessMain :: proc(args: []string) -> int {
 		return HEADLESS_EXIT_PROFILE_LOCKED
 	}
 
-	config := loadConfig()
+	config, configErr := loadConfig()
 	defer Config_deinit(&config)
+	defer ConfigError_deinit(&configErr)
+	if configErr.kind != .None {
+		headlessWriteStartupFailed(
+			os.to_writer(jsonOut),
+			ConfigError_text(configErr),
+			ConfigError_failure(configErr),
+		)
+		return HEADLESS_EXIT_ERROR
+	}
 	if len(config.private_key) == 0 || len(config.public_key) == 0 {
 		fmt.eprintln("[Error] Could not load or create the client config and identity key")
 		return HEADLESS_EXIT_ERROR

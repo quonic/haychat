@@ -223,7 +223,7 @@ viewTranscriptCardAction :: proc(
 			if card.index != index {
 				continue
 			}
-			ref := AttachmentFileRef{serverID, kind, conversationID, messageID, index}
+			ref := AttachmentFileRef{serverID, kind, conversationID, messageID, index, 0}
 			if card.canSave {
 				viewSaveAttachment(state, ctx, ref)
 			} else if card.canCancel {

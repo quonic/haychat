@@ -222,7 +222,6 @@ databaseReadAccountChanges :: proc(
 				serverIdentityPublicKey = request.serverIdentityPublicKey,
 			},
 			&change.account,
-			asOperator = true,
 		)
 		if failed {
 			return

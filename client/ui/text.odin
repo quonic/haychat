@@ -36,6 +36,17 @@ Text :: struct {
 	mayHaveEmoji: bool,
 }
 
+// The string as SDL3_ttf takes it. To SDL3_ttf a length of 0 means null-terminated, so an
+// empty string must point at a null byte: the pointer of an emptied buffer still has the old
+// text behind it, which SDL3_ttf would lay out again, reading on until it meets a null byte.
+@(private = "file")
+ttfString :: proc(str: string) -> [^]u8 {
+	if len(str) == 0 {
+		return raw_data(string("\x00"))
+	}
+	return raw_data(str)
+}
+
 // Returns a laid out text object. key identifies the widget part that owns the text, so a
 // changing string updates one object instead of creating a new one per edit. A key of 0 uses
 // the string itself as the key. wrapW <= 0 wraps only at newlines.
@@ -47,7 +58,7 @@ textGet :: proc(ctx: ^Context, key: u64, font: FontID, str: string, wrapW: f32 =
 	}
 	entry, found := &ctx.texts[key]
 	if !found {
-		text := ttf.CreateText(ctx.engine, ctx.fonts[font], raw_data(str), uint(len(str)))
+		text := ttf.CreateText(ctx.engine, ctx.fonts[font], ttfString(str), uint(len(str)))
 		if text == nil {
 			return Text{font = font}
 		}
@@ -69,7 +80,7 @@ textGet :: proc(ctx: ^Context, key: u64, font: FontID, str: string, wrapW: f32 =
 		entry.font = font
 	}
 	if entry.str != str {
-		_ = ttf.SetTextString(entry.text, raw_data(str), uint(len(str)))
+		_ = ttf.SetTextString(entry.text, ttfString(str), uint(len(str)))
 		delete(entry.str)
 		entry.str = strings.clone(str)
 		entry.mayHaveEmoji = mayHaveEmoji(str)
@@ -123,7 +134,7 @@ textFitted :: proc(ctx: ^Context, font: FontID, str: string, width: f32) -> stri
 	if room > 0 {
 		_ = ttf.MeasureString(
 			ctx.fonts[font],
-			raw_data(str),
+			ttfString(str),
 			c.size_t(len(str)),
 			c.int(room),
 			nil,
@@ -142,10 +153,13 @@ textCut :: proc(str: string, size: int) -> string {
 	return strings.trim_right_space(str[:prevGraphemeBoundary(str, size + 1)])
 }
 
+// Draws text at the whole pixel nearest to pos. What belongs to it (a selection, a caret) goes by
+// that pixel too.
 drawText :: proc(ctx: ^Context, text: Text, pos: Vec2, color: Color) {
 	if text.ptr == nil {
 		return
 	}
+	pos := wholePixel(pos)
 	_ = ttf.SetTextColor(text.ptr, color.r, color.g, color.b, color.a)
 	_ = ttf.DrawRendererText(text.ptr, pos.x, pos.y)
 	if text.mayHaveEmoji {
@@ -200,12 +214,8 @@ drawColorGlyphs :: proc(ctx: ^Context, text: Text, pos: Vec2) {
 		if glyph == nil || glyph.texture == nil {
 			continue
 		}
-		target := SDL.FRect {
-			dest.x + (dest.w - glyph.w) / 2,
-			dest.y + (dest.h - glyph.h) / 2,
-			glyph.w,
-			glyph.h,
-		}
+		corner := wholePixel({dest.x + (dest.w - glyph.w) / 2, dest.y + (dest.h - glyph.h) / 2})
+		target := SDL.FRect{corner.x, corner.y, glyph.w, glyph.h}
 		_ = SDL.RenderTexture(ctx.renderer, glyph.texture, nil, &target)
 	}
 }
@@ -313,7 +323,7 @@ textOffsetAtPoint :: proc(text: Text, p: Vec2) -> int {
 	return int(sub.offset)
 }
 
-// Fills the boxes covering bytes [lo, hi) of text, offset by origin.
+// Fills the boxes covering bytes [lo, hi) of text as drawText draws it at origin.
 fillTextRange :: proc(ctx: ^Context, text: Text, origin: Vec2, lo, hi: int, color: Color) {
 	if text.ptr == nil || hi <= lo {
 		return
@@ -324,6 +334,7 @@ fillTextRange :: proc(ctx: ^Context, text: Text, origin: Vec2, lo, hi: int, colo
 		return
 	}
 	defer SDL.free(rects)
+	origin := wholePixel(origin)
 	for index in 0 ..< count {
 		sub := rects[index]
 		width := f32(sub.rect.w)

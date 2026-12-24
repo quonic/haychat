@@ -506,7 +506,6 @@ messageDeleteCheck :: proc(
 
 // The identity a room member's edits and deletes are checked against: this profile's own, the
 // pin, or (an encrypted room) the key the verified member log names.
-@(private = "file")
 State_messageSenderIdentity :: proc(
 	state: ^State,
 	serverID, roomID, senderID: int,
@@ -1413,7 +1412,7 @@ State_deleteRoomMessage :: proc(
 			entry := State_roomMessageEntry(state, serverID, roomID, messageID)
 			if entry != nil &&
 			   !State_moderatesRoomMessagesOf(state, serverID, roomID, entry.senderId) {
-				return common.MESSAGE_OF_ADMIN_MESSAGE
+				return common.MESSAGE_OUTRANKED_MESSAGE
 			}
 		}
 		return State_sendMessageChange(

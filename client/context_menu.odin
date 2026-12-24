@@ -13,9 +13,10 @@ import "ui"
 // exists (a deleted room, a removed server, a message that left the cache) closes the menu.
 // view_context_menu.odin draws it in a ui overlay and calls State_runContextMenuAction for the
 // chosen entry (State_setContextMenuVolume for the voice participant's volume slider). The
-// menus offer only actions the client already has. Admin entries are shown to admins only:
-// Edit room… and Delete room… on channels, and Rename…, Make admin / Remove admin, Kick… and
-// Ban… / Unban on accounts (admin_ui.odin), disabled where the server refuses them (D6).
+// menus offer only actions the client already has. Entries that manage something are shown to
+// whoever holds the permission for them: Edit room… and Delete room… on channels, and Rename…,
+// Make admin / Remove admin, Kick… and Ban… / Unban on accounts (AdminActor_may in
+// role_rank.odin decides those by permission and rank), disabled where the server refuses them.
 
 ChannelMenuTarget :: struct {
 	serverID: int,
@@ -222,6 +223,8 @@ ContextMenuAction :: enum u8 {
 	VideoUnfocus,
 	VideoWatch,
 	VideoStopWatching,
+	// Message reports (#267): somebody else's message, to the people who moderate.
+	ReportMessage,
 }
 
 // Item keys of the Invite to room… list: this plus the room ID, above every action's value.
@@ -667,9 +670,9 @@ contextMenuAppendInviteEntries :: proc(
 }
 
 // The account's roles other than admin, as one disabled line ("Roles: mods, hosts") that
-// everyone sees (protocol 23); then, for an admin of serverID and an account the directory
-// lists, Rename…, Make admin / Remove admin, Kick…, Ban… / Unban and Roles…, disabled where the
-// server refuses them (buildAdminUserControls).
+// everyone sees (protocol 23); then, for an account the directory lists, Rename…, Make admin /
+// Remove admin, Kick…, Ban… / Unban and Roles…: those this account has the permission for
+// (protocol 47), disabled where the server refuses them (buildAdminUserControls).
 @(private = "file")
 contextMenuAppendAdminEntries :: proc(
 	state: ^State,
@@ -686,9 +689,6 @@ contextMenuAppendAdminEntries :: proc(
 			},
 		)
 	}
-	if !State_isServerAdmin(state, serverID) {
-		return
-	}
 	controls, known := buildAdminUserControls(state, serverID, userID)
 	if !known {
 		return
@@ -698,35 +698,36 @@ contextMenuAppendAdminEntries :: proc(
 	for role in State_roles(state, serverID) {
 		assignable ||= !role.builtin
 	}
-	defer if assignable {
-		append(entries, ContextMenuEntry{action = .MemberRoles, label = "Roles…", enabled = true})
+	controls.roles.hidden ||= !assignable
+	Offered :: struct {
+		action:  ContextMenuAction,
+		control: AdminControl,
+		danger:  bool,
 	}
-	append(
-		entries,
-		ContextMenuEntry {
-			action = .AdminRename,
-			label = controls.rename.label,
-			enabled = controls.rename.enabled,
-			separatorBefore = true,
-		},
-		ContextMenuEntry {
-			action = controls.grant ? .MakeAdmin : .RemoveAdmin,
-			label = controls.role.label,
-			enabled = controls.role.enabled,
-		},
-		ContextMenuEntry {
-			action = .AdminKick,
-			label = controls.kick.label,
-			enabled = controls.kick.enabled,
-			danger = true,
-		},
-		ContextMenuEntry {
-			action = controls.banning ? .AdminBan : .AdminUnban,
-			label = controls.ban.label,
-			enabled = controls.ban.enabled,
-			danger = controls.banning,
-		},
-	)
+	offered := [?]Offered {
+		{.AdminRename, controls.rename, false},
+		{controls.grant ? .MakeAdmin : .RemoveAdmin, controls.role, false},
+		{.AdminKick, controls.kick, true},
+		{controls.banning ? .AdminBan : .AdminUnban, controls.ban, controls.banning},
+		{.MemberRoles, controls.roles, false},
+	}
+	first := true
+	for entry in offered {
+		if entry.control.hidden {
+			continue
+		}
+		append(
+			entries,
+			ContextMenuEntry {
+				action = entry.action,
+				label = entry.control.label,
+				enabled = entry.control.enabled,
+				danger = entry.danger,
+				separatorBefore = first,
+			},
+		)
+		first = false
+	}
 }
 
 // Whether the server's directory or conversation list knows the account.
@@ -763,6 +764,7 @@ contextMenuVoiceParticipant :: proc(
 // holder of ManageMessages (#154) on someone else's room message (D5). A tombstone gets neither;
 // an own message that cannot be edited now (a sealed one that did not open, a room this account
 // may not send in, not connected) shows Edit message disabled.
+// #267: Report message… on somebody else's, disabled when nothing about it could be proven.
 @(private = "file")
 contextMenuAppendMessageChangeEntries :: proc(
 	state: ^State,
@@ -797,6 +799,25 @@ contextMenuAppendMessageChangeEntries :: proc(
 		)
 		return
 	}
+	// #267: only words this client verified can prove anything, so an entry that cannot work
+	// says so in the menu.
+	blocked := State_messageReportBlocked(
+		state,
+		target.serverID,
+		target.kind,
+		target.conversationID,
+		target.messageID,
+	)
+	notVerified := blocked == MESSAGE_REPORT_NOT_VERIFIED_TEXT
+	append(
+		entries,
+		ContextMenuEntry {
+			action = .ReportMessage,
+			label = notVerified ? "Report message (not verified)" : "Report message…",
+			enabled = len(blocked) == 0,
+			separatorBefore = true,
+		},
+	)
 	if rights.canAdminDelete {
 		append(
 			entries,
@@ -805,7 +826,6 @@ contextMenuAppendMessageChangeEntries :: proc(
 				label = "Delete message…",
 				enabled = true,
 				danger = true,
-				separatorBefore = true,
 			},
 		)
 	}
@@ -1035,6 +1055,16 @@ State_runContextMenuAction :: proc(
 			State_openDirectConversation(state, target.serverID, message.senderID)
 		case .EditMessage:
 			if failure := State_beginMessageEdit(
+				state,
+				target.serverID,
+				target.kind,
+				target.conversationID,
+				target.messageID,
+			); len(failure) > 0 {
+				State_setChatStatus(state, failure)
+			}
+		case .ReportMessage:
+			if failure := State_openMessageReportDialog(
 				state,
 				target.serverID,
 				target.kind,

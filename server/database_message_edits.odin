@@ -152,8 +152,9 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 // the message's client message ID (hex), or a moderator with $5 '' (D5): an admin, who need not
 // be a member, or since protocol 45 (#154) an account that moderates the room's messages
 // (DATABASE_MODERATES_ROOM_MESSAGES_*). The latter deletes only a message it can read, so one
-// before its From join cut is not_found like one that does not exist, and never an admin's
-// (admin_message): a role gives no power over admins, as with a kick or a ban.
+// before its From join cut is not_found like one that does not exist, and since protocol 47
+// (#113) only one of an account it outranks, or its own (outranked): a role gives no power over
+// accounts of its holder's own rank or a higher one, as with a kick or a ban.
 //
 // The tombstone keeps the ID, sender, time, client message ID and chain position (D7); the
 // content, sealed bytes, signature and every edit go (the edits' client message IDs and chain
@@ -161,10 +162,11 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 // message's files become Removed tombstones in the same statement (D8; removal kind
 // MessageDeleted, whoever deleted it, since protocol 42); a moderator's delete also writes them
 // to the removal log (protocol 29) with the moderator as the remover. Columns: outcome, sender,
-// deleted_at, readers, the removed blobs (hex, comma separated).
+// deleted_at, readers, the removed blobs (hex, comma separated). A requester who was banned
+// while the delete waited in the queue is no member, not even for a message of its own.
 DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"WITH member AS (SELECT 1 FROM room_members WHERE room_id = $2::bigint " +
-	"AND user_id = $1::bigint), " +
+	"AND user_id = " + DATABASE_ACTOR_ACCOUNT_SQL + "), " +
 	"moderator AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS admin, " +
 	DATABASE_MODERATES_ROOM_MESSAGES_OPEN_SQL + "$1" +
 	DATABASE_MODERATES_ROOM_MESSAGES_ROOM_SQL + "$2" +
@@ -174,16 +176,16 @@ DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"(cm.created_at > COALESCE(" + DATABASE_HISTORY_SINCE_OPEN_SQL + "$2::bigint" +
 	DATABASE_HISTORY_SINCE_MIDDLE_SQL + "$1::bigint" + DATABASE_HISTORY_SINCE_CLOSE_SQL +
 	DATABASE_MESSAGE_READABLE_CLOSE_SQL + ") AS readable, " +
-	"(" + DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "cm.sender_user_id" +
-	DATABASE_SERVER_PERMISSIONS_CLOSE_SQL + " = -1) AS sender_is_admin " +
+	"(cm.sender_user_id = $1::bigint OR " + DATABASE_OUTRANKS_OPEN_SQL + "$1" +
+	DATABASE_OUTRANKS_TARGET_SQL + "cm.sender_user_id" + DATABASE_OUTRANKS_CLOSE_SQL +
+	") AS below " +
 	"FROM chat_messages cm WHERE cm.id = $3::bigint AND cm.room_id = $2::bigint), " +
 	"decision AS (SELECT CASE WHEN $5::text = '' THEN CASE " +
 	"WHEN NOT (SELECT ok FROM moderator) THEN CASE WHEN EXISTS (SELECT 1 FROM member) " +
 	"THEN 'not_moderator' ELSE 'not_member' END " +
 	"WHEN NOT EXISTS (SELECT 1 FROM target t, moderator m WHERE m.admin OR t.readable) " +
 	"THEN 'not_found' " +
-	"WHEN (SELECT t.sender_is_admin AND NOT m.admin FROM target t, moderator m) " +
-	"THEN 'admin_message' " +
+	"WHEN NOT (SELECT below FROM target) THEN 'outranked' " +
 	"WHEN (SELECT deleted FROM target) THEN 'deleted' ELSE 'applied' END " +
 	"WHEN NOT EXISTS (SELECT 1 FROM member) THEN 'not_member' " +
 	"WHEN NOT EXISTS (SELECT 1 FROM target WHERE readable) THEN 'not_found' " +
@@ -228,15 +230,16 @@ DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 // The removal log's reason for the files of a message a moderator deleted.
 DATABASE_MESSAGE_DELETED_REMOVAL_REASON :: "Message deleted"
 
-// The direct message $3 between $1 and $2, as the CTE target.
+// The direct message $3 between $1 and $2, as the CTE target. There is none for a requester $1
+// who was banned while the request waited in the queue.
 @(private = "file")
 DATABASE_DIRECT_TARGET_SQL ::
 	"target AS (SELECT dm.id, dm.sender_user_id, dm.recipient_user_id, " +
 	"(dm.deleted_at IS NOT NULL) AS deleted, (dm.envelope IS NOT NULL) AS sealed, " +
 	"dm.edit_count, dm.attachment_count, dm.client_message_id FROM direct_messages dm " +
-	"WHERE dm.id = $3::bigint AND ((dm.sender_user_id = $1::bigint " +
-	"AND dm.recipient_user_id = $2::bigint) OR (dm.sender_user_id = $2::bigint " +
-	"AND dm.recipient_user_id = $1::bigint)))"
+	"WHERE dm.id = $3::bigint AND ((dm.sender_user_id = " + DATABASE_ACTOR_ACCOUNT_SQL +
+	" AND dm.recipient_user_id = $2::bigint) OR (dm.sender_user_id = $2::bigint " +
+	"AND dm.recipient_user_id = " + DATABASE_ACTOR_ACCOUNT_SQL + ")))"
 
 // Edit of direct message $3 between $1 (its sender) and $2: $4 the original's client message
 // ID, $5 the edit's, $6 the content, $7 a plaintext edit's signature, $8 a sealed edit's
@@ -353,8 +356,8 @@ databaseMessageChangeOutcome :: proc(word: string) -> (common.MessageChangeOutco
 		return .NotAuthor, true
 	case "not_moderator":
 		return .NotModerator, true
-	case "admin_message":
-		return .AdminMessage, true
+	case "outranked":
+		return .Outranked, true
 	case "deleted":
 		return .Deleted, true
 	case "chat_disabled":
@@ -425,38 +428,35 @@ databaseGetMessageEdit :: proc(result: pg.Result, row: i32, first: i32) -> commo
 	return edit
 }
 
-// Owned C strings for one statement's parameters, freed together.
-@(private = "file")
+// Owned C strings for one statement's parameters, freed together. Used by
+// database_message_reports.odin too.
 DatabaseMessageParams :: struct {
 	values: [12]cstring,
 	count:  int,
 }
 
-@(private = "file")
 databaseMessageParamsAdd :: proc(params: ^DatabaseMessageParams, text: string) {
 	value, _ := strings.clone_to_cstring(text)
 	params.values[params.count] = value
 	params.count += 1
 }
 
-@(private = "file")
 databaseMessageParamsAddInt :: proc(params: ^DatabaseMessageParams, value: int) {
 	params.values[params.count] = databaseIntParam(value)
 	params.count += 1
 }
 
-@(private = "file")
 databaseMessageParamsAddHex :: proc(params: ^DatabaseMessageParams, bytes: []u8) {
 	if len(bytes) == 0 {
 		databaseMessageParamsAdd(params, "")
 		return
 	}
 	text := common.encodeBytesToHex(bytes)
-	defer delete(text)
+	// A report's message key goes through here (#267).
+	defer common.wipeAndDeleteString(&text)
 	databaseMessageParamsAdd(params, text)
 }
 
-@(private = "file")
 databaseMessageParamsFree :: proc(params: ^DatabaseMessageParams) {
 	for index in 0 ..< params.count {
 		common.wipeAndDeleteCString(&params.values[index])
@@ -464,7 +464,6 @@ databaseMessageParamsFree :: proc(params: ^DatabaseMessageParams) {
 	params.count = 0
 }
 
-@(private = "file")
 databaseMessageParamsRun :: proc(
 	conn: pg.Conn,
 	query: cstring,

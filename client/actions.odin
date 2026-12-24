@@ -705,6 +705,7 @@ State_transportProtocolError :: proc(
 	State_roomChainsProtocolError(state, serverID, message)
 	State_voiceE2EEProtocolError(state, serverID, message)
 	State_messageChangeProtocolError(state, serverID, message)
+	State_messageReportsProtocolError(state, serverID, message)
 }
 
 // Applies one decoded runtime event. Fields whose ownership moves into State are cleared on
@@ -743,6 +744,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_roomLogsRoomsListed(state, event.serverID)
 		// Protocol 24: the list carries this account's room permissions.
 		State_voiceApplySpeakPermission(state)
+		State_messageReportsSync(state, event.serverID)
 	case .RoomHistoryReceived:
 		State_receiveRoomHistory(
 			state,
@@ -794,6 +796,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		)
 	case .UserListReceived:
 		State_receiveUserList(state, event.serverID, &event.users)
+		State_messageReportsSync(state, event.serverID)
 		State_e2eeDirectoryReceived(state, event.serverID)
 		// The open conversation's peer may have a key now (#285).
 		State_directFetchOpenPeerKey(state, event.serverID)
@@ -845,7 +848,16 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		// announced before it published its key (ServerUserKeyChanged follows). Its missing
 		// bundle is not "not set up yet": a send fetches the key first, as for presence.
 		isNew := !State_directoryHasUser(state, event.serverID, summary.id)
+		known, _ := State_directoryUser(state, event.serverID, summary.id)
+		wasBanned := known.isBanned
 		State_userUpdated(state, event.serverID, &event.user)
+		// Protocol 47: the bans' reasons (moderation.odin), and what this account may do to
+		// whom, now that someone's roles, its own perhaps, are others.
+		if summary.isBanned != wasBanned {
+			State_moderationBanChanged(state, event.serverID)
+		}
+		State_closeUnavailableAdminForms(state, event.serverID)
+		State_messageReportsSync(state, event.serverID)
 		if !isNew || summary.encryptionKey != .None {
 			State_e2eeCheckDirectoryEntry(state, event.serverID, summary)
 			State_directFetchOpenPeerKey(state, event.serverID)
@@ -866,6 +878,10 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 			event.failedRoomIDs[:],
 			event.roomID,
 		)
+		if event.adminAction == .RemoveAttachment {
+			// An admin who cannot read the message gets no ServerAttachmentRemoved.
+			State_messageReportsFileRemoved(state, event.serverID, event.blobID, .Admin)
+		}
 		State_registrationAdminResult(
 			state,
 			event.serverID,
@@ -876,6 +892,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		if event.adminAction == .RemoveAttachment {
 			State_attachmentRemovalApplied(state, event.serverID)
 		}
+		State_moderationActionApplied(state, event.serverID)
 		if event.adminAction == .TruncateRoomLog {
 			State_roomLogTruncateApplied(state, event.serverID)
 		}
@@ -906,17 +923,41 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 	case .MessageEdited:
 		State_messageEdited(state, event)
 	case .MessageDeleted:
+		if event.editKind == .Room {
+			State_messageReportsMessageDeleted(
+				state,
+				event.serverID,
+				event.roomID,
+				event.messageID,
+			)
+		}
 		State_messageDeleted(state, event)
 	case .MessageEditsReceived:
 		State_messageEditsReceived(state, event)
 	case .AttachmentRemoved:
 		_, _ = State_attachmentRemoved(state, event.serverID, event.attachmentRemoved)
+		State_messageReportsFileRemoved(
+			state,
+			event.serverID,
+			event.attachmentRemoved.blobId,
+			event.attachmentRemoved.kind,
+		)
 	case .AttachmentUsageReceived:
 		State_attachmentUsageReceived(state, event.serverID, &event.attachmentUsage)
 	case .AttachmentRemovalsReceived:
 		State_attachmentRemovalsReceived(state, event.serverID, &event.attachmentRemovals)
+	case .ModerationLogReceived:
+		State_moderationLogReceived(state, event.serverID, &event.moderationLog)
+	case .AdminBansReceived:
+		State_adminBansReceived(state, event.serverID, &event.adminBans)
 	case .RoomLogStatusReceived:
 		State_roomLogStatusReceived(state, event.serverID, &event.roomLogStatus)
+	case .MessageReportResult:
+		State_messageReportResult(state, event.serverID, event.messageReportResult)
+	case .MessageReportsReceived:
+		State_messageReportsReceived(state, event.serverID, &event.messageReports)
+	case .MessageReportChanged:
+		State_messageReportChanged(state, event.serverID, &event.messageReportChanged)
 	case .RoleListReceived:
 		State_receiveRoleList(state, event.serverID, &event.roles)
 	case .RoleUpdated:

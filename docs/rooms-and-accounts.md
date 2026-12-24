@@ -190,21 +190,27 @@ room removes its history.
 ## Admin Actions
 
 An admin is an account holding the `admin` server role. The server checks the role and the rules
-below in the database for every request, in the same statement as the change.
+below in the database for every request, in the same statement as the change. Since protocol 47
+(#113) roles can hold **Kick people**, **Ban people**, **Rename people** and **Manage roles**: what
+their holders may do, and to whom, is in [Rank](#rank).
 
 - **Role:** an admin can grant and revoke the admin role. The account's connected sessions learn
   it at once and show or hide the admin controls without reconnecting. Nobody can revoke their
   own role, and the server always keeps at least one admin.
-- **Rename:** an admin can rename an account and lock its name. While it is locked, the account
-  signs in under that name whatever display name its client asks for, so the next connection does
-  not undo the rename. An admin can unlock it again, after which the client's display name wins
-  on its next sign-in.
-- **Kick:** ends every session of an account. Its client tells the user and does not reconnect by
-  itself until the user presses **Retry now**. Admins cannot kick themselves or another admin
-  (revoke the role first).
+- **Rename:** an admin, or a holder of **Rename people**, can rename an account and lock its name.
+  While it is locked, the account signs in under that name whatever display name its client asks
+  for, so the next connection does not undo the rename. The name can be unlocked again, after
+  which the client's display name wins on its next sign-in.
+- **Kick:** ends every session of an account. Its client tells the user, with the reason, and does
+  not reconnect by itself until the user presses **Retry now**. Admins cannot kick themselves or
+  another admin (revoke the role first).
 - **Ban and unban:** a ban ends every session of the account and refuses its sign-in ("This
-  account is banned from this server", with the admin's reason); its client does not retry. The
-  same rules as for a kick apply. An unban lets the account sign in again. Bans are per account,
+  account is banned from this server", with the reason); its client does not retry. The same
+  rules as for a kick apply. An admin may leave the reason out; a holder of **Ban people** must
+  give one (blank or invisible characters do not count). A ban of a banned account replaces the
+  reason. An unban lets the account sign in again; its reason is optional for everyone and goes
+  to the [moderation log](#moderation-log) only. The person is told the reason of a kick or a
+  ban, never who did it. Bans are per account,
   so on an Open server a banned person can connect again with a new identity key as a new
   account. Closing sign-up ([Invite only or Invite + approval](#registration), protocol 25)
   stops that: a new key then needs a code.
@@ -262,16 +268,20 @@ The permissions are fixed in code; there are no custom ones.
 | **Manage room members** | Add and remove members of invite rooms, see every room in the Admin section | Any role |
 | **Create invites** | Create invite codes (see [Registration](#registration)) | Any role |
 | **Approve sign-ups** | Accept or decline sign-up requests, and see every account | Any role |
-| **Manage messages** | Delete other people's messages in every room the account is in, except an admin's (protocol 45, see [Deleting other people's messages](#deleting-other-peoples-messages)) | Any role |
-| Manage roles, Manage sign-up, Kick, Ban, Rename | Admin actions | The admin role only |
+| **Manage roles** | Create, edit, order and delete the roles below one's own, and give them to people who rank below (protocol 47, see [Rank](#rank)) | Any role |
+| **Kick people** | End the sessions of people who rank below (protocol 47) | Any role |
+| **Ban people** | Ban and unban people who rank below, always with a reason for a ban, and see why accounts are banned (protocol 47). A ban also takes the person out of every encrypted room, and an unban does not bring them back | Any role |
+| **Rename people** | Rename people who rank below, and lock the name (protocol 47) | Any role |
+| **Manage messages** | Delete the messages of people who rank below, in every room the account is in (protocol 45, see [Deleting other people's messages](#deleting-other-peoples-messages)), and handle reports on those (protocol 48, see [Reported messages](#reported-messages)) | Any role |
+| Manage sign-up | Set the registration mode | The admin role only |
 
 - `admin` is the **built-in role**. It holds every permission and cannot be renamed, deleted or
   given fewer permissions. Every admin guard stays keyed to it (nobody revokes their own admin
   role, the server keeps an admin, admins cannot be kicked or banned). It is given and taken
   with **Make admin** and **Remove admin** as before.
-- Only admins create, edit, delete and assign roles. A role other than admin can hold only the
-  five delegable permissions; kicking, banning and renaming stay with admins, because they act
-  on accounts and would need a ranking of who may act on whom.
+- Making and removing admins, restricting accounts, the registration mode, removing single files,
+  storage, the video settings, member logs and the moderation log stay with admins; no permission
+  gives them.
 - A server keeps at most 32 roles. Role names are 3 to 32 characters and unique (`admin`
   included).
 - The server checks every permission in the same statement as the change, so a role changed in
@@ -280,6 +290,78 @@ The permissions are fixed in code; there are no custom ones.
 - Every account lists the roles. A created, edited or deleted role reaches every connected
   session at once, an account given or denied roles shows its new roles to everyone, and an
   account whose permissions changed learns its new set without reconnecting.
+
+### Rank
+
+Since protocol 47 (schema migration 25, #113) the order of the roles is a **rank**. The role at the
+top of the list ranks highest; `admin` is always first, alone, and cannot be moved. No two roles
+share a place. An account ranks by its **highest** role, and an account without roles ranks below
+every role.
+
+**Acting on people.** Kick, ban, unban, rename, giving and taking roles, and deleting someone's
+messages need the permission **and** a rank above the other account's:
+
+- Someone of the same rank is out of reach, and so is an admin. So are you yourself.
+- Admins are not bound by this. They keep the rules above: no kick or ban of another admin, and
+  the server always has an admin.
+- A holder of Ban people may also lift a ban that an admin or somebody above them made, as long as
+  the banned person ranks below them, and may ban such a person again with another reason. A ban
+  carries no rank of its own; the moderation log keeps both.
+- A person whom the account may not see (it is [restricted](#restricted-accounts)) is refused as
+  if they did not exist.
+- A ban also stops what the account had asked for just before, if the server has not done it yet:
+  such a request counts as one from somebody without permissions, without a rank and in no room.
+- One session can kick, ban and unban 30 times a minute in all; the rest is refused ("Too many
+  kicks and bans at once; wait a minute"), so that nobody floods the moderation log.
+
+**Managing roles** without being an admin (**Manage roles**):
+
+- Only roles strictly below one's own rank can be edited, moved, deleted or given, and a role can
+  only be moved to a place below one's own rank. A new role starts at the bottom.
+- Only permissions one holds can be put into a role, or taken out of it. So taking a permission out
+  of a role needs holding it, because the person could not put it back, while taking a whole role
+  away from somebody needs only the rank.
+- An edit or a delete that would change what somebody of the same or a higher rank may do is
+  refused ("This would change what someone who does not rank below you may do"). That happens when
+  they hold the low role as well. An admin does it, or the role is taken from them first.
+- A role can only be given by someone who has everything it gives: its server permissions, what it
+  is granted in each room, and, for a [Role room](#room-permissions) it opens, membership there or
+  Manage members.
+- Nobody changes their own roles, neither up nor down.
+- Room permissions keep their own rule (nobody grants a room permission they do not hold there) and
+  are not limited by rank.
+
+A server upgraded to migration 25 keeps the order its roles were shown in, and roles that shared a
+place are put one after the other. Nobody gains anything: the order does nothing until an admin
+gives a role one of the new permissions, and copies of them that were written into a role with SQL
+earlier, when they had no effect, are cleared.
+
+### Moderation Log
+
+Every action on an account or a role is kept: who did it, to whom, when, the reason, and what
+changed. That covers making and removing admins, renames, kicks, bans, unbans, restrictions, and
+creating, editing, moving, deleting and giving roles, by admins and by everyone else.
+
+- An entry is written in the same statement as the change, so nothing happens without its entry and
+  nothing is logged that did not happen. A refused request leaves none, and neither does one that
+  changes nothing, except a kick or a ban.
+- Names are kept as they were at the time, also when the account is renamed or the role is deleted
+  later. The entries hold no message text, invite codes or keys.
+- Admins read it in Server settings → **Moderation log**, newest first. Nobody else can. Holders of
+  Ban people see each ban's reason, when it was made and by whom in the list of accounts.
+- A ban's entry names the encrypted rooms that could not be changed and still list the account, so
+  an admin sees them also when somebody else made the ban. It stays as it was: banning the account
+  again retries those rooms and writes a new entry, which names what is left.
+- Becoming an admin with `HAYCHAT_ADMIN_PUBLIC_KEY` is logged once, when the key claims an account
+  without a key that holds the admin role, with "an operator" as who did it. The roles that an
+  invite code gives a new account are not logged; the list of invite codes shows who made the code
+  and what it gives.
+- It is kept for good: nothing deletes entries, like the log of [removed files](#moderation).
+- What an operator changes with SQL is not in it, unless a helper from `deploy/sql` made the change
+  (`make-admin.sql` and `set-restricted.sql` write their entry, with "an operator" as who did it);
+  see [deploy/README.md](../deploy/README.md#changing-accounts-and-roles-with-sql). Decisions on
+  sign-up requests are in the list of requests, removed files and deleted messages in the removal
+  log and the server's log, not here.
 
 ## Registration
 
@@ -390,9 +472,9 @@ applies such a change at once (#75, schema migration 23): a trigger notifies it,
 changed rows again, and it sends the connected clients exactly what the same change by an admin
 sends. Nobody has to reconnect.
 
-- **Roles:** a role given, taken, made, edited or deleted reaches the account and everyone's
-  user lists, the account joins or leaves the Role rooms its roles open, and its room list
-  shows what it may do now.
+- **Roles:** a role given, taken, made, edited, moved (`server_roles.position`) or deleted reaches
+  the account and everyone's user lists, the account joins or leaves the Role rooms its roles
+  open, and its room list shows what it may do now.
 - **Bans:** the account's sessions end with the ban's reason, and it leaves every encrypted
   room as after an admin's ban (see [Admin Actions](#admin-actions)). A room whose member list
   cannot be changed is named in the server's log; banning the account again from a client
@@ -421,7 +503,7 @@ grant or the grant of any of their roles allows. Membership still decides who se
 | **Attach files** | Upload files to the room and send them with messages, together with Send messages (protocol 27) | Yes |
 | **Share camera** | Send a camera stream in the room's voice (protocol 36; the server relays video since V-B, the app's video comes later) | Yes |
 | **Share screen** | Share a screen in the room's voice (protocol 36; the server relays video since V-B, the app's video comes later) | Yes |
-| **Manage messages** | Delete other people's messages in the room, except an admin's (protocol 45) | No, and Everyone cannot have it |
+| **Manage messages** | Delete the messages of people who [rank](#rank) below, in the room (protocol 45), and handle reports on them (protocol 48) | No, and Everyone cannot have it |
 
 - Server permissions count in every room, member or not: **Manage room members** gives Manage
   members, **Manage rooms** gives Edit room, **Manage messages** gives Manage messages (which
@@ -583,10 +665,14 @@ every request in the statement that makes the change
 - A holder of Manage messages who is not an admin can delete only what they can read: they are a
   member of the room, and in a From join room the message is from after they joined. An older one
   is refused exactly like one that does not exist, so the refusal says nothing about it.
-- They cannot delete an admin's message. A role gives no power over admins, as with kicks and
-  bans.
-- The permission covers nothing else: no editing, no direct messages, and no removing a single
-  file from a message that stays (**Remove attachment…** is for admins only).
+- They can delete only the messages of people who [rank](#rank) below them, and their own; not
+  those of an admin or of someone of the same rank (protocol 47; before it, only admins' messages
+  were out of reach). The rank that counts is the one at the time of the delete. For **Manage
+  messages** granted in a room it is still the rank on the server, so holders of the same role can
+  no longer delete each other's messages through such a grant.
+- The permission covers nothing else but the [reports](#reported-messages) on such messages: no
+  editing, no direct messages, and no removing a single file from a message that stays (**Remove
+  attachment…** is for admins only).
 - Everyone who could read the message sees "Removed by the server". Nobody is told who removed
   it, or that it was not an admin; the server's log names the account (`[Admin] Message N of user
   N in room N deleted by user N`), and admins see it in the removal log when the message had
@@ -596,6 +682,53 @@ every request in the statement that makes the change
 - The permission is checked in the statement that deletes, so one taken away a moment earlier
   does not count any more. Clients offer the delete only while they hold it, and follow a change
   at once.
+
+## Reported Messages
+
+Since protocol 48 (#267) anyone can report a message they can read to the people who moderate, in
+rooms and direct conversations, encrypted or not
+([protocol.md](protocol.md#message-reports-protocol-48); how it looks is in the
+[user guide](user-guide.md#reporting-a-message)). A report is one version of one message (the text
+or one edit) with its sender's signature, the key that opens it when it was encrypted, and an
+optional reason.
+
+| Who | Reports they get |
+| --- | --- |
+| An admin | Every report, except about their own messages |
+| A holder of Manage messages in the room, as a server permission or a role's grant there | Reports on that room's messages they could delete: sent after they joined in a From join room, by somebody who [ranks](#rank) below them |
+| The reported person | None, also as an admin or a moderator, and nothing tells them of one |
+| A banned account | None, and it cannot file one, also when its request was already on its way |
+| The reporter | None as the reporter. A reporter who is an admin or moderator sees and may close their own report |
+
+- **Filing.** The message must be somebody else's, and the reporter must be able to read it. One
+  account has at most one open report per version of a message, files 10 in an hour and has 50
+  open.
+- **Admins and equals.** A report about an admin goes to the other admins. Two moderators of the
+  same rank do not handle each other's: whoever ranks above them does.
+- **The server's only admin.** Nobody can read a report about them. It is stored for an admin made
+  later, and the reporter's client says so.
+- **Losing access.** The rule is applied each time, to the roles, their order and the memberships
+  of that moment. Whoever loses the role or leaves the room loses the reports at once, and an
+  account made an admin or moved up gets those that were open before. Reports on direct messages,
+  and on a room deleted since, are for admins only.
+- **Acting on one.** Deleting the message, a kick and a ban are the same actions as elsewhere,
+  with the same permissions and ranks, and end up in the
+  [moderation log](#moderation-log) like any other.
+- **Closing.** Everyone who handles a report sees who closed it, when, and the note. A closed one
+  stays closed.
+- **What it holds stays.** The report has its own copy, so deleting the message (by its author, by
+  a moderator, or with its room) does not change it. Files are not copied: a handler can download
+  them while they exist, and they go when the message is deleted.
+- **How long.** A report is kept until it is closed and for 90 days after that. Then the server
+  deletes the whole of it, the key included. Deleting the reported account deletes the reports
+  about it at once; those it filed or closed stay, without a name.
+- **What the server can read.** The key of an encrypted message that was reported lies in the
+  database beside the message, so the operator can read that message from then on, also in backups
+  made while the report existed. The reporter is told before they send. No other message can be
+  read with it. The server's log names reports by their number, the accounts and the message,
+  never the text, the reason, the note or the key.
+- **Proof.** What a report proves and what it does not is in
+  [the encryption design](plan/e2ee-design.md#68-reported-messages-protocol-48).
 
 ## Unread Counts
 
@@ -628,8 +761,13 @@ newest message.
   or make anyone a manager, so its members move to a new room to invite someone. A room whose
   member list is damaged, or that another database connection holds locked during the ban,
   keeps the account (as member and manager) until it is banned again (the Admin section lists
-  those rooms). Other account changes (a role, a restriction) change no encrypted room's member
-  list.
+  those rooms). A holder of Ban people who may not manage room members is told only that an
+  admin has to look. Other account changes (a role, a restriction) change no encrypted room's
+  member list.
+- Rank limits who acts on whom, not who is let into a room: someone with Manage members lets
+  anybody in, and a person let into a Role room by one of its access roles also gets what the
+  room grants the roles they already hold. A room's grants are changed by its managers without
+  regard to rank.
 - Changes made with SQL while the server is stopped hold from its next start, but nothing
   completes them: an account banned that way stays in the encrypted rooms' member lists, and
   Role rooms keep their members, until an admin bans the account again or changes its roles.
@@ -646,6 +784,9 @@ newest message.
   saw the damaged list keeps the room failed until it restarts. A room whose very first entry
   does not verify cannot be repaired, only deleted. Checking every encrypted room replays every
   member list on the database worker, which other requests wait for.
+- A report on a message of a restricted account that has left the room since may read "Cannot be
+  checked" for a moderator who is no admin: the server gives them no key of an account they share
+  no room with. An admin can check it.
 - The member counts in the Admin section's list of rooms leave out accounts that signed up since
   it was last fetched, until another change to the room or reopening Server settings.
 - The Admin section's search and pages work on the list of accounts, which the server still

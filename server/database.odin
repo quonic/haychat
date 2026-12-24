@@ -15,6 +15,19 @@ DatabaseConnectionStatusProc :: #type proc "cdecl" (conn: pg.Conn) -> pg.Connect
 DatabaseConnectionErrorProc :: #type proc "cdecl" (conn: pg.Conn) -> cstring
 DatabaseConnectionFinishProc :: #type proc "cdecl" (conn: pg.Conn)
 
+// What the moderation log says of an admin account claimed with HAYCHAT_ADMIN_PUBLIC_KEY.
+DATABASE_ADMIN_KEY_CLAIM_REASON :: "signed in with HAYCHAT_ADMIN_PUBLIC_KEY"
+
+// `claimed_admin` of the statement below, on its own: one more concatenation there is more than the
+// compiler nests.
+@(private = "file")
+DATABASE_CLAIMED_ADMIN_CTE_SQL ::
+	"claimed_admin AS (INSERT INTO moderation_log (action, target_user_id, target_name, " +
+	"reason, permissions_after) SELECT " + DATABASE_MODERATION_GRANT_ADMIN_SQL +
+	", inserted.id, $1::text, '" + DATABASE_ADMIN_KEY_CLAIM_REASON + "', -1 FROM inserted " +
+	"WHERE EXISTS (SELECT 1 FROM user_server_roles usr JOIN server_roles sr " +
+	"ON sr.id = usr.role_id WHERE usr.user_id = inserted.id AND sr.builtin)), "
+
 // Binds a client identity key to a nickname. The key is the identity; the nickname is the
 // account's current display name. One statement, so the checks and the write cannot race:
 //
@@ -25,6 +38,10 @@ DatabaseConnectionFinishProc :: #type proc "cdecl" (conn: pg.Conn)
 //   A keyless account can be claimed only when it holds no server roles; privileged keyless
 //   accounts (such as the seeded admin) can only be claimed by HAYCHAT_ADMIN_PUBLIC_KEY ($3).
 //   A nickname bound to another key is refused.
+//
+// Whoever claims an account that holds the admin role is an admin from then on, which nobody
+// gave them in a client: `claimed_admin` writes it to the moderation log as an operator's grant
+// (protocol 47, #113). It happens once, since the account has a key after it.
 //
 // An account created by this statement joins every Public room (protocol 15) in the same
 // statement, so it can chat as soon as it authenticates; invite rooms take only whom a member
@@ -119,7 +136,7 @@ DATABASE_RESOLVE_USER_IDENTITY_SQL ::
 	"WHERE users.public_key = EXCLUDED.public_key OR (users.public_key IS NULL AND (" +
 	"NOT EXISTS (SELECT 1 FROM user_server_roles usr WHERE usr.user_id = users.id) " +
 	"OR EXCLUDED.public_key = decode(NULLIF($3, ''), 'hex'))) " +
-	"RETURNING id, restricted), " +
+	"RETURNING id, restricted), " + DATABASE_CLAIMED_ADMIN_CTE_SQL +
 	"granted AS (INSERT INTO user_server_roles (user_id, role_id) " +
 	"SELECT inserted.id, ir.role_id FROM inserted CROSS JOIN approved " +
 	"JOIN invite_roles ir ON ir.invite_id = approved.invite_id " +
@@ -1116,7 +1133,8 @@ databaseExecuteCreateRoom :: proc(
 // into an invite room later does not bring them back. Column 14 says who made them
 // (DATABASE_REVOKED_INVITE_CREATORS_SQL).
 DATABASE_EDIT_ROOM_SQL ::
-	"WITH actor AS (SELECT " + DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "$7::bigint" +
+	"WITH actor AS (SELECT " + DATABASE_SERVER_PERMISSIONS_OPEN_SQL +
+	DATABASE_ACTING_ACCOUNT_OPEN_SQL + "$7" + DATABASE_ACTING_ACCOUNT_CLOSE_SQL +
 	DATABASE_SERVER_PERMISSIONS_CLOSE_SQL + " AS server_mask, " +
 	DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$7" + DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "$1" +
 	DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + " AS room_mask), " +
@@ -1372,8 +1390,18 @@ databaseExecuteRequest :: proc(
 		return databaseExecuteAttachmentRequest(conn, r)
 	case common.DatabaseMessageChangeRequest:
 		return databaseExecuteMessageChange(conn, r)
+	case common.DatabaseReportMessageRequest:
+		return databaseExecuteReportMessage(conn, r)
+	case common.DatabaseListMessageReportsRequest:
+		return databaseExecuteListMessageReports(conn, r)
+	case common.DatabaseCloseMessageReportRequest:
+		return databaseExecuteCloseMessageReport(conn, r)
+	case common.DatabaseSweepMessageReportsRequest:
+		return databaseExecuteSweepMessageReports(conn)
 	case common.DatabaseRoomLogRepairRequest:
 		return databaseExecuteRoomLogRepair(conn, r)
+	case common.DatabaseModerationRequest:
+		return databaseExecuteModerationRequest(conn, r)
 	case common.DatabaseVideoSettingsRequest:
 		return databaseExecuteVideoSettings(conn, r)
 	case nil:

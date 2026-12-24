@@ -185,6 +185,19 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ServerUserKeyDigests, 248},
 	// Protocol 44 (#232: the relay's drops, told to the sender).
 	{.ServerVideoDrops, 249},
+	// Protocol 47 (#113: the role hierarchy, the moderation log and the bans).
+	{.ClientAdminMoveRole, 250},
+	{.ClientAdminListModerationLog, 251},
+	{.ServerAdminModerationLog, 252},
+	{.ClientAdminListBans, 253},
+	{.ServerAdminBans, 254},
+	// Protocol 48 (#267: message reports).
+	{.ClientReportMessage, 255},
+	{.ServerMessageReportResult, 256},
+	{.ClientListMessageReports, 257},
+	{.ServerMessageReports, 258},
+	{.ClientCloseMessageReport, 259},
+	{.ServerMessageReportChanged, 260},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -286,15 +299,24 @@ testPayloadEnumWireValuesArePinned :: proc(t: ^testing.T) {
 		int(RoomLogError.Truncated) == 3 &&
 		int(RoomLogError.VersionNotNext) == 18 &&
 		int(RoomLogError.BadSignature) == 25 &&
-		int(RoomLogError.Rollback) == 41,
+		int(RoomLogError.Rollback) == 41 &&
+		int(RoomLogError.ManagerStillMember) == 42 &&
+		int(RoomLogError.FormatNotAllowed) == 43 &&
+		int(RoomLogError.NoDeviceChange) == 52 &&
+		len(RoomLogError) == 53,
 		fmt.tprintf(
 			"expected RoomLogError None 0, Truncated 3, VersionNotNext 18, BadSignature 25, " +
-			"Rollback 41, got %d, %d, %d, %d, %d",
+			"Rollback 41, ManagerStillMember 42, FormatNotAllowed 43, NoDeviceChange 52 and " +
+			"53 values, got %d, %d, %d, %d, %d, %d, %d, %d and %d",
 			int(RoomLogError.None),
 			int(RoomLogError.Truncated),
 			int(RoomLogError.VersionNotNext),
 			int(RoomLogError.BadSignature),
 			int(RoomLogError.Rollback),
+			int(RoomLogError.ManagerStillMember),
+			int(RoomLogError.FormatNotAllowed),
+			int(RoomLogError.NoDeviceChange),
+			len(RoomLogError),
 		),
 	)
 	assert(
@@ -720,10 +742,14 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// ServerVideoDrops (#232); 45 added ServerPermission.ManageMessages and
 	// RoomPermission.ManageMessages (#154), whose holders delete other people's room messages; 46
 	// sealed the answer to the sign-in (#290: ServerAuthSuccess, ServerRegistrationRequired and
-	// ServerAuthFailure once the session has keys; no payload or enum changed).
+	// ServerAuthFailure once the session has keys; no payload or enum changed); 47 made role
+	// management, kick, ban and rename permissions for roles, limited by rank (#113:
+	// RoleSummary.position, ClientAdminMoveRole in place of ClientAdminSaveRole.position), and
+	// added the moderation log and the bans; 48 added message reports (#267: ClientReportMessage to
+	// ServerMessageReportChanged, message_reports.odin).
 	assert(
-		protocolVersion == 46,
-		fmt.tprintf("expected protocol version 46 for the sealed answer, got %d", protocolVersion),
+		protocolVersion == 48,
+		fmt.tprintf("expected protocol version 48 for message reports, got %d", protocolVersion),
 	)
 }
 
@@ -1463,11 +1489,11 @@ testServerPermissionWireValuesArePinned :: proc(t: ^testing.T) {
 		int(ServerPermission.ApproveRegistrations) == 3 &&
 		int(ServerPermission.ManageRoles) == 4 &&
 		int(ServerPermission.ManageRegistration) == 5 &&
-		int(ServerPermission.KickUsers) == 6 &&
-		int(ServerPermission.BanUsers) == 7 &&
-		int(ServerPermission.RenameUsers) == 8 &&
+		int(ServerPermission.KickMembers) == 6 &&
+		int(ServerPermission.BanMembers) == 7 &&
+		int(ServerPermission.RenameMembers) == 8 &&
 		int(ServerPermission.ManageMessages) == 9,
-		"expected ServerPermission to stay ManageRooms 0 .. RenameUsers 8, ManageMessages 9",
+		"expected ServerPermission to stay ManageRooms 0 .. RenameMembers 8, ManageMessages 9",
 	)
 	assert(
 		serverPermissionsMask(SERVER_PERMISSIONS_ALL) == 1023,
@@ -1477,8 +1503,8 @@ testServerPermissionWireValuesArePinned :: proc(t: ^testing.T) {
 		),
 	)
 	assert(
-		serverPermissionsMask(SERVER_PERMISSIONS_ASSIGNABLE) == 527,
-		"expected the assignable permissions to be mask 527 (15 and ManageMessages, 512)",
+		serverPermissionsMask(SERVER_PERMISSIONS_ASSIGNABLE) == 991,
+		"expected the assignable permissions to be mask 991 (every one but ManageRegistration, 32)",
 	)
 	assert(
 		serverPermissionsFromMask(-1) == SERVER_PERMISSIONS_ALL,
@@ -1491,8 +1517,9 @@ testServerPermissionWireValuesArePinned :: proc(t: ^testing.T) {
 	assert(
 		int(AdminAction.SaveRole) == 4 &&
 		int(AdminAction.DeleteRole) == 5 &&
-		int(AdminAction.SetUserRoles) == 6,
-		"expected AdminAction to stay SaveRole 4, DeleteRole 5, SetUserRoles 6",
+		int(AdminAction.SetUserRoles) == 6 &&
+		int(AdminAction.MoveRole) == 14,
+		"expected AdminAction to stay SaveRole 4, DeleteRole 5, SetUserRoles 6, MoveRole 14",
 	)
 
 	// On the wire the set is one unsigned integer, the mask.

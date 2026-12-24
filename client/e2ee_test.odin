@@ -400,8 +400,10 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 		"expected no path without a directory")
 	path := keyStorePath("/keys", strings.repeat("ab", 32, context.temp_allocator))
 	defer delete(path)
+	separator := "\\" when ODIN_OS == .Windows else "/"
+	fingerprint := strings.repeat("ab", 32, context.temp_allocator)
 	assert(
-		path == fmt.tprintf("/keys/%s.json", strings.repeat("ab", 32, context.temp_allocator)),
+		path == fmt.tprintf("/keys%s%s.json", separator, fingerprint),
 		fmt.tprintf("expected the fingerprint's file, got %q", path),
 	)
 }

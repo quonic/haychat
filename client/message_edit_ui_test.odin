@@ -301,9 +301,11 @@ testMessageMenuOffersEditAndDelete :: proc(t: ^testing.T) {
 			"your own room message",
 		)
 		State_openContextMenu(&state, MessageMenuTarget{server, .Room, room, 11}, {})
-		want := "Copy message,Copy name,Quote,|Send message to sender"
+		want := "Copy message,Copy name,Quote,|Send message to sender,|Report message…"
 		if isAdmin {
-			want = "Copy message,Copy name,Quote,|Send message to sender,|Delete message…!"
+			want =
+				"Copy message,Copy name,Quote,|Send message to sender,|Report message…," +
+				"Delete message…!"
 		}
 		messageEditUITestExpect(t, messageEditUITestEntries(&state), want, "someone else's")
 		State_openContextMenu(
@@ -326,7 +328,7 @@ testMessageMenuOffersEditAndDelete :: proc(t: ^testing.T) {
 		messageEditUITestExpect(
 			t,
 			messageEditUITestEntries(&state),
-			"Copy message,Copy name,Quote",
+			"Copy message,Copy name,Quote,|Report message…",
 			"the peer's direct message",
 		)
 
@@ -379,27 +381,35 @@ testMessageMenuOffersEditAndDelete :: proc(t: ^testing.T) {
 }
 
 // ManageMessages (protocol 45, #154): the menu offers Delete message… on others' messages as soon
-// as the room list grants it and stops when it goes, never on an admin's message; a confirmation
-// left open sends nothing once the permission is gone.
+// as the room list grants it and stops when it goes, and (protocol 47) only on the messages of
+// people who rank below you, never an admin's; a confirmation left open sends nothing once the
+// permission is gone.
 @(test)
 testMessageMenuFollowsManageMessages :: proc(t: ^testing.T) {
 	messageEditUITestBegin(t)
 	defer free_all(context.temp_allocator)
-	ADMIN :: 62
+	ADMIN, EQUAL, LOWER :: 62, 63, 64
 	state := messageEditUITestState(false)
 	defer State_deinit(&state)
 	server := MESSAGE_EDIT_UI_TEST_SERVER
 	room := common.GENERAL_ROOM_ID
+	// The roles: admin, mods (one's own, and EQUAL's), helpers (LOWER's).
+	testApplyRoles(&state, server, {"admin", {}}, {"mods", {}}, {"helpers", {}})
+	mods, helpers := testRoleIDs(2, 3), testRoleIDs(3)
 	testApplyUserList(
 		&state,
 		server,
-		{id = MESSAGE_EDIT_UI_TEST_SELF, nickname = "self", isOnline = true},
+		{id = MESSAGE_EDIT_UI_TEST_SELF, nickname = "self", isOnline = true, roleIds = mods},
 		{id = MESSAGE_EDIT_UI_TEST_PEER, nickname = "peer", isOnline = true},
 		{id = ADMIN, nickname = "boss", isOnline = true, isAdmin = true},
+		{id = EQUAL, nickname = "equal", isOnline = true, roleIds = mods},
+		{id = LOWER, nickname = "lower", isOnline = true, roleIds = helpers},
 	)
 	messageEditUITestRoomMessage(&state, MESSAGE_EDIT_UI_TEST_SELF, 70, "mine")
 	messageEditUITestRoomMessage(&state, MESSAGE_EDIT_UI_TEST_PEER, 71, "theirs")
 	messageEditUITestRoomMessage(&state, ADMIN, 72, "the admin's")
+	messageEditUITestRoomMessage(&state, EQUAL, 73, "an equal's")
+	messageEditUITestRoomMessage(&state, LOWER, 74, "a helper's")
 
 	grant :: proc(state: ^State, permissions: common.RoomPermissions) {
 		summary := common.RoomSummary{id = common.GENERAL_ROOM_ID, name = "general"}
@@ -420,22 +430,29 @@ testMessageMenuFollowsManageMessages :: proc(t: ^testing.T) {
 		return messageEditUITestEntries(state)
 	}
 	MINE :: "Copy message,Copy name,Quote,|Edit message,Delete message…!"
-	PLAIN :: "Copy message,Copy name,Quote,|Send message to sender"
+	PLAIN :: "Copy message,Copy name,Quote,|Send message to sender,|Report message…"
 	messageEditUITestExpect(t, entries(&state, 71), PLAIN, "a plain member")
 	grant(&state, common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages})
 	messageEditUITestExpect(
 		t,
 		entries(&state, 71),
-		PLAIN + ",|Delete message…!",
+		PLAIN + ",Delete message…!",
 		"someone else's message with ManageMessages",
 	)
 	messageEditUITestExpect(t, entries(&state, 72), PLAIN, "an admin's message")
+	messageEditUITestExpect(t, entries(&state, 73), PLAIN, "a message of someone who ranks equal")
+	messageEditUITestExpect(
+		t,
+		entries(&state, 74),
+		PLAIN + ",Delete message…!",
+		"a message of someone with a lower role",
+	)
 	messageEditUITestExpect(t, entries(&state, 70), MINE, "your own, still signed")
 
 	assert(
 		!State_openMessageDeleteDialog(&state, server, .Room, room, 72, asAdmin = true) &&
 		State_deleteRoomMessage(&state, server, room, 72, asAdmin = true) ==
-			common.MESSAGE_OF_ADMIN_MESSAGE,
+			common.MESSAGE_OUTRANKED_MESSAGE,
 		"expected an admin's message refused before it goes out",
 	)
 	// What the confirmation tells a moderator, and an unsigned delete out of it.

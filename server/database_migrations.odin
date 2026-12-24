@@ -1596,6 +1596,213 @@ DATABASE_REMOVAL_KINDS_CHECKS ::
 	"WHERE conrelid = to_regclass('attachments') AND contype = 'c' " +
 	"AND conname = 'attachments_removal_kind_check'))"
 
+// Migration 25 (role hierarchy, protocol 47, #113).
+//
+// server_roles.position becomes the role's rank: the smaller, the higher.
+//
+// - The roles are numbered again in the order they were shown in (position, then ID): admin 0,
+//   the others 1, 2, 3, ... server_roles_position_unique keeps two roles from sharing a rank,
+//   and server_roles_position_admin keeps 0, and only 0, for admin, and the others within a
+//   billion.
+// - A role inserted without a position goes below every other
+//   (haychat_next_role_position), so SQL that names no position still works.
+// - ManageRoles, KickMembers, BanMembers and RenameMembers (bits 4, 6, 7 and 8, 464) were
+//   reserved for admin until now and meant nothing in another role. A mask written in SQL may
+//   have them all the same, so they are cleared: the upgrade gives nobody a power, and the
+//   order matters only once an admin grants one of them.
+//
+// moderation_log: what was done to accounts and roles, by whom and why
+// (common.ModerationLogEntry), written by the statement that makes the change. actor_user_id is
+// NULL for a change made in SQL with a helper from deploy/sql. IDs and names are plain values
+// without foreign keys, so that nothing deletes or empties an entry, and the log is kept for
+// good, like attachment_removals.
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_25_ROLE_HIERARCHY_SQL ::
+	"UPDATE server_roles r SET position = o.place, " +
+	"permissions = CASE WHEN r.builtin THEN r.permissions " +
+	"ELSE r.permissions & ~(464::bigint) END FROM (SELECT id, CASE WHEN builtin THEN 0 " +
+	"ELSE row_number() OVER (PARTITION BY builtin ORDER BY position, id) END AS place " +
+	"FROM server_roles) o WHERE o.id = r.id; " +
+	"CREATE FUNCTION haychat_next_role_position() RETURNS INTEGER LANGUAGE plpgsql VOLATILE " +
+	"AS $$ DECLARE lowest INTEGER; BEGIN " +
+	"SELECT COALESCE(max(position), 0) INTO lowest FROM server_roles; " +
+	"IF lowest >= 1000000000 THEN RAISE EXCEPTION 'There is no place below the lowest role, " +
+	"whose position was written in SQL: give it a smaller one'; END IF; " +
+	"RETURN lowest + 1; END $$; " +
+	"ALTER TABLE server_roles ALTER COLUMN position SET DEFAULT haychat_next_role_position(), " +
+	"ADD CONSTRAINT server_roles_position_unique UNIQUE (position), " +
+	"ADD CONSTRAINT server_roles_position_admin " +
+	"CHECK (builtin = (position = 0) AND position <= 1000000000); " +
+	"CREATE TABLE moderation_log (" +
+	"id BIGSERIAL PRIMARY KEY, " +
+	"created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, " +
+	"action SMALLINT NOT NULL, " +
+	"actor_user_id BIGINT NULL, " +
+	"actor_name TEXT NOT NULL DEFAULT '', " +
+	"target_user_id BIGINT NULL, " +
+	"target_name TEXT NOT NULL DEFAULT '', " +
+	"role_id BIGINT NULL, " +
+	"role_name TEXT NOT NULL DEFAULT '', " +
+	"new_name TEXT NOT NULL DEFAULT '', " +
+	"name_locked BOOLEAN NOT NULL DEFAULT false, " +
+	"reason TEXT NOT NULL DEFAULT '', " +
+	"permissions_before BIGINT NOT NULL DEFAULT 0, " +
+	"permissions_after BIGINT NOT NULL DEFAULT 0, " +
+	"roles_added TEXT NOT NULL DEFAULT '', " +
+	"roles_removed TEXT NOT NULL DEFAULT '', " +
+	"place_before INTEGER NOT NULL DEFAULT 0, " +
+	"place_after INTEGER NOT NULL DEFAULT 0, " +
+	"rooms_failed TEXT NOT NULL DEFAULT '', " +
+	"CONSTRAINT moderation_log_action_check CHECK (action > 0), " +
+	"CONSTRAINT moderation_log_subject_check " +
+	"CHECK (target_user_id IS NOT NULL OR role_id IS NOT NULL)); " +
+	"CREATE INDEX moderation_log_by_target ON moderation_log (target_user_id, id);"
+
+// What migration 25 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_ROLE_HIERARCHY_CHECKS ::
+	"('server roles position unique', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('server_roles') AND contype = 'u' " +
+	"AND conname = 'server_roles_position_unique')), " +
+	"('server roles position admin', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('server_roles') AND contype = 'c' " +
+	"AND conname = 'server_roles_position_admin')), " +
+	"('server roles position default', EXISTS (SELECT 1 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'server_roles' " +
+	"AND column_name = 'position' AND column_default LIKE '%haychat_next_role_position()%')), " +
+	"('moderation_log columns', (SELECT count(*) = 19 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'moderation_log' " +
+	"AND column_name IN ('id', 'created_at', 'action', 'actor_user_id', 'actor_name', " +
+	"'target_user_id', 'target_name', 'role_id', 'role_name', 'new_name', 'name_locked', " +
+	"'reason', 'permissions_before', 'permissions_after', 'roles_added', 'roles_removed', " +
+	"'place_before', 'place_after', 'rooms_failed'))), " +
+	"('moderation_log primary key', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('moderation_log') AND contype = 'p')), " +
+	"('moderation_log checks', (SELECT count(*) = 2 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('moderation_log') AND contype = 'c' " +
+	"AND conname IN ('moderation_log_action_check', 'moderation_log_subject_check'))), " +
+	"('moderation_log target index', to_regclass('moderation_log_by_target') IS NOT NULL)"
+
+// Migration 26 (message reports, protocol 48, #267).
+//
+// - message_reports: one row per report. It is a copy of the evidence, not a link to it: the
+//   signed bytes of one version of a message (content and signature, or sealed with the message
+//   key that opens it) outlive the message, which its sender may delete any time. A message key
+//   lies here in the clear: whoever reads this table can read the messages reported in it, and
+//   nothing else (docs/protocol.md, Message reports).
+//
+//   room_id and recipient_user_id (a direct message's; exactly one is set) are part of what the
+//   sender signed, so they are plain numbers that a deleted room or account does not turn NULL.
+//   The message links do: they only say whether the message still exists. message_at is the
+//   message's time, for the From join cut of the handlers, version_at the reported version's.
+//
+//   A report goes with the account it is about (ON DELETE CASCADE): nobody is left to act on. The
+//   reporter's and the closer's accounts leave it, without their names.
+// - message_reports_one_open: one open report per reporter and version. A client message ID is
+//   unique per sender among room messages and among direct messages, not across both.
+// - message_report_files: the files of a reported original, as the message listed them. A blob's
+//   bytes stay where they are; the download check (DATABASE_ATTACHMENT_DOWNLOAD_CHECK_SQL) lets
+//   the report's handlers have them while they exist.
+//
+// Closed reports are deleted after 90 days (DATABASE_MESSAGE_REPORTS_SWEEP_SQL). Never edit it;
+// append a migration instead.
+DATABASE_MIGRATION_26_MESSAGE_REPORTS_SQL ::
+	"CREATE TABLE message_reports (" +
+	"id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, " +
+	"room_id BIGINT NULL, " +
+	"sender_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, " +
+	"recipient_user_id BIGINT NULL, " +
+	"chat_message_id BIGINT NULL REFERENCES chat_messages(id) ON DELETE SET NULL, " +
+	"direct_message_id BIGINT NULL REFERENCES direct_messages(id) ON DELETE SET NULL, " +
+	"original_client_message_id BYTEA NOT NULL, " +
+	"client_message_id BYTEA NOT NULL, " +
+	"message_at TIMESTAMPTZ NOT NULL, " +
+	"version_at TIMESTAMPTZ NOT NULL, " +
+	"content TEXT NOT NULL, " +
+	"signature BYTEA NULL, " +
+	"sealed BYTEA NULL, " +
+	"message_key BYTEA NULL, " +
+	"recipient_identity_key BYTEA NULL, " +
+	"reporter_user_id BIGINT NULL REFERENCES users(id) ON DELETE SET NULL, " +
+	"reason TEXT NOT NULL, " +
+	"reported_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, " +
+	"closed_at TIMESTAMPTZ NULL, " +
+	"closed_by_user_id BIGINT NULL REFERENCES users(id) ON DELETE SET NULL, " +
+	"note TEXT NOT NULL DEFAULT '', " +
+	"CONSTRAINT message_reports_one_conversation " +
+	"CHECK ((room_id IS NULL) <> (recipient_user_id IS NULL)), " +
+	"CONSTRAINT message_reports_one_message " +
+	"CHECK (chat_message_id IS NULL OR direct_message_id IS NULL), " +
+	"CONSTRAINT message_reports_client_message_id_size " +
+	"CHECK (octet_length(original_client_message_id) = 16 " +
+	"AND octet_length(client_message_id) = 16), " +
+	"CONSTRAINT message_reports_evidence CHECK (" +
+	"(sealed IS NULL AND message_key IS NULL AND signature IS NOT NULL " +
+	"AND octet_length(signature) = 64 AND octet_length(content) <= 4000) OR " +
+	"(sealed IS NOT NULL AND octet_length(sealed) BETWEEN 1 AND 12288 AND content = '' " +
+	"AND signature IS NULL AND message_key IS NOT NULL AND octet_length(message_key) = 32)), " +
+	"CONSTRAINT message_reports_text_size " +
+	"CHECK (octet_length(reason) <= 500 AND octet_length(note) <= 500), " +
+	"CONSTRAINT message_reports_closed " +
+	"CHECK (closed_at IS NOT NULL OR (closed_by_user_id IS NULL AND note = ''))); " +
+	"CREATE UNIQUE INDEX message_reports_one_open ON message_reports " +
+	"(reporter_user_id, sender_user_id, (room_id IS NULL), client_message_id) " +
+	"WHERE closed_at IS NULL; " +
+	"CREATE INDEX message_reports_by_reporter ON message_reports " +
+	"(reporter_user_id, reported_at); " +
+	"CREATE INDEX message_reports_by_sender ON message_reports (sender_user_id); " +
+	"CREATE INDEX message_reports_by_chat_message ON message_reports (chat_message_id) " +
+	"WHERE chat_message_id IS NOT NULL; " +
+	"CREATE INDEX message_reports_by_direct_message ON message_reports (direct_message_id) " +
+	"WHERE direct_message_id IS NOT NULL; " +
+	"CREATE TABLE message_report_files (" +
+	"report_id BIGINT NOT NULL REFERENCES message_reports(id) ON DELETE CASCADE, " +
+	"position SMALLINT NOT NULL, " +
+	"blob_id BYTEA NOT NULL, " +
+	"size BIGINT NOT NULL, " +
+	"sha256 BYTEA NULL, " +
+	"name TEXT NULL, " +
+	"media_type TEXT NULL, " +
+	"PRIMARY KEY (report_id, position), " +
+	"CONSTRAINT message_report_files_blob_id_size CHECK (octet_length(blob_id) = 16)); " +
+	"CREATE INDEX message_report_files_by_blob ON message_report_files (blob_id);"
+
+// What migration 26 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_MESSAGE_REPORTS_CHECKS ::
+	"('message_reports columns', (SELECT count(*) = 21 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'message_reports' " +
+	"AND column_name IN ('id', 'room_id', 'sender_user_id', 'recipient_user_id', " +
+	"'chat_message_id', 'direct_message_id', 'original_client_message_id', " +
+	"'client_message_id', 'message_at', 'version_at', 'content', 'signature', 'sealed', " +
+	"'message_key', 'recipient_identity_key', 'reporter_user_id', 'reason', 'reported_at', " +
+	"'closed_at', 'closed_by_user_id', 'note'))), " +
+	"('message_reports checks', (SELECT count(*) = 6 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('message_reports') AND contype = 'c' AND conname IN " +
+	"('message_reports_one_conversation', 'message_reports_one_message', " +
+	"'message_reports_client_message_id_size', 'message_reports_evidence', " +
+	"'message_reports_text_size', 'message_reports_closed'))), " +
+	"('message_reports sender cascades', (SELECT count(*) = 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('message_reports') AND contype = 'f' " +
+	"AND confdeltype = 'c')), " +
+	"('message_reports links set null', (SELECT count(*) = 4 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('message_reports') AND contype = 'f' " +
+	"AND confdeltype = 'n')), " +
+	"('message_reports one open index', EXISTS (SELECT 1 FROM pg_index " +
+	"WHERE indexrelid = to_regclass('message_reports_one_open') AND indisunique)), " +
+	"('message_reports indexes', to_regclass('message_reports_by_reporter') IS NOT NULL " +
+	"AND to_regclass('message_reports_by_sender') IS NOT NULL " +
+	"AND to_regclass('message_reports_by_chat_message') IS NOT NULL " +
+	"AND to_regclass('message_reports_by_direct_message') IS NOT NULL), " +
+	"('message_report_files columns', (SELECT count(*) = 7 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'message_report_files' " +
+	"AND column_name IN ('report_id', 'position', 'blob_id', 'size', 'sha256', 'name', " +
+	"'media_type'))), " +
+	"('message_report_files cascades', (SELECT count(*) = 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('message_report_files') AND contype = 'f' " +
+	"AND confdeltype = 'c')), " +
+	"('message_report_files blob index', " +
+	"to_regclass('message_report_files_by_blob') IS NOT NULL)"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -1736,6 +1943,18 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		name = "attachment removal kinds",
 		sql = DATABASE_MIGRATION_24_REMOVAL_KINDS_SQL,
 		checks = DATABASE_REMOVAL_KINDS_CHECKS,
+	},
+	{
+		version = 25,
+		name = "role hierarchy",
+		sql = DATABASE_MIGRATION_25_ROLE_HIERARCHY_SQL,
+		checks = DATABASE_ROLE_HIERARCHY_CHECKS,
+	},
+	{
+		version = 26,
+		name = "message reports",
+		sql = DATABASE_MIGRATION_26_MESSAGE_REPORTS_SQL,
+		checks = DATABASE_MESSAGE_REPORTS_CHECKS,
 	},
 }
 
@@ -1883,6 +2102,10 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_DATABASE_CHANGES_CHECKS +
 	", " +
 	DATABASE_REMOVAL_KINDS_CHECKS +
+	", " +
+	DATABASE_ROLE_HIERARCHY_CHECKS +
+	", " +
+	DATABASE_MESSAGE_REPORTS_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

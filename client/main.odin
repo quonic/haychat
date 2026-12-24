@@ -88,6 +88,9 @@ State :: struct {
 	messageEditComposer:            MessageEditComposer,
 	messageDeleteDialog:            MessageDeleteDialog,
 	editHistory:                    EditHistoryPopover,
+	// #267 (message_report_ui.odin): the Report message… dialog. The reports this account handles
+	// are in ServerConnection.messageReports.
+	messageReportDialog:            MessageReportDialog,
 	editHistorySerial:              int,
 	// Esc closed the history and may still be held: its repeats must not reach the inline edit.
 	editHistoryEscHeld:             bool,
@@ -322,6 +325,7 @@ State_deinit :: proc(state: ^State) {
 	KeyBackupForm_deinit(&state.keyBackup)
 	State_attachmentUIDeinit(state)
 	State_messageEditUIDeinit(state)
+	State_messageReportUIDeinit(state)
 	State_attachmentsDeinit(state)
 	Config_deinit(&state.config)
 	ClientTransportCatalog_deinit(&state.serverTransports)
@@ -366,16 +370,15 @@ State_deinit :: proc(state: ^State) {
 	state^ = {}
 }
 
-// onEventQueued is called from the network worker thread whenever it queues runtime events, so
-// the UI loop can wake up and drain them.
+// config stays the caller's. onEventQueued is called from the network worker thread whenever it
+// queues runtime events, so the UI loop can wake up and drain them.
 init :: proc(
+	config: Config,
 	onEventQueued: NetworkWorkerEventQueuedProc = nil,
 	onEventQueuedData: rawptr = nil,
 ) -> (
 	init_state: State,
 ) {
-	config := loadConfig()
-	defer Config_deinit(&config)
 	init_state = State_initFromConfig(config)
 	init_state.persistConfig = true
 	profileDir := getConfigDir()
@@ -398,14 +401,18 @@ init :: proc(
 }
 
 // Builds a short server label from the first letter of each word, or the first two characters
-// of a single-word name. The result is always heap allocated.
+// of a single-word name: as many as a short label may have (validateServerSettings). The result is
+// always heap allocated.
 getShortServerName :: proc(serverName: string, allocator := context.allocator) -> string {
 	builder := strings.builder_make(allocator)
 	wordCount := 0
 	remaining := serverName
 	for word in strings.fields_iterator(&remaining) {
 		wordCount += 1
-		if firstRune, ok := strings.substring(word, 0, 1); ok {
+		firstRune, ok := strings.substring(word, 0, 1)
+		if ok &&
+		   wordCount <= SERVER_SHORT_LABEL_MAX_RUNES &&
+		   strings.builder_len(builder) + len(firstRune) <= SERVER_SHORT_LABEL_MAX_BYTES {
 			strings.write_string(&builder, firstRune)
 		}
 	}

@@ -318,7 +318,7 @@ needed:
 | Change | What the running server does |
 | ------ | --------------------------- |
 | `user_server_roles` (a role given or taken, `make-admin.sql`) | Tells the account's sessions and everyone's user lists, and adds the account to or takes it out of the [Role rooms](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/rooms-and-accounts.md#rooms) |
-| `server_roles` (a role made, renamed, its permissions changed, deleted) | Tells everyone about the role and its holders what they may do now |
+| `server_roles` (a role made, renamed, its permissions or its `position` changed, deleted) | Tells everyone about the role and its holders what they may do now |
 | `users.banned_at` set, with `ban_reason` | Ends the account's sessions with that reason, and takes the account out of every encrypted room, as an admin's ban does |
 | `users.banned_at` set to NULL | Lifts the ban |
 | `users.nickname`, `users.nickname_locked` | Renames the account everywhere, or changes its lock. Set `nickname_locked = true` with a new name: without the lock the account takes its client's display name back when it next signs in |
@@ -338,10 +338,32 @@ What to know:
 - An encrypted room that a ban cannot change (its member log is damaged, or another connection
   holds the room locked) keeps the account. The server's log names it: `[Main] Account 7 was
   banned in the database, but encrypted room(s) [12] could not be changed and still list it`.
-  Ban the account again from a client to retry.
+  Ban the account again from a client to retry. When the ban has an entry in the moderation log,
+  the entry names the rooms too.
 - SQL has none of the client's guards: it can ban an admin or take the last admin's role.
+- **The moderation log does not see it.** Admins read in Server settings → Moderation log what was
+  done to accounts and roles (`moderation_log`, migration 25). `make-admin.sql` and
+  `set-restricted.sql` write their entry, with "an operator" as who did it; statements of your own
+  do not. To add one, insert it in the same transaction, for example for a ban (action 5; the
+  numbers are in `common/moderation.odin`):
+
+  ```sql
+  BEGIN;
+  UPDATE users SET banned_at = now(), ban_reason = 'spam' WHERE nickname = 'mallory';
+  INSERT INTO moderation_log (action, target_user_id, target_name, reason)
+  	SELECT 5, id, nickname, ban_reason FROM users WHERE nickname = 'mallory';
+  COMMIT;
+  ```
+
+  The server never deletes entries. They hold names and reasons, no message text; an operator who
+  must erase some deletes them with SQL.
+- `server_roles.position` is the role's rank (migration 25): smaller is higher, `admin` keeps 0, and
+  no two roles may have the same, not even for a moment, so swapping two takes a free number in
+  between. A role inserted without a position ranks lowest.
 - Changes to rooms, their permissions and members, or the deletion of an account made in SQL
   are not announced. Clients see them when they connect or fetch the list again.
+- Deleting an account with SQL also deletes every report about it, open or closed, with the copy
+  of the reported message. The reports it filed or closed stay, without its name.
 - If the server's listener connection drops, it reconnects and reads every account and role
   again, so nothing is missed. A change it could not read (`[Main] Could not read accounts and
   roles changed in the database (retrying)`) is read again after 1 to 30 seconds until that
@@ -457,6 +479,12 @@ in progress (`incoming/*.part`) are dropped on restore.
 The storage archive holds the server's private key: store it as privately as the database
 dump. The attachments archive holds every file of unencrypted rooms and conversations in the
 clear (files of encrypted ones are ciphertext).
+
+The dump also holds every reported message with the key that opens it, so an encrypted message
+somebody reported can be read from the dump, and its files with the attachments archive. The
+server deletes a report 90 days after it was closed, but not from dumps made before: keep them no
+longer than you need them
+([Reported Messages](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/rooms-and-accounts.md#reported-messages)).
 
 ### Restoring
 
@@ -661,6 +689,8 @@ command locks nothing.
   envelope. The exception is a new edit of an old message: it goes with its message, although it
   was sealed the new way. An envelope handed on may begin in the middle of a member's messages,
   which the server cannot see, so a few older messages may be left that nobody can decrypt.
+- **Reported messages** keep their copy: a report of a message deleted here stays, with its text,
+  until 90 days after it is closed.
 - **What the helper cannot reach:** copies. Backups and dumps made before still hold the
   messages; so do WAL archives, replicas and the disk blocks PostgreSQL has not reused yet
   (`VACUUM FULL direct_messages, direct_message_edits, chat_messages, chat_message_edits,
@@ -853,8 +883,11 @@ libvpx's own configure supports that target and it needs no Windows SDK; reprodu
 (`--no-insert-timestamp`, `--disable-auto-image-base`, `-ffile-prefix-map`), about 2 MB,
 importing only `KERNEL32.dll` and the Universal CRT's `api-ms-win-crt-*` sets, and about 15
 seconds to build). The cross-built
-client was run under Wine in headless mode against the release image and connected and
-chatted; it has not been run on a real Windows machine yet.
+client was tested on Windows Server 2025 in a virtual machine
+([docs/windows-vm.md](../docs/windows-vm.md)), window, voice and screen sharing included; the
+results are with the checklists in [docs/voice-manual-test.md](../docs/voice-manual-test.md) and
+[docs/video-manual-test.md](../docs/video-manual-test.md). Never run it under Wine on a machine with
+sound: Wine reaches the real devices.
 
 To reproduce a release build locally (the archives land in `dist/`, which `.gitignore`
 excludes):

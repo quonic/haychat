@@ -27,6 +27,9 @@ import SDL "vendor:sdl3"
 // Wayland that takes an activation token from the launcher; the second process has one
 // (XDG_ACTIVATION_TOKEN), but SDL reads it only while it first shows a window, so the running
 // one cannot use it. The compositor then marks the window as asking for attention.
+//
+// A link handed over (schemeHandler) raises the window that takes it in the same way, without a
+// request of its own.
 
 WINDOW_RAISE_FILE_PREFIX :: "raise-"
 WINDOW_RAISE_REQUEST :: "haychat-raise-v1\n"
@@ -193,5 +196,4 @@ windowRaise :: proc(window: ^SDL.Window) {
 		// Ends by itself once the window has the focus.
 		_ = SDL.FlashWindow(window, .UNTIL_FOCUSED)
 	}
-	fmt.eprintln("[Info] Another start of HayChat on this profile asked for this window")
 }
