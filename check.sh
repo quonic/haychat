@@ -202,7 +202,7 @@ echo "==> dev/tools/picture-fuzz with AddressSanitizer"
 odin build dev/tools/picture-fuzz -o:speed -sanitize:address -vet -strict-style \
 	-out:"$picture_dir/picture-fuzz"
 fuzz_jobs=()
-for kind in png jpeg gif header; do
+for kind in png jpeg gif header profile; do
 	# A decoder leaves its memory to the end of its process, so leaks are not looked for.
 	ASAN_OPTIONS=detect_leaks=0 "$picture_dir/picture-fuzz" "$kind" 0 100000 \
 		"$picture_dir/$kind.number" &
