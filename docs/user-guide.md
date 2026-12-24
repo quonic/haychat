@@ -656,6 +656,9 @@ people you mean.
   what is wrong and where, and leaves the file as it is, so that your keys are still in it. Correct
   the file, put a copy of it back, or move it away and restore a key backup (see
   [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)).
+- **"This profile was used by a newer HayChat."** An older HayChat does not start on a
+  `config.json` that a newer one has changed in a way the older one would damage. Nothing is lost:
+  start the newer HayChat, or update the older one.
 
 ### Backing Up Your Keys
 

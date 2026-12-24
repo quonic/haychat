@@ -1327,6 +1327,54 @@ testKeyBackupKeepsLocalSettings :: proc(t: ^testing.T) {
 	}
 }
 
+// #307: entries of the config that this version does not know may be keys of its account. An import
+// keeps them for the same account, a server's only next to the same pinned key, and drops them all
+// for another one.
+@(test)
+testKeyBackupUnknownEntries :: proc(t: ^testing.T) {
+	contents := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&contents)
+	made, madeErr := keyBackupMakeConfig(&contents, {})
+	defer Config_deinit(&made)
+	testing.expect_value(t, madeErr, KeyBackupError.None)
+	keyHex := common.identityPublicKeyToHex(contents.servers[0].pinnedKey)
+	defer delete(keyHex)
+	otherKey := strings.repeat("5e", 32, context.temp_allocator)
+	Case :: struct {
+		what:                   string,
+		account:                string,
+		pin:                    string,
+		keepsTop, keepsServers: bool,
+	}
+	for entry in ([]Case {
+			{"the same account", made.public_key, keyHex, true, true},
+			{"the same account in capitals",
+				strings.to_upper(made.public_key, context.temp_allocator), keyHex, true, true},
+			{"another key on the server", made.public_key, otherKey, true, false},
+			{"another account", otherKey, keyHex, false, false},
+			{"a profile without an account", "", keyHex, false, false},
+		}) {
+		current := testConfigWithServers({Server{id = 6, name = "Old", host = "old", port = 1}})
+		defer Config_deinit(&current)
+		delete(current.public_key)
+		current.public_key = strings.clone(entry.account)
+		current.unknown = strings.clone(`"later":"top"`)
+		Server_setPins(&current.servers[0], entry.pin, "")
+		current.servers[0].unknown = strings.clone(`"later":"server"`)
+		next, err := keyBackupMakeConfig(&contents, current)
+		defer Config_deinit(&next)
+		testing.expect_value(t, err, KeyBackupError.None)
+		testing.expect(
+			t,
+			next.unknown == (entry.keepsTop ? `"later":"top"` : "") &&
+			len(next.servers) == 2 &&
+			next.servers[0].unknown == (entry.keepsServers ? `"later":"server"` : "") &&
+			next.servers[1].unknown == "",
+			fmt.tprintf("%s: got %s and %v", entry.what, next.unknown, next.servers),
+		)
+	}
+}
+
 @(test)
 testKeyBackupProfileIsUsed :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc84_used")

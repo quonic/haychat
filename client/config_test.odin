@@ -1657,6 +1657,351 @@ testConfigWithUnknownAndOutOfRangeSettingsLoads :: proc(t: ^testing.T) {
 	assert(readErr == nil && string(after) == text, "expected no save without a change")
 }
 
+// A file with entries this version does not know, of all the shapes JSON5 has, at the top and in
+// the first of its two servers, and one name written with an escape. Made from good
+// (configTestCompleteProfile). secrets are the texts in them that must not go to the log.
+@(private = "file")
+configTestWithUnknown :: proc(good: string) -> (text: string, secrets: [2]string) {
+	secrets = {
+		strings.repeat("a7", 32, context.temp_allocator),
+		strings.repeat("b9", 32, context.temp_allocator),
+	}
+	top := strings.concatenate(
+		{
+			`{"ratchet_root": "`,
+			secrets[0],
+			`", 'server': [{"host": "typo", "port": 1}, null,], `,
+			"later: {\"private_key\": [1, {\"port\": \"}\"}], // by hand\n ",
+			`"config_version": 9}, `,
+			`"later": 1, "l\u0061test": +.5, "unknown": "u", "kem": null, "Servers": Infinity, "`,
+			secrets[1],
+			`": true, "friends": [{"id": 1}],`,
+		},
+		context.temp_allocator,
+	)
+	text, _ = strings.replace(good, "{", top, 1, context.temp_allocator)
+	server := strings.concatenate(
+		{`"servers": [ {"device_ratchet": ["`, secrets[1], `"], "unknown": 0x1F,`},
+		context.temp_allocator,
+	)
+	at := strings.index(text, `"servers": [`)
+	brace := at + strings.index_byte(text[at:], '{')
+	text = strings.concatenate({text[:at], server, text[brace + 1:]}, context.temp_allocator)
+	last := strings.last_index_byte(text, '}')
+	text = strings.concatenate(
+		{text[:last], `, "config_note": 'a "quoted" word'`, "\n} // the end"},
+		context.temp_allocator,
+	)
+	escaped := strings.contains(text, `"display_name": "Alice"`)
+	assert(escaped, "expected the display name in the config")
+	text, _ = strings.replace(text, `"display_name"`, `"displa\u0079_name"`, 1,
+		context.temp_allocator)
+	return
+}
+
+// #307: what this version does not know stays in config.json through a load, a clone and a save, in
+// the object it was in, and what it does know is there once.
+@(test)
+testConfigKeepsUnknownEntries :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc307_unknown")
+	defer configTestRemovePathIfExists(root)
+	configTestSetEnv("HOME", root)
+	configHome := configTestJoinPath({root, "xdg"})
+	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	good, complete := configTestCompleteProfile(configHome)
+	defer Config_deinit(&complete)
+	text, secrets := configTestWithUnknown(good)
+	top := strings.concatenate(
+		{
+			`"ratchet_root":"`,
+			secrets[0],
+			`",'server':[{"host": "typo", "port": 1}, null,],`,
+			"later:{\"private_key\": [1, {\"port\": \"}\"}], // by hand\n ",
+			`"config_version": 9},`,
+			`"later":1,"l\u0061test":+.5,"unknown":"u","kem":null,"Servers":Infinity,"`,
+			secrets[1],
+			`":true,"config_note":'a "quoted" word'`,
+		},
+		context.temp_allocator,
+	)
+	inServer := fmt.tprintf(`"device_ratchet":["%s"],"unknown":0x1F`, secrets[1])
+
+	assert(os.write_entire_file(path, text) == nil, "expected the config written")
+	loaded := configTestLoadFrom(configHome)
+	defer Config_deinit(&loaded)
+	after, readErr := os.read_entire_file_from_path(path, context.temp_allocator)
+	assert(readErr == nil && string(after) == text, "expected no save for them")
+	expect :: proc(config: Config, top: string, servers: []string, what: string) {
+		assert(config.unknown == top, fmt.tprintf("%s: got %s", what, config.unknown))
+		assert(len(config.servers) == len(servers), fmt.tprintf("%s: servers", what))
+		for unknown, index in servers {
+			got := config.servers[index].unknown
+			assert(got == unknown, fmt.tprintf("%s: server %d has %s", what, index, got))
+		}
+	}
+	expect(loaded, top, {inServer, ""}, "the file")
+	assert(
+		loaded.display_name == "Alice" && loaded.private_key == complete.private_key,
+		"expected what is known to be read",
+	)
+	names := Config_unknownNames(loaded)
+	assert(
+		names == "ratchet_root, server, later, later, latest, unknown, kem, Servers, " +
+		"(not a usual name), config_note, servers[0].device_ratchet, servers[0].unknown",
+		names,
+	)
+
+	many := Config {
+		unknown = strings.repeat(`"many":1,`, 25, context.temp_allocator),
+	}
+	append(&many.servers, Server{unknown = `"a":1,"b":2`})
+	defer delete(many.servers)
+	first20 := strings.repeat("many, ", 20, context.temp_allocator)
+	assert(
+		Config_unknownNames(many) == fmt.tprintf("%s and 7 more", first20[:len(first20) - 2]),
+		Config_unknownNames(many),
+	)
+	clear(&many.servers)
+	many.unknown = many.unknown[:20 * len(`"many":1,`)]
+	assert(Config_unknownNames(many) == first20[:len(first20) - 2], Config_unknownNames(many))
+	unusual := Config {
+		unknown = `"a key":1,'k"':1,"0123456789abcdef0123456789abcdef012345678":1,"":1,k:1`,
+	}
+	assert(
+		Config_unknownNames(unusual) == strings.concatenate(
+			{strings.repeat("(not a usual name), ", 4, context.temp_allocator), "k"},
+			context.temp_allocator,
+		),
+		Config_unknownNames(unusual),
+	)
+
+	// As the running client does it: on a copy, with changes to what is around them.
+	clone := Config_clone(loaded)
+	defer Config_deinit(&clone)
+	expect(clone, top, {inServer, ""}, "a clone")
+	delete(clone.display_name)
+	clone.display_name = strings.clone("Bob")
+	inject_at(&clone.servers, 0, Server{id = 3, name = strings.clone("new"), port = 1})
+	assert(writeConfigFile(path, clone), "expected the config saved")
+	saved := configTestLoadFrom(configHome)
+	defer Config_deinit(&saved)
+	expect(saved, top, {"", inServer, ""}, "a saved clone")
+	assert(
+		saved.display_name == "Bob" &&
+		saved.config_version == CONFIG_VERSION &&
+		saved.encryption_kem_seed == complete.encryption_kem_seed &&
+		saved.servers[1].pinned_server_public_key == complete.servers[0].pinned_server_public_key &&
+		len(saved.servers[1].user_voice) == 2,
+		"expected the rest of the config saved with them",
+	)
+	data, _ := os.read_entire_file_from_path(path, context.temp_allocator)
+	assert(!strings.contains(string(data), "friends"), "expected a retired entry left out")
+
+	// A server takes its own with it.
+	Server_deinit(&saved.servers[1])
+	ordered_remove(&saved.servers, 1)
+	assert(writeConfigFile(path, saved), "expected the config saved")
+	without := configTestLoadFrom(configHome)
+	defer Config_deinit(&without)
+	expect(without, top, {"", ""}, "after a server was removed")
+
+	// Without any, the file is what it was before there were any, and the version.
+	common.wipeAndDeleteString(&without.unknown)
+	plain, plainErr := configEncode(without)
+	defer common.wipeAndDeleteBytes(&plain)
+	encoded, encodeErr := json.marshal(without, allocator = context.temp_allocator)
+	assert(
+		plainErr == nil && encodeErr == nil && string(plain) == string(encoded),
+		"expected nothing added to a config without them",
+	)
+}
+
+// They may be secrets: no copy of them, in the file's bytes, a config or what is written, goes back
+// to the heap as it was.
+@(test)
+testUnknownEntriesAreWiped :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc307_wiped")
+	defer configTestRemovePathIfExists(root)
+	configTestSetEnv("HOME", root)
+	configHome := configTestJoinPath({root, "xdg"})
+	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	good, complete := configTestCompleteProfile(configHome)
+	defer Config_deinit(&complete)
+	text, secrets := configTestWithUnknown(good)
+	assert(os.write_entire_file(path, text) == nil, "expected the config written")
+	recorder := KeyBackupSecretRecorder {
+		backing = context.allocator,
+		secrets = make([dynamic]string),
+		leaked  = make([dynamic]string),
+	}
+	defer KeyBackupSecretRecorder_deinit(&recorder)
+	KeyBackupSecretRecorder_addConfig(&recorder, complete)
+	for secret in secrets {
+		append(&recorder.secrets, strings.clone(secret))
+	}
+	{
+		context.allocator = KeyBackupSecretRecorder_allocator(&recorder)
+		config := configTestLoadFrom(configHome)
+		clone := Config_clone(config)
+		assert(writeConfigFile(path, clone), "expected the config saved")
+		Config_deinit(&clone)
+		Config_deinit(&config)
+	}
+	assert(recorder.frees > 20, "expected the recorder to see the frees")
+	assert(len(recorder.leaked) == 0, fmt.tprintf("%d blocks", len(recorder.leaked)))
+}
+
+// #307: a profile that a newer HayChat has saved is not for this one, whatever is in the file, and
+// saying that comes before any error in it, which may only be something this version cannot read.
+@(test)
+testConfigOfANewerVersionIsRefused :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc307_newer")
+	defer configTestRemovePathIfExists(root)
+	configTestSetEnv("HOME", root)
+	configHome := configTestJoinPath({root, "xdg"})
+	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	good, complete := configTestCompleteProfile(configHome)
+	defer Config_deinit(&complete)
+	assert(complete.config_version == CONFIG_VERSION, "expected the version in the file")
+	newer := fmt.tprint(CONFIG_VERSION + 1)
+	text := configTestWithValue(good, "config_version", newer)
+	keyless := configTestWithValue(text, "private_key", `{"wrapped": "00"}`)
+	for entry in ([][2]string {
+			{"the next version", text},
+			{"one far ahead", configTestWithValue(good, "config_version", "1e30")},
+			{"a number as text",
+				configTestWithValue(good, "config_version", fmt.tprintf("\"%s\"", newer))},
+			{"a number in hex", configTestWithValue(good, "config_version", "0x2")},
+			{"with an entry of another type", keyless},
+			{"with half of a key pair", configTestWithValue(text, "public_key", "")},
+			{"with an entry twice", fmt.tprintf("%s, \"device_id\": \"\"}",
+				text[:strings.last_index_byte(text, '}')])},
+			{"cut off", text[:len(text) / 2]},
+		}) {
+		assert(os.write_entire_file(path, entry[1]) == nil, "expected the config written")
+		message, err := configTestExpectRefused(configHome, .Newer, entry[0])
+		defer ConfigError_deinit(&err)
+		assert(
+			strings.contains(message, "this profile was used by a newer HayChat") &&
+			strings.contains(ConfigError_advice(err), "Start the newer HayChat") &&
+			ConfigError_failure(err) == "ConfigNewer",
+			fmt.tprintf("%s: got %q", entry[0], message),
+		)
+	}
+	// What is no version is damage like in any other entry.
+	for value in ([]string{"-1", `"-1"`, "-1e30", "true"}) {
+		assert(
+			os.write_entire_file(path, configTestWithValue(good, "config_version", value)) == nil,
+			"expected the config written",
+		)
+		message, err := configTestExpectRefused(configHome, .Value, value)
+		defer ConfigError_deinit(&err)
+		assert(
+			err.name == "config_version" &&
+			err.place.line == configTestLineOf(good, "config_version") &&
+			ConfigError_failure(err) == "ConfigUnreadable",
+			fmt.tprintf("%s: got %q", value, message),
+		)
+	}
+}
+
+// This version's own file is only read. One of an older version, or from before there was a number,
+// gets this version's at once, so that no older client starts on what this one goes on with; but
+// not when it is refused. A number elsewhere is another entry.
+@(test)
+testConfigOfAnOlderVersionIsSavedAtStart :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc307_older")
+	defer configTestRemovePathIfExists(root)
+	configTestSetEnv("HOME", root)
+	configHome := configTestJoinPath({root, "xdg"})
+	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	good, complete := configTestCompleteProfile(configHome)
+	defer Config_deinit(&complete)
+	complete.unknown = strings.clone(`"later":[1, 2]`)
+	expected, encodeErr := configEncode(complete)
+	defer common.wipeAndDeleteBytes(&expected)
+	assert(encodeErr == nil, "expected the config to encode")
+	text := configTestWithValue(good, "device_id",
+		fmt.tprintf("\"%s\", \"later\": [1, 2]", complete.device_id))
+
+	defer fileWriteTestHook = nil
+	@(thread_local)
+	flushed: int
+	Case :: struct {
+		what:  string,
+		text:  string,
+		saves: bool,
+	}
+	for entry in ([]Case {
+			{"this version", text, false},
+			{"one in a server's block", configTestWithValue(good, "host",
+				`"127.0.0.1", "config_version": 99`), false},
+			{"no version", configTestWithValue(text, "config_version", ""), true},
+			{"version 0", configTestWithValue(text, "config_version", "0"), true},
+		}) {
+		assert(os.write_entire_file(path, entry.text) == nil, "expected the config written")
+		flushed = 0
+		fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+			flushed += int(step == .Flush && strings.has_suffix(path, "config.json"))
+			return false
+		}
+		loaded := configTestLoadFrom(configHome)
+		defer Config_deinit(&loaded)
+		fileWriteTestHook = nil
+		after, readErr := os.read_entire_file_from_path(path, context.temp_allocator)
+		assert(
+			readErr == nil &&
+			string(after) == (entry.saves ? string(expected) : entry.text) &&
+			flushed == int(entry.saves),
+			fmt.tprintf("%s: got %s after %d saves", entry.what, after, flushed),
+		)
+		assert(
+			loaded.private_key == complete.private_key && len(loaded.servers) == 2,
+			fmt.tprintf("%s: expected the profile loaded", entry.what),
+		)
+	}
+
+	older := configTestWithValue(good, "config_version", "")
+	assert(
+		os.write_entire_file(path, configTestWithValue(older, "public_key", "")) == nil,
+		"expected the config written",
+	)
+	_, err := configTestExpectRefused(configHome, .KeyMissing, "an older one that is damaged")
+	ConfigError_deinit(&err)
+	// A profile that cannot be written is still good to use.
+	assert(os.write_entire_file(path, older) == nil, "expected the config written")
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Write
+	}
+	unsaved := configTestLoadFrom(configHome)
+	defer Config_deinit(&unsaved)
+	assert(unsaved.private_key == complete.private_key, "expected the older profile loaded")
+}
+
 // #298: new keys that cannot be saved would be lost with whatever a server or a contact ties to
 // them, so the client does not start on them. What it can make or find again is no reason to stop.
 @(test)
