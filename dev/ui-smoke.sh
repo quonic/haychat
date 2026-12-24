@@ -891,7 +891,7 @@ screenshot $screenshot_dir/47c-retried-file.bmp
 # Photos (#287): one goes without its details and its chip says so; a damaged one waits until
 # she attaches it as it is. The composer sends both. Then the setting, off and on again.
 attach-file $photo_file
-wait-text "1.4 KB · details removed" 30000
+wait-text "1.7 KB · details removed" 30000
 attach-file $damaged_photo
 wait-text "Not cleaned" 30000
 wait-text "Details could not be removed from a photo: attach it as it is, or remove it" 5000
@@ -903,12 +903,12 @@ click "Message #general (Enter to send, Shift+Enter for newline)"
 type "$photo_message"
 screenshot $screenshot_dir/47e-photos-ready.bmp
 click-id room-send 1 1
-wait-gone "1.4 KB · details removed" 10000
+wait-gone "1.7 KB · details removed" 10000
 wait-text "$photo_message" 10000
 # In the message they are pictures (#142). Anyone can sign up on this server, but these are her own,
 # so they load by themselves, and of the damaged one nothing can be shown.
 wait-text "This picture could not be shown" 20000
-wait-gone "Show picture (1.4 KB)" 5000
+wait-gone "Show picture (1.7 KB)" 5000
 screenshot $screenshot_dir/47e-photos-sent.bmp
 click-id rail-settings
 click-id settings-tab 4
@@ -917,7 +917,7 @@ screenshot $screenshot_dir/47f-files-settings.bmp
 click-id settings-photo-details
 click-id rail-settings
 attach-file $photo_file
-wait-text "3.0 KB" 30000
+wait-text "3.3 KB" 30000
 screenshot $screenshot_dir/47g-photo-kept-whole.bmp
 click-id room-file-chip-remove 1 1 0
 click-id rail-settings

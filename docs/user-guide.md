@@ -427,8 +427,15 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
   and its serial number, comments, captions, edit history and embedded small previews. The chip
   then says "SIZE · details removed". The picture itself is not changed or compressed again, it
   stays the right way up, and your file on the disk stays as it is.
-  - What stays: colour profiles, animation, transparency and the pixel density. A colour profile
-    can name the device or program it was made for, with a date and a copyright line.
+  - What stays: animation, transparency, the pixel density and the numbers of a colour profile,
+    so colours look exactly as before. What such a profile says besides (the name of a screen,
+    camera or program, serial numbers, dates, a copyright line) goes.
+  - What the numbers can still tell: a screen or camera that somebody measured has a profile of
+    its own, and some programs store the screen's in every screenshot. Pictures with the same
+    numbers can then be recognized as coming from one device, though not from which. A standard
+    profile, such as sRGB or Display P3, tells which kind of program or device wrote it, not
+    which one. It can also be seen how many entries the profile had, in which order, and how
+    long each was: the length of a screen's name, but not the name.
   - What also goes: a second picture or a short video that some phones store in the same file,
     and the brightness map that makes a photo shine on an HDR screen.
   - What this does not cover: other files are sent with everything in them, also HEIC, AVIF,
@@ -510,6 +517,12 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
   against what the sender signed or sealed. A file of more than 4 MiB that you saved from an
   encrypted room or an encrypted direct message with an older version of HayChat may have extra
   zeros at its end: save it again.
+- **Opening a saved file.** HayChat never opens it for you. On Windows it is marked as a file from
+  the internet, as a browser marks a download. So Windows warns before it starts a program that it
+  does not know, and Office opens a document in Protected View. The mark does not say which server
+  or person the file came from. A drive that cannot keep it, such as a USB stick with FAT or exFAT
+  and some network drives, gets the file without it. On Linux a saved file cannot be started as a
+  program until you allow that yourself.
 - **When saving fails.** "This attachment was changed on the server" means the bytes the server
   sent are not the ones the sender sent; nothing is kept. "Attachment unavailable" means the
   server has no such file for you (it answered "Attachment not found"), also when the file is
@@ -626,12 +639,15 @@ the echo of what it plays when WebRTC audio processing is available (see
   not, and so is the one you chose in Settings → Voice. Any other microphone that you plug in
   then is taken muted: the bar says "Microphone found: Webcam C920. You are muted." until you
   press **Unmute**. If your own microphone comes back first, that note goes, but you stay muted
-  until you press **Unmute**. The same goes for another microphone after a reconnect. As long as
-  there is a microphone, **System default** follows your system to another one without muting you,
-  for example when you unplug a headset; if you want to be heard with one microphone only, choose
-  it by name in Settings → Voice: when it goes, any other is taken muted. HayChat tells microphones
-  apart by their names, so two with the same name count as the same one. Joining needs a
-  microphone.
+  until you press **Unmute**. The same goes for another microphone after a reconnect, and for one
+  that you plug in in place of the only one, however quickly. **System default** follows your
+  system to another microphone without muting you when that one was connected already, for example
+  the laptop's own when you unplug a headset, or when you plug it in beside the one you have. If
+  you want to be heard with one microphone only, choose it by name in Settings → Voice: when it
+  goes, any other is taken muted. On Windows HayChat does nothing else while you move or resize
+  its window: a microphone that you plug in meanwhile is not heard until you let go. HayChat tells
+  microphones apart by their names, so two with the same name count as the same one. Joining needs
+  a microphone.
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before

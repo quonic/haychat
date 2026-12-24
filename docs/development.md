@@ -204,7 +204,7 @@ collection. No other GUI library is needed.
   a window ([testing-harness.md](testing-harness.md#picture-check)). `./check.sh` builds the
   decoder and two test versions of it, points `HAYCHAT_PICTURE_TEST_DECODERS` at their folder and
   sets `HAYCHAT_REQUIRE_PICTURE_TESTS=1`; set it to `0` to let those tests skip. It also decodes
-  four times 100,000 changed pictures with AddressSanitizer (`dev/tools/picture-fuzz`, which needs
+  five times 100,000 changed pictures with AddressSanitizer (`dev/tools/picture-fuzz`, which needs
   `compiler-rt`, in the dev image). **After changing the Odin pin or a decoder**, run `./dev.sh
   shell dev/picture-fuzz.sh 3600` as well, which looks for new ones.
 - **Push-to-talk hotkeys** (`client/hotkey`) load libX11 and libdbus-1 at runtime. Their tests
@@ -212,6 +212,14 @@ collection. No other GUI library is needed.
   `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them. The same holds for
   `client/motion`, which asks the desktop whether to show less motion.
 
+- **Text from right to left** (`client/bidi`, #333; nothing draws with it yet) follows Unicode's
+  bidirectional algorithm (UAX #9). Its tests run Unicode's own test files, which Fedora's package
+  `unicode-ucd` puts into `/usr/share/unicode/ucd` (in the dev image); `./check.sh` sets
+  `HAYCHAT_REQUIRE_BIDI_TESTS=1` so they fail instead of skipping without them. The same folder is
+  what `dev/tools/bidi-tables.py` makes `client/bidi/tables.odin` from. The table names its version
+  of Unicode. When the package is of a newer one, the tests warn about characters that are not in
+  the table, and a failure says that the versions differ: run the script (`./dev.sh shell
+  dev/tools/bidi-tables.py`) before you look for a mistake in the algorithm.
 - **The system's fonts** (`client/systemfont`) are found through libfontconfig, loaded at runtime.
   Its tests make fonts of their own (`client/systemfont/testfont`), so none has to be installed;
   `./check.sh` sets `HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS=1` so they fail instead of skipping without
