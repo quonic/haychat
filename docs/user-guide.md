@@ -765,6 +765,9 @@ you have no backup, nobody can give the account back, not even the server's admi
   client trusts: it was changed, sealed for someone else, sent under another key, or repeated by
   the server. The client never tries it again with other keys. "Opening encrypted message…"
   means the client is still fetching the sender's key.
+- **"This message was sealed to a key this device no longer has."** Nothing is wrong with the
+  message. It was written for another encryption key of yours, and only that key opens it: an
+  earlier one that `config.json` lost, or a newer one than the one in a backup you restored.
 
 ## Administration
 

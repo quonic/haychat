@@ -1,13 +1,13 @@
 # HayChat: forward secrecy for chat (2026-12-24)
 
-> **Status (2026-12-24).** Design for #85. All questions are answered (section 14). **F0 and F1 are
-> approved for building. F2 and F3 are approved too, and the review's last points on them are worked
-> in. F4 to F6 wait for PR #288:** that design has had the two rules that F4 needs (section 9) since
-> f2d0080, and F4 may start once its review has approved it. On the same day the maintainer decided
-> the order: F0 to F3 come first, then several devices per account (#86, packages MD1 to MD6 of PR
-> #288), then F4, F5 and F6. So F4 to F6 are written here for accounts with several devices, and F0
-> to F3 so that devices only have to be added. Protocol and migration numbers are placeholders: each
-> package takes the next free number when it merges.
+> **Status (2026-12-24).** Design for #85. All questions are answered (section 14). **F0 is built**
+> (protocol 49, section 7.1 and `docs/protocol.md`), with the key commitment (D39) added while
+> building it. **F1 to F3 are approved for building.** On the same day the maintainer decided the
+> order: F0 to F3 come first, then several devices per account (#86, packages MD1 to MD6 of PR #288,
+> which is merged and has the two rules that F4 needs, section 9), then F4, F5 and F6. So F4 to F6
+> are written here for accounts with several devices, and F0 to F3 so that devices only have to be
+> added. Protocol and migration numbers are placeholders: each package takes the next free number
+> when it merges.
 
 `main` is at protocol 44 and schema migration 24 (4c7c1b5). Chat is end-to-end encrypted, but
 every encrypted message stays readable for as long as the profile's keys exist: the server keeps
@@ -21,8 +21,8 @@ stolen today does not open yesterday's messages.
 Read this file, `AGENTS.md`, `client/AGENTS.md`, `server/AGENTS.md`, `docs/plan/e2ee-design.md`
 (sections 3 to 6) and `docs/plan/2026-12-04-post-quantum.md` (sections 4 and 5) before starting a
 package. For F4 and later, read `docs/plan/2026-12-24-multi-device.md` (PR #288) too. It is cited
-here as **[MD]** with its section numbers. It is still in review (read at 4c27213), so its rules are
-not repeated here. Where the two differ on devices, it is right.
+here as **[MD]** with its section numbers, and its rules are not repeated here. Where the two differ
+on devices, it is right.
 
 **The short version**
 
@@ -252,6 +252,7 @@ decided (section 14).
 | D31 | Contacts' keys after a reconnect | Not used for sealing until the server has confirmed them in this session |
 | D32 | A wrap for a key the client does not have | Its own failure, shown as such. No other key is tried, and the wrap is not reported as broken. |
 | D36 | How the signed part names its wraps | By the root of a hash tree, not by a list. Wraps are ordered by account and key name. Several devices (#86) then need no further version. |
+| D39 | What ties a message to one key | 32 bytes derived from the message key, inside the signed part of every version 3 envelope and version 2 room message. Everyone who opens a message compares them first. |
 | **The cache (F1)** | | |
 | D1 | What is cached | Encrypted room and direct messages the client verified and opened, and their edits. Plaintext conversations are not. |
 | D2 | What a record holds | The signed bytes as the server delivered them, plus the one message key that opens them |
@@ -380,7 +381,7 @@ Body of a message (kind 1)
   16  8   time, Unix µs       |
   24  16  client message ID
   40  32  the identity key its signature was verified with
-  72  1   evidence: 1 = sealed room message, 2 = direct envelope v1,
+  72  1   evidence: 1 = sealed room message (v1 or v2), 2 = direct envelope v1,
                     3 = direct envelope v2 or v3 core
   73  32  message key
   105 4   length
@@ -590,9 +591,9 @@ device on the list which that key signed ([MD] 5.4). The rules stay the same.
   was an impostor's, this is how the user sees which messages came from them.
 - **Report message** sends the evidence and the message key. The admin's client checks the
   signature with the identity key the *server* has for the account, never with the one in the
-  report. For an edit it sends the version the reporter saw. The report must carry the signed
-  bytes itself, because after F5 the server may no longer have them. #267 should be built that way
-  from the start.
+  report, and the key with the signed commitment (D39). For an edit it sends the version the
+  reporter saw. The report must carry the signed bytes itself, because after F5 the server may no
+  longer have them. #267 should be built that way from the start.
 
 F1 therefore needs variants of the open procedures that also return the message key.
 `openEnvelopeV2` (`common/e2ee.odin:1431`) keeps it to itself today; `openRoomMessage` already
@@ -829,22 +830,23 @@ with a newer time (importing a backup does that in PR #278), and a contact's pin
 that time. The server would refuse a perfectly good key, and the client would fetch the same
 bundle again and again.
 
-**Envelope version 3** has the version byte 3. It differs from version 2 in three places: wraps
-begin with the name of the key, they are ordered by account *and* key name, and the signed core
-names them by the root of a hash tree (D36).
+**Envelope version 3** has the version byte 3. It differs from version 2 in four places: wraps
+begin with the name of the key, they are ordered by account *and* key name, the signed core names
+them by the root of a hash tree (D36), and it holds the key commitment (D39, below).
 
 ```
-core, 161 bytes and the ciphertext            wrap, 1152 bytes
+core, 193 bytes and the ciphertext            wrap, 1152 bytes
   0    1    version = 3                         0    8     recipientUserId
   1    1    kind                                8    8     recipientKeyId
   2    1    kemAlgorithm                        16   1088  ML-KEM-768 ciphertext
   3    32   ephemeral X25519 public key         1104 48    wrapped message key
   35   2    wrapCount, 1..100
   37   32   root of the tree over all wraps
-  69   24   nonce
-  93   4    ciphertext length m
-  97   m    ciphertext
-  97+m 64   Ed25519("haychat-e2ee-envelope-v3" || AAD || bytes 0..97+m)
+  69   32   key commitment
+  101  24   nonce
+  125  4    ciphertext length m
+  129  m    ciphertext
+  129+m 64  Ed25519("haychat-e2ee-envelope-v3" || AAD || bytes 0..129+m)
 
 tree: RFC 9162, 2.1.1.  leaf = SHA-256(0x00 || wrap), node = SHA-256(0x01 || left || right)
 order: ascending by recipientUserId, then recipientKeyId (as bytes); no pair twice
@@ -854,7 +856,8 @@ The key derivation stays as it is, with the label `"haychat-e2ee-wrap-v2"`, sinc
 includes the recipient's public keys (`common/e2ee.odin:111-115`).
 
 - **Direct messages** travel and are stored whole, core and wraps, as today. The recipient computes
-  the root from the wraps. A short message shrinks from 2769 to 2737 bytes.
+  the root from the wraps. A short message stays at 2769 bytes: the tree saves what the
+  commitment costs.
 - **Room and voice keys** are split, as today. A recipient gets the core, its own wrap, that wrap's
   `wrapPosition`, and `wrapPath`: the hashes from its leaf to the root, at most 224 bytes for 100
   wraps. It checks the signature first, then the kind, then the path.
@@ -871,7 +874,7 @@ includes the recipient's public keys (`common/e2ee.odin:111-115`).
 have 500 wraps. The alternative for F0 is version 2's directory with its 40 bytes per wrap, and a
 further version later. The tree is the better choice for F0 alone, too:
 
-- With 100 members, one download falls from 5.5 KB to 1.8 KB, with 10 from 1.9 to 1.7 KB. F3 makes
+- With 100 members, one download falls from 5545 to 1841 bytes, with 10 from 1945 to 1745. F3 makes
   new chains up to ten times as frequent, so this counts.
 - Old history is opened for ever, so every version of the envelope stays in the code for ever. One
   version less is worth more than the tree costs, about 150 lines and its test vectors.
@@ -882,6 +885,45 @@ What is given up: a recipient no longer sees who else has a wrap, and cannot tel
 **Checked** with a throwaway program: for every position in envelopes of 1 to 100, 150, 300 and 500
 wraps the right path was accepted (6,000 cases), and a changed wrap, a wrong position, a missing or
 an additional hash were refused (24,000). PR #288 has built and measured it in Odin.
+
+**The key commitment** (D39). XChaCha20-Poly1305 proves that a body was sealed under a key. It
+does not promise that the body opens under that key only (this property is called key commitment,
+[RFC 9771] 4.3.3). So the signature alone does not prove that two readers who were given keys for
+one message were given the same key, or that somebody who later receives the key, to judge a
+reported message (#267), reads what the others read. Version 3 closes that:
+
+```
+keyCommitment = HKDF-SHA256(ikm = message key, salt = none,
+                            info = "haychat-e2ee-key-commitment-v1", length 32)
+```
+
+The commitment is in the signed bytes. Whoever holds a message key, from a wrap, from a chain or
+from a report, compares it before opening the body, and refuses the message if it differs
+(`BadKeyCommitment`). The signature therefore stands for one key and one text.
+
+- **Room messages need their own.** The commitment in a room key envelope ties together only the
+  readers of *that* envelope. The same chain also travels in answers to key requests and in
+  forwards, each an envelope of its own. So `SealedRoomMessage` gets version 2, with the commitment
+  after the index: 169 bytes besides the padded text instead of 137. This belongs in F0 and not in
+  F3, because F0 changes the protocol anyway, F3 does not, and F1's records then hold the final
+  format.
+- **Costs.** 32 bytes per envelope, whatever the number of wraps, and 32 per room message: a short
+  direct message has 2769 bytes instead of 2737, an envelope for 100 members 115,665 (one download
+  1841), and a short room message 425 instead of 393. One HKDF per message opened, which does not
+  show next to the signature check.
+- **Files need nothing.** A file's key and the hash of its ciphertext are inside the sealed
+  text, which is now committed. **Voice and video frames** need nothing either: they are not
+  kept, and nobody hands a frame's key to a third person.
+- **Older material has none.** Stored version 1 and 2 envelopes and version 1 room messages stay
+  as they are, and what a reported one proves stays as limited as [e2ee-design.md](e2ee-design.md)
+  6.8 says.
+- **Checking a report** (#267, PR #296) needs three things for version 3. The evidence of a direct
+  message is the core alone, so its wraps cannot be compared with the two sides; the AAD already
+  names both. After the signature and *before* opening, the disclosed key is compared with the
+  commitment (`messageKeyIsCommitted`). For room messages `openRoomMessage` does it.
+
+*Rejected:* another cipher that commits to its key by itself. `core:crypto` has none, and 32 bytes
+are cheap next to a wrap of 1152.
 
 With F0 every account has one key, so one wrap per account. Nothing in the format, the order or the
 server's rule says so. MD2 to MD4 add a key per device in `user_encryption_keys`, more rows in the
@@ -923,11 +965,12 @@ are outdated. The client fetches their bundles, compares them with its pins as a
 From MD3 on the same answer also says that the sender does not know the newest device list of one of
 the two accounts ([MD] 7.2). The client then fetches the lists too.
 
-There are three tries for each message, edit and chain. After the third, a direct message or edit
-goes back to where it was typed (the text is still in memory, `State.sentMessages`,
-`client/sent_messages.odin`). A new chain is sent without wraps for the accounts still named, so
-that one member cannot stop a whole room; they ask for the key later. An answer to a key request
-or a forward is dropped, and the other side asks again.
+There are three tries for each message, edit and chain. A refused message waits at the front of its
+conversation's queue under the same client message ID, so messages keep their order and a lost
+connection does not lose it; a refused edit waits in the same way. After the third try, a direct
+message or edit goes back to where it was typed. A new chain is sent without wraps for the accounts
+still named, so that one member cannot stop a whole room; they ask for the key later. An answer to a
+key request or a forward is dropped, and the other side asks again.
 
 *Rejected:* accepting an outdated key during a grace time. A sender who gets the answer is online
 and needs one more round trip, so a grace time helps nobody. Without one, "no new message can be
@@ -1114,6 +1157,9 @@ part in it.
 the account publish a new encryption key at once and keep the old one for opening ([MD] 10.5), since
 the removed computer may hold a copy of it. That fits the rules of F0 and F4:
 
+- **Until the new key is there,** whoever knows of the removal seals nothing for that device, also
+  not to its old key ([MD] 10.5). A computer that is switched off therefore gets a gap in its direct
+  messages, from the removal until its next start.
 - **Sealing.** F0's server refuses a wrap for the replaced key by its name. The sender fetches the
   new bundle and seals again (7.1). What is waiting to be sent goes the same way.
 - **Rooms and calls.** The members of its encrypted rooms start one more chain (MD5's rule). In a
@@ -1685,10 +1731,9 @@ A server that does not answer in time, or cannot be reached, does not stop the b
 server the file contains the newest key and the last confirmed one, and the dialog names the server.
 
 **F4 needs two rules from [MD]. Both are in its section 6.3** and built with MD2, so decision 11
-stands. F4 may start when the review has approved PR #288. Messages between the backup and the loss
-were sealed for the *old* device, so without these rules a restored backup could read them only if
-that device was the account's first. That reading is the whole benefit of replacing the key before
-the export.
+stands. Messages between the backup and the loss were sealed for the *old* device, so without these
+rules a restored backup could read them only if that device was the account's first. That reading is
+the whole benefit of replacing the key before the export.
 
 - **The new device gets the old one's wraps.** The server gives a device its own wrap of a message,
   or else one of the same account whose key name is on a short list the client has sent
@@ -1776,15 +1821,16 @@ line without branches. A step's private keys are deleted when the other side's n
 received. As in the envelope, an attacker has to break both X25519 and ML-KEM.
 
 ```
-Step record, 2402 bytes                        Message, 133 + ciphertext (405 for a short one)
+Step record, 2402 bytes                        Message, 165 + ciphertext (437 for a short one)
   0     1    version = 1                         0   1   version = 1
   1     1    kemAlgorithm = 1                    1   16  clientMessageId
   2     16   sessionId                           17  16  sessionId
   18    4    step                                33  4   step
   22    4    previousCount                       37  4   index
-  26    8    the recipient's keyId (7.1)         41  24  nonce, random
-             (step 0, else 0)                    65  4   length
-  34    32   X25519 public key                   69  n   padded text and tag
+  26    8    the recipient's keyId (7.1)         41  32  key commitment (D39)
+             (step 0, else 0)                    73  24  nonce, random
+  34    32   X25519 public key                   97  4   length
+                                                 101 n   padded text and tag
   66    1184 ML-KEM-768 public key                   64  Ed25519 signature,
   1250  1088 ML-KEM-768 ciphertext                       "haychat-dm-ratchet-message-v1"
   2338  64   Ed25519 signature,
@@ -1792,7 +1838,7 @@ Step record, 2402 bytes                        Message, 133 + ciphertext (405 fo
 ```
 
 Both signatures cover their label, the context and every byte before them. The text is sealed with
-AAD = `"haychat-dm-ratchet-body-v1" || context || bytes 0..69`. The client message ID is in the
+AAD = `"haychat-dm-ratchet-body-v1" || context || bytes 0..101`. The client message ID is in the
 clear, as in today's direct messages, because the server's uniqueness check, the cache's index,
 edits and deletes all use it. The server refuses a step 0 that does not name the recipient's current
 key, as it does for every wrap (D30).
@@ -1865,7 +1911,7 @@ signature.
 | A stolen key opens recorded direct messages of | about 7 days | only those sent before the first answer of a session, about 7 days; otherwise none already read |
 | A passive thief is locked out after | the next rotation, up to 7 days | the next reply |
 | Also protects | rooms and voice | nothing else |
-| Bytes of a short message, one device on each side | 2737 | 405, plus 2402 when the direction changes |
+| Bytes of a short message, one device on each side | 2769 | 437, plus 2402 when the direction changes |
 | New state | one key per device and server | a session per pair of devices that must never be lost or copied |
 | New failure modes | few | lost state, reset, several sessions |
 | Several devices | one more wrap for each | one more session for each |
@@ -1887,7 +1933,7 @@ Each package is one pull request that can be reviewed and merged alone.
 
 | Package | Contents | Protocol | Migration | What the user gets |
 | --- | --- | --- | --- | --- |
-| **F0** Named keys | 7.1, publish limit | yes: envelope version 3 with the hash tree, `ServerSealRefused` | yes: `key_id`, wrap size, position and hashes | No message is sealed to a key its reader lost; smaller room keys |
+| **F0** Named keys (built) | 7.1, publish limit | yes: envelope version 3 with the hash tree and the key commitment, room message version 2, `ServerSealRefused` | yes: `key_id`, wrap size, position and hashes | No message is sealed to a key its reader lost; smaller room keys |
 | **F1** Message cache | Sections 4 and 5, `storage.key`, the next free key store format, Settings → Storage, backup version 2; after PR #278, which brings the fsync | no | no | Instant history, lasting replay check |
 | **F2** Sync | Section 6 | yes | yes: `change_id`, marks | Complete local copy, smaller pages |
 | **F3** Chain keys | 7.2 with its two tables, positions in the backup, ascending indexes checked by the server (D38) | no: one more case of an existing refusal | no | The client no longer keeps the keys that open other people's old room messages (it keeps those of its own chains until F4, D14, and the server has all of them until F5) |
@@ -1937,7 +1983,7 @@ keys, and the release notes have to say it.
 
 | Package | Unit tests | Live proof |
 | --- | --- | --- |
-| F0 | Vectors for the key ID, the tree and version 3 envelopes; the ID the same in client and SQL; the tree at every position for 1 to 100 wraps, with a changed wrap, position and path; wraps out of order or twice; the server refuses an outdated name in every kind of envelope; every line of the refusal table, and the end after three tries; a room key goes out although one member is always refused; a wrap for an unknown key is not rejected; a reconnecting client seals nothing before the digests (the test of section 1), nor for a missing or outdated bundle; no fetch loop when the same keys are signed again | A contact makes a new encryption key while the other client is offline with a message in the queue; the message arrives and opens |
+| F0 | Vectors for the key ID, the tree and version 3 envelopes; the ID the same in client and SQL; the tree at every position for 1 to 100 wraps, with a changed wrap, position and path; wraps out of order or twice; the server refuses an outdated name in every kind of envelope; every line of the refusal table, and the end after three tries; a room key goes out although one member is always refused; a wrap for an unknown key is not rejected; a reconnecting client seals nothing before the digests (the test of section 1), nor for a missing or outdated bundle; no fetch loop when the same keys are signed again; an envelope and a room message, validly signed, whose commitment is not their key's are refused by everyone who opens them | A contact makes a new encryption key while the other client is offline with a message in the queue; the message arrives and opens |
 | F1 | Known-answer vectors for both layouts (`dev/tools/e2ee-vectors.py`); a wrong key, a changed byte, a swapped record, another server's file, another conversation's file; a cut-off tail at every length; a file that ends at a record boundary but too early; an older copy; damage in the middle; an erased record without a Removed record; erase and rewrite, with the replay check afterwards; survives restarts; `storage.key` missing, damaged, and kept when an older build saves `config.json`; pages that do and do not cover a message's place, also for a member added again; backup version 2 into a new profile, over another account and over the same one, and version 1 as before | Restart, history shows with the server's sealed bytes removed by SQL; an edit and a delete reach the cache; the file replaced by an older copy, and the messages come back |
 | F2 | Every line of 6.3's table, with the cursor *and* the mark after it; a signature that fails before the pin is confirmed; the mark set free when the content is gone; 250 changed direct conversations, one of them changing between two pages; marks with another `historyId`; From join cut; several edits of an old message, all versions; the lock against skipped numbers | A client that was away gets messages, edits and deletes in order, also in more than 100 direct conversations; a second client under the same account |
 | F3 | After use, the key is neither in the key store nor in memory (recording allocator); both columns of the crash table in 7.2; one's own message after a crash before the echo; a second envelope does not move a position back, and reading a chain again opens old messages without moving it; a key that comes after 24 hours opens what was left behind; every line of 7.2's envelope table; the server refuses an index at or below the highest, also after a delete, and never one from a client that sends, edits, is refused and starts new chains at random; R1, R2 | Kill the client between showing and flushing, restart, compare all messages, the sender's too |
@@ -2054,6 +2100,8 @@ decision means for users as far as it goes beyond the question. Decision 12 came
   4.6 (key compromise without one-time prekeys).
 - **[Braid]** R. Schmidt, *The ML-KEM Braid Protocol*, revision 1, updated 2025-09-26:
   <https://signal.org/docs/specifications/mlkembraid/>.
+- **[RFC 9771]** *Properties of Authenticated Encryption with Associated Data (AEAD) Algorithms*,
+  2025-05: <https://www.rfc-editor.org/rfc/rfc9771>. Section 4.3.3 (key commitment).
 - **[RFC 9162]** *Certificate Transparency Version 2.0*, 2021-12:
   <https://www.rfc-editor.org/rfc/rfc9162>. Section 2.1.1 (hash tree), 2.1.3 (proof that a leaf
   is in the tree).
