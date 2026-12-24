@@ -23,12 +23,28 @@ import "core:strings"
 //   them (ClientAdminSetRoomPermissions). Only bits this account may grant are offered
 //   (State_roomGrantable). ServerAdminRoomPermissions fills ServerRoomCache.roomGrants, which a
 //   Role room's edit form also reads its access roles from.
+// - An open Permissions page follows other managers (#112). ServerAdminRoomChanged (protocol
+//   31) reaches everyone who can have the page open: holders of ManageRooms and
+//   ManageRoomMembers and the room's members, and only a member gets EditRoom from a grant. It
+//   says neither what changed nor who changed it, and this client's own save causes one too, so
+//   the page asks for the grants again and compares: grants that did not change leave it and
+//   its unsaved changes alone, changed ones replace what it shows. Unsaved changes would
+//   otherwise be saved over the other manager's, so they go, with a note
+//   (ROOM_PERMISSIONS_RELOADED_NOTE), and a save waits for the answer (grantsSaveQueued).
+// - An answer names only its room, so the page knows what it answers from the order: every
+//   request for grants is counted where it is sent, whoever asked (RoomGrantsWait), and a save
+//   goes out only when all of them were answered. A protocol error names nothing at all; see
+//   State_roomPermissionsProtocolError for what the page does with one.
 
 ROOM_SEND_NOT_PERMITTED_NOTE :: "You cannot send messages in this room"
 VOICE_SPEAK_NOT_PERMITTED_NOTE :: "You cannot speak in this room"
+ROOM_PERMISSIONS_SAVED_NOTE :: "Saved the room's permissions."
 // The Permissions page had unsaved changes when someone else changed the room's grants.
-ROOM_PERMISSIONS_CHANGED_ELSEWHERE_NOTE ::
-	"Someone else changed these permissions. Saving replaces their change with yours."
+ROOM_PERMISSIONS_RELOADED_NOTE :: "Changed by another manager. Reloaded."
+// Someone else's save reached the server while this one was on its way. The server replaces
+// the whole set, so theirs is gone, and only this note says so.
+ROOM_PERMISSIONS_SAVED_OVER_NOTE ::
+	"Saved. Another manager had just changed these permissions, and your save replaced that."
 
 // Every room permission in the order forms and the harness list them.
 ROOM_PERMISSION_ORDER := [7]common.RoomPermission {
@@ -206,26 +222,116 @@ State_forgetRoomGrants :: proc(state: ^State, serverID, roomID: int) {
 	}
 }
 
-// Someone changed roomID's grants or access roles (ServerAdminRoomChanged, protocol 31): the
-// grants are fetched again when this client keeps them or the editor shows the room, and this
-// account may still read them. A Permissions page without unsaved changes takes the new grants;
-// one with them keeps them and says that saving replaces the other change.
-State_roomGrantsChanged :: proc(state: ^State, serverID, roomID: int) {
+// Someone changed roomID (ServerAdminRoomChanged, protocol 31): its grants, or with an edit its
+// access roles. The grants are fetched again when this client keeps them or the editor shows the
+// room, and this account may still read them; State_roomEditorGrantsReceived decides what an
+// open Permissions page does with them.
+State_roomGrantsChanged :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	change: common.AdminRoomChange,
+) {
 	editor := &state.roomEditor
 	shown := editor.mode != .Closed && editor.serverID == serverID && editor.roomID == roomID
 	cached := State_findRoomGrants(state, serverID, roomID)
 	if (cached == nil && !shown) || !State_canEditRoom(state, serverID, roomID) {
 		return
 	}
-	if shown && editor.mode == .Permissions && editor.grantsLoaded && editor.pending == .None {
-		if cached != nil && roomEditorGrantsMatch(editor, cached^) {
-			editor.grantsLoaded = false
-		} else {
-			delete(editor.notice)
-			editor.notice = strings.clone(ROOM_PERMISSIONS_CHANGED_ELSEWHERE_NOTE)
+	if shown && editor.mode == .Permissions {
+		// The server answers in order and sends its answer to this client's save before the
+		// notice about it, so a notice that comes first is about someone else's save, which this
+		// one then replaces.
+		if editor.pending == .Permissions && change == .Permissions {
+			editor.grantsSavedOver = true
 		}
+		State_refreshRoomEditorGrants(state, serverID)
+		return
 	}
 	State_requestRoomPermissions(state, serverID, roomID)
+}
+
+// Asks for the grants of a Permissions page open on serverID again: a notice came, a role with
+// grants may have been deleted, or a new session started (nobody told this client what changed
+// while it was away). One request at a time: with an answer on its way, which may predate the
+// change, the next request follows that answer.
+State_refreshRoomEditorGrants :: proc(state: ^State, serverID: int) {
+	editor := &state.roomEditor
+	if editor.mode != .Permissions || editor.serverID != serverID {
+		return
+	}
+	editor.grantsStale = true
+	if editor.pending == .Permissions ||
+	   State_roomGrantsUnanswered(state, serverID, editor.roomID) > 0 {
+		return
+	}
+	errorMessage := State_requestRoomPermissions(state, serverID, editor.roomID)
+	if len(errorMessage) == 0 {
+		editor.grantsStale = false
+	} else if editor.grantsSaveQueued {
+		// Nothing would come for it to follow.
+		editor.grantsSaveQueued = false
+		RoomEditor_setError(editor, errorMessage)
+	}
+}
+
+// A protocol error on serverID (message is not empty). It says neither which request it answers
+// nor what kind: it may be about a chat message, or about any request for grants still
+// unanswered. So the open page does not rely on hearing about those any more, nor does it take
+// itself for up to date: it asks once more, and a queued save keeps waiting. Only a second error
+// before any answer is shown, which leaves asking again to Save or to a new page, since a server
+// that refuses every request would otherwise be asked forever.
+//
+// A save on its way is taken for refused, as every request of the room editor is. When the error
+// was another request's, the save's answer still comes (State_roomEditorGrantsReceived).
+State_roomPermissionsProtocolError :: proc(state: ^State, serverID: int, message: string) {
+	editor := &state.roomEditor
+	shown := editor.mode == .Permissions && editor.serverID == serverID
+	saving := shown && editor.pending == .Permissions
+	waiting := shown && State_roomGrantsUnanswered(state, serverID, editor.roomID) > 0
+	State_roomGrantsNoteError(state, serverID)
+	if !saving && !waiting {
+		return
+	}
+	editor.pending = .None
+	retry := !editor.grantsRetried
+	if saving || !retry && (editor.grantsSaveQueued || !editor.grantsLoaded) {
+		editor.grantsSaveQueued = false
+		RoomEditor_setError(editor, message)
+	}
+	editor.grantsStale = true
+	if retry {
+		editor.grantsRetried = true
+		State_refreshRoomEditorGrants(state, serverID)
+	}
+}
+
+// Closes a Permissions page this account may no longer use: its EditRoom or ManageRooms went.
+State_roomEditorPermissionsLost :: proc(state: ^State, serverID: int) {
+	editor := &state.roomEditor
+	if editor.mode == .Permissions &&
+	   editor.serverID == serverID &&
+	   !State_canEditRoom(state, serverID, editor.roomID) {
+		State_closeRoomEditor(state)
+	}
+}
+
+// Whether a and b grant the same (a role's empty grant is no grant). The access roles are not
+// part of it: the Permissions page does not show them.
+roomGrantsEqual :: proc(a, b: RoomGrants) -> bool {
+	if a.everyone != b.everyone {
+		return false
+	}
+	for grant in a.roles {
+		if roomGrantsRolePermissions(b, grant.roleId) != grant.permissions {
+			return false
+		}
+	}
+	for grant in b.roles {
+		if roomGrantsRolePermissions(a, grant.roleId) != grant.permissions {
+			return false
+		}
+	}
+	return true
 }
 
 // Whether the Permissions page shows exactly grants (a role's empty grant is no grant).
@@ -257,6 +363,80 @@ roomGrantsRolePermissions :: proc(grants: RoomGrants, roleID: int) -> common.Roo
 }
 
 // ── Requests ──────────────────────────────────────────────────────
+
+// How many answers about one room's grants are still to come in this session, to fetches and
+// saves alike. State_sendRoomPermissionsRequest counts every request, so it does not matter who
+// asked: the page that is open, one closed since, an Edit form, or a notice about cached grants.
+// After a protocol error it is the number that is certain (State_roomGrantsNoteError).
+RoomGrantsWait :: struct {
+	roomID:  int,
+	answers: int, // Above 0; a room without any has no entry
+}
+
+// How many answers about roomID's grants are still to come.
+State_roomGrantsUnanswered :: proc(state: ^State, serverID, roomID: int) -> int {
+	index := State_serverRoomCacheIndex(state^, serverID)
+	if index < 0 {
+		return 0
+	}
+	for wait in state.server_room_caches[index].roomGrantsWaits {
+		if wait.roomID == roomID {
+			return wait.answers
+		}
+	}
+	return 0
+}
+
+@(private = "file")
+State_roomGrantsNoteSent :: proc(state: ^State, serverID, roomID: int) {
+	waits := &State_serverRoomCache(state, serverID).roomGrantsWaits
+	for &wait in waits {
+		if wait.roomID == roomID {
+			wait.answers += 1
+			return
+		}
+	}
+	append(waits, RoomGrantsWait{roomID = roomID, answers = 1})
+}
+
+@(private = "file")
+State_roomGrantsNoteAnswered :: proc(state: ^State, serverID, roomID: int) {
+	waits := &State_serverRoomCache(state, serverID).roomGrantsWaits
+	for &wait, index in waits {
+		if wait.roomID == roomID {
+			wait.answers -= 1
+			if wait.answers == 0 {
+				unordered_remove(waits, index)
+			}
+			return
+		}
+	}
+}
+
+// A protocol error may have been the answer to a request about any room, so each room has one
+// certain answer less. Counting on it could wait forever; without it an answer may come that is
+// not expected, which State_roomEditorGrantsReceived allows for.
+@(private = "file")
+State_roomGrantsNoteError :: proc(state: ^State, serverID: int) {
+	cacheIndex := State_serverRoomCacheIndex(state^, serverID)
+	if cacheIndex < 0 {
+		return
+	}
+	waits := &state.server_room_caches[cacheIndex].roomGrantsWaits
+	for index := len(waits) - 1; index >= 0; index -= 1 {
+		waits[index].answers -= 1
+		if waits[index].answers == 0 {
+			unordered_remove(waits, index)
+		}
+	}
+}
+
+// The session ended, and its answers with it.
+State_roomGrantsForgetRequests :: proc(state: ^State, serverID: int) {
+	if index := State_serverRoomCacheIndex(state^, serverID); index >= 0 {
+		clear(&state.server_room_caches[index].roomGrantsWaits)
+	}
+}
 
 // One room permissions request. roles[:roleCount] is a fixed array so the request stays
 // comparable in tests.
@@ -315,6 +495,7 @@ State_sendRoomPermissionsRequest :: proc(
 	sendError := sent ? "" : strings.clone(transport.lastError, context.temp_allocator)
 	ClientNetworkWorker_unlock(state.networkWorker)
 	if sent {
+		State_roomGrantsNoteSent(state, serverID, request.roomID)
 		return ""
 	}
 	return len(sendError) > 0 ? sendError : "Failed to send the room permissions request"
@@ -365,21 +546,30 @@ State_roomPermissionsReceived :: proc(
 	if State_serverRoomCacheIndex(state^, serverID) < 0 {
 		return
 	}
-	grants := State_findRoomGrants(state, serverID, payload.roomId)
-	if grants == nil {
-		cache := State_serverRoomCache(state, serverID)
-		append(&cache.roomGrants, RoomGrants{roomID = payload.roomId})
-		grants = &cache.roomGrants[len(cache.roomGrants) - 1]
+	incoming := RoomGrants {
+		roomID        = payload.roomId,
+		everyone      = payload.everyone,
+		roles         = payload.roles,
+		accessRoleIDs = payload.accessRoleIds,
+		myPermissions = payload.myPermissions,
 	}
-	delete(grants.roles)
-	delete(grants.accessRoleIDs)
-	grants.everyone = payload.everyone
-	grants.roles = payload.roles
-	grants.accessRoleIDs = payload.accessRoleIds
-	grants.myPermissions = payload.myPermissions
 	payload.roles = nil
 	payload.accessRoleIds = nil
-	State_roomEditorGrantsReceived(state, serverID, grants^)
+	State_roomGrantsNoteAnswered(state, serverID, incoming.roomID)
+	grants := State_findRoomGrants(state, serverID, incoming.roomID)
+	// What an open Permissions page was filled from is still the cached copy.
+	update := RoomGrantsUpdate {
+		changed = grants == nil || !roomGrantsEqual(grants^, incoming),
+		edited  = grants == nil || !roomEditorGrantsMatch(&state.roomEditor, grants^),
+	}
+	if grants == nil {
+		cache := State_serverRoomCache(state, serverID)
+		append(&cache.roomGrants, RoomGrants{})
+		grants = &cache.roomGrants[len(cache.roomGrants) - 1]
+	}
+	RoomGrants_deinit(grants)
+	grants^ = incoming
+	State_roomEditorGrantsReceived(state, serverID, incoming, update)
 }
 
 // ── Voice ─────────────────────────────────────────────────────────
@@ -408,14 +598,35 @@ State_roomEditorLoadGrants :: proc(state: ^State) {
 		return
 	}
 	if grants := State_findRoomGrants(state, editor.serverID, editor.roomID); grants != nil {
-		State_roomEditorGrantsReceived(state, editor.serverID, grants^)
+		State_roomEditorGrantsReceived(state, editor.serverID, grants^, {})
 	}
-	State_requestRoomPermissions(state, editor.serverID, editor.roomID)
+	if editor.mode == .Permissions {
+		State_refreshRoomEditorGrants(state, editor.serverID)
+	} else {
+		State_requestRoomPermissions(state, editor.serverID, editor.roomID)
+	}
 }
 
-// The room's grants arrived (grants is borrowed): an Edit form takes its access roles once,
-// the Permissions page its grants, and a save waiting on them is answered.
-State_roomEditorGrantsReceived :: proc(state: ^State, serverID: int, grants: RoomGrants) {
+// How an answer relates to the grants an open Permissions page was filled from.
+RoomGrantsUpdate :: struct {
+	changed: bool, // The answer differs from them: someone changed the room's grants
+	edited:  bool, // The page does: it has unsaved changes
+}
+
+// The room's grants arrived (grants is borrowed). An Edit form takes its access roles once. On
+// the Permissions page they answer its save, or a fetch, whose grants the page takes unless they
+// are the ones it already had.
+//
+// A save goes out only when nothing else is unanswered, so the next answer is its own, unless a
+// protocol error before it was about something else and an earlier fetch is still to be answered.
+// That one shows itself: the server answers an applied save with exactly the grants that were
+// saved, so other grants are what the server had before the save.
+State_roomEditorGrantsReceived :: proc(
+	state: ^State,
+	serverID: int,
+	grants: RoomGrants,
+	update: RoomGrantsUpdate,
+) {
 	editor := &state.roomEditor
 	if editor.serverID != serverID || editor.roomID != grants.roomID {
 		return
@@ -428,18 +639,67 @@ State_roomEditorGrantsReceived :: proc(state: ^State, serverID: int, grants: Roo
 			editor.accessRolesLoaded = true
 		}
 	case .Permissions:
-		if editor.pending == .Permissions {
-			editor.pending = .None
-			delete(editor.notice)
-			editor.notice = strings.clone("Saved the room's permissions.")
-		} else if editor.grantsLoaded {
-			return // keep unsaved changes; a save brings the server's version back
+		editor.grantsRetried = false
+		saving := editor.pending == .Permissions
+		matches := roomEditorGrantsMatch(editor, grants)
+		if saving && !matches {
+			// An earlier fetch's answer (see above). Someone else's change in it is one the
+			// save, already on its way, replaces.
+			editor.grantsSavedOver ||= update.changed
+			return
 		}
-		editor.grantsEveryone = grants.everyone
-		clear(&editor.grantsRoles)
-		append(&editor.grantsRoles, ..grants.roles[:])
-		editor.grantsLoaded = true
+		switch {
+		case saving, editor.grantsLoaded && update.edited && matches && len(editor.error) > 0:
+			// The save's answer: also after an error or a lost connection seemed to end it,
+			// when the server turns out to have the page's unsaved changes.
+			editor.pending = .None
+			delete(editor.error)
+			editor.error = ""
+			RoomEditor_setNotice(
+				editor,
+				editor.grantsSavedOver \
+				? ROOM_PERMISSIONS_SAVED_OVER_NOTE \
+				: ROOM_PERMISSIONS_SAVED_NOTE,
+			)
+			State_roomEditorTakeGrants(editor, grants)
+		case !editor.grantsLoaded:
+			// An error shown while the page was empty is answered too.
+			delete(editor.error)
+			editor.error = ""
+			State_roomEditorTakeGrants(editor, grants)
+		case !update.changed:
+			// This client's own save, or an edit of the room: unsaved changes stay.
+		case update.edited && !matches:
+			RoomEditor_setNotice(editor, ROOM_PERMISSIONS_RELOADED_NOTE)
+			State_roomEditorTakeGrants(editor, grants)
+			// A queued save was for the changes that are gone now.
+			editor.grantsSaveQueued = false
+		case:
+			// Quietly, but a plain "Saved" is not about these grants. The notes about changes
+			// that were dropped or replaced stay until the user goes on.
+			if editor.notice == ROOM_PERMISSIONS_SAVED_NOTE {
+				RoomEditor_setNotice(editor, "")
+			}
+			State_roomEditorTakeGrants(editor, grants)
+		}
+		editor.grantsSavedOver = false
+		if editor.grantsStale {
+			State_refreshRoomEditorGrants(state, serverID)
+		}
+		if editor.grantsSaveQueued &&
+		   State_roomGrantsUnanswered(state, serverID, editor.roomID) == 0 {
+			editor.grantsSaveQueued = false
+			State_saveRoomEditorPermissions(state)
+		}
 	}
+}
+
+@(private = "file")
+State_roomEditorTakeGrants :: proc(editor: ^RoomEditor, grants: RoomGrants) {
+	editor.grantsEveryone = grants.everyone
+	clear(&editor.grantsRoles)
+	append(&editor.grantsRoles, ..grants.roles[:])
+	editor.grantsLoaded = true
 }
 
 // Opens the Permissions page of roomID (ManageRooms or the room's EditRoom).
@@ -472,14 +732,16 @@ State_toggleRoomEditorGrant :: proc(
 	permission: common.RoomPermission,
 ) {
 	editor := &state.roomEditor
-	if editor.mode != .Permissions || editor.pending != .None || !editor.grantsLoaded {
+	if editor.mode != .Permissions ||
+	   editor.pending != .None ||
+	   editor.grantsSaveQueued ||
+	   !editor.grantsLoaded {
 		return
 	}
 	if permission not_in State_roomGrantable(state, editor.serverID, editor.roomID) {
 		return
 	}
-	delete(editor.notice)
-	editor.notice = ""
+	RoomEditor_setNotice(editor, "")
 	if roleID == 0 {
 		editor.grantsEveryone ~= {permission}
 		return
@@ -493,10 +755,23 @@ State_toggleRoomEditorGrant :: proc(
 	append(&editor.grantsRoles, common.RoomRoleGrant{roleId = roleID, permissions = {permission}})
 }
 
-// Saves the Permissions page; RoomPermissionsReceived answers it.
+// Saves the Permissions page; RoomPermissionsReceived answers it. With answers about the grants
+// still to come, or grants to ask for again, the save waits for them, so it never replaces a
+// change this client heard of and the page has not shown; it is dropped when an answer drops the
+// unsaved changes.
 State_saveRoomEditorPermissions :: proc(state: ^State) {
 	editor := &state.roomEditor
 	if editor.mode != .Permissions || editor.pending != .None || !editor.grantsLoaded {
+		return
+	}
+	unanswered := State_roomGrantsUnanswered(state, editor.serverID, editor.roomID)
+	if unanswered > 0 || editor.grantsStale {
+		delete(editor.error)
+		editor.error = ""
+		editor.grantsSaveQueued = true
+		if unanswered == 0 {
+			State_refreshRoomEditorGrants(state, editor.serverID)
+		}
 		return
 	}
 	errorMessage := State_sendSetRoomPermissions(
@@ -512,8 +787,7 @@ State_saveRoomEditorPermissions :: proc(state: ^State) {
 	}
 	delete(editor.error)
 	editor.error = ""
-	delete(editor.notice)
-	editor.notice = ""
+	RoomEditor_setNotice(editor, "")
 	editor.pending = .Permissions
 }
 
@@ -589,8 +863,8 @@ buildRoomPermissionsView :: proc(
 		view.title = fmt.aprintf("Permissions of #%s", room.name, allocator = allocator)
 	}
 	view.loaded = editor.grantsLoaded
-	view.busy = editor.pending != .None
-	view.saveLabel = editor.pending == .Permissions ? "Saving…" : "Save"
+	view.busy = editor.pending != .None || editor.grantsSaveQueued
+	view.saveLabel = view.busy ? "Saving…" : "Save"
 	view.notice = editor.notice
 	view.error = editor.error
 	if !view.loaded {

@@ -45,6 +45,8 @@ ServerSettingsForm :: struct {
 	notice:           string, // Owned; what the last save did
 	// The Admin section's confirmation (admin_ui.odin), open under one member.
 	adminConfirm:     AdminConfirm,
+	// Which accounts the Admin section's Members table lists (#70, admin_members.odin).
+	memberFilter:     AdminMemberFilter,
 	// Protocol 23 (roles.odin): the open role form, and the member whose role picker is open
 	// (0 for none).
 	roleEditor:       RoleEditorForm,
@@ -69,6 +71,7 @@ ServerSettingsForm_deinit :: proc(form: ^ServerSettingsForm) {
 	delete(form.error)
 	delete(form.notice)
 	AdminConfirm_deinit(&form.adminConfirm)
+	AdminMemberFilter_deinit(&form.memberFilter)
 	RoleEditorForm_deinit(&form.roleEditor)
 	form^ = {}
 }
@@ -128,6 +131,7 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 	ServerSettingsForm_load(form, server^)
 	ServerSettingsForm_setMessages(form, "", "")
 	State_cancelAdminConfirm(state)
+	State_clearAdminMemberFilter(state)
 	State_closeRoleEditor(state)
 	State_closeMemberRoles(state)
 	State_clearAdminRequestStatus(state)
@@ -154,6 +158,7 @@ State_closeServerSettings :: proc(state: ^State) {
 	form.confirmRemove = false
 	ServerSettingsForm_setMessages(form, "", "")
 	State_cancelAdminConfirm(state)
+	State_clearAdminMemberFilter(state)
 	State_closeRoleEditor(state)
 	State_closeMemberRoles(state)
 	State_registrationSettingsClosed(state)

@@ -867,7 +867,7 @@ or start it with `--register` (or on a closed server, with nothing) and send `re
 | `invite-create OPTIONS [NOTE...]` | Create invites: makes a code. `OPTIONS` is `-` (one day, one use) or a comma list of `expires=SECONDS` (0 never, admins only; non-admins at most 604800), `uses=N` (0 no limit, at most 1000), `roles=ID+ID`, `room=ID` (an unencrypted invite room; its accounts are restricted to it) and `skip-approval`; the last three are for admins. The answer is `invite_created`, the only time the code is shown, or a `protocol_error`. |
 | `invite-list` | Create invites: the codes from the cache (`loaded`, `invites`), and asks for them again; the answer is `invite_list` (admins see every code, others their own). |
 | `invite-revoke INVITE_ID` | Revokes a code (admins any, others their own). Answered by `admin_result` `invite-revoke` with `inviteID`. |
-| `registration-list [all]` | Approve registrations: the requests from the cache with `pendingCount` (the badge), and asks again; `all` also lists decided ones. The answer is `registration_requests`. |
+| `registration-list [all]` | Approve registrations: the requests from the cache with `pendingCount` (the badge), and asks again; `all` also asks for the decided ones (the newest 100). The answer is `registration_requests`, exactly what the server sent; the cache also keeps decided requests from earlier answers and events. |
 | `registration-decide REQUEST_ID approve\|decline [REASON...]` | Approve registrations: decides a pending request; the reason is shown to a declined applicant. Answered by `admin_result` `registration-decide` (`requestID`) and `registration_request` to every approver; a still-connected applicant gets `registration_result` (`declined`) or `created` and `connected` at once. |
 | `registration-mode open\|invite\|approval` | Admins: sets the server's mode. Answered by `admin_result` `registration-mode`; every session gets `registration_mode`. |
 | `restrict USER_ID on\|off` | Admins: restricts an account or lifts it (lifting joins it to every Public room). Answered by `admin_result` `restricted`; the account gets `account_updated` with `isRestricted`. |
@@ -1406,10 +1406,18 @@ admins, below Voice. Its widget IDs take the server ID and then the user or room
 
 | Widget | Meaning |
 | --- | --- |
+| `admin-members-search`, `admin-members-clear` | The accounts' search box, and **Clear filter** while a search or filter is set (server ID only). |
+| `admin-members-role`, `admin-members-state` | The filters: a role (server, role ID; 0 "Any role", 1 "Admins") and a state (server, then 0 "Any state", 1 "Only banned", 2 "Not banned"). |
+| `admin-members-previous`, `admin-members-next` | The pager, drawn when there are more than 20 matches (server, then 0 above the list, 1 below). |
 | `admin-member-rename`, `admin-member-role`, `admin-member-kick`, `admin-member-ban` | A member's Rename…, Make admin / Remove admin, Kick… and Ban… / Unban. A disabled one draws no widget (its tooltip says why), so `click-id` on it fails. |
 | `admin-confirm-text`, `admin-confirm-lock`, `admin-confirm`, `admin-confirm-cancel` | The open confirmation under that member: its field (the new name, or the reason), Lock name (rename only, on by default), and the Rename / Kick / Ban and Cancel buttons. |
-| `admin-room-members`, `admin-room-edit`, `admin-room-delete` | A room's Members… (its Members page), Edit… (the room form) and Delete… (the room form with **Confirm delete** armed). The list holds every room on the server (`ClientAdminListRooms`, protocol 15), also those the admin is not in. |
+| `admin-room-members`, `admin-room-permissions`, `admin-room-edit`, `admin-room-delete` | A room's Members… (its Members page), Permissions… (its Permissions page; only for ManageRooms, or EditRoom in the room), Edit… (the room form) and Delete… (the room form with **Confirm delete** armed). The list holds every room on the server (`ClientAdminListRooms`, protocol 15), also those the admin is not in. |
 | `admin-room-create` | Create room… (server ID only). |
+
+Only one page of the accounts is drawn, 20 of them, so on a server with more an account is
+reached by searching for it, not by scrolling: `click-id admin-members-search 1`, `type "bob"`,
+`wait-text "1 of 40 accounts"`. A confirmation opened from a menu shows its account whatever
+page and filter are set.
 
 The server's answer to the last request ("Waiting for the server…", its sentence, or its
 refusal) is drawn under the row of the account it concerns (for example "Banned bob"), or
@@ -1446,7 +1454,8 @@ form's `admin-invite-note`, `admin-invite-expiry SERVER INDEX` (0 1 hour … 4 N
 `admin-invite-cancel`, then the code shown once with `admin-invite-copy` ("Copy"),
 `admin-invite-copy-link` ("Copy link") and `admin-invite-done`, and `admin-invite-revoke SERVER
 INVITE` per code; under **Sign-up requests** (badge text "N pending", also on the Admin heading;
-the sidebar gear reads "⚙ N"), `admin-request-approve SERVER REQUEST`, `admin-request-decline
+the sidebar gear reads "⚙ N"), `admin-requests-show SERVER N` (0 **Pending**, 1 **All**, which
+adds the decided requests, #107), `admin-request-approve SERVER REQUEST`, `admin-request-decline
 SERVER REQUEST`, then `admin-request-reason`, `admin-request-decline-confirm` and
 `admin-request-decline-cancel` (server, request); on an account row "Restricted" and
 `admin-member-unrestrict SERVER USER` ("Lift restriction"). Server settings has
@@ -1657,8 +1666,9 @@ confirmation that opens in Server settings → Admin and confirms, and bob must 
 which holds the volume slider, and mutes him for herself. Last, she edits her room to voice
 only in the room form ("This room is voice only" replaces the composer) and then to text only:
 **Join voice** disappears from its header and its menu, and bob's `rooms` must list it with
-`"roomType":1`. She opens Server settings from the rail button's menu and scrolls to the
-Admin section's rooms list. Then the access modes (protocol 15): she creates an Admin invite
+`"roomType":1`. She opens Server settings from the rail button's menu, scrolls to the
+Admin section's rooms list and opens the first room's Permissions page with its
+**Permissions…** button (#112). Then the access modes (protocol 15): she creates an Admin invite
 room from the form (`room-access 3`), invites bob from his member menu (**Invite to room…** →
 **Invite to #room**, "Added bob to #room." under the composer), and opens the room's Members
 page from its channel menu, which offers **Leave room**; bob must get `room_membership` for it
@@ -1680,13 +1690,18 @@ must find one sealed row without its text. Then the roles and registration steps
 23 and 25): before the window opens, headless erin asks to sign up with an operator code from
 `create-invite.sql` while SQL holds the server in Invite + approval mode for a moment, so her
 request waits and its ID goes into the script. alice's sidebar gear must show the approver badge
-("⚙ N"); in Server settings → Admin she makes a role with **New role…**, a name and **Create
+("⚙ N"); in Server settings → Admin she searches the accounts for bob's name in upper case
+(#70: "1 of N accounts", then "No account matches." with **Admins** on top, then **Clear
+filter**), makes a role with **New role…**, a name and **Create
 invites** (SQL must find it with that bit only), switches **Registration** to another mode and
 back (bob must print both `registration_mode` events, and the server must end in its old mode),
 makes a code with **New invite…** and **Create code** ("Copy link" is shown, then **Done**; SQL
 must find one code under her account), and, with "N pending" on **Sign-up requests**, clicks
 **Approve** on erin's request: the badge drops, the row reads "Approved", and erin, still
-connected, must print `connected` with `"registered":true` (her request is used up). Then
+connected, must print `connected` with `"registered":true` (her request is used up). She closes
+and opens Server settings again, where only pending requests are listed, and clicks **All**
+(#107): an older request that SQL made her decline must read "Declined by you · … · Reason: not
+today", and erin's must still read "Approved". Then
 the attachments (plan F4, [File Attachments](#file-attachments)): in `#general` she adds an
 8 MiB file with `attach-file` and drops a 2 GiB sparse one on the window with `drop-file`,
 which is refused before its upload and
