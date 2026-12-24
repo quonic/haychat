@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "ui"
 
@@ -358,6 +359,7 @@ viewVoiceSettings :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 
 	voiceSettingsLabel(ctx, &column, "Input device")
 	voiceSettingsWrapped(ctx, &column, view.devicesNote, ctx.theme.warning)
+	voiceSettingsWrapped(ctx, &column, view.microphoneNote, ctx.theme.warning)
 	inputClicked := voiceSettingsDeviceList(ctx, &column, "voice-input-device", view.inputOptions)
 	_ = ui.cutTop(&column, sectionGap)
 	voiceSettingsLabel(ctx, &column, "Output device")
@@ -444,7 +446,7 @@ viewVoiceSettings :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		}
 		keyText := view.pttKeyLabel
 		if !view.capturingKey {
-			keyText = fmt.tprintf("%s  (change)", view.pttKeyLabel)
+			keyText = fmt.tprintf("%s  (change)", common.nameInText(view.pttKeyLabel))
 		}
 		keyClicked = ui.button(ctx, ui.idOf("voice-ptt-key"), keyRow, keyText, keyOptions)
 		if view.pttGlobalOffered {

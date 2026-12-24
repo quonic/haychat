@@ -4,7 +4,6 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Router tests for direct messages, the user directory, and presence. They reuse the harness
@@ -151,10 +150,7 @@ routerTestPlainDirectMessage :: proc(
 
 @(test)
 testMainRouterDirectMessageReachesEverySessionOfBothUsers :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -287,10 +283,7 @@ testMainRouterDirectMessageReachesEverySessionOfBothUsers :: proc(t: ^testing.T)
 
 @(test)
 testMainRouterRejectsInvalidDirectMessages :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -357,10 +350,7 @@ testMainRouterRejectsInvalidDirectMessages :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRejectsUnauthenticatedDirectMessageRequests :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -417,10 +407,7 @@ routerTestExpectPlaintextProtocolError :: proc(h: ^RouterTestHarness, expected: 
 
 @(test)
 testMainRouterDirectHistoryIsPagedPerConversation :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -554,10 +541,7 @@ testMainRouterDirectHistoryIsPagedPerConversation :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterListsDirectConversations :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -646,10 +630,7 @@ testMainRouterListsDirectConversations :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterUserListMarksOnlineUsersFromSessions :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -715,10 +696,7 @@ testMainRouterUserListMarksOnlineUsersFromSessions :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterAnnouncesPresenceOnFirstSessionAndLastDisconnect :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -806,10 +784,7 @@ testMainRouterAnnouncesPresenceOnFirstSessionAndLastDisconnect :: proc(t: ^testi
 
 @(test)
 testMainRouterRenameAnnouncesNewNicknameToOtherSessions :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -867,10 +842,7 @@ testMainRouterRenameAnnouncesNewNicknameToOtherSessions :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterFailedAuthSuccessAnnouncesNoPresence :: proc(t: ^testing.T) {
-	_ = t
-
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -942,9 +914,7 @@ testMainRouterFailedAuthSuccessAnnouncesNoPresence :: proc(t: ^testing.T) {
 // names none.
 @(test)
 testMainRouterRefusalsNameOnlyTheSessionsOwnSend :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 

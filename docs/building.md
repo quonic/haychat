@@ -163,9 +163,15 @@ The last three DLLs are built from pinned C and C++ sources (`deploy/build-windo
 Meson, clang-cl and MinGW-w64 on Linux), which a source build should not need. The scripts take
 them from a published release's Windows zip instead, checked against
 `HAYCHAT_DLL_ZIP_SHA256`. The client checks each wrapper's ABI version and turns only that
-feature off when it does not match. **`v0.1.0-rc5`, the release pinned now, predates video and
-has no `haychat-video.dll`**, so a client built this way has no video until the pin moves to a
-release that has it; both scripts warn about it.
+feature off when it does not match. When the pinned release lacks one of them, both scripts warn
+and the client runs without it.
+
+So a change to a wrapper's C code reaches a client built this way only when the pin moves to a
+release that has it. One change is missing in `v0.1.0-rc6`, the release pinned now: its
+`haychat-video.dll` does not make the frames of a very detailed screen small enough to send
+(#351). A screen full of text at 3840x2160 then takes up to about three seconds to show its first
+picture, and may stop for as long when it changes completely. While no frame is small enough, the
+client says "Your screen has too much detail to be shared at this size."
 
 ## Release Archives
 

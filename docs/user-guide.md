@@ -10,8 +10,8 @@ The window opens at once; connecting happens in the background.
 ## First Run and Settings
 
 - **First run.** When the config has no display name or no server, the client shows a setup
-  screen asking for a display name (at least 3 characters and at most 32 bytes; accented letters
-  and emoji count as 2 to 4; see [Display names](rooms-and-accounts.md#display-names)),
+  screen asking for a display name (at least 2 characters and at most 32 bytes; accented letters
+  and emoji take 2 to 4 bytes; see [Display names](rooms-and-accounts.md#display-names)),
   a server host, and a port (default `12345`; `host:port` in the host field works too).
   **Connect** saves the config and connects. Tick **I have an invite code** when you were given
   a code: the server then shows its sign-up screen even if anyone may sign up there (see
@@ -486,6 +486,13 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
   deletes a file that waited too long for its message (a day, unless the server sets another
   time), and **Retry** uploads it again. The server does not say which file it was, so every file
   of that message comes back this way.
+- **A message nobody knows about yet.** "The server does not know yet whether this message was
+  stored" means that the server lost its database while it stored your message. Wait: the message
+  then either appears in the conversation, or its text and files return to the message box with
+  "This message was not stored; you can send it again". The same happens to a message you sent just
+  before your connection ended: once the client is connected again it looks for the message in the
+  conversation, and gives it back only if it is not there. If you close HayChat before that, the
+  text is gone when it was not stored.
 - **Encryption.** In encrypted rooms and encrypted direct conversations your client encrypts
   each file before it uploads it, and the file's key, name and type travel inside the encrypted
   message: the server stores only ciphertext, padded to a coarse size, and sees how many files a
@@ -688,6 +695,8 @@ unencrypted room is not: the server can hear it as it relays it.
 
 - Input and output device lists ("System default" first; a chosen device that is unplugged stays
   listed as "(not connected)", and the default takes its place meanwhile, a microphone muted).
+  When the voice bar, which this screen covers, says something about your microphone ("Microphone
+  found: …", "Microphone not available: …"), the same note is under **Input device**.
 - Voice activity or push-to-talk, and the push-to-talk key (click it, press a key; Esc cancels).
 - **Noise suppression** and **Echo cancellation** on or off (see below). While echo
   cancellation is unavailable or off, a note at the top of the section says to use headphones.
@@ -795,6 +804,13 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   camera** and **Share screen** room permissions), or the video library is missing. Why a stream
   failed or ended ("Camera video is turned off on this server", "The camera was disconnected",
   …) is shown under the buttons until your next start.
+- **"Your screen has too much detail to be shared at this size":** nobody can see your screen at
+  the moment, because its pictures stay too large to send. HayChat first makes a very detailed
+  screen, such as small text at 4K, coarser until it fits, so this should be rare. Choose a lower
+  resolution in Settings → Video; the message goes away as soon as a picture gets through.
+- **A blurred start** of a large, detailed screen is normal, also when all of it changes at once:
+  it sharpens within a few seconds. A Windows screen on which nothing moves takes longer, about ten
+  seconds, because HayChat sends it only twice a second.
 - **Choosing a screen:** on Wayland, **Share screen** opens your desktop's own dialog, where you
   pick a monitor or a window; cancelling it shares nothing. On X11 and Windows HayChat lists your
   monitors and shares the one you click. The desktop may remember your choice for the next share on
@@ -934,8 +950,17 @@ you have no backup, nobody can give the account back, not even the server's admi
   copy of HayChat has now. The same page then first shows which accounts are lost that way, with
   their servers, and offers **Export the current keys first**. **Replace the account** works only
   once you ticked **I accept that these accounts are lost**. If the backup is of the same account,
-  no account is lost, but people you verified and servers you added since the backup are forgotten
-  (tick **I accept that what changed since then is forgotten**, then **Restore the backup**).
+  no account is lost. Your keys, your names and your servers are the backup's again, and servers
+  you added since are forgotten (tick **I accept that newer names and servers are forgotten**, then
+  **Restore the backup**). What this computer has learned about other people and about rooms since
+  the backup stays, so that no server can use the restore to go back to an earlier state: your
+  contacts with the keys they have now, those you verified here as verified, which conversations
+  are encrypted, and how far the member list of each encrypted room goes. If you accepted a
+  contact's new key after the backup, the new one stays, and a mark "verified" that the backup has
+  for the old one does not come back: compare safety numbers again. A question about a changed key
+  that you have not answered yet is asked again. If this computer and the backup know two
+  different member lists for one encrypted room, neither can be trusted: the room then says "This
+  room's member list was changed on the server" and stays closed on this computer.
   The [messages kept on this device](#messages-kept-on-this-device) belong to the account: when the
   backup is of the same one they stay, and the backup's are added to them. With a replaced account
   they are deleted, which the page says.
@@ -950,10 +975,12 @@ you have no backup, nobody can give the account back, not even the server's admi
   page. If you were not looking, it is there the next time you open Settings → Keys. So be
   connected to the servers first. **Stop** keeps what was added until then, and doing it again goes
   on from there. As always, you see a message in its conversation when the server lists it.
-- **An old backup is safe to use.** Encrypted rooms catch up with the server from the point the
-  backup knows. People you met since are pinned on first contact again. If your encryption key
-  changed after the backup (it does only when `config.json` lost it), your contacts encrypt to the
-  restored key again without noticing, and messages sealed to the newer key do not open.
+- **An old backup is safe to use.** On another computer, or in place of another account, encrypted
+  rooms catch up with the server from the point the backup knows, and people you met since are
+  pinned on first contact again. Over the same account HayChat goes on from what this computer
+  knows. If your encryption key changed after the backup (it does only when `config.json` lost it),
+  your contacts encrypt to the restored key again without noticing, and messages sealed to the
+  newer key do not open.
 - **Then stop using the old copy.** Do not go on using HayChat on the old computer with the same
   keys. Both would be you, but they do not know of each other: someone you verify on one, or
   whose new key you accept there, stays unknown to the other. (A restore gives this copy a device

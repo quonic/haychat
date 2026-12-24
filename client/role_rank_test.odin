@@ -3,7 +3,6 @@ package client
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Rank on the client (protocol 47, #113, role_rank.odin): which controls a role other than admin
@@ -233,10 +232,8 @@ testRankDecidesTheAccountControls :: proc(t: ^testing.T) {
 @(test)
 testRankDecidesTheMemberMenu :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 	state := rankTestState({.KickMembers, .BanMembers})
 	defer State_deinit(&state)
 
@@ -310,10 +307,8 @@ testRankDecidesTheMemberMenu :: proc(t: ^testing.T) {
 @(test)
 testBanAsksForAReason :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 	{
 		state := rankTestState({.KickMembers, .BanMembers})
 		defer State_deinit(&state)
@@ -443,10 +438,8 @@ testAdminSectionPartsByPermission :: proc(t: ^testing.T) {
 @(test)
 testRankDecidesTheRoleControls :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 	state := rankTestState({.ManageRoles, .KickMembers})
 	defer State_deinit(&state)
 	testing.expect(t, State_openServerSettings(&state, RANK_TEST_SERVER), "expected the screen")
@@ -589,10 +582,8 @@ testRankDecidesTheRoleControls :: proc(t: ^testing.T) {
 @(test)
 testRoleOrderMoves :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 	state := rankTestState({}, isAdmin = true)
 	defer State_deinit(&state)
 	testing.expect(t, State_openServerSettings(&state, RANK_TEST_SERVER), "expected the screen")

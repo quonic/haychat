@@ -22,7 +22,7 @@ testLoadPathReportsAMissingLibrary :: proc(t: ^testing.T) {
 	_ = t
 }
 
-@(private = "file")
+@(private)
 requireLibrary :: proc(t: ^testing.T) -> bool {
 	if load() {
 		return true

@@ -27,6 +27,13 @@ import "core:unicode/utf8"
 // Stored names and reasons may be older than the rule. The client draws every text but messages
 // through textCleaned (ui.textGet), so they show without what is hidden in them.
 //
+// A name in Hebrew or Arabic turns the text beside it by its letters alone: a number after it goes
+// to its other side, and two of them in a row change places. So a sentence of ours has each name
+// through nameInText, which puts the two characters of an isolate around such a one (#333). This
+// pair is the one thing of its kind that textCleaned keeps, closed and with no other in it. It
+// cannot tell who wrote one: a file's name or an old name keeps a pair of its own too, which moves
+// nothing outside of it.
+//
 // Some of these characters belong in names all the same, where they do their work, and NameReader
 // knows where that is:
 //
@@ -215,6 +222,26 @@ stackerHasLetter :: proc(stacker, letter: rune) -> bool {
 	return false
 }
 
+// What nameInText puts around a name, U+2068 and U+2069.
+@(private = "file")
+ISOLATE_START :: "\u2068"
+@(private = "file")
+ISOLATE_END :: "\u2069"
+
+// Whether the isolate that starts before rest ends in its line, before anything like it.
+@(private = "file")
+isolateEnds :: proc(rest: string) -> bool {
+	for character in rest {
+		switch character {
+		case 0x2069:
+			return true
+		case 0x2066 ..= 0x2068, '\n':
+			return false
+		}
+	}
+	return false
+}
+
 // Reads a name character by character, a flag made of tag characters as one.
 @(private = "file")
 NameReader :: struct {
@@ -223,6 +250,7 @@ NameReader :: struct {
 	character: rune, // the same one
 	base:      rune, // the last one that shows and is no mark
 	marks:     int, // on base
+	isolates:  bool, // behind the start of an isolate that ends, and before its end
 }
 
 @(private = "file")
@@ -233,6 +261,7 @@ NamePart :: struct {
 	misplaced:   bool, // Hidden only for where it stands
 	invalid:     bool, // a byte that is not UTF-8, Hidden
 	secondSpace: bool, // a space right after a space
+	isolates:    bool, // one of the two characters of an isolate, Hidden
 }
 
 @(private = "file")
@@ -261,6 +290,14 @@ NameReader_next :: proc(reader: ^NameReader) -> (part: NamePart, ok: bool) {
 	inPlace := true
 	switch part.kind {
 	case .Hidden:
+		switch character {
+		case 0x2068:
+			reader.isolates = isolateEnds(reader.rest)
+			part.isolates = reader.isolates
+		case 0x2069:
+			part.isolates = reader.isolates
+			reader.isolates = false
+		}
 	case .Shown:
 		if unicode.is_emoji_modifier(character) {
 			inPlace = followsBase && nameInRanges(NAME_SKIN_COLORED[:], reader.base)
@@ -366,7 +403,8 @@ nameProblem :: proc(name: string) -> string {
 	return ""
 }
 
-// Whether name may be a display name: clear, and neither too short nor too long.
+// Whether name may be a display name: clear, and neither too short nor too long. Characters are
+// counted as the database counts them, so a letter with a combining accent is two.
 nicknameIsValid :: proc(name: string) -> bool {
 	return(
 		len(name) <= NICKNAME_MAX_BYTES &&
@@ -440,9 +478,10 @@ nameHiddenPattern :: proc(allocator := context.allocator) -> cstring {
 	return pattern
 }
 
-// What a part of a text, not of a name, is drawn and stored as: usually itself.
+// What a part of a text, not of a name, is drawn and stored as: usually itself. Isolates are for
+// what is drawn only: nothing that somebody writes needs one.
 @(private = "file")
-textPart :: proc(part: NamePart, lines: bool) -> string {
+textPart :: proc(part: NamePart, lines, isolates: bool) -> string {
 	switch part.character {
 	case '\n':
 		return "\n" if lines else " "
@@ -456,7 +495,7 @@ textPart :: proc(part: NamePart, lines: bool) -> string {
 	switch {
 	case part.invalid:
 		return "\ufffd"
-	case part.kind != .Hidden:
+	case part.kind != .Hidden || part.isolates && isolates:
 		return part.text
 	case part.misplaced && nameCharacterOf(part.character) != .Mark:
 		// Harmless in a text, and old Malayalam ends words with a joiner.
@@ -466,8 +505,8 @@ textPart :: proc(part: NamePart, lines: bool) -> string {
 }
 
 // text without the characters that leave no mark or turn the text after them, and without marks
-// stacked higher than NAME_MARKS_MAX. Without lines, a line break is a space. It is text itself
-// when there is nothing to change.
+// stacked higher than NAME_MARKS_MAX. What nameInText puts around a name stays. Without lines, a
+// line break is a space. It is text itself when there is nothing to change.
 textCleaned :: proc(
 	text: string,
 	lines := false,
@@ -484,7 +523,7 @@ textCleaned :: proc(
 		rest = text,
 	}
 	for part in NameReader_next(&reader) {
-		if textPart(part, lines) != part.text {
+		if textPart(part, lines, true) != part.text {
 			plain = true
 			break
 		}
@@ -493,17 +532,17 @@ textCleaned :: proc(
 		return text
 	}
 	builder := strings.builder_make(0, len(text), allocator)
-	writeTextCleaned(&builder, text, lines)
+	writeTextCleaned(&builder, text, lines, true)
 	return strings.to_string(builder)
 }
 
 @(private = "file")
-writeTextCleaned :: proc(builder: ^strings.Builder, text: string, lines: bool) {
+writeTextCleaned :: proc(builder: ^strings.Builder, text: string, lines, isolates: bool) {
 	reader := NameReader {
 		rest = text,
 	}
 	for part in NameReader_next(&reader) {
-		strings.write_string(builder, textPart(part, lines))
+		strings.write_string(builder, textPart(part, lines, isolates))
 	}
 }
 
@@ -550,7 +589,7 @@ reasonNormalized :: proc(reason: string, allocator := context.temp_allocator) ->
 	}
 	builder := strings.builder_make(0, len(reason), allocator)
 	writeDirectionMarks(&builder, reason[:first])
-	writeTextCleaned(&builder, reason[first:last], true)
+	writeTextCleaned(&builder, reason[first:last], true, false)
 	writeDirectionMarks(&builder, reason[last:])
 	return strings.to_string(builder)
 }
@@ -594,13 +633,69 @@ looksLikeApostrophe :: proc(character: rune) -> bool {
 	return false
 }
 
+// A name, or anything else short that somebody else chose, for a sentence or a line of ours that
+// has more in it. With letters from right to left it gets an isolate around it, so that it and what
+// is beside it stay in their places; otherwise it is name itself. Not for a name that stands alone,
+// nor for the log and the fields of the harness's answers, which have the plain name.
+nameInText :: proc(name: string, allocator := context.temp_allocator) -> string {
+	if !turnsTextBeside(name) {
+		return name
+	}
+	builder := strings.builder_make(0, len(name) + len(ISOLATE_START + ISOLATE_END), allocator)
+	strings.write_string(&builder, ISOLATE_START)
+	// Nothing in it ends the isolate, and a name that has been here before keeps one.
+	writeTextCleaned(&builder, name, false, false)
+	strings.write_string(&builder, ISOLATE_END)
+	return strings.to_string(builder)
+}
+
+// "alice, bob" for a sentence, each name through nameInText.
+namesInText :: proc(names: []string, allocator := context.temp_allocator) -> string {
+	builder := strings.builder_make(allocator)
+	for name, index in names {
+		if index > 0 {
+			strings.write_string(&builder, ", ")
+		}
+		strings.write_string(&builder, nameInText(name))
+	}
+	return strings.to_string(builder)
+}
+
+// text, a sentence of ours, as it is copied: without what nameInText put around the names in it,
+// which nobody sees and a field for a name refuses. In the temp allocator.
+textWithoutIsolates :: proc(text: string) -> string {
+	result, _ := strings.remove_all(text, ISOLATE_START, context.temp_allocator)
+	result, _ = strings.remove_all(result, ISOLATE_END, context.temp_allocator)
+	return result
+}
+
+// Whether a text may move what stands beside it: with a character of the blocks that Unicode keeps
+// for scripts from right to left, or one of the two marks that do as much without being seen. A new
+// name cannot have such a mark, but a file's name or an old one may.
+@(private)
+turnsTextBeside :: proc(text: string) -> bool {
+	for character in text {
+		switch character {
+		case 0x200e, 0x200f:
+			return true
+		case 0x0590 ..= 0x08ff, 0xfb1d ..= 0xfdff, 0xfe70 ..= 0xfefe:
+			return true
+		case 0x10800 ..= 0x10fff, 0x1e800 ..= 0x1efff:
+			return true
+		}
+	}
+	return false
+}
+
 // name in quotation marks, for a sentence. Nothing in it can look like the end of the quotation
 // or turn the text around it: what looks like a quotation mark, and a backslash, get a backslash,
 // and a hidden character, a space that is not the plain one and one after another are spelled
-// out. Joiners and selectors in their place stay, so that the name reads as it does elsewhere.
+// out. Joiners and selectors in their place stay, so that the name reads as it does elsewhere. A
+// name from right to left has its isolate (nameInText) between the quotation marks.
 quoteName :: proc(name: string, allocator := context.temp_allocator) -> string {
 	builder := strings.builder_make(allocator)
-	strings.write_byte(&builder, '"')
+	isolated := turnsTextBeside(name)
+	strings.write_string(&builder, isolated ? `"` + ISOLATE_START : `"`)
 	reader := NameReader {
 		rest = name,
 	}
@@ -622,6 +717,6 @@ quoteName :: proc(name: string, allocator := context.temp_allocator) -> string {
 		}
 		before = character
 	}
-	strings.write_byte(&builder, '"')
+	strings.write_string(&builder, isolated ? ISOLATE_END + `"` : `"`)
 	return strings.to_string(builder)
 }

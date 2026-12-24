@@ -25,6 +25,15 @@ WidgetRect :: struct {
 	overlay: ID, // The overlay it was drawn in, 0 for none
 }
 
+// A scroll area drawn in the last frame: its visible part, how far it is scrolled and how far it
+// can be, in render pixels.
+ScrollArea :: struct {
+	rect:      Rect,
+	offset:    f32,
+	maxOffset: f32,
+	overlay:   ID, // The overlay it was drawn in, 0 for none
+}
+
 CaptureStatus :: enum u8 {
 	None,
 	Pending, // Taken at the end of the next frame, before it is presented
@@ -38,6 +47,7 @@ Automation :: struct {
 	textBytes:     [dynamic]u8,
 	texts:         [dynamic]DrawnText,
 	widgets:       [dynamic]WidgetRect,
+	scrollAreas:   [dynamic]ScrollArea,
 	capturePath:   string, // Owned
 	captureStatus: CaptureStatus,
 	captureError:  string, // Owned
@@ -62,6 +72,7 @@ Automation_destroy :: proc(automation: ^Automation) {
 	delete(automation.textBytes)
 	delete(automation.texts)
 	delete(automation.widgets)
+	delete(automation.scrollAreas)
 	delete(automation.capturePath)
 	delete(automation.captureError)
 	free(automation)
@@ -71,6 +82,7 @@ Automation_clearFrame :: proc(automation: ^Automation) {
 	clear(&automation.textBytes)
 	clear(&automation.texts)
 	clear(&automation.widgets)
+	clear(&automation.scrollAreas)
 }
 
 // Records str as drawn in r, clipped to clip. Text that is entirely clipped away (scrolled out
@@ -98,6 +110,20 @@ Automation_recordWidget :: proc(
 		return
 	}
 	append(&automation.widgets, WidgetRect{id, visible, held, overlay})
+}
+
+Automation_recordScrollArea :: proc(
+	automation: ^Automation,
+	r: Rect,
+	clip: Rect,
+	offset, maxOffset: f32,
+	overlay: ID = 0,
+) {
+	visible := intersect(r, clip)
+	if visible.w <= 0 || visible.h <= 0 {
+		return
+	}
+	append(&automation.scrollAreas, ScrollArea{visible, offset, maxOffset, overlay})
 }
 
 Automation_text :: proc(automation: ^Automation, drawn: DrawnText) -> string {
@@ -149,6 +175,49 @@ Automation_findText :: proc(automation: ^Automation, text: string) -> (Rect, boo
 		return {}, false
 	}
 	return automation.texts[fallback].rect, true
+}
+
+// The scroll area that a turn of the wheel at p moves. An overlay keeps the wheel from what is
+// under it, and of areas within each other the outer one, drawn first, takes it.
+Automation_scrollAreaAt :: proc(
+	automation: ^Automation,
+	p: Vec2,
+	topOverlay: ID,
+	topRect: Rect,
+) -> (
+	ScrollArea,
+	bool,
+) {
+	overlay := topOverlay != 0 && contains(topRect, p) ? topOverlay : 0
+	for area in automation.scrollAreas {
+		if area.overlay == overlay && contains(area.rect, p) {
+			return area, true
+		}
+	}
+	return {}, false
+}
+
+// The occurrence of text in area that is nearest to its middle. Of the same button in many rows
+// it stays the one that was scrolled to while others come into view.
+Automation_findTextInArea :: proc(
+	automation: ^Automation,
+	text: string,
+	area: Rect,
+) -> (
+	nearest: Rect,
+	found: bool,
+) {
+	middle := rectCentre(area).y
+	for drawn in automation.texts {
+		if Automation_text(automation, drawn) != text || !contains(area, rectCentre(drawn.rect)) {
+			continue
+		}
+		distance := abs(rectCentre(drawn.rect).y - middle)
+		if !found || distance < abs(rectCentre(nearest).y - middle) {
+			nearest, found = drawn.rect, true
+		}
+	}
+	return
 }
 
 // Whether a press at p would do nothing because the widget there is held back (guard.odin). What
@@ -271,6 +340,15 @@ automationCapture :: proc(ctx: ^Context) {
 automationText :: #force_inline proc(ctx: ^Context, r: Rect, str: string) {
 	if ctx.automation != nil {
 		Automation_recordText(ctx.automation, r, currentClip(ctx), str)
+	}
+}
+
+@(private)
+automationScrollArea :: #force_inline proc(ctx: ^Context, r: Rect, offset, maxOffset: f32) {
+	if ctx.automation != nil {
+		overlay := ctx.overlay.drawing ? ctx.overlay.nextID : 0
+		clip := currentClip(ctx)
+		Automation_recordScrollArea(ctx.automation, r, clip, offset, maxOffset, overlay)
 	}
 }
 

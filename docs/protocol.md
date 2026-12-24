@@ -685,9 +685,39 @@ which one it was about.
 - **Clients.** A refusal that names a message is about that message alone. The client puts its
   text back in the draft of its room or conversation, in front of what was typed since and after
   messages returned before it, with its files as chips, and shows the reason; other messages in
-  flight and other requests go on. A message stops being in flight with its own echo, its
-  refusal, or the end of the connection. One in flight when the connection ends is not returned,
-  because the server may have stored it.
+  flight and other requests go on. A message stops being in flight with its own echo or its
+  refusal.
+- **When nobody knows (#329).** One sentence names a message and refuses nothing: "The server does
+  not know yet whether this message was stored; it will appear in its conversation if it was". The
+  server sends it when it loses its database connection while PostgreSQL works on the message, when
+  its database thread is started again, or when it stops. The client keeps the message in flight
+  and out of the draft, because a text that is stored and in the draft as well is soon there twice.
+  Once the server has a new database session, which it gets only after the old one has ended, it looks the message up by
+  its sender and `clientMessageId`. If it was stored, it goes to its readers, the sender among
+  them, as any new message does, also when the sender has gone; if it was edited since, the edit
+  follows. If not, a second refusal says so: "This message was not stored; you can send it again".
+  "This message was deleted" as the answer means that it was stored, found in the history and
+  deleted before the server could announce it: the client drops the text.
+- **When the connection ends** with a message in flight, the client has no answer to wait for, and
+  the history has it: every message is there with its client message ID. After the next sign-in
+  the client asks for the newest page of each conversation it waits for, and for older ones until
+  it is past the newest message it knew when it sent. Found: the message is stored, and nothing
+  else happens. Not found: it was not stored, and its text and files return to the draft. After 10
+  pages the client gives the text back too, and says that it does not know. The client does not
+  keep any of this on its disk: a client that is closed meanwhile forgets the message.
+- **Edits, deletes, removed files, the registration mode.** Whoever made one whose answer was lost
+  hears "The server lost its database connection before it knew whether this worked; check before
+  you try again", in a refusal without a message (or, of a server that stops, "The server is
+  stopping and does not know whether this worked; check before you try again"). The server looks
+  these up as well: everybody concerned gets the usual notice if it was stored, and whoever made it
+  hears "This change was not stored; you can try it again" if not. Whoever could not have made the
+  change learns no more from that than from the change itself: a message they may not edit or delete
+  is not found, and a registration mode asked for by somebody who is no admin is refused.
+- **Limits.** The server keeps 64 such requests, 8 for each account, in memory (IDs, never a text).
+  A sender past them gets the sentence above ("... check before you try again") for a message too,
+  and it is not looked up: the text returns to the draft, and readers find a stored message in the
+  history. An outage leaves one request open, so this takes many outages within moments. A server
+  that stops forgets them, and clients read the history.
 - **"Room key is out of date".** The room's member log moved on while sealed messages were on
   their way. The server handles a session's messages in order, so it refuses the later ones of
   that epoch too: the client queues the named message and the later ones, fetches the log, and
@@ -969,10 +999,15 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   that has characters that do not show, or spaces that do not show for what they are, is refused
   with a `ServerProtocolError` that says which (`common.nameProblem`). The nickname of a
   `ClientHello` is taken as sent, since the handshake's signatures cover it, and cleaned before it
-  is stored (`common.nameCleaned`): `ServerAuthSuccess.nickname` is the account's name. Reasons,
-  notes and room descriptions are stored as `common.reasonNormalized` makes them, so what comes back
-  may be shorter than what was sent. Clients must still expect any text in all of them: a database
-  may hold older ones.
+  is stored (`common.nameCleaned`): `ServerAuthSuccess.nickname` is the account's name. It has at
+  least 2 characters (3 before migration 32) and at most 32 bytes (`common.nicknameIsValid`); a
+  sign-in whose cleaned name is shorter counts as one without a name, which keeps the name of an
+  account and makes no new one, and `ClientRegister` is refused with a sentence that says so.
+  Reasons, notes and room descriptions are stored as `common.reasonNormalized` makes them, so what
+  comes back may be shorter than what was sent. Clients must still expect any text in all of them: a
+  database may hold older ones. A name in a sentence of the server's
+  (`ServerAdminActionResult.message`) stands between U+2068 and U+2069 when it has a letter from
+  right to left or an old name's U+200E or U+200F (#333).
 - **Limits.** Kicks, bans and unbans count together, `common.ADMIN_REMOVALS_PER_MINUTE` (30) a
   minute per session; the rest is refused with "Too many kicks and bans at once; wait a minute".
   A requester who is banned while a request waits in the server's queue holds no permission and no

@@ -823,6 +823,39 @@ databaseExecuteRegistrationMode :: proc(
 	)
 }
 
+// #329: whether the mode is now the one an admin ($1) asked for whose answer was lost. Anybody else
+// is refused as by the change itself, for nothing says who set a mode.
+@(private = "file")
+DATABASE_REGISTRATION_MODE_OUTCOME_SQL ::
+	"SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + "::text, " + DATABASE_REGISTRATION_MODE_SQL + "::text"
+
+databaseExecuteRegistrationModeOutcome :: proc(
+	conn: pg.Conn,
+	actorUserID: int,
+	asked: common.RegistrationMode,
+) -> common.DatabaseQueryResponse {
+	actorParam := databaseIntParam(actorUserID)
+	defer delete(actorParam)
+	params := [?][^]byte{transmute([^]byte)actorParam}
+	result := databaseExecParams(conn, DATABASE_REGISTRATION_MODE_OUTCOME_SQL, params[:])
+	if result == nil {
+		return databaseConnectionError(conn)
+	}
+	defer pg.clear(result)
+	if pg.result_status(result) != .Tuples_OK || pg.n_tuples(result) != 1 {
+		return databaseResultError(&result)
+	}
+	allowed := databaseGetBool(result, 0, 0)
+	mode := databaseGetRegistrationMode(result, 0, 1)
+	return databaseSuccess(
+		common.DatabaseRegistrationModeResult {
+			allowed = allowed,
+			changed = allowed && mode == asked,
+			mode = mode,
+		},
+	)
+}
+
 // Reads one ID per row from the first column.
 @(private = "file")
 databaseGetIDColumn :: proc(result: pg.Result) -> [dynamic]int {

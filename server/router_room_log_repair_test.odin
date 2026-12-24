@@ -2,7 +2,6 @@ package server
 
 import "../common"
 import "core:fmt"
-import "core:sync"
 import "core:testing"
 
 // Router tests for member log repair (router_room_log_repair.odin, protocol 35, #196) with
@@ -38,9 +37,7 @@ routerRoomLogRepairTestSend :: proc(
 // asked; malformed requests and refusals are protocol errors.
 @(test)
 testRoomLogRepairRouterStatusAndRefusals :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()
@@ -156,9 +153,7 @@ testRoomLogRepairRouterStatusAndRefusals :: proc(t: ^testing.T) {
 // new session still fans out, but answers nobody.
 @(test)
 testRoomLogRepairRouterTruncationFansOut :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()

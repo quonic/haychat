@@ -700,3 +700,148 @@ testKeyPinLearnsFromAnotherServersPin :: proc(t: ^testing.T) {
 	expectNothingToSealTo("after a removal learned elsewhere", &here)
 	assert(len(here.awaited) == 1, "expected the wait for another list to go on")
 }
+
+// A pin takes in all that another one of the same account on the same server knows (#367): the
+// devices of both, of each device the later keys, and the lists that go with them.
+@(test)
+testKeyPinCatchesUpWithAnotherPin :: proc(t: ^testing.T) {
+	_ = t
+	_, serverKey, _ := common.generateIdentityKeyPair()
+	bob := testDeviceAccount(2)
+	phone := TestDeviceAccount_add(&bob, 1_500)
+	both := TestDeviceAccount_list(bob, 1_500)
+	tablet := TestDeviceAccount_add(&bob, 1_550)
+	three := TestDeviceAccount_list(bob, 1_550)
+	keysOf :: proc(pin: ^KeyPin, device: TestDevice) -> common.EncryptionPublicKeyBytes {
+		bundle := KeyPin_bundle(pin, device.key)
+		return bundle != nil ? bundle.encryptionPublicKey : {}
+	}
+
+	// Each pin has later keys of one device, keys of the same time of another, and one of them a
+	// device that the other has not heard of.
+	firstHere := testBundleOf(bob, bob.first, serverKey, 1_600, both)
+	firstThere := testBundleOf(bob, bob.first, serverKey, 1_700, three)
+	phoneHere := testBundleOf(bob, phone, serverKey, 1_800, both)
+	phoneThere := testBundleOf(bob, phone, serverKey, 1_650, three)
+	ofTablet := testBundleOf(bob, tablet, serverKey, 1_660, three)
+	here := KeyPin_init(2, TestDeviceAccount_key(bob), 7)
+	there := KeyPin_init(2, TestDeviceAccount_key(bob), 9)
+	defer KeyPin_deinit(&here)
+	defer KeyPin_deinit(&there)
+	there.verified = true
+	KeyPin_takeKeys(&here, serverKey, {firstHere, phoneHere}, {both}, true)
+	KeyPin_takeKeys(&there, serverKey, {firstThere, phoneThere, ofTablet}, {both, three}, true)
+	for reversed in ([]bool{false, true}) {
+		pin := KeyPin_clone(reversed ? there : here)
+		defer KeyPin_deinit(&pin)
+		KeyPin_catchUp(&pin, reversed ? here : there)
+		assert(
+			len(pin.bundles) == 3 &&
+			keysOf(&pin, bob.first) == firstThere.encryptionPublicKey &&
+			keysOf(&pin, phone) == phoneHere.encryptionPublicKey &&
+			keysOf(&pin, tablet) == ofTablet.encryptionPublicKey,
+			fmt.tprintf("reversed %v: expected each device's later keys, got %v", reversed, pin),
+		)
+		assert(
+			len(pin.known.devices) == 3 &&
+			pin.verified == reversed &&
+			pin.firstSeen == (reversed ? 9 : 7),
+			fmt.tprintf("reversed %v: expected three devices, got %v", reversed, pin),
+		)
+		after := testKeyPinText(&pin)
+		KeyPin_catchUp(&pin, here)
+		KeyPin_catchUp(&pin, there)
+		assert(testKeyPinText(&pin) == after, "expected nothing new the second time")
+	}
+	{
+		sameTime := testBundleOf(bob, phone, serverKey, 1_800, three)
+		other := KeyPin_init(2, TestDeviceAccount_key(bob))
+		defer KeyPin_deinit(&other)
+		KeyPin_takeKeys(&other, serverKey, {sameTime}, {three}, true)
+		pin := KeyPin_clone(here)
+		defer KeyPin_deinit(&pin)
+		KeyPin_catchUp(&pin, other)
+		assert(
+			keysOf(&pin, phone) == phoneHere.encryptionPublicKey,
+			"expected this pin's keys to stay with the same time",
+		)
+	}
+
+	// The phone is removed. Only one of the pins knows, and has the first computer's keys with it.
+	// The list that these keys name is not newest any more, and without it in full nothing could be
+	// sealed to them.
+	TestDeviceAccount_remove(&bob, phone, 1_900)
+	removal := TestDeviceAccount_list(bob, 1_900)
+	TestDeviceAccount_add(&bob, 1_950)
+	newest := TestDeviceAccount_list(bob, 1_950)
+	afterwards := testBundleOf(bob, bob.first, serverKey, 1_910, removal)
+	KeyPin_takeKeys(&there, serverKey, {afterwards}, {removal, newest}, false)
+	KeyPin_awaitLists(&there, bob.first.key, {{0 = 7}})
+	KeyPin_awaitLists(&here, tablet.key, {{0 = 8}})
+	KeyPin_awaitLists(&here, phone.key, {{0 = 9}})
+	for reversed in ([]bool{false, true}) {
+		pin := KeyPin_clone(reversed ? there : here)
+		defer KeyPin_deinit(&pin)
+		KeyPin_catchUp(&pin, reversed ? here : there)
+		sealing := KeyPin_sealingBundle(&pin)
+		assert(
+			KeyPin_deviceIsKnownRemoved(pin, phone.key) && KeyPin_bundle(&pin, phone.key) == nil,
+			fmt.tprintf("reversed %v: expected the phone's keys gone, got %v", reversed, pin),
+		)
+		assert(
+			sealing != nil && sealing.encryptionPublicKey == afterwards.encryptionPublicKey,
+			fmt.tprintf("reversed %v: expected the keys after the removal", reversed),
+		)
+		names := KeyPin_awaitedNames(pin)
+		assert(
+			len(names) == 2 &&
+			common.deviceListNamesHave(names[:], {0 = 7}) &&
+			common.deviceListNamesHave(names[:], {0 = 8}),
+			fmt.tprintf("reversed %v: expected both lists awaited, got %v", reversed, names),
+		)
+	}
+
+	// The other pin's devices count before any list. The keys of a device that is new here name a
+	// list that is not newest any more, and it stays in full all the same. And a removal counts
+	// even if no list that the other one still has says it (KnownDeviceLists).
+	{
+		tabletAfterwards := testBundleOf(bob, tablet, serverKey, 1_920, removal)
+		other := KeyPin_init(2, TestDeviceAccount_key(bob))
+		defer KeyPin_deinit(&other)
+		KeyPin_takeKeys(&other, serverKey, {tabletAfterwards}, {removal, newest}, true)
+		pin := KeyPin_clone(here)
+		defer KeyPin_deinit(&pin)
+		KeyPin_catchUp(&pin, other)
+		sealing := KeyPin_sealingBundle(&pin)
+		assert(
+			sealing != nil &&
+			sealing.encryptionPublicKey == tabletAfterwards.encryptionPublicKey,
+			fmt.tprintf("expected the new tablet's keys to be of use, got %v", sealing),
+		)
+		for &device in other.known.devices {
+			if device.deviceKey == tablet.key {
+				device.removedAt = 1_990
+			}
+		}
+		KeyPin_catchUp(&pin, other)
+		assert(
+			KeyPin_deviceIsKnownRemoved(pin, tablet.key) &&
+			KeyPin_bundle(&pin, tablet.key) == nil,
+			fmt.tprintf("expected the tablet removed without a list, got %v", pin.known.devices),
+		)
+	}
+
+	// A list that the other pin has ends the wait for it.
+	{
+		waiting := KeyPin_clone(here)
+		defer KeyPin_deinit(&waiting)
+		clear(&waiting.awaited)
+		KeyPin_awaitLists(&waiting, bob.first.key, {testListName(three)})
+		assert(len(waiting.awaited) == 1, "expected a list awaited")
+		has := KeyPin_init(2, TestDeviceAccount_key(bob))
+		defer KeyPin_deinit(&has)
+		KeyPin_takeKeys(&has, serverKey, nil, {three}, false)
+		KeyPin_catchUp(&waiting, has)
+		assert(len(waiting.awaited) == 0, "expected the wait over")
+	}
+}

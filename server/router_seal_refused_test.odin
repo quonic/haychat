@@ -3,7 +3,6 @@ package server
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -83,9 +82,7 @@ sealRefusedTestExpect :: proc(
 
 @(test)
 testRouterNamesWhatARefusedSealWas :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	defer free_all(context.temp_allocator)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)

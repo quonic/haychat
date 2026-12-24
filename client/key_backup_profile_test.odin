@@ -354,7 +354,7 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 	)
 
 	// What is on disk is what was returned.
-	loaded := keyBackupTestLoadConfig(freshDir)
+	loaded := keyBackupTestLoadConfig(t, freshDir)
 	defer Config_deinit(&loaded)
 	testing.expect_value(t, loaded.private_key, alice.private_key)
 	testing.expect_value(t, loaded.device_id, next.device_id)
@@ -380,9 +380,8 @@ keyBackupTestLinkDirectory :: proc(target, link: string) -> bool {
 
 // Makes profileDir this process's profile until keyBackupTestLeaveProfile, with its lock held as
 // in a running client. Without the lock it is a client where the file system has none
-// (profile_lock.odin). Tests that do the same wait meanwhile.
+// (profile_lock.odin). The caller holds configTestMutex with keyBackupTestForgetProfile.
 keyBackupTestEnterProfile :: proc(profileDir: string, locked := true) -> ConfigTestEnvSnapshot {
-	sync.mutex_lock(&configTestMutex)
 	snapshot := configTestCaptureEnv()
 	// The configuration folder of a config home is haychat/ in it.
 	home := strings.concatenate({profileDir, "_home"}, context.temp_allocator)
@@ -417,24 +416,39 @@ keyBackupTestLeaveProfile :: proc(profileDir: string, snapshot: ConfigTestEnvSna
 		XDG_CONFIG_HOME = ""
 	}
 	configTestRestoreEnv(snapshot)
-	sync.mutex_unlock(&configTestMutex)
+}
+
+// What a test that failed in a profile leaves behind for the next one: its lock and its folder,
+// which is memory of the failed test's.
+keyBackupTestForgetProfile :: proc() {
+	if profileLockHeldByProcess() {
+		profileLockReleaseForProcess()
+	}
+	when ODIN_OS == .Windows {
+		APP_DATA = ""
+	} else {
+		XDG_CONFIG_HOME = ""
+	}
 }
 
 // loadConfig on the profile in profileDir. The caller frees the config.
-keyBackupTestLoadConfig :: proc(profileDir: string, locked := true) -> Config {
-	config, err := keyBackupTestTryLoadConfig(profileDir, locked)
+keyBackupTestLoadConfig :: proc(t: ^testing.T, profileDir: string, locked := true) -> Config {
+	config, err := keyBackupTestTryLoadConfig(t, profileDir, locked)
 	assert(err.kind == .None, ConfigError_text(err))
 	return config
 }
 
 // The same for a profile that may be refused. The caller frees both.
 keyBackupTestTryLoadConfig :: proc(
+	t: ^testing.T,
 	profileDir: string,
 	locked := true,
 ) -> (
 	config: Config,
 	err: ConfigError,
 ) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
+	defer testReleaseLock(t, &configTestMutex)
 	snapshot := keyBackupTestEnterProfile(profileDir, locked)
 	defer keyBackupTestLeaveProfile(profileDir, snapshot)
 	return loadConfig()
@@ -529,7 +543,7 @@ testKeyBackupCollectNames :: proc(t: ^testing.T) {
 	contents: KeyBackupContents
 	err, problem := keyBackupCollect(&contents, state.config, nil, state.keyStoreDir)
 	testing.expect_value(t, err, KeyBackupError.BadNames)
-	testing.expect_value(t, problem, `the short name "N\eJ" of the server "Never joined"`)
+	testing.expect_value(t, problem, `the short name "N\u001bJ" of the server "Never joined"`)
 	testing.expect(t, contents.servers == nil, "expected nothing kept")
 
 	message: string
@@ -619,7 +633,7 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 		}
 
 		// The next start.
-		loaded := keyBackupTestLoadConfig(dir)
+		loaded := keyBackupTestLoadConfig(t, dir)
 		defer Config_deinit(&loaded)
 		pin, _ := keyBackupTestStoredPin(t, dir, loaded.servers[0])
 		if cut < .ConfigWritten {
@@ -667,6 +681,7 @@ keyBackupTestResetDeviceID :: proc(dir: string) {
 // What testKeyBackupInstallEveryStep does before each step of an import's writes.
 @(private = "file")
 StepTest :: struct {
+	t:           ^testing.T, // for another client's start, else nil
 	profileDir:  string,
 	snapshots:   string, // where the profile is copied to, one directory per step
 	otherClient: int, // the step before which another client starts on the profile, or -1
@@ -688,7 +703,7 @@ stepTestHook :: proc(step: FileWriteStep, path: string) -> bool {
 		assert(err == nil, "expected the profile copied")
 	}
 	if index == stepTest.otherClient {
-		loaded := keyBackupTestLoadConfig(stepTest.profileDir, locked = false)
+		loaded := keyBackupTestLoadConfig(stepTest.t, stepTest.profileDir, locked = false)
 		Config_deinit(&loaded)
 	}
 	return stepTest.failFrom >= 0 && index >= stepTest.failFrom
@@ -705,7 +720,7 @@ testProfileIsRestored :: proc(
 	what: string,
 	loc := #caller_location,
 ) -> bool {
-	loaded := keyBackupTestLoadConfig(dir)
+	loaded := keyBackupTestLoadConfig(t, dir)
 	defer Config_deinit(&loaded)
 	pin, _ := keyBackupTestStoredPin(t, dir, loaded.servers[0], loc)
 	restored := loaded.private_key == alice.private_key
@@ -805,7 +820,7 @@ testKeyBackupInstallEveryStep :: proc(t: ^testing.T) {
 		bob := keyBackupTestProfile(dir, "Bob", "home server")
 		defer Config_deinit(&bob)
 		bobPin, _ := keyBackupTestStoredPin(t, dir, bob.servers[0])
-		err = import_(&contents, bob, dir, {otherClient = step, failFrom = -1})
+		err = import_(&contents, bob, dir, {t = t, otherClient = step, failFrom = -1})
 		testing.expect_value(t, err, KeyBackupError.None)
 		what := fmt.tprintf("another client at step %d", step)
 		// Right away, not only after the next start.
@@ -926,7 +941,7 @@ testKeyBackupKeepsNamedStaging :: proc(t: ^testing.T) {
 	// A start with the same trouble.
 	assert(os.make_directory(abandoned) == nil, "expected a directory")
 	moving = false
-	loaded := keyBackupTestLoadConfig(dir)
+	loaded := keyBackupTestLoadConfig(t, dir)
 	testing.expect(t, !os.exists(abandoned), "expected the abandoned one deleted")
 	expectStaged(t, dir, staging, loaded, alicePin)
 	testing.expect_value(t, loaded.private_key, alice.private_key)
@@ -987,7 +1002,7 @@ testKeyBackupKeepsOwnCopies :: proc(t: ^testing.T) {
 		testing.expectf(t, os.exists(keyBackupTestJoin(dir, file)), "%s: the file", what)
 	}
 
-	loaded := keyBackupTestLoadConfig(dir)
+	loaded := keyBackupTestLoadConfig(t, dir)
 	Config_deinit(&loaded)
 	expectKept(t, dir, copies, file, "a start")
 
@@ -997,7 +1012,7 @@ testKeyBackupKeepsOwnCopies :: proc(t: ^testing.T) {
 	Config_deinit(&next)
 	testing.expect_value(t, err, KeyBackupError.None)
 	expectKept(t, dir, copies, file, "an import")
-	loaded = keyBackupTestLoadConfig(dir)
+	loaded = keyBackupTestLoadConfig(t, dir)
 	Config_deinit(&loaded)
 	expectKept(t, dir, copies, file, "the start after an import")
 }
@@ -1018,13 +1033,13 @@ testKeyBackupDropNeedsLock :: proc(t: ^testing.T) {
 	next, err := keyBackupInstall(&contents, bob, dir, false)
 	Config_deinit(&next)
 	testing.expect_value(t, err, KeyBackupError.None)
-	loaded := keyBackupTestLoadConfig(dir, locked = false)
+	loaded := keyBackupTestLoadConfig(t, dir, locked = false)
 	Config_deinit(&loaded)
 	retired := keyBackupTestRetired(dir)
 	testing.expect(t, len(retired) > 0, "expected the old stores kept")
 	testing.expect(t, os.exists(abandoned), "expected the staging directory kept")
 
-	loaded = keyBackupTestLoadConfig(dir)
+	loaded = keyBackupTestLoadConfig(t, dir)
 	Config_deinit(&loaded)
 	testing.expect(
 		t,
@@ -1044,12 +1059,12 @@ testKeyBackupKeepsLastStores :: proc(t: ^testing.T) {
 	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
 	retired := keyBackupTestJoin(dir, "keys.old-0123456789abcdef0123456789abcdef")
 	assert(os.rename(keys, retired) == nil, "expected the stores moved")
-	loaded := keyBackupTestLoadConfig(dir)
+	loaded := keyBackupTestLoadConfig(t, dir)
 	Config_deinit(&loaded)
 	testing.expect_value(t, len(keyBackupTestNames(retired)), 1)
 
 	assert(os.make_directory(keys) == nil, "expected a directory")
-	loaded = keyBackupTestLoadConfig(dir)
+	loaded = keyBackupTestLoadConfig(t, dir)
 	Config_deinit(&loaded)
 	testing.expect(t, !os.exists(retired), "expected the old stores deleted")
 }
@@ -1074,7 +1089,7 @@ testKeyBackupStoresSurviveAnUnreadableConfig :: proc(t: ^testing.T) {
 	whole := keyBackupTestReadFile(path)
 
 	assert(os.write_entire_file(path, whole[:len(whole) - 1]) == nil, "expected it written")
-	refused, configErr := keyBackupTestTryLoadConfig(dir)
+	refused, configErr := keyBackupTestTryLoadConfig(t, dir)
 	defer Config_deinit(&refused)
 	defer ConfigError_deinit(&configErr)
 	testing.expect_value(t, configErr.kind, ConfigErrorKind.Syntax)
@@ -1086,7 +1101,7 @@ testKeyBackupStoresSurviveAnUnreadableConfig :: proc(t: ^testing.T) {
 	)
 
 	assert(os.write_entire_file(path, whole) == nil, "expected it written")
-	loaded := keyBackupTestLoadConfig(dir)
+	loaded := keyBackupTestLoadConfig(t, dir)
 	defer Config_deinit(&loaded)
 	pin, _ := keyBackupTestStoredPin(t, dir, loaded.servers[0])
 	testing.expect_value(t, pin, bobPin)
@@ -1209,7 +1224,7 @@ testKeyBackupInstallAndTheMessageCache :: proc(t: ^testing.T) {
 	defer fileWriteTestHook = nil
 
 	expectOneAccount :: proc(t: ^testing.T, dir: string, alice: Config, what: string) -> bool {
-		loaded := keyBackupTestLoadConfig(dir)
+		loaded := keyBackupTestLoadConfig(t, dir)
 		defer Config_deinit(&loaded)
 		restored := loaded.private_key == alice.private_key
 		mark := keyBackupTestCache(dir, loaded)
@@ -1282,7 +1297,7 @@ testKeyBackupInstallAndTheMessageCache :: proc(t: ^testing.T) {
 	keyBackupTestAddCache(aliceDir, alice, "Alice")
 	err = install(&contents, alice, aliceDir, {otherClient = -1, failFrom = -1})
 	testing.expect_value(t, err, KeyBackupError.None)
-	loaded := keyBackupTestLoadConfig(aliceDir)
+	loaded := keyBackupTestLoadConfig(t, aliceDir)
 	defer Config_deinit(&loaded)
 	testing.expect_value(t, keyBackupTestCache(aliceDir, loaded), "Alice")
 }
@@ -1353,7 +1368,7 @@ testKeyBackupInstallSettlesTheCacheFiles :: proc(t: ^testing.T) {
 		next, installErr := keyBackupInstall(&contents, current, dir, true, importID)
 		defer Config_deinit(&next)
 		testing.expect_value(t, installErr, KeyBackupError.None)
-		loaded := keyBackupTestLoadConfig(dir)
+		loaded := keyBackupTestLoadConfig(t, dir)
 		defer Config_deinit(&loaded)
 		restored := keyStoreLoad(keyStorePath(keys, fingerprint), serverKey)
 		defer KeyStore_deinit(&restored)
@@ -1374,128 +1389,149 @@ testKeyBackupInstallSettlesTheCacheFiles :: proc(t: ^testing.T) {
 	}
 }
 
+// When the backups of keyBackupTestRestoreOver were made, in Unix seconds, and times on both sides.
+KEY_BACKUP_TEST_MADE_AT :: 1_731_700_000
+KEY_BACKUP_TEST_BEFORE :: KEY_BACKUP_TEST_MADE_AT - 1_000
+KEY_BACKUP_TEST_AFTER :: KEY_BACKUP_TEST_MADE_AT + 1_000
+
+// The key of the server that keyBackupTestProfile pins under this seed.
+keyBackupTestServerKey :: proc(seed: string) -> common.IdentityPublicKeyBytes {
+	hash := common.hashBytes(transmute([]u8)seed)
+	return cast(common.IdentityPublicKeyBytes)hash
+}
+
+// An empty key store for the server "home server", in memory. The caller frees it.
+keyBackupTestStore :: proc() -> KeyStore {
+	return KeyStore {
+		loaded = true,
+		writable = true,
+		serverPublicKey = keyBackupTestServerKey("home server"),
+	}
+}
+
+// Pins an account in store as the server's answer does. Valid until the next one.
+keyBackupTestPin :: proc(
+	store: ^KeyStore,
+	account: TestDeviceAccount,
+	bundles: []common.UserKeyBundle,
+	lists: [][]u8 = nil,
+	verified := false,
+	firstSeen: i64 = KEY_BACKUP_TEST_BEFORE,
+) -> ^KeyPin {
+	pin := KeyPin_init(account.userID, TestDeviceAccount_key(account), firstSeen)
+	answer := KeyPin_takeKeys(&pin, store.serverPublicKey, bundles, lists, true)
+	assert(!answer.refused, "expected the account's keys taken")
+	pin.verified = verified
+	KeyStore_setPin(store, pin)
+	pinned, _ := KeyStore_pin(store, account.userID)
+	return pinned
+}
+
+// Alice's backup, in which the key store is backedUp, restored over a profile in which it is now:
+// Alice's own or, with overAnother, Erin's. Returns the key store that is there afterwards, read
+// from the disk, and the profile's config. The caller frees both.
+keyBackupTestRestoreOver :: proc(
+	root, what: string,
+	backedUp, now: ^KeyStore,
+	overAnother := false,
+) -> (
+	restored: KeyStore,
+	config: Config,
+) {
+	save :: proc(store: ^KeyStore, dir: string, config: Config) {
+		assert(len(store.path) == 0, "expected a store in memory")
+		keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
+		store.path = keyStorePath(keys, config.servers[0].pinned_server_fingerprint)
+		saved, reason := KeyStore_save(store)
+		assert(saved, reason)
+		delete(store.path)
+		store.path = ""
+	}
+	dir := keyBackupTestJoin(root, what)
+	alice := keyBackupTestProfile(dir, "Alice", "home server")
+	defer Config_deinit(&alice)
+	save(backedUp, dir, alice)
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
+	err, _ := keyBackupCollect(&contents, alice, nil, keys)
+	assert(err == .None, fmt.tprintf("%s: expected a backup, got %v", what, err))
+	contents.createdAt = KEY_BACKUP_TEST_MADE_AT
+
+	current := alice
+	erin: Config
+	defer Config_deinit(&erin)
+	if overAnother {
+		dir = keyBackupTestJoin(root, fmt.tprintf("%s, over Erin", what))
+		erin = keyBackupTestProfile(dir, "Erin", "home server")
+		current = erin
+	}
+	save(now, dir, current)
+	config, err = keyBackupInstall(&contents, current, dir, true)
+	assert(err == .None, fmt.tprintf("%s: expected it restored, got %v", what, err))
+	path := keyStorePath(
+		keyBackupTestJoin(dir, KEY_STORE_DIR_NAME),
+		config.servers[0].pinned_server_fingerprint,
+	)
+	restored = keyStoreLoad(path, backedUp.serverPublicKey)
+	assert(restored.writable, fmt.tprintf("%s: got %s", what, restored.loadError))
+	return restored, config
+}
+
 // A restore over the same account keeps what this computer has learned since the backup: its last
 // sign-in number, or the client would take itself for a copy from then on, and the contacts' device
-// lists, or a server could bring a removed device back. Everything else is the backup's, and over
-// another account all of it.
+// lists, or a server could bring a removed device back. The names are the backup's, and over
+// another account everything is.
 @(test)
 testKeyBackupKeepsWhatWasLearnedSince :: proc(t: ^testing.T) {
 	_ = t
 	root := configTestCreateTempDir("hc86_import_learned")
 	defer configTestRemovePathIfExists(root)
 	defer free_all(context.temp_allocator)
-	serverKeyHash := common.hashBytes(transmute([]u8)string("home server"))
-	serverKey := cast(common.IdentityPublicKeyBytes)serverKeyHash
+	serverKey := keyBackupTestServerKey("home server")
 
-	BOB :: 2
-	CAROL :: 3
-	DAVE :: 4
-	bob := testDeviceAccount(BOB)
+	bob := testDeviceAccount(2)
 	phone := TestDeviceAccount_add(&bob, 1_500)
 	both := TestDeviceAccount_list(bob, 1_500)
 	first := testBundleOf(bob, bob.first, serverKey, 1_600, both)
 	ofPhone := testBundleOf(bob, phone, serverKey, 1_600, both)
 	TestDeviceAccount_remove(&bob, phone, 1_700)
 	removal := TestDeviceAccount_list(bob, 1_700)
-	carol := testDeviceAccount(CAROL)
-	ofCarol := testBundleOf(carol, carol.first, serverKey, 1_600)
-	dave, otherDave := testDeviceAccount(DAVE), testDeviceAccount(DAVE)
-	ofDaves := testBundleOf(dave, dave.first, serverKey, 1_600)
-	TestDeviceAccount_add(&otherDave, 1_500)
-	otherList := TestDeviceAccount_list(otherDave, 1_500)
-	ofOtherDaves := testBundleOf(otherDave, otherDave.first, serverKey, 1_600, otherList)
-
-	// Pins an account in store as the server's answer would.
-	pin :: proc(
-		store: ^KeyStore,
-		account: TestDeviceAccount,
-		bundles: []common.UserKeyBundle,
-		lists: [][]u8,
-	) {
-		made := KeyPin_init(account.userID, TestDeviceAccount_key(account), 1_731_600_000)
-		KeyPin_takeKeys(&made, store.serverPublicKey, bundles, lists, true)
-		KeyStore_setPin(store, made)
-	}
-	// Writes the store and empties it for the next one.
-	save :: proc(store: ^KeyStore, number: u64, name: string) {
-		store.signInNumber = number
-		delete(store.signedInName)
-		store.signedInName = strings.clone(name)
-		saved, reason := KeyStore_save(store)
-		assert(saved, reason)
-		for &pin in store.pins {
-			KeyPin_deinit(&pin)
-		}
-		clear(&store.pins)
-	}
 
 	for what in ([]string{"this computer is ahead", "the backup is ahead", "another account"}) {
-		aliceDir := keyBackupTestJoin(root, fmt.tprintf("alice, %s", what))
-		alice := keyBackupTestProfile(aliceDir, "Alice", "home server")
-		defer Config_deinit(&alice)
-		fingerprint := alice.servers[0].pinned_server_fingerprint
-		keys := keyBackupTestJoin(aliceDir, KEY_STORE_DIR_NAME)
-		store := keyStoreLoad(keyStorePath(keys, fingerprint), serverKey)
-		defer KeyStore_deinit(&store)
-		pin(&store, bob, {first, ofPhone}, {both})
-		pin(&store, dave, {ofDaves}, nil)
-		save(&store, 5, "Alice")
-		contents: KeyBackupContents
-		defer KeyBackupContents_deinit(&contents)
-		err, _ := keyBackupCollect(&contents, alice, nil, keys)
-		assert(err == .None, fmt.tprintf("%s: expected a backup, got %v", what, err))
-
-		dir, current := aliceDir, alice
-		other: Config
-		defer Config_deinit(&other)
-		if what == "another account" {
-			dir = keyBackupTestJoin(root, "erin")
-			other = keyBackupTestProfile(dir, "Erin", "home server")
-			current = other
-			delete(store.path)
-			keys = keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
-			store.path = keyStorePath(keys, fingerprint)
+		early, late := keyBackupTestStore(), keyBackupTestStore()
+		defer KeyStore_deinit(&early)
+		defer KeyStore_deinit(&late)
+		keyBackupTestPin(&early, bob, {first, ofPhone}, {both})
+		early.signInNumber = 5
+		// Later bob removed the phone, and their first computer signed for a list that the server
+		// keeps back.
+		pin := keyBackupTestPin(&late, bob, {first}, {both, removal})
+		KeyPin_awaitLists(pin, bob.first.key, {{0 = 7}})
+		late.signInNumber = 12
+		backedUp, now := &early, &late
+		if what == "the backup is ahead" {
+			backedUp, now = now, backedUp
 		}
-		// Since then bob removed the phone, and their first computer signed for a list that the
-		// server keeps back. Carol is new, and dave has another key.
-		pin(&store, bob, {first}, {both, removal})
-		later, _ := KeyStore_pin(&store, BOB)
-		KeyPin_awaitLists(later, bob.first.key, {{0 = 7}})
-		pin(&store, carol, {ofCarol}, nil)
-		pin(&store, otherDave, {ofOtherDaves}, {otherList})
-		save(&store, what == "the backup is ahead" ? 3 : 12, "Alicia")
+		backedUp.signedInName = strings.clone("Alice")
+		now.signedInName = strings.clone("Alicia")
 
-		next, installErr := keyBackupInstall(&contents, current, dir, true)
-		defer Config_deinit(&next)
-		assert(
-			installErr == .None,
-			fmt.tprintf("%s: expected it restored, got %v", what, installErr),
-		)
-		restored := keyStoreLoad(keyStorePath(keys, fingerprint), serverKey)
+		another := what == "another account"
+		restored, config := keyBackupTestRestoreOver(root, what, backedUp, now, another)
 		defer KeyStore_deinit(&restored)
-		number := u64(what == "this computer is ahead" ? 12 : 5)
+		defer Config_deinit(&config)
 		assert(
-			restored.signInNumber == number && restored.signedInName == "Alice",
+			restored.signInNumber == (another ? 5 : 12) && restored.signedInName == "Alice",
 			fmt.tprintf(
-				"%s: expected sign-in %d as Alice, got %d as %s",
+				"%s: expected the later sign-in as Alice, got %d as %s",
 				what,
-				number,
 				restored.signInNumber,
 				restored.signedInName,
 			),
 		)
-		ofBob, hasBob := KeyStore_pin(&restored, BOB)
-		ofDave, hasDave := KeyStore_pin(&restored, DAVE)
-		assert(
-			hasBob && hasDave && KeyStore_pinIndex(restored, CAROL) < 0,
-			fmt.tprintf("%s: expected the backup's contacts", what),
-		)
-		assert(
-			ofDave.known.accountKey == TestDeviceAccount_key(dave) &&
-			len(ofDave.known.devices) == 0,
-			fmt.tprintf("%s: expected dave's key and nothing of the other one", what),
-		)
-		learned := what != "another account"
+		ofBob, hasBob := KeyStore_pin(&restored, bob.userID)
+		assert(hasBob, fmt.tprintf("%s: expected bob pinned", what))
+		learned := !another
 		assert(
 			KeyPin_deviceIsKnownRemoved(ofBob^, phone.key) == learned &&
 			(KeyPin_bundle(ofBob, phone.key) == nil) == learned &&
@@ -1522,6 +1558,376 @@ testKeyBackupKeepsWhatWasLearnedSince :: proc(t: ^testing.T) {
 	assert(!isCopy, "expected no copy with the kept number")
 	_, isCopy = common.signInNumberToConfirm(device, 5)
 	assert(isCopy, "expected a copy with the backup's number")
+}
+
+// Whom this computer has pinned stays pinned as here after a restore over the same account (#367):
+// a contact from after the backup, one whose changed key was accepted here, and one whose changed
+// key was accepted only where the backup comes from. The mark "verified" is kept from both sides,
+// unless the contact may have had another key in between.
+@(test)
+testKeyBackupKeepsPinnedContacts :: proc(t: ^testing.T) {
+	_ = t
+	root := configTestCreateTempDir("hc367_contacts")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	serverKey := keyBackupTestServerKey("home server")
+	Side :: enum {
+		Backup,
+		Here,
+	}
+	// One account key for each side that has the contact pinned, or the same for both.
+	Contact :: struct {
+		what:     string,
+		pinned:   bit_set[Side],
+		sameKey:  bool,
+		verified: bit_set[Side],
+		newHere:  bool, // pinned here after the backup was made
+		// The pin that is expected.
+		from:     Side,
+		mark:     bool,
+	}
+	BEFORE, AFTER :: false, true
+	contacts := []Contact {
+		{"only in the backup", {.Backup}, false, {.Backup}, BEFORE, .Backup, true},
+		{"only here", {.Here}, false, {}, AFTER, .Here, false},
+		{"only here, verified", {.Here}, false, {.Here}, AFTER, .Here, true},
+		{"key accepted here", {.Backup, .Here}, false, {.Backup}, AFTER, .Here, false},
+		{"key verified here", {.Backup, .Here}, false, {.Here}, AFTER, .Here, true},
+		{"key accepted elsewhere", {.Backup, .Here}, false, {}, BEFORE, .Here, false},
+		{"key verified elsewhere", {.Backup, .Here}, false, {.Backup}, BEFORE, .Here, false},
+		{"the same", {.Backup, .Here}, true, {}, BEFORE, .Here, false},
+		{"verified here since", {.Backup, .Here}, true, {.Here}, BEFORE, .Here, true},
+		{"verified elsewhere", {.Backup, .Here}, true, {.Backup}, BEFORE, .Here, true},
+		{"back at an old key", {.Backup, .Here}, true, {.Backup}, AFTER, .Here, false},
+	}
+	for overAnother in ([]bool{false, true}) {
+		stores := [Side]KeyStore {
+			.Backup = keyBackupTestStore(),
+			.Here   = keyBackupTestStore(),
+		}
+		defer for &store in stores {
+			KeyStore_deinit(&store)
+		}
+		keys := make([][Side]common.IdentityPublicKeyBytes, len(contacts), context.temp_allocator)
+		for contact, index in contacts {
+			account := testDeviceAccount(index + 2)
+			for side in Side {
+				if !contact.sameKey {
+					account = testDeviceAccount(index + 2)
+				}
+				keys[index][side] = TestDeviceAccount_key(account)
+				isNew := side == .Here && contact.newHere
+				if side in contact.pinned {
+					keyBackupTestPin(
+						&stores[side],
+						account,
+						{testBundleOf(account, account.first, serverKey, 1_600)},
+						verified = side in contact.verified,
+						firstSeen = isNew ? KEY_BACKUP_TEST_AFTER : KEY_BACKUP_TEST_BEFORE,
+					)
+				}
+			}
+		}
+		before := make([]string, len(contacts), context.temp_allocator)
+		for _, index in contacts {
+			if pin, isPinned := KeyStore_pin(&stores[.Backup], index + 2); isPinned {
+				before[index] = testKeyPinText(pin)
+			}
+		}
+		restored, config := keyBackupTestRestoreOver(
+			root,
+			"contacts",
+			&stores[.Backup],
+			&stores[.Here],
+			overAnother,
+		)
+		defer KeyStore_deinit(&restored)
+		defer Config_deinit(&config)
+		for contact, index in contacts {
+			pin, isPinned := KeyStore_pin(&restored, index + 2)
+			if overAnother {
+				assert(
+					isPinned == (.Backup in contact.pinned) &&
+					(!isPinned || testKeyPinText(pin) == before[index]),
+					fmt.tprintf("over another account, %s: got %v", contact.what, pin),
+				)
+				continue
+			}
+			assert(isPinned, fmt.tprintf("%s: expected a pin", contact.what))
+			firstSeen := contact.newHere ? KEY_BACKUP_TEST_AFTER : KEY_BACKUP_TEST_BEFORE
+			assert(
+				pin.known.accountKey == keys[index][contact.from] &&
+				pin.verified == contact.mark &&
+				pin.firstSeen == i64(firstSeen) &&
+				len(pin.bundles) == 1,
+				fmt.tprintf(
+					"%s: expected the key from %v, verified %v, seen %d, got %v",
+					contact.what,
+					contact.from,
+					contact.mark,
+					firstSeen,
+					pin^,
+				),
+			)
+		}
+		configTestRemovePathIfExists(keyBackupTestJoin(root, "contacts"))
+	}
+}
+
+// A restore answers no question about a changed key (#367), whether it was open here when the
+// backup was restored, or answered only on the computer that the backup comes from: the server's
+// key is still another one than the pinned one, and the user is asked.
+@(test)
+testKeyBackupAsksAboutAChangedKeyAgain :: proc(t: ^testing.T) {
+	_ = t
+	root := configTestCreateTempDir("hc367_questions")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	serverKey := keyBackupTestServerKey("home server")
+	BOB :: 2
+	bob, newBob := testDeviceAccount(BOB), testDeviceAccount(BOB)
+	ofBob := testBundleOf(bob, bob.first, serverKey, 1_600)
+	ofNewBob := testBundleOf(newBob, newBob.first, serverKey, 1_700)
+
+	for acceptedElsewhere in ([]bool{false, true}) {
+		what := acceptedElsewhere ? "accepted elsewhere" : "open here"
+		backedUp, now := keyBackupTestStore(), keyBackupTestStore()
+		defer KeyStore_deinit(&backedUp)
+		defer KeyStore_deinit(&now)
+		if acceptedElsewhere {
+			keyBackupTestPin(&backedUp, newBob, {ofNewBob}, verified = true)
+		} else {
+			keyBackupTestPin(&backedUp, bob, {ofBob}, verified = true)
+		}
+		keyBackupTestPin(&now, bob, {ofBob}, verified = true)
+		restored, config := keyBackupTestRestoreOver(root, what, &backedUp, &now)
+		KeyStore_deinit(&restored)
+		defer Config_deinit(&config)
+
+		state := State_initFromConfig(config)
+		defer State_deinit(&state)
+		delete(state.keyStoreDir)
+		state.keyStoreDir = strings.clone(
+			keyBackupTestJoin(root, what, KEY_STORE_DIR_NAME),
+		)
+		serverID := config.servers[0].id
+		event := ClientTransportRuntimeEvent {
+			kind     = .UserKeysReceived,
+			serverID = serverID,
+		}
+		append(&event.userKeys, ofNewBob)
+		State_applyRuntimeEvent(&state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+		info := State_e2eePeerKeyInfo(&state, serverID, BOB)
+		assert(
+			info.state == .KeyChanged && info.hasOfferedKey && !info.canEncrypt,
+			fmt.tprintf("%s: expected the user asked about bob's new key, got %v", what, info),
+		)
+	}
+}
+
+// A contact's encryption key from before a change does not come back with the backup (#367), which
+// would let the server serve the old one again, and a later one that only the backup knows is
+// taken.
+@(test)
+testKeyBackupKeepsLaterKeysOfContacts :: proc(t: ^testing.T) {
+	_ = t
+	root := configTestCreateTempDir("hc367_keys")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	serverKey := keyBackupTestServerKey("home server")
+	bob := testDeviceAccount(2)
+	older := testBundleOf(bob, bob.first, serverKey, 1_600)
+	newer := testBundleOf(bob, bob.first, serverKey, 1_700)
+
+	for what in ([]string{"changed since", "changed elsewhere", "another account"}) {
+		backedUp, now := keyBackupTestStore(), keyBackupTestStore()
+		defer KeyStore_deinit(&backedUp)
+		defer KeyStore_deinit(&now)
+		elsewhere := what == "changed elsewhere"
+		keyBackupTestPin(&backedUp, bob, {elsewhere ? newer : older}, verified = true)
+		keyBackupTestPin(&now, bob, {elsewhere ? older : newer}, verified = true)
+		another := what == "another account"
+		restored, config := keyBackupTestRestoreOver(root, what, &backedUp, &now, another)
+		defer KeyStore_deinit(&restored)
+		defer Config_deinit(&config)
+		pin, isPinned := KeyStore_pin(&restored, bob.userID)
+		expected := another ? older : newer
+		assert(
+			isPinned &&
+			pin.verified &&
+			len(pin.bundles) == 1 &&
+			pin.bundles[0].encryptionPublicKey == expected.encryptionPublicKey &&
+			pin.bundles[0].createdAt == expected.createdAt,
+			fmt.tprintf("%s: expected bob's other keys, got %v", what, pin),
+		)
+		// What the server could do with it.
+		answer := KeyPin_takeKeys(pin, serverKey, {older}, nil, true)
+		assert(
+			answer.refused == !another,
+			fmt.tprintf("%s: expected the old keys refused %v, got %v", what, !another, answer),
+		)
+	}
+}
+
+// The same account can have two user IDs in the two stores, when the server's database was made
+// anew in between (#367). What is known of its devices counts for both, and "verified" for the one
+// that has it.
+@(test)
+testKeyBackupKeepsAContactUnderAnotherID :: proc(t: ^testing.T) {
+	_ = t
+	root := configTestCreateTempDir("hc367_ids")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	serverKey := keyBackupTestServerKey("home server")
+	CAROL, BOB, NEW_BOB :: 2, 3, 4
+	bob, carol := testDeviceAccount(BOB), testDeviceAccount(CAROL)
+	phone := TestDeviceAccount_add(&bob, 1_500)
+	both := TestDeviceAccount_list(bob, 1_500)
+	first := testBundleOf(bob, bob.first, serverKey, 1_600, both)
+	ofPhone := testBundleOf(bob, phone, serverKey, 1_600, both)
+	TestDeviceAccount_remove(&bob, phone, 1_700)
+	removal := TestDeviceAccount_list(bob, 1_700)
+	ofCarol := testBundleOf(carol, carol.first, serverKey, 1_600)
+
+	// Bob knows of the phone's removal on one side only, under the new ID or under the old one.
+	// Carol has bob's old ID on the other side, or nobody has it.
+	for what in ([]string{"learned here", "learned elsewhere"}) {
+		backedUp, now := keyBackupTestStore(), keyBackupTestStore()
+		defer KeyStore_deinit(&backedUp)
+		defer KeyStore_deinit(&now)
+		here := what == "learned here"
+		bob.userID = BOB
+		first.userId, ofPhone.userId = BOB, BOB
+		if here {
+			keyBackupTestPin(&backedUp, bob, {first, ofPhone}, {both}, verified = true)
+		} else {
+			keyBackupTestPin(&backedUp, bob, {first}, {both, removal}, verified = true)
+			carol.userID, ofCarol.userId = BOB, BOB
+			keyBackupTestPin(&now, carol, {ofCarol})
+		}
+		bob.userID = NEW_BOB
+		first.userId, ofPhone.userId = NEW_BOB, NEW_BOB
+		if here {
+			keyBackupTestPin(&now, bob, {first}, {both, removal})
+		} else {
+			keyBackupTestPin(&now, bob, {first, ofPhone}, {both})
+		}
+		restored, config := keyBackupTestRestoreOver(root, what, &backedUp, &now)
+		defer KeyStore_deinit(&restored)
+		defer Config_deinit(&config)
+		assert(len(restored.pins) == 2, fmt.tprintf("%s: expected two pins", what))
+		old, _ := KeyStore_pin(&restored, BOB)
+		new, _ := KeyStore_pin(&restored, NEW_BOB)
+		assert(
+			!new.verified && KeyPin_deviceIsKnownRemoved(new^, phone.key),
+			fmt.tprintf("%s: expected the removal under the new ID, got %v", what, new^),
+		)
+		if here {
+			assert(
+				old.verified && KeyPin_deviceIsKnownRemoved(old^, phone.key),
+				fmt.tprintf("%s: expected the removal under the old ID, got %v", what, old^),
+			)
+		} else {
+			assert(
+				old.known.accountKey == TestDeviceAccount_key(carol) && !old.verified,
+				fmt.tprintf("%s: expected carol under the old ID, got %v", what, old^),
+			)
+		}
+	}
+}
+
+// The member logs go on from the later head (#367), or the server could serve a list from before a
+// removal. Two heads of one version that differ are a fork, and no log is good for the room any
+// more (testRoomLogDetectsForksRollbacksAndKeySwaps).
+@(test)
+testKeyBackupKeepsRoomHeads :: proc(t: ^testing.T) {
+	_ = t
+	root := configTestCreateTempDir("hc367_heads")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	Head :: common.RoomLogHead
+	NONE :: Head{}
+	a, b, forked: common.RoomLogHash
+	a[0], b[0] = 1, 2
+	Room :: struct {
+		what:                   string,
+		backedUp, here, wanted: Head,
+	}
+	rooms := []Room {
+		{"later here", {3, a}, {8, b}, {8, b}},
+		{"later in the backup", {8, a}, {3, b}, {8, a}},
+		{"only here", NONE, {4, b}, {4, b}},
+		{"only in the backup", {4, a}, NONE, {4, a}},
+		{"the same", {5, a}, {5, a}, {5, a}},
+		{"a fork", {5, a}, {5, b}, {5, forked}},
+		{"a fork known here", {9, a}, {5, forked}, {9, forked}},
+		{"a fork known in the backup", {5, forked}, {9, b}, {9, forked}},
+	}
+	for overAnother in ([]bool{false, true}) {
+		backedUp, now := keyBackupTestStore(), keyBackupTestStore()
+		defer KeyStore_deinit(&backedUp)
+		defer KeyStore_deinit(&now)
+		for room, index in rooms {
+			if room.backedUp != NONE {
+				KeyStore_setRoomHead(&backedUp, index + 1, room.backedUp)
+			}
+			if room.here != NONE {
+				KeyStore_setRoomHead(&now, index + 1, room.here)
+			}
+		}
+		restored, config := keyBackupTestRestoreOver(root, "heads", &backedUp, &now, overAnother)
+		defer KeyStore_deinit(&restored)
+		defer Config_deinit(&config)
+		for room, index in rooms {
+			head := KeyStore_roomHead(restored, index + 1)
+			wanted := overAnother ? room.backedUp : room.wanted
+			assert(
+				head == wanted,
+				fmt.tprintf(
+					"%s, over another account %v: expected %v, got %v",
+					room.what,
+					overAnother,
+					wanted,
+					head,
+				),
+			)
+		}
+		configTestRemovePathIfExists(keyBackupTestJoin(root, "heads"))
+	}
+}
+
+// A conversation that is encrypted on either side stays so (#367): otherwise the server could show
+// a message without encryption in it as if nothing were wrong.
+@(test)
+testKeyBackupKeepsEncryptedConversations :: proc(t: ^testing.T) {
+	_ = t
+	root := configTestCreateTempDir("hc367_conversations")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	for overAnother in ([]bool{false, true}) {
+		backedUp, now := keyBackupTestStore(), keyBackupTestStore()
+		defer KeyStore_deinit(&backedUp)
+		defer KeyStore_deinit(&now)
+		KeyStore_markConversationEncrypted(&backedUp, 2)
+		KeyStore_markConversationEncrypted(&backedUp, 3)
+		KeyStore_markConversationEncrypted(&now, 3)
+		KeyStore_markConversationEncrypted(&now, 4)
+		restored, config := keyBackupTestRestoreOver(root, "marks", &backedUp, &now, overAnother)
+		defer KeyStore_deinit(&restored)
+		defer Config_deinit(&config)
+		for peer in 2 ..= 4 {
+			assert(
+				KeyStore_conversationEncrypted(restored, peer) == (peer < 4 || !overAnother),
+				fmt.tprintf("over another account %v: conversation %d", overAnother, peer),
+			)
+		}
+		assert(
+			len(restored.directConversations) == (overAnother ? 2 : 3),
+			"expected every conversation once",
+		)
+		configTestRemovePathIfExists(keyBackupTestJoin(root, "marks"))
+	}
 }
 
 // Without messages a backup says nothing of the cache files it does not have.
@@ -1578,7 +1984,7 @@ testKeyBackupStagingName :: proc(t: ^testing.T) {
 		keyStoreDir := keyStoreDirForProfile(dir, bob)
 		defer delete(keyStoreDir)
 		testing.expect_value(t, keyStoreDir, keyBackupTestJoin(dir, KEY_STORE_DIR_NAME))
-		loaded := keyBackupTestLoadConfig(dir)
+		loaded := keyBackupTestLoadConfig(t, dir)
 		defer Config_deinit(&loaded)
 		testing.expect_value(t, loaded.restored_key_stores, "")
 		pin, _ := keyBackupTestStoredPin(t, dir, loaded.servers[0])

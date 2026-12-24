@@ -6,7 +6,6 @@ import "core:crypto/mlkem"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 import ENet "vendor:ENet"
@@ -119,9 +118,7 @@ testRegistrationAddressNormalisesIPv4MappedAndGroupsIPv6 :: proc(t: ^testing.T) 
 // One address may hold only its share of the registering sessions; another is not affected.
 @(test)
 testRegistrationAddressShareOfRegisteringSessions :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	h.pm.config.registrationIPSessions = 2
@@ -159,9 +156,7 @@ testRegistrationAddressShareOfRegisteringSessions :: proc(t: ^testing.T) {
 // the bucket refills with time.
 @(test)
 testRegistrationAddressAttemptBucket :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	h.pm.config.registrationIPAttemptsBurst = 3
@@ -224,9 +219,7 @@ testRegistrationAddressAttemptBucket :: proc(t: ^testing.T) {
 // limit does not apply outside that mode.
 @(test)
 testRegistrationAddressRequestBucket :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	h.pm.config.registrationIPRequestsPerHour = 1
@@ -327,9 +320,7 @@ testRegistrationAddressRequestBucket :: proc(t: ^testing.T) {
 // The table forgets addresses whose buckets are full again and never grows past its cap.
 @(test)
 testRegistrationAddressTableIsBounded :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	h.pm.config.registrationIPAttemptsBurst = 2
@@ -381,9 +372,7 @@ testRegistrationAddressTableIsBounded :: proc(t: ^testing.T) {
 // made no sign-up request, so the address gets its reserved request token back.
 @(test)
 testRegistrationAddressRequestTokenReturnsOnDatabaseFailure :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	h.pm.config.registrationIPRequestsPerHour = 1
@@ -495,9 +484,7 @@ routerLimitsTestAge :: proc(
 // refusals take nothing, and the same address connects again once a token is back.
 @(test)
 testHandshakeAddressBucket :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	// One a minute, so no token comes back while the test runs.
@@ -536,9 +523,7 @@ testHandshakeAddressBucket :: proc(t: ^testing.T) {
 // address, not for what they carry. With a token each gets its own refusal, and costs it.
 @(test)
 testHandshakeAddressLimitDecidesBeforeReadingTheHello :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	h.pm.config.handshakeIPBurst = 2
@@ -579,9 +564,7 @@ testHandshakeAddressLimitDecidesBeforeReadingTheHello :: proc(t: ^testing.T) {
 // #258: a burst or a refill of 0 turns the handshake limit off, and then no address is tracked.
 @(test)
 testHandshakeAddressLimitOff :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -601,9 +584,7 @@ testHandshakeAddressLimitOff :: proc(t: ^testing.T) {
 // kept until every bucket is full again.
 @(test)
 testHandshakeAddressBucketSharesTheTable :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	h.pm.config.handshakeIPBurst = 2

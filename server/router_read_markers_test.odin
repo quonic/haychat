@@ -3,7 +3,6 @@ package server
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
-import "core:sync"
 import "core:testing"
 
 // Router tests for ClientMarkRead. They reuse the harnesses of router_test.odin and
@@ -58,9 +57,7 @@ routerTestReadMarkerSessions :: proc(
 
 @(test)
 testMainRouterMarkReadFansOutToEverySessionOfTheUser :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	sessions: RouterReadMarkerTestSessions
@@ -130,9 +127,7 @@ testMainRouterMarkReadFansOutToEverySessionOfTheUser :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterMarkReadThatMovesNothingSendsNothing :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	sessions: RouterReadMarkerTestSessions
@@ -151,9 +146,7 @@ testMainRouterMarkReadThatMovesNothingSendsNothing :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterMarkReadRefusesWithoutEndingTheSession :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	sessions: RouterReadMarkerTestSessions
@@ -212,9 +205,7 @@ testMainRouterMarkReadRefusesWithoutEndingTheSession :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterRejectsUnauthenticatedMarkRead :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
