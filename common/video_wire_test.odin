@@ -39,8 +39,9 @@ testVideoWireConstantsAndValues :: proc(t: ^testing.T) {
 		VIDEO_FRAGMENT_FLAG_KEYFRAME == 0x01 &&
 		VIDEO_FRAGMENT_FLAG_LAYER_SYNC == 0x02 &&
 		VIDEO_FRAGMENT_FLAG_DISCARDABLE == 0x04 &&
-		VIDEO_FRAGMENT_FLAG_SEALED == 0x08,
-		"expected flags KEYFRAME 1, LAYER_SYNC 2, DISCARDABLE 4, SEALED 8",
+		VIDEO_FRAGMENT_FLAG_SEALED == 0x08 &&
+		VIDEO_FRAGMENT_FLAG_RESENT == 0x10,
+		"expected flags KEYFRAME 1, LAYER_SYNC 2, DISCARDABLE 4, SEALED 8, RESENT 16",
 	)
 	assert(
 		u8(VideoStreamKind.Camera) == 0 && u8(VideoStreamKind.Screen) == 1,
@@ -293,5 +294,123 @@ testVideoFragmentDecodeErrors :: proc(t: ^testing.T) {
 	_, ok = encodeServerVideoFragment(serverVideoFragmentFromClient(bad, 1), serverBuffer[:])
 	assert(!ok, "expected an unknown codec refused")
 	_, ok = encodeClientVideoFragment(small, clientBuffer[:CLIENT_VIDEO_FRAGMENT_HEADER_SIZE + 3])
+	assert(!ok, "expected a short destination refused")
+}
+
+@(test)
+testVideoNackLayoutAndRoundTrip :: proc(t: ^testing.T) {
+	_ = t
+	assert(VIDEO_NACK_BLOCKS_MAX == 14, "expected 874 fragments in 14 blocks of 64")
+	assert(VIDEO_NACK_MAX_SIZE == 218, "expected a NACK of at most 218 bytes")
+	nack := VideoNack {
+		roomId       = 0x04030201,
+		senderUserId = 0x08070605,
+		kind         = .Screen,
+	}
+	// Fragments of one block share an entry; another block or frame starts a new one.
+	assert(VideoNack_add(&nack, 0x0D0C0B0A, 0), "expected room for the first fragment")
+	assert(VideoNack_add(&nack, 0x0D0C0B0A, 63), "expected room for the second fragment")
+	assert(VideoNack_add(&nack, 0x0D0C0B0A, 64 + 9), "expected room for another block")
+	assert(VideoNack_add(&nack, 0x0D0C0B0B, 1), "expected room for another frame")
+	assert(nack.entryCount == 3, fmt.tprintf("expected 3 entries, got %d", nack.entryCount))
+
+	buffer: [VIDEO_NACK_MAX_SIZE]u8
+	n, ok := encodeVideoNack(nack, buffer[:])
+	assert(ok && n == 10 + 3 * 13, fmt.tprintf("expected 49 bytes, got %d", n))
+	expected := [?]u8 {
+		0x01, 0x02, 0x03, 0x04, // roomId
+		0x05, 0x06, 0x07, 0x08, // senderUserId
+		0x01, // kind
+		0x03, // entryCount
+		0x0A, 0x0B, 0x0C, 0x0D, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0x80,
+		0x0A, 0x0B, 0x0C, 0x0D, 0x01, 0x00, 0x02, 0, 0, 0, 0, 0, 0,
+		0x0B, 0x0B, 0x0C, 0x0D, 0x00, 0x02, 0, 0, 0, 0, 0, 0, 0,
+	}
+	assert(mem.compare(buffer[:n], expected[:]) == 0, "expected the documented NACK layout")
+	decoded, decodeOK := decodeVideoNack(buffer[:n])
+	assert(decodeOK && decoded == nack, fmt.tprintf("expected the NACK back, got %v", decoded))
+
+	// The largest NACK, and one entry more than it holds.
+	full := VideoNack {
+		kind = .Camera,
+	}
+	for index in 0 ..< VIDEO_NACK_ENTRIES_MAX {
+		block := u8(VIDEO_NACK_BLOCKS_MAX - 1)
+		assert(VideoNack_addMask(&full, u32(index), block, max(u64)), "expected room")
+	}
+	assert(!VideoNack_add(&full, 99, 0), "expected a full NACK to refuse another entry")
+	last := (VIDEO_NACK_BLOCKS_MAX - 1) * VIDEO_NACK_BLOCK_FRAGMENTS
+	assert(
+		VideoNack_add(&full, VIDEO_NACK_ENTRIES_MAX - 1, last),
+		"expected a full NACK to take a fragment its last entry covers",
+	)
+	n, ok = encodeVideoNack(full, buffer[:])
+	assert(ok && n == VIDEO_NACK_MAX_SIZE, "expected the largest NACK to fill the buffer")
+	decoded, decodeOK = decodeVideoNack(buffer[:n])
+	assert(decodeOK && decoded == full, "expected the largest NACK back")
+}
+
+// Everything but exactly the announced, meaningful entries is refused whole.
+@(test)
+testVideoNackMalformed :: proc(t: ^testing.T) {
+	_ = t
+	nack := VideoNack {
+		roomId       = 1,
+		senderUserId = 2,
+		kind         = .Camera,
+	}
+	assert(VideoNack_add(&nack, 5, 3) && VideoNack_add(&nack, 6, 3), "expected two entries")
+	base: [VIDEO_NACK_HEADER_SIZE + 2 * VIDEO_NACK_ENTRY_SIZE]u8
+	n, ok := encodeVideoNack(nack, base[:])
+	assert(ok && n == len(base), "expected the NACK to encode")
+
+	for length in 0 ..< len(base) {
+		_, decodeOK := decodeVideoNack(base[:length])
+		assert(!decodeOK, fmt.tprintf("expected a NACK cut to %d bytes refused", length))
+	}
+	long: [len(base) + 1]u8
+	copy(long[:], base[:])
+	_, longOK := decodeVideoNack(long[:])
+	assert(!longOK, "expected trailing bytes refused")
+
+	Case :: struct {
+		offset: int,
+		value:  u8,
+		reason: string,
+	}
+	cases := [?]Case {
+		{8, 2, "an unknown kind"},
+		{9, 0, "no entries"},
+		{9, 1, "fewer entries than bytes"},
+		{9, 3, "more entries than bytes"},
+		{9, VIDEO_NACK_ENTRIES_MAX + 1, "too many entries"},
+		{14, VIDEO_NACK_BLOCKS_MAX, "a block no frame has"},
+		{15, 0, "an empty mask"},
+	}
+	for testCase in cases {
+		data := base
+		data[testCase.offset] = testCase.value
+		_, decodeOK := decodeVideoNack(data[:])
+		assert(!decodeOK, fmt.tprintf("expected %s refused", testCase.reason))
+	}
+
+	// The encoder refuses what the decoder would, and a destination that is too short.
+	bad := nack
+	bad.entryCount = 0
+	_, ok = encodeVideoNack(bad, base[:])
+	assert(!ok, "expected an empty NACK refused")
+	bad = nack
+	bad.entries[1].mask = 0
+	_, ok = encodeVideoNack(bad, base[:])
+	assert(!ok, "expected an empty mask refused")
+	bad = nack
+	bad.entries[0].block = VIDEO_NACK_BLOCKS_MAX
+	_, ok = encodeVideoNack(bad, base[:])
+	assert(!ok, "expected a bad block refused")
+	bad = nack
+	bad.kind = VideoStreamKind(7)
+	_, ok = encodeVideoNack(bad, base[:])
+	assert(!ok, "expected an unknown kind refused")
+	_, ok = encodeVideoNack(nack, base[:len(base) - 1])
 	assert(!ok, "expected a short destination refused")
 }

@@ -183,6 +183,8 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	// Protocol 43 (#259: the digests of the pinned accounts' bundles at sign-in).
 	{.ClientFetchUserKeyDigests, 247},
 	{.ServerUserKeyDigests, 248},
+	// Protocol 44 (#232: the relay's drops, told to the sender).
+	{.ServerVideoDrops, 249},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -244,6 +246,38 @@ testPayloadEnumWireValuesArePinned :: proc(t: ^testing.T) {
 		int(EncryptionKeyStatus.Outdated) == 1 &&
 		int(EncryptionKeyStatus.Current) == 2,
 		"expected EncryptionKeyStatus to stay None 0, Outdated 1, Current 2",
+	)
+	// Protocol 44 (#232): ServerVideoDrops carries drop reasons as numbers. Append new reasons at
+	// the end of the enum.
+	dropReasons := [?]VideoDropReason {
+		.UnknownPeer,
+		.NotInRoom,
+		.RateLimited,
+		.ByteLimited,
+		.Malformed,
+		.Replayed,
+		.TooOld,
+		.BadTag,
+		.Inactive,
+		.MalformedFragment,
+		.UnknownKind,
+		.UnknownCodec,
+		.WrongRoom,
+		.NoStream,
+		.WrongCodec,
+		.NotSealed,
+		.UnexpectedSeal,
+		.StreamRateLimited,
+	}
+	for reason, value in dropReasons {
+		assert(
+			int(reason) == value,
+			fmt.tprintf("expected VideoDropReason %v to stay %d, got %d", reason, value, int(reason)),
+		)
+	}
+	assert(
+		len(VideoDropReason) == len(dropReasons),
+		"expected every VideoDropReason value pinned here",
 	)
 	// Protocol 35 (#196): RoomLogStatus.error carries a RoomLogError as a number. Append new
 	// errors at the end of the enum.
@@ -681,9 +715,11 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// send an error refuses (#137: ProtocolErrorResponse.clientMessageId); 43 added the key
 	// digests of the sign-in (#259: ClientFetchUserKeyDigests, ServerUserKeyDigests) and accounts
 	// with only a version 1 bundle apart from accounts without one (#260: outdatedUserIds, and
-	// UserSummary.encryptionKey in place of hasEncryptionKey); 48 sealed the answer to the
-	// sign-in (#290: ServerAuthSuccess, ServerRegistrationRequired and ServerAuthFailure once the
-	// session has keys; no payload or enum changed, 44 to 47 belong to other branches).
+	// UserSummary.encryptionKey in place of hasEncryptionKey); 44
+	// added the VideoNack datagram, VideoReceiverReportEntry's fragment counts (#223) and
+	// ServerVideoDrops (#232); 48 sealed the answer to the sign-in (#290: ServerAuthSuccess,
+	// ServerRegistrationRequired and ServerAuthFailure once the session has keys; no payload or
+	// enum changed, 45 to 47 belong to other branches).
 	assert(
 		protocolVersion == 48,
 		fmt.tprintf("expected protocol version 48 for the sealed answer, got %d", protocolVersion),

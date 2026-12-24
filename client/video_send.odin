@@ -256,7 +256,8 @@ VideoStreamSender :: struct {
 	// The frame number would wrap: the owner ends the stream.
 	exhausted:       bool,
 	// Tests and the harness (video-forge): this many next frames go out with a clear header
-	// field changed after sealing, so receivers in an encrypted room must fail to open them.
+	// field changed after sealing, so receivers in an encrypted room must fail to open them. In
+	// a plaintext room they claim to be sealed, so the relay must drop them (UnexpectedSeal).
 	forgeFrames:     int,
 	// Encode thread only.
 	pacer:           VideoPacer,
@@ -528,8 +529,12 @@ videoStreamOnEncoded :: proc(userdata: rawptr, frame: ^VideoEncodedFrame) {
 	}
 	if sync.atomic_load(&stream.forgeFrames) > 0 {
 		sync.atomic_sub(&stream.forgeFrames, 1)
-		// The seal bound the real timestamp; the relay forwards the changed one.
-		header.timestamp ~= 1
+		if header.flags & common.VIDEO_FRAGMENT_FLAG_SEALED != 0 {
+			// The seal bound the real timestamp; the relay forwards the changed one.
+			header.timestamp ~= 1
+		} else {
+			header.flags |= common.VIDEO_FRAGMENT_FLAG_SEALED
+		}
 	}
 	if VideoStreamSender_sendFrame(stream, header, data) {
 		videoSendAdd(&stream.stats.framesSent, 1)

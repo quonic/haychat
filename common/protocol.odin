@@ -536,6 +536,8 @@ MessageType :: enum {
 	// fetching every bundle.
 	ClientFetchUserKeyDigests, // ClientFetchUserKeyDigestsPayload: accounts' bundle digests
 	ServerUserKeyDigests, // ServerUserKeyDigestsPayload: answer to ClientFetchUserKeyDigests
+	// Protocol 44 (#232): what the relay dropped of a sender's stream.
+	ServerVideoDrops, // ServerVideoDropsPayload: to the sender, only when something was dropped
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
