@@ -9,7 +9,7 @@ set -euo pipefail
 #               prints account_updated isAdmin true on the same session (#75). A makes B an
 #               admin: B's harness prints account_updated isAdmin true without reconnecting,
 #               and A sees user_updated. A revokes it again (admins cannot be kicked or banned).
-#   2. rename:  A renames B and locks the name: B sees account_updated with the new name, and
+#   2. rename:  A's own name in capitals is refused for B (#304). A renames B and locks the name: B sees account_updated with the new name, and
 #               B's reconnect (still asking for its old display name) signs in under it.
 #   3. kick:    A kicks B: B prints session_ended kicked and does not reconnect by itself; its
 #               `reconnect` signs in again.
@@ -180,6 +180,9 @@ expect_ok a admin-role "$user_b" off
 expect_event b "^\\{\"event\":\"account_updated\",.*\"isAdmin\":false," "$start_b" \
 	"client b did not see account_updated isAdmin false"
 echo "==> [admin] role passed"
+
+echo "==> [admin] rename: a name that looks like A's is refused, also with other letters (#304)"
+refused a "That name is already in use on this server" admin-rename "$user_b" lock "${nickname_a^^}"
 
 echo "==> [admin] rename: A renames B and locks it; B's reconnect keeps it"
 start_a=$(lines a)

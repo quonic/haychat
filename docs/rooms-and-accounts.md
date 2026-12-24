@@ -41,8 +41,8 @@ A display name has at least 3 characters and at most 32 bytes, and reads as it i
   those characters out instead, so nobody is locked out by a name they had yesterday.
 - **Names that look the same** count as the same: the server compares names without what does not
   show, without regard to case, and with characters that Unicode writes in several ways written in
-  one (its NFKC form, for example wide Latin letters). `Alice` cannot join a server with an
-  `alice`. Accounts that already had such names keep them and sign in as before. Letters of two
+  one (its NFKC form, for example wide Latin letters). Nobody can sign up as
+  `Alice` on a server that has an `alice`. Accounts that already had such names keep them and sign in as before. Letters of two
   scripts that only look alike are different ones to the server: a Cyrillic `а` in place of a Latin
   `a` makes another name. Compare the account's [safety number](user-guide.md#encryption-keys) when
   it matters who somebody is.
