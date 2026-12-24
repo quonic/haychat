@@ -310,6 +310,46 @@ testRouterMessageChangeRefusalsNameTheirMessage :: proc(t: ^testing.T) {
 		routerTestExpectProtocolError(&h, peers[:], refusal.message)
 		routerTestExpectNoNetworkMessage(&h, "expected the refusal alone")
 	}
+
+	// Moderation (protocol 45, #154): an unsigned delete of a session that is no admin goes to
+	// the statement, which decides; the router holds no cached answer. No refusal says more
+	// about a message the account cannot read than that it was not found.
+	moderationRefusals := [?]struct {
+		outcome: common.MessageChangeOutcome,
+		message: string,
+	} {
+		{.NotModerator, "Manage messages permission required (message 701)"},
+		{.AdminMessage, "Only an admin can delete an admin's message (message 701)"},
+		{.NotMember, "Not a room member (message 701)"},
+		{.NotFound, "Message not found (message 701)"},
+	}
+	for refusal in moderationRefusals {
+		routerTestSendSealed(
+			&h,
+			&sessions.alice,
+			1,
+			.ClientDeleteRoomMessage,
+			common.ClientDeleteRoomMessagePayload{roomId = 1, messageId = 701},
+		)
+		query := routerPollDatabaseQuery(&h)
+		request, ok := query.request.(common.DatabaseMessageChangeRequest)
+		assert(
+			ok && request.action == .DeleteRoom && request.moderation && request.actorUserId == 42,
+			fmt.tprintf("expected a moderation delete by user 42, got %v", query.request),
+		)
+		IPC__database_query_request_deinit(query.request)
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			query.request_id,
+			common.DatabaseQueryResponse {
+				success = true,
+				result = common.DatabaseMessageChangeResult{outcome = refusal.outcome},
+			},
+		)
+		routerTestExpectProtocolError(&h, peers[:], refusal.message)
+		routerTestExpectNoNetworkMessage(&h, "expected the refusal alone")
+	}
 }
 
 // D5, D8: an admin's delete carries no signature; the deleted message's files end their
@@ -336,8 +376,8 @@ testRouterAdminRoomDeleteRemovesFilesAndTellsReaders :: proc(t: ^testing.T) {
 	query := routerPollDatabaseQuery(&h)
 	request, ok := query.request.(common.DatabaseMessageChangeRequest)
 	assert(
-		ok && request.action == .DeleteRoom && request.adminDelete && request.actorUserId == 42,
-		fmt.tprintf("expected an admin delete, got %v", query.request),
+		ok && request.action == .DeleteRoom && request.moderation && request.actorUserId == 42,
+		fmt.tprintf("expected a moderation delete, got %v", query.request),
 	)
 	IPC__database_query_request_deinit(query.request)
 	blob := common.AttachmentBlobID{0 = 0x51, 15 = 0x52}

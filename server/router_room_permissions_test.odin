@@ -92,6 +92,25 @@ routerRoomPermissionsTestMember :: proc(
 	return {}, false
 }
 
+// Every refusal of the grants statement has a sentence, and ManageMessages for everyone
+// (protocol 45, #154) says what may have it instead.
+@(test)
+testRoomPermissionsRefusalsHaveASentence :: proc(t: ^testing.T) {
+	_ = t
+	for outcome in common.DatabaseRoomPermissionsOutcome {
+		message := MainRouterState_roomPermissionsRefusalMessage(outcome)
+		assert(
+			(len(message) > 0) == (outcome != .Applied),
+			fmt.tprintf("expected a sentence for every refusal, got %q for %v", message, outcome),
+		)
+	}
+	assert(
+		MainRouterState_roomPermissionsRefusalMessage(.NotForEveryone) ==
+		"Only roles can be given Manage messages",
+		"expected the refusal to name the permission",
+	)
+}
+
 // A join without SpeakInVoice is accepted, and the route tells the relay to drop the session's
 // frames; a room list that grants it again clears the flag, so live changes reach the relay.
 @(test)

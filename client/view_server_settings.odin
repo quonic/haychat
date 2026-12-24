@@ -1137,6 +1137,12 @@ viewAdminPager :: proc(
 ADMIN_ROOMS_MANAGE_REASON :: "Needs a role that manages rooms."
 ADMIN_ROOMS_MEMBERS_REASON :: "Needs a role that manages room members."
 
+// How far in a checkbox row's label starts: the padding, the box and the gap after it.
+@(private = "file")
+adminCheckboxLabelInset :: proc(ctx: ^ui.Context) -> f32 {
+	return ui.dp(ctx, ctx.theme.padding) + ui.dp(ctx, 16) + ui.dp(ctx, 8)
+}
+
 // A checkbox row: a box, ticked when checked, and the label, the whole row one button. A
 // disabled one is drawn muted and never clicks.
 adminCheckbox :: proc(
@@ -1159,7 +1165,7 @@ adminCheckbox :: proc(
 	inner := ui.shrink(box, max(1, ui.dp(ctx, 2)))
 	ui.fillRoundedRect(ctx, inner, radius, checked ? ctx.theme.primary : ctx.theme.elevated)
 	text := row
-	_ = ui.cutLeft(&text, pad + size + ui.dp(ctx, 8))
+	_ = ui.cutLeft(&text, adminCheckboxLabelInset(ctx))
 	ui.label(ctx, text, label, enabled ? ctx.theme.fg : ctx.theme.fgMuted)
 	return clicked
 }
@@ -1299,8 +1305,8 @@ viewAdminRoles :: proc(
 	return
 }
 
-// The role form: the name (fixed for the built-in role), one checkbox per delegable
-// permission, a note, and Create or Save, Delete… and Cancel.
+// The role form: the name (fixed for the built-in role), one checkbox per delegable permission
+// with what it lets the role do under it, a note, and Create or Save, Delete… and Cancel.
 @(private = "file")
 viewAdminRoleEditor :: proc(
 	state: ^State,
@@ -1325,8 +1331,11 @@ viewAdminRoleEditor :: proc(
 		boxH += ui.lineHeight(ctx) + labelGap + inputH + labelGap
 	}
 	boxH += ui.lineHeight(ctx) + labelGap
-	boxH += f32(len(view.permissions)) * rowH + labelGap
-	boxH += noteH + labelGap * 2 + rowH
+	inset := adminCheckboxLabelInset(ctx)
+	for row in view.permissions {
+		boxH += rowH + ui.wrappedTextHeight(ctx, row.note, innerW - inset)
+	}
+	boxH += labelGap + noteH + labelGap * 2 + rowH
 	inner := adminBox(ctx, column, boxH)
 	ui.label(ctx, ui.cutTop(&inner, ui.lineHeight(ctx, .Bold)), view.title, ctx.theme.fg, .Bold)
 	_ = ui.cutTop(&inner, labelGap)
@@ -1358,6 +1367,9 @@ viewAdminRoleEditor :: proc(
 		) {
 			action = {kind = .ToggleRolePermission, roleID = roleID, permission = row.permission}
 		}
+		noteRect := ui.cutTop(&inner, ui.wrappedTextHeight(ctx, row.note, innerW - inset))
+		_ = ui.cutLeft(&noteRect, inset)
+		ui.wrappedLabel(ctx, noteRect, row.note, ctx.theme.fgMuted)
 	}
 	_ = ui.cutTop(&inner, labelGap)
 	serverSettingsWrapped(ctx, &inner, view.note, ctx.theme.fgMuted)

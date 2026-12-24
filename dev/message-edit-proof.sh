@@ -10,7 +10,7 @@ set -euo pipefail
 #                   carries editCount 1 and the latest version.
 #   2. refusals:    B edits and deletes A's message (--unchecked, past the client's own check):
 #                   the server refuses both, naming the message. A's forged edit (--forge, a bad
-#                   signature) is refused too. B, no admin, is refused an admin delete.
+#                   signature) is refused too. B, no moderator, is refused an unsigned delete.
 #   3. room delete: A deletes its message: B prints message_deleted, removedByServer false, and
 #                   B's history shows the tombstone. A (an admin) deletes B's message without a
 #                   signature: both print it removedByServer true.
@@ -35,6 +35,13 @@ set -euo pipefail
 #                   for its chain, in exactly one message_edited once it settled (#156); A's
 #                   signed delete reaches B, and A's admin delete of B's sealed message reads
 #                   "Removed by the server" (removedByServer) for both.
+#   8. moderation:  (protocol 45, #154) A gives a role Manage messages in #general (refused for
+#                   everyone) and gives B the role: B's room_list says so and B deletes C's
+#                   message, which reads "Removed by the server" for C. B is refused A's (an
+#                   admin's) message, one in the encrypted room (no grant there), and C's next
+#                   one once the role is gone. C gets a role with the server permission: it
+#                   deletes B's sealed message in the encrypted room and is refused one from
+#                   before its From join, as if it did not exist, and one in a room it is not in.
 #
 # dev/live-proof.sh --edits (and --all) runs it against its throwaway server. It needs bash,
 # coreutils, sha256sum and psql (make-admin.sql and the key removal, through the
@@ -222,7 +229,7 @@ history_entry+="\"editStatus\":\"verified\",\"deleted\":false,\"removedByServer\
 	fail "client b's history does not show the latest version"
 echo "==> [edits] room edit passed"
 
-echo "==> [edits] 2. refusals: someone else's message, a forged edit, an admin delete by B"
+echo "==> [edits] 2. refusals: someone else's message, a forged edit, an unsigned delete by B"
 bstart=$(lines b)
 expect_ok b msg-edit 1 "$first" --unchecked "hijacked $run_tag"
 expect_refusal b "You can only edit or delete your own messages (message $first)" "$bstart" \
@@ -233,8 +240,8 @@ expect_refusal b "You can only edit or delete your own messages (message $first)
 	"client b's delete of a's message was not refused"
 bstart=$(lines b)
 expect_ok b msg-delete 1 "$first" admin
-expect_refusal b "Admin permission required (message $first)" "$bstart" \
-	"client b's admin delete was not refused"
+expect_refusal b "Manage messages permission required (message $first)" "$bstart" \
+	"client b's unsigned delete was not refused"
 astart=$(lines a)
 expect_ok a msg-edit 1 "$first" --forge "forged $run_tag"
 expect_refusal a "Invalid message edit signature (message $first)" "$astart" \
@@ -527,6 +534,92 @@ expect_ok a msg-delete "$secret_room" "$sealed_from_b" admin
 expect_deleted a room "$secret_room" "$sealed_from_b" true "$astart"
 expect_deleted b room "$secret_room" "$sealed_from_b" true "$bstart"
 echo "==> [edits] encrypted room passed"
+
+echo "==> [edits] 8. moderation: Manage messages from a room's grant and from a server role"
+# save_role NAME PERMISSIONS: A creates the role; its ID in role_id.
+save_role() {
+	local name=$1 permissions=$2 start
+	start=$(lines a)
+	expect_ok a roles-save 0 "$permissions" "$name"
+	expect_event a "^\\{\"event\":\"admin_result\",.*\"action\":\"role-save\"," "$start" \
+		"client a got no admin_result for the role $name"
+	role_id=$(json_field "$last_event" roleID)
+}
+# said CLIENT ROOM TEXT: CLIENT posts TEXT in ROOM; its ID, as CLIENT sees it, in message_id.
+said() {
+	local client=$1 room=$2 text=$3 start
+	start=$(lines "$client")
+	expect_ok "$client" send "$room" "$text"
+	expect_event "$client" \
+		"^\\{\"event\":\"room_(chat|opened)\",.*\"roomID\":$room,.*\"content\":\"$text\"\\}$" \
+		"$start" "client $client did not see its own \"$text\""
+	message_id=$(json_field "$last_event" messageID)
+}
+# refused_moderation CLIENT ROOM MESSAGE WHY: CLIENT's unsigned delete is refused with WHY.
+refused_moderation() {
+	local client=$1 room=$2 message=$3 why=$4 start
+	start=$(lines "$client")
+	expect_ok "$client" msg-delete "$room" "$message" admin
+	expect_refusal "$client" "$why (message $message)" "$start" \
+		"client $client's delete of message $message was not refused with \"$why\""
+}
+everyone=send,speak,attach-files,share-camera,share-screen
+save_role "edit-hall-$run_tag" none
+hall_role=$role_id
+astart=$(lines a)
+expect_ok a room-permissions-set 1 "$everyone,manage-messages"
+expect_refusal a "Only roles can be given Manage messages" "$astart" \
+	"everyone could be given Manage messages"
+astart=$(lines a)
+expect_ok a room-permissions-set 1 "$everyone" "$hall_role=manage-messages"
+granted="^\\{\"event\":\"room_permissions\",\"serverID\":1,\"roomID\":1,.*\"roleID\":$hall_role,"
+granted+="\"permissions\":\\[\"manage-messages\"\\]"
+expect_event a "$granted" "$astart" "client a did not see the role's grant stored"
+bstart=$(lines b)
+expect_ok a roles-assign "$user_b" "$hall_role"
+listed="\"name\":\"general\",[^}]*\"myPermissions\":\\[[^]]*\"manage-messages\"\\]"
+expect_event b "^\\{\"event\":\"room_list\",.*$listed" "$bstart" \
+	"client b's room list does not give it Manage messages in #general"
+cstart=$(lines c)
+said c 1 "spam from c $run_tag"
+from_c=$message_id
+bstart=$(lines b)
+cstart=$(lines c)
+expect_ok b msg-delete 1 "$from_c" admin
+expect_deleted b room 1 "$from_c" true "$bstart"
+expect_deleted c room 1 "$from_c" true "$cstart"
+said a 1 "from the admin $run_tag"
+refused_moderation b 1 "$message_id" "Only an admin can delete an admin's message"
+said c "$secret_room" "sealed from c $run_tag"
+refused_moderation b "$secret_room" "$message_id" "Manage messages permission required"
+said c 1 "after the role $run_tag"
+bstart=$(lines b)
+expect_ok a roles-assign "$user_b" none
+expect_event b "^\\{\"event\":\"room_list\"," "$bstart" "client b got no room list without the role"
+[[ "$last_event" != *manage-messages* ]] || fail "client b keeps Manage messages: $last_event"
+refused_moderation b 1 "$message_id" "Manage messages permission required"
+# The server permission: every room C is in, the encrypted one included, as far as it reads.
+save_role "edit-server-$run_tag" manage-messages
+cstart=$(lines c)
+expect_ok a roles-assign "$user_c" "$role_id"
+expect_event c "^\\{\"event\":\"account_updated\",.*\"permissions\":\\[\"manage-messages\"\\]," \
+	"$cstart" "client c did not see its new permission"
+said b "$secret_room" "sealed spam from b $run_tag"
+sealed_spam=$message_id
+bstart=$(lines b)
+cstart=$(lines c)
+expect_ok c msg-delete "$secret_room" "$sealed_spam" admin
+expect_deleted c room "$secret_room" "$sealed_spam" true "$cstart"
+expect_deleted b room "$secret_room" "$sealed_spam" true "$bstart"
+refused_moderation c "$join_room" "$early" "Message not found"
+start=$(lines a)
+expect_ok a room-create text,member-invite "edit-closed-$run_tag" "without c"
+expect_event a "^\\{\"event\":\"room_created\",.*\"name\":\"edit-closed-$run_tag\"," "$start" \
+	"client a did not receive room_created for the closed room"
+closed_room=$(json_field "$last_event" roomID)
+said a "$closed_room" "not for c $run_tag"
+refused_moderation c "$closed_room" "$message_id" "Not a room member"
+echo "==> [edits] moderation passed"
 
 stop_client a
 stop_client b

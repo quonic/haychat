@@ -30,6 +30,7 @@ testRoomPermissionBitsMatchTheEnum :: proc(t: ^testing.T) {
 			{DATABASE_ROOM_PERMISSION_ATTACH_FILES_SQL, .AttachFiles},
 			{DATABASE_ROOM_PERMISSION_SHARE_CAMERA_SQL, .ShareCamera},
 			{DATABASE_ROOM_PERMISSION_SHARE_SCREEN_SQL, .ShareScreen},
+			{DATABASE_ROOM_PERMISSION_MANAGE_MESSAGES_SQL, .ManageMessages},
 		}) {
 		expected := fmt.tprintf("%d", common.roomPermissionsMask({bit.permission}))
 		assert(
@@ -46,6 +47,11 @@ testRoomPermissionBitsMatchTheEnum :: proc(t: ^testing.T) {
 		DATABASE_ROOM_PERMISSIONS_ALL_SQL ==
 		fmt.tprintf("%d", common.roomPermissionsMask(common.ROOM_PERMISSIONS_ALL)),
 		"expected the every-permission literal to be ROOM_PERMISSIONS_ALL",
+	)
+	assert(
+		DATABASE_ROOM_PERMISSIONS_EVERYONE_SQL ==
+		fmt.tprintf("%d", common.roomPermissionsMask(common.ROOM_PERMISSIONS_EVERYONE)),
+		"expected the literal for what everyone may get to be ROOM_PERMISSIONS_EVERYONE",
 	)
 	// What migration 12 gave every room (send and speak), what migration 15 made the default
 	// grant (protocol 27: attach files too), and what migration 19 makes it (protocol 36: share
