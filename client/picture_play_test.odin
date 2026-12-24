@@ -1393,6 +1393,29 @@ testFlashesInTurn :: proc(t: ^testing.T) {
 				9,
 			},
 			{
+				// After two flashes, 26 % go back on their change two pictures ago, half of them
+				// up, and are the third. 18 % go back with them on the picture before, too few for
+				// one, and can still be in the fourth with the next picture.
+				"pixels beside a flash",
+				{60, 60},
+				proc(step, x, y: int) -> bool {
+					share := (x + y * 37) % 100
+					changes: int
+					switch {
+					case share < 26:
+						changes = int(step >= 5) + int(step >= 7)
+					case share < 44:
+						changes = clamp(step - 4, 0, 4)
+					case share < 56:
+						changes = clamp(step - 6, 0, 2)
+					case share < 86:
+						return step == 1 || step == 3
+					}
+					return (changes + share) % 2 == 1
+				},
+				8,
+			},
+			{
 				// A third of all pixels goes back with each picture, half of them up, on changes of
 				// two to five pictures ago.
 				"pixels that change when they like",
