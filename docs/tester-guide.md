@@ -242,7 +242,8 @@ one server, and keep chatting anywhere while you are.
     a microphone, or lost it, and another one comes ("Microphone found: …" in the voice bar):
     press **Unmute**.
   - **Unmute** does nothing: there is no microphone, or **No microphone (listen only)** is chosen
-    in Settings → Voice. The voice bar says which.
+    in Settings → Voice. The voice bar says which. If another program has the microphone, close
+    that and press **Unmute** again: it looks for a microphone each time.
   - Open **Test microphone** and speak: the meter should move, and its bar should cross the
     threshold line while you talk. If it stays under the line, move the **voice activity
     threshold** to the left (lower) or raise the **input gain**.

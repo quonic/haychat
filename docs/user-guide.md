@@ -626,7 +626,8 @@ the echo of what it plays when WebRTC audio processing is available (see
   available: …", or the server's refusal) with **Dismiss** when voice failed. You can join without a
   microphone, to listen: the bar says why there is none, and on Windows where to allow it when
   Windows keeps it from programs. The others see you as "muted", and you cannot unmute until there
-  is one. The first microphone that comes then, also the one you always use or chose in Settings →
+  is one. **Unmute** looks for one again, for example after you closed another program that was
+  using it. The first microphone that comes then, also the one you always use or chose in Settings →
   Voice, is taken muted, and the bar names it until you press **Unmute**. When your only microphone
   goes away while you are in voice, you stay in the room and hear the others; the bar says that they
   do not hear you. When it is back, it is used as before, muted or not, and so is the one you chose

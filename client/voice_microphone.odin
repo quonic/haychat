@@ -28,6 +28,7 @@ VoiceMicrophone :: struct {
 	listed:  [dynamic]string, // Owned. Those that the engine before this one saw last
 	missing: bool, // Voice was without one since the last one was used
 	silent:  bool, // The user joined without one or chose to have none, and none came since
+	opened:  bool, // An engine has run since the user joined
 	stoodIn: bool, // The engine before this one had the default in place of the chosen one
 	found:   string, // Owned. The other one that was taken muted, while the voice bar names it
 }
@@ -64,6 +65,9 @@ State_voiceMicrophoneOpened :: proc(
 	assert(engine.thread == nil, "the mute must be decided before the engine's thread runs")
 	microphone := &state.voice.microphone
 	source := engine.config.source
+	// Not always .Join: the connection may have gone before the server answered the user's.
+	first := !microphone.opened
+	microphone.opened = true
 	if source.kind != .Device {
 		microphone.silent = source.kind == .None
 		voiceSetOwnedText(&microphone.found, "")
@@ -73,9 +77,12 @@ State_voiceMicrophoneOpened :: proc(
 		// Whoever joins starts anew, however the session before ended: with the microphone there
 		// is, and with the mute that the voice bar shows.
 		microphone.missing = false
-		microphone.silent = engine.microphoneMissing
 		voiceSetOwnedText(&microphone.found, "")
 		voiceDeleteNames(&microphone.listed)
+	}
+	if first {
+		// Whoever joined to listen only and has chosen a microphone since is silent already.
+		microphone.silent ||= engine.microphoneMissing
 	}
 	went := voiceDevicesWent(microphone.listed[:], engine.microphonesSeen[:])
 	unasked := microphone.missing || went

@@ -319,8 +319,7 @@ buildVoiceBarView :: proc(
 	view: VoiceBarView,
 ) {
 	voice := &state.voice
-	// Whoever had a microphone and lost it can still mute, for when it comes back.
-	view.muted = voice.muted || voice.microphone.silent
+	view.muted = ClientVoiceState_offersUnmute(voice)
 	if view.muted {
 		view.muteBlocker = State_voiceUnmuteBlocker(state)
 	}

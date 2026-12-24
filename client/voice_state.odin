@@ -224,6 +224,12 @@ ClientVoiceState_showsMuted :: proc(voice: ^ClientVoiceState) -> bool {
 	return voice.muted || voice.microphone.silent || missing
 }
 
+// Whether the voice bar's button is Unmute: the user muted, or has not been heard in this session
+// for want of a microphone (#320). Whoever had one and lost it can still mute, for when it is back.
+ClientVoiceState_offersUnmute :: proc(voice: ^ClientVoiceState) -> bool {
+	return voice.muted || voice.microphone.silent
+}
+
 // Why the user cannot unmute now, "" when they can.
 State_voiceUnmuteBlocker :: proc(state: ^State) -> string {
 	voice := &state.voice
@@ -289,8 +295,10 @@ State_voiceSendJoin :: proc(
 ) {
 	state.voice.rejoining = rejoin
 	if !rejoin {
-		// Known before the engine opens, so the others never see such a client unmuted.
+		// Known before the engine opens, so the others never see such a client unmuted. That no
+		// microphone opens is known, and told, only once the server has answered.
 		state.voice.microphone.silent = voiceSourceIsNone(state.voice.engineTemplate.source)
+		state.voice.microphone.opened = false
 	}
 	state.voice.mutedTold = ClientVoiceState_showsMuted(&state.voice)
 	return State_voiceSendControl(
@@ -420,6 +428,18 @@ State_setVoiceMuted :: proc(state: ^State, muted: bool) {
 		VoiceEngine_setMuted(state.voice.engine, muted || state.voice.speakDenied)
 	}
 	State_voiceSendState(state)
+}
+
+// The voice bar's Mute or Unmute. Without a microphone Unmute looks for one again: another program
+// may have had it when voice opened, and no event tells that it is free. It comes muted like any
+// that voice finds, so the user is heard after the next click.
+State_voiceToggleMuted :: proc(state: ^State) {
+	muted := ClientVoiceState_offersUnmute(&state.voice)
+	if muted && State_voiceUnmuteBlocker(state) == VOICE_UNMUTE_NO_MICROPHONE {
+		_ = State_voiceRetryMicrophone(state)
+		return
+	}
+	State_setVoiceMuted(state, !muted)
 }
 
 // Deafen stops playback at once, then tells the server, which stops relaying to the session.
