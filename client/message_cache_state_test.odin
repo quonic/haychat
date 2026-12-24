@@ -848,6 +848,8 @@ testMessageCachePicturesGoWithTheirFile :: proc(t: ^testing.T) {
 			fileSize = 2000,
 			name = strings.clone("meme.png"),
 			mediaType = strings.clone("image/png"),
+			width = 3024,
+			height = 4032,
 		},
 	)
 	send, envelope, _ := dmTestSend(
@@ -883,6 +885,9 @@ testMessageCachePicturesGoWithTheirFile :: proc(t: ^testing.T) {
 	cacheTestDirectPage(&test, rows[:], stripped = true)
 	cacheTestPump(bob)
 	cacheTestExpectText(t, bob, 100, "look at this")
+	// The size comes from the record's sealed bytes (protocol 52): the page has none.
+	shown, shownOK := State_attachmentFile(bob, ref)
+	testing.expect(t, shownOK && shown.width == 3024 && shown.height == 4032)
 	testing.expect_value(t, State_showPicture(bob, ref), "")
 	State_pollPictures(bob, time.tick_now())
 	load := State_picture(bob, ref)

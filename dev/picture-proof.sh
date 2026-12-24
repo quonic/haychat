@@ -11,7 +11,9 @@ set -euo pipefail
 #                 waits for B (rule ask) and nothing loads. A, who wrote it, has it loaded. B
 #                 answers, and it loads: the bytes are the photo's. After a restart B's answer in
 #                 the history is enough (the harness does not save config.json). B switches A off:
-#                 A's next photo waits, also after B writes again, until B switches A on.
+#                 A's next photo waits, also after B writes again, until B switches A on. The
+#                 messages state the photos' sizes as shown (protocol 52), sealed here, signed in
+#                 #general below, and still do in the history.
 #   2. public:    registration is Open, so a photo in #general waits. A closes sign-up and it
 #                 loads; A opens it again: the loaded one stays, and the next photo waits until B
 #                 chooses Always load pictures here for the room.
@@ -109,7 +111,8 @@ user_id() {
 }
 
 # send_file TARGET FILE [OPTION]: A uploads FILE and sends it with a message to a room or @USER,
-# and B hears of it. The message's ID ends up in sent_message.
+# and B hears of it. The message's ID ends up in sent_message, and the size that it states for its
+# picture in sent_size.
 send_file() {
 	local target=$1 file=$2 option=${3:-} start id line blob
 	start=$(lines a)
@@ -128,6 +131,17 @@ send_file() {
 		line=$(expect_event b "\"event\":\"room_(chat|opened)\".*\"blobID\":\"$blob\"" "$start")
 		sent_message=$(json_field "$line" messageID)
 	fi
+	sent_size=$(size_in "$line")
+}
+
+# size_in LINE: the picture's size that the (last) file in a message's JSON states.
+size_in() {
+	echo "$(json_field "$1" width)x$(json_field "$1" height)"
+}
+
+# expect_size WHAT SIZE EXPECTED
+expect_size() {
+	[[ "$2" == "$3" ]] || fail "$1: expected the picture's size to be $3, got $2"
 }
 
 # picture_of CLIENT MESSAGE: what `pictures` lists for the message's first file.
@@ -241,6 +255,8 @@ expect_event b '"event":"direct_message".*"content":"look at this"}' "$start" >/
 # A photo goes without its details (#287), so B gets the cleaned one.
 send_file "@$b_id" "$photo_dir/photo.jpg"
 direct_message=$sent_message
+# The file says 24x16 and to turn it.
+expect_size "a sealed message" "$sent_size" 16x24
 expect_ok b "picture-view @$a_id"
 expect_waiting b "$direct_message"
 astart=$(lines a)
@@ -261,7 +277,8 @@ start_client b "pic-b-$run_tag"
 expect_connected b
 start=$(lines b)
 expect_ok b "dm-history $a_id"
-expect_event b '"event":"direct_history"' "$start" >/dev/null
+line=$(expect_event b '"event":"direct_history"' "$start")
+expect_size "the history" "$(size_in "$line")" 16x24
 expect_ok b "picture-view @$a_id"
 expect_loaded b "$direct_message" "$photo_dir/photo.clean.jpg" "$start"
 # Switched off by the user it stays off, also when they write.
@@ -276,6 +293,7 @@ expect_loaded b "$sent_message" "$photo_dir/photo.clean.png" "$start"
 echo "==> [pictures] 2. a Public room waits while anyone can sign up"
 send_file 1 "$photo_dir/photo.png"
 first_public=$sent_message
+expect_size "a signed message" "$sent_size" 16x24
 expect_ok b "picture-view 1"
 expect_waiting b "$first_public"
 start=$(lines b)
@@ -312,6 +330,7 @@ for index in 0 1 2 3; do
 	memes+=("$work_dir/meme-$index.png")
 	head -c $((6 * 1024 * 1024 + index)) /dev/urandom >"${memes[index]}"
 	send_file "$room_id" "${memes[index]}" --as-is
+	expect_size "a file that is no picture" "$sent_size" 0x0
 	memes_sent+=("$sent_message")
 done
 
