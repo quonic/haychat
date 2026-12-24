@@ -12,7 +12,10 @@ package client
 // with attachments names those blob IDs (State_sendChannelChat, State_sendDirectMessageTo, the
 // harness's --attach); the references go out signed (plaintext, v2 label) or inside the seal
 // with only blob IDs and sizes outside. An upload is forgotten once this account's own message
-// listing it comes back from the server.
+// listing it comes back from the server. A photo goes up without its details (#287) unless the
+// user or the setting remove_photo_details says otherwise: the worker leaves them out as it reads
+// the file (attachment_transfer.odin, client/picture), so the size it is sent with, and whether
+// that fits the limits, is known only there.
 //
 // Receiving: every shown message keeps the files the client checked as MessageFile entries
 // (RoomMessageEntry.files, DirectMessageEntry.files), which the harness prints and the file
@@ -35,6 +38,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:unicode/utf8"
+import "picture"
 
 ATTACHMENT_FILE_EMPTY_TEXT :: "The file is empty"
 
@@ -55,7 +59,7 @@ MessageFile :: struct {
 }
 
 MessageFile_deinit :: proc(file: ^MessageFile) {
-	delete(file.name)
+	common.wipeAndDeleteString(&file.name)
 	delete(file.mediaType)
 	crypto.zero_explicit(&file.key, size_of(file.key))
 	file^ = {}
@@ -156,11 +160,12 @@ UploadedAttachment :: struct {
 	name:            string,
 	mediaType:       string,
 	path:            string, // where the file was, to upload it again (State_composerReturnFiles)
+	detailsRemoved:  picture.Details, // what a photo was sent without (#287)
 }
 
 UploadedAttachment_deinit :: proc(upload: ^UploadedAttachment) {
-	delete(upload.path)
-	delete(upload.name)
+	common.wipeAndDeleteString(&upload.path)
+	common.wipeAndDeleteString(&upload.name)
 	delete(upload.mediaType)
 	crypto.zero_explicit(&upload.key, size_of(upload.key))
 	upload^ = {}
@@ -181,8 +186,8 @@ PendingAttachmentUpload :: struct {
 }
 
 PendingAttachmentUpload_deinit :: proc(pending: ^PendingAttachmentUpload) {
-	delete(pending.path)
-	delete(pending.name)
+	common.wipeAndDeleteString(&pending.path)
+	common.wipeAndDeleteString(&pending.name)
 	delete(pending.mediaType)
 	pending^ = {}
 }
@@ -208,6 +213,29 @@ State_attachmentLimits :: proc(state: ^State, serverID: int) -> common.Attachmen
 		return {}
 	}
 	return state.serverConnections[index].attachmentLimits
+}
+
+// Why the server would refuse a file of stored bytes (static), or "". Limits that are not enabled
+// refuse nothing.
+attachmentLimitRefusal :: proc(limits: common.AttachmentLimits, stored: u64) -> string {
+	if !limits.enabled {
+		return ""
+	}
+	if stored > limits.maxBytes {
+		return common.ATTACHMENT_TOO_LARGE_MESSAGE
+	}
+	if limits.quotaBytes > 0 && limits.usedBytes + stored > limits.quotaBytes {
+		return common.ATTACHMENT_QUOTA_MESSAGE
+	}
+	return ""
+}
+
+// The server no longer stores bytes of this account's files.
+State_attachmentsNoteFreed :: proc(state: ^State, serverID: int, bytes: u64) {
+	if index := State_serverConnectionIndex(state^, serverID); index >= 0 {
+		limits := &state.serverConnections[index].attachmentLimits
+		limits.usedBytes = limits.usedBytes > bytes ? limits.usedBytes - bytes : 0
+	}
 }
 
 // Whether a file for this conversation is uploaded sealed: an encrypted room's are, and a direct
@@ -296,11 +324,15 @@ attachmentMediaTypeFor :: proc(name: string) -> string {
 // (D18); checkLimits = false skips the size and quota checks, so the harness can show the
 // server refusing them (attach-upload --unchecked). Returns the transfer ID its events carry,
 // or why it cannot start (static or temp).
+//
+// removeDetails leaves out what a photo says about where, when and with what it was taken (#287).
+// Its size without them is known only to the worker, which then checks the limits.
 State_uploadAttachment :: proc(
 	state: ^State,
 	serverID, roomID, recipientUserID: int,
 	path: string,
 	checkLimits := true,
+	removeDetails := true,
 ) -> (
 	transferID: int,
 	errorMessage: string,
@@ -331,9 +363,15 @@ State_uploadAttachment :: proc(
 		return 0, "Cannot read the file"
 	}
 	size, sizeErr := os.file_size(file)
+	head: [picture.SIGNATURE_BYTES]u8
+	headLength, _ := os.read_at(file, head[:], 0)
 	os.close(file)
 	if sizeErr != nil || size < 0 {
 		return 0, "Cannot read the file"
+	}
+	cleaned := removeDetails && picture.formatOf(head[:max(headLength, 0)]) != .None
+	if !checkLimits {
+		limits = {}
 	}
 	stored := u64(size)
 	if encrypted {
@@ -345,11 +383,10 @@ State_uploadAttachment :: proc(
 	} else if size == 0 {
 		return 0, ATTACHMENT_FILE_EMPTY_TEXT
 	}
-	if checkLimits && stored > limits.maxBytes {
-		return 0, common.ATTACHMENT_TOO_LARGE_MESSAGE
-	}
-	if checkLimits && limits.quotaBytes > 0 && limits.usedBytes + stored > limits.quotaBytes {
-		return 0, common.ATTACHMENT_QUOTA_MESSAGE
+	if !cleaned {
+		if refusal := attachmentLimitRefusal(limits, stored); len(refusal) > 0 {
+			return 0, refusal
+		}
 	}
 	worker := State_transferWorker(state)
 	if worker == nil {
@@ -363,6 +400,8 @@ State_uploadAttachment :: proc(
 		recipientUserID,
 		path,
 		encrypted,
+		removeDetails,
+		limits,
 	)
 	append(
 		&state.attachmentPendingUploads,
@@ -451,8 +490,9 @@ State_popTransferEvent :: proc(state: ^State) -> (event: ClientTransferEvent, ok
 		name            = pending.name,
 		mediaType       = pending.mediaType,
 		path            = pending.path,
+		detailsRemoved  = event.detailsRemoved,
 	}
-	append(&state.attachmentUploads, upload)
+	common.appendWiping(&state.attachmentUploads, upload)
 	ordered_remove(&state.attachmentPendingUploads, pendingIndex)
 	if index := State_serverConnectionIndex(state^, event.serverID); index >= 0 {
 		state.serverConnections[index].attachmentLimits.usedBytes += event.total
@@ -481,7 +521,7 @@ State_attachmentsNoteBound :: proc(state: ^State, serverID: int, refs: []common.
 			upload := &state.attachmentUploads[index]
 			if upload.serverID == serverID && upload.blobId == ref.blobId {
 				UploadedAttachment_deinit(upload)
-				ordered_remove(&state.attachmentUploads, index)
+				common.orderedRemoveWiping(&state.attachmentUploads, index)
 			}
 		}
 	}
@@ -510,6 +550,10 @@ State_attachmentsForMessage :: proc(
 	}
 	refList := make([]common.AttachmentRef, len(blobIds), context.temp_allocator)
 	entryList := make([]common.SealedAttachment, sealed ? len(blobIds) : 0, context.temp_allocator)
+	// The caller gets no entries to wipe when a later file cannot be sent.
+	defer if len(errorMessage) > 0 {
+		attachmentEntriesWipe(entryList)
+	}
 	for blobId, index in blobIds {
 		for earlier in blobIds[:index] {
 			if earlier == blobId {

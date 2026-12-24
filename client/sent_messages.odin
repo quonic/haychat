@@ -24,7 +24,7 @@ import "core:strings"
 //   (State_sentMessagesReset, and State_roomChainsConnectionReset for sealed room messages): it
 //   may have been stored, and the next history page shows it.
 //
-// The text is wiped from memory when it is freed.
+// The text and the files' names are wiped from memory when they are freed.
 
 // A file a sent message listed: name is owned in a SentMessage and borrowed as an argument.
 SentFile :: struct {
@@ -43,8 +43,8 @@ SentMessage :: struct {
 }
 
 SentFiles_deinit :: proc(files: ^[dynamic]SentFile) {
-	for file in files {
-		delete(file.name)
+	for &file in files {
+		common.wipeAndDeleteString(&file.name)
 	}
 	delete(files^)
 	files^ = nil

@@ -52,6 +52,9 @@ Config :: struct {
 	// Whether the window registers this executable as the haychat:// link handler when it
 	// starts and the handler points elsewhere (#169, mime-handler.odin); on when unset.
 	register_url_handler:    Maybe(bool) `json:"register_url_handler,omitempty"`,
+	// Whether photos are uploaded without their location and camera details (#287,
+	// client/picture; on when unset). Read it through Config_removePhotoDetails.
+	remove_photo_details:    Maybe(bool) `json:"remove_photo_details,omitempty"`,
 	// Camera video (#209, video_camera.odin). Read them through Config_videoCameraSettings,
 	// which validates them and fills in the defaults; Config_setVideoCameraSettings leaves a
 	// default unset. video_camera_device is an SDL camera name, empty for the default camera;
@@ -77,9 +80,9 @@ Config :: struct {
 	// This profile's end-to-end encryption key (e2ee-design.md 2.2, 9.3): an X25519 key pair in
 	// hex, the identity key's signature over the bundle, and the bundle's creation time (Unix
 	// seconds). Like private_key, encryption_private_key is a secret and config.json stays 0600.
-	// loadConfig (ensureEncryptionKey) generates a new key when any of them is missing, does not
-	// parse, does not match its private key, or does not verify against the identity key; peers
-	// then see a new encryption key. One key for every server.
+	// loadConfig (ensureEncryptionKey) generates a key when there is none, and signs one without a
+	// signature; one that is there but not valid is an error (config_error.odin). One key for
+	// every server.
 	encryption_private_key:    string `json:"encryption_private_key,omitempty"`,
 	encryption_public_key:     string `json:"encryption_public_key,omitempty"`,
 	encryption_key_signature:  string `json:"encryption_key_signature,omitempty"`,
@@ -87,8 +90,8 @@ Config :: struct {
 	// Protocol 39 (#246, post-quantum design 4.1, PQ7): the profile's ML-KEM-768 key as its
 	// 64-byte FIPS 203 seed d || z in hex, a secret like encryption_private_key. The bundle
 	// (encryption_key_signature) is version 2 and signs the seed's public key too. A profile
-	// without a valid seed gets one at start (ensureEncryptionKey), keeps its X25519 key and
-	// signs a new bundle with a newer encryption_key_created_at.
+	// without a seed gets one at start (ensureEncryptionKey), keeps its X25519 key and signs a
+	// new bundle with a newer encryption_key_created_at.
 	encryption_kem_seed:       string `json:"encryption_kem_seed,omitempty"`,
 	// The seed expanded once (ensureEncryptionKey, Config_ensureKEMKey), in memory only and
 	// owned by this config: Config_clone copies it, Config_deinit wipes and frees it. Never
@@ -164,46 +167,44 @@ initConfigHome :: proc() {
 	}
 }
 
-loadConfig :: proc() -> (config: Config) {
+// Loads the profile's config, and completes and saves it where something is missing: a new profile
+// gets its keys here. On an error, which is also on stderr, the config is empty, the profile is as
+// it was, and the client must not start (config_error.odin). The caller frees both.
+@(require_results)
+loadConfig :: proc() -> (config: Config, err: ConfigError) {
 	initConfigHome()
 
 	if !ensureConfigDirExists() {
-		return {}
+		err = {kind = .NoDirectory, path = getConfigDir()}
+		fmt.eprintfln("[Error] %s", ConfigError_text(err))
+		return
 	}
 
 	path := getConfigPath()
 	defer delete(path)
-	shouldLoad := false
+	found: bool
 	shouldPersist := false
-	readPath := path
+	config, found, err = readConfigFile(path)
 
 	when ODIN_OS == .Linux {
 		legacyPath := getLegacyLinuxConfigPath()
 		defer delete(legacyPath)
-		if !os.exists(path) && legacyPath != path && os.exists(legacyPath) {
+		if !found && legacyPath != path && os.exists(legacyPath) {
 			fmt.println("[Info] Migrating config from legacy path: ", legacyPath)
-			readPath = legacyPath
-			shouldLoad = true
+			config, found, err = readConfigFile(legacyPath)
 			shouldPersist = true
 		}
 	}
 
-	if !shouldLoad && os.exists(readPath) {
-		fmt.println("[Info] Loaded config from: ", readPath)
-		shouldLoad = true
-	} else if !shouldLoad {
+	if err.kind != .None {
+		fmt.eprintfln("[Error] %s", ConfigError_text(err))
+		return
+	}
+	if !found {
 		fmt.println("[Info] No config file found at: ", path)
 		shouldPersist = true
-	}
-
-	if shouldLoad {
-		data, err := os.read_entire_file_from_path(readPath, context.allocator)
-		if err != nil {
-			fmt.println("[Error] Failed to read config file: ", err)
-			return {}
-		}
-		defer common.wipeAndDeleteBytes(&data)
-		json.unmarshal(data, &config)
+	} else if !shouldPersist {
+		fmt.println("[Info] Loaded config from: ", path)
 	}
 
 	Config_validateServers(&config)
@@ -236,8 +237,7 @@ loadConfig :: proc() -> (config: Config) {
 	if shouldPersist {
 		saveConfig(config)
 	}
-
-	return config
+	return
 }
 
 // Writes config.json. Returns whether it did; a failed write leaves the old file.
@@ -247,27 +247,40 @@ saveConfig :: proc(config: Config) -> bool {
 	}
 	configPath := getConfigPath()
 	defer delete(configPath)
-	if !writeConfigFile(configPath, config) {
+	// Flushed: a power cut must not leave an empty file, which no client would start on. Saves are
+	// rare, one for each thing the user changes.
+	if !writeConfigFile(configPath, config, {.Flush}) {
 		return false
 	}
 	fmt.println("[Info] Config saved successfully to: ", configPath)
 	return true
 }
 
+// json.marshal for a file with keys in it (config.json, a key store): the copies the encoder
+// outgrows are wiped (#197). The caller frees the result with common.wipeAndDeleteBytes.
+marshalSecretJSON :: proc(
+	value: any,
+	options: json.Marshal_Options = {},
+) -> (
+	[]u8,
+	json.Marshal_Error,
+) {
+	wiping := common.WipingAllocator {
+		backing = context.allocator,
+	}
+	return json.marshal(value, options, common.WipingAllocator_allocator(&wiping))
+}
+
 // Writes config as path's contents, atomically. The file holds the client's private identity
 // and encryption keys, so only the user may read it and the bytes are wiped here, with every
 // copy the encoder outgrew.
 writeConfigFile :: proc(path: string, config: Config, options := FileWriteOptions{}) -> bool {
-	wiping := common.WipingAllocator {
-		backing = context.allocator,
-	}
-	wipingAllocator := common.WipingAllocator_allocator(&wiping)
-	jsonData, jsonErr := json.marshal(config, allocator = wipingAllocator)
+	jsonData, jsonErr := marshalSecretJSON(config)
 	if jsonErr != nil {
 		fmt.println("[Error] Failed to marshal config to JSON: ", jsonErr)
 		return false
 	}
-	defer delete(jsonData, wipingAllocator)
+	defer common.wipeAndDeleteBytes(&jsonData)
 	if writeErr := writeFileAtomically(path, jsonData, options); writeErr != nil {
 		fmt.println("[Error] Failed to write config file: ", writeErr)
 		return false
@@ -377,13 +390,11 @@ getLegacyLinuxConfigPath :: proc() -> string {
 	return ""
 }
 
+// Gives a config without an identity key a new one. Returns true when it did and the config should
+// be saved. Keys that are there are never replaced, valid or not (configCheckKeys).
 ensureIdentityKeys :: proc(config: ^Config) -> bool {
-	if len(config.private_key) > 0 && len(config.public_key) > 0 {
-		_, privateKeyOK := common.identityPrivateKeyFromHex(config.private_key)
-		_, publicKeyOK := common.identityPublicKeyFromHex(config.public_key)
-		if privateKeyOK && publicKeyOK {
-			return false
-		}
+	if len(config.private_key) > 0 || len(config.public_key) > 0 {
+		return false
 	}
 
 	privateKeyBytes, publicKeyBytes, ok := common.generateIdentityKeyPair()
@@ -392,7 +403,7 @@ ensureIdentityKeys :: proc(config: ^Config) -> bool {
 		return false
 	}
 
-	common.wipeAndDeleteString(&config.private_key)
+	delete(config.private_key)
 	delete(config.public_key)
 	config.private_key = common.identityPrivateKeyToHex(privateKeyBytes)
 	config.public_key = common.identityPublicKeyToHex(publicKeyBytes)
@@ -582,12 +593,12 @@ Config_encryptionKey :: proc(
 
 // Gives the config a valid version 2 encryption key bundle unless it holds one for its identity
 // key (see Config.encryption_private_key and encryption_kem_seed), and expands the ML-KEM key
-// into config.kem. Run after ensureIdentityKeys. A valid X25519 key is kept: a profile from
-// before protocol 39 only gains an ML-KEM seed and a re-signed bundle with a newer
+// into config.kem. Run after ensureIdentityKeys. An X25519 key that is there is kept: a profile
+// from before protocol 39 only gains an ML-KEM seed and a re-signed bundle with a newer
 // encryption_key_created_at, which peers pin without a "set up encryption again" notice. A
-// missing or broken X25519 key is replaced (peers then see a new encryption key), and so is a
-// missing or broken seed. Returns true when the config changed and should be saved. Never
-// prints a key.
+// missing X25519 key or seed is made. One that is there but not valid is never replaced, and the
+// config then gets no bundle; loadConfig refuses such a file before (configCheckKeys). Returns
+// true when the config changed and should be saved. Never prints a key.
 ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	if keyPair, _, ok := Config_encryptionKey(config^); ok {
 		common.EncryptionKeyPair_wipe(&keyPair)
@@ -602,6 +613,10 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	keyPair, keptKey := configEncryptionKeyPair(config^)
 	defer common.EncryptionKeyPair_wipe(&keyPair)
 	if !keptKey {
+		if len(config.encryption_private_key) > 0 || len(config.encryption_public_key) > 0 {
+			fmt.println("[Error] The encryption key in the config is not valid")
+			return false
+		}
 		generated, keyOK := common.generateEncryptionKeyPair()
 		if !keyOK {
 			fmt.println("[Error] Failed to generate an encryption key")
@@ -612,6 +627,10 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	seed, keptSeed := configKEMSeed(config^)
 	defer crypto.zero_explicit(&seed, size_of(seed))
 	if !keptSeed {
+		if len(config.encryption_kem_seed) > 0 {
+			fmt.println("[Error] The ML-KEM key in the config is not valid")
+			return false
+		}
 		generated, seedOK := common.generateKEMSeed()
 		if !seedOK {
 			fmt.println("[Error] Failed to generate an ML-KEM key")
@@ -635,16 +654,13 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 		fmt.println("[Error] Failed to sign the encryption key:", signErr)
 		return false
 	}
-	hadKey := len(config.encryption_public_key) > 0
-	hadSeed := len(config.encryption_kem_seed) > 0
 	if !keptKey {
-		common.wipeAndDeleteString(&config.encryption_private_key)
+		delete(config.encryption_private_key)
 		delete(config.encryption_public_key)
 		config.encryption_private_key = common.encodeBytesToHex(keyPair.privateKey[:])
 		config.encryption_public_key = common.encodeBytesToHex(keyPair.publicKey[:])
 	}
 	if !keptSeed {
-		wipeString(config.encryption_kem_seed)
 		delete(config.encryption_kem_seed)
 		config.encryption_kem_seed = common.encodeBytesToHex(seed[:])
 	}
@@ -652,17 +668,7 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	config.encryption_key_signature = common.encodeBytesToHex(bundle.signature[:])
 	config.encryption_key_created_at = createdAt
 	Config_ensureKEMKey(config)
-	if hadKey && !keptKey {
-		fmt.println(
-			"[Warning] The encryption key in the config was not valid; made a new one. " +
-			"Other users will see that this profile set up encryption again.",
-		)
-	} else if hadKey && hadSeed && !keptSeed {
-		fmt.println(
-			"[Warning] The ML-KEM key in the config was not valid; made a new one. " +
-			"Other users will see that this profile set up encryption again.",
-		)
-	} else if hadKey && !keptSeed {
+	if keptKey && !keptSeed {
 		fmt.println("[Info] Added a post-quantum (ML-KEM-768) key to this profile's encryption key")
 	}
 	return true
@@ -852,6 +858,7 @@ Config_clone :: proc(config: Config) -> Config {
 		video_screen_resolution = strings.clone(config.video_screen_resolution),
 		video_screen_fps = config.video_screen_fps,
 		register_url_handler = config.register_url_handler,
+		remove_photo_details = config.remove_photo_details,
 		video_camera_device = strings.clone(config.video_camera_device),
 		video_camera_resolution = strings.clone(config.video_camera_resolution),
 		video_camera_fps = config.video_camera_fps,
@@ -877,6 +884,20 @@ Config_clone :: proc(config: Config) -> Config {
 // Whether the window registers the haychat:// handler at startup (register_url_handler, #169).
 Config_registerURLHandler :: proc(config: Config) -> bool {
 	return config.register_url_handler.? or_else true
+}
+
+// Whether photos are uploaded without their location and camera details (remove_photo_details,
+// #287).
+Config_removePhotoDetails :: proc(config: Config) -> bool {
+	return config.remove_photo_details.? or_else true
+}
+
+// Only off is stored, so config.json says nothing about a default.
+Config_setRemovePhotoDetails :: proc(config: ^Config, remove: bool) {
+	config.remove_photo_details = nil
+	if !remove {
+		config.remove_photo_details = false
+	}
 }
 
 // Frees the config, wiping its secrets.

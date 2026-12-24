@@ -551,7 +551,7 @@ EncryptionKeyBundleV2SignedBytes :: [ENCRYPTION_KEY_BUNDLE_V2_SIGNED_SIZE]u8
 // What a profile publishes (ClientPublishEncryptionKey) and peers fetch (UserKeyBundle). Since
 // protocol 39 every bundle on the wire is version 2: kemAlgorithm is MLKEM768 and kemPublicKey
 // the profile's ML-KEM-768 encapsulation key. A version 1 bundle (kemAlgorithm None, no ML-KEM
-// key) is what signEncryptionKeyBundleV1 makes, for the benchmarks only.
+// key) is what signEncryptionKeyBundleV1 makes, for tests and benchmarks only.
 EncryptionKeyBundle :: struct {
 	identityPublicKey:   IdentityPublicKeyBytes,
 	encryptionPublicKey: EncryptionPublicKeyBytes,
@@ -837,7 +837,8 @@ signEncryptionKeyBundleV1 :: proc(
 		true
 }
 
-// Version 1's check (see signEncryptionKeyBundleV1).
+// Version 1's check (see signEncryptionKeyBundleV1). The client checks a profile from then with it
+// before it signs the key again (configCheckKeys).
 verifyEncryptionKeyBundleV1 :: proc(bundle: EncryptionKeyBundle) -> bool {
 	if !encryptionPublicKeyIsValid(bundle.encryptionPublicKey) {
 		return false
@@ -2071,12 +2072,11 @@ SealedDirectMessagePlaintext_deinit :: proc(
 	plaintext: ^SealedDirectMessagePlaintext,
 	allocator := context.allocator,
 ) {
-	delete(plaintext.content, allocator)
-	plaintext.content = ""
+	wipeAndDeleteString(&plaintext.content, allocator)
 	for &attachment in plaintext.attachments {
 		crypto.zero_explicit(&attachment.key, size_of(attachment.key))
-		delete(attachment.name, allocator)
-		delete(attachment.mediaType, allocator)
+		wipeAndDeleteString(&attachment.name, allocator)
+		wipeAndDeleteString(&attachment.mediaType, allocator)
 	}
 	delete(plaintext.attachments)
 	plaintext.attachments = nil

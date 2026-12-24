@@ -18,6 +18,13 @@ SETTINGS_INVITE_CODE_NOTE ::
 	"The server then shows its sign-up screen, where you enter the code, even if anyone may " +
 	"sign up there."
 SETTINGS_RESTORE_KEYS_LABEL :: "Restore from a key backup…"
+SETTINGS_PHOTO_DETAILS_LABEL :: "Remove location and camera details from photos"
+SETTINGS_PHOTO_DETAILS_NOTE ::
+	"PNG, JPEG, GIF and WebP pictures are sent without the place, time, camera and comments " +
+	"stored in them. The files on your disk stay as they are."
+SETTINGS_PHOTO_DETAILS_OTHERS ::
+	"Other files, HEIC photos and videos too, are sent with everything in them. A change here " +
+	"applies to the files you attach from now on."
 
 @(private = "file")
 settingsLabel :: proc(ctx: ^ui.Context, column: ^ui.Rect, text: string) {
@@ -51,6 +58,28 @@ settingsField :: proc(
 	return result.submitted
 }
 
+// The Files tab (#287).
+@(private = "file")
+viewFilesSettings :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
+	column := area
+	settingsLabel(ctx, &column, "Photos")
+	clicked := adminCheckbox(
+		ctx,
+		&column,
+		ui.idOf("settings-photo-details"),
+		SETTINGS_PHOTO_DETAILS_LABEL,
+		Config_removePhotoDetails(state.config),
+		true,
+	)
+	_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	settingsWrapped(ctx, &column, SETTINGS_PHOTO_DETAILS_NOTE, ctx.theme.fgMuted)
+	_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	settingsWrapped(ctx, &column, SETTINGS_PHOTO_DETAILS_OTHERS, ctx.theme.fgMuted)
+	if clicked {
+		State_toggleRemovePhotoDetails(state)
+	}
+}
+
 viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 	ui.fillRect(ctx, r, ctx.theme.surface)
 	firstRun := State_needsFirstRunSetup(state.config)
@@ -67,10 +96,12 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 	title := firstRun ? "Welcome to HayChat" : "Settings"
 	ui.label(ctx, ui.cutTop(&column, ui.lineHeight(ctx, .Bold) * 1.5), title, ctx.theme.fg, .Bold)
 	if !firstRun {
-		// Tabs: General (name and servers), Voice, Video and Keys. Voice and video settings
-		// apply as they change.
+		// Tabs: General (name and servers), Voice, Video, Keys and Files. Voice, video and file
+		// settings apply as they change.
 		tabs := ui.cutTop(&column, rowH)
-		tabW := ui.dp(ctx, 112)
+		tabGap := ui.dp(ctx, 4)
+		tabCount := f32(len(SettingsTab))
+		tabW := min(ui.dp(ctx, 112), (tabs.w - tabGap * (tabCount - 1)) / tabCount)
 		clickedTab := form.tab
 		for tab in SettingsTab {
 			text := SETTINGS_TAB_LABELS[tab]
@@ -84,7 +115,7 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 			if ui.button(ctx, tabID, ui.cutLeft(&tabs, tabW), text, tabOptions) {
 				clickedTab = tab
 			}
-			_ = ui.cutLeft(&tabs, ui.dp(ctx, 4))
+			_ = ui.cutLeft(&tabs, tabGap)
 		}
 		ui.divider(ctx, ui.cutTop(&column, ui.dp(ctx, 4)))
 		_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
@@ -97,6 +128,10 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 		}
 		if form.tab == .Video {
 			viewVideoSettings(state, ctx, State_videoMainCache(state), column)
+			return
+		}
+		if form.tab == .Files {
+			viewFilesSettings(state, ctx, column)
 			return
 		}
 	}

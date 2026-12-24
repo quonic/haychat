@@ -88,6 +88,10 @@ set -euo pipefail
 #      Retry (#140): she attaches a file that does not exist yet, whose chip fails and offers
 #      Retry; the script creates it, bob says so in #general, and Retry uploads it. bob must
 #      get it with the right hash.
+#      Photos (#287): she attaches a photo, whose chip says that its details were removed, and
+#      a damaged one, whose chip asks first; she attaches that one as it is and sends both. bob
+#      must get the cleaned photo and the damaged one byte for byte. Then she turns the setting
+#      off in Settings → Files, sees the photo's chip without the note, and turns it on again.
 #      A queued direct message with a file (#136): `hold-keys on` keeps gail's encryption key
 #      from alice, who has never talked to her. alice attaches a file and sends it, and then a
 #      second message: both wait as "Waiting to send: …". `hold-keys off` lets the key in, and
@@ -245,6 +249,11 @@ alice_saved="$work_dir/alice-saved-$run_tag.bin"
 # The file Retry finds (created only once its chip failed), and the one that waits for a key.
 late_file_name="ui-late-$run_tag.bin"
 late_file="$work_dir/$late_file_name"
+photo_dir="$repo_dir/client/picture/testdata"
+photo_file="$photo_dir/photo.jpg"
+photo_message="two photos $run_tag"
+damaged_photo="$work_dir/ui-damaged-$run_tag.jpg"
+head -c 2000 "$photo_file" >"$damaged_photo"
 late_ready="ui smoke the file is there $run_tag"
 late_message="ui smoke retried file $run_tag"
 nickname_gail="ui-gail-$run_tag"
@@ -811,6 +820,38 @@ click-id room-send 1 1
 wait-text "$late_message" 10000
 wait-text "$late_file_name" 10000
 screenshot $screenshot_dir/47c-retried-file.bmp
+# Photos (#287): one goes without its details and its chip says so; a damaged one waits until
+# she attaches it as it is. The composer sends both. Then the setting, off and on again.
+attach-file $photo_file
+wait-text "1.4 KB · details removed" 30000
+attach-file $damaged_photo
+wait-text "Not cleaned" 30000
+wait-text "Details could not be removed from a photo: attach it as it is, or remove it" 5000
+screenshot $screenshot_dir/47d-photo-chips.bmp
+click-id room-file-chip-retry 1 1 1
+wait-gone "Not cleaned" 5000
+wait-gone "Waiting for 1 upload to finish…" 30000
+click "Message #general (Enter to send, Shift+Enter for newline)"
+type "$photo_message"
+screenshot $screenshot_dir/47e-photos-ready.bmp
+click-id room-send 1 1
+wait-gone "1.4 KB · details removed" 10000
+wait-text "$photo_message" 10000
+click-id rail-settings
+click-id settings-tab 4
+wait-text "Remove location and camera details from photos" 5000
+screenshot $screenshot_dir/47f-files-settings.bmp
+click-id settings-photo-details
+click-id rail-settings
+attach-file $photo_file
+wait-text "3.0 KB" 30000
+screenshot $screenshot_dir/47g-photo-kept-whole.bmp
+click-id room-file-chip-remove 1 1 0
+click-id rail-settings
+click-id settings-tab 4
+click-id settings-photo-details
+screenshot $screenshot_dir/47h-files-settings-on.bmp
+click-id rail-settings
 # bob saves it, then sends alice an encrypted file in their conversation.
 click-id dm-conversation 1 $user_bob
 wait-text "$bob_file_name" 120000
@@ -1389,6 +1430,17 @@ late_line=$(wait_for_match bob "$late_pattern" "$reconnect_start") ||
 	fail "[files] bob did not receive the file alice retried"
 echo "    bob< $late_line"
 
+echo "==> [ui] alice's photo arrives without its details, the damaged one as it is (#287)"
+wait_for_shot 47h-files-settings-on.bmp
+photo_line=$(wait_for_match bob \
+	"^\\{\"event\":\"room_chat\",.*\"content\":\"$photo_message\"\\}\$" "$reconnect_start") ||
+	fail "[files] bob did not receive alice's photos"
+echo "    bob< $photo_line"
+clean_sha=$(sha256sum "$photo_dir/photo.clean.jpg" | cut -d' ' -f1)
+damaged_sha=$(sha256sum "$damaged_photo" | cut -d' ' -f1)
+[[ "$photo_line" == *"\"sha256\":\"$clean_sha\""*"\"sha256\":\"$damaged_sha\""* ]] ||
+	fail "[files] expected the cleaned photo and the damaged one as it is"
+
 echo "==> [ui] bob sends alice an encrypted file; she saves it through its card"
 upload_start=$(wc -l <"$work_dir/bob.out")
 expect_ok bob attach-upload "@$user_alice" "$bob_file"
@@ -1728,6 +1780,26 @@ echo "    with a headless client: status $second_status after $((SECONDS - raise
 [[ -z "$(find "$raise_runtime/haychat" -name 'raise-*')" ]] ||
 	fail "[raise] the second start left its request behind"
 stop_client raise-setup
+
+echo "==> [ui] a config.json that cannot be read is left alone (#298)"
+# A second identity key in the file: which one is the account's?
+sed -i '0,/{/s//{"private_key": "",/' "$raise_config"
+broken_sum=$(sha256sum <"$raise_config")
+broken_status=0
+broken=$(start_window 2>&1) || broken_status=$?
+echo "    the window: status $broken_status, $broken"
+[[ $broken_status -eq 1 && "$broken" == *"HayChat did not start: "*"$raise_config"*"line 1"* &&
+	"$broken" == *'"private_key" is there twice'* ]] ||
+	fail "[config] the window did not say what is wrong"
+echo 'quit' >"$work_dir/broken.ui"
+broken_status=0
+broken=$("$client_bin" --ui-script "$work_dir/broken.ui" --config-dir "$raise_profile" \
+	2>/dev/null) || broken_status=$?
+echo "    a script: status $broken_status, $broken"
+[[ $broken_status -eq 1 && "$broken" == '{"ok":false,"cmd":"start",'*'is there twice'* ]] ||
+	fail "[config] the script did not say what is wrong"
+[[ "$(sha256sum <"$raise_config")" == "$broken_sum" ]] ||
+	fail "[config] the config that could not be read was changed"
 
 echo "==> [ui] carol, no admin, deletes bob's message with a role's Manage messages (#154)"
 moderation_start=$(wc -l <"$work_dir/bob.out")

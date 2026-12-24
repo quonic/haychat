@@ -23,6 +23,8 @@ SettingsTab :: enum u8 {
 	Video,
 	// #84: key backups (view_key_backup.odin). First run shows it alone, to restore one.
 	Keys,
+	// #287: what happens to files before they are sent.
+	Files,
 }
 
 SETTINGS_TAB_LABELS := [SettingsTab]string {
@@ -30,6 +32,7 @@ SETTINGS_TAB_LABELS := [SettingsTab]string {
 	.Voice   = "Voice",
 	.Video   = "Video",
 	.Keys    = "Keys",
+	.Files   = "Files",
 }
 
 SettingsForm :: struct {
@@ -295,6 +298,13 @@ State_settingsEditServer :: proc(state: ^State, serverID: int) {
 // I have an invite code, on the first-run and add-server form: applied with the form.
 State_toggleSettingsInviteCode :: proc(state: ^State) {
 	state.settings.useInviteCode = !state.settings.useInviteCode
+}
+
+// Remove location and camera details from photos, on the Files tab: applied and saved at once, for
+// files attached from then on.
+State_toggleRemovePhotoDetails :: proc(state: ^State) {
+	Config_setRemovePhotoDetails(&state.config, !Config_removePhotoDetails(state.config))
+	State_saveConfig(state)
 }
 
 // Validates and applies the form. Returns false (with form.error set) when nothing changed.

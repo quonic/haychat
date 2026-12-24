@@ -131,6 +131,8 @@ State :: struct {
 	// Account encryption keys per server (e2ee_state.odin): the key store and what this
 	// session learned about each peer's key.
 	e2ee:                           [dynamic]ServerE2EEState,
+	// #285: the clock key requests pause by (e2ee_retry.odin); tests set it, 0 is the real one.
+	e2eeNowOverrideMS:              i64,
 	// Where key stores are written (keystore.odin); empty keeps them in memory, which is what
 	// states built by tests do. init and the headless harness set it.
 	keyStoreDir:                    string,
@@ -368,16 +370,15 @@ State_deinit :: proc(state: ^State) {
 	state^ = {}
 }
 
-// onEventQueued is called from the network worker thread whenever it queues runtime events, so
-// the UI loop can wake up and drain them.
+// config stays the caller's. onEventQueued is called from the network worker thread whenever it
+// queues runtime events, so the UI loop can wake up and drain them.
 init :: proc(
+	config: Config,
 	onEventQueued: NetworkWorkerEventQueuedProc = nil,
 	onEventQueuedData: rawptr = nil,
 ) -> (
 	init_state: State,
 ) {
-	config := loadConfig()
-	defer Config_deinit(&config)
 	init_state = State_initFromConfig(config)
 	init_state.persistConfig = true
 	profileDir := getConfigDir()
