@@ -564,13 +564,14 @@ MessageReportCloseOutcome :: enum u8 {
 }
 
 // closedAt and note are owned; handlerUserIds (owned) as in DatabaseReportMessageResult.
-// releasedBlobs (owned) are the files that stayed for this report alone (#316) and go now.
+// releasedBlobs (owned) are the files that stayed for this report alone (#316) and go now, with
+// the kind of removal that everybody else has seen.
 DatabaseCloseMessageReportResult :: struct {
 	outcome:        MessageReportCloseOutcome,
 	closedAt:       string,
 	note:           string,
 	handlerUserIds: [dynamic]int,
-	releasedBlobs:  [dynamic]AttachmentBlobID,
+	releasedBlobs:  [dynamic]DatabaseAttachmentBlob,
 }
 
 DatabaseCloseMessageReportResult_deinit :: proc(result: ^DatabaseCloseMessageReportResult) {

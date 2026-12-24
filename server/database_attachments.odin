@@ -198,7 +198,6 @@ databaseParseAttachmentRefs :: proc(text: string) -> [dynamic]common.AttachmentR
 }
 
 // attachments.removal_kind as text; false for anything the column's check does not allow.
-@(private = "file")
 databaseAttachmentRemovalKind :: proc(
 	text: string,
 ) -> (
@@ -429,12 +428,16 @@ ATTACHMENT_SWEEP_BATCH :: 500
 // that may read the message, comma separated: a room message's members who may read it (the
 // From join cut DATABASE_HISTORY_SINCE_*, shared with history and the download check), both
 // sides of a direct message, or the owner of a blob no message holds; then the removal kind
-// stored.
+// stored, and whether the file stays on the disk.
+//
+// It stays when the admin removes a file of their own that an open report lists (#316,
+// DATABASE_ATTACHMENT_HOLD_ON_REMOVAL_SQL). Everything else in the answer, and the log row, is
+// what it is without a report, because that admin reads both.
 //
 // A blob held for a report (#316, database_held_files.odin) is removed for everyone but those who
 // handle the report, so its removal ends the hold and changes nothing else on the row: the kind
-// stays MessageDeleted, there are no readers to tell, and the log row says it was held. For its
-// owner it is not_found, as it would be without the report.
+// stays, there are no readers to tell, and the log row says it was held. For its owner it is
+// not_found, as it would be without the report.
 DATABASE_ATTACHMENT_REMOVE_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok, " +
 	"$1::bigint AS remover, " + DATABASE_ATTACHMENT_REMOVAL_ADMIN_SQL + "::smallint AS kind), " +
@@ -455,12 +458,13 @@ DATABASE_ATTACHMENT_MARK_MISSING_SQL ::
 
 // #329: whether admin $1 removed blob $2, whose answer was lost with the database connection. The
 // same row as the removal's, 'not_found' when there is no such tombstone. A file that was held for
-// a report (#316) keeps its sender's delete on its row, so that removal is found in the log. It
-// changes nothing.
+// a report (#316) keeps on its row how its sender made it go, so that removal is found in the log.
+// It changes nothing.
 DATABASE_ATTACHMENT_REMOVAL_OUTCOME_SQL ::
 	"WITH actor AS (SELECT true AS ok), " +
 	"target AS (SELECT a.id, a.owner_user_id, a.room_id, a.peer_user_id, a.chat_message_id, " +
-	"a.direct_message_id, a.removal_kind, l.held FROM attachments a " +
+	"a.direct_message_id, a.removal_kind, l.held, " + DATABASE_ATTACHMENT_HELD_SQL + " AS kept " +
+	"FROM attachments a " +
 	"CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM attachment_removals r " +
 	"WHERE r.blob_id = a.blob_id AND r.held AND r.removed_by_user_id = $1::bigint) AS held) l " +
 	"WHERE a.blob_id = decode($2::text, 'hex') AND a.state = 3 " +
@@ -468,7 +472,8 @@ DATABASE_ATTACHMENT_REMOVAL_OUTCOME_SQL ::
 	"AND a.removed_by_user_id = $1::bigint))), " +
 	"decision AS (SELECT CASE WHEN EXISTS (SELECT 1 FROM target) THEN 'applied' " +
 	"ELSE 'not_found' END AS outcome), " +
-	"removed AS (SELECT id, removal_kind FROM target), logged AS (SELECT id FROM target), " +
+	"removed AS (SELECT id, removal_kind, kept FROM target), " +
+	"logged AS (SELECT id FROM target), " +
 	DATABASE_ATTACHMENT_REMOVAL_ROW_SQL
 
 // What a removal and a missing file's mark share: after the actor CTE (ok: may the requester
@@ -487,9 +492,9 @@ DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL ::
 	"CASE WHEN t.held THEN a.removed_by_user_id ELSE (SELECT remover FROM actor) END, " +
 	"removed_at = CASE WHEN t.held THEN a.removed_at ELSE now() END, " +
 	"removal_kind = CASE WHEN t.held THEN a.removal_kind ELSE (SELECT kind FROM actor) END, " +
-	"held_until = CASE WHEN t.held THEN now() END " +
-	"FROM target t, decision d WHERE a.id = t.id AND d.outcome = 'applied' " +
-	"RETURNING a.id, a.removal_kind), " +
+	"held_until = " + DATABASE_ATTACHMENT_HOLD_ON_REMOVAL_SQL +
+	" FROM target t, decision d WHERE a.id = t.id AND d.outcome = 'applied' " +
+	"RETURNING a.id, a.removal_kind, " + DATABASE_ATTACHMENT_HELD_SQL + " AS kept), " +
 	"logged AS (INSERT INTO attachment_removals (blob_id, owner_user_id, removed_by_user_id, " +
 	"removed_at, reason, room_id, direct, encrypted, chat_message_id, direct_message_id, " +
 	"name, held) SELECT t.blob_id, t.owner_user_id, (SELECT remover FROM actor), now(), " +
@@ -524,7 +529,8 @@ DATABASE_ATTACHMENT_REMOVAL_ROW_SQL ::
 	"COALESCE(cm.id, 0)::text, COALESCE(dm.id, 0)::text, " +
 	"CASE WHEN t.held THEN '' ELSE " +
 	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM readers), '') END, " +
-	"COALESCE((SELECT removal_kind FROM removed), 0)::text " +
+	"COALESCE((SELECT removal_kind FROM removed), 0)::text, " +
+	"COALESCE((SELECT kept FROM removed), false)::text " +
 	"FROM decision d LEFT JOIN target t ON true LEFT JOIN cm ON true LEFT JOIN dm ON true"
 
 // Storage use for an admin ($1; DATABASE_ACTOR_IS_ADMIN_SQL in the statement): whether the
@@ -551,7 +557,9 @@ DATABASE_ATTACHMENT_USAGE_SQL ::
 // an admin, and the rest are NULL when there is no entry (or no admin). Columns: is admin, id,
 // blob (hex), owner, remover (0 for SQL), removed_at, reason, room, direct, encrypted, the chat
 // and direct message IDs (0 for none) and the name. An admin does not see the removal of a file
-// of their own that was held for a report about them (#316).
+// of their own that was held for a report about them (#316). The IDs have a gap there once there is
+// a later row, by which such an admin could tell that something was left out; that is accepted,
+// because an ID is also the cursor.
 DATABASE_ATTACHMENT_REMOVALS_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok) " +
 	"SELECT a.ok::text, r.id::text, encode(r.blob_id, 'hex'), r.owner_user_id::text, " +
@@ -1025,6 +1033,7 @@ databaseAttachmentRemovalResult :: proc(
 		directMessageId = databaseGetIntOrZero(result, 0, 7),
 		readerUserIds   = databaseAttachmentParseIDs(readers),
 		kind            = databaseAttachmentGetRemovalKind(result, 0, 9),
+		kept            = databaseGetBool(result, 0, 10),
 	}
 	return databaseSuccess(attachment)
 }

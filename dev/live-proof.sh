@@ -329,6 +329,7 @@ SQL_TESTS+=,server.testNamesOfTwoCharactersAgainstPostgreSQL
 SQL_TESTS+=,server.testHeldFilesAreForTheHandlersAgainstPostgreSQL
 SQL_TESTS+=,server.testHeldFilesNeedAnOpenReportAgainstPostgreSQL
 SQL_TESTS+=,server.testHeldFilesEndAgainstPostgreSQL
+SQL_TESTS+=,server.testHeldFilesOfOnesOwnRemovalAgainstPostgreSQL
 SQL_TESTS+=,server.testHeldFilesTellTheSenderNothingAgainstPostgreSQL
 SQL_TESTS+=,server.testHeldFilesMigrationUpgradesAFilledDatabaseAgainstPostgreSQL
 

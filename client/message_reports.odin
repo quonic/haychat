@@ -587,9 +587,10 @@ MessageReportRow :: struct {
 	filesChanged: bool,
 	// It was Pending when its page arrived and is not any more (the harness prints that).
 	settledLate:  bool,
-	// The message was deleted since the server sent this, and what became of its files is not
-	// known before the list is there again (State_messageReportsMessageDeleted).
-	deletedSince: bool,
+	// The message was deleted or a file of it removed since the server sent this, and what became
+	// of its files is not known before the list is there again (State_messageReportsMessageDeleted,
+	// State_messageReportsFileRemoved).
+	filesUnsure:  bool,
 }
 
 @(private = "file")
@@ -1235,10 +1236,10 @@ State_messageReportChanged :: proc(
 		MessageReportRow_deinit(&moved)
 		return
 	}
-	// #316: with the last report that lists the files of a deleted message they go. Whether another
+	// #316: files that are kept for a report go with the last one that lists them. Whether another
 	// one is open only the server knows.
-	askAgain := moved.entry.messageDeleted && MessageReportRow_hasFiles(&moved)
-	moved.deletedSince ||= askAgain
+	askAgain := moved.filesUnsure || MessageReportRow_keptFiles(&moved) != {}
+	moved.filesUnsure = askAgain
 	common.reserveWiping(&closed.rows, len(closed.rows) + 1)
 	inject_at(&closed.rows, position, moved)
 	if askAgain {
@@ -1318,15 +1319,23 @@ State_messageReportFile :: proc(state: ^State, serverID, reportID, index: int) -
 
 // A file is gone from the server: reports that list it say so. One that was deleted with its
 // message may be there still for whoever handles a report about it (#316):
-// State_messageReportsMessageDeleted, which hears of the same delete, finds out.
+// State_messageReportsMessageDeleted, which hears of the same delete, finds out. So may one that
+// an admin removed, when it was that admin's own. The notice does not say whose hand it was, so
+// the lists that name the file are asked for again. byThisAccount: this admin removed it, so it is
+// somebody else's and gone.
 State_messageReportsFileRemoved :: proc(
 	state: ^State,
 	serverID: int,
 	blobID: common.AttachmentBlobID,
 	kind: common.AttachmentRemovalKind,
+	byThisAccount := false,
 ) {
 	reports := State_messageReports(state, serverID)
 	if reports == nil || kind == .MessageDeleted {
+		return
+	}
+	if kind == .Admin && !byThisAccount {
+		State_messageReportsAskAboutFile(state, serverID, blobID)
 		return
 	}
 	for &list in reports.lists {
@@ -1344,6 +1353,31 @@ State_messageReportsFileRemoved :: proc(
 				}
 			}
 		}
+	}
+}
+
+// Asks again for the lists that name a file which may have stayed for its report (#316).
+@(private = "file")
+State_messageReportsAskAboutFile :: proc(
+	state: ^State,
+	serverID: int,
+	blobID: common.AttachmentBlobID,
+) {
+	reports := State_messageReports(state, serverID)
+	askAgain := false
+	for &list, listIndex in reports.lists {
+		for &row in list.rows {
+			for ref in row.entry.attachments {
+				if ref.blobId == blobID && !ref.removed {
+					row.filesUnsure = true
+					reports.fetches[messageReportFetchKind(listIndex == 1)].wanted = true
+					askAgain = true
+				}
+			}
+		}
+	}
+	if askAgain {
+		State_messageReportsSendWanted(state, serverID)
 	}
 }
 
@@ -1369,7 +1403,7 @@ State_messageReportsMessageDeleted :: proc(
 			}
 			row.entry.messageDeleted = true
 			if MessageReportRow_hasFiles(&row) {
-				row.deletedSince = true
+				row.filesUnsure = true
 				reports.fetches[messageReportFetchKind(listIndex == 1)].wanted = true
 				askAgain = true
 			}
@@ -1378,6 +1412,26 @@ State_messageReportsMessageDeleted :: proc(
 	if askAgain {
 		State_messageReportsSendWanted(state, serverID)
 	}
+}
+
+// How the sender made the files go that the server keeps for a report (#316): with the message
+// (MessageDeleted), or by hand as an admin (Admin). Empty when it keeps none.
+MessageReportRow_keptFiles :: proc(
+	row: ^MessageReportRow,
+) -> (
+	kinds: bit_set[common.AttachmentRemovalKind],
+) {
+	for file in row.files {
+		if MessageFile_isKept(file) {
+			kinds += {file.removalKind}
+		}
+	}
+	return
+}
+
+// Whether a reported file is on the server only for those who handle the report.
+MessageFile_isKept :: proc(file: MessageFile) -> bool {
+	return !file.removed && file.removalKind != .Unknown
 }
 
 // Whether a report lists a file that is on the server still, as far as this client knows.

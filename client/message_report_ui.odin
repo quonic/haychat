@@ -30,10 +30,14 @@ MESSAGE_REPORTS_PAGE_NOTE ::
 	"Verified means this client checked the sender's signature itself. It does not prove when " +
 	"the message was sent, who else got it, or what was said around it. The times and who " +
 	"reported it are the server's word."
-// Under a report whose message was deleted while its files are on the server still (#316).
+// Under a report whose message was deleted while its files are on the server still (#316), and
+// under one whose sender, an admin, removed a file and left the message.
 MESSAGE_REPORT_FILES_KEPT_NOTE ::
 	"The sender deleted this message. Its files stay here while a report about it is open, for " +
 	"at most 30 days."
+MESSAGE_REPORT_REMOVED_FILE_KEPT_NOTE ::
+	"The sender removed a file of this message. It stays here while a report about it is open, " +
+	"for at most 30 days."
 
 // ── The dialog ───────────────────────────────────────────────────
 
@@ -587,7 +591,7 @@ MessageReportRowView :: struct {
 	version:       string, // "Sent 2026-12-24 10:00 UTC · deleted since"
 	files:         []FileCardView,
 	filesNote:     string,
-	keptNote:      string, // Why the files of a deleted message are still there
+	keptNote:      string, // Why files that the sender deleted or removed are still there
 	reason:        string,
 	closedText:    string, // "Closed by alice · 2026-12-24 11:00 UTC"
 	note:          string,
@@ -770,10 +774,11 @@ buildMessageReportsView :: proc(
 				reportID = entry.id,
 			)
 			row.removeFiles = isAdmin
-			if entry.messageDeleted &&
-			   !held.deletedSince &&
-			   MessageReportRow_hasFiles(&held) {
-				row.keptNote = MESSAGE_REPORT_FILES_KEPT_NOTE
+			if kept := MessageReportRow_keptFiles(&held); !held.filesUnsure && kept != {} {
+				row.keptNote =
+					.MessageDeleted in kept \
+					? MESSAGE_REPORT_FILES_KEPT_NOTE \
+					: MESSAGE_REPORT_REMOVED_FILE_KEPT_NOTE
 			}
 		}
 		if len(entry.closedAt) > 0 {

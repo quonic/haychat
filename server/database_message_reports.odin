@@ -192,7 +192,8 @@ DATABASE_REPORT_DIRECT_MESSAGE_SQL ::
 // before the ID $3 (0 for the newest), at most $4. Every row starts with how many open reports
 // $1 handles; the rest is NULL when the page is empty. A file is removed when its blob is a
 // tombstone that is not held for a report (#316), and, once the blob's row is gone with its room,
-// missing from the server (common.AttachmentRemovalKind.Missing).
+// missing from the server (common.AttachmentRemovalKind.Missing). A held file is there, and its
+// kind says how its sender made it go for everybody else.
 DATABASE_LIST_MESSAGE_REPORTS_SQL ::
 	"WITH h AS (SELECT $1::bigint AS user_id), " +
 	"page AS (SELECT mr.* FROM message_reports mr, h " +
@@ -215,10 +216,8 @@ DATABASE_LIST_MESSAGE_REPORTS_SQL ::
 	"COALESCE(encode(convert_to(f.name, 'UTF8'), 'hex'), '') || ':' || " +
 	"COALESCE(encode(convert_to(f.media_type, 'UTF8'), 'hex'), '') || ':' || " +
 	"(a.id IS NULL OR (a.state = 3 AND NOT " + DATABASE_ATTACHMENT_HELD_SQL +
-	"))::text || ':' || CASE WHEN " + DATABASE_ATTACHMENT_HELD_SQL +
-	" THEN 0 ELSE COALESCE(a.removal_kind, " +
-	DATABASE_ATTACHMENT_REMOVAL_MISSING_SQL + ") END::text || ':' || f.width::text || ':' || " +
-	"f.height::text, ',' ORDER BY f.position) " +
+	"))::text || ':' || COALESCE(a.removal_kind, " + DATABASE_ATTACHMENT_REMOVAL_MISSING_SQL +
+	")::text || ':' || f.width::text || ':' || f.height::text, ',' ORDER BY f.position) " +
 	"FROM message_report_files f LEFT JOIN attachments a ON a.blob_id = f.blob_id " +
 	"WHERE f.report_id = p.id), ''), COALESCE(p.reporter_user_id, 0)::text, p.reason, " +
 	"p.reported_at::text, COALESCE(p.closed_by_user_id, 0)::text, " +
@@ -229,7 +228,8 @@ DATABASE_LIST_MESSAGE_REPORTS_SQL ::
 // $1 closes report $2 with the note $3. When no other open report lists the message's files, the
 // hold on them ends in the same statement (#316, database_held_files.odin). Columns: 'applied',
 // 'closed' (it already was) or 'not_found' (also for a report $1 does not handle), the time, the
-// accounts that handle it, and the blobs (hex, comma separated) whose files may go now.
+// accounts that handle it, and the blobs whose files may go now ("blob:kind", hex and the removal
+// kind, comma separated).
 DATABASE_CLOSE_MESSAGE_REPORT_SQL ::
 	"WITH target AS (SELECT mr.id, mr.sender_user_id, mr.room_id, mr.message_at, mr.closed_at, " +
 	"mr.chat_message_id, mr.direct_message_id " +
@@ -242,11 +242,12 @@ DATABASE_CLOSE_MESSAGE_REPORT_SQL ::
 	"WHERE EXISTS (SELECT 1 FROM done) AND a.held_until > now() " +
 	"AND (a.chat_message_id = t.chat_message_id OR a.direct_message_id = t.direct_message_id) " +
 	"AND NOT " + DATABASE_ATTACHMENT_REPORT_OPEN_SQL + "o.id <> t.id" +
-	DATABASE_ATTACHMENT_REPORT_CLOSE_SQL + " RETURNING a.blob_id) " +
+	DATABASE_ATTACHMENT_REPORT_CLOSE_SQL + " RETURNING a.blob_id, a.removal_kind) " +
 	"SELECT CASE WHEN EXISTS (SELECT 1 FROM done) THEN 'applied' " +
 	"WHEN EXISTS (SELECT 1 FROM target) THEN 'closed' ELSE 'not_found' END, " +
 	"COALESCE((SELECT closed_at::text FROM done), ''), " + DATABASE_REPORT_HANDLERS_SQL + ", " +
-	"COALESCE((SELECT string_agg(encode(blob_id, 'hex'), ',') FROM released), '')"
+	"COALESCE((SELECT string_agg(encode(blob_id, 'hex') || ':' || removal_kind::text, ',') " +
+	"FROM released), '')"
 
 // The hourly pass: closed reports past common.MESSAGE_REPORTS_RETENTION_DAYS go, with their
 // evidence, keys and file lists.
@@ -540,7 +541,7 @@ databaseExecuteCloseMessageReport :: proc(
 				closedAt = databaseGetText(result, 0, 1),
 				note = strings.clone(request.note),
 				handlerUserIds = databaseParseIDList(handlers),
-				releasedBlobs = databaseParseBlobIDList(result, 3),
+				releasedBlobs = databaseParseReleasedBlobs(result, 3),
 			},
 		)
 	case "closed":
@@ -549,6 +550,31 @@ databaseExecuteCloseMessageReport :: proc(
 		)
 	}
 	return databaseSuccess(common.DatabaseCloseMessageReportResult{outcome = .NotFound})
+}
+
+// The files DATABASE_CLOSE_MESSAGE_REPORT_SQL lets go. Owned.
+@(private = "file")
+databaseParseReleasedBlobs :: proc(
+	result: pg.Result,
+	column: i32,
+) -> [dynamic]common.DatabaseAttachmentBlob {
+	text := databaseGetText(result, 0, column)
+	defer delete(text)
+	blobs := make([dynamic]common.DatabaseAttachmentBlob)
+	remaining := text
+	for part in strings.split_iterator(&remaining, ",") {
+		blob := common.DatabaseAttachmentBlob {
+			state = .Removed,
+		}
+		hexLength := 2 * len(blob.blobId)
+		if len(part) < hexLength + 1 ||
+		   !common.decodeHexIntoBuffer(part[:hexLength], blob.blobId[:]) {
+			continue
+		}
+		blob.removalKind, _ = databaseAttachmentRemovalKind(part[hexLength + 1:])
+		append(&blobs, blob)
+	}
+	return blobs
 }
 
 databaseExecuteSweepMessageReports :: proc(conn: pg.Conn) -> common.DatabaseQueryResponse {

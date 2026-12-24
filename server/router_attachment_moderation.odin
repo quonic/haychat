@@ -223,9 +223,19 @@ MainRouterState_attachmentRemoveResult :: proc(
 		)
 	}
 
-	// Downloads first, so no chunk read after the delete reaches anyone, then the file.
+	// Downloads first, so no chunk read after the delete reaches anyone, then the file. One that
+	// an open report about its sender, this admin, lists stays on the disk, and no client is told
+	// (#316, database_held_files.odin).
 	MainRouterState_attachmentCancelDownloads(pm, state, blobId, removal.kind)
-	MainRouterState_attachmentDeleteRemovedFiles(pm, state, {blobId})
+	if removal.kept {
+		fmt.printfln(
+			"[Reports] Keeping attachment %s for an open report, for at most %d days",
+			hex,
+			common.MESSAGE_REPORT_FILES_KEPT_DAYS,
+		)
+	} else {
+		MainRouterState_attachmentDeleteRemovedFiles(pm, state, {blobId})
+	}
 
 	MainRouterState_attachmentSendRemoved(pm, state, blobId, removal)
 	if live {

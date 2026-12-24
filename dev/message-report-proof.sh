@@ -16,6 +16,10 @@ set -euo pipefail
 #                   report and it is gone, also for D. The same with a plaintext one in #general.
 #   3. direct:      C reports B's encrypted direct message, then B edits it: the first report
 #                   still reads the words C saw. C reports the edit as well, and D reads both.
+#  3a. own file:    (#316) A, an admin like D, is reported and removes the file from their own
+#                   message: A and C are told what they are without a report, and D saves the
+#                   file until the report is closed, in the encrypted room D is not in and in
+#                   #general, where D hears of the removal.
 #   4. moderator:   E is told of a report of B's message in #general, and of nothing else that is
 #                   open. E closes it with a note, which A and D see in the closed list. E sees
 #                   and closes neither a report about E nor one about A, an admin; A does not
@@ -229,13 +233,19 @@ expect_ok a room-create "text,member-invite,full,encrypted,managers=none" "repor
 expect_event a "^\\{\"event\":\"room_created\",.*\"name\":\"report-secret-$run_tag\"," "$start" \
 	"client a did not receive room_created"
 secret_room=$(json_field "$last_event" roomID)
+# A signs each entry on the one before it, so it has to have that one back from the server.
+secret_log="^\\{\"event\":\"room_log\",\"serverID\":1,\"roomID\":$secret_room,\"status\":\"verified\",\"logVersion\""
+expect_event a "$secret_log:1," "$start" "client a did not verify the log of its new room"
+version=1
 for client in b c; do
 	user="user_$client"
+	version=$((version + 1))
+	astart=$(lines a)
 	start=$(lines "$client")
 	expect_ok a room-add "$secret_room" "${!user}"
-	expect_event "$client" \
-		"^\\{\"event\":\"room_log\",\"serverID\":1,\"roomID\":$secret_room,\"status\":\"verified\"," \
-		"$start" "client $client did not verify the encrypted room's log"
+	expect_event "$client" "$secret_log:$version," "$start" \
+		"client $client did not verify the encrypted room's log"
+	expect_event a "$secret_log:$version," "$astart" "client a did not see client $client added"
 done
 said b c "$secret_room" "awful words $run_tag"
 awful=$message_id
@@ -267,17 +277,19 @@ echo "==> [reports] 2. files: they stay for D after B deleted the message, and g
 file="$work_dir/evidence.bin"
 head -c 200000 /dev/urandom >"$file"
 
-# message_with_file ROOM TEXT: B sends TEXT with the file and C reads it; its ID in message_id,
-# the file's in blob and its place on the server's disk in stored ("" when that is not known).
+# message_with_file ROOM TEXT [SENDER]: B, or SENDER, sends TEXT with the file and C reads it; its
+# ID in message_id, the file's in blob and its place on the server's disk in stored ("" when that
+# is not known).
 message_with_file() {
-	local room=$1 text=$2 start
-	start=$(lines b)
-	expect_ok b attach-upload "$room" "$file"
-	expect_event b "\"event\":\"attachment_done\"," "$start" "client b's upload did not finish"
+	local room=$1 text=$2 sender=${3:-b} start
+	start=$(lines "$sender")
+	expect_ok "$sender" attach-upload "$room" "$file"
+	expect_event "$sender" "\"event\":\"attachment_done\"," "$start" \
+		"client $sender's upload did not finish"
 	blob=$(json_field "$last_event" blobID)
-	said b c "$room" "$text" "$blob"
+	said "$sender" c "$room" "$text" "$blob"
 	stored=${HAYCHAT_ATTACHMENT_DIR:+$HAYCHAT_ATTACHMENT_DIR/blobs/${blob:0:2}/$blob}
-	[[ -z "$stored" || -f "$stored" ]] || fail "client b's file is not at $stored"
+	[[ -z "$stored" || -f "$stored" ]] || fail "client $sender's file is not at $stored"
 }
 
 # gone_from_disk WHY: the file at $stored goes within the time for a command.
@@ -289,19 +301,27 @@ gone_from_disk() {
 	done
 }
 
-# refused_the_file CLIENT [WHY]: CLIENT asks for the deleted message's file and is told that it is
-# gone, or WHY.
+# refused_the_file CLIENT [WHY]: CLIENT asks for the file and is told that it went with its message,
+# or WHY.
 refused_the_file() {
 	local client=$1 why=${2:-The message with this file was deleted} start
 	start=$(lines "$client")
 	expect_ok "$client" attach-download "$blob" "$work_dir/$client-gone.bin"
 	expect_event "$client" "\"event\":\"attachment_error\",.*\"direction\":\"download\",.*\"error\":\"$why\"" \
-		"$start" "client $client was not refused the deleted message's file"
-	[[ ! -e "$work_dir/$client-gone.bin" ]] || fail "client $client saved a deleted message's file"
+		"$start" "client $client was not refused the file"
+	[[ ! -e "$work_dir/$client-gone.bin" ]] || fail "client $client saved a file that is gone"
+}
+
+# told_since CLIENT LINE CLIENT LINE: what both printed after those lines, without its numbers.
+told_since() {
+	while (($# > 0)); do
+		tail -n "+$(($2 + 1))" "$work_dir/$1.out" | sed "s/^/$1 /"
+		shift 2
+	done | sed -E "s#$work_dir##g; s/[0-9a-f]{32,}/ID/g; s/[0-9]+/N/g"
 }
 
 # deleted_by_b ROOM: B deletes the message and neither B nor C can have its file. All that both
-# are told of it, without its numbers, is in told_of_delete.
+# are told of it is in told_of_delete.
 deleted_by_b() {
 	local room=$1 client
 	local -A since=()
@@ -316,9 +336,33 @@ deleted_by_b() {
 			"${since[$client]}" "client $client did not hear that the file is gone"
 		refused_the_file "$client"
 	done
-	told_of_delete=$(for client in b c; do
-		tail -n "+$((since[$client] + 1))" "$work_dir/$client.out" | sed "s/^/$client /"
-	done | sed -E "s#$work_dir##g; s/[0-9a-f]{32,}/ID/g; s/[0-9]+/N/g")
+	told_of_delete=$(told_since b "${since[b]}" c "${since[c]}")
+}
+
+# removed_by_a: A removes the file from their own message, and neither A nor C can have it. All
+# that both are told of it is in told_of_removal, with what A, an admin, reads in the removal log.
+removed_by_a() {
+	local client why="Attachment removed by an admin"
+	local -A since=()
+	for client in a c; do
+		since[$client]=$(lines "$client")
+	done
+	expect_ok a attach-remove "$blob" a mistake
+	expect_event a "^\\{\"event\":\"admin_result\",.*\"action\":\"attachment-remove\",.*\"blobID\":\"$blob\"" \
+		"${since[a]}" "client a was not told that the file is removed"
+	for client in a c; do
+		expect_event "$client" "^\\{\"event\":\"attachment_removed\",.*\"blobID\":\"$blob\",.*\"kind\":\"admin\"\\}$" \
+			"${since[$client]}" "client $client did not hear that the file is removed"
+		refused_the_file "$client" "$why"
+	done
+	expect_ok a attach-removals
+	expect_event a "^\\{\"event\":\"attachment_removals\",.*\"blobID\":\"$blob\"" "${since[a]}" \
+		"client a does not see the removal in the log"
+	# The newest entry: how many follow it depends on the run before.
+	since[log]=$(sed -E 's/^(.*"entries":\[\{[^}]*\}).*/\1/; s/"removedAt":"[^"]*"//' \
+		<<<"$last_event" | sed -E 's/[0-9a-f]{32}/ID/g; s/[0-9]+/N/g')
+	told_of_removal=$(told_since a "${since[a]}" c "${since[c]}" |
+		grep -v '"event":"attachment_removals"')$'\n'${since[log]}
 }
 
 # saves_reported WHY: D saves the file through its report, and it is what B sent.
@@ -412,6 +456,49 @@ echo "==> [reports] direct messages passed"
 leak=$(sed -E "s#report-[a-z]+-$run_tag##g; s#$work_dir##g" "$work_dir/b.out" |
 	grep -i -m1 report || true)
 [[ -z "$leak" ]] || fail "client b, whose messages were reported, printed: $leak"
+
+echo "==> [reports] 3a. an admin removes the file from their own reported message"
+for room in "$secret_room" 1; do
+	why="Attachment removed by an admin"
+	message_with_file "$room" "nobody minds a's file $run_tag" a
+	removed_by_a
+	gone_from_disk "nobody reported a's message"
+	told_unreported=$told_of_removal
+
+	message_with_file "$room" "look at a's file $run_tag" a
+	dstart=$(lines d)
+	reporter=b
+	[[ "$room" == "$secret_room" ]] || reporter=e
+	filed "$reporter" filed room "$room" "$message_id"
+	told d false "$dstart" "client d was not told of the report about a"
+	file_report=$report_id
+	reads d "$file_report" "$(verified "look at a's file $run_tag"),\"files\":\\[\\{\"index\":0,[^{}]*\"removed\":false" \
+		"client d did not see a's reported file"
+	dstart=$(lines d)
+	removed_by_a
+	[[ "$told_of_removal" == "$told_unreported" ]] ||
+		fail "what a and c are told shows that a's message was reported: $(diff \
+			<(printf '%s\n' "$told_unreported") <(printf '%s\n' "$told_of_removal") || true)"
+	if [[ "$room" == "$secret_room" ]]; then
+		refused_the_file e "Attachment not found"
+	else
+		refused_the_file e "$why"
+		expect_event d "\"event\":\"attachment_removed\",.*\"blobID\":\"$blob\"" "$dstart" \
+			"client d, who is in the room, did not hear of the removal"
+	fi
+	saves_reported "client d could not save the file after client a removed it"
+	reads d "$file_report" "\"messageDeleted\":false,$(verified "look at a's file $run_tag"),\"files\":\\[\\{\"index\":0,[^{}]*\"removed\":false" \
+		"the report does not say that a's file is there still"
+	saves_reported "client d could not save a's file with the report read again"
+	[[ -z "$stored" || -f "$stored" ]] || fail "a's reported file is not at $stored any more"
+	dstart=$(lines d)
+	expect_ok d report-close "$file_report" "seen"
+	told d true "$dstart" "client d did not hear the report about a was closed"
+	gone_from_disk "the last open report about a's message is closed"
+	reads d "$file_report" "\"messageDeleted\":false,$(verified "look at a's file $run_tag"),\"files\":\\[\\{\"index\":0,[^{}]*\"removed\":true" \
+		"the closed report does not say that a's file is gone" closed
+done
+echo "==> [reports] an admin's own file passed"
 
 echo "==> [reports] 4. moderator: E handles #general, and nothing about itself or an admin"
 start=$(lines a)

@@ -941,7 +941,13 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		)
 		if event.adminAction == .RemoveAttachment {
 			// An admin who cannot read the message gets no ServerAttachmentRemoved.
-			State_messageReportsFileRemoved(state, event.serverID, event.blobID, .Admin)
+			State_messageReportsFileRemoved(
+				state,
+				event.serverID,
+				event.blobID,
+				.Admin,
+				byThisAccount = true,
+			)
 		}
 		State_registrationAdminResult(
 			state,

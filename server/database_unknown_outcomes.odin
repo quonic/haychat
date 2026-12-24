@@ -113,10 +113,12 @@ DATABASE_OUTCOME_REMOVED_FILES_OPEN_SQL ::
 	"COALESCE((SELECT string_agg(encode(a.blob_id, 'hex'), ',') FROM attachments a " +
 	"WHERE a.state = 3 AND a.removal_kind = " +
 	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL + " AND a."
+// Not a file that its sender removed before the delete, which is held for that removal (#316).
 @(private = "file")
 DATABASE_OUTCOME_HELD_FILES_OPEN_SQL ::
 	"COALESCE((SELECT string_agg(encode(a.blob_id, 'hex'), ',') FROM attachments a " +
-	"WHERE " + DATABASE_ATTACHMENT_HELD_SQL + " AND a."
+	"WHERE " + DATABASE_ATTACHMENT_HELD_SQL + " AND a.removal_kind = " +
+	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL + " AND a."
 @(private = "file")
 DATABASE_OUTCOME_REMOVED_FILES_CLOSE_SQL :: " = c.id), '')"
 

@@ -183,6 +183,7 @@ testRouterClosedReportReleasesItsFiles :: proc(t: ^testing.T) {
 	close :: proc(
 		outcome: common.MessageReportCloseOutcome,
 		released: []common.AttachmentBlobID,
+		kind := common.AttachmentRemovalKind.MessageDeleted,
 	) -> (
 		sent, deleted: string,
 		downloads: int,
@@ -198,6 +199,10 @@ testRouterClosedReportReleasesItsFiles :: proc(t: ^testing.T) {
 			.ClientCloseMessageReport,
 			common.ClientCloseMessageReportPayload{reportId = 9},
 		)
+		blobs := make([dynamic]common.DatabaseAttachmentBlob)
+		for blob in released {
+			append(&blobs, common.DatabaseAttachmentBlob{blob, .Removed, kind, false})
+		}
 		query := routerPollDatabaseQuery(h)
 		_, isClose := query.request.(common.DatabaseCloseMessageReportRequest)
 		assert(isClose, fmt.tprintf("expected the close, got %v", query.request))
@@ -211,7 +216,7 @@ testRouterClosedReportReleasesItsFiles :: proc(t: ^testing.T) {
 					outcome = outcome,
 					closedAt = strings.clone(outcome == .Applied ? "then" : ""),
 					handlerUserIds = slice.clone_to_dynamic([]int{44}),
-					releasedBlobs = slice.clone_to_dynamic(released),
+					releasedBlobs = blobs,
 				},
 			),
 		)
@@ -232,6 +237,14 @@ testRouterClosedReportReleasesItsFiles :: proc(t: ^testing.T) {
 		strings.count(refused, "\n") == 1 &&
 		strings.has_prefix(refused, "3 ServerAttachmentRefused"),
 		fmt.tprintf("expected both files gone and the download ended, got %s: %s", deleted, sent),
+	)
+	// A file that its sender removed by hand is refused with that reason, not with the message's.
+	byHand, _, _ := close(.Applied, {modTestBlob(0x10)}, .Admin)
+	admin := fmt.tprintf("%x", transmute([]u8)string(common.ATTACHMENT_REMOVED_MESSAGE))
+	admin = strings.trim(admin, "[]")
+	assert(
+		strings.contains(byHand, admin) && !strings.contains(sent, admin),
+		fmt.tprintf("expected the reason of the removal, got %s", byHand),
 	)
 }
 
@@ -275,4 +288,77 @@ testRouterRemovalOfAHeldFileIsQuiet :: proc(t: ^testing.T) {
 		strings.contains(sent, "3 ServerAdminActionResult"),
 		fmt.tprintf("expected the file gone and only the admin told, got %s", sent),
 	)
+}
+
+// An admin (44) removes a file of their own message, which a handler of a report about it is
+// downloading: what the clients get, and which file goes. lost: the statement's answer was lost
+// with the database connection, and the router looks it up afterwards (#329).
+@(private = "file")
+heldRouterRemove :: proc(kept, lost: bool) -> (sent, deleted: string) {
+	test := heldRouterBegin()
+	defer heldRouterEnd(test)
+	h := &test.h
+	blob := modTestBlob(0x10)
+	modTestStartDownload(h, test.peers[:], &test.transports[1], 2, blob)
+	routerTestSendSealed(
+		h,
+		&test.transports[2],
+		3,
+		.ClientAdminRemoveAttachment,
+		common.ClientAdminRemoveAttachmentPayload{blobId = blob, reason = "a mistake"},
+	)
+	query := routerPollDatabaseQuery(h)
+	IPC__database_query_request_deinit(query.request)
+	if lost {
+		mainLoopHandleMessage(&h.pm, &h.state, DatabaseConnectionChanged{connected = false})
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			query.request_id,
+			databaseErrorResponse(strings.clone(DATABASE_ANSWER_LOST_MESSAGE)),
+		)
+		mainLoopHandleMessage(&h.pm, &h.state, DatabaseConnectionChanged{connected = true})
+		query = routerPollDatabaseQuery(h)
+		lookup, isLookup := query.request.(common.DatabaseUnknownOutcomeRequest)
+		assert(
+			isLookup && lookup == {kind = .RemoveFile, actorUserId = 44, blobId = blob},
+			fmt.tprintf("expected the removal looked up, got %v", query.request),
+		)
+	}
+	modTestAnswerRemove(
+		h,
+		query.request_id,
+		.Applied,
+		common.DatabaseAttachmentRemoval {
+			ownerUserId = 44,
+			roomId = 1,
+			senderId = 44,
+			chatMessageId = 700,
+			kind = .Admin,
+			kept = kept,
+		},
+		{42, 44},
+	)
+	assert(len(h.state.attachments.downloads) == 0, "expected every download ended")
+	return heldRouterSent(test), heldRouterDeleted(test)
+}
+
+// A reported admin removes a file of their own: it stays on the disk, and everybody, that admin
+// too, gets the bytes they get for a file nobody reported.
+@(test)
+testRouterOwnRemovalOfAReportedFileTellsNobody :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	for lost in ([]bool{false, true}) {
+		plain, deleted := heldRouterRemove(false, lost)
+		assert(
+			deleted == "10" &&
+			strings.count(plain, "ServerAttachmentRemoved") == 2 &&
+			strings.count(plain, "2 ServerAttachmentRefused") == 1 &&
+			strings.count(plain, "3 ServerAdminActionResult") == 1,
+			fmt.tprintf("expected the file gone and all told, got %s and %s", deleted, plain),
+		)
+		sent, left := heldRouterRemove(true, lost)
+		assert(left == "nothing", fmt.tprintf("expected the file left alone, got %s", left))
+		assert(sent == plain, fmt.tprintf("expected\n%s, got\n%s", plain, sent))
+	}
 }

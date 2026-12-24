@@ -5,10 +5,11 @@ import "../common"
 // Files kept for a message report (#316, migration 33). Who deletes their own message while a
 // report that lists its files is open must not take the evidence along, so the delete leaves the
 // files on the disk and notes until when in attachments.held_until,
-// common.MESSAGE_REPORT_FILES_KEPT_DAYS after the delete. In everything else such a row is the
-// Removed tombstone it always was: state 3, removal kind MessageDeleted, refused to its readers
-// and its owner, reported to them as removed. Only these places look at held_until, and none of
-// them may tell the sender, or anybody who does not handle the report:
+// common.MESSAGE_REPORT_FILES_KEPT_DAYS after the delete. An admin can also remove a file from
+// their own message, and that leaves it on the disk in the same way. In everything else such a row
+// is the Removed tombstone it always was: state 3, removal kind MessageDeleted or Admin, refused to
+// its readers and its owner, reported to them as removed. Only these places look at held_until, and
+// none of them may tell the sender, or anybody who does not handle the report:
 //
 // - a download through the report (DATABASE_ATTACHMENT_DOWNLOAD_CHECK_SQL) and its listing
 //   (DATABASE_LIST_MESSAGE_REPORTS_SQL), by DATABASE_HANDLES_REPORT_SQL at that moment;
@@ -16,18 +17,22 @@ import "../common"
 //   which leaves out what is held of the asking admin's own;
 // - Remove attachment by another admin, deploy/sql/remove-attachment.sql and a file found
 //   missing, which end the hold and tell no reader;
-// - the answer of a delete to the router, also when it was lost and is looked up
+// - the answer of a delete or a removal to the router, also when it was lost and is looked up
 //   (database_unknown_outcomes.odin), so that the router leaves the files on the disk.
+//
+// A sender who is an admin sees more than others, and two traces are left to them, which are
+// accepted: a gap in the IDs of the removal log (DATABASE_ATTACHMENT_REMOVALS_SQL), and the disk's
+// free space beside a total without their files.
 //
 // Only the report of the original lists the files, because its sender signed them with that
 // version. The report of an edit has none, so it keeps none: nobody could open them through it.
 //
-// held_until is set once, by the delete, and never again: a report filed after the files went
-// holds nothing. The hold ends when the last open report that lists the file is closed (in that
-// statement), at held_until, or with the row, which goes with its room. An ended hold leaves
-// held_until in the past until the hourly pass has deleted the file for a day
-// (DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL): so an answer that was lost, or a change made in
-// SQL, costs an hour and never leaves a file behind.
+// held_until is set once, by the delete or the removal, whichever comes first, and never again: a
+// report filed after the files went holds nothing. The hold ends when the last open report that
+// lists the file is closed (in that statement), at held_until, or with the row, which goes with
+// its room. An ended hold leaves held_until in the past until the hourly pass has deleted the file
+// for a day (DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL): so an answer that was lost, or a change
+// made in SQL, costs an hour and never leaves a file behind.
 
 // How long the files stay at most, from the delete on.
 DATABASE_REPORTED_FILES_KEPT_SQL :: "interval '30 days'"
@@ -59,6 +64,16 @@ DATABASE_ATTACHMENT_HOLD_ON_DELETE_SQL ::
 	"CASE WHEN (SELECT sender_user_id FROM target) = $1::bigint AND " +
 	DATABASE_ATTACHMENT_REPORT_OPEN_SQL + "true" + DATABASE_ATTACHMENT_REPORT_CLOSE_SQL +
 	" THEN t.deleted_at + " + DATABASE_REPORTED_FILES_KEPT_SQL + " END"
+
+// attachments.held_until as DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL sets it on the file a that
+// remover (of actor) removes: a date when it is the remover's own and an open report lists it, as
+// if they had deleted the message; now when it was held already (t.held), which ends that hold;
+// else NULL. A file found missing has no remover, so there is nothing to hold.
+DATABASE_ATTACHMENT_HOLD_ON_REMOVAL_SQL ::
+	"CASE WHEN t.held THEN now() " +
+	"WHEN a.owner_user_id = (SELECT remover FROM actor) AND " +
+	DATABASE_ATTACHMENT_REPORT_OPEN_SQL + "true" + DATABASE_ATTACHMENT_REPORT_CLOSE_SQL +
+	" THEN now() + " + DATABASE_REPORTED_FILES_KEPT_SQL + " END"
 
 // The blobs of a delete that their files stay for (nil: all go).
 databaseBlobIsHeld :: proc(

@@ -679,8 +679,9 @@ messageReportTestSimple :: proc(reportID: int) -> common.MessageReportEntry {
 	)
 }
 
-// The same with a file, signed with it: a room message, or a direct one to the other account. gone:
-// what became of the message and its file, as the server says it.
+// The same with a file (or two), signed with it: a room message, or a direct one to the other
+// account. The rest is what became of them, as the server says it: the message was deleted, its
+// sender removed the first file by hand, and the files are not there any more.
 @(private = "file")
 messageReportTestWithFile :: proc(
 	state: ^State,
@@ -688,6 +689,8 @@ messageReportTestWithFile :: proc(
 	kind := common.MessageEditsKind.Room,
 	messageDeleted := false,
 	fileRemoved := false,
+	byHand := false,
+	two := false,
 ) -> common.MessageReportEntry {
 	serverKey, privateKey := testMessageSigner(
 		state,
@@ -703,6 +706,12 @@ messageReportTestWithFile :: proc(
 	file.blobId[0] = u8(reportID)
 	file.sha256[0] = 9
 	append(&entry.attachments, file)
+	if two {
+		file.blobId[1] = 2
+		file.name = strings.clone("more.txt")
+		file.mediaType = strings.clone("text/plain")
+		append(&entry.attachments, file)
+	}
 	signed: bool
 	if kind == .Room {
 		entry.signature, signed = common.signPlaintextRoomMessage(
@@ -736,9 +745,13 @@ messageReportTestWithFile :: proc(
 	}
 	assert(signed, "expected the test message to sign")
 	entry.messageDeleted = messageDeleted
-	if fileRemoved {
-		entry.attachments[0].removed = true
-		entry.attachments[0].removalKind = .MessageDeleted
+	for &ref, index in entry.attachments {
+		if byHand && index == 0 {
+			ref.removalKind = .Admin
+		} else if messageDeleted {
+			ref.removalKind = .MessageDeleted
+		}
+		ref.removed = fileRemoved
 	}
 	return entry
 }
@@ -2081,6 +2094,10 @@ testMessageReportsKeepWhatTheSenderDeleted :: proc(t: ^testing.T) {
 			len(row.keptNote) == 0,
 			fmt.tprintf("expected the list asked for and nothing promised, got %v", row),
 		)
+		assert(
+			!strings.contains(dialogText(&state), "The message stays"),
+			"expected nothing said about a message that is gone, before the list is there again",
+		)
 		kept := messageReportTestWithFile(&state, 7, kind, messageDeleted = true)
 		messageReportTestPage(&state, server, kept, openCount = 1)
 		row = only(&state)
@@ -2149,6 +2166,175 @@ testMessageReportsKeepWhatTheSenderDeleted :: proc(t: ^testing.T) {
 	assert(
 		!row.files[0].canSave && row.files[0].status == common.ATTACHMENT_REMOVED_MESSAGE,
 		fmt.tprintf("expected the removed file named, got %v", row),
+	)
+}
+
+// An admin who is reported removes a file of their own message (#316). It stays for whoever handles
+// the report, in front of whom the message may be, so that they hear of it, or not.
+@(test)
+testMessageReportsKeepWhatTheSenderRemoved :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	only :: proc(state: ^State, closed := false) -> MessageReportRowView {
+		State_messageReports(state, MESSAGE_REPORT_TEST_SERVER).page.showClosed = closed
+		rows := buildMessageReportsView(state, MESSAGE_REPORT_TEST_SERVER).rows
+		assert(len(rows) == 1 && len(rows[0].files) > 0, fmt.tprintf("expected one: %v", rows))
+		return rows[0]
+	}
+	// The notice about a file, and how often the open list was asked for on it.
+	notice :: proc(state: ^State, blob: u8, kind: common.AttachmentRemovalKind) -> int {
+		sent := len(messageReportTestSends)
+		event := ClientTransportRuntimeEvent {
+			kind = .AttachmentRemoved,
+			serverID = MESSAGE_REPORT_TEST_SERVER,
+			attachmentRemoved = {
+				blobId = {0 = blob},
+				roomId = common.GENERAL_ROOM_ID,
+				senderId = MESSAGE_REPORT_TEST_PEER,
+				kind = kind,
+			},
+		}
+		State_applyRuntimeEvent(state, &event)
+		for request in messageReportTestSends[sent:] {
+			assert(
+				request.messageType == .ClientListMessageReports && request.list == {},
+				fmt.tprintf("expected only the open list asked for, got %v", request),
+			)
+		}
+		return len(messageReportTestSends) - sent
+	}
+	for hears in ([]bool{true, false}) {
+		state := messageReportTestState(true)
+		defer State_deinit(&state)
+		messageReportTestPage(
+			&state,
+			server,
+			messageReportTestWithFile(&state, 7),
+			openCount = 1,
+		)
+		messageReportTestLater(&state)
+		if hears {
+			assert(notice(&state, 9, .Admin) == 0, "expected nothing asked for another file")
+			asked := notice(&state, 7, .Admin)
+			row := only(&state)
+			assert(
+				asked == 1 && row.files[0].canSave && len(row.keptNote) == 0,
+				fmt.tprintf("expected the list asked for and no guess, got %v", row),
+			)
+		}
+		kept := messageReportTestWithFile(&state, 7, byHand = true)
+		messageReportTestPage(&state, server, kept, openCount = 1)
+		row := only(&state)
+		assert(
+			row.files[0].canSave &&
+			row.keptNote == MESSAGE_REPORT_REMOVED_FILE_KEPT_NOTE &&
+			!strings.contains(row.version, "deleted since"),
+			fmt.tprintf("expected the file there and why, got %v", row),
+		)
+		ref := AttachmentFileRef {
+			serverID = server,
+			reportID = 7,
+		}
+		assert(State_openAttachmentRemoveDialog(&state, ref), "expected the confirmation open")
+		text := buildAttachmentRemoveDialogView(&state).text
+		State_closeAttachmentRemoveDialog(&state)
+		assert(
+			strings.contains(text, ATTACHMENT_REMOVE_KEPT_FILE_TEXT) &&
+			!strings.contains(text, "The message stays"),
+			fmt.tprintf("expected the text for a kept file, got %q", text),
+		)
+
+		// The sender deletes the message as well: this file stays for the first reason, and with
+		// another one that the delete took along the note is about them all.
+		kept = messageReportTestWithFile(&state, 7, messageDeleted = true, byHand = true)
+		messageReportTestPage(&state, server, kept, openCount = 1)
+		messageReportTestExpect(
+			only(&state).keptNote,
+			MESSAGE_REPORT_REMOVED_FILE_KEPT_NOTE,
+			"the only file, removed before the delete",
+		)
+		kept = messageReportTestWithFile(
+			&state,
+			7,
+			messageDeleted = true,
+			byHand = true,
+			two = true,
+		)
+		messageReportTestPage(&state, server, kept, openCount = 1)
+		row = only(&state)
+		assert(
+			row.keptNote == MESSAGE_REPORT_FILES_KEPT_NOTE &&
+			row.files[0].canSave &&
+			row.files[1].canSave,
+			fmt.tprintf("expected both files there, got %v", row),
+		)
+
+		// Closed: whether the file is there still is asked again, as after a delete.
+		kept = messageReportTestWithFile(&state, 7, byHand = true)
+		messageReportTestPage(&state, server, kept, openCount = 1)
+		messageReportTestPage(&state, server, closed = true)
+		messageReportTestLater(&state)
+		sent := len(messageReportTestSends)
+		messageReportTestChanged(&state, 7, true, MESSAGE_REPORT_TEST_SELF)
+		row = only(&state, closed = true)
+		assert(
+			len(messageReportTestSends) == sent + 1 &&
+			messageReportTestLast(.ClientListMessageReports).list == {closed = true} &&
+			len(row.keptNote) == 0,
+			fmt.tprintf("expected the closed list asked for, got %v", row),
+		)
+		gone := messageReportTestWithFile(&state, 7, fileRemoved = true, byHand = true)
+		gone.closedAt = strings.clone("2026-12-24 12:00:00+00")
+		messageReportTestPage(&state, server, gone, closed = true)
+		row = only(&state, closed = true)
+		assert(
+			!row.files[0].canSave &&
+			row.files[0].status == common.ATTACHMENT_REMOVED_MESSAGE &&
+			len(row.keptNote) == 0,
+			fmt.tprintf("expected the file gone with the report, got %v", row),
+		)
+	}
+
+	// Another admin's removal gives the same notice, and the server's answer says that it is gone.
+	// A file that the server lost needs no question.
+	for kind in ([]common.AttachmentRemovalKind{.Admin, .Missing}) {
+		state := messageReportTestState(true)
+		defer State_deinit(&state)
+		messageReportTestPage(
+			&state,
+			server,
+			messageReportTestWithFile(&state, 7),
+			openCount = 1,
+		)
+		messageReportTestLater(&state)
+		asked := notice(&state, 7, kind)
+		if kind == .Admin {
+			gone := messageReportTestWithFile(&state, 7, fileRemoved = true, byHand = true)
+			messageReportTestPage(&state, server, gone, openCount = 1)
+		}
+		row := only(&state)
+		assert(
+			asked == (kind == .Admin ? 1 : 0) &&
+			!row.files[0].canSave &&
+			row.files[0].status == common.attachmentRemovedMessage(kind) &&
+			len(row.keptNote) == 0,
+			fmt.tprintf("%v: expected the file gone after %d requests: %v", kind, asked, row),
+		)
+	}
+
+	// The report is closed before the answer: what became of the file is asked for there.
+	state := messageReportTestState(true)
+	defer State_deinit(&state)
+	messageReportTestPage(&state, server, messageReportTestWithFile(&state, 7), openCount = 1)
+	messageReportTestPage(&state, server, closed = true)
+	messageReportTestLater(&state)
+	assert(notice(&state, 7, .Admin) == 1, "expected the open list asked for")
+	messageReportTestLater(&state)
+	messageReportTestChanged(&state, 7, true, MESSAGE_REPORT_TEST_SELF)
+	assert(
+		messageReportTestLast(.ClientListMessageReports).list == {closed = true},
+		"expected the closed list asked for",
 	)
 }
 

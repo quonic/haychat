@@ -227,7 +227,7 @@ DatabaseAttachmentOutcome :: enum u8 {
 DatabaseAttachmentBlob :: struct {
 	blobId:      AttachmentBlobID,
 	state:       AttachmentState,
-	// TombstoneFiles (protocol 42): why the blob was removed.
+	// TombstoneFiles (protocol 42) and a closed report's files (#316): why the blob was removed.
 	removalKind: AttachmentRemovalKind,
 	// Known (#316): a Removed blob whose file stays for an open message report.
 	held:        bool,
@@ -266,6 +266,7 @@ DatabaseAttachmentRemoval :: struct {
 	directMessageId: int,
 	readerUserIds:   [dynamic]int,
 	kind:            AttachmentRemovalKind, // what the statement stored (protocol 42)
+	kept:            bool, // The file stays on the disk for an open report (#316)
 }
 
 // ── Attachments on messages (protocol 27, attachments plan F2: D14-D16, D18) ──────────────
@@ -288,11 +289,12 @@ ATTACHMENT_DEFAULT_MEDIA_TYPE :: "application/octet-stream"
 // stored ciphertext's; the file key, the hash, the name and the media type travel inside the
 // seal (SealedAttachment, e2ee.odin). removed is the server's (attachments.state Removed, F3)
 // and is never signed; a removed attachment cannot be downloaded. removalKind (protocol 42) is
-// why, the server's and unsigned as well, and means something only with removed. width and height
-// (protocol 52, #142) are a picture's size as shown, stated by the sender and signed (v3 labels);
-// both 0 when it is not known or the file is no picture. A sealed message has them inside the
-// seal, and 0 here. They are a claim: use them to lay out a row, never to decode. name and
-// mediaType are owned once decoded (AttachmentRef_deinit).
+// why, the server's and unsigned as well, and means something only with removed, or in a message
+// report, where a kind without removed says that only those who handle it have the file still
+// (#316). width and height (protocol 52, #142) are a picture's size as shown, stated by the sender
+// and signed (v3 labels); both 0 when it is not known or the file is no picture. A sealed message
+// has them inside the seal, and 0 here. They are a claim: use them to lay out a row, never to
+// decode. name and mediaType are owned once decoded (AttachmentRef_deinit).
 AttachmentRef :: struct {
 	blobId:      AttachmentBlobID,
 	size:        u64,

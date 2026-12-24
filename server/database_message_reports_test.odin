@@ -1779,7 +1779,7 @@ testMessageReportFilesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	reportTestDelete(world, inRoom, alice)
 	got = files(world, admin.id, roomReport.id)
 	assert(
-		got == "a:b,c.txt text/plain 5 false Unknown",
+		got == "a:b,c.txt text/plain 5 false MessageDeleted",
 		fmt.tprintf("expected the file kept for the report, got %q", got),
 	)
 	for report in ([]int{editReport.id, roomReport.id}) {
