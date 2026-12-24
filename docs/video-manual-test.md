@@ -814,8 +814,17 @@ time. The errors, sizes and keyframes do not depend on the machine's load.
 
 - Comparing the blocks takes 1.05 ms for a 3840x2160 picture and 0.24 ms for 1920x1080, and 1.72 and
   0.35 ms when blocks are changed.
-- A window that jumps by 640 pixels in every picture costs more: 16 % more instructions at
-  3840x2160, 30 % more CPU time. At 120 pixels it is 1 %, and 10 % at 1920x1080.
+- A window that jumped by 640 pixels in every picture cost 16 % more instructions at 3840x2160.
+- Measured again with the merged change (60 pictures of text, 15 and 30 pictures a second, load
+  average 28 to 60), in instructions, since the CPU time of the same work differed by -19 to +25 % on
+  the busy machine. That is also how large the 23 to 29 % more CPU time were that one other run saw
+  for random scrolling at 1280x720:
+
+| Screen | 1280x720 | 1920x1080 | 3840x2160 |
+| --- | --- | --- | --- |
+| Scrolls in every picture, by up to 640 px | +0.3 to +0.8 % | +0.3 to +1.0 % | +0.3 to +0.5 % |
+| Scrolls with pauses | -9 to +0.6 % | -17 to -1 % | +9 %, one keyframe less |
+| A window moves over a page that stands still | +0.6 to +1.9 % | +0.4 to +2.5 % | 0 to +4 % |
 
 ### 2026-12-24, a noisy camera at a low bitrate (#393)
 
