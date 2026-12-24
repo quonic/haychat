@@ -12,7 +12,8 @@ import "core:time"
 // (DATABASE_ATTACHMENT_MARK_MISSING_SQL: signed fields and message link kept, an
 // attachment_removals row with no admin and ATTACHMENT_MISSING_REMOVAL_REASON) of the kind
 // Missing (protocol 42), its readers get ServerAttachmentRemoved, and later downloads are
-// refused at the check, saying the file is no longer on the server, without a disk read. Guards keep a mount problem from turning many rows into tombstones at once:
+// refused at the check, saying the file is no longer on the server, without a disk read. Guards
+// keep a mount problem from turning many rows into tombstones at once:
 //
 // - The storage worker marks a missing read blobDirectoryIntact only when blobs/ is a readable
 //   directory with entries and the blob's shard directory exists. Otherwise the router marks

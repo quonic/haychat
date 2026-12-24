@@ -650,6 +650,29 @@ testDirectMessageEditsAndDeletesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		},
 	)
 	assert(refused.outcome == .NotAuthor, "expected the recipient's delete refused (D5)")
+	databaseDefaultRoomTestExec(
+		conn,
+		"bind a file to the message",
+		fmt.tprintf(
+			"INSERT INTO attachments (blob_id, owner_user_id, peer_user_id, encrypted, state, " +
+			"size, received, sha256, direct_message_id, completed_at, bound_at, position, name, " +
+			"media_type) VALUES (decode(repeat('d4', 16), 'hex'), %d, %d, false, 2, 5, 5, " +
+			"decode(repeat('0e', 32), 'hex'), %d, now(), now(), 0, 'd.txt', 'text/plain'); " +
+			"UPDATE direct_messages SET attachment_count = 1 WHERE id = %d",
+			alice,
+			bob,
+			messageID,
+			messageID,
+		),
+	)
+	blob: common.AttachmentBlobID
+	for &value in blob {
+		value = 0xd4
+	}
+	assert(
+		attachmentSQLTestAction(conn, .DownloadCheck, bob, blob).outcome == .Applied,
+		"expected bob to read the message's file",
+	)
 	deleted := messageEditSQLTestRun(
 		conn,
 		common.DatabaseMessageChangeRequest {
@@ -662,9 +685,27 @@ testDirectMessageEditsAndDeletesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		},
 	)
 	assert(
-		deleted.outcome == .Applied && deleted.readers == fmt.tprintf("%d,%d", alice, bob),
-		"expected alice's DM delete",
+		deleted.outcome == .Applied &&
+		deleted.readers == fmt.tprintf("%d,%d", alice, bob) &&
+		deleted.blobs == 1,
+		"expected alice's DM delete with its file",
 	)
+	// #153: the file went with its message, whoever asks; nobody but its author removed it.
+	stored := databaseAdminTestValue(
+		conn,
+		"SELECT state || ':' || removed_by_user_id || ':' || removal_kind FROM attachments",
+	)
+	assert(
+		stored == fmt.tprintf("3:%d:4", alice),
+		fmt.tprintf("expected a tombstone of a deleted message, got %s", stored),
+	)
+	for reader in ([]int{alice, bob}) {
+		check := attachmentSQLTestAction(conn, .DownloadCheck, reader, blob)
+		assert(
+			check.outcome == .Removed && check.removalKind == .MessageDeleted,
+			fmt.tprintf("expected the refused download to say why, got %v", check),
+		)
+	}
 	conversations = databaseExecuteRequest(
 		conn,
 		common.DatabaseDirectConversationListRequest{userId = bob},

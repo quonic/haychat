@@ -94,7 +94,6 @@ attachmentSQLTestBegin :: proc(
 	return result.outcome
 }
 
-@(private = "file")
 attachmentSQLTestAction :: proc(
 	conn: pg.Conn,
 	action: common.DatabaseAttachmentAction,
