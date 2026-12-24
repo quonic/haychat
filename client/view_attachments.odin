@@ -489,9 +489,14 @@ viewComposerChips :: proc(
 				font  = .Bold,
 				color = ctx.theme.primary,
 			}
+			// The button comes when the upload or the look at the photo's details has failed.
+			guard := ui.hashInt(ui.hashString(0, "file-chip-guard"), index)
+			guard = ui.hashString(ui.hashString(guard, chip.name), chip.retryText)
+			ui.beginGuard(ctx, ui.ID(guard))
 			if ui.button(ctx, retryID, retryRect, chip.retryText, options) {
 				action.retryIndex = index
 			}
+			ui.endGuard(ctx)
 			ui.tooltip(ctx, retryID, retryRect, chip.retryTooltip)
 			detailW = retryRect.x - inner.x - gap / 2
 		}

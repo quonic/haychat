@@ -62,6 +62,28 @@ testProfileLockFailsWithoutTheDirectory :: proc(t: ^testing.T) {
 	assert(len(detail) > 0, "expected a failed lock to say why")
 }
 
+// #310: Windows opens the lock file of a long profile path only in the verbatim form.
+@(test)
+testWindowsVerbatimPath :: proc(t: ^testing.T) {
+	_ = t
+	cases := [?][2]string {
+		{`C:\Users\a\AppData\haychat.lock`, `\\?\C:\Users\a\AppData\haychat.lock`},
+		{`D:/profiles/a b/haychat.lock`, `\\?\D:\profiles\a b\haychat.lock`},
+		{`\\server\share\a\haychat.lock`, `\\?\UNC\server\share\a\haychat.lock`},
+		{`\\?\C:\a`, `\\?\C:\a`},
+		{`\\.\pipe\a`, `\\.\pipe\a`},
+		{`profile\haychat.lock`, `profile\haychat.lock`},
+	}
+	for testCase in cases {
+		testExpectString(
+			t,
+			windowsVerbatimPath(testCase[0], context.temp_allocator),
+			testCase[1],
+			testCase[0],
+		)
+	}
+}
+
 @(test)
 testProfileLockMessage :: proc(t: ^testing.T) {
 	_ = t

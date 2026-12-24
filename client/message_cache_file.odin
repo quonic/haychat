@@ -145,6 +145,9 @@ MessageCacheConversation :: struct {
 	searchedBytes:   i64,
 	// Appends of this run, counted for MessageCacheEntry.serial.
 	serial:          u64,
+	// How often its file was deleted in this run: messages that somebody is still adding
+	// (message_cache_import.odin) must not come after that.
+	deletions:       u64,
 	// Sealed records that are not in the file yet: messages and edits, or deletes of messages the
 	// file does not have, but never both (MessageCacheConversation_collectsDeletes).
 	pending:         [dynamic]u8,
@@ -1062,6 +1065,33 @@ MessageCacheConversation_wants :: proc(
 	return !entry.hasRecord && entry.removedBy != .Author
 }
 
+MessageCacheAddable :: enum u8 {
+	Lacking,
+	Present,
+	Removed, // Deleted here, hidden here, or an edit of such a message
+}
+
+// Whether a message from somewhere else, whose entry there is given, may be added to the file.
+// Unlike for one the server lists (MessageCacheConversation_wants), what the server's word took
+// away here stays away.
+MessageCacheConversation_mayAdd :: proc(
+	conversation: ^MessageCacheConversation,
+	other: MessageCacheEntry,
+) -> MessageCacheAddable {
+	index := &conversation.index
+	entry := MessageCacheIndex_find(index, other.ref)
+	if entry != nil && entry.status != .Live {
+		return .Removed
+	}
+	if other.isEdit {
+		original := MessageCacheIndex_find(index, {other.ref.senderUserID, other.original})
+		if original != nil && original.status != .Live {
+			return .Removed
+		}
+	}
+	return entry != nil && entry.hasRecord ? .Present : .Lacking
+}
+
 // Queues a verified message for the next flush. Nothing happens to one the file has already.
 MessageCacheConversation_put :: proc(
 	conversation: ^MessageCacheConversation,
@@ -1933,6 +1963,7 @@ MessageCacheConversation_deleteFiles :: proc(
 		conversation.expected = {}
 		conversation.damage = {}
 		conversation.reportDue = true
+		conversation.deletions += 1
 	}
 	directory := messageCacheDirectoryOf(conversation.path)
 	entries, readErr := os.read_all_directory_by_path(directory, context.allocator)
