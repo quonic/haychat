@@ -86,9 +86,11 @@ ClientTransportRuntimeEventKind :: enum {
 	AdminRoomsReceived,
 	RoomMemberResult,
 	// Account encryption keys (protocol 16, e2ee_state.odin). UserKeysReceived carries
-	// ServerUserKeys in userKeys and missingUserIDs (both owned); UserKeyChanged carries
-	// ServerUserKeyChanged's bundle in userKey (nothing owned).
+	// ServerUserKeys in userKeys, missingUserIDs and outdatedUserIDs (all owned);
+	// UserKeyDigestsReceived (protocol 43) ServerUserKeyDigests in userKeyDigests and the same
+	// two lists; UserKeyChanged ServerUserKeyChanged's bundle in userKey (nothing owned).
 	UserKeysReceived,
+	UserKeyDigestsReceived,
 	UserKeyChanged,
 	// Encrypted rooms (protocol 18, room_log.odin). RoomLogReceived is ServerRoomLog: roomID,
 	// the entries after logAfterVersion in logEntries (owned), the server's head version in
@@ -240,9 +242,11 @@ ClientTransportRuntimeEvent :: struct {
 	// creator is a member of the new room (protocol 15).
 	changed:           bool,
 	isMember:          bool,
-	// UserKeysReceived and UserKeyChanged (protocol 16).
+	// UserKeysReceived and UserKeyChanged (protocol 16), UserKeyDigestsReceived (protocol 43).
 	userKeys:          [dynamic]common.UserKeyBundle,
+	userKeyDigests:    [dynamic]common.UserKeyDigest,
 	missingUserIDs:    [dynamic]int,
+	outdatedUserIDs:   [dynamic]int,
 	userKey:           common.UserKeyBundle,
 	// RoomLogReceived (protocol 18).
 	logEntries:        [dynamic][]u8,
@@ -583,7 +587,9 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	delete(event.failedRoomIDs)
 	AdminRoomSummaries_deinit(&event.adminRooms)
 	delete(event.userKeys)
+	delete(event.userKeyDigests)
 	delete(event.missingUserIDs)
+	delete(event.outdatedUserIDs)
 	for entry in event.logEntries {
 		delete(entry)
 	}
@@ -1335,6 +1341,25 @@ ClientServerTransport_fetchUserKeys :: proc(
 		transport,
 		.ClientFetchUserKeys,
 		common.ClientFetchUserKeysPayload{userIds = ids},
+	)
+}
+
+// Requests the digests of userIDs' bundles (protocol 43, #259), under fetchUserKeys' rules. The
+// server answers with ServerUserKeyDigests.
+ClientServerTransport_fetchUserKeyDigests :: proc(
+	transport: ^ClientServerTransport,
+	userIDs: []int,
+) -> bool {
+	if !common.userKeysFetchIsValid(userIDs) {
+		return false
+	}
+	ids := make([dynamic]int, 0, len(userIDs))
+	defer delete(ids)
+	append(&ids, ..userIDs)
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientFetchUserKeyDigests,
+		common.ClientFetchUserKeyDigestsPayload{userIds = ids},
 	)
 }
 
@@ -2580,6 +2605,26 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				serverID = transport.serverID,
 				userKeys = payload.keys,
 				missingUserIDs = payload.missingUserIds,
+				outdatedUserIDs = payload.outdatedUserIds,
+			},
+			true
+
+	case .ServerUserKeyDigests:
+		payload: common.ServerUserKeyDigestsPayload
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil {
+			common.ServerUserKeyDigestsPayload_deinit(&payload)
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid user key digests payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .UserKeyDigestsReceived,
+				serverID = transport.serverID,
+				userKeyDigests = payload.digests,
+				missingUserIDs = payload.missingUserIds,
+				outdatedUserIDs = payload.outdatedUserIds,
 			},
 			true
 
