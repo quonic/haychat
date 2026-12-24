@@ -33,13 +33,20 @@ ttfTestAlone :: proc(t: ^testing.T) {
 @(private = "file")
 TEST_FONT_SIZE :: 20
 // What the embedded fonts draw everything with, boxes for what they do not have too.
-@(private = "file")
+@(private)
 TEST_EMBEDDED_ADVANCE :: 500
 
 // The system's font of every character from here on has this advance and one more for each, in
 // steps that are a pixel at the test's size.
 @(private = "file")
 TEST_FIRST_CHAR :: '\u4e00'
+// This one reaches below the line.
+@(private)
+TEST_DEEP_CHAR :: '\u5e95'
+// A letter of Malayalam, whose script has marks. Its font has Arabic's question mark too, and its
+// lines are only 6 pixels high.
+@(private)
+TEST_LOW_CHAR :: '\u0d2e'
 @(private = "file")
 TEST_FIRST_ADVANCE :: 1000
 
@@ -111,7 +118,8 @@ FontsTest_destroy :: proc(test: ^FontsTest) {
 	free_all(context.temp_allocator)
 }
 
-// A font for each Chinese character, one for Devanagari and an "a", one for Thai, one for Bengali
+// A font for each Chinese character, one for Devanagari and an "a", one for Thai, one for Lao, one
+// for Malayalam with little room above its letters, one for Bengali
 // and Tamil together, one for Telugu and the emoji of emoji_sequences.odin, one for a Hebrew letter
 // and its point, and none for Georgian.
 @(private = "file")
@@ -128,23 +136,31 @@ fontsTestFind :: proc(
 	sync.atomic_add(&test.asked, 1)
 	characters := []rune{char}
 	advance := fontsTestAdvance(char) + (bold ? 500 : 0)
+	ascent, foot := 800, 0
 	switch char {
 	case 'न', 'म', 'े':
 		characters = {'a', 'न', 'म', 'े'}
-	case 'ก', 'า':
-		characters = {'ก', 'า'}
+	case 'ก', 'า', '\u0e33', '\u0e4d': // The last two: a vowel, and the mark that is a part of it
+		characters = {'ก', '\u0e32', '\u0e33', '\u0e4d'}
+	case 'ກ', '\u0eb2', '\u0eb3', '\u0ecd':
+		characters = {'ກ', '\u0eb2', '\u0eb3', '\u0ecd'}
+	case '\u061f', TEST_LOW_CHAR:
+		characters = {'\u061f', TEST_LOW_CHAR}
+		ascent = 100
 	case 'ক', 'க':
 		characters = {'ক', 'க'}
 	case 'త':
 		characters = {'త', '\U0001f9ff'}
 	case 'ש', '\u05bc':
 		characters = {'\u05bc', 'ש'}
+	case TEST_DEEP_CHAR:
+		foot = 500
 	case 'ა' ..= 'ჰ':
 		return {}, false
 	}
 	name := fmt.tprintf("%s/%x-%v.ttf", test.directory, int(characters[len(characters) - 1]), bold)
 	if !os.exists(name) {
-		testfont.write(name, characters, advance, bold)
+		testfont.write(name, characters, advance, bold, ascent, foot)
 	}
 	return {path = name}, true
 }
@@ -216,7 +232,7 @@ FontsTest_settleBold :: proc(test: ^FontsTest, text: string) {
 	assert(false, "expected the text to have what fonts it can get")
 }
 
-@(private = "file")
+@(private)
 FontsTest_answer :: proc(test: ^FontsTest) {
 	start := time.tick_now()
 	for !updateSystemFonts(&test.ctx) {
@@ -468,6 +484,34 @@ testSystemFontsLeadTextsOfOneScript :: proc(t: ^testing.T) {
 		testing.expect_value(t, script(&test, other), 0)
 	}
 	testing.expect(t, leads(&test, "म"), "expected Devanagari's font first again")
+}
+
+// SDL3_ttf loses the marks of a text's last letter where the font has another one before it, as in
+// a text with letters of two system fonts.
+@(test)
+testTheLastLetterIsWhole :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test)
+	defer FontsTest_destroy(&test)
+	glyphsOf :: proc(test: ^FontsTest, str: string) -> (glyphs: int) {
+		text := FontsTest_frameWrapped(test, str, 0)
+		for piece in textPieces(&test.ctx, text.entry) {
+			line := lineText(&test.ctx, text.entry, piece)
+			for op in line.internal.ops[:line.internal.num_ops] {
+				glyphs += int(op.cmd == .COPY)
+			}
+		}
+		return
+	}
+	// The vowels of the first two are one character each, but have two glyphs.
+	for word in ([?]string{"ก\u0e33", "ກ\u0eb3", "न\u0947"}) {
+		last := fmt.tprintf("%s %s", fontsTestText(0, 1), word)
+		FontsTest_settle(&test, last)
+		glyphs := glyphsOf(&test, last)
+		inside := glyphsOf(&test, fmt.tprintf("%sa", last)) - 1
+		testing.expectf(t, glyphs == inside && glyphs > 2, "%q: %d of %d", last, glyphs, inside)
+	}
 }
 
 // The part of the surface that the last frame drew here.
