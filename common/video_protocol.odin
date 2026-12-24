@@ -230,13 +230,22 @@ ServerVideoBitratePayload :: struct {
 }
 
 // One stream this viewer received over intervalMs (design 4.4).
+//
+// The frame counts are what the viewer could decode, after lost fragments were asked for again
+// (VideoNack); the fragment counts (protocol 44, #223) are what the network did, before any
+// repair: a fragment that came only as a repair counts as lost, and so does a whole frame the
+// viewer saw nothing of (as one fragment, since it cannot know how many there were). The server
+// chooses layers and plans the repair traffic by the fragments, so a repaired stream still counts
+// as a lossy one.
 VideoReceiverReportEntry :: struct {
-	userId:         int,
-	kind:           VideoStreamKind,
-	framesComplete: int,
-	framesLost:     int,
-	bytes:          u64,
-	intervalMs:     int,
+	userId:            int,
+	kind:              VideoStreamKind,
+	framesComplete:    int,
+	framesLost:        int,
+	bytes:             u64,
+	intervalMs:        int,
+	fragmentsReceived: int, // first copies that arrived by themselves
+	fragmentsLost:     int, // missing before any repair
 }
 
 // ClientVideoReceiverReport: what this session received of roomId's streams, at most once a
@@ -249,6 +258,88 @@ ClientVideoReceiverReportPayload :: struct {
 ClientVideoReceiverReportPayload_deinit :: proc(payload: ^ClientVideoReceiverReportPayload) {
 	delete(payload.entries)
 	payload.entries = nil
+}
+
+// Why the server's relay dropped a datagram on the video channel. The values are the wire's
+// (ServerVideoDrops), pinned in protocol_test.odin. None of them disconnects the sender: ENet
+// does not authenticate datagrams, so a spoofer must not be able to end a session.
+VideoDropReason :: enum u8 {
+	UnknownPeer       = 0, // no video session for the sending peer
+	NotInRoom         = 1, // the sender is in no room with a video route
+	RateLimited       = 2, // the sender's packet bucket was empty
+	ByteLimited       = 3, // the sender's byte bucket was empty
+	Malformed         = 4, // the datagram envelope was too short or of another kind
+	Replayed          = 5, // the sequence was already accepted
+	TooOld            = 6, // the sequence is behind the replay window
+	BadTag            = 7, // authentication failed
+	Inactive          = 8, // the peer's video receive state has no key
+	MalformedFragment = 9, // truncated, no or an oversized payload, or a bad fragment index
+	UnknownKind       = 10, // a kind other than Camera or Screen
+	UnknownCodec      = 11, // a codec other than VP9
+	WrongRoom         = 12, // the fragment names a room other than the sender's
+	NoStream          = 13, // the sender has no active stream of this kind
+	WrongCodec        = 14, // the fragment's codec is not the stream's
+	// In an encrypted room: SEALED is clear, or a first fragment does not start with the sealed
+	// version byte, so plaintext never reaches viewers.
+	NotSealed         = 15,
+	UnexpectedSeal    = 16, // SEALED in a plaintext room
+	StreamRateLimited = 17, // the stream's byte bucket (1.5 x its target) was empty
+}
+
+videoDropReasonIsKnown :: proc(reason: VideoDropReason) -> bool {
+	return int(reason) < len(VideoDropReason)
+}
+
+VideoDropCount :: struct {
+	reason: VideoDropReason,
+	count:  int,
+}
+
+// The server tells a sender about drops at most this often per stream, and only when a count
+// rose (ServerVideoDrops).
+VIDEO_DROPS_MIN_INTERVAL_MS :: 1000
+
+// ServerVideoDrops (protocol 44, #232), to the sender of a stream: what the server's relay
+// dropped of its datagrams since this run of the stream began, by reason, each reason at most
+// once and only those above 0. The counts are totals, so a later message replaces an earlier one.
+//
+// streamDrops are fragments the relay knew to be this stream's. sessionDrops were dropped before
+// their stream was known (a datagram over the session's packet or byte limit is never opened), so
+// they cover everything the session sends: its other stream, and its VideoNacks, too. Both arrays
+// are owned.
+ServerVideoDropsPayload :: struct {
+	roomId:          int,
+	kind:            VideoStreamKind,
+	streamSessionId: VideoStreamSessionID,
+	streamDrops:     [dynamic]VideoDropCount,
+	sessionDrops:    [dynamic]VideoDropCount,
+}
+
+ServerVideoDropsPayload_deinit :: proc(payload: ^ServerVideoDropsPayload) {
+	delete(payload.streamDrops)
+	delete(payload.sessionDrops)
+	payload.streamDrops = nil
+	payload.sessionDrops = nil
+}
+
+// Whether a decoded ServerVideoDrops is one a server would send.
+videoDropsPayloadIsValid :: proc(payload: ServerVideoDropsPayload) -> bool {
+	countsAreValid :: proc(counts: []VideoDropCount) -> bool {
+		seen: [VideoDropReason]bool
+		for entry in counts {
+			if !videoDropReasonIsKnown(entry.reason) || seen[entry.reason] || entry.count <= 0 {
+				return false
+			}
+			seen[entry.reason] = true
+		}
+		return true
+	}
+	return(
+		payload.roomId > 0 &&
+		videoStreamKindIsKnown(payload.kind) &&
+		countsAreValid(payload.streamDrops[:]) &&
+		countsAreValid(payload.sessionDrops[:]) \
+	)
 }
 
 // ClientAdminSetVideoSettings: admins replace the whole video settings; answered by

@@ -179,6 +179,8 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	// Protocol 37 (#237: the server's video load in Admin → Video).
 	{.ClientAdminVideoLoad, 245},
 	{.ServerAdminVideoLoad, 246},
+	// Protocol 44 (#232: the relay's drops, told to the sender).
+	{.ServerVideoDrops, 247},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -233,6 +235,19 @@ testPayloadEnumWireValuesArePinned :: proc(t: ^testing.T) {
 		"expected VideoStreamKind to stay Camera 0, Screen 1",
 	)
 	assert(int(VideoCodec.VP9) == 1, "expected VideoCodec VP9 to stay 1")
+	// Protocol 44 (#232): ServerVideoDrops carries drop reasons as numbers. Append new reasons at
+	// the end of the enum.
+	assert(
+		int(VideoDropReason.UnknownPeer) == 0 &&
+		int(VideoDropReason.RateLimited) == 2 &&
+		int(VideoDropReason.ByteLimited) == 3 &&
+		int(VideoDropReason.BadTag) == 7 &&
+		int(VideoDropReason.NoStream) == 13 &&
+		int(VideoDropReason.NotSealed) == 15 &&
+		int(VideoDropReason.StreamRateLimited) == 17 &&
+		len(VideoDropReason) == 18,
+		"expected the VideoDropReason values to stay as they are",
+	)
 	// Protocol 35 (#196): RoomLogStatus.error carries a RoomLogError as a number. Append new
 	// errors at the end of the enum.
 	assert(
@@ -663,10 +678,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// "haychat-e2ee-encryption-key-v2"); 40 made every envelope version 2 with hybrid
 	// ML-KEM-768 + X25519 wraps and delivered room and voice keys split (#247: RoomKeyEnvelope.wrap
 	// and ServerVoiceKeyPayload.wrap carry the recipient's own wrap beside the core); 41 added
-	// VideoStreamInfo.temporalLayers (#233) and ServerAuthSuccess.videoSession (#231).
+	// VideoStreamInfo.temporalLayers (#233) and ServerAuthSuccess.videoSession (#231); 44 added
+	// the VideoNack datagram, VideoReceiverReportEntry's fragment counts (#223) and
+	// ServerVideoDrops (#232).
 	assert(
-		protocolVersion == 41,
-		fmt.tprintf("expected protocol version 41 for the video limits, got %d", protocolVersion),
+		protocolVersion == 44,
+		fmt.tprintf("expected protocol version 44 for the video NACK, got %d", protocolVersion),
 	)
 }
 

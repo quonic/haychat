@@ -1552,6 +1552,62 @@ testForgedVideoSequenceDoesNotMoveWindow :: proc(t: ^testing.T) {
 	assert(result == .Ok, fmt.tprintf("expected the real datagram to open, got %v", result))
 }
 
+// Protocol 44 (#223): a NACK is a video datagram of its own kind under the client's video key and
+// counter, and neither kind opens as the other.
+@(test)
+testVideoNackDatagramKindIsBound :: proc(t: ^testing.T) {
+	_ = t
+	assert(VIDEO_DATAGRAM_KIND_NACK == 0x03, "expected NACK datagram kind 0x03")
+	client, server := testActivatedTransportPair()
+	payload := []u8{1, 2, 3, 4}
+	datagram: [128]u8
+	opened: [128]u8
+	n, ok := sealVideoNackDatagram(&client.videoSend, client.sessionID, payload, datagram[:])
+	assert(ok && n == len(payload) + VIDEO_DATAGRAM_OVERHEAD, "expected the NACK to seal")
+	assert(datagram[0] == VIDEO_DATAGRAM_KIND_NACK, "expected the NACK kind byte first")
+
+	_, result := openVideoDatagram(&server.videoReceive, server.sessionID, datagram[:n], opened[:])
+	assert(result == .Malformed, fmt.tprintf("expected a NACK refused as a fragment: %v", result))
+	relabelled := datagram
+	relabelled[0] = VIDEO_DATAGRAM_KIND_FRAGMENT
+	_, result = openVideoDatagram(&server.videoReceive, server.sessionID, relabelled[:n], opened[:])
+	assert(result == .BadTag, fmt.tprintf("expected a relabelled NACK refused: %v", result))
+
+	length: int
+	length, result = openVideoNackDatagram(
+		&server.videoReceive,
+		server.sessionID,
+		datagram[:n],
+		opened[:],
+	)
+	assert(result == .Ok && string(opened[:length]) == string(payload), "expected the NACK back")
+	_, result = openVideoNackDatagram(
+		&server.videoReceive,
+		server.sessionID,
+		datagram[:n],
+		opened[:],
+	)
+	assert(result == .Replayed, fmt.tprintf("expected a repeated NACK refused: %v", result))
+
+	// The next fragment takes the next sequence of the same counter, so no nonce repeats.
+	fragment, fragmentN := testSealVideo(&client.videoSend, client.sessionID, payload)
+	assert(fragment[1] == 1, "expected the fragment after the NACK to have sequence 1")
+	_, result = openVideoNackDatagram(
+		&server.videoReceive,
+		server.sessionID,
+		fragment[:fragmentN],
+		opened[:],
+	)
+	assert(result == .Malformed, fmt.tprintf("expected a fragment refused as a NACK: %v", result))
+	_, result = openVideoDatagram(
+		&server.videoReceive,
+		server.sessionID,
+		fragment[:fragmentN],
+		opened[:],
+	)
+	assert(result == .Ok, fmt.tprintf("expected the fragment to open: %v", result))
+}
+
 @(test)
 testVideoDatagramMalformedAndInactive :: proc(t: ^testing.T) {
 	_ = t

@@ -45,6 +45,11 @@ VIDEO_FRAGMENT_FLAG_DISCARDABLE :: u8(1 << 2) // no later frame references this 
 // End-to-end sealed (video_e2ee.odin): set on every fragment in encrypted rooms, never in others.
 // The only flag the frame seal's AAD leaves out, because the seal itself decides it.
 VIDEO_FRAGMENT_FLAG_SEALED :: u8(1 << 3)
+// Set by the relay on a fragment it sends again for a ServerVideoFragment's viewer that asked
+// (VideoNack, protocol 44), and only there: the relay clears it on what a sender sends. It tells
+// the viewer a repair from a late original, which its loss count and round trip measurement need.
+// The viewer clears it before it uses the header, so the frame seal's AAD never holds it.
+VIDEO_FRAGMENT_FLAG_RESENT :: u8(1 << 4)
 
 // The largest payload one fragment carries. A server datagram is then at most
 // VIDEO_DATAGRAM_OVERHEAD + 24 + 1200 = 1249 bytes, under ENet's 1392-byte MTU with room for its
@@ -58,6 +63,8 @@ VIDEO_FRAME_MAX_BYTES :: 1024 * 1024
 
 CLIENT_VIDEO_FRAGMENT_HEADER_SIZE :: 20
 SERVER_VIDEO_FRAGMENT_HEADER_SIZE :: 24
+// Where the flags are in an encoded ServerVideoFragment (the relay marks its cached copies).
+SERVER_VIDEO_FRAGMENT_FLAGS_OFFSET :: 9
 CLIENT_VIDEO_FRAGMENT_MAX_SIZE :: CLIENT_VIDEO_FRAGMENT_HEADER_SIZE + VIDEO_FRAGMENT_PAYLOAD_MAX
 SERVER_VIDEO_FRAGMENT_MAX_SIZE :: SERVER_VIDEO_FRAGMENT_HEADER_SIZE + VIDEO_FRAGMENT_PAYLOAD_MAX
 // Largest sealed video datagram in either direction (1249 bytes), for sizing fixed buffers.
@@ -288,7 +295,7 @@ encodeServerVideoFragment :: proc(fragment: ServerVideoFragment, dst: []u8) -> (
 	endian.unchecked_put_u32le(dst[0:4], fragment.roomId)
 	endian.unchecked_put_u32le(dst[4:8], fragment.senderUserId)
 	dst[8] = u8(fragment.kind)
-	dst[9] = fragment.flags
+	dst[SERVER_VIDEO_FRAGMENT_FLAGS_OFFSET] = fragment.flags
 	dst[10] = fragment.layer
 	dst[11] = u8(fragment.codec)
 	endian.unchecked_put_u32le(dst[12:16], fragment.frameNumber)
@@ -326,7 +333,7 @@ decodeServerVideoFragment :: proc(
 		roomId        = endian.unchecked_get_u32le(data[0:4]),
 		senderUserId  = endian.unchecked_get_u32le(data[4:8]),
 		kind          = VideoStreamKind(data[8]),
-		flags         = data[9],
+		flags         = data[SERVER_VIDEO_FRAGMENT_FLAGS_OFFSET],
 		layer         = data[10],
 		codec         = VideoCodec(data[11]),
 		frameNumber   = endian.unchecked_get_u32le(data[12:16]),
@@ -366,4 +373,146 @@ videoFrameFragmentCount :: proc(frameBytes: int) -> (count: int, ok: bool) {
 		return 0, false
 	}
 	return (frameBytes + VIDEO_FRAGMENT_PAYLOAD_MAX - 1) / VIDEO_FRAGMENT_PAYLOAD_MAX, true
+}
+
+// ── Asking for lost fragments again (protocol 44, #223) ──
+//
+// A VideoNack names fragments of one stream this viewer is missing. It is the plaintext of a
+// video datagram of its own kind (VIDEO_DATAGRAM_KIND_NACK, client -> server only), so it goes
+// straight to the relay that holds the fragments: no router hop, and no waiting behind a control
+// packet that is itself being resent. It is as unreliable as the fragments; a lost one is
+// covered by the next try. The relay answers with the fragments it still has, each a new datagram
+// with VIDEO_FRAGMENT_FLAG_RESENT, and says nothing about the rest.
+//
+//   VideoNack (client -> server)
+//   offset size field
+//   0      4    roomId         u32
+//   4      4    senderUserId   u32   whose stream
+//   8      1    kind           u8    VideoStreamKind
+//   9      1    entryCount     u8    1..VIDEO_NACK_ENTRIES_MAX
+//   10     13*n entries: frameNumber u32, block u8, mask u64
+//
+// An entry covers VIDEO_NACK_BLOCK_FRAGMENTS consecutive fragments of a frame: bit i of mask is
+// fragment block * 64 + i. A mask is never 0. A viewer that saw nothing of a frame does not know
+// how many fragments it has and asks for block 0 with every bit set; bits past the frame's last
+// fragment mean nothing.
+
+VIDEO_NACK_BLOCK_FRAGMENTS :: 64
+VIDEO_NACK_BLOCKS_MAX ::
+	(VIDEO_FRAME_FRAGMENTS_MAX + VIDEO_NACK_BLOCK_FRAGMENTS - 1) / VIDEO_NACK_BLOCK_FRAGMENTS
+VIDEO_NACK_ENTRIES_MAX :: 16
+// The most NACKs a session may send a second, for all its streams together: the relay drops the
+// rest unopened, and the client stays under it.
+VIDEO_NACKS_PER_SECOND :: 300
+VIDEO_NACK_HEADER_SIZE :: 10
+VIDEO_NACK_ENTRY_SIZE :: 13
+VIDEO_NACK_MAX_SIZE :: VIDEO_NACK_HEADER_SIZE + VIDEO_NACK_ENTRIES_MAX * VIDEO_NACK_ENTRY_SIZE
+VIDEO_NACK_DATAGRAM_MAX_SIZE :: VIDEO_DATAGRAM_OVERHEAD + VIDEO_NACK_MAX_SIZE
+
+VideoNackEntry :: struct {
+	frameNumber: u32,
+	block:       u8,
+	mask:        u64,
+}
+
+VideoNack :: struct {
+	roomId:       u32,
+	senderUserId: u32,
+	kind:         VideoStreamKind,
+	entryCount:   int,
+	entries:      [VIDEO_NACK_ENTRIES_MAX]VideoNackEntry,
+}
+
+// Adds one missing fragment, into the last entry when that covers it. Returns false when the
+// NACK is full. Callers add a frame's fragments in order, so they share entries.
+VideoNack_add :: proc(nack: ^VideoNack, frameNumber: u32, fragmentIndex: int) -> bool {
+	block := u8(fragmentIndex / VIDEO_NACK_BLOCK_FRAGMENTS)
+	bit := u64(1) << uint(fragmentIndex % VIDEO_NACK_BLOCK_FRAGMENTS)
+	if nack.entryCount > 0 {
+		last := &nack.entries[nack.entryCount - 1]
+		if last.frameNumber == frameNumber && last.block == block {
+			last.mask |= bit
+			return true
+		}
+	}
+	return VideoNack_addMask(nack, frameNumber, block, bit)
+}
+
+// Adds a whole entry. Returns false when the NACK is full.
+VideoNack_addMask :: proc(nack: ^VideoNack, frameNumber: u32, block: u8, mask: u64) -> bool {
+	if nack.entryCount >= VIDEO_NACK_ENTRIES_MAX {
+		return false
+	}
+	nack.entries[nack.entryCount] = {frameNumber, block, mask}
+	nack.entryCount += 1
+	return true
+}
+
+@(private = "file")
+videoNackEntryIsValid :: proc(entry: VideoNackEntry) -> bool {
+	return int(entry.block) < VIDEO_NACK_BLOCKS_MAX && entry.mask != 0
+}
+
+// Writes nack into dst and returns the byte count. Fails, writing nothing, when it would not
+// decode or dst is too short. Allocates nothing.
+encodeVideoNack :: proc(nack: VideoNack, dst: []u8) -> (n: int, ok: bool) {
+	if nack.entryCount < 1 ||
+	   nack.entryCount > VIDEO_NACK_ENTRIES_MAX ||
+	   !videoStreamKindIsKnown(nack.kind) {
+		return 0, false
+	}
+	total := VIDEO_NACK_HEADER_SIZE + nack.entryCount * VIDEO_NACK_ENTRY_SIZE
+	if len(dst) < total {
+		return 0, false
+	}
+	for index in 0 ..< nack.entryCount {
+		if !videoNackEntryIsValid(nack.entries[index]) {
+			return 0, false
+		}
+	}
+
+	endian.unchecked_put_u32le(dst[0:4], nack.roomId)
+	endian.unchecked_put_u32le(dst[4:8], nack.senderUserId)
+	dst[8] = u8(nack.kind)
+	dst[9] = u8(nack.entryCount)
+	for index in 0 ..< nack.entryCount {
+		entry := nack.entries[index]
+		start := VIDEO_NACK_HEADER_SIZE + index * VIDEO_NACK_ENTRY_SIZE
+		endian.unchecked_put_u32le(dst[start:start + 4], entry.frameNumber)
+		dst[start + 4] = entry.block
+		endian.unchecked_put_u64le(dst[start + 5:start + 13], entry.mask)
+	}
+	return total, true
+}
+
+// Reads a VideoNack. Anything but exactly the announced entries, each with a block a frame can
+// have and a mask that asks for something, is refused whole. Allocates nothing.
+decodeVideoNack :: proc(data: []u8) -> (nack: VideoNack, ok: bool) {
+	if len(data) < VIDEO_NACK_HEADER_SIZE {
+		return {}, false
+	}
+	count := int(data[9])
+	if count < 1 ||
+	   count > VIDEO_NACK_ENTRIES_MAX ||
+	   len(data) != VIDEO_NACK_HEADER_SIZE + count * VIDEO_NACK_ENTRY_SIZE ||
+	   !videoStreamKindIsKnown(VideoStreamKind(data[8])) {
+		return {}, false
+	}
+	nack.roomId = endian.unchecked_get_u32le(data[0:4])
+	nack.senderUserId = endian.unchecked_get_u32le(data[4:8])
+	nack.kind = VideoStreamKind(data[8])
+	nack.entryCount = count
+	for index in 0 ..< count {
+		start := VIDEO_NACK_HEADER_SIZE + index * VIDEO_NACK_ENTRY_SIZE
+		entry := VideoNackEntry {
+			frameNumber = endian.unchecked_get_u32le(data[start:start + 4]),
+			block       = data[start + 4],
+			mask        = endian.unchecked_get_u64le(data[start + 5:start + 13]),
+		}
+		if !videoNackEntryIsValid(entry) {
+			return {}, false
+		}
+		nack.entries[index] = entry
+	}
+	return nack, true
 }
