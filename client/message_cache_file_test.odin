@@ -644,7 +644,7 @@ messageCacheTestRemove :: proc(
 		senderUserID    = MESSAGE_CACHE_TEST_SENDER,
 		messageID       = 1000 + number,
 		clientMessageID = messageCacheTestID(number),
-		identityKey     = test.publicKey,
+		signedBy        = common.VerifyingKey(test.publicKey),
 	}
 	if signed {
 		ok: bool
@@ -720,14 +720,14 @@ testMessageCacheFileEarlierIdentityDelete :: proc(t: ^testing.T) {
 	messageCacheTestInit(&test, "hc_cache_earlier_delete")
 	defer messageCacheTestDeinit(&test)
 	messageCacheTestPut(&test, 1, 3)
-	pins := []Maybe(common.IdentityPublicKeyBytes) {
-		common.IdentityPublicKeyBytes(0x77),
+	pins := []Maybe(common.VerifyingKey) {
+		common.VerifyingKey(common.IdentityPublicKeyBytes(0x77)),
 		nil,
-		test.publicKey,
+		common.VerifyingKey(test.publicKey),
 	}
 	for pin, index in pins {
 		remove := messageCacheTestRemove(&test, index + 1, true)
-		remove.identityKey = pin
+		remove.signedBy = pin
 		err := MessageCacheConversation_remove(&test.conversation, remove, MESSAGE_CACHE_TEST_NOW)
 		testing.expect_value(t, err, nil)
 	}
@@ -1069,7 +1069,7 @@ testMessageCacheFileDeleteReachesDamagedParts :: proc(t: ^testing.T) {
 	// The server's word, a delete under another key, and one of another message.
 	remove(t, &test, messageCacheTestRemove(&test, 2, false))
 	forged := messageCacheTestRemove(&test, 2, true)
-	forged.identityKey = common.IdentityPublicKeyBytes(0x77)
+	forged.signedBy = common.VerifyingKey(common.IdentityPublicKeyBytes(0x77))
 	remove(t, &test, forged)
 	forged = messageCacheTestRemove(&test, 2, true)
 	forged.clientMessageID = messageCacheTestID(3)

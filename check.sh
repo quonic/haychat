@@ -193,6 +193,14 @@ fault_tests+=,client.testVoiceReceiveFaultsDropAndDelayDeterministically
 odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_FAULTS=true \
 	-define:ODIN_TEST_NAMES="$fault_tests"
 
+# A second computer for an account (#86) exists only in a HAYCHAT_TEST_DEVICE_LISTS build until its
+# last package (client/test_device.odin), for dev/device-proof.sh.
+echo "==> odin test client (HAYCHAT_TEST_DEVICE_LISTS, the test device only)"
+device_tests=client.testDeviceFileIsAbsentFromNormalBuilds
+device_tests+=,client.testDeviceAddWritesAnotherComputer
+odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_DEVICE_LISTS=true \
+	-define:ODIN_TEST_NAMES="$device_tests"
+
 echo "==> odin test client/ui"
 odin test client/ui "${test_flags[@]}"
 

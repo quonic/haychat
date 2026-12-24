@@ -19,6 +19,7 @@ HEADLESS_EDIT_STATUS_NAMES := [MessageEditStatus]string {
 // #76 M2: why the latest edit failed (message_edited's editFailure).
 HEADLESS_EDIT_FAILURE_NAMES := [MessageEditFailure]string {
 	.None        = "none",
+	.Device      = "unknown_device",
 	.Signature   = "signature",
 	.NoKey       = "no_key",
 	.Kind        = "kind",
@@ -31,6 +32,22 @@ HEADLESS_EDIT_FAILURE_NAMES := [MessageEditFailure]string {
 	.NotMember   = "not_member",
 	.BadIndex    = "bad_index",
 	.LogFailed   = "log_failed",
+}
+
+// What is said of the device that signed the shown version of a message, when it is anything
+// (messageRowDevice): "removed" (the row is marked) or "account_key_removed".
+headlessMessageDevice :: proc(original: MessageDeviceView, view: MessageEditView) -> string {
+	return headlessDeviceName(messageRowDevice(original, view))
+}
+
+headlessDeviceName :: proc(device: MessageDeviceView) -> string {
+	#partial switch device.state {
+	case .Removed:
+		return "removed"
+	case .AccountKeyRemoved:
+		return "account_key_removed"
+	}
+	return ""
 }
 
 // The text a message shows as its content: nothing for a tombstone, else the latest verified
@@ -94,6 +111,7 @@ HeadlessMessageEditJSON :: struct {
 	timestamp: string,
 	status:    string,
 	content:   string,
+	device:    string `json:"device,omitempty"`, // Protocol 54: headlessDeviceName
 }
 
 // message_edits: a message's edit history, oldest first; only verified edits print content.
@@ -228,6 +246,7 @@ headlessWriteMessageEditEvent :: proc(
 					timestamp = edit.timestamp,
 					status    = HEADLESS_EDIT_STATUS_NAMES[status],
 					content   = status == .Verified ? edit.content : "",
+					device    = headlessDeviceName(view.editDevices[index]),
 				}
 			}
 		}

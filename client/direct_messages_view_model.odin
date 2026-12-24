@@ -50,8 +50,11 @@ directMessageBadge :: proc(
 
 // What stands in place of a Failed message: it is signed by its sender, but did not open.
 directFailedText :: proc(security: DirectMessageSecurity) -> string {
-	if security.envelopeError == .UnknownWrapKey {
+	#partial switch security.envelopeError {
+	case .UnknownWrapKey:
 		return DIRECT_UNKNOWN_KEY_TEXT
+	case .NoWrapForRecipient:
+		return DIRECT_NOT_FOR_DEVICE_TEXT
 	}
 	return DIRECT_UNDECRYPTABLE_TEXT
 }

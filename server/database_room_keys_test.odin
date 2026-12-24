@@ -1287,7 +1287,7 @@ testEnvelopeV2MigrationKeepsItsShape :: proc(t: ^testing.T) {
 	for required in ([]string {
 			"CREATE TABLE room_key_envelope_wraps",
 			fmt.tprintf("octet_length(wrap) = %d", common.ENVELOPE_V2_WRAP_SIZE),
-			fmt.tprintf("BETWEEN 1 AND %d", common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES),
+			"BETWEEN 1 AND 16384", // a whole direct message until protocol 54, now its core
 			fmt.tprintf("BETWEEN 1 AND %d", common.SEALED_ENVELOPE_CORE_MAX_BYTES),
 		}) {
 		assert(

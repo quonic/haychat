@@ -247,6 +247,8 @@ messageEditFailureText :: proc(failure: MessageEditFailure) -> string {
 		return ""
 	case .Signature:
 		return "Not signed by the author over this message"
+	case .Device:
+		return "Not signed by a device that the author is known to have"
 	case .NoKey:
 		return "No key to check it with"
 	case .Kind:
@@ -513,10 +515,10 @@ State_messageEditPoll :: proc(state: ^State) {
 		return
 	}
 	if editor.waitingForKey && editor.kind == .Direct {
-		info := State_e2eePeerKeyInfo(state, editor.serverID, editor.conversationID)
+		info := State_directKeyInfo(state, editor.serverID, editor.conversationID)
 		if info.canEncrypt {
 			State_submitMessageEdit(state)
-		} else if info.blockReason != .Pending {
+		} else if !directWaitsForPeer(info) {
 			// The key will not come: say why, and let the user cancel.
 			editor.waitingForKey = false
 			MessageEditComposer_setStatus(
@@ -626,7 +628,9 @@ State_messageChangeProtocolError :: proc(state: ^State, serverID: int, message: 
 	if dialog.open && dialog.sent && dialog.serverID == serverID &&
 	   messageRefusalNames(message, dialog.messageID) {
 		delete(dialog.error)
-		dialog.error = strings.clone(message)
+		dialog.error = strings.clone(
+			messageDeviceListRefused(message) ? MESSAGE_DEVICE_LIST_UNKNOWN_TEXT : message,
+		)
 		dialog.sent = false
 	}
 }
@@ -839,7 +843,9 @@ EditHistoryRow :: struct {
 	time:    string, // Local "YYYY-MM-DD HH:MM" (localTimeText); in the allocator
 	content: string, // Borrowed from State; empty while it waits or failed
 	note:    string, // "Waiting for key…" or "This edit could not be verified"; static
-	detail:  string, // Why it failed, when the client knows; static
+	// Why it failed, when the client knows, or that a removed device signed it (#86). Static or
+	// in the allocator.
+	detail:  string,
 	failed:  bool,
 	shown:   bool, // The version the transcript shows
 }
@@ -866,7 +872,9 @@ buildEditHistoryView :: proc(
 	}
 	content, timestamp: string
 	edit: MessageEditView
+	original: MessageDeviceView
 	deleted: bool
+	senderID := 0
 	switch popover.kind {
 	case .Room:
 		entry := State_roomMessageEntry(
@@ -880,6 +888,7 @@ buildEditHistoryView :: proc(
 		}
 		content, timestamp, edit, deleted =
 			entry.content, entry.timestamp, entry.edit, entry.deleted
+		original, senderID = entry.security.device, entry.senderId
 	case .Direct:
 		entry := State_directMessageEntry(
 			state,
@@ -892,12 +901,15 @@ buildEditHistoryView :: proc(
 		}
 		content, timestamp, edit, deleted =
 			entry.content, entry.timestamp, entry.edit, entry.deleted
+		original, senderID = entry.security.device, entry.senderId
 	}
 	if deleted {
 		// A tombstone has no history (D7).
 		return
 	}
 	view.visible = true
+	isOwn := senderID == State_selfUserID(state, popover.serverID)
+	senderName := State_e2eeUserName(state, popover.serverID, senderID)
 	if edit.status == .Failed {
 		view.failedNote = MESSAGE_EDIT_FAILED_NOTE
 	}
@@ -919,6 +931,7 @@ buildEditHistoryView :: proc(
 			label = MESSAGE_EDIT_HISTORY_ORIGINAL,
 			time = localTimeText(timestamp, allocator),
 			content = content,
+			detail = messageDeviceNote(original, isOwn, senderName, allocator),
 			shown = edit.shownEditID == 0,
 		},
 	)
@@ -932,6 +945,12 @@ buildEditHistoryView :: proc(
 		switch status {
 		case .Verified:
 			row.content = item.content
+			row.detail = messageDeviceNote(
+				edit.editDevices[index],
+				isOwn,
+				senderName,
+				allocator,
+			)
 		case .Pending, .None:
 			row.note = MESSAGE_EDIT_WAITING_TEXT
 		case .Failed:
@@ -1053,14 +1072,9 @@ State_directPreviewTombstoneText :: proc(
 		conversationID          = recipientID,
 		senderUserID            = conversation.lastSenderId,
 		original                = conversation.lastClientMessageId,
-		senderIdentity          = State_directIdentityFor(
-			state,
-			serverID,
-			keys,
-			conversation.lastSenderId,
-		),
+		sender                  = State_accountDevices(state, serverID, conversation.lastSenderId),
 	}
-	verdict := messageDeleteCheck(check, conversation.lastDeletion)
+	verdict, _ := messageDeleteCheck(check, conversation.lastDeletion)
 	return messageDeletedText(MessageEditView{deleteStatus = verdict})
 }
 

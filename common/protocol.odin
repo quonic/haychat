@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 53
+protocolVersion: ProtocolVersion = 54
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -584,6 +584,8 @@ MessageType :: enum {
 	ClientFetchChangedDirects, // ClientFetchChangedDirectsPayload: which direct ones changed
 	ServerChangedDirects, // ServerChangedDirectsPayload: the answer, one page
 	ClientSyncMarks, // ClientSyncMarksPayload: what this device has on its disk, never answered
+	// Protocol 54 (#86, direct_message_wraps.odin): older encryption keys that the device has.
+	ClientHeldKeys, // ClientHeldKeysPayload
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
@@ -878,6 +880,8 @@ ClientChatMessagePayload :: struct {
 	sealed:          []u8,
 	signature:       SignatureBytes, // Protocol 22: a plaintext message's; zero when sealed
 	attachments:     [dynamic]AttachmentRef,
+	// Protocol 54 (message_signer.odin): the device that signed it, whichever form it has.
+	signer:          MessageSigner `cbor_tag:"signer"`,
 }
 
 ClientChatMessagePayload_deinit :: proc(payload: ^ClientChatMessagePayload) {
@@ -903,6 +907,7 @@ ServerChatMessagePayload :: struct {
 	attachments:     [dynamic]AttachmentRef,
 	// Protocol 53 (message_sync.odin): a sealed message's; per recipient.
 	change:          MessageChange,
+	signer:          MessageSigner `cbor_tag:"signer"`, // Protocol 54, as sent
 }
 
 ServerChatMessagePayload_deinit :: proc(payload: ^ServerChatMessagePayload) {
@@ -992,6 +997,8 @@ StoredChatMessage :: struct {
 	// Protocol 53: this is an encrypted message whose sealed bytes, and those of lastEdit, were
 	// left out because the request asked for it (omitSealed).
 	sealedOmitted:   bool,
+	// Protocol 54: the message's own; unset for one from before, and for a tombstone.
+	signer:          MessageSigner `cbor_tag:"signer"`,
 }
 
 StoredChatMessage_deinit :: proc(message: ^StoredChatMessage) {
@@ -1688,6 +1695,7 @@ ClientDirectMessagePayload :: struct {
 	clientMessageId: ClientMessageID, // 16 random bytes, never all zero
 	signature:       SignatureBytes,
 	attachments:     [dynamic]AttachmentRef,
+	signer:          MessageSigner `cbor_tag:"signer"`, // Protocol 54
 }
 
 ClientDirectMessagePayload_deinit :: proc(payload: ^ClientDirectMessagePayload) {
@@ -1711,6 +1719,10 @@ ClientSealedDirectMessagePayload :: struct {
 	clientMessageId: ClientMessageID,
 	envelope:        []u8,
 	attachments:     [dynamic]AttachmentRef,
+	// Protocol 54: the device that signed the envelope, and the keys it leaves out on purpose
+	// (direct_message_wraps.odin; at most DIRECT_MESSAGE_LEFT_OUT_KEYS_MAX).
+	signer:          MessageSigner `cbor_tag:"signer"`,
+	leftOutKeys:     [dynamic]EncryptionKeyID,
 }
 
 // One persisted direct message. Nicknames are the accounts' current nicknames, joined from
@@ -1740,6 +1752,11 @@ StoredDirectMessage :: struct {
 	// Protocol 53: this is an encrypted message whose sealed bytes, and those of lastEdit, were
 	// left out because the request asked for it (omitSealed).
 	sealedOmitted:     bool,
+	// Protocol 54: as in StoredChatMessage, and this device's part of an encrypted message
+	// (direct_message_wraps.odin); envelope is then the core alone. An older message has its
+	// whole envelope and nothing here.
+	signer:            MessageSigner `cbor_tag:"signer"`,
+	ownWrap:           []u8,
 }
 
 // ServerDirectMessage: a stored plaintext message, sent to every authenticated session of
@@ -1758,6 +1775,7 @@ ServerDirectMessagePayload :: struct {
 	clientMessageId:   ClientMessageID,
 	signature:         SignatureBytes,
 	attachments:       [dynamic]AttachmentRef, // Protocol 27
+	signer:            MessageSigner `cbor_tag:"signer"`, // Protocol 54
 }
 
 // ServerSealedDirectMessage (protocol 17): a stored encrypted message, fanned out like
@@ -1773,6 +1791,8 @@ ServerSealedDirectMessagePayload :: struct {
 	envelope:          []u8,
 	attachments:       [dynamic]AttachmentRef, // Protocol 27: blobId, size and removed only
 	change:            MessageChange, // Protocol 53 (message_sync.odin)
+	signer:            MessageSigner `cbor_tag:"signer"`, // Protocol 54
+	ownWrap:           []u8,
 }
 
 // Refusals of a direct message (protocol 17), as ServerProtocolError messages.
@@ -1794,6 +1814,7 @@ ServerSealedDirectMessagePayload_deinit :: proc(payload: ^ServerSealedDirectMess
 	delete(payload.recipientNickname)
 	delete(payload.timestamp)
 	delete(payload.envelope)
+	delete(payload.ownWrap)
 	AttachmentRefs_deinit(&payload.attachments)
 	payload^ = {}
 }
@@ -1801,6 +1822,8 @@ ServerSealedDirectMessagePayload_deinit :: proc(payload: ^ServerSealedDirectMess
 ClientSealedDirectMessagePayload_deinit :: proc(payload: ^ClientSealedDirectMessagePayload) {
 	delete(payload.envelope)
 	payload.envelope = nil
+	delete(payload.leftOutKeys)
+	payload.leftOutKeys = nil
 	AttachmentRefs_deinit(&payload.attachments)
 }
 
@@ -1917,6 +1940,9 @@ DirectConversationSummary :: struct {
 	lastEdit:            MessageEdit,
 	lastDeleted:         bool,
 	lastDeletion:        MessageDeletion,
+	// Protocol 54: the latest message's signer and this device's wrap, as in StoredDirectMessage.
+	lastSigner:          MessageSigner `cbor_tag:"signer"`,
+	lastOwnWrap:         []u8,
 	// Read state (protocol 11): the newest message ID the requester marked read in this
 	// conversation (0 when never), and the peer's messages after it, capped at
 	// UNREAD_COUNT_CAP. Without a marker every message from the peer is unread.
@@ -2813,6 +2839,9 @@ DatabasePostRoomChatMessageRequest :: struct {
 	signature:       SignatureBytes, // Protocol 22: a plaintext message's, checked by the router
 	// Protocol 27: the attachments to bind (owned), checked for shape by the router.
 	attachments:     [dynamic]AttachmentRef,
+	// Protocol 54: the session's device, which signed the message, and the signer it named.
+	deviceKey:       DevicePublicKeyBytes,
+	signer:          MessageSigner,
 }
 
 // Protocol 19: one SenderKey envelope (owned) the router checked, with the user IDs its wraps
@@ -2975,6 +3004,10 @@ DatabasePostDirectMessageRequest :: struct {
 	senderIdentityPublicKey: IdentityPublicKeyBytes,
 	// Protocol 27: the attachments to bind (owned), checked for shape by the router.
 	attachments:             [dynamic]AttachmentRef,
+	// Protocol 54: as in DatabasePostRoomChatMessageRequest, and the keys left out (owned).
+	deviceKey:               DevicePublicKeyBytes,
+	signer:                  MessageSigner,
+	leftOutKeys:             [dynamic]EncryptionKeyID,
 }
 
 // What DatabaseUnknownOutcomeRequest looks for.
@@ -3015,11 +3048,13 @@ DatabaseDirectHistoryRequest :: struct {
 	beforeMessageID: int,
 	limit:           int,
 	omitSealed:      bool, // Protocol 53
+	reader:          MessageReaderDevice, // Protocol 54
 }
 
 // Returns the latest message per peer for userId, newest first.
 DatabaseDirectConversationListRequest :: struct {
 	userId: int,
+	reader: MessageReaderDevice, // Protocol 54
 }
 
 // Returns every account viewerUserId may see (protocol 25, plan D17). Online flags come from
@@ -3257,6 +3292,7 @@ DatabasePostRoomChatMessageResult :: struct {
 	// recipientUserIDs, in their order (owned). 0 and all 0 in an unencrypted room.
 	changeId:          int,
 	previousChangeIds: [dynamic]int,
+	signer:           MessageSignerVerdict, // Protocol 54: anything but Known stored nothing
 	// The same for storedMessage.lastEdit, which only a DatabaseUnknownOutcomeRequest's answer has.
 	editChangeId:          int,
 	previousEditChangeIds: [dynamic]int,
@@ -3353,19 +3389,26 @@ DirectMessagePostOutcome :: enum u8 {
 	// Protocol 27: a listed blob cannot be bound (not the sender's, not Ready and unbound, not
 	// uploaded to this conversation, another encryption, size or hash).
 	AttachmentsRefused,
-	OutdatedKeys, // Protocol 49: a wrap names no current key of its account (ServerSealRefused)
+	// Protocol 49: a wrap names no current key of its account, or (protocol 54) a current key of
+	// either account has no wrap and is not one that the sender left out (ServerSealRefused).
+	OutdatedKeys,
+	UnknownDeviceList, // Protocol 54: MessageSignerVerdict.UnknownList
+	DeviceRefused, // Protocol 54: MessageSignerVerdict.Refused
 	NotStored, // #329: the answer to a DatabaseUnknownOutcomeRequest
 }
 
 // storedMessage (owned) is set only when outcome is Stored (of a DatabaseUnknownOutcomeRequest: as
-// the message is now, so maybe edited or deleted since), outdatedUserIDs (owned, ascending)
-// only when it is OutdatedKeys.
+// the message is now, so maybe edited or deleted since), outdatedUserIDs (owned, ascending) only
+// when it is OutdatedKeys. A stored envelope is the core, and wraps (owned) has the wrap of every
+// device it was sealed for (protocol 54), for the sessions that are connected now.
 DatabasePostDirectMessageResult :: struct {
 	outcome:         DirectMessagePostOutcome,
 	storedMessage:   StoredDirectMessage,
 	outdatedUserIDs: [dynamic]int,
 	change:          MessageChange, // Protocol 53; zero for a plaintext message
+	wraps:           [dynamic]DirectMessageDeviceWrap,
 	editChange:      MessageChange, // The same for storedMessage.lastEdit, as in a room
+	editWraps:       [dynamic]DirectMessageDeviceWrap, // The same as wraps for that edit
 }
 
 // When peerExists is false the peer account does not exist and messages is empty.

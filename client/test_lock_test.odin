@@ -12,6 +12,10 @@ import "core:testing"
 // So restore must not assert, and must undo everything the next holder would trip over.
 //
 // Take a lock once in a test, never in a loop: it is held to the end, or to testReleaseLock.
+//
+// A test that needs several locks takes them in the order of everybody else, or two tests wait for
+// each other: those of dmTestBegin or roomChainTestBegin first, then
+// messageChangeSendBridgeTestMutex, then messageReportBridgeTestMutex (messageReportTestBegin).
 testHoldLock :: proc(t: ^testing.T, mutex: ^sync.Mutex, restore: proc() = nil) {
 	for held in t.cleanups {
 		assert(held.user_data != mutex, "this test holds the lock already")

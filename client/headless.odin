@@ -788,6 +788,8 @@ HeadlessRoomChatJSON :: struct {
 	editStatus:         string,
 	deleted:            bool,
 	removedByServer:    bool,
+	// Protocol 54, only when set: headlessMessageDevice.
+	device:             string `json:"device,omitempty"`,
 	attachments:        []HeadlessAttachmentJSON,
 	attachmentsChanged: bool,
 	encrypted:          bool,
@@ -879,6 +881,8 @@ HeadlessHistoryMessageJSON :: struct {
 	editStatus:         string,
 	deleted:            bool,
 	removedByServer:    bool,
+	// Protocol 54, only when set: headlessMessageDevice.
+	device:             string `json:"device,omitempty"`,
 	attachments:        []HeadlessAttachmentJSON,
 	attachmentsChanged: bool,
 	encrypted:          bool,
@@ -1064,6 +1068,8 @@ HeadlessDirectMessageJSON :: struct {
 	editStatus:         string,
 	deleted:            bool,
 	removedByServer:    bool,
+	// Protocol 54, only when set: headlessMessageDevice.
+	device:             string `json:"device,omitempty"`,
 	// Protocol 27, as in HeadlessRoomChatJSON.
 	attachments:        []HeadlessAttachmentJSON,
 	attachmentsChanged: bool,
@@ -1090,6 +1096,8 @@ HeadlessDirectHistoryMessageJSON :: struct {
 	editStatus:         string,
 	deleted:            bool,
 	removedByServer:    bool,
+	// Protocol 54, only when set: headlessMessageDevice.
+	device:             string `json:"device,omitempty"`,
 	attachments:        []HeadlessAttachmentJSON,
 	attachmentsChanged: bool,
 	encrypted:          bool,
@@ -1285,6 +1293,8 @@ headlessDirectSecurity :: proc(
 			fields.decryptError = "unsigned"
 		case .BadSignature:
 			fields.decryptError = "bad_signature"
+		case .Device:
+			fields.decryptError = "unknown_device"
 		}
 	}
 	return fields
@@ -1351,6 +1361,7 @@ headlessDirectMessageFields :: proc(
 		editStatus = HEADLESS_EDIT_STATUS_NAMES[entry.edit.status],
 		deleted = entry.deleted,
 		removedByServer = entry.deleted && entry.edit.deleteStatus != .Author,
+		device = headlessMessageDevice(entry.security.device, entry.edit),
 	}
 }
 
@@ -2842,6 +2853,7 @@ headlessWriteDirectMessageLine :: proc(
 			editStatus = fields.editStatus,
 			deleted = fields.deleted,
 			removedByServer = fields.removedByServer,
+			device = fields.device,
 		},
 	)
 	headlessRecordEvent(harness, kind)
@@ -3703,7 +3715,7 @@ headlessSendDirect :: proc(
 		peerUserID,
 	)
 	mode := directSendMode(
-		State_e2eePeerKeyInfo(state, serverID, peerUserID),
+		State_directKeyInfo(state, serverID, peerUserID),
 		conversation.fallbackOn,
 	)
 	blobIds, text, attachOK := headlessTakeAttachOptions(harness, command, command.args[1])
@@ -4566,7 +4578,7 @@ headlessMain :: proc(args: []string) -> int {
 	defer delete(messageCacheDir)
 	harness := HeadlessHarness {
 		out         = os.to_writer(jsonOut),
-		commands    = HEADLESS_COMMANDS[:],
+		commands    = headlessCommandTable(),
 		running     = true,
 		keyStoreDir = keyStoreDir,
 		messageCacheDir = messageCacheDir,

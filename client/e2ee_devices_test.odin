@@ -464,12 +464,16 @@ testChangedDevicesAskForTheKeysAgain :: proc(t: ^testing.T) {
 
 	clear(&sends)
 	receiveDevicesChanged(&state, SERVER_A, 77)
-	receiveDevicesChanged(&state, SERVER_A, SELF)
 	receiveDevicesChanged(&state, SERVER_A, 0)
 	expectSends("accounts without a pin", SERVER_A, .Fetch, 0)
+	// Its own is asked for even without a pin: that is how the first list arrives.
+	receiveDevicesChanged(&state, SERVER_A, SELF)
+	asked := expectSends("its own devices", SERVER_A, .Fetch, 1)
+	assert(asked[0].userID == SELF, "expected its own keys asked for")
+	clear(&sends)
 	receiveDevicesChanged(&state, SERVER_A, BOB_ON_A)
 	receiveDevicesChanged(&state, SERVER_A, BOB_ON_A)
-	asked := expectSends("bob's devices", SERVER_A, .Fetch, 1)
+	asked = expectSends("bob's devices", SERVER_A, .Fetch, 1)
 	assert(asked[0].userID == BOB_ON_A && asked[0].count == 1, "expected bob's keys asked for")
 	expectState("bob's devices", &state, SERVER_A, BOB_ON_A, .Unverified, false)
 	phone := TestDeviceAccount_add(&bob, 1_500)

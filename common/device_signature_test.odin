@@ -307,9 +307,11 @@ testDeviceSignatureResults :: proc(t: ^testing.T) {
 	check(&seen, "the phone with an old list", &known, phone, one, .Valid)
 
 	deviceTestLearn(&known, locked)
-	check(&seen, "a locked account key without a list", &known, alice, {}, .NoListAllowed)
-	check(&seen, "a locked account key with one", &known, alice, one, .RemovedDevice)
-	check(&seen, "a locked account key, a made-up one", &known, alice, madeUp, .RemovedDevice)
+	// The account key's own entry is another matter: everything from before the lock has it.
+	check(&seen, "a locked account key without a list", &known, alice, {}, .AccountKeyRemoved)
+	check(&seen, "a locked account key with one", &known, alice, one, .AccountKeyRemoved)
+	check(&seen, "a locked account key, a made-up one", &known, alice, madeUp, .AccountKeyRemoved)
+	check(&seen, "the same with a bad signature", &known, alice, {}, .BadSignature, true)
 
 	// Names that are out of order, repeated or too many are refused before anything else.
 	bad := two

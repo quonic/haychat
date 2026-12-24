@@ -37,12 +37,17 @@ MessageEdit :: struct {
 	content:         string,
 	signature:       SignatureBytes,
 	sealed:          []u8,
+	// Protocol 54: the device that signed it, and this device's part of a direct message's sealed
+	// edit (direct_message_wraps.odin); sealed is then the core alone.
+	signer:          MessageSigner `cbor_tag:"signer"`,
+	ownWrap:         []u8,
 }
 
 MessageEdit_deinit :: proc(edit: ^MessageEdit) {
 	delete(edit.timestamp)
 	wipeAndDeleteString(&edit.content)
 	delete(edit.sealed)
+	delete(edit.ownWrap)
 	edit^ = {}
 }
 
@@ -55,6 +60,11 @@ MessageEdit_clone :: proc(edit: MessageEdit, allocator := context.allocator) -> 
 	if len(edit.sealed) > 0 {
 		copied.sealed = make([]u8, len(edit.sealed), allocator)
 		copy(copied.sealed, edit.sealed)
+	}
+	copied.ownWrap = nil
+	if len(edit.ownWrap) > 0 {
+		copied.ownWrap = make([]u8, len(edit.ownWrap), allocator)
+		copy(copied.ownWrap, edit.ownWrap)
 	}
 	return copied
 }
@@ -80,6 +90,7 @@ messageEditIsSet :: proc(edit: MessageEdit) -> bool {
 MessageDeletion :: struct {
 	deletedAt: string,
 	signature: SignatureBytes,
+	signer:    MessageSigner `cbor_tag:"signer"`, // Protocol 54: unset without a signature
 }
 
 MessageDeletion_deinit :: proc(deletion: ^MessageDeletion) {
@@ -117,6 +128,7 @@ ClientEditRoomMessagePayload :: struct {
 	content:                 string,
 	signature:               SignatureBytes,
 	sealed:                  []u8,
+	signer:                  MessageSigner `cbor_tag:"signer"`, // Protocol 54
 }
 
 ClientEditRoomMessagePayload_deinit :: proc(payload: ^ClientEditRoomMessagePayload) {
@@ -153,6 +165,8 @@ ClientDeleteRoomMessagePayload :: struct {
 	messageId:               int,
 	originalClientMessageId: ClientMessageID,
 	signature:               SignatureBytes,
+	// Protocol 54: set exactly when signature is.
+	signer:                  MessageSigner `cbor_tag:"signer"`,
 }
 
 // ServerRoomMessageDeleted: to every reader, like ServerRoomMessageEdited (and to the admin who
@@ -184,12 +198,17 @@ ClientEditDirectMessagePayload :: struct {
 	content:                 string,
 	signature:               SignatureBytes,
 	envelope:                []u8,
+	// Protocol 54: as in ClientSealedDirectMessagePayload.
+	signer:                  MessageSigner `cbor_tag:"signer"`,
+	leftOutKeys:             [dynamic]EncryptionKeyID,
 }
 
 ClientEditDirectMessagePayload_deinit :: proc(payload: ^ClientEditDirectMessagePayload) {
 	wipeAndDeleteString(&payload.content)
 	delete(payload.envelope)
 	payload.envelope = nil
+	delete(payload.leftOutKeys)
+	payload.leftOutKeys = nil
 }
 
 // ServerDirectMessageEdited: to every session of both sides.
@@ -214,6 +233,7 @@ ClientDeleteDirectMessagePayload :: struct {
 	messageId:               int,
 	originalClientMessageId: ClientMessageID,
 	signature:               SignatureBytes,
+	signer:                  MessageSigner `cbor_tag:"signer"`, // Protocol 54
 }
 
 // ServerDirectMessageDeleted: to every session of both sides.
@@ -326,12 +346,21 @@ DatabaseMessageChangeRequest :: struct {
 	moderation:              bool,
 	serverIdentityPublicKey: IdentityPublicKeyBytes,
 	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	// Protocol 54: the session's device and, for a change with a signature, its signer; the keys a
+	// sealed direct message edit leaves out (owned); and for a fetch who reads.
+	deviceKey:               DevicePublicKeyBytes,
+	signer:                  MessageSigner,
+	leftOutKeys:             [dynamic]EncryptionKeyID,
+	reader:                  MessageReaderDevice,
 }
 
 DatabaseMessageChangeRequest_deinit :: proc(request: ^DatabaseMessageChangeRequest) {
 	wipeAndDeleteString(&request.content)
 	delete(request.sealed)
 	request.sealed = nil
+	delete(request.leftOutKeys)
+	request.leftOutKeys = nil
+	MessageReaderDevice_deinit(&request.reader)
 }
 
 // What the statement decided, in the order it checks.
@@ -352,7 +381,9 @@ MessageChangeOutcome :: enum u8 {
 	InvalidContent, // An empty plaintext edit of a message without attachments (D9)
 	EditLimit, // MESSAGE_EDITS_MAX reached (D12)
 	Duplicate, // A clientMessageId or chain index the sender used before
-	OutdatedKeys, // Protocol 49: a sealed DM edit's wrap names no current key of its account
+	OutdatedKeys, // DirectMessagePostOutcome.OutdatedKeys, of a sealed direct message edit
+	UnknownDeviceList, // Protocol 54: MessageSignerVerdict.UnknownList
+	DeviceRefused, // Protocol 54: MessageSignerVerdict.Refused
 	NotApplied, // #329: the answer to a DatabaseUnknownOutcomeRequest
 }
 
@@ -377,6 +408,9 @@ DatabaseMessageChangeResult :: struct {
 	outdatedUserIDs: [dynamic]int,
 	changeId:          int,
 	previousChangeIds: [dynamic]int,
+	// Protocol 54: a stored sealed direct message edit is the core, and this the wrap of every
+	// device it was sealed for (owned).
+	wraps:           [dynamic]DirectMessageDeviceWrap,
 }
 
 DatabaseMessageChangeResult_deinit :: proc(result: ^DatabaseMessageChangeResult) {
@@ -387,5 +421,6 @@ DatabaseMessageChangeResult_deinit :: proc(result: ^DatabaseMessageChangeResult)
 	delete(result.outdatedUserIDs)
 	delete(result.previousChangeIds)
 	MessageEdits_deinit(&result.edits)
+	DirectMessageDeviceWraps_deinit(&result.wraps)
 	result^ = {}
 }

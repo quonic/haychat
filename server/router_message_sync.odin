@@ -42,7 +42,11 @@ MainRouterState_handleClientSyncMessages :: proc(
 		pm,
 		state,
 		peerID,
-		common.DatabaseSyncMessagesRequest{userId = userID, request = req},
+		common.DatabaseSyncMessagesRequest {
+			userId = userID,
+			request = req,
+			reader = RouterPeerSession_reader(state.peerSessions[peerID]),
+		},
 		PendingDBRequest {
 			requestType = .SyncMessages,
 			roomID = req.roomId,

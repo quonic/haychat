@@ -149,6 +149,7 @@ RoomCache_mergeMessage :: proc(cache: ^RoomCache, message: common.StoredChatMess
 			content = strings.clone(message.content),
 			clientMessageId = message.clientMessageId,
 			signature = message.signature,
+			signer = message.signer,
 			attachments = common.AttachmentRefs_clone(message.attachments[:]),
 			// Protocol 30: checked once the message itself is (message_edits.odin).
 			editCount = message.editCount,
@@ -490,6 +491,7 @@ State_receiveRoomChat :: proc(
 	sealed: []u8 = nil,
 	signature := common.SignatureBytes{},
 	attachments: []common.AttachmentRef = nil,
+	signer := common.MessageSigner{},
 ) {
 	if State_selectedTransportIndexForServerID(state^, serverID) < 0 {
 		return
@@ -514,11 +516,13 @@ State_receiveRoomChat :: proc(
 			clientMessageId = clientMessageID,
 			sealed = sealed,
 			signature = signature,
+			signer = signer,
 			attachments = attachmentRefsPayload(attachments),
 		},
 	)
 	State_roomChainsMessageEchoed(state, serverID, roomID, senderID, clientMessageID)
 	if merged {
+		State_roomMessageEntry(state, serverID, roomID, messageID).isLive = true
 		State_roomChainsOpenMessage(state, serverID, roomID, messageID)
 	}
 	// A message that is not shown (#90) does not count as unread.
@@ -718,15 +722,20 @@ State_roomDeleted :: proc(state: ^State, serverID, roomID: int) {
 // a message (protocol 42), which names it: that one goes back to its draft and nothing else
 // changes (sent_messages.odin); the one of a key published too often (protocol 49), which only that
 // waits for; and the one of keys that are older than the server's (protocol 50), which are sent
-// again.
+// again. A refusal for the device lists a message names (protocol 54) also asks for this account's.
 State_transportProtocolError :: proc(
 	state: ^State,
 	serverID: int,
 	message: string,
 	clientMessageID := common.ClientMessageID{},
 ) {
+	listRefused := messageDeviceListRefused(message)
 	if common.clientMessageIDIsSet(clientMessageID) {
-		State_messageRefused(state, serverID, clientMessageID, message)
+		reason := listRefused ? MESSAGE_DEVICE_LIST_UNKNOWN_TEXT : message
+		State_messageRefused(state, serverID, clientMessageID, reason)
+		if listRefused {
+			State_ownListsRefused(state, serverID)
+		}
 		return
 	}
 	if message == common.MESSAGE_REPORT_LIMIT_MESSAGE {
@@ -757,14 +766,23 @@ State_transportProtocolError :: proc(
 	State_registrationProtocolError(state, serverID, message)
 	State_e2eeProtocolError(state, serverID)
 	State_roomLogsProtocolError(state, serverID)
-	isOlderKey := message == common.ENCRYPTION_KEY_OLDER_MESSAGE
-	State_setChatStatus(state, isOlderKey ? ENCRYPTION_KEY_CLOCK_TEXT : message)
+	switch {
+	case message == common.ENCRYPTION_KEY_OLDER_MESSAGE:
+		State_setChatStatus(state, ENCRYPTION_KEY_CLOCK_TEXT)
+	case listRefused:
+		State_setChatStatus(state, MESSAGE_DEVICE_LIST_UNKNOWN_TEXT)
+	case:
+		State_setChatStatus(state, message)
+	}
 	// After the status: a refused sealed message puts its own reason there.
 	State_roomChainsProtocolError(state, serverID, message)
 	State_voiceE2EEProtocolError(state, serverID, message)
 	State_messageChangeProtocolError(state, serverID, message)
 	State_messageReportsProtocolError(state, serverID, message)
 	State_directEditProtocolError(state, serverID, message)
+	if listRefused {
+		State_ownListsRefused(state, serverID)
+	}
 }
 
 // Applies one decoded runtime event. Fields whose ownership moves into State are cleared on
@@ -785,6 +803,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 			event.sealed,
 			event.signature,
 			event.attachments[:],
+			event.signer,
 		)
 	case .RoomKeyEnvelopeReceived, .RoomKeysReceived:
 		State_receiveRoomKeys(state, event)

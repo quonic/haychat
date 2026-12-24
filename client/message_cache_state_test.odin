@@ -142,7 +142,10 @@ cacheTestStored :: proc(row: CacheTestRow, stripped: bool) -> common.StoredDirec
 		attachments       = common.AttachmentRefs_clone(row.files),
 	}
 	if row.deleted {
-		message.deletion = {strings.clone(CACHE_TEST_TIME), row.deletion}
+		message.deletion = {
+			deletedAt = strings.clone(CACHE_TEST_TIME),
+			signature = row.deletion,
+		}
 		return message
 	}
 	if !stripped {
@@ -187,6 +190,7 @@ cacheTestDirectPage :: proc(
 	for row in rows {
 		append(&event.directMessages, cacheTestStored(row, stripped))
 	}
+	testServerHandsOut(&test.bob, &event)
 	State_applyRuntimeEvent(&test.bob, &event)
 	ClientTransportRuntimeEvent_deinit(&event)
 }
@@ -289,6 +293,8 @@ testMessageCacheKeepsEveryEnvelopeVersion :: proc(t: ^testing.T) {
 	for text, index in ([]string{"version 1", "version 2", "version 3"}) {
 		row := cacheTestDirectSend(&test, text)
 		if version := u8(index + 1); version != row.sealed[0] {
+			// From before protocol 54: the account key signed it, and no device is named.
+			row.clientMessageID = testMessageClientID(row.id, version)
 			row.sealed = testStoredDirectEnvelope(
 				&test.alice,
 				DM_E2EE_TEST_ALICE,
@@ -311,6 +317,7 @@ testMessageCacheKeepsEveryEnvelopeVersion :: proc(t: ^testing.T) {
 		.Direct,
 		DM_E2EE_TEST_ALICE,
 	)
+	kinds := [?]MessageCacheEvidenceKind{.DirectV1, .DirectCore, .DirectDevice}
 	for row, index in test.rows {
 		cacheTestExpectText(t, bob, row.id, fmt.tprintf("version %d", index + 1))
 		result, found := MessageCacheConversation_lookup(
@@ -326,7 +333,7 @@ testMessageCacheKeepsEveryEnvelopeVersion :: proc(t: ^testing.T) {
 		testing.expect_value(
 			t,
 			found.message.evidenceKind,
-			index == 0 ? MessageCacheEvidenceKind.DirectV1 : .DirectCore,
+			kinds[index],
 		)
 		testing.expectf(
 			t,
@@ -360,6 +367,11 @@ testMessageCacheOpensOnlyWhatItsKeyIsFor :: proc(t: ^testing.T) {
 	CHANGES :: [?]string{"", "commitment", "signature", "version", ""}
 	for change in CHANGES {
 		row := cacheTestDirectSend(&test, "a text")
+		signedBy := testOwnVerifyingKey(
+			alice,
+			DM_E2EE_TEST_SERVER,
+			testSignerOf(row.clientMessageID),
+		)
 		fields := common.DirectMessageAADFields {
 			serverIdentityPublicKey    = test.serverKey,
 			senderUserID               = DM_E2EE_TEST_ALICE,
@@ -384,17 +396,19 @@ testMessageCacheOpensOnlyWhatItsKeyIsFor :: proc(t: ^testing.T) {
 			bobKeys,
 			ownKEMKey = bobKEM,
 			disclosedKey = &message.messageKey,
+			signer = signedBy,
 		)
 		common.SealedDirectMessagePlaintext_deinit(&plaintext)
 		assert(err == .None, "expected the message's key")
 		message.evidence, _ = common.directMessageEvidence(row.sealed)
+		MessageCacheMessage_setSigner(&message, signedBy, false)
 		switch change {
 		case "commitment":
 			// alice's own signature, over the commitment to another key.
 			aad := common.makeDirectMessageAAD(fields)
-			testResignEnvelopeWithCommitment(alice, row.sealed, aad[:])
+			testResignEnvelopeWithCommitment(alice, row.sealed, aad[:], byDevice = true)
 			assert(
-				common.verifyDirectMessageEvidence(message.evidence, fields) == .None,
+				common.verifyDirectMessageEvidence(message.evidence, fields, signedBy) == .None,
 				"expected alice's signature",
 			)
 		case "signature":
@@ -469,6 +483,7 @@ cacheTestDirectList :: proc(test: ^CacheTestDirect, row: CacheTestRow, stripped 
 			lastEnvelope = stripped ? nil : slice.clone(row.sealed),
 		},
 	)
+	testServerHandsOut(&test.bob, &list)
 	State_applyRuntimeEvent(&test.bob, &list)
 	ClientTransportRuntimeEvent_deinit(&list)
 }
@@ -640,8 +655,12 @@ cacheTestDirectDelete :: proc(
 		senderID = row.senderID,
 		peerUserID = DM_E2EE_TEST_BOB,
 		messageID = row.id,
-		messageDeletion = {strings.clone(CACHE_TEST_TIME), signature},
+		messageDeletion = {
+			deletedAt = strings.clone(CACHE_TEST_TIME),
+			signature = signature,
+		},
 	}
+	testServerHandsOut(&test.bob, &event)
 	State_applyRuntimeEvent(&test.bob, &event)
 	ClientTransportRuntimeEvent_deinit(&event)
 }
@@ -937,6 +956,8 @@ cacheTestDirectEdit :: proc(
 	alicePrivate, _ := common.identityPrivateKeyFromHex(test.alice.config.private_key)
 	alicePublic, _ := common.identityPublicKeyFromHex(test.alice.config.public_key)
 	bobPublic, _ := common.identityPublicKeyFromHex(test.bob.config.public_key)
+	// From before protocol 54, unless she has a phone (cacheTestDirectPhone).
+	signingKey := common.SigningKey(alicePrivate)
 	aliceKeys, _, _ := Config_encryptionKey(test.alice.config)
 	bobKeys, _, _ := Config_encryptionKey(test.bob.config)
 	defer common.EncryptionKeyPair_wipe(&aliceKeys)
@@ -947,6 +968,13 @@ cacheTestDirectEdit :: proc(
 		id = editID,
 	}
 	assert(common.generateRandomBytes(edit.clientMessageId[:]), "expected an ID")
+	if test.alice.config.device.isSet {
+		deviceKey, failure := State_messageSigningKey(&test.alice, DM_E2EE_TEST_SERVER)
+		assert(failure == "", failure)
+		signingKey = deviceKey
+		edit.signer = common.MessageSigningKey_signer(deviceKey)
+		testNoteSigner(edit.clientMessageId, edit.signer)
+	}
 	buffer: [common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
 	count, err := common.sealDirectMessage(
 		{
@@ -958,11 +986,11 @@ cacheTestDirectEdit :: proc(
 			clientMessageID = edit.clientMessageId,
 		},
 		text,
-		aliceKeys.publicKey,
-		aliceKEM,
-		bobKeys.publicKey,
-		bobKEM,
-		alicePrivate,
+		{
+			{DM_E2EE_TEST_ALICE, aliceKeys.publicKey, aliceKEM},
+			{DM_E2EE_TEST_BOB, bobKeys.publicKey, bobKEM},
+		},
+		signingKey,
 		buffer[:],
 		nil,
 		row.clientMessageID,
@@ -1217,6 +1245,87 @@ State_deinitKeepingConfig :: proc(
 	State_messageCacheStop(state)
 	change(path, data)
 	cacheTestStart(state, root)
+}
+
+// Alice writes on a phone from now on, a device with a key of its own. bob gets its list.
+cacheTestDirectPhone :: proc(test: ^CacheTestDirect) -> (TestDeviceAccount, TestDevice) {
+	account := testDeviceAccountOf(&test.alice, DM_E2EE_TEST_ALICE)
+	phone := TestDeviceAccount_add(&account, 1_500)
+	list := TestDeviceAccount_list(account, 1_500)
+	test.alice.config.device = {true, phone.privateKey, phone.key}
+	keys, ok := Config_deviceKeyBundle(test.alice.config, test.serverKey, testListNames(list))
+	assert(ok, "expected the phone's keys")
+	for state in ([]^State{&test.alice, &test.bob}) {
+		event := ClientTransportRuntimeEvent {
+			kind     = .UserKeysReceived,
+			serverID = DM_E2EE_TEST_SERVER,
+		}
+		append(
+			&event.userKeys,
+			common.UserKeyBundle_fromDeviceKeyBundle(
+				keys,
+				TestDeviceAccount_key(account),
+				DM_E2EE_TEST_ALICE,
+			),
+		)
+		append(
+			&event.userDeviceLists,
+			common.UserDeviceList{DM_E2EE_TEST_ALICE, slice.clone(list)},
+		)
+		State_applyRuntimeEvent(state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	return account, phone
+}
+
+// The mark of a removed device is part of the record: what bob had read before he heard of the
+// removal stays unmarked after a restart, and what came afterwards stays marked. An edit has a
+// mark of its own.
+@(test)
+testMessageCacheKeepsTheMarksOfRemovedDevices :: proc(t: ^testing.T) {
+	test: CacheTestDirect
+	cacheTestDirectInit(t, &test, "hc86_marks")
+	defer cacheTestDirectDeinit(&test)
+	bob := &test.bob
+	account, phone := cacheTestDirectPhone(&test)
+	cacheTestDirectSend(&test, "before")
+	cacheTestDirectSend(&test, "edited afterwards")
+	cacheTestDirectPage(&test, test.rows[:])
+	cacheTestPump(bob)
+
+	REMOVED_AT :: 1_700_000_000
+	TestDeviceAccount_remove(&account, phone, REMOVED_AT)
+	removal := TestDeviceAccount_list(account, REMOVED_AT)
+	testApplyDeviceLists(bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, removal)
+	cacheTestDirectSend(&test, "after")
+	test.rows[1].edit = cacheTestDirectEdit(&test, test.rows[1], 1, "the edit")
+	cacheTestDirectPage(&test, test.rows[:])
+	cacheTestPump(bob)
+
+	marked := MessageDeviceView{.Removed, REMOVED_AT}
+	for restart in ([]bool{false, true}) {
+		if restart {
+			cacheTestStart(bob, test.root)
+			cacheTestDirectPage(&test, test.rows[:], stripped = true)
+			cacheTestPump(bob)
+		}
+		for text, index in ([]string{"before", "edited afterwards", "after"}) {
+			cacheTestExpectText(t, bob, 100 + index, text)
+			entry := dmTestEntry(bob, DM_E2EE_TEST_ALICE, 100 + index)
+			testing.expect_value(
+				t,
+				entry.security.device,
+				index == 2 ? marked : MessageDeviceView{},
+			)
+			testing.expect_value(
+				t,
+				messageRowDevice(entry.security.device, entry.edit),
+				index == 0 ? MessageDeviceView{} : marked,
+			)
+		}
+		edited := dmTestEntry(bob, DM_E2EE_TEST_ALICE, 101).edit
+		testing.expect_value(t, edited.shownContent, "the edit")
+	}
 }
 
 // #142: "own" is this profile's identity key, not the account's ID alone.

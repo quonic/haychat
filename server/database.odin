@@ -795,10 +795,15 @@ databaseExecuteListRoomMemberUserIDs :: proc(
 // also one since deleted (#155, DATABASE_USED_ROOM_EDITS_SQL), stores nothing either, like one
 // used for a message: a duplicate.
 //
-// Protocol 53: the last two columns are the message's change number and, for each recipient, the
+// Protocol 53: columns 12 and 13 are the message's change number and, for each recipient, the
 // one before it (DATABASE_PREVIOUS_CHANGES_*); 0 in an unencrypted room.
+//
+// Protocol 54: $17 is the session's device key and $18 the signer it named (DATABASE_SIGNER_*);
+// the last column is the verdict on them, and nothing is stored unless it is 'known'.
 DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
-	"WITH member AS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2), " +
+	"WITH " + DATABASE_SIGNER_OPEN_SQL + "$2" + DATABASE_SIGNER_DEVICE_SQL + "$17" +
+	DATABASE_SIGNER_BYTES_SQL + "$18" + DATABASE_SIGNER_CLOSE_SQL + ", " +
+	"member AS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2), " +
 	"perms AS (SELECT " + DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$2" +
 	DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "$1" + DATABASE_ROOM_PERMISSIONS_CLOSE_SQL +
 	" AS mask), " +
@@ -818,7 +823,7 @@ DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	"$4::text <> ''" + DATABASE_ATTACHMENT_BIND_CHECK_CONVERSATION_SQL +
 	"a.room_id IS DISTINCT FROM $1::bigint" + DATABASE_ATTACHMENT_BIND_CHECK_CLOSE_SQL +
 	"stored AS (INSERT INTO chat_messages (room_id, sender_user_id, content, sealed, " +
-	"client_message_id, epoch, chain_id, chain_index, signature, attachment_count) " +
+	"client_message_id, epoch, chain_id, chain_index, signature, attachment_count, signer) " +
 	"SELECT $1, $2, $3, " +
 	"CASE WHEN $4::text = '' THEN NULL ELSE decode($4::text, 'hex') END, " +
 	"decode($5::text, 'hex'), " +
@@ -826,9 +831,10 @@ DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	"CASE WHEN $4::text = '' THEN NULL ELSE decode($7::text, 'hex') END, " +
 	"CASE WHEN $4::text = '' THEN NULL ELSE $8::integer END, " +
 	"CASE WHEN $4::text = '' THEN decode($9::text, 'hex') ELSE NULL END, " +
-	"(SELECT count(*) FROM bind_in)::smallint " +
+	"(SELECT count(*) FROM bind_in)::smallint, decode(NULLIF($18::text, ''), 'hex') " +
 	"WHERE EXISTS (SELECT 1 FROM member) AND EXISTS (SELECT 1 FROM chat) " +
-	"AND (SELECT ok FROM may_send) AND (SELECT ok FROM may_attach) " +
+	"AND (SELECT verdict FROM signer) = 'known' AND (SELECT ok FROM may_send) " +
+	"AND (SELECT ok FROM may_attach) " +
 	"AND (SELECT ok FROM bind_ok) AND NOT EXISTS (SELECT 1 FROM " +
 	DATABASE_USED_ROOM_EDITS_SQL + " e " +
 	"WHERE e.sender_user_id = $2 AND (e.client_message_id = decode($5::text, 'hex') " +
@@ -847,8 +853,8 @@ DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	"COALESCE((SELECT log_version FROM room), 0)::text, (SELECT ok FROM may_send)::text, " +
 	"(SELECT ok FROM may_attach)::text, (SELECT ok FROM bind_ok)::text, " +
 	"CASE WHEN (SELECT encrypted FROM room) THEN s.change_id ELSE 0 END::text, " +
-	"COALESCE((SELECT string_agg(change_id::text, ',' ORDER BY user_id) FROM previous), '') " +
-	"FROM (SELECT 1) AS one LEFT JOIN stored s ON true"
+	"COALESCE((SELECT string_agg(change_id::text, ',' ORDER BY user_id) FROM previous), ''), " +
+	"(SELECT verdict FROM signer) FROM (SELECT 1) AS one LEFT JOIN stored s ON true"
 
 databaseExecutePostRoomChatMessage :: proc(
 	conn: pg.Conn,
@@ -894,6 +900,11 @@ databaseExecutePostRoomChatMessage :: proc(
 	defer for param in bindParams {
 		delete(param)
 	}
+	deviceKey, signer := request.deviceKey, request.signer
+	deviceKeyParam := databaseHexCString(deviceKey[:])
+	defer delete(deviceKeyParam)
+	signerParam := databaseHexCString(common.messageSignerBytes(&signer))
+	defer delete(signerParam)
 	params := [?][^]byte {
 		transmute([^]byte)roomIDParam,
 		transmute([^]byte)senderIDParam,
@@ -911,6 +922,8 @@ databaseExecutePostRoomChatMessage :: proc(
 		transmute([^]byte)bindParams[4],
 		transmute([^]byte)bindParams[5],
 		transmute([^]byte)bindParams[6],
+		transmute([^]byte)deviceKeyParam,
+		transmute([^]byte)signerParam,
 	}
 	result := databaseExecParams(conn, DATABASE_POST_ROOM_CHAT_MESSAGE_SQL, params[:])
 	if result == nil {
@@ -960,6 +973,11 @@ databaseExecutePostRoomChatMessage :: proc(
 			common.DatabasePostRoomChatMessageResult{isMember = true, attachmentsRefused = true},
 		)
 	}
+	if verdict := databaseGetMessageSignerVerdict(result, 0, 13); verdict != .Known {
+		return databaseSuccess(
+			common.DatabasePostRoomChatMessageResult{isMember = true, signer = verdict},
+		)
+	}
 	if pg.get_is_null(result, 0, 1) {
 		// Every check passed and nothing was inserted: a unique index refused it.
 		return databaseSuccess(
@@ -992,6 +1010,7 @@ databaseExecutePostRoomChatMessage :: proc(
 				clientMessageId = request.clientMessageId,
 				sealed = storedSealed,
 				signature = sealed ? {} : request.signature,
+				signer = request.signer,
 				// Bound as listed: the statement checked each size (and plaintext hash).
 				attachments = common.AttachmentRefs_clone(request.attachments[:]),
 			},
@@ -1026,10 +1045,11 @@ DATABASE_HISTORY_SINCE_CLOSE_SQL :: ") AND hs_r.access <> 1 AND hs_r.history_vis
 // of scanning every older message; the created_at test stays as the rule itself.
 //
 // Protocol 27: column 9 is the message's attachments (DATABASE_MESSAGE_ATTACHMENTS_*). Protocol
-// 30 (#76): the nine columns after it are the edit count, the latest edit and the tombstone
+// 30 (#76): the eleven columns after it are the edit count, the latest edit and the tombstone
 // (DATABASE_MESSAGE_EDIT_COLUMNS_SQL), and after them the edit's sealed bytes; a deleted message
 // lists no attachments. Protocol 53: with $5 the sealed bytes of the message and of its edit are
-// left out, and the last column says that there are some.
+// left out, and the column after them says that there are some. Protocol 54: the last column is the
+// message's signer.
 DATABASE_GET_ROOM_HISTORY_SQL ::
 	"WITH member AS (SELECT EXISTS (SELECT 1 FROM room_members " +
 	"WHERE room_id = $1 AND user_id = $2) AS ok, " +
@@ -1041,7 +1061,7 @@ DATABASE_GET_ROOM_HISTORY_SQL ::
 	"SELECT m.ok, c.id::text, c.sender_user_id::text, c.created_at::text, c.content, " +
 	"c.nickname, COALESCE(encode(c.client_message_id, 'hex'), ''), " +
 	"CASE WHEN $5::boolean THEN '' ELSE COALESCE(encode(c.sealed, 'hex'), '') END, " +
-	"COALESCE(encode(c.signature, 'hex'), ''), " +
+	"COALESCE(encode(c.signature, 'hex'), ''), COALESCE(encode(c.signer, 'hex'), ''), " +
 	"CASE WHEN me.deleted_at IS NULL THEN " +
 	DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL + "chat_message_id = c.id" +
 	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + " ELSE '' END, " +
@@ -1049,7 +1069,7 @@ DATABASE_GET_ROOM_HISTORY_SQL ::
 	"ELSE COALESCE(encode(le.sealed, 'hex'), '') END, (c.sealed IS NOT NULL)::text " +
 	"FROM member m CROSS JOIN first_visible f LEFT JOIN LATERAL (" +
 	"SELECT cm.id, cm.sender_user_id, cm.created_at, cm.content, u.nickname, " +
-	"cm.client_message_id, cm.sealed, cm.signature " +
+	"cm.client_message_id, cm.sealed, cm.signature, cm.signer " +
 	"FROM chat_messages cm JOIN users u ON u.id = cm.sender_user_id " +
 	"WHERE m.ok AND cm.room_id = $1 AND ($3::bigint = 0 OR cm.id < $3::bigint) " +
 	"AND cm.id >= f.id AND (m.since IS NULL OR cm.created_at > m.since) " +
@@ -1057,6 +1077,14 @@ DATABASE_GET_ROOM_HISTORY_SQL ::
 	DATABASE_ROOM_MESSAGE_EDITS_JOIN_OPEN_SQL + "c.id" +
 	DATABASE_ROOM_MESSAGE_EDITS_JOIN_MIDDLE_SQL + "c.id" + DATABASE_MESSAGE_EDITS_JOIN_CLOSE_SQL +
 	"ORDER BY c.id DESC"
+
+// bytes as a statement's parameter, '' for none. The caller frees it.
+databaseHexCString :: proc(bytes: []u8) -> cstring {
+	text := common.encodeBytesToHex(bytes)
+	defer delete(text)
+	param, _ := strings.clone_to_cstring(text)
+	return param
+}
 
 // A hex column as owned bytes, nil for NULL, '' or malformed hex.
 databaseGetOwnedHexBytes :: proc(result: pg.Result, row: i32, column: i32) -> []u8 {
@@ -1077,9 +1105,9 @@ databaseGetOwnedHexBytes :: proc(result: pg.Result, row: i32, column: i32) -> []
 }
 
 // The first column behind those of databaseGetStoredChatMessage.
-DATABASE_STORED_CHAT_MESSAGE_COLUMNS_END :: 11 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT
+DATABASE_STORED_CHAT_MESSAGE_COLUMNS_END :: 12 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT
 
-// A message of roomId (owned) from columns 1 to 19 of DATABASE_GET_ROOM_HISTORY_SQL.
+// A message of roomId (owned) from columns 1 to 22 of DATABASE_GET_ROOM_HISTORY_SQL.
 // DATABASE_ROOM_OUTCOME_SQL has them in the same places.
 databaseGetStoredChatMessage :: proc(
 	result: pg.Result,
@@ -1108,14 +1136,15 @@ databaseGetStoredChatMessage :: proc(
 	if !databaseGetHexBytes(result, row, 8, message.signature[:]) {
 		message.signature = {}
 	}
-	attachmentsText := databaseGetText(result, row, 9)
+	message.signer = databaseGetMessageSigner(result, row, 9)
+	attachmentsText := databaseGetText(result, row, 10)
 	message.attachments = databaseParseAttachmentRefs(attachmentsText)
 	delete(attachmentsText)
 	message.editCount, message.lastEdit, message.deleted, message.deletion =
-		databaseGetMessageEditColumns(result, row, 10)
+		databaseGetMessageEditColumns(result, row, 11)
 	if message.lastEdit.id > 0 {
 		message.lastEdit.sealed =
-			databaseGetOwnedHexBytes(result, row, 10 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
+			databaseGetOwnedHexBytes(result, row, 11 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
 	}
 	return message, true
 }

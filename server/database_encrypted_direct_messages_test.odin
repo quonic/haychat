@@ -30,18 +30,21 @@ sealedTestRequest :: proc(
 	clientMessageID: common.ClientMessageID,
 	envelope: []u8,
 ) -> common.DatabasePostDirectMessageRequest {
-	return common.DatabasePostDirectMessageRequest {
-		senderId = sender.userID,
-		recipientId = recipient.userID,
-		clientMessageId = clientMessageID,
-		envelope = envelope,
-		serverIdentityPublicKey = serverKey,
-		senderIdentityPublicKey = sender.identityPublicKey,
-	}
+	return serverTestSignedBy(
+		common.DatabasePostDirectMessageRequest {
+			senderId = sender.userID,
+			recipientId = recipient.userID,
+			clientMessageId = clientMessageID,
+			envelope = envelope,
+			serverIdentityPublicKey = serverKey,
+			senderIdentityPublicKey = sender.identityPublicKey,
+		},
+		sender.identityPrivateKey,
+	)
 }
 
 // Runs a post and returns its result; the caller frees it with
-// IPC__stored_direct_message_deinit(result.storedMessage).
+// serverTestPostedFree(result).
 @(private = "file")
 sealedTestPost :: proc(
 	conn: pg.Conn,
@@ -154,17 +157,20 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	bob := databaseTestAccount(conn, "sealed-bob")
 	keyless := databaseAdminTestUser(conn, "sealed-keyless")
 
-	// An envelope is stored byte for byte with an empty content, and echoed as stored.
+	// An envelope is stored byte for byte with an empty content, its core apart from its wraps,
+	// and echoed as stored.
 	firstID := sealedTestClientMessageID(10)
 	envelope := serverTestDirectEnvelope(serverKey, alice, bob, firstID, "sealed hello")
 	defer delete(envelope)
+	core := envelope[:len(envelope) - 2 * common.ENVELOPE_V3_WRAP_SIZE]
 	stored := sealedTestPost(conn, sealedTestRequest(serverKey, alice, bob, firstID, envelope))
-	defer IPC__stored_direct_message_deinit(stored.storedMessage)
+	defer serverTestPostedFree(stored)
 	assert(
 		stored.outcome == .Stored &&
 		stored.storedMessage.id > 0 &&
 		stored.storedMessage.content == "" &&
-		string(stored.storedMessage.envelope) == string(envelope) &&
+		string(stored.storedMessage.envelope) == string(core) &&
+		len(stored.wraps) == 2 &&
 		stored.storedMessage.clientMessageId == firstID &&
 		stored.storedMessage.signature == {} &&
 		stored.storedMessage.senderNickname == "sealed-alice",
@@ -179,7 +185,7 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 			stored.storedMessage.id,
 		),
 	)
-	envelopeHex := common.encodeBytesToHex(envelope)
+	envelopeHex := common.encodeBytesToHex(core)
 	defer delete(envelopeHex)
 	firstIDHex := common.encodeBytesToHex(firstID[:])
 	defer delete(firstIDHex)
@@ -198,7 +204,7 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		again := serverTestDirectEnvelope(serverKey, alice, bob, firstID, "replayed")
 		defer delete(again)
 		result := sealedTestPost(conn, sealedTestRequest(serverKey, alice, bob, firstID, again))
-		defer IPC__stored_direct_message_deinit(result.storedMessage)
+		defer serverTestPostedFree(result)
 		assert(result.outcome == .Duplicate, fmt.tprintf("expected a duplicate, got %v", result))
 	}
 	// An envelope for another conversation, another server or with a flipped bit is refused.
@@ -307,7 +313,7 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 			signature = signature,
 		},
 	)
-	defer IPC__stored_direct_message_deinit(plain.storedMessage)
+	defer serverTestPostedFree(plain)
 	assert(
 		plain.outcome == .Stored &&
 		plain.storedMessage.content == "plain reply" &&
@@ -337,14 +343,15 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 			conn,
 			sealedTestRequest(serverKey, alice, bob, plainID, envelopeWithBobsID),
 		)
-		defer IPC__stored_direct_message_deinit(result.storedMessage)
+		defer serverTestPostedFree(result)
 		assert(
 			result.outcome == .Stored,
 			fmt.tprintf("expected another sender's ID to be free, got %v", result),
 		)
 	}
 
-	// History returns both kinds with their fields; the envelope byte for byte.
+	// History returns both kinds with their fields: of the envelope its core byte for byte, and
+	// the wrap of the device that asks.
 	{
 		response := databaseExecuteRequest(
 			conn,
@@ -352,6 +359,7 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 				userId = bob.userID,
 				peerUserId = alice.userID,
 				limit = 10,
+				reader = {deviceKey = common.DevicePublicKeyBytes(bob.identityPublicKey)},
 			},
 		)
 		defer IPC__database_query_response_deinit(response)
@@ -359,7 +367,8 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		assert(
 			response.success &&
 			len(page.messages) == 3 &&
-			string(page.messages[0].envelope) == string(envelope) &&
+			string(page.messages[0].envelope) == string(core) &&
+			serverTestWrapIsOf(page.messages[0].ownWrap[:], envelope, bob.userID) &&
 			page.messages[0].content == "" &&
 			page.messages[0].clientMessageId == firstID &&
 			page.messages[1].content == "plain reply" &&
@@ -601,7 +610,7 @@ testAttachmentBindingInDirectMessagesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	plain, plainSHA := sealedTestBlob(conn, alice.userID, bob.userID, false, 300, 0x10)
 	plainRefs := [1]common.AttachmentRef{ref(plain, 300, plainSHA)}
 	stored := plainPost(conn, alice.userID, bob.userID, plainRefs[:], 1)
-	defer IPC__stored_direct_message_deinit(stored.storedMessage)
+	defer serverTestPostedFree(stored)
 	assert(
 		stored.outcome == .Stored && len(stored.storedMessage.attachments) == 1,
 		fmt.tprintf("expected the plaintext message with a file stored, got %v", stored.outcome),
@@ -689,7 +698,7 @@ testAttachmentBindingInDirectMessagesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	outer := [1]common.AttachmentRef{{blobId = encrypted, size = 400}}
 	sealed := sealedPost(conn, serverKey, alice, bob, outer[:], 7)
-	defer IPC__stored_direct_message_deinit(sealed.storedMessage)
+	defer serverTestPostedFree(sealed)
 	assert(sealed.outcome == .Stored, fmt.tprintf("expected the sealed message, got %v", sealed))
 	sealedHistory := databaseSQLTestHistory(conn, alice.userID, bob.userID, 0, 10)
 	defer IPC__database_query_response_deinit(sealedHistory)

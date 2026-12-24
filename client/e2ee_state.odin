@@ -26,7 +26,8 @@ import "core:time"
 //   pinned one, replaces it. "Verified" stays and there is no notice, because the pinned account
 //   key vouches for the device (protocol 50, #86, keystore_pins.odin). An older one is refused
 //   (no rollback).
-// - This account itself is never pinned or fetched; its own keys come from config.json.
+// - This device's own keys come from config.json. The account itself has a pin only once it has a
+//   device list (protocol 50, #86, State_ownPin); until then it is never fetched either.
 // - Protocol 39 (#246, post-quantum design 4.4): every bundle carries an ML-KEM-768 key. A pin
 //   holds the key's SHA-256 digest and, in memory only, the parsed key (KeyPinBundle.kemKey),
 //   filled from a fetched bundle whose key hashes to the digest. A pin with a digest is never
@@ -114,7 +115,7 @@ E2EEPeerKeyInfo :: struct {
 	hasOfferedKey:       bool,
 	offeredKey:          common.IdentityPublicKeyBytes,
 	// Protocol 39: the pin's ML-KEM algorithm (None for a version 1 pin) and whether its key
-	// is in memory (State_e2eePeerKEMKeyLoaded).
+	// is in memory (State_e2eePeerKEMKeyLoaded), or those of all its devices.
 	kemAlgorithm:        common.KEMAlgorithm,
 	kemKeyLoaded:        bool,
 }
@@ -136,11 +137,20 @@ E2EEUser :: struct {
 	listsFetching, listsWanted: bool,
 	// The account's newest device lists that the server's last full answer did not have. Owned.
 	serverLacks: [dynamic]common.DeviceListHash,
+	// Protocol 54: the names of every key in that answer, of whatever device. Those that a direct
+	// message is not sealed to are named in it (State_directRecipients). Owned.
+	servedKeys: [dynamic]common.EncryptionKeyID,
+	// Who signed messages of this account that nobody here knows: asked about, and still unknown
+	// after the server's answer (State_messageSignerWaits). In this session. Owned.
+	askedSigners, unknownSigners: [dynamic]common.DeviceTag,
 }
 
 E2EEUser_deinit :: proc(user: ^E2EEUser) {
 	E2EEUser_clearOffered(user)
 	delete(user.serverLacks)
+	delete(user.servedKeys)
+	delete(user.askedSigners)
+	delete(user.unknownSigners)
 	user^ = {}
 }
 
@@ -165,6 +175,11 @@ ServerE2EEState :: struct {
 	published:          bool,
 	// It was refused as older than the server's, signed again and sent again (once per session).
 	publishedAgain:     bool,
+	// The device lists that it names (State_e2eeOwnListsChanged).
+	publishedLists:     common.DeviceListNames,
+	// This account's newest device lists are not the ones that the server has, as far as is known:
+	// nothing is published until they are.
+	ownListsDiffer:     bool,
 	// Protocol 49: when the bundle goes out again after ENCRYPTION_KEY_RATE_MESSAGE
 	// (State_e2eeNowMS); 0 while nothing waits.
 	publishRetryMS:     i64,
@@ -354,12 +369,13 @@ State_e2eeConnected :: proc(
 	}
 	State_e2eeConnectionReset(state, serverID)
 	State_e2eeSignedIn(state, serverID, device, signedInName)
-	State_e2eePublish(state, serverID)
 	for &user in e2ee.users {
 		if user.status == .Matches {
 			user.status = .Unknown
 		}
 	}
+	State_e2eeOwnConnected(state, serverID, device)
+	State_e2eePublish(state, serverID)
 	for pin in e2ee.store.pins {
 		if len(pin.awaited) > 0 {
 			ServerE2EEState_user(e2ee, pin.userID).listsWanted = true
@@ -379,12 +395,12 @@ State_e2eeRequestKeyDigests :: proc(state: ^State, serverID: int) {
 	if transportIndex < 0 || !State_isServerConnected(state, serverID) {
 		return
 	}
-	selfUserID := State_selfUserID(state, serverID)
 	e2ee := State_e2eeServer(state, serverID)
 	pinned := make([dynamic]int, 0, len(e2ee.store.pins))
 	defer delete(pinned)
 	for pin in e2ee.store.pins {
-		if pin.userID > 0 && pin.userID != selfUserID {
+		// This account's own pin too: its other devices may have new keys.
+		if pin.userID > 0 {
 			append(&pinned, pin.userID)
 			ServerE2EEState_user(e2ee, pin.userID).digestWanted = true
 		}
@@ -406,6 +422,7 @@ State_e2eeConnectionReset :: proc(state: ^State, serverID: int) {
 	e2ee := &state.e2ee[index]
 	e2ee.published = false
 	e2ee.publishedAgain = false
+	e2ee.ownListsDiffer = false
 	e2ee.publishRetryMS = 0
 	e2ee.keyRetry = {}
 	e2ee.keysWaitingSinceMS = 0
@@ -415,6 +432,7 @@ State_e2eeConnectionReset :: proc(state: ^State, serverID: int) {
 		user.digestFetching = false
 		user.digestWanted = false
 		user.listsFetching = false
+		clear(&user.unknownSigners)
 	}
 	e2ee.listUploadUserID = 0
 	e2ee.listUploadDueMS = 0
@@ -431,11 +449,12 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 	if e2ee.published {
 		return true
 	}
-	if !e2ee.store.loaded {
+	if !e2ee.store.loaded || e2ee.ownListsDiffer {
 		return false
 	}
-	bundle, ok := Config_deviceKeyBundle(state.config, e2ee.store.serverPublicKey)
-	if !ok {
+	lists, listsOK := State_ownListNames(state, serverID)
+	bundle, ok := Config_deviceKeyBundle(state.config, e2ee.store.serverPublicKey, lists)
+	if !ok || !listsOK {
 		State_setChatStatus(state, "This profile has no valid encryption key")
 		return false
 	}
@@ -443,6 +462,7 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 	ClientNetworkWorker_lock(state.networkWorker)
 	defer ClientNetworkWorker_unlock(state.networkWorker)
 	e2ee.published = e2eePublishBridge(transport, bundle)
+	e2ee.publishedLists = lists
 	return e2ee.published
 }
 
@@ -483,7 +503,9 @@ ENCRYPTION_KEY_CLOCK_TEXT ::
 // (State_e2eePeerKeyInfo says Pending), and they are fetched now, not waiting for a digest. The
 // answer decides as always: a newer bundle or the pinned one can be sealed to, one that fails its
 // checks or none blocks for its own reason. This account's own ID means that the server holds
-// another bundle than this profile's: it is published again, in front of whatever is sealed next.
+// another bundle than this profile's, or that another device of the account has a new key: this
+// device's bundle is published again, in front of whatever is sealed next, and an account with
+// device lists fetches its own keys as well.
 State_e2eeKeysOutdated :: proc(state: ^State, serverID: int, userIDs: []int) {
 	selfUserID := State_selfUserID(state, serverID)
 	e2ee := State_e2eeServer(state, serverID)
@@ -493,7 +515,9 @@ State_e2eeKeysOutdated :: proc(state: ^State, serverID: int, userIDs: []int) {
 		if userID == selfUserID {
 			e2ee.published = false
 			State_e2eePublish(state, serverID)
-			continue
+			if State_ownPin(state, serverID) == nil {
+				continue
+			}
 		}
 		user := ServerE2EEState_user(e2ee, userID)
 		if user.status == .Matches {
@@ -504,9 +528,10 @@ State_e2eeKeysOutdated :: proc(state: ^State, serverID: int, userIDs: []int) {
 	State_e2eeRequestUserKeys(state, serverID, fetch[:], forceBundle = true)
 }
 
-// Fetches the bundles of userIDs (in batches of USER_KEYS_FETCH_MAX), skipping this account,
-// invalid IDs, repeats, and users whose fetch is already on its way. Answers arrive as
-// ServerUserKeys (State_e2eeReceiveUserKeys). Returns how many IDs were requested.
+// Fetches the bundles of userIDs (in batches of USER_KEYS_FETCH_MAX), skipping this account while
+// it has no device list, invalid IDs, repeats, and users whose fetch is already on its way.
+// Answers arrive as ServerUserKeys (State_e2eeReceiveUserKeys). Returns how many IDs were
+// requested.
 //
 // #285: what is not requested now is asked for later without another call: after the pause that
 // follows a failed request, or, for a pin whose ML-KEM key is in memory, once the digest that is
@@ -522,10 +547,13 @@ State_e2eeRequestUserKeys :: proc(
 	   !State_isServerConnected(state, serverID) {
 		return 0
 	}
-	selfUserID := State_selfUserID(state, serverID)
+	skippedUserID := State_selfUserID(state, serverID)
+	if State_ownPin(state, serverID) != nil {
+		skippedUserID = 0
+	}
 	e2ee := State_e2eeServer(state, serverID)
 	for userID in userIDs {
-		if userID > 0 && userID != selfUserID {
+		if userID > 0 && userID != skippedUserID {
 			ServerE2EEState_user(e2ee, userID).wanted = true
 		}
 	}
@@ -607,6 +635,8 @@ State_e2eeReceiveUserKeys :: proc(
 		for userID in ids {
 			if user, found := ServerE2EEState_findUser(e2ee, userID); found {
 				E2EEUser_answered(user)
+				clear(&user.servedKeys)
+				E2EEUser_signersAnswered(user)
 			}
 		}
 	}
@@ -660,13 +690,16 @@ State_e2eeReceiveKeyDigests :: proc(
 		}
 		user := ServerE2EEState_user(e2ee, digest.userId)
 		E2EEUser_digestAnswered(user)
-		sealing := KeyPin_sealingBundle(pin)
-		if sealing != nil &&
-		   KeyPin_matchesDigest(pin^, digest) &&
+		matches := KeyPin_matchesDigest(pin^, digest)
+		if matches {
+			KeyPin_allServed(pin)
+		}
+		if matches &&
+		   KeyPin_sealingBundle(pin) != nil &&
 		   user.status != .Changed &&
 		   user.status != .Invalid {
 			user.status = .Matches
-			if sealing.kemKey != nil {
+			if KeyPin_sealingKeysLoaded(pin) {
 				// The key kept from the last session is the server's: nothing to fetch.
 				user.wanted &&= user.fetching
 			}
@@ -702,7 +735,8 @@ State_e2eeMarkWithoutBundle :: proc(
 	for userIDs, index in ([2][]int{missingUserIDs, outdatedUserIDs}) {
 		status := index == 0 ? E2EEServerKeyStatus.NoBundle : .Outdated
 		for userID in userIDs {
-			if userID <= 0 || userID == selfUserID {
+			if userID <= 0 ||
+			   (userID == selfUserID && State_ownPin(state, serverID) == nil) {
 				continue
 			}
 			marked := E2EEUser_markWithoutBundle(ServerE2EEState_user(e2ee, userID), status)
@@ -739,7 +773,11 @@ State_e2eeUserKeyChanged :: proc(state: ^State, serverID: int, bundle: common.Us
 		}
 	}
 	e2ee, ok := State_e2eeEnsureStore(state, serverID)
-	if !ok || bundle.userId == State_selfUserID(state, serverID) {
+	if !ok {
+		return
+	}
+	if bundle.userId == State_selfUserID(state, serverID) {
+		State_e2eeOwnKeyChanged(state, serverID, bundle)
 		return
 	}
 	if KeyStore_pinIndex(e2ee.store, bundle.userId) >= 0 {
@@ -913,7 +951,7 @@ State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2
 				info.encryptionPublicKey = sealing.encryptionPublicKey
 				info.createdAt = sealing.createdAt
 				info.kemAlgorithm = sealing.kemAlgorithm
-				info.kemKeyLoaded = sealing.kemKey != nil
+				info.kemKeyLoaded = KeyPin_sealingKeysLoaded(pin)
 			}
 		}
 		if user, found := ServerE2EEState_findUser(e2ee, userID); found {

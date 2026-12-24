@@ -14,10 +14,12 @@ import "core:time"
 //
 // Another computer wrote these records, or somebody who knows the passphrase. So nothing in them
 // counts but the messages themselves, and each is checked again as if the server had just sent it
-// (messageCacheImportCheck): against the identity key this computer goes by for its sender, and in
-// a room against the member log this computer has verified. What the backup says of deletions is
-// not taken over either, only that a message is not added which the backup's own computer had to
-// delete. What was deleted or hidden here is not added again (MessageCacheConversation_mayAdd).
+// (messageCacheImportCheck): against the account and the devices this computer knows of its sender
+// (protocol 54: one by a device that was removed since is taken and marked, as from the server),
+// and in a room against the member log this computer has verified. No device list is learned here.
+// What the backup says of deletions is not taken over either, only that a message is not added
+// which the backup's own computer had to delete. What was deleted or hidden here is not added
+// again (MessageCacheConversation_mayAdd).
 //
 // Two things in a record are nobody's word but the backup's, since no signature covers them: the
 // server's ID of the message, and its time. A wrong ID makes the message a copy of another one,
@@ -71,8 +73,9 @@ MessageCacheImportResult :: struct {
 @(private = "file")
 MessageCacheImportSender :: struct {
 	userID:   int,
-	// The UI thread's: the key this computer goes by.
-	identity: Maybe(common.IdentityPublicKeyBytes),
+	// The UI thread's: a copy of what this computer knows of the account.
+	account:  common.KnownDeviceLists,
+	isKnown:  bool,
 }
 
 // An account that was looked up and is not known here, and whose key the server may still send.
@@ -129,6 +132,9 @@ MessageCacheImport :: struct {
 MessageCacheImport_deinit :: proc(task: ^MessageCacheImport) {
 	for &item in task.conversations {
 		delete(item.path)
+		for &sender in item.senders {
+			common.KnownDeviceLists_deinit(&sender.account)
+		}
 		delete(item.senders)
 		delete(item.memberships)
 	}
@@ -480,7 +486,21 @@ messageCacheImportCheck :: proc(
 			return false
 		}
 	}
-	// It verifies the signature, with the identity key that was just compared, first.
+	signer: common.MessageSigner
+	if messageCacheEvidenceIsByDevice(message.evidenceKind) {
+		signer = common.makeMessageSigner(common.deviceTag(message.deviceKey), message.lists)
+	}
+	sender := messageCacheImportSenderOf(item, message.senderUserID)
+	signedBy := messageSignedBy(sender.account, signer)
+	if signedBy.verdict != .Check ||
+	   signedBy.device.state == .Waiting ||
+	   signedBy.key != MessageCacheMessage_signer(message^) {
+		return false
+	}
+	// Whether the message is marked is this computer's to say, and not the backup's.
+	messageDeviceSettleAt(&signedBy.device, message.timeUS > 0 ? message.timeUS : -1, false)
+	message.isMarked = signedBy.device.state == .Removed
+	// It verifies the signature, by the key that was just compared, first.
 	content, header, err := messageCacheOpenEvidence(item.key, item.accountUserID, message)
 	defer messageCachePlaintextFree(&content)
 	if err != .None || content.hasReplaces != message.isEdit {
@@ -510,8 +530,7 @@ messageCacheImportKeyIs :: proc(
 	if sender == nil {
 		return false
 	}
-	identity, isKnown := sender.identity.?
-	return isKnown && identity == key
+	return sender.isKnown && sender.account.accountKey == key
 }
 
 // ── The UI thread's side ─────────────────────────────────────────
@@ -638,18 +657,9 @@ State_messageCacheImportSettle :: proc(
 		}
 	}
 
-	keys := State_directOpenKeys(state, item.serverID)
-	defer DirectOpenKeys_wipe(&keys)
 	isMissing := false
-	for &sender in item.senders {
-		sender.identity = State_messageSenderIdentity(
-			state,
-			item.serverID,
-			roomID,
-			sender.userID,
-			keys,
-		)
-		if sender.identity == nil &&
+	for sender in item.senders {
+		if State_senderDevices(state, item.serverID, roomID, sender.userID) == nil &&
 		   State_directKeyMayArrive(state, item.serverID, sender.userID) {
 			append(missing, MessageCacheImportMissing{item.serverID, sender.userID})
 			isMissing = true
@@ -670,6 +680,11 @@ State_messageCacheImportSettle :: proc(
 		return
 	}
 	item.isSettled = true
+	for &sender in item.senders {
+		known := State_senderDevices(state, item.serverID, roomID, sender.userID).? or_continue
+		sender.account = common.KnownDeviceLists_clone(known)
+		sender.isKnown = true
+	}
 	if roomID > 0 {
 		room := State_findRoomLog(state, item.serverID, roomID)
 		append(&item.memberships, ..room.memberships[:])

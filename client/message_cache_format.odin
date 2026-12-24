@@ -104,7 +104,11 @@ MessageCacheEvidenceKind :: enum u8 {
 	RoomMessage = 1,
 	DirectV1    = 2, // A whole version 1 envelope
 	DirectCore  = 3, // The signed core of a version 2 or 3 envelope
-	// 4 to 6 are kept for messages signed by a device (design 4.3).
+	// Signed by a device in the wrapper of common/device_signature.odin (#86, protocol 54): the
+	// device and the lists that the signature names come first (MessageCacheMessage).
+	RoomDevice   = 4, // Then as RoomMessage
+	DirectDevice = 5, // Then as DirectCore
+	// 6 is kept for the forward secrecy of direct messages (design 4.3).
 }
 
 MessageCacheRemover :: enum u8 {
@@ -420,6 +424,12 @@ messageCacheUnseal :: proc(key, nonce, aad, sealed, dst: []u8) -> bool {
 //   109 n   evidence; for direct messages the recipient's identity key (32) comes first, because
 //           the signature covers it
 //
+// The evidence of a message that a device signed, kinds 4 and 5, begins with:
+//
+//   0   32  the device's key; the identity key at offset 40 is then the account's
+//   32  1   h, the number of device lists that the signature names, and MESSAGE_CACHE_DEVICE_MARK
+//   33  16h their names
+//
 // and of an edit (kind 2):
 //
 //   0   105 as above, with the edit's own ID, time and client message ID
@@ -439,11 +449,50 @@ MessageCacheMessage :: struct {
 	originalMessageID:       int, // Edits
 	originalClientMessageID: common.ClientMessageID, // Edits
 	recipientIdentityKey:    common.IdentityPublicKeyBytes, // Direct messages
+	// Kinds 4 and 5. isMarked: this computer first saw it when the device had been removed.
+	deviceKey:               common.DevicePublicKeyBytes,
+	lists:                   common.DeviceListNames,
+	isMarked:                bool,
 	evidence:                []u8, // Borrowed
 }
 
+// In the byte with the number of lists.
+MESSAGE_CACHE_DEVICE_MARK :: 0x80
+
 messageCacheEvidenceIsDirect :: proc(kind: MessageCacheEvidenceKind) -> bool {
-	return kind == .DirectV1 || kind == .DirectCore
+	return kind == .DirectV1 || kind == .DirectCore || kind == .DirectDevice
+}
+
+messageCacheEvidenceIsByDevice :: proc(kind: MessageCacheEvidenceKind) -> bool {
+	return kind == .RoomDevice || kind == .DirectDevice
+}
+
+// Sets who signed message, whose evidence and its kind (1 to 3) are set.
+MessageCacheMessage_setSigner :: proc(
+	message: ^MessageCacheMessage,
+	signedBy: common.VerifyingKey,
+	isMarked: bool,
+) {
+	device, isDevice := signedBy.(common.MessageSignerKey)
+	if !isDevice {
+		return
+	}
+	message.deviceKey = device.deviceKey
+	message.lists = device.lists
+	message.isMarked = isMarked
+	message.evidenceKind = message.evidenceKind == .RoomMessage ? .RoomDevice : .DirectDevice
+}
+
+// Whose signature the evidence has to have.
+MessageCacheMessage_signer :: proc(message: MessageCacheMessage) -> common.VerifyingKey {
+	if !messageCacheEvidenceIsByDevice(message.evidenceKind) {
+		return message.identityKey
+	}
+	return common.MessageSignerKey {
+		deviceKey  = message.deviceKey,
+		accountKey = message.identityKey,
+		lists      = message.lists,
+	}
 }
 
 @(private = "file")
@@ -471,12 +520,24 @@ messageCacheAppendMessageBody :: proc(out: ^[dynamic]u8, message: MessageCacheMe
 		offset = 129
 	}
 	isDirect := messageCacheEvidenceIsDirect(message.evidenceKind)
+	isByDevice := messageCacheEvidenceIsByDevice(message.evidenceKind)
 	length := len(message.evidence)
 	if isDirect {
 		length += size_of(message.recipientIdentityKey)
 	}
+	if isByDevice {
+		length += size_of(message.deviceKey) + 1
+		length += message.lists.count * size_of(message.lists.names[0])
+	}
 	endian.unchecked_put_u32le(fixed[offset:], u32(length))
 	append(out, ..fixed[:offset + 4])
+	if isByDevice {
+		append(out, ..message.deviceKey[:])
+		append(out, u8(message.lists.count) | (message.isMarked ? MESSAGE_CACHE_DEVICE_MARK : 0))
+		for &name in message.lists.names[:message.lists.count] {
+			append(out, ..name[:])
+		}
+	}
 	if isDirect {
 		append(out, ..message.recipientIdentityKey[:])
 	}
@@ -509,13 +570,19 @@ messageCacheReadMessageBody :: proc(
 	}
 	message.evidenceKind = MessageCacheEvidenceKind(body[72])
 	switch message.evidenceKind {
-	case .RoomMessage, .DirectV1, .DirectCore:
+	case .RoomMessage, .DirectV1, .DirectCore, .RoomDevice, .DirectDevice:
 	case:
 		return message, false
 	}
 	evidence := body[fixedSize:]
 	if int(endian.unchecked_get_u32le(body[fixedSize - 4:])) != len(evidence) {
 		return message, false
+	}
+	if messageCacheEvidenceIsByDevice(message.evidenceKind) {
+		evidence, ok = messageCacheReadSigner(&message, evidence)
+		if !ok {
+			return message, false
+		}
 	}
 	if messageCacheEvidenceIsDirect(message.evidenceKind) {
 		if len(evidence) < size_of(message.recipientIdentityKey) {
@@ -527,6 +594,33 @@ messageCacheReadMessageBody :: proc(
 	copy(message.messageKey[:], body[73:105])
 	message.evidence = evidence
 	return message, true
+}
+
+@(private = "file")
+messageCacheReadSigner :: proc(
+	message: ^MessageCacheMessage,
+	evidence: []u8,
+) -> (
+	rest: []u8,
+	ok: bool,
+) {
+	FIXED :: size_of(common.DevicePublicKeyBytes) + 1
+	if len(evidence) < FIXED {
+		return nil, false
+	}
+	copy(message.deviceKey[:], evidence)
+	message.isMarked = evidence[FIXED - 1] & MESSAGE_CACHE_DEVICE_MARK != 0
+	message.lists.count = int(evidence[FIXED - 1] & ~u8(MESSAGE_CACHE_DEVICE_MARK))
+	rest = evidence[FIXED:]
+	if message.lists.count > common.DEVICE_LISTS_NAMED_MAX ||
+	   len(rest) < message.lists.count * size_of(message.lists.names[0]) {
+		return nil, false
+	}
+	for &name in message.lists.names[:message.lists.count] {
+		copy(name[:], rest)
+		rest = rest[size_of(name):]
+	}
+	return rest, true
 }
 
 // A message that was deleted, or whose deletion was taken back (MessageCacheRemover.Relisted). The

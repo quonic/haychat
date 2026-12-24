@@ -13,10 +13,10 @@ import "core:strings"
 // ServerRoomMessageEdited, ServerRoomMessageDeleted and their DM twins arrive live. The client
 // never trusts them on their own:
 //
-// - an edit is shown only once its signature verified against the author's PINNED identity key
-//   (this profile's own for itself; State_directIdentityFor), over this server, the
-//   conversation, the author and the message's own client message ID, so the server can neither
-//   forge one nor move it to another message. One that fails keeps the last good version on
+// - an edit is shown only once its signature verified against a device of the author's PINNED
+//   account (this profile's own for itself; State_senderDevices, message_devices.odin), over this
+//   server, the conversation, the author and the message's own client message ID, so the server can
+//   neither forge one nor move it to another message. One that fails keeps the last good version on
 //   screen and is marked (MessageEditStatus.Failed, "An edit could not be verified"); one whose
 //   author is not pinned yet waits (Pending) and is checked again when keys change.
 // - a sealed edit (#76 M2, an encrypted conversation) is opened like a new sealed message of
@@ -32,15 +32,16 @@ import "core:strings"
 //   list, or the message itself; for a room also the same chain position) is a replay: Failed.
 // - a tombstone always hides the content (D6). It reads "Message deleted" when its signature
 //   verifies against the author's pin, and "Removed by the server" otherwise: a moderator's
-//   delete, a missing signature or one that does not verify.
+//   delete, a missing signature or one that does not verify, and one by a device that the author
+//   had removed (protocol 54): only the server says that it is from before.
 // - the cached edit list (ClientFetchMessageEdits, fetched once per session on demand) is
 //   checked edit by edit the same way; a sealed edit's opened text replaces its (empty)
 //   content in the list.
 //
 // Sending: State_editRoomMessage, State_deleteRoomMessage, State_editDirectMessage,
-// State_deleteDirectMessage and State_fetchMessageEdits sign with this profile's identity key and
-// go through messageChangeSendBridge (tests swap it under messageChangeSendBridgeTestMutex).
-// Nothing changes locally until the server's notice arrives. A sealed room message's edit goes
+// State_deleteDirectMessage and State_fetchMessageEdits sign with this device's key and go through
+// messageChangeSendBridge (tests swap it under messageChangeSendBridgeTestMutex). Nothing changes
+// locally until the server's notice arrives. A sealed room message's edit goes
 // through the room's sender chain queue (State_roomChainsSendEdit: the next index of the
 // current chain, distributed like a new message's), a sealed DM's as an envelope to the pinned
 // keys (State_directSendEdit); deletes are signed everywhere, encrypted conversations included.
@@ -75,6 +76,7 @@ MessageEditFailure :: enum u8 {
 	Attachments, // The edit carries files (D9)
 	Empty, // Empty text, but the message has no files
 	Replayed, // A copy of an earlier edit, or of a message
+	Device, // Protocol 54: by a device that is not one of the author's, as far as anybody can tell
 	NotMember, // Room: the author was not a member of the edit's epoch
 	BadIndex, // Room: the index is outside the chain
 	LogFailed, // Room: the member log failed verification
@@ -83,14 +85,16 @@ MessageEditFailure :: enum u8 {
 MessageDeleteStatus :: enum u8 {
 	None,
 	Author, // Signed by the author (verified against the pin): "Message deleted"
-	Server, // No valid author signature (D6): "Removed by the server"
+	// No valid signature by a device of the author (D6), or not known yet: "Removed by the server"
+	Server,
 }
 
 // The client's view of a message's edits and tombstone, kept on RoomMessageEntry and
 // DirectMessageEntry next to the server's fields (editCount, lastEdit, deleted, deletion).
 // shownContent and shownAt are owned; shownContent is wiped before it is freed. edits is the
-// cached list (ClientFetchMessageEdits, oldest first) with editStatuses its verdicts and
-// editFailures why each Failed one failed; the three always have the same length.
+// cached list (ClientFetchMessageEdits, oldest first) with editStatuses its verdicts, editFailures
+// why each Failed one failed and editDevices what is said of who signed it; the four always have
+// the same length.
 //
 // #76 M2: failure (and for a sealed edit sealedError) says why the latest edit Failed;
 // checkedEditID is the edit status and failure are about, so a failure is never checked again;
@@ -101,10 +105,15 @@ MessageEditView :: struct {
 	shownAt:           string,
 	shownEditID:       int,
 	shownEditClientID: common.ClientMessageID,
+	shownDevice:       MessageDeviceView, // Protocol 54: what the row says of who signed it
 	status:            MessageEditStatus,
 	failure:           MessageEditFailure,
 	sealedError:       common.E2EEError,
 	checkedEditID:     int,
+	// The last edit that came as it was made, and not with a page, and the same for the delete
+	// (messageDeviceSettle).
+	liveEditID:        int,
+	deletedLive:       bool,
 	deleteStatus:      MessageDeleteStatus,
 	// #85: the author's signed delete was checked when the message cache was told of it, and the
 	// server lists the message again.
@@ -114,6 +123,7 @@ MessageEditView :: struct {
 	edits:             [dynamic]common.MessageEdit,
 	editStatuses:      [dynamic]MessageEditStatus,
 	editFailures:      [dynamic]MessageEditFailure,
+	editDevices:       [dynamic]MessageDeviceView,
 	editsLoaded:       bool,
 	editsLoading:      bool,
 }
@@ -129,6 +139,8 @@ MessageEditView_clearEdits :: proc(view: ^MessageEditView) {
 	view.editStatuses = nil
 	delete(view.editFailures)
 	view.editFailures = nil
+	delete(view.editDevices)
+	view.editDevices = nil
 	view.editsLoaded = false
 	view.editsLoading = false
 }
@@ -158,13 +170,15 @@ MessageChangeCheck :: struct {
 	conversationID:          int, // The room, or the direct message's recipient
 	senderUserID:            int,
 	original:                common.ClientMessageID,
-	// The author's pinned identity key (own key for this profile), nil without one.
-	senderIdentity:          Maybe(common.IdentityPublicKeyBytes),
+	// What is known of the author's account and its devices (State_senderDevices), nil without a
+	// pin. Borrowed.
+	sender:                  Maybe(common.KnownDeviceLists),
 	// A pin may still arrive (the bundle is being fetched).
 	identityMayArrive:       bool,
 	// The message itself is sealed: its edits must be sealed too (D11).
 	sealed:                  bool,
 	messageID:               int, // The message's, for the message cache
+	liveEditID:              int, // MessageEditView's
 	// #76 M2: the message has files, so an edit's text may be empty (D9).
 	hasAttachments:          bool,
 	// A sealed DM edit: the recipient's pinned identity key (own key when this profile is the
@@ -183,6 +197,8 @@ MessageEditVerdict :: struct {
 	content:     string,
 	// A sealed room edit, once decoded: its chain position.
 	header:      common.RoomMessageHeader,
+	// Protocol 54: what is said of the device that signed it.
+	device:      MessageDeviceView,
 	// From the message cache: the time the edit had when it was first seen, Unix µs, or 0.
 	firstTimeUS: i64,
 }
@@ -231,12 +247,16 @@ messageEditCheckPlain :: proc(
 	if len(edit.content) == 0 && !check.hasAttachments {
 		return messageEditFailed(.Empty)
 	}
-	identity, hasIdentity := check.senderIdentity.?
-	if !hasIdentity {
+	account, hasAccount := check.sender.?
+	if !hasAccount {
 		if check.identityMayArrive {
 			return {status = .Pending}
 		}
 		return messageEditFailed(.NoKey)
+	}
+	signedBy := messageSignedBy(account, edit.signer)
+	if signedBy.verdict != .Check {
+		return messageEditSignerVerdict(signedBy)
 	}
 	fields := common.MessageChangeFields {
 		serverIdentityPublicKey = check.serverIdentityPublicKey,
@@ -247,14 +267,40 @@ messageEditCheckPlain :: proc(
 	}
 	verified := false
 	if check.kind == .Room {
-		verified = common.verifyRoomMessageEdit(fields, edit.content, identity, edit.signature)
+		verified = common.verifyRoomMessageEdit(
+			fields,
+			edit.content,
+			signedBy.key,
+			edit.signature,
+		)
 	} else {
-		verified = common.verifyDirectMessageEdit(fields, edit.content, identity, edit.signature)
+		verified = common.verifyDirectMessageEdit(
+			fields,
+			edit.content,
+			signedBy.key,
+			edit.signature,
+		)
 	}
 	if !verified {
 		return messageEditFailed(.Signature)
 	}
-	return {status = .Verified, content = strings.clone(edit.content)}
+	if signedBy.device.state == .Waiting {
+		return messageEditSignerVerdict(signedBy)
+	}
+	return {
+		status = .Verified,
+		content = strings.clone(edit.content),
+		device = signedBy.device,
+	}
+}
+
+// What an edit is that says nothing yet, or never will, because of the device that signed it.
+// State_messageEditVerdict asks the server about one that waits.
+messageEditSignerVerdict :: proc(signedBy: MessageSignedBy) -> MessageEditVerdict {
+	if signedBy.verdict == .Refused {
+		return messageEditFailed(.Device)
+	}
+	return {status = .Pending, device = signedBy.device}
 }
 
 // The checks an opened sealed edit's plaintext must pass (pure): it names the original, has no
@@ -294,7 +340,7 @@ messageEditOpenDirect :: proc(
 	edit: common.MessageEdit,
 	openedOut: ^MessageCacheOpened = nil,
 ) -> MessageEditVerdict {
-	sender, hasSender := check.senderIdentity.?
+	account, hasSender := check.sender.?
 	recipient, hasRecipient := check.recipientIdentity.?
 	if !keys.ready || !hasSender || !hasRecipient {
 		if (!hasSender && !check.identityMayArrive) ||
@@ -303,13 +349,27 @@ messageEditOpenDirect :: proc(
 		}
 		return {status = .Pending}
 	}
+	signedBy := messageSignedBy(account, edit.signer)
+	if signedBy.verdict != .Check {
+		return messageEditSignerVerdict(signedBy)
+	}
 	aadFields := common.DirectMessageAADFields {
 		serverIdentityPublicKey    = keys.serverIdentityPublicKey,
 		senderUserID               = check.senderUserID,
 		recipientUserID            = check.conversationID,
-		senderIdentityPublicKey    = sender,
+		senderIdentityPublicKey    = account.accountKey,
 		recipientIdentityPublicKey = recipient,
 		clientMessageID            = edit.clientMessageId,
+	}
+	if signedBy.device.state == .Waiting {
+		// Only what the account signed may make it wait for a list. The server hands out the
+		// signed core, not the whole envelope.
+		evidence, _ := common.directMessageEvidence(edit.sealed)
+		verifyErr := common.verifyDirectMessageEvidence(evidence, aadFields, signedBy.key)
+		if verifyErr != .None {
+			return messageEditFailed(.Sealed, verifyErr)
+		}
+		return messageEditSignerVerdict(signedBy)
 	}
 	if !keys.hasOwnKeyPair {
 		return messageEditFailed(.Sealed, .NoWrapForRecipient)
@@ -323,6 +383,8 @@ messageEditOpenDirect :: proc(
 		keys.ownKeyPair,
 		ownKEMKey = keys.ownKEMKey,
 		disclosedKey = &messageKey,
+		own = common.directMessageOwnWrap(edit.ownWrap),
+		signer = signedBy.key,
 	)
 	defer {
 		wipeString(opened.content)
@@ -335,11 +397,14 @@ messageEditOpenDirect :: proc(
 		openedOut^ = {
 			isSet                = true,
 			messageKey           = messageKey,
-			identityKey          = sender,
+			identityKey          = account.accountKey,
 			recipientIdentityKey = recipient,
+			signedBy             = signedBy.key,
 		}
 	}
-	return messageEditCheckOpened(check, edit, &opened)
+	verdict := messageEditCheckOpened(check, edit, &opened)
+	verdict.device = signedBy.device
+	return verdict
 }
 
 // One edit's verdict with the keys it needs: a plaintext edit checked against the pin, a
@@ -355,7 +420,9 @@ State_messageEditVerdict :: proc(
 	verdict: MessageEditVerdict,
 ) {
 	if !check.sealed {
-		return messageEditCheckPlain(check, edit)
+		verdict = messageEditCheckPlain(check, edit)
+		State_messageEditSignerSettle(state, serverID, check, edit, &verdict)
+		return
 	}
 	if cached, ok := State_messageCacheEdit(state, serverID, check, edit); ok {
 		return cached
@@ -371,8 +438,29 @@ State_messageEditVerdict :: proc(
 		defer DirectOpenKeys_wipe(&keys)
 		verdict = messageEditOpenDirect(check, keys, edit, &opened)
 	}
+	State_messageEditSignerSettle(state, serverID, check, edit, &verdict)
 	State_messageCacheEditOpened(state, serverID, check, edit, opened, &verdict)
 	return
+}
+
+// Asks the server for what a Pending edit by a device or with a list that is not known here waits
+// for, or fails it when nothing more can come. The date of one by the account key of a locked
+// account decides whether it is marked.
+@(private = "file")
+State_messageEditSignerSettle :: proc(
+	state: ^State,
+	serverID: int,
+	check: MessageChangeCheck,
+	edit: common.MessageEdit,
+	verdict: ^MessageEditVerdict,
+) {
+	if verdict.status == .Pending && verdict.device.state == .Waiting {
+		if !State_messageSignerWaits(state, serverID, check.senderUserID, edit.signer) {
+			verdict^ = messageEditFailed(.Device)
+		}
+		return
+	}
+	messageDeviceSettle(&verdict.device, edit.timestamp, edit.id == check.liveEditID)
 }
 
 // Whether edit repeats one of earlier (the same client message ID, or for a sealed room edit
@@ -454,6 +542,7 @@ messageEditViewTake :: proc(
 	messageCacheKeepTime(&view.shownAt, verdict.firstTimeUS)
 	view.shownEditID = lastEdit.id
 	view.shownEditClientID = lastEdit.clientMessageId
+	view.shownDevice = verdict.device
 }
 
 // Checks every edit of a loaded list that has no final verdict yet (None or Pending), oldest
@@ -489,6 +578,7 @@ State_messageEditListCheck :: proc(
 		}
 		view.editStatuses[index] = verdict.status
 		view.editFailures[index] = verdict.failure
+		view.editDevices[index] = verdict.device
 		messageCacheKeepTime(&edit.timestamp, verdict.firstTimeUS)
 		if verdict.status == .Verified && check.sealed {
 			wipeString(edit.content)
@@ -523,14 +613,26 @@ messageEditViewHasPending :: proc(view: MessageEditView) -> bool {
 	return false
 }
 
-// A tombstone's verdict (D6): Author only for a signature that verifies against the pin.
+// A tombstone's verdict (D6): Author only for a signature that verifies against the pin, by a
+// device that may delete the author's messages now, as far as this profile knows
+// (messageDeleteKey). isLive: it came as it was made, and not with a page. signedBy says whether
+// a list or the device itself is still missing here.
 messageDeleteCheck :: proc(
 	check: MessageChangeCheck,
 	deletion: common.MessageDeletion,
-) -> MessageDeleteStatus {
-	identity, hasIdentity := check.senderIdentity.?
-	if deletion.signature == {} || !hasIdentity {
-		return .Server
+	isLive := false,
+) -> (
+	status: MessageDeleteStatus,
+	signedBy: MessageSignedBy,
+) {
+	account, hasAccount := check.sender.?
+	if deletion.signature == {} || !hasAccount {
+		return .Server, {}
+	}
+	signedBy = messageSignedBy(account, deletion.signer)
+	messageDeviceSettle(&signedBy.device, deletion.deletedAt, isLive)
+	if signedBy.verdict != .Check {
+		return .Server, signedBy
 	}
 	fields := common.MessageChangeFields {
 		serverIdentityPublicKey = check.serverIdentityPublicKey,
@@ -540,31 +642,73 @@ messageDeleteCheck :: proc(
 	}
 	verified := false
 	if check.kind == .Room {
-		verified = common.verifyRoomMessageDelete(fields, identity, deletion.signature)
+		verified = common.verifyRoomMessageDelete(fields, signedBy.key, deletion.signature)
 	} else {
-		verified = common.verifyDirectMessageDelete(fields, identity, deletion.signature)
+		verified = common.verifyDirectMessageDelete(fields, signedBy.key, deletion.signature)
 	}
-	return verified ? .Author : .Server
+	if !verified {
+		return .Server, {verdict = .Refused}
+	}
+	return messageDeleteKey(signedBy) != nil ? .Author : .Server, signedBy
+}
+
+// The key that a delete must be signed by to erase a message from the message cache, or nil when
+// it is the server's word. A device that was removed, or that names a list which is not here, may
+// no longer have been the author's.
+messageDeleteKey :: proc(signedBy: MessageSignedBy) -> Maybe(common.VerifyingKey) {
+	if signedBy.verdict != .Check {
+		return nil
+	}
+	#partial switch signedBy.device.state {
+	case .Current, .AccountKeyRemoved:
+		return signedBy.key
+	}
+	return nil
+}
+
+// messageDeleteCheck, asking the server for the device or the list that is missing here.
+@(private = "file")
+State_messageDeleteVerdict :: proc(
+	state: ^State,
+	serverID: int,
+	check: MessageChangeCheck,
+	deletion: common.MessageDeletion,
+	isLive: bool,
+) -> (
+	status: MessageDeleteStatus,
+	key: Maybe(common.VerifyingKey),
+) {
+	signedBy: MessageSignedBy
+	status, signedBy = messageDeleteCheck(check, deletion, isLive)
+	if signedBy.device.state == .Waiting {
+		State_messageSignerWaits(state, serverID, check.senderUserID, deletion.signer)
+	}
+	return status, messageDeleteKey(signedBy)
+}
+
+// Whether a tombstone that read as the server's turns out to be the author's: only then does the
+// message cache hear of it again.
+@(private = "file")
+State_messageDeleteIsAuthors :: proc(
+	state: ^State,
+	serverID: int,
+	check: MessageChangeCheck,
+	deletion: common.MessageDeletion,
+	view: MessageEditView,
+) -> bool {
+	status, _ := State_messageDeleteVerdict(state, serverID, check, deletion, view.deletedLive)
+	return status == .Author
 }
 
 // ── State: checking cached entries ───────────────────────────────
 
-// The identity a room member's edits and deletes are checked against: this profile's own, the
-// pin, or (an encrypted room) the key the verified member log names.
+// The account key that this computer goes by for a message's sender (State_senderDevices).
 State_messageSenderIdentity :: proc(
 	state: ^State,
 	serverID, roomID, senderID: int,
-	keys: DirectOpenKeys,
 ) -> Maybe(common.IdentityPublicKeyBytes) {
-	if identity, ok := State_directIdentityFor(state, serverID, keys, senderID).?; ok {
-		return identity
-	}
-	if roomID > 0 {
-		if verified := State_roomLogVerified(state, serverID, roomID); verified != nil {
-			if identity, ok := verified.identities[senderID]; ok {
-				return identity
-			}
-		}
+	if known, ok := State_senderDevices(state, serverID, roomID, senderID).?; ok {
+		return known.accountKey
 	}
 	return nil
 }
@@ -583,10 +727,11 @@ State_roomMessageCheck :: proc(
 		conversationID = roomID,
 		senderUserID = entry.senderId,
 		original = entry.clientMessageId,
-		senderIdentity = State_messageSenderIdentity(state, serverID, roomID, entry.senderId, keys),
+		sender = State_senderDevices(state, serverID, roomID, entry.senderId),
 		identityMayArrive = State_directKeyMayArrive(state, serverID, entry.senderId),
 		sealed = len(entry.sealed) > 0 || State_roomIsEncrypted(state, serverID, roomID),
 		messageID = entry.id,
+		liveEditID = entry.edit.liveEditID,
 		hasAttachments = len(entry.attachments) > 0,
 		originalHeader = entry.security.header,
 	}
@@ -606,10 +751,11 @@ State_directMessageCheck :: proc(
 		conversationID = entry.recipientId,
 		senderUserID = entry.senderId,
 		original = entry.clientMessageId,
-		senderIdentity = State_directIdentityFor(state, serverID, keys, entry.senderId),
+		sender = State_accountDevices(state, serverID, entry.senderId),
 		identityMayArrive = State_directKeyMayArrive(state, serverID, entry.senderId),
 		sealed = len(entry.envelope) > 0 || entry.security.protection == .Encrypted,
 		messageID = entry.id,
+		liveEditID = entry.edit.liveEditID,
 		hasAttachments = len(entry.attachments) > 0,
 		recipientIdentity = State_directIdentityFor(state, serverID, keys, entry.recipientId),
 		recipientMayArrive = State_directKeyMayArrive(state, serverID, entry.recipientId),
@@ -627,6 +773,7 @@ roomEntryTombstone :: proc(entry: ^RoomMessageEntry) {
 		entry.sealed = nil
 	}
 	entry.signature = {}
+	entry.signer = {}
 	common.AttachmentRefs_deinit(&entry.attachments)
 	MessageFiles_deinit(&entry.files)
 	entry.filesChanged = false
@@ -643,7 +790,10 @@ directEntryTombstone :: proc(entry: ^DirectMessageEntry) {
 		delete(entry.envelope)
 		entry.envelope = nil
 	}
+	delete(entry.ownWrap)
+	entry.ownWrap = nil
 	entry.signature = {}
+	entry.signer = {}
 	common.AttachmentRefs_deinit(&entry.attachments)
 	MessageFiles_deinit(&entry.files)
 	entry.filesChanged = false
@@ -657,6 +807,7 @@ directEntryTombstone :: proc(entry: ^DirectMessageEntry) {
 MessageEditView_clearForTombstone :: proc(view: ^MessageEditView) {
 	kept := MessageEditView {
 		countedUnread    = view.countedUnread,
+		deletedLive      = view.deletedLive,
 		deleteStatus     = view.deleteStatus,
 		authorDeleteSeen = view.authorDeleteSeen,
 	}
@@ -670,7 +821,14 @@ State_roomEntrySettleEdits :: proc(state: ^State, serverID, roomID: int, entry: 
 	if entry.deleted {
 		check := State_roomMessageCheck(state, serverID, roomID, entry^)
 		roomEntryTombstone(entry)
-		entry.edit.deleteStatus = messageDeleteCheck(check, entry.deletion)
+		eraser: Maybe(common.VerifyingKey)
+		entry.edit.deleteStatus, eraser = State_messageDeleteVerdict(
+			state,
+			serverID,
+			check,
+			entry.deletion,
+			entry.edit.deletedLive,
+		)
 		if entry.edit.authorDeleteSeen {
 			entry.edit.deleteStatus = .Author
 		}
@@ -679,7 +837,7 @@ State_roomEntrySettleEdits :: proc(state: ^State, serverID, roomID: int, entry: 
 			messageID       = entry.id,
 			clientMessageID = entry.clientMessageId,
 			signature       = entry.deletion.signature,
-			identityKey     = check.senderIdentity,
+			signedBy        = eraser,
 		}
 		State_messageCacheRemove(state, serverID, .Room, roomID, remove)
 		return
@@ -704,7 +862,14 @@ State_directEntrySettleEdits :: proc(state: ^State, serverID: int, entry: ^Direc
 	if entry.deleted {
 		check := State_directMessageCheck(state, serverID, entry^)
 		directEntryTombstone(entry)
-		entry.edit.deleteStatus = messageDeleteCheck(check, entry.deletion)
+		eraser: Maybe(common.VerifyingKey)
+		entry.edit.deleteStatus, eraser = State_messageDeleteVerdict(
+			state,
+			serverID,
+			check,
+			entry.deletion,
+			entry.edit.deletedLive,
+		)
 		if entry.edit.authorDeleteSeen {
 			entry.edit.deleteStatus = .Author
 		}
@@ -714,7 +879,7 @@ State_directEntrySettleEdits :: proc(state: ^State, serverID: int, entry: ^Direc
 			messageID       = entry.id,
 			clientMessageID = entry.clientMessageId,
 			signature       = entry.deletion.signature,
-			identityKey     = check.senderIdentity,
+			signedBy        = eraser,
 		}
 		State_messageCacheRemove(state, serverID, .Direct, peerUserID, remove)
 		return
@@ -755,15 +920,20 @@ State_messageEditsKeysChanged :: proc(state: ^State, serverID: int) {
 	if cacheIndex := State_serverRoomCacheIndex(state^, serverID); cacheIndex >= 0 {
 		for &roomCache in state.server_room_caches[cacheIndex].roomCaches {
 			for &entry in roomCache.messages {
-				if messageEditViewWaits(entry.edit, entry.deleted, entry.deletion.signature != {}) {
-					if entry.deleted {
-						entry.edit.deleteStatus = messageDeleteCheck(
-							State_roomMessageCheck(state, serverID, roomCache.roomID, entry),
-							entry.deletion,
-						)
-					} else {
-						State_roomEntrySettleEdits(state, serverID, roomCache.roomID, &entry)
-					}
+				hasDeleteSignature := entry.deletion.signature != {}
+				if !messageEditViewWaits(entry.edit, entry.deleted, hasDeleteSignature) {
+					continue
+				}
+				check := State_roomMessageCheck(state, serverID, roomCache.roomID, entry)
+				if !entry.deleted ||
+				   State_messageDeleteIsAuthors(
+						   state,
+						   serverID,
+						   check,
+						   entry.deletion,
+						   entry.edit,
+					   ) {
+					State_roomEntrySettleEdits(state, serverID, roomCache.roomID, &entry)
 				}
 			}
 		}
@@ -771,15 +941,20 @@ State_messageEditsKeysChanged :: proc(state: ^State, serverID: int) {
 	if index := State_serverDirectCacheIndex(state^, serverID); index >= 0 {
 		for &conversation in state.serverDirectCaches[index].caches {
 			for &entry in conversation.messages {
-				if messageEditViewWaits(entry.edit, entry.deleted, entry.deletion.signature != {}) {
-					if entry.deleted {
-						entry.edit.deleteStatus = messageDeleteCheck(
-							State_directMessageCheck(state, serverID, entry),
-							entry.deletion,
-						)
-					} else {
-						State_directEntrySettleEdits(state, serverID, &entry)
-					}
+				hasDeleteSignature := entry.deletion.signature != {}
+				if !messageEditViewWaits(entry.edit, entry.deleted, hasDeleteSignature) {
+					continue
+				}
+				check := State_directMessageCheck(state, serverID, entry)
+				if !entry.deleted ||
+				   State_messageDeleteIsAuthors(
+						   state,
+						   serverID,
+						   check,
+						   entry.deletion,
+						   entry.edit,
+					   ) {
+					State_directEntrySettleEdits(state, serverID, &entry)
 				}
 			}
 		}
@@ -982,7 +1157,9 @@ State_messageEditRecord :: proc(
 		append(&view.edits, common.MessageEdit_clone(edit))
 		append(&view.editStatuses, MessageEditStatus.None)
 		append(&view.editFailures, MessageEditFailure.None)
+		append(&view.editDevices, MessageDeviceView{})
 	}
+	view.liveEditID = edit.id
 }
 
 // The conversation list's preview of the edited message, when it is the conversation's latest.
@@ -1037,6 +1214,7 @@ State_messageDeleted :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 			return
 		}
 		entry.deleted = true
+		entry.edit.deletedLive = true
 		common.MessageDeletion_deinit(&entry.deletion)
 		entry.deletion = common.MessageDeletion_clone(deletion)
 		counted := entry.edit.countedUnread
@@ -1057,6 +1235,7 @@ State_messageDeleted :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	if entry := State_directMessageEntry(state, event.serverID, peerUserID, event.messageID);
 	   entry != nil && !entry.deleted && entry.senderId == event.senderID {
 		entry.deleted = true
+		entry.edit.deletedLive = true
 		common.MessageDeletion_deinit(&entry.deletion)
 		entry.deletion = common.MessageDeletion_clone(deletion)
 		counted = entry.edit.countedUnread
@@ -1088,7 +1267,10 @@ directPreviewTombstone :: proc(summary: ^DirectConversationEntry) {
 	summary.lastContent = ""
 	delete(summary.lastEnvelope)
 	summary.lastEnvelope = nil
+	delete(summary.lastOwnWrap)
+	summary.lastOwnWrap = nil
 	summary.lastSignature = {}
+	summary.lastSigner = {}
 	common.AttachmentRefs_deinit(&summary.lastAttachments)
 	DirectConversationEntry_setFiles(summary, nil, false)
 	common.MessageEdit_deinit(&summary.lastEdit)
@@ -1126,12 +1308,7 @@ State_directPreviewSettleEdits :: proc(
 		conversationID          = recipientID,
 		senderUserID            = summary.lastSenderId,
 		original                = summary.lastClientMessageId,
-		senderIdentity          = State_directIdentityFor(
-			state,
-			serverID,
-			keys,
-			summary.lastSenderId,
-		),
+		sender                  = State_accountDevices(state, serverID, summary.lastSenderId),
 		sealed                  = len(summary.lastEnvelope) > 0 ||
 		summary.security.protection == .Encrypted,
 		hasAttachments          = len(summary.lastAttachments) > 0,
@@ -1189,6 +1366,7 @@ State_messageEditsReceived :: proc(state: ^State, event: ^ClientTransportRuntime
 	view.edits = edits
 	view.editStatuses = make([dynamic]MessageEditStatus, len(edits))
 	view.editFailures = make([dynamic]MessageEditFailure, len(edits))
+	view.editDevices = make([dynamic]MessageDeviceView, len(edits))
 	view.editsLoaded = true
 	view.editsLoading = false
 	State_messageEditListCheck(state, event.serverID, view, check)
@@ -1274,7 +1452,7 @@ State_sendMessageChange :: proc(state: ^State, serverID: int, send: MessageChang
 	return "Could not send the request"
 }
 
-// This profile's identity key and the pinned server key, for signing. "" or why not.
+// This device's key and the pinned server key, for signing. The caller wipes key. "" or why not.
 @(private = "file")
 State_messageChangeSigner :: proc(
 	state: ^State,
@@ -1282,7 +1460,7 @@ State_messageChangeSigner :: proc(
 ) -> (
 	selfUserID: int,
 	serverKey: common.IdentityPublicKeyBytes,
-	privateKey: common.IdentityPrivateKeyBytes,
+	key: common.MessageSigningKey,
 	errorMessage: string,
 ) {
 	selfUserID = State_selfUserID(state, serverID)
@@ -1290,9 +1468,9 @@ State_messageChangeSigner :: proc(
 	if selfUserID <= 0 || !storeOK || e2ee == nil {
 		return 0, {}, {}, NOT_CONNECTED_MESSAGE
 	}
-	key, ok := common.identityPrivateKeyFromHex(state.config.private_key)
-	if !ok {
-		return 0, {}, {}, "This profile has no valid identity key"
+	key, errorMessage = State_messageSigningKey(state, serverID)
+	if len(errorMessage) > 0 {
+		return 0, {}, {}, errorMessage
 	}
 	return selfUserID, e2ee.store.serverPublicKey, key, ""
 }
@@ -1339,8 +1517,8 @@ State_editRoomMessage :: proc(
 	if len(content) == 0 && len(entry.attachments) == 0 {
 		return "Cannot send an empty message"
 	}
-	selfUserID, serverKey, privateKey, signerError := State_messageChangeSigner(state, serverID)
-	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	selfUserID, serverKey, signingKey, signerError := State_messageChangeSigner(state, serverID)
+	defer MessageSigningKey_wipe(&signingKey)
 	if len(signerError) > 0 {
 		return signerError
 	}
@@ -1371,7 +1549,7 @@ State_editRoomMessage :: proc(
 			edit = editID,
 		},
 		content,
-		privateKey,
+		signingKey,
 	)
 	if !signOK {
 		return "Could not sign the edit"
@@ -1391,14 +1569,16 @@ State_editRoomMessage :: proc(
 				clientMessageId = editID,
 				content = content,
 				signature = signature,
+				signer = common.MessageSigningKey_signer(signingKey),
 			},
 		},
 	)
 }
 
 // Seals an edit of the encrypted direct message messageID (its client message ID original) as a
-// DirectMessage envelope to this profile's and the peer's PINNED keys (#76 M2), bound to the
-// edit's own client message ID editID, and sends it. The peer's key must allow encryption now
+// DirectMessage envelope to the PINNED keys of both accounts' devices (#76 M2,
+// State_directRecipients), bound to the edit's own client message ID editID, and sends it. The
+// peer's key must allow encryption now
 // (D10: the server stores it only while the recipient keeps that key); an edit never falls back
 // to plaintext (D11) and is never queued, except one the server refused for an outdated key
 // (seal_refused.odin; seals says how often it was sealed). "" on success, else why (static or
@@ -1409,7 +1589,7 @@ State_directSendEdit :: proc(
 	serverID, peerUserID, messageID: int,
 	original, editID: common.ClientMessageID,
 	content: string,
-	privateKey: common.IdentityPrivateKeyBytes,
+	signingKey: common.MessageSigningKey,
 	forge := false,
 	seals := 0,
 ) -> string {
@@ -1421,20 +1601,18 @@ State_directSendEdit :: proc(
 	if !keys.hasOwnKeyPair {
 		return ROOM_NO_ENCRYPTION_KEY_NOTE
 	}
-	info := State_e2eePeerKeyInfo(state, serverID, peerUserID)
+	info := State_directKeyInfo(state, serverID, peerUserID)
 	if !info.canEncrypt {
 		if info.blockReason == .Pending {
-			ids := [1]int{peerUserID}
 			State_e2eeRetrySooner(state, serverID)
-			State_e2eeRequestUserKeys(state, serverID, ids[:])
+			State_directRequestKeys(state, serverID, peerUserID)
 			return DIRECT_SETTING_UP_TEXT
 		}
 		return e2eeKeyStateText(info, State_e2eeUserName(state, serverID, peerUserID))
 	}
-	ownKEMKey, ownKEMOK := Config_kemEncapsulationKey(state.config)
-	peerKEMKey := State_e2eePeerKEMKeyLoaded(state, serverID, peerUserID)
-	if !ownKEMOK || peerKEMKey == nil {
-		// canEncrypt says both are there (protocol 40).
+	sealing, sealingOK := State_directRecipients(state, serverID, peerUserID)
+	if !sealingOK {
+		// canEncrypt says that the keys are there.
 		return "Could not encrypt the edit"
 	}
 	envelope: [common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
@@ -1449,11 +1627,8 @@ State_directSendEdit :: proc(
 			clientMessageID = editID,
 		},
 		content,
-		keys.ownKeyPair.publicKey,
-		ownKEMKey,
-		info.encryptionPublicKey,
-		peerKEMKey,
-		privateKey,
+		sealing.recipients[:],
+		signingKey,
 		envelope[:],
 		nil,
 		original,
@@ -1477,6 +1652,8 @@ State_directSendEdit :: proc(
 				originalClientMessageId = original,
 				clientMessageId = editID,
 				envelope = envelope[:n],
+				signer = common.MessageSigningKey_signer(signingKey),
+				leftOutKeys = DirectRecipients_leftOutPayload(&sealing),
 			},
 		},
 	)
@@ -1498,8 +1675,8 @@ State_directSendEdit :: proc(
 // Seals an edit the server refused for an outdated key again, to the pin's key now. "" on success,
 // else why.
 State_directSendEditAgain :: proc(state: ^State, edit: DirectEditSent) -> string {
-	_, _, privateKey, signerError := State_messageChangeSigner(state, edit.serverID)
-	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	_, _, signingKey, signerError := State_messageChangeSigner(state, edit.serverID)
+	defer MessageSigningKey_wipe(&signingKey)
 	if len(signerError) > 0 {
 		return signerError
 	}
@@ -1511,7 +1688,7 @@ State_directSendEditAgain :: proc(state: ^State, edit: DirectEditSent) -> string
 		edit.original,
 		edit.editID,
 		edit.content,
-		privateKey,
+		signingKey,
 		seals = edit.seals,
 	)
 }
@@ -1556,8 +1733,8 @@ State_deleteRoomMessage :: proc(
 	if entry.deleted {
 		return MESSAGE_ALREADY_DELETED_TEXT
 	}
-	selfUserID, serverKey, privateKey, signerError := State_messageChangeSigner(state, serverID)
-	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	selfUserID, serverKey, signingKey, signerError := State_messageChangeSigner(state, serverID)
+	defer MessageSigningKey_wipe(&signingKey)
 	if len(signerError) > 0 {
 		return signerError
 	}
@@ -1571,7 +1748,7 @@ State_deleteRoomMessage :: proc(
 			senderUserID = selfUserID,
 			original = entry.clientMessageId,
 		},
-		privateKey,
+		signingKey,
 	)
 	if !signOK {
 		return "Could not sign the delete"
@@ -1586,6 +1763,7 @@ State_deleteRoomMessage :: proc(
 				messageId = messageID,
 				originalClientMessageId = entry.clientMessageId,
 				signature = signature,
+				signer = common.MessageSigningKey_signer(signingKey),
 			},
 		},
 	)
@@ -1618,8 +1796,8 @@ State_editDirectMessage :: proc(
 	if len(content) == 0 && len(entry.attachments) == 0 {
 		return "Cannot send an empty message"
 	}
-	selfUserID, serverKey, privateKey, signerError := State_messageChangeSigner(state, serverID)
-	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	selfUserID, serverKey, signingKey, signerError := State_messageChangeSigner(state, serverID)
+	defer MessageSigningKey_wipe(&signingKey)
 	if len(signerError) > 0 {
 		return signerError
 	}
@@ -1639,7 +1817,7 @@ State_editDirectMessage :: proc(
 			entry.clientMessageId,
 			editID,
 			content,
-			privateKey,
+			signingKey,
 			forgeSignature,
 		)
 	}
@@ -1652,7 +1830,7 @@ State_editDirectMessage :: proc(
 			edit = editID,
 		},
 		content,
-		privateKey,
+		signingKey,
 	)
 	if !signOK {
 		return "Could not sign the edit"
@@ -1672,6 +1850,7 @@ State_editDirectMessage :: proc(
 				clientMessageId = editID,
 				content = content,
 				signature = signature,
+				signer = common.MessageSigningKey_signer(signingKey),
 			},
 		},
 	)
@@ -1691,8 +1870,8 @@ State_deleteDirectMessage :: proc(
 	if entry.deleted {
 		return MESSAGE_ALREADY_DELETED_TEXT
 	}
-	selfUserID, serverKey, privateKey, signerError := State_messageChangeSigner(state, serverID)
-	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	selfUserID, serverKey, signingKey, signerError := State_messageChangeSigner(state, serverID)
+	defer MessageSigningKey_wipe(&signingKey)
 	if len(signerError) > 0 {
 		return signerError
 	}
@@ -1706,7 +1885,7 @@ State_deleteDirectMessage :: proc(
 			senderUserID = selfUserID,
 			original = entry.clientMessageId,
 		},
-		privateKey,
+		signingKey,
 	)
 	if !signOK {
 		return "Could not sign the delete"
@@ -1721,6 +1900,7 @@ State_deleteDirectMessage :: proc(
 				messageId = messageID,
 				originalClientMessageId = entry.clientMessageId,
 				signature = signature,
+				signer = common.MessageSigningKey_signer(signingKey),
 			},
 		},
 	)

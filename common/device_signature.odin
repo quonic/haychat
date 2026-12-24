@@ -4,7 +4,8 @@ import crypto_hash "core:crypto/hash"
 import "core:crypto/mlkem"
 
 // What a device signs (#86, docs/plan/2026-12-24-multi-device.md, sections 5.4 to 5.6). Key bundles
-// use it since protocol 50 (MD2); messages and envelopes follow with MD3.
+// use it since protocol 50 (MD2), messages and the envelopes of direct messages since protocol 54
+// (MD3, message_signer.odin).
 //
 // The wrapper. A device signs exactly the bytes that an identity key signs today, with one prefix:
 //
@@ -75,7 +76,7 @@ DeviceSignature :: struct {
 DeviceSignatureResult :: enum u8 {
 	// More than DEVICE_LISTS_NAMED_MAX names, or not in ascending order. Refused.
 	BadFormat,
-	// No list named, and the key is not the account key, or a known list removes it. Refused.
+	// No list named, and the key is not the account key. Refused.
 	NoListAllowed,
 	// The tag fits no device of the merged lists. If a named list is missing
 	// (KnownDeviceLists_missing), the caller fetches it and checks again; if it is still so then,
@@ -83,6 +84,11 @@ DeviceSignatureResult :: enum u8 {
 	UnknownDevice,
 	// Refused.
 	BadSignature,
+	// The signature fits and is the account key's own, but a known list has removed the account
+	// key's entry: the account is locked, and its computers sign with other keys now (section 4.2).
+	// Everything from before the lock is signed like this, so it is shown, and only a quiet note
+	// says that such a signature proves less. New messages are refused. Bundles are too.
+	AccountKeyRemoved,
 	// The signature fits, but the device was removed: refused if new, marked if old (section 5.5).
 	// This is final, whatever lists it names, so nobody fetches them or waits for them. A wait that
 	// has begun ends when every device that gave the name is known to be removed.
@@ -146,32 +152,56 @@ verifyDeviceSignature :: proc(
 	result: DeviceSignatureResult,
 	device: DeviceEntry,
 ) {
-	if !deviceListNamesAreValid(names) {
-		return .BadFormat, {}
-	}
-	if len(names) == 0 {
-		// The account key itself, and not another device that has its tag and comes before it.
-		accountDevice := DevicePublicKeyBytes(known.accountKey)
-		_, active := deviceStatus(known.accountKey, known.devices[:], accountDevice)
-		if tag != deviceTag(accountDevice) || !active {
-			return .NoListAllowed, {}
-		}
-	}
-	found: bool
-	device, found = findDeviceByTag(known.accountKey, known.devices[:], tag)
-	if !found {
-		return .UnknownDevice, {}
+	device, result = findSigningDevice(known, tag, names)
+	if result != .Valid {
+		return result, device
 	}
 	if !verifyWithDeviceKey(device.deviceKey, known.accountKey, names, signature, ..parts) {
 		return .BadSignature, device
 	}
+	return judgeSigningDevice(known, device, names), device
+}
+
+// The first half of verifyDeviceSignature: the device whose signature has to fit, with Valid, or
+// what is wrong already.
+findSigningDevice :: proc(
+	known: ^KnownDeviceLists,
+	tag: DeviceTag,
+	names: []DeviceListName,
+) -> (
+	device: DeviceEntry,
+	result: DeviceSignatureResult,
+) {
+	if !deviceListNamesAreValid(names) {
+		return {}, .BadFormat
+	}
+	found: bool
+	device, found = findDeviceByTag(known.accountKey, known.devices[:], tag)
+	if len(names) == 0 &&
+	   (!found || IdentityPublicKeyBytes(device.deviceKey) != known.accountKey) {
+		// Only the account key itself, and not another device that has its tag and comes before it.
+		return {}, .NoListAllowed
+	}
+	if !found {
+		return {}, .UnknownDevice
+	}
+	return device, .Valid
+}
+
+// The second half: the signature by device fits.
+judgeSigningDevice :: proc(
+	known: ^KnownDeviceLists,
+	device: DeviceEntry,
+	names: []DeviceListName,
+) -> DeviceSignatureResult {
 	if device.removedAt != 0 {
-		return .RemovedDevice, device
+		isAccountKey := IdentityPublicKeyBytes(device.deviceKey) == known.accountKey
+		return isAccountKey ? .AccountKeyRemoved : .RemovedDevice
 	}
 	if KnownDeviceLists_missing(known, names).count > 0 {
-		return .WaitingForLists, device
+		return .WaitingForLists
 	}
-	return .Valid, device
+	return .Valid
 }
 
 // The signature alone, by a device key that the caller already has.

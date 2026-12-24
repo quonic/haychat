@@ -18,7 +18,6 @@ DM_E2EE_TEST_BOB :: 22
 DM_E2EE_TEST_CAROL :: 23
 
 // Fetches the stubbed bridge saw for DM_E2EE_TEST_SERVER. Guarded by e2eeSendBridgeTestMutex.
-@(private = "file")
 dmTestFetches: [dynamic]int
 
 @(private = "file")
@@ -145,6 +144,7 @@ dmTestApplyMessage :: proc(
 		copy(event.directMessage.envelope, envelope)
 	}
 	event.directMessage.attachments = common.AttachmentRefs_clone(attachments)
+	testServerHandsOut(state, &event)
 	State_applyRuntimeEvent(state, &event)
 	ClientTransportRuntimeEvent_deinit(&event)
 }
@@ -482,8 +482,8 @@ testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
 	for id in ([]int{420, 421}) {
 		entry := dmTestEntry(&alice, DM_E2EE_TEST_BOB, id)
 		assert(
-			entry.security.protection == .Hidden && entry.security.envelopeError == .BadSignature,
-			fmt.tprintf("expected an envelope by another identity key hidden, got %v", entry),
+			entry.security.protection == .Hidden && entry.security.failure == .Device,
+			fmt.tprintf("expected an envelope by another account's device hidden, got %v", entry),
 		)
 	}
 	carolAsBob := [1]common.UserKeyBundle{dmTestBundle(&carol, DM_E2EE_TEST_BOB)}
@@ -725,6 +725,7 @@ dmRetryTestBridge :: proc(transport: ^ClientServerTransport, send: DirectMessage
 	copy(recorded.envelope, send.envelope)
 	recorded.attachments = nil
 	append(&dmRetryTestSent, recorded)
+	testNoteSigner(send.clientMessageID, send.signer)
 	return true
 }
 
@@ -1856,7 +1857,7 @@ testDirectPlaintextFallbackSwitchAndBadges :: proc(t: ^testing.T) {
 		common.verifyPlaintextDirectMessage(
 			{serverKey, DM_E2EE_TEST_ALICE, DM_E2EE_TEST_BOB, send.clientMessageID},
 			"please update",
-			dmTestBundle(&alice, DM_E2EE_TEST_ALICE).identityPublicKey,
+			testOwnVerifyingKey(&alice, DM_E2EE_TEST_SERVER, send.signer),
 			send.signature,
 		),
 		"expected a valid signature by alice",
@@ -1989,10 +1990,10 @@ dmTestFileSummary :: proc(
 	n, err := common.sealDirectMessage(
 		fields,
 		"",
-		aliceKeys.ownKeyPair.publicKey,
-		aliceKEMKey,
-		bobKeyPair.publicKey,
-		bobKEMKey,
+		{
+			{fields.senderUserID, aliceKeys.ownKeyPair.publicKey, aliceKEMKey},
+			{fields.recipientUserID, bobKeyPair.publicKey, bobKEMKey},
+		},
 		identityPrivateKey,
 		envelope[:],
 		{sealed},
@@ -2044,6 +2045,7 @@ testDirectPreviewsOpenFromTheConversationList :: proc(t: ^testing.T) {
 	}
 	copy(summary.lastEnvelope, envelope)
 	append(&event.conversations, summary)
+	testServerHandsOut(&bob, &event)
 	State_applyRuntimeEvent(&bob, &event)
 	ClientTransportRuntimeEvent_deinit(&event)
 	preview := State_serverDirectCache(&bob, DM_E2EE_TEST_SERVER).conversations[0]
@@ -2071,6 +2073,7 @@ testDirectPreviewsOpenFromTheConversationList :: proc(t: ^testing.T) {
 			serverID = DM_E2EE_TEST_SERVER,
 		}
 		append(&fileEvent.conversations, dmTestFileSummary(&alice, &bob, "plan.pdf", changed))
+		testServerHandsOut(&bob, &fileEvent)
 		State_applyRuntimeEvent(&bob, &fileEvent)
 		ClientTransportRuntimeEvent_deinit(&fileEvent)
 		text, _ := State_directPreviewText(
@@ -2304,8 +2307,9 @@ testOwnDirectMessagesMarkTheirPerson :: proc(t: ^testing.T) {
 	entry := dmTestEntry(&restored, DM_E2EE_TEST_BOB, 708)
 	testing.expectf(
 		t,
-		entry.security.protection == .Failed && entry.security.envelopeError == .UnknownWrapKey,
-		"expected an unknown key, got %v",
+		entry.security.protection == .Failed &&
+		entry.security.envelopeError == .NoWrapForRecipient,
+		"expected no wrap for this key, got %v",
 		entry.security,
 	)
 	expect(t, &restored, server, true, "her message sealed to another key of hers")
@@ -2432,6 +2436,7 @@ testCachedMessagesDoNotMarkTheirPerson :: proc(t: ^testing.T) {
 					lastEnvelope = slice.clone(oldEnvelope),
 				},
 			)
+			testServerHandsOut(&alice, &event)
 			State_applyRuntimeEvent(&alice, &event)
 			ClientTransportRuntimeEvent_deinit(&event)
 			cacheTestPump(&alice)
@@ -2516,6 +2521,7 @@ dmTestEditBridge :: proc(transport: ^ClientServerTransport, send: MessageChangeS
 	copied.envelope = make([]u8, len(send.directEdit.envelope))
 	copy(copied.envelope, send.directEdit.envelope)
 	append(&dmTestEditSends, copied)
+	testNoteChangeSigner(send)
 	return true
 }
 
@@ -2545,6 +2551,7 @@ dmTestApplyEdit :: proc(
 			sealed = sealed,
 		},
 	}
+	testServerHandsOut(state, &event)
 	State_applyRuntimeEvent(state, &event)
 	ClientTransportRuntimeEvent_deinit(&event)
 }
@@ -2675,10 +2682,10 @@ testDirectSealedEditsOpenWithThePinnedKeys :: proc(t: ^testing.T) {
 			clientMessageID = wrongID,
 		},
 		"to another key",
-		aliceKeys.publicKey,
-		aliceKEM,
-		bobBundle[0].encryptionPublicKey,
-		bobKEM,
+		{
+			{DM_E2EE_TEST_ALICE, aliceKeys.publicKey, aliceKEM},
+			{DM_E2EE_TEST_BOB, bobBundle[0].encryptionPublicKey, bobKEM},
+		},
 		alicePrivate,
 		buffer[:],
 		nil,
@@ -2710,10 +2717,10 @@ testDirectSealedEditsOpenWithThePinnedKeys :: proc(t: ^testing.T) {
 			clientMessageID = forgedID,
 		},
 		"not alice",
-		bobOwn.publicKey,
-		bobKEM,
-		aliceKeys.publicKey,
-		aliceKEM,
+		{
+			{DM_E2EE_TEST_BOB, bobOwn.publicKey, bobKEM},
+			{DM_E2EE_TEST_ALICE, aliceKeys.publicKey, aliceKEM},
+		},
 		bobPrivate,
 		buffer[:],
 		nil,
@@ -3415,7 +3422,13 @@ testUnknownSealRefusalsChangeNothing :: proc(t: ^testing.T) {
 		len(dmTestFetches) == 0 &&
 		dmTestPublishes == 0 &&
 		directMessageSendBridgeTestCount == 2,
-		fmt.tprintf("expected nothing changed, got %v", alice.sentMessages),
+		fmt.tprintf(
+			"expected nothing changed, got %v, fetches %v, publishes %d, sends %d",
+			alice.sentMessages,
+			dmTestFetches,
+			dmTestPublishes,
+			directMessageSendBridgeTestCount,
+		),
 	)
 	info := State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
 	assert(info.canEncrypt, "expected bob's key still trusted")
@@ -3706,25 +3719,47 @@ testStoredEnvelopesOpenAndUnknownKeysAreNamed :: proc(t: ^testing.T) {
 		)
 	}
 
-	testMoveEncryptionKey(&bob)
-	dmTestApplyMessage(
-		&bob,
-		610,
+	// One of version 3 from before protocol 54 comes whole, and says which key it was sealed to. Of
+	// a newer one the server hands out only the wrap for the reader's key, and here there is none.
+	wholeID := common.ClientMessageID{0 = common.SEALED_ENVELOPE_V3_VERSION, 1 = 1}
+	whole := testStoredDirectEnvelope(
+		&alice,
 		DM_E2EE_TEST_ALICE,
+		&bob,
 		DM_E2EE_TEST_BOB,
-		send.clientMessageID,
-		envelope,
+		wholeID,
+		"whole",
+		common.SEALED_ENVELOPE_V3_VERSION,
 	)
-	entry := dmTestEntry(&bob, DM_E2EE_TEST_ALICE, 610)
-	text, placeholder := directMessageText(entry^)
-	assert(
-		entry.security.protection == .Failed &&
-		entry.security.envelopeError == .UnknownWrapKey &&
-		directMessageShown(entry.security) &&
-		text == DIRECT_UNKNOWN_KEY_TEXT &&
-		placeholder,
-		fmt.tprintf("expected the message named as sealed to another key, got %v", entry),
-	)
+	testMoveEncryptionKey(&bob)
+	for message, index in ([?]struct {
+			id:       common.ClientMessageID,
+			envelope: []u8,
+			err:      common.E2EEError,
+			text:     string,
+		} {
+			{wholeID, whole, .UnknownWrapKey, DIRECT_UNKNOWN_KEY_TEXT},
+			{send.clientMessageID, envelope, .NoWrapForRecipient, DIRECT_NOT_FOR_DEVICE_TEXT},
+		}) {
+		dmTestApplyMessage(
+			&bob,
+			610 + index,
+			DM_E2EE_TEST_ALICE,
+			DM_E2EE_TEST_BOB,
+			message.id,
+			message.envelope,
+		)
+		entry := dmTestEntry(&bob, DM_E2EE_TEST_ALICE, 610 + index)
+		text, placeholder := directMessageText(entry^)
+		assert(
+			entry.security.protection == .Failed &&
+			entry.security.envelopeError == message.err &&
+			directMessageShown(entry.security) &&
+			text == message.text &&
+			placeholder,
+			fmt.tprintf("expected %v for the message to another key, got %v", message.err, entry),
+		)
+	}
 }
 
 // An envelope whose signed commitment is not its key's: refused before the body is opened, shown
@@ -3749,7 +3784,7 @@ testDirectEnvelopeWithAnotherCommitmentIsRefused :: proc(t: ^testing.T) {
 			clientMessageID = send.clientMessageID,
 		},
 	)
-	testResignEnvelopeWithCommitment(&alice, envelope, aad[:])
+	testResignEnvelopeWithCommitment(&alice, envelope, aad[:], byDevice = true)
 	dmTestApplyMessage(
 		&bob,
 		620,

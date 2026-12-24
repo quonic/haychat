@@ -28,11 +28,12 @@ HEADLESS_REPORT_CHECK_NAMES := [MessageReportCheck]string {
 }
 
 HEADLESS_REPORT_VERDICT_NAMES := [common.MessageReportVerdict]string {
-	.None         = "none",
-	.Verified     = "verified",
-	.NotSigned    = "not_signed",
-	.WrongKey     = "wrong_key",
-	.WrongVersion = "wrong_version",
+	.None            = "none",
+	.Verified        = "verified",
+	.WaitingForLists = "waiting_for_lists",
+	.NotSigned       = "not_signed",
+	.WrongKey        = "wrong_key",
+	.WrongVersion    = "wrong_version",
 }
 
 HeadlessReportRequestJSON :: struct {
@@ -85,6 +86,7 @@ HeadlessReportJSON :: struct {
 	messageDeleted: bool,
 	check:          string,
 	verdict:        string,
+	device:         string `json:"device,omitempty"`, // Protocol 54: headlessDeviceName
 	content:        string,
 	files:          []HeadlessReportFileJSON,
 	filesChanged:   bool,
@@ -160,6 +162,7 @@ headlessReport :: proc(row: ^MessageReportRow) -> HeadlessReportJSON {
 		messageDeleted = entry.messageDeleted,
 		check = HEADLESS_REPORT_CHECK_NAMES[row.check],
 		verdict = HEADLESS_REPORT_VERDICT_NAMES[row.verdict],
+		device = headlessDeviceName(row.device),
 		content = row.text,
 		files = files,
 		filesChanged = row.filesChanged,

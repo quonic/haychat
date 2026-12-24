@@ -183,11 +183,15 @@ BEGIN
 		WHERE g.kind = 'room' AND g.id = e.id;
 
 		-- As the server's own delete leaves them, but with nobody named.
-		UPDATE direct_messages dm SET content = '', envelope = NULL, signature = NULL,
-			attachment_count = 0, edit_count = 0, edited_at = NULL, deleted_at = now()
+		DELETE FROM direct_message_wraps w USING haychat_v1_messages m
+		WHERE m.kind = 'direct' AND m.id = w.message_id;
+		UPDATE direct_messages dm SET content = '', envelope = NULL, wrap_hashes = NULL,
+			signature = NULL, signer = NULL, attachment_count = 0, edit_count = 0,
+			edited_at = NULL, deleted_at = now()
 		FROM haychat_v1_messages m WHERE m.kind = 'direct' AND m.id = dm.id;
 		UPDATE chat_messages cm SET content = '', sealed = NULL, signature = NULL,
-			attachment_count = 0, edit_count = 0, edited_at = NULL, deleted_at = now()
+			signer = NULL, attachment_count = 0, edit_count = 0, edited_at = NULL,
+			deleted_at = now()
 		FROM haychat_v1_messages m WHERE m.kind = 'room' AND m.id = cm.id;
 		-- The messages that stay without some of their edits.
 		UPDATE direct_messages dm SET
