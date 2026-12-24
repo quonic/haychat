@@ -671,19 +671,29 @@ and are not tied to the `attachments` row, so a row stays after the server delet
 file's row. An admin's reason also still goes to the server's log
 (`[Admin] Attachment ... removed by user ...: REASON`).
 
-**Files kept for a report.** When somebody deletes their own message while a
+**Files kept for a report.** When somebody deletes their own message, or an admin removes a file
+from their own, while a
 [report](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/rooms-and-accounts.md#reported-messages)
 that lists its files is open, they stay in the blob directory for those who handle the report. (A
 report of the original lists them, one of an edit does not.) The log says so (`[Reports] Keeping 2
-files of deleted message 31 for an open report, for at most 30 days`), and `attachments.held_until`
-is the latest date. The files go within the hour when the last open report that lists them is
-closed in SQL, at once when it is closed in a client, and in any case 30 days after the delete. The
-sender is not told: the files count toward `HAYCHAT_ATTACHMENT_CAPACITY_BYTES`, but not toward the
-sender's quota. So on a server at its capacity, or at the free space it keeps
-(`HAYCHAT_ATTACHMENT_MIN_FREE_BYTES`), deleting a message may not make room at once.
-`remove-attachment.sql` removes such a file before its time, like any other, and
+files of deleted message 31 for an open report, for at most 30 days`, or `[Reports] Keeping
+attachment BLOB for an open report, …`), and `attachments.held_until` is the latest date. The files
+go within the hour when the last open report that lists them is closed in SQL, at once when it is
+closed in a client, and in any case 30 days after the delete. The sender is not told: the files
+count toward `HAYCHAT_ATTACHMENT_CAPACITY_BYTES`, but not toward the sender's quota. So on a server
+at its capacity, or at the free space it keeps (`HAYCHAT_ATTACHMENT_MIN_FREE_BYTES`), deleting a
+message may not make room at once. An admin sees **Used** in Server settings → Storage without such
+files of their own, but beside it the disk's real free space, so on a quiet server they could
+compare the two. `remove-attachment.sql` removes such a file before its time, like any other, and
 `attachment-usage.sql -v owner=NAME` shows it as `held until DATE`. A backup made meanwhile has the
 file, as it has the report.
+
+Because kept files do not count toward the quota, somebody with a second account can use reports to
+store more than it allows: that account reports the messages, and the first deletes them. With the
+default size limit each reporting account can keep about 5 GiB that way (50 open reports, 4 files
+of 25 MiB each), and each file for at most 30 days. `HAYCHAT_ATTACHMENT_UPLOAD_BYTES_PER_HOUR`
+limits how fast, `HAYCHAT_ATTACHMENT_CAPACITY_BYTES` how much there can be altogether (the default
+is no limit, only the free space that is kept), and closing the reports deletes the files.
 
 ### Damaged Encrypted Room Member Logs
 

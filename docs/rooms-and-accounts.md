@@ -786,16 +786,25 @@ optional reason.
   once, the sender and the reporter included: the message is deleted, nobody can download them, and
   they no longer count toward the sender's quota. Whoever handles the report can still download
   them, by the rule above. They are deleted when the last open report that lists them is closed,
-  when an admin [removes one](#moderation), with the room, and at the latest 30 days after the
+  when another admin [removes one](#moderation), with the room, and at the latest 30 days after the
   message was deleted, also when a report is open still.
+- **An admin's own file.** The same holds when the sender is an admin and
+  [removes the file](#moderation) from their own message instead of deleting it: it stays for the
+  other admins who handle the report, as long as above. When another admin removes it, it is
+  deleted at once.
 - **When the files go with the message.** A moderator who deletes somebody else's message, from the
-  report or elsewhere, deletes its files too. So does a delete that comes before the first report
-  of the original: a report about a message that is already deleted brings no file back. If a
-  report and the delete arrive together, the one the server stores first decides.
-- **The sender is not told** that files are kept, and nothing they can ask for shows it. An admin
-  who sent the message does not see their own kept files in **Storage** or, when another admin
-  removes one, in **Removed files**. People should know that this can happen, so the user guide says
-  in general terms that the files of a reported message may be kept for a while.
+  report or elsewhere, deletes its files too (one that its sender had removed before stays until
+  the report is closed). So does a delete that comes before the first report of the original: a
+  report about a message that is already deleted brings no file back. If a report and the delete
+  arrive together, the one the server stores first decides.
+- **The sender is not told** that files are kept, and nothing they can ask for shows it, unless
+  they are an admin. An admin who sent the message does not see their own kept files in **Storage**
+  or, when another admin removes one, in **Removed files**, but two traces are left. The entries of
+  **Removed files** are numbered, and the one that is left out leaves a gap: the client shows no
+  numbers, but the server sends them. And on a quiet server **Used** in **Storage** goes down by
+  the size of the file while **Free space** does not go up. People should know that files can be
+  kept, so the user guide says in general terms that those of a reported message may be kept for a
+  while.
 - **How long.** A report is kept until it is closed and for 90 days after that. Then the server
   deletes the whole of it, the key included. Deleting the reported account deletes the reports
   about it at once; those it filed or closed stay, without a name.

@@ -825,29 +825,36 @@ admins only.
   through the ordinary `ClientAttachmentDownloadBegin`; the download check has this as one more
   case. A sealed file opens with the key inside the message.
 
-**Files of a deleted message** (#316, schema migration 33; no change on the wire). When a message's
-sender deletes it while a report that lists its files is open, they stay on the server for those
-who handle such a report.
+**Files that stay for a report** (#316, schema migration 33; no new field or message type). When a
+message's sender deletes it while a report that lists its files is open, they stay on the server
+for those who handle such a report. So does a single file when its sender, an admin, removes it
+from their own message with `ClientAdminRemoveAttachment`.
 
 - They are Removed tombstones like those of every other delete, with the kind MessageDeleted. All
   readers get the same `ServerAttachmentRemoved` and `ServerRoomMessageDeleted` or
   `ServerDirectMessageDeleted`, every running download ends (a handler's too, who may start again),
   and later ones are refused. They do not count toward the sender's quota. The server's capacity
   counts them, so a server at its limit does not get their space back yet. That names nobody.
+- A file that its sender removed is a tombstone like that of every other removal, with the kind
+  Admin: the same `ServerAttachmentRemoved` to the readers, the same `ServerAdminActionResult` and
+  the same row in the removal log. If that admin deletes the message as well, or did so before,
+  whichever came first holds the file.
 - For a handler the download is allowed, and `MessageReportEntry.attachments` lists the file
-  without `removed`, with `messageDeleted` set. For everyone else, and for a handler once the file
-  is gone, it is removed.
+  without `removed`. `removalKind` then says how it went for everybody else: MessageDeleted or
+  Admin (0 for a file that is simply there). For everyone else, and for a handler once the file is
+  gone, it is removed. `ServerAttachmentRemoved` does not say who removed the file, so a handler's
+  client that hears the kind Admin asks for the list again.
 - Only a report of the original lists files (above), so a report of an edit keeps none.
-- They go when the last open report that lists them is closed (in that statement), when an admin
-  removes one (`ClientAdminRemoveAttachment`), with the message's room, and 30 days after the
-  delete, by the hourly pass, also while a report is open. No reader hears of any of this, because
-  for them the file went with the message. The removal log gets its row for an admin's removal; an
-  admin who owns the file is not shown that row and gets "Attachment not found" for such a removal
-  of their own.
-- A moderator's delete of somebody else's message keeps nothing, and neither does a report that
-  is filed after the delete. The delete looks for open reports in the statement that deletes, so of
-  two that arrive together the one that is committed first decides. A report that comes second is
-  still filed, without its files.
+- They go when the last open report that lists them is closed (in that statement), when another
+  admin removes one (`ClientAdminRemoveAttachment`), with the message's room, and 30 days after the
+  delete or the removal, by the hourly pass, also while a report is open. No reader hears of any of
+  this, because for them the file is gone already. The removal log gets its row for the other
+  admin's removal. An admin who owns the file is not shown that row (the entry IDs have a gap
+  there), and gets "Attachment not found" for a removal of their own.
+- A moderator's delete of somebody else's message, or another admin's removal of its file, keeps
+  nothing, and neither does a report that is filed after the delete. The delete looks for open
+  reports in the statement that deletes, so of two that arrive together the one that is committed
+  first decides. A report that comes second is still filed, without its files.
 
 **Checking.** The handler's client runs `checkMessageReport` with its own pin of the sender's
 identity key and the pinned server key. A sender it has not met is fetched and pinned as for any

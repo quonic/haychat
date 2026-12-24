@@ -372,7 +372,7 @@ room messages.
   line with its sender: **Message deleted**. Deleting does not recall anything: whoever already
   read the message, saved its files or copied it keeps what they have. A message can be
   [reported](#reporting-a-message) to those who moderate. A report has a copy of the text, and the
-  files of a reported message may be kept for a while, at most 30 days after it was deleted.
+  files of a reported message may be kept for a while, at most 30 days after they were deleted.
   In HayChat only those who handle the report can open either.
 - **Deleted by someone else.** Admins can delete any room message, and accounts with **Manage
   messages** other people's messages in their rooms (see [Deleting messages](#deleting-messages));
@@ -1292,7 +1292,9 @@ rooms, by people who [rank](#roles) below it, and no direct messages.
   is open, for at most 30 days." Nobody else can open them any more. Closing the last open report
   of the original deletes them, also when one of an edit is open still, so save what you need
   first. A file that is gone reads "This file is no longer on the server". If you delete the
-  message yourself, its files go with it at once.
+  message yourself, its files go with it at once. A file that an admin removed from their own
+  message is kept in the same way: "The sender removed a file of this message. It stays here while
+  a report about it is open, for at most 30 days."
 - **What you can do.** **Save…** a file while it is still there; **Delete message…** (a second
   click deletes it for everyone in the room; the report keeps its copy); **Kick…** and **Ban…**
   the writer, if your role has those permissions (as in the Members list, a ban by anyone but an
@@ -1316,9 +1318,12 @@ stores.
   its removal log, which admins can see under **Removed files**; nobody else sees it. The file
   is deleted from the server at once, a download in
   progress stops, and the file no longer counts toward its owner's quota. The message stays,
-  and its card says "Attachment removed by an admin" for everyone who can read it.
-- **A file of a [report](#reports)** whose message was deleted is only there for those who handle
-  the report. Removing it deletes it at once, and nobody else hears of that.
+  and its card says "Attachment removed by an admin" for everyone who can read it. An admin's own
+  file may be kept for a while when their message was reported, as after
+  [deleting the message](#editing-and-deleting-messages).
+- **A file of a [report](#reports)** whose message was deleted, or that its sender removed, is only
+  there for those who handle the report. Removing it deletes it at once, and nobody else hears of
+  that.
 - **Server settings → Storage**, after the Admin section, shows **Used**, **Capacity** ("No
   limit" when the server has none), **Free space** on the server's disk ("unknown" when the
   server cannot read it) and the 100 accounts that store the most bytes, 20 to a page with
