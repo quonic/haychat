@@ -964,6 +964,11 @@ VoiceMicrophoneOpened :: struct {
 // connects the stream to the next one by itself, whichever that is and without an event. Such a
 // stream is never kept. A microphone may go at any time, so the list is looked at before and after;
 // names is the last one.
+//
+// A microphone without a name is kept and heard, on purpose, although no list has it. SDL's drivers
+// are not known to have one. Waiting for it to be listed would open a real device four times a
+// second for good, and holding its frames would keep the user silent without a word about it. It is
+// never taken for the one used before (VOICE_UNNAMED_MICROPHONE).
 @(private = "file")
 VoiceEngine_openMicrophone :: proc(
 	engine: ^VoiceEngine,
@@ -1080,6 +1085,7 @@ VoiceEngine_microphoneHeld :: proc(engine: ^VoiceEngine) -> bool {
 	}
 	name := VoiceEngine_devices(engine)->capturing(engine.captureStream)
 	sync.mutex_guard(&engine.microphonesMutex)
+	// Not one without a name: VoiceEngine_openMicrophone says why.
 	unknown := len(name) > 0 && !voiceDeviceListed(engine.microphonesSeen[:], name)
 	return unknown || engine.microphonesWent
 }

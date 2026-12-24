@@ -900,6 +900,8 @@ TestVoiceDevices :: struct {
 	captureOpens:    int,
 	captureName:     string, // the devices last opened, "" for none
 	captureMutex:    sync.Mutex, // for captureName, which the voice thread asks for
+	movesOnAsk:      string, // the default, right after captureName was asked for once
+	nameless:        bool, // the microphone in use has no name
 	playbackName:    string,
 }
 
@@ -994,15 +996,28 @@ testVoiceDevices :: proc(t: ^testing.T) -> TestVoiceDevices {
 		capturing = proc(devices: ^VoiceDevices, stream: ^SDL.AudioStream) -> string {
 			devices := (^TestVoiceDevices)(devices)
 			sync.mutex_guard(&devices.captureMutex)
-			return devices.captureName
+			name := devices.nameless ? "" : devices.captureName
+			if devices.movesOnAsk != "" {
+				devices.captureName, devices.movesOnAsk = devices.movesOnAsk, ""
+				testVoicePutTone(stream)
+			}
+			return name
 		},
 	}
 }
 
-// A second of a loud tone.
+// The next one who asks for the microphone's name still hears of this one, and SDL connects the
+// stream to name before they do anything with the answer.
 @(private = "file")
-testVoicePutTone :: proc(stream: ^SDL.AudioStream) {
-	tone := make([]f32, common.VOICE_SAMPLE_RATE, context.temp_allocator)
+testVoiceMoveOnAsk :: proc(devices: ^TestVoiceDevices, name: string) {
+	sync.mutex_guard(&devices.captureMutex)
+	devices.movesOnAsk = name
+}
+
+// A loud tone, a second of it if nothing else is asked for.
+@(private = "file")
+testVoicePutTone :: proc(stream: ^SDL.AudioStream, samples := common.VOICE_SAMPLE_RATE) {
+	tone := make([]f32, samples, context.temp_allocator)
 	for &sample, index in tone {
 		sample = 0.5 * f32(math.sin(f64(index) * 2 * math.PI * 440 / 48000))
 	}
@@ -2046,6 +2061,92 @@ testVoiceHoldsAMicrophoneNobodySaw :: proc(t: ^testing.T) {
 		"expected an engine that is about to close kept quiet, got %v after %v",
 		after,
 		before,
+	)
+
+	// The voice thread asks after it has read the samples. SDL connects another one right after it
+	// asked: the frame it asked for goes out, and none of what is in the stream from then on.
+	testVoiceJoinWithMic(t, &state, 940, &devices, "")
+	engine = state.voice.engine
+	VoiceEngine_setGateMode(engine, .PushToTalk)
+	testVoiceMoveOnAsk(&devices, "Webcam")
+	testVoicePutTone(engine.captureStream, common.VOICE_FRAME_SAMPLES)
+	sent := testVoiceSentAfterTone(t, &state)
+	testing.expectf(t, sent == 1, "expected only the user's own frame to go out, got %d", sent)
+}
+
+// SDL connects the stream to another microphone while voice is being opened, after the engine has
+// listed them. The client has not decided about that one, so it is not the one used last: when the
+// user's goes it is taken muted, like any other that comes in its place.
+@(test)
+testVoiceUsesNoMicrophoneItNeverListed :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(941)
+	defer State_deinit(&state)
+	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
+	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testVoiceControlUseStub()
+	defer testVoiceControlRestore()
+
+	devices := testVoiceDevices(t)
+	devices.inputs = testVoiceOnlyMic[:]
+	devices.outputs = testVoiceTwoOutputs[:]
+	State_setVoicePushToTalk(&state, true)
+	testVoiceMoveOnAsk(&devices, "Webcam")
+	testVoiceJoinWithDevices(&state, 941, &devices, "", "")
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam", false, "")
+	sent := testVoiceSentAfterTone(t, &state)
+	testing.expectf(t, sent == 0, "expected nothing sent of it, got %d", sent)
+
+	devices.loud = true
+	devices.inputs = {"Webcam"}
+	State_voiceAudioDevicesChanged(&state)
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam", true, TEST_VOICE_WEBCAM_FOUND)
+	sent = testVoiceSentAfterTone(t, &state)
+	testing.expectf(t, sent == 0, "expected it muted, got %d frames", sent)
+}
+
+// A microphone without a name is in no list, so there is no waiting for it to come up there: it is
+// opened once and heard. It is nobody's own, so after a reconnect it is muted.
+@(test)
+testVoiceKeepsAMicrophoneWithoutAName :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(942)
+	defer State_deinit(&state)
+	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
+	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testVoiceControlUseStub()
+	defer testVoiceControlRestore()
+
+	devices := testVoiceDevices(t)
+	devices.inputs = testVoiceOnlyMic[:]
+	devices.outputs = testVoiceTwoOutputs[:]
+	devices.nameless, devices.loud = true, true
+	State_setVoicePushToTalk(&state, true)
+	testVoiceJoinWithDevices(&state, 942, &devices, "", "")
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+	sent := testVoiceSentAfterTone(t, &state)
+	testing.expect(t, sent > 0, "expected it to be heard")
+	testing.expectf(
+		t,
+		!testVoiceTickLater(&state) && devices.captureOpens == 1,
+		"expected it opened once, got %d",
+		devices.captureOpens,
+	)
+
+	testApplyDisconnected(&state, 942)
+	testApplyConnected(&state, 942, TEST_VOICE_SELF_USER_ID)
+	testApplyVoiceParticipants(&state, 942, 2, TEST_VOICE_SELF_USER_ID)
+	testVoiceExpectMicrophone(
+		t,
+		&state,
+		&devices,
+		"Mic",
+		true,
+		"Microphone found: unnamed. You are muted.",
 	)
 }
 

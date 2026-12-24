@@ -87,7 +87,7 @@ State_voiceMicrophoneOpened :: proc(
 	case unasked && !known:
 		State_voiceMicrophoneFound(state, name)
 	case len(microphone.found) == 0 || (known && name != microphone.found):
-		State_voiceMicrophoneOwn(state, name)
+		State_voiceMicrophoneOwn(state, engine, name)
 	case:
 		// Still the one that was found, or the system's default is yet another one.
 		voiceSetOwnedText(&microphone.found, name)
@@ -133,7 +133,7 @@ State_voiceMicrophoneTick :: proc(state: ^State) -> bool {
 		return false
 	}
 	if State_voiceMicrophoneIsUsed(state, name) {
-		State_voiceMicrophoneOwn(state, name)
+		State_voiceMicrophoneOwn(state, engine, name)
 	} else {
 		voiceSetOwnedText(&microphone.found, name)
 	}
@@ -163,10 +163,14 @@ State_voiceMicrophoneFound :: proc(state: ^State, name: string) {
 }
 
 // The user's own microphone. After another one was found the voice bar names none any more, and
-// the mute stays: only the user takes it back.
+// the mute stays: only the user takes it back. SDL may have connected the stream to another one
+// since the engine listed them. Of one that is in no list nothing was sent, so nobody has used it
+// yet; State_voiceMicrophoneNoteUsed takes it once it is listed.
 @(private = "file")
-State_voiceMicrophoneOwn :: proc(state: ^State, name: string) {
+State_voiceMicrophoneOwn :: proc(state: ^State, engine: ^VoiceEngine, name: string) {
 	microphone := &state.voice.microphone
-	voiceSetOwnedText(&microphone.used, name)
+	if name == VOICE_UNNAMED_MICROPHONE || voiceDeviceListed(engine.microphonesSeen[:], name) {
+		voiceSetOwnedText(&microphone.used, name)
+	}
 	voiceSetOwnedText(&microphone.found, "")
 }
