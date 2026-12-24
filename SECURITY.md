@@ -72,12 +72,13 @@ described here is one.
   messages are, how many files and how big, who is online, who is in voice and when they speak,
   network addresses, and all display names, room names and room descriptions.
 - **The server can withhold and remove.** It can drop, delay or delete messages, remove members
-  from a room, delete a room and refuse service. It cannot add a reader to an encrypted room.
+  from a room, delete a room and refuse service. By itself it cannot add a reader to an
+  encrypted room: every addition needs the signature of someone the room lets add members.
 - **Names, times and order come from the server.** It can rename an account, give an account a
   name someone else had, and change when and in what order messages appear.
 - **Voice and video are not signed.** In a room that is not encrypted the server can change
-  them. In an encrypted room, a member who works together with the server can speak as another
-  member, and the server can play back a recording that is less than an hour old.
+  them. In an encrypted room, a member who works together with the server can speak or show video
+  as another member, and the server can play back a recording that is less than an hour old.
 - **First contact with a person.** The first time a client sees someone's key it trusts the
   server's word. Comparing the safety number (**Verify encryption…**) rules out a swapped key; a
   key that changes later is shown as a warning.
