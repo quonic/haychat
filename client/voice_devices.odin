@@ -48,8 +48,10 @@ VoiceDevices :: struct {
 VoiceDeviceWatch :: struct {
 	changedAt:  time.Tick, // the last device event
 	askedAt:    time.Tick, // when the default microphone was asked for
+	waitsSince: time.Tick, // when the first of the following came, {} while there is none
 	reopen:     bool, // voice's engine has to be opened again
 	reopenTest: bool, // the test's has
+	retry:      bool, // voice, which has no microphone, looks for one again
 }
 
 // What an engine without config.devices uses.
@@ -79,6 +81,9 @@ voiceSDLDevices := VoiceDevices {
 // Two microphones with one name cannot be told apart. While the default's name is there twice the
 // default is opened as such, as with SDL's other drivers.
 VOICE_DEVICES_SETTLE :: 300 * time.Millisecond
+// Nothing waits longer than this many times that, 3 s, whatever still comes and goes: a hub or a
+// headset that connects over and over must not leave voice on a device that is gone.
+VOICE_DEVICES_WAITS_MAX :: 10
 // How often HayChat asks for the system's default microphone.
 VOICE_DEFAULT_INPUT_POLL :: 250 * time.Millisecond
 

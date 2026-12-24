@@ -658,13 +658,17 @@ voiceDeviceListed :: proc(names: []string, name: string) -> bool {
 }
 
 // The window got the focus while voice has no microphone: the user may come back from the system's
-// settings, where they let HayChat use it, and no device event tells of that. Returns whether
-// there is one now.
+// settings, where they let HayChat use it, and no device event tells of that. While the devices
+// have not settled that waits for State_voiceDevicesTick. Returns whether there is one now.
 State_voiceRetryMicrophone :: proc(state: ^State) -> bool {
+	watch := &state.voice.devices
 	engine := state.voice.engine
-	if engine == nil || !engine.microphoneMissing || !State_voiceDevicesSettled(state) {
+	// An engine that is about to be opened again looks for a microphone anyway.
+	watch.retry = engine != nil && engine.microphoneMissing && !watch.reopen
+	if !watch.retry || !State_voiceDevicesMayOpen(state) {
 		return false
 	}
+	watch.retry = false
 	opens, went := VoiceEngine_microphoneOpens(engine)
 	state.voice.microphone.missing ||= went || !engine.microphonePending
 	if opens {
@@ -701,7 +705,7 @@ State_voiceAudioDevicesChanged :: proc(state: ^State) {
 @(private = "file")
 State_voiceReopenSettled :: proc(state: ^State) -> bool {
 	watch := &state.voice.devices
-	if (!watch.reopen && !watch.reopenTest) || !State_voiceDevicesSettled(state) {
+	if (!watch.reopen && !watch.reopenTest) || !State_voiceDevicesMayOpen(state) {
 		return false
 	}
 	reopen, reopenTest := watch.reopen, watch.reopenTest
@@ -716,12 +720,38 @@ State_voiceReopenSettled :: proc(state: ^State) -> bool {
 	return true
 }
 
-// Whether a device may be opened that the user did not just ask for.
+// How long no device has to come or go before one is opened that the user did not just ask for.
 @(private = "file")
-State_voiceDevicesSettled :: proc(state: ^State) -> bool {
+State_voiceDevicesSettle :: proc(state: ^State) -> time.Duration {
 	devices := state.voice.engineTemplate.devices
 	devices = devices == nil ? &voiceSDLDevices : devices
-	return time.tick_since(state.voice.devices.changedAt) >= devices->settle()
+	return devices->settle()
+}
+
+// For the poll below this is all: the microphone it would replace is there and works.
+@(private = "file")
+State_voiceDevicesSettled :: proc(state: ^State) -> bool {
+	return time.tick_since(state.voice.devices.changedAt) >= State_voiceDevicesSettle(state)
+}
+
+// Whether what waits in State.voice.devices may open its device now: the devices have settled, or
+// it has waited for VOICE_DEVICES_WAITS_MAX. After that the next one waits anew. The time counts
+// from the first event that something waits for, not from earlier ones that changed nothing for
+// voice: else a device could be opened within milliseconds of the event that it goes with.
+@(private = "file")
+State_voiceDevicesMayOpen :: proc(state: ^State) -> bool {
+	watch := &state.voice.devices
+	if !State_voiceDevicesSettled(state) {
+		if watch.waitsSince == {} {
+			watch.waitsSince = time.tick_now()
+		}
+		longest := VOICE_DEVICES_WAITS_MAX * State_voiceDevicesSettle(state)
+		if time.tick_since(watch.waitsSince) < longest {
+			return false
+		}
+	}
+	watch.waitsSince = {}
+	return true
 }
 
 // On every pass of the client's loop: opens again what waited for the devices to settle, and
@@ -730,6 +760,14 @@ State_voiceDevicesSettled :: proc(state: ^State) -> bool {
 State_voiceDevicesTick :: proc(state: ^State) -> bool {
 	changed := State_voiceReopenSettled(state)
 	watch := &state.voice.devices
+	if watch.retry {
+		// Once it has looked, the reason why there is none may be another one.
+		changed = State_voiceRetryMicrophone(state) || !watch.retry || changed
+	}
+	if !watch.reopen && !watch.reopenTest && !watch.retry {
+		// Also what waited for an engine that is closed by now.
+		watch.waitsSince = {}
+	}
 	engine := State_voiceMeterEngine(state)
 	if engine != nil &&
 	   engine.captureByName &&
