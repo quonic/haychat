@@ -409,9 +409,10 @@ The quadlet unit has no `HealthCmd`; systemd restarts the server whenever it exi
 the old server's shutdown works, and then exits with status 1 and:
 
 ```text
-[Startup] another HayChat server is running on the database haychat@127.0.0.1:5432/haychat
-(PostgreSQL session 109 from 127.0.0.1 since 2026-12-24 08:37:27+00); a database serves one
-server at a time, so stop the other one first
+[Startup] another HayChat server is running on the database haychat@127.0.0.1:5432/haychat, or
+PostgreSQL has not ended the session of one that stopped (PostgreSQL session 109 from 127.0.0.1
+since 2026-12-24 08:37:27+00); a database serves one server at a time, so stop the other one
+first, or restart PostgreSQL if there is none
 ```
 
 Under systemd it then starts again and again until you stop the other server (or this one).
@@ -422,8 +423,9 @@ podman exec haychat-db psql -U haychat -d haychat -c "SELECT pid, client_addr, b
 	FROM pg_stat_activity WHERE application_name = 'haychat-server'"
 ```
 
-A server that crashed or was killed leaves no lock behind. If its whole host vanished, PostgreSQL
-gives the lock back after about 30 seconds. `psql`, `pg_dump` and the helpers in `deploy/sql`
+A server that crashed or was killed leaves no lock behind, unless PostgreSQL cannot end its session
+(a process that hangs in the disk): then no other server is running, and restarting PostgreSQL
+helps. If its whole host vanished, PostgreSQL gives the lock back after about 30 seconds. `psql`, `pg_dump` and the helpers in `deploy/sql`
 take no lock and work beside the running server. Two servers on two databases of one PostgreSQL
 are fine. Do not put a transaction-mode pooler (PgBouncer) between the server and PostgreSQL: it
 breaks the lock and the change notifications.
@@ -444,12 +446,17 @@ went; its sender is told to check whether it worked, because the server never ru
 
 A database host that goes silent without closing the connection is noticed after about 30 seconds;
 until then requests wait without an answer. A PostgreSQL that is frozen on a host that still
-answers is not given up at all: restart it.
+answers (a paused container, a disk that hangs) is given up after
+`HAYCHAT_DATABASE_STATEMENT_SECONDS` (60, #291), with a line that names the kind of request it did
+not finish; the server connects again when PostgreSQL goes on. When the line names a
+`DatabaseDeleteRoomRequest`, PostgreSQL was probably only busy: raise the setting.
 
 The server gives up, with `[Main] Shutting down: ...` and exit status 1, only when it must not go
 on: another server took the lock over and kept it for 60 seconds, or the database at the address
 is another one or has another schema version. systemd then starts it again, and the start says
-what is wrong or migrates. The details are in [docs/server-configuration.md](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/server-configuration.md#when-the-database-goes-away).
+what is wrong or migrates. It does not give up while PostgreSQL cannot end the server's own old
+session (a disk that hangs): it logs `[Database] The session this server lost still holds the
+server lock (...)` every minute. Restart PostgreSQL then, not the server, which could not start. The details are in [docs/server-configuration.md](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/server-configuration.md#when-the-database-goes-away).
 
 With the quadlet units, `systemctl restart haychat-db.service` restarts the server as well,
 because its unit has `Requires=haychat-db.service`: stopping or restarting the database unit

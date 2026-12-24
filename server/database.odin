@@ -262,7 +262,7 @@ DATABASE_ENSURE_DEFAULT_ROOM_SQL ::
 // Runs DATABASE_ENSURE_DEFAULT_ROOM_SQL. Returns the created room's ID, or 0 when rooms
 // already existed. The caller frees a non-empty error.
 databaseEnsureDefaultRoom :: proc(conn: pg.Conn) -> (int, string) {
-	result := pg.exec(conn, DATABASE_ENSURE_DEFAULT_ROOM_SQL)
+	result := databaseExec(conn, DATABASE_ENSURE_DEFAULT_ROOM_SQL)
 	if result == nil {
 		return 0, fmt.aprintf(
 			"default room creation failed: %s",
@@ -377,19 +377,6 @@ databaseSuccess :: proc(result: common.DatabaseQueryResult) -> common.DatabaseQu
 // Formats an integer query parameter. The caller frees the result.
 databaseIntParam :: proc(value: int) -> cstring {
 	return fmt.caprintf("%d", value)
-}
-
-databaseExecParams :: proc(conn: pg.Conn, query: cstring, params: [][^]byte) -> pg.Result {
-	return pg.exec_params(
-		conn,
-		query,
-		i32(len(params)),
-		nil,
-		raw_data(params),
-		nil,
-		nil,
-		.Text,
-	)
 }
 
 databaseGetText :: proc(result: pg.Result, row: i32, column: i32) -> string {
@@ -1644,6 +1631,7 @@ databaseServerLoop :: proc(pm: ^ProcessManager) {
 	changeListener := databaseChangeListenerStart(
 		databaseListenerConninfo(pm.config^),
 		pm.config.databaseFd,
+		pm.config.databaseStatementLimit,
 	)
 	defer databaseChangeListenerStop(changeListener)
 
