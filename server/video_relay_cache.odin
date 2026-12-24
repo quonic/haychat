@@ -16,15 +16,16 @@ import "core:crypto"
 // A stream that has viewers has one, which is enough up to about 6 Mbit/s, and may take more, up
 // to what its bitrate target calls for (videoRelayStreamCachesFor, #284). VideoRelayStreamCaches
 // is one stream's: a fragment goes where nothing that can still be asked for is in its way, so
-// another cache is taken only when all of them are full of such fragments, and a stream that
-// sends little keeps one whatever its target. It keeps what it took until it ends, loses its
-// viewers, or its target falls.
+// another cache is taken only when all of them are full of such fragments, by their bytes or by
+// their number. A stream that sends less than one cache holds in 300 ms keeps one, whatever its
+// target; many small fragments fill a cache as large ones do.
 //
 // All streams' caches together stay under VIDEO_RELAY_CACHES_MAX. When that many are in use, a
 // stream that has some makes do with them, dropping its oldest fragments, and one that has none
-// gets one from the stream that has the most (video_relay.odin). Only with more streams than
-// VIDEO_RELAY_CACHES_MAX are there some without any, whose viewers fall back to keyframe requests
-// as if everything had expired.
+// gets one from the stream that has the most (video_relay.odin), never another's only one. Only
+// with more streams than VIDEO_RELAY_CACHES_MAX are there some without any, whose viewers fall
+// back to keyframe requests as if everything had expired. Nothing else takes a cache back while
+// its stream has viewers and its target stays, however long the cache has been idle.
 //
 // Fragments are numbered by position, counting up for the cache's lifetime: position p lives in
 // fragments[p % VIDEO_RELAY_CACHE_FRAGMENTS] while tail <= p < head.
@@ -37,7 +38,10 @@ VIDEO_RELAY_CACHE_BYTES :: 512 * 1024
 VIDEO_RELAY_CACHE_FRAGMENTS :: 1024
 // Frames that can be looked up; a viewer's decision history is as long.
 VIDEO_RELAY_CACHE_FRAMES :: 64
-// The most caches at once: 64 MiB of them (68 MiB with their tables).
+// The most caches at once: 64 MiB of them (68 MiB with their tables). That leaves out their
+// repeats: 264 bytes (VideoRelayRepeats) for each viewer in each cache it was answered from, with
+// room for 8 viewers at first. A cache never has more of them than the last keyframe had viewers,
+// because a new viewer gets nothing before the next one, which clears them.
 VIDEO_RELAY_CACHES_MAX :: 64 * 1024 * 1024 / VIDEO_RELAY_CACHE_BYTES
 
 // How much video a stream's caches must hold, as time at its target: a keyframe, which takes up to

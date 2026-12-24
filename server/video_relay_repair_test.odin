@@ -1076,6 +1076,7 @@ testVideoRelayCachesFollowTheTarget :: proc(t: ^testing.T) {
 			cache.dirtyBytes <= common.SERVER_VIDEO_FRAGMENT_MAX_SIZE && cache.bytes[4096] == 0,
 			"expected the video before a keyframe zeroed",
 		)
+		assert(len(cache.repeats) == 0, "expected the repeats before a keyframe gone")
 	}
 	assert(stored == 1, fmt.tprintf("expected only the keyframe, got %d fragments", stored))
 
@@ -1245,6 +1246,191 @@ testVideoRelayCachesStayUnderTheTotal :: proc(t: ^testing.T) {
 	}
 	VideoRelay_reset(&relay)
 	assert(relay.cacheCount == ELSEWHERE, "expected every cache back")
+}
+
+// With as many streams as caches there is nothing to give: a new stream gets none, and never
+// another's only one, until a cache is free.
+@(test)
+testVideoRelayLeavesEveryStreamItsOnlyCache :: proc(t: ^testing.T) {
+	_ = t
+	relay: VideoRelay
+	sink: VideoRelayTestSink
+	videoRelayTestInit(&relay, &sink)
+	defer videoRelayTestDeinit(&relay, &sink)
+	clients: [6]VideoRelayTestClient // each room's sender and its viewer
+	for &client, index in clients {
+		client = videoRelayTestOpenPeer(&relay, u32(index + 1), 101 + index)
+	}
+	defer for &client in clients {
+		VideoRelayTestClient_deinit(&client)
+	}
+	ELSEWHERE :: VIDEO_RELAY_CACHES_MAX - 2
+	relay.cacheCount = ELSEWHERE
+	expect :: proc(relay: ^VideoRelay, want: [3]int, why: string) {
+		total := 0
+		for count, index in want {
+			got := relay.rooms[index + 1].streams[0].caches.count
+			total += got
+			assert(
+				got == count,
+				fmt.tprintf("%s: room %d: expected %d, got %d", why, index + 1, count, got),
+			)
+		}
+		assert(relay.cacheCount == ELSEWHERE + total, "expected the caches counted")
+	}
+
+	first, second: ^VideoRelayCache
+	for room in 1 ..= 3 {
+		sender, viewer := &clients[2 * room - 2], clients[2 * room - 1].peerId
+		videoCacheTestRoom(&relay, room, sender^, viewer, 50)
+		videoCacheTestSend(&relay, sender, room, 0, 3, VRT_KEY)
+		if room == 2 {
+			first = relay.rooms[1].streams[0].caches.items[0]
+			second = relay.rooms[2].streams[0].caches.items[0]
+		}
+	}
+	expect(&relay, {1, 1, 0}, "one stream too many")
+	assert(
+		relay.rooms[1].streams[0].caches.items[0] == first &&
+		relay.rooms[2].streams[0].caches.items[0] == second &&
+		first.head - first.tail == 3 &&
+		second.head - second.tail == 3,
+		"expected the other two to keep their caches and what is in them",
+	)
+
+	videoCacheTestRoom(&relay, 2, clients[2], 0, 50)
+	videoCacheTestRoom(&relay, 3, clients[4], clients[5].peerId, 50)
+	expect(&relay, {1, 0, 1}, "once one is free")
+}
+
+// Remembers every cache that is allocated through it, and looks for what is left in one when it is
+// freed. Everything else goes straight through.
+@(private = "file")
+VideoCacheTestAllocator :: struct {
+	backing: mem.Allocator,
+	live:    [dynamic]rawptr,
+	freed:   int,
+	left:    int, // bytes that were not zero in the freed ones
+}
+
+@(private = "file")
+videoCacheTestAllocatorProc :: proc(
+	data: rawptr,
+	mode: mem.Allocator_Mode,
+	size, alignment: int,
+	oldMemory: rawptr,
+	oldSize: int,
+	location := #caller_location,
+) -> (
+	[]byte,
+	mem.Allocator_Error,
+) {
+	self := cast(^VideoCacheTestAllocator)data
+	if mode == .Free {
+		for pointer, index in self.live {
+			if pointer == oldMemory {
+				for value in mem.byte_slice(oldMemory, size_of(VideoRelayCache)) {
+					self.left += int(value != 0)
+				}
+				self.freed += 1
+				unordered_remove(&self.live, index)
+				break
+			}
+		}
+	}
+	memory, error := self.backing.procedure(
+		self.backing.data,
+		mode,
+		size,
+		alignment,
+		oldMemory,
+		oldSize,
+		location,
+	)
+	if mode == .Alloc && error == nil && size == size_of(VideoRelayCache) {
+		append(&self.live, raw_data(memory))
+	}
+	return memory, error
+}
+
+// The caches hold plaintext rooms' video, so nothing of it may stay in memory that is freed,
+// whichever way a cache goes.
+@(test)
+testVideoRelayFreedCachesAreZeroed :: proc(t: ^testing.T) {
+	_ = t
+	checking := VideoCacheTestAllocator {
+		backing = context.allocator,
+	}
+	checking.live = make([dynamic]rawptr, context.allocator)
+	defer delete(checking.live)
+	context.allocator = {videoCacheTestAllocatorProc, &checking}
+
+	relay: VideoRelay
+	sink: VideoRelayTestSink
+	videoRelayTestInit(&relay, &sink)
+	defer videoRelayTestDeinit(&relay, &sink)
+	clients: [4]VideoRelayTestClient
+	for &client, index in clients {
+		client = videoRelayTestOpenPeer(&relay, u32(index + 1), 101 + index)
+	}
+	defer for &client in clients {
+		VideoRelayTestClient_deinit(&client)
+	}
+	// Room 1 with four full caches. A stream's frame numbers only rise.
+	fill :: proc(relay: ^VideoRelay, clients: []VideoRelayTestClient, firstFrame: u32) {
+		sink := cast(^VideoRelayTestSink)relay.userData
+		videoCacheTestRoom(relay, 1, clients[0], clients[1].peerId, 20)
+		sink.nowNanos += i64(time.Second)
+		for index in u32(0) ..< 3 {
+			flags := u8(VRT_KEY if index == 0 else 0)
+			videoCacheTestSend(relay, &clients[0], 1, firstFrame + index, 700, flags)
+			clear(&sink.sent)
+		}
+		caches := &relay.rooms[1].streams[0].caches
+		assert(caches.count == 4, fmt.tprintf("expected 4 caches, got %d", caches.count))
+		for cache in caches.items[:caches.count] {
+			assert(cache.dirtyBytes > VIDEO_RELAY_CACHE_BYTES / 2, "expected it full of video")
+		}
+	}
+	expect :: proc(checking: ^VideoCacheTestAllocator, freed: int, why: string) {
+		assert(
+			checking.freed == freed && checking.left == 0,
+			fmt.tprintf(
+				"%s: expected %d caches freed and zeroed, got %d with %d bytes left",
+				why,
+				freed,
+				checking.freed,
+				checking.left,
+			),
+		)
+		checking.freed = 0
+	}
+
+	fill(&relay, clients[:], 0)
+	videoCacheTestRoom(&relay, 1, clients[0], clients[1].peerId, 3)
+	expect(&checking, 3, "the target fell")
+	fill(&relay, clients[:], 10)
+	elsewhere := VIDEO_RELAY_CACHES_MAX - relay.cacheCount
+	relay.cacheCount += elsewhere
+	videoCacheTestRoom(&relay, 2, clients[2], clients[3].peerId, 3)
+	expect(&checking, 1, "one went to a new stream")
+	relay.cacheCount -= elsewhere
+	videoCacheTestRoom(&relay, 1, clients[0], 0, 20)
+	expect(&checking, 3, "the last viewer left")
+	fill(&relay, clients[:], 20)
+	session := VIDEO_RELAY_TEST_SESSION_B
+	videoCacheTestRoom(&relay, 1, clients[0], clients[1].peerId, 20, session)
+	expect(&checking, 4, "the stream started again")
+	videoCacheTestRoom(&relay, 1, clients[0], 0, 20, session)
+	expect(&checking, 1, "stopped")
+	fill(&relay, clients[:], 30)
+	VideoRelay_removePeer(&relay, clients[0].peerId)
+	expect(&checking, 4, "the sender left")
+	VideoRelayTestClient_deinit(&clients[0])
+	clients[0] = videoRelayTestOpenPeer(&relay, 1, 101)
+	fill(&relay, clients[:], 40)
+	VideoRelay_reset(&relay)
+	expect(&checking, 5, "a reset")
 }
 
 // A 1440p30 screen at 20 Mbit/s with its real keyframes (567 fragments, docs/video-manual-test.md)
