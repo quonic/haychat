@@ -1,6 +1,7 @@
 package server
 
 import "../common"
+import "core:crypto/mlkem"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -28,6 +29,11 @@ BannedActorTestAccount :: struct {
 	userID:     int,
 	privateKey: common.IdentityPrivateKeyBytes,
 	publicKey:  common.IdentityPublicKeyBytes,
+	// Published, so that what is sealed to them is stored. The parsed ML-KEM key does not last as
+	// long as the world (bannedActorTestKEMKey).
+	encryption: common.EncryptionPublicKeyBytes,
+	kem:        common.KEMPublicKeyBytes,
+	keyID:      common.EncryptionKeyID,
 }
 
 @(private = "file")
@@ -88,6 +94,14 @@ bannedActorTestNext :: proc(kind: BannedActorTestKind) -> BannedActorTestKind {
 	return BannedActorTestKind((int(kind) + 1) % len(BannedActorTestKind))
 }
 
+@(private = "file")
+bannedActorTestKEMKey :: proc(account: BannedActorTestAccount) -> ^mlkem.Encapsulation_Key {
+	bytes := account.kem
+	key := new(mlkem.Encapsulation_Key, context.temp_allocator)
+	assert(mlkem.encapsulation_key_set_bytes(key, .ML_KEM_768, bytes[:]), "expected an ML-KEM key")
+	return key
+}
+
 // A direct message sealed by sender to recipient, in the temp allocator.
 @(private = "file")
 bannedActorTestSeal :: proc(
@@ -95,9 +109,6 @@ bannedActorTestSeal :: proc(
 	sender, recipient: BannedActorTestAccount,
 	clientMessageID: common.ClientMessageID,
 ) -> []u8 {
-	senderKeys, senderOK := common.generateEncryptionKeyPair()
-	recipientKeys, recipientOK := common.generateEncryptionKeyPair()
-	assert(senderOK && recipientOK, "expected test encryption keys")
 	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
 	n, err := common.sealDirectMessage(
 		common.DirectMessageAADFields {
@@ -109,10 +120,10 @@ bannedActorTestSeal :: proc(
 			clientMessageID = clientMessageID,
 		},
 		"sealed",
-		senderKeys.publicKey,
-		serverTestKEMKey(),
-		recipientKeys.publicKey,
-		serverTestKEMKey(),
+		sender.encryption,
+		bannedActorTestKEMKey(sender),
+		recipient.encryption,
+		bannedActorTestKEMKey(recipient),
 		sender.privateKey,
 		buffer,
 	)
@@ -163,8 +174,8 @@ bannedActorTestChain :: proc(kind: BannedActorTestKind) -> common.ChainID {
 	return {0 = u8(kind) + 1}
 }
 
-// An envelope of the vault for one recipient, in the temp allocator. The statement reads neither
-// the core nor the wrap: the router checked them.
+// An envelope of the vault for one recipient, in the temp allocator. The statement reads of it only
+// whom and which key the wrap names: the router checked the rest.
 @(private = "file")
 bannedActorTestEnvelope :: proc(
 	w: ^BannedActorTestWorld,
@@ -173,14 +184,17 @@ bannedActorTestEnvelope :: proc(
 	forwarderID := 0,
 ) -> common.DatabaseStoreRoomKeyEnvelopeRequest {
 	CORE :: 40
+	account := w.actors[recipient]
 	recipients := make([dynamic]int, 0, 1, context.temp_allocator)
-	append(&recipients, w.actors[recipient].userID)
+	append(&recipients, account.userID)
+	envelope := make([]u8, CORE + common.ENVELOPE_V3_WRAP_SIZE, context.temp_allocator)
+	serverTestWrapV3(envelope[CORE:], account.userID, account.keyID, 0)
 	return {
 		senderId = w.actors[sender].userID,
 		roomId = w.vault,
 		epoch = w.vaultVersion,
 		chainId = chainID,
-		envelope = make([]u8, CORE + common.ENVELOPE_V2_WRAP_SIZE, context.temp_allocator),
+		envelope = envelope,
 		coreLength = CORE,
 		recipientUserIDs = recipients,
 		forwarderId = forwarderID,
@@ -209,6 +223,11 @@ bannedActorTestAccount :: proc(
 			account.userID,
 		),
 	)
+	keys := serverTestKeys()
+	databaseTestPublishKeys(conn, account.userID, keys)
+	account.encryption = keys.encryption.publicKey
+	account.kem = keys.kemPublicKey
+	account.keyID = keys.keyID
 	return
 }
 
@@ -692,7 +711,7 @@ bannedActorTestRows :: proc(
 
 	// Keys.
 	open(&rows, "publish an encryption key", "stored = false",
-		common.DatabasePublishEncryptionKeyRequest{userId = id, createdAt = 1,
+		common.DatabasePublishEncryptionKeyRequest{userId = id, createdAt = 1_800_000_000,
 			kemAlgorithm = .MLKEM768})
 	next := bannedActorTestNext(kind)
 	open(&rows, "send a room key", "NotMember",
