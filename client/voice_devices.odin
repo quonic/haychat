@@ -290,6 +290,9 @@ VOICE_NO_MICROPHONE_PROBLEM :: "No default audio device available"
 // There is one, but the system's default is still the one that went.
 VOICE_MICROPHONE_PENDING_PROBLEM :: "your system is still switching to another one"
 
+// The user chose to have none.
+VOICE_LISTEN_ONLY_PROBLEM :: "No microphone is chosen in Settings → Voice"
+
 // Why there is no microphone, for the voice bar, temp-allocated. problem is SDL's error; refused
 // says that Windows' privacy settings keep the microphone from programs, which SDL's words
 // ("Access is denied.") do not.

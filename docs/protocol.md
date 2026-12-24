@@ -422,13 +422,16 @@ role in the statement that reads or changes, so a holder of every other permissi
   message is refused the same way, and by anyone else with "Attachment not found". A file
   removed for another reason is refused with that reason's sentence.
 - **Quota.** A tombstone counts toward no quota, capacity or `ServerAuthSuccess.attachments
-  .usedBytes`; it still counts toward the hourly upload limit for the hour after its upload.
+  .usedBytes`; it still counts toward the hourly upload limit for the hour after its upload. The
+  capacity does count a tombstone whose file is kept for a
+  [report](#message-reports-protocol-48).
 - **Usage.** `ClientAdminAttachmentUsage{}` is answered by `ServerAdminAttachmentUsage{usedBytes,
   capacityBytes, freeBytes, freeBytesKnown, accounts}`: every stored byte that is not a tombstone
-  (an upload in progress counts with the size it reserved), `HAYCHAT_ATTACHMENT_CAPACITY_BYTES`
-  (0 = no cap), the free space on the blob directory's volume (`freeBytesKnown` false when the
-  server could not read it), and the top 100 accounts by those bytes as
-  `AttachmentAccountUsage{userId, bytes, count}`, largest first.
+  (an upload in progress counts with the size it reserved) and the files kept for a
+  [report](#message-reports-protocol-48), except those of the admin who asks,
+  `HAYCHAT_ATTACHMENT_CAPACITY_BYTES` (0 = no cap), the free space on the blob directory's volume
+  (`freeBytesKnown` false when the server could not read it), and the top 100 accounts by the
+  bytes their quota counts as `AttachmentAccountUsage{userId, bytes, count}`, largest first.
 - **Removal without a client.** `deploy/sql/remove-attachment.sql` makes the same tombstone
   (with no `removed_by_user_id`, kind Operator, and since protocol 29 a removal log row with no
   admin and an optional `-v reason=...`) but cannot reach the server: the server's hourly pass
@@ -523,7 +526,8 @@ admin", also one the server had lost and one whose message was deleted.
   gone can no longer be bound, resumed or downloaded; a blob with a transfer in progress is
   never swept. At startup the storage worker also lists every file older than an hour, and the
   server deletes those without a row, or whose row is in a state that has no such file (a part
-  file of a finished blob, any file of a tombstone). Two guards against a wrong restore order
+  file of a finished blob, any file of a tombstone that is not kept for a
+  [report](#message-reports-protocol-48)). Two guards against a wrong restore order
   (#131) keep every such file instead, with a warning: the `attachments` table has no row at
   all, or more than 10% of the listed files and more than 10 of them are orphans (the files that
   the startup sweep and the tombstone pass delete meanwhile count as neither).
@@ -611,8 +615,10 @@ ID, so history pagination and read markers stay stable.
   that migration left no IDs to reserve. Its files become Removed tombstones in the
   same statement (D8), kind MessageDeleted: their downloads end with "The message with this file
   was deleted", the files are deleted, and every reader hears `ServerAttachmentRemoved` for each
-  before the tombstone. A moderation delete also writes the files to the removal log (reason
-  "Message deleted"), with the account that deleted the message as the one that removed them.
+  before the tombstone. (The files of a reported message may stay on the server's disk for those
+  who handle the [report](#message-reports-protocol-48); what is sent is the same.) A moderation
+  delete also writes the files to the removal log (reason "Message deleted"), with the account
+  that deleted the message as the one that removed them.
 - **Moderation deletes** (protocol 45, #154). Everything is checked in the statement that
   deletes. An admin deletes any room message and need not be a member. Any other account needs
   `RoomPermission.ManageMessages` in that room, from a role's grant there or from
@@ -819,6 +825,37 @@ admins only.
   through the ordinary `ClientAttachmentDownloadBegin`; the download check has this as one more
   case. A sealed file opens with the key inside the message.
 
+**Files that stay for a report** (#316, schema migration 33; no new field or message type). When a
+message's sender deletes it while a report that lists its files is open, they stay on the server
+for those who handle such a report. So does a single file when its sender, an admin, removes it
+from their own message with `ClientAdminRemoveAttachment`.
+
+- They are Removed tombstones like those of every other delete, with the kind MessageDeleted. All
+  readers get the same `ServerAttachmentRemoved` and `ServerRoomMessageDeleted` or
+  `ServerDirectMessageDeleted`, every running download ends (a handler's too, who may start again),
+  and later ones are refused. They do not count toward the sender's quota. The server's capacity
+  counts them, so a server at its limit does not get their space back yet. That names nobody.
+- A file that its sender removed is a tombstone like that of every other removal, with the kind
+  Admin: the same `ServerAttachmentRemoved` to the readers, the same `ServerAdminActionResult` and
+  the same row in the removal log. If that admin deletes the message as well, or did so before,
+  whichever came first holds the file.
+- For a handler the download is allowed, and `MessageReportEntry.attachments` lists the file
+  without `removed`. `removalKind` then says how it went for everybody else: MessageDeleted or
+  Admin (0 for a file that is simply there). For everyone else, and for a handler once the file is
+  gone, it is removed. `ServerAttachmentRemoved` does not say who removed the file, so a handler's
+  client that hears the kind Admin asks for the list again.
+- Only a report of the original lists files (above), so a report of an edit keeps none.
+- They go when the last open report that lists them is closed (in that statement), when another
+  admin removes one (`ClientAdminRemoveAttachment`), with the message's room, and 30 days after the
+  delete or the removal, by the hourly pass, also while a report is open. No reader hears of any of
+  this, because for them the file is gone already. The removal log gets its row for the other
+  admin's removal. An admin who owns the file is not shown that row (the entry IDs have a gap
+  there), and gets "Attachment not found" for a removal of their own.
+- A moderator's delete of somebody else's message, or another admin's removal of its file, keeps
+  nothing, and neither does a report that is filed after the delete. The delete looks for open
+  reports in the statement that deletes, so of two that arrive together the one that is committed
+  first decides. A report that comes second is still filed, without its files.
+
 **Checking.** The handler's client runs `checkMessageReport` with its own pin of the sender's
 identity key and the pinned server key. A sender it has not met is fetched and pinned as for any
 message. Nothing the server says replaces a step of this:
@@ -849,6 +886,7 @@ everybody read the same text
 
 **How long it is kept.** Until a handler closes it, then 90 days; the hourly pass then deletes the
 row with the copied bytes and the key. Deleting the message or the room does not touch the report.
+Files are not part of it (above).
 Deleting the reported account deletes the reports about it; the reports an account filed or closed
 stay without its name.
 
@@ -2324,7 +2362,9 @@ camera and one screen stream.
   `ServerVideoKeyframeRequest{roomId, kind}`: at most one per stream every 500 ms (a request in
   between waits for the interval, so the sender gets one, not none), and each viewer session may
   ask 4 times a second; the rest are dropped. A sender should still send a keyframe every 10 s
-  (camera) or 30 s (screen).
+  (camera) or 30 s (screen). A viewer whose first keyframe did not get through, because the sender
+  or the relay dropped it, receives nothing at all, whatever the sender sends after it: a client
+  that gets no keyframe after it started to receive a stream should ask for one (#358).
 - **Lost fragments** (protocol 44, #223). A viewer asks the relay for fragments it is missing
   with a `VideoNack` (`common/video_wire.odin`), a channel 3 datagram of its own kind: it reaches
   the network thread, which holds the fragments, without the router and without waiting behind
@@ -2450,7 +2490,10 @@ camera and one screen stream.
   lost base frame (or one that does not decode or open) stops decoding until a keyframe, which
   it asks for at once and then once a second while it waits and none is arriving, at most four a second in all, but
   never for a picture above the size limit or while the sender's voice key is missing (the voice
-  key request covers that). Once a second it reports every stream that sent or lost anything.
+  key request covers that). When no keyframe arrives at all after the server began to forward a
+  stream (a subscription at Low or Full, also after Paused; a camera's first list; a new run), it
+  asks after 2 s and again 2, 4 and then every 8 s later (#358). It asks for nothing of a stream
+  that is Off or Paused. Once a second it reports every stream that sent or lost anything.
   Cameras are left at the server's Low unless `video_receive_cameras` is off (then Off); screens
   stay Off until the user watches; while the main pane shows another room every subscription is
   sent as Paused (V11), and a placement layer's wish waits 500 ms before it is sent.

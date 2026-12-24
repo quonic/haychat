@@ -237,10 +237,13 @@ one server, and keep chatting anywhere while you are.
   - In **Settings → Voice**, check that the right microphone and speakers are chosen.
   - On Windows, "Microphone not available: Windows keeps it from programs" means what it says:
     turn on **Let desktop apps access your microphone** in Windows' Settings → **Privacy &
-    security** → **Microphone**, and join again.
-  - Check that you are not muted or deafened. HayChat mutes you by itself when it had no
-    microphone and you plug in another one than before ("Microphone found: …" in the voice bar):
+    security** → **Microphone**, and go back to HayChat.
+  - Check that you are not muted or deafened. HayChat mutes you by itself when you joined without
+    a microphone, or lost it, and another one comes ("Microphone found: …" in the voice bar):
     press **Unmute**.
+  - **Unmute** does nothing: there is no microphone, or **No microphone (listen only)** is chosen
+    in Settings → Voice. The voice bar says which. If another program has the microphone, close
+    that and press **Unmute** again: it looks for a microphone each time.
   - Open **Test microphone** and speak: the meter should move, and its bar should cross the
     threshold line while you talk. If it stays under the line, move the **voice activity
     threshold** to the left (lower) or raise the **input gain**.

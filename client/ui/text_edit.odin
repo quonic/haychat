@@ -11,6 +11,16 @@ import "core:unicode/utf8"
 TextEditState :: struct {
 	caret:  int,
 	anchor: int, // Other end of the selection; equal to caret when nothing is selected
+	// Where a wrapped line ends and the next one begins at the same byte: the caret is at the
+	// first one's end. Any other move, and typing, ends that.
+	atLineEnd: bool,
+	// Up and Down go to this x, also behind a shorter line. Ends in the same way.
+	column:    Maybe(f32),
+}
+
+// The caret at offset, with nothing selected.
+TextEditState_at :: proc(offset: int) -> TextEditState {
+	return {caret = offset, anchor = offset}
 }
 
 TextEdit_hasSelection :: proc(st: TextEditState) -> bool {
@@ -26,8 +36,16 @@ TextEdit_selectedText :: proc(buf: []u8, st: TextEditState) -> string {
 	return string(buf[lo:hi])
 }
 
-TextEdit_setCaret :: proc(st: ^TextEditState, offset: int, extend: bool) {
+TextEdit_setCaret :: proc(
+	st: ^TextEditState,
+	offset: int,
+	extend: bool,
+	atLineEnd := false,
+	column: Maybe(f32) = nil,
+) {
 	st.caret = offset
+	st.atLineEnd = atLineEnd
+	st.column = column
 	if !extend {
 		st.anchor = offset
 	}
@@ -37,7 +55,7 @@ TextEdit_setCaret :: proc(st: ^TextEditState, offset: int, extend: bool) {
 // end at or after it stays with its text.
 TextEdit_inserted :: proc(st: ^TextEditState, from, size: int) {
 	if st.caret >= from {
-		st.caret += size
+		TextEdit_setCaret(st, st.caret + size, true)
 	}
 	if st.anchor >= from {
 		st.anchor += size
@@ -45,8 +63,8 @@ TextEdit_inserted :: proc(st: ^TextEditState, from, size: int) {
 }
 
 TextEdit_selectAll :: proc(st: ^TextEditState, buf: []u8) {
-	st.anchor = 0
-	st.caret = len(buf)
+	TextEdit_setCaret(st, 0, false)
+	TextEdit_setCaret(st, len(buf), true)
 }
 
 // Keeps both ends inside the buffer and on rune boundaries. The buffer can change between
@@ -134,13 +152,14 @@ prevWordBoundary :: proc(str: string, offset: int) -> int {
 	return offset
 }
 
-// Returns the word, whitespace run, or single grapheme under offset, for double-click selection.
+// Returns the word, whitespace run, or single grapheme under offset, for double-click selection,
+// and at a line's end what is before it.
 wordBounds :: proc(str: string, offset: int) -> (lo, hi: int) {
 	if len(str) == 0 {
 		return 0, 0
 	}
 	offset := runeStartAtOrBefore(transmute([]u8)str, clamp(offset, 0, len(str)))
-	if offset == len(str) {
+	if offset == len(str) || (str[offset] == '\n' && offset > 0 && str[offset - 1] != '\n') {
 		offset = prevGraphemeBoundary(str, offset)
 	}
 	r, _ := utf8.decode_rune_in_string(str[offset:])
@@ -267,6 +286,7 @@ TextEdit_deleteForward :: proc(st: ^TextEditState, buf: ^[dynamic]u8, byWord: bo
 	str := string(buf[:])
 	hi := byWord ? nextWordBoundary(str, st.caret) : nextGraphemeBoundary(str, st.caret)
 	textEditRemove(buf, st.caret, hi)
+	TextEdit_setCaret(st, st.caret, false)
 	return true
 }
 

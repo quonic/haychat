@@ -70,7 +70,7 @@ transcriptMarkerPlace :: proc(
 	if len(text.str) == 0 {
 		return {}, max(height, markerSize.y)
 	}
-	end := caretRect(ctx, text, len(text.str))
+	end := textLastLineEnd(ctx, text)
 	gap := dp(ctx, 6)
 	if end.x + gap + markerSize.x <= wrapW {
 		// Bottom-aligned with the line, so a smaller marker font would still sit on it.

@@ -31,6 +31,7 @@ Config :: struct {
 	// same as a new one. The numbers are Maybe so that 0, a valid gain and threshold, is not
 	// mistaken for "not set". omitempty keeps unset keys out of config.json.
 	voice_input_device:     string `json:"voice_input_device,omitempty"`,
+	voice_listen_only:      Maybe(bool) `json:"voice_listen_only,omitempty"`,
 	voice_output_device:    string `json:"voice_output_device,omitempty"`,
 	voice_mode:             string `json:"voice_mode,omitempty"`,
 	voice_ptt_key:          string `json:"voice_ptt_key,omitempty"`,
@@ -952,6 +953,7 @@ Config_clone :: proc(config: Config) -> Config {
 		display_name = strings.clone(config.display_name),
 		servers      = make([dynamic]Server, 0, len(config.servers)),
 		voice_input_device = strings.clone(config.voice_input_device),
+		voice_listen_only = config.voice_listen_only,
 		voice_output_device = strings.clone(config.voice_output_device),
 		voice_mode = strings.clone(config.voice_mode),
 		voice_ptt_key = strings.clone(config.voice_ptt_key),

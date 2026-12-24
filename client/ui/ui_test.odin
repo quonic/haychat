@@ -238,6 +238,8 @@ testWordBoundsSelectsWordsAndSpaces :: proc(t: ^testing.T) {
 	testing.expectf(t, str[lo:hi] == "hello", "expected the word, got %q", str[lo:hi])
 	lo, hi = wordBounds(str, 9)
 	testing.expectf(t, str[lo:hi] == "  ", "expected the space run, got %q", str[lo:hi])
+	lo, hi = wordBounds("ab cd\n\nef", 5) // Beside the first line
+	assert(lo == 3 && hi == 5, "expected the first line's last word")
 	lo, hi = wordBounds(str, len(str))
 	testing.expectf(t, str[lo:hi] == "there", "expected the last word, got %q", str[lo:hi])
 }
@@ -611,7 +613,7 @@ testPasswordInputWipesWhatItNoLongerHolds :: proc(t: ^testing.T) {
 	append(&buf, "ab")
 	passwordReserve(&buf, 64)
 	testing.expect(t, string(buf[:]) == "ab", "expected reserving to keep the text")
-	ctx.edit = {2, 2}
+	ctx.edit = TextEditState_at(2)
 	at := raw_data(buf)
 
 	typed := strings.clone("correct horse\r\n", context.temp_allocator)

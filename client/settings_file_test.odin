@@ -43,6 +43,7 @@ testFullConfig :: proc() -> (config: Config) {
 		},
 	)
 	config.voice_input_device = strings.clone("Alice's microphone")
+	config.voice_listen_only = true
 	config.voice_output_device = strings.clone("Alice's speakers")
 	config.voice_mode = strings.clone(VOICE_MODE_PUSH_TO_TALK)
 	config.voice_ptt_key = strings.clone("F5")
