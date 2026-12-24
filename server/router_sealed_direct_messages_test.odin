@@ -14,7 +14,6 @@ import "core:testing"
 
 // A valid DirectMessage envelope from alice (the key given) to an invented recipient key. The
 // caller frees it.
-@(private = "file")
 routerTestEnvelope :: proc(
 	h: ^RouterTestHarness,
 	senderKey: common.IdentityPrivateKeyBytes,

@@ -37,7 +37,7 @@ HEADLESS_USAGE ::
 	"usage: client --headless [--name NAME] [--server HOST:PORT] [--config-dir DIR]\n" +
 	"                         [--connect-timeout MS] [--register]\n" +
 	"                         [--invite-code CODE [--reason TEXT]] [--offline]\n" +
-	"  --name NAME            display name (3 characters to 32 bytes); saved to the profile\n" +
+	"  --name NAME            display name (2 characters to 32 bytes); saved to the profile\n" +
 	"  --server HOST:PORT     the profile's only server; saved to the profile\n" +
 	"  --config-dir DIR       config root for this profile (like XDG_CONFIG_HOME)\n" +
 	"  --connect-timeout MS   how long to wait for the first connection (default 15000)\n" +
@@ -133,7 +133,7 @@ headlessParseOptions :: proc(args: []string) -> (options: HeadlessOptions, err: 
 		switch flag {
 		case "--name":
 			if !common.nicknameIsValid(value) {
-				return {}, "--name must have at least 3 characters, all of them visible, and at " +
+				return {}, "--name must have at least 2 characters, all of them visible, and at " +
 					"most 32 bytes"
 			}
 			options.name = value
@@ -1959,6 +1959,19 @@ HeadlessSendJSON :: struct {
 	queued:          bool,
 }
 
+// A conversation's draft: roomID or peerUserID, the other one 0. inFlight counts the messages to it
+// whose outcome is not known (sent_messages.odin), the ones of an earlier session included.
+HeadlessDraftJSON :: struct {
+	ok:         bool,
+	cmd:        string,
+	serverID:   int,
+	roomID:     int,
+	peerUserID: int,
+	text:       string,
+	files:      []string,
+	inFlight:   int,
+}
+
 // One account in `users`: the directory entry plus the read state of the direct conversation
 // with it (both 0 when there is none), and its admin role and ban (protocol 14).
 HeadlessUserJSON :: struct {
@@ -2128,6 +2141,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"send", 1, 0, .Required, "send ROOM_ID [--attach BLOB]... TEXT...",
 		"sends the rest of the line to a room, with the uploads --attach names (protocol 27; " +
 		"the text may then be empty)", headlessCommandSend},
+	{"draft", 1, 0, .None, "draft ROOM_ID|@USER_ID",
+		"what is in a conversation's draft (messages come back to it), and how many messages " +
+		"to it wait for the server's answer", headlessCommandDraft},
 	{"users", 0, 0, .None, "users",
 		"every account with its online flag, from the cache; requests it if not loaded",
 		headlessCommandUsers},
@@ -3505,6 +3521,39 @@ headlessCommandSend :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedC
 			clientMessageID = headlessClientMessageID(sentID),
 			encrypted = encrypted,
 			queued = queued,
+		},
+	)
+}
+
+headlessCommandDraft :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	kind, conversationID, ok := headlessParseConversation(command.args[0])
+	if !ok {
+		headlessWriteError(harness, command.name, "usage: draft ROOM_ID|@USER_ID")
+		return
+	}
+	state := &harness.state
+	serverID := state.selected_server_id
+	roomID, peerUserID := conversationID, 0
+	if kind == .Direct {
+		roomID, peerUserID = 0, conversationID
+	}
+	draft, _ := State_draftWithReturned(state, serverID, roomID, peerUserID)
+	chips := State_composerFiles(state, serverID, roomID, peerUserID)
+	files := make([]string, len(chips), context.temp_allocator)
+	for chip, index in chips {
+		files[index] = chip.name
+	}
+	headlessWriteJSON(
+		harness,
+		HeadlessDraftJSON {
+			ok = true,
+			cmd = command.name,
+			serverID = serverID,
+			roomID = roomID,
+			peerUserID = peerUserID,
+			text = string(draft[:]),
+			files = files,
+			inFlight = State_messagesInFlight(state, serverID, roomID, peerUserID),
 		},
 	)
 }

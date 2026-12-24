@@ -77,6 +77,54 @@ testMainRouterRefusesMalformedKemKey :: proc(t: ^testing.T) {
 	)
 }
 
+// The name in a hello has the length of a display name in bytes. What it is as a name is decided
+// after the handshake (databaseExecuteUserIdentityResolution).
+@(test)
+testMainRouterChecksTheLengthOfTheName :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	hello := common.ClientHello {
+		version = common.protocolVersion,
+	}
+	// Past the length, a hello without keys is refused for its key.
+	for index in 0 ..< len(hello.clientKemPublicKey) {
+		hello.clientKemPublicKey[index] = 0xff
+	}
+	names := [?][2]string {
+		{"", "Invalid nickname length"},
+		{"A", "Invalid nickname length"},
+		{"Al", "Invalid key exchange key"},
+		{"李明", "Invalid key exchange key"},
+		{
+			strings.repeat("a", common.NICKNAME_MAX_BYTES, context.temp_allocator),
+			"Invalid key exchange key",
+		},
+		{
+			strings.repeat("a", common.NICKNAME_MAX_BYTES + 1, context.temp_allocator),
+			"Invalid nickname length",
+		},
+	}
+	for name, index in names {
+		peerID := u32(index + 1)
+		h.state.connectedPeers[peerID] = true
+		MainRouterState_setPeerSession(&h.state, peerID, RouterPeerSession_init())
+		hello.nickname = name[0]
+		helloBytes, helloOK := common.buildPacketBytes(.ClientHello, hello)
+		assert(helloOK, "expected ClientHello to encode")
+		defer delete(helloBytes)
+		MainRouterState_handleNetworkDataReceived(
+			&h.pm,
+			&h.state,
+			NetworkDataReceived{peerId = peerID, channel = .Chat, data = helloBytes},
+		)
+		routerHandshakeExpectRefusal(&h, peerID, name[1])
+	}
+}
+
 // A peer without session keys cannot hand the router more than PRE_AUTH_PACKET_MAX_BYTES; the
 // router refuses it before decoding. An authenticated session's packets are not bound by it.
 @(test)

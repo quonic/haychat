@@ -715,6 +715,8 @@ HeadlessVideoLocalJSON :: struct {
 	framesEncoded:    u64,
 	keyframes:        u64,
 	encodeErrors:     u64,
+	// Encodes on top of one for each frame, because a frame was too large to send (#351).
+	encodesRepeated:  u64,
 	// Wall-clock time of the capture thread's conversions and of the encode calls (libvpx's
 	// threads included), and frames a newer capture replaced before they were encoded.
 	convertTotalUS:   u64,
@@ -729,6 +731,8 @@ HeadlessVideoLocalJSON :: struct {
 	sentKbps:         int,
 	framesNoKey:      u64,
 	framesTooLarge:   u64,
+	// Not sent because they build on one that was too large.
+	framesUndecodable: u64,
 	framesSealFailed: u64,
 	framesNotJoined:  u64,
 	fragmentsFailed:  u64,
@@ -894,6 +898,7 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 			entry.framesEncoded = engine.framesEncoded
 			entry.keyframes = engine.keyframes
 			entry.encodeErrors = engine.encodeErrors
+			entry.encodesRepeated = engine.encodesRepeated
 			entry.convertTotalUS = engine.convertTotalUS
 			entry.encodeTotalUS = engine.encodeTotalUS
 			entry.encodeMaxUS = engine.encodeMaxUS
@@ -906,6 +911,7 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 			entry.sentKbps = network.kbps
 			entry.framesNoKey = network.framesNoKey
 			entry.framesTooLarge = network.framesTooLarge
+			entry.framesUndecodable = network.framesUndecodable
 			entry.framesSealFailed = network.framesSealFailed
 			entry.framesNotJoined = network.framesNotJoined
 			entry.fragmentsFailed = network.fragmentsFailed
