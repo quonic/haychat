@@ -809,6 +809,15 @@ new encryption key, and restoring the backup from before it gives bob the "set u
 again" notice, not a refused key, and messages open both ways again. No client may print a
 passphrase or a private key.
 
+A backup holds only the digests of the contacts' ML-KEM keys, and a restore signs the account's
+bundle again, so the proof also follows the key digests (protocol 43). After the restore bob's
+digest matches (`user_key_digests`) and bob's bundle is not fetched until the restored client's
+first message, in the encrypted room, needs it. carol, who was away and whose client pinned the
+bundle signed by the old computer, finds the new signature's digest to match, and carol's first
+direct message goes out. The restored profile's first direct message after a restart does too. The
+restored older key has another digest than the one carol pinned in between: carol, away for that
+restore too, fetches it at sign-in, gets the notice and writes to it.
+
 ## Encrypted Rooms
 
 Protocol 18 ([protocol.md](protocol.md#encrypted-rooms-and-the-member-log-protocol-18)).

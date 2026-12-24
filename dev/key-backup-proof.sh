@@ -10,19 +10,29 @@ set -euo pipefail
 #                refused and leave no file; the file is mode 600 and holds none of her keys, her
 #                name or the server's address in the clear.
 #   3. moved on: after the export alice adds carol to the room, so the member log the backup
-#                knows is older than the server's. Then her client quits for good.
+#                knows is older than the server's, and it has no pin for carol. Then alice's client
+#                quits for good, and carol's for now.
 #   4. import:   a new, empty profile (--offline) refuses the backup with a wrong passphrase and
 #                stays as it was, then takes it. It signs in as the same account, with a device
 #                ID of its own and the server's key pinned before the first connection.
-#   5. trust:    bob is still verified with no notice, the room's log verifies at the newer
+#   5. first:    (protocol 43, #259) a backup has only the digest of bob's ML-KEM key. It matches
+#                at sign-in and bob's bundle is not fetched, until the first thing the restored
+#                client seals, a room message, which bob opens.
+#   6. trust:    bob is still verified with no notice, the room's log verifies at the newer
 #                version, and the old direct messages and room messages open.
-#   6. contact:  bob's client, which ran the whole time, saw no key change: alice is still
-#                verified with no notice, and messages open both ways.
-#   7. old:      the account makes a new encryption key after the backup (bob gets the "set up
+#   7. contact:  bob's client, which ran the whole time, saw no key change: alice is still
+#                verified with no notice, and messages open both ways. Carol was away: the digest
+#                of alice's bundle, signed again by the restore, matches carol's pin, carol opens
+#                the room message, and carol's first direct message reaches alice.
+#   8. restart:  the restored profile starts again, every digest matches, and its first direct
+#                message goes out.
+#   9. old:      the account makes a new encryption key after the backup (bob gets the "set up
 #                encryption again" notice), then the old backup is restored over it. The old key
-#                is signed again, so bob gets the notice once more, not a refused key, and
-#                messages open both ways.
-#   8. secrets:  no client printed or logged a passphrase or a private key, and no plaintext is
+#                is signed again, so bob gets the notice once more, not a refused key, and first
+#                messages open both ways. Carol, who pinned the new key and was away for the
+#                restore, fetches the old one at sign-in because its digest differs, gets the
+#                notice, and carol's message opens too.
+#  10. secrets:  no client printed or logged a passphrase or a private key, and no plaintext is
 #                left next to the profiles.
 #
 # dev/live-proof.sh --key-backup (and --all) runs it against its throwaway server. It needs
@@ -147,6 +157,35 @@ send_direct() {
 		"$to did not open $from's message $text" >/dev/null
 }
 
+# keys_heard CLIENT USER_ID START: the user_keys lines about that account after START.
+keys_heard() {
+	tail -n "+$(($3 + 1))" "$work_dir/$1.out" |
+		grep -E "^\\{\"event\":\"user_keys\",.*\"userID\":$2," || true
+}
+
+# key_loaded_since CLIENT USER_ID START: that account's bundle was fetched once after START, and
+# its ML-KEM key is in memory now.
+key_loaded_since() {
+	local heard
+	heard=$(keys_heard "$1" "$2" "$3")
+	[[ $(grep -c . <<<"$heard") == 1 && $(field "$heard" kemKeyLoaded) == true ]] ||
+		fail "client $1 did not load user $2's ML-KEM key once: ${heard:-no user_keys}"
+}
+
+# first_direct FROM TO TO_USER_ID TEXT SINCE: the first message FROM seals to that account since
+# its line SINCE (a start, or a restore). The key store holds only the digest of the account's
+# ML-KEM key, so the message is queued, the bundle is fetched, and TO opens the message.
+first_direct() {
+	local from=$1 to=$2 peerID=$3 text=$4 since=$5 heard start
+	heard=$(keys_heard "$from" "$peerID" "$since")
+	[[ -z "$heard" ]] || fail "$from fetched user $peerID's bundle before it had to: $heard"
+	start=$(lines "$from")
+	send_direct "$from" "$to" "$peerID" "$text"
+	[[ "$last_result" == *'"queued":true'* ]] ||
+		fail "$from had user $peerID's ML-KEM key in memory: $last_result"
+	key_loaded_since "$from" "$peerID" "$start"
+}
+
 # room_message CLIENT TEXT START: waits for an opened message of the encrypted room.
 room_message() {
 	local pattern="^\\{\"event\":\"room_(chat|opened)\",\"serverID\":[0-9]+,\"roomID\":$room_id,.*"
@@ -202,7 +241,6 @@ alice_id=$(user_id b "$alice")
 bob_id=$(user_id a "$bob")
 carol_id=$(user_id a "$carol")
 fetch_keys a "$bob_id" >/dev/null
-fetch_keys a "$carol_id" >/dev/null
 fetch_keys b "$alice_id" >/dev/null
 expect_ok a verify "$bob_id"
 expect_ok b verify "$alice_id"
@@ -256,11 +294,15 @@ done
 
 echo "==> [key-backup] moved on: alice adds carol after the export, then her client quits"
 start=$(lines a)
+cstart=$(lines c)
 expect_ok a room-add "$room_id" "$carol_id"
 room_log a 3 "$start" >/dev/null
+room_log c 3 "$cstart" >/dev/null
 expect_ok a send "$room_id" "backup-room-three-$run_tag"
 room_message b "backup-room-three-$run_tag" "$bstart"
+room_message c "backup-room-three-$run_tag" "$cstart"
 stop_client a
+stop_client c
 echo "    alice's own profile is not used again"
 
 echo "==> [key-backup] import: a wrong passphrase changes nothing, the right one restores"
@@ -303,6 +345,24 @@ if compgen -G "$work_dir/profile-new/haychat/keys.*" >/dev/null; then
 	fail "the import left a staging directory behind"
 fi
 
+echo "==> [key-backup] first: the restored client loads bob's key for its first message"
+digests=$(expect_event n '^\{"event":"user_key_digests",' 0 \
+	"the restored client did not ask for its pins' digests")
+digest_has "$digests" matched "$bob_id" || fail "bob's digest does not match the pin: $digests"
+if digest_has "$digests" matched "$carol_id"; then
+	fail "the backup has a pin for carol, whom alice met after it: $digests"
+fi
+room_log n 3 0 >/dev/null
+heard=$(keys_heard n "$bob_id" 0)
+[[ -z "$heard" ]] || fail "the restored client fetched bob's bundle before it had to: $heard"
+bstart=$(lines b)
+start=$(lines n)
+expect_ok n send "$room_id" "backup-room-four-$run_tag"
+[[ "$last_result" == *'"encrypted":true,"queued":true'* ]] ||
+	fail "the first room message did not wait for its chain: $last_result"
+room_message b "backup-room-four-$run_tag" "$bstart"
+key_loaded_since n "$bob_id" "$start"
+
 echo "==> [key-backup] trust: pins, verified flags and the room's log are the old ones"
 n_sees_b=$(fetch_keys n "$bob_id")
 [[ $(field "$n_sees_b" keyState) == verified && $(field "$n_sees_b" notice) == "" ]] ||
@@ -333,13 +393,31 @@ if grep -vE '"keyState":"verified",.*"notice":"",' <<<"$b_heard"; then
 fi
 send_direct n b "$bob_id" "backup-dm-three-$run_tag"
 send_direct b n "$alice_id" "backup-dm-four-$run_tag"
-bstart=$(lines b)
 start=$(lines n)
-expect_ok n send "$room_id" "backup-room-four-$run_tag"
-room_message b "backup-room-four-$run_tag" "$bstart"
 expect_ok b send "$room_id" "backup-room-five-$run_tag"
 room_message n "backup-room-five-$run_tag" "$start"
+# Carol's pin is of the bundle alice's old computer signed; the digest is of the new signature.
+start_client c2 "$carol" c
+expect_connected c2
+digests=$(expect_event c2 '^\{"event":"user_key_digests",' 0 "carol's client asked for no digests")
+digest_has "$digests" matched "$alice_id" ||
+	fail "alice's bundle, signed again, does not match carol's pin: $digests"
+room_log c2 3 0 >/dev/null
+opened_history c2 history "$room_id" room "backup-room-four-$run_tag"
+first_direct c2 n "$alice_id" "backup-dm-carol-$run_tag" 0
+[[ $(field "$(keys_heard c2 "$alice_id" 0)" notice) == "" ]] ||
+	fail "carol's client reported a key change of alice's"
+stop_client c2
 stop_client n
+
+echo "==> [key-backup] restart: the restored profile's first direct message in a new run"
+start_client r "$alice" new
+expect_connected r
+digests=$(expect_event r '^\{"event":"user_key_digests",' 0 "the profile asked for no digests")
+digest_has "$digests" matched "$bob_id" "$carol_id" ||
+	fail "the restored profile's pins do not match after a restart: $digests"
+first_direct r b "$bob_id" "backup-dm-restart-$run_tag" 0
+stop_client r
 
 echo "==> [key-backup] old: a backup older than the account's encryption key"
 # createdAt counts in seconds, and only a newer bundle replaces a pin.
@@ -357,8 +435,15 @@ moved_encryption_key=$(config_value new encryption_public_key)
 expect_event b "^\\{\"event\":\"user_keys\",.*\"userID\":$alice_id,.*\"notice\":\"set_up_again\"" \
 	"$bstart" "bob got no notice for alice's new encryption key" >/dev/null
 send_direct m b "$bob_id" "backup-dm-moved-$run_tag"
+# Carol pins the new key and is away again while the backup is restored.
+start_client c3 "$carol" c
+expect_connected c3
+expect_event c3 "^\\{\"event\":\"user_keys\",.*\"userID\":$alice_id,.*\"notice\":\"set_up_again\"" \
+	0 "carol got no notice for alice's new encryption key" >/dev/null
+stop_client c3
 sleep 1.1
 bstart=$(lines b)
+start=$(lines m)
 key_command m key-import "$backup" "$passphrase"
 [[ "$last_result" == '{"ok":true,'* ]] || fail "the import over a used profile failed"
 expect_ok m wait connected 10000
@@ -372,7 +457,18 @@ restored=$(expect_event b \
 	$(field "$restored" canEncrypt) == true ]] ||
 	fail "bob does not encrypt to alice's restored key: $restored"
 send_direct b m "$alice_id" "backup-dm-five-$run_tag"
-send_direct m b "$bob_id" "backup-dm-six-$run_tag"
+first_direct m b "$bob_id" "backup-dm-six-$run_tag" "$start"
+start_client c4 "$carol" c
+expect_connected c4
+digests=$(expect_event c4 '^\{"event":"user_key_digests",' 0 "carol's client asked for no digests")
+digest_has "$digests" fetching "$alice_id" ||
+	fail "carol's client did not fetch alice's other key at sign-in: $digests"
+restored=$(expect_event c4 "^\\{\"event\":\"user_keys\",.*\"userID\":$alice_id," 0 \
+	"carol's client never got alice's restored key")
+[[ $(field "$restored" encryptionPublicKey) == "$old_encryption_key" &&
+	$(field "$restored" notice) == set_up_again ]] ||
+	fail "carol did not hear of the restored key: $restored"
+send_direct c4 m "$alice_id" "backup-dm-seven-$run_tag"
 
 echo "==> [key-backup] secrets: no passphrase or private key was printed or left behind"
 secrets=("$passphrase" "only eleven" "not the passphrase")
@@ -396,5 +492,5 @@ extra=$(find "$work_dir"/profile-new/haychat \( -name '*.tmp*' -o -name 'keys.*'
 
 stop_client m
 stop_client b
-stop_client c
+stop_client c4
 echo "==> [key-backup] PASS"

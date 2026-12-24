@@ -40,8 +40,9 @@ set -euo pipefail
 #   --key-backup    only the key backup proof (dev/key-backup-proof.sh, #84): an export, an
 #                   empty profile that restores it and signs in as the same account with the
 #                   same pins, verified flags and room log and opens its old encrypted
-#                   messages, a contact who sees no key change, and a backup older than the
-#                   account's encryption key
+#                   messages, a contact who sees no key change, first messages while the
+#                   contacts' ML-KEM keys are known only by digest (protocol 43), and a backup
+#                   older than the account's encryption key
 #   --registration  only the registration proof (dev/registration-proof.sh): Invite only,
 #                   invite codes (an inviter's, expired, revoked and used up), an invite link,
 #                   Invite + approval (approved live and declined), a room code that makes a
