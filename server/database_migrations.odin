@@ -1970,6 +1970,28 @@ DATABASE_DEVICES_CHECKS ::
 	"('user encryption keys key index', " +
 	"to_regclass('user_encryption_keys_by_key') IS NOT NULL)"
 
+// Migration 29 (the moderation log by person, protocol 51, #303): the index for what one account
+// did, next to moderation_log_by_target for what was done to one.
+//
+// And the indexes that the removal log lacked: its two message columns are ON DELETE SET NULL, so
+// deleting a room read the whole log once for every message. Every other column that references a
+// message has its index (testMessageReferencesAreIndexedAgainstPostgreSQL). Most rows name no
+// message of one kind, and a delete never looks for those. Never edit it; append a migration
+// instead.
+DATABASE_MIGRATION_29_MODERATION_BY_ACTOR_SQL ::
+	"CREATE INDEX moderation_log_by_actor ON moderation_log (actor_user_id, id); " +
+	"CREATE INDEX attachment_removals_by_chat_message ON attachment_removals " +
+	"(chat_message_id) WHERE chat_message_id IS NOT NULL; " +
+	"CREATE INDEX attachment_removals_by_direct_message ON attachment_removals " +
+	"(direct_message_id) WHERE direct_message_id IS NOT NULL;"
+
+// What migration 29 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_MODERATION_BY_ACTOR_CHECKS ::
+	"('moderation_log actor index', to_regclass('moderation_log_by_actor') IS NOT NULL), " +
+	"('attachment_removals message indexes', " +
+	"to_regclass('attachment_removals_by_chat_message') IS NOT NULL " +
+	"AND to_regclass('attachment_removals_by_direct_message') IS NOT NULL)"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -2135,6 +2157,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		sql = DATABASE_MIGRATION_28_DEVICES_SQL,
 		checks = DATABASE_DEVICES_CHECKS,
 	},
+	{
+		version = 29,
+		name = "moderation log by actor",
+		sql = DATABASE_MIGRATION_29_MODERATION_BY_ACTOR_SQL,
+		checks = DATABASE_MODERATION_BY_ACTOR_CHECKS,
+	},
 }
 
 DATABASE_SCHEMA_VALIDATION_PREFIX :: "WITH checks(name, valid) AS (VALUES "
@@ -2289,6 +2317,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_NAMED_KEYS_CHECKS +
 	", " +
 	DATABASE_DEVICES_CHECKS +
+	", " +
+	DATABASE_MODERATION_BY_ACTOR_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

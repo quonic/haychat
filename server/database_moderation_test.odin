@@ -28,6 +28,7 @@ testModerationActionLiteralsMatchTheEnum :: proc(t: ^testing.T) {
 		.DeleteRole  = DATABASE_MODERATION_DELETE_ROLE_SQL,
 		.MoveRole    = DATABASE_MODERATION_MOVE_ROLE_SQL,
 		.SetRoles    = DATABASE_MODERATION_SET_ROLES_SQL,
+		.InviteRoles = DATABASE_MODERATION_INVITE_ROLES_SQL,
 	}
 	for literal, action in literals {
 		assert(
@@ -45,6 +46,7 @@ moderationLogTestRead :: proc(
 	actor: int,
 	before := 0,
 	limit := 0,
+	filter := common.ModerationLogFilter{},
 ) -> common.DatabaseModerationResult {
 	response := databaseExecuteRequest(
 		conn,
@@ -53,6 +55,7 @@ moderationLogTestRead :: proc(
 			actorUserId = actor,
 			beforeId = before,
 			limit = limit,
+			filter = filter,
 		},
 	)
 	defer IPC__database_query_response_deinit(response)
@@ -627,14 +630,21 @@ testBansListAgainstPostgreSQL :: proc(t: ^testing.T) {
 	all := moderationLogTestRead(conn, .Bans, admin)
 	assert(
 		len(all.bans) == 3 &&
-		all.bans[0].reason == "much spam" &&
-		all.bans[0].bannedByUserId == admin &&
-		all.bans[1].userId == hidden,
+		all.bans[0].userId == hidden &&
+		all.bans[1].reason == "much spam" &&
+		all.bans[1].bannedByUserId == admin,
 		fmt.tprintf("expected an admin to see all three, got %v", all.bans),
 	)
 
 	limited := moderationLogTestRead(conn, .Bans, admin, limit = 2)
-	assert(limited.hasMore && len(limited.bans) == 2, "expected the two newest and more")
+	assert(limited.hasMore && len(limited.bans) == 2, "expected the first two and more")
+	rest := moderationLogTestRead(conn, .Bans, admin, before = byMod, limit = 2)
+	assert(
+		!rest.hasMore && len(rest.bans) == 1 && rest.bans[0].userId == sqlBanned,
+		fmt.tprintf("expected the ban by hand after them, got %v", rest),
+	)
+	none := moderationLogTestRead(conn, .Bans, admin, before = sqlBanned)
+	assert(none.permitted && !none.hasMore && len(none.bans) == 0, "expected nothing after it")
 
 	for reader in ([]int{kicker, byMod}) {
 		refused := moderationLogTestRead(conn, .Bans, reader)
@@ -642,6 +652,156 @@ testBansListAgainstPostgreSQL :: proc(t: ^testing.T) {
 			!refused.permitted && len(refused.bans) == 0,
 			fmt.tprintf("expected account %d refused, got %v", reader, refused),
 		)
+	}
+}
+
+// More bans than a page holds (#303): the pages have every one of them once, whatever is banned
+// and unbanned between two of them.
+@(test)
+testBansBeyondOnePageAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "bans_pages")
+	admin := databaseHierarchyTestUser(conn, "pages-admin", databaseRoleTestAdminRoleID(conn))
+	BANNED :: 2 * common.ADMIN_BANS_PAGE_MAX + 7
+	// The accounts' IDs and the times of their bans run against each other, and every tenth was
+	// banned at the same moment.
+	databaseHierarchyTestExec(
+		conn,
+		fmt.tprintf(
+			"INSERT INTO users (nickname, banned_at, ban_reason) SELECT 'pages-' || n, " +
+			"now() - (n - n %% 10) * interval '1 minute', 'reason ' || n " +
+			"FROM generate_series(1, %d) n ORDER BY n",
+			BANNED,
+		),
+	)
+	databaseHierarchyTestUser(conn, "pages-free")
+
+	seen := make(map[int]bool, context.temp_allocator)
+	before, pages := 0, 0
+	for {
+		page := moderationLogTestRead(conn, .Bans, admin, before = before)
+		pages += 1
+		assert(page.permitted, "expected an admin to read the bans")
+		for ban in page.bans {
+			assert(
+				!seen[ban.userId] && (before == 0 || ban.userId < before),
+				fmt.tprintf("expected account %d once, below %d", ban.userId, before),
+			)
+			seen[ban.userId] = true
+			before = ban.userId
+		}
+		if !page.hasMore {
+			break
+		}
+		assert(
+			len(page.bans) == common.ADMIN_BANS_PAGE_MAX && pages < 5,
+			fmt.tprintf("expected full pages, got %d bans on page %d", len(page.bans), pages),
+		)
+		if pages == 1 {
+			// One that was listed is unbanned and banned again, now the newest ban of all.
+			databaseHierarchyTestExec(
+				conn,
+				fmt.tprintf("UPDATE users SET banned_at = clock_timestamp() WHERE id = %d", before),
+			)
+		}
+	}
+	assert(
+		pages == 3 && len(seen) == BANNED,
+		fmt.tprintf("expected %d bans on 3 pages, got %d on %d", BANNED, len(seen), pages),
+	)
+}
+
+// The log about one account, by one, and of what one did to the other (#303), in pages.
+@(test)
+testModerationLogOfOnePersonAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "moderation_log_person")
+	mods := databaseHierarchyTestRole(conn, "mods", {.KickMembers, .RenameMembers})
+	admin := databaseHierarchyTestUser(conn, "person-admin", databaseRoleTestAdminRoleID(conn))
+	mod := databaseHierarchyTestUser(conn, "person-mod", mods)
+	bob := databaseHierarchyTestUser(conn, "person-bob")
+	eve := databaseHierarchyTestUser(conn, "person-eve")
+	kick :: proc(conn: pg.Conn, actor, target: int, reason: string) {
+		databaseAdminTestExpect(
+			conn,
+			{action = .Kick, actorUserId = actor, targetUserId = target, reason = reason},
+			.Applied,
+			reason,
+		)
+	}
+	kick(conn, mod, bob, "1")
+	kick(conn, mod, eve, "2")
+	kick(conn, admin, bob, "3")
+	kick(conn, admin, mod, "4")
+	kick(conn, mod, bob, "5")
+	// About a role, by the admin; and by an operator, who is nobody to filter for.
+	databaseRoleTestExpect(
+		conn,
+		{action = .Save, actorUserId = admin, name = "person-role"},
+		.Applied,
+		"a role",
+	)
+	databaseHierarchyTestExec(
+		conn,
+		fmt.tprintf(
+			"INSERT INTO moderation_log (action, target_user_id, target_name, reason) " +
+			"VALUES (4, %d, 'person-bob', '7')",
+			bob,
+		),
+	)
+
+	reasons :: proc(page: common.DatabaseModerationResult) -> string {
+		list := make([dynamic]string, 0, context.temp_allocator)
+		for entry in page.entries {
+			append(&list, entry.action == .CreateRole ? "role" : entry.reason)
+		}
+		return strings.join(list[:], ",", context.temp_allocator)
+	}
+	Case :: struct {
+		what:     string,
+		filter:   common.ModerationLogFilter,
+		expected: string,
+	}
+	for testCase in ([?]Case {
+			{"everybody", {}, "7,role,5,4,3,2,1"},
+			{"about bob", {targetUserId = bob}, "7,5,3,1"},
+			{"by the moderator", {actorUserId = mod}, "5,2,1"},
+			{"by the admin", {actorUserId = admin}, "role,4,3"},
+			{"what the moderator did to bob", {targetUserId = bob, actorUserId = mod}, "5,1"},
+			{"by bob", {actorUserId = bob}, ""},
+			{"about nobody there is", {targetUserId = eve + 1000}, ""},
+		}) {
+		page := moderationLogTestRead(conn, .Log, admin, filter = testCase.filter)
+		assert(
+			page.permitted && !page.hasMore && reasons(page) == testCase.expected,
+			fmt.tprintf("%s: expected %s, got %v", testCase.what, testCase.expected, page),
+		)
+	}
+	// Pages of the filtered log: the cursor and hasMore count only what passes.
+	filter := common.ModerationLogFilter{targetUserId = bob}
+	first := moderationLogTestRead(conn, .Log, admin, limit = 3, filter = filter)
+	assert(first.hasMore && reasons(first) == "7,5,3", fmt.tprintf("got %v", first))
+	second := moderationLogTestRead(
+		conn,
+		.Log,
+		admin,
+		before = first.entries[2].id,
+		limit = 3,
+		filter = filter,
+	)
+	assert(!second.hasMore && reasons(second) == "1", fmt.tprintf("got %v", second))
+	exact := moderationLogTestRead(conn, .Log, admin, limit = 4, filter = filter)
+	assert(!exact.hasMore && len(exact.entries) == 4, "expected no page after the last entry")
+	// The filter gives nobody else the log.
+	for reader in ([?]int{mod, bob}) {
+		refused := moderationLogTestRead(conn, .Log, reader, filter = {targetUserId = reader})
+		assert(!refused.permitted && len(refused.entries) == 0, "expected only admins to read")
 	}
 }
 

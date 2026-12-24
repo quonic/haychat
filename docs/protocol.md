@@ -213,6 +213,7 @@ version below therefore needs clients and servers rebuilt together.
 | 48 | Reporting a message to those who moderate, with the sender's signature as proof (#267, [below](#message-reports-protocol-48)): `ClientReportMessage`, `ServerMessageReportResult`, `ClientListMessageReports`, `ServerMessageReports`, `ClientCloseMessageReport` and `ServerMessageReportChanged` (wire values 255 to 260), with schema migration 26 (`message_reports`, `message_report_files`) |
 | 49 | Named encryption keys (#85, forward secrecy package F0, [below](#named-keys-and-envelope-version-3-protocol-49)): every new envelope is version 3, whose wraps name the encryption key they were made for, whose signed core holds a hash tree root over the wraps instead of a directory, and a commitment to the message key; every new sealed room message is version 2, with the same commitment. The server refuses an envelope with a wrap for an outdated key with `ServerSealRefused{clientMessageId, roomId, epoch, chainId, userIds}` (wire value 261), and the client seals again. `RoomKeyEnvelope` and `ServerVoiceKeyPayload` gain `wrapPosition` and `wrapPath`. Changing an encryption key is limited per account. Schema migration 27. Stored version 1 and 2 envelopes and version 1 room messages keep opening |
 | 50 | Several devices per account, the server's part (#86, [below](#several-devices-per-account-protocol-50)): `ClientHello.clientDeviceKey` in place of `clientIdentityPublicKey`, `ClientAuthRequest.claims` (`ClientSignInClaims{accountKey, registering, renameAccount}`) under the signature, `ServerAuthSuccess.device` (`SignInDevice{listNames, number, confirmed}`); key bundle version 3, signed by a device for one server (`ClientPublishEncryptionKey.deviceLists`, `UserKeyBundle.bundleVersion`, `deviceTag` and `deviceLists`, `ServerUserKeys.deviceLists`); the digest of a whole account (`UserKeyDigest` lost `createdAt`); and `ClientConfirmSignIn`, `ServerDeviceListRequired`, `ServerDeviceRefused`, `ClientStoreDeviceLists`, `ClientFetchDeviceLists`, `ServerDeviceLists`, `ServerUserDevicesChanged` (wire values 262 to 268), with schema migration 28. A server refuses every device list and every second device until the last part of #86 is there |
+| 51 | The moderation log of one person and every ban (#303, [below](#role-hierarchy-and-moderation-log-protocol-47)): `filter` (`ModerationLogFilter{targetUserId, actorUserId}`) in `ClientAdminListModerationLog` and `ServerAdminModerationLog`, `ModerationAction.InviteRoles` 14 for the roles an invite code gave, and `beforeId` in `ClientAdminListBans` and `ServerAdminBans`, which now come in pages by account ID; no new message, with schema migration 29 (an index) |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -862,9 +863,15 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   [33](#bans-and-log-managers-protocol-33)). `ServerAdminActionResult.failedRoomIds` and the rooms
   in its message are sent only to a requester who holds ManageRoomMembers; admins read the rooms'
   names in the ban's moderation log entry, whoever made the ban.
-- **Moderation log.** `ClientAdminListModerationLog{beforeId}` (admins; 0 for the newest page,
-  otherwise the oldest entry ID held) is answered by
-  `ServerAdminModerationLog{beforeId, entries, hasMore}`, at most 50 entries newest first.
+- **Moderation log.** `ClientAdminListModerationLog{beforeId, filter}` (admins; 0 for the newest
+  page, otherwise the oldest entry ID held) is answered by
+  `ServerAdminModerationLog{beforeId, filter, entries, hasMore}`, at most 50 entries newest first.
+  `filter` (protocol 51, #303) is `ModerationLogFilter{targetUserId, actorUserId}`: only entries
+  about the one account, only those of what the other did, or with both what one did to the
+  other; 0 is anybody. Accounts are matched by ID, so a renamed one keeps its entries, and an
+  operator's entries cannot be asked for by themselves. `hasMore` counts what passes the filter.
+  The answer repeats `beforeId` and `filter`, by which a client that changed its filter meanwhile
+  drops it. A negative cursor or ID is refused with "Invalid admin request".
   `ModerationLogEntry{id, action, createdAt, actorUserId, actorName, targetUserId, targetName,
   roleId, roleName, newName, nameLocked, reason, permissionsBefore, permissionsAfter, rolesAdded,
   rolesRemoved, placeBefore, placeAfter, roomsFailed}`: `actorUserId` is 0 for an operator's SQL
@@ -873,11 +880,21 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   that still listed the account, and a field that the action has no use for is empty.
   `ModerationAction` is pinned: GrantAdmin 1,
   RevokeAdmin 2, Rename 3, Kick 4, Ban 5, Unban 6, Restrict 7, Unrestrict 8, CreateRole 9, EditRole
-  10, DeleteRole 11, MoveRole 12, SetRoles 13; a client shows a newer value neutrally.
-- **Bans.** `ClientAdminListBans{}` (BanMembers) is answered by `ServerAdminBans{bans, hasMore}`,
-  the 500 newest bans of accounts the requester may see: `AdminBan{userId, reason, bannedAt,
-  bannedByUserId, bannedByName}`, the last two 0 and empty for a ban made in SQL or before the log.
-  The banned account itself learns the reason only.
+  10, DeleteRole 11, MoveRole 12, SetRoles 13, InviteRoles 14; a client shows a newer value
+  neutrally. InviteRoles (protocol 51) is written when a new account gets roles from its invite
+  code, at the sign-up or, with approval, when the approved account is made: the account is the
+  target, whoever made the code the actor (0 for a code made in SQL), with `rolesAdded` and the
+  permissions before and after. The entry names neither the code nor who approved the request.
+- **Bans.** `ClientAdminListBans{beforeId}` (BanMembers) is answered by
+  `ServerAdminBans{beforeId, bans, hasMore}`, at most 500 bans of accounts the requester may see:
+  `AdminBan{userId, reason, bannedAt, bannedByUserId, bannedByName}`, the last two 0 and empty for
+  a ban made in SQL or before the log. Since protocol 51 they come in pages, the highest account
+  ID first: `beforeId` 0 asks for the first page and the last `userId` of a page for the one after
+  it. (Until then the answer was the 500 newest bans.) An account's ID stays what it is, so that a
+  ban or unban between two pages neither repeats nor skips anybody else. A client asks for the
+  pages one after the other, since it shows the reason beside each banned account, but takes only
+  the page it asked for last and stops after 20 of them (10,000 bans), whatever `hasMore` says; it
+  then tells the user that some are missing. The banned account itself learns the reason only.
 - Wire values: `ClientAdminMoveRole` 250, `ClientAdminListModerationLog` 251,
   `ServerAdminModerationLog` 252, `ClientAdminListBans` 253, `ServerAdminBans` 254.
 
