@@ -23,6 +23,7 @@ CacheTestRow :: struct {
 	deleted:         bool,
 	deletion:        common.SignatureBytes,
 	edit:            common.MessageEdit, // Borrowed strings; id 0 for none
+	files:           []common.AttachmentRef, // What the server lists
 }
 
 CACHE_TEST_TIME :: "2026-12-01 10:00:00+00"
@@ -127,6 +128,7 @@ cacheTestStored :: proc(row: CacheTestRow, stripped: bool) -> common.StoredDirec
 		content           = strings.clone(""),
 		clientMessageId   = row.clientMessageID,
 		deleted           = row.deleted,
+		attachments       = common.AttachmentRefs_clone(row.files),
 	}
 	if row.deleted {
 		message.deletion = {strings.clone(CACHE_TEST_TIME), row.deletion}
@@ -822,6 +824,96 @@ testMessageCacheFollowsHistoryPages :: proc(t: ^testing.T) {
 	)
 	State_messageCacheForgetRequests(bob, DM_E2EE_TEST_SERVER)
 	testing.expect_value(t, len(bob.messageCache.historyRequests), 0)
+}
+
+// #142: the file of a kept message goes by what the server's page says of it now, and by its
+// refusal when it was removed after the page came.
+@(test)
+testMessageCachePicturesGoWithTheirFile :: proc(t: ^testing.T) {
+	test: CacheTestDirect
+	cacheTestDirectInit(&test, "hc85_direct_pictures")
+	defer cacheTestDirectDeinit(&test)
+	bob := &test.bob
+	layout, _ := common.attachmentEncryptedLayout(2000)
+	files := [1]common.AttachmentRef{{blobId = {0 = 7, 15 = 1}, size = layout.storedSize}}
+	append(
+		&test.alice.attachmentUploads,
+		UploadedAttachment {
+			serverID = DM_E2EE_TEST_SERVER,
+			recipientUserID = DM_E2EE_TEST_BOB,
+			blobId = files[0].blobId,
+			encrypted = true,
+			key = {0 = 9},
+			storedSize = layout.storedSize,
+			fileSize = 2000,
+			name = strings.clone("meme.png"),
+			mediaType = strings.clone("image/png"),
+		},
+	)
+	send, envelope, _ := dmTestSend(
+		&test.alice,
+		DM_E2EE_TEST_BOB,
+		"look at this",
+		files[0].blobId,
+	)
+	rows := [1]CacheTestRow {
+		{
+			id = 100,
+			senderID = DM_E2EE_TEST_ALICE,
+			clientMessageID = send.clientMessageID,
+			sealed = envelope,
+			timestamp = CACHE_TEST_TIME,
+			files = files[:],
+		},
+	}
+	cacheTestDirectPage(&test, rows[:])
+	cacheTestPump(bob)
+
+	ref := AttachmentFileRef {
+		serverID       = DM_E2EE_TEST_SERVER,
+		kind           = .Direct,
+		conversationID = DM_E2EE_TEST_ALICE,
+		messageID      = 100,
+	}
+	// The page still lists the file, and the server refuses it.
+	cacheTestStart(bob, test.root)
+	bob.pictures.statusOverride = .Ready
+	bob.transferWorker = new(ClientTransferWorker)
+	bob.transferWorker.nextID = 1
+	cacheTestDirectPage(&test, rows[:], stripped = true)
+	cacheTestPump(bob)
+	cacheTestExpectText(t, bob, 100, "look at this")
+	testing.expect_value(t, State_showPicture(bob, ref), "")
+	State_pollPictures(bob, time.tick_now())
+	load := State_picture(bob, ref)
+	if !testing.expect(t, load != nil && load.status == .Loading, "expected it asked for") {
+		return
+	}
+	event := ClientTransferEvent {
+		kind     = .Error,
+		serverID = DM_E2EE_TEST_SERVER,
+		id       = load.transferID,
+		message  = strings.clone(common.ATTACHMENT_REMOVED_MESSAGE),
+		toMemory = true,
+		removed  = .Admin,
+	}
+	State_pictureTransferEvent(bob, &event)
+	ClientTransferEvent_deinit(&event)
+	State_pollPictures(bob, time.tick_now())
+	testing.expect(t, State_picture(bob, ref) == nil, "expected the refused picture dropped")
+	testing.expect_value(t, State_pictureRule(bob, ref), PictureRule.None)
+	cacheTestExpectText(t, bob, 100, "look at this")
+
+	// The page says so itself.
+	files[0].removed = true
+	files[0].removalKind = .Admin
+	cacheTestStart(bob, test.root)
+	cacheTestDirectPage(&test, rows[:], stripped = true)
+	cacheTestPump(bob)
+	cacheTestExpectText(t, bob, 100, "look at this")
+	file, ok := State_attachmentFile(bob, ref)
+	testing.expect(t, ok && file.removed && file.removalKind == .Admin && file.name == "meme.png")
+	testing.expect_value(t, State_pictureRule(bob, ref), PictureRule.None)
 }
 
 // alice's sealed edit of row.

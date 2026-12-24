@@ -682,6 +682,7 @@ State_roomDeleted :: proc(state: ^State, serverID, roomID: int) {
 	ServerRoomCache_removeRoom(State_serverRoomCache(state, serverID), roomID)
 	State_fallBackFromRemovedRoom(state, serverID, roomID)
 	State_voiceRoomRemoved(state, serverID, roomID)
+	State_setPicturesLoadHere(state, serverID, .Room, roomID, false)
 	State_requestRoomList(state, serverID)
 }
 

@@ -60,15 +60,16 @@ Usage: ./dev.sh <command> [args]
 Checks (each run uses fresh containers and a throwaway database):
   check                 compile checks and leak-checked test suites (./check.sh)
   live [--all|--harness|--admin|--access|--e2ee|--key-backup|--message-cache|
-        --registration|--sign-in|--attachments|--edits|--reports|--database|--voice|
-        --video|--ui|--sql|--measure|--e2ee-measure|NAME...]
+        --registration|--sign-in|--attachments|--pictures|--edits|--reports|--database|
+        --voice|--video|--ui|--sql|--measure|--e2ee-measure|NAME...]
                         live server + client proof against a throwaway database; --admin
                         runs the two-client admin proof, --access the room access proof,
                         --e2ee the encryption key proof, --key-backup the key backup proof,
                         --message-cache the message cache proof,
                         --registration the sign-up proof, --sign-in what the network sees of
                         a sign-in,
-                        --attachments the file proof, --edits the message edit proof,
+                        --attachments the file proof, --pictures which pictures load into
+                        memory, --edits the message edit proof,
                         --reports the message report proof,
                         --database the server lock and lost connection proof,
                         --voice the two-process voice proof, --video the video proof,

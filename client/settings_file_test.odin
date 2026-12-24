@@ -57,6 +57,7 @@ testFullConfig :: proc() -> (config: Config) {
 	config.video_screen_fps = 30
 	config.register_url_handler = false
 	config.remove_photo_details = false
+	config.picture_auto_load = false
 	config.video_camera_device = strings.clone("Alice's camera")
 	config.video_camera_resolution = strings.clone("360p")
 	config.video_camera_fps = 15
@@ -68,6 +69,9 @@ testFullConfig :: proc() -> (config: Config) {
 	home.display_name = strings.clone("Alice at home")
 	home.use_invite_code = true
 	home.video_screen_restore_token = strings.clone("restore-token-123")
+	assert(Server_setPictureRoom(home, 3, true), "expected a room whose pictures load")
+	seven := pictureIdentity({0 = 7})
+	assert(Server_setPicturePerson(home, 7, seven, true), "expected a person written to")
 	assert(Server_setUserVoice(home, 7, 0.4, false), "expected a volume")
 	assert(Server_setUserVoice(home, 8, 1, true), "expected a mute")
 	assert(Server_setUserVoice(home, 9, 1.75, true), "expected both")
@@ -136,7 +140,9 @@ testCollectKeys :: proc(keys: ^[dynamic]string, type: typeid, prefix: string) {
 			element = info.elem.id
 		}
 		key := fmt.tprintf("%s%s", prefix, name)
-		if element != nil {
+		// A list that is left out as a whole is one key, and so is one of plain values.
+		whole := slice.contains(SETTINGS_FILE_LEFT_OUT[:], key)
+		if element != nil && !whole && reflect.is_struct(type_info_of(element)) {
 			testCollectKeys(keys, element, fmt.tprintf("%s.", key))
 		} else {
 			append(keys, key)

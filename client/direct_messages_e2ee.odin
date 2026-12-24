@@ -291,6 +291,15 @@ State_directOpenContent :: proc(
 	entry.files = files.files
 	entry.filesChanged = files.changed
 	entry.signedWith = opened.identityKey
+	// #142: only what was opened from the page just now, against the keys that are pinned now. A
+	// message from the cache opens with the keys kept with it, and says nothing about today's.
+	State_pictureNoteOwnMessage(
+		state,
+		serverID,
+		keys.ownUserID,
+		message,
+		entry.security.protection,
+	)
 	if !message.deleted {
 		State_messageCacheDirectOpened(state, serverID, entry, opened)
 	}
@@ -334,6 +343,9 @@ State_openDirectPreview :: proc(
 		files = &opened,
 	)
 	DirectConversationEntry_setFiles(entry, opened.files[:], opened.changed)
+	if !entry.lastDeleted {
+		State_pictureNoteOwnMessage(state, serverID, selfUserID, message, security.protection)
+	}
 	wipeString(entry.lastContent)
 	delete(entry.lastContent)
 	entry.lastContent = content

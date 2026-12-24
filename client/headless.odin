@@ -334,6 +334,10 @@ HeadlessEventKind :: enum {
 	AttachmentUsage,
 	// Protocol 29 (#138): ServerAdminAttachmentRemovals, a page of the removal log.
 	AttachmentRemovals,
+	// Pictures (#142, headless_pictures.odin): what is in memory now, and what is not any more.
+	PictureLoaded,
+	PictureFailed,
+	PictureDropped,
 	// Protocol 47 (#113, headless_moderation.odin): ServerAdminModerationLog, a page of the
 	// moderation log, and ServerAdminBans.
 	ModerationLog,
@@ -428,6 +432,9 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.AttachmentRemoved = "attachment_removed",
 	.AttachmentUsage = "attachment_usage",
 	.AttachmentRemovals = "attachment_removals",
+	.PictureLoaded  = "picture_loaded",
+	.PictureFailed  = "picture_failed",
+	.PictureDropped = "picture_dropped",
 	.ModerationLog = "moderation_log",
 	.AdminBans      = "admin_bans",
 	.MessageEdited  = "message_edited",
@@ -2381,6 +2388,19 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"admins: a page of the attachment removal log, newest first (BEFORE_ID: the oldest " +
 		"id held, for the next page); answered by attachment_removals (entries, hasMore)",
 		headlessCommandAttachRemovals},
+	{"picture-view", 1, 1, .None, "picture-view ROOM_ID|@USER_ID|off [MESSAGES]",
+		"the newest MESSAGES (default 20) of that conversation are in view, so their pictures " +
+		"load into memory as the rules allow: picture_loaded, picture_failed, picture_dropped",
+		headlessCommandPictureView},
+	{"picture-show", 3, 0, .None, "picture-show ROOM_ID|@USER_ID MESSAGE_ID INDEX",
+		"loads that picture because the user asked for it, whatever the conversation's rule",
+		headlessCommandPictureShow},
+	{"picture-auto", 1, 1, .None, "picture-auto [ROOM_ID|@USER_ID] on|off",
+		"loads pictures by themselves or not: everywhere, or Always load pictures here",
+		headlessCommandPictureAuto},
+	{"pictures", 0, 0, .None, "pictures",
+		"the decoder's status, and every file in view or in memory with its rule, status and " +
+		"the sha256 of its bytes", headlessCommandPictures},
 	{"msg-edit", 2, 0, .Optional, "msg-edit ROOM_ID MESSAGE_ID [--forge] [--unchecked] TEXT...",
 		"edits your room message (signed; protocol 30); answered by message_edited, or a " +
 		"protocol_error. --forge sends a bad signature, --unchecked skips the local own-message " +
@@ -2575,10 +2595,12 @@ HeadlessHarness :: struct {
 	// reconnect-latency's and dm-history-time's probe, and line-times (headless_measure.odin).
 	measure:              HeadlessMeasureProbe,
 	lineTimes:            bool,
+	pictures:             HeadlessPictures, // headless_pictures.odin
 }
 
 HeadlessHarness_deinit :: proc(harness: ^HeadlessHarness) {
 	HeadlessLatencyProbe_deinit(&harness.latency)
+	HeadlessPictures_deinit(&harness.pictures)
 	State_deinit(&harness.state)
 	delete(harness.connectAttempts)
 	harness.connectAttempts = nil
@@ -3046,6 +3068,7 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	headlessPollVoice(harness)
 	headlessPollVideo(harness)
 	headlessDrainTransferEvents(harness)
+	headlessPollPictures(harness)
 	// #285: key requests that failed go out again.
 	State_e2eeTick(&harness.state)
 	State_pollMessageCache(&harness.state)

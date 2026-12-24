@@ -1,9 +1,10 @@
 # HayChat: pictures in the chat (#142) (2026-12-24)
 
-> **Status (2026-12-24).** Design for #142. Package I1, the decoder on Linux, is written; what it
-> changed or decided is worked in below. The maintainer's decisions are in section 13. Still open
-> from I1: a run inside Flatpak and on an older kernel (section 14). Package I0, the trial on
-> Windows, is done: the decoder can be locked down there (section 3, What the trial found).
+> **Status (2026-12-24).** Design for #142. Packages I1, the decoder on Linux, and I4,
+> loading, are written; what they changed or decided is worked in below. The maintainer's
+> decisions are in section 13. Still open from I1: a run inside Flatpak and on an older kernel
+> (section 14). Package I0, the trial on Windows, is done: the decoder can be locked down there
+> (section 3, What the trial found).
 > Protocol and migration numbers are placeholders: each package takes the next free number when
 > it merges.
 
@@ -321,8 +322,9 @@ The buffer for the pixels is allocated after these checks. A process that was ta
 only show a wrong picture. It cannot read a file, reach the network or see another message.
 
 **Another version** in the answer means that HayChat was updated while it runs, or that a picture
-took its decoder over and wants pictures turned off. So that picture counts as failed, the check
-runs again, and only the check decides: it has never seen a picture from anyone.
+took its decoder over and wants pictures turned off. So the check runs again, and only the check
+decides: it has never seen a picture from anyone. If the program is ours after all, the picture
+crashed its decoder. If not, there are no pictures, and nothing counts against this one.
 
 **Pixels** are red, green, blue, alpha, 8 bits each, with the alpha not multiplied in: what SDL
 calls `RGBA32`. A picture is shrunk by averaging the area behind each pixel, with the alpha
@@ -651,7 +653,7 @@ the size and the turn before and after the cleaning, and so does the fuzzer.
 | Pixels, playing animation | 4 million | 1920×1080 is 2 million; larger ones show their first picture |
 | Time, still picture | 5 s for the whole exchange | Largest allowed: 0.4 s here; leaves room for a much slower PC |
 | Time, animation | 5 s to the first picture, 1 s for each further one | |
-| Pictures in memory, as files | 64 MB, least recently used goes first | About 30 photos or 200 memes |
+| Pictures in memory, as files | 64 MB and 512 pictures, least recently used goes first | About 30 photos or 200 memes; the number is for rooms full of tiny ones and for failed ones |
 | Textures | 64 MB, least recently used goes first | At least 27 full cards at 2× density |
 
 **Memory of the decoders (P23).** Every process has a hard limit (section 3). There are two
@@ -779,7 +781,47 @@ it stays on the device. New `config.json` keys:
 | --- | --- | --- |
 | `picture_auto_load`, `picture_play_animations` | Top level | on, on |
 | `picture_rooms` | Per server | Room IDs with **Always load pictures here** |
-| `picture_people` | Per server | Account ID and yes or no, like `user_voice` |
+| `picture_people` | Per server | Account ID and yes or no, like `user_voice`; a yes with the SHA-256 of the person's pinned identity key |
+| `picture_server_key` | Per server | The server key that the two lists belong to |
+
+### Details for package I4
+
+- `picture_server_key` was added because room and account IDs mean something only on one server. An
+  older client that changes a server's address clears the pin and keeps entries it does not know
+  (#307), so the lists have to say themselves whose they are. No new `config_version`: an older
+  client can leave all of these keys alone.
+- `picture_play_animations` comes with I6, the first package that reads it. The two switches and the
+  menu entries come with I5; until then the keys can be changed in `config.json` and in the harness.
+- The mark in `picture_people` is set already, in every client, so that conversations are right on
+  the day I5 comes. An own message whose signature verified but which could not be decrypted counts.
+- A yes in `picture_people` is for the person with the identity key that was pinned then. After the
+  server's database was reset, or a change of key, somebody else may have the account ID, so the
+  yes no longer counts, until the user writes to them again. That message has to be encrypted: the
+  signature of an unencrypted one covers the ID and not the key. A no holds whatever the key is.
+- A failed picture is remembered, so that a broken file of 10 MB is not downloaded again each time
+  it scrolls past. It goes like the others when there are 512.
+- The lists have limits: 256 rooms and 1024 people. One more pushes out the oldest room, or the
+  oldest person with a yes, whose button comes back until the user writes again. A no is never
+  pushed out.
+- There is no queue to keep: each poll picks the next picture from what is in view.
+- A picture in a message that someone reported (#267) never loads by itself for those who handle the
+  report.
+- **Settings files (#68)** carry none of the four. `picture_auto_load` protects the user,
+  like `remove_photo_details`: a file from someone else must not switch it on again. `picture_rooms`
+  loosens a protection for one room, `picture_people` tells whom the user has written to, and
+  `picture_server_key` means nothing without them.
+- **The server's pace.** It hands the pace of a session to one download until that one's window is
+  full. On a fast connection that is to the end of the file, so a **Save…** that finds a slot may
+  still wait for two pictures that are already loading, about 5 seconds for 20 MB. New pictures
+  wait for the save. Sharing the pace evenly would be a small change in the server, good to have
+  with I5; nothing breaks without it.
+- **With #315** (messages kept on the device). A message from there never marks a person: it opens
+  with the keys kept with it, also after the contact's key has changed. So a profile that lost its
+  marks but not its messages shows the button until the user writes again.
+- **Removed while this client was away.** The notice goes only to who is connected. When the server
+  refuses a picture for that reason, its file counts as removed from then on and the picture is
+  dropped. "Attachment not found" leaves it failed: a server whose file directory is missing for a
+  while says that too.
 
 **What the server learns.** Each download tells it that this session fetched this file at this
 time. Today it learns that only for files someone saves. New is:
@@ -828,7 +870,11 @@ cleared in the same Settings → Storage. *Rejected:* **a cache of our own now**
 second key scheme and a second storage page before the first exists. **Plain files on
 disk**: pictures of encrypted rooms would be readable by any program of the user.
 
-**When a picture must go (P13).** One procedure forgets a blob: it stops its download and decoder,
+**When a picture must go (P13).** I4 does this the other way round: every poll looks each picture's
+message up again and drops the picture when its file is not there any more. So nothing can forget to
+call a procedure; the conditions below are the same, and a ban is one more. What was planned:
+
+One procedure forgets a blob: it stops its download and decoder,
 frees its texture and bytes, deletes its cache file, and closes the larger view if it shows it.
 It is called when
 
