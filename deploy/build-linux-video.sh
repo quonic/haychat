@@ -22,7 +22,7 @@ die() {
 	exit 1
 }
 
-# The wrapper's C API (client/vpx SYMBOL_NAMES, and hcv_encoder_last_picture for its tests);
+# The wrapper's C API (client/vpx SYMBOL_NAMES, and two more for its tests);
 # deploy/build-windows-video.sh has the same list.
 VIDEO_EXPORTS=(
 	hcv_abi_version
@@ -33,6 +33,7 @@ VIDEO_EXPORTS=(
 	hcv_encoder_set_bitrate
 	hcv_encoder_encode
 	hcv_encoder_last_picture
+	hcv_encoder_blocks_changed
 	hcv_encoder_error
 	hcv_encoder_destroy
 	hcv_decoder_create

@@ -18,10 +18,14 @@
  * does not change that. So hcv_encoder_encode looks at each frame's size and encodes a picture
  * again when it has to (#351, encodeAgain below).
  *
+ * When something on a screen stops moving, libvpx has to be shown that its reference is older than
+ * the picture before (#377, showStaleBlocks below).
+ *
  * Copyright (c) 2026 the HayChat authors. Same licence as HayChat (see LICENSE).
  */
 #include "haychat_video.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,6 +70,17 @@
 #define HCV_SHARPEN_MAX_STEP 6
 #define HCV_SHARPEN_STEP_BYTES (HCV_MAX_FRAME_BYTES * 6 / 10)
 
+/* libvpx compares a picture with the one before in blocks of this size (showStaleBlocks). */
+#define HCV_BLOCK_SIZE 64
+
+/* A block of the luma: a hash of it in this picture, in the one before, and in the one that the
+ * base layer's last frame shows. */
+typedef struct HcvBlock {
+	uint64_t now;
+	uint64_t last;
+	uint64_t base;
+} HcvBlock;
+
 struct HcvEncoder {
 	vpx_codec_ctx_t codec;
 	vpx_codec_enc_cfg_t cfg;
@@ -82,6 +97,11 @@ struct HcvEncoder {
 	int64_t coarseSincePTS;
 	int baseQuantizer;
 	int sharpenStep;
+	/* For showStaleBlocks: the blocks, row by row (NULL when it has nothing to do), how many of
+	 * them libvpx got changed this time, and the luma they are changed in. */
+	HcvBlock *blocks;
+	int blocksChanged;
+	uint8_t *changedLuma;
 	char error[HCV_ERROR_SIZE];
 };
 
@@ -279,6 +299,11 @@ static void setCodecError(HcvEncoder *encoder, const char *what) {
 		} \
 	} while (0)
 
+/* How many blocks a picture has in this direction, the last one maybe a smaller one. */
+static int blocksAcross(int size) {
+	return (size + HCV_BLOCK_SIZE - 1) / HCV_BLOCK_SIZE;
+}
+
 static int openEncoder(HcvEncoder *encoder, const HcvEncoderConfig *config) {
 	if (!fillEncoderConfig(encoder, config)) {
 		snprintf(encoder->error, sizeof(encoder->error), "no default VP9 configuration");
@@ -329,6 +354,11 @@ static int openEncoder(HcvEncoder *encoder, const HcvEncoderConfig *config) {
 		svc.scaling_factor_den[0] = 1;
 		HCV_CONTROL(encoder, VP9E_SET_SVC_PARAMETERS, &svc);
 	}
+	if (screen && config->temporalLayers > 1) {
+		/* Without the memory the pictures go to libvpx as they are. */
+		encoder->blocks = (HcvBlock *)calloc((size_t)blocksAcross(config->width) *
+			(size_t)blocksAcross(config->height), sizeof(HcvBlock));
+	}
 	return 1;
 }
 
@@ -337,6 +367,11 @@ static void closeEncoder(HcvEncoder *encoder) {
 		vpx_codec_destroy(&encoder->codec);
 		encoder->initialised = 0;
 	}
+	free(encoder->blocks);
+	encoder->blocks = NULL;
+	encoder->blocksChanged = 0;
+	free(encoder->changedLuma);
+	encoder->changedLuma = NULL;
 }
 
 HCV_EXPORT int32_t hcv_abi_version(void) {
@@ -468,7 +503,8 @@ static int32_t encodeOnce(HcvEncoder *encoder, const vpx_image_t *raw, int64_t p
 		 * flags when it decides whether others will refer to a frame, and without any here
 		 * those of the frame before would still count. After one that updates nothing, it
 		 * leaves the loop filter out of its own copy of the keyframe, and from then on
-		 * predicts from pictures that no decoder has (#384). */
+		 * predicts from pictures that no decoder has (#384). Either of the two flags is enough
+		 * for that; both together say what a keyframe does. */
 		flags = VPX_EFLAG_FORCE_KF | VP8_EFLAG_FORCE_GF | VP8_EFLAG_FORCE_ARF;
 	}
 	if (layers > 1) {
@@ -510,6 +546,90 @@ static int32_t encodeOnce(HcvEncoder *encoder, const vpx_image_t *raw, int64_t p
 		}
 	}
 	return HCV_OK;
+}
+
+/* Not against anybody: it only has to tell two pictures of one screen apart. */
+static uint64_t hashBlock(const uint8_t *pixels, int stride, int width, int height) {
+	uint64_t a = 0x9e3779b97f4a7c15ull;
+	uint64_t b = 0xc2b2ae3d27d4eb4full;
+	for (int y = 0; y < height; y++, pixels += stride) {
+		int x = 0;
+		for (; x + 16 <= width; x += 16) {
+			uint64_t words[2];
+			memcpy(words, pixels + x, sizeof(words));
+			a = (a ^ words[0]) * 0x9e3779b97f4a7c15ull;
+			a ^= a >> 29;
+			b = (b ^ words[1]) * 0xc2b2ae3d27d4eb4full;
+			b ^= b >> 31;
+		}
+		for (; x < width; x++) {
+			a = (a ^ pixels[x]) * 0x9e3779b97f4a7c15ull;
+			a ^= a >> 29;
+		}
+	}
+	return a ^ (b * 3);
+}
+
+/* Makes libvpx see where a screen's picture differs from the frame's reference (#377).
+ *
+ * For screens libvpx looks for motion only when a picture differs from the one before it. With
+ * layers that is wrong once after every change: when a page stops scrolling, its picture is the
+ * same as the one before, but LAST is up to four pictures old and shows the page somewhere else.
+ * Without the motion the whole page is encoded from nothing. At 3840x2160 that is a frame that is
+ * too large, and then, as a keyframe at a coarse quantizer, a page that is a blur for seconds, each
+ * time that scrolling stops.
+ *
+ * So a block that is the same as in the last picture but not as in LAST gets one of its pixels
+ * changed by one level: nobody sees that, but libvpx's comparison does. It is over with the next
+ * frame of the base layer, so while a screen stands still, nothing is changed and nothing copied.
+ *
+ * Only frames at an even place in the layer period need it. The others also refer to the picture
+ * right before them (LAST at place 1, GOLDEN at place 3), and there libvpx is right. So of two
+ * pictures in a row only one is changed, and they always differ.
+ *
+ * The change is made in a copy of the luma: the picture is the caller's, who may be showing it. */
+static void showStaleBlocks(HcvEncoder *encoder, vpx_image_t *raw, int keyframe) {
+	int width = encoder->config.width;
+	int height = encoder->config.height;
+	const uint8_t *luma = raw->planes[0];
+	int stride = raw->stride[0];
+	int staleReference = !keyframe && encoder->framesSinceKeyframe % 2 == 0;
+	encoder->blocksChanged = 0;
+	HcvBlock *block = encoder->blocks;
+	for (int y = 0; y < height; y += HCV_BLOCK_SIZE) {
+		int rows = height - y < HCV_BLOCK_SIZE ? height - y : HCV_BLOCK_SIZE;
+		for (int x = 0; x < width; x += HCV_BLOCK_SIZE, block++) {
+			int columns = width - x < HCV_BLOCK_SIZE ? width - x : HCV_BLOCK_SIZE;
+			block->now = hashBlock(luma + (ptrdiff_t)y * stride + x, stride, columns, rows);
+			int change = staleReference && block->now == block->last &&
+				block->now != block->base;
+			block->last = block->now;
+			if (!change) {
+				continue;
+			}
+			if (encoder->changedLuma == NULL) {
+				encoder->changedLuma = (uint8_t *)malloc((size_t)width * (size_t)height);
+				if (encoder->changedLuma == NULL) {
+					continue;
+				}
+			}
+			if (encoder->blocksChanged == 0) {
+				CopyPlane(luma, stride, encoder->changedLuma, width, width, height);
+				raw->planes[0] = encoder->changedLuma;
+				raw->stride[0] = width;
+			}
+			encoder->changedLuma[(ptrdiff_t)y * width + x] ^= 1;
+			encoder->blocksChanged++;
+		}
+	}
+}
+
+/* Notes what the base layer's last frame shows, which is what the frames after it refer to. */
+static void noteBaseBlocks(HcvEncoder *encoder) {
+	int count = blocksAcross(encoder->config.width) * blocksAcross(encoder->config.height);
+	for (int index = 0; index < count; index++) {
+		encoder->blocks[index].base = encoder->blocks[index].now;
+	}
 }
 
 /* The finest and coarsest quantizer from the next frame on. libvpx gives them to every temporal
@@ -584,7 +704,12 @@ static int32_t encodeAgain(HcvEncoder *encoder, const vpx_image_t *raw, int64_t 
  *   by time alone one frame would carry all the detail, and be too large each time.
  *
  * Whatever the pictures, it is at most three encodes more in each HCV_COARSE_HOLD, one for each of
- * the quantizers above. */
+ * the quantizers above.
+ *
+ * At a low bitrate the base layer may never reach the finest quantizer, and this goes on for good.
+ * That is 32 us a frame, and better than an end once the bitrate alone holds the quantizer back: a
+ * page that was scrolled at 8 Mbit/s and then is a frame every 500 ms gives the rate control room
+ * at once, and without the second rule the next frame was too large again. */
 static int32_t sharpen(HcvEncoder *encoder, int64_t pts) {
 	int finest = finestQuantizer(&encoder->config);
 	int coarsest = HCV_QUANTIZER_MAX;
@@ -660,9 +785,12 @@ HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image
 			return result;
 		}
 	}
+	int keyframe = forceKeyframe || encoder->forceNextKeyframe;
+	if (encoder->blocks != NULL) {
+		showStaleBlocks(encoder, &raw, keyframe);
+	}
 	HcvEncodedFrame frame;
-	int32_t result = encodeOnce(encoder, &raw, pts, forceKeyframe || encoder->forceNextKeyframe,
-		&frame);
+	int32_t result = encodeOnce(encoder, &raw, pts, keyframe, &frame);
 	if (result != HCV_OK) {
 		return result;
 	}
@@ -681,6 +809,9 @@ HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image
 	if (encoder->coarseQuantizer != 0 && frame.temporalID == 0) {
 		learnStep(encoder, &frame);
 	}
+	if (encoder->blocks != NULL && frame.temporalID == 0) {
+		noteBaseBlocks(encoder);
+	}
 	callback(userdata, &frame);
 	return 1;
 }
@@ -695,6 +826,11 @@ HCV_EXPORT int32_t hcv_encoder_last_picture(HcvEncoder *encoder, HcvImage *out) 
 		setCodecError(encoder, "vpx_codec_control(VP9_GET_REFERENCE)");
 		return HCV_ERROR_CODEC;
 	}
+	if (last.img.planes[0] == NULL || last.img.d_w == 0 || last.img.d_h == 0) {
+		/* libvpx calls that a success. */
+		snprintf(encoder->error, sizeof(encoder->error), "no picture was encoded yet");
+		return HCV_ERROR_ARGUMENT;
+	}
 	memset(out, 0, sizeof(*out));
 	for (int plane = 0; plane < 3; plane++) {
 		out->planes[plane] = last.img.planes[plane];
@@ -703,6 +839,10 @@ HCV_EXPORT int32_t hcv_encoder_last_picture(HcvEncoder *encoder, HcvImage *out) 
 	out->width = (int32_t)last.img.d_w;
 	out->height = (int32_t)last.img.d_h;
 	return HCV_OK;
+}
+
+HCV_EXPORT int32_t hcv_encoder_blocks_changed(const HcvEncoder *encoder) {
+	return encoder != NULL ? encoder->blocksChanged : 0;
 }
 
 HCV_EXPORT const char *hcv_encoder_error(const HcvEncoder *encoder) {

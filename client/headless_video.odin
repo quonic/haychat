@@ -517,10 +517,12 @@ headlessCommandVideoViewing :: proc(harness: ^HeadlessHarness, command: ^Headles
 	headlessWriteJSON(harness, HeadlessOKJSON{ok = true, cmd = command.name})
 }
 
-// video-loss FRACTION: drops that share of received video datagrams (HAYCHAT_TEST_FAULTS builds).
+// video-loss FRACTION [even]: drops that share of received video datagrams, each by chance or the
+// original fragments evenly (HAYCHAT_TEST_FAULTS builds).
 headlessCommandVideoLoss :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
 	fraction, ok := strconv.parse_f64(command.args[0])
-	if !ok || fraction < 0 || fraction > 1 {
+	even := command.argCount > 1
+	if !ok || fraction < 0 || fraction > 1 || (even && command.args[1] != "even") {
 		headlessVideoUsage(harness, command)
 		return
 	}
@@ -531,7 +533,7 @@ headlessCommandVideoLoss :: proc(harness: ^HeadlessHarness, command: ^HeadlessPa
 			if !transport.videoFaults.initialized {
 				videoFaultsInit(&transport.videoFaults)
 			}
-			videoFaultsSetLoss(&transport.videoFaults, fraction)
+			videoFaultsSetLoss(&transport.videoFaults, fraction, even)
 		}
 		ClientNetworkWorker_unlock(state.networkWorker)
 		headlessWriteJSON(harness, HeadlessOKJSON{ok = true, cmd = command.name})

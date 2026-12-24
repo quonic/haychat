@@ -660,7 +660,7 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video-load` | Asks for the server's video load as an admin (`ClientAdminVideoLoad`, protocol 37): `ok` at once, then `video_load`. A non-admin gets `protocol_error "Admin permission required"`. |
 | `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. In a plaintext room they claim to be sealed instead, so the server's relay drops them and tells this client (`video_drops`, reason `UnexpectedSeal`). |
 | `video-delay MS` | Hands on the video datagrams this client receives MS (0 to 2000) later, as if the round trip were that much longer; see [Video Loss Injection](#video-loss-injection). |
-| `video-loss FRACTION` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened; see [Video Loss Injection](#video-loss-injection). |
+| `video-loss FRACTION [even]` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened: each by chance, or with `even` exactly that share of the original fragments; see [Video Loss Injection](#video-loss-injection). |
 
 ### Video Events
 
@@ -702,7 +702,8 @@ all too large), and:
   subscription), `fragments`, `bytes`, `kbps`, `layer` (the highest temporal layer received in
   the last second, -1 for none), the reassembly counters `duplicates`, `late`, `mismatched`,
   `framesComplete`, `framesIncomplete`, `framesLost` (frames of the layers received that never
-  came or stayed incomplete: the base layer always, a higher one while its frames keep coming),
+  came or stayed incomplete: the base layer always, a higher one while its frames keep coming;
+  never what was not sent to this client while the stream was `off` or `paused`),
   the repairs (protocol 44): `fragmentsLost` (by the network, before any repair, as the receiver
   report counts them), `fragmentsAsked` (each try counts), `nacksSent`, `fragmentsRepaired`,
   `repairsUnused` (came too late, or the original did after all), `framesRepaired` (complete only
@@ -737,6 +738,12 @@ build refuses it). The drops are counted in `video-stats` as `network.dropped.Fa
 same share of the `VideoNack`s the client sends is lost too, and of the repairs like of
 everything else.
 
+Each datagram is lost by chance, so in some seconds much more is lost than the share says: at 5 %
+two receiver reports in a row can hold over 10 %, and the server then lowers the layer, as it
+should. A proof of what the server does at a given loss uses `video-loss FRACTION even`: of the
+original fragments exactly that share is lost, at 0.05 one of every 20 at a random place among
+them, while NACKs and repairs are still lost by chance.
+
 The round trip on one host is near zero, which makes repairs look better than they are.
 `HAYCHAT_TEST_VIDEO_DELAY_MS` (0 to 2000), or `video-delay MS` while the client runs, hands each
 received datagram on that much later. All of the added round trip is on the way to the viewer,
@@ -756,15 +763,18 @@ with 80 ms more round trip; at 30 % its layer falls to the base, the server coal
 requests, and its layer is back at the top about 15 s after the loss stops; frames of A that claim
 a seal in the plaintext room are dropped by the relay, which A hears of (`video_drops`,
 `relayDrops`); when that happens to the keyframe with which A's screen starts for B, B asks for
-another one by itself after 2 s and sees the screen (#358); as an admin A refuses a second stream at one per room, ends the
-camera by turning camera video off, lowers the camera bitrate (the target reaches A and its sent
-rate follows within seconds: from a few hundred kbps to under 100), scales both targets into a 600
-kbps budget (and `video-load` shows A both streams lowered, the budget in use and measured egress,
-while B, no admin, is refused) and pauses the screen nobody watches; taking `share-screen` from the
-room ends B's share and refuses a new one; A leaving voice empties B's list; and in an encrypted
-room A's camera opens for B and C, at B also under 5 % loss with repairs, frames with a forged
-header fail to open at both, and after A removes C only B keeps decoding. It restores the server's
-video settings, also after a failure, and takes about two minutes.
+another one by itself after 2 s and sees the screen (#358); while B looks at another room for 10 s
+(`video-viewing 0`) and a third client D goes on watching A's camera, what B is not sent does not
+count as lost, so B keeps the top layer when it comes back (#376); as an admin A refuses a second
+stream at one per room, ends the camera by turning camera video off, lowers the camera bitrate
+(the target reaches A and its sent rate follows within seconds: from a few hundred kbps to under
+100), scales both targets into a 600 kbps budget (and `video-load` shows A both streams lowered,
+the budget in use and measured egress, while B, no admin, is refused) and pauses the screen nobody
+watches; taking `share-screen` from the room ends B's share and refuses a new one; A leaving voice
+empties B's list; and in an encrypted room A's camera opens for B and C, at B also under 5 % loss
+with repairs, frames with a forged header fail to open at both, and after A removes C only B keeps
+decoding. It restores the server's video settings, also after a failure, and takes a little over
+two minutes.
 `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and `HAYCHAT_VIDEO_PROOF_LOSS` sets
 the injected loss that is repaired.
 

@@ -455,6 +455,13 @@ textInputMoveVertically :: proc(
 		line += up ? -1 : 1
 		middle := layout.top + (f32(line) + 0.5) * layout.lineSkip
 		offset, atLineEnd = textOffsetAtPoint(ctx, text, {column, middle})
+		// Where one character is on both lines, as a long emoji in a narrow field, only one of its
+		// ends is on the other.
+		if up && offset >= st.caret {
+			offset, atLineEnd = prevGraphemeBoundary(text.str, st.caret), false
+		} else if !up && offset <= st.caret {
+			offset, atLineEnd = nextGraphemeBoundary(text.str, st.caret), false
+		}
 	}
 	TextEdit_setCaret(st, offset, extend, atLineEnd, column)
 }

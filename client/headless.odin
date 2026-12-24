@@ -2414,9 +2414,10 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"rooms: the relay drops them, video_drops)", headlessCommandVideoForge},
 	{"video-delay", 1, 0, .None, "video-delay MS",
 		"add MS to the round trip of received video (test builds)", headlessCommandVideoDelay},
-	{"video-loss", 1, 0, .None, "video-loss FRACTION",
-		"drops that share of received video datagrams (a -define:HAYCHAT_TEST_FAULTS=true " +
-		"build, whose environment can set it at start)", headlessCommandVideoLoss},
+	{"video-loss", 1, 1, .None, "video-loss FRACTION [even]",
+		"drops that share of received video datagrams, each by chance, or with even exactly " +
+		"that share of the original fragments (a -define:HAYCHAT_TEST_FAULTS=true build, " +
+		"whose environment can set it at start)", headlessCommandVideoLoss},
 	{"attach-upload", 1, 0, .Required,
 		"attach-upload ROOM_ID|@USER_ID [--unchecked] [--as-is] FILE...",
 		"uploads a file to a room or a direct conversation; attachment_progress, then " +

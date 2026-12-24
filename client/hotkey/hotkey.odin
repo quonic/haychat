@@ -69,6 +69,9 @@ ChangeProc :: #type proc(userdata: rawptr)
 Options :: struct {
 	// Portal: connect to this D-Bus address instead of the session bus (tests).
 	busAddress: string,
+	// Portal: the time after which the status says that the desktop does not answer (tests);
+	// 0 is PORTAL_PATIENCE.
+	patience:   time.Duration,
 	// X11: open this display instead of $DISPLAY (tests).
 	display:    string,
 }
@@ -111,6 +114,7 @@ create :: proc(
 	monitor.onChange = onChange
 	monitor.userdata = userdata
 	monitor.options.busAddress = cloneString(options.busAddress)
+	monitor.options.patience = options.patience
 	monitor.options.display = cloneString(options.display)
 	monitor.report.backend = backend
 	if backend == .None {

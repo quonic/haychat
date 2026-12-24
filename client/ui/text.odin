@@ -31,7 +31,10 @@ TextEntry :: struct {
 	script:          u32, // 0: SDL3_ttf's guess
 	standInWidth:    i32, // With leadFont and rightFont
 	rightFont:       ^ttf.Font, // As leadFont, for its pieces from right to left
-	rightRise:       f32, // From the top of a line drawn with leadFont to that of such a piece
+	// Of its lines, and from their top to their baseline: the embedded font's, whatever they are
+	// drawn with (levelLine)
+	height, ascent:  i32,
+	ownAscents:      bool, // SystemFonts.ownAscents
 	systemFonts:     SystemFontSet, // The ones it is drawn with
 	missesFonts:     bool, // Characters that a font may still be found for
 	fontsGeneration: u32, // SystemFonts.generation when the two were found out
@@ -247,7 +250,7 @@ drawText :: proc(ctx: ^Context, text: Text, pos: Vec2, color: Color) {
 			continue
 		}
 		if entry.bothWays {
-			at.y += pieceRise(entry, piece) - lineAbove(line)
+			at.y -= lineAbove(line)
 		}
 		if entry.mayHaveEmoji {
 			drawColorGlyphs(ctx, entry, piece, line, at) // Before the marks on them
@@ -260,13 +263,6 @@ drawText :: proc(ctx: ^Context, text: Text, pos: Vec2, color: Color) {
 @(private = "file")
 piecePlace :: proc(entry: ^TextEntry, piece: TextPiece) -> Vec2 {
 	return {f32(piece.x), entry.layout.top + f32(piece.line) * entry.layout.lineSkip}
-}
-
-// How much further down than its line SDL3_ttf has to draw a piece whose font is another than the
-// line's, so that all of it stands on one baseline. Mostly less than 0.
-@(private)
-pieceRise :: proc(entry: ^TextEntry, way: TextWay) -> f32 {
-	return goesLeft(way) && !way.blank ? entry.rightRise : 0
 }
 
 // SDL3_ttf 3.2's renderer text engine lays out color glyphs (emoji) but emits no draw
@@ -418,7 +414,7 @@ pieceBox :: proc(ctx: ^Context, entry: ^TextEntry, piece: TextPiece, offset: i32
 	atEnd := offset > 0 && piece.start + offset == piece.end
 	at := atEnd ? offset - 1 : offset
 	if line == nil || !ttf.GetTextSubString(line, at, &sub) || sub.rect.h == 0 {
-		sub.rect.h = ttf.GetFontHeight(entry.leadFont)
+		sub.rect.h = entry.height
 	}
 	if atEnd {
 		sub.rect.x += sub.rect.w
@@ -444,7 +440,7 @@ pieceEdge :: proc(entry: ^TextEntry, piece: TextPiece, offset: i32) -> f32 {
 @(private = "file")
 pieceEdgeBox :: proc(entry: ^TextEntry, piece: TextPiece, x, width: f32) -> Rect {
 	y := piecePlace(entry, piece).y
-	return {x, y, width, f32(ttf.GetFontHeight(entry.leadFont))}
+	return {x, y, width, f32(entry.height)}
 }
 
 // Returns the caret position for byte offset in text, relative to the text origin. Between two
@@ -543,7 +539,7 @@ pieceOffsetAtPoint :: proc(ctx: ^Context, entry: ^TextEntry, index: int, x: f32)
 	}
 	sub: ttf.SubString
 	x := x - f32(piece.x)
-	middle := ttf.GetFontHeight(entry.leadFont) / 2
+	middle := entry.height / 2
 	if !ttf.GetTextSubStringForPoint(line, i32(x), middle, &sub) {
 		return int(piece.start)
 	}
@@ -653,6 +649,8 @@ fillTextRange :: proc(
 			box := pieceRangeBox(ctx, entry, pieces[index], lo, hi)
 			if thickness > 0 {
 				box = {box.x, box.y + box.h - thickness, box.w, thickness}
+			} else if pieces[index].line < pieces[len(pieces) - 1].line {
+				box.h = max(box.h, entry.layout.lineSkip) // Up to the next line
 			}
 			fillRect(ctx, {origin.x + box.x, origin.y + box.y, box.w, box.h}, color)
 		}
