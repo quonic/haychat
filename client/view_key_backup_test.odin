@@ -14,17 +14,19 @@ import "vendor:sdl3/ttf"
 // The section's place in a 1280x600 window, and the pointer in it.
 @(private = "file")
 KeysViewTest :: struct {
-	surface:  ^SDL.Surface,
-	renderer: ^SDL.Renderer,
-	ctx:      ui.Context,
-	state:    ^State,
-	area:     ui.Rect,
+	surface:     ^SDL.Surface,
+	renderer:    ^SDL.Renderer,
+	ctx:         ui.Context,
+	state:       ^State,
+	area:        ui.Rect,
+	// Draws the whole window instead of the section alone in area.
+	wholeWindow: bool,
 }
 
 @(private = "file")
-KeysViewTest_init :: proc(test: ^KeysViewTest, state: ^State) {
+KeysViewTest_init :: proc(test: ^KeysViewTest, state: ^State, size := [2]i32{1280, 600}) {
 	assert(ttf.Init(), "expected SDL_ttf")
-	test.surface = SDL.CreateSurface(1280, 600, .RGBA32)
+	test.surface = SDL.CreateSurface(size.x, size.y, .RGBA32)
 	test.renderer = SDL.CreateSoftwareRenderer(test.surface)
 	assert(test.renderer != nil, "expected a software renderer")
 	fonts := ui.FontData{FONT_REGULAR, FONT_BOLD, FONT_ITALIC, FONT_EMOJI}
@@ -48,7 +50,11 @@ KeysViewTest_destroy :: proc(test: ^KeysViewTest) {
 KeysViewTest_frame :: proc(test: ^KeysViewTest) {
 	State_pollKeyBackup(test.state)
 	ui.beginFrame(&test.ctx)
-	viewKeyBackup(test.state, &test.ctx, test.area)
+	if test.wholeWindow {
+		viewApp(test.state, &test.ctx)
+	} else {
+		viewKeyBackup(test.state, &test.ctx, test.area)
+	}
 	ui.endFrame(&test.ctx)
 	ui.Input_reset(&test.ctx.input)
 }
@@ -290,4 +296,67 @@ testKeyBackupConfirmationShowsAddresses :: proc(t: ^testing.T) {
 	KeysViewTest_click(&test, ui.rectCentre(cancel))
 	testing.expect_value(t, form.phase, KeyBackupPhase.Idle)
 	testing.expect(t, len(form.confirmation.contents.servers) == 0, "expected the backup gone")
+}
+
+// "Saved to …" and what went wrong are at the end of a form that is longer than the smallest
+// window at 150 % scale (#310): the page scrolls to them.
+@(test)
+testKeyBackupResultIsInView :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc310_view_result")
+	defer configTestRemovePathIfExists(root)
+	state, _ := testKeysState(root, 1)
+	defer State_deinit(&state)
+	form := &state.keyBackup
+
+	test: KeysViewTest
+	KeysViewTest_init(&test, &state, {WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT})
+	defer KeysViewTest_destroy(&test)
+	assert(ui.setScale(&test.ctx, 1.5), "expected the fonts at 150 %")
+	test.wholeWindow = true
+	settle :: proc(test: ^KeysViewTest) {
+		for _ in 0 ..< 4 {
+			KeysViewTest_frame(test)
+		}
+	}
+	export :: proc(test: ^KeysViewTest) {
+		State_requestKeyBackupExport(test.state, nil)
+		start := time.tick_now()
+		for test.state.keyBackup.job != nil {
+			assert(time.tick_since(start) < 20 * time.Second, "expected the job to finish")
+			time.sleep(time.Millisecond)
+			KeysViewTest_frame(test)
+		}
+	}
+	settle(&test)
+	testing.expect(t, KeysViewTest_shows(&test, "Back up your keys"), "expected the section")
+
+	export(&test)
+	settle(&test)
+	testing.expect_value(t, form.exportError, keyBackupErrorText(.PassphraseTooShort))
+	testing.expect(t, KeysViewTest_shows(&test, "at least 12"), "expected the refusal in view")
+	testing.expect_value(t, form.scrollTo, KeyBackupResult.None)
+
+	append(&form.exportPassphrase, KEY_BACKUP_TEST_PASSPHRASE)
+	append(&form.exportRepeat, KEY_BACKUP_TEST_PASSPHRASE)
+	KeysViewTest_scroll(&test, 100)
+	testing.expect(t, KeysViewTest_shows(&test, "Back up your keys"), "expected the page's start")
+	file := keyBackupTestJoin(root, "a backup.hckeys")
+	FileDialogQueue_setNextSavePath(State_fileDialogs(&state), file)
+	export(&test)
+	settle(&test)
+	testing.expect_value(t, form.exportedPath, file)
+	testing.expect(t, KeysViewTest_shows(&test, "Saved to"), "expected \"Saved to …\" in view")
+	testing.expect(t, KeysViewTest_shows(&test, "has your account."), "expected the whole note")
+	// Once: the user can scroll away.
+	KeysViewTest_scroll(&test, 100)
+	settle(&test)
+	testing.expect(t, KeysViewTest_shows(&test, "Back up your keys"), "expected the page left alone")
+
+	State_keyBackupOpen(&state)
+	settle(&test)
+	testing.expect(
+		t,
+		KeysViewTest_shows(&test, "Choose the backup file first."),
+		"expected the import's refusal in view",
+	)
 }

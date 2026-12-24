@@ -193,6 +193,14 @@ testHeadlessVoiceCommandsSetTheTemplateAndControls :: proc(t: ^testing.T) {
 		"expected the named device, got %v",
 		state.voice.engineTemplate.sink,
 	)
+	testHeadlessVoiceRun(&harness, &builder, `voice-source "device:Microphone (USB Audio)"`)
+	testExpectString(
+		t,
+		state.voice.engineTemplate.source.deviceName,
+		"Microphone (USB Audio)",
+		"the microphone with spaces in its name",
+	)
+	testHeadlessVoiceRun(&harness, &builder, "voice-source silence")
 
 	testExpectString(
 		t,
