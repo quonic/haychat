@@ -337,7 +337,7 @@ testNameMarksAndForms :: proc(t: ^testing.T) {
 }
 
 // A display name has two characters or more, counted as PostgreSQL's char_length counts them: an
-// accent of its own, a form selector and a joiner each count, and one that is out of place makes
+// accent of its own, a form selector and a skin color each count, and one that is out of place makes
 // the name no name.
 @(test)
 testNicknameIsValid :: proc(t: ^testing.T) {
@@ -348,6 +348,7 @@ testNicknameIsValid :: proc(t: ^testing.T) {
 		"e\u0301",
 		"葛\U000e0100",
 		"❤\ufe0f",
+		"👋🏽",
 		"🇫🇷",
 		strings.repeat("a", NICKNAME_MAX_BYTES, context.temp_allocator),
 	}
@@ -363,6 +364,7 @@ testNicknameIsValid :: proc(t: ^testing.T) {
 		"👩",
 		"李\u200b",
 		"A\u200d",
+		"A🏽",
 		"\u0301a",
 		"A ",
 		" ",
