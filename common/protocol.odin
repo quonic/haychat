@@ -27,6 +27,10 @@ UNREAD_COUNT_CAP :: 100
 // keys: ClientHello and ClientAuthRequest), in bytes as ENet delivers it. The router drops the
 // peer for anything larger before decoding it. Protocol 38's ClientHello is about 1.4 KB.
 PRE_AUTH_PACKET_MAX_BYTES :: 4096
+// ServerAuthFailure's sentence for a ClientHello past its network address's handshake limit
+// (#258, server/router_registration_limits.odin), followed by a disconnect. Clients treat it
+// like any failure they do not know: they retry on their own with their usual back-off.
+HANDSHAKE_ADDRESS_RATE_MESSAGE :: "Too many connections from your network; try again later"
 // Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) are 3..32 bytes.
 NICKNAME_MIN_BYTES :: 3
 NICKNAME_MAX_BYTES :: 32
@@ -454,7 +458,7 @@ MessageType :: enum {
 	ClientCreateInvite, // ClientCreateInvitePayload: CreateInvites holders
 	ServerInviteCreated, // ServerInviteCreatedPayload: the new code, the only time it is sent
 	ClientListInvites, // ClientListInvitesPayload: every code (admins) or one's own
-	ServerInviteList, // ServerInviteListPayload: answer to ClientListInvites
+	ServerInviteList, // ServerInviteListPayload: answer to ClientListInvites, or pushed (#164)
 	ClientRevokeInvite, // ClientRevokeInvitePayload: admins, or the code's creator
 	ClientListRegistrationRequests, // ClientListRegistrationRequestsPayload: approvers
 	ServerRegistrationRequests, // ServerRegistrationRequestsPayload: answer, with the count
@@ -2874,15 +2878,21 @@ RoomEditRefusal :: enum u8 {
 // Protocol 24: a create of a Role room lists its members (the access roles' holders) in
 // addedUserIDs, and an edit that made a Role room's members its holders lists the accounts it
 // removed in removedUserIDs (owned).
+//
+// #164: a delete, and an edit that leaves the room Public or Role, revokes the room's invite
+// codes. revokedInviteCreatorIDs (owned) lists who made the codes it revoked, each once, with 0
+// for one made without an account (deploy/sql/create-invite.sql); it is empty when no code was
+// revoked.
 DatabaseRoomMutationResult :: struct {
-	room:           RoomSummary,
-	changed:        bool,
-	isMember:       bool,
-	addedUserIDs:   [dynamic]int,
-	notPermitted:   bool,
-	memberUserIDs:  [dynamic]int,
-	refusal:        RoomEditRefusal,
-	removedUserIDs: [dynamic]int,
+	room:                    RoomSummary,
+	changed:                 bool,
+	isMember:                bool,
+	addedUserIDs:            [dynamic]int,
+	notPermitted:            bool,
+	memberUserIDs:           [dynamic]int,
+	refusal:                 RoomEditRefusal,
+	removedUserIDs:          [dynamic]int,
+	revokedInviteCreatorIDs: [dynamic]int,
 }
 
 // How a room member statement ended (protocol 15). Applied means the rules passed (changed says

@@ -269,6 +269,19 @@ DATABASE_REVOKE_INVITE_SQL ::
 	"RETURNING invites.id) " +
 	"SELECT d.outcome, EXISTS (SELECT 1 FROM revoked)::text FROM decision d"
 
+// #164: the parts of DATABASE_EDIT_ROOM_SQL's and DATABASE_DELETE_ROOM_SQL's "revoked" step,
+// which revokes the codes of a room that can no longer take their accounts. The FROM and WHERE
+// between the first two name the room. Room codes are always restricted
+// (invites_room_restricted), and a code already revoked keeps its time. The third reads the
+// step: who made the revoked codes, each once, comma separated, with 0 for a code without an
+// account; '' when nothing was revoked.
+DATABASE_REVOKE_ROOM_INVITES_SQL :: "UPDATE invites SET revoked_at = CURRENT_TIMESTAMP "
+DATABASE_REVOKE_ROOM_INVITES_RETURNING_SQL ::
+	"AND invites.restricted AND invites.revoked_at IS NULL RETURNING invites.created_by_user_id"
+DATABASE_REVOKED_INVITE_CREATORS_SQL ::
+	"COALESCE((SELECT string_agg(c.creator::text, ',' ORDER BY c.creator) FROM (" +
+	"SELECT DISTINCT COALESCE(created_by_user_id, 0) AS creator FROM revoked) c), '')"
+
 // $1 the requester, $2 include decided requests, $3 the most decided rows. Holders of
 // ApproveRegistrations get every pending request (oldest first) and, with $2, the newest
 // decided ones. Columns: allowed, the pending count, then the request (NULL when there is
