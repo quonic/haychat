@@ -473,7 +473,8 @@ and stay.
 - **`bcrypt` has to go.** With it as an ordinary import, 5 to 7 of 100 starts failed under the
   token with a container ("DLL not found"): Windows loads such a library on a second thread, which
   has no start token. Loaded on demand, which never happens, no start failed in 500 for each
-  lock-down.
+  lock-down. That includes `token+start`, which was added later: its 500 are the five runs that
+  the times in the table are from.
 - **Inherited pipes work**, and so do deadlines on the client's ends (named pipes with a random
   name, first instance only). Two handles are enough; there is no third one for errors. The decoder
   holds nothing else of the client's.
@@ -511,7 +512,7 @@ the plan feared. A decoder that was taken over can use up the computer's memory:
 
 No documented limit covers it, but **one counter shows it**: `SharedCommitUsage` in
 [`PROCESS_MEMORY_COUNTERS_EX2`](https://learn.microsoft.com/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2),
-which Windows 10 22H2 has since the update of September 2023 and Windows 11 since 22H2. It counts
+which Windows 10 22H2 and Windows 11 22H2 have since the updates of September 2023. It counts
 what is reserved, whether looked at or not, and also when the decoder keeps only a small view and no
 handle. In MB, under `token+start`:
 
@@ -522,12 +523,25 @@ handle. In MB, under `token+start`:
 | Takes shared memory and uses it | 1024 | 6 | 1024.3 | 1027 | 6 |
 | Reserves shared memory at once | 1024 | 4 | 1024.3 | 3 | 4 |
 
-On Linux this is closed. On Windows I recommend to accept that the first call works, with one rule
-for I2: **while a decoder runs, the client looks at this counter several times a second and ends the
-decoder when it is above a few MB.** What it took is then gone within moments, also when it plays a
-GIF. Replacing a decoder that plays after a fixed time, which I recommended first, helps less: the
-same file would take over the next one too. A Windows without the counter counts as one that cannot
-be locked down.
+On Linux this is closed. On Windows the first call works, and that is accepted, with one rule:
+**while a decoder runs, the client looks at this counter every 100 ms and with every picture it
+gets, whichever comes first, and ends the decoder when it is above a few MB**, whether it shows a
+picture or plays one. Such an end counts as a crash. After the second one a file stays a card
+(section 4). Replacing a decoder that plays after a fixed time, which I recommended first, helps
+less: the same file would take over the next one too.
+
+**What remains is the time between two looks:** for up to about 100 ms such a decoder holds what it
+took, and other programs may be refused memory in that time. The same file can do it twice.
+
+**A Windows without the counter counts as one that cannot be locked down**, and gets file cards.
+That leaves out Windows 10 and Windows 11 before 22H2, and 22H2 without the updates since September
+2023. Microsoft no longer supports the ordinary editions of Windows 10 before 22H2. It still
+supports two older ones for companies:
+[LTSC 2021](https://learn.microsoft.com/windows/release-health/status-windows-10-21H2) (21H2) until
+January 2027 and
+[LTSC 2019](https://learn.microsoft.com/lifecycle/products/windows-10-enterprise-ltsc-2019) (1809)
+until January 2029. By Microsoft's documentation neither has the counter. The user guide says all
+this once there is something to see (I5).
 
 **What I2 has to get right**, learned the hard way:
 
@@ -540,7 +554,11 @@ be locked down.
    only on the process's own token.
 2. **The check is true once.** A thread can take another token later. The only one there is to take
    is the one for nobody, and Windows refuses it to a process with a restricted token outside a
-   container. The decoder's check of itself must try it, and count a success as "not locked down".
+   container. **This refusal is the gate for the whole lock-down**: it is what makes `token+start`
+   better than the others, and it was seen on Server 2025 only. So the decoder's check of itself
+   must try it, and a Windows that grants it gets file cards. The refusal follows the token the
+   thread has at that moment. So the check must try it **after** the start token was given up,
+   never before.
 3. **The container goes into the start token** with `NtCreateLowBoxToken`, which [Microsoft
    documents](https://learn.microsoft.com/windows/win32/secauthz/ntcreatelowboxtoken). The usual
    way, a process attribute, would put the process itself into it. In the trial it also failed for
@@ -551,11 +569,14 @@ be locked down.
    and some event registrations. Relative opens through each of them were refused. I2 lists the
    handles after the lock-down, closes what the decoder does not need, and proves the rest as the
    trial does. To find out: does it still decode and end cleanly without the connection to
-   `csrss.exe`? If so, close that one before all others.
+   `csrss.exe`? If so, close that one before all others. The check also looks through the
+   decoder's own list of handles for one **of the type Token**: a thread can take a token that it
+   has a handle of, and point 2 would not notice.
 5. **The pipes can leak into other programs.** The decoder's ends must be inheritable while it is
    created, and another thread of the client may start a program at that moment. The Linux side has
    a rule for this; Windows needs its own.
-6. **Low integrity, not untrusted.** At untrusted the process does not start.
+6. **Low integrity, not untrusted.** At untrusted the process does not start. To try: lower it to
+   untrusted once it has started, as Chromium does with the processes that draw web pages.
 7. **Only `KERNEL32` and `ntdll`** in the program's imports. The release script should check that.
    libwebp is linked into the program: a library beside it would not load, because only those
    signed by Microsoft do.
@@ -564,8 +585,12 @@ be locked down.
 9. **The real Windows folder** (`GetSystemWindowsDirectoryW`) in the decoder's environment, not
    `C:\Windows`.
 10. **Any step that fails ends the start.** Nothing is ever left out to make it work.
-11. **Shared memory is watched**, as above, and the check at the client's start fails where Windows
-    does not count it.
+11. **Shared memory is watched**, as above, for a picture and for a GIF that plays, and the check at
+    the client's start fails where Windows does not count it.
+12. **A decoder that plays is replaced after a fixed time**, so that nothing it took stays longer.
+    This was the rule before the counter of point 11 was found, and I2 does not follow it: point 11
+    ends such a decoder within moments, and a new one would be taken over by the same file. The
+    rule comes back if pictures are ever to work on a Windows without the counter.
 
 Nice to have, if they cost nothing: shadow stacks and Control Flow Guard.
 
@@ -576,6 +601,9 @@ administrator rights, nothing to install.
 - The whole trial, from Downloads. Under `token+start` it must say "PNG, JPEG and GIF decoded",
   "2 of 31", and for the token for nobody "denied". The table of what Windows counts must have a
   number under "shared", not "unknown".
+- **I2 itself**, from its Windows archive: `haychat-client.exe --picture-check PICTURE` must say
+  "Ready" and "Shown". The trial has the same lock-down but not the same program: closing the
+  handles, untrusted integrity and WebP are only in this one.
 - With a OneDrive folder as an argument, if there is one.
 - With a virus scanner other than Defender, if there is one. Some load a library of their own into
   every program, which the rules refuse here.
@@ -588,8 +616,8 @@ trial's decoder), a slow or quiet computer, and connecting to anything outside t
 ### Windows: what I2 does
 
 The client's part is `client/picturehost/lockdown_windows_amd64.odin`, the decoder's
-`picture-decoder/lockdown_windows_amd64.odin`. It is `token+start` from the trial with the eleven
-points above. What the trial left open, and what I2 found or decided:
+`picture-decoder/lockdown_windows_amd64.odin`. It is `token+start` from the trial with the points
+above, except for 12. What the trial left open, and what I2 found or decided:
 
 - **The handles left from the start (point 4) can all go.** Once the start token is given up, the
   decoder closes every handle that could open something more, by its kind and not from a list of
@@ -601,21 +629,33 @@ points above. What the trial left open, and what I2 found or decided:
   decoder that was taken over and calls Windows' own procedures to load a library, make a window or
   start a program is gone at once. That is no protection by itself, since it can also ask the
   kernel directly; the token, the job and the rules refuse that.
+- **Untrusted integrity (point 6) works.** The decoder lowers itself once it has started, and all
+  four formats still decode. It cannot open its own token for that, neither with the start token
+  nor without (`C0000022`). So the client puts a handle into it before it runs that can change the
+  token's defaults and nothing else, and the decoder uses it and closes it with the others before
+  it reads a byte. **What it adds is small:** by itself it only refuses to write, and files can
+  still be read and connections made. None of the 31 attempts tells the two levels apart under the
+  token. It is one more thing that has to fail, for objects that others marked as open to programs
+  of low integrity.
 - **The pipes (point 5):** the decoder's ends can be inherited for the few milliseconds of its
   start only. Should another program get one nevertheless, the client still notices that the
   decoder ended, because it also waits for the process and not only for the pipe to close.
-- **Shared memory (point 11):** the client looks every 100 ms, also while a GIF is paused, and ends
-  a decoder above 8 MB. One at work has 0.3 MB.
+- **Shared memory (point 11):** the client looks every 100 ms, also while a GIF is paused, and at
+  each picture before it hands it on. It ends a decoder above 8 MB, and the job's outcome is
+  `Crashed`. One at work has 0.3 MB.
 - **Memory:** the job's limit is the class's 256 or 96 MB and 16 MB for the program itself, because
   the job counts from the start and Linux only from the lock-down. The largest pictures allowed took
   at most 191 MB (a PNG of 16 megapixels in a file of 32 MB), and a playing GIF of 4 megapixels 63.
 - **The check before the first picture** asks more than on Linux. The decoder tries to open a file,
-  the network driver and memory for new code, and to take the token for nobody. Then it reads back
-  the rules that none of these would miss: no window system, no programs, only libraries signed by
-  Microsoft, and the job's limits. A step of the start that fails, or a Windows that does not count
-  shared memory, turns pictures off as well. The log names the step.
+  the network driver and memory for new code, and to take the token for nobody, all of it after the
+  start token is gone. It looks through its own list of handles for a token and for anything that
+  leads out of it, besides the two pipes. Then it reads back what none of these would miss: its
+  integrity, no window system, no programs, only libraries signed by Microsoft, and the job's
+  limits. A step of the start that fails, or a Windows that does not count shared memory, turns
+  pictures off as well. The log names the step.
 - **The cost:** about 4 ms from starting the process to the last pixel of a very small picture (95 %
-  under 6 ms; Linux: 1.5 ms). Decoding itself takes as long as on Linux.
+  under 6 ms; Linux: 1.5 ms). Decoding itself takes as long as on Linux. All of 1000 starts in a
+  row worked.
 - **Left out:** shadow stacks and Control Flow Guard. The virtual machine cannot show whether they
   work, and Odin's code has no marks for the second one.
 
@@ -744,7 +784,10 @@ Other cases:
   a white one on a light window. So the client draws a middle gray, `#757575`, exactly behind the
   picture, always. Black and white both have a contrast of 4.6 to 1 on it. A picture without
   transparency hides it.
-- **A file that failed** is remembered until the client ends and not tried again. If three
+- **A file that failed** is remembered until the client ends and not tried again by itself. The
+  user can ask for it once more. After a second crash or passed deadline it stays a file card. The
+  host knows nothing about files, so whoever starts its jobs counts (I5), also the ends of a GIF
+  that plays. If three
   pictures of **one sender** in one conversation crash or pass the deadline, that sender's pictures
   there show the button until the client restarts. Everyone else's go on loading. Otherwise one
   member could turn loading off for the whole room. Pictures that are only slow and never fail are
@@ -1267,7 +1310,7 @@ Each package can be reviewed and merged alone.
 | **I2** Windows | **Written:** the lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1` (without WebP). | Medium | Medium: works in the trial, on one Windows |
 | **I3** Size in the message | Protocol, migration, v3 signatures, sealed keys, vectors, the router's check, tombstones. The header reader comes from I1. | Medium | Low |
 | **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the first half of the live proof. | Medium | Medium: changes the transfer worker |
-| **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, docs (D19), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
+| **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, a file card after the second crash, docs (D19; which Windows shows no pictures), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
 | **I6** GIFs play | The shared beat, the choice of four, the processor budget, focus, the setting. | Small to medium | Low: measured, and all of it exists as a prototype |
 | **I7** Larger view | Section 7. | Small | Low |
 | **I8** Disk cache | Section 6. After #85's cache. | Small | Low |

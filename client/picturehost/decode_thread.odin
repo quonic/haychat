@@ -245,7 +245,9 @@ extendDeadlines :: proc(processes: []Process, elapsed, asked: time.Duration) {
 stepProcess :: proc(decoding: ^Decoding, process: ^Process, now: time.Tick) {
 	host := decoding.host
 	event, outcome := Process_step(process)
-	if event == .Waiting && Process_takesTooMuch(process, now) {
+	// With a picture it is looked at whatever the time, before anybody sees the picture.
+	hasPicture := event == .Picture || event == .Ended && outcome == .Shown
+	if (event == .Waiting || hasPicture) && Process_takesTooMuch(process, now, hasPicture) {
 		event, outcome = .Ended, .Crashed
 	}
 	if event == .Waiting && process.reading != .Nothing {

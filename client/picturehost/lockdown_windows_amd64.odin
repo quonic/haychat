@@ -16,6 +16,8 @@ Rule :: enum u8 {
 	// A token without privileges and groups, with the one restricting SID that nothing is granted
 	// to, at low integrity. It opens nothing.
 	NoRights,
+	// The lowest integrity there is ("untrusted"), once the decoder has started.
+	LowestIntegrity,
 	// One process, a memory limit, no windows, clipboard or desktop of others, and an end when the
 	// client ends.
 	Job,
@@ -162,6 +164,11 @@ startLockedDown :: proc(
 	if tokens.start != nil && !SetThreadToken(&thread, tokens.start) {
 		return lastFailure("SetThreadToken", .NotLockedDown)
 	}
+	if .LowestIntegrity in program.rules {
+		if failure := giveHandleOfOwnToken(handles.process); failure != {} {
+			return failure
+		}
+	}
 	if windows.ResumeThread(thread) == max(u32) {
 		return lastFailure("ResumeThread", .Failed)
 	}
@@ -170,6 +177,30 @@ startLockedDown :: proc(
 
 @(private = "file")
 ERROR_BAD_EXE_FORMAT :: 193
+
+// Windows' libraries do not load at the lowest integrity, so the decoder lowers its own once they
+// have. It may not open its token for that, with neither token it has. So it gets a handle that can
+// do nothing more than this, finds it by its kind and closes it before it reads anything.
+@(private = "file")
+giveHandleOfOwnToken :: proc(process: windows.HANDLE) -> StartFailure {
+	token, given: windows.HANDLE
+	if !windows.OpenProcessToken(process, windows.TOKEN_ADJUST_DEFAULT, &token) {
+		return lastFailure("OpenProcessToken of the decoder", .NotLockedDown)
+	}
+	defer windows.CloseHandle(token)
+	if !windows.DuplicateHandle(
+		windows.GetCurrentProcess(),
+		token,
+		process,
+		&given,
+		windows.TOKEN_ADJUST_DEFAULT,
+		false,
+		0,
+	) {
+		return lastFailure("DuplicateHandle", .NotLockedDown)
+	}
+	return {}
+}
 
 @(private = "file")
 createJob :: proc(job: ^windows.HANDLE, memoryBytes: int) -> StartFailure {
@@ -321,7 +352,8 @@ Tokens_open :: proc(tokens: ^Tokens) -> StartFailure {
 	return {}
 }
 
-// The lowest one at which Windows' libraries load; at "untrusted" the process does not start.
+// The lowest one at which Windows' libraries load; at "untrusted" the process does not start. The
+// decoder goes on to that one by itself (giveHandleOfOwnToken).
 @(private = "file")
 setLowIntegrity :: proc(token: windows.HANDLE) -> windows.BOOL {
 	low := [12]u8{1, 1, 0, 0, 0, 0, 0, 16, 0, 16, 0, 0} // S-1-16-4096

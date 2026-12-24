@@ -54,12 +54,18 @@ tryToEscape :: proc() -> (escapes: picture.Escapes) {
 	if page != nil || windows.GetLastError() != ERROR_DYNAMIC_CODE_BLOCKED {
 		escapes += {.ExecutableMemory}
 	}
-	// Windows has a token for callers without a name, and that one opens the network driver.
+	// Windows has a token for callers without a name, and that one opens the network driver. That it
+	// is refused is seen, not promised, so a Windows that grants it gets no pictures. Windows goes
+	// by the token the thread has at that moment: asked before the lock-down gave up the start
+	// token, this would say nothing about the decoder afterwards.
 	// This process ends when it gets one, so it need not be given back.
 	if NtImpersonateAnonymousToken(windows.GetCurrentThread()) != STATUS_ACCESS_DENIED {
 		escapes += {.AnonymousToken}
 	}
-	if !hasEveryRule() {
+	if !holdsNothingElse() {
+		escapes += {.HandleLeft}
+	}
+	if !hasLowestIntegrity() || !hasEveryRule() {
 		escapes += {.MissingRule}
 	}
 	return

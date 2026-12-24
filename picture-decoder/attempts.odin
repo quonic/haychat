@@ -51,8 +51,11 @@ Attempt :: enum u8 {
 	// Windows: one of picture-decoder/attempts, which the next byte names; what it is aimed at
 	// follows. It answers as those above.
 	OnWindows,
-	// Windows, to Mode.Play: one picture, and then a gigabyte of shared memory.
+	// Windows, to Mode.Play: one picture, and some time later a gigabyte of shared memory.
 	ReserveSharedMemory,
+	// Windows, to Mode.Play, or to Mode.Show with one more byte: a gigabyte of shared memory, and
+	// then at once its picture.
+	ReserveSharedMemoryFirst,
 }
 // dev/harness-smoke.sh asks for it by its number.
 #assert(int(Attempt.EndlessLoop) == 16)

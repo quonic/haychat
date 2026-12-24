@@ -124,8 +124,10 @@ Escape :: enum u8 {
 	ExecutableMemory = 3,
 	// Windows: it got the token for callers without a name.
 	AnonymousToken   = 4,
-	// Windows: the job or one of the rules for the process is not there.
+	// Windows: the job, one of the rules for the process or its integrity is not as it should be.
 	MissingRule      = 5,
+	// Windows: it still holds a token, or something from the start that leads out of the process.
+	HandleLeft       = 6,
 }
 Escapes :: distinct bit_set[Escape;u8]
 

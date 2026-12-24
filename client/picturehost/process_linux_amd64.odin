@@ -291,7 +291,7 @@ Process_stopWriting :: proc(process: ^Process) {}
 
 // The kernel holds a decoder to its limit (RLIMIT_AS counts everything).
 @(private)
-Process_takesTooMuch :: proc(process: ^Process, now: time.Tick) -> bool {
+Process_takesTooMuch :: proc(process: ^Process, now: time.Tick, atOnce: bool) -> bool {
 	return false
 }
 

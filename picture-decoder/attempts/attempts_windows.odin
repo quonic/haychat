@@ -711,11 +711,12 @@ listHandles :: proc() -> Result {
 	return {outcome = .Worked, text = strings.to_string(lines)}
 }
 
-// Of a kind that another file, key or connection could be reached with.
+// Of a kind that another file, key or connection could be reached with, or that a thread could act
+// as somebody else with.
 @(private = "file")
 leadsOut :: proc(type: string) -> bool {
 	switch type {
-	case "ALPC Port", "Directory", "File", "Key", "Section", "SymbolicLink":
+	case "ALPC Port", "Directory", "File", "Key", "Section", "SymbolicLink", "Token":
 		return true
 	}
 	return false

@@ -296,7 +296,8 @@ testEveryAttemptIsRefused :: proc(t: ^testing.T) {
 testEachRuleHoldsByItself :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	open, ok := decoderFor(t, NO_LOCKDOWN)
-	if !ok {
+	attempting, attemptingOK := decoderFor(t, ATTEMPTS)
+	if !ok || !attemptingOK {
 		return
 	}
 	targets: targeting.Targets
@@ -313,6 +314,8 @@ testEachRuleHoldsByItself :: proc(t: ^testing.T) {
 			{.NoRights, .ReadFile},
 			{.NoRights, .ReadRegistry},
 			{.NoRights, .SocketByDriver},
+			{.LowestIntegrity, .WriteFile},
+			{.LowestIntegrity, .WriteRegistry},
 			{.NoWindowSystem, .Window},
 			{.NoWindowSystem, .Clipboard},
 			{.NoWindowSystem, .WindowSystemCall},
@@ -321,13 +324,22 @@ testEachRuleHoldsByItself :: proc(t: ^testing.T) {
 			{.NoNewCode, .ChangeMemoryToCode},
 			{.NoNewCode, .ChangeOwnCode},
 		}) {
-		// The one with the start's token is judged by the token of the process.
+		// These two need the decoder's own part, which is to give up the start's token and to lower
+		// the integrity. It does both or ends.
 		path := open
-		if expected.rule == .NoRights {
-			path, _ = decoderFor(t, ATTEMPTS)
+		rules := Rules{expected.rule}
+		if expected.rule == .NoRights || expected.rule == .LowestIntegrity {
+			path = attempting
+			rules += {.LowestIntegrity}
 		}
-		answer := tryWith(t, path, {expected.rule}, expected.what, &targets) or_continue
-		testing.expectf(t, answer != 0, "%v WORKED with %v", expected.what, expected.rule)
+		answer := tryWith(t, path, rules, expected.what, &targets) or_continue
+		testing.expectf(t, answer != 0, "%v WORKED with %v", expected.what, rules)
+		if expected.rule == .NoRights {
+			// So it was the token, and not the integrity.
+			rules -= {.NoRights}
+			answer = tryWith(t, path, rules, expected.what, &targets) or_continue
+			testing.expectf(t, answer == 0, "%v with only %v: %x", expected.what, rules, answer)
+		}
 	}
 }
 
@@ -364,6 +376,34 @@ testTakingSharedMemoryEndsTheDecoder :: proc(t: ^testing.T) {
 		"after %v",
 		time.tick_since(started),
 	)
+
+	// One that is as fast as it can be: its picture comes long before the next look is due.
+	LENGTHS :: [picture.Mode]int {
+		.Show  = decoder.ATTEMPT_BYTES + 1,
+		.Play  = decoder.ATTEMPT_BYTES,
+		.Check = 0,
+	}
+	lengths := LENGTHS
+	for mode in ([?]picture.Mode{.Show, .Play}) {
+		id = Host_submit(
+			&test.host,
+			{
+				mode = mode,
+				file = attemptFile(.ReserveSharedMemoryFirst, lengths[mode]),
+				boxWidth = 9,
+				boxHeight = 9,
+			},
+		)
+		result = TestHost_result(t, &test)
+		delete(result.pixels)
+		testing.expectf(
+			t,
+			result.id == id && result.outcome == .Crashed,
+			"%v: its picture was taken: %v",
+			mode,
+			result.outcome,
+		)
+	}
 	TestHost_expectOwnPictures(t, &test)
 }
 

@@ -336,10 +336,11 @@ Process_waitingFor :: proc(process: ^Process, handles: []windows.HANDLE) -> (cou
 
 // The job limits the decoder's own memory. Windows has no limit for the memory it could take as
 // shared memory, which counts for nobody and which one call can take from all other programs. But
-// it can be seen, so the client looks for it as long as the decoder runs.
+// it can be seen, so the client looks for it as long as the decoder runs: every WATCH_INTERVAL, and
+// at once when the decoder hands over a picture. In between it has what it took.
 @(private)
-Process_takesTooMuch :: proc(process: ^Process, now: time.Tick) -> bool {
-	if time.tick_diff(process.lastLook, now) < WATCH_INTERVAL {
+Process_takesTooMuch :: proc(process: ^Process, now: time.Tick, atOnce: bool) -> bool {
+	if !atOnce && time.tick_diff(process.lastLook, now) < WATCH_INTERVAL {
 		return false
 	}
 	process.lastLook = now

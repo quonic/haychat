@@ -40,17 +40,36 @@ attemptOnThisSystem :: proc(what: Attempt, rest: []u8) -> u32 {
 		return attemptOf(attempts.Attempt(rest[0]), string(rest[1:]))
 	case .ReserveSharedMemory:
 		answerAnimation()
-		first: struct #packed {
-			frame: picture.Frame,
-			pixel: [4]u8,
+		writeFirstPicture()
+		time.sleep(20 * time.Millisecond) // the client looks when it gets the picture
+		reserveSharedMemory()
+		loopForEver()
+	case .ReserveSharedMemoryFirst:
+		reserveSharedMemory()
+		if len(rest) > 0 {
+			return 0 // to Mode.Show
 		}
-		first.frame.delayMS = picture.ANIMATION_BEAT_MS
-		_ = writeAll(mem.ptr_to_bytes(&first))
-		targets: attempts.TargetTexts
-		_ = attempts.attempt(.SharedReserve, &targets)
+		answerAnimation()
+		writeFirstPicture()
 		loopForEver()
 	}
 	return max(u32)
+}
+
+@(private = "file")
+writeFirstPicture :: proc() {
+	first: struct #packed {
+		frame: picture.Frame,
+		pixel: [4]u8,
+	}
+	first.frame.delayMS = picture.ANIMATION_BEAT_MS
+	_ = writeAll(mem.ptr_to_bytes(&first))
+}
+
+@(private = "file")
+reserveSharedMemory :: proc() {
+	targets: attempts.TargetTexts
+	_ = attempts.attempt(.SharedReserve, &targets)
 }
 
 // The targets come one on each line. 0 when the attempt worked, and megabytes when it was about
