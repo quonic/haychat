@@ -995,6 +995,58 @@ The harness caches encrypted messages in its profile like the window does (#85,
    `storage.key` of its own, and no import leaves a directory behind.
 9. alice removes bob from the room. The file stays for now, and still no text is in the clear.
 
+### Devices
+
+Messages between accounts with several devices (protocol 54, #86). Without device lists there is
+nothing to see: every account has one device. An event about a message or an edit has the field
+`device` only when there is something to say about the device that signed it:
+
+| `device` | Meaning |
+| --- | --- |
+| `removed` | The account had removed this device when the client first saw the message; the window marks the row |
+| `account_key_removed` | Signed by the account key itself, which a known list has removed; the window says so in the message's menu |
+
+`room_chat`, `room_history`, `room_opened`, `direct_message`, `direct_history`, `message_edited`,
+`message_edits`, `message_reports` and `message_report_checked` have it. A message by a device, or
+with a device list, that the client does not know waits (`protection` `pending`, `decryptError`
+`unknown_device`), until the server has answered. One that has no wrap for this device has
+`decryptError` `NoWrapForRecipient`.
+
+No user can add a second device yet, so these commands exist only in a client built with
+`-define:HAYCHAT_TEST_DEVICE_LISTS=true` (`client/test_device.odin`; `check.sh` fails if a normal
+build has them), and only a server built the same way takes device lists:
+
+| Command | Meaning |
+| --- | --- |
+| `device-list [USER_ID]` | The devices of this account, or of another one, that this profile knows: `{"ok":true,"cmd":"device-list","serverID":1,"userID":4,"devices":[{"key":"5b37…","addedAt":1766534400,"removedAt":0,"self":true}]}` (`removedAt` 0 while it is active, `self` this one). A contact's come with its keys, so run `user-keys` for it first |
+| `device-add DIRECTORY` | Writes a profile for another device of this account into a new directory, with keys of its own, and puts it on the account's list, which goes to the server at once. The answer has its `key` |
+| `device-remove KEY` | Takes a device off the list, by its key or the beginning of it |
+
+The device's key and the lists are in `test-device.json` next to `config.json`, never in
+`config.json` itself.
+
+`./dev.sh live --devices` runs `dev/device-proof.sh` (also part of `--all`). It builds that client
+and that server, and runs the server on a fresh database that it creates and drops (UDP port
+`HAYCHAT_DEVICE_PROOF_PORT`, default 12354). alice gets three devices, bob two and later a third:
+
+1. The live run's own server, a normal build, refuses a device list by name, stores none, and does
+   not let a second device in.
+2. On the proof's server every device signs in as its account, and everybody knows all five.
+3. Direct messages from devices whose keys are not the account's: all five read each one. The
+   server has the text nowhere, the core once and one wrap for each device.
+4. The same in `#general`, where messages are signed and not encrypted.
+5. Another device of the author edits and deletes, in both places. Every edit is `verified` and
+   every delete the author's.
+6. bob adds a third device. It cannot open the direct messages from before.
+7. That device's key is missing on the server while alice signs in, and is put back without a word.
+   Her next message is refused (`seal_refused`) and goes out again by itself, for all six.
+8. bob removes the third device. Its session ends and it cannot come back, new messages have no wrap
+   for it, and what it sent before is `removed` for a device of alice's that sees it only now, and
+   for no other.
+9. The server is started again on rows from before the removal. alice's client gives it the list
+   again, the removed device still cannot sign in, and her message is not sent for keys from before
+   the removal, until a device of bob's has signed in.
+
 ## Encrypted Rooms
 
 Protocol 18 ([protocol.md](protocol.md#encrypted-rooms-and-the-member-log-protocol-18)).
@@ -1794,7 +1846,8 @@ whose answer was lost (#329), with servers and headless clients of its own.
 It never stops the PostgreSQL that `HAYCHAT_DATABASE_*` names. It makes a second cluster in a
 temporary directory on the database host, on port 5433 (`HAYCHAT_DATABASE_PROOF_PG_PORT`), through
 `COPY ... TO PROGRAM`, and deletes it again; the role must therefore be a superuser, as in the
-throwaway pod. Its servers use UDP ports 12348 to 12353 (`HAYCHAT_DATABASE_PROOF_PORT`).
+throwaway pod. Its servers use UDP ports 12348 to 12353 (`HAYCHAT_DATABASE_PROOF_PORT`). The device
+proof's server uses 12354 ([Devices](#devices)).
 
 ### Step Timeouts
 
