@@ -279,14 +279,30 @@ room messages.
 ## Files
 
 A message in a room or a direct conversation can carry up to four files, with or without text.
-HayChat never opens, runs or previews a file: it only saves it where you choose, and you open it
-yourself.
+HayChat never opens, runs or previews a file someone sent: it only saves it where you choose,
+and you open it yourself.
 
 - **Attaching.** Click the paperclip at the left of the composer ("Attach files (or drop them
   on the window)") and pick one or more files, or drop files on the window. Each becomes a chip
   above the composer with its name, "N% of SIZE" and a progress bar while it uploads, and a
   remove button ("Remove from the message"). Removing a chip stops its upload; a finished file
   you remove is never sent and the server deletes it later.
+- **Photos without their details.** PNG, JPEG, GIF and WebP pictures, whatever they are called,
+  are sent without what is stored next to the picture: where and when it was taken, the camera
+  and its serial number, comments, captions, edit history and embedded small previews. The chip
+  then says "SIZE · details removed". The picture itself is not changed or compressed again, it
+  stays the right way up, and your file on the disk stays as it is.
+  - What stays: colour profiles, animation, transparency and the pixel density. A colour profile
+    can name the device or program it was made for, with a date and a copyright line.
+  - What also goes: a second picture or a short video that some phones store in the same file,
+    and the brightness map that makes a photo shine on an HDR screen.
+  - What this does not cover: other files are sent with everything in them, also HEIC, AVIF,
+    TIFF and RAW photos, videos and PDFs. File names are sent as they are too, and nobody
+    removes what can be seen in the picture.
+  - A photo that is damaged or built in an unusual way is not sent until you decide. Its chip
+    says "Not cleaned": **Attach as is** sends it with everything in it, × removes it.
+  - To send photos with their details, turn off **Settings → Files → Remove location and camera
+    details from photos**. It applies to the files you attach from then on, and to **Retry**.
 - **When the paperclip is greyed out.** Its tooltip says why: you may not send messages or
   attach files in this room ("You cannot attach files in this room", the room's **Attach
   files** permission), the room is voice only, or the message already has four files ("A
@@ -299,7 +315,8 @@ yourself.
 - **Retry.** A red chip has a **Retry** button when another try can help: after a lost
   connection, a file that could not be read, or a server that was busy or out of space. It goes
   on where the upload stopped while HayChat still has it, and otherwise uploads the file again
-  from the start, also when the file changed in the meantime. There is no **Retry** for a file
+  from the start, also when the file changed in the meantime ("The photo changed during the
+  upload" on a photo that did so while it was being sent). There is no **Retry** for a file
   that is too large or over your quota, while you may not attach files in the room, or while you
   are not connected.
 - **When your rights change.** If you lose the permission to attach files, or the room is made
@@ -313,7 +330,8 @@ yourself.
   files together; with files the text may be empty. Until every file is uploaded, Send is shut
   and says why under the chips: "Waiting for 1 upload to finish…" (or "Waiting for N uploads to
   finish…"), "Remove the file that could not be uploaded to send" ("Retry or remove the file…"
-  when it can be tried again), or, in a
+  when it can be tried again), "Details could not be removed from a photo: attach it as it is,
+  or remove it", or, in a
   direct conversation whose **Send without encryption** switch changed after the upload, "A file
   was uploaded unencrypted; remove it and attach it again" (or "encrypted"). The chips go once
   the message is sent.
