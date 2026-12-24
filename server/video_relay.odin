@@ -22,14 +22,14 @@ import "core:sync"
 //   6. ingress loss accounting (gaps in frameNumber and fragmentIndex)
 //   7. per viewer: the keyframe gate and the layer filter, decided once per frame, then the
 //      ServerVideoFragment sealed with that viewer's video send key; never back to the sender
-//   8. a copy into the stream's cache (video_relay_cache.odin), if any viewer got it
+//   8. a copy into the stream's caches (video_relay_cache.odin), if any viewer got it
 //
 // A NACK (VideoNack, protocol 44, #223) comes on the same channel as a datagram kind of its own:
 //   1. the peer, its room and its two buckets as above, then its NACK bucket, before any AEAD
 //   2. open with the same key and replay window, decode, the room is the peer's, and the peer is a
 //      viewer of the named stream. Whether the stream does not exist or the peer may not see it,
 //      the NACK is dropped the same way and nobody is told.
-//   3. every fragment it names that the cache still holds, whose frame was forwarded to this
+//   3. every fragment it names that the caches still hold, whose frame was forwarded to this
 //      viewer at a layer it still receives, and that it was sent again fewer than
 //      VIDEO_RELAY_REPEATS_MAX times, goes to this viewer alone: the cached plaintext sealed as
 //      a new datagram with the viewer's next sequence number, so a nonce never repeats. The
@@ -48,8 +48,10 @@ import "core:sync"
 // frame's (reordered across frames) go to nobody.
 //
 // The relay is a pure state machine: sending and the clock are injected, so tests drive it
-// without ENet. Only the network thread touches it, so it has no mutex. It allocates nothing per
-// datagram (fixed scratch buffers); routes allocate when they are applied. Peers and rooms are
+// without ENet. Only the network thread touches it, so it has no mutex. Routes allocate when they
+// are applied; a datagram costs no allocation (fixed scratch buffers) but for the few with which a
+// stream at a high bitrate grows to its size: one more cache, at most VIDEO_RELAY_STREAM_CACHES_MAX
+// in all, or a viewer's first repair from one (video_relay_cache.odin). Peers and rooms are
 // heap allocated one by one, so a map rehash never copies key material; each peer is wiped
 // before it is freed.
 
@@ -225,7 +227,6 @@ VideoRelayViewer :: struct {
 	decisions:    u64, // bit i: frame decisionTop - i was forwarded
 	// The bytes this viewer gets of this stream, originals and repairs, at the stream's cap.
 	bucket:       VideoTokenBucket,
-	repeats:      VideoRelayRepeatCounts, // by cache slot
 }
 
 VideoRelayStream :: struct {
@@ -251,9 +252,9 @@ VideoRelayStream :: struct {
 	counters:          VideoRelayStreamCounters,
 	sessionDropsBase:  [VideoRelayDropReason]u64, // the sender's drops when counters started
 	viewers:           [dynamic]VideoRelayViewer,
-	// The last fragments, for repairs; nil without viewers or past VIDEO_RELAY_CACHES_MAX. Owned
+	// The last fragments, for repairs; none without viewers or past VIDEO_RELAY_CACHES_MAX. Owned
 	// (VideoRelay__freeStream).
-	cache:             ^VideoRelayCache,
+	caches:            VideoRelayStreamCaches,
 }
 
 VideoRelayRoom :: struct {
@@ -272,7 +273,7 @@ VideoRelay :: struct {
 	// The admin's egress budget, from the last route (0: no limit), and its bucket.
 	maxTotalKbps: int,
 	egressBucket: VideoTokenBucket,
-	// Streams that have a cache now.
+	// The caches of all streams, never more than VIDEO_RELAY_CACHES_MAX.
 	cacheCount: int,
 	// Scratch buffers, so a fragment costs no allocation. plaintext holds the opened client
 	// fragment and then, rewritten in place, the server fragment.
@@ -315,20 +316,50 @@ VideoRelay__freePeer :: proc(peer: ^VideoRelayPeer) {
 	free(peer)
 }
 
-// Frees what stream owns. A stream carried over to a new route gives its cache away first.
+// Frees what stream owns. A stream carried over to a new route gives its caches away first.
 @(private = "file")
 VideoRelay__freeStream :: proc(relay: ^VideoRelay, stream: ^VideoRelayStream) {
 	delete(stream.viewers)
 	stream.viewers = nil
-	VideoRelay__freeCache(relay, stream)
+	VideoRelay__limitCaches(relay, stream, 0)
 }
 
+// Frees stream's caches until it has at most this many, those that are missed least first.
 @(private = "file")
-VideoRelay__freeCache :: proc(relay: ^VideoRelay, stream: ^VideoRelayStream) {
-	if stream.cache != nil {
-		VideoRelayCache_destroy(stream.cache)
-		stream.cache = nil
+VideoRelay__limitCaches :: proc(relay: ^VideoRelay, stream: ^VideoRelayStream, most: int) {
+	for stream.caches.count > most {
+		VideoRelayCache_destroy(VideoRelayStreamCaches_remove(&stream.caches))
 		relay.cacheCount -= 1
+	}
+}
+
+// Gives stream one more cache, which it must be allowed. nil when all are in use.
+@(private = "file")
+VideoRelay__addCache :: proc(relay: ^VideoRelay, stream: ^VideoRelayStream) -> ^VideoRelayCache {
+	if relay.cacheCount >= VIDEO_RELAY_CACHES_MAX {
+		return nil
+	}
+	cache := VideoRelayCache_create()
+	VideoRelayStreamCaches_add(&stream.caches, cache)
+	relay.cacheCount += 1
+	return cache
+}
+
+// Frees one cache of the stream that has the most, if any has more than one, so that streams at
+// high bitrates never keep another from having its first.
+@(private = "file")
+VideoRelay__reclaimCache :: proc(relay: ^VideoRelay) {
+	largest: ^VideoRelayStream
+	for _, room in relay.rooms {
+		for &stream in room.streams {
+			if stream.caches.count > 1 &&
+			   (largest == nil || stream.caches.count > largest.caches.count) {
+				largest = &stream
+			}
+		}
+	}
+	if largest != nil {
+		VideoRelay__limitCaches(relay, largest, largest.caches.count - 1)
 	}
 }
 
@@ -403,7 +434,7 @@ VideoRelay__removeFromRoom :: proc(relay: ^VideoRelay, roomId: int, peerId: u32)
 			}
 		}
 		if len(stream.viewers) == 0 {
-			VideoRelay__freeCache(relay, stream)
+			VideoRelay__limitCaches(relay, stream, 0)
 		}
 	}
 	if len(room.members) == 0 {
@@ -448,9 +479,9 @@ VideoRelay__findStream :: proc(
 // disconnected after the router built the route) are skipped, and so are their streams and
 // viewer entries. A member that was in another room's route leaves it. A stream listed again with
 // the same sender, kind and streamSessionId keeps its byte bucket, ingress accounting, counters
-// and cache, and each viewer listed again keeps its keyframe gate, frame decisions and repair
-// counts with the new layer cap; a new viewer starts gated. A stream has a cache while it has
-// viewers.
+// and caches (fewer when its cap fell), and each viewer listed again keeps its keyframe gate and
+// frame decisions with the new layer cap; a new viewer starts gated. A stream has a cache while it
+// has viewers, and takes more when its fragments need them.
 VideoRelay_applyRoute :: proc(relay: ^VideoRelay, msg: NetworkVideoRoute) {
 	if msg.roomId <= 0 {
 		return
@@ -531,7 +562,7 @@ VideoRelay_applyRoute :: proc(relay: ^VideoRelay, msg: NetworkVideoRoute) {
 			   old != nil && old.streamSessionId == source.streamSessionId {
 				viewers := stream.viewers
 				stream = old^
-				old.cache = nil // moved, not freed with the previous room
+				old.caches = {} // moved, not freed with the previous room
 				stream.viewers = viewers
 				stream.senderUserId = source.senderUserId
 				stream.codec = source.codec
@@ -586,15 +617,29 @@ VideoRelay_applyRoute :: proc(relay: ^VideoRelay, msg: NetworkVideoRoute) {
 		}
 		append(&stream.viewers, viewer)
 	}
-	for &stream in room.streams {
-		if len(stream.viewers) == 0 {
-			VideoRelay__freeCache(relay, &stream)
-		} else if stream.cache == nil && relay.cacheCount < VIDEO_RELAY_CACHES_MAX {
-			stream.cache = VideoRelayCache_create()
-			relay.cacheCount += 1
-		}
-	}
 	relay.rooms[msg.roomId] = room
+
+	// What the route no longer needs goes first, so that it is there for the streams without.
+	if hadPrevious {
+		VideoRelay__freeRoom(relay, previous)
+		hadPrevious = false
+	}
+	for &stream in room.streams {
+		stream.caches.allowed = 0
+		if len(stream.viewers) > 0 {
+			stream.caches.allowed = videoRelayStreamCachesFor(stream.maxBytesPerSecond)
+		}
+		VideoRelay__limitCaches(relay, &stream, stream.caches.allowed)
+	}
+	for &stream in room.streams {
+		if stream.caches.count > 0 || stream.caches.allowed == 0 {
+			continue
+		}
+		if relay.cacheCount >= VIDEO_RELAY_CACHES_MAX {
+			VideoRelay__reclaimCache(relay)
+		}
+		VideoRelay__addCache(relay, &stream)
+	}
 	// So a new stream's generation reaches its slot even before its first fragment.
 	relay.statsDirty = true
 }
@@ -857,9 +902,8 @@ VideoRelay_handleDatagram :: proc(relay: ^VideoRelay, peerId: u32, datagram: []u
 		return
 	}
 
-	cache := stream.cache
-	if cache != nil && newFrame && fragment.flags & common.VIDEO_FRAGMENT_FLAG_KEYFRAME != 0 {
-		VideoRelayCache_clear(cache)
+	if newFrame && fragment.flags & common.VIDEO_FRAGMENT_FLAG_KEYFRAME != 0 {
+		VideoRelayStreamCaches_clear(&stream.caches)
 	}
 	forwarded := false
 	for &viewer in stream.viewers {
@@ -899,13 +943,15 @@ VideoRelay_handleDatagram :: proc(relay: ^VideoRelay, peerId: u32, datagram: []u
 			)
 		}
 	}
-	if forwarded && cache != nil {
-		slot := VideoRelayCache_store(cache, fragment, relay.plaintext[:outgoingLength], now)
-		// The repeats counted so far were of the fragment the slot held before. Only now: while
-		// nothing is stored that one can still be asked for.
-		for &viewer in stream.viewers {
-			videoRelayRepeatClear(&viewer.repeats, slot)
+	if forwarded && stream.caches.count > 0 {
+		cache := VideoRelayStreamCaches_select(&stream.caches, outgoingLength, now)
+		if cache == nil {
+			cache = VideoRelay__addCache(relay, stream)
 		}
+		if cache == nil {
+			cache = VideoRelayStreamCaches_oldest(&stream.caches)
+		}
+		VideoRelayCache_store(cache, fragment, relay.plaintext[:outgoingLength], now)
 	}
 }
 
@@ -1016,8 +1062,8 @@ VideoRelay__handleNack :: proc(
 		stats.nackDrops[.NotWatching] += 1
 		return
 	}
-	if stream.cache != nil {
-		VideoRelayCache_expire(stream.cache, now)
+	for cache in stream.caches.items[:stream.caches.count] {
+		VideoRelayCache_expire(cache, now)
 	}
 	for entry in nack.entries[:nack.entryCount] {
 		if !VideoRelay__repair(relay, stream, viewer, viewerPeer, entry, now) {
@@ -1026,7 +1072,7 @@ VideoRelay__handleNack :: proc(
 	}
 }
 
-// Sends viewer the fragments of entry it may have and the cache still holds. Returns false once
+// Sends viewer the fragments of entry it may have and the caches still hold. Returns false once
 // a budget is empty.
 @(private = "file")
 VideoRelay__repair :: proc(
@@ -1047,22 +1093,53 @@ VideoRelay__repair :: proc(
 		stats.repairSkips[.NotForwarded] += 1
 		return true
 	}
-	cache := stream.cache
-	first, end: u64
-	layer: u8
-	found := false
-	if cache != nil {
-		first, end, layer, found = VideoRelayCache_findFrame(cache, entry.frameNumber)
+	// A frame may be in several caches.
+	cached := false
+	for cache in stream.caches.items[:stream.caches.count] {
+		first, end, layer, found := VideoRelayCache_findFrame(cache, entry.frameNumber)
+		if !found {
+			continue
+		}
+		cached = true
+		if layer > viewer.maxLayer {
+			stats.repairSkips[.AboveLayer] += 1
+			return true
+		}
+		if !VideoRelay__repairFrom(
+			relay,
+			stream,
+			viewer,
+			viewerPeer,
+			entry,
+			cache,
+			first,
+			end,
+			now,
+		) {
+			return false
+		}
 	}
-	if !found {
+	if !cached {
 		stats.repairSkips[.NotCached] += 1
-		return true
 	}
-	if layer > viewer.maxLayer {
-		stats.repairSkips[.AboveLayer] += 1
-		return true
-	}
+	return true
+}
 
+// VideoRelay__repair for the fragments at first ..< end of cache.
+@(private = "file")
+VideoRelay__repairFrom :: proc(
+	relay: ^VideoRelay,
+	stream: ^VideoRelayStream,
+	viewer: ^VideoRelayViewer,
+	viewerPeer: ^VideoRelayPeer,
+	entry: common.VideoNackEntry,
+	cache: ^VideoRelayCache,
+	first: u64,
+	end: u64,
+	now: i64,
+) -> bool {
+	stats := &relay.stats
+	repeats := VideoRelayCache_repeatsOf(cache, viewer.peerId)
 	firstFragment := int(entry.block) * common.VIDEO_NACK_BLOCK_FRAGMENTS
 	for position in first ..< end {
 		fragment, encoded := VideoRelayCache_at(cache, position)
@@ -1074,7 +1151,7 @@ VideoRelay__repair :: proc(
 			continue
 		}
 		slot := int(position % VIDEO_RELAY_CACHE_FRAGMENTS)
-		if videoRelayRepeatCount(&viewer.repeats, slot) >= VIDEO_RELAY_REPEATS_MAX {
+		if videoRelayRepeatCount(repeats, slot) >= VIDEO_RELAY_REPEATS_MAX {
 			stats.repairSkips[.Repeated] += 1
 			continue
 		}
@@ -1092,7 +1169,7 @@ VideoRelay__repair :: proc(
 		if relay.maxTotalKbps > 0 {
 			VideoTokenBucket_charge(&relay.egressBucket, now, egressRate, size)
 		}
-		videoRelayRepeatAdd(&viewer.repeats, slot)
+		videoRelayRepeatAdd(repeats, slot)
 		sealedLength := VideoRelay__sendTo(relay, stream, viewer.peerId, viewerPeer, encoded)
 		if sealedLength > 0 {
 			stats.fragmentsResent += 1

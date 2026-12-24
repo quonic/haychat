@@ -232,6 +232,15 @@ fragment was not sent again (`not_forwarded`, `above_layer`, `not_cached`, `repe
 drops. Repairs need no setting: they stay within the **Total video** limit the admin set and the
 per-connection limits above.
 
+For repairs the server keeps the last 300 ms of every watched stream in memory. A stream with a
+bitrate of up to 6 Mbit/s (the default video settings allow 3) takes about 540 KiB, one at
+20 Mbit/s up to four times and one at 50 Mbit/s up to eight times that, as far as it sends that
+much. All streams together never take more than 68 MiB, which is 128 such parts, whatever the
+settings are and however many streams there are. Once all are in use, a stream that would take
+more goes on with what it has, and a new one gets its first part from the stream that has the most.
+With more than 128 watched streams the rest have none: their video still flows, but a lost
+fragment is not sent again (`video_repair_skips_not_cached`), and the viewer waits for a keyframe.
+
 ### Attachments
 
 Attachment files (protocols 26-28) are uploaded and downloaded over the same UDP port (ENet
