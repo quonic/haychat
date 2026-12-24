@@ -61,8 +61,10 @@ VOICE_AAD_SIZE :: TRANSPORT_AAD_SIZE + 1
 // Video datagram envelope (protocol 36, video design 2.1): the voice datagram's layout, nonce
 // scheme and AAD (makeVoiceNonce and makeVoiceAAD with TransportChannel.Video), under the video
 // keys, with their own send counter and replay window. The plaintext is a ClientVideoFragment
-// or ServerVideoFragment (video_wire.odin).
+// or ServerVideoFragment (video_wire.odin), or for the NACK kind (protocol 44, client to server
+// only) a VideoNack.
 VIDEO_DATAGRAM_KIND_FRAGMENT :: u8(0x02)
+VIDEO_DATAGRAM_KIND_NACK :: u8(0x03)
 VIDEO_DATAGRAM_HEADER_SIZE :: VOICE_DATAGRAM_HEADER_SIZE
 VIDEO_DATAGRAM_OVERHEAD :: VOICE_DATAGRAM_OVERHEAD
 // How far behind the highest accepted video sequence a datagram may arrive. A keyframe is
@@ -1245,6 +1247,27 @@ sealVideoDatagram :: proc(
 	)
 }
 
+// sealVideoDatagram for a VideoNack plaintext (VIDEO_DATAGRAM_KIND_NACK): the same key and send
+// counter, so its nonce is as unique as a fragment's, with its own kind byte bound into the tag.
+sealVideoNackDatagram :: proc(
+	send: ^ChannelSendState,
+	sessionID: SessionID,
+	plaintext: []u8,
+	dst: []u8,
+) -> (
+	n: int,
+	ok: bool,
+) {
+	return sealVoiceDatagramOfKind(
+		send,
+		sessionID,
+		VIDEO_DATAGRAM_KIND_NACK,
+		plaintext,
+		dst,
+		.Video,
+	)
+}
+
 // Opens a video datagram into dst: the kind must be VIDEO_DATAGRAM_KIND_FRAGMENT, the 1024-entry
 // window is checked first and committed only after the tag verifies, and every outcome is
 // counted in receive.stats. A datagram older than the window is TooOld, a counted drop like any
@@ -1258,7 +1281,41 @@ openVideoDatagram :: proc(
 	n: int,
 	result: VideoOpenResult,
 ) {
-	n, result = videoOpenDatagramUncounted(receive, sessionID, datagram, dst)
+	return videoOpenDatagramOfKind(
+		receive,
+		sessionID,
+		VIDEO_DATAGRAM_KIND_FRAGMENT,
+		datagram,
+		dst,
+	)
+}
+
+// openVideoDatagram for a NACK (VIDEO_DATAGRAM_KIND_NACK) and nothing else, under the same key,
+// replay window and counters.
+openVideoNackDatagram :: proc(
+	receive: ^VideoReceiveState,
+	sessionID: SessionID,
+	datagram: []u8,
+	dst: []u8,
+) -> (
+	n: int,
+	result: VideoOpenResult,
+) {
+	return videoOpenDatagramOfKind(receive, sessionID, VIDEO_DATAGRAM_KIND_NACK, datagram, dst)
+}
+
+@(private = "file")
+videoOpenDatagramOfKind :: proc(
+	receive: ^VideoReceiveState,
+	sessionID: SessionID,
+	kind: u8,
+	datagram: []u8,
+	dst: []u8,
+) -> (
+	n: int,
+	result: VideoOpenResult,
+) {
+	n, result = videoOpenDatagramUncounted(receive, sessionID, kind, datagram, dst)
 	switch result {
 	case .Ok:
 		receive.stats.accepted += 1
@@ -1280,6 +1337,7 @@ openVideoDatagram :: proc(
 videoOpenDatagramUncounted :: proc(
 	receive: ^VideoReceiveState,
 	sessionID: SessionID,
+	kind: u8,
 	datagram: []u8,
 	dst: []u8,
 ) -> (
@@ -1289,7 +1347,7 @@ videoOpenDatagramUncounted :: proc(
 	if !receive.active {
 		return 0, .Inactive
 	}
-	if len(datagram) < VIDEO_DATAGRAM_OVERHEAD || datagram[0] != VIDEO_DATAGRAM_KIND_FRAGMENT {
+	if len(datagram) < VIDEO_DATAGRAM_OVERHEAD || datagram[0] != kind {
 		return 0, .Malformed
 	}
 

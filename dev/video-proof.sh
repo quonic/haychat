@@ -14,10 +14,13 @@ set -euo pipefail
 #      (layer 0, about a quarter of what A sends). Watching it at Full brings every layer.
 #   2. screen: A shares a pattern screen; B receives nothing of it until video-watch, and then
 #      the first frame it gets is a keyframe (nothing skipped, no decode error).
-#   3. loss: B drops 5 % of its video datagrams (video-loss, the faults build): it keeps decoding,
-#      its layer falls, the server coalesces its keyframe requests (A hears at most two a second
-#      per stream), and once the loss stops B's layer climbs back to the top (the time is
-#      printed).
+#   3. loss: B drops 5 % of its video datagrams, its NACKs too (video-loss, the faults build):
+#      it asks the relay for the lost fragments (protocol 44, #223), decodes at least three of
+#      four frames and keeps the top layer, also with 80 ms more round trip (video-delay). At
+#      30 % its layer falls although much is repaired, the server coalesces its keyframe
+#      requests (A hears at most two a second per stream), and once the loss stops B's layer
+#      climbs back to the top (the time is printed). Three frames of A that claim a seal in the
+#      plaintext room (video-forge) are dropped by the relay, which tells A (video_drops, #232).
 #   4. limits (video-settings as an admin, restored on exit, also after a failure): one stream per
 #      room refuses a second start; turning camera video off ends the camera stream; a lower
 #      camera bitrate reaches A as video_bitrate and A's sent bitrate follows; a small total
@@ -28,14 +31,16 @@ set -euo pipefail
 #      refuses a new one; the grant comes back.
 #   6. leaving voice: A leaves; B's stream list empties.
 #   7. encrypted: A creates an encrypted Admin invite room and adds B and C; all three join its
-#      voice. A's camera opens for B and C (sealed, no open failure); frames whose clear header A
-#      forges (video-forge) fail to open at both (what depends on them waits for a keyframe), and
-#      both recover; A removes C: C leaves voice and receives
-#      nothing more, while B keeps decoding A's stream under the new epoch's key.
+#      voice. A's camera opens for B and C (sealed, no open failure), at B also under 5 % loss,
+#      repaired as in stage 3, since the relay repeats sealed frames as they are; frames whose
+#      clear header A forges (video-forge) fail to open at both (what depends on them waits for a
+#      keyframe), and both recover; A removes C: C leaves voice and receives nothing more, while B
+#      keeps decoding A's stream under the new epoch's key.
 #
 # dev/live-proof.sh --video runs it against its throwaway server (and --all, so CI does too).
 # HAYCHAT_VIDEO_PROOF_ENCRYPTED=0 skips the encrypted stage (it needs psql to make A an admin,
-# like the whole proof), HAYCHAT_VIDEO_PROOF_LOSS sets the injected loss (default 0.05).
+# like the whole proof), HAYCHAT_VIDEO_PROOF_LOSS sets the injected loss that is repaired
+# (default 0.05).
 #
 # Usage: dev/video-proof.sh [HOST:PORT]   (default 127.0.0.1:12345)
 
@@ -44,6 +49,8 @@ server_address=${1:-127.0.0.1:12345}
 command_timeout_secs=15
 run_encrypted=${HAYCHAT_VIDEO_PROOF_ENCRYPTED:-1}
 loss=${HAYCHAT_VIDEO_PROOF_LOSS:-0.05}
+high_loss=0.30
+delay_ms=80
 pattern_spec="pattern:640x360@15"
 smoke_label=video
 
@@ -304,50 +311,121 @@ echo "    B screen: $watched"
 echo "==> [video] 2. B decoded $(json_number "$watched" framesDecoded) screen frames" \
 	"from a keyframe"
 
-# ── 3. loss ─────────────────────────────────────────────────────────
-echo "==> [video] 3. B under ${loss} loss keeps decoding, drops a layer, recovers"
+# ── 3. loss, repair and drops ───────────────────────────────────────
+# loss_window SECONDS: watches B's camera of A for SECONDS: its lowest layer in lowest, its stats
+# before and after in window_before and window_after, the frames A sent meanwhile in window_sent.
+loss_window() {
+	local seconds=$1 line layer
+	window_before=$(remote_stats b "$user_a" camera)
+	window_sent=$(json_number "$(local_stats a camera)" framesSent)
+	window_heard=$(lines a)
+	lowest=2
+	for _ in $(seq 1 "$seconds"); do
+		sleep 1
+		line=$(remote_stats b "$user_a" camera)
+		layer=$(json_number "$line" layer)
+		((layer >= 0 && layer < lowest)) && lowest=$layer
+	done
+	window_after=$(remote_stats b "$user_a" camera)
+	window_sent=$(($(json_number "$(local_stats a camera)" framesSent) - window_sent))
+}
+
+# window_delta KEY: how much B's counter KEY rose in the last loss_window.
+window_delta() {
+	echo $(($(json_number "$window_after" "$1") - $(json_number "$window_before" "$1")))
+}
+
+# expect_repaired STAGE: in the last loss_window B lost fragments, got them again, and decoded
+# at least three of four frames A sent, at the top layer.
+expect_repaired() {
+	local stage=$1 decoded
+	decoded=$(window_delta framesDecoded)
+	echo "    B camera under loss: $window_after"
+	(($(window_delta fragmentsLost) > 0)) || fail "[$stage] no fragment counted lost"
+	(($(window_delta nacksSent) > 0)) || fail "[$stage] B asked for no fragment"
+	(($(window_delta framesRepaired) > 0)) || fail "[$stage] no frame was repaired"
+	((decoded * 4 >= window_sent * 3)) ||
+		fail "[$stage] B decoded only $decoded of $window_sent frames under loss"
+	(($(json_number "$window_after" layer) == 2)) ||
+		fail "[$stage] B lost its top layer although repair kept up"
+	(($(json_number "$window_after" patternOutOfOrder) == 0)) ||
+		fail "[$stage] repaired frames came out of order"
+	(($(json_number "$window_after" decodeErrors) == 0)) ||
+		fail "[$stage] a repaired frame did not decode"
+	echo "==> [video] $stage. B decoded $decoded of $window_sent frames, lost" \
+		"$(window_delta fragmentsLost) fragments, asked for $(window_delta fragmentsAsked)" \
+		"in $(window_delta nacksSent) NACKs, repaired $(window_delta framesRepaired) frames" \
+		"(round trip $(json_number "$window_after" repairRTTMS) ms)," \
+		"$(window_delta keyframeRequests) keyframe requests"
+}
+
+echo "==> [video] 3. B under ${loss} loss gets the lost fragments again and keeps its layer"
 expect_ok b video-unwatch "$user_a" screen
-before=$(remote_stats b "$user_a" camera)
-astart=$(lines a)
-loss_started=$SECONDS
 expect_ok b video-loss "$loss"
-lowest=2
-for _ in 1 2 3 4 5 6 7 8; do
-	sleep 1
-	line=$(remote_stats b "$user_a" camera)
-	layer=$(json_number "$line" layer)
-	((layer >= 0 && layer < lowest)) && lowest=$layer
-done
-lossy=$(remote_stats b "$user_a" camera)
-loss_seconds=$((SECONDS - loss_started))
-echo "    B camera under loss: $lossy"
+loss_window 8
+expect_repaired 3
+echo "==> [video] 3. the same with ${delay_ms} ms more round trip"
+expect_ok b video-delay "$delay_ms"
+sleep 1
+loss_window 8
+expect_repaired 3
+(($(json_number "$window_after" repairRTTMS) >= delay_ms / 2)) ||
+	fail "[3] B did not measure the longer round trip: $window_after"
+expect_ok b video-delay 0
+
+echo "==> [video] 3. B under ${high_loss} loss drops a layer and recovers"
+expect_ok b video-loss "$high_loss"
+loss_window 8
+echo "    B camera under loss: $window_after"
 expect_ok b video-loss 0
-decoded_lossy=$(($(json_number "$lossy" framesDecoded) - $(json_number "$before" framesDecoded)))
-((decoded_lossy >= 10)) || fail "[3] B decoded only $decoded_lossy frames under loss"
-((lowest < 2)) || fail "[3] B's layer never fell under loss"
-(($(json_number "$lossy" framesLost) > $(json_number "$before" framesLost))) ||
-	fail "[3] no frame counted lost"
-requests_sent=$(($(json_number "$lossy" keyframeRequests) -
-	$(json_number "$before" keyframeRequests)))
-requests_heard=$(tail -n "+$((astart + 1))" "$work_dir/a.out" |
+decoded_lossy=$(window_delta framesDecoded)
+((lowest < 2)) || fail "[3] B's layer never fell under ${high_loss} loss"
+(($(window_delta fragmentsLost) > 0)) || fail "[3] no fragment counted lost"
+requests_sent=$(window_delta keyframeRequests)
+requests_heard=$(tail -n "+$((window_heard + 1))" "$work_dir/a.out" |
 	grep -c '^{"event":"video_keyframe_request",.*"kind":"camera"' || true)
-((requests_heard <= 2 * loss_seconds + 2)) ||
-	fail "[3] A heard $requests_heard keyframe requests in ${loss_seconds} s: not coalesced"
-echo "==> [video] 3. under loss B decoded $decoded_lossy frames, lowest layer $lowest," \
-	"asked for $requests_sent keyframes, A heard $requests_heard in ${loss_seconds} s"
-recovery_started=$SECONDS
-recovered=false
-for _ in $(seq 1 30); do
-	sleep 1
-	line=$(remote_stats b "$user_a" camera)
-	if (($(json_number "$line" layer) == 2)) &&
-		[[ "$line" == *'"waitingForKeyframe":false'* ]]; then
-		recovered=true
-		break
-	fi
-done
-[[ "$recovered" == true ]] || fail "[3] B's layer never came back after the loss stopped: $line"
-echo "==> [video] 3. B back at layer 2 $((SECONDS - recovery_started)) s after the loss stopped"
+((requests_heard <= 2 * 8 + 4)) ||
+	fail "[3] A heard $requests_heard keyframe requests in 8 s: not coalesced"
+echo "==> [video] 3. at ${high_loss} loss B decoded $decoded_lossy of $window_sent frames," \
+	"lowest layer $lowest, asked for $requests_sent keyframes, A heard $requests_heard"
+
+# wait_for_top_layer STAGE WHY: B is back at layer 2 and waits for no keyframe.
+wait_for_top_layer() {
+	local stage=$1 why=$2 started=$SECONDS line
+	for _ in $(seq 1 30); do
+		sleep 1
+		line=$(remote_stats b "$user_a" camera)
+		if (($(json_number "$line" layer) == 2)) &&
+			[[ "$line" == *'"waitingForKeyframe":false'* ]]; then
+			echo "==> [video] $stage. B back at layer 2 $((SECONDS - started)) s after $why"
+			return 0
+		fi
+	done
+	fail "[$stage] B's layer never came back after $why: $line"
+}
+wait_for_top_layer 3 "the loss stopped"
+
+# A plaintext room's frames that claim a seal: the relay drops them and tells A (#232).
+echo "==> [video] 3. the relay's drops reach A"
+[[ "$(local_stats a camera)" == *'"relayDropped":0,'* ]] ||
+	fail "[3] A already heard of drops: $(local_stats a camera)"
+astart=$(lines a)
+expect_ok a video-forge camera 3
+expect_event a \
+	"^\\{\"event\":\"video_drops\",.*\"kind\":\"camera\",.*\"streamDrops\":\\{\"UnexpectedSeal\":" \
+	"$astart" "A never heard of the frames the relay dropped"
+sleep 2 # a second report covers fragments the first one missed
+expect_ok a video-stats >/dev/null
+drops_pattern='"relayDrops":\[\{"kind":"camera","session":false,'
+drops_pattern+='"reasons":\{"UnexpectedSeal":([0-9]+)\}\}\]'
+[[ "$last_result" =~ $drops_pattern ]] ||
+	fail "[3] A's video-stats do not list the drops by reason: $last_result"
+drops=${BASH_REMATCH[1]}
+((drops >= 3)) || fail "[3] A heard of only $drops dropped fragments of 3 frames"
+(($(json_number "$(local_stats a camera)" relayDropped) == drops)) ||
+	fail "[3] A's relayDropped is not the sum of its reasons"
+wait_for_top_layer 3 "the dropped frames"
+echo "==> [video] 3. A heard that the relay dropped $drops fragments (UnexpectedSeal)"
 
 # ── 4. limits ───────────────────────────────────────────────────────
 echo "==> [video] 4. limits: streams per room, camera off, bitrate, budget"
@@ -530,6 +608,12 @@ if [[ "$run_encrypted" == 1 ]]; then
 	done
 	expect_ok a video-stats
 	[[ "$last_result" == *'"encrypted":true'* ]] || fail "[7] A's video-stats do not say encrypted"
+	expect_ok b video-loss "$loss"
+	loss_window 6
+	expect_ok b video-loss 0
+	expect_repaired 7
+	(($(json_number "$window_after" openFailures) == 0)) ||
+		fail "[7] a repaired sealed frame did not open: $window_after"
 	declare -A forged_before=()
 	for client in b c; do
 		forged_before[$client]=$(remote_stats "$client" "$user_a" camera)
