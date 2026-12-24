@@ -2582,6 +2582,9 @@ main :: proc() {
 	mainInterruptRequested = false
 	mainInterruptShutdownQueued = false
 	registerMainInterruptHandler()
+	when HAYCHAT_TEST_SWEEP {
+		attachmentSweepTriggerRegister()
+	}
 
 	fmt.println("=== Starting Service Threads ===")
 	if !spawnProcess(&pm, .Database) {
