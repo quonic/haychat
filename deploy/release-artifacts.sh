@@ -21,10 +21,11 @@ set -euo pipefail
 #                                                 the PipeWire screen capture wrapper
 #                                                 (libhaychat-screencast.so), README.txt,
 #                                                 notices, licences
-#   haychat-client-VERSION-windows-x86_64.zip     client.exe, SDL3, libopus, RNNoise,
-#                                                 WebRTC audio processing and video
-#                                                 (haychat-video.dll) DLLs, README.txt,
-#                                                 notices, licences
+#   haychat-client-VERSION-windows-x86_64.zip     client.exe, the picture decoder
+#                                                 (haychat-picture-decoder.exe), SDL3,
+#                                                 libopus, RNNoise, WebRTC audio processing
+#                                                 and video (haychat-video.dll) DLLs,
+#                                                 README.txt, notices, licences
 #   SHA256SUMS
 #
 # Every archive carries THIRD_PARTY_NOTICES.txt and the licence texts its contents need (the
@@ -33,9 +34,9 @@ set -euo pipefail
 # toolchain, that SDL3.dll and SDL3_ttf.dll are still the builds THIRD_PARTY_NOTICES.md
 # describes, that rnnoise.dll, haychat-webrtc-apm.dll and haychat-video.dll (built from
 # source by deploy/build-windows-rnnoise.sh, deploy/build-windows-webrtc-apm.sh and
-# deploy/build-windows-video.sh) and the Linux libhaychat-webrtc-apm.so, libhaychat-video.so
-# and haychat-picture-decoder are named where they ship, and that the required credits are
-# present; ./check.sh runs it, and every build
+# deploy/build-windows-video.sh), the Linux libhaychat-webrtc-apm.so and libhaychat-video.so, and
+# haychat-picture-decoder on both systems are named where they ship, and that the required credits
+# are present; ./check.sh runs it, and every build
 # runs it first. --stage-licences copies one artifact's notices and
 # licences into DIR, which is what the builds below and deploy/Containerfile use.
 #
@@ -54,7 +55,9 @@ set -euo pipefail
 # (deploy/build-windows-webrtc-apm.sh, cached in HAYCHAT_WEBRTC_APM_CACHE), and builds
 # rnnoise.dll and haychat-webrtc-apm.dll with the same sysroot. haychat-video.dll (#206) is
 # built with the dev image's MinGW-w64 toolchain instead, from the pinned libvpx and libyuv
-# sources (deploy/build-windows-video.sh, cached in HAYCHAT_VIDEO_CACHE).
+# sources (deploy/build-windows-video.sh, cached in HAYCHAT_VIDEO_CACHE). The picture decoder
+# (#142) contains the decoding half of the pinned libwebp release (deploy/build-windows-webp.sh,
+# cached in HAYCHAT_WEBP_CACHE).
 #
 # The Linux client's libhaychat-webrtc-apm.so (#171) is built against the system's
 # webrtc-audio-processing 2.x headers (deploy/build-linux-webrtc-apm.sh; the dev image's
@@ -134,6 +137,9 @@ WINDOWS_CLIENT_LICENCES=(
 	repo:deploy/licenses/abseil-LICENSE.txt:licenses/abseil-LICENSE.txt
 	repo:deploy/licenses/libvpx-x86inc-LICENSE.txt:licenses/libvpx-x86inc-LICENSE.txt
 	repo:deploy/licenses/mingw-w64-COPYING.txt:licenses/mingw-w64-COPYING.txt
+	# haychat-picture-decoder.exe contains libwebp's decoder; the Linux one loads the system's.
+	repo:deploy/licenses/libwebp-COPYING.txt:licenses/libwebp-LICENSE.txt
+	repo:deploy/licenses/libwebp-PATENTS.txt:licenses/libwebp-PATENTS.txt
 )
 
 repo_dir=$(cd -- "$(dirname -- "$0")/.." >/dev/null 2>&1 && pwd)
@@ -264,6 +270,9 @@ check_licences() {
 		# And haychat-video.dll (#206: libvpx, libyuv, the MinGW-w64 runtime).
 		grep -qF "haychat-video.dll" "$repo_dir/$file" \
 			|| problems+=("$file does not name haychat-video.dll (libvpx, libyuv)")
+		# And haychat-picture-decoder.exe (#142: libwebp).
+		grep -qF "haychat-picture-decoder.exe" "$repo_dir/$file" \
+			|| problems+=("$file does not name haychat-picture-decoder.exe (libwebp)")
 	done
 	for file in THIRD_PARTY_NOTICES.md deploy/client-README-linux.txt; do
 		grep -qF "libhaychat-webrtc-apm.so" "$repo_dir/$file" \
@@ -426,6 +435,11 @@ if $build_windows; then
 	# haychat-video.dll (video, #206): libvpx and libyuv from pinned sources, linked
 	# statically with HayChat's wrapper by the MinGW-w64 toolchain (no sysroot needed).
 	"$repo_dir/deploy/build-windows-video.sh" "$windows_dir"
+	# The program the client starts for each picture (#142), from next to itself, with libwebp's
+	# decoder from its pinned source release linked in.
+	"$repo_dir/deploy/build-windows-webp.sh" "$sysroot" "$work_dir/webp"
+	"$repo_dir/deploy/build-windows-picture-decoder.sh" "$sysroot" "$work_dir/webp" \
+		"$windows_dir/haychat-picture-decoder.exe" -o:speed
 	stage_licences windows "$windows_dir"
 	sed "s/@VERSION@/$version/g" deploy/client-README-windows.txt \
 		| sed 's/$/\r/' >"$windows_dir/README.txt"

@@ -29,37 +29,37 @@ tag of that repository.
 "Linked from the system" means the artifact does not contain that library: the binary loads
 the copy installed on the machine, which comes with its own licence from the distribution.
 
-| Component                             | Licence                     | Server archive | Server image   | Linux client               | Windows client              |
-| ------------------------------------- | --------------------------- | -------------- | -------------- | -------------------------- | --------------------------- |
-| Odin core and base library            | zlib (Odin)                 | compiled in    | compiled in    | compiled in                | compiled in                 |
-| Third-party code in Odin core (below) | various                     | compiled in    | compiled in    | compiled in                | compiled in                 |
-| odin-postgresql (`pg`)                | MIT                         | compiled in    | compiled in    | -                          | -                           |
-| ENet                                  | MIT                         | system         | Fedora `enet`  | system                     | compiled in                 |
-| libpq (PostgreSQL client)             | PostgreSQL                  | system         | Fedora `libpq` | -                          | -                           |
-| SDL3                                  | zlib                        | -              | -              | system                     | `SDL3.dll`                  |
-| Third-party code in SDL3 (below)      | various                     | -              | -              | system                     | in `SDL3.dll`               |
-| SDL3_ttf                              | zlib                        | -              | -              | system                     | `SDL3_ttf.dll`              |
-| FreeType 2.13.2                       | FreeType License            | -              | -              | system                     | in `SDL3_ttf.dll`           |
-| HarfBuzz 8.5.0                        | Old MIT                     | -              | -              | system                     | in `SDL3_ttf.dll`           |
-| PlutoSVG, PlutoVG                     | MIT                         | -              | -              | system                     | in `SDL3_ttf.dll`           |
-| Opus (libopus)                        | BSD-3-Clause                | -              | -              | system, at runtime         | `libopus-0.dll`             |
-| RNNoise 0.2 (with its model)          | BSD-3-Clause                | -              | -              | system, at runtime         | `rnnoise.dll`               |
-| HayChat's WebRTC wrapper (#171)       | AGPL-3.0 (HayChat)          | -              | -              | `libhaychat-webrtc-apm.so` | in `haychat-webrtc-apm.dll` |
-| webrtc-audio-processing 2.1 (WebRTC)  | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-webrtc-apm.dll` |
-| Third-party code in WebRTC (below)    | various                     | -              | -              | system, at runtime         | in `haychat-webrtc-apm.dll` |
-| Abseil 20240722.0                     | Apache-2.0                  | -              | -              | system, at runtime         | in `haychat-webrtc-apm.dll` |
-| HayChat's video wrapper (#206)        | AGPL-3.0 (HayChat)          | -              | -              | `libhaychat-video.so`      | in `haychat-video.dll`      |
-| libvpx 1.17.0 (VP9)                   | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-video.dll`      |
-| x86inc.asm (inside libvpx)            | ISC                         | -              | -              | system, at runtime         | in `haychat-video.dll`      |
-| libyuv (LIBYUV_VERSION 1922)          | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-video.dll`      |
-| MinGW-w64 runtime and winpthreads     | ZPL-2.1                     | -              | -              | -                          | in `haychat-video.dll`      |
-| HayChat's PipeWire wrapper (#210)     | AGPL-3.0 (HayChat)          | -              | -              | `libhaychat-screencast.so` | -                           |
-| PipeWire (libpipewire, SPA headers)   | MIT                         | -              | -              | system, at runtime         | -                           |
-| HayChat's picture decoder (#142)      | AGPL-3.0 (HayChat)          | -              | -              | `haychat-picture-decoder`  | -                           |
-| libwebp                               | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | -                           |
-| Inter fonts                           | SIL OFL 1.1                 | -              | -              | embedded                   | embedded                    |
-| Twemoji-Mozilla font                  | CC BY 4.0                   | -              | -              | embedded                   | embedded                    |
-| Microsoft C runtime                   | Visual Studio licence       | -              | -              | -                          | compiled in                 |
+| Component                             | Licence                     | Server archive | Server image   | Linux client               | Windows client                   |
+| ------------------------------------- | --------------------------- | -------------- | -------------- | -------------------------- | -------------------------------- |
+| Odin core and base library            | zlib (Odin)                 | compiled in    | compiled in    | compiled in                | compiled in                      |
+| Third-party code in Odin core (below) | various                     | compiled in    | compiled in    | compiled in                | compiled in                      |
+| odin-postgresql (`pg`)                | MIT                         | compiled in    | compiled in    | -                          | -                                |
+| ENet                                  | MIT                         | system         | Fedora `enet`  | system                     | compiled in                      |
+| libpq (PostgreSQL client)             | PostgreSQL                  | system         | Fedora `libpq` | -                          | -                                |
+| SDL3                                  | zlib                        | -              | -              | system                     | `SDL3.dll`                       |
+| Third-party code in SDL3 (below)      | various                     | -              | -              | system                     | in `SDL3.dll`                    |
+| SDL3_ttf                              | zlib                        | -              | -              | system                     | `SDL3_ttf.dll`                   |
+| FreeType 2.13.2                       | FreeType License            | -              | -              | system                     | in `SDL3_ttf.dll`                |
+| HarfBuzz 8.5.0                        | Old MIT                     | -              | -              | system                     | in `SDL3_ttf.dll`                |
+| PlutoSVG, PlutoVG                     | MIT                         | -              | -              | system                     | in `SDL3_ttf.dll`                |
+| Opus (libopus)                        | BSD-3-Clause                | -              | -              | system, at runtime         | `libopus-0.dll`                  |
+| RNNoise 0.2 (with its model)          | BSD-3-Clause                | -              | -              | system, at runtime         | `rnnoise.dll`                    |
+| HayChat's WebRTC wrapper (#171)       | AGPL-3.0 (HayChat)          | -              | -              | `libhaychat-webrtc-apm.so` | in `haychat-webrtc-apm.dll`      |
+| webrtc-audio-processing 2.1 (WebRTC)  | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-webrtc-apm.dll`      |
+| Third-party code in WebRTC (below)    | various                     | -              | -              | system, at runtime         | in `haychat-webrtc-apm.dll`      |
+| Abseil 20240722.0                     | Apache-2.0                  | -              | -              | system, at runtime         | in `haychat-webrtc-apm.dll`      |
+| HayChat's video wrapper (#206)        | AGPL-3.0 (HayChat)          | -              | -              | `libhaychat-video.so`      | in `haychat-video.dll`           |
+| libvpx 1.17.0 (VP9)                   | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-video.dll`           |
+| x86inc.asm (inside libvpx)            | ISC                         | -              | -              | system, at runtime         | in `haychat-video.dll`           |
+| libyuv (LIBYUV_VERSION 1922)          | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-video.dll`           |
+| MinGW-w64 runtime and winpthreads     | ZPL-2.1                     | -              | -              | -                          | in `haychat-video.dll`           |
+| HayChat's PipeWire wrapper (#210)     | AGPL-3.0 (HayChat)          | -              | -              | `libhaychat-screencast.so` | -                                |
+| PipeWire (libpipewire, SPA headers)   | MIT                         | -              | -              | system, at runtime         | -                                |
+| HayChat's picture decoder (#142)      | AGPL-3.0 (HayChat)          | -              | -              | `haychat-picture-decoder`  | `haychat-picture-decoder.exe`    |
+| libwebp 1.6.0 (its decoder)           | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-picture-decoder.exe` |
+| Inter fonts                           | SIL OFL 1.1                 | -              | -              | embedded                   | embedded                         |
+| Twemoji-Mozilla font                  | CC BY 4.0                   | -              | -              | embedded                   | embedded                         |
+| Microsoft C runtime                   | Visual Studio licence       | -              | -              | -                          | compiled in                      |
 
 The server image is Fedora (`fedora-minimal:44`); every Fedora package in it, including
 `libpq`, `enet` and their dependencies, has its licence under `/usr/share/licenses/<package>`.
@@ -256,6 +256,16 @@ and pictures are converted and scaled with libyuv, behind HayChat's own small C 
   archive carries the four files above) and loads the system's `libvpx.so.9` and
   `libyuv.so.0` at runtime, when they are installed.
 
+### libwebp (Windows client, inside `haychat-picture-decoder.exe`)
+
+The program that decodes pictures (#142) reads WebP files with libwebp. The Windows one contains
+the decoding half of libwebp 1.6.0, built from the project's source release with a fixed SHA-256
+(`deploy/build-windows-webp.sh`).
+
+- Licence: BSD-3-Clause (`licenses/libwebp-LICENSE.txt`), with the WebM project's additional IP
+  rights grant (`licenses/libwebp-PATENTS.txt`)
+- Copyright (c) 2010, Google Inc. All rights reserved.
+
 ### PipeWire (Linux client: `libhaychat-screencast.so`)
 
 Screen sharing on Wayland (#210) reads the desktop's screen cast stream through PipeWire,
@@ -297,8 +307,8 @@ GCC Runtime Library Exception, which asks for no notice.
 
 ### Microsoft C Runtime (Windows client)
 
-The Windows client is linked with the static MSVC C runtime (`libcmt.lib`) from the Visual
-Studio build tools, under Microsoft's licence terms for those tools, which permit
+The Windows client and its picture decoder are linked with the static MSVC C runtime
+(`libcmt.lib`) from the Visual Studio build tools, under Microsoft's licence terms for those tools, which permit
 distributing it inside an application. They ask for no notice.
 
 ### Libraries Linked From the System
@@ -307,8 +317,8 @@ The server, the server archive, and the Linux client link these at runtime and d
 include them: glibc, libpq (PostgreSQL licence), libenet (MIT), SDL3 and SDL3_ttf (zlib)
 with the FreeType, HarfBuzz and PlutoSVG they use, libopus (BSD-3-Clause), RNNoise
 (BSD-3-Clause) when it is installed, webrtc-audio-processing 2.x (BSD-3-Clause) with its
-Abseil (Apache-2.0) when it is installed, and libvpx and libyuv (BSD-3-Clause) when they are
-installed. The distribution's packages carry their licences.
+Abseil (Apache-2.0) when it is installed, and libvpx, libyuv and libwebp (BSD-3-Clause) when they
+are installed. The distribution's packages carry their licences.
 
 ## Notice Texts
 
