@@ -13,7 +13,7 @@ use today is envelope version 3: [F0](#f0-envelope-v3).
 | Tool | What it measures | How to run it |
 | --- | --- | --- |
 | `common.testCryptoBench` | µs per operation and bytes: the transport handshake's client and server halves, bundle signing and verification, sealing, opening and the server's check of every envelope kind at 2, 10, 50 and 100 wraps, and opening a 50-message direct history page | `HAYCHAT_CRYPTO_BENCH=1 odin test common -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=common.testCryptoBench` |
-| `client.testKeyStoreBench` | Key store save (encode, write, rename), encode alone and load with 100 and 1000 pins. Since Q2 (#246) it runs the real format 5 code: pins without an ML-KEM digest (what a format 4 file holds) and pins with one, plus "Fill", parsing and checking every pin's ML-KEM key against its digest as a sign-in's fetch does (the baseline below projected format 5 with full keys) | `HAYCHAT_CRYPTO_BENCH=1 odin test client -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=client.testKeyStoreBench` |
+| `client.testKeyStoreBench` | Key store save (encode, write, rename), encode alone and load with 100 and 1000 pins. It runs the real code of the current format (5 since Q2, #246; 7 since protocol 50, #86): pins without an ML-KEM digest (what a format 4 file holds) and pins with one, plus "Fill", parsing and checking every pin's ML-KEM key against its digest as a sign-in's fetch does (the baseline below projected format 5 with full keys) | `HAYCHAT_CRYPTO_BENCH=1 odin test client -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=client.testKeyStoreBench` |
 | `common.testCryptoSizes` | The exact encoded sizes of the handshake packets, the key bundle and the envelopes. It always runs (in `./check.sh` and CI), so a layout change that grows them fails | `odin test common -define:ODIN_TEST_NAMES=common.testCryptoSizes` |
 | `dev/e2ee-measure.sh` | Live: reconnects, direct messages, an encrypted Full history room, encrypted voice, database sizes (see [testing-harness.md](testing-harness.md#e2ee-measurements)) | `./dev.sh live --e2ee-measure` |
 | `dev/e2ee-signin-measure.sh` | Live: the bytes of a sign-in with 100 and 1000 pinned contacts, against the same sign-in with none (#259) | The same command runs it last; alone: `HAYCHAT_E2EE_MEASURE_ONLY=sign-in ./dev.sh live --e2ee-measure` |
@@ -685,6 +685,30 @@ were not measured again. The bundle still has one Ed25519 signature, now over 18
 
 `dev/tools/key-seed` signs its bundles for one server, so it takes the server's key as its third
 argument.
+
+### Key store (protocol 50)
+
+`client.testKeyStoreBench` on 2026-12-24, on the host at a load of 116 to 130. Format 7 keeps a
+pin's keys for each device in a list, here with one entry, which is what every account has until
+servers take device lists. Both formats were built and run in turn, five times each, because the
+machine was much busier than for the tables above; median with lowest to highest. (The bench still
+called the new one format 6 then. Only the number has changed since.)
+
+| Format | Pins | File bytes | Save ms | Encode ms | Load ms | Fill ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5, v1 pins | 100 | 31278 | 0.75 (0.48 to 0.83) | 0.65 (0.57 to 0.72) | 0.27 (0.24 to 0.36) | - |
+| 7, v1 pins | 100 | 33523 | 0.83 (0.74 to 0.94) | 0.76 (0.71 to 1.09) | 0.42 (0.40 to 0.59) | - |
+| 5, v2 pins | 100 | 43178 | 1.01 (0.88 to 1.18) | 0.95 (0.81 to 1.03) | 0.33 (0.29 to 0.41) | 0.87 (0.85 to 1.21) |
+| 7, v2 pins | 100 | 45823 | 1.22 (1.04 to 1.64) | 1.17 (1.00 to 2.20) | 0.66 (0.47 to 1.84) | 1.28 (0.82 to 1.66) |
+| 5, v1 pins | 1000 | 312080 | 7.42 (7.20 to 7.93) | 6.80 (6.65 to 12.43) | 3.14 (2.98 to 3.16) | - |
+| 7, v1 pins | 1000 | 334125 | 9.24 (8.03 to 11.86) | 9.53 (8.21 to 13.05) | 4.57 (4.35 to 5.21) | - |
+| 5, v2 pins | 1000 | 431080 | 11.05 (10.47 to 13.41) | 10.21 (9.66 to 12.32) | 4.25 (4.02 to 9.92) | 9.42 (9.34 to 9.94) |
+| 7, v2 pins | 1000 | 457125 | 12.38 (11.66 to 16.97) | 11.28 (10.70 to 12.03) | 6.15 (5.14 to 8.29) | 10.35 (9.40 to 18.62) |
+
+- **Budget (key store save, 1000 pins, at most 20 ms):** 12.4 ms on the busy machine, met, also by
+  the slowest of the five runs. In the same minutes format 5 took 11.1 ms.
+- A pin is 26 bytes longer (457 instead of 431). A load takes about 2 ms longer with 1000 pins; it
+  happens once for each server, at the first connection.
 
 ## Sign-in with pinned contacts (protocol 43)
 

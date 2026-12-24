@@ -2,10 +2,10 @@ package client
 
 import "../common"
 import "core:crypto"
-import "core:crypto/mlkem"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 
 // The per-server key store (e2ee-design.md 3.3): who this profile pinned on one server, and
@@ -16,19 +16,25 @@ import "core:strings"
 // atomically (writeFileAtomically). The fingerprint is the server's pinned key's, so a server
 // whose key changed and was trusted again gets a fresh store and its users are pinned again.
 //
-// Format 6, JSON (format 1 is the same without direct_conversations, rooms and room_chains
+// Format 7, JSON (format 1 is the same without direct_conversations, rooms and room_chains
 // entries, format 2 without rooms and room_chains, format 3 without room_chains, format 4
-// without the users' kem_* fields, format 5 without cache_files; an older file loads as is and
-// is written back as format 6, which an older build reads only read-only, so it never drops
-// what it does not know):
+// without ML-KEM keys, format 5 without cache_files, and format 6 without devices,
+// sign_in_number and signed_in_name; an older file loads as is and is written back as format 7,
+// which an older build reads only read-only, so it never drops what it does not know):
 //
 //   {
-//     "format": 6,
+//     "format": 7,
 //     "server_public_key": "<hex identity key of the server>",
-//     "users": [{"user_id": 2, "identity_public_key": "<hex>", "encryption_public_key": "<hex>",
-//                "encryption_key_created_at": 1731600000, "kem_algorithm": 1,
-//                "kem_public_key_sha256": "<hex SHA-256 of the ML-KEM key>",
-//                "verified": false, "first_seen": 1731600000}],
+//     "sign_in_number": 12, "signed_in_name": "alice",
+//     "users": [{"user_id": 2, "identity_public_key": "<hex>", "verified": false,
+//                "first_seen": 1731600000,
+//                "bundles": [{"device_key": "<hex>", "encryption_public_key": "<hex>",
+//                             "created_at": 1731600000, "kem_algorithm": 1,
+//                             "kem_public_key_sha256": "<hex SHA-256 of the ML-KEM key>",
+//                             "device_lists": "<hex, 16 bytes for each name>"}],
+//                "devices": "<hex, 48 bytes for each device>", "device_lists": ["<hex>"],
+//                "older_device_lists": "<hex, 16 bytes for each name>",
+//                "awaited_device_lists": [{"name": "<hex 16>", "device_key": "<hex>"}]}],
 //     "rooms": [{"room_id": 5, "log_version": 3, "log_head_hash": "<hex SHA-256>"}],
 //     "room_chains": [{"room_id": 5, "epoch": 3, "sender_user_id": 2, "chain_id": "<hex 16>",
 //                      "start_index": 0, "chain_key": "<hex 32>"}],
@@ -43,8 +49,9 @@ import "core:strings"
 // seconds, always after the file's own fsync, so the file may be ahead of it. A direct
 // conversation has peer_user_id in place of room_id. erase_at (Unix seconds) is when the first
 // hidden message in the file is due to be erased, and ended_at when this profile learned that the
-// account is not in the room any more; both are left out when there is nothing. A key backup does
-// not have the list: the files it speaks of stay on this computer.
+// account is not in the room any more; both are left out when there is nothing. A key backup has
+// the list only together with the messages, and a restore makes it true of the files that the
+// profile then has (keyBackupSettleCacheFiles).
 //
 // room_chains (E4b, design 6.3, 6.4) holds the sender chains this profile opened from verified
 // SenderKey distributions (its own included): the chain key at start_index, from which every
@@ -60,13 +67,24 @@ import "core:strings"
 // never removed, not even when the room is deleted, so a server that presents a deleted room's
 // ID again cannot start its log over.
 //
-// users (design 3.4): one pin per account. Since format 5 (protocol 39, #246, post-quantum
-// design 4.4 and PQ6) a pin made from a version 2 bundle also holds kem_algorithm (1,
-// ML-KEM-768) and kem_public_key_sha256, the SHA-256 of the account's ML-KEM public key, not
-// the 1184-byte key itself: Q0 measured a save of 1000 pins with full keys at 38 ms, over the
-// 20 ms budget. The keys live in memory only (KeyPin.kemKey), filled from fetched bundles
-// whose key hashes to the pinned digest; a pin without the fields is a version 1 pin (format 4
-// files have only those), which the next version 2 bundle with the same keys upgrades.
+// users (design 3.4): one pin per account (keystore_pins.odin). bundles are the encryption keys of
+// its devices; device_key is left out for the device whose key is the account key, and
+// device_lists when the bundle names none. A bundle holds kem_algorithm (1, ML-KEM-768) and
+// kem_public_key_sha256, not the 1184-byte ML-KEM key itself (post-quantum design PQ6: Q0 measured
+// a save of 1000 pins with full keys at 38 ms, over the 20 ms budget). The keys live in memory
+// only. Without the two fields it is from before protocol 39.
+//
+// The other fields of a user are there once the account has a device list (protocol 50, #86,
+// docs/plan/2026-12-24-multi-device.md 5.6). devices are the merged devices as they are, which are
+// never made again from the lists: that could lose a removal. device_lists are the lists kept in
+// full, the newest and those that a bundle names, older_device_lists the names of the others, and
+// awaited_device_lists the lists that a device named and that are not here yet: nothing is sealed
+// to the account until they are, also after a restart.
+//
+// sign_in_number (protocol 50, section 10.1) is this profile's last sign-in on the server, 0 for
+// none: a higher number confirmed on the server means that a copy of the profile has signed in
+// since. signed_in_name is the display name that this profile last signed in with. A client asks
+// for another name only when the user has changed it here since.
 //
 // direct_conversations (E2, design 4.5) lists the peers with whom an encrypted message was
 // sent or opened on this server. It only ever gains entries: once a conversation is encrypted
@@ -80,76 +98,42 @@ import "core:strings"
 //
 // The GUI and the headless harness both write it (State.keyStoreDir); tests keep it in memory.
 
-KEY_STORE_FORMAT :: 6
+KEY_STORE_FORMAT :: 7
 KEY_STORE_DIR_NAME :: "keys"
-
-// One pinned account (design 3.4): first seen with these keys, verified by comparing safety
-// numbers or not.
-KeyPin :: struct {
-	userID:              int,
-	identityPublicKey:   common.IdentityPublicKeyBytes,
-	encryptionPublicKey: common.EncryptionPublicKeyBytes,
-	// The pinned bundle's createdAt; a bundle older than this is refused (no rollback).
-	createdAt:           u64,
-	verified:            bool,
-	firstSeen:           i64, // Unix seconds
-	// Format 5 (protocol 39): the pinned ML-KEM key's algorithm and SHA-256 digest. None for a
-	// version 1 pin, which has no digest.
-	kemAlgorithm:        common.KEMAlgorithm,
-	kemDigest:           common.KEMPublicKeyDigest,
-	// In memory only: the ML-KEM key itself, parsed once from a fetched bundle whose key hashes
-	// to kemDigest (e2ee_state.odin). kemKeyLoaded is false until then, and after a load;
-	// whoever seals to the account fetches it first (blockReason Pending).
-	kemKey:              mlkem.Encapsulation_Key,
-	kemKeyLoaded:        bool,
-}
-
-// Whether the pin holds an ML-KEM key digest (made from a version 2 bundle).
-KeyPin_hasKEM :: proc(pin: KeyPin) -> bool {
-	return pin.kemAlgorithm != .None
-}
-
-// The name of the pinned encryption key, as a wrap sealed to it carries it (protocol 49). Zero for
-// a pin without an ML-KEM key, which nothing is sealed to.
-KeyPin_encryptionKeyID :: proc(pin: KeyPin) -> common.EncryptionKeyID {
-	if !KeyPin_hasKEM(pin) {
-		return {}
-	}
-	return common.encryptionKeyID(pin.encryptionPublicKey, pin.kemDigest)
-}
-
-// Whether digest, from ServerUserKeyDigests (protocol 43, #259), is that of an account with exactly
-// the pinned bundle: one device, whose key is the account key, and no device list (protocol 50,
-// #86, common.accountKeyDigest). It covers createdAt, so a bundle with the pinned keys and another
-// createdAt is fetched, and e2eeEvaluateBundle says Same. Always false for a version 1 pin, which
-// has no ML-KEM digest to compare.
-KeyPin_matchesDigest :: proc(pin: KeyPin, digest: common.UserKeyDigest) -> bool {
-	bundle := common.DeviceBundleDigest {
-		deviceKey = common.DevicePublicKeyBytes(pin.identityPublicKey),
-		digest = common.encryptionKeyBundleDigest(
-			pin.identityPublicKey,
-			pin.encryptionPublicKey,
-			pin.kemAlgorithm,
-			pin.kemDigest,
-			pin.createdAt,
-		),
-	}
-	return KeyPin_hasKEM(pin) &&
-		digest.digest == common.accountKeyDigest(pin.identityPublicKey, nil, {bundle})
-}
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.
 KeyStoreFileUser :: struct {
 	user_id:                   int,
 	identity_public_key:       string,
-	encryption_public_key:     string,
-	encryption_key_created_at: u64,
-	// Format 5: absent (0, "") for a version 1 pin.
-	// Maybe so that a version 1 pin leaves the key out: omitempty never omits a number.
-	kem_algorithm:             Maybe(int) `json:"kem_algorithm,omitempty"`,
-	kem_public_key_sha256:     string `json:"kem_public_key_sha256,omitempty"`,
 	verified:                  bool,
 	first_seen:                i64,
+	// Format 7.
+	bundles:                   [dynamic]KeyStoreFileBundle `json:"bundles,omitempty"`,
+	devices:                   string `json:"devices,omitempty"`,
+	device_lists:              [dynamic]string `json:"device_lists,omitempty"`,
+	older_device_lists:        string `json:"older_device_lists,omitempty"`,
+	awaited_device_lists:      [dynamic]KeyStoreFileAwaited `json:"awaited_device_lists,omitempty"`,
+	// Up to format 6, where an account had one bundle: read, and never written.
+	encryption_public_key:     string `json:"encryption_public_key,omitempty"`,
+	encryption_key_created_at: Maybe(u64) `json:"encryption_key_created_at,omitempty"`,
+	kem_algorithm:             Maybe(int) `json:"kem_algorithm,omitempty"`,
+	kem_public_key_sha256:     string `json:"kem_public_key_sha256,omitempty"`,
+}
+
+// kem_algorithm is a Maybe so that a bundle from before protocol 39 leaves the key out: omitempty
+// never omits a number.
+KeyStoreFileBundle :: struct {
+	device_key:            string `json:"device_key,omitempty"`,
+	encryption_public_key: string,
+	created_at:            u64,
+	kem_algorithm:         Maybe(int) `json:"kem_algorithm,omitempty"`,
+	kem_public_key_sha256: string `json:"kem_public_key_sha256,omitempty"`,
+	device_lists:          string `json:"device_lists,omitempty"`,
+}
+
+KeyStoreFileAwaited :: struct {
+	name:       string,
+	device_key: string,
 }
 
 // An encrypted room's verified member log head (format 3). log_head_hash is hex.
@@ -223,6 +207,8 @@ KeyStoreCacheFile :: struct {
 KeyStoreFile :: struct {
 	format:               int,
 	server_public_key:    string,
+	sign_in_number:       u64,
+	signed_in_name:       string,
 	users:                [dynamic]KeyStoreFileUser,
 	rooms:                [dynamic]KeyStoreFileRoom,
 	room_chains:          [dynamic]KeyStoreFileRoomChain,
@@ -238,10 +224,9 @@ KeyStoreFile_deinit :: proc(file: ^KeyStoreFile) {
 	}
 	delete(file.room_chains)
 	delete(file.server_public_key)
-	for user in file.users {
-		delete(user.identity_public_key)
-		delete(user.encryption_public_key)
-		delete(user.kem_public_key_sha256)
+	delete(file.signed_in_name)
+	for &user in file.users {
+		KeyStoreFileUser_deinit(&user)
 	}
 	delete(file.users)
 	for room in file.rooms {
@@ -256,6 +241,31 @@ KeyStoreFile_deinit :: proc(file: ^KeyStoreFile) {
 	file^ = {}
 }
 
+@(private = "file")
+KeyStoreFileUser_deinit :: proc(user: ^KeyStoreFileUser) {
+	delete(user.identity_public_key)
+	for bundle in user.bundles {
+		delete(bundle.device_key)
+		delete(bundle.encryption_public_key)
+		delete(bundle.kem_public_key_sha256)
+		delete(bundle.device_lists)
+	}
+	delete(user.bundles)
+	delete(user.devices)
+	for list in user.device_lists {
+		delete(list)
+	}
+	delete(user.device_lists)
+	delete(user.older_device_lists)
+	for awaited in user.awaited_device_lists {
+		delete(awaited.name)
+		delete(awaited.device_key)
+	}
+	delete(user.awaited_device_lists)
+	delete(user.encryption_public_key)
+	delete(user.kem_public_key_sha256)
+}
+
 // One server's key store in memory.
 KeyStore :: struct {
 	loaded:              bool,
@@ -268,6 +278,9 @@ KeyStore :: struct {
 	loadError:           string,
 	// The file's format is newer than KEY_STORE_FORMAT (writable is false then).
 	newerFormat:         bool,
+	// Protocol 50: see the top of this file. signedInName is owned.
+	signInNumber:        u64,
+	signedInName:        string,
 	pins:                [dynamic]KeyPin,
 	rooms:               [dynamic]KeyStoreRoom,
 	roomChains:          [dynamic]KeyStoreRoomChain,
@@ -279,6 +292,10 @@ KeyStore_deinit :: proc(store: ^KeyStore) {
 	KeyStore_dropRoomChains(store)
 	delete(store.path)
 	delete(store.loadError)
+	delete(store.signedInName)
+	for &pin in store.pins {
+		KeyPin_deinit(&pin)
+	}
 	delete(store.pins)
 	delete(store.rooms)
 	delete(store.directConversations)
@@ -299,19 +316,20 @@ KeyStore_dropRoomChains :: proc(store: ^KeyStore) {
 }
 
 // A copy of what a key backup keeps of a store (key_backup.odin): everything but its room
-// chains, its path and the ML-KEM keys in memory (the pins keep their digests).
+// chains, its path and the ML-KEM keys in memory (the pins keep their digests). The sign-in number
+// goes with it: a profile restored from the backup is a copy if the first one has signed in since.
+// Over the same account's profile the higher number counts (keyBackupKeepLearned).
 KeyStore_cloneForBackup :: proc(store: KeyStore) -> KeyStore {
 	clone := KeyStore {
 		loaded          = true,
 		serverPublicKey = store.serverPublicKey,
 		writable        = true,
+		signInNumber    = store.signInNumber,
+		signedInName    = strings.clone(store.signedInName),
 	}
 	reserve(&clone.pins, len(store.pins))
 	for pin in store.pins {
-		append(&clone.pins, pin)
-		copied := &clone.pins[len(clone.pins) - 1]
-		copied.kemKey = {}
-		copied.kemKeyLoaded = false
+		append(&clone.pins, KeyPin_clone(pin))
 	}
 	append(&clone.rooms, ..store.rooms[:])
 	append(&clone.directConversations, ..store.directConversations[:])
@@ -335,10 +353,11 @@ KeyStore_pin :: proc(store: ^KeyStore, userID: int) -> (^KeyPin, bool) {
 	return nil, false
 }
 
-// Adds or replaces userID's pin. Callers decide when a replacement is allowed (design 3.4);
-// this only stores it, with whatever in-memory ML-KEM key the given pin carries.
+// Adds or replaces userID's pin, and takes it over. Callers decide when a replacement is allowed
+// (design 3.4); this only stores it, with the ML-KEM keys that the given pin has in memory.
 KeyStore_setPin :: proc(store: ^KeyStore, pin: KeyPin) {
 	if existing, ok := KeyStore_pin(store, pin.userID); ok {
+		KeyPin_deinit(existing)
 		existing^ = pin
 		return
 	}
@@ -575,30 +594,13 @@ keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes
 		KeyStore_refuseWrites(&store, "the key store file belongs to another server key")
 		return store
 	}
+	store.signInNumber = file.sign_in_number
+	store.signedInName = strings.clone(file.signed_in_name)
+	reserve(&store.pins, len(file.users))
 	for user in file.users {
-		pin := KeyPin {
-			userID    = user.user_id,
-			createdAt = user.encryption_key_created_at,
-			verified  = user.verified,
-			firstSeen = user.first_seen,
-		}
-		identityOK := common.decodeHexIntoBuffer(user.identity_public_key, pin.identityPublicKey[:])
-		encryptionOK := common.decodeHexIntoBuffer(
-			user.encryption_public_key,
-			pin.encryptionPublicKey[:],
-		)
-		// Format 5: both kem fields or neither, the algorithm one this build knows.
-		kemAlgorithm, hasKEMAlgorithm := user.kem_algorithm.?
-		kemOK := !hasKEMAlgorithm && len(user.kem_public_key_sha256) == 0
-		if hasKEMAlgorithm && kemAlgorithm == int(common.KEMAlgorithm.MLKEM768) {
-			pin.kemAlgorithm = .MLKEM768
-			kemOK = common.decodeHexIntoBuffer(user.kem_public_key_sha256, pin.kemDigest[:])
-		}
-		if user.user_id <= 0 ||
-		   !identityOK ||
-		   !encryptionOK ||
-		   !kemOK ||
-		   KeyStore_pinIndex(store, user.user_id) >= 0 {
+		pin, pinOK := keyPinFromFile(user)
+		if !pinOK || KeyStore_pinIndex(store, user.user_id) >= 0 {
+			KeyPin_deinit(&pin)
 			KeyStore_refuseWrites(&store, "the key store file has an invalid user entry")
 			continue
 		}
@@ -662,6 +664,158 @@ keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes
 	return store
 }
 
+// One user entry of any format. The pin is owned, also when ok is false.
+@(private = "file")
+keyPinFromFile :: proc(user: KeyStoreFileUser) -> (pin: KeyPin, ok: bool) {
+	accountKey := common.identityPublicKeyFromHex(user.identity_public_key) or_return
+	pin.userID = user.user_id
+	pin.verified = user.verified
+	pin.firstSeen = user.first_seen
+	pin.known = keyPinListsFromFile(user, accountKey) or_return
+	if createdAt, isOlderFormat := user.encryption_key_created_at.?; isOlderFormat {
+		append(
+			&pin.bundles,
+			keyPinBundleFromFile(
+				KeyStoreFileBundle {
+					encryption_public_key = user.encryption_public_key,
+					created_at = createdAt,
+					kem_algorithm = user.kem_algorithm,
+					kem_public_key_sha256 = user.kem_public_key_sha256,
+				},
+				accountKey,
+			) or_return,
+		)
+	}
+	for fileBundle in user.bundles {
+		bundle := keyPinBundleFromFile(fileBundle, accountKey) or_return
+		if KeyPin_bundle(&pin, bundle.deviceKey) != nil ||
+		   len(pin.bundles) >= common.DEVICES_EVER_MAX {
+			return pin, false
+		}
+		reserve(&pin.bundles, len(user.bundles))
+		append(&pin.bundles, bundle)
+	}
+	for fileAwaited in user.awaited_device_lists {
+		awaited: KeyPinAwaitedList
+		common.decodeHexIntoBuffer(fileAwaited.name, awaited.name[:]) or_return
+		common.decodeHexIntoBuffer(fileAwaited.device_key, awaited.deviceKey[:]) or_return
+		append(&pin.awaited, awaited)
+	}
+	// A pin without a bundle has a device list: the account has a new device key and no bundle by
+	// it yet.
+	return pin, user.user_id > 0 && (len(pin.bundles) > 0 || len(pin.known.devices) > 0)
+}
+
+@(private = "file")
+keyPinBundleFromFile :: proc(
+	file: KeyStoreFileBundle,
+	accountKey: common.IdentityPublicKeyBytes,
+) -> (
+	bundle: KeyPinBundle,
+	ok: bool,
+) {
+	bundle.deviceKey = common.DevicePublicKeyBytes(accountKey)
+	bundle.createdAt = file.created_at
+	if len(file.device_key) > 0 {
+		common.decodeHexIntoBuffer(file.device_key, bundle.deviceKey[:]) or_return
+	}
+	common.decodeHexIntoBuffer(
+		file.encryption_public_key,
+		bundle.encryptionPublicKey[:],
+	) or_return
+	// Both kem fields or neither, the algorithm one this build knows.
+	if algorithm, hasAlgorithm := file.kem_algorithm.?; hasAlgorithm {
+		if algorithm != int(common.KEMAlgorithm.MLKEM768) {
+			return bundle, false
+		}
+		bundle.kemAlgorithm = .MLKEM768
+		common.decodeHexIntoBuffer(file.kem_public_key_sha256, bundle.kemDigest[:]) or_return
+	} else if len(file.kem_public_key_sha256) > 0 {
+		return bundle, false
+	}
+	names: [common.DEVICE_LISTS_NAMED_MAX]common.DeviceListName
+	decoded := deviceListNamesFromHex(file.device_lists, names[:]) or_return
+	bundle.lists = common.DeviceListNames {
+		names = names,
+		count = len(decoded),
+	}
+	return bundle, common.deviceListNamesAreValid(decoded)
+}
+
+@(private = "file")
+keyPinListsFromFile :: proc(
+	user: KeyStoreFileUser,
+	accountKey: common.IdentityPublicKeyBytes,
+) -> (
+	known: common.KnownDeviceLists,
+	ok: bool,
+) {
+	if len(user.devices) == 0 &&
+	   len(user.device_lists) == 0 &&
+	   len(user.older_device_lists) == 0 {
+		return common.KnownDeviceLists_init(accountKey), true
+	}
+	entries: [common.DEVICES_EVER_MAX]common.DeviceEntry
+	entryBytes := keyStoreHexTemp(user.devices) or_return
+	devices := common.decodeDeviceEntries(entryBytes, entries[:]) or_return
+	lists := make([dynamic][]u8, 0, len(user.device_lists), context.temp_allocator)
+	for list in user.device_lists {
+		append(&lists, keyStoreHexTemp(list) or_return)
+	}
+	older: [common.DEVICE_LISTS_KNOWN_MAX]common.DeviceListName
+	olderNames := deviceListNamesFromHex(user.older_device_lists, older[:]) or_return
+	held := make([dynamic]common.DeviceListName, 0, 4, context.temp_allocator)
+	for bundle in user.bundles {
+		names: [common.DEVICE_LISTS_NAMED_MAX]common.DeviceListName
+		for name in deviceListNamesFromHex(bundle.device_lists, names[:]) or_return {
+			if len(held) < common.DEVICE_LISTS_HELD_MAX &&
+			   !common.deviceListNamesHave(held[:], name) {
+				append(&held, name)
+			}
+		}
+	}
+	return common.KnownDeviceLists_restore(accountKey, devices, lists[:], olderNames, held[:])
+}
+
+// The bytes of text in the temp allocator.
+@(private = "file")
+keyStoreHexTemp :: proc(text: string) -> (data: []u8, ok: bool) {
+	data = make([]u8, len(text) / 2, context.temp_allocator)
+	return data, common.decodeHexIntoBuffer(text, data)
+}
+
+// Names one after another in hex. False if they are not whole or more than names can take.
+@(private = "file")
+deviceListNamesFromHex :: proc(
+	text: string,
+	names: []common.DeviceListName,
+) -> (
+	decoded: []common.DeviceListName,
+	ok: bool,
+) {
+	HEX_SIZE :: 2 * common.DEVICE_LIST_NAME_SIZE
+	count := len(text) / HEX_SIZE
+	if len(text) % HEX_SIZE != 0 || count > len(names) {
+		return nil, false
+	}
+	for index in 0 ..< count {
+		common.decodeHexIntoBuffer(
+			text[index * HEX_SIZE:][:HEX_SIZE],
+			names[index][:],
+		) or_return
+	}
+	return names[:count], true
+}
+
+@(private = "file")
+deviceListNamesToHex :: proc(names: []common.DeviceListName) -> string {
+	names := names
+	if len(names) == 0 {
+		return ""
+	}
+	return common.encodeBytesToHex(slice.to_bytes(names))
+}
+
 // The server identity key a key store file names, for a file whose server is not known yet
 // (key_backup_profile.odin). keyStoreParse still checks everything.
 keyStoreFileServerKey :: proc(data: []u8) -> (key: common.IdentityPublicKeyBytes, ok: bool) {
@@ -722,6 +876,8 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 	file := KeyStoreFile {
 		format               = KEY_STORE_FORMAT,
 		server_public_key    = common.encodeBytesToHex(serverKey[:]),
+		sign_in_number       = store.signInNumber,
+		signed_in_name       = strings.clone(store.signedInName),
 		users                = make([dynamic]KeyStoreFileUser, 0, len(store.pins)),
 		rooms                = make([dynamic]KeyStoreFileRoom, 0, len(store.rooms)),
 		room_chains          = make([dynamic]KeyStoreFileRoomChain, 0, len(store.roomChains)),
@@ -733,20 +889,8 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 		cache_files          = make([dynamic]KeyStoreFileCacheFile, 0, len(store.cacheFiles)),
 	}
 	defer KeyStoreFile_deinit(&file)
-	for &pin in store.pins {
-		user := KeyStoreFileUser {
-			user_id                   = pin.userID,
-			identity_public_key       = common.encodeBytesToHex(pin.identityPublicKey[:]),
-			encryption_public_key     = common.encodeBytesToHex(pin.encryptionPublicKey[:]),
-			encryption_key_created_at = pin.createdAt,
-			verified                  = pin.verified,
-			first_seen                = pin.firstSeen,
-		}
-		if KeyPin_hasKEM(pin) {
-			user.kem_algorithm = int(pin.kemAlgorithm)
-			user.kem_public_key_sha256 = common.encodeBytesToHex(pin.kemDigest[:])
-		}
-		append(&file.users, user)
+	for pin in store.pins {
+		append(&file.users, keyPinToFile(pin))
 	}
 	for room in store.rooms {
 		hash := room.head.hash
@@ -805,9 +949,64 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 	return data, true
 }
 
+@(private = "file")
+keyPinToFile :: proc(pin: KeyPin) -> KeyStoreFileUser {
+	accountKey := pin.known.accountKey
+	user := KeyStoreFileUser {
+		user_id             = pin.userID,
+		identity_public_key = common.encodeBytesToHex(accountKey[:]),
+		verified            = pin.verified,
+		first_seen          = pin.firstSeen,
+		bundles             = make([dynamic]KeyStoreFileBundle, 0, len(pin.bundles)),
+		older_device_lists  = deviceListNamesToHex(pin.known.older[:]),
+	}
+	for pinned in pin.bundles {
+		bundle := pinned
+		file := KeyStoreFileBundle {
+			encryption_public_key = common.encodeBytesToHex(bundle.encryptionPublicKey[:]),
+			created_at            = bundle.createdAt,
+			device_lists          = deviceListNamesToHex(bundle.lists.names[:bundle.lists.count]),
+		}
+		if common.IdentityPublicKeyBytes(bundle.deviceKey) != accountKey {
+			file.device_key = common.encodeBytesToHex(bundle.deviceKey[:])
+		}
+		if bundle.kemAlgorithm != .None {
+			file.kem_algorithm = int(bundle.kemAlgorithm)
+			file.kem_public_key_sha256 = common.encodeBytesToHex(bundle.kemDigest[:])
+		}
+		append(&user.bundles, file)
+	}
+	if len(pin.known.devices) > 0 {
+		buffer: [common.DEVICES_EVER_MAX * common.DEVICE_ENTRY_SIZE]u8
+		user.devices = common.encodeBytesToHex(
+			common.encodeDeviceEntries(pin.known.devices[:], buffer[:]),
+		)
+	}
+	for list in pin.known.lists {
+		append(&user.device_lists, common.encodeBytesToHex(list.data))
+	}
+	for pinAwaited in pin.awaited {
+		awaited := pinAwaited
+		append(
+			&user.awaited_device_lists,
+			KeyStoreFileAwaited {
+				name = common.encodeBytesToHex(awaited.name[:]),
+				device_key = common.encodeBytesToHex(awaited.deviceKey[:]),
+			},
+		)
+	}
+	return user
+}
+
 // Writes the store to its file. A store kept in memory needs no write and returns true; a
 // read-only one is never written and returns false with why.
-KeyStore_save :: proc(store: ^KeyStore) -> (ok: bool, reason: string) {
+KeyStore_save :: proc(
+	store: ^KeyStore,
+	options := FileWriteOptions{},
+) -> (
+	ok: bool,
+	reason: string,
+) {
 	if len(store.path) == 0 {
 		return true, ""
 	}
@@ -823,7 +1022,7 @@ KeyStore_save :: proc(store: ^KeyStore) -> (ok: bool, reason: string) {
 		wipeBytes(data)
 		delete(data)
 	}
-	return keyStoreWriteFile(store.path, data)
+	return keyStoreWriteFile(store.path, data, options)
 }
 
 // Writes an encoded store to path. reason is not owned.

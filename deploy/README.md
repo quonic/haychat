@@ -321,7 +321,7 @@ needed:
 | `server_roles` (a role made, renamed, its permissions or its `position` changed, deleted) | Tells everyone about the role and its holders what they may do now |
 | `users.banned_at` set, with `ban_reason` | Ends the account's sessions with that reason, and takes the account out of every encrypted room, as an admin's ban does |
 | `users.banned_at` set to NULL | Lifts the ban |
-| `users.nickname`, `users.nickname_locked` | Renames the account everywhere, or changes its lock. Set `nickname_locked = true` with a new name: without the lock the account takes its client's display name back when it next signs in |
+| `users.nickname`, `users.nickname_locked` | Renames the account everywhere, or changes its lock. Set `nickname_locked = true` with a new name: without the lock the account keeps it only until its user changes their display name or asks for their own again |
 
 ```sql
 UPDATE users SET banned_at = now(), ban_reason = 'spam' WHERE nickname = 'mallory';
