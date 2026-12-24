@@ -1001,6 +1001,43 @@ testTransferResumeRefusals :: proc(t: ^testing.T) {
 	transferTestExpectQuiet(h)
 }
 
+// A resume whose file is gone fails under its own ID, which is the one its caller waits for, and
+// the upload can still be resumed once the file is back.
+@(test)
+testTransferResumeWithoutTheFileCanBeTriedAgain :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(2 * CHUNK, 20)
+	defer delete(content)
+	path := transferTestPath(h, "moved.bin")
+	transferTestWriteFile(path, content)
+	blobId := transferTestBlob(8)
+	first, size := transferTestBeginUpload(h, path, blobId, false)
+	transferTestReconnect(h)
+	transferTestExpectError(h, first, "connection lost")
+	h.taken = len(h.packets)
+
+	assert(os.remove(path) == nil, "expected the file removed")
+	missing := ClientTransferWorker_resume(h.worker, SERVER_ID, blobId)
+	transferTestExpectError(h, missing, "cannot open the file again")
+	transferTestExpectQuiet(h)
+
+	transferTestWriteFile(path, content)
+	again := ClientTransferWorker_resume(h.worker, SERVER_ID, blobId)
+	_ = transferTestTakeControl(
+		h,
+		.ClientAttachmentUploadResume,
+		common.ClientAttachmentUploadResumePayload,
+	)
+	transferTestReady(h, blobId, 0)
+	stored := make([dynamic]u8, 0, len(content))
+	defer delete(stored)
+	transferTestCompleteUpload(h, blobId, &stored, size)
+	done := transferTestWaitEvent(h, again, .Done)
+	ClientTransferEvent_deinit(&done)
+}
+
 // An encrypted upload seals every chunk once (D12): a second sealing under the same key and
 // nonce of bytes that changed would give both away. The file's first part changes on disk while
 // the connection is lost, so a chunk read and sealed again would differ from the one sent

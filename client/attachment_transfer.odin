@@ -922,15 +922,16 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			)
 			return
 		}
+		// What the resume's own error events carry: its ID, which its caller waits for.
+		refused := transfer^
+		refused.id = command.id
 		if transfer.state != .Finished || !transfer.failed {
-			fake := transfer^
-			fake.id = command.id
-			clientTransferEmit(worker, &fake, .Error, "the upload is not stopped")
+			clientTransferEmit(worker, &refused, .Error, "the upload is not stopped")
 			return
 		}
 		file, err := os.open(transfer.path, {.Read})
 		if err != nil {
-			clientTransferEmit(worker, transfer, .Error, "cannot open the file again")
+			clientTransferEmit(worker, &refused, .Error, "cannot open the file again")
 			return
 		}
 		transfer.file = file
