@@ -351,8 +351,9 @@ State_registrationRequired :: proc(state: ^State, event: ^ClientTransportRuntime
 	// The worker pinned the server's key on first use; remember it, as Connected does.
 	if len(event.serverPublicKey) > 0 {
 		if server, ok := State_serverConfig(state, event.serverID); ok {
-			Server_setPins(server, event.serverPublicKey, event.serverFingerprint)
-			State_saveConfig(state)
+			if Server_setPins(server, event.serverPublicKey, event.serverFingerprint) {
+				State_saveConfig(state)
+			}
 		}
 	}
 }

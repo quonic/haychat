@@ -684,8 +684,8 @@ HeadlessConnectingJSON :: struct {
 	attempt:  int,
 }
 
-// Startup refused before any connection (#81: the profile is locked). failure is
-// "ProfileLocked".
+// Startup refused before any connection. failure is "ProfileLocked" (#81: another client uses the
+// profile), or "ConfigUnreadable" or "ConfigNotSaved" (#298, ConfigError_failure).
 HeadlessStartupFailedJSON :: struct {
 	event:   string,
 	message: string,
@@ -4328,8 +4328,17 @@ headlessMain :: proc(args: []string) -> int {
 		return HEADLESS_EXIT_PROFILE_LOCKED
 	}
 
-	config := loadConfig()
+	config, configErr := loadConfig()
 	defer Config_deinit(&config)
+	defer ConfigError_deinit(&configErr)
+	if configErr.kind != .None {
+		headlessWriteStartupFailed(
+			os.to_writer(jsonOut),
+			ConfigError_text(configErr),
+			ConfigError_failure(configErr),
+		)
+		return HEADLESS_EXIT_ERROR
+	}
 	if len(config.private_key) == 0 || len(config.public_key) == 0 {
 		fmt.eprintln("[Error] Could not load or create the client config and identity key")
 		return HEADLESS_EXIT_ERROR

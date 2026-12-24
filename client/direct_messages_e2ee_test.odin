@@ -1040,6 +1040,7 @@ testDirectFirstMessageToARestoredOlderKey :: proc(t: ^testing.T) {
 
 	// Between the backup and the restore alice made another key, which bob pinned.
 	common.wipeAndDeleteString(&oldAlice.config.encryption_private_key)
+	common.wipeAndDeleteString(&oldAlice.config.encryption_public_key)
 	common.wipeAndDeleteString(&oldAlice.config.encryption_kem_seed)
 	assert(ensureEncryptionKey(&oldAlice.config), "expected another encryption key")
 	movedBundle := [1]common.UserKeyBundle{dmTestBundle(&oldAlice, DM_E2EE_TEST_ALICE)}

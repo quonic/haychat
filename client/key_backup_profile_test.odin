@@ -327,6 +327,19 @@ keyBackupTestLeaveProfile :: proc(profileDir: string, snapshot: ConfigTestEnvSna
 
 // loadConfig on the profile in profileDir. The caller frees the config.
 keyBackupTestLoadConfig :: proc(profileDir: string, locked := true) -> Config {
+	config, err := keyBackupTestTryLoadConfig(profileDir, locked)
+	assert(err.kind == .None, ConfigError_text(err))
+	return config
+}
+
+// The same for a profile that may be refused. The caller frees both.
+keyBackupTestTryLoadConfig :: proc(
+	profileDir: string,
+	locked := true,
+) -> (
+	config: Config,
+	err: ConfigError,
+) {
 	snapshot := keyBackupTestEnterProfile(profileDir, locked)
 	defer keyBackupTestLeaveProfile(profileDir, snapshot)
 	return loadConfig()
@@ -944,6 +957,46 @@ testKeyBackupKeepsLastStores :: proc(t: ^testing.T) {
 	loaded = keyBackupTestLoadConfig(dir)
 	Config_deinit(&loaded)
 	testing.expect(t, !os.exists(retired), "expected the old stores deleted")
+}
+
+// #298: a key import whose stores still have to move in keeps them while config.json, which names
+// them, cannot be read. Corrected, it finishes.
+@(test)
+testKeyBackupStoresSurviveAnUnreadableConfig :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc298_staging")
+	defer configTestRemovePathIfExists(root)
+	dir := keyBackupTestJoin(root, "bob")
+	bob := keyBackupTestProfile(dir, "Bob", "home server")
+	defer Config_deinit(&bob)
+	bobPin, _ := keyBackupTestStoredPin(t, dir, bob.servers[0])
+	stagingName := "keys.import-0123456789abcdef0123456789abcdef"
+	staging := keyBackupTestJoin(dir, stagingName)
+	err := os.rename(keyBackupTestJoin(dir, KEY_STORE_DIR_NAME), staging)
+	assert(err == nil, "expected the stores moved")
+	bob.restored_key_stores = strings.clone(stagingName)
+	path := keyBackupTestJoin(dir, "config.json")
+	assert(writeConfigFile(path, bob), "expected it saved")
+	whole := keyBackupTestReadFile(path)
+
+	assert(os.write_entire_file(path, whole[:len(whole) - 1]) == nil, "expected it written")
+	refused, configErr := keyBackupTestTryLoadConfig(dir)
+	defer Config_deinit(&refused)
+	defer ConfigError_deinit(&configErr)
+	testing.expect_value(t, configErr.kind, ConfigErrorKind.Syntax)
+	testing.expect_value(t, len(keyBackupTestNames(staging)), 1)
+	testing.expect(
+		t,
+		slice.equal(keyBackupTestReadFile(path), whole[:len(whole) - 1]),
+		"expected the config as it was",
+	)
+
+	assert(os.write_entire_file(path, whole) == nil, "expected it written")
+	loaded := keyBackupTestLoadConfig(dir)
+	defer Config_deinit(&loaded)
+	pin, _ := keyBackupTestStoredPin(t, dir, loaded.servers[0])
+	testing.expect_value(t, pin, bobPin)
+	testing.expect_value(t, loaded.private_key, bob.private_key)
+	testing.expect(t, !os.exists(staging), "expected the stores moved in")
 }
 
 // A restored_key_stores no import wrote is not followed, out of the profile or anywhere else.
