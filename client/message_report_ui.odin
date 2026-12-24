@@ -651,6 +651,17 @@ messageReportVerdictText :: proc(
 			),
 			.Warning
 	case .Verified:
+		if row.device.state == .Removed {
+			date := messageDeviceDate(row.device.removedAt)
+			return fmt.aprintf(
+					"Signed by a device that %s has removed%s%s. Somebody else may have used it.",
+					senderName,
+					len(date) > 0 ? " on " : "",
+					date,
+					allocator = allocator,
+				),
+				.Warning
+		}
 		if pinCompared {
 			return fmt.aprintf("Verified: %s signed this.", senderName, allocator = allocator),
 				.Success
@@ -674,7 +685,7 @@ messageReportVerdictText :: proc(
 			.Error
 	case .WrongVersion:
 		return "Not verified: this is another version of the message than the report says.", .Error
-	case .None, .NotSigned, .Verified:
+	case .None, .NotSigned, .WaitingForLists, .Verified:
 	}
 	return fmt.aprintf(
 			"Not verified: this does not carry %s's signature. It may be made up.",

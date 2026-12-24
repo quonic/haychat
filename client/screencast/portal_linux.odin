@@ -165,8 +165,8 @@ PortalInfo_message :: proc(info: ^PortalInfo) -> string {
 }
 
 // portalQuery asks whether the desktop has a ScreenCast portal and what it offers, without
-// opening a session or showing anything (a few D-Bus round trips; the UI calls it once, not
-// every frame).
+// opening a session or showing anything. Only `client --screen-check` asks: nothing can cancel the
+// wait for a bus that does not answer (PORTAL_CALL_LIMIT for each call), so the UI must not.
 portalQuery :: proc(busAddress: string = "") -> (info: PortalInfo) {
 	session: PortalSession
 	session.fd = -1

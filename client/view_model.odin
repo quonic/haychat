@@ -32,6 +32,9 @@ TranscriptLine :: struct {
 	marker:       string,
 	markerFailed: bool,
 	tombstone:    bool,
+	// Protocol 54 (#86): the line under a message that a removed device signed and that arrived
+	// afterwards (messageDeviceNote). Empty for every other.
+	deviceNote:   string,
 }
 
 RoomView :: struct {
@@ -171,6 +174,12 @@ buildRoomView :: proc(state: ^State, allocator := context.temp_allocator) -> (vi
 		}
 		messageIdentityBadge(&line, message.cached)
 		if !placeholder {
+			line.deviceNote = messageDeviceNote(
+				messageRowDevice(message.security.device, message.edit),
+				isSelf,
+				senderLabel,
+				allocator,
+			)
 			line.marker, line.markerFailed = messageEditMarker(
 				message.edit,
 				message.editCount,
@@ -568,6 +577,12 @@ buildDirectConversationView :: proc(
 		}
 		messageIdentityBadge(&line, message.cached)
 		if !placeholder {
+			line.deviceNote = messageDeviceNote(
+				messageRowDevice(message.security.device, message.edit),
+				isSelf,
+				senderLabel,
+				allocator,
+			)
 			line.marker, line.markerFailed = messageEditMarker(
 				message.edit,
 				message.editCount,

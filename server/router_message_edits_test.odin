@@ -153,10 +153,11 @@ editTestRoomEdit :: proc(
 			edit = edit.clientMessageId,
 		},
 		content,
-		key,
+		serverTestSigningKey(key),
 	)
 	assert(ok, "expected the edit to sign")
 	edit.signature = signature
+	edit.signer = serverTestSigner(key)
 	return edit
 }
 
@@ -176,8 +177,12 @@ testRouterRoomMessageEditChecksTheSignatureAndFansOutToReaders :: proc(t: ^testi
 		editTestRoomEdit(&h, sessions.bobKey, 42, "forged"),
 		editTestRoomEdit(&h, sessions.aliceKey, 43, "for bob"),
 		editTestRoomEdit(&h, sessions.aliceKey, 42, "moved"),
+		editTestRoomEdit(&h, sessions.bobKey, 42, "forged in alice's name"),
+		editTestRoomEdit(&h, sessions.aliceKey, 42, "without a signer"),
 	}
 	forged[2].originalClientMessageId[3] ~= 0x01
+	forged[3].signer = serverTestSigner(sessions.aliceKey)
+	forged[4].signer = {}
 	for edit in forged {
 		routerTestSendSealed(&h, &sessions.alice, 1, .ClientEditRoomMessage, edit)
 		routerTestExpectProtocolError(
@@ -520,10 +525,14 @@ testRouterDirectMessageDeleteNeedsTheAuthorsSignature :: proc(t: ^testing.T) {
 			senderUserID = 42,
 			original = unsigned.originalClientMessageId,
 		},
-		sessions.aliceKey,
+		serverTestSigningKey(sessions.aliceKey),
 	)
 	assert(signOK, "expected the delete to sign")
 	signed.signature = signature
+	routerTestSendSealed(&h, &sessions.alice, 1, .ClientDeleteDirectMessage, signed)
+	routerTestExpectProtocolError(&h, peers[:], "Invalid message delete signature (message 800)")
+	routerTestExpectNoDatabaseQuery(&h, "expected a delete without a signer to stay local")
+	signed.signer = serverTestSigner(sessions.aliceKey)
 	routerTestSendSealed(&h, &sessions.alice, 1, .ClientDeleteDirectMessage, signed)
 	query := routerPollDatabaseQuery(&h)
 	request, ok := query.request.(common.DatabaseMessageChangeRequest)

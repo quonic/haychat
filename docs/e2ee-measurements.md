@@ -926,3 +926,45 @@ messages a second with it and 1901 without it. The lock call alone takes 0.13 µ
 
 The client's part (the first sync of 10,000 messages, bytes per sign-in, a direct message page
 without the sealed bytes) is measured when the client is built.
+
+## Messages from several devices (#86, MD3, protocol 54)
+
+Branch `feat/device-messages`, 2026-12-24.
+
+### Sizes (protocol 54)
+
+`common.testCryptoSizes` pins these for a direct message whose text pads to 256 bytes. A wrap is for
+one device, so two people with one device each have 2 of them. A device downloads
+`465 + 2 + 1152 + 32 × path` bytes.
+
+| Devices of both sides | Uploaded once | Before, one device | Protocol 54, one device |
+| --- | --- | --- | --- |
+| 2 | 2769 | 2769 | 1651 |
+| 3 | 3921 | - | at most 1683 |
+| 4 | 5073 | - | 1683 |
+| 10 (the most there can be) | 11985 | - | at most 1747 |
+
+- A page of 50 encrypted messages between two people with one device each is 83 KB of sealed bytes
+  in place of 138 KB.
+- Every message, edit and author's delete has 8 bytes more for its `signer`, and 16 for each device
+  list that it names, which is one for an account that has changed its devices at all.
+- Sealing takes as long as a room key for as many wraps: see
+  [Crypto bench (F0)](#crypto-bench-f0), 2 and 10 wraps.
+
+### Pages and storage (protocol 54)
+
+`EXPLAIN (ANALYZE, SERIALIZE TEXT)` of the server's own statement for the newest 50 messages of a
+direct conversation, on a throwaway PostgreSQL 18 with its data in memory and `fsync` off, while
+other builds used the machine (load average about 190). One database held 100,000 direct messages in
+one piece, as they were stored before, and 100,000 as a core and two wraps, in 200 conversations
+each. The times are medians of 21 runs, measured three times.
+
+| What | In one piece | Core and wraps |
+| --- | --- | --- |
+| A page | 1.55 to 1.57 ms | 1.45 to 1.75 ms |
+| What the statement gives the server for it, as hex | 287 kB | 179 kB |
+| Stored for one message, with indexes | 3531 bytes | 3772 bytes |
+
+- The page costs the same: fetching a wrap for each message takes about what the shorter envelope
+  saves.
+- A message takes 7 % more on the disk, and each further device about 1.4 KB.

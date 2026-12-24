@@ -18,6 +18,8 @@ import "core:slice"
 //   their signatures name lists that contain the removal (common.KnownDeviceLists_coverRemovals).
 // - Whoever learns of a list that is not here yet waits for it, also after a restart, and nothing
 //   is sealed to the account meanwhile (KeyPin.awaited).
+// - This account has a pin like any other as soon as it has a device list (State_ownPin): that is
+//   where its own other devices and their keys are.
 
 // How many lists one device can make this client wait for. An account has a few newest lists at a
 // time, so only a device that names lists which do not exist gets there.
@@ -38,6 +40,10 @@ KeyPinBundle :: struct {
 	// hashes to kemDigest. Nil until then, also after a start. Whoever seals to the account fetches
 	// it first (blockReason Pending).
 	kemKey:              ^mlkem.Encapsulation_Key,
+	// In memory only: the server's last complete answer did not have a bundle of this device,
+	// for instance because its key is from before a removal. It would refuse what is sealed to
+	// one, so the device gets nothing until it is there again.
+	notServed:           bool,
 }
 
 // A list that a device named and that is not here. The wait for a name ends when the list is here,
@@ -127,21 +133,47 @@ KeyPin_hasKEM :: proc(pin: KeyPin) -> bool {
 	return len(pin.known.devices) > 0
 }
 
-// The bundle that something for the account is sealed to, or nil if there is none that may be used:
-// its device counts (common.activeDevices), and it covers every removal that is known. An envelope
-// has one wrap for each account until package MD3 gives every device its own, so of several the
-// first device's is taken, those whose ML-KEM key is in memory before the others. No server lets an
-// account have a second device before that.
+// The bundles that a direct message for the account is sealed to, one for each device that counts
+// (common.activeDevices) and in their order, as far as there is one that may be used: it covers
+// every removal that is known, and the server has it. A device without one gets no wrap: what is
+// written meanwhile stays closed there. They point into the pin.
+KeyPin_sealingBundles :: proc(
+	pin: ^KeyPin,
+	buffer: ^[common.DEVICES_ACTIVE_MAX]^KeyPinBundle,
+) -> []^KeyPinBundle {
+	count := 0
+	devices: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	for device in common.activeDevices(pin.known.accountKey, pin.known.devices[:], &devices) {
+		if bundle := KeyPin_usableBundle(pin, device.deviceKey); bundle != nil {
+			buffer[count] = bundle
+			count += 1
+		}
+	}
+	return buffer[:count]
+}
+
+// The bundle of a device that counts, when it may be used, or nil.
+@(private = "file")
+KeyPin_usableBundle :: proc(
+	pin: ^KeyPin,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> ^KeyPinBundle {
+	bundle := KeyPin_bundle(pin, deviceKey)
+	if bundle == nil || bundle.notServed || !KeyPin_covers(pin, bundle.lists) {
+		return nil
+	}
+	return bundle
+}
+
+// The bundle that a room key or a voice key for the account is sealed to, or nil if there is none
+// that may be used. Those have one wrap for each account until package MD4, so of several the first
+// device's is taken, those whose ML-KEM key is in memory before the others.
 KeyPin_sealingBundle :: proc(pin: ^KeyPin) -> (found: ^KeyPinBundle) {
 	foundDevice: common.DeviceEntry
-	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
-	for device in common.activeDevices(pin.known.accountKey, pin.known.devices[:], &buffer) {
-		bundle := KeyPin_bundle(pin, device.deviceKey)
-		if bundle == nil ||
-		   !common.KnownDeviceLists_coverRemovals(
-				   &pin.known,
-				   bundle.lists.names[:bundle.lists.count],
-			   ) {
+	devices: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	for device in common.activeDevices(pin.known.accountKey, pin.known.devices[:], &devices) {
+		bundle := KeyPin_usableBundle(pin, device.deviceKey)
+		if bundle == nil {
 			continue
 		}
 		loaded := bundle.kemKey != nil
@@ -155,15 +187,40 @@ KeyPin_sealingBundle :: proc(pin: ^KeyPin) -> (found: ^KeyPinBundle) {
 	return found
 }
 
+// Whether there is a bundle to seal to, and the ML-KEM keys of all of them are in memory.
+KeyPin_sealingKeysLoaded :: proc(pin: ^KeyPin) -> bool {
+	buffer: [common.DEVICES_ACTIVE_MAX]^KeyPinBundle
+	bundles := KeyPin_sealingBundles(pin, &buffer)
+	for bundle in bundles {
+		if bundle.kemKey == nil {
+			return false
+		}
+	}
+	return len(bundles) > 0
+}
+
+// The server has every bundle that is pinned: its digest says so.
+KeyPin_allServed :: proc(pin: ^KeyPin) {
+	for &bundle in pin.bundles {
+		bundle.notServed = false
+	}
+}
+
+// The name of a pinned bundle's encryption key, as a wrap sealed to it carries it. Zero for one
+// without an ML-KEM key.
+KeyPinBundle_keyID :: proc(bundle: ^KeyPinBundle) -> common.EncryptionKeyID {
+	if bundle.kemAlgorithm == .None {
+		return {}
+	}
+	return common.encryptionKeyID(bundle.encryptionPublicKey, bundle.kemDigest)
+}
+
 // The name of the encryption key that KeyPin_sealingBundle has, as a wrap sealed to it carries it
 // (protocol 49). Zero without such a bundle or without its ML-KEM key's digest: nothing is sealed
 // then.
 KeyPin_encryptionKeyID :: proc(pin: ^KeyPin) -> common.EncryptionKeyID {
 	bundle := KeyPin_sealingBundle(pin)
-	if bundle == nil || bundle.kemAlgorithm == .None {
-		return {}
-	}
-	return common.encryptionKeyID(bundle.encryptionPublicKey, bundle.kemDigest)
+	return bundle != nil ? KeyPinBundle_keyID(bundle) : {}
 }
 
 // Whether digest, from ServerUserKeyDigests (protocol 43, #259), is that of an account of which the
@@ -272,7 +329,7 @@ KeyPin_takeKeys :: proc(
 			answer.changed |= KeyPin_awaitLists(pin, device.deviceKey, names.names[:names.count])
 		case .UnknownDevice:
 			answer.unknownDevice = true
-		case .RemovedDevice:
+		case .RemovedDevice, .AccountKeyRemoved:
 		// The server has not heard of the removal, or says so. It gets the list
 		// (State_e2eeSendDeviceLists), and the bundle is worth nothing.
 		case .BadFormat, .NoListAllowed, .BadSignature:
@@ -283,6 +340,9 @@ KeyPin_takeKeys :: proc(
 		for &bundle in pin.bundles {
 			if !keyPinDevicesHave(served[:], bundle.deviceKey) {
 				KeyPinBundle_forgetKEMKey(&bundle)
+				// A refused bundle keeps the whole account from being sealed to, until a good
+				// answer comes. What the server has of the others is known only then.
+				bundle.notServed = !answer.refused
 			}
 		}
 	}
@@ -498,6 +558,7 @@ KeyPin_takeBundle :: proc(
 			changed = true
 		}
 	}
+	pinned.notServed = false
 	if pinned.kemKey == nil {
 		key := new(mlkem.Encapsulation_Key)
 		if common.kemPublicKeyParse(bundle.kemAlgorithm, bundle.kemPublicKey, key) {

@@ -50,6 +50,7 @@ roomChainTestBridge :: proc(transport: ^ClientServerTransport, request: RoomChai
 		copy(copied.bytes, request.bytes)
 	}
 	append(&roomChainTestSent, RoomChainTestSent{copied, transport.authenticatedUserID})
+	testNoteSigner(request.clientMessageID, request.signer)
 	return true
 }
 
@@ -170,6 +171,7 @@ roomChainTestBundle :: proc(state: ^State, userID: int) -> common.UserKeyBundle 
 }
 
 roomChainTestApply :: proc(state: ^State, event: ^ClientTransportRuntimeEvent) {
+	testServerHandsOut(state, event)
 	State_applyRuntimeEvent(state, event)
 	ClientTransportRuntimeEvent_deinit(event)
 }
@@ -3059,7 +3061,7 @@ testRoomChainsSealedEditsOpenOnTheSendersChain :: proc(t: ^testing.T) {
 	entry = roomChainTestEntry(alice, 100)
 	assert(
 		entry.edit.status == .Failed &&
-		entry.edit.failure == .Signature &&
+		entry.edit.failure == .Device &&
 		entry.edit.shownContent == "hello, edited",
 		fmt.tprintf("expected another signer's edit to fail, got %v", entry.edit.failure),
 	)
@@ -4776,7 +4778,13 @@ roomChainTestResignMessage :: proc(
 		},
 		decoded.header,
 	)
-	testResignSealed(signer, common.ROOM_MESSAGE_SIGNATURE_DOMAIN, aad[:], sent.request.bytes)
+	testResignSealed(
+		signer,
+		common.ROOM_MESSAGE_SIGNATURE_DOMAIN,
+		aad[:],
+		sent.request.bytes,
+		byDevice = true,
+	)
 }
 
 // The commitment of a room message says whose fault a message that does not open is. With an
@@ -4798,6 +4806,10 @@ testRoomMessageCommitmentTellsABadKeyFromABadMessage :: proc(t: ^testing.T) {
 		copied := sent
 		copied.request.bytes = slice.clone(sent.request.bytes, context.temp_allocator)
 		copied.request.clientMessageID[0] = id
+		testNoteSigner(
+			copied.request.clientMessageID,
+			testSignerOf(sent.request.clientMessageID),
+		)
 		return copied
 	}
 	COMMITMENT :: 29

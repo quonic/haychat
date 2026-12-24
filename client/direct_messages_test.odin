@@ -30,6 +30,7 @@ directMessageSendBridgeTestStub :: proc(
 	directMessageSendBridgeTestSend.envelope = nil
 	directMessageSendBridgeTestSend.content = ""
 	if directMessageSendBridgeTestReturnValue {
+		testNoteSigner(send.clientMessageID, send.signer)
 		directMessageSendBridgeTestCount += 1
 	}
 	return directMessageSendBridgeTestReturnValue

@@ -800,14 +800,42 @@ databaseMigrationTestUnreadCounts :: proc(conn: pg.Conn, userIDs: []int) -> stri
 			DATABASE_MESSAGE_NO_EDIT_COLUMNS_SQL,
 			context.temp_allocator,
 		)
-		withoutEditColumns, _ = strings.replace_all(
-			withoutEditColumns,
-			DATABASE_DIRECT_SEALED_OPEN_SQL + "le.sealed" + DATABASE_DIRECT_SEALED_CLOSE_SQL,
-			"''",
-			context.temp_allocator,
-		)
+		// Without migration 34's signers, wraps and reader.
+		withoutDevices := withoutEditColumns
+		for part in ([][2]string {
+				{
+					DATABASE_DIRECT_SEALED_OPEN_SQL + "le.sealed" +
+					DATABASE_DIRECT_SEALED_HASHES_SQL + "le.wrap_hashes" +
+					DATABASE_DIRECT_SEALED_EDIT_SQL + "le.id" +
+					DATABASE_DIRECT_SEALED_CLOSE_SQL,
+					"'', ''",
+				},
+				{
+					DATABASE_DIRECT_SEALED_OPEN_SQL + "c.envelope" +
+					DATABASE_DIRECT_SEALED_HASHES_SQL + "c.wrap_hashes" +
+					DATABASE_DIRECT_SEALED_MESSAGE_SQL + "c.id" +
+					DATABASE_DIRECT_SEALED_CLOSE_SQL,
+					"'', ''",
+				},
+				{
+					"WITH " + DATABASE_READER_OPEN_SQL + "$1" + DATABASE_READER_DEVICE_SQL +
+					"$4" + DATABASE_READER_HELD_SQL + "$5" + DATABASE_READER_CLOSE_SQL,
+					"",
+				},
+				{", COALESCE(encode(c.signer, 'hex'), '')", ""},
+				{", signer, wrap_hashes", ""},
+			}) {
+			count := strings.count(withoutDevices, part[0])
+			assert(count > 0, fmt.tprintf("expected %q in the statement", part[0]))
+			withoutDevices, _ = strings.replace_all(
+				withoutDevices,
+				part[0],
+				part[1],
+				context.temp_allocator,
+			)
+		}
 		withoutEditJoins, _ := strings.replace_all(
-			withoutEditColumns,
+			withoutDevices,
 			DATABASE_DIRECT_MESSAGE_EDITS_JOIN_OPEN_SQL + "c.id" +
 			DATABASE_DIRECT_MESSAGE_EDITS_JOIN_MIDDLE_SQL + "c.id" +
 			DATABASE_MESSAGE_EDITS_JOIN_CLOSE_SQL,
@@ -3012,4 +3040,154 @@ testHeldFilesMigrationUpgradesAFilledDatabaseAgainstPostgreSQL :: proc(t: ^testi
 			fmt.tprintf("expected only a removed file held, got %s for state %d", answer, state),
 		)
 	}
+}
+
+// The position of the message devices migration in DATABASE_MIGRATIONS, and the version its test
+// upgrades to.
+@(private = "file")
+MESSAGE_DEVICES_VERSION :: 34
+
+// The message devices migration (#86) leaves every message as it was: without a signer, an
+// encrypted direct message in one piece and read like that. Its checks hold what a signer, a wrap
+// and the hashes of the wraps must be, and a wrap goes with its message.
+@(test)
+testMessageDevicesMigrationKeepsAFilledDatabaseAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, _ := databaseMigrationTestOpen(t, "message_devices_before")
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MESSAGE_SYNC_VERSION - 1])
+	databaseDefaultRoomTestExec(conn, "fill version 30", MESSAGE_SYNC_TEST_FILL_SQL)
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MESSAGE_DEVICES_VERSION - 1])
+	EDITS_SQL ::
+		"SELECT md5(string_agg(row, ',' ORDER BY row)) FROM (SELECT row(id, change_id, content, " +
+		"sealed, signature)::text AS row FROM chat_message_edits UNION ALL SELECT row(id, " +
+		"change_id, content, envelope, signature)::text FROM direct_message_edits UNION ALL " +
+		"SELECT row(id, change_id, envelope)::text FROM direct_messages) r"
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL)
+	edits := databaseMigrationTestValue(conn, EDITS_SQL)
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MESSAGE_DEVICES_VERSION])
+	assert(
+		outcome ==
+		DatabaseMigrationOutcome {
+				previousVersion = MESSAGE_DEVICES_VERSION - 1,
+				version = MESSAGE_DEVICES_VERSION,
+			},
+		fmt.tprintf("expected only the message devices migration to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:MESSAGE_DEVICES_VERSION])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL) == kept &&
+		databaseMigrationTestValue(conn, EDITS_SQL) == edits,
+		"expected every message and edit as it was",
+	)
+	news := databaseMigrationTestValue(
+		conn,
+		"SELECT (SELECT count(signer) + count(delete_signer) + count(signer_tag) " +
+		"FROM chat_messages) + (SELECT count(signer_tag) FROM direct_messages) + " +
+		"(SELECT count(signer) FROM chat_message_edits) + " +
+		"(SELECT count(signer) + count(delete_signer) + count(wrap_hashes) " +
+		"FROM direct_messages) + (SELECT count(signer) + count(wrap_hashes) " +
+		"FROM direct_message_edits) + (SELECT count(*) FROM direct_message_wraps) + " +
+		"(SELECT count(*) FROM direct_message_edit_wraps)",
+	)
+	assert(news == "0", fmt.tprintf("expected nothing new on old rows, got %s", news))
+
+	// Alice reads what bob wrote before, and its edit, in one piece and without a part of her own.
+	{
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseDirectHistoryRequest{userId = 1, peerUserId = 2, limit = 10},
+		)
+		defer IPC__database_query_response_deinit(response)
+		page, ok := response.result.(common.DatabaseDirectHistoryResult)
+		assert(
+			response.success && ok && len(page.messages) == 2,
+			fmt.tprintf("expected both messages: %s", response.message),
+		)
+		last := page.messages[1]
+		assert(
+			string(last.envelope) == "\x03\xaa" &&
+			string(last.lastEdit.sealed) == "\x03\xee" &&
+			len(last.ownWrap) + len(last.lastEdit.ownWrap) == 0 &&
+			!common.messageSignerIsSet(last.signer) &&
+			!common.messageSignerIsSet(last.lastEdit.signer),
+			fmt.tprintf("expected the envelopes from before whole, got %v", last),
+		)
+	}
+
+	Probe :: struct {
+		change:  string,
+		allowed: bool,
+	}
+	for probe in ([]Probe {
+			{"UPDATE chat_messages SET signer = decode(repeat('01', 8), 'hex')", true},
+			{"UPDATE chat_messages SET signer = decode(repeat('01', 72), 'hex')", true},
+			{"UPDATE chat_messages SET signer = ''", false},
+			{"UPDATE chat_messages SET signer = decode(repeat('01', 9), 'hex')", false},
+			{"UPDATE chat_messages SET delete_signer = decode(repeat('01', 88), 'hex')", false},
+			{"UPDATE chat_message_edits SET signer = decode(repeat('01', 16), 'hex')", false},
+			{"UPDATE direct_messages SET signer = decode(repeat('01', 40), 'hex')", true},
+			{"UPDATE direct_messages SET delete_signer = decode(repeat('01', 7), 'hex')", false},
+			{"UPDATE direct_message_edits SET signer = decode(repeat('01', 23), 'hex')", false},
+			// Tombstones alone have it: a tag, or nothing for the account key.
+			{"UPDATE chat_messages SET signer_tag = '' WHERE deleted_at IS NULL", false},
+			{"UPDATE chat_messages SET signer_tag = '' WHERE deleted_at IS NOT NULL", true},
+			{"UPDATE direct_messages SET signer_tag = '' WHERE deleted_at IS NULL", false},
+			{"INSERT INTO chat_message_removed_edits (message_id, sender_user_id, " +
+				"client_message_id, signer_tag) SELECT id, sender_user_id, " +
+				"decode(repeat('77', 16), 'hex'), '\\x01' FROM chat_messages LIMIT 1", false},
+			{"INSERT INTO direct_message_removed_edits (message_id, sender_user_id, " +
+				"client_message_id, signer_tag) SELECT id, sender_user_id, " +
+				"decode(repeat('77', 16), 'hex'), '' FROM direct_messages LIMIT 1", true},
+			{"UPDATE direct_messages SET wrap_hashes = decode(repeat('01', 64), 'hex') " +
+				"WHERE envelope IS NOT NULL", true},
+			// Message 3 is not encrypted.
+			{"UPDATE direct_messages SET wrap_hashes = decode(repeat('01', 64), 'hex') " +
+				"WHERE id = 3", false},
+			{"UPDATE direct_messages SET wrap_hashes = decode(repeat('01', 65), 'hex') " +
+				"WHERE id = 1", false},
+			{"UPDATE direct_message_edits SET wrap_hashes = " +
+				"decode(repeat('01', 32), 'hex')", false},
+			{"INSERT INTO direct_message_wraps VALUES (1, 1, 0, decode(repeat('01', 1152), " +
+				"'hex')), (1, 2, 1, decode(repeat('01', 1152), 'hex'))", true},
+			{"INSERT INTO direct_message_wraps VALUES (2, 1, 0, decode(repeat('01', 1151), " +
+				"'hex'))", false},
+			{"INSERT INTO direct_message_wraps VALUES (2, 1, -1, decode(repeat('01', 1152), " +
+				"'hex'))", false},
+			{"INSERT INTO direct_message_edit_wraps VALUES (1, 1, 0, decode(repeat('01', 1152), " +
+				"'hex'))", true},
+			{"INSERT INTO direct_message_edit_wraps VALUES (1, 2, 1, '\\x01')", false},
+			{"UPDATE direct_messages SET deleted_at = now(), content = '', signature = NULL, " +
+				"envelope = NULL, signer_tag = '\\x01' WHERE id = 3", false},
+			{"UPDATE direct_messages SET deleted_at = now(), content = '', signature = NULL, " +
+				"envelope = NULL, signer_tag = '\\x0102030405060708' WHERE id = 3", true},
+		}) {
+		answer := databaseMigrationTestValue(
+			conn,
+			fmt.tprintf(
+				"SELECT set_config('haychat.probe', 'false', true); " +
+				"DO $$ BEGIN %s; PERFORM set_config('haychat.probe', 'true', true); " +
+				"EXCEPTION WHEN check_violation THEN NULL; END $$; " +
+				"SELECT current_setting('haychat.probe')",
+				probe.change,
+			),
+		)
+		assert(
+			answer == (probe.allowed ? "true" : "false"),
+			fmt.tprintf("expected %q allowed %v, got %s", probe.change, probe.allowed, answer),
+		)
+	}
+	databaseDefaultRoomTestExec(
+		conn,
+		"delete two direct messages",
+		"DELETE FROM direct_messages WHERE id IN (1, 2)",
+	)
+	left := databaseMigrationTestValue(
+		conn,
+		"SELECT (SELECT count(*) FROM direct_message_wraps) + " +
+		"(SELECT count(*) FROM direct_message_edit_wraps)",
+	)
+	assert(left == "0", fmt.tprintf("expected the wraps gone with their messages, got %s", left))
 }

@@ -131,6 +131,8 @@ RoomMessageWait :: enum u8 {
 	Key, // No chain key for it yet
 	Sender, // A plaintext message whose sender's identity key is being fetched
 	Cache, // It did not open, but the message cache's file, which is being read, may have it
+	// Protocol 54: the server was asked for the device that signed it, or for a list it names
+	Device,
 }
 
 RoomMessageFailure :: enum u8 {
@@ -146,6 +148,8 @@ RoomMessageFailure :: enum u8 {
 	Unsigned,
 	BadSignature,
 	NoKey,
+	// Protocol 54: by a device that is not one of the sender's, as far as anybody can tell.
+	Device,
 }
 
 RoomMessageSecurity :: struct {
@@ -155,6 +159,8 @@ RoomMessageSecurity :: struct {
 	sealedError: common.E2EEError,
 	// The chain position, once decoded.
 	header:      common.RoomMessageHeader,
+	// Protocol 54: what the row says of the device that signed it (message_devices.odin).
+	device:      MessageDeviceView,
 }
 
 // A cached room message: the stored message (content holds the opened text of a sealed one,
@@ -166,6 +172,8 @@ RoomMessageEntry :: struct {
 	// message's attachment list was changed on the server.
 	files:         [dynamic]MessageFile,
 	filesChanged:  bool,
+	// It came as it was sent, and not with a page (messageDeviceSettle).
+	isLive:        bool,
 	// Protocol 30 (message_edits.odin): the latest edit shown, the tombstone's verdict and the
 	// cached edit list.
 	edit:          MessageEditView,
@@ -551,6 +559,8 @@ RoomChainRequest :: struct {
 	bytes:           []u8, // SealedMessage, KeyEnvelope; borrowed for the call
 	// SealedMessage (protocol 27): the outer list, blob IDs and stored sizes; borrowed.
 	attachments:     []common.AttachmentRef,
+	// SealedMessage, SealedEdit (protocol 54): the device whose signature is in bytes.
+	signer:          common.MessageSigner,
 	// SealedEdit (#76 M2): the edited message and its client message ID; clientMessageID is
 	// the edit's own.
 	messageID:       int,
@@ -580,6 +590,7 @@ ClientServerTransport_sendRoomChainRequest :: proc(
 				clientMessageId = request.clientMessageID,
 				sealed = request.bytes,
 				attachments = attachmentRefsPayload(request.attachments),
+				signer = request.signer,
 			},
 		)
 	case .SealedEdit:
@@ -592,6 +603,7 @@ ClientServerTransport_sendRoomChainRequest :: proc(
 				originalClientMessageId = request.originalID,
 				clientMessageId = request.clientMessageID,
 				sealed = request.bytes,
+				signer = request.signer,
 			},
 		)
 	case .KeyEnvelope:
@@ -889,13 +901,7 @@ State_roomOpenEntryContent :: proc(
 		entry.security = security
 		return
 	}
-	senderIdentity, identityOK := State_roomChainIdentityFor(
-		state,
-		serverID,
-		roomID,
-		keys,
-		entry.senderId,
-	)
+	account, accountOK := State_senderDevices(state, serverID, roomID, entry.senderId).?
 	store := State_roomChainStore(state, serverID)
 	chain: ^KeyStoreRoomChain
 	chainOK := false
@@ -908,9 +914,18 @@ State_roomOpenEntryContent :: proc(
 			header.chainID,
 		)
 	}
-	if !identityOK {
+	if !accountOK {
 		// No identity to check the signature with: nobody is known to have sent it.
 		roomEntryHide(entry, {protection = .Hidden, failure = .NoKey, header = header})
+		return
+	}
+	signedBy := messageSignedBy(account, entry.signer)
+	if signedBy.verdict != .Check {
+		entry.security = State_roomSignerSecurity(state, serverID, entry^, signedBy)
+		entry.security.header = header
+		if entry.security.protection == .Hidden {
+			roomEntryHide(entry, entry.security)
+		}
 		return
 	}
 	// The signature needs no chain key: a message its sender did not sign is not shown, and
@@ -921,7 +936,7 @@ State_roomOpenEntryContent :: proc(
 		senderUserID            = entry.senderId,
 		clientMessageID         = entry.clientMessageId,
 	}
-	if verifyErr := common.verifyRoomMessageSignature(decoded, roomContext, senderIdentity);
+	if verifyErr := common.verifyRoomMessageSignature(decoded, roomContext, signedBy.key);
 	   verifyErr != .None {
 		roomEntryHide(
 			entry,
@@ -929,6 +944,15 @@ State_roomOpenEntryContent :: proc(
 		)
 		return
 	}
+	if signedBy.device.state == .Waiting {
+		entry.security = State_roomSignerSecurity(state, serverID, entry^, signedBy)
+		entry.security.header = header
+		if entry.security.protection == .Hidden {
+			roomEntryHide(entry, entry.security)
+		}
+		return
+	}
+	messageDeviceSettle(&signedBy.device, entry.timestamp, entry.isLive, isKept = true)
 	if !chainOK {
 		entry.security = {protection = .Pending, wait = .Key, header = header}
 		return
@@ -960,7 +984,12 @@ State_roomOpenEntryContent :: proc(
 			keys,
 			entry,
 			decoded,
-			{protection = .Failed, failure = .BadIndex, header = header},
+			{
+				protection = .Failed,
+				failure = .BadIndex,
+				header = header,
+				device = signedBy.device,
+			},
 		)
 		return
 	}
@@ -969,7 +998,7 @@ State_roomOpenEntryContent :: proc(
 	plaintext, openErr := common.openRoomMessage(
 		decoded,
 		roomContext,
-		senderIdentity,
+		signedBy.key,
 		messageKey,
 		buffer[:],
 	)
@@ -994,6 +1023,7 @@ State_roomOpenEntryContent :: proc(
 			failure     = .Sealed,
 			sealedError = openErr,
 			header      = header,
+			device      = signedBy.device,
 		}
 		if protection == .Hidden {
 			roomEntryHide(entry, entry.security)
@@ -1014,6 +1044,7 @@ State_roomOpenEntryContent :: proc(
 			failure     = .Sealed,
 			sealedError = plainErr,
 			header      = header,
+			device      = signedBy.device,
 		}
 		return
 	}
@@ -1027,20 +1058,21 @@ State_roomOpenEntryContent :: proc(
 		opened.attachments[:],
 	)
 	common.SealedDirectMessagePlaintext_deinit(&opened)
-	entry.security = {protection = .Encrypted, header = header}
+	entry.security = {protection = .Encrypted, header = header, device = signedBy.device}
 	if openedOut != nil {
 		openedOut^ = {
 			isSet       = true,
 			messageKey  = messageKey,
-			identityKey = senderIdentity,
+			identityKey = account.accountKey,
+			signedBy    = signedBy.key,
 		}
 	}
 }
 
 // Opens a sealed room edit (#76 M2) like a new sealed message of the message's sender
 // (check.senderUserID): the verified log must reach its epoch (Pending), the sender must have
-// been a member of it, the seal must be signed by the sender's identity (check.senderIdentity:
-// own key, pin or the verified log's) over the edit's client message ID before any key is
+// been a member of it, the seal must be signed by a device of the sender's account (check.sender:
+// own, pinned or the verified log's) over the edit's client message ID before any key is
 // looked for, then the chain key (Pending until it arrives), the index, the body and the
 // plaintext's checks (messageEditCheckOpened). Every other failure is final.
 State_roomSealedEditOpen :: proc(
@@ -1067,12 +1099,18 @@ State_roomSealedEditOpen :: proc(
 	case !roomLogMembershipsInclude(log.memberships[:], check.senderUserID, header.epoch):
 		return {status = .Failed, failure = .NotMember, header = header}
 	}
-	identity, hasIdentity := check.senderIdentity.?
-	if !hasIdentity {
+	account, hasAccount := check.sender.?
+	if !hasAccount {
 		if check.identityMayArrive {
 			return {status = .Pending, header = header}
 		}
 		return {status = .Failed, failure = .NoKey, header = header}
+	}
+	signedBy := messageSignedBy(account, edit.signer)
+	if signedBy.verdict != .Check {
+		verdict := messageEditSignerVerdict(signedBy)
+		verdict.header = header
+		return verdict
 	}
 	roomContext := common.RoomMessageContext {
 		serverIdentityPublicKey = keys.serverIdentityPublicKey,
@@ -1080,9 +1118,14 @@ State_roomSealedEditOpen :: proc(
 		senderUserID            = check.senderUserID,
 		clientMessageID         = edit.clientMessageId,
 	}
-	if verifyErr := common.verifyRoomMessageSignature(decoded, roomContext, identity);
+	if verifyErr := common.verifyRoomMessageSignature(decoded, roomContext, signedBy.key);
 	   verifyErr != .None {
 		return {status = .Failed, failure = .Signature, sealedError = verifyErr, header = header}
+	}
+	if signedBy.device.state == .Waiting {
+		verdict := messageEditSignerVerdict(signedBy)
+		verdict.header = header
+		return verdict
 	}
 	store := State_roomChainStore(state, serverID)
 	if store == nil {
@@ -1123,7 +1166,7 @@ State_roomSealedEditOpen :: proc(
 	plaintext, openErr := common.openRoomMessage(
 		decoded,
 		roomContext,
-		identity,
+		signedBy.key,
 		messageKey,
 		buffer[:],
 	)
@@ -1147,11 +1190,13 @@ State_roomSealedEditOpen :: proc(
 	}
 	verdict := messageEditCheckOpened(check, edit, &opened)
 	verdict.header = header
+	verdict.device = signedBy.device
 	if openedOut != nil {
 		openedOut^ = {
 			isSet       = true,
 			messageKey  = messageKey,
-			identityKey = identity,
+			identityKey = account.accountKey,
+			signedBy    = signedBy.key,
 		}
 	}
 	return verdict
@@ -1282,7 +1327,7 @@ State_roomChainsReopenPending :: proc(state: ^State, serverID, roomID: int) {
 	defer RoomChainKeys_wipe(&keys)
 	for index in 0 ..< len(cache.messages) {
 		entry := &cache.messages[index]
-		if entry.security.protection != .Pending {
+		if entry.security.protection != .Pending && !roomEntryMayOpenNow(entry^) {
 			// #76 M2: an opened message's sealed edits that waited for a chain or the log.
 			if !entry.deleted && messageEditViewHasPending(entry.edit) {
 				State_roomEntrySettleEdits(state, serverID, roomID, entry)
@@ -1300,6 +1345,17 @@ State_roomChainsReopenPending :: proc(state: ^State, serverID, roomID: int) {
 	}
 	// What still waits: the log, the room's envelopes, or the senders.
 	State_roomChainsFollowUp(state, serverID, roomID)
+}
+
+// Whether a message that is settled as Hidden may say more after lists arrived: a sealed one by a
+// device that nobody had heard of. A plaintext one was wiped and comes with the next page.
+@(private = "file")
+roomEntryMayOpenNow :: proc(entry: RoomMessageEntry) -> bool {
+	return(
+		entry.security.protection == .Hidden &&
+		entry.security.failure == .Device &&
+		len(entry.sealed) > 0 \
+	)
 }
 
 // The follow-up after a sealed edit was checked (#76 M2): what State_roomChainsFollowUp does
@@ -2818,10 +2874,14 @@ State_roomChainsAnswerRefused :: proc(
 State_roomChainsSendQueued :: proc(state: ^State, serverID, roomID: int, now: i64) {
 	room := State_findRoomChains(state, serverID, roomID)
 	selfUserID := State_selfUserID(state, serverID)
-	identityPrivateKey, privateOK := common.identityPrivateKeyFromHex(state.config.private_key)
-	defer crypto.zero_explicit(&identityPrivateKey, size_of(identityPrivateKey))
 	e2ee, storeOK := State_e2eeEnsureStore(state, serverID)
-	if !privateOK || !storeOK || selfUserID <= 0 {
+	if !storeOK || selfUserID <= 0 {
+		return
+	}
+	signingKey, signingError := State_messageSigningKey(state, serverID)
+	defer MessageSigningKey_wipe(&signingKey)
+	if len(signingError) > 0 {
+		State_roomChainsRefuseQueue(state, serverID, roomID, signingError)
 		return
 	}
 	serverKey := e2ee.store.serverPublicKey
@@ -2838,6 +2898,7 @@ State_roomChainsSendQueued :: proc(state: ^State, serverID, roomID: int, now: i6
 		send := RoomChainRequest {
 			kind   = .SealedMessage,
 			roomID = roomID,
+			signer = common.MessageSigningKey_signer(signingKey),
 		}
 		// #76 M2: an edit is a sealed message whose plaintext names the original.
 		replaces: Maybe(common.ClientMessageID)
@@ -2891,7 +2952,7 @@ State_roomChainsSendQueued :: proc(state: ^State, serverID, roomID: int, now: i6
 				},
 				messageKey,
 				plaintext[:plaintextSize],
-				identityPrivateKey,
+				signingKey,
 				buffer[:],
 			)
 		}
@@ -3483,16 +3544,13 @@ State_roomSettleSealed :: proc(
 	decoded: common.SealedRoomMessage,
 	security: RoomMessageSecurity,
 ) {
-	identity, identityOK := State_roomChainIdentityFor(
-		state,
-		serverID,
-		roomID,
-		keys,
-		entry.senderId,
-	)
+	account, accountOK := State_senderDevices(state, serverID, roomID, entry.senderId).?
+	signedBy: MessageSignedBy
+	if keys.ready && accountOK {
+		signedBy = messageSignedBy(account, entry.signer)
+	}
 	verified :=
-		keys.ready &&
-		identityOK &&
+		signedBy.verdict == .Check &&
 		common.verifyRoomMessageSignature(
 			decoded,
 			common.RoomMessageContext {
@@ -3501,7 +3559,7 @@ State_roomSettleSealed :: proc(
 				senderUserID = entry.senderId,
 				clientMessageID = entry.clientMessageId,
 			},
-			identity,
+			signedBy.key,
 		) ==
 			.None
 	settled := security

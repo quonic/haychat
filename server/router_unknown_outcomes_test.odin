@@ -101,6 +101,7 @@ outcomeTestSend :: proc(
 				recipientUserId = 43,
 				clientMessageId = id,
 				envelope = envelope,
+				signer = serverTestSigner(test.aliceKey),
 			},
 		)
 	case .SealedRoom:
@@ -120,7 +121,7 @@ outcomeTestSend :: proc(
 			common.RoomMessageHeader{epoch = 1, chainID = {0 = 7}},
 			messageKey,
 			plaintext[:n],
-			test.aliceKey,
+			serverTestSigningKey(test.aliceKey),
 			buffer,
 		)
 		assert(err == .None, fmt.tprintf("expected the message to seal, got %v", err))
@@ -134,6 +135,7 @@ outcomeTestSend :: proc(
 				roomId = OUTCOME_TEST_ROOM,
 				clientMessageId = id,
 				sealed = bytes,
+				signer = serverTestSigner(test.aliceKey),
 			},
 		)
 	}
@@ -653,9 +655,10 @@ testRouterAnnouncesAnEditOrDeleteItLostTheAnswerTo :: proc(t: ^testing.T) {
 		}
 		signature: common.SignatureBytes
 		ok := false
+		key, signer := serverTestSigningKey(test.aliceKey), serverTestSigner(test.aliceKey)
 		switch kind {
 		case .EditRoom:
-			signature, ok = common.signRoomMessageEdit(fields, "edited", test.aliceKey)
+			signature, ok = common.signRoomMessageEdit(fields, "edited", key)
 			routerTestSendSealed(
 				h,
 				alice,
@@ -668,10 +671,11 @@ testRouterAnnouncesAnEditOrDeleteItLostTheAnswerTo :: proc(t: ^testing.T) {
 					clientMessageId = editID,
 					content = "edited",
 					signature = signature,
+					signer = signer,
 				},
 			)
 		case .EditDirect:
-			signature, ok = common.signDirectMessageEdit(fields, "edited", test.aliceKey)
+			signature, ok = common.signDirectMessageEdit(fields, "edited", key)
 			routerTestSendSealed(
 				h,
 				alice,
@@ -684,10 +688,11 @@ testRouterAnnouncesAnEditOrDeleteItLostTheAnswerTo :: proc(t: ^testing.T) {
 					clientMessageId = editID,
 					content = "edited",
 					signature = signature,
+					signer = signer,
 				},
 			)
 		case .DeleteRoom:
-			signature, ok = common.signRoomMessageDelete(fields, test.aliceKey)
+			signature, ok = common.signRoomMessageDelete(fields, key)
 			routerTestSendSealed(
 				h,
 				alice,
@@ -698,10 +703,11 @@ testRouterAnnouncesAnEditOrDeleteItLostTheAnswerTo :: proc(t: ^testing.T) {
 					messageId = 700,
 					originalClientMessageId = original,
 					signature = signature,
+					signer = signer,
 				},
 			)
 		case .DeleteDirect:
-			signature, ok = common.signDirectMessageDelete(fields, test.aliceKey)
+			signature, ok = common.signDirectMessageDelete(fields, key)
 			routerTestSendSealed(
 				h,
 				alice,
@@ -712,6 +718,7 @@ testRouterAnnouncesAnEditOrDeleteItLostTheAnswerTo :: proc(t: ^testing.T) {
 					messageId = 700,
 					originalClientMessageId = original,
 					signature = signature,
+					signer = signer,
 				},
 			)
 		case .PostRoom, .PostDirect, .RemoveFile, .RegistrationMode:
@@ -780,6 +787,202 @@ testRouterAnnouncesAnEditOrDeleteItLostTheAnswerTo :: proc(t: ^testing.T) {
 				fmt.tprintf("expected both told of the %v, got %v", c.kind, messages),
 			)
 		}
+	}
+}
+
+// Who hears late of a message hears of it as if the answer had not been lost: with its signer, and
+// each device of both sides with its own part of a sealed direct message, and of an edit, whether
+// that comes with the message or alone (protocol 54). Peer 3 is bob's second device here, which the
+// edit was not sealed for.
+@(test)
+testRouterAnnouncesToEachDeviceItsOwnPart :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	Case :: struct {
+		sealed:  bool,
+		what:    string,
+		message: common.ClientMessageID, // set for the edit alone
+	}
+	cases := [?]Case {
+		{true, "a sealed message and its edit", {}},
+		{true, "a sealed edit", {0 = 0x11}},
+		{false, "a room message and its edit", {}},
+	}
+	wrapOf :: proc(peerID: u32, edit: bool) -> []u8 {
+		wrap := make([]u8, 2, context.temp_allocator)
+		wrap[0], wrap[1] = u8(peerID), edit ? 1 : 0
+		return wrap
+	}
+	wraps :: proc(test: ^OutcomeTest, edit: bool) -> [dynamic]common.DirectMessageDeviceWrap {
+		wraps := make([dynamic]common.DirectMessageDeviceWrap)
+		for peer in test.peers[:edit ? 2 : 3] {
+			session := test.h.state.peerSessions[peer.peerID]
+			append(
+				&wraps,
+				common.DirectMessageDeviceWrap {
+					userId = session.authenticatedUserID,
+					deviceKey = session.clientDeviceKey,
+					ownWrap = slice.clone(wrapOf(peer.peerID, edit)),
+				},
+			)
+		}
+		return wraps
+	}
+	for c in cases {
+		test := outcomeTestBegin()
+		defer outcomeTestEnd(test)
+		second := &test.h.state.peerSessions[3]
+		second.authenticatedUserID = 43
+		second.clientDeviceKey = devicesTestKey().device
+		signer := serverTestSigner(test.aliceKey)
+		editSigner := common.makeMessageSigner(
+			common.deviceTag(second.clientDeviceKey),
+			{count = 1, names = {0 = {0 = 7}}},
+		)
+		sealedEdit := [3]u8{3, 2, 1}
+
+		id := c.message
+		bytes: []u8
+		if id == {} {
+			id, bytes = outcomeTestSend(test, c.sealed ? .SealedDirect : .Room)
+		} else {
+			edit := outcomeTestDirectEdit(test, id, {0 = 0x33})
+			routerTestSendSealed(
+				&test.h,
+				&test.transports[0],
+				1,
+				.ClientEditDirectMessage,
+				edit,
+			)
+		}
+		outcomeTestLose(test, outcomeTestTake(test))
+		told := outcomeTestCollect(test)
+		RouterChangeTestMessages_deinit(&told)
+		lookups := outcomeTestBack(test)
+		assert(len(lookups) == 1, fmt.tprintf("expected a lookup for %s", c.what))
+		response: common.DatabaseQueryResponse
+		if c.message != {} {
+			changed := common.DatabaseMessageChangeResult {
+				outcome = .Applied,
+				senderId = 42,
+				recipientId = 43,
+				readerUserIds = slice.clone_to_dynamic([]int{42, 43}),
+				editCount = 1,
+				edit = {
+					id = 9,
+					clientMessageId = {0 = 0x33},
+					timestamp = strings.clone("then"),
+					sealed = slice.clone(sealedEdit[:]),
+					signer = editSigner,
+				},
+				wraps = wraps(test, true),
+			}
+			response = databaseSuccess(changed)
+		} else {
+			kind := c.sealed ? OutcomeTestKind.SealedDirect : .Room
+			response = outcomeTestStored(kind, id, bytes, editCount = 1)
+			#partial switch &posted in response.result {
+			case common.DatabasePostDirectMessageResult:
+				posted.storedMessage.signer = signer
+				posted.storedMessage.lastEdit.signer = editSigner
+				delete(posted.storedMessage.lastEdit.content)
+				posted.storedMessage.lastEdit.content = ""
+				posted.storedMessage.lastEdit.sealed = slice.clone(sealedEdit[:])
+				posted.wraps, posted.editWraps = wraps(test, false), wraps(test, true)
+			case common.DatabasePostRoomChatMessageResult:
+				posted.storedMessage.signer = signer
+				posted.storedMessage.lastEdit.signer = editSigner
+			}
+		}
+		outcomeTestAnswer(test, lookups[0].id, response)
+
+		messages := outcomeTestCollect(test)
+		defer RouterChangeTestMessages_deinit(&messages)
+		announced := c.message == {} ? 6 : 3
+		assert(
+			len(messages) == announced,
+			fmt.tprintf("expected %d for %s, got %v", announced, c.what, messages),
+		)
+		for message in messages {
+			gotSigner, expectedSigner := common.MessageSigner{}, editSigner
+			wrap, expectedWrap: []u8
+			if c.sealed {
+				expectedWrap = message.peerID == 3 ? nil : wrapOf(message.peerID, true)
+			}
+			#partial switch message.messageType {
+			case .ServerSealedDirectMessage:
+				payload: common.ServerSealedDirectMessagePayload
+				assert(cbor.unmarshal(message.payload, &payload) == nil, "expected the message")
+				defer common.ServerSealedDirectMessagePayload_deinit(&payload)
+				gotSigner, expectedSigner = payload.signer, signer
+				wrap = slice.clone(payload.ownWrap, context.temp_allocator)
+				expectedWrap = wrapOf(message.peerID, false)
+			case .ServerChatMessage:
+				payload: common.ServerChatMessagePayload
+				assert(cbor.unmarshal(message.payload, &payload) == nil, "expected the message")
+				defer common.ServerChatMessagePayload_deinit(&payload)
+				gotSigner, expectedSigner = payload.signer, signer
+			case .ServerDirectMessageEdited:
+				payload: common.ServerDirectMessageEditedPayload
+				assert(cbor.unmarshal(message.payload, &payload) == nil, "expected the edit")
+				defer common.ServerDirectMessageEditedPayload_deinit(&payload)
+				gotSigner = payload.edit.signer
+				wrap = slice.clone(payload.edit.ownWrap, context.temp_allocator)
+				assert(
+					slice.equal(payload.edit.sealed, sealedEdit[:]),
+					fmt.tprintf("expected the edit as it was sealed for %s", c.what),
+				)
+			case .ServerRoomMessageEdited:
+				payload: common.ServerRoomMessageEditedPayload
+				assert(cbor.unmarshal(message.payload, &payload) == nil, "expected the edit")
+				defer common.ServerRoomMessageEditedPayload_deinit(&payload)
+				gotSigner = payload.edit.signer
+			case:
+				assert(false, fmt.tprintf("expected no %v for %s", message.messageType, c.what))
+			}
+			assert(
+				gotSigner == expectedSigner,
+				fmt.tprintf("%s, peer %d: another signer", c.what, message.peerID),
+			)
+			assert(
+				slice.equal(wrap, expectedWrap),
+				fmt.tprintf(
+					"%s, peer %d: expected its own part %v, got %v",
+					c.what,
+					message.peerID,
+					expectedWrap,
+					wrap,
+				),
+			)
+		}
+	}
+}
+
+// alice's plaintext edit of her direct message to bob; what the database says of it is stubbed.
+@(private = "file")
+outcomeTestDirectEdit :: proc(
+	test: ^OutcomeTest,
+	original, editID: common.ClientMessageID,
+) -> common.ClientEditDirectMessagePayload {
+	signature, ok := common.signDirectMessageEdit(
+		{
+			serverIdentityPublicKey = test.h.state.serverIdentityPublicKey,
+			conversationID = 43,
+			senderUserID = 42,
+			original = original,
+			edit = editID,
+		},
+		"edited",
+		serverTestSigningKey(test.aliceKey),
+	)
+	assert(ok, "expected the edit to sign")
+	return {
+		peerUserId = 43,
+		messageId = 700,
+		originalClientMessageId = original,
+		clientMessageId = editID,
+		content = "edited",
+		signature = signature,
+		signer = serverTestSigner(test.aliceKey),
 	}
 }
 

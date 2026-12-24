@@ -44,6 +44,7 @@ DirectMessageFailure :: enum u8 {
 	Replayed, // Failed: another message from the same sender carries the same client message ID
 	Unsigned, // Hidden: plaintext without a signature (from before protocol 17, or inserted)
 	BadSignature, // Hidden: plaintext whose signature does not verify against the pin
+	Device, // Hidden: by a device that is not one of the sender's, as far as anybody can tell
 }
 
 DirectMessageSecurity :: struct {
@@ -52,6 +53,9 @@ DirectMessageSecurity :: struct {
 	envelopeError: common.E2EEError,
 	// Pending: it did not open, but the message cache's file, which is being read, may have it.
 	waitsCache:    bool,
+	// Protocol 54 (message_devices.odin): what the row says of the device that signed it. Waiting
+	// while Pending: the server was asked for the device or a list.
+	device:        MessageDeviceView,
 }
 
 // One cached direct message: the server's fields, with content holding the opened plaintext of
@@ -64,6 +68,8 @@ DirectMessageEntry :: struct {
 	// message's attachment list was changed on the server.
 	files:         [dynamic]MessageFile,
 	filesChanged:  bool,
+	// It came as it was sent, and not with a page (messageDeviceSettle).
+	isLive:        bool,
 	// Protocol 30 (message_edits.odin): the latest edit shown, the tombstone's verdict and the
 	// cached edit list.
 	edit:          MessageEditView,
@@ -79,6 +85,8 @@ DirectConversationEntry :: struct {
 	// only inside the seal), and whether the server changed the list. Owned.
 	previewFileName:     string,
 	previewFilesChanged: bool,
+	// The newest message's delete came as it was made, and not with the list (messageDeleteCheck).
+	lastDeletedLive:     bool,
 }
 
 // A message waiting for its peer's key (#136). content is owned, and wiped before it is freed.
@@ -386,6 +394,11 @@ StoredDirectMessage_clone :: proc(
 		clone.envelope = make([]u8, len(message.envelope))
 		copy(clone.envelope, message.envelope)
 	}
+	clone.ownWrap = nil
+	if len(message.ownWrap) > 0 {
+		clone.ownWrap = make([]u8, len(message.ownWrap))
+		copy(clone.ownWrap, message.ownWrap)
+	}
 	return clone
 }
 
@@ -441,6 +454,8 @@ ServerDirectCache_noteLatestMessage :: proc(
 		delete(summary.lastContent)
 		delete(summary.lastEnvelope)
 		summary.lastEnvelope = nil
+		delete(summary.lastOwnWrap)
+		summary.lastOwnWrap = nil
 		common.AttachmentRefs_deinit(&summary.lastAttachments)
 		common.MessageEdit_deinit(&summary.lastEdit)
 		common.MessageDeletion_deinit(&summary.lastDeletion)
@@ -458,12 +473,14 @@ ServerDirectCache_noteLatestMessage :: proc(
 	summary.lastContent = strings.clone(entry.content)
 	summary.lastClientMessageId = entry.clientMessageId
 	summary.lastSignature = entry.signature
+	summary.lastSigner = entry.signer
 	summary.lastAttachments = common.AttachmentRefs_clone(entry.attachments[:])
 	DirectConversationEntry_setFiles(&summary, entry.files[:], entry.filesChanged)
 	// Protocol 30: the newest message's edits and tombstone, and its shown version.
 	summary.lastEditCount = entry.editCount
 	summary.lastEdit = common.MessageEdit_clone(entry.lastEdit)
 	summary.lastDeleted = entry.deleted
+	summary.lastDeletedLive = entry.edit.deletedLive
 	summary.lastDeletion = common.MessageDeletion_clone(entry.deletion)
 	if entry.edit.status == .Verified {
 		wipeString(summary.lastContent)
@@ -473,6 +490,10 @@ ServerDirectCache_noteLatestMessage :: proc(
 	if len(entry.envelope) > 0 {
 		summary.lastEnvelope = make([]u8, len(entry.envelope))
 		copy(summary.lastEnvelope, entry.envelope)
+	}
+	if len(entry.ownWrap) > 0 {
+		summary.lastOwnWrap = make([]u8, len(entry.ownWrap))
+		copy(summary.lastOwnWrap, entry.ownWrap)
 	}
 	summary.security = entry.security
 	inject_at(&cache.conversations, 0, summary)
@@ -659,7 +680,7 @@ State_receiveDirectMessage :: proc(
 	}
 	keys := State_directOpenKeys(state, serverID)
 	defer DirectOpenKeys_wipe(&keys)
-	entry := State_openDirectEntry(state, serverID, keys, message)
+	entry := State_openDirectEntry(state, serverID, keys, message, isLive = true)
 	cache := State_serverDirectCache(state, serverID)
 	conversation := ServerDirectCache_conversationCache(cache, peerUserID)
 	if !DirectConversationCache_mergeEntry(conversation, &entry) {

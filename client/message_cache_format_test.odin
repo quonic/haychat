@@ -1,6 +1,8 @@
 package client
 
 import "../common"
+import "core:encoding/endian"
+import "core:fmt"
 import "core:slice"
 import "core:testing"
 
@@ -62,6 +64,23 @@ KAT_MESSAGE_CACHE_FILE ::
 	"29705937e7dddd3ccc08139f35baceb1b6873565fece871235340b2ebe5db87f69894fac4493509c" +
 	"c92840f8c740f4eae247dc07744ca992a4e7eb1b76799ca46f7227dec6ef81ac70147958430866f9" +
 	"082c15fa3a1a32f215a6a838ee604352248458d75e"
+
+@(private = "file")
+KAT_MESSAGE_CACHE_ROOM_DEVICE_BODY ::
+	"ec03000000000000070000000000000004406557a7460600636f3e1c29539496c368bcc3c2f3b196" +
+	"5b371a06b0c9f8eff82e469f49f4b411a66b81d55c3469ac3b305f415271924504c1c2ce6fbdfac5" +
+	"e30efa1d7ffc59c0059e236792fc0e5c0ed530e0bc506973ff430000007f121db6e189d07ba115bb" +
+	"bd208ceae5d2cc9ccf9ac98eecde97b87efa42ca7c81057e279c0408ab3da18cf858aec182c47468" +
+	"65207365616c6564206d657373616765"
+
+@(private = "file")
+KAT_MESSAGE_CACHE_DIRECT_DEVICE_BODY ::
+	"ed03000000000000070000000000000005406557a7460600a727175572d3c16e67ad1a6aae673eba" +
+	"5b371a06b0c9f8eff82e469f49f4b411a66b81d55c3469ac3b305f41527192450520d089ba41e649" +
+	"e702b93860773227edffede42c87d701bb6fde82219cd2c054ec03000000000000636f3e1c295394" +
+	"96c368bcc3c2f3b19650000000d3be9547333ed2c9a39590d000166b65da46dcb3bb49f0105e19d2" +
+	"bed4025096008239ea235e73ae3ce85bcdc1916819cfe43516e89d9d2d4f2afb64f4350fb5f37468" +
+	"65207369676e656420636f7265"
 
 @(private = "file")
 KAT_SERVER_PUBLIC :: "bbf324b19315c060c0eeda3cfd001a3c80d529e2dfb89fadc5156a993b996cc6"
@@ -302,4 +321,164 @@ testMessageCacheFileTampering :: proc(t: ^testing.T) {
 	_, opened := messageCacheOpenRecord(record, kat.fileKey, kat.header.replacesFileID, dst)
 	testing.expect(t, !opened, "expected a record of another file refused")
 	free_all(context.temp_allocator)
+}
+
+// The bodies of a room message and of a direct message's edit that a device signed, against known
+// answers (message_cache_device_vectors).
+@(test)
+testMessageCacheDeviceVectors :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	alice := katBytes(KAT_ALICE_PUBLIC, common.IdentityPublicKeyBytes)
+	fourth := katLabel("haychat-cache-test-message-4", common.ClientMessageID)
+	device :: proc(name: string) -> common.DevicePublicKeyBytes {
+		label := fmt.tprintf("haychat-e2ee-test-%s-identity", name)
+		private := katLabel(label, common.IdentityPrivateKeyBytes)
+		public, ok := common.identityPublicKeyFromPrivateKey(private)
+		assert(ok, "expected a test key")
+		return common.DevicePublicKeyBytes(public)
+	}
+	cases := [?]struct {
+		body:     string,
+		evidence: string,
+		message:  MessageCacheMessage,
+	} {
+		{
+			KAT_MESSAGE_CACHE_ROOM_DEVICE_BODY,
+			"the sealed message",
+			{
+				messageID = 1004,
+				timeUS = 1_766_534_400_000_004,
+				clientMessageID = fourth,
+				evidenceKind = .RoomDevice,
+				messageKey = katLabel("haychat-cache-test-key-4", common.MessageKey),
+				deviceKey = device("alice-laptop"),
+				lists = {count = 1},
+				isMarked = true,
+			},
+		},
+		{
+			KAT_MESSAGE_CACHE_DIRECT_DEVICE_BODY,
+			"the signed core",
+			{
+				isEdit = true,
+				messageID = 1005,
+				timeUS = 1_766_534_400_000_005,
+				clientMessageID = katLabel("haychat-cache-test-message-5", common.ClientMessageID),
+				evidenceKind = .DirectDevice,
+				messageKey = katLabel("haychat-cache-test-key-5", common.MessageKey),
+				originalMessageID = 1004,
+				originalClientMessageID = fourth,
+				recipientIdentityKey = common.IdentityPublicKeyBytes(device("bob")),
+				deviceKey = device("alice-phone"),
+			},
+		},
+	}
+	for test in cases {
+		data := make([]u8, len(test.body) / 2, context.temp_allocator)
+		assert(common.decodeHexIntoBuffer(test.body, data), "expected a vector")
+		expected := test.message
+		expected.senderUserID = 7
+		expected.identityKey = alice
+		expected.evidence = transmute([]u8)test.evidence
+		message, ok := messageCacheReadMessageBody(data, expected.isEdit)
+		if !testing.expect(t, ok, "expected the vector to read") {
+			continue
+		}
+		// The name of alice's list is the vector's.
+		expected.lists = message.lists
+		testing.expect_value(t, message.lists.count, test.message.lists.count)
+		testing.expectf(
+			t,
+			messageCacheRecordsAreSame(message, expected),
+			"expected %v, got %v",
+			expected,
+			message,
+		)
+		body := make([dynamic]u8, context.temp_allocator)
+		messageCacheAppendMessageBody(&body, expected)
+		testing.expect(t, slice.equal(body[:], data), "expected the vector byte for byte")
+	}
+}
+
+// Records with a device's signature (kinds 4 and 5, protocol 54): the device, the lists it named
+// and the mark come back, whatever their number, and half of one is no record.
+@(test)
+testMessageCacheDeviceRecords :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	DEVICE_AT :: 109 // After what every message has
+	kinds := [2]MessageCacheEvidenceKind{.RoomDevice, .DirectDevice}
+	for kind in kinds {
+		for count in 0 ..= common.DEVICE_LISTS_NAMED_MAX {
+			for isMarked in ([]bool{false, true}) {
+				message := MessageCacheMessage {
+					messageID       = 1,
+					senderUserID    = 2,
+					timeUS          = 3,
+					clientMessageID = 4,
+					identityKey     = 5,
+					evidenceKind    = kind,
+					deviceKey       = 6,
+					isMarked        = isMarked,
+					messageKey      = 7,
+					evidence        = transmute([]u8)string("the signed core"),
+				}
+				message.lists.count = count
+				for &name, index in message.lists.names[:count] {
+					name = u8(10 + index)
+				}
+				if kind == .DirectDevice {
+					message.recipientIdentityKey = 8
+				}
+				body := make([dynamic]u8, context.temp_allocator)
+				messageCacheAppendMessageBody(&body, message)
+				testing.expect_value(
+					t,
+					body[DEVICE_AT + size_of(message.deviceKey)],
+					u8(count) | (isMarked ? 0x80 : 0),
+				)
+				read, ok := messageCacheReadMessageBody(body[:], false)
+				testing.expect(
+					t,
+					ok && string(read.evidence) == string(message.evidence),
+					"expected the record to read",
+				)
+				read.evidence = message.evidence
+				testing.expectf(
+					t,
+					messageCacheRecordsAreSame(read, message),
+					"expected %v, got %v",
+					message,
+					read,
+				)
+				// Cut off anywhere in the part before the evidence.
+				before := len(body) - len(message.evidence)
+				for length in 0 ..< before {
+					shorter := make([]u8, length, context.temp_allocator)
+					copy(shorter, body[:])
+					if length >= DEVICE_AT {
+						endian.unchecked_put_u32le(shorter[DEVICE_AT - 4:], u32(length - DEVICE_AT))
+					}
+					_, ok = messageCacheReadMessageBody(shorter, false)
+					testing.expectf(t, !ok, "%v with %d lists cut at %d: read", kind, count, length)
+				}
+			}
+		}
+		// More names than a signature can have.
+		body := make([dynamic]u8, context.temp_allocator)
+		messageCacheAppendMessageBody(
+			&body,
+			{evidenceKind = kind, evidence = make([]u8, 512, context.temp_allocator)},
+		)
+		body[DEVICE_AT + size_of(common.DevicePublicKeyBytes)] = common.DEVICE_LISTS_NAMED_MAX + 1
+		_, ok := messageCacheReadMessageBody(body[:], false)
+		testing.expect(t, !ok, "expected too many names refused")
+	}
+}
+
+@(private = "file")
+messageCacheRecordsAreSame :: proc(a, b: MessageCacheMessage) -> bool {
+	a, b := a, b
+	same := string(a.evidence) == string(b.evidence)
+	a.evidence, b.evidence = nil, nil
+	return same && fmt.tprint(a) == fmt.tprint(b)
 }

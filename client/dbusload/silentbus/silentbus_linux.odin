@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:os"
 import "core:sync"
 import "core:sys/linux"
+import "core:testing"
 import "core:thread"
 import "core:time"
 
@@ -36,12 +37,14 @@ Bus :: struct {
 	stopping:  bool,
 }
 
-start :: proc(bus: ^Bus, kind: Kind) {
+// t gets a time limit with every bus and loses the socket when it fails (cleanUpAfter).
+start :: proc(t: ^testing.T, bus: ^Bus, kind: Kind) {
 	@(static) counter: int
 	bus.kind = kind
 	index := sync.atomic_add(&counter, 1)
 	bus.path = fmt.aprintf("/tmp/haychat-silent-bus-%d-%d", os.get_pid(), index)
 	bus.address = fmt.aprintf("unix:path=%s", bus.path)
+	cleanUpAfter(t, bus.path)
 	bus.listener = openSocket()
 	at := socketAddress(bus.path)
 	bindError := linux.bind(bus.listener, &at)

@@ -20,6 +20,16 @@ import "silentbus"
 @(private = "file")
 TEST_WAIT :: 3 * time.Second
 
+// LEFT_BEHIND_MAX counts for the whole process, so the tests that leave threads behind take turns.
+@(private = "file")
+leftBehindTestLock: sync.Mutex
+
+@(private = "file")
+holdLeftBehindLock :: proc(t: ^testing.T) {
+	sync.mutex_lock(&leftBehindTestLock)
+	testing.cleanup(t, proc(_: rawptr) {sync.mutex_unlock(&leftBehindTestLock)}, nil)
+}
+
 @(private = "file")
 libraryIsThere :: proc(t: ^testing.T) -> bool {
 	symbols: DBusSymbols
@@ -66,6 +76,7 @@ testClientIsNotHeldByASilentBus :: proc(t: ^testing.T) {
 	if !libraryIsThere(t) {
 		return
 	}
+	holdLeftBehindLock(t)
 	for kind in silentbus.Kind {
 		for cancelled in ([2]bool{false, true}) {
 			// A thread that connect() holds is left behind, so nothing here is the test's own.
@@ -73,7 +84,7 @@ testClientIsNotHeldByASilentBus :: proc(t: ^testing.T) {
 			mem.tracking_allocator_init(&tracker, context.allocator)
 			defer mem.tracking_allocator_destroy(&tracker)
 			bus: silentbus.Bus
-			silentbus.start(&bus, kind)
+			silentbus.start(t, &bus, kind)
 
 			what := fmt.tprintf("%v, %s", kind, cancelled ? "cancel" : "limit")
 			cancel := false
@@ -119,11 +130,12 @@ testClientLeftBehindClosesALateConnection :: proc(t: ^testing.T) {
 	if !libraryIsThere(t) {
 		return
 	}
+	holdLeftBehindLock(t)
 	tracker: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&tracker, context.allocator)
 	defer mem.tracking_allocator_destroy(&tracker)
 	bus: silentbus.Bus
-	silentbus.start(&bus, .Full)
+	silentbus.start(t, &bus, .Full)
 	defer silentbus.stop(&bus)
 	client: DBusClient
 	message: [256]u8
@@ -141,12 +153,88 @@ testClientLeftBehindClosesALateConnection :: proc(t: ^testing.T) {
 }
 
 @(test)
+testClientLeavesFewThreadsBehind :: proc(t: ^testing.T) {
+	if !libraryIsThere(t) {
+		return
+	}
+	holdLeftBehindLock(t)
+	tracker: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracker, context.allocator)
+	defer mem.tracking_allocator_destroy(&tracker)
+	bus: silentbus.Bus
+	silentbus.start(t, &bus, .Full)
+	defer silentbus.stop(&bus)
+	// The last test's thread takes itself off after it has freed what it had.
+	allAreBack :: proc() -> bool {
+		started := time.tick_now()
+		for sync.atomic_load(&leftBehind) > 0 && time.tick_since(started) < TEST_WAIT {
+			time.sleep(2 * time.Millisecond)
+		}
+		return sync.atomic_load(&leftBehind) == 0
+	}
+	assert(allAreBack(), "nobody waits yet")
+	expect :: proc(bus: ^silentbus.Bus, limit: time.Duration, want: string) {
+		client: DBusClient
+		message: [256]u8
+		length, opened := DBusClient_open(&client, bus.address, limit, message[:])
+		DBusClient_close(&client)
+		text := string(message[:length])
+		assert(!opened && text == want, fmt.tprintf("want %q, got %q", want, text))
+	}
+	context.allocator = mem.tracking_allocator(&tracker)
+	for _ in 0 ..< LEFT_BEHIND_MAX {
+		expect(&bus, 50 * time.Millisecond, "no session bus (no answer)")
+	}
+	assert(sync.atomic_load(&leftBehind) == LEFT_BEHIND_MAX, "each one left a thread behind")
+	before := allocationCount(&tracker)
+	started := time.tick_now()
+	expect(&bus, 0, "no session bus (it has not let HayChat in for a while)")
+	took := time.tick_since(started)
+	assert(took < DBUS_STEP, fmt.tprintf("that is said at once, not after %v", took))
+	assert(allocationCount(&tracker) == before, "and leaves nothing behind")
+
+	started = time.tick_now()
+	for sync.atomic_load(&leftBehind) > 0 && time.tick_since(started) < TEST_WAIT {
+		silentbus.makeRoom(&bus)
+		time.sleep(2 * time.Millisecond)
+	}
+	assert(allAreBack(), "they come back when the bus lets them in")
+	assert(waitUntilFreed(&tracker), "with everything they had")
+	silentbus.makeRoom(&bus)
+	expect(&bus, 50 * time.Millisecond, "no session bus (no answer)")
+	assert(sync.atomic_load(&leftBehind) == 0, "the bus is asked again")
+}
+
+@(test)
+testClientNoticesThatTheBusGoes :: proc(t: ^testing.T) {
+	if !libraryIsThere(t) {
+		return
+	}
+	bus: silentbus.Bus
+	silentbus.start(t, &bus, .Accepts)
+	client := DBusClient {
+		slow = proc(data: rawptr) {
+			silentbus.stop((^silentbus.Bus)(data))
+		},
+		slowData = &bus,
+		slowAfter = 50 * time.Millisecond,
+	}
+	defer DBusClient_close(&client)
+	message: [256]u8
+	address := strings.clone(bus.address, context.temp_allocator)
+	length, opened := DBusClient_open(&client, address, TEST_WAIT, message[:])
+	text := string(message[:length])
+	assert(!opened, "nobody has answered")
+	assert(text == "no session bus (the connection closed)", fmt.tprintf("got %q", text))
+}
+
+@(test)
 testClientTakesALateConnection :: proc(t: ^testing.T) {
 	if !libraryIsThere(t) {
 		return
 	}
 	bus: silentbus.Bus
-	silentbus.start(&bus, .Full)
+	silentbus.start(t, &bus, .Full)
 	defer silentbus.stop(&bus)
 	client := DBusClient {
 		slow = proc(data: rawptr) {
@@ -171,7 +259,7 @@ testClientClosesWhenTheBusReadsNothing :: proc(t: ^testing.T) {
 		return
 	}
 	bus: silentbus.Bus
-	silentbus.start(&bus, .Accepts)
+	silentbus.start(t, &bus, .Accepts)
 	defer silentbus.stop(&bus)
 	client: DBusClient
 	message, reason: [256]u8
@@ -222,7 +310,7 @@ testSessionBusAddressIsFoundLikeLibdbusDoes :: proc(t: ^testing.T) {
 	assert(os.remove(socketPath) == nil, "the file stays")
 
 	bus: silentbus.Bus
-	silentbus.start(&bus, .Listens)
+	silentbus.start(t, &bus, .Listens)
 	defer silentbus.stop(&bus)
 	assert(os.rename(bus.path, socketPath) == nil, "the socket cannot be moved")
 	defer _ = os.remove(socketPath)
