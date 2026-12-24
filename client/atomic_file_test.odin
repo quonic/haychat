@@ -114,6 +114,9 @@ testAtomicFileLeftovers :: proc(t: ^testing.T) {
 	for path in others {
 		assert(os.write_entire_file(path, "x") == nil, "expected a file")
 	}
+	// No write makes a directory, whatever it is called.
+	directory := keyBackupTestJoin(dir, "haychat-00000000000000000000000000000000.tmp")
+	assert(os.make_directory(directory) == nil, "expected a directory")
 	path := keyBackupTestJoin(dir, "config.json")
 	assert(writeConfigFile(path, config), "expected the config saved beside them")
 	before := keyBackupTestReadFile(path)
@@ -131,6 +134,7 @@ testAtomicFileLeftovers :: proc(t: ^testing.T) {
 	for file in others {
 		testing.expectf(t, os.exists(file), "%s: expected it left alone", file)
 	}
+	testing.expect(t, os.exists(directory), "expected the directory left alone")
 	testing.expect_value(t, loaded.private_key, config.private_key)
 	testing.expect(t, slice.equal(keyBackupTestReadFile(path), before), "expected no other change")
 }

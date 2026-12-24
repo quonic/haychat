@@ -36,9 +36,33 @@ import "core:time"
 // not name belongs to an import that never committed, or, without the lock, to one another client
 // is making right now. It goes by names nobody but an import gives (keyBackupImportID). keys.old,
 // or a keys.import-from-laptop, is somebody's own copy of their keys and is never touched.
+//
+// The message cache (#85) goes with the account it belongs to: when the backup is of another
+// account, step 1 also makes an empty cache.import-<random> (the same random part), which step 3
+// moves to cache, and the old account's messages to cache.old-<random>, by the same rules. The
+// same account keeps its cache.
 
 KEY_BACKUP_STAGING_PREFIX :: "keys.import-"
 KEY_BACKUP_RETIRED_PREFIX :: "keys.old-"
+
+// The directories of a profile that an import replaces as a whole.
+KeyBackupPart :: enum u8 {
+	KeyStores,
+	MessageCache,
+}
+
+@(private = "file")
+KeyBackupPartNames :: struct {
+	directory:     string,
+	stagingPrefix: string,
+	retiredPrefix: string,
+}
+
+@(private = "file", rodata)
+KEY_BACKUP_PARTS := [KeyBackupPart]KeyBackupPartNames {
+	.KeyStores    = {KEY_STORE_DIR_NAME, KEY_BACKUP_STAGING_PREFIX, KEY_BACKUP_RETIRED_PREFIX},
+	.MessageCache = {MESSAGE_CACHE_DIR_NAME, "cache.import-", "cache.old-"},
+}
 
 @(private = "file")
 joinPath :: proc(dir, name: string) -> string {
@@ -65,42 +89,64 @@ keyBackupImportID :: proc(name, prefix: string) -> string {
 	return id if len(id) < len(name) && randomNameIsValid(id) else ""
 }
 
-// The staging directory config.json names: an import that is committed, and whose stores may not
-// be in keys yet. "" without one. A name that is not a staging directory's was not written by an
-// import and is not followed out of the profile. The caller frees it.
+// profileDir/<prefix><random part> of the import config names. "" without one. A name that is not
+// a staging directory's was not written by an import and is not followed out of the profile. The
+// caller frees it.
 @(private = "file")
-committedStagingPath :: proc(profileDir: string, config: Config) -> string {
-	if len(keyBackupImportID(config.restored_key_stores, KEY_BACKUP_STAGING_PREFIX)) == 0 {
-		return ""
-	}
-	return joinPath(profileDir, config.restored_key_stores)
-}
-
-// Where the import config names moves the old account's key stores before they are deleted. ""
-// without an import. The caller frees it.
-keyBackupRetiredPath :: proc(profileDir: string, config: Config) -> string {
+keyBackupImportPath :: proc(profileDir: string, config: Config, prefix: string) -> string {
 	id := keyBackupImportID(config.restored_key_stores, KEY_BACKUP_STAGING_PREFIX)
 	if len(id) == 0 {
 		return ""
 	}
-	name := strings.concatenate({KEY_BACKUP_RETIRED_PREFIX, id})
+	name := strings.concatenate({prefix, id})
 	defer delete(name)
 	return joinPath(profileDir, name)
 }
 
-// The key store directory of the profile in profileDir with config: keys, unless an import's
-// stores could not be moved there yet. The caller frees it.
-keyStoreDirForProfile :: proc(profileDir: string, config: Config) -> string {
+// The staging directory config.json names: an import that is committed, and whose stores (or
+// cache) may not be in their place yet. "" without one. The caller frees it.
+@(private = "file")
+committedStagingPath :: proc(
+	profileDir: string,
+	config: Config,
+	part := KeyBackupPart.KeyStores,
+) -> string {
+	return keyBackupImportPath(profileDir, config, KEY_BACKUP_PARTS[part].stagingPrefix)
+}
+
+// Where the import config names moves the old account's key stores (or cache) before they are
+// deleted. "" without an import. The caller frees it.
+keyBackupRetiredPath :: proc(
+	profileDir: string,
+	config: Config,
+	part := KeyBackupPart.KeyStores,
+) -> string {
+	return keyBackupImportPath(profileDir, config, KEY_BACKUP_PARTS[part].retiredPrefix)
+}
+
+@(private = "file")
+partDirForProfile :: proc(profileDir: string, config: Config, part: KeyBackupPart) -> string {
 	if len(profileDir) == 0 {
 		return ""
 	}
-	if staging := committedStagingPath(profileDir, config); len(staging) > 0 {
+	if staging := committedStagingPath(profileDir, config, part); len(staging) > 0 {
 		if os.exists(staging) {
 			return staging
 		}
 		delete(staging)
 	}
-	return joinPath(profileDir, KEY_STORE_DIR_NAME)
+	return joinPath(profileDir, KEY_BACKUP_PARTS[part].directory)
+}
+
+// The key store directory of the profile in profileDir with config: keys, unless an import's
+// stores could not be moved there yet. The caller frees it.
+keyStoreDirForProfile :: proc(profileDir: string, config: Config) -> string {
+	return partDirForProfile(profileDir, config, .KeyStores)
+}
+
+// The same for the message cache.
+messageCacheDirForProfile :: proc(profileDir: string, config: Config) -> string {
+	return partDirForProfile(profileDir, config, .MessageCache)
 }
 
 // ── Export ───────────────────────────────────────────────────────
@@ -463,12 +509,13 @@ keyBackupMakeConfig :: proc(
 	return next, .None
 }
 
-// Step 1: the restored key stores, in config's staging directory and on the disk. A failure
-// leaves no staging directory behind.
+// Step 1: the restored key stores, in config's staging directory and on the disk, and with
+// newCache an empty message cache next to them. A failure leaves no staging directory behind.
 keyBackupStageStores :: proc(
 	contents: ^KeyBackupContents,
 	profileDir: string,
 	config: Config,
+	newCache := false,
 ) -> KeyBackupError {
 	staging := committedStagingPath(profileDir, config)
 	defer delete(staging)
@@ -476,12 +523,29 @@ keyBackupStageStores :: proc(
 		fmt.println("[Error] Failed to create the restored key stores' directory:", err)
 		return .ProfileWriteFailed
 	}
-	if !stageStoresInto(contents, staging) || syncDirectory(profileDir) != nil {
+	cache := committedStagingPath(profileDir, config, .MessageCache)
+	defer delete(cache)
+	if (newCache && os.make_directory(cache, os.perm(0o700)) != nil) ||
+	   !stageStoresInto(contents, staging) ||
+	   syncDirectory(profileDir) != nil {
 		fmt.println("[Error] Failed to write the restored key stores")
-		os.remove_all(staging)
+		keyBackupTakeBackStaged(profileDir, config, newCache)
 		return .ProfileWriteFailed
 	}
 	return .None
+}
+
+// Deletes what step 1 of an import that failed made, and only that: the names are new and random.
+@(private = "file")
+keyBackupTakeBackStaged :: proc(profileDir: string, config: Config, newCache: bool) {
+	staging := committedStagingPath(profileDir, config)
+	defer delete(staging)
+	os.remove_all(staging)
+	if newCache {
+		cache := committedStagingPath(profileDir, config, .MessageCache)
+		defer delete(cache)
+		os.remove(cache) // It is empty
+	}
 }
 
 @(private = "file")
@@ -515,17 +579,20 @@ keyBackupInstall :: proc(
 	next: Config,
 	err: KeyBackupError,
 ) {
+	// Messages an earlier import left in its staging directory must not go with that name.
+	if !keyBackupFinishPart(profileDir, current, .MessageCache) {
+		return {}, .ProfileWriteFailed
+	}
 	made := keyBackupMakeConfig(contents, current) or_return
-	if stageErr := keyBackupStageStores(contents, profileDir, made); stageErr != .None {
+	newCache := made.public_key != current.public_key && profileHasMessageCache(profileDir)
+	if stageErr := keyBackupStageStores(contents, profileDir, made, newCache); stageErr != .None {
 		Config_deinit(&made)
 		return {}, stageErr
 	}
 	configPath := joinPath(profileDir, "config.json")
 	defer delete(configPath)
 	if !writeConfigFile(configPath, made, {.Flush}) {
-		staging := committedStagingPath(profileDir, made)
-		defer delete(staging)
-		os.remove_all(staging)
+		keyBackupTakeBackStaged(profileDir, made, newCache)
 		Config_deinit(&made)
 		return {}, .ProfileWriteFailed
 	}
@@ -538,6 +605,12 @@ keyBackupInstall :: proc(
 	return made, .None
 }
 
+profileHasMessageCache :: proc(profileDir: string) -> bool {
+	path := joinPath(profileDir, MESSAGE_CACHE_DIR_NAME)
+	defer delete(path)
+	return os.exists(path)
+}
+
 // Step 3 (see the top of this file) without the deleting: brings in the stores of the import
 // config names, and then takes the name out of config. Returns whether it did, so config.json
 // has to be saved.
@@ -545,45 +618,64 @@ keyBackupFinishInstall :: proc(profileDir: string, config: ^Config) -> (changed:
 	if len(profileDir) == 0 || len(config.restored_key_stores) == 0 {
 		return false
 	}
-	staging := committedStagingPath(profileDir, config^)
-	defer delete(staging)
-	if len(staging) > 0 && os.exists(staging) {
-		keys := joinPath(profileDir, KEY_STORE_DIR_NAME)
-		defer delete(keys)
-		retired := keyBackupRetiredPath(profileDir, config^)
-		defer delete(retired)
-		if !keyBackupSwapStores(profileDir, staging, keys, retired) {
+	for part in KeyBackupPart {
+		if !keyBackupFinishPart(profileDir, config^, part) {
 			return false
 		}
-		fmt.println("[Info] Moved the restored key stores into the profile")
 	}
 	delete(config.restored_key_stores)
 	config.restored_key_stores = ""
 	return true
 }
 
-// Renames keys to retired and staging to keys. After a failure staging, when it is still there,
-// goes on being the profile's key store directory (keyStoreDirForProfile).
+// Moves the part's staging directory of the import config names into its place, when it is still
+// there. False when that did not work.
 @(private = "file")
-keyBackupSwapStores :: proc(profileDir, staging, keys, retired: string) -> bool {
+keyBackupFinishPart :: proc(profileDir: string, config: Config, part: KeyBackupPart) -> bool {
+	staging := committedStagingPath(profileDir, config, part)
+	defer delete(staging)
+	if len(staging) == 0 || !os.exists(staging) {
+		return true
+	}
+	target := joinPath(profileDir, KEY_BACKUP_PARTS[part].directory)
+	defer delete(target)
+	retired := keyBackupRetiredPath(profileDir, config, part)
+	defer delete(retired)
+	if !keyBackupSwapDirectories(profileDir, staging, target, retired) {
+		return false
+	}
+	if part == .KeyStores {
+		fmt.println("[Info] Moved the restored key stores into the profile")
+	}
+	return true
+}
+
+// Renames target (keys or cache) to retired and staging to target. After a failure staging, when
+// it is still there, goes on being the profile's directory (partDirForProfile).
+@(private = "file")
+keyBackupSwapDirectories :: proc(profileDir, staging, target, retired: string) -> bool {
 	// The old stores may go only once the config that replaces their account is on the disk.
 	if err := syncDirectory(profileDir); err != nil {
 		fmt.println("[Warning] The restored key stores were not moved in yet:", err)
 		return false
 	}
-	if os.exists(keys) {
+	if os.exists(target) {
 		// Fails when retired already holds stores, which this must not delete.
-		if err := os.rename(keys, retired); err != nil {
-			fmt.println("[Warning] The old key stores could not be moved away yet:", err)
+		if err := os.rename(target, retired); err != nil {
+			fmt.println("[Warning] The old account's files could not be moved away yet:", err)
 			return false
 		}
 	}
-	if err := os.rename(staging, keys); err != nil {
+	err := fileWriteStep(.Rename, target)
+	if err == nil {
+		err = os.rename(staging, target)
+	}
+	if err != nil {
 		fmt.println("[Warning] The restored key stores could not be moved in yet:", err)
 		// Where the file system has no locks, another client may have finished this import in
 		// between; what was moved away just now are the restored stores then.
-		if !os.exists(keys) {
-			os.rename(retired, keys)
+		if !os.exists(target) {
+			os.rename(retired, target)
 		}
 		return false
 	}
@@ -599,18 +691,21 @@ keyBackupDropLeftovers :: proc(profileDir: string, config: Config) {
 		return
 	}
 	defer os.file_info_slice_delete(entries, context.allocator)
-	keys := joinPath(profileDir, KEY_STORE_DIR_NAME)
-	defer delete(keys)
-	// Old stores only go when there are others in keys, which are the config's own by now.
-	// Without any, these are the last ones the profile has, whosever they are.
-	hasStores := os.exists(keys)
+	importID := keyBackupImportID(config.restored_key_stores, KEY_BACKUP_STAGING_PREFIX)
 	synced := false
 	for entry in entries {
-		abandoned :=
-			len(keyBackupImportID(entry.name, KEY_BACKUP_STAGING_PREFIX)) > 0 &&
-			entry.name != config.restored_key_stores
-		retired := hasStores && len(keyBackupImportID(entry.name, KEY_BACKUP_RETIRED_PREFIX)) > 0
-		if entry.type != .Directory || (!abandoned && !retired) {
+		isLeftover := false
+		for names in KEY_BACKUP_PARTS {
+			staged := keyBackupImportID(entry.name, names.stagingPrefix)
+			retired := keyBackupImportID(entry.name, names.retiredPrefix)
+			// Old stores only go when there are others in keys, which are the config's own by
+			// now. Without any, these are the last ones the profile has, whosever they are.
+			target := joinPath(profileDir, names.directory)
+			defer delete(target)
+			isLeftover ||= len(staged) > 0 && staged != importID
+			isLeftover ||= len(retired) > 0 && os.exists(target)
+		}
+		if entry.type != .Directory || !isLeftover {
 			continue
 		}
 		err: os.Error

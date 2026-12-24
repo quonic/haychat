@@ -999,6 +999,199 @@ testKeyBackupStoresSurviveAnUnreadableConfig :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(staging), "expected the stores moved in")
 }
 
+// Nothing is deleted before what made it superfluous is on the disk: a directory that cannot be
+// flushed keeps the old stores and the abandoned ones for the next start.
+@(test)
+testKeyBackupKeepsLeftoversUnsynced :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc84_unsynced")
+	defer configTestRemovePathIfExists(root)
+	dir := keyBackupTestJoin(root, "bob")
+	bob := keyBackupTestProfile(dir, "Bob", "home server")
+	defer Config_deinit(&bob)
+	leftovers := []string {
+		keyBackupTestJoin(dir, "keys.old-0123456789abcdef0123456789abcdef"),
+		keyBackupTestJoin(dir, "keys.import-ffffffffffffffffffffffffffffffff"),
+		keyBackupTestJoin(dir, "cache.import-ffffffffffffffffffffffffffffffff"),
+	}
+	for path in leftovers {
+		assert(os.make_directory(path) == nil, "expected a leftover")
+	}
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return step == .SyncDirectory
+	}
+	keyBackupDropLeftovers(dir, bob)
+	fileWriteTestHook = nil
+	for path in leftovers {
+		testing.expectf(t, os.exists(path), "%s: expected it kept", path)
+	}
+	keyBackupDropLeftovers(dir, bob)
+	for path in leftovers {
+		testing.expectf(t, !os.exists(path), "%s: expected it deleted", path)
+	}
+}
+
+// A committed import whose stores cannot be moved in leaves every directory with what it had: the
+// place for the old stores is taken, which must not be emptied for them, or the second rename
+// fails, after which the old stores are in keys again.
+@(test)
+testKeyBackupUnfinishedMove :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc84_unfinished_move")
+	defer configTestRemovePathIfExists(root)
+	id :: "0123456789abcdef0123456789abcdef"
+	for retiredIsTaken in ([]bool{true, false}) {
+		dir := keyBackupTestJoin(root, retiredIsTaken ? "taken" : "fails")
+		bob := keyBackupTestProfile(dir, "Bob", "home server")
+		defer Config_deinit(&bob)
+		delete(bob.restored_key_stores)
+		bob.restored_key_stores = strings.clone("keys.import-" + id)
+		keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
+		staging := keyBackupTestJoin(dir, "keys.import-" + id)
+		retired := keyBackupTestJoin(dir, "keys.old-" + id)
+		marked := retiredIsTaken ? []string{keys, staging, retired} : []string{keys, staging}
+		for path in marked {
+			if path != keys {
+				assert(os.make_directory(path) == nil, "expected a directory")
+			}
+			mark := keyBackupTestJoin(path, "mark")
+			assert(os.write_entire_file(mark, path) == nil, "expected a mark")
+		}
+		fileWriteTestHook = retiredIsTaken ? nil : proc(step: FileWriteStep, path: string) -> bool {
+			return step == .Rename && strings.has_suffix(path, KEY_STORE_DIR_NAME)
+		}
+		changed := keyBackupFinishInstall(dir, &bob)
+		fileWriteTestHook = nil
+		testing.expect(t, !changed, "expected the import unfinished")
+		testing.expect_value(t, bob.restored_key_stores, "keys.import-" + id)
+		for path in marked {
+			mark := keyBackupTestReadFile(keyBackupTestJoin(path, "mark"))
+			testing.expectf(t, string(mark) == path, "%s: expected what it had", path)
+		}
+		testing.expect_value(t, os.exists(retired), retiredIsTaken)
+		// Meanwhile the account runs on its own stores.
+		inUse := keyStoreDirForProfile(dir, bob)
+		defer delete(inUse)
+		testing.expect_value(t, inUse, staging)
+	}
+}
+
+// Gives the profile in dir a storage key and a cache file with mark in it (keyBackupTestCache).
+keyBackupTestAddCache :: proc(dir: string, config: Config, mark: string) {
+	fingerprint := config.servers[0].pinned_server_fingerprint
+	cache := keyBackupTestJoin(dir, MESSAGE_CACHE_DIR_NAME, fingerprint)
+	assert(os.make_directory_all(cache) == nil, "expected the cache directory")
+	path := keyBackupTestJoin(cache, "d2.hcmsgs")
+	assert(os.write_entire_file(path, mark) == nil, "expected a cache file")
+	storageKeyPath := keyBackupTestJoin(dir, STORAGE_KEY_FILE_NAME)
+	assert(os.write_entire_file(storageKeyPath, mark) == nil, "expected a storage key")
+}
+
+// What the cache of the profile in dir holds: a mark, or "" when it is empty.
+keyBackupTestCache :: proc(dir: string, config: Config) -> string {
+	cacheDir := messageCacheDirForProfile(dir, config)
+	defer delete(cacheDir)
+	if len(keyBackupTestNames(cacheDir)) == 0 {
+		return ""
+	}
+	fingerprint := config.servers[0].pinned_server_fingerprint
+	return string(keyBackupTestReadFile(keyBackupTestJoin(cacheDir, fingerprint, "d2.hcmsgs")))
+}
+
+// The cached messages (#85) go with the account they belong to, in the same step as its key
+// stores, whatever happens in between; the profile's storage key stays. The same account keeps
+// them.
+@(test)
+testKeyBackupInstallAndTheMessageCache :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc85_import_cache")
+	defer configTestRemovePathIfExists(root)
+	aliceDir := keyBackupTestJoin(root, "alice")
+	alice := keyBackupTestProfile(aliceDir, "Alice", "home server")
+	defer Config_deinit(&alice)
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	keys := keyBackupTestJoin(aliceDir, KEY_STORE_DIR_NAME)
+	collectErr, _ := keyBackupCollect(&contents, alice, nil, keys)
+	testing.expect_value(t, collectErr, KeyBackupError.None)
+	defer fileWriteTestHook = nil
+
+	expectOneAccount :: proc(t: ^testing.T, dir: string, alice: Config, what: string) -> bool {
+		loaded := keyBackupTestLoadConfig(dir)
+		defer Config_deinit(&loaded)
+		restored := loaded.private_key == alice.private_key
+		mark := keyBackupTestCache(dir, loaded)
+		testing.expectf(t, mark == (restored ? "" : "Bob"), "%s: got %q", what, mark)
+		names := []string {
+			MESSAGE_CACHE_DIR_NAME,
+			"config.json",
+			KEY_STORE_DIR_NAME,
+			STORAGE_KEY_FILE_NAME,
+		}
+		found := keyBackupTestNames(dir)
+		testing.expectf(t, slice.equal(found, names), "%s: got %v", what, found)
+		storageKey := keyBackupTestReadFile(keyBackupTestJoin(dir, STORAGE_KEY_FILE_NAME))
+		testing.expectf(t, string(storageKey) == "Bob", "%s: expected the storage key kept", what)
+		return restored
+	}
+	install :: proc(
+		contents: ^KeyBackupContents,
+		current: Config,
+		dir: string,
+		test: StepTest,
+	) -> KeyBackupError {
+		stepTest = test
+		stepTest.profileDir = dir
+		fileWriteTestHook = stepTestHook
+		defer fileWriteTestHook = nil
+		next, err := keyBackupInstall(contents, current, dir, true)
+		Config_deinit(&next)
+		return err
+	}
+
+	// A crash before each step.
+	dir := keyBackupTestJoin(root, "crash")
+	bob := keyBackupTestProfile(dir, "Bob", "home server")
+	defer Config_deinit(&bob)
+	keyBackupTestAddCache(dir, bob, "Bob")
+	snapshots := keyBackupTestJoin(root, "snapshots")
+	assert(os.make_directory(snapshots) == nil, "expected a directory")
+	err := install(
+		&contents,
+		bob,
+		dir,
+		{snapshots = snapshots, otherClient = -1, failFrom = -1},
+	)
+	testing.expect_value(t, err, KeyBackupError.None)
+	steps := stepTest.steps
+	committedAt := -1
+	for step in 0 ..< steps {
+		what := fmt.tprintf("crash before step %d", step)
+		snapshot := keyBackupTestJoin(snapshots, fmt.tprintf("%d", step))
+		if expectOneAccount(t, snapshot, alice, what) && committedAt < 0 {
+			committedAt = step
+		}
+	}
+	testing.expect(t, committedAt > 0 && committedAt < steps, "expected crashes on both sides")
+
+	// And every step failing from then on.
+	for step in 0 ..< steps {
+		failedDir := keyBackupTestJoin(root, fmt.tprintf("fails%d", step))
+		other := keyBackupTestProfile(failedDir, "Bob", "home server")
+		defer Config_deinit(&other)
+		keyBackupTestAddCache(failedDir, other, "Bob")
+		err = install(&contents, other, failedDir, {otherClient = -1, failFrom = step})
+		what := fmt.tprintf("failure from step %d", step)
+		restored := expectOneAccount(t, failedDir, alice, what)
+		testing.expectf(t, restored == (err == .None), "%s: %v", what, err)
+	}
+
+	// Alice's own backup over Alice's profile.
+	keyBackupTestAddCache(aliceDir, alice, "Alice")
+	err = install(&contents, alice, aliceDir, {otherClient = -1, failFrom = -1})
+	testing.expect_value(t, err, KeyBackupError.None)
+	loaded := keyBackupTestLoadConfig(aliceDir)
+	defer Config_deinit(&loaded)
+	testing.expect_value(t, keyBackupTestCache(aliceDir, loaded), "Alice")
+}
+
 // A restored_key_stores no import wrote is not followed, out of the profile or anywhere else.
 @(test)
 testKeyBackupStagingName :: proc(t: ^testing.T) {
