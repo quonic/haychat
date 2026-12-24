@@ -369,6 +369,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_pollTransfers(&state) {
 			redraw = true
 		}
+		if State_pollPictures(&state, time.tick_now()) {
+			redraw = true
+		}
 		if State_pollFileDialogs(&state) {
 			redraw = true
 		}

@@ -351,10 +351,11 @@ testNoticesAnotherVersionWhileRunning :: proc(t: ^testing.T) {
 	makeScript(t, OTHER_VERSION_SCRIPT, other)
 	testing.expect(t, os.rename(other, path) == nil, "expected the program replaced")
 	file: []u8 = #load("../../picture-decoder/testdata/png-rgba.png")
-	result := TestHost_show(t, &test, file)
-	testing.expectf(t, result.outcome == .Crashed, "the first: %v", result.outcome)
-	result = TestHost_show(t, &test, file)
-	testing.expectf(t, result.outcome == .Unavailable, "the second: %v", result.outcome)
+	// Not .Crashed for the first either: nobody may hold an update against a picture.
+	for which in ([?]string{"first", "second"}) {
+		result := TestHost_show(t, &test, file)
+		testing.expectf(t, result.outcome == .Unavailable, "the %s: %v", which, result.outcome)
+	}
 	status, _ := Host_status(&test.host)
 	testing.expectf(t, status == .OtherVersion, "status %v", status)
 }

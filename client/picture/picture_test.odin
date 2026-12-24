@@ -1004,6 +1004,41 @@ testEveryClientReadsTheSameTurn :: proc(t: ^testing.T) {
 			)
 		}
 	}
+	// Behind the pixels a block stays only when it is the file's first: a program that goes by the
+	// first block, wherever it is, must not turn the cleaned picture another way.
+	late :: proc(file: []u8) -> int {
+		out, _, error := cleaned(file)
+		assert(error == .None, fmt.tprintf("expected a cleaned file, got %v", error))
+		// exifMinimal's block, up to the value.
+		minimal := exifMinimal(0)
+		at := bytes.index(out, minimal[:19])
+		return at < 0 ? 0 : int(out[at + 19])
+	}
+	for c in ([?]struct {
+			what:  string,
+			file:  []u8,
+			stays: int,
+		} {
+			{"7 behind a PNG's pixels", png(nil, exif(7)), 7},
+			{"1 before and 7 behind them", png(exif(1), exif(7)), 0},
+			{"a LONG before and 7 behind them", png(exif(6, type = 4), exif(7)), 0},
+			{"1, then 7 behind them", png(nil, join(exif(1), exif(7))), 0},
+			{"3 before and 7 behind them", png(exif(3), exif(7)), 3},
+			{"8 between two scans", jpeg(jpegFrame, JPEG_SCAN, exifSegment(8)), 8},
+			{
+				"1 before and 8 between them",
+				jpeg(exifSegment(1), jpegFrame, JPEG_SCAN, exifSegment(8)),
+				0,
+			},
+			{
+				"5 before and 8 between them",
+				jpeg(exifSegment(5), jpegFrame, JPEG_SCAN, exifSegment(8)),
+				5,
+			},
+		}) {
+		found := late(c.file)
+		assert(found == c.stays, fmt.tprintf("%s: expected %d, got %d", c.what, c.stays, found))
+	}
 	// What follows damage does not count, and does not make the picture unreadable.
 	damaged := png(join({0xFF, 0xFF, 0xFF, 0xFF}, text("tEXt"), exif(7)), nil)
 	header, ok := readHeader(damaged)
@@ -1021,8 +1056,8 @@ testEveryClientReadsTheSameTurn :: proc(t: ^testing.T) {
 // ── Mutations ────────────────────────────────────────────────────
 
 // Files changed at random must never lead outside the file (a failed bounds check would end the
-// client) or give a plan that is wrong; cleaned checks every plan. Nor may a file change its size or
-// its turn by being cleaned. The seeds are fixed, so a failure comes back.
+// client) or give a plan that is wrong; cleaned checks every plan. Nor may a file change its size
+// or its turn by being cleaned. The seeds are fixed, so a failure comes back.
 @(private = "file")
 mutate :: proc(format: Format, seed: u64) {
 	ROUNDS :: 6000
