@@ -12,6 +12,11 @@
 -- quota. It fails without changing anything for an unknown, uploading or already removed
 -- attachment.
 --
+-- The files of a message whose sender deleted it while a report that lists them was open stay on
+-- the disk for those who handle the report, for at most 30 days (#316; attachment-usage.sql
+-- counts them as held). This removes such a file too: its state stays as it is, since it reads
+-- removed to everyone else already, nobody is told, and the sender sees no row in the removal log.
+--
 -- Since protocol 29 (#138) it also adds a row to the removal log (attachment_removals) in the
 -- same transaction, with no admin: admins see it in Server settings, Removed files, as removed
 -- by an operator. reason is optional, at most 500 bytes with no control characters, and is kept
@@ -47,6 +52,7 @@ DECLARE
 	blobHex TEXT := lower(current_setting('haychat.blob'));
 	reasonText TEXT := NULLIF(current_setting('haychat.reason'), '');
 	currentState SMALLINT;
+	wasHeld BOOLEAN := false;
 	removed attachments%ROWTYPE;
 BEGIN
 	IF blobHex !~ '^[0-9a-f]{32}$' THEN
@@ -60,6 +66,13 @@ BEGIN
 	WHERE blob_id = decode(blobHex, 'hex') AND state IN (1, 2)
 	RETURNING * INTO removed;
 	IF NOT FOUND THEN
+		-- Held for a report: the server's hourly pass deletes the file once held_until is past.
+		UPDATE attachments SET held_until = now()
+		WHERE blob_id = decode(blobHex, 'hex') AND state = 3 AND held_until > now()
+		RETURNING * INTO removed;
+		wasHeld := FOUND;
+	END IF;
+	IF NOT wasHeld AND removed.id IS NULL THEN
 		SELECT state INTO currentState FROM attachments WHERE blob_id = decode(blobHex, 'hex');
 		IF currentState IS NULL THEN
 			RAISE EXCEPTION 'no attachment has the ID %', blobHex;
@@ -69,13 +82,13 @@ BEGIN
 		RAISE EXCEPTION 'attachment % is still uploading', blobHex;
 	END IF;
 	INSERT INTO attachment_removals (blob_id, owner_user_id, removed_by_user_id, removed_at,
-		reason, room_id, direct, encrypted, chat_message_id, direct_message_id, name)
-	VALUES (removed.blob_id, removed.owner_user_id, NULL, removed.removed_at, reasonText,
+		reason, room_id, direct, encrypted, chat_message_id, direct_message_id, name, held)
+	VALUES (removed.blob_id, removed.owner_user_id, NULL, now(), reasonText,
 		removed.room_id,
 		removed.room_id IS NULL AND (removed.peer_user_id IS NOT NULL
 			OR removed.direct_message_id IS NOT NULL),
 		removed.encrypted, removed.chat_message_id, removed.direct_message_id,
-		CASE WHEN removed.encrypted THEN NULL ELSE removed.name END);
+		CASE WHEN removed.encrypted THEN NULL ELSE removed.name END, wasHeld);
 	RAISE NOTICE 'attachment % removed; the server deletes its file within the hour', blobHex;
 END
 $$;
