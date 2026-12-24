@@ -5198,7 +5198,10 @@ testDirectMessageEvidenceVersion3Core :: proc(t: ^testing.T) {
 			"the recipient's identity key",
 		},
 		{proc(fields: ^DirectMessageAADFields) {fields.clientMessageID[0] ~= 1}, "the ID"},
-		{proc(fields: ^DirectMessageAADFields) {fields.serverIdentityPublicKey[0] ~= 1}, "the server"},
+		{
+			proc(fields: ^DirectMessageAADFields) {fields.serverIdentityPublicKey[0] ~= 1},
+			"the server",
+		},
 	}
 	for test in cases {
 		changed := fields
@@ -5226,6 +5229,51 @@ testDirectMessageEvidenceVersion3Core :: proc(t: ^testing.T) {
 	assert(err == .None, fmt.tprintf("expected the note to seal, got %v", err))
 	core, ok = directMessageEvidence(sealed[:n])
 	assert(ok && verifyDirectMessageEvidence(core, toSelf) == .WrongRecipients, "to alice herself")
+}
+
+// Evidence of version 1 and 2 still says whom it was wrapped for, and that must be the two sides:
+// an envelope that alice signed, but wrapped for others, is no message of this conversation.
+@(test)
+testDirectMessageEvidenceOldWraps :: proc(t: ^testing.T) {
+	_ = t
+	fields := testDirectMessageFields()
+	aad := makeDirectMessageAAD(fields)
+	alice := testRecipient("alice", TEST_ALICE_ID)
+	bob := testRecipient("bob", TEST_BOB_ID)
+	carol := testRecipient("carol", TEST_CAROL_ID)
+	Case :: struct {
+		recipients: []EnvelopeRecipient,
+		err:        E2EEError,
+	}
+	cases := [?]Case {
+		{{alice, bob}, .None},
+		{{alice}, .WrongRecipients},
+		{{bob}, .WrongRecipients},
+		{{alice, carol}, .WrongRecipients},
+		{{bob, carol}, .WrongRecipients},
+		{{alice, bob, carol}, .WrongRecipients},
+	}
+	for version in 1 ..= 2 {
+		seal := version == 1 ? sealEnvelope : sealEnvelopeV2
+		for test, index in cases {
+			buffer: [SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
+			n, sealErr := seal(
+				.DirectMessage,
+				aad[:],
+				transmute([]u8)string("to whom?"),
+				test.recipients,
+				testUser("alice", TEST_ALICE_ID).privateKey,
+				buffer[:],
+			)
+			assert(sealErr == .None, fmt.tprintf("version %d: %v", version, sealErr))
+			evidence, ok := directMessageEvidence(buffer[:n])
+			err := verifyDirectMessageEvidence(evidence, fields)
+			assert(
+				ok && err == test.err,
+				fmt.tprintf("version %d, case %d: got %v, not %v", version, index, err, test.err),
+			)
+		}
+	}
 }
 
 // ── Envelope version 3 (protocol 49, forward secrecy design 7.1) ──

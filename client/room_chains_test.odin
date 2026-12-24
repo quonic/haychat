@@ -4434,6 +4434,14 @@ testRoomChainsCountRefusalsPerAccount :: proc(t: ^testing.T) {
 			len(roomChainTestOfKind(.KeyEnvelope)) == try + 1,
 			fmt.tprintf("expected the chain again after refusal %d", try),
 		)
+		if try < common.SEAL_TRIES_MAX {
+			roomChainTestExpectWraps(
+				roomChainTestLast(.KeyEnvelope),
+				ROOM_CHAIN_TEST_ALICE,
+				ROOM_CHAIN_TEST_BOB,
+				ROOM_CHAIN_TEST_CAROL,
+			)
+		}
 	}
 	roomChainTestExpectWraps(
 		roomChainTestLast(.KeyEnvelope),
@@ -4465,6 +4473,13 @@ testRoomChainsCountRefusalsPerAccount :: proc(t: ^testing.T) {
 		ROOM_CHAIN_TEST_CAROL,
 	)
 	roomChainTestRefuseSeal(alice, roomChainTestLast(.KeyEnvelope), ROOM_CHAIN_TEST_BOB)
+	roomChainTestExpectWraps(
+		roomChainTestLast(.KeyEnvelope),
+		ROOM_CHAIN_TEST_ALICE,
+		ROOM_CHAIN_TEST_CAROL,
+	)
+	// Not even then does she leave out herself.
+	roomChainTestRefuseSeal(alice, roomChainTestLast(.KeyEnvelope), ROOM_CHAIN_TEST_ALICE)
 	roomChainTestExpectWraps(
 		roomChainTestLast(.KeyEnvelope),
 		ROOM_CHAIN_TEST_ALICE,

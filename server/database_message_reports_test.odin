@@ -1220,6 +1220,18 @@ testReportEnvelopeCoreSQLAgainstPostgreSQL :: proc(t: ^testing.T) {
 		)
 		reportTestExec(world, "DELETE FROM message_reports")
 	}
+	// The number of wraps has two bytes. No direct message has 256 wraps, so these are made up.
+	cut := databaseAdminTestValue(
+		world.conn,
+		fmt.tprintf(
+			"SELECT octet_length(%sdecode('03' || repeat('00', 34) || '0001' || " +
+			"repeat('00', 100 + 256 * %d), 'hex')%s)::text",
+			DATABASE_REPORT_ENVELOPE_CORE_OPEN_SQL,
+			common.ENVELOPE_V3_WRAP_SIZE,
+			DATABASE_REPORT_ENVELOPE_CORE_CLOSE_SQL,
+		),
+	)
+	assert(cut == "137", fmt.tprintf("expected 256 wraps cut off, got %s bytes", cut))
 	// Bytes that no server stored are cut to nothing or to too little, never an error.
 	for damaged in ([3]string{"02", "03", "03010100"}) {
 		_ = databaseAdminTestValue(
