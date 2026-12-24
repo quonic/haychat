@@ -61,9 +61,15 @@ VIDEO_LOSS_INCREASE_PERCENT :: 1 // below this for five seconds, it rises 5%
 VIDEO_LAYER_DOWN_LOSS_PERCENT :: 10
 VIDEO_LAYER_UP_LOSS_PERCENT :: 2
 VIDEO_LAYER_UP_AFTER_MS :: 5000
+// The allocator plans at most this much repair traffic for a viewer (#223): one that reports more
+// is not helped by repairs, and must not take the budget from the others.
+VIDEO_REPAIR_LOSS_PERCENT_MAX :: 50
 // One report's interval counts at most this much toward a layer increase.
 VIDEO_LAYER_REPORT_INTERVAL_MAX_MS :: 5000
 VIDEO_RECEIVER_REPORT_INTERVAL_LIMIT_MS :: 60_000
+// No interval holds more frames or fragments of one stream than this, so percentages of them
+// never overflow.
+VIDEO_RECEIVER_REPORT_COUNT_LIMIT :: 10_000_000
 
 // What one voice session may do (kept on VoiceParticipantState, so it goes with the session).
 VideoParticipantLimits :: struct {
@@ -75,10 +81,12 @@ VideoParticipantLimits :: struct {
 
 // One viewer of one stream: a voice participant other than the sender.
 VideoViewerState :: struct {
-	peerID:   u32,
-	quality:  common.VideoQuality,
-	maxLayer: u8, // the highest temporal layer its loss allows (design 4.4); Low forwards only 0
-	goodMs:   int, // time below 2% loss since the layer last changed
+	peerID:      u32,
+	quality:     common.VideoQuality,
+	maxLayer:    u8, // the highest temporal layer its loss allows (design 4.4); Low forwards only 0
+	goodMs:      int, // time below 2% loss since the layer last changed
+	// The fragments its last report counted as lost before any repair, in percent (#223).
+	lossPercent: int,
 }
 
 // One second of a stream's ingress, from the relay's counters.
@@ -108,6 +116,9 @@ VideoStreamState :: struct {
 	lastCounters:    VideoRelayStreamCounters,
 	lossHistory:     [VIDEO_LOSS_HISTORY_SECONDS]VideoLossSample, // newest first
 	lossSamples:     int,
+	// The drops the sender was last told of (ServerVideoDrops, #232).
+	sentStreamDrops:  [common.VideoDropReason]u64,
+	sentSessionDrops: [common.VideoDropReason]u64,
 	// The allocator: the loss ceiling, the latest target and pause, and what the sender was
 	// last told (ServerVideoBitrate), when, and whether a change waits for the rate limit.
 	ceilingKbps:     int,
@@ -146,6 +157,7 @@ VideoRouterStats :: struct {
 	keyframeRequestsDropped:   u64,
 	bitrateUpdates:            u64,
 	reportsIgnored:            u64,
+	dropReportsSent:           u64,
 	routesSent:                u64,
 }
 
@@ -293,8 +305,8 @@ MainRouterState_videoLoad :: proc(state: ^MainRouterState) -> common.VideoLoad {
 			}
 			load.viewers += viewers
 			unscaled := max(stream.unscaledKbps, stream.targetKbps)
-			load.demandKbps += unscaled * viewers
-			load.allocatedKbps += stream.targetKbps * viewers
+			load.demandKbps += videoStreamEgressKbps(stream, unscaled)
+			load.allocatedKbps += videoStreamEgressKbps(stream, stream.targetKbps)
 			if stream.targetKbps < unscaled {
 				load.scaledStreams += 1
 				limits := common.videoSettingsLimitsFor(settings, stream.kind)
@@ -395,6 +407,21 @@ videoForwardedViewers :: proc(stream: VideoStreamState) -> int {
 		}
 	}
 	return count
+}
+
+// What stream costs the server at kbps: once per viewer, plus the repairs a viewer's reported loss
+// predicts (#223: of p lost, p is sent again, and p of that...). Without them the budget would be
+// full of originals, and the relay, which never lets repairs exceed it, would send none.
+@(private = "file")
+videoStreamEgressKbps :: proc(stream: VideoStreamState, kbps: int) -> int {
+	egress := 0
+	for viewer in stream.viewers {
+		if common.videoQualityForwards(viewer.quality) {
+			loss := min(viewer.lossPercent, VIDEO_REPAIR_LOSS_PERCENT_MAX)
+			egress += kbps * 100 / (100 - loss)
+		}
+	}
+	return egress
 }
 
 // The relay's byte cap for stream: 1.5 x the target the sender was last told (design 4.3).
@@ -571,7 +598,8 @@ MainRouterState_videoSendStreamsTo :: proc(
 // it there.
 MainRouterState_videoSendRoute :: proc(pm: ^ProcessManager, state: ^MainRouterState, roomID: int) {
 	route := NetworkVideoRoute {
-		roomId = roomID,
+		roomId       = roomID,
+		maxTotalKbps = state.video.settings.maxTotalKbps,
 	}
 	room, ok := &state.video.rooms[roomID]
 	voiceRoom, voiceOK := state.voiceRooms[roomID]
@@ -708,6 +736,42 @@ videoMaybeSendBitrate :: proc(
 	)
 }
 
+// Tells stream's sender what the relay dropped of its datagrams (#232), from the counters the
+// loss step just read, when a count rose since the sender last heard. Called once a second, so a
+// sender whose datagrams all pass hears nothing and one that keeps losing them one message a
+// second (common.VIDEO_DROPS_MIN_INTERVAL_MS).
+@(private = "file")
+videoMaybeSendDrops :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	roomID: int,
+	stream: ^VideoStreamState,
+) {
+	counters := &stream.lastCounters
+	if counters.streamDrops == stream.sentStreamDrops &&
+	   counters.sessionDrops == stream.sentSessionDrops {
+		return
+	}
+	stream.sentStreamDrops = counters.streamDrops
+	stream.sentSessionDrops = counters.sessionDrops
+	payload := common.ServerVideoDropsPayload {
+		roomId          = roomID,
+		kind            = stream.kind,
+		streamSessionId = stream.streamSessionID,
+	}
+	defer common.ServerVideoDropsPayload_deinit(&payload)
+	for reason in common.VideoDropReason {
+		if count := counters.streamDrops[reason]; count > 0 {
+			append(&payload.streamDrops, common.VideoDropCount{reason, int(count)})
+		}
+		if count := counters.sessionDrops[reason]; count > 0 {
+			append(&payload.sessionDrops, common.VideoDropCount{reason, int(count)})
+		}
+	}
+	state.video.stats.dropReportsSent += 1
+	MainRouterState_sendPeerMessage(pm, state, stream.senderPeerID, .ServerVideoDrops, payload)
+}
+
 // ── The allocator (design 4.3) ───────────────────────────────────
 
 // One second of stream's ingress from the relay's published counters, then the loss ceiling:
@@ -786,6 +850,7 @@ MainRouterState_videoAllocate :: proc(
 			floor := common.videoKindMinKbps(stream.kind, limits)
 			if readCounters {
 				videoUpdateLossCeiling(&stream, limits)
+				videoMaybeSendDrops(pm, state, room.roomID, &stream)
 			}
 			stream.ceilingKbps = max(stream.ceilingKbps, floor)
 			stream.targetKbps = clamp(stream.ceilingKbps, floor, limits.maxKbps)
@@ -797,12 +862,13 @@ MainRouterState_videoAllocate :: proc(
 		}
 	}
 
-	// Step 3: scale every stream with viewers by one factor until egress fits, never below its
-	// floor; streams held at their floor leave the rest of the budget to the others.
+	// Step 3: scale every stream with viewers by one factor until egress, with the repairs its
+	// viewers' loss predicts, fits, never below its floor; streams held at their floor leave the
+	// rest of the budget to the others.
 	if settings.maxTotalKbps > 0 {
 		egress := 0
 		for stream in active {
-			egress += stream.targetKbps * videoForwardedViewers(stream^)
+			egress += videoStreamEgressKbps(stream^, stream.targetKbps)
 		}
 		if egress > settings.maxTotalKbps {
 			atFloor := make([]bool, len(active))
@@ -811,12 +877,12 @@ MainRouterState_videoAllocate :: proc(
 			for _ in 0 ..= len(active) {
 				fixedEgress, flexibleEgress := 0, 0
 				for stream, index in active {
-					viewers := videoForwardedViewers(stream^)
 					if atFloor[index] {
 						limits := common.videoSettingsLimitsFor(settings, stream.kind)
-						fixedEgress += common.videoKindMinKbps(stream.kind, limits) * viewers
+						floor := common.videoKindMinKbps(stream.kind, limits)
+						fixedEgress += videoStreamEgressKbps(stream^, floor)
 					} else {
-						flexibleEgress += stream.targetKbps * viewers
+						flexibleEgress += videoStreamEgressKbps(stream^, stream.targetKbps)
 					}
 				}
 				if flexibleEgress == 0 {
@@ -1438,8 +1504,13 @@ MainRouterState_handleClientVideoKeyframeRequest :: proc(
 
 // ClientVideoReceiverReport: what this viewer received of each stream over the last interval
 // (design 4.4). At most one a second per session counts; each entry moves that viewer's
-// temporal layer: above 10% of frames lost it drops one, below 2% for five seconds it adds one
-// back. The relay hears only layer changes.
+// temporal layer: above 10% lost it drops one, below 2% for five seconds it adds one back.
+//
+// Lost means either measure (#223): fragments the network lost, before any repair, so that
+// repairs never hide a bad link and high loss still lowers what is sent over it; and frames that
+// could not be decoded, so that a viewer whose repairs fail is not left at a layer it cannot use.
+// The fragments' share is also what the allocator plans for repairs. The relay hears only
+// layer changes.
 MainRouterState_handleClientVideoReceiverReport :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -1451,11 +1522,18 @@ MainRouterState_handleClientVideoReceiverReport :: proc(
 	valid := cbor.unmarshal(payload, &req) == nil
 	valid = valid && len(req.entries) <= common.VIDEO_RECEIVER_REPORT_ENTRIES_MAX
 	for entry in req.entries {
+		counts := [?]int {
+			entry.framesComplete,
+			entry.framesLost,
+			entry.fragmentsReceived,
+			entry.fragmentsLost,
+		}
+		for count in counts {
+			valid = valid && count >= 0 && count <= VIDEO_RECEIVER_REPORT_COUNT_LIMIT
+		}
 		valid =
 			valid &&
 			common.videoStreamKindIsKnown(entry.kind) &&
-			entry.framesComplete >= 0 &&
-			entry.framesLost >= 0 &&
 			entry.intervalMs > 0 &&
 			entry.intervalMs <= VIDEO_RECEIVER_REPORT_INTERVAL_LIMIT_MS
 	}
@@ -1484,19 +1562,26 @@ MainRouterState_handleClientVideoReceiverReport :: proc(
 			continue
 		}
 		viewer := videoFindViewer(stream, peerID)
-		total := entry.framesComplete + entry.framesLost
-		if viewer == nil || total == 0 {
+		frames := entry.framesComplete + entry.framesLost
+		fragments := entry.fragmentsReceived + entry.fragmentsLost
+		if viewer == nil || frames + fragments == 0 {
 			continue
+		}
+		viewer.lossPercent = entry.fragmentsLost * 100 / max(fragments, 1)
+		above :: proc(lost, total, percent: int) -> bool {
+			return lost * 100 > total * percent
 		}
 		before := videoViewerLayer(stream^, viewer^)
 		top := videoTopLayer(stream^)
 		switch {
-		case entry.framesLost * 100 > total * VIDEO_LAYER_DOWN_LOSS_PERCENT:
+		case above(entry.framesLost, frames, VIDEO_LAYER_DOWN_LOSS_PERCENT),
+		     above(entry.fragmentsLost, fragments, VIDEO_LAYER_DOWN_LOSS_PERCENT):
 			if viewer.maxLayer > 0 {
 				viewer.maxLayer -= 1
 			}
 			viewer.goodMs = 0
-		case entry.framesLost * 100 < total * VIDEO_LAYER_UP_LOSS_PERCENT:
+		case entry.framesLost * 100 < max(frames, 1) * VIDEO_LAYER_UP_LOSS_PERCENT &&
+		     entry.fragmentsLost * 100 < max(fragments, 1) * VIDEO_LAYER_UP_LOSS_PERCENT:
 			viewer.goodMs += min(entry.intervalMs, VIDEO_LAYER_REPORT_INTERVAL_MAX_MS)
 			if viewer.goodMs >= VIDEO_LAYER_UP_AFTER_MS {
 				viewer.goodMs = 0
@@ -1621,6 +1706,7 @@ MainRouterState_videoApplySettings :: proc(
 	state: ^MainRouterState,
 	settings: common.VideoSettings,
 ) {
+	budgetChanged := settings.maxTotalKbps != state.video.settings.maxTotalKbps
 	state.video.settings = settings
 	for recipientPeerID, recipientSession in state.peerSessions {
 		if recipientSession.isAuthenticated {
@@ -1634,6 +1720,9 @@ MainRouterState_videoApplySettings :: proc(
 		}
 	}
 	for _, &room in state.video.rooms {
+		if budgetChanged {
+			room.routeDirty = true // the relay holds repairs to it
+		}
 		for index := 0; index < len(room.streams); index += 1 {
 			stream := &room.streams[index]
 			if !common.videoSettingsKindEnabled(settings, stream.kind) {
