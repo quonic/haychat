@@ -1,0 +1,173 @@
+package common
+
+import "core:encoding/cbor"
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+
+// The moderation log and the bans (moderation.odin, protocol 46, #113).
+
+@(test)
+testModerationActionsArePinned :: proc(t: ^testing.T) {
+	_ = t
+	pinned := [ModerationAction]int {
+		.Unknown     = 0,
+		.GrantAdmin  = 1,
+		.RevokeAdmin = 2,
+		.Rename      = 3,
+		.Kick        = 4,
+		.Ban         = 5,
+		.Unban       = 6,
+		.Restrict    = 7,
+		.Unrestrict  = 8,
+		.CreateRole  = 9,
+		.EditRole    = 10,
+		.DeleteRole  = 11,
+		.MoveRole    = 12,
+		.SetRoles    = 13,
+	}
+	for value, action in pinned {
+		assert(
+			int(action) == value,
+			fmt.tprintf("expected ModerationAction %v to stay %d, got %d", action, value, int(action)),
+		)
+	}
+}
+
+@(test)
+testModerationPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
+	_ = t
+	{
+		encoded, err := cbor.marshal(ClientAdminMoveRolePayload{roleId = 4, belowRoleId = 7})
+		assert(err == nil, "expected ClientAdminMoveRolePayload to encode")
+		defer delete(encoded)
+		decoded: ClientAdminMoveRolePayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected it to decode")
+		assert(
+			decoded == ClientAdminMoveRolePayload{roleId = 4, belowRoleId = 7},
+			fmt.tprintf("expected role 4 below role 7, got %v", decoded),
+		)
+	}
+	{
+		page := ServerAdminModerationLogPayload {
+			beforeId = 40,
+			hasMore  = true,
+		}
+		page.entries = make([dynamic]ModerationLogEntry, context.temp_allocator)
+		append(
+			&page.entries,
+			ModerationLogEntry {
+				id = 39,
+				action = .Ban,
+				createdAt = "2026-12-24 10:00:00+00",
+				actorUserId = 3,
+				actorName = "mod",
+				targetUserId = 9,
+				targetName = "mallory",
+				reason = "spam",
+			},
+			ModerationLogEntry {
+				id = 38,
+				action = .EditRole,
+				createdAt = "2026-12-24 09:00:00+00",
+				roleId = 5,
+				roleName = "helpers",
+				newName = "hosts",
+				permissionsBefore = {.CreateInvites},
+				permissionsAfter = {.CreateInvites, .KickMembers},
+			},
+		)
+		encoded, err := cbor.marshal(page)
+		assert(err == nil, "expected ServerAdminModerationLogPayload to encode")
+		defer delete(encoded)
+		decoded: ServerAdminModerationLogPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected the page to decode")
+		defer ServerAdminModerationLogPayload_deinit(&decoded)
+		assert(
+			decoded.beforeId == 40 && decoded.hasMore && len(decoded.entries) == 2,
+			fmt.tprintf("expected two entries before 40, got %v", decoded),
+		)
+		assert(
+			decoded.entries[0].action == .Ban &&
+			decoded.entries[0].actorName == "mod" &&
+			decoded.entries[0].targetName == "mallory" &&
+			decoded.entries[0].reason == "spam",
+			fmt.tprintf("expected mod's ban of mallory, got %v", decoded.entries[0]),
+		)
+		assert(
+			decoded.entries[1].newName == "hosts" &&
+			decoded.entries[1].permissionsBefore == {.CreateInvites} &&
+			decoded.entries[1].permissionsAfter == {.CreateInvites, .KickMembers},
+			fmt.tprintf("expected the role's edit, got %v", decoded.entries[1]),
+		)
+		for entry in decoded.entries {
+			assert(moderationLogEntryIsValid(entry), "expected the entries to be valid")
+		}
+		assert(!moderationLogEntryIsValid({}), "expected an entry without an ID to be refused")
+	}
+	{
+		bans := make([dynamic]AdminBan, context.temp_allocator)
+		append(
+			&bans,
+			AdminBan {
+				userId = 9,
+				reason = "spam",
+				bannedAt = "2026-12-24 10:00:00+00",
+				bannedByUserId = 3,
+				bannedByName = "mod",
+			},
+		)
+		encoded, err := cbor.marshal(ServerAdminBansPayload{bans = bans})
+		assert(err == nil, "expected ServerAdminBansPayload to encode")
+		defer delete(encoded)
+		decoded: ServerAdminBansPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected the bans to decode")
+		defer ServerAdminBansPayload_deinit(&decoded)
+		assert(
+			len(decoded.bans) == 1 && decoded.bans[0] == bans[0] && adminBanIsValid(decoded.bans[0]),
+			fmt.tprintf("expected mallory's ban, got %v", decoded.bans),
+		)
+	}
+}
+
+@(test)
+testAdminReasons :: proc(t: ^testing.T) {
+	_ = t
+	longest := strings.repeat("r", ADMIN_REASON_MAX_BYTES, context.temp_allocator)
+	tooLong := strings.repeat("r", ADMIN_REASON_MAX_BYTES + 1, context.temp_allocator)
+	for reason in ([]string{"", "spam", " spaces ", "Grüße 👋", longest}) {
+		assert(adminReasonIsValid(reason), fmt.tprintf("expected %q to be a valid reason", reason))
+	}
+	for reason in ([]string{tooLong, "two\nlines", "tab\there", "\x00", "\u0085", "\xff\xfe"}) {
+		assert(!adminReasonIsValid(reason), fmt.tprintf("expected %q to be refused", reason))
+	}
+
+	Normalized :: struct {
+		reason, expected: string,
+	}
+	cases := [?]Normalized {
+		{"spam", "spam"},
+		{"  spam links  ", "spam links"},
+		{"\u2003spam\u00a0", "spam"},
+		{"", ""},
+		{"   ", ""},
+		{"\u00a0\u2003\u3000", ""},
+		// Nothing to see: zero-width space, word joiner, byte order mark, Hangul filler,
+		// braille blank, a tag character.
+		{"\u200b", ""},
+		{" \u2060 \ufeff ", ""},
+		{"\u3164", ""},
+		{"\u2800\u2800", ""},
+		{"\U000e0041", ""},
+		// Something to see, whatever is around it.
+		{"👩‍👩‍👧", "👩‍👩‍👧"},
+		{".", "."},
+	}
+	for entry in cases {
+		got := adminReasonNormalized(entry.reason)
+		assert(
+			got == entry.expected,
+			fmt.tprintf("expected %q to be kept as %q, got %q", entry.reason, entry.expected, got),
+		)
+	}
+}

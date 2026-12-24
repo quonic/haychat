@@ -1374,6 +1374,8 @@ databaseExecuteRequest :: proc(
 		return databaseExecuteMessageChange(conn, r)
 	case common.DatabaseRoomLogRepairRequest:
 		return databaseExecuteRoomLogRepair(conn, r)
+	case common.DatabaseModerationRequest:
+		return databaseExecuteModerationRequest(conn, r)
 	case common.DatabaseVideoSettingsRequest:
 		return databaseExecuteVideoSettings(conn, r)
 	case nil:

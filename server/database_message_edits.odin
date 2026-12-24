@@ -152,8 +152,9 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 // the message's client message ID (hex), or a moderator with $5 '' (D5): an admin, who need not
 // be a member, or since protocol 45 (#154) an account that moderates the room's messages
 // (DATABASE_MODERATES_ROOM_MESSAGES_*). The latter deletes only a message it can read, so one
-// before its From join cut is not_found like one that does not exist, and never an admin's
-// (admin_message): a role gives no power over admins, as with a kick or a ban.
+// before its From join cut is not_found like one that does not exist, and since protocol 46
+// (#113) only one of an account it outranks, or its own (outranked): a role gives no power over
+// accounts of its holder's own rank or a higher one, as with a kick or a ban.
 //
 // The tombstone keeps the ID, sender, time, client message ID and chain position (D7); the
 // content, sealed bytes, signature and every edit go (the edits' client message IDs and chain
@@ -174,16 +175,16 @@ DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"(cm.created_at > COALESCE(" + DATABASE_HISTORY_SINCE_OPEN_SQL + "$2::bigint" +
 	DATABASE_HISTORY_SINCE_MIDDLE_SQL + "$1::bigint" + DATABASE_HISTORY_SINCE_CLOSE_SQL +
 	DATABASE_MESSAGE_READABLE_CLOSE_SQL + ") AS readable, " +
-	"(" + DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "cm.sender_user_id" +
-	DATABASE_SERVER_PERMISSIONS_CLOSE_SQL + " = -1) AS sender_is_admin " +
+	"(cm.sender_user_id = $1::bigint OR " + DATABASE_OUTRANKS_OPEN_SQL + "$1" +
+	DATABASE_OUTRANKS_TARGET_SQL + "cm.sender_user_id" + DATABASE_OUTRANKS_CLOSE_SQL +
+	") AS below " +
 	"FROM chat_messages cm WHERE cm.id = $3::bigint AND cm.room_id = $2::bigint), " +
 	"decision AS (SELECT CASE WHEN $5::text = '' THEN CASE " +
 	"WHEN NOT (SELECT ok FROM moderator) THEN CASE WHEN EXISTS (SELECT 1 FROM member) " +
 	"THEN 'not_moderator' ELSE 'not_member' END " +
 	"WHEN NOT EXISTS (SELECT 1 FROM target t, moderator m WHERE m.admin OR t.readable) " +
 	"THEN 'not_found' " +
-	"WHEN (SELECT t.sender_is_admin AND NOT m.admin FROM target t, moderator m) " +
-	"THEN 'admin_message' " +
+	"WHEN NOT (SELECT below FROM target) THEN 'outranked' " +
 	"WHEN (SELECT deleted FROM target) THEN 'deleted' ELSE 'applied' END " +
 	"WHEN NOT EXISTS (SELECT 1 FROM member) THEN 'not_member' " +
 	"WHEN NOT EXISTS (SELECT 1 FROM target WHERE readable) THEN 'not_found' " +
@@ -353,8 +354,8 @@ databaseMessageChangeOutcome :: proc(word: string) -> (common.MessageChangeOutco
 		return .NotAuthor, true
 	case "not_moderator":
 		return .NotModerator, true
-	case "admin_message":
-		return .AdminMessage, true
+	case "outranked":
+		return .Outranked, true
 	case "deleted":
 		return .Deleted, true
 	case "chat_disabled":

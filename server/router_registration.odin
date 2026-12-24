@@ -1626,6 +1626,7 @@ MainRouterState_handleClientAdminSetRestricted :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, common.RESTRICTED_INVALID_MESSAGE)
 		return
 	}
+	session, _ := MainRouterState_getPeerSession(state, peerID)
 	MainRouterState_enqueueChannelDatabaseRequest(
 		pm,
 		state,
@@ -1638,6 +1639,8 @@ MainRouterState_handleClientAdminSetRestricted :: proc(
 		},
 		PendingDBRequest {
 			requestType = .AdminUserAction,
+			sessionID = session.sessionID,
+			requesterUserID = userID,
 			adminAction = .SetRestricted,
 			adminFlag = req.restricted,
 		},

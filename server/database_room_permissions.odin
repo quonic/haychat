@@ -108,7 +108,8 @@ DATABASE_ACTOR_MANAGES_ROOM_MEMBERS_IN_ROOM_SQL ::
 // a role's grant) and must be a member: the server permission reaches every room, but not the
 // messages of a room its holder cannot read. Which messages of the room is for the statement to
 // say: a holder who is not an admin moderates only what it can read (DATABASE_HISTORY_SINCE_*)
-// and never an admin's message. Its aliases start with mm_.
+// and only messages of accounts it outranks (DATABASE_OUTRANKS_*, protocol 46). Its aliases
+// start with mm_.
 DATABASE_MODERATES_ROOM_MESSAGES_OPEN_SQL ::
 	"(SELECT mm_held.mask = -1 OR ((mm_held.mask & " +
 	DATABASE_ROOM_PERMISSION_MANAGE_MESSAGES_SQL + ") <> 0 AND EXISTS (SELECT 1 " +

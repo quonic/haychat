@@ -765,15 +765,16 @@ databaseExecuteServerRoomLogRemove :: proc(
 // when the target was no manager), and result.changed is set for either entry; result.logEntry
 // is nil when the target was no member.
 //
-// asOperator (#75, a ban made in the database) skips the requester's permission: whoever may
-// write to users is above every role, and request.actorUserId names nobody.
+// decided (a ban) skips the requester's permission: the ban's own statement, or whoever wrote it
+// to the database (#75), has decided already. Since protocol 46 (#113) a ban's requester need
+// not manage the members of any room.
 @(private = "file")
 databaseServerRoomLogRemoveInTransaction :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseRoomMemberActionRequest,
 	noWait := false,
 	managerEntry: ^RoomLogServerEntry = nil,
-	asOperator := false,
+	decided := false,
 ) -> (
 	result: common.DatabaseRoomMemberActionResult,
 	failure: common.DatabaseQueryResponse,
@@ -793,7 +794,7 @@ databaseServerRoomLogRemoveInTransaction :: proc(
 		return {}, {}, false, true
 	}
 	// The same order of refusals as an unencrypted removal.
-	if !room.actorManagesMembers && !asOperator {
+	if !room.actorManagesMembers && !decided {
 		return {outcome = .AdminRequired}, {}, false, false
 	}
 	if !room.found {
@@ -931,13 +932,13 @@ databaseRoomLogWriteServerEntry :: proc(
 // result.failedRoomIDs: the ban still applies. A room whose verified log does not name the
 // account (a row added behind the log) changes nothing and is not listed. Each removal goes to
 // result.banRemovals for the router's fan-out. failed with failure only for a database error,
-// after which the caller rolls the whole ban back. asOperator is a ban made in the database
-// (#75, database_account_changes.odin), which has no requester.
+// after which the caller rolls the whole ban back. Whether the ban may be made is decided before:
+// request.actorUserId need not manage any of the rooms (protocol 46), and is 0 for a ban made in
+// the database (#75, database_account_changes.odin).
 databaseRoomLogRemoveBanned :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseAdminUserRequest,
 	result: ^common.DatabaseAdminUserResult,
-	asOperator := false,
 ) -> (
 	failure: common.DatabaseQueryResponse,
 	failed: bool,
@@ -975,7 +976,7 @@ databaseRoomLogRemoveBanned :: proc(
 			},
 			noWait = true,
 			managerEntry = &managerEntry,
-			asOperator = asOperator,
+			decided = true,
 		)
 		if removalFailed {
 			return removalFailure, true

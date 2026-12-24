@@ -203,6 +203,14 @@ SQL_TESTS+=,server.testEnvelopeV2MigrationUpgradesVersion21AgainstPostgreSQL
 SQL_TESTS+=,server.testRemovalKindsMigrationUpgradesVersion23AgainstPostgreSQL
 SQL_TESTS+=,server.testMessageModerationAgainstPostgreSQL
 SQL_TESTS+=,server.testManageMessagesGrantsAgainstPostgreSQL
+SQL_TESTS+=,server.testRoleHierarchyMigrationUpgradesVersion24AgainstPostgreSQL
+SQL_TESTS+=,server.testRoleHierarchyOnAccountsAgainstPostgreSQL
+SQL_TESTS+=,server.testRoleHierarchyOnRolesAgainstPostgreSQL
+SQL_TESTS+=,server.testRoleHierarchyNeverEscalatesAgainstPostgreSQL
+SQL_TESTS+=,server.testModerationLogAgainstPostgreSQL
+SQL_TESTS+=,server.testOperatorHelpersWriteTheModerationLogAgainstPostgreSQL
+SQL_TESTS+=,server.testBansListAgainstPostgreSQL
+SQL_TESTS+=,server.testModeratorBanRemovesFromEncryptedRoomsAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

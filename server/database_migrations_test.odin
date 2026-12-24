@@ -1294,6 +1294,89 @@ testRoomPermissionsMigrationUpgradesVersion11AgainstPostgreSQL :: proc(t: ^testi
 	assert(accepted == "4", "expected an unencrypted Role room accepted")
 }
 
+// Migration 25 (protocol 46, #113): the roles keep the order they were shown in and get distinct
+// positions below admin's; the four permissions that were reserved for admin leave every other
+// role; everything else stays, and a role made without a position goes last.
+@(test)
+testRoleHierarchyMigrationUpgradesVersion24AgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "role_hierarchy_v24")
+	_ = schema
+
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:24])
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill version 24 schema",
+		DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL,
+	)
+	// Positions as they could be until now: shared, with gaps, below admin's and above it. The
+	// masks of scribes and jesters hold reserved bits (464 is all four), as only SQL could write.
+	databaseDefaultRoomTestExec(
+		conn,
+		"add roles in an odd order",
+		"UPDATE server_roles SET position = 5 WHERE builtin; " +
+		"INSERT INTO server_roles (name, permissions, position) VALUES ('wardens', 3, 7), " +
+		"('scribes', 1023, 7), ('jesters', 464, 0), ('heralds', 516, 900), ('porters', 0, 0); " +
+		"INSERT INTO user_server_roles (user_id, role_id) SELECT 2, id FROM server_roles " +
+		"WHERE name IN ('scribes', 'jesters'); " +
+		"INSERT INTO user_server_roles (user_id, role_id) SELECT 3, id FROM server_roles " +
+		"WHERE name = 'heralds'",
+	)
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_KEPT_FINGERPRINT_SQL)
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:25])
+	assert(
+		outcome == DatabaseMigrationOutcome{previousVersion = 24, version = 25},
+		fmt.tprintf("expected only migration 25 to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:25])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_KEPT_FINGERPRINT_SQL) == kept,
+		"expected every account, role and holder intact",
+	)
+	roles := databaseMigrationTestValue(
+		conn,
+		"SELECT string_agg(name || ':' || permissions || ':' || position, ',' " +
+		"ORDER BY position) FROM server_roles",
+	)
+	assert(
+		roles == "admin:511:0,jesters:0:1,porters:0:2,wardens:3:3,scribes:559:4,heralds:516:5",
+		fmt.tprintf("expected the old order with distinct places, got %q", roles),
+	)
+	assert(
+		databaseMigrationTestValue(conn, "SELECT count(*)::text FROM moderation_log") == "0",
+		"expected an empty log",
+	)
+
+	last := databaseMigrationTestValue(
+		conn,
+		"INSERT INTO server_roles (name) VALUES ('newcomers') RETURNING position::text",
+	)
+	assert(last == "6", fmt.tprintf("expected a new role last, got %q", last))
+	probes := [?]string {
+		"INSERT INTO server_roles (name, position) VALUES ('twins', 6)",
+		"INSERT INTO server_roles (name, position) VALUES ('usurpers', 0)",
+		"UPDATE server_roles SET position = 9 WHERE builtin",
+		"UPDATE server_roles SET position = -1 WHERE name = 'jesters'",
+		"INSERT INTO moderation_log (action) VALUES (4)",
+		"INSERT INTO moderation_log (action, target_user_id) VALUES (0, 1)",
+	}
+	for probe in probes {
+		refused := databaseMigrationTestValue(
+			conn,
+			fmt.tprintf(
+				"DO $$ BEGIN %s; RAISE EXCEPTION 'accepted'; EXCEPTION WHEN check_violation " +
+				"OR unique_violation THEN NULL; END $$; SELECT 'refused'",
+				probe,
+			),
+		)
+		assert(refused == "refused", fmt.tprintf("expected the checks to refuse %q", probe))
+	}
+}
+
 @(test)
 testRolesMigrationKeepsItsShape :: proc(t: ^testing.T) {
 	_ = t

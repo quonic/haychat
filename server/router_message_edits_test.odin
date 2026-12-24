@@ -319,7 +319,10 @@ testRouterMessageChangeRefusalsNameTheirMessage :: proc(t: ^testing.T) {
 		message: string,
 	} {
 		{.NotModerator, "Manage messages permission required (message 701)"},
-		{.AdminMessage, "Only an admin can delete an admin's message (message 701)"},
+		{
+			.Outranked,
+			"You can only delete messages of people who rank below you (message 701)",
+		},
 		{.NotMember, "Not a room member (message 701)"},
 		{.NotFound, "Message not found (message 701)"},
 	}

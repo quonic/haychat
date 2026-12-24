@@ -804,7 +804,6 @@ testAdminActionsFanOutOnceWithTheirNotifications :: proc(t: ^testing.T) {
 			roleId = KNOWN_TEST_ROLE,
 			name = "masons",
 			permissions = {.CreateInvites},
-			position = KNOWN_TEST_ROLE,
 		},
 		saved,
 	)
@@ -814,6 +813,53 @@ testAdminActionsFanOutOnceWithTheirNotifications :: proc(t: ^testing.T) {
 	append(&unchanged.roles, knownTestRole(KNOWN_TEST_ROLE, "masons", {.CreateInvites}))
 	knownTestAnswer(&h, query, unchanged)
 	routerTestExpectNoNetworkMessage(&h, "the role announced twice")
+
+	// Protocol 46 (#113): a move goes to everyone as one list, and the notifications for the
+	// roles whose position it changed add nothing.
+	order := make([dynamic]common.RoleSummary)
+	append(
+		&order,
+		knownTestRole(KNOWN_TEST_ADMIN_ROLE, "admin", common.SERVER_PERMISSIONS_ALL, true),
+		knownTestRole(KNOWN_TEST_ROLE, "masons", {.CreateInvites}),
+	)
+	order[1].position = 93
+	knownTestAdminAction(
+		&h,
+		&transports[0],
+		.ClientAdminMoveRole,
+		common.ClientAdminMoveRolePayload {
+			roleId = KNOWN_TEST_ROLE,
+			belowRoleId = KNOWN_TEST_ADMIN_ROLE,
+		},
+		common.DatabaseRoleResult {
+			outcome = .Applied,
+			changed = true,
+			roles = order,
+			role = knownTestRole(KNOWN_TEST_ROLE, "masons", {.CreateInvites}),
+		},
+	)
+	settle(&h, peers[:], "the move")
+	query, _ = knownTestNotify(&h, .Roles, []int{KNOWN_TEST_ROLE})
+	settled := common.DatabaseAccountChangesResult{}
+	append(&settled.roles, knownTestRole(KNOWN_TEST_ROLE, "masons", {.CreateInvites}))
+	settled.roles[0].position = 93
+	knownTestAnswer(&h, query, settled)
+	routerTestExpectNoNetworkMessage(&h, "the move announced twice")
+	// The same role moved with SQL is news: a rank is what everyone's controls follow.
+	query, _ = knownTestNotify(&h, .Roles, []int{KNOWN_TEST_ROLE})
+	movedInSQL := common.DatabaseAccountChangesResult{}
+	append(&movedInSQL.roles, knownTestRole(KNOWN_TEST_ROLE, "masons", {.CreateInvites}))
+	movedInSQL.roles[0].position = 12
+	knownTestAnswer(&h, query, movedInSQL)
+	announced := routerChangeTestCollect(&h, peers[:])
+	defer RouterChangeTestMessages_deinit(&announced)
+	for peer in peers {
+		assert(
+			routerChangeTestCount(announced[:], peer.peerID, .ServerRoleUpdated) == 1,
+			fmt.tprintf("expected peer %d told of the new place", peer.peerID),
+		)
+	}
+	routerChangeTestDropQueries(&h)
 
 	knownTestAdminAction(
 		&h,
@@ -840,8 +886,8 @@ testAdminActionsFanOutOnceWithTheirNotifications :: proc(t: ^testing.T) {
 	knownTestExpectQuiet(&h, knownTestAccount(5, "erin", isBanned = true), "the ban twice")
 }
 
-// The admin who asked left before the answer, which drops the action's own fan-out: nothing
-// was noted, so the notification announces the change instead.
+// Whoever changed the roles left before the answer, which drops the action's own fan-out:
+// nothing was noted, so the notification announces the change instead.
 @(test)
 testNotificationAnnouncesAnActionWhoseAnswerWasLost :: proc(t: ^testing.T) {
 	_ = t
@@ -861,28 +907,45 @@ testNotificationAnnouncesAnActionWhoseAnswerWasLost :: proc(t: ^testing.T) {
 		&h,
 		&transports[0],
 		1,
-		.ClientAdminSetRole,
-		common.ClientAdminSetRolePayload{userId = 2, isAdmin = true},
+		.ClientAdminSetUserRoles,
+		common.ClientAdminSetUserRolesPayload {
+			userId = 2,
+			roleIds = slice.clone_to_dynamic([]int{KNOWN_TEST_ROLE}, context.temp_allocator),
+		},
 	)
 	action := routerPollDatabaseQuery(&h)
 	IPC__database_query_request_deinit(action.request)
 	query, _ := knownTestNotify(&h, .Accounts, []int{2})
 	MainRouterState_removePendingRequestsForPeer(&h.state, 1)
-	granted := []int{KNOWN_TEST_ADMIN_ROLE}
+	granted := []int{KNOWN_TEST_ROLE}
+	rolesSet := common.DatabaseRoleResult {
+		outcome = .Applied,
+		changed = true,
+		user = {
+			id = 2,
+			nickname = strings.clone("bob"),
+			roleIds = slice.clone_to_dynamic(granted),
+		},
+	}
+	append(
+		&rolesSet.affected,
+		common.DatabaseAccountPermissions {
+			userId = 2,
+			nickname = strings.clone("bob"),
+			permissions = {.ManageRooms},
+		},
+	)
 	MainRouterState_handleDatabaseResult(
 		&h.pm,
 		&h.state,
 		action.request_id,
-		common.DatabaseQueryResponse {
-			success = true,
-			result = knownTestAccount(2, "bob", granted, common.SERVER_PERMISSIONS_ALL),
-		},
+		common.DatabaseQueryResponse{success = true, result = rolesSet},
 	)
 	routerTestExpectNoNetworkMessage(&h, "an answer nobody waits for was announced")
 	knownTestAnswer(
 		&h,
 		query,
-		knownTestChange(knownTestAccount(2, "bob", granted, common.SERVER_PERMISSIONS_ALL)),
+		knownTestChange(knownTestAccount(2, "bob", granted, {.ManageRooms})),
 	)
 	messages := routerChangeTestCollect(&h, peers[:])
 	defer RouterChangeTestMessages_deinit(&messages)
