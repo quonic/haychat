@@ -94,6 +94,11 @@ set -euo pipefail
 #      Last she looks at another room and back: bob's camera is paused while nobody watches it
 #      (V11, his video_bitrate) and resumed when she returns. The window's camera driver is
 #      SDL's dummy one, so no camera is ever opened.
+#  17. key backup (#84): in Settings → Keys alice is refused a short passphrase, writes a backup
+#      (`save-path` answers the dialog), and restores it over her own profile (`attach-file`):
+#      the confirmation, then the note, and #general is back. After her window has closed, a
+#      second one with an empty profile restores the same file from its first-run screen, signs
+#      in as alice, and opens bob's old encrypted message. No output shows the passphrase.
 #
 # Under --all the server holds every earlier proof's accounts, so the Admin section is several
 # screens long: the script reaches each control with `scroll-until`, never by a fixed scroll.
@@ -211,6 +216,9 @@ dm_edited="ui smoke dm edited $run_tag"
 # Step 16's streams-per-room limit: the server's, and the one alice saves for a moment.
 video_limit_original=""
 video_limit=""
+# Step 17's backup and its passphrase, which no output may show.
+key_backup="$work_dir/alice.hckeys"
+key_passphrase="ui smoke passphrase $run_tag"
 # The registration mode the server had, restored on exit whatever happens (step 13 changes it).
 original_mode=""
 
@@ -814,6 +822,63 @@ wait 3000
 screenshot $screenshot_dir/75-video-back.bmp
 click-id voice-leave
 wait-text "Join voice" 5000
+# Key backup (#84). attach-file and save-path answer the Keys page's file dialogs while it is
+# shown. The page is longer than the window: the pointer scrolls to its end for the restore.
+click-id rail-settings
+click-id settings-tab 3
+wait-text "Back up your keys" 5000
+click-id keys-export-passphrase
+type "too short"
+click-id keys-export
+wait-text "The passphrase needs at least 12 characters." 5000
+screenshot $screenshot_dir/76-keys-short.bmp
+click-id keys-export-passphrase
+key Ctrl+A
+type "$key_passphrase"
+click-id keys-export-repeat
+type "$key_passphrase"
+save-path $key_backup
+click-id keys-export
+wait-text "Saved to $key_backup" 30000
+screenshot $screenshot_dir/77-keys-saved.bmp
+attach-file $key_backup
+scroll 700 400 40
+wait 200
+click-id keys-import-passphrase
+type "$key_passphrase"
+screenshot $screenshot_dir/78-keys-restore.bmp
+click-id keys-restore
+wait-id 30000 keys-confirm
+screenshot $screenshot_dir/79-keys-confirm.bmp
+click-id keys-confirm
+wait-id 30000 keys-done
+screenshot $screenshot_dir/80-keys-restored.bmp
+click-id keys-done
+wait-text "# general" 15000
+screenshot $screenshot_dir/81-keys-connected.bmp
+quit
+EOF
+
+# Step 17's second window: a new profile on its first-run screen.
+restore_script="$work_dir/restore.ui"
+cat >"$restore_script" <<EOF
+wait-text "Welcome to HayChat" 15000
+click-id settings-restore-keys
+wait-id 5000 keys-choose
+attach-file $key_backup
+wait-text "$key_backup" 5000
+click-id keys-import-passphrase
+type "$key_passphrase"
+screenshot $screenshot_dir/82-first-run-restore.bmp
+key Return
+wait-gone "Restore…" 30000
+screenshot $screenshot_dir/83-first-run-restored.bmp
+click-id keys-done
+wait-text "# general" 15000
+wait-id 15000 dm-conversation 1 $user_bob
+click-id dm-conversation 1 $user_bob
+wait-text "$dm_message" 15000
+screenshot $screenshot_dir/84-first-run-direct.bmp
 quit
 EOF
 
@@ -824,7 +889,7 @@ expected_shots=()
 while IFS= read -r line; do
 	[[ "$line" == "screenshot "* ]] || continue
 	expected_shots+=("${line#screenshot }")
-done <"$script"
+done < <(cat -- "$script" "$restore_script")
 [[ ${#expected_shots[@]} -gt 0 ]] || fail "the GUI script takes no screenshots"
 rm -f -- "${expected_shots[@]}"
 
@@ -1039,6 +1104,30 @@ sed 's/^/    alice< /' "$work_dir/alice.out"
 [[ $gui_status -eq 0 ]] || fail "the GUI script exited with status $gui_status"
 grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' "$work_dir/alice.out" ||
 	fail "the GUI script did not report every command as done"
+
+echo "==> [ui] a new profile's first-run screen restores alice's key backup"
+restore_status=0
+SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen} SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-dummy} \
+	SDL_CAMERA_DRIVER=dummy timeout 120 "$client_bin" --ui-script "$restore_script" \
+	--config-dir "$work_dir/profile-restored" --window 1280x800 \
+	>"$work_dir/restored.out" 2>"$work_dir/restored.err" || restore_status=$?
+sed 's/^/    restored< /' "$work_dir/restored.out"
+if [[ $restore_status -ne 0 ]] ||
+	! grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' "$work_dir/restored.out"; then
+	cat "$work_dir/restored.err" >&2
+	fail "[keys] the first-run restore exited with status $restore_status"
+fi
+[[ $(stat -c %a "$key_backup") == 600 ]] || fail "[keys] the backup is not mode 600"
+# profile_key PROFILE: the account's public key in its config.json.
+profile_key() {
+	tr -d ' \n' <"$work_dir/profile-$1/haychat/config.json" |
+		grep -oE '"public_key":"[0-9a-f]{64}"'
+}
+[[ -n "$(profile_key alice)" && "$(profile_key restored)" == "$(profile_key alice)" ]] ||
+	fail "[keys] the restored profile is not alice's account"
+if grep -qF -- "$key_passphrase" "$work_dir"/{alice,restored}.{out,err}; then
+	fail "[keys] a window printed the passphrase of the backup"
+fi
 
 echo "==> [ui] alice made her room text-only in the room form, bob lists it as text-only"
 expect_ok bob rooms
