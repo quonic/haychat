@@ -11,12 +11,13 @@ import "core:slice"
 UNITS_PER_EM :: 1000
 
 // characters in rising order. advance is in UNITS_PER_EM; advances of one test's fonts tell them
-// apart.
+// apart. Those in narrow are only a sixth as wide.
 build :: proc(
 	characters: []rune,
 	advance: int,
 	bold := false,
 	allocator := context.allocator,
+	narrow: []rune = nil,
 ) -> []u8 {
 	context.allocator = context.temp_allocator
 	assert(slice.is_sorted(characters), "a font's characters go up")
@@ -25,14 +26,16 @@ build :: proc(
 	glyf, loca, hmtx: [dynamic]u8
 	put32(&loca, 0)
 	for glyph in 0 ..< glyphs {
-		put16(&hmtx, advance)
+		isNarrow := glyph > 0 && slice.contains(narrow, characters[glyph - 1])
+		width := isNarrow ? advance / 6 : advance
+		put16(&hmtx, width)
 		put16(&hmtx, 100)
 		if glyph > 0 && characters[glyph - 1] == ' ' {
 			put32(&loca, len(glyf)) // HarfBuzz draws it for characters that are not to be seen.
 			continue
 		}
 		put16(&glyf, 1) // One contour in this box:
-		for bound in ([4]int{100, 0, advance - 100, 700}) {
+		for bound in ([4]int{100, 0, width - 100, 700}) {
 			put16(&glyf, bound)
 		}
 		put16(&glyf, 3) // The last of its points
@@ -40,7 +43,7 @@ build :: proc(
 		for _ in 0 ..< 4 {
 			append(&glyf, 1) // On the curve, both coordinates in two bytes
 		}
-		for step in ([4]int{100, 0, advance - 200, 0}) {
+		for step in ([4]int{100, 0, width - 200, 0}) {
 			put16(&glyf, step)
 		}
 		for step in ([4]int{0, 700, 0, -700}) {
