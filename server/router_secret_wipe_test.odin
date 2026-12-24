@@ -409,8 +409,32 @@ testStatementsWipeTheTextInTheirParameters :: proc(t: ^testing.T) {
 			return databaseExecuteRegister(nil, {nickname = "new", reason = text})
 		},
 	}
+	// #267: a report's reason, and the key of the reported message as hex.
+	reportKey: common.MessageKey
+	for &b in reportKey {
+		b = 0xab
+	}
+	keyHex := common.encodeBytesToHex(reportKey[:])
+	defer delete(keyHex)
 	buffer := make([]u8, 64 * 1024)
 	defer delete(buffer)
+	{
+		arena: mem.Arena
+		mem.arena_init(&arena, buffer)
+		context.allocator = mem.arena_allocator(&arena)
+		response := databaseExecuteReportMessage(
+			nil,
+			{kind = .Room, reporterId = 3, messageKey = reportKey, reason = text},
+		)
+		assert(
+			!response.success && arena.offset > len(keyHex),
+			"expected the report to fail without a connection",
+		)
+		assert(
+			!strings.contains(string(buffer), text) && !strings.contains(string(buffer), keyHex),
+			"expected the report to leave no copy of its reason and its key",
+		)
+	}
 	for statement, index in statements {
 		arena: mem.Arena
 		mem.arena_init(&arena, buffer)
@@ -425,4 +449,89 @@ testStatementsWipeTheTextInTheirParameters :: proc(t: ^testing.T) {
 			fmt.tprintf("expected statement %d to leave no copy of the text", index),
 		)
 	}
+}
+
+// #267: a report on its way through the router: the reported text, the reason and the key that
+// opens the message, from the reporter's packet to the end of the database request, and in a
+// page of reports on its way back to a handler.
+@(test)
+testRouterWipesWhatAReportDiscloses :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	client := routerSecretWipeTestSession(&h, 1, false)
+	defer common.TransportState_deinit(&client)
+
+	session := &h.state.peerSessions[1]
+	session.sessionID = session.transport.sessionID
+
+	text, reason := "said in this room only", "why somebody minds it"
+	key: common.MessageKey
+	copy(key[:], "the key that opens this message!")
+	recorder := SecretFreeRecorder {
+		secrets = []string{text, reason, string(key[:])},
+	}
+	sealed := transmute([]u8)string("sealed bytes")
+	routerSecretWipeTestReceive(
+		&h,
+		&client,
+		1,
+		.ClientReportMessage,
+		common.ClientReportMessagePayload {
+			kind = .Room,
+			conversationId = 1,
+			messageId = 700,
+			originalClientMessageId = {0 = 1},
+			clientMessageId = {0 = 1},
+			messageKey = key,
+			reason = reason,
+			content = text,
+			sealed = sealed,
+		},
+		&recorder,
+	)
+	query := routerPollDatabaseQuery(&h)
+	report, reportOK := query.request.(common.DatabaseReportMessageRequest)
+	assert(
+		reportOK && report.messageKey == key && report.reason == reason && report.content == text,
+		"expected the report handed to the database",
+	)
+	routerSecretWipeTestReceive(
+		&h,
+		&client,
+		1,
+		.ClientListMessageReports,
+		common.ClientListMessageReportsPayload{},
+		&recorder,
+	)
+	listed := routerPollDatabaseQuery(&h)
+	{
+		context.allocator = secretFreeRecorderAllocator(&recorder)
+		IPC__database_query_request_deinit(query.request)
+		entries := make([dynamic]common.MessageReportEntry, 3)
+		for &entry in entries {
+			entry.content = strings.clone(text)
+			entry.reason = strings.clone(reason)
+			entry.note = strings.clone(reason)
+			entry.messageKey = key
+		}
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			listed.request_id,
+			{success = true, result = common.DatabaseListMessageReportsResult{entries = entries}},
+		)
+		send := routerPollNetworkSend(&h)
+		delete(send.data)
+	}
+	assert(
+		recorder.frees > 0 && recorder.givenBackSecret == 0,
+		fmt.tprintf(
+			"expected no block given back with what a report discloses, got %d of %d",
+			recorder.givenBackSecret,
+			recorder.frees,
+		),
+	)
 }

@@ -1,0 +1,92 @@
+<!-- The Windows test VM (dev/windows-vm.sh fills in the @...@ placeholders).
+
+     Sound: two emulated HD Audio cards, and no backend that reaches the host's sound. Card 1
+     (speakers and a microphone) ends in QEMU's "none" driver: it swallows playback and records
+     silence. Card 2 (speakers only) writes what is played to a WAV file. There is no graphics
+     device that a viewer could connect to, so there is no clipboard, audio or input channel to
+     the host either; pictures come from `virsh screenshot`. -->
+<domain type="kvm">
+  <name>@NAME@</name>
+  <description>HayChat Windows test VM, made by dev/windows-vm.sh (docs/windows-vm.md)</description>
+  <metadata>
+    <haychat:vm xmlns:haychat="@MARK_URI@" made-by="dev/windows-vm.sh"/>
+  </metadata>
+  <memory unit="MiB">@MEMORY_MB@</memory>
+  <vcpu>@VCPUS@</vcpu>
+  <os>
+    <type arch="x86_64" machine="q35">hvm</type>
+  </os>
+  <features>
+    <acpi/>
+    <apic/>
+    <hyperv mode="custom">
+      <relaxed state="on"/>
+      <vapic state="on"/>
+      <spinlocks state="on" retries="8191"/>
+      <vpindex state="on"/>
+      <runtime state="on"/>
+      <synic state="on"/>
+      <stimer state="on"/>
+      <frequencies state="on"/>
+      <tlbflush state="on"/>
+      <ipi state="on"/>
+    </hyperv>
+  </features>
+  <cpu mode="host-passthrough" check="none">
+    <topology sockets="1" cores="@VCPUS@" threads="1"/>
+  </cpu>
+  <clock offset="utc">
+    <timer name="rtc" tickpolicy="catchup"/>
+    <timer name="pit" tickpolicy="delay"/>
+    <timer name="hpet" present="no"/>
+    <timer name="hypervclock" present="yes"/>
+  </clock>
+  <on_poweroff>destroy</on_poweroff>
+  <on_reboot>restart</on_reboot>
+  <on_crash>destroy</on_crash>
+  <devices>
+    <disk type="volume" device="disk">
+      <driver name="qemu" type="qcow2" discard="unmap"/>
+      <source pool="@POOL@" volume="@DISK_VOLUME@"/>
+      <target dev="sda" bus="sata"/>
+      <boot order="1"/>
+    </disk>
+    <disk type="volume" device="cdrom">
+      <driver name="qemu" type="raw"/>
+      <source pool="@POOL@" volume="@INSTALL_VOLUME@"/>
+      <target dev="sdb" bus="sata"/>
+      <readonly/>
+      <boot order="2"/>
+    </disk>
+    <disk type="volume" device="cdrom">
+      <driver name="qemu" type="raw"/>
+      <source pool="@POOL@" volume="@ANSWER_VOLUME@"/>
+      <target dev="sdc" bus="sata"/>
+      <readonly/>
+    </disk>
+    <interface type="network">
+      <source network="default"/>
+      <model type="e1000e"/>
+    </interface>
+    <controller type="usb" model="qemu-xhci"/>
+    <input type="tablet" bus="usb"/>
+    <video>
+      <model type="vga" vram="32768"/>
+    </video>
+    <sound model="ich9">
+      <codec type="micro"/>
+      <audio id="1"/>
+    </sound>
+    <sound model="ich9">
+      <codec type="output"/>
+      <audio id="2"/>
+    </sound>
+    <audio id="1" type="none"/>
+    <audio id="2" type="file" path="@WAV_FILE@">
+      <output mixingEngine="yes" fixedSettings="yes">
+        <settings frequency="48000" channels="2" format="s16"/>
+      </output>
+    </audio>
+    <memballoon model="none"/>
+  </devices>
+</domain>

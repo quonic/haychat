@@ -833,6 +833,8 @@ VideoDXGISource_recover :: proc(state: ^VideoDXGISource, now: time.Tick) -> bool
 	case .Opened:
 		state.lost = false
 		state.displayMissing = false
+		// What the attempts before this one failed with (the secure desktop) is over.
+		state.errorLen = 0
 		state.stats.recreated += 1
 		// The first frame of a new duplication holds the whole desktop.
 		VideoPointerOverlay_forget(&state.overlay)

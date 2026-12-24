@@ -12,16 +12,16 @@ set -euo pipefail
 #
 # Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --key-backup |
 #                          --registration | --sign-in | --attachments | --pictures | --edits |
-#                          --database | --voice | --video | --ui | --sql | --measure |
-#                          --e2ee-measure | test_name...]
+#                          --reports | --database | --voice | --video | --ui | --sql |
+#                          --measure | --e2ee-measure | test_name...]
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
 #                   key proof, the key backup proof, the registration proof, the sign-in proof,
-#                   the attachment and picture proofs, the message edit proof, the database
-#                   connection proof, the two-process voice proof, the GUI automation smoke test,
-#                   the server SQL proofs, and the startup failure exit check (what CI and
-#                   `./dev.sh ci` run)
+#                   the attachment and picture proofs, the message edit proof, the message report
+#                   proof, the database connection proof, the two-process voice proof, the GUI
+#                   automation smoke test, the server SQL proofs, and the startup failure exit
+#                   check (what CI and `./dev.sh ci` run)
 #   --harness       only the headless harness smoke test (dev/harness-smoke.sh)
 #   --admin         only the admin proof between two headless clients (dev/admin-proof.sh):
 #                   a role change pushed live, a locked rename that survives a reconnect, a
@@ -73,6 +73,11 @@ set -euo pipefail
 #                   edit history, refusals of someone else's message and of a forged edit, an
 #                   admin's delete shown as removed by the server, a From join newcomer hearing
 #                   nothing of older messages, and a deleted message's file refused
+#   --reports       only the message report proof (dev/message-report-proof.sh, protocol 48,
+#                   #267): an admin outside an encrypted room reads a message reported there as
+#                   verified, also after it was deleted, with its file until then; a direct
+#                   message before and after an edit, a moderator's part of the reports, and
+#                   forged reports that read "not verified"
 #   --database      only the database connection proof (dev/database-proof.sh, #74, #276), with
 #                   servers and a second PostgreSQL cluster of its own: a second server on the
 #                   same database is refused, or waits for one that stops; the server's sessions
@@ -113,9 +118,9 @@ set -euo pipefail
 # Every step runs under `timeout` (run_step below), so a hung client, proof or test binary fails
 # the run within minutes instead of using up CI's job limit. The limits are generous (several
 # times a normal run, compile included): client tests 20 minutes, the harness, admin, access,
-# key backup, edit, picture, registration, sign-in and database proofs 10, the voice, video, GUI
-# and attachment proofs 15, the encryption proof 20, the SQL proof 20, its failing run 2, the
-# failed startup check 1, and the video and encryption measurements 30.
+# key backup, edit, report, picture, registration, sign-in and database proofs 10, the voice,
+# video, GUI and attachment proofs 15, the encryption proof 20, the SQL proof 20, its failing run
+# 2, the failed startup check 1, and the video and encryption measurements 30.
 # HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit (for a slow machine, or a short one while
 # debugging). A step that times out prints "[live] STEP timed out after N s" and the run fails;
 # timeout signals the step's whole process group, then kills it 30 seconds later if it is still
@@ -225,6 +230,12 @@ SQL_TESTS+=,server.testEncryptionKeyBundleV2MigrationUpgradesVersion20AgainstPos
 SQL_TESTS+=,server.testRoomKeyEnvelopeWrapsAgainstPostgreSQL
 SQL_TESTS+=,server.testEnvelopeV2MigrationUpgradesVersion21AgainstPostgreSQL
 SQL_TESTS+=,server.testRemovalKindsMigrationUpgradesVersion23AgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReportsMigrationUpgradesVersion25AgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReportFilingRulesAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReportEvidenceAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReportHandlersAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReportFilesAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReportRetentionAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseServerLockIsHeldByOneSessionAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerOpensItsConnectionAgainAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerNeverRunsALostStatementAgainAgainstPostgreSQL
@@ -255,6 +266,7 @@ run_sign_in=false
 run_attachments=false
 run_pictures=false
 run_edits=false
+run_reports=false
 run_database=false
 run_voice=false
 run_video=false
@@ -277,6 +289,7 @@ if [[ $# -gt 0 ]]; then
 			run_attachments=true
 			run_pictures=true
 			run_edits=true
+			run_reports=true
 			run_database=true
 			run_voice=true
 			run_video=true
@@ -323,6 +336,10 @@ if [[ $# -gt 0 ]]; then
 		--edits)
 			tests=()
 			run_edits=true
+			;;
+		--reports)
+			tests=()
+			run_reports=true
 			;;
 		--database)
 			tests=()
@@ -581,6 +598,12 @@ fi
 if [[ "$run_edits" == true ]]; then
 	echo "==> [live] running dev/message-edit-proof.sh"
 	run_step 600 "dev/message-edit-proof.sh" dev/message-edit-proof.sh 127.0.0.1:12345
+fi
+
+if [[ "$run_reports" == true ]]; then
+	echo "==> [live] running dev/message-report-proof.sh"
+	run_step 600 "dev/message-report-proof.sh" env HAYCHAT_SERVER_LOG="$server_log" \
+		dev/message-report-proof.sh 127.0.0.1:12345
 fi
 
 # It leaves the running server and its database alone: its own servers (UDP ports 12348 to 12350)

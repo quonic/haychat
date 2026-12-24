@@ -351,6 +351,10 @@ keyBackupReadFile :: proc(
 // the link handler) is this computer's and stays; so do current's per-user volumes and screen
 // sharing token on a server that contents pins to the same key.
 //
+// What this version does not know in the config (config_unknown.odin) may be a part of the account.
+// So it stays, on the same terms, only when contents is of the account the profile has already. One
+// account's keys never end up next to another's.
+//
 // The profile gets a new device_id: two running installs of one account are two devices
 // (decision 3).
 //
@@ -400,12 +404,15 @@ keyBackupMakeConfig :: proc(
 	// contacts may have pinned the key this restore takes back.
 	next.encryption_key_signature = ""
 	next.encryption_key_created_at = contents.encryptionKeyCreatedAt
-	sameAccount := next.public_key == current.public_key
+	currentKey, currentOK := common.identityPublicKeyFromHex(current.public_key)
+	sameAccount := currentOK && currentKey == publicKey
 	if sameAccount {
 		next.encryption_key_created_at = max(
 			contents.encryptionKeyCreatedAt,
 			current.encryption_key_created_at,
 		)
+	} else {
+		common.wipeAndDeleteString(&next.unknown)
 	}
 	if next.encryption_key_created_at == max(u64) || !ensureEncryptionKey(&next) {
 		Config_deinit(&next)
@@ -458,6 +465,8 @@ keyBackupMakeConfig :: proc(
 				server.video_screen_restore_token = strings.clone(old.video_screen_restore_token)
 				if sameAccount {
 					Server_copyPictures(&server, old)
+					common.wipeAndDeleteString(&server.unknown)
+					server.unknown = strings.clone(old.unknown)
 				}
 			}
 		}

@@ -691,14 +691,6 @@ State_downloadMessageAttachment :: proc(
 	if index < 0 || index >= len(files) {
 		return 0, "The message has no such file"
 	}
-	file := files[index]
-	if file.removed {
-		return 0, common.attachmentRemovedMessage(file.removalKind)
-	}
-	worker := State_transferWorker(state)
-	if worker == nil {
-		return 0, NOT_CONNECTED_MESSAGE
-	}
 	ref := AttachmentFileRef {
 		serverID       = serverID,
 		kind           = roomID > 0 ? .Room : .Direct,
@@ -706,9 +698,55 @@ State_downloadMessageAttachment :: proc(
 		messageID      = messageID,
 		index          = index,
 	}
+	return State_saveFile(state, serverID, files[index], path, State_pictureBytes(state, ref))
+}
+
+// Downloads file index of a verified report this account handles (#267) into path.
+State_downloadMessageReportFile :: proc(
+	state: ^State,
+	serverID, reportID, index: int,
+	path: string,
+) -> (
+	transferID: int,
+	errorMessage: string,
+) {
+	file := State_messageReportFile(state, serverID, reportID, index)
+	if file == nil {
+		return 0, "The report has no such file"
+	}
+	return State_saveFile(state, serverID, file^, path)
+}
+
+// inMemory is the whole file (borrowed) when it is there already.
+@(private = "file")
+State_saveFile :: proc(
+	state: ^State,
+	serverID: int,
+	file: MessageFile,
+	path: string,
+	inMemory: []u8 = nil,
+) -> (
+	transferID: int,
+	errorMessage: string,
+) {
+	if file.removed {
+		return 0, common.attachmentRemovedMessage(file.removalKind)
+	}
+	worker := State_transferWorker(state)
+	if worker == nil {
+		return 0, NOT_CONNECTED_MESSAGE
+	}
 	expect := MessageFile_expect(file)
-	if bytes := State_pictureBytes(state, ref); bytes != nil {
-		return ClientTransferWorker_write(worker, serverID, file.blobId, path, expect, bytes), ""
+	if inMemory != nil {
+		transferID = ClientTransferWorker_write(
+			worker,
+			serverID,
+			file.blobId,
+			path,
+			expect,
+			inMemory,
+		)
+		return transferID, ""
 	}
 	return ClientTransferWorker_downloadVerified(worker, serverID, file.blobId, path, expect), ""
 }

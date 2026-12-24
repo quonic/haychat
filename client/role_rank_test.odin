@@ -400,6 +400,7 @@ testAdminSectionPartsByPermission :: proc(t: ^testing.T) {
 		if view.showMembers {append(&names, "members")}
 		if view.showRoles {append(&names, "roles")}
 		if view.showRooms {append(&names, "rooms")}
+		if view.showReports {append(&names, "reports")}
 		if view.registration.showMode {append(&names, "mode")}
 		if view.registration.showInvites {append(&names, "invites")}
 		if view.registration.showRequests {append(&names, "requests")}
@@ -421,8 +422,8 @@ testAdminSectionPartsByPermission :: proc(t: ^testing.T) {
 		case .ApproveRegistrations:
 			expected = "section,requests"
 		case .ManageMessages:
-			// Used from a message's menu.
-			expected = ""
+			// Used from a message's menu, and for the reports of the rooms it is in (#267).
+			expected = "section,reports"
 		}
 		rankTestPermissions(&state, {permission})
 		testExpectString(t, parts(&state), expected, fmt.tprintf("%v", permission))

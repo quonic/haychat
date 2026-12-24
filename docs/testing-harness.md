@@ -75,7 +75,7 @@ again, so an agent can `wait connected` to see it come back.
 | Code | When |
 | --- | --- |
 | 0 | `quit`, EOF on stdin, or SIGTERM or SIGINT |
-| 1 | Bad arguments, a `config.json` that cannot be read or has keys that are not valid (`{"event":"startup_failed","message":"…","failure":"ConfigUnreadable"}` is the only line, and nothing in the profile was written; #298, see [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)), new keys that cannot be saved (the same with `"failure":"ConfigNotSaved"`), no identity key could be made, or the profile has no display name (pass `--name`) |
+| 1 | Bad arguments, a `config.json` that cannot be read or has keys that are not valid (`{"event":"startup_failed","message":"…","failure":"ConfigUnreadable"}` is the only line, and nothing in the profile was written; #298, see [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)), one that a newer HayChat has saved (the same with `"failure":"ConfigNewer"`; #307), new keys that cannot be saved (`"failure":"ConfigNotSaved"`), no identity key could be made, or the profile has no display name (pass `--name`) |
 | 2 | No server is configured, connecting failed for a reason retrying cannot fix, or `--connect-timeout` passed (a `connect_failed` event says why) |
 | 3 | Another client runs on this profile directory: `{"event":"startup_failed","message":"HayChat is already running with this profile","failure":"ProfileLocked"}` is the only line, and nothing in the profile was read or written (#81, see [One Client per Profile](client-configuration.md#one-client-per-profile)) |
 
@@ -1149,16 +1149,17 @@ transfer exceeds `ATTACHMENT_PROOF_P95_LIMIT_MS` (default 250 ms; the measured p
 
 ### Hourly Passes on Request
 
-The server's attachment sweeper and its tombstone file pass run at startup and then every hour,
-which no proof can wait for. A server built with `-define:HAYCHAT_TEST_SWEEP=true`
-(`server/attachment_sweep_trigger.odin`) runs both when it gets SIGUSR1:
+The server's attachment sweeper, its tombstone file pass and the pass that deletes reports closed
+more than 90 days ago (#267) run at startup and then every hour, which no proof can wait for. A
+server built with `-define:HAYCHAT_TEST_SWEEP=true` (`server/attachment_sweep_trigger.odin`) runs
+all three when it gets SIGUSR1:
 
 ```sh
 odin build server -define:HAYCHAT_TEST_SWEEP=true -out:/tmp/haychat-server-sweep
 kill -USR1 "$server_pid"
 ```
 
-The signal only makes the two timers due, so the passes start in the code that starts them every
+The signal only makes the timers due, so the passes start in the code that starts them every
 hour, and the hour counts from there. The rules about age still hold: a row under an hour old is
 never swept, so a proof backdates its rows first. The server logs `[Attachments] Running the
 hourly passes on request`, and then what they deleted.
@@ -1221,6 +1222,48 @@ the admin's message, a message in the encrypted room, and another of C's once th
 away; then C, with `manage-messages` from a server role, deletes B's sealed message in the
 encrypted room and is refused one from before its From join (`Message not found`) and one in a
 room it is not in.
+
+## Message Reports
+
+Protocol 48 (#267): a reader reports one version of a message; admins, and holders of
+`manage-messages` for the rooms they moderate and the people they outrank, read the reports and
+check them. What an event prints is what this client found out itself: `content` and `files` stay
+empty until the report's `check` is `verified` (see "Message Reports" in `client/AGENTS.md`).
+
+### Commands
+
+| Command | Meaning |
+| --- | --- |
+| `msg-report room\|dm ID MESSAGE_ID [--original\|--edit N] [--forge-key] [REASON...]` | Reports somebody else's message (ID the room, or the peer for `dm`): the version shown, or with `--original` the original and with `--edit N` its Nth edit. The result has `edit` (0 for the original) and `encrypted` (a key went with it); the server's answer is `message_report_result`. Refused locally: your own message, one that is not verified, a version this client does not hold. `--forge-key` sends a key that does not open the message, which the server cannot notice and a handler's client must. |
+| `reports [open\|closed] [BEFORE_ID]` | Asks for a page of the reports this account handles, newest first; answered by `message_reports`. Refused locally for an account that handles none. |
+| `report-close REPORT_ID [NOTE...]` | Closes an open report. Answered by `message_report_changed`, or by a `protocol_error` (`Report not found`, also for one this account does not handle, `This report is already closed`). |
+| `report-delete REPORT_ID` | Deletes the reported room message, as `msg-delete … admin` does. The report must have been listed. |
+| `report-download REPORT_ID INDEX OUT...` | Saves a listed, verified report's file (INDEX from 0). Answered by `attachment_done` or `attachment_failed` with the result's `id`. |
+
+`status` has `openReports`, the count the GUI's gear shows.
+
+### Events
+
+| Event | Example |
+| --- | --- |
+| `message_report_result` | `{"event":"message_report_result","serverID":1,"kind":"room","conversationID":2,"messageID":31,"status":"filed","noHandler":false}` (`status`: `filed`, `invalid`, `not_found`, `own_message`, `already_reported`, `too_many`, `too_many_open`, `no_evidence`; `noHandler` true when it was filed but nobody can read it as things are) |
+| `message_report_count` | `{"event":"message_report_count","serverID":1,"openCount":2}`: how many open reports this account handles, asked for at sign-in and whenever what it handles changes, its rank and other people's included (as `message_reports` when a list is held) |
+| `message_reports` | `{"event":"message_reports","serverID":1,"closed":false,"beforeID":0,"hasMore":false,"openCount":1,"reports":[{"id":3,"kind":"room","roomID":2,"roomName":"secret","senderID":4,"recipientID":0,"messageID":31,"edited":false,"encrypted":true,"messageDeleted":false,"check":"verified","verdict":"verified","content":"the text","files":[{"index":0,"name":"a.png","mediaType":"image/png","size":512,"removed":false}],"filesChanged":false,"reporterID":5,"reason":"spam","reportedAt":"…","closedByID":0,"closedAt":"","note":""}]}`: every report of that list this client holds. `check` is `pending` (the sender's key is on its way), `verified`, `not_verified` or `cannot_check` (there is no key); `verdict` says why not: `not_signed`, `wrong_key`, `wrong_version`. `filesChanged` is true when the server's file list is not the signed one |
+| `message_report_checked` | `{"event":"message_report_checked","serverID":1,"report":{…}}`: a `pending` report that is settled |
+| `message_report_changed` | `{"event":"message_report_changed","serverID":1,"reportID":3,"closed":true,"closedByID":1,"openCount":0}`: one this account handles was filed or closed |
+
+`dev/message-report-proof.sh` (`./dev.sh live --reports`, part of `--all`) drives it with six
+clients: C reports B's message in an encrypted room, and admin D, who is not in that room, reads it
+verified; B deletes it and D still reads it; a report with a file, which D saves until B deletes
+the message; an encrypted direct message, reported before and after an edit, where D reads both
+versions; E, with `manage-messages` in `#general` only, who hears of the report there and of no
+other, closes it with a note, gets neither a report about itself nor one about admin A, while A
+does not get the one about A; C with the same role as E, whose client asks again by itself and has
+no report about C until C loses the role; E kicking and banning F after a report about F, both in
+A's `moderation-log`; no report for E once its role is gone; the same version reported
+twice and one's own message refused; and forged reports: a wrong key, and a text and a sender
+changed in the database, which D reads as `not_verified` without a text. B must print nothing
+about reports, and the server's log must hold no reported text, reason or note.
 
 ## Measurements
 
@@ -1357,7 +1400,9 @@ grep -F '"cmd":"send"' alice.out
    (`rooms`) and 1 from C (`conversations`). While it runs, another client on D's profile
    must exit with code 3 and print only the `startup_failed` `ProfileLocked` line (#81), and one
    on a copy of it whose `config.json` lacks a quote must exit with code 1, print only the
-   `startup_failed` `ConfigUnreadable` line and no part of a key, and change no file (#298). A
+   `startup_failed` `ConfigUnreadable` line and no part of a key, and change no file (#298). One
+   on a copy with two entries it does not know must still have them after it saved another name,
+   and with a higher `config_version` must print only the `ConfigNewer` line (#307). A
    second session of D, from a copy of its profile (the same identity key), is connected when
    D loads both conversations and sends `read room 1` and `read dm C`; the second session must
    print both `read_marker` events with `unreadCount` 0 and then list 0, and a third session
@@ -1680,6 +1725,10 @@ admins, below Voice. Its widget IDs take the server ID and then the user or room
 | `admin-confirm-text`, `admin-confirm-lock`, `admin-confirm`, `admin-confirm-cancel` | The open confirmation under that member: its field (the new name, or the reason), Lock name (rename only, on by default), and the Rename / Kick / Ban and Cancel buttons. |
 | `admin-room-members`, `admin-room-permissions`, `admin-room-edit`, `admin-room-delete` | A room's Members… (its Members page), Permissions… (its Permissions page; only for ManageRooms, or EditRoom in the room), Edit… (the room form) and Delete… (the room form with **Confirm delete** armed). The list holds every room on the server (`ClientAdminListRooms`, protocol 15), also those the admin is not in. |
 | `admin-room-create` | Create room… (server ID only). |
+| `admin-reports-open`, `admin-reports-closed`, `admin-reports-refresh`, `admin-reports-more` | Reports (#267): the two lists, Refresh and Load more (server ID only). |
+| `admin-report-close`, `admin-report-delete`, `admin-report-kick`, `admin-report-ban` | A report's Close report…, Delete message… (a second click deletes), Kick… and Ban… / Unban (server and report ID). |
+| `admin-report-note`, `admin-report-close-confirm`, `admin-report-close-cancel` | The open Close form's field and buttons (server and report ID); Return in the field closes the report. |
+| `admin-report-file-save`, `admin-report-file-cancel`, `admin-report-file-remove` | A reported file's Save…, Cancel and Remove… (server, report ID, the file's index). |
 
 Only one page of the accounts is drawn, 20 of them, so on a server with more an account is
 reached by searching for it, not by scrolling: `click-id admin-members-search 1`, `type "bob"`,
@@ -1858,6 +1907,27 @@ right-click "my message, fixed"
 click "Delete message…"
 click-id message-delete-confirm 1
 wait-text "Message deleted" 10000
+```
+
+### Message Reports
+
+Reporting a message (#267, `client/view_message_reports.odin`). Other people's messages have
+**Report message…** in their menu (`menu-item` with `ReportMessage`; greyed out as "Report message
+(not verified)" when the client could not verify the sender). It opens the dialog "Report message":
+`message-report-older SERVER` and `message-report-newer SERVER` choose the version of an edited
+message, `message-report-reason SERVER` is the reason and has the focus,
+`message-report-send SERVER` sends (Return does not), and `message-report-cancel SERVER` cancels,
+or closes the dialog once it says "Thank you. The report was filed. You are not told what becomes
+of it.". The **Reports** list of the Admin section is under [Admin Screens](#admin-screens).
+
+```text
+right-click "buy my coins"
+click "Report message…"
+wait-text "Reason (optional)" 5000
+type "third time today"
+click-id message-report-send 1
+wait-text "Thank you. The report was filed. You are not told what becomes of it." 10000
+click-id message-report-cancel 1
 ```
 
 ### Video
@@ -2072,7 +2142,7 @@ own profile through the confirmation, whose button does nothing before its box i
 `#general` must come back. Then a second window with an empty profile restores the same file from
 its first-run screen, through the same confirmation, signs in as alice and opens bob's old
 encrypted message. Neither window may print the passphrase.
-The three windows (step 19 opens the last) take screenshots on the way (`01-…` to `95-…`, with
+The three windows (step 19 opens the last) take screenshots on the way (`01-…` to `97-…`, with
 some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
 `58b-history-long.bmp`). The script reads
 their names from the `screenshot` lines of the GUI scripts it generates, deletes any files with
@@ -2097,6 +2167,16 @@ must go from it when alice's session takes the role away. Then (protocol 47, #11
 (required)" and sends nothing without one, and with one dave must print `session_ended` `banned`
 with that reason and SQL must find the log's entry with carol's name; **Ban…** on alice, an admin,
 does nothing.
+Step 20 (#267) is reports. Before the windows open, carol posts a message in `#general` and bob
+reports it with a reason, so alice's gear counts it. After step 15 alice scrolls to **Reports** in
+Server settings → Admin and reads it verified, with bob's reason; **Delete message…** and
+**Delete for everyone** delete the message while the report keeps its text; **Close report…**
+scrolls its form into view, and Return closes the report, which she finds under **Closed** with
+her note (SQL must find it closed by her and the message deleted); **Kick…** on it opens the
+Members table's confirmation, and the kick must be in the moderation log. At the end carol,
+without the role again, reports bob's remaining message from its menu: the dialog shows the text
+and who gets it, answers that the report was filed, and alice's headless session must list it
+verified.
 `dev/ui-smoke.sh 127.0.0.1:12345` also runs on the host against any server.
 
 ## Voice Engine Loopback

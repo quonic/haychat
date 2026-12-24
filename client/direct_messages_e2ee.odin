@@ -437,6 +437,8 @@ State_directKeysChanged :: proc(state: ^State, serverID: int) {
 	State_roomChainsKeysChanged(state, serverID)
 	// Plaintext room messages (room_signatures.odin) that waited for their senders' keys.
 	State_roomMessagesKeysChanged(state, serverID)
+	// Reports (message_reports.odin) that waited for their senders' keys.
+	State_messageReportsKeysChanged(state, serverID)
 	// Encrypted voice (voice_e2ee.odin): rotations and voice keys that waited for pins.
 	State_voiceE2EEKeysChanged(state, serverID)
 	cacheIndex := State_serverDirectCacheIndex(state^, serverID)

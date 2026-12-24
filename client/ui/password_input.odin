@@ -240,7 +240,8 @@ passwordInsert :: proc(
 			kept += 1
 		}
 	}
-	changed := TextEdit_insert(st, buf, text[:kept], maxBytes)
+	// Nothing left to insert changes nothing: it must not delete what is selected.
+	changed := kept > 0 && TextEdit_insert(st, buf, text[:kept], maxBytes)
 	crypto.zero_explicit(raw_data(bytes), len(bytes))
 	return changed
 }

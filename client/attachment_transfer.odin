@@ -209,7 +209,6 @@ ClientTransferChunk :: struct {
 	data:   []u8,
 }
 
-@(private = "file")
 ClientTransfer :: struct {
 	id:           int,
 	direction:    ClientTransferDirection,
@@ -2127,7 +2126,6 @@ clientTransferResumeSealed :: proc(
 // stored blob's SHA-256 is the message's and, for an encrypted file, the last chunk was opened
 // and every byte of the layout consumed. The hash says nothing about what was written, so the
 // written size must be the file's too: an encrypted file is saved without its padding.
-@(private = "file")
 clientTransferDownloadChecks :: proc(transfer: ^ClientTransfer) -> bool {
 	if transfer.expect.encrypted {
 		opened := common.AttachmentOpener_finish(&transfer.opener, transfer.expect.sha256)

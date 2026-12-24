@@ -373,11 +373,16 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_pollKeyBackup(&state) {
 			redraw = true
 		}
-		// A link another process passed on shows its confirmation.
+		// A link another process passed on shows its confirmation, in front of the browser it was
+		// opened in.
 		if State_pollLinkHandoff(&state) {
 			redraw = true
+			if script == nil {
+				windowRaise(window)
+			}
 		}
 		if WindowRaiseWatch_poll(&raiseWatch) {
+			fmt.eprintln("[Info] Another start of HayChat on this profile asked for this window")
 			windowRaise(window)
 		}
 		// Encrypted voice (voice_e2ee.odin): timed rotations, epoch grace and key requests.

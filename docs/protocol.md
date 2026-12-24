@@ -207,6 +207,7 @@ version below therefore needs clients and servers rebuilt together.
 | 45 | Deleting other people's room messages as a permission (#154): `ServerPermission.ManageMessages` (9, [assignable](#roles-and-server-permissions-protocol-23)) and `RoomPermission.ManageMessages` (7, [for roles only](#room-permissions-and-role-rooms-protocol-24)); a [moderation delete](#editing-and-deleting-messages-protocol-30) is an admin's or a holder's. No new message type and no schema migration |
 | 46 | The answer to a sign-in is sealed (#290 step 1, [above](#what-a-sign-in-shows-protocol-46)): `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` and `ServerProtocolError` are sent sealed as soon as the session has keys, so the answer is packet 0 of the server's control counter, and clients neither accept an unencrypted answer nor believe an unencrypted refusal; "Unsupported protocol version" no longer stops a client, which tries again every half minute. No payload, message type or schema migration changed. A version refusal still comes before any keys and is readable in both directions |
 | 47 | Role hierarchy (#113, [below](#role-hierarchy-and-moderation-log-protocol-47)): `RoleSummary.position` is the role's rank, `ServerPermission` ManageRoles 4, KickMembers 6, BanMembers 7 and RenameMembers 8 can be given to roles, `ClientAdminMoveRole` (`AdminAction.MoveRole` 14; `ClientAdminSaveRole` lost `position`), `ClientAdminListModerationLog`/`ServerAdminModerationLog` and `ClientAdminListBans`/`ServerAdminBans` (wire values 250 to 254), with schema migration 25 |
+| 48 | Reporting a message to those who moderate, with the sender's signature as proof (#267, [below](#message-reports-protocol-48)): `ClientReportMessage`, `ServerMessageReportResult`, `ClientListMessageReports`, `ServerMessageReports`, `ClientCloseMessageReport` and `ServerMessageReportChanged` (wire values 255 to 260), with schema migration 26 (`message_reports`, `message_report_files`) |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -652,6 +653,119 @@ which one it was about.
   distributed: it waits for a new chain in the first case and goes back to the draft in the
   second. Messages in flight, in those rooms or in others, stay in flight, so none is sent twice.
 
+## Message reports (protocol 48)
+
+Issue #267. A reader hands one message to the people who moderate, who can check for themselves
+who wrote it, also when it was encrypted and they were never in the conversation. Every message
+is signed by its sender, and neither the reporter nor the server can make that signature, so a
+report needs no new cryptography: it carries the signed bytes and, for a sealed message, the key
+that opens them (`common/message_reports.odin`).
+
+**One version of one message.** A report is about the original text or about one edit, named by
+its client message ID (`originalClientMessageId` is the message's, `clientMessageId` the
+version's; they are equal for the original). It holds:
+
+| | Plaintext version | Sealed version |
+| --- | --- | --- |
+| Signed bytes | `content` and `signature` | A room's `SealedRoomMessage`; a direct message's envelope, version 1 as it is, version 2 without its wraps (`directMessageEvidence`) |
+| Key | None | `messageKey`, 32 bytes |
+
+- **What the key opens.** In a room, the message key of one index of a sender chain: the chain
+  key, and so every other index, does not follow from it (`deriveSenderMessageKey` is one-way). In
+  a direct message, the random key of that one envelope. An edit has its own index or envelope,
+  so the key of an edit does not open the original, nor the other way round. The one thing that
+  goes with it is the message's files: their keys are inside the original's plaintext.
+- **Where the bytes come from.** The server copies them, the version's time and the file list from
+  its own rows. The reporter's client sends the bytes it has as well; the server looks at them
+  only when its row holds none, because the message was deleted in the meantime, and stores them
+  only after checking the sender's signature, the client message ID and, for a sealed room
+  message, the position on the sender chain that the row still holds. The server never opens a
+  message and does not check the key.
+
+**Filing.** `ClientReportMessage{kind, conversationId, messageId, originalClientMessageId,
+clientMessageId, messageKey, reason, content, signature, sealed}`, with `conversationId` the room
+or the peer. The answer is `ServerMessageReportResult{kind, conversationId, messageId,
+clientMessageId, status, noHandler}`, to the asking session only. The router refuses a malformed
+one as `Invalid`; everything else one statement decides, in this order:
+
+| Status | Meaning |
+| --- | --- |
+| `OwnMessage` (4) | The reporter sent it |
+| `NotFound` (3) | No such message or version, or none this account can read: a member of the room past the From join cut, or a side of the direct conversation |
+| `AlreadyReported` (5) | This account has an open report on this version |
+| `TooMany` (6) | 10 reports in 60 minutes (`MESSAGE_REPORTS_PER_HOUR`) |
+| `TooManyOpen` (7) | 50 open reports (`MESSAGE_REPORTS_OPEN_MAX`) |
+| `NoEvidence` (8) | The message is deleted and the bytes sent along are not what its sender signed |
+| `Invalid` (2) | A key for a plaintext version, or none for a sealed one |
+| `Filed` (1) | Stored. `noHandler` says that nobody can read it as things are, because it is about the server's only admin (a banned one does not count) |
+
+The reason is optional: at most 500 bytes of UTF-8 without control characters.
+
+**Who handles a report.** One rule (`DATABASE_HANDLES_REPORT_SQL`) decides who lists it, closes
+it, downloads its files and is told about it, each time from the roles and memberships of that
+moment:
+
+- never the account the report is about, admin or not;
+- never a banned account, whose request may still be waiting when the ban goes through (it cannot
+  file a report then either: `NotFound`);
+- an admin every other report;
+- a holder of [Manage messages](#room-permissions-and-role-rooms-protocol-24) in the message's
+  room those on messages it could delete: it is a member, the message is past its From join cut,
+  and it [outranks](#role-hierarchy-and-moderation-log-protocol-47) the sender.
+
+So the admins handle the reports about each other, two moderators of the same rank not those about
+each other, and reports on direct messages, and on messages of a room deleted since, are for
+admins only.
+
+- `ClientListMessageReports{closed, beforeId, countOnly}` is answered by
+  `ServerMessageReports{closed, beforeId, countOnly, entries, hasMore, openCount}`: at most 20
+  `MessageReportEntry`, newest first, paged by report ID like history. `countOnly` asks for
+  `openCount` alone, for a badge. An account that handles nothing gets an empty page and 0, not a
+  refusal.
+- `ClientCloseMessageReport{reportId, note}` closes an open report. It is refused with "Report not
+  found" (also for one this account does not handle), "This report is already closed" or "The note
+  must be at most 500 bytes, without control characters". A closed report stays closed; the
+  message can be reported again.
+- `ServerMessageReportChanged{reportId, closed, closedById, closedAt, note}` goes to every session
+  of the accounts that handle the report when it is filed and when it is closed. It moves their
+  open count by one. Nobody else is told: the reported account hears of no message, no count and
+  no change to its message, and the reporter hears nothing after the answer.
+- After the server lost its database connection and has it back (#276), it sends every session a
+  `ServerMessageReports` with `countOnly` that nobody asked for: 0 for an account that handles
+  nothing, the reported one included.
+- A handler may download the files of a reported original while the report and the files exist,
+  through the ordinary `ClientAttachmentDownloadBegin`; the download check has this as one more
+  case. A sealed file opens with the key inside the message.
+
+**Checking.** The handler's client runs `checkMessageReport` with its own pin of the sender's
+identity key and the pinned server key. A sender it has not met is fetched and pinned as for any
+message. Nothing the server says replaces a step of this:
+
+1. The signature. It covers the server, the room or both sides of a direct conversation, the
+   sender, the client message ID, a plaintext message's files, a plaintext edit's original and,
+   in a room's sealed message, its epoch, chain and index. If it does not verify, the report is
+   `NotSigned`.
+2. For a sealed version, the body must open with the disclosed key, else `WrongKey`.
+3. A sealed edit names its original in its `"replaces"`: that must be the original the report
+   names, and an original must have none, else `WrongVersion`.
+4. Only then is it `Verified` and its text shown. The text of any other report is never shown,
+   and neither is that of a report whose sender's key the client cannot get.
+
+**How often.** The limits above count reports that were filed. Besides them, a session has 60
+requests about reports (`ClientReportMessage`, `ClientListMessageReports` and
+`ClientCloseMessageReport` together, refused ones included; `MESSAGE_REPORT_REQUESTS_BURST`), and
+gets one back every second. Without one left, a request is refused unread with a
+`ServerProtocolError` "Too many report requests; try again in a minute". The session stays.
+
+A verified report does not prove when the message was sent, that others received it, that the
+sender was still a member then, or what was said around it; and the reporter's name and both
+times are the server's word.
+
+**How long it is kept.** Until a handler closes it, then 90 days; the hourly pass then deletes the
+row with the copied bytes and the key. Deleting the message or the room does not touch the report.
+Deleting the reported account deletes the reports about it; the reports an account filed or closed
+stay without its name.
+
 ## Roles and server permissions (protocol 23)
 
 The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#roles-and-permissions).
@@ -710,8 +824,8 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   rank and is in no room for the statement that carries it out, which refuses the change like one
   from an account that never had them. Requests that need no permission are refused as well: a
   direct message ("Unknown direct message recipient"), its edit or delete ("Message not found", or
-  "Invalid encrypted direct message" for a sealed edit), an upload to an account, a read marker
-  and a room key; an encryption key and the rejection of a room key are dropped without an answer.
+  "Invalid encrypted direct message" for a sealed edit), a report (`NotFound`), an upload to an
+  account, a read marker and a room key; an encryption key and the rejection of a room key are dropped without an answer.
 - **Roles.** `ClientAdminSaveRole` creates a role below every other and never moves one.
   `ClientAdminMoveRole{roleId, belowRoleId}` puts a role just below another (the ID of `admin`: at
   the top), answered by `ServerAdminActionResult{MoveRole, roleId}`; a move that changes the order

@@ -132,6 +132,8 @@ State_pictureRule :: proc(state: ^State, ref: AttachmentFileRef) -> PictureRule 
 		return .TooLarge
 	case !Config_pictureAutoLoad(state.config),
 	     file.storedSize > PICTURE_AUTO_BYTES_MAX,
+	     // Someone reported it (#267): whoever handles the report decides whether to look.
+	     ref.reportID > 0,
 	     !State_picturesLoadHere(state, ref.serverID, ref.kind, ref.conversationID):
 		return .Ask
 	}

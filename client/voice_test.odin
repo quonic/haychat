@@ -776,7 +776,13 @@ testVoiceEngineStopsWhileRunningFlatOut :: proc(t: ^testing.T) {
 		engine = engine,
 	}
 	pusherThread := thread.create_and_start_with_data(&pusher, voiceTestPush, context)
-	time.sleep(50 * time.Millisecond)
+	// Stopped while it runs, however long a busy machine takes to start its threads.
+	for _ in 0 ..< 100 {
+		time.sleep(50 * time.Millisecond)
+		if VoiceEngine_snapshot(engine).stats.framesPlayed > 0 {
+			break
+		}
+	}
 	VoiceEngine_stop(engine)
 	sync.atomic_store(&pusher.stop, true)
 	thread.join(pusherThread)
