@@ -313,7 +313,6 @@ updateSystemFonts :: proc(ctx: ^Context) -> bool {
 		}
 		slot := &fonts.fonts[index]
 		if slot.font != nil {
-			ttf.RemoveFallbackFont(ctx.fonts[slot.fontID], slot.font)
 			forgetShapedText(ctx.fonts[slot.fontID])
 			systemfont.closeFont(slot.font)
 		}

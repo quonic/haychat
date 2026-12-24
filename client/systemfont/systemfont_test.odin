@@ -264,3 +264,38 @@ testLoaderLimits :: proc(t: ^testing.T) {
 	Loader_stop(&loader)
 	free_all(context.temp_allocator)
 }
+
+// Whoever quits waits for one character at most, not for the rest of a request.
+@(test)
+testLoaderStopsWithinARequest :: proc(t: ^testing.T) {
+	Search :: struct {
+		loader: Loader,
+		asked:  int,
+	}
+	search: Search
+	search.loader.finder = {
+		data = &search,
+		find = proc(data: rawptr, char: rune, language: Language, bold: bool) -> (FontFile, bool) {
+			search := (^Search)(data)
+			sync.atomic_add(&search.asked, 1)
+			for _ in 0 ..< 5000 {
+				sync.lock(&search.loader.mutex)
+				stopping := search.loader.stopping
+				sync.unlock(&search.loader.mutex)
+				if stopping {
+					break
+				}
+				time.sleep(time.Millisecond)
+			}
+			return {}, false
+		},
+	}
+	request: Request
+	append(&request.chars, '中', '国', 'א')
+	_ = Loader_ask(&search.loader, request)
+	for sync.atomic_load(&search.asked) == 0 {
+		time.sleep(time.Millisecond)
+	}
+	Loader_stop(&search.loader)
+	testing.expect_value(t, search.asked, 1)
+}

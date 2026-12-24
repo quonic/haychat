@@ -13,10 +13,12 @@ testWindowsFonts :: proc(t: ^testing.T) {
 	defer finder.destroy(finder.data)
 	for char in "中們か한אعກกខनதකአߊᏣမཀᠮꀀހᥐᦀꡀꦏ𠮷♞𓀀∰ա" {
 		for bold in ([]bool{false, true}) {
-			file, found := finder.find(finder.data, char, languageOf(char, .ChineseSimplified), bold)
+			language := languageOf(char, .ChineseSimplified)
+			file, found := finder.find(finder.data, char, language, bold)
 			testing.expectf(t, found, "expected a font with %U", char)
 			font := openFont(file, 15)
-			testing.expectf(t, ttf.FontHasGlyph(font, u32(char)), "%U is not in %q", char, file.path)
+			has := ttf.FontHasGlyph(font, u32(char))
+			testing.expectf(t, has, "%U is not in %q", char, file.path)
 			closeFont(font)
 		}
 	}

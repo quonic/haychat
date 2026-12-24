@@ -82,7 +82,8 @@ FontsTest_destroy :: proc(test: ^FontsTest) {
 	free_all(context.temp_allocator)
 }
 
-// A font for each Chinese character, one for Devanagari and one for Thai, and none for Georgian.
+// A font for each Chinese character, one for Devanagari and an "a", one for Thai, one for Bengali
+// and Tamil together, and none for Georgian.
 @(private = "file")
 fontsTestFind :: proc(
 	data: rawptr,
@@ -99,13 +100,15 @@ fontsTestFind :: proc(
 	advance := fontsTestAdvance(char) + (bold ? 500 : 0)
 	switch char {
 	case 'न', 'म', 'े':
-		characters = {'न', 'म', 'े'}
+		characters = {'a', 'न', 'म', 'े'}
 	case 'ก', 'า':
 		characters = {'ก', 'า'}
+	case 'ক', 'க':
+		characters = {'ক', 'க'}
 	case 'ა' ..= 'ჰ':
 		return {}, false
 	}
-	name := fmt.tprintf("%s/%x-%v.ttf", test.directory, int(characters[0]), bold)
+	name := fmt.tprintf("%s/%x-%v.ttf", test.directory, int(characters[len(characters) - 1]), bold)
 	if !os.exists(name) {
 		testfont.write(name, characters, advance, bold)
 	}
@@ -159,13 +162,33 @@ FontsTest_settle :: proc(test: ^FontsTest, texts: ..string) {
 		if !test.ctx.systemFonts.loader.waiting {
 			return
 		}
-		start := time.tick_now()
-		for !updateSystemFonts(&test.ctx) {
-			assert(time.tick_since(start) < 30 * time.Second, "expected an answer")
-			time.sleep(time.Millisecond)
-		}
+		FontsTest_answer(test)
 	}
 	assert(false, "expected the texts to have what fonts they can get")
+}
+
+// As FontsTest_settle, with a text in bold and nothing else.
+@(private = "file")
+FontsTest_settleBold :: proc(test: ^FontsTest, text: string) {
+	for _ in 0 ..< 100 {
+		beginFrame(&test.ctx)
+		_ = FontsTest_width(test, text, .Bold)
+		endFrame(&test.ctx)
+		if !test.ctx.systemFonts.loader.waiting {
+			return
+		}
+		FontsTest_answer(test)
+	}
+	assert(false, "expected the text to have what fonts it can get")
+}
+
+@(private = "file")
+FontsTest_answer :: proc(test: ^FontsTest) {
+	start := time.tick_now()
+	for !updateSystemFonts(&test.ctx) {
+		assert(time.tick_since(start) < 30 * time.Second, "expected an answer")
+		time.sleep(time.Millisecond)
+	}
 }
 
 @(private = "file")
@@ -232,17 +255,30 @@ testSystemFontsTakeThePlaceOfBoxes :: proc(t: ^testing.T) {
 		fontsTestWidth(fontsTestText(3, 1)),
 	)
 	testing.expect_value(t, FontsTest_asked(&test), 2)
-	for _ in 0 ..< 1000 {
-		beginFrame(&test.ctx)
-		_ = FontsTest_width(&test, text, .Bold)
-		endFrame(&test.ctx)
-		_ = updateSystemFonts(&test.ctx)
-		if FontsTest_asked(&test) == 4 && !test.ctx.systemFonts.loader.waiting {
-			break
-		}
-		time.sleep(time.Millisecond)
-	}
+	FontsTest_settleBold(&test, text)
+	testing.expect_value(t, FontsTest_asked(&test), 4)
 	testing.expect_value(t, FontsTest_width(&test, text, .Bold), fontsTestWidth(text) + 2 * box)
+	testing.expect_value(t, FontsTest_width(&test, text), fontsTestWidth(text))
+
+	// An emoji is the client's own, and what a frame misses in two styles is asked for in turn.
+	FontsTest_settle(&test, text, "\U0001f980")
+	testing.expect_value(t, FontsTest_asked(&test), 4)
+	regular, bold := fontsTestText(10, 1), fontsTestText(11, 1)
+	beginFrame(&test.ctx)
+	_, _ = FontsTest_width(&test, regular), FontsTest_width(&test, bold, .Bold)
+	endFrame(&test.ctx)
+	FontsTest_answer(&test)
+	testing.expect_value(t, FontsTest_asked(&test), 5)
+	testing.expect_value(t, FontsTest_width(&test, regular), fontsTestWidth(regular))
+	testing.expect_value(t, FontsTest_width(&test, bold, .Bold), box)
+
+	// An answer for a size that has changed since is of no use.
+	assert(setScale(&test.ctx, 2), "expected the fonts in another size")
+	FontsTest_frame(&test, text)
+	assert(setScale(&test.ctx, 1), "expected the fonts in the first size")
+	FontsTest_answer(&test)
+	testing.expect_value(t, FontsTest_open(&test), 0)
+	FontsTest_settle(&test, text)
 	testing.expect_value(t, FontsTest_width(&test, text), fontsTestWidth(text))
 
 	// The fonts go with the display's scale, and come back in the new size.
@@ -344,6 +380,22 @@ testSystemFontsHaveALimit :: proc(t: ^testing.T) {
 			testing.expect_value(t, FontsTest_width(&test, text), fontsTestWidth(text))
 		}
 	}
+
+	// A text in bold takes the places of the text that went first, which is boxes again.
+	FontsTest_frame(&test, ..texts[1:last])
+	for _ in 0 ..< 3 {
+		FontsTest_frame(&test) // Every font is free now.
+	}
+	FontsTest_settleBold(&test, texts[0])
+	testing.expect_value(t, FontsTest_open(&test), SYSTEM_FONTS_MAX)
+	box := f32(TEST_EMBEDDED_ADVANCE * TEST_FONT_SIZE / 1000)
+	for text, index in texts {
+		width := fontsTestWidth(text)
+		if index == 0 || index == last {
+			width = SYSTEM_FONTS_PER_TEXT_MAX * box
+		}
+		testing.expect_value(t, FontsTest_width(&test, text), width)
+	}
 }
 
 // A text of one script with vowel signs is laid out by that script's font, so that its last ones
@@ -362,7 +414,7 @@ testSystemFontsLeadTextsOfOneScript :: proc(t: ^testing.T) {
 		return ttf.GetTextScript(textGet(&test.ctx, 7, .Regular, str).ptr)
 	}
 
-	FontsTest_settle(&test, "नमे", "กา", fontsTestText(0, 1))
+	FontsTest_settle(&test, "नमे", "กา", fontsTestText(0, 1), "ক")
 	testing.expect(t, leads(&test, "नमे"), "expected Devanagari's font first")
 	testing.expect_value(t, script(&test, "नमे"), ttf.GetGlyphScript('न'))
 	testing.expect(t, leads(&test, "ok: กา"), "expected Thai's font first, also after Latin")
@@ -371,7 +423,12 @@ testSystemFontsLeadTextsOfOneScript :: proc(t: ^testing.T) {
 	box := f32(TEST_EMBEDDED_ADVANCE * TEST_FONT_SIZE / 1000)
 	testing.expect_value(t, FontsTest_width(&test, "ok: ก"), 4 * box + TEST_FONT_SIZE)
 
-	others := [?]string{"plain", "नमे กา", fontsTestText(0, 1), "न" + "\u4e00"}
+	// So is a text cut to its width: this font's "a" is wider than the embedded one's.
+	testing.expect_value(t, textFitted(&test.ctx, .Regular, "नaaaa", 7 * box), "नaa…")
+
+	testing.expect(t, leads(&test, "ক"), "expected Bengali's font first")
+	// The last one has two scripts in one font.
+	others := [?]string{"plain", "नमे กา", fontsTestText(0, 1), "न" + "\u4e00", "ক க"}
 	for other in others {
 		testing.expectf(t, !leads(&test, other), "expected the embedded font first in %q", other)
 		testing.expect_value(t, script(&test, other), 0)
