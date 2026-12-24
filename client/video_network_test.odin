@@ -464,6 +464,22 @@ testVideoPacerHoldsToTheRate :: proc(t: ^testing.T) {
 // The session's rates stay under the caps the server announced (#231), so that the relay's
 // bucket, which has the caps' own rate and burst, drops nothing although datagrams take up to
 // 40 ms more or less to arrive.
+// time.sleep drops the part of a millisecond on Windows (Sleep): a wait must be rounded up there,
+// or the send loop spins through the end of each.
+@(test)
+testVideoPaceSleepIsNeverCutShort :: proc(t: ^testing.T) {
+	for wait in ([]time.Duration{1, 999_999, time.Millisecond, 2_100_000, 19_999_999}) {
+		whole := videoPaceSleepDuration(wait, true)
+		assert(
+			whole % time.Millisecond == 0 && whole >= wait && whole < wait + time.Millisecond,
+			fmt.tprintf("expected %v rounded up to a whole millisecond, got %v", wait, whole),
+		)
+		exact := videoPaceSleepDuration(wait, false)
+		assert(exact == wait, fmt.tprintf("expected %v unchanged, got %v", wait, exact))
+	}
+	assert(videoPaceSleepDuration(0, true) == 0, "expected no wait to stay none")
+}
+
 @(test)
 testVideoSessionPacesUnderTheAnnouncedCaps :: proc(t: ^testing.T) {
 	limits := common.VideoSessionLimits {

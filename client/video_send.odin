@@ -375,12 +375,26 @@ VideoStreamSender_seal :: proc(
 	return stream.sealBuffer[:n]
 }
 
+// What to ask of time.sleep to sleep at least duration. On Windows it counts in milliseconds and
+// drops the rest: the end of a wait would return at once, and the loop around it, which takes
+// the worker lock every time, would spin until the wait is over.
+videoPaceSleepDuration :: proc(
+	duration: time.Duration,
+	wholeMilliseconds := ODIN_OS == .Windows,
+) -> time.Duration {
+	if !wholeMilliseconds {
+		return duration
+	}
+	return (duration + time.Millisecond - 1) / time.Millisecond * time.Millisecond
+}
+
 @(private = "file")
 videoPaceSleep :: proc(stream: ^VideoStreamSender, waitNS: i64) {
-	sleepNS := min(waitNS, i64(VIDEO_PACE_SLEEP_MAX_MS) * 1_000_000)
-	time.sleep(time.Duration(sleepNS))
+	longest := time.Duration(VIDEO_PACE_SLEEP_MAX_MS) * time.Millisecond
+	duration := videoPaceSleepDuration(min(time.Duration(waitNS), longest))
+	time.sleep(duration)
 	videoSendAdd(&stream.stats.paceWaits, 1)
-	videoSendAdd(&stream.stats.paceWaitTotalUS, u64(sleepNS / 1000))
+	videoSendAdd(&stream.stats.paceWaitTotalUS, u64(duration / time.Microsecond))
 }
 
 // How long fragment index of a frame must wait, at nowNS, for its time in the frame's spread,
