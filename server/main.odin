@@ -66,6 +66,9 @@ PendingDBRequestType :: enum {
 	RestrictedChanges,
 	Register,
 	InviteAction,
+	// #164: a session's invite list read again because a room change revoked codes in it. The
+	// session did not ask, so a failure is not answered.
+	InviteListUpdate,
 	RegistrationRequests,
 	RegistrationMode,
 	// Attachments (router_attachments.odin, protocol 26): one statement of a transfer step, the
@@ -915,7 +918,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 					message,
 				)
 			}
-		case .VisibleRecipients, .LoadRestrictedUsers, .RestrictedChanges:
+		case .VisibleRecipients, .LoadRestrictedUsers, .RestrictedChanges, .InviteListUpdate:
 		case .LoadVideoSettings:
 			// The video tick asks again (MainRouterState_videoTick).
 			state.video.loadPending = false
@@ -2290,6 +2293,7 @@ MainRouterState_handleDatabaseResult :: proc(
 			},
 		)
 		MainRouterState_sendAdminRoomChanged(pm, state, request.roomID, .Edited)
+		MainRouterState_refreshInviteLists(pm, state, mutation.revokedInviteCreatorIDs[:])
 	case .ListEditRoomRecipients:
 		members, membersOK := response.result.(common.DatabaseRoomMemberListResult)
 		if MainRouterState_databaseFailed(pm, state, request.peerID, response, membersOK) {
@@ -2375,6 +2379,7 @@ MainRouterState_handleDatabaseResult :: proc(
 			}
 		}
 		MainRouterState_sendAdminRoomChanged(pm, state, request.roomID, .Deleted)
+		MainRouterState_refreshInviteLists(pm, state, mutation.revokedInviteCreatorIDs[:])
 	case .RoomMemberAction:
 		MainRouterState_handleRoomMemberActionResult(pm, state, request, response)
 	case .AdminListRooms:
@@ -2425,6 +2430,8 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handleRegisterResult(pm, state, request, response)
 	case .InviteAction:
 		MainRouterState_handleInviteResult(pm, state, request, response)
+	case .InviteListUpdate:
+		MainRouterState_handleInviteListUpdateResult(pm, state, request, response)
 	case .RegistrationRequests:
 		MainRouterState_handleRegistrationRequestsResult(pm, state, request, response)
 	case .RegistrationMode:

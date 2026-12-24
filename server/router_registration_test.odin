@@ -1622,3 +1622,220 @@ testRoomMadePublicRefreshesRestrictedUserLists :: proc(t: ^testing.T) {
 		fmt.tprintf("expected one fresh list for bob, carol and erin's two sessions, got %v", listed),
 	)
 }
+
+// #164: a room change that revoked codes sends the invite list again to the sessions that may
+// list one of them: admins, and the codes' creators while they hold CreateInvites. A change
+// that revoked none reads no list, and a list that cannot be read says nothing to a session
+// that did not ask.
+@(test)
+testRoomChangeRefreshesInviteLists :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	// Peer 1 the admin who changes the room, 2 bob, who made a revoked code, 3 carol, who may
+	// make codes but made none of these, 4 dave, who made one and lost the permission since.
+	nicknames := [?]string{"admin", "bob", "carol", "dave"}
+	transports: [len(nicknames)]common.TransportState
+	defer for &transport in transports {
+		common.TransportState_deinit(&transport)
+	}
+	connected: [len(nicknames)]RouterTestPeer
+	peers := connected[:]
+	for nickname, index in nicknames {
+		peerID := u32(index + 1)
+		h.state.connectedPeers[peerID] = true
+		MainRouterState_setPeerSession(&h.state, peerID, RouterPeerSession_init())
+		transports[index] = routerCompleteHandshake(
+			&h,
+			peerID,
+			userID = index + 1,
+			nickname = nickname,
+			isAdmin = index == 0,
+		)
+		connected[index] = {peerID, &transports[index]}
+		// The sign-in's presence goes before the next handshake reads its own messages.
+		routerRegistrationTestDrainNetwork(&h, peers[:index + 1])
+	}
+	permissions := []common.ServerPermissions {
+		common.SERVER_PERMISSIONS_ALL,
+		{.CreateInvites},
+		{.CreateInvites},
+		{},
+	}
+	for held, index in permissions {
+		if session, ok := &h.state.peerSessions[u32(index + 1)]; ok {
+			session.permissions = held
+		}
+	}
+
+	// Asks for a delete or an edit of room 8 as the admin (the first peer) and answers it with a
+	// result that revoked creators' codes. Returns the list reads that followed, by peer.
+	change :: proc(
+		h: ^RouterTestHarness,
+		peers: []RouterTestPeer,
+		deletes: bool,
+		creators: []int,
+	) -> map[u32]u64 {
+		if deletes {
+			routerTestSendSealed(
+				h,
+				peers[0].transport,
+				1,
+				.ClientDeleteRoom,
+				common.ClientDeleteRoomPayload{roomId = 8},
+			)
+		} else {
+			routerTestSendSealed(
+				h,
+				peers[0].transport,
+				1,
+				.ClientEditRoom,
+				common.ClientEditRoomPayload {
+					roomId = 8,
+					name = "lounge",
+					roomType = .ChatAndVoice,
+					access = .Public,
+				},
+			)
+		}
+		query := routerPollDatabaseQuery(h)
+		IPC__database_query_request_deinit(query.request)
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			query.request_id,
+			common.DatabaseQueryResponse {
+				success = true,
+				result = common.DatabaseRoomMutationResult {
+					room = {
+						id = 8,
+						name = strings.clone("lounge"),
+						description = strings.clone(""),
+						roomType = .ChatAndVoice,
+						access = .Public,
+						historyVisibility = .Full,
+					},
+					changed = true,
+					revokedInviteCreatorIDs = slice.clone_to_dynamic(creators),
+				},
+			},
+		)
+		routerRegistrationTestDrainNetwork(h, peers)
+		lists: map[u32]u64
+		for {
+			msg, err := IPC_Client_poll(h.databaseFd)
+			if err != nil {
+				break
+			}
+			read, isQuery := msg.(DatabaseQuery)
+			if !isQuery {
+				continue
+			}
+			if invite, isInvite := read.request.(common.DatabaseInviteRequest); isInvite {
+				pending := h.state.pendingDatabaseRequests[read.request_id]
+				session, _ := MainRouterState_getPeerSession(&h.state, pending.peerID)
+				assert(
+					invite.action == .List &&
+					invite.actorUserId == session.authenticatedUserID &&
+					pending.peerID not_in lists,
+					fmt.tprintf("expected one list per session as itself, got %v", invite),
+				)
+				lists[pending.peerID] = read.request_id
+			}
+			if _, isMembers := read.request.(common.DatabaseRoomMemberListRequest); isMembers {
+				// The edit's fan-out to the members: none here.
+				MainRouterState_handleDatabaseResult(
+					&h.pm,
+					&h.state,
+					read.request_id,
+					common.DatabaseQueryResponse {
+						success = true,
+						result = common.DatabaseRoomMemberListResult{roomFound = true},
+					},
+				)
+			}
+			IPC__database_query_request_deinit(read.request)
+		}
+		return lists
+	}
+
+	for deletes in ([]bool{true, false}) {
+		none := change(&h, peers, deletes, {})
+		defer delete(none)
+		assert(len(none) == 0, "expected no list read when nothing was revoked")
+
+		lists := change(&h, peers, deletes, {2, 4})
+		defer delete(lists)
+		assert(
+			len(lists) == 2 && 1 in lists && 2 in lists,
+			fmt.tprintf("expected the admin's and bob's lists read, got %v", lists),
+		)
+		// bob's arrives; the admin's fails and nothing is said about it.
+		invites := make([dynamic]common.InviteSummary)
+		append(
+			&invites,
+			common.InviteSummary {
+				id = 9,
+				note = strings.clone("for the lounge"),
+				createdBy = 2,
+				createdByNickname = strings.clone("bob"),
+				createdAt = strings.clone("2026-12-24"),
+				expiresAt = strings.clone(""),
+				revoked = true,
+				restricted = true,
+			},
+		)
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			lists[2],
+			common.DatabaseQueryResponse {
+				success = true,
+				result = common.DatabaseInviteResult{outcome = .Applied, invites = invites},
+			},
+		)
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			lists[1],
+			common.DatabaseQueryResponse {
+				success = false,
+				message = strings.clone("connection lost"),
+			},
+		)
+		recipient, packet := routerTestReceive(&h, peers)
+		defer delete(packet.payload)
+		payload: common.ServerInviteListPayload
+		assert(
+			recipient == 2 &&
+			packet.messageType == .ServerInviteList &&
+			cbor.unmarshal(packet.payload, &payload) == nil,
+			fmt.tprintf("expected bob's list, got %v for %d", packet.messageType, recipient),
+		)
+		defer common.ServerInviteListPayload_deinit(&payload)
+		assert(
+			len(payload.invites) == 1 && payload.invites[0].id == 9 && payload.invites[0].revoked,
+			fmt.tprintf("expected the revoked code, got %v", payload.invites),
+		)
+		routerTestExpectNoNetworkMessage(&h, "expected no error for a list nobody asked for")
+	}
+
+	// A permission lost between the change and the read is as quiet, and so is a database that
+	// goes away.
+	lists := change(&h, peers, true, {2})
+	defer delete(lists)
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		lists[2],
+		common.DatabaseQueryResponse {
+			success = true,
+			result = common.DatabaseInviteResult{outcome = .NotPermitted},
+		},
+	)
+	MainRouterState_failPendingDatabaseRequests(&h.pm, &h.state, "Database service restarted")
+	routerTestExpectNoNetworkMessage(&h, "expected no answer for a list nobody asked for")
+}

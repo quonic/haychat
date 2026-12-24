@@ -624,6 +624,10 @@ D7-D19). The rules in user terms are in
   `ClientListInvites` (every code for admins, one's own otherwise) → `ServerInviteList{invites}`;
   `ClientRevokeInvite{inviteId}` (admins any, others their own) → `ServerAdminActionResult
   {RevokeInvite 7, inviteId}`. A use is counted when a sign-up or a request is accepted.
+  Deleting a room, or an edit that leaves it Public or Role, revokes the room's codes in the
+  same statement (#164, no protocol change), and turning the room back later does not bring
+  them back. The server then sends `ServerInviteList`, unasked, to every session that may list
+  one of those codes: admins, and the CreateInvites holders who made them.
 - **Requests (D14, D18):** in Invite + approval mode a valid code without skip approval makes a
   request (one per key). `ClientListRegistrationRequests{includeDecided}` (ApproveRegistrations)
   → `ServerRegistrationRequests{requests, pendingCount}`; an approver's client sends it after

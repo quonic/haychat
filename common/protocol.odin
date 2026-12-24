@@ -458,7 +458,7 @@ MessageType :: enum {
 	ClientCreateInvite, // ClientCreateInvitePayload: CreateInvites holders
 	ServerInviteCreated, // ServerInviteCreatedPayload: the new code, the only time it is sent
 	ClientListInvites, // ClientListInvitesPayload: every code (admins) or one's own
-	ServerInviteList, // ServerInviteListPayload: answer to ClientListInvites
+	ServerInviteList, // ServerInviteListPayload: answer to ClientListInvites, or pushed (#164)
 	ClientRevokeInvite, // ClientRevokeInvitePayload: admins, or the code's creator
 	ClientListRegistrationRequests, // ClientListRegistrationRequestsPayload: approvers
 	ServerRegistrationRequests, // ServerRegistrationRequestsPayload: answer, with the count
@@ -2878,15 +2878,21 @@ RoomEditRefusal :: enum u8 {
 // Protocol 24: a create of a Role room lists its members (the access roles' holders) in
 // addedUserIDs, and an edit that made a Role room's members its holders lists the accounts it
 // removed in removedUserIDs (owned).
+//
+// #164: a delete, and an edit that leaves the room Public or Role, revokes the room's invite
+// codes. revokedInviteCreatorIDs (owned) lists who made the codes it revoked, each once, with 0
+// for one made without an account (deploy/sql/create-invite.sql); it is empty when no code was
+// revoked.
 DatabaseRoomMutationResult :: struct {
-	room:           RoomSummary,
-	changed:        bool,
-	isMember:       bool,
-	addedUserIDs:   [dynamic]int,
-	notPermitted:   bool,
-	memberUserIDs:  [dynamic]int,
-	refusal:        RoomEditRefusal,
-	removedUserIDs: [dynamic]int,
+	room:                    RoomSummary,
+	changed:                 bool,
+	isMember:                bool,
+	addedUserIDs:            [dynamic]int,
+	notPermitted:            bool,
+	memberUserIDs:           [dynamic]int,
+	refusal:                 RoomEditRefusal,
+	removedUserIDs:          [dynamic]int,
+	revokedInviteCreatorIDs: [dynamic]int,
 }
 
 // How a room member statement ended (protocol 15). Applied means the rules passed (changed says
