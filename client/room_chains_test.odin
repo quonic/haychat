@@ -2858,7 +2858,8 @@ testRoomChainsSealedEditsOpenOnTheSendersChain :: proc(t: ^testing.T) {
 	defer roomChainTestPairDeinit(&pair)
 	alice, bob := &pair.alice, &pair.bob
 	distribution := roomChainTestEditPair(&pair)
-	assert(
+	testing.expect(
+		t,
 		roomChainTestEntry(alice, 100).isOwn && !roomChainTestEntry(bob, 100).isOwn,
 		"expected the message to be alice's own and not bob's",
 	)

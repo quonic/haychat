@@ -1286,23 +1286,22 @@ server, and [Pictures in the Window](#pictures-in-the-window) is the window's pa
 | `picture_shown` | After `picture-decode on`: `{"event":"picture_shown","serverID":1,"roomID":1,"peerUserID":0,"messageID":31,"index":0,"blobID":"<hex>","width":460,"height":320,"realWidth":920,"realHeight":640,"animated":false,"sha256":"<hex>"}`: `width` and `height` of the decoded pixels, the picture's own size as the decoder read it, and the SHA-256 of the pixels (red, green, blue, alpha, row by row). `dev/tools/picture-quarters.py sha256 WxH` prints the hash its own test picture must have |
 | `picture_dropped` | The same with `"was":"loaded"` (or `loading`, `queued`, `failed`): it is not in memory any more, because its file or message is gone, the room, server or account is, another picture needed the room (64 MB, and 512 pictures), or it was loading and may not load by itself any more. A download that the server refuses because the file was removed ends like this too |
 
-`./dev.sh live --pictures` runs `dev/picture-proof.sh` (also part of `--all`) with two clients, A and
-B: a photo from A, whom B never wrote to, waits in view until B answers, and loads again after a
-restart, because the history has B's answer; once B switches A off the next one waits, whatever B
-writes; a photo in `#general` waits while
-registration is Open, but not for A, who sent it, loads when A closes it, and the next one after a
-switch back to Open waits until B turns the room on; in an encrypted room four pictures of 6 MB
-are in view while B saves three files of 10 MB, one transfer more than a session may have: the third save starts before
-another transfer has ended, at most two pictures load at once, all seven files arrive whole, and
-the chat's echo (`chat-latency`) keeps the limit of the attachment proof
-(`ATTACHMENT_PROOF_P95_LIMIT_MS`; measured p95s were 17 and 20 ms, and 13 and 17 ms without
-transfers); a loaded
-picture is saved from memory; and pictures go when an admin removes the file while it loads and
-after, when the message is deleted, when B is taken out of the room and when B is banned. A third
-client then decodes what it sees: PNG, JPEG, GIF and WebP pictures come out with the pixels they
-should have, a picture larger than its space is fitted into it, messages that state a false size
-(`attach-picture-size`) get that space and no more, a file whose own header lies and one that is
-cut off fail, and the next one still shows. With a decoder built to crash on request
+`./dev.sh live --pictures` runs `dev/picture-proof.sh` (also part of `--all`) with two clients, A
+and B: a photo from A, whom B never wrote to, waits in view until B answers, and loads again after
+a restart, because the history has B's answer; once B switches A off the next one waits, whatever
+B writes; a photo in `#general` waits while registration is Open, but not for A, who sent it,
+loads when A closes it, and the next one after a switch back to Open waits until B turns the room
+on; in an encrypted room four pictures of 6 MB are in view while B saves three files of 10 MB, one
+transfer more than a session may have: the third save starts before another transfer has ended, at
+most two pictures load at once, all seven files arrive whole, and the chat's echo (`chat-latency`)
+keeps the limit of the attachment proof (`ATTACHMENT_PROOF_P95_LIMIT_MS`; measured p95s were 17
+and 20 ms, and 13 and 17 ms without transfers); a loaded picture is saved from memory; and
+pictures go when an admin removes the file while it loads and after, when the message is deleted,
+when B is taken out of the room and when B is banned. A third client then decodes what it sees:
+PNG, JPEG, GIF and WebP pictures come out with the pixels they should have, a picture larger than
+its space is fitted into it, messages that state a false size (`attach-picture-size`) get that
+space and no more, a file whose own header lies and one that is cut off fail, and the next one
+still shows. With a decoder built to crash on request
 (`-define:HAYCHAT_TEST_PICTURE_ATTEMPTS=true`) three such files from A leave A's next picture
 waiting (`rule` `ask`) while D's loads by itself. It restores the registration mode, also after a
 failure.
