@@ -106,6 +106,9 @@ odin test client/ui "${test_flags[@]}"
 
 # The global push-to-talk backends against Xvfb and a mock portal on a private dbus-daemon
 # (dev/install-packages.sh installs them); without them the tests would only skip.
+echo "==> odin test client/picture"
+odin test client/picture "${test_flags[@]}" -vet -strict-style
+
 echo "==> odin test client/hotkey"
 HAYCHAT_REQUIRE_HOTKEY_TESTS=${HAYCHAT_REQUIRE_HOTKEY_TESTS:-1} \
 	odin test client/hotkey "${test_flags[@]}" -vet -strict-style
