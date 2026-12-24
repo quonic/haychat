@@ -402,6 +402,8 @@ cmd_desktop() {
 	job=$(date +%H%M%S)-$$-$RANDOM
 	vm_dir="C:\\haychat-vm\\jobs\\$job"
 	local_dir=$(mktemp -d -t haychat-vm-job.XXXXXX)
+	# shellcheck disable=SC2064  # the name is known now; also when an argument is refused below
+	trap "rm -rf -- '$local_dir'" EXIT
 	mkdir "$local_dir/$job"
 	line=
 	for arg in "$@"; do
@@ -426,6 +428,7 @@ cmd_desktop() {
 	} | sed 's/$/\r/' >"$local_dir/$job/run.cmd"
 	vm_copy "$local_dir/$job" C:/haychat-vm/jobs/
 	rm -rf -- "$local_dir"
+	trap - EXIT
 	vm_script "C:\\haychat-vm\\desktop.ps1 -Job $job -Timeout $timeout $detach" </dev/null \
 		|| return $?
 	if [[ -n "$detach" ]]; then
