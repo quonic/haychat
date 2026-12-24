@@ -380,7 +380,6 @@ messageAttachmentsNoteRemoved :: proc(
 }
 
 // The index of messageID among messages ordered by ID, or -1.
-@(private = "file")
 attachmentMessageIndex :: proc(messages: []$T, messageID: int) -> int {
 	low, high := 0, len(messages)
 	for low < high {

@@ -463,6 +463,7 @@ keyBackupMakeConfig :: proc(
 				delete(server.video_screen_restore_token)
 				server.video_screen_restore_token = strings.clone(old.video_screen_restore_token)
 				if sameAccount {
+					Server_copyPictures(&server, old)
 					common.wipeAndDeleteString(&server.unknown)
 					server.unknown = strings.clone(old.unknown)
 				}

@@ -912,6 +912,143 @@ testServerSettingsConfigKeysRoundTrip :: proc(t: ^testing.T) {
 	_ = t
 }
 
+// Where pictures load by themselves (#142, picture_settings.odin): left out of config.json while
+// unset, back after a round trip and a clone, and worth something only with the pin they were
+// chosen under.
+@(test)
+testPictureConfigKeysRoundTrip :: proc(t: ^testing.T) {
+	config := Config{}
+	defer Config_deinit(&config)
+	append(&config.servers, Server{id = 1, name = strings.clone("One"), host = strings.clone("a")})
+	server := &config.servers[0]
+	Config_validateServers(&config)
+	plain, plainErr := json.marshal(config)
+	defer delete(plain)
+	assert(
+		plainErr == nil && !strings.contains(string(plain), "picture_"),
+		fmt.tprintf("expected no picture keys while unset, got %s", plain),
+	)
+	testing.expect(t, Config_pictureAutoLoad(config), "expected pictures on by default")
+	testing.expect(t, !Server_setPictureRoom(server, 3, true), "expected no choice without a pin")
+
+	keys := [2]string{strings.repeat("5e", 32), strings.repeat("6f", 32)}
+	defer delete(keys[0])
+	defer delete(keys[1])
+	Server_setPins(server, keys[0], "")
+	Config_setPictureAutoLoad(&config, false)
+	testing.expect(t, Server_setPictureRoom(server, 3, true), "expected room 3 chosen")
+	testing.expect(t, !Server_setPictureRoom(server, 3, true), "expected nothing new")
+	testing.expect(t, Server_setPictureRoom(server, 4, true), "expected room 4 chosen")
+	testing.expect(t, Server_setPictureRoom(server, 4, false), "expected room 4 given up")
+	seven, eight := pictureIdentity({0 = 7}), pictureIdentity({0 = 8})
+	testing.expect(t, !Server_setPicturePerson(server, 7, "", true), "expected a key needed")
+	testing.expect(t, Server_setPicturePerson(server, 7, seven, true), "expected person 7 on")
+	testing.expect(t, Server_setPicturePerson(server, 8, eight, true), "expected person 8 on")
+	testing.expect(t, Server_setPicturePerson(server, 8, eight, false), "expected person 8 off")
+	data, err := json.marshal(config)
+	defer delete(data)
+	// The SHA-256 of the byte 7 and 31 zeros.
+	expected :=
+		`"picture_rooms":[3],"picture_people":[{"user_id":7,"load":true,"identity_sha256":"` +
+		`f5411ec7e51e46159c654bdbdf3cc20785a217b87384810ed2e541dc0016943a"},` +
+		`{"user_id":8,"load":false}],"picture_server_key":"5e`
+	assert(
+		err == nil &&
+		strings.contains(string(data), expected) &&
+		strings.contains(string(data), `"picture_auto_load":false`),
+		fmt.tprintf("unexpected picture keys in %s", data),
+	)
+	loaded: Config
+	defer Config_deinit(&loaded)
+	assert(json.unmarshal(data, &loaded) == nil, "expected the config to load")
+	Config_validateServers(&loaded)
+	clone := Config_clone(loaded)
+	defer Config_deinit(&clone)
+	for copyOf in ([2]^Config{&loaded, &clone}) {
+		back := &copyOf.servers[0]
+		testing.expect(t, !Config_pictureAutoLoad(copyOf^), "expected the switch off")
+		testing.expect(t, Server_pictureRoom(back^, 3) && !Server_pictureRoom(back^, 4))
+		testing.expect_value(t, Server_picturePerson(back^, 7, seven), true)
+		testing.expect_value(t, Server_picturePerson(back^, 8, eight), false)
+		testing.expect_value(t, Server_picturePerson(back^, 9, seven), nil)
+
+		// Somebody else has the ID now, or nobody is known to: the yes was not for them, and a no
+		// is nothing they could gain from.
+		testing.expect_value(t, Server_picturePerson(back^, 7, eight), nil)
+		testing.expect_value(t, Server_picturePerson(back^, 7, ""), nil)
+		testing.expect_value(t, Server_picturePerson(back^, 8, seven), false)
+		testing.expect_value(t, Server_picturePerson(back^, 8, ""), false)
+
+		// Another server's rooms and people have the same numbers.
+		Server_setPins(back, keys[1], "")
+		testing.expect(t, !Server_pictureRoom(back^, 3), "expected no choice under another pin")
+		testing.expect_value(t, Server_picturePerson(back^, 8, eight), nil)
+		Server_setPins(back, keys[0], "")
+		testing.expect_value(t, Server_picturePerson(back^, 8, eight), false)
+		Server_setPins(back, keys[1], "")
+		testing.expect(t, Server_setPicturePerson(back, 7, seven, true), "expected a new choice")
+		testing.expect_value(t, len(back.picture_people), 1)
+		testing.expect_value(t, len(back.picture_rooms), 0)
+	}
+	Config_setPictureAutoLoad(&loaded, true)
+	testing.expect_value(t, loaded.picture_auto_load, nil)
+}
+
+@(test)
+testPictureConfigKeysAreValidated :: proc(t: ^testing.T) {
+	nine := pictureIdentity({0 = 9})
+	text := fmt.tprintf(
+		`{{"servers":[{{"id":1,"name":"One","host":"a","port":1,` +
+		`"picture_rooms":[4,0,-1,4,5],"picture_people":[` +
+		`{{"user_id":0,"load":true,"identity_sha256":"%s"}},` +
+		`{{"user_id":6,"load":true,"identity_sha256":"%s"}},` +
+		`{{"user_id":7,"identity_sha256":"left"}},{{"user_id":6,"load":false}},` +
+		`{{"user_id":8,"load":true}},{{"user_id":5,"load":true,"identity_sha256":"9f"}},` +
+		`{{"user_id":9,"load":true,"identity_sha256":"%s"}}]}}]}}`,
+		nine,
+		nine,
+		nine,
+	)
+	config: Config
+	defer Config_deinit(&config)
+	assert(json.unmarshal(transmute([]u8)text, &config) == nil, "expected the config to parse")
+	Config_validateServers(&config)
+	server := &config.servers[0]
+	testing.expectf(
+		t,
+		slice.equal(server.picture_rooms[:], []int{4, 5}),
+		"expected rooms 4 and 5, got %v",
+		server.picture_rooms,
+	)
+	testing.expectf(
+		t,
+		slice.equal(
+			server.picture_people[:],
+			[]ServerPicturePerson{{user_id = 7}, {user_id = 6}, {9, true, nine}},
+		),
+		"expected the last word about each person, got %v",
+		server.picture_people,
+	)
+
+	// Full lists forget the oldest room, and the oldest yes, never a no.
+	key := strings.repeat("5e", 32)
+	defer delete(key)
+	Server_setPins(server, key, "")
+	Server_setPicturePerson(server, 1, "", false)
+	for id in 2 ..= SERVER_PICTURE_PEOPLE_MAX + 1 {
+		testing.expect(t, Server_setPicturePerson(server, id, nine, true), "expected a yes")
+	}
+	testing.expect_value(t, len(server.picture_people), SERVER_PICTURE_PEOPLE_MAX)
+	testing.expect_value(t, Server_picturePerson(server^, 1, nine), false)
+	testing.expect_value(t, Server_picturePerson(server^, 2, nine), nil)
+	testing.expect_value(t, Server_picturePerson(server^, 3, nine), true)
+	for id in 1 ..= SERVER_PICTURE_ROOMS_MAX + 1 {
+		testing.expect(t, Server_setPictureRoom(server, id, true), "expected a room stored")
+	}
+	testing.expect_value(t, len(server.picture_rooms), SERVER_PICTURE_ROOMS_MAX)
+	testing.expect(t, !Server_pictureRoom(server^, 1) && Server_pictureRoom(server^, 2))
+}
+
 // A hand-edited config is made usable: a blank per-server name means the global one, invalid
 // user IDs and default entries go, volumes are clamped, a repeated user keeps its last entry,
 // and a name of the wrong length is kept for the transport to refuse visibly.
@@ -2130,6 +2267,80 @@ testSignInSavesOnlyANewPin :: proc(t: ^testing.T) {
 		signIn(&state, kind, kind == .Connected ? "aabb" : "0011")
 		assert(saves == before + 1, fmt.tprintf("%v: expected no save for the same pin", kind))
 	}
+}
+
+// The choices about pictures (#142) reach config.json: one save for each the user makes, and one
+// for all the messages of a history page.
+@(test)
+testPictureChoicesAreSaved :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc142_pictures")
+	defer configTestRemovePathIfExists(root)
+	XDG_CONFIG_HOME = root
+	@(thread_local)
+	saves: int
+	saves = 0
+	defer fileWriteTestHook = nil
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		saves += int(step == .Rename && strings.has_suffix(path, "config.json"))
+		return false
+	}
+	server := Server {
+		id                       = 1,
+		name                     = strings.clone("home"),
+		port                     = 12345,
+		pinned_server_public_key = strings.repeat("5e", 32),
+	}
+	config := Config {
+		display_name = strings.clone("Alice"),
+	}
+	append(&config.servers, server)
+	defer Config_deinit(&config)
+	state := State_initFromConfig(config)
+	defer State_deinit(&state)
+	state.persistConfig = true
+	expectSaved :: proc(count: int, text: string, loc := #caller_location) {
+		path := getConfigPath()
+		defer delete(path)
+		data, _ := os.read_entire_file(path, context.temp_allocator)
+		compact, _ := strings.remove_all(string(data), " ", context.temp_allocator)
+		compact, _ = strings.remove_all(compact, "\n", context.temp_allocator)
+		compact, _ = strings.remove_all(compact, "\t", context.temp_allocator)
+		assert(
+			saves == count && strings.contains(compact, text),
+			fmt.tprintf("expected save %d with %s, got save %d", count, text, saves),
+			loc,
+		)
+	}
+
+	State_setPicturesLoadHere(&state, 1, .Room, 3, true)
+	expectSaved(1, `"picture_rooms":[3]`)
+	State_setPicturesLoadHere(&state, 1, .Room, 3, true)
+	State_setPictureAutoLoad(&state, false)
+	expectSaved(2, `"picture_auto_load":false`)
+	for id in 52 ..= 53 {
+		// One key for both, so that the file is easy to compare.
+		store := &State_e2eeServer(&state, 1).store
+		KeyStore_setPin(store, KeyPin_init(id, {0 = 7}))
+	}
+	for id in 1 ..= 3 {
+		message := common.StoredDirectMessage {
+			id          = id,
+			senderId    = 50,
+			recipientId = 50 + max(id, 2), // 52, 52, 53
+		}
+		State_pictureNoteOwnMessage(&state, 1, 50, message, .Encrypted)
+	}
+	expectSaved(2, "")
+	State_pollPictures(&state, {})
+	State_pollPictures(&state, {})
+	expectSaved(3, `"picture_people":[{"user_id":52,"load":true,"identity_sha256":"f5411ec7`)
+	expectSaved(3, `{"user_id":53,"load":true,"identity_sha256":"f5411ec7e51e4615`)
 }
 
 // Keys in a config built elsewhere (a key import) are not replaced either.

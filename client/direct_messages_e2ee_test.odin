@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 
 // Client tests for encrypted direct messages (protocol 17, e2ee-design.md 4.5, 4.6, 7.2, 12.3):
 // two States (alice and bob) on one server exchange envelopes through the stubbed send bridge,
@@ -2102,6 +2103,284 @@ testDirectPreviewsOpenFromTheConversationList :: proc(t: ^testing.T) {
 		!directPreviewUnencrypted({protection = .Hidden, failure = .Unsigned}, false),
 		"expected a fallback preview to get the badge, a hidden one not",
 	)
+}
+
+// The mark of whoever has Bob's ID, with the key pinned for it now.
+@(private = "file")
+dmTestPictureMark :: proc(state: ^State, server: Server) -> Maybe(bool) {
+	identity := ""
+	if pin, ok := KeyStore_pin(&state.e2ee[0].store, DM_E2EE_TEST_BOB); ok {
+		identity = pictureIdentity(pin.known.accountKey)
+	}
+	return Server_picturePerson(server, DM_E2EE_TEST_BOB, identity)
+}
+
+// Her plaintext message "hi" to recipientID, signed with state's identity key.
+@(private = "file")
+dmTestSignPlaintext :: proc(
+	state: ^State,
+	serverKey: common.IdentityPublicKeyBytes,
+	recipientID: int,
+	id: int,
+) -> (
+	clientMessageID: common.ClientMessageID,
+	signature: common.SignatureBytes,
+) {
+	privateKey, _ := common.identityPrivateKeyFromHex(state.config.private_key)
+	clientMessageID = testMessageClientID(id, 3)
+	ok: bool
+	signature, ok = common.signPlaintextDirectMessage(
+		{
+			serverIdentityPublicKey = serverKey,
+			senderUserID = DM_E2EE_TEST_ALICE,
+			recipientUserID = recipientID,
+			clientMessageID = clientMessageID,
+		},
+		"hi",
+		privateKey,
+	)
+	assert(ok, "expected the message to sign")
+	return
+}
+
+// Applies a message of hers to Bob as the server echoes it.
+@(private = "file")
+dmTestApplyOwn :: proc(
+	state: ^State,
+	id: int,
+	clientMessageID: common.ClientMessageID,
+	signature: common.SignatureBytes,
+	envelope: []u8 = nil,
+) {
+	dmTestApplyMessage(
+		state,
+		id,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		clientMessageID,
+		envelope,
+		envelope == nil ? "hi" : "",
+		signature,
+	)
+}
+
+// #142, P9: pictures from somebody load by themselves once the user has written to them. Only the
+// user's own message whose signature their own key verifies says so, wherever the client opens it.
+@(test)
+testOwnDirectMessagesMarkTheirPerson :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, serverKey := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	server, _ := State_serverConfig(&alice, DM_E2EE_TEST_SERVER)
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	aliceBundle := [1]common.UserKeyBundle{dmTestBundle(&alice, DM_E2EE_TEST_ALICE)}
+	// Not an assertion: that would end the test with the bridges' locks held, and stop every other
+	// test that needs them.
+	expect :: proc(
+		t: ^testing.T,
+		state: ^State,
+		server: ^Server,
+		mark: Maybe(bool),
+		what: string,
+		loc := #caller_location,
+	) {
+		got := dmTestPictureMark(state, server^)
+		testing.expectf(t, got == mark, "expected %v after %s, got %v", mark, what, got, loc = loc)
+		testing.expectf(
+			t,
+			state.pictures.settingsChanged == (mark != nil),
+			"expected the config saved for a new mark only, %s",
+			what,
+			loc = loc,
+		)
+		State_pollPictures(state, time.tick_now())
+		testing.expect(
+			t,
+			!state.pictures.settingsChanged,
+			"expected the poll to save the config",
+			loc = loc,
+		)
+		Server_clearPicturePeople(server)
+	}
+
+	// Her own sealed message, as the server sends it back. Bob's messages say nothing, however
+	// many there are.
+	dmTestApplyKeys(&alice, bobBundle[:])
+	dmTestApplyKeys(&bob, aliceBundle[:])
+	bobs, bobsEnvelope, _ := dmTestSend(&bob, DM_E2EE_TEST_ALICE, "look at this")
+	dmTestApplyMessage(
+		&alice,
+		700,
+		DM_E2EE_TEST_BOB,
+		DM_E2EE_TEST_ALICE,
+		bobs.clientMessageID,
+		bobsEnvelope,
+	)
+	expect(t, &alice, server, nil, "his message")
+	send, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "nice")
+	expect(t, &alice, server, nil, "her message before the server has it")
+	dmTestApplyOwn(&alice, 701, send.clientMessageID, {}, envelope)
+	expect(t, &alice, server, true, "her sealed message")
+
+	// Plaintext: the signature decides, and it names the person.
+	clientMessageID, signature := dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_BOB, 702)
+	dmTestApplyOwn(&alice, 702, clientMessageID, signature)
+	expect(t, &alice, server, true, "her signed message")
+	clientMessageID, _ = dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_BOB, 703)
+	dmTestApplyOwn(&alice, 703, clientMessageID, {})
+	expect(t, &alice, server, nil, "one without a signature")
+	clientMessageID, signature = dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_CAROL, 704)
+	dmTestApplyOwn(&alice, 704, clientMessageID, signature)
+	expect(t, &alice, server, nil, "one she wrote to somebody else")
+	clientMessageID, signature = dmTestSignPlaintext(&bob, serverKey, DM_E2EE_TEST_BOB, 705)
+	dmTestApplyOwn(&alice, 705, clientMessageID, signature)
+	expect(t, &alice, server, nil, "one signed with another key")
+
+	// A tombstone, also one that still carries everything a message has.
+	clientMessageID, signature = dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_BOB, 706)
+	history := ClientTransportRuntimeEvent {
+		kind       = .DirectHistoryReceived,
+		serverID   = DM_E2EE_TEST_SERVER,
+		peerUserID = DM_E2EE_TEST_BOB,
+	}
+	append(
+		&history.directMessages,
+		common.StoredDirectMessage {
+			id = 706,
+			senderId = DM_E2EE_TEST_ALICE,
+			senderNickname = strings.clone("alice"),
+			recipientId = DM_E2EE_TEST_BOB,
+			recipientNickname = strings.clone("bob"),
+			timestamp = strings.clone("t"),
+			content = strings.clone("hi"),
+			clientMessageId = clientMessageID,
+			signature = signature,
+			deleted = true,
+			deletion = {deletedAt = strings.clone("t")},
+		},
+	)
+	State_applyRuntimeEvent(&alice, &history)
+	ClientTransportRuntimeEvent_deinit(&history)
+	expect(t, &alice, server, nil, "a deleted message")
+
+	// The conversation list has the newest message of conversations that are not loaded.
+	for deleted in ([?]bool{true, false}) {
+		event := ClientTransportRuntimeEvent {
+			kind     = .DirectConversationsReceived,
+			serverID = DM_E2EE_TEST_SERVER,
+		}
+		append(
+			&event.conversations,
+			common.DirectConversationSummary {
+				peerUserId = DM_E2EE_TEST_BOB,
+				peerNickname = strings.clone("bob"),
+				lastMessageID = 706,
+				lastSenderId = DM_E2EE_TEST_ALICE,
+				lastTimestamp = strings.clone("t"),
+				lastContent = strings.clone("hi"),
+				lastClientMessageId = clientMessageID,
+				lastSignature = signature,
+				lastDeleted = deleted,
+				lastDeletion = {deletedAt = strings.clone(deleted ? "t" : "")},
+			},
+		)
+		State_applyRuntimeEvent(&alice, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+		expect(t, &alice, server, deleted ? nil : true, "the conversation list")
+	}
+
+	// Turned off by the user, it stays off.
+	State_setPicturesLoadHere(&alice, DM_E2EE_TEST_SERVER, .Direct, DM_E2EE_TEST_BOB, false)
+	clientMessageID, signature = dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_BOB, 707)
+	dmTestApplyOwn(&alice, 707, clientMessageID, signature)
+	testing.expect_value(t, dmTestPictureMark(&alice, server^), false)
+	testing.expect(t, !alice.pictures.settingsChanged, "expected nothing to save")
+
+	// A restored profile without Bob's key: her sealed message waits for it, and counts then.
+	restored := dmTestState(serverKey, DM_E2EE_TEST_ALICE)
+	defer State_deinit(&restored)
+	Config_deinit(&restored.config)
+	restored.config = Config_clone(alice.config)
+	server, _ = State_serverConfig(&restored, DM_E2EE_TEST_SERVER)
+	Server_clearPicturePeople(server)
+	dmTestApplyOwn(&restored, 701, send.clientMessageID, {}, envelope)
+	expect(t, &restored, server, nil, "her message while Bob's key is missing")
+	dmTestApplyKeys(&restored, bobBundle[:])
+	expect(t, &restored, server, true, "Bob's key")
+
+	// Sealed to a key of hers that this profile does not have: she wrote it all the same.
+	testMoveEncryptionKey(&restored)
+	dmTestApplyOwn(&restored, 708, send.clientMessageID, {}, envelope)
+	entry := dmTestEntry(&restored, DM_E2EE_TEST_BOB, 708)
+	testing.expectf(
+		t,
+		entry.security.protection == .Failed && entry.security.envelopeError == .UnknownWrapKey,
+		"expected an unknown key, got %v",
+		entry.security,
+	)
+	expect(t, &restored, server, true, "her message sealed to another key of hers")
+}
+
+// #142: a yes is for the person with the key that was pinned then. After a change of key only a
+// message sealed to the new key says it again: an unencrypted one names nothing but the ID.
+@(test)
+testPictureMarksEndWithTheKey :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, serverKey := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	other := dmTestState(serverKey, DM_E2EE_TEST_BOB)
+	defer State_deinit(&other)
+	server, _ := State_serverConfig(&alice, DM_E2EE_TEST_SERVER)
+	loads :: proc(state: ^State) -> bool {
+		return State_picturesLoadHere(state, DM_E2EE_TEST_SERVER, .Direct, DM_E2EE_TEST_BOB)
+	}
+
+	// Without a pin there is nobody to say yes to.
+	testing.expect(
+		t,
+		!State_setPicturesLoadHere(&alice, DM_E2EE_TEST_SERVER, .Direct, DM_E2EE_TEST_BOB, true),
+		"expected no yes without a pinned key",
+	)
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&alice, bobBundle[:])
+	old, oldEnvelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "hello bob")
+	dmTestApplyOwn(&alice, 720, old.clientMessageID, {}, oldEnvelope)
+	testing.expect(t, loads(&alice), "expected Bob's pictures after a message to Bob")
+
+	otherBundle := [1]common.UserKeyBundle{dmTestBundle(&other, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&alice, otherBundle[:])
+	testing.expect(t, loads(&alice), "expected Bob's yes to hold while Bob's key is pinned")
+	testing.expect(
+		t,
+		State_e2eeTrustNewKey(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB),
+		"expected the new key trusted",
+	)
+	testing.expect(t, !loads(&alice), "expected the yes to end with the key")
+
+	// What she wrote before, served again.
+	clientMessageID, signature := dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_BOB, 721)
+	dmTestApplyOwn(&alice, 721, clientMessageID, signature)
+	dmTestApplyOwn(&alice, 722, old.clientMessageID, {}, oldEnvelope)
+	testing.expect(t, !loads(&alice), "expected older messages to say nothing about the new key")
+
+	dmTestApplyKeys(&alice, otherBundle[:])
+	send, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "hello again")
+	testing.expect(t, len(envelope) > 0, "expected a sealed message to the new key")
+	dmTestApplyOwn(&alice, 723, send.clientMessageID, {}, envelope)
+	testing.expect(t, loads(&alice), "expected a message sealed to the new key to count")
+	testing.expect_value(t, len(server.picture_people), 1)
+
+	// A no is about the person as the user knows them, and holds.
+	State_setPicturesLoadHere(&alice, DM_E2EE_TEST_SERVER, .Direct, DM_E2EE_TEST_BOB, false)
+	pin, _ := KeyStore_pin(&alice.e2ee[0].store, DM_E2EE_TEST_BOB)
+	pin.known.accountKey[0] ~= 1
+	testing.expect_value(t, dmTestPictureMark(&alice, server^), false)
 }
 
 @(test)
