@@ -403,6 +403,8 @@ testKeyBackupApplyFailure :: proc(t: ^testing.T) {
 // not in the state, and not on disk. What belongs to the process is still there.
 @(test)
 testKeyBackupApplyForgetsOldAccount :: proc(t: ^testing.T) {
+	// From here, with the test's own allocator, although only the restore needs it.
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc84_forget")
 	defer configTestRemovePathIfExists(root)
 	aliceDir, bobDir := keyBackupTestJoin(root, "alice"), keyBackupTestJoin(root, "bob")

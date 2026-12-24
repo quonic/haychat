@@ -30,6 +30,14 @@ MESSAGE_REPORTS_PAGE_NOTE ::
 	"Verified means this client checked the sender's signature itself. It does not prove when " +
 	"the message was sent, who else got it, or what was said around it. The times and who " +
 	"reported it are the server's word."
+// Under a report whose message was deleted while its files are on the server still (#316), and
+// under one whose sender, an admin, removed a file and left the message.
+MESSAGE_REPORT_FILES_KEPT_NOTE ::
+	"The sender deleted this message. Its files stay here while a report about it is open, for " +
+	"at most 30 days."
+MESSAGE_REPORT_REMOVED_FILE_KEPT_NOTE ::
+	"The sender removed a file of this message. It stays here while a report about it is open, " +
+	"for at most 30 days."
 
 // ── The dialog ───────────────────────────────────────────────────
 
@@ -273,7 +281,7 @@ messageReportDialogText :: proc(
 		"and %s is not told.",
 		what,
 		readers,
-		senderName,
+		common.nameInText(senderName),
 	)
 	if encrypted {
 		strings.write_string(
@@ -327,7 +335,7 @@ buildMessageReportDialogView :: proc(
 			view.text = fmt.aprintf(
 				"The report was filed, but for now nobody on this server can read it: %s is " +
 				"its only admin. It is kept for an admin made later.",
-				dialog.senderName,
+				common.nameInText(dialog.senderName),
 				allocator = allocator,
 			)
 		}
@@ -583,6 +591,7 @@ MessageReportRowView :: struct {
 	version:       string, // "Sent 2026-12-24 10:00 UTC · deleted since"
 	files:         []FileCardView,
 	filesNote:     string,
+	keptNote:      string, // Why files that the sender deleted or removed are still there
 	reason:        string,
 	closedText:    string, // "Closed by alice · 2026-12-24 11:00 UTC"
 	note:          string,
@@ -629,6 +638,7 @@ messageReportVerdictText :: proc(
 	text: string,
 	tone: AdminStatusTone,
 ) {
+	senderName := common.nameInText(senderName)
 	switch row.check {
 	case .Pending:
 		return fmt.aprintf("Checking: waiting for %s's key…", senderName, allocator = allocator),
@@ -718,7 +728,7 @@ buildMessageReportsView :: proc(
 		case entry.kind == .Direct:
 			row.place = "Direct message"
 		case len(entry.roomName) > 0:
-			row.place = fmt.aprintf("#%s", entry.roomName, allocator = allocator)
+			row.place = fmt.aprintf("#%s", common.nameInText(entry.roomName), allocator = allocator)
 		case:
 			row.place = "A deleted room"
 		}
@@ -731,8 +741,8 @@ buildMessageReportsView :: proc(
 		}
 		row.people = fmt.aprintf(
 			"From %s · reported by %s",
-			senderName,
-			reporterName,
+			common.nameInText(senderName),
+			common.nameInText(reporterName),
 			allocator = allocator,
 		)
 		info := State_e2eePeerKeyInfo(state, serverID, entry.senderId)
@@ -764,6 +774,12 @@ buildMessageReportsView :: proc(
 				reportID = entry.id,
 			)
 			row.removeFiles = isAdmin
+			if kept := MessageReportRow_keptFiles(&held); !held.filesUnsure && kept != {} {
+				row.keptNote =
+					.MessageDeleted in kept \
+					? MESSAGE_REPORT_FILES_KEPT_NOTE \
+					: MESSAGE_REPORT_REMOVED_FILE_KEPT_NOTE
+			}
 		}
 		if len(entry.closedAt) > 0 {
 			closer := "a deleted account"
@@ -772,7 +788,7 @@ buildMessageReportsView :: proc(
 			}
 			row.closedText = fmt.aprintf(
 				"Closed by %s · %s",
-				closer,
+				common.nameInText(closer),
 				attachmentRemovalTimeText(entry.closedAt, allocator),
 				allocator = allocator,
 			)

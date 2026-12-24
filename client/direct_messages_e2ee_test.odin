@@ -4,7 +4,6 @@ import "../common"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -48,9 +47,9 @@ dmTestPublishBridge :: proc(
 	return true
 }
 
-dmTestBegin :: proc() {
-	sync.mutex_lock(&directMessageSendBridgeTestMutex)
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
+dmTestBegin :: proc(t: ^testing.T) {
+	testHoldLock(t, &directMessageSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex, dmTestEnd)
 	directMessageSendBridge = directMessageSendBridgeTestStub
 	directMessageSendBridgeTestReturnValue = true
 	e2eeFetchBridge = dmTestFetchBridge
@@ -69,8 +68,6 @@ dmTestEnd :: proc() {
 	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
 	e2eeFetchListsBridge = ClientServerTransport_fetchDeviceLists
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
-	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
-	sync.mutex_unlock(&directMessageSendBridgeTestMutex)
 }
 
 // A connected state for selfUserID on DM_E2EE_TEST_SERVER, with serverKey pinned and fresh
@@ -192,8 +189,7 @@ dmTestPair :: proc() -> (alice, bob: State, serverKey: common.IdentityPublicKeyB
 
 @(test)
 testDirectMessagesAreEncryptedBothWaysWithThePinnedKeys :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -297,8 +293,7 @@ testDirectMessagesAreEncryptedBothWaysWithThePinnedKeys :: proc(t: ^testing.T) {
 
 @(test)
 testDirectMessageWaitsForTheSendersKeyThenOpens :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -358,8 +353,7 @@ testDirectMessageWaitsForTheSendersKeyThenOpens :: proc(t: ^testing.T) {
 
 @(test)
 testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -543,8 +537,7 @@ testDirectEnvelopeFailuresAreShownOnlyAfterTheSignature :: proc(t: ^testing.T) {
 
 	// A profile without an encryption key still checks the signature first: its sender's
 	// message is "could not be decrypted", a forged one is not shown.
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -587,8 +580,7 @@ testDirectEnvelopeFailuresAreShownOnlyAfterTheSignature :: proc(t: ^testing.T) {
 
 @(test)
 testDirectSendsQueueUntilTheKeyArrivesAndNeverDowngrade :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -670,8 +662,7 @@ testDirectSendsQueueUntilTheKeyArrivesAndNeverDowngrade :: proc(t: ^testing.T) {
 // queued, never sent as plaintext, not even with the plaintext switch on, and goes out encrypted.
 @(test)
 testDirectSendsLoadAPinnedPeersKeyFirst :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -778,8 +769,7 @@ dmRetryTestExpectSent :: proc(bob: ^State, firstID: int, texts: ..string) {
 // composer says that it takes longer.
 @(test)
 testQueuedDirectMessagesGoOutAfterARefusedFetch :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	directMessageSendBridge = dmRetryTestBridge
 	defer dmRetryTestClear()
@@ -833,8 +823,7 @@ testQueuedDirectMessagesGoOutAfterARefusedFetch :: proc(t: ^testing.T) {
 // to the draft, as before, and is not asked again.
 @(test)
 testQueuedDirectMessagesRetrySoonerAndReturnToTheDraft :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -869,8 +858,7 @@ testQueuedDirectMessagesRetrySoonerAndReturnToTheDraft :: proc(t: ^testing.T) {
 // and go out once, in order, when it matches; a peer with a new key gets them under that one.
 @(test)
 testDirectMessagesAfterAReconnectWaitForTheDigest :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	directMessageSendBridge = dmRetryTestBridge
 	defer dmRetryTestClear()
@@ -969,9 +957,7 @@ dmTestExpectOpens :: proc(
 // to send them without encryption. With the list and his keys they go out sealed to the same key.
 @(test)
 testDirectMessagesWaitForADeviceList :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, serverKey := dmTestPair()
 	defer State_deinit(&alice)
@@ -1057,8 +1043,7 @@ testDirectMessagesWaitForADeviceList :: proc(t: ^testing.T) {
 // restored a backup as well.
 @(test)
 testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	dir := configTestCreateTempDir("hc84_direct")
 	defer configTestRemovePathIfExists(dir)
@@ -1148,8 +1133,7 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 // the restored client has.
 @(test)
 testDirectFirstMessageToARestoredOlderKey :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	dir := configTestCreateTempDir("hc84_direct_older")
 	defer configTestRemovePathIfExists(dir)
@@ -1221,8 +1205,7 @@ testDirectFirstMessageToARestoredOlderKey :: proc(t: ^testing.T) {
 // it too and waits with its file (#136).
 @(test)
 testHeadlessDirectSendsLoadThePeersKey :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&bob)
@@ -1321,8 +1304,7 @@ testHeadlessDirectSendsLoadThePeersKey :: proc(t: ^testing.T) {
 // tone, which the plaintext switch brings back; what was queued returns to the draft.
 @(test)
 testDirectComposerAsksAnOutdatedPeerToUpdate :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -1393,9 +1375,7 @@ testDirectComposerAsksAnOutdatedPeerToUpdate :: proc(t: ^testing.T) {
 // arrived), some refused: only those come back, once and in order, to his conversation's draft.
 @(test)
 testRefusedDirectMessagesReturnToTheirDraftAlone :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -1496,9 +1476,7 @@ dmTestUpload :: proc(
 // sealed with their files. One the server refuses comes back with its file.
 @(test)
 testQueuedDirectMessagesKeepTheirFilesAndOrder :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -1611,9 +1589,7 @@ testQueuedDirectMessagesKeepTheirFilesAndOrder :: proc(t: ^testing.T) {
 // per-conversation switch can send anything, for which the sealed file does not fit.
 @(test)
 testQueuedFilesComeBackWithoutAKey :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -1659,9 +1635,7 @@ testQueuedFilesComeBackWithoutAKey :: proc(t: ^testing.T) {
 // #136: what could never go out sealed is refused at once, and stays in the draft.
 @(test)
 testUnsendableFilesAreNotQueued :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -1687,9 +1661,7 @@ testUnsendableFilesAreNotQueued :: proc(t: ^testing.T) {
 // then may be stored: it keeps its upload with the file key until the history was read (#329).
 @(test)
 testQueuedFilesOutliveTheConnection :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -1740,9 +1712,7 @@ testQueuedFilesOutliveTheConnection :: proc(t: ^testing.T) {
 // #136: a send the transport does not take puts the whole rest of the queue back, in order.
 @(test)
 testQueueComesBackWhenASendFails :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -1770,9 +1740,7 @@ testQueueComesBackWhenASendFails :: proc(t: ^testing.T) {
 // the client is State_deinit, whose leaks every test here would show.)
 @(test)
 testRemovedServerDropsItsQueue :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -1793,9 +1761,7 @@ testRemovedServerDropsItsQueue :: proc(t: ^testing.T) {
 // order; nothing else is kept back.
 @(test)
 testHeldUserKeysAreAppliedOnRelease :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -1842,8 +1808,7 @@ testDirectQueuedLinesAreCapped :: proc(t: ^testing.T) {
 
 @(test)
 testDirectPlaintextFallbackSwitchAndBadges :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, serverKey := dmTestPair()
 	defer State_deinit(&alice)
@@ -2053,8 +2018,7 @@ dmTestFileSummary :: proc(
 
 @(test)
 testDirectPreviewsOpenFromTheConversationList :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, _ := dmTestPair()
 	defer State_deinit(&alice)
@@ -2188,8 +2152,7 @@ dmTestApplyOwn :: proc(
 // user's own message whose signature their own key verifies says so, wherever the client opens it.
 @(test)
 testOwnDirectMessagesMarkTheirPerson :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, serverKey := dmTestPair()
 	defer State_deinit(&alice)
@@ -2352,8 +2315,7 @@ testOwnDirectMessagesMarkTheirPerson :: proc(t: ^testing.T) {
 // message sealed to the new key says it again: an unencrypted one names nothing but the ID.
 @(test)
 testPictureMarksEndWithTheKey :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob, serverKey := dmTestPair()
 	defer State_deinit(&alice)
@@ -2412,8 +2374,7 @@ testPictureMarksEndWithTheKey :: proc(t: ^testing.T) {
 // say yes to the pictures of whoever has the new one.
 @(test)
 testCachedMessagesDoNotMarkTheirPerson :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	root := configTestCreateTempDir("hc142_cached_marks")
 	defer configTestRemovePathIfExists(root)
@@ -2593,8 +2554,7 @@ dmTestApplyEdit :: proc(
 // someone else, moved, replayed or shown as a new message fails.
 @(test)
 testDirectSealedEditsOpenWithThePinnedKeys :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	testHoldLock(t, &messageChangeSendBridgeTestMutex, proc() {
 		messageChangeSendBridge = ClientServerTransport_sendMessageChange
 		for &send in dmTestEditSends {
@@ -2826,8 +2786,7 @@ testDirectSealedEditsOpenWithThePinnedKeys :: proc(t: ^testing.T) {
 // of them opens it with alice's pin, and not under another recipient, key or sender.
 @(test)
 testDirectReportsOpenOneEnvelopeForAnAdmin :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	testHoldLock(t, &messageChangeSendBridgeTestMutex, proc() {
 		messageChangeSendBridge = ClientServerTransport_sendMessageChange
 		for &send in dmTestEditSends {
@@ -2974,21 +2933,23 @@ testDirectReportsOpenOneEnvelopeForAnAdmin :: proc(t: ^testing.T) {
 // it: sent, queued, opened, previewed, edited in the list and evicted with the state.
 @(test)
 testDirectMessageTextIsWipedAtTheEndOfItsLife :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	marker := "for bob's eyes only"
 	text := strings.repeat("for bob's eyes only. ", 100)
 	defer delete(text)
 	// #136: its file's name, path and key too, while it waits in the queue and after.
 	fileName := "party plans for bob.txt"
-	fileKey: common.AttachmentFileKey
+	// Not on the stack: what the stubs recorded is given back through it after the test has ended.
+	@(static) fileKey: common.AttachmentFileKey
+	@(static) secrets: [3]string
+	@(static) recorder: SecretFreeRecorder
 	for &b, index in fileKey {
 		b = u8(0x81 + index)
 	}
-	recorder := SecretFreeRecorder {
+	secrets = {marker, fileName, string(fileKey[:])}
+	recorder = {
 		backing = context.allocator,
-		secrets = []string{marker, fileName, string(fileKey[:])},
+		secrets = secrets[:],
 	}
 	{
 		context.allocator = secretFreeRecorderAllocator(&recorder)
@@ -3088,9 +3049,7 @@ dmTestLastEnvelope :: proc() -> []u8 {
 // of it but in the queue, and bob opens what arrives.
 @(test)
 testRefusedSealGoesOutAgainToTheNewKey :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob := dmTestPairWithKeys()
 	defer State_deinit(&alice)
@@ -3183,9 +3142,7 @@ testRefusedSealGoesOutAgainToTheNewKey :: proc(t: ^testing.T) {
 // refusal. After three tries the message is back in the draft with its file and the user is told.
 @(test)
 testRefusedSealGivesUpAfterThreeTries :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob := dmTestPairWithKeys()
 	defer State_deinit(&alice)
@@ -3251,16 +3208,15 @@ testRefusedSealGivesUpAfterThreeTries :: proc(t: ^testing.T) {
 // and it is never sealed to that key nor sent as plaintext.
 @(test)
 testRefusedSealNeverGoesToAKeyThatFailsItsChecks :: proc(t: ^testing.T) {
-	_ = t
 	Answer :: enum {
 		OtherIdentity,
 		BadSignature,
 		NoBundle,
 		OlderKey,
 	}
+	dmTestBegin(t)
 	for answer in Answer {
-		dmTestBegin()
-		defer dmTestEnd()
+		defer directMessageSendBridgeTestReset()
 		defer free_all(context.temp_allocator)
 		alice, bob := dmTestPairWithKeys()
 		defer State_deinit(&alice)
@@ -3310,9 +3266,7 @@ testRefusedSealNeverGoesToAKeyThatFailsItsChecks :: proc(t: ^testing.T) {
 // behind it at once. Named with the peer, the message waits for the peer's bundle too.
 @(test)
 testRefusedSealForOurOwnKeyPublishesItAgain :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob := dmTestPairWithKeys()
 	defer State_deinit(&alice)
@@ -3345,9 +3299,7 @@ testRefusedSealForOurOwnKeyPublishesItAgain :: proc(t: ^testing.T) {
 // lost connection keeps them: they were never stored.
 @(test)
 testRefusedSealsKeepTheirOrderAndOutliveTheConnection :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob := dmTestPairWithKeys()
 	defer State_deinit(&alice)
@@ -3402,9 +3354,7 @@ testRefusedSealsKeepTheirOrderAndOutliveTheConnection :: proc(t: ^testing.T) {
 // way: that digest may be older than the refusal.
 @(test)
 testRefusedSealFetchesTheBundleWhileTheDigestIsOnItsWay :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob := dmTestPairWithKeys()
 	defer State_deinit(&alice)
@@ -3434,9 +3384,7 @@ testRefusedSealFetchesTheBundleWhileTheDigestIsOnItsWay :: proc(t: ^testing.T) {
 // message without a seal) changes nothing.
 @(test)
 testUnknownSealRefusalsChangeNothing :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob := dmTestPairWithKeys()
 	defer State_deinit(&alice)
@@ -3485,8 +3433,7 @@ testUnknownSealRefusalsChangeNothing :: proc(t: ^testing.T) {
 // back in the edit bar.
 @(test)
 testRefusedEditsGoOutAgainOrComeBack :: proc(t: ^testing.T) {
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	testHoldLock(t, &messageChangeSendBridgeTestMutex, proc() {
 		messageChangeSendBridge = ClientServerTransport_sendMessageChange
 		for &send in dmTestEditSends {
@@ -3640,9 +3587,7 @@ testRefusedEditsGoOutAgainOrComeBack :: proc(t: ^testing.T) {
 // deleted and when the connection ends; one that waits for a key is not touched by the first.
 @(test)
 testEditsInFlightEndWithTheirMessage :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob := dmTestPairWithKeys()
 	defer State_deinit(&alice)
@@ -3696,9 +3641,7 @@ testEditsInFlightEndWithTheirMessage :: proc(t: ^testing.T) {
 // that waits for an answer is given up.
 @(test)
 testRefusedPublishGoesOutAgainAfterAMinute :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob := dmTestPairWithKeys()
 	defer State_deinit(&alice)
@@ -3733,9 +3676,7 @@ testRefusedPublishGoesOutAgainAfterAMinute :: proc(t: ^testing.T) {
 // signature verified. Envelopes from before protocol 49 open as before.
 @(test)
 testStoredEnvelopesOpenAndUnknownKeysAreNamed :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob := dmTestPairWithKeys()
 	defer State_deinit(&alice)
@@ -3790,9 +3731,7 @@ testStoredEnvelopesOpenAndUnknownKeysAreNamed :: proc(t: ^testing.T) {
 // as undecryptable (the sender signed it), and never as text.
 @(test)
 testDirectEnvelopeWithAnotherCommitmentIsRefused :: proc(t: ^testing.T) {
-	_ = t
-	dmTestBegin()
-	defer dmTestEnd()
+	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	alice, bob := dmTestPairWithKeys()
 	defer State_deinit(&alice)

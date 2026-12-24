@@ -1102,7 +1102,7 @@ State_roomLogRefusalText :: proc(
 	entry: common.RoomLogEntry,
 	err: common.RoomLogError,
 ) -> string {
-	target := State_roomLogUserName(state, serverID, entry.targetUserID)
+	target := common.nameInText(State_roomLogUserName(state, serverID, entry.targetUserID))
 	#partial switch err {
 	case .NotAuthorized:
 		if entry.action == .Add {
@@ -1152,7 +1152,7 @@ State_roomLogAskManagersText :: proc(state: ^State, serverID, roomID: int) -> st
 	)
 }
 
-// "alice, bob" for the room's verified managers (temp).
+// "alice, bob" for the room's verified managers, for a sentence (temp).
 State_roomLogManagerNames :: proc(state: ^State, serverID, roomID: int) -> string {
 	verified := State_roomLogVerified(state, serverID, roomID)
 	if verified == nil {
@@ -1163,14 +1163,11 @@ State_roomLogManagerNames :: proc(state: ^State, serverID, roomID: int) -> strin
 		append(&ids, userID)
 	}
 	slice.sort(ids[:])
-	builder := strings.builder_make(context.temp_allocator)
+	names := make([]string, len(ids), context.temp_allocator)
 	for userID, index in ids {
-		if index > 0 {
-			strings.write_string(&builder, ", ")
-		}
-		strings.write_string(&builder, State_roomLogUserName(state, serverID, userID))
+		names[index] = State_roomLogUserName(state, serverID, userID)
 	}
-	return strings.to_string(builder)
+	return common.namesInText(names)
 }
 
 // The identity key to name userID with: this profile's own, or the pin. ok false without one.
@@ -1247,7 +1244,7 @@ State_roomLogAppend :: proc(
 					reason = "needs to update HayChat before they can be added" // #260
 				}
 				name := State_roomLogUserName(state, serverID, targetUserID)
-				return fmt.tprintf("%s %s.", name, reason), false
+				return fmt.tprintf("%s %s.", common.nameInText(name), reason), false
 			}
 			State_e2eeRequestUserKeys(state, serverID, {targetUserID})
 			append(
@@ -1407,10 +1404,11 @@ State_roomLogBeginCreate :: proc(
 		if !State_roomLogManagerReady(state, serverID, userID) {
 			info := State_e2eePeerKeyInfo(state, serverID, userID)
 			if info.state != .Unknown {
+				name := State_roomLogUserName(state, serverID, userID)
 				errorMessage := fmt.tprintf(
 					"%s cannot be a manager: %s",
-					State_roomLogUserName(state, serverID, userID),
-					e2eeKeyStateText(info, State_roomLogUserName(state, serverID, userID)),
+					common.nameInText(name),
+					e2eeKeyStateText(info, name),
 				)
 				RoomLogPendingCreate_deinit(&pending)
 				return errorMessage
@@ -1471,7 +1469,7 @@ State_roomLogRunPendingCreates :: proc(state: ^State, serverID: int) {
 				name := State_roomLogUserName(state, serverID, userID)
 				blocked = fmt.tprintf(
 					"%s cannot be a manager: %s",
-					name,
+					common.nameInText(name),
 					e2eeKeyStateText(info, name),
 				)
 			}
@@ -1665,8 +1663,8 @@ roomLogRights :: proc(state: ^State, serverID, roomID: int) -> (rights: RoomLogR
 // One event line's text (temp): "alice added carol", "the server removed dave", "erin
 // (manager) added themselves".
 State_roomLogEventText :: proc(state: ^State, serverID: int, line: RoomLogEventLine) -> string {
-	actor := State_roomLogUserName(state, serverID, line.actorUserID)
-	target := State_roomLogUserName(state, serverID, line.targetUserID)
+	actor := common.nameInText(State_roomLogUserName(state, serverID, line.actorUserID))
+	target := common.nameInText(State_roomLogUserName(state, serverID, line.targetUserID))
 	switch line.action {
 	case .Create:
 		return fmt.tprintf(

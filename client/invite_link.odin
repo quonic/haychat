@@ -381,7 +381,7 @@ State_openLink :: proc(state: ^State, url: string) {
 		pending.error = fmt.aprintf(
 			"This link names another key for %s than the one pinned for it. It was not " +
 			"followed. If the server was reinstalled, forget its key in Server settings first.",
-			pending.serverName,
+			common.nameInText(pending.serverName),
 		)
 	}
 }

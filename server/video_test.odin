@@ -2,7 +2,6 @@ package server
 
 import "../common"
 import "core:fmt"
-import "core:sync"
 import "core:testing"
 
 // Protocol 36 (#89): the video halves move to the network thread at auth success and the router
@@ -12,9 +11,7 @@ import "core:testing"
 
 @(test)
 testVideoRouterAuthSuccessHandsTheVideoHalvesToTheNetworkThread :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -80,9 +77,7 @@ testVideoRouterAuthSuccessHandsTheVideoHalvesToTheNetworkThread :: proc(t: ^test
 
 @(test)
 testVideoRouterAuthSuccessCarriesTheDefaultSettings :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	assert(
@@ -154,9 +149,7 @@ testIPCMessageDeinitWipesVideoSessionKeys :: proc(t: ^testing.T) {
 // The drain hands a video session open to its handler and wipes the queued copy afterwards.
 @(test)
 testNetworkDrainHandsVideoSessionsToTheRelay :: proc(t: ^testing.T) {
-	_ = t
-	mainFd, networkFd := networkTestInitNetworkIPC("video_relay_drain_test_network")
-	defer networkTestResetIPCState()
+	mainFd, networkFd := networkTestInitNetworkIPC(t, "video_relay_drain_test_network")
 	_ = mainFd
 
 	relay: VideoRelay

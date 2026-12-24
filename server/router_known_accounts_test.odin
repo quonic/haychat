@@ -5,7 +5,6 @@ import "core:encoding/cbor"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -221,9 +220,7 @@ knownTestAdminAction :: proc(
 // room list hear of it as of an admin's grant, and only once.
 @(test)
 testRoleGrantedInTheDatabaseReachesSessionsOnce :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -291,9 +288,7 @@ testRoleGrantedInTheDatabaseReachesSessionsOnce :: proc(t: ^testing.T) {
 // statement took it out of; the account is then named as banned, so a repeat does nothing.
 @(test)
 testBanInTheDatabaseEndsSessions :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -411,9 +406,7 @@ testBanInTheDatabaseEndsSessions :: proc(t: ^testing.T) {
 // deleted one leaves the accounts without a ServerUserUpdated, as a client's delete does.
 @(test)
 testRoleRowsChangedInTheDatabaseReachSessions :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -510,9 +503,7 @@ knownTestExpectRoomList :: proc(h: ^RouterTestHarness, userID: int, why: string)
 // before the holder's own notification, which therefore finds nothing.
 @(test)
 testRoleWithoutPermissionsInTheDatabaseResendsRoomLists :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -595,9 +586,7 @@ testRoleWithoutPermissionsInTheDatabaseResendsRoomLists :: proc(t: ^testing.T) {
 // took it with it, until one works. Without that a banned account stayed connected.
 @(test)
 testFailedReadOfADatabaseChangeIsAskedAgain :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -739,9 +728,7 @@ testFailedReadOfADatabaseChangeIsAskedAgain :: proc(t: ^testing.T) {
 // announced.
 @(test)
 testAdminActionsFanOutOnceWithTheirNotifications :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -913,9 +900,7 @@ testAdminActionsFanOutOnceWithTheirNotifications :: proc(t: ^testing.T) {
 // nothing was noted, so the notification announces the change instead.
 @(test)
 testNotificationAnnouncesAnActionWhoseAnswerWasLost :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -984,9 +969,7 @@ testNotificationAnnouncesAnActionWhoseAnswerWasLost :: proc(t: ^testing.T) {
 // learns of its lock.
 @(test)
 testRenameInTheDatabaseReachesSessions :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -1031,9 +1014,7 @@ testRenameInTheDatabaseReachesSessions :: proc(t: ^testing.T) {
 // account deleted from the database is forgotten without a message.
 @(test)
 testKnownAccountsResyncReadsWhatDiffers :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	knownTestLoad(&h)
@@ -1083,9 +1064,7 @@ testKnownAccountsResyncReadsWhatDiffers :: proc(t: ^testing.T) {
 // A sign-in that made an account or renamed one announces it itself.
 @(test)
 testSignInsAreNotAnnouncedAgain :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -1170,9 +1149,7 @@ testDatabaseChangesRetryPauseIsCappedAndSplits :: proc(t: ^testing.T) {
 // works at last must not take the change as announced. A banned account stayed connected.
 @(test)
 testFirstLoadAnnouncesChangesThatStillWait :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -1267,9 +1244,7 @@ testFirstLoadAnnouncesChangesThatStillWait :: proc(t: ^testing.T) {
 // The same for restrictions (#116), whose first load after a sign-in applies what differs.
 @(test)
 testFirstRestrictedLoadAfterSignInsAppliesWhatDiffers :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -1302,9 +1277,7 @@ testFirstRestrictedLoadAfterSignInsAppliesWhatDiffers :: proc(t: ^testing.T) {
 // A server that shuts down says nothing of a read it will never ask again.
 @(test)
 testShutdownDropsReadsOfDatabaseChanges :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	knownTestLoad(&h)
