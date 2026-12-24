@@ -570,9 +570,11 @@ cards for now.
     looks when it starts, and no GIF plays by itself until it knows. What you choose here stays,
     whatever the desktop is set to later.
   - **Flashing pictures** can cause seizures. A GIF that would flash more than three times within a
-    second, on a part of the screen large enough to matter, stops before the fourth flash and then
-    says **Play flashing GIF**. This does not find every kind of flashing, fine patterns above all,
-    and it is no medical guarantee: if flashing can harm you, turn **Play GIFs** off.
+    second, on a part of the screen large enough to matter, stops before the fourth flash. **Play
+    flashing GIF** then means that HayChat stopped this one because it flashes, and that a click
+    plays it anyway, flashes and all. Fast movement with strong edges counts as flashing too: text
+    that scrolls faster than one can read it, hard shaking, or the noise of an old television.
+    This is no medical guarantee: if flashing can harm you, turn **Play GIFs** off.
   - GIFs that take much work play slower, so that HayChat and your computer do not. One over 4
     megapixels shows its first picture, and so does every WebP that would move.
 - **When there is no picture.** Its place says why, and **Save…** still works:

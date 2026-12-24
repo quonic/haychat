@@ -94,6 +94,7 @@ Process :: struct {
 	// Of a Play job: what it has used up to its last picture, and what that one took.
 	processor:     time.Duration,
 	pictureTook:   time.Duration,
+	hasLessTime:   bool, // than a player is to have, for the client's own hard limit
 }
 
 @(private)
@@ -266,6 +267,7 @@ Process_limitProcessor :: proc(process: ^Process) -> (used: time.Duration, err: 
 	if err == .NONE {
 		wanted := uint(process.processor / time.Second) + 1 + PLAY_PROCESSOR_SECONDS
 		limit.soft = min(wanted, limit.hard)
+		process.hasLessTime = limit.soft < wanted
 		err = exchangeProcessorLimit(process.pid, &limit, nil)
 	}
 	if err != .NONE {
@@ -418,7 +420,8 @@ Process_step :: proc(process: ^Process) -> (event: Event, outcome: Outcome) {
 			return .Waiting, nil
 		}
 		if err != .NONE || count <= 0 {
-			return .Ended, .Crashed
+			// Nothing about the picture when the client's own limit may have ended it.
+			return .Ended, process.hasLessTime ? .Failed : .Crashed
 		}
 		process.readCount += count
 		if process.readCount < len(target) {

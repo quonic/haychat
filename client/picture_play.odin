@@ -369,16 +369,14 @@ State_playPictures :: proc(
 State_picturesWouldFlash :: proc(state: ^State, load: ^PictureLoad, now: time.Tick) -> bool {
 	player := load.player
 	surface := load.surface
-	drawn := State_pictureDrawnSize(state, load^)
-	share := PictureFlashes_add(
+	player.flashing = PictureFlashes_add(
 		&player.flashes,
 		player.next,
 		surface.width,
 		surface.height,
-		drawn,
+		State_pictureDrawnSize(state, load^),
 		now,
 	)
-	player.flashing = share * drawn.x * drawn.y
 	if player.flashing == 0 {
 		return false
 	}
