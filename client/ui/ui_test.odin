@@ -177,10 +177,7 @@ testTextHeightShrinksWhenTheTextIsCleared :: proc(t: ^testing.T) {
 	assert(ctx.fonts[.Regular] != nil, "expected the font to open")
 	defer ttf.CloseFont(ctx.fonts[.Regular])
 	defer {
-		for _, entry in ctx.texts {
-			ttf.DestroyText(entry.text)
-			delete(entry.str)
-		}
+		clearTextCaches(&ctx)
 		delete(ctx.texts)
 	}
 
@@ -211,10 +208,7 @@ testTextIsCleanedByKind :: proc(t: ^testing.T) {
 	assert(ctx.fonts[.Regular] != nil, "expected the font to open")
 	defer ttf.CloseFont(ctx.fonts[.Regular])
 	defer {
-		for _, entry in ctx.texts {
-			ttf.DestroyText(entry.text)
-			delete(entry.str)
-		}
+		clearTextCaches(&ctx)
 		delete(ctx.texts)
 		free_all(context.temp_allocator)
 	}
