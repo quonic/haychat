@@ -1,5 +1,6 @@
 package ui
 
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 import SDL "vendor:sdl3"
@@ -218,6 +219,12 @@ testTextIsCleanedByKind :: proc(t: ^testing.T) {
 	testing.expect_value(t, textGet(&ctx, 0, .Regular, SENT, 0, .Lines).str, "Ban alice?\nNo")
 	testing.expect_value(t, textGet(&ctx, 0, .Regular, SENT, 0, .Message).str, SENT)
 	testing.expect_value(t, textGet(&ctx, 1, .Regular, SENT).str, SENT)
+	// What common.nameInText puts around a name takes no room.
+	for name in ([?]string{"alice", "אבי"}) {
+		plain := textSize(textGet(&ctx, 0, .Regular, fmt.tprintf("Ban %s?", name)))
+		isolated := textGet(&ctx, 0, .Regular, fmt.tprintf("Ban \u2068%s\u2069?", name))
+		testing.expect_value(t, textSize(isolated), plain)
+	}
 	oneLine := wrappedTextHeight(&ctx, "Ban alice? No", 1000)
 	testing.expect_value(t, wrappedTextHeight(&ctx, SENT, 1000), oneLine)
 	lines := wrappedTextHeight(&ctx, SENT, 1000, kind = .Lines)

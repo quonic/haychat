@@ -5,7 +5,6 @@ import "core:crypto/ecdh"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Transport v5 (protocol 38, #245): what the router refuses before a session has keys.
@@ -39,9 +38,7 @@ routerHandshakeExpectRefusal :: proc(h: ^RouterTestHarness, peerID: u32, expecte
 // A hello whose ML-KEM key fails FIPS 203's modulus check is refused before ServerHello.
 @(test)
 testMainRouterRefusesMalformedKemKey :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -81,9 +78,7 @@ testMainRouterRefusesMalformedKemKey :: proc(t: ^testing.T) {
 // after the handshake (databaseExecuteUserIdentityResolution).
 @(test)
 testMainRouterChecksTheLengthOfTheName :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -129,9 +124,7 @@ testMainRouterChecksTheLengthOfTheName :: proc(t: ^testing.T) {
 // router refuses it before decoding. An authenticated session's packets are not bound by it.
 @(test)
 testMainRouterBoundsPreAuthPackets :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -191,9 +184,7 @@ routerHandshakeExpectRefusalSealed :: proc(h: ^RouterTestHarness, peerID: u32) {
 // two may not even agree on how to make them (protocol 46, #290). Older and newer alike.
 @(test)
 testMainRouterRefusesAnotherVersionReadably :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -228,9 +219,7 @@ testMainRouterRefusesAnotherVersionReadably :: proc(t: ^testing.T) {
 // its address at debug level) leave no mark.
 @(test)
 testMainRouterLogsAnUnsealedRefusalOncePerConnection :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -301,9 +290,7 @@ routerTestDropNetworkSend :: proc(h: ^RouterTestHarness) {
 // about an account.
 @(test)
 testMainRouterRefusesABadSignatureBeforeItHasKeys :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 

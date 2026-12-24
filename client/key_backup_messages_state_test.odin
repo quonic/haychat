@@ -22,8 +22,12 @@ MessagesStateTest :: struct {
 }
 
 @(private = "file")
-messagesStateTestInit :: proc(test: ^MessagesStateTest, name: string) {
-	cacheTestDirectInit(&test.direct, name)
+messagesStateTestInit :: proc(
+	t: ^testing.T,
+	test: ^MessagesStateTest,
+	name: string,
+) {
+	cacheTestDirectInit(t, &test.direct, name)
 	test.outside = configTestCreateTempDir(fmt.tprintf("%s_outside", name))
 	test.path = keyBackupTestJoin(test.outside, "bob.hckeys")
 	for text in ([]string{"one", "two", "three"}) {
@@ -170,7 +174,7 @@ messagesStateTestRestart :: proc(
 	loc := #caller_location,
 ) {
 	State_deinit(&test.bob)
-	config := keyBackupTestLoadConfig(test.root)
+	config := keyBackupTestLoadConfig(t, test.root)
 	defer Config_deinit(&config)
 	config.servers[0].id = DM_E2EE_TEST_SERVER
 	test.bob = State_initFromConfig(config)
@@ -194,7 +198,7 @@ messagesStateTestRestart :: proc(
 @(test)
 testKeyBackupRestoreBringsMessages :: proc(t: ^testing.T) {
 	test: MessagesStateTest
-	messagesStateTestInit(&test, "hc85_restore_messages")
+	messagesStateTestInit(t, &test, "hc85_restore_messages")
 	defer messagesStateTestDeinit(&test)
 	State_pollMessageCache(&test.bob)
 	cacheTestPump(&test.bob)
@@ -240,7 +244,7 @@ testKeyBackupRestoreBringsMessages :: proc(t: ^testing.T) {
 @(test)
 testKeyBackupWithoutMessages :: proc(t: ^testing.T) {
 	test: MessagesStateTest
-	messagesStateTestInit(&test, "hc85_without_messages")
+	messagesStateTestInit(t, &test, "hc85_without_messages")
 	defer messagesStateTestDeinit(&test)
 	test.bob.keyBackup.leaveOutMessages = true
 	messagesStateTestExport(t, &test)
@@ -268,7 +272,8 @@ testKeyBackupWithoutMessages :: proc(t: ^testing.T) {
 testKeyBackupOverTheSameAccount :: proc(t: ^testing.T) {
 	for whole in ([]bool{false, true}) {
 		test: MessagesStateTest
-		messagesStateTestInit(&test, "hc85_same_account")
+		messagesStateTestInit(t, &test, "hc85_same_account")
+		defer testReleaseLock(t, &directMessageSendBridgeTestMutex)
 		defer messagesStateTestDeinit(&test)
 		messagesStateTestExport(t, &test)
 		bob := &test.bob
@@ -322,7 +327,7 @@ testKeyBackupOverTheSameAccount :: proc(t: ^testing.T) {
 @(test)
 testKeyBackupChangedAfterTheCheck :: proc(t: ^testing.T) {
 	test: MessagesStateTest
-	messagesStateTestInit(&test, "hc85_backup_changed")
+	messagesStateTestInit(t, &test, "hc85_backup_changed")
 	defer messagesStateTestDeinit(&test)
 	messagesStateTestExport(t, &test)
 	whole := keyBackupTestReadFile(test.path)
@@ -384,7 +389,7 @@ testKeyBackupChangedAfterTheCheck :: proc(t: ^testing.T) {
 @(test)
 testKeyBackupRestoreWithoutItsMessages :: proc(t: ^testing.T) {
 	test: MessagesStateTest
-	messagesStateTestInit(&test, "hc85_storage_key_unusable")
+	messagesStateTestInit(t, &test, "hc85_storage_key_unusable")
 	defer messagesStateTestDeinit(&test)
 	messagesStateTestExport(t, &test)
 	for what in ([]string{"newer", "unreadable"}) {
@@ -443,7 +448,7 @@ testKeyBackupRestoreWithoutItsMessages :: proc(t: ^testing.T) {
 		// As the page says: the file is put right, HayChat started again, the backup opened again.
 		State_deinit(&fresh)
 		assert(os.remove(storageKeyPath) == nil, "expected the storage key put right")
-		restored := keyBackupTestLoadConfig(dir)
+		restored := keyBackupTestLoadConfig(t, dir)
 		defer Config_deinit(&restored)
 		fresh = State_initFromConfig(restored)
 		fresh.keyStoreDir = keyStoreDirForProfile(dir, restored)
@@ -459,7 +464,7 @@ testKeyBackupRestoreWithoutItsMessages :: proc(t: ^testing.T) {
 @(test)
 testKeyBackupRestoreOfMessagesFails :: proc(t: ^testing.T) {
 	test: MessagesStateTest
-	messagesStateTestInit(&test, "hc85_restore_fails")
+	messagesStateTestInit(t, &test, "hc85_restore_fails")
 	defer messagesStateTestDeinit(&test)
 	messagesStateTestExport(t, &test)
 	defer fileWriteTestHook = nil
@@ -517,7 +522,7 @@ testKeyBackupRestoreOfMessagesFails :: proc(t: ^testing.T) {
 @(test)
 testHeadlessKeyBackupMessages :: proc(t: ^testing.T) {
 	test: MessagesStateTest
-	messagesStateTestInit(&test, "hc85_headless_backup")
+	messagesStateTestInit(t, &test, "hc85_headless_backup")
 	defer messagesStateTestDeinit(&test)
 	builder := strings.builder_make()
 	defer strings.builder_destroy(&builder)

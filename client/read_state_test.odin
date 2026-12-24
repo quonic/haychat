@@ -290,11 +290,8 @@ testRemoteReadMarkerClearsARoomBadge :: proc(t: ^testing.T) {
 
 @(test)
 testViewedConversationIsMarkedReadAtMostOncePerSecond :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&readMarkerSendBridgeTestMutex)
-	defer sync.mutex_unlock(&readMarkerSendBridgeTestMutex)
+	testHoldLock(t, &readMarkerSendBridgeTestMutex, testReadMarkerRestore)
 	testReadMarkerUseStub()
-	defer testReadMarkerRestore()
 
 	server := testDirectServer(904)
 	state := testStateWithServers({server})
@@ -450,11 +447,8 @@ testClientServerTransportCarriesReadMarkers :: proc(t: ^testing.T) {
 
 @(test)
 testHeadlessReadStateCommandsAndEvents :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&readMarkerSendBridgeTestMutex)
-	defer sync.mutex_unlock(&readMarkerSendBridgeTestMutex)
+	testHoldLock(t, &readMarkerSendBridgeTestMutex, testReadMarkerRestore)
 	testReadMarkerUseStub()
-	defer testReadMarkerRestore()
 
 	// The event, rendered before State applies it.
 	markerEvent := ClientTransportRuntimeEvent {
@@ -564,11 +558,8 @@ testHeadlessReadStateCommandsAndEvents :: proc(t: ^testing.T) {
 
 @(test)
 testLosingFocusFlushesAThrottledMarkRead :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&readMarkerSendBridgeTestMutex)
-	defer sync.mutex_unlock(&readMarkerSendBridgeTestMutex)
+	testHoldLock(t, &readMarkerSendBridgeTestMutex, testReadMarkerRestore)
 	testReadMarkerUseStub()
-	defer testReadMarkerRestore()
 
 	server := testDirectServer(905)
 	state := testStateWithServers({server})
@@ -600,11 +591,8 @@ testLosingFocusFlushesAThrottledMarkRead :: proc(t: ^testing.T) {
 
 @(test)
 testAutomaticMarkReadFailureLeavesTheStatusAlone :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&readMarkerSendBridgeTestMutex)
-	defer sync.mutex_unlock(&readMarkerSendBridgeTestMutex)
+	testHoldLock(t, &readMarkerSendBridgeTestMutex, testReadMarkerRestore)
 	testReadMarkerUseStub()
-	defer testReadMarkerRestore()
 	readMarkerSendBridge = readMarkerTestFailingStub
 
 	server := testDirectServer(906)

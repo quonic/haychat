@@ -4,7 +4,6 @@ import "../common"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // The attachments UI (attachments plan F4, attachment_ui.odin): chips and the send gate, the
@@ -770,9 +769,9 @@ testFinishedSavesGoOnceTheConversationIsLeft :: proc(t: ^testing.T) {
 
 @(test)
 testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex, proc() {
+		e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	})
 	e2eeFetchBridge = attachmentTestFetchBridge
 	defer free_all(context.temp_allocator)
 	server := testDirectServer(UI_TEST_SERVER)
@@ -901,6 +900,10 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 		cards[0].state == .Saved && cards[0].status == "Saved as a.txt" && cards[0].canSave,
 		fmt.tprintf("expected the card saved, got %v", cards[0]),
 	)
+	delete(save.path)
+	save.path = strings.clone("/home/me/Downloads/\u05d0.txt")
+	cards = buildFileCardViews(&state, UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, entry.files[:])
+	assert(cards[0].status == "Saved as \u2068\u05d0.txt\u2069", "expected the name kept apart")
 	// Cancel ends the save without a failure.
 	save = State_attachmentSave(&state, ref)
 	save.status = .Saving
@@ -992,9 +995,9 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 
 @(test)
 testRemoveAttachmentConfirmation :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex, proc() {
+		e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	})
 	e2eeFetchBridge = attachmentTestFetchBridge
 	defer free_all(context.temp_allocator)
 	server := testDirectServer(UI_TEST_SERVER)

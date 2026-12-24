@@ -409,10 +409,8 @@ testAccountAndUserUpdatesApplyWithoutReconnecting :: proc(t: ^testing.T) {
 
 @(test)
 testAdminRequestsGoThroughTheBridgeAndTrackTheAnswer :: proc(t: ^testing.T) {
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 
 	server := testRoomAdminServer(954)
 	state := testUpdateStateForServer(server)
@@ -655,10 +653,8 @@ testAdminTransportBuildsEachRequest :: proc(t: ^testing.T) {
 
 @(test)
 testHeadlessAdminCommandsAndEvents :: proc(t: ^testing.T) {
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 
 	builder := strings.builder_make()
 	harness := testHeadlessHarness(&builder, 955)

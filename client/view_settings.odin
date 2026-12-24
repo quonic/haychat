@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "ui"
 
@@ -211,7 +212,8 @@ viewGeneralSettings :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect, f
 		settingsLabel(ctx, column, "Servers")
 		for server in state.config.servers {
 			row := ui.cutTop(column, rowH)
-			text := fmt.tprintf("%s   %s:%d  ›", server.name, server.host, server.port)
+			name := common.nameInText(server.name)
+			text := fmt.tprintf("%s   %s:%d  ›", name, server.host, server.port)
 			serverButtonID := ui.idOf("settings-server", server.id)
 			if ui.button(ctx, serverButtonID, row, text) {
 				openServerID = server.id

@@ -112,8 +112,7 @@ testLegacyLinuxConfigPathUsesHistoricalDefaultHomeConfig :: proc(t: ^testing.T) 
 		return
 	}
 
-	sync.mutex_lock(&configTestMutex)
-	defer sync.mutex_unlock(&configTestMutex)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
 
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
@@ -161,8 +160,7 @@ testLoadConfigMigratesHistoricalLegacyLinuxConfigToCurrentXdgPath :: proc(t: ^te
 		return
 	}
 
-	sync.mutex_lock(&configTestMutex)
-	defer sync.mutex_unlock(&configTestMutex)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
 
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
@@ -249,8 +247,7 @@ testLoadConfigMigratesHistoricalLegacyLinuxConfigFromDefaultConfigHome :: proc(t
 		return
 	}
 
-	sync.mutex_lock(&configTestMutex)
-	defer sync.mutex_unlock(&configTestMutex)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
 
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
@@ -523,8 +520,7 @@ testDeviceIDIsGeneratedOnceAndSurvivesSaveAndLoad :: proc(t: ^testing.T) {
 		return
 	}
 
-	sync.mutex_lock(&configTestMutex)
-	defer sync.mutex_unlock(&configTestMutex)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	tempDir := configTestCreateTempDir("hc_client_device_id")
@@ -747,12 +743,10 @@ testConfigRemovePhotoDetailsDefaultsOnAndRoundTrips :: proc(t: ^testing.T) {
 // client starts on it.
 @(test)
 testConfigRemovePhotoDetailsMistyped :: proc(t: ^testing.T) {
-	_ = t
 	when ODIN_OS != .Linux {
 		return
 	}
-	sync.mutex_lock(&configTestMutex)
-	defer sync.mutex_unlock(&configTestMutex)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	APP_DATA = ""
@@ -1155,8 +1149,7 @@ testEncryptionKeyIsGeneratedOnceAndCompleted :: proc(t: ^testing.T) {
 		return
 	}
 
-	sync.mutex_lock(&configTestMutex)
-	defer sync.mutex_unlock(&configTestMutex)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	tempDir := configTestCreateTempDir("hc_client_encryption_key")
@@ -2304,7 +2297,9 @@ testPictureChoicesAreSaved :: proc(t: ^testing.T) {
 	state := State_initFromConfig(config)
 	defer State_deinit(&state)
 	state.persistConfig = true
-	expectSaved :: proc(count: int, text: string, loc := #caller_location) {
+	// saves is handed over: the compiler cannot build a named procedure that reads a variable of a
+	// test that ends early, as this one does for Windows (docs/windows-vm.md builds it there).
+	expectSaved :: proc(saves, count: int, text: string, loc := #caller_location) {
 		path := getConfigPath()
 		defer delete(path)
 		data, _ := os.read_entire_file(path, context.temp_allocator)
@@ -2319,10 +2314,10 @@ testPictureChoicesAreSaved :: proc(t: ^testing.T) {
 	}
 
 	State_setPicturesLoadHere(&state, 1, .Room, 3, true)
-	expectSaved(1, `"picture_rooms":[3]`)
+	expectSaved(saves, 1, `"picture_rooms":[3]`)
 	State_setPicturesLoadHere(&state, 1, .Room, 3, true)
 	State_setPictureAutoLoad(&state, false)
-	expectSaved(2, `"picture_auto_load":false`)
+	expectSaved(saves, 2, `"picture_auto_load":false`)
 	for id in 52 ..= 53 {
 		// One key for both, so that the file is easy to compare.
 		store := &State_e2eeServer(&state, 1).store
@@ -2336,11 +2331,11 @@ testPictureChoicesAreSaved :: proc(t: ^testing.T) {
 		}
 		State_pictureNoteOwnMessage(&state, 1, 50, message, .Encrypted)
 	}
-	expectSaved(2, "")
+	expectSaved(saves, 2, "")
 	State_pollPictures(&state, {})
 	State_pollPictures(&state, {})
-	expectSaved(3, `"picture_people":[{"user_id":52,"load":true,"identity_sha256":"f5411ec7`)
-	expectSaved(3, `{"user_id":53,"load":true,"identity_sha256":"f5411ec7e51e4615`)
+	expectSaved(saves, 3, `"picture_people":[{"user_id":52,"load":true,"identity_sha256":"f5411ec7`)
+	expectSaved(saves, 3, `{"user_id":53,"load":true,"identity_sha256":"f5411ec7e51e4615`)
 }
 
 // Keys in a config built elsewhere (a key import) are not replaced either.

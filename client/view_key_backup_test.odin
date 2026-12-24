@@ -477,13 +477,14 @@ testKeysExportMessages :: proc(t: ^testing.T, state: ^State, path: string) {
 // Makes a directory with a backup of another account with a message. Frees everything that is
 // temp-allocated (cacheTestDirectDeinit), so it comes first in a test.
 @(private = "file")
-testKeysExportOthers :: proc(prefix: string) -> (root, path: string) {
+testKeysExportOthers :: proc(t: ^testing.T, prefix: string) -> (root, path: string) {
 	name :: "messages.hckeys"
 	kept := strings.clone(configTestCreateTempDir(prefix))
 	defer delete(kept)
 	{
 		direct: CacheTestDirect
-		cacheTestDirectInit(&direct, "hc85_view_others")
+		cacheTestDirectInit(t, &direct, "hc85_view_others")
+		defer testReleaseLock(t, &directMessageSendBridgeTestMutex)
 		defer cacheTestDirectDeinit(&direct)
 		cacheTestDirectSend(&direct, "one")
 		cacheTestDirectPage(&direct, direct.rows[:])
@@ -508,7 +509,7 @@ testKeysDamaged :: proc(file: string) -> string {
 @(test)
 testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	direct: CacheTestDirect
-	cacheTestDirectInit(&direct, "hc85_view_backup")
+	cacheTestDirectInit(t, &direct, "hc85_view_backup")
 	defer cacheTestDirectDeinit(&direct)
 	outside := configTestCreateTempDir("hc85_view_backup_outside")
 	defer configTestRemovePathIfExists(outside)
@@ -644,7 +645,7 @@ testKeyBackupResultIsInView :: proc(t: ^testing.T) {
 @(test)
 testKeyBackupAddedIsInView :: proc(t: ^testing.T) {
 	direct: CacheTestDirect
-	cacheTestDirectInit(&direct, "hc85_view_added")
+	cacheTestDirectInit(t, &direct, "hc85_view_added")
 	defer cacheTestDirectDeinit(&direct)
 	outside := configTestCreateTempDir("hc85_view_added_outside")
 	defer configTestRemovePathIfExists(outside)
@@ -798,7 +799,7 @@ testKeyBackupAddedIsInView :: proc(t: ^testing.T) {
 @(test)
 testKeyBackupConfirmedResultIsInView :: proc(t: ^testing.T) {
 	for what in ([]string{"changed", "storage"}) {
-		root, path := testKeysExportOthers(fmt.tprintf("hc85_view_%s", what))
+		root, path := testKeysExportOthers(t, fmt.tprintf("hc85_view_%s", what))
 		defer configTestRemovePathIfExists(root)
 		state, _ := testKeysState(root, 1)
 		defer State_deinit(&state)
@@ -884,7 +885,7 @@ testKeyBackupConfirmedResultIsInView :: proc(t: ^testing.T) {
 // the first half second, and a page that asks something else holds its buttons back again.
 @(test)
 testKeyBackupHoldsClicksBack :: proc(t: ^testing.T) {
-	root, path := testKeysExportOthers("hc85_view_guard_bob")
+	root, path := testKeysExportOthers(t, "hc85_view_guard_bob")
 	defer configTestRemovePathIfExists(root)
 	state, _ := testKeysState(root, 1)
 	defer State_deinit(&state)
@@ -950,7 +951,7 @@ testKeyBackupHoldsClicksBack :: proc(t: ^testing.T) {
 // other page between the two.
 @(test)
 testKeyBackupHoldsTheNextQuestionBack :: proc(t: ^testing.T) {
-	root, path := testKeysExportOthers("hc85_view_next_bob")
+	root, path := testKeysExportOthers(t, "hc85_view_next_bob")
 	defer configTestRemovePathIfExists(root)
 	state, _ := testKeysState(root, 1)
 	defer State_deinit(&state)
@@ -993,7 +994,7 @@ testKeyBackupHoldsTheNextQuestionBack :: proc(t: ^testing.T) {
 @(test)
 testKeyBackupHoldsOnlyAddBack :: proc(t: ^testing.T) {
 	direct: CacheTestDirect
-	cacheTestDirectInit(&direct, "hc85_view_only_add")
+	cacheTestDirectInit(t, &direct, "hc85_view_only_add")
 	defer cacheTestDirectDeinit(&direct)
 	outside := configTestCreateTempDir("hc85_view_only_add_outside")
 	defer configTestRemovePathIfExists(outside)

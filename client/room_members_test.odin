@@ -155,10 +155,8 @@ testRoomMemberRightsFollowTheAccessMode :: proc(t: ^testing.T) {
 
 @(test)
 testRoomMembersPageAddsAndRemovesThroughTheBridge :: proc(t: ^testing.T) {
-	sync.mutex_lock(&roomMemberSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomMemberSendBridgeTestMutex)
+	testHoldLock(t, &roomMemberSendBridgeTestMutex, testRoomMembersRestore)
 	testRoomMembersUseStub()
-	defer testRoomMembersRestore()
 	state := testRoomMembersState(false)
 	defer State_deinit(&state)
 
@@ -284,10 +282,8 @@ testRoomMembersPageAddsAndRemovesThroughTheBridge :: proc(t: ^testing.T) {
 
 @(test)
 testRoomMembersContextMenuInvitesAndLeaves :: proc(t: ^testing.T) {
-	sync.mutex_lock(&roomMemberSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomMemberSendBridgeTestMutex)
+	testHoldLock(t, &roomMemberSendBridgeTestMutex, testRoomMembersRestore)
 	testRoomMembersUseStub()
-	defer testRoomMembersRestore()
 	state := testRoomMembersState(false)
 	defer State_deinit(&state)
 	now := time.tick_now()
@@ -382,10 +378,8 @@ testRoomMembersContextMenuInvitesAndLeaves :: proc(t: ^testing.T) {
 
 @(test)
 testRoomEditorCreatesWithAccessHistoryAndJoining :: proc(t: ^testing.T) {
-	sync.mutex_lock(&roomAdminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomAdminSendBridgeTestMutex)
+	testHoldLock(t, &roomAdminSendBridgeTestMutex, testRoomAdminRestore)
 	testRoomAdminUseStub()
-	defer testRoomAdminRestore()
 	state := testRoomMembersState(true)
 	defer State_deinit(&state)
 
@@ -433,10 +427,8 @@ testRoomEditorCreatesWithAccessHistoryAndJoining :: proc(t: ^testing.T) {
 	)
 
 	// The answer: a room the admin is not in goes to the admin list and opens its Members page.
-	sync.mutex_lock(&roomMemberSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomMemberSendBridgeTestMutex)
+	testHoldLock(t, &roomMemberSendBridgeTestMutex, testRoomMembersRestore)
 	testRoomMembersUseStub()
-	defer testRoomMembersRestore()
 	created := ClientTransportRuntimeEvent {
 		kind     = .RoomCreated,
 		serverID = 957,
@@ -580,10 +572,8 @@ testHeadlessRoomAccessOptionsAndCommands :: proc(t: ^testing.T) {
 	_, ok = headlessParseRoomOptions("both,secret", true)
 	testing.expect(t, !ok, "expected an unknown option refused")
 
-	sync.mutex_lock(&roomMemberSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomMemberSendBridgeTestMutex)
+	testHoldLock(t, &roomMemberSendBridgeTestMutex, testRoomMembersRestore)
 	testRoomMembersUseStub()
-	defer testRoomMembersRestore()
 	builder := strings.builder_make()
 	harness := testHeadlessHarness(&builder, 957)
 	defer testHeadlessHarnessDeinit(&harness, &builder)
@@ -718,12 +708,9 @@ testAdminListRequestCount :: proc() -> int {
 // fetch once more after it.
 @(test)
 testAdminRoomChangedRefreshesTheAdminList :: proc(t: ^testing.T) {
-	_ = t
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&roomMemberSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomMemberSendBridgeTestMutex)
+	testHoldLock(t, &roomMemberSendBridgeTestMutex, testRoomMembersRestore)
 	testRoomMembersUseStub()
-	defer testRoomMembersRestore()
 	state := testRoomMembersState(true)
 	defer State_deinit(&state)
 
