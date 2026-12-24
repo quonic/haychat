@@ -24,7 +24,8 @@ export HAYCHAT_REQUIRE_WEBRTC_APM=${HAYCHAT_REQUIRE_WEBRTC_APM:-1}
 apm_dir=$(mktemp -d -t haychat-webrtc-apm.XXXXXX)
 video_dir=$(mktemp -d -t haychat-video.XXXXXX)
 screencast_dir=$(mktemp -d -t haychat-screencast.XXXXXX)
-trap 'rm -rf "$apm_dir" "$video_dir" "$screencast_dir"' EXIT
+server_dir=$(mktemp -d -t haychat-server.XXXXXX)
+trap 'rm -rf "$apm_dir" "$video_dir" "$screencast_dir" "$server_dir"' EXIT
 echo "==> deploy/build-linux-webrtc-apm.sh"
 if deploy/build-linux-webrtc-apm.sh "$apm_dir"; then
 	export HAYCHAT_WEBRTC_APM_LIBRARY="$apm_dir/libhaychat-webrtc-apm.so"
@@ -60,6 +61,22 @@ deploy/release-artifacts.sh --check-licences
 
 echo "==> odin check server"
 odin check server
+
+# The test hooks (HAYCHAT_TEST_*, such as the server's sweep trigger, #144) exist only in the
+# builds the tests and proofs make: no release build file turns one on, and a server built
+# without a define, as they build it, has none in it. The proofs check their plain clients.
+echo "==> no test hooks in release builds"
+release_build_files=(deploy build.sh build.ps1 .forgejo/workflows/release.yml)
+if ! ls -d "${release_build_files[@]}" >/dev/null ||
+	grep -rn HAYCHAT_TEST_ "${release_build_files[@]}"; then
+	echo "A release build file is missing or names a HAYCHAT_TEST_ define" >&2
+	exit 1
+fi
+odin build server -out:"$server_dir/haychat-server"
+if grep -q HAYCHAT_TEST_ "$server_dir/haychat-server"; then
+	echo "A normal server build contains a HAYCHAT_TEST_ hook" >&2
+	exit 1
+fi
 
 echo "==> odin check client (linux_amd64)"
 odin check client -target:linux_amd64
@@ -123,3 +140,11 @@ odin test dev/tools/wasapi-probe "${test_flags[@]}" -vet -strict-style
 # Router and database tests share process-wide state, so the server suite runs serially.
 echo "==> odin test server"
 odin test server "${test_flags[@]}" -define:ODIN_TEST_THREADS=1
+
+# The sweep trigger (server/attachment_sweep_trigger.odin, #144) exists only in a
+# HAYCHAT_TEST_SWEEP build, so its unit test runs in one; dev/attachment-proof.sh uses it.
+echo "==> odin test server (HAYCHAT_TEST_SWEEP, sweep trigger only)"
+sweep_tests=server.testAttachmentSweepTriggerIsAbsentFromNormalBuilds
+sweep_tests+=,server.testAttachmentSweepTriggerRunsTheHourlyPasses
+odin test server "${test_flags[@]}" -define:ODIN_TEST_THREADS=1 \
+	-define:HAYCHAT_TEST_SWEEP=true -define:ODIN_TEST_NAMES="$sweep_tests"
