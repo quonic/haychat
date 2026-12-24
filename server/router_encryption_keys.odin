@@ -1,7 +1,9 @@
 package server
 
 import "../common"
+import "core:crypto/hash"
 import "core:encoding/cbor"
+import "core:time"
 
 // Account encryption keys (protocol 16, e2ee-design.md 3.1-3.2):
 //
@@ -11,7 +13,12 @@ import "core:encoding/cbor"
 //   an ML-KEM-768 key that passes its encoding check; one without (kemAlgorithm None, a version
 //   1 bundle) is refused like a bad signature. Then it is stored (database_encryption_keys.odin):
 //   an identical bundle changes nothing, and a first or different bundle is sent to every
-//   authenticated session as ServerUserKeyChanged.
+//   authenticated session as ServerUserKeyChanged. Protocol 49 (#85, forward secrecy design
+//   7.1): since that also makes everybody in a call with the account send a new voice key, an
+//   account has an allowance of common.ENCRYPTION_KEY_CHANGES_MAX changes, which grows back by
+//   one a minute (MainRouterState_takeEncryptionKeyChange). The bundle it published last costs
+//   nothing. Past the allowance the publish is refused with ENCRYPTION_KEY_RATE_MESSAGE, which
+//   clients answer by publishing again a minute later.
 // - ClientFetchUserKeys: 1..USER_KEYS_FETCH_MAX distinct positive IDs, answered with
 //   ServerUserKeys (the bundles, and the requested IDs that have none). Protocol 25 (D17,
 //   #103): an account the requester may not see is listed in missingUserIds exactly like an
@@ -25,6 +32,69 @@ import "core:encoding/cbor"
 // through it, and the router never frees the temporary allocator.
 
 ENCRYPTION_KEY_UNAUTHENTICATED_MESSAGE :: "Unauthenticated encryption key request"
+
+// An account's publish allowance: the SHA-256 over the last bundle it published (every signed
+// field and the signature) and the changes it has left. In memory only, one entry for each
+// account that published since the server started.
+EncryptionKeyChanges :: struct {
+	published:  [32]u8,
+	left:       int,
+	// When the allowance last grew, or was last full.
+	refilledAt: time.Tick,
+}
+
+// Takes one change from userID's allowance at now, unless bundle is the one it published last.
+// False when none is left; then nothing changes.
+MainRouterState_takeEncryptionKeyChange :: proc(
+	state: ^MainRouterState,
+	userID: int,
+	bundle: common.EncryptionKeyBundle,
+	now: time.Tick,
+) -> bool {
+	// The signature counts as part of the bundle, as it does for the statement that stores it: a
+	// client could otherwise send the same keys with ever new signatures for nothing.
+	bundleDigest := common.encryptionKeyBundleDigest(
+		bundle.identityPublicKey,
+		bundle.encryptionPublicKey,
+		bundle.kemAlgorithm,
+		common.kemPublicKeyDigest(bundle.kemPublicKey),
+		bundle.createdAt,
+	)
+	signature := bundle.signature
+	hashed: [size_of(bundleDigest) + size_of(signature)]u8
+	copy(hashed[:], bundleDigest[:])
+	copy(hashed[size_of(bundleDigest):], signature[:])
+	published: [32]u8
+	hash.hash_bytes_to_buffer(.SHA256, hashed[:], published[:])
+
+	changes, known := &state.encryptionKeyChanges[userID]
+	if !known {
+		state.encryptionKeyChanges[userID] = EncryptionKeyChanges {
+			published  = published,
+			left       = common.ENCRYPTION_KEY_CHANGES_MAX - 1,
+			refilledAt = now,
+		}
+		return true
+	}
+	if changes.published == published {
+		return true
+	}
+	interval := common.ENCRYPTION_KEY_RETRY_SECONDS * time.Second
+	grown := int(time.tick_diff(changes.refilledAt, now) / interval)
+	if changes.left + grown >= common.ENCRYPTION_KEY_CHANGES_MAX {
+		changes.left = common.ENCRYPTION_KEY_CHANGES_MAX
+		changes.refilledAt = now
+	} else if grown > 0 {
+		changes.left += grown
+		changes.refilledAt = time.tick_add(changes.refilledAt, time.Duration(grown) * interval)
+	}
+	if changes.left <= 0 {
+		return false
+	}
+	changes.left -= 1
+	changes.published = published
+	return true
+}
 
 MainRouterState_handleClientPublishEncryptionKey :: proc(
 	pm: ^ProcessManager,
@@ -61,6 +131,10 @@ MainRouterState_handleClientPublishEncryptionKey :: proc(
 	}
 	if common.checkEncryptionKeyBundle(bundle) != .None {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.ENCRYPTION_KEY_INVALID_MESSAGE)
+		return
+	}
+	if !MainRouterState_takeEncryptionKeyChange(state, userID, bundle, time.tick_now()) {
+		MainRouterState_sendProtocolError(pm, state, peerID, common.ENCRYPTION_KEY_RATE_MESSAGE)
 		return
 	}
 	MainRouterState_enqueueChannelDatabaseRequest(

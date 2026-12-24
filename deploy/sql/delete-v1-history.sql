@@ -28,7 +28,7 @@
 --
 -- What stays: messages sealed since protocol 40 (their edits too, but an edit made since then
 -- of a message that goes is deleted with it), plaintext messages, and old room messages whose
--- key was handed on in a version 2 envelope since (a member who joined a Full history room
+-- key was handed on in a newer envelope since (a member who joined a Full history room
 -- later, or asked for the key again). Such an envelope may start in the middle of its
 -- chain, which only its recipients can see, so a member may still find an older message that
 -- cannot be decrypted. A room message written since protocol 40 for whose key there is no
@@ -64,7 +64,7 @@ DECLARE
 	-- What the database holds of each envelope version, before and after. An envelope's first
 	-- byte is its version (common/e2ee.odin).
 	countSQL CONSTANT TEXT := $count$
-		SELECT format('direct messages %s version 1 and %s version 2, sealed direct message '
+		SELECT format('direct messages %s version 1 and %s newer, sealed direct message '
 			'edits %s and %s, room key envelopes %s and %s; %s sealed room messages, %s sealed '
 			'room message edits',
 			(SELECT count(*) FROM direct_messages
@@ -95,7 +95,7 @@ BEGIN
 			confirmText;
 	END IF;
 	-- Migration 22 came with protocol 40: every envelope stored before it is version 1, and
-	-- the server has taken only version 2 since. Migration 23 brought the reserved edit IDs,
+	-- the server has taken only newer ones since. Migration 23 brought the reserved edit IDs,
 	-- migration 24 the removal kinds.
 	SELECT applied_at INTO protocol40At FROM schema_migrations WHERE version = 22;
 	IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = 24) THEN
@@ -112,11 +112,11 @@ BEGIN
 	EXECUTE countSQL INTO counts;
 	RAISE NOTICE 'before: %', counts;
 
-	-- The chains with a version 1 envelope, and whether a version 2 envelope has the key too.
+	-- The chains with a version 1 envelope, and whether a newer envelope has the key too.
 	CREATE TEMP TABLE haychat_v1_chains ON COMMIT DROP AS
 	SELECT room_id, sender_user_id, chain_id,
 		bool_or(substring(envelope FROM 1 FOR 1) = '\x01') AS has_v1,
-		bool_or(substring(envelope FROM 1 FOR 1) <> '\x01') AS has_v2
+		bool_or(substring(envelope FROM 1 FOR 1) <> '\x01') AS has_newer
 	FROM room_key_envelopes GROUP BY room_id, sender_user_id, chain_id;
 
 	CREATE TEMP TABLE haychat_v1_messages ON COMMIT DROP AS
@@ -126,7 +126,7 @@ BEGIN
 	SELECT 'room', cm.id FROM chat_messages cm LEFT JOIN haychat_v1_chains c
 		ON c.room_id = cm.room_id AND c.sender_user_id = cm.sender_user_id
 		AND c.chain_id = cm.chain_id
-	WHERE cm.sealed IS NOT NULL AND NOT COALESCE(c.has_v2, false)
+	WHERE cm.sealed IS NOT NULL AND NOT COALESCE(c.has_newer, false)
 	AND (COALESCE(c.has_v1, false) OR cm.created_at < protocol40At);
 
 	-- Every edit of those messages, and the edits on other messages that are as old: an edit
@@ -141,7 +141,7 @@ BEGIN
 		ON c.room_id = cm.room_id AND c.sender_user_id = e.sender_user_id
 		AND c.chain_id = e.chain_id
 	WHERE e.message_id IN (SELECT id FROM haychat_v1_messages WHERE kind = 'room')
-	OR (e.sealed IS NOT NULL AND NOT COALESCE(c.has_v2, false)
+	OR (e.sealed IS NOT NULL AND NOT COALESCE(c.has_newer, false)
 		AND (COALESCE(c.has_v1, false) OR e.created_at < protocol40At));
 
 	CREATE TEMP TABLE haychat_v1_files ON COMMIT DROP AS

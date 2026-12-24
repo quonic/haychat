@@ -7,6 +7,7 @@ import "core:crypto/ed25519"
 import crypto_hash "core:crypto/hash"
 import "core:crypto/hkdf"
 import "core:crypto/mlkem"
+import "core:crypto/sha2"
 import "core:crypto/x25519"
 import "core:encoding/endian"
 import "core:strings"
@@ -57,6 +58,15 @@ import "core:unicode/utf8"
 //   131 bytes. It covers every field the bundle's signature does, the ML-KEM key through its own
 //   SHA-256, because that hash is all a pin keeps of the key (key store format 5). It is not
 //   signed and proves nothing: it only tells a client whether fetching the bundle is worth it.
+//
+// Encryption key ID (protocol 49, forward secrecy design 7.1, D29): the name of one encryption
+// key of an account, which every version 3 wrap carries. The first 8 bytes of SHA-256 over
+//
+//   "haychat-e2ee-key-id-v1" || encryptionPublicKey (32) || SHA-256(kemPublicKey) (32)
+//
+//   A client computes it from a pin; the server has it as a generated column
+//   (user_encryption_keys.key_id). It names the key, not the bundle: signing the same keys again
+//   with another createdAt keeps the ID.
 //
 // SealedEnvelope, version 1 (design 4.1). At most SEALED_ENVELOPE_V1_MAX_BYTES (8192) in
 // total. No client seals version 1 since protocol 40 and the server takes none; openEnvelope
@@ -127,7 +137,59 @@ import "core:unicode/utf8"
 //   The signature covers the directory, so the digests bind every wrap to the signed core: the
 //   server checks each wrap against its entry without any key (checkEnvelopeV2Structure), and
 //   a recipient checks its own before decapsulating (openEnvelopeV2). Recipients without an
-//   ML-KEM key get no wrap (PQ1).
+//   ML-KEM key get no wrap (PQ1). No client seals version 2 since protocol 49 and the server takes
+//   none; openEnvelope opens it forever, for stored history.
+//
+// Key commitment (protocol 49, forward secrecy design D39): what ties a sealed body to one message
+//   key, SHA-256 based and inside the signed bytes of a version 3 envelope and a version 2
+//   SealedRoomMessage:
+//
+//     keyCommitment = HKDF-SHA256(ikm = messageKey, salt = none,
+//                                 info = "haychat-e2ee-key-commitment-v1")
+//
+//   XChaCha20-Poly1305 authenticates a body under a key but does not commit to the key. Everyone
+//   who holds a message key compares it with the commitment before opening the body, so all who
+//   can open one signed message read the same text.
+//
+// SealedEnvelope, version 3 (protocol 49, forward secrecy design 7.1, D36): version 2 with four
+// differences. A wrap begins with the account *and* the ID of the key it was made for; the wraps
+// are in ascending order of the two, no pair twice; and the core names them all by the root of a
+// hash tree instead of a directory, so a recipient needs only the core, its own wrap and the
+// hashes from that wrap to the root; and the core has the key commitment above. An account may
+// have several wraps, one per key: today it has one key, and nothing here says so. The same
+// limits as version 2.
+//
+//   core:
+//   offset        size   field
+//   0             1      version = 3
+//   1             1      kind (EnvelopeKind, as in version 1)
+//   2             1      kemAlgorithm (KEMAlgorithm: 1 = ML-KEM-768)
+//   3             32     ephemeralKey: X25519 public key, fresh per envelope
+//   35            2      wrapCount u16 (1..SEALED_ENVELOPE_MAX_WRAPS)
+//   37            32     wrapRoot: the root of the tree over all wraps
+//   69            32     keyCommitment, of the message key
+//   101           24     nonce (random)
+//   125           4      ciphertextLength u32, as in version 2
+//   129           m      ciphertext, as in version 2
+//   129+m         64     signature: Ed25519(sender identity key,
+//                          "haychat-e2ee-envelope-v3" || AAD || bytes [0, 129+m))
+//
+//   wrap (ENVELOPE_V3_WRAP_SIZE, 1152 bytes):
+//   0     8     recipientUserId i64 (> 0)
+//   8     8     recipientKeyId: the encryption key ID above
+//   16    1088  kemCiphertext, as in version 2
+//   1104  48    wrappedKey, as in version 2 (the same derivation and the same label,
+//                 "haychat-e2ee-wrap-v2")
+//
+//   tree (RFC 9162, 2.1.1): leaf = SHA-256(0x00 || wrap), node = SHA-256(0x01 || left || right).
+//   wrapPath (RFC 9162, 2.1.3): the 32-byte hashes that lead from a wrap's leaf to the root, the
+//   leaf's neighbour first, at most ENVELOPE_V3_PATH_MAX_BYTES; wrapPosition counts from 0.
+//
+//   The server checks a whole envelope without any key (checkEnvelopeV3Structure), keeps the leaf
+//   hashes and computes a recipient's path when it sends its wrap. A recipient checks the
+//   signature, the kind, its wrap's path and, with the key from the wrap, the commitment
+//   (openEnvelope). The key ID in the wrap says which of the recipient's keys opens it; no other
+//   key is tried (UnknownWrapKey).
 //
 // SealedDirectMessagePlaintext (design 4.4): CBOR map {"content": text}, content 1..
 //   CHAT_MESSAGE_MAX_BYTES bytes of UTF-8. encodeSealedDirectMessagePlaintext writes the one
@@ -248,6 +310,16 @@ import "core:unicode/utf8"
 //   57+m    64  signature: Ed25519(sender identity key,
 //                 "haychat-room-message-v1" || AAD || bytes [0, 57+m))
 //
+// SealedRoomMessage, version 2 (protocol 49): version 1 with the key commitment of
+// messageKey_index after the index. The signature's label is the same; the version byte is signed.
+//
+//   0       29  as version 1, with version = 2
+//   29      32  keyCommitment
+//   61      24  nonce (random)
+//   85      4   ciphertextLength u32, as in version 1
+//   89      m   ciphertext, as in version 1
+//   89+m    64  signature, over the bytes [0, 89+m)
+//
 // RoomLogEntry, format 1 (design 6.2). At most ROOM_LOG_ENTRY_MAX_BYTES.
 //
 //   0     1   format = 1
@@ -280,18 +352,18 @@ import "core:unicode/utf8"
 // The AAD builders below have fixed layouts; see each one.
 
 // Limits (design 3.2, 4.5, 6.1, 6.3; post-quantum design 5.1).
-// A whole envelope of either version: a version 2 envelope with SEALED_ENVELOPE_MAX_WRAPS wraps
-// is about 124 KB. Never a stack buffer: size one with sealedEnvelopeV2Size.
+// A whole envelope of any version: a version 2 or 3 envelope with SEALED_ENVELOPE_MAX_WRAPS wraps
+// is about 124 KB. Never a stack buffer: size one with sealedEnvelopeV3Size.
 SEALED_ENVELOPE_MAX_BYTES :: 128 * 1024
 // A version 1 envelope (protocol 17..39), which stored history still holds.
 SEALED_ENVELOPE_V1_MAX_BYTES :: 8192
-// A version 2 envelope's core (its signed part, without the wraps): room for
-// SEALED_ENVELOPE_MAX_WRAPS directory entries and the largest ciphertext.
+// A version 2 or 3 envelope's core (its signed part, without the wraps): room for the largest
+// ciphertext and, in version 2, SEALED_ENVELOPE_MAX_WRAPS directory entries.
 SEALED_ENVELOPE_CORE_MAX_BYTES :: 12 * 1024
-// A version 2 DirectMessage envelope (exactly two wraps), core and wraps.
+// A version 2 or 3 DirectMessage envelope (two wraps), core and wraps.
 SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES :: 16 * 1024
-// The largest ciphertext (padded plaintext and tag) of either version: the most a version 1
-// direct message envelope could carry, kept by version 2 (31 padding blocks, 7952 bytes).
+// The largest ciphertext (padded plaintext and tag) of any version: the most a version 1
+// direct message envelope could carry, kept by the later ones (31 padding blocks, 7952 bytes).
 SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES :: E2EE_TAG_SIZE + 31 * E2EE_PADDING_BLOCK
 SEALED_ROOM_MESSAGE_MAX_BYTES :: 8192
 ENCRYPTED_ROOM_MEMBERS_MAX :: 100
@@ -342,6 +414,11 @@ ENVELOPE_WRAP_INFO :: "haychat-e2ee-wrap-v1"
 // wrap key's HKDF info.
 ENVELOPE_V2_SIGNATURE_DOMAIN :: "haychat-e2ee-envelope-v2"
 ENVELOPE_V2_WRAP_INFO :: "haychat-e2ee-wrap-v2"
+KEY_COMMITMENT_INFO :: "haychat-e2ee-key-commitment-v1"
+// Protocol 49 (forward secrecy design 7.1): the version 3 envelope's signature, whose wrap keys
+// keep ENVELOPE_V2_WRAP_INFO, and the name of an encryption key.
+ENVELOPE_V3_SIGNATURE_DOMAIN :: "haychat-e2ee-envelope-v3"
+ENCRYPTION_KEY_ID_DOMAIN :: "haychat-e2ee-key-id-v1"
 DIRECT_MESSAGE_AAD_DOMAIN :: "haychat-dm-v1"
 PLAINTEXT_DIRECT_MESSAGE_DOMAIN :: "haychat-dm-plain-v1"
 // Protocol 22 (#90): a plaintext room message's signature. Prefix-free against every label.
@@ -424,6 +501,11 @@ E2EEError :: enum u8 {
 	WrongWrapRecipient, // a wrap's user ID is not its directory entry's
 	MissingKEMKey, // no ML-KEM-768 key: a recipient's to seal to, or the caller's own to open
 	BadRecipientKEMKey, // a recipient's ML-KEM key is not an ML-KEM-768 key
+	// Appended (protocol 49, version 3 envelopes):
+	BadWrapOrder, // the wraps are not in ascending order of account and key ID, or one is twice
+	BadWrapRoot, // the wraps, or one wrap with its position and path, do not lead to the root
+	UnknownWrapKey, // the wrap names a key of this account that the caller does not hold
+	BadKeyCommitment, // the message key is not the one the signed bytes commit to
 }
 
 EnvelopeKind :: enum u8 {
@@ -479,31 +561,69 @@ SEALED_ENVELOPE_V2_CORE_OVERHEAD :: SEALED_ENVELOPE_V2_HEADER_SIZE + E2EE_NONCE_
 KEMEncapsulationRandomness :: [KEM_ENCAPSULATION_RANDOMNESS_SIZE]u8
 EnvelopeV2Digest :: [ENVELOPE_V2_DIGEST_SIZE]u8
 
-// A decoded envelope of either version. It borrows the bytes it was decoded from: wraps,
+// Version 3 (protocol 49, forward secrecy design 7.1).
+SEALED_ENVELOPE_V3_VERSION :: u8(3)
+ENCRYPTION_KEY_ID_SIZE :: 8
+KEY_COMMITMENT_SIZE :: 32
+ENVELOPE_TREE_HASH_SIZE :: 32 // SHA-256
+ENVELOPE_V3_WRAP_HEADER_SIZE :: 8 + ENCRYPTION_KEY_ID_SIZE
+ENVELOPE_V3_WRAP_SIZE :: ENVELOPE_V3_WRAP_HEADER_SIZE + KEM_CIPHERTEXT_SIZE +
+	KEY_WRAP_WRAPPED_KEY_SIZE
+// Everything before the nonce: the fields of version 2's header and the root.
+SEALED_ENVELOPE_V3_HEADER_SIZE :: SEALED_ENVELOPE_V2_HEADER_SIZE + ENVELOPE_TREE_HASH_SIZE +
+	KEY_COMMITMENT_SIZE
+// Everything in a core but the padded plaintext.
+SEALED_ENVELOPE_V3_CORE_OVERHEAD :: SEALED_ENVELOPE_V3_HEADER_SIZE + E2EE_NONCE_SIZE + 4 +
+	E2EE_TAG_SIZE + AUTH_SIGNATURE_SIZE
+// The longest path: one hash per level of the tree over SEALED_ENVELOPE_MAX_WRAPS wraps.
+ENVELOPE_V3_PATH_MAX_HASHES :: 7
+ENVELOPE_V3_PATH_MAX_BYTES :: ENVELOPE_V3_PATH_MAX_HASHES * ENVELOPE_TREE_HASH_SIZE
+#assert(SEALED_ENVELOPE_MAX_WRAPS <= 1 << ENVELOPE_V3_PATH_MAX_HASHES)
+
+// The name of an encryption key (encryptionKeyID).
+EncryptionKeyID :: distinct [ENCRYPTION_KEY_ID_SIZE]u8
+KeyCommitment :: [KEY_COMMITMENT_SIZE]u8
+EnvelopeTreeHash :: [ENVELOPE_TREE_HASH_SIZE]u8
+
+// A decoded envelope of any version. It borrows the bytes it was decoded from: wraps,
 // directory, ciphertext and signedBytes are slices of them, valid only while they are. Read
-// recipients with SealedEnvelope_recipientUserID or SealedEnvelope_recipientIndex (both
-// versions), and version 1 wraps with SealedEnvelope_wrap or SealedEnvelope_findWrap.
+// recipients with SealedEnvelope_recipientUserID or SealedEnvelope_recipientIndex, and version
+// 1 wraps with SealedEnvelope_wrap or SealedEnvelope_findWrap. A version 3 core on its own does
+// not say who its recipients are (SealedEnvelope_recipientsKnown).
 SealedEnvelope :: struct {
 	version:      u8,
 	kind:         EnvelopeKind,
-	// Version 2: MLKEM768. None for version 1.
+	// Versions 2 and 3: MLKEM768. None for version 1.
 	kemAlgorithm: KEMAlgorithm,
 	ephemeralKey: EncryptionPublicKeyBytes,
 	wrapCount:    int,
-	wraps:        []u8, // version 1: wrapCount * KEY_WRAP_SIZE bytes; nil for version 2
-	// Version 2: wrapCount * ENVELOPE_V2_DIRECTORY_ENTRY_SIZE bytes; nil for version 1.
+	// Version 1: wrapCount * KEY_WRAP_SIZE bytes. Version 3: wrapCount * ENVELOPE_V3_WRAP_SIZE
+	// bytes of a whole envelope, nil for a core. nil for version 2.
+	wraps:        []u8,
+	// Version 2: wrapCount * ENVELOPE_V2_DIRECTORY_ENTRY_SIZE bytes; nil for the others.
 	directory:    []u8,
+	wrapRoot:     EnvelopeTreeHash, // version 3
+	commitment:   KeyCommitment, // version 3
 	nonce:        E2EENonce,
 	ciphertext:   []u8, // padded plaintext and tag
 	signature:    SignatureBytes,
 	signedBytes:  []u8, // every byte before the signature
-	// The whole version 1 envelope, or the version 2 core, signature included.
+	// The whole version 1 envelope, or the version 2 or 3 core, signature included.
 	core:         []u8,
 }
 
-// A version 2 envelope's sealing inputs, random except in known-answer tests: the message key,
-// the ephemeral X25519 key, the body's nonce and one ML-KEM encapsulation message per recipient,
-// in the recipients' order. Wipe with EnvelopeV2Randomness_wipe.
+// What the server hands a recipient of a room or voice key besides the core: its own wrap and,
+// for version 3, where the wrap is in the tree and the hashes from there to the root. Empty for a
+// whole envelope and for version 1. Borrowed.
+EnvelopeRecipientWrap :: struct {
+	wrap:     []u8,
+	position: int,
+	path:     []u8,
+}
+
+// A version 2 or 3 envelope's sealing inputs, random except in known-answer tests: the message
+// key, the ephemeral X25519 key, the body's nonce and one ML-KEM encapsulation message per wrap,
+// in wrap order (version 2: the recipients' order). Wipe with EnvelopeV2Randomness_wipe.
 EnvelopeV2Randomness :: struct {
 	messageKey:          MessageKey,
 	ephemeralPrivateKey: EncryptionPrivateKeyBytes,
@@ -661,6 +781,28 @@ kemPublicKeyDigest :: proc(publicKey: KEMPublicKeyBytes) -> KEMPublicKeyDigest {
 	digest: KEMPublicKeyDigest
 	crypto_hash.hash_bytes_to_buffer(.SHA256, publicKeyCopy[:], digest[:])
 	return digest
+}
+
+// The name of an encryption key (protocol 49; layout at the top of this file), from its X25519
+// key and the SHA-256 of its ML-KEM key, which is what a pin holds.
+encryptionKeyID :: proc(
+	encryptionPublicKey: EncryptionPublicKeyBytes,
+	kemDigest: KEMPublicKeyDigest,
+) -> EncryptionKeyID {
+	encryptionCopy := encryptionPublicKey
+	kemDigestCopy := kemDigest
+	input: [len(ENCRYPTION_KEY_ID_DOMAIN) +
+	ENCRYPTION_PUBLIC_KEY_SIZE +
+	KEM_PUBLIC_KEY_DIGEST_SIZE]u8
+	writer := e2eeWriter(input[:])
+	e2eeWriteString(&writer, ENCRYPTION_KEY_ID_DOMAIN)
+	e2eeWriteBytes(&writer, encryptionCopy[:])
+	e2eeWriteBytes(&writer, kemDigestCopy[:])
+	hash: [32]u8
+	crypto_hash.hash_bytes_to_buffer(.SHA256, input[:], hash[:])
+	id: EncryptionKeyID
+	copy(id[:], hash[:ENCRYPTION_KEY_ID_SIZE])
+	return id
 }
 
 // The digest of a version 2 bundle (protocol 43, #259; layout at the top of this file). It takes
@@ -1252,6 +1394,8 @@ sealedEnvelopeV2RecipientSize :: proc(wrapCount: int, plaintextLength: int) -> i
 	return sealedEnvelopeV2CoreSize(wrapCount, plaintextLength) + ENVELOPE_V2_WRAP_SIZE
 }
 
+// No client seals version 2 since protocol 49 (sealEnvelopeV3); tests and benchmarks keep it.
+//
 // Seals plaintext as a version 2 envelope for every recipient (each with its ML-KEM-768 key) and
 // signs the core with the sender's identity key, writing core || wraps into dst
 // (sealedEnvelopeV2Size bytes). Every recipient needs kemPublicKey: callers leave members
@@ -1360,15 +1504,17 @@ sealEnvelopeV2WithRandomness :: proc(
 	directoryStart := writer.offset
 	for recipient, index in recipients {
 		wrap := out[coreSize + index * ENVELOPE_V2_WRAP_SIZE:][:ENVELOPE_V2_WRAP_SIZE]
+		endian.unchecked_put_u64le(wrap[:8], u64(i64(recipient.userID)))
 		wrapErr := envelopeWrapKeyV2(
 			kind,
 			aad,
 			randomness.ephemeralPrivateKey,
 			ephemeralPublicKey,
 			recipient,
+			envelopeRecipientKEMDigest(recipient),
 			randomness.kem[index],
 			randomness.messageKey,
-			wrap,
+			wrap[8:],
 		)
 		if wrapErr != .None {
 			crypto.zero_explicit(raw_data(out), len(out))
@@ -1472,7 +1618,7 @@ checkEnvelopeV2Structure :: proc(
 // directory entry, the wrap's size, SHA-256 and user ID against it, the ML-KEM decapsulation and
 // X25519 agreement, the wrap, the body and the padding. ownKEMKey is the caller's ML-KEM-768
 // decapsulation key. dst needs SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES. A version 1 envelope is
-// UnsupportedVersion here (openEnvelope opens both). Every failure is final.
+// UnsupportedVersion here (openEnvelope opens every version). Every failure is final.
 openEnvelopeV2 :: proc(
 	core: []u8,
 	wrap: []u8,
@@ -1498,13 +1644,20 @@ openEnvelopeV2 :: proc(
 		recipientUserID,
 		recipientKeyPair,
 		dst,
-		wrap,
+		{wrap = wrap},
 		ownKEMKey,
 	)
 }
 
-// The hybrid wrap of K for one recipient (post-quantum design section 2), written into wrap
-// (ENVELOPE_V2_WRAP_SIZE bytes): recipientUserId || kemCiphertext || wrappedKey.
+@(private = "file")
+envelopeRecipientKEMDigest :: proc(recipient: EnvelopeRecipient) -> KEMPublicKeyDigest {
+	publicKey: KEMPublicKeyBytes
+	mlkem.encapsulation_key_bytes(recipient.kemPublicKey, publicKey[:])
+	return kemPublicKeyDigest(publicKey)
+}
+
+// The hybrid wrap of K for one recipient (post-quantum design section 2) of a version 2 or 3
+// envelope, written into sealed (the wrap after its header): kemCiphertext || wrappedKey.
 @(private = "file")
 envelopeWrapKeyV2 :: proc(
 	kind: EnvelopeKind,
@@ -1512,9 +1665,10 @@ envelopeWrapKeyV2 :: proc(
 	ephemeralPrivateKey: EncryptionPrivateKeyBytes,
 	ephemeralPublicKey: EncryptionPublicKeyBytes,
 	recipient: EnvelopeRecipient,
+	recipientKEMDigest: KEMPublicKeyDigest,
 	kemRandomness: KEMEncapsulationRandomness,
 	messageKey: MessageKey,
-	wrap: []u8,
+	sealed: []u8,
 ) -> E2EEError {
 	ephemeralPrivateKey := ephemeralPrivateKey
 	recipientPublicKey := recipient.encryptionPublicKey
@@ -1529,13 +1683,10 @@ envelopeWrapKeyV2 :: proc(
 	if crypto.is_zero_constant_time(x25519Secret[:]) == 1 {
 		return .BadRecipientKey
 	}
-	endian.unchecked_put_u64le(wrap[:8], u64(i64(recipient.userID)))
-	kemCiphertext := wrap[8:8 + KEM_CIPHERTEXT_SIZE]
+	kemCiphertext := sealed[:KEM_CIPHERTEXT_SIZE]
 	kemSecret: [KEM_SHARED_SECRET_SIZE]u8
 	defer crypto.zero_explicit(&kemSecret, size_of(kemSecret))
 	_mlkem.kem_encaps_internal(kemSecret[:], kemCiphertext, recipient.kemPublicKey, kemRandomness[:])
-	kemPublicKey: KEMPublicKeyBytes
-	mlkem.encapsulation_key_bytes(recipient.kemPublicKey, kemPublicKey[:])
 	wrapKey := deriveEnvelopeWrapKeyV2(
 		kemSecret,
 		x25519Secret,
@@ -1543,11 +1694,11 @@ envelopeWrapKeyV2 :: proc(
 		recipientPublicKey,
 		kind,
 		kemCiphertext,
-		kemPublicKeyDigest(kemPublicKey),
+		recipientKEMDigest,
 		aad,
 	)
 	defer crypto.zero_explicit(&wrapKey, size_of(wrapKey))
-	wrapped := wrap[8 + KEM_CIPHERTEXT_SIZE:]
+	wrapped := sealed[KEM_CIPHERTEXT_SIZE:]
 	zeroNonce: E2EENonce
 	e2eeSeal(
 		wrapKey[:],
@@ -1560,21 +1711,33 @@ envelopeWrapKeyV2 :: proc(
 	return .None
 }
 
-// Unwraps K from the caller's own version 2 wrap, already checked against its directory entry.
+// Whether ownKEMKey can open a version 2 or 3 wrap.
+@(private = "file")
+decapsulationKeyIsUsable :: proc(ownKEMKey: ^mlkem.Decapsulation_Key) -> bool {
+	return ownKEMKey != nil && ownKEMKey.pke_dk.k == _mlkem.K_768
+}
+
+@(private = "file")
+ownKEMPublicKeyDigest :: proc(ownKEMKey: ^mlkem.Decapsulation_Key) -> KEMPublicKeyDigest {
+	publicKey: KEMPublicKeyBytes
+	mlkem.decapsulation_key_encaps_bytes(ownKEMKey, publicKey[:])
+	return kemPublicKeyDigest(publicKey)
+}
+
+// Unwraps K from the caller's own version 2 or 3 wrap, already checked against the signed core.
+// sealed is the wrap after its header, ownKEMDigest the SHA-256 of ownKEMKey's public key.
 @(private = "file")
 unwrapEnvelopeKeyV2 :: proc(
 	envelope: SealedEnvelope,
-	wrap: []u8,
+	sealed: []u8,
 	aad: []u8,
 	recipientKeyPair: EncryptionKeyPair,
 	ownKEMKey: ^mlkem.Decapsulation_Key,
+	ownKEMDigest: KEMPublicKeyDigest,
 	messageKey: ^MessageKey,
 ) -> E2EEError {
 	recipientKeyPair := recipientKeyPair
 	defer EncryptionKeyPair_wipe(&recipientKeyPair)
-	if ownKEMKey == nil || ownKEMKey.pke_dk.k != _mlkem.K_768 {
-		return .MissingKEMKey
-	}
 	ephemeralKey := envelope.ephemeralKey
 	x25519Secret: [ENCRYPTION_PUBLIC_KEY_SIZE]u8
 	defer crypto.zero_explicit(&x25519Secret, size_of(x25519Secret))
@@ -1582,13 +1745,11 @@ unwrapEnvelopeKeyV2 :: proc(
 	if crypto.is_zero_constant_time(x25519Secret[:]) == 1 {
 		return .BadEphemeralKey
 	}
-	kemCiphertext := wrap[8:8 + KEM_CIPHERTEXT_SIZE]
+	kemCiphertext := sealed[:KEM_CIPHERTEXT_SIZE]
 	kemSecret: [KEM_SHARED_SECRET_SIZE]u8
 	defer crypto.zero_explicit(&kemSecret, size_of(kemSecret))
 	// Implicit rejection: a changed ciphertext gives another secret, and the wrap fails below.
 	_mlkem.kem_decaps_internal(kemSecret[:], ownKEMKey, kemCiphertext)
-	kemPublicKey: KEMPublicKeyBytes
-	mlkem.decapsulation_key_encaps_bytes(ownKEMKey, kemPublicKey[:])
 	wrapKey := deriveEnvelopeWrapKeyV2(
 		kemSecret,
 		x25519Secret,
@@ -1596,11 +1757,11 @@ unwrapEnvelopeKeyV2 :: proc(
 		recipientKeyPair.publicKey,
 		envelope.kind,
 		kemCiphertext,
-		kemPublicKeyDigest(kemPublicKey),
+		ownKEMDigest,
 		aad,
 	)
 	defer crypto.zero_explicit(&wrapKey, size_of(wrapKey))
-	wrapped := wrap[8 + KEM_CIPHERTEXT_SIZE:]
+	wrapped := sealed[KEM_CIPHERTEXT_SIZE:]
 	zeroNonce: E2EENonce
 	if !e2eeOpen(
 		wrapKey[:],
@@ -1660,13 +1821,484 @@ deriveEnvelopeWrapKeyV2 :: proc(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Decoding and opening, both versions.
+// Sealed envelopes, version 3 (protocol 49, forward secrecy design 7.1).
+
+// The tree over a version 3 envelope's wraps (RFC 9162, 2.1.1). Its input is always the list of
+// leaf hashes, ENVELOPE_TREE_HASH_SIZE bytes each: that is what the server keeps of the wraps.
+
+envelopeTreeLeafHash :: proc(wrap: []u8) -> EnvelopeTreeHash {
+	hash: EnvelopeTreeHash
+	prefix := [1]u8{0x00}
+	ctx: sha2.Context_256
+	sha2.init_256(&ctx)
+	sha2.update(&ctx, prefix[:])
+	sha2.update(&ctx, wrap)
+	sha2.final(&ctx, hash[:])
+	return hash
+}
+
+envelopeTreeNodeHash :: proc(left, right: EnvelopeTreeHash) -> EnvelopeTreeHash {
+	left, right := left, right
+	input: [1 + 2 * ENVELOPE_TREE_HASH_SIZE]u8
+	input[0] = 0x01
+	copy(input[1:], left[:])
+	copy(input[1 + ENVELOPE_TREE_HASH_SIZE:], right[:])
+	hash: EnvelopeTreeHash
+	crypto_hash.hash_bytes_to_buffer(.SHA256, input[:], hash[:])
+	return hash
+}
+
+// The leaf hashes of wraps (n * ENVELOPE_V3_WRAP_SIZE bytes) into leaves (n hashes).
+envelopeV3LeafHashes :: proc(wraps: []u8, leaves: []u8) {
+	count := len(wraps) / ENVELOPE_V3_WRAP_SIZE
+	assert(len(leaves) == count * ENVELOPE_TREE_HASH_SIZE, "wrong size for the leaf hashes")
+	for index in 0 ..< count {
+		hash := envelopeTreeLeafHash(envelopeV3Wrap(wraps, index))
+		copy(leaves[index * ENVELOPE_TREE_HASH_SIZE:], hash[:])
+	}
+}
+
+// The root over wraps (1..SEALED_ENVELOPE_MAX_WRAPS of ENVELOPE_V3_WRAP_SIZE bytes).
+@(private = "file")
+envelopeV3WrapRoot :: proc(wraps: []u8) -> EnvelopeTreeHash {
+	leaves: [SEALED_ENVELOPE_MAX_WRAPS * ENVELOPE_TREE_HASH_SIZE]u8
+	leafHashes := leaves[:len(wraps) / ENVELOPE_V3_WRAP_SIZE * ENVELOPE_TREE_HASH_SIZE]
+	envelopeV3LeafHashes(wraps, leafHashes)
+	tree: EnvelopeTree
+	built := EnvelopeTree_build(&tree, leafHashes)
+	assert(built, "no wraps to hash")
+	return EnvelopeTree_root(&tree)
+}
+
+// Every hash of a tree over an envelope's wraps, level by level from the leaves to the root, so
+// that the server hashes once and then reads a path for each recipient. Zero until built.
+EnvelopeTree :: struct {
+	count:  int, // leaves
+	// 0 ..< count the leaves, then each level after the one below it, the root last.
+	hashes: [2 * SEALED_ENVELOPE_MAX_WRAPS + ENVELOPE_V3_PATH_MAX_HASHES]EnvelopeTreeHash,
+}
+
+// The tree over leaves (ENVELOPE_TREE_HASH_SIZE bytes each). False for none, for more than
+// SEALED_ENVELOPE_MAX_WRAPS and for a part of one.
+EnvelopeTree_build :: proc(tree: ^EnvelopeTree, leaves: []u8) -> bool {
+	count := len(leaves) / ENVELOPE_TREE_HASH_SIZE
+	if count == 0 ||
+	   count > SEALED_ENVELOPE_MAX_WRAPS ||
+	   len(leaves) != count * ENVELOPE_TREE_HASH_SIZE {
+		tree.count = 0
+		return false
+	}
+	tree.count = count
+	for &hash, index in tree.hashes[:count] {
+		copy(hash[:], leaves[index * ENVELOPE_TREE_HASH_SIZE:][:ENVELOPE_TREE_HASH_SIZE])
+	}
+	// Neighbours are hashed together, and a last one without a neighbour moves up as it is: the
+	// same tree as RFC 9162's recursive definition.
+	start := 0
+	for count > 1 {
+		level := tree.hashes[start:start + count]
+		above := tree.hashes[start + count:]
+		for index in 0 ..< count / 2 {
+			above[index] = envelopeTreeNodeHash(level[2 * index], level[2 * index + 1])
+		}
+		if count % 2 == 1 {
+			above[count / 2] = level[count - 1]
+		}
+		start += count
+		count = (count + 1) / 2
+	}
+	return true
+}
+
+EnvelopeTree_root :: proc(tree: ^EnvelopeTree) -> EnvelopeTreeHash {
+	start := 0
+	for count := tree.count; count > 1; count = (count + 1) / 2 {
+		start += count
+	}
+	return tree.hashes[start]
+}
+
+// Writes the hashes that lead from the leaf at position to the root into path, the leaf's
+// neighbour first, and returns that part of it. Nothing for a position outside the tree.
+EnvelopeTree_path :: proc(
+	tree: ^EnvelopeTree,
+	position: int,
+	path: ^[ENVELOPE_V3_PATH_MAX_BYTES]u8,
+) -> []u8 {
+	if position < 0 || position >= tree.count {
+		return nil
+	}
+	length, start, at := 0, 0, position
+	for count := tree.count; count > 1; count = (count + 1) / 2 {
+		if neighbour := at ~ 1; neighbour < count {
+			copy(path[length:], tree.hashes[start + neighbour][:])
+			length += ENVELOPE_TREE_HASH_SIZE
+		}
+		start += count
+		at /= 2
+	}
+	return path[:length]
+}
+
+// The root that leaf at position among wrapCount leaves leads to with path. ok is false when path
+// is not exactly as long as position and wrapCount require. The caller compares the root.
+envelopeTreePathRoot :: proc(
+	leaf: EnvelopeTreeHash,
+	position, wrapCount: int,
+	path: []u8,
+) -> (
+	root: EnvelopeTreeHash,
+	ok: bool,
+) {
+	if wrapCount <= 0 ||
+	   wrapCount > SEALED_ENVELOPE_MAX_WRAPS ||
+	   position < 0 ||
+	   position >= wrapCount {
+		return {}, false
+	}
+	root = leaf
+	rest := path
+	at, count := position, wrapCount
+	for count > 1 {
+		if at ~ 1 < count {
+			if len(rest) < ENVELOPE_TREE_HASH_SIZE {
+				return {}, false
+			}
+			neighbour: EnvelopeTreeHash
+			copy(neighbour[:], rest[:ENVELOPE_TREE_HASH_SIZE])
+			rest = rest[ENVELOPE_TREE_HASH_SIZE:]
+			if at % 2 == 0 {
+				root = envelopeTreeNodeHash(root, neighbour)
+			} else {
+				root = envelopeTreeNodeHash(neighbour, root)
+			}
+		}
+		at /= 2
+		count = (count + 1) / 2
+	}
+	if len(rest) != 0 {
+		return {}, false
+	}
+	return root, true
+}
+
+// Size of a version 3 core around plaintextLength bytes; the wraps do not change it.
+sealedEnvelopeV3CoreSize :: proc(plaintextLength: int) -> int {
+	return SEALED_ENVELOPE_V3_CORE_OVERHEAD + paddedLength(plaintextLength)
+}
+
+// Size of a whole version 3 envelope: the core and wrapCount wraps.
+sealedEnvelopeV3Size :: proc(wrapCount: int, plaintextLength: int) -> int {
+	return sealedEnvelopeV3CoreSize(plaintextLength) + wrapCount * ENVELOPE_V3_WRAP_SIZE
+}
+
+// The most one recipient downloads of a version 3 envelope: the core, its own wrap and the
+// longest path in a tree of wrapCount leaves.
+sealedEnvelopeV3RecipientSize :: proc(wrapCount: int, plaintextLength: int) -> int {
+	hashes := 0
+	for count := wrapCount; count > 1; count = (count + 1) / 2 {
+		hashes += 1
+	}
+	return(
+		sealedEnvelopeV3CoreSize(plaintextLength) +
+		ENVELOPE_V3_WRAP_SIZE +
+		hashes * ENVELOPE_TREE_HASH_SIZE \
+	)
+}
+
+// The wrap at index in a version 3 envelope's wraps (wrapCount * ENVELOPE_V3_WRAP_SIZE bytes).
+envelopeV3Wrap :: proc(wraps: []u8, index: int) -> []u8 {
+	return wraps[index * ENVELOPE_V3_WRAP_SIZE:][:ENVELOPE_V3_WRAP_SIZE]
+}
+
+// The user ID a version 3 wrap names (its first 8 bytes).
+envelopeV3WrapUserID :: proc(wrap: []u8) -> int {
+	return int(i64(endian.unchecked_get_u64le(wrap[:8])))
+}
+
+// The ID of the key a version 3 wrap was made for (the 8 bytes after the user ID).
+envelopeV3WrapKeyID :: proc(wrap: []u8) -> EncryptionKeyID {
+	id: EncryptionKeyID
+	copy(id[:], wrap[8:ENVELOPE_V3_WRAP_HEADER_SIZE])
+	return id
+}
+
+// The order of version 3 wraps: by account, then by key ID.
+@(private = "file")
+envelopeV3WrapCompare :: proc(
+	userA: int,
+	keyA: EncryptionKeyID,
+	userB: int,
+	keyB: EncryptionKeyID,
+) -> int {
+	if userA != userB {
+		return userA < userB ? -1 : 1
+	}
+	keyA, keyB := keyA, keyB
+	return bytesCompare(keyA[:], keyB[:])
+}
+
+// Seals plaintext as a version 3 envelope for every recipient (each with its ML-KEM-768 key) and
+// signs the core with the sender's identity key, writing core || wraps into dst
+// (sealedEnvelopeV3Size bytes). Recipients may come in any order and one account with several
+// keys; the same key twice is a DuplicateRecipient. Every recipient needs kemPublicKey: callers
+// leave members without one out (PQ1). On failure dst holds no partial envelope.
+sealEnvelopeV3 :: proc(
+	kind: EnvelopeKind,
+	aad: []u8,
+	plaintext: []u8,
+	recipients: []EnvelopeRecipient,
+	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	dst: []u8,
+) -> (
+	n: int,
+	err: E2EEError,
+) {
+	randomness: EnvelopeV2Randomness
+	defer EnvelopeV2Randomness_wipe(&randomness)
+	if !generateRandomBytes(randomness.messageKey[:]) ||
+	   !generateRandomBytes(randomness.ephemeralPrivateKey[:]) ||
+	   !generateRandomBytes(randomness.nonce[:]) {
+		return 0, .RandomUnavailable
+	}
+	for index in 0 ..< min(len(recipients), SEALED_ENVELOPE_MAX_WRAPS) {
+		if !generateRandomBytes(randomness.kem[index][:]) {
+			return 0, .RandomUnavailable
+		}
+	}
+	return sealEnvelopeV3WithRandomness(
+		kind,
+		aad,
+		plaintext,
+		recipients,
+		senderIdentityPrivateKey,
+		&randomness,
+		dst,
+	)
+}
+
+// The commitment to a message key that signed bytes carry (see the top of this file).
+messageKeyCommitment :: proc(messageKey: MessageKey) -> KeyCommitment {
+	messageKey := messageKey
+	defer crypto.zero_explicit(&messageKey, size_of(messageKey))
+	commitment: KeyCommitment
+	info := KEY_COMMITMENT_INFO
+	hkdf.extract_and_expand(.SHA256, nil, messageKey[:], transmute([]u8)info, commitment[:])
+	return commitment
+}
+
+// Whether messageKey is the key that commitment names. Whoever holds a message key checks this
+// before opening the body: a recipient, and anyone a key is disclosed to (a message report).
+messageKeyIsCommitted :: proc(messageKey: MessageKey, commitment: KeyCommitment) -> bool {
+	commitment := commitment
+	computed := messageKeyCommitment(messageKey)
+	return crypto.compare_constant_time(computed[:], commitment[:]) == 1
+}
+
+// sealEnvelopeV3 with its random inputs supplied, for known-answer tests only.
+@(private)
+sealEnvelopeV3WithRandomness :: proc(
+	kind: EnvelopeKind,
+	aad: []u8,
+	plaintext: []u8,
+	recipients: []EnvelopeRecipient,
+	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	randomness: ^EnvelopeV2Randomness,
+	dst: []u8,
+) -> (
+	n: int,
+	err: E2EEError,
+) {
+	if !envelopeKindIsValid(u8(kind)) {
+		return 0, .UnknownKind
+	}
+	if len(aad) > E2EE_AAD_MAX_BYTES {
+		return 0, .AADTooLarge
+	}
+	if len(recipients) == 0 {
+		return 0, .NoRecipients
+	}
+	if len(recipients) > SEALED_ENVELOPE_MAX_WRAPS {
+		return 0, .BadWrapCount
+	}
+	// The recipients in wrap order, each with what names its key.
+	Ordered :: struct {
+		recipient: EnvelopeRecipient,
+		kemDigest: KEMPublicKeyDigest,
+		keyID:     EncryptionKeyID,
+	}
+	ordered: [SEALED_ENVELOPE_MAX_WRAPS]Ordered
+	for recipient, index in recipients {
+		if recipient.userID <= 0 {
+			return 0, .BadRecipientUserID
+		}
+		if recipient.kemPublicKey == nil {
+			return 0, .MissingKEMKey
+		}
+		if recipient.kemPublicKey.pke_ek.k != _mlkem.K_768 {
+			return 0, .BadRecipientKEMKey
+		}
+		entry := Ordered {
+			recipient = recipient,
+			kemDigest = envelopeRecipientKEMDigest(recipient),
+		}
+		entry.keyID = encryptionKeyID(recipient.encryptionPublicKey, entry.kemDigest)
+		at := index
+		for ; at > 0; at -= 1 {
+			before := &ordered[at - 1]
+			order := envelopeV3WrapCompare(
+				before.recipient.userID,
+				before.keyID,
+				recipient.userID,
+				entry.keyID,
+			)
+			if order == 0 {
+				return 0, .DuplicateRecipient
+			}
+			if order < 0 {
+				break
+			}
+			ordered[at] = before^
+		}
+		ordered[at] = entry
+	}
+	if paddedLength(len(plaintext)) + E2EE_TAG_SIZE > SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES {
+		return 0, .PlaintextTooLarge
+	}
+	coreSize := sealedEnvelopeV3CoreSize(len(plaintext))
+	total := coreSize + len(recipients) * ENVELOPE_V3_WRAP_SIZE
+	if coreSize > SEALED_ENVELOPE_CORE_MAX_BYTES || total > SEALED_ENVELOPE_MAX_BYTES {
+		return 0, .PlaintextTooLarge
+	}
+	if len(dst) < total {
+		return 0, .BufferTooSmall
+	}
+
+	ephemeralPublicKey: EncryptionPublicKeyBytes
+	x25519.scalarmult_basepoint(ephemeralPublicKey[:], randomness.ephemeralPrivateKey[:])
+
+	out := dst[:total]
+	core := out[:coreSize]
+	wraps := out[coreSize:]
+	for &entry, index in ordered[:len(recipients)] {
+		wrap := envelopeV3Wrap(wraps, index)
+		endian.unchecked_put_u64le(wrap[:8], u64(i64(entry.recipient.userID)))
+		copy(wrap[8:ENVELOPE_V3_WRAP_HEADER_SIZE], entry.keyID[:])
+		wrapErr := envelopeWrapKeyV2(
+			kind,
+			aad,
+			randomness.ephemeralPrivateKey,
+			ephemeralPublicKey,
+			entry.recipient,
+			entry.kemDigest,
+			randomness.kem[index],
+			randomness.messageKey,
+			wrap[ENVELOPE_V3_WRAP_HEADER_SIZE:],
+		)
+		if wrapErr != .None {
+			crypto.zero_explicit(raw_data(out), len(out))
+			return 0, wrapErr
+		}
+	}
+	root := envelopeV3WrapRoot(wraps)
+	commitment := messageKeyCommitment(randomness.messageKey)
+
+	writer := e2eeWriter(core)
+	e2eeWriteU8(&writer, SEALED_ENVELOPE_V3_VERSION)
+	e2eeWriteU8(&writer, u8(kind))
+	e2eeWriteU8(&writer, u8(KEMAlgorithm.MLKEM768))
+	e2eeWriteBytes(&writer, ephemeralPublicKey[:])
+	e2eeWriteU16(&writer, u16(len(recipients)))
+	e2eeWriteBytes(&writer, root[:])
+	e2eeWriteBytes(&writer, commitment[:])
+	e2eeWriteBytes(&writer, randomness.nonce[:])
+	paddedSize := paddedLength(len(plaintext))
+	e2eeWriteU32(&writer, u32(paddedSize + E2EE_TAG_SIZE))
+	body := core[writer.offset:writer.offset + paddedSize]
+	tag := core[writer.offset + paddedSize:writer.offset + paddedSize + E2EE_TAG_SIZE]
+	_, _ = padPlaintext(plaintext, body)
+	e2eeSeal(randomness.messageKey[:], randomness.nonce, aad, body, tag, body)
+	writer.offset += paddedSize + E2EE_TAG_SIZE
+
+	signature, signOK := signWithDomain(
+		senderIdentityPrivateKey,
+		ENVELOPE_V3_SIGNATURE_DOMAIN,
+		aad,
+		core[:writer.offset],
+	)
+	if !signOK {
+		crypto.zero_explicit(raw_data(out), len(out))
+		return 0, .BadSigningKey
+	}
+	e2eeWriteBytes(&writer, signature[:])
+	assert(writer.offset == coreSize, "sealed envelope core size mismatch")
+	return total, .None
+}
+
+// The structure check the server runs on a whole version 3 envelope before it stores or relays
+// it, without any key: the core's structure, exactly wrapCount wraps after it, their order, none
+// twice, and the root over them. An older envelope is UnsupportedVersion (nothing seals one since
+// protocol 49). The result borrows data: its core, and its wraps in tree order. The caller still
+// checks the signature over the core (verifySealedEnvelopeSignature) and that the wraps name
+// current keys, which only the database knows.
+checkEnvelopeV3Structure :: proc(data: []u8) -> (envelope: SealedEnvelope, err: E2EEError) {
+	if len(data) > SEALED_ENVELOPE_MAX_BYTES {
+		return {}, .TooLarge
+	}
+	if len(data) > 0 && data[0] != SEALED_ENVELOPE_V3_VERSION {
+		return {}, .UnsupportedVersion
+	}
+	coreLength: int
+	envelope, coreLength = decodeEnvelopePrefix(data) or_return
+	wantedLength := coreLength + envelope.wrapCount * ENVELOPE_V3_WRAP_SIZE
+	if len(data) < wantedLength {
+		return {}, .Truncated
+	}
+	if len(data) > wantedLength {
+		return {}, .TrailingBytes
+	}
+	envelope.wraps = data[coreLength:]
+	checkEnvelopeV3Wraps(envelope) or_return
+	return envelope, .None
+}
+
+// The wraps of a whole version 3 envelope: positive accounts, ascending by account and key ID
+// with no pair twice, and together the root in the core.
+@(private = "file")
+checkEnvelopeV3Wraps :: proc(envelope: SealedEnvelope) -> E2EEError {
+	for index in 0 ..< envelope.wrapCount {
+		wrap := envelopeV3Wrap(envelope.wraps, index)
+		if envelopeV3WrapUserID(wrap) <= 0 {
+			return .BadRecipientUserID
+		}
+		if index == 0 {
+			continue
+		}
+		before := envelopeV3Wrap(envelope.wraps, index - 1)
+		order := envelopeV3WrapCompare(
+			envelopeV3WrapUserID(before),
+			envelopeV3WrapKeyID(before),
+			envelopeV3WrapUserID(wrap),
+			envelopeV3WrapKeyID(wrap),
+		)
+		if order >= 0 {
+			return .BadWrapOrder
+		}
+	}
+	if envelopeV3WrapRoot(envelope.wraps) != envelope.wrapRoot {
+		return .BadWrapRoot
+	}
+	return .None
+}
+
+// ---------------------------------------------------------------------------------------------
+// Decoding and opening, every version.
 
 // Reads an envelope's structure without verifying anything cryptographic: a whole version 1
-// envelope, or exactly a version 2 core (no wraps; checkEnvelopeV2Structure reads a whole
-// version 2 envelope). The result borrows data. Refuses unknown versions, kinds and ML-KEM
-// algorithms, zero or too many wraps, non-positive or repeated recipient IDs, impossible
-// ciphertext lengths and trailing bytes.
+// envelope, or exactly a version 2 or 3 core (no wraps; checkEnvelopeV2Structure and
+// checkEnvelopeV3Structure read a whole one). The result borrows data. Refuses unknown versions,
+// kinds and ML-KEM algorithms, zero or too many wraps, non-positive or repeated recipient IDs,
+// impossible ciphertext lengths and trailing bytes.
 decodeSealedEnvelope :: proc(data: []u8) -> (envelope: SealedEnvelope, err: E2EEError) {
 	length: int
 	envelope, length = decodeEnvelopePrefix(data) or_return
@@ -1676,8 +2308,8 @@ decodeSealedEnvelope :: proc(data: []u8) -> (envelope: SealedEnvelope, err: E2EE
 	return envelope, .None
 }
 
-// Decodes a version 1 envelope (all of data) or the version 2 core data starts with, and returns
-// the core's length; bytes after a version 2 core are left to the caller.
+// Decodes a version 1 envelope (all of data) or the version 2 or 3 core data starts with, and
+// returns the core's length; bytes after such a core are left to the caller.
 @(private = "file")
 decodeEnvelopePrefix :: proc(data: []u8) -> (envelope: SealedEnvelope, length: int, err: E2EEError) {
 	if len(data) == 0 {
@@ -1687,14 +2319,15 @@ decodeEnvelopePrefix :: proc(data: []u8) -> (envelope: SealedEnvelope, length: i
 	case SEALED_ENVELOPE_VERSION:
 		envelope = decodeSealedEnvelopeV1(data) or_return
 		return envelope, len(data), .None
-	case SEALED_ENVELOPE_V2_VERSION:
+	case SEALED_ENVELOPE_V2_VERSION, SEALED_ENVELOPE_V3_VERSION:
 	case:
 		return {}, 0, .UnsupportedVersion
 	}
+	// Both versions have the same fields up to the wrap count.
 	if len(data) < SEALED_ENVELOPE_V2_HEADER_SIZE {
 		return {}, 0, .Truncated
 	}
-	envelope.version = SEALED_ENVELOPE_V2_VERSION
+	envelope.version = data[0]
 	if !envelopeKindIsValid(data[1]) {
 		return {}, 0, .UnknownKind
 	}
@@ -1708,27 +2341,38 @@ decodeEnvelopePrefix :: proc(data: []u8) -> (envelope: SealedEnvelope, length: i
 	if envelope.wrapCount == 0 || envelope.wrapCount > SEALED_ENVELOPE_MAX_WRAPS {
 		return {}, 0, .BadWrapCount
 	}
-	directoryEnd :=
+	// How the core names its wraps: version 2 a directory, version 3 the tree's root, which the
+	// key commitment follows.
+	recipientsEnd :=
 		SEALED_ENVELOPE_V2_HEADER_SIZE + envelope.wrapCount * ENVELOPE_V2_DIRECTORY_ENTRY_SIZE
-	if len(data) < directoryEnd + E2EE_NONCE_SIZE + 4 {
+	if envelope.version == SEALED_ENVELOPE_V3_VERSION {
+		recipientsEnd = SEALED_ENVELOPE_V3_HEADER_SIZE
+	}
+	if len(data) < recipientsEnd + E2EE_NONCE_SIZE + 4 {
 		return {}, 0, .Truncated
 	}
-	envelope.directory = data[SEALED_ENVELOPE_V2_HEADER_SIZE:directoryEnd]
-	for index in 0 ..< envelope.wrapCount {
-		userID := SealedEnvelope_recipientUserID(envelope, index)
-		if userID <= 0 {
-			return {}, 0, .BadRecipientUserID
-		}
-		for other in 0 ..< index {
-			if SealedEnvelope_recipientUserID(envelope, other) == userID {
-				return {}, 0, .DuplicateRecipient
+	if envelope.version == SEALED_ENVELOPE_V3_VERSION {
+		commitmentStart := recipientsEnd - KEY_COMMITMENT_SIZE
+		copy(envelope.wrapRoot[:], data[SEALED_ENVELOPE_V2_HEADER_SIZE:commitmentStart])
+		copy(envelope.commitment[:], data[commitmentStart:recipientsEnd])
+	} else {
+		envelope.directory = data[SEALED_ENVELOPE_V2_HEADER_SIZE:recipientsEnd]
+		for index in 0 ..< envelope.wrapCount {
+			userID := SealedEnvelope_recipientUserID(envelope, index)
+			if userID <= 0 {
+				return {}, 0, .BadRecipientUserID
+			}
+			for other in 0 ..< index {
+				if SealedEnvelope_recipientUserID(envelope, other) == userID {
+					return {}, 0, .DuplicateRecipient
+				}
 			}
 		}
 	}
-	copy(envelope.nonce[:], data[directoryEnd:directoryEnd + E2EE_NONCE_SIZE])
+	copy(envelope.nonce[:], data[recipientsEnd:recipientsEnd + E2EE_NONCE_SIZE])
 	ciphertextLength := int(
 		endian.unchecked_get_u32le(
-			data[directoryEnd + E2EE_NONCE_SIZE:directoryEnd + E2EE_NONCE_SIZE + 4],
+			data[recipientsEnd + E2EE_NONCE_SIZE:recipientsEnd + E2EE_NONCE_SIZE + 4],
 		),
 	)
 	if ciphertextLength > SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES {
@@ -1737,7 +2381,7 @@ decodeEnvelopePrefix :: proc(data: []u8) -> (envelope: SealedEnvelope, length: i
 	if !ciphertextLengthIsValid(ciphertextLength) {
 		return {}, 0, .BadCiphertextLength
 	}
-	ciphertextStart := directoryEnd + E2EE_NONCE_SIZE + 4
+	ciphertextStart := recipientsEnd + E2EE_NONCE_SIZE + 4
 	end := ciphertextStart + ciphertextLength + AUTH_SIGNATURE_SIZE
 	if end > SEALED_ENVELOPE_CORE_MAX_BYTES {
 		return {}, 0, .TooLarge
@@ -1812,19 +2456,33 @@ decodeSealedEnvelopeV1 :: proc(data: []u8) -> (envelope: SealedEnvelope, err: E2
 	return envelope, .None
 }
 
-// The recipient user ID at index (0 ..< wrapCount): a version 1 wrap's, a version 2 directory
-// entry's.
+// Whether the envelope says who its recipients are. A version 3 core on its own does not: that is
+// known from the whole envelope only.
+SealedEnvelope_recipientsKnown :: proc(envelope: SealedEnvelope) -> bool {
+	return envelope.version != SEALED_ENVELOPE_V3_VERSION || len(envelope.wraps) > 0
+}
+
+// The recipient user ID at index (0 ..< wrapCount): a version 1 or 3 wrap's, a version 2 directory
+// entry's. Only when SealedEnvelope_recipientsKnown.
 SealedEnvelope_recipientUserID :: proc(envelope: SealedEnvelope, index: int) -> int {
 	assert(index >= 0 && index < envelope.wrapCount, "envelope recipient index out of range")
-	if envelope.version == SEALED_ENVELOPE_V2_VERSION {
+	switch envelope.version {
+	case SEALED_ENVELOPE_V2_VERSION:
 		start := index * ENVELOPE_V2_DIRECTORY_ENTRY_SIZE
 		return int(i64(endian.unchecked_get_u64le(envelope.directory[start:start + 8])))
+	case SEALED_ENVELOPE_V3_VERSION:
+		assert(len(envelope.wraps) > 0, "a version 3 core does not name its recipients")
+		return envelopeV3WrapUserID(envelopeV3Wrap(envelope.wraps, index))
 	}
 	return envelopeWrapUserID(envelope.wraps, index)
 }
 
-// The index of userID's wrap (version 1) or directory entry (version 2).
+// The index of userID's (first) wrap (versions 1 and 3) or directory entry (version 2). Not found
+// in a version 3 core.
 SealedEnvelope_recipientIndex :: proc(envelope: SealedEnvelope, userID: int) -> (int, bool) {
+	if !SealedEnvelope_recipientsKnown(envelope) {
+		return -1, false
+	}
 	for index in 0 ..< envelope.wrapCount {
 		if SealedEnvelope_recipientUserID(envelope, index) == userID {
 			return index, true
@@ -1850,7 +2508,7 @@ SealedEnvelope_wrap :: proc(envelope: SealedEnvelope, index: int) -> KeyWrap {
 	return wrap
 }
 
-// userID's version 1 wrap. False for a version 2 core (its wraps travel apart).
+// userID's version 1 wrap. False for the later versions (their wraps travel apart).
 SealedEnvelope_findWrap :: proc(envelope: SealedEnvelope, userID: int) -> (KeyWrap, bool) {
 	if envelope.version != SEALED_ENVELOPE_VERSION {
 		return {}, false
@@ -1864,7 +2522,7 @@ SealedEnvelope_findWrap :: proc(envelope: SealedEnvelope, userID: int) -> (KeyWr
 }
 
 // Checks a decoded envelope's signature against the sender's pinned identity key and the AAD,
-// under its version's domain (a version 2 signature covers the core). The server can call this
+// under its version's domain (since version 2 it covers the core). The server can call this
 // too: it knows every AAD field.
 verifySealedEnvelopeSignature :: proc(
 	envelope: SealedEnvelope,
@@ -1875,8 +2533,11 @@ verifySealedEnvelopeSignature :: proc(
 		return .AADTooLarge
 	}
 	domain := ENVELOPE_SIGNATURE_DOMAIN
-	if envelope.version == SEALED_ENVELOPE_V2_VERSION {
+	switch envelope.version {
+	case SEALED_ENVELOPE_V2_VERSION:
 		domain = ENVELOPE_V2_SIGNATURE_DOMAIN
+	case SEALED_ENVELOPE_V3_VERSION:
+		domain = ENVELOPE_V3_SIGNATURE_DOMAIN
 	}
 	return verifyWithDomain(
 		senderIdentityPublicKey,
@@ -1887,56 +2548,66 @@ verifySealedEnvelopeSignature :: proc(
 	)
 }
 
-// Decodes what a recipient was given and finds its own wrap: a version 1 envelope (wrap is
-// ignored), a version 2 core with the recipient's wrap in wrap (room and voice keys), or a whole
-// version 2 envelope with wrap empty (direct messages), whose wrap for recipientUserID is cut
-// out. ownWrap is nil when the recipient has none; nothing here is verified yet.
+// Decodes what a recipient was given: a version 1 envelope (own is ignored), a version 2 or 3
+// core with the recipient's wrap in own (room and voice keys), or a whole version 2 or 3
+// envelope with own empty (direct messages). Of a whole version 2 envelope recipientUserID's wrap
+// is cut out into ownWrap, which stays empty when there is none; a whole version 3 envelope has
+// its wraps in envelope.wraps. Nothing here is verified yet, the wraps against the root neither.
 @(private = "file")
 decodeEnvelopeForRecipient :: proc(
 	data: []u8,
-	wrap: []u8,
+	own: EnvelopeRecipientWrap,
 	recipientUserID: int,
 ) -> (
 	envelope: SealedEnvelope,
-	ownWrap: []u8,
+	ownWrap: EnvelopeRecipientWrap,
 	err: E2EEError,
 ) {
 	if len(data) > SEALED_ENVELOPE_MAX_BYTES {
-		return {}, nil, .TooLarge
+		return {}, {}, .TooLarge
 	}
 	coreLength: int
 	envelope, coreLength = decodeEnvelopePrefix(data) or_return
 	if envelope.version == SEALED_ENVELOPE_VERSION {
-		return envelope, nil, .None
+		return envelope, {}, .None
 	}
 	if coreLength == len(data) {
-		return envelope, wrap, .None
+		return envelope, own, .None
 	}
-	if len(wrap) != 0 {
-		return {}, nil, .TrailingBytes
+	if len(own.wrap) != 0 {
+		return {}, {}, .TrailingBytes
 	}
 	wraps := data[coreLength:]
-	wantedLength := envelope.wrapCount * ENVELOPE_V2_WRAP_SIZE
+	wrapSize := ENVELOPE_V2_WRAP_SIZE
+	if envelope.version == SEALED_ENVELOPE_V3_VERSION {
+		wrapSize = ENVELOPE_V3_WRAP_SIZE
+	}
+	wantedLength := envelope.wrapCount * wrapSize
 	if len(wraps) < wantedLength {
-		return {}, nil, .Truncated
+		return {}, {}, .Truncated
 	}
 	if len(wraps) > wantedLength {
-		return {}, nil, .TrailingBytes
+		return {}, {}, .TrailingBytes
+	}
+	if envelope.version == SEALED_ENVELOPE_V3_VERSION {
+		envelope.wraps = wraps
+		return envelope, {}, .None
 	}
 	if index, found := SealedEnvelope_recipientIndex(envelope, recipientUserID); found {
-		ownWrap = envelopeV2Wrap(wraps, index)
+		ownWrap.wrap = envelopeV2Wrap(wraps, index)
 	}
 	return envelope, ownWrap, .None
 }
 
-// Opens an envelope of either version for recipientUserID. Order: structure, then the
+// Opens an envelope of any version for recipientUserID. Order: structure, then the
 // signature against the pinned senderIdentityPublicKey, then the kind, then this recipient's
-// wrap, the body and the padding. data is a whole version 1 envelope, a whole version 2
-// envelope, or a version 2 core with the recipient's own wrap in wrap (post-quantum design
-// 5.3); ownKEMKey, the caller's ML-KEM-768 decapsulation key, is needed for version 2 only
-// (MissingKEMKey without it). The plaintext is written into dst (which needs len(ciphertext) -
-// 16 bytes; SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES always suffices) and returned as a slice of
-// it. On failure dst holds no plaintext.
+// wrap, the body and the padding. data is a whole version 1 envelope, a whole version 2 or 3
+// envelope, or a version 2 or 3 core with the recipient's own wrap in own (post-quantum design
+// 5.3, forward secrecy design 7.1); ownKEMKey, the caller's ML-KEM-768 decapsulation key, is
+// needed from version 2 on (MissingKEMKey without it). A version 3 wrap names the key it was
+// made for: UnknownWrapKey when that is not the caller's. The plaintext is written into dst
+// (which needs len(ciphertext) - 16 bytes; SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES always suffices)
+// and returned as a slice of it. On failure dst holds no plaintext.
 openEnvelope :: proc(
 	data: []u8,
 	expectedKind: EnvelopeKind,
@@ -1945,7 +2616,7 @@ openEnvelope :: proc(
 	recipientUserID: int,
 	recipientKeyPair: EncryptionKeyPair,
 	dst: []u8,
-	wrap: []u8 = nil,
+	own: EnvelopeRecipientWrap = {},
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
 ) -> (
 	plaintext: []u8,
@@ -1954,7 +2625,7 @@ openEnvelope :: proc(
 	if len(aad) > E2EE_AAD_MAX_BYTES {
 		return nil, .AADTooLarge
 	}
-	envelope, ownWrap := decodeEnvelopeForRecipient(data, wrap, recipientUserID) or_return
+	envelope, ownWrap := decodeEnvelopeForRecipient(data, own, recipientUserID) or_return
 	verifySealedEnvelopeSignature(envelope, aad, senderIdentityPublicKey) or_return
 	if envelope.kind != expectedKind {
 		return nil, .WrongKind
@@ -1970,16 +2641,69 @@ openEnvelope :: proc(
 	)
 }
 
+// The caller's version 3 wrap, checked against the root the signature covers: found among the
+// wraps of a whole envelope, or handed over with its position and path. The key ID in it must be
+// ownKeyID: another one names a key the caller does not hold, and no key is tried on it.
+@(private = "file")
+envelopeV3OwnWrap :: proc(
+	envelope: SealedEnvelope,
+	own: EnvelopeRecipientWrap,
+	recipientUserID: int,
+	ownKeyID: EncryptionKeyID,
+) -> (
+	wrap: []u8,
+	err: E2EEError,
+) {
+	if len(envelope.wraps) > 0 {
+		checkEnvelopeV3Wraps(envelope) or_return
+		err = .NoWrapForRecipient
+		for index in 0 ..< envelope.wrapCount {
+			candidate := envelopeV3Wrap(envelope.wraps, index)
+			if envelopeV3WrapUserID(candidate) != recipientUserID {
+				continue
+			}
+			if envelopeV3WrapKeyID(candidate) == ownKeyID {
+				return candidate, .None
+			}
+			err = .UnknownWrapKey
+		}
+		return nil, err
+	}
+	if len(own.wrap) == 0 {
+		return nil, .NoWrapForRecipient
+	}
+	if len(own.wrap) != ENVELOPE_V3_WRAP_SIZE {
+		return nil, .BadWrapSize
+	}
+	root, rootOK := envelopeTreePathRoot(
+		envelopeTreeLeafHash(own.wrap),
+		own.position,
+		envelope.wrapCount,
+		own.path,
+	)
+	if !rootOK || root != envelope.wrapRoot {
+		return nil, .BadWrapRoot
+	}
+	if envelopeV3WrapUserID(own.wrap) != recipientUserID {
+		return nil, .WrongWrapRecipient
+	}
+	if envelopeV3WrapKeyID(own.wrap) != ownKeyID {
+		return nil, .UnknownWrapKey
+	}
+	return own.wrap, .None
+}
+
 // The second half of openEnvelope, for an envelope whose signature and kind were checked.
-// ownWrap is the recipient's version 2 wrap (ignored for version 1). disclosedKey, when set,
-// receives the envelope's message key once the envelope opened (protocol 48, a message report).
+// ownWrap is the recipient's version 2 or 3 wrap (empty for version 1 and for a whole version 3
+// envelope). disclosedKey, when set, receives the envelope's message key once the envelope
+// opened (protocol 48, a message report); the caller wipes it.
 @(private = "file")
 openVerifiedEnvelope :: proc(
 	envelope: SealedEnvelope,
 	aad: []u8,
 	recipientUserID: int,
 	recipientKeyPair: EncryptionKeyPair,
-	ownWrap: []u8,
+	ownWrap: EnvelopeRecipientWrap,
 	ownKEMKey: ^mlkem.Decapsulation_Key,
 	dst: []u8,
 	disclosedKey: ^MessageKey = nil,
@@ -1989,31 +2713,56 @@ openVerifiedEnvelope :: proc(
 ) {
 	messageKey: MessageKey
 	defer crypto.zero_explicit(&messageKey, size_of(messageKey))
-	if envelope.version == SEALED_ENVELOPE_V2_VERSION {
+	switch envelope.version {
+	case SEALED_ENVELOPE_V2_VERSION:
 		index, found := SealedEnvelope_recipientIndex(envelope, recipientUserID)
 		if !found {
 			return nil, .NoWrapForRecipient
 		}
-		if len(ownWrap) != ENVELOPE_V2_WRAP_SIZE {
+		if len(ownWrap.wrap) != ENVELOPE_V2_WRAP_SIZE {
 			return nil, .BadWrapSize
 		}
 		entry := envelope.directory[index * ENVELOPE_V2_DIRECTORY_ENTRY_SIZE:][:ENVELOPE_V2_DIRECTORY_ENTRY_SIZE]
-		digest := envelopeV2WrapDigest(ownWrap)
+		digest := envelopeV2WrapDigest(ownWrap.wrap)
 		if crypto.compare_constant_time(digest[:], entry[8:]) != 1 {
 			return nil, .BadWrapDigest
 		}
-		if envelopeV2WrapUserID(ownWrap) != recipientUserID {
+		if envelopeV2WrapUserID(ownWrap.wrap) != recipientUserID {
 			return nil, .WrongWrapRecipient
+		}
+		if !decapsulationKeyIsUsable(ownKEMKey) {
+			return nil, .MissingKEMKey
 		}
 		unwrapEnvelopeKeyV2(
 			envelope,
-			ownWrap,
+			ownWrap.wrap[8:],
 			aad,
 			recipientKeyPair,
 			ownKEMKey,
+			ownKEMPublicKeyDigest(ownKEMKey),
 			&messageKey,
 		) or_return
-	} else {
+	case SEALED_ENVELOPE_V3_VERSION:
+		if !decapsulationKeyIsUsable(ownKEMKey) {
+			return nil, .MissingKEMKey
+		}
+		ownKEMDigest := ownKEMPublicKeyDigest(ownKEMKey)
+		wrap := envelopeV3OwnWrap(
+			envelope,
+			ownWrap,
+			recipientUserID,
+			encryptionKeyID(recipientKeyPair.publicKey, ownKEMDigest),
+		) or_return
+		unwrapEnvelopeKeyV2(
+			envelope,
+			wrap[ENVELOPE_V3_WRAP_HEADER_SIZE:],
+			aad,
+			recipientKeyPair,
+			ownKEMKey,
+			ownKEMDigest,
+			&messageKey,
+		) or_return
+	case:
 		wrap, found := SealedEnvelope_findWrap(envelope, recipientUserID)
 		if !found {
 			return nil, .NoWrapForRecipient
@@ -2027,8 +2776,9 @@ openVerifiedEnvelope :: proc(
 	return plaintext, .None
 }
 
-// Opens the body of an envelope whose signature was checked with its message key, and strips the
-// padding. dst holds no plaintext after a failure.
+// Opens the body of an envelope whose signature was checked, with its message key: a recipient's
+// own (openVerifiedEnvelope) or a disclosed one (openDirectMessageEvidence). Every version but
+// the first two commits to the key.
 @(private = "file")
 openEnvelopeBody :: proc(
 	envelope: SealedEnvelope,
@@ -2039,17 +2789,50 @@ openEnvelopeBody :: proc(
 	plaintext: []u8,
 	err: E2EEError,
 ) {
-	paddedSize := len(envelope.ciphertext) - E2EE_TAG_SIZE
+	commitment: Maybe(KeyCommitment)
+	if envelope.version != SEALED_ENVELOPE_VERSION &&
+	   envelope.version != SEALED_ENVELOPE_V2_VERSION {
+		commitment = envelope.commitment
+	}
+	return openMessageBody(messageKey, commitment, envelope.nonce, aad, envelope.ciphertext, dst)
+}
+
+// Opens the body of an envelope or a room message and strips the padding. The only procedure that
+// opens one, so that no caller can leave out the first step: messageKey must be the key that the
+// signed bytes commit to. commitment is nil only for formats without one (envelope versions 1 and
+// 2, room message version 1). dst needs len(ciphertext) - 16 bytes and holds no plaintext after a
+// failure.
+@(private = "file")
+openMessageBody :: proc(
+	messageKey: ^MessageKey,
+	commitment: Maybe(KeyCommitment),
+	nonce: E2EENonce,
+	aad: []u8,
+	ciphertext: []u8,
+	dst: []u8,
+) -> (
+	plaintext: []u8,
+	err: E2EEError,
+) {
+	if committed, hasCommitment := commitment.?; hasCommitment {
+		if !messageKeyIsCommitted(messageKey^, committed) {
+			return nil, .BadKeyCommitment
+		}
+	}
+	paddedSize := len(ciphertext) - E2EE_TAG_SIZE
+	if paddedSize <= 0 {
+		return nil, .BadCiphertextLength
+	}
 	if len(dst) < paddedSize {
 		return nil, .BufferTooSmall
 	}
 	body := dst[:paddedSize]
 	if !e2eeOpen(
 		messageKey[:],
-		envelope.nonce,
+		nonce,
 		aad,
-		envelope.ciphertext[:paddedSize],
-		envelope.ciphertext[paddedSize:],
+		ciphertext[:paddedSize],
+		ciphertext[paddedSize:],
 		body,
 	) {
 		return nil, .BadCiphertext
@@ -2605,9 +3388,9 @@ cborReadSealedAttachment :: proc(cursor: ^CborCursor, attachment: ^SealedAttachm
 	return seen == {.BlobID, .Key, .SHA256, .Size, .Name, .Type}
 }
 
-// Seals content as a version 2 DirectMessage envelope (protocol 40) with exactly two wraps, the
-// sender's first, so the sender can read its own history: each side's X25519 key and parsed
-// ML-KEM-768 key. senderIdentityPrivateKey must belong to aadFields.senderIdentityPublicKey.
+// Seals content as a version 3 DirectMessage envelope (protocol 49) for both sides, so the sender
+// can read its own history: each side's X25519 key and parsed ML-KEM-768 key.
+// senderIdentityPrivateKey must belong to aadFields.senderIdentityPublicKey.
 // attachments (protocol 27) go inside the seal; with them the content may be empty. replaces
 // (protocol 30, #76 M2) seals an edit of the message with that clientMessageId instead
 // (aadFields.clientMessageID is the edit's own), without attachments. dst needs
@@ -2647,7 +3430,7 @@ sealDirectMessage :: proc(
 		{aadFields.senderUserID, senderEncryptionPublicKey, senderKEMPublicKey},
 		{aadFields.recipientUserID, recipientEncryptionPublicKey, recipientKEMPublicKey},
 	}
-	return sealEnvelopeV2(
+	return sealEnvelopeV3(
 		.DirectMessage,
 		aad[:],
 		plaintext[:plaintextLength],
@@ -2657,12 +3440,12 @@ sealDirectMessage :: proc(
 	)
 }
 
-// The server's check of a ClientSealedDirectMessage (design 4.5): size, version, kind, exactly
-// two wraps naming the sender and the recipient, and the signature against the sender's
-// identity key (aadFields.senderIdentityPublicKey). It learns nothing about the content. A
-// whole envelope of either version: a version 2 one (at most
-// SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES) has its wraps checked against the directory too
-// (checkEnvelopeV2Structure). The server takes only version 2 from clients since protocol 40.
+// The server's check of a ClientSealedDirectMessage (design 4.5): size, version, kind, wraps for
+// the sender and the recipient and nobody else, and the signature against the sender's identity
+// key (aadFields.senderIdentityPublicKey). It learns nothing about the content. A whole envelope
+// of any version: a version 2 or 3 one (at most SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES) has its
+// wraps checked against the core too (checkEnvelopeV2Structure, checkEnvelopeV3Structure). The
+// server takes only version 3 from clients since protocol 49.
 verifyDirectMessageEnvelope :: proc(
 	data: []u8,
 	aadFields: DirectMessageAADFields,
@@ -2676,12 +3459,12 @@ verifyDirectMessageEnvelope :: proc(
 	return checkDirectMessageWraps(envelope, aadFields)
 }
 
-// Opens a direct message envelope (a whole one, of either version) as ownUserID (the sender or
+// Opens a direct message envelope (a whole one, of any version) as ownUserID (the sender or
 // the recipient) and decodes its plaintext. aadFields.senderIdentityPublicKey must be the
 // client's pin for the sender: the signature is checked against it. ownKEMKey, this profile's
-// ML-KEM-768 decapsulation key, opens version 2 (protocol 40). disclosedKey, when set, receives
-// the message key of an envelope that opened, for a message report (protocol 48); the caller
-// wipes it. Free the result with SealedDirectMessagePlaintext_deinit.
+// ML-KEM-768 decapsulation key, opens versions 2 and 3. disclosedKey, when set, receives the
+// message key of an envelope that opened, for a message report (protocol 48); the caller wipes
+// it. Free the result with SealedDirectMessagePlaintext_deinit.
 openDirectMessage :: proc(
 	data: []u8,
 	aadFields: DirectMessageAADFields,
@@ -2694,12 +3477,14 @@ openDirectMessage :: proc(
 	plaintext: SealedDirectMessagePlaintext,
 	err: E2EEError,
 ) {
-	if len(data) > 0 &&
-	   data[0] == SEALED_ENVELOPE_V2_VERSION &&
-	   len(data) > SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES {
+	if len(data) > SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES {
 		return {}, .TooLarge
 	}
-	envelope, ownWrap := decodeEnvelopeForRecipient(data, nil, ownUserID) or_return
+	envelope, ownWrap := decodeEnvelopeForRecipient(data, {}, ownUserID) or_return
+	if envelope.version == SEALED_ENVELOPE_V3_VERSION && len(envelope.wraps) == 0 {
+		// A core alone: direct messages travel whole.
+		return {}, .Truncated
+	}
 	aad := makeDirectMessageAAD(aadFields)
 	verifySealedEnvelopeSignature(envelope, aad[:], aadFields.senderIdentityPublicKey) or_return
 	if envelope.kind != .DirectMessage {
@@ -2730,8 +3515,8 @@ openDirectMessage :: proc(
 // an envelope of its own with its own K.
 
 // What of a stored direct message envelope a report keeps: exactly the bytes the sender's
-// signature covers and the signature. A version 2 envelope's wraps come after its signed core
-// and are left out; a version 1 signature covers its wraps, so all of it is needed. The result
+// signature covers and the signature. The wraps of version 2 and 3 come after the signed core and
+// are left out; a version 1 signature covers its wraps, so all of it is needed. The result
 // borrows data; false for anything that is not a direct message envelope.
 directMessageEvidence :: proc(data: []u8) -> (evidence: []u8, ok: bool) {
 	envelope, length, err := decodeEnvelopePrefix(data)
@@ -2742,9 +3527,14 @@ directMessageEvidence :: proc(data: []u8) -> (evidence: []u8, ok: bool) {
 }
 
 // Whether evidence (directMessageEvidence's) is a direct message its sender signed: the size,
-// structure and kind, wraps for exactly the two sides, and the signature against
-// aadFields.senderIdentityPublicKey. Needs no key that opens anything, so the server can check
-// what a reporter sends for a message it no longer has.
+// structure and kind, wraps for exactly the two sides where the core names them (versions 1 and
+// 2), and the signature against aadFields.senderIdentityPublicKey. Needs no key that opens
+// anything, so the server can check what a reporter sends for a message it no longer has.
+//
+// A version 3 core has only the root over its wraps, and the wraps are no evidence. That leaves
+// no gap: the signature covers both accounts and both identity keys, and the server took the
+// message only with wraps for exactly these two (checkEnvelopeV3Structure and
+// verifyDirectMessageEnvelope).
 verifyDirectMessageEvidence :: proc(
 	evidence: []u8,
 	aadFields: DirectMessageAADFields,
@@ -2767,14 +3557,20 @@ checkDirectMessageEvidence :: proc(
 	if envelope.kind != .DirectMessage {
 		return {}, .WrongKind
 	}
-	checkDirectMessageWraps(envelope, aadFields) or_return
+	if SealedEnvelope_recipientsKnown(envelope) {
+		checkDirectMessageWraps(envelope, aadFields) or_return
+	} else if aadFields.senderUserID == aadFields.recipientUserID {
+		return {}, .WrongRecipients
+	}
 	return envelope, .None
 }
 
 // Opens evidence with the message key its recipient disclosed, in openDirectMessage's order: the
-// signature against the sender's pin (aadFields.senderIdentityPublicKey) first, then the body.
-// The signature covers the ciphertext, so a key that opens it opens what the sender sealed. Free
-// the result with SealedDirectMessagePlaintext_deinit.
+// signature against the sender's pin (aadFields.senderIdentityPublicKey) first, then (version 3)
+// that the key is the one the core commits to, then the body. The signature covers the
+// ciphertext and the commitment, so a key that opens it opens what the sender sealed, and for
+// version 3 it is the key every recipient had. Free the result with
+// SealedDirectMessagePlaintext_deinit.
 openDirectMessageEvidence :: proc(
 	evidence: []u8,
 	aadFields: DirectMessageAADFields,
@@ -2794,17 +3590,22 @@ openDirectMessageEvidence :: proc(
 	return decodeSealedDirectMessagePlaintext(opened, allocator)
 }
 
-// A whole direct message envelope of either version, for the server's and the no-key check: a
-// version 2 one with its wraps checked (checkEnvelopeV2Structure) and at most
+// A whole direct message envelope of any version, for the server's and the no-key check: a
+// version 2 or 3 one with its wraps checked against the core and at most
 // SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES.
 @(private = "file")
 decodeDirectMessageEnvelope :: proc(data: []u8) -> (envelope: SealedEnvelope, err: E2EEError) {
-	if len(data) > 0 && data[0] == SEALED_ENVELOPE_V2_VERSION {
-		if len(data) > SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES {
-			return {}, .TooLarge
+	if len(data) > SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES {
+		return {}, .TooLarge
+	}
+	if len(data) > 0 {
+		switch data[0] {
+		case SEALED_ENVELOPE_V2_VERSION:
+			envelope, _ = checkEnvelopeV2Structure(data) or_return
+			return envelope, .None
+		case SEALED_ENVELOPE_V3_VERSION:
+			return checkEnvelopeV3Structure(data)
 		}
-		envelope, _ = checkEnvelopeV2Structure(data) or_return
-		return envelope, .None
 	}
 	return decodeSealedEnvelope(data)
 }
@@ -3498,9 +4299,9 @@ decodeSenderKeyDistribution :: proc(
 }
 
 // Seals a chain to every recipient (every member of the epoch as the verified log shows them,
-// the sender included, each with its ML-KEM-768 key) as one version 2 SenderKey envelope. The
+// the sender included, each with its ML-KEM-768 key) as one version 3 SenderKey envelope. The
 // AAD is built from aadFields; the distribution names the same room, epoch and chain. dst needs
-// sealedEnvelopeV2Size(len(recipients), SENDER_KEY_DISTRIBUTION_SIZE) bytes.
+// sealedEnvelopeV3Size(len(recipients), SENDER_KEY_DISTRIBUTION_SIZE) bytes.
 sealSenderKeyDistribution :: proc(
 	aadFields: RoomKeyAADFields,
 	startIndex: u32,
@@ -3528,7 +4329,7 @@ sealSenderKeyDistribution :: proc(
 		plaintext[:],
 	) or_return
 	aad := makeRoomKeyAAD(aadFields)
-	return sealEnvelopeV2(
+	return sealEnvelopeV3(
 		.SenderKey,
 		aad[:],
 		plaintext[:],
@@ -3541,15 +4342,15 @@ sealSenderKeyDistribution :: proc(
 // Opens a SenderKey envelope sealed by aadFields.senderUserID, whose pinned identity key is
 // senderIdentityPublicKey, and checks that the distribution names the AAD's room, epoch and
 // chain. The caller also checks that the sender is a member of that epoch in its verified log.
-// data and wrap are what openEnvelope takes: a version 1 envelope, a version 2 core and this
-// account's wrap (RoomKeyEnvelope.envelope and .wrap), or a whole version 2 envelope.
+// data and own are what openEnvelope takes: a version 1 envelope, a version 2 or 3 core and this
+// account's wrap (RoomKeyEnvelope_ownWrap), or a whole version 2 or 3 envelope.
 openSenderKeyDistribution :: proc(
 	data: []u8,
 	aadFields: RoomKeyAADFields,
 	senderIdentityPublicKey: IdentityPublicKeyBytes,
 	ownUserID: int,
 	ownKeyPair: EncryptionKeyPair,
-	wrap: []u8 = nil,
+	own: EnvelopeRecipientWrap = {},
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
 ) -> (
 	distribution: SenderKeyDistribution,
@@ -3566,7 +4367,7 @@ openSenderKeyDistribution :: proc(
 		ownUserID,
 		ownKeyPair,
 		buffer[:],
-		wrap,
+		own,
 		ownKEMKey,
 	) or_return
 	distribution, err = decodeSenderKeyDistribution(opened)
@@ -3589,7 +4390,7 @@ openSenderKeyDistribution :: proc(
 // received it) to one recipient as a RoomKeyForward envelope, signed by the forwarder. The
 // plaintext is the SenderKeyDistribution layout and names the AAD's room, epoch and chain.
 // The forwarder is never the chain's sender: a sender re-seals its own chain as SenderKey.
-// Version 2 since protocol 40: the recipient's ML-KEM-768 key is needed.
+// Version 3 since protocol 49: the recipient's ML-KEM-768 key is needed.
 sealRoomKeyForward :: proc(
 	aadFields: RoomKeyForwardAADFields,
 	startIndex: u32,
@@ -3619,7 +4420,7 @@ sealRoomKeyForward :: proc(
 	recipients := [1]EnvelopeRecipient {
 		{aadFields.recipientUserID, recipientEncryptionPublicKey, recipientKEMPublicKey},
 	}
-	return sealEnvelopeV2(
+	return sealEnvelopeV3(
 		.RoomKeyForward,
 		aad[:],
 		plaintext[:],
@@ -3630,8 +4431,9 @@ sealRoomKeyForward :: proc(
 }
 
 // Checks a decoded RoomKeyForward envelope without opening it, as the server does: the kind,
-// exactly one wrap and that it names aadFields.recipientUserID, the fields, and the signature
-// against the forwarder's identity key over the forward AAD.
+// that every wrap names aadFields.recipientUserID (one wrap before version 3), the fields, and
+// the signature against the forwarder's identity key over the forward AAD. A version 3 core does
+// not name its recipients: the recipient checks its own wrap when it opens the envelope.
 verifyRoomKeyForwardEnvelope :: proc(
 	envelope: SealedEnvelope,
 	aadFields: RoomKeyForwardAADFields,
@@ -3643,16 +4445,23 @@ verifyRoomKeyForwardEnvelope :: proc(
 	if envelope.kind != .RoomKeyForward {
 		return .WrongKind
 	}
-	if envelope.wrapCount != 1 ||
-	   SealedEnvelope_recipientUserID(envelope, 0) != aadFields.recipientUserID {
+	if envelope.version != SEALED_ENVELOPE_V3_VERSION && envelope.wrapCount != 1 {
 		return .WrongRecipients
+	}
+	if SealedEnvelope_recipientsKnown(envelope) {
+		for index in 0 ..< envelope.wrapCount {
+			if SealedEnvelope_recipientUserID(envelope, index) != aadFields.recipientUserID {
+				return .WrongRecipients
+			}
+		}
 	}
 	return .None
 }
 
 // Opens a RoomKeyForward envelope for aadFields.recipientUserID (this profile) with its key
-// pair (and, for version 2, its wrap and ML-KEM key as openEnvelope takes them). Order: structure, the signature against the forwarder's pinned identity key, the kind,
-// the single wrap, the body, and that the plaintext names the AAD's room, epoch and chain. The
+// pair (and, since version 2, its wrap and ML-KEM key as openEnvelope takes them). Order:
+// structure, the signature against the forwarder's pinned identity key, the kind, this profile's
+// wrap, the body, and that the plaintext names the AAD's room, epoch and chain. The
 // caller also checks, in its verified log, that the room has Full history, that the original
 // sender was a member of the epoch, and that the forwarder may forward to it.
 openRoomKeyForward :: proc(
@@ -3660,13 +4469,13 @@ openRoomKeyForward :: proc(
 	aadFields: RoomKeyForwardAADFields,
 	forwarderIdentityPublicKey: IdentityPublicKeyBytes,
 	ownKeyPair: EncryptionKeyPair,
-	wrap: []u8 = nil,
+	own: EnvelopeRecipientWrap = {},
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
 ) -> (
 	distribution: SenderKeyDistribution,
 	err: E2EEError,
 ) {
-	envelope, ownWrap := decodeEnvelopeForRecipient(data, wrap, aadFields.recipientUserID) or_return
+	envelope, ownWrap := decodeEnvelopeForRecipient(data, own, aadFields.recipientUserID) or_return
 	verifyRoomKeyForwardEnvelope(envelope, aadFields, forwarderIdentityPublicKey) or_return
 	aad := makeRoomKeyForwardAAD(aadFields)
 	buffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
@@ -3735,7 +4544,7 @@ checkVoiceKeyFields :: proc(fields: VoiceKeyAADFields) -> E2EEError {
 
 // Seals voiceKey for every recipient (the members of aadFields.epoch in the sender's verified
 // log, each with the encryption key pinned for them, the sender excluded) as one VoiceKey
-// envelope signed by the sender (version 2 since protocol 40: every recipient with its
+// envelope signed by the sender (version 3 since protocol 49: every recipient with its
 // ML-KEM-768 key). A recipient that is the sender is refused (WrongRecipients): a speaker never
 // needs its own key back.
 sealVoiceKey :: proc(
@@ -3757,7 +4566,7 @@ sealVoiceKey :: proc(
 	plaintext := encodeVoiceKeyPlaintext(aadFields, voiceKey)
 	defer crypto.zero_explicit(&plaintext, size_of(plaintext))
 	aad := makeVoiceKeyAAD(aadFields)
-	return sealEnvelopeV2(
+	return sealEnvelopeV3(
 		.VoiceKey,
 		aad[:],
 		plaintext[:],
@@ -3788,26 +4597,30 @@ verifyVoiceKeyEnvelope :: proc(
 	return .None
 }
 
-// Opens a VoiceKey envelope for ownUserID (this profile) with its key pair (and, for version 2,
-// the core with its wrap from ServerVoiceKey and its ML-KEM key, as openEnvelope takes them).
-// Order: structure,
-// the signature against the sender's PINNED identity key, the kind and the wraps, this
-// recipient's wrap, the body, and that the plaintext repeats every AAD field. The caller also
-// checks, in its verified log, that the sender is a member of the epoch, and the key's
-// freshness (e2ee-voice-design.md 4.2, 4.3). Every failure is final for the envelope.
+// Opens a VoiceKey envelope for ownUserID (this profile) with its key pair, the core with its wrap
+// from ServerVoiceKey and its ML-KEM key, as openEnvelope takes them. Only version 3: nobody
+// stores a voice key, so an older one that arrives was made now, and without a commitment its
+// key could be another one for each listener. Order: structure and version, the signature
+// against the sender's PINNED identity key, the kind and the
+// wraps, this recipient's wrap, the body, and that the plaintext repeats every AAD field. The
+// caller also checks, in its verified log, that the sender is a member of the epoch, and the
+// key's freshness (e2ee-voice-design.md 4.2, 4.3). Every failure is final for the envelope.
 openVoiceKey :: proc(
 	data: []u8,
 	aadFields: VoiceKeyAADFields,
 	senderIdentityPublicKey: IdentityPublicKeyBytes,
 	ownUserID: int,
 	ownKeyPair: EncryptionKeyPair,
-	wrap: []u8 = nil,
+	own: EnvelopeRecipientWrap = {},
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
 ) -> (
 	voiceKey: VoiceKey,
 	err: E2EEError,
 ) {
-	envelope, ownWrap := decodeEnvelopeForRecipient(data, wrap, ownUserID) or_return
+	envelope, ownWrap := decodeEnvelopeForRecipient(data, own, ownUserID) or_return
+	if envelope.version != SEALED_ENVELOPE_V3_VERSION {
+		return {}, .UnsupportedVersion
+	}
 	verifyVoiceKeyEnvelope(envelope, aadFields, senderIdentityPublicKey) or_return
 	aad := makeVoiceKeyAAD(aadFields)
 	buffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
@@ -3850,8 +4663,12 @@ openVoiceKey :: proc(
 // ---------------------------------------------------------------------------------------------
 // Sealed room messages (design 6.5).
 
-SEALED_ROOM_MESSAGE_VERSION :: u8(1)
-SEALED_ROOM_MESSAGE_HEADER_SIZE :: 1 + 8 + CHAIN_ID_SIZE + 4 + E2EE_NONCE_SIZE + 4
+// Version 1 (protocol 19..48) has no key commitment. No client seals it any more, and the server
+// takes only version 2; decodeSealedRoomMessage and openRoomMessage read both forever.
+SEALED_ROOM_MESSAGE_V1_VERSION :: u8(1)
+SEALED_ROOM_MESSAGE_V1_HEADER_SIZE :: 1 + 8 + CHAIN_ID_SIZE + 4 + E2EE_NONCE_SIZE + 4
+SEALED_ROOM_MESSAGE_VERSION :: u8(2)
+SEALED_ROOM_MESSAGE_HEADER_SIZE :: SEALED_ROOM_MESSAGE_V1_HEADER_SIZE + KEY_COMMITMENT_SIZE
 SEALED_ROOM_MESSAGE_OVERHEAD :: SEALED_ROOM_MESSAGE_HEADER_SIZE + E2EE_TAG_SIZE +
 	AUTH_SIGNATURE_SIZE
 
@@ -3859,6 +4676,7 @@ SEALED_ROOM_MESSAGE_OVERHEAD :: SEALED_ROOM_MESSAGE_HEADER_SIZE + E2EE_TAG_SIZE 
 SealedRoomMessage :: struct {
 	version:     u8,
 	header:      RoomMessageHeader,
+	commitment:  KeyCommitment, // version 2
 	nonce:       E2EENonce,
 	ciphertext:  []u8, // padded plaintext and tag
 	signature:   SignatureBytes,
@@ -3898,7 +4716,36 @@ sealRoomMessage :: proc(
 	)
 }
 
-// sealRoomMessage with its nonce supplied, for known-answer tests only.
+// A version 1 message (no key commitment), as clients sealed before protocol 49. Only for tests of
+// stored messages: servers refuse it from a client.
+sealRoomMessageV1 :: proc(
+	roomContext: RoomMessageContext,
+	header: RoomMessageHeader,
+	messageKey: MessageKey,
+	plaintext: []u8,
+	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	dst: []u8,
+) -> (
+	n: int,
+	err: E2EEError,
+) {
+	nonce: E2EENonce
+	if !generateRandomBytes(nonce[:]) {
+		return 0, .RandomUnavailable
+	}
+	return sealRoomMessageWithNonce(
+		roomContext,
+		header,
+		messageKey,
+		plaintext,
+		senderIdentityPrivateKey,
+		nonce,
+		dst,
+		SEALED_ROOM_MESSAGE_V1_VERSION,
+	)
+}
+
+// sealRoomMessage with its nonce supplied, for known-answer tests, and with the version.
 @(private)
 sealRoomMessageWithNonce :: proc(
 	roomContext: RoomMessageContext,
@@ -3908,12 +4755,16 @@ sealRoomMessageWithNonce :: proc(
 	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
 	nonce: E2EENonce,
 	dst: []u8,
+	version := SEALED_ROOM_MESSAGE_VERSION,
 ) -> (
 	n: int,
 	err: E2EEError,
 ) {
 	checkRoomMessageInputs(roomContext, header) or_return
 	total := sealedRoomMessageSize(len(plaintext))
+	if version == SEALED_ROOM_MESSAGE_V1_VERSION {
+		total -= KEY_COMMITMENT_SIZE
+	}
 	if total > SEALED_ROOM_MESSAGE_MAX_BYTES {
 		return 0, .PlaintextTooLarge
 	}
@@ -3927,10 +4778,14 @@ sealRoomMessageWithNonce :: proc(
 	aad := makeRoomMessageAAD(roomContext, header)
 	out := dst[:total]
 	writer := e2eeWriter(out)
-	e2eeWriteU8(&writer, SEALED_ROOM_MESSAGE_VERSION)
+	e2eeWriteU8(&writer, version)
 	e2eeWriteInt(&writer, header.epoch)
 	e2eeWriteBytes(&writer, header.chainID[:])
 	e2eeWriteU32(&writer, header.index)
+	if version != SEALED_ROOM_MESSAGE_V1_VERSION {
+		commitment := messageKeyCommitment(messageKey)
+		e2eeWriteBytes(&writer, commitment[:])
+	}
 	e2eeWriteBytes(&writer, nonce[:])
 	paddedSize := paddedLength(len(plaintext))
 	e2eeWriteU32(&writer, u32(paddedSize + E2EE_TAG_SIZE))
@@ -3961,21 +4816,33 @@ decodeSealedRoomMessage :: proc(data: []u8) -> (message: SealedRoomMessage, err:
 	if len(data) > SEALED_ROOM_MESSAGE_MAX_BYTES {
 		return {}, .TooLarge
 	}
-	if len(data) < SEALED_ROOM_MESSAGE_HEADER_SIZE {
+	if len(data) == 0 {
 		return {}, .Truncated
 	}
 	message.version = data[0]
-	if message.version != SEALED_ROOM_MESSAGE_VERSION {
+	headerSize: int
+	switch message.version {
+	case SEALED_ROOM_MESSAGE_V1_VERSION:
+		headerSize = SEALED_ROOM_MESSAGE_V1_HEADER_SIZE
+	case SEALED_ROOM_MESSAGE_VERSION:
+		headerSize = SEALED_ROOM_MESSAGE_HEADER_SIZE
+	case:
 		return {}, .UnsupportedVersion
 	}
-	reader := e2eeReader(data[:SEALED_ROOM_MESSAGE_HEADER_SIZE])
+	if len(data) < headerSize {
+		return {}, .Truncated
+	}
+	reader := e2eeReader(data[:headerSize])
 	reader.offset = 1
 	message.header.epoch = e2eeReadInt(&reader)
 	copy(message.header.chainID[:], e2eeReadBytes(&reader, CHAIN_ID_SIZE))
 	message.header.index = e2eeReadU32(&reader)
+	if message.version == SEALED_ROOM_MESSAGE_VERSION {
+		copy(message.commitment[:], e2eeReadBytes(&reader, KEY_COMMITMENT_SIZE))
+	}
 	copy(message.nonce[:], e2eeReadBytes(&reader, E2EE_NONCE_SIZE))
 	ciphertextLength := int(e2eeReadU32(&reader))
-	end := SEALED_ROOM_MESSAGE_HEADER_SIZE + ciphertextLength + AUTH_SIGNATURE_SIZE
+	end := headerSize + ciphertextLength + AUTH_SIGNATURE_SIZE
 	if len(data) < end {
 		return {}, .Truncated
 	}
@@ -3991,8 +4858,8 @@ decodeSealedRoomMessage :: proc(data: []u8) -> (message: SealedRoomMessage, err:
 	if !ciphertextLengthIsValid(ciphertextLength) {
 		return {}, .BadCiphertextLength
 	}
-	signatureStart := SEALED_ROOM_MESSAGE_HEADER_SIZE + ciphertextLength
-	message.ciphertext = data[SEALED_ROOM_MESSAGE_HEADER_SIZE:signatureStart]
+	signatureStart := headerSize + ciphertextLength
+	message.ciphertext = data[headerSize:signatureStart]
 	message.signedBytes = data[:signatureStart]
 	copy(message.signature[:], data[signatureStart:end])
 	return message, .None
@@ -4016,9 +4883,10 @@ verifyRoomMessageSignature :: proc(
 	)
 }
 
-// Verifies the signature first, then opens the body with messageKey (the key of
-// message.header.index in the sender's chain) into dst, which needs len(ciphertext) - 16 bytes,
-// and strips the padding. Returns the plaintext as a slice of dst.
+// Verifies the signature first, then that messageKey (the key of message.header.index in the
+// sender's chain) is the one the message commits to (version 2), opens the body into dst, which
+// needs len(ciphertext) - 16 bytes, and strips the padding. Returns the plaintext as a slice of
+// dst.
 openRoomMessage :: proc(
 	message: SealedRoomMessage,
 	roomContext: RoomMessageContext,
@@ -4029,34 +4897,37 @@ openRoomMessage :: proc(
 	plaintext: []u8,
 	err: E2EEError,
 ) {
-	paddedSize := len(message.ciphertext) - E2EE_TAG_SIZE
-	if paddedSize <= 0 {
-		return nil, .BadCiphertextLength
-	}
-	if len(dst) < paddedSize {
-		return nil, .BufferTooSmall
-	}
 	verifyRoomMessageSignature(message, roomContext, senderIdentityPublicKey) or_return
 	messageKey := messageKey
 	defer crypto.zero_explicit(&messageKey, size_of(messageKey))
+	return openRoomMessageBody(message, roomContext, &messageKey, dst)
+}
+
+// The second half of openRoomMessage, for a message whose signature was checked. Every version but
+// the first commits to the key.
+@(private = "file")
+openRoomMessageBody :: proc(
+	message: SealedRoomMessage,
+	roomContext: RoomMessageContext,
+	messageKey: ^MessageKey,
+	dst: []u8,
+) -> (
+	plaintext: []u8,
+	err: E2EEError,
+) {
+	commitment: Maybe(KeyCommitment)
+	if message.version != SEALED_ROOM_MESSAGE_V1_VERSION {
+		commitment = message.commitment
+	}
 	aad := makeRoomMessageAAD(roomContext, message.header)
-	body := dst[:paddedSize]
-	if !e2eeOpen(
-		messageKey[:],
+	return openMessageBody(
+		messageKey,
+		commitment,
 		message.nonce,
 		aad[:],
-		message.ciphertext[:paddedSize],
-		message.ciphertext[paddedSize:],
-		body,
-	) {
-		return nil, .BadCiphertext
-	}
-	unpadded, padErr := unpadPlaintext(body)
-	if padErr != .None {
-		crypto.zero_explicit(raw_data(body), len(body))
-		return nil, padErr
-	}
-	return unpadded, .None
+		message.ciphertext,
+		dst,
+	)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4883,8 +5754,18 @@ checkDirectMessageWraps :: proc(
 	envelope: SealedEnvelope,
 	aadFields: DirectMessageAADFields,
 ) -> E2EEError {
-	if envelope.wrapCount != 2 || aadFields.senderUserID == aadFields.recipientUserID {
+	if aadFields.senderUserID == aadFields.recipientUserID {
 		return .WrongRecipients
+	}
+	// Version 3 may have several wraps for one account, one per key; nobody else has any.
+	if envelope.version != SEALED_ENVELOPE_V3_VERSION && envelope.wrapCount != 2 {
+		return .WrongRecipients
+	}
+	for index in 0 ..< envelope.wrapCount {
+		userID := SealedEnvelope_recipientUserID(envelope, index)
+		if userID != aadFields.senderUserID && userID != aadFields.recipientUserID {
+			return .WrongRecipients
+		}
 	}
 	hasSender := SealedEnvelope_hasRecipient(envelope, aadFields.senderUserID)
 	hasRecipient := SealedEnvelope_hasRecipient(envelope, aadFields.recipientUserID)

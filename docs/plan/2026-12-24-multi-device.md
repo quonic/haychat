@@ -853,15 +853,17 @@ CREATE UNIQUE INDEX user_encryption_keys_named ON user_encryption_keys (user_id,
 
 **The envelope is F0's version 3, and there is no further version.** PR #279 has taken over the two
 things that several devices need (FS D36): every wrap begins with the account and the name of the
-key it was made for, and the signed core names the wraps by the root of a hash tree. Both documents
-describe the same bytes. The layout, the paths and how the server stores the leaf hashes are in
-section 7.1 there and not repeated here; in short:
+key it was made for, and the signed core names the wraps by the root of a hash tree. It also has a
+commitment to the message key (FS D39), which came later and is why the sizes here are 32 bytes
+larger than those measured in section 1.3. Both documents describe the same bytes. The layout, the
+paths and how the server stores the leaf hashes are in section 7.1 there and not repeated here; in
+short:
 
 ```
 Envelope version 3
-  core   161 bytes and the ciphertext (433 for a short text): version, kind, KEM algorithm,
-         ephemeral key, number of wraps, root of the tree over all wraps, nonce, ciphertext,
-         signature
+  core   193 bytes and the ciphertext (465 for a short text): version, kind, KEM algorithm,
+         ephemeral key, number of wraps, root of the tree over all wraps, commitment to the
+         message key (32), nonce, ciphertext, signature
   wrap   1152 bytes: user ID (8), key name (8), ML-KEM ciphertext (1088), sealed message key (48)
   order  ascending by user ID, then key name; no pair twice
   tree   RFC 9162, 2.1.1: SHA-256(0x00 || wrap) for a leaf, SHA-256(0x01 || left || right) above
@@ -888,9 +890,9 @@ What this plan changes about it:
 | Constant | Today | New | Why |
 | --- | --- | --- | --- |
 | `SEALED_ENVELOPE_MAX_WRAPS` | 100 | 500 | 100 members with 5 devices |
-| `SEALED_ENVELOPE_MAX_BYTES` | 128 KiB | 640 KiB | 500 wraps and the largest core are 584,113 bytes |
-| `SEALED_ENVELOPE_CORE_MAX_BYTES` | 12 KiB | 12 KiB | The largest core is 8,113 bytes |
-| `SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES` | 16 KiB | 20 KiB | 10 wraps and the largest core are 19,633 bytes, too much for today's limit |
+| `SEALED_ENVELOPE_MAX_BYTES` | 128 KiB | 640 KiB | 500 wraps and the largest core are 584,145 bytes |
+| `SEALED_ENVELOPE_CORE_MAX_BYTES` | 12 KiB | 12 KiB | The largest core is 8,145 bytes |
+| `SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES` | 16 KiB | 20 KiB | 10 wraps and the largest core are 19,665 bytes, too much for today's limit |
 
 - **Large envelopes are uploaded in parts.** 576 KB in one piece on the control channel would hold
   up everything behind it: 4.6 seconds at 1 Mbit/s, for chat and voice control too. So above 28
@@ -922,7 +924,7 @@ signature per wrap:** it would need more bytes and one signature per device.
   the message, each wrap in `direct_message_wraps(message_id, device_id, key_id, position, wrap)`.
   History pages and live messages carry the core and one wrap with its path, which the server
   computes. One device downloads 1.6 KB per short message instead of 2.8 KB today, so a page of 50
-  shrinks from 138 to about 81 KB. The server stores about 1.2 KB more per extra device.
+  shrinks from 138 to about 82 KB. The server stores about 1.2 KB more per extra device.
 - **A device that is missing.** The message also says which lists of both accounts the sender knew.
   If the server has newer ones, it refuses with F0's `ServerSealRefused`, and the client fetches,
   checks and seals again. So a device that was added a minute ago gets the next message. In rooms
@@ -2010,6 +2012,19 @@ Version 3 as F0 defines it (PR #279, 7.1), with its label, its tree and its 1152
 it is final for this plan (section 7.1), so MD1 has nothing to do here. MD2 raises the constants,
 because that is a protocol change. With them `wrapPosition` is at most 499 (u16) and `wrapPath` at
 most 9 hashes, 288 bytes.
+
+F0 is built (PR #314). Its format and its check take several wraps for one account; two things in
+the server do not yet:
+
+- **For MD2:** the 16 KiB for a direct message hold ten wraps only beside a text of about 4,000
+  bytes, and seven beside the largest core. With five computers on both sides, a long message with
+  files or with many letters beyond ASCII does not fit. The limit is not only the constant (section
+  7.1) but also in the checks of `direct_messages` and `direct_message_edits` (migration 22), so
+  raising it needs a migration.
+- **For MD4:** `room_key_envelope_wraps` has the primary key `(envelope_id, user_id)`, so it cannot
+  store two wraps of one envelope for the same account. MD4's migration has to add the key's name
+  (`key_id`, which wraps from before F0 do not have). The statements that fetch, reject and count a
+  member's wrap by the account alone (`server/database_room_keys.odin`) change with it.
 
 ### 18.4 Lists
 
