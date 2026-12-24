@@ -19,9 +19,11 @@ set -euo pipefail
 #                 connections again the same server process sends messages, holds the lock again,
 #                 and tells ben of his role.
 #   4. outage:    PostgreSQL is stopped for a few seconds. A message, a direct message and an
-#                 upload are refused, cat's sign-in is refused and tried again. PostgreSQL starts:
-#                 cat gets in by herself, and all three work, still without a server restart. The
-#                 log has one line for each loss and one for each return.
+#                 upload are refused, cat's sign-in is refused and tried again. ann also writes to
+#                 dot, whose key nobody has fetched yet: that is refused too, and the message
+#                 waits. PostgreSQL starts: that message goes out encrypted with no further command
+#                 (#285), cat gets in by herself, and all three work, still without a server
+#                 restart. The log has one line for each loss and one for each return.
 #   5. takeover:  on a database of its own a session waits for the lock when the server's
 #                 sessions are ended, and gets it, as a second server would. The first one gives
 #                 up after its bounded wait (60 s, which runs beside the other steps), says why
@@ -358,8 +360,11 @@ echo "    the server after a killed one started"
 echo "==> [database] 2. a second server on the same database is refused"
 start_client ann "db-ann-$run_tag"
 start_client ben "db-ben-$run_tag"
+# dot only listens, so nobody fetches dot's key before step 4.
+start_client dot "db-dot-$run_tag"
 expect_connected ann
 expect_connected ben
+expect_connected dot
 start_a=$(lines ann)
 start_proof_server refused "$second_port"
 wait_for_log refused "$WAITING_LINE"
@@ -424,6 +429,7 @@ ran=$(cluster_psql "$proof_db" -c "$runs")
 
 echo "==> [database] 4. PostgreSQL stops for a few seconds"
 ben_id=$(user_id ann "db-ben-$run_tag")
+dot_id=$(user_id ann "db-dot-$run_tag")
 start_b=$(lines ben)
 expect_ok ann dm "$ben_id" "before the outage"
 expect_event ben '^\{"event":"direct_message",.*"content":"before the outage"' "$start_b" \
@@ -439,12 +445,27 @@ start_a=$(lines ann)
 expect_ok ann attach-upload 1 "$work_dir/upload.bin"
 expect_event ann "^\\{\"event\":\"attachment_error\",.*\"error\":\"$UNAVAILABLE\"" "$start_a" \
 	"ann's upload was not refused while the database was away"
+# Encrypted or not at all: ann has no key of dot's yet and cannot get one now.
+start_a=$(lines ann)
+start_d=$(lines dot)
+expect_ok ann dm "$dot_id" "waited for a key"
+[[ "$last_result" == *'"queued":true'* ]] ||
+	fail "ann's message to dot did not wait for dot's key: $last_result"
+expect_event ann \
+	"^\\{\"event\":\"protocol_error\",.*\"message\":\"$UNAVAILABLE\",\"clientMessageID\":\"\"" \
+	"$start_a" "the request for dot's key was not refused while the database was away"
 start_client cat "db-cat-$run_tag"
 expect_event cat "^\\{\"event\":\"connect_failed\",.*$UNAVAILABLE.*\"retryable\":true" 0 \
 	"cat's sign-in was not refused as something to try again"
 ((SECONDS - stopped_at >= 3)) || sleep $((3 - (SECONDS - stopped_at)))
 cluster_start || fail "the second PostgreSQL cluster did not start again"
 wait_for_log main "$BACK_LINE" 2
+# Before anything else of ann's, because a new message would bring the next try forward.
+expect_event ann \
+	"^\\{\"event\":\"direct_queue\",.*\"peerUserID\":$dot_id,\"state\":\"sent\"" \
+	"$start_a" "ann's message to dot still waits for dot's key after the outage"
+expect_event dot '^\{"event":"direct_message",.*"encrypted":true,.*"content":"waited for a key"' \
+	"$start_d" "dot did not get the message that waited for dot's key"
 expect_connected cat
 expect_delivery ann "sent after the outage" ann ben cat
 start_b=$(lines ben)
@@ -465,6 +486,11 @@ grep -aF -e "$LOST_LINE" -e "$BACK_LINE" "$(server_log main)" | sed 's/^/    /'
 stored=$(cluster_psql "$proof_db" -c "SELECT count(*) FROM chat_messages \
 	WHERE content LIKE 'lost message%'")
 [[ "$stored" == 0 ]] || fail "$stored refused messages were stored"
+stored=$(cluster_psql "$proof_db" -c "SELECT count(*), count(envelope) FROM direct_messages \
+	WHERE recipient_user_id = $dot_id")
+[[ "$stored" == "1|1" ]] ||
+	fail "expected one direct message to dot, encrypted, found (all|encrypted) $stored"
+stop_client dot
 stop_client cat
 stop_client ben
 stop_client ann

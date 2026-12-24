@@ -702,7 +702,8 @@ D7-D19). The rules in user terms are in
   The client wipes the sealed packet's CBOR plaintext before freeing it, and the copies
   `cbor.marshal` outgrew while encoding it (#111). The server wipes the opened payload, and
   decodes the code and reason with `common.unmarshalSecretPayload` and wipes them when it frees
-  them (#189); it passes on only the code's hash and the reason.
+  them (#189); it passes on only the code's hash and the reason, whose copy for the database is
+  wiped too (#197) and which the database then keeps in clear.
 - **`ServerRegisterResponse{status, message, auth}`** (sealed): `Created` 0 (the session is
   authenticated now; `auth` holds the `ServerAuthSuccess` fields, and the `NetworkVoiceSession`,
   the new account's `ServerUserUpdated` and its presence follow as after a sign-in, with no
@@ -892,6 +893,16 @@ seal something to its account.
   answer's `createdAt`, since a bundle with the same keys signed again is the same key to the
   pin. A match means the bundle is not fetched; a different digest fetches it at once
   (`ClientFetchUserKeys`), so a changed key is still noticed at sign-in.
+- **Refused or unanswered requests** (#285). A refusal (`ServerProtocolError`) does not name the
+  request, so every bundle and digest request on its way counts as failed, and so does one without
+  an answer for 20 seconds. The client sends what it still needs again after 2, 5, 15, 30 and then
+  every 60 seconds, each pause lengthened by a random part of up to half of it, in batches as
+  before, and nothing in between, whoever asks. The user list, which the server sends unasked when
+  its database is back, or another message of the user's brings the next try forward, but never
+  closer than 2 seconds to the last failure. An account in `missingUserIds` or `outdatedUserIds` is
+  answered and not asked for again. The same pauses apply to a refused `ClientFetchRoomLog`,
+  `ClientFetchRoomKeys` and `ClientRoomKeyEnvelope`, but without a time limit: the client waits for
+  the server's answer or refusal, or for the end of the session.
 - **Same rules as the bundles.** The two requests share the limit, the validity check, the
   refusal ("Invalid user key request") and the SQL statement that decides which accounts the
   requester may see; only the last columns differ. An account it may not see is in
@@ -999,7 +1010,9 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
   envelope signed by the sender's identity key. The envelope's AAD binds the server's identity
   key, both user IDs, both pinned identity keys and the client message ID, so it opens in no
   other conversation and on no other server. While the peer's key is still being fetched the
-  message waits ("Setting up encryption…") and goes out as soon as the key arrives.
+  message waits ("Setting up encryption…") and goes out as soon as the key arrives. A key the
+  client kept in memory over a reconnect is not sealed to before the new session's digest or
+  bundle confirms it (#285).
 - **The server.** `ClientSealedDirectMessage` carries the recipient, the client message ID and
   the envelope (at most 8192 bytes; 16 KiB and version 2 only since protocol 40). The server
   checks its structure, then verifies its signature (`verifyDirectMessageEnvelope`) against the

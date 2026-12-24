@@ -337,6 +337,7 @@ ClientTransferWorker_stop :: proc(worker: ^ClientTransferWorker) {
 	for &command in worker.commands {
 		delete(command.path)
 	}
+	clientTransferCommandsClear(&worker.commands)
 	delete(worker.commands)
 	for &inbound in worker.inbound {
 		ClientTransferInbound_deinit(&inbound)
@@ -364,7 +365,7 @@ clientTransferQueue :: proc(worker: ^ClientTransferWorker, command: ClientTransf
 	queued := command
 	queued.id = worker.nextID
 	worker.nextID += 1
-	append(&worker.commands, queued)
+	common.appendWiping(&worker.commands, queued)
 	sync.cond_broadcast(&worker.cond)
 	return queued.id
 }
@@ -515,7 +516,7 @@ ClientTransferWorker_popEvent :: proc(
 		return {}, false
 	}
 	event = worker.events[0]
-	ordered_remove(&worker.events, 0)
+	common.orderedRemoveWiping(&worker.events, 0)
 	return event, true
 }
 
@@ -669,8 +670,8 @@ clientTransferRun :: proc(data: rawptr) {
 			sync.cond_wait_with_timeout(&worker.cond, &worker.mutex, CLIENT_TRANSFER_IDLE_WAIT)
 		}
 		stopping := worker.stopping
-		append(&commands, ..worker.commands[:])
-		clear(&worker.commands)
+		common.appendWiping(&commands, ..worker.commands[:])
+		clientTransferCommandsClear(&worker.commands)
 		append(&inbound, ..worker.inbound[:])
 		clear(&worker.inbound)
 		sync.mutex_unlock(&worker.mutex)
@@ -678,6 +679,7 @@ clientTransferRun :: proc(data: rawptr) {
 			for &command in commands {
 				delete(command.path)
 			}
+			clientTransferCommandsClear(&commands)
 			for &item in inbound {
 				ClientTransferInbound_deinit(&item)
 			}
@@ -686,7 +688,7 @@ clientTransferRun :: proc(data: rawptr) {
 		for command in commands {
 			clientTransferHandleCommand(worker, command)
 		}
-		clear(&commands)
+		clientTransferCommandsClear(&commands)
 		for &item in inbound {
 			clientTransferHandleInbound(worker, &item)
 			ClientTransferInbound_deinit(&item)
@@ -695,6 +697,14 @@ clientTransferRun :: proc(data: rawptr) {
 		clientTransferCheckSessions(worker)
 		free_all(context.temp_allocator)
 	}
+}
+
+// Empties commands and wipes them: a download's holds the file's key (#197). What their other
+// fields own was freed or handed over.
+@(private = "file")
+clientTransferCommandsClear :: proc(commands: ^[dynamic]ClientTransferCommand) {
+	crypto.zero_explicit(raw_data(commands^), len(commands) * size_of(ClientTransferCommand))
+	clear(commands)
 }
 
 @(private = "file")
@@ -853,7 +863,7 @@ clientTransferEmit :: proc(
 	}
 	transfer.lastProgress = time.tick_now()
 	sync.mutex_lock(&worker.mutex)
-	append(&worker.events, event)
+	common.appendWiping(&worker.events, event)
 	sync.mutex_unlock(&worker.mutex)
 	// F4: the GUI draws progress from these events, so they wake its loop like network events
 	// do (appWakeFromWorker coalesces wakes and is safe on any thread).

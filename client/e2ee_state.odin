@@ -41,6 +41,8 @@ import "core:time"
 //   key (those fetch the bundle). ML-KEM keys are loaded when something is about to be sealed to
 //   the account: until then a pinned peer reads blockReason Pending, and every caller that seals
 //   fetches a Pending peer and waits for it, so nobody is left out for a key not loaded yet.
+// - A request the server does not answer is sent again after a pause (#285, e2ee_retry.odin),
+//   and every session confirms the pins before anything is sealed to them.
 // - A key change or an invalid key is cleared only by a bundle that verifies against the pin, or
 //   by the user trusting the new key. "No bundle" does not clear it either, whether a fetch, a
 //   digest answer or the user list says so (E2EEUser_markWithoutBundle): it is as unsigned as a
@@ -68,8 +70,8 @@ E2EEKeyState :: enum u8 {
 // Why encryption to a peer is not possible now (design 4.6, plus Pending and InvalidKey).
 E2EEBlockReason :: enum u8 {
 	None,
-	// Not known yet, or pinned with its ML-KEM key not in memory; a fetch is on its way or needed
-	// (State_e2eeRequestUserKeys)
+	// Not known yet, or pinned with its ML-KEM key not in memory or not confirmed by this session;
+	// a fetch is on its way or needed (State_e2eeRequestUserKeys)
 	Pending,
 	NotSetUp,
 	KeyChanged,
@@ -124,14 +126,22 @@ E2EEUser :: struct {
 	notice:     E2EEKeyNotice,
 	// A ClientFetchUserKeys for this user is on its way.
 	fetching:   bool,
+	// #285: somebody asked for the bundle and the server has not answered (e2ee_retry.odin).
+	wanted:     bool,
+	// The same for the digest sign-in asks for.
+	digestFetching, digestWanted: bool,
 }
 
 ServerE2EEState :: struct {
-	serverID:  int,
-	store:     KeyStore,
-	users:     [dynamic]E2EEUser,
+	serverID:           int,
+	store:              KeyStore,
+	users:              [dynamic]E2EEUser,
 	// This session's bundle went out (once per session, design 3.1).
-	published: bool,
+	published:          bool,
+	// #285 (e2ee_retry.odin): the pause after failed key requests, and since when the ones on
+	// their way have had no answer (0: none is on its way).
+	keyRetry:           E2EERetry,
+	keysWaitingSinceMS: i64,
 }
 
 ServerE2EEState_deinit :: proc(server: ^ServerE2EEState) {
@@ -240,7 +250,12 @@ State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 
 // Called on Connected: loads the key store, publishes this profile's bundle once for the
 // session, and asks for the digest of every pinned user's bundle (protocol 43, #259), so a key
-// the server changed behind the client's back shows as soon as possible.
+// the server changed behind the client's back shows as soon as possible. A bundle that was
+// wanted when the last session ended is asked for again.
+//
+// #285: until this session's digest or bundle confirms them, the pins are not sealed to, also
+// when their ML-KEM keys are still in memory: the peer may have a new key by now, and could
+// not open what is sealed to the old one (State_e2eePeerKeyInfo).
 State_e2eeConnected :: proc(state: ^State, serverID: int) {
 	e2ee, ok := State_e2eeEnsureStore(state, serverID)
 	if e2ee == nil {
@@ -248,18 +263,24 @@ State_e2eeConnected :: proc(state: ^State, serverID: int) {
 	}
 	State_e2eeConnectionReset(state, serverID)
 	State_e2eePublish(state, serverID)
+	for &user in e2ee.users {
+		if user.status == .Matches {
+			user.status = .Unknown
+		}
+	}
 	if ok {
 		State_e2eeRequestKeyDigests(state, serverID)
+		State_e2eeSendWantedKeys(state, serverID)
 	}
 }
 
 // Asks for the digests of every pinned user's bundle, in batches of USER_KEYS_FETCH_MAX. Answers
-// arrive as ServerUserKeyDigests (State_e2eeReceiveKeyDigests). Returns how many IDs were
-// requested.
-State_e2eeRequestKeyDigests :: proc(state: ^State, serverID: int) -> int {
+// arrive as ServerUserKeyDigests (State_e2eeReceiveKeyDigests); a request without one is sent
+// again (e2ee_retry.odin).
+State_e2eeRequestKeyDigests :: proc(state: ^State, serverID: int) {
 	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
 	if transportIndex < 0 || !State_isServerConnected(state, serverID) {
-		return 0
+		return
 	}
 	selfUserID := State_selfUserID(state, serverID)
 	e2ee := State_e2eeServer(state, serverID)
@@ -268,20 +289,15 @@ State_e2eeRequestKeyDigests :: proc(state: ^State, serverID: int) -> int {
 	for pin in e2ee.store.pins {
 		if pin.userID > 0 && pin.userID != selfUserID {
 			append(&pinned, pin.userID)
+			ServerE2EEState_user(e2ee, pin.userID).digestWanted = true
 		}
 	}
-	transport := &state.serverTransports[transportIndex]
-	requested := 0
-	ClientNetworkWorker_lock(state.networkWorker)
-	defer ClientNetworkWorker_unlock(state.networkWorker)
-	for start := 0; start < len(pinned); start += common.USER_KEYS_FETCH_MAX {
-		batch := pinned[start:min(start + common.USER_KEYS_FETCH_MAX, len(pinned))]
-		if !e2eeFetchDigestsBridge(transport, batch) {
-			break
-		}
-		requested += len(batch)
-	}
-	return requested
+	State_e2eeSendDigestRequests(
+		state,
+		e2ee,
+		&state.serverTransports[transportIndex],
+		pinned[:],
+	)
 }
 
 // Requests in flight died with the session; the next one publishes again.
@@ -292,21 +308,13 @@ State_e2eeConnectionReset :: proc(state: ^State, serverID: int) {
 	}
 	e2ee := &state.e2ee[index]
 	e2ee.published = false
+	e2ee.keyRetry = {}
+	e2ee.keysWaitingSinceMS = 0
 	for &user in e2ee.users {
+		// wanted stays: the next session asks again.
 		user.fetching = false
-	}
-}
-
-// Protocol errors do not say which request failed, so fetches in flight are forgotten and the
-// next request for those users goes out again. The publish is not repeated: a refused bundle
-// ("Invalid encryption key") would be refused again.
-State_e2eeProtocolError :: proc(state: ^State, serverID: int) {
-	index := State_e2eeServerIndex(state^, serverID)
-	if index < 0 {
-		return
-	}
-	for &user in state.e2ee[index].users {
-		user.fetching = false
+		user.digestFetching = false
+		user.digestWanted = false
 	}
 }
 
@@ -336,47 +344,29 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 // Fetches the bundles of userIDs (in batches of USER_KEYS_FETCH_MAX), skipping this account,
 // invalid IDs, repeats, and users whose fetch is already on its way. Answers arrive as
 // ServerUserKeys (State_e2eeReceiveUserKeys). Returns how many IDs were requested.
-State_e2eeRequestUserKeys :: proc(state: ^State, serverID: int, userIDs: []int) -> int {
-	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
-	if transportIndex < 0 || !State_isServerConnected(state, serverID) {
+//
+// #285: what is not requested now is asked for later without another call: after the pause that
+// follows a failed request, or, for a pin whose ML-KEM key is in memory, once the digest that is
+// on its way does not match or does not come (e2ee_retry.odin). forceBundle does not wait for
+// that digest.
+State_e2eeRequestUserKeys :: proc(
+	state: ^State,
+	serverID: int,
+	userIDs: []int,
+	forceBundle := false,
+) -> int {
+	if State_selectedTransportIndexForServerID(state^, serverID) < 0 ||
+	   !State_isServerConnected(state, serverID) {
 		return 0
 	}
 	selfUserID := State_selfUserID(state, serverID)
 	e2ee := State_e2eeServer(state, serverID)
-	wanted := make([dynamic]int, 0, len(userIDs))
-	defer delete(wanted)
-	for userID, index in userIDs {
-		if userID <= 0 || userID == selfUserID {
-			continue
+	for userID in userIDs {
+		if userID > 0 && userID != selfUserID {
+			ServerE2EEState_user(e2ee, userID).wanted = true
 		}
-		repeated := false
-		for earlier in userIDs[:index] {
-			repeated ||= earlier == userID
-		}
-		if repeated {
-			continue
-		}
-		if user, found := ServerE2EEState_findUser(e2ee, userID); found && user.fetching {
-			continue
-		}
-		append(&wanted, userID)
 	}
-
-	transport := &state.serverTransports[transportIndex]
-	requested := 0
-	ClientNetworkWorker_lock(state.networkWorker)
-	for start := 0; start < len(wanted); start += common.USER_KEYS_FETCH_MAX {
-		batch := wanted[start:min(start + common.USER_KEYS_FETCH_MAX, len(wanted))]
-		if !e2eeFetchBridge(transport, batch) {
-			break
-		}
-		for userID in batch {
-			ServerE2EEState_user(e2ee, userID).fetching = true
-		}
-		requested += len(batch)
-	}
-	ClientNetworkWorker_unlock(state.networkWorker)
-	return requested
+	return State_e2eeSendWantedKeys(state, serverID, forceBundle)
 }
 
 // Whether a fetch of the account's bundle is on its way (the harness's user_key_digests).
@@ -475,7 +465,7 @@ State_e2eeApplyBundle :: proc(
 		return .Invalid
 	}
 	user := ServerE2EEState_user(e2ee, bundle.userId)
-	user.fetching = false
+	E2EEUser_answered(user)
 	bundleCopy := bundle
 	pinned, hasPin := KeyStore_pin(&e2ee.store, bundle.userId)
 	verdict := e2eeEvaluateBundle(
@@ -562,11 +552,22 @@ State_e2eeReceiveUserKeys :: proc(
 	for ids in ([2][]int{missingUserIDs, outdatedUserIDs}) {
 		for userID in ids {
 			if user, found := ServerE2EEState_findUser(e2ee, userID); found {
-				user.fetching = false
+				E2EEUser_answered(user)
 			}
 		}
 	}
 	State_e2eeMarkWithoutBundle(state, serverID, e2ee, missingUserIDs, outdatedUserIDs)
+	State_e2eeKeysAnswered(state, e2ee)
+}
+
+// The server answered for the account with its bundle, or that it has none it can send: there is
+// nothing left to ask, whatever the answer means for the pin (#285).
+@(private = "file")
+E2EEUser_answered :: proc(user: ^E2EEUser) {
+	user.fetching = false
+	user.wanted = false
+	user.digestFetching = false
+	user.digestWanted = false
 }
 
 // ServerUserKeyDigests (protocol 43, #259): what the server holds for the pinned accounts, by
@@ -590,24 +591,45 @@ State_e2eeReceiveKeyDigests :: proc(
 	}
 	fetch := make([dynamic]int, 0, 4)
 	defer delete(fetch)
+	for ids in ([2][]int{missingUserIDs, outdatedUserIDs}) {
+		for userID in ids {
+			if user, found := ServerE2EEState_findUser(e2ee, userID); found {
+				E2EEUser_digestAnswered(user)
+				// "No bundle" is what a fetch would say too, unless one is on its way.
+				user.wanted &&= user.fetching
+			}
+		}
+	}
 	for digest in digests {
 		pin, hasPin := KeyStore_pin(&e2ee.store, digest.userId)
 		if !hasPin {
 			continue
 		}
 		user := ServerE2EEState_user(e2ee, digest.userId)
+		E2EEUser_digestAnswered(user)
 		if KeyPin_matchesDigest(pin^, digest) &&
 		   user.status != .Changed &&
 		   user.status != .Invalid {
 			user.status = .Matches
+			if pin.kemKeyLoaded {
+				// The key kept from the last session is the server's: nothing to fetch.
+				user.wanted &&= user.fetching
+			}
 		} else {
 			append(&fetch, digest.userId)
 		}
 	}
 	State_e2eeMarkWithoutBundle(state, serverID, e2ee, missingUserIDs, outdatedUserIDs, &fetch)
+	State_e2eeKeysAnswered(state, e2ee)
 	if len(fetch) > 0 {
 		State_e2eeRequestUserKeys(state, serverID, fetch[:])
 	}
+}
+
+@(private = "file")
+E2EEUser_digestAnswered :: proc(user: ^E2EEUser) {
+	user.digestFetching = false
+	user.digestWanted = false
 }
 
 // Records that the server has no version 2 bundle for these accounts: none at all, or (protocol
@@ -668,6 +690,7 @@ State_e2eeUserKeyChanged :: proc(state: ^State, serverID: int, bundle: common.Us
 	}
 	if KeyStore_pinIndex(e2ee.store, bundle.userId) >= 0 {
 		State_e2eeApplyBundle(state, serverID, bundle)
+		State_e2eeKeysAnswered(state, e2ee)
 		return
 	}
 	if user, found := ServerE2EEState_findUser(e2ee, bundle.userId); found {
@@ -679,14 +702,27 @@ State_e2eeUserKeyChanged :: proc(state: ^State, serverID: int, bundle: common.Us
 // account's identity key and what the server holds of its bundle) against the pin: another
 // identity key than the pin is a key change and asks for the bundle; no bundle for a pinned user
 // is "the server is not providing the key", and only a version 1 bundle is Outdated. Neither of
-// those two replaces a key change or an invalid key.
+// those two replaces a key change or an invalid key. A current bundle for a pinned user who had
+// none, or an outdated one, is fetched (#285): only the bundle says whether it is the pinned one.
 State_e2eeCheckDirectoryEntry :: proc(state: ^State, serverID: int, user: common.UserSummary) {
+	if State_e2eeDirectoryEntryNeedsBundle(state, serverID, user) {
+		State_e2eeRequestUserKeys(state, serverID, {user.id})
+	}
+}
+
+// State_e2eeCheckDirectoryEntry without the fetch: whether the account's bundle must be fetched.
+@(private = "file")
+State_e2eeDirectoryEntryNeedsBundle :: proc(
+	state: ^State,
+	serverID: int,
+	user: common.UserSummary,
+) -> bool {
 	if user.id <= 0 || user.id == State_selfUserID(state, serverID) {
-		return
+		return false
 	}
 	e2ee, ok := State_e2eeEnsureStore(state, serverID)
 	if !ok {
-		return
+		return false
 	}
 	pin, hasPin := KeyStore_pin(&e2ee.store, user.id)
 	if !hasPin {
@@ -703,7 +739,7 @@ State_e2eeCheckDirectoryEntry :: proc(state: ^State, serverID: int, user: common
 		case:
 			E2EEUser_markWithoutBundle(ServerE2EEState_user(e2ee, user.id), .NoBundle)
 		}
-		return
+		return false
 	}
 	entry := ServerE2EEState_user(e2ee, user.id)
 	if user.identityPublicKey != {} && user.identityPublicKey != pin.identityPublicKey {
@@ -711,13 +747,12 @@ State_e2eeCheckDirectoryEntry :: proc(state: ^State, serverID: int, user: common
 			entry.hasOffered = false
 		}
 		entry.status = .Changed
-		ids := [1]int{user.id}
-		State_e2eeRequestUserKeys(state, serverID, ids[:])
-		return
+		return true
 	}
 	switch user.encryptionKey {
 	case .Current:
 		// Only the bundle or its digest says whether it is the pinned one.
+		return entry.status == .NoBundle || entry.status == .Outdated
 	case .Outdated:
 		E2EEUser_markWithoutBundle(entry, .Outdated)
 	case .None:
@@ -725,6 +760,7 @@ State_e2eeCheckDirectoryEntry :: proc(state: ^State, serverID: int, user: common
 	case:
 		E2EEUser_markWithoutBundle(entry, .NoBundle)
 	}
+	return false
 }
 
 // After ServerUserList replaced the directory.
@@ -733,11 +769,18 @@ State_e2eeDirectoryReceived :: proc(state: ^State, serverID: int) {
 	if index < 0 {
 		return
 	}
-	// By index: a check may request keys, which never touches the directory.
-	for userIndex in 0 ..< len(state.serverDirectCaches[index].users) {
-		user := state.serverDirectCaches[index].users[userIndex]
-		State_e2eeCheckDirectoryEntry(state, serverID, user)
+	fetch := make([dynamic]int, 0, 4)
+	defer delete(fetch)
+	for user in state.serverDirectCaches[index].users {
+		if State_e2eeDirectoryEntryNeedsBundle(state, serverID, user) {
+			append(&fetch, user.id)
+		}
 	}
+	if len(fetch) > 0 {
+		State_e2eeRequestUserKeys(state, serverID, fetch[:])
+	}
+	// The list is read from the database, so requests refused for the database work again too.
+	State_e2eeRetryAllSooner(state, serverID)
 }
 
 // pinHasKEM: the pin was made from a version 2 bundle. The account's client published one then,
@@ -827,7 +870,11 @@ State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2
 	// in this run, also after its digest matched. It never fetches in a loop: each answer to a
 	// fetch either loads the key (a bundle that matches or replaces the pin) or sets a status
 	// that blocks for its own reason (no bundle, outdated, changed, invalid).
-	if info.blockReason == .None && !info.kemKeyLoaded {
+	//
+	// #285: nor can one this session has not confirmed (State_e2eeConnected): the digest that
+	// matches or the bundle sets Matches. The digest is on its way, or asked for again, so this
+	// ends too.
+	if info.blockReason == .None && (!info.kemKeyLoaded || status != .Matches) {
 		info.blockReason = .Pending
 	}
 	info.canEncrypt = info.blockReason == .None
@@ -916,7 +963,9 @@ State_e2eeTrustNewKey :: proc(state: ^State, serverID, userID: int, verified := 
 	}
 	keyPinTakeKEMKey(&pin, &user.offered)
 	KeyStore_setPin(&e2ee.store, pin)
-	user.status = .Matches
+	// #285: with a question about the account still open, the offered bundle may be one from
+	// before a reconnect, so its answer comes first.
+	user.status = user.wanted || user.digestWanted ? .Unknown : .Matches
 	user.hasOffered = false
 	user.notice = .None
 	State_e2eeSaveStore(state, e2ee)

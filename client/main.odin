@@ -131,6 +131,8 @@ State :: struct {
 	// Account encryption keys per server (e2ee_state.odin): the key store and what this
 	// session learned about each peer's key.
 	e2ee:                           [dynamic]ServerE2EEState,
+	// #285: the clock key requests pause by (e2ee_retry.odin); tests set it, 0 is the real one.
+	e2eeNowOverrideMS:              i64,
 	// Where key stores are written (keystore.odin); empty keeps them in memory, which is what
 	// states built by tests do. init and the headless harness set it.
 	keyStoreDir:                    string,

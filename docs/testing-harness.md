@@ -137,7 +137,7 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `room-log-entry ROOM_ID add\|remove\|add-manager\|remove-manager\|leave USER_ID [unsigned]` | Builds the next entry on this client's verified head, signed by this account or (`unsigned`) with no actor and no signature, and prints it as hex (`entry`, `version`) without sending it or checking the log's rules, so a proof can insert it behind the server's back. The target's key must be pinned or named by the log. |
 | `room-log-status [ROOM_ID]` | Admins (protocol 35, #196): replays the stored member log of encrypted room ROOM_ID, or of every encrypted room (no ROOM_ID), on the server. `ok` (`serverID`, `roomID`) means it went out; the answer is `room_log_status` with `roomID` (0 for every room), `checkedRooms`, `damagedRooms` and `rooms`: for one room its status, for every room the damaged ones only, each `{roomID, storedVersion, entryCount, goodVersion, failingVersion, error, damaged}` (`error` the `RoomLogError` name, `""` for none). Refusals are `protocol_error`: `Admin permission required`, `Room not found`, `This room is not encrypted`. |
 | `room-log-truncate ROOM_ID VERSION` | Admins (protocol 35): truncates a damaged member log to VERSION, which must be its `goodVersion`. `ok` (`serverID`, `roomID`, `toVersion`) means it went out; the answer is `admin_result` with `action` `room-log-truncate` and `roomID`, and every member, manager and former member's client gets `room_log` (a client that had verified a later version reports `"status":"failed","logError":"Rollback"`). Refusals: `This room's member list is not damaged`, `The member list can only be truncated to the last version that replays; check it again`, `No version of this room's member list replays; delete the room instead`, and those of `room-log-status`. |
-| `user-keys USER_ID` | Asks the server for the account's encryption key bundle (protocol 16). The result is `serverID`, `userID` and `requested` (false when a fetch for it was already on its way); the answer, checked and pinned, arrives as a `user_keys` event. Not for yourself. See [Encryption Keys](#encryption-keys). |
+| `user-keys USER_ID` | Asks the server for the account's encryption key bundle (protocol 16). The result is `serverID`, `userID` and `requested` (false when a fetch for it was already on its way, or waits for the pause after a refused one, #285); the answer, checked and pinned, arrives as a `user_keys` event. Not for yourself. See [Encryption Keys](#encryption-keys). |
 | `verify USER_ID` | Mark as verified, after comparing `safetyNumber` with the other side's: the result has the `user_keys` fields with `keyState` `verified`. In `key_changed` it trusts the key the server now offers and marks it verified, like the GUI dialog. `ok:false` ("refused in key state ...") without a pin, or while the key is missing or invalid. |
 | `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, sealed with the rest of the line. See [Key Backups](#key-backups). |
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
@@ -938,6 +938,12 @@ and turns ke's and kf's bundles into version 1 rows: at the next sign-in ka repo
 `key_changed` unasked, ke, whose pin proves it had updated, as `not_provided`, and kf, never
 pinned, as `outdated`. `dm` to each of them is refused, and once kf signs in again ka can
 encrypt to it.
+For refused requests (#285) SQL renames a table for a moment, so the server refuses what needs it
+(`protocol_error`): the fetch of qb's key for qa's first `dm`, of qc's for a `room-add`, and the
+distribution of qa's first chain in an encrypted room. With the table back and no further command,
+qa's client asks again after its pause (2 to 3 seconds after the first refusal, 5 to 7.5 after the
+second) and the message (`direct_queue`, `room_queue` with `state` `sent`) and the add (`room_log`)
+go out, each once.
 
 ## Read State
 
@@ -1446,9 +1452,9 @@ connects. If the sender is not a member of room 1 the server answers with
 
 1. A server started while another one runs on the same database logs that it waits, and starts
    once the first is stopped. That one is killed, and the next starts at once.
-2. ann and ben are connected. A second server on their database, on another UDP port, exits with
-   status 1 and a `[Startup]` line that names the database. While it waits,
-   `deploy/sql/make-admin.sql` makes ann an admin and messages go through.
+2. ann, ben and dot, who only listens, are connected. A second server on their database, on
+   another UDP port, exits with status 1 and a `[Startup]` line that names the database. While it
+   waits, `deploy/sql/make-admin.sql` makes ann an admin and messages go through.
 3. While the insert of a message of ann's is under way (a trigger holds it), PostgreSQL ends the
    server's sessions (`pg_terminate_backend`) and takes no new ones. That message gets a
    `protocol_error` with "The server lost its database connection before it knew whether this
@@ -1459,8 +1465,11 @@ connects. If the sender is not a member of room 1 the server answers with
    messages, holds the lock again, and ben gets `account_updated`.
 4. PostgreSQL is stopped for a few seconds. A room message, an encrypted direct message and an
    upload (`attachment_error`) are refused, and cat, a new client, gets `connect_failed` with
-   `"retryable":true`. PostgreSQL starts: cat gets in by herself, all three work, and the server's
-   log has exactly one line for each loss and each return.
+   `"retryable":true`. ann's first message to dot needs dot's encryption key, which is refused as
+   well (a `protocol_error` with an empty `clientMessageID`), so the message waits
+   (`"queued":true`). PostgreSQL starts: ann's client asks for the key again by itself (#285) and
+   the message goes out encrypted (`direct_queue` with `"state":"sent"`), cat gets in by herself,
+   all three work, and the server's log has exactly one line for each loss and each return.
 5. On a database of its own, a `psql` session waits for the lock when the server's sessions are
    ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
    exits with status 1. This runs beside the other steps, so the proof takes a little over a minute.
