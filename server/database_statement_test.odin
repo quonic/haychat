@@ -67,6 +67,8 @@ testDatabaseRequestLimits :: proc(t: ^testing.T) {
 		{attachment(.Sweep), 10 * MINUTE},
 		{attachment(.Known), 10 * MINUTE},
 		{attachment(.TombstoneFiles), 10 * MINUTE},
+		{common.DatabaseReportMessageRequest{}, MINUTE},
+		{common.DatabaseSweepMessageReportsRequest{}, 10 * MINUTE},
 	}
 	for c in cases {
 		limits := databaseRequestLimits(nil, c.request, MINUTE)

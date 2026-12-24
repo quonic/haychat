@@ -71,11 +71,14 @@ databaseStatementTimeLeft :: proc(
 }
 
 // Whether a request's statements work through rows whose number has no bound: a room's messages
-// (deleting it, or cutting its member log back, takes about 20 s for a million) or the server's
-// files. Everything else reads or changes a page, one message, or one account's or room's rows.
+// (deleting it, or cutting its member log back, takes about 20 s for a million), the server's files
+// or its closed reports. Everything else reads or changes a page, one message, or one account's or
+// room's rows.
 databaseRequestIsLong :: proc(request: common.DatabaseQueryRequest) -> bool {
 	#partial switch r in request {
-	case common.DatabaseDeleteRoomRequest, common.DatabaseRoomLogRepairRequest:
+	case common.DatabaseDeleteRoomRequest,
+	     common.DatabaseRoomLogRepairRequest,
+	     common.DatabaseSweepMessageReportsRequest:
 		return true
 	case common.DatabaseAttachmentRequest:
 		return r.action == .Sweep || r.action == .Known || r.action == .TombstoneFiles

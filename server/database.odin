@@ -1377,6 +1377,14 @@ databaseExecuteRequest :: proc(
 		return databaseExecuteAttachmentRequest(conn, r)
 	case common.DatabaseMessageChangeRequest:
 		return databaseExecuteMessageChange(conn, r)
+	case common.DatabaseReportMessageRequest:
+		return databaseExecuteReportMessage(conn, r)
+	case common.DatabaseListMessageReportsRequest:
+		return databaseExecuteListMessageReports(conn, r)
+	case common.DatabaseCloseMessageReportRequest:
+		return databaseExecuteCloseMessageReport(conn, r)
+	case common.DatabaseSweepMessageReportsRequest:
+		return databaseExecuteSweepMessageReports(conn)
 	case common.DatabaseRoomLogRepairRequest:
 		return databaseExecuteRoomLogRepair(conn, r)
 	case common.DatabaseModerationRequest:

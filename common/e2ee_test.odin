@@ -4821,3 +4821,60 @@ testDirectMessageEnvelopeV2Vector :: proc(t: ^testing.T) {
 		"expected the server's check to pass on the vector",
 	)
 }
+
+// A direct message as evidence (protocol 48, #267), against the envelope vectors: the message
+// key a recipient takes out of an envelope is the one the script sealed with, and the evidence
+// opens with it without either side's own keys. A version 2 envelope's evidence is its core.
+@(test)
+testDirectMessageEvidenceVectors :: proc(t: ^testing.T) {
+	_ = t
+	fields := testDirectMessageFields()
+	bobKeys := testEncryptionKeyPair("bob")
+	bobKEM := testKEMKey("bob")
+	Vector :: struct {
+		hexValue: string,
+		label:    string,
+		size:     int, // the evidence's, of the vector's bytes
+	}
+	vectors := [2]Vector {
+		{KAT_DM_ENVELOPE, "haychat-e2ee-test-dm-message-key", len(KAT_DM_ENVELOPE) / 2},
+		{
+			KAT_DM_V2_ENVELOPE,
+			"haychat-e2ee-test-dm-v2-message-key",
+			len(KAT_DM_V2_ENVELOPE) / 2 - 2 * ENVELOPE_V2_WRAP_SIZE,
+		},
+	}
+	for vector, index in vectors {
+		buffer: [SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
+		data := testHex(vector.hexValue, buffer[:])
+		disclosed: MessageKey
+		opened, openErr := openDirectMessage(
+			data,
+			fields,
+			TEST_BOB_ID,
+			bobKeys,
+			ownKEMKey = &bobKEM.decapsulation,
+			disclosedKey = &disclosed,
+		)
+		SealedDirectMessagePlaintext_deinit(&opened)
+		assert(openErr == .None, fmt.tprintf("vector %d: %v", index, openErr))
+		assert(
+			disclosed == MessageKey(testLabel(vector.label)),
+			fmt.tprintf("vector %d: expected the script's message key", index),
+		)
+
+		evidence, ok := directMessageEvidence(data)
+		assert(
+			ok && len(evidence) == vector.size,
+			fmt.tprintf("vector %d: evidence of %d bytes", index, len(evidence)),
+		)
+		assert(
+			verifyDirectMessageEvidence(evidence, fields) == .None,
+			fmt.tprintf("vector %d: expected the signature check without a key", index),
+		)
+		read, readErr := openDirectMessageEvidence(evidence, fields, disclosed)
+		defer SealedDirectMessagePlaintext_deinit(&read)
+		assert(readErr == .None, fmt.tprintf("vector %d: %v", index, readErr))
+		assert(read.content == "hello, bob", fmt.tprintf("vector %d: %q", index, read.content))
+	}
+}

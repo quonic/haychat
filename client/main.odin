@@ -8,6 +8,8 @@ import "../common"
 import "core:os"
 import "core:strings"
 import "core:time"
+import "core:unicode"
+import "core:unicode/utf8"
 import "hotkey"
 
 CHAT_RUNTIME_MAX_EVENTS_PER_FRAME :: 32
@@ -88,6 +90,9 @@ State :: struct {
 	messageEditComposer:            MessageEditComposer,
 	messageDeleteDialog:            MessageDeleteDialog,
 	editHistory:                    EditHistoryPopover,
+	// #267 (message_report_ui.odin): the Report message… dialog. The reports this account handles
+	// are in ServerConnection.messageReports.
+	messageReportDialog:            MessageReportDialog,
 	editHistorySerial:              int,
 	// Esc closed the history and may still be held: its repeats must not reach the inline edit.
 	editHistoryEscHeld:             bool,
@@ -143,6 +148,9 @@ State :: struct {
 	// confirmation. An import builds State again: a new field that belongs to the process
 	// rather than to the account is carried over in State_replaceProfile.
 	keyBackup:                      KeyBackupForm,
+	// Settings → General's settings file (#68, settings_file_state.odin): an import that waits
+	// for its confirmation, and what the last export or import said.
+	settingsFile:                   SettingsFileForm,
 	// Encrypted direct messages (direct_messages_e2ee.odin): changes the headless harness
 	// prints after the event that caused them, recorded only while recordDirectNotes is set.
 	recordDirectNotes:              bool,
@@ -320,8 +328,10 @@ State_deinit :: proc(state: ^State) {
 	State_stopTransfers(state)
 	ClientNetworkWorker_stop(state.networkWorker)
 	KeyBackupForm_deinit(&state.keyBackup)
+	SettingsFileForm_deinit(&state.settingsFile)
 	State_attachmentUIDeinit(state)
 	State_messageEditUIDeinit(state)
+	State_messageReportUIDeinit(state)
 	State_attachmentsDeinit(state)
 	Config_deinit(&state.config)
 	ClientTransportCatalog_deinit(&state.serverTransports)
@@ -396,29 +406,85 @@ init :: proc(
 	return
 }
 
-// Builds a short server label from the first letter of each word, or the first two characters
-// of a single-word name: as many as a short label may have (validateServerSettings). The result is
-// always heap allocated.
+// Whether more fits on a short label after label (the limits of validateServerSettings).
+@(private = "file")
+shortLabelHasRoom :: proc(label, more: string) -> bool {
+	return(
+		len(label) + len(more) <= SERVER_SHORT_LABEL_MAX_BYTES &&
+		utf8.rune_count_in_string(label) + utf8.rune_count_in_string(more) <=
+			SERVER_SHORT_LABEL_MAX_RUNES \
+	)
+}
+
+// Builds a short server label from the first character of each word, or the first two of a
+// single-word name. A character is what the reader sees as one: a flag, an emoji with its style.
+// One that does not fit any more (a family is longer than a whole label) is left out. The result
+// is always heap allocated.
 getShortServerName :: proc(serverName: string, allocator := context.allocator) -> string {
 	builder := strings.builder_make(allocator)
-	wordCount := 0
-	remaining := serverName
+	name := strings.trim_space(serverName)
+	perWord := strings.index_proc(name, unicode.is_space) < 0 ? 2 : 1
+	remaining := name
 	for word in strings.fields_iterator(&remaining) {
-		wordCount += 1
-		firstRune, ok := strings.substring(word, 0, 1)
-		if ok &&
-		   wordCount <= SERVER_SHORT_LABEL_MAX_RUNES &&
-		   strings.builder_len(builder) + len(firstRune) <= SERVER_SHORT_LABEL_MAX_BYTES {
-			strings.write_string(&builder, firstRune)
+		taken := 0
+		characters := utf8.decode_grapheme_iterator_make(word)
+		for character, _ in utf8.decode_grapheme_iterate(&characters) {
+			if shortLabelHasRoom(strings.to_string(builder), character) {
+				strings.write_string(&builder, character)
+				taken += 1
+			}
+			// A word of several stands for itself with its first character or not at all.
+			if taken == perWord || perWord == 1 {
+				break
+			}
 		}
 	}
-	if wordCount == 1 {
-		strings.builder_reset(&builder)
-		shortName, _ := strings.substring(strings.trim_space(serverName), 0, 2)
-		strings.write_string(&builder, shortName)
-	}
 	if strings.builder_len(builder) == 0 {
-		strings.write_string(&builder, "?")
+		// Of a family alone, the first person.
+		first, _ := strings.substring(name, 0, 1)
+		strings.write_string(&builder, len(first) > 0 ? first : "?")
 	}
 	return strings.to_string(builder)
+}
+
+// The label getShortServerName made before it knew limits and characters: the first code point of
+// each word, or the first two of a single-word name. Temp-allocated.
+@(private = "file")
+oldShortServerName :: proc(serverName: string) -> string {
+	builder := strings.builder_make(context.temp_allocator)
+	name := strings.trim_space(serverName)
+	if strings.index_proc(name, unicode.is_space) < 0 {
+		first, _ := strings.substring(name, 0, 2)
+		return first
+	}
+	for word in strings.fields_iterator(&name) {
+		first, _ := strings.substring(word, 0, 1)
+		strings.write_string(&builder, first)
+	}
+	return strings.to_string(builder)
+}
+
+// The short label that a config read from disk should have for shortLabel, borrowed or
+// temp-allocated: an automatic one of an older version is made again, and one that is too long
+// for Server settings, which somebody wrote into the file, is cut between two characters. An empty
+// one stays.
+shortLabelForConfig :: proc(serverName, shortLabel: string) -> string {
+	if len(shortLabel) == 0 {
+		return shortLabel
+	}
+	if shortLabel == oldShortServerName(serverName) {
+		return getShortServerName(serverName, context.temp_allocator)
+	}
+	kept := 0
+	characters := utf8.decode_grapheme_iterator_make(shortLabel)
+	for character, _ in utf8.decode_grapheme_iterate(&characters) {
+		if !shortLabelHasRoom(shortLabel[:kept], character) {
+			break
+		}
+		kept += len(character)
+	}
+	if label := strings.trim_space(shortLabel[:kept]); len(label) > 0 {
+		return label
+	}
+	return getShortServerName(serverName, context.temp_allocator)
 }

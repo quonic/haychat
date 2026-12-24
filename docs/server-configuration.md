@@ -130,10 +130,10 @@ is reported as unknown, the waiting ones are refused, and the server connects ag
   session is gone. Restart PostgreSQL then.
 - A request with several statements (a ban with many encrypted rooms) may take ten times the
   setting in all. So may one statement of those that work through a whole room or all files:
-  deleting a room, repairing a member log, and the hourly sweep of attachments. Deleting a room
-  takes about 20 seconds per million messages, and more with a long log of removed files (100,000
-  messages took 7 seconds with 1,000 entries in it). If the log line names a
-  `DatabaseDeleteRoomRequest`, the room is still there: raise the setting and delete it again.
+  deleting a room, repairing a member log, and the sweeps of attachments and closed reports.
+  Deleting a room takes about 20 seconds per million messages, and more with a long log of
+  removed files (100,000 messages took 7 seconds with 1,000 entries in it). If the log line names
+  a `DatabaseDeleteRoomRequest`, the room is still there: raise the setting and delete it again.
 - Migrations and the checks at the start have no such limit.
 
 ### Network and Paths

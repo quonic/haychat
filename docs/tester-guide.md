@@ -234,6 +234,9 @@ one server, and keep chatting anywhere while you are.
 - **Nobody hears you, or you hear nobody:**
   - On Linux, check that libopus is installed (the voice bar says so if it is missing).
   - In **Settings → Voice**, check that the right microphone and speakers are chosen.
+  - On Windows, "Microphone not available: … Access is denied." means that Windows keeps the
+    microphone from programs: Windows' Settings → **Privacy & security** → **Microphone** → let
+    desktop apps access it.
   - Check that you are not muted or deafened.
   - Open **Test microphone** and speak: the meter should move, and its bar should cross the
     threshold line while you talk. If it stays under the line, move the **voice activity
@@ -304,8 +307,9 @@ Known limits of this test build:
 - Automatic tests send only generated test pictures between clients on one machine. Real
   cameras, the Wayland portals of each desktop, X11 and Windows are checked by hand, so your
   reports are how we find what differs between them.
-- Camera and screen sharing on **Windows** have not been tried on a real Windows desktop yet
-  (#220). Windows testers: please tell us whether they work at all.
+- On **Windows**, screen sharing was tried only in a virtual machine with one display (Windows
+  Server 2025), where it works, and no real camera was tried at all. Windows testers: tell us how
+  both work for you, above all with several monitors, HDR or a full-screen game.
 - No sound from a shared screen or app; videos you share play only on your computer.
 - Single windows can be shared only through the Wayland portal; on Windows and X11 you share a
   whole monitor.
@@ -354,7 +358,9 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   without text, in a room and in a direct message, and save the other person's with **Save…**.
   Check that the saved file opens and is the same as the original, that a file over the
   server's limit is refused before it uploads, and that **Cancel** stops a save. Tell us which
-  system's save and open dialogs you used and whether they worked.
+  system's save and open dialogs you used and whether they worked. If you saved a file of more
+  than 4 MiB from an encrypted room or an encrypted direct message with an older version, save it
+  again: that copy may have extra zeros at its end.
 - **Editing and deleting:** edit your own messages from their menu and with Up in the empty
   message box, in a room and in a direct message; check that the others see the new text with
   **(edited)**, that resting on **(edited)** (or Ctrl+Up) lists every version with the right
@@ -392,7 +398,8 @@ include:
    server's log.
 
 Never attach your `config.json` or a key backup (`.hckeys`): they hold your private identity
-key. The log does not contain it.
+key. The log does not contain it. A settings file (`haychat-settings-….json`) holds no key, but
+shows which servers you use and whom you muted there.
 
 If you found a way to read, change or forge something you should not be able to, do not open a
 public issue: report it as [SECURITY.md](../SECURITY.md) says, by email or privately on GitHub.

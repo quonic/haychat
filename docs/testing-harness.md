@@ -146,6 +146,8 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `verify USER_ID` | Mark as verified, after comparing `safetyNumber` with the other side's: the result has the `user_keys` fields with `keyState` `verified`. In `key_changed` it trusts the key the server now offers and marks it verified, like the GUI dialog. `ok:false` ("refused in key state ...") without a pin, or while the key is missing or invalid. |
 | `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, sealed with the rest of the line. See [Key Backups](#key-backups). |
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
+| `settings-export PATH` | Writes this profile's preferences as a settings file. See [Settings Files](#settings-files). |
+| `settings-import PATH [add-servers] [take-names]` | Takes a settings file's preferences, without asking, and prints what changed. See [Settings Files](#settings-files). |
 | `trust-key USER_ID` | Trust the new key: in `key_changed`, pins the key the server now offers, unverified (`ok:false` in any other state, or before the new bundle arrived). |
 | `read room\|dm ID [MESSAGE_ID]` | Marks room ID, or the direct conversation with user ID, read up to MESSAGE_ID; without it, up to the newest message loaded for that conversation (an `ok:false` result when nothing is loaded: fetch it with `history` or `dm-history` first). `ok` means the request went out (`serverID`, `kind`, `conversationID`, `messageID`). When the marker moved, every session of your account, this one included, gets a `read_marker` event; a read that moves nothing (the marker is already there) gets no answer. Not a member, or no such user, is a `protocol_error` (`Not a room member`, `Unknown user`). |
 | `voice-join ROOM_ID` | Joins the room's voice on the selected server (leaving any other first). `ok` (`serverID`, `roomID`, `status` `joining`) means the request went out; the join completes with `voice_participants` carrying `"recipientJoined":true`, then `voice_status` `joined` once the engine runs. A refusal arrives as `voice_join_rejected`. See [Voice](#voice). |
@@ -811,6 +813,23 @@ deleted and his old messages open again; and dave, whose key bundle SQL removed 
 signed in, cannot get carol's `dm`, while her `dm-plain` reaches him unencrypted and signed and
 SQL finds its text. No client may print its encryption private key or log a message's text.
 
+### Settings Files
+
+`settings-export PATH` and `settings-import PATH [add-servers] [take-names]` (#68,
+`client/headless_settings_file.odin`) do what the buttons in Settings → General do
+([user guide](user-guide.md#exporting-and-importing-settings)). PATH has no spaces.
+
+```json
+{"ok":true,"cmd":"settings-export","path":"alice.json","servers":1}
+{"ok":true,"cmd":"settings-import","path":"alice.json","changes":["Voice bitrate: 32000 bit/s (now 24000 bit/s)"],"names":[],"namesTaken":false,"newServers":["new.example, no key: HayChat trusts the first one it sees"],"serversAdded":false,"skipped":[]}
+{"ok":false,"cmd":"settings-import","error":"This settings file was made by a newer version of HayChat. Update HayChat to import it."}
+```
+
+The lists are the lines the window's confirmation shows. `newServers` and `names` are listed
+always, but servers are added (and connected to) only with `add-servers`, and names taken (which
+reconnects) only with `take-names`. Like the harness's other settings, an import holds for this run:
+the harness does not write `config.json` back.
+
 ### Key Backups
 
 `key-export PATH PASSPHRASE` and `key-import PATH PASSPHRASE` (#84, `client/headless_key_backup.odin`)
@@ -1149,16 +1168,17 @@ transfer exceeds `ATTACHMENT_PROOF_P95_LIMIT_MS` (default 250 ms; the measured p
 
 ### Hourly Passes on Request
 
-The server's attachment sweeper and its tombstone file pass run at startup and then every hour,
-which no proof can wait for. A server built with `-define:HAYCHAT_TEST_SWEEP=true`
-(`server/attachment_sweep_trigger.odin`) runs both when it gets SIGUSR1:
+The server's attachment sweeper, its tombstone file pass and the pass that deletes reports closed
+more than 90 days ago (#267) run at startup and then every hour, which no proof can wait for. A
+server built with `-define:HAYCHAT_TEST_SWEEP=true` (`server/attachment_sweep_trigger.odin`) runs
+all three when it gets SIGUSR1:
 
 ```sh
 odin build server -define:HAYCHAT_TEST_SWEEP=true -out:/tmp/haychat-server-sweep
 kill -USR1 "$server_pid"
 ```
 
-The signal only makes the two timers due, so the passes start in the code that starts them every
+The signal only makes the timers due, so the passes start in the code that starts them every
 hour, and the hour counts from there. The rules about age still hold: a row under an hour old is
 never swept, so a proof backdates its rows first. The server logs `[Attachments] Running the
 hourly passes on request`, and then what they deleted.
@@ -1221,6 +1241,48 @@ the admin's message, a message in the encrypted room, and another of C's once th
 away; then C, with `manage-messages` from a server role, deletes B's sealed message in the
 encrypted room and is refused one from before its From join (`Message not found`) and one in a
 room it is not in.
+
+## Message Reports
+
+Protocol 48 (#267): a reader reports one version of a message; admins, and holders of
+`manage-messages` for the rooms they moderate and the people they outrank, read the reports and
+check them. What an event prints is what this client found out itself: `content` and `files` stay
+empty until the report's `check` is `verified` (see "Message Reports" in `client/AGENTS.md`).
+
+### Commands
+
+| Command | Meaning |
+| --- | --- |
+| `msg-report room\|dm ID MESSAGE_ID [--original\|--edit N] [--forge-key] [REASON...]` | Reports somebody else's message (ID the room, or the peer for `dm`): the version shown, or with `--original` the original and with `--edit N` its Nth edit. The result has `edit` (0 for the original) and `encrypted` (a key went with it); the server's answer is `message_report_result`. Refused locally: your own message, one that is not verified, a version this client does not hold. `--forge-key` sends a key that does not open the message, which the server cannot notice and a handler's client must. |
+| `reports [open\|closed] [BEFORE_ID]` | Asks for a page of the reports this account handles, newest first; answered by `message_reports`. Refused locally for an account that handles none. |
+| `report-close REPORT_ID [NOTE...]` | Closes an open report. Answered by `message_report_changed`, or by a `protocol_error` (`Report not found`, also for one this account does not handle, `This report is already closed`). |
+| `report-delete REPORT_ID` | Deletes the reported room message, as `msg-delete … admin` does. The report must have been listed. |
+| `report-download REPORT_ID INDEX OUT...` | Saves a listed, verified report's file (INDEX from 0). Answered by `attachment_done` or `attachment_failed` with the result's `id`. |
+
+`status` has `openReports`, the count the GUI's gear shows.
+
+### Events
+
+| Event | Example |
+| --- | --- |
+| `message_report_result` | `{"event":"message_report_result","serverID":1,"kind":"room","conversationID":2,"messageID":31,"status":"filed","noHandler":false}` (`status`: `filed`, `invalid`, `not_found`, `own_message`, `already_reported`, `too_many`, `too_many_open`, `no_evidence`; `noHandler` true when it was filed but nobody can read it as things are) |
+| `message_report_count` | `{"event":"message_report_count","serverID":1,"openCount":2}`: how many open reports this account handles, asked for at sign-in and whenever what it handles changes, its rank and other people's included (as `message_reports` when a list is held) |
+| `message_reports` | `{"event":"message_reports","serverID":1,"closed":false,"beforeID":0,"hasMore":false,"openCount":1,"reports":[{"id":3,"kind":"room","roomID":2,"roomName":"secret","senderID":4,"recipientID":0,"messageID":31,"edited":false,"encrypted":true,"messageDeleted":false,"check":"verified","verdict":"verified","content":"the text","files":[{"index":0,"name":"a.png","mediaType":"image/png","size":512,"removed":false}],"filesChanged":false,"reporterID":5,"reason":"spam","reportedAt":"…","closedByID":0,"closedAt":"","note":""}]}`: every report of that list this client holds. `check` is `pending` (the sender's key is on its way), `verified`, `not_verified` or `cannot_check` (there is no key); `verdict` says why not: `not_signed`, `wrong_key`, `wrong_version`. `filesChanged` is true when the server's file list is not the signed one |
+| `message_report_checked` | `{"event":"message_report_checked","serverID":1,"report":{…}}`: a `pending` report that is settled |
+| `message_report_changed` | `{"event":"message_report_changed","serverID":1,"reportID":3,"closed":true,"closedByID":1,"openCount":0}`: one this account handles was filed or closed |
+
+`dev/message-report-proof.sh` (`./dev.sh live --reports`, part of `--all`) drives it with six
+clients: C reports B's message in an encrypted room, and admin D, who is not in that room, reads it
+verified; B deletes it and D still reads it; a report with a file, which D saves until B deletes
+the message; an encrypted direct message, reported before and after an edit, where D reads both
+versions; E, with `manage-messages` in `#general` only, who hears of the report there and of no
+other, closes it with a note, gets neither a report about itself nor one about admin A, while A
+does not get the one about A; C with the same role as E, whose client asks again by itself and has
+no report about C until C loses the role; E kicking and banning F after a report about F, both in
+A's `moderation-log`; no report for E once its role is gone; the same version reported
+twice and one's own message refused; and forged reports: a wrong key, and a text and a sender
+changed in the database, which D reads as `not_verified` without a text. B must print nothing
+about reports, and the server's log must hold no reported text, reason or note.
 
 ## Measurements
 
@@ -1629,7 +1691,7 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `key NAME` | Presses and releases a key. Names (any case): `Return`, `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `A`, `C`, `V`, `X`, with optional `Shift+`, `Ctrl+`, `Alt+`, `Gui+`/`Cmd+` prefixes, e.g. `Shift+Return`, `Ctrl+A`. |
 | `screenshot FILE.bmp` | Writes the next frame to FILE as a BMP (SDL has no PNG writer). Convert with `magick FILE.bmp FILE.png`. |
 | `attach-file PATH` | Adds PATH to the composer on screen as if it was picked in the paperclip's open dialog (automation cannot drive a native dialog): its chip appears and its upload starts, or it is a failed chip saying why. See [File Attachments](#file-attachments). While Settings → Keys (or the first-run restore) is shown, PATH is the backup file to restore instead, and so is a `drop-file`. |
-| `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. It also answers the next **Export…** in Settings → Keys. |
+| `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. It also answers the next **Export…** in Settings → Keys and **Export settings…** in Settings → General. |
 | `drop-file PATH` | Pushes an `SDL_EVENT_DROP_FILE` for PATH, as when a file is dragged onto the window: it goes to the composer on screen. |
 | `hold-keys on\|off` | Keeps the server's answers to encryption key fetches back while on, and applies them in order when turned off, so a direct conversation with someone new stays at "Setting up encryption…" and its messages stay queued (#136). Test only: it changes what the window does with an answer, never what is sent. |
 | `video-source camera\|screen SPEC` | The source the window's next camera or screen start opens, as the harness's `video-source` (for example `pattern:640x360@15`): the voice bar's **Camera** then sends a test pattern and no real camera is opened, and **Share screen** skips the monitor picker. Settings → Video's preview uses the camera spec too. See [Video](#video-1). |
@@ -1693,6 +1755,10 @@ admins, below Voice. Its widget IDs take the server ID and then the user or room
 | `admin-confirm-text`, `admin-confirm-lock`, `admin-confirm`, `admin-confirm-cancel` | The open confirmation under that member: its field (the new name, or the reason), Lock name (rename only, on by default), and the Rename / Kick / Ban and Cancel buttons. |
 | `admin-room-members`, `admin-room-permissions`, `admin-room-edit`, `admin-room-delete` | A room's Members… (its Members page), Permissions… (its Permissions page; only for ManageRooms, or EditRoom in the room), Edit… (the room form) and Delete… (the room form with **Confirm delete** armed). The list holds every room on the server (`ClientAdminListRooms`, protocol 15), also those the admin is not in. |
 | `admin-room-create` | Create room… (server ID only). |
+| `admin-reports-open`, `admin-reports-closed`, `admin-reports-refresh`, `admin-reports-more` | Reports (#267): the two lists, Refresh and Load more (server ID only). |
+| `admin-report-close`, `admin-report-delete`, `admin-report-kick`, `admin-report-ban` | A report's Close report…, Delete message… (a second click deletes), Kick… and Ban… / Unban (server and report ID). |
+| `admin-report-note`, `admin-report-close-confirm`, `admin-report-close-cancel` | The open Close form's field and buttons (server and report ID); Return in the field closes the report. |
+| `admin-report-file-save`, `admin-report-file-cancel`, `admin-report-file-remove` | A reported file's Save…, Cancel and Remove… (server, report ID, the file's index). |
 
 Only one page of the accounts is drawn, 20 of them, so on a server with more an account is
 reached by searching for it, not by scrolling: `click-id admin-members-search 1`, `type "bob"`,
@@ -1873,6 +1939,27 @@ click-id message-delete-confirm 1
 wait-text "Message deleted" 10000
 ```
 
+### Message Reports
+
+Reporting a message (#267, `client/view_message_reports.odin`). Other people's messages have
+**Report message…** in their menu (`menu-item` with `ReportMessage`; greyed out as "Report message
+(not verified)" when the client could not verify the sender). It opens the dialog "Report message":
+`message-report-older SERVER` and `message-report-newer SERVER` choose the version of an edited
+message, `message-report-reason SERVER` is the reason and has the focus,
+`message-report-send SERVER` sends (Return does not), and `message-report-cancel SERVER` cancels,
+or closes the dialog once it says "Thank you. The report was filed. You are not told what becomes
+of it.". The **Reports** list of the Admin section is under [Admin Screens](#admin-screens).
+
+```text
+right-click "buy my coins"
+click "Report message…"
+wait-text "Reason (optional)" 5000
+type "third time today"
+click-id message-report-send 1
+wait-text "Thank you. The report was filed. You are not told what becomes of it." 10000
+click-id message-report-cancel 1
+```
+
 ### Video
 
 The video UI (#208, `client/view_video.odin`). While the window shows a room whose voice it is
@@ -1908,6 +1995,16 @@ click-id video-tile 1 1 7 0
 wait-text "Click or press Esc for the grid" 5000
 key Escape
 ```
+
+### Settings Files in the Window
+
+The end of Settings → General (#68, `client/view_settings_file.odin`) has `settings-export`
+(**Export settings…**, answered by `save-path`) and `settings-import` (**Import settings…**; use
+`attach-file` or `drop-file` instead while General is shown). The page is longer than the window
+when there are several servers: `scroll 700 400 40` moves to its end. The confirmation takes the
+page's place and starts at its top: the boxes `settings-import-names` and
+`settings-import-servers`, drawn only when the file has such lines, `settings-import-confirm`, which
+does nothing while there is nothing to import, and `settings-import-cancel`.
 
 ### Key Backups in the Window
 
@@ -2079,13 +2176,17 @@ Video she saves a streams-per-room limit one lower (bob must print `video_settin
 then the server's own again (bob prints it too); last she looks at her other room for three
 seconds and comes back, and bob's newest camera `video_bitrate` must say `"paused":true` and
 then `"paused":false` (V11).
-Step 17 (#84) is the key backup ([Key Backups in the Window](#key-backups-in-the-window)): in
+Step 17 starts with a settings file (#68,
+[Settings Files in the Window](#settings-files-in-the-window)): alice exports hers, which must hold
+no key, and imports another through its confirmation. The change must be in her `config.json` and
+the file's unknown server must not, since its box stays empty. Then comes the key backup (#84,
+[Key Backups in the Window](#key-backups-in-the-window)): in
 Settings → Keys alice is refused a short passphrase, exports a backup, and restores it over her
 own profile through the confirmation, whose button does nothing before its box is ticked;
 `#general` must come back. Then a second window with an empty profile restores the same file from
 its first-run screen, through the same confirmation, signs in as alice and opens bob's old
 encrypted message. Neither window may print the passphrase.
-The three windows (step 19 opens the last) take screenshots on the way (`01-…` to `95-…`, with
+The three windows (step 19 opens the last) take screenshots on the way (`01-…` to `97-…`, with
 some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
 `58b-history-long.bmp`). The script reads
 their names from the `screenshot` lines of the GUI scripts it generates, deletes any files with
@@ -2110,6 +2211,16 @@ must go from it when alice's session takes the role away. Then (protocol 47, #11
 (required)" and sends nothing without one, and with one dave must print `session_ended` `banned`
 with that reason and SQL must find the log's entry with carol's name; **Ban…** on alice, an admin,
 does nothing.
+Step 20 (#267) is reports. Before the windows open, carol posts a message in `#general` and bob
+reports it with a reason, so alice's gear counts it. After step 15 alice scrolls to **Reports** in
+Server settings → Admin and reads it verified, with bob's reason; **Delete message…** and
+**Delete for everyone** delete the message while the report keeps its text; **Close report…**
+scrolls its form into view, and Return closes the report, which she finds under **Closed** with
+her note (SQL must find it closed by her and the message deleted); **Kick…** on it opens the
+Members table's confirmation, and the kick must be in the moderation log. At the end carol,
+without the role again, reports bob's remaining message from its menu: the dialog shows the text
+and who gets it, answers that the report was filed, and alice's headless session must list it
+verified.
 `dev/ui-smoke.sh 127.0.0.1:12345` also runs on the host against any server.
 
 ## Voice Engine Loopback

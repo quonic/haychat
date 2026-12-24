@@ -8,7 +8,8 @@ import "core:unicode/utf8"
 // Server settings: one screen per configured server, in the main pane like the room form
 // (view_server_settings.odin), with settings that apply to that server only. They are kept in
 // the server's entry in config.json (decision D1 of docs/plan/2026-11-14-admin-settings-menus.md),
-// so they are local to this profile and never sent anywhere except the name:
+// so they are local to this profile and never sent anywhere except the name (a settings file,
+// settings_file.odin, takes them to another profile):
 //
 //   - Profile: the display name on this server (Server.display_name); empty uses the global
 //     one. The transport signs in with it (Server_displayName), so changing it renames the
@@ -131,6 +132,9 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 	State_closeRoomEditor(state)
 	server, _ := State_serverConfig(state, serverID)
 	form := &state.serverSettings
+	if form.open && form.serverID != serverID {
+		State_messageReportsDrop(state, form.serverID)
+	}
 	form.open = true
 	form.serverID = serverID
 	form.scrollToTop = true
@@ -146,6 +150,11 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 	State_requestAdminRooms(state, serverID)
 	// Protocol 25: the invite codes and sign-up requests this account may see.
 	State_registrationSettingsOpened(state, serverID)
+	// Admin → Reports (#267): fresh every time too, starting with the open ones.
+	if State_handlesMessageReports(state, serverID) {
+		State_messageReportsDrop(state, serverID)
+		_ = State_requestMessageReports(state, serverID, false)
+	}
 	// Admin → Storage (attachments plan F4) and Removed files (protocol 29): fresh every time
 	// the screen opens.
 	if State_isServerAdmin(state, serverID) && State_isServerConnected(state, serverID) {
@@ -161,6 +170,9 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 
 State_closeServerSettings :: proc(state: ^State) {
 	form := &state.serverSettings
+	if form.open {
+		State_messageReportsDrop(state, form.serverID)
+	}
 	form.open = false
 	form.serverID = 0
 	form.confirmForgetKey = false

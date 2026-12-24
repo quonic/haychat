@@ -28,13 +28,17 @@ configTestJoinPath :: proc(parts: []string) -> string {
 	return path
 }
 
+@(private = "file")
+configTestTempDirs: int
+
 configTestCreateTempDir :: proc(prefix: string) -> string {
 	tempRoot, tempRootErr := os.temp_directory(context.temp_allocator)
 	assert(tempRootErr == nil, "expected temp directory lookup to succeed")
 
-	tempPath := configTestJoinPath(
-		{tempRoot, fmt.tprintf("%s_%d", prefix, time.time_to_unix_nano(time.now()))},
-	)
+	// Counted, since tests running at once can read the same time (above all on Windows).
+	number := sync.atomic_add(&configTestTempDirs, 1)
+	now := time.time_to_unix_nano(time.now())
+	tempPath := configTestJoinPath({tempRoot, fmt.tprintf("%s_%d_%d", prefix, now, number)})
 	makeErr := os.make_directory(tempPath)
 	assert(makeErr == nil, "expected temp directory creation to succeed")
 	return tempPath

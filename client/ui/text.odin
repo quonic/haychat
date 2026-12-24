@@ -36,6 +36,17 @@ Text :: struct {
 	mayHaveEmoji: bool,
 }
 
+// The string as SDL3_ttf takes it. To SDL3_ttf a length of 0 means null-terminated, so an
+// empty string must point at a null byte: the pointer of an emptied buffer still has the old
+// text behind it, which SDL3_ttf would lay out again, reading on until it meets a null byte.
+@(private = "file")
+ttfString :: proc(str: string) -> [^]u8 {
+	if len(str) == 0 {
+		return raw_data(string("\x00"))
+	}
+	return raw_data(str)
+}
+
 // Returns a laid out text object. key identifies the widget part that owns the text, so a
 // changing string updates one object instead of creating a new one per edit. A key of 0 uses
 // the string itself as the key. wrapW <= 0 wraps only at newlines.
@@ -47,7 +58,7 @@ textGet :: proc(ctx: ^Context, key: u64, font: FontID, str: string, wrapW: f32 =
 	}
 	entry, found := &ctx.texts[key]
 	if !found {
-		text := ttf.CreateText(ctx.engine, ctx.fonts[font], raw_data(str), uint(len(str)))
+		text := ttf.CreateText(ctx.engine, ctx.fonts[font], ttfString(str), uint(len(str)))
 		if text == nil {
 			return Text{font = font}
 		}
@@ -69,7 +80,7 @@ textGet :: proc(ctx: ^Context, key: u64, font: FontID, str: string, wrapW: f32 =
 		entry.font = font
 	}
 	if entry.str != str {
-		_ = ttf.SetTextString(entry.text, raw_data(str), uint(len(str)))
+		_ = ttf.SetTextString(entry.text, ttfString(str), uint(len(str)))
 		delete(entry.str)
 		entry.str = strings.clone(str)
 		entry.mayHaveEmoji = mayHaveEmoji(str)
@@ -123,7 +134,7 @@ textFitted :: proc(ctx: ^Context, font: FontID, str: string, width: f32) -> stri
 	if room > 0 {
 		_ = ttf.MeasureString(
 			ctx.fonts[font],
-			raw_data(str),
+			ttfString(str),
 			c.size_t(len(str)),
 			c.int(room),
 			nil,

@@ -138,7 +138,47 @@ testTextIsDrawnOnWholePixels :: proc(t: ^testing.T) {
 	}
 }
 
-// The selection, the caret and the text of an input stay together between two pixels.
+// An emoji's picture is centred in the box that its font leaves for it, wherever the text is: with
+// one that is a pixel smaller than the box, half a pixel off. It goes to a whole one. HayChat's
+// own font has pictures as large as their boxes, so the test makes them smaller.
+@(test)
+testEmojiIsDrawnOnAWholePixel :: proc(t: ^testing.T) {
+	test: PixelTest
+	PixelTest_init(&test)
+	defer PixelTest_destroy(&test)
+	drawEmoji :: proc(ctx: ^ui.Context, at: ui.Vec2) {
+		ui.drawText(ctx, ui.textGet(ctx, 0, .Regular, "🦀"), at, {255, 255, 255, 255})
+	}
+	// The picture alone, with its corner at corner.
+	drawPicture :: proc(ctx: ^ui.Context, corner: ui.Vec2) {
+		for _, glyph in ctx.emojiTextures {
+			target := SDL.FRect{corner.x, corner.y, glyph.w, glyph.h}
+			drawn := SDL.RenderTexture(ctx.renderer, glyph.texture, nil, &target)
+			assert(drawn, "expected the picture drawn")
+		}
+	}
+	at := ui.Vec2{20, 30}
+	for scale in PIXEL_SCALES {
+		drawn := PixelTest_draw(&test, scale, at, drawEmoji)
+		testing.expectf(t, pixelsLit(drawn) > 100, "expected an emoji at scale %v", scale)
+		testing.expect_value(t, len(test.ctx.emojiTextures), 1)
+		for smaller in 0 ..= 3 {
+			// Centring leaves half of what it is smaller by on each side.
+			corner := ui.wholePixel(at + f32(smaller) / 2)
+			drawn = PixelTest_draw(&test, scale, at, drawEmoji)
+			expected := PixelTest_draw(&test, scale, corner, drawPicture)
+			same := pixelsMoved(expected, drawn, {0, 0})
+			testing.expectf(t, same, "scale %v: the emoji is not at %v", scale, corner)
+			for _, &glyph in test.ctx.emojiTextures {
+				glyph.w -= 1
+				glyph.h -= 1
+			}
+		}
+	}
+}
+
+// The selection, the caret and the text of an input stay together between two pixels, in a
+// password's too.
 @(test)
 testTextInputIsDrawnOnWholePixels :: proc(t: ^testing.T) {
 	test: PixelTest
@@ -149,6 +189,10 @@ testTextInputIsDrawnOnWholePixels :: proc(t: ^testing.T) {
 	buffer = make([dynamic]u8, 0, 32)
 	defer delete(buffer)
 	append(&buffer, "Settings gjpq")
+	@(thread_local)
+	password: bool
+	// Wide enough for all of it: a password that scrolls has a fraction of its own.
+	INPUT_W :: 270
 	draw :: proc(ctx: ^ui.Context, at: ui.Vec2) {
 		id := ui.idOf("pixels")
 		ctx.focus, ctx.editOwner = id, id
@@ -156,20 +200,28 @@ testTextInputIsDrawnOnWholePixels :: proc(t: ^testing.T) {
 		ctx.caretBlinkStartMS = ctx.nowMS
 		// Its frame is cut off: round corners may well lie between two pixels.
 		border := ui.dp(ctx, ctx.theme.cornerRadius + 1)
-		h := ui.textInputHeight(ctx, id, buffer[:], 200)
+		h := ui.textInputHeight(ctx, id, buffer[:], INPUT_W)
 		inside := ui.wholePixel(at) + border
-		ui.pushClip(ctx, {inside.x, inside.y, 200 - border * 2, h - border * 2})
-		_ = ui.textInput(ctx, id, {at.x, at.y, 200, h}, &buffer, "", 32)
+		ui.pushClip(ctx, {inside.x, inside.y, INPUT_W - border * 2, h - border * 2})
+		if password {
+			_ = ui.passwordInput(ctx, id, {at.x, at.y, INPUT_W, h}, &buffer, "", 32)
+		} else {
+			_ = ui.textInput(ctx, id, {at.x, at.y, INPUT_W, h}, &buffer, "", 32)
+		}
 		ui.popClip(ctx)
 	}
-	for scale in PIXEL_SCALES {
-		still := PixelTest_draw(&test, scale, {20, 30}, draw)
-		testing.expectf(t, pixelsLit(still) > 300, "expected an input at scale %v", scale)
-		for by in ([]f32{0.25, 0.5, 0.75}) {
-			moved := PixelTest_draw(&test, scale, {20 + by, 30 + by}, draw)
-			whole := by >= 0.5 ? 1 : 0
-			same := pixelsMoved(still, moved, {whole, whole})
-			testing.expectf(t, same, "scale %v: the input differs at %v", scale, by)
+	for secret in ([]bool{false, true}) {
+		password = secret
+		for scale in PIXEL_SCALES {
+			still := PixelTest_draw(&test, scale, {20, 30}, draw)
+			testing.expectf(t, pixelsLit(still) > 300, "expected an input at scale %v", scale)
+			for by in ([]f32{0.25, 0.5, 0.75}) {
+				moved := PixelTest_draw(&test, scale, {20 + by, 30 + by}, draw)
+				whole := by >= 0.5 ? 1 : 0
+				same := pixelsMoved(still, moved, {whole, whole})
+				what :: "password %v, scale %v: the input differs at %v"
+				testing.expectf(t, same, what, secret, scale, by)
+			}
 		}
 	}
 }
