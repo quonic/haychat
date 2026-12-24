@@ -801,6 +801,36 @@ testKeyPinCatchesUpWithAnotherPin :: proc(t: ^testing.T) {
 		)
 	}
 
+	// The other pin's devices count before any list. The keys of a device that is new here name a
+	// list that is not newest any more, and it stays in full all the same. And a removal counts
+	// even if no list that the other one still has says it (KnownDeviceLists).
+	{
+		tabletAfterwards := testBundleOf(bob, tablet, serverKey, 1_920, removal)
+		other := KeyPin_init(2, TestDeviceAccount_key(bob))
+		defer KeyPin_deinit(&other)
+		KeyPin_takeKeys(&other, serverKey, {tabletAfterwards}, {removal, newest}, true)
+		pin := KeyPin_clone(here)
+		defer KeyPin_deinit(&pin)
+		KeyPin_catchUp(&pin, other)
+		sealing := KeyPin_sealingBundle(&pin)
+		assert(
+			sealing != nil &&
+			sealing.encryptionPublicKey == tabletAfterwards.encryptionPublicKey,
+			fmt.tprintf("expected the new tablet's keys to be of use, got %v", sealing),
+		)
+		for &device in other.known.devices {
+			if device.deviceKey == tablet.key {
+				device.removedAt = 1_990
+			}
+		}
+		KeyPin_catchUp(&pin, other)
+		assert(
+			KeyPin_deviceIsKnownRemoved(pin, tablet.key) &&
+			KeyPin_bundle(&pin, tablet.key) == nil,
+			fmt.tprintf("expected the tablet removed without a list, got %v", pin.known.devices),
+		)
+	}
+
 	// A list that the other pin has ends the wait for it.
 	{
 		waiting := KeyPin_clone(here)

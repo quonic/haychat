@@ -551,10 +551,13 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	for text in ([]string {
 			"servers you added since then are forgotten.",
 			"contacts you verified here stay verified.",
-			"I accept that newer names and servers are forgotten",
 		}) {
 		testing.expectf(t, KeysViewTest_shows(&test, text), "expected %q", text)
 	}
+	KeysViewTest_scroll(&test, -100)
+	accept := "I accept that newer names and servers are forgotten"
+	testing.expectf(t, KeysViewTest_shows(&test, accept), "expected %q", accept)
+	KeysViewTest_scroll(&test, 100)
 	state.messageCache.worker.lastReport = time.tick_now()
 	KeysViewTest_clickID(t, &test, "keys-add-messages")
 	KeysViewTest_opened(t, &test)
