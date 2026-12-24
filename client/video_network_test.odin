@@ -741,8 +741,9 @@ testVideoOversizeGateWaitsForAKeyframe :: proc(t: ^testing.T) {
 		ms := 10_000 + index * 33
 		keyframe := requestedAtMS >= 0 && ms - requestedAtMS == 33
 		check(&gate, LIMIT + 1, keyframe, keyframe ? 0 : int(index % 2), ms, .TooLarge)
+		// Three seconds: no message for a frame or two, but one before the user gives up.
 		assert(
-			gate.stuck == (ms - 10_000 >= VIDEO_OVERSIZE_NOTICE_MS),
+			gate.stuck == (ms - 10_000 >= 3000),
 			fmt.tprintf("stuck is %v after %d ms", gate.stuck, ms - 10_000),
 		)
 		if VideoOversizeGate_takeRequest(&gate, ms * MS) {
@@ -802,24 +803,31 @@ testVideoSenderDropsFramesThatAreTooLarge :: proc(t: ^testing.T) {
 			requested:  bool,
 			// The connection is gone while this frame goes out.
 			offline:    bool,
+			// The user is told that nothing gets through.
+			told:       bool,
 		}
+		// The keyframe asked for: by then it has been too large for as long as the notice takes.
+		NOTICE_STEP :: 4
 		steps := [?]Step {
-			{limit, {.Keyframe, .LayerSync}, 0, true, false, false},
-			{limit + 1, {.Discardable}, 2, false, false, false},
-			{100, {.LayerSync}, 1, true, false, false},
-			{limit + 1, {}, 0, false, true, false},
+			{limit, {.Keyframe, .LayerSync}, 0, true, false, false, false},
+			{limit + 1, {.Discardable}, 2, false, false, false, false},
+			{100, {.LayerSync}, 1, true, false, false, false},
+			{limit + 1, {}, 0, false, true, false, false},
 			// The keyframe asked for is too large as well, and the next request has to wait.
-			{limit + 1, {.Keyframe, .LayerSync}, 0, false, false, false},
-			{100, {.LayerSync, .Discardable}, 2, false, false, false},
-			{100, {.Keyframe, .LayerSync}, 0, false, false, true},
-			{100, {}, 0, false, false, false},
-			{100, {.Keyframe, .LayerSync}, 0, true, false, false},
-			{100, {.LayerSync, .Discardable}, 2, true, false, false},
+			{limit + 1, {.Keyframe, .LayerSync}, 0, false, false, false, true},
+			{100, {.LayerSync, .Discardable}, 2, false, false, false, true},
+			{100, {.Keyframe, .LayerSync}, 0, false, false, true, true},
+			{100, {}, 0, false, false, false, true},
+			{100, {.Keyframe, .LayerSync}, 0, true, false, false, false},
+			{100, {.LayerSync, .Discardable}, 2, true, false, false, false},
 		}
 		framesSent, tooLarge, undecodable: u64
 		for step, index in steps {
 			transport.video.sessionGeneration = step.offline ? 0 : 1
 			videoDatagramTestCount = 0
+			if index == NOTICE_STEP {
+				stream.oversize.sinceNS -= VIDEO_OVERSIZE_NOTICE_MS * 1_000_000
+			}
 			frame := VideoEncodedFrame {
 				frameNumber = u32(index),
 				flags       = step.flags,
@@ -845,6 +853,11 @@ testVideoSenderDropsFramesThatAreTooLarge :: proc(t: ^testing.T) {
 			assert(
 				requested == step.requested,
 				fmt.tprintf("encrypted %v, frame %d: asked %v", encrypted, index, requested),
+			)
+			told := sync.atomic_load(&stream.tooDetailed)
+			assert(
+				told == step.told,
+				fmt.tprintf("encrypted %v, frame %d: told %v", encrypted, index, told),
 			)
 			framesSent += step.sent ? 1 : 0
 			tooLarge += step.size > limit ? 1 : 0
