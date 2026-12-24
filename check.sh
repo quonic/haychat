@@ -193,6 +193,7 @@ fault_tests=client.testVoiceReceiveFaultsAreAbsentFromNormalBuilds
 fault_tests+=,client.testVoiceReceiveFaultsDropAndDelayDeterministically
 fault_tests+=,client.testVoiceReceiveFaultsStallOnce
 fault_tests+=,client.testVideoFaultsAreAbsentFromNormalBuilds,client.testVideoFaultsLoseEvenly
+fault_tests+=,client.testVideoFaultsKnowRepairsByTheirFlag
 odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_FAULTS=true \
 	-define:ODIN_TEST_NAMES="$fault_tests"
 

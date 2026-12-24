@@ -679,6 +679,26 @@ testVideoTransportPair :: proc(
 	return
 }
 
+// The datagram the relay sends for this fragment, in dst.
+@(private = "file")
+testSealServerFragment :: proc(
+	server: ^common.TransportState,
+	fragment: common.ServerVideoFragment,
+	dst: []u8,
+) -> []u8 {
+	plain: [common.SERVER_VIDEO_FRAGMENT_MAX_SIZE]u8
+	length, ok := common.encodeServerVideoFragment(fragment, plain[:])
+	assert(ok, "expected the server fragment to encode")
+	sealed, sealOK := common.sealVideoDatagram(
+		&server.videoSend,
+		server.sessionID,
+		plain[:length],
+		dst,
+	)
+	assert(sealOK, "expected the server seal")
+	return dst[:sealed]
+}
+
 // A fragment the client seals opens with the server's video receive state; a fragment the
 // server seals reaches the bound session's ring, and drops are counted by reason.
 @(test)
@@ -728,33 +748,16 @@ testVideoChannelSendsAndReceivesFragments :: proc(t: ^testing.T) {
 
 	// Receive: not bound, then bound, then another room and a replay.
 	serverFragment := common.serverVideoFragmentFromClient(fragment, 9)
-	sealFor :: proc(
-		server: ^common.TransportState,
-		fragment: common.ServerVideoFragment,
-		dst: []u8,
-	) -> []u8 {
-		plain: [common.SERVER_VIDEO_FRAGMENT_MAX_SIZE]u8
-		n, ok := common.encodeServerVideoFragment(fragment, plain[:])
-		assert(ok, "expected the server fragment to encode")
-		sealed, sealOK := common.sealVideoDatagram(
-			&server.videoSend,
-			server.sessionID,
-			plain[:n],
-			dst,
-		)
-		assert(sealOK, "expected the server seal")
-		return dst[:sealed]
-	}
 	buffer: [common.VIDEO_DATAGRAM_MAX_SIZE]u8
-	early := sealFor(&serverTransport, serverFragment, buffer[:])
+	early := testSealServerFragment(&serverTransport, serverFragment, buffer[:])
 	ClientServerTransport_receiveVideoDatagram(&transport, early)
 	transport.video = {session = session, roomID = 6, sessionGeneration = 1}
-	inbound := sealFor(&serverTransport, serverFragment, buffer[:])
+	inbound := testSealServerFragment(&serverTransport, serverFragment, buffer[:])
 	ClientServerTransport_receiveVideoDatagram(&transport, inbound)
 	ClientServerTransport_receiveVideoDatagram(&transport, inbound)
 	otherRoom := serverFragment
 	otherRoom.roomId = 7
-	misrouted := sealFor(&serverTransport, otherRoom, buffer[:])
+	misrouted := testSealServerFragment(&serverTransport, otherRoom, buffer[:])
 	ClientServerTransport_receiveVideoDatagram(&transport, misrouted)
 	ClientServerTransport_receiveVideoDatagram(&transport, {0x02, 0x01})
 	stats := transport.videoStats
@@ -776,6 +779,68 @@ testVideoChannelSendsAndReceivesFragments :: proc(t: ^testing.T) {
 		"expected the queued copy to keep the sender, number and payload",
 	)
 	transport.video = {}
+}
+
+// check.sh runs this one in a HAYCHAT_TEST_FAULTS build. Even loss counts the fragments the relay
+// sends for the first time and no repairs, which it tells apart by their flag: one of 20 is lost,
+// however many repairs come between them.
+@(test)
+testVideoFaultsKnowRepairsByTheirFlag :: proc(t: ^testing.T) {
+	when HAYCHAT_TEST_FAULTS {
+		ORIGINALS :: 20
+		config, transport, serverTransport := testVideoTransportPair(402)
+		defer Config_deinit(&config)
+		defer ClientServerTransport_deinit(&transport)
+		session := new(VideoSession)
+		defer free(session)
+		session.transport = &transport
+		session.roomID = 6
+		transport.video = {session = session, roomID = 6, sessionGeneration = 1}
+		defer transport.video = {}
+		transport.videoFaults = {initialized = true, random = 1}
+		videoFaultsSetLoss(&transport.videoFaults, 0.05, true)
+		payload := [1]u8{1}
+		fragment := common.ServerVideoFragment {
+			roomId        = 6,
+			senderUserId  = 9,
+			kind          = .Camera,
+			codec         = .VP9,
+			fragmentCount = 1,
+			payload       = payload[:],
+		}
+		buffer: [common.VIDEO_DATAGRAM_MAX_SIZE]u8
+		dropped := &transport.videoStats.receiveDropped[.FaultDropped]
+		repairsLost: u64
+		for block in 0 ..< 40 {
+			originalsLost: u64
+			for index in 0 ..< ORIGINALS {
+				fragment.frameNumber += 1
+				fragment.flags = 0
+				before := dropped^
+				ClientServerTransport_receiveVideoDatagram(
+					&transport,
+					testSealServerFragment(&serverTransport, fragment, buffer[:]),
+				)
+				originalsLost += dropped^ - before
+				fragment.flags = common.VIDEO_FRAGMENT_FLAG_RESENT
+				before = dropped^
+				for _ in 0 ..< (block + index) % 3 {
+					ClientServerTransport_receiveVideoDatagram(
+						&transport,
+						testSealServerFragment(&serverTransport, fragment, buffer[:]),
+					)
+				}
+				repairsLost += dropped^ - before
+			}
+			assert(
+				originalsLost == 1,
+				fmt.tprintf("block %d: expected one original lost, got %d", block, originalsLost),
+			)
+		}
+		assert(repairsLost > 0, "expected repairs to be lost by chance")
+	} else {
+		_ = t
+	}
 }
 
 // ── Frames that are too large ─────────────────────────────────────
