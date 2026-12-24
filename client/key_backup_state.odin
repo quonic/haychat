@@ -18,9 +18,9 @@ import SDL "vendor:sdl3"
 //   the window runs it on its own thread (KeyBackupJob), one job at a time, and takes the result
 //   in State_pollKeyBackup. The job owns copies of everything it reads, so nothing it does
 //   touches State.
-// - An import into a profile that has been in use stops at Confirming, which shows what is lost
-//   (KeyBackupConfirmation), and State_keyBackupConfirm goes on. A fresh profile has nothing to
-//   lose and goes on by itself.
+// - An opened backup stops at Confirming, which shows the servers HayChat will connect to with it
+//   and, in a profile that has been in use, what is lost (KeyBackupConfirmation).
+//   State_keyBackupConfirm goes on once the user has accepted that, in a step of its own.
 // - State_applyKeyBackup puts an opened backup into the profile and the client: every session
 //   ends, the disk changes (keyBackupInstall), and State is built again from the new config.
 //   Nothing of the old account can be forgotten that way: State_deinit frees, and wipes, every
@@ -32,7 +32,7 @@ KeyBackupPhase :: enum u8 {
 	Idle,
 	Exporting, // a job derives the key and writes the file
 	Opening, // a job reads the file, derives the key and opens it
-	Confirming, // an opened backup waits for the second confirmation
+	Confirming, // an opened backup waits for the confirmation
 }
 
 KeyBackupJobKind :: enum u8 {
@@ -61,9 +61,15 @@ KeyBackupLoss :: struct {
 	address: string, // owned: host, and port unless it is the default
 }
 
-// What the second confirmation shows, and the opened backup it is about.
+// What the confirmation shows, and the opened backup it is about.
 KeyBackupConfirmation :: struct {
 	contents:        KeyBackupContents, // owned
+	// Nobody has used this profile, so nothing is lost.
+	fresh:           bool,
+	// The box above the button that goes on is ticked. The button does nothing before, so no
+	// number of clicks in one place, and no key held down, gets through the page: ticking and
+	// going on are two places, and neither moves (viewKeyBackupConfirmation).
+	accepted:        bool,
 	// The backup holds this profile's own account: no account is lost, but contacts and marks
 	// go back to what they were when the backup was made.
 	sameAccount:     bool,
@@ -101,6 +107,8 @@ KeyBackupForm :: struct {
 	// Tests set cheaper ones; zero is KEY_BACKUP_ARGON2ID.
 	parameters:       KeyBackupParameters,
 	contentH:         f32, // the section's height as last drawn, for its scrollbar
+	// The section shows something else now, to be read from the top (viewKeyBackup).
+	scrollToTop:      bool,
 }
 
 // Waits for a running job, so nothing of it outlives State.
@@ -268,11 +276,12 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 			return true
 		}
 		ui.wipePassword(&form.importPassphrase)
-		if keyBackupProfileIsUsed(state.config, state.keyStoreDir) {
-			State_keyBackupAskConfirmation(state, &job.contents)
-			return true
-		}
-		State_keyBackupRestore(state, &job.contents)
+		KeyBackupConfirmation_deinit(&form.confirmation)
+		form.confirmation = State_keyBackupConfirmation(state, &job.contents)
+		form.phase = .Confirming
+		// What is lost comes first. The page is longer than a small window, and Restore… was at
+		// the end of the one before.
+		form.scrollToTop = true
 	}
 	return true
 }
@@ -294,10 +303,10 @@ State_collectKeyBackup :: proc(
 	for &server in state.e2ee {
 		append(&loaded, &server.store)
 	}
-	failedFile: string
-	err, failedFile = keyBackupCollect(contents, state.config, loaded[:], state.keyStoreDir)
-	if err == .StoreUnreadable {
-		return err, fmt.tprintf("%s (%s)", keyBackupErrorText(err), failedFile)
+	failed: string
+	err, failed = keyBackupCollect(contents, state.config, loaded[:], state.keyStoreDir)
+	if err == .StoreUnreadable || err == .BadNames {
+		return err, fmt.tprintf("%s (%s)", keyBackupErrorText(err), failed)
 	}
 	return err, keyBackupErrorText(err)
 }
@@ -444,16 +453,7 @@ State_keyBackupOpen :: proc(state: ^State) {
 	State_keyBackupStart(state, job, .Opening)
 }
 
-// Takes contents^ (it is cleared) and shows the second confirmation.
-@(private = "file")
-State_keyBackupAskConfirmation :: proc(state: ^State, contents: ^KeyBackupContents) {
-	form := &state.keyBackup
-	KeyBackupConfirmation_deinit(&form.confirmation)
-	form.confirmation = State_keyBackupConfirmation(state, contents)
-	form.phase = .Confirming
-}
-
-// What importing contents^ would take away. Takes contents^ (it is cleared).
+// What importing contents^ would do. Takes contents^ (it is cleared).
 State_keyBackupConfirmation :: proc(
 	state: ^State,
 	contents: ^KeyBackupContents,
@@ -462,6 +462,10 @@ State_keyBackupConfirmation :: proc(
 ) {
 	confirmation.contents = contents^
 	contents^ = {}
+	if !keyBackupProfileIsUsed(state.config, state.keyStoreDir) {
+		confirmation.fresh = true
+		return
+	}
 	identity, identityOK := common.identityPublicKeyFromHex(state.config.public_key)
 	confirmation.sameAccount =
 		identityOK && identity == keyBackupIdentity(&confirmation.contents)
@@ -506,10 +510,18 @@ State_keyBackupCancel :: proc(state: ^State) {
 	form.phase = .Idle
 }
 
-// The second confirmation was given.
+// The box was clicked.
+State_keyBackupToggleAccepted :: proc(state: ^State) {
+	form := &state.keyBackup
+	if form.phase == .Confirming {
+		form.confirmation.accepted = !form.confirmation.accepted
+	}
+}
+
+// Goes on with the restore, once the box is ticked.
 State_keyBackupConfirm :: proc(state: ^State) {
 	form := &state.keyBackup
-	if form.phase != .Confirming {
+	if form.phase != .Confirming || !form.confirmation.accepted {
 		return
 	}
 	contents := form.confirmation.contents
@@ -530,6 +542,7 @@ State_keyBackupRestore :: proc(state: ^State, contents: ^KeyBackupContents) {
 	// the first run then goes on after the note.
 	State_openSettings(state, .Keys)
 	state.keyBackup.restored = true
+	state.keyBackup.scrollToTop = true
 }
 
 // The directory config.json is in, borrowed from state.keyStoreDir; "" for a state that keeps

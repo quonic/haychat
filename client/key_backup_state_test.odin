@@ -62,6 +62,13 @@ testOpenIn :: proc(t: ^testing.T, state: ^State, path: string) {
 	testFinishJob(t, state)
 }
 
+// Ticks the box and goes on.
+@(private = "file")
+testConfirm :: proc(state: ^State) {
+	State_keyBackupToggleAccepted(state)
+	State_keyBackupConfirm(state)
+}
+
 @(private = "file")
 testNoOpenedBackup :: proc(t: ^testing.T, form: ^KeyBackupForm, loc := #caller_location) {
 	contents := &form.confirmation.contents
@@ -73,8 +80,8 @@ testNoOpenedBackup :: proc(t: ^testing.T, form: ^KeyBackupForm, loc := #caller_l
 	)
 }
 
-// Export in one client, restore on another one's first run: no second confirmation, the same
-// person, and Settings stays on Keys to say so.
+// Export in one client, restore on another one's first run: the same person, and Settings stays
+// on Keys to say so.
 @(test)
 testKeyBackupRestoreOnFirstRun :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc84_first_run")
@@ -100,6 +107,15 @@ testKeyBackupRestoreOnFirstRun :: proc(t: ^testing.T) {
 	testing.expect(t, State_needsFirstRunSetup(fresh.config), "expected a first run")
 	testing.expect(t, State_keyBackupShown(&fresh), "expected the restore on screen")
 	testOpenIn(t, &fresh, file)
+	// Nothing is lost, but where HayChat will connect is shown first.
+	confirmation := &fresh.keyBackup.confirmation
+	testing.expect_value(t, fresh.keyBackup.phase, KeyBackupPhase.Confirming)
+	testing.expect(t, confirmation.fresh && !confirmation.accepted, "expected a fresh profile")
+	testing.expect_value(t, len(confirmation.contents.servers), 2)
+	testing.expect_value(t, len(confirmation.losses), 0)
+	testing.expect_value(t, len(fresh.serverTransports), 0)
+	testing.expect(t, fresh.config.private_key != alice.config.private_key, "nothing yet")
+	testConfirm(&fresh)
 
 	testing.expect_value(t, fresh.keyBackup.importError, "")
 	testing.expect_value(t, fresh.keyBackup.phase, KeyBackupPhase.Idle)
@@ -170,7 +186,10 @@ testKeyBackupSecondConfirmation :: proc(t: ^testing.T) {
 	testing.expect_value(t, bob.config.private_key, bobConfig.private_key)
 
 	testOpenIn(t, &bob, file)
-	State_keyBackupConfirm(&bob)
+	State_keyBackupConfirm(&bob) // the box is not ticked
+	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+	testing.expect_value(t, bob.config.private_key, bobConfig.private_key)
+	testConfirm(&bob)
 	testing.expect_value(t, bob.keyBackup.importError, "")
 	testing.expect(t, bob.keyBackup.restored, "expected the restore done")
 	testing.expect_value(t, bob.config.private_key, aliceConfig.private_key)
@@ -301,11 +320,11 @@ testKeyBackupApplyFailure :: proc(t: ^testing.T) {
 	State_serverConnection(&bob, serverID).status = .Established
 	State_serverConnection(&bob, serverID).userID = 7
 
-	blocker := keyBackupTestJoin(bobDir, "config.json.tmp")
-	assert(os.make_directory(blocker) == nil, "expected the blocker")
-	assert(os.write_entire_file(keyBackupTestJoin(blocker, "x"), "x") == nil, "expected it full")
 	testOpenIn(t, &bob, file)
-	State_keyBackupConfirm(&bob)
+	fileWriteTestHook = keyBackupTestConfigFails
+	defer fileWriteTestHook = nil
+	testConfirm(&bob)
+	fileWriteTestHook = nil
 	testing.expect_value(t, bob.keyBackup.importError, keyBackupErrorText(.ProfileWriteFailed))
 	testing.expect(t, !bob.keyBackup.restored, "expected no success note")
 	testing.expect_value(t, bob.config.private_key, bobConfig.private_key)
@@ -323,9 +342,8 @@ testKeyBackupApplyFailure :: proc(t: ^testing.T) {
 	testing.expect_value(t, State_selfUserID(&bob, serverID), 0)
 
 	// The way out of a problem is the same button again.
-	configTestRemovePathIfExists(blocker)
 	testOpenIn(t, &bob, file)
-	State_keyBackupConfirm(&bob)
+	testConfirm(&bob)
 	testing.expect_value(t, bob.config.private_key, aliceConfig.private_key)
 }
 
@@ -377,7 +395,7 @@ testKeyBackupApplyForgetsOldAccount :: proc(t: ^testing.T) {
 
 	testType(&bob.keyBackup.exportPassphrase, "Bob's half typed passphrase")
 	testOpenIn(t, &bob, file)
-	State_keyBackupConfirm(&bob)
+	testConfirm(&bob)
 	testing.expect(t, bob.keyBackup.restored, "expected the restore done")
 	testing.expect(t, recorder.frees > 50, "expected the recorder to see the frees")
 	testing.expect_value(t, len(recorder.leaked), 0)
@@ -496,10 +514,11 @@ testHeadlessKeyBackup :: proc(t: ^testing.T) {
 		out,
 	)
 	testing.expect(t, !strings.contains(out, KEY_BACKUP_TEST_PASSPHRASE), "expected no passphrase")
+	ownConfig := keyBackupTestJoin(aliceDir, "config.json")
 	for line in ([]string {
 			fmt.tprintf("key-export %s", file),
 			fmt.tprintf("key-export %s sesame", file),
-			fmt.tprintf("key-export %s sesame open now", keyBackupTestJoin(aliceDir, "config.json")),
+			fmt.tprintf("key-export %s sesame open now", ownConfig),
 			fmt.tprintf("key-import %s sesame open now", file),
 			fmt.tprintf("key-import %s sesame open now", keyBackupTestJoin(root, "missing")),
 		}) {

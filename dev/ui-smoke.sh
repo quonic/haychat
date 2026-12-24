@@ -104,8 +104,9 @@ set -euo pipefail
 #      SDL's dummy one, so no camera is ever opened.
 #  17. key backup (#84): in Settings → Keys alice is refused a short passphrase, writes a backup
 #      (`save-path` answers the dialog), and restores it over her own profile (`attach-file`):
-#      the confirmation, then the note, and #general is back. After her window has closed, a
-#      second one with an empty profile restores the same file from its first-run screen, signs
+#      the confirmation, whose button is dead until its box is ticked, then the note, and
+#      #general is back. After her window has closed, a second one with an empty profile
+#      restores the same file from its first-run screen, through the same confirmation, signs
 #      in as alice, and opens bob's old encrypted message. No output shows the passphrase.
 #
 # Under --all the server holds every earlier proof's accounts, so the Admin section is several
@@ -915,8 +916,17 @@ click-id keys-import-passphrase
 type "$key_passphrase"
 screenshot $screenshot_dir/78-keys-restore.bmp
 click-id keys-restore
-wait-id 30000 keys-confirm
+wait-text "Go back to this backup?" 30000
+wait-text "HayChat will connect to:" 1000
 screenshot $screenshot_dir/79-keys-confirm.bmp
+scroll 700 400 40
+wait 200
+# Without the box the button does nothing.
+click-id keys-confirm
+wait 500
+assert-text "Go back to this backup?"
+click-id keys-accept
+screenshot $screenshot_dir/79b-keys-accepted.bmp
 click-id keys-confirm
 wait-id 30000 keys-done
 screenshot $screenshot_dir/80-keys-restored.bmp
@@ -938,7 +948,14 @@ click-id keys-import-passphrase
 type "$key_passphrase"
 screenshot $screenshot_dir/82-first-run-restore.bmp
 key Return
-wait-gone "Restore…" 30000
+wait-text "Restore this backup?" 30000
+wait-text "HayChat will connect to:" 1000
+screenshot $screenshot_dir/82b-first-run-confirm.bmp
+scroll 700 400 40
+wait 200
+click-id keys-accept
+click-id keys-confirm
+wait-gone "Restore this backup?" 30000
 screenshot $screenshot_dir/83-first-run-restored.bmp
 click-id keys-done
 wait-text "# general" 15000

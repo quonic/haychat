@@ -101,6 +101,7 @@ serverSettingsInput :: proc(
 ServerSettingsButtonStyle :: enum u8 {
 	Primary,
 	Plain,
+	Inactive, // like Plain, for a button that does nothing yet
 	Danger,
 	DangerArmed,
 }
@@ -127,6 +128,9 @@ serverSettingsButton :: proc(
 		options.color = ctx.theme.onPrimary
 		options.background = ctx.theme.primary
 	case .Plain:
+		options.background = ctx.theme.hover
+	case .Inactive:
+		options.color = ctx.theme.fgMuted
 		options.background = ctx.theme.hover
 	case .Danger:
 		options.color = ctx.theme.danger

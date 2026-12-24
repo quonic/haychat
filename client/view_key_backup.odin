@@ -1,16 +1,17 @@
 package client
 
 import "core:fmt"
+import "core:strings"
 import "ui"
 
-// Settings → Keys (#84): exporting this profile's keys, restoring a backup, and the second
+// Settings → Keys (#84): exporting this profile's keys, restoring a backup, and the
 // confirmation of a restore, which takes the section's place while it is asked. The first-run
 // screen shows the same section, without the tabs, behind Restore from a key backup…. State and
 // actions are in key_backup_state.odin.
 //
 // Widget IDs, for the UI script: keys-export-passphrase, keys-export-repeat, keys-export,
 // keys-choose, keys-import-passphrase, keys-restore, keys-done; keys-confirm-export,
-// keys-confirm, keys-confirm-cancel; settings-restore-keys (first run).
+// keys-accept (the box), keys-confirm, keys-confirm-cancel; settings-restore-keys (first run).
 
 KEY_BACKUP_EXPORT_INTRO ::
 	"Your account is a set of keys that only this computer has. If they are lost, nobody can " +
@@ -31,7 +32,11 @@ KEY_BACKUP_FIRST_RUN_INTRO ::
 KEY_BACKUP_OLD_INSTALL_WARNING ::
 	"If a copy of HayChat with the same keys is still installed elsewhere, stop using it. Two " +
 	"copies of one account do not know of each other: a contact you verify in one, or whose " +
-	"new key you accept there, stays unknown to the other."
+	"new key you accept there, stays unknown to the other. And if your encryption key changed " +
+	"after the backup was made, your contacts cannot write to you once the other copy connects."
+KEY_BACKUP_OWN_ONLY_WARNING ::
+	"Restore only a backup you made yourself. Whoever made it has the same keys: they can sign " +
+	"in as this account and read what is sent to it."
 
 @(private = "file")
 keysLabel :: proc(ctx: ^ui.Context, column: ^ui.Rect, text: string) {
@@ -64,12 +69,19 @@ KeysAction :: enum u8 {
 	Done,
 	ConfirmRestore,
 	ExportFirst,
+	Accept,
 	Cancel,
 }
 
 viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 	form := &state.keyBackup
 	scrollID := ui.idOf("settings-keys")
+	if form.scrollToTop {
+		// Here, before anything is drawn or clicked, whichever way the section changed: a
+		// finished job changes it between two frames (State_pollKeyBackup).
+		form.scrollToTop = false
+		ui.scrollToTop(ctx, scrollID)
+	}
 	offset := ui.scrollBegin(ctx, scrollID, area, form.contentH)
 	column := ui.Rect{area.x, area.y - offset, area.w - ui.dp(ctx, 12), max(f32(1e6), area.h)}
 	top := column.y
@@ -104,13 +116,15 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		} else {
 			State_closeSettings(state)
 		}
+	case .Accept:
+		State_keyBackupToggleAccepted(state)
 	case .ConfirmRestore:
 		State_keyBackupConfirm(state)
-	case .ExportFirst, .Cancel:
+	case .ExportFirst:
 		State_keyBackupCancel(state)
-	}
-	if form.phase == .Confirming || action == .ConfirmRestore || action == .ExportFirst {
-		ui.scrollBy(ctx, scrollID, -form.contentH)
+		form.scrollToTop = true // the export is the first thing in the section
+	case .Cancel:
+		State_keyBackupCancel(state)
 	}
 	ui.requestFrame(ctx)
 }
@@ -242,7 +256,23 @@ keyBackupServerCount :: proc(count: int) -> string {
 	return fmt.tprintf("%d %s", count, count == 1 ? "server" : "servers")
 }
 
-// The second confirmation: what is lost, and saving it first as the button that stands out.
+// A backup's server as HayChat will connect to it, temp-allocated. The host is what the backup
+// says, and may be made to look like another one: anything but plain ASCII is spelled out.
+keyBackupServerAddress :: proc(server: KeyBackupServer) -> string {
+	builder := strings.builder_make(context.temp_allocator)
+	for character in transmute([]u8)serverLabel(server.host, server.port, context.temp_allocator) {
+		if character > 0x20 && character < 0x7f {
+			strings.write_byte(&builder, character)
+		} else {
+			fmt.sbprintf(&builder, "\\x%02x", character)
+		}
+	}
+	return strings.to_string(builder)
+}
+
+// The confirmation: what is lost, where HayChat will connect, and saving the current keys first
+// as the button that stands out. The box and the button below it are apart and have the same
+// place and size whether the box is ticked or not (KeyBackupConfirmation.accepted).
 @(private = "file")
 viewKeyBackupConfirmation :: proc(
 	ctx: ^ui.Context,
@@ -256,26 +286,35 @@ viewKeyBackupConfirmation :: proc(
 	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
 	buttonH := ui.dp(ctx, ROW_HEIGHT + 4)
 	contents := &confirmation.contents
-	same := confirmation.sameAccount
-	made := formatUnixTimeUTC(contents.createdAt)
+	title := "Replace this profile's account?"
+	acceptText := "I accept that these accounts are lost"
+	confirmText := "Replace the account"
+	if confirmation.fresh {
+		title = "Restore this backup?"
+		acceptText = "I made this backup myself"
+		confirmText = "Restore the backup"
+	} else if confirmation.sameAccount {
+		title = "Go back to this backup?"
+		acceptText = "I accept that what changed since then is forgotten"
+		confirmText = "Restore the backup"
+	}
 
-	title := same ? "Go back to this backup?" : "Replace this profile's account?"
 	ui.label(ctx, ui.cutTop(column, ui.lineHeight(ctx, .Bold)), title, theme.fg, .Bold)
 	_ = ui.cutTop(column, sectionGap)
-	about := fmt.tprintf(
-		"The backup was made on %s. It holds the account %s and %s.",
-		made,
-		contents.displayName,
-		keyBackupServerCount(len(contents.servers)),
-	)
+	about := fmt.tprintf("The backup was made on %s.", formatUnixTimeUTC(contents.createdAt))
+	if len(contents.displayName) > 0 {
+		about = fmt.tprintf("%s It holds the account %s.", about, contents.displayName)
+	}
 	serverSettingsWrapped(ctx, column, about, theme.fgMuted)
 	_ = ui.cutTop(column, sectionGap)
-	if same {
+
+	if confirmation.sameAccount {
 		text :=
 			"This is the account this profile already has, so no account is lost. Contacts you " +
 			"verified and servers you added since then are forgotten."
 		serverSettingsWrapped(ctx, column, text, theme.fg)
-	} else {
+		_ = ui.cutTop(column, sectionGap)
+	} else if !confirmation.fresh {
 		text :=
 			"This profile then loses the accounts it has now. Without a backup of its current " +
 			"keys, nobody can give them back:"
@@ -296,18 +335,47 @@ viewKeyBackupConfirmation :: proc(
 			)
 			serverSettingsWrapped(ctx, column, line, theme.fg)
 		}
+		_ = ui.cutTop(column, sectionGap)
 	}
+
+	if len(contents.servers) == 0 {
+		serverSettingsWrapped(ctx, column, "There is no server in the backup.", theme.fg)
+	} else {
+		serverSettingsWrapped(ctx, column, "HayChat will connect to:", theme.fg)
+		_ = ui.cutTop(column, labelGap)
+	}
+	for server in contents.servers {
+		address := keyBackupServerAddress(server)
+		line := fmt.tprintf("•  %s", address)
+		if len(server.name) > 0 && server.name != address {
+			line = fmt.tprintf("%s (%s)", line, server.name)
+		}
+		serverSettingsWrapped(ctx, column, line, theme.fg)
+		_ = ui.cutTop(column, labelGap)
+	}
+	_ = ui.cutTop(column, labelGap)
+	serverSettingsWrapped(ctx, column, KEY_BACKUP_OWN_ONLY_WARNING, theme.warning)
 	_ = ui.cutTop(column, sectionGap)
 
-	firstRow := ui.cutTop(column, buttonH)
-	exportID := ui.idOf("keys-confirm-export")
-	if serverSettingsButton(ctx, &firstRow, exportID, "Export the current keys first", .Primary) {
-		action = .ExportFirst
+	if !confirmation.fresh {
+		row := ui.cutTop(column, buttonH)
+		exportID := ui.idOf("keys-confirm-export")
+		if serverSettingsButton(ctx, &row, exportID, "Export the current keys first", .Primary) {
+			action = .ExportFirst
+		}
+		_ = ui.cutTop(column, ui.dp(ctx, PANEL_PADDING))
+	}
+	accepted := confirmation.accepted
+	if adminCheckbox(ctx, column, ui.idOf("keys-accept"), acceptText, accepted, true) {
+		action = .Accept
 	}
 	_ = ui.cutTop(column, ui.dp(ctx, PANEL_PADDING))
 	row := ui.cutTop(column, buttonH)
-	confirmText := same ? "Restore the backup" : "Replace the account"
-	if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm"), confirmText, .DangerArmed) {
+	style := ServerSettingsButtonStyle.Inactive
+	if accepted {
+		style = confirmation.fresh ? .Primary : .DangerArmed
+	}
+	if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm"), confirmText, style) && accepted {
 		action = .ConfirmRestore
 	}
 	if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm-cancel"), "Cancel", .Plain) {
