@@ -171,6 +171,11 @@ PendingDBRequest :: struct {
 	// PostChatMessage and PostDirectMessage (protocol 42): the send's own client message ID, for
 	// the refusal that names it. Zero for every other request.
 	clientMessageID:       common.ClientMessageID,
+	// What a ServerSealRefused names (protocol 49): MessageChange's edit, and
+	// StoreRoomKeyEnvelope's epoch and chain (roomID names the room).
+	editClientMessageID:   common.ClientMessageID,
+	sealEpoch:             int,
+	sealChainID:           common.ChainID,
 	// Register (#105): the applicant's address, and whether a sign-up request token was
 	// reserved for it (router_registration_limits.odin).
 	registrationAddress:         RegistrationAddress,
@@ -340,6 +345,9 @@ MainRouterState :: struct {
 	// #105, #258 (router_registration_limits.odin): each address's sign-up and handshake
 	// buckets, in memory only.
 	registrationAddresses:    map[RegistrationAddress]RegistrationAddressEntry,
+	// Protocol 49 (router_encryption_keys.odin): what each account published last and how many
+	// changes it has left, by user ID, in memory only.
+	encryptionKeyChanges:     map[int]EncryptionKeyChanges,
 	// Protocol 36 (video.odin): the video settings, streams, subscriptions and the allocator.
 	video:                    VideoRouterState,
 	// Video datagrams that reached the router. The network thread's relay consumes channel 3,
@@ -362,6 +370,7 @@ MainRouterState_init :: proc(pm: ^ProcessManager) -> MainRouterState {
 		pendingInviteCodes      = make(map[u64]common.InviteCodeBytes),
 		attachments             = RouterAttachmentState_init(),
 		registrationAddresses   = make(map[RegistrationAddress]RegistrationAddressEntry),
+		encryptionKeyChanges    = make(map[int]EncryptionKeyChanges),
 		video                   = VideoRouterState_init(),
 	}
 
@@ -404,6 +413,7 @@ MainRouterState_deinit :: proc(state: ^MainRouterState) {
 	MainRouterState_wipeInviteCodes(state)
 	delete(state.pendingInviteCodes)
 	delete(state.registrationAddresses)
+	delete(state.encryptionKeyChanges)
 	MainRouterState_voiceFreeState(state)
 	VideoRouterState_deinit(&state.video)
 	RouterAttachmentState_deinit(&state.attachments)
@@ -1522,9 +1532,10 @@ MainRouterState_handleClientChatMessage :: proc(
 }
 
 // The router's check of a sealed room message (pure but for the server key): no content, a
-// set client message ID, at most SEALED_ROOM_MESSAGE_MAX_BYTES of valid structure, and a
-// signature by senderIdentityPublicKey over this server, the room, senderUserID, its chain
-// position and the client message ID. The result borrows req.sealed.
+// set client message ID, at most SEALED_ROOM_MESSAGE_MAX_BYTES of valid structure in the version
+// clients seal today (protocol 49: only it commits to the message key; stored version 1 messages
+// are still delivered), and a signature by senderIdentityPublicKey over this server, the room,
+// senderUserID, its chain position and the client message ID. The result borrows req.sealed.
 MainRouterState_checkSealedRoomMessage :: proc(
 	state: ^MainRouterState,
 	req: common.ClientChatMessagePayload,
@@ -1541,7 +1552,7 @@ MainRouterState_checkSealedRoomMessage :: proc(
 		return {}, false
 	}
 	decoded, decodeErr := common.decodeSealedRoomMessage(req.sealed)
-	if decodeErr != .None {
+	if decodeErr != .None || decoded.version != common.SEALED_ROOM_MESSAGE_VERSION {
 		return {}, false
 	}
 	verifyErr := common.verifyRoomMessageSignature(

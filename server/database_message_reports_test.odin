@@ -11,13 +11,13 @@ import "pg"
 // (HAYCHAT_DATABASE_SQL_TEST=1): who may report which version, what the report keeps, who lists,
 // closes and downloads, and what the retention pass and deleted accounts take with them.
 
-// An account with a real identity key, so its messages verify.
+// An account with real keys that the database knows, so its messages verify and open.
 @(private = "file")
 ReportTestAccount :: struct {
 	id:         int,
 	privateKey: common.IdentityPrivateKeyBytes,
 	publicKey:  common.IdentityPublicKeyBytes,
-	encryption: common.EncryptionKeyPair,
+	keys:       ServerTestKeys,
 }
 
 @(private = "file")
@@ -46,14 +46,14 @@ reportTestAccount :: proc(
 	ok: bool
 	account.privateKey, account.publicKey, ok = common.generateIdentityKeyPair()
 	assert(ok, "expected an identity key")
-	account.encryption, ok = common.generateEncryptionKeyPair()
-	assert(ok, "expected an encryption key")
+	account.keys = serverTestKeys()
 	reportTestExec(
 		world,
 		"UPDATE users SET public_key = decode('%s', 'hex') WHERE id = %d",
 		reportTestHex(account.publicKey[:]),
 		account.id,
 	)
+	databaseTestPublishKeys(world.conn, account.id, account.keys)
 	for room in rooms {
 		reportTestJoin(world, room, account.id)
 	}
@@ -278,6 +278,46 @@ reportTestPostSealedRoom :: proc(
 }
 
 @(private = "file")
+reportTestDirectFields :: proc(
+	world: ReportTestWorld,
+	sender, recipient: ReportTestAccount,
+	id: common.ClientMessageID,
+) -> common.DirectMessageAADFields {
+	return common.DirectMessageAADFields {
+		serverIdentityPublicKey = world.serverKey,
+		senderUserID = sender.id,
+		recipientUserID = recipient.id,
+		senderIdentityPublicKey = sender.publicKey,
+		recipientIdentityPublicKey = recipient.publicKey,
+		clientMessageID = id,
+	}
+}
+
+// The key that opens envelope, as the recipient's client discloses it.
+@(private = "file")
+reportTestDirectKey :: proc(
+	world: ReportTestWorld,
+	sender, recipient: ReportTestAccount,
+	id: common.ClientMessageID,
+	envelope: []u8,
+) -> (
+	key: common.MessageKey,
+) {
+	opened, err := common.openDirectMessage(
+		envelope,
+		reportTestDirectFields(world, sender, recipient, id),
+		recipient.id,
+		recipient.keys.encryption,
+		context.temp_allocator,
+		recipient.keys.kemDecapsulation,
+		&key,
+	)
+	assert(err == .None, fmt.tprintf("expected the recipient to open the message, got %v", err))
+	common.SealedDirectMessagePlaintext_deinit(&opened, context.temp_allocator)
+	return
+}
+
+@(private = "file")
 reportTestSealDirect :: proc(
 	world: ReportTestWorld,
 	sender, recipient: ReportTestAccount,
@@ -287,19 +327,12 @@ reportTestSealDirect :: proc(
 ) -> []u8 {
 	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
 	n, err := common.sealDirectMessage(
-		common.DirectMessageAADFields {
-			serverIdentityPublicKey = world.serverKey,
-			senderUserID = sender.id,
-			recipientUserID = recipient.id,
-			senderIdentityPublicKey = sender.publicKey,
-			recipientIdentityPublicKey = recipient.publicKey,
-			clientMessageID = id,
-		},
+		reportTestDirectFields(world, sender, recipient, id),
 		content,
-		sender.encryption.publicKey,
-		serverTestKEMKey(),
-		recipient.encryption.publicKey,
-		serverTestKEMKey(),
+		sender.keys.encryption.publicKey,
+		sender.keys.kemEncapsulation,
+		recipient.keys.encryption.publicKey,
+		recipient.keys.kemEncapsulation,
 		sender.privateKey,
 		buffer,
 		replaces = original,
@@ -308,8 +341,7 @@ reportTestSealDirect :: proc(
 	return buffer[:n]
 }
 
-// A direct message from sender, plaintext or sealed, as recipient has it. The key of a sealed
-// one is made up: the server cannot tell, and what opens is common's to test.
+// A direct message from sender, plaintext or sealed, as recipient has it.
 @(private = "file")
 reportTestPostDirect :: proc(
 	world: ReportTestWorld,
@@ -336,7 +368,7 @@ reportTestPostDirect :: proc(
 		evidence, evidenceOK := common.directMessageEvidence(request.envelope)
 		assert(evidenceOK, "expected evidence")
 		message.sealed = evidence
-		message.key[0] = 0x5a
+		message.key = reportTestDirectKey(world, sender, recipient, id, request.envelope)
 	} else {
 		signature, ok := common.signPlaintextDirectMessage(
 			common.PlaintextDirectMessageFields {
@@ -452,6 +484,7 @@ reportTestEdit :: proc(
 		)
 		evidence, _ := common.directMessageEvidence(envelope)
 		edited.sealed = evidence
+		edited.key = reportTestDirectKey(world, sender, recipient, edited.version, envelope)
 		request.sealed = envelope
 	}
 	reportTestChange(world, request)
@@ -719,9 +752,11 @@ testMessageReportStatementsUseTheConstants :: proc(t: ^testing.T) {
 		"expected the retention in the sweep statement",
 	)
 	assert(
-		DATABASE_DIRECT_ENVELOPE_WRAPS_SIZE_SQL ==
-		fmt.tprintf("%d", 2 * common.ENVELOPE_V2_WRAP_SIZE),
-		"expected the size of a direct message envelope's two wraps",
+		DATABASE_DIRECT_ENVELOPE_V2_WRAPS_SIZE_SQL ==
+		fmt.tprintf("%d", 2 * common.ENVELOPE_V2_WRAP_SIZE) &&
+		DATABASE_DIRECT_ENVELOPE_V3_WRAP_SIZE_SQL ==
+		fmt.tprintf("%d", common.ENVELOPE_V3_WRAP_SIZE),
+		"expected the size of a direct message's wraps in both versions",
 	)
 	for limit in ([3]string {
 			fmt.tprintf("octet_length(content) <= %d", common.CHAT_MESSAGE_MAX_BYTES),
@@ -909,13 +944,12 @@ testMessageReportEvidenceAgainstPostgreSQL :: proc(t: ^testing.T) {
 		name:    string,
 		message: ReportTestMessage,
 		edited:  ReportTestMessage,
-		verdict: common.MessageReportVerdict, // a direct message's made-up key opens nothing
 	}
 	cases := make([dynamic]Case, context.temp_allocator)
 	plain := reportTestPostRoom(world, room, alice, "plain original")
 	append(
 		&cases,
-		Case{"a plaintext room message", plain, reportTestEdit(world, plain, alice, bob, "edit"), .Verified},
+		Case{"a plaintext room message", plain, reportTestEdit(world, plain, alice, bob, "edit")},
 	)
 	sealed := reportTestPostSealedRoom(world, secret, alice, "sealed original", 3)
 	append(
@@ -924,13 +958,12 @@ testMessageReportEvidenceAgainstPostgreSQL :: proc(t: ^testing.T) {
 			"a sealed room message",
 			sealed,
 			reportTestEdit(world, sealed, alice, bob, "sealed edit", 4),
-			.Verified,
 		},
 	)
 	direct := reportTestPostDirect(world, alice, bob, "direct original")
 	append(
 		&cases,
-		Case{"a plaintext direct message", direct, reportTestEdit(world, direct, alice, bob, "edit"), .Verified},
+		Case{"a plaintext direct message", direct, reportTestEdit(world, direct, alice, bob, "edit")},
 	)
 	envelope := reportTestPostDirect(world, alice, bob, "sealed direct", sealed = true)
 	append(
@@ -939,7 +972,6 @@ testMessageReportEvidenceAgainstPostgreSQL :: proc(t: ^testing.T) {
 			"a sealed direct message",
 			envelope,
 			reportTestEdit(world, envelope, alice, bob, "sealed direct edit"),
-			.WrongKey,
 		},
 	)
 
@@ -956,10 +988,10 @@ testMessageReportEvidenceAgainstPostgreSQL :: proc(t: ^testing.T) {
 			lying.signature = {}
 		}
 		reportTestExpect(world, lying, bob.id, .Filed, test.name)
-		reportTestExpectEvidence(world, admin.id, alice, test.message, test.verdict, test.name)
+		reportTestExpectEvidence(world, admin.id, alice, test.message, .Verified, test.name)
 		reset(world)
 		reportTestExpect(world, test.edited, bob.id, .Filed, test.name)
-		reportTestExpectEvidence(world, admin.id, alice, test.edited, test.verdict, test.name)
+		reportTestExpectEvidence(world, admin.id, alice, test.edited, .Verified, test.name)
 		reset(world)
 
 		// The sender deletes it; the server's bytes are gone with it.
@@ -977,7 +1009,7 @@ testMessageReportEvidenceAgainstPostgreSQL :: proc(t: ^testing.T) {
 				admin.id,
 				alice,
 				version,
-				test.verdict,
+				.Verified,
 				what,
 				deleted = true,
 			)
@@ -1050,6 +1082,15 @@ testMessageReportEvidenceAgainstPostgreSQL :: proc(t: ^testing.T) {
 	_ = reportTestEdit(world, early, alice, bob, "harmless")
 	reportTestExpectEvidence(world, admin.id, alice, early, .Verified, "edited after the report")
 
+	// The server keeps a made-up key as it came: it cannot tell, but the handler's client can.
+	reset(world)
+	keyed := reportTestPostDirect(world, alice, bob, "which key", sealed = true)
+	keyed.key[0] ~= 1
+	reportTestExpect(world, keyed, bob.id, .Filed, "a made-up key")
+	reportTestExpectEvidence(world, admin.id, alice, keyed, .WrongKey, "a made-up key")
+	reset(world)
+	reportTestExpect(world, early, bob.id, .Filed, "the edited message again")
+
 	// What the handler's client would say of a row changed in the database.
 	reportTestExec(world, "UPDATE message_reports SET content = 'what the server made up'")
 	altered := early
@@ -1061,6 +1102,148 @@ testMessageReportEvidenceAgainstPostgreSQL :: proc(t: ^testing.T) {
 		carol.id,
 	)
 	reportTestExpectEvidence(world, admin.id, carol, early, .NotSigned, "another sender's name")
+}
+
+// A direct message's envelope as an earlier or a later client seals it: version 1, 2 or 3, with a
+// wrap for each of recipients, and the key that opens it.
+@(private = "file")
+reportTestSealVersion :: proc(
+	world: ReportTestWorld,
+	sender, recipient: ReportTestAccount,
+	recipients: []common.EnvelopeRecipient,
+	content: string,
+	id: common.ClientMessageID,
+	version: int,
+) -> (
+	envelope: []u8,
+	key: common.MessageKey,
+) {
+	plaintext: [common.DIRECT_MESSAGE_PLAINTEXT_MAX_SIZE]u8
+	length, ok := common.encodeSealedMessagePlaintext(content, nil, plaintext[:])
+	assert(ok, "expected the plaintext to encode")
+	aad := common.makeDirectMessageAAD(reportTestDirectFields(world, sender, recipient, id))
+	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
+	seal := common.sealEnvelopeV3
+	if version != 3 {
+		seal = version == 1 ? common.sealEnvelope : common.sealEnvelopeV2
+	}
+	n, err := seal(
+		.DirectMessage,
+		aad[:],
+		plaintext[:length],
+		recipients,
+		sender.privateKey,
+		buffer,
+	)
+	assert(err == .None, fmt.tprintf("expected version %d to seal, got %v", version, err))
+	envelope = buffer[:n]
+	return envelope, reportTestDirectKey(world, sender, recipient, id, envelope)
+}
+
+// A report of a direct message keeps the envelope without its wraps, whatever its version and
+// however many wraps it has (protocol 49: one for each key of an account): the statement cuts
+// where common.directMessageEvidence does, and the handler's client reads the text.
+@(test)
+testReportEnvelopeCoreSQLAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	world := reportTestWorld(t, "report_envelopes")
+	alice := reportTestAccount(world, "rv-alice")
+	bob := reportTestAccount(world, "rv-bob")
+	admin := reportTestAccount(world, "rv-admin", admin = true)
+	second := serverTestKeys()
+	recipients := [3]common.EnvelopeRecipient {
+		{alice.id, alice.keys.encryption.publicKey, alice.keys.kemEncapsulation},
+		{bob.id, bob.keys.encryption.publicKey, bob.keys.kemEncapsulation},
+		{alice.id, second.encryption.publicKey, second.kemEncapsulation},
+	}
+	for test in ([4]struct {
+			version, wraps: int,
+		}{{1, 2}, {2, 2}, {3, 2}, {3, 3}}) {
+		what := fmt.tprintf("version %d with %d wraps", test.version, test.wraps)
+		content := fmt.tprintf("sealed as %s", what)
+		// The server takes only version 3 with one wrap for each current key, so the row is
+		// changed to what an earlier server stored, or a later one will.
+		message := reportTestPostDirect(world, alice, bob, content, sealed = true)
+		envelope, key := reportTestSealVersion(
+			world,
+			alice,
+			bob,
+			recipients[:test.wraps],
+			content,
+			message.original,
+			test.version,
+		)
+		reportTestExec(
+			world,
+			"UPDATE direct_messages SET envelope = decode('%s', 'hex') WHERE id = %d",
+			reportTestHex(envelope),
+			message.messageID,
+		)
+		evidence, evidenceOK := common.directMessageEvidence(envelope)
+		assert(evidenceOK, fmt.tprintf("%s: expected evidence", what))
+		assert(
+			(len(evidence) == len(envelope)) == (test.version == 1),
+			fmt.tprintf("%s: expected only version 1 kept whole", what),
+		)
+		message.sealed = evidence
+		message.key = key
+
+		cut := databaseAdminTestValue(
+			world.conn,
+			fmt.tprintf(
+				"SELECT encode(%sdecode('%s', 'hex')%s, 'hex')",
+				DATABASE_REPORT_ENVELOPE_CORE_OPEN_SQL,
+				reportTestHex(envelope),
+				DATABASE_REPORT_ENVELOPE_CORE_CLOSE_SQL,
+			),
+		)
+		assert(
+			cut == reportTestHex(evidence),
+			fmt.tprintf("%s: expected %d bytes, got %d", what, len(evidence), len(cut) / 2),
+		)
+
+		reportTestExpect(world, message, bob.id, .Filed, what)
+		reportTestExpectEvidence(world, admin.id, alice, message, .Verified, what)
+		reportTestExec(world, "DELETE FROM message_reports")
+		reportTestDelete(world, message, alice, bob.id)
+		reportTestExpect(world, message, bob.id, .Filed, what)
+		reportTestExpectEvidence(
+			world,
+			admin.id,
+			alice,
+			message,
+			.Verified,
+			what,
+			deleted = true,
+		)
+		reportTestExec(world, "DELETE FROM message_reports")
+	}
+	// The number of wraps has two bytes. No direct message has 256 wraps, so these are made up.
+	cut := databaseAdminTestValue(
+		world.conn,
+		fmt.tprintf(
+			"SELECT octet_length(%sdecode('03' || repeat('00', 34) || '0001' || " +
+			"repeat('00', 100 + 256 * %d), 'hex')%s)::text",
+			DATABASE_REPORT_ENVELOPE_CORE_OPEN_SQL,
+			common.ENVELOPE_V3_WRAP_SIZE,
+			DATABASE_REPORT_ENVELOPE_CORE_CLOSE_SQL,
+		),
+	)
+	assert(cut == "137", fmt.tprintf("expected 256 wraps cut off, got %s bytes", cut))
+	// Bytes that no server stored are cut to nothing or to too little, never an error.
+	for damaged in ([4]string{"", "02", "03", "03010100"}) {
+		_ = databaseAdminTestValue(
+			world.conn,
+			fmt.tprintf(
+				"SELECT COALESCE(encode(%sdecode('%s', 'hex')%s, 'hex'), '')",
+				DATABASE_REPORT_ENVELOPE_CORE_OPEN_SQL,
+				damaged,
+				DATABASE_REPORT_ENVELOPE_CORE_CLOSE_SQL,
+			),
+		)
+	}
 }
 
 // One rule for reading, being told and closing (DATABASE_HANDLES_REPORT_SQL).

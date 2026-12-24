@@ -21,8 +21,9 @@ set -euo pipefail
 #                   Kick and Ban people: E kicks and bans F, whom it reads a report about, and the
 #                   moderation log names both. Without the role E's reports are gone.
 #   5. refusals:    the same version twice, one's own message.
-#   6. forged:      a report with a key that does not open the message, and reports the database
-#                   was made to say something else in: D reads "not verified" and no text.
+#   6. forged:      a report with a key that does not open the message, of an encrypted room and
+#                   of a direct message, and reports the database was made to say something else
+#                   in: D reads "not verified" and no text.
 #
 # B, whose messages are reported, prints nothing about reports, and the server's log names no
 # text, reason or note.
@@ -477,6 +478,20 @@ filed c filed room "$secret_room" "$message_id" --forge-key
 told d false "$dstart" "client d was not told of the forged report"
 reads d "$report_id" '"check":"not_verified","verdict":"wrong_key","content":""' \
 	"a report with a key that does not open the message was not refused by client d"
+# The same for an encrypted direct message. B reports it: C has used up its reports of this hour.
+bstart=$(lines b)
+expect_ok c dm "$user_b" "never opened either $run_tag"
+expect_event b "^\\{\"event\":\"direct_message\",.*\"protection\":\"encrypted\",\"content\":\"never opened either $run_tag\"\\}$" \
+	"$bstart" "client b did not get c's encrypted direct message"
+unopened=$(json_field "$last_event" id)
+dstart=$(lines d)
+filed b filed dm "$user_c" "$unopened" --forge-key
+told d false "$dstart" "client d was not told of the forged direct message's report"
+reads d "$report_id" '"check":"not_verified","verdict":"wrong_key","content":""' \
+	"a direct message's report with a key that does not open it was not refused by client d"
+if grep -qF "never opened" "$work_dir/d.out"; then
+	fail "client d printed the text of a report whose key does not open it"
+fi
 said b c 1 "harmless $run_tag"
 dstart=$(lines d)
 filed c filed room 1 "$message_id"
