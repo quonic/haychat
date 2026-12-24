@@ -26,10 +26,10 @@ a server you run yourself, with a lightweight native client for Windows and Linu
 - **Encrypted transport:** Ed25519 identities, a hybrid X25519 + ML-KEM-768 (post-quantum) key
   exchange and XChaCha20-Poly1305, with the server's key pinned on first connect. No passwords:
   your identity key is your account.
-- **End-to-end encryption:** direct messages (once both people's clients have set it up), and
-  rooms created as encrypted: their messages, files, voice and video. The server cannot read
-  them, but it sees who writes to whom and when. It can read every other room (see
-  [docs/protocol.md](docs/protocol.md)).
+- **End-to-end encryption:** direct messages (once both people have signed in with a client that
+  supports it), and rooms created as encrypted: their messages, files, voice and video. The
+  server cannot read them, but it sees who writes to whom and when. It can read every other
+  room (see [docs/protocol.md](docs/protocol.md)).
 - **Small footprint:** written in [Odin](https://odin-lang.org/), with its own immediate-mode UI
   on SDL3, a single-process server, and PostgreSQL for storage.
 

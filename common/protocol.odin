@@ -241,9 +241,9 @@ MessageType :: enum {
 	ClientRequestJoinRoom, // Retired
 	ServerRoomJoin, // Retired
 	ClientLeaveRoom, // ClientLeaveRoomPayload: leave a non-public room (protocol 15)
+	ServerRoomLeave, // Retired
 	// Retired: ClientCreateRoom, ClientDeleteRoom and their Server counterparts below create
 	// and delete rooms, and RoomSummary carries a room's details.
-	ServerRoomLeave,
 	ClientRequestCreateRoom,
 	ServerRoomCreate,
 	ClientRequestDeleteRoom,
@@ -345,6 +345,7 @@ MessageType :: enum {
 	ClientStoreFile,
 	ServerStoreFileResponse,
 	ServerProtocolError, // ProtocolErrorResponse: a request was refused or not understood
+	// Retired: file management goes on.
 	ClientUploadFile,
 	ServerUploadFileResponse,
 	ClientDownloadFile,
@@ -526,7 +527,7 @@ MessageType :: enum {
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
-// the server. Every other member but None is live and pinned (protocol_test.odin checks both).
+// both. Every other member is pinned (protocol_test.odin), so a new one must be too.
 messageTypeIsRetired :: proc(messageType: MessageType) -> bool {
 	#partial switch messageType {
 	case .Pong,

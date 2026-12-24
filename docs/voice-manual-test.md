@@ -369,9 +369,9 @@ the DLLs copied as the README says.
    talks. Check both voice activity and push-to-talk.
 5. **Per-user volume and Mute for me:** still joined with a second person (a third helps), open
    the server's settings (the gear in its sidebar header) → **Voice**. Move their slider to
-   0 %, 50 %, 100 % and 200 %: their loudness follows at once without a gap, and 200 % does not
-   clip harshly on normal speech. Choose **Mute for me**: they go silent for you only, still
-   see you as unmuted, and the third person still hears them. Do both again from their row's
+   0 %, 50 %, 100 % and 200 %: their loudness follows at once without a gap. Note any clipping
+   on loud speech at 200 %. Choose **Mute for me**: they go silent for you only, still see you
+   as unmuted, and the third person still hears them. Do both again from their row's
    right-click menu in the channel list. Leave and rejoin voice, then restart the client: the
    settings are kept.
 6. **Mute and deafen:** mute stops sending at once, and the other side sees "muted". Deafen

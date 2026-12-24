@@ -1521,7 +1521,11 @@ testMainRouterRefusesEveryRetiredMessageType :: proc(t: ^testing.T) {
 		assert(
 			refusal.messageType == .ServerProtocolError &&
 			cbor.unmarshal(refusal.payload, &refusalPayload) == nil,
-			fmt.tprintf("expected a protocol error for %v, got %v", messageType, refusal.messageType),
+			fmt.tprintf(
+				"expected a protocol error for %v, got %v",
+				messageType,
+				refusal.messageType,
+			),
 		)
 		defer delete(refusalPayload.message)
 		assert(

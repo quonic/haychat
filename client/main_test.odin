@@ -1189,6 +1189,46 @@ testClientServerTransportDecodesVoiceControlIntoRuntimeEvents :: proc(t: ^testin
 	)
 }
 
+// #33: the client handles no retired message type either, so a live server message listed as
+// retired by mistake fails here.
+@(test)
+testClientHandlesNoRetiredMessageType :: proc(t: ^testing.T) {
+	server := Server {
+		id   = 98,
+		name = "Retired Server",
+		host = "localhost",
+		port = common.DEFAULT_SERVER_PORT,
+	}
+	config := testConfigWithServers({server})
+	defer Config_deinit(&config)
+
+	transport, serverTransport, ok := buildEstablishedTransportPair(server, config)
+	assert(ok, "expected transport pair setup to succeed")
+	defer ClientServerTransport_deinit(&transport)
+	defer common.TransportState_deinit(&serverTransport)
+
+	for messageType in common.MessageType {
+		if !common.messageTypeIsRetired(messageType) {
+			continue
+		}
+		event, eventOK := ClientServerTransport_translateRuntimeOpenedPacket(
+			&transport,
+			common.Packet{messageType = messageType},
+		)
+		defer ClientTransportRuntimeEvent_deinit(&event)
+		testing.expectf(
+			t,
+			eventOK &&
+			event.kind == .ProtocolError &&
+			event.message == fmt.tprintf("unexpected runtime message type: %v", messageType),
+			"expected the client to know no %v, got %v %q",
+			messageType,
+			event.kind,
+			event.message,
+		)
+	}
+}
+
 @(test)
 testClientServerTransportTranslatesProtocolErrorIntoRuntimeEvent :: proc(t: ^testing.T) {
 	server := Server {
