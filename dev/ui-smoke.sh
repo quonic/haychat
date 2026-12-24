@@ -128,12 +128,14 @@ set -euo pipefail
 #      (`save-path`), which must hold no key, and imports another (`attach-file`) through its
 #      confirmation: one change, and a server that is not added while its box is empty.
 #      Key backup (#84): in Settings → Keys alice is refused a short passphrase, writes a backup
-#      (`save-path` answers the dialog), and restores it over her own profile (`attach-file`):
-#      the confirmation, whose button is dead until its box is ticked, then the note, and
-#      #general is back. After her window has closed, a second one with an empty profile
-#      restores the same file from its first-run screen, through the same confirmation, signs
-#      in as alice, and opens bob's old encrypted message. No output shows the passphrase. There
-#      Settings → Storage lists what the window keeps of the server (#85), and deletes it.
+#      (`save-path` answers the dialog), and opens it again (`attach-file`): "Only add the
+#      messages this computer lacks" (#85) finds nothing lacking. Then she restores it over her
+#      own profile: the confirmation, whose button is dead until its box is ticked, then the
+#      note, and #general is back. After her window has closed, a second one with an empty
+#      profile restores the same file from its first-run screen, through the same confirmation,
+#      signs in as alice, and opens bob's old encrypted message. No output shows the passphrase.
+#      There Settings → Storage lists what the window keeps of the server (#85), and deletes it,
+#      and "Only add…" brings it back from the backup.
 #  18. a second start on a profile (#168): a plain window (no script) runs on a fresh profile;
 #      starting the client on it again exits at once with code 0, and the first window says it
 #      was asked to come to the front. With a headless client on the profile nobody answers:
@@ -1247,9 +1249,11 @@ click-id settings-import-confirm
 wait-text "The settings are imported." 5000
 screenshot $screenshot_dir/75d-settings-imported.bmp
 # Key backup (#84). attach-file and save-path answer the Keys page's file dialogs while it is
-# shown. The page is longer than the window: the pointer scrolls to its end for the restore.
+# shown. The page is longer than the window: the pointer scrolls to its end for the restore. The
+# messages of alice's encrypted direct conversation go along (#85), which is what the box is for.
 click-id settings-tab 3
 wait-text "Back up your keys" 5000
+wait-id 20000 keys-export-messages
 click-id keys-export-passphrase
 type "too short"
 click-id keys-export
@@ -1271,15 +1275,23 @@ click-id keys-import-passphrase
 type "$key_passphrase"
 screenshot $screenshot_dir/78-keys-restore.bmp
 click-id keys-restore
-wait-text "Go back to this backup?" 30000
-wait-text "HayChat will connect to:" 1000
+wait-text "Use this backup?" 30000
+click-id keys-add-messages
+wait-text "No messages were added. This computer has them already." 30000
+screenshot $screenshot_dir/78b-keys-nothing-added.bmp
+scroll 700 400 40
+wait 200
+click-id keys-import-passphrase
+type "$key_passphrase"
+click-id keys-restore
+wait-text "Use this backup?" 30000
 screenshot $screenshot_dir/79-keys-confirm.bmp
 scroll 700 400 40
 wait 200
 # Without the box the button does nothing.
 click-id keys-confirm
 wait 500
-assert-text "Go back to this backup?"
+assert-text "Use this backup?"
 click-id keys-accept
 screenshot $screenshot_dir/79b-keys-accepted.bmp
 click-id keys-confirm
@@ -1340,6 +1352,24 @@ wait-id 5000 storage-delete-confirm 0
 click-id storage-delete-confirm 0
 wait-text "No messages are kept on this device yet." 10000
 screenshot $screenshot_dir/84d-storage-empty.bmp
+# The backup is of this very account now, so its messages can come back without the rest of it.
+click-id settings-tab 3
+wait-text "Back up your keys" 5000
+attach-file $key_backup
+scroll 700 400 40
+wait 200
+click-id keys-import-passphrase
+type "$key_passphrase"
+click-id keys-restore
+wait-text "Use this backup?" 30000
+screenshot $screenshot_dir/84e-keys-add.bmp
+click-id keys-add-messages
+# What was added is told where the page begins.
+wait-id 30000 keys-export-passphrase
+wait 1000
+screenshot $screenshot_dir/84f-keys-added.bmp
+click-id settings-tab 5
+wait-id 20000 storage-delete 0
 click-id rail-settings
 wait-text "$dm_message" 5000
 quit
@@ -1738,8 +1768,10 @@ if grep -qF -- "$key_passphrase" "$work_dir"/{alice,restored}.{out,err}; then
 	fail "[keys] a window printed the passphrase of the backup"
 fi
 
-if compgen -G "$work_dir/profile-restored/haychat/cache/*/*" >/dev/null; then
-	fail "[storage] cache files are left: $(ls "$work_dir"/profile-restored/haychat/cache/*)"
+compgen -G "$work_dir/profile-restored/haychat/cache/*/*.hcmsgs" >/dev/null ||
+	fail "[keys] the messages of the backup are not in the restored profile"
+if compgen -G "$work_dir/profile-*/haychat/*.import-*" >/dev/null; then
+	fail "[keys] an import left $(ls -d "$work_dir"/profile-*/haychat/*.import-*)"
 fi
 compgen -G "$work_dir/profile-alice/haychat/cache/*/*.hcmsgs" >/dev/null ||
 	fail "[storage] alice's window kept no messages"
