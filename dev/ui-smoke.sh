@@ -63,7 +63,8 @@ set -euo pipefail
 #      must find the role with those permissions. The new role ranks lowest: she picks the one
 #      above it in the list and moves it below with Alt+Down, then back with its Up button
 #      (protocol 47, #113), and bob must get both orders. After step 13 she opens #general's
-#      Permissions page and gives another role Manage messages there; Everyone's cell for it does nothing.
+#      Permissions page and gives another role Manage messages there; Everyone's cell for it
+#      does nothing.
 #  13. registration (protocol 25): before the window opens, headless erin asks to sign up with
 #      an operator's code (deploy/sql/create-invite.sql) while the server is briefly in
 #      Invite + approval mode, so her request waits. alice's sidebar gear shows the approver

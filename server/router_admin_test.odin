@@ -923,11 +923,8 @@ testMainRouterRefusesABannedSignIn :: proc(t: ^testing.T) {
 		h := routerTestHarness_init()
 		defer routerTestHarness_deinit(&h)
 		peerID := u32(1)
-		routerTestSendIdentityRequest(
-			&h,
-			peerID,
-			common.DatabaseUserIdentityRequest{nickname = strings.clone("banned-user")},
-		)
+		signIn := routerTestSignIn(&h, peerID, "banned-user")
+		defer common.TransportState_deinit(&signIn.transport)
 		identityQuery := routerPollDatabaseQuery(&h)
 		defer IPC__database_query_request_deinit(identityQuery.request)
 		MainRouterState_handleDatabaseResult(
@@ -944,9 +941,7 @@ testMainRouterRefusesABannedSignIn :: proc(t: ^testing.T) {
 				},
 			},
 		)
-		failureSend := routerPollNetworkSend(&h)
-		defer delete(failureSend.data)
-		failurePacket := routerDecodePacketBytes(failureSend.data)
+		failurePacket := routerTestOpenInnerPacket(&h, &signIn.transport)
 		defer delete(failurePacket.payload)
 		assert(failurePacket.messageType == .ServerAuthFailure, "expected the sign-in refused")
 		failure: common.ServerAuthFailurePayload

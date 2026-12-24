@@ -64,6 +64,16 @@ conversations closes them again. They apply to that server only and are kept in 
   The same goes for "Too many connections from your network; try again later": many people
   behind one address (a school, a VPN) connected at the same moment, and the client gets in as
   soon as the server lets that address through again.
+- **"This client and the server speak different protocol versions".** Update the client, or wait
+  until the server is updated: the client tries again every half minute and connects as soon as
+  the versions match (see [protocol.md](protocol.md)).
+- **"The sign-in was refused before the connection was encrypted".** Nobody can tell who sent
+  such a refusal, the server or someone on the network, so the client does not repeat what it said
+  and just tries again. If it keeps happening, ask the server's operator to look for
+  `Refused a sign-in` in the server's log: the line gives the reason. Without such a line the
+  refusal did not come from the server, or it was the limit on connections from one network,
+  which the server logs only at the debug level. A ban or a name in use is always reported
+  encrypted, with its own text.
 
 **Failures that stop retrying.** Some causes cannot fix themselves, so the client stops and says
 what to do:
@@ -73,7 +83,6 @@ what to do:
   settings** in the banner goes to the one the server uses).
 - The server's identity key does not match the pinned one (expected after a server reset or
   reinstall): **Trust the new key** replaces the pin, saves the config, and reconnects.
-- The client and server speak different protocol versions (see [protocol.md](protocol.md)).
 - The display name is too short or too long, or the identity key in the config is corrupt.
 - The account was kicked or banned: the banner says **Kicked** or **Banned** with the reason,
   and **Retry now** connects again (after a kick, or once the ban is lifted).
@@ -687,9 +696,14 @@ you have no backup, nobody can give the account back, not even the server's admi
   says "🔒 End-to-end encrypted", and each encrypted message carries a 🔒. The server stores
   and forwards it without being able to read it; it still sees who wrote to whom and when.
 - **"Setting up encryption…".** The first time you write to someone after starting HayChat, the
-  client fetches their key. A message you send meanwhile, with or without files, waits ("Waiting
-  to send: …") and goes out, in order, as soon as the key is there. Messages that are still
-  waiting when you close HayChat are not sent.
+  client fetches their key; after a reconnect it checks that the key it has is still theirs. A
+  message you send meanwhile, with or without files, waits ("Waiting to send: …") and goes out, in
+  order, as soon as the key is there. If the server cannot answer (its database is away for a
+  moment, say), HayChat asks again by itself, after 2 seconds and then less and less often, up to
+  about once a minute. After a few tries the note says "Still waiting for <name>'s encryption key
+  from the server. Your message goes out by itself.": you need not send it again. The same goes for
+  encrypted rooms ("Still waiting for encryption keys from the server…") and for adding someone to
+  one. Messages that are still waiting when you close HayChat are not sent.
 - **When encryption is not possible.** If the other person has not set up encryption yet (they
   have not signed in since their server was updated), their key changed, or the server stops
   providing a key it gave before, the composer is replaced by a banner saying why. Once a

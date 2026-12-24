@@ -283,3 +283,146 @@ testRouterWipesTheOpenedPayload :: proc(t: ^testing.T) {
 	routerTestExpectNoNetworkMessage(&h, "a Ping")
 	routerTestExpectNoDatabaseQuery(&h, "a Ping")
 }
+
+// #197: the text of a room message through the router: decoded from the sender's packet, handed
+// to the database, and back from it to the members, with nothing given back that still held it.
+@(test)
+testRouterWipesTheTextOfMessages :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	senderKey: common.IdentityPrivateKeyBytes
+	sender := routerCompleteHandshake(&h, 1, identityPrivateKeyOut = &senderKey)
+	defer common.TransportState_deinit(&sender)
+	session, sessionOK := MainRouterState_getPeerSession(&h.state, 1)
+	assert(sessionOK, "expected the sender's session")
+	marker := "said in this room only"
+	// As long as a message may be (see the client's testRuntimeDispatchWipesTheTextOfMessages).
+	line := "said in this room only. "
+	text := strings.repeat(line, common.CHAT_MESSAGE_MAX_BYTES / len(line))
+	defer delete(text)
+	recorder := SecretFreeRecorder {
+		secrets = []string{marker},
+	}
+	chat := routerTestSignedChat(&h, senderKey, 1, session.authenticatedUserID, text)
+	routerSecretWipeTestReceive(&h, &sender, 1, .ClientChatMessage, chat, &recorder)
+	assert(
+		recorder.frees > 0 && recorder.givenBackSecret == 0,
+		fmt.tprintf("expected the decoded text wiped, %d blocks held it", recorder.givenBackSecret),
+	)
+
+	query := routerPollDatabaseQuery(&h)
+	{
+		context.allocator = secretFreeRecorderAllocator(&recorder)
+		post, postOK := query.request.(common.DatabasePostRoomChatMessageRequest)
+		assert(postOK && post.content == text, "expected the message handed to the database")
+		stored := common.StoredChatMessage {
+			id              = 17,
+			senderId        = session.authenticatedUserID,
+			senderNickname  = strings.clone("router-tester"),
+			roomId          = 1,
+			timestamp       = strings.clone("2026-07-14T00:00:00Z"),
+			content         = strings.clone(post.content),
+			clientMessageId = post.clientMessageId,
+			signature       = post.signature,
+		}
+		IPC__database_query_request_deinit(query.request)
+		readers := make([dynamic]int)
+		append(&readers, session.authenticatedUserID)
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			query.request_id,
+			{
+				success = true,
+				result = common.DatabasePostRoomChatMessageResult {
+					isMember = true,
+					storedMessage = stored,
+					recipientUserIDs = readers,
+				},
+			},
+		)
+		send := routerPollNetworkSend(&h)
+		delete(send.data)
+
+		// The other requests and results that own a text, which the queues free by kind.
+		direct := common.StoredDirectMessage {
+			content = strings.clone(text),
+			lastEdit = {content = strings.clone(text)},
+		}
+		directHistory := make([dynamic]common.StoredDirectMessage)
+		append(&directHistory, direct)
+		history := make([dynamic]common.StoredChatMessage)
+		append(&history, common.StoredChatMessage{content = strings.clone(text)})
+		conversations := make([dynamic]common.DirectConversationSummary)
+		append(&conversations, common.DirectConversationSummary{lastContent = strings.clone(text)})
+		IPC__database_query_request_deinit(
+			common.DatabasePostDirectMessageRequest{content = strings.clone(text)},
+		)
+		IPC__database_query_request_deinit(
+			common.DatabaseRegisterRequest{reason = strings.clone(text)},
+		)
+		results := []common.DatabaseQueryResult {
+			common.DatabaseDirectHistoryResult{messages = directHistory},
+			common.DatabaseRoomHistoryResult{messages = history},
+			common.DatabaseDirectConversationListResult{conversations = conversations},
+		}
+		for result in results {
+			IPC__database_query_response_deinit({success = true, result = result})
+		}
+	}
+	assert(
+		recorder.givenBackSecret == 0,
+		fmt.tprintf(
+			"expected no block given back with a message's text, got %d of %d",
+			recorder.givenBackSecret,
+			recorder.frees,
+		),
+	)
+}
+
+// #197: the statement parameters made from a text are wiped, whatever PostgreSQL says. Without a
+// connection libpq answers every statement at once with no result, so no database is needed. A C
+// string is freed without its size, which a SecretFreeRecorder cannot look at, so the statements
+// run over an arena, where every block stays as it was when it was freed.
+@(test)
+testStatementsWipeTheTextInTheirParameters :: proc(t: ^testing.T) {
+	_ = t
+	text := "said in this room only"
+	statements := [?]proc(text: string) -> common.DatabaseQueryResponse {
+		proc(text: string) -> common.DatabaseQueryResponse {
+			return databaseExecutePostRoomChatMessage(nil, {roomId = 1, content = text})
+		},
+		proc(text: string) -> common.DatabaseQueryResponse {
+			return databaseExecutePostDirectMessage(nil, {recipientId = 3, content = text})
+		},
+		proc(text: string) -> common.DatabaseQueryResponse {
+			return databaseExecuteMessageChange(nil, {action = .EditRoom, content = text})
+		},
+		proc(text: string) -> common.DatabaseQueryResponse {
+			return databaseExecuteMessageChange(nil, {action = .EditDirect, content = text})
+		},
+		proc(text: string) -> common.DatabaseQueryResponse {
+			return databaseExecuteRegister(nil, {nickname = "new", reason = text})
+		},
+	}
+	buffer := make([]u8, 64 * 1024)
+	defer delete(buffer)
+	for statement, index in statements {
+		arena: mem.Arena
+		mem.arena_init(&arena, buffer)
+		context.allocator = mem.arena_allocator(&arena)
+		response := statement(text)
+		assert(
+			!response.success && arena.offset > len(text),
+			fmt.tprintf("expected statement %d to fail without a connection", index),
+		)
+		assert(
+			!strings.contains(string(buffer), text),
+			fmt.tprintf("expected statement %d to leave no copy of the text", index),
+		)
+	}
+}

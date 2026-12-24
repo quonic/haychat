@@ -724,8 +724,10 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// UserSummary.encryptionKey in place of hasEncryptionKey); 44
 	// added the VideoNack datagram, VideoReceiverReportEntry's fragment counts (#223) and
 	// ServerVideoDrops (#232); 45 added ServerPermission.ManageMessages and
-	// RoomPermission.ManageMessages (#154), whose holders delete other people's room messages; 47
-	// made role management, kick, ban and rename permissions for roles, limited by rank (#113:
+	// RoomPermission.ManageMessages (#154), whose holders delete other people's room messages; 46
+	// sealed the answer to the sign-in (#290: ServerAuthSuccess, ServerRegistrationRequired and
+	// ServerAuthFailure once the session has keys; no payload or enum changed); 47 made role
+	// management, kick, ban and rename permissions for roles, limited by rank (#113:
 	// RoleSummary.position, ClientAdminMoveRole in place of ClientAdminSaveRole.position), and
 	// added the moderation log and the bans.
 	assert(

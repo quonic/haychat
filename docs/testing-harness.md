@@ -50,7 +50,9 @@ At startup the harness starts the network worker, which connects in the backgrou
 the GUI does, and waits for the selected server to sign in. Every attempt prints a
 `connecting` event. An attempt that fails for a reason that can go away (the server is down or
 unreachable) prints `connect_failed` with `"retryable":true` and is retried after 1, 2, 4, …
-seconds, capped at 30 s. Startup ends with:
+seconds, capped at 30 s. A protocol version mismatch (`failure` `ProtocolMismatch`) is retried
+too, after 24 to 30 s each time, so with the default `--connect-timeout` (15 s) it is the only
+attempt, and startup then ends as `Timeout` with exit code 2. Startup ends with:
 
 - `connected`: commands are read from then on.
 - `registration_required` (protocol 25): the key has no account and the server asks it to sign
@@ -58,8 +60,8 @@ seconds, capped at 30 s. Startup ends with:
   the server answered the code instead: `registration_result` (`pending`, `refused`), or
   `registration_result` `created` followed by `connected`.
 - `connect_failed` with `"retryable":false`: a failure retrying cannot fix (the name is taken,
-  the server key changed, a protocol version mismatch, an invalid name or identity key).
-  `message` explains it in the GUI's words; exit code 2.
+  the server key changed, an invalid name or identity key). `message` explains it in the GUI's
+  words; exit code 2.
 - `connect_failed` with `"failure":"Timeout"` when `--connect-timeout` passes first; exit
   code 2.
 
@@ -140,7 +142,7 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `room-log-entry ROOM_ID add\|remove\|add-manager\|remove-manager\|leave USER_ID [unsigned]` | Builds the next entry on this client's verified head, signed by this account or (`unsigned`) with no actor and no signature, and prints it as hex (`entry`, `version`) without sending it or checking the log's rules, so a proof can insert it behind the server's back. The target's key must be pinned or named by the log. |
 | `room-log-status [ROOM_ID]` | Admins (protocol 35, #196): replays the stored member log of encrypted room ROOM_ID, or of every encrypted room (no ROOM_ID), on the server. `ok` (`serverID`, `roomID`) means it went out; the answer is `room_log_status` with `roomID` (0 for every room), `checkedRooms`, `damagedRooms` and `rooms`: for one room its status, for every room the damaged ones only, each `{roomID, storedVersion, entryCount, goodVersion, failingVersion, error, damaged}` (`error` the `RoomLogError` name, `""` for none). Refusals are `protocol_error`: `Admin permission required`, `Room not found`, `This room is not encrypted`. |
 | `room-log-truncate ROOM_ID VERSION` | Admins (protocol 35): truncates a damaged member log to VERSION, which must be its `goodVersion`. `ok` (`serverID`, `roomID`, `toVersion`) means it went out; the answer is `admin_result` with `action` `room-log-truncate` and `roomID`, and every member, manager and former member's client gets `room_log` (a client that had verified a later version reports `"status":"failed","logError":"Rollback"`). Refusals: `This room's member list is not damaged`, `The member list can only be truncated to the last version that replays; check it again`, `No version of this room's member list replays; delete the room instead`, and those of `room-log-status`. |
-| `user-keys USER_ID` | Asks the server for the account's encryption key bundle (protocol 16). The result is `serverID`, `userID` and `requested` (false when a fetch for it was already on its way); the answer, checked and pinned, arrives as a `user_keys` event. Not for yourself. See [Encryption Keys](#encryption-keys). |
+| `user-keys USER_ID` | Asks the server for the account's encryption key bundle (protocol 16). The result is `serverID`, `userID` and `requested` (false when a fetch for it was already on its way, or waits for the pause after a refused one, #285); the answer, checked and pinned, arrives as a `user_keys` event. Not for yourself. See [Encryption Keys](#encryption-keys). |
 | `verify USER_ID` | Mark as verified, after comparing `safetyNumber` with the other side's: the result has the `user_keys` fields with `keyState` `verified`. In `key_changed` it trusts the key the server now offers and marks it verified, like the GUI dialog. `ok:false` ("refused in key state ...") without a pin, or while the key is missing or invalid. |
 | `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, sealed with the rest of the line. See [Key Backups](#key-backups). |
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
@@ -231,15 +233,17 @@ Every runtime event the client applies is printed first. Keys always come in the
 
 In `connect_failed`, `message` is the explanation the GUI shows, `detail` the raw reason from
 the transport or server, and `failure` its kind: `Unreachable` or `Other` (both retried),
-`NameUnavailable`, `ServerKeyChanged`, `ProtocolMismatch`, `InvalidName`, `InvalidIdentity`,
-`Kicked`, `Banned` (protocol 14: a banned account's sign-in), `RegistrationRequired` (a
-sign-up session the server ended, "Sign-up ended: …"), `RegistrationPending` (a session that
-ended while its request waits; `reconnect` is Check again), `RegistrationDeclined`,
-`RegistrationBusy` ("Too many sign-ups are in progress", retried), `AccountCheckFailed` (the
-server's database refused the statement that looks the account up; the error is in the server's
-log), or the harness's own `NoServer` and `Timeout`. `retryable` is true when the worker will try again
-in `retryInMS`; when it is false nothing retries until `reconnect` (or, at startup, the harness
-exits with code 2).
+`NameUnavailable`, `ServerKeyChanged`, `ProtocolMismatch` (retried at the longest back-off since
+protocol 46), `InvalidName`, `InvalidIdentity`, `Kicked`, `Banned` (protocol 14: a banned
+account's sign-in; since protocol 46 every kind but `ProtocolMismatch` that comes from the
+server's words needs a sealed refusal, and an unencrypted one is `Other`, with the client's own
+text), `RegistrationRequired` (a sign-up session the server ended, "Sign-up ended: …"),
+`RegistrationPending` (a session that ended while its request waits; `reconnect` is Check again),
+`RegistrationDeclined`, `RegistrationBusy` ("Too many sign-ups are in progress", retried),
+`AccountCheckFailed` (the server's database refused the statement that looks the account up; the
+error is in the server's log), or the harness's own `NoServer` and `Timeout`. `retryable` is true
+when the worker will try again in `retryInMS`; when it is false nothing retries until `reconnect`
+(or, at startup, the harness exits with code 2).
 
 After `disconnected` the worker reconnects with the same backoff; `retryInMS` is the delay
 before its first attempt.
@@ -943,6 +947,12 @@ and turns ke's and kf's bundles into version 1 rows: at the next sign-in ka repo
 `key_changed` unasked, ke, whose pin proves it had updated, as `not_provided`, and kf, never
 pinned, as `outdated`. `dm` to each of them is refused, and once kf signs in again ka can
 encrypt to it.
+For refused requests (#285) SQL renames a table for a moment, so the server refuses what needs it
+(`protocol_error`): the fetch of qb's key for qa's first `dm`, of qc's for a `room-add`, and the
+distribution of qa's first chain in an encrypted room. With the table back and no further command,
+qa's client asks again after its pause (2 to 3 seconds after the first refusal, 5 to 7.5 after the
+second) and the message (`direct_queue`, `room_queue` with `state` `sent`) and the add (`room_log`)
+go out, each once.
 
 ## Read State
 
@@ -965,9 +975,9 @@ the agent's back.
 
 Protocol 25 (#43 G2, plan D12-D19). A key without an account on a server that is not Open, or
 any key sent with `registering` (`--register`, **Use an invite code**, or an invite link), gets
-the plaintext `ServerRegistrationRequired`; the transport is then active but registering, and
-the only thing it sends is a sealed `ClientRegister`. `status` reports `"connection":
-"registering"` meanwhile.
+`ServerRegistrationRequired` (sealed); the transport is then active but registering, and the only
+thing it sends is a sealed `ClientRegister`. `status` reports `"connection": "registering"`
+meanwhile.
 
 Start a client that signs up with a code:
 
@@ -1435,11 +1445,30 @@ so the proofs after it find the server as it was. Steps 8 and 9 need a database 
 create databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev/live-proof.sh`
 passes its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
 
-`./dev.sh live --all` runs it after the live client tests. Step 2 relies on Public rooms: a new
-account joins every Public room, and the server creates `#general` (room 1) on an empty
-database before it reports readiness, which `dev/live-proof.sh` checks before any client
-connects. If the sender is not a member of room 1 the server answers with
-`protocol_error "Not a room member"` and step 2 fails with a `[two-client]` message.
+`./dev.sh live --sign-in` runs `dev/sign-in-proof.sh` (also part of `--all`, after the
+registration proof): what somebody on the network can read of a sign-in (protocol 46, #290).
+Headless clients connect through `dev/tools/udp-tap SERVER_IP:PORT CAPTURE`, a UDP forwarder on
+a free port of 127.0.0.1 that writes every datagram to `CAPTURE.to-server` and
+`CAPTURE.to-client`, and the proof searches those files:
+
+1. bob signs in. His name and the field names of `ClientHello`, `ClientAuthRequest` and
+   `ServerHello` are readable; none of the field names of `ServerAuthSuccess` is.
+2. A ban with a reason, made in SQL, ends his session and refuses his `reconnect`. The harness
+   prints the reason (`session_ended`, `connect_failed` `Banned`); the recording has neither it
+   nor the sentence.
+3. The server is Invite only and carol gets `registration_required`: neither the text nor the
+   mode is in the recording. She registers with a code from `create-invite.sql`, which is not in
+   it either.
+
+Every search first has to find something that is readable, so an empty recording fails. The proof
+restores the server's registration mode.
+
+`./dev.sh live --all` runs the harness smoke test (`dev/harness-smoke.sh`, above) after the live
+client tests. Its step 2 relies on Public rooms: a new account joins every Public room, and the
+server creates `#general` (room 1) on an empty database before it reports readiness, which
+`dev/live-proof.sh` checks before any client connects. If the sender is not a member of room 1
+the server answers with `protocol_error "Not a room member"` and step 2 fails with a
+`[two-client]` message.
 
 ### Database Connection Proof
 
@@ -1448,9 +1477,9 @@ connects. If the sender is not a member of room 1 the server answers with
 
 1. A server started while another one runs on the same database logs that it waits, and starts
    once the first is stopped. That one is killed, and the next starts at once.
-2. ann and ben are connected. A second server on their database, on another UDP port, exits with
-   status 1 and a `[Startup]` line that names the database. While it waits,
-   `deploy/sql/make-admin.sql` makes ann an admin and messages go through.
+2. ann, ben and dot, who only listens, are connected. A second server on their database, on
+   another UDP port, exits with status 1 and a `[Startup]` line that names the database. While it
+   waits, `deploy/sql/make-admin.sql` makes ann an admin and messages go through.
 3. While the insert of a message of ann's is under way (a trigger holds it), PostgreSQL ends the
    server's sessions (`pg_terminate_backend`) and takes no new ones. That message gets a
    `protocol_error` with "The server lost its database connection before it knew whether this
@@ -1461,8 +1490,11 @@ connects. If the sender is not a member of room 1 the server answers with
    messages, holds the lock again, and ben gets `account_updated`.
 4. PostgreSQL is stopped for a few seconds. A room message, an encrypted direct message and an
    upload (`attachment_error`) are refused, and cat, a new client, gets `connect_failed` with
-   `"retryable":true`. PostgreSQL starts: cat gets in by herself, all three work, and the server's
-   log has exactly one line for each loss and each return.
+   `"retryable":true`. ann's first message to dot needs dot's encryption key, which is refused as
+   well (a `protocol_error` with an empty `clientMessageID`), so the message waits
+   (`"queued":true`). PostgreSQL starts: ann's client asks for the key again by itself (#285) and
+   the message goes out encrypted (`direct_queue` with `"state":"sent"`), cat gets in by herself,
+   all three work, and the server's log has exactly one line for each loss and each return.
 5. On a database of its own, a `psql` session waits for the lock when the server's sessions are
    ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
    exits with status 1. This runs beside the other steps, so the proof takes a little over a minute.
@@ -1483,7 +1515,7 @@ times a normal run, the compile included:
 | Step | Limit |
 | --- | --- |
 | Live client tests (startup auth, room chat, direct message, in-process voice) | 20 min |
-| `dev/harness-smoke.sh`, `dev/admin-proof.sh`, `dev/room-access-proof.sh`, `dev/registration-proof.sh`, `dev/database-proof.sh` | 10 min each |
+| `dev/harness-smoke.sh`, `dev/admin-proof.sh`, `dev/room-access-proof.sh`, `dev/registration-proof.sh`, `dev/sign-in-proof.sh`, `dev/database-proof.sh` | 10 min each |
 | `dev/voice-proof.sh`, `dev/ui-smoke.sh` | 15 min each |
 | `dev/e2ee-proof.sh` | 20 min |
 | Server SQL proof (`HAYCHAT_DATABASE_SQL_TEST=1 odin test server`) | 20 min |

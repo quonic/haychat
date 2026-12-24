@@ -360,13 +360,15 @@ IPC__state_init :: proc() {
 	IPC_Ring_init(&ipcState.storage_queue)
 }
 
-// Exhaustive on purpose: a new request variant must decide what it owns.
+// Exhaustive on purpose: a new request variant must decide what it owns. The text of messages and
+// a sign-up's reason are wiped (#197).
 IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest) {
 	switch r in request {
 	case common.DatabaseUserIdentityRequest:
 		delete(r.nickname)
 	case common.DatabasePostRoomChatMessageRequest:
-		delete(r.content)
+		content := r.content
+		common.wipeAndDeleteString(&content)
 		delete(r.sealed)
 		attachments := r.attachments
 		common.AttachmentRefs_deinit(&attachments)
@@ -384,7 +386,8 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	case common.DatabaseRoomPermissionsRequest:
 		delete(r.roles)
 	case common.DatabasePostDirectMessageRequest:
-		delete(r.content)
+		content := r.content
+		common.wipeAndDeleteString(&content)
 		delete(r.envelope)
 		attachments := r.attachments
 		common.AttachmentRefs_deinit(&attachments)
@@ -400,7 +403,8 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 		delete(r.roleIds)
 	case common.DatabaseRegisterRequest:
 		delete(r.nickname)
-		delete(r.reason)
+		reason := r.reason
+		common.wipeAndDeleteString(&reason)
 	case common.DatabaseInviteRequest:
 		delete(r.note)
 		delete(r.roleIds)
@@ -449,7 +453,8 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 IPC__stored_chat_message_deinit :: proc(message: common.StoredChatMessage) {
 	delete(message.senderNickname)
 	delete(message.timestamp)
-	delete(message.content)
+	content := message.content
+	common.wipeAndDeleteString(&content)
 	delete(message.sealed)
 	attachments := message.attachments
 	common.AttachmentRefs_deinit(&attachments)
@@ -463,7 +468,8 @@ IPC__stored_direct_message_deinit :: proc(message: common.StoredDirectMessage) {
 	delete(message.senderNickname)
 	delete(message.recipientNickname)
 	delete(message.timestamp)
-	delete(message.content)
+	content := message.content
+	common.wipeAndDeleteString(&content)
 	delete(message.envelope)
 	attachments := message.attachments
 	common.AttachmentRefs_deinit(&attachments)
@@ -521,7 +527,8 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		for conversation in r.conversations {
 			delete(conversation.peerNickname)
 			delete(conversation.lastTimestamp)
-			delete(conversation.lastContent)
+			lastContent := conversation.lastContent
+			common.wipeAndDeleteString(&lastContent)
 			delete(conversation.lastEnvelope)
 			lastAttachments := conversation.lastAttachments
 			common.AttachmentRefs_deinit(&lastAttachments)

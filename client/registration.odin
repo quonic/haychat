@@ -51,7 +51,8 @@ SignUpForm :: struct {
 	linkInvite: LinkInvite,
 }
 
-// Zeroes a buffer's bytes and empties it.
+// Zeroes a buffer's bytes and empties it. Text removed from a buffer while it was edited is
+// already gone: ui.TextEdit wipes what a deletion leaves behind the end (#197).
 wipeBuffer :: proc(buffer: ^[dynamic]u8) {
 	if len(buffer) > 0 {
 		crypto.zero_explicit(raw_data(buffer[:]), len(buffer))
@@ -62,6 +63,7 @@ wipeBuffer :: proc(buffer: ^[dynamic]u8) {
 SignUpForm_deinit :: proc(form: ^SignUpForm) {
 	wipeBuffer(&form.code)
 	delete(form.code)
+	wipeBuffer(&form.reason)
 	delete(form.reason)
 	delete(form.error)
 	LinkInvite_deinit(&form.linkInvite)
@@ -78,7 +80,7 @@ SignUpForm_setError :: proc(form: ^SignUpForm, message: string) {
 State_wipeSignUpForm :: proc(state: ^State) {
 	form := &state.signUpForm
 	wipeBuffer(&form.code)
-	clear(&form.reason)
+	wipeBuffer(&form.reason)
 	SignUpForm_setError(form, "")
 }
 

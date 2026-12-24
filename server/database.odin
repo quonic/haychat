@@ -694,7 +694,7 @@ databaseExecutePostRoomChatMessage :: proc(
 	senderIDParam := databaseIntParam(request.senderId)
 	defer delete(senderIDParam)
 	contentCString, _ := strings.clone_to_cstring(request.content)
-	defer delete(contentCString)
+	defer common.wipeAndDeleteCString(&contentCString)
 	sealedHex := ""
 	chainIDHex := ""
 	sealed := len(request.sealed) > 0

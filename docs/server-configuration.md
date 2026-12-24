@@ -297,6 +297,11 @@ takes (16 per unit of `HAYCHAT_MAX_NETWORK_THREADS`), or to `0` and limit connec
 proxy. Refusals are logged with `HAYCHAT_LOG_LEVEL=debug` (`[Main] Handshake refused for
 ADDRESS: ...`).
 
+Every other refusal from before a connection is encrypted is logged at every level, once per
+connection: `[Main] Refused a sign-in on peer N before it had keys: REASON`, for example
+`Unsupported protocol version` for a client that has to be updated. Clients cannot show most of
+these reasons ([protocol.md](protocol.md#what-a-sign-in-shows-protocol-46)).
+
 ### Retired Variables
 
 The server no longer reads these. When one is set, startup prints `[Startup] NAME is no longer

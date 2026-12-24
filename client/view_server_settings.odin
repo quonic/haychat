@@ -15,7 +15,8 @@ import "ui"
 // -port, -save, -close, -forget-key, -remove, server-voice-volume, server-voice-mute.
 //
 // The Admin section (admins and holders of a permission used there, who see only the parts it
-// opens, admin_ui.odin), all with the server ID and then the user or room ID: admin-members-search (server ID only), admin-members-clear (server ID only),
+// opens, admin_ui.odin), all with the server ID and then the user or room ID:
+// admin-members-search (server ID only), admin-members-clear (server ID only),
 // admin-members-role (role ID, 0 any), admin-members-state (AdminMemberStateFilter: 0 any, 1
 // only banned, 2 not banned), admin-members-previous and admin-members-next (0 above the table,
 // 1 below); admin-member-rename, admin-member-role (Make admin / Remove admin),
@@ -37,7 +38,8 @@ import "ui"
 // (server ID). Removed files (protocol 29; admins), after Storage: admin-removals-refresh and
 // admin-removals-more (server ID). Moderation log (protocol 47; admins), after Removed files:
 // admin-moderation-refresh and admin-moderation-more (server ID), in view_moderation.odin.
-// Member logs (protocol 35, #196; admins), after the Moderation log: admin-room-logs-check (server ID), and per damaged room admin-room-log-truncate,
+// Member logs (protocol 35, #196; admins), after the Moderation log: admin-room-logs-check
+// (server ID), and per damaged room admin-room-log-truncate,
 // then in its confirmation admin-room-log-truncate-confirm and admin-room-log-truncate-cancel
 // (server and room ID). Video (#208; admins), after Member logs: admin-video-camera,
 // admin-video-screen, admin-video-field (server ID, then the VideoAdminField value),

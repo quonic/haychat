@@ -101,6 +101,11 @@ buildRoomView :: proc(state: ^State, allocator := context.temp_allocator) -> (vi
 		if log != nil && log.status == .Failed {
 			view.logFailed = true
 		}
+		// #285: messages wait, and the server did not answer a few times.
+		if text := State_roomKeyRetryText(state, serverID, state.selected_channel_id);
+		   len(text) > 0 {
+			view.status = text
+		}
 		if log != nil {
 			logLines = make([]TranscriptLine, len(log.events), allocator)
 			logTimes = make([]i64, len(log.events), allocator)

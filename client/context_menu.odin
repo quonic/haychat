@@ -121,7 +121,7 @@ ContextMenuState :: struct {
 }
 
 ContextMenuState_deinit :: proc(menu: ^ContextMenuState) {
-	delete(menu.selectionText)
+	common.wipeAndDeleteString(&menu.selectionText)
 	menu^ = {}
 }
 
@@ -155,8 +155,7 @@ State_openContextMenu :: proc(
 
 State_closeContextMenu :: proc(state: ^State) {
 	menu := &state.contextMenu
-	delete(menu.selectionText)
-	menu.selectionText = ""
+	common.wipeAndDeleteString(&menu.selectionText)
 	menu.target = nil
 	menu.confirmRemove = false
 	menu.confirmLeave = false
@@ -1338,6 +1337,6 @@ State_quoteIntoDraft :: proc(state: ^State, target: MessageMenuTarget, content: 
 	if len(quote) > room {
 		quote = quote[:ui.prevGraphemeBoundary(quote, room + 1)]
 	}
-	append(draft, quote)
+	common.appendWiping(draft, ..transmute([]u8)quote)
 	return composerInputID(target.serverID, target.kind, target.conversationID)
 }

@@ -6,15 +6,15 @@ import "core:strings"
 // Editing and deleting messages (protocol 30, issue #76,
 // docs/plan/2026-11-19-message-edit-delete.md).
 //
-// The author edits and deletes their own room and direct messages; admins delete any room
-// message (D1, D5), and since protocol 45 (#154) holders of ManageMessages delete other people's
-// messages in their rooms, of accounts they outrank (protocol 47, #113). An edit keeps the message's ID, attachments (D9)
-// and kind: an edit of a plaintext message is plaintext, signed under "haychat-room-edit-v1" or
-// "haychat-dm-edit-v1", and an edit of a sealed message is sealed (D11): a SealedRoomMessage on
-// the sender's current chain or a sealDirectMessage envelope, whose clientMessageId is the
-// edit's. Every author delete is signed ("haychat-room-delete-v1", "haychat-dm-delete-v1"; D6);
-// a moderator's room delete carries no signature, and clients show it as "Removed by the
-// server". A delete leaves a tombstone with the message's ID, sender, timestamp,
+// The author edits and deletes their own room and direct messages; admins delete any room message
+// (D1, D5), and since protocol 45 (#154) holders of ManageMessages delete other people's messages
+// in their rooms, of accounts they outrank (protocol 47, #113). An edit keeps the message's ID,
+// attachments (D9) and kind: an edit of a plaintext message is plaintext, signed under
+// "haychat-room-edit-v1" or "haychat-dm-edit-v1", and an edit of a sealed message is sealed (D11):
+// a SealedRoomMessage on the sender's current chain or a sealDirectMessage envelope, whose
+// clientMessageId is the edit's. Every author delete is signed ("haychat-room-delete-v1",
+// "haychat-dm-delete-v1"; D6); a moderator's room delete carries no signature, and clients show it
+// as "Removed by the server". A delete leaves a tombstone with the message's ID, sender, timestamp,
 // clientMessageId and chain position (D2, D7) and erases its content, sealed bytes, signature,
 // files (D8) and every edit.
 //
@@ -41,7 +41,7 @@ MessageEdit :: struct {
 
 MessageEdit_deinit :: proc(edit: ^MessageEdit) {
 	delete(edit.timestamp)
-	delete(edit.content)
+	wipeAndDeleteString(&edit.content)
 	delete(edit.sealed)
 	edit^ = {}
 }
@@ -120,9 +120,8 @@ ClientEditRoomMessagePayload :: struct {
 }
 
 ClientEditRoomMessagePayload_deinit :: proc(payload: ^ClientEditRoomMessagePayload) {
-	delete(payload.content)
+	wipeAndDeleteString(&payload.content)
 	delete(payload.sealed)
-	payload.content = ""
 	payload.sealed = nil
 }
 
@@ -184,9 +183,8 @@ ClientEditDirectMessagePayload :: struct {
 }
 
 ClientEditDirectMessagePayload_deinit :: proc(payload: ^ClientEditDirectMessagePayload) {
-	delete(payload.content)
+	wipeAndDeleteString(&payload.content)
 	delete(payload.envelope)
-	payload.content = ""
 	payload.envelope = nil
 }
 
@@ -325,9 +323,8 @@ DatabaseMessageChangeRequest :: struct {
 }
 
 DatabaseMessageChangeRequest_deinit :: proc(request: ^DatabaseMessageChangeRequest) {
-	delete(request.content)
+	wipeAndDeleteString(&request.content)
 	delete(request.sealed)
-	request.content = ""
 	request.sealed = nil
 }
 

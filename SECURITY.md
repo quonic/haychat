@@ -86,9 +86,11 @@ described here is one.
   Someone on the network at that moment can pose as the server; an invite link carries the key
   and rules this out. If the key changes later, the client refuses to connect.
 - **Part of the sign-in is visible on the network.** The first packets of a connection are not
-  encrypted. They show the display name, the public key (the same on every server), whether the
-  account is an admin, and why a sign-in was refused
-  ([#290](https://git.spyingwind.com/quonic/haychat/issues/290)).
+  encrypted yet. They show the display name, the public key (the same on every server) and
+  whether the client asks to sign up. The server's answer is encrypted, so nobody in between can
+  read the account's details or the text of a refusal. The sizes of the packets and what follows
+  them still tell how the sign-in ended. Someone who can change packets can also flip the request
+  to sign up ([#290](https://git.spyingwind.com/quonic/haychat/issues/290)).
 - **Removal reaches each client separately.** A removed member can still read what someone's
   client sends before that client has heard of the removal, and the server can delay that.
 - **A stolen `config.json` opens everything.** Whoever has it can sign in as that person and

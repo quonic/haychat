@@ -65,6 +65,7 @@ roomLogTestBegin :: proc() {
 	roomLogSendBridge = roomLogTestBridge
 	testRoomAdminUseStub()
 	e2eeFetchBridge = roomLogTestFetchBridge
+	e2eeFetchDigestsBridge = testDigestsBridgeTakesAll
 	e2eePublishBridge = roomLogTestPublishBridge
 }
 
@@ -78,6 +79,7 @@ roomLogTestEnd :: proc() {
 	roomLogSendBridge = ClientServerTransport_sendRoomLogRequest
 	testRoomAdminRestore()
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
 	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
 	sync.mutex_unlock(&roomAdminSendBridgeTestMutex)
@@ -394,6 +396,69 @@ testRoomLogCreateAddAndReplay :: proc(t: ^testing.T) {
 		State_roomAllowsVoice(&bob, ROOM_LOG_TEST_SERVER, ROOM_LOG_TEST_ROOM),
 		"expected chat and voice on in an encrypted room",
 	)
+}
+
+// #285: an add that waits for the new member's key, or for the room's log, survives refusals of
+// those fetches (the server's database is away) and goes out once, by itself.
+@(test)
+testRoomLogWaitingAddGoesOutAfterRefusedFetches :: proc(t: ^testing.T) {
+	roomLogTestBegin()
+	defer roomLogTestEnd()
+	defer free_all(context.temp_allocator)
+	_, serverKey, _ := common.generateIdentityKeyPair()
+	alice := roomLogTestState(serverKey, ROOM_LOG_TEST_ALICE, true)
+	defer State_deinit(&alice)
+	bob := roomLogTestState(serverKey, ROOM_LOG_TEST_BOB, false)
+	defer State_deinit(&bob)
+	alice.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	roomLogTestDirectory(&alice, {ROOM_LOG_TEST_ALICE}, ROOM_LOG_TEST_ALICE, ROOM_LOG_TEST_BOB)
+	create := roomLogTestCreateRoom(&alice)
+	roomLogTestDeliver(&alice, 0, 1, create)
+
+	assert(
+		len(State_addRoomMember(&alice, ROOM_LOG_TEST_SERVER, ROOM_LOG_TEST_ROOM,
+			ROOM_LOG_TEST_BOB)) == 0,
+		"expected the add to wait for bob's key",
+	)
+	for failure in 1 ..= 3 {
+		fetching := State_e2eeIsFetching(&alice, ROOM_LOG_TEST_SERVER, ROOM_LOG_TEST_BOB)
+		assert(fetching, fmt.tprintf("expected fetch %d on its way", failure))
+		e2eeRetryTestRefuse(&alice, ROOM_LOG_TEST_SERVER)
+		assert(
+			!State_e2eeIsFetching(&alice, ROOM_LOG_TEST_SERVER, ROOM_LOG_TEST_BOB),
+			"expected the refusal to end the fetch",
+		)
+		e2eeRetryTestAdvance(&alice, e2eeRetryTestPauseMS(failure))
+	}
+	// Meanwhile the log has to be read again, and that is refused too.
+	log := State_findRoomLog(&alice, ROOM_LOG_TEST_SERVER, ROOM_LOG_TEST_ROOM)
+	log.status = .Unknown
+	State_requestRoomLog(&alice, ROOM_LOG_TEST_SERVER, ROOM_LOG_TEST_ROOM)
+	e2eeRetryTestRefuse(&alice, ROOM_LOG_TEST_SERVER)
+	roomLogTestPin(&alice, roomLogTestBundle(&bob, ROOM_LOG_TEST_BOB))
+	appended, fetched := len(roomLogTestAppends), len(roomLogTestFetches)
+	assert(
+		len(alice.roomLogPendingActions) == 1 && log.status == .Unknown,
+		"expected the add to wait for the log now",
+	)
+	e2eeRetryTestAdvance(&alice, e2eeRetryTestPauseMS(1))
+	assert(len(roomLogTestFetches) == fetched + 1, "expected the log fetched again by itself")
+	roomLogTestDeliver(&alice, 0, 1, create)
+	for _ in 0 ..< 10 {
+		e2eeRetryTestAdvance(&alice, 60_000)
+	}
+	assert(
+		len(roomLogTestAppends) == appended + 1 && len(alice.roomLogPendingActions) == 0,
+		"expected the add sent once",
+	)
+
+	// Nobody waits for the log now: a refused fetch is not repeated.
+	log.status = .Unknown
+	State_requestRoomLog(&alice, ROOM_LOG_TEST_SERVER, ROOM_LOG_TEST_ROOM)
+	e2eeRetryTestRefuse(&alice, ROOM_LOG_TEST_SERVER)
+	fetched = len(roomLogTestFetches)
+	e2eeRetryTestAdvance(&alice, 60_000)
+	assert(len(roomLogTestFetches) == fetched, "expected no fetch that nothing waits for")
 }
 
 @(test)

@@ -2868,7 +2868,7 @@ headlessCommandUserKeys :: proc(harness: ^HeadlessHarness, command: ^HeadlessPar
 		return
 	}
 	ids := [1]int{userID}
-	requested := State_e2eeRequestUserKeys(state, serverID, ids[:]) > 0
+	requested := State_e2eeRequestUserKeys(state, serverID, ids[:], forceBundle = true) > 0
 	headlessWriteJSON(
 		harness,
 		HeadlessUserKeysRequestJSON {
@@ -2881,8 +2881,8 @@ headlessCommandUserKeys :: proc(harness: ^HeadlessHarness, command: ^HeadlessPar
 	)
 }
 
-// requested is false when a fetch for the account was already on its way; its user_keys event
-// still comes.
+// requested is false when a fetch for the account was already on its way, or waits for the pause
+// after a failed one (#285); its user_keys event still comes.
 HeadlessUserKeysRequestJSON :: struct {
 	ok:        bool,
 	cmd:       string,
@@ -2972,6 +2972,8 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	headlessPollVoice(harness)
 	headlessPollVideo(harness)
 	headlessDrainTransferEvents(harness)
+	// #285: key requests that failed go out again.
+	State_e2eeTick(&harness.state)
 	// #78: chain retries whose back-off passed, and what they changed.
 	State_roomChainsTick(&harness.state)
 	headlessWriteRoomChainNotes(harness)
@@ -4498,7 +4500,7 @@ headlessCommandRoomLog :: proc(harness: ^HeadlessHarness, command: ^HeadlessPars
 	}
 	state := &harness.state
 	serverID := state.selected_server_id
-	errorMessage := State_requestRoomLog(state, serverID, roomID)
+	errorMessage := State_requestRoomLog(state, serverID, roomID, evenPaused = true)
 	if len(errorMessage) > 0 {
 		headlessWriteError(harness, command.name, errorMessage)
 		return

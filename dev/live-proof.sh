@@ -11,15 +11,16 @@ set -euo pipefail
 # storage, and identity key live in a throwaway directory, so every run starts from scratch.
 #
 # Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --key-backup |
-#                          --registration | --attachments | --edits | --database | --voice |
-#                          --video | --ui | --sql | --measure | --e2ee-measure | test_name...]
+#                          --registration | --sign-in | --attachments | --edits | --database |
+#                          --voice | --video | --ui | --sql | --measure | --e2ee-measure |
+#                          test_name...]
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
-#                   key proof, the key backup proof, the registration proof, the message edit
-#                   proof, the database connection proof, the two-process voice proof, the GUI
-#                   automation smoke test, the server SQL proofs, and the startup failure exit
-#                   check (what CI and `./dev.sh ci` run)
+#                   key proof, the key backup proof, the registration proof, the sign-in proof,
+#                   the message edit proof, the database connection proof, the two-process voice
+#                   proof, the GUI automation smoke test, the server SQL proofs, and the startup
+#                   failure exit check (what CI and `./dev.sh ci` run)
 #   --harness       only the headless harness smoke test (dev/harness-smoke.sh)
 #   --admin         only the admin proof between two headless clients (dev/admin-proof.sh):
 #                   a role change pushed live, a locked rename that survives a reconnect, a
@@ -48,6 +49,10 @@ set -euo pipefail
 #                   Invite + approval (approved live and declined), a room code that makes a
 #                   restricted account and is revoked with its room, the admin key on a fresh
 #                   database, and a client the handshake limit refused getting in by itself
+#   --sign-in       only the sign-in proof (dev/sign-in-proof.sh, protocol 46): headless clients
+#                   sign in through dev/tools/udp-tap, which records every datagram, and neither
+#                   the answer to a sign-in, nor a ban and its reason, nor "you need a code" is
+#                   readable in the recording
 #   --attachments   only the attachment proof (dev/attachment-proof.sh): a 25 MiB upload and
 #                   download between client processes while both measure their chat echo
 #                   latency against a baseline, a resume after a reconnect, a cancel, files on
@@ -103,12 +108,12 @@ set -euo pipefail
 # Every step runs under `timeout` (run_step below), so a hung client, proof or test binary fails
 # the run within minutes instead of using up CI's job limit. The limits are generous (several
 # times a normal run, compile included): client tests 20 minutes, the harness, admin, access,
-# key backup, edit, registration and database proofs 10, the voice, video, GUI and attachment
-# proofs 15, the encryption proof 20, the SQL proof 20, its failing run 2, the failed startup
-# check 1, and the video and encryption measurements 30. HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit
-# (for a slow machine, or a short one while debugging). A step that times out prints "[live]
-# STEP timed out after N s" and the run fails; timeout signals the step's whole process group,
-# then kills it 30 seconds later if it is still there.
+# key backup, edit, registration, sign-in and database proofs 10, the voice, video, GUI and
+# attachment proofs 15, the encryption proof 20, the SQL proof 20, its failing run 2, the failed
+# startup check 1, and the video and encryption measurements 30. HAYCHAT_LIVE_STEP_TIMEOUT_SECS
+# replaces every limit (for a slow machine, or a short one while debugging). A step that times out
+# prints "[live] STEP timed out after N s" and the run fails; timeout signals the step's whole
+# process group, then kills it 30 seconds later if it is still there.
 
 repo_dir=$(cd -- "$(dirname -- "$0")/.." >/dev/null 2>&1 && pwd)
 ready_timeout_secs=${HAYCHAT_SERVER_READY_TIMEOUT_SECS:-60}
@@ -240,6 +245,7 @@ run_access=false
 run_e2ee=false
 run_key_backup=false
 run_registration=false
+run_sign_in=false
 run_attachments=false
 run_edits=false
 run_database=false
@@ -260,6 +266,7 @@ if [[ $# -gt 0 ]]; then
 			run_e2ee=true
 			run_key_backup=true
 			run_registration=true
+			run_sign_in=true
 			run_attachments=true
 			run_edits=true
 			run_database=true
@@ -292,6 +299,10 @@ if [[ $# -gt 0 ]]; then
 		--registration)
 			tests=()
 			run_registration=true
+			;;
+		--sign-in)
+			tests=()
+			run_sign_in=true
 			;;
 		--attachments)
 			tests=()
@@ -531,9 +542,15 @@ if [[ "$run_registration" == true ]]; then
 		dev/registration-proof.sh 127.0.0.1:12345
 fi
 
-# After the registration proof, which restores the Open mode the attachment clients sign up in.
-# Like it, the attachment proof runs a second server from that binary, on a fresh database
-# it creates and drops (port 12347), with small limits it may restart.
+# Like the registration proof it switches the registration mode and restores it.
+if [[ "$run_sign_in" == true ]]; then
+	echo "==> [live] running dev/sign-in-proof.sh"
+	run_step 600 "dev/sign-in-proof.sh" dev/sign-in-proof.sh 127.0.0.1:12345
+fi
+
+# After those two, which restore the Open mode the attachment clients sign up in. Like the
+# registration proof, the attachment proof runs a second server from that binary, on a fresh
+# database it creates and drops (port 12347), with small limits it may restart.
 if [[ "$run_attachments" == true ]]; then
 	echo "==> [live] running dev/attachment-proof.sh"
 	run_step 900 "dev/attachment-proof.sh" env HAYCHAT_SERVER_BIN="$plain_server_bin" \
