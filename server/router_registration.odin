@@ -1,6 +1,7 @@
 package server
 
 import "../common"
+import "base:runtime"
 import "core:crypto"
 import "core:encoding/cbor"
 import "core:fmt"
@@ -1597,11 +1598,7 @@ MainRouterState_handleRegistrationRequestsResult :: proc(
 	}
 	decided := result.request
 	approved := decided.status == .Approved
-	message := fmt.aprintf(
-		"%s the sign-up of %s",
-		approved ? "Approved" : "Declined",
-		decided.nickname,
-	)
+	message := MainRouterState_decidedMessage(approved, decided.nickname)
 	defer delete(message)
 	MainRouterState_sendPeerMessage(
 		pm,
@@ -1616,6 +1613,15 @@ MainRouterState_handleRegistrationRequestsResult :: proc(
 	)
 	MainRouterState_sendRegistrationRequestUpdated(pm, state, decided, result.pendingCount)
 	MainRouterState_settleRegisteringApplicants(pm, state, decided)
+}
+
+// The sentence for who decided a sign-up request. Heap allocated.
+@(private = "file")
+MainRouterState_decidedMessage :: proc(approved: bool, nickname: string) -> string {
+	// The router loop never frees the temporary allocator, which nameInText uses.
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	verb := approved ? "Approved" : "Declined"
+	return fmt.aprintf("%s the sign-up of %s", verb, common.nameInText(nickname))
 }
 
 // D14: an approved request completes every still registering session of its key live, by

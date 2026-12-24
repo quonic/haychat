@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "core:strings"
 import "ui"
@@ -276,7 +277,7 @@ viewKeyBackupForms :: proc(
 	if form.restored {
 		note := fmt.tprintf(
 			"Your keys are restored. You are %s again, on %s.",
-			state.config.display_name,
+			common.nameInText(state.config.display_name),
 			keyBackupServerCount(len(state.config.servers)),
 		)
 		serverSettingsWrapped(ctx, column, note, theme.success)
@@ -480,7 +481,11 @@ viewKeyBackupConfirmation :: proc(
 	}
 	about := fmt.tprintf("The backup was made on %s.", formatUnixTimeUTC(contents.createdAt))
 	if len(contents.displayName) > 0 {
-		about = fmt.tprintf("%s It holds the account %s.", about, contents.displayName)
+		about = fmt.tprintf(
+			"%s It holds the account %s.",
+			about,
+			common.nameInText(contents.displayName),
+		)
 	}
 	serverSettingsWrapped(ctx, column, about, theme.fgMuted)
 	if messages := contents.messages; messages.present {
@@ -530,7 +535,11 @@ viewKeyBackupConfirmation :: proc(
 		serverSettingsWrapped(ctx, column, text, theme.danger)
 		_ = ui.cutTop(column, labelGap)
 		for loss in confirmation.losses {
-			line := fmt.tprintf("•  %s on %s", loss.account, loss.server)
+			line := fmt.tprintf(
+				"•  %s on %s",
+				common.nameInText(loss.account),
+				common.nameInText(loss.server),
+			)
 			if loss.address != loss.server {
 				line = fmt.tprintf("%s (%s)", line, loss.address)
 			}
@@ -563,7 +572,7 @@ viewKeyBackupConfirmation :: proc(
 		line := fmt.tprintf("•  %s", address)
 		if len(server.name) > 0 && server.name != address {
 			// Called a name: whoever made the backup chose it, and it may read like an address.
-			line = fmt.tprintf("%s, named \"%s\"", line, server.name)
+			line = fmt.tprintf("%s, named \"%s\"", line, common.nameInText(server.name))
 		}
 		serverSettingsWrapped(ctx, column, line, theme.fg)
 		_ = ui.cutTop(column, labelGap)

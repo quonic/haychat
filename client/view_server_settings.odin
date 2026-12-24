@@ -226,7 +226,10 @@ viewServerSettings :: proc(
 			&column,
 			ui.textInputHeight(ctx, nameID, form.displayName[:], width),
 		)
-		namePlaceholder := fmt.tprintf("Your name everywhere else: %s", view.globalName)
+		namePlaceholder := fmt.tprintf(
+			"Your name everywhere else: %s",
+			common.nameInText(view.globalName),
+		)
 		if serverSettingsField(
 			ctx,
 			nameRect,
@@ -361,7 +364,7 @@ viewServerSettings :: proc(
 			defer ui.popClip(ctx)
 			nameText := row.label
 			if row.inVoice {
-				nameText = fmt.tprintf("%s %s", VOICE_SPEAKER_ICON, row.label)
+				nameText = fmt.tprintf("%s %s", VOICE_SPEAKER_ICON, common.nameInText(row.label))
 			}
 			nameColor := row.isOnline || row.inVoice ? ctx.theme.fg : ctx.theme.fgMuted
 			ui.label(ctx, nameRect, nameText, nameColor)
@@ -855,8 +858,7 @@ viewAdminSection :: proc(
 		if len(member.roleNames) > 0 {
 			line := ui.cutTop(column, ui.lineHeight(ctx))
 			_ = ui.cutLeft(&line, ui.dp(ctx, 8) + gap)
-			names := strings.join(member.roleNames, ", ", context.temp_allocator)
-			text := fmt.tprintf("Roles: %s", names)
+			text := fmt.tprintf("Roles: %s", common.namesInText(member.roleNames))
 			ui.pushClip(ctx, line)
 			ui.label(ctx, line, text, ctx.theme.fgMuted)
 			ui.popClip(ctx)
@@ -1296,7 +1298,7 @@ viewAdminMemberRoles :: proc(
 	boxH := padding * 2 + ui.lineHeight(ctx, .Bold) + labelGap
 	boxH += f32(len(member.roleRows)) * rowH + labelGap * 2 + rowH
 	inner := adminBox(ctx, column, boxH)
-	title := fmt.tprintf("Roles of %s", member.label)
+	title := fmt.tprintf("Roles of %s", common.nameInText(member.label))
 	ui.label(ctx, ui.cutTop(&inner, ui.lineHeight(ctx, .Bold)), title, ctx.theme.fg, .Bold)
 	_ = ui.cutTop(&inner, labelGap)
 	userID := member.userID

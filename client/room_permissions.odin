@@ -901,7 +901,11 @@ buildRoomPermissionsView :: proc(
 	view.intro = ROOM_PERMISSIONS_INTRO
 	view.title = "Room permissions"
 	if room := State_knownRoom(state, editor.serverID, editor.roomID); room != nil {
-		view.title = fmt.aprintf("Permissions of #%s", room.name, allocator = allocator)
+		view.title = fmt.aprintf(
+			"Permissions of #%s",
+			common.nameInText(room.name),
+			allocator = allocator,
+		)
 	}
 	view.loaded = editor.grantsLoaded
 	view.busy = editor.pending != .None || editor.grantsSaveQueued

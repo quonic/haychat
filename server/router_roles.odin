@@ -1,6 +1,7 @@
 package server
 
 import "../common"
+import "base:runtime"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
@@ -337,32 +338,35 @@ MainRouterState_sendPermissionsChanged :: proc(
 
 // The sentence ServerAdminActionResult carries for a role action. Heap allocated; the caller
 // frees it.
-@(private = "file")
 MainRouterState_roleSuccessMessage :: proc(
 	request: PendingDBRequest,
 	result: common.DatabaseRoleResult,
 ) -> string {
+	// The router loop never frees the temporary allocator, which nameInText uses.
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	roleName := common.nameInText(result.role.name)
+	nickname := common.nameInText(result.user.nickname)
 	#partial switch request.adminAction {
 	case .SaveRole:
 		if !result.changed {
-			return fmt.aprintf("The role %s is unchanged", result.role.name)
+			return fmt.aprintf("The role %s is unchanged", roleName)
 		}
 		if request.roleID == 0 {
-			return fmt.aprintf("Created the role %s", result.role.name)
+			return fmt.aprintf("Created the role %s", roleName)
 		}
-		return fmt.aprintf("Saved the role %s", result.role.name)
+		return fmt.aprintf("Saved the role %s", roleName)
 	case .DeleteRole:
 		return strings.clone("Deleted the role")
 	case .MoveRole:
 		if !result.changed {
-			return fmt.aprintf("The role %s is already there", result.role.name)
+			return fmt.aprintf("The role %s is already there", roleName)
 		}
-		return fmt.aprintf("Moved the role %s", result.role.name)
+		return fmt.aprintf("Moved the role %s", roleName)
 	case .SetUserRoles:
 		if !result.changed {
-			return fmt.aprintf("The roles of %s are unchanged", result.user.nickname)
+			return fmt.aprintf("The roles of %s are unchanged", nickname)
 		}
-		return fmt.aprintf("Updated the roles of %s", result.user.nickname)
+		return fmt.aprintf("Updated the roles of %s", nickname)
 	}
 	return strings.clone("Done")
 }

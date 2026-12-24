@@ -726,10 +726,10 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 	if hasRoom {
 		editText := view.canEditRoom ? "Edit room" : ""
 		editID := ui.idOf("edit-room", state.selected_server_id, room.id)
-		title := fmt.tprintf("# %s", room.name)
+		title := fmt.tprintf("# %s", common.nameInText(room.name))
 		if view.encrypted {
 			// Protocol 19: messages here are end-to-end encrypted.
-			title = fmt.tprintf("🔒 # %s", room.name)
+			title = fmt.tprintf("🔒 # %s", common.nameInText(room.name))
 		}
 		voiceAction := roomVoiceHeaderAction(state, state.selected_server_id, room.id)
 		voiceText := ""
@@ -811,7 +811,7 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 		if hasRoom {
 			placeholder = fmt.tprintf(
 				"Message #%s (Enter to send, Shift+Enter for newline)",
-				room.name,
+				common.nameInText(room.name),
 			)
 		}
 		inputID := ui.idOf("room-input", serverID, roomID)
