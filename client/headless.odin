@@ -279,6 +279,9 @@ HeadlessEventKind :: enum {
 	// Account encryption keys (protocol 16): one per account a ServerUserKeys or
 	// ServerUserKeyChanged told this client about, after it was applied.
 	UserKeys,
+	// Protocol 43: one per ServerUserKeyDigests, the answer to the pinned accounts' digests asked
+	// for at sign-in, after it was applied.
+	UserKeyDigests,
 	// Encrypted direct messages (protocol 17): a message from history that waited for a key and
 	// is now opened (or settled), and queued messages that went out or back into the draft.
 	DirectOpened,
@@ -372,6 +375,7 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.AdminRooms     = "admin_rooms",
 	.RoomMemberResult = "room_member_result",
 	.UserKeys       = "user_keys",
+	.UserKeyDigests = "user_key_digests",
 	.DirectOpened   = "direct_opened",
 	.DirectQueue    = "direct_queue",
 	.RoomLog        = "room_log",
@@ -454,9 +458,10 @@ HeadlessUserUpdatedJSON :: struct {
 
 // One directory entry in user_list and user_updated. identityPublicKey is the server's
 // identity key for the account in hex ("" for none) and hasEncryptionKey whether it published
-// a bundle (protocol 16). keyState is this client's state for the account's key when the line
-// was printed, before the event was applied (e2eeKeyStateName: unknown, not_set_up,
-// unverified, verified, key_changed, not_provided, invalid_key); user_keys reports changes.
+// a version 2 bundle (protocol 16, 39). keyState is this client's state for the account's key
+// when the line was printed, before the event was applied (e2eeKeyStateName: unknown,
+// not_set_up, unverified, verified, key_changed, not_provided, invalid_key, outdated);
+// user_keys reports changes.
 HeadlessDirectoryUserJSON :: struct {
 	id:                int,
 	nickname:          string,
@@ -499,7 +504,7 @@ headlessDirectoryUser :: proc(
 		nickname = user.nickname,
 		isOnline = user.isOnline,
 		identityPublicKey = identityHex,
-		hasEncryptionKey = user.hasEncryptionKey,
+		hasEncryptionKey = user.encryptionKey == .Current,
 		keyState = e2eeKeyStateName(keyState),
 		isAdmin = user.isAdmin,
 		isBanned = user.isBanned,
@@ -517,7 +522,7 @@ headlessDirectoryUser :: proc(
 // kemAlgorithm is the pin's ML-KEM algorithm ("ml-kem-768", protocol 39), "" for a pin made
 // from a version 1 bundle or without a pin; kemKeyLoaded says whether the ML-KEM key itself is
 // in memory (the key store keeps only its SHA-256, so it is false after a restart until the
-// next fetch).
+// bundle is fetched, which since protocol 43 happens when something is sealed to the account).
 HeadlessUserKeysJSON :: struct {
 	event:               string,
 	serverID:            int,
@@ -535,6 +540,19 @@ HeadlessUserKeysJSON :: struct {
 	safetyNumber:        string,
 	notice:              string,
 	message:             string,
+}
+
+// user_key_digests (protocol 43): what the server's digests of the pinned accounts' bundles came
+// to. matched are the accounts whose digest is the pin's, so nothing is fetched until their
+// ML-KEM key is needed; fetching those whose bundle is fetched now (user_keys follows); missing
+// those the server says have no bundle, and outdated those with only a version 1 bundle.
+HeadlessUserKeyDigestsJSON :: struct {
+	event:    string,
+	serverID: int,
+	matched:  []int,
+	fetching: []int,
+	missing:  []int,
+	outdated: []int,
 }
 
 // The answer to `verify` and `trust-key`: the same fields after ok and cmd.
@@ -1323,6 +1341,9 @@ headlessRenderRuntimeEvent :: proc(
 		return "", {}, false
 	case .UserKeysReceived, .UserKeyChanged:
 		// Printed as user_keys after State applied them (headlessHandleRuntimeEvent).
+		return "", {}, false
+	case .UserKeyDigestsReceived:
+		// Printed as user_key_digests after State compared them with the pins.
 		return "", {}, false
 	case .RoomLogReceived:
 		// Printed as room_log after State verified it (headlessWriteRoomLogNotes).
@@ -2515,6 +2536,11 @@ headlessHandleRuntimeEvent :: proc(harness: ^HeadlessHarness, event: ^ClientTran
 		for userID in event.missingUserIDs {
 			headlessWriteUserKeysEvent(harness, event.serverID, userID)
 		}
+		for userID in event.outdatedUserIDs {
+			headlessWriteUserKeysEvent(harness, event.serverID, userID)
+		}
+	case .UserKeyDigestsReceived:
+		headlessWriteUserKeyDigestsEvent(harness, event)
 	case .UserKeyChanged:
 		headlessWriteUserKeysEvent(harness, event.serverID, event.userKey.userId)
 	case .MessageEdited, .MessageDeleted, .MessageEditsReceived:
@@ -2711,6 +2737,35 @@ headlessWriteUserKeysEvent :: proc(harness: ^HeadlessHarness, serverID, userID: 
 	value.event = HEADLESS_EVENT_NAMES[.UserKeys]
 	headlessWriteJSON(harness, value)
 	headlessRecordEvent(harness, .UserKeys)
+}
+
+headlessWriteUserKeyDigestsEvent :: proc(
+	harness: ^HeadlessHarness,
+	event: ^ClientTransportRuntimeEvent,
+) {
+	matched := make([dynamic]int, 0, len(event.userKeyDigests), context.temp_allocator)
+	fetching := make([dynamic]int, 0, 4, context.temp_allocator)
+	state := &harness.state
+	for digest in event.userKeyDigests {
+		// A digest for an account without a pin is ignored, so it is in neither list.
+		if !State_e2eePeerKeyInfo(state, event.serverID, digest.userId).hasPin {
+			continue
+		}
+		fetches := State_e2eeIsFetching(state, event.serverID, digest.userId)
+		append(fetches ? &fetching : &matched, digest.userId)
+	}
+	headlessWriteJSON(
+		harness,
+		HeadlessUserKeyDigestsJSON {
+			event = HEADLESS_EVENT_NAMES[.UserKeyDigests],
+			serverID = event.serverID,
+			matched = matched[:],
+			fetching = fetching[:],
+			missing = event.missingUserIDs[:],
+			outdated = event.outdatedUserIDs[:],
+		},
+	)
+	headlessRecordEvent(harness, .UserKeyDigests)
 }
 
 // user-keys USER_ID: asks the server for the account's bundle; the answer is a user_keys event.

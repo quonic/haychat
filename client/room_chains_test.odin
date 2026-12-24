@@ -52,9 +52,17 @@ roomChainTestLogBridge :: proc(transport: ^ClientServerTransport, request: RoomL
 	return transport.serverID == ROOM_CHAIN_TEST_SERVER
 }
 
+// The accounts whose bundles were fetched, in order. Guarded by e2eeSendBridgeTestMutex.
+@(private = "file")
+roomChainTestFetched: [dynamic]int
+
 @(private = "file")
 roomChainTestFetchBridge :: proc(transport: ^ClientServerTransport, userIDs: []int) -> bool {
-	return transport.serverID == ROOM_CHAIN_TEST_SERVER
+	if transport.serverID != ROOM_CHAIN_TEST_SERVER {
+		return false
+	}
+	append(&roomChainTestFetched, ..userIDs)
+	return true
 }
 
 @(private = "file")
@@ -89,6 +97,8 @@ roomChainTestEnd :: proc() {
 	roomChainTestClear()
 	delete(roomChainTestSent)
 	roomChainTestSent = nil
+	delete(roomChainTestFetched)
+	roomChainTestFetched = nil
 	roomChainSendBridge = ClientServerTransport_sendRoomChainRequest
 	roomLogSendBridge = ClientServerTransport_sendRoomLogRequest
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
@@ -700,10 +710,12 @@ testRoomChainsLeaveOutMembersWithoutAnMLKEMKeyUntilTheyPublish :: proc(t: ^testi
 	pin.kemKeyLoaded = false
 	pin.kemKey = {}
 	pin.createdAt -= 1
+	// The server says that is still all bob has (protocol 43, #260).
+	State_e2eeReceiveUserKeys(alice, ROOM_CHAIN_TEST_SERVER, nil, nil, {ROOM_CHAIN_TEST_BOB})
 	info := State_e2eePeerKeyInfo(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_BOB)
 	assert(
-		!info.canEncrypt && info.blockReason == .NotSetUp,
-		fmt.tprintf("expected a version 1 pin to be like no key, got %v", info.blockReason),
+		!info.canEncrypt && info.blockReason == .Outdated,
+		fmt.tprintf("expected a version 1 pin to block as outdated, got %v", info.blockReason),
 	)
 
 	// alice's chain goes out at once, with her own wrap only.
@@ -750,6 +762,142 @@ testRoomChainsLeaveOutMembersWithoutAnMLKEMKeyUntilTheyPublish :: proc(t: ^testi
 	roomChainTestDeliverMessage(bob, message, 300)
 	assert(
 		roomChainTestEntry(bob, 300).content == "before bob's upgrade",
+		"expected bob's message to open with the answer",
+	)
+}
+
+// What a restart leaves of peers' pins (#259): the digests of their ML-KEM keys, not the keys;
+// then sign-in's digest answer, which says nothing changed.
+@(private = "file")
+roomChainTestForgetKEMKeys :: proc(state: ^State, bundles: ..common.UserKeyBundle) {
+	event := ClientTransportRuntimeEvent {
+		kind     = .UserKeyDigestsReceived,
+		serverID = ROOM_CHAIN_TEST_SERVER,
+	}
+	for bundle in bundles {
+		pin, pinned := KeyStore_pin(&state.e2ee[0].store, bundle.userId)
+		assert(pinned, "expected a pin to forget the key of")
+		pin.kemKeyLoaded = false
+		pin.kemKey = {}
+		append(&event.userKeyDigests, common.UserKeyBundle_digest(bundle))
+	}
+	clear(&roomChainTestFetched)
+	roomChainTestApply(state, &event)
+	for bundle in bundles {
+		info := State_e2eePeerKeyInfo(state, ROOM_CHAIN_TEST_SERVER, bundle.userId)
+		assert(
+			info.state == .Unverified && info.blockReason == .Pending,
+			fmt.tprintf("expected the peer known but its key not loaded, got %v", info),
+		)
+	}
+	assert(len(roomChainTestFetched) == 0, "expected matching digests to fetch nothing")
+}
+
+// #259, invariant: nobody is left out of a room key because their ML-KEM key was not loaded yet.
+// With one member's key in memory and the other's not, the chain is not sealed to the one alone:
+// the missing bundle is fetched, the message waits, and the distribution wraps every member.
+@(test)
+testRoomChainsLoadEveryMembersKeyBeforeSealing :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	_, serverKey, _ := common.generateIdentityKeyPair()
+	alice := roomChainTestState(serverKey, ROOM_CHAIN_TEST_ALICE)
+	defer State_deinit(&alice)
+	bob := roomChainTestState(serverKey, ROOM_CHAIN_TEST_BOB)
+	defer State_deinit(&bob)
+	carol := roomChainTestState(serverKey, ROOM_CHAIN_TEST_CAROL)
+	defer State_deinit(&carol)
+	bobBundle := roomChainTestBundle(&bob, ROOM_CHAIN_TEST_BOB)
+	carolBundle := roomChainTestBundle(&carol, ROOM_CHAIN_TEST_CAROL)
+	roomChainTestPin(&alice, bobBundle, carolBundle)
+	roomChainTestPin(&carol, roomChainTestBundle(&alice, ROOM_CHAIN_TEST_ALICE), bobBundle)
+	adds := [2]^State{&bob, &carol}
+	log := roomChainTestLog(
+		serverKey,
+		&alice,
+		adds[:],
+		{ROOM_CHAIN_TEST_BOB, ROOM_CHAIN_TEST_CAROL},
+	)
+	for state in ([]^State{&alice, &carol}) {
+		roomChainTestListRoom(state, 3)
+		roomChainTestDeliverLog(state, 0, 3, ..log)
+	}
+	roomChainTestForgetKEMKeys(&alice, carolBundle)
+
+	roomChainTestSend(&alice, "for all of you")
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == 0 &&
+		len(roomChainTestOfKind(.SealedMessage)) == 0,
+		"expected nothing sealed before carol's key is loaded",
+	)
+	assert(
+		len(roomChainTestFetched) == 1 && roomChainTestFetched[0] == ROOM_CHAIN_TEST_CAROL,
+		fmt.tprintf("expected carol's bundle fetched for sealing, got %v", roomChainTestFetched),
+	)
+	roomChainTestPin(&alice, carolBundle)
+	distribution := roomChainTestLast(.KeyEnvelope)
+	decoded, _, decodeErr := common.checkEnvelopeV2Structure(distribution.request.bytes)
+	assert(
+		decodeErr == .None &&
+		decoded.wrapCount == 3 &&
+		common.SealedEnvelope_hasRecipient(decoded, ROOM_CHAIN_TEST_ALICE) &&
+		common.SealedEnvelope_hasRecipient(decoded, ROOM_CHAIN_TEST_BOB) &&
+		common.SealedEnvelope_hasRecipient(decoded, ROOM_CHAIN_TEST_CAROL),
+		fmt.tprintf("expected a wrap for every member, got %d", decoded.wrapCount),
+	)
+	roomChainTestDeliverEnvelope(&alice, distribution, 1)
+	roomChainTestDeliverEnvelope(&carol, distribution, 1)
+	roomChainTestDeliverMessage(&carol, roomChainTestLast(.SealedMessage), 10)
+	assert(
+		roomChainTestEntry(&carol, 10).content == "for all of you",
+		"expected carol to read the message that waited for her key",
+	)
+}
+
+// #259: a member's key request is answered once the requester's key is loaded, also when the
+// fetch was lost with the connection: sign-in fetches no bundle any more, so the request itself
+// must ask again.
+@(test)
+testRoomChainsAnswerARequestOnceTheRequestersKeyLoads :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	bobBundle := roomChainTestBundle(bob, ROOM_CHAIN_TEST_BOB)
+	roomChainTestSend(alice, "asked for later")
+	distribution := roomChainTestLast(.KeyEnvelope)
+	roomChainTestDeliverEnvelope(alice, distribution, 1)
+	message := roomChainTestLast(.SealedMessage)
+
+	roomChainTestForgetKEMKeys(alice, bobBundle)
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	chainID := distribution.request.chainID
+	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, chainID)
+	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, chainID)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == before &&
+		len(roomChainTestFetched) == 1 &&
+		roomChainTestFetched[0] == ROOM_CHAIN_TEST_BOB,
+		fmt.tprintf("expected one waiting answer and one fetch, got %v", roomChainTestFetched),
+	)
+
+	// The connection drops before the bundle arrives; the next session asks for it again.
+	testApplyConnectedAs(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ALICE, true)
+	assert(
+		len(roomChainTestFetched) == 2 && roomChainTestFetched[1] == ROOM_CHAIN_TEST_BOB,
+		fmt.tprintf("expected the lost fetch sent again, got %v", roomChainTestFetched),
+	)
+	alice.serverTransports[0].authenticatedUserID = ROOM_CHAIN_TEST_ALICE
+	roomChainTestPin(alice, bobBundle)
+	answers := roomChainTestOfKind(.KeyEnvelope)[before:]
+	assert(len(answers) == 1, fmt.tprintf("expected one answer, got %d", len(answers)))
+	roomChainTestDeliverEnvelope(bob, answers[0], 2)
+	roomChainTestDeliverMessage(bob, message, 300)
+	assert(
+		roomChainTestEntry(bob, 300).content == "asked for later",
 		"expected bob's message to open with the answer",
 	)
 }

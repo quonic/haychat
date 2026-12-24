@@ -34,6 +34,8 @@ KAT_BUNDLE_V2_SIGNATURE ::
 	"5121bd8b8ddaba9f4dced7d63d328a76fc0a124d17d154bdd120d900ffadb295b6eb40e5aee72712" +
 	"09915ec199d4912ac0bbc9f263fdd39af864e77c965c7f0e"
 @(private = "file")
+KAT_BUNDLE_DIGEST :: "0c0041f10acbc9e1e1664f251aee86352fddc6810c7369d1dfd32b3300f97802"
+@(private = "file")
 KAT_DM_WRAP_KEY_BOB :: "ecf0398ad96dcad834afbbfae867a27f12595b8686a9066b6d67dc13c2a88a38"
 @(private = "file")
 KAT_DM_ENVELOPE ::
@@ -671,6 +673,53 @@ testEncryptionKeyBundle :: proc(t: ^testing.T) {
 	assert(derived.publicKey == generated.publicKey, "expected the public key to rederive")
 	EncryptionKeyPair_wipe(&generated)
 	assert(generated == EncryptionKeyPair{}, "expected the wiped key pair to be zero")
+}
+
+// Protocol 43 (#259): the bundle digest is the independent vector's, a pin's fields (which hold
+// only the ML-KEM key's hash) and the bundle itself give the same one, and every signed field
+// changes it.
+@(test)
+testEncryptionKeyBundleDigest :: proc(t: ^testing.T) {
+	_ = t
+	alice := testUser("alice", TEST_ALICE_ID)
+	aliceKeys := testEncryptionKeyPair("alice")
+	bundle, err := signEncryptionKeyBundle(
+		alice.privateKey,
+		aliceKeys.publicKey,
+		testVectorKEMPublicKey(),
+		TEST_CREATED_AT,
+	)
+	assert(err == .None, fmt.tprintf("expected the bundle to sign, got %v", err))
+	fromPin := encryptionKeyBundleDigest(
+		alice.publicKey,
+		aliceKeys.publicKey,
+		.MLKEM768,
+		kemPublicKeyDigest(bundle.kemPublicKey),
+		TEST_CREATED_AT,
+	)
+	assert(
+		testHexEqual(fromPin[:], KAT_BUNDLE_DIGEST),
+		fmt.tprintf("expected the digest vector, got %x", fromPin),
+	)
+	named := UserKeyBundle_digest(UserKeyBundle_fromEncryptionKeyBundle(bundle, 7))
+	assert(
+		named == UserKeyDigest{userId = 7, createdAt = TEST_CREATED_AT, digest = fromPin},
+		fmt.tprintf("expected the bundle's own digest, got %v", named),
+	)
+
+	changes := [?]proc(b: ^EncryptionKeyBundle) {
+		proc(b: ^EncryptionKeyBundle) {b.identityPublicKey[3] ~= 1},
+		proc(b: ^EncryptionKeyBundle) {b.encryptionPublicKey[31] ~= 1},
+		proc(b: ^EncryptionKeyBundle) {b.kemAlgorithm = .None},
+		proc(b: ^EncryptionKeyBundle) {b.kemPublicKey[1183] ~= 1},
+		proc(b: ^EncryptionKeyBundle) {b.createdAt += 1},
+	}
+	for change, index in changes {
+		changed := bundle
+		change(&changed)
+		other := UserKeyBundle_digest(UserKeyBundle_fromEncryptionKeyBundle(changed, 7))
+		assert(other.digest != fromPin, fmt.tprintf("expected change %d to change it", index))
+	}
 }
 
 // The ML-KEM key from its seed: deterministic, the public half the decapsulation key's, a

@@ -201,7 +201,8 @@ viewDirectEncryptionBanner :: proc(
 	box.y += padding
 	box.h -= padding
 	ui.fillRoundedRect(ctx, box, ui.dp(ctx, ctx.theme.cornerRadius), ctx.theme.elevated)
-	ui.fillRect(ctx, ui.Rect{box.x, box.y, accentW, box.h}, ctx.theme.warning)
+	accent := composer.noteTone == .Warning ? ctx.theme.warning : ctx.theme.primary
+	ui.fillRect(ctx, ui.Rect{box.x, box.y, accentW, box.h}, accent)
 	content := ui.shrinkXY(box, padding, padding / 2)
 	_ = ui.cutLeft(&content, accentW)
 	ui.wrappedLabel(ctx, ui.cutTop(&content, textH), text, ctx.theme.fg)

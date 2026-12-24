@@ -739,7 +739,8 @@ State_directRestoreQueued :: proc(conversation: ^DirectConversationCache) {
 	conversation.draft = restored
 }
 
-// After a new session: queued messages wait for keys again (the fetch died with the session).
+// After a new session: queued messages wait for keys again (the fetch died with the session), and
+// so does the open conversation when its peer's key is not in memory (#259).
 State_directRequestQueuedKeys :: proc(state: ^State, serverID: int) {
 	cacheIndex := State_serverDirectCacheIndex(state^, serverID)
 	if cacheIndex < 0 {
@@ -751,6 +752,11 @@ State_directRequestQueuedKeys :: proc(state: ^State, serverID: int) {
 		if len(conversation.queued) > 0 {
 			append(&peers, conversation.peerUserID)
 		}
+	}
+	openPeerID := state.selected_server_id == serverID ? state.selected_dm_peer_id : 0
+	if openPeerID > 0 &&
+	   State_e2eePeerKeyInfo(state, serverID, openPeerID).blockReason == .Pending {
+		append(&peers, openPeerID) // State_e2eeRequestUserKeys skips a repeat
 	}
 	if len(peers) > 0 {
 		State_e2eeRequestUserKeys(state, serverID, peers[:])

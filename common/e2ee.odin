@@ -48,6 +48,16 @@ import "core:unicode/utf8"
 //   encryption key || createdAt, 102 bytes) had no ML-KEM key; only the benchmarks still sign
 //   it. A profile keeps its ML-KEM key as the 64-byte FIPS 203 seed d || z (PQ7).
 //
+// Encryption key bundle digest (protocol 43, #259): what a client compares with its pins at
+// sign-in instead of fetching every bundle. SHA-256 over
+//
+//   "haychat-e2ee-key-digest-v1" || identityPublicKey (32) || encryptionPublicKey (32)
+//   || kemAlgorithm (1) || SHA-256(kemPublicKey) (32) || createdAtUnixSeconds (u64)
+//
+//   131 bytes. It covers every field the bundle's signature does, the ML-KEM key through its own
+//   SHA-256, because that hash is all a pin keeps of the key (key store format 5). It is not
+//   signed and proves nothing: it only tells a client whether fetching the bundle is worth it.
+//
 // SealedEnvelope, version 1 (design 4.1). At most SEALED_ENVELOPE_V1_MAX_BYTES (8192) in
 // total. No client seals version 1 since protocol 40 and the server takes none; openEnvelope
 // opens it forever, for stored history.
@@ -323,6 +333,8 @@ VoiceKey :: distinct [E2EE_KEY_SIZE]u8
 ENCRYPTION_KEY_BUNDLE_DOMAIN :: "haychat-e2ee-encryption-key-v1"
 // Protocol 39 (post-quantum design 4.2): the bundle with an ML-KEM-768 key.
 ENCRYPTION_KEY_BUNDLE_V2_DOMAIN :: "haychat-e2ee-encryption-key-v2"
+// Protocol 43 (#259).
+ENCRYPTION_KEY_BUNDLE_DIGEST_DOMAIN :: "haychat-e2ee-key-digest-v1"
 ENVELOPE_SIGNATURE_DOMAIN :: "haychat-e2ee-envelope-v1"
 ENVELOPE_WRAP_INFO :: "haychat-e2ee-wrap-v1"
 // Protocol 40 (post-quantum design 2, 5.1): the version 2 envelope's signature and its hybrid
@@ -520,6 +532,12 @@ KEMPublicKeyBytes :: distinct [KEM_PUBLIC_KEY_SIZE]u8
 KEMSeedBytes :: distinct [KEM_SEED_SIZE]u8
 KEMPublicKeyDigest :: [KEM_PUBLIC_KEY_DIGEST_SIZE]u8
 
+// SHA-256 naming one bundle's contents (encryptionKeyBundleDigest).
+EncryptionKeyBundleDigest :: distinct [32]u8
+ENCRYPTION_KEY_BUNDLE_DIGEST_INPUT_SIZE :: len(ENCRYPTION_KEY_BUNDLE_DIGEST_DOMAIN) +
+	AUTH_IDENTITY_PUBLIC_KEY_SIZE + ENCRYPTION_PUBLIC_KEY_SIZE + 1 +
+	KEM_PUBLIC_KEY_DIGEST_SIZE + 8
+
 ENCRYPTION_KEY_BUNDLE_SIGNED_SIZE :: len(ENCRYPTION_KEY_BUNDLE_DOMAIN) +
 	AUTH_IDENTITY_PUBLIC_KEY_SIZE + ENCRYPTION_PUBLIC_KEY_SIZE + 8
 // Protocol 39 (post-quantum design 4.2).
@@ -641,6 +659,32 @@ kemPublicKeyDigest :: proc(publicKey: KEMPublicKeyBytes) -> KEMPublicKeyDigest {
 	publicKeyCopy := publicKey
 	digest: KEMPublicKeyDigest
 	crypto_hash.hash_bytes_to_buffer(.SHA256, publicKeyCopy[:], digest[:])
+	return digest
+}
+
+// The digest of a version 2 bundle (protocol 43, #259; layout at the top of this file). It takes
+// the ML-KEM key's own digest, so the server computes it from a stored bundle and a client from a
+// pin, which does not hold the key itself.
+encryptionKeyBundleDigest :: proc(
+	identityPublicKey: IdentityPublicKeyBytes,
+	encryptionPublicKey: EncryptionPublicKeyBytes,
+	kemAlgorithm: KEMAlgorithm,
+	kemDigest: KEMPublicKeyDigest,
+	createdAt: u64,
+) -> EncryptionKeyBundleDigest {
+	identityCopy := identityPublicKey
+	encryptionCopy := encryptionPublicKey
+	kemDigestCopy := kemDigest
+	input: [ENCRYPTION_KEY_BUNDLE_DIGEST_INPUT_SIZE]u8
+	writer := e2eeWriter(input[:])
+	e2eeWriteString(&writer, ENCRYPTION_KEY_BUNDLE_DIGEST_DOMAIN)
+	e2eeWriteBytes(&writer, identityCopy[:])
+	e2eeWriteBytes(&writer, encryptionCopy[:])
+	e2eeWriteU8(&writer, u8(kemAlgorithm))
+	e2eeWriteBytes(&writer, kemDigestCopy[:])
+	e2eeWriteU64(&writer, createdAt)
+	digest: EncryptionKeyBundleDigest
+	crypto_hash.hash_bytes_to_buffer(.SHA256, input[:], digest[:])
 	return digest
 }
 

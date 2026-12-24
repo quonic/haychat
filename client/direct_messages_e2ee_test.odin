@@ -630,6 +630,117 @@ testDirectSendsQueueUntilTheKeyArrivesAndNeverDowngrade :: proc(t: ^testing.T) {
 	)
 }
 
+// #259: after a restart a pinned peer's ML-KEM key is not in memory, whatever its digest says.
+// Opening the conversation, or a new session with it open, loads the key; a send before that is
+// queued, never sent as plaintext, not even with the plaintext switch on, and goes out encrypted.
+@(test)
+testDirectSendsLoadAPinnedPeersKeyFirst :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&alice, bobBundle[:])
+	pin, pinned := KeyStore_pin(&alice.e2ee[0].store, DM_E2EE_TEST_BOB)
+	assert(pinned, "expected bob pinned")
+	pin.kemKeyLoaded = false
+	pin.kemKey = {}
+	clear(&dmTestFetches)
+	digests := ClientTransportRuntimeEvent {
+		kind     = .UserKeyDigestsReceived,
+		serverID = DM_E2EE_TEST_SERVER,
+	}
+	append(&digests.userKeyDigests, common.UserKeyBundle_digest(bobBundle[0]))
+	State_applyRuntimeEvent(&alice, &digests)
+	ClientTransportRuntimeEvent_deinit(&digests)
+	assert(len(dmTestFetches) == 0, "expected a matching digest to fetch nothing")
+
+	State_openDirectConversation(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		len(dmTestFetches) == 1 && dmTestFetches[0] == DM_E2EE_TEST_BOB,
+		fmt.tprintf("expected opening the conversation to load bob's key, got %v", dmTestFetches),
+	)
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	conversation.fallbackOn = true
+	send, _, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "wait for it")
+	view := buildDirectConversationView(&alice)
+	assert(
+		send.recipientUserID == 0 &&
+		directMessageSendBridgeTestCount == 0 &&
+		view.composer.mode == .SettingUp,
+		fmt.tprintf("expected the message queued, got %v and %v", send, view.composer),
+	)
+	// The fetch died with the session: the next one asks again for the open conversation.
+	testApplyConnectedAs(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, false)
+	assert(
+		len(dmTestFetches) == 2 && dmTestFetches[1] == DM_E2EE_TEST_BOB,
+		fmt.tprintf("expected the next session to ask once more, got %v", dmTestFetches),
+	)
+	dmTestApplyKeys(&alice, bobBundle[:])
+	assert(
+		directMessageSendBridgeTestCount == 1 &&
+		len(directMessageSendBridgeTestEnvelope) > 0 &&
+		len(testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB).queued) == 0,
+		"expected the message sent encrypted once bob's key was loaded",
+	)
+}
+
+// #260: a peer who has not updated blocks the composer with the update sentence and no warning
+// tone, which the plaintext switch brings back; what was queued returns to the draft.
+@(test)
+testDirectComposerAsksAnOutdatedPeerToUpdate :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	State_openDirectConversation(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "are you there")
+	event := ClientTransportRuntimeEvent {
+		kind     = .UserKeysReceived,
+		serverID = DM_E2EE_TEST_SERVER,
+	}
+	append(&event.outdatedUserIDs, DM_E2EE_TEST_BOB)
+	State_applyRuntimeEvent(&alice, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		directMessageSendBridgeTestCount == 0 &&
+		string(conversation.draft[:]) == "are you there" &&
+		len(conversation.queued) == 0,
+		fmt.tprintf("expected the text back in the draft, got %q", conversation.draft),
+	)
+	composer := buildDirectConversationView(&alice).composer
+	assert(
+		composer.mode == .Blocked &&
+		composer.noteTone == .Notice &&
+		strings.has_suffix(
+			composer.note,
+			" needs to update HayChat before you can send encrypted messages.",
+		),
+		fmt.tprintf("expected the update note without a warning, got %v", composer),
+	)
+	conversation.fallbackOn = true
+	composer = buildDirectConversationView(&alice).composer
+	assert(
+		composer.mode == .Fallback && composer.noteTone == .Warning,
+		fmt.tprintf("expected sending without encryption to warn, got %v", composer),
+	)
+	conversation.fallbackOn = false
+	missing := [1]int{DM_E2EE_TEST_BOB}
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&alice, bobBundle[:])
+	dmTestApplyKeys(&alice, nil, missing[:])
+	composer = buildDirectConversationView(&alice).composer
+	assert(
+		composer.mode == .Blocked && composer.noteTone == .Warning,
+		fmt.tprintf("expected a withheld key to keep its warning, got %v", composer),
+	)
+}
+
 @(test)
 testDirectPlaintextFallbackSwitchAndBadges :: proc(t: ^testing.T) {
 	dmTestBegin()
@@ -844,7 +955,10 @@ testDirectSendModeAndComposerAreDecidedByTheKeyState :: proc(t: ^testing.T) {
 		{{state = .Unverified, canEncrypt = true}, false, .Encrypt},
 		{{state = .Verified, canEncrypt = true}, true, .Encrypt},
 		{{state = .Unknown, blockReason = .Pending}, true, .Queue},
+		{{state = .Verified, blockReason = .Pending}, true, .Queue},
 		{{state = .NotSetUp, blockReason = .NotSetUp}, false, .Blocked},
+		{{state = .Outdated, blockReason = .Outdated}, false, .Blocked},
+		{{state = .Outdated, blockReason = .Outdated}, true, .Plaintext},
 		{{state = .KeyChanged, blockReason = .KeyChanged}, false, .Blocked},
 		{{state = .NotProvided, blockReason = .NotProvided}, true, .Plaintext},
 		{{state = .InvalidKey, blockReason = .InvalidKey}, true, .Plaintext},

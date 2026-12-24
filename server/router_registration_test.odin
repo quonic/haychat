@@ -1000,7 +1000,7 @@ testNewAccountReachesOthersWithItsFullSummary :: proc(t: ^testing.T) {
 			user.isOnline &&
 			!user.isAdmin &&
 			!user.isRestricted &&
-			!user.hasEncryptionKey &&
+			user.encryptionKey == .None &&
 			user.identityPublicKey == frankSession.clientIdentityPublicKey &&
 			len(user.roleIds) == 2 &&
 			user.roleIds[0] == 7 &&

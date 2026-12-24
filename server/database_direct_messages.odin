@@ -150,8 +150,7 @@ DATABASE_LIST_USERS_SQL ::
 	"JOIN server_roles sr ON sr.id = usr.role_id WHERE usr.user_id = u.id " +
 	"AND sr.name = 'admin')::text, (u.banned_at IS NOT NULL)::text, " +
 	"COALESCE(encode(u.public_key, 'hex'), ''), " +
-	"(u.public_key IS NOT NULL AND " + DATABASE_HAS_ENCRYPTION_KEY_OPEN_SQL + "u.id" +
-	DATABASE_HAS_ENCRYPTION_KEY_CLOSE_SQL + ")::text, " +
+	DATABASE_ENCRYPTION_KEY_STATUS_SQL + "::text, " +
 	// Protocol 23: the account's role IDs, comma separated.
 	"COALESCE((SELECT string_agg(usr.role_id::text, ',' ORDER BY usr.role_id) " +
 	"FROM user_server_roles usr WHERE usr.user_id = u.id), ''), u.restricted::text " +
@@ -585,7 +584,7 @@ databaseExecuteListUsers :: proc(
 				isAdmin = databaseGetBool(result, row, 2),
 				isBanned = databaseGetBool(result, row, 3),
 				identityPublicKey = databaseGetIdentityPublicKey(result, row, 4),
-				hasEncryptionKey = databaseGetBool(result, row, 5),
+				encryptionKey = databaseGetEncryptionKeyStatus(result, row, 5),
 				isRestricted = databaseGetBool(result, row, 7),
 			},
 		)
