@@ -13,8 +13,10 @@ import crypto_hash "core:crypto/hash"
 //
 //   Next to the signature travel the device's tag and the names. A reader who has not seen a named
 //   list learns from it that there is one, so a server cannot hide a removal from anybody who has
-//   heard from the account since. n = 0 is for accounts without a list: valid only from the
-//   account key itself, and only while the reader knows no list that removes its entry.
+//   heard from the account since. What a removed device names counts for nothing: whoever has its
+//   key could name lists that do not exist, and the readers would wait for them for ever. n = 0 is
+//   for accounts without a list: valid only from the account key itself, and only while the reader
+//   knows no list that removes its entry.
 //
 // Encryption key bundle, version 3 (one per device): the wrapper over
 //
@@ -74,16 +76,19 @@ DeviceSignatureResult :: enum u8 {
 	BadFormat,
 	// No list named, and the key is not the account key, or a known list removes it. Refused.
 	NoListAllowed,
-	// The tag fits no device of the merged lists. If a named list is missing, the caller fetches it
-	// and checks again; if it is still so then, or if none was missing, refused.
+	// The tag fits no device of the merged lists. If a named list is missing
+	// (KnownDeviceLists_missing), the caller fetches it and checks again; if it is still so then,
+	// or if none was missing, refused.
 	UnknownDevice,
 	// Refused.
 	BadSignature,
-	// The signature fits, but a named list is missing: nothing goes to or from the account until it
-	// is there (section 5.5).
-	WaitingForLists,
 	// The signature fits, but the device was removed: refused if new, marked if old (section 5.5).
+	// This is final, whatever lists it names, so nobody fetches them or waits for them. A wait that
+	// has begun ends when every device that gave the name is known to be removed.
 	RemovedDevice,
+	// The signature fits, but a named list is missing (KnownDeviceLists_missing): nothing goes to
+	// or from the account until it is there (section 5.5).
+	WaitingForLists,
 	Valid,
 }
 
@@ -143,11 +148,11 @@ verifyDeviceSignature :: proc(
 	if !deviceListNamesAreValid(names) {
 		return .BadFormat, {}
 	}
-	accountDevice := DevicePublicKeyBytes(known.accountKey)
 	if len(names) == 0 {
-		index, listed := deviceEntryIndex(known.devices[:], accountDevice)
-		if tag != deviceTag(accountDevice) ||
-		   (listed && known.devices[index].removedAt != 0) {
+		// The account key itself, and not another device that has its tag and comes before it.
+		accountDevice := DevicePublicKeyBytes(known.accountKey)
+		_, active := deviceStatus(known.accountKey, known.devices[:], accountDevice)
+		if tag != deviceTag(accountDevice) || !active {
 			return .NoListAllowed, {}
 		}
 	}
@@ -159,13 +164,11 @@ verifyDeviceSignature :: proc(
 	if !verifyWithDeviceKey(device.deviceKey, known.accountKey, names, signature, ..parts) {
 		return .BadSignature, device
 	}
-	for name in names {
-		if !KnownDeviceLists_has(known, name) {
-			return .WaitingForLists, device
-		}
-	}
 	if device.removedAt != 0 {
 		return .RemovedDevice, device
+	}
+	if KnownDeviceLists_missing(known, names).count > 0 {
+		return .WaitingForLists, device
 	}
 	return .Valid, device
 }
@@ -293,8 +296,9 @@ signDeviceKeyBundle :: proc(
 }
 
 // Checks the keys and then the signature. Without an error of the keys, result says what the
-// signature is worth: only a Valid one may be sealed to, and after a removal only if
-// KnownDeviceLists_coverRemovals holds for the lists it names.
+// signature is worth. Valid alone is not enough to seal to the bundle, because a sixth active
+// device can sign as well: the device also has to be one of activeDevices, and after a removal
+// KnownDeviceLists_coverRemovals has to hold for the lists that the bundle names.
 checkDeviceKeyBundle :: proc(
 	bundle: ^DeviceKeyBundle,
 	serverIdentityPublicKey: IdentityPublicKeyBytes,

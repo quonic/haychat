@@ -447,18 +447,146 @@ testRoomLogDevicesWhoMaySign :: proc(t: ^testing.T) {
 	expect("alice's new list", try(&log, SET_DEVICES, now, SERVER), .None)
 	expect("the laptop after that", try(&log, .Remove, bob, laptop), .RemovedDevice)
 	expect("the phone", try(&log, .Remove, dave, now), .None)
-	// Naming the older list again brings nothing back.
-	expect("the older list", try(&log, SET_DEVICES, alice, SERVER), .None)
-	expect("the laptop again", try(&log, .Remove, bob, laptop), .RemovedDevice)
-	expect("an Add with the older list", try(&log, .Leave, now, now), .None)
+	// An Add that names the older list again brings nothing back.
+	expect("alice leaves", try(&log, .Leave, now, now), .None)
 	expect("an Add with the older list", try(&log, .Add, alice, bob), .None)
-	expect("the laptop once more", try(&log, .Leave, alice, laptop), .RemovedDevice)
+	expect("the laptop again", try(&log, .Leave, alice, laptop), .RemovedDevice)
 
 	// SetDevices is for members and managers.
-	expect("alice leaves", try(&log, .Leave, now, now), .None)
-	expect("a manager who is no member", try(&log, SET_DEVICES, now, SERVER), .None)
+	expect("alice leaves again", try(&log, .Leave, now, now), .None)
+	noPhone := now
+	noPhone.list = deviceTestList(
+		alice.account,
+		DEVICE_TEST_CREATED_AT + 4 * DEVICE_TEST_DAY,
+		{alice.account.device, DEVICE_TEST_CREATED_AT, 0},
+		{alice.device.device, DEVICE_TEST_CREATED_AT, DEVICE_TEST_CREATED_AT + 4 * DEVICE_TEST_DAY},
+	)
+	log.lists[hashDeviceList(noPhone.list)] = noPhone.list
+	expect("a manager who is no member", try(&log, SET_DEVICES, noPhone, SERVER), .None)
 	expect("her role goes", try(&log, .RemoveManager, now, SERVER), .None)
-	expect("neither of the two", try(&log, SET_DEVICES, now, SERVER), .NotMember)
+	expect("neither of the two", try(&log, SET_DEVICES, noPhone, SERVER), .NotMember)
+}
+
+// Every entry starts an epoch, so a SetDevices has to say something new: nobody can repeat one.
+@(test)
+testRoomLogDevicesOnlyNews :: proc(t: ^testing.T) {
+	_ = t
+	log := testLogMake()
+	defer RoomLogDeviceState_deinit(&log.state)
+	cast_ := castMake(&log)
+	alice, now, carol := cast_.alice, cast_.aliceNow, cast_.carol
+	account, phone := alice.account.device, alice.device.device
+	laptop, tablet := cast_.aliceLaptop.device.device, deviceTestFakeKey(1)
+	created, day := DEVICE_TEST_CREATED_AT, DEVICE_TEST_DAY
+	removed := created + 3 * day
+
+	// What the server asks before it writes one is the same as what every reader checks.
+	set :: proc(
+		log: ^TestLog,
+		what: string,
+		person: Person,
+		expected: RoomLogError,
+		entries: ..DeviceEntry,
+	) {
+		person := person
+		person.list = deviceTestList(person.account, DEVICE_TEST_CREATED_AT, ..entries)
+		log.lists[hashDeviceList(person.list)] = person.list
+		sorted := deviceTestSorted(..entries)
+		needed := RoomLogDeviceState_needsList(&log.state, person.id, sorted)
+		assert(needed == (expected == .None), fmt.tprintf("%s: needed: %v", what, needed))
+		expect(what, try(log, ROOM_LOG_ACTION_SET_DEVICES, person, SERVER), expected)
+		needed = RoomLogDeviceState_needsList(&log.state, person.id, sorted)
+		assert(!needed, fmt.tprintf("%s: expected nothing left to say", what))
+	}
+	createRoom(&log, alice, .MemberInvite, alice)
+	expect("carol", try(&log, .Add, carol, alice), .None)
+	own, phoneOn := DeviceEntry{account, created, 0}, DeviceEntry{phone, created + day, 0}
+	laptopOn := DeviceEntry{laptop, created + 2 * day, 0}
+	laptopOff := DeviceEntry{laptop, created + 2 * day, removed}
+
+	set(&log, "the list of the Create", alice, .NoDeviceChange, own, phoneOn, laptopOn)
+	set(&log, "a part of it", alice, .NoDeviceChange, own, laptopOn)
+	// Alice removes the laptop on the phone and on another computer, each with a list of its own.
+	// The first one makes the entry. The second has nothing to add, whichever time is earlier, and
+	// the removal is there all the same.
+	set(&log, "the first removal", alice, .None, own, phoneOn, laptopOff)
+	assert(!isActive(&log, alice, cast_.aliceLaptop.device), "expected no laptop")
+	earlier := DeviceEntry{laptop, created, removed - 60}
+	set(&log, "the second, a minute earlier", alice, .NoDeviceChange, own, phoneOn, earlier)
+	later := DeviceEntry{laptop, created + 2 * day, removed + 60}
+	set(&log, "the second, a minute later", alice, .NoDeviceChange, own, phoneOn, later)
+	set(&log, "the list from before it", alice, .NoDeviceChange, own, phoneOn, laptopOn)
+	known := log.state.devices[alice.id][:]
+	index, _ := deviceEntryIndex(known, laptop)
+	assert(known[index].removedAt == removed, "expected a refused entry to change nothing")
+	// Something new next to what is known.
+	set(&log, "a tablet", alice, .None, own, laptopOn, {tablet, created + 4 * day, 0})
+	set(&log, "one that came and went", alice, .None, own, {deviceTestFakeKey(2), 1, 2})
+	// The account key of a locked account.
+	set(&log, "the lock", alice, .None, {account, created, removed}, phoneOn)
+	set(&log, "the lock once more", alice, .NoDeviceChange, {account, created, created}, phoneOn)
+
+	// Without a list the account key is the only device, and a list that says so is no news.
+	carolOwn := DeviceEntry{carol.account.device, 5, 0}
+	set(&log, "carol's first list", carol, .NoDeviceChange, carolOwn)
+	assert(carol.id not_in log.state.devices, "expected no devices of carol's in the log")
+	set(&log, "carol's phone", carol, .None, carolOwn, {deviceTestFakeKey(3), 6, 0})
+	// A Create, an Add and an AddManager say something new by themselves.
+	expect("carol, a manager", try(&log, .AddManager, carol, alice), .None)
+
+	// An account with 64 devices: further ones do not exist, and removals still count.
+	entries := make([dynamic]DeviceEntry, context.temp_allocator)
+	for number in 0 ..< DEVICES_EVER_MAX - 2 {
+		append(&entries, DeviceEntry{deviceTestFakeKey(100 + number), 10, 20})
+	}
+	append(&entries, carolOwn)
+	set(&log, "carol's 64 devices", carol, .None, ..entries[:])
+	assert(len(log.state.devices[carol.id]) == DEVICES_EVER_MAX, "expected 64 devices")
+	more := DeviceEntry{deviceTestFakeKey(200), 10, 0}
+	set(&log, "a further device", carol, .NoDeviceChange, carolOwn, more)
+	set(&log, "a removal", carol, .None, carolOwn, more, {deviceTestFakeKey(3), 6, 30})
+
+	// The people it is for: nothing is needed for somebody who is not there.
+	news := deviceTestSorted(own, {deviceTestFakeKey(4), 1, 0})
+	assert(RoomLogDeviceState_needsList(&log.state, now.id, news), "expected news for alice")
+	expect("alice's role goes", try(&log, .RemoveManager, alice, carol), .None)
+	assert(RoomLogDeviceState_needsList(&log.state, now.id, news), "expected news for a member")
+	expect("alice leaves", try(&log, .Leave, alice, alice), .None)
+	assert(!RoomLogDeviceState_needsList(&log.state, now.id, news), "expected nobody to need it")
+}
+
+// Create names a list for each of the other managers, too: their devices sign from then on.
+@(test)
+testRoomLogDevicesManagersOfCreate :: proc(t: ^testing.T) {
+	_ = t
+	log := testLogMake()
+	defer RoomLogDeviceState_deinit(&log.state)
+	cast_ := castMake(&log)
+	alice, bob, carol, dave := cast_.alice, cast_.bob, cast_.carol, cast_.dave
+	entry := nextEntry(&log, .Create, alice, alice)
+	setManagers(&entry, .AdminInvite, alice, bob, carol)
+	create := signedBy(entry, alice)
+	hash := hashDeviceList(bob.list)
+
+	delete_key(&log.lists, hash)
+	expect("bob's list is not there", apply(&log, create), .UnknownList)
+	log.lists[hash] = alice.list
+	expect("bob's list is another one", apply(&log, create), .BadList)
+	log.lists[hash] = bob.list
+	bobWithHers := bob
+	bobWithHers.list = alice.list
+	setManagers(&entry, .AdminInvite, alice, bobWithHers)
+	expect("alice's list for bob", apply(&log, signedBy(entry, alice)), .BadList)
+	expect("the Create", apply(&log, create), .None)
+
+	assert(isActive(&log, bob, bob.device), "expected bob's phone")
+	assert(len(log.state.devices[bob.id]) == 2, "expected both devices of bob's")
+	assert(carol.id not_in log.state.devices, "expected nothing for carol, who has no list")
+	expect("bob's phone lets dave in", try(&log, .Add, dave, bob), .None)
+	thief := bob
+	thief.device = deviceTestKey("alice-laptop")
+	expect("a device that bob does not have", try(&log, .Remove, dave, thief), .UnknownDevice)
+	expect("carol's account key", try(&log, .Remove, dave, carol), .None)
 }
 
 // The people whom the log lets in and the devices a chain key is sealed for.
@@ -806,6 +934,8 @@ testRoomLogDevicesRefusals :: proc(t: ^testing.T) {
 	daveWithList.list = bob.list
 	err = try(&log, SET_DEVICES, daveWithList, SERVER)
 	refused(&seen, "SetDevices for dave", err, .NotMember)
+	err = try(&log, SET_DEVICES, alice, SERVER)
+	refused(&seen, "a SetDevices that says nothing new", err, .NoDeviceChange)
 	refused(&seen, "carol is a manager", try(&log, .AddManager, carol, alice), .AlreadyManager)
 	refused(&seen, "bob is none", try(&log, .RemoveManager, bob, alice), .NotManager)
 	refused(&seen, "alice for bob", try(&log, .Leave, bob, alice), .LeaveNotSelf)

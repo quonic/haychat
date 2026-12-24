@@ -39,12 +39,16 @@ import "core:encoding/endian"
 //                the server
 //
 // - SetDevices is the server's: unsigned, for an account that is a member or manager at that
-//   version. It needs no signature, because the account key signed the list it names.
+//   version. It needs no signature, because the account key signed the list it names. That list has
+//   to bring a device or a removal that the log does not have yet (deviceEntriesAreNews): otherwise
+//   a server could repeat a list for ever and start an epoch each time. So an account makes at most
+//   2 * DEVICES_EVER_MAX of these entries in a room.
 // - targetList is set in Create, Add, AddManager and SetDevices (never zeros there), and zeros in
 //   the other actions and for an account without a list, whose only device is its account key. The
 //   signer names the account's newest list, of several the one with the smallest hash
-//   (KnownDeviceLists_logList), and the server adds each of the others with SetDevices. The creator
-//   names one in which the signing device is active.
+//   (KnownDeviceLists_logList), and the server adds each of the others with SetDevices, if it has
+//   something new (RoomLogDeviceState_needsList). The creator names one in which the signing device
+//   is active.
 // - The devices of an account at a version are the merged lists that entries up to that version
 //   named for it. An entry's signature counts if its device is active among them before the entry;
 //   in Create, before which there is nothing, among those of the list that Create names for its
@@ -329,7 +333,7 @@ RoomLogDeviceState_apply :: proc(
 	} else {
 		RoomLogState_commit(&state.base, entry.base, hashRoomLogEntry(data))
 	}
-	state.hasDeviceEntries = data[0] == ROOM_LOG_DEVICE_ENTRY_FORMAT
+	state.hasDeviceEntries ||= data[0] == ROOM_LOG_DEVICE_ENTRY_FORMAT
 	for account in named {
 		if account.userID not_in state.devices {
 			state.devices[account.userID] = make([dynamic]DeviceEntry, state.devices.allocator)
@@ -375,6 +379,20 @@ replayRoomLogDevices :: proc(
 		return {}, .Rollback, len(entries)
 	}
 	return replayed, .None, 0
+}
+
+// Whether a list of an account, given its entries, belongs into the log with a SetDevices: exactly
+// then is the entry valid. The server asks this for each of the account's lists whenever it stores
+// one, appends an entry or starts, and again after every SetDevices, until none is left.
+RoomLogDeviceState_needsList :: proc(
+	state: ^RoomLogDeviceState,
+	userID: int,
+	entries: []DeviceEntry,
+) -> bool {
+	if userID not_in state.members && userID not_in state.managers {
+		return false
+	}
+	return deviceEntriesAreNews(state.identities[userID], state.devices[userID][:], entries)
 }
 
 // The devices of an account that the log shows as counting, without those that the reader knows
@@ -538,6 +556,10 @@ validateRoomLogDeviceEntry :: proc(
 			named,
 		) or_return
 	}
+	if decoded.action == ROOM_LOG_ACTION_SET_DEVICES &&
+	   !RoomLogDeviceState_needsList(state, decoded.targetUserID, named[0].entries) {
+		return {}, .NoDeviceChange
+	}
 	for manager, index in decoded.settings.managers {
 		// The creator's own list is there already, and is the same (checkRoomLogDeviceEntryShape).
 		if manager.userID != decoded.targetUserID {
@@ -554,6 +576,10 @@ validateRoomLogDeviceEntry :: proc(
 }
 
 // devices are the merged lists that the log names for the actor before this entry.
+//
+// UnknownDevice and RemovedDevice come before the signature is checked, so they say only that the
+// entry does not count. Anybody can have made it: nobody may take from it that the device signed
+// something, or anything about the account.
 @(private = "file")
 checkRoomLogDeviceSignature :: proc(
 	entry: ^RoomLogDeviceEntry,

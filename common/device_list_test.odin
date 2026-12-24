@@ -587,6 +587,19 @@ testKnownDeviceLists :: proc(t: ^testing.T) {
 		assert(KnownDeviceLists_has(&known, deviceTestListName(list)), "expected its name")
 	}
 	assert(!KnownDeviceLists_has(&known, {}), "expected no other name")
+	both := deviceTestNames(start, joined)
+	asked := [4]DeviceListName{{15 = 1}, {15 = 2}, both.names[0], both.names[1]}
+	assert(deviceListNamesAreValid(asked[:]), "expected ascending names")
+	missing := KnownDeviceLists_missing(&known, asked[:])
+	assert(missing.count == 2, fmt.tprintf("expected two to be missing, got %d", missing.count))
+	assert(
+		missing.names[0] == asked[0] && missing.names[1] == asked[1],
+		"expected the missing ones in their order",
+	)
+	missing = KnownDeviceLists_missing(&known, asked[2:])
+	assert(missing.count == 0, "expected older and newest lists not to be missing")
+	missing = KnownDeviceLists_missing(&known, nil)
+	assert(missing.count == 0, "expected nothing to be missing without a name")
 
 	// Learned from the end: the older ones are only names at once.
 	late := KnownDeviceLists_init(alice.public)
@@ -752,6 +765,38 @@ testKnownDeviceListsCoverRemovals :: proc(t: ^testing.T) {
 	assert(len(known.lists) == 3 && covers(&known, noPhone, noLaptop), "expected them to be back")
 	names, _ = KnownDeviceLists_names(&known)
 	assert(names == deviceTestNames(neither), "expected them not to be newest")
+
+	// Bundles and lists that come together: hold first. The other way round the list is only a name
+	// by then, and has to be fetched again.
+	for holdFirst in ([?]bool{true, false}) {
+		late := KnownDeviceLists_init(alice.public)
+		deviceTestLearn(&late, neither)
+		if holdFirst {
+			KnownDeviceLists_hold(&late, held.names[:held.count])
+		}
+		deviceTestLearn(&late, noPhone, noLaptop)
+		KnownDeviceLists_hold(&late, held.names[:held.count])
+		assert(
+			covers(&late, noPhone, noLaptop) == holdFirst,
+			fmt.tprintf("hold first: %v, expected the same of the lists", holdFirst),
+		)
+		KnownDeviceLists_deinit(&late)
+	}
+
+	// At most 20 are held: what five bundles with four names each can name. A name twice is one.
+	assert(DEVICE_LISTS_HELD_MAX == 20, "expected five devices with four lists each")
+	many: [30]DeviceListName
+	for &name, index in many {
+		name[0] = u8(index / 2)
+	}
+	KnownDeviceLists_hold(&known, many[:])
+	assert(len(known.held) == 15, "expected every name once")
+	for &name, index in many {
+		name[0] = u8(index)
+	}
+	KnownDeviceLists_hold(&known, many[:])
+	assert(len(known.held) == DEVICE_LISTS_HELD_MAX, "expected no more than 20")
+	assert(known.held[0] == many[0] && known.held[19] == many[19], "expected the first ones")
 
 	// Locking the account removes the account key, and that needs no new bundles.
 	held = deviceTestNames(neither)

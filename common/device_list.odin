@@ -43,6 +43,9 @@ DEVICE_LISTS_NAMED_MAX :: 4
 // How many lists that are no longer newest a reader remembers by name, and the most newest lists
 // it keeps in full. The server stores no more than this for an account either.
 DEVICE_LISTS_KNOWN_MAX :: 256
+// The most lists that KnownDeviceLists_hold keeps: those that the bundles of all active devices
+// name.
+DEVICE_LISTS_HELD_MAX :: DEVICES_ACTIVE_MAX * DEVICE_LISTS_NAMED_MAX
 
 DEVICE_LIST_FORMAT :: u8(1)
 DEVICE_LIST_HEADER_SIZE :: 1 + AUTH_IDENTITY_PUBLIC_KEY_SIZE + 8 + 2
@@ -443,6 +446,30 @@ deviceEntriesContain :: proc(a, b: []DeviceEntry) -> bool {
 	return true
 }
 
+// Whether a list with these entries says something new about an account's devices to somebody who
+// has merged: a device that merged lacks, or a removal that it lacks. Other times alone are nothing
+// new, nor is, without any list, one that has only the account key. For one account and one merged
+// set this happens at most 2 * DEVICES_EVER_MAX times.
+deviceEntriesAreNews :: proc(
+	accountKey: IdentityPublicKeyBytes,
+	merged: []DeviceEntry,
+	entries: []DeviceEntry,
+) -> bool {
+	implied := [1]DeviceEntry{accountKeyDevice(accountKey)}
+	known := len(merged) > 0 ? merged : implied[:]
+	for entry in entries {
+		index, found := deviceEntryIndex(known, entry.deviceKey)
+		// A device over the limit does not exist for whoever has merged (mergeDeviceEntries).
+		if !found && len(merged) < DEVICES_EVER_MAX {
+			return true
+		}
+		if found && known[index].removedAt == 0 && entry.removedAt != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // ---------------------------------------------------------------------------------------------
 // The lists a reader knows of one account.
 
@@ -456,7 +483,14 @@ KnownDeviceList :: struct {
 // What a client (or the server) knows of an account's lists: their merged result, the newest ones
 // in full, and the names of the others. A list is newest if no other known one contains it
 // (deviceEntriesContain); if two contain each other, the one with the smaller hash is. The newest
-// lists together say all that the known ones say.
+// lists together say all that the known ones say, up to DEVICES_EVER_MAX devices and
+// DEVICE_LISTS_KNOWN_MAX newest lists.
+//
+// Whoever stores this (package MD2: the key store) stores devices as well and never makes it again
+// from the newest lists. Above either limit those lists do not give all of it back: above 64
+// devices the result depends on the order in which the lists came, and of more than 256 newest
+// lists only 256 are kept. A removal could be forgotten that way. Only the holder of the account
+// key can get an account there.
 KnownDeviceLists :: struct {
 	accountKey: IdentityPublicKeyBytes,
 	devices:    [dynamic]DeviceEntry, // merged
@@ -554,6 +588,24 @@ KnownDeviceLists_learn :: proc(
 	return isNew, .None
 }
 
+// Which of the lists that a signature names are not known, to be fetched. names have to be valid
+// (deviceListNamesAreValid), and the result is in the same order.
+KnownDeviceLists_missing :: proc(
+	known: ^KnownDeviceLists,
+	names: []DeviceListName,
+) -> (
+	missing: DeviceListNames,
+) {
+	assert(len(names) <= DEVICE_LISTS_NAMED_MAX, "more names than a signature can have")
+	for name in names {
+		if !KnownDeviceLists_has(known, name) {
+			missing.names[missing.count] = name
+			missing.count += 1
+		}
+	}
+	return missing
+}
+
 // Whether the list with this name is or was known.
 KnownDeviceLists_has :: proc(known: ^KnownDeviceLists, name: DeviceListName) -> bool {
 	for list in known.lists {
@@ -617,10 +669,20 @@ KnownDeviceLists_logList :: proc(
 }
 
 // Says which lists to keep in full even when they are no longer newest: those that the account's
-// current key bundles name (section 10.5), at most DEVICES_ACTIVE_MAX * DEVICE_LISTS_NAMED_MAX.
+// current key bundles name (section 10.5), all of them at once, in place of the earlier ones. Names
+// after the first DEVICE_LISTS_HELD_MAX different ones are ignored, and their lists contain nothing
+// for KnownDeviceLists_coverRemovals. The bundles of the devices that count never have more.
+//
+// When bundles and lists come together, this comes before KnownDeviceLists_learn. Otherwise a named
+// list that is no longer newest is dropped as it is learned, only its name stays, and
+// KnownDeviceLists_coverRemovals says no until the list has been fetched again.
 KnownDeviceLists_hold :: proc(known: ^KnownDeviceLists, names: []DeviceListName) {
 	clear(&known.held)
-	append(&known.held, ..names)
+	for name in names {
+		if len(known.held) < DEVICE_LISTS_HELD_MAX && !deviceListNamesHave(known.held[:], name) {
+			append(&known.held, name)
+		}
+	}
 	KnownDeviceLists_prune(known)
 }
 

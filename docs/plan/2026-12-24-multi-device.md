@@ -174,25 +174,27 @@ byte in the proof was refused.
 **The device list against a hostile server** (`lists.py`). One account adds and removes devices on
 computers that do not always know of each other. Two contacts encrypt for it. The server shows any
 signed list to anybody, drops, delays, repeats and reorders messages, and holds the keys of every
-removed device. 60,000 runs of 150 steps each. With the rules of section 5 no contact encrypted for
-a device after having proof of its removal, and none showed a message by the thief after such proof.
-Then each rule was removed on purpose, to see that the model notices:
+removed device. With these it also names lists that do not exist. 60,000 runs of 150 steps each.
+With the rules of section 5 no contact encrypted for a device after having proof of its removal,
+none showed a message by the thief after such proof, and none waited for a list that only removed
+devices had named. Then each rule was removed on purpose, to see that the model notices:
 
 | Left out | Encrypted for a device known to be removed | Thief's message shown after proof | Other |
 | --- | --- | --- | --- |
 | Nothing | 0 | 0 | |
-| Messages name no lists | 323,411 | 42,696 | |
-| They name one list, not all the newest | 985 | 63 | |
-| They carry a version number instead of a hash | 21,079 | 2,003 | |
-| The newest list replaces the older ones | 10,259 | 975 | 89,637 contacts still trusted a removed device at the end |
-| A missing list holds back only what is *sent* | 0 | 42,696 | |
+| Messages name no lists | 297,019 | 39,534 | |
+| They name one list, not all the newest | 1,052 | 38 | |
+| They carry a version number instead of a hash | 24,865 | 2,462 | |
+| The newest list replaces the older ones | 6,138 | 231 | 89,654 contacts still trusted a removed device at the end |
+| A missing list holds back only what is *sent* | 0 | 39,534 | |
+| What a removed device names counts for nothing | 0 | 0 | **84,252 contacts wait for ever**, also with an honest server |
 
 The fifth row is the usual design, a list with a version number. The first draft had it. Two devices
 can each make "version 5" without knowing of the other's, and then a removal can look old.
 
 **What no rule can prevent:** a contact who has received nothing from the account since the removal,
-and to whom the server does not show it. This happened 18,563 times. Section 3 says what follows
-from it.
+and to whom the server does not show it. This happened 9,623 times. Section 3 says what follows from
+it.
 
 **An encrypted room against the same server** (`rooms.py`). Alice's laptop is stolen. The thief
 signs with it: Mallory in, Mallory as a manager, Alice's role away, Alice's own `Leave`. Mallory
@@ -464,6 +466,7 @@ a theft: the thief has it as well, so contacts could not tell which of the two i
 | A device is lost, others are left | Remove it (section 12) |
 | The only device is lost, there is a key backup | Restore it. That makes a new device, and the same dialog removes the old one (section 10.4). |
 | The only device is lost, there is no backup | The account is gone, as today |
+| Two devices have removed each other, before either heard of the other's removal | Merged, the lists leave no active device: none can sign in, and nobody encrypts for the account. Only the account key can add one. Each of the two computers offers it (section 12), with the passphrase. If that is forgotten and there is no backup with a known one, the account is lost. |
 | The passphrase is forgotten, devices are left | Go on using them. No device can be added or removed. A backup made earlier with *another* passphrase still contains the account key and opens with that one. With it a new passphrase can be set. The client offers a yearly check: "Do you still know your account passphrase? **Try it**". |
 | The passphrase is known to somebody | Change it. The new locked copy goes to every device, and each deletes its old one. It does not help against somebody who already has an old locked copy. |
 | The account key was in the clear on a stolen device | New account, an admin bans the old one, tell the contacts |
@@ -552,7 +555,8 @@ these sign in: "This account already has five devices. Remove one first."
    than 64, the server makes no rows for the last of them, and they cannot sign in.
 2. Any other list is stored if it is newest afterwards (section 5.2), the account then has at most
    64 devices, and at most 256 lists are stored for it.
-3. Everything else is refused, and the answer contains the lists that the sender lacks.
+3. Everything else is refused, and the answer contains the lists that the sender lacks. For a client
+   whose change another list already contains, this answer means "done" (section 8.1).
 
 A list with an *earlier* time for a known device is therefore something new: it is stored, and can
 change which five come first. Only the account's owner can make one. An account that has used up 64
@@ -635,6 +639,23 @@ restart. If the device is unknown too, the signature cannot be checked yet, and 
 only until the server has answered or the session ends. So a made-up message cannot block an account
 for good.
 
+**What a removed device names counts for nothing.** A removal is final, so no list that is still
+missing could change the answer. Otherwise the thief, together with the server, could sign one
+message with the laptop's key, name a list that does not exist, and Bob would wait for it for ever:
+after every restart, and on every server. Therefore:
+
+- The removal is checked before the names (section 18.4). Bob's client does not ask for the lists
+  that a removed device names, and does not wait for them.
+- The client keeps, with every name it waits for, the devices that gave it. The wait for a name ends
+  when the list is there, **or when all of these devices are known to be removed.** The thief may
+  have sent such a message before Bob heard of the removal.
+- *What this gives up:* the laptop may have named a real list before it was stolen, and Bob then no
+  longer waits for that one. If it contains another removal, he hears of that from the next device
+  that knows it, as somebody who never got the laptop's message does. The two cases cannot be told
+  apart.
+- As long as the stolen device has not been removed, it can stop the conversation this way. That
+  ends with its removal.
+
 **Messages from a removed device** are refused when they are new. For older ones:
 
 - Encrypted room messages: the epoch decides. The device must have been active in the member log at
@@ -656,7 +677,13 @@ lists belong to the account key, which is the same everywhere.
 - **A renewed encryption key** of a device on the list replaces the old one in the pin, without a
   notice, and "verified" stays (FS D18). Today it clears "verified"
   (`client/e2ee_state.odin:517-520`). MD2 changes that, because MD5 already renews keys (section
-  10.5).
+  10.5). As today, a bundle with another key and a `createdAt` that is not later than the pin's is
+  refused, now for each device: otherwise a server could bring back a key from before a change.
+- **The merged devices are stored themselves,** not made again from the newest lists after a start.
+  Above 64 devices the result of merging depends on the order in which the lists came, and of more
+  than 256 newest lists only 256 are kept. A removal could be forgotten that way. Only the owner of
+  the account key can get an account there. The server's `user_devices` rows are not made again
+  either.
 - **The safety number does not change**, and neither does "verified". It says "this account key is
   Bob's", and only that key can add a device. That is the reason behind the maintainer's decision
   for FS D18, too.
@@ -776,6 +803,16 @@ CREATE UNIQUE INDEX user_encryption_keys_named ON user_encryption_keys (user_id,
 
 - **`user_devices` is only a copy** of what the lists say, for the server's own statements. The
   lists are the truth, and only they are given to clients.
+- **One key belongs to one device.** F0's name says which key pair a wrap is for, not which device,
+  and that is right: when an account is locked, the computer gets a new device key and keeps its
+  encryption key (section 4.2), and every wrap and every contact's pin stays good. With the device
+  key in the name, all of them would be outdated at that moment. In return two active devices of an
+  account must not have the same key. No client does that: a copy makes new keys when it becomes a
+  device, and so does a restored backup (sections 10.2 and 10.4). The server refuses a bundle whose
+  key another device of the account has now ("This encryption key belongs to another device"), and
+  the client makes a new one. Whoever seals and finds two devices with one key makes one wrap for
+  both: F0's envelope refuses a pair twice, and one member could otherwise stop everybody's
+  envelopes in a room.
 - **Storing a list** is one transaction: insert the list, add its devices, set `removed_at` where it
   was empty, and never clear it. For a removed device it deletes the key bundle. For every encrypted
   room it writes `SetDevices` (section 8.1), the way a ban removes an account from its rooms today
@@ -917,12 +954,34 @@ everybody, **which devices** count. A new kind of entry does that:
   old epoch.
 - **The devices of an account in a room** are the merged lists that the log has named so far. All
   members therefore agree on them at every version. If an account has two newest lists when it is
-  added, the server names the second one in a `SetDevices` right after the `Add`.
+  added, the server names the second one in a `SetDevices` right after the `Add`, if it says
+  something new.
 - `ServerRoomLog` brings the lists that its entries name, so the log can be checked in one go.
-- **How often?** Only a change of the devices that count makes an entry, not a list that says the
-  same. So an account causes about 128 new epochs per room in its whole life: 64 devices added and
-  removed. That is the most that somebody with the account key can do to a room this way. An account
-  in 50 encrypted rooms causes 50 entries per change.
+- **How often?** Only a list that says something new: it has a device that the log lacks for this
+  account, or a removal that the log lacks. **Any other `SetDevices` is invalid,** for everybody who
+  reads the log. Without this rule the server could repeat one list for ever, and each time
+  everybody would need new keys. It has to be there from the first entry on: added later, it would
+  make stored logs invalid. Other *times* for known devices say nothing new. Nor does an account's
+  first list if it has only the account key, which is the only device without a list as well, so
+  MD5's first lists start no epochs. An account thus causes at most 128 new epochs per room in its
+  whole life: 64 devices added and removed. That is the most that somebody with the account key can
+  do to a room this way. An account in 50 encrypted rooms causes 50 entries per change.
+- **Two devices make the same change at the same time.** Alice removes the laptop on her desktop and
+  on her phone, before either has heard of the other. That makes two lists with two times. The
+  server locks the room for each of them in turn. The first one makes the entry. For the second one
+  there is nothing to write, so the server writes nothing. It asks before it writes
+  (`RoomLogDeviceState_needsList`, the same check as the reader's), so nobody ever gets a refused
+  entry. The list itself is stored or refused by the rules of section 5.3, as if there were no
+  rooms. **All of this is success for both devices.** A client never waits for *its own* list or for
+  an entry that names it. It looks at the state:
+  - On a server the removal is done when the lists that the server has contain it. A refused list
+    comes back with the one that contains it. The client learns that one, and what it signs from
+    then on names it. If the server had refused its new bundle or a message for the name of the
+    refused list, the client signs that again.
+  - In a room it is done when the log no longer shows the laptop as active, whichever list brought
+    that. The wait below ends the same way (`RoomLogDeviceState_awaitsRemoval`).
+  - The undo that both offer ("Take out Mallory") goes the same way: the second `Remove` is refused
+    for its version, the client reads the log, and Mallory is gone.
 
 **An entry counts if the log showed its signing device as active at that version** (D32). This one
 rule holds for everybody: members, the server, and somebody who reads the whole log years later. All
@@ -941,10 +1000,10 @@ members would have ended up with different rooms.)
    device could still sign something in this room.** That is over when the log shows the removal, or
    when Alice is neither member nor manager at that version: then none of her devices can sign
    there, and the server has no `SetDevices` to write. If somebody adds her again with an older
-   list, the server writes `SetDevices` right after it. The wait also holds when the later entry was
-   signed by the removed device: the entry counts, but nobody who knows better encrypts for the
-   person it added before the matter is settled. A client that reads the log for the first time has
-   no earlier version, so it waits.
+   list, the server writes `SetDevices` right after it, unless the log had shown the removal before
+   she left. The wait also holds when the later entry was signed by the removed device: the entry
+   counts, but nobody who knows better encrypts for the person it added before the matter is
+   settled. A client that reads the log for the first time has no earlier version, so it waits.
 
 **What the account's own devices do** (D33):
 
@@ -1011,11 +1070,11 @@ has heard of the removal, as soon as the log grows. Their messages stay in the q
 seconds the room says: "This server has not recorded that Alice removed a device. Your messages wait
 until it does." A server that wants to stop a room can do that anyway, by refusing messages. What is
 new is that a *mistake* in the server could do it. So the server repairs itself: before it appends
-any entry, and once at every start, it compares the lists it has with those the log names and writes
-what is missing. A log that was truncated gets its `SetDevices` entries again in the same
-transaction (`ClientAdminTruncateRoomLog`; after `deploy/sql/truncate-room-log.sql` at the restart
-that the script asks for). A room with a damaged log refuses everything already today. A `[RoomLog]`
-line names the room.
+any entry, and once at every start, it asks for each list it has whether it says something new in
+that log, and writes what is missing. A log that was truncated gets its `SetDevices` entries again
+in the same transaction (`ClientAdminTruncateRoomLog`; after `deploy/sql/truncate-room-log.sql` at
+the restart that the script asks for). A room with a damaged log refuses everything already today. A
+`[RoomLog]` line names the room.
 
 - Format 1 entries stay valid before the log's first format 2 entry. They are signed by the account
   key, which was the only device.
@@ -1543,7 +1602,11 @@ says that it does not protect against somebody who has the computer.
 months gets a hint in the list, no more.
 
 **The last device cannot be removed.** That would be deleting the account, which is a different
-feature.
+feature. Only devices that remove each other before either has heard of it can leave an account
+without one (section 4.4). When a client learns that it was removed and that the merged lists have
+no active device, it offers a third button: "**Add this computer again**". It asks for the
+passphrase, makes a new device key and new encryption keys, and signs a list with them. In MD5,
+before there are passphrases, it needs none.
 
 ## 13. How this fits forward secrecy (#85, PR #279)
 
@@ -1674,7 +1737,7 @@ messages (E2) 4,938, the member log (E4a) 6,605, room messages (E4b) 6,078, regi
 | Package | Contents | Protocol | Migration | Size | What the user gets |
 | --- | --- | --- | --- | --- | --- |
 | **MD1** Basics | `common/`: list, merge rules, signature wrapper, bundle version 3, log format 2, `logHash` in the additional data of the key envelopes, digest version 2. Vectors. The model against this code. Nothing uses it yet. | no | no | 2,500 to 3,200 | Nothing |
-| **MD2** Server and sign-in | Section 6 with the gate (D36); key bundles, pins and digests per device; a renewed key keeps "verified"; the envelope's larger limits (section 7.1); sign-in numbers. Every account still has one device. | yes | yes | about 5,000 | Two computers with different display names no longer rename the account |
+| **MD2** Server and sign-in | Section 6 with the gate (D36); key bundles, pins and digests per device; the key store keeps the merged devices themselves and never makes them again from the newest lists (section 5.6); a renewed key keeps "verified"; the envelope's larger limits (section 7.1); sign-in numbers. Every account still has one device. | yes | yes | about 5,000 | Two computers with different display names no longer rename the account |
 | **MD3** Direct messages | The wrapper for all message signatures (section 5.4); section 7.2 | yes | yes | 4,000 to 5,000 | Direct message pages load 40 % less |
 | **MD4** Rooms and voice | Section 8, upload in parts (section 7.1). **The largest and riskiest one.** | yes | yes | 7,000 to 8,000 | A server can no longer show members different logs unnoticed |
 | **MD5** Several computers | The gate opens. A first list for every account; copies become devices; a restored backup becomes a device; **Add a computer…**; Settings → Devices with names for this computer and the removal of unused devices; new encryption keys after a removal, and no use of older ones (section 10.5); five suggested words for the file; notices; user guide | yes | no | 3,000 to 4,000 | **Two computers, each with its own keys** |
@@ -1744,6 +1807,7 @@ A loss that is not in this table is a bug.
 | MD6 | The ability to change the device list | The passphrase is forgotten, and no backup with a known one exists | Beforehand, when choosing it: "Nobody can reset it." Afterwards: "Without the passphrase this account can no longer add or remove devices." |
 | MD6 | Everything on a removed device that is not on another one | The user removed the wrong device, or the only one with the full history | The dialog names the device, and says "This device has messages that this computer does not have" if the marks say so. The removed device can still read its cache. |
 | MD6 | The account | The account key was in the clear on a stolen device, or the thief guessed the passphrase | Section 12, steps 1 and 2 |
+| MD6 | The account | Its two devices removed each other at the same time, the passphrase is forgotten, and no backup with a known one exists | "This device was removed from the account", with "**Add this computer again**", which needs the passphrase |
 | MD6 | "Verified" marks | They were made on a device that was then removed as lost or stolen | "Compare the numbers again" (section 11.4) |
 | MD4 | Messages in one encrypted room cannot be sent for a while | A member's device was removed, and the server does not write it into the log | "This server has not recorded that Alice removed a device. Your messages wait until it does." |
 | F5 | On a computer that was off for longer than the hold time (30 days): what came in between | Always | "This message is no longer on the server, and this device has no copy." A backup file from another computer that was on brings it. |
@@ -1899,12 +1963,14 @@ Room log entry, format 2, at most 7,537 bytes
   h = 0, no settings. The target is an account that is a member or manager at that version.
   `targetList` is not zero. The version, the previous hash and the time are as in every entry. For
   an account that is neither, none is written and none is valid, because nothing depends on its
-  devices there (section 8.1).
+  devices there (section 8.1). The list has to have a device or a removal that the merged lists of
+  this account in the log lack. Otherwise the entry is refused (`NoDeviceChange`), and so is one
+  whose only news is a device beyond the 64.
 - **`targetList`** is set in `Create`, `Add`, `AddManager` and `SetDevices`: the target's newest
   list that the signer knows. If there are several, the one with the smallest hash, and the server
-  names each of the others in a `SetDevices` right after the entry. The same rule holds for every
-  manager in `Create`. It is zero in all other actions, and for an account without a list, whose
-  only device is then its account key.
+  names each of the others that says something new in a `SetDevices` right after the entry. The same
+  rule holds for every manager in `Create`. It is zero in all other actions, and for an account
+  without a list, whose only device is then its account key.
 - **The creator** is the exception: among several newest lists they name one in which the signing
   device is active, of these the one with the smallest hash. Another one may not have that device,
   and nothing before `Create` could say that it is theirs. The creator's entry among the managers
@@ -1924,6 +1990,13 @@ Room log entry, format 2, at most 7,537 bytes
   entry none is accepted.
 - **For MD4:** the database refuses entries over 4,208 bytes today
   (`server/database_migrations.odin:422-423`). MD4's migration raises that to 7,537.
+- **For MD4:** `roomLogAppendOutcomeFor` (`server/database_room_log.odin:531`) turns every error of
+  format 2 into `Invalid`. `UnknownList` needs an outcome of its own, because the client can do
+  something about it: upload the list and send the entry again. Format 2's errors have numbers from
+  43 to 52, and they travel in `RoomLogStatus.error` (protocol 35). So a number is never changed,
+  and new ones go to the end.
+- **For MD4:** `UnknownDevice` and `RemovedDevice` of an entry come before its signature is checked.
+  Anybody can cause them, so nothing may follow from them but the refusal.
 - **Key envelopes** name the log's content (D35). `logHash` (32), the hash of the entry at their
   epoch, is added at the end of the additional data, under new labels: `"haychat-room-key-v2"` (91 →
   123 bytes), `"haychat-room-key-forward-v2"` (115 → 147) and `"haychat-voice-key-v2"` (104 → 136).
@@ -1954,25 +2027,30 @@ most 9 hashes, 288 bytes.
 - **Locking an account that has five active devices:** the account key is removed first, and then
   the new device is added, because no sixth can be. With one active device it is the other way
   round, because the last one cannot be removed. Both end up in the same new list.
-- **A bundle is usable** if the lists it names together contain every removal of the merged state,
-  except that of the account key's own entry (section 10.5). A named list that the client does not
-  have in full contains nothing. MD1 has the function, MD5 uses it.
+- **A bundle is usable** if its device is one of the five that count, and if the lists it names
+  together contain every removal of the merged state, except that of the account key's own entry
+  (section 10.5). A named list that the client does not have in full contains nothing. MD1 has the
+  function, MD5 uses it. When bundles and lists come in one answer, the client first says which
+  lists the bundles name (`KnownDeviceLists_hold`, at most 20) and then takes the lists in. The
+  other way round a list that is no longer newest is dropped at once and has to be fetched again.
 - Checking a signature has exactly these results, in this order:
 
 | Result | When | What follows |
 | --- | --- | --- |
 | `BadFormat` | Count over 4, hashes not ascending | Refused |
-| `NoListAllowed` | Count 0, and the key is not the account key, or a known list exists that removes it | Refused |
+| `NoListAllowed` | Count 0, and the key is not the account key itself, or a known list exists that removes it | Refused |
 | `UnknownDevice` | The tag fits no device of the merged state | If a named list is missing, fetch it and check again. If not, or if it is still so after the server's answer: refused. |
 | `BadSignature` | The device is known, and the signature does not fit | Refused |
-| `WaitingForLists` | The signature fits, a named list is missing | Section 5.5: hold back the account until it is there |
-| `RemovedDevice` | The signature fits, the device is removed in the merged state | New messages are refused, older ones are marked (section 5.5) |
+| `RemovedDevice` | The signature fits, the device is removed in the merged state, whatever lists it names | New messages are refused, older ones are marked. Nobody fetches the lists it names or waits for them (section 5.5). |
+| `WaitingForLists` | The signature fits, a named list is missing | Section 5.5: hold back the account until it is there, or until every device that named it is known to be removed |
 | `Valid` | Everything else | |
 
 ### 18.5 When is a count of 0 valid?
 
 For the account key itself, as long as the reader knows no list that removes its entry (section
-5.4). The server accepts new things with count 0 only from an account that has no list there.
+5.4). Another device with the same tag does not count as the account key, not even if it comes
+before it (section 5.2). The server accepts new things with count 0 only from an account that has no
+list there.
 
 ### 18.6 Bundle version 3
 

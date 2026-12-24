@@ -4140,6 +4140,7 @@ RoomLogError :: enum u8 {
 	RemovedDevice, // a list that the log names removes the signing device
 	UnknownList, // the caller has no list with a hash the entry names: fetch it and try again
 	BadList, // the list is not a valid one of the account the entry names it for
+	NoDeviceChange, // a SetDevices whose list has no device and no removal that the log lacks
 }
 
 ROOM_LOG_ENTRY_FORMAT :: u8(1)

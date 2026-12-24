@@ -10,17 +10,18 @@ import "core:testing"
 // The two models of dev/tools/device-model (#86, docs/plan/2026-12-24-multi-device.md, sections 5
 // and 8.1), against the real code: random events with a server that shows, holds back, repeats and
 // reorders what it likes, and a thief who has the keys of the removed devices. The design must
-// never fail, and every rule that is taken away (a control) must fail at some point. If a control
-// no longer fails, the model has stopped testing that rule.
+// never fail, and every rule that is taken away (a control) must fail at some point, in the way
+// that the rule is there to prevent. If a control no longer fails, the model has stopped testing
+// that rule.
 //
 // Signatures, lists, merging, names, results and the member log are the code in common/. What a
 // client does with their results (wait, start a new chain, ask its owner) comes with later
 // packages, so it is written here.
 //
-// Every run is made from its seed alone. A control starts at a seed that is known to be close to a
-// failure, because some are rare. After a change to the events or to an encoding another one may be
-// needed: with HAYCHAT_DEVICE_MODEL_RUNS=4000 every test here makes that many runs, counts the
-// failures and prints the first seeds (build with -o:speed, and name the tests with
+// Every run is made from its seed alone. A control starts at a seed that is known to fail, because
+// some failures are rare. After a change to the events or to an encoding another one may be needed:
+// with HAYCHAT_DEVICE_MODEL_RUNS=4000 every test here makes that many runs, counts those that fail
+// and prints the first seeds (build with -o:speed, and name the tests with
 // -define:ODIN_TEST_NAMES=common.testDeviceModelLists,...).
 
 MODEL_RUNS_ENV :: "HAYCHAT_DEVICE_MODEL_RUNS"
@@ -40,17 +41,18 @@ modelRunsFromEnvironment :: proc() -> int {
 	return ok ? runs : 0
 }
 
-// run returns the number of failures of one seed. events counts what happened, so that a design
-// that passes because nothing happened is noticed.
+// run returns what went wrong with one seed. A control expects one kind of failure, the design
+// none. events counts what happened, so that a design that passes because nothing happened is
+// noticed.
 @(private = "file")
 modelCheck :: proc(
 	name: string,
 	world: ^$World,
 	rules: $Rules,
 	events: ^$Events,
-	run: proc(world: ^World, rules: Rules, seed: u64, events: ^Events) -> int,
-	isDesign := false,
-	firstSeed := u64(0),
+	run: proc(world: ^World, rules: Rules, seed: u64, events: ^Events) -> bit_set[$Failure],
+	expected: Maybe(Failure),
+	firstSeed: u64,
 ) {
 	arena: virtual.Arena
 	assert(virtual.arena_init_growing(&arena) == nil, "expected an arena")
@@ -61,8 +63,8 @@ modelCheck :: proc(
 		rules: Rules,
 		seed: u64,
 		events: ^Events,
-		run: proc(world: ^World, rules: Rules, seed: u64, events: ^Events) -> int,
-	) -> int {
+		run: proc(world: ^World, rules: Rules, seed: u64, events: ^Events) -> bit_set[Failure],
+	) -> bit_set[Failure] {
 		context.allocator = virtual.arena_allocator(arena)
 		failures := run(world, rules, seed, events)
 		free_all(context.allocator)
@@ -70,34 +72,37 @@ modelCheck :: proc(
 		return failures
 	}
 
+	failure, isControl := expected.?
 	if runs := modelRunsFromEnvironment(); runs > 0 {
-		failures := 0
+		counts: [Failure]int
 		seeds := make([dynamic]int)
 		defer delete(seeds)
 		for seed in 0 ..< runs {
-			failed := oneRun(&arena, world, rules, u64(seed), events, run)
-			failures += failed
-			if failed > 0 && len(seeds) < 12 {
+			failures := oneRun(&arena, world, rules, u64(seed), events, run)
+			for kind in failures {
+				counts[kind] += 1
+			}
+			if len(seeds) < 12 && (isControl ? failure in failures : failures != {}) {
 				append(&seeds, seed)
 			}
 		}
-		fmt.eprintfln("%s: %d runs, %d failures, first seeds %v", name, runs, failures, seeds[:])
-		assert((failures == 0) == isDesign, fmt.tprintf("%s: %d failures", name, failures))
+		fmt.eprintfln("%s: of %d runs failed %v, first seeds %v", name, runs, counts, seeds)
+		assert((len(seeds) > 0) == isControl, fmt.tprintf("%s: %v", name, counts))
 		return
 	}
-	if isDesign {
+	if !isControl {
 		for seed in 0 ..< MODEL_DESIGN_RUNS {
 			failures := oneRun(&arena, world, rules, u64(seed), events, run)
-			assert(failures == 0, fmt.tprintf("%s, seed %d: %d failures", name, seed, failures))
+			assert(failures == {}, fmt.tprintf("%s, seed %d: %v", name, seed, failures))
 		}
 		return
 	}
 	for number in 0 ..< MODEL_CONTROL_RUNS {
-		if oneRun(&arena, world, rules, firstSeed + u64(number), events, run) > 0 {
+		if failure in oneRun(&arena, world, rules, firstSeed + u64(number), events, run) {
 			return
 		}
 	}
-	assert(false, fmt.tprintf("%s: expected a failure without this rule", name))
+	assert(false, fmt.tprintf("%s: expected %v without this rule", name, failure))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -125,11 +130,25 @@ ListRules :: struct {
 	},
 	newestReplaces:  bool, // the list with the highest number instead of merging
 	holdOnlySealing: bool, // messages are shown while a list is missing
+	waitForRemoved:  bool, // what a removed device names is waited for like the names of others
 }
 
 @(private = "file")
 ListEvents :: struct {
 	removals, twoLists, refused, waiting, notToldYet, sealingWaits, sealed: int,
+	waitsEnded: int, // by the removal of the device that had named the list
+}
+
+@(private = "file")
+ListFailure :: enum {
+	ThiefShown, // a thief's message, after proof that the device was removed
+	SealedForRemoved, // after proof of its removal
+	HeldByRemoved, // waits for lists that only removed devices have named
+	// With an honest server at last:
+	RemovedTrusted,
+	StillWaiting,
+	NewestSayLess, // the newest lists do not say all that the others say
+	ContactsDisagree,
 }
 
 @(private = "file")
@@ -143,11 +162,18 @@ ListMessage :: struct {
 	removed: DeviceSet, // what the sender knew to be removed
 }
 
+// A list that a device of the account has named and that is not there yet.
+@(private = "file")
+MissingList :: struct {
+	name:  DeviceListName,
+	giver: int,
+}
+
 @(private = "file")
 ListContact :: struct {
 	known:   KnownDeviceLists,
-	missing: [dynamic]DeviceListName, // named by the account, and not there yet
-	told:    DeviceSet, // removals that the contact has had proof of
+	missing: [dynamic]MissingList,
+	told:    [MODEL_KEYS]DeviceSet, // removals that each device has given proof of
 	number:  int, // of the last signed list that it has
 }
 
@@ -183,6 +209,31 @@ listModelRemoved :: proc(model: ^ListModel, known: ^KnownDeviceLists) -> DeviceS
 	return removed
 }
 
+// The removals that the contact has had proof of. What a device said that is known as removed
+// itself proves nothing: it may be the thief's.
+@(private = "file")
+listModelTold :: proc(model: ^ListModel, contact: ^ListContact) -> DeviceSet {
+	told: DeviceSet
+	removed := listModelRemoved(model, &contact.known)
+	for index in 0 ..< model.count {
+		if index not_in removed {
+			told += contact.told[index]
+		}
+	}
+	return told
+}
+
+// Whether the contact waits, and whether it does so only for what removed devices have named.
+@(private = "file")
+listModelWaits :: proc(model: ^ListModel, contact: ^ListContact) -> (waits, heldByRemoved: bool) {
+	removed := listModelRemoved(model, &contact.known)
+	heldByRemoved = len(contact.missing) > 0
+	for missing in contact.missing {
+		heldByRemoved &&= missing.giver in removed
+	}
+	return len(contact.missing) > 0, heldByRemoved
+}
+
 @(private = "file")
 listModelIndex :: proc(model: ^ListModel, key: DevicePublicKeyBytes) -> int {
 	for index in 0 ..< model.count {
@@ -211,7 +262,12 @@ listModelPublish :: proc(
 }
 
 @(private = "file")
-listModelContactLearns :: proc(model: ^ListModel, contact: ^ListContact, list: []u8) {
+listModelContactLearns :: proc(
+	model: ^ListModel,
+	contact: ^ListContact,
+	list: []u8,
+	events: ^ListEvents,
+) {
 	number := model.numbers[deviceTestListName(list)]
 	if model.rules.newestReplaces {
 		if number <= contact.number {
@@ -222,9 +278,14 @@ listModelContactLearns :: proc(model: ^ListModel, contact: ^ListContact, list: [
 	}
 	contact.number = max(contact.number, number)
 	deviceTestLearn(&contact.known, list)
+	removed := listModelRemoved(model, &contact.known)
 	for index := 0; index < len(contact.missing); {
-		if KnownDeviceLists_has(&contact.known, contact.missing[index]) {
+		missing := contact.missing[index]
+		if KnownDeviceLists_has(&contact.known, missing.name) {
 			unordered_remove(&contact.missing, index)
+		} else if missing.giver in removed && !model.rules.waitForRemoved {
+			unordered_remove(&contact.missing, index)
+			events.waitsEnded += 1
 		} else {
 			index += 1
 		}
@@ -238,7 +299,7 @@ listModelReceives :: proc(
 	message: ^ListMessage,
 	events: ^ListEvents,
 ) -> (
-	failures: int,
+	failures: bit_set[ListFailure],
 ) {
 	names := message.signed.lists.names[:message.signed.lists.count]
 	result, device := verifyDeviceSignature(
@@ -251,18 +312,30 @@ listModelReceives :: proc(
 	#partial switch result {
 	case .RemovedDevice:
 		events.refused += 1
-		return 0
+		if !model.rules.waitForRemoved {
+			return {}
+		}
 	case .Valid, .WaitingForLists, .UnknownDevice:
 	case:
 		assert(false, fmt.tprintf("expected no %v from an honest signature", result))
 	}
-	for name in names {
-		if KnownDeviceLists_has(&contact.known, name) ||
-		   slice.contains(contact.missing[:], name) ||
-		   (model.rules.names == .Number && model.numbers[name] <= contact.number) {
-			continue
+	missing := KnownDeviceLists_missing(&contact.known, names)
+	assert(
+		(result == .Valid && missing.count == 0) ||
+		(result == .WaitingForLists && missing.count > 0) ||
+		result == .UnknownDevice ||
+		result == .RemovedDevice,
+		fmt.tprintf("expected no %v with %d missing lists", result, missing.count),
+	)
+	for name in missing.names[:missing.count] {
+		named := MissingList{name, message.sender}
+		if !slice.contains(contact.missing[:], named) &&
+		   (model.rules.names != .Number || model.numbers[name] > contact.number) {
+			append(&contact.missing, named)
 		}
-		append(&contact.missing, name)
+	}
+	if result == .RemovedDevice {
+		return {}
 	}
 	assert(
 		result != .Valid || device.deviceKey == model.world.devices[message.sender].device,
@@ -270,14 +343,14 @@ listModelReceives :: proc(
 	)
 	if !message.byThief {
 		if result != .UnknownDevice {
-			contact.told += message.removed
+			contact.told[message.sender] += message.removed
 		}
 	} else if len(contact.missing) > 0 && !model.rules.holdOnlySealing {
 		events.waiting += 1
 	} else if result == .UnknownDevice {
 		events.refused += 1
-	} else if message.sender in contact.told {
-		failures += 1 // a thief's message is shown after proof that the device was removed
+	} else if message.sender in listModelTold(model, contact) {
+		failures += {.ThiefShown}
 	} else {
 		events.notToldYet += 1
 	}
@@ -291,7 +364,7 @@ listModelRun :: proc(
 	seed: u64,
 	events: ^ListEvents,
 ) -> (
-	failures: int,
+	failures: bit_set[ListFailure],
 ) {
 	model := new(ListModel)
 	model.world = world
@@ -313,7 +386,7 @@ listModelRun :: proc(
 	deviceTestLearn(&model.computers[1], first)
 	for &contact in model.contacts {
 		contact.number = -1
-		listModelContactLearns(model, &contact, first)
+		listModelContactLearns(model, &contact, first, events)
 	}
 	wire := make([dynamic]ListMessage)
 
@@ -418,27 +491,37 @@ listModelRun :: proc(
 			send(model, &wire, computer, names)
 		case kind < 0.52 && kind >= 0.44 && len(thieves) > 0:
 			thief := thieves[deviceTestBelow(random, len(thieves))]
-			list := model.signed[deviceTestBelow(random, len(model.signed))]
-			send(model, &wire, thief, deviceTestNames(list), true)
+			names := deviceTestNames(model.signed[deviceTestBelow(random, len(model.signed))])
+			if deviceTestBelow(random, 2) == 0 {
+				// A list that does not exist, for the readers to wait for.
+				names.names[0] = DeviceListName(transmute([16]u8)[2]u64{deviceTestNext(random), 0})
+			}
+			send(model, &wire, thief, names, true)
 		case kind < 0.72 && len(wire) > 0:
 			message := &wire[deviceTestBelow(random, len(wire))]
 			contact := &model.contacts[deviceTestBelow(random, 2)]
 			failures += listModelReceives(model, contact, message, events)
 		case kind < 0.82:
 			list := model.signed[deviceTestBelow(random, len(model.signed))]
-			listModelContactLearns(model, &model.contacts[deviceTestBelow(random, 2)], list)
+			contact := &model.contacts[deviceTestBelow(random, 2)]
+			listModelContactLearns(model, contact, list, events)
 		case:
 			contact := &model.contacts[deviceTestBelow(random, 2)]
-			if len(contact.missing) > 0 {
+			waits, heldByRemoved := listModelWaits(model, contact)
+			if heldByRemoved {
+				failures += {.HeldByRemoved}
+			}
+			if waits {
 				events.sealingWaits += 1
 				continue
 			}
 			events.sealed += 1
+			told := listModelTold(model, contact)
 			buffer: [DEVICES_ACTIVE_MAX]DeviceEntry
 			recipients := activeDevices(world.account.public, contact.known.devices[:], &buffer)
 			for device in recipients {
-				if listModelIndex(model, device.deviceKey) in contact.told {
-					failures += 1 // sealed for a removed device after proof of its removal
+				if listModelIndex(model, device.deviceKey) in told {
+					failures += {.SealedForRemoved}
 				}
 			}
 		}
@@ -448,7 +531,7 @@ listModelRun :: proc(
 	// An honest server at last.
 	for &contact in model.contacts {
 		for list in model.signed {
-			listModelContactLearns(model, &contact, list)
+			listModelContactLearns(model, &contact, list, events)
 		}
 		for index in model.removed {
 			_, active := deviceStatus(
@@ -456,28 +539,34 @@ listModelRun :: proc(
 				contact.known.devices[:],
 				world.devices[index].device,
 			)
-			failures += active ? 1 : 0 // a removed device is still trusted
+			failures += active ? {.RemovedTrusted} : {}
 		}
-		failures += len(contact.missing) > 0 ? 1 : 0 // still waiting
+		failures += len(contact.missing) > 0 ? {.StillWaiting} : {}
 		if !rules.newestReplaces {
 			// The newest lists say all that the others say.
 			merged := make([dynamic]DeviceEntry)
 			for list in contact.known.lists {
 				mergeDeviceEntries(&merged, list.entries)
 			}
-			failures += slice.equal(merged[:], contact.known.devices[:]) ? 0 : 1
+			failures += slice.equal(merged[:], contact.known.devices[:]) ? {} : {.NewestSayLess}
 		}
 	}
 	a, b := &model.contacts[0].known, &model.contacts[1].known
-	failures += slice.equal(a.devices[:], b.devices[:]) ? 0 : 1 // the contacts disagree
 	digestA := accountKeyDigest(a.accountKey, a.devices[:], nil)
 	digestB := accountKeyDigest(b.accountKey, b.devices[:], nil)
-	failures += digestA == digestB ? 0 : 1
+	if !slice.equal(a.devices[:], b.devices[:]) || digestA != digestB {
+		failures += {.ContactsDisagree}
+	}
 	return
 }
 
 @(private = "file")
-listModelCheck :: proc(name: string, rules: ListRules, isDesign := false, firstSeed := u64(0)) {
+listModelCheck :: proc(
+	name: string,
+	rules: ListRules,
+	expected: Maybe(ListFailure),
+	firstSeed := u64(0),
+) {
 	world := new(ListWorld)
 	defer free(world)
 	world.account = deviceTestKey("model-account")
@@ -485,15 +574,16 @@ listModelCheck :: proc(name: string, rules: ListRules, isDesign := false, firstS
 		device = deviceTestKey(fmt.tprintf("model-device-%d", index))
 	}
 	events: ListEvents
-	modelCheck(name, world, rules, &events, listModelRun, isDesign, firstSeed)
+	modelCheck(name, world, rules, &events, listModelRun, expected, firstSeed)
 	assert(
-		!isDesign ||
+		expected != nil ||
 		(events.removals > 0 &&
 				events.twoLists > 0 &&
 				events.refused > 0 &&
 				events.waiting > 0 &&
 				events.notToldYet > 0 &&
 				events.sealingWaits > 0 &&
+				events.waitsEnded > 0 &&
 				events.sealed > 0),
 		fmt.tprintf("expected every kind of event: %v", events),
 	)
@@ -502,37 +592,51 @@ listModelCheck :: proc(name: string, rules: ListRules, isDesign := false, firstS
 @(test)
 testDeviceModelLists :: proc(t: ^testing.T) {
 	_ = t
-	listModelCheck("lists: the design", {}, isDesign = true)
+	listModelCheck("lists: the design", {}, nil)
 }
 
 @(test)
 testDeviceModelListsNeedNames :: proc(t: ^testing.T) {
 	_ = t
-	listModelCheck("lists: messages name no new list", {names = .Oldest})
+	listModelCheck("lists: messages name no new list", {names = .Oldest}, .SealedForRemoved)
 }
 
+// Rare (about one run in 180), because much has to come together: the sender has two newest lists,
+// one with a removal and a later one that knows nothing of it. A message names only the later one,
+// and reaches a contact who has that one and not the other, before the server shows the other too.
 @(test)
 testDeviceModelListsNeedEveryName :: proc(t: ^testing.T) {
 	_ = t
-	listModelCheck("lists: messages name one list only", {names = .One}, firstSeed = 290)
+	rules := ListRules{names = .One}
+	listModelCheck("lists: messages name one list only", rules, .SealedForRemoved, 37)
 }
 
 @(test)
 testDeviceModelListsNeedHashes :: proc(t: ^testing.T) {
 	_ = t
-	listModelCheck("lists: a number instead of a hash", {names = .Number})
+	rules := ListRules{names = .Number}
+	listModelCheck("lists: a number instead of a hash", rules, .SealedForRemoved, 5)
 }
 
 @(test)
 testDeviceModelListsNeedMerging :: proc(t: ^testing.T) {
 	_ = t
-	listModelCheck("lists: the newest list replaces the others", {newestReplaces = true})
+	rules := ListRules{newestReplaces = true}
+	listModelCheck("lists: the newest list replaces the others", rules, .RemovedTrusted)
 }
 
 @(test)
 testDeviceModelListsNeedHolding :: proc(t: ^testing.T) {
 	_ = t
-	listModelCheck("lists: a missing list holds only sealing", {holdOnlySealing = true})
+	rules := ListRules{holdOnlySealing = true}
+	listModelCheck("lists: a missing list holds only sealing", rules, .ThiefShown)
+}
+
+@(test)
+testDeviceModelListsNeedAnEndOfWaiting :: proc(t: ^testing.T) {
+	_ = t
+	rules := ListRules{waitForRemoved = true}
+	listModelCheck("lists: what a removed device names is waited for", rules, .StillWaiting)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -589,6 +693,17 @@ RoomRules :: struct {
 @(private = "file")
 RoomEvents :: struct {
 	sealed, waits, branches, undone, readBeforeUndo, notHeard, addedAgain, refusedEntries: int,
+}
+
+@(private = "file")
+RoomFailure :: enum {
+	SealedForRemoved, // for the stolen device, by somebody who knew
+	SealedWhileItSigns, // for its reader, by somebody who knew, while it could still sign
+	SealedAfterAlice, // for its reader, after Alice wrote in the room
+	// With an honest server at last:
+	StillWaiting,
+	OtherRecipients, // members with the same log seal for different devices
+	ReaderLeft,
 }
 
 // An entry of the server's tree of valid logs, with the state after it.
@@ -778,6 +893,7 @@ roomEntryIsValid :: proc(
 	state: ^RoomLogDeviceState,
 	action: RoomLogAction,
 	target, signer: Who,
+	knows: bool,
 ) -> bool {
 	who := roomAccount(signer)
 	isManager := int(who) in state.managers
@@ -800,7 +916,9 @@ roomEntryIsValid :: proc(
 		}
 		return signer == .Server ? !targetIsMember : isManager && len(state.managers) > 1
 	case ROOM_LOG_ACTION_SET_DEVICES:
-		return signer == .Server && roomHas(state, target)
+		// The older list never says anything new.
+		news := knows && roomStolenActive(world, state)
+		return signer == .Server && roomHas(state, target) && news
 	}
 	return false
 }
@@ -820,7 +938,7 @@ roomAppend :: proc(
 		return -1
 	}
 	state := roomStateClone(&model.nodes[after].state)
-	expected := roomEntryIsValid(world, &state, action, target, signer)
+	expected := roomEntryIsValid(world, &state, action, target, signer, knows)
 	// Every entry has another time, so that two of them are never the same.
 	createdAt := 1000 + u64(len(model.nodes))
 	data := roomEntry(world, &state, action, target, signer, knows, createdAt)
@@ -850,13 +968,10 @@ roomAppend :: proc(
 	return index
 }
 
+// With knows the list that removes D2, else the one before it, which a server can only repeat.
 @(private = "file")
-roomAppendSetDevices :: proc(model: ^RoomModel, after: int, kept := true) -> int {
-	state := &model.nodes[after].state
-	if !roomStolenActive(model.world, state) || !roomHas(state, .Alice) {
-		return -1
-	}
-	return roomAppend(model, after, ROOM_LOG_ACTION_SET_DEVICES, .Alice, .Server, true, kept)
+roomAppendSetDevices :: proc(model: ^RoomModel, after: int, knows := true, kept := true) -> int {
+	return roomAppend(model, after, ROOM_LOG_ACTION_SET_DEVICES, .Alice, .Server, knows, kept)
 }
 
 // The entries after a node, oldest first. False if node is on another branch.
@@ -1075,12 +1190,12 @@ roomSeal :: proc(
 	client: ^RoomClient,
 	wire: ^[dynamic]RoomMessage,
 ) -> (
-	failures: int,
+	failures: bit_set[RoomFailure],
 ) {
 	events, world := model.events, model.world
 	if !roomMaySeal(model, client) {
 		events.waits += !client.failed && roomWaits(model, client) ? 1 : 0
-		return 0
+		return {}
 	}
 	recipients := roomChain(model, client)
 	message := RoomMessage {
@@ -1114,7 +1229,7 @@ roomSeal :: proc(
 	events.sealed += 1
 
 	if client.knows && .D2 in recipients {
-		failures += 1 // sealed for the removed device by somebody who knew
+		failures += {.SealedForRemoved}
 	}
 	forReader := recipients & READERS != {}
 	aliceIsThere := roomHas(&client.state, .Alice)
@@ -1123,10 +1238,10 @@ roomSeal :: proc(
 	   roomStolenActive(world, &client.state) &&
 	   aliceIsThere &&
 	   client.node != client.usable {
-		failures += 1 // sealed for its reader by somebody who knew, while it could still sign
+		failures += {.SealedWhileItSigns}
 	}
 	if forReader && client.heardInRoom {
-		failures += 1 // sealed for its reader after Alice wrote in the room
+		failures += {.SealedAfterAlice}
 	} else if forReader && client.knows {
 		events.readBeforeUndo += 1
 	} else if forReader {
@@ -1192,7 +1307,7 @@ roomModelRun :: proc(
 	seed: u64,
 	events: ^RoomEvents,
 ) -> (
-	failures: int,
+	failures: bit_set[RoomFailure],
 ) {
 	STEPS :: 120
 	model := new(RoomModel)
@@ -1279,7 +1394,7 @@ roomModelRun :: proc(
 			}
 		case kind < 0.22:
 			if step > removal && !neverWrites {
-				roomAppendSetDevices(model, anyNode)
+				roomAppendSetDevices(model, anyNode, deviceTestBelow(random, 5) > 0)
 			}
 		case kind < 0.24:
 			if step > theft && !neverTakesOut {
@@ -1314,7 +1429,7 @@ roomModelRun :: proc(
 
 	// The server turns honest on the branch that D1 follows: everybody gets the list and the log.
 	log := clientOf(model, .D1).node
-	if index := roomAppendSetDevices(model, log, false); index >= 0 {
+	if index := roomAppendSetDevices(model, log, kept = false); index >= 0 {
 		log = index
 	}
 	append(&model.clients, roomClientMake(model, .Erin))
@@ -1329,7 +1444,7 @@ roomModelRun :: proc(
 		roomAdvance(model, client, log)
 		// Alice's own devices may still have to wait for an undo, nobody else for anything.
 		if client.who not_in ALICES_DEVICES {
-			failures += roomWaits(model, client) ? 1 : 0
+			failures += roomWaits(model, client) ? {.StillWaiting} : {}
 		}
 		index += 1
 	}
@@ -1365,13 +1480,13 @@ roomModelRun :: proc(
 	views, viewCount := People{}, 0
 	for &client in model.clients {
 		roomAdvance(model, &client, log)
-		failures += roomWaits(model, &client) ? 1 : 0
+		failures += roomWaits(model, &client) ? {.StillWaiting} : {}
 		if !roomMaySeal(model, &client) {
 			continue
 		}
 		view := roomChain(model, &client)
-		failures += viewCount > 0 && view != views ? 1 : 0 // the same log, other recipients
-		failures += view & READERS != {} ? 1 : 0 // its reader is left
+		failures += viewCount > 0 && view != views ? {.OtherRecipients} : {}
+		failures += view & READERS != {} ? {.ReaderLeft} : {}
 		views = view
 		viewCount += 1
 	}
@@ -1411,7 +1526,12 @@ roomFirstEntries :: proc(model: ^RoomModel) -> [][]u8 {
 }
 
 @(private = "file")
-roomModelCheck :: proc(name: string, rules: RoomRules, isDesign := false, firstSeed := u64(0)) {
+roomModelCheck :: proc(
+	name: string,
+	rules: RoomRules,
+	expected: Maybe(RoomFailure),
+	firstSeed := u64(0),
+) {
 	arena: virtual.Arena
 	assert(virtual.arena_init_growing(&arena) == nil, "expected an arena")
 	defer virtual.arena_destroy(&arena)
@@ -1454,9 +1574,9 @@ roomModelCheck :: proc(name: string, rules: RoomRules, isDesign := false, firstS
 		}
 	}
 	events: RoomEvents
-	modelCheck(name, world, rules, &events, roomModelRun, isDesign, firstSeed)
+	modelCheck(name, world, rules, &events, roomModelRun, expected, firstSeed)
 	assert(
-		!isDesign ||
+		expected != nil ||
 		(events.sealed > 0 &&
 				events.waits > 0 &&
 				events.branches > 0 &&
@@ -1472,55 +1592,60 @@ roomModelCheck :: proc(name: string, rules: RoomRules, isDesign := false, firstS
 @(test)
 testDeviceModelRooms :: proc(t: ^testing.T) {
 	_ = t
-	roomModelCheck("rooms: the design", {}, isDesign = true)
+	roomModelCheck("rooms: the design", {}, nil)
 }
 
 @(test)
 testDeviceModelRoomsNeedNewChain :: proc(t: ^testing.T) {
 	_ = t
-	roomModelCheck("rooms: the old chain stays in use", {oldChainStays = true}, firstSeed = 22)
+	rules := RoomRules{oldChainStays = true}
+	roomModelCheck("rooms: the old chain stays in use", rules, .SealedForRemoved, 1)
 }
 
 @(test)
 testDeviceModelRoomsNeedWaiting :: proc(t: ^testing.T) {
 	_ = t
-	roomModelCheck("rooms: no waiting", {neverWait = true})
+	roomModelCheck("rooms: no waiting", {neverWait = true}, .SealedWhileItSigns)
 }
 
 @(test)
 testDeviceModelRoomsNeedWaitingForItsOwn :: proc(t: ^testing.T) {
 	_ = t
-	roomModelCheck("rooms: no waiting for the removed device's own", {notForItsOwn = true})
+	rules := RoomRules{notForItsOwn = true}
+	roomModelCheck("rooms: no waiting for the removed device's own", rules, .SealedWhileItSigns)
 }
 
 @(test)
 testDeviceModelRoomsNeedAnEndWithoutTheLog :: proc(t: ^testing.T) {
 	_ = t
 	rules := RoomRules{onlyLogEndsWait = true}
-	roomModelCheck("rooms: the wait ends only with the log", rules, firstSeed = 14)
+	roomModelCheck("rooms: the wait ends only with the log", rules, .StillWaiting, 15)
 }
 
 @(test)
 testDeviceModelRoomsNeedUndoFirst :: proc(t: ^testing.T) {
 	_ = t
 	rules := RoomRules{sealBeforeUndo = true}
-	roomModelCheck("rooms: Alice's devices seal before the undo", rules, firstSeed = 30)
+	roomModelCheck("rooms: Alice's devices seal before the undo", rules, .SealedAfterAlice, 4)
 }
 
 @(test)
 testDeviceModelRoomsNeedTheChainOfAdds :: proc(t: ^testing.T) {
 	_ = t
-	roomModelCheck("rooms: only those whom D2 let in itself", {noChainOfAdds = true}, firstSeed = 4)
+	rules := RoomRules{noChainOfAdds = true}
+	roomModelCheck("rooms: only those whom D2 let in itself", rules, .ReaderLeft, 5)
 }
 
 @(test)
 testDeviceModelRoomsNeedEveryQuestion :: proc(t: ^testing.T) {
 	_ = t
-	roomModelCheck("rooms: only what the device had not seen", {askOnlyNew = true}, firstSeed = 29)
+	rules := RoomRules{askOnlyNew = true}
+	roomModelCheck("rooms: only what the device had not seen", rules, .SealedAfterAlice, 30)
 }
 
 @(test)
 testDeviceModelRoomsNeedTheLogHash :: proc(t: ^testing.T) {
 	_ = t
-	roomModelCheck("rooms: nobody compares the log's hash", {noLogHash = true}, firstSeed = 12)
+	rules := RoomRules{noLogHash = true}
+	roomModelCheck("rooms: nobody compares the log's hash", rules, .SealedAfterAlice, 93)
 }

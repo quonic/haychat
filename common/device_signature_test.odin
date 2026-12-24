@@ -292,16 +292,24 @@ testDeviceSignatureResults :: proc(t: ^testing.T) {
 	check(&seen, "a device that names no list", &known, phone, {}, .NoListAllowed)
 	check(&seen, "the account key, no list named", &known, alice, {}, .Valid)
 
+	// A removal is final: a list that is missing, or that whoever has the laptop made up, changes
+	// nothing, and nobody waits for it.
+	madeUp := DeviceListNames{count = 2}
+	madeUp.names[1] = {0 = 0xff}
+	check(&seen, "the phone names made-up lists", &known, phone, madeUp, .WaitingForLists)
+	check(&seen, "the laptop does, before its removal", &known, laptop, madeUp, .WaitingForLists)
 	deviceTestLearn(&known, noLaptop)
 	check(&seen, "the laptop with its old list", &known, laptop, one, .RemovedDevice)
 	check(&seen, "the same with a bad signature", &known, laptop, one, .BadSignature, true)
 	ahead := deviceTestNames(start, locked)
-	check(&seen, "removed and a list missing", &known, laptop, ahead, .WaitingForLists)
+	check(&seen, "removed and a list missing", &known, laptop, ahead, .RemovedDevice)
+	check(&seen, "removed and lists that do not exist", &known, laptop, madeUp, .RemovedDevice)
 	check(&seen, "the phone with an old list", &known, phone, one, .Valid)
 
 	deviceTestLearn(&known, locked)
 	check(&seen, "a locked account key without a list", &known, alice, {}, .NoListAllowed)
 	check(&seen, "a locked account key with one", &known, alice, one, .RemovedDevice)
+	check(&seen, "a locked account key, a made-up one", &known, alice, madeUp, .RemovedDevice)
 
 	// Names that are out of order, repeated or too many are refused before anything else.
 	bad := two
@@ -321,6 +329,38 @@ testDeviceSignatureResults :: proc(t: ^testing.T) {
 		assert(candidate in seen, fmt.tprintf("expected a case for %v", candidate))
 	}
 	assert(DeviceSignatureResult{} != .Valid, "expected a forgotten result not to be Valid")
+}
+
+// Without a list the account key signs, and no other device that has its tag. Such a pair takes
+// much computing and the account key, so the devices are put there by hand.
+@(test)
+testDeviceSignatureWithoutAListIsTheAccountKeys :: proc(t: ^testing.T) {
+	_ = t
+	accountDevice := deviceTestHexKey(DEVICE_TEST_SAME_TAG_A)
+	other := deviceTestHexKey(DEVICE_TEST_SAME_TAG_B)
+	known := KnownDeviceLists_init(IdentityPublicKeyBytes(accountDevice))
+	defer KnownDeviceLists_deinit(&known)
+	tag := deviceTag(accountDevice)
+	assert(tag == deviceTag(other), "expected one tag")
+	body := roomMessageBody()
+	// These are no keys that anybody could sign with, so the most to expect is BadSignature.
+	expect :: proc(what: string, result, expected: DeviceSignatureResult) {
+		assert(result == expected, fmt.tprintf("%s: expected %v, got %v", what, expected, result))
+	}
+	result, _ := verifyDeviceSignature(&known, tag, nil, {}, body)
+	expect("no list known", result, .BadSignature)
+	append(&known.devices, ..deviceTestSorted({accountDevice, 100, 0}, {other, 200, 0}))
+	result, _ = verifyDeviceSignature(&known, tag, nil, {}, body)
+	expect("the account key comes first", result, .BadSignature)
+	clear(&known.devices)
+	append(&known.devices, ..deviceTestSorted({accountDevice, 200, 0}, {other, 100, 0}))
+	result, _ = verifyDeviceSignature(&known, tag, nil, {}, body)
+	expect("the other device comes first", result, .NoListAllowed)
+	names := [1]DeviceListName{}
+	device: DeviceEntry
+	result, device = verifyDeviceSignature(&known, tag, names[:], {}, body)
+	expect("with a list", result, .BadSignature)
+	assert(device.deviceKey == other, "expected the tag to mean the first of the two")
 }
 
 @(test)
