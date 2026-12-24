@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Live proof of the server lock (#74), of a lost database connection (#276) and of a frozen
-# PostgreSQL (#291) with headless clients (docs/testing-harness.md) and servers of its own:
+# Live proof of the server lock (#74), of a lost database connection (#276), of a frozen
+# PostgreSQL (#291) and of a slow migration (#327) with headless clients (docs/testing-harness.md)
+# and servers of its own:
 #
 #   1. turns:     a server started while another one runs on the same database says that it waits,
 #                 and starts once the first is stopped (a restart that overlaps). That server is
@@ -40,6 +41,12 @@ set -euo pipefail
 #                 PostgreSQL cannot end it, for longer than those 60 s (beside the other steps too).
 #                 No second server is there, so this one stays, with its client: it refuses
 #                 requests, says every minute what it waits for, and goes on once the session ends.
+#   8. migration: on a database of its own one migration takes 20 s more (an event trigger waits in
+#                 it), which is longer than the 16 s everything else at a start may take. The log
+#                 says when it begins, that it is still running and when it is done, and the server
+#                 starts (beside the other steps). On another database it takes 10 minutes: Ctrl+C
+#                 ends the server at once with status 1, and SIGTERM ends it too. PostgreSQL undoes
+#                 the migrations each time, nothing is left of them, and the next server starts.
 #
 # PostgreSQL is stopped and frozen only in a second cluster, which the proof makes in a temporary
 # directory on the database host, runs on a port of its own and deletes again; never in the
@@ -49,7 +56,7 @@ set -euo pipefail
 #
 # dev/live-proof.sh --database (and --all) runs it and passes its server binary in
 # HAYCHAT_SERVER_BIN; without it the proof builds the server. It needs bash, coreutils and psql,
-# and free ports: UDP HAYCHAT_DATABASE_PROOF_PORT (default 12348) and the three after it, and TCP
+# and free ports: UDP HAYCHAT_DATABASE_PROOF_PORT (default 12348) and the five after it, and TCP
 # HAYCHAT_DATABASE_PROOF_PG_PORT (default 5433).
 #
 # Usage: dev/database-proof.sh
@@ -62,6 +69,8 @@ proof_port=${HAYCHAT_DATABASE_PROOF_PORT:-12348}
 second_port=$((proof_port + 1))
 takeover_port=$((proof_port + 2))
 hung_port=$((proof_port + 3))
+slow_port=$((proof_port + 4))
+stopped_port=$((proof_port + 5))
 server_address="127.0.0.1:$proof_port"
 cluster_port=${HAYCHAT_DATABASE_PROOF_PG_PORT:-5433}
 
@@ -74,6 +83,8 @@ db_user=${HAYCHAT_DATABASE_USER:-haychat}
 takeover_db="haychat_dbproof_$run_tag"
 hung_db="haychat_dbproof_hung_$run_tag"
 hung_session="" # a stopped process of the HAYCHAT_DATABASE_* cluster
+slow_db="haychat_dbproof_slow_$run_tag"
+stopped_db="haychat_dbproof_stopped_$run_tag"
 proof_db=haychat_proof
 cluster_dir="/tmp/haychat-dbproof-$run_tag"
 cluster_made=false
@@ -95,6 +106,7 @@ BACK_LINE="[Database] Connected to the database again"
 WAITING_LINE="[Database] Another HayChat server uses this database"
 OWN_SESSION_LINE="[Database] The session this server lost still holds the server lock"
 REFUSED_TEXT="another HayChat server is running on the database"
+SLOW_MIGRATION="database migration 26 (message reports)"
 
 # main_psql DATABASE ARGS...: psql against the HAYCHAT_DATABASE_* cluster.
 main_psql() {
@@ -115,6 +127,22 @@ create_own_db() {
 start_own_server() {
 	start_server "$1" "$2" "${HAYCHAT_DATABASE_URL:-localhost}" "${HAYCHAT_DATABASE_PORT:-5432}" \
 		"$3"
+}
+
+# slow_migration DATABASE SECONDS: SLOW_MIGRATION takes that much longer there, as if it had many
+# rows to work through: PostgreSQL waits once it has made the migration's table.
+slow_migration() {
+	main_psql "$1" >/dev/null <<SQL || fail "could not slow the migration down"
+CREATE SCHEMA proof;
+CREATE FUNCTION proof.wait() RETURNS event_trigger LANGUAGE plpgsql AS \$\$ BEGIN
+	IF EXISTS (SELECT FROM pg_event_trigger_ddl_commands()
+		WHERE object_identity = 'public.message_reports') THEN
+		PERFORM pg_sleep($2);
+	END IF;
+END \$\$;
+CREATE EVENT TRIGGER proof_wait ON ddl_command_end WHEN TAG IN ('CREATE TABLE')
+	EXECUTE FUNCTION proof.wait();
+SQL
 }
 
 # cluster_psql DATABASE ARGS...: psql against the proof's own cluster.
@@ -373,6 +401,11 @@ end_server_sessions main_psql "$takeover_db" >/dev/null
 wait_for_log takeover "$LOST_LINE"
 wait_for_log takeover "$WAITING_LINE"
 grep -aF "$WAITING_LINE" "$(server_log takeover)" | sed 's/^/    /'
+
+echo "==> [database] 8. (begins now too: it takes 20 s) an update with a slow migration"
+create_own_db "$slow_db"
+slow_migration "$slow_db" 20
+start_own_server slow "$slow_port" "$slow_db"
 
 echo "==> [database] building the client, and a PostgreSQL cluster that may stop"
 odin build client -out:"$client_bin" &
@@ -680,5 +713,45 @@ grep -aF -e "$LOST_LINE" -e "$OWN_SESSION_LINE" -e "$BACK_LINE" "$(server_log hu
 stop_client ivy
 kill -INT "${server_pids[hung]}"
 expect_exit hung 0 20
+echo "==> [database] 8. a slow migration finishes, and one that is stopped leaves nothing"
+wait_server_ready slow
+for line in "Applying $SLOW_MIGRATION" "Still applying $SLOW_MIGRATION after 10s" \
+	"Applied $SLOW_MIGRATION in "; do
+	grep -aF "[Database] $line" "$(server_log slow)" | sed 's/^/    /' ||
+		fail "the server did not log: $line"
+done
+kill -INT "${server_pids[slow]}"
+expect_exit slow 0 20
+
+create_own_db "$stopped_db"
+slow_migration "$stopped_db" 600
+# stop_migration SERVER SIGNAL STATUS: stops a server in the middle of the migration.
+stop_migration() {
+	local deadline
+	start_own_server "$1" "$stopped_port" "$stopped_db"
+	wait_for_log "$1" "[Database] Applying $SLOW_MIGRATION"
+	deadline=$((SECONDS + command_timeout_secs))
+	until [[ $(main_psql "$stopped_db" -c "SELECT count(*) FROM pg_stat_activity \
+		WHERE datname = current_database() AND wait_event = 'PgSleep'") == 1 ]]; do
+		((SECONDS < deadline)) || fail "server $1 is not in the middle of the migration"
+		sleep 0.1
+	done
+	kill "-$2" "${server_pids[$1]}"
+	expect_exit "$1" "$3" 5
+}
+stop_migration interrupted INT 1
+grep -aF "[Startup] startup interrupted during $SLOW_MIGRATION" "$(server_log interrupted)" |
+	sed 's/^/    /' || fail "the interrupted server did not say that it was migrating"
+# This one can only get as far once PostgreSQL has given up the migration of the one before.
+stop_migration terminated TERM 143
+main_psql "$stopped_db" -c "DROP EVENT TRIGGER proof_wait"
+left=$(main_psql "$stopped_db" -c "SELECT count(*) FROM pg_class \
+	WHERE relnamespace = 'public'::regnamespace")
+[[ "$left" == 0 ]] || fail "the stopped migrations left $left tables and indexes"
+start_own_server after "$stopped_port" "$stopped_db"
+wait_server_ready after
+kill -INT "${server_pids[after]}"
+expect_exit after 0 20
+echo "    PostgreSQL undid the migrations of both, and the next server started"
 
 echo "==> [database] passed"

@@ -3036,6 +3036,8 @@ DatabaseQueryResponse :: struct {
 	success: bool,
 	message: string,
 	result:  DatabaseQueryResult,
+	// Set only for a sign-in (#328): PostgreSQL refused it for a reason that passes by itself.
+	passing: bool,
 }
 
 DatabaseQueryResult :: union {

@@ -69,6 +69,7 @@ ClientVoiceNetworkStats :: struct {
 	framesDelivered:   u64,
 	receiveDropped:    [ClientVoiceReceiveDropReason]u64,
 	framesSent:        u64,
+	enetDropped:       u64, // of framesSent, those ENet never sent (enetdatagram.send)
 	sendDropped:       [ClientVoiceSendDropReason]u64,
 }
 
@@ -181,19 +182,11 @@ ClientServerTransport_sendVoiceDatagram :: proc(
 	transport: ^ClientServerTransport,
 	datagram: []u8,
 ) -> bool {
-	if !ClientServerTransport_hasLiveENetSession(transport) || len(datagram) == 0 {
+	if !ClientServerTransport_queueDatagram(transport, STARTUP_AUTH_CHANNEL_VOICE, datagram) {
 		return false
 	}
-	packet := ENet.packet_create(raw_data(datagram), uint(len(datagram)), {.UNSEQUENCED})
-	if packet == nil {
-		return false
-	}
-	if ENet.peer_send(transport.enetPeer, STARTUP_AUTH_CHANNEL_VOICE, packet) != 0 {
-		ENet.packet_destroy(packet)
-		return false
-	}
-	ClientNetStats_countSent(&transport.netStats, STARTUP_AUTH_CHANNEL_VOICE, len(datagram))
 	ENet.host_flush(transport.enetHost)
+	ClientServerTransport_collectENetDrops(transport)
 	return true
 }
 

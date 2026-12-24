@@ -15,8 +15,9 @@ import "pg"
 //   still answers TCP (a stopped process or container, a disk that hangs). PostgreSQL's own
 //   statement_timeout is no help there, because the frozen process would have to notice it.
 // - The limits are the thread's, for the one connection it works on (databaseStatementLimits). A
-//   connection without any waits as long as it takes: the worker's at the start, where the
-//   migrations run and main bounds the wait (DATABASE_STARTUP_ACK_TIMEOUT), and most tests'.
+//   connection without any waits as long as it takes: most tests', and, unless the server is
+//   stopped, the worker's at the start, where the migrations run and main bounds everything else
+//   (DATABASE_STARTUP_ACK_TIMEOUT).
 // - A statement that passes its limit is abandoned: the socket is shut down, libpq reads its end
 //   and PQstatus turns bad. From there it is a lost connection like any other
 //   (database_connection.odin), and what is left of a transaction fails at once.
@@ -50,6 +51,22 @@ DatabaseStatementLimits :: struct {
 // This thread's. Set before a connection's statements and cleared after them.
 @(thread_local)
 databaseStatementLimits: DatabaseStatementLimits
+
+// The SQLSTATE of the first statement of this request that PostgreSQL refused, for whoever has to
+// know why a request of several statements failed (databaseExecuteUserIdentity,
+// databaseStatementFailed): their helpers say only that one did. The first counts, because what
+// comes after it in a transaction is refused for being after it (25P02). databaseExecuteRequest
+// empties this, and so must whatever goes on with a request in spite of a refusal
+// (databaseRoomLogLock).
+@(thread_local)
+databaseRefusedSQLState: [5]u8
+
+@(private = "file")
+databaseNoteRefusal :: proc(result: pg.Result) {
+	if pg.result_status(result) == .Fatal_Error && databaseRefusedSQLState == {} {
+		copy(databaseRefusedSQLState[:], string(pg.result_error_field(result, .SQL_State)))
+	}
+}
 
 // How much longer a statement may take that has taken statementTook, in a request that has taken
 // requestTook; 0 or less to abandon it.
@@ -159,6 +176,7 @@ databaseAwaitResult :: proc(conn: pg.Conn, start: time.Tick) -> pg.Result {
 		}
 		pg.clear(last)
 		last = result
+		databaseNoteRefusal(result)
 		#partial switch pg.result_status(result) {
 		case .Copy_In, .Copy_Out, .Copy_Both:
 			// Nothing here copies, and libpq would answer this until somebody did. Without a

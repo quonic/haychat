@@ -58,9 +58,28 @@ orphanTestRunStorage :: proc(
 	return result
 }
 
+// The router's next storage command deletes the files of count blobs; the worker does it.
+@(private = "file")
+orphanTestDeleteBlobs :: proc(
+	h: ^RouterTestHarness,
+	worker: ^StorageWorker,
+	count: int,
+	loc := #caller_location,
+) {
+	command, sent := orphanTestPollStorage(h)
+	request, isDelete := command.request.(StorageDeleteBlobs)
+	assert(
+		sent && isDelete && len(request.blobs) == count,
+		fmt.tprintf("expected %d blobs' files deleted, got %v", count, command.request),
+		loc,
+	)
+	StorageResult_deinit(orphanTestRunStorage(h, worker, command))
+}
+
 OrphanScanCase :: struct {
 	files:      int, // blob files older than an hour
 	rows:       int, // of them, the first ones with a Ready row
+	tombstoned: int, // of them, the next ones, which the startup tombstone pass deletes meanwhile
 	swept:      int, // of them, the last ones whose rows the startup sweep deletes meanwhile
 	tableEmpty: bool,
 	allowPurge: bool,
@@ -76,7 +95,7 @@ OrphanScanOutcome :: struct {
 
 @(private = "file")
 orphanTestRun :: proc(c: OrphanScanCase) -> OrphanScanOutcome {
-	assert(c.rows + c.swept <= c.files, "expected rows and swept files among the files")
+	assert(c.rows + c.tombstoned + c.swept <= c.files, "expected the parts among the files")
 	// The helper allocates its path pieces; they live on the temp allocator.
 	allocator := context.allocator
 	context.allocator = context.temp_allocator
@@ -155,10 +174,31 @@ orphanTestRun :: proc(c: OrphanScanCase) -> OrphanScanOutcome {
 		},
 	)
 	if c.swept > 0 {
-		deleteBlobs, sent := orphanTestPollStorage(&h)
-		_, isDelete := deleteBlobs.request.(StorageDeleteBlobs)
-		assert(sent && isDelete, "expected the swept rows' files deleted")
-		StorageResult_deinit(orphanTestRunStorage(&h, &worker, deleteBlobs))
+		orphanTestDeleteBlobs(&h, &worker, c.swept)
+	}
+	// So does the tombstone pass's: its rows stay, its files go.
+	removed := make([dynamic]common.DatabaseAttachmentBlob, 0, c.tombstoned)
+	for index in c.rows ..< c.rows + c.tombstoned {
+		append(
+			&removed,
+			common.DatabaseAttachmentBlob{blobId = orphanTestBlob(index), state = .Removed},
+		)
+	}
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		tombstones.request_id,
+		common.DatabaseQueryResponse {
+			success = true,
+			result = common.DatabaseAttachmentResult {
+				action = .TombstoneFiles,
+				outcome = .Applied,
+				blobs = removed,
+			},
+		},
+	)
+	if c.tombstoned > 0 {
+		orphanTestDeleteBlobs(&h, &worker, c.tombstoned)
 	}
 
 	MainRouterState_handleStorageResponse(
@@ -173,9 +213,13 @@ orphanTestRun :: proc(c: OrphanScanCase) -> OrphanScanOutcome {
 		fmt.tprintf("expected Known for every scanned file, got %v", knownRequest.action),
 	)
 	IPC__database_query_request_deinit(known.request)
-	rows := make([dynamic]common.DatabaseAttachmentBlob, 0, c.rows)
-	for index in 0 ..< c.rows {
-		append(&rows, common.DatabaseAttachmentBlob{blobId = orphanTestBlob(index), state = .Ready})
+	rows := make([dynamic]common.DatabaseAttachmentBlob, 0, c.rows + c.tombstoned)
+	for index in 0 ..< c.rows + c.tombstoned {
+		rowState := index < c.rows ? common.AttachmentState.Ready : .Removed
+		append(
+			&rows,
+			common.DatabaseAttachmentBlob{blobId = orphanTestBlob(index), state = rowState},
+		)
 	}
 	MainRouterState_handleDatabaseResult(
 		&h.pm,
@@ -316,6 +360,37 @@ testRouterOrphanScanDoesNotCountTheStartupSweepsFiles :: proc(t: ^testing.T) {
 	assert(
 		mixed.deleteSent && mixed.deleted == 1 && mixed.left == 17 && mixed.kept == 0,
 		fmt.tprintf("expected the one orphan deleted, got %v", mixed),
+	)
+}
+
+@(test)
+testRouterOrphanScanDoesNotCountTheTombstonePassesFiles :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	// An operator removed 11 files in SQL while the server was down. They are the tombstone
+	// pass's, so the one real orphan beside them goes and nothing looks like a bad restore.
+	tombstoned := ATTACHMENT_ORPHAN_PURGE_FLOOR + 1
+	outcome := orphanTestRun({files = tombstoned + 2, rows = 1, tombstoned = tombstoned})
+	assert(
+		outcome.deleteSent &&
+		outcome.deleted == 1 &&
+		outcome.left == 1 &&
+		outcome.kept == 0 &&
+		outcome.found == 1,
+		fmt.tprintf("expected the one orphan deleted and no warning, got %v", outcome),
+	)
+	// Without one the scan deletes nothing itself, beside a sweep too.
+	both := orphanTestRun({files = 30, rows = 7, tombstoned = 11, swept = 12})
+	assert(
+		!both.deleteSent && both.left == 7 && both.kept == 0 && both.found == 0,
+		fmt.tprintf("expected only the two passes' files gone, got %v", both),
+	)
+	// They do not hide a wrong restore order: 11 other files without a row still stay.
+	restore := orphanTestRun({files = 30, rows = 8, tombstoned = 11})
+	assert(
+		!restore.deleteSent && restore.left == 19 && restore.kept == 11 && restore.found == 0,
+		fmt.tprintf("expected the 11 files without a row kept, got %v", restore),
 	)
 }
 
