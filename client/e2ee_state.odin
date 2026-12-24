@@ -157,6 +157,8 @@ ServerE2EEState :: struct {
 	users:              [dynamic]E2EEUser,
 	// This session's bundle went out (once per session, design 3.1).
 	published:          bool,
+	// It was refused as older than the server's, signed again and sent again (once per session).
+	publishedAgain:     bool,
 	// #285 (e2ee_retry.odin): the pause after failed key requests, and since when the ones on
 	// their way have had no answer (0: none is on its way).
 	keyRetry:           E2EERetry,
@@ -367,6 +369,7 @@ State_e2eeConnectionReset :: proc(state: ^State, serverID: int) {
 	}
 	e2ee := &state.e2ee[index]
 	e2ee.published = false
+	e2ee.publishedAgain = false
 	e2ee.keyRetry = {}
 	e2ee.keysWaitingSinceMS = 0
 	for &user in e2ee.users {
@@ -404,6 +407,25 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 	defer ClientNetworkWorker_unlock(state.networkWorker)
 	e2ee.published = e2eePublishBridge(transport, bundle)
 	return e2ee.published
+}
+
+// ENCRYPTION_KEY_OLDER_MESSAGE (protocol 50, #86): for this device the server has other keys, which
+// are at least as new. This profile is then an older copy than the one that published them, and as
+// long as they stay there, what others seal cannot be opened here. So its keys are signed again as
+// of now and sent again. Once per session: with a clock that is behind they are still older, and
+// then the user gets to see the refusal. Returns false in that case.
+State_e2eePublishAsNewer :: proc(state: ^State, serverID: int) -> bool {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 || !state.e2ee[index].published || state.e2ee[index].publishedAgain {
+		return false
+	}
+	state.e2ee[index].publishedAgain = true
+	if !Config_signKeysAgain(&state.config) {
+		return false
+	}
+	State_saveConfig(state)
+	state.e2ee[index].published = false
+	return State_e2eePublish(state, serverID)
 }
 
 // Fetches the bundles of userIDs (in batches of USER_KEYS_FETCH_MAX), skipping this account,

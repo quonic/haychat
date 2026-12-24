@@ -104,7 +104,6 @@ E2EETestPeer :: struct {
 	publicKey:  common.IdentityPublicKeyBytes,
 }
 
-@(private = "file")
 e2eeTestPeer :: proc(userID: int) -> E2EETestPeer {
 	privateKey, publicKey, ok := common.generateIdentityKeyPair()
 	assert(ok, "expected a peer identity key")
@@ -112,7 +111,6 @@ e2eeTestPeer :: proc(userID: int) -> E2EETestPeer {
 }
 
 // A signed version 2 bundle for peer with a fresh encryption key and ML-KEM key.
-@(private = "file")
 e2eeTestBundle :: proc(peer: E2EETestPeer, createdAt: u64 = 1_700_000_000) -> common.UserKeyBundle {
 	keyPair, keyOK := common.generateEncryptionKeyPair()
 	assert(keyOK, "expected an encryption key pair")
@@ -120,7 +118,6 @@ e2eeTestBundle :: proc(peer: E2EETestPeer, createdAt: u64 = 1_700_000_000) -> co
 	return e2eeTestBundleWith(peer, keyPair.publicKey, e2eeTestKEMSeed(), createdAt)
 }
 
-@(private = "file")
 e2eeTestKEMSeed :: proc() -> common.KEMSeedBytes {
 	seed, ok := common.generateKEMSeed()
 	assert(ok, "expected an ML-KEM seed")

@@ -102,7 +102,8 @@ State_e2eeKeyRequestsFailed :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 
 // Protocol errors do not say which request failed, so the key requests in flight count as failed
 // and are sent again after a pause. The publish is not repeated: a refused bundle ("Invalid
-// encryption key") would be refused again. Nor is an upload of device lists: the next answer that
+// encryption key") would be refused again, but for one that is older than the server's
+// (State_e2eePublishAsNewer). Nor is an upload of device lists: the next answer that
 // lacks one of them starts another.
 State_e2eeProtocolError :: proc(state: ^State, serverID: int) {
 	index := State_e2eeServerIndex(state^, serverID)

@@ -722,6 +722,26 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	return true
 }
 
+// Signs the profile's encryption keys, which stay as they are, with a createdAt of now or, with a
+// clock that is behind, one second after the last. Returns whether the config changed and should be
+// saved; after a failure it is as before.
+Config_signKeysAgain :: proc(config: ^Config) -> bool {
+	keyPair, _, ok := Config_encryptionKey(config^)
+	common.EncryptionKeyPair_wipe(&keyPair)
+	if !ok || config.encryption_key_created_at == max(u64) {
+		return false
+	}
+	// Without a signature ensureEncryptionKey keeps both keys and signs a newer bundle.
+	previous := config.encryption_key_signature
+	config.encryption_key_signature = ""
+	if !ensureEncryptionKey(config) {
+		config.encryption_key_signature = previous
+		return false
+	}
+	delete(previous)
+	return true
+}
+
 // Replaces a server's pins with clones of the given hex key and fingerprint. Returns whether they
 // were others.
 Server_setPins :: proc(server: ^Server, publicKey, fingerprint: string) -> bool {

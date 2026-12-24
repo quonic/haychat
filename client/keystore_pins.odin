@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:crypto/mlkem"
+import "core:slice"
 
 // What this profile pinned of one account on one server (e2ee-design.md 3.4, and since protocol 50
 // docs/plan/2026-12-24-multi-device.md, 5.6): its account key, whether the user compared safety
@@ -232,16 +233,15 @@ KeyPin_takeKeys :: proc(
 ) {
 	// Before the lists are learned: otherwise those that a bundle names but that are no longer
 	// newest are dropped at once (KnownDeviceLists_hold).
+	before := KeyPin_listsInFull(pin^)
 	KeyPin_holdLists(pin, bundles)
 	for list in lists {
-		hadIt := KeyPin_hasListInFull(pin^, common.hashDeviceList(list))
 		isNew, err := common.KnownDeviceLists_learn(&pin.known, list)
 		if err != .None {
 			answer.refused = true
 			continue
 		}
 		answer.learned ||= isNew
-		answer.changed ||= !hadIt
 	}
 	served := make([dynamic]common.DevicePublicKeyBytes, 0, len(bundles), context.temp_allocator)
 	for &bundle in bundles {
@@ -276,6 +276,8 @@ KeyPin_takeKeys :: proc(
 		}
 	}
 	answer.changed |= KeyPin_settle(pin)
+	// A list whose name was known may be here in full again, because a bundle names it.
+	answer.changed ||= answer.learned || !slice.equal(before[:], KeyPin_listsInFull(pin^)[:])
 	return answer
 }
 
@@ -389,14 +391,19 @@ KeyPin_holdLists :: proc(pin: ^KeyPin, bundles: []common.UserKeyBundle) {
 	common.KnownDeviceLists_hold(&pin.known, names[:])
 }
 
+// The hashes of the lists that are here in full, in their order. Temporary.
 @(private = "file")
-KeyPin_hasListInFull :: proc(pin: KeyPin, hash: common.DeviceListHash) -> bool {
+KeyPin_listsInFull :: proc(pin: KeyPin) -> [dynamic]common.DeviceListHash {
+	hashes := make(
+		[dynamic]common.DeviceListHash,
+		0,
+		len(pin.known.lists),
+		context.temp_allocator,
+	)
 	for list in pin.known.lists {
-		if list.hash == hash {
-			return true
-		}
+		append(&hashes, list.hash)
 	}
-	return false
+	return hashes
 }
 
 // Pins a bundle whose signature is good for its device, unless it is a rollback. changed says

@@ -677,7 +677,8 @@ State_roomDeleted :: proc(state: ^State, serverID, roomID: int) {
 // Message is borrowed. The loading flag is cleared on the selected room of the reporting
 // server's cache, because protocol errors do not say which request failed, except the refusal of
 // a message (protocol 42), which names it: that one goes back to its draft and nothing else
-// changes (sent_messages.odin).
+// changes (sent_messages.odin); and the one of keys that are older than the server's (protocol 50),
+// which are sent again.
 State_transportProtocolError :: proc(
 	state: ^State,
 	serverID: int,
@@ -686,6 +687,10 @@ State_transportProtocolError :: proc(
 ) {
 	if common.clientMessageIDIsSet(clientMessageID) {
 		State_messageRefused(state, serverID, clientMessageID, message)
+		return
+	}
+	if message == common.ENCRYPTION_KEY_OLDER_MESSAGE &&
+	   State_e2eePublishAsNewer(state, serverID) {
 		return
 	}
 	cache := State_serverRoomCache(state, serverID)
