@@ -266,12 +266,16 @@ State_openDirectPreview :: proc(
 		signature       = entry.lastSignature,
 		attachments     = entry.lastAttachments,
 	}
+	opened: MessageFilesResult
+	defer MessageFiles_deinit(&opened.files)
 	content, security := openDirectMessageContent(
 		keys,
 		State_directIdentityFor(state, serverID, keys, message.senderId),
 		State_directIdentityFor(state, serverID, keys, message.recipientId),
 		message,
+		files = &opened,
 	)
+	DirectConversationEntry_setFiles(entry, opened.files[:], opened.changed)
 	wipeString(entry.lastContent)
 	delete(entry.lastContent)
 	entry.lastContent = content

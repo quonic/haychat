@@ -114,6 +114,8 @@ MainRouterState_roomPermissionsRefusalMessage :: proc(
 		return ROLE_INVALID_REQUEST_MESSAGE
 	case .NotGrantable:
 		return common.ROOM_PERMISSIONS_NOT_GRANTABLE_MESSAGE
+	case .NotForEveryone:
+		return common.ROOM_PERMISSIONS_NOT_FOR_EVERYONE_MESSAGE
 	case .Applied:
 	}
 	return ""

@@ -28,6 +28,7 @@ HEADLESS_PERMISSION_NAMES := [common.ServerPermission]string {
 	.KickUsers            = "kick-users",
 	.BanUsers             = "ban-users",
 	.RenameUsers          = "rename-users",
+	.ManageMessages       = "manage-messages",
 }
 
 // The permission words of a set, in enum order, in allocator.

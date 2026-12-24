@@ -577,8 +577,8 @@ testMessagePayloadsWipeTheirText :: proc(t: ^testing.T) {
 	)
 }
 
-// #197: a private or chain key's way from its hex and back leaves no copy in a freed block, also
-// when the value has the wrong length.
+// #197: a private or chain key's way to its hex and back makes no copy but the text it returns,
+// also when the value has the wrong length.
 @(test)
 testHexOfAKeyLeavesNoCopyBehind :: proc(t: ^testing.T) {
 	_ = t
@@ -605,11 +605,10 @@ testHexOfAKeyLeavesNoCopyBehind :: proc(t: ^testing.T) {
 	)
 	assert(!decodeHexIntoBuffer(text, short[:]), "expected a key of another length refused")
 	assert(
-		backing.frees == 2 && backing.freedNonZero == 0 && backing.freedUnsized == 0,
+		backing.allocs == 1 && backing.frees == 0,
 		fmt.tprintf(
-			"expected both decoded copies freed as zeros, got %d of %d not zero",
-			backing.freedNonZero,
-			backing.frees,
+			"expected the hex decoded in place, got %d blocks more",
+			backing.allocs - 1,
 		),
 	)
 }

@@ -79,6 +79,18 @@ scrollResolve :: proc(
 	}
 }
 
+// The change in offset that brings [y, y + h) into a view of viewH at offset, moving as little
+// as possible: 0 when it is in view already, its top when it is taller than the view.
+scrollRevealDelta :: proc(offset, viewH, y, h: f32) -> f32 {
+	switch {
+	case y < offset:
+		return y - offset
+	case y + h > offset + viewH:
+		return min(y + h - viewH, y) - offset
+	}
+	return 0
+}
+
 // Jumps an area that follows the bottom back to the newest content.
 scrollToBottom :: proc(s: ^ScrollState) {
 	s.stick = true

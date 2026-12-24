@@ -670,30 +670,33 @@ constantTimeEqual :: proc(a, b: []u8) -> bool {
 	return crypto.compare_constant_time(a, b) == 1
 }
 
+// Lowercase hex. Private keys go through here on their way to config.json, so the text is
+// written straight into the returned string: no second copy goes back to the heap unwiped.
 encodeBytesToHex :: proc(data: []u8) -> string {
-	encoded, err := encoding_hex.encode(data)
-	if err != nil {
-		return ""
+	digits := "0123456789abcdef"
+	encoded := make([]u8, 2 * len(data))
+	for value, index in data {
+		encoded[2 * index] = digits[value >> 4]
+		encoded[2 * index + 1] = digits[value & 0xf]
 	}
-	// The block itself, no copy: data may be a private key or a chain key (#197).
 	return string(encoded)
 }
 
+// Decodes hexValue into dst. dst stays untouched unless the whole value is valid hex of exactly
+// its length. Like encodeBytesToHex it makes no copy, since what it decodes may be a private key.
 decodeHexIntoBuffer :: proc(hexValue: string, dst: []u8) -> bool {
-	// decode frees its output itself and returns nil on any error, so the delete is safe.
-	// dst stays untouched unless the whole value is valid hex of exactly its length.
-	decoded, decodeErr := encoding_hex.decode(transmute([]u8)hexValue)
-	defer wipeAndDeleteBytes(&decoded)
-	if decodeErr != nil {
+	if len(hexValue) != 2 * len(dst) {
 		return false
 	}
-
-	if len(decoded) != len(dst) {
-		return false
+	for character in transmute([]u8)hexValue {
+		switch character {
+		case '0' ..= '9', 'a' ..= 'f', 'A' ..= 'F':
+		case:
+			return false
+		}
 	}
-
-	copy(dst, decoded)
-	return true
+	_, decoded := encoding_hex.decode_into_buffer(transmute([]u8)hexValue, dst)
+	return decoded
 }
 
 identityPrivateKeyToHex :: proc(privateKeyBytes: IdentityPrivateKeyBytes) -> string {

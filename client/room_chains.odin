@@ -9,6 +9,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import "core:time/datetime"
 
 // Sender chains in encrypted rooms (protocol 19, e2ee-design.md 6.3-6.6, 7.2, 7.3): sealed room
 // messages, the SenderKey distributions that carry each chain to the room's members, fetching
@@ -2958,7 +2959,8 @@ roomMessageDisplay :: proc(
 }
 
 // Unix seconds of a PostgreSQL timestamptz text ("2026-11-14 21:10:51.123456+00", with an
-// optional ":MM" on the offset), or false. Used to place member list changes among messages.
+// optional ":MM" on the offset), or false, also when a field is out of its range: a 13th month
+// is no time, not one in the next year. Used to place member list changes among messages.
 parseServerTimestampUnix :: proc(text: string) -> (seconds: i64, ok: bool) {
 	digits :: proc(text: string, start, count: int) -> (value: int, ok: bool) {
 		if start + count > len(text) {
@@ -2982,6 +2984,10 @@ parseServerTimestampUnix :: proc(text: string) -> (seconds: i64, ok: bool) {
 	hour := digits(text, 11, 2) or_return
 	minute := digits(text, 14, 2) or_return
 	second := digits(text, 17, 2) or_return
+	if datetime.validate_year_month_day(year, month, day) != .None ||
+	   datetime.validate_hour_minute_second(hour, minute, second, 0) != .None {
+		return 0, false
+	}
 	position := 19
 	if position < len(text) && text[position] == '.' {
 		position += 1
@@ -2999,6 +3005,10 @@ parseServerTimestampUnix :: proc(text: string) -> (seconds: i64, ok: bool) {
 		offsetMinutes := 0
 		if position + 3 < len(text) && text[position + 3] == ':' {
 			offsetMinutes = digits(text, position + 4, 2) or_return
+		}
+		if offsetHours > 15 || offsetMinutes > 59 {
+			// PostgreSQL knows no offset of 16 hours or more.
+			return 0, false
 		}
 		offset = (offsetHours * 60 + offsetMinutes) * 60
 		if sign == '-' {

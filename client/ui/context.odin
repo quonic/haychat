@@ -14,6 +14,7 @@ NO_DEADLINE :: max(u64)
 FontData :: struct {
 	regular: []u8,
 	bold:    []u8,
+	italic:  []u8,
 	emoji:   []u8,
 }
 
@@ -53,6 +54,8 @@ Context :: struct {
 	caretBlinkStartMS: u64,
 	textInputWanted:   bool,
 	textInputActive:   bool,
+	textInputSecret:   bool, // The focused input is a password input (password_input.odin)
+	textActiveSecret:  bool, // Text input was started for one
 	textInputArea:     SDL.Rect,
 	selection:         TranscriptSelection,
 	scrollDragGrab:    f32, // Where the scrollbar thumb was grabbed, relative to its top
@@ -153,14 +156,19 @@ openFontBytes :: proc(data: []u8, size: f32) -> ^ttf.Font {
 openFonts :: proc(ctx: ^Context) -> bool {
 	size := ctx.theme.fontSize * ctx.scale
 	for fontID in FontID {
-		data := fontID == .Bold ? ctx.fontData.bold : ctx.fontData.regular
+		data: []u8
+		switch fontID {
+		case .Regular:
+			data = ctx.fontData.regular
+		case .Bold:
+			data = ctx.fontData.bold
+		case .Italic:
+			data = ctx.fontData.italic
+		}
 		ctx.fonts[fontID] = openFontBytes(data, size)
 		if ctx.fonts[fontID] == nil {
 			fmt.eprintln("[Error] Failed to open the UI font:", SDL.GetError())
 			return false
-		}
-		if fontID == .Italic {
-			ttf.SetFontStyle(ctx.fonts[fontID], {.ITALIC})
 		}
 		if len(ctx.fontData.emoji) > 0 {
 			ctx.emojiFonts[fontID] = openFontBytes(ctx.fontData.emoji, size)
@@ -223,6 +231,7 @@ beginFrame :: proc(ctx: ^Context) {
 	ctx.pressConsumed = false
 	ctx.rightPressTaken = false
 	ctx.textInputWanted = false
+	ctx.textInputSecret = false
 	ctx.hoverSeen = false
 	ctx.tooltip = {}
 	ctx.wantCursor = .DEFAULT
@@ -273,10 +282,34 @@ endFrame :: proc(ctx: ^Context) {
 	}
 }
 
+// Starts text input. For a password input the input method is told so: it then does not suggest,
+// learn or compose, and an on-screen keyboard hides what is typed.
+@(private = "file")
+startTextInput :: proc(ctx: ^Context) -> bool {
+	if !ctx.textInputSecret {
+		return SDL.StartTextInput(ctx.window)
+	}
+	properties := SDL.CreateProperties()
+	defer SDL.DestroyProperties(properties)
+	hidden := i64(SDL.TextInputType.TEXT_PASSWORD_HIDDEN)
+	_ = SDL.SetNumberProperty(properties, SDL.PROP_TEXTINPUT_TYPE_NUMBER, hidden)
+	_ = SDL.SetBooleanProperty(properties, SDL.PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false)
+	_ = SDL.SetBooleanProperty(properties, SDL.PROP_TEXTINPUT_MULTILINE_BOOLEAN, false)
+	return SDL.StartTextInputWithProperties(ctx.window, properties)
+}
+
 @(private = "file")
 updateTextInput :: proc(ctx: ^Context) {
+	if ctx.textInputActive && ctx.textInputWanted && ctx.textActiveSecret != ctx.textInputSecret {
+		// The input method learns the kind of input only when it starts.
+		_ = SDL.StopTextInput(ctx.window)
+		ctx.textInputActive = false
+		delete(ctx.preedit)
+		ctx.preedit = ""
+	}
 	if ctx.textInputWanted && !ctx.textInputActive {
-		ctx.textInputActive = SDL.StartTextInput(ctx.window)
+		ctx.textInputActive = startTextInput(ctx)
+		ctx.textActiveSecret = ctx.textInputSecret
 	} else if !ctx.textInputWanted && ctx.textInputActive {
 		_ = SDL.StopTextInput(ctx.window)
 		ctx.textInputActive = false

@@ -983,8 +983,8 @@ databaseExecuteGetRoomHistory :: proc(
 // the built-in role, else 'unknown_role' and nothing is created) and includes exactly their
 // holders, whatever $7 says. Column 10 lists the members a Role room got, and column 11 is the
 // creator's permissions in the new room (the default everyone grant when a member, plus what
-// ManageRooms and ManageRoomMembers imply), which ServerCreateRoom carries: the room is not in
-// the statement's snapshot, so the shared subquery cannot read it.
+// ManageRooms, ManageRoomMembers and ManageMessages imply), which ServerCreateRoom carries: the
+// room is not in the statement's snapshot, so the shared subquery cannot read it.
 DATABASE_CREATE_ROOM_SQL ::
 	"WITH permitted AS (SELECT " + DATABASE_ACTOR_MANAGES_ROOMS_SQL + " AS ok), " +
 	"bad_roles AS (SELECT 1 FROM unnest($9::bigint[]) w(role_id) LEFT JOIN server_roles r " +
@@ -1017,7 +1017,9 @@ DATABASE_CREATE_ROOM_SQL ::
 	"ORDER BY user_id) FROM members), '') ELSE '' END, " +
 	"(SELECT CASE WHEN p.mask = -1 THEN -1 ELSE " + DATABASE_ROOM_PERMISSION_EDIT_ROOM_SQL +
 	" | CASE WHEN (p.mask & " + DATABASE_PERMISSION_MANAGE_ROOM_MEMBERS_SQL + ") <> 0 THEN " +
-	DATABASE_ROOM_PERMISSION_MANAGE_MEMBERS_SQL + " ELSE 0 END | CASE WHEN EXISTS (" +
+	DATABASE_ROOM_PERMISSION_MANAGE_MEMBERS_SQL + " ELSE 0 END | CASE WHEN (p.mask & " +
+	DATABASE_PERMISSION_MANAGE_MESSAGES_SQL + ") <> 0 THEN " +
+	DATABASE_ROOM_PERMISSION_MANAGE_MESSAGES_SQL + " ELSE 0 END | CASE WHEN EXISTS (" +
 	"SELECT 1 FROM members WHERE user_id = $1::bigint) THEN " +
 	DATABASE_ROOM_PERMISSIONS_DEFAULT_SQL + " ELSE 0 END END " +
 	"FROM (SELECT " + DATABASE_ACTOR_PERMISSIONS_SQL + " AS mask) p)::text " +

@@ -8,7 +8,8 @@ import "pg"
 // docs/plan/2026-11-19-message-edit-delete.md). Every check is in the statement that makes the
 // change, so nothing can change between a check and the edit or delete:
 //
-// - the author is the message's sender (an admin's room delete: DATABASE_ACTOR_IS_ADMIN_SQL);
+// - the author is the message's sender (a room delete without a signature is moderation:
+//   DATABASE_MODERATES_ROOM_MESSAGES_*);
 // - the message is in this conversation, not deleted, and one the author can still read (room
 //   membership and the From join cut DATABASE_HISTORY_SINCE_*; a DM's two sides);
 // - the client's originalClientMessageId, which its signature covers, is the message's;
@@ -148,27 +149,41 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 	"ELSE '' END FROM decision d LEFT JOIN stored s ON true"
 
 // Delete of room message $3 in room $2 by $1: the author with $5 its signature (hex) over $4,
-// the message's client message ID (hex), or an admin with $5 '' (moderation, D5; the admin
-// need not be a member). The tombstone keeps the ID, sender, time, client message ID and chain
-// position (D7); the content, sealed bytes, signature and every edit go (the edits' client
-// message IDs and chain positions stay in chat_message_removed_edits, so they are never accepted
-// again, #155), and the message's files become Removed tombstones in the same statement (D8;
-// removal kind MessageDeleted, whoever deleted it, since protocol 42); an admin's delete also
-// writes them to the removal log (protocol 29) with the admin as the remover. Columns: outcome,
-// sender, deleted_at, readers, the removed blobs (hex, comma separated).
+// the message's client message ID (hex), or a moderator with $5 '' (D5): an admin, who need not
+// be a member, or since protocol 45 (#154) an account that moderates the room's messages
+// (DATABASE_MODERATES_ROOM_MESSAGES_*). The latter deletes only a message it can read, so one
+// before its From join cut is not_found like one that does not exist, and never an admin's
+// (admin_message): a role gives no power over admins, as with a kick or a ban.
+//
+// The tombstone keeps the ID, sender, time, client message ID and chain position (D7); the
+// content, sealed bytes, signature and every edit go (the edits' client message IDs and chain
+// positions stay in chat_message_removed_edits, so they are never accepted again, #155), and the
+// message's files become Removed tombstones in the same statement (D8; removal kind
+// MessageDeleted, whoever deleted it, since protocol 42); a moderator's delete also writes them
+// to the removal log (protocol 29) with the moderator as the remover. Columns: outcome, sender,
+// deleted_at, readers, the removed blobs (hex, comma separated).
 DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"WITH member AS (SELECT 1 FROM room_members WHERE room_id = $2::bigint " +
 	"AND user_id = $1::bigint), " +
-	"admin AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok), " +
+	"moderator AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS admin, " +
+	DATABASE_MODERATES_ROOM_MESSAGES_OPEN_SQL + "$1" +
+	DATABASE_MODERATES_ROOM_MESSAGES_ROOM_SQL + "$2" +
+	DATABASE_MODERATES_ROOM_MESSAGES_CLOSE_SQL + " AS ok), " +
 	"target AS (SELECT cm.id, cm.sender_user_id, cm.created_at, " +
 	"(cm.deleted_at IS NOT NULL) AS deleted, cm.client_message_id, " +
 	"(cm.created_at > COALESCE(" + DATABASE_HISTORY_SINCE_OPEN_SQL + "$2::bigint" +
 	DATABASE_HISTORY_SINCE_MIDDLE_SQL + "$1::bigint" + DATABASE_HISTORY_SINCE_CLOSE_SQL +
-	DATABASE_MESSAGE_READABLE_CLOSE_SQL + ") AS readable " +
+	DATABASE_MESSAGE_READABLE_CLOSE_SQL + ") AS readable, " +
+	"(" + DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "cm.sender_user_id" +
+	DATABASE_SERVER_PERMISSIONS_CLOSE_SQL + " = -1) AS sender_is_admin " +
 	"FROM chat_messages cm WHERE cm.id = $3::bigint AND cm.room_id = $2::bigint), " +
 	"decision AS (SELECT CASE WHEN $5::text = '' THEN CASE " +
-	"WHEN NOT (SELECT ok FROM admin) THEN 'not_admin' " +
-	"WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'not_found' " +
+	"WHEN NOT (SELECT ok FROM moderator) THEN CASE WHEN EXISTS (SELECT 1 FROM member) " +
+	"THEN 'not_moderator' ELSE 'not_member' END " +
+	"WHEN NOT EXISTS (SELECT 1 FROM target t, moderator m WHERE m.admin OR t.readable) " +
+	"THEN 'not_found' " +
+	"WHEN (SELECT t.sender_is_admin AND NOT m.admin FROM target t, moderator m) " +
+	"THEN 'admin_message' " +
 	"WHEN (SELECT deleted FROM target) THEN 'deleted' ELSE 'applied' END " +
 	"WHEN NOT EXISTS (SELECT 1 FROM member) THEN 'not_member' " +
 	"WHEN NOT EXISTS (SELECT 1 FROM target WHERE readable) THEN 'not_found' " +
@@ -210,7 +225,7 @@ DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"(SELECT count(*) FROM logged)::text, (SELECT count(*) FROM dropped)::text " +
 	"FROM decision d LEFT JOIN tombstone t ON true"
 
-// The removal log's reason for the files of a message an admin deleted.
+// The removal log's reason for the files of a message a moderator deleted.
 DATABASE_MESSAGE_DELETED_REMOVAL_REASON :: "Message deleted"
 
 // The direct message $3 between $1 and $2, as the CTE target.
@@ -336,8 +351,10 @@ databaseMessageChangeOutcome :: proc(word: string) -> (common.MessageChangeOutco
 		return .NotFound, true
 	case "not_author":
 		return .NotAuthor, true
-	case "not_admin":
-		return .NotAdmin, true
+	case "not_moderator":
+		return .NotModerator, true
+	case "admin_message":
+		return .AdminMessage, true
 	case "deleted":
 		return .Deleted, true
 	case "chat_disabled":
@@ -584,8 +601,8 @@ databaseExecuteDeleteRoomMessage :: proc(
 	databaseMessageParamsAddInt(&params, request.actorUserId)
 	databaseMessageParamsAddInt(&params, request.roomId)
 	databaseMessageParamsAddInt(&params, request.messageId)
-	databaseMessageParamsAddHex(&params, request.adminDelete ? nil : original[:])
-	databaseMessageParamsAddHex(&params, request.adminDelete ? nil : signature[:])
+	databaseMessageParamsAddHex(&params, request.moderation ? nil : original[:])
+	databaseMessageParamsAddHex(&params, request.moderation ? nil : signature[:])
 	result := databaseMessageParamsRun(conn, DATABASE_DELETE_ROOM_MESSAGE_SQL, &params)
 	defer if result != nil {
 		pg.clear(result)
@@ -603,7 +620,7 @@ databaseExecuteDeleteRoomMessage :: proc(
 	}
 	changed.deletion = common.MessageDeletion {
 		deletedAt = databaseGetText(result, 0, 2),
-		signature = request.adminDelete ? {} : request.signature,
+		signature = request.moderation ? {} : request.signature,
 	}
 	readers := databaseGetText(result, 0, 3)
 	defer delete(readers)

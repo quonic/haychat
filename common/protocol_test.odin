@@ -717,10 +717,11 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// with only a version 1 bundle apart from accounts without one (#260: outdatedUserIds, and
 	// UserSummary.encryptionKey in place of hasEncryptionKey); 44
 	// added the VideoNack datagram, VideoReceiverReportEntry's fragment counts (#223) and
-	// ServerVideoDrops (#232).
+	// ServerVideoDrops (#232); 45 added ServerPermission.ManageMessages and
+	// RoomPermission.ManageMessages (#154), whose holders delete other people's room messages.
 	assert(
-		protocolVersion == 44,
-		fmt.tprintf("expected protocol version 44 for the video NACK, got %d", protocolVersion),
+		protocolVersion == 45,
+		fmt.tprintf("expected protocol version 45 for ManageMessages, got %d", protocolVersion),
 	)
 }
 
@@ -1462,19 +1463,20 @@ testServerPermissionWireValuesArePinned :: proc(t: ^testing.T) {
 		int(ServerPermission.ManageRegistration) == 5 &&
 		int(ServerPermission.KickUsers) == 6 &&
 		int(ServerPermission.BanUsers) == 7 &&
-		int(ServerPermission.RenameUsers) == 8,
-		"expected ServerPermission to stay ManageRooms 0 .. RenameUsers 8",
+		int(ServerPermission.RenameUsers) == 8 &&
+		int(ServerPermission.ManageMessages) == 9,
+		"expected ServerPermission to stay ManageRooms 0 .. RenameUsers 8, ManageMessages 9",
 	)
 	assert(
-		serverPermissionsMask(SERVER_PERMISSIONS_ALL) == 511,
+		serverPermissionsMask(SERVER_PERMISSIONS_ALL) == 1023,
 		fmt.tprintf(
-			"expected every permission to be mask 511, got %d",
+			"expected every permission to be mask 1023, got %d",
 			serverPermissionsMask(SERVER_PERMISSIONS_ALL),
 		),
 	)
 	assert(
-		serverPermissionsMask(SERVER_PERMISSIONS_ASSIGNABLE) == 15,
-		"expected the assignable permissions to be mask 15",
+		serverPermissionsMask(SERVER_PERMISSIONS_ASSIGNABLE) == 527,
+		"expected the assignable permissions to be mask 527 (15 and ManageMessages, 512)",
 	)
 	assert(
 		serverPermissionsFromMask(-1) == SERVER_PERMISSIONS_ALL,
@@ -2042,15 +2044,21 @@ testRoomPermissionWireValuesArePinned :: proc(t: ^testing.T) {
 		int(RoomPermission.EditRoom) == 3 &&
 		int(RoomPermission.AttachFiles) == 4 &&
 		int(RoomPermission.ShareCamera) == 5 &&
-		int(RoomPermission.ShareScreen) == 6,
+		int(RoomPermission.ShareScreen) == 6 &&
+		int(RoomPermission.ManageMessages) == 7,
 		"expected RoomPermission to stay SendMessages 0, SpeakInVoice 1, ManageMembers 2, " +
-		"EditRoom 3, AttachFiles 4, ShareCamera 5, ShareScreen 6",
+		"EditRoom 3, AttachFiles 4, ShareCamera 5, ShareScreen 6, ManageMessages 7",
 	)
 	assert(
-		roomPermissionsMask(ROOM_PERMISSIONS_ALL) == 127 &&
+		roomPermissionsMask(ROOM_PERMISSIONS_ALL) == 255 &&
 		roomPermissionsMask(ROOM_PERMISSIONS_DEFAULT) == 115,
-		"expected every room permission to be mask 127 and the default (send, speak, attach, " +
+		"expected every room permission to be mask 255 and the default (send, speak, attach, " +
 		"share camera, share screen) mask 115",
+	)
+	assert(
+		roomPermissionsMask(ROOM_PERMISSIONS_EVERYONE) == 127 &&
+		.ManageMessages not_in ROOM_PERMISSIONS_DEFAULT,
+		"expected every bit but ManageMessages to be grantable to all of a room's members",
 	)
 	assert(
 		roomPermissionsFromMask(-1) == ROOM_PERMISSIONS_ALL &&

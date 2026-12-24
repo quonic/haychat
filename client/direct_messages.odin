@@ -70,8 +70,12 @@ DirectMessageEntry :: struct {
 // A conversation list entry: the server's summary, with lastContent holding the opened preview
 // of an encrypted newest message, and what the client checked about that message.
 DirectConversationEntry :: struct {
-	using summary: common.DirectConversationSummary,
-	security:      DirectMessageSecurity,
+	using summary:       common.DirectConversationSummary,
+	security:            DirectMessageSecurity,
+	// The newest message's first file as the client checked it (a sealed message names its files
+	// only inside the seal), and whether the server changed the list. Owned.
+	previewFileName:     string,
+	previewFilesChanged: bool,
 }
 
 // A message waiting for its peer's key (#136). content is owned, and wiped before it is freed.
@@ -145,8 +149,21 @@ DirectMessageEntries_deinit :: proc(entries: ^[dynamic]DirectMessageEntry) {
 }
 
 DirectConversationEntry_deinit :: proc(entry: ^DirectConversationEntry) {
+	DirectConversationEntry_setFiles(entry, nil, false)
 	DirectConversationSummary_deinit(&entry.summary)
 	entry^ = {}
+}
+
+// Keeps what the conversation list says about the newest message's files (borrowed).
+DirectConversationEntry_setFiles :: proc(
+	entry: ^DirectConversationEntry,
+	files: []MessageFile,
+	changed: bool,
+) {
+	wipeString(entry.previewFileName)
+	delete(entry.previewFileName)
+	entry.previewFileName = len(files) > 0 ? strings.clone(files[0].name) : ""
+	entry.previewFilesChanged = changed
 }
 
 DirectConversationEntries_deinit :: proc(entries: ^[dynamic]DirectConversationEntry) {
@@ -434,6 +451,7 @@ ServerDirectCache_noteLatestMessage :: proc(
 	summary.lastClientMessageId = entry.clientMessageId
 	summary.lastSignature = entry.signature
 	summary.lastAttachments = common.AttachmentRefs_clone(entry.attachments[:])
+	DirectConversationEntry_setFiles(&summary, entry.files[:], entry.filesChanged)
 	// Protocol 30: the newest message's edits and tombstone, and its shown version.
 	summary.lastEditCount = entry.editCount
 	summary.lastEdit = common.MessageEdit_clone(entry.lastEdit)

@@ -1485,12 +1485,25 @@ AttachmentRemovalsView :: struct {
 	rows:    []AttachmentRemovalRow,
 }
 
+// 2200-01-01, inside what time.Time's nanoseconds hold.
+@(private = "file")
+YEAR_2200_UNIX :: 7_258_118_400
+
 // A removal time as "YYYY-MM-DD HH:MM UTC" (the server's timestamptz text as it came when it
 // cannot be read).
 attachmentRemovalTimeText :: proc(text: string, allocator := context.temp_allocator) -> string {
 	seconds, ok := parseServerTimestampUnix(text)
 	if !ok {
 		return strings.clone(text, allocator)
+	}
+	return formatUnixTimeUTC(seconds, allocator)
+}
+
+// "YYYY-MM-DD HH:MM UTC", or "an unknown time" for one no calendar has (a file may say
+// anything).
+formatUnixTimeUTC :: proc(seconds: i64, allocator := context.temp_allocator) -> string {
+	if seconds < 0 || seconds >= YEAR_2200_UNIX {
+		return strings.clone("an unknown time", allocator)
 	}
 	moment := time.unix(seconds, 0)
 	year, month, day := time.date(moment)
@@ -1609,7 +1622,15 @@ State_pollFileDialogs :: proc(state: ^State) -> bool {
 		defer FileDialogAnswer_deinit(&answer)
 		target := answer.target
 		switch answer.kind {
+		case .OpenKeyBackup:
+			State_keyBackupDialogAnswered(state, &answer)
+		case .SaveKeyBackup:
+			State_keyBackupDialogAnswered(state, &answer)
 		case .Open:
+			if target.current && State_keyBackupShown(state) {
+				State_keyBackupDialogAnswered(state, &answer)
+				continue
+			}
 			if target.current {
 				serverID, roomID, peerUserID, ok := State_currentComposer(state)
 				if !ok {
@@ -1671,8 +1692,13 @@ State_composerAddFiles :: proc(state: ^State, serverID, roomID, peerUserID: int,
 	}
 }
 
-// A file dropped on the window (SDL_EVENT_DROP_FILE) goes to the composer on screen.
+// A file dropped on the window (SDL_EVENT_DROP_FILE) goes to the composer on screen, or to
+// Settings → Keys, which restores from it.
 State_dropFile :: proc(state: ^State, path: string) {
+	if State_keyBackupShown(state) {
+		State_keyBackupChoose(state, path)
+		return
+	}
 	serverID, roomID, peerUserID, ok := State_currentComposer(state)
 	if !ok {
 		State_setChatStatus(state, "Open a room or a conversation to attach files")
