@@ -23,6 +23,8 @@ set -euo pipefail
 #      plaintext room (video-forge) are dropped by the relay, which tells A (video_drops, #232).
 #      The same happens to the keyframe with which A answers B's video-watch of its screen: the
 #      relay then forwards nothing, and B has to ask for another keyframe by itself (#358).
+#      Before that B looks at another room for 10 s while a third client D watches A's camera:
+#      what B was not sent meanwhile is not lost, and B keeps its layer when it is back (#376).
 #   4. limits (video-settings as an admin, restored on exit, also after a failure): one stream per
 #      room refuses a second start; turning camera video off ends the camera stream; a lower
 #      camera bitrate reaches A as video_bitrate and A's sent bitrate follows; a small total
@@ -429,6 +431,46 @@ drops=${BASH_REMATCH[1]}
 wait_for_top_layer 3 "the dropped frames"
 echo "==> [video] 3. A heard that the relay dropped $drops fragments (UnexpectedSeal)"
 
+# While B looks elsewhere the relay goes on forwarding A's camera to D. What B did not get of it
+# meanwhile was never sent to B: counted as lost, it would cost B its top layer (#376).
+echo "==> [video] 3. B looks at another room while D watches A's camera, comes back and keeps" \
+	"its layer"
+start_client d "video-d-$run_tag"
+expect_connected d
+join_voice d "$room"
+sleep 1
+before=$(remote_stats b "$user_a" camera)
+sent_before=$(json_number "$(local_stats a camera)" framesSent)
+expect_ok b video-viewing 0
+sleep 10
+sent_away=$(($(json_number "$(local_stats a camera)" framesSent) - sent_before))
+away=$(remote_stats b "$user_a" camera)
+got_away=$(($(json_number "$away" framesComplete) - $(json_number "$before" framesComplete)))
+((got_away * 4 < sent_away)) ||
+	fail "[3] B got $got_away of $sent_away frames while it looked at another room"
+expect_ok b video-viewing "$room"
+layers=""
+lowest=2
+for second in $(seq 1 8); do
+	sleep 1
+	after=$(remote_stats b "$user_a" camera)
+	layer=$(json_number "$after" layer)
+	layers+=" $layer"
+	# The first second may hold only the keyframe; the server lowers a layer after two reports.
+	((second >= 3 && layer < lowest)) && lowest=$layer
+done
+frames_lost=$(($(json_number "$after" framesLost) - $(json_number "$before" framesLost)))
+echo "    B camera after the pause: $after"
+echo "==> [video] 3. A sent $sent_away frames while B was away; B's layer each second after:" \
+	"$layers; frames counted lost: $frames_lost"
+((lowest == 2)) || fail "[3] B lost a layer for what it was not sent while it was away"
+((frames_lost * 10 < sent_away)) ||
+	fail "[3] B counted $frames_lost frames lost of which it was sent none"
+(($(json_number "$after" framesDecoded) > $(json_number "$away" framesDecoded) + 60)) ||
+	fail "[3] B did not get A's camera back: $after"
+expect_ok d voice-leave
+stop_client d
+
 # The keyframe B gets for watching never reaches it: the relay holds the rest of the stream back,
 # so B receives nothing until it asks for another one (#358).
 echo "==> [video] 3. B asks for the first keyframe that did not get through"
@@ -620,6 +662,8 @@ if [[ "$run_encrypted" == 1 ]]; then
 	expect_event b "$(log_pattern 3)" "$bstart" "B never verified the log at version 3"
 	expect_ok b video-sink "$user_a" camera pattern
 	expect_ok c video-sink "$user_a" camera pattern
+	# Stage 3 told B which room it looks at, and a stream of any other room is paused.
+	expect_ok b video-viewing "$e2ee_room"
 	join_voice b "$e2ee_room"
 	join_voice c "$e2ee_room"
 	join_voice a "$e2ee_room"

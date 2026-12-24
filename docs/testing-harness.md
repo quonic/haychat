@@ -666,7 +666,8 @@ sealed and opened), `error` (why the last stream failed or ended), and:
   subscription), `fragments`, `bytes`, `kbps`, `layer` (the highest temporal layer received in
   the last second, -1 for none), the reassembly counters `duplicates`, `late`, `mismatched`,
   `framesComplete`, `framesIncomplete`, `framesLost` (frames of the layers received that never
-  came or stayed incomplete: the base layer always, a higher one while its frames keep coming),
+  came or stayed incomplete: the base layer always, a higher one while its frames keep coming;
+  never what was not sent to this client while the stream was `off` or `paused`),
   the repairs (protocol 44): `fragmentsLost` (by the network, before any repair, as the receiver
   report counts them), `fragmentsAsked` (each try counts), `nacksSent`, `fragmentsRepaired`,
   `repairsUnused` (came too late, or the original did after all), `framesRepaired` (complete only
@@ -720,15 +721,18 @@ with 80 ms more round trip; at 30 % its layer falls to the base, the server coal
 requests, and its layer is back at the top about 15 s after the loss stops; frames of A that claim
 a seal in the plaintext room are dropped by the relay, which A hears of (`video_drops`,
 `relayDrops`); when that happens to the keyframe with which A's screen starts for B, B asks for
-another one by itself after 2 s and sees the screen (#358); as an admin A refuses a second stream at one per room, ends the
-camera by turning camera video off, lowers the camera bitrate (the target reaches A and its sent
-rate follows within seconds: from a few hundred kbps to under 100), scales both targets into a 600
-kbps budget (and `video-load` shows A both streams lowered, the budget in use and measured egress,
-while B, no admin, is refused) and pauses the screen nobody watches; taking `share-screen` from the
-room ends B's share and refuses a new one; A leaving voice empties B's list; and in an encrypted
-room A's camera opens for B and C, at B also under 5 % loss with repairs, frames with a forged
-header fail to open at both, and after A removes C only B keeps decoding. It restores the server's
-video settings, also after a failure, and takes about two minutes.
+another one by itself after 2 s and sees the screen (#358); while B looks at another room for 10 s
+(`video-viewing 0`) and a third client D goes on watching A's camera, what B is not sent does not
+count as lost, so B keeps the top layer when it comes back (#376); as an admin A refuses a second
+stream at one per room, ends the camera by turning camera video off, lowers the camera bitrate
+(the target reaches A and its sent rate follows within seconds: from a few hundred kbps to under
+100), scales both targets into a 600 kbps budget (and `video-load` shows A both streams lowered,
+the budget in use and measured egress, while B, no admin, is refused) and pauses the screen nobody
+watches; taking `share-screen` from the room ends B's share and refuses a new one; A leaving voice
+empties B's list; and in an encrypted room A's camera opens for B and C, at B also under 5 % loss
+with repairs, frames with a forged header fail to open at both, and after A removes C only B keeps
+decoding. It restores the server's video settings, also after a failure, and takes a little over
+two minutes.
 `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and `HAYCHAT_VIDEO_PROOF_LOSS` sets
 the injected loss that is repaired.
 
