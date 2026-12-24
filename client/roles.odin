@@ -272,9 +272,9 @@ serverPermissionLabel :: proc(permission: common.ServerPermission) -> (label, no
 	case .ManageRoomMembers:
 		return "Manage room members", "Add and remove members of invite rooms, and see every room."
 	case .CreateInvites:
-		return "Create invites", "Create invite codes, once sign-up by invitation arrives."
+		return "Create invites", "Create invite codes, and revoke their own."
 	case .ApproveRegistrations:
-		return "Approve sign-ups", "Accept or decline sign-up requests, once they arrive."
+		return "Approve sign-ups", "Accept or decline sign-up requests."
 	case .ManageRoles:
 		return "Manage roles", "Admins only."
 	case .ManageRegistration:
@@ -285,6 +285,9 @@ serverPermissionLabel :: proc(permission: common.ServerPermission) -> (label, no
 		return "Ban", "Admins only."
 	case .RenameUsers:
 		return "Rename", "Admins only."
+	case .ManageMessages:
+		return "Manage messages",
+			"Delete other people's messages in their rooms, except an admin's."
 	}
 	return "Unknown", ""
 }

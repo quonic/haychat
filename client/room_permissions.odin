@@ -13,7 +13,10 @@ import "core:strings"
 //   edited room keeps the set it had (State_roomEdited). The server resends ServerListRooms
 //   whenever a grant, a role or the admin role changes it.
 // - State_roomPermissions adds what server permissions imply (ManageRoomMembers:
-//   ManageMembers, ManageRooms: EditRoom, an admin: every one), as the server does.
+//   ManageMembers, ManageRooms: EditRoom, ManageMessages: the room's, an admin: every one), as
+//   the server does.
+// - State_moderatesRoomMessages and State_moderatesRoomMessagesOf (protocol 45, #154) say whether
+//   this account may delete other people's messages in a room, and one sender's.
 // - Without SendMessages the composer gives way to ROOM_SEND_NOT_PERMITTED_NOTE and a send is
 //   refused before it leaves (State_sendChannelChat). Without SpeakInVoice the account still
 //   joins voice, but its engine stays muted and the voice bar says why
@@ -47,7 +50,7 @@ ROOM_PERMISSIONS_SAVED_OVER_NOTE ::
 	"Saved. Another manager had just changed these permissions, and your save replaced that."
 
 // Every room permission in the order forms and the harness list them.
-ROOM_PERMISSION_ORDER := [7]common.RoomPermission {
+ROOM_PERMISSION_ORDER := [8]common.RoomPermission {
 	.SendMessages,
 	.SpeakInVoice,
 	.ManageMembers,
@@ -55,6 +58,7 @@ ROOM_PERMISSION_ORDER := [7]common.RoomPermission {
 	.AttachFiles,
 	.ShareCamera,
 	.ShareScreen,
+	.ManageMessages,
 }
 
 roomPermissionLabel :: proc(permission: common.RoomPermission) -> string {
@@ -73,6 +77,8 @@ roomPermissionLabel :: proc(permission: common.RoomPermission) -> string {
 		return "Share camera"
 	case .ShareScreen:
 		return "Share screen"
+	case .ManageMessages:
+		return "Manage messages"
 	}
 	return ""
 }
@@ -94,6 +100,8 @@ roomPermissionWord :: proc(permission: common.RoomPermission) -> string {
 		return "share-camera"
 	case .ShareScreen:
 		return "share-screen"
+	case .ManageMessages:
+		return "manage-messages"
 	}
 	return ""
 }
@@ -143,6 +151,9 @@ State_impliedRoomPermissions :: proc(state: ^State, serverID: int) -> common.Roo
 	if State_hasPermission(state, serverID, .ManageRooms) {
 		implied += {.EditRoom}
 	}
+	if State_hasPermission(state, serverID, .ManageMessages) {
+		implied += {.ManageMessages}
+	}
 	return implied
 }
 
@@ -163,6 +174,32 @@ State_hasRoomPermission :: proc(
 	permission: common.RoomPermission,
 ) -> bool {
 	return permission in State_roomPermissions(state, serverID, roomID)
+}
+
+// Whether this account may moderate roomID's messages (protocol 45, #154), by the rule the
+// server's statement checks (DATABASE_MODERATES_ROOM_MESSAGES_*): an admin in every room, anyone
+// else with ManageMessages there, as a member. It changes with the room list and the account's
+// server permissions, so what it gates appears and goes while the client runs.
+State_moderatesRoomMessages :: proc(state: ^State, serverID, roomID: int) -> bool {
+	if State_isServerAdmin(state, serverID) {
+		return true
+	}
+	index := State_serverRoomCacheIndex(state^, serverID)
+	return(
+		index >= 0 &&
+		ServerRoomCache_roomIsJoined(&state.server_room_caches[index], roomID) &&
+		State_hasRoomPermission(state, serverID, roomID, .ManageMessages) \
+	)
+}
+
+// Whether this account may moderate senderID's messages in roomID: a holder of ManageMessages
+// who is not an admin has no say over an admin's.
+State_moderatesRoomMessagesOf :: proc(state: ^State, serverID, roomID, senderID: int) -> bool {
+	if State_isServerAdmin(state, serverID) {
+		return true
+	}
+	sender, _ := State_directoryUser(state, serverID, senderID)
+	return !sender.isAdmin && State_moderatesRoomMessages(state, serverID, roomID)
 }
 
 // Whether this account may edit roomID's name, description and type and its grants:
@@ -725,7 +762,7 @@ State_roomEditorRoleGrant :: proc(editor: ^RoomEditor, roleID: int) -> common.Ro
 }
 
 // Turns one bit of the everyone grant (roleID 0) or of a role's grant on or off. Only bits this
-// account may grant change.
+// account may grant change, and in the everyone grant only those it may hold.
 State_toggleRoomEditorGrant :: proc(
 	state: ^State,
 	roleID: int,
@@ -738,7 +775,8 @@ State_toggleRoomEditorGrant :: proc(
 	   !editor.grantsLoaded {
 		return
 	}
-	if permission not_in State_roomGrantable(state, editor.serverID, editor.roomID) {
+	if permission not_in State_roomGrantable(state, editor.serverID, editor.roomID) ||
+	   (roleID == 0 && permission not_in common.ROOM_PERMISSIONS_EVERYONE) {
 		return
 	}
 	RoomEditor_setNotice(editor, "")
@@ -825,7 +863,8 @@ RoomPermissionsRow :: struct {
 
 RoomPermissionsCell :: struct {
 	checked: bool,
-	// This account may grant or take away the bit (State_roomGrantable).
+	// This account may grant or take away the bit (State_roomGrantable), and Everyone may hold
+	// it (common.ROOM_PERMISSIONS_EVERYONE).
 	enabled: bool,
 }
 
@@ -844,7 +883,8 @@ RoomPermissionsView :: struct {
 ROOM_PERMISSIONS_INTRO ::
 	"Permissions add up and nothing denies one: a member may do what the Everyone row or any " +
 	"of their roles allows. Admins may do everything; Manage rooms implies Edit room and " +
-	"Manage room members implies Manage members in every room."
+	"Manage room members implies Manage members in every room. Manage messages lets a role " +
+	"delete other people's messages here, except an admin's; Everyone cannot have it."
 
 buildRoomPermissionsView :: proc(
 	state: ^State,
@@ -887,7 +927,12 @@ buildRoomPermissionsView :: proc(
 	everyone := RoomPermissionsRow {
 		label = "Everyone",
 	}
-	fill(&everyone, editor.grantsEveryone, grantable, view.busy)
+	fill(
+		&everyone,
+		editor.grantsEveryone,
+		grantable & common.ROOM_PERMISSIONS_EVERYONE,
+		view.busy,
+	)
 	append(&rows, everyone)
 	for role in State_roles(state, editor.serverID) {
 		if role.builtin {

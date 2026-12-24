@@ -7,14 +7,16 @@ import "core:strings"
 // docs/plan/2026-11-19-message-edit-delete.md).
 //
 // The author edits and deletes their own room and direct messages; admins delete any room
-// message (D1, D5). An edit keeps the message's ID, attachments (D9) and kind: an edit of a
-// plaintext message is plaintext, signed under "haychat-room-edit-v1" or "haychat-dm-edit-v1",
-// and an edit of a sealed message is sealed (D11): a SealedRoomMessage on the sender's current
-// chain or a sealDirectMessage envelope, whose clientMessageId is the edit's. Every author
-// delete is signed ("haychat-room-delete-v1", "haychat-dm-delete-v1"; D6); an admin's room
-// delete carries no signature and clients show it as "Removed by the server". A delete leaves a
-// tombstone with the message's ID, sender, timestamp, clientMessageId and chain position (D2,
-// D7) and erases its content, sealed bytes, signature, files (D8) and every edit.
+// message (D1, D5), and since protocol 45 (#154) holders of ManageMessages delete other people's
+// messages in their rooms, except an admin's. An edit keeps the message's ID, attachments (D9)
+// and kind: an edit of a plaintext message is plaintext, signed under "haychat-room-edit-v1" or
+// "haychat-dm-edit-v1", and an edit of a sealed message is sealed (D11): a SealedRoomMessage on
+// the sender's current chain or a sealDirectMessage envelope, whose clientMessageId is the
+// edit's. Every author delete is signed ("haychat-room-delete-v1", "haychat-dm-delete-v1"; D6);
+// a moderator's room delete carries no signature, and clients show it as "Removed by the
+// server". A delete leaves a tombstone with the message's ID, sender, timestamp,
+// clientMessageId and chain position (D2, D7) and erases its content, sealed bytes, signature,
+// files (D8) and every edit.
 //
 // History pages and live messages carry the latest version (lastEdit) and the edit count (D14);
 // the whole list comes from ClientFetchMessageEdits, oldest first.
@@ -72,8 +74,9 @@ messageEditIsSet :: proc(edit: MessageEdit) -> bool {
 
 // How a message was deleted. A signature by the author (signRoomMessageDelete or
 // signDirectMessageDelete over the message's clientMessageId) makes it the author's delete; a
-// zero signature is an admin's moderation, and clients show both that and a signature that does
-// not verify against the author's pin as "Removed by the server" (D6). deletedAt is owned.
+// zero signature is moderation (an admin's or a ManageMessages holder's), and clients show both
+// that and a signature that does not verify against the author's pin as "Removed by the server"
+// (D6). deletedAt is owned.
 MessageDeletion :: struct {
 	deletedAt: string,
 	signature: SignatureBytes,
@@ -139,9 +142,11 @@ ServerRoomMessageEditedPayload_deinit :: proc(payload: ^ServerRoomMessageEditedP
 }
 
 // ClientDeleteRoomMessage: the author deletes messageId with signature (signRoomMessageDelete
-// over originalClientMessageId), or an admin deletes any room message with a zero signature
-// (moderation, D5; DATABASE_ACTOR_IS_ADMIN_SQL in the statement). An author's delete needs only
-// that the author can still read the message.
+// over originalClientMessageId), or a moderator deletes it with a zero signature (D5, checked in
+// the statement, DATABASE_MODERATES_ROOM_MESSAGES_*): an admin any room message, and since
+// protocol 45 (#154) an account with RoomPermission.ManageMessages one of a room it is a member
+// of, if it can read it and its sender is not an admin. An author's delete needs only that the
+// author can still read the message.
 ClientDeleteRoomMessagePayload :: struct {
 	roomId:                  int,
 	messageId:               int,
@@ -150,7 +155,7 @@ ClientDeleteRoomMessagePayload :: struct {
 }
 
 // ServerRoomMessageDeleted: to every reader, like ServerRoomMessageEdited (and to the admin who
-// asked). senderId is the message's sender, whose pin checks deletion.signature.
+// asked, a member or not). senderId is the message's sender, whose pin checks deletion.signature.
 ServerRoomMessageDeletedPayload :: struct {
 	roomId:    int,
 	messageId: int,
@@ -262,6 +267,10 @@ MESSAGE_ALREADY_DELETED_MESSAGE :: "This message was deleted"
 MESSAGE_EDIT_KIND_MESSAGE :: "An edit must be sealed exactly when its message is"
 MESSAGE_EDITS_LIMIT_MESSAGE :: "This message cannot be edited again"
 MESSAGE_EDIT_DUPLICATE_MESSAGE :: "Duplicate message edit"
+// Protocol 45 (#154): a delete without a signature by an account without ManageMessages in the
+// room, and one of an admin's message by a moderator who is not an admin.
+MESSAGE_MODERATION_REQUIRED_MESSAGE :: "Manage messages permission required"
+MESSAGE_OF_ADMIN_MESSAGE :: "Only an admin can delete an admin's message"
 
 // The refusal text for messageID: base followed by " (message N)" (allocator).
 messageRefusal :: proc(base: string, messageID: int, allocator := context.allocator) -> string {
@@ -294,7 +303,7 @@ DatabaseMessageChangeAction :: enum u8 {
 // edit's SealedRoomMessage or a DM edit's envelope) are owned. For a sealed DM edit the worker
 // checks the envelope against the recipient's identity key (serverIdentityPublicKey and
 // senderIdentityPublicKey, the session's) and stores it only while the recipient keeps that key.
-// adminDelete is a room delete without a signature, which needs the admin role.
+// moderation is a room delete without a signature, which needs ManageMessages in the room.
 DatabaseMessageChangeRequest :: struct {
 	action:                  DatabaseMessageChangeAction,
 	actorUserId:             int,
@@ -309,7 +318,7 @@ DatabaseMessageChangeRequest :: struct {
 	epoch:                   int,
 	chainId:                 ChainID,
 	chainIndex:              int,
-	adminDelete:             bool,
+	moderation:              bool,
 	serverIdentityPublicKey: IdentityPublicKeyBytes,
 	senderIdentityPublicKey: IdentityPublicKeyBytes,
 }
@@ -327,7 +336,8 @@ MessageChangeOutcome :: enum u8 {
 	NotMember, // Not a member of the room (or the room is gone)
 	NotFound, // No such message in this conversation, or one the actor can no longer read
 	NotAuthor, // Someone else's message
-	NotAdmin, // A delete without a signature by an account without the admin role
+	NotModerator, // A delete without a signature by a member without ManageMessages (#154)
+	AdminMessage, // An admin's message, for a moderator who is not an admin (#154)
 	Deleted, // Already a tombstone
 	ChatDisabled, // A voice-only room (D10)
 	SendDenied, // No SendMessages in the room (D10)

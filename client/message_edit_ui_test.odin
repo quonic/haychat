@@ -203,7 +203,8 @@ messageEditUITestExpect :: proc(t: ^testing.T, actual, expected: string, what: s
 }
 
 // The rights per case (pure): the author edits what opened and may be sent, deletes what is not
-// a tombstone; an admin deletes others' room messages only (D5); nothing while disconnected.
+// a tombstone; an admin, or a holder of ManageMessages, deletes others' room messages only (D5);
+// nothing while disconnected.
 @(test)
 testMessageChangeRightsPerCase :: proc(t: ^testing.T) {
 	Case :: struct {
@@ -224,14 +225,14 @@ testMessageChangeRightsPerCase :: proc(t: ^testing.T) {
 			false, false, false, "a tombstone"},
 		{{kind = .Room, opened = true, connected = true, roomSends = true},
 			false, false, false, "someone else's room message"},
-		{{kind = .Room, opened = true, connected = true, isAdmin = true},
-			false, false, true, "an admin on someone else's room message"},
-		{{kind = .Room, deleted = true, connected = true, isAdmin = true},
-			false, false, false, "an admin on a tombstone"},
+		{{kind = .Room, opened = true, connected = true, moderates = true},
+			false, false, true, "a moderator on someone else's room message"},
+		{{kind = .Room, deleted = true, connected = true, moderates = true},
+			false, false, false, "a moderator on a tombstone"},
 		{{kind = .Direct, own = true, opened = true, connected = true},
 			true, true, false, "own direct message"},
-		{{kind = .Direct, opened = true, connected = true, isAdmin = true},
-			false, false, false, "an admin on the peer's direct message (D5)"},
+		{{kind = .Direct, opened = true, connected = true, moderates = true},
+			false, false, false, "a moderator on the peer's direct message (D5)"},
 	}
 	for c in cases {
 		rights := messageChangeRightsFor(c.facts)
@@ -363,6 +364,106 @@ testMessageMenuOffersEditAndDelete :: proc(t: ^testing.T) {
 		State_openContextMenu(&state, MessageMenuTarget{server, .Room, room, 10}, {})
 		messageEditUITestExpect(t, messageEditUITestEntries(&state), "Copy name", "a tombstone")
 	}
+}
+
+// ManageMessages (protocol 45, #154): the menu offers Delete message… on others' messages as soon
+// as the room list grants it and stops when it goes, never on an admin's message; a confirmation
+// left open sends nothing once the permission is gone.
+@(test)
+testMessageMenuFollowsManageMessages :: proc(t: ^testing.T) {
+	sync.mutex_lock(&messageChangeSendBridgeTestMutex)
+	defer sync.mutex_unlock(&messageChangeSendBridgeTestMutex)
+	messageChangeSendBridge = messageEditUITestBridge
+	defer {
+		messageChangeSendBridge = ClientServerTransport_sendMessageChange
+		delete(messageEditUITestSends)
+		messageEditUITestSends = nil
+	}
+	defer free_all(context.temp_allocator)
+	ADMIN :: 62
+	state := messageEditUITestState(false)
+	defer State_deinit(&state)
+	server := MESSAGE_EDIT_UI_TEST_SERVER
+	room := common.GENERAL_ROOM_ID
+	testApplyUserList(
+		&state,
+		server,
+		{id = MESSAGE_EDIT_UI_TEST_SELF, nickname = "self", isOnline = true},
+		{id = MESSAGE_EDIT_UI_TEST_PEER, nickname = "peer", isOnline = true},
+		{id = ADMIN, nickname = "boss", isOnline = true, isAdmin = true},
+	)
+	messageEditUITestRoomMessage(&state, MESSAGE_EDIT_UI_TEST_SELF, 70, "mine")
+	messageEditUITestRoomMessage(&state, MESSAGE_EDIT_UI_TEST_PEER, 71, "theirs")
+	messageEditUITestRoomMessage(&state, ADMIN, 72, "the admin's")
+
+	grant :: proc(state: ^State, permissions: common.RoomPermissions) {
+		summary := common.RoomSummary{id = common.GENERAL_ROOM_ID, name = "general"}
+		summary.myPermissions = permissions
+		testApplyNamedRooms(state, MESSAGE_EDIT_UI_TEST_SERVER, summary)
+	}
+	entries :: proc(state: ^State, messageID: int) -> string {
+		State_openContextMenu(
+			state,
+			MessageMenuTarget{
+				MESSAGE_EDIT_UI_TEST_SERVER,
+				.Room,
+				common.GENERAL_ROOM_ID,
+				messageID,
+			},
+			{},
+		)
+		return messageEditUITestEntries(state)
+	}
+	MINE :: "Copy message,Copy name,Quote,|Edit message,Delete message…!"
+	PLAIN :: "Copy message,Copy name,Quote,|Send message to sender"
+	messageEditUITestExpect(t, entries(&state, 71), PLAIN, "a plain member")
+	grant(&state, common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages})
+	messageEditUITestExpect(
+		t,
+		entries(&state, 71),
+		PLAIN + ",|Delete message…!",
+		"someone else's message with ManageMessages",
+	)
+	messageEditUITestExpect(t, entries(&state, 72), PLAIN, "an admin's message")
+	messageEditUITestExpect(t, entries(&state, 70), MINE, "your own, still signed")
+
+	assert(
+		!State_openMessageDeleteDialog(&state, server, .Room, room, 72, asAdmin = true) &&
+		State_deleteRoomMessage(&state, server, room, 72, asAdmin = true) ==
+			common.MESSAGE_OF_ADMIN_MESSAGE,
+		"expected an admin's message refused before it goes out",
+	)
+	// What the confirmation tells a moderator, and an unsigned delete out of it.
+	_ = entries(&state, 71)
+	_ = State_runContextMenuAction(&state, .AdminDeleteMessage, time.tick_now())
+	view := buildMessageDeleteDialogView(&state)
+	assert(
+		state.messageDeleteDialog.open &&
+		strings.contains(view.text, MESSAGE_REMOVED_BY_SERVER_TEXT) &&
+		!strings.contains(view.text, "admin"),
+		fmt.tprintf("expected the text to say what members see, got %q", view.text),
+	)
+	// The permission goes while it is open: nothing is sent, and the dialog says why.
+	grant(&state, common.ROOM_PERMISSIONS_DEFAULT)
+	State_submitMessageDeleteDialog(&state)
+	view = buildMessageDeleteDialogView(&state)
+	assert(
+		len(messageEditUITestSends) == 0 &&
+		view.statusError &&
+		view.status == MESSAGE_DELETE_NOT_MODERATOR_MESSAGE,
+		fmt.tprintf("expected the delete refused locally, got %v", view),
+	)
+	State_closeMessageDeleteDialog(&state)
+	messageEditUITestExpect(t, entries(&state, 71), PLAIN, "the grant taken away")
+
+	grant(&state, common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages})
+	assert(
+		State_deleteRoomMessage(&state, server, room, 71, asAdmin = true) == "" &&
+		len(messageEditUITestSends) == 1 &&
+		messageEditUITestSends[0].roomDelete.messageId == 71 &&
+		messageEditUITestSends[0].roomDelete.signature == {},
+		"expected an unsigned delete of the peer's message",
+	)
 }
 
 // The transcript's lines: "(edited)" after a verified edit (the text itself unmarked), the

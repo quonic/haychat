@@ -13,8 +13,10 @@ import "ui"
 // - Rights (messageChangeRights): Edit message and Delete message… on your own room and direct
 //   messages that are not tombstones; Edit needs a message that opened (a sealed one that
 //   failed cannot be edited) and, in a room, what a new message needs (D10: a chat room with
-//   SendMessages). Admins also get Delete message… on others' ROOM messages (D5, the admin
-//   path, no signature). Nothing is offered while the server is not connected.
+//   SendMessages). Admins and, since protocol 45 (#154), holders of ManageMessages in the room
+//   also get Delete message… on others' ROOM messages (D5, the moderation path, no signature;
+//   the asAdmin of the procedures below), though never on an admin's unless they are one.
+//   Nothing is offered while the server is not connected.
 // - Editing (MessageEditComposer): one message at a time. Its text lives in its own buffer, so
 //   the conversation's draft is never touched and is there again after a save or a cancel.
 //   Enter saves (unchanged text just closes), Esc or × cancels, an empty edit of a message
@@ -26,7 +28,7 @@ import "ui"
 //   bar; the server's refusals arrive as protocol errors naming the message and go to the
 //   chat status like every protocol error.
 // - Deleting (MessageDeleteDialog): a confirmation that says the files and the edit history go
-//   too (D7, D8), and for an admin's delete that members see "Removed by the server" (D6). It
+//   too (D7, D8), and for a moderator's delete that members see "Removed by the server" (D6). It
 //   closes when the tombstone arrives; a protocol error naming its message stays in it.
 // - The edit history (EditHistoryPopover): opened by resting on "(edited)" for
 //   MESSAGE_EDIT_HISTORY_HOVER_MS or clicking it, fetched once (State_fetchMessageEdits, D14)
@@ -64,7 +66,8 @@ MessageChangeRights :: struct {
 	deleted:        bool,
 	canEdit:        bool,
 	canDelete:      bool, // The author's own, signed delete
-	// An admin's moderation delete of someone else's room message (D5).
+	// The moderation delete of someone else's room message (D5): an admin's or, since protocol
+	// 45, a ManageMessages holder's.
 	canAdminDelete: bool,
 }
 
@@ -78,7 +81,9 @@ MessageChangeFacts :: struct {
 	// that opened (a failed one cannot be edited, D11).
 	opened:    bool,
 	connected: bool,
-	isAdmin:   bool,
+	// Rooms: this account may moderate the sender's messages there (protocol 45,
+	// State_moderatesRoomMessagesOf).
+	moderates: bool,
 	// Rooms: the room takes chat and this account may send there (D10).
 	roomSends: bool,
 }
@@ -95,7 +100,7 @@ messageChangeRightsFor :: proc(facts: MessageChangeFacts) -> (rights: MessageCha
 		rights.canEdit = facts.opened && (facts.kind == .Direct || facts.roomSends)
 		return
 	}
-	rights.canAdminDelete = facts.kind == .Room && facts.isAdmin
+	rights.canAdminDelete = facts.kind == .Room && facts.moderates
 	return
 }
 
@@ -111,7 +116,6 @@ State_messageChangeFacts :: proc(
 ) {
 	facts.kind = kind
 	facts.connected = State_isServerConnected(state, serverID)
-	facts.isAdmin = State_isServerAdmin(state, serverID)
 	selfUserID := State_selfUserID(state, serverID)
 	switch kind {
 	case .Room:
@@ -132,6 +136,12 @@ State_messageChangeFacts :: proc(
 		facts.roomSends =
 			State_roomAllowsChat(state, serverID, conversationID) &&
 			State_hasRoomPermission(state, serverID, conversationID, .SendMessages)
+		facts.moderates = State_moderatesRoomMessagesOf(
+			state,
+			serverID,
+			conversationID,
+			entry.senderId,
+		)
 	case .Direct:
 		entry := State_directMessageEntry(state, serverID, conversationID, messageID)
 		if entry == nil {
@@ -519,7 +529,7 @@ MessageDeleteDialog_deinit :: proc(dialog: ^MessageDeleteDialog) {
 }
 
 // Opens the confirmation for a message this account may delete: its own, or (asAdmin) someone
-// else's room message as an admin. false when it may not.
+// else's room message as a moderator. false when it may not.
 State_openMessageDeleteDialog :: proc(
 	state: ^State,
 	serverID: int,
@@ -610,7 +620,7 @@ MessageDeleteDialogView :: struct {
 	done:        bool, // The message is a tombstone (or gone): the view closes the dialog
 }
 
-// The confirmation's text: what goes with the message (D7, D8), and for an admin's delete what
+// The confirmation's text: what goes with the message (D7, D8), and for a moderator's delete what
 // members see (D6). Static or in allocator.
 messageDeleteDialogText :: proc(
 	asAdmin: bool,

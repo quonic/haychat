@@ -633,7 +633,7 @@ testMessageEditsAndDeletesGoOutSigned :: proc(t: ^testing.T) {
 	expected := [?]string {
 		MESSAGE_EDIT_NOT_OWN_MESSAGE,
 		MESSAGE_DELETE_NOT_OWN_MESSAGE,
-		MESSAGE_DELETE_ADMIN_ONLY_MESSAGE,
+		MESSAGE_DELETE_NOT_MODERATOR_MESSAGE,
 		MESSAGE_NOT_LOADED_MESSAGE,
 		"Cannot send an empty message",
 	}

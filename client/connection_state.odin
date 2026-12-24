@@ -207,10 +207,15 @@ State_hasPermission :: proc(
 	return permission in State_serverPermissions(state, serverID)
 }
 
-// Whether the account may see the Admin section on serverID: an admin, or a holder of any
-// delegated permission.
+// The delegated permissions with something in the Admin section: all but ManageMessages, which
+// is used from a message's menu.
+ADMIN_SECTION_PERMISSIONS ::
+	common.SERVER_PERMISSIONS_ASSIGNABLE - common.ServerPermissions{.ManageMessages}
+
+// Whether the account may see the Admin section on serverID: an admin, or a holder of a
+// delegated permission that is used there.
 State_hasAdminSection :: proc(state: ^State, serverID: int) -> bool {
-	return State_serverPermissions(state, serverID) & common.SERVER_PERMISSIONS_ASSIGNABLE != {} ||
+	return State_serverPermissions(state, serverID) & ADMIN_SECTION_PERMISSIONS != {} ||
 		State_isServerAdmin(state, serverID)
 }
 
