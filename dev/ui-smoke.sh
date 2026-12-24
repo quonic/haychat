@@ -83,6 +83,13 @@ set -euo pipefail
 #      reason: her card shows "Attachment removed by an admin", bob hears attachment_removed
 #      and his history lists it removed. Last she opens Admin → Storage and
 #      (protocol 29) Removed files, which lists her removal with its reason.
+#      Retry (#140): she attaches a file that does not exist yet, whose chip fails and offers
+#      Retry; the script creates it, bob says so in #general, and Retry uploads it. bob must
+#      get it with the right hash.
+#      A queued direct message with a file (#136): `hold-keys on` keeps gail's encryption key
+#      from alice, who has never talked to her. alice attaches a file and sends it, and then a
+#      second message: both wait as "Waiting to send: …". `hold-keys off` lets the key in, and
+#      gail must get both encrypted, in order, and save the file with the right hash.
 #  15. editing and deleting messages (#76 M3): in #general alice sends a message, edits it from
 #      its menu ("Editing message" bar, Ctrl+A, new text, Return) and again with Up in the empty
 #      composer; bob must print both edits verified. She rests the pointer on "(edited)"
@@ -212,6 +219,18 @@ bob_file="$work_dir/$bob_file_name"
 head -c $((6 * 1024 * 1024)) /dev/urandom >"$bob_file"
 bob_file_sha=$(sha256sum "$bob_file" | cut -d' ' -f1)
 alice_saved="$work_dir/alice-saved-$run_tag.bin"
+# The file Retry finds (created only once its chip failed), and the one that waits for a key.
+late_file_name="ui-late-$run_tag.bin"
+late_file="$work_dir/$late_file_name"
+late_ready="ui smoke the file is there $run_tag"
+late_message="ui smoke retried file $run_tag"
+nickname_gail="ui-gail-$run_tag"
+queued_file_name="ui-queued-$run_tag.bin"
+queued_file="$work_dir/$queued_file_name"
+head -c $((200 * 1024)) /dev/urandom >"$queued_file"
+queued_file_sha=$(sha256sum "$queued_file" | cut -d' ' -f1)
+queued_message="ui smoke queued with a file $run_tag"
+queued_after="ui smoke queued after it $run_tag"
 file_message="ui smoke file from alice $run_tag"
 bob_file_message="ui smoke file from bob $run_tag"
 remove_reason="ui smoke removal $run_tag"
@@ -284,6 +303,15 @@ expect_ok dave users
 user_alice_for_dave=${BASH_REMATCH[1]}
 # dave pins alice, so he can check her signature.
 expect_ok dave user-keys "$user_alice_for_dave"
+
+# gail only waits for the messages alice queues for her in step 14.
+echo "==> [ui] starting headless gail, whose key alice never asked for"
+start_client gail "$nickname_gail"
+if ! gail_connected=$(wait_for_line gail '{"event":"connected",' 0); then
+	fail "gail could not connect"
+fi
+[[ "$gail_connected" =~ \"userID\":([0-9]+), ]] || fail "gail's connected event has no userID"
+user_gail=${BASH_REMATCH[1]}
 
 # erin's sign-up request waits for alice's approval in the window, so its ID can go into the
 # script. The server is in Invite + approval mode only while she asks.
@@ -607,8 +635,8 @@ wait-text "Display name on this server" 5000
 scroll-until "Only banned" 760 400 2 30000
 click-id admin-members-search 1
 type "UI-BOB-$run_tag"
-wait-text "1 of $account_count accounts" 5000
-# His row is below the filter, which may be at the bottom of the view.
+# The count is under the filter, which may be at the bottom of the view.
+scroll-until "1 of $account_count accounts" 760 400 1 10000
 scroll-until "Make admin" 760 400 1 10000
 wait-id 5000 admin-member-ban 1 $user_bob
 screenshot $screenshot_dir/38b-members-search.bmp
@@ -693,6 +721,22 @@ wait-text "$file_message" 10000
 wait-text "Save…" 10000
 assert-text "$alice_file_name"
 screenshot $screenshot_dir/47-file-card.bmp
+# Retry (#140): the file is not there yet, so its chip fails; once bob says it is, Retry on the
+# chip uploads it.
+attach-file $late_file
+wait-text "Cannot read the file" 5000
+wait-text "Retry or remove the file that could not be uploaded to send" 5000
+screenshot $screenshot_dir/47b-chip-retry.bmp
+wait-text "$late_ready" 60000
+click-id room-file-chip-retry 1 1 0
+wait-gone "Cannot read the file" 5000
+wait-gone "Waiting for 1 upload to finish…" 30000
+click "Message #general (Enter to send, Shift+Enter for newline)"
+type "$late_message"
+click-id room-send 1 1
+wait-text "$late_message" 10000
+wait-text "$late_file_name" 10000
+screenshot $screenshot_dir/47c-retried-file.bmp
 # bob saves it, then sends alice an encrypted file in their conversation.
 click-id dm-conversation 1 $user_bob
 wait-text "$bob_file_name" 120000
@@ -703,6 +747,32 @@ screenshot $screenshot_dir/48-file-saving.bmp
 wait-text "Saved as $(basename "$alice_saved")" 30000
 screenshot $screenshot_dir/49-file-saved.bmp
 $missing_card
+# A direct message with a file, queued while the peer's key is on its way (#136): hold-keys
+# keeps gail's key back, both messages wait in view, and go out in order once it is let in.
+hold-keys on
+click "$nickname_gail"
+wait-text "Setting up encryption…" 10000
+attach-file $queued_file
+wait-gone "Waiting for 1 upload to finish…" 30000
+click-id dm-input 1 $user_gail
+type "$queued_message"
+key Return
+wait-text "Waiting to send: 📎 $queued_file_name · $queued_message" 5000
+click-id dm-input 1 $user_gail
+type "$queued_after"
+key Return
+wait-text "Waiting to send: $queued_after" 5000
+wait 500
+assert-text "Setting up encryption…"
+assert-text "Waiting to send: 📎 $queued_file_name · $queued_message"
+screenshot $screenshot_dir/49b-dm-queued.bmp
+hold-keys off
+wait-gone "Waiting to send: 📎 $queued_file_name · $queued_message" 10000
+wait-text "$queued_message" 10000
+wait-text "$queued_file_name" 10000
+wait-text "$queued_after" 10000
+wait-gone "Setting up encryption…" 5000
+screenshot $screenshot_dir/49c-dm-queue-sent.bmp
 # Admin: remove her own file from its card's menu, with a reason.
 click "# general"
 wait-text "$alice_file_name" 10000
@@ -1130,6 +1200,17 @@ wait_for_match bob '^\{"event":"attachment_done",.*"direction":"download"' "$dow
 [[ "$(sha256sum "$bob_saved" | cut -d' ' -f1)" == "$alice_file_sha" ]] ||
 	fail "[files] bob's copy of alice's file does not match"
 
+echo "==> [ui] a file alice attached too early is there now; she retries its chip (#140)"
+wait_for_shot 47b-chip-retry.bmp
+head -c $((300 * 1024)) /dev/urandom >"$late_file"
+late_file_sha=$(sha256sum "$late_file" | cut -d' ' -f1)
+expect_ok bob send 1 "$late_ready"
+late_pattern="^\\{\"event\":\"room_chat\",.*\"sha256\":\"$late_file_sha\",\"name\":"
+late_pattern+="\"$late_file_name\".*\"content\":\"$late_message\"\\}\$"
+late_line=$(wait_for_match bob "$late_pattern" "$reconnect_start") ||
+	fail "[files] bob did not receive the file alice retried"
+echo "    bob< $late_line"
+
 echo "==> [ui] bob sends alice an encrypted file; she saves it through its card"
 upload_start=$(wc -l <"$work_dir/bob.out")
 expect_ok bob attach-upload "@$user_alice" "$bob_file"
@@ -1312,6 +1393,30 @@ echo "==> [ui] alice saved bob's file through its card"
 [[ "$(sha256sum "$alice_saved" | cut -d' ' -f1)" == "$bob_file_sha" ]] ||
 	fail "[files] alice's copy of bob's file does not match"
 
+echo "==> [ui] gail got the messages alice queued for her key, in order and encrypted (#136)"
+# gail_message TEXT: the line number and the line of alice's message TEXT in gail's output.
+gail_message() {
+	local pattern="^\\{\"event\":\"direct_message\",.*\"encrypted\":true,\"signed\":true,"
+	pattern+=".*\"protection\":\"encrypted\",\"content\":\"$1\"\\}\$"
+	wait_for_match gail "$pattern" >/dev/null || return 1
+	grep -nE -m1 -- "$pattern" "$work_dir/gail.out"
+}
+queued_line=$(gail_message "$queued_message") || fail "[files] gail never got the queued file"
+after_line=$(gail_message "$queued_after") || fail "[files] gail never got the second message"
+echo "    gail< ${queued_line#*:}"
+echo "    gail< ${after_line#*:}"
+((${queued_line%%:*} < ${after_line%%:*})) || fail "[files] gail got the queue out of order"
+[[ "$queued_line" == *"\"name\":\"$queued_file_name\""* ]] ||
+	fail "[files] gail's message does not list the queued file"
+[[ "$queued_line" =~ \"id\":([0-9]+),\"senderID\" ]] || fail "[files] no message ID in $queued_line"
+queued_message_id=${BASH_REMATCH[1]}
+gail_saved="$work_dir/gail-saved-$run_tag.bin"
+expect_ok gail attach-download "@$user_alice" "$queued_message_id" 0 "$gail_saved"
+wait_for_match gail '^\{"event":"attachment_done",.*"direction":"download"' >/dev/null ||
+	fail "[files] gail could not save the queued file"
+[[ "$(sha256sum "$gail_saved" | cut -d' ' -f1)" == "$queued_file_sha" ]] ||
+	fail "[files] gail's copy of the queued file does not match"
+
 echo "==> [ui] alice removed her file from its menu; bob sees it removed"
 removed_line=$(wait_for_match bob \
 	"^\\{\"event\":\"attachment_removed\",.*\"blobID\":\"$alice_blob\",.*\"kind\":\"admin\"" \
@@ -1356,6 +1461,7 @@ stop_client erin
 stop_client alice-watch
 stop_client bob
 stop_client dave
+stop_client gail
 
 echo "==> [ui] screenshots written:"
 missing=()

@@ -389,3 +389,6 @@ include:
 
 Never attach your `config.json` or a key backup (`.hckeys`): they hold your private identity
 key. The log does not contain it.
+
+If you found a way to read, change or forge something you should not be able to, do not open a
+public issue: report it as [SECURITY.md](../SECURITY.md) says, by email or privately on GitHub.

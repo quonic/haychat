@@ -104,3 +104,4 @@ each licence, copyright line, and required credit; every archive ships it as
 ## Contributing
 
 Contributions are welcome! Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+Report security bugs privately, as [SECURITY.md](SECURITY.md) says, not in a public issue.

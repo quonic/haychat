@@ -17,7 +17,9 @@ body:
         log does not contain it.
 
         A security problem (a way to read, change or forge what you should not) is not for a
-        public issue: send the same details to the maintainer directly.
+        public issue: report it as the
+        [security policy](https://git.spyingwind.com/quonic/haychat/src/branch/main/SECURITY.md)
+        says, by email or privately on GitHub.
   - type: dropdown
     id: area
     attributes:
