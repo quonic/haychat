@@ -1333,6 +1333,10 @@ databaseExecuteRequest :: proc(
 		return databaseExecuteRestrictedUsers(conn)
 	case common.DatabaseRestrictedChangesRequest:
 		return databaseExecuteRestrictedChanges(conn, r)
+	case common.DatabaseKnownAccountsRequest:
+		return databaseExecuteKnownAccounts(conn)
+	case common.DatabaseAccountChangesRequest:
+		return databaseExecuteAccountChanges(conn, r)
 	case common.DatabaseAttachmentRequest:
 		return databaseExecuteAttachmentRequest(conn, r)
 	case common.DatabaseMessageChangeRequest:

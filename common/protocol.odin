@@ -2416,6 +2416,9 @@ DatabaseQueryRequest :: union {
 	DatabaseSharedRoomsRequest,
 	DatabaseRestrictedUsersRequest,
 	DatabaseRestrictedChangesRequest,
+	// Accounts and roles changed in the database (#75).
+	DatabaseKnownAccountsRequest,
+	DatabaseAccountChangesRequest,
 	// Attachments (protocol 26, common/attachment_protocol.odin).
 	DatabaseAttachmentRequest,
 	// Message edits and deletes (protocol 30, common/message_edits.odin).
@@ -2752,6 +2755,8 @@ DatabaseQueryResult :: union {
 	DatabaseSharedRoomsResult,
 	DatabaseRestrictedUsersResult,
 	DatabaseRestrictedChangesResult,
+	DatabaseKnownAccountsResult,
+	DatabaseAccountChangesResult,
 	DatabaseAttachmentResult,
 	DatabaseMessageChangeResult,
 	DatabaseRejectRoomKeyEnvelopeResult,
@@ -3087,6 +3092,66 @@ DatabaseRoleResult :: struct {
 	affected:              [dynamic]DatabaseAccountPermissions,
 	membershipChanges:     [dynamic]DatabaseRoomMembershipChange,
 	roomPermissionUserIDs: [dynamic]int,
+}
+
+// #75: what clients are told about an account and SQL can change: its name and name lock, its
+// ban, its roles and its effective server permissions. The router keeps one per account
+// (server/router_known_accounts.odin) and compares it with what the database holds. nickname and
+// roleIds (ascending) are owned.
+DatabaseAccountState :: struct {
+	userId:         int,
+	nickname:       string,
+	nicknameLocked: bool,
+	isBanned:       bool,
+	roleIds:        [dynamic]int,
+	permissions:    ServerPermissions,
+}
+
+DatabaseAccountState_deinit :: proc(account: ^DatabaseAccountState) {
+	delete(account.nickname)
+	delete(account.roleIds)
+	account^ = {}
+}
+
+// #75: every account and every role as the database has them, read when the router starts and
+// after every reconnect of the change listener. Changes nothing.
+DatabaseKnownAccountsRequest :: struct {}
+
+DatabaseKnownAccountsResult :: struct {
+	accounts: [dynamic]DatabaseAccountState,
+	roles:    [dynamic]RoleSummary,
+}
+
+// #75: accounts and roles that changed outside the router (an operator's SQL, told by the
+// database's change notifications, server/database_notifications.odin), or that a resync found
+// changed. userIds are the accounts to read again and roleIds the roles, whose holders are read
+// too; bannedUserIds the accounts of either kind the router already counts as banned. All owned,
+// distinct. The statements bring the accounts' Role room memberships in line with their roles,
+// as a ClientAdminSetUserRoles does, and take an account that is banned but not in
+// bannedUserIds out of its encrypted rooms, as a ClientAdminBanUser does (protocol 32, 33),
+// for which serverIdentityPublicKey names the server in the member logs.
+DatabaseAccountChangesRequest :: struct {
+	userIds:                 [dynamic]int,
+	roleIds:                 [dynamic]int,
+	bannedUserIds:           [dynamic]int,
+	serverIdentityPublicKey: IdentityPublicKeyBytes,
+}
+
+// One account as it is now: outcome Applied, changed true, and the fields of a Ban
+// DatabaseAdminUserResult, with banRemovals and failedRoomIDs for a ban the router did not know.
+// banReason is owned.
+DatabaseAccountChange :: struct {
+	account:   DatabaseAdminUserResult,
+	banReason: string,
+}
+
+// Everything is owned: the accounts that exist, by ID, the roles of roleIds that exist and the
+// IDs of those that do not, and the Role room memberships added and removed.
+DatabaseAccountChangesResult :: struct {
+	accounts:          [dynamic]DatabaseAccountChange,
+	roles:             [dynamic]RoleSummary,
+	deletedRoleIds:    [dynamic]int,
+	membershipChanges: [dynamic]DatabaseRoomMembershipChange,
 }
 
 // How a room permissions statement ended (protocol 24). Only Applied read or changed anything.
