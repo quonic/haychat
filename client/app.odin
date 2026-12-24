@@ -12,6 +12,7 @@ import ttf "vendor:sdl3/ttf"
 
 FONT_REGULAR :: #load("assets/fonts/InterVariable.ttf")
 FONT_BOLD :: #load("assets/fonts/Inter-Bold.ttf")
+FONT_ITALIC :: #load("assets/fonts/Inter-Italic.ttf")
 FONT_EMOJI :: #load("assets/fonts/Twemoji-Mozilla.ttf")
 
 WINDOW_DEFAULT_WIDTH :: 1280
@@ -75,7 +76,8 @@ main :: proc() {
 		os.exit(registerSchemeHandler() ? 0 : 1)
 	}
 	// A haychat:// link (plan D19) goes to a HayChat window that already runs, if any.
-	if link := schemeLinkArgument(os.args[1:]); len(link) > 0 {
+	link := schemeLinkArgument(os.args[1:])
+	if len(link) > 0 {
 		initConfigHome()
 		if schemeHandler(link) {
 			os.exit(0)
@@ -83,7 +85,12 @@ main :: proc() {
 	}
 	// One client per profile (#81, profile_lock.odin), taken only after a link hand-off above,
 	// which reads and writes neither config.json nor the key store.
-	if profileLockTakeForProcess() == .AlreadyRunning {
+	if profileLockTakeForProcess(reportHeld = false) == .AlreadyRunning {
+		// #168: a plain start only wants the window that is already there (window_raise.odin).
+		if len(link) == 0 && windowRaiseRunning() {
+			os.exit(0)
+		}
+		profileLockReportHeld()
 		appShowProfileLockedError()
 		os.exit(1)
 	}
@@ -92,8 +99,9 @@ main :: proc() {
 	}
 }
 
-// The GUI's answer to a profile another client holds: a message box (SDL shows one without
-// SDL_Init, and without a window), and the stderr line profileLockTakeForProcess printed.
+// The GUI's answer to a profile another client holds and no window to bring to the front: a
+// message box (SDL shows one without SDL_Init, and without a window), next to
+// profileLockReportHeld's stderr line.
 @(private = "file")
 appShowProfileLockedError :: proc() {
 	message :: PROFILE_LOCK_HELD_MESSAGE +
@@ -153,7 +161,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 	_ = SDL.SetRenderDrawBlendMode(renderer, {.BLEND})
 
 	ctx: ui.Context
-	if !ui.init(&ctx, window, renderer, {FONT_REGULAR, FONT_BOLD, FONT_EMOJI}) {
+	if !ui.init(&ctx, window, renderer, {FONT_REGULAR, FONT_BOLD, FONT_ITALIC, FONT_EMOJI}) {
 		return false
 	}
 	defer ui.destroy(&ctx)
@@ -188,6 +196,13 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		urlHandlerWorker = schemeStartupRegistrationStart()
 	}
 	defer schemeStartupRegistrationStop(urlHandlerWorker)
+	// Another start on this profile asks this window to come to the front (#168). A scripted
+	// window stays where it is.
+	raiseWatch: WindowRaiseWatch
+	if script == nil {
+		WindowRaiseWatch_init(&raiseWatch)
+	}
+	defer WindowRaiseWatch_deinit(&raiseWatch)
 	// A conversation counts as viewed, and is marked read, only while the window has focus.
 	// A UI script drives the window like a user sitting at it, so it counts as focused even
 	// where the video driver (offscreen) never reports focus.
@@ -260,7 +275,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			if readMarkerWait >= 0 {
 				waitMS = min(waitMS, u64(time.duration_milliseconds(readMarkerWait)) + 1)
 			}
-			if state.linkHandoffWatch {
+			if state.linkHandoffWatch || len(raiseWatch.path) > 0 {
 				waitMS = min(waitMS, LINK_HANDOFF_POLL_MS)
 			}
 			// Video (#207): a debounced subscription or a local stream to look after.
@@ -330,9 +345,17 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_pollFileDialogs(&state) {
 			redraw = true
 		}
+		// Key backups (#84): a finished key derivation, and wiping what Settings → Keys held
+		// once it has left the screen.
+		if State_pollKeyBackup(&state) {
+			redraw = true
+		}
 		// A link another process passed on shows its confirmation.
 		if State_pollLinkHandoff(&state) {
 			redraw = true
+		}
+		if WindowRaiseWatch_poll(&raiseWatch) {
+			windowRaise(window)
 		}
 		// Encrypted voice (voice_e2ee.odin): timed rotations, epoch grace and key requests.
 		State_voiceE2EETick(&state)

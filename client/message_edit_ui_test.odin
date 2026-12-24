@@ -6,6 +6,8 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:time"
+import SDL "vendor:sdl3"
+import "ui"
 
 // The edit and delete GUI's view models (#76 M3, message_edit_ui.odin): the menu entries per
 // case, the edit marker and tombstone lines, the inline edit's state machine with the draft
@@ -694,25 +696,46 @@ testEditHistoryRows :: proc(t: ^testing.T) {
 		&event.messageEdits,
 		messageEditUITestEdit(&state, peer, MESSAGE_EDIT_UI_TEST_SELF, 70, 2, "forged"),
 	)
+	empty := messageEditUITestEdit(&state, peer, peer, 70, 3, "")
+	append(&event.messageEdits, empty)
 	State_applyRuntimeEvent(&state, &event)
 	ClientTransportRuntimeEvent_deinit(&event)
 
 	view = buildEditHistoryView(&state, state.editHistory)
 	assert(
-		view.visible && !view.loading && len(view.rows) == 3,
-		fmt.tprintf("expected three versions, got %v", view),
+		view.visible && !view.loading && len(view.rows) == 4,
+		fmt.tprintf("expected four versions, got %v", view),
 	)
 	messageEditUITestExpect(t, view.rows[0].label, MESSAGE_EDIT_HISTORY_ORIGINAL, "the first")
 	messageEditUITestExpect(t, view.rows[0].content, "v0", "the original's text")
 	messageEditUITestExpect(t, view.rows[1].label, "Edit 1", "the second")
 	messageEditUITestExpect(t, view.rows[1].content, "v1", "the first edit's text")
-	messageEditUITestExpect(t, view.rows[1].time, "2026-11-19 10:05 UTC", "the edit's time")
+	messageEditUITestExpect(
+		t,
+		view.rows[1].time,
+		localTimeText("2026-11-19 10:05:00+00"),
+		"the edit's local time",
+	)
 	assert(
 		view.rows[2].failed &&
 		view.rows[2].note == MESSAGE_EDIT_UNVERIFIED_TEXT &&
 		view.rows[2].content == "",
 		fmt.tprintf("expected the forged edit unverified, got %v", view.rows[2]),
 	)
+	// #157: each failed edit says its own reason.
+	messageEditUITestExpect(
+		t,
+		view.rows[2].detail,
+		messageEditFailureText(.Signature),
+		"why the forged edit failed",
+	)
+	messageEditUITestExpect(
+		t,
+		view.rows[3].detail,
+		messageEditFailureText(.Empty),
+		"why the empty edit failed",
+	)
+	assert(view.rows[1].detail == "", "expected no reason on a verified edit")
 
 	// A pending edit (a sealed one waiting for its key) and the failed latest edit's note.
 	entry := messageEditUITestRoomEntry(&state, 70)
@@ -731,6 +754,257 @@ testEditHistoryRows :: proc(t: ^testing.T) {
 	assert(!view.visible, "expected no history for a tombstone")
 }
 
+// #157: which message Ctrl+Up and Ctrl+Down open the history of: the newest edited one first,
+// then the next edited one either way, also from a message that is not among the lines.
+@(test)
+testEditHistoryStepsOverTheEditedMessages :: proc(t: ^testing.T) {
+	lines := []TranscriptLine {
+		{messageID = 1, marker = MESSAGE_EDIT_MARKER},
+		{messageID = 2},
+		{messageID = 4, marker = MESSAGE_EDIT_FAILED_MARKER},
+		{messageID = 5},
+		{messageID = 7, marker = MESSAGE_EDIT_PENDING_MARKER},
+		{messageID = 9},
+	}
+	cases := [?]struct {
+		current:  int,
+		older:    bool,
+		expected: int, // 0: none
+	} {
+		{0, true, 7},
+		{0, false, 0},
+		{7, true, 4},
+		{4, true, 1},
+		{1, true, 0},
+		{1, false, 4},
+		{7, false, 0},
+		{5, true, 4},
+		{5, false, 7},
+	}
+	for testCase in cases {
+		messageID, found := editHistoryStep(lines, testCase.current, testCase.older)
+		testing.expectf(
+			t,
+			messageID == testCase.expected && found == (testCase.expected != 0),
+			"expected %v, got %d %v",
+			testCase,
+			messageID,
+			found,
+		)
+	}
+	assert(editHistoryMarked(lines, 4), "expected message 4 edited")
+	assert(
+		!editHistoryMarked(lines, 5) && !editHistoryMarked(lines, 6),
+		"expected no marker on message 5, nor on one that is not shown",
+	)
+}
+
+// #157: the history goes under its marker, over it when it does not fit there, and gets the
+// larger side's height when it fits on neither. It never covers the marker.
+@(test)
+testEditHistoryRectKeepsItsMarkerInView :: proc(t: ^testing.T) {
+	window := ui.Rect{0, 0, 800, 480}
+	cases := [?]struct {
+		anchor:   ui.Rect,
+		height:   f32,
+		expected: ui.Rect,
+	} {
+		{{300, 100, 60, 20}, 200, {300, 120, 380, 200}},
+		{{300, 400, 60, 20}, 200, {300, 200, 380, 200}},
+		{{300, 300, 60, 20}, 400, {300, 0, 380, 300}},
+		{{300, 100, 60, 20}, 400, {300, 120, 380, 360}},
+		{{700, 100, 60, 20}, 200, {420, 120, 380, 200}},
+	}
+	for testCase in cases {
+		rect := editHistoryRect(window, testCase.anchor, 380, testCase.height)
+		testing.expectf(
+			t,
+			rect == testCase.expected,
+			"expected %v for %v, got %v",
+			testCase.expected,
+			testCase.anchor,
+			rect,
+		)
+	}
+}
+
+// #157: the history from the keyboard. Ctrl+Up opens it whatever has the focus, Esc closes only
+// it (not the inline edit, also when the key is held on), and it takes no other key: typing
+// goes on in the field that has the focus.
+@(test)
+testEditHistoryKeysLeaveTheComposerAlone :: proc(t: ^testing.T) {
+	sync.mutex_lock(&messageChangeSendBridgeTestMutex)
+	defer sync.mutex_unlock(&messageChangeSendBridgeTestMutex)
+	messageChangeSendBridge = messageEditUITestBridge
+	defer {
+		messageChangeSendBridge = ClientServerTransport_sendMessageChange
+		delete(messageEditUITestSends)
+		messageEditUITestSends = nil
+	}
+	defer free_all(context.temp_allocator)
+	state := messageEditUITestState(false)
+	defer State_deinit(&state)
+	server := MESSAGE_EDIT_UI_TEST_SERVER
+	room := common.GENERAL_ROOM_ID
+	self := MESSAGE_EDIT_UI_TEST_SELF
+	messageEditUITestRoomMessage(&state, self, 90, "mine")
+	messageEditUITestRoomMessage(&state, self, 91, "mine too")
+	lines := []TranscriptLine {
+		{messageID = 90, marker = MESSAGE_EDIT_MARKER},
+		{messageID = 91, marker = MESSAGE_EDIT_MARKER},
+	}
+	ctx := new(ui.Context, context.temp_allocator)
+	defer delete(ctx.input.events)
+	defer delete(ctx.scrolls)
+	// One frame's keys: what the history takes before the composer is drawn, and what is left.
+	frame :: proc(
+		state: ^State,
+		ctx: ^ui.Context,
+		lines: []TranscriptLine,
+		events: ..ui.InputEvent,
+	) -> int {
+		clear(&ctx.input.events)
+		append(&ctx.input.events, ..events)
+		viewEditHistoryBeginFrame(state, ctx)
+		server := MESSAGE_EDIT_UI_TEST_SERVER
+		viewEditHistoryKeys(state, ctx, lines, server, .Room, common.GENERAL_ROOM_ID)
+		return len(ctx.input.events)
+	}
+	ctrlUp := ui.KeyPress {
+		key = SDL.K_UP,
+		mod = {.LCTRL},
+	}
+	ctrlDown := ui.KeyPress {
+		key = SDL.K_DOWN,
+		mod = {.RCTRL},
+	}
+	escape := ui.KeyPress {
+		key = SDL.K_ESCAPE,
+	}
+	popover := &state.editHistory
+
+	assert(
+		frame(&state, ctx, nil, ctrlUp) == 1 && !popover.open,
+		"expected Ctrl+Up left alone without an edited message",
+	)
+	assert(
+		frame(&state, ctx, lines, ctrlDown) == 1 && !popover.open,
+		"expected Ctrl+Down left alone while no history is open",
+	)
+	ctx.preedit = "か"
+	assert(
+		frame(&state, ctx, lines, ctrlUp) == 1 && !popover.open,
+		"expected the keys left to the input method while it composes",
+	)
+	ctx.preedit = ""
+	assert(
+		frame(&state, ctx, lines, "a", ctrlUp, "b") == 2,
+		"expected Ctrl+Up taken and the text left",
+	)
+	assert(
+		popover.open && popover.pinned && popover.reveal && popover.messageID == 91,
+		fmt.tprintf("expected the newest edited message's history pinned, got %v", popover^),
+	)
+	marker, reveal := viewEditHistoryMarker(&state, server, .Room, room)
+	assert(
+		marker == ui.idOf("room-edited", server, room, 91) && reveal,
+		"expected the transcript asked to show its marker",
+	)
+	serial := popover.serial
+	assert(frame(&state, ctx, lines, ctrlUp) == 0, "expected Ctrl+Up taken")
+	assert(
+		popover.messageID == 90 && popover.serial != serial,
+		"expected the older one, with a scroll position of its own",
+	)
+	assert(
+		frame(&state, ctx, lines, ctrlUp) == 0 && popover.messageID == 90,
+		"expected the oldest one kept",
+	)
+	assert(
+		frame(&state, ctx, lines, ctrlDown) == 0 && popover.messageID == 91,
+		"expected Ctrl+Down to go back",
+	)
+
+	// Esc closes it once; its repeats while it is held reach nobody, a new press does.
+	up := ui.KeyPress {
+		key = SDL.K_UP,
+	}
+	assert(
+		frame(&state, ctx, lines, up, "x", ui.KeyPress{key = SDL.K_RETURN}) == 3,
+		"expected a history that fits to leave the arrows, the text and Enter",
+	)
+	assert(
+		frame(&state, ctx, lines, escape) == 0 && !popover.open,
+		"expected Esc to close the history and go no further",
+	)
+	assert(
+		frame(&state, ctx, lines, ui.KeyPress{key = SDL.K_ESCAPE, repeat = true}) == 0,
+		"expected the held key dropped",
+	)
+	assert(frame(&state, ctx, lines, escape) == 1, "expected the next Esc left to the field")
+
+	// While a message is being edited, its own history comes first.
+	failure := State_beginMessageEdit(&state, server, .Room, room, 90)
+	assert(failure == "", fmt.tprintf("expected the edit to open, got %q", failure))
+	assert(
+		frame(&state, ctx, lines, ctrlUp) == 0 && popover.messageID == 90,
+		"expected the history of the message being edited",
+	)
+	assert(
+		frame(&state, ctx, lines, escape) == 0 && !popover.open,
+		"expected Esc to close the history",
+	)
+	assert(state.messageEditComposer.active, "expected the inline edit still open")
+
+	// A history longer than its popover takes the arrows and Page keys to scroll.
+	_ = frame(&state, ctx, lines, ctrlUp)
+	scroll := ui.scrollState(ctx, ui.idOf("edit-history-scroll", popover.serial))
+	scroll.contentH, scroll.viewH = 400, 100
+	pageDown := ui.KeyPress {
+		key = SDL.K_PAGEDOWN,
+	}
+	assert(frame(&state, ctx, lines, pageDown, "y") == 1, "expected Page Down taken")
+	assert(scroll.pendingDelta > 0, "expected Page Down to scroll the history")
+
+	// The wheel over any part of it scrolls its rows, over its title too, which is what the
+	// pointer reaches first from the marker; elsewhere it is left to what is there.
+	popover.anchor = {10, 10, 50, 20}
+	popover.rect = {10, 30, 200, 100}
+	ctx.scale = 1
+	ctx.input.mouseInWindow = true
+	for y in ([]f32{32, 120}) {
+		scroll.pendingDelta = 0
+		ctx.input.wheel = {0, -2}
+		ctx.input.mousePos = {20, y}
+		_ = frame(&state, ctx, lines)
+		assert(
+			scroll.pendingDelta == 2 * ui.SCROLL_WHEEL_STEP && ctx.input.wheel.y == 0,
+			fmt.tprintf("expected the wheel at %v to scroll by two notches, got %v", y, scroll^),
+		)
+	}
+	scroll.pendingDelta = 0
+	ctx.input.wheel = {0, -2}
+	ctx.input.mousePos = {20, 131}
+	_ = frame(&state, ctx, lines)
+	assert(
+		scroll.pendingDelta == 0 && ctx.input.wheel.y == -2,
+		"expected the wheel outside the history left alone",
+	)
+	ctx.input.wheel = {}
+
+	// A press outside a pinned history closes it, one on its marker is the transcript's.
+	ctx.input.mousePressed[.Left] = true
+	ctx.input.mousePos = {20, 15}
+	_ = frame(&state, ctx, lines)
+	assert(popover.open, "expected a press on the marker left to the transcript")
+	ctx.input.mousePos = {20, 50}
+	_ = frame(&state, ctx, lines)
+	assert(popover.open && popover.pressed, "expected a press inside to keep it open")
+	ctx.input.mousePos = {600, 400}
+	_ = frame(&state, ctx, lines)
+	assert(!popover.open, "expected a press outside to close it")
+}
+
 // The conversation list's preview: the latest verified version, and a tombstone's sentence.
 @(test)
 testDirectPreviewShowsEditsAndTombstones :: proc(t: ^testing.T) {
@@ -743,20 +1017,22 @@ testDirectPreviewShowsEditsAndTombstones :: proc(t: ^testing.T) {
 	cache := State_serverDirectCache(&state, server)
 	index := ServerDirectCache_conversationIndex(cache^, peer)
 	assert(index >= 0, "expected the conversation listed")
-	messageEditUITestExpect(
-		t,
-		State_directPreviewText(&state, server, cache.conversations[index]),
-		"hello there",
-		"the preview",
-	)
+	expect :: proc(
+		t: ^testing.T,
+		state: ^State,
+		summary: DirectConversationEntry,
+		expected: string,
+		what: string,
+		expectedTombstone := false,
+	) {
+		preview, tombstone := State_directPreviewText(state, MESSAGE_EDIT_UI_TEST_SERVER, summary)
+		messageEditUITestExpect(t, preview, expected, what)
+		testing.expectf(t, tombstone == expectedTombstone, "%s: got tombstone %v", what, tombstone)
+	}
+	expect(t, &state, cache.conversations[index], "hello there", "the preview")
 	summary := cache.conversations[index]
 	summary.lastDeleted = true
-	messageEditUITestExpect(
-		t,
-		State_directPreviewText(&state, server, summary),
-		MESSAGE_REMOVED_BY_SERVER_TEXT,
-		"an unsigned tombstone",
-	)
+	expect(t, &state, summary, MESSAGE_REMOVED_BY_SERVER_TEXT, "an unsigned tombstone", true)
 	serverKey, privateKey := testMessageSigner(&state, server, peer)
 	ok: bool
 	summary.lastDeletion.signature, ok = common.signDirectMessageDelete(
@@ -769,12 +1045,7 @@ testDirectPreviewShowsEditsAndTombstones :: proc(t: ^testing.T) {
 		privateKey,
 	)
 	assert(ok, "expected the delete to sign")
-	messageEditUITestExpect(
-		t,
-		State_directPreviewText(&state, server, summary),
-		MESSAGE_DELETED_TEXT,
-		"a signed tombstone",
-	)
+	expect(t, &state, summary, MESSAGE_DELETED_TEXT, "a signed tombstone", true)
 
 	// The conversation row: a deleted newest message is no "Unencrypted" plaintext.
 	state.selected_server_id = server
@@ -785,19 +1056,187 @@ testDirectPreviewShowsEditsAndTombstones :: proc(t: ^testing.T) {
 		if row.kind == .Conversation && row.id == peer {
 			found = true
 			assert(
-				!row.previewUnencrypted && row.preview == MESSAGE_REMOVED_BY_SERVER_TEXT,
+				!row.previewUnencrypted &&
+				row.preview == MESSAGE_REMOVED_BY_SERVER_TEXT &&
+				row.previewTombstone,
 				fmt.tprintf("expected a tombstone row without the badge, got %v", row),
 			)
 		}
 	}
 	assert(found, "expected the conversation's row")
 	cache.conversations[index].lastDeleted = false
+
+	// The loaded message decides while it is as new as the list's copy: the edit it shows, one
+	// that did not verify left out, and a message that is not shown. A list that is newer (after
+	// a reconnect) decides itself.
+	entry := State_directMessageEntry(&state, server, peer, 80)
+	entry.edit = {
+		status       = .Verified,
+		shownEditID  = 3,
+		shownContent = strings.clone("hello, edited"),
+	}
+	summary = cache.conversations[index]
+	expect(t, &state, summary, "hello, edited", "the loaded message's edit")
+	entry.edit.status = .Failed
+	entry.edit.failure = .Signature
+	entry.lastEdit = {
+		id      = 4,
+		content = strings.clone("forged text"),
+	}
+	expect(t, &state, summary, "hello, edited", "the last good version after a failed edit")
+	summary.lastEdit = {
+		id      = 5,
+		content = "newer forged text",
+	}
+	expect(t, &state, summary, "hello there", "a list newer than the loaded message")
+	summary.lastEdit = {}
+	protection := entry.security.protection
+	entry.security.protection = .Hidden
+	expect(t, &state, summary, "", "a message whose signature did not verify")
+	entry.security.protection = .Pending
+	expect(t, &state, summary, DIRECT_CHECKING_TEXT, "a message waiting for its sender's key")
+	entry.security.protection = protection
+	entry.deleted = true
+	expect(t, &state, summary, MESSAGE_REMOVED_BY_SERVER_TEXT, "a loaded tombstone", true)
+	entry.deleted = false
+
+	// The list's own copy, for a conversation that is not loaded: the same rules, one line,
+	// cut at a character.
+	summary.lastMessageID = 81
+	summary.lastContent = "\n  first line  \r\nsecond line"
+	expect(t, &state, summary, "first line", "the first line")
 	long := strings.repeat("é", 60, context.temp_allocator)
-	summary.lastDeleted = false
 	summary.lastContent = long
-	preview := State_directPreviewText(&state, server, summary)
+	preview, _ := State_directPreviewText(&state, server, summary)
 	assert(
 		len(preview) <= DIRECT_PREVIEW_MAX_BYTES + len("…") && strings.has_suffix(preview, "…"),
 		fmt.tprintf("expected a cut preview, got %q", preview),
+	)
+	summary.security.protection = .Pending
+	expect(t, &state, summary, DIRECT_CHECKING_TEXT, "the list's copy waiting for a key")
+	summary.security.protection = .Failed
+	expect(t, &state, summary, DIRECT_UNDECRYPTABLE_TEXT, "the list's copy that did not open")
+	summary.security.protection = .Hidden
+	expect(t, &state, summary, "", "the list's copy whose signature did not verify")
+}
+
+// #157: a message with only files names its file or counts them, removed and changed ones as on
+// their cards; loaded or not, plaintext and (from inside the seal) encrypted.
+@(test)
+testDirectPreviewNamesFiles :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	cases := [?]struct {
+		count:    int,
+		removed:  bool,
+		changed:  bool,
+		expected: string,
+	} {
+		{0, false, false, ""},
+		{1, false, false, "Attachment: plan.pdf"},
+		{3, false, false, "3 attachments"},
+		{1, true, false, common.ATTACHMENT_REMOVED_MESSAGE},
+		{2, true, false, "2 attachments"},
+		{0, false, true, common.ATTACHMENT_LIST_CHANGED_MESSAGE},
+	}
+	for testCase in cases {
+		text := directPreviewFilesText(
+			testCase.count,
+			"plan.pdf",
+			testCase.removed,
+			.Admin,
+			testCase.changed,
+		)
+		messageEditUITestExpect(t, text, testCase.expected, fmt.tprint(testCase))
+	}
+
+	state := messageEditUITestState(false)
+	defer State_deinit(&state)
+	server := MESSAGE_EDIT_UI_TEST_SERVER
+	peer := MESSAGE_EDIT_UI_TEST_PEER
+	testMessageSigner(&state, server, peer)
+	summary := common.DirectConversationSummary {
+		peerUserId    = peer,
+		peerNickname  = strings.clone("peer"),
+		lastMessageID = 90,
+		lastSenderId  = peer,
+		lastTimestamp = strings.clone("t"),
+		lastContent   = strings.clone(""),
+	}
+	append(
+		&summary.lastAttachments,
+		common.AttachmentRef {
+			blobId = {0 = 1},
+			size = 10,
+			sha256 = {0 = 2},
+			name = strings.clone("plan.pdf"),
+			mediaType = strings.clone("application/pdf"),
+		},
+	)
+	testSignDirectPreview(&state, server, &summary)
+	event := ClientTransportRuntimeEvent {
+		kind     = .DirectConversationsReceived,
+		serverID = server,
+	}
+	append(&event.conversations, summary)
+	State_applyRuntimeEvent(&state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+	cache := State_serverDirectCache(&state, server)
+	preview, _ := State_directPreviewText(&state, server, cache.conversations[0])
+	messageEditUITestExpect(t, preview, "Attachment: plan.pdf", "a file of a message not loaded")
+
+	// A live message replaces it, with its own files.
+	live := ClientTransportRuntimeEvent {
+		kind = .DirectMessageReceived,
+		serverID = server,
+		directMessage = {
+			id = 91,
+			senderId = peer,
+			senderNickname = strings.clone("peer"),
+			recipientId = MESSAGE_EDIT_UI_TEST_SELF,
+			recipientNickname = strings.clone("self"),
+			timestamp = strings.clone("t"),
+			content = strings.clone(""),
+		},
+	}
+	append(
+		&live.directMessage.attachments,
+		common.AttachmentRef {
+			blobId = {0 = 3},
+			size = 10,
+			sha256 = {0 = 4},
+			name = strings.clone("photo.png"),
+			mediaType = strings.clone("image/png"),
+		},
+	)
+	testSignDirectMessage(&state, server, &live.directMessage)
+	State_applyRuntimeEvent(&state, &live)
+	ClientTransportRuntimeEvent_deinit(&live)
+	conversation := cache.conversations[0]
+	preview, _ = State_directPreviewText(&state, server, conversation)
+	messageEditUITestExpect(t, preview, "Attachment: photo.png", "a loaded message's file")
+	messageEditUITestExpect(t, conversation.previewFileName, "photo.png", "the list's copy")
+
+	// Deleted: the file's name goes with the message, from the list's copy too.
+	deleted := ClientTransportRuntimeEvent {
+		kind       = .MessageDeleted,
+		serverID   = server,
+		editKind   = .Direct,
+		senderID   = peer,
+		peerUserID = MESSAGE_EDIT_UI_TEST_SELF,
+		messageID  = 91,
+	}
+	State_applyRuntimeEvent(&state, &deleted)
+	ClientTransportRuntimeEvent_deinit(&deleted)
+	conversation = cache.conversations[0]
+	tombstone: bool
+	preview, tombstone = State_directPreviewText(&state, server, conversation)
+	messageEditUITestExpect(t, preview, MESSAGE_REMOVED_BY_SERVER_TEXT, "the deleted message")
+	testing.expect(
+		t,
+		tombstone &&
+		conversation.lastDeleted &&
+		conversation.previewFileName == "" &&
+		len(conversation.lastAttachments) == 0,
+		"expected nothing of the deleted message's file kept",
 	)
 }

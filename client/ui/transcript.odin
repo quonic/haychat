@@ -40,6 +40,9 @@ TranscriptResult :: struct {
 	markerClicked: bool,
 	markerKey:     u64,
 	markerRect:    Rect,
+	// The marker the caller follows (transcript's trackMarker) is in view, at trackedRect.
+	trackedShown:  bool,
+	trackedRect:   Rect,
 }
 
 // Where a marker of size markerSize goes after text: on its last line after a gap when it fits
@@ -138,12 +141,16 @@ transcriptDrawCard :: proc(ctx: ^Context, card: ^TranscriptCard, rect: Rect) -> 
 	return clicked
 }
 
+// trackMarker names the marker (TranscriptUnit.markerID) whose place the result reports, and
+// revealMarker scrolls it into view this frame.
 transcript :: proc(
 	ctx: ^Context,
 	id: ID,
 	r: Rect,
 	units: []TranscriptUnit,
 	emptyText: string = "",
+	trackMarker: ID = 0,
+	revealMarker := false,
 ) -> (
 	result: TranscriptResult,
 ) {
@@ -189,6 +196,26 @@ transcript :: proc(
 
 	focused := hasFocus(ctx, id)
 	inputRect := Rect{r.x, r.y, r.w - scrollbarSpace, r.h}
+	if revealMarker && trackMarker != 0 {
+		for unit, index in units {
+			if unit.markerID != trackMarker || len(unit.marker) == 0 {
+				continue
+			}
+			// Resolved first, so the change starts from where this frame would have drawn.
+			layout := layouts[index]
+			scroll := scrollState(ctx, id)
+			scrollResolve(scroll, items, contentH, r.h, 0, true)
+			markerY := layout.y + layout.markerAt.y
+			markerH := textSize(layout.marker).y
+			// With the padding, so the marker does not end up right on the edge.
+			scroll.pendingDelta = scrollRevealDelta(
+				scroll.offset,
+				r.h,
+				markerY - padding,
+				markerH + padding * 2,
+			)
+		}
+	}
 	offset := scrollBegin(ctx, id, r, contentH, items, followBottom = true)
 	origin := Vec2{r.x + paddingX, r.y - offset}
 	clip := currentClip(ctx)
@@ -228,6 +255,10 @@ transcript :: proc(
 		size := textSize(layout.marker)
 		markerRect := Rect{origin.x + layout.markerAt.x, top + layout.markerAt.y, size.x, size.y}
 		automationWidget(ctx, unit.markerID, markerRect)
+		if trackMarker != 0 && unit.markerID == trackMarker {
+			result.trackedShown = true
+			result.trackedRect = markerRect
+		}
 		if !mouseOver(ctx, markerRect) {
 			continue
 		}

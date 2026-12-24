@@ -100,7 +100,11 @@ handleEvent :: proc(ctx: ^Context, event: ^SDL.Event) -> bool {
 		append(&input.events, text)
 	case .TEXT_EDITING:
 		delete(ctx.preedit)
-		ctx.preedit = strings.clone_from_cstring(event.edit.text)
+		ctx.preedit = ""
+		// A password input does not draw what is being composed, so it is not kept either.
+		if !hasPasswordFocus(ctx) {
+			ctx.preedit = strings.clone_from_cstring(event.edit.text)
+		}
 	case .WINDOW_MOUSE_LEAVE:
 		input.mouseInWindow = false
 	case .WINDOW_FOCUS_LOST:
