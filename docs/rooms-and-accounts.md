@@ -25,10 +25,13 @@ account holds; banned accounts stay listed because history names them. A
 
 ### Display Names
 
-When the same key connects with a different display name, the server renames that account in
-place: same user ID, same rooms, same direct messages. The rename succeeds only while no other
-account holds the new name; otherwise the login is refused and the client says the name is
-already in use. The old name is then free for anyone.
+When the same key connects with a different display name and asks for it, the server renames that
+account in place: same user ID, same rooms, same direct messages. The rename succeeds only while no
+other account holds the new name; otherwise the login is refused and the client says the name is
+already in use. The old name is then free for anyone. Since protocol 50 a sign-in says whether it
+asks (`renameAccount`, [protocol.md](protocol.md#several-devices-per-account-protocol-50)), so that
+later several devices of one account cannot rename it back and forth; without it the account keeps
+its name and the client learns which one that is. Today's client always asks.
 
 - Connected users learn the new name at once, through the same notice used for presence.
 - Messages a client has already loaded keep the name they were sent with until it fetches that
@@ -38,8 +41,10 @@ already in use. The old name is then free for anyone.
 - While an admin has locked the account's name (see below), sign-in keeps the locked name
   whatever the client asks for.
 
-A display name can only change through the client's own key or an admin's rename; there is no
-way to move an account to another device or key.
+A display name can only change through the client's own key or an admin's rename. An account has
+one device for now. The server knows several (protocol 50, #86), but it refuses a second one, and
+every device list, until messages, room keys and voice reach all of them. To move an account to
+another computer, use a [key backup](user-guide.md#backing-up-your-keys).
 
 ## Rooms
 

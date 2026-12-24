@@ -239,7 +239,8 @@ account's sign-in; since protocol 46 every kind but `ProtocolMismatch` that come
 server's words needs a sealed refusal, and an unencrypted one is `Other`, with the client's own
 text), `RegistrationRequired` (a sign-up session the server ended, "Sign-up ended: …"),
 `RegistrationPending` (a session that ended while its request waits; `reconnect` is Check again),
-`RegistrationDeclined`, `RegistrationBusy` ("Too many sign-ups are in progress", retried),
+`RegistrationDeclined`, `DeviceRefused` (protocol 50, #86: the server does not take this device
+for the account; not retried), `RegistrationBusy` ("Too many sign-ups are in progress", retried),
 `AccountCheckFailed` (the server's database refused the statement that looks the account up; the
 error is in the server's log), or the harness's own `NoServer` and `Timeout`. `retryable` is true
 when the worker will try again in `retryInMS`; when it is false nothing retries until `reconnect`
@@ -859,8 +860,9 @@ A backup holds only the digests of the contacts' ML-KEM keys, and a restore sign
 bundle again, so the proof also follows the key digests (protocol 43). After the restore bob's
 digest matches (`user_key_digests`) and bob's bundle is not fetched until the restored client's
 first message, in the encrypted room, needs it. carol, who was away and whose client pinned the
-bundle signed by the old computer, finds the new signature's digest to match, and carol's first
-direct message goes out. The restored profile's first direct message after a restart does too. The
+bundle signed by the old computer, fetches the new one once, because the account's digest covers
+when the keys were signed (protocol 50). There is no notice, carol's first direct message goes out,
+and carol's next sign-in finds the digest to match. The restored profile's first direct message after a restart does too. The
 restored older key has another digest than the one carol pinned in between: carol, away for that
 restore too, fetches it at sign-in, gets the notice and writes to it.
 
@@ -1510,8 +1512,9 @@ Headless clients connect through `dev/tools/udp-tap SERVER_IP:PORT CAPTURE`, a U
 a free port of 127.0.0.1 that writes every datagram to `CAPTURE.to-server` and
 `CAPTURE.to-client`, and the proof searches those files:
 
-1. bob signs in. His name and the field names of `ClientHello`, `ClientAuthRequest` and
-   `ServerHello` are readable; none of the field names of `ServerAuthSuccess` is.
+1. bob signs in. His name and the field names of `ClientHello`, `ClientAuthRequest` (with its
+   claims, protocol 50) and `ServerHello` are readable; none of the field names of
+   `ServerAuthSuccess` is, those of its device part included.
 2. A ban with a reason, made in SQL, ends his session and refuses his `reconnect`. The harness
    prints the reason (`session_ended`, `connect_failed` `Banned`); the recording has neither it
    nor the sentence.

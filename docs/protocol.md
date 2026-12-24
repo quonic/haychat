@@ -6,7 +6,9 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
 
 ## Transport Encryption
 
-- **Identities.** Every client and server has an Ed25519 identity key. The client pins the
+- **Identities.** Every client and server has an Ed25519 identity key. Since protocol 50 a client
+  signs in with the key of its *device*, which today is always the account's identity key
+  ([below](#several-devices-per-account-protocol-50)). The client pins the
   server's key on its first connection and refuses a different one later (see "Failures that
   stop retrying" in the [user guide](user-guide.md#connection-status-and-reconnecting)).
 - **Key exchange and packets.** Since protocol 38 the handshake is hybrid: X25519 and
@@ -24,7 +26,7 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   Packets are sealed with XChaCha20-Poly1305. Identities and signatures stay Ed25519.
 - **Handshake packet size.** Until a session has keys, the server reads no packet larger than
   `PRE_AUTH_PACKET_MAX_BYTES` (4096 bytes) and drops the peer with "Handshake packet too
-  large". A `ClientHello` is about 1.4 KB (1380 bytes with a 10-byte name), so ENet sends it,
+  large". A `ClientHello` is about 1.4 KB (1372 bytes with a 10-byte name), so ENet sends it,
   and the 1.37 KB `ServerHello`, as two fragments.
 - **Handshake rate.** Each `ClientHello` takes a token from its network address's bucket
   (#258, no protocol change). With none left the server answers `ServerAuthFailure` "Too many
@@ -74,17 +76,17 @@ No TLS certificate is involved: the pinned identity key takes its place.
 | --- | --- | --- |
 | `ClientHello` | readable | neither side has any |
 | `ServerHello` (signed by the server), `ServerAuthChallenge` | readable | the client derives its keys from them |
-| `ClientAuthRequest{sessionID, signature, registering}` | readable | the server derives its keys once it has checked the signature |
+| `ClientAuthRequest{sessionID, signature, claims}` | readable | the server derives its keys once it has checked the signature |
 | The answer: `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` or `ServerProtocolError` | **sealed** (#290) | both have them |
 | Everything after it | sealed, as before | |
 
 `ClientAuthRequest` stays readable because the server has no keys before it has checked it.
-Somebody on the network therefore sees `registering`: whether the client asked for the sign-up
-screen. They can also change it, because the client's signature (`ClientAuthProof`) does not cover
-it. On an Open server a key without an account then gets the sign-up screen without having asked
-for it, or an account at once where the person wanted to enter a code first. A key that has an
-account signs in either way, and on the other servers `registering` changes nothing. Signing it
-too belongs to step 2 of #290, because it changes the handshake.
+Somebody on the network therefore sees the claims: the account key, `registering` (whether the
+client asked for the sign-up screen) and `renameAccount`
+([below](#several-devices-per-account-protocol-50)). They cannot change them: since protocol 50 the
+client's signature (`ClientAuthProof`) covers them. Before, it did not cover `registering`, and
+somebody who turned it round could show a new user the sign-up screen, or give them an account
+where they wanted to enter a code first.
 
 **The server** picks the form from the session, never from the message type
 (`RouterPeerSession_packetForm`): a session with keys gets sealed packets only, and one that had
@@ -140,12 +142,13 @@ client's rule (`unsealedRefusalText` in `client/connection.odin`):
   padded, and each kind has a length of its own: `ServerAuthSuccess` is the longest, and a ban
   grows with its reason. What follows confirms it: a client that is signed in fetches its
   lists, one that has to sign up waits, and one that is refused is disconnected;
-- in `ClientHello` the display name, the client's public identity key and its protocol version,
-  so the same person can be recognised on another network;
-- `registering` in `ClientAuthRequest`, the server's public identity key, and the refusals above.
+- in `ClientHello` the display name, the client's public device key (today its identity key) and its
+  protocol version, so the same person can be recognised on another network;
+- the claims in `ClientAuthRequest`, the server's public identity key, and the refusals above.
 
 It can no longer read what the answer says: the account's ID, its roles and restrictions, the
-server's settings and limits, the reason of a ban, or the text of any other refusal. Hiding the
+server's settings and limits, the names of its device lists and its sign-in number, the reason of a
+ban, or the text of any other refusal. Hiding the
 name and the client's key as well (step 2 of #290) needs another order of the handshake and is
 not part of this version.
 
@@ -208,6 +211,7 @@ version below therefore needs clients and servers rebuilt together.
 | 46 | The answer to a sign-in is sealed (#290 step 1, [above](#what-a-sign-in-shows-protocol-46)): `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` and `ServerProtocolError` are sent sealed as soon as the session has keys, so the answer is packet 0 of the server's control counter, and clients neither accept an unencrypted answer nor believe an unencrypted refusal; "Unsupported protocol version" no longer stops a client, which tries again every half minute. No payload, message type or schema migration changed. A version refusal still comes before any keys and is readable in both directions |
 | 47 | Role hierarchy (#113, [below](#role-hierarchy-and-moderation-log-protocol-47)): `RoleSummary.position` is the role's rank, `ServerPermission` ManageRoles 4, KickMembers 6, BanMembers 7 and RenameMembers 8 can be given to roles, `ClientAdminMoveRole` (`AdminAction.MoveRole` 14; `ClientAdminSaveRole` lost `position`), `ClientAdminListModerationLog`/`ServerAdminModerationLog` and `ClientAdminListBans`/`ServerAdminBans` (wire values 250 to 254), with schema migration 25 |
 | 48 | Reporting a message to those who moderate, with the sender's signature as proof (#267, [below](#message-reports-protocol-48)): `ClientReportMessage`, `ServerMessageReportResult`, `ClientListMessageReports`, `ServerMessageReports`, `ClientCloseMessageReport` and `ServerMessageReportChanged` (wire values 255 to 260), with schema migration 26 (`message_reports`, `message_report_files`) |
+| 50 | Several devices per account, the server's part (#86, [below](#several-devices-per-account-protocol-50)): `ClientHello.clientDeviceKey` in place of `clientIdentityPublicKey`, `ClientAuthRequest.claims` (`ClientSignInClaims{accountKey, registering, renameAccount}`) under the signature, `ServerAuthSuccess.device` (`SignInDevice{listNames, number, confirmed}`); key bundle version 3, signed by a device for one server (`ClientPublishEncryptionKey.deviceLists`, `UserKeyBundle.bundleVersion`, `deviceTag` and `deviceLists`, `ServerUserKeys.deviceLists`); the digest of a whole account (`UserKeyDigest` lost `createdAt`); and `ClientConfirmSignIn`, `ServerDeviceListRequired`, `ServerDeviceRefused`, `ClientStoreDeviceLists`, `ClientFetchDeviceLists`, `ServerDeviceLists`, `ServerUserDevicesChanged` (wire values 261 to 267), with schema migration 27. A server refuses every device list and every second device until the last part of #86 is there |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -1109,7 +1113,8 @@ The first part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design.
   [user guide](user-guide.md#encryption-keys).
 
 Since protocol 39 the bundle also carries an ML-KEM-768 key
-([below](#encryption-key-bundle-version-2-protocol-39)).
+([below](#encryption-key-bundle-version-2-protocol-39)), and since protocol 50 it belongs to a device
+and is signed for one server ([below](#several-devices-per-account-protocol-50)).
 
 ### Encryption key bundle version 2 (protocol 39)
 
@@ -1165,11 +1170,12 @@ seal something to its account.
   no change. (A hash of the signed bytes themselves could not be compared with a pin.)
 - **At sign-in** the client sends `ClientFetchUserKeyDigests` with every account it has pinned
   on that server, 1 to 64 distinct IDs per request. `ServerUserKeyDigests` answers with
-  `digests` (`userId`, `createdAt`, `digest`), `missingUserIds` and `outdatedUserIds`; every
-  requested ID is in exactly one of them. The client hashes the **pinned** keys with the
-  answer's `createdAt`, since a bundle with the same keys signed again is the same key to the
-  pin. A match means the bundle is not fetched; a different digest fetches it at once
-  (`ClientFetchUserKeys`), so a changed key is still noticed at sign-in.
+  `digests` (`userId`, `digest`; until protocol 50 also `createdAt`), `missingUserIds` and
+  `outdatedUserIds`; every requested ID is in exactly one of them. The client hashes what it
+  **pinned**; since protocol 50 that is the
+  [digest of the account](#several-devices-per-account-protocol-50). A match means the bundle is
+  not fetched; a different digest fetches it at once (`ClientFetchUserKeys`), so a changed key is
+  still noticed at sign-in.
 - **Refused or unanswered requests** (#285). A refusal (`ServerProtocolError`) does not name the
   request, so every bundle and digest request on its way counts as failed, and so does one without
   an answer for 20 seconds. The client sends what it still needs again after 2, 5, 15, 30 and then
@@ -1224,6 +1230,101 @@ seal something to its account.
   user's switch.
 
 Measurements are in [e2ee-measurements.md](e2ee-measurements.md#sign-in-with-pinned-contacts-protocol-43).
+
+### Several devices per account (protocol 50)
+
+The server's part of #86 ([plan/2026-12-24-multi-device.md](plan/2026-12-24-multi-device.md),
+sections 5, 6 and 10). An account stays its identity key, here called the **account key**. Each
+computer is a **device** with an Ed25519 key of its own, and lists that the account key signs say
+which devices an account has. The first device's key is the account key itself, so an account that
+has never had another device looks as it always did.
+
+**The gate.** Messages, room keys and voice do not know devices yet, so a second device would miss
+them. Until they do, the server refuses every device list ("This server does not support more than
+one device yet") and every device key that is not the account key (`ServerDeviceRefused`
+NotSupported). One constant decides it (`DEVICE_LISTS_ENABLED` in `server/database_devices.odin`).
+Everything below that needs a list works only in a server built with
+`-define:HAYCHAT_TEST_DEVICE_LISTS=true`, which is for tests.
+
+**Signing in.** `ClientHello.clientDeviceKey` is the device's key, and it signs `ClientAuthRequest`,
+whose `claims` name the account. `registering` is as before protocol 50. `renameAccount` asks the
+server to give the account the name in `ClientHello`. Without it, an account that has a name keeps
+it, and `ServerAuthSuccess.nickname` says which one that is. So two devices with different display
+names no longer rename the account back and forth. A client sets it when the user has changed the
+name on that device since the last sign-in; one that is the account's only device may always set it.
+
+The server looks up the account by its key and then the device. Every answer is sealed:
+
+| The device | Answer |
+| --- | --- |
+| counts for the account, or there is no account and it is the account key | `ServerAuthSuccess`, or `ServerRegistrationRequired`, as before |
+| is not known for this account key, whether the account exists or not | `ServerDeviceListRequired`: the client sends the account's lists |
+| was removed by a list | `ServerDeviceRefused` Removed, with the account's newest lists, so that the client can check it |
+| is active, but five others come before it | `ServerDeviceRefused` TooManyDevices, with the newest lists |
+
+After `ServerDeviceListRequired` the session may send only `ClientStoreDeviceLists`, at most 3 times
+and within a minute, without a bundle, and it counts as a
+[registering session](#registration-protocol-25) for every limit. The lists have to be the
+account's own. If they are not enough, the answer is `ServerDeviceListRequired` again, and after the
+last one `ServerDeviceRefused` NotListed. That is one answer for every case, so nobody learns with a
+public key alone whether an account exists. With enough of them, a known account is signed in, and a
+new one is created or has to register; its lists are stored with it.
+
+**The sign-in number** finds copies of a profile directory, which have the same keys. The server
+counts each device's sign-ins. `ServerAuthSuccess.device.number` is this one's, and `confirmed` is the
+highest one that this device key has confirmed. The client stores the number and then confirms it
+(`ClientConfirmSignIn`, no answer). If `confirmed` is higher than what the client has stored,
+somebody else has used the key in between, and the client stores and confirms nothing
+(`common.signInNumberToConfirm`). A thief can copy the number too, and a server can claim any, so a
+client must do nothing drastic because of it. Clients do not store or confirm the number yet.
+
+**Storing and fetching lists.** `ClientStoreDeviceLists` brings 1 to 4 lists of one account. Anybody
+who can see the account may send it, because the account key signed them; the server checks every
+signature, and takes 10 of these packets a minute from a session. `ClientFetchDeviceLists` asks for
+1 to 16 lists of an account by name. `ServerDeviceLists` answers both: `result` is Fetched 0, Stored 1, NothingNew 2 (the
+server's lists say all of it already, which for a client's own change means that it is done), Full 3
+(the account has had 64 devices or has 256 lists) or Unknown 4 (no such account, or one the
+requester may not see), and `lists` are the ones asked for, or the account's newest ones that were
+not in the request. A list that removes an active device is always stored, whatever the limits say
+and whoever is banned.
+
+When a list was stored, the sessions of devices that no longer count end (`ServerDeviceRefused`), the
+bundles of those devices and of those that do not name every known removal are deleted, and everybody
+who can see the account gets `ServerUserDevicesChanged{userId}` and fetches its keys.
+
+With `hasBundle`, the packet also carries the bundle of a device that is active in these lists, for
+the session's own account. The server stores the lists and then the bundle in one transaction. An
+account that gets a new device key, which is what locking it does, thereby has no moment without a
+key that contacts may encrypt for.
+
+**Key bundles, version 3.** The same two keys and `createdAt` as in version 2, but signed by the
+device in the wrapper for everything a device signs (`common/device_signature.odin`, domain
+`"haychat-e2ee-encryption-key-v3"`): the signature covers the account key, the device, the names of
+the newest lists the device knew (`deviceLists`, at most 4 names of 16 bytes) and the **server's
+key**. So a bundle is good on one server only, and a client signs one for each. `deviceTag` (8 bytes)
+says which device it is.
+
+- The server stores one bundle for each device (`user_encryption_keys.device_id`). It refuses a
+  bundle whose lists it does not know or that lack a removal it knows ("This encryption key does not
+  name the newest device lists"), and one with a key that another *active* device of the account has
+  ("This encryption key belongs to another device").
+- `ServerUserKeys` carries the bundles of all devices that count, and in `deviceLists` the lists that
+  they name and the account's newest ones, at most 16.
+- Version 2 bundles that clients published before protocol 50 stay and are served as they are
+  (`bundleVersion` 2, no device), until the client's next sign-in replaces them. They count as the
+  account key's device. Clients accept both.
+- `user_encryption_keys.updated_at` moves only when one of the two keys changed, not for a new
+  signature. Wraps stored before it count as made for an older key
+  ([below](#rejecting-a-key-envelope-protocol-34)), and the first sign-in after the upgrade signs
+  every bundle again.
+
+**The digest** at sign-in covers the whole account now: `SHA-256("haychat-e2ee-key-digest-v2" ‖
+account key (32) ‖ number of merged devices (u16) ‖ each device's key, addedAt and removedAt (48) ‖
+number of bundles (u8) ‖ each bundle's version 1 digest (32))`, with the devices, and the bundles of
+those that count, in ascending order of the device key (`common.accountKeyDigest`). In a bundle's
+version 1 digest the device's key takes the place of the identity key. For an account without a list
+the number of devices is 0 and there is one bundle. `UserKeyDigest` no longer names `createdAt`,
+since there is one for each device, so the same keys signed again cost each contact one fetch, once.
 
 ### Sealed envelope version 2 (protocol 40)
 
