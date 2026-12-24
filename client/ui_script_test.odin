@@ -317,6 +317,25 @@ testUIScriptParsesScrollUntil :: proc(t: ^testing.T) {
 		"expected two notches up and a 9000 ms timeout",
 	)
 	assert(UI_SCRIPT_COMMAND_NAMES[.ScrollUntil] == "scroll-until", "expected the JSON name")
+	assert(commands[0].over == "" && commands[1].over == "", "expected a point, not a text")
+	overCommands, _, overErr := uiScriptParse(
+		"scroll-until \"Edit 20\" \"Edit history\" 2\nscroll-until Roles \"Admin\" -1 7000\n",
+	)
+	defer uiScriptDeleteCommands(&overCommands)
+	assert(overErr == "" && len(overCommands) == 2, "expected two scroll-until over a text")
+	assert(
+		overCommands[0].text == "Edit 20" &&
+		overCommands[0].over == "Edit history" &&
+		overCommands[0].count == 2 &&
+		overCommands[0].timeoutMS == UI_SCRIPT_DEFAULT_TIMEOUT_MS,
+		"expected the wheel turned over the drawn text",
+	)
+	assert(
+		overCommands[1].over == "Admin" &&
+		overCommands[1].count == -1 &&
+		overCommands[1].timeoutMS == 7000,
+		"expected one notch up over the text and a 7000 ms timeout",
+	)
 	bad := []string {
 		"scroll-until",
 		"scroll-until Roles 1 2",
@@ -325,6 +344,11 @@ testUIScriptParsesScrollUntil :: proc(t: ^testing.T) {
 		`scroll-until Roles 1 2 "3"`,
 		`scroll-until "" 1 2 3`,
 		"scroll-until Roles 1 2 3 4 5",
+		`scroll-until Roles "Admin"`,
+		`scroll-until Roles "" 2`,
+		`scroll-until Roles "Admin" 0`,
+		`scroll-until Roles "Admin" "2"`,
+		`scroll-until Roles "Admin" 2 3000 1`,
 	}
 	for line in bad {
 		lines, _, lineErr := uiScriptParse(line)

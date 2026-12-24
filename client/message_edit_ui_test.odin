@@ -966,10 +966,33 @@ testEditHistoryKeysLeaveTheComposerAlone :: proc(t: ^testing.T) {
 	assert(frame(&state, ctx, lines, pageDown, "y") == 1, "expected Page Down taken")
 	assert(scroll.pendingDelta > 0, "expected Page Down to scroll the history")
 
-	// A press outside a pinned history closes it, one on its marker is the transcript's.
+	// The wheel over any part of it scrolls its rows, over its title too, which is what the
+	// pointer reaches first from the marker; elsewhere it is left to what is there.
 	popover.anchor = {10, 10, 50, 20}
 	popover.rect = {10, 30, 200, 100}
+	ctx.scale = 1
 	ctx.input.mouseInWindow = true
+	for y in ([]f32{32, 120}) {
+		scroll.pendingDelta = 0
+		ctx.input.wheel = {0, -2}
+		ctx.input.mousePos = {20, y}
+		_ = frame(&state, ctx, lines)
+		assert(
+			scroll.pendingDelta == 2 * ui.SCROLL_WHEEL_STEP && ctx.input.wheel.y == 0,
+			fmt.tprintf("expected the wheel at %v to scroll by two notches, got %v", y, scroll^),
+		)
+	}
+	scroll.pendingDelta = 0
+	ctx.input.wheel = {0, -2}
+	ctx.input.mousePos = {20, 131}
+	_ = frame(&state, ctx, lines)
+	assert(
+		scroll.pendingDelta == 0 && ctx.input.wheel.y == -2,
+		"expected the wheel outside the history left alone",
+	)
+	ctx.input.wheel = {}
+
+	// A press outside a pinned history closes it, one on its marker is the transcript's.
 	ctx.input.mousePressed[.Left] = true
 	ctx.input.mousePos = {20, 15}
 	_ = frame(&state, ctx, lines)

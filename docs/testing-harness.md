@@ -1397,7 +1397,8 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `right-click "TEXT"`, `right-click-id NAME [INT...]`, `right-click X Y` | The same lookups as `click`, `click-id` and `click X Y`, with the right mouse button: this opens a context menu (see [Context Menus](#context-menus)). |
 | `hover "TEXT"`, `hover-id NAME [INT...]`, `hover X Y` | The same lookups as `click`, `click-id` and `click X Y`, but only moves the pointer there, pressing nothing: what opens on hover (a tooltip, a message's edit history on "(edited)", see [Message Edits](#message-edits-1)) opens after its delay, so follow it with `wait-text`. Hover somewhere else (e.g. `hover 640 80`) to move the pointer away. |
 | `scroll X Y N` | Moves the pointer to window coordinates X Y and turns the wheel N notches (-100 to 100; positive scrolls the content down), for widgets below the fold of a scrolling screen. |
-| `scroll-until "TEXT" X Y N [TIMEOUT_MS]` | Turns the wheel N notches at a time at X Y (as `scroll`) until TEXT is drawn in view, then succeeds; fails at the timeout. Use it for controls whose place on a long screen depends on what the server lists above them (Server settings → Admin with many accounts), then `click-id` the control. Keep N small enough that one turn moves less than the visible area. |
+| `scroll-until "TEXT" X Y N [TIMEOUT_MS]` | Turns the wheel N notches at a time at X Y (as `scroll`) until TEXT is drawn in view, then succeeds; fails at the timeout. Use it for controls whose place on a long screen depends on what the server lists above them (Server settings → Admin with many accounts), then `click-id` the control. Keep N small enough that one turn moves less than the visible area. The result gives the point of the last turn as `x` and `y`. |
+| `scroll-until "TEXT" "OVER" N [TIMEOUT_MS]` | The same with the wheel over the drawn text OVER (in quotes), looked up again for each turn and required to be drawn, for a scroll area whose own place is not known, such as an edit history (`"Edit history"`, its title). |
 | `type "TEXT"` | Delivers TEXT as one `SDL_EVENT_TEXT_INPUT` to the focused text field (click the field first). |
 | `key NAME` | Presses and releases a key. Names (any case): `Return`, `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `A`, `C`, `V`, `X`, with optional `Shift+`, `Ctrl+`, `Alt+`, `Gui+`/`Cmd+` prefixes, e.g. `Shift+Return`, `Ctrl+A`. |
 | `screenshot FILE.bmp` | Writes the next frame to FILE as a BMP (SDL has no PNG writer). Convert with `magick FILE.bmp FILE.png`. |
@@ -1597,8 +1598,9 @@ MESSAGE` / `dm-edited SERVER USER MESSAGE`); `hover "(edited)"` (or a click on i
 it) opens "Edit history" with "Original" and "Edit N", each with its local time, and every
 version's text, so `wait-count 2 "LATEST TEXT"` sees the latest both in the transcript and in
 the history. A failed edit has "This edit could not be verified" and its reason under it. A
-history that does not fit scrolls (`scroll-until "Edit N" X Y NOTCHES` with X Y over its rows,
-below its title; the message it belongs to stays in view beside it). `key Ctrl+Up` opens the
+history that does not fit scrolls (`scroll-until "Edit N" "Edit history" NOTCHES`: it is drawn
+under its message or, where there is more room, over it, so no fixed point is always on it).
+`key Ctrl+Up` opens the
 newest edited message's history (first that of the message being edited) and then the next older
 one's, `key Ctrl+Down` goes back; an open one, which then says "Esc to close", takes Escape, and
 Up, Down, PageUp and PageDown when it scrolls, and leaves every other key to the field that has

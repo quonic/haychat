@@ -777,7 +777,8 @@ screenshot $screenshot_dir/58-edit-history.bmp
 hover 640 80
 wait-gone "Edit history" 5000
 # The history from the keyboard (#157), of bob's newest message, whose history does not fit. The
-# original is on top; scroll-until over the popover reaches the last edit.
+# original is on top; scroll-until over the popover's title reaches the last edit. The popover is
+# under or over its message, depending on how full #general is, so no coordinate would do.
 wait-text "$history_text $history_edits" 120000
 click "Message #general (Enter to send, Shift+Enter for newline)"
 type "$kept_draft"
@@ -787,7 +788,7 @@ wait-text "Original" 10000
 assert-text "Esc to close"
 wait-gone "Edit $history_edits" 1000
 screenshot $screenshot_dir/58b-history-long.bmp
-scroll-until "Edit $history_edits" 860 600 2 10000
+scroll-until "Edit $history_edits" "Edit history" 2 10000
 wait-gone "Original" 5000
 screenshot $screenshot_dir/58c-history-scrolled.bmp
 # Page Up goes back; the next older edited message is alice's own.
