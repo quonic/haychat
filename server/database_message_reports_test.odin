@@ -1233,7 +1233,7 @@ testReportEnvelopeCoreSQLAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	assert(cut == "137", fmt.tprintf("expected 256 wraps cut off, got %s bytes", cut))
 	// Bytes that no server stored are cut to nothing or to too little, never an error.
-	for damaged in ([3]string{"02", "03", "03010100"}) {
+	for damaged in ([4]string{"", "02", "03", "03010100"}) {
 		_ = databaseAdminTestValue(
 			world.conn,
 			fmt.tprintf(
