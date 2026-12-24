@@ -155,8 +155,8 @@ ordersTestSettle :: proc(test: ^OrdersTest, loc := #caller_location) {
 }
 
 // The database answers the startup sweep and the tombstone pass before the storage thread is
-// there. Both orders are done and answered once it is, and the startup scan does not take the files
-// of the swept rows for orphans, which would look like a wrong restore order (#131).
+// there. Both orders are done and answered once it is, and the startup scan does not take their
+// files for orphans, which would look like a wrong restore order (#131).
 @(test)
 testRouterStorageOrdersBeforeTheThreadIsUp :: proc(t: ^testing.T) {
 	_ = t
@@ -194,10 +194,9 @@ testRouterStorageOrdersBeforeTheThreadIsUp :: proc(t: ^testing.T) {
 	ordersTestAnswer(&test, ordersTestQuery(&test, .Known), .Known, kept)
 	ordersTestSettle(&test)
 	stats := test.h.state.attachments.stats
-	// The one is the removed attachment's, which the scan listed before it was deleted.
 	assert(
-		stats.orphansFound == 1 && stats.orphansKept == 0,
-		fmt.tprintf("expected no swept file among the orphans, got %v", stats),
+		stats.orphansFound == 0 && stats.orphansKept == 0,
+		fmt.tprintf("expected neither order's files among the orphans, got %v", stats),
 	)
 	assert(os.exists(keptPath), "expected the file with a row to stay")
 }

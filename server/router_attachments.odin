@@ -159,9 +159,10 @@ RouterAttachmentState :: struct {
 	scanStarted:   bool,
 	// The startup scan's files while the database says which have rows. Owned.
 	scanFiles:     [dynamic]StorageFile,
-	// From the scan's start until its Known answer: the blobs the sweeper deleted the rows of
-	// meanwhile. Their files go with StorageDeleteBlobs, so the scan's guards count them
-	// neither as files nor as orphans (a startup sweep would otherwise look like a bad restore).
+	// From the scan's start until its Known answer: the blobs whose files the sweeper and the
+	// tombstone pass delete meanwhile (attachmentScanLeaveOut). Those go with StorageDeleteBlobs,
+	// so the scan's guards count them neither as files nor as orphans (a startup sweep, or files
+	// an operator removed in SQL, would otherwise look like a bad restore).
 	scanPending:   bool,
 	scanSwept:     map[common.AttachmentBlobID]bool,
 	// #132 follow-up: the guard on marking files found missing from storage removed
@@ -1227,11 +1228,7 @@ MainRouterState_handleAttachmentResult :: proc(
 			return
 		}
 		attachments.stats.blobsSwept += u64(len(result.blobs))
-		if attachments.scanPending {
-			for blob in result.blobs {
-				attachments.scanSwept[blob.blobId] = true
-			}
-		}
+		attachmentScanLeaveOut(attachments, result.blobs[:])
 		fmt.printfln("[Attachments] Swept %d attachment rows", len(result.blobs))
 		blobs := make([dynamic]common.DatabaseAttachmentBlob, 0, len(result.blobs))
 		append(&blobs, ..result.blobs[:])
@@ -1259,6 +1256,20 @@ MainRouterState_handleAttachmentResult :: proc(
 	}
 }
 
+// The storage worker is told to delete these blobs' files. A scan under way may have listed them
+// before, so it leaves them out.
+attachmentScanLeaveOut :: proc(
+	attachments: ^RouterAttachmentState,
+	blobs: []common.DatabaseAttachmentBlob,
+) {
+	if !attachments.scanPending {
+		return
+	}
+	for blob in blobs {
+		attachments.scanSwept[blob.blobId] = true
+	}
+}
+
 // The startup scan's guards (#131) against a wrong restore order (deploy/README.md
 // "Restoring"): with an empty attachments table it deletes nothing, and when more than this
 // share of the files it found are orphans, nothing either, unless there are at most
@@ -1274,7 +1285,7 @@ AttachmentOrphanGuard :: enum u8 {
 }
 
 // What the startup scan does with orphans among scanned files (both counts exclude the files
-// of rows the sweeper deleted meanwhile).
+// the sweeper and the tombstone pass delete meanwhile).
 attachmentOrphanGuard :: proc(
 	scanned: int,
 	orphans: int,
@@ -1958,7 +1969,8 @@ MainRouterState_attachmentsTick :: proc(
 	if state.databaseDisconnected {
 		return
 	}
-	// Before the sweep: the scan then lists its files first, and scanSwept tells them apart.
+	// Before the sweep and the tombstone pass: the scan then lists their files first, and
+	// scanSwept tells them apart.
 	if !attachments.scanStarted {
 		attachments.scanStarted = true
 		attachments.scanPending = true
