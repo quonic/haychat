@@ -133,9 +133,12 @@ asked for each time, and the passphrase is never stored.
   says what a file used). The layout is documented at the top of `client/key_backup.odin`. It is
   written with mode `0600` through a new temporary file and a rename, so a link planted at either
   name is replaced, never followed. The profile directory itself is refused: a backup there would
-  be lost with the profile.
+  be lost with the profile. An export that is killed half-way leaves its temporary file,
+  `haychat-<32 hex characters>.tmp`, in the folder; the next export into that folder that succeeds
+  deletes it once it is a day old (a younger one may be another client's).
 - **What is checked.** Display names, hosts and ports must be ones Settings would accept, both when
-  a backup is written and when it is opened. A file with any other is refused as damaged. The
+  a backup is written and when it is opened. An export says which one it is and of which server; a
+  file with any other is refused as damaged. The
   confirmation shows every server address in the backup before anything is applied or connected,
   and spells out any byte of a host that is not plain ASCII (`\xNN`).
 - **What an import changes.** `private_key`, `public_key`, the `encryption_*` keys,
@@ -148,16 +151,20 @@ asked for each time, and the passphrase is never stored.
 - **What a failure leaves.** Until `config.json` is renamed into place the profile is the old
   one, afterwards it is the restored one; there is nothing between. The restored key stores are
   written first, to `keys.import-<random>` next to `keys`, and the new `config.json` names that
-  directory in `restored_key_stores`. With it in place, `keys` becomes `keys.old`, the staging
-  directory becomes `keys`, and `keys.old` is deleted. A client that starts and finds
+  directory in `restored_key_stores`. With it in place, `keys` becomes `keys.old-<random>` (the
+  same 32 characters), the staging directory becomes `keys`, and `keys.old-<random>` is deleted
+  once that is on the disk. A client that starts and finds
   `restored_key_stores` finishes that. While the directories cannot be renamed (on Windows a
   virus scanner may hold a file open), the client uses the staging directory. On Linux the
   directory itself is synced between these steps, so a power cut keeps their order too.
-- **What is cleaned up.** A staging directory that `config.json` does not name belongs to an
-  import that never took effect. The next start deletes it, but only while it holds the
-  [profile lock](#one-client-per-profile): without the lock it may be another client's import
-  going on right now. On a file system without locks it therefore stays, and can be deleted by
-  hand while no client runs.
+- **What is cleaned up.** Only what an import made: directories named exactly `keys.import-` or
+  `keys.old-` and 32 lowercase hex characters. The first belong to an import that never took
+  effect, unless `config.json` names them; the second hold the replaced account's key stores, and
+  stay as long as there is no `keys`. The import itself or the next start deletes them, but only
+  while it holds the [profile lock](#one-client-per-profile): without the lock they may be another
+  client's import going on right now. On a file system without locks they therefore stay, and can
+  be deleted by hand while no client runs. A copy of your own under any other name, such as
+  `keys.old` or `keys.import-from-laptop`, is never touched.
 
 ## One Client per Profile
 

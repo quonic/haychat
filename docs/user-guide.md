@@ -594,7 +594,9 @@ you have no backup, nobody can give the account back, not even the server's admi
   at least 12 characters and has no other rule; a few unrelated words are easy to remember and
   hard to guess. Nobody can reset it: a backup whose passphrase is lost is useless. Keep the
   file away from this computer (a USB stick, another machine), and the passphrase somewhere
-  else. Whoever has both has your account.
+  else. Whoever has both has your account. If HayChat or the computer stops in the middle of an
+  export, a file called `haychat-….tmp` can stay in that folder. It is an unfinished backup, sealed
+  with the same passphrase, and you can delete it.
 - **What is in it.** Your identity and encryption keys, your display names, your list of
   servers with each server's key, and for every server the people whose keys you pinned, whom
   you verified, which conversations are encrypted, and the state of your encrypted rooms' member
