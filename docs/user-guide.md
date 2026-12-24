@@ -205,7 +205,7 @@ Enter picks, and Esc or a click outside closes it (that click does nothing else)
 | Channel | Mark as read (when it has unread messages, including ones not loaded yet), Join voice or Leave voice (not in a text-only room), Copy room name, Members… (invite rooms; every room for admins), Leave room… (invite rooms; "Click again to leave", then you leave); admins and holders of **Manage rooms** also get Edit room… and Delete room… (the room form opens with **Confirm delete** armed, so one more click deletes) |
 | Direct Messages and Members rows, sender names above messages | Send message, Mark as read (for an existing conversation with unread messages), Copy name, Verify encryption… (for someone else, see [Encryption keys](#encryption-keys)), Invite to room… (for someone else, when you may add people to a room: it lists those rooms) |
 | Voice participant in the channel list | Send message and Copy name, Invite to room… (as above), and for anyone but you **Mute for me** / **Unmute for me** and a volume slider (0 to 200 %, kept like the Voice section of Server settings) |
-| Message | Copy message, Copy selected text (with a selection in the transcript), Copy name, Quote (adds the message as `> ` lines to your draft and focuses the composer; both use the latest version of an edited message), and in rooms Send message to sender for other people's messages; for your own messages **Edit message** and **Delete message…**, and for admins **Delete message…** on other people's room messages (see [Editing and deleting messages](#editing-and-deleting-messages)). A deleted message offers only Copy name |
+| Message | Copy message, Copy selected text (with a selection in the transcript), Copy name, Quote (adds the message as `> ` lines to your draft and focuses the composer; both use the latest version of an edited message), and in rooms Send message to sender for other people's messages; for your own messages **Edit message** and **Delete message…**, and with the [Manage messages](#deleting-messages) permission **Delete message…** on other people's room messages (see [Editing and deleting messages](#editing-and-deleting-messages)). A deleted message offers only Copy name |
 | Server button in the rail | Server settings, Retry now (while not connected), Copy address, Remove server… (the entry turns into "Click again to remove"; the second click removes it) |
 | Text fields (the composer and the Settings fields) | Cut, Copy, Paste, Select all |
 
@@ -218,7 +218,8 @@ account's confirmation open, since they need a name or a reason.
 ## Editing and Deleting Messages
 
 You can edit and delete your own messages, in rooms and in direct conversations, encrypted or
-not. Admins can also delete other people's room messages.
+not. Admins, and accounts with the **Manage messages** permission, can also delete other people's
+room messages.
 
 - **Editing.** Right-click your message and pick **Edit message**, or press Up in the empty
   message box to edit your newest message there. The message's text moves into the box under
@@ -244,12 +245,13 @@ not. Admins can also delete other people's room messages.
   and its edit history from the server for everyone. The message's place stays, as one grey
   line with its sender: **Message deleted**. Deleting does not recall anything: whoever already
   read the message, saved its files or copied it keeps what they have.
-- **Deleted by an admin.** Admins can delete any room message (not direct messages, which they
-  cannot read) with **Delete message…**; its confirmation says that members will see
-  **Removed by the server**. That is also what you see for any deletion your client cannot
-  confirm the author made: HayChat cannot tell which admin removed a message, and a server could
-  remove one by itself, so it never names anyone. Only a deletion signed by the author reads
-  "Message deleted".
+- **Deleted by someone else.** Admins can delete any room message, and accounts with **Manage
+  messages** other people's messages in their rooms (see [Deleting messages](#deleting-messages));
+  nobody but the author can delete a direct message. The confirmation of **Delete message…** says
+  that members will see **Removed by the server**. That is also what you see for any deletion
+  your client cannot confirm the author made: HayChat cannot tell who removed a message, and a
+  server could remove one by itself, so it never names anyone. Only a deletion signed by the
+  author reads "Message deleted".
 - **Old encrypted messages.** Messages encrypted before HayChat added quantum-resistant keys
   (see [Encryption keys](#encryption-keys)) can be deleted all at once by the server's operator,
   in rooms and in direct conversations, with their files. They then read **Removed by the
@@ -630,9 +632,9 @@ people you mean.
 
 Admins are accounts holding the server's `admin` role; how to get the first one is in
 [deploy/README.md "First-Time Setup"](../deploy/README.md#first-time-setup). Admins can also
-give other accounts **roles** that let them manage rooms or room members, create invite codes or
-approve sign-ups (see [Roles](#roles)); such an account gets the matching controls below and a
-smaller Admin section.
+give other accounts **roles** that let them manage rooms or room members, create invite codes,
+approve sign-ups or delete other people's messages (see [Roles](#roles)); such an account gets the
+matching controls below and, for all but the last, a smaller Admin section.
 Every other account sees none of these controls, and the server checks the permission for every
 request. The rules the server enforces are in
 [rooms-and-accounts.md](rooms-and-accounts.md#admin-actions).
@@ -677,19 +679,24 @@ revoked). Clients whose selected room was deleted move to `#general`, or to the 
 
 The Edit room form's **Permissions…** opens the room's **Permissions** page: a row for
 **Everyone** and one per role, each with **Send messages**, **Speak in voice**, **Manage
-members**, **Edit room**, **Attach files**, **Share camera** and **Share screen**. A member may do what the Everyone row or any of their roles allows;
-nothing takes a permission away. **Save** stores the page and everyone in the room gets the change
-at once; **Back** returns to the form. **Permissions…** beside a room in
-[Server Settings → Admin](#server-settings--admin) opens the page too.
+members**, **Edit room**, **Attach files**, **Share camera**, **Share screen** and **Manage
+messages**. A member may do what the Everyone row or any of their roles allows; nothing takes a
+permission away. **Save** stores the page and everyone in the room gets the change at once;
+**Back** returns to the form. **Permissions…** beside a room in [Server Settings →
+Admin](#server-settings--admin) opens the page too.
 
 - Admins hold every room permission. A role with **Manage rooms** counts as **Edit room** in every
-  room, and one with **Manage room members** as **Manage members**.
+  room, one with **Manage room members** as **Manage members**, and one with **Manage messages**
+  as the room permission of that name.
 - **Edit room** lets a member open Edit room and change the name, description and type, and the
   room's permissions, but not who can join or the room's encryption, and not delete it.
 - A toggle you could not change yourself is greyed out: you can only give or take away a
   permission you hold (holders of Manage rooms may give Send messages, Speak in voice and Edit
   room).
 - **Manage members** in a room lets a member add and remove people there, as an admin would.
+- **Manage messages** lets the role's holders delete other people's messages in the room (see
+  [Deleting messages](#deleting-messages)). It is for roles only: the Everyone row's toggle is
+  always greyed out.
 - When another manager changes the room's permissions while the page is open, it shows theirs.
   Changes you had not saved are dropped then, and the page says "Changed by another manager.
   Reloaded.", so a save never replaces a change you have not seen. If you both save at the same
@@ -734,6 +741,12 @@ files and edit history; everyone in the room sees "Removed by the server" in its
 files are logged under **Removed files** with the reason "Message deleted". Direct messages can
 be deleted only by their author. See [Editing and deleting
 messages](#editing-and-deleting-messages).
+
+To let others help, give a role **Manage messages**: in [Roles](#roles) for every room its
+holders are in, or on one room's [Permissions](#room-permissions) page for that room only. The
+holders get **Delete message…** in the same menu, at once and without reconnecting, for other
+people's messages they can read. They cannot delete an admin's message, and the permission lets
+them do nothing else: not edit a message, not remove a single file, not see the Admin section.
 
 ### Removing Files and Storage
 
@@ -788,9 +801,11 @@ Under the accounts, admins see **Roles**: every role with what it allows and how
 hold it, **New role…**, and **Edit…** on each.
 
 - The role form has a **Name** (3 to 32 characters) and a checkbox per permission a role can
-  hold: **Manage rooms**, **Manage room members**, **Create invites** and **Approve sign-ups**
-  (see [Sign-up and Invites](#sign-up-and-invites)). **Create** or **Save** sends it,
-  **Delete…** asks for a second click, and **Cancel** closes it.
+  hold, with what it lets the role do under it: **Manage rooms**, **Manage room members**,
+  **Create invites** and **Approve sign-ups** (see [Sign-up and
+  Invites](#sign-up-and-invites)), and **Manage messages** (see [Deleting
+  Messages](#deleting-messages)). **Create** or **Save** sends it, **Delete…** asks for a second
+  click, and **Cancel** closes it.
 - `admin` is built in: its form shows every permission ticked and greyed, and it has no Save or
   Delete. Admins are made with **Make admin**.
 - Each account's row lists its roles ("Roles: …") and has **Roles…**, which opens a checkbox per

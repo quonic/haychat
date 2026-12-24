@@ -110,6 +110,7 @@ version below therefore needs clients and servers rebuilt together.
 | 40 | Sealed envelope version 2 (#247, post-quantum plan Q3, [below](#sealed-envelope-version-2-protocol-40)): every new direct message, sealed edit, SenderKey distribution, `RoomKeyForward` and voice key is a version 2 envelope, a signed core plus one hybrid ML-KEM-768 + X25519 wrap (1144 bytes) per recipient whose pin has an ML-KEM key; members without one get no wrap. The server refuses version 1 uploads, checks each wrap against the core's signed directory without any key, and delivers room key and voice key envelopes split: `RoomKeyEnvelope.wrap` and `ServerVoiceKeyPayload.wrap` carry the recipient's own wrap beside the core. Schema migration 22 (`room_key_envelope_wraps`, direct message envelopes up to 16 KiB, room key cores up to 12 KiB). No new message type. Stored version 1 envelopes keep opening |
 | 41 | Video limits and layers (#231, #233, in [Video](#video-protocol-36)): `ServerAuthSuccess.videoSession` (`VideoSessionLimits{maxPacketsPerSecond, maxKbps}`, the relay's per-session caps) and `VideoStreamInfo.temporalLayers` in `ServerVideoStreams`. No new message type and no schema migration |
 | 42 | Why a file was removed (#153, #167, [below](#why-a-file-was-removed-protocol-42)): `AttachmentRemovalKind` in `AttachmentRef.removalKind`, `ServerAttachmentRemoved.kind` and `ServerAttachmentRefused` (`removed`, `removalKind`), with schema migration 24 (`attachments.removal_kind`). The refusal of a message names it (#137, [below](#refused-messages-protocol-42)): `ServerProtocolError.clientMessageId`. No new message type |
+| 45 | Deleting other people's room messages as a permission (#154): `ServerPermission.ManageMessages` (9, [assignable](#roles-and-server-permissions-protocol-23)) and `RoomPermission.ManageMessages` (7, [for roles only](#room-permissions-and-role-rooms-protocol-24)); a [moderation delete](#editing-and-deleting-messages-protocol-30) is an admin's or a holder's. No new message type and no schema migration |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -289,7 +290,8 @@ role in the statement that reads or changes, so a holder of every other permissi
 Issue #138. Admins see past removals and their reasons in the client.
 
 - **The log.** `attachment_removals` (migration 16) keeps one row per removal: the blob, its
-  owner, the removing admin (none for `deploy/sql/remove-attachment.sql`, or for an admin
+  owner, the removing admin, or since protocol 45 the account that deleted its message with
+  ManageMessages (none for `deploy/sql/remove-attachment.sql`, or for an admin
   account deleted since), the time, the reason, the room or whether it was for a direct
   conversation, the message the file was on, and a plaintext file's name. An encrypted file's
   name is inside its message's seal, which the server cannot open, so it has none. The admin
@@ -410,8 +412,9 @@ admin", also one the server had lost and one whose message was deleted.
 ## Editing and deleting messages (protocol 30)
 
 Issue #76, plan `docs/plan/2026-11-19-message-edit-delete.md` (decisions D1-D14). The author
-edits and deletes their own room and direct messages; admins delete any room message. A delete
-leaves a tombstone with the same ID, so history pagination and read markers stay stable.
+edits and deletes their own room and direct messages; admins and (protocol 45, #154) holders of
+ManageMessages delete other people's room messages. A delete leaves a tombstone with the same
+ID, so history pagination and read markers stay stable.
 
 - **Edits.** `ClientEditRoomMessage{roomId, messageId, originalClientMessageId,
   clientMessageId, content, signature, sealed}` and `ClientEditDirectMessage{peerUserId,
@@ -445,27 +448,37 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
   with its message (#155, below).
 - **Deletes.** `ClientDeleteRoomMessage{roomId, messageId, originalClientMessageId,
   signature}`: the author signs (`signRoomMessageDelete`), in encrypted rooms too, and needs
-  only to be able to read the message; a zero signature asks for an admin's moderation delete
-  (D5; the admin role, checked in the statement; the admin need not be a member).
-  `ClientDeleteDirectMessage{peerUserId, messageId, originalClientMessageId, signature}`: only
-  the sender, always signed (`signDirectMessageDelete`). A delete erases the content, sealed
-  bytes, signature and every edit (D7); the tombstone keeps the ID, sender, time, client message
-  ID and chain position, so replay checks still hold. The client message IDs and chain
-  positions of its edits stay reserved in tables of their own
-  (`chat_message_removed_edits`, `direct_message_removed_edits`, schema migration 23, #155),
+  only to be able to read the message; a zero signature asks for a moderation delete (D5),
+  whose rules are below. `ClientDeleteDirectMessage{peerUserId, messageId,
+  originalClientMessageId, signature}`: only the sender, always signed
+  (`signDirectMessageDelete`). A delete erases the content, sealed bytes, signature and every
+  edit (D7); the tombstone keeps the ID, sender, time, client message ID and chain position, so
+  replay checks still hold. The client message IDs and chain positions of its edits stay
+  reserved in tables of their own (`chat_message_removed_edits`, `direct_message_removed_edits`,
+  schema migration 23, #155),
   which hold nothing else, so they appear in no edit history or count; edits deleted before
   that migration left no IDs to reserve. Its files become Removed tombstones in the
   same statement (D8), kind MessageDeleted: their downloads end with "The message with this file
   was deleted", the files are deleted, and every reader hears `ServerAttachmentRemoved` for each
-  before the tombstone. An admin's delete also writes the files to the removal log (reason
-  "Message deleted").
+  before the tombstone. A moderation delete also writes the files to the removal log (reason
+  "Message deleted"), with the account that deleted the message as the one that removed them.
+- **Moderation deletes** (protocol 45, #154). Everything is checked in the statement that
+  deletes. An admin deletes any room message and need not be a member. Any other account needs
+  `RoomPermission.ManageMessages` in that room, from a role's grant there or from
+  `ServerPermission.ManageMessages`, and membership of the room, also with the server
+  permission. It deletes only what it can read, so a message from before its From join cut is
+  "Message not found" like one that does not exist, and never an admin's message ("Only an admin
+  can delete an admin's message"). The permission allows no edit, nothing in direct
+  conversations and no `ClientAdminRemoveAttachment`. Encrypted rooms work the same: the delete
+  is unsigned there too. Who deleted the message is in the server's log and database only.
 - **Notices.** `ServerRoomMessageEdited{roomId, messageId, senderId, editCount, edit}` and
   `ServerRoomMessageDeleted{roomId, messageId, senderId, deletion}` go to every session of each
-  account that may read the message (room members past the From join cut) and to the admin who
-  deleted it; `ServerDirectMessageEdited{senderId, recipientId, messageId, editCount, edit}` and
-  `ServerDirectMessageDeleted{senderId, recipientId, messageId, deletion}` to both sides.
-  `MessageEdit{id, clientMessageId, timestamp, content, signature, sealed}` is one version;
-  `MessageDeletion{deletedAt, signature}` has a zero signature for an admin's delete.
+  account that may read the message (room members past the From join cut) and to the session
+  that deleted it, also an admin's outside the room; `ServerDirectMessageEdited{senderId,
+  recipientId, messageId, editCount, edit}` and `ServerDirectMessageDeleted{senderId,
+  recipientId, messageId, deletion}` to both sides. `MessageEdit{id, clientMessageId, timestamp,
+  content, signature, sealed}` is one version; `MessageDeletion{deletedAt, signature}` has a
+  zero signature for a moderation delete.
 - **History.** Room and direct history pages carry each message's `editCount`, its latest edit
   (`lastEdit`, D14) and whether it is a tombstone (`deleted`, `deletion`); a tombstone carries
   no content, sealed bytes, signature, attachments or edit. The conversation list carries the
@@ -480,8 +493,10 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
   (message N)", "Message not found (message N)", "You can only edit or delete your own messages
   (message N)", "This message was deleted (message N)", "An edit must be sealed exactly when its
   message is (message N)", "This message cannot be edited again (message N)", "Duplicate
-  message edit (message N)", "Admin permission required (message N)", and the D10 refusals of a
-  new message ("Not a room member", "You cannot send messages in this room", "Chat is disabled in
+  message edit (message N)", "Manage messages permission required (message N)" (a member's
+  moderation delete without the permission; anyone else's is "Not a room member (message N)"),
+  "Only an admin can delete an admin's message (message N)", and the D10 refusals of a new
+  message ("Not a room member", "You cannot send messages in this room", "Chat is disabled in
   this room", "Room key is out of date", "You no longer share a room with this person",
   "Invalid encrypted direct message") with " (message N)" added.
 - **Clients.** A client shows an edit only when its signature verifies against the author's
@@ -495,7 +510,8 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
   Every failure is final. A copy of an edit (the same client message ID, or chain position, as
   an earlier edit or as the message) is a replay and fails. A tombstone always hides the
   content: it reads "Message deleted" when the author's signature verifies, and "Removed by the
-  server" otherwise (D6). Clients cannot tell which admin removed a message.
+  server" otherwise (D6). Clients cannot tell who removed a message, nor whether it was an
+  admin.
 
 The server can still withhold edits, reorder them, show an older version as the latest, or
 delete a message and show it as "Removed by the server". It cannot forge an edit or an author's
@@ -544,8 +560,9 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#roles-and-permiss
 - **Permissions** are `common.ServerPermission` bit numbers carried as one unsigned integer, the
   `ServerPermissions` `bit_set` (u64), and stored as `server_roles.permissions` (BIGINT). Pinned
   values: ManageRooms 0, ManageRoomMembers 1, CreateInvites 2, ApproveRegistrations 3,
-  ManageRoles 4, ManageRegistration 5, KickUsers 6, BanUsers 7, RenameUsers 8. Only the first
-  four can be given to a role other than admin. Receivers drop unknown bits.
+  ManageRoles 4, ManageRegistration 5, KickUsers 6, BanUsers 7, RenameUsers 8, and (protocol 45)
+  ManageMessages 9. Only the first four and ManageMessages can be given to a role other than
+  admin. Receivers drop unknown bits.
 - `ServerAuthSuccess.permissions` and `ServerAccountUpdated.permissions` are the account's
   effective set (every bit for an admin). `ServerAccountUpdated` now also goes out when only the
   set changed. `isAdmin` stays.
@@ -574,13 +591,14 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#room-permissions)
 - **Room permissions** are `common.RoomPermission` bit numbers carried as one unsigned integer,
   the `RoomPermissions` `bit_set` (u64), and stored as `rooms.everyone_permissions` and
   `room_role_permissions.permissions` (BIGINT). Pinned values: SendMessages 0, SpeakInVoice 1,
-  ManageMembers 2, EditRoom 3, (protocol 27) AttachFiles 4, and (protocol 36) ShareCamera 5 and
-  ShareScreen 6. The default everyone grant is SendMessages + SpeakInVoice + AttachFiles +
-  ShareCamera + ShareScreen (migration 15 added AttachFiles to every room, migration 19 the two
-  share bits). Nothing checks the share bits until video streams exist (#89). Receivers drop
-  unknown bits.
+  ManageMembers 2, EditRoom 3, (protocol 27) AttachFiles 4, (protocol 36) ShareCamera 5 and
+  ShareScreen 6, and (protocol 45) ManageMessages 7. The default everyone grant is SendMessages
+  + SpeakInVoice + AttachFiles + ShareCamera + ShareScreen (migration 15 added AttachFiles to
+  every room, migration 19 the two share bits). Nothing checks the share bits until video
+  streams exist (#89). Receivers drop unknown bits.
 - `RoomSummary.myPermissions` is the receiving account's set in the room (server permissions
-  included: ManageRoomMembers gives ManageMembers, ManageRooms EditRoom, an admin every bit). It
+  included: ManageRoomMembers gives ManageMembers, ManageRooms EditRoom, ManageMessages the
+  room's ManageMessages, an admin every bit). It
   is filled in `ServerListRooms`, `ServerAdminRooms` and the creator's `ServerCreateRoom`; other
   payloads carry an empty set and a client keeps the one it has. A change of a room's grants,
   an account's roles, a role's deletion, the admin role or a role's server permissions sends
@@ -591,7 +609,9 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#room-permissions)
   permissions loses its grant), refuses a grant to an unknown or the built-in role ("Invalid
   role request") and any bit added or taken away that the requester may not grant ("You cannot
   grant a room permission you do not hold"; ManageRooms may grant SendMessages, SpeakInVoice,
-  EditRoom, AttachFiles, ShareCamera and ShareScreen). Both are answered by
+  EditRoom, AttachFiles, ShareCamera and ShareScreen). ManageMessages goes to roles only: an
+  `everyone` set with it is refused, also from an admin ("Only roles can be given Manage
+  messages"). Both are answered by
   `ServerAdminRoomPermissions{roomId, everyone, roles, accessRoleIds, myPermissions}` with the
   room's grants after the request, so an applied set is answered with exactly the grants it
   set. The answers come in the order of the requests; nothing in one says which it answers.
