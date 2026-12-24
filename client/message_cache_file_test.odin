@@ -7,6 +7,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // One conversation's cache file (message_cache_file.odin): what a restart reads back, and what
 // crashes, damage and deletions leave. The worker thread is not involved.
@@ -249,6 +250,25 @@ messageCacheTestNames :: proc(test: ^MessageCacheTest) -> []string {
 	return keyBackupTestNames(keyBackupTestJoin(test.root, "cache", "server"))
 }
 
+// The copies beside the file, which messageCacheTestOpen made just now, have that time.
+@(private = "file")
+messageCacheTestExpectStamped :: proc(
+	t: ^testing.T,
+	test: ^MessageCacheTest,
+	name: string,
+	loc := #caller_location,
+) {
+	path := keyBackupTestJoin(test.root, "cache", "server", name)
+	made, err := os.modification_time_by_path(path)
+	testing.expect_value(t, err, nil, loc = loc)
+	testing.expect_value(
+		t,
+		time.time_to_unix_nano(made) / 1000,
+		i64(MESSAGE_CACHE_TEST_NOW),
+		loc = loc,
+	)
+}
+
 @(test)
 testMessageCacheFileRestart :: proc(t: ^testing.T) {
 	test: MessageCacheTest
@@ -481,6 +501,7 @@ testMessageCacheFileDamage :: proc(t: ^testing.T) {
 		names := messageCacheTestNames(&test)
 		testing.expectf(t, len(names) == 2, "case %d: %v", number, names)
 		testing.expect(t, strings.has_suffix(names[1], MESSAGE_CACHE_DAMAGED_SUFFIX))
+		messageCacheTestExpectStamped(t, &test, names[1])
 		kept := keyBackupTestReadFile(keyBackupTestJoin(test.root, "cache", "server", names[1]))
 		lost := offsets[damage.last] - offsets[damage.first - 1]
 		testing.expect_value(t, len(kept), MESSAGE_CACHE_HEADER_SIZE + lost)
@@ -494,7 +515,7 @@ testMessageCacheFileDamage :: proc(t: ^testing.T) {
 }
 
 // Files that are not this conversation's, or that this profile's key does not open, are moved
-// aside and never deleted. A newer client's is left where it is.
+// aside for a week (testMessageCacheWorkerDeletesOldCopies). A newer client's is left where it is.
 @(test)
 testMessageCacheFileForeign :: proc(t: ^testing.T) {
 	test: MessageCacheTest
@@ -541,6 +562,9 @@ testMessageCacheFileForeign :: proc(t: ^testing.T) {
 		messageCacheTestWrite(&test, whole)
 		open(&test, change)
 		expectAside(t, &test, number + 1)
+		// Its week begins now, not when the last message was written into it.
+		name := fmt.tprintf("r5.hcmsgs.unreadable-%d", number + 1)
+		messageCacheTestExpectStamped(t, &test, name)
 	}
 	// No storage key at all, a changed header, and no header.
 	messageCacheTestWrite(&test, whole)
@@ -664,32 +688,40 @@ testMessageCacheFileAuthorDelete :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(messageCacheTestNames(&test)), 1)
 }
 
-// The author has another identity key by now: a delete signed with the one the message was verified
-// with is the author's as well, and one signed with neither is only the server's word.
+// The author has another identity key by now, or none that this client knows: a delete signed with
+// the one the message was verified with is no more than the server's word, which the server can
+// take back.
 @(test)
 testMessageCacheFileEarlierIdentityDelete :: proc(t: ^testing.T) {
 	test: MessageCacheTest
 	messageCacheTestInit(&test, "hc_cache_earlier_delete")
 	defer messageCacheTestDeinit(&test)
 	messageCacheTestPut(&test, 1, 3)
-	newPin := common.IdentityPublicKeyBytes(0x77)
-	for pin, index in ([]Maybe(common.IdentityPublicKeyBytes){newPin, nil}) {
+	pins := []Maybe(common.IdentityPublicKeyBytes) {
+		common.IdentityPublicKeyBytes(0x77),
+		nil,
+		test.publicKey,
+	}
+	for pin, index in pins {
 		remove := messageCacheTestRemove(&test, index + 1, true)
 		remove.identityKey = pin
 		err := MessageCacheConversation_remove(&test.conversation, remove, MESSAGE_CACHE_TEST_NOW)
 		testing.expect_value(t, err, nil)
-		messageCacheTestExpect(t, &test, index + 1, index + 1, .DeletedByAuthor)
 	}
-	remove := messageCacheTestRemove(&test, 3, true)
-	remove.identityKey = newPin
-	remove.signature[0] ~= 1
-	err := MessageCacheConversation_remove(&test.conversation, remove, MESSAGE_CACHE_TEST_NOW)
-	testing.expect_value(t, err, nil)
 	testing.expect_value(
 		t,
 		MessageCacheIndex_counts(test.conversation.index),
-		MessageCacheCounts{hidden = 1, erased = 2},
+		MessageCacheCounts{hidden = 2, erased = 1},
 	)
+	messageCacheTestExpect(t, &test, 3, 3, .DeletedByAuthor)
+	for number in 1 ..= 2 {
+		ref := messageCacheTestRef(number)
+		err := MessageCacheConversation_relist(&test.conversation, ref, MESSAGE_CACHE_TEST_NOW)
+		testing.expect_value(t, err, nil)
+	}
+	messageCacheTestExpect(t, &test, 1, 2)
+	messageCacheTestRestart(&test, MESSAGE_CACHE_TEST_NOW + MESSAGE_CACHE_HOLD_US)
+	messageCacheTestExpect(t, &test, 1, 2)
 	free_all(context.temp_allocator)
 }
 
@@ -871,7 +903,8 @@ failFlushAt :: proc(step: FileWriteStep, path: string) -> bool {
 	return failingFlushes == failingFlushAt
 }
 
-// A full disk, or a failed fsync, leaves the file as it was, and the message is taken later.
+// A full disk, or a failed fsync, leaves the file as it was, and the message is taken later. An
+// author's delete erases all the same, and what it left out is written when there is room again.
 @(test)
 testMessageCacheFileFailedWrites :: proc(t: ^testing.T) {
 	test: MessageCacheTest
@@ -894,18 +927,216 @@ testMessageCacheFileFailedWrites :: proc(t: ^testing.T) {
 	testing.expect(t, slice.equal(messageCacheTestRead(&test), before), "expected it unchanged")
 	testing.expect_value(t, len(messageCacheTestNames(&test)), 1)
 
-	// The Removed record did not reach the disk: nothing is erased.
+	// The Removed record did not reach the disk: the message is erased without it.
+	offsets := messageCacheTestOffsets(before)
 	failingFlushes = 0
 	remove := messageCacheTestRemove(&test, 2, true)
 	err := MessageCacheConversation_remove(conversation, remove, MESSAGE_CACHE_TEST_NOW)
 	testing.expect(t, err != nil, "expected an error")
-	testing.expect(t, slice.equal(messageCacheTestRead(&test), before), "expected it unchanged")
+	erased := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	testing.expect_value(t, len(erased), len(before))
+	testing.expect(
+		t,
+		messageCacheTestIsErased(before, erased, offsets[1], offsets[2]) &&
+		slice.equal(erased[:offsets[1]], before[:offsets[1]]) &&
+		slice.equal(erased[offsets[2]:], before[offsets[2]:]),
+		"expected message 2 erased and nothing else changed",
+	)
+	messageCacheTestExpect(t, &test, 2, 2, .DeletedByAuthor)
+	testing.expect(t, MessageCacheConversation_owes(conversation), "expected its record owed")
+	// So does the next one, whose first flush fails with the record that is owed.
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Flush
+	}
+	remove = messageCacheTestRemove(&test, 4, true)
+	err = MessageCacheConversation_remove(conversation, remove, MESSAGE_CACHE_TEST_NOW)
+	testing.expect(t, err != nil, "expected an error")
+	erased = slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	testing.expect(
+		t,
+		messageCacheTestIsErased(before, erased, offsets[3], offsets[4]),
+		"expected message 4 erased",
+	)
 	fileWriteTestHook = nil
-	messageCacheTestExpect(t, &test, 1, 5)
-	messageCacheTestPut(&test, 6, 6)
+
+	// Ended before there was room again: the zeros cost the two messages and nothing else.
+	expected := conversation.expected
 	messageCacheTestRestart(&test)
+	testing.expect_value(t, conversation.damage, MessageCacheDamage{.Records})
+	messageCacheTestExpect(t, &test, 1, 1)
+	messageCacheTestExpect(t, &test, 2, 2, .Missing)
+	messageCacheTestExpect(t, &test, 3, 3)
+	messageCacheTestExpect(t, &test, 4, 4, .Missing)
+	messageCacheTestExpect(t, &test, 5, 5)
+	testing.expect_value(t, len(messageCacheTestNames(&test)), 1)
+
+	// Room again: the next append brings the records that are owed.
+	messageCacheTestClose(&test)
+	messageCacheTestWrite(&test, before)
+	conversation.expected = expected
+	messageCacheTestOpen(&test)
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Flush
+	}
+	for number in ([]int{2, 4}) {
+		remove = messageCacheTestRemove(&test, number, true)
+		err = MessageCacheConversation_remove(conversation, remove, MESSAGE_CACHE_TEST_NOW)
+		testing.expect(t, err != nil, "expected an error")
+	}
+	fileWriteTestHook = nil
+	messageCacheTestPut(&test, 6, 6)
+	testing.expect(t, !MessageCacheConversation_owes(conversation), "expected them written")
+	for _ in 0 ..< 2 {
+		messageCacheTestExpect(t, &test, 2, 2, .DeletedByAuthor)
+		messageCacheTestExpect(t, &test, 4, 4, .DeletedByAuthor)
+		messageCacheTestExpect(t, &test, 5, 6)
+		messageCacheTestRestart(&test)
+		testing.expect_value(t, conversation.damage, MessageCacheDamage{})
+	}
+
+	// One that the server had removed comes back when the server lists it again, also when its
+	// erasure was not written down yet.
+	remove = messageCacheTestRemove(&test, 5, false)
+	err = MessageCacheConversation_remove(conversation, remove, MESSAGE_CACHE_TEST_NOW)
+	testing.expect_value(t, err, nil)
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Flush
+	}
+	MessageCacheConversation_expire(
+		conversation,
+		MESSAGE_CACHE_TEST_NOW + MESSAGE_CACHE_HOLD_US,
+	)
+	fileWriteTestHook = nil
+	testing.expect(t, MessageCacheConversation_owes(conversation), "expected its record owed")
+	messageCacheTestPut(&test, 5, 5)
+	messageCacheTestExpect(t, &test, 5, 5)
+	messageCacheTestRestart(&test)
+	messageCacheTestExpect(t, &test, 5, 6)
+}
+
+// What did not read may be what somebody deletes: their delete takes the copies of the damaged
+// parts, also when the file does not know the message. Nobody else's word does.
+@(test)
+testMessageCacheFileDeleteReachesDamagedParts :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_delete_damaged")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 5)
+	conversation := &test.conversation
+	offsets := messageCacheTestOffsets(messageCacheTestRead(&test))
+	damage :: proc(test: ^MessageCacheTest, offset: int) {
+		data := slice.clone(messageCacheTestRead(test), context.temp_allocator)
+		messageCacheTestClose(test)
+		data[offset] ~= 1
+		messageCacheTestWrite(test, data)
+		messageCacheTestOpen(test)
+	}
+	remove :: proc(t: ^testing.T, test: ^MessageCacheTest, remove: MessageCacheRemove) {
+		err := MessageCacheConversation_remove(&test.conversation, remove, MESSAGE_CACHE_TEST_NOW)
+		testing.expect_value(t, err, nil)
+	}
+	damage(&test, offsets[1] + 100)
+	testing.expect_value(t, len(messageCacheTestNames(&test)), 2)
+	stray := keyBackupTestJoin(test.root, "cache", "server", "r5.hcmsgs.mine.damaged")
+	other := keyBackupTestJoin(test.root, "cache", "server", "r55.hcmsgs.0a1b2c3d.damaged")
+	for path in ([]string{stray, other}) {
+		assert(os.write_entire_file(path, "theirs") == nil, "expected a file")
+	}
+
+	// The server's word, a delete under another key, and one of another message.
+	remove(t, &test, messageCacheTestRemove(&test, 2, false))
+	forged := messageCacheTestRemove(&test, 2, true)
+	forged.identityKey = common.IdentityPublicKeyBytes(0x77)
+	remove(t, &test, forged)
+	forged = messageCacheTestRemove(&test, 2, true)
+	forged.clientMessageID = messageCacheTestID(3)
+	remove(t, &test, forged)
+	testing.expect_value(t, len(messageCacheTestNames(&test)), 4)
+	// The lost message's own, after a restart too.
+	messageCacheTestRestart(&test)
+	remove(t, &test, messageCacheTestRemove(&test, 2, true))
+	names := messageCacheTestNames(&test)
+	testing.expect(
+		t,
+		slice.equal(
+			names,
+			[]string{"r5.hcmsgs", "r5.hcmsgs.mine.damaged", "r55.hcmsgs.0a1b2c3d.damaged"},
+		),
+		fmt.tprint("expected only this conversation's damaged part gone, got", names),
+	)
+	// And that of a message which is in the file again.
+	offsets = messageCacheTestOffsets(messageCacheTestRead(&test))
+	damage(&test, offsets[1] + 100)
+	messageCacheTestPut(&test, 3, 3)
+	testing.expect_value(t, len(messageCacheTestNames(&test)), 4)
+	remove(t, &test, messageCacheTestRemove(&test, 3, true))
+	testing.expect_value(t, len(messageCacheTestNames(&test)), 3)
+	messageCacheTestExpect(t, &test, 1, 1)
+	messageCacheTestExpect(t, &test, 4, 5)
+}
+
+// The key store hears of a file up to ten seconds after it was made. When the client ends before
+// that, the file is still known as the successor of the one the key store names, also when it was
+// written anew twice.
+@(test)
+testMessageCacheFileRewrittenTwice :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_rewritten")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 3)
+	conversation := &test.conversation
+	messageCacheTestRestart(&test)
+	expected := conversation.expected
+	for _ in 0 ..< 2 {
+		testing.expect(t, MessageCacheConversation_rewrite(conversation, test.storageKey))
+	}
+	messageCacheTestClose(&test)
+	conversation.expected = expected
+	messageCacheTestOpen(&test)
 	testing.expect_value(t, conversation.damage, MessageCacheDamage{})
-	messageCacheTestExpect(t, &test, 1, 6)
+	// Told in between: only the file it was told of counts.
+	conversation.isReported = true
+	messageCacheTestRestart(&test)
+	reported := conversation.expected
+	testing.expect(t, MessageCacheConversation_rewrite(conversation, test.storageKey))
+	for known, index in ([]MessageCacheExpected{reported, expected}) {
+		messageCacheTestClose(&test)
+		conversation.expected = known
+		messageCacheTestOpen(&test)
+		testing.expect_value(
+			t,
+			conversation.damage,
+			index == 0 ? MessageCacheDamage{} : MessageCacheDamage{.OtherFile},
+		)
+	}
+	messageCacheTestExpect(t, &test, 1, 3)
+}
+
+// A part full of frames that claim half a megabyte each: the search for the next record gives up
+// on frames of that size, and still finds the record behind them. (Trying each of them would take
+// minutes.)
+@(test)
+testMessageCacheFileManyFalseFrames :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_false_frames")
+	defer messageCacheTestDeinit(&test)
+	messageCacheTestPut(&test, 1, 3)
+	whole := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	offsets := messageCacheTestOffsets(whole)
+	FRAME :: 48
+	junk := make([]u8, 1024 * 1024 / FRAME * FRAME, context.temp_allocator)
+	for offset := 0; offset < len(junk); offset += FRAME {
+		copy(junk[offset:], MESSAGE_CACHE_RECORD_MAGIC)
+		endian.unchecked_put_u32le(junk[offset + 4:], 512 * 1024 + 1)
+		junk[offset + 8] = u8(MessageCacheRecordKind.Message)
+	}
+	messageCacheTestClose(&test)
+	parts := [][]u8{whole[:offsets[1]], junk, whole[offsets[1]:]}
+	messageCacheTestWrite(&test, slice.concatenate(parts, context.temp_allocator))
+	test.conversation.expected = {}
+	messageCacheTestOpen(&test)
+	testing.expect_value(t, test.conversation.damage, MessageCacheDamage{.Records})
+	messageCacheTestExpect(t, &test, 1, 3)
 }
 
 // Record kinds and evidence of a later build are skipped, are no damage, and survive a rewrite.
@@ -968,6 +1199,12 @@ testMessageCacheFileNames :: proc(t: ^testing.T) {
 		{"r5.hcmsgs.0a1b2c3d.damaged", .Room, 5, true, true},
 		{"d5.hcmsgs.unreadable-2", .Direct, 5, true, true},
 		{"r5.hcmsgs.bak", {}, 0, false, false},
+		{"r5.hcmsgs.mine.damaged", {}, 0, false, false},
+		{"r5.hcmsgs.0a1b2c3d.damaged.old", {}, 0, false, false},
+		{"r5.hcmsgs.0A1B2C3D.damaged", {}, 0, false, false},
+		{"r5.hcmsgs.damaged", {}, 0, false, false},
+		{"r5.hcmsgs.unreadable-", {}, 0, false, false},
+		{"r5.hcmsgs.unreadable-2 copy", {}, 0, false, false},
 		{"r05.hcmsgs", {}, 0, false, false},
 		{"r.hcmsgs", {}, 0, false, false},
 		{"x5.hcmsgs", {}, 0, false, false},

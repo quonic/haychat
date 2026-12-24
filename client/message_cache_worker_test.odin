@@ -10,8 +10,8 @@ import "core:testing"
 import "core:time"
 
 // The message cache's worker (message_cache_worker.odin) on its own thread, as the client runs it:
-// what it was asked for is on the disk when it ends, key stores are written in order, and what it
-// cannot write it says once.
+// what it was asked for is on the disk when it ends, key stores are written in order and before
+// anything else, what it cannot write it says once, and what did not read is deleted after a week.
 
 @(private = "file")
 CACHE_WORKER_TEST_TIMEOUT :: 20 * time.Second
@@ -227,6 +227,151 @@ testMessageCacheWorkerWritesKeyStoresInOrder :: proc(t: ^testing.T) {
 }
 
 @(private = "file", thread_local)
+cacheWorkerTestFlushed: [dynamic]string // Temp-allocated
+// Given a key store in the middle of the first append to a cache file.
+@(private = "file", thread_local)
+cacheWorkerTestInterrupted: ^MessageCacheWorker
+
+// A pin or a room's head never waits behind the cache's own work: key stores are written before
+// the first of what is queued, and between any two of it.
+@(test)
+testMessageCacheWorkerWritesKeyStoresFirst :: proc(t: ^testing.T) {
+	test: CacheWorkerTest
+	messageCacheTestInit(&test.source, "hc85_worker_stores_first")
+	test.root = test.source.root
+	defer cacheWorkerTestDeinit(&test)
+	test.worker = MessageCacheWorker_start(keyBackupTestJoin(test.root, "cache"), threaded = false)
+	cacheWorkerTestFlushed = make([dynamic]string, context.temp_allocator)
+	defer cacheWorkerTestFlushed = {}
+	for digit, index in ([]string{"a", "b"}) {
+		conversation := cacheWorkerTestConversation(&test, cacheWorkerTestFingerprint(digit))
+		message := messageCacheTestMessage(&test.source, index + 1)
+		MessageCacheWorker_put(test.worker, conversation, message)
+		MessageCacheWorker_requestStats(test.worker, conversation)
+	}
+	first := keyBackupTestJoin(test.root, "keys", "first.json")
+	MessageCacheWorker_saveKeyStore(test.worker, first, slice.clone([]u8{1}))
+	cacheWorkerTestInterrupted = test.worker
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		if step != .Flush {
+			return false
+		}
+		// A new cache file is flushed once with its header, then with its first append.
+		isAppend :=
+			strings.has_suffix(path, MESSAGE_CACHE_FILE_SUFFIX) &&
+			slice.contains(cacheWorkerTestFlushed[:], path)
+		append(&cacheWorkerTestFlushed, strings.clone(path, context.temp_allocator))
+		if isAppend && cacheWorkerTestInterrupted != nil {
+			worker := cacheWorkerTestInterrupted
+			cacheWorkerTestInterrupted = nil
+			directory := messageCacheDirectoryOf(cacheWorkerTestFlushed[0])
+			second := keyBackupTestJoin(directory, "second.json")
+			MessageCacheWorker_saveKeyStore(worker, second, slice.clone([]u8{2}))
+		}
+		return false
+	}
+	defer fileWriteTestHook = nil
+	MessageCacheWorker_pump(test.worker, true)
+	names := make([dynamic]string, context.temp_allocator)
+	for path in cacheWorkerTestFlushed {
+		append(&names, path[len(test.root) + 1:][:6])
+	}
+	expected := []string {
+		"keys/f",
+		"storag",
+		"cache/",
+		"cache/",
+		"keys/s",
+		"cache/",
+		"cache/",
+	}
+	testing.expectf(t, slice.equal(names[:], expected), "got %v", names)
+}
+
+// What did not read, and a damaged storage.key, go a week after they were made; files of the
+// user's never do. A storage.key that others can read is closed to them.
+@(test)
+testMessageCacheWorkerDeletesOldCopies :: proc(t: ^testing.T) {
+	test: CacheWorkerTest
+	messageCacheTestInit(&test.source, "hc85_worker_copies")
+	test.root = test.source.root
+	defer cacheWorkerTestDeinit(&test)
+	fingerprint := cacheWorkerTestFingerprint("d")
+	directory := keyBackupTestJoin(test.root, "cache", fingerprint)
+	assert(os.make_directory_all(directory) == nil, "expected a directory")
+	random := strings.repeat("0123456789abcdef", 2, context.temp_allocator)
+	names := []string {
+		"r5.hcmsgs.0a1b2c3d.damaged",
+		"d7.hcmsgs.unreadable-12",
+		"r5.hcmsgs.mine.damaged",
+		"notes.txt",
+	}
+	keys := []string{fmt.tprintf("storage.key.damaged-%s", random), "storage.key.damaged-mine"}
+	now := i64(MESSAGE_CACHE_TEST_NOW)
+	start :: proc(test: ^CacheWorkerTest, nowUS: i64) {
+		if test.worker != nil {
+			cacheWorkerTestStop(test)
+		}
+		cacheDir := keyBackupTestJoin(test.root, "cache")
+		test.worker = MessageCacheWorker_start(cacheDir, threaded = false)
+		test.worker.clockUS = nowUS
+		MessageCacheWorker_pump(test.worker, false)
+	}
+	for madeUS in ([]i64{now, now + 3 * MESSAGE_CACHE_HOLD_US}) {
+		for name in names {
+			path := keyBackupTestJoin(directory, name)
+			assert(os.write_entire_file(path, "old") == nil, "expected a file")
+			assert(messageCacheStampCopy(path, madeUS) == nil, "expected its time")
+		}
+		for name in keys {
+			path := keyBackupTestJoin(test.root, name)
+			assert(os.write_entire_file(path, "old") == nil, "expected a file")
+			assert(messageCacheStampCopy(path, madeUS) == nil, "expected its time")
+		}
+		// Made in the future says that the clock was wrong: the week starts again.
+		start(&test, now)
+		start(&test, now + MESSAGE_CACHE_HOLD_US - 1_000_000)
+		testing.expect_value(t, len(keyBackupTestNames(directory)), 4)
+		testing.expect_value(t, len(keyBackupTestNames(test.root)), 3)
+		start(&test, now + MESSAGE_CACHE_HOLD_US)
+		testing.expect(
+			t,
+			slice.equal(keyBackupTestNames(directory), []string{"notes.txt", names[2]}) &&
+			slice.equal(keyBackupTestNames(test.root), []string{"cache", keys[1]}),
+			"expected only what is not the client's left",
+		)
+	}
+
+	conversation := cacheWorkerTestConversation(&test, fingerprint)
+	MessageCacheWorker_put(test.worker, conversation, messageCacheTestMessage(&test.source, 1))
+	storageKeyPath := keyBackupTestJoin(test.root, STORAGE_KEY_FILE_NAME)
+	when ODIN_OS != .Windows {
+		cacheWorkerTestStop(&test)
+		assert(os.change_mode(storageKeyPath, os.perm(0o644)) == nil, "expected its mode")
+		start(&test, now)
+		conversation = cacheWorkerTestConversation(&test, fingerprint)
+		MessageCacheWorker_pump(test.worker, true)
+		info, statErr := os.stat(storageKeyPath, context.temp_allocator)
+		testing.expect_value(t, statErr, nil)
+		testing.expect_value(t, info.mode, os.perm(0o600))
+	}
+	testing.expect_value(t, MessageCacheIndex_counts(conversation.index).messages, 1)
+	// A damaged one is moved aside, and its week begins then.
+	cacheWorkerTestStop(&test)
+	assert(os.write_entire_file(storageKeyPath, "damaged") == nil, "expected it written")
+	start(&test, now)
+	cacheWorkerTestConversation(&test, fingerprint)
+	start(&test, now + MESSAGE_CACHE_HOLD_US - 1_000_000)
+	testing.expect_value(t, len(keyBackupTestNames(test.root)), 3)
+	start(&test, now + MESSAGE_CACHE_HOLD_US)
+	testing.expect(
+		t,
+		slice.equal(keyBackupTestNames(test.root), []string{"cache", keys[1]}),
+		"expected the damaged storage key deleted after a week",
+	)
+}
+
+@(private = "file", thread_local)
 cacheWorkerTestDiskIsFull: bool
 
 // A disk that takes nothing is said once, the client goes on without the cache, and once there is
@@ -277,5 +422,18 @@ testMessageCacheWorkerSaysOnceThatItCannotWrite :: proc(t: ^testing.T) {
 	cacheWorkerTestDiskIsFull = true
 	put(&test, conversation, 3)
 	testing.expect_value(t, failures(test.worker), 1)
+
+	// A message that is deleted now is erased, and that is written down once anything is written
+	// again, in another conversation too.
+	remove := messageCacheTestRemove(&test.source, 1, true)
+	MessageCacheWorker_remove(test.worker, conversation, remove)
+	testing.expect_value(t, failures(test.worker), 0)
+	testing.expect_value(t, MessageCacheIndex_counts(conversation.index).erased, 1)
+	testing.expect(t, MessageCacheConversation_owes(conversation), "expected its record owed")
 	cacheWorkerTestDiskIsFull = false
+	other := cacheWorkerTestConversation(&test, cacheWorkerTestFingerprint("d"))
+	put(&test, other, 4)
+	MessageCacheWorker_requestStats(test.worker, other)
+	MessageCacheWorker_pump(test.worker, false)
+	testing.expect(t, !MessageCacheConversation_owes(conversation), "expected it written")
 }

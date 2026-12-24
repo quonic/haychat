@@ -22,7 +22,8 @@ import "core:time"
 MESSAGE_CACHE_COLLECT_TIME :: 50 * time.Millisecond
 // How often at most the key store hears of new file ends (design 4.4).
 MESSAGE_CACHE_REPORT_INTERVAL :: 10 * time.Second
-// How often hidden messages are looked at whose time may be up.
+// How often hidden messages, and copies of what did not read, are looked at whose time may be up;
+// also when the worker starts.
 MESSAGE_CACHE_EXPIRE_INTERVAL :: time.Hour
 
 MessageCacheCommandKind :: enum u8 {
@@ -169,7 +170,6 @@ MessageCacheWorker_start :: proc(
 	)
 	worker.wake = wake
 	worker.wakeData = wakeData
-	worker.lastExpire = time.tick_now()
 	if threaded {
 		worker.thread = thread.create_and_start_with_data(worker, messageCacheRun, context)
 	}
@@ -416,6 +416,9 @@ messageCacheRun :: proc(data: rawptr) {
 // How long until something is due that no command announces.
 @(private = "file")
 messageCacheNextDeadline :: proc(worker: ^MessageCacheWorker) -> time.Duration {
+	if worker.lastExpire == {} {
+		return 0
+	}
 	wait := MESSAGE_CACHE_EXPIRE_INTERVAL - time.tick_since(worker.lastExpire)
 	if len(worker.dirty) > 0 {
 		wait = min(wait, MESSAGE_CACHE_COLLECT_TIME - time.tick_since(worker.dirtySince))
@@ -437,8 +440,11 @@ messageCacheUntilReport :: proc(worker: ^MessageCacheWorker) -> time.Duration {
 	return MESSAGE_CACHE_REPORT_INTERVAL - time.tick_since(worker.lastReport)
 }
 
-// One round: every queued command, and what became due. everything also does what would wait.
+// One round: every queued command, and what became due. everything also does what would wait. The
+// key stores come first, and again after every command: a pin, a trust decision or a room's head
+// must not wait while a large file is read or written anew.
 MessageCacheWorker_pump :: proc(worker: ^MessageCacheWorker, everything: bool) {
+	messageCacheWriteKeyStores(worker)
 	commands: [dynamic]MessageCacheCommand
 	defer delete(commands)
 	{
@@ -452,17 +458,25 @@ MessageCacheWorker_pump :: proc(worker: ^MessageCacheWorker, everything: bool) {
 		}
 		messageCacheHandle(worker, &command)
 		MessageCacheCommand_deinit(&command)
+		messageCacheWriteKeyStores(worker)
 	}
 	if everything || time.tick_since(worker.dirtySince) >= MESSAGE_CACHE_COLLECT_TIME {
 		messageCacheFlushDirty(worker)
 	}
-	messageCacheWriteKeyStores(worker)
-	if time.tick_since(worker.lastExpire) >= MESSAGE_CACHE_EXPIRE_INTERVAL {
+	isExpireDue :=
+		worker.lastExpire == {} ||
+		time.tick_since(worker.lastExpire) >= MESSAGE_CACHE_EXPIRE_INTERVAL
+	if isExpireDue {
 		worker.lastExpire = time.tick_now()
+		messageCacheExpireCopies(worker)
 		for conversation in worker.conversations {
 			MessageCacheConversation_expire(conversation, messageCacheNowUS(worker))
 			MessageCacheConversation_rewriteWhenDue(conversation, worker.storageKey)
+			messageCacheWriteKeyStores(worker)
 		}
+	}
+	if everything || isExpireDue {
+		messageCacheWriteOwed(worker)
 	}
 	if everything || messageCacheUntilReport(worker) <= 0 {
 		messageCacheReport(worker)
@@ -564,7 +578,8 @@ messageCacheHandle :: proc(worker: ^MessageCacheWorker, command: ^MessageCacheCo
 }
 
 // A failed write is said once, until one works again. What could not be cached is still on the
-// server and is taken the next time it is shown, and so is what could not be removed.
+// server and is taken the next time it is shown, and so is what could not be hidden. An erased
+// message's Removed record is owed (messageCacheWriteOwed).
 @(private = "file")
 messageCacheNoteWrite :: proc(worker: ^MessageCacheWorker, err: os.Error) {
 	if err == nil {
@@ -584,12 +599,24 @@ messageCacheFlushDirty :: proc(worker: ^MessageCacheWorker) {
 	for conversation in worker.dirty {
 		hadRecords := len(conversation.pendingRecords) > 0
 		err := MessageCacheConversation_flush(conversation)
-		if err == nil && hadRecords {
+		if err == nil && hadRecords && worker.writeFailed {
+			// There is room again.
 			worker.writeFailed = false
+			messageCacheWriteOwed(worker)
 		}
 		messageCacheNoteWrite(worker, err)
 	}
 	clear(&worker.dirty)
+}
+
+// Writes the Removed records that the disk did not take when their messages were erased.
+@(private = "file")
+messageCacheWriteOwed :: proc(worker: ^MessageCacheWorker) {
+	for conversation in worker.conversations {
+		if MessageCacheConversation_owes(conversation) {
+			messageCacheNoteWrite(worker, MessageCacheConversation_flush(conversation))
+		}
+	}
 }
 
 @(private = "file")
@@ -599,6 +626,7 @@ messageCacheReport :: proc(worker: ^MessageCacheWorker) {
 			continue
 		}
 		conversation.reportDue = false
+		conversation.isReported = conversation.handle != nil
 		worker.lastReport = time.tick_now()
 		report := MessageCacheReport {
 			fileID       = conversation.header.fileID,
@@ -634,6 +662,26 @@ messageCacheWriteKeyStores :: proc(worker: ^MessageCacheWorker) {
 // ── storage.key ──────────────────────────────────────────────────
 
 @(private = "file")
+STORAGE_KEY_DAMAGED_SUFFIX :: ".damaged-"
+
+// The client writes it 0600. A copied profile, or an archive that was unpacked, may have made it
+// readable for others.
+@(private = "file")
+messageCacheTightenStorageKey :: proc(path: string) {
+	when ODIN_OS != .Windows {
+		info, statErr := os.stat(path, context.temp_allocator)
+		if statErr != nil || info.mode & os.perm(0o077) == {} {
+			return
+		}
+		if err := os.change_mode(path, os.perm(0o600)); err != nil {
+			fmt.println("[Warning] Others on this computer may be able to read storage.key:", err)
+			return
+		}
+		fmt.println("[Warning] Others on this computer could read storage.key; not any more")
+	}
+}
+
+@(private = "file")
 messageCacheReadStorageKey :: proc(worker: ^MessageCacheWorker) {
 	if worker.storageKeyState != .NotRead {
 		return
@@ -652,6 +700,7 @@ messageCacheReadStorageKey :: proc(worker: ^MessageCacheWorker) {
 		worker.storageKeyState = .Unusable
 		return
 	}
+	messageCacheTightenStorageKey(worker.storageKeyPath)
 	problem: StorageKeyProblem
 	worker.storageKey, problem = storageKeyDecode(data)
 	switch problem {
@@ -661,13 +710,15 @@ messageCacheReadStorageKey :: proc(worker: ^MessageCacheWorker) {
 		fmt.println("[Info] A newer HayChat wrote storage.key; messages are not cached")
 		worker.storageKeyState = .Unusable
 	case .Damaged:
-		// Kept: somebody may still make sense of it. The cache files it opened are moved aside
-		// when they are wanted.
+		// Kept for a week: somebody may still make sense of it. The cache files it opened are
+		// moved aside when they are wanted, and kept as long.
 		random, randomOK := newRandomName()
 		defer delete(random)
-		aside := strings.concatenate({worker.storageKeyPath, ".damaged-", random})
+		aside := strings.concatenate({worker.storageKeyPath, STORAGE_KEY_DAMAGED_SUFFIX, random})
 		defer delete(aside)
-		if !randomOK || os.rename(worker.storageKeyPath, aside) != nil {
+		if !randomOK ||
+		   messageCacheStampCopy(worker.storageKeyPath, messageCacheNowUS(worker)) != nil ||
+		   os.rename(worker.storageKeyPath, aside) != nil {
 			worker.storageKeyState = .Unusable
 			return
 		}
@@ -727,6 +778,57 @@ messageCacheDeleteTemporaryFiles :: proc(worker: ^MessageCacheWorker) {
 	messageCacheEachServer(worker, nil, proc(data: rawptr, fingerprint, path: string) {
 		removeLeftoverTemporaryFiles(path)
 	})
+}
+
+// Deletes the copies of what did not read (message_cache_file.odin) and of a damaged storage.key,
+// MESSAGE_CACHE_HOLD_US after they were made. One from the future says that the clock was wrong
+// then or is now, and the time starts again.
+@(private = "file")
+messageCacheExpireCopies :: proc(worker: ^MessageCacheWorker) {
+	expireIn :: proc(directory: string, nowUS: i64, isCopy: proc(name: string) -> bool) {
+		entries, readErr := os.read_all_directory_by_path(directory, context.allocator)
+		if readErr != nil {
+			return
+		}
+		defer os.file_info_slice_delete(entries, context.allocator)
+		for entry in entries {
+			madeUS := time.time_to_unix_nano(entry.modification_time) / 1000
+			age := nowUS - madeUS
+			if entry.type != .Regular ||
+			   !isCopy(entry.name) ||
+			   (age >= 0 && age < MESSAGE_CACHE_HOLD_US) {
+				continue
+			}
+			path := messageCacheJoinPath(directory, entry.name)
+			defer delete(path)
+			err: os.Error
+			if age < 0 {
+				err = messageCacheStampCopy(path, nowUS)
+			} else {
+				fmt.println("[Info] Deleting what did not read a week ago:", path)
+				err = os.remove(path)
+			}
+			if err != nil {
+				fmt.println("[Warning] An old copy of a message cache file is left:", err)
+			}
+		}
+	}
+	nowUS := messageCacheNowUS(worker)
+	messageCacheEachServer(worker, &nowUS, proc(data: rawptr, fingerprint, path: string) {
+		expireIn(path, (^i64)(data)^, proc(name: string) -> bool {
+			_, _, isCopy, _ := messageCacheParseFileName(name)
+			return isCopy
+		})
+	})
+	expireIn(
+		messageCacheDirectoryOf(worker.storageKeyPath),
+		nowUS,
+		proc(name: string) -> bool {
+			PREFIX :: STORAGE_KEY_FILE_NAME + STORAGE_KEY_DAMAGED_SUFFIX
+			random := strings.trim_prefix(name, PREFIX)
+			return len(random) < len(name) && randomNameIsValid(random)
+		},
+	)
 }
 
 @(private = "file")

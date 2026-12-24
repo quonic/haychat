@@ -8,6 +8,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:time"
 
 // One conversation's cache file (#85, docs/plan/2026-12-24-forward-secrecy.md 4.3 to 4.6; the
 // layouts are message_cache_format.odin's): reading it, appending to it, erasing from it, writing
@@ -19,11 +20,15 @@ import "core:sync"
 // - Only two things are ever cut off or overwritten: an append that a crash left unfinished, whose
 //   record cannot be complete, and a record a Removed record names as erased.
 // - A part that does not read as records costs what is in it and nothing else: reading goes on at
-//   the next record that opens. The part is kept in <name>.<file ID>.damaged, and the rest is
-//   written into a new file.
+//   the next record that opens. The rest is written into a new file, and the part is kept beside
+//   it for a week, in <name>.<file ID>.damaged.
 // - A new file replaces the old one only after it was read back and holds the same messages.
-// - A file that is not this profile's, or not this conversation's, is moved aside
+// - A file that is not this profile's, or not this conversation's, is moved aside for a week
 //   (<name>.unreadable-1). One a newer client wrote is left alone and not used.
+//
+// Those copies may hold what somebody deletes later, and nobody can look into them for it. So a
+// delete its author signed takes the .damaged ones at once, and each goes a week after it was made
+// (MESSAGE_CACHE_HOLD_US, messageCacheExpireCopies in message_cache_worker.odin).
 //
 // Locking: only the worker changes a conversation. It does so with mutex held, and reads without
 // it; the UI thread reads with it held. The worker never holds it during a write or an fsync.
@@ -31,9 +36,12 @@ import "core:sync"
 MESSAGE_CACHE_DIR_NAME :: "cache"
 MESSAGE_CACHE_FILE_SUFFIX :: ".hcmsgs"
 MESSAGE_CACHE_DAMAGED_SUFFIX :: ".damaged"
+// How much of the damaged file's ID is in the copy's name.
+@(private = "file")
+MESSAGE_CACHE_DAMAGED_ID_BYTES :: 4
 MESSAGE_CACHE_UNREADABLE_SUFFIX :: ".unreadable-"
 // How long a message only the server says is gone stays in the file (design D8), hidden. Also a
-// room the account is no longer in.
+// room the account is no longer in, and what did not read.
 MESSAGE_CACHE_HOLD_US :: 7 * 24 * 60 * 60 * 1_000_000
 // A file is written anew when more than a quarter of it, and at least this, was erased.
 MESSAGE_CACHE_REWRITE_MIN_BYTES :: 1024 * 1024
@@ -41,6 +49,14 @@ MESSAGE_CACHE_REWRITE_MIN_BYTES :: 1024 * 1024
 MESSAGE_CACHE_RECORD_MAX_BYTES :: 16 * 1024 * 1024
 @(private = "file")
 MESSAGE_CACHE_WINDOW_BYTES :: 1024 * 1024
+// What the search for the next record may spend on frames that do not open: this and 16 times
+// the file, once for frames up to MESSAGE_CACHE_SEARCH_SMALL_BYTES and once for larger ones.
+// Damage leaves a few of them. A file made of nothing but frames with false lengths would keep
+// the worker busy for days.
+@(private = "file")
+MESSAGE_CACHE_SEARCH_BYTES :: 64 * 1024 * 1024
+@(private = "file")
+MESSAGE_CACHE_SEARCH_SMALL_BYTES :: 64 * 1024
 // The most edits one Removed record names; the server allows 100 per message.
 @(private = "file")
 MESSAGE_CACHE_ERASE_EDITS_MAX :: 1000
@@ -86,6 +102,13 @@ MessageCachePendingRecord :: struct {
 	removal:    MessageCacheRemoval, // Its lists are owned
 }
 
+// A message that was erased while the disk did not take its Removed record.
+@(private = "file")
+MessageCacheOwedRemoval :: struct {
+	removal: MessageCacheRemoval, // Its lists are owned
+	places:  []MessageCachePlace, // Owned: what could not be overwritten either
+}
+
 MessageCacheConversation :: struct {
 	mutex:           sync.Mutex,
 	key:             MessageCacheKey,
@@ -107,6 +130,11 @@ MessageCacheConversation :: struct {
 	index:           MessageCacheIndex,
 	// The disk did not read all of it: what did can be shown, and nothing is written.
 	readOnly:        bool,
+	// The key store was told of the file, by its ID (message_cache_worker.odin). Before that it
+	// names the one this was rewritten from.
+	isReported:      bool,
+	// There may be a .damaged copy beside the file.
+	hasDamaged:      bool,
 	// Appends of this run, counted for MessageCacheEntry.serial.
 	serial:          u64,
 	// Sealed records that are not in the file yet.
@@ -114,6 +142,8 @@ MessageCacheConversation :: struct {
 	pendingRecords:  [dynamic]MessageCachePendingRecord,
 	pendingRefs:     map[MessageCacheMessageRef]bool,
 	pendingPlaces:   map[MessageCachePosition]bool,
+	// Written with the next flush that works.
+	owedRemovals:    [dynamic]MessageCacheOwedRemoval,
 	// Set whenever the file ID or the last sequence changed since the last report to the key
 	// store (message_cache_worker.odin).
 	reportDue:       bool,
@@ -170,10 +200,25 @@ messageCacheParseFileName :: proc(
 	if len(rest) == 0 {
 		return kind, id, false, true
 	}
-	isCopy =
-		strings.has_suffix(rest, MESSAGE_CACHE_DAMAGED_SUFFIX) ||
-		strings.has_prefix(rest, MESSAGE_CACHE_UNREADABLE_SUFFIX)
+	isCopy = messageCacheIsDamagedSuffix(rest)
+	if number := strings.trim_prefix(rest, MESSAGE_CACHE_UNREADABLE_SUFFIX);
+	   len(number) < len(rest) {
+		isCopy = len(number) > 0 && strings.trim_left(number, "0123456789") == ""
+	}
 	return kind, id, isCopy, isCopy
+}
+
+// Whether suffix is what messageCacheSaveDamaged adds to a file's name: strict, because these
+// files are deleted, and a copy somebody made is not one of them.
+@(private = "file")
+messageCacheIsDamagedSuffix :: proc(suffix: string) -> bool {
+	fileID := strings.trim_suffix(suffix, MESSAGE_CACHE_DAMAGED_SUFFIX)
+	return(
+		len(fileID) == 1 + 2 * MESSAGE_CACHE_DAMAGED_ID_BYTES &&
+		len(fileID) < len(suffix) &&
+		fileID[0] == '.' &&
+		strings.trim_left(fileID[1:], "0123456789abcdef") == "" \
+	)
 }
 
 // Frees everything but the conversation itself. Erases nothing.
@@ -192,11 +237,16 @@ MessageCacheConversation_reset :: proc(conversation: ^MessageCacheConversation) 
 	conversation.pendingRefs = nil
 	delete(conversation.pendingPlaces)
 	conversation.pendingPlaces = nil
+	MessageCacheConversation_dropOwed(conversation)
+	delete(conversation.owedRemovals)
+	conversation.owedRemovals = nil
 	crypto.zero_explicit(&conversation.fileKey, size_of(conversation.fileKey))
 	conversation.header = {}
 	conversation.end = 0
 	conversation.nextSequence = 0
 	conversation.erasedBytes = 0
+	conversation.isReported = false
+	conversation.hasDamaged = false
 	conversation.reportDue = false
 }
 
@@ -210,6 +260,16 @@ MessageCacheConversation_dropPending :: proc(conversation: ^MessageCacheConversa
 	clear(&conversation.pendingRecords)
 	clear(&conversation.pendingRefs)
 	clear(&conversation.pendingPlaces)
+}
+
+@(private = "file")
+MessageCacheConversation_dropOwed :: proc(conversation: ^MessageCacheConversation) {
+	for owed in conversation.owedRemovals {
+		delete(owed.removal.editIDs)
+		delete(owed.removal.erasedSequences)
+		delete(owed.places)
+	}
+	clear(&conversation.owedRemovals)
 }
 
 // ── Reading a file ───────────────────────────────────────────────
@@ -245,6 +305,15 @@ MessageCacheReader_bytes :: proc(reader: ^MessageCacheReader, offset: i64, count
 	return reader.buffer[int(offset - reader.start):][:count]
 }
 
+// The file from offset on, as far as it was read, and at least count bytes unless it ends.
+@(private = "file")
+MessageCacheReader_ahead :: proc(reader: ^MessageCacheReader, offset: i64, count: int) -> []u8 {
+	if len(MessageCacheReader_bytes(reader, offset, count)) == 0 {
+		return nil
+	}
+	return reader.buffer[int(offset - reader.start):]
+}
+
 // A part of a file that did not open as a record.
 @(private = "file")
 MessageCacheSpan :: struct {
@@ -277,6 +346,8 @@ MessageCacheScan :: struct {
 	superseded:   bool,
 	damaged:      bool, // Something is missing or does not open
 	failed:       bool, // The disk did not read
+	// What the search for the next record spent on frames that did not open, small and large.
+	searched:     [2]i64,
 	// Called for each record that opens, before the index takes it.
 	visit:        proc(scan: ^MessageCacheScan, record: MessageCacheRecordHeader, body: []u8),
 	visitor:      rawptr,
@@ -408,7 +479,8 @@ messageCacheMagicAt :: proc(reader: ^MessageCacheReader, offset: i64) -> bool {
 	return string(MessageCacheReader_bytes(reader, offset, len(magic))) == magic
 }
 
-// The first place from offset on where a record opens, or the end of the file.
+// The first place from offset on where a record opens, or the end of the file. Nothing but a file
+// somebody made for it uses up what the search may spend; it then loses the frames of that size.
 @(private = "file")
 messageCacheNextRecord :: proc(
 	scan: ^MessageCacheScan,
@@ -419,19 +491,40 @@ messageCacheNextRecord :: proc(
 	magic := MESSAGE_CACHE_RECORD_MAGIC
 	offset := offset
 	for reader.size - offset > MESSAGE_CACHE_RECORD_OVERHEAD {
-		data := MessageCacheReader_bytes(reader, offset, MESSAGE_CACHE_WINDOW_BYTES)
+		data := MessageCacheReader_ahead(reader, offset, MESSAGE_CACHE_RECORD_OVERHEAD)
 		found := bytes.index(data, transmute([]u8)magic)
 		if found < 0 {
 			offset += i64(len(data) - len(magic) + 1)
 			continue
 		}
 		offset += i64(found)
-		if _, _, _, ok := messageCacheRecordAt(scan, reader, offset, opened); ok {
-			return offset
+		if messageCacheMayTry(scan, reader, offset) {
+			if _, _, _, ok := messageCacheRecordAt(scan, reader, offset, opened); ok {
+				return offset
+			}
 		}
 		offset += 1
 	}
 	return reader.size
+}
+
+// Whether the search may still try to open the frame at offset, which it is charged for.
+@(private = "file")
+messageCacheMayTry :: proc(
+	scan: ^MessageCacheScan,
+	reader: ^MessageCacheReader,
+	offset: i64,
+) -> bool {
+	head := MessageCacheReader_bytes(reader, offset, MESSAGE_CACHE_RECORD_HEADER_SIZE)
+	record, framed := messageCacheReadRecordHeader(head)
+	if !framed ||
+	   record.bodyLength > MESSAGE_CACHE_RECORD_MAX_BYTES ||
+	   i64(record.bodyLength) > reader.size - offset {
+		return false
+	}
+	spent := &scan.searched[int(record.bodyLength > MESSAGE_CACHE_SEARCH_SMALL_BYTES)]
+	spent^ += i64(MESSAGE_CACHE_RECORD_HEADER_SIZE + record.bodyLength)
+	return spent^ <= MESSAGE_CACHE_SEARCH_BYTES + 16 * reader.size
 }
 
 // Whether what is left from offset on is an append that a crash cut short: the beginning of a
@@ -564,6 +657,7 @@ MessageCacheConversation_load :: proc(
 		conversation.reportDue ||= damage != {}
 	}
 
+	conversation.hasDamaged = messageCacheVisitDamaged(conversation, nil)
 	handle, openErr := os.open(conversation.path, {.Read, .Write})
 	if openErr == .Not_Exist {
 		isMissing := conversation.expected.known && conversation.expected.fileID != {}
@@ -610,7 +704,7 @@ MessageCacheConversation_load :: proc(
 	   header.accountUserID != conversation.accountUserID ||
 	   header.serverKey != conversation.key.serverKey {
 		os.close(handle)
-		if !messageCacheMoveAside(conversation.path) {
+		if !messageCacheMoveAside(conversation.path, nowUS) {
 			finish(conversation, .Unavailable, {.Unreadable})
 			return
 		}
@@ -633,6 +727,8 @@ MessageCacheConversation_load :: proc(
 		conversation.erasedBytes = scan.erasedBytes
 		conversation.index = scan.index
 		conversation.readOnly = scan.failed
+		conversation.isReported =
+			conversation.expected.known && conversation.expected.fileID == header.fileID
 		conversation.state = .Ready
 		conversation.damage = damage
 		conversation.reportDue = true
@@ -653,7 +749,7 @@ MessageCacheConversation_load :: proc(
 	key := storageKey.? or_else {}
 	defer crypto.zero_explicit(&key, size_of(key))
 	if (scan.damaged || scan.superseded) &&
-	   (!scan.damaged || messageCacheSaveDamaged(conversation, scan.spans[:])) {
+	   (!scan.damaged || messageCacheSaveDamaged(conversation, scan.spans[:], nowUS)) {
 		MessageCacheConversation_rewrite(conversation, key)
 	}
 	MessageCacheConversation_expire(conversation, nowUS)
@@ -679,9 +775,14 @@ messageCacheCompareExpected :: proc(
 }
 
 // Renames a file that is not this conversation's, or does not open, so that a new one can be
-// started. Nothing deletes it but the user (Settings → Storage).
+// started. Its hold begins now, not when it was last written: when that cannot be noted, it stays
+// where it is.
 @(private = "file")
-messageCacheMoveAside :: proc(path: string) -> bool {
+messageCacheMoveAside :: proc(path: string, nowUS: i64) -> bool {
+	if err := messageCacheStampCopy(path, nowUS); err != nil {
+		fmt.println("[Warning] An unreadable message cache file could not be moved:", err)
+		return false
+	}
 	for number in 1 ..< 1000 {
 		aside := fmt.aprintf("%s%s%d", path, MESSAGE_CACHE_UNREADABLE_SUFFIX, number)
 		defer delete(aside)
@@ -698,6 +799,12 @@ messageCacheMoveAside :: proc(path: string) -> bool {
 	return false
 }
 
+// Gives a copy the time at which it was made, from which its hold counts.
+messageCacheStampCopy :: proc(path: string, nowUS: i64) -> os.Error {
+	now := time.unix(0, nowUS * 1000)
+	return os.change_times(path, now, now)
+}
+
 // Copies the parts of the file that did not open into a file of their own, behind the header with
 // the key they were sealed with: what may still be of use to somebody. The rest is in the new
 // file (MessageCacheConversation_rewrite), and what is erased there must not live on here.
@@ -705,6 +812,7 @@ messageCacheMoveAside :: proc(path: string) -> bool {
 messageCacheSaveDamaged :: proc(
 	conversation: ^MessageCacheConversation,
 	spans: []MessageCacheSpan,
+	nowUS: i64,
 ) -> bool {
 	data: [dynamic]u8
 	defer delete(data)
@@ -727,7 +835,7 @@ messageCacheSaveDamaged :: proc(
 		return true // Something is missing, and nothing is left of it
 	}
 	fileID := conversation.header.fileID
-	hexID := common.encodeBytesToHex(fileID[:4])
+	hexID := common.encodeBytesToHex(fileID[:MESSAGE_CACHE_DAMAGED_ID_BYTES])
 	defer delete(hexID)
 	path := fmt.aprintf("%s.%s%s", conversation.path, hexID, MESSAGE_CACHE_DAMAGED_SUFFIX)
 	defer delete(path)
@@ -735,8 +843,56 @@ messageCacheSaveDamaged :: proc(
 		fmt.println("[Warning] The damaged part of a message cache file was not saved:", err)
 		return false
 	}
+	_ = messageCacheStampCopy(path, nowUS) // It is new anyway
+	conversation.hasDamaged = true
 	fmt.println("[Warning] A message cache file was damaged; what did not open is in", path)
 	return true
+}
+
+// Calls visit, unless it is nil, for each .damaged copy of the conversation's file. Returns
+// whether there is one, or was one that visit did not take care of.
+@(private = "file")
+messageCacheVisitDamaged :: proc(
+	conversation: ^MessageCacheConversation,
+	visit: proc(path: string) -> bool,
+) -> (
+	remains: bool,
+) {
+	directory := messageCacheDirectoryOf(conversation.path)
+	name := conversation.path[min(len(directory) + 1, len(conversation.path)):]
+	entries, readErr := os.read_all_directory_by_path(directory, context.allocator)
+	if readErr != nil {
+		return false
+	}
+	defer os.file_info_slice_delete(entries, context.allocator)
+	for entry in entries {
+		suffix := strings.trim_prefix(entry.name, name)
+		if len(suffix) == len(entry.name) || !messageCacheIsDamagedSuffix(suffix) {
+			continue
+		}
+		path := messageCacheJoinPath(directory, entry.name)
+		defer delete(path)
+		if visit == nil || !visit(path) {
+			remains = true
+		}
+	}
+	return
+}
+
+// Somebody's delete reaches what did not read as well: it may be in there.
+@(private = "file")
+MessageCacheConversation_deleteDamaged :: proc(conversation: ^MessageCacheConversation) {
+	conversation.hasDamaged = messageCacheVisitDamaged(
+		conversation,
+		proc(path: string) -> bool {
+			if err := os.remove(path); err != nil {
+				fmt.println("[Warning] A damaged part could not be deleted yet:", err)
+				return false
+			}
+			return true
+		},
+	)
+	_ = syncDirectory(messageCacheDirectoryOf(conversation.path))
 }
 
 // ── Appending ────────────────────────────────────────────────────
@@ -771,6 +927,7 @@ MessageCacheConversation_ensureFile :: proc(
 	conversation.end = MESSAGE_CACHE_HEADER_SIZE
 	conversation.nextSequence = 0
 	conversation.erasedBytes = 0
+	conversation.isReported = false
 	return nil
 }
 
@@ -891,6 +1048,10 @@ MessageCacheConversation_put :: proc(
 	message: MessageCacheMessage,
 	storageKey: StorageKey,
 ) -> os.Error {
+	if MessageCacheConversation_owes(conversation) {
+		// First: a message the server lists again after all comes after its removal.
+		MessageCacheConversation_flush(conversation) or_return
+	}
 	position := messageCachePositionOf(message)
 	if conversation.state != .Ready ||
 	   conversation.readOnly ||
@@ -944,12 +1105,16 @@ MessageCacheConversation_queueRemoval :: proc(
 }
 
 // Writes what is queued with one write and one fsync, and only then takes it into the index. A
-// failure leaves the file as it was and drops the records: the server still has the messages.
+// failure leaves the file as it was and drops the records: the server still has the messages. Only
+// the Removed records of erased messages are kept, for the next time (owedRemovals).
 MessageCacheConversation_flush :: proc(conversation: ^MessageCacheConversation) -> os.Error {
+	defer MessageCacheConversation_dropPending(conversation)
+	for owed in conversation.owedRemovals {
+		MessageCacheConversation_queueRemoval(conversation, owed.removal) or_return
+	}
 	if len(conversation.pendingRecords) == 0 {
 		return nil
 	}
-	defer MessageCacheConversation_dropPending(conversation)
 	_, err := os.write_at(conversation.handle, conversation.pending[:], conversation.end)
 	if err == nil {
 		err = messageCacheSync(conversation.handle, conversation.path)
@@ -958,6 +1123,22 @@ MessageCacheConversation_flush :: proc(conversation: ^MessageCacheConversation) 
 		_ = os.truncate(conversation.handle, conversation.end)
 		return err
 	}
+	MessageCacheConversation_takePending(conversation)
+	for owed in conversation.owedRemovals {
+		_ = messageCacheZero(conversation, owed.places)
+	}
+	MessageCacheConversation_dropOwed(conversation)
+	return nil
+}
+
+// Whether a Removed record is still to be written.
+MessageCacheConversation_owes :: proc(conversation: ^MessageCacheConversation) -> bool {
+	return len(conversation.owedRemovals) > 0
+}
+
+// What was queued is in the file now, and goes into the index.
+@(private = "file")
+MessageCacheConversation_takePending :: proc(conversation: ^MessageCacheConversation) {
 	sync.guard(&conversation.mutex)
 	conversation.serial += 1
 	for record in conversation.pendingRecords {
@@ -980,7 +1161,6 @@ MessageCacheConversation_flush :: proc(conversation: ^MessageCacheConversation) 
 	conversation.end += i64(len(conversation.pending))
 	conversation.nextSequence += u64(len(conversation.pendingRecords))
 	conversation.reportDue = true
-	return nil
 }
 
 @(private = "file")
@@ -1008,8 +1188,9 @@ MessageCacheRemove :: struct {
 
 // A tombstone, or a message deleted while the client watched. The author's signature erases at
 // once; without one the server alone says so, and the message is hidden for
-// MESSAGE_CACHE_HOLD_US (design D8). The signature is checked here, against the author's pin, or
-// the key the message itself was verified with, when its author has another one by now.
+// MESSAGE_CACHE_HOLD_US (design D8). The signature is checked here, against the author's pin. One
+// made with a key they have replaced counts as the server's word, also when the message itself was
+// verified with that key: whoever got hold of the old key must not empty this file with it.
 MessageCacheConversation_remove :: proc(
 	conversation: ^MessageCacheConversation,
 	remove: MessageCacheRemove,
@@ -1018,7 +1199,8 @@ MessageCacheConversation_remove :: proc(
 	if conversation.state != .Ready || conversation.readOnly {
 		return nil
 	}
-	MessageCacheConversation_flush(conversation) or_return
+	// The index has to know what is queued. A disk that is full stops no delete.
+	flushErr := MessageCacheConversation_flush(conversation)
 	entry := MessageCacheIndex_find(
 		&conversation.index,
 		{remove.senderUserID, remove.clientMessageID},
@@ -1033,12 +1215,21 @@ MessageCacheConversation_remove :: proc(
 			}
 		}
 	}
-	if entry == nil || entry.isEdit || entry.messageID != remove.messageID {
-		return nil
+	isKnown := entry != nil && !entry.isEdit && entry.messageID == remove.messageID
+	if !isKnown && !conversation.hasDamaged {
+		return flushErr
 	}
-	byAuthor := messageCacheAuthorDeleted(conversation, entry^, remove)
-	if entry.removedBy == .Author || (entry.status != .Live && !byAuthor) {
-		return nil
+	byAuthor := messageCacheAuthorDeleted(
+		conversation,
+		entry != nil ? entry.ref : {remove.senderUserID, remove.clientMessageID},
+		remove,
+	)
+	if byAuthor && conversation.hasDamaged {
+		// Also for a message the file does not have: that may be why.
+		MessageCacheConversation_deleteDamaged(conversation)
+	}
+	if !isKnown || entry.removedBy == .Author || (entry.status != .Live && !byAuthor) {
+		return flushErr
 	}
 	removal := MessageCacheRemoval {
 		messageID       = entry.messageID,
@@ -1048,53 +1239,34 @@ MessageCacheConversation_remove :: proc(
 		learnedAtUS     = nowUS,
 		signature       = byAuthor ? remove.signature : {},
 	}
-	if byAuthor && entry.bodyLength > 0 {
+	if byAuthor {
 		return MessageCacheConversation_erase(conversation, removal)
 	}
 	MessageCacheConversation_queueRemoval(conversation, removal) or_return
 	return MessageCacheConversation_flush(conversation)
 }
 
+// Whether the author of ref deleted it, as far as this client can tell.
 @(private = "file")
 messageCacheAuthorDeleted :: proc(
 	conversation: ^MessageCacheConversation,
-	entry: MessageCacheEntry,
+	ref: MessageCacheMessageRef,
 	remove: MessageCacheRemove,
 ) -> bool {
-	if remove.signature == {} {
+	pinned, hasPin := remove.identityKey.?
+	if !hasPin || remove.signature == {} || ref.clientMessageID == {} {
 		return false
 	}
-	verify :: proc(
-		conversation: ^MessageCacheConversation,
-		ref: MessageCacheMessageRef,
-		identityKey: common.IdentityPublicKeyBytes,
-		signature: common.SignatureBytes,
-	) -> bool {
-		fields := common.MessageChangeFields {
-			serverIdentityPublicKey = conversation.key.serverKey,
-			conversationID          = messageCacheSignedConversationID(conversation, ref),
-			senderUserID            = ref.senderUserID,
-			original                = ref.clientMessageID,
-		}
-		if conversation.key.kind == .Room {
-			return common.verifyRoomMessageDelete(fields, identityKey, signature)
-		}
-		return common.verifyDirectMessageDelete(fields, identityKey, signature)
+	fields := common.MessageChangeFields {
+		serverIdentityPublicKey = conversation.key.serverKey,
+		conversationID          = messageCacheSignedConversationID(conversation, ref),
+		senderUserID            = ref.senderUserID,
+		original                = ref.clientMessageID,
 	}
-	if pinned, hasPin := remove.identityKey.?;
-	   hasPin && verify(conversation, entry.ref, pinned, remove.signature) {
-		return true
+	if conversation.key.kind == .Room {
+		return common.verifyRoomMessageDelete(fields, pinned, remove.signature)
 	}
-	if !entry.hasRecord || !entry.readable || entry.status == .Erased {
-		return false
-	}
-	found: MessageCacheFound
-	defer MessageCacheFound_deinit(&found)
-	return(
-		messageCacheReadRecord(conversation, entry, &found) &&
-		found.message.identityKey != (remove.identityKey.? or_else {}) &&
-		verify(conversation, entry.ref, found.message.identityKey, remove.signature) \
-	)
+	return common.verifyDirectMessageDelete(fields, pinned, remove.signature)
 }
 
 // The conversation as the signatures name it: the room, or a direct message's recipient.
@@ -1112,11 +1284,18 @@ messageCacheSignedConversationID :: proc(
 // Erases a message and its edits: first the Removed record that names their records, flushed, and
 // only then zeros over them. A crash in between leaves records that open, which the next load
 // erases, and never a record that does not open and that nothing explains.
+//
+// When the disk does not take the Removed record, the zeros are written all the same: they need no
+// room on most file systems. The record is owed then, and the error is returned. A client that
+// ends before it could write it finds zeros that nothing explains the next time, which is damage
+// that costs nothing but the erased message.
 @(private = "file")
 MessageCacheConversation_erase :: proc(
 	conversation: ^MessageCacheConversation,
 	removal: MessageCacheRemoval,
-) -> os.Error {
+) -> (
+	err: os.Error,
+) {
 	ref := MessageCacheMessageRef{removal.senderUserID, removal.clientMessageID}
 	for {
 		editIDs := make([dynamic]common.ClientMessageID, context.temp_allocator)
@@ -1146,38 +1325,66 @@ MessageCacheConversation_erase :: proc(
 		named := removal
 		named.editIDs = editIDs[:]
 		named.erasedSequences = sequences[:]
-		MessageCacheConversation_queueRemoval(conversation, named) or_return
 		// From here on the index has them as erased, so the UI thread reads none of them.
-		MessageCacheConversation_flush(conversation) or_return
-		messageCacheZero(conversation, places[:])
+		writeErr := MessageCacheConversation_queueRemoval(conversation, named)
+		if writeErr == nil {
+			writeErr = MessageCacheConversation_flush(conversation)
+		}
+		if writeErr != nil {
+			sync.guard(&conversation.mutex)
+			MessageCacheIndex_applyRemoval(&conversation.index, named, 0)
+		}
+		isErased := messageCacheZero(conversation, places[:])
+		if writeErr != nil {
+			err = writeErr
+			owed := MessageCacheOwedRemoval {
+				removal = named,
+			}
+			owed.removal.editIDs = slice.clone(named.editIDs)
+			owed.removal.erasedSequences = slice.clone(named.erasedSequences)
+			if !isErased {
+				owed.places = slice.clone(places[:])
+			}
+			append(&conversation.owedRemovals, owed)
+		}
 		if !hasMore {
-			return nil
+			return
 		}
 	}
 }
 
-// Overwrites the nonces and bodies of records with zeros. A failure is no error for the caller: the
-// Removed record is written, and the next load tries again.
+// Overwrites the nonces and bodies of records with zeros. After a failure the next load tries
+// again, when the Removed record is in the file.
 @(private = "file")
-messageCacheZero :: proc(conversation: ^MessageCacheConversation, places: []MessageCachePlace) {
+messageCacheZero :: proc(
+	conversation: ^MessageCacheConversation,
+	places: []MessageCachePlace,
+) -> (
+	ok: bool,
+) {
 	NONCE_OFFSET :: 20
+	if len(places) == 0 {
+		return true
+	}
 	zeros: [4096]u8
 	for place in places {
 		offset := place.offset + NONCE_OFFSET
 		end := place.offset + i64(MESSAGE_CACHE_RECORD_HEADER_SIZE + place.bodyLength)
-		conversation.erasedBytes += end - place.offset
 		for offset < end {
 			count := int(min(end - offset, len(zeros)))
 			if _, err := os.write_at(conversation.handle, zeros[:count], offset); err != nil {
 				fmt.println("[Warning] A deleted message could not be erased yet:", err)
-				return
+				return false
 			}
 			offset += i64(count)
 		}
+		conversation.erasedBytes += end - place.offset
 	}
 	if err := messageCacheSync(conversation.handle, conversation.path); err != nil {
 		fmt.println("[Warning] A deleted message may not be erased yet:", err)
+		return false
 	}
+	return true
 }
 
 // Erases what has been hidden for MESSAGE_CACHE_HOLD_US. A moment that is in the future says that
@@ -1195,6 +1402,7 @@ MessageCacheConversation_expire :: proc(conversation: ^MessageCacheConversation,
 			append(&due, entry.ref)
 		}
 	}
+	firstErr: os.Error
 	for ref in due {
 		entry := MessageCacheIndex_find(&conversation.index, ref)
 		removal := MessageCacheRemoval {
@@ -1214,10 +1422,12 @@ MessageCacheConversation_expire :: proc(conversation: ^MessageCacheConversation,
 		if err == nil {
 			err = MessageCacheConversation_flush(conversation)
 		}
-		if err != nil {
-			fmt.println("[Warning] A removed message could not be erased yet:", err)
-			return
+		if firstErr == nil {
+			firstErr = err
 		}
+	}
+	if firstErr != nil {
+		fmt.println("[Warning] What became of a removed message was not written:", firstErr)
 	}
 }
 
@@ -1416,6 +1626,7 @@ MessageCacheConversation_rewrite :: proc(
 		conversation.end = fresh.end
 		conversation.nextSequence = fresh.nextSequence
 		conversation.erasedBytes = 0
+		conversation.isReported = false
 		conversation.reportDue = true
 	}
 	if err := syncDirectory(messageCacheDirectoryOf(conversation.path)); err != nil {
@@ -1435,8 +1646,11 @@ messageCacheWriteAnew :: proc(
 	err: os.Error,
 ) {
 	fresh.header = conversation.header
-	fresh.header.replacesFileID = conversation.header.fileID
-	fresh.header.replacesSequence = max(conversation.nextSequence, 1) - 1
+	if conversation.isReported {
+		// Otherwise the key store still names the file this one replaced, or none.
+		fresh.header.replacesFileID = conversation.header.fileID
+		fresh.header.replacesSequence = max(conversation.nextSequence, 1) - 1
+	}
 	header := messageCacheNewHeader(&fresh.header, &fresh.fileKey, storageKey) or_return
 	os.write(file, header[:]) or_return
 

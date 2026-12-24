@@ -27,7 +27,8 @@ import "core:encoding/endian"
 //     24  8   room ID, or the other account's user ID
 //     32  32  server identity key
 //     64  16  fileID, random
-//     80  16  replacesFileID: the file this one was rewritten from, or zero
+//     80  16  replacesFileID: the file this one was rewritten from, or zero. After a second
+//             rewrite before the key store was told of the first, still the one it was told of
 //     96  8   replacesSequence: that file's last sequence when it was rewritten
 //     104 24  nonce
 //     128 48  XChaCha20-Poly1305(cacheWrapKey, nonce, fileKey,
