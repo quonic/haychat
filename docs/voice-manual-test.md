@@ -274,6 +274,65 @@ opened the gate, would recover it without the attack-1 problems. That is an engi
 later. The spurt-start delay sits at the design's 150 ms loopback target, and the steady state
 is under it.
 
+## Late Frames
+
+The runs above had a quiet path and lost nothing. In December 2026 the live proof failed on busy
+machines although every frame had arrived: some came too late to play. The cause was in the
+client, not in the proof or in SDL's disk driver.
+
+The playout queue took a talk spurt's 60 ms of pre-roll out of the jitter buffer as soon as the
+spurt started. How much was left for late frames depended on where the device's buffer happened
+to start: between almost nothing and 20 ms with a buffer of 1024 samples, which is SDL's usual
+size. A frame later than that was given up while SDL still had 20 to 40 ms to play. When a path
+then stayed a few milliseconds slower, frames were lost until the spurt ended.
+
+Now a frame that is not there yet is given up only when the device's next pull would run out,
+and a missing frame that no newer one has overtaken is concealed once and still waited for.
+
+A simulation with the client's jitter buffer and the rule of the playout loop, 40 runs of one
+long talk spurt each, every run with another position of the device's buffer. "Lost" is what the
+listener heard as neither the frame nor its FEC copy, and the worst run is the share of frames
+that did not play as sent:
+
+| Device buffer and path | Lost, before → now | Worst run, before → now | Mean delay, before → now |
+| --- | --- | --- | --- |
+| 1024 samples, frames up to 3 ms late | 0 → 0 % | 0.3 → 0.1 % | 66 → 66 ms |
+| 1024, up to 20 ms late | 1.7 → 0 % | 16 → 0.1 % | 74 → 74 ms |
+| 1024, up to 40 ms late | 11.6 → 0 % | 48 → 0.1 % | 82 → 87 ms |
+| 480 (Windows), up to 40 ms late | 4.2 → 0 % | 33 → 0.1 % | 85 → 85 ms |
+| 1024, path 15 ms slower from the 2nd second on | 10 → 0 % | 45 → 0.1 % | 70 → 67 ms |
+| 1024, nothing arrives for 80 ms, every 5 s | 1.2 → 0.1 % | 1.8 → 0.2 % | 66 → 120 ms |
+| 1024, 5 % of the frames lost | 1.6 → 0.3 % | 5.9 → 6.0 % | 66 → 84 ms |
+| 1024, clocks 50 ppm apart, 30 minutes | 6.1 → 0 % | 7.4 → 0 % | 68 → 53 ms |
+
+The delay is from sending a frame to when SDL plays it, with 10 ms for the network and without
+the device's own buffer. It grows only where frames came late or got lost, by at most 100 ms at
+once and 20 ms more every 50 s, and stays until the spurt ends. The next talk spurt starts at the
+usual depth again. With a buffer of 2048 samples the old queue was too small and ran empty for
+3.7 s of every minute; it now follows the buffer's size and does not.
+
+An open microphone is one long spurt, so there the delay does not come down again. In a simulation
+with a buffer of 1024 samples, one stall of 100 ms raised it by about 60 ms for the rest of the
+spurt. On a path that became 20 ms slower every minute for 15 minutes it ended at about 325 ms,
+without a lost frame.
+
+When the last frame of a talk is lost and the next talk starts a few frames later, the buffer
+waits for frames that were never sent. That takes at most five frames of the budget and ends at the
+next real pause.
+
+With two real clients on SDL's disk driver, as in the live proof, on a machine with 48 threads at
+a load average of 110 to 180, 44 talks of 4 s with each client side by side:
+
+| Client | Talks that failed the proof's check | Talks with late frames | Late frames, of about 9000 |
+| --- | --- | --- | --- |
+| Before | 6 of 44 | 13 | 263 |
+| Now | 0 of 44 | 0 | 0, and 6 concealments that waited for a frame |
+
+What stays open: a device that takes two buffers of 1024 samples at once empties a queue of two
+frames each time, before and now. No device measured here does that. The delays under
+Measurements and Tuning are from before this change. They should not have changed, because the
+pre-roll is the same, but nobody has measured that on real devices yet.
+
 ## Noise Suppression (RNNoise, #170)
 
 Measured on 2026-11-25 on the same host (PipeWire 1.6.11, quantum 2048), `main` with #170, the

@@ -695,6 +695,8 @@ UI_SCRIPT_KEYS := [?]UIScriptKeyName {
 	{"End", .END, SDL.K_END},
 	{"PageUp", .PAGEUP, SDL.K_PAGEUP},
 	{"PageDown", .PAGEDOWN, SDL.K_PAGEDOWN},
+	{"Menu", .APPLICATION, SDL.K_APPLICATION},
+	{"F10", .F10, SDL.K_F10},
 	{"A", .A, SDL.K_A},
 	{"C", .C, SDL.K_C},
 	{"V", .V, SDL.K_V},

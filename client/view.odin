@@ -54,6 +54,7 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	// The window's video surfaces start their frame; streams not drawn for a while lose their
 	// textures (video_surface.odin).
 	VideoTextureCache_beginFrame(State_videoMainCache(state), ctx.frame, ctx.nowMS)
+	viewPicturesBeginFrame(state, ctx)
 	State_settleAttachmentSaves(state, ctx.nowMS)
 	// V11: video pauses while the main pane shows anything but the voice room.
 	viewSetVideoViewing(state)
@@ -763,6 +764,7 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 	serverID := state.selected_server_id
 	roomID := state.selected_channel_id
 	viewEditHistoryKeys(state, ctx, view.lines, serverID, .Room, roomID)
+	viewFilePickKeys(state, ctx, view.lines, serverID, .Room, roomID)
 	// #208: while this client is in the room's voice and anyone shares video, the call area
 	// takes the top of the pane (all of it in a voice-only room).
 	if hasRoom && videoCallAreaVisible(state, serverID, roomID) {
@@ -860,16 +862,22 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 	} else if view.isLoadingHistory {
 		emptyText = "Loading messages…"
 	}
-	historyMarker, revealMarker := viewEditHistoryMarker(state, serverID, .Room, roomID)
+	tracked, reveal := viewEditHistoryMarker(state, serverID, .Room, roomID)
+	picked, revealPicked := viewFilePickCard(state, serverID, .Room, roomID)
+	if picked != 0 {
+		tracked, reveal = picked, revealPicked
+	}
 	transcript := ui.transcript(
 		ctx,
 		ui.idOf("room-transcript", serverID, roomID),
 		area,
-		transcriptUnits(ctx, view.lines, serverID, .Room, roomID),
+		transcriptUnits(ctx, view.lines, serverID, .Room, roomID, picked),
 		emptyText,
-		historyMarker,
-		revealMarker,
+		tracked,
+		reveal,
 	)
+	viewTranscriptPictures(state, transcript, serverID, .Room, roomID)
+	viewFilePickDrawn(state, ctx, transcript)
 	viewTranscriptContextMenu(state, ctx, transcript, serverID, .Room, roomID)
 	viewTranscriptCardAction(state, ctx, transcript, view.lines, serverID, .Room, roomID)
 	viewTranscriptEditMarker(state, ctx, transcript, area, serverID, .Room, roomID)

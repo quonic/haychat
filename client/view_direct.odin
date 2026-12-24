@@ -23,6 +23,7 @@ viewDirectChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 	peerUserID := view.peerUserID
 	viewE2EEKeyBanner(state, ctx, &area, serverID, peerUserID)
 	viewEditHistoryKeys(state, ctx, view.lines, serverID, .Direct, peerUserID)
+	viewFilePickKeys(state, ctx, view.lines, serverID, .Direct, peerUserID)
 	composer := view.composer
 	action := DirectComposerAction.None
 	attachClicked := false
@@ -127,16 +128,22 @@ viewDirectChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 	if view.isLoadingHistory {
 		emptyText = "Loading messages…"
 	}
-	historyMarker, revealMarker := viewEditHistoryMarker(state, serverID, .Direct, peerUserID)
+	tracked, reveal := viewEditHistoryMarker(state, serverID, .Direct, peerUserID)
+	picked, revealPicked := viewFilePickCard(state, serverID, .Direct, peerUserID)
+	if picked != 0 {
+		tracked, reveal = picked, revealPicked
+	}
 	transcript := ui.transcript(
 		ctx,
 		ui.idOf("dm-transcript", serverID, peerUserID),
 		area,
-		transcriptUnits(ctx, view.lines, serverID, .Direct, peerUserID),
+		transcriptUnits(ctx, view.lines, serverID, .Direct, peerUserID, picked),
 		emptyText,
-		historyMarker,
-		revealMarker,
+		tracked,
+		reveal,
 	)
+	viewTranscriptPictures(state, transcript, serverID, .Direct, peerUserID)
+	viewFilePickDrawn(state, ctx, transcript)
 	viewTranscriptContextMenu(state, ctx, transcript, serverID, .Direct, peerUserID)
 	viewTranscriptCardAction(state, ctx, transcript, view.lines, serverID, .Direct, peerUserID)
 	viewTranscriptEditMarker(state, ctx, transcript, area, serverID, .Direct, peerUserID)

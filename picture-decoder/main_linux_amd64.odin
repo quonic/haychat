@@ -1,18 +1,20 @@
 package picture_decoder
 
 // haychat-picture-decoder: shows the client one picture and ends (#142). The client starts it
-// with `show`, `play` or `check` (client/picturehost); the blocks they exchange over standard
-// input and output are in client/picture. It locks itself down (lockdown_linux_amd64.odin)
-// before it reads anything, and what it leaves allocated ends with it.
+// with `show`, `play` or `check` and its own process ID (client/picturehost); the blocks they
+// exchange over standard input and output are in client/picture. It locks itself down
+// (lockdown_linux_amd64.odin) before it reads anything, and what it leaves allocated ends with it.
 
 import "../client/picture"
 import "core:mem"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:sys/linux"
 
 EXIT_USAGE :: 2
 EXIT_NO_REQUEST :: 4
+EXIT_NO_CLIENT :: 5
 
 main :: proc() {
 	os.exit(run())
@@ -20,13 +22,13 @@ main :: proc() {
 
 @(private = "file")
 run :: proc() -> int {
-	mode, modeOK := modeOfArguments(os.args)
+	mode, client, argumentsOK := readArguments(os.args)
 	when TEST_ATTEMPTS {
-		if !modeOK {
+		if !argumentsOK {
 			return testWithoutPicture(os.args)
 		}
 	}
-	if !modeOK {
+	if !argumentsOK {
 		_, _ = os.write_string(
 			os.stderr,
 			"haychat-picture-decoder decodes pictures for the HayChat client, which starts it\n",
@@ -34,7 +36,9 @@ run :: proc() -> int {
 		return EXIT_USAGE
 	}
 
-	prepareProcess()
+	if !prepareProcess(client) {
+		return EXIT_NO_CLIENT
+	}
 	webp: WebP
 	_ = WebP_load(&webp, os.get_env(WEBP_LIBRARY_ENV, context.allocator))
 	webpVersion := WebP_isLoaded(&webp) ? u32(webp.GetDecoderVersion()) : 0
@@ -88,13 +92,20 @@ run :: proc() -> int {
 }
 
 @(private = "file")
-modeOfArguments :: proc(arguments: []string) -> (mode: picture.Mode, ok: bool) {
-	if len(arguments) != 2 {
+readArguments :: proc(
+	arguments: []string,
+) -> (
+	mode: picture.Mode,
+	client: linux.Pid,
+	ok: bool,
+) {
+	if len(arguments) != 3 {
 		return
 	}
+	number := strconv.parse_int(arguments[2], 10) or_return
 	for argument, candidate in picture.MODE_ARGUMENTS {
 		if string(argument) == arguments[1] {
-			return candidate, true
+			return candidate, linux.Pid(number), true
 		}
 	}
 	return
