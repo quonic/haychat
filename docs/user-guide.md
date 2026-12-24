@@ -275,10 +275,24 @@ yourself.
   larger than the server allows ("Attachment is too large"), one that does not fit your storage
   quota ("Attachment storage quota exceeded"), or one HayChat cannot read becomes a red chip with
   the reason, and nothing is uploaded. The server checks every limit again anyway.
+- **Retry.** A red chip has a **Retry** button when another try can help: after a lost
+  connection, a file that could not be read, or a server that was busy or out of space. It goes
+  on where the upload stopped while HayChat still has it, and otherwise uploads the file again
+  from the start, also when the file changed in the meantime. There is no **Retry** for a file
+  that is too large or over your quota, while you may not attach files in the room, or while you
+  are not connected.
+- **When your rights change.** If you lose the permission to attach files, or the room is made
+  voice only, an upload that is still running stops ("The upload was stopped") and your files
+  stay in the draft; the line under them says why they keep the message back ("You cannot attach
+  files in this room; remove the files to send"). While you cannot write in the room at all, its
+  files stay in view under the note that replaces the message box ("1 attached file waits here
+  until you can send again"), and you can remove them there. Leaving a room or removing a server
+  drops the files of its drafts.
 - **Sending.** Enter (or the **Send** button at the right of the chips) sends the text and the
   files together; with files the text may be empty. Until every file is uploaded, Send is shut
   and says why under the chips: "Waiting for 1 upload to finish…" (or "Waiting for N uploads to
-  finish…"), "Remove the file that could not be uploaded to send" (or "the files"), or, in a
+  finish…"), "Remove the file that could not be uploaded to send" ("Retry or remove the file…"
+  when it can be tried again), or, in a
   direct conversation whose **Send without encryption** switch changed after the upload, "A file
   was uploaded unencrypted; remove it and attach it again" (or "encrypted"). The chips go once
   the message is sent.
@@ -287,7 +301,10 @@ yourself.
   the message box, in front of anything you typed since, its files return as chips, and the
   reason is shown. Other messages you sent are not affected. This also holds for messages
   without files. A chip that says "This file can no longer be sent; attach it again" has to be
-  removed first.
+  removed first. One that says "Could not be sent with the message" has **Retry**: the server
+  deletes a file that waited too long for its message (a day, unless the server sets another
+  time), and **Retry** uploads it again. The server does not say which file it was, so every file
+  of that message comes back this way.
 - **Encryption.** In encrypted rooms and encrypted direct conversations your client encrypts
   each file before it uploads it, and the file's key, name and type travel inside the encrypted
   message: the server stores only ciphertext, padded to a coarse size, and sees how many files a
@@ -296,8 +313,9 @@ yourself.
   read the text, but the sender's signature covers each file's contents, name and type, so
   nobody can swap one.
 - **Encrypted direct messages being set up.** While HayChat fetches the other person's key
-  ("Setting up encryption…") a message with files waits in the draft rather than in the queue;
-  send it again once the conversation is encrypted.
+  ("Setting up encryption…") a message with files waits like one without: "Waiting to send:
+  📎 NAME · TEXT" is shown above the message box, and it goes out, encrypted, as soon as the key
+  is there. If it cannot, the text and the files are back in the draft and nothing was sent.
 - **File cards.** A file in a message is a card with 📄, its name, "SIZE · type" and **Save…**. A
   message with only files shows only its cards. Right-click a card for **Save…**, **Copy file
   name** and, for admins, **Remove attachment…**.
@@ -306,6 +324,8 @@ yourself.
   `: * ? " < > |` become `_`, leading dots and trailing dots or spaces go, Windows device names
   (such as `CON` or `COM1`) get a `_` in front, and a name with nothing left is "attachment".
   While it downloads the card says "Saving… N%" with a bar and **Cancel**, then "Saved as NAME".
+  That line (or the reason a save failed) goes once you have seen it and moved on to another
+  conversation; a failure stays until it was in view for ten seconds.
   HayChat writes to `NAME.part` next to the file and renames it only after checking every byte
   against what the sender signed or sealed.
 - **When saving fails.** "This attachment was changed on the server" means the bytes the server
@@ -589,8 +609,9 @@ people you mean.
   says "🔒 End-to-end encrypted", and each encrypted message carries a 🔒. The server stores
   and forwards it without being able to read it; it still sees who wrote to whom and when.
 - **"Setting up encryption…".** The first time you write to someone after starting HayChat, the
-  client fetches their key. A message you send meanwhile waits and goes out as soon as the key is
-  there.
+  client fetches their key. A message you send meanwhile, with or without files, waits ("Waiting
+  to send: …") and goes out, in order, as soon as the key is there. Messages that are still
+  waiting when you close HayChat are not sent.
 - **When encryption is not possible.** If the other person has not set up encryption yet (they
   have not signed in since their server was updated), their key changed, or the server stops
   providing a key it gave before, the composer is replaced by a banner saying why. Once a
@@ -758,8 +779,9 @@ stores.
   and its card says "Attachment removed by an admin" for everyone who can read it.
 - **Server settings → Storage**, after the Admin section, shows **Used**, **Capacity** ("No
   limit" when the server has none), **Free space** on the server's disk ("unknown" when the
-  server cannot read it) and the accounts by the bytes they store, with **Refresh**. It is asked
-  for again each time Server settings opens. Removed files count toward nothing.
+  server cannot read it) and the 100 accounts that store the most bytes, 20 to a page with
+  **Previous** and **Next**, with **Refresh**. It is asked for again each time Server settings
+  opens. Removed files count toward nothing.
 - **Server settings → Removed files**, after Storage, lists the files removed from the server,
   newest first: when, the file's name ("Encrypted file" for an encrypted one, whose name the
   server never sees, and "File never sent" for one that was not on a message yet), whose it
