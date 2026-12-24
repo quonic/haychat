@@ -71,6 +71,9 @@ PendingDBRequestType :: enum {
 	AccountChanges,
 	Register,
 	InviteAction,
+	// #164: a session's invite list read again because a room change revoked codes in it. The
+	// session did not ask, so a failure is not answered.
+	InviteListUpdate,
 	RegistrationRequests,
 	RegistrationMode,
 	// Attachments (router_attachments.odin, protocol 26): one statement of a transfer step, the
@@ -200,9 +203,9 @@ RouterPeerSession :: struct {
 	registeringSince:          time.Tick,
 	registerAttempts:          int,
 	registerInFlight:          bool,
-	// #105 (router_registration_limits.odin): the peer address the sign-up limits count
-	// against, set when ENet reports the connection, and the registration mode the session
-	// was told when it started signing up.
+	// #105, #258 (router_registration_limits.odin): the peer address the sign-up and handshake
+	// limits count against, set when ENet reports the connection, and the registration mode the
+	// session was told when it started signing up.
 	peerAddress:               RegistrationAddress,
 	registrationMode:          common.RegistrationMode,
 	// Protocol 34 (#78): ClientRejectRoomKeyEnvelope's limit, at most
@@ -301,7 +304,8 @@ MainRouterState :: struct {
 	databaseChangesRetry:     DatabaseChangesRetry,
 	// Protocol 26 (router_attachments.odin): uploads, downloads and storage steps.
 	attachments:              RouterAttachmentState,
-	// #105 (router_registration_limits.odin): each address's sign-up buckets, in memory only.
+	// #105, #258 (router_registration_limits.odin): each address's sign-up and handshake
+	// buckets, in memory only.
 	registrationAddresses:    map[RegistrationAddress]RegistrationAddressEntry,
 	// Protocol 36 (video.odin): the video settings, streams, subscriptions and the allocator.
 	video:                    VideoRouterState,
@@ -945,7 +949,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 					message,
 				)
 			}
-		case .VisibleRecipients:
+		case .VisibleRecipients, .InviteListUpdate:
 		case .LoadRestrictedUsers, .RestrictedChanges, .LoadKnownAccounts, .AccountChanges:
 			MainRouterState_databaseChangesFailed(state, request, message)
 		case .LoadVideoSettings:
@@ -1001,6 +1005,23 @@ MainRouterState_handleClientHello :: proc(
 	peerID: u32,
 	payload: []u8,
 ) {
+	// #258: past its address's handshake limit a hello is refused before anything of it is
+	// decoded, parsed or encapsulated. Clients retry a ServerAuthFailure with this sentence on
+	// their own; some of the protocol violations below stop them until the user asks.
+	if !MainRouterState_handshakeAddressAdmits(pm, state, peerID, time.tick_now()) {
+		MainRouterState_sendAuthFailure(
+			pm,
+			state,
+			peerID,
+			common.HANDSHAKE_ADDRESS_RATE_MESSAGE,
+		)
+		if stored, storedOK := &state.peerSessions[peerID]; storedOK {
+			stored.transport.phase = .Failed
+		}
+		MainRouterState_disconnectPeer(pm, peerID)
+		return
+	}
+
 	req: common.ClientHello
 	if cbor.unmarshal(payload, &req) != nil {
 		MainRouterState_protocolViolation(pm, state, peerID, "Invalid ClientHello payload")
@@ -2307,6 +2328,7 @@ MainRouterState_handleDatabaseResult :: proc(
 			},
 		)
 		MainRouterState_sendAdminRoomChanged(pm, state, request.roomID, .Edited)
+		MainRouterState_refreshInviteLists(pm, state, mutation.revokedInviteCreatorIDs[:])
 	case .ListEditRoomRecipients:
 		members, membersOK := response.result.(common.DatabaseRoomMemberListResult)
 		if MainRouterState_databaseFailed(pm, state, request.peerID, response, membersOK) {
@@ -2392,6 +2414,7 @@ MainRouterState_handleDatabaseResult :: proc(
 			}
 		}
 		MainRouterState_sendAdminRoomChanged(pm, state, request.roomID, .Deleted)
+		MainRouterState_refreshInviteLists(pm, state, mutation.revokedInviteCreatorIDs[:])
 	case .RoomMemberAction:
 		MainRouterState_handleRoomMemberActionResult(pm, state, request, response)
 	case .AdminListRooms:
@@ -2446,6 +2469,8 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handleRegisterResult(pm, state, request, response)
 	case .InviteAction:
 		MainRouterState_handleInviteResult(pm, state, request, response)
+	case .InviteListUpdate:
+		MainRouterState_handleInviteListUpdateResult(pm, state, request, response)
 	case .RegistrationRequests:
 		MainRouterState_handleRegistrationRequestsResult(pm, state, request, response)
 	case .RegistrationMode:
@@ -2675,7 +2700,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 		if time.tick_since(lastRegistrationSweep) >= time.Second {
 			lastRegistrationSweep = time.tick_now()
 			MainRouterState_expireRegisteringSessions(pm, &routerState, lastRegistrationSweep)
-			// #105: forget addresses whose sign-up buckets are full again.
+			// #105, #258: forget addresses whose buckets are full again.
 			MainRouterState_pruneRegistrationAddresses(
 				&routerState,
 				registrationLimitsFromConfig(pm.config),

@@ -1359,6 +1359,60 @@ MainRouterState_handleInviteResult :: proc(
 	}
 }
 
+// A room change revoked codes made by creatorIDs (#164, 0 for an operator's code): reads the
+// invite list again for every session that may list one of them, admins every code and other
+// holders of CreateInvites their own, and sends it as ServerInviteList. No codes, no lists. A
+// revoke by hand needs none of this: it answers the one who asked, whose client marks the code.
+MainRouterState_refreshInviteLists :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	creatorIDs: []int,
+) {
+	if len(creatorIDs) == 0 {
+		return
+	}
+	for peerID, session in state.peerSessions {
+		if !session.isAuthenticated || .CreateInvites not_in session.permissions {
+			continue
+		}
+		isAdmin := common.SERVER_PERMISSIONS_ALL <= session.permissions
+		if !isAdmin && !slice.contains(creatorIDs, session.authenticatedUserID) {
+			continue
+		}
+		MainRouterState_enqueueChannelDatabaseRequest(
+			pm,
+			state,
+			peerID,
+			common.DatabaseInviteRequest {
+				action = .List,
+				actorUserId = session.authenticatedUserID,
+			},
+			PendingDBRequest{requestType = .InviteListUpdate},
+		)
+	}
+}
+
+// The list MainRouterState_refreshInviteLists read. The session did not ask for it, so a
+// failure, or a permission lost meanwhile, says nothing: its next ClientListInvites will.
+MainRouterState_handleInviteListUpdateResult :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	request: PendingDBRequest,
+	response: common.DatabaseQueryResponse,
+) {
+	result, resultOK := response.result.(common.DatabaseInviteResult)
+	if !response.success || !resultOK || result.outcome != .Applied {
+		return
+	}
+	MainRouterState_sendPeerMessage(
+		pm,
+		state,
+		request.peerID,
+		.ServerInviteList,
+		common.ServerInviteListPayload{invites = result.invites},
+	)
+}
+
 MainRouterState_handleClientListRegistrationRequests :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,

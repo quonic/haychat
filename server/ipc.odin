@@ -492,6 +492,7 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		delete(r.addedUserIDs)
 		delete(r.memberUserIDs)
 		delete(r.removedUserIDs)
+		delete(r.revokedInviteCreatorIDs)
 	case common.DatabaseRoomMemberActionResult:
 		delete(r.memberUserIDs)
 		delete(r.logEntry)
