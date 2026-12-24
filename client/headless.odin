@@ -1544,14 +1544,12 @@ headlessRenderRuntimeEvent :: proc(
 		)
 	case .ProtocolError:
 		kind = .ProtocolError
-		refusedID := event.clientMessageID
-		named := common.clientMessageIDIsSet(refusedID)
 		line = headlessMarshal(
 			HeadlessMessageEventJSON {
 				event = HEADLESS_EVENT_NAMES[kind],
 				serverID = event.serverID,
 				message = event.message,
-				clientMessageID = named ? headlessHex(refusedID[:], context.temp_allocator) : "",
+				clientMessageID = headlessClientMessageID(event.clientMessageID),
 			},
 			allocator,
 		)
@@ -1832,14 +1830,16 @@ HeadlessServerResultJSON :: struct {
 }
 
 // Protocol 19: encrypted for a room whose messages are sealed, queued while the sender chain is
-// being set up (the message goes out later; room_queue says so).
+// being set up (the message goes out later; room_queue says so). clientMessageID (protocol 42,
+// hex) is what a refusal of the message names (protocol_error); "" while it is queued.
 HeadlessSendJSON :: struct {
-	ok:        bool,
-	cmd:       string,
-	serverID:  int,
-	roomID:    int,
-	encrypted: bool,
-	queued:    bool,
+	ok:              bool,
+	cmd:             string,
+	serverID:        int,
+	roomID:          int,
+	clientMessageID: string,
+	encrypted:       bool,
+	queued:          bool,
 }
 
 // One account in `users`: the directory entry plus the read state of the direct conversation
@@ -1920,14 +1920,15 @@ HeadlessAdminRequestJSON :: struct {
 
 // dm and dm-plain: the message went out (encrypted says how) or, for dm while the peer's key
 // is still being fetched, was queued; a queued message is sent, or refused, with a
-// direct_queue event once the key state is known.
+// direct_queue event once the key state is known. clientMessageID is as for send.
 HeadlessDirectSendJSON :: struct {
-	ok:         bool,
-	cmd:        string,
-	serverID:   int,
-	peerUserID: int,
-	encrypted:  bool,
-	queued:     bool,
+	ok:              bool,
+	cmd:             string,
+	serverID:        int,
+	peerUserID:      int,
+	clientMessageID: string,
+	encrypted:       bool,
+	queued:          bool,
 }
 
 HeadlessDirectHistoryRequestJSON :: struct {
@@ -3151,6 +3152,25 @@ headlessCommandHistory :: proc(harness: ^HeadlessHarness, command: ^HeadlessPars
 	)
 }
 
+// The message the transport took last (sent_messages.odin), zero when nothing is in flight.
+@(private = "file")
+headlessLastSentID :: proc(state: ^State) -> common.ClientMessageID {
+	if len(state.sentMessages) == 0 {
+		return {}
+	}
+	return state.sentMessages[len(state.sentMessages) - 1].clientMessageID
+}
+
+// The ID in hex, "" when it is not set (temp).
+@(private = "file")
+headlessClientMessageID :: proc(id: common.ClientMessageID) -> string {
+	bytes := id
+	if !common.clientMessageIDIsSet(id) {
+		return ""
+	}
+	return headlessHex(bytes[:], context.temp_allocator)
+}
+
 // Sends through State_sendChannelChat, the same action the GUI composer uses: the text goes
 // into the room's draft and the room becomes the selected one.
 headlessCommandSend :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
@@ -3186,8 +3206,15 @@ headlessCommandSend :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedC
 	}
 	encrypted := State_roomIsEncrypted(state, state.selected_server_id, roomID)
 	queued := false
+	sentID: common.ClientMessageID
 	if encrypted {
-		queued = len(State_roomChainRoom(state, state.selected_server_id, roomID).queued) > 0
+		room := State_roomChainRoom(state, state.selected_server_id, roomID)
+		queued = len(room.queued) > 0
+		if !queued && len(room.inFlight) > 0 {
+			sentID = room.inFlight[len(room.inFlight) - 1].clientMessageID
+		}
+	} else {
+		sentID = headlessLastSentID(state)
 	}
 	headlessWriteJSON(
 		harness,
@@ -3196,6 +3223,7 @@ headlessCommandSend :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedC
 			cmd = command.name,
 			serverID = state.selected_server_id,
 			roomID = roomID,
+			clientMessageID = headlessClientMessageID(sentID),
 			encrypted = encrypted,
 			queued = queued,
 		},
@@ -3360,6 +3388,10 @@ headlessSendDirect :: proc(
 		headlessWriteError(harness, command.name, message)
 		return
 	}
+	clientMessageID := ""
+	if mode != .Queue {
+		clientMessageID = headlessClientMessageID(headlessLastSentID(state))
+	}
 	headlessWriteJSON(
 		harness,
 		HeadlessDirectSendJSON {
@@ -3367,6 +3399,7 @@ headlessSendDirect :: proc(
 			cmd = command.name,
 			serverID = serverID,
 			peerUserID = peerUserID,
+			clientMessageID = clientMessageID,
 			encrypted = mode == .Encrypt,
 			queued = mode == .Queue,
 		},

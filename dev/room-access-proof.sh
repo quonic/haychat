@@ -72,7 +72,7 @@ expect_event() {
 expect_refusal() {
 	local client=$1 message=$2 start=$3 why=$4
 	expect_event "$client" \
-		"^\\{\"event\":\"protocol_error\",\"serverID\":1,\"message\":\"$message\"\\}$" \
+		"^\\{\"event\":\"protocol_error\",\"serverID\":1,\"message\":\"$message\",\"clientMessageID\":\"\"\\}$" \
 		"$start" "$why"
 }
 

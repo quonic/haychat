@@ -1002,7 +1002,8 @@ testHeadlessDirectMessageCommands :: proc(t: ^testing.T) {
 	testExpectString(
 		t,
 		output,
-		`{"ok":true,"cmd":"dm","serverID":803,"peerUserID":4,"encrypted":false,"queued":true}` +
+		`{"ok":true,"cmd":"dm","serverID":803,"peerUserID":4,"clientMessageID":"",` +
+		`"encrypted":false,"queued":true}` +
 		"\n",
 		"the queued dm result",
 	)

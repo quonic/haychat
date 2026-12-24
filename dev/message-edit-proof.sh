@@ -24,8 +24,9 @@ set -euo pipefail
 #                   before C joined: B hears of it, C does not (and is refused its edit
 #                   history); A's edit of a later message reaches C.
 #   6. files:       A sends a file in #general, B downloads it, A deletes the message: B hears
-#                   attachment_removed and message_deleted, and B's next download of the blob is
-#                   refused.
+#                   attachment_removed (kind message_deleted, protocol 42) and message_deleted,
+#                   and B's next download of the blob is refused "The message with this file was
+#                   deleted".
 #   7. encrypted:   (M2) in an encrypted Full history room A edits its sealed message: B opens
 #                   the edit and its fetched history, the stored edit holds no text, a forged
 #                   seal is refused; C, added afterwards, reads the latest version through the
@@ -86,7 +87,7 @@ expect_refusal() {
 	local client=$1 message=$2 start=$3 why=$4
 	message=$(sed 's/[][\.*^$()+?{}|]/\\&/g' <<<"$message")
 	expect_event "$client" \
-		"^\\{\"event\":\"protocol_error\",\"serverID\":1,\"message\":\"$message\"\\}$" \
+		"^\\{\"event\":\"protocol_error\",\"serverID\":1,\"message\":\"$message\",\"clientMessageID\":\"\"\\}$" \
 		"$start" "$why"
 }
 
@@ -391,13 +392,14 @@ expect_ok b attach-download 1 "$with_file" 0 "$work_dir/before.txt"
 expect_event b "\"event\":\"attachment_done\"," "$bstart" "client b could not download the file"
 bstart=$(lines b)
 expect_ok a msg-delete 1 "$with_file"
-expect_event b "^\\{\"event\":\"attachment_removed\",\"serverID\":1,\"blobID\":\"$blob\",.*\"chatMessageID\":$with_file," \
+expect_event b "^\\{\"event\":\"attachment_removed\",\"serverID\":1,\"blobID\":\"$blob\",.*\"chatMessageID\":$with_file,.*\"kind\":\"message_deleted\"\\}$" \
 	"$bstart" "client b did not hear the file was removed"
 expect_deleted b room 1 "$with_file" false "$bstart"
 bstart=$(lines b)
 expect_ok b attach-download "$blob" "$work_dir/after.txt"
-expect_event b '"event":"attachment_error".*"direction":"download"' "$bstart" \
-	"client b's download of a deleted message's file was not refused"
+deleted_text="The message with this file was deleted"
+expect_event b "\"event\":\"attachment_error\".*\"direction\":\"download\".*\"error\":\"$deleted_text\"" \
+	"$bstart" "client b's download of a deleted message's file was not refused"
 [[ ! -e "$work_dir/after.txt" ]] || fail "client b saved a deleted message's file"
 echo "==> [edits] files passed"
 

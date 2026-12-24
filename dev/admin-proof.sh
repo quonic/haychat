@@ -293,7 +293,10 @@ expect_event b "^\\{\"event\":\"room_list\",.*$quiet_listed" "$start_b" \
 	"client b's room list did not show $quiet_room read-only"
 start_b=$(lines b)
 expect_ok b send "$quiet" "not allowed here"
-expect_event b '^\{"event":"protocol_error",.*"message":"You cannot send messages in this room"' \
+# Protocol 42 (#137): the refusal names the message it answers.
+[[ "$last_result" =~ \"clientMessageID\":\"([0-9a-f]{32})\" ]] || fail "no ID in $last_result"
+refusal='^\{"event":"protocol_error",.*"message":"You cannot send messages in this room",'
+expect_event b "$refusal\"clientMessageID\":\"${BASH_REMATCH[1]}\"\\}$" \
 	"$start_b" "the server took b's message in a read-only room"
 speaker_role="adm-speakers-$run_tag"
 start_a=$(lines a)

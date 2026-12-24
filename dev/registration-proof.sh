@@ -605,7 +605,7 @@ expect_event alice "^\\{\"event\":\"room_deleted\",\"serverID\":1,\"roomID\":$go
 start_a=$(lines alice)
 expect_ok alice registration-decide "${request_ids[1]}" approve
 expect_event alice \
-	"^\\{\"event\":\"protocol_error\",\"serverID\":1,\"message\":\"$ROOM_UNAVAILABLE\"\\}$" \
+	"^\\{\"event\":\"protocol_error\",\"serverID\":1,\"message\":\"$ROOM_UNAVAILABLE\",\"clientMessageID\":\"\"\\}$" \
 	"$start_a" "approving jack's request for a deleted room was not refused"
 start_j=$(lines jack)
 expect_ok alice registration-decide "${request_ids[1]}" decline
