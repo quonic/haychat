@@ -617,7 +617,9 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		delete(r.memberUserIDs)
 	case common.DatabaseFetchUserKeysResult:
 		delete(r.keys)
+		delete(r.digests)
 		delete(r.missingUserIds)
+		delete(r.outdatedUserIds)
 	case common.DatabaseAppendRoomLogResult:
 		delete(r.entry)
 		delete(r.memberUserIDs)

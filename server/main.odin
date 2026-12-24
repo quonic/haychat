@@ -39,6 +39,7 @@ PendingDBRequestType :: enum {
 	// Account encryption keys (router_encryption_keys.odin, protocol 16).
 	PublishEncryptionKey,
 	FetchUserKeys,
+	FetchUserKeyDigests, // protocol 43 (#259)
 	// Encrypted rooms' member logs (router_room_log.odin, protocol 18).
 	AppendRoomLog,
 	FetchRoomLog,
@@ -935,6 +936,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .AdminUserAction,
 		     .PublishEncryptionKey,
 		     .FetchUserKeys,
+		     .FetchUserKeyDigests,
 		     .AppendRoomLog,
 		     .FetchRoomLog,
 		     .StoreRoomKeyEnvelope,
@@ -1779,6 +1781,8 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientPublishEncryptionKey(pm, state, peerID, packet.payload)
 	case .ClientFetchUserKeys:
 		MainRouterState_handleClientFetchUserKeys(pm, state, peerID, packet.payload)
+	case .ClientFetchUserKeyDigests:
+		MainRouterState_handleClientFetchUserKeyDigests(pm, state, peerID, packet.payload)
 	case .ClientAppendRoomLog:
 		MainRouterState_handleClientAppendRoomLog(pm, state, peerID, packet.payload)
 	case .ClientFetchRoomLog:
@@ -2504,6 +2508,8 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handlePublishEncryptionKeyResult(pm, state, request, response)
 	case .FetchUserKeys:
 		MainRouterState_handleFetchUserKeysResult(pm, state, request, response)
+	case .FetchUserKeyDigests:
+		MainRouterState_handleFetchUserKeyDigestsResult(pm, state, request, response)
 	case .AppendRoomLog:
 		MainRouterState_handleAppendRoomLogResult(pm, state, request, response)
 	case .FetchRoomLog:

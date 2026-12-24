@@ -58,9 +58,17 @@ voiceKeyTestLogBridge :: proc(transport: ^ClientServerTransport, request: RoomLo
 	return transport.serverID == VOICE_KEY_TEST_SERVER
 }
 
+// The accounts whose bundles were fetched, in order. Guarded by e2eeSendBridgeTestMutex.
+@(private = "file")
+voiceKeyTestFetched: [dynamic]int
+
 @(private = "file")
 voiceKeyTestFetchBridge :: proc(transport: ^ClientServerTransport, userIDs: []int) -> bool {
-	return transport.serverID == VOICE_KEY_TEST_SERVER
+	if transport.serverID != VOICE_KEY_TEST_SERVER {
+		return false
+	}
+	append(&voiceKeyTestFetched, ..userIDs)
+	return true
 }
 
 @(private = "file")
@@ -95,6 +103,8 @@ voiceKeyTestEnd :: proc() {
 	voiceKeyTestClear()
 	delete(voiceKeyTestSent)
 	voiceKeyTestSent = nil
+	delete(voiceKeyTestFetched)
+	voiceKeyTestFetched = nil
 	voiceControlSendBridge = ClientServerTransport_sendVoiceControl
 	roomLogSendBridge = ClientServerTransport_sendRoomLogRequest
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
@@ -542,6 +552,65 @@ testVoiceKeysJoinSealsToTheLogAndTheListenerAccepts :: proc(t: ^testing.T) {
 	assert(len(bob.voice.e2ee.speakers) >= 1, "expected bob to hold alice's key in memory")
 	State_leaveVoice(bob)
 	assert(len(bob.voice.e2ee.speakers) == 0 && !bob.voice.e2ee.active, "expected keys gone")
+}
+
+// #259, invariant: nobody is left out of a voice key because their ML-KEM key was not loaded
+// yet. After a restart the pins hold only its digest: joining fetches the members' bundles, the
+// microphone's frames wait (no send key), and the key goes out wrapped for all of them.
+@(test)
+testVoiceKeysWaitForMembersKeysThatAreNotLoaded :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	voiceKeyTestBegin()
+	defer voiceKeyTestEnd()
+	defer free_all(context.temp_allocator)
+	trio := voiceKeyTestTrio()
+	defer voiceKeyTestTrioDeinit(&trio)
+	alice := &trio.alice
+	voiceKeyTestDeliverLog(alice, 2, 3, trio.log[2])
+	bobBundle := voiceKeyTestBundle(&trio.bob, VOICE_KEY_TEST_BOB)
+	carolBundle := voiceKeyTestBundle(&trio.carol, VOICE_KEY_TEST_CAROL)
+	digests := ClientTransportRuntimeEvent {
+		kind     = .UserKeyDigestsReceived,
+		serverID = VOICE_KEY_TEST_SERVER,
+	}
+	append(
+		&digests.userKeyDigests,
+		common.UserKeyBundle_digest(bobBundle),
+		common.UserKeyBundle_digest(carolBundle),
+	)
+	pin, pinned := KeyStore_pin(&alice.e2ee[0].store, VOICE_KEY_TEST_CAROL)
+	assert(pinned, "expected carol pinned")
+	pin.kemKeyLoaded = false
+	pin.kemKey = {}
+	clear(&voiceKeyTestFetched)
+	voiceKeyTestApply(alice, &digests)
+	assert(len(voiceKeyTestFetched) == 0, "expected matching digests to fetch nothing")
+
+	// bob's key is in memory and carol's is not: no key goes to bob alone.
+	voiceKeyTestJoin(alice, VOICE_KEY_TEST_ALICE, VOICE_KEY_TEST_BOB, VOICE_KEY_TEST_CAROL)
+	assert(
+		len(voiceKeyTestKeysFrom(VOICE_KEY_TEST_ALICE)) == 0 &&
+		!voiceKeyTestSendKey(alice).set &&
+		alice.voice.e2ee.rotatePending,
+		"expected the voice key to wait for carol's key",
+	)
+	assert(
+		len(voiceKeyTestFetched) == 1 && voiceKeyTestFetched[0] == VOICE_KEY_TEST_CAROL,
+		fmt.tprintf("expected carol's bundle fetched, got %v", voiceKeyTestFetched),
+	)
+	voiceKeyTestPin(alice, carolBundle)
+	sent := voiceKeyTestLastKey(VOICE_KEY_TEST_ALICE)
+	decoded, _, decodeErr := common.checkEnvelopeV2Structure(sent.request.envelope)
+	assert(
+		decodeErr == .None &&
+		decoded.wrapCount == 2 &&
+		common.SealedEnvelope_hasRecipient(decoded, VOICE_KEY_TEST_BOB) &&
+		common.SealedEnvelope_hasRecipient(decoded, VOICE_KEY_TEST_CAROL),
+		fmt.tprintf("expected wraps for bob and carol, got %d", decoded.wrapCount),
+	)
+	assert(voiceKeyTestSendKey(alice).set, "expected the engine to send once the key went out")
 }
 
 @(test)
