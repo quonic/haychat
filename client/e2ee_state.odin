@@ -23,9 +23,9 @@ import "core:time"
 //   pin is never changed by it. Only the user changes a pin to another identity key (Trust the
 //   new key, or Mark as verified in the key-changed state).
 // - A new encryption key of one of the account's devices, correctly signed and newer than the
-//   pinned one, replaces it. "Verified" stays and there is no notice, because the pinned account key
-//   vouches for the device (protocol 50, #86, keystore_pins.odin). An older one is refused (no
-//   rollback).
+//   pinned one, replaces it. "Verified" stays and there is no notice, because the pinned account
+//   key vouches for the device (protocol 50, #86, keystore_pins.odin). An older one is refused
+//   (no rollback).
 // - This account itself is never pinned or fetched; its own keys come from config.json.
 // - Protocol 39 (#246, post-quantum design 4.4): every bundle carries an ML-KEM-768 key. A pin
 //   holds the key's SHA-256 digest and, in memory only, the parsed key (KeyPinBundle.kemKey),
@@ -426,7 +426,7 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 // to do (ENCRYPTION_KEY_CLOCK_TEXT).
 State_e2eePublishAsNewer :: proc(state: ^State, serverID: int) -> bool {
 	index := State_e2eeServerIndex(state^, serverID)
-	if index < 0 || !state.e2ee[index].published || state.e2ee[index].publishedAgain {
+	if index < 0 || state.e2ee[index].publishedAgain {
 		return false
 	}
 	state.e2ee[index].publishedAgain = true
@@ -443,8 +443,8 @@ State_e2eePublishAsNewer :: proc(state: ^State, serverID: int) -> bool {
 }
 
 ENCRYPTION_KEY_OTHER_COPY_TEXT ::
-	"Another copy of this account gave this server a newer encryption key. People now encrypt for " +
-	"this copy again, and the other one cannot open what they send. Use only one of the two."
+	"Another copy of this account gave this server a newer encryption key. People now encrypt " +
+	"for this copy again, and the other one cannot open what they send. Use only one of the two."
 ENCRYPTION_KEY_CLOCK_TEXT ::
 	"This server has a newer encryption key of this account, so people cannot send you encrypted " +
 	"messages here. Check this computer's clock, and that no other copy of the account is in " +

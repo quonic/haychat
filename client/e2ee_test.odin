@@ -642,7 +642,8 @@ testBundleVerdictsFollowTheTrustRules :: proc(t: ^testing.T) {
 }
 
 // Protocol 39 (#246): a format 4 store's version 1 pin is upgraded by a version 2 bundle of the
-// same keys, keeps verified and its safety number, and is saved as format 6 with the ML-KEM digest; the key itself stays in memory only.
+// same keys, keeps verified and its safety number, and is saved as format 6 with the ML-KEM digest;
+// the key itself stays in memory only.
 @(test)
 testE2EEUpgradesAVersion1PinAndKeepsVerified :: proc(t: ^testing.T) {
 	_ = t
@@ -1107,7 +1108,8 @@ testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
 	e2eeTestReceive(&state, {swapped})
 	info = e2eeTestInfo(&state, E2EE_TEST_BOB)
 	assert(
-		info.state == .KeyChanged && info.hasOfferedKey && !info.canEncrypt && testKeyPinText(pin) == pinned,
+		info.state == .KeyChanged && info.hasOfferedKey && !info.canEncrypt &&
+		testKeyPinText(pin) == pinned,
 		fmt.tprintf("expected the fetch to show the key change, got %v", info),
 	)
 
@@ -1513,8 +1515,8 @@ testE2EEAcceptsANewEncryptionKeyAndRefusesBadOnes :: proc(t: ^testing.T) {
 	assert(State_e2eeMarkVerified(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB), "expected verify")
 	assert(e2eeTestInfo(&state, E2EE_TEST_BOB).state == .Verified, "expected bob verified")
 
-	// A newer key under the same identity key is accepted. The user compared the identity key, which
-	// signed it, so bob stays verified and nothing is said (protocol 50, #86).
+	// A newer key under the same identity key is accepted. The user compared the identity key,
+	// which signed it, so bob stays verified and nothing is said (protocol 50, #86).
 	second := e2eeTestBundle(bob, 200)
 	safetyBefore, _ := State_e2eeSafetyNumber(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
 	changed := ClientTransportRuntimeEvent {

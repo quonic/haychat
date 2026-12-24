@@ -644,8 +644,9 @@ HeadlessAdminResultJSON :: struct {
 
 // ServerSessionEnded: an admin kicked or banned this account and the server ended the session.
 // kind is "kicked", "banned" or (protocol 50, ServerDeviceRefused) "device_refused", message the
-// explanation the GUI shows, reason the admin's (may be empty). The harness does not reconnect on its own (retryable is always false):
-// `reconnect` connects again, and a banned account gets connect_failed with failure "Banned".
+// explanation the GUI shows, reason the admin's (may be empty). The harness does not reconnect on
+// its own (retryable is always false): `reconnect` connects again, and a banned account gets
+// connect_failed with failure "Banned".
 HeadlessSessionEndedJSON :: struct {
 	event:     string,
 	serverID:  int,

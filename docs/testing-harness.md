@@ -223,7 +223,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `role_updated` | `{"event":"role_updated","serverID":1,"role":{"id":5,"name":"hosts","permissions":["manage-rooms"],"builtin":false,"position":1}}` (an admin created or edited a role; to every session) |
 | `room_permissions` | `{"event":"room_permissions","serverID":1,"roomID":4,"everyone":["speak"],"roles":[{"roleID":5,"permissions":["send"]}],"accessRoleIDs":[],"myPermissions":["send","speak","manage-members","edit-room"]}` (protocol 24: the answer to `room-permissions` and `room-permissions-set`; `accessRoleIDs` are a Roles room's access roles) |
 | `role_deleted` | `{"event":"role_deleted","serverID":1,"roleID":5}` (an admin deleted a role; its holders no longer hold it, and the client drops it from their `roleIds`) |
-| `session_ended` | `{"event":"session_ended","serverID":1,"kind":"kicked","message":"You were removed from this server (reason: calm down). Press Retry to connect again.","reason":"calm down","retryable":false}` (this account was kicked or banned; the connection stays stopped until `reconnect`) |
+| `session_ended` | `{"event":"session_ended","serverID":1,"kind":"kicked","message":"You were removed from this server (reason: calm down). Press Retry to connect again.","reason":"calm down","retryable":false}` (this account was kicked or banned, or (protocol 50) `device_refused`: the server ended the session because this device may no longer use the account; the connection stays stopped until `reconnect`) |
 | `conversations` | `{"event":"conversations","serverID":1,"conversations":[{"peerUserID":4,"peerNickname":"bob","lastMessageID":7,"lastSenderID":3,"lastTimestamp":"...","encrypted":true,"signed":true,"decryptError":"","protection":"encrypted","conversationEncrypted":true,"lastContent":"hi","lastReadMessageId":0,"unreadCount":0}]}` (`lastContent` is the opened preview, the next four fields describe the newest message as in `direct_message`, and `conversationEncrypted` is the key store's no-downgrade flag) |
 | `presence` | `{"event":"presence","serverID":1,"userID":4,"nickname":"bob","isOnline":true}` |
 | `read_marker` | `{"event":"read_marker","serverID":1,"kind":"room","conversationID":1,"lastReadMessageId":12,"unreadCount":0}` (`kind` is `room` or `dm`; for `dm`, `conversationID` is the peer's user ID) |
@@ -269,9 +269,10 @@ the role. The server checks the role again for every admin request, so a stale `
 earns a `protocol_error "Admin permission required"`.
 
 `session_ended` means the server is about to drop this session because an admin kicked or
-banned the account. The client does not reconnect by itself afterwards (`status` reports
-`failed`); `reconnect` tries again, which a kick allows and a ban refuses with `connect_failed`
-`failure` `Banned`.
+banned the account, or because this device may no longer use it (`kind` `device_refused`,
+protocol 50). The client does not reconnect by itself afterwards (`status` reports `failed`);
+`reconnect` tries again, which a kick allows and a ban refuses with `connect_failed` `failure`
+`Banned`.
 
 ## Voice
 
@@ -753,10 +754,10 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   false until `verify` or `trust-key`), `not_provided` (pinned, but the server has no key for
   it now), `invalid_key` (the server sent a key whose signature does not verify, or one older
   than the pin; the pin stays; neither this nor `key_changed` is replaced by the server saying it
-  has no key), `awaiting_device_list` (protocol 50: a device of the account named a device list that
-  the server has not sent; `canEncrypt` false until it is here), `outdated` (protocol 43, #260: the server has only a version 1
-  bundle, for an account without a pin or with a version 1 pin; one whose pin has an ML-KEM key
-  reads `not_provided`).
+  has no key), `awaiting_device_list` (protocol 50: a device of the account named a device list
+  that the server has not sent; `canEncrypt` false until it is here), `outdated` (protocol 43,
+  #260: the server has only a version 1 bundle, for an account without a pin or with a version 1
+  pin; one whose pin has an ML-KEM key reads `not_provided`).
 - **`user_keys` fields.** `identityPublicKey` and `encryptionPublicKey` are the **pinned** keys
   in hex (empty without a pin), never the server's. `safetyNumber` is the number to compare (12
   groups of 5 digits, the same on both sides; in `key_changed` it is the new key's). A newer
@@ -888,9 +889,10 @@ bundle again, so the proof also follows the key digests (protocol 43). After the
 digest matches (`user_key_digests`) and bob's bundle is not fetched until the restored client's
 first message, in the encrypted room, needs it. carol, who was away and whose client pinned the
 bundle signed by the old computer, fetches the new one once, because the account's digest covers
-when the keys were signed (protocol 50). Carol's first direct message goes out, and carol's next sign-in finds the digest to match. The restored profile's first direct message after a restart does too. The
-restored older key has another digest than the one carol pinned in between: carol, away for that
-restore too, fetches it at sign-in and writes to it.
+when the keys were signed (protocol 50). Carol's first direct message goes out, and carol's next
+sign-in finds the digest to match. The restored profile's first direct message after a restart
+does too. The restored older key has another digest than the one carol pinned in between: carol,
+away for that restore too, fetches it at sign-in and writes to it.
 
 ## Encrypted Rooms
 

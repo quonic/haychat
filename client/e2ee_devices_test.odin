@@ -330,7 +330,7 @@ testAKeptBackDeviceListStopsSealing :: proc(t: ^testing.T) {
 	receiveLists(&state, SERVER_A, BOB_ON_A, .Fetched)
 	State_e2eeTick(&state)
 	expectSends("after the server has no such list", SERVER_A, .FetchLists, 0)
-	expectState("after the server has no such list", &state, SERVER_A, BOB_ON_A, .AwaitingLists, false)
+	expectState("the server has no such list", &state, SERVER_A, BOB_ON_A, .AwaitingLists, false)
 
 	// A digest that matches what is pinned does not end it either, nor does a new session.
 	connect(&state, SERVER_A)
@@ -404,9 +404,38 @@ testFirstKeysNeedTheirDeviceLists :: proc(t: ^testing.T) {
 		TestDeviceAccount_list(carol, 1),
 	)
 	expectState("another account's list", &state, SERVER_A, BOB_ON_A, .InvalidKey, false)
+	// One device's keys would do, but the phone names a list that nobody has sent.
+	more := bob
+	more.devices = make([dynamic]common.DeviceEntry, 0, 4, context.temp_allocator)
+	append(&more.devices, ..bob.devices[:])
+	stranger := TestDeviceAccount_add(&more, 1_570)
+	keptBack := TestDeviceAccount_list(more, 1_570)
+	waits := testBundleOf(bob, phone, key, 1_580, keptBack)
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {first, waits}, both)
+	expectState("one list kept back", &state, SERVER_A, BOB_ON_A, .InvalidKey, false)
+	// Only keys that may not be used: those of a removed device.
+	TestDeviceAccount_remove(&more, stranger, 1_590)
+	removal := TestDeviceAccount_list(more, 1_590)
+	ofStranger := testBundleOf(more, stranger, key, 1_585, keptBack)
+	receiveKeys(&state, SERVER_A, 7, {ofStranger}, removal, keptBack)
+	expectState("only a removed device", &state, SERVER_A, 7, .NotSetUp, false)
 	assert(len(storeOf(&state, SERVER_A).pins) == 0, "expected nothing pinned from bad answers")
 	receiveKeys(&state, SERVER_A, BOB_ON_A, {first, ofPhone}, both)
 	expectState("everything", &state, SERVER_A, BOB_ON_A, .Unverified, true)
+
+	// With a pin the same is wrong: a device that the lists it names do not have, and a bundle of
+	// another account, whichever comes first.
+	ofUnlisted := testBundleOf(more, stranger, key, 1_585, both)
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {first, ofPhone, ofUnlisted}, both)
+	expectState("an unlisted device", &state, SERVER_A, BOB_ON_A, .InvalidKey, false)
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {first, ofPhone}, both)
+	expectState("everything again", &state, SERVER_A, BOB_ON_A, .Unverified, true)
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {first, ofCarol}, both)
+	expectState("carol's keys second", &state, SERVER_A, BOB_ON_A, .InvalidKey, false)
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {first, ofPhone}, both)
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {ofCarol, first}, both)
+	expectState("carol's keys first", &state, SERVER_A, BOB_ON_A, .InvalidKey, false)
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {first, ofPhone}, both)
 
 	// Another account under the same ID is a key change, and trusting it pins its devices.
 	carol.userID = BOB_ON_A
@@ -502,7 +531,8 @@ testDeviceListsReachEveryServer :: proc(t: ^testing.T) {
 	TestDeviceAccount_remove(&bob, phone, 1_700)
 	removal := TestDeviceAccount_list(bob, 1_700)
 	clear(&sends)
-	receiveKeys(&state, SERVER_A, BOB_ON_A, {testBundleOfKeys(bob, bob.first, keyA, onA, 1_800, removal)}, removal)
+	renewed := testBundleOfKeys(bob, bob.first, keyA, onA, 1_800, removal)
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {renewed}, removal)
 	expectState("server A", &state, SERVER_A, BOB_ON_A, .Unverified, true)
 	expectSends("server B's keys", SERVER_B, .Fetch, 1)
 	expectState("server B", &state, SERVER_B, BOB_ON_B, .Unverified, false)
@@ -605,6 +635,45 @@ testDeviceListsGoUpOnePacketAtATime :: proc(t: ^testing.T) {
 	state.e2eeNowOverrideMS += E2EE_LIST_UPLOAD_INTERVAL_MS
 	State_e2eeTick(&state)
 	expectSends("a server that has them all", SERVER_A, .StoreLists, 4)
+
+	// The rest of what it lacked is forgotten once it says that it has everything.
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {alone})
+	expectSends("a server that lost them", SERVER_A, .StoreLists, 5)
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {alone}, ..lists[:])
+	receiveLists(&state, SERVER_A, BOB_ON_A, .Stored)
+	state.e2eeNowOverrideMS += E2EE_LIST_UPLOAD_INTERVAL_MS
+	State_e2eeTick(&state)
+	expectSends("and has them again", SERVER_A, .StoreLists, 5)
+}
+
+// Only the newest lists go up. An older one is here in full because a bundle names it, and a newer
+// one has everything that it says.
+@(test)
+testOlderDeviceListsAreNotSentUp :: proc(t: ^testing.T) {
+	_ = t
+	bridgesBegin()
+	defer bridgesEnd()
+	state := twoServers()
+	defer State_deinit(&state)
+	key := serverKeyOf(&state, SERVER_A)
+	bob := testDeviceAccount(BOB_ON_A)
+	TestDeviceAccount_add(&bob, 1_500)
+	both := TestDeviceAccount_list(bob, 1_500)
+	TestDeviceAccount_add(&bob, 1_600)
+	three := TestDeviceAccount_list(bob, 1_600)
+	first := testBundleOf(bob, bob.first, key, 1_550, both)
+	connect(&state, SERVER_A)
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {first}, both, three)
+	pin, _ := KeyStore_pin(storeOf(&state, SERVER_A), BOB_ON_A)
+	assert(len(pin.known.lists) == 2, "expected both lists in full")
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {first}, three)
+	expectSends("without the older list", SERVER_A, .StoreLists, 0)
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {first}, both)
+	sent := expectSends("without the newest list", SERVER_A, .StoreLists, 1)
+	assert(
+		sent[0].count == 1 && sent[0].names[0] == testListName(three),
+		"expected the newest list alone",
+	)
 }
 
 // What the store of a server that is not connected knows counts from the first connection on.
@@ -823,9 +892,8 @@ testOlderKeysAreSignedAgain :: proc(t: ^testing.T) {
 	keys, _, keysOK := Config_encryptionKey(state.config)
 	common.EncryptionKeyPair_wipe(&keys)
 	assert(keysOK, "expected an encryption key")
-	// Only the session with this server concerns itself with it, and only after a publish.
 	State_transportProtocolError(&state, SERVER_A, common.ENCRYPTION_KEY_OLDER_MESSAGE)
-	assert(len(sends) == 0, "expected nothing sent before a publish")
+	assert(len(sends) == 0, "expected nothing sent before a sign-in")
 
 	connect(&state, SERVER_A)
 	first := expectSends("the sign-in", SERVER_A, .Publish, 1)[0]
@@ -858,7 +926,14 @@ testOlderKeysAreSignedAgain :: proc(t: ^testing.T) {
 	expectSends("the next session", SERVER_A, .Publish, 2)
 
 	// The largest time has no later one.
-	state.config.encryption_key_created_at = max(u64)
+	delete(state.config.encryption_key_signature)
+	state.config.encryption_key_signature = ""
+	state.config.encryption_key_created_at = max(u64) - 1
+	assert(
+		ensureEncryptionKey(&state.config) &&
+		state.config.encryption_key_created_at == max(u64),
+		"expected the keys signed with the largest time",
+	)
 	before := strings.clone(state.config.encryption_key_signature, context.temp_allocator)
 	assert(!Config_signKeysAgain(&state.config), "expected no time after the largest")
 	assert(state.config.encryption_key_signature == before, "expected the config left as it was")

@@ -59,8 +59,8 @@ import "core:strings"
 // its devices; device_key is left out for the device whose key is the account key, and
 // device_lists when the bundle names none. A bundle holds kem_algorithm (1, ML-KEM-768) and
 // kem_public_key_sha256, not the 1184-byte ML-KEM key itself (post-quantum design PQ6: Q0 measured
-// a save of 1000 pins with full keys at 38 ms, over the 20 ms budget). The keys live in memory only.
-// Without the two fields it is from before protocol 39.
+// a save of 1000 pins with full keys at 38 ms, over the 20 ms budget). The keys live in memory
+// only. Without the two fields it is from before protocol 39.
 //
 // The other fields of a user are there once the account has a device list (protocol 50, #86,
 // docs/plan/2026-12-24-multi-device.md 5.6). devices are the merged devices as they are, which are

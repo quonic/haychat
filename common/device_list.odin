@@ -525,8 +525,8 @@ KnownDeviceLists_deinit :: proc(known: ^KnownDeviceLists) {
 }
 
 // Makes KnownDeviceLists again from what a client has stored: the merged devices, the lists that it
-// had in full, and the names of the others and of the held ones, oldest first. devices counts and is
-// not made again from the lists (see above); what a list says goes in on top, so a damaged file
+// had in full, and the names of the others and of the held ones, oldest first. devices counts and
+// is not made again from the lists (see above); what a list says goes in on top, so a damaged file
 // loses no removal that is still in it. False, and nothing to free, if the parts do not fit
 // together. The signatures were checked when the lists were learned and are not checked again:
 // whoever can write the client's own files could change the pinned account key as well.
@@ -972,8 +972,8 @@ deviceIsActiveAt :: proc(entries: []DeviceEntry, tags: []DeviceTag, index: int) 
 	return true
 }
 
-// Whether entries can be what mergeDeviceEntries made for the account. Unlike a list's they may have
-// two devices with one tag, or no active one.
+// Whether entries can be what mergeDeviceEntries made for the account. Unlike a list's they may
+// have two devices with one tag, or no active one.
 @(private = "file")
 mergedDevicesAreValid :: proc(accountKey: IdentityPublicKeyBytes, entries: []DeviceEntry) -> bool {
 	if len(entries) > DEVICES_EVER_MAX {

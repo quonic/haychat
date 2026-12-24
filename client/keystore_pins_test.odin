@@ -430,7 +430,11 @@ testKeyStoreKeepsDeviceListsAndWaits :: proc(t: ^testing.T) {
 	assert(parsed.writable, fmt.tprintf("expected a writable store, got %q", parsed.loadError))
 	assert(
 		parsed.signInNumber == store.signInNumber && parsed.signedInName == store.signedInName,
-		fmt.tprintf("expected the sign-in back, got %d %q", parsed.signInNumber, parsed.signedInName),
+		fmt.tprintf(
+			"expected the sign-in back, got %d %q",
+			parsed.signInNumber,
+			parsed.signedInName,
+		),
 	)
 	read, _ := KeyStore_pin(&parsed, 2)
 	kept, _ := KeyStore_pin(&store, 2)
@@ -515,6 +519,17 @@ testKeyStoreRefusesDamagedDeviceEntries :: proc(t: ^testing.T) {
 	nameHex, awaitedHex := hex(name[:]), hex(awaitedName[:])
 	phoneKey := phone.key
 	carolsList := hex(TestDeviceAccount_list(carol, 1_000))
+	at := strings.index(string(data), `"created_at": 1600`)
+	assert(at > 0, "expected the time of bob's bundle in the file")
+	bundleStart := strings.last_index(string(data[:at]), "{")
+	bundle := string(data[bundleStart:at + strings.index(string(data[at:]), "}") + 1])
+	noAlgorithm, _ := strings.replace(
+		bundle,
+		`"kem_algorithm"`,
+		`"kem_algorithm_was"`,
+		1,
+		context.temp_allocator,
+	)
 	Case :: struct {
 		label, old, new: string,
 	}
@@ -530,6 +545,8 @@ testKeyStoreRefusesDamagedDeviceEntries :: proc(t: ^testing.T) {
 			fmt.tprintf(`"device_key": "%s"`, hex(phoneKey[:])),
 			`"device_key": "00"`,
 		},
+		{"an ML-KEM digest without its algorithm", bundle, noAlgorithm},
+		{"two bundles of one device", bundle, fmt.tprintf("%s, %s", bundle, bundle)},
 	}
 	for testCase in cases {
 		text, _ := strings.replace(
@@ -551,6 +568,42 @@ testKeyStoreRefusesDamagedDeviceEntries :: proc(t: ^testing.T) {
 			fmt.tprintf("expected carol's pin beside %s, got %v", testCase.label, parsed.pins),
 		)
 	}
+}
+
+// A list that a pinned bundle names stays in full, also when a newer one is learned from another
+// server right after a restart: without it nothing could be sealed until it was fetched again.
+@(test)
+testKeyStoreKeepsNamedListsInFull :: proc(t: ^testing.T) {
+	_ = t
+	_, serverKey, _ := common.generateIdentityKeyPair()
+	bob := testDeviceAccount(2)
+	lost := TestDeviceAccount_add(&bob, 1_500)
+	TestDeviceAccount_remove(&bob, lost, 1_700)
+	removal := TestDeviceAccount_list(bob, 1_700)
+	store := KeyStore {
+		loaded          = true,
+		serverPublicKey = serverKey,
+		writable        = true,
+	}
+	defer KeyStore_deinit(&store)
+	pin := KeyPin_init(2, TestDeviceAccount_key(bob))
+	first := testBundleOf(bob, bob.first, serverKey, 1_800, removal)
+	KeyPin_takeKeys(&pin, serverKey, {first}, {removal}, true)
+	KeyStore_setPin(&store, pin)
+	data, ok := keyStoreEncode(store)
+	assert(ok, "expected the store to encode")
+	defer delete(data)
+	parsed := keyStoreParse(data, serverKey)
+	defer KeyStore_deinit(&parsed)
+	read, _ := KeyStore_pin(&parsed, 2)
+
+	TestDeviceAccount_add(&bob, 1_900)
+	there := KeyPin_init(9, TestDeviceAccount_key(bob))
+	defer KeyPin_deinit(&there)
+	KeyPin_takeKeys(&there, serverKey, nil, {TestDeviceAccount_list(bob, 1_900)}, false)
+	assert(KeyPin_learnFrom(read, there), "expected the newer list learned")
+	assert(len(read.known.lists) == 2, "expected both lists in full")
+	assert(KeyPin_sealingBundle(read) != nil, "expected the pinned bundle to cover the removal")
 }
 
 // The files of the formats before 6 had one bundle for each account.
@@ -620,7 +673,8 @@ testKeyPinLearnsFromAnotherServersPin :: proc(t: ^testing.T) {
 	bob := testDeviceAccount(2)
 	phone := TestDeviceAccount_add(&bob, 1_500)
 	both := TestDeviceAccount_list(bob, 1_500)
-	here, there := KeyPin_init(2, TestDeviceAccount_key(bob)), KeyPin_init(9, TestDeviceAccount_key(bob))
+	here := KeyPin_init(2, TestDeviceAccount_key(bob))
+	there := KeyPin_init(9, TestDeviceAccount_key(bob))
 	defer KeyPin_deinit(&here)
 	defer KeyPin_deinit(&there)
 	first := testBundleOf(bob, bob.first, serverKey, 1_600, both)

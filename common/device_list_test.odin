@@ -964,8 +964,8 @@ testKnownDeviceListsRestore :: proc(t: ^testing.T) {
 	}
 }
 
-// Parts that do not fit together are refused, and a removal that is only in the devices or only in a
-// list is not forgotten.
+// Parts that do not fit together are refused, and a removal that is only in the devices or only in
+// a list is not forgotten.
 @(test)
 testKnownDeviceListsRestoreRefusals :: proc(t: ^testing.T) {
 	_ = t

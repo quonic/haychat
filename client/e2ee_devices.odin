@@ -39,8 +39,8 @@ e2eeConfirmSignInBridge: E2EEConfirmSignInBridge = ClientServerTransport_confirm
 // Between two uploads of lists to one server, which takes DEVICE_LIST_PACKETS_PER_MINUTE.
 E2EE_LIST_UPLOAD_INTERVAL_MS :: 60_000 / common.DEVICE_LIST_PACKETS_PER_MINUTE
 
-// The account that an answer is about, or false if it is about none, or its bundles are of several.
-// The lists count only without a bundle: one of another account is refused when it is learned.
+// The account that an answer is about, or false if it is about none. The first bundle says it, or
+// without one the first list: what is of another account is refused when it is taken in.
 @(private = "file")
 e2eeAnswerAccount :: proc(
 	bundles: []common.UserKeyBundle,
@@ -49,18 +49,15 @@ e2eeAnswerAccount :: proc(
 	accountKey: common.IdentityPublicKeyBytes,
 	ok: bool,
 ) {
-	if len(bundles) == 0 && len(lists) > 0 {
-		buffer: [common.DEVICES_EVER_MAX]common.DeviceEntry
-		list, err := common.decodeDeviceList(lists[0], buffer[:])
-		return list.accountKey, err == .None
+	if len(bundles) > 0 {
+		return bundles[0].identityPublicKey, true
 	}
-	for bundle, index in bundles {
-		if index > 0 && bundle.identityPublicKey != accountKey {
-			return {}, false
-		}
-		accountKey = bundle.identityPublicKey
+	if len(lists) == 0 {
+		return {}, false
 	}
-	return accountKey, accountKey != {}
+	buffer: [common.DEVICES_EVER_MAX]common.DeviceEntry
+	list, err := common.decodeDeviceList(lists[0], buffer[:])
+	return list.accountKey, err == .None
 }
 
 // Applies what the server sent of one account. complete: these are all its bundles (an answer to a
@@ -79,8 +76,8 @@ State_e2eeApplyKeys :: proc(
 	}
 	user := ServerE2EEState_user(e2ee, userID)
 	E2EEUser_answered(user)
-	accountKey, oneAccount := e2eeAnswerAccount(bundles, lists)
-	if !oneAccount {
+	accountKey, hasAccount := e2eeAnswerAccount(bundles, lists)
+	if !hasAccount {
 		user.status = .Invalid
 		return
 	}
@@ -189,8 +186,8 @@ State_e2eeAskAgain :: proc(state: ^State, serverID, userID: int) {
 }
 
 // Tells every pin of accountKey, on all servers, what the others know of its lists. The pins that
-// learned something are saved, and their servers are asked for the keys again: the answers say which
-// of the lists they lack.
+// learned something are saved, and their servers are asked for the keys again: the answers say
+// which of the lists they lack.
 State_e2eeShareLists :: proc(state: ^State, accountKey: common.IdentityPublicKeyBytes) {
 	for &to in state.e2ee {
 		pin := KeyStore_pinOfAccount(&to.store, accountKey)
