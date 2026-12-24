@@ -496,7 +496,9 @@ TTF_height :: proc(ctx: ^Context) -> int {
 testIsolatesAndEmojiKeepTheirPlace :: proc(t: ^testing.T) {
 	ttfTestAlone(t)
 	test: FontsTest
-	FontsTest_init(&test, enable = false, emoji = TWEMOJI, more = {'א', 'ב'})
+	// The font has pictures of the two characters, which are never drawn.
+	more := [?]rune{'א', 'ב', '\u2068', '\u2069'}
+	FontsTest_init(&test, enable = false, emoji = TWEMOJI, more = more[:])
 	defer FontsTest_destroy(&test)
 	ctx := &test.ctx
 
@@ -507,6 +509,23 @@ testIsolatesAndEmojiKeepTheirPlace :: proc(t: ^testing.T) {
 	testing.expectf(t, abs(alone - 2 * CELL) <= SIDE, "expected the name first, got %v", alone)
 	five := caretRect(ctx, text, len(name) + len(" (5")).x
 	testing.expectf(t, abs(five - 5 * CELL) <= SIDE, "expected the 5 behind it, got %v", five)
+
+	// Everything is where it is without them.
+	plain := [?]string{"a", "אב", "b(5)b ", "בא", "b"}
+	isolated := plain
+	isolated[1], isolated[3] = common.nameInText(plain[1]), common.nameInText(plain[3])
+	places: [2][len(plain)]f32
+	for parts, index in ([?][]string{plain[:], isolated[:]}) {
+		str := strings.concatenate(parts, context.temp_allocator)
+		text = textGet(ctx, 0, .Regular, str, 0, .Message)
+		at: int
+		for part, number in parts {
+			letter := at + (len(part) - len(plain[number])) / 2 // The part's first one
+			places[index][number] = caretRect(ctx, text, letter).x
+			at += len(part)
+		}
+	}
+	testing.expect_value(t, places[1], places[0])
 
 	for emoji in ([?]string{"👍", "👩‍💻", "🇩🇪"}) {
 		EMOJI :: 2 * CELL

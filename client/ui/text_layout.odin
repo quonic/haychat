@@ -528,6 +528,9 @@ appendPlaces :: proc(
 	}
 	added := places[first:]
 	for &place in added {
+		if place.from == place.to {
+			continue // Not drawn, as U+2069, whatever picture its font has
+		}
 		char, _ := utf8.decode_rune_in_string(entry.laidOut[place.offset:])
 		minX, maxX, advance: i32
 		if ttf.GetGlyphMetrics(style.font, u32(char), &minX, &maxX, nil, nil, &advance) &&
