@@ -13,8 +13,7 @@ rgba :: proc(hex: u32) -> Color {
 FontID :: enum u8 {
 	Regular,
 	Bold,
-	// The regular face slanted by SDL_ttf (TTF_STYLE_ITALIC): muted notes such as a deleted
-	// message's tombstone.
+	// The family's own italic face: muted notes such as a deleted message's tombstone.
 	Italic,
 }
 
