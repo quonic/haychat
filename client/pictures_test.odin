@@ -246,6 +246,24 @@ testPictureRules :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(server.picture_rooms), 0)
 	testing.expect_value(t, rule(&state, 1, 0), PictureRule.None)
 
+	// The file of a report (#267) waits for whoever handles it, wherever it was sent.
+	row := MessageReportRow {
+		files = make([dynamic]MessageFile),
+	}
+	row.entry.id = 5
+	append(
+		&row.files,
+		MessageFile{storedSize = 100, fileSize = 100, mediaType = strings.clone("image/png")},
+	)
+	append(&State_messageReports(&state, SERVER_ID).lists[0].rows, row)
+	for kind in common.ReadMarkerKind {
+		reported := picturesTestRef(1, 0, kind)
+		reported.reportID = 5
+		State_setPicturesLoadHere(&state, SERVER_ID, kind, reported.conversationID, true)
+		testing.expect_value(t, State_pictureRule(&state, reported), PictureRule.Ask)
+		State_setPicturesLoadHere(&state, SERVER_ID, kind, reported.conversationID, false)
+	}
+
 	// A direct conversation needs the mark.
 	picturesTestMessage(&state, 1, {100}, kind = .Direct)
 	testing.expect_value(t, rule(&state, 1, 0, .Direct), PictureRule.Ask)

@@ -17,9 +17,9 @@ set -euo pipefail
 #                 chooses Always load pictures here for the room.
 #   3. slots:     an encrypted room with four large pictures in view and three saves asked for as
 #                 soon as two pictures are loading, which is one more than the four downloads a
-#                 session may have. Every save is running before any has ended, so none waited for
-#                 the pictures, no more than two pictures load at once, and all seven files arrive
-#                 whole. Meanwhile A and B measure their chat's echo as dev/attachment-proof.sh does.
+#                 session may have. The third save has its slot before another has ended, because
+#                 a picture gave way, no more than two pictures load at once, and all seven files
+#                 arrive whole. Meanwhile A and B measure their chat's echo as dev/attachment-proof.sh does.
 #   4. save:      saving a loaded picture writes the file from memory.
 #   5. gone:      A, an admin, removes a picture while B loads it: B stops, and nothing of it is
 #                 loaded. A picture that is loaded goes when it is removed, when its message is
@@ -333,12 +333,24 @@ for index in 0 1 2; do
 	expect_ok b "attach-download $room_id ${saves_sent[index]} 0 $work_dir/saved-$index.bin"
 	save_ids+=("$(json_field "$last_result" id)")
 done
+# The server answers a download it has a slot for with a first progress line. The third save has
+# that answer before any other has ended: it did not wait, a picture gave way. (The bytes come one
+# file after the other: a session's downloads share its pace.)
 for index in 0 1 2; do
-	expect_event b "\"event\":\"attachment_progress\",\"serverID\":[0-9]+,\"id\":${save_ids[index]},.*\"bytes\":[1-9]" \
+	expect_event b "\"event\":\"attachment_progress\",\"serverID\":[0-9]+,\"id\":${save_ids[index]}," \
 		"$transfers_start" >/dev/null
 done
-# At 4 MiB/s for all of them no save can have ended, unless one had to wait for another.
-expect_none b '"event":"attachment_done"' "$transfers_start"
+# first_line REGEX: where B's first matching line since the pictures came into view is, or 0.
+first_line() {
+	local found
+	found=$(tail -n "+$((transfers_start + 1))" "$work_dir/b.out" | grep -nE -m1 -- "$1" || true)
+	found=${found%%:*}
+	echo "${found:-0}"
+}
+first_ended=$(first_line '"event":"attachment_(done|error)"')
+third_started=$(first_line "\"event\":\"attachment_progress\",\"serverID\":[0-9]+,\"id\":${save_ids[2]},")
+((first_ended == 0 || third_started < first_ended)) ||
+	fail "the third save waited for another transfer to end"
 count_loading
 ((loading <= 1)) || fail "expected a picture to give its slot to the third save"
 start_a=$(send_line a "chat-latency 1 120 50")
