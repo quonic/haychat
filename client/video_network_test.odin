@@ -568,6 +568,11 @@ videoDatagramSendBridgeTestStub :: proc(transport: ^ClientServerTransport, datag
 }
 
 @(private = "file")
+testVideoDatagramRestore :: proc() {
+	videoDatagramSendBridge = ClientServerTransport_sendVideoDatagram
+}
+
+@(private = "file")
 testVideoTransportPair :: proc(
 	serverID: int,
 ) -> (
@@ -602,9 +607,7 @@ testVideoChannelSendsAndReceivesFragments :: proc(t: ^testing.T) {
 	session.transport = &transport
 	session.roomID = 6
 
-	testHoldLock(t, &videoDatagramSendBridgeTestMutex, proc() {
-		videoDatagramSendBridge = ClientServerTransport_sendVideoDatagram
-	})
+	testHoldLock(t, &videoDatagramSendBridgeTestMutex, testVideoDatagramRestore)
 	videoDatagramTestCount = 0
 	videoDatagramSendBridge = videoDatagramSendBridgeTestStub
 	payload := [5]u8{1, 2, 3, 4, 5}
@@ -777,10 +780,8 @@ testVideoSenderDropsFramesThatAreTooLarge :: proc(t: ^testing.T) {
 	defer VideoKeyTable_wipe(&session.keys)
 	VideoKeyTable_setSendKey(&session.keys, testVideoVoiceKey(1, 0x11))
 
-	sync.mutex_lock(&videoDatagramSendBridgeTestMutex)
-	defer sync.mutex_unlock(&videoDatagramSendBridgeTestMutex)
+	testHoldLock(t, &videoDatagramSendBridgeTestMutex, testVideoDatagramRestore)
 	videoDatagramSendBridge = videoDatagramSendBridgeTestStub
-	defer videoDatagramSendBridge = ClientServerTransport_sendVideoDatagram
 
 	data := make([]u8, common.VIDEO_FRAME_MAX_BYTES + 1)
 	defer delete(data)

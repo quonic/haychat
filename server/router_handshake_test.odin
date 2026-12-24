@@ -78,9 +78,7 @@ testMainRouterRefusesMalformedKemKey :: proc(t: ^testing.T) {
 // after the handshake (databaseExecuteUserIdentityResolution).
 @(test)
 testMainRouterChecksTheLengthOfTheName :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 

@@ -198,9 +198,7 @@ testRegistrationHandshakeGatesTheSession :: proc(t: ^testing.T) {
 // and the database is not asked.
 @(test)
 testRegistrationNeedsANameOfTwoCharacters :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
