@@ -260,8 +260,8 @@ RegistrationAdminAction :: struct {
 	mode: common.RegistrationMode,
 }
 
-// A row of choice buttons (the picked one primary). Returns the clicked choice's ID, or -1.
-@(private = "file")
+// A row of choice buttons (the picked one primary), wrapped where it is too long. Returns the
+// clicked choice's ID, or -1.
 viewChoiceRow :: proc(
 	ctx: ^ui.Context,
 	column: ^ui.Rect,

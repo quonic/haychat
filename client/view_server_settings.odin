@@ -14,10 +14,14 @@ import "ui"
 // -port, -save, -close, -forget-key, -remove, server-voice-volume, server-voice-mute.
 //
 // The Admin section (admins only, admin_ui.odin), all with the server ID and then the user or
-// room ID: admin-member-rename, admin-member-role (Make admin / Remove admin),
+// room ID: admin-members-search (server ID only), admin-members-clear (server ID only),
+// admin-members-role (role ID, 0 any), admin-members-state (AdminMemberStateFilter: 0 any, 1
+// only banned, 2 not banned), admin-members-previous and admin-members-next (0 above the table,
+// 1 below); admin-member-rename, admin-member-role (Make admin / Remove admin),
 // admin-member-kick, admin-member-ban (Ban… / Unban); the open confirmation's
 // admin-confirm-text, admin-confirm-lock (Rename only), admin-confirm, admin-confirm-cancel;
-// admin-room-edit, admin-room-delete, and admin-room-create (server ID only).
+// admin-room-members, admin-room-permissions (rooms this account may edit), admin-room-edit,
+// admin-room-delete, and admin-room-create (server ID only).
 //
 // Roles (protocol 23, roles.odin; admins): admin-member-roles (the member's Roles… button,
 // server and user ID), admin-member-role-toggle (server, user and role ID),
@@ -72,6 +76,18 @@ serverSettingsField :: proc(
 	placeholder: string,
 	maxBytes: int,
 ) -> bool {
+	return serverSettingsInput(ctx, r, id, buffer, placeholder, maxBytes).submitted
+}
+
+// serverSettingsField, for a caller that also needs to know about each change.
+serverSettingsInput :: proc(
+	ctx: ^ui.Context,
+	r: ui.Rect,
+	id: ui.ID,
+	buffer: ^[dynamic]u8,
+	placeholder: string,
+	maxBytes: int,
+) -> ui.TextInputResult {
 	result := ui.textInput(ctx, id, r, buffer, placeholder, maxBytes)
 	// One line; Shift+Enter would otherwise insert a newline.
 	for index := len(buffer) - 1; index >= 0; index -= 1 {
@@ -79,7 +95,7 @@ serverSettingsField :: proc(
 			ordered_remove(buffer, index)
 		}
 	}
-	return result.submitted
+	return result
 }
 
 ServerSettingsButtonStyle :: enum u8 {
@@ -548,6 +564,17 @@ viewServerSettings :: proc(
 	case .RoomMembers:
 		State_openRoomMembers(state, serverID, adminAction.roomID)
 		return
+	case .RoomPermissions:
+		State_openRoomPermissions(state, serverID, adminAction.roomID)
+		return
+	case .FilterRole:
+		State_setAdminMemberRoleFilter(state, adminAction.roleID)
+	case .FilterState:
+		State_setAdminMemberStateFilter(state, adminAction.memberState)
+	case .ClearFilter:
+		State_clearAdminMemberFilter(state)
+	case .MemberPage:
+		State_setAdminMemberPage(state, adminAction.page)
 	case .OpenMemberRoles:
 		if state.serverSettings.memberRolesUserID == adminAction.userID {
 			State_closeMemberRoles(state)
@@ -598,6 +625,12 @@ AdminSectionActionKind :: enum u8 {
 	DeleteRoom,
 	CreateRoom,
 	RoomMembers,
+	RoomPermissions,
+	// The Members table's filter and pages (#70, admin_members.odin).
+	FilterRole,
+	FilterState,
+	ClearFilter,
+	MemberPage,
 	// Protocol 23 (roles.odin).
 	OpenMemberRoles,
 	CloseMemberRoles,
@@ -621,6 +654,8 @@ AdminSectionAction :: struct {
 	grant:       bool,
 	roleID:      int,
 	permission:  common.ServerPermission,
+	memberState: AdminMemberStateFilter,
+	page:        int,
 }
 
 // A small button laid out from the left of row. A disabled control is drawn muted, never
@@ -699,6 +734,18 @@ viewAdminSection :: proc(
 
 	if view.showMembers {
 		serverSettingsLabel(ctx, column, "Members")
+		filterAction := viewAdminMembersFilter(
+			state,
+			ctx,
+			column,
+			view.membersView,
+			serverID,
+			area,
+			scrollID,
+		)
+		if filterAction.kind != .None {
+			action = filterAction
+		}
 	}
 	for member in view.members {
 		rowTop := column.y
@@ -834,13 +881,15 @@ viewAdminSection :: proc(
 		}
 		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
 	}
-	if view.showMembers && len(view.members) == 0 {
-		serverSettingsWrapped(
-			ctx,
-			column,
-			"The member list has not arrived yet.",
-			ctx.theme.fgMuted,
-		)
+	if view.showMembers {
+		serverSettingsWrapped(ctx, column, view.membersView.emptyNote, ctx.theme.fgMuted)
+		if view.membersView.pageCount > 1 {
+			line := ui.cutTop(column, rowH)
+			if pageAction := viewAdminMembersPager(ctx, &line, view.membersView, serverID, 1);
+			   pageAction.kind != .None {
+				action = pageAction
+			}
+		}
 	}
 
 	if view.showRoles {
@@ -887,6 +936,7 @@ viewAdminSection :: proc(
 	for room in view.rooms {
 		line := ui.cutTop(column, rowH)
 		membersControl := AdminControl{label = "Members…", enabled = view.canManageRoomMembers}
+		permissionsControl := AdminControl{label = "Permissions…", enabled = true}
 		editControl := AdminControl{label = "Edit…", enabled = view.canManageRooms}
 		deleteControl := AdminControl{label = "Delete…", enabled = view.canManageRooms}
 		if !view.canManageRoomMembers {
@@ -900,11 +950,22 @@ viewAdminSection :: proc(
 			ui.textSize(ui.textGet(ctx, 0, .Regular, membersControl.label)).x +
 			ui.textSize(ui.textGet(ctx, 0, .Regular, editControl.label)).x +
 			ui.textSize(ui.textGet(ctx, 0, .Regular, deleteControl.label)).x +
-			ui.dp(ctx, ctx.theme.padding * 9 + PANEL_PADDING * 2)
+			ui.dp(ctx, ctx.theme.padding * 9 + PANEL_PADDING * 1.5)
+		if room.canEditPermissions {
+			buttonsW +=
+				ui.textSize(ui.textGet(ctx, 0, .Regular, permissionsControl.label)).x +
+				ui.dp(ctx, ctx.theme.padding * 3 + PANEL_PADDING / 2)
+		}
 		buttons := ui.cutRight(&line, buttonsW)
 		membersID := ui.idOf("admin-room-members", serverID, room.roomID)
 		if adminButton(ctx, &buttons, membersID, membersControl) {
 			action = {kind = .RoomMembers, roomID = room.roomID}
+		}
+		if room.canEditPermissions {
+			permissionsID := ui.idOf("admin-room-permissions", serverID, room.roomID)
+			if adminButton(ctx, &buttons, permissionsID, permissionsControl) {
+				action = {kind = .RoomPermissions, roomID = room.roomID}
+			}
 		}
 		editID := ui.idOf("admin-room-edit", serverID, room.roomID)
 		if adminButton(ctx, &buttons, editID, editControl) {
@@ -920,24 +981,129 @@ viewAdminSection :: proc(
 			action = {kind = .DeleteRoom, roomID = room.roomID}
 		}
 		_ = ui.cutRight(&line, gap)
-		typeW := ui.textSize(ui.textGet(ctx, 0, .Regular, room.typeLabel)).x
-		typeRect := ui.cutRight(&line, typeW)
-		_ = ui.cutRight(&line, gap)
-		ui.label(ctx, typeRect, room.typeLabel, ctx.theme.fgMuted)
 		{
 			ui.pushClip(ctx, line)
 			defer ui.popClip(ctx)
 			ui.label(ctx, line, room.label, room.isMember ? ctx.theme.fg : ctx.theme.fgMuted)
 		}
+		// The type goes under the name with the access mode: four buttons leave no room beside it.
+		detail := room.typeLabel
 		if len(room.accessLabel) > 0 {
-			accessLine := ui.cutTop(column, ui.lineHeight(ctx))
-			_ = ui.cutLeft(&accessLine, ui.dp(ctx, 12))
-			ui.label(ctx, accessLine, room.accessLabel, ctx.theme.fgMuted)
+			detail = fmt.tprintf("%s · %s", room.typeLabel, room.accessLabel)
 		}
+		detailLine := ui.cutTop(column, ui.lineHeight(ctx))
+		_ = ui.cutLeft(&detailLine, ui.dp(ctx, 12))
+		ui.label(ctx, detailLine, detail, ctx.theme.fgMuted)
 		_ = ui.cutTop(column, ui.dp(ctx, ROW_SPACING * 2))
 	}
 	if len(view.rooms) == 0 {
 		serverSettingsWrapped(ctx, column, "No rooms yet.", ctx.theme.fgMuted)
+	}
+	return
+}
+
+// What stands above the Members table: the search box, the role and state choices, and the count
+// beside the pager. After another page was asked for it scrolls the table's top into view.
+@(private = "file")
+viewAdminMembersFilter :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	view: AdminMembersView,
+	serverID: int,
+	area: ui.Rect,
+	scrollID: ui.ID,
+) -> (
+	action: AdminSectionAction,
+) {
+	filter := &state.serverSettings.memberFilter
+	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
+	searchID := ui.idOf("admin-members-search", serverID)
+	{
+		row := ui.cutTop(column, ui.textInputHeight(ctx, searchID, filter.search[:], column.w))
+		if view.filtered {
+			clearControl := AdminControl{label = "Clear filter", enabled = true}
+			clearW := ui.textSize(ui.textGet(ctx, 0, .Regular, clearControl.label)).x
+			clearW += ui.dp(ctx, ctx.theme.padding * 3)
+			clearRect := ui.cutRight(&row, clearW)
+			_ = ui.cutRight(&row, ui.dp(ctx, PANEL_PADDING))
+			clearID := ui.idOf("admin-members-clear", serverID)
+			if adminButton(ctx, &clearRect, clearID, clearControl) {
+				action = {kind = .ClearFilter}
+			}
+		}
+		input := serverSettingsInput(
+			ctx,
+			row,
+			searchID,
+			&filter.search,
+			"Search by name",
+			ADMIN_MEMBERS_SEARCH_MAX_BYTES,
+		)
+		if input.changed {
+			// The rows of this frame were built from the text before the change.
+			State_adminMemberSearchChanged(state)
+			ui.requestFrame(ctx)
+		}
+	}
+	_ = ui.cutTop(column, labelGap)
+	if picked := viewChoiceRow(ctx, column, "admin-members-role", serverID, view.roleChoices);
+	   picked >= 0 {
+		action = {kind = .FilterRole, roleID = picked}
+	}
+	_ = ui.cutTop(column, labelGap)
+	if picked := viewChoiceRow(ctx, column, "admin-members-state", serverID, view.stateChoices);
+	   picked >= 0 {
+		action = {kind = .FilterState, memberState = AdminMemberStateFilter(picked)}
+	}
+	_ = ui.cutTop(column, labelGap)
+	if filter.scrollToTop {
+		filter.scrollToTop = false
+		if column.y < area.y {
+			ui.scrollState(ctx, scrollID).pendingDelta = column.y - area.y
+			ui.requestFrame(ctx)
+		}
+	}
+	line := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT))
+	if view.pageCount > 1 {
+		if pageAction := viewAdminMembersPager(ctx, &line, view, serverID, 0);
+		   pageAction.kind != .None {
+			action = pageAction
+		}
+	}
+	ui.label(ctx, line, view.countLabel, ctx.theme.fgMuted)
+	return
+}
+
+// Previous, "Page 2 of 5" and Next, at the right end of line. position tells the pager above
+// the table (0) from the one below it (1).
+@(private = "file")
+viewAdminMembersPager :: proc(
+	ctx: ^ui.Context,
+	line: ^ui.Rect,
+	view: AdminMembersView,
+	serverID, position: int,
+) -> (
+	action: AdminSectionAction,
+) {
+	previous := AdminControl{label = "Previous", enabled = view.page > 0}
+	next := AdminControl{label = "Next", enabled = view.page < view.pageCount - 1}
+	buttonGap := ui.dp(ctx, PANEL_PADDING / 2)
+	buttonPadding := ui.dp(ctx, ctx.theme.padding * 3)
+	previousW := ui.textSize(ui.textGet(ctx, 0, .Regular, previous.label)).x + buttonPadding
+	nextW := ui.textSize(ui.textGet(ctx, 0, .Regular, next.label)).x + buttonPadding
+	labelW := ui.textSize(ui.textGet(ctx, 0, .Regular, view.pageLabel)).x
+	pager := ui.cutRight(line, previousW + labelW + nextW + buttonGap * 4)
+	previousID := ui.idOf("admin-members-previous", serverID, position)
+	if adminButton(ctx, &pager, previousID, previous) {
+		action = {kind = .MemberPage, page = view.page - 1}
+	}
+	_ = ui.cutLeft(&pager, buttonGap)
+	ui.label(ctx, ui.cutLeft(&pager, labelW), view.pageLabel, ctx.theme.fgMuted)
+	_ = ui.cutLeft(&pager, buttonGap * 2)
+	nextID := ui.idOf("admin-members-next", serverID, position)
+	if adminButton(ctx, &pager, nextID, next) {
+		action = {kind = .MemberPage, page = view.page + 1}
 	}
 	return
 }

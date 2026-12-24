@@ -457,6 +457,7 @@ State_openMemberRoles :: proc(state: ^State, serverID, userID: int) -> bool {
 	}
 	state.serverSettings.memberRolesUserID = userID
 	state.serverSettings.adminConfirm.scrollTo = true
+	State_noteAdminMemberActed(state, serverID, userID)
 	return true
 }
 
