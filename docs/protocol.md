@@ -1326,9 +1326,10 @@ says which device it is.
 - It also refuses other keys than the device has if their `createdAt` is not later ("This device has
   a newer encryption key on this server"). Contacts refuse them as well, so nobody could write to
   the device any more. Signed again as of now the keys are fine, which is what the client does with
-  the keys of a restored key backup. The *same* keys with an earlier `createdAt` change nothing, and
-  nobody hears of them: that is a second copy of a profile, and what the contacts have is right for
-  both.
+  the keys of a restored key backup. A stored bundle without an ML-KEM key (from before protocol
+  39) never stands in the way, because nobody gets it. The *same* keys with an earlier `createdAt`
+  change nothing, and nobody hears of them: that is a second copy of a profile, and what the
+  contacts have is right for both.
 - A device may change its bundle 10 times at once and then once a minute
   (`ENCRYPTION_KEY_CHANGES_MAX`, in memory; "Too many encryption key changes; try again in a
   minute"). It counts for the device that signed the bundle, whether it comes in

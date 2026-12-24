@@ -25,7 +25,9 @@ import "pg"
 // Not older is the clients' own rule (no rollback, e2ee-design.md 3.4): contacts who have the
 // newer keys would refuse the older ones, and nobody could write to the device. Another device of
 // the account may bring a bundle too, and must not bring back an old one. The same keys with an
-// older signature change nothing: two copies of a profile sign them at different times.
+// older signature change nothing: two copies of a profile sign them at different times. A stored
+// bundle without an ML-KEM key (from before protocol 39) is served to nobody and stands in nobody's
+// way, whatever its time.
 // A bundle of an account that was banned while it waited in the queue is dropped without a word,
 // like an identical one (DATABASE_ACTOR_ACCOUNT_SQL).
 DATABASE_PUBLISH_ENCRYPTION_KEY_SQL ::
@@ -35,7 +37,7 @@ DATABASE_PUBLISH_ENCRYPTION_KEY_SQL ::
 	"AND od.device_key <> decode($7::text, 'hex')), " +
 	"newer AS (SELECT 1 FROM user_encryption_keys n JOIN user_devices nd ON nd.id = n.device_id " +
 	"WHERE n.user_id = $1::bigint AND nd.device_key = decode($7::text, 'hex') " +
-	"AND n.created_at_unix >= $3::bigint AND (n.encryption_public_key, n.kem_public_key) " +
+	"AND n.kem_public_key IS NOT NULL AND n.created_at_unix >= $3::bigint AND (n.encryption_public_key, n.kem_public_key) " +
 	"IS DISTINCT FROM (decode($2::text, 'hex'), decode($6::text, 'hex'))), " +
 	"upserted AS (INSERT INTO user_encryption_keys AS k " +
 	"(device_id, user_id, encryption_public_key, created_at_unix, signature, kem_algorithm, " +
