@@ -85,10 +85,12 @@ still answers on the network and only PostgreSQL does not (a frozen process or c
 that hangs), nothing gives up: requests wait until PostgreSQL goes on, and are then carried out in
 order. Restart PostgreSQL to end such a wait. The server sets no limit on a statement's time.
 
-A sign-in that PostgreSQL itself refuses (a missing right, a damaged table) is not an outage. The
-client is told "The server could not check your account because of an error in its database; its
-operator has to look into it" and does not try again by itself, and the server logs PostgreSQL's
-error in a `[Main] Could not check the account of peer ...` line.
+A statement that PostgreSQL itself refuses (a missing right, a damaged table) is not an outage.
+The client that asked is told "The server could not do this because of an error in its database;
+its log says which", and the server logs PostgreSQL's reason, without the row it was about, in a
+`[Database] A statement failed: ...` line. A client that signs in is told "The server could not
+check your account because of an error in its database; its operator has to look into it" and does
+not try again by itself, and a `[Main] Could not check the account of peer ...` line follows.
 
 With the new session it takes the server lock before anything else, and checks that this is the
 same database at the same schema version. Then it reads again what it keeps in memory (restricted

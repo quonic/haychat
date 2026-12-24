@@ -566,12 +566,7 @@ State_messageReportsProtocolError :: proc(state: ^State, serverID: int, message:
 			delete(page.closeError)
 			page.closeError = strings.clone(message)
 		}
-		for &list in reports.lists {
-			if list.unanswered > 0 {
-				list.unanswered = 0
-				MessageReportList_setError(&list, message)
-			}
-		}
+		State_messageReportsFetchRefused(state, serverID, message)
 	}
 }
 
@@ -612,7 +607,8 @@ MessageReportsView :: struct {
 	openCount:  int,
 	showClosed: bool,
 	loaded:     bool,
-	pending:    bool,
+	pending:    bool, // A request is on its way
+	waiting:    bool, // One goes out by itself soon
 	error:      string, // Why the last request for this list was refused
 	hasMore:    bool,
 	rows:       []MessageReportRowView,
@@ -691,11 +687,13 @@ buildMessageReportsView :: proc(
 	}
 	page := &reports.page
 	list := &reports.lists[page.showClosed ? 1 : 0]
+	fetch := reports.fetches[messageReportFetchKind(page.showClosed)]
 	view.visible = true
 	view.openCount = reports.openCount
 	view.showClosed = page.showClosed
 	view.loaded = list.loaded
-	view.pending = list.unanswered > 0
+	view.pending = fetch.unanswered > 0
+	view.waiting = fetch.wanted
 	view.error = list.error
 	view.hasMore = list.hasMore
 	isAdmin := State_isServerAdmin(state, serverID)

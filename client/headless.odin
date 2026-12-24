@@ -3050,6 +3050,8 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	State_e2eeTick(&harness.state)
 	State_pollMessageCache(&harness.state)
 	headlessWriteMessageCacheNotes(harness)
+	// #267: lists of reports that waited for a pause.
+	State_messageReportsTick(&harness.state)
 	// #78: chain retries whose back-off passed, and what they changed.
 	State_roomChainsTick(&harness.state)
 	headlessWriteRoomChainNotes(harness)

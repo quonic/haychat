@@ -3894,6 +3894,9 @@ testRoomChainsReportsLeaveNoKeyBehind :: proc(t: ^testing.T) {
 			ok && event.kind == .MessageReportsReceived,
 			fmt.tprintf("expected the page to decode, got %v", event.kind),
 		)
+		// As the answer to a request: a page nobody asked for or looks at brings only its count.
+		held := State_messageReports(carol, ROOM_CHAIN_TEST_SERVER)
+		held.fetches[messageReportFetchKind(closed)].unanswered += 1
 		roomChainTestApply(carol, &event)
 	}
 	close :: proc(carol: ^State, recorder: ^SecretFreeRecorder, reportID: int) {

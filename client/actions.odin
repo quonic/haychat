@@ -700,6 +700,11 @@ State_transportProtocolError :: proc(
 		State_messageRefused(state, serverID, clientMessageID, message)
 		return
 	}
+	if message == common.MESSAGE_REPORT_LIMIT_MESSAGE {
+		// Only requests about reports are counted, so nothing else lost its answer.
+		State_messageReportsProtocolError(state, serverID, message)
+		return
+	}
 	if message == common.ENCRYPTION_KEY_RATE_MESSAGE {
 		State_e2eePublishRefusedForNow(state, serverID)
 		return

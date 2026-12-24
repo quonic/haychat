@@ -381,11 +381,21 @@ cmd_fetch() {
 	scp -q -r "${ssh_options[@]}" -- "${sources[@]}" "$dest"
 }
 
-# One argument of a line in a .cmd file.
+# One word of a line in a .cmd file.
 cmd_quote() {
 	[[ "$1" != *'"'* && "$1" != *$'\n'* ]] \
 		|| die "desktop: an argument may not hold a double quote or a line break: $1"
 	printf '"%s"' "${1//%/%%}"
+}
+
+# One argument of a program: to it, a backslash before the closing quote would be part of a
+# quote in the argument, so those at the end are doubled.
+argument_quote() {
+	local rest=$1
+	while [[ "$rest" == *\\ ]]; do
+		rest=${rest%\\}
+	done
+	cmd_quote "$1${1:${#rest}}"
 }
 
 cmd_desktop() {
@@ -413,7 +423,7 @@ cmd_desktop() {
 	mkdir "$local_dir/$job"
 	line=
 	for arg in "$@"; do
-		line+="$(cmd_quote "$arg") "
+		line+="$(argument_quote "$arg") "
 	done
 	if [[ -n "$stdin" ]]; then
 		cp -- "$stdin" "$local_dir/$job/stdin.txt"
