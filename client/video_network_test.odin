@@ -800,21 +800,25 @@ testVideoSenderDropsFramesThatAreTooLarge :: proc(t: ^testing.T) {
 			temporalID: int,
 			sent:       bool,
 			requested:  bool,
+			// The connection is gone while this frame goes out.
+			offline:    bool,
 		}
 		steps := [?]Step {
-			{limit, {.Keyframe, .LayerSync}, 0, true, false},
-			{limit + 1, {.Discardable}, 2, false, false},
-			{100, {.LayerSync}, 1, true, false},
-			{limit + 1, {}, 0, false, true},
+			{limit, {.Keyframe, .LayerSync}, 0, true, false, false},
+			{limit + 1, {.Discardable}, 2, false, false, false},
+			{100, {.LayerSync}, 1, true, false, false},
+			{limit + 1, {}, 0, false, true, false},
 			// The keyframe asked for is too large as well, and the next request has to wait.
-			{limit + 1, {.Keyframe, .LayerSync}, 0, false, false},
-			{100, {.LayerSync, .Discardable}, 2, false, false},
-			{100, {}, 0, false, false},
-			{100, {.Keyframe, .LayerSync}, 0, true, false},
-			{100, {.LayerSync, .Discardable}, 2, true, false},
+			{limit + 1, {.Keyframe, .LayerSync}, 0, false, false, false},
+			{100, {.LayerSync, .Discardable}, 2, false, false, false},
+			{100, {.Keyframe, .LayerSync}, 0, false, false, true},
+			{100, {}, 0, false, false, false},
+			{100, {.Keyframe, .LayerSync}, 0, true, false, false},
+			{100, {.LayerSync, .Discardable}, 2, true, false, false},
 		}
 		framesSent, tooLarge, undecodable: u64
 		for step, index in steps {
+			transport.video.sessionGeneration = step.offline ? 0 : 1
 			videoDatagramTestCount = 0
 			frame := VideoEncodedFrame {
 				frameNumber = u32(index),
@@ -844,7 +848,7 @@ testVideoSenderDropsFramesThatAreTooLarge :: proc(t: ^testing.T) {
 			)
 			framesSent += step.sent ? 1 : 0
 			tooLarge += step.size > limit ? 1 : 0
-			undecodable += !step.sent && step.size <= limit ? 1 : 0
+			undecodable += !step.sent && !step.offline && step.size <= limit ? 1 : 0
 		}
 		stats := VideoStreamSender_stats(stream)
 		assert(
