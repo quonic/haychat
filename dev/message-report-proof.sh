@@ -23,6 +23,9 @@ set -euo pipefail
 # B, whose messages are reported, prints nothing about reports, and the server's log names no
 # text, reason or note.
 #
+# The server may hold open reports from before, as under --all, where dev/ui-smoke.sh leaves one:
+# counts start from those, and lists are compared without them.
+#
 # dev/live-proof.sh --reports (and --all) runs it against its throwaway server. It needs bash,
 # coreutils, sha256sum and psql (make-admin.sql and the altered reports, through the
 # HAYCHAT_DATABASE_* variables). HAYCHAT_SERVER_LOG names the server's log to check.
@@ -142,7 +145,8 @@ reads() {
 		"$start" "$why"
 }
 
-# listed CLIENT LIST REPORT...: exactly these are what CLIENT gets in LIST, newest first.
+# listed CLIENT LIST REPORT...: exactly these are what CLIENT gets in LIST, newest first, leaving
+# out the reports from before this proof.
 listed() {
 	local client=$1 list=$2 start got
 	shift 2
@@ -150,7 +154,8 @@ listed() {
 	expect_ok "$client" reports "$list"
 	expect_event "$client" "^\\{\"event\":\"message_reports\"," "$start" \
 		"client $client got no list of its $list reports"
-	got=$(grep -oE '"id":[0-9]+,"kind"' <<<"$last_event" | grep -oE '[0-9]+' | paste -sd' ' || true)
+	got=$(grep -oE '"id":[0-9]+,"kind"' <<<"$last_event" | grep -oE '[0-9]+' |
+		awk -v earlier="$earlier_report" '$1 > earlier' | paste -sd' ' || true)
 	[[ "$got" == "$*" ]] || fail "client $client lists $list reports \"$got\", not \"$*\""
 }
 
@@ -178,14 +183,18 @@ for client in a b c d e; do
 	expect_connected "$client"
 	expect_ok "$client" wait room_list 5000
 done
+# None of them is about A or D, new accounts, so both handle every one.
+earlier_report=$(run_sql "SELECT COALESCE(max(id), 0) FROM message_reports")
+earlier_open=$(run_sql "SELECT count(*) FROM message_reports WHERE closed_at IS NULL")
 for client in a d; do
 	nickname="nickname_$client"
 	start=$(lines "$client")
 	make_admin "${!nickname}"
 	expect_event "$client" "^\\{\"event\":\"account_updated\",.*\"isAdmin\":true," "$start" \
 		"client $client did not hear it is an admin"
-	expect_event "$client" "^\\{\"event\":\"message_report_count\",.*\"openCount\":0\\}$" "$start" \
-		"client $client, an admin now, did not ask for its open reports"
+	expect_event "$client" \
+		"^\\{\"event\":\"message_report_count\",.*\"openCount\":$earlier_open\\}$" "$start" \
+		"client $client, an admin now, did not count the $earlier_open reports already open"
 done
 user_a=$(user_id a "$nickname_a")
 user_b=$(user_id a "$nickname_b")
@@ -297,7 +306,8 @@ reads d "$kind_report" "\"edited\":true,\"encrypted\":true,\"messageDeleted\":fa
 filed c already_reported dm "$user_b" "$nasty" --original
 listed d open "$kind_report" "$nasty_report" "$file_report" "$awful_report"
 expect_ok d status
-[[ "$last_result" == *'"openReports":4'* ]] || fail "client d does not count 4 open reports"
+[[ "$last_result" == *"\"openReports\":$((earlier_open + 4))}"* ]] ||
+	fail "client d does not count 4 more open reports than the $earlier_open before"
 echo "==> [reports] direct messages passed"
 
 # Everything so far was about B, who must know nothing of it. (Later steps let B report.)
@@ -316,8 +326,11 @@ everyone=send,speak,attach-files,share-camera,share-screen
 expect_ok a room-permissions-set 1 "$everyone" "$hall_role=manage-messages"
 estart=$(lines e)
 expect_ok a roles-assign "$user_e" "$hall_role"
-expect_event e "^\\{\"event\":\"message_report_count\",.*\"openCount\":0\\}$" "$estart" \
+expect_event e "^\\{\"event\":\"message_report_count\",.*\"openCount\":[0-9]+\\}$" "$estart" \
 	"client e, a moderator now, did not ask for its open reports"
+# Those from before in #general; the lists below show that none of this proof's is among them.
+earlier_hall=$(json_field "$last_event" openCount)
+listed e open
 said b c 1 "spam $run_tag"
 spam=$message_id
 estart=$(lines e)
@@ -353,7 +366,8 @@ told d true "$dstart" "client d did not hear the report was closed"
 reads d "$spam_report" "$(verified "spam $run_tag"),\"files\":\\[\\],.*\"closedByID\":$user_e,\"closedAt\":\"[^\"]+\",\"note\":\"warned b $run_tag\"" \
 	"client d does not see who closed it and why" closed
 expect_ok e status
-[[ "$last_result" == *'"openReports":0'* ]] || fail "client e still counts open reports"
+[[ "$last_result" == *"\"openReports\":$earlier_hall}"* ]] ||
+	fail "client e still counts the closed report"
 # A closed report does not block a new one, and the one who files may handle it as well.
 estart=$(lines e)
 filed c filed room 1 "$spam" "again"
@@ -369,7 +383,7 @@ start=$(lines e)
 expect_ok a roles-assign "$user_e" none
 expect_event e "^\\{\"event\":\"room_list\"," "$start" "client e got no room list without the role"
 expect_ok e status
-[[ "$last_result" == *'"openReports":0'* ]] || fail "client e keeps its reports without the role"
+[[ "$last_result" == *'"openReports":0}'* ]] || fail "client e keeps its reports without the role"
 result=$(client_command e reports open)
 [[ "$result" == *"handles no reports"* ]] || fail "client e may still ask for reports: $result"
 echo "==> [reports] moderator passed"
