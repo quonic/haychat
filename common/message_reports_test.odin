@@ -10,6 +10,17 @@ import "core:testing"
 // Message reports (protocol 48, #267): what a disclosed message key opens and what it does not,
 // and every way a report can fail its handler's check.
 
+// checkMessageReport by somebody who knows of no device list of the sender's.
+@(private = "file")
+reportCheckWithKey :: proc(
+	entry: MessageReportEntry,
+	serverKey, senderKey: IdentityPublicKeyBytes,
+) -> MessageReportFinding {
+	known := KnownDeviceLists_init(senderKey)
+	defer KnownDeviceLists_deinit(&known)
+	return checkMessageReport(entry, serverKey, &known)
+}
+
 @(private = "file")
 REPORT_ROOM_ID :: 42
 @(private = "file")
@@ -91,10 +102,10 @@ reportSealDirect :: proc(
 		n, err := sealDirectMessage(
 			fields,
 			content,
-			alice.keys.publicKey,
-			&alice.encapsulation,
-			bob.keys.publicKey,
-			&bob.encapsulation,
+			{
+				{fields.senderUserID, alice.keys.publicKey, &alice.encapsulation},
+				{fields.recipientUserID, bob.keys.publicKey, &bob.encapsulation},
+			},
 			alice.privateKey,
 			dst,
 			replaces = original,
@@ -182,7 +193,7 @@ reportDirectEntry :: proc(
 
 @(private = "file")
 reportCheck :: proc(entry: MessageReportEntry) -> MessageReportFinding {
-	return checkMessageReport(
+	return reportCheckWithKey(
 		entry,
 		reportServerKey(),
 		reportUser("alice", REPORT_SENDER_ID).publicKey,
@@ -487,13 +498,13 @@ testForgedReportsDoNotVerify :: proc(t: ^testing.T) {
 	reportExpect(entry, .NotSigned, "a text without a signature")
 
 	// Against another account's pin, and for another server.
-	finding := checkMessageReport(
+	finding := reportCheckWithKey(
 		honest,
 		reportServerKey(),
 		reportUser("bob", REPORT_READER_ID).publicKey,
 	)
 	assert(finding.verdict == .NotSigned, "expected another pin to refuse it")
-	finding = checkMessageReport(
+	finding = reportCheckWithKey(
 		honest,
 		reportUser("bob", REPORT_READER_ID).publicKey,
 		reportUser("alice", REPORT_SENDER_ID).publicKey,

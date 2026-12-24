@@ -43,9 +43,8 @@ videoScreenDefaultBackend :: proc() -> VideoScreenBackend {
 }
 
 // videoScreenPortalAvailable says whether a portal share can work here: the PipeWire wrapper
-// loads and the desktop has a ScreenCast portal. It asks the portal over D-Bus (a few round
-// trips), so the UI calls it once (when Settings or the voice bar first needs it), not per
-// frame. reason is in the temp allocator.
+// loads and the desktop has a ScreenCast portal. For `client --screen-check` only: it asks the
+// portal over D-Bus, and nothing can cancel that wait. reason is in the temp allocator.
 videoScreenPortalAvailable :: proc(busAddress := "") -> (available: bool, reason: string) {
 	if !screencast.pipewireLoad() {
 		return false, cloneTemp(screencast.pipewireLoadError())

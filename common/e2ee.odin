@@ -101,7 +101,8 @@ import "core:unicode/utf8"
 // envelope is core || wraps (at most SEALED_ENVELOPE_MAX_BYTES, 128 KiB); the core alone is at
 // most SEALED_ENVELOPE_CORE_MAX_BYTES (12 KiB). The server stores and relays a room key or
 // voice key envelope split (PQ2): each recipient gets the core and its own wrap. Direct
-// messages (at most SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES, 16 KiB) travel whole.
+// messages (at most SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES, 20 KiB) go up whole, and since
+// protocol 54 come back split as well (direct_message_wraps.odin).
 //
 //   core:
 //   offset        size   field
@@ -377,8 +378,9 @@ SEALED_ENVELOPE_V1_MAX_BYTES :: 8192
 // A version 2 or 3 envelope's core (its signed part, without the wraps): room for the largest
 // ciphertext and, in version 2, SEALED_ENVELOPE_MAX_WRAPS directory entries.
 SEALED_ENVELOPE_CORE_MAX_BYTES :: 12 * 1024
-// A version 2 or 3 DirectMessage envelope (two wraps), core and wraps.
-SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES :: 16 * 1024
+// A version 2 or 3 DirectMessage envelope, core and wraps: the largest core and a wrap for each of
+// five devices on both sides are 19,665 bytes (protocol 54; two wraps and 16 KiB before).
+SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES :: 20 * 1024
 // The largest ciphertext (padded plaintext and tag) of any version: the most a version 1
 // direct message envelope could carry, kept by the later ones (31 padding blocks, 7952 bytes).
 SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES :: E2EE_TAG_SIZE + 31 * E2EE_PADDING_BLOCK
@@ -2068,7 +2070,7 @@ sealEnvelopeV3 :: proc(
 	aad: []u8,
 	plaintext: []u8,
 	recipients: []EnvelopeRecipient,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 	dst: []u8,
 ) -> (
 	n: int,
@@ -2091,7 +2093,7 @@ sealEnvelopeV3 :: proc(
 		aad,
 		plaintext,
 		recipients,
-		senderIdentityPrivateKey,
+		signingKey,
 		&randomness,
 		dst,
 	)
@@ -2122,7 +2124,7 @@ sealEnvelopeV3WithRandomness :: proc(
 	aad: []u8,
 	plaintext: []u8,
 	recipients: []EnvelopeRecipient,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 	randomness: ^EnvelopeV2Randomness,
 	dst: []u8,
 ) -> (
@@ -2241,7 +2243,7 @@ sealEnvelopeV3WithRandomness :: proc(
 	writer.offset += paddedSize + E2EE_TAG_SIZE
 
 	signature, signOK := signWithDomain(
-		senderIdentityPrivateKey,
+		signingKey,
 		ENVELOPE_V3_SIGNATURE_DOMAIN,
 		aad,
 		core[:writer.offset],
@@ -2547,7 +2549,7 @@ SealedEnvelope_findWrap :: proc(envelope: SealedEnvelope, userID: int) -> (KeyWr
 verifySealedEnvelopeSignature :: proc(
 	envelope: SealedEnvelope,
 	aad: []u8,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 ) -> E2EEError {
 	if len(aad) > E2EE_AAD_MAX_BYTES {
 		return .AADTooLarge
@@ -2560,7 +2562,7 @@ verifySealedEnvelopeSignature :: proc(
 		domain = ENVELOPE_V3_SIGNATURE_DOMAIN
 	}
 	return verifyWithDomain(
-		senderIdentityPublicKey,
+		signer,
 		domain,
 		aad,
 		envelope.signedBytes,
@@ -2632,7 +2634,7 @@ openEnvelope :: proc(
 	data: []u8,
 	expectedKind: EnvelopeKind,
 	aad: []u8,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	recipientUserID: int,
 	recipientKeyPair: EncryptionKeyPair,
 	dst: []u8,
@@ -2646,7 +2648,7 @@ openEnvelope :: proc(
 		return nil, .AADTooLarge
 	}
 	envelope, ownWrap := decodeEnvelopeForRecipient(data, own, recipientUserID) or_return
-	verifySealedEnvelopeSignature(envelope, aad, senderIdentityPublicKey) or_return
+	verifySealedEnvelopeSignature(envelope, aad, signer) or_return
 	if envelope.kind != expectedKind {
 		return nil, .WrongKind
 	}
@@ -3441,9 +3443,10 @@ cborReadSealedAttachment :: proc(cursor: ^CborCursor, attachment: ^SealedAttachm
 	return seen == {.BlobID, .Key, .SHA256, .Size, .Name, .Type}
 }
 
-// Seals content as a version 3 DirectMessage envelope (protocol 49) for both sides, so the sender
-// can read its own history: each side's X25519 key and parsed ML-KEM-768 key.
-// senderIdentityPrivateKey must belong to aadFields.senderIdentityPublicKey.
+// Seals content as a version 3 DirectMessage envelope (protocol 49) for recipients: every device of
+// both sides (protocol 54), so the sender's own devices can read it too, each with its X25519 key
+// and its parsed ML-KEM-768 key. signingKey must be aadFields.senderIdentityPublicKey's own or a
+// device's of that account.
 // attachments (protocol 27) go inside the seal; with them the content may be empty. replaces
 // (protocol 30, #76 M2) seals an edit of the message with that clientMessageId instead
 // (aadFields.clientMessageID is the edit's own), without attachments. dst needs
@@ -3451,11 +3454,8 @@ cborReadSealedAttachment :: proc(cursor: ^CborCursor, attachment: ^SealedAttachm
 sealDirectMessage :: proc(
 	aadFields: DirectMessageAADFields,
 	content: string,
-	senderEncryptionPublicKey: EncryptionPublicKeyBytes,
-	senderKEMPublicKey: ^mlkem.Encapsulation_Key,
-	recipientEncryptionPublicKey: EncryptionPublicKeyBytes,
-	recipientKEMPublicKey: ^mlkem.Encapsulation_Key,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	recipients: []EnvelopeRecipient,
+	signingKey: SigningKey,
 	dst: []u8,
 	attachments: []SealedAttachment = nil,
 	replaces: Maybe(ClientMessageID) = nil,
@@ -3463,10 +3463,11 @@ sealDirectMessage :: proc(
 	n: int,
 	err: E2EEError,
 ) {
-	signerPublicKey, ok := identityPublicKeyFromPrivateKey(senderIdentityPrivateKey)
-	if !ok || signerPublicKey != aadFields.senderIdentityPublicKey {
+	account, ok := SigningKey_account(signingKey)
+	if !ok || account != aadFields.senderIdentityPublicKey {
 		return 0, .BadSigningKey
 	}
+	checkDirectMessageRecipients(recipients, aadFields) or_return
 	plaintext: [DIRECT_MESSAGE_PLAINTEXT_MAX_SIZE]u8
 	defer crypto.zero_explicit(&plaintext, size_of(plaintext))
 	plaintextLength, encodeOK := encodeSealedMessagePlaintext(
@@ -3479,18 +3480,52 @@ sealDirectMessage :: proc(
 		return 0, .BadPlaintext
 	}
 	aad := makeDirectMessageAAD(aadFields)
-	recipients := [2]EnvelopeRecipient {
-		{aadFields.senderUserID, senderEncryptionPublicKey, senderKEMPublicKey},
-		{aadFields.recipientUserID, recipientEncryptionPublicKey, recipientKEMPublicKey},
-	}
 	return sealEnvelopeV3(
 		.DirectMessage,
 		aad[:],
 		plaintext[:plaintextLength],
-		recipients[:],
-		senderIdentityPrivateKey,
+		recipients,
+		signingKey,
 		dst,
 	)
+}
+
+// Both sides have to get a wrap, and nobody else: without one of its own account the sender could
+// not read what it wrote.
+@(private = "file")
+checkDirectMessageRecipients :: proc(
+	recipients: []EnvelopeRecipient,
+	aadFields: DirectMessageAADFields,
+) -> E2EEError {
+	hasSender, hasRecipient := false, false
+	for recipient in recipients {
+		switch recipient.userID {
+		case aadFields.senderUserID:
+			hasSender = true
+		case aadFields.recipientUserID:
+			hasRecipient = true
+		case:
+			return .WrongRecipients
+		}
+	}
+	return hasSender && hasRecipient ? .None : .WrongRecipients
+}
+
+// Whose signature a direct message has to have: signer's, which has to be the sender's account's
+// (protocol 54), or without one the account key's own, as before.
+@(private = "file")
+directMessageSigner :: proc(
+	aadFields: DirectMessageAADFields,
+	signer: Maybe(VerifyingKey),
+) -> (
+	signedBy: VerifyingKey,
+	err: E2EEError,
+) {
+	signedBy = signer.? or_else VerifyingKey(aadFields.senderIdentityPublicKey)
+	if VerifyingKey_account(signedBy) != aadFields.senderIdentityPublicKey {
+		return {}, .BadSenderKey
+	}
+	return signedBy, .None
 }
 
 // The server's check of a ClientSealedDirectMessage (design 4.5): size, version, kind, wraps for
@@ -3502,10 +3537,12 @@ sealDirectMessage :: proc(
 verifyDirectMessageEnvelope :: proc(
 	data: []u8,
 	aadFields: DirectMessageAADFields,
+	signer: Maybe(VerifyingKey) = nil,
 ) -> E2EEError {
 	envelope := decodeDirectMessageEnvelope(data) or_return
 	aad := makeDirectMessageAAD(aadFields)
-	verifySealedEnvelopeSignature(envelope, aad[:], aadFields.senderIdentityPublicKey) or_return
+	signedBy := directMessageSigner(aadFields, signer) or_return
+	verifySealedEnvelopeSignature(envelope, aad[:], signedBy) or_return
 	if envelope.kind != .DirectMessage {
 		return .WrongKind
 	}
@@ -3526,6 +3563,8 @@ openDirectMessage :: proc(
 	allocator := context.allocator,
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
 	disclosedKey: ^MessageKey = nil,
+	own: EnvelopeRecipientWrap = {},
+	signer: Maybe(VerifyingKey) = nil,
 ) -> (
 	plaintext: SealedDirectMessagePlaintext,
 	err: E2EEError,
@@ -3533,17 +3572,18 @@ openDirectMessage :: proc(
 	if len(data) > SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES {
 		return {}, .TooLarge
 	}
-	envelope, ownWrap := decodeEnvelopeForRecipient(data, {}, ownUserID) or_return
-	if envelope.version == SEALED_ENVELOPE_V3_VERSION && len(envelope.wraps) == 0 {
-		// A core alone: direct messages travel whole.
-		return {}, .Truncated
-	}
+	envelope, ownWrap := decodeEnvelopeForRecipient(data, own, ownUserID) or_return
 	aad := makeDirectMessageAAD(aadFields)
-	verifySealedEnvelopeSignature(envelope, aad[:], aadFields.senderIdentityPublicKey) or_return
+	signedBy := directMessageSigner(aadFields, signer) or_return
+	verifySealedEnvelopeSignature(envelope, aad[:], signedBy) or_return
 	if envelope.kind != .DirectMessage {
 		return {}, .WrongKind
 	}
-	checkDirectMessageWraps(envelope, aadFields) or_return
+	if SealedEnvelope_recipientsKnown(envelope) {
+		checkDirectMessageWraps(envelope, aadFields) or_return
+	} else if aadFields.senderUserID == aadFields.recipientUserID {
+		return {}, .WrongRecipients
+	}
 	buffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
 	defer crypto.zero_explicit(&buffer, size_of(buffer))
 	opened := openVerifiedEnvelope(
@@ -3591,8 +3631,9 @@ directMessageEvidence :: proc(data: []u8) -> (evidence: []u8, ok: bool) {
 verifyDirectMessageEvidence :: proc(
 	evidence: []u8,
 	aadFields: DirectMessageAADFields,
+	signer: Maybe(VerifyingKey) = nil,
 ) -> E2EEError {
-	_ = checkDirectMessageEvidence(evidence, aadFields) or_return
+	_ = checkDirectMessageEvidence(evidence, aadFields, signer) or_return
 	return .None
 }
 
@@ -3600,13 +3641,15 @@ verifyDirectMessageEvidence :: proc(
 checkDirectMessageEvidence :: proc(
 	evidence: []u8,
 	aadFields: DirectMessageAADFields,
+	signer: Maybe(VerifyingKey),
 ) -> (
 	envelope: SealedEnvelope,
 	err: E2EEError,
 ) {
 	envelope = decodeSealedEnvelope(evidence) or_return
 	aad := makeDirectMessageAAD(aadFields)
-	verifySealedEnvelopeSignature(envelope, aad[:], aadFields.senderIdentityPublicKey) or_return
+	signedBy := directMessageSigner(aadFields, signer) or_return
+	verifySealedEnvelopeSignature(envelope, aad[:], signedBy) or_return
 	if envelope.kind != .DirectMessage {
 		return {}, .WrongKind
 	}
@@ -3629,11 +3672,12 @@ openDirectMessageEvidence :: proc(
 	aadFields: DirectMessageAADFields,
 	messageKey: MessageKey,
 	allocator := context.allocator,
+	signer: Maybe(VerifyingKey) = nil,
 ) -> (
 	plaintext: SealedDirectMessagePlaintext,
 	err: E2EEError,
 ) {
-	envelope := checkDirectMessageEvidence(evidence, aadFields) or_return
+	envelope := checkDirectMessageEvidence(evidence, aadFields, signer) or_return
 	messageKey := messageKey
 	defer crypto.zero_explicit(&messageKey, size_of(messageKey))
 	aad := makeDirectMessageAAD(aadFields)
@@ -3686,7 +3730,7 @@ PLAINTEXT_DIRECT_MESSAGE_FIELDS_SIZE :: AUTH_IDENTITY_PUBLIC_KEY_SIZE + 8 + 8 +
 signPlaintextDirectMessage :: proc(
 	fields: PlaintextDirectMessageFields,
 	content: string,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 	attachments: []AttachmentRef = nil,
 ) -> (
 	SignatureBytes,
@@ -3700,7 +3744,7 @@ signPlaintextDirectMessage :: proc(
 			return {}, false
 		}
 		return signWithDomain(
-			senderIdentityPrivateKey,
+			signingKey,
 			sized ? PLAINTEXT_DIRECT_MESSAGE_V3_DOMAIN : PLAINTEXT_DIRECT_MESSAGE_V2_DOMAIN,
 			prefix[:],
 			body[:bodyLength],
@@ -3710,7 +3754,7 @@ signPlaintextDirectMessage :: proc(
 		return {}, false
 	}
 	return signWithDomain(
-		senderIdentityPrivateKey,
+		signingKey,
 		PLAINTEXT_DIRECT_MESSAGE_DOMAIN,
 		prefix[:],
 		transmute([]u8)content,
@@ -3722,7 +3766,7 @@ signPlaintextDirectMessage :: proc(
 verifyPlaintextDirectMessage :: proc(
 	fields: PlaintextDirectMessageFields,
 	content: string,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	signature: SignatureBytes,
 	attachments: []AttachmentRef = nil,
 ) -> bool {
@@ -3734,7 +3778,7 @@ verifyPlaintextDirectMessage :: proc(
 			return false
 		}
 		filesResult := verifyWithDomain(
-			senderIdentityPublicKey,
+			signer,
 			sized ? PLAINTEXT_DIRECT_MESSAGE_V3_DOMAIN : PLAINTEXT_DIRECT_MESSAGE_V2_DOMAIN,
 			prefix[:],
 			body[:bodyLength],
@@ -3746,7 +3790,7 @@ verifyPlaintextDirectMessage :: proc(
 		return false
 	}
 	result := verifyWithDomain(
-		senderIdentityPublicKey,
+		signer,
 		PLAINTEXT_DIRECT_MESSAGE_DOMAIN,
 		prefix[:],
 		transmute([]u8)content,
@@ -3839,7 +3883,7 @@ PLAINTEXT_ROOM_MESSAGE_FIELDS_SIZE :: AUTH_IDENTITY_PUBLIC_KEY_SIZE + 8 + 8 +
 signPlaintextRoomMessage :: proc(
 	fields: PlaintextRoomMessageFields,
 	content: string,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 	attachments: []AttachmentRef = nil,
 ) -> (
 	SignatureBytes,
@@ -3856,14 +3900,14 @@ signPlaintextRoomMessage :: proc(
 			return {}, false
 		}
 		return signWithDomain(
-			senderIdentityPrivateKey,
+			signingKey,
 			sized ? PLAINTEXT_ROOM_MESSAGE_V3_DOMAIN : PLAINTEXT_ROOM_MESSAGE_V2_DOMAIN,
 			prefix[:],
 			body[:bodyLength],
 		)
 	}
 	return signWithDomain(
-		senderIdentityPrivateKey,
+		signingKey,
 		PLAINTEXT_ROOM_MESSAGE_DOMAIN,
 		prefix[:],
 		transmute([]u8)content,
@@ -3876,7 +3920,7 @@ signPlaintextRoomMessage :: proc(
 verifyPlaintextRoomMessage :: proc(
 	fields: PlaintextRoomMessageFields,
 	content: string,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	signature: SignatureBytes,
 	attachments: []AttachmentRef = nil,
 ) -> bool {
@@ -3891,7 +3935,7 @@ verifyPlaintextRoomMessage :: proc(
 			return false
 		}
 		result := verifyWithDomain(
-			senderIdentityPublicKey,
+			signer,
 			sized ? PLAINTEXT_ROOM_MESSAGE_V3_DOMAIN : PLAINTEXT_ROOM_MESSAGE_V2_DOMAIN,
 			prefix[:],
 			body[:bodyLength],
@@ -3900,7 +3944,7 @@ verifyPlaintextRoomMessage :: proc(
 		return result == .None
 	}
 	result := verifyWithDomain(
-		senderIdentityPublicKey,
+		signer,
 		PLAINTEXT_ROOM_MESSAGE_DOMAIN,
 		prefix[:],
 		transmute([]u8)content,
@@ -3959,25 +4003,25 @@ MESSAGE_EDIT_BODY_MAX_SIZE :: 4 + CHAT_MESSAGE_MAX_BYTES
 signRoomMessageEdit :: proc(
 	fields: MessageChangeFields,
 	content: string,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 ) -> (
 	SignatureBytes,
 	bool,
 ) {
-	return signMessageEdit(ROOM_MESSAGE_EDIT_DOMAIN, fields, content, senderIdentityPrivateKey)
+	return signMessageEdit(ROOM_MESSAGE_EDIT_DOMAIN, fields, content, signingKey)
 }
 
 verifyRoomMessageEdit :: proc(
 	fields: MessageChangeFields,
 	content: string,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	signature: SignatureBytes,
 ) -> bool {
 	return verifyMessageEdit(
 		ROOM_MESSAGE_EDIT_DOMAIN,
 		fields,
 		content,
-		senderIdentityPublicKey,
+		signer,
 		signature,
 	)
 }
@@ -3986,25 +4030,25 @@ verifyRoomMessageEdit :: proc(
 signDirectMessageEdit :: proc(
 	fields: MessageChangeFields,
 	content: string,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 ) -> (
 	SignatureBytes,
 	bool,
 ) {
-	return signMessageEdit(DIRECT_MESSAGE_EDIT_DOMAIN, fields, content, senderIdentityPrivateKey)
+	return signMessageEdit(DIRECT_MESSAGE_EDIT_DOMAIN, fields, content, signingKey)
 }
 
 verifyDirectMessageEdit :: proc(
 	fields: MessageChangeFields,
 	content: string,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	signature: SignatureBytes,
 ) -> bool {
 	return verifyMessageEdit(
 		DIRECT_MESSAGE_EDIT_DOMAIN,
 		fields,
 		content,
-		senderIdentityPublicKey,
+		signer,
 		signature,
 	)
 }
@@ -4013,23 +4057,23 @@ verifyDirectMessageEdit :: proc(
 // ignored.
 signRoomMessageDelete :: proc(
 	fields: MessageChangeFields,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 ) -> (
 	SignatureBytes,
 	bool,
 ) {
-	return signMessageDelete(ROOM_MESSAGE_DELETE_DOMAIN, fields, senderIdentityPrivateKey)
+	return signMessageDelete(ROOM_MESSAGE_DELETE_DOMAIN, fields, signingKey)
 }
 
 verifyRoomMessageDelete :: proc(
 	fields: MessageChangeFields,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	signature: SignatureBytes,
 ) -> bool {
 	return verifyMessageDelete(
 		ROOM_MESSAGE_DELETE_DOMAIN,
 		fields,
-		senderIdentityPublicKey,
+		signer,
 		signature,
 	)
 }
@@ -4037,23 +4081,23 @@ verifyRoomMessageDelete :: proc(
 // Signs the author's delete of a direct message (DIRECT_MESSAGE_DELETE_DOMAIN).
 signDirectMessageDelete :: proc(
 	fields: MessageChangeFields,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 ) -> (
 	SignatureBytes,
 	bool,
 ) {
-	return signMessageDelete(DIRECT_MESSAGE_DELETE_DOMAIN, fields, senderIdentityPrivateKey)
+	return signMessageDelete(DIRECT_MESSAGE_DELETE_DOMAIN, fields, signingKey)
 }
 
 verifyDirectMessageDelete :: proc(
 	fields: MessageChangeFields,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	signature: SignatureBytes,
 ) -> bool {
 	return verifyMessageDelete(
 		DIRECT_MESSAGE_DELETE_DOMAIN,
 		fields,
-		senderIdentityPublicKey,
+		signer,
 		signature,
 	)
 }
@@ -4123,7 +4167,7 @@ signMessageEdit :: proc(
 	domain: string,
 	fields: MessageChangeFields,
 	content: string,
-	privateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 ) -> (
 	SignatureBytes,
 	bool,
@@ -4138,7 +4182,7 @@ signMessageEdit :: proc(
 	if !ok {
 		return {}, false
 	}
-	return signWithDomain(privateKey, domain, prefix[:prefixLength], body[:bodyLength])
+	return signWithDomain(signingKey, domain, prefix[:prefixLength], body[:bodyLength])
 }
 
 @(private = "file")
@@ -4146,7 +4190,7 @@ verifyMessageEdit :: proc(
 	domain: string,
 	fields: MessageChangeFields,
 	content: string,
-	publicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	signature: SignatureBytes,
 ) -> bool {
 	if !messageChangeFieldsValid(fields, true) {
@@ -4160,7 +4204,7 @@ verifyMessageEdit :: proc(
 		return false
 	}
 	result := verifyWithDomain(
-		publicKey,
+		signer,
 		domain,
 		prefix[:prefixLength],
 		body[:bodyLength],
@@ -4173,7 +4217,7 @@ verifyMessageEdit :: proc(
 signMessageDelete :: proc(
 	domain: string,
 	fields: MessageChangeFields,
-	privateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 ) -> (
 	SignatureBytes,
 	bool,
@@ -4183,14 +4227,14 @@ signMessageDelete :: proc(
 	}
 	prefix: [MESSAGE_CHANGE_PREFIX_MAX_SIZE]u8
 	prefixLength := makeMessageChangePrefix(domain, fields, false, &prefix)
-	return signWithDomain(privateKey, domain, prefix[:prefixLength], nil)
+	return signWithDomain(signingKey, domain, prefix[:prefixLength], nil)
 }
 
 @(private = "file")
 verifyMessageDelete :: proc(
 	domain: string,
 	fields: MessageChangeFields,
-	publicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	signature: SignatureBytes,
 ) -> bool {
 	if !messageChangeFieldsValid(fields, false) || signature == {} {
@@ -4198,7 +4242,7 @@ verifyMessageDelete :: proc(
 	}
 	prefix: [MESSAGE_CHANGE_PREFIX_MAX_SIZE]u8
 	prefixLength := makeMessageChangePrefix(domain, fields, false, &prefix)
-	return verifyWithDomain(publicKey, domain, prefix[:prefixLength], nil, signature) == .None
+	return verifyWithDomain(signer, domain, prefix[:prefixLength], nil, signature) == .None
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4760,7 +4804,7 @@ sealRoomMessage :: proc(
 	header: RoomMessageHeader,
 	messageKey: MessageKey,
 	plaintext: []u8,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 	dst: []u8,
 ) -> (
 	n: int,
@@ -4775,7 +4819,7 @@ sealRoomMessage :: proc(
 		header,
 		messageKey,
 		plaintext,
-		senderIdentityPrivateKey,
+		signingKey,
 		nonce,
 		dst,
 	)
@@ -4788,7 +4832,7 @@ sealRoomMessageV1 :: proc(
 	header: RoomMessageHeader,
 	messageKey: MessageKey,
 	plaintext: []u8,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 	dst: []u8,
 ) -> (
 	n: int,
@@ -4803,7 +4847,7 @@ sealRoomMessageV1 :: proc(
 		header,
 		messageKey,
 		plaintext,
-		senderIdentityPrivateKey,
+		signingKey,
 		nonce,
 		dst,
 		SEALED_ROOM_MESSAGE_V1_VERSION,
@@ -4817,7 +4861,7 @@ sealRoomMessageWithNonce :: proc(
 	header: RoomMessageHeader,
 	messageKey: MessageKey,
 	plaintext: []u8,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 	nonce: E2EENonce,
 	dst: []u8,
 	version := SEALED_ROOM_MESSAGE_VERSION,
@@ -4861,7 +4905,7 @@ sealRoomMessageWithNonce :: proc(
 	writer.offset += paddedSize + E2EE_TAG_SIZE
 
 	signature, signOK := signWithDomain(
-		senderIdentityPrivateKey,
+		signingKey,
 		ROOM_MESSAGE_SIGNATURE_DOMAIN,
 		aad[:],
 		out[:writer.offset],
@@ -4935,12 +4979,12 @@ decodeSealedRoomMessage :: proc(data: []u8) -> (message: SealedRoomMessage, err:
 verifyRoomMessageSignature :: proc(
 	message: SealedRoomMessage,
 	roomContext: RoomMessageContext,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 ) -> E2EEError {
 	checkRoomMessageInputs(roomContext, message.header) or_return
 	aad := makeRoomMessageAAD(roomContext, message.header)
 	return verifyWithDomain(
-		senderIdentityPublicKey,
+		signer,
 		ROOM_MESSAGE_SIGNATURE_DOMAIN,
 		aad[:],
 		message.signedBytes,
@@ -4955,14 +4999,14 @@ verifyRoomMessageSignature :: proc(
 openRoomMessage :: proc(
 	message: SealedRoomMessage,
 	roomContext: RoomMessageContext,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	messageKey: MessageKey,
 	dst: []u8,
 ) -> (
 	plaintext: []u8,
 	err: E2EEError,
 ) {
-	verifyRoomMessageSignature(message, roomContext, senderIdentityPublicKey) or_return
+	verifyRoomMessageSignature(message, roomContext, signer) or_return
 	messageKey := messageKey
 	defer crypto.zero_explicit(&messageKey, size_of(messageKey))
 	return openRoomMessageBody(message, roomContext, &messageKey, dst)
@@ -6070,7 +6114,7 @@ E2EE_SIGNED_BYTES_MAX :: 32 + E2EE_AAD_MAX_BYTES + SEALED_ENVELOPE_CORE_MAX_BYTE
 
 @(private = "file")
 signWithDomain :: proc(
-	privateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 	domain: string,
 	aad: []u8,
 	body: []u8,
@@ -6078,6 +6122,21 @@ signWithDomain :: proc(
 	SignatureBytes,
 	bool,
 ) {
+	privateKey: IdentityPrivateKeyBytes
+	switch by in signingKey {
+	case IdentityPrivateKeyBytes:
+		privateKey = by
+	case MessageSigningKey:
+		signed, ok := signWithDevice(
+			by.privateKey,
+			by.accountKey,
+			by.lists,
+			transmute([]u8)domain,
+			aad,
+			body,
+		)
+		return signed.signature, ok
+	}
 	buffer: [E2EE_SIGNED_BYTES_MAX]u8
 	total := len(domain) + len(aad) + len(body)
 	if total > len(buffer) {
@@ -6092,12 +6151,31 @@ signWithDomain :: proc(
 
 @(private = "file")
 verifyWithDomain :: proc(
-	publicKeyBytes: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	domain: string,
 	aad: []u8,
 	body: []u8,
 	signature: SignatureBytes,
 ) -> E2EEError {
+	publicKeyBytes: IdentityPublicKeyBytes
+	switch by in signer {
+	case IdentityPublicKeyBytes:
+		publicKeyBytes = by
+	case MessageSignerKey:
+		lists := by.lists
+		fits :=
+			DeviceListNames_areValid(lists) &&
+			verifyWithDeviceKey(
+				by.deviceKey,
+				by.accountKey,
+				lists.names[:lists.count],
+				signature,
+				transmute([]u8)domain,
+				aad,
+				body,
+			)
+		return fits ? .None : .BadSignature
+	}
 	publicKey, ok := identityPublicKeyFromBytes(publicKeyBytes)
 	if !ok {
 		return .BadSenderKey

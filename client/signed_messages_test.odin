@@ -201,19 +201,15 @@ testPrepareRoomSend :: proc(state: ^State, serverID, userID: int) {
 // Whether send carries this profile's valid signature for userID on serverID.
 testRoomSendVerifies :: proc(state: ^State, serverID, userID: int, send: RoomChatSend) -> bool {
 	serverKey, _ := testMessageSigner(state, serverID, userID)
-	ownIdentity, ok := common.identityPublicKeyFromHex(state.config.public_key)
-	return(
-		ok &&
-		common.verifyPlaintextRoomMessage(
-			common.PlaintextRoomMessageFields {
-				serverIdentityPublicKey = serverKey,
-				roomID = send.roomID,
-				senderUserID = userID,
-				clientMessageID = send.clientMessageID,
-			},
-			send.content,
-			ownIdentity,
-			send.signature,
-		) \
+	return common.verifyPlaintextRoomMessage(
+		common.PlaintextRoomMessageFields {
+			serverIdentityPublicKey = serverKey,
+			roomID = send.roomID,
+			senderUserID = userID,
+			clientMessageID = send.clientMessageID,
+		},
+		send.content,
+		testOwnVerifyingKey(state, serverID, send.signer),
+		send.signature,
 	)
 }

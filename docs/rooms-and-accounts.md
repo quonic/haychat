@@ -92,8 +92,9 @@ breaks, right-to-left text and its direction marks. Messages are kept and shown 
 A display name can only change through the client's own key or an admin's rename. The key is the
 account: a [key backup](user-guide.md#backing-up-your-keys) (#84) brings it to another computer,
 where it is the same account with the same name. An account cannot be given another key, and it has
-one device for now. The server knows several (protocol 50, #86), but it refuses a second one, and
-every device list, until messages, room keys and voice reach all of them.
+one device for now. The server knows several (protocol 50, #86), and since protocol 54 messages
+reach all of them, but it refuses a second one, and every device list, until room keys and voice do
+so too.
 
 ## Rooms
 

@@ -44,7 +44,7 @@ heldTestAttach :: proc(
 				clientMessageID = message.original,
 			},
 			message.content,
-			sender.privateKey,
+			serverTestSigningKey(sender.privateKey),
 			{ref},
 		)
 	} else {
@@ -56,7 +56,7 @@ heldTestAttach :: proc(
 				clientMessageID = message.original,
 			},
 			message.content,
-			sender.privateKey,
+			serverTestSigningKey(sender.privateKey),
 			{ref},
 		)
 	}

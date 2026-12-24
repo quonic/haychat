@@ -403,6 +403,7 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 		content := r.content
 		common.wipeAndDeleteString(&content)
 		delete(r.envelope)
+		delete(r.leftOutKeys)
 		attachments := r.attachments
 		common.AttachmentRefs_deinit(&attachments)
 	case common.DatabaseAdminUserRequest:
@@ -463,11 +464,8 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	     common.DatabaseDeleteRoomRequest,
 	     common.DatabaseRoomMemberActionRequest,
 	     common.DatabaseAdminRoomListRequest,
-	     common.DatabaseDirectHistoryRequest,
-	     common.DatabaseDirectConversationListRequest,
 	     common.DatabaseUserDirectoryRequest,
 	     common.DatabaseMarkReadRequest,
-	     common.DatabaseSyncMessagesRequest,
 	     common.DatabaseChangedDirectsRequest,
 	     common.DatabasePublishEncryptionKeyRequest,
 	     common.DatabaseFetchRoomLogRequest,
@@ -476,6 +474,15 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	     common.DatabaseRejectRoomKeyEnvelopeRequest,
 	     common.DatabaseUnknownOutcomeRequest,
 	     common.DatabaseRoomLogRepairRequest:
+	case common.DatabaseDirectHistoryRequest:
+		reader := r.reader
+		common.MessageReaderDevice_deinit(&reader)
+	case common.DatabaseDirectConversationListRequest:
+		reader := r.reader
+		common.MessageReaderDevice_deinit(&reader)
+	case common.DatabaseSyncMessagesRequest:
+		reader := r.reader
+		common.MessageReaderDevice_deinit(&reader)
 	case common.DatabaseSyncMarksRequest:
 		delete(r.marks)
 	case nil:
@@ -503,6 +510,7 @@ IPC__stored_direct_message_deinit :: proc(message: common.StoredDirectMessage) {
 	content := message.content
 	common.wipeAndDeleteString(&content)
 	delete(message.envelope)
+	delete(message.ownWrap)
 	attachments := message.attachments
 	common.AttachmentRefs_deinit(&attachments)
 	lastEdit := message.lastEdit
@@ -553,6 +561,9 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 	case common.DatabasePostDirectMessageResult:
 		IPC__stored_direct_message_deinit(r.storedMessage)
 		delete(r.outdatedUserIDs)
+		wraps, editWraps := r.wraps, r.editWraps
+		common.DirectMessageDeviceWraps_deinit(&wraps)
+		common.DirectMessageDeviceWraps_deinit(&editWraps)
 	case common.DatabaseDirectHistoryResult:
 		for message in r.messages {
 			IPC__stored_direct_message_deinit(message)
@@ -565,6 +576,7 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 			lastContent := conversation.lastContent
 			common.wipeAndDeleteString(&lastContent)
 			delete(conversation.lastEnvelope)
+			delete(conversation.lastOwnWrap)
 			lastAttachments := conversation.lastAttachments
 			common.AttachmentRefs_deinit(&lastAttachments)
 			lastEdit := conversation.lastEdit

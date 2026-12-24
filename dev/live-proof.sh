@@ -12,16 +12,17 @@ set -euo pipefail
 #
 # Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --key-backup |
 #                          --message-cache | --registration | --sign-in | --attachments |
-#                          --pictures | --edits | --reports | --database | --voice | --video |
-#                          --ui | --sql | --measure | --e2ee-measure | test_name...]
+#                          --pictures | --edits | --reports | --devices | --database |
+#                          --voice | --video | --ui | --sql | --measure | --e2ee-measure |
+#                          test_name...]
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
 #                   key proof, the key backup proof, the message cache proof, the registration
 #                   proof, the sign-in proof, the attachment and picture proofs, the message edit
-#                   proof, the message report proof, the database connection proof, the two-process
-#                   voice proof, the GUI automation smoke test, the server SQL proofs, and the
-#                   startup failure exit check (what CI and `./dev.sh ci` run)
+#                   proof, the message report proof, the device proof, the database connection
+#                   proof, the two-process voice proof, the GUI automation smoke test, the server
+#                   SQL proofs, and the startup failure exit check (what CI and `./dev.sh ci` run)
 #   --harness       only the headless harness smoke test (dev/harness-smoke.sh)
 #   --admin         only the admin proof between two headless clients (dev/admin-proof.sh):
 #                   a role change pushed live, a locked rename that survives a reconnect, a
@@ -85,6 +86,12 @@ set -euo pipefail
 #                   verified, also after it was deleted, with its file until then; a direct
 #                   message before and after an edit, a moderator's part of the reports, and
 #                   forged reports that read "not verified"
+#   --devices       only the device proof (dev/device-proof.sh, protocol 54, #86): accounts with
+#                   several devices, on a client and a server built with
+#                   -define:HAYCHAT_TEST_DEVICE_LISTS=true: direct and #general messages, edits and
+#                   deletes from any device to all of them, a device added later, one whose key
+#                   the sender does not know, one that was removed, and a database restored from
+#                   before the removal; the normal server refuses a second device
 #   --database      only the database connection proof (dev/database-proof.sh, #74, #276, #291),
 #                   with servers and a second PostgreSQL cluster of its own: a second server on the
 #                   same database is refused, or waits for one that stops; the server's sessions
@@ -129,10 +136,10 @@ set -euo pipefail
 # Every step runs under `timeout` (run_step below), so a hung client, proof or test binary fails
 # the run within minutes instead of using up CI's job limit. The limits are generous (several
 # times a normal run, compile included): client tests 20 minutes, the harness, admin, access,
-# key backup, message cache, edit, report, picture (in the window too), registration, sign-in and
-# database proofs 10, the voice, video, GUI and attachment proofs 15, the encryption proof 20, the
-# SQL proof 20, its failing run 2, the failed startup check 1, and the video and encryption
-# measurements 30.
+# key backup, message cache, edit, report, device, picture (in the window too), registration,
+# sign-in and database proofs 10, the voice, video, GUI and attachment proofs 15, the encryption
+# proof 20, the SQL proof 20, its failing run 2, the failed startup check 1, and the video and
+# encryption measurements 30.
 # HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit (for a slow machine, or a short one while
 # debugging). A step that times out prints "[live] STEP timed out after N s" and the run fails;
 # timeout signals the step's whole process group, then kills it 30 seconds later if it is still
@@ -332,6 +339,14 @@ SQL_TESTS+=,server.testHeldFilesEndAgainstPostgreSQL
 SQL_TESTS+=,server.testHeldFilesOfOnesOwnRemovalAgainstPostgreSQL
 SQL_TESTS+=,server.testHeldFilesTellTheSenderNothingAgainstPostgreSQL
 SQL_TESTS+=,server.testHeldFilesMigrationUpgradesAFilledDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageDevicesMigrationKeepsAFilledDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testDirectMessageGoesToEveryDeviceAgainstPostgreSQL
+SQL_TESTS+=,server.testDirectMessageWrapsAreComparedAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageSignerVerdictsAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomMessageSignersAgainstPostgreSQL
+SQL_TESTS+=,server.testReportsOfDeletedMessagesNeedTheirDeviceAgainstPostgreSQL
+SQL_TESTS+=,server.testSealedRoomSignersAgainstPostgreSQL
+SQL_TESTS+=,server.testLostAnswersKeepEveryDevicesWrapAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false
@@ -346,6 +361,7 @@ run_attachments=false
 run_pictures=false
 run_edits=false
 run_reports=false
+run_devices=false
 run_database=false
 run_voice=false
 run_video=false
@@ -370,6 +386,7 @@ if [[ $# -gt 0 ]]; then
 			run_pictures=true
 			run_edits=true
 			run_reports=true
+			run_devices=true
 			run_database=true
 			run_voice=true
 			run_video=true
@@ -424,6 +441,10 @@ if [[ $# -gt 0 ]]; then
 		--reports)
 			tests=()
 			run_reports=true
+			;;
+		--devices)
+			tests=()
+			run_devices=true
 			;;
 		--database)
 			tests=()
@@ -700,6 +721,13 @@ if [[ "$run_reports" == true ]]; then
 	echo "==> [live] running dev/message-report-proof.sh"
 	run_step 600 "dev/message-report-proof.sh" env HAYCHAT_SERVER_LOG="$server_log" \
 		dev/message-report-proof.sh 127.0.0.1:12345
+fi
+
+# Only an account that is refused a second device is on the running server. Everything else happens
+# on a server and a fresh database of its own (UDP port 12354).
+if [[ "$run_devices" == true ]]; then
+	echo "==> [live] running dev/device-proof.sh"
+	run_step 600 "dev/device-proof.sh" dev/device-proof.sh 127.0.0.1:12345
 fi
 
 # It leaves the running server and its database alone: its own servers (UDP ports 12348 to 12353)

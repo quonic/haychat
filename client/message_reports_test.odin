@@ -106,6 +106,7 @@ messageReportTestEntry :: proc(
 		versionAt                  = strings.clone("2026-12-24 10:00:00+00"),
 		content                    = strings.clone(report.content),
 		signature                  = report.signature,
+		signer                     = report.signer,
 		messageKey                 = report.messageKey,
 		recipientIdentityPublicKey = recipientIdentity,
 		reporterId                 = reporterID,

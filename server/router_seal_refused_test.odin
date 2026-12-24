@@ -119,6 +119,7 @@ testRouterNamesWhatARefusedSealWas :: proc(t: ^testing.T) {
 			recipientUserId = bob.userID,
 			clientMessageId = id,
 			envelope = envelope,
+			signer = serverTestSigner(alice.identityPrivateKey),
 		},
 	)
 	sealRefusedTestExpect(&h, peers[:], {clientMessageId = id}, "the message")
@@ -145,6 +146,7 @@ testRouterNamesWhatARefusedSealWas :: proc(t: ^testing.T) {
 			originalClientMessageId = id,
 			clientMessageId = editID,
 			envelope = edit,
+			signer = serverTestSigner(alice.identityPrivateKey),
 		},
 	)
 	sealRefusedTestExpect(&h, peers[:], {clientMessageId = editID}, "the edit")

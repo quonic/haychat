@@ -37,11 +37,11 @@ routerTestEnvelope :: proc(
 			clientMessageID = clientMessageID,
 		},
 		content,
-		senderEncryption.publicKey,
-		serverTestKEMKey(),
-		recipientEncryption.publicKey,
-		serverTestKEMKey(),
-		senderKey,
+		{
+			{senderID, senderEncryption.publicKey, serverTestKEMKey()},
+			{recipientID, recipientEncryption.publicKey, serverTestKEMKey()},
+		},
+		serverTestSigningKey(senderKey),
 		buffer[:],
 	)
 	assert(err == .None, fmt.tprintf("expected sealing to succeed, got %v", err))
@@ -123,6 +123,7 @@ testMainRouterSealedDirectMessageReachesBothUsersByteForByte :: proc(t: ^testing
 			recipientUserId = 43,
 			clientMessageId = clientMessageID,
 			envelope = envelope,
+			signer = serverTestSigner(senderKey),
 		},
 	)
 	postQuery := routerPollDatabaseQuery(&h)
@@ -224,19 +225,26 @@ testMainRouterRefusesInvalidSealedDirectMessages :: proc(t: ^testing.T) {
 		garbage[index] = u8(index)
 	}
 	truncated := envelope[:len(envelope) - 1]
+	sealed :: proc(
+		recipient: int,
+		id: common.ClientMessageID,
+		envelope: []u8,
+	) -> common.ClientSealedDirectMessagePayload {
+		return {recipientUserId = recipient, clientMessageId = id, envelope = envelope}
+	}
 	cases := [?]struct {
 		payload:  common.ClientSealedDirectMessagePayload,
 		expected: string,
 	} {
-		{{43, clientMessageID, nil, nil}, common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
-		{{43, {}, envelope, nil}, common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
-		{{0, clientMessageID, envelope, nil}, common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
-		{{43, clientMessageID, oversized, nil}, common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
-		{{43, clientMessageID, garbage, nil}, common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
-		{{43, clientMessageID, truncated, nil}, common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
-		{{43, clientMessageID, versionOne, nil}, common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
-		{{43, clientMessageID, versionTwo, nil}, common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
-		{{42, clientMessageID, envelope, nil}, "Cannot send a direct message to yourself"},
+		{sealed(43, clientMessageID, nil), common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
+		{sealed(43, {}, envelope), common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
+		{sealed(0, clientMessageID, envelope), common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
+		{sealed(43, clientMessageID, oversized), common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
+		{sealed(43, clientMessageID, garbage), common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
+		{sealed(43, clientMessageID, truncated), common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
+		{sealed(43, clientMessageID, versionOne), common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
+		{sealed(43, clientMessageID, versionTwo), common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
+		{sealed(42, clientMessageID, envelope), "Cannot send a direct message to yourself"},
 	}
 	for refused in cases {
 		routerTestSendSealed(&h, &transport, peerID, .ClientSealedDirectMessage, refused.payload)
@@ -264,7 +272,7 @@ testMainRouterRefusesInvalidSealedDirectMessages :: proc(t: ^testing.T) {
 			&transport,
 			peerID,
 			.ClientSealedDirectMessage,
-			common.ClientSealedDirectMessagePayload{43, clientMessageID, envelope, nil},
+			sealed(43, clientMessageID, envelope),
 		)
 		query := routerPollDatabaseQuery(&h)
 		MainRouterState_handleDatabaseResult(
@@ -288,7 +296,7 @@ testMainRouterRefusesInvalidSealedDirectMessages :: proc(t: ^testing.T) {
 	h.state.connectedPeers[unauthenticated] = true
 	MainRouterState_setPeerSession(&h.state, unauthenticated, RouterPeerSession_init())
 	bytes, err := cbor.marshal(
-		common.ClientSealedDirectMessagePayload{43, clientMessageID, envelope, nil},
+		sealed(43, clientMessageID, envelope),
 	)
 	assert(err == nil, "expected the payload to encode")
 	defer delete(bytes)
@@ -313,6 +321,10 @@ testMainRouterRefusesUnsignedAndForgedFallbackDirectMessages :: proc(t: ^testing
 	unsigned := routerTestPlainDirectMessage(&h, senderKey, 42, 43, "unsigned")
 	unsigned.signature = {}
 	byOther := routerTestPlainDirectMessage(&h, otherKey, 42, 43, "by someone else")
+	otherAsOwn := byOther
+	otherAsOwn.signer = unsigned.signer
+	noSigner := routerTestPlainDirectMessage(&h, senderKey, 42, 43, "no signer")
+	noSigner.signer = {}
 	changedContent := routerTestPlainDirectMessage(&h, senderKey, 42, 43, "original")
 	changedContent.content = "changed"
 	changedRecipient := routerTestPlainDirectMessage(&h, senderKey, 42, 44, "to carol")
@@ -322,6 +334,8 @@ testMainRouterRefusesUnsignedAndForgedFallbackDirectMessages :: proc(t: ^testing
 	for forged in ([]common.ClientDirectMessagePayload {
 			unsigned,
 			byOther,
+			otherAsOwn,
+			noSigner,
 			changedContent,
 			changedRecipient,
 			changedID,
@@ -343,14 +357,20 @@ testMainRouterRefusesUnsignedAndForgedFallbackDirectMessages :: proc(t: ^testing
 		signature, _ := common.signPlaintextDirectMessage(
 			{otherServer, 42, 43, clientMessageID},
 			"other server",
-			senderKey,
+			serverTestSigningKey(senderKey),
 		)
 		routerTestSendSealed(
 			&h,
 			&transport,
 			peerID,
 			.ClientDirectMessage,
-			common.ClientDirectMessagePayload{43, "other server", clientMessageID, signature, nil},
+			common.ClientDirectMessagePayload {
+				recipientUserId = 43,
+				content = "other server",
+				clientMessageId = clientMessageID,
+				signature = signature,
+				signer = serverTestSigner(senderKey),
+			},
 		)
 		routerTestExpectProtocolError(
 			&h,

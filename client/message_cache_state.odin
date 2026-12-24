@@ -42,8 +42,9 @@ MessageCacheHistoryRequest :: struct {
 MessageCacheOpened :: struct {
 	isSet:                bool,
 	messageKey:           common.MessageKey,
-	identityKey:          common.IdentityPublicKeyBytes,
+	identityKey:          common.IdentityPublicKeyBytes, // The account's
 	recipientIdentityKey: common.IdentityPublicKeyBytes, // Direct messages
+	signedBy:             common.VerifyingKey, // Whose signature it had
 }
 
 MessageCacheOpened_wipe :: proc(opened: ^MessageCacheOpened) {
@@ -297,7 +298,7 @@ messageCacheOpenEvidence :: proc(
 				senderUserID = message.senderUserID,
 				clientMessageID = message.clientMessageID,
 			},
-			message.identityKey,
+			MessageCacheMessage_signer(message^),
 			message.messageKey,
 		)
 		if err == .None {
@@ -318,6 +319,7 @@ messageCacheOpenEvidence :: proc(
 			clientMessageID = message.clientMessageID,
 		},
 		message.messageKey,
+		signer = MessageCacheMessage_signer(message^),
 	)
 	return
 }
@@ -381,6 +383,10 @@ State_messageCacheRoomEntry :: proc(
 		entry.security = {
 			protection = .Encrypted,
 			header     = answer.header,
+			device     = messageDeviceCached(
+				State_senderDevices(state, serverID, roomID, entry.senderId),
+				answer.found.message,
+			),
 		}
 		entry.signedWith = answer.found.message.identityKey
 		return true
@@ -431,6 +437,11 @@ State_messageCacheRoomOpened :: proc(
 			messageKey      = opened.messageKey,
 			evidence        = entry.sealed,
 		}
+		MessageCacheMessage_setSigner(
+			&message,
+			opened.signedBy,
+			entry.security.device.state == .Removed,
+		)
 		defer crypto.zero_explicit(&message.messageKey, size_of(message.messageKey))
 		MessageCacheWorker_put(
 			state.messageCache.worker,
@@ -483,6 +494,10 @@ State_messageCacheDirectEntry :: proc(
 		)
 		entry.security = {
 			protection = .Encrypted,
+			device     = messageDeviceCached(
+				State_accountDevices(state, serverID, entry.senderId),
+				answer.found.message,
+			),
 		}
 		entry.signedWith = answer.found.message.identityKey
 		return true
@@ -535,6 +550,11 @@ State_messageCacheDirectOpened :: proc(
 			messageKey           = opened.messageKey,
 			evidence             = evidence,
 		}
+		MessageCacheMessage_setSigner(
+			&message,
+			opened.signedBy,
+			entry.security.device.state == .Removed,
+		)
 		defer crypto.zero_explicit(&message.messageKey, size_of(message.messageKey))
 		MessageCacheWorker_put(
 			state.messageCache.worker,
@@ -604,6 +624,10 @@ State_messageCacheDirectPreview :: proc(
 		answer.content.content = ""
 		entry.security = {
 			protection = .Encrypted,
+			device     = messageDeviceCached(
+				State_accountDevices(state, serverID, entry.lastSenderId),
+				answer.found.message,
+			),
 		}
 		return true
 	case .OtherMessage:
@@ -680,6 +704,7 @@ State_messageCacheEdit :: proc(
 	case .Found:
 		verdict = messageEditCheckOpened(check, edit, &answer.content)
 		verdict.header = answer.header
+		verdict.device = messageDeviceCached(check.sender, answer.found.message)
 		verdict.firstTimeUS = answer.found.message.timeUS
 		return verdict, true
 	case .OtherMessage, .DeletedByAuthor:
@@ -729,6 +754,11 @@ State_messageCacheEditOpened :: proc(
 			originalClientMessageID = check.original,
 			evidence                = evidence,
 		}
+		MessageCacheMessage_setSigner(
+			&message,
+			opened.signedBy,
+			verdict.device.state == .Removed,
+		)
 		defer crypto.zero_explicit(&message.messageKey, size_of(message.messageKey))
 		MessageCacheWorker_put(state.messageCache.worker, conversation, message)
 	case .Failed:
@@ -779,19 +809,16 @@ State_messageCacheRemoveUnloaded :: proc(
 		return
 	}
 	roomID := kind == .Room ? id : 0
-	keys := State_directOpenKeys(state, event.serverID)
-	defer DirectOpenKeys_wipe(&keys)
+	signedBy: MessageSignedBy
+	if known, ok := State_senderDevices(state, event.serverID, roomID, event.senderID).?; ok {
+		signedBy = messageSignedBy(known, deletion.signer)
+		messageDeviceSettle(&signedBy.device, deletion.deletedAt, isLive = true, isKept = true)
+	}
 	remove := MessageCacheRemove {
 		senderUserID = event.senderID,
 		messageID    = event.messageID,
 		signature    = deletion.signature,
-		identityKey  = State_messageSenderIdentity(
-			state,
-			event.serverID,
-			roomID,
-			event.senderID,
-			keys,
-		),
+		signedBy     = messageDeleteKey(signedBy),
 	}
 	State_messageCacheRemove(state, event.serverID, kind, id, remove)
 }

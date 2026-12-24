@@ -29,6 +29,7 @@ messageEditUITestBridge :: proc(
 	copied.roomEdit.content = strings.clone(send.roomEdit.content, context.temp_allocator)
 	copied.directEdit.content = strings.clone(send.directEdit.content, context.temp_allocator)
 	append(&messageEditUITestSends, copied)
+	testNoteChangeSigner(send)
 	return true
 }
 

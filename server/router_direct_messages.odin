@@ -119,9 +119,10 @@ MainRouterState_authenticatedUserID :: proc(
 }
 
 // ClientDirectMessage, the signed plaintext fallback (protocol 17, e2ee-design.md 4.6): the
-// signature must verify against the session's own identity key over this server's identity
-// key, both user IDs, the client message ID and the content, so the server cannot be handed a
-// message the sender did not write, and the stored row can be checked by both clients later.
+// signature must verify against the session's own device key (RouterPeerSession_signerKey) over
+// this server's identity key, both user IDs, the client message ID and the content, so the server
+// cannot be handed a message the sender did not write, and the stored row can be checked by both
+// clients later.
 // An unsigned message (every client before protocol 17) is refused: no such client can connect
 // after the protocol bump anyway.
 //
@@ -186,7 +187,8 @@ MainRouterState_handleClientDirectMessage :: proc(
 		return
 	}
 	session, _ := MainRouterState_getPeerSession(state, peerID)
-	if !common.verifyPlaintextDirectMessage(
+	signer, signerOK := RouterPeerSession_signerKey(session, req.signer)
+	if !signerOK || !common.verifyPlaintextDirectMessage(
 		common.PlaintextDirectMessageFields {
 			serverIdentityPublicKey = state.serverIdentityPublicKey,
 			senderUserID = senderID,
@@ -194,7 +196,7 @@ MainRouterState_handleClientDirectMessage :: proc(
 			clientMessageID = req.clientMessageId,
 		},
 		req.content,
-		session.clientIdentityPublicKey,
+		signer,
 		req.signature,
 		req.attachments[:],
 	) {
@@ -215,6 +217,8 @@ MainRouterState_handleClientDirectMessage :: proc(
 		clientMessageId = req.clientMessageId,
 		signature       = req.signature,
 		attachments     = req.attachments,
+		deviceKey       = session.clientDeviceKey,
+		signer          = req.signer,
 	}
 	// The request takes the decoded references; the database side frees them.
 	req.attachments = nil
@@ -239,7 +243,8 @@ MainRouterState_handleClientDirectMessage :: proc(
 // envelope byte for byte (databaseCheckSealedDirectMessage). The recipient's key lives only in
 // the database, so that check runs there, next to the insert that requires the same key.
 // Protocol 27: the outer attachment list carries only blob IDs and sizes (else
-// ATTACHMENT_REFS_INVALID_MESSAGE); the insert binds them.
+// ATTACHMENT_REFS_INVALID_MESSAGE); the insert binds them. Protocol 54: the envelope has a wrap for
+// every device of both accounts but those that leftOutKeys names, which the insert checks too.
 MainRouterState_handleClientSealedDirectMessage :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -271,7 +276,8 @@ MainRouterState_handleClientSealedDirectMessage :: proc(
 	if req.recipientUserId <= 0 ||
 	   !common.clientMessageIDIsSet(req.clientMessageId) ||
 	   len(req.envelope) == 0 ||
-	   len(req.envelope) > common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES {
+	   len(req.envelope) > common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES ||
+	   len(req.leftOutKeys) > common.DIRECT_MESSAGE_LEFT_OUT_KEYS_MAX {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -324,9 +330,13 @@ MainRouterState_handleClientSealedDirectMessage :: proc(
 		serverIdentityPublicKey = state.serverIdentityPublicKey,
 		senderIdentityPublicKey = session.clientIdentityPublicKey,
 		attachments             = req.attachments,
+		deviceKey               = session.clientDeviceKey,
+		signer                  = req.signer,
+		leftOutKeys             = req.leftOutKeys,
 	}
-	// The request takes the decoded envelope and references; the database side frees them.
+	// The request takes what the payload owns; the database side frees it.
 	req.envelope = nil
+	req.leftOutKeys = nil
 	req.attachments = nil
 	MainRouterState_enqueueChannelDatabaseRequest(
 		pm,
@@ -387,6 +397,7 @@ MainRouterState_handleClientFetchDirectHistory :: proc(
 			beforeMessageID = req.beforeMessageID,
 			limit = req.limit,
 			omitSealed = req.omitSealed,
+			reader = RouterPeerSession_reader(state.peerSessions[peerID]),
 		},
 		PendingDBRequest{requestType = .GetDirectHistory, targetUserID = req.peerUserId},
 	)
@@ -421,7 +432,10 @@ MainRouterState_handleClientListDirectConversations :: proc(
 		pm,
 		state,
 		peerID,
-		common.DatabaseDirectConversationListRequest{userId = userID},
+		common.DatabaseDirectConversationListRequest {
+			userId = userID,
+			reader = RouterPeerSession_reader(state.peerSessions[peerID]),
+		},
 		PendingDBRequest{requestType = .ListDirectConversations},
 	)
 }
@@ -457,8 +471,9 @@ MainRouterState_handleClientListUsers :: proc(
 
 // The message is already stored, so it goes to every live session of both users, the sending
 // session included: that echo is how the sender learns the message ID and timestamp. An
-// encrypted message goes out as ServerSealedDirectMessage with the envelope exactly as stored,
-// a plaintext one as ServerDirectMessage with its signature.
+// encrypted message goes out as ServerSealedDirectMessage with the envelope's core exactly as
+// stored and the wrap of that session's device, a plaintext one as ServerDirectMessage with its
+// signature.
 MainRouterState_handlePostDirectMessageResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -489,6 +504,10 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 		refusal = common.DIRECT_MESSAGE_RESTRICTED_MESSAGE
 	case .AttachmentsRefused:
 		refusal = common.ATTACHMENT_BIND_REFUSED_MESSAGE
+	case .UnknownDeviceList:
+		refusal = common.MESSAGE_DEVICE_LIST_UNKNOWN_MESSAGE
+	case .DeviceRefused:
+		refusal = common.DIRECT_MESSAGE_SIGNATURE_INVALID_MESSAGE
 	case .OutdatedKeys:
 		if _, live := attachmentSession(state, request.peerID, request.sessionID); !live {
 			return
@@ -520,6 +539,7 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 		content           = stored.content,
 		clientMessageId   = stored.clientMessageId,
 		signature         = stored.signature,
+		signer            = stored.signer,
 		attachments       = stored.attachments,
 	}
 	sealedPayload := common.ServerSealedDirectMessagePayload {
@@ -531,6 +551,7 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 		timestamp         = stored.timestamp,
 		clientMessageId   = stored.clientMessageId,
 		envelope          = stored.envelope,
+		signer            = stored.signer,
 		attachments       = stored.attachments,
 		change            = posted.change,
 	}
@@ -541,6 +562,11 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 			continue
 		}
 		if len(stored.envelope) > 0 {
+			sealedPayload.ownWrap = common.directMessageWrapOf(
+				posted.wraps[:],
+				recipientSession.authenticatedUserID,
+				recipientSession.clientDeviceKey,
+			)
 			MainRouterState_sendPeerMessage(
 				pm,
 				state,
@@ -576,6 +602,7 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 			readers,
 			posted.editChange.id,
 			previous,
+			posted.editWraps,
 		)
 	}
 }

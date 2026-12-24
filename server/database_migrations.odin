@@ -2296,6 +2296,123 @@ DATABASE_HELD_FILES_CHECKS ::
 	"AND column_name = 'held' AND data_type = 'boolean' AND is_nullable = 'NO' " +
 	"AND column_default = 'false'))"
 
+// Migration 34, messages by device (#86 package MD3, protocol 54,
+// docs/plan/2026-12-24-multi-device.md, sections 5.4 and 7.2):
+//
+// - signer on every message and edit, delete_signer on every tombstone, and signer on a report's
+//   evidence: who signed (common.MessageSigner: the device's tag and the names of the lists it
+//   knew). NULL for everything from before, which the account key signed, and for what has no
+//   signature.
+// - direct_message_wraps and direct_message_edit_wraps: one row for each device that an encrypted
+//   direct message, or an edit of one, was sealed for. The message keeps the core alone in
+//   envelope, and in wrap_hashes the leaf hashes of all the wraps (32 bytes each), from which a
+//   page computes a wrap's path to the root in the core. NULL there means an envelope from before,
+//   in one piece; such messages stay as they are.
+// - signer_tag on every tombstone, also of an edit that went with its message: the tag of the
+//   device that had signed the original, empty for one that the account key signed without a
+//   signer. Nobody is sent it. A report of a deleted message is held to it
+//   (database_message_reports.odin). NULL on a tombstone from before, which means the account key
+//   too: nothing had a signer then.
+//
+// device_id is no foreign key on purpose: it would cost a lookup for each wrap of each message, and
+// there is nothing to clean up. A device's row goes only with its account, whose messages go too,
+// or when the account's key is changed in SQL, and then nobody asks for its wraps again. A device
+// that is removed keeps its wraps: it had them before, and its messages stay the account's.
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_34_MESSAGE_DEVICES_SQL ::
+	"ALTER TABLE chat_messages ADD COLUMN signer BYTEA NULL, " +
+	"ADD COLUMN delete_signer BYTEA NULL, " +
+	"ADD CONSTRAINT chat_messages_signers CHECK (" +
+	"octet_length(signer) BETWEEN 8 AND 72 AND octet_length(signer) % 16 = 8 " +
+	"AND octet_length(delete_signer) BETWEEN 8 AND 72 " +
+	"AND octet_length(delete_signer) % 16 = 8), " +
+	"ADD COLUMN signer_tag BYTEA NULL, " +
+	"ADD CONSTRAINT chat_messages_signer_tag CHECK (signer_tag IS NULL OR " +
+	"(deleted_at IS NOT NULL AND octet_length(signer_tag) IN (0, 8))); " +
+	"ALTER TABLE chat_message_removed_edits ADD COLUMN signer_tag BYTEA NULL, " +
+	"ADD CONSTRAINT chat_message_removed_edits_signer_tag " +
+	"CHECK (octet_length(signer_tag) IN (0, 8)); " +
+	"ALTER TABLE direct_message_removed_edits ADD COLUMN signer_tag BYTEA NULL, " +
+	"ADD CONSTRAINT direct_message_removed_edits_signer_tag " +
+	"CHECK (octet_length(signer_tag) IN (0, 8)); " +
+	"ALTER TABLE chat_message_edits ADD COLUMN signer BYTEA NULL, " +
+	"ADD CONSTRAINT chat_message_edits_signer CHECK (" +
+	"octet_length(signer) BETWEEN 8 AND 72 AND octet_length(signer) % 16 = 8); " +
+	"ALTER TABLE direct_messages ADD COLUMN signer BYTEA NULL, " +
+	"ADD COLUMN delete_signer BYTEA NULL, ADD COLUMN wrap_hashes BYTEA NULL, " +
+	"ADD CONSTRAINT direct_messages_signers CHECK (" +
+	"octet_length(signer) BETWEEN 8 AND 72 AND octet_length(signer) % 16 = 8 " +
+	"AND octet_length(delete_signer) BETWEEN 8 AND 72 " +
+	"AND octet_length(delete_signer) % 16 = 8), " +
+	"ADD CONSTRAINT direct_messages_wrap_hashes CHECK (wrap_hashes IS NULL OR " +
+	"(envelope IS NOT NULL AND octet_length(wrap_hashes) BETWEEN 64 AND 3200 " +
+	"AND octet_length(wrap_hashes) % 32 = 0)), " +
+	"ADD COLUMN signer_tag BYTEA NULL, " +
+	"ADD CONSTRAINT direct_messages_signer_tag CHECK (signer_tag IS NULL OR " +
+	"(deleted_at IS NOT NULL AND octet_length(signer_tag) IN (0, 8))); " +
+	"ALTER TABLE direct_message_edits ADD COLUMN signer BYTEA NULL, " +
+	"ADD COLUMN wrap_hashes BYTEA NULL, " +
+	"ADD CONSTRAINT direct_message_edits_signer CHECK (" +
+	"octet_length(signer) BETWEEN 8 AND 72 AND octet_length(signer) % 16 = 8), " +
+	"ADD CONSTRAINT direct_message_edits_wrap_hashes CHECK (wrap_hashes IS NULL OR " +
+	"(envelope IS NOT NULL AND octet_length(wrap_hashes) BETWEEN 64 AND 3200 " +
+	"AND octet_length(wrap_hashes) % 32 = 0)); " +
+	"ALTER TABLE message_reports ADD COLUMN signer BYTEA NULL, " +
+	"ADD CONSTRAINT message_reports_signer CHECK (" +
+	"octet_length(signer) BETWEEN 8 AND 72 AND octet_length(signer) % 16 = 8); " +
+	"CREATE TABLE direct_message_wraps (" +
+	"message_id BIGINT NOT NULL REFERENCES direct_messages(id) ON DELETE CASCADE, " +
+	"device_id BIGINT NOT NULL, " +
+	"position SMALLINT NOT NULL, " +
+	"wrap BYTEA NOT NULL, " +
+	"PRIMARY KEY (message_id, device_id), " +
+	"CONSTRAINT direct_message_wraps_position CHECK (position >= 0), " +
+	"CONSTRAINT direct_message_wraps_size CHECK (octet_length(wrap) = 1152)); " +
+	"CREATE TABLE direct_message_edit_wraps (" +
+	"edit_id BIGINT NOT NULL REFERENCES direct_message_edits(id) ON DELETE CASCADE, " +
+	"device_id BIGINT NOT NULL, " +
+	"position SMALLINT NOT NULL, " +
+	"wrap BYTEA NOT NULL, " +
+	"PRIMARY KEY (edit_id, device_id), " +
+	"CONSTRAINT direct_message_edit_wraps_position CHECK (position >= 0), " +
+	"CONSTRAINT direct_message_edit_wraps_size CHECK (octet_length(wrap) = 1152));"
+
+// What migration 34 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_MESSAGE_DEVICES_CHECKS ::
+	"('message signer columns', (SELECT count(*) = 13 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND data_type = 'bytea' AND is_nullable = 'YES' " +
+	"AND ((column_name = 'signer_tag' AND table_name IN ('chat_messages', 'direct_messages', " +
+	"'chat_message_removed_edits', 'direct_message_removed_edits')) " +
+	"OR (column_name = 'signer' AND table_name IN ('chat_messages', 'chat_message_edits', " +
+	"'direct_messages', 'direct_message_edits', 'message_reports')) " +
+	"OR (column_name = 'delete_signer' AND table_name IN ('chat_messages', 'direct_messages')) " +
+	"OR (column_name = 'wrap_hashes' " +
+	"AND table_name IN ('direct_messages', 'direct_message_edits'))))), " +
+	"('message signer checks', (SELECT count(*) = 11 FROM pg_constraint WHERE contype = 'c' " +
+	"AND ((conrelid = to_regclass('chat_messages') " +
+	"AND conname IN ('chat_messages_signers', 'chat_messages_signer_tag')) " +
+	"OR (conrelid = to_regclass('chat_message_removed_edits') " +
+	"AND conname = 'chat_message_removed_edits_signer_tag') " +
+	"OR (conrelid = to_regclass('direct_message_removed_edits') " +
+	"AND conname = 'direct_message_removed_edits_signer_tag') " +
+	"OR (conrelid = to_regclass('chat_message_edits') AND conname = 'chat_message_edits_signer') " +
+	"OR (conrelid = to_regclass('direct_messages') AND conname IN ('direct_messages_signers', " +
+	"'direct_messages_signer_tag', 'direct_messages_wrap_hashes')) " +
+	"OR (conrelid = to_regclass('direct_message_edits') AND conname IN " +
+	"('direct_message_edits_signer', 'direct_message_edits_wrap_hashes')) " +
+	"OR (conrelid = to_regclass('message_reports') AND conname = 'message_reports_signer')))), " +
+	"('direct message wraps columns', (SELECT count(*) = 8 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND is_nullable = 'NO' " +
+	"AND ((table_name = 'direct_message_wraps' " +
+	"AND column_name IN ('message_id', 'device_id', 'position', 'wrap')) " +
+	"OR (table_name = 'direct_message_edit_wraps' " +
+	"AND column_name IN ('edit_id', 'device_id', 'position', 'wrap'))))), " +
+	"('direct message wraps constraints', (SELECT count(*) = 8 FROM pg_constraint " +
+	"WHERE conrelid IN (to_regclass('direct_message_wraps'), " +
+	"to_regclass('direct_message_edit_wraps')) AND (contype IN ('p', 'c') " +
+	"OR (contype = 'f' AND confdeltype = 'c'))))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -2491,6 +2608,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		sql = DATABASE_MIGRATION_33_HELD_FILES_SQL,
 		checks = DATABASE_HELD_FILES_CHECKS,
 	},
+	{
+		version = 34,
+		name = "messages by device",
+		sql = DATABASE_MIGRATION_34_MESSAGE_DEVICES_SQL,
+		checks = DATABASE_MESSAGE_DEVICES_CHECKS,
+	},
 }
 
 DATABASE_SCHEMA_VALIDATION_PREFIX :: "WITH checks(name, valid) AS (VALUES "
@@ -2655,6 +2778,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_SHORT_NAMES_CHECKS +
 	", " +
 	DATABASE_HELD_FILES_CHECKS +
+	", " +
+	DATABASE_MESSAGE_DEVICES_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

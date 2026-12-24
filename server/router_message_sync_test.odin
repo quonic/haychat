@@ -69,7 +69,11 @@ testRouterSyncAnswersTheSessionThatAsked :: proc(t: ^testing.T) {
 		query := routerPollDatabaseQuery(&h)
 		asked, isSync := query.request.(common.DatabaseSyncMessagesRequest)
 		assert(
-			isSync && asked == {userId = 42, request = request},
+			isSync &&
+			asked.userId == 42 &&
+			asked.request == request &&
+			asked.reader.deviceKey == h.state.peerSessions[1].clientDeviceKey &&
+			len(asked.reader.heldKeys) == 0,
 			fmt.tprintf("expected the page for user 42, got %v", query.request),
 		)
 		items := make([dynamic]common.SyncedItem)

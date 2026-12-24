@@ -55,8 +55,9 @@ SyncedItemKind :: enum u8 {
 }
 
 // One item. messageId, senderId, clientMessageId and timestamp are the message's, whatever the
-// kind. Message fills sealed (a SealedRoomMessage or a direct message's envelope, byte for byte),
-// Edit fills edit, and Tombstone deletion. Everything is owned once decoded.
+// kind. Message fills sealed (a SealedRoomMessage or a direct message's envelope, byte for byte)
+// with signer and, for a direct message, ownWrap (common/direct_message_wraps.odin); Edit fills
+// edit, and Tombstone deletion, which have a signer of their own. Everything is owned once decoded.
 SyncedItem :: struct {
 	changeId:        int,
 	kind:            SyncedItemKind,
@@ -65,6 +66,8 @@ SyncedItem :: struct {
 	clientMessageId: ClientMessageID,
 	timestamp:       string,
 	sealed:          []u8,
+	signer:          MessageSigner `cbor_tag:"signer"`,
+	ownWrap:         []u8,
 	edit:            MessageEdit,
 	deletion:        MessageDeletion,
 }
@@ -72,6 +75,7 @@ SyncedItem :: struct {
 SyncedItem_deinit :: proc(item: ^SyncedItem) {
 	delete(item.timestamp)
 	delete(item.sealed)
+	delete(item.ownWrap)
 	MessageEdit_deinit(&item.edit)
 	MessageDeletion_deinit(&item.deletion)
 	item^ = {}
@@ -216,10 +220,11 @@ syncMarksAreValid :: proc(marks: []SyncMark) -> bool {
 
 // ── Database IPC (server router ↔ database worker) ───────────────────────────────────────
 
-// One page for userId. The router checked it (syncMessagesRequestIsValid).
+// One page for userId's device reader. The router checked it (syncMessagesRequestIsValid).
 DatabaseSyncMessagesRequest :: struct {
 	userId:  int,
 	request: ClientSyncMessagesPayload,
+	reader:  MessageReaderDevice,
 }
 
 // answer (owned) is what goes to the client.

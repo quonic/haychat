@@ -48,6 +48,7 @@ startMock :: proc(t: ^testing.T, bus: ^portalmock.Bus, config: portalmock.Config
 	}
 	ok, reason := portalmock.start(bus, config)
 	assert(ok, fmt.tprintf("the mock portal did not start: %s", reason))
+	silentbus.cleanUpAfter(t, bus.socket, bus.daemon.pid)
 	return true
 }
 
@@ -393,7 +394,7 @@ testPortalCancelEndsEveryWait :: proc(t: ^testing.T) {
 	}
 	for kind in silentbus.Kind {
 		silent: silentbus.Bus
-		silentbus.start(&silent, kind)
+		silentbus.start(t, &silent, kind)
 		{
 			// Full leaves a thread behind (client/dbusload tests that it cleans up).
 			context.allocator = runtime.heap_allocator()
