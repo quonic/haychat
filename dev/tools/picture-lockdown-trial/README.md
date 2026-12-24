@@ -52,8 +52,9 @@ text file in it (in OneDrive they may be uploaded), and removes it. Name only th
 This writes a new result file, so rename the first one before.
 
 **What we want to see** is under `token+start`: "PNG, JPEG and GIF decoded" in the first table,
-"worked 2 of 31" in the second (both are shared memory), and "denied" for the token for nobody.
-Anything else there is worth a message, and so is a window that opens or a warning.
+"worked 2 of 31" in the second (both are shared memory), "denied" for the token for nobody, and a
+number, not "unknown", under "shared" in the table of what Windows counts. Anything else there is
+worth a message, and so is a window that opens or a warning.
 
 ## For maintainers
 

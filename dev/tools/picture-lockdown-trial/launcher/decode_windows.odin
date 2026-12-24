@@ -275,14 +275,13 @@ showCost :: proc(programPath, folder: string) {
 		program := windows.utf8_to_wstring(paths[index], context.allocator)
 		startedMS, doneMS, problem := decodeAtOnce(program, lockDown.layers)
 		waited: [WAITING_STARTS]f64
-		memory: windows.PROCESS_MEMORY_COUNTERS
+		memory: windows.PROCESS_MEMORY_COUNTERS_EX2
 		for &ms in waited {
 			decoding: Decoding
 			defer Decoding_end(&decoding)
 			problem = problem == "" ? Decoding_start(&decoding, program, lockDown.layers) : problem
 			time.sleep(50 * time.Millisecond)
-			memory.cb = size_of(memory)
-			K32GetProcessMemoryInfo(decoding.started.process, &memory, size_of(memory))
+			memory = memoryCounters(decoding.started.process)
 			decoding.begun = time.tick_now()
 			_ = Decoding_ask(&decoding, CHECK_GIF)
 			problem = problem == "" ? Decoding_read(&decoding) : problem
@@ -294,7 +293,8 @@ showCost :: proc(programPath, folder: string) {
 		}
 		waiting := Times_of(waited[:])
 		say(
-			"%-15s started %5.1f, done %5.1f; waited %.2f / %.2f / %.2f, holds %.1f MB (%.1f MB its own)",
+			"%-15s started %5.1f, done %5.1f; waited %.2f / %.2f / %.2f, " +
+			"holds %.1f MB (%.1f its own, %s shared)",
 			lockDown.name,
 			startedMS,
 			doneMS,
@@ -303,6 +303,7 @@ showCost :: proc(programPath, folder: string) {
 			waiting.most,
 			f64(memory.WorkingSetSize) / (1 << 20),
 			f64(memory.PagefileUsage) / (1 << 20),
+			sharedText(memory),
 		)
 	}
 }

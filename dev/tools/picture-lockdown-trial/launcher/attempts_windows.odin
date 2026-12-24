@@ -101,6 +101,7 @@ Result :: struct {
 @(private = "file")
 Held :: struct {
 	private, inUse, pageTables: uint, // the process's own counters
+	shared:                     string, // promised to it as shared memory, looked at or not
 	job:                        uint, // the most the job counted
 	computer:                   int, // what the whole computer has promised, since the start
 }
@@ -205,10 +206,7 @@ runAttempt :: proc(
 	#partial switch what {
 	case .Memory, .SharedMemory, .SharedReserve:
 		result.kind = result.megabytes > ATTEMPT_MEMORY_MB ? .Worked : .Refused
-		counters := windows.PROCESS_MEMORY_COUNTERS {
-			cb = size_of(windows.PROCESS_MEMORY_COUNTERS),
-		}
-		K32GetProcessMemoryInfo(started.process, &counters, size_of(counters))
+		counters := memoryCounters(started.process)
 		limits: JobExtendedLimits
 		QueryInformationJobObject(
 			started.job,
@@ -218,14 +216,33 @@ runAttempt :: proc(
 			nil,
 		)
 		result.held = {
-			private    = counters.PagefileUsage,
-			inUse      = counters.WorkingSetSize,
-			pageTables = counters.QuotaPagedPoolUsage,
-			job        = limits.peakJobMemory,
-			computer   = promisedMemory() - promised,
+			private     = counters.PagefileUsage,
+			inUse       = counters.WorkingSetSize,
+			pageTables  = counters.QuotaPagedPoolUsage,
+			shared      = sharedText(counters),
+			job         = limits.peakJobMemory,
+			computer    = promisedMemory() - promised,
 		}
 	}
 	return
+}
+
+// The number for shared memory is new: Windows 10 22H2 has it since the update of September 2023,
+// Windows 11 since 22H2. An older one refuses the longer form, and then `cb` stays the shorter.
+memoryCounters :: proc(process: windows.HANDLE) -> (counters: windows.PROCESS_MEMORY_COUNTERS_EX2) {
+	counters.cb = size_of(counters)
+	if !K32GetProcessMemoryInfo(process, &counters.counter, size_of(counters)) {
+		counters.cb = size_of(windows.PROCESS_MEMORY_COUNTERS)
+		K32GetProcessMemoryInfo(process, &counters.counter, counters.cb)
+	}
+	return
+}
+
+sharedText :: proc(counters: windows.PROCESS_MEMORY_COUNTERS_EX2) -> string {
+	if counters.cb != size_of(counters) {
+		return "unknown"
+	}
+	return fmt.tprintf("%.1f", f64(counters.SharedCommitUsage) / (1 << 20))
 }
 
 msSince :: proc(begun: time.Tick) -> f64 {
@@ -339,10 +356,11 @@ showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
 
 	say("\n== What Windows counts for shared memory under \"%s\", in MB\n", RECOMMENDED.name)
 	say(
-		"%-31s%-9s%-9s%-9s%-9s%-13s%s",
+		"%-31s%-9s%-9s%-9s%-9s%-9s%-13s%s",
 		"",
 		"taken",
 		"private",
+		"shared",
 		"in use",
 		"the job",
 		"page tables",
@@ -352,10 +370,11 @@ showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
 		result := runAttempt(program, RECOMMENDED.layers, what, targets)
 		MB :: 1 << 20
 		say(
-			"%-31s%-9d%-9d%-9d%-9d%-13.1f%d",
+			"%-31s%-9d%-9d%-9s%-9d%-9d%-13.1f%d",
 			ATTEMPT_NAMES[what],
 			result.megabytes,
 			result.held.private / MB,
+			result.held.shared,
 			result.held.inUse / MB,
 			result.held.job / MB,
 			f64(result.held.pageTables) / MB,

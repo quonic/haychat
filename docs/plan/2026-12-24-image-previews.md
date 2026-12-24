@@ -388,7 +388,7 @@ check before the first picture repeats the file and the socket.
 has no rights at all, plus the job and the process rules, and an AppContainer around the start only
 (below). From a normal account it refused 29 of 31 attempts to get out, it started from every local
 folder tried, and a start costs about 3 ms. The two attempts that work are the same thing, **taking
-shared memory**, which Windows cannot limit (below).
+shared memory**, which Windows counts but cannot limit (below).
 
 It ran on Windows Server 2025 (build 26100.32230) in the project's virtual machine, 8 processors,
 as a normal user at the desktop, with Defender on but without its cloud. The two programs, the way
@@ -499,18 +499,32 @@ the plan feared. A decoder that was taken over can use up the computer's memory:
 
 - **It need not use it.** One call reserves 1 GB (4 GB in the review's run) that nobody has looked
   at. It is taken from what the computer can promise all programs, and when that runs out, other
-  programs fail. The process's own counters stay at 4 MB, the job's too; only the whole computer's
-  shows it. So the client cannot see it in the process either.
+  programs fail. The older counters of the process and the job stay at 4 MB.
 - **For how long** depends on what it does. A decoder that shows a picture is ended after 5 seconds
   at the latest. One that **plays a GIF lives for as long as the GIF is on the screen**; the
   deadline of 1 second applies only while the client waits for the next picture
   (`client/picturehost/host.odin`). With the process its shared memory goes too.
 - It cannot read or change anything this way.
 
-No documented limit covers it. A limit on the working set would count only what is in use, not what
-is reserved, and looking now and then would come too late. On Linux this is closed. I recommend to
-accept it, with one rule for I2: **a decoder that plays is replaced after a fixed time**, so that
-nothing it took stays longer.
+No documented limit covers it, but **one counter shows it**: `SharedCommitUsage` in
+[`PROCESS_MEMORY_COUNTERS_EX2`](https://learn.microsoft.com/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2),
+which Windows 10 22H2 has since the update of September 2023 and Windows 11 since 22H2. It counts
+what is reserved, whether looked at or not, and also when the decoder keeps only a small view and no
+handle. In MB, under `token+start`:
+
+| | Taken | The process's own | Shared (the new counter) | In use | The job |
+| --- | --- | --- | --- | --- | --- |
+| A decoder that waits for its picture | | 4.5 | 0.3 | 3.1 | |
+| Takes memory of its own | 56, then refused | 60 | 0.3 | 59 | 60 |
+| Takes shared memory and uses it | 1024 | 6 | 1024.3 | 1027 | 6 |
+| Reserves shared memory at once | 1024 | 4 | 1024.3 | 3 | 4 |
+
+On Linux this is closed. On Windows I recommend to accept that the first call works, with one rule
+for I2: **while a decoder runs, the client looks at this counter several times a second and ends the
+decoder when it is above a few MB.** What it took is then gone within moments, also when it plays a
+GIF. Replacing a decoder that plays after a fixed time, which I recommended first, helps less: the
+same file would take over the next one too. A Windows without the counter counts as one that cannot
+be locked down.
 
 **What I2 has to get right**, learned the hard way:
 
@@ -547,6 +561,8 @@ nothing it took stays longer.
 9. **The real Windows folder** (`GetSystemWindowsDirectoryW`) in the decoder's environment, not
    `C:\Windows`.
 10. **Any step that fails ends the start.** Nothing is ever left out to make it work.
+11. **Shared memory is watched**, as above, and the check at the client's start fails where Windows
+    does not count it.
 
 Nice to have, if they cost nothing: shadow stacks and Control Flow Guard.
 
@@ -558,7 +574,8 @@ merges. The trial's README says how: one zip, one command, about a minute, one t
 administrator rights, nothing to install.
 
 - The whole trial, from Downloads. Under `token+start` it must say "PNG, JPEG and GIF decoded",
-  "2 of 31", and for the token for nobody "denied".
+  "2 of 31", and for the token for nobody "denied". The table of what Windows counts must have a
+  number under "shared", not "unknown".
 - With a OneDrive folder as an argument, if there is one.
 - With a virus scanner other than Defender, if there is one. Some load a library of their own into
   every program, which the rules refuse here.
