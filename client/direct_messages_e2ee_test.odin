@@ -54,6 +54,7 @@ dmTestBegin :: proc() {
 	directMessageSendBridgeTestReturnValue = true
 	e2eeFetchBridge = dmTestFetchBridge
 	e2eeFetchDigestsBridge = testDigestsBridgeTakesAll
+	e2eeFetchListsBridge = testListsBridgeTakesAll
 	e2eePublishBridge = dmTestPublishBridge
 }
 
@@ -66,6 +67,7 @@ dmTestEnd :: proc() {
 	dmTestPublishes = 0
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
+	e2eeFetchListsBridge = ClientServerTransport_fetchDeviceLists
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
 	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
 	sync.mutex_unlock(&directMessageSendBridgeTestMutex)
@@ -940,6 +942,91 @@ dmTestExpectOpens :: proc(
 		entry != nil && entry.security.protection == .Encrypted && entry.content == text,
 		fmt.tprintf("expected the message %q opened, got %v", text, entry),
 		loc,
+	)
+}
+
+// Protocol 50 (#86): bob's bundle names a device list that alice does not have. It may say that a
+// device was removed, so her messages wait in the queue until the list is here, and nothing offers
+// to send them without encryption. With the list and his keys they go out sealed to the same key.
+@(test)
+testDirectMessagesWaitForADeviceList :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, serverKey := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	keys := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+	dmTestApplyBundle(&alice, keys)
+	dmTestApplyBundle(&bob, dmTestBundle(&alice, DM_E2EE_TEST_ALICE))
+	account := testDeviceAccountOf(&bob, DM_E2EE_TEST_BOB)
+	TestDeviceAccount_add(&account, 2_000)
+	list := TestDeviceAccount_list(account, 2_000)
+	named := testBundleOfKeys(account, account.first, serverKey, keys, keys.createdAt + 1, list)
+	dmTestApplyBundle(&alice, named)
+
+	info := State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		info.state == .AwaitingLists && !info.canEncrypt,
+		fmt.tprintf("expected the wait for bob's list, got %v", info.state),
+	)
+	for fallbackOn in ([]bool{false, true}) {
+		assert(
+			directSendMode(info, fallbackOn) == .Queue,
+			"expected messages queued, whatever the plaintext switch says",
+		)
+	}
+	first, _, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "are you there")
+	second, _, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "hello?")
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		first.clientMessageID == {} && second.clientMessageID == {} &&
+		len(conversation.queued) == 2 &&
+		len(conversation.draft) == 0,
+		fmt.tprintf("expected both messages queued, got %d", len(conversation.queued)),
+	)
+	view := buildDirectComposerView(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, "bob")
+	assert(
+		view.mode == .SettingUp &&
+		!view.showSwitch &&
+		len(view.queued) == 2 &&
+		view.note ==
+			"Waiting for bob's device list. Your messages wait until it is here.",
+		fmt.tprintf("expected the composer to say what the messages wait for, got %v", view),
+	)
+
+	// The same keys again, still without the list, release nothing.
+	dmTestApplyBundle(&alice, named)
+	assert(directMessageSendBridgeTestCount == 0, "expected the messages to go on waiting")
+	// The list may name devices that alice has no key of, so she fetches bob's keys again first.
+	clear(&dmTestFetches)
+	testApplyDeviceLists(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, list)
+	assert(
+		directMessageSendBridgeTestCount == 0 &&
+		len(dmTestFetches) == 1 &&
+		dmTestFetches[0] == DM_E2EE_TEST_BOB,
+		fmt.tprintf("expected bob's keys fetched again, got %v", dmTestFetches),
+	)
+	dmTestApplyBundle(&alice, named)
+	conversation = testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		directMessageSendBridgeTestCount == 2 && len(conversation.queued) == 0,
+		fmt.tprintf("expected both sent, got %d", directMessageSendBridgeTestCount),
+	)
+	envelope := dmTestLastEnvelope()
+	assert(
+		testEnvelopeKeyIDFor(envelope, DM_E2EE_TEST_BOB) == testOwnEncryptionKeyID(&bob),
+		"expected them sealed to bob's key",
+	)
+	dmTestExpectOpens(
+		&bob,
+		1,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		directMessageSendBridgeTestSend,
+		envelope,
+		"hello?",
 	)
 }
 

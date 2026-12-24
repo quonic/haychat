@@ -37,6 +37,41 @@ testDeviceAccount :: proc(userID: int) -> TestDeviceAccount {
 	return account
 }
 
+// The account of a test's whole client, whose only device has its account key.
+testDeviceAccountOf :: proc(state: ^State, userID: int) -> TestDeviceAccount {
+	account := testDeviceAccount(userID)
+	privateKey, privateOK := common.identityPrivateKeyFromHex(state.config.private_key)
+	publicKey, publicOK := common.identityPublicKeyFromHex(state.config.public_key)
+	assert(privateOK && publicOK, "expected the profile's account key")
+	account.first = {privateKey, common.DevicePublicKeyBytes(publicKey)}
+	account.devices[0].deviceKey = account.first.key
+	return account
+}
+
+// Every request for device lists goes out and nothing answers it.
+testListsBridgeTakesAll :: proc(
+	transport: ^ClientServerTransport,
+	userID: int,
+	names: []common.DeviceListName,
+) -> bool {
+	return true
+}
+
+// ServerDeviceLists to state with lists that it asked for.
+testApplyDeviceLists :: proc(state: ^State, serverID, userID: int, lists: ..[]u8) {
+	event := ClientTransportRuntimeEvent {
+		kind              = .DeviceListsReceived,
+		serverID          = serverID,
+		peerUserID        = userID,
+		deviceListsResult = .Fetched,
+	}
+	for list in lists {
+		append(&event.deviceLists, slice.clone(list))
+	}
+	State_applyRuntimeEvent(state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
 TestDeviceAccount_key :: proc(account: TestDeviceAccount) -> common.IdentityPublicKeyBytes {
 	return common.IdentityPublicKeyBytes(account.first.key)
 }

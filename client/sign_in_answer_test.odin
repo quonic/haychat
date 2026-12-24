@@ -358,6 +358,95 @@ testSealedDeviceRefusalWaitsForTheUser :: proc(t: ^testing.T) {
 	)
 }
 
+// Protocol 50 (#86): the device signs whether the account should get the display name that it signs
+// in with, and stops asking once a sign-in went through. A refused one asks again.
+@(test)
+testSignInAsksForTheRenameUntilItWentThrough :: proc(t: ^testing.T) {
+	serverPrivateKey, serverPublicKey, identityOK := common.generateIdentityKeyPair()
+	assert(identityOK, "expected a server identity key")
+	config := testConfigWithServers(
+		{Server{id = 4803, name = "Renames", host = "localhost", port = 1}},
+	)
+	defer Config_deinit(&config)
+	// signIn leaves the client registering, one answer away from being signed in.
+	signIn :: proc(
+		transport: ^ClientServerTransport,
+		privateKey: common.IdentityPrivateKeyBytes,
+		publicKey: common.IdentityPublicKeyBytes,
+	) -> (
+		server: common.TransportState,
+		claims: common.ClientSignInClaims,
+	) {
+		handshakeOK: bool
+		server, handshakeOK = testHandshakeUntilAuthRequest(
+			transport,
+			privateKey,
+			publicKey,
+			&claims,
+		)
+		assert(handshakeOK, "expected the handshake to reach ClientAuthRequest")
+		required := testSealedServerPacket(
+			&server,
+			.ServerRegistrationRequired,
+			common.ServerRegistrationRequiredPayload{mode = .InviteOnly, message = "code?"},
+		)
+		defer delete(required)
+		result, handled := ClientServerTransport_handleIncomingPacket(transport, required)
+		assert(handled && result.hasRegistration, "expected the registration notice")
+		common.ServerRegistrationRequiredPayload_deinit(&result.registration)
+		return
+	}
+	for ask in ([]bool{false, true}) {
+		transport, message, ok := ClientServerTransport_init(config.servers[0], config)
+		assert(ok, message)
+		defer ClientServerTransport_deinit(&transport)
+		testing.expect(t, !transport.renameAccount, "expected no rename unless somebody asks")
+		transport.renameAccount = ask
+		server, claims := signIn(&transport, serverPrivateKey, serverPublicKey)
+		defer common.TransportState_deinit(&server)
+		testing.expectf(
+			t,
+			claims.renameAccount == ask &&
+			claims.accountKey == transport.clientIdentityPublicKey,
+			"expected renameAccount %v signed, got %v",
+			ask,
+			claims.renameAccount,
+		)
+		refused, _ := testDeliverRegistering(
+			&transport,
+			&server,
+			.ServerRegisterResponse,
+			common.ServerRegisterResponsePayload{status = .Refused, message = "no"},
+		)
+		ClientTransportRuntimeEvent_deinit(&refused)
+		testing.expect(
+			t,
+			transport.renameAccount == ask,
+			"expected the wish kept while nobody is signed in",
+		)
+		created, _ := testDeliverRegistering(
+			&transport,
+			&server,
+			.ServerRegisterResponse,
+			common.ServerRegisterResponsePayload {
+				status = .Created,
+				message = "ok",
+				auth = {userId = 9, nickname = "someone", message = "ok"},
+			},
+		)
+		defer ClientTransportRuntimeEvent_deinit(&created)
+		testing.expectf(
+			t,
+			created.kind == .Connected &&
+			created.signedInName == transport.nickname &&
+			!transport.renameAccount,
+			"expected the sign-in to end the wish, got %v as %q",
+			created.kind,
+			created.signedInName,
+		)
+	}
+}
+
 // An unencrypted ServerAuthSuccess or ServerRegistrationRequired is not the server's: the
 // attempt ends, nothing in it is taken, and the client tries again.
 @(test)

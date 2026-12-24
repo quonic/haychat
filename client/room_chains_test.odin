@@ -98,6 +98,7 @@ roomChainTestBegin :: proc() {
 	roomLogSendBridge = roomChainTestLogBridge
 	e2eeFetchBridge = roomChainTestFetchBridge
 	e2eeFetchDigestsBridge = testDigestsBridgeTakesAll
+	e2eeFetchListsBridge = testListsBridgeTakesAll
 	e2eePublishBridge = roomChainTestPublishBridge
 }
 
@@ -120,6 +121,7 @@ roomChainTestEnd :: proc() {
 	roomLogSendBridge = ClientServerTransport_sendRoomLogRequest
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
+	e2eeFetchListsBridge = ClientServerTransport_fetchDeviceLists
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
 	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
 	sync.mutex_unlock(&roomLogSendBridgeTestMutex)
@@ -1401,6 +1403,62 @@ testRoomChainsLeaveOutMembersWithoutAnMLKEMKeyUntilTheyPublish :: proc(t: ^testi
 	assert(
 		roomChainTestEntry(bob, 300).content == "before bob's upgrade",
 		"expected bob's message to open with the answer",
+	)
+}
+
+// Protocol 50 (#86): a room does not wait for a member whose device list is not here, as the server
+// could then stop the room by keeping a list back. The member is left out and not answered, and
+// gets the chain by asking again once the list is here.
+@(test)
+testRoomChainsLeaveOutMembersWhoseDeviceListIsMissing :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	keys := roomChainTestBundle(bob, ROOM_CHAIN_TEST_BOB)
+	account := testDeviceAccountOf(bob, ROOM_CHAIN_TEST_BOB)
+	TestDeviceAccount_add(&account, 2_000)
+	list := TestDeviceAccount_list(account, 2_000)
+	named :=
+		testBundleOfKeys(account, account.first, pair.serverKey, keys, keys.createdAt + 1, list)
+	roomChainTestPin(alice, named)
+	info := State_e2eePeerKeyInfo(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_BOB)
+	assert(info.state == .AwaitingLists, fmt.tprintf("expected the wait, got %v", info.state))
+
+	roomChainTestSend(alice, "without bob")
+	distribution := roomChainTestLast(.KeyEnvelope)
+	roomChainTestExpectWraps(distribution, ROOM_CHAIN_TEST_ALICE)
+	roomChainTestDeliverEnvelope(alice, distribution, 1)
+	message := roomChainTestLast(.SealedMessage)
+	envelopesBefore := len(roomChainTestOfKind(.KeyEnvelope))
+	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, distribution.request.chainID)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == envelopesBefore,
+		"expected no envelope for a member whose device list is missing",
+	)
+
+	clear(&roomChainTestFetched)
+	testApplyDeviceLists(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_BOB, list)
+	assert(
+		len(roomChainTestFetched) == 1 && roomChainTestFetched[0] == ROOM_CHAIN_TEST_BOB,
+		fmt.tprintf("expected bob's keys fetched again, got %v", roomChainTestFetched),
+	)
+	roomChainTestPin(alice, named)
+	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, distribution.request.chainID)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == envelopesBefore + 1,
+		"expected bob answered once his list is here",
+	)
+	answer := roomChainTestLast(.KeyEnvelope)
+	roomChainTestExpectWraps(answer, ROOM_CHAIN_TEST_BOB)
+	roomChainTestDeliverEnvelope(bob, answer, 2)
+	roomChainTestDeliverMessage(bob, message, 300)
+	assert(
+		roomChainTestEntry(bob, 300).content == "without bob",
+		"expected the message to open with the answer",
 	)
 }
 
