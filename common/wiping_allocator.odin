@@ -119,6 +119,52 @@ wipeAndDeleteBytes :: proc(value: ^[]u8) {
 	value^ = nil
 }
 
+// The same for a C string (a database parameter made from a message's text, #197).
+wipeAndDeleteCString :: proc(value: ^cstring) {
+	if value^ != nil {
+		mem.zero_explicit(rawptr(value^), len(value^))
+	}
+	delete(value^)
+	value^ = nil
+}
+
+// Room for capacity elements in an array that holds secrets in place: chain and file keys, or
+// text (#197). An array that grows by itself (append) is resized by its allocator, which may move
+// it and free the old block as it is; this takes a new block and wipes the whole old one.
+reserveWiping :: proc(array: ^[dynamic]$E, capacity: int) {
+	if cap(array) >= capacity {
+		return
+	}
+	allocator := array.allocator
+	if allocator.procedure == nil {
+		allocator = context.allocator
+	}
+	grown, err := make([dynamic]E, len(array), max(capacity, 2 * cap(array)), allocator)
+	if err != nil {
+		// append fails the same way and leaves the array as it is.
+		return
+	}
+	copy(grown[:], array[:])
+	if cap(array) > 0 {
+		mem.zero_explicit(raw_data(array^), cap(array) * size_of(E))
+	}
+	delete(array^)
+	array^ = grown
+}
+
+// append for such an array.
+appendWiping :: proc(array: ^[dynamic]$E, elements: ..E) {
+	reserveWiping(array, len(array) + len(elements))
+	append(array, ..elements)
+}
+
+// ordered_remove for such an array: the last element moves down one place, and the copy it
+// leaves behind the new end is wiped.
+orderedRemoveWiping :: proc(array: ^[dynamic]$E, index: int) {
+	ordered_remove(array, index)
+	mem.zero_explicit(&raw_data(array^)[len(array)], size_of(E))
+}
+
 // Decodes a payload that carries a secret (ClientRegister's invite code, ServerInviteCreated's
 // code) through a WipingAllocator (#189), so the copies cbor.unmarshal outgrows are wiped as it
 // grows them. What it decodes is the context allocator's, as with cbor.unmarshal: the caller

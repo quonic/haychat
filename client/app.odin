@@ -363,6 +363,10 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		// Video (video_state.odin): a portal share that opened, streams whose source ended, and
 		// subscriptions whose debounce passed.
 		State_videoTick(&state)
+		// Key requests that failed go out again (e2ee_retry.odin, #285).
+		if State_e2eeTick(&state) {
+			redraw = true
+		}
 		// Encrypted rooms (room_chains.odin, #78): chain retries whose back-off passed.
 		State_roomChainsTick(&state)
 		// After the events and the network: both the window's key and a voice join or leave

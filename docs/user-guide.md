@@ -685,9 +685,14 @@ you have no backup, nobody can give the account back, not even the server's admi
   says "🔒 End-to-end encrypted", and each encrypted message carries a 🔒. The server stores
   and forwards it without being able to read it; it still sees who wrote to whom and when.
 - **"Setting up encryption…".** The first time you write to someone after starting HayChat, the
-  client fetches their key. A message you send meanwhile, with or without files, waits ("Waiting
-  to send: …") and goes out, in order, as soon as the key is there. Messages that are still
-  waiting when you close HayChat are not sent.
+  client fetches their key; after a reconnect it checks that the key it has is still theirs. A
+  message you send meanwhile, with or without files, waits ("Waiting to send: …") and goes out, in
+  order, as soon as the key is there. If the server cannot answer (its database is away for a
+  moment, say), HayChat asks again by itself, after 2 seconds and then less and less often, up to
+  about once a minute. After a few tries the note says "Still waiting for <name>'s encryption key
+  from the server. Your message goes out by itself.": you need not send it again. The same goes for
+  encrypted rooms ("Still waiting for encryption keys from the server…") and for adding someone to
+  one. Messages that are still waiting when you close HayChat are not sent.
 - **When encryption is not possible.** If the other person has not set up encryption yet (they
   have not signed in since their server was updated), their key changed, or the server stops
   providing a key it gave before, the composer is replaced by a banner saying why. Once a

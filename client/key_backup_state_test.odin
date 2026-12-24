@@ -315,6 +315,9 @@ testKeyBackupApplyFailure :: proc(t: ^testing.T) {
 	e2ee, loaded := State_e2eeEnsureStore(&bob, serverID)
 	assert(loaded, "expected Bob's key store")
 	pin := e2ee.store.pins[0]
+	// #285: a key asked for and refused.
+	append(&e2ee.users, E2EEUser{userID = pin.userID, wanted = true})
+	E2EERetry_failed(&e2ee.keyRetry, State_e2eeNowMS(&bob), 0)
 	// As after signing in.
 	bob.serverTransports[0].connection.status = .Established
 	State_serverConnection(&bob, serverID).status = .Established
@@ -333,6 +336,7 @@ testKeyBackupApplyFailure :: proc(t: ^testing.T) {
 	e2ee, loaded = State_e2eeEnsureStore(&bob, serverID)
 	testing.expect(t, loaded, "expected Bob's key store")
 	testing.expect_value(t, e2ee.store.pins[0], pin)
+	testing.expect(t, e2ee.users[0].wanted, "expected the key asked for again after the connect")
 	// Disconnected first, and due at once.
 	testing.expect_value(
 		t,
@@ -373,14 +377,30 @@ testKeyBackupApplyForgetsOldAccount :: proc(t: ^testing.T) {
 	append(&recorder.secrets, strings.clone(string(chainKey[:])))
 	append(&recorder.secrets, strings.clone(KEY_BACKUP_TEST_PASSPHRASE))
 	append(&recorder.secrets, strings.clone("Bob's half typed passphrase"))
+	append(&recorder.secrets, strings.clone("Bob's waiting message"))
 
 	context.allocator = KeyBackupSecretRecorder_allocator(&recorder)
 	bob := testState(bobConfig, bobDir)
 	defer State_deinit(&bob)
 	serverID := bob.config.servers[0].id
-	_, loaded := State_e2eeEnsureStore(&bob, serverID)
+	e2ee, loaded := State_e2eeEnsureStore(&bob, serverID)
 	assert(loaded, "expected Bob's key store")
 	State_serverConnection(&bob, serverID).status = .Established
+	// #285: a key and a room's chain asked for and refused, and the messages that wait for them.
+	bob.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	append(&e2ee.users, E2EEUser{userID = e2ee.store.pins[0].userID, wanted = true})
+	E2EERetry_failed(&e2ee.keyRetry, bob.e2eeNowOverrideMS, 0)
+	append(&bob.roomLogs, ServerRoomLogs{serverID = serverID})
+	append(&bob.roomChains, ServerRoomChains{serverID = serverID})
+	append(&bob.roomChains[0].rooms, RoomChainRoom{roomID = 1})
+	room := &bob.roomChains[0].rooms[0]
+	append(&room.queued, RoomChainQueued{content = strings.clone("Bob's waiting message")})
+	E2EERetry_failed(&room.setupRetry, bob.e2eeNowOverrideMS, 0)
+	conversation := testDirectCache(&bob, serverID, 9)
+	append(
+		&conversation.queued,
+		DirectQueuedMessage{content = strings.clone("Bob's waiting message")},
+	)
 	append(&bob.server_room_caches, ServerRoomCache{serverID = serverID})
 	append(&bob.serverRoles, ServerRoleCache{serverID = serverID})
 	dialogs := State_fileDialogs(&bob)
@@ -403,7 +423,13 @@ testKeyBackupApplyForgetsOldAccount :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(recorder.leaked), 0)
 	testing.expect_value(t, len(bob.keyBackup.exportPassphrase), 0)
 
+	// The retries and their queues went too, so the restored account asks for and sends nothing
+	// of the old one's.
 	testing.expect_value(t, len(bob.e2ee), 0)
+	testing.expect_value(t, len(bob.roomLogs), 0)
+	testing.expect_value(t, len(bob.roomChains), 0)
+	testing.expect_value(t, len(bob.serverDirectCaches), 0)
+	testing.expect_value(t, bob.e2eeNowOverrideMS, E2EE_RETRY_TEST_START_MS)
 	testing.expect_value(t, len(bob.server_room_caches), 0)
 	testing.expect_value(t, len(bob.serverRoles), 0)
 	for connection in bob.serverConnections {

@@ -1,5 +1,6 @@
 package ui
 
+import "core:mem"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
@@ -209,13 +210,39 @@ TextEdit_moveRight :: proc(st: ^TextEditState, buf: []u8, byWord, extend: bool) 
 	TextEdit_setCaret(st, target, extend)
 }
 
+// The buffers hold drafts and invite codes, which their owners wipe before they free or clear
+// them (#197). Two things would leave text where that does not reach: growing, which gives the
+// old block back as it is, and removing, which leaves the moved bytes behind the new end.
+@(private = "file")
+textEditReserve :: proc(buf: ^[dynamic]u8, capacity: int) {
+	if cap(buf) >= capacity {
+		return
+	}
+	allocator := buf.allocator.procedure != nil ? buf.allocator : context.allocator
+	grown, err := make([dynamic]u8, len(buf), max(capacity, 2 * cap(buf)), allocator)
+	if err != nil {
+		return
+	}
+	copy(grown[:], buf[:])
+	mem.zero_explicit(raw_data(buf^), len(buf))
+	delete(buf^)
+	buf^ = grown
+}
+
+@(private = "file")
+textEditRemove :: proc(buf: ^[dynamic]u8, lo, hi: int) {
+	size := len(buf)
+	remove_range(buf, lo, hi)
+	mem.zero_explicit(raw_data(raw_data(buf^)[len(buf):size]), size - len(buf))
+}
+
 // Removes the selection, if any. Returns true when the buffer changed.
 TextEdit_deleteSelection :: proc(st: ^TextEditState, buf: ^[dynamic]u8) -> bool {
 	if !TextEdit_hasSelection(st^) {
 		return false
 	}
 	lo, hi := TextEdit_selectionRange(st^)
-	remove_range(buf, lo, hi)
+	textEditRemove(buf, lo, hi)
 	TextEdit_setCaret(st, lo, false)
 	return true
 }
@@ -229,7 +256,7 @@ TextEdit_deleteBackward :: proc(st: ^TextEditState, buf: ^[dynamic]u8, byWord: b
 	}
 	str := string(buf[:])
 	lo := byWord ? prevWordBoundary(str, st.caret) : prevGraphemeBoundary(str, st.caret)
-	remove_range(buf, lo, st.caret)
+	textEditRemove(buf, lo, st.caret)
 	TextEdit_setCaret(st, lo, false)
 	return true
 }
@@ -243,7 +270,7 @@ TextEdit_deleteForward :: proc(st: ^TextEditState, buf: ^[dynamic]u8, byWord: bo
 	}
 	str := string(buf[:])
 	hi := byWord ? nextWordBoundary(str, st.caret) : nextGraphemeBoundary(str, st.caret)
-	remove_range(buf, st.caret, hi)
+	textEditRemove(buf, st.caret, hi)
 	return true
 }
 
@@ -268,6 +295,7 @@ TextEdit_insert :: proc(
 	if len(text) == 0 {
 		return changed
 	}
+	textEditReserve(buf, len(buf) + len(text))
 	inject_at(buf, st.caret, ..transmute([]u8)text)
 	TextEdit_setCaret(st, st.caret + len(text), false)
 	return true

@@ -296,9 +296,8 @@ AttachmentRef :: struct {
 }
 
 AttachmentRef_deinit :: proc(ref: ^AttachmentRef) {
-	delete(ref.name)
+	wipeAndDeleteString(&ref.name)
 	delete(ref.mediaType)
-	ref.name = ""
 	ref.mediaType = ""
 }
 
