@@ -12,7 +12,11 @@ set -euo pipefail
 #   2. upload:    A uploads a 25 MiB random file to #general while A and B measure again. The
 #                 blob's file is in HAYCHAT_ATTACHMENT_DIR/blobs/<2 hex>/<hex>, mode 0600, with
 #                 the file's size, and no part file is left.
-#   3. download:  A downloads the blob while both measure again; its sha256 is the file's.
+#   3. download:  A downloads the blob while both measure again; its sha256 is the file's. Then a
+#                 save to a directory that does not exist fails here only, and the next save of
+#                 the same blob in the same session works: the failed one was cancelled on the
+#                 server (#139). So does the next save after one cancelled before the server
+#                 answered it, sent at once and half a second later.
 #   4. refusals:  B cannot download A's unbound blob (only its owner may, D10), and B's upload
 #                 to a room that does not exist is refused. (#132) A sends a small file with a
 #                 message and the proof deletes its stored file: B's download is "Attachment
@@ -54,6 +58,14 @@ set -euo pipefail
 #                 only "Attachment removed". (#132
 #                 follow-up) Step 4's missing file follows A's, with no admin and the reason
 #                 "File missing from storage".
+#  10a. hourly:   (#144) the passes the server's hourly timer runs, in the running server: it is
+#                 built with -define:HAYCHAT_TEST_SWEEP=true, which runs them on SIGUSR1. A's
+#                 upload stopped mid-file and an upload A never sent, both backdated with psql
+#                 past the sweeper's limits, lose their rows and files, and the file step 10
+#                 removed with deploy/sql/remove-attachment.sql, still on disk until then, is
+#                 deleted while its row stays. A file on a live message and an unsent upload
+#                 within the pending window, backdated too, stay and still download. The other
+#                 server binary, built without the define, has no trigger in it.
 #  11. limits:    (F5) the second server allows 2 MiB per file and 3 MiB per account at a pace of
 #                 512 KiB/s. C's client refuses a file one byte over the size and, after C
 #                 stored 2 MiB, a 1.5 MiB file over the quota (D18); with attach-upload
@@ -93,11 +105,12 @@ set -euo pipefail
 # have been 11-16 ms) fails the proof.
 #
 # dev/live-proof.sh --attachments (and --all) runs it against its throwaway server, which
-# exports HAYCHAT_ATTACHMENT_DIR, and passes its server binary in HAYCHAT_SERVER_BIN (without it
-# the proof builds the server). It needs bash, coreutils, sha256sum and psql through the
-# HAYCHAT_DATABASE_* variables (make_admin, the deploy/sql helpers, and the second server's
-# database, which needs a role with CREATEDB). The second server listens on
-# HAYCHAT_ATTACHMENT_PROOF_PORT (default 12347).
+# exports HAYCHAT_ATTACHMENT_DIR, and passes a plain server binary in HAYCHAT_SERVER_BIN (without
+# it the proof builds the server) and the running server's process ID in
+# HAYCHAT_ATTACHMENT_PROOF_SERVER_PID (without it step 10a is skipped). It needs bash, coreutils,
+# sha256sum and psql through the HAYCHAT_DATABASE_* variables (make_admin, the deploy/sql
+# helpers, step 10a's backdating, and the second server's database, which needs a role with
+# CREATEDB). The second server listens on HAYCHAT_ATTACHMENT_PROOF_PORT (default 12347).
 #
 # Usage: dev/attachment-proof.sh [HOST:PORT]   (default 127.0.0.1:12345)
 
@@ -109,6 +122,7 @@ p95_limit_ms=${ATTACHMENT_PROOF_P95_LIMIT_MS:-250}
 attachment_dir=${HAYCHAT_ATTACHMENT_DIR:-}
 ready_timeout_secs=${HAYCHAT_SERVER_READY_TIMEOUT_SECS:-60}
 limits_port=${HAYCHAT_ATTACHMENT_PROOF_PORT:-12347}
+main_server_pid=${HAYCHAT_ATTACHMENT_PROOF_SERVER_PID:-}
 
 work_dir=$(mktemp -d -t haychat-attachments.XXXXXX)
 client_bin="$work_dir/haychat-client"
@@ -264,6 +278,31 @@ done_line=$(expect_event a '"event":"attachment_done".*"direction":"download"' "
 [[ "$(sha256sum "$out_file" | cut -d' ' -f1)" == "$big_sha" ]] || fail "downloaded file differs"
 [[ ! -e "$out_file.part" ]] || fail "expected the part file renamed away"
 echo "[attachments] download of 25 MiB took $(json_field "$done_line" elapsedMS) ms"
+# (#139) A save that fails on this side only: the server must not keep the download open, or it
+# would refuse the blob until the session ends.
+start=$(wc -l <"$work_dir/a.out")
+expect_ok a "attach-download $blob $work_dir/no-such-directory/saved.bin"
+expect_event a '"event":"attachment_error".*"error":"cannot write ' "$start" >/dev/null
+start=$(wc -l <"$work_dir/a.out")
+expect_ok a "attach-download $blob $work_dir/saved-again.bin"
+retry=$(expect_event a '"event":"attachment_(done|error)".*"direction":"download"' "$start")
+[[ "$retry" == *'"event":"attachment_done"'* && "$(json_field "$retry" sha256)" == "$big_sha" ]] ||
+	fail "expected the blob saved after a failed save: $retry"
+rm -f -- "$work_dir/saved-again.bin"
+# A save cancelled before the server answered it: the server still opens the download, and must
+# then hear of the cancel. First with the next save sent at once, which gets that answer, then
+# with one sent after it: the pause only gives a client that misses the cancel time to fail.
+given_up="attach-download $blob $work_dir/given-up.bin"$'\n'"attach-cancel $blob"$'\n'
+for pause in "" $'sleep 500\n'; do
+	start=$(send_line a "$given_up${pause}attach-download $blob $work_dir/saved-again.bin")
+	expect_event a '"event":"attachment_error".*given-up.bin.*"error":"cancelled"' "$start" >/dev/null
+	retry=$(expect_event a '"event":"attachment_(done|error)".*saved-again.bin' "$start")
+	[[ "$retry" == *'"event":"attachment_done"'* && "$(json_field "$retry" sha256)" == "$big_sha" ]] ||
+		fail "expected the blob saved after a cancelled save: $retry"
+	[[ ! -e "$work_dir/given-up.bin" && ! -e "$work_dir/given-up.bin.part" ]] ||
+		fail "expected no file from the cancelled save"
+	rm -f -- "$work_dir/saved-again.bin"
+done
 
 lines() {
 	wc -l <"$work_dir/$1.out"
@@ -624,6 +663,81 @@ if [[ -n "$missing_blob" ]]; then
 		fail "expected the missing file's removal after A's, with no admin: $older"
 fi
 echo "[attachments] the removal log lists the SQL helper's removal and A's, newest first"
+
+# main_blob_path BLOB: the main server's stored file of BLOB.
+main_blob_path() {
+	printf '%s/blobs/%s/%s\n' "$attachment_dir" "${1:0:2}" "$1"
+}
+
+if [[ -n "$attachment_dir" && -n "$main_server_pid" ]]; then
+	echo "==> [attachments] 10a. the hourly passes in the running server (#144)"
+	# SIGUSR1 ends a server without the trigger, so look for it first; and it must be in no
+	# other build.
+	grep -q HAYCHAT_TEST_SWEEP "/proc/$main_server_pid/exe" ||
+		fail "the main server is not a HAYCHAT_TEST_SWEEP build"
+	if [[ -n "${HAYCHAT_SERVER_BIN:-}" ]] && grep -q HAYCHAT_TEST_SWEEP "$HAYCHAT_SERVER_BIN"; then
+		fail "the normal server build contains the sweep trigger"
+	fi
+
+	# An upload that stops mid-file: its session ends, and its row stays Uploading.
+	start=$(lines a)
+	expect_ok a "attach-upload 1 $second_file"
+	progress=$(expect_event a '"event":"attachment_progress".*"direction":"upload".*"bytes":[1-9]' \
+		"$start")
+	stalled_blob=$(json_field "$progress" blobID)
+	reconnect_client a
+	stalled_part="$attachment_dir/incoming/$stalled_blob.part"
+	[[ -f "$stalled_part" ]] || fail "expected the stopped upload's part file at $stalled_part"
+	# The end of the session records the progress and sets last_chunk_at, so the row is made
+	# old only after that.
+	deadline=$((SECONDS + command_timeout_secs))
+	until [[ "$(proof_psql -tA -c "SELECT state || ':' || (received > 0) FROM attachments \
+		WHERE blob_id = decode('$stalled_blob', 'hex')")" == "0:true" ]]; do
+		((SECONDS < deadline)) || fail "the server never recorded the stopped upload's progress"
+		sleep 0.1
+	done
+	unsent_blob=$(json_field "$(upload a 1 "$small_file")" blobID)
+	waiting_blob=$(json_field "$(upload a 1 "$small_file")" blobID)
+	# Two hours is past the stalled upload's limit and within the pending window (24 hours) of
+	# the one that waits; the encrypted room's file is on a message that is still there.
+	proof_psql -c "UPDATE attachments SET created_at = now() - interval '2 hours', \
+		last_chunk_at = now() - interval '2 hours' WHERE blob_id IN \
+		(decode('$stalled_blob', 'hex'), decode('$waiting_blob', 'hex'), \
+		decode('$vault_blob', 'hex'))"
+	proof_psql -c "UPDATE attachments SET created_at = now() - interval '25 hours', \
+		last_chunk_at = now() - interval '25 hours' WHERE blob_id = decode('$unsent_blob', 'hex')"
+	for path in "$stalled_part" "$(main_blob_path "$unsent_blob")" \
+		"$(main_blob_path "$small_blob")"; do
+		[[ -f "$path" ]] || fail "expected $path still there before the passes"
+	done
+	rows_before=$(proof_psql -tA -c "SELECT count(*) FROM attachments")
+
+	kill -USR1 "$main_server_pid"
+	deadline=$((SECONDS + command_timeout_secs))
+	for path in "$stalled_part" "$(main_blob_path "$unsent_blob")" \
+		"$(main_blob_path "$small_blob")"; do
+		while [[ -e "$path" ]]; do
+			((SECONDS < deadline)) || fail "expected the passes to delete $path"
+			sleep 0.1
+		done
+	done
+	kill -0 "$main_server_pid" 2>/dev/null || fail "the main server ended"
+	left=$(proof_psql -tA -c "SELECT count(*) FROM attachments WHERE blob_id IN \
+		(decode('$stalled_blob', 'hex'), decode('$unsent_blob', 'hex'))")
+	[[ "$left" == 0 ]] || fail "expected the swept uploads' rows gone, found $left"
+	rows_after=$(proof_psql -tA -c "SELECT count(*) FROM attachments")
+	((rows_before - rows_after == 2)) ||
+		fail "expected only those two rows swept, $rows_before -> $rows_after"
+	state=$(proof_psql -tA -c "SELECT state FROM attachments \
+		WHERE blob_id = decode('$small_blob', 'hex')")
+	[[ "$state" == 3 ]] || fail "expected the removed file's row kept as Removed, state $state"
+	download a "$waiting_blob" "$work_dir/a-waiting.txt" >/dev/null
+	same_file "$work_dir/a-waiting.txt"
+	[[ -f "$(main_blob_path "$vault_blob")" ]] || fail "expected the live message's file kept"
+	echo "[attachments] the hourly passes swept 2 uploads and deleted the removed file"
+else
+	echo "[attachments] 10a skipped: HAYCHAT_ATTACHMENT_PROOF_SERVER_PID is not set"
+fi
 
 stop_client a
 stop_client b

@@ -1956,6 +1956,12 @@ MainRouterState_attachmentsTick :: proc(
 		attachments.scanPending = true
 		attachmentStorageSend(pm, state, StorageScan{}, AttachmentPendingStorage{kind = .Scan})
 	}
+	when HAYCHAT_TEST_SWEEP {
+		if attachmentSweepTriggerTake() {
+			attachments.nextSweep = now
+			attachments.nextTombstonePass = now
+		}
+	}
 	if !attachments.sweepInFlight && time.tick_diff(attachments.nextSweep, now) >= 0 {
 		MainRouterState_attachmentsSweep(pm, state)
 		attachments.nextSweep = time.tick_add(now, ATTACHMENT_SWEEP_INTERVAL)
