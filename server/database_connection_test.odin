@@ -653,7 +653,10 @@ testDatabaseServerLockIsHeldByOneSessionAgainstPostgreSQL :: proc(t: ^testing.T)
 	)
 	assert(!databaseEndSession(second, session), "expected the first session there still")
 	outcome, detail = take(second, 20 * time.Second, &stop)
-	assert(outcome == .Held, fmt.tprintf("expected the lock given back, got %v %q", outcome, detail))
+	assert(
+		outcome == .Held,
+		fmt.tprintf("expected the lock given back, got %v %q", outcome, detail),
+	)
 	nobody := databaseServerLockHolder(first, keyParam, {})
 	assert(nobody == {}, "expected nobody named by a session that has ended")
 	// PostgreSQL gives the lock back a moment before it closes the session's socket.
@@ -1084,14 +1087,14 @@ testDatabaseWorkerNeverRunsALostStatementAgainAgainstPostgreSQL :: proc(t: ^test
 @(private = "file")
 connectionTestExpectGivenUp :: proc(
 	database: ^ConnectionTestDatabase,
-	ask: proc(database: ^ConnectionTestDatabase, userID: int) -> (bool, string),
-	userID: int,
+	ask: proc(database: ^ConnectionTestDatabase, data: $T) -> (bool, string),
+	data: T,
 ) {
 	LIMIT :: 3 * time.Second
 	config := &database.test.config
 	config.databaseStatementLimit = LIMIT
 	start := time.tick_now()
-	success, message := ask(database, userID)
+	success, message := ask(database, data)
 	took := time.tick_since(start)
 	config.databaseStatementLimit = time.Minute
 	assert(
@@ -1216,6 +1219,101 @@ testDatabaseWorkerGivesATransactionUpAsAWholeAgainstPostgreSQL :: proc(t: ^testi
 	success, message := ban(database, targetID)
 	assert(success, message)
 	assert(connectionTestCount(witness, state) == 2, "expected the next ban carried out")
+}
+
+// Protocol 50's requests are transactions as well: a device list with what follows from it, and a
+// sign-in that brings lists, here one that makes the account. Given up after the first change,
+// nothing of them is left, and the same request works afterwards.
+@(test)
+testDatabaseWorkerGivesDeviceListsUpAsAWholeAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	database, _ := connectionTestGatedStart(t)
+	witness := database.witness
+	ask :: proc(
+		database: ^ConnectionTestDatabase,
+		request: common.DatabaseQueryRequest,
+	) -> (
+		bool,
+		string,
+	) {
+		return connectionTestAsk(database.test, request)
+	}
+	signIn :: proc(
+		nickname: string,
+		key: DevicesTestKey,
+		lists: ..[]u8,
+	) -> common.DatabaseQueryRequest {
+		return common.DatabaseUserIdentityRequest {
+			nickname = nickname,
+			publicKey = key.public,
+			deviceKey = key.device,
+			deviceLists = devicesTestLists(..lists),
+		}
+	}
+	alice, bob, phone := devicesTestKey(), devicesTestKey(), devicesTestKey()
+	success, message := ask(database, signIn("device-alice", alice))
+	assert(success, message)
+	aliceID := connectionTestCount(
+		witness,
+		"SELECT id FROM users WHERE nickname = 'device-alice'",
+	)
+	databaseDefaultRoomTestExec(
+		witness,
+		"let the devices of a list wait at the gate",
+		"CREATE TRIGGER connection_test_devices BEFORE INSERT ON user_devices FOR EACH ROW " +
+		"WHEN (NEW.added_at > 0) EXECUTE FUNCTION connection_test_gate()",
+	)
+	withPhone :: proc(account, phone: DevicesTestKey) -> []u8 {
+		return devicesTestList(
+			account,
+			DEVICES_TEST_CREATED,
+			{account.device, DEVICES_TEST_CREATED, 0},
+			{phone.device, DEVICES_TEST_CREATED, 0},
+		)
+	}
+	cases := []struct {
+		request: common.DatabaseQueryRequest,
+		state:   cstring, // what it stores: a list and two devices, and bob's account
+		stored:  int,
+	} {
+		{
+			common.DatabaseDevicesRequest {
+				action = .Store,
+				requesterUserId = aliceID,
+				accountKey = alice.public,
+				lists = devicesTestLists(withPhone(alice, phone)),
+			},
+			"SELECT (SELECT count(*) FROM user_device_lists) + " +
+			"(SELECT count(*) FROM user_devices WHERE added_at > 0)",
+			3,
+		},
+		{
+			signIn("device-bob", bob, withPhone(bob, phone)),
+			"SELECT (SELECT count(*) FROM users WHERE nickname = 'device-bob') + " +
+			"(SELECT count(*) FROM user_device_lists l JOIN users u ON u.id = l.user_id " +
+			"WHERE u.nickname = 'device-bob')",
+			2,
+		},
+	}
+	for c in cases {
+		runs := connectionTestCount(witness, CONNECTION_TEST_RUNS_SQL)
+		connectionTestGate(witness, "pg_advisory_lock")
+		connectionTestExpectGivenUp(database, ask, c.request)
+		assert(
+			connectionTestCount(witness, CONNECTION_TEST_RUNS_SQL) == runs + 1,
+			"expected the request to have reached the devices",
+		)
+		connectionTestAwaitWorker(&database.test.worker)
+		left := connectionTestCount(witness, c.state)
+		assert(left == 0, fmt.tprintf("expected nothing left of the request, got %d", left))
+		connectionTestGate(witness, "pg_advisory_unlock")
+		success, message = ask(database, c.request)
+		assert(success, message)
+		stored := connectionTestCount(witness, c.state)
+		assert(stored == c.stored, fmt.tprintf("expected %d rows, got %d", c.stored, stored))
+	}
 }
 
 // Deleting a room takes as long as its messages need, which may be more than one statement's time.
