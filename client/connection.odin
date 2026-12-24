@@ -33,6 +33,9 @@ RECONNECT_JITTER_FRACTION :: 0.2
 
 SERVER_KEY_CHANGED_MESSAGE :: "server identity key changed"
 NOT_CONNECTED_MESSAGE :: "Not connected to the server"
+// Why something that ran in a session ended with it, unlike NOT_CONNECTED_MESSAGE, which refuses
+// to start without one.
+CONNECTION_LOST_MESSAGE :: "connection lost"
 // The server's replies for failures that retrying cannot fix (see server/main.odin).
 SERVER_IDENTITY_UNAVAILABLE_MESSAGE :: "user identity is unavailable"
 SERVER_UNSUPPORTED_VERSION_MESSAGE :: "Unsupported protocol version"
@@ -370,7 +373,7 @@ ClientServerTransport_serviceConnection :: proc(
 		// A failed send or an undecryptable packet tears the session down from inside the
 		// transport; notice it here and reconnect.
 		if !ClientServerTransport_isConnected(transport) {
-			reason := len(transport.lastError) > 0 ? transport.lastError : "connection lost"
+			reason := len(transport.lastError) > 0 ? transport.lastError : CONNECTION_LOST_MESSAGE
 			return ClientServerTransport_lostConnection(transport, now, reason)
 		}
 		return ClientServerTransport_serviceEstablishedSession(transport, now)
