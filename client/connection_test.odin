@@ -565,10 +565,11 @@ testHandshakeLimitRefusalIsRetriedOnItsOwn :: proc(t: ^testing.T) {
 			event.retryable &&
 			event.message == common.HANDSHAKE_ADDRESS_RATE_MESSAGE &&
 			transport.connection.status == .Disconnected &&
-			wait > 0 &&
+			wait >= reconnectDelay(attempt, 1) &&
 			wait <= reconnectDelay(attempt, 0),
-			"expected attempt %d retried within %v, got retryable %v after %v in %v",
+			"expected attempt %d retried after %v to %v, got retryable %v after %v in %v",
 			attempt,
+			reconnectDelay(attempt, 1),
 			reconnectDelay(attempt, 0),
 			event.retryable,
 			wait,

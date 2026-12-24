@@ -580,8 +580,9 @@ newest message.
   bundle fetch, a direct conversation's mark-read refusal, voice participant names in a shared
   room).
 - Codes for a room that was deleted, or made Public or a Role room, before the server revoked
-  them by itself (#164) still show as usable in the invite list, although nobody can sign up with
-  them. Revoke them by hand.
+  them by itself (#164) still show as usable in the invite list. Nobody can sign up with them
+  while the room is gone or not an invite room, but they work again if the room is made one
+  before any other edit. Revoke them by hand.
 - The per-address sign-up and handshake limits are kept in memory only, so a restart starts
   them over, and they see the address ENet reports: clients behind one NAT or a UDP proxy share
   them.
