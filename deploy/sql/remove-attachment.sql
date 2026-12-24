@@ -12,10 +12,10 @@
 -- quota. It fails without changing anything for an unknown, uploading or already removed
 -- attachment.
 --
--- The files of a message whose sender deleted it while a report about it was open stay on the
--- disk for those who handle the report, for at most 30 days (#316; attachment-usage.sql counts
--- them as held). This removes such a file too: its state stays as it is, since it reads removed
--- to everyone else already, nobody is told, and the sender sees no row in the removal log.
+-- The files of a message whose sender deleted it while a report that lists them was open stay on
+-- the disk for those who handle the report, for at most 30 days (#316; attachment-usage.sql
+-- counts them as held). This removes such a file too: its state stays as it is, since it reads
+-- removed to everyone else already, nobody is told, and the sender sees no row in the removal log.
 --
 -- Since protocol 29 (#138) it also adds a row to the removal log (attachment_removals) in the
 -- same transaction, with no admin: admins see it in Server settings, Removed files, as removed

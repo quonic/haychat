@@ -327,8 +327,8 @@ reportTestHeldDays :: proc(world: ReportTestWorld, blob: common.AttachmentBlobID
 	)
 }
 
-// Which deletes hold a file: the sender's own, while any report about any version of the message
-// is open. Nothing else does, and a file that went never comes back.
+// Which deletes hold a file: the sender's own, while a report that lists it is open, so one of the
+// original. Nothing else does, and a file that went never comes back.
 @(test)
 testHeldFilesNeedAnOpenReportAgainstPostgreSQL :: proc(t: ^testing.T) {
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
@@ -396,15 +396,15 @@ testHeldFilesNeedAnOpenReportAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"a message whose report is closed",
 	)
 
-	// The report of an edit names no file, but it is about the message.
+	// The report of an edit lists no file, so it holds none: nobody could open it.
 	edited := reportTestPostRoom(world, room, alice, "before the edit")
 	editedBlob := heldTestAttach(world, &edited, alice, 0x25)
 	edit := reportTestEdit(world, edited, alice, bob, "after the edit")
 	editReport := reportTestExpect(world, edit, bob.id, .Filed, "an edit")
 	heldTestIs(
 		heldTestDelete(world, edited, alice.id),
-		"Applied removed=25 held=25",
-		"a message with a reported edit",
+		"Applied removed=25 held=",
+		"a message with a reported edit alone",
 	)
 	heldTestIs(heldTestListed(world, admin.id, editReport.id), "none", "the report of an edit")
 	heldTestIs(
@@ -412,49 +412,73 @@ testHeldFilesNeedAnOpenReportAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"NotFound",
 		"a file no report lists",
 	)
-	// Somebody reports the original while its files are held for that one: they are there.
-	original := reportTestExpect(world, edited, carol.id, .Filed, "the original afterwards")
-	heldTestIs(heldTestListed(world, admin.id, original.id), "there", "the original afterwards")
-	heldTestIs(heldTestDownload(world, admin.id, editedBlob), "Applied", "the original's file")
-	// And they stay until the last of the two is closed, whichever that is.
+	assert(!heldTestKept(world, editedBlob), "expected the startup scan to delete the file")
+	directly := reportTestPostDirect(world, alice, bob, "before the edit")
+	heldTestAttach(world, &directly, alice, 0x26, bob.id)
+	directEdit := reportTestEdit(world, directly, alice, bob, "after the edit")
+	reportTestExpect(world, directEdit, bob.id, .Filed, "an edit of a direct message")
 	heldTestIs(
-		heldTestClose(world, admin.id, original.id),
-		"Applied released=",
-		"the first of two",
+		heldTestDelete(world, directly, alice.id, bob.id),
+		"Applied removed=26 held=",
+		"a direct message with a reported edit alone",
 	)
+
+	// With the original reported beside the edit, that report holds them, and only that one.
+	both := reportTestPostRoom(world, room, alice, "before the edit")
+	bothBlob := heldTestAttach(world, &both, alice, 0x27)
+	bothEdit := reportTestEdit(world, both, alice, bob, "after the edit")
+	bothEditReport := reportTestExpect(world, bothEdit, bob.id, .Filed, "the edit")
+	first := reportTestExpect(world, both, bob.id, .Filed, "the original")
 	heldTestIs(
-		heldTestListed(world, admin.id, original.id, closed = true),
+		heldTestDelete(world, both, alice.id),
+		"Applied removed=27 held=27",
+		"a message whose original and edit are reported",
+	)
+	heldTestIs(heldTestListed(world, admin.id, bothEditReport.id), "none", "the edit's report")
+	// Somebody else reports the original while its files are held for that one: they are there.
+	second := reportTestExpect(world, both, carol.id, .Filed, "the original afterwards")
+	heldTestIs(heldTestListed(world, admin.id, second.id), "there", "the original afterwards")
+	heldTestIs(heldTestDownload(world, admin.id, bothBlob), "Applied", "the original's file")
+	// And they stay until the last of these two is closed, although the edit's is open still.
+	heldTestIs(heldTestClose(world, admin.id, second.id), "Applied released=", "the first of two")
+	heldTestIs(
+		heldTestListed(world, admin.id, second.id, closed = true),
 		"there",
 		"a closed report beside an open one",
 	)
 	heldTestIs(
-		heldTestDownload(world, admin.id, editedBlob),
+		heldTestDownload(world, admin.id, bothBlob),
 		"Applied",
 		"a closed report beside an open one",
 	)
 	heldTestIs(
-		heldTestClose(world, admin.id, editReport.id),
-		"Applied released=25",
-		"the last of two",
+		heldTestClose(world, admin.id, first.id),
+		"Applied released=27",
+		"the last report of the original, with the edit's open",
 	)
 	heldTestIs(
-		heldTestListed(world, admin.id, original.id, closed = true),
+		heldTestListed(world, admin.id, first.id, closed = true),
 		GONE,
-		"both reports closed",
+		"both reports of the original closed",
 	)
 	heldTestIs(
-		heldTestDownload(world, admin.id, editedBlob),
+		heldTestDownload(world, admin.id, bothBlob),
 		"Removed MessageDeleted",
-		"both reports closed",
+		"both reports of the original closed",
 	)
-	assert(!heldTestKept(world, editedBlob), "expected the startup scan to delete the file")
+	assert(!heldTestKept(world, bothBlob), "expected the startup scan to delete the file")
 	heldTestIs(
-		heldTestClose(world, admin.id, editReport.id),
+		heldTestClose(world, admin.id, first.id),
 		"AlreadyClosed released=",
 		"closing twice",
 	)
+	heldTestIs(
+		heldTestClose(world, admin.id, bothEditReport.id),
+		"Applied released=",
+		"the edit's report",
+	)
 	// Reported once more, the message has no file any more.
-	again := reportTestExpect(world, edited, bob.id, .Filed, "a report after the close")
+	again := reportTestExpect(world, both, bob.id, .Filed, "a report after the close")
 	heldTestIs(heldTestListed(world, admin.id, again.id), GONE, "a report after the close")
 	heldTestIs(heldTestClose(world, admin.id, again.id), "Applied released=", "its close")
 }
@@ -478,12 +502,17 @@ testHeldFilesEndAgainstPostgreSQL :: proc(t: ^testing.T) {
 		room: int,
 		alice, bob: ReportTestAccount,
 		fill: u8,
+		editToo := false,
 	) -> (
 		common.AttachmentBlobID,
 		int,
 	) {
 		message := reportTestPostRoom(world, room, alice, "held")
 		blob := heldTestAttach(world, &message, alice, fill)
+		if editToo {
+			edit := reportTestEdit(world, message, alice, bob, "edited")
+			reportTestExpect(world, edit, bob.id, .Filed, "its edit")
+		}
 		report := reportTestExpect(world, message, bob.id, .Filed, "a held message")
 		heldTestIs(
 			heldTestDelete(world, message, alice.id),
@@ -535,8 +564,9 @@ testHeldFilesEndAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	heldTestIs(heldTestPass(world), "31", "an ordinary tombstone from then on")
 
-	// Closed in SQL, which tells the server nothing.
-	sql, sqlReport := held(world, room, alice, bob, 0x32)
+	// Closed in SQL, which tells the server nothing. The report of its edit, which stays open, is
+	// no reason to keep the file.
+	sql, sqlReport := held(world, room, alice, bob, 0x32, editToo = true)
 	reportTestExec(
 		world,
 		"UPDATE message_reports SET closed_at = now() WHERE id = %d",

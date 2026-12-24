@@ -226,8 +226,8 @@ DATABASE_LIST_MESSAGE_REPORTS_SQL ::
 	"FROM (SELECT 1) one LEFT JOIN page p ON true LEFT JOIN rooms r ON r.id = p.room_id " +
 	"ORDER BY p.id DESC"
 
-// $1 closes report $2 with the note $3. When no other report about the message is open, the hold
-// on its files ends in the same statement (#316, database_held_files.odin). Columns: 'applied',
+// $1 closes report $2 with the note $3. When no other open report lists the message's files, the
+// hold on them ends in the same statement (#316, database_held_files.odin). Columns: 'applied',
 // 'closed' (it already was) or 'not_found' (also for a report $1 does not handle), the time, the
 // accounts that handle it, and the blobs (hex, comma separated) whose files may go now.
 DATABASE_CLOSE_MESSAGE_REPORT_SQL ::

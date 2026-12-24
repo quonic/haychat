@@ -1774,8 +1774,8 @@ testMessageReportFilesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"expected its file list gone with it",
 	)
 
-	// The sender deletes the message: the file stays for the two open reports about it (#316,
-	// database_held_files_test.odin). With the last of them it goes, and the report says so.
+	// The sender deletes the message: the file stays for the open report that lists it (#316,
+	// database_held_files_test.odin). With that one it goes, and the report says so.
 	reportTestDelete(world, inRoom, alice)
 	got = files(world, admin.id, roomReport.id)
 	assert(

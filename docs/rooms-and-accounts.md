@@ -778,17 +778,18 @@ optional reason.
 - **What it holds stays.** The report has its own copy, so deleting the message (by its author, by
   a moderator, or with its room) does not change it. Files are not copied: a handler can download
   them while the server has them.
-- **Files of a deleted message.** When the sender deletes a message while a report about it is
-  open, about any version of it, the server keeps the files for that report. For everybody else
-  they are gone at once, the sender and the reporter included: the message is deleted, nobody can
-  download them, and they no longer count toward the sender's quota. Whoever handles the report can
-  still download them, by the rule above. They are deleted when the last open report about the
-  message is closed, when an admin [removes one](#moderation), with the room, and at the latest 30
-  days after the message was deleted, also when a report is open still.
+- **Files of a deleted message.** When the sender deletes a message while a report that lists its
+  files is open, the server keeps the files for that report. Only a report of the original lists
+  them; the report of an edit has no files, so it keeps none. For everybody else they are gone at
+  once, the sender and the reporter included: the message is deleted, nobody can download them, and
+  they no longer count toward the sender's quota. Whoever handles the report can still download
+  them, by the rule above. They are deleted when the last open report that lists them is closed,
+  when an admin [removes one](#moderation), with the room, and at the latest 30 days after the
+  message was deleted, also when a report is open still.
 - **When the files go with the message.** A moderator who deletes somebody else's message, from the
-  report or elsewhere, deletes its files too. So does a delete that comes before the first report:
-  a report about a message that is already deleted brings no file back. If a report and the delete
-  arrive together, the one the server stores first decides.
+  report or elsewhere, deletes its files too. So does a delete that comes before the first report
+  of the original: a report about a message that is already deleted brings no file back. If a
+  report and the delete arrive together, the one the server stores first decides.
 - **The sender is not told** that files are kept, and nothing they can ask for shows it. An admin
   who sent the message does not see their own kept files in **Storage** or, when another admin
   removes one, in **Removed files**. People should know that this can happen, so the user guide says

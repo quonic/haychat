@@ -673,12 +673,13 @@ file's row. An admin's reason also still goes to the server's log
 
 **Files kept for a report.** When somebody deletes their own message while a
 [report](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/rooms-and-accounts.md#reported-messages)
-about it is open, its files stay in the blob directory for those who handle the report. The log says
-so (`[Reports] Keeping 2 files of deleted message 31 for an open report, for at most 30 days`), and
-`attachments.held_until` is the latest date. The files go within the hour when the last open report
-about the message is closed in SQL, at once when it is closed in a client, and in any case 30 days
-after the delete. The sender is not told: the files count toward
-`HAYCHAT_ATTACHMENT_CAPACITY_BYTES`, but not toward the sender's quota. So on a server at its capacity, or at the free space it keeps
+that lists its files is open, they stay in the blob directory for those who handle the report. (A
+report of the original lists them, one of an edit does not.) The log says so (`[Reports] Keeping 2
+files of deleted message 31 for an open report, for at most 30 days`), and `attachments.held_until`
+is the latest date. The files go within the hour when the last open report that lists them is
+closed in SQL, at once when it is closed in a client, and in any case 30 days after the delete. The
+sender is not told: the files count toward `HAYCHAT_ATTACHMENT_CAPACITY_BYTES`, but not toward the
+sender's quota. So on a server at its capacity, or at the free space it keeps
 (`HAYCHAT_ATTACHMENT_MIN_FREE_BYTES`), deleting a message may not make room at once.
 `remove-attachment.sql` removes such a file before its time, like any other, and
 `attachment-usage.sql -v owner=NAME` shows it as `held until DATE`. A backup made meanwhile has the

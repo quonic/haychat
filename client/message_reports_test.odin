@@ -2011,8 +2011,8 @@ testMessageReportsPageControls :: proc(t: ^testing.T) {
 	}
 }
 
-// The files of a message its sender deleted stay for whoever handles a report about it (#316), and
-// go with the last report. Which of the two it is the server says, so the client asks again.
+// The files of a message its sender deleted stay for whoever handles a report of it (#316), and go
+// with the last one. Which of the two it is the server says, so the client asks again.
 @(test)
 testMessageReportsKeepWhatTheSenderDeleted :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)

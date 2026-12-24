@@ -407,9 +407,10 @@ not.
   that signature with their own copy of HayChat. Nobody can make up a message in someone else's
   name this way. That is also why a message your client could not verify cannot be reported.
 - **Deleting does not undo it.** The report keeps its own copy of the text, so it stays readable
-  when the sender deletes the message afterwards. Its files may be kept for a while too, for those
-  who handle the report and for nobody else. You cannot report a message that is already deleted;
-  if it is deleted while the dialog is open, you still can, but its files are gone.
+  when the sender deletes the message afterwards. Its files may be kept for a while too, if you
+  reported the original and not only an edit, for those who handle the report and for nobody else.
+  You cannot report a message that is already deleted; if it is deleted while the dialog is open,
+  you still can, but its files are gone.
 - **Afterwards** you see "Thank you. The report was filed. You are not told what becomes of it."
   You can report the same version again once your first report of it is closed. There is a limit
   of 10 reports in an hour and 50 open ones.
@@ -1252,11 +1253,12 @@ rooms, by people who [rank](#roles) below it, and no direct messages.
 - **What a verified report does not tell you:** when the message was sent (the time is the
   server's word), who else got it, and what was said before and after. It may be a quotation, or
   half of a story.
-- **Its files.** When the sender deletes a message while a report about it is open, its files stay
-  for you: "The sender deleted this message. Its files stay here while a report about it is open,
-  for at most 30 days." Nobody else can open them any more. Closing the last open report about the
-  message deletes them, so save what you need first. A file that is gone reads "This file is no
-  longer on the server". If you delete the message yourself, its files go with it at once.
+- **Its files.** When the sender deletes a message while a report of the original is open, its
+  files stay for you: "The sender deleted this message. Its files stay here while a report about it
+  is open, for at most 30 days." Nobody else can open them any more. Closing the last open report
+  of the original deletes them, also when one of an edit is open still, so save what you need
+  first. A file that is gone reads "This file is no longer on the server". If you delete the
+  message yourself, its files go with it at once.
 - **What you can do.** **Save…** a file while it is still there; **Delete message…** (a second
   click deletes it for everyone in the room; the report keeps its copy); **Kick…** and **Ban…**
   the writer, if your role has those permissions (as in the Members list, a ban by anyone but an

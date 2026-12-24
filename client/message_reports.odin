@@ -1235,8 +1235,8 @@ State_messageReportChanged :: proc(
 		MessageReportRow_deinit(&moved)
 		return
 	}
-	// #316: with the last report about a deleted message its files go. Whether another one is open
-	// only the server knows.
+	// #316: with the last report that lists the files of a deleted message they go. Whether another
+	// one is open only the server knows.
 	askAgain := moved.entry.messageDeleted && MessageReportRow_hasFiles(&moved)
 	moved.deletedSince ||= askAgain
 	common.reserveWiping(&closed.rows, len(closed.rows) + 1)
@@ -1348,8 +1348,9 @@ State_messageReportsFileRemoved :: proc(
 }
 
 // A message was deleted in front of this client: its reports say so, and keep their copy. Its
-// files stay when its sender deleted it and a report about it is open (#316), and go when somebody
-// who moderates did. Only the server knows which, so the lists that name them are asked for again.
+// files stay when its sender deleted it and a report that lists them is open (#316), and go when
+// somebody who moderates did. Only the server knows which, so the lists that name them are asked
+// for again.
 State_messageReportsMessageDeleted :: proc(
 	state: ^State,
 	serverID: int,

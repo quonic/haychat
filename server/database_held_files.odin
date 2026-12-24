@@ -3,8 +3,8 @@ package server
 import "../common"
 
 // Files kept for a message report (#316, migration 32). Who deletes their own message while a
-// report about it is open (any version of it, an edit too) must not take the evidence along, so
-// the delete leaves the message's files on the disk and notes until when in
+// report that lists its files is open must not take the evidence along, so the delete leaves the
+// files on the disk and notes until when in
 // attachments.held_until, common.MESSAGE_REPORT_FILES_KEPT_DAYS after the delete. In everything
 // else such a row is the Removed tombstone it always was: state 3, removal kind MessageDeleted,
 // refused to its readers and its owner, reported to them as removed. Only these places look at
@@ -17,8 +17,11 @@ import "../common"
 // - Remove attachment by another admin, deploy/sql/remove-attachment.sql and a file found
 //   missing, which end the hold and tell no reader.
 //
+// Only the report of the original lists the files, because its sender signed them with that
+// version. The report of an edit has none, so it keeps none: nobody could open them through it.
+//
 // held_until is set once, by the delete, and never again: a report filed after the files went
-// holds nothing. The hold ends when the last open report about the message is closed (in that
+// holds nothing. The hold ends when the last open report that lists the file is closed (in that
 // statement), at held_until, or with the row, which goes with its room. An ended hold leaves
 // held_until in the past until the hourly pass has deleted the file for a day
 // (DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL): so an answer that was lost, or a change made in
@@ -37,17 +40,19 @@ DATABASE_ATTACHMENT_HELD_SQL :: "COALESCE(a.held_until > now(), false)"
 // capacity does not get the space back, which says nothing about whose files it keeps.
 DATABASE_ATTACHMENT_STORED_SQL :: "(a.state <> 3 OR " + DATABASE_ATTACHMENT_HELD_SQL + ")"
 
-// Whether a report about the same message as the row a (of attachments) is open. OPEN + a
-// condition on the reports o that count ("true" for all) + CLOSE.
+// Whether a report that lists the row a (of attachments) is open. OPEN + a condition on the
+// reports o that count ("true" for all) + CLOSE. The message has to be there still: a report
+// outlives its room, and must not keep a file whose message went with the room.
 DATABASE_ATTACHMENT_REPORT_OPEN_SQL ::
-	"EXISTS (SELECT 1 FROM message_reports o WHERE o.closed_at IS NULL " +
+	"EXISTS (SELECT 1 FROM message_report_files lf JOIN message_reports o " +
+	"ON o.id = lf.report_id WHERE lf.blob_id = a.blob_id AND o.closed_at IS NULL " +
 	"AND (o.chat_message_id = a.chat_message_id OR o.direct_message_id = a.direct_message_id) AND "
 DATABASE_ATTACHMENT_REPORT_CLOSE_SQL :: ")"
 
 // attachments.held_until as a delete statement by $1 sets it on the files a of the message of
 // target, which tombstone t (id, deleted_at) deletes: a date when $1 is the message's sender and
-// a report about it is open, else NULL. A moderator's delete of somebody else's message holds
-// nothing, whether it answers a report or not.
+// a report that lists the file is open, else NULL. A moderator's delete of somebody else's message
+// holds nothing, whether it answers a report or not.
 DATABASE_ATTACHMENT_HOLD_ON_DELETE_SQL ::
 	"CASE WHEN (SELECT sender_user_id FROM target) = $1::bigint AND " +
 	DATABASE_ATTACHMENT_REPORT_OPEN_SQL + "true" + DATABASE_ATTACHMENT_REPORT_CLOSE_SQL +

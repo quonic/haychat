@@ -2247,9 +2247,9 @@ DATABASE_MESSAGE_SYNC_CHECKS ::
 	"AND conname = 'server_settings_history_id'))"
 
 // Migration 32 (files kept for a report, #316; server/database_held_files.odin): until when the
-// file of a deleted message stays for the reports about it, NULL for every other file and for all
-// from before, which were deleted with their message. held on the removal log marks the removal of
-// such a file, which its owner must not learn of. Never edit it; append a migration instead.
+// file of a deleted message stays for the reports that list it, NULL for every other file and for
+// all from before, which were deleted with their message. held on the removal log marks the removal
+// of such a file, which its owner must not learn of. Never edit it; append a migration instead.
 DATABASE_MIGRATION_32_HELD_FILES_SQL ::
 	"ALTER TABLE attachments ADD COLUMN held_until TIMESTAMPTZ NULL, " +
 	"ADD CONSTRAINT attachments_held_removed CHECK (held_until IS NULL OR state = 3); " +

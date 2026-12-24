@@ -796,8 +796,8 @@ admins only.
   case. A sealed file opens with the key inside the message.
 
 **Files of a deleted message** (#316, schema migration 32; no change on the wire). When a message's
-sender deletes it while a report about any version of it is open, its files stay on the server for
-those who handle a report that lists them.
+sender deletes it while a report that lists its files is open, they stay on the server for those
+who handle such a report.
 
 - They are Removed tombstones like those of every other delete, with the kind MessageDeleted. All
   readers get the same `ServerAttachmentRemoved` and `ServerRoomMessageDeleted` or
@@ -807,7 +807,8 @@ those who handle a report that lists them.
 - For a handler the download is allowed, and `MessageReportEntry.attachments` lists the file
   without `removed`, with `messageDeleted` set. For everyone else, and for a handler once the file
   is gone, it is removed.
-- They go when the last open report about the message is closed (in that statement), when an admin
+- Only a report of the original lists files (above), so a report of an edit keeps none.
+- They go when the last open report that lists them is closed (in that statement), when an admin
   removes one (`ClientAdminRemoveAttachment`), with the message's room, and 30 days after the
   delete, by the hourly pass, also while a report is open. No reader hears of any of this, because
   for them the file went with the message. The removal log gets its row for an admin's removal; an

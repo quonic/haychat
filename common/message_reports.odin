@@ -36,8 +36,8 @@ MESSAGE_REPORT_REQUESTS_PER_SECOND :: 1
 MESSAGE_REPORTS_PAGE_MAX :: 20
 // How long a closed report is kept, with everything it holds.
 MESSAGE_REPORTS_RETENTION_DAYS :: 90
-// How long the files of a message whose sender deleted it stay for the open reports about it, from
-// the delete on (#316). They go sooner when the last of those reports is closed.
+// How long the files of a message whose sender deleted it stay for the open reports that list them,
+// from the delete on (#316). They go sooner when the last of those reports is closed.
 MESSAGE_REPORT_FILES_KEPT_DAYS :: 30
 // A report's reason and a handler's closing note: at most this many bytes of UTF-8 without
 // control characters, both optional (messageReportTextIsValid).

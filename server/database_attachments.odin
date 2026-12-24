@@ -548,10 +548,10 @@ DATABASE_ATTACHMENT_REMOVALS_SQL ::
 // kind, for the refusal of a download the pass cuts off.
 //
 // Files held for a report (#316, database_held_files.odin) stay, however new their tombstone is.
-// The pass ends the hold of those that no open report is about any more (a room that was
-// deleted, a report closed in SQL), and lists every hold that ended, also those at their 30
-// days and also past $1, since a file that was held is not among the newest tombstones. It lists
-// them for a day: the storage worker may not have got this answer.
+// The pass ends the hold of those that no open report lists any more (a room that was deleted, a
+// report closed in SQL), and lists every hold that ended, also those at their 30 days and also
+// past $1, since a file that was held is not among the newest tombstones. It lists them for a day:
+// the storage worker may not have got this answer.
 DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL ::
 	"WITH ended AS (UPDATE attachments a SET held_until = CASE " +
 	"WHEN a.held_until < now() - interval '1 day' THEN NULL " +

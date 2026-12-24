@@ -182,7 +182,7 @@ DATABASE_CHANGE_READERS_PREVIOUS_SQL ::
 // message's files become Removed tombstones in the same statement (D8; removal kind
 // MessageDeleted, whoever deleted it, since protocol 42); a moderator's delete also writes them
 // to the removal log (protocol 29) with the moderator as the remover. When the sender deletes a
-// message that an open report is about, by either way, its files are held for the report (#316,
+// message whose files an open report lists, by either way, they are held for the report (#316,
 // DATABASE_ATTACHMENT_HOLD_ON_DELETE_SQL) and are tombstones like any other to everyone else.
 // Columns: outcome, sender, deleted_at, readers, the removed blobs (hex, comma separated), how
 // many files were logged and edits dropped, the tombstone's change number with the one before it
