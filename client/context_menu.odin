@@ -670,7 +670,10 @@ State_choosePicturesHere :: proc(
 	load: bool,
 ) {
 	if !State_setPicturesLoadHere(state, serverID, kind, conversationID, load) {
-		State_setChatStatus(state, "This person's key is not known yet; open the conversation first")
+		State_setChatStatus(
+			state,
+			"This person's key is not known yet; open the conversation first",
+		)
 	}
 }
 

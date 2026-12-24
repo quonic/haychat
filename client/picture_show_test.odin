@@ -264,7 +264,13 @@ testPictureSpace :: proc(t: ^testing.T) {
 		width, height := pictureSpace({width = test.stated.x, height = test.stated.y})
 		assert(
 			abs(width - test.space.x) < 0.01 && abs(height - test.space.y) < 0.01,
-			fmt.tprintf("expected %v to get %v, got %v x %v", test.stated, test.space, width, height),
+			fmt.tprintf(
+				"expected %v to get %v, got %v x %v",
+				test.stated,
+				test.space,
+				width,
+				height,
+			),
 		)
 	}
 	// What the decoder says of the picture's shape is a claim as well.

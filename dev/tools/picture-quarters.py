@@ -41,7 +41,7 @@ def png(width, height):
 
 
 def claim(file, width, height):
-    # The signature and the chunk's length take 12 bytes, IHDR is 13 long and has its checksum after.
+    # The signature and the chunk's length take 12 bytes. IHDR is 13 long, then its checksum.
     assert file[12:16] == b"IHDR"
     return file[:8] + chunk(b"IHDR", struct.pack(">II", width, height) + file[24:29]) + file[33:]
 
@@ -69,8 +69,9 @@ def main(command, *arguments):
     elif command == "sha256":
         print(hashlib.sha256(b"".join(rows(*size_of(arguments[0])))).hexdigest())
     elif command == "pixels":
-        with open(arguments[0], "rb") as source:
-            points = [tuple(int(float(side)) for side in point.split(",")) for point in arguments[1:]]
+        name, *places = arguments
+        with open(name, "rb") as source:
+            points = [tuple(int(float(side)) for side in place.split(",")) for place in places]
             print(*pixels(source.read(), points))
     else:
         sys.exit(__doc__)

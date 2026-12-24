@@ -17,9 +17,9 @@ import SDL "vendor:sdl3"
 // - the draft's Send button, shown while it has files: room-send / dm-send (server,
 //   conversation); while the gate is shut it is drawn disabled with no widget, and the reason
 //   is the line under the chips;
-// - a file card or a picture (view_pictures.odin): room-file / dm-file, its Save… room-file-save / dm-file-save and, while it
-//   saves, Cancel room-file-cancel / dm-file-cancel (server, conversation, message ID, the
-//   file's index);
+// - a file card or a picture (view_pictures.odin): room-file / dm-file, its Save…
+//   room-file-save / dm-file-save and, while it saves, Cancel room-file-cancel / dm-file-cancel
+//   (server, conversation, message ID, the file's index);
 // - the Remove attachment confirmation: attachment-remove-dialog (the overlay),
 //   attachment-remove-reason, attachment-remove-confirm and attachment-remove-cancel (server);
 // - Admin → Storage: admin-storage-refresh (server) and, with more than a page of accounts,

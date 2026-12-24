@@ -2,8 +2,8 @@ package picture_decoder
 
 // haychat-picture-decoder: shows the client one picture and ends (#142). The client starts it
 // with `show`, `play` or `check` and its own process ID (client/picturehost); the blocks they
-// exchange over standard input and output are in client/picture. It locks itself down (lockdown_linux_amd64.odin)
-// before it reads anything, and what it leaves allocated ends with it.
+// exchange over standard input and output are in client/picture. It locks itself down
+// (lockdown_linux_amd64.odin) before it reads anything, and what it leaves allocated ends with it.
 
 import "../client/picture"
 import "core:mem"
