@@ -178,6 +178,8 @@ ClientTransportRuntimeEventKind :: enum {
 	VideoSettingsChanged,
 	// Protocol 37 (#237, video_load.odin): ServerAdminVideoLoad in videoLoad.
 	VideoLoadReceived,
+	// Protocol 44 (#232): ServerVideoDrops in videoDrops (its arrays owned).
+	VideoDropsReceived,
 }
 
 ClientTransportRuntimeEvent :: struct {
@@ -312,6 +314,8 @@ ClientTransportRuntimeEvent :: struct {
 	videoLoad:                 common.VideoLoad,
 	// Protocol 41: the video relay's per-session caps ServerAuthSuccess announced (Connected).
 	videoSessionLimits:        common.VideoSessionLimits,
+	// Protocol 44.
+	videoDrops:                common.ServerVideoDropsPayload,
 }
 
 ClientServerTransport :: struct {
@@ -599,6 +603,7 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	common.ServerAdminAttachmentRemovalsPayload_deinit(&event.attachmentRemovals)
 	common.ServerAdminRoomLogStatusPayload_deinit(&event.roomLogStatus)
 	delete(event.videoStreams)
+	common.ServerVideoDropsPayload_deinit(&event.videoDrops)
 	wipeString(event.messageEdit.content)
 	common.MessageEdit_deinit(&event.messageEdit)
 	common.MessageDeletion_deinit(&event.messageDeletion)
@@ -1938,6 +1943,32 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				roomID = payload.roomId,
 				videoKind = payload.kind,
 				videoBitrate = payload,
+			},
+			true
+
+	case .ServerVideoDrops:
+		payload: common.ServerVideoDropsPayload
+		// The stream ID decodes through CBOR's temporary allocator, as in ServerVideoStreams.
+		if cbor.unmarshal(
+			   innerPacket.payload,
+			   &payload,
+			   temp_allocator = context.allocator,
+		   ) !=
+			   nil ||
+		   !common.videoDropsPayloadIsValid(payload) {
+			common.ServerVideoDropsPayload_deinit(&payload)
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid video drops payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .VideoDropsReceived,
+				serverID = transport.serverID,
+				roomID = payload.roomId,
+				videoKind = payload.kind,
+				videoDrops = payload,
 			},
 			true
 

@@ -171,6 +171,9 @@ UIScriptCommandKind :: enum u8 {
 	// widget (a stream's tile) to be drawn.
 	VideoSource,
 	WaitID,
+	// #136: keeps the server's answers to key fetches back, so that a direct conversation
+	// stays at "Setting up encryption…" for as long as the script needs.
+	HoldKeys,
 }
 
 UI_SCRIPT_COMMAND_NAMES := [UIScriptCommandKind]string {
@@ -199,6 +202,7 @@ UI_SCRIPT_COMMAND_NAMES := [UIScriptCommandKind]string {
 	.HoverID      = "hover-id",
 	.VideoSource  = "video-source",
 	.WaitID       = "wait-id",
+	.HoldKeys     = "hold-keys",
 }
 
 UIScriptKey :: struct {
@@ -558,6 +562,13 @@ uiScriptParseLine :: proc(
 			return {}, false, "usage: video-source camera|screen SPEC (see the harness's specs)"
 		}
 		text = args[1].text
+	case "hold-keys":
+		command.kind = .HoldKeys
+		ok = len(args) == 1 && (args[0].text == "on" || args[0].text == "off")
+		if !ok {
+			return {}, false, "usage: hold-keys on|off"
+		}
+		text = args[0].text
 	case "wait-id":
 		// wait-id TIMEOUT_MS NAME [INTEGER...]: the timeout first, since the IDs are integers.
 		command.kind = .WaitID
@@ -734,7 +745,8 @@ UIScriptRunner :: struct {
 	pendingDrop:      cstring,
 	// Where attach-file and save-path answer the file dialogs (set by runApp; borrowed).
 	dialogs:          ^FileDialogQueue,
-	// The window's state during a step, for video-source (UIScriptRunner_step's; borrowed).
+	// The window's state during a step, for video-source and hold-keys (UIScriptRunner_step's;
+	// borrowed).
 	state:            ^State,
 	failed:           int,
 	skipped:          int,
@@ -785,7 +797,7 @@ uiScriptResult :: proc(command: ^UIScriptCommand) -> UIScriptResultJSON {
 		result.text = command.text
 	case .ClickID, .RightClickID, .HoverID, .WaitID:
 		result.name = command.text
-	case .VideoSource:
+	case .VideoSource, .HoldKeys:
 		result.text = command.text
 	case .Key:
 		result.key = command.text
@@ -1204,6 +1216,15 @@ UIScriptRunner_step :: proc(
 			return
 		}
 		uiScriptAdvance(runner, result)
+	case .HoldKeys:
+		if runner.state == nil {
+			uiScriptFail(runner, result, "the window has no state")
+			return
+		}
+		State_holdUserKeys(runner.state, command.text == "on")
+		uiScriptAdvance(runner, result)
+		runner.settleUntilFrame = ctx.frame + UI_SCRIPT_SETTLE_FRAMES
+		ui.requestFrame(ctx)
 	case .WaitID:
 		id := ui.idOf(command.text, ..command.ids[:command.idCount])
 		if _, found := ui.Automation_findWidget(automation, id); found {

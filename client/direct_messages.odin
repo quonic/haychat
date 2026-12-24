@@ -78,6 +78,21 @@ DirectConversationEntry :: struct {
 	previewFilesChanged: bool,
 }
 
+// A message waiting for its peer's key (#136). content is owned, and wiped before it is freed.
+// files are finished uploads in the message's order; their file keys stay with the uploads
+// (State.attachmentUploads), so there is one copy to wipe.
+DirectQueuedMessage :: struct {
+	content: string,
+	files:   [dynamic]SentFile,
+}
+
+DirectQueuedMessage_deinit :: proc(queued: ^DirectQueuedMessage) {
+	wipeString(queued.content)
+	delete(queued.content)
+	SentFiles_deinit(&queued.files)
+	queued^ = {}
+}
+
 // One conversation with one peer on one server.
 DirectConversationCache :: struct {
 	peerUserID:           int,
@@ -93,8 +108,7 @@ DirectConversationCache :: struct {
 	readSend:             ReadMarkerSendState,
 	// Messages accepted while the peer's key was still being fetched (design 7.2): sent, in
 	// order, as soon as encryption is possible, or put back into the draft when it is not.
-	// Owned and wiped before they are freed.
-	queued:               [dynamic]string,
+	queued:               [dynamic]DirectQueuedMessage,
 	// The plaintext fallback (design 4.6): the "Send without encryption" switch, whether its
 	// first-time confirmation was accepted, and whether that confirmation is showing. Never
 	// saved; off again when the conversation closes or encryption becomes possible.
@@ -166,9 +180,8 @@ DirectConversationCache_deinit :: proc(cache: ^DirectConversationCache) {
 	DirectMessageEntries_deinit(&cache.messages)
 	wipeBytes(cache.draft[:])
 	delete(cache.draft)
-	for text in cache.queued {
-		wipeString(text)
-		delete(text)
+	for &message in cache.queued {
+		DirectQueuedMessage_deinit(&message)
 	}
 	delete(cache.queued)
 	cache^ = {}
