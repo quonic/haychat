@@ -449,7 +449,9 @@ pieceEdgeBox :: proc(entry: ^TextEntry, piece: TextPiece, x, width: f32) -> Rect
 // Returns the caret position for byte offset in text, relative to the text origin. Between two
 // letters of other directions it stands where the second one begins, on a line's end behind the
 // last one: there is one caret, and it says where the next letter goes only in one of the two.
-caretRect :: proc(ctx: ^Context, text: Text, offset: int) -> Rect {
+// Where a wrapped line ends and the next one begins at the same byte, it is at the next one's
+// begin, or with atLineEnd (textOffsetAtPoint, textLineAt) at the first one's end.
+caretRect :: proc(ctx: ^Context, text: Text, offset: int, atLineEnd := false) -> Rect {
 	entry := text.entry
 	if entry == nil {
 		return Rect{0, 0, max(1, dp(ctx, 1)), lineHeight(ctx)}
@@ -458,7 +460,8 @@ caretRect :: proc(ctx: ^Context, text: Text, offset: int) -> Rect {
 	if atEnd && entry.layout.hasEnd {
 		return entry.layout.endCaret
 	}
-	piece := textPieces(ctx, entry)[textPieceAt(ctx, entry, offset)]
+	index := textPieceAt(ctx, entry, offset, atLineEnd)
+	piece := entry.layout.pieces[index]
 	// Behind the spaces at a line's end it stands before them, and so inside of the field.
 	at := min(i32(offset), piece.end)
 	width := max(1, dp(ctx, 1))
@@ -490,19 +493,30 @@ textLastLineEnd :: proc(ctx: ^Context, text: Text) -> Rect {
 }
 
 // Returns the byte offset nearest to point p (relative to the text origin), choosing the
-// side of the cluster under p that p is closer to.
-textOffsetAtPoint :: proc(ctx: ^Context, text: Text, p: Vec2) -> int {
+// side of the cluster under p that p is closer to. atLineEnd says that the next line begins there
+// too, and that p is at the end of the one before it.
+textOffsetAtPoint :: proc(
+	ctx: ^Context,
+	text: Text,
+	p: Vec2,
+) -> (
+	offset: int,
+	atLineEnd: bool,
+) #optional_ok {
 	entry := text.entry
 	if entry == nil {
-		return 0
+		return 0, false
 	}
 	pieces := textPieces(ctx, entry)
 	lines := int(pieces[len(pieces) - 1].line) + 1
 	y := p.y - entry.layout.top
 	line := clamp(int(math.floor(y / entry.layout.lineSkip)), 0, lines - 1)
-	offset: int
+	last := line // Its last piece
 	if entry.bothWays {
-		offset = lineOffsetAtPoint(entry, textLineFirst(pieces, line), p.x)
+		first := textLineFirst(pieces, line)
+		_, last = textLinePieces(pieces, first)
+		last -= 1
+		offset = lineOffsetAtPoint(entry, first, p.x)
 	} else {
 		offset = pieceOffsetAtPoint(ctx, entry, line, p.x)
 	}
@@ -511,18 +525,20 @@ textOffsetAtPoint :: proc(ctx: ^Context, text: Text, p: Vec2) -> int {
 		start := prevGraphemeBoundary(text.str, offset + 1)
 		end := nextGraphemeBoundary(text.str, start)
 		if start < offset && offset < end {
-			return offset - start < end - offset ? start : end
+			offset = offset - start < end - offset ? start : end
 		}
 	}
-	return offset
+	end, wraps := textLineEnd(entry, last)
+	return offset, wraps && offset == end
 }
 
 @(private = "file")
 pieceOffsetAtPoint :: proc(ctx: ^Context, entry: ^TextEntry, index: int, x: f32) -> int {
 	piece := entry.layout.pieces[index]
 	line := lineText(ctx, entry, piece)
+	end, _ := textLineEnd(entry, index)
 	if line == nil {
-		return x > 0 ? textPieceNext(entry, index) : int(piece.start)
+		return x > 0 ? end : int(piece.start)
 	}
 	sub: ttf.SubString
 	x := x - f32(piece.x)
@@ -534,9 +550,8 @@ pieceOffsetAtPoint :: proc(ctx: ^Context, entry: ^TextEntry, index: int, x: f32)
 	if x <= f32(sub.rect.x) + f32(sub.rect.w) / 2 {
 		return offset
 	}
-	// Beside a line is behind the space or newline at its end.
-	atEnd := offset == int(piece.end)
-	return atEnd ? textPieceNext(entry, index) : min(offset + int(sub.length), int(piece.end))
+	// Beside a line is behind the spaces at its end.
+	return offset == int(piece.end) ? end : min(offset + int(sub.length), int(piece.end))
 }
 
 // As pieceOffsetAtPoint, on the line of a text that goes both ways whose first piece this is.
@@ -551,8 +566,11 @@ lineOffsetAtPoint :: proc(entry: ^TextEntry, index: int, x: f32) -> int {
 	}
 	if x < f32(left) || x >= f32(right) {
 		// Beside a line is before it or behind it, by the paragraph's direction.
-		atStart := (x < f32(left)) == (pieces[first].base & 1 == 0)
-		return atStart ? int(pieces[first].start) : textPieceNext(entry, end - 1)
+		if (x < f32(left)) == (pieces[first].base & 1 == 0) {
+			return int(pieces[first].start)
+		}
+		lineEnd, _ := textLineEnd(entry, end - 1)
+		return lineEnd
 	}
 	for piece in pieces[first:end] {
 		at := x - f32(piece.x)
@@ -578,15 +596,25 @@ lineOffsetAtPoint :: proc(entry: ^TextEntry, index: int, x: f32) -> int {
 	return int(pieces[first].start)
 }
 
-// The bytes of the line that offset is on, up to where the next one begins.
-textLineAt :: proc(ctx: ^Context, text: Text, offset: int) -> (lo, hi: int) {
+// The bytes of the line that offset is on, without a newline at its end, and whether it wraps: then
+// the next line begins at hi too. atLineEnd is as in caretRect.
+textLineAt :: proc(
+	ctx: ^Context,
+	text: Text,
+	offset: int,
+	atLineEnd := false,
+) -> (
+	lo, hi: int,
+	wraps: bool,
+) {
 	if text.entry == nil {
-		return 0, 0
+		return
 	}
-	index := textPieceAt(ctx, text.entry, offset)
+	index := textPieceAt(ctx, text.entry, offset, atLineEnd)
 	pieces := text.entry.layout.pieces
 	first, end := textLinePieces(pieces, index)
-	return int(pieces[first].start), textPieceNext(text.entry, end - 1)
+	hi, wraps = textLineEnd(text.entry, end - 1)
+	return int(pieces[first].start), hi, wraps
 }
 
 // Whether the paragraph that offset is in reads from right to left.

@@ -303,11 +303,19 @@ expectCells :: proc(
 			// Beside the line
 			left, right := f32(line.left * CELL), f32((line.left + len(line.order)) * CELL)
 			start, end := cells.offsets[line.first], cells.offsets[line.next]
+			beforeLine, behindLine := left - 3, right + 3
 			if line.base == 1 {
-				start, end = end, start
+				beforeLine, behindLine = behindLine, beforeLine
 			}
-			testing.expect_value(t, textOffsetAtPoint(ctx, text, {left - 3, y}), start, loc)
-			testing.expect_value(t, textOffsetAtPoint(ctx, text, {right + 3, y}), end, loc)
+			newline := str[end - 1] == '\n'
+			end -= int(newline)
+			testing.expect_value(t, textOffsetAtPoint(ctx, text, {beforeLine, y}), start, loc)
+			offset, atLineEnd := textOffsetAtPoint(ctx, text, {behindLine, y})
+			testing.expect_value(t, offset, end, loc)
+			// Its caret stays on that line, where the next one begins at the same byte.
+			testing.expect_value(t, atLineEnd, !newline && number < len(cells.lines) - 1, loc)
+			caret := caretRect(ctx, text, offset, atLineEnd)
+			testing.expect(t, abs(caret.y + caret.h / 2 - y) < caret.h / 2, loc = loc)
 		}
 	}
 }

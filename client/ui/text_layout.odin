@@ -160,9 +160,18 @@ textPieces :: proc(ctx: ^Context, entry: ^TextEntry) -> []TextPiece {
 	return entry.layout.pieces
 }
 
-// The piece that a byte belongs to, a space at a line's end to the one before it.
+// The piece that a byte belongs to, a space at a line's end to the one before it. Where a wrapped
+// line ends and the next one begins at this byte, it is the next one's, or with atLineEnd the last
+// of the first one.
 @(private)
-textPieceAt :: proc(ctx: ^Context, entry: ^TextEntry, offset: int) -> (index: int) {
+textPieceAt :: proc(
+	ctx: ^Context,
+	entry: ^TextEntry,
+	offset: int,
+	atLineEnd := false,
+) -> (
+	index: int,
+) {
 	pieces := textPieces(ctx, entry)
 	low, high := 0, len(pieces)
 	for low + 1 < high {
@@ -173,7 +182,25 @@ textPieceAt :: proc(ctx: ^Context, entry: ^TextEntry, offset: int) -> (index: in
 			high = middle
 		}
 	}
+	if atLineEnd && low > 0 && pieces[low - 1].line < pieces[low].line {
+		end, wraps := textLineEnd(entry, low - 1)
+		if wraps && end == offset {
+			return low - 1
+		}
+	}
 	return low
+}
+
+// Where the line ends whose last piece this is: behind the spaces there and before a newline. It
+// wraps if the text goes on without one; the next line then begins at the same byte.
+@(private)
+textLineEnd :: proc(entry: ^TextEntry, index: int) -> (end: int, wraps: bool) {
+	next := textPieceNext(entry, index)
+	end = next
+	for end > int(entry.layout.pieces[index].end) && !isLineSpace(entry.str[end - 1]) {
+		end -= 1 // "\n", "\r" or both
+	}
+	return end, end == next && index + 1 < len(entry.layout.pieces)
 }
 
 // Where the next piece begins: this one's bytes with those that are not drawn.

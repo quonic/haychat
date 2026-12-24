@@ -227,6 +227,10 @@ expectClick :: proc(both: Comparison) {
 		expected += int(sub.length)
 	}
 	offset := textOffsetAtPoint(&both.test.ctx, both.text, p)
+	// Beside a line it is behind the newline there, so on the next line.
+	if expected > 0 && both.text.str[expected - 1] == '\n' && offset == expected - 1 {
+		expected = offset
+	}
 	testing.expectf(
 		both.t,
 		offset == expected,
@@ -381,8 +385,9 @@ testSpacesAtALinesEndStayInside :: proc(t: ^testing.T) {
 			x = letters * LETTER + (text.str[offset] == ' ' ? 0 : SIDE)
 		}
 		testing.expect_value(t, caret.x, f32(x))
-		lo, hi := textLineAt(ctx, text, offset)
+		lo, hi, wraps := textLineAt(ctx, text, offset)
 		testing.expect_value(t, [2]int{lo, hi}, offset < 9 ? [2]int{0, 9} : [2]int{9, len(STR)})
+		testing.expect_value(t, wraps, offset < 9)
 	}
 	for lo in 0 ..< len(STR) {
 		for hi in lo + 1 ..= len(STR) {
@@ -402,10 +407,145 @@ testSpacesAtALinesEndStayInside :: proc(t: ^testing.T) {
 			}
 		}
 	}
-	// A click beside a line is behind them.
-	testing.expect_value(t, textOffsetAtPoint(ctx, text, {WIDTH + 5, 5}), 9)
-	testing.expect_value(t, textOffsetAtPoint(ctx, text, {WIDTH + 5, 30}), len(STR))
-	testing.expect_value(t, textOffsetAtPoint(ctx, text, {WIDTH - SIDE - 1, 5}), 5)
+	// A click beside a line is behind them, and its caret on that line, not on the next one.
+	offset, atLineEnd := textOffsetAtPoint(ctx, text, {WIDTH + 5, 5})
+	testing.expect(t, offset == 9 && atLineEnd, "expected the first line's end")
+	caret := caretRect(ctx, text, offset, atLineEnd)
+	testing.expect_value(t, [2]f32{caret.x, caret.y}, [2]f32{WIDTH - SIDE, 0})
+	offset, atLineEnd = textOffsetAtPoint(ctx, text, {WIDTH + 5, 30})
+	testing.expect(t, offset == len(STR) && !atLineEnd, "expected the text's end")
+	offset, atLineEnd = textOffsetAtPoint(ctx, text, {WIDTH - SIDE - 1, 5})
+	testing.expect(t, offset == 5 && !atLineEnd, "expected the place behind the last letter")
+}
+
+// The caret of a field as its keys and clicks move it, over short and long lines, wrapped ones and
+// ones with a newline. (#333)
+@(test)
+testCaretStaysOnItsLine :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test, enable = false)
+	defer FontsTest_destroy(&test)
+	ctx := &test.ctx
+
+	FIELD :: ID(3)
+	padding := textInputPadding(ctx)
+	rect := Rect{0, 0, 8 * LETTER + 2 * padding.x, 600}
+	frame :: proc(
+		ctx: ^Context,
+		rect: Rect,
+		buf: ^[dynamic]u8,
+		key: SDL.Keycode,
+		x: f32,
+		line: int,
+	) {
+		Input_reset(&ctx.input)
+		beginFrame(ctx)
+		if ctx.focus != FIELD {
+			focusTextInput(ctx, FIELD)
+		}
+		padding := textInputPadding(ctx)
+		if key != 0 {
+			append(&ctx.input.events, KeyPress{key = key})
+		} else {
+			ctx.input.mouseInWindow = true
+			ctx.input.mousePos = padding + {x * LETTER, (f32(line) + 0.5) * lineHeight(ctx)}
+			ctx.input.mousePressed[.Left] = true
+			ctx.input.clickCount = 1
+		}
+		_ = textInput(ctx, FIELD, rect, buf)
+		endFrame(ctx)
+	}
+	Step :: struct {
+		key:     SDL.Keycode, // 0: a click
+		x:       f32, // In letters
+		line:    int,
+		caret:   int, // Then the caret is at this byte
+		column:  int, // and drawn in this column
+		onLine:  int, // of this line
+	}
+	Case :: struct {
+		str:   string,
+		steps: []Step,
+	}
+	cases := [?]Case {
+		// Lines with a newline: "ab", "abcdef", "", "abcd"
+		{
+			"ab\nabcdef\n\nabcd",
+			{
+				{0, 7.5, 0, 2, 2, 0},
+				{SDL.K_DOWN, 0, 0, 5, 2, 1},
+				{SDL.K_END, 0, 0, 9, 6, 1},
+				{SDL.K_UP, 0, 0, 2, 2, 0},
+				{SDL.K_DOWN, 0, 0, 9, 6, 1}, // The column stays, over shorter lines too.
+				{SDL.K_DOWN, 0, 0, 10, 0, 2},
+				{SDL.K_DOWN, 0, 0, 15, 4, 3},
+				{SDL.K_UP, 0, 0, 10, 0, 2},
+				{SDL.K_UP, 0, 0, 9, 6, 1},
+				{SDL.K_LEFT, 0, 0, 8, 5, 1}, // Now it is another one.
+				{SDL.K_UP, 0, 0, 2, 2, 0},
+				{SDL.K_DOWN, 0, 0, 8, 5, 1},
+				{0, 7.5, 2, 10, 0, 2},
+			},
+		},
+		// Wrapped at spaces: "abc ", "abcdefgh ", "ab"
+		{
+			"abc abcdefgh ab",
+			{
+				{0, 7.5, 0, 4, 3, 0},
+				{SDL.K_END, 0, 0, 4, 3, 0},
+				{SDL.K_HOME, 0, 0, 0, 0, 0},
+				{SDL.K_END, 0, 0, 4, 3, 0},
+				{SDL.K_RIGHT, 0, 0, 5, 1, 1},
+				{SDL.K_LEFT, 0, 0, 4, 0, 1},
+				{SDL.K_END, 0, 0, 13, 8, 1},
+				{SDL.K_UP, 0, 0, 4, 3, 0},
+				{SDL.K_DOWN, 0, 0, 12, 8, 1}, // On the last letter, not beside it
+				{SDL.K_DOWN, 0, 0, 15, 2, 2},
+				{SDL.K_UP, 0, 0, 12, 8, 1},
+				{SDL.K_END, 0, 0, 13, 8, 1},
+				{SDL.K_BACKSPACE, 0, 0, 12, 0, 2}, // One word, which is cut there
+			},
+		},
+		// Wrapped in a word: "abcdefgh", "ijk"
+		{
+			"abcdefghijk",
+			{
+				{0, 7.9, 0, 8, 8, 0},
+				{SDL.K_DOWN, 0, 0, 11, 3, 1},
+				{SDL.K_UP, 0, 0, 8, 8, 0},
+				{SDL.K_HOME, 0, 0, 0, 0, 0},
+				{SDL.K_END, 0, 0, 8, 8, 0},
+				{SDL.K_DELETE, 0, 0, 8, 0, 1},
+				{0, 0.1, 1, 8, 0, 1},
+				{SDL.K_END, 0, 0, 10, 2, 1},
+			},
+		},
+	}
+	for entry in cases {
+		buf := make([dynamic]u8, context.temp_allocator)
+		append(&buf, entry.str)
+		for step, index in entry.steps {
+			frame(ctx, rect, &buf, step.key, step.x, step.line)
+			text := textGet(ctx, 0, .Regular, string(buf[:]), 8 * LETTER, .Message)
+			caret := caretRect(ctx, text, ctx.edit.caret, ctx.edit.atLineEnd)
+			column := int(caret.x + 2) / LETTER
+			line := int(caret.y / lineHeight(ctx) + 0.5)
+			testing.expectf(
+				t,
+				ctx.edit.caret == step.caret && column == step.column && line == step.onLine,
+				"%q, step %d: the caret is at byte %d, column %d of line %d, not at %d, %d of %d",
+				entry.str,
+				index,
+				ctx.edit.caret,
+				column,
+				line,
+				step.caret,
+				step.column,
+				step.onLine,
+			)
+		}
+	}
 }
 
 // Messages of the longest allowed length that others may send: none takes long to lay out, tears a
@@ -634,8 +774,9 @@ testMarksAtALinesEndAreDrawn :: proc(t: ^testing.T) {
 			}
 			testing.expect_value(t, textOffsetAtPoint(ctx, text, {end - 2, 5}), len(MARKED))
 			expectClicksInside(t, ctx, text)
-			next := textPieceNext(text.entry, 0)
-			testing.expect_value(t, textOffsetAtPoint(ctx, text, {200, 5}), next)
+			// Beside the line is behind its spaces and before a newline.
+			lineEnd, _ := textLineEnd(text.entry, 0)
+			testing.expect_value(t, textOffsetAtPoint(ctx, text, {200, 5}), lineEnd)
 			box := pieceRangeBox(ctx, text.entry, text.entry.layout.pieces[0], 0, len(MARKED))
 			testing.expect_value(t, box, marked)
 		}
