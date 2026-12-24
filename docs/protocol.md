@@ -524,8 +524,8 @@ admin", also one the server had lost and one whose message was deleted.
   server deletes those without a row, or whose row is in a state that has no such file (a part
   file of a finished blob, any file of a tombstone). Two guards against a wrong restore order
   (#131) keep every such file instead, with a warning: the `attachments` table has no row at
-  all, or more than 10% of the listed files and more than 10 of them are orphans (the files of
-  rows the startup sweep deletes meanwhile count as neither).
+  all, or more than 10% of the listed files and more than 10 of them are orphans (the files that
+  the startup sweep and the tombstone pass delete meanwhile count as neither).
   `HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE` lifts both for one start
   (`docs/server-configuration.md`, Attachments). The sweeper is not guarded: it deletes files
   only with their rows.

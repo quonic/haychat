@@ -382,6 +382,7 @@ MainRouterState_attachmentTombstoneFilesResult :: proc(
 	for blob in result.blobs {
 		MainRouterState_attachmentCancelDownloads(pm, state, blob.blobId, blob.removalKind)
 	}
+	attachmentScanLeaveOut(&state.attachments, result.blobs[:])
 	blobs := make([dynamic]common.DatabaseAttachmentBlob, 0, len(result.blobs))
 	append(&blobs, ..result.blobs[:])
 	attachmentStorageSend(

@@ -259,11 +259,12 @@ the override:
   `ATTACHMENT_ORPHAN_PURGE_FLOOR` in `server/router_attachments.odin`). Up to 10 orphans are
   always deleted, so a stray file in a small directory still goes.
 
-The scan counts only files older than an hour, and not the files of rows the startup sweep
-deletes meanwhile (they go with their rows). `HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE=1` lifts
-both guards for that start, logging `[Attachments] HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE is
-set: deleting N orphan files of M past the guards` when a guard would have kept them. The
-`[Status]` line counts kept orphans as `attachment_orphans_kept`.
+The scan counts only files older than an hour, and neither the files of rows the startup sweep
+deletes meanwhile nor those of the newest 1000 removed attachments, which the server deletes by
+their rows at startup and hourly. `HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE=1` lifts both guards
+for that start, logging `[Attachments] HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE is set: deleting N
+orphan files of M past the guards` when a guard would have kept them. The `[Status]` line
+counts kept orphans as `attachment_orphans_kept`.
 
 Hourly and at startup the server also deletes the files of the newest 1000 removed files that
 are still on a message again, which is how a removal made with
