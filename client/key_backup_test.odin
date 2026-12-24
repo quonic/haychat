@@ -686,18 +686,18 @@ testKeyBackupNames :: proc(t: ^testing.T) {
 			{
 				field = .ServerName,
 				text = "Home\n•  good.example",
-				says = `the name of the server "Home\n•  good.example"`,
+				says = `the name of the server "Home\u000a• \u0020good.example"`,
 			},
 			{
 				field = .ShortName,
 				text = "H\x1b",
-				says = `the short name "H\e" of the server "Never joined"`,
+				says = `the short name "H\u001b" of the server "Never joined"`,
 			},
 			{field = .ServerDisplayName, text = "", ok = true},
 			{
 				field = .ServerDisplayName,
 				text = "A\tB C",
-				says = `your display name "A\tB C" on the server "Never joined"`,
+				says = `your display name "A\u0009B C" on the server "Never joined"`,
 			},
 			{field = .Host, text = "::1", ok = true},
 			{field = .Host, text = ""},
