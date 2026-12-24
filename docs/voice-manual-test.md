@@ -481,7 +481,7 @@ Report anything that differs, with the Windows version and the device names.
 
 **2026-12-24, Windows Server 2025 Standard Evaluation 24H2 (build 26100.32230) in the
 [test VM](windows-vm.md)**, on an AMD Ryzen Threadripper 7960X host: the release archive of `main`
-of that day (protocols 42 to 44) and of the branch `test/windows-vm`, 1920x1080. No physical
+of that day (protocols 42 to 45) and of the branch `test/windows-vm`, 1920x1080. No physical
 machine, no real microphone, speakers, headset or camera. A Linux client on the host was the second
 person.
 

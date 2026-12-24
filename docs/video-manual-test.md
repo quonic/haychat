@@ -305,7 +305,7 @@ no GPU), 8 virtual CPUs of a Threadripper 7960X that other work kept busy; the r
 
 | Check | Result |
 | --- | --- |
-| `haychat-video.dll` | Loads from the release archive. All six tests of `client/vpx` pass on Windows (encode, decode, reading the frame numbers back, conversion and scaling), and so do the client's 673 tests, its video tests among them |
+| `haychat-video.dll` | Loads from the release archive. All six tests of `client/vpx` pass on Windows (encode, decode, reading the frame numbers back, conversion and scaling), and so do the client's 676 tests, its video tests among them |
 | Monitor order | Passed with the one monitor |
 | Each monitor, frame rate | 1920x1080 BGRX, 150 frames at 29.98 fps for `@30` with a moving pointer; the BMP shows the desktop |
 | Pointer | Drawn where it is, with its shape. Custom colour pointers were not tried |
@@ -314,7 +314,7 @@ no GPU), 8 virtual CPUs of a Threadripper 7960X that other work kept busy; the r
 | Secure desktop | Ctrl+Alt+Del for 5 s: one `accessLost`, one `recreated`, the frames went on. `error` kept "access denied" after the return; fixed with this run |
 | Lock | Locked for more than 30 s: the capture ended after 31 s with "screen capture could not get the display back: …", exit status 1 |
 | CPU | Copy 14.6 ms (this adapter has no GPU to copy with), conversion 0.95 ms, together about half of a 30 fps interval |
-| In the client | A screen shared from Windows through a server to a Linux client while the resolution changed: 299 of 299 frames decoded, none lost. Pattern camera and screen both ways, in a public and in an encrypted room, without loss |
+| In the client | A screen shared from Windows through a server to a Linux client while the resolution changed: 299 of 299 frames decoded, none lost; of three later runs one lost 3 of 272, while the host was at three times its load. Pattern camera and screen both ways, in a public and in an encrypted room, without loss |
 | `--camera-probe` | No camera in the VM: it says so and exits cleanly. **A real camera has not been tried on Windows** |
 | Not possible there | Several monitors, mixed GPUs, rotation, HDR, unplugging a monitor, exclusive full screen on a GPU, Remote Desktop |
 
