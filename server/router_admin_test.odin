@@ -628,7 +628,7 @@ testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
 	}
 	invalid := [?]Invalid {
 		{.ClientAdminSetRole, common.ClientAdminSetRolePayload{userId = 0, isAdmin = true}},
-		{.ClientAdminRenameUser, common.ClientAdminRenameUserPayload{userId = 43, nickname = "ab"}},
+		{.ClientAdminRenameUser, common.ClientAdminRenameUserPayload{userId = 43, nickname = "a"}},
 		{
 			.ClientAdminRenameUser,
 			common.ClientAdminRenameUserPayload {

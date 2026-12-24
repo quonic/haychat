@@ -41,16 +41,25 @@ testTypedNamesMustBeClear :: proc(t: ^testing.T) {
 		role := validateAdminRequest({action = .SaveRole, roleName = trimmed})
 		testExpectString(t, role, name[1], "the role name's problem")
 	}
-	_, short := validateDisplayName("李明")
-	testing.expect(t, strings.contains(short, "at least 3 characters"), short)
-	short = validateAdminRequest({action = .Rename, userID = 9, nickname = "李明"})
-	testing.expect(t, strings.contains(short, "at least 3 characters"), short)
+	// Two characters are a name, one is none, however many bytes it has.
+	for name in ([]string{"李明", "Al"}) {
+		_, problem := validateDisplayName(name)
+		testExpectString(t, problem, "", "the problem of a name of two characters")
+		problem = validateAdminRequest({action = .Rename, userID = 9, nickname = name})
+		testExpectString(t, problem, "", "the problem of a rename to two characters")
+	}
+	for name in ([]string{"李", "👩", "A"}) {
+		_, short := validateDisplayName(name)
+		testing.expect(t, strings.contains(short, "at least 2 characters"), short)
+		short = validateAdminRequest({action = .Rename, userID = 9, nickname = name})
+		testing.expect(t, strings.contains(short, "at least 2 characters"), short)
+	}
 
 	_, err := headlessParseOptions({"--name", NAME_TEST_HIDDEN})
 	testing.expect(t, len(err) > 0, "expected --name to be a name that shows what it is")
 	options: HeadlessOptions
-	options, err = headlessParseOptions({"--name", "李小明"})
-	testing.expect(t, err == "" && options.name == "李小明", err)
+	options, err = headlessParseOptions({"--name", "李明"})
+	testing.expect(t, err == "" && options.name == "李明", err)
 }
 
 // A name from before the rule does not stand in the way: every form starts with the name as it
@@ -144,8 +153,8 @@ testNamesThatShowNothing :: proc(t: ^testing.T) {
 	testExpectString(t, userLabel("alice", 7), "alice", "the label of a name")
 
 	invalid := describeConnectFailure(.InvalidName, "", "", "")
-	unusable := describeConnectFailure(.NameUnavailable, "", "李明", "")
-	testExpectString(t, unusable, invalid, "the explanation for a name of two characters")
+	unusable := describeConnectFailure(.NameUnavailable, "", "李\u200b", "")
+	testExpectString(t, unusable, invalid, "the explanation for a name of one character")
 	taken := describeConnectFailure(.NameUnavailable, "", NAME_TEST_HIDDEN, "")
 	testing.expect(t, strings.contains(taken, "already in use"), taken)
 }

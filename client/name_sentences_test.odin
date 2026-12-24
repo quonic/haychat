@@ -20,11 +20,12 @@ import "core:testing"
 // one of the two, a sentence, a text of the source, another safe variable. Each declaration is a
 // variable of its own, so "name := common.nameInText(name)" says nothing about another name outside
 // of its block, and an assignment in the block of the declaration counts as a new one, since it
-// replaces whatever was there. Where the test sees less than a reader does, NAME_EXCEPTIONS says
-// why the place is right.
+// replaces whatever was there. An array is as good as all its elements, and what a procedure such
+// as strings.trim_space gets counts as put into the sentence. Paths are none. Where the test sees
+// less than a reader does, NAME_EXCEPTIONS says why the place is right.
 //
 // It cannot find a name that is called something else, does not follow a value from one procedure
-// into another, and does not know what an address of a variable is used for.
+// into another, and does not know what an address of a variable is used for (append(&parts, name)).
 
 // What the argument is called at its end, in lower case, when it is a name.
 @(private = "file")
@@ -50,22 +51,16 @@ NAME_ENDINGS := [?]string {
 	"who",
 }
 
-// The procedures that put sentences together, also the small ones inside others.
+// The procedures that put sentences together, also the small ones inside others. Those of core:fmt
+// that make a text do too (isTextPrint).
 @(private = "file")
 SENTENCE_PROCEDURES := [?]string {
-	"aprint",
-	"aprintf",
 	"concatenate",
-	"ctprintf",
 	"join",
 	"line",
 	"note",
 	"noteChange",
-	"sbprint",
-	"sbprintf",
 	"text",
-	"tprint",
-	"tprintf",
 	"write_string",
 }
 
@@ -109,24 +104,6 @@ NAME_EXCEPTIONS := [?]NameException {
 		procedure = "State_runContextMenuAction",
 		argument = "file.name",
 		why = "copied, with nothing beside it",
-	},
-	{
-		file = "file_dialog.odin",
-		procedure = "fileDialogShowSave",
-		argument = "suggestedName",
-		why = "a path",
-	},
-	{
-		file = "key_backup_messages.odin",
-		procedure = "keyBackupStagingOpen",
-		argument = "name",
-		why = "a path",
-	},
-	{
-		file = "key_backup_profile.odin",
-		procedure = "joinPath",
-		argument = "name",
-		why = "a path",
 	},
 	{
 		file = "message_cache_file.odin",
@@ -201,18 +178,6 @@ NAME_EXCEPTIONS := [?]NameException {
 		why = "HayChat's own",
 	},
 	{
-		file = "settings_file.odin",
-		procedure = "settingsFileApplyPreferences",
-		argument = "names[now.mode]",
-		why = "HayChat's own",
-	},
-	{
-		file = "settings_file.odin",
-		procedure = "settingsFileApplyPreferences",
-		argument = "names[voice.mode]",
-		why = "HayChat's own",
-	},
-	{
 		file = "ui_script.odin",
 		procedure = "uiScriptParseLine",
 		argument = "name",
@@ -270,6 +235,7 @@ NameScan :: struct {
 	nodes:      [dynamic]NameNode, // Those that are open
 	inSight:    [dynamic]^NameVariable, // The innermost last
 	arguments:  [dynamic]NameValue,
+	lists:      [dynamic]NameValue, // Variables' values that nameScanList has looked at
 	missed:     [dynamic]string,
 	seen:       int,
 }
@@ -291,6 +257,7 @@ NameVariable :: struct {
 NameValue :: struct {
 	expression: ^ast.Expr, // nil: not known, as a parameter's
 	inSight:    []^NameVariable,
+	isElement:  bool, // Put into one place of an array
 }
 
 // The last name of an expression: b of a.b, a.b[1:] and string(a.b), and of a call the procedure's.
@@ -320,9 +287,80 @@ lastNameOf :: proc(expression: ^ast.Expr) -> string {
 @(private = "file")
 putsSentenceTogether :: proc(call: ^ast.Call_Expr) -> bool {
 	called := lastNameOf(call.expr)
-	for procedure in SENTENCE_PROCEDURES {
-		if called == procedure {
+	return isTextPrint(called) || slice.contains(SENTENCE_PROCEDURES[:], called)
+}
+
+// aprintf, tprintln, sbprint and so on, not print and eprintln, which write to the terminal.
+@(private = "file")
+isTextPrint :: proc(called: string) -> bool {
+	for ending in ([?]string{"print", "printf", "println", "printfln"}) {
+		if strings.has_suffix(called, ending) {
+			switch called[:len(called) - len(ending)] {
+			case "a", "b", "ca", "ct", "sb", "t", "w":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// The procedures that names go through, and one that does it with its own (HayChat's texts about a
+// person's key, testSentencesKeepNamesApart).
+@(private = "file")
+makesNamesReady :: proc(called: string) -> bool {
+	switch called {
+	case "nameInText", "namesInText", "quoteName", "e2eeKeyStateText":
+		return true
+	}
+	return false
+}
+
+// Whether something that is called so is a name.
+@(private = "file")
+endsAsName :: proc(called: string) -> bool {
+	if isConstantName(called) {
+		return false
+	}
+	lower := strings.to_lower(called, context.temp_allocator)
+	for ending in NAME_ENDINGS {
+		if strings.has_suffix(lower, ending) {
 			return true
+		}
+	}
+	return false
+}
+
+// Whether a join or concatenate makes a path: it is filepath's, or has a "/" or "\\" of its own.
+@(private = "file")
+makesPath :: proc(call: ^ast.Call_Expr) -> bool {
+	called := lastNameOf(call.expr)
+	if called != "join" && called != "concatenate" {
+		return false
+	}
+	if procedure, isSelector := call.expr.derived.(^ast.Selector_Expr);
+	   isSelector && lastNameOf(procedure.expr) == "filepath" {
+		return true
+	}
+	for argument in call.args {
+		if hasPathSeparator(argument) {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+hasPathSeparator :: proc(expression: ^ast.Expr) -> bool {
+	#partial switch value in expression.derived {
+	case ^ast.Basic_Lit:
+		return value.tok.text == `"/"` || value.tok.text == `"\\"`
+	case ^ast.Ternary_When_Expr:
+		return hasPathSeparator(value.x) && hasPathSeparator(value.y)
+	case ^ast.Comp_Lit:
+		for element in value.elems {
+			if hasPathSeparator(element) {
+				return true
+			}
 		}
 	}
 	return false
@@ -353,17 +391,21 @@ nameIsReady :: proc(value: NameValue, depth := 0) -> bool {
 	case ^ast.Basic_Lit:
 		return true
 	case ^ast.Call_Expr:
-		switch lastNameOf(inner.expr) {
-		case "nameInText", "namesInText", "quoteName":
+		called := lastNameOf(inner.expr)
+		if makesNamesReady(called) {
 			return true
-		case "clone":
-			return len(inner.args) > 0 && nameIsReady({inner.args[0], value.inSight}, depth + 1)
+		}
+		if called == "clone" {
+			return(
+				len(inner.args) > 0 &&
+				nameIsReady({expression = inner.args[0], inSight = value.inSight}, depth + 1) \
+			)
 		}
 		return putsSentenceTogether(inner) // What goes into that one is looked at by itself.
 	case ^ast.Ternary_If_Expr:
 		return(
-			nameIsReady({inner.x, value.inSight}, depth + 1) &&
-			nameIsReady({inner.y, value.inSight}, depth + 1) \
+			nameIsReady({expression = inner.x, inSight = value.inSight}, depth + 1) &&
+			nameIsReady({expression = inner.y, inSight = value.inSight}, depth + 1) \
 		)
 	case ^ast.Ident:
 		variable := nameVariable(value.inSight, inner.name)
@@ -376,30 +418,115 @@ nameIsReady :: proc(value: NameValue, depth := 0) -> bool {
 			}
 		}
 		return true
+	case ^ast.Index_Expr:
+		return namesInListAreReady(inner.expr, value.inSight, depth + 1)
+	case ^ast.Slice_Expr:
+		return namesInListAreReady(inner.expr, value.inSight, depth + 1)
+	case ^ast.Field_Value:
+		return nameIsReady({expression = inner.value, inSight = value.inSight}, depth + 1)
+	case ^ast.Comp_Lit:
+		for element in inner.elems {
+			if !nameIsReady({expression = element, inSight = value.inSight}, depth + 1) {
+				return false
+			}
+		}
+		return len(inner.elems) > 0 // An empty one is filled in some other way.
 	}
 	return false
 }
 
+// Whether a constant or a variable of this procedure is an array of which each element is ready.
+@(private = "file")
+namesInListAreReady :: proc(list: ^ast.Expr, inSight: []^NameVariable, depth: int) -> bool {
+	last := lastNameOf(list)
+	variable: ^NameVariable
+	if _, isIdent := list.derived.(^ast.Ident); isIdent {
+		variable = nameVariable(inSight, last)
+	}
+	if variable == nil {
+		return isConstantName(last)
+	}
+	for value in variable.values {
+		isList := value.isElement
+		if value.expression != nil {
+			_, isLiteral := value.expression.derived.(^ast.Comp_Lit)
+			isList ||= isLiteral
+		}
+		if !isList || !nameIsReady(value, depth + 1) {
+			return false
+		}
+	}
+	return len(variable.values) > 0
+}
+
 // Each part of what is put into a sentence.
 @(private = "file")
-nameScanArgument :: proc(scan: ^NameScan, argument: ^ast.Expr) {
+nameScanArgument :: proc(scan: ^NameScan, argument: ^ast.Expr, inSight: []^NameVariable) {
 	#partial switch value in argument.derived {
 	case ^ast.Paren_Expr:
-		nameScanArgument(scan, value.expr)
+		nameScanArgument(scan, value.expr, inSight)
 	case ^ast.Field_Value:
-		nameScanArgument(scan, value.value)
+		nameScanArgument(scan, value.value, inSight)
 	case ^ast.Comp_Lit:
 		for element in value.elems {
-			nameScanArgument(scan, element)
+			nameScanArgument(scan, element, inSight)
 		}
 	case ^ast.Ternary_If_Expr:
-		nameScanArgument(scan, value.x)
-		nameScanArgument(scan, value.y)
+		nameScanArgument(scan, value.x, inSight)
+		nameScanArgument(scan, value.y, inSight)
 	case ^ast.Or_Else_Expr:
-		nameScanArgument(scan, value.x)
-		nameScanArgument(scan, value.y)
+		nameScanArgument(scan, value.x, inSight)
+		nameScanArgument(scan, value.y, inSight)
 	case:
-		append(&scan.arguments, NameValue{argument, slice.clone(scan.inSight[:])})
+		append(&scan.arguments, NameValue{expression = argument, inSight = inSight})
+		call, isCall := argument.derived.(^ast.Call_Expr)
+		// What goes into another sentence is looked at by itself.
+		if !isCall || endsAsName(lastNameOf(argument)) || putsSentenceTogether(call) {
+			return
+		}
+		called := lastNameOf(call.expr)
+		if makesNamesReady(called) || called == "len" {
+			return
+		}
+		// What any other makes of a name, such as strings.trim_space, is one too.
+		for inner in call.args {
+			nameScanArgument(scan, inner, inSight)
+		}
+	}
+}
+
+// The elements of a variable that is put into a sentence as an array.
+@(private = "file")
+nameScanList :: proc(scan: ^NameScan, argument: NameValue) {
+	list := argument.expression
+	#partial switch value in list.derived {
+	case ^ast.Slice_Expr:
+		list = value.expr
+	case ^ast.Index_Expr:
+		list = value.expr
+	}
+	if _, isIdent := list.derived.(^ast.Ident); !isIdent {
+		return
+	}
+	variable := nameVariable(argument.inSight, lastNameOf(list))
+	if variable == nil {
+		return
+	}
+	values: for value in variable.values {
+		if value.expression == nil {
+			continue
+		}
+		_, isLiteral := value.expression.derived.(^ast.Comp_Lit)
+		if !isLiteral && !value.isElement {
+			continue
+		}
+		for other in scan.lists {
+			if other.expression == value.expression {
+				continue values
+			}
+		}
+		append(&scan.lists, value)
+		nameScanArgument(scan, value.expression, value.inSight)
 	}
 }
 
@@ -414,7 +541,7 @@ nameScanDeclare :: proc(scan: ^NameScan, names, values: []^ast.Expr, isKnown: bo
 		variable.block = nameScanBlock(scan)
 		if !isKnown || len(values) > 0 {
 			value := len(names) == len(values) ? values[index] : nil
-			append(&variable.values, NameValue{value, inSight})
+			append(&variable.values, NameValue{expression = value, inSight = inSight})
 		}
 		append(&scan.inSight, variable)
 	}
@@ -424,17 +551,24 @@ nameScanDeclare :: proc(scan: ^NameScan, names, values: []^ast.Expr, isKnown: bo
 nameScanAssign :: proc(scan: ^NameScan, names, values: []^ast.Expr) {
 	inSight := slice.clone(scan.inSight[:])
 	for name, index in names {
-		if _, isIdent := name.derived.(^ast.Ident); !isIdent {
+		assigned := name
+		element, isElement := name.derived.(^ast.Index_Expr)
+		if isElement {
+			assigned = element.expr
+		}
+		if _, isIdent := assigned.derived.(^ast.Ident); !isIdent {
 			continue
 		}
-		variable := nameVariable(inSight, lastNameOf(name))
+		variable := nameVariable(inSight, lastNameOf(assigned))
 		value := len(names) == len(values) ? values[index] : nil
 		switch {
 		case variable == nil:
+		case isElement:
+			append(&variable.values, NameValue{value, inSight, true})
 		case variable.block == nameScanBlock(scan):
 			nameScanDeclare(scan, {name}, {value}, true)
 		case:
-			append(&variable.values, NameValue{value, inSight})
+			append(&variable.values, NameValue{expression = value, inSight = inSight})
 		}
 	}
 }
@@ -487,9 +621,10 @@ nameScanNode :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 			}
 		}
 	case ^ast.Call_Expr:
-		if putsSentenceTogether(value) {
+		if putsSentenceTogether(value) && !makesPath(value) {
+			inSight := slice.clone(scan.inSight[:])
 			for argument in value.args {
-				nameScanArgument(scan, argument)
+				nameScanArgument(scan, argument, inSight)
 			}
 		}
 	}
@@ -500,17 +635,11 @@ nameScanNode :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 // Looks at what a procedure puts into sentences, once all that its variables get is known.
 @(private = "file")
 nameScanCheck :: proc(scan: ^NameScan) {
-	arguments: for argument in scan.arguments {
-		last := lastNameOf(argument.expression)
-		if isConstantName(last) {
-			continue
-		}
-		lower := strings.to_lower(last)
-		isName := false
-		for ending in NAME_ENDINGS {
-			isName ||= strings.has_suffix(lower, ending)
-		}
-		if !isName {
+	clear(&scan.lists)
+	arguments: for index := 0; index < len(scan.arguments); index += 1 {
+		argument := scan.arguments[index]
+		nameScanList(scan, argument) // Adds arguments
+		if !endsAsName(lastNameOf(argument.expression)) {
 			continue
 		}
 		scan.seen += 1
@@ -670,6 +799,27 @@ passed :: proc(sender, server: string, peer: User) {
 	call(strings.join({"Hi ", peer.nickname, " (5)"}, ""))
 }
 
+others :: proc(state: ^State, nickname: string, kind: Kind) {
+	_ = fmt.tprintf("Hi %s (%d)", strings.trim_space(nickname), len(nickname))
+	_ = fmt.tprintln("Hi", nickname, "(5)")
+	parts := [?]string{"Hi ", nickname, common.nameInText(nickname), " (5)"}
+	_ = strings.join(parts[:], "")
+	more: [2]string
+	more[0] = state.peer
+	_ = strings.concatenate(more[:])
+	labels := [Kind]string{.One = "one", .Two = "two"}
+	kindLabel, constLabel := labels[kind], LABELS[kind]
+	_ = fmt.tprintf("%s %s %s", kindLabel, constLabel, labels[kind])
+	mixed := [2]string{"one", "two"}
+	mixed[1] = nickname
+	mixedLabel := mixed[len(parts) - 3]
+	_ = fmt.tprintf("%s", mixedLabel)
+	fileName := strings.concatenate({state.folderName, "/", nickname})
+	fileName = strings.join({state.folderName, nickname}, "\\")
+	fileName, _ = filepath.join({state.folderName, nickname})
+	fmt.println("Hi", nickname)
+}
+
 excused :: proc(name: string) -> string {
 	return fmt.tprintf("Hi %s", name)
 }
@@ -697,6 +847,12 @@ excused :: proc(name: string) -> string {
 		"a.odin(45) passed: server",
 		"a.odin(45) passed: string(peer.member[:])",
 		"a.odin(46) passed: peer.nickname",
+		"a.odin(50) others: nickname",
+		"a.odin(51) others: nickname",
+		"a.odin(63) others: mixedLabel",
+		// The elements of arrays come last.
+		"a.odin(52) others: nickname",
+		"a.odin(55) others: state.peer",
 	}
 	testing.expect_value(t, len(scan.missed), len(expected))
 	for missed, index in scan.missed[:min(len(scan.missed), len(expected))] {

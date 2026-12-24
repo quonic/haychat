@@ -53,6 +53,14 @@ extern "C" {
 
 #define HCV_MAX_TEMPORAL_LAYERS 3
 
+/* The most bytes a frame should have (#351): what the client can send, 1 MiB less the 18 bytes
+ * that an encrypted room's seal adds. hcv_encoder_encode encodes a picture again, coarser, when
+ * its frame is larger. vpx.MAX_FRAME_BYTES has the same number, and client/vpx's tests compare
+ * the two. A library without it is as good to call, so it came without a new ABI version. */
+#define HCV_MAX_FRAME_BYTES 1048558
+/* How often hcv_encoder_encode encodes one picture for that, at most. */
+#define HCV_MAX_ENCODES_PER_FRAME 3
+
 /* Return values; anything below zero is an error. */
 #define HCV_OK 0
 #define HCV_ERROR_ARGUMENT (-1)
@@ -122,7 +130,9 @@ typedef struct HcvEncodedFrame {
 	uint32_t flags;
 	/* 0 for the base layer. */
 	int32_t temporalID;
-	int32_t reserved;
+	/* How often the picture was encoded: more than once when its frame was larger than
+	 * HCV_MAX_FRAME_BYTES. 0 from a library that never does that. */
+	int32_t encodes;
 	/* The pts passed to hcv_encoder_encode. */
 	int64_t pts;
 } HcvEncodedFrame;
@@ -144,7 +154,11 @@ HCV_EXPORT int32_t hcv_encoder_reconfigure(HcvEncoder *encoder, const HcvEncoder
 /* Changes the target bitrate from the next frame on. */
 HCV_EXPORT int32_t hcv_encoder_set_bitrate(HcvEncoder *encoder, int32_t targetKbps);
 /* Encodes one picture of the configured size. Calls callback for each frame the encoder puts
- * out (at most one per call) and returns how many, or an error. pts must increase. */
+ * out (at most one per call) and returns how many, or an error. pts must increase.
+ *
+ * A frame larger than HCV_MAX_FRAME_BYTES is encoded again as a coarser keyframe, up to
+ * HCV_MAX_ENCODES_PER_FRAME encodes in all, and the frames after it get finer step by step, over
+ * two seconds or more. When the last one is still too large it is put out as it is. */
 HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image, int64_t pts,
 	int32_t forceKeyframe, HcvEncodedFrameCallback callback, void *userdata);
 /* The last error's text; valid until the next call on this encoder. */
