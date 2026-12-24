@@ -49,7 +49,9 @@ set -euo pipefail
 #                   download between client processes while both measure their chat echo
 #                   latency against a baseline, a resume after a reconnect, a cancel, files on
 #                   a room message, an encrypted direct message and an encrypted room, an
-#                   admin removal mid-download and the deploy/sql helpers; then, on a second
+#                   admin removal mid-download and the deploy/sql helpers, and the hourly
+#                   sweep and tombstone passes run on request (the main server is then built
+#                   with -define:HAYCHAT_TEST_SWEEP=true, also under --all); then, on a second
 #                   server with small limits, size and quota refusals, a non-member, a From
 #                   join newcomer, AttachFiles taken away, an uploader killed mid-file, and a
 #                   deleted room's files gone after the startup sweep
@@ -299,6 +301,8 @@ fi
 
 runtime_dir=$(mktemp -d -t haychat-live.XXXXXX)
 server_bin="$runtime_dir/server"
+# The server as released: what the proofs' own second servers and the failed startup run.
+plain_server_bin=$server_bin
 server_log="$runtime_dir/server.log"
 server_pid=""
 
@@ -393,6 +397,13 @@ echo "==> [live] building server"
 server_build_flags=()
 # The measurements time the relay as released.
 [[ "$run_measure" == true || "$run_e2ee_measure" == true ]] && server_build_flags=(-o:speed)
+if [[ "$run_attachments" == true ]]; then
+	# The attachment proof runs the hourly passes in the running server (#144), which only a
+	# build with this define can do; it checks that the plain one cannot.
+	plain_server_bin="$runtime_dir/server-plain"
+	odin build server -out:"$plain_server_bin"
+	server_build_flags+=(-define:HAYCHAT_TEST_SWEEP=true)
+fi
 odin build server "${server_build_flags[@]}" -out:"$server_bin"
 
 database_target="${HAYCHAT_DATABASE_USER:-haychat}@${HAYCHAT_DATABASE_URL:-localhost}"
@@ -478,19 +489,20 @@ fi
 
 # After the GUI and encryption proofs: it switches the server's registration mode (and back, also
 # when it fails), and its restricted account and requests would change what they list. It runs
-# a second server, on a fresh database it creates and drops, from the same binary.
+# a second server, on a fresh database it creates and drops, from the plain server binary.
 if [[ "$run_registration" == true ]]; then
 	echo "==> [live] running dev/registration-proof.sh"
-	run_step 600 "dev/registration-proof.sh" env HAYCHAT_SERVER_BIN="$server_bin" \
+	run_step 600 "dev/registration-proof.sh" env HAYCHAT_SERVER_BIN="$plain_server_bin" \
 		dev/registration-proof.sh 127.0.0.1:12345
 fi
 
 # After the registration proof, which restores the Open mode the attachment clients sign up in.
-# Like it, the attachment proof runs a second server from the same binary, on a fresh database
+# Like it, the attachment proof runs a second server from that binary, on a fresh database
 # it creates and drops (port 12347), with small limits it may restart.
 if [[ "$run_attachments" == true ]]; then
 	echo "==> [live] running dev/attachment-proof.sh"
-	run_step 900 "dev/attachment-proof.sh" env HAYCHAT_SERVER_BIN="$server_bin" \
+	run_step 900 "dev/attachment-proof.sh" env HAYCHAT_SERVER_BIN="$plain_server_bin" \
+		HAYCHAT_ATTACHMENT_PROOF_SERVER_PID="$server_pid" \
 		dev/attachment-proof.sh 127.0.0.1:12345
 fi
 
@@ -617,7 +629,7 @@ if [[ "$run_startup_failure" == true ]]; then
 	failed_log="$runtime_dir/failed-startup.log"
 	failed_status=0
 	HAYCHAT_DATABASE_PORT=1 HAYCHAT_LOG_DIR="$runtime_dir/failed-startup-logs" \
-		timeout --kill-after=10 60 "$server_bin" >"$failed_log" 2>&1 || failed_status=$?
+		timeout --kill-after=10 60 "$plain_server_bin" >"$failed_log" 2>&1 || failed_status=$?
 	if [[ $failed_status -ne 1 ]] || ! grep -aFq "[Startup]" "$failed_log"; then
 		echo "Expected a failed startup to print [Startup] and exit 1, got $failed_status" >&2
 		cat "$failed_log" >&2 || true
