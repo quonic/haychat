@@ -18,8 +18,8 @@ TranscriptUnit :: struct {
 	badge:      string,
 	badgeColor: Color,
 	// A card drawn instead of text (a message's file): name, details, a status line, an
-	// optional progress bar and up to two buttons. A card unit's text is empty, so it is never
-	// selected or copied. nil for a text unit.
+	// optional progress bar and up to two buttons, or a picture (transcript_picture.odin). A card
+	// unit's text is empty, so it is never selected or copied. nil for a text unit.
 	card:       ^TranscriptCard,
 	// A short label drawn after the end of the text (for example "(edited)"), on the last
 	// line when it fits and on a line of its own otherwise. Like the badge it is not part of
@@ -50,6 +50,9 @@ TranscriptCard :: struct {
 	progress:     f32, // 0..1
 	actions:      [TRANSCRIPT_CARD_MAX_ACTIONS]TranscriptCardAction,
 	actionCount:  int,
+	selected:     bool, // the keyboard is on it
+	// Drawn as a picture with one line under it: icon, muted and the progress bar are not used.
+	picture:      ^TranscriptPicture,
 }
 
 TranscriptPos :: struct {

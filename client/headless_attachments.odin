@@ -338,6 +338,52 @@ headlessCommandAttachResume :: proc(harness: ^HeadlessHarness, command: ^Headles
 	)
 }
 
+@(private = "file")
+HeadlessAttachPictureSizeJSON :: struct {
+	ok:       bool,
+	cmd:      string,
+	serverID: int,
+	blobID:   string,
+	width:    int,
+	height:   int,
+}
+
+// attach-picture-size BLOB WIDTHxHEIGHT (#142)
+headlessCommandAttachPictureSize :: proc(
+	harness: ^HeadlessHarness,
+	command: ^HeadlessParsedCommand,
+) {
+	blobId, ok := headlessParseBlob(harness, command, command.args[0])
+	if !ok {
+		return
+	}
+	left, separator, right := strings.partition(command.args[1], "x")
+	width, widthOK := headlessParseNumber(left, int(max(u16)))
+	height, heightOK := headlessParseNumber(right, int(max(u16)))
+	if !widthOK || !heightOK || len(separator) == 0 || (width == 0) != (height == 0) {
+		headlessWriteError(harness, command.name, "usage: attach-picture-size BLOB WIDTHxHEIGHT")
+		return
+	}
+	serverID := harness.state.selected_server_id
+	upload := State_findUploadedAttachment(&harness.state, serverID, blobId)
+	if upload == nil {
+		headlessWriteError(harness, command.name, "That file was not uploaded here")
+		return
+	}
+	upload.width, upload.height = u16(width), u16(height)
+	headlessWriteJSON(
+		harness,
+		HeadlessAttachPictureSizeJSON {
+			ok = true,
+			cmd = command.name,
+			serverID = serverID,
+			blobID = command.args[0],
+			width = width,
+			height = height,
+		},
+	)
+}
+
 // attach-download BLOB OUT... (the raw blob, F1: only the owner's unbound one), or
 // attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT... (protocol 27: file INDEX of a cached
 // message, checked and decrypted).

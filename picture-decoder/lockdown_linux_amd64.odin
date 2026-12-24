@@ -87,15 +87,24 @@ PROT_EXEC :: 4
 @(private = "file")
 MAP_ALLOWED :: 0x02 | 0x10 | 0x20 | 0x4000 | 0x2_0000
 
-// The first steps, which need files: end with the client, be the first to go when memory runs
-// out. Failing here only loses a comfort.
-prepareProcess :: proc() {
-	_ = linux.prctl(PR_SET_PDEATHSIG, uint(linux.Signal.SIGKILL), 0, 0, 0)
+// The first steps, some of which need files: end with the client, be the first to go when memory
+// runs out. False when the client has ended already.
+prepareProcess :: proc(client: linux.Pid) -> bool {
+	if linux.prctl(PR_SET_PDEATHSIG, uint(linux.Signal.SIGKILL), 0, 0, 0) != .NONE {
+		return false
+	}
+	// The signal comes only for a client that ends from now on. One that ended before has left
+	// this process to another parent, and a file that keeps the decoder busy would never let it
+	// notice the closed pipe.
+	if linux.getppid() != client {
+		return false
+	}
 	file, err := linux.open("/proc/self/oom_score_adj", {.WRONLY})
 	if err == .NONE {
 		_, _ = linux.write(file, transmute([]u8)string("1000"))
 		_ = linux.close(file)
 	}
+	return true
 }
 
 // Call it once libraries are loaded, and read input only when it returns true. memoryBytes is
