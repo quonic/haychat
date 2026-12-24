@@ -251,6 +251,7 @@ SQL_TESTS+=,server.testBannedActorsAgainstPostgreSQL
 SQL_TESTS+=,server.testBannedTargetsKeepTheirRolesAgainstPostgreSQL
 SQL_TESTS+=,server.testAdminKeyClaimIsLoggedAgainstPostgreSQL
 SQL_TESTS+=,server.testModeratorBanRemovesFromEncryptedRoomsAgainstPostgreSQL
+SQL_TESTS+=,server.testRefusedStatementsDoNotShowTheRowAgainstPostgreSQL
 SQL_TESTS+=,server.testEncryptionKeyNamesAreTheClientsOnesAgainstPostgreSQL
 SQL_TESTS+=,server.testOutdatedWrapsAreRefusedByNameAgainstPostgreSQL
 SQL_TESTS+=,server.testStoredDirectMessagesNeedNamedKeysAgainstPostgreSQL
