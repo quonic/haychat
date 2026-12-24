@@ -263,7 +263,7 @@ headless harness (`--config-dir`), never by tests.
 
 ```json
 {
-  "format": 5,
+  "format": 6,
   "server_public_key": "<the server's identity key, hex>",
   "users": [
     {
@@ -286,19 +286,23 @@ headless harness (`--config-dir`), never by tests.
   ],
   "direct_conversations": [
     {"peer_user_id": 4, "encrypted": true}
+  ],
+  "cache_files": [
+    {"room_id": 5, "file_id": "<hex, 16 bytes>", "last_sequence": 812},
+    {"peer_user_id": 4, "file_id": "<hex, 16 bytes>", "last_sequence": 77, "erase_at": 1732204800}
   ]
 }
 ```
 
 | Key | Purpose |
 | --- | --- |
-| `format` | The file format, 5 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields; an older file loads as is and is written back as 5). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
+| `format` | The file format, 6 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`; an older file loads as is and is written back as 6). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
 | `server_public_key` | The server the file belongs to; a file for another key is not used for writing |
 | `users[]` | One pin per account (see [Encryption keys](user-guide.md#encryption-keys)): the account's identity and encryption keys as first seen (or as last accepted or trusted), the encryption key's creation time (an older key is refused), whether you marked it verified, and when it was first seen. Since format 5 a pin made from a version 2 bundle (protocol 39) also has `kem_algorithm` (1, ML-KEM-768) and `kem_public_key_sha256`, the SHA-256 of the account's ML-KEM public key: the 1184-byte key itself is not stored (2368 hex characters per pin would make the file about eight times larger) but taken from the server's next bundle whose key hashes to the pin, and kept in memory. A pin without them came from a version 1 bundle and is upgraded with no notice by a newer version 2 bundle with the same identity and X25519 keys; both fields or neither, else the entry does not validate |
 | `direct_conversations[]` | The accounts (`peer_user_id`) with whom an encrypted direct message was sent or opened on this server (`encrypted` true). Such a conversation is never treated as an ordinary unencrypted one again (no silent downgrade); entries are only ever added |
 | `rooms[]` | One entry per encrypted room whose member log this profile verified: the newest verified entry's version (`log_version`) and SHA-256 (`log_head_hash`). A log the server later serves without that exact entry (a fork) or ending before it (a rollback) is refused with "This room's member list was changed on the server". Heads only move forward and are never removed, even when the room is deleted |
-
 | `room_chains[]` | The sender chains of encrypted rooms this profile holds (protocol 19): for a room, an epoch (member log version), a sender and a chain ID, the chain key at `start_index`, from which every later message key of that chain is derived. They come from verified key distributions (this profile's own chains included) and are secret like the private keys in `config.json`. This section is a cache: the server keeps every distribution sealed to its recipients, so a lost file is rebuilt by fetching them again, and old room messages open again. The sending side of a chain is never stored: every run of the client starts new chains, so a message index is never used twice |
+| `cache_files[]` | What this profile last knew of each conversation's [message cache](#message-cache) file, for a room (`room_id`) or a direct conversation (`peer_user_id`): which file it is (`file_id`) and how far it was on the disk (`last_sequence`, the number of its last record). A file that ends earlier, or is another one, is noticed that way. It is brought up to date at most every 10 seconds, after the file itself, so the file may be ahead of it. `erase_at` is when the first message that only the server says is gone is due to be erased, `ended_at` when the profile learned that the account is no longer in the room; both in Unix seconds, and left out when there is nothing. A key backup does not have this list |
 
 A client keeps the key store in memory and saves it whole, so only one client may run on a
 profile directory at a time; the [profile lock](#one-client-per-profile) makes sure of it.
@@ -310,3 +314,47 @@ next contact with each account is a first contact again, the encrypted conversat
 marked again as their messages open, and encrypted rooms' member logs are verified again from
 the start and their chains fetched again; it does not lose messages, because they are sealed to
 the encryption key in `config.json`.
+
+## Message Cache
+
+The client keeps every message of an encrypted room or an encrypted direct conversation that it
+verified and opened (#85; what that means for a user is in the
+[user guide](user-guide.md#messages-kept-on-this-device)). There is no setting and no size limit.
+The files are next to `config.json`:
+
+| Path | Contents |
+| --- | --- |
+| `storage.key` | 48 bytes: `HCSTORKY`, a version, and 32 random bytes, made once per profile, from which the key of every cache file is derived. As secret as `config.json` |
+| `cache/<server fingerprint>/r<room ID>.hcmsgs` | One encrypted room's messages, edits and removals |
+| `cache/<server fingerprint>/d<user ID>.hcmsgs` | The same for the direct conversation with that account |
+| `….hcmsgs.<file ID>.damaged` | The parts of a file that did not read (below) |
+| `….hcmsgs.unreadable-1`, `-2`, … | A whole file that did not open |
+| `storage.key.damaged-<random>` | A `storage.key` that did not read |
+
+Files have mode `0600` and directories `0700`. The layouts are documented at the top of
+`client/message_cache_format.odin`.
+
+- **What a record holds:** the sealed bytes exactly as they arrived, with the sender's signature,
+  the key of that one message, and the identity key the signature was verified with. No chain key
+  and no key of the account is in a cache file.
+- **How it is written.** Records are only added at the end, collected for 50 ms and flushed to the
+  disk together, on a thread of its own. Two things are ever cut off or overwritten: an
+  append that a crash left unfinished, and a record that a deletion names. When more than a
+  quarter of a file (and at least 1 MB) was erased, it is written anew under a new key, read back,
+  and only then takes the old one's place. While that happens the directory needs room for both.
+- **What a damaged file costs.** What is in the damaged part, and nothing around it. The rest goes
+  on in a new file, the damaged part is saved as `….damaged`, and its messages are fetched from the
+  server the next time they are shown. A file that does not belong to this profile, account or
+  conversation, or whose header is damaged, is moved aside as `….unreadable-1`; so is every file
+  when `storage.key` is lost, since they cannot be opened without it. The client never deletes
+  these files by itself. It deletes them with the conversation or the server they belong to; until
+  then they can be deleted by hand while no client runs. Each logs a `[Warning]`.
+- **An older client** does not know these files and leaves them alone, but it uses a key store of
+  format 6 only read-only (above): pins and verified marks it makes are not saved. A cache file
+  or a `storage.key` that a newer client wrote is left as it is, and nothing is cached for it.
+- **Copying a profile** copies the cache with it. Without `storage.key` the copy starts an empty
+  one.
+- **A restored key backup** (above) does not bring messages. Over the same account the cache
+  stays; over another one it is deleted, in the same steps as the key stores: an empty
+  `cache.import-<random>` takes the place of `cache`, which becomes `cache.old-<random>` and is then
+  deleted.

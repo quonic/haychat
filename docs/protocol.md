@@ -1025,7 +1025,7 @@ later protocol can wrap message keys with both (hybrid). Protocol 40 does: see
 - **Making the key.** Each profile keeps a 64-byte ML-KEM seed (`encryption_kem_seed`,
   [client configuration](client-configuration.md#keys)). A profile without one makes it at
   start, keeps its X25519 key and signs a version 2 bundle with a newer `createdAt`.
-- **Pinning.** The [key store](client-configuration.md#key-store) (format 5) pins the ML-KEM
+- **Pinning.** The [key store](client-configuration.md#key-store) (since format 5) pins the ML-KEM
   key's algorithm and SHA-256, not the key; the key itself is kept in memory only, taken from
   `ServerUserKeys` once its digest matches the pin. A version 2 bundle with the pinned identity
   and X25519 keys and a newer `createdAt` upgrades a version 1 pin with no notice and keeps it
@@ -1047,7 +1047,7 @@ seal something to its account.
   (32) ‖ X25519 key (32) ‖ kemAlgorithm (1) ‖ SHA-256(ML-KEM key) (32) ‖ createdAt (u64 LE))`
   (`common.encryptionKeyBundleDigest`, 131 bytes of input). It covers every field the bundle's
   signature covers, but takes the ML-KEM key by its own SHA-256 instead of whole: that hash is
-  what a pin holds, so a client can compute the digest from its key store, and format 5 needs
+  what a pin holds, so a client can compute the digest from its key store, and format 5 needed
   no change. (A hash of the signed bytes themselves could not be compared with a pin.)
 - **At sign-in** the client sends `ClientFetchUserKeyDigests` with every account it has pinned
   on that server, 1 to 64 distinct IDs per request. `ServerUserKeyDigests` answers with

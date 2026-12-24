@@ -140,6 +140,12 @@ Forward secrecy and post-compromise security, deniability (messages are signed, 
 hiding metadata, encrypted file transfer (no file transfer exists), encrypted search, and more
 than one key per account.
 
+**Changed since:** files are encrypted (protocol 27), and #85 plans forward secrecy
+([2026-12-24-forward-secrecy.md](2026-12-24-forward-secrecy.md)). Its first package is there: the
+client keeps the messages it verified in an encrypted cache of its own. That is no forward
+secrecy yet. The keys that open the server's copies all still exist, and whoever gets the disk now
+finds readable history on it as well.
+
 ## 2. Keys
 
 ### 2.1 Identity key (exists)

@@ -8,6 +8,10 @@
 > #288), then F4, F5 and F6. So F4 to F6 are written here for accounts with several devices, and F0
 > to F3 so that devices only have to be added. Protocol and migration numbers are placeholders: each
 > package takes the next free number when it merges.
+>
+> **F1 is built as two pull requests:** F1a, the cache itself (section 4 without the backup), and
+> F1b, backup version 2 with the messages (section 9). Where building it showed that this text was
+> wrong or left something open, the text was corrected; section 4.9 lists what changed.
 
 `main` is at protocol 44 and schema migration 24 (4c7c1b5). Chat is end-to-end encrypted, but
 every encrypted message stays readable for as long as the profile's keys exist: the server keeps
@@ -405,7 +409,7 @@ Body of a Removed record (kind 3)
   0   8   message ID
   8   8   sender's user ID
   16  16  client message ID
-  32  1   who: 1 = the author, signature verified; 2 = the server
+  32  1   who: 1 = the author, signature verified; 2 = the server; 3 = the server lists it again
   33  8   when this client learned of it, Unix µs
   41  64  the delete's signature, or zero
   105 2   e = number of edits
@@ -428,7 +432,7 @@ Body of a cursor record (kind 4), first written by F2
   so an old key in it would open everything after it. The key store has the key at an index that
   is at most behind, and the client derives forward from there.
 - While a message is only hidden, r is 0. A second Removed record with the list is written when it
-  is erased.
+  is erased. One with `who` 3 takes the hiding back (section 4.6).
 - A reader skips record kinds it does not know. A change that older builds must not skip gets a new
   version in the header, and they then leave the file alone.
 
@@ -450,16 +454,21 @@ also have to be encrypted, and the measurements show that nothing here needs a d
   it off. Nothing was reported or deleted for it yet (D12), so the message is fetched again.
 - **A shortened or older file** (D4). The records alone cannot show that the *end* of a file is
   missing. So F1 adds to the key store, per conversation, the `fileId` and the last flushed
-  sequence (`cache_files`, section 4.8). F2 adds the cursor there. They are written after the
-  file's fsync, grouped, at most every 10 seconds, from F3 on in the same write that moves the
-  chain keys forward (step 4 of D12). The file may be ahead of the key store: that is an ordinary
-  crash, and the file's own records win. If it ends before the recorded sequence, or has another
-  `fileId` and does not name the recorded one in `replacesFileId`, it is **damaged**.
+  sequence (`cache_files`, section 4.8), when the first hidden message is due to be erased, and
+  when the account was found to be out of the room (section 4.6). F2 adds the cursor there. They
+  are written after the file's fsync, grouped, at most every 10 seconds, from F3 on in the same
+  write that moves the chain keys forward (step 4 of D12). The file may be ahead of the key store:
+  that is an ordinary crash, and the file's own records win. If it ends before the recorded
+  sequence, or has another `fileId` and does not name the recorded one in `replacesFileId`, it is
+  **damaged**.
 - **A record that does not open** is damage too, unless a Removed record names its sequence as
   erased. The reader looks for the next `"HCR1"` whose record opens, so one bad block loses the
   messages in it and not the rest.
-- **After damage** the client copies the file to `.damaged` once and goes on with the records that
-  open. What happens to the missing ones depends on the package:
+- **After damage** the client writes the parts that do not read to `<file>.<file ID>.damaged` and
+  goes on with the records that open, in a new file. (Not a copy of the whole file: it would keep
+  the text of messages that are deleted later.) A file whose header does not open, or that belongs
+  to another account, server or conversation, is moved to `<file>.unreadable-1`. What happens to
+  the missing ones depends on the package:
   - *F1:* nothing needs to be done. The server has every message, and a missing one is verified,
     opened and appended again when its history page is shown. Nobody sees a notice.
   - *From F2 on:* the client goes back to the last cursor record before the damage, sets the direct
@@ -475,6 +484,8 @@ also have to be encrypted, and the measurements show that nothing here needs a d
 - **Each device has a cache of its own.** Nothing in it is shared between computers.
 - **Two clients on one profile** are already excluded by the profile lock
   (`client/profile_lock.odin`).
+- **The key stores** are written by the same worker, since they are flushed from now on and no
+  fsync may run on the UI thread. Whoever reads one from the disk waits for the worker first.
 - F1 uses the fsync that PR #278 adds to `writeFileAtomically`
   (`FileWriteOption.Flush`, `client/atomic_file.odin` there) for the key store and the header.
   From F4 on, the key store holds keys that nobody else has.
@@ -493,8 +504,12 @@ the signature covers. The server's message ID is only recorded.
 
 Paging, scrolling and read state therefore work as they do now. The worker reads a conversation's
 file when the user opens it or the first message for it arrives, and builds the index of client
-message IDs and chain positions. For 100,000 messages this takes under 0.2 s and an estimated
-10 MB of memory. Nothing is read at startup.
+message IDs and chain positions. For 100,000 messages this takes 0.2 s and 44 MB of memory
+(measured). Nothing is read at startup.
+
+**The page does not wait for the file.** While the file is being read, its rows are verified and
+opened as without a cache, and compared with it afterwards. Only a row that does *not* open waits,
+because the file may have it. So a large file never delays the first page.
 
 **The replay check becomes permanent**, since it no longer depends on what is loaded: a repeated
 client message ID or chain position is noticed also years later.
@@ -507,7 +522,7 @@ about order, gaps, deletes and access would exist twice.
 | Event | What happens to the cache |
 | --- | --- |
 | A verified edit | A new record. Earlier versions stay, for the edit history. |
-| Deleted by its author, signature valid | The message and all its edits are erased at once |
+| Deleted by its author, signature valid (checked with the pin, or with the key the message itself was verified with, when its author has another one now) | The message and all its edits are erased at once |
 | Removed by an admin, an operator, or a tombstone without a valid signature | Hidden at once, erased 7 days later |
 | The server no longer lists a message, without a tombstone (a truncated room log, an operator's SQL) | Treated as removed by the server, once a history page covers its place without it (below) |
 | An admin removes a file | Nothing. The file's key is part of the signed message. The file is gone from the server. |
@@ -524,6 +539,15 @@ older. A member who was removed from a From join room and added again gets pages
 second addition (`DATABASE_HISTORY_SINCE_*`, `server/database.odin:823`), and that must not erase
 what they had read before. Such messages stay in the file and are not shown, because the server's
 list decides what is (D5). From F2 on, the page must also be from the same history (section 8.4).
+
+**Listed again.** If a page or a live update lists a hidden message as a message and not as a
+tombstone, the server has taken its word back, for example after its database was restored. The
+message is shown again, and a Removed record with `who` 3 stops the erasing. A message its author
+deleted never comes back this way.
+
+**A room that ended** is noticed from the room list, and only from one that arrived in this
+session: a client that is offline, or whose sign-in fails, never takes a missing list for an
+empty one.
 
 **Erasing** first appends the Removed record that names the message's records and calls fsync, then
 overwrites their nonces and bodies with zeros and calls fsync again: about 10 ms, whatever the size
@@ -562,11 +586,30 @@ the user guide must name: a stolen disk now holds readable history without askin
 | | F1 | Later |
 | --- | --- | --- |
 | Records | Messages, edits, Removed | F2 writes cursor records, F3 fills in the chain indexes |
-| Key store | The next free format when F1 merges (6 today): `"cache_files": [{"room_id" or "peer_user_id", "file_id", "last_sequence"}]` | Each package that changes the key store takes the next format: F2 for cursors, F3 for chain positions, F4 for encryption keys |
+| Key store | Format 6: `"cache_files": [{"room_id" or "peer_user_id", "file_id", "last_sequence", "erase_at", "ended_at"}]` | Each package that changes the key store takes the next format: F2 for cursors, F3 for chain positions, F4 for encryption keys |
 | What gets into the cache | What the client shows: history pages, live messages, edits | F2: everything |
 | After damage | The history pages fill the gap | Section 4.4 |
 | Leaving a room, removal, server deletion | Section 4.6 | – |
 | Key backup | Version 2: the storage key and the cache files, and the import **Only add the messages this computer lacks** (section 9) | Cursors travel inside the cache files, chain positions and encryption keys inside the key stores. No further version is needed. |
+
+### 4.9 What building it changed
+
+- **A removal can be taken back** (`who` 3, section 4.6). Without it a message the server listed
+  again would be shown for a week and then be erased.
+- **Messages under a new identity key that is not accepted yet are not cached** (section 5). F4
+  has to add it.
+- **`.damaged` holds only what did not read,** and whole files that do not open are moved to
+  `.unreadable-N` (section 4.4).
+- **`cache_files` also has `erase_at` and `ended_at`** (Unix seconds), so that a week can pass
+  while the conversation is never opened.
+- **Rows never wait for the file** (section 4.5), and the index is four times larger than estimated.
+- **A key import over another account** puts an empty cache in place of the old one, in the same
+  steps as the key stores (`cache.import-<random>`, `cache.old-<random>`). F1b fills it.
+- **Only conversations that are encrypted are cached.** Messages sent with "Send without encryption"
+  are not: they have no sealed evidence, and the server can read them anyway. A signed plaintext
+  message could be kept with an evidence kind of its own later.
+- **A Full history room's member who joins late** gets old messages into the cache with the keys
+  that other members forwarded, like everybody else.
 
 ## 5. What "verified" means once the envelope is gone
 
@@ -580,8 +623,10 @@ device on the list which that key signed ([MD] 5.4). The rules stay the same.
 - **A changed encryption key** (F4) does not matter. Signatures use the identity key.
 - **A new identity key that the user has not accepted yet.** Its messages are checked against the
   offered key and cached with it, but not shown until the user accepts it. The keys that open them
-  are deleted like all others, so waiting would lose them. Today such a message is refused, and
-  stays refused in the running client even after the user accepts the key
+  are deleted like all others, so waiting would lose them. *This comes with F4, which deletes those
+  keys.* F1 caches only what it shows: such a message is not cached, and is opened from the server
+  once the user has accepted the key, which F1 makes work without a restart. Before F1 such a
+  message is refused, and stayed refused in the running client even after the user accepted the key
   (`client/e2ee_state.odin:747`).
 - **A changed identity key.** Today, trusting a contact's new identity makes the old envelopes
   unreadable, because their AAD names the old key (`State_directIdentityFor`,
@@ -1615,7 +1660,7 @@ Both bring the cache with them, so the old messages are there. Without a cache, 
 starts with Full history rooms and what comes from then on. From F5 on the server no longer has the
 old messages either, so F5 needs MD6 and backups that contain the messages. Both are there by then.
 
-**The key backup** (PR #278, not merged yet; read at b9fb5b7) gets version 2 with F1:
+**The key backup** (PR #278, read at b9fb5b7) gets version 2 with F1b:
 
 ```
 header, 64 bytes                 as version 1, with version = 2
@@ -1647,7 +1692,7 @@ stream, only if messages = 1     chunks of 64 KiB, the last one shorter, each wi
 - **Importing only the messages.** When the file belongs to the account that is signed in, the
   dialog asks: **Only add the messages this computer lacks** · **Replace everything with the
   backup**. The first one takes the cache files and nothing else: no keys, no settings, no contacts.
-  So it makes no new device either, also after MD5. **F1 builds it.** The signature of every record
+  So it makes no new device either, also after MD5. **F1b builds it.** The signature of every record
   that comes in this way is checked against this computer's pins, since another computer wrote it.
   Without a pin to check with, the client fetches the sender's bundle first, as for any message.
 - **From MD5 on** the second choice is not offered on a computer that is an active device of the
@@ -1888,7 +1933,7 @@ Each package is one pull request that can be reviewed and merged alone.
 | Package | Contents | Protocol | Migration | What the user gets |
 | --- | --- | --- | --- | --- |
 | **F0** Named keys | 7.1, publish limit | yes: envelope version 3 with the hash tree, `ServerSealRefused` | yes: `key_id`, wrap size, position and hashes | No message is sealed to a key its reader lost; smaller room keys |
-| **F1** Message cache | Sections 4 and 5, `storage.key`, the next free key store format, Settings → Storage, backup version 2; after PR #278, which brings the fsync | no | no | Instant history, lasting replay check |
+| **F1** Message cache | F1a: sections 4 and 5, `storage.key`, key store format 6, Settings → Storage. F1b: backup version 2 and the import of messages only (section 9); after PR #278, which brings the fsync | no | no | Instant history, lasting replay check |
 | **F2** Sync | Section 6 | yes | yes: `change_id`, marks | Complete local copy, smaller pages |
 | **F3** Chain keys | 7.2 with its two tables, positions in the backup, ascending indexes checked by the server (D38) | no: one more case of an existing refusal | no | The client no longer keeps the keys that open other people's old room messages (it keeps those of its own chains until F4, D14, and the server has all of them until F5) |
 | **MD1 to MD6** Devices | [MD] 15 | yes | yes | Every computer has its own keys, and a lost one can be locked out |
