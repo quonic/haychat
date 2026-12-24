@@ -25,9 +25,7 @@ viewDirectChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 	composer := view.composer
 	action := DirectComposerAction.None
 	attachClicked := false
-	chips := ComposerChipsAction {
-		removeIndex = -1,
-	}
+	chips := COMPOSER_CHIPS_NO_ACTION
 	if viewMessageEditComposer(state, ctx, &area, serverID, .Direct, peerUserID) {
 		// #76 M3: an inline edit takes the composer's place in every mode (a plaintext
 		// message's edit is signed plaintext, a sealed one's needs the peer's key, D11); files
@@ -66,6 +64,7 @@ viewDirectChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 			}
 			if composer.mode == .SettingUp {
 				viewComposerNoteLine(ctx, &area, composer.note, ctx.theme.fgMuted)
+				viewDirectQueued(ctx, &area, composer)
 			}
 			if composer.mode == .Fallback {
 				if viewDirectFallbackSendRow(ctx, &area, composer, serverID, peerUserID) {
@@ -77,6 +76,7 @@ viewDirectChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 			if len(view.status) > 0 {
 				viewComposerStatusOnly(ctx, &area, view.status)
 			}
+			viewHeldChips(state, ctx, &area, serverID, 0, peerUserID)
 		}
 		if composer.showSwitch {
 			bannerAction := viewDirectEncryptionBanner(ctx, &area, composer, serverID, peerUserID)
@@ -145,6 +145,22 @@ DirectComposerAction :: enum u8 {
 	SwitchOff,
 	Confirm,
 	Cancel,
+}
+
+// The messages waiting for the peer's key (#136), above the note that says what they wait for:
+// they are not in the transcript, which shows what the server stored.
+@(private = "file")
+viewDirectQueued :: proc(ctx: ^ui.Context, area: ^ui.Rect, composer: DirectComposerView) {
+	if len(composer.queued) == 0 {
+		return
+	}
+	lineH := ui.lineHeight(ctx) + ui.dp(ctx, 2)
+	padding := ui.dp(ctx, COMPOSER_PADDING)
+	count := f32(len(composer.queued))
+	rows := ui.shrinkXY(ui.cutBottom(area, lineH * count), padding, 0)
+	for text in composer.queued {
+		ui.label(ctx, ui.cutTop(&rows, lineH), text, ctx.theme.fg)
+	}
 }
 
 // One line of wrapped text along the bottom of area (above what was cut before it).

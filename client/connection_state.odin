@@ -428,6 +428,8 @@ State_accountUpdated :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 		State_noteRoomManagementGained(state, event.serverID)
 	}
 	State_registrationAccountUpdated(state, event.serverID, hadApprove, hadInvites)
+	// An admin's rights in every room went with the role.
+	State_composerRoomsChanged(state, event.serverID)
 }
 
 // "Retry now": connect immediately instead of waiting for the backoff (or after a failure
