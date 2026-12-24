@@ -227,10 +227,8 @@ systemFontLead :: proc(ctx: ^Context, entry: ^TextEntry, marked: MarkedScript) {
 			script = marked.tag
 		}
 	}
-	if ttf.GetTextFont(entry.text) != font || ttf.GetTextScript(entry.text) != script {
-		_ = ttf.SetTextFont(entry.text, font)
-		_ = ttf.SetTextScript(entry.text, script)
-	}
+	entry.leadFont = font
+	entry.script = script
 }
 
 @(private = "file")
@@ -305,6 +303,7 @@ updateSystemFonts :: proc(ctx: ^Context) -> bool {
 	if len(answer.fonts) == 0 {
 		return true // The next frame may ask for the rest of what it misses.
 	}
+	clearLineTexts(ctx)
 	main := ctx.fonts[fonts.askedFont]
 	embedded := &fonts.embedded[fonts.askedFont]
 	if embedded^ == nil {

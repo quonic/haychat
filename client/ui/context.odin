@@ -50,7 +50,10 @@ Context :: struct {
 	pressConsumed:     bool,
 	rightPressTaken:   bool, // A widget took this frame's right press (contextMenuRequested)
 	scrolls:           map[ID]ScrollState,
-	texts:             map[u64]TextEntry,
+	texts:             map[u64]^TextEntry,
+	textLayoutsSize:   int, // In bytes (text_layout.odin)
+	lineTexts:         map[LineKey]LineText,
+	lineTextsSize:     int,
 	emojiTextures:     map[string]EmojiTexture,
 	edit:              TextEditState,
 	editOwner:         ID,
@@ -119,6 +122,7 @@ destroy :: proc(ctx: ^Context) {
 		}
 	}
 	delete(ctx.texts)
+	delete(ctx.lineTexts)
 	delete(ctx.emojiTextures)
 	delete(ctx.scrolls)
 	delete(ctx.clipStack)
