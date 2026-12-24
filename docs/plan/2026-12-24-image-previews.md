@@ -396,7 +396,7 @@ HayChat never falls back to decoding without the isolation. Linux may have pictu
 | Automatic loading | 10 MB, fixed | Covers phone photos and most GIFs |
 | **Show picture** | 32 MB; above it there is only **Save…** | More than the server's usual 25 MiB, but an operator can raise that |
 | Width and height | 16,383 each | The most WebP can have |
-| Pixels, still picture | 16 million | A 12 MP phone photo with room to spare |
+| Pixels, still picture | JPEG and lossy WebP 25 million; PNG, GIF and lossless WebP 16 million | 24 MP is what many phones and cameras take by default. The others need more memory for each pixel. |
 | Pixels, playing animation | 4 million | 1920×1080 is 2 million; larger ones show their first picture |
 | Time, still picture | 5 s for the whole exchange | Largest allowed: 0.4 s here; leaves room for a much slower PC |
 | Time, animation | 5 s to the first picture, 1 s for each further one | |
@@ -408,7 +408,7 @@ classes:
 
 | Class | For | Limit | Measured peak | At once |
 | --- | --- | --- | --- | --- |
-| Normal | One picture, up to 16 MP | 256 MB | 16 MP: PNG 210, lossless WebP 153, WebP 131, JPEG 125 MB | 2 |
+| Normal | One picture | 256 MB | 24 MP: JPEG 129 to 174, lossy WebP 169 MB; 16 MP: PNG 210, lossless WebP 153 MB | 2 |
 | Playing | An animation, up to 4 MP | 96 MB | GIF: 4 to 41 MB (320×240 to 2000×2000) | 4 |
 
 So all decoders together can never take more than 2 × 256 + 4 × 96 MB, about **0.9 GB** (and the
@@ -416,10 +416,9 @@ few MB each program needs to start), and only if someone posts pictures made for
 in the tens of megabytes. The total matters more than the hint to the out-of-memory killer, because
 some desktops (systemd-oomd) end all processes of an application at once, not a single one.
 
-**A picture over 16 MP shows "too large", with Save….** A third class for up to 50 MP was in the
-version before and is left out to keep the first version small. Worth knowing for later: 24 MP is
-the usual size of a camera's photos, and a JPEG or WebP of that size fits the Normal class as it is
-(129 to 174 MB measured; a PNG does not). Allowing it for those two formats is one number.
+**A picture over its limit shows "too large", with Save….** A 24 MP PNG needs more than the 256 MB,
+so PNG and lossless WebP stay at 16 MP; photos are hardly ever sent that way. A third class for up
+to 50 MP was in an earlier version and is left out to keep the first version small.
 
 The size is read from the file's header, by about 100 lines of our own, and checked **before** any
 decoder is called and before anything is allocated. That is what stops decompression bombs. If a
@@ -905,7 +904,7 @@ by hand, `dev/picture-fuzz.sh`, by whoever changes the Odin pin or a decoder.
 | P20 | **EXIF orientation is applied, colour profiles are ignored.** |
 | P21 | **Location and camera data is removed before sending, on by default:** #287, its own package. |
 | P22 | **System libwebp on Linux; on Windows our own pinned build, inside the decoder program.** Missing libwebp turns off only WebP. |
-| P23 | **All decoders together take at most about 0.9 GB**, in two classes with a hard limit each, on the address space. Still pictures over 16 MP are too large at first. |
+| P23 | **All decoders together take at most about 0.9 GB**, in two classes with a hard limit each, on the address space. Still pictures: JPEG and lossy WebP up to 25 MP, the rest up to 16 MP. |
 | P24 | **In Public rooms of a server with open registration, a button.** Per room, **Always load pictures here** turns loading on; on the device, off at first. |
 | P25 | **A picture never looks like HayChat:** always a frame and a plate of another colour, and a bar of our own in the larger view. Pictures are decoded only in the chat and in the larger view. |
 | P26 | **The client trusts nothing the process does:** one deadline for the whole exchange, always kill and then collect, `SIGPIPE` blocked, every field checked. Failures count per sender, not per room. |
@@ -936,11 +935,11 @@ Linux see pictures after I5, on Windows when I2 is in as well.
 In the prototype the playing loop of I6 is about 20 lines in the process and about 100 in the
 client, with the budget. The rest is the rules around it and their tests.
 
-**Made smaller after the second review.** Left out of the first version: a class for pictures over
-16 MP, the plate chosen by the picture's brightness, zoom in the larger view, the picture on the
-upload chip, playing animated WebP, the switch per server and the choice of the size limit, and
-the nightly fuzz run. The separate program is the one change that adds a file, and it is worth it:
-I1 no longer waits for the Windows trial.
+**Made smaller after the second review.** Left out of the first version: a class for pictures up to
+50 MP, the plate chosen by the picture's brightness, zoom in the larger view, the picture on the
+upload chip, playing animated WebP, the switch per server and the choice of the size limit, and the
+nightly fuzz run. The separate program is the one change that adds a file, and it is worth it: I1
+no longer waits for the Windows trial.
 
 **Risks**
 
@@ -954,12 +953,12 @@ I1 no longer waits for the Windows trial.
 - **Swap.** Decoded pictures of encrypted rooms are in memory, as message texts are today, and can
   reach the swap file.
 
-**Follow-ups, not part of this:** photos of 24 MP as JPEG or WebP (section 4); playing animated
-WebP; zoom in the larger view; a small picture on the upload chip; the nightly fuzz run; a
-processor budget per sender; pasting a picture from the clipboard; a limit for automatic loading
-announced by the server; a grid for several pictures; colour profiles; animated PNG; stopping GIFs
-when nobody has touched the computer for some minutes; hiding a picture behind a spoiler; AVIF and
-HEIC (iPhones save HEIC, so a photo sent as such stays a file card).
+**Follow-ups, not part of this:** pictures over the limits of section 4; playing animated WebP;
+zoom in the larger view; a small picture on the upload chip; the nightly fuzz run; a processor
+budget per sender; pasting a picture from the clipboard; a limit for automatic loading announced by
+the server; a grid for several pictures; colour profiles; animated PNG; stopping GIFs when nobody
+has touched the computer for some minutes; hiding a picture behind a spoiler; AVIF and HEIC
+(iPhones save HEIC, so a photo sent as such stays a file card).
 
 ## 13. What the maintainer decided (2026-12-24)
 
@@ -972,6 +971,7 @@ HEIC (iPhones save HEIC, so a photo sent as such stays a file card).
 | Remove location and camera details before sending? | Yes, on by default, as #287 (P21). |
 | May Linux show pictures before Windows? | Yes. |
 | No disk cache at first? | Yes (P12). |
+| How large may a photo be? | JPEG and lossy WebP up to 25 MP from the start, because many phones take 24 MP by default; PNG, GIF and lossless WebP up to 16 MP (P23). |
 | What does Windows show while the process cannot be locked down? | **Only the file card.** A job object alone does not count. Pictures start there once the lock-down works and is proven (P4). |
 | Public rooms on servers where anyone can sign up? | **Pictures do not load by themselves**; the card has **Show picture**. Per room, "always load pictures here", on the device, off at first (P24). The size limit and the rule for direct messages stay. |
 
