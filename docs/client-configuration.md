@@ -146,8 +146,9 @@ Settings → Voice writes the voice keys only when they differ from the default,
 of a default reaches everyone who did not choose otherwise. When the config is read,
 out-of-range numbers are clamped and invalid strings fall back to the default.
 
-A `servers[].short_name` of more than 3 characters or 8 bytes is made again from `name` when the
-config is read.
+A `servers[].short_name` holds at most 3 characters (an emoji may count as several) and 8 bytes.
+When the config is read, a longer one is cut between two characters; one that an older version
+made from `name` is made again.
 
 Video settings follow the same rule: defaults are left unset, an unknown `video_camera_resolution`
 reads as `"720p"` and a rate other than 15 or 30 as the nearer of the two.

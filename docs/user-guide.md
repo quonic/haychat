@@ -91,8 +91,8 @@ on another computer, or to go back to how it was.
   computer has not seen the server's key yet.
 - **A file that is damaged**, was edited to a value HayChat does not take, or comes from a newer
   version is refused as a whole, with the reason, and nothing changes. That includes a name with a
-  space at an end, two spaces in a row, or characters that do not show. An export refuses such a name too and says
-  which one to change.
+  space at an end, two spaces in a row, or characters that do not show. An export refuses such a
+  name too and says which one to change.
 
 ## Connection Status and Reconnecting
 

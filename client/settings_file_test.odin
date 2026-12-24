@@ -763,8 +763,8 @@ testSettingsFileKeepsJoinedNames :: proc(t: ^testing.T) {
 				port = 7,
 				display_name = persian,
 			},
-			// Its automatic short label ends in a joiner, and stays out of the file.
-			Server{id = 2, name = family, short_name = "👨\u200d", host = "b.example", port = 7},
+			// With its automatic short label, which stays out of the file.
+			Server{id = 2, name = family, short_name = "👨", host = "b.example", port = 7},
 		},
 	)
 	defer Config_deinit(&config)
