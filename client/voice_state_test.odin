@@ -880,12 +880,23 @@ testVoiceKickAndBanClearTheRejoinWant :: proc(t: ^testing.T) {
 // Devices of a test: what is plugged in, by name, the first of a kind being the system default.
 // No sound comes of them: the microphone's stream has no device, and SDL knows no output with
 // this ID.
+//
+// Like SDL they keep a default microphone that went: a stream on it stays open, silent, until
+// testVoiceDefaultMoves. So does one that is opened then, while audioHeld is set; otherwise SDL's
+// audio starts anew with the engine and knows only what is there.
 @(private = "file")
 TestVoiceDevices :: struct {
 	using devices:   VoiceDevices,
 	inputs, outputs: []string,
 	refused:         string, // a microphone that is listed but cannot be opened
 	loud:            bool, // a second of a loud tone waits in a microphone when it is opened
+	audioHeld:       bool, // Settings → Voice is open
+	systemDefault:   string, // the default microphone since SDL's audio started
+	followsDefault:  bool, // the microphone was last opened as the default
+	goesOnOpen:      bool, // the microphones go as the next one is opened, but for leftOnOpen
+	leftOnOpen:      []string,
+	afterNone:       []string, // come, and are the default, once an empty list was given
+	lists:           int, // how often the microphones were listed
 	captureOpens:    int,
 	captureName:     string, // the devices last opened, "" for none
 	playbackName:    string,
@@ -905,6 +916,18 @@ testVoiceDevices :: proc(t: ^testing.T) -> TestVoiceDevices {
 			for name in recording ? devices.inputs : devices.outputs {
 				append(names, strings.clone(name))
 			}
+			if !recording {
+				return
+			}
+			devices.lists += 1
+			if len(devices.inputs) == 0 && len(devices.afterNone) > 0 {
+				devices.inputs = devices.afterNone
+				devices.afterNone = {}
+				devices.systemDefault = devices.inputs[0]
+				if devices.followsDefault {
+					devices.captureName = devices.systemDefault
+				}
+			}
 		},
 		openCapture = proc(
 			devices: ^VoiceDevices,
@@ -915,7 +938,10 @@ testVoiceDevices :: proc(t: ^testing.T) -> TestVoiceDevices {
 		) {
 			devices := (^TestVoiceDevices)(devices)
 			devices.captureOpens += 1
-			devices.captureName, fellBack = testVoicePickDevice(devices.inputs, name)
+			testVoiceStartAudio(devices)
+			devices.followsDefault = !voiceDeviceListed(devices.inputs, name)
+			fellBack = devices.followsDefault && name != ""
+			devices.captureName = devices.followsDefault ? devices.systemDefault : name
 			if devices.captureName == "" {
 				_ = SDL.SetError("No default audio device available")
 				return
@@ -931,12 +957,12 @@ testVoiceDevices :: proc(t: ^testing.T) -> TestVoiceDevices {
 				freq     = common.VOICE_SAMPLE_RATE,
 			}
 			stream = SDL.CreateAudioStream(&spec, &spec)
-			if devices.loud {
-				tone := make([]f32, common.VOICE_SAMPLE_RATE, context.temp_allocator)
-				for &sample, index in tone {
-					sample = 0.5 * f32(math.sin(f64(index) * 2 * math.PI * 440 / 48000))
-				}
-				_ = SDL.PutAudioStreamData(stream, raw_data(tone), i32(len(tone) * size_of(f32)))
+			if devices.goesOnOpen {
+				devices.goesOnOpen = false
+				devices.inputs = devices.leftOnOpen
+			}
+			if devices.loud && voiceDeviceListed(devices.inputs, devices.captureName) {
+				testVoicePutTone(stream)
 			}
 			return
 		},
@@ -958,6 +984,42 @@ testVoiceDevices :: proc(t: ^testing.T) -> TestVoiceDevices {
 		capturing = proc(devices: ^VoiceDevices, stream: ^SDL.AudioStream) -> string {
 			return (^TestVoiceDevices)(devices).captureName
 		},
+		defaultInput = proc(devices: ^VoiceDevices) -> string {
+			return (^TestVoiceDevices)(devices).systemDefault
+		},
+	}
+}
+
+// A second of a loud tone.
+@(private = "file")
+testVoicePutTone :: proc(stream: ^SDL.AudioStream) {
+	tone := make([]f32, common.VOICE_SAMPLE_RATE, context.temp_allocator)
+	for &sample, index in tone {
+		sample = 0.5 * f32(math.sin(f64(index) * 2 * math.PI * 440 / 48000))
+	}
+	_ = SDL.PutAudioStreamData(stream, raw_data(tone), i32(len(tone) * size_of(f32)))
+}
+
+// The system makes another microphone its default, and SDL connects a stream that was opened as
+// the default to it, on a thread of its own and without an event. What that microphone hears is
+// in the stream at once.
+@(private = "file")
+testVoiceDefaultMoves :: proc(devices: ^TestVoiceDevices, engine: ^VoiceEngine, name: string) {
+	devices.systemDefault = name
+	if engine == nil || engine.captureStream == nil || !devices.followsDefault {
+		return
+	}
+	devices.captureName = name
+	if devices.loud {
+		testVoicePutTone(engine.captureStream)
+	}
+}
+
+// What SDL finds when its audio starts with an engine: the first microphone is the default.
+@(private = "file")
+testVoiceStartAudio :: proc(devices: ^TestVoiceDevices) {
+	if !devices.audioHeld || devices.systemDefault == "" {
+		devices.systemDefault = len(devices.inputs) > 0 ? devices.inputs[0] : ""
 	}
 }
 
@@ -1329,7 +1391,7 @@ testVoiceFoundMicrophoneIsMuted :: proc(t: ^testing.T) {
 	State_voiceAudioDevicesChanged(&state)
 	testing.expect(t, !State_voiceMicrophoneTick(&state), "expected nothing new")
 	requests := voiceControlTestCount
-	devices.captureName = "Mic"
+	testVoiceDefaultMoves(&devices, state.voice.engine, "Mic")
 	testing.expect(t, State_voiceMicrophoneTick(&state), "expected the voice bar to change")
 	testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, "")
 	testing.expect(t, voiceControlTestCount == requests, "expected the server told nothing")
@@ -1449,7 +1511,7 @@ testVoiceRejoinMutesAnotherMicrophone :: proc(t: ^testing.T) {
 	State_setVoiceMuted(&state, false)
 
 	// The system's default moved while voice ran: that one is the user's then.
-	devices.captureName = "Mic"
+	testVoiceDefaultMoves(&devices, state.voice.engine, "Mic")
 	reconnect(&state, &devices, {"Mic"})
 	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
 
@@ -1464,8 +1526,400 @@ testVoiceRejoinMutesAnotherMicrophone :: proc(t: ^testing.T) {
 		testApplyVoiceParticipants(&state, 934, 2, TEST_VOICE_SELF_USER_ID)
 		testVoiceExpectMicrophone(t, &state, &devices, "Webcam", false, "")
 		// For the next round.
-		devices.captureName = "Mic"
+		devices.inputs = {"Webcam", "Mic"}
+		testVoiceDefaultMoves(&devices, state.voice.engine, "Mic")
+		_ = State_voiceMicrophoneTick(&state)
 	}
+}
+
+@(private = "file")
+testVoiceOnlyMic := [?]string{"Mic"}
+@(private = "file")
+testVoiceTwoOutputs := [?]string{"Speakers", "Headset"}
+
+// Joins voice in room 2 of the server with only "Mic", heard, and loud from then on.
+@(private = "file")
+testVoiceJoinWithMic :: proc(
+	t: ^testing.T,
+	state: ^State,
+	serverID: int,
+	devices: ^TestVoiceDevices,
+	input: string,
+) {
+	State_leaveVoice(state)
+	State_setVoiceMuted(state, false)
+	devices.loud = false
+	devices.inputs = testVoiceOnlyMic[:]
+	devices.outputs = testVoiceTwoOutputs[:]
+	devices.systemDefault = ""
+	testVoiceJoinWithDevices(state, serverID, devices, input, "")
+	testing.expect(
+		t,
+		state.voice.status == .Joined && devices.captureName == "Mic" && !state.voice.muted,
+		"expected voice with the only microphone",
+	)
+	devices.loud = true
+}
+
+// Waits until the engine has taken what it takes of a tone that came at once, which is more than
+// the gate needs to open, and says how much went out. Nothing on the main thread runs meanwhile.
+@(private = "file")
+testVoiceSentAfterTone :: proc(t: ^testing.T, state: ^State, loc := #caller_location) -> u64 {
+	if !testing.expect(t, state.voice.engine != nil, "expected an engine", loc = loc) {
+		return 0
+	}
+	waiting := u64(VOICE_CAPTURE_MAX_BACKLOG_FRAMES)
+	snapshot := testVoiceWaitCaptured(state.voice.engine, waiting)
+	testing.expectf(
+		t,
+		snapshot.stats.framesCaptured >= waiting,
+		"expected the tone to be captured, got %v",
+		snapshot.stats,
+		loc = loc,
+	)
+	return snapshot.stats.framesSent
+}
+
+@(private = "file")
+TEST_VOICE_WEBCAM_FOUND :: "Microphone found: Webcam. You are muted."
+
+// Seen on Windows (#319): the only microphone goes while Settings → Voice is open, which holds
+// SDL's audio. SDL then still opens the default that went, and connects it to the next microphone
+// by itself, without an event. Whatever Settings show, and whenever they are closed: nothing of
+// that microphone goes out, it is taken muted, and one's own comes back as it was. The same goes
+// when the default only stands in for the chosen one.
+@(test)
+testVoiceMutesTheMicrophoneSDLConnects :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(936)
+	defer State_deinit(&state)
+	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
+	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testVoiceControlUseStub()
+	defer testVoiceControlRestore()
+
+	Settings :: enum {
+		Closed,
+		Open,
+		ClosedMeanwhile, // after the microphone went, before the next one comes
+	}
+	devices := testVoiceDevices(t)
+	for input in ([]string{"", "Studio", "Mic"}) {
+		for settings in Settings {
+			for own in ([]bool{false, true}) {
+				devices.audioHeld = settings != .Closed
+				testVoiceJoinWithMic(t, &state, 936, &devices, input)
+				devices.inputs = {}
+				State_voiceAudioDevicesChanged(&state)
+				testing.expectf(
+					t,
+					state.voice.engine != nil &&
+					state.voice.engine.captureStream == nil &&
+					strings.contains(
+						VoiceEngine_microphoneProblem(state.voice.engine),
+						"No default audio device available",
+					),
+					"expected no stream without a microphone (chosen %q, Settings %v)",
+					input,
+					settings,
+				)
+				opens := devices.captureOpens
+				testing.expect(
+					t,
+					!State_voiceRetryMicrophone(&state) && devices.captureOpens == opens,
+					"expected no try without one",
+				)
+				// The loop looks at the list only when the default is another one.
+				lists := devices.lists
+				testing.expect(
+					t,
+					!State_voiceMicrophoneTick(&state) && devices.lists == lists,
+					"expected the list left alone",
+				)
+
+				// The list has it a moment before it is the default.
+				if settings == .ClosedMeanwhile {
+					devices.audioHeld = false
+				}
+				next := own ? "Mic" : "Webcam"
+				devices.inputs = own ? {"Mic"} : {"Webcam"}
+				State_voiceAudioDevicesChanged(&state)
+				_ = State_voiceMicrophoneTick(&state)
+				testVoiceDefaultMoves(&devices, state.voice.engine, next)
+				_ = State_voiceMicrophoneTick(&state)
+				if own {
+					testVoiceExpectMicrophone(
+						t,
+						&state,
+						&devices,
+						"Mic",
+						false,
+						input == "Studio" ? VOICE_DEVICE_FALLBACK_NOTE : "",
+					)
+					continue
+				}
+				testVoiceExpectMicrophone(
+					t,
+					&state,
+					&devices,
+					"Webcam",
+					true,
+					"Microphone found: Webcam. You are muted.",
+				)
+				sent := testVoiceSentAfterTone(t, &state)
+				testing.expectf(
+					t,
+					sent == 0 &&
+					testVoiceLastRequest().kind == .State &&
+					testVoiceLastRequest().muted,
+					"expected nothing sent and the server told (chosen %q, Settings %v), got %d",
+					input,
+					settings,
+					sent,
+				)
+				opens = devices.captureOpens
+				testing.expect(
+					t,
+					!State_voiceMicrophoneTick(&state) && devices.captureOpens == opens,
+					"expected it opened once",
+				)
+			}
+		}
+	}
+}
+
+// Microphones that go while the engine is being opened: what SDL opened then is not kept. And one
+// that is there but refused is tried again only when the list or the default changes.
+@(test)
+testVoiceKeepsNoMicrophoneThatWent :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(937)
+	defer State_deinit(&state)
+	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
+	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testVoiceControlUseStub()
+	defer testVoiceControlRestore()
+
+	devices := testVoiceDevices(t)
+	devices.audioHeld = true
+	FOUND :: "Microphone found: Webcam. You are muted."
+	for left in ([][]string{{}, {"Webcam"}}) {
+		testVoiceJoinWithMic(t, &state, 937, &devices, "")
+		settings := State_voiceSettings(&state)
+		settings.outputDevice = settings.outputDevice == "" ? "Headset" : ""
+		devices.leftOnOpen = left
+		devices.goesOnOpen = true
+		State_applyVoiceSettings(&state, settings)
+		testing.expectf(
+			t,
+			state.voice.engine != nil &&
+			state.voice.engine.captureStream == nil &&
+			len(VoiceEngine_microphoneProblem(state.voice.engine)) > 0,
+			"expected a microphone that went while it was opened to be given up, left %v",
+			left,
+		)
+		devices.inputs = {"Webcam"}
+		State_voiceAudioDevicesChanged(&state)
+		testVoiceDefaultMoves(&devices, state.voice.engine, "Webcam")
+		testing.expect(t, State_voiceMicrophoneTick(&state), "expected the next default")
+		// Without a time in which there was none the default follows the system.
+		none := len(left) == 0
+		testVoiceExpectMicrophone(t, &state, &devices, "Webcam", none, none ? FOUND : "")
+	}
+
+	// The next one comes right after the client has seen that there was none, and SDL has connected
+	// the stream before the engine is closed.
+	testVoiceJoinWithMic(t, &state, 937, &devices, "")
+	devices.inputs = {}
+	devices.afterNone = {"Webcam"}
+	State_voiceAudioDevicesChanged(&state)
+	testVoiceExpectMicrophone(t, &state, &devices, "Webcam", true, FOUND)
+	testVoiceJoinWithMic(t, &state, 937, &devices, "")
+	requests := voiceControlTestCount
+	State_voiceMicrophoneGone(&state)
+	testing.expect(
+		t,
+		sync.atomic_load(&state.voice.engine.muted) &&
+		!state.voice.muted &&
+		voiceControlTestCount == requests,
+		"expected the engine that is about to close kept quiet, and nobody told",
+	)
+
+	testVoiceJoinWithMic(t, &state, 937, &devices, "")
+	devices.inputs = {}
+	State_voiceAudioDevicesChanged(&state)
+	devices.systemDefault = ""
+	_ = State_voiceMicrophoneTick(&state)
+	lists := devices.lists
+	testing.expect(
+		t,
+		!State_voiceMicrophoneTick(&state) && devices.lists == lists,
+		"expected one look for each change of the default",
+	)
+	devices.systemDefault = "Mic"
+	devices.inputs = {"Webcam"}
+	devices.refused = "Webcam"
+	State_voiceAudioDevicesChanged(&state)
+	testVoiceDefaultMoves(&devices, state.voice.engine, "Webcam")
+	opens := devices.captureOpens
+	for _ in 0 ..< 3 {
+		_ = State_voiceMicrophoneTick(&state)
+		State_voiceAudioDevicesChanged(&state)
+	}
+	testing.expectf(
+		t,
+		state.voice.status == .Joined && devices.captureOpens == opens + 1,
+		"expected one try at a default that does not open, got %d",
+		devices.captureOpens - opens,
+	)
+}
+
+// While the client sees a microphone in every list, the system's default is the user's, whichever
+// it is, with Settings open or closed: another default is chosen, theirs goes, or another one is
+// there in the moment it goes. One that was chosen by name is another matter: when it goes, what
+// stands in for it is muted.
+@(test)
+testVoiceFollowsTheSystemsDefault :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(938)
+	defer State_deinit(&state)
+	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
+	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testVoiceControlUseStub()
+	defer testVoiceControlRestore()
+
+	devices := testVoiceDevices(t)
+	FOUND :: "Microphone found: Webcam. You are muted."
+	Change :: enum {
+		Chosen, // both stay
+		Goes, // both were there
+		Swapped, // the other one comes at once
+		SwappedWithOutput, // and the output opens again before the default has moved
+	}
+	for held in ([]bool{true, false}) {
+		for input in ([]string{"", "Mic"}) {
+			for change in Change {
+				devices.audioHeld = held
+				testVoiceJoinWithMic(t, &state, 938, &devices, input)
+				if change == .Chosen || change == .Goes {
+					devices.inputs = {"Mic", "Webcam"}
+					State_voiceAudioDevicesChanged(&state)
+				}
+				if change != .Chosen {
+					devices.inputs = {"Webcam"}
+				}
+				State_voiceAudioDevicesChanged(&state)
+				if change == .SwappedWithOutput {
+					State_voiceRestartEngine(&state, hotplug = true)
+				}
+				testVoiceDefaultMoves(&devices, state.voice.engine, "Webcam")
+				_ = State_voiceMicrophoneTick(&state)
+				if input == "Mic" {
+					stays := change == .Chosen
+					testVoiceExpectMicrophone(
+						t,
+						&state,
+						&devices,
+						stays ? "Mic" : "Webcam",
+						!stays,
+						stays ? "" : FOUND,
+					)
+					sent := stays ? 0 : testVoiceSentAfterTone(t, &state)
+					testing.expectf(t, sent == 0, "%v: expected nothing sent, got %d", change, sent)
+					continue
+				}
+				testVoiceExpectMicrophone(t, &state, &devices, "Webcam", false, "")
+				sent := testVoiceSentAfterTone(t, &state)
+				testing.expectf(t, sent > 0, "%v: expected it to be heard, held %v", change, held)
+
+				// It is the user's now, also after a time without one.
+				devices.inputs = {}
+				State_voiceAudioDevicesChanged(&state)
+				devices.inputs = {"Webcam"}
+				State_voiceAudioDevicesChanged(&state)
+				testVoiceExpectMicrophone(t, &state, &devices, "Webcam", false, "")
+			}
+		}
+	}
+
+	// The one that stood in is the user's once they unmute, whatever is opened again.
+	testVoiceJoinWithMic(t, &state, 938, &devices, "Mic")
+	devices.inputs = {"Webcam"}
+	State_voiceAudioDevicesChanged(&state)
+	State_setVoiceMuted(&state, false)
+	State_voiceRestartEngine(&state, hotplug = true)
+	testVoiceExpectMicrophone(
+		t,
+		&state,
+		&devices,
+		"Webcam",
+		false,
+		VOICE_DEVICE_FALLBACK_NOTE,
+	)
+}
+
+// The microphone test plays the user to themselves only, so it goes on with whatever microphone
+// the system gives it. It ends, with the reason, when there is none, and when voice starts.
+@(test)
+testVoiceMicrophoneTestFollowsAnyMicrophone :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(939)
+	defer State_deinit(&state)
+	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
+	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testVoiceControlUseStub()
+	defer testVoiceControlRestore()
+
+	devices := testVoiceDevices(t)
+	testVoiceJoinWithMic(t, &state, 939, &devices, "")
+	testing.expect(t, !State_startVoiceTest(&state), "expected no test beside voice")
+	State_leaveVoice(&state)
+
+	devices.loud = false
+	devices.audioHeld = true
+	testing.expect(t, State_startVoiceTest(&state), "expected the test to start")
+	engine := state.voicePanel.testEngine
+	testing.expect(t, engine != nil && engine.config.onOutbound == nil, "expected no way out")
+	devices.loud = true
+	devices.inputs = {"Webcam"}
+	testVoiceDefaultMoves(&devices, engine, "Webcam")
+	if engine != nil {
+		snapshot := testVoiceWaitCaptured(engine, u64(VOICE_CAPTURE_MAX_BACKLOG_FRAMES))
+		testing.expectf(
+			t,
+			snapshot.stats.framesSent > 0,
+			"expected the user to hear the next microphone, got %v",
+			snapshot.stats,
+		)
+	}
+	devices.inputs = {}
+	State_voiceAudioDevicesChanged(&state)
+	testing.expectf(
+		t,
+		state.voicePanel.testEngine == nil &&
+		strings.contains(state.voicePanel.testError, "Microphone not available"),
+		"expected the test to end without a microphone, got %q",
+		state.voicePanel.testError,
+	)
+
+	devices.inputs = {"Webcam"}
+	testing.expect(t, State_startVoiceTest(&state), "expected the test to start again")
+	_ = State_joinVoice(&state, 939, 2)
+	testApplyVoiceParticipants(&state, 939, 2, TEST_VOICE_SELF_USER_ID)
+	State_voiceSettingsFrame(&state)
+	testing.expect(
+		t,
+		state.voice.engine != nil && state.voicePanel.testEngine == nil,
+		"expected the test to end beside voice",
+	)
 }
 
 // Whoever joins without a microphone is told why they cannot, as before; the automatic join

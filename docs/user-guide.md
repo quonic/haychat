@@ -603,9 +603,12 @@ the echo of what it plays when WebRTC audio processing is available (see
   not, and so is the one you chose in Settings → Voice. Any other microphone that you plug in
   then is taken muted: the bar says "Microphone found: Webcam C920. You are muted." until you
   press **Unmute**. If your own microphone comes back first, that note goes, but you stay muted
-  until you press **Unmute**. The same goes for another microphone after a reconnect. HayChat
-  tells microphones apart by their names, so two with the same name count as the same one. Joining
-  needs a microphone.
+  until you press **Unmute**. The same goes for another microphone after a reconnect. As long as
+  there is a microphone, **System default** follows your system to another one without muting you,
+  for example when you unplug a headset; if you want to be heard with one microphone only, choose
+  it by name in Settings → Voice: when it goes, any other is taken muted. HayChat tells microphones
+  apart by their names, so two with the same name count as the same one. Joining needs a
+  microphone.
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before
@@ -643,7 +646,7 @@ unencrypted room is not: the server can hear it as it relays it.
 ### Settings → Voice
 
 - Input and output device lists ("System default" first; a chosen device that is unplugged stays
-  listed as "(not connected)", and the default plays meanwhile).
+  listed as "(not connected)", and the default takes its place meanwhile, a microphone muted).
 - Voice activity or push-to-talk, and the push-to-talk key (click it, press a key; Esc cancels).
 - **Noise suppression** and **Echo cancellation** on or off (see below). While echo
   cancellation is unavailable or off, a note at the top of the section says to use headphones.
@@ -655,8 +658,8 @@ unencrypted room is not: the server can hear it as it relays it.
 Every change applies at once: levels, mode and bitrate to the running voice session in place, a
 new device by reopening the audio devices while the session stays joined (listeners do not drop
 what follows). Devices are listed only while the section is open, and refreshed on hotplug; a
-session on a named device that is unplugged reopens on the system default, and returns to the
-named device when it is plugged back in.
+session on a named device that is unplugged reopens on the system default, a microphone muted
+until you press **Unmute**, and returns to the named device when it is plugged back in.
 
 ### Noise suppression
 
