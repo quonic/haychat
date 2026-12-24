@@ -136,6 +136,28 @@ The client's tests need `libopus-0.dll`, `rnnoise.dll`, `haychat-webrtc-apm.dll`
 `haychat-video.dll`, `SDL3.dll` and `SDL3_ttf.dll`: run them with the unpacked archive as the
 working directory. Do not set `SDL_AUDIO_DRIVER` for them, it wins over the driver a test asks for.
 
+The fonts for other scripts (`testWindowsFonts` looks in the VM's own fonts for a character of each
+script, and fails naming the ones without) need only the two SDL libraries of the Odin release:
+
+```sh
+sysroot=$(deploy/windows-sdk-root.sh)
+mkdir -p build/font-tests
+cp "$(odin root)"/vendor/sdl3/SDL3.dll "$(odin root)"/vendor/sdl3/ttf/SDL3_ttf.dll build/font-tests/
+for package in systemfont ui; do
+	odin build client/$package -build-mode:test -target:windows_amd64 -linker:lld \
+		-windows-sdk-root:"$sysroot" -define:ODIN_TEST_THREADS=1 \
+		-out:build/font-tests/${package}_test.exe
+done
+dev/windows-vm.sh ssh 'New-Item -ItemType Directory -Force C:\haychat-test | Out-Null'
+dev/windows-vm.sh copy build/font-tests C:/haychat-test
+for package in systemfont ui; do
+	dev/windows-vm.sh desktop --cwd 'C:\haychat-test\font-tests' -- \
+		"C:\\haychat-test\\font-tests\\${package}_test.exe"
+done
+```
+
+Both must end with "All tests were successful."
+
 ## What Needs a Physical Machine
 
 - Hearing: how voice, noise suppression and echo cancellation sound with a real microphone and

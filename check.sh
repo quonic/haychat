@@ -146,6 +146,12 @@ odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_FAULTS=true \
 echo "==> odin test client/ui"
 odin test client/ui "${test_flags[@]}"
 
+# The system's fonts, with fonts the tests make; without libfontconfig those of the Linux side would
+# only skip.
+echo "==> odin test client/systemfont"
+HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS=${HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS:-1} \
+	odin test client/systemfont "${test_flags[@]}" -vet -strict-style
+
 # The global push-to-talk backends against Xvfb and a mock portal on a private dbus-daemon
 # (dev/install-packages.sh installs them); without them the tests would only skip.
 echo "==> odin test client/hotkey"
