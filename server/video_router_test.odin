@@ -1615,6 +1615,7 @@ testVideoRouterAdminSettings :: proc(t: ^testing.T) {
 	// The startup load: a stored row replaces the defaults, a missing one keeps them.
 	h.state.video.settings = common.VIDEO_SETTINGS_DEFAULT
 	MainRouterState_handleLoadVideoSettingsResult(
+		&h.pm,
 		&h.state,
 		common.DatabaseQueryResponse {
 			success = true,
@@ -1631,6 +1632,7 @@ testVideoRouterAdminSettings :: proc(t: ^testing.T) {
 	)
 	h.state.video.settings = common.VIDEO_SETTINGS_DEFAULT
 	MainRouterState_handleLoadVideoSettingsResult(
+		&h.pm,
 		&h.state,
 		common.DatabaseQueryResponse {
 			success = true,
