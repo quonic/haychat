@@ -195,8 +195,19 @@ collection. No other GUI library is needed.
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
   `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them.
 
+### Bundled Fonts
+
 The UI fonts (Inter, under the SIL Open Font License, and Twemoji, under CC-BY 4.0) are embedded
-into the client binary from `client/assets/fonts/`, where their license files live.
+into the client binary from `client/assets/fonts/`, where their license files live. The Inter
+files are unchanged copies from the family's official release v4.1,
+<https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip> (SHA-256
+`9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`):
+
+| File | In the archive | SHA-256 |
+| --- | --- | --- |
+| `InterVariable.ttf` | `InterVariable.ttf` | `4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf` |
+| `Inter-Bold.ttf` | `extras/ttf/Inter-Bold.ttf` | `288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f` |
+| `Inter-Italic.ttf` | `extras/ttf/Inter-Italic.ttf` | `bbc051dd204b5019a1aa0bc0ae2aa8a05ab13e7a3f979fa357631dc7feb6833a` |
 
 ## Continuous Integration
 

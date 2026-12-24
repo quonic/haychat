@@ -368,6 +368,91 @@ testOverlayFrameStartTakesInputFromTheWidgetsUnderIt :: proc(t: ^testing.T) {
 	assert(!contextMenuRequested(&ctx, idOf("list"), Rect{0, 0, 800, 600}), "expected one taker")
 }
 
+// A popover (not modal) blocks the pointer over it, but a press beside it reaches the widgets
+// and the keyboard stays with them.
+@(test)
+testPopoverLeavesTheKeyboardAndOtherPresses :: proc(t: ^testing.T) {
+	ctx: Context
+	defer delete(ctx.input.events)
+	defer delete(ctx.overlay.events)
+	popoverID := idOf("popover", 1)
+	open :: proc(ctx: ^Context, id: ID, modal: bool) {
+		ctx.overlay.nextID = id
+		ctx.overlay.next = Rect{100, 100, 200, 150}
+		ctx.overlay.nextPopover = !modal
+	}
+	open(&ctx, popoverID, false)
+	assert(overlayDrawn(&ctx), "expected an overlay drawn in this frame")
+	ctx.input.mouseInWindow = true
+	ctx.input.mousePos = Vec2{150, 150}
+	append(&ctx.input.events, KeyPress{key = SDL.K_RETURN})
+	overlayBeginFrame(&ctx)
+	assert(!overlayDrawn(&ctx), "expected none drawn yet in the next frame")
+	assert(!mouseOver(&ctx, Rect{0, 0, 800, 600}), "expected what is under it blocked")
+	assert(
+		len(ctx.input.events) == 1 && len(overlayEvents(&ctx, popoverID)) == 0,
+		"expected the keyboard left to the focused widget",
+	)
+
+	open(&ctx, popoverID, false)
+	ctx.input.mousePos = Vec2{20, 20}
+	ctx.input.mousePressed[.Left] = true
+	overlayBeginFrame(&ctx)
+	assert(!ctx.pressConsumed, "expected a press beside it left to the widgets")
+	assert(overlayPressedOutside(&ctx, popoverID), "expected it reported all the same")
+
+	// The next overlay is modal again: that is the default, not what the last one was.
+	open(&ctx, idOf("menu", 1), true)
+	overlayBeginFrame(&ctx)
+	assert(ctx.pressConsumed && len(ctx.input.events) == 0, "expected a menu to take both")
+}
+
+@(test)
+testScrollRevealMovesAsLittleAsPossible :: proc(t: ^testing.T) {
+	cases := [?]struct {
+		offset, viewH, y, h, expected: f32,
+	} {
+		{100, 200, 150, 20, 0}, // In view
+		{100, 200, 60, 20, -40}, // Above: its top at the view's top
+		{100, 200, 400, 20, 120}, // Below: its bottom at the view's bottom
+		{100, 200, 290, 20, 10}, // Cut by the bottom edge
+		{100, 200, 400, 300, 300}, // Taller than the view: its top
+	}
+	for testCase in cases {
+		delta := scrollRevealDelta(testCase.offset, testCase.viewH, testCase.y, testCase.h)
+		testing.expectf(t, delta == testCase.expected, "expected %v, got %v", testCase, delta)
+	}
+}
+
+@(test)
+testTextCutEndsBetweenCharacters :: proc(t: ^testing.T) {
+	cases := [?]struct {
+		str:      string,
+		size:     int,
+		expected: string,
+	} {
+		{"hello", 9, "hello"},
+		{"hello", 5, "hello"},
+		{"hello", 3, "hel"},
+		{"one two", 4, "one"},
+		{"aéé", 4, "aé"},
+		{"a👨‍👩‍👧b", 8, "a"},
+		{"hello", 0, ""},
+	}
+	for testCase in cases {
+		cut := textCut(testCase.str, testCase.size)
+		testing.expectf(
+			t,
+			cut == testCase.expected,
+			"expected %q cut at %d to be %q, got %q",
+			testCase.str,
+			testCase.size,
+			testCase.expected,
+			cut,
+		)
+	}
+}
+
 @(test)
 testMenuHighlightSkipsDisabledItemsAndWraps :: proc(t: ^testing.T) {
 	enabled := []bool{true, false, true, true}

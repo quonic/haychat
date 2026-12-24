@@ -149,6 +149,7 @@ roomChainTestState :: proc(serverKey: common.IdentityPublicKeyBytes, selfUserID:
 	// The worker's transport carries the account too, for the bridge.
 	state.serverTransports[0].authenticatedUserID = selfUserID
 	state.recordRoomChainNotes = true
+	state.recordMessageEditNotes = true
 	return state
 }
 
@@ -1827,6 +1828,10 @@ testServerTimestampsParseToUnixSeconds :: proc(t: ^testing.T) {
 		{"2024-11-14 21:30:00+05:30", 1731600000, true},
 		{"2024-11-14T16:00:00Z", 0, false},
 		{"not a time", 0, false},
+		{"2024-02-29 00:00:00+00", 1709164800, true},
+		{"2023-02-29 00:00:00+00", 0, false},
+		{"2024-13-01 00:00:00+00", 0, false},
+		{"2024-11-14 24:00:00+00", 0, false},
 	}
 	for c in cases {
 		seconds, ok := parseServerTimestampUnix(c.text)
@@ -2559,7 +2564,7 @@ testRoomChainsSealedEditsOpenOnTheSendersChain :: proc(t: ^testing.T) {
 		)
 	}
 	roomChainTestApply(bob, &listEvent)
-	edits, statuses, loaded := State_messageEdits(
+	edits, statuses, _, loaded := State_messageEdits(
 		bob,
 		ROOM_CHAIN_TEST_SERVER,
 		.Room,
@@ -2622,12 +2627,215 @@ testRoomChainsSealedEditWaitsForItsChain :: proc(t: ^testing.T) {
 		len(roomChainTestOfKind(.RequestKey)) > 0,
 		"expected bob to fetch or ask for the chain",
 	)
+	assert(len(bob.messageEditNotes) == 0, "expected no note while the edit waits")
 	roomChainTestDeliverEnvelope(bob, fresh, 2)
 	entry = roomChainTestEntry(bob, 100)
 	assert(
 		entry.edit.status == .Verified && entry.edit.shownContent == "edited on a new chain",
 		fmt.tprintf("expected the edit opened once the key arrived, got %v", entry.edit.status),
 	)
+	roomChainTestExpectEditNotes(bob, 100)
+}
+
+// The edits noted as settled (#156): exactly one for each of messageIDs, in the room. Clears
+// them.
+@(private = "file")
+roomChainTestExpectEditNotes :: proc(state: ^State, messageIDs: ..int) {
+	assert(
+		len(state.messageEditNotes) == len(messageIDs),
+		fmt.tprintf("expected notes for %v, got %v", messageIDs, state.messageEditNotes),
+	)
+	for messageID in messageIDs {
+		expected := MessageEditNote {
+			.Room,
+			ROOM_CHAIN_TEST_SERVER,
+			ROOM_CHAIN_TEST_ROOM,
+			messageID,
+		}
+		assert(
+			slice.contains(state.messageEditNotes[:], expected),
+			fmt.tprintf("expected a note for %d, got %v", messageID, state.messageEditNotes),
+		)
+	}
+	clear(&state.messageEditNotes)
+}
+
+// #156: one key settles several waiting edits at once, verified and failed: one note each, and
+// none again when the room is opened again.
+@(test)
+testRoomChainsEditsSettledTogetherAreNotedOnceEach :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	roomChainTestEditPair(&pair)
+	for text, index in ([]string{"second", "third"}) {
+		roomChainTestSend(alice, text)
+		sent := roomChainTestLast(.SealedMessage)
+		roomChainTestDeliverMessage(alice, sent, 101 + index)
+		roomChainTestDeliverMessage(bob, sent, 101 + index)
+	}
+
+	// Edits of the first two on a chain bob does not hold yet, and the second one's again as if
+	// it were the third message's.
+	room := State_roomChainRoom(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	RoomChainRoom_dropSending(room)
+	for messageID in 100 ..= 101 {
+		failure := State_editRoomMessage(
+			alice,
+			ROOM_CHAIN_TEST_SERVER,
+			ROOM_CHAIN_TEST_ROOM,
+			messageID,
+			fmt.tprintf("%d, edited", messageID),
+		)
+		assert(failure == "", fmt.tprintf("expected the edit queued, got %q", failure))
+	}
+	fresh := roomChainTestLast(.KeyEnvelope)
+	roomChainTestDeliverEnvelope(alice, fresh, 2)
+	edits := roomChainTestOfKind(.SealedEdit)
+	assert(len(edits) == 2, fmt.tprintf("expected two edits sent, got %d", len(edits)))
+	roomChainTestDeliverEdit(bob, edits[0], 1)
+	roomChainTestDeliverEdit(bob, edits[1], 2)
+	roomChainTestDeliverEdit(bob, edits[1], 3, messageID = 102)
+	for messageID in 100 ..= 102 {
+		assert(
+			roomChainTestEntry(bob, messageID).edit.status == .Pending,
+			fmt.tprintf("expected the edit of %d waiting", messageID),
+		)
+	}
+	assert(len(bob.messageEditNotes) == 0, "expected no note while the edits wait")
+
+	roomChainTestDeliverEnvelope(bob, fresh, 2)
+	assert(
+		roomChainTestEntry(bob, 100).edit.shownContent == "100, edited" &&
+		roomChainTestEntry(bob, 101).edit.shownContent == "101, edited" &&
+		roomChainTestEntry(bob, 102).edit.failure == .Moved,
+		"expected two edits opened and the moved one failed",
+	)
+	roomChainTestExpectEditNotes(bob, 100, 101, 102)
+	State_roomChainsReopenPending(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	State_messageEditsKeysChanged(bob, ROOM_CHAIN_TEST_SERVER)
+	roomChainTestExpectEditNotes(bob)
+}
+
+// A member added to a Full history room reads the latest version of a message from before: the
+// message's chain and the edit's, both bob's, reach carol as alice's forwards, in either order.
+@(test)
+testRoomChainsFullHistoryNewcomerOpensAnEditThroughAForward :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	alice, bob, carol := &trio.alice, &trio.bob, &trio.carol
+	roomChainTestDeliverMessage(alice, trio.fromBob, 700)
+	roomChainTestDeliverMessage(bob, trio.fromBob, 700)
+
+	// bob edits it in his next run, on a chain of its own.
+	room := State_roomChainRoom(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	RoomChainRoom_dropSending(room)
+	failure := State_editRoomMessage(
+		bob,
+		ROOM_CHAIN_TEST_SERVER,
+		ROOM_CHAIN_TEST_ROOM,
+		700,
+		"bob before carol, edited",
+	)
+	assert(failure == "", fmt.tprintf("expected the edit queued, got %q", failure))
+	gamma := roomChainTestLast(.KeyEnvelope)
+	assert(
+		gamma.userID == ROOM_CHAIN_TEST_BOB &&
+		gamma.request.chainID != trio.beta.request.chainID,
+		"expected bob's new chain distributed",
+	)
+	roomChainTestDeliverEnvelope(bob, gamma, 3)
+	roomChainTestDeliverEnvelope(alice, gamma, 3)
+	edit := roomChainTestLast(.SealedEdit)
+	roomChainTestDeliverEdit(bob, edit, 1)
+	roomChainTestDeliverEdit(alice, edit, 1)
+
+	// alice adds carol and forwards every chain she holds, bob's two as RoomKeyForwards.
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	roomChainTestDeliverLog(alice, 2, 3, trio.log[2])
+	forwards: [2]RoomChainTestSent
+	for sent in roomChainTestOfKind(.KeyEnvelope)[before:] {
+		if sent.request.senderUserID != ROOM_CHAIN_TEST_BOB {
+			continue
+		}
+		assert(sent.userID == ROOM_CHAIN_TEST_ALICE, "expected alice to forward bob's chains")
+		forwards[sent.request.chainID == gamma.request.chainID ? 1 : 0] = sent
+	}
+	assert(
+		forwards[0].request.chainID == trio.beta.request.chainID &&
+		forwards[1].request.chainID == gamma.request.chainID,
+		"expected bob's message chain and edit chain forwarded",
+	)
+
+	// carol's history page carries the message with its latest edit.
+	roomChainTestCarolJoins(&trio)
+	page := ClientTransportRuntimeEvent {
+		kind     = .RoomHistoryReceived,
+		serverID = ROOM_CHAIN_TEST_SERVER,
+		roomID   = ROOM_CHAIN_TEST_ROOM,
+	}
+	append(
+		&page.messages,
+		common.StoredChatMessage {
+			id = 700,
+			senderId = ROOM_CHAIN_TEST_BOB,
+			senderNickname = strings.clone("bob"),
+			roomId = ROOM_CHAIN_TEST_ROOM,
+			timestamp = strings.clone("2024-11-14 16:00:05+00"),
+			content = strings.clone(""),
+			clientMessageId = trio.fromBob.request.clientMessageID,
+			sealed = slice.clone(trio.fromBob.request.bytes),
+			editCount = 1,
+			lastEdit = {
+				id = 1,
+				clientMessageId = edit.request.clientMessageID,
+				timestamp = strings.clone("2024-11-14 16:01:00+00"),
+				content = strings.clone(""),
+				sealed = slice.clone(edit.request.bytes),
+			},
+		},
+	)
+	roomChainTestApply(carol, &page)
+	assert(
+		roomChainTestEntry(carol, 700).security.protection == .Pending,
+		"expected the message waiting for its chain",
+	)
+	// The message's chain first: the message opens and its edit waits for the other one.
+	roomChainTestDeliverEnvelope(carol, forwards[0], 50)
+	entry := roomChainTestEntry(carol, 700)
+	assert(
+		entry.content == "bob before carol" &&
+		entry.edit.status == .Pending &&
+		entry.edit.shownEditID == 0,
+		fmt.tprintf("expected the original with its edit waiting, got %v", entry.edit.status),
+	)
+	roomChainTestExpectEditNotes(carol)
+	roomChainTestDeliverEnvelope(carol, forwards[1], 51)
+	entry = roomChainTestEntry(carol, 700)
+	assert(
+		entry.edit.status == .Verified && entry.edit.shownContent == "bob before carol, edited",
+		fmt.tprintf(
+			"expected the edit opened with the forward, got %v %v",
+			entry.edit.status,
+			entry.edit.failure,
+		),
+	)
+	roomChainTestExpectEditNotes(carol, 700)
+	// The forward is a checked chain now, as after a message (#78).
+	held, found := KeyStore_roomChain(
+		&carol.e2ee[0].store,
+		ROOM_CHAIN_TEST_ROOM,
+		2,
+		ROOM_CHAIN_TEST_BOB,
+		gamma.request.chainID,
+	)
+	assert(found && !held.unchecked, "expected the edit to check the forwarded chain")
 }
 
 // ── Checking keys (protocol 34, #78) ─────────────────────────────

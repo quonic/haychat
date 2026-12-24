@@ -1686,6 +1686,69 @@ testDirectPlaintextFallbackSwitchAndBadges :: proc(t: ^testing.T) {
 	)
 }
 
+// The conversation list's summary of a message from alice to bob with only one sealed file.
+// changed: the server lists another blob than the seal names.
+@(private = "file")
+dmTestFileSummary :: proc(
+	alice, bob: ^State,
+	name: string,
+	changed: bool,
+) -> common.DirectConversationSummary {
+	aliceKeys := State_directOpenKeys(alice, DM_E2EE_TEST_SERVER)
+	defer DirectOpenKeys_wipe(&aliceKeys)
+	aliceIdentity, _ := common.identityPublicKeyFromHex(alice.config.public_key)
+	bobIdentity, _ := common.identityPublicKeyFromHex(bob.config.public_key)
+	identityPrivateKey, _ := common.identityPrivateKeyFromHex(alice.config.private_key)
+	bobKeyPair, _, _ := Config_encryptionKey(bob.config)
+	defer common.EncryptionKeyPair_wipe(&bobKeyPair)
+	aliceKEMKey, _ := Config_kemEncapsulationKey(alice.config)
+	bobKEMKey, _ := Config_kemEncapsulationKey(bob.config)
+	layout, _ := common.attachmentEncryptedLayout(1000)
+	sealed := common.SealedAttachment {
+		blobId    = {0 = 7},
+		size      = 1000,
+		name      = name,
+		mediaType = "application/pdf",
+	}
+	fields := common.DirectMessageAADFields {
+		serverIdentityPublicKey    = aliceKeys.serverIdentityPublicKey,
+		senderUserID               = DM_E2EE_TEST_ALICE,
+		recipientUserID            = DM_E2EE_TEST_BOB,
+		senderIdentityPublicKey    = aliceIdentity,
+		recipientIdentityPublicKey = bobIdentity,
+		clientMessageID            = testMessageClientID(610, 1),
+	}
+	envelope: [common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
+	n, err := common.sealDirectMessage(
+		fields,
+		"",
+		aliceKeys.ownKeyPair.publicKey,
+		aliceKEMKey,
+		bobKeyPair.publicKey,
+		bobKEMKey,
+		identityPrivateKey,
+		envelope[:],
+		{sealed},
+	)
+	assert(err == .None, fmt.tprintf("expected the message to seal, got %v", err))
+	summary := common.DirectConversationSummary {
+		peerUserId          = DM_E2EE_TEST_ALICE,
+		peerNickname        = strings.clone("alice"),
+		lastMessageID       = 610,
+		lastSenderId        = DM_E2EE_TEST_ALICE,
+		lastTimestamp       = strings.clone("t"),
+		lastContent         = strings.clone(""),
+		lastClientMessageId = fields.clientMessageID,
+		lastEnvelope        = make([]u8, n),
+	}
+	copy(summary.lastEnvelope, envelope[:n])
+	append(
+		&summary.lastAttachments,
+		common.AttachmentRef{blobId = {0 = changed ? 8 : 7}, size = layout.storedSize},
+	)
+	return summary
+}
+
 @(test)
 testDirectPreviewsOpenFromTheConversationList :: proc(t: ^testing.T) {
 	dmTestBegin()
@@ -1733,6 +1796,24 @@ testDirectPreviewsOpenFromTheConversationList :: proc(t: ^testing.T) {
 		if row.kind == .Conversation {
 			assert(!row.previewUnencrypted, "expected no Unencrypted badge on an encrypted preview")
 		}
+	}
+	// #157: a sealed message's file is named only inside the seal; the list keeps the name for
+	// its preview, and says so when the server changed the files.
+	for changed in ([]bool{false, true}) {
+		fileEvent := ClientTransportRuntimeEvent {
+			kind     = .DirectConversationsReceived,
+			serverID = DM_E2EE_TEST_SERVER,
+		}
+		append(&fileEvent.conversations, dmTestFileSummary(&alice, &bob, "plan.pdf", changed))
+		State_applyRuntimeEvent(&bob, &fileEvent)
+		ClientTransportRuntimeEvent_deinit(&fileEvent)
+		text, _ := State_directPreviewText(
+			&bob,
+			DM_E2EE_TEST_SERVER,
+			State_serverDirectCache(&bob, DM_E2EE_TEST_SERVER).conversations[0],
+		)
+		expected := changed ? common.ATTACHMENT_LIST_CHANGED_MESSAGE : "Attachment: plan.pdf"
+		assert(text == expected, fmt.tprintf("expected %q, got %q", expected, text))
 	}
 	assert(
 		directPreviewUnencrypted({protection = .Signed}, false) &&

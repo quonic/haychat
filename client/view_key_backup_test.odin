@@ -27,7 +27,7 @@ KeysViewTest_init :: proc(test: ^KeysViewTest, state: ^State) {
 	test.surface = SDL.CreateSurface(1280, 600, .RGBA32)
 	test.renderer = SDL.CreateSoftwareRenderer(test.surface)
 	assert(test.renderer != nil, "expected a software renderer")
-	fonts := ui.FontData{FONT_REGULAR, FONT_BOLD, FONT_EMOJI}
+	fonts := ui.FontData{FONT_REGULAR, FONT_BOLD, FONT_ITALIC, FONT_EMOJI}
 	assert(ui.init(&test.ctx, nil, test.renderer, fonts), "expected the UI context")
 	ui.enableAutomation(&test.ctx)
 	test.ctx.input.mouseInWindow = true

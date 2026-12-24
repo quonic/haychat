@@ -1175,7 +1175,7 @@ for a tombstone.
 
 | Event | Example |
 | --- | --- |
-| `message_edited` | `{"event":"message_edited","serverID":1,"kind":"room","conversationID":1,"messageID":31,"senderID":4,"found":true,"editCount":1,"editID":7,"editStatus":"verified","editFailure":"none","content":"the new text"}` (`conversationID` the room, or the DM's other side from this account's view; `found` false for a message this client has not loaded, which its next history page brings; `content` the version shown, which stays the last good one when `editStatus` is `failed` or `pending`; `editFailure` (M2) why it failed: `signature`, `no_key`, `kind`, `sealed`, `not_edit`, `moved`, `attachments`, `empty`, `replayed`, `not_member`, `bad_index`, `log_failed`. A sealed edit printed `pending` is not printed again when it opens: history, `room_opened` and `msg-edits` show it) |
+| `message_edited` | `{"event":"message_edited","serverID":1,"kind":"room","conversationID":1,"messageID":31,"senderID":4,"found":true,"editCount":1,"editID":7,"editStatus":"verified","editFailure":"none","content":"the new text"}` (`conversationID` the room, or the DM's other side from this account's view; `found` false for a message this client has not loaded, which its next history page brings; `content` the version shown, which stays the last good one when `editStatus` is `failed` or `pending`; `editFailure` (M2) why it failed: `signature`, `no_key`, `kind`, `sealed`, `not_edit`, `moved`, `attachments`, `empty`, `replayed`, `not_member`, `bad_index`, `log_failed`. An edit printed `pending`, whether as `message_edited` or in a history, is waiting for the author's pin, its chain key or the room's log; when it settles, `message_edited` is printed for it once, `verified` or `failed` (#156), also when several settle at once, so `wait message_edited` sees it. A `message_edited` that already prints the settled state is not repeated, an edit that a later one replaced while it waited is not printed by itself, and neither is one whose message was deleted) |
 | `message_deleted` | `{"event":"message_deleted","serverID":1,"kind":"dm","conversationID":4,"messageID":40,"senderID":4,"found":true,"deleted":true,"removedByServer":false}` (`removedByServer` true unless the author's signature verified against the pin) |
 | `message_edits` | `{"event":"message_edits","serverID":1,"kind":"room","conversationID":1,"messageID":31,"found":true,"edits":[{"id":7,"timestamp":"2026-11-19 12:00:00.123456+00","status":"verified","content":"the new text"}]}` (only verified edits print their content) |
 
@@ -1188,8 +1188,9 @@ forged one refused) and deleted, a From join newcomer that hears nothing of edit
 messages, a deleted message's file refused ("The message with this file was deleted"), and (M2)
 an encrypted Full history room: a sealed edit opened by the other member with its history, no
 text in the stored edit, a forged seal refused, a member added later reading the latest version
-through the forwarded chain, the author's delete, and an admin's delete read as removed by the
-server.
+through the forwarded chain (sealed on another chain than the message, after its author's
+restart; an edit first printed `pending` must be printed verified exactly once), the author's
+delete, and an admin's delete read as removed by the server.
 
 ## Measurements
 
@@ -1544,7 +1545,8 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `right-click "TEXT"`, `right-click-id NAME [INT...]`, `right-click X Y` | The same lookups as `click`, `click-id` and `click X Y`, with the right mouse button: this opens a context menu (see [Context Menus](#context-menus)). |
 | `hover "TEXT"`, `hover-id NAME [INT...]`, `hover X Y` | The same lookups as `click`, `click-id` and `click X Y`, but only moves the pointer there, pressing nothing: what opens on hover (a tooltip, a message's edit history on "(edited)", see [Message Edits](#message-edits-1)) opens after its delay, so follow it with `wait-text`. Hover somewhere else (e.g. `hover 640 80`) to move the pointer away. |
 | `scroll X Y N` | Moves the pointer to window coordinates X Y and turns the wheel N notches (-100 to 100; positive scrolls the content down), for widgets below the fold of a scrolling screen. |
-| `scroll-until "TEXT" X Y N [TIMEOUT_MS]` | Turns the wheel N notches at a time at X Y (as `scroll`) until TEXT is drawn in view, then succeeds; fails at the timeout. Use it for controls whose place on a long screen depends on what the server lists above them (Server settings → Admin with many accounts), then `click-id` the control. Keep N small enough that one turn moves less than the visible area. |
+| `scroll-until "TEXT" X Y N [TIMEOUT_MS]` | Turns the wheel N notches at a time at X Y (as `scroll`) until TEXT is drawn in view, then succeeds; fails at the timeout. Use it for controls whose place on a long screen depends on what the server lists above them (Server settings → Admin with many accounts), then `click-id` the control. Keep N small enough that one turn moves less than the visible area. The result gives the point of the last turn as `x` and `y`. |
+| `scroll-until "TEXT" "OVER" N [TIMEOUT_MS]` | The same with the wheel over the drawn text OVER (in quotes), looked up again for each turn and required to be drawn, for a scroll area whose own place is not known, such as an edit history (`"Edit history"`, its title). |
 | `type "TEXT"` | Delivers TEXT as one `SDL_EVENT_TEXT_INPUT` to the focused text field (click the field first). In a passphrase field the result line says `"text":"(hidden)"` instead of TEXT. |
 | `key NAME` | Presses and releases a key. Names (any case): `Return`, `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `A`, `C`, `V`, `X`, with optional `Shift+`, `Ctrl+`, `Alt+`, `Gui+`/`Cmd+` prefixes, e.g. `Shift+Return`, `Ctrl+A`. |
 | `screenshot FILE.bmp` | Writes the next frame to FILE as a BMP (SDL has no PNG writer). Convert with `magick FILE.bmp FILE.png`. |
@@ -1749,11 +1751,21 @@ composer with an "Editing message" bar over a field holding the message's text,
 Select the text with `key Ctrl+A` before typing a replacement. An edited message is drawn with
 its latest text and "(edited)" after it, its own drawn text and widget (`room-edited SERVER ROOM
 MESSAGE` / `dm-edited SERVER USER MESSAGE`); `hover "(edited)"` (or a click on it, which pins
-it) opens "Edit history" with "Original" and "Edit N", each with its time, and every version's
-text, so `wait-count 2 "LATEST TEXT"` sees the latest both in the transcript and in the
-history. **Delete message…** opens "Delete message" with `message-delete-confirm SERVER` and
+it) opens "Edit history" with "Original" and "Edit N", each with its local time, and every
+version's text, so `wait-count 2 "LATEST TEXT"` sees the latest both in the transcript and in
+the history. A failed edit has "This edit could not be verified" and its reason under it. A
+history that does not fit scrolls (`scroll-until "Edit N" "Edit history" NOTCHES`: it is drawn
+under its message or, where there is more room, over it, so no fixed point is always on it).
+`key Ctrl+Up` opens the
+newest edited message's history (first that of the message being edited) and then the next older
+one's, `key Ctrl+Down` goes back; an open one, which then says "Esc to close", takes Escape, and
+Up, Down, PageUp and PageDown when it scrolls, and leaves every other key to the field that has
+the keyboard. **Delete message…** opens "Delete message" with `message-delete-confirm SERVER` and
 `message-delete-cancel SERVER`; the message then reads "Message deleted" (the author's signed
-delete) or "Removed by the server" in grey italics.
+delete) or "Removed by the server" in grey italics. The newest message of a direct conversation
+is also drawn under the name in its **Direct Messages** row: its latest version is there a
+second time (`wait-count 2`; a text the row cuts with "…" is still found whole), and so is a
+tombstone's sentence.
 
 ```text
 right-click "my message"
@@ -1955,7 +1967,12 @@ hovers "(edited)" and the history shows the original and both edits, deletes it 
 ("Message deleted"; bob prints `removedByServer` false), and as an admin deletes a message bob
 just posted ("Removed by the server"; bob prints `removedByServer` true). In her encrypted
 conversation with bob she opens an edit with Up and cancels it with Escape, then sends, edits
-(sealed) and deletes a message; bob prints the edit verified and the signed tombstone.
+(sealed) and deletes a message; bob prints the edit verified and the signed tombstone, and the
+preview under bob's name follows both. In between (#157) bob edits a message 20 times: with a
+draft in the composer alice opens its history with Ctrl+Up, scrolls to the last edit, goes back
+with Page Up and on to her own message's history with Ctrl+Up, closes it with Escape and sends
+the draft, which bob must receive; and with an inline edit open, Escape closes the history
+first and the edit only when pressed again.
 Step 16 (#208) is video, on pattern sources only (`video-source`; the window's camera driver is
 SDL's dummy one): alice joins `#general`'s voice, where bob still is; bob starts a 640x360
 pattern camera and her grid shows his tile with pictures; she turns on her own camera from the
@@ -1973,13 +1990,19 @@ own profile through the confirmation, whose button does nothing before its box i
 its first-run screen, through the same confirmation, signs in as alice and opens bob's old
 encrypted message. Neither window may print the passphrase.
 The two windows take screenshots on the way (`01-…` to `84-…`, with some in between such as
-`06b-server-settings.bmp` and `49b-dm-queued.bmp`). The script reads their names from the
-`screenshot` lines of the GUI scripts it generates, deletes any files with those names before the window
-opens, and at the end prints every path and fails naming each one that was not written, so a
-new shot needs no count to update and leftovers from an earlier run never count. They stay in
-`HAYCHAT_UI_SCREENSHOT_DIR` when set and otherwise in a new temporary directory, which disappears with the container under `./dev.sh`; set
+`06b-server-settings.bmp`, `49b-dm-queued.bmp` and `58b-history-long.bmp`). The script reads
+their names from the `screenshot` lines of the GUI scripts it generates, deletes any files with
+those names before the window opens, and at the end prints every path and fails naming each one
+that was not written, so a new shot needs no count to update and leftovers from an earlier run
+never count. They stay in `HAYCHAT_UI_SCREENSHOT_DIR` when set and otherwise in a new temporary
+directory, which disappears with the container under `./dev.sh`; set
 `HAYCHAT_DEV_UI_SCREENSHOTS=DIR` to have `./dev.sh live` or `./dev.sh ci` mount a host
 directory for them.
+Step 18 (#168) needs no server: a plain window (no script, offscreen, with a configuration and
+runtime directory of its own) runs, and a second start on its profile must exit with code 0
+after the window printed that it was asked for; then, with a headless client on the profile, a
+second start must exit with code 1 and "HayChat is already running with this profile" within ten
+seconds, leaving no request behind.
 `dev/ui-smoke.sh 127.0.0.1:12345` also runs on the host against any server.
 
 ## Voice Engine Loopback

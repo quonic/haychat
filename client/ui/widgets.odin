@@ -40,6 +40,29 @@ label :: proc(
 	popClip(ctx)
 }
 
+// A single line like label, but text wider than r ends in "…" instead of being cut mid letter.
+// Automation still finds it by its whole text.
+labelFitted :: proc(
+	ctx: ^Context,
+	r: Rect,
+	str: string,
+	color: Color,
+	font: FontID = .Regular,
+) {
+	if len(str) == 0 || r.w <= 0 || r.h <= 0 {
+		return
+	}
+	text := textGet(ctx, 0, font, str)
+	if textSize(text).x > r.w {
+		text = textGet(ctx, 0, font, textFitted(ctx, font, str, r.w))
+	}
+	height := max(textSize(text).y, lineHeight(ctx, font))
+	automationText(ctx, r, str)
+	pushClip(ctx, r)
+	drawText(ctx, text, Vec2{r.x, r.y + (r.h - height) / 2}, color)
+	popClip(ctx)
+}
+
 // Measures text wrapped to width, for laying out multi-line labels.
 wrappedTextHeight :: proc(ctx: ^Context, str: string, width: f32, font: FontID = .Regular) -> f32 {
 	return textHeight(ctx, textGet(ctx, 0, font, str, width))

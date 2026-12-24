@@ -357,15 +357,19 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   system's save and open dialogs you used and whether they worked.
 - **Editing and deleting:** edit your own messages from their menu and with Up in the empty
   message box, in a room and in a direct message; check that the others see the new text with
-  **(edited)**, that resting on **(edited)** lists every version, that Esc cancels and your
-  half-typed message comes back, and that **Delete message…** leaves "Message deleted" for
-  everyone. Tell us if an edit or a delete ever shows on one computer and not on another.
+  **(edited)**, that resting on **(edited)** (or Ctrl+Up) lists every version with the right
+  local time, that Esc cancels and your half-typed message comes back, and that **Delete
+  message…** leaves "Message deleted" for everyone, also in the grey line under the name in
+  **Direct Messages**. Tell us if an edit or a delete ever shows on one computer and not on
+  another.
 - **Video and screen sharing:** see [Video and Screen Sharing](#video-and-screen-sharing).
 - **Right-click menus:** right-click rooms, people, messages, the server buttons and the message
   box. Try copy, quote, mark as read and send message, and moving through a menu with the arrow
   keys, Enter and Esc.
 - **The window:** resizing, high-DPI screens, typing with an input method (for example
-  Japanese or Chinese), copy and paste.
+  Japanese or Chinese), copy and paste. Start HayChat again while it runs, with its window
+  minimized or behind others: the window comes to the front (on Wayland desktops it may only be
+  marked as asking for attention), and no second one opens.
 
 Anything confusing counts as a problem worth reporting, not only crashes.
 

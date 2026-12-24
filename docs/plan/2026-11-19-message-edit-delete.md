@@ -379,6 +379,8 @@ Strictly sequential, one PR each against `main`, each from fresh `main` after th
   preview in the conversation row's tooltip, `hover` in GUI automation, `dev/ui-smoke.sh` step
   15 and the user and tester guides; departures are under "Notes from M3". Every package is
   done; the follow-ups below are left.
+- 2026-12-24: the follow-ups of #156 and #157 implemented, with no protocol change; the notes
+  above describe the GUI as M3 left it.
 
 ### Follow-ups
 
@@ -389,14 +391,17 @@ Strictly sequential, one PR each against `main`, each from fresh `main` after th
 - (M1) A delete removes the message's edit rows, so their client message IDs and chain indexes
   are no longer reserved on the server (harmless today: clients never reuse them and edit
   signatures have their own label).
-- (M2) No event (in the harness or the client) when a sealed edit printed pending opens later;
-  history, `room_opened` and `msg-edits` show it. The GUI redraws from State, so it shows there.
-- (M2) No unit test for a Full history newcomer reading an edit through a forwarded chain (the
-  live proof covers it).
-- (M3) A visible preview line in the conversation list (today only the row's tooltip).
-- (M3) The history popover does not scroll: past 70 % of the window older edits are left out
-  with a count. Its times are UTC, not the local time zone.
-- (M3) Keep each listed edit's failure reason, so the history can say why for every failed
-  edit, not only the latest.
-- (M3) A real italic face for tombstones (SDL_ttf's slanted regular is rough at small sizes).
-- (M3) No keyboard way to open the edit history, and Up edits only from an empty composer.
+- (M2) Done (#156): no event (in the harness or the client) when a sealed edit printed pending
+  opened later. The harness now prints `message_edited` once more when a waiting edit settled,
+  verified or failed.
+- (M2) Done (#156): a unit test for a Full history newcomer reading an edit through a forwarded
+  chain (`testRoomChainsFullHistoryNewcomerOpensAnEditThroughAForward`).
+- (M3) Done (#157): a visible preview line in the conversation list (the row's second line).
+- (M3) Done (#157): the history popover scrolls, and its times are local, with the offset that
+  held at the time shown.
+- (M3) Done (#157): each listed edit keeps its failure reason (`MessageEditView.editFailures`),
+  so the history says why for every failed edit, not only the latest.
+- (M3) Done (#157): a real italic face for tombstones (`Inter-Italic.ttf`).
+- (M3) Done (#157): Ctrl+Up opens the edit history without the mouse (Ctrl+Up again for an older
+  message, Ctrl+Down for a newer one, Esc closes). It reaches loaded messages only. Up still
+  edits only from an empty composer, so that it moves the caret in a draft.

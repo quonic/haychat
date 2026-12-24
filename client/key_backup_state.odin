@@ -619,6 +619,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 		linkHandoffWatch       = state.linkHandoffWatch,
 		linkHandoffPolledAt    = state.linkHandoffPolledAt,
 		recordDirectNotes      = state.recordDirectNotes,
+		recordMessageEditNotes = state.recordMessageEditNotes,
 		recordRoomLogNotes     = state.recordRoomLogNotes,
 		roomLogChanged         = state.roomLogChanged,
 		recordRoomChainNotes   = state.recordRoomChainNotes,
@@ -652,6 +653,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.linkHandoffWatch = kept.linkHandoffWatch
 	state.linkHandoffPolledAt = kept.linkHandoffPolledAt
 	state.recordDirectNotes = kept.recordDirectNotes
+	state.recordMessageEditNotes = kept.recordMessageEditNotes
 	state.recordRoomLogNotes = kept.recordRoomLogNotes
 	state.roomLogChanged = kept.roomLogChanged
 	state.recordRoomChainNotes = kept.recordRoomChainNotes

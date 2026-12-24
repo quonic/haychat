@@ -9,7 +9,9 @@ package client
 // there is no PID in the file and no stale-lock logic. The file itself stays; it is empty.
 //
 // A second GUI start that only hands a haychat:// link to the running window (main,
-// schemeHandler) does so before it would take the lock, so the hand-off still works.
+// schemeHandler) does so before it would take the lock, so the hand-off still works. One
+// without a link asks the window that holds the profile to come to the front (#168,
+// window_raise.odin) and reports the held lock only when none answers.
 
 import "core:fmt"
 import "core:strings"
@@ -72,8 +74,9 @@ processProfileLock: ProfileLock
 // --config-dir), creating the directory first. AlreadyRunning means another client uses the
 // profile and this one must not start. A lock that cannot be taken for another reason (a file
 // system without locks) is only a warning: the client runs as it did before #81. Calling it
-// again once the lock is held returns Acquired.
-profileLockTakeForProcess :: proc() -> ProfileLockResult {
+// again once the lock is held returns Acquired. With reportHeld false the caller reports
+// AlreadyRunning itself (profileLockReportHeld).
+profileLockTakeForProcess :: proc(reportHeld := true) -> ProfileLockResult {
 	if processProfileLock.held {
 		return .Acquired
 	}
@@ -89,7 +92,9 @@ profileLockTakeForProcess :: proc() -> ProfileLockResult {
 	case .Acquired:
 		processProfileLock = lock
 	case .AlreadyRunning:
-		fmt.eprintfln("[Error] %s (%s)", PROFILE_LOCK_HELD_MESSAGE, profileDir)
+		if reportHeld {
+			profileLockReportHeld()
+		}
 	case .Failed:
 		fmt.eprintln(
 			"[Warning] Could not lock the profile; another client on it could overwrite its",
@@ -98,6 +103,13 @@ profileLockTakeForProcess :: proc() -> ProfileLockResult {
 		)
 	}
 	return result
+}
+
+// Says on stderr that another client uses the current profile directory.
+profileLockReportHeld :: proc() {
+	profileDir := getConfigDir()
+	defer delete(profileDir)
+	fmt.eprintfln("[Error] %s (%s)", PROFILE_LOCK_HELD_MESSAGE, profileDir)
 }
 
 // Whether this process holds its profile's lock, so no other client can be using the profile.
