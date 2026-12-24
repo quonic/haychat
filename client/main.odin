@@ -268,6 +268,12 @@ State_startNetwork :: proc(
 	if state.networkWorker != nil {
 		return
 	}
+	// Here, where the key stores' directory is set and no worker reads the transports yet.
+	for &transport in state.serverTransports {
+		if server, ok := State_serverConfig(state, transport.serverID); ok {
+			transport.renameAccount = State_e2eeWantsRename(state, server^)
+		}
+	}
 	state.networkWorker = ClientNetworkWorker_start(
 		state.serverTransports[:],
 		onEventQueued,

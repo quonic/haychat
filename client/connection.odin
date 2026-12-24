@@ -596,7 +596,13 @@ ClientServerTransport_connected :: proc(
 		attachmentLimits   = transport.authenticatedAttachments,
 		videoSettings      = transport.authenticatedVideo,
 		videoSessionLimits = transport.authenticatedVideoSession,
+		signInDevice       = transport.authenticatedDevice,
+		signedInName       = strings.clone(transport.nickname),
 	}
+	// The event has them now. The account has the name if this sign-in asked for it, so the next
+	// one does not ask again.
+	transport.authenticatedDevice = {}
+	transport.renameAccount = false
 	if transport.connection.newlyPinned {
 		event.serverPublicKey = strings.clone(transport.pinnedServerPublicKey)
 		event.serverFingerprint = strings.clone(transport.pinnedServerFingerprint)
@@ -669,6 +675,25 @@ ClientServerTransport_sessionEnded :: proc(
 	event, _ := ClientServerTransport_connectFailed(transport, now, message)
 	event.kind = .SessionEnded
 	event.detail = strings.clone(reason)
+	return event, true
+}
+
+// ServerDeviceRefused in a session (protocol 50, #86): this device cannot stay signed in, for
+// instance because it was just removed from the account. It ends like a kick and is not retried.
+ClientServerTransport_deviceRefused :: proc(
+	transport: ^ClientServerTransport,
+	now: time.Tick,
+	refusal: common.DeviceRefusal,
+) -> (
+	ClientTransportRuntimeEvent,
+	bool,
+) {
+	event, _ := ClientServerTransport_connectFailed(
+		transport,
+		now,
+		common.deviceRefusalMessage(refusal),
+	)
+	event.kind = .SessionEnded
 	return event, true
 }
 

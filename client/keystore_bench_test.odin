@@ -66,19 +66,18 @@ testKeyStoreBench :: proc(t: ^testing.T) {
 
 @(private = "file")
 keyStoreBenchPin :: proc(index: int) -> KeyPin {
-	pin := KeyPin {
-		userID    = index + 2,
+	bundle := common.UserKeyBundle {
+		userId    = index + 2,
 		createdAt = 1_764_806_400,
-		firstSeen = 1_764_806_400,
 	}
 	// Distinct, non-trivial keys: hex encoding costs the same for any value.
-	for &b, position in pin.identityPublicKey {
+	for &b, position in bundle.identityPublicKey {
 		b = u8(index * 31 + position * 7)
 	}
-	for &b, position in pin.encryptionPublicKey {
+	for &b, position in bundle.encryptionPublicKey {
 		b = u8(index * 17 + position * 13 + 1)
 	}
-	return pin
+	return testKeyPin(bundle)
 }
 
 // One row: a store of len(kemKeys) pins, with ML-KEM digests when withKEM is set.
@@ -90,7 +89,7 @@ keyStoreBenchRun :: proc(
 	withKEM: bool,
 ) {
 	pins := len(kemKeys)
-	path := fmt.aprintf("%s/format5-%d-%v.json", dir, pins, withKEM)
+	path := fmt.aprintf("%s/format6-%d-%v.json", dir, pins, withKEM)
 	store := KeyStore {
 		loaded          = true,
 		serverPublicKey = serverKey,
@@ -101,8 +100,9 @@ keyStoreBenchRun :: proc(
 	for index in 0 ..< pins {
 		pin := keyStoreBenchPin(index)
 		if withKEM {
-			pin.kemAlgorithm = .MLKEM768
-			pin.kemDigest = common.kemPublicKeyDigest(common.KEMPublicKeyBytes(kemKeys[index]))
+			bundle := &pin.bundles[0]
+			bundle.kemAlgorithm = .MLKEM768
+			bundle.kemDigest = common.kemPublicKeyDigest(common.KEMPublicKeyBytes(kemKeys[index]))
 		}
 		append(&store.pins, pin)
 	}
@@ -137,7 +137,7 @@ keyStoreBenchRun :: proc(
 	}
 	loadMS := time.duration_milliseconds(time.tick_since(started)) / KEY_STORE_BENCH_ITERATIONS
 
-	// What filling the in-memory keys costs (e2ee_state.odin keyPinTakeKEMKey for every pin):
+	// What filling the in-memory keys costs (KeyPin_takeKeys for every pin):
 	// one parse with its modulus check and one digest per key.
 	fillMS := 0.0
 	if withKEM {
@@ -145,16 +145,20 @@ keyStoreBenchRun :: proc(
 		for _ in 0 ..< KEY_STORE_BENCH_ITERATIONS {
 			for &pin, index in store.pins {
 				key := common.KEMPublicKeyBytes(kemKeys[index])
-				assert(common.kemPublicKeyDigest(key) == pin.kemDigest, "expected the digest")
-				pin.kemKeyLoaded = common.kemPublicKeyParse(.MLKEM768, key, &pin.kemKey)
-				assert(pin.kemKeyLoaded, "expected the ML-KEM key to parse")
+				bundle := &pin.bundles[0]
+				assert(common.kemPublicKeyDigest(key) == bundle.kemDigest, "expected the digest")
+				if bundle.kemKey == nil {
+					bundle.kemKey = new(mlkem.Encapsulation_Key)
+				}
+				parsed := common.kemPublicKeyParse(.MLKEM768, key, bundle.kemKey)
+				assert(parsed, "expected the ML-KEM key to parse")
 			}
 		}
 		fillMS =
 			time.duration_milliseconds(time.tick_since(started)) / KEY_STORE_BENCH_ITERATIONS
 	}
 	fmt.printfln(
-		"[keystore-bench] | 5, %s | %d | %d | %.2f | %.2f | %.2f | %s |",
+		"[keystore-bench] | 6, %s | %d | %d | %.2f | %.2f | %.2f | %s |",
 		withKEM ? "v2 pins" : "v1 pins",
 		pins,
 		keyStoreBenchFileSize(path),

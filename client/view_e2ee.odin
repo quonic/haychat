@@ -63,7 +63,7 @@ viewE2EEKeyBanner :: proc(
 	accentW := ui.dp(ctx, 3)
 	textW := area.w - padding * 4 - accentW
 	textH := ui.wrappedTextHeight(ctx, view.text, textW)
-	hasActions := view.showVerify || view.showTrust || view.showDismiss
+	hasActions := view.showVerify || view.showTrust
 	actionsH := hasActions ? ui.dp(ctx, ROW_HEIGHT) + ui.dp(ctx, PANEL_PADDING) : 0
 	outer := ui.cutTop(area, textH + actionsH + padding * 3)
 	box := ui.shrinkXY(outer, padding, 0)
@@ -81,7 +81,7 @@ viewE2EEKeyBanner :: proc(
 	}
 	_ = ui.cutTop(&content, ui.dp(ctx, PANEL_PADDING))
 	row := ui.cutTop(&content, ui.dp(ctx, ROW_HEIGHT))
-	verify, trust, dismiss := false, false, false
+	verify, trust := false, false
 	if view.showVerify {
 		verify = viewE2EEButton(
 			ctx,
@@ -100,22 +100,11 @@ viewE2EEKeyBanner :: proc(
 			false,
 		)
 	}
-	if view.showDismiss {
-		dismiss = viewE2EEButton(
-			ctx,
-			&row,
-			ui.idOf("key-banner-dismiss", serverID, peerUserID),
-			"Dismiss",
-			false,
-		)
-	}
 	switch {
 	case verify:
 		State_openVerifyDialog(state, serverID, peerUserID)
 	case trust:
 		State_e2eeTrustNewKey(state, serverID, peerUserID)
-	case dismiss:
-		State_e2eeDismissNotice(state, serverID, peerUserID)
 	}
 }
 

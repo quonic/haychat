@@ -994,6 +994,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 			event.userKeys[:],
 			event.missingUserIDs[:],
 			event.outdatedUserIDs[:],
+			event.userDeviceLists[:],
 		)
 		State_directKeysChanged(state, event.serverID)
 	case .UserKeyDigestsReceived:
@@ -1007,6 +1008,19 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_directKeysChanged(state, event.serverID)
 	case .UserKeyChanged:
 		State_e2eeUserKeyChanged(state, event.serverID, event.userKey)
+		State_directFetchOpenPeerKey(state, event.serverID)
+		State_directKeysChanged(state, event.serverID)
+	case .DeviceListsReceived:
+		State_e2eeReceiveDeviceLists(
+			state,
+			event.serverID,
+			event.peerUserID,
+			event.deviceListsResult,
+			event.deviceLists[:],
+		)
+		State_directKeysChanged(state, event.serverID)
+	case .UserDevicesChanged:
+		State_e2eeUserDevicesChanged(state, event.serverID, event.peerUserID)
 		State_directFetchOpenPeerKey(state, event.serverID)
 		State_directKeysChanged(state, event.serverID)
 	case .None:

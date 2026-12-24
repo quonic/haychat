@@ -84,12 +84,18 @@ ClientTransportRuntimeEventKind :: enum {
 	AdminRoomsReceived,
 	RoomMemberResult,
 	// Account encryption keys (protocol 16, e2ee_state.odin). UserKeysReceived carries
-	// ServerUserKeys in userKeys, missingUserIDs and outdatedUserIDs (all owned);
+	// ServerUserKeys in userKeys, userDeviceLists (protocol 50), missingUserIDs and
+	// outdatedUserIDs (all owned);
 	// UserKeyDigestsReceived (protocol 43) ServerUserKeyDigests in userKeyDigests and the same
 	// two lists; UserKeyChanged ServerUserKeyChanged's bundle in userKey (nothing owned).
 	UserKeysReceived,
 	UserKeyDigestsReceived,
 	UserKeyChanged,
+	// Devices (protocol 50, #86, e2ee_devices.odin). DeviceListsReceived is ServerDeviceLists: the
+	// account in peerUserID (0 for Unknown), deviceListsResult and the lists in deviceLists
+	// (owned). UserDevicesChanged is ServerUserDevicesChanged: the account in peerUserID.
+	DeviceListsReceived,
+	UserDevicesChanged,
 	// Encrypted rooms (protocol 18, room_log.odin). RoomLogReceived is ServerRoomLog: roomID,
 	// the entries after logAfterVersion in logEntries (owned), the server's head version in
 	// logHeadVersion, and hasOlder set when the server has more entries after these.
@@ -259,6 +265,13 @@ ClientTransportRuntimeEvent :: struct {
 	missingUserIDs:    [dynamic]int,
 	outdatedUserIDs:   [dynamic]int,
 	userKey:           common.UserKeyBundle,
+	// Protocol 50 (#86). signInDevice (owned) and signedInName, the display name that this client
+	// signed in with (owned), are set on Connected.
+	userDeviceLists:   [dynamic]common.UserDeviceList,
+	deviceLists:       [dynamic][]u8,
+	deviceListsResult: common.DeviceListsResult,
+	signInDevice:      common.SignInDevice,
+	signedInName:      string,
 	// RoomLogReceived (protocol 18).
 	logEntries:        [dynamic][]u8,
 	logAfterVersion:   int,
@@ -371,6 +384,8 @@ ClientServerTransport :: struct {
 	// ServerAuthSuccess or ServerRegisterResponse{Created}.
 	authenticatedRegistrationMode: common.RegistrationMode,
 	authenticatedIsRestricted: bool,
+	// Protocol 50: what the server said of this device; owned until the Connected event takes it.
+	authenticatedDevice:       common.SignInDevice,
 	// Protocol 27 (D18): the server's attachment limits and this account's stored bytes, from
 	// ServerAuthSuccess or ServerRegisterResponse{Created}.
 	authenticatedAttachments:  common.AttachmentLimits,
@@ -378,6 +393,10 @@ ClientServerTransport :: struct {
 	// server's "Use an invite code" setting, or an invite link being followed). Set by the UI
 	// thread under the worker lock (ClientServerTransport_setRegistering).
 	registering:               bool,
+	// Protocol 50 (#86): whether the next sign-in gives the account the display name in nickname
+	// (ClientSignInClaims.renameAccount). Set before the network starts (State_e2eeWantsRename),
+	// and off after a sign-in, which did it.
+	renameAccount:             bool,
 	// While connection.status is Registering: a ClientRegister is waiting for its answer, and
 	// whether the last answer was Pending (a lost session then waits for Check again).
 	registerInFlight:          bool,
@@ -471,6 +490,8 @@ ClientServerTransport_clearSessionRuntimeState :: proc(transport: ^ClientServerT
 	transport.authenticatedPermissions = {}
 	transport.authenticatedRegistrationMode = {}
 	transport.authenticatedIsRestricted = false
+	delete(transport.authenticatedDevice.listNames)
+	transport.authenticatedDevice = {}
 	transport.authenticatedAttachments = {}
 	transport.authenticatedVideo = {}
 	transport.authenticatedVideoSession = {}
@@ -487,6 +508,7 @@ ClientServerTransport_deinit :: proc(transport: ^ClientServerTransport) {
 	delete(transport.serverHost)
 	delete(transport.nickname)
 	delete(transport.authenticatedNickname)
+	delete(transport.authenticatedDevice.listNames)
 	delete(transport.registrationRefusal)
 	delete(transport.lastError)
 	delete(transport.pinnedServerPublicKey)
@@ -611,6 +633,10 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	delete(event.userKeyDigests)
 	delete(event.missingUserIDs)
 	delete(event.outdatedUserIDs)
+	common.userDeviceListsDelete(&event.userDeviceLists)
+	common.deviceListsDelete(&event.deviceLists)
+	delete(event.signInDevice.listNames)
+	delete(event.signedInName)
 	for entry in event.logEntries {
 		delete(entry)
 	}
@@ -929,12 +955,10 @@ ClientServerTransport_handleIncomingPacket :: proc(
 			transport.serverIdentityPublicKey,
 			transport.serverEphemeralPublicKey,
 			transport.serverKemCiphertext,
-			// renameAccount: this client is the account's only device, so the account has the name
-			// that is set here.
 			common.ClientSignInClaims {
 				accountKey = transport.clientIdentityPublicKey,
 				registering = transport.registering,
-				renameAccount = true,
+				renameAccount = transport.renameAccount,
 			},
 		)
 		clientAuthRequest, clientAuthRequestOK := common.signClientAuthRequest(
@@ -1106,7 +1130,8 @@ ClientServerTransport_handleSignInAnswer :: proc(
 		return result, false
 
 	case .ServerDeviceRefused:
-		// Protocol 50 (#86). The lists are not looked at yet.
+		// Protocol 50 (#86). What the lists say is for the client that signs in as another device
+		// than the first (MD5).
 		refused: common.ServerDeviceRefusedPayload
 		decodeErr := cbor.unmarshal(innerPacket.payload, &refused)
 		defer common.ServerDeviceRefusedPayload_deinit(&refused)
@@ -1170,7 +1195,7 @@ ClientServerTransport_activatePendingKeys :: proc(transport: ^ClientServerTransp
 }
 
 // Keeps what ServerAuthSuccess (or ServerRegisterResponse.auth) says about the account; takes
-// the nickname.
+// the nickname and the device.
 ClientServerTransport_takeAuthSuccess :: proc(
 	transport: ^ClientServerTransport,
 	authSuccess: ^common.ServerAuthSuccessPayload,
@@ -1184,6 +1209,9 @@ ClientServerTransport_takeAuthSuccess :: proc(
 	transport.authenticatedPermissions = authSuccess.permissions & common.SERVER_PERMISSIONS_ALL
 	transport.authenticatedRegistrationMode = authSuccess.registrationMode
 	transport.authenticatedIsRestricted = authSuccess.isRestricted
+	delete(transport.authenticatedDevice.listNames)
+	transport.authenticatedDevice = authSuccess.device
+	authSuccess.device = {}
 	transport.authenticatedAttachments = authSuccess.attachments
 	transport.authenticatedVideo = authSuccess.video
 	transport.authenticatedVideoSession = authSuccess.videoSession
@@ -1462,6 +1490,60 @@ ClientServerTransport_fetchUserKeyDigests :: proc(
 		transport,
 		.ClientFetchUserKeyDigests,
 		common.ClientFetchUserKeyDigestsPayload{userIds = ids},
+	)
+}
+
+// Device lists (protocol 50, #86, e2ee_devices.odin): 1..DEVICE_LISTS_PER_PACKET_MAX lists of one
+// account that the server may lack. The server answers with ServerDeviceLists.
+ClientServerTransport_storeDeviceLists :: proc(
+	transport: ^ClientServerTransport,
+	lists: [][]u8,
+) -> bool {
+	if len(lists) == 0 || len(lists) > common.DEVICE_LISTS_PER_PACKET_MAX {
+		return false
+	}
+	payload := common.ClientStoreDeviceListsPayload {
+		lists = make([dynamic][]u8, 0, len(lists), context.temp_allocator),
+	}
+	append(&payload.lists, ..lists)
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientStoreDeviceLists,
+		payload,
+	)
+}
+
+// Requests lists of an account by their names, 1..DEVICE_LISTS_SERVED_MAX of them. The server
+// answers with ServerDeviceLists.
+ClientServerTransport_fetchDeviceLists :: proc(
+	transport: ^ClientServerTransport,
+	userID: int,
+	names: []common.DeviceListName,
+) -> bool {
+	if userID <= 0 || len(names) == 0 || len(names) > common.DEVICE_LISTS_SERVED_MAX {
+		return false
+	}
+	payload := common.ClientFetchDeviceListsPayload {
+		userId = userID,
+		names  = make([dynamic]common.DeviceListName, 0, len(names), context.temp_allocator),
+	}
+	append(&payload.names, ..names)
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientFetchDeviceLists,
+		payload,
+	)
+}
+
+// Tells the server that this sign-in's number is stored here (common.SignInDevice).
+ClientServerTransport_confirmSignIn :: proc(
+	transport: ^ClientServerTransport,
+	number: u64,
+) -> bool {
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientConfirmSignIn,
+		common.ClientConfirmSignInPayload{number = number},
 	)
 }
 
@@ -2743,12 +2825,11 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				),
 				true
 		}
-		// This client has no device lists yet (#86).
-		common.userDeviceListsDelete(&payload.deviceLists)
 		return ClientTransportRuntimeEvent {
 				kind = .UserKeysReceived,
 				serverID = transport.serverID,
 				userKeys = payload.keys,
+				userDeviceLists = payload.deviceLists,
 				missingUserIDs = payload.missingUserIds,
 				outdatedUserIDs = payload.outdatedUserIds,
 			},
@@ -2788,6 +2869,52 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				userKey = payload.bundle,
 			},
 			true
+
+	case .ServerDeviceLists:
+		payload: common.ServerDeviceListsPayload
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil {
+			common.ServerDeviceListsPayload_deinit(&payload)
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid device lists payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .DeviceListsReceived,
+				serverID = transport.serverID,
+				peerUserID = payload.userId,
+				deviceListsResult = payload.result,
+				deviceLists = payload.lists,
+			},
+			true
+
+	case .ServerUserDevicesChanged:
+		payload: common.ServerUserDevicesChangedPayload
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil || payload.userId <= 0 {
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid device change payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .UserDevicesChanged,
+				serverID = transport.serverID,
+				peerUserID = payload.userId,
+			},
+			true
+
+	case .ServerDeviceRefused:
+		// This device was just removed from the account, and the server is about to disconnect.
+		payload: common.ServerDeviceRefusedPayload
+		decodeOK := cbor.unmarshal(innerPacket.payload, &payload) == nil
+		defer common.ServerDeviceRefusedPayload_deinit(&payload)
+		return ClientServerTransport_deviceRefused(
+			transport,
+			time.tick_now(),
+			decodeOK ? payload.refusal : .Removed,
+		)
 
 	case .ServerSessionEnded:
 		payload: common.ServerSessionEndedPayload

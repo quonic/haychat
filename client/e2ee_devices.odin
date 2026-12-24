@@ -1,0 +1,434 @@
+package client
+
+import "../common"
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+
+// The devices of other accounts (protocol 50, #86, docs/plan/2026-12-24-multi-device.md, sections
+// 5.5 and 5.6): what a key answer says of an account, its device lists on every server this
+// profile knows it from, and this profile's own sign-in numbers. The pins are in
+// keystore_pins.odin.
+//
+// - ServerUserKeys has the bundles of an account's devices, the lists that those name and the
+//   account's newest ones. ServerUserDevicesChanged only says that a list was stored: the client
+//   then asks for the keys again.
+// - A list is signed by the account key, which is the same on every server. So what is learned of a
+//   contact on one server counts for the pins of the same account key on all of them, also on those
+//   that are not connected: their key stores are loaded with the first connection. A server that
+//   does not have a list gets it from here (ClientStoreDeviceLists).
+// - A list that a device named and that nobody has sent yet is asked for by its name
+//   (ClientFetchDeviceLists) until it is here or the device is known to be removed. Nothing is
+//   sealed to the account meanwhile (E2EEKeyState.AwaitingLists), also after a restart.
+// - This account's own lists, and signing in as another device than the first, come with the
+//   package that lets an account have a second device (MD5).
+
+E2EEStoreListsBridge :: proc(transport: ^ClientServerTransport, lists: [][]u8) -> bool
+E2EEFetchListsBridge :: proc(
+	transport: ^ClientServerTransport,
+	userID: int,
+	names: []common.DeviceListName,
+) -> bool
+E2EEConfirmSignInBridge :: proc(transport: ^ClientServerTransport, number: u64) -> bool
+
+// Sends go through these; tests swap them under e2eeSendBridgeTestMutex.
+e2eeStoreListsBridge: E2EEStoreListsBridge = ClientServerTransport_storeDeviceLists
+e2eeFetchListsBridge: E2EEFetchListsBridge = ClientServerTransport_fetchDeviceLists
+e2eeConfirmSignInBridge: E2EEConfirmSignInBridge = ClientServerTransport_confirmSignIn
+
+// Between two uploads of lists to one server, which takes DEVICE_LIST_PACKETS_PER_MINUTE.
+E2EE_LIST_UPLOAD_INTERVAL_MS :: 60_000 / common.DEVICE_LIST_PACKETS_PER_MINUTE
+
+// The account that an answer is about, or false if it is about none, or its bundles are of several.
+// The lists count only without a bundle: one of another account is refused when it is learned.
+@(private = "file")
+e2eeAnswerAccount :: proc(
+	bundles: []common.UserKeyBundle,
+	lists: [][]u8,
+) -> (
+	accountKey: common.IdentityPublicKeyBytes,
+	ok: bool,
+) {
+	if len(bundles) == 0 && len(lists) > 0 {
+		buffer: [common.DEVICES_EVER_MAX]common.DeviceEntry
+		list, err := common.decodeDeviceList(lists[0], buffer[:])
+		return list.accountKey, err == .None
+	}
+	for bundle, index in bundles {
+		if index > 0 && bundle.identityPublicKey != accountKey {
+			return {}, false
+		}
+		accountKey = bundle.identityPublicKey
+	}
+	return accountKey, accountKey != {}
+}
+
+// Applies what the server sent of one account. complete: these are all its bundles (an answer to a
+// fetch), else one that was just stored. An answer without bundles changes no status: the server
+// lists the account as one without a key as well (State_e2eeMarkWithoutBundle).
+State_e2eeApplyKeys :: proc(
+	state: ^State,
+	serverID, userID: int,
+	bundles: []common.UserKeyBundle,
+	lists: [][]u8,
+	complete: bool,
+) {
+	e2ee, ok := State_e2eeEnsureStore(state, serverID)
+	if !ok || userID <= 0 || userID == State_selfUserID(state, serverID) {
+		return
+	}
+	user := ServerE2EEState_user(e2ee, userID)
+	E2EEUser_answered(user)
+	accountKey, oneAccount := e2eeAnswerAccount(bundles, lists)
+	if !oneAccount {
+		user.status = .Invalid
+		return
+	}
+	pin, hasPin := KeyStore_pin(&e2ee.store, userID)
+	if hasPin && pin.known.accountKey == accountKey {
+		State_e2eeApplyToPin(state, serverID, userID, bundles, lists, complete)
+		return
+	}
+	if len(bundles) == 0 {
+		return
+	}
+
+	// Another account key than the pinned one, or no pin: what the server sent has to stand by
+	// itself.
+	fresh := KeyPin_init(userID, accountKey, e2eeNowUnix())
+	answer := KeyPin_takeKeys(&fresh, e2ee.store.serverPublicKey, bundles, lists, complete)
+	directoryKey := State_e2eeDirectoryIdentity(state, serverID, userID)
+	switch {
+	case answer.refused || answer.unknownDevice || len(fresh.awaited) > 0:
+		// The answer has to have the lists that its bundles name.
+		user.status = .Invalid
+	case !hasPin && directoryKey != {} && directoryKey != accountKey:
+		user.status = .Invalid
+	case KeyPin_sealingBundle(&fresh) == nil:
+		E2EEUser_markWithoutBundle(user, .NoBundle)
+	case hasPin:
+		user.status = .Changed
+		E2EEUser_setOffered(user, fresh)
+		return
+	case:
+		KeyStore_setPin(&e2ee.store, fresh)
+		E2EEUser_clearOffered(user)
+		user.status = .Matches
+		State_e2eeShareLists(state, accountKey)
+		State_e2eeSaveStore(state, e2ee)
+		return
+	}
+	KeyPin_deinit(&fresh)
+}
+
+// State_e2eeApplyKeys for a pin whose account key is the answer's.
+@(private = "file")
+State_e2eeApplyToPin :: proc(
+	state: ^State,
+	serverID, userID: int,
+	bundles: []common.UserKeyBundle,
+	lists: [][]u8,
+	complete: bool,
+) {
+	e2ee := State_e2eeServer(state, serverID)
+	pin, _ := KeyStore_pin(&e2ee.store, userID)
+	answer := KeyPin_takeKeys(pin, e2ee.store.serverPublicKey, bundles, lists, complete)
+	if answer.changed {
+		State_e2eeSaveStore(state, e2ee)
+	}
+	if answer.learned {
+		State_e2eeShareLists(state, pin.known.accountKey)
+	}
+	user := ServerE2EEState_user(e2ee, userID)
+	if complete {
+		clear(&user.serverLacks)
+		for known in pin.known.lists {
+			if known.isNewest && !listsHaveHash(lists, known.hash) {
+				append(&user.serverLacks, known.hash)
+			}
+		}
+	}
+	user.listsWanted = len(pin.awaited) > 0
+	switch {
+	case answer.refused || (complete && answer.unknownDevice):
+		user.status = .Invalid
+	case len(bundles) == 0:
+	case !complete && (answer.unknownDevice || len(pin.known.devices) > 0):
+		// One bundle does not say what the account's other devices have.
+		State_e2eeAskAgain(state, serverID, userID)
+	case KeyPin_sealingBundle(pin) == nil && len(pin.awaited) == 0:
+		// Nothing that may be used, for instance only keys from before a removal.
+		user.status = .NoBundle
+		E2EEUser_clearOffered(user)
+	case:
+		user.status = .Matches
+		E2EEUser_clearOffered(user)
+	}
+	State_e2eeSendWantedKeys(state, serverID)
+}
+
+@(private = "file")
+listsHaveHash :: proc(lists: [][]u8, hash: common.DeviceListHash) -> bool {
+	for list in lists {
+		if common.hashDeviceList(list) == hash {
+			return true
+		}
+	}
+	return false
+}
+
+// What was confirmed about a pinned account no longer counts: its keys are asked for again, and
+// until then nothing is sealed to it. A warning stays.
+@(private = "file")
+State_e2eeAskAgain :: proc(state: ^State, serverID, userID: int) {
+	user := ServerE2EEState_user(State_e2eeServer(state, serverID), userID)
+	if user.status != .Changed && user.status != .Invalid {
+		user.status = .Unknown
+	}
+	State_e2eeRequestUserKeys(state, serverID, {userID}, forceBundle = true)
+}
+
+// Tells every pin of accountKey, on all servers, what the others know of its lists. The pins that
+// learned something are saved, and their servers are asked for the keys again: the answers say which
+// of the lists they lack.
+State_e2eeShareLists :: proc(state: ^State, accountKey: common.IdentityPublicKeyBytes) {
+	for &to in state.e2ee {
+		pin := KeyStore_pinOfAccount(&to.store, accountKey)
+		if pin == nil {
+			continue
+		}
+		learned := false
+		for &from in state.e2ee {
+			if from.serverID == to.serverID {
+				continue
+			}
+			if other := KeyStore_pinOfAccount(&from.store, accountKey); other != nil {
+				learned |= KeyPin_learnFrom(pin, other^)
+			}
+		}
+		if learned {
+			State_e2eeSaveStore(state, &to)
+			State_e2eeAskAgain(state, to.serverID, pin.userID)
+		}
+	}
+}
+
+@(private = "file")
+KeyStore_pinOfAccount :: proc(
+	store: ^KeyStore,
+	accountKey: common.IdentityPublicKeyBytes,
+) -> ^KeyPin {
+	for &pin in store.pins {
+		if pin.known.accountKey == accountKey {
+			return &pin
+		}
+	}
+	return nil
+}
+
+// Loads the key stores of all configured servers, so that what one of them knows of a contact's
+// lists counts for all, and tells the pins what the others know. Loading them again does nothing.
+State_e2eeLoadStores :: proc(state: ^State) {
+	loaded := false
+	for server in state.config.servers {
+		index := State_e2eeServerIndex(state^, server.id)
+		wasLoaded := index >= 0 && state.e2ee[index].store.loaded
+		_, ok := State_e2eeEnsureStore(state, server.id, quiet = true)
+		loaded ||= ok && !wasLoaded
+	}
+	if !loaded {
+		return
+	}
+	accountKeys := make(map[common.IdentityPublicKeyBytes]struct{}, context.temp_allocator)
+	for e2ee in state.e2ee {
+		for pin in e2ee.store.pins {
+			if len(pin.known.lists) > 0 {
+				accountKeys[pin.known.accountKey] = {}
+			}
+		}
+	}
+	for accountKey in accountKeys {
+		State_e2eeShareLists(state, accountKey)
+	}
+}
+
+// ServerUserDevicesChanged: the server stored a list of the account. A pinned account's keys are
+// asked for again; anybody else's when they are needed.
+State_e2eeUserDevicesChanged :: proc(state: ^State, serverID, userID: int) {
+	if State_selectedTransportIndexForServerID(state^, serverID) < 0 ||
+	   userID <= 0 ||
+	   userID == State_selfUserID(state, serverID) {
+		return
+	}
+	e2ee, ok := State_e2eeEnsureStore(state, serverID)
+	if ok && KeyStore_pinIndex(e2ee.store, userID) >= 0 {
+		State_e2eeAskAgain(state, serverID, userID)
+	}
+}
+
+// ServerDeviceLists: the lists that were asked for, or what became of an upload with the lists that
+// the server has besides.
+State_e2eeReceiveDeviceLists :: proc(
+	state: ^State,
+	serverID, userID: int,
+	result: common.DeviceListsResult,
+	lists: [][]u8,
+) {
+	e2ee, ok := State_e2eeEnsureStore(state, serverID)
+	if !ok || State_selectedTransportIndexForServerID(state^, serverID) < 0 {
+		return
+	}
+	if result == .Fetched || result == .Unknown {
+		// One request at a time is on its way. The lists that the server does not have are asked
+		// for again in the next session, or when something new is heard of the account.
+		for &user in e2ee.users {
+			if user.listsFetching {
+				user.listsFetching = false
+				user.listsWanted = false
+			}
+		}
+	}
+	if result != .Fetched {
+		e2ee.listUploadUserID = 0
+	}
+	pin, hasPin := KeyStore_pin(&e2ee.store, userID)
+	if hasPin && len(lists) > 0 {
+		answer := KeyPin_takeKeys(pin, e2ee.store.serverPublicKey, nil, lists, false)
+		if answer.changed {
+			State_e2eeSaveStore(state, e2ee)
+		}
+		if answer.learned {
+			State_e2eeShareLists(state, pin.known.accountKey)
+			State_e2eeAskAgain(state, serverID, userID)
+		}
+	}
+	State_e2eeKeysAnswered(state, e2ee)
+}
+
+// Asks for the awaited lists of one account, and gives the server lists that it lacks, one request
+// of each kind at a time. ok is false when the transport did not take one.
+State_e2eeSendDeviceLists :: proc(
+	state: ^State,
+	e2ee: ^ServerE2EEState,
+	transport: ^ClientServerTransport,
+) -> (
+	ok: bool,
+) {
+	nowMS := State_e2eeNowMS(state)
+	fetching := false
+	for user in e2ee.users {
+		fetching ||= user.listsFetching
+	}
+	ClientNetworkWorker_lock(state.networkWorker)
+	defer ClientNetworkWorker_unlock(state.networkWorker)
+	for &user in e2ee.users {
+		pin, hasPin := KeyStore_pin(&e2ee.store, user.userID)
+		if !hasPin {
+			user.listsWanted = false
+			clear(&user.serverLacks)
+			continue
+		}
+		if user.listsWanted && !fetching {
+			names := KeyPin_awaitedNames(pin^)
+			if len(names) == 0 {
+				user.listsWanted = false
+			} else if e2eeFetchListsBridge(transport, user.userID, names[:]) {
+				user.listsFetching = true
+				fetching = true
+				e2ee.keysWaitingSinceMS = nowMS
+			} else {
+				return false
+			}
+		}
+		if len(user.serverLacks) > 0 &&
+		   e2ee.listUploadUserID == 0 &&
+		   nowMS >= e2ee.listUploadDueMS {
+			count := min(len(user.serverLacks), common.DEVICE_LISTS_PER_PACKET_MAX)
+			lists := make([dynamic][]u8, 0, count, context.temp_allocator)
+			for list in pin.known.lists {
+				if slice.contains(user.serverLacks[:count], list.hash) {
+					append(&lists, list.data)
+				}
+			}
+			if len(lists) > 0 {
+				if !e2eeStoreListsBridge(transport, lists[:]) {
+					return false
+				}
+				e2ee.listUploadUserID = user.userID
+				e2ee.listUploadDueMS = nowMS + E2EE_LIST_UPLOAD_INTERVAL_MS
+			}
+			remove_range(&user.serverLacks, 0, count)
+		}
+	}
+	return true
+}
+
+// After a sign-in: stores its number and the display name that it went out with, and then confirms
+// the number (common.SignInDevice). If the server says that a later number was confirmed than the
+// one stored here, a copy of this profile has signed in since. Until the package that makes a copy
+// a device of its own (MD5), that is only a line in the log.
+State_e2eeSignedIn :: proc(
+	state: ^State,
+	serverID: int,
+	device: common.SignInDevice,
+	signedInName: string,
+) {
+	index := State_e2eeServerIndex(state^, serverID)
+	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
+	if index < 0 || transportIndex < 0 {
+		return
+	}
+	store := &state.e2ee[index].store
+	if !store.loaded || !store.writable {
+		// Nothing can be kept, so nothing is confirmed either.
+		return
+	}
+	changed := false
+	if len(signedInName) > 0 && signedInName != store.signedInName {
+		delete(store.signedInName)
+		store.signedInName = strings.clone(signedInName)
+		changed = true
+	}
+	number: u64
+	if device.number > 0 {
+		// The same server can be in the list twice, under two addresses: then both entries are
+		// this one device, and use one file.
+		stored := store.signInNumber
+		for other in state.e2ee {
+			if other.store.loaded && other.store.serverPublicKey == store.serverPublicKey {
+				stored = max(stored, other.store.signInNumber)
+			}
+		}
+		isCopy: bool
+		number, isCopy = common.signInNumberToConfirm(device, stored)
+		if isCopy {
+			fmt.printfln(
+				"[Warning] A copy of this profile has signed in to server %d since: the server " +
+				"has seen sign-in %d, and the last one here was %d",
+				serverID,
+				device.confirmed,
+				stored,
+			)
+		} else {
+			store.signInNumber = number
+			changed = true
+		}
+	}
+	if !changed || !State_e2eeSaveStore(state, &state.e2ee[index]) || number == 0 {
+		return
+	}
+	ClientNetworkWorker_lock(state.networkWorker)
+	defer ClientNetworkWorker_unlock(state.networkWorker)
+	e2eeConfirmSignInBridge(&state.serverTransports[transportIndex], number)
+}
+
+// Whether the next sign-in asks the server to give the account the display name that is set here:
+// only when the user has changed it on this device since the last sign-in there. Two computers with
+// different names no longer rename the account back and forth. A server where this profile has not
+// signed in with a name yet keeps the account's; a new account gets the name in any case.
+State_e2eeWantsRename :: proc(state: ^State, server: Server) -> bool {
+	e2ee, ok := State_e2eeEnsureStore(state, server.id, quiet = true)
+	return ok &&
+		len(e2ee.store.signedInName) > 0 &&
+		e2ee.store.signedInName != Server_displayName(server, state.config)
+}

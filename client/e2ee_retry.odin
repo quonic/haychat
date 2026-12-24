@@ -94,6 +94,7 @@ State_e2eeKeyRequestsFailed :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 	for &user in e2ee.users {
 		user.fetching = false
 		user.digestFetching = false
+		user.listsFetching = false
 	}
 	e2ee.keysWaitingSinceMS = 0
 	E2EERetry_failed(&e2ee.keyRetry, State_e2eeNowMS(state), rand.float64())
@@ -101,14 +102,16 @@ State_e2eeKeyRequestsFailed :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 
 // Protocol errors do not say which request failed, so the key requests in flight count as failed
 // and are sent again after a pause. The publish is not repeated: a refused bundle ("Invalid
-// encryption key") would be refused again.
+// encryption key") would be refused again. Nor is an upload of device lists: the next answer that
+// lacks one of them starts another.
 State_e2eeProtocolError :: proc(state: ^State, serverID: int) {
 	index := State_e2eeServerIndex(state^, serverID)
 	if index < 0 {
 		return
 	}
+	state.e2ee[index].listUploadUserID = 0
 	for user in state.e2ee[index].users {
-		if user.fetching || user.digestFetching {
+		if user.fetching || user.digestFetching || user.listsFetching {
 			State_e2eeKeyRequestsFailed(state, &state.e2ee[index])
 			return
 		}
@@ -122,8 +125,8 @@ State_e2eeKeysAnswered :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 	nowMS := State_e2eeNowMS(state)
 	inFlight, wanted := false, false
 	for user in e2ee.users {
-		inFlight ||= user.fetching || user.digestFetching
-		wanted ||= user.wanted || user.digestWanted
+		inFlight ||= user.fetching || user.digestFetching || user.listsFetching
+		wanted ||= user.wanted || user.digestWanted || user.listsWanted
 	}
 	e2ee.keysWaitingSinceMS = inFlight ? nowMS : 0
 	if !wanted {
@@ -171,11 +174,16 @@ ServerE2EEState_waitsForDigest :: proc(e2ee: ^ServerE2EEState, user: E2EEUser) -
 		return false
 	}
 	pin, hasPin := KeyStore_pin(&e2ee.store, user.userID)
-	return hasPin && pin.kemKeyLoaded
+	if !hasPin {
+		return false
+	}
+	sealing := KeyPin_sealingBundle(pin)
+	return sealing != nil && sealing.kemKey != nil
 }
 
 // Sends the requests for what is wanted and not on its way yet, unless a pause holds them back:
-// bundles first, then the digests of the other accounts (a bundle says more than its digest).
+// bundles first, then the digests of the other accounts (a bundle says more than its digest), then
+// device lists.
 // Returns how many bundles were asked for.
 State_e2eeSendWantedKeys :: proc(state: ^State, serverID: int, forceBundle := false) -> int {
 	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
@@ -210,6 +218,9 @@ State_e2eeSendWantedKeys :: proc(state: ^State, serverID: int, forceBundle := fa
 		return requested
 	}
 	State_e2eeSendDigestRequests(state, e2ee, transport, digests[:])
+	if !State_e2eeSendDeviceLists(state, e2ee, transport) {
+		State_e2eeKeyRequestsFailed(state, e2ee)
+	}
 	return requested
 }
 
@@ -268,7 +279,8 @@ State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
 	for &e2ee in state.e2ee {
 		waiting := false
 		for user in e2ee.users {
-			waiting ||= user.wanted || user.digestWanted
+			waiting ||= user.wanted || user.digestWanted || user.listsWanted
+			waiting ||= len(user.serverLacks) > 0
 		}
 		if !waiting || !State_isServerConnected(state, e2ee.serverID) {
 			continue

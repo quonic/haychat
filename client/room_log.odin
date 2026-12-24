@@ -401,7 +401,7 @@ roomLogLookupPin :: proc(
 		return {}, false
 	}
 	if pin, ok := KeyStore_pin(&source.state.e2ee[index].store, userID); ok {
-		return pin.identityPublicKey, true
+		return pin.known.accountKey, true
 	}
 	return {}, false
 }

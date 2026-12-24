@@ -643,10 +643,10 @@ Config_deviceKeyBundle :: proc(
 // key (see Config.encryption_private_key and encryption_kem_seed), and expands the ML-KEM key
 // into config.kem. Run after ensureIdentityKeys. An X25519 key that is there is kept: a profile
 // from before protocol 39 only gains an ML-KEM seed and a re-signed bundle with a newer
-// encryption_key_created_at, which peers pin without a "set up encryption again" notice. A
-// missing X25519 key or seed is made. One that is there but not valid is never replaced, and the
-// config then gets no bundle; loadConfig refuses such a file before (configCheckKeys). Returns
-// true when the config changed and should be saved. Never prints a key.
+// encryption_key_created_at. A missing X25519 key or seed is made. One that is there but not
+// valid is never replaced, and the config then gets no bundle; loadConfig refuses such a file
+// before (configCheckKeys). Returns true when the config changed and should be saved. Never
+// prints a key.
 ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	if keyPair, _, ok := Config_encryptionKey(config^); ok {
 		common.EncryptionKeyPair_wipe(&keyPair)

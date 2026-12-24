@@ -98,7 +98,7 @@ testMessageSigner :: proc(
 	e2ee, storeOK := State_e2eeEnsureStore(state, serverID)
 	assert(storeOK && e2ee != nil, "expected a key store for the test server")
 	if _, hasPin := KeyStore_pin(&e2ee.store, senderID); !hasPin {
-		KeyStore_setPin(&e2ee.store, KeyPin{userID = senderID, identityPublicKey = publicKey})
+		KeyStore_setPin(&e2ee.store, KeyPin_init(senderID, publicKey))
 	}
 	return serverKey, privateKey
 }

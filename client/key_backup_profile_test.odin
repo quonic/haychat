@@ -73,13 +73,15 @@ keyBackupTestProfile :: proc(dir, name, serverKeySeed: string) -> (config: Confi
 	contact := common.hashBytes(transmute([]u8)fmt.tprintf("%s's contact", name))
 	KeyStore_setPin(
 		&store,
-		KeyPin {
-			userID = 2,
-			identityPublicKey = cast(common.IdentityPublicKeyBytes)contact,
-			encryptionPublicKey = cast(common.EncryptionPublicKeyBytes)contact,
-			createdAt = 1,
+		testKeyPin(
+			common.UserKeyBundle {
+				userId = 2,
+				identityPublicKey = cast(common.IdentityPublicKeyBytes)contact,
+				encryptionPublicKey = cast(common.EncryptionPublicKeyBytes)contact,
+				createdAt = 1,
+			},
 			verified = true,
-		},
+		),
 	)
 	KeyStore_setRoomHead(&store, 5, {version = 3, hash = contact})
 	chain := common.hashBytes(transmute([]u8)fmt.tprintf("%s's chain", name))
@@ -180,7 +182,7 @@ keyBackupTestStoredPin :: proc(
 	server: Server,
 	loc := #caller_location,
 ) -> (
-	pin: KeyPin,
+	pin: string,
 	chains: int,
 ) {
 	return keyBackupTestPinIn(t, keyBackupTestJoin(dir, KEY_STORE_DIR_NAME), server, loc)
@@ -193,7 +195,7 @@ keyBackupTestPinIn :: proc(
 	server: Server,
 	loc := #caller_location,
 ) -> (
-	pin: KeyPin,
+	pin: string,
 	chains: int,
 ) {
 	serverKey, keyOK := common.identityPublicKeyFromHex(server.pinned_server_public_key)
@@ -204,7 +206,7 @@ keyBackupTestPinIn :: proc(
 	if !testing.expect_value(t, len(store.pins), 1, loc) {
 		return
 	}
-	return store.pins[0], len(store.roomChains)
+	return testKeyPinText(&store.pins[0]), len(store.roomChains)
 }
 
 // Export from one profile, import into a fresh one: the same person, the same servers with
@@ -277,7 +279,11 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 	pin, chains := keyBackupTestStoredPin(t, freshDir, next.servers[0])
 	expected, _ := keyBackupTestStoredPin(t, aliceDir, alice.servers[0])
 	testing.expect_value(t, pin, expected)
-	testing.expect(t, pin.verified, "expected the contact still verified")
+	testing.expect(
+		t,
+		strings.contains(pin, `"verified": true`),
+		"expected the contact still verified",
+	)
 	testing.expect_value(t, chains, 0)
 	testing.expect(
 		t,
@@ -390,7 +396,7 @@ testKeyBackupCollectStores :: proc(t: ^testing.T) {
 		serverKey,
 	)
 	defer KeyStore_deinit(&inMemory)
-	KeyStore_setPin(&inMemory, KeyPin{userID = 9, identityPublicKey = {0 = 9}})
+	KeyStore_setPin(&inMemory, KeyPin_init(9, {0 = 9}))
 	removedKey := cast(common.IdentityPublicKeyBytes)common.hashBytes(transmute([]u8)string("gone"))
 	removedFingerprint := common.fingerprintToHex(common.fingerprintIdentityPublicKey(removedKey))
 	defer delete(removedFingerprint)
@@ -633,7 +639,7 @@ testProfileIsRestored :: proc(
 	t: ^testing.T,
 	dir: string,
 	alice, bob: Config,
-	alicePin, bobPin: KeyPin,
+	alicePin, bobPin: string,
 	what: string,
 	loc := #caller_location,
 ) -> bool {
@@ -846,7 +852,7 @@ testKeyBackupKeepsNamedStaging :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, KeyBackupError.None)
 	testing.expect(t, !os.exists(abandoned), "expected the abandoned one deleted")
 	staging := keyBackupTestJoin(dir, next.restored_key_stores)
-	expectStaged :: proc(t: ^testing.T, dir, staging: string, config: Config, pin: KeyPin) {
+	expectStaged :: proc(t: ^testing.T, dir, staging: string, config: Config, pin: string) {
 		keyStoreDir := keyStoreDirForProfile(dir, config)
 		defer delete(keyStoreDir)
 		testing.expect_value(t, keyStoreDir, staging)
@@ -867,7 +873,7 @@ testKeyBackupKeepsNamedStaging :: proc(t: ^testing.T) {
 	fileWriteTestHook = nil
 	testing.expect(
 		t,
-		testProfileIsRestored(t, dir, alice, bob, alicePin, {}, "a start without trouble"),
+		testProfileIsRestored(t, dir, alice, bob, alicePin, "", "a start without trouble"),
 		"expected Alice",
 	)
 }
@@ -1260,7 +1266,7 @@ testKeyBackupReadFileBounds :: proc(t: ^testing.T) {
 }
 
 // An old backup's encryption key, signed again on import, is never a rollback to a contact:
-// the same key says nothing, an older one is a change to confirm.
+// the same key is the pinned one signed again, and an older one counts as a newer key.
 @(test)
 testKeyBackupOldEncryptionKey :: proc(t: ^testing.T) {
 	made := testConfigWithServers({})
@@ -1273,7 +1279,7 @@ testKeyBackupOldEncryptionKey :: proc(t: ^testing.T) {
 	now := u64(time.time_to_unix(time.now()))
 	contents.encryptionKeyCreatedAt = now - 90 * 24 * 3600
 
-	verdict :: proc(contents: ^KeyBackupContents, pin: KeyPin) -> E2EEBundleVerdict {
+	verdict :: proc(contents: ^KeyBackupContents, pinned: KeyPinBundle) -> E2EEBundleVerdict {
 		empty: Config
 		next, err := keyBackupMakeConfig(contents, empty)
 		defer Config_deinit(&next)
@@ -1291,17 +1297,14 @@ testKeyBackupOldEncryptionKey :: proc(t: ^testing.T) {
 			signature           = signed.signature,
 			bundleVersion       = common.KEY_BUNDLE_VERSION_ACCOUNT,
 		}
-		pin := pin
-		return e2eeEvaluateBundle(&pin, {}, {}, &bundle)
+		pinned := pinned
+		return e2eeEvaluateBundle(&pinned, bundle)
 	}
 	keyPair, bundle, _ := Config_encryptionKey(made)
 	common.EncryptionKeyPair_wipe(&keyPair)
-	pin := KeyPin {
-		userID              = 7,
-		identityPublicKey   = bundle.identityPublicKey,
+	pin := KeyPinBundle {
 		encryptionPublicKey = bundle.encryptionPublicKey,
 		createdAt           = contents.encryptionKeyCreatedAt,
-		verified            = true,
 		kemAlgorithm        = .MLKEM768,
 		kemDigest           = common.kemPublicKeyDigest(bundle.kemPublicKey),
 	}
@@ -1309,7 +1312,7 @@ testKeyBackupOldEncryptionKey :: proc(t: ^testing.T) {
 	// The account made another key a month ago, after the backup, and the contact pinned it.
 	pin.encryptionPublicKey[0] ~= 1
 	pin.createdAt = now - 30 * 24 * 3600
-	testing.expect_value(t, verdict(&contents, pin), E2EEBundleVerdict.NewEncryptionKey)
+	testing.expect_value(t, verdict(&contents, pin), E2EEBundleVerdict.Renewed)
 	// A clock that went back still gives a newer bundle than the backup's own.
 	contents.encryptionKeyCreatedAt = now + 1000
 	empty: Config

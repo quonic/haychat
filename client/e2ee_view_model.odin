@@ -124,10 +124,10 @@ buildVerifyDialogView :: proc(
 				allocator = allocator,
 			)
 		}
-	case .Outdated:
+	case .Outdated, .AwaitingLists:
 		// #260: "needs to update" is the server's word, so a pinned contact's own key state stays
 		// next to it (and the safety number above): the pin has not changed, and what was
-		// compared still holds.
+		// compared still holds. So it does while a device list is missing.
 		view.stateText = fmt.aprintf(
 			"%s%s.",
 			info.verified ? "Verified: the pinned key is the one you compared. " :
@@ -156,16 +156,14 @@ State_e2eeUserName :: proc(
 	return strings.clone(userLabel(nickname, userID, allocator), allocator)
 }
 
-// The key banner above a direct conversation: a changed, missing or invalid key (warning), or
-// the notice that the peer set up encryption again. Nothing for a matching key, or one not
-// checked yet.
+// The key banner above a direct conversation: a changed, missing or invalid key. Nothing for a
+// matching key, or one not checked yet.
 E2EEKeyBannerView :: struct {
-	visible:     bool,
-	tone:        E2EEBannerTone,
-	text:        string,
-	showVerify:  bool,
-	showTrust:   bool,
-	showDismiss: bool,
+	visible:    bool,
+	tone:       E2EEBannerTone,
+	text:       string,
+	showVerify: bool,
+	showTrust:  bool,
 }
 
 buildE2EEKeyBanner :: proc(
@@ -199,19 +197,7 @@ buildE2EEKeyBanner :: proc(
 		view.tone = .Warning
 		view.text = e2eeKeyStateText(info, name, allocator)
 	case .Unverified, .Verified:
-		if info.notice == .KeySetUpAgain {
-			view.visible = true
-			view.tone = .Notice
-			view.text = fmt.aprintf(
-				"%s set up encryption again. Verify the new safety number with %s.",
-				name,
-				name,
-				allocator = allocator,
-			)
-			view.showVerify = true
-			view.showDismiss = true
-		}
-	case .Unknown, .NotSetUp, .Outdated:
+	case .Unknown, .NotSetUp, .Outdated, .AwaitingLists:
 		// The composer says what is missing (directBlockedText).
 	}
 	return
@@ -228,7 +214,7 @@ e2eeKeyIndicator :: proc(keyState: E2EEKeyState) -> (text: string, tone: E2EEInd
 		return "key changed", .Danger
 	case .NotProvided, .InvalidKey:
 		return "key problem", .Warning
-	case .Unknown, .NotSetUp, .Outdated:
+	case .Unknown, .NotSetUp, .Outdated, .AwaitingLists:
 	}
 	return "", .Muted
 }
@@ -253,7 +239,7 @@ e2eeKeyIndicatorTooltip :: proc(keyState: E2EEKeyState) -> string {
 		return "The server is not providing this account's encryption key"
 	case .InvalidKey:
 		return "The server sent an invalid encryption key"
-	case .Unknown, .NotSetUp, .Outdated:
+	case .Unknown, .NotSetUp, .Outdated, .AwaitingLists:
 	}
 	return ""
 }

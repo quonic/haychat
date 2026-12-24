@@ -650,8 +650,7 @@ testDirectSendsLoadAPinnedPeersKeyFirst :: proc(t: ^testing.T) {
 	dmTestApplyKeys(&alice, bobBundle[:])
 	pin, pinned := KeyStore_pin(&alice.e2ee[0].store, DM_E2EE_TEST_BOB)
 	assert(pinned, "expected bob pinned")
-	pin.kemKeyLoaded = false
-	pin.kemKey = {}
+	KeyPin_forgetKEMKeys(pin)
 	clear(&dmTestFetches)
 	digests := ClientTransportRuntimeEvent {
 		kind     = .UserKeyDigestsReceived,
@@ -990,9 +989,8 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 	// bob signs in for the first time since the restore.
 	pin, pinned := KeyStore_pin(&bob.e2ee[0].store, DM_E2EE_TEST_ALICE)
 	assert(pinned, "expected alice pinned")
-	pin.kemKeyLoaded = false
-	pin.kemKey = {}
-	clear(&bob.e2ee[0].users)
+	KeyPin_forgetKEMKeys(pin)
+	ServerE2EEState_forgetUsers(&bob.e2ee[0])
 	testApplyConnectedAs(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, false)
 	clear(&dmTestFetches)
 	dmTestApplyDigest(&bob, aliceBundle)
@@ -1007,7 +1005,7 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 	)
 	info = State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
 	assert(
-		len(dmTestFetches) == 1 && info.state == .Verified && info.notice == .None,
+		len(dmTestFetches) == 1 && info.state == .Verified,
 		fmt.tprintf("expected bob to notice nothing, got %v", info),
 	)
 	answer, answerEnvelope := dmTestFirstSend(&bob, aliceBundle, "welcome back", true)
@@ -1021,7 +1019,7 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 		"welcome back",
 	)
 	info = State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
-	assert(info.state == .Verified && info.notice == .None, "expected still nothing to notice")
+	assert(info.state == .Verified, "expected still nothing to notice")
 
 	// From the next sign-in on, the digests are the pinned ones again.
 	testApplyConnectedAs(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, false)
@@ -1031,8 +1029,8 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 }
 
 // The same with a backup from before the account changed its encryption key: the digest of the
-// restored key is not the pinned one, so the contact fetches it at sign-in, says so, and writes
-// to the key the restored client has.
+// restored key is not the pinned one, so the contact fetches it at sign-in and writes to the key
+// the restored client has.
 @(test)
 testDirectFirstMessageToARestoredOlderKey :: proc(t: ^testing.T) {
 	dmTestBegin()
@@ -1084,8 +1082,8 @@ testDirectFirstMessageToARestoredOlderKey :: proc(t: ^testing.T) {
 	dmTestApplyKeys(&bob, restoredBundle[:])
 	info := State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
 	assert(
-		info.canEncrypt && info.notice == .KeySetUpAgain,
-		fmt.tprintf("expected the restored key pinned with the notice, got %v", info),
+		info.canEncrypt && info.encryptionPublicKey == aliceBundle.encryptionPublicKey,
+		fmt.tprintf("expected the restored key pinned, got %v", info),
 	)
 	send, envelope, _ := dmTestSend(&bob, DM_E2EE_TEST_ALICE, "to the old key")
 	assert(len(envelope) > 0, "expected bob's message encrypted")
@@ -1125,8 +1123,7 @@ testHeadlessDirectSendsLoadThePeersKey :: proc(t: ^testing.T) {
 	unloadKey :: proc(state: ^State, bobBundle: []common.UserKeyBundle) {
 		dmTestApplyKeys(state, bobBundle)
 		pin, _ := KeyStore_pin(&state.e2ee[0].store, DM_E2EE_TEST_BOB)
-		pin.kemKeyLoaded = false
-		pin.kemKey = {}
+		KeyPin_forgetKEMKeys(pin)
 		clear(&dmTestFetches)
 	}
 

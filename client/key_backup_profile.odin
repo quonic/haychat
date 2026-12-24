@@ -363,8 +363,8 @@ keyBackupReadFile :: proc(
 // refuse one that is older than the one they pinned (design 3.4, no rollback). A backup made
 // before the account changed its encryption key would therefore end as a dead account: nobody
 // could write to it. A new signature makes it an ordinary change: contacts with the same key
-// pinned notice nothing (the keys are equal), and those who pinned a newer one get the "set up
-// encryption again" notice. The caller frees next with Config_deinit.
+// pinned notice nothing (the keys are equal), and those who pinned a newer one take it as the
+// account's next key. The caller frees next with Config_deinit.
 keyBackupMakeConfig :: proc(
 	contents: ^KeyBackupContents,
 	current: Config,
