@@ -19,8 +19,9 @@ import "../common"
 //   goes back to its draft like a refused one.
 //
 // The IDs of messages grow, over all conversations of a server, so the newest one seen before the
-// send tells how far back the message can be. After SENT_OUTCOME_PAGES_MAX pages the client gives
-// the text back and says that it does not know.
+// send tells how far back the message can be. After SENT_OUTCOME_PAGES_MAX pages of this search the
+// client gives the text back and says that it does not know. Pages the user scrolls to help the
+// search when they fit, and do not count.
 
 SENT_OUTCOME_PAGES_MAX :: 10
 SENT_OUTCOME_UNKNOWN_TEXT ::
@@ -206,6 +207,12 @@ State_sentMessagesProtocolError :: proc(state: ^State, serverID: int) {
 	}
 }
 
+// Which page of the history sent needs next: the newest (0), or the one before this message.
+@(private = "file")
+State_sentNextPage :: proc(sent: SentMessage) -> int {
+	return sent.searchedTo == SENT_NOT_SEARCHED ? 0 : sent.searchedTo
+}
+
 // A page of the history of a room (roomID) or a direct conversation (peerUserID): settles the
 // messages to it whose connection ended, and asks for the next page while that takes one. rows
 // (borrowed) are the page's, before is what it was asked with (0 for the newest page), and
@@ -246,12 +253,13 @@ State_sentMessagesPage :: proc(
 		for row in rows {
 			stored ||= row.ref == {selfUserID, sent.clientMessageID}
 		}
+		// The page this message waited for, or one that came in its place.
+		sent.pages += int(before == State_sentNextPage(sent^))
 		if fits && before == 0 {
 			sent.searchedTo = low
 		} else if fits && before >= sent.searchedTo {
 			sent.searchedTo = min(sent.searchedTo, low)
 		}
-		sent.pages += 1
 		switch {
 		case stored:
 			State_sentUploadsForget(state, sent^)
@@ -262,7 +270,7 @@ State_sentMessagesPage :: proc(
 			reason = SENT_OUTCOME_UNKNOWN_TEXT
 			append(&returned, ReturnedMessage{content = sent.content, files = sent.files[:]})
 		case:
-			next = sent.searchedTo == SENT_NOT_SEARCHED ? 0 : sent.searchedTo
+			next = State_sentNextPage(sent^)
 			asksNext = true
 			index += 1
 			continue

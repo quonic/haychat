@@ -3699,9 +3699,10 @@ ProtocolErrorResponse :: struct {
 // database connection before the answer came, and looks once it has another. The message stays in
 // flight. The next answer is its echo or another refusal, MESSAGE_NOT_STORED_MESSAGE as a rule;
 // when the connection to the server ends before that, the conversation's history has the answer.
+// So it is with a server that is stopping, which says the same.
 MESSAGE_OUTCOME_UNKNOWN_MESSAGE ::
 	"The server does not know yet whether this message was stored; " +
-	"you will hear as soon as it does"
+	"it will appear in its conversation if it was"
 // The server looked: nothing was stored, and nothing will be. An edit's or a delete's names the
 // message (messageRefusal).
 MESSAGE_NOT_STORED_MESSAGE :: "This message was not stored; you can send it again"

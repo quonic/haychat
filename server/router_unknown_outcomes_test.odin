@@ -3,6 +3,7 @@ package server
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
@@ -714,6 +715,78 @@ testRouterAnnouncesAnEditOrDeleteItLostTheAnswerTo :: proc(t: ^testing.T) {
 	}
 }
 
+// A delete without a signature that was not this account's to make, or that somebody else had made
+// already: only who asked hears of it, nobody a second time, no file is touched, and the log names
+// nobody for it. The one that was applied shows that the test looks in the right place.
+@(test)
+testRouterTellsNobodyOfADeleteThatChangedNothing :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	for outcome in ([]common.MessageChangeOutcome{.NotFound, .Deleted, .Applied}) {
+		test := outcomeTestBegin()
+		defer outcomeTestEnd(test)
+		routerTestSendSealed(
+			&test.h,
+			&test.transports[0],
+			1,
+			.ClientDeleteRoomMessage,
+			common.ClientDeleteRoomMessagePayload {
+				roomId = OUTCOME_TEST_ROOM,
+				messageId = 700,
+				originalClientMessageId = {0 = 0x11},
+			},
+		)
+		outcomeTestLose(test, outcomeTestTake(test))
+		outcomeTestExpectTold(test, DATABASE_ANSWER_LOST_MESSAGE)
+		lookups := outcomeTestBack(test)
+		changed := common.DatabaseMessageChangeResult {
+			outcome  = outcome,
+			senderId = outcome == .NotFound ? 0 : 43,
+		}
+		if outcome == .Applied {
+			changed.readerUserIds = slice.clone_to_dynamic([]int{43})
+			changed.deletion.deletedAt = strings.clone("then")
+		}
+		storage := len(test.h.state.attachments.pending)
+		read, write, pipeErr := os.pipe()
+		assert(pipeErr == nil, fmt.tprintf("expected a pipe: %v", pipeErr))
+		stdout := os.stdout
+		os.stdout = write
+		outcomeTestAnswer(test, lookups[0].id, databaseSuccess(changed))
+		os.stdout = stdout
+		os.close(write)
+		log, readErr := os.read_entire_file(read, context.temp_allocator)
+		os.close(read)
+		assert(readErr == nil, fmt.tprintf("expected the log: %v", readErr))
+		named := strings.contains(string(log), "[Admin] Message 700")
+		assert(
+			named == (outcome == .Applied) &&
+			len(test.h.state.attachments.pending) == storage,
+			fmt.tprintf("expected only an applied delete in the log (%v), got %s", outcome, log),
+		)
+		if outcome != .Applied {
+			outcomeTestExpectTold(
+				test,
+				common.messageRefusal(
+					outcome == .NotFound \
+					? common.MESSAGE_NOT_FOUND_MESSAGE \
+					: common.MESSAGE_ALREADY_DELETED_MESSAGE,
+					700,
+					context.temp_allocator,
+				),
+			)
+			continue
+		}
+		messages := outcomeTestCollect(test)
+		defer RouterChangeTestMessages_deinit(&messages)
+		assert(
+			len(messages) == 2 &&
+			routerChangeTestCount(messages[:], 1, .ServerRoomMessageDeleted) == 1 &&
+			routerChangeTestCount(messages[:], 2, .ServerRoomMessageDeleted) == 1,
+			fmt.tprintf("expected the reader and the one who asked told, got %v", messages),
+		)
+	}
+}
+
 // The registration mode: everybody hears of it although the admin who set it may be gone. One that
 // was not stored concerns only that admin.
 @(test)
@@ -837,6 +910,43 @@ testRouterWorkerRestartLeavesMessagesOpen :: proc(t: ^testing.T) {
 	outcomeTestTake(test)
 	MainRouterState_prepareForProcessStop(&test.h.pm, &test.h.state, .Network, "restarted")
 	assert(len(test.h.state.unknownOutcomes) == 0, "expected what was open forgotten")
+}
+
+// A server that stops says what is true then: nobody will look any more, and the client finds the
+// message in the history of its next session.
+@(test)
+testRouterThatStopsPromisesNothing :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	test := outcomeTestBegin()
+	defer outcomeTestEnd(test)
+	test.h.pm.shouldShutdown = true
+	stop :: proc(test: ^OutcomeTest) {
+		outcomeTestTake(test)
+		MainRouterState_failPendingDatabaseRequests(&test.h.pm, &test.h.state, "server stops")
+	}
+	id, _ := outcomeTestSend(test, .Room)
+	stop(test)
+	outcomeTestExpectTold(test, common.MESSAGE_OUTCOME_UNKNOWN_MESSAGE, id)
+	routerTestSendSealed(
+		&test.h,
+		&test.transports[0],
+		1,
+		.ClientDeleteRoomMessage,
+		common.ClientDeleteRoomMessagePayload {
+			roomId = OUTCOME_TEST_ROOM,
+			messageId = 700,
+			originalClientMessageId = {0 = 0x11},
+		},
+	)
+	stop(test)
+	outcomeTestExpectTold(test, DATABASE_ANSWER_LOST_STOPPING_MESSAGE)
+	// Past the limits a message is refused, with the same words.
+	for len(test.h.state.unknownOutcomes) < UNKNOWN_OUTCOMES_MAX {
+		append(&test.h.state.unknownOutcomes, PendingDBRequest{requestType = .PostChatMessage})
+	}
+	id, _ = outcomeTestSend(test, .Room)
+	stop(test)
+	outcomeTestExpectTold(test, DATABASE_ANSWER_LOST_STOPPING_MESSAGE, id)
 }
 
 // How many the router keeps is bounded, for each account and altogether, lookups under way

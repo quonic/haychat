@@ -108,7 +108,7 @@ ANSWER_LOST+="check before you try again"
 # MESSAGE_OUTCOME_UNKNOWN_MESSAGE, MESSAGE_NOT_STORED_MESSAGE and MESSAGE_CHANGE_NOT_STORED_MESSAGE
 # of common/protocol.odin.
 NOT_KNOWN="The server does not know yet whether this message was stored; "
-NOT_KNOWN+="you will hear as soon as it does"
+NOT_KNOWN+="it will appear in its conversation if it was"
 NOT_STORED="This message was not stored; you can send it again"
 CHANGE_NOT_STORED="This change was not stored; you can try it again"
 LOCK_KEY=$((16#4861794368617402))

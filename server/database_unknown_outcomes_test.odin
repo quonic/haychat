@@ -248,15 +248,11 @@ testRoomMessageOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		lost,
 		"an edit with a later one",
 	)
-	// The message's own ID is no edit's, and another account's question finds no edit of its own.
-	for actor in ([]int{alice, bob}) {
-		editID := actor == alice ? id : first
-		outcomeSQLTestExpect(
-			outcomeSQLTestRoom(conn, .EditRoom, actor, room, editID, messageID),
-			outcomeSQLTestRefusal(.NotApplied, alice),
-			"an ID that is no edit of the one who asks",
-		)
-	}
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .EditRoom, alice, room, id, messageID),
+		outcomeSQLTestRefusal(.NotApplied, alice),
+		"the message's own ID, which is no edit's",
+	)
 	edited := outcomeSQLTestRoom(conn, .PostRoom, alice, room, id)
 	assert(
 		strings.contains(edited, "with a file") && strings.contains(edited, "the second edit"),
@@ -298,6 +294,228 @@ testRoomMessageOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		outcomeSQLTestRoom(conn, .DeleteRoom, alice, room, id, messageID + 1000),
 		outcomeSQLTestRefusal(.NotFound),
 		"a delete of a message that is not there",
+	)
+}
+
+// Who asks what became of an edit or a delete learns no more than the statement itself would have
+// told: a message that somebody could not have changed is not there for them, whether it exists,
+// was deleted or neither. What somebody did change is named to them also when they no longer may.
+//
+// Every account asks about every message, and the ordinary statements, each under a savepoint, say
+// who could have changed it.
+@(test)
+testRoomOutcomesAreForWhoAskedAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "room_outcome_askers")
+	// From join: whoever comes after the messages reads none of them.
+	room := outcomeSQLTestID(
+		conn,
+		"INSERT INTO rooms (name, access, history_visibility) VALUES ('askers', 2, 1) " +
+		"RETURNING id::text",
+	)
+	guards := outcomeSQLTestID(
+		conn,
+		"INSERT INTO server_roles (name, permissions) VALUES ('guards', 0) RETURNING id::text",
+	)
+	databaseDefaultRoomTestExec(
+		conn,
+		"let the guards moderate the room",
+		fmt.tprintf(
+			"INSERT INTO room_role_permissions (room_id, role_id, permissions) " +
+			"VALUES (%d, %d, %d)",
+			room,
+			guards,
+			common.roomPermissionsMask({.ManageMessages}),
+		),
+	)
+	Asker :: enum {
+		Author,
+		Leaver,
+		Banned,
+		Member,
+		Outsider,
+		Late,
+		Guard,
+		OtherGuard,
+		LateGuard,
+		FormerGuard,
+		OutsideGuard,
+		OutsideAdmin,
+	}
+	users: [Asker]int
+	for asker in Asker {
+		users[asker] = databaseAdminTestUser(conn, fmt.tprintf("asker-%d", int(asker)))
+		#partial switch asker {
+		case .Guard, .OtherGuard, .LateGuard, .FormerGuard, .OutsideGuard:
+			databaseDefaultRoomTestExec(
+				conn,
+				"make a guard",
+				fmt.tprintf(
+					"INSERT INTO user_server_roles (user_id, role_id) VALUES (%d, %d)",
+					users[asker],
+					guards,
+				),
+			)
+		case .OutsideAdmin:
+			databaseAdminTestGrant(conn, users[asker])
+		}
+		#partial switch asker {
+		case .Outsider, .OutsideGuard, .OutsideAdmin:
+			continue
+		}
+		databaseDefaultRoomTestExec(
+			conn,
+			"join the room",
+			fmt.tprintf(
+				"INSERT INTO room_members (room_id, user_id, joined_at) VALUES " +
+				"(%d, %d, now() %s interval '1 hour')",
+				room,
+				users[asker],
+				asker == .Late || asker == .LateGuard ? "+" : "-",
+			),
+		)
+	}
+
+	// Each is a message of sender, deleted by deletedBy when that is another one than nobody.
+	Message :: struct {
+		sender:  Asker,
+		deleter: Maybe(Asker),
+		id:      int,
+		ref:     common.ClientMessageID,
+		lost:    string, // The delete's answer
+	}
+	messages := [?]Message {
+		{sender = .Author},
+		{sender = .Author, deleter = .Author},
+		{sender = .Author, deleter = .FormerGuard},
+		{sender = .Leaver},
+		{sender = .Leaver, deleter = .Leaver},
+		{sender = .Banned},
+		{sender = .OtherGuard},
+	}
+	change :: proc(
+		action: common.DatabaseMessageChangeAction,
+		actor, room: int,
+		message: Message,
+		signed: bool,
+	) -> common.DatabaseMessageChangeRequest {
+		return {
+			action = action,
+			actorUserId = actor,
+			roomId = room,
+			messageId = message.id,
+			originalClientMessageId = message.ref,
+			clientMessageId = action == .EditRoom ? databaseTestClientMessageID() : {},
+			content = action == .EditRoom ? strings.clone("edited") : "",
+			signature = signed ? DATABASE_TEST_SIGNATURE : {},
+			moderation = !signed,
+		}
+	}
+	for &message in messages {
+		post := databaseTestPlainRoomPost(room, users[message.sender], strings.clone("a message"))
+		message.ref = post.clientMessageId
+		outcomeSQLTestRun(conn, post)
+		message.id = outcomeSQLTestID(conn, "SELECT max(id)::text FROM chat_messages")
+		deleter, isDeleted := message.deleter.?
+		if !isDeleted {
+			continue
+		}
+		message.lost = outcomeSQLTestRun(
+			conn,
+			change(.DeleteRoom, users[deleter], room, message, deleter == message.sender),
+		)
+		// The leaver is no reader any more when the lookups come.
+		was := fmt.tprintf("readerUserIds = [%d, %d, ", users[.Author], users[.Leaver])
+		is := fmt.tprintf("readerUserIds = [%d, ", users[.Author])
+		replaced: bool
+		message.lost, replaced = strings.replace(message.lost, was, is, 1, context.temp_allocator)
+		assert(
+			strings.contains(message.lost, "outcome = \"Applied\"") && replaced,
+			fmt.tprintf("expected the message deleted, got %s", message.lost),
+		)
+	}
+	// The leaver made an edit too, and its answer was lost.
+	stored := change(.EditRoom, users[.Leaver], room, messages[3], true)
+	storedID := stored.clientMessageId
+	lostEdit, _ := strings.replace(
+		outcomeSQLTestRun(conn, stored),
+		fmt.tprintf("readerUserIds = [%d, %d, ", users[.Author], users[.Leaver]),
+		fmt.tprintf("readerUserIds = [%d, ", users[.Author]),
+		1,
+		context.temp_allocator,
+	)
+	databaseDefaultRoomTestExec(
+		conn,
+		"what changed since",
+		fmt.tprintf(
+			"DELETE FROM user_server_roles WHERE user_id = %d; " +
+			"UPDATE users SET banned_at = now() WHERE id = %d; " +
+			"DELETE FROM room_members WHERE room_id = %d AND user_id = %d",
+			users[.FormerGuard],
+			users[.Banned],
+			room,
+			users[.Leaver],
+		),
+	)
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .EditRoom, users[.Leaver], room, storedID, messages[3].id),
+		lostEdit,
+		"the edit of somebody who left since",
+	)
+
+	// What the ordinary statement would have said, and nothing of it stays.
+	could :: proc(conn: pg.Conn, request: common.DatabaseMessageChangeRequest) -> bool {
+		databaseDefaultRoomTestExec(conn, "begin the question", "SAVEPOINT question")
+		response := databaseExecuteRequest(conn, request)
+		defer IPC__database_query_response_deinit(response)
+		defer IPC__database_query_request_deinit(request)
+		changed, ok := response.result.(common.DatabaseMessageChangeResult)
+		assert(response.success && ok, fmt.tprintf("expected an answer: %s", response.message))
+		databaseDefaultRoomTestExec(conn, "end the question", "ROLLBACK TO SAVEPOINT question")
+		return changed.outcome == .Applied || changed.outcome == .Deleted
+	}
+	nothing := outcomeSQLTestRefusal(.NotFound)
+	found: [common.UnknownOutcomeKind]int
+	for asker in Asker {
+		for message in messages {
+			deleter, isDeleted := message.deleter.?
+			refusal := outcomeSQLTestRefusal(
+				isDeleted ? .Deleted : .NotApplied,
+				users[message.sender],
+			)
+			actor := users[asker]
+
+			mayEdit := could(conn, change(.EditRoom, actor, room, message, true))
+			found[.EditRoom] += int(mayEdit)
+			unknown := databaseTestClientMessageID()
+			outcomeSQLTestExpect(
+				outcomeSQLTestRoom(conn, .EditRoom, actor, room, unknown, message.id),
+				mayEdit ? refusal : nothing,
+				fmt.tprintf("%v asks about an edit of %v", asker, message),
+			)
+
+			expected := nothing
+			if isDeleted && deleter == asker {
+				expected = message.lost
+			} else if could(conn, change(.DeleteRoom, actor, room, message, true)) ||
+			   could(conn, change(.DeleteRoom, actor, room, message, false)) {
+				expected = refusal
+				found[.DeleteRoom] += 1
+			}
+			outcomeSQLTestExpect(
+				outcomeSQLTestRoom(conn, .DeleteRoom, actor, room, {}, message.id),
+				expected,
+				fmt.tprintf("%v asks about a delete of %v", asker, message),
+			)
+		}
+	}
+	// The author: three edits and the two deletes that were not theirs. The guard: all but the
+	// other guard's message, who may delete their own too, and the admin all of them.
+	assert(
+		found[.EditRoom] == 4 && found[.DeleteRoom] == 2 + 6 + 7 + 7,
+		fmt.tprintf("expected the messages found for those who may change them, got %v", found),
 	)
 }
 
@@ -397,11 +615,12 @@ testAdminOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	outcomeSQLTestExpect(lookup(conn, admin, kept), notFound, "a file deleted with its message")
 
-	mode :: proc(conn: pg.Conn, asked: common.RegistrationMode) -> string {
+	mode :: proc(conn: pg.Conn, actor: int, asked: common.RegistrationMode) -> string {
 		return outcomeSQLTestRun(
 			conn,
 			common.DatabaseUnknownOutcomeRequest {
 				kind = .RegistrationMode,
+				actorUserId = actor,
 				registrationMode = asked,
 			},
 		)
@@ -418,13 +637,23 @@ testAdminOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
 			),
 		)
 	}
-	outcomeSQLTestExpect(mode(conn, .InviteOnly), is(.Open, false), "a mode that was not stored")
+	outcomeSQLTestExpect(
+		mode(conn, admin, .InviteOnly),
+		is(.Open, false),
+		"a mode that was not stored",
+	)
 	lost = outcomeSQLTestRun(
 		conn,
 		common.DatabaseRegistrationModeRequest{actorUserId = admin, mode = .InviteOnly},
 	)
 	outcomeSQLTestExpect(lost, is(.InviteOnly, true), "the new mode")
-	outcomeSQLTestExpect(mode(conn, .InviteOnly), lost, "the mode that was stored")
+	outcomeSQLTestExpect(mode(conn, admin, .InviteOnly), lost, "the mode that was stored")
+	refused := common.DatabaseRegistrationModeRequest{actorUserId = alice, mode = .InviteOnly}
+	outcomeSQLTestExpect(
+		mode(conn, alice, .InviteOnly),
+		outcomeSQLTestRun(conn, refused),
+		"somebody who is no admin and asked for the mode there is",
+	)
 }
 
 @(test)

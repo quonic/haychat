@@ -687,11 +687,11 @@ which one it was about.
   flight and other requests go on. A message stops being in flight with its own echo or its
   refusal.
 - **When nobody knows (#329).** One sentence names a message and refuses nothing: "The server does
-  not know yet whether this message was stored; you will hear as soon as it does". The server sends
-  it when it loses its database connection while PostgreSQL works on the message, or when its
-  database thread is started again. The client keeps the message in flight and out of the draft,
-  because a text that is stored and in the draft as well is soon there twice. Once the server has a
-  new database session, which it gets only after the old one has ended, it looks the message up by
+  not know yet whether this message was stored; it will appear in its conversation if it was". The
+  server sends it when it loses its database connection while PostgreSQL works on the message, when
+  its database thread is started again, or when it stops. The client keeps the message in flight
+  and out of the draft, because a text that is stored and in the draft as well is soon there twice.
+  Once the server has a new database session, which it gets only after the old one has ended, it looks the message up by
   its sender and `clientMessageId`. If it was stored, it goes to its readers, the sender among
   them, as any new message does, also when the sender has gone; if it was edited since, the edit
   follows. If not, a second refusal says so: "This message was not stored; you can send it again".
@@ -706,9 +706,12 @@ which one it was about.
   keep any of this on its disk: a client that is closed meanwhile forgets the message.
 - **Edits, deletes, removed files, the registration mode.** Whoever made one whose answer was lost
   hears "The server lost its database connection before it knew whether this worked; check before
-  you try again", in a refusal without a message. The server looks these up as well: everybody
-  concerned gets the usual notice if it was stored, and whoever made it hears "This change was not
-  stored; you can try it again" if not.
+  you try again", in a refusal without a message (or, of a server that stops, "The server is
+  stopping and does not know whether this worked; check before you try again"). The server looks
+  these up as well: everybody concerned gets the usual notice if it was stored, and whoever made it
+  hears "This change was not stored; you can try it again" if not. Whoever could not have made the
+  change learns no more from that than from the change itself: a message they may not edit or delete
+  is not found, and a registration mode asked for by somebody who is no admin is refused.
 - **Limits.** The server keeps 64 such requests, 8 for each account, in memory (IDs, never a text).
   A sender past them gets the sentence above ("... check before you try again") for a message too,
   and it is not looked up: the text returns to the draft, and readers find a stored message in the

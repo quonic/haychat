@@ -16,16 +16,21 @@ import "pg"
 // mode is what it is now.
 
 // The columns both statements share with their history statement come first, so that the same
-// procedures read them. $1 is who asked, $2 the client message ID (hex) of the new message or of
-// the edit.
+// procedures read them. $1 is who asked, $2 the room or the other side of a direct conversation, $3
+// the message that was edited or deleted (0 for a new one), $4 the client message ID (hex) of the
+// new message or of the edit (a delete has none).
+//
+// Nobody learns more here than the statement whose answer was lost would have said. A new message
+// is looked for among those of $1, a direct one's edit or delete among those $1 sent, and a room's
+// is found only for who made it or could make it: for everybody else there is no such message. So
+// an answer that something was applied names what $1 did, also when $1 may not do it any more.
 
-// Column 0: whether edit $2 of $1 is one of the message's. 1 to 19: databaseGetStoredChatMessage's.
-// 20: the accounts that may read the message, as for an edit. 21: the files a delete removed (hex).
+// Column 0, in front of these: whether $1 made the edit, or the delete. 1 to 19:
+// databaseGetStoredChatMessage's. 20: the accounts that may read the message, as for an edit. 21:
+// the files a delete removed (hex).
 @(private = "file")
 DATABASE_ROOM_OUTCOME_SQL ::
-	"SELECT EXISTS (SELECT 1 FROM chat_message_edits k WHERE k.message_id = c.id " +
-	"AND k.sender_user_id = $1::bigint AND k.client_message_id = decode($2::text, 'hex')), " +
-	"c.id::text, c.sender_user_id::text, c.created_at::text, c.content, su.nickname, " +
+	", c.id::text, c.sender_user_id::text, c.created_at::text, c.content, su.nickname, " +
 	"COALESCE(encode(c.client_message_id, 'hex'), ''), " +
 	"COALESCE(encode(c.sealed, 'hex'), ''), COALESCE(encode(c.signature, 'hex'), ''), " +
 	"CASE WHEN c.deleted_at IS NULL THEN " +
@@ -41,15 +46,13 @@ DATABASE_ROOM_OUTCOME_SQL ::
 	" FROM chat_messages c JOIN users su ON su.id = c.sender_user_id " +
 	DATABASE_ROOM_MESSAGE_EDITS_JOIN_OPEN_SQL + "c.id" +
 	DATABASE_ROOM_MESSAGE_EDITS_JOIN_MIDDLE_SQL + "c.id" + DATABASE_MESSAGE_EDITS_JOIN_CLOSE_SQL +
-	"WHERE c.room_id = $3::bigint AND "
+	"WHERE c.room_id = $2::bigint AND "
 
 // 1 to 21: databaseGetStoredDirectMessage's. 22: the files a delete removed. The readers are the
 // two sides.
 @(private = "file")
 DATABASE_DIRECT_OUTCOME_SQL ::
-	"SELECT EXISTS (SELECT 1 FROM direct_message_edits k WHERE k.message_id = c.id " +
-	"AND k.sender_user_id = $1::bigint AND k.client_message_id = decode($2::text, 'hex')), " +
-	"c.id::text, c.sender_user_id::text, c.recipient_user_id::text, c.created_at::text, " +
+	", c.id::text, c.sender_user_id::text, c.recipient_user_id::text, c.created_at::text, " +
 	"c.content, su.nickname, ru.nickname, COALESCE(encode(c.client_message_id, 'hex'), ''), " +
 	"COALESCE(encode(c.envelope, 'hex'), ''), COALESCE(encode(c.signature, 'hex'), ''), " +
 	DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL + "direct_message_id = c.id" +
@@ -61,7 +64,7 @@ DATABASE_DIRECT_OUTCOME_SQL ::
 	DATABASE_DIRECT_MESSAGE_EDITS_JOIN_OPEN_SQL + "c.id" +
 	DATABASE_DIRECT_MESSAGE_EDITS_JOIN_MIDDLE_SQL + "c.id" +
 	DATABASE_MESSAGE_EDITS_JOIN_CLOSE_SQL +
-	"WHERE c.sender_user_id = $1::bigint AND c.recipient_user_id = $3::bigint AND "
+	"WHERE c.sender_user_id = $1::bigint AND c.recipient_user_id = $2::bigint AND "
 
 @(private = "file")
 DATABASE_OUTCOME_REMOVED_FILES_OPEN_SQL ::
@@ -71,17 +74,54 @@ DATABASE_OUTCOME_REMOVED_FILES_OPEN_SQL ::
 @(private = "file")
 DATABASE_OUTCOME_REMOVED_FILES_CLOSE_SQL :: " = c.id), '')"
 
-// The new message $2 of $1, or message $4, which was edited or deleted.
+// Whether $1 made edit $4 of the message, or deleted it.
+@(private = "file")
+DATABASE_OUTCOME_ROOM_EDITED_SQL ::
+	"EXISTS (SELECT 1 FROM chat_message_edits k WHERE k.message_id = c.id " +
+	"AND k.sender_user_id = $1::bigint AND k.client_message_id = decode($4::text, 'hex'))"
+@(private = "file")
+DATABASE_OUTCOME_DIRECT_EDITED_SQL ::
+	"EXISTS (SELECT 1 FROM direct_message_edits k WHERE k.message_id = c.id " +
+	"AND k.sender_user_id = $1::bigint AND k.client_message_id = decode($4::text, 'hex'))"
+@(private = "file")
+DATABASE_OUTCOME_DELETED_SQL :: "COALESCE(c.deleted_by_user_id = $1::bigint, false)"
+
+// The new message $4 of $1, which has no ID to ask with.
 @(private = "file")
 DATABASE_OUTCOME_POSTED_SQL ::
-	"c.sender_user_id = $1::bigint AND c.client_message_id = decode($2::text, 'hex')"
-@(private = "file")
-DATABASE_OUTCOME_CHANGED_SQL :: "c.id = $4::bigint"
+	"c.sender_user_id = $1::bigint AND c.client_message_id = decode($4::text, 'hex') " +
+	"AND $3::bigint = 0"
 
-DATABASE_ROOM_POST_OUTCOME_SQL :: DATABASE_ROOM_OUTCOME_SQL + DATABASE_OUTCOME_POSTED_SQL
-DATABASE_ROOM_CHANGE_OUTCOME_SQL :: DATABASE_ROOM_OUTCOME_SQL + DATABASE_OUTCOME_CHANGED_SQL
-DATABASE_DIRECT_POST_OUTCOME_SQL :: DATABASE_DIRECT_OUTCOME_SQL + DATABASE_OUTCOME_POSTED_SQL
-DATABASE_DIRECT_CHANGE_OUTCOME_SQL :: DATABASE_DIRECT_OUTCOME_SQL + DATABASE_OUTCOME_CHANGED_SQL
+// The author, as long as a member who can read the message: DATABASE_EDIT_ROOM_MESSAGE_SQL and
+// DATABASE_DELETE_ROOM_MESSAGE_SQL find it for nobody else.
+@(private = "file")
+DATABASE_OUTCOME_ROOM_AUTHOR_SQL ::
+	"EXISTS (SELECT 1 FROM target t, member WHERE t.readable AND t.sender_user_id = $1::bigint)"
+// Whoever may delete other people's messages, as DATABASE_DELETE_ROOM_MESSAGE_SQL decides it.
+@(private = "file")
+DATABASE_OUTCOME_ROOM_MODERATOR_SQL ::
+	"EXISTS (SELECT 1 FROM target t, moderator m " +
+	"WHERE m.ok AND (m.admin OR t.readable) AND t.below)"
+
+DATABASE_ROOM_POST_OUTCOME_SQL ::
+	"SELECT false" + DATABASE_ROOM_OUTCOME_SQL + DATABASE_OUTCOME_POSTED_SQL
+DATABASE_ROOM_EDIT_OUTCOME_SQL ::
+	"WITH " + DATABASE_ROOM_MESSAGE_DELETER_SQL + " SELECT " + DATABASE_OUTCOME_ROOM_EDITED_SQL +
+	DATABASE_ROOM_OUTCOME_SQL + "c.id = $3::bigint AND (" + DATABASE_OUTCOME_ROOM_EDITED_SQL +
+	" OR " + DATABASE_OUTCOME_ROOM_AUTHOR_SQL + ")"
+DATABASE_ROOM_DELETE_OUTCOME_SQL ::
+	"WITH " + DATABASE_ROOM_MESSAGE_DELETER_SQL + " SELECT " + DATABASE_OUTCOME_DELETED_SQL +
+	DATABASE_ROOM_OUTCOME_SQL + "c.id = $3::bigint AND (" +
+	DATABASE_OUTCOME_DELETED_SQL + " OR " + DATABASE_OUTCOME_ROOM_AUTHOR_SQL + " OR " +
+	DATABASE_OUTCOME_ROOM_MODERATOR_SQL + ")"
+DATABASE_DIRECT_POST_OUTCOME_SQL ::
+	"SELECT false" + DATABASE_DIRECT_OUTCOME_SQL + DATABASE_OUTCOME_POSTED_SQL
+DATABASE_DIRECT_EDIT_OUTCOME_SQL ::
+	"SELECT " + DATABASE_OUTCOME_DIRECT_EDITED_SQL + DATABASE_DIRECT_OUTCOME_SQL +
+	"c.id = $3::bigint"
+DATABASE_DIRECT_DELETE_OUTCOME_SQL ::
+	"SELECT " + DATABASE_OUTCOME_DELETED_SQL + DATABASE_DIRECT_OUTCOME_SQL +
+	"c.id = $3::bigint"
 
 databaseExecuteUnknownOutcome :: proc(
 	conn: pg.Conn,
@@ -91,29 +131,37 @@ databaseExecuteUnknownOutcome :: proc(
 	case .RemoveFile:
 		return databaseExecuteAttachmentRemovalOutcome(conn, request.actorUserId, request.blobId)
 	case .RegistrationMode:
-		return databaseExecuteRegistrationModeOutcome(conn, request.registrationMode)
+		return databaseExecuteRegistrationModeOutcome(
+			conn,
+			request.actorUserId,
+			request.registrationMode,
+		)
 	}
 	clientMessageID := request.clientMessageId
 	params: DatabaseMessageParams
 	defer databaseMessageParamsFree(&params)
-	databaseMessageParamsAddInt(&params, request.actorUserId)
-	databaseMessageParamsAddHex(&params, clientMessageID[:])
 	statement: cstring
 	switch request.kind {
 	case .PostRoom:
 		statement = DATABASE_ROOM_POST_OUTCOME_SQL
-	case .EditRoom, .DeleteRoom:
-		statement = DATABASE_ROOM_CHANGE_OUTCOME_SQL
+	case .EditRoom:
+		statement = DATABASE_ROOM_EDIT_OUTCOME_SQL
+	case .DeleteRoom:
+		statement = DATABASE_ROOM_DELETE_OUTCOME_SQL
 	case .PostDirect:
 		statement = DATABASE_DIRECT_POST_OUTCOME_SQL
-	case .EditDirect, .DeleteDirect:
-		statement = DATABASE_DIRECT_CHANGE_OUTCOME_SQL
+	case .EditDirect:
+		statement = DATABASE_DIRECT_EDIT_OUTCOME_SQL
+	case .DeleteDirect:
+		statement = DATABASE_DIRECT_DELETE_OUTCOME_SQL
 	case .RemoveFile, .RegistrationMode:
 	}
 	direct := unknownOutcomeKindIsDirect(request.kind)
+	databaseMessageParamsAddInt(&params, request.actorUserId)
 	databaseMessageParamsAddInt(&params, direct ? request.peerUserId : request.roomId)
-	if request.kind != .PostRoom && request.kind != .PostDirect {
-		databaseMessageParamsAddInt(&params, request.messageId)
+	databaseMessageParamsAddInt(&params, request.messageId)
+	if request.kind != .DeleteRoom && request.kind != .DeleteDirect {
+		databaseMessageParamsAddHex(&params, clientMessageID[:])
 	}
 	result := databaseMessageParamsRun(conn, statement, &params)
 	if result == nil {
@@ -161,7 +209,6 @@ databaseRoomOutcome :: proc(
 		senderId = message.senderId,
 	}
 	changed.outcome = databaseChangeOutcome(
-		request.kind == .EditRoom,
 		found,
 		message.deleted,
 		found && databaseGetBool(result, 0, 0),
@@ -206,7 +253,6 @@ databaseDirectOutcome :: proc(
 		recipientId = message.recipientId,
 	}
 	changed.outcome = databaseChangeOutcome(
-		request.kind == .EditDirect,
 		found,
 		message.deleted,
 		found && databaseGetBool(result, 0, 0),
@@ -227,18 +273,17 @@ databaseDirectOutcome :: proc(
 
 // Whether the edit or the delete was applied. What readers are told is the message's latest edit:
 // after the one that was lost there may have been others. An edit of a message that was deleted
-// since is gone with it.
+// since is gone with it, and a delete that came after somebody else's changed nothing: that one's
+// readers have heard of it.
 @(private = "file")
-databaseChangeOutcome :: proc(
-	isEdit, found, deleted, editFound: bool,
-) -> common.MessageChangeOutcome {
+databaseChangeOutcome :: proc(found, deleted, applied: bool) -> common.MessageChangeOutcome {
 	switch {
 	case !found:
 		return .NotFound
-	case isEdit && deleted:
-		return .Deleted
-	case isEdit ? editFound : deleted:
+	case applied:
 		return .Applied
+	case deleted:
+		return .Deleted
 	}
 	return .NotApplied
 }

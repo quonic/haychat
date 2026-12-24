@@ -823,12 +823,21 @@ databaseExecuteRegistrationMode :: proc(
 	)
 }
 
-// #329: whether the mode is now the one an admin asked for whose answer was lost.
+// #329: whether the mode is now the one an admin ($1) asked for whose answer was lost. Anybody else
+// is refused as by the change itself, for nothing says who set a mode.
+@(private = "file")
+DATABASE_REGISTRATION_MODE_OUTCOME_SQL ::
+	"SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + "::text, " + DATABASE_REGISTRATION_MODE_SQL + "::text"
+
 databaseExecuteRegistrationModeOutcome :: proc(
 	conn: pg.Conn,
+	actorUserID: int,
 	asked: common.RegistrationMode,
 ) -> common.DatabaseQueryResponse {
-	result := databaseExecParams(conn, "SELECT " + DATABASE_REGISTRATION_MODE_SQL + "::text", nil)
+	actorParam := databaseIntParam(actorUserID)
+	defer delete(actorParam)
+	params := [?][^]byte{transmute([^]byte)actorParam}
+	result := databaseExecParams(conn, DATABASE_REGISTRATION_MODE_OUTCOME_SQL, params[:])
 	if result == nil {
 		return databaseConnectionError(conn)
 	}
@@ -836,9 +845,14 @@ databaseExecuteRegistrationModeOutcome :: proc(
 	if pg.result_status(result) != .Tuples_OK || pg.n_tuples(result) != 1 {
 		return databaseResultError(&result)
 	}
-	mode := databaseGetRegistrationMode(result, 0, 0)
+	allowed := databaseGetBool(result, 0, 0)
+	mode := databaseGetRegistrationMode(result, 0, 1)
 	return databaseSuccess(
-		common.DatabaseRegistrationModeResult{allowed = true, changed = mode == asked, mode = mode},
+		common.DatabaseRegistrationModeResult {
+			allowed = allowed,
+			changed = allowed && mode == asked,
+			mode = mode,
+		},
 	)
 }
 

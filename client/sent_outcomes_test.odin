@@ -383,7 +383,7 @@ testAnotherPageDoesNotSettleAMessage :: proc(t: ^testing.T) {
 }
 
 // The client does not read a whole room for one message: after some pages it says that it does
-// not know.
+// not know. What the user scrolls to meanwhile is not the search's and does not end it early.
 @(test)
 testTheSearchForAMessageIsBounded :: proc(t: ^testing.T) {
 	_ = t
@@ -395,6 +395,16 @@ testTheSearchForAMessageIsBounded :: proc(t: ^testing.T) {
 	before := 0
 	for page in 1 ..= SENT_OUTCOME_PAGES_MAX {
 		outcomeTestExpectAsked({.Room, OUTCOME_TEST_ROOM, before})
+		State_sentMessagesPage(
+			state,
+			OUTCOME_TEST_SERVER,
+			OUTCOME_TEST_ROOM,
+			0,
+			60,
+			100,
+			{{messageID = 50 + page}},
+			true,
+		)
 		outcomeTestExpect(state, 1, "", "")
 		lowest := 1000 - page * 3
 		outcomeTestPage(state, lowest, lowest + 2, true)

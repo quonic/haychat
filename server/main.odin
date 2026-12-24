@@ -1125,7 +1125,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			MainRouterState_forgetInviteCode(state, requestID)
 		case .PostChatMessage, .PostDirectMessage:
 			// Past the limits of router_unknown_outcomes.odin.
-			MainRouterState_refusePost(pm, state, request, DATABASE_ANSWER_LOST_MESSAGE)
+			MainRouterState_refusePost(pm, state, request, databaseAnswerLostMessage(pm))
 		case .Register:
 			// #105: a request that never reached the database made no sign-up request.
 			MainRouterState_registrationSettleRequest(pm, state, request, false, time.tick_now())

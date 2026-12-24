@@ -79,6 +79,11 @@ MainRouterState_unknownOutcomeCount :: proc(
 	return
 }
 
+// What the sender of a request is told whose answer will not come.
+databaseAnswerLostMessage :: proc(pm: ^ProcessManager) -> string {
+	return pm.shouldShutdown ? DATABASE_ANSWER_LOST_STOPPING_MESSAGE : DATABASE_ANSWER_LOST_MESSAGE
+}
+
 // The answer to request, or to the lookup of one, did not come: remembers it until the database is
 // back. Returns whether that answers the request. It does not for a request that is not one of
 // these, nor past the limits.
@@ -111,7 +116,7 @@ MainRouterState_outcomeLost :: proc(
 			request.peerID,
 			request.requestType == .PostChatMessage || request.requestType == .PostDirectMessage \
 			? common.MESSAGE_OUTCOME_UNKNOWN_MESSAGE \
-			: DATABASE_ANSWER_LOST_MESSAGE,
+			: databaseAnswerLostMessage(pm),
 			request.clientMessageID,
 		)
 	}

@@ -147,6 +147,27 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM readers), '') " +
 	"ELSE '' END FROM decision d LEFT JOIN stored s ON true"
 
+// Who asks to delete room message $3 in room $2, and the message: the CTEs member (a row when $1 is
+// one and not banned), moderator (admin, and ok: whether $1 moderates the room's messages) and
+// target (readable: past the From join cut of $1; below: sent by $1 or by an account it outranks).
+// Shared with the lookup of a delete whose answer was lost (database_unknown_outcomes.odin).
+DATABASE_ROOM_MESSAGE_DELETER_SQL ::
+	"member AS (SELECT 1 FROM room_members WHERE room_id = $2::bigint " +
+	"AND user_id = " + DATABASE_ACTOR_ACCOUNT_SQL + "), " +
+	"moderator AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS admin, " +
+	DATABASE_MODERATES_ROOM_MESSAGES_OPEN_SQL + "$1" +
+	DATABASE_MODERATES_ROOM_MESSAGES_ROOM_SQL + "$2" +
+	DATABASE_MODERATES_ROOM_MESSAGES_CLOSE_SQL + " AS ok), " +
+	"target AS (SELECT cm.id, cm.sender_user_id, cm.created_at, " +
+	"(cm.deleted_at IS NOT NULL) AS deleted, cm.client_message_id, " +
+	"(cm.created_at > COALESCE(" + DATABASE_HISTORY_SINCE_OPEN_SQL + "$2::bigint" +
+	DATABASE_HISTORY_SINCE_MIDDLE_SQL + "$1::bigint" + DATABASE_HISTORY_SINCE_CLOSE_SQL +
+	DATABASE_MESSAGE_READABLE_CLOSE_SQL + ") AS readable, " +
+	"(cm.sender_user_id = $1::bigint OR " + DATABASE_OUTRANKS_OPEN_SQL + "$1" +
+	DATABASE_OUTRANKS_TARGET_SQL + "cm.sender_user_id" + DATABASE_OUTRANKS_CLOSE_SQL +
+	") AS below " +
+	"FROM chat_messages cm WHERE cm.id = $3::bigint AND cm.room_id = $2::bigint)"
+
 // Delete of room message $3 in room $2 by $1: the author with $5 its signature (hex) over $4,
 // the message's client message ID (hex), or a moderator with $5 '' (D5): an admin, who need not
 // be a member, or since protocol 45 (#154) an account that moderates the room's messages
@@ -164,21 +185,7 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 // deleted_at, readers, the removed blobs (hex, comma separated). A requester who was banned
 // while the delete waited in the queue is no member, not even for a message of its own.
 DATABASE_DELETE_ROOM_MESSAGE_SQL ::
-	"WITH member AS (SELECT 1 FROM room_members WHERE room_id = $2::bigint " +
-	"AND user_id = " + DATABASE_ACTOR_ACCOUNT_SQL + "), " +
-	"moderator AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS admin, " +
-	DATABASE_MODERATES_ROOM_MESSAGES_OPEN_SQL + "$1" +
-	DATABASE_MODERATES_ROOM_MESSAGES_ROOM_SQL + "$2" +
-	DATABASE_MODERATES_ROOM_MESSAGES_CLOSE_SQL + " AS ok), " +
-	"target AS (SELECT cm.id, cm.sender_user_id, cm.created_at, " +
-	"(cm.deleted_at IS NOT NULL) AS deleted, cm.client_message_id, " +
-	"(cm.created_at > COALESCE(" + DATABASE_HISTORY_SINCE_OPEN_SQL + "$2::bigint" +
-	DATABASE_HISTORY_SINCE_MIDDLE_SQL + "$1::bigint" + DATABASE_HISTORY_SINCE_CLOSE_SQL +
-	DATABASE_MESSAGE_READABLE_CLOSE_SQL + ") AS readable, " +
-	"(cm.sender_user_id = $1::bigint OR " + DATABASE_OUTRANKS_OPEN_SQL + "$1" +
-	DATABASE_OUTRANKS_TARGET_SQL + "cm.sender_user_id" + DATABASE_OUTRANKS_CLOSE_SQL +
-	") AS below " +
-	"FROM chat_messages cm WHERE cm.id = $3::bigint AND cm.room_id = $2::bigint), " +
+	"WITH " + DATABASE_ROOM_MESSAGE_DELETER_SQL + ", " +
 	"decision AS (SELECT CASE WHEN $5::text = '' THEN CASE " +
 	"WHEN NOT (SELECT ok FROM moderator) THEN CASE WHEN EXISTS (SELECT 1 FROM member) " +
 	"THEN 'not_moderator' ELSE 'not_member' END " +
