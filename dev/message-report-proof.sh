@@ -428,8 +428,11 @@ done
 start=$(lines a)
 expect_ok a moderation-log
 expect_event a "^\\{\"event\":\"moderation_log\"," "$start" "client a got no moderation log"
-logged=$(grep -oE '\{"id":[0-9]+,"action"[^}]*\}' <<<"$last_event" | head -n 2 |
+# The two newest entries. No head in this pipe: under --all the page is full, and head would end
+# grep with SIGPIPE.
+logged=$(grep -oE '\{"id":[0-9]+,"action"[^}]*\}' <<<"$last_event" |
 	sed -E 's/.*"action":"([^"]*)".*"actorID":([0-9]+),.*"targetID":([0-9]+),.*"reason":"([^"]*)".*/\1 \2 \3 \4/')
+logged=$(head -n 2 <<<"$logged")
 [[ "$logged" == "ban $user_e $user_f ban after report $about_f
 kick $user_e $user_f kick after report $about_f" ]] ||
 	fail "the moderation log does not end with e's kick and ban of f: $logged"
