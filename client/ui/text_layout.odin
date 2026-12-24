@@ -15,7 +15,9 @@ import ttf "vendor:sdl3/ttf"
 // Other people write these texts. What is kept is limited altogether, not for each of them:
 // whatever is beyond is made again when it is needed.
 
-// Of places and pieces, in bytes: some 250 messages of 4,000 letters.
+// Of places and pieces, in bytes: some 250 messages of 4,000 letters. If a page has more, not even
+// those of one frame stay, and every new width shapes all of it again: half a second a frame for
+// 400 messages of 2,000 lines.
 TEXT_LAYOUTS_MAX :: 16 * 1024 * 1024
 // Of texts for lines, in bytes of what they say, of which each takes some 200. Lines that the last
 // frame needed stay, however many. A window of 3840 by 2160 has room for 50,000 letters.

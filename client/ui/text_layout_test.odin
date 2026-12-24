@@ -325,7 +325,7 @@ testLinesEndAtSpacesAndNewlines :: proc(t: ^testing.T) {
 		{"\n", 5, {"", ""}},
 		{"a\n\nb\n", 5, {"a", "", "b", ""}},
 		{"a\r\nb\rc\n\rd", 5, {"a", "b", "c", "", "d"}},
-		{"a\r\nb", 0, {"a", "b"}},
+		{"a\r\nb\rc", 0, {"a", "b", "c"}},
 		// SDL3_ttf shows nothing of a text that begins with a null byte.
 		{"a\n\x00b\nc", 5, {"a", "\x00b", "c"}},
 	}
@@ -600,7 +600,7 @@ testOnlyDrawnLinesHaveTexts :: proc(t: ^testing.T) {
 testMarksAtALinesEndAreDrawn :: proc(t: ^testing.T) {
 	ttfTestAlone(t)
 	test: FontsTest
-	FontsTest_init(&test)
+	FontsTest_init(&test, emoji = TWEMOJI)
 	defer FontsTest_destroy(&test)
 	ctx := &test.ctx
 
@@ -631,6 +631,9 @@ testMarksAtALinesEndAreDrawn :: proc(t: ^testing.T) {
 				testing.expect_value(t, caretRect(ctx, text, len(MARKED)).x, end)
 			}
 			testing.expect_value(t, textOffsetAtPoint(ctx, text, {end - 2, 5}), len(MARKED))
+			expectClicksInside(t, ctx, text)
+			next := textPieceNext(text.entry, 0)
+			testing.expect_value(t, textOffsetAtPoint(ctx, text, {200, 5}), next)
 			box := pieceRangeBox(ctx, text.entry, text.entry.layout.pieces[0], 0, len(MARKED))
 			testing.expect_value(t, box, marked)
 		}
@@ -638,6 +641,70 @@ testMarksAtALinesEndAreDrawn :: proc(t: ^testing.T) {
 	text = textGet(ctx, 0, .Regular, MARKED + "\nbbbbbb", f32(width), .Message)
 	lines := []string{MARKED, "bbbb", "bb"}
 	testing.expect(t, slice.equal(linesOf(ctx, text), lines), "expected the next line's own width")
+
+	// Led by a font without a space, where that is one cluster with the emoji before it.
+	for str in ([?]string{"ก ☺︎", "త ☺️", "త 👍\u0301"}) {
+		before := strings.concatenate({str, "a"}, context.temp_allocator)
+		FontsTest_settle(&test, before)
+		text = FontsTest_frameWrapped(&test, before, 0)
+		at := caretRect(ctx, text, len(str)).x
+		pixels := FontsTest_pixels(&test, 0, 0, int(at), line)
+		text = FontsTest_frameWrapped(&test, str, 0)
+		testing.expectf(
+			t,
+			slice.equal(FontsTest_pixels(&test, 0, 0, int(at), line), pixels),
+			"expected all of %q",
+			str,
+		)
+		expectClicksInside(t, ctx, text)
+		testing.expect_value(t, textOffsetAtPoint(ctx, text, {200, 5}), len(str))
+	}
+}
+
+// Every pixel of the lines and beside them: a click is at a place where a character begins or the
+// text ends.
+@(private = "file")
+expectClicksInside :: proc(t: ^testing.T, ctx: ^Context, text: Text, loc := #caller_location) {
+	boundaries := make([]bool, len(text.str) + 1, context.temp_allocator)
+	boundaries[len(text.str)] = true
+	for start := 0; start < len(text.str); start = graphemeEnd(text.str, start) {
+		boundaries[start] = true
+	}
+	for index in 0 ..< len(textPieces(ctx, text.entry)) {
+		y := (f32(index) + 0.5) * text.entry.layout.lineSkip
+		for x in -5 ..= int(textSize(text).x) + 20 {
+			offset := textOffsetAtPoint(ctx, text, {f32(x), y})
+			testing.expectf(
+				t,
+				offset <= len(text.str) && boundaries[offset],
+				"expected a click at %d, line %d of %q in %d elsewhere than at byte %d",
+				x,
+				index,
+				text.str,
+				text.entry.wrapW,
+				offset,
+				loc = loc,
+			)
+		}
+	}
+}
+
+// Where a line begins inside of a character, a click beside it does not put the caret there.
+@(test)
+testClicksStayBetweenCharacters :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test, enable = false, emoji = TWEMOJI, letters = INTER)
+	defer FontsTest_destroy(&test)
+	ctx := &test.ctx
+
+	beginFrame(ctx)
+	for str in ([?]string{" \u200c👍", "👩\u200d👩\u200d👩", "a \u200d👍\u20e3 \u200c"}) {
+		for width in 2 ..= 40 {
+			text := textGet(ctx, 0, .Regular, str, f32(width), .Message)
+			expectClicksInside(t, ctx, text)
+		}
+	}
 }
 
 // Fonts that arrive are for the texts that miss them, not for a page of others.

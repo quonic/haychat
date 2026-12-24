@@ -284,8 +284,9 @@ drawColorGlyphs :: proc(
 	}
 	for cluster in data.clusters[:data.num_clusters] {
 		offset := int(cluster.offset)
-		length := int(cluster.length)
-		if length == 0 || cluster.rect.w <= 0 || offset >= len(str) {
+		// The last one may go on behind the line (newText).
+		length := min(int(cluster.length), len(str) - offset)
+		if length <= 0 || cluster.rect.w <= 0 {
 			continue
 		}
 		width := f32(cluster.rect.w)
@@ -454,23 +455,7 @@ textOffsetAtPoint :: proc(ctx: ^Context, text: Text, p: Vec2) -> int {
 	}
 	pieces := textPieces(ctx, entry)
 	index := clamp(int(math.floor(p.y / entry.layout.lineSkip)), 0, len(pieces) - 1)
-	piece := pieces[index]
-	line := lineText(ctx, entry, piece)
-	if line == nil {
-		return p.x > 0 ? textPieceNext(entry, index) : int(piece.start)
-	}
-	sub: ttf.SubString
-	x := p.x - f32(piece.x)
-	middle := ttf.GetFontHeight(entry.leadFont) / 2
-	if !ttf.GetTextSubStringForPoint(line, i32(x), middle, &sub) {
-		return int(piece.start)
-	}
-	offset := int(piece.start + sub.offset)
-	atEnd := offset == int(piece.end)
-	if x > f32(sub.rect.x) + f32(sub.rect.w) / 2 {
-		// Beside a line is behind the space or newline at its end.
-		offset = atEnd ? textPieceNext(entry, index) : min(offset + int(sub.length), int(piece.end))
-	}
+	offset := pieceOffsetAtPoint(ctx, entry, index, p.x)
 	if entry.mayHaveEmoji {
 		// Between the pictures of one sequence (writeStandIns) there is no place for a caret.
 		start := prevGraphemeBoundary(text.str, offset + 1)
@@ -480,6 +465,28 @@ textOffsetAtPoint :: proc(ctx: ^Context, text: Text, p: Vec2) -> int {
 		}
 	}
 	return offset
+}
+
+@(private = "file")
+pieceOffsetAtPoint :: proc(ctx: ^Context, entry: ^TextEntry, index: int, x: f32) -> int {
+	piece := entry.layout.pieces[index]
+	line := lineText(ctx, entry, piece)
+	if line == nil {
+		return x > 0 ? textPieceNext(entry, index) : int(piece.start)
+	}
+	sub: ttf.SubString
+	x := x - f32(piece.x)
+	middle := ttf.GetFontHeight(entry.leadFont) / 2
+	if !ttf.GetTextSubStringForPoint(line, i32(x), middle, &sub) {
+		return int(piece.start)
+	}
+	offset := min(int(piece.start + sub.offset), int(piece.end)) // Not behind the line (newText)
+	if x <= f32(sub.rect.x) + f32(sub.rect.w) / 2 {
+		return offset
+	}
+	// Beside a line is behind the space or newline at its end.
+	atEnd := offset == int(piece.end)
+	return atEnd ? textPieceNext(entry, index) : min(offset + int(sub.length), int(piece.end))
 }
 
 // The bytes of the line that offset is on, up to where the next one begins.
