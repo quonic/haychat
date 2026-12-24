@@ -788,23 +788,26 @@ is at most ⌈log2(wraps)⌉ hashes long. The table has the longest path.
 
 ## Message cache (#85, F1)
 
-Branch `feat/message-cache`, protocol 47, 2026-12-24, on the machine of the [baseline](#baseline).
-It was busy with other builds and test runs (load average 80 to 130 on 48 logical CPUs), so the
-absolute times are on the high side; every comparison was made within one run.
+Branch `feat/message-cache`, 2026-12-24, on the machine of the [baseline](#baseline). It was busy
+with other builds and test runs (load average 80 to 140 on 48 logical CPUs), so the absolute times
+are on the high side; every comparison was made within one run.
 
 ### Bench (message cache)
 
-`client.testMessageCacheBench`, built `-o:speed`, on btrfs over LUKS. One encrypted room, messages
-of 68 characters.
+`client.testMessageCacheBench`, built `-o:speed`, on btrfs over LUKS, with protocol 49. One
+encrypted room, messages of 68 characters.
 
 | Messages | File MB | Index MB | Load ms | Page ms | Verify ms | Append ms | Anew ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1000 | 0.6 | 0.3 | 2 | 0.15 | 3.61 | 6.71 | 24 |
-| 10 000 | 5.4 | 3.6 | 15 | 0.19 | 3.93 | 10.11 | 89 |
-| 100 000 | 53.6 | 44.0 | 199 | 0.18 | 3.88 | 6.43 | 703 |
+| 1000 | 0.6 | 0.3 | 2 | 4.45 | 4.14 | 12.26 | 33 |
+| 10 000 | 5.7 | 3.6 | 13 | 4.04 | 3.90 | 16.26 | 89 |
+| 100 000 | 56.7 | 44.0 | 222 | 5.00 | 4.44 | 6.13 | 751 |
 
 - **Page** is 50 rows of a history page taken from the cache, on the UI thread. **Verify** is what
-  the same rows cost without it. A page is about 20 times cheaper, however large the file is.
+  the same rows cost without it. They cost the same, however large the file is: nearly all of it is
+  the senders' signatures, which are checked again whenever a message is opened. With protocol 47
+  the cache left that check out, and a page took 0.2 ms. A direct message still saves its ML-KEM
+  and X25519 work, which is more than half of what opening one costs.
 - **Load** (the whole file read and every record checked), **Append** (50 messages, one write, one
   fsync) and **Anew** (the file written again after a quarter of it was erased) run on the
   cache's own thread. Nothing on screen waits for them.
@@ -814,8 +817,8 @@ of 68 characters.
 
 ### Starting the client
 
-`dev/message-cache-measure.sh` in a throwaway pod: the same account and room with three copies of
-the profile, 15 starts each, in turn. The room's newest page has 50 messages. Milliseconds from the
+`dev/message-cache-measure.sh` in a throwaway pod, with protocol 47: the same account and room with
+three copies of the profile, 15 starts each, in turn. The room's newest page has 50 messages. Milliseconds from the
 start of the process, median / largest; memory is the process's peak.
 
 | Messages in the room's file | Signed in | First page shown | File read | Peak memory, KiB |
