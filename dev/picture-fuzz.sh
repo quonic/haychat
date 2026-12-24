@@ -23,7 +23,6 @@ batch=100000
 keep_dir=${3:-$PWD}
 work_dir=$(mktemp -d -t haychat-picture-fuzz.XXXXXX)
 trap 'rm -rf "$work_dir"' EXIT
-end=$((SECONDS + seconds))
 
 echo "==> building dev/tools/picture-fuzz"
 cd "$repo_dir"
@@ -52,6 +51,7 @@ worker() {
 }
 
 echo "==> $seconds seconds from case $first"
+end=$((SECONDS + seconds))
 workers=()
 for kind in png jpeg gif webp header; do
 	worker "$kind" &
