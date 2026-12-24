@@ -6,19 +6,31 @@ import "pg"
 
 // Admin actions on accounts (protocol 14, migration 3): grant or revoke the admin role, rename
 // an account and lock its name, kick, and ban or unban. Each action is one statement that
-// checks the requester's admin role, applies the action's guards (D6 of the 2026-11-14 plan),
-// and makes the change, so nothing can change between the checks and the write. A refusal
-// changes nothing and names its reason in the first column.
+// checks whether the requester may take it, applies the action's guards (D6 of the 2026-11-14
+// plan), makes the change and writes its moderation_log row (database_moderation.odin), so
+// nothing can change between the checks and the write. A refusal changes nothing and names its
+// reason in the first column.
+//
+// Since protocol 47 (#113) kick, ban and unban, and rename are for holders of KickMembers,
+// BanMembers and RenameMembers too, who reach only accounts they outrank
+// (DATABASE_OUTRANKS_*). Granting and revoking admin, and restricting, stay with admins.
 //
 // The guards, in the order they are checked:
 //
-// - not_admin: the requester ($1) does not hold the admin role.
-// - unknown_user: no account has the target ID ($2).
+// - not_admin (the admin role, restricting): the requester ($1) does not hold the admin role.
+// - not_permitted (rename, kick, ban): the requester lacks the action's permission.
+// - unknown_user: no account has the target ID ($2), or the requester may not see it (D17,
+//   DATABASE_ACTOR_SEES_*; never so for an admin).
 // - last_admin (role revoke): the target is the only admin. Since the requester must be an
 //   admin and may not revoke their own role, this can only be the sole admin revoking
 //   themselves; it is checked before `self` so that case says why.
-// - self (role revoke, kick, ban): the requester is the target. Renaming yourself is allowed.
+// - self (role revoke, kick, ban; rename by someone who is not an admin): the requester is the
+//   target. An admin may rename themselves.
+// - outranked (rename, kick, ban): the requester is not an admin and does not rank strictly
+//   above the target. An unban needs the rank too: it gives the account back its roles.
 // - admin_target (kick, ban): the target holds the admin role; revoke it first.
+// - reason_required (ban): the requester is not an admin and gives no reason. The router sends
+//   the reason normalized (common.adminReasonNormalized), so a blank one is ''.
 // - banned_target (role grant): the target is banned; unban it first.
 // - nickname_taken (rename): another account holds the new nickname. A rename that races
 //   another account taking the name fails on users.nickname UNIQUE instead.
@@ -44,9 +56,10 @@ import "pg"
 
 @(private = "file")
 DATABASE_ADMIN_ACTOR_AND_TARGET_SQL ::
-	"WITH actor AS (SELECT EXISTS (SELECT 1 FROM user_server_roles usr " +
-	"JOIN server_roles sr ON sr.id = usr.role_id " +
-	"WHERE usr.user_id = $1::bigint AND sr.name = 'admin') AS ok), " +
+	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok, " +
+	DATABASE_ACTOR_PERMISSIONS_SQL + " AS mask, " + DATABASE_ACTOR_SEES_OPEN_SQL + "$2" +
+	DATABASE_ACTOR_SEES_CLOSE_SQL + " AS sees, " + DATABASE_OUTRANKS_OPEN_SQL + "$1" +
+	DATABASE_OUTRANKS_TARGET_SQL + "$2" + DATABASE_OUTRANKS_CLOSE_SQL + " AS outranks), " +
 	"target AS (SELECT u.id, u.nickname, u.nickname_locked, u.banned_at IS NOT NULL AS banned, " +
 	"u.restricted, COALESCE(encode(u.public_key, 'hex'), '') AS public_key_hex, " +
 	DATABASE_ENCRYPTION_KEY_STATUS_SQL + " AS key_status, " +
@@ -89,7 +102,14 @@ DATABASE_ADMIN_SET_ROLE_SQL ::
 	"ON CONFLICT DO NOTHING RETURNING user_id), " +
 	"revoked AS (DELETE FROM user_server_roles usr USING server_roles sr, decision d " +
 	"WHERE usr.role_id = sr.id AND sr.name = 'admin' AND usr.user_id = $2::bigint " +
-	"AND d.outcome = 'applied' AND NOT $3::boolean RETURNING usr.user_id) " +
+	"AND d.outcome = 'applied' AND NOT $3::boolean RETURNING usr.user_id), " +
+	"logged AS (INSERT INTO moderation_log (action, actor_user_id, actor_name, " +
+	"target_user_id, target_name, permissions_before, permissions_after) " +
+	"SELECT CASE WHEN $3::boolean THEN " + DATABASE_MODERATION_GRANT_ADMIN_SQL + " ELSE " +
+	DATABASE_MODERATION_REVOKE_ADMIN_SQL + " END, " + DATABASE_MODERATION_ACTOR_SQL +
+	", t.id, t.nickname, t.permissions, CASE WHEN $3::boolean THEN -1 " +
+	"ELSE t.permissions_revoked END FROM target t WHERE EXISTS (SELECT 1 FROM granted) " +
+	"OR EXISTS (SELECT 1 FROM revoked)) " +
 	"SELECT d.outcome, (EXISTS (SELECT 1 FROM granted) OR EXISTS (SELECT 1 FROM revoked))::text, " +
 	"t.id::text, t.nickname, t.nickname_locked::text, " +
 	"(CASE WHEN d.outcome = 'applied' THEN $3::boolean ELSE t.is_admin END)::text, " +
@@ -106,8 +126,12 @@ DATABASE_ADMIN_RENAME_SQL ::
 	DATABASE_ADMIN_ACTOR_AND_TARGET_SQL +
 	"taken AS (SELECT 1 FROM users WHERE nickname = $3::text AND id <> $2::bigint), " +
 	"decision AS (SELECT CASE " +
-	"WHEN NOT (SELECT ok FROM actor) THEN 'not_admin' " +
-	"WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'unknown_user' " +
+	"WHEN NOT (SELECT (mask & " + DATABASE_PERMISSION_RENAME_MEMBERS_SQL +
+	") <> 0 FROM actor) THEN 'not_permitted' " +
+	"WHEN NOT EXISTS (SELECT 1 FROM target) OR NOT (SELECT sees FROM actor) " +
+	"THEN 'unknown_user' " +
+	"WHEN $1::bigint = $2::bigint AND NOT (SELECT ok FROM actor) THEN 'self' " +
+	"WHEN NOT (SELECT outranks FROM actor) THEN 'outranked' " +
 	"WHEN EXISTS (SELECT 1 FROM taken) THEN 'nickname_taken' " +
 	"ELSE 'applied' END AS outcome), " +
 	"updated AS (UPDATE users SET nickname = COALESCE(NULLIF($3::text, ''), users.nickname), " +
@@ -115,7 +139,12 @@ DATABASE_ADMIN_RENAME_SQL ::
 	"WHERE users.id = $2::bigint AND d.outcome = 'applied' " +
 	"AND (users.nickname_locked <> $4::boolean " +
 	"OR ($3::text <> '' AND users.nickname <> $3::text)) " +
-	"RETURNING users.nickname::text AS nickname, users.nickname_locked) " +
+	"RETURNING users.nickname::text AS nickname, users.nickname_locked), " +
+	"logged AS (INSERT INTO moderation_log (action, actor_user_id, actor_name, " +
+	"target_user_id, target_name, new_name, name_locked) SELECT " +
+	DATABASE_MODERATION_RENAME_SQL + ", " + DATABASE_MODERATION_ACTOR_SQL + ", t.id, " +
+	"t.nickname, CASE WHEN n.nickname <> t.nickname THEN n.nickname ELSE '' END, " +
+	"n.nickname_locked FROM target t, updated n) " +
 	"SELECT d.outcome, EXISTS (SELECT 1 FROM updated)::text, t.id::text, " +
 	"COALESCE((SELECT nickname FROM updated), t.nickname), " +
 	"COALESCE((SELECT nickname_locked FROM updated), t.nickname_locked)::text, " +
@@ -124,30 +153,45 @@ DATABASE_ADMIN_RENAME_SQL ::
 	"t.role_ids, t.permissions::text, COALESCE(t.restricted, false)::text " +
 	"FROM decision d LEFT JOIN target t ON true"
 
-// Changes nothing: the router ends the target's sessions when the guards pass.
+// Changes nothing but the log: the router ends the target's sessions when the guards pass. $3 is
+// the reason.
 DATABASE_ADMIN_KICK_SQL ::
 	DATABASE_ADMIN_ACTOR_AND_TARGET_SQL +
 	"decision AS (SELECT CASE " +
-	"WHEN NOT (SELECT ok FROM actor) THEN 'not_admin' " +
-	"WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'unknown_user' " +
+	"WHEN NOT (SELECT (mask & " + DATABASE_PERMISSION_KICK_MEMBERS_SQL +
+	") <> 0 FROM actor) THEN 'not_permitted' " +
+	"WHEN NOT EXISTS (SELECT 1 FROM target) OR NOT (SELECT sees FROM actor) " +
+	"THEN 'unknown_user' " +
 	"WHEN $1::bigint = $2::bigint THEN 'self' " +
+	"WHEN NOT (SELECT outranks FROM actor) THEN 'outranked' " +
 	"WHEN (SELECT is_admin FROM target) THEN 'admin_target' " +
-	"ELSE 'applied' END AS outcome) " +
+	"ELSE 'applied' END AS outcome), " +
+	"logged AS (INSERT INTO moderation_log (action, actor_user_id, actor_name, " +
+	"target_user_id, target_name, reason) SELECT " + DATABASE_MODERATION_KICK_SQL + ", " +
+	DATABASE_MODERATION_ACTOR_SQL + ", t.id, t.nickname, $3::text FROM target t, decision d " +
+	"WHERE d.outcome = 'applied') " +
 	"SELECT d.outcome, 'false', t.id::text, t.nickname, t.nickname_locked::text, " +
 	"t.is_admin::text, t.banned::text, t.nickname, " +
 	"COALESCE(t.public_key_hex, ''), COALESCE(t.key_status, 0)::text, " +
 	"t.role_ids, t.permissions::text, COALESCE(t.restricted, false)::text " +
 	"FROM decision d LEFT JOIN target t ON true"
 
-// $3 is true to ban and false to unban; $4 is the reason, kept only while banned. Banning a
-// banned account again keeps banned_at and replaces the reason.
+// $3 is true to ban and false to unban; $4 is the reason: a ban's is kept while banned and
+// logged, an unban's only logged. Banning a banned account again keeps banned_at, replaces the
+// reason and is logged; unbanning an account that is not banned does nothing and is not.
 DATABASE_ADMIN_BAN_SQL ::
 	DATABASE_ADMIN_ACTOR_AND_TARGET_SQL +
 	"decision AS (SELECT CASE " +
-	"WHEN NOT (SELECT ok FROM actor) THEN 'not_admin' " +
-	"WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'unknown_user' " +
-	"WHEN $3::boolean AND $1::bigint = $2::bigint THEN 'self' " +
+	"WHEN NOT (SELECT (mask & " + DATABASE_PERMISSION_BAN_MEMBERS_SQL +
+	") <> 0 FROM actor) THEN 'not_permitted' " +
+	"WHEN NOT EXISTS (SELECT 1 FROM target) OR NOT (SELECT sees FROM actor) " +
+	"THEN 'unknown_user' " +
+	"WHEN $1::bigint = $2::bigint AND ($3::boolean OR NOT (SELECT ok FROM actor)) " +
+	"THEN 'self' " +
+	"WHEN NOT (SELECT outranks FROM actor) THEN 'outranked' " +
 	"WHEN $3::boolean AND (SELECT is_admin FROM target) THEN 'admin_target' " +
+	"WHEN $3::boolean AND $4::text = '' AND NOT (SELECT ok FROM actor) " +
+	"THEN 'reason_required' " +
 	"ELSE 'applied' END AS outcome), " +
 	"updated AS (UPDATE users SET banned_at = CASE WHEN $3::boolean " +
 	"THEN COALESCE(users.banned_at, CURRENT_TIMESTAMP) ELSE NULL END, " +
@@ -155,7 +199,12 @@ DATABASE_ADMIN_BAN_SQL ::
 	"WHERE users.id = $2::bigint AND d.outcome = 'applied' " +
 	"AND ((users.banned_at IS NULL) = $3::boolean " +
 	"OR ($3::boolean AND users.ban_reason <> $4::text)) " +
-	"RETURNING users.banned_at IS NOT NULL AS banned) " +
+	"RETURNING users.banned_at IS NOT NULL AS banned), " +
+	"logged AS (INSERT INTO moderation_log (action, actor_user_id, actor_name, " +
+	"target_user_id, target_name, reason) SELECT CASE WHEN $3::boolean THEN " +
+	DATABASE_MODERATION_BAN_SQL + " ELSE " + DATABASE_MODERATION_UNBAN_SQL + " END, " +
+	DATABASE_MODERATION_ACTOR_SQL + ", t.id, t.nickname, $4::text FROM target t, decision d " +
+	"WHERE d.outcome = 'applied' AND ($3::boolean OR EXISTS (SELECT 1 FROM updated))) " +
 	"SELECT d.outcome, EXISTS (SELECT 1 FROM updated)::text, t.id::text, t.nickname, " +
 	"t.nickname_locked::text, t.is_admin::text, " +
 	"COALESCE((SELECT banned FROM updated), t.banned)::text, t.nickname, " +
@@ -178,7 +227,11 @@ DATABASE_ADMIN_SET_RESTRICTED_SQL ::
 	"AND users.restricted <> $3::boolean RETURNING users.id), " +
 	"joined AS (INSERT INTO room_members (room_id, user_id) " +
 	"SELECT r.id, updated.id FROM rooms r CROSS JOIN updated " +
-	"WHERE r.access = 1 AND NOT $3::boolean ON CONFLICT DO NOTHING RETURNING room_id) " +
+	"WHERE r.access = 1 AND NOT $3::boolean ON CONFLICT DO NOTHING RETURNING room_id), " +
+	"logged AS (INSERT INTO moderation_log (action, actor_user_id, actor_name, " +
+	"target_user_id, target_name) SELECT CASE WHEN $3::boolean THEN " +
+	DATABASE_MODERATION_RESTRICT_SQL + " ELSE " + DATABASE_MODERATION_UNRESTRICT_SQL +
+	" END, " + DATABASE_MODERATION_ACTOR_SQL + ", t.id, t.nickname FROM target t, updated) " +
 	"SELECT d.outcome, EXISTS (SELECT 1 FROM updated)::text, t.id::text, t.nickname, " +
 	"t.nickname_locked::text, t.is_admin::text, t.banned::text, t.nickname, " +
 	"COALESCE(t.public_key_hex, ''), COALESCE(t.key_status, 0)::text, " +
@@ -205,6 +258,12 @@ databaseAdminOutcomeFromText :: proc(text: string) -> (common.DatabaseAdminOutco
 		return .NicknameTaken, true
 	case "banned_target":
 		return .BannedTarget, true
+	case "not_permitted":
+		return .NotPermitted, true
+	case "outranked":
+		return .Outranked, true
+	case "reason_required":
+		return .ReasonRequired, true
 	}
 	return .NotAdmin, false
 }
@@ -275,6 +334,7 @@ databaseRunAdminUserStatement :: proc(
 		flag = request.locked
 	case .Kick:
 		query = DATABASE_ADMIN_KICK_SQL
+		text = request.reason
 	case .Ban:
 		query = DATABASE_ADMIN_BAN_SQL
 		flag = request.banned
@@ -302,6 +362,7 @@ databaseRunAdminUserStatement :: proc(
 	case .Rename:
 		append(&params, transmute([^]byte)textParam, transmute([^]byte)flagParam)
 	case .Kick:
+		append(&params, transmute([^]byte)textParam)
 	case .Ban:
 		append(&params, transmute([^]byte)flagParam, transmute([^]byte)textParam)
 	case .SetRestricted:

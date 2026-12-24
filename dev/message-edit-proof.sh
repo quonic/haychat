@@ -589,7 +589,7 @@ expect_ok b msg-delete 1 "$from_c" admin
 expect_deleted b room 1 "$from_c" true "$bstart"
 expect_deleted c room 1 "$from_c" true "$cstart"
 said a 1 "from the admin $run_tag"
-refused_moderation b 1 "$message_id" "Only an admin can delete an admin's message"
+refused_moderation b 1 "$message_id" "You can only delete messages of people who rank below you"
 said c "$secret_room" "sealed from c $run_tag"
 refused_moderation b "$secret_room" "$message_id" "Manage messages permission required"
 said c 1 "after the role $run_tag"

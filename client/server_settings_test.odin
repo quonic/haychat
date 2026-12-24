@@ -355,3 +355,37 @@ testServerSettingsVoiceRows :: proc(t: ^testing.T) {
 	assert(rows[4].volume == 0.3 && !rows[4].isOnline, "expected the stored volume for user 70")
 	_ = t
 }
+
+// The short label made from a label is one that Server settings takes, and one from before, when a
+// name of four words made four letters, is made again when the config is loaded.
+@(test)
+testShortLabelsAreShortEnough :: proc(t: ^testing.T) {
+	cases := [][2]string {
+		{"Home", "Ho"},
+		{"Family Chat", "FC"},
+		{"My Old Family", "MOF"},
+		{"The Old Family Chat", "TOF"},
+		{"a b c d e f", "abc"},
+		{"Über Öl Ähre Übel", "ÜÖÄ"},
+		{"🦀 🦀 🦀 🦀", "🦀🦀"}, // 8 bytes
+		{"🦀🦀🦀", "🦀🦀"},
+		{"  ", "?"},
+	}
+	for entry in cases {
+		short := getShortServerName(entry[0], context.temp_allocator)
+		testing.expect_value(t, short, entry[1])
+		_, problem := validateServerSettings("", "", short, "home.example", "")
+		testing.expectf(t, problem == "", "%q: %s", entry[0], problem)
+	}
+
+	config := testConfigWithServers(
+		{
+			Server{id = 1, name = "The Old Family Chat", short_name = "TOFC", host = "a.example"},
+			Server{id = 2, name = "Chosen", short_name = "XYZ", host = "b.example"},
+		},
+	)
+	defer Config_deinit(&config)
+	Config_validateServers(&config)
+	testing.expect_value(t, config.servers[0].short_name, "TOF")
+	testing.expect_value(t, config.servers[1].short_name, "XYZ")
+}

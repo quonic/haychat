@@ -6,15 +6,15 @@ import "core:strings"
 // Editing and deleting messages (protocol 30, issue #76,
 // docs/plan/2026-11-19-message-edit-delete.md).
 //
-// The author edits and deletes their own room and direct messages; admins delete any room
-// message (D1, D5), and since protocol 45 (#154) holders of ManageMessages delete other people's
-// messages in their rooms, except an admin's. An edit keeps the message's ID, attachments (D9)
-// and kind: an edit of a plaintext message is plaintext, signed under "haychat-room-edit-v1" or
-// "haychat-dm-edit-v1", and an edit of a sealed message is sealed (D11): a SealedRoomMessage on
-// the sender's current chain or a sealDirectMessage envelope, whose clientMessageId is the
-// edit's. Every author delete is signed ("haychat-room-delete-v1", "haychat-dm-delete-v1"; D6);
-// a moderator's room delete carries no signature, and clients show it as "Removed by the
-// server". A delete leaves a tombstone with the message's ID, sender, timestamp,
+// The author edits and deletes their own room and direct messages; admins delete any room message
+// (D1, D5), and since protocol 45 (#154) holders of ManageMessages delete other people's messages
+// in their rooms, of accounts they outrank (protocol 47, #113). An edit keeps the message's ID,
+// attachments (D9) and kind: an edit of a plaintext message is plaintext, signed under
+// "haychat-room-edit-v1" or "haychat-dm-edit-v1", and an edit of a sealed message is sealed (D11):
+// a SealedRoomMessage on the sender's current chain or a sealDirectMessage envelope, whose
+// clientMessageId is the edit's. Every author delete is signed ("haychat-room-delete-v1",
+// "haychat-dm-delete-v1"; D6); a moderator's room delete carries no signature, and clients show it
+// as "Removed by the server". A delete leaves a tombstone with the message's ID, sender, timestamp,
 // clientMessageId and chain position (D2, D7) and erases its content, sealed bytes, signature,
 // files (D8) and every edit.
 //
@@ -266,9 +266,10 @@ MESSAGE_EDIT_KIND_MESSAGE :: "An edit must be sealed exactly when its message is
 MESSAGE_EDITS_LIMIT_MESSAGE :: "This message cannot be edited again"
 MESSAGE_EDIT_DUPLICATE_MESSAGE :: "Duplicate message edit"
 // Protocol 45 (#154): a delete without a signature by an account without ManageMessages in the
-// room, and one of an admin's message by a moderator who is not an admin.
+// room. Protocol 47 (#113): one of the message of an account that the moderator does not outrank
+// (an admin's, or one whose highest role is the moderator's own or above it).
 MESSAGE_MODERATION_REQUIRED_MESSAGE :: "Manage messages permission required"
-MESSAGE_OF_ADMIN_MESSAGE :: "Only an admin can delete an admin's message"
+MESSAGE_OUTRANKED_MESSAGE :: "You can only delete messages of people who rank below you"
 
 // The refusal text for messageID: base followed by " (message N)" (allocator).
 messageRefusal :: proc(base: string, messageID: int, allocator := context.allocator) -> string {
@@ -334,7 +335,7 @@ MessageChangeOutcome :: enum u8 {
 	NotFound, // No such message in this conversation, or one the actor can no longer read
 	NotAuthor, // Someone else's message
 	NotModerator, // A delete without a signature by a member without ManageMessages (#154)
-	AdminMessage, // An admin's message, for a moderator who is not an admin (#154)
+	Outranked, // The author ranks as high as the moderator or higher (#154, #113)
 	Deleted, // Already a tombstone
 	ChatDisabled, // A voice-only room (D10)
 	SendDenied, // No SendMessages in the room (D10)

@@ -146,6 +146,10 @@ ClientTransportRuntimeEventKind :: enum {
 	AttachmentRemoved,
 	AttachmentUsageReceived,
 	AttachmentRemovalsReceived,
+	// Protocol 47 (moderation.odin): ServerAdminModerationLog (moderationLog, owned) and
+	// ServerAdminBans (adminBans, owned).
+	ModerationLogReceived,
+	AdminBansReceived,
 	// Editing and deleting messages (protocol 30, message_edits.odin). editKind says Room
 	// (roomID) or Direct (senderID and peerUserID the message's sender and recipient; for
 	// MessageEditsReceived peerUserID is the conversation's peer). MessageEdited carries the
@@ -292,6 +296,9 @@ ClientTransportRuntimeEvent :: struct {
 	attachmentRemoved:         common.ServerAttachmentRemovedPayload,
 	attachmentUsage:           common.ServerAdminAttachmentUsagePayload,
 	attachmentRemovals:        common.ServerAdminAttachmentRemovalsPayload,
+	// Protocol 47.
+	moderationLog:             common.ServerAdminModerationLogPayload,
+	adminBans:                 common.ServerAdminBansPayload,
 	blobID:                    common.AttachmentBlobID,
 	// Protocol 30.
 	editKind:                  common.MessageEditsKind,
@@ -600,6 +607,8 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	common.AttachmentRefs_deinit(&event.attachments)
 	common.ServerAdminAttachmentUsagePayload_deinit(&event.attachmentUsage)
 	common.ServerAdminAttachmentRemovalsPayload_deinit(&event.attachmentRemovals)
+	common.ServerAdminModerationLogPayload_deinit(&event.moderationLog)
+	common.ServerAdminBansPayload_deinit(&event.adminBans)
 	common.ServerAdminRoomLogStatusPayload_deinit(&event.roomLogStatus)
 	delete(event.videoStreams)
 	common.ServerVideoDropsPayload_deinit(&event.videoDrops)
@@ -1676,7 +1685,6 @@ ClientServerTransport_adminSaveRole :: proc(
 	roleID: int,
 	name: string,
 	permissions: common.ServerPermissions,
-	position: int,
 ) -> bool {
 	return ClientServerTransport_sendEncryptedRuntimeMessage(
 		transport,
@@ -1685,8 +1693,18 @@ ClientServerTransport_adminSaveRole :: proc(
 			roleId = roleID,
 			name = name,
 			permissions = permissions,
-			position = position,
 		},
+	)
+}
+
+ClientServerTransport_adminMoveRole :: proc(
+	transport: ^ClientServerTransport,
+	roleID, belowRoleID: int,
+) -> bool {
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientAdminMoveRole,
+		common.ClientAdminMoveRolePayload{roleId = roleID, belowRoleId = belowRoleID},
 	)
 }
 
@@ -2547,6 +2565,9 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 			},
 			true
 
+	case .ServerAdminModerationLog, .ServerAdminBans:
+		// Protocol 47 (moderation.odin).
+		return ClientServerTransport_translateModerationPacket(transport, innerPacket)
 	case .ServerAttachmentRemoved, .ServerAdminAttachmentUsage, .ServerAdminAttachmentRemovals:
 		return ClientServerTransport_translateAttachmentModerationPacket(transport, innerPacket)
 

@@ -318,7 +318,7 @@ needed:
 | Change | What the running server does |
 | ------ | --------------------------- |
 | `user_server_roles` (a role given or taken, `make-admin.sql`) | Tells the account's sessions and everyone's user lists, and adds the account to or takes it out of the [Role rooms](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/rooms-and-accounts.md#rooms) |
-| `server_roles` (a role made, renamed, its permissions changed, deleted) | Tells everyone about the role and its holders what they may do now |
+| `server_roles` (a role made, renamed, its permissions or its `position` changed, deleted) | Tells everyone about the role and its holders what they may do now |
 | `users.banned_at` set, with `ban_reason` | Ends the account's sessions with that reason, and takes the account out of every encrypted room, as an admin's ban does |
 | `users.banned_at` set to NULL | Lifts the ban |
 | `users.nickname`, `users.nickname_locked` | Renames the account everywhere, or changes its lock. Set `nickname_locked = true` with a new name: without the lock the account takes its client's display name back when it next signs in |
@@ -338,8 +338,28 @@ What to know:
 - An encrypted room that a ban cannot change (its member log is damaged, or another connection
   holds the room locked) keeps the account. The server's log names it: `[Main] Account 7 was
   banned in the database, but encrypted room(s) [12] could not be changed and still list it`.
-  Ban the account again from a client to retry.
+  Ban the account again from a client to retry. When the ban has an entry in the moderation log,
+  the entry names the rooms too.
 - SQL has none of the client's guards: it can ban an admin or take the last admin's role.
+- **The moderation log does not see it.** Admins read in Server settings → Moderation log what was
+  done to accounts and roles (`moderation_log`, migration 25). `make-admin.sql` and
+  `set-restricted.sql` write their entry, with "an operator" as who did it; statements of your own
+  do not. To add one, insert it in the same transaction, for example for a ban (action 5; the
+  numbers are in `common/moderation.odin`):
+
+  ```sql
+  BEGIN;
+  UPDATE users SET banned_at = now(), ban_reason = 'spam' WHERE nickname = 'mallory';
+  INSERT INTO moderation_log (action, target_user_id, target_name, reason)
+  	SELECT 5, id, nickname, ban_reason FROM users WHERE nickname = 'mallory';
+  COMMIT;
+  ```
+
+  The server never deletes entries. They hold names and reasons, no message text; an operator who
+  must erase some deletes them with SQL.
+- `server_roles.position` is the role's rank (migration 25): smaller is higher, `admin` keeps 0, and
+  no two roles may have the same, not even for a moment, so swapping two takes a free number in
+  between. A role inserted without a position ranks lowest.
 - Changes to rooms, their permissions and members, or the deletion of an account made in SQL
   are not announced. Clients see them when they connect or fetch the list again.
 - If the server's listener connection drops, it reconnects and reads every account and role

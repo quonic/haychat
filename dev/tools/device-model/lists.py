@@ -5,8 +5,8 @@ Standard library only; run with `python3 -I`. See README.md for what is and is n
 
 One account adds and removes devices on computers that do not always know of each other's changes.
 Two contacts seal for it. The server shows any signed list to anyone, drops, delays, repeats and
-reorders messages, and holds the keys of every removed device (the thief). Signatures are
-symbolic: nothing can be signed without the key.
+reorders messages, and holds the keys of every removed device (the thief), with which it also names
+lists that do not exist. Signatures are symbolic: nothing can be signed without the key.
 
 The rules, each of which one of the controls takes away:
 
@@ -14,6 +14,8 @@ The rules, each of which one of the controls takes away:
   names   whatever a device signs names the sender's newest lists by hash
   hold    a name the reader does not know stops everything to and from that account until the
           list is there
+  final   what a removed device names counts for nothing, so nobody waits for it, and a wait ends
+          when every device that gave the name is known to be removed
 """
 
 import collections
@@ -22,7 +24,7 @@ import multiprocessing
 import random
 import sys
 
-RULES = {"names": "newest", "merge": True, "hold": "both"}
+RULES = {"names": "newest", "merge": True, "hold": "both", "final": True}
 CONTROLS = [
     ("the design", {}),
     ("messages name no list", {"names": "none"}),
@@ -30,6 +32,7 @@ CONTROLS = [
     ("messages carry a number instead of a hash", {"names": "number"}),
     ("the newest list replaces the older ones", {"merge": False}),
     ("a missing list holds only what is sealed", {"hold": "sealing"}),
+    ("what a removed device names is waited for", {"final": False}),
 ]
 
 
@@ -108,22 +111,36 @@ class KnownLists:
 class Contact(KnownLists):
     def __init__(self, lists, rules):
         super().__init__(lists, rules)
-        self.missing = set()  # hashes named by the account that this client does not have
+        self.missing = {}  # hash -> the devices that named this list, which is not there yet
+        self.told = collections.defaultdict(set)  # device -> the removals it gave proof of
 
-    def named(self, lists):
+    def named(self, lists, by):
         how = self.rules["names"]
-        if how == "newest":
-            self.missing |= {one.hash for one in lists}
+        if how == "none":
+            lists = []
         elif how == "one":
-            self.missing.add(max(lists, key=lambda one: one.number).hash)
+            lists = [max(lists, key=lambda one: one.number)]
         elif how == "number":
-            self.missing |= {one.hash for one in lists if one.number > self.number()}
-        self.missing -= set(self.lists)
+            lists = [one for one in lists if one.number > self.number()]
+        for one in lists:
+            if one.hash not in self.lists:
+                self.missing.setdefault(one.hash, set()).add(by)
 
     def learn(self, device_list):
         super().learn(device_list)
         if hasattr(self, "missing"):
-            self.missing.discard(device_list.hash)
+            self.missing.pop(device_list.hash, None)
+            if self.rules["final"]:
+                for one in [one for one in self.missing if self.held_by_removed(one)]:
+                    del self.missing[one]
+
+    def held_by_removed(self, one):
+        return all(self.is_removed(device) for device in self.missing[one])
+
+    def proven(self):
+        """The removals it has had proof of, not counting what a removed device said."""
+        return {gone for device, removals in self.told.items() if not self.is_removed(device)
+                for gone in removals}
 
     def recipients(self):
         return None if self.missing else self.active()
@@ -136,7 +153,6 @@ def run(job):
     signed, wire, removed, next_device = [first], [], set(), 3
     devices = {name: KnownLists([first]) for name in ("d1", "d2")}
     contacts = {name: Contact([first], rules) for name in "BC"}
-    told = {name: set() for name in contacts}  # removals the contact has had proof of
 
     def sign(name, change, now):
         own = devices[name]
@@ -172,33 +188,39 @@ def run(job):
             gone = frozenset(d for d in devices[name].merged if devices[name].is_removed(d))
             wire.append((name, newest, gone))
         elif kind < 0.52 and thieves:
-            wire.append((rnd.choice(thieves), [rnd.choice(signed)], None))
+            made_up = DeviceList({}, f"made up in step {step}", 0)
+            named = rnd.choice(signed) if rnd.random() < 0.5 else made_up
+            wire.append((rnd.choice(thieves), [named], None))
         elif kind < 0.72 and wire:
             sender, lists, gone = rnd.choice(wire)
-            name = rnd.choice("BC")
-            contact = contacts[name]
+            contact = contacts[rnd.choice("BC")]
             if contact.is_removed(sender):
                 count["message of a removed device refused"] += 1
+                if not rules["final"]:
+                    contact.named(lists, sender)
                 continue
-            contact.named(lists)
+            contact.named(lists, sender)
             if gone is not None:
-                told[name] |= gone
+                contact.told[sender] |= gone
             elif rules["hold"] == "both" and contact.missing:
                 count["thief's message waits for a list"] += 1
-            elif sender in told[name]:
+            elif sender in contact.proven():
                 count["THIEF'S MESSAGE SHOWN AFTER PROOF"] += 1
             else:
                 count["thief's message shown to a contact not yet told"] += 1
         elif kind < 0.82:
             contacts[rnd.choice("BC")].learn(rnd.choice(signed))
         else:
-            name = rnd.choice("BC")
-            recipients = contacts[name].recipients()
+            contact = contacts[rnd.choice("BC")]
+            recipients = contact.recipients()
             if recipients is None:
                 count["sealing waits for a list"] += 1
+                count["WAITS ONLY FOR WHAT REMOVED DEVICES NAMED"] += all(
+                    contact.held_by_removed(one) for one in contact.missing)
             else:
                 count["sealed"] += 1
-                count["SEALED FOR A REMOVED DEVICE AFTER PROOF"] += bool(recipients & told[name])
+                count["SEALED FOR A REMOVED DEVICE AFTER PROOF"] += bool(
+                    recipients & contact.proven())
 
     for contact in contacts.values():  # an honest server at last
         for device_list in signed:
