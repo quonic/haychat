@@ -59,6 +59,8 @@ Config :: struct {
 	// Whether photos are uploaded without their location and camera details (#287,
 	// client/picture; on when unset). Read it through Config_removePhotoDetails.
 	remove_photo_details:    Maybe(bool) `json:"remove_photo_details,omitempty"`,
+	// Whether pictures in view load by themselves (#142, picture_settings.odin; on when unset).
+	picture_auto_load:       Maybe(bool) `json:"picture_auto_load,omitempty"`,
 	// Camera video (#209, video_camera.odin). Read them through Config_videoCameraSettings,
 	// which validates them and fills in the defaults; Config_setVideoCameraSettings leaves a
 	// default unset. video_camera_device is an SDL camera name, empty for the default camera;
@@ -142,6 +144,12 @@ Server :: struct {
 	// offer the same monitor or window without asking again, and replaced by the new token
 	// every share hands out (tokens are single use). Empty asks. Only the portal can use it.
 	video_screen_restore_token: string `json:"video_screen_restore_token,omitempty"`,
+	// Where pictures load by themselves on this server (#142, picture_settings.odin): rooms the
+	// user chose, people the user wrote to or decided about, and the server key (hex) both lists
+	// belong to. With another pin they do not count.
+	picture_rooms:             [dynamic]int `json:"picture_rooms,omitempty"`,
+	picture_people:            [dynamic]ServerPicturePerson `json:"picture_people,omitempty"`,
+	picture_server_key:        string `json:"picture_server_key,omitempty"`,
 	// The entries of this server's block that this version does not know, like Config.unknown.
 	unknown:                   string `json:"-"`,
 }
@@ -731,6 +739,7 @@ Server_clone :: proc(server: Server) -> Server {
 		clone.user_voice = make([dynamic]ServerUserVoice, 0, len(server.user_voice))
 		append(&clone.user_voice, ..server.user_voice[:])
 	}
+	Server_copyPictures(&clone, server)
 	return clone
 }
 
@@ -743,6 +752,10 @@ Server_deinit :: proc(server: ^Server) {
 	delete(server.display_name)
 	delete(server.user_voice)
 	delete(server.video_screen_restore_token)
+	delete(server.picture_rooms)
+	Server_clearPicturePeople(server)
+	delete(server.picture_people)
+	delete(server.picture_server_key)
 	common.wipeAndDeleteString(&server.unknown)
 	server^ = {}
 }
@@ -830,6 +843,7 @@ Config_validateServers :: proc(config: ^Config) {
 			delete(server.user_voice)
 			server.user_voice = nil
 		}
+		Server_validatePictures(&server)
 	}
 }
 
@@ -898,6 +912,7 @@ Config_clone :: proc(config: Config) -> Config {
 		video_screen_fps = config.video_screen_fps,
 		register_url_handler = config.register_url_handler,
 		remove_photo_details = config.remove_photo_details,
+		picture_auto_load = config.picture_auto_load,
 		video_camera_device = strings.clone(config.video_camera_device),
 		video_camera_resolution = strings.clone(config.video_camera_resolution),
 		video_camera_fps = config.video_camera_fps,

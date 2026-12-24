@@ -172,9 +172,16 @@ takeJob :: proc(decoding: ^Decoding) -> (job: QueuedJob, found: bool) {
 	case .Checking, .NotChecked:
 		return
 	case .Ready:
+		// The decoder is ours, so the ones that said otherwise lied.
+		#reverse for waiting, index in host.queue {
+			if waiting.waitsForVerdict {
+				pushResult(host, {id = waiting.id, outcome = .Crashed, usage = waiting.usage})
+				ordered_remove(&host.queue, index)
+			}
+		}
 	case .NotOnThisSystem, .DecoderMissing, .OtherVersion, .NotLockedDown, .CheckFailed:
 		for waiting in host.queue {
-			pushResult(host, {id = waiting.id, outcome = .Unavailable})
+			pushResult(host, {id = waiting.id, outcome = .Unavailable, usage = waiting.usage})
 		}
 		clear(&host.queue)
 		return
@@ -369,10 +376,16 @@ stepProcess :: proc(decoding: ^Decoding, process: ^Process, now: time.Tick) {
 	case .OtherVersion:
 		// HayChat was updated while it runs, or a picture took its decoder over and says so to turn
 		// pictures off. Only the check is believed, which has seen no picture. Until it is done no
-		// other picture starts.
-		result := resultOf(process, .Crashed)
-		result.usage, _ = Process_end(process, host.config.measure)
-		Decoding_push(decoding, result)
+		// other picture starts, and this one has no result: an update is not the picture's fault.
+		job := QueuedJob {
+			id              = process.id,
+			job             = {mode = process.mode},
+			waitsForVerdict = true,
+		}
+		job.usage, _ = Process_end(process, host.config.measure)
+		sync.lock(&host.mutex)
+		append(&host.queue, job)
+		sync.unlock(&host.mutex)
 		if decoding.checkStarts == 0 {
 			setStatus(host, .Checking, 0)
 			startCheck(decoding)

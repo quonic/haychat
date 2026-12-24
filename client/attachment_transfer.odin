@@ -28,6 +28,11 @@ package client
 // arrived and checked (D19); a failed check deletes the part file and reports
 // common.ATTACHMENT_CHANGED_MESSAGE.
 //
+// Pictures (#142, pictures.odin): ClientTransferWorker_downloadToMemory makes the same checks and
+// hands the file's bytes over with the Done event. It stands back for the downloads the user asked
+// for, called saves here: one that finds no slot ends a picture's download (GAVE_WAY_MESSAGE), and
+// one of a file that is already on its way into memory waits for it and writes the same bytes.
+//
 // Photos without their details (#287): an upload asked to remove them has client/picture plan which
 // ranges of the file to send (clientTransferPlanPhoto), and every read goes through that plan
 // (clientTransferReadFile). Sizes, hashes and offsets are those of the cleaned file, which exists
@@ -40,6 +45,7 @@ import "core:crypto/sha2"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -54,6 +60,11 @@ PHOTO_CHANGED_MESSAGE :: "the photo changed during the upload"
 CLIENT_TRANSFER_IDLE_WAIT :: 20 * time.Millisecond
 // At most one attachment_progress event per transfer this often (plus one at Ready).
 CLIENT_TRANSFER_PROGRESS_INTERVAL :: 500 * time.Millisecond
+
+// Why a picture's download ended for a save.
+GAVE_WAY_MESSAGE :: "gave way to a file being saved"
+@(private = "file")
+PATH_TAKEN_MESSAGE :: "another download is already saving to this file"
 
 ClientTransferDirection :: enum u8 {
 	Upload,
@@ -89,11 +100,16 @@ ClientTransferEvent :: struct {
 	key:       common.AttachmentFileKey,
 	// An upload: what was left out of a photo. path has it still, and fileSize is without it.
 	detailsRemoved: picture.Details,
+	// #142: of a download into memory, whose Done brings the file (owned, and wiped by
+	// ClientTransferEvent_deinit unless it was taken).
+	toMemory:  bool,
+	data:      []u8,
 }
 
 ClientTransferEvent_deinit :: proc(event: ^ClientTransferEvent) {
 	delete(event.path)
 	delete(event.message)
+	common.wipeAndDeleteBytes(&event.data)
 	crypto.zero_explicit(&event.key, size_of(event.key))
 	event.path = ""
 	event.message = ""
@@ -120,6 +136,8 @@ ClientTransferCommandKind :: enum u8 {
 	// Protocol 28: ends this server's downloads of a blob without telling the server, which
 	// already ended them (an admin removed the file).
 	Abandon,
+	// #142: saves a file that is in memory already.
+	Write,
 }
 
 @(private = "file")
@@ -137,6 +155,8 @@ ClientTransferCommand :: struct {
 	expect:          ClientTransferExpect, // Download: what to check (protocol 27)
 	message:         string, // Abandon: why (static, not owned)
 	transferID:      int, // Cancel (F4): the transfer to stop, by its local ID; 0 by blob ID
+	toMemory:        bool, // Download: into memory and not to path (#142)
+	data:            []u8, // Write: the file (owned)
 }
 
 ClientTransferInboundKind :: enum u8 {
@@ -175,6 +195,9 @@ ClientTransferState :: enum u8 {
 	Sending,
 	Finishing, // every chunk acknowledged, ClientAttachmentUploadFinish sent
 	Receiving,
+	// A save of a file that another download is bringing into memory (#142): it gets the bytes
+	// from there, or fails with it.
+	Waiting,
 	Finished, // done or failed; an upload with a blob ID stays for attach-resume
 }
 
@@ -229,6 +252,11 @@ ClientTransfer :: struct {
 	// stays set when the download ends here meanwhile: the answer still comes
 	// (clientTransferUnansweredDownload).
 	unanswered:    bool,
+	// #142: a download into memory (owned, wiped with the transfer), and whether whoever asked for
+	// it no longer wants it: it then goes on without events, for the saves that wait for it.
+	toMemory:      bool,
+	memory:        []u8,
+	onlyForSaves:  bool,
 	// F4: an upload cancelled before the server named its blob. Its Ready, if one still
 	// comes, is answered with a cancel, so the server does not keep the upload open.
 	cancelled:     bool,
@@ -241,12 +269,20 @@ ClientTransfer :: struct {
 	detailsRemoved: picture.Details,
 }
 
+@(private = "file")
+ClientTransferSave :: struct {
+	serverID: int,
+	id:       int,
+}
+
 ClientTransferWorker :: struct {
 	mutex:         sync.Mutex,
 	cond:          sync.Cond,
 	commands:      [dynamic]ClientTransferCommand,
 	inbound:       [dynamic]ClientTransferInbound,
 	events:        [dynamic]ClientTransferEvent,
+	// The downloads to a file that have not ended (ClientTransferWorker_isSaving).
+	saves:         [dynamic]ClientTransferSave,
 	thread:        ^thread.Thread,
 	stopping:      bool,
 	nextID:        int,
@@ -333,8 +369,9 @@ ClientTransferWorker_stop :: proc(worker: ^ClientTransferWorker) {
 		clientTransferFree(transfer)
 	}
 	delete(worker.transfers)
+	delete(worker.saves)
 	for &command in worker.commands {
-		delete(command.path)
+		clientTransferCommandDrop(&command)
 	}
 	clientTransferCommandsClear(&worker.commands)
 	delete(worker.commands)
@@ -365,6 +402,9 @@ clientTransferQueue :: proc(worker: ^ClientTransferWorker, command: ClientTransf
 	queued.id = worker.nextID
 	worker.nextID += 1
 	common.appendWiping(&worker.commands, queued)
+	if queued.kind == .Download && !queued.toMemory {
+		append(&worker.saves, ClientTransferSave{serverID = queued.serverID, id = queued.id})
+	}
 	sync.cond_broadcast(&worker.cond)
 	return queued.id
 }
@@ -451,6 +491,66 @@ ClientTransferWorker_downloadVerified :: proc(
 			expect = verified,
 		},
 	)
+}
+
+// Downloads a message's file into memory (#142), with the checks of downloadVerified. The Done
+// event brings the bytes. At most picture.FILE_BYTES_MAX.
+ClientTransferWorker_downloadToMemory :: proc(
+	worker: ^ClientTransferWorker,
+	serverID: int,
+	blobId: common.AttachmentBlobID,
+	expect: ClientTransferExpect,
+) -> int {
+	verified := expect
+	verified.set = true
+	return clientTransferQueue(
+		worker,
+		ClientTransferCommand {
+			kind = .Download,
+			serverID = serverID,
+			blobId = blobId,
+			expect = verified,
+			toMemory = true,
+		},
+	)
+}
+
+// Saves a file that is in memory (borrowed, copied) to path like a download, without the server.
+// expect is the message's word about it, for the Done event.
+ClientTransferWorker_write :: proc(
+	worker: ^ClientTransferWorker,
+	serverID: int,
+	blobId: common.AttachmentBlobID,
+	path: string,
+	expect: ClientTransferExpect,
+	bytes: []u8,
+) -> int {
+	// The key stays behind: nothing is opened any more.
+	known := expect
+	known.set = true
+	crypto.zero_explicit(&known.key, size_of(known.key))
+	return clientTransferQueue(
+		worker,
+		ClientTransferCommand {
+			kind = .Write,
+			serverID = serverID,
+			blobId = blobId,
+			path = strings.clone(path),
+			expect = known,
+			data = slice.clone(bytes),
+		},
+	)
+}
+
+// Whether a file of this server is on its way to where the user saves it. Pictures wait then.
+ClientTransferWorker_isSaving :: proc(worker: ^ClientTransferWorker, serverID: int) -> bool {
+	sync.guard(&worker.mutex)
+	for save in worker.saves {
+		if save.serverID == serverID {
+			return true
+		}
+	}
+	return false
 }
 
 // Stops an upload (which then cannot be resumed) or a download of the blob. An upload that had
@@ -676,7 +776,7 @@ clientTransferRun :: proc(data: rawptr) {
 		sync.mutex_unlock(&worker.mutex)
 		if stopping {
 			for &command in commands {
-				delete(command.path)
+				clientTransferCommandDrop(&command)
 			}
 			clientTransferCommandsClear(&commands)
 			for &item in inbound {
@@ -694,7 +794,29 @@ clientTransferRun :: proc(data: rawptr) {
 		}
 		clear(&inbound)
 		clientTransferCheckSessions(worker)
+		clientTransferForgetDownloads(worker)
 		free_all(context.temp_allocator)
+	}
+}
+
+// Frees what a command that nobody will follow owns.
+@(private = "file")
+clientTransferCommandDrop :: proc(command: ^ClientTransferCommand) {
+	delete(command.path)
+	common.wipeAndDeleteBytes(&command.data)
+}
+
+// Frees the downloads that have ended. Pictures make many, and every chunk looks through the list.
+// One whose answer from the server is still to come stays for that.
+@(private = "file")
+clientTransferForgetDownloads :: proc(worker: ^ClientTransferWorker) {
+	#reverse for transfer, index in worker.transfers {
+		if transfer.direction == .Download &&
+		   transfer.state == .Finished &&
+		   !transfer.unanswered {
+			clientTransferFree(transfer)
+			ordered_remove(&worker.transfers, index)
+		}
 	}
 }
 
@@ -725,8 +847,8 @@ clientTransferDropUnacked :: proc(transfer: ^ClientTransfer) {
 }
 
 // Wipes and frees what only a transfer that goes on needs: an encrypted one's sealer (its key),
-// the sealed bytes not yet sent, the opener and its buffer, and a photo's plan. Called when the
-// transfer can never continue.
+// the sealed bytes not yet sent, the opener and its buffer, what came into memory, and a photo's
+// plan. Called when the transfer can never continue.
 @(private = "file")
 clientTransferWipe :: proc(transfer: ^ClientTransfer) {
 	common.AttachmentSealer_wipe(&transfer.sealer)
@@ -739,6 +861,7 @@ clientTransferWipe :: proc(transfer: ^ClientTransfer) {
 	common.AttachmentOpener_wipe(&transfer.opener)
 	delete(transfer.openerBuffer)
 	transfer.openerBuffer = nil
+	common.wipeAndDeleteBytes(&transfer.memory)
 	crypto.zero_explicit(&transfer.expect.key, size_of(transfer.expect.key))
 	picture.CleanPlan_deinit(&transfer.plan)
 }
@@ -837,6 +960,10 @@ clientTransferEmit :: proc(
 	kind: ClientTransferEventKind,
 	message := "",
 ) {
+	transfer.lastProgress = time.tick_now()
+	if transfer.onlyForSaves {
+		return
+	}
 	event := ClientTransferEvent {
 		kind      = kind,
 		direction = transfer.direction,
@@ -852,17 +979,31 @@ clientTransferEmit :: proc(
 		encrypted = transfer.encrypted || transfer.expect.encrypted,
 		fileSize  = transfer.fileSize,
 		detailsRemoved = transfer.detailsRemoved,
+		toMemory = transfer.toMemory,
 	}
 	if kind == .Done {
-		hash := transfer.hash
-		sha2.final(&hash, event.sha256[:])
+		if transfer.direction == .Download && transfer.expect.set {
+			event.sha256 = transfer.expect.sha256 // the bytes were checked against it
+		} else {
+			hash := transfer.hash
+			sha2.final(&hash, event.sha256[:])
+		}
 		if transfer.direction == .Upload && transfer.encrypted {
 			event.key = transfer.sealer.key
 		}
+		event.data = transfer.memory
+		transfer.memory = nil
 	}
-	transfer.lastProgress = time.tick_now()
 	sync.mutex_lock(&worker.mutex)
 	common.appendWiping(&worker.events, event)
+	if kind != .Progress {
+		for save, index in worker.saves {
+			if save.id == transfer.id {
+				unordered_remove(&worker.saves, index)
+				break
+			}
+		}
+	}
 	sync.mutex_unlock(&worker.mutex)
 	// F4: the GUI draws progress from these events, so they wake its loop like network events
 	// do (appWakeFromWorker coalesces wakes and is safe on any thread).
@@ -884,6 +1025,11 @@ clientTransferFail :: proc(
 	transfer.failed = true
 	clientTransferClose(transfer, discardPart = true)
 	clientTransferEmit(worker, transfer, .Error, message)
+	for save in worker.transfers {
+		if clientTransferWaitsFor(save, transfer) {
+			clientTransferFail(worker, save, message)
+		}
+	}
 	// Only an upload the server named a blob for can be resumed; nothing else needs its key.
 	if transfer.direction == .Download || !transfer.hasBlobId {
 		clientTransferWipe(transfer)
@@ -908,7 +1054,158 @@ clientTransferGiveUp :: proc(
 	)
 }
 
-// A transfer the command or packet names, newest first.
+// Whether save waits for the file that transfer is bringing into memory.
+@(private = "file")
+clientTransferWaitsFor :: proc(save, transfer: ^ClientTransfer) -> bool {
+	return(
+		save.state == .Waiting &&
+		transfer.toMemory &&
+		save.serverID == transfer.serverID &&
+		save.blobId == transfer.blobId \
+	)
+}
+
+@(private = "file")
+clientTransferHasSaves :: proc(worker: ^ClientTransferWorker, transfer: ^ClientTransfer) -> bool {
+	for save in worker.transfers {
+		if clientTransferWaitsFor(save, transfer) {
+			return true
+		}
+	}
+	return false
+}
+
+// How far a download has come, also for the saves that wait for it.
+@(private = "file")
+clientTransferProgress :: proc(worker: ^ClientTransferWorker, transfer: ^ClientTransfer) {
+	clientTransferEmit(worker, transfer, .Progress)
+	for save in worker.transfers {
+		if clientTransferWaitsFor(save, transfer) {
+			save.size = transfer.size
+			save.done = transfer.done
+			save.fileSize = transfer.fileSize
+			clientTransferEmit(worker, save, .Progress)
+		}
+	}
+}
+
+// Ends a picture's download when the session has no slot left for a save. Only one that the server
+// has answered: it takes a cancel at once, but knows of no download before (see
+// clientTransferUnansweredDownload). There is one, unless several saves started in the same moment
+// as the pictures; the server then refuses one of them.
+@(private = "file")
+clientTransferMakeRoom :: proc(worker: ^ClientTransferWorker, save: ^ClientTransfer) {
+	running := 0
+	latest: ^ClientTransfer
+	for transfer in worker.transfers {
+		if transfer == save ||
+		   transfer.serverID != save.serverID ||
+		   transfer.direction != .Download ||
+		   (transfer.state != .Beginning && transfer.state != .Receiving) {
+			continue
+		}
+		running += 1
+		// The latest one: it has the least to lose.
+		if transfer.toMemory &&
+		   transfer.state == .Receiving &&
+		   !clientTransferHasSaves(worker, transfer) {
+			latest = transfer
+		}
+	}
+	if running >= common.ATTACHMENT_DOWNLOADS_PER_SESSION_MAX && latest != nil {
+		clientTransferGiveUp(worker, latest, GAVE_WAY_MESSAGE)
+	}
+}
+
+// Another download that writes to the same file: both would use one part file.
+@(private = "file")
+clientTransferPathTaken :: proc(worker: ^ClientTransferWorker, transfer: ^ClientTransfer) -> bool {
+	for other in worker.transfers {
+		if other != transfer &&
+		   other.direction == .Download &&
+		   other.state != .Finished &&
+		   !other.toMemory &&
+		   other.path == transfer.path {
+			return true
+		}
+	}
+	return false
+}
+
+// Makes a download's part file. Returns why not (temp), or "".
+@(private = "file")
+clientTransferOpenPart :: proc(transfer: ^ClientTransfer) -> string {
+	file, err := os.open(transfer.partPath, {.Write, .Create, .Trunc}, os.perm(0o600))
+	if err != nil {
+		return fmt.tprintf("cannot write %s: %v", transfer.partPath, err)
+	}
+	transfer.file = file
+	transfer.ownsPart = true
+	return ""
+}
+
+// Adds the next bytes of a download to its file, or to its memory.
+@(private = "file")
+clientTransferStore :: proc(transfer: ^ClientTransfer, bytes: []u8) -> bool {
+	if transfer.toMemory {
+		if u64(len(bytes)) > u64(len(transfer.memory)) - transfer.written {
+			return false
+		}
+		copy(transfer.memory[transfer.written:], bytes)
+	} else if n, err := os.write_at(transfer.file, bytes, i64(transfer.written));
+	   err != nil || n != len(bytes) {
+		return false
+	}
+	transfer.written += u64(len(bytes))
+	return true
+}
+
+// Ends a download whose bytes are all there and checked: its part file becomes the file, or its
+// memory goes to whoever asked, after the saves that waited for it have written theirs.
+@(private = "file")
+clientTransferDownloadDone :: proc(worker: ^ClientTransferWorker, transfer: ^ClientTransfer) {
+	if transfer.toMemory {
+		for save in worker.transfers {
+			if clientTransferWaitsFor(save, transfer) {
+				clientTransferWriteOut(worker, save, transfer.memory)
+			}
+		}
+	} else {
+		syncOK := os.sync(transfer.file) == nil
+		clientTransferClose(transfer)
+		if !syncOK || os.rename(transfer.partPath, transfer.path) != nil {
+			clientTransferFail(worker, transfer, "cannot save the file")
+			return
+		}
+		transfer.ownsPart = false
+	}
+	transfer.state = .Finished
+	transfer.fileSize = transfer.written
+	clientTransferEmit(worker, transfer, .Done)
+	clientTransferWipe(transfer)
+}
+
+// Saves a file from memory, for a download that never asks the server itself.
+@(private = "file")
+clientTransferWriteOut :: proc(
+	worker: ^ClientTransferWorker,
+	transfer: ^ClientTransfer,
+	bytes: []u8,
+) {
+	if problem := clientTransferOpenPart(transfer); len(problem) > 0 {
+		clientTransferFail(worker, transfer, problem)
+		return
+	}
+	if !clientTransferStore(transfer, bytes) {
+		clientTransferFail(worker, transfer, "cannot write the file")
+		return
+	}
+	transfer.size = transfer.expect.storedSize
+	transfer.done = transfer.size
+	clientTransferDownloadDone(worker, transfer)
+}
+
+// A transfer the command or packet names, newest first. Never one that waits for another.
 @(private = "file")
 clientTransferFind :: proc(
 	worker: ^ClientTransferWorker,
@@ -922,6 +1219,7 @@ clientTransferFind :: proc(
 		   transfer.hasBlobId &&
 		   transfer.blobId == blobId &&
 		   transfer.direction == direction &&
+		   transfer.state != .Waiting &&
 		   (!activeOnly || transfer.state != .Finished) {
 			return transfer
 		}
@@ -1194,22 +1492,32 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			hasBlobId = true,
 			started   = time.tick_now(),
 			expect    = command.expect,
+			toMemory  = command.toMemory,
 		}
 		append(&worker.transfers, transfer)
-		if active != nil {
+		// A save by blob ID alone (expect.set is false) asks for the bytes as they are stored.
+		// Those of an unencrypted picture are the file's.
+		waits :=
+			active != nil &&
+			active.toMemory &&
+			(command.expect == active.expect ||
+					(!command.expect.set && !active.expect.encrypted))
+		if active != nil && (command.toMemory || !waits) {
 			clientTransferFail(worker, transfer, "this blob is already downloading")
 			return
 		}
-		// Two downloads to one target would write into the same part file.
-		for other in worker.transfers {
-			if other != transfer &&
-			   other.direction == .Download &&
-			   other.state != .Finished &&
-			   other.path == transfer.path {
-				message := "another download is already saving to this file"
-				clientTransferFail(worker, transfer, message)
+		if !command.toMemory {
+			if clientTransferPathTaken(worker, transfer) {
+				clientTransferFail(worker, transfer, PATH_TAKEN_MESSAGE)
 				return
 			}
+			if waits {
+				transfer.state = .Waiting
+				transfer.expect = active.expect
+				clientTransferProgress(worker, active)
+				return
+			}
+			clientTransferMakeRoom(worker, transfer)
 		}
 		// Cancelled and asked for again before the server answered: its answer is this one's.
 		if earlier := clientTransferUnansweredDownload(worker, command.serverID, command.blobId);
@@ -1231,6 +1539,27 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 		}
 		transfer.generation = generation
 		transfer.unanswered = true
+	case .Write:
+		transfer := new(ClientTransfer)
+		transfer^ = ClientTransfer {
+			id        = command.id,
+			direction = .Download,
+			serverID  = command.serverID,
+			path      = command.path,
+			partPath  = strings.concatenate({command.path, ".part"}),
+			blobId    = command.blobId,
+			hasBlobId = true,
+			started   = time.tick_now(),
+			expect    = command.expect,
+		}
+		append(&worker.transfers, transfer)
+		bytes := command.data
+		defer common.wipeAndDeleteBytes(&bytes)
+		if clientTransferPathTaken(worker, transfer) {
+			clientTransferFail(worker, transfer, PATH_TAKEN_MESSAGE)
+			return
+		}
+		clientTransferWriteOut(worker, transfer, bytes)
 	case .Cancel:
 		if command.transferID != 0 {
 			clientTransferCancelByID(worker, command.serverID, command.transferID)
@@ -1311,6 +1640,16 @@ clientTransferCancelByID :: proc(worker: ^ClientTransferWorker, serverID, transf
 			}
 			continue
 		}
+		if transfer.state == .Waiting {
+			clientTransferFail(worker, transfer, "cancelled")
+			clientTransferStopUnwanted(worker, serverID, transfer.blobId)
+			return
+		}
+		if transfer.toMemory && clientTransferHasSaves(worker, transfer) {
+			clientTransferEmit(worker, transfer, .Error, "cancelled")
+			transfer.onlyForSaves = true
+			return
+		}
 		if transfer.hasBlobId && !transfer.unanswered {
 			_, _ = clientTransferSendControl(
 				worker,
@@ -1329,6 +1668,27 @@ clientTransferCancelByID :: proc(worker: ^ClientTransferWorker, serverID, transf
 		clientTransferDropUnacked(transfer)
 		clientTransferWipe(transfer)
 		return
+	}
+}
+
+// A save that waited for blobId was cancelled: the download into memory ends too, if it went on
+// only for that.
+@(private = "file")
+clientTransferStopUnwanted :: proc(
+	worker: ^ClientTransferWorker,
+	serverID: int,
+	blobId: common.AttachmentBlobID,
+) {
+	transfer := clientTransferFind(worker, serverID, blobId, .Download, true)
+	if transfer == nil ||
+	   !transfer.onlyForSaves ||
+	   clientTransferHasSaves(worker, transfer) {
+		return
+	}
+	if transfer.unanswered {
+		clientTransferFail(worker, transfer, "cancelled") // the begin is answered with a cancel
+	} else {
+		clientTransferGiveUp(worker, transfer, "cancelled")
 	}
 }
 
@@ -1477,22 +1837,21 @@ clientTransferHandleInbound :: proc(
 				transfer.fileSize = transfer.expect.fileSize
 			}
 		}
-		file, err := os.open(transfer.partPath, {.Write, .Create, .Trunc}, os.perm(0o600))
-		if err != nil {
-			clientTransferGiveUp(
-				worker,
-				transfer,
-				fmt.tprintf("cannot write %s: %v", transfer.partPath, err),
-			)
+		if transfer.toMemory {
+			if transfer.fileSize > picture.FILE_BYTES_MAX {
+				clientTransferGiveUp(worker, transfer, common.ATTACHMENT_TOO_LARGE_MESSAGE)
+				return
+			}
+			transfer.memory = make([]u8, int(transfer.fileSize))
+		} else if problem := clientTransferOpenPart(transfer); len(problem) > 0 {
+			clientTransferGiveUp(worker, transfer, problem)
 			return
 		}
-		transfer.file = file
-		transfer.ownsPart = true
 		transfer.size = inbound.size
 		transfer.done = 0
 		sha2.init_256(&transfer.hash)
 		transfer.state = .Receiving
-		clientTransferEmit(worker, transfer, .Progress)
+		clientTransferProgress(worker, transfer)
 	case .DownloadChunk:
 		transfer := clientTransferFind(worker, inbound.serverID, inbound.blobId, .Download, true)
 		if transfer == nil || transfer.state != .Receiving {
@@ -1504,7 +1863,7 @@ clientTransferHandleInbound :: proc(
 			return
 		}
 		if transfer.expect.set && transfer.expect.encrypted {
-			// Only authenticated file bytes reach the part file; padding is checked, not
+			// Only authenticated file bytes reach the part file or memory; padding is checked, not
 			// written.
 			remaining := inbound.data
 			for len(remaining) > 0 {
@@ -1518,27 +1877,18 @@ clientTransferHandleInbound :: proc(
 					return
 				}
 				if produced > 0 {
-					n, err := os.write_at(
-						transfer.file,
-						worker.openOutput[:produced],
-						i64(transfer.written),
-					)
+					stored := clientTransferStore(transfer, worker.openOutput[:produced])
 					crypto.zero_explicit(raw_data(worker.openOutput), produced)
-					if err != nil || n != produced {
+					if !stored {
 						clientTransferGiveUp(worker, transfer, "cannot write the file")
 						return
 					}
-					transfer.written += u64(produced)
 				}
 				remaining = remaining[consumed:]
 			}
-		} else {
-			n, err := os.write_at(transfer.file, inbound.data, i64(inbound.offset))
-			if err != nil || n != len(inbound.data) {
-				clientTransferGiveUp(worker, transfer, "cannot write the file")
-				return
-			}
-			transfer.written += length
+		} else if !clientTransferStore(transfer, inbound.data) {
+			clientTransferGiveUp(worker, transfer, "cannot write the file")
+			return
 		}
 		sha2.update(&transfer.hash, inbound.data)
 		transfer.done += length
@@ -1559,26 +1909,18 @@ clientTransferHandleInbound :: proc(
 				clientTransferFail(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
 				return
 			}
-			syncOK := os.sync(transfer.file) == nil
-			clientTransferClose(transfer)
-			if !syncOK || os.rename(transfer.partPath, transfer.path) != nil {
-				clientTransferFail(worker, transfer, "cannot save the file")
-				return
-			}
-			transfer.ownsPart = false
-			transfer.state = .Finished
-			transfer.fileSize = transfer.written
-			clientTransferEmit(worker, transfer, .Done)
-			clientTransferWipe(transfer)
+			clientTransferDownloadDone(worker, transfer)
 		} else if time.tick_since(transfer.lastProgress) >= CLIENT_TRANSFER_PROGRESS_INTERVAL {
-			clientTransferEmit(worker, transfer, .Progress)
+			clientTransferProgress(worker, transfer)
 		}
 	case .Refused:
 		if inbound.requestId == 0 {
 			clientTransferDownloadAnswered(worker, inbound.serverID, inbound.blobId)
 		}
 		for transfer in worker.transfers {
-			if transfer.serverID != inbound.serverID || transfer.state == .Finished {
+			if transfer.serverID != inbound.serverID ||
+			   transfer.state == .Waiting ||
+			   transfer.state == .Finished {
 				continue
 			}
 			byRequest :=
@@ -1826,7 +2168,7 @@ clientTransferCheckSessions :: proc(worker: ^ClientTransferWorker) {
 	lost := make([dynamic]^ClientTransfer, context.temp_allocator)
 	ClientNetworkWorker_lock(worker.network)
 	for transfer in worker.transfers {
-		if transfer.state == .Finished {
+		if transfer.state == .Waiting || transfer.state == .Finished {
 			continue
 		}
 		transport := clientTransferTransport(worker, transfer.serverID)
