@@ -84,8 +84,23 @@ PictureDrawing :: struct {
 
 // ── What plays ───────────────────────────────────────────────────
 
+// Whether GIFs play by themselves. While the desktop has not said whether it wants less motion,
+// they do not.
 State_picturesPlay :: proc(state: ^State) -> bool {
-	return Config_picturesPlay(state.config, state.pictures.motionReduced)
+	pictures := &state.pictures
+	return Config_picturesPlay(state.config, pictures.motionReduced || pictures.motionAwaited)
+}
+
+// What the desktop has said (client/motion), or that it may still say it soon. Returns whether
+// that is new.
+State_desktopMotion :: proc(state: ^State, reduced, awaited: bool) -> bool {
+	pictures := &state.pictures
+	if reduced == pictures.motionReduced && awaited == pictures.motionAwaited {
+		return false
+	}
+	pictures.motionReduced = reduced
+	pictures.motionAwaited = awaited
+	return true
 }
 
 // Whether the GIF is to move when there is a place for it.
@@ -128,6 +143,13 @@ State_togglePicture :: proc(state: ^State, ref: AttachmentFileRef) {
 // frame. active says whether the user sees the chat and works in its window.
 State_updatePlayingPictures :: proc(state: ^State, active: bool, now: time.Tick) {
 	pictures := &state.pictures
+	for &load in pictures.loads {
+		if !slice.contains(pictures.halfInView[:], load.ref) {
+			load.seenSince = nil
+		} else if load.seenSince == nil {
+			load.seenSince = now
+		}
+	}
 	chosen: [PICTURES_PLAYING_MAX]AttachmentFileRef
 	count := 0
 	for count < len(chosen) {
@@ -171,13 +193,13 @@ State_updatePlayingPictures :: proc(state: ^State, active: bool, now: time.Tick)
 	}
 	if active {
 		for ref in chosen[:count] {
-			State_startPlayer(state, State_picture(state, ref))
+			State_startPlayer(state, State_picture(state, ref), now)
 		}
 	}
 }
 
 @(private = "file")
-State_startPlayer :: proc(state: ^State, load: ^PictureLoad) {
+State_startPlayer :: proc(state: ^State, load: ^PictureLoad, now: time.Tick) {
 	pictures := &state.pictures
 	large := picturesIsLarge(pictures, load.ref) && pictures.large.surface.handle != nil
 	if load.player != nil {
@@ -187,6 +209,8 @@ State_startPlayer :: proc(state: ^State, load: ^PictureLoad) {
 		picturesEndPlayer(pictures, load)
 	}
 	if load.status != .Loaded ||
+	   // Not for each one that the user scrolls past.
+	   PictureLoad_playerWait(load^, now) > 0 ||
 	   State_pictureStatusNow(state) != .Ready ||
 	   // The larger view comes first: its picture is on its way.
 	   (picturesIsLarge(pictures, load.ref) && State_largePictureIsWanted(state)) ||
@@ -237,6 +261,7 @@ picturesEndPlayer :: proc(pictures: ^Pictures, load: ^PictureLoad) {
 	}
 	pictures.decoder.cancel(pictures.decoder.data, load.player.id)
 	common.wipeAndDeleteBytes(&load.player.next)
+	PictureFlashes_destroy(&load.player.flashes)
 	free(load.player)
 	load.player = nil
 }
@@ -362,14 +387,16 @@ State_playPictures :: proc(
 State_picturesWouldFlash :: proc(state: ^State, load: ^PictureLoad, now: time.Tick) -> bool {
 	player := load.player
 	surface := picturesPlayedSurface(&state.pictures, load^)
+	drawn := State_pictureDrawnSize(state, load^)
 	share := PictureFlashes_add(
 		&player.flashes,
 		player.next,
 		surface.width,
 		surface.height,
+		drawn,
 		now,
 	)
-	player.flashing = share * State_pictureArea(state, load^)
+	player.flashing = share * drawn.x * drawn.y
 	if player.flashing == 0 {
 		return false
 	}
@@ -406,39 +433,52 @@ State_picturesPlayWait :: proc(state: ^State, withVideo: bool, now: time.Tick) -
 	return wait
 }
 
-// How long until a decoder that waits is ended, or -1.
-State_picturesKeptWait :: proc(state: ^State, now: time.Tick) -> time.Duration {
+// How long until a decoder may start, or one that waits is ended, or -1.
+State_picturesPlayersWait :: proc(state: ^State, now: time.Tick) -> time.Duration {
 	wait := time.Duration(-1)
 	for load in state.pictures.loads {
-		if load.player == nil || !load.player.paused {
-			continue
+		left := time.Duration(-1)
+		switch {
+		case load.player == nil && load.plays:
+			// One that may start and has not waits for something else, which wakes the window.
+			if wait := PictureLoad_playerWait(load, now); wait > 0 {
+				left = wait
+			}
+		case load.player != nil && load.player.paused:
+			left = max(PICTURE_PLAY_KEPT - time.tick_diff(load.player.pausedAt, now), 0)
 		}
-		left := max(PICTURE_PLAY_KEPT - time.tick_diff(load.player.pausedAt, now), 0)
-		if wait < 0 || left < wait {
+		if left >= 0 && (wait < 0 || left < wait) {
 			wait = left
 		}
 	}
 	return wait
 }
 
-// What the picture takes on screen, in square points.
+// How long it has yet to stay in view before its decoder may start, or 0.
 @(private = "file")
-State_pictureArea :: proc(state: ^State, load: PictureLoad) -> f32 {
+PictureLoad_playerWait :: proc(load: PictureLoad, now: time.Tick) -> time.Duration {
+	since := load.seenSince.? or_else now
+	return max(PICTURE_IN_VIEW_TIME - time.tick_diff(since, now), 0)
+}
+
+// How large the picture is on screen, in points.
+@(private = "file")
+State_pictureDrawnSize :: proc(state: ^State, load: PictureLoad) -> (size: [2]f32) {
 	if picturesIsLarge(&state.pictures, load.ref) {
-		return state.pictures.large.area
+		return state.pictures.large.drawn
 	}
 	file, ok := State_attachmentFile(state, load.ref)
 	if !ok {
-		return 0
+		return
 	}
 	spaceWidth, spaceHeight := pictureSpace(file^)
-	width, height := pictureFitSpace(
+	size.x, size.y = pictureFitSpace(
 		load.surface.realWidth,
 		load.surface.realHeight,
 		spaceWidth,
 		spaceHeight,
 	)
-	return width * height
+	return
 }
 
 // ── The processor ────────────────────────────────────────────────

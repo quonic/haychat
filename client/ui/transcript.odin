@@ -499,7 +499,7 @@ transcriptHitTest :: proc(
 				return TranscriptPos{units[index].key, 0}
 			}
 			local := Vec2{max(0, p.x - origin.x), localY - layout.y}
-			return TranscriptPos{units[index].key, textOffsetAtPoint(layout.text, local)}
+			return TranscriptPos{units[index].key, textOffsetAtPoint(ctx, layout.text, local)}
 		}
 	}
 	last := units[len(units) - 1]

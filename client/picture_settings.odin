@@ -54,13 +54,6 @@ Config_picturesPlay :: proc(config: Config, motionReduced: bool) -> bool {
 	return config.picture_play_animations.? or_else !motionReduced
 }
 
-// Only what differs from the desktop's own setting is stored.
-Config_setPicturesPlay :: proc(config: ^Config, play, motionReduced: bool) {
-	config.picture_play_animations = nil
-	if play == motionReduced {
-		config.picture_play_animations = play
-	}
-}
 
 // Drops invalid and repeated entries (the last one of a person wins) and what is over the limits.
 Server_validatePictures :: proc(server: ^Server) {
@@ -358,8 +351,9 @@ State_setPictureAutoLoad :: proc(state: ^State, load: bool) {
 }
 
 State_setPicturesPlay :: proc(state: ^State, play: bool) {
-	if State_picturesPlay(state) != play {
-		Config_setPicturesPlay(&state.config, play, state.pictures.motionReduced)
+	// Also when the desktop says the same: it can change, and is not known at once.
+	if state.config.picture_play_animations != play {
+		state.config.picture_play_animations = play
 		State_saveConfig(state)
 	}
 }

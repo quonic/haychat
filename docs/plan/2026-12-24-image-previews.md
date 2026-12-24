@@ -1137,7 +1137,12 @@ Four of the last kind at their full speed would take 3.1 cores. So:
   voice, video and the window go first. And because a decoder in someone's hands would not wait to
   be asked, the client sets each one a limit from outside, renewed with every picture: after 1 to
   2 s of processor time the kernel ends it. That counts as a crash (P26). A picture that only came
-  late does not, because on a busy computer that is nobody's fault; the GIF then stands still.
+  late does not, because on a busy computer that is nobody's fault; the GIF then stands still. The
+  client may itself have been started with a hard limit (`ulimit -t`, systemd's `LimitCPU`), which
+  nobody can raise: the player's is then at most that. A player that cannot be limited is ended, and
+  its GIF stands still.
+- **Scrolling:** a decoder starts only for a GIF that has been half in view for 150 ms, the rule
+  that loading has. Otherwise scrolling through many of them starts and ends one for each.
 - **Memory:** 96 MB at most for each decoder. The four worst took 149 MB together, a meme 5 to 6 MB.
   In the client there is the texture, as for a still picture, and one picture ahead.
 - **At once:** four. Those the user clicked last come first, then the lowest.
@@ -1183,8 +1188,11 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   of a GIF (I7) opens with Enter or from the menu.
 - **Less motion.** Until the user has chosen, the setting follows the desktop: Windows' "Animation
   effects", and on Linux the settings portal (`reduced-motion`, or GNOME's `enable-animations`). It
-  is asked once, when the window opens, on a thread of its own. A desktop without either answer
-  counts as one that shows motion.
+  is asked once, when the window opens, on a thread of its own, and no GIF plays by itself before
+  it has answered. A desktop without either answer, without a portal or without a session bus counts
+  as one that shows motion, at once; one that says nothing counts as that after 2 s, and an answer
+  that comes later still counts. What the user chooses is always stored, also when the desktop says
+  the same, because the desktop's setting can change.
 - **Flashing.** A GIF that flashes can cause a seizure in people with photosensitive epilepsy, and
   someone may send one for that. The client looks at every picture before it is shown, by the rule
   of the web ([WCAG
@@ -1193,10 +1201,29 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   more than a quarter of the ten degrees around where someone looks. The areas of all playing GIFs
   count together. The fourth flash is never drawn: the GIF stops, says **Play flashing GIF**, and
   plays only when the user asks again. A click that only lets it play, before anyone knew that it
-  flashes, is not that. **The limits:** it compares 32 × 32 cells (16 × 16 before I7), so it does
-  not see a pattern finer than 15 × 10 points that changes places with itself; it assumes that
-  nobody sits closer than usual; and three flashes are allowed. The guide says so and names the
-  setting.
+  flashes, is not that. How it looks at a picture is below. **The limits:** it does not see a
+  pattern finer than a cell when less than 70 % of the cell's pixels change; it assumes that nobody
+  sits closer than usual; and three flashes are allowed. The guide says so and names the setting.
+- **How the check for flashes looks at a picture.** In cells of 32 × 32 points, each by the mean
+  colour of its pixels, and by all of them: in the first version it read one pixel in six, and a GIF
+  that kept exactly those still could flash with the others. A checkerboard or stripes finer than a
+  cell that invert keep the mean. So a cell also counts as changed when at least 70 % of its pixels
+  get brighter or darker by a tenth in one picture, at least a tenth of them each way. Tried with
+  simulated GIFs of 460 × 320 and 20 pictures a second:
+
+  | | Cells of 29 × 20, as at first | Cells of 32 × 32 | The 70 % rule alone |
+  | --- | --- | --- | --- |
+  | Checkerboards of 2 to 16 pixels that invert | plays on | plays on | stopped |
+  | Black and white noise of 4 and 8 pixels | stopped | stopped | plays on |
+  | Noise of 1 and 2 pixels, which WCAG leaves out | plays on | plays on | plays on |
+  | Scrolling text, 720 kinds | 119 stopped | plays on | plays on |
+  | Photos: pans of up to 25 pixels a picture, grain, dithering, fades | plays on | plays on | plays on |
+  | Four photos that jump by up to 40 pixels each time | stopped | stopped | one stopped |
+
+  The text was 11 to 28 pixels high, moved by 1 to 14 pixels a picture, and also came in smaller
+  GIFs. Cells of 14 × 10 points would find larger checkerboards by themselves, and stop text that
+  scrolls by 3 pixels. The photos that jump do flash by WCAG's words. Reading every pixel takes
+  0.3 ms for 460 × 320, on a PC that was busy with other work, and one byte for each is kept.
 - **How often a GIF repeats** is not followed: it goes on for as long as it is in view. Most files
   say "for ever", and a click stops one.
 - **For I2 (Windows):** the lower priority and the limit from outside need their own means there: a
@@ -1236,9 +1263,9 @@ one. Zooming and dragging are a follow-up.
   once its own is there, because that is another process with another size. When the view closes,
   the chat's GIFs play again.
 - **Flashing** goes by what the picture takes on screen there, so a GIF that is too small to matter
-  in the chat may stop in the larger view. There a cell of 16 × 16 would have been 119 × 63 points
-  of a window of 1920 × 1080. With 32 × 32 it is at most 60 × 32, and one picture takes a quarter of
-  a millisecond instead of 0.06. A pattern finer than that is still not seen there.
+  in the chat may stop in the larger view. The cells are as large as in the chat, so there are more
+  of them. As every pixel is read, looking at one takes longer: 3 ms for 1440 × 1024 pixels, and
+  11 ms for the largest that play, 4 megapixels, whose decoder gives only 4 to 6 of them a second.
 - **Everything of HayChat is in the bar**, which is drawn over no picture and by nothing else: the
   sender and the file name each in a place of their own that they cannot leave, then the size or
   what the save says, and the buttons. A dialog of HayChat, such as a link's, opens over the view.

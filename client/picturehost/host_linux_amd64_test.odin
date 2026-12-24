@@ -644,11 +644,6 @@ runIgnoringSIGCHLD :: proc "contextless" () {
 	if path == "" {
 		return
 	}
-	complain :: proc(what: string, details: ..any) {
-		fmt.eprintln(what)
-		fmt.eprintln(..details)
-		os.exit(1)
-	}
 	posix.signal(.SIGCHLD, auto_cast posix.SIG_IGN)
 	test: TestHost
 	TestHost_init(&test, path)
@@ -673,19 +668,82 @@ runIgnoringSIGCHLD :: proc "contextless" () {
 	os.exit(0)
 }
 
-@(test)
-testCollectsDecodersWhenSIGCHLDWasIgnored :: proc(t: ^testing.T) {
-	path, ok := decoderFor(t, ORDINARY)
-	if !ok {
-		return
-	}
-	variable := strings.concatenate({IGNORING_SIGCHLD_ENV, "=", path}, context.temp_allocator)
+@(private = "file")
+complain :: proc(what: string, details: ..any) {
+	fmt.eprintln(what)
+	fmt.eprintln(..details)
+	os.exit(1)
+}
+
+// Runs this program again, with a variable that one of the procedures above and below waits for.
+@(private = "file")
+runTestProcess :: proc(t: ^testing.T, name, path: string, loc := #caller_location) {
+	variable := strings.concatenate({name, "=", path}, context.temp_allocator)
 	state, _, errors, err := os.process_exec(
 		{command = {"/proc/self/exe"}, env = {variable}},
 		context.temp_allocator,
 	)
 	good := err == nil && state.exited && state.exit_code == 0
-	testing.expectf(t, good, "%v, exit code %d: %s", err, state.exit_code, string(errors))
+	testing.expectf(t, good, "%v, exit code %d: %s", err, state.exit_code, errors, loc = loc)
+}
+
+@(test)
+testCollectsDecodersWhenSIGCHLDWasIgnored :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ORDINARY)
+	if ok {
+		runTestProcess(t, IGNORING_SIGCHLD_ENV, path)
+	}
+}
+
+// The client may also inherit a hard limit of processor time, which it cannot raise for a player,
+// and that it ignores SIGXCPU, with which the kernel ends one. A player has little time all the
+// same.
+@(private = "file")
+LIMITED_PROCESSOR_ENV :: "HAYCHAT_TEST_PICTURE_LIMITED_PROCESSOR"
+
+@(private = "file", init)
+runWithLimitedProcessor :: proc "contextless" () {
+	context = runtime.default_context()
+	path := os.get_env(LIMITED_PROCESSOR_ENV, context.allocator)
+	if path == "" {
+		return
+	}
+	limit := posix.rlimit{100_000, 100_000}
+	if posix.setrlimit(.CPU, &limit) != .OK {
+		complain("setting the limit", posix.errno())
+	}
+	posix.signal(.SIGXCPU, auto_cast posix.SIG_IGN)
+	test: TestHost
+	TestHost_init(&test, path)
+	test.nextDeadline = PATIENCE
+	take :: proc(test: ^TestHost) -> Result {
+		for {
+			if result, taken := Host_take(&test.host); taken {
+				return result
+			}
+			_ = sync.sema_wait_with_timeout(&test.woken, time.Second)
+		}
+	}
+	file := attemptFile(.WorksWithoutBeingAsked)
+	id := Host_submit(&test.host, {mode = .Play, file = file, boxWidth = 9, boxHeight = 9})
+	if result := take(&test); result.outcome != .Shown {
+		complain("its picture", result.outcome)
+	}
+	Host_next(&test.host, id)
+	result := take(&test)
+	if result.outcome != .Crashed || result.usage.processor > MOST_PLAYER_TIME {
+		complain("the kernel did not end it", result.outcome, result.usage)
+	}
+	Host_destroy(&test.host)
+	os.exit(0)
+}
+
+@(test)
+testPlayersHaveLittleTimeUnderAnotherLimit :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ATTEMPTS)
+	if ok {
+		runTestProcess(t, LIMITED_PROCESSOR_ENV, path)
+	}
 }
 
 // Answers everything with a version of 127.
@@ -881,8 +939,110 @@ testPlayersHaveLittleProcessorTime :: proc(t: ^testing.T) {
 	result = TestHost_result(t, &test)
 	testing.expectf(t, result.outcome == .Crashed, "after that: %v", result.outcome)
 	used := result.usage.processor
-	limit := (PLAY_PROCESSOR_SECONDS + 2) * time.Second
-	testing.expectf(t, used >= PLAY_PROCESSOR_SECONDS * time.Second && used < limit, "%v", used)
+	enough := used >= PLAY_PROCESSOR_SECONDS * time.Second && used < MOST_PLAYER_TIME
+	testing.expectf(t, enough, "%v", used)
+}
+
+// What a player that works without being asked gets at most, as the limit is in whole seconds.
+@(private = "file")
+MOST_PLAYER_TIME :: (PLAY_PROCESSOR_SECONDS + 2) * time.Second
+
+// From its start on, and again with each picture: otherwise the first one could take for ever, or
+// a GIF would end after a while. And what plays goes after everything else.
+@(test)
+testPlayersAreLimitedFromTheStart :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ORDINARY)
+	if !ok {
+		return
+	}
+	// Two pictures of one pixel in 4 megapixels, which are all scaled down again for each.
+	file := make([dynamic]u8, context.temp_allocator)
+	append(&file, "GIF89a\xd0\x07\xd0\x07\x80\x00\x00\x00\x00\x00\xff\xff\xff")
+	for _ in 0 ..< 2 {
+		append(&file, "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00")
+	}
+	append(&file, 0x3b)
+	process, started := startPlayer(t, path, file[:])
+	if !started {
+		return
+	}
+	defer {
+		delete(process.pixels)
+		Process_end(&process, false)
+	}
+	expectLimit :: proc(t: ^testing.T, process: Process, loc := #caller_location) {
+		wanted := int(process.processor / time.Second) + 1 + PLAY_PROCESSOR_SECONDS
+		limits := readProcessFile(t, process.pid, "limits")
+		_, _, after := strings.partition(limits, "Max cpu time")
+		soft, _, _ := strings.partition(strings.trim_space(after), " ")
+		testing.expectf(t, soft == fmt.tprint(wanted), "%q, not %d", soft, wanted, loc = loc)
+	}
+	expectLimit(t, process)
+	pictures := 0
+	for process.processor < time.Second {
+		shown := waitFor(&process, proc(process: ^Process, event: Event) -> bool {
+			return event == .Picture
+		})
+		testing.expectf(t, shown, "expected picture %d", pictures)
+		if !shown {
+			return
+		}
+		pictures += 1
+		expectLimit(t, process)
+		delete(process.pixels)
+		process.pixels = nil
+		if pictures == 1 {
+			own, _ := linux.getpriority(.PROCESS, 0)
+			_, _, after := strings.partition(readProcessFile(t, process.pid, "stat"), ") ")
+			nice := strings.split(after, " ", context.temp_allocator)[19 - 3]
+			wanted := max(decoder.PLAY_NICE, int(own))
+			testing.expectf(t, nice == fmt.tprint(wanted), "nice %s, not %d", nice, wanted)
+		}
+		Process_next(&process, PATIENCE)
+	}
+}
+
+// A player that the client cannot limit does not go on, whatever the reason, and that says nothing
+// about its picture.
+@(test)
+testPlayersWithoutALimitEnd :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ORDINARY)
+	if !ok {
+		return
+	}
+	file: []u8 = #load("../../picture-decoder/testdata/gif-background.gif")
+	process, started := startPlayer(t, path, file)
+	if !started {
+		return
+	}
+	pid := process.pid
+	// More than the kernel gives out.
+	process.pid = 1 << 22 + 1
+	event: Event
+	outcome: Outcome
+	for event == .Waiting && time.tick_since(process.started) < PATIENCE {
+		time.sleep(time.Millisecond)
+		event, outcome = Process_step(&process)
+	}
+	testing.expectf(t, event == .Ended && outcome == .Failed, "%v, %v", event, outcome)
+	delete(process.pixels)
+	process.pid = pid
+	_, ending := Process_end(&process, false)
+	testing.expect(t, ending.collected, "expected its process")
+}
+
+@(private = "file")
+startPlayer :: proc(t: ^testing.T, path: string, file: []u8) -> (process: Process, ok: bool) {
+	environment: Environment
+	err := Process_start(
+		&process,
+		strings.clone_to_cstring(path, context.temp_allocator),
+		&environment,
+		{job = {mode = .Play, file = file, boxWidth = 64, boxHeight = 64}},
+		PATIENCE,
+	)
+	testing.expectf(t, err == .NONE, "%s: %v", path, err)
+	return process, err == .NONE
 }
 
 // Whether a process of this name is over and only waits for the client to notice.

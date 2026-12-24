@@ -96,6 +96,17 @@ viewVoiceParticipantRow :: proc(ctx: ^ui.Context, serverID: int, row: SidebarRow
 	ui.tooltip(ctx, id, rect, status)
 }
 
+// The guard (ui/guard.odin) of what stands in the place of the voice controls when voice ended by
+// itself, taken over on another device for example: Dismiss where Mute was, and Join voice in the
+// room's header where Leave voice was, which would take voice back. 0 without such a notice.
+voiceNoticeGuard :: proc(state: ^State) -> ui.ID {
+	view := buildVoiceBarView(state)
+	if view.kind != .Notice && view.kind != .Unavailable {
+		return 0
+	}
+	return ui.ID(ui.hashString(ui.hashString(0, "voice-notice-guard"), view.text))
+}
+
 // The height the voice bar takes for view at width, 0 when hidden.
 @(private = "file")
 voiceBarHeight :: proc(ctx: ^ui.Context, view: ^VoiceBarView, width: f32) -> f32 {
@@ -218,6 +229,7 @@ viewVoiceBar :: proc(state: ^State, ctx: ^ui.Context, area: ^ui.Rect) {
 			align      = .Center,
 			background = ctx.theme.hover,
 		}
+		ui.beginGuard(ctx, voiceNoticeGuard(state))
 		dismissClicked = ui.button(
 			ctx,
 			ui.idOf("voice-dismiss"),
@@ -225,6 +237,7 @@ viewVoiceBar :: proc(state: ^State, ctx: ^ui.Context, area: ^ui.Rect) {
 			"Dismiss",
 			dismissOptions,
 		)
+		ui.endGuard(ctx)
 	}
 
 	cameraClicked, screenClicked := false, false

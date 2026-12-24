@@ -343,6 +343,10 @@ EOF
 	mkdir -p "$windows_out"
 	"$odin" build client -target:windows_amd64 "${build_flags[@]}" -linker:lld \
 		-windows-sdk-root:"$sysroot" -out:"$windows_out/haychat-client.exe"
+	# What a haychat:// link starts, without a console (#311). Odin has -subsystem on Windows only.
+	"$odin" build link-opener -target:windows_amd64 "${build_flags[@]}" -linker:lld \
+		-windows-sdk-root:"$sysroot" -extra-linker-flags:/subsystem:windows \
+		-out:"$windows_out/haychat-link-opener.exe"
 	# SDL3, SDL3_ttf, and the libopus the client loads for voice, from Odin's vendor collection.
 	cp "$odin_root/vendor/sdl3/SDL3.dll" "$odin_root/vendor/sdl3/ttf/SDL3_ttf.dll" \
 		"$odin_root/vendor/sdl3/mixer/libopus-0.dll" "$windows_out/"

@@ -400,6 +400,8 @@ testTheLargerViewPlaysItsGIF :: proc(t: ^testing.T) {
 		}
 		for _ in 0 ..< 2 {
 			_ = State_updatePicturesInView(state, true, test.active, test.now)
+			playTestInViewForLong(test)
+			State_updatePlayingPictures(state, test.active, test.now)
 			picturesTestPoll(state)
 			#reverse for job in test.jobs {
 				if slice.contains(test.cancelled[:], job.id) {
@@ -409,7 +411,7 @@ testTheLargerViewPlaysItsGIF :: proc(t: ^testing.T) {
 		}
 	}
 	largeTestOpen(&test.show, 3)
-	large.area = 640 * 480
+	large.drawn = {640, 480}
 	update(&test, {3, 2})
 	playTestExpectPlaying(&test, {3})
 	testing.expect(t, !playTestLoad(&test, 3).player.large, "expected it to go on in the meantime")
@@ -491,11 +493,11 @@ testAGIFThatFlashesInTheLargerView :: proc(t: ^testing.T) {
 	_, plays := playTestFlash(&test, {1}, 50 * time.Millisecond, playTestBlackAndWhite)
 	testing.expect(t, plays, "expected a small one to play in the chat")
 	largeTestOpen(&test.show, 1)
-	for area in ([]f32{140 * 140, 150 * 150}) {
-		state.pictures.large.area = area
+	for side in ([]f32{140, 150}) {
+		state.pictures.large.drawn = side
 		playTestView(&test, {1})
 		_, plays = playTestFlash(&test, {1}, 50 * time.Millisecond, playTestBlackAndWhite)
-		testing.expectf(t, plays == (area < 150 * 150), "%v square points: %v", area, plays)
+		testing.expectf(t, plays == (side < 150), "%v points: %v", side, plays)
 	}
 	view, ok := buildLargePictureView(state)
 	testing.expect(t, ok && view.motion == .Flashes)
@@ -700,7 +702,7 @@ testTheLargerViewIsDrawn :: proc(t: ^testing.T) {
 			testing.expectf(t, found && at.y + at.h <= HEADER_HEIGHT * 1.5, "expected %q", text)
 		}
 	}
-	testing.expect(t, state.pictures.large.area <= 1)
+	testing.expect(t, state.pictures.large.drawn.x <= 1 && state.pictures.large.drawn.y <= 1)
 
 	// Its surface went with the device: the bar stays, and says that it is on its way.
 	State_pictureSurfacesLost(state)

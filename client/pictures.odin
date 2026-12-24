@@ -91,6 +91,7 @@ PictureLoad :: struct {
 	mayFlash:   bool,
 	plays:      bool,
 	player:     ^PicturePlayer,
+	seenSince:  Maybe(time.Tick), // since when at least half of it has been in view
 }
 
 @(private = "file")
@@ -115,6 +116,7 @@ Pictures :: struct {
 	halfInView:      [dynamic]AttachmentFileRef, // at least half of each, the lowest first
 	large:           LargePicture, // the larger view
 	motionReduced:   bool, // the desktop's setting (client/motion)
+	motionAwaited:   bool, // it has not been read yet
 	clicks:          u64, // on GIFs
 	playedAt:        time.Tick, // when a GIF last changed on screen
 	drawing:         PictureDrawing,

@@ -22,6 +22,9 @@ import SDL "vendor:sdl3"
 // An overlay that is not modal (beginOverlay's modal = false, a popover) only covers what is
 // under its rect: the pointer is blocked there, but a press outside it still reaches the widget
 // under the pointer, and the keyboard stays with the focused widget.
+//
+// Of several overlays drawn in one frame the last one counts. The others are under it like
+// everything else: a dialog that opens by itself while the user has one open waits below it.
 
 OverlayState :: struct {
 	id:           ID, // The overlay drawn last frame, 0 when none
@@ -37,9 +40,16 @@ OverlayState :: struct {
 }
 
 // Whether the overlay drawn last frame, at block, keeps the pointer at p from the widgets
-// under it. Pure, for tests.
-overlayBlocks :: proc(block: Rect, blocking: bool, drawingOverlay: bool, p: Vec2) -> bool {
-	return blocking && !drawingOverlay && contains(block, p)
+// under it; onTop says that its own are being drawn. Pure, for tests.
+overlayBlocks :: proc(block: Rect, blocking: bool, onTop: bool, p: Vec2) -> bool {
+	return blocking && !onTop && contains(block, p)
+}
+
+// Whether the widgets drawn now are in the overlay that the last frame showed on top. When
+// several are drawn, the last one covers the others, and they take no pointer through it.
+@(private)
+overlayOnTop :: proc(ctx: ^Context) -> bool {
+	return ctx.overlay.drawing && overlayWasOpen(ctx, ctx.overlay.nextID)
 }
 
 // Called by beginFrame once input for the frame is complete.

@@ -17,6 +17,9 @@ pictureTextures :: proc(renderer: ^SDL.Renderer) -> PictureSurfaces {
 
 @(private = "file")
 pictureTextureCreate :: proc(data: rawptr, pixels: []u8, width, height: int) -> rawptr {
+	if len(pixels) != width * height * 4 {
+		return nil
+	}
 	texture := SDL.CreateTexture(
 		(^SDL.Renderer)(data),
 		.RGBA32,
@@ -37,7 +40,8 @@ pictureTextureCreate :: proc(data: rawptr, pixels: []u8, width, height: int) -> 
 	return texture
 }
 
-// A playing GIF's next picture.
+// A playing GIF's next picture. It has to have the texture's size: SDL reads as many rows as the
+// texture has, wherever the pixels end.
 @(private = "file")
 pictureTextureUpdate :: proc(
 	data: rawptr,
@@ -45,7 +49,11 @@ pictureTextureUpdate :: proc(
 	pixels: []u8,
 	width, height: int,
 ) -> bool {
-	return SDL.UpdateTexture((^SDL.Texture)(handle), nil, raw_data(pixels), c.int(width * 4))
+	texture := (^SDL.Texture)(handle)
+	if width != int(texture.w) || height != int(texture.h) || len(pixels) != width * height * 4 {
+		return false
+	}
+	return SDL.UpdateTexture(texture, nil, raw_data(pixels), c.int(width * 4))
 }
 
 @(private = "file")

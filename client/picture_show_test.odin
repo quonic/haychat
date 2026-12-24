@@ -1469,6 +1469,28 @@ testPictureButtonsStayAtItsEdge :: proc(t: ^testing.T) {
 	}
 }
 
+// SDL copies as many pixels as the texture has, so nothing with fewer may get there.
+@(test)
+testTexturesTakeOnlyTheirSize :: proc(t: ^testing.T) {
+	test: RowTest
+	RowTest_init(&test)
+	defer RowTest_destroy(&test)
+	surfaces := pictureTextures(test.renderer)
+	pixels := make([]u8, 20 * 10 * 4, context.temp_allocator)
+	testing.expect(t, surfaces.create(surfaces.data, pixels[4:], 20, 10) == nil)
+	handle := surfaces.create(surfaces.data, pixels, 20, 10)
+	testing.expect(t, handle != nil)
+	defer surfaces.destroy(surfaces.data, handle)
+	update :: proc(surfaces: PictureSurfaces, handle: rawptr, pixels: []u8, w, h: int) -> bool {
+		return surfaces.update(surfaces.data, handle, pixels, w, h)
+	}
+	testing.expect(t, update(surfaces, handle, pixels, 20, 10))
+	testing.expect(t, !update(surfaces, handle, pixels[4:], 20, 10), "a pixel is missing")
+	testing.expect(t, !update(surfaces, handle, pixels[:19 * 10 * 4], 19, 10), "narrower")
+	testing.expect(t, !update(surfaces, handle, pixels[:20 * 9 * 4], 20, 9), "lower")
+	testing.expect(t, !update(surfaces, handle, pixels, 10, 20), "turned")
+}
+
 // A GIF's label says what a click does: always when it stands still, and only under the pointer or
 // the keyboard while it plays. A picture that does not move is clicked too, and has no label. Half
 // of a picture has to be in view, or as much as fits into it.

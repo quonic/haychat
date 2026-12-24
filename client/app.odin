@@ -228,6 +228,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		WindowRaiseWatch_init(&raiseWatch)
 	}
 	defer WindowRaiseWatch_deinit(&raiseWatch)
+	raises: WindowRaises
 	// A conversation counts as viewed, and is marked read, only while the window has focus.
 	// A UI script drives the window like a user sitting at it, so it counts as focused even
 	// where the video driver (offscreen) never reports focus.
@@ -303,7 +304,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if !redraw {
 			waitMS := u64(IDLE_MAX_WAIT_MS)
 			if ctx.nextDeadlineMS != ui.NO_DEADLINE {
-				now := u64(SDL.GetTicks())
+				now := ui.clockMS(&ctx)
 				waitMS = ctx.nextDeadlineMS > now ? min(waitMS, ctx.nextDeadlineMS - now) : 0
 			}
 			if wakeProc == nil {
@@ -406,9 +407,8 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_pollTransfers(&state) {
 			redraw = true
 		}
-		if reduced, known := motion.result(motionReader);
-		   known && reduced != state.pictures.motionReduced {
-			state.pictures.motionReduced = reduced
+		if reduced, settled := motion.result(motionReader);
+		   State_desktopMotion(&state, reduced, !settled) {
 			redraw = true
 		}
 		if State_pollPictures(&state, time.tick_now()) {
@@ -423,11 +423,15 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			redraw = true
 		}
 		// A link another process passed on shows its confirmation, in front of the browser it was
-		// opened in.
+		// opened in. A scripted window stays where it is.
 		if State_pollLinkHandoff(&state) {
 			redraw = true
-			if script == nil {
+			if script == nil && WindowRaises_takeLink(&raises, time.tick_now()) {
+				fmt.eprintln("[Info] A haychat link brought the window to the front")
 				windowRaise(window)
+			} else if script == nil {
+				fmt.eprintln("[Info] Another haychat link so soon only asks for attention")
+				windowAskAttention(window)
 			}
 		}
 		if WindowRaiseWatch_poll(&raiseWatch) {
@@ -447,12 +451,15 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		State_messageReportsTick(&state)
 		// Encrypted rooms (room_chains.odin, #78): chain retries whose back-off passed.
 		State_roomChainsTick(&state)
+		if State_voiceMicrophoneTick(&state) {
+			redraw = true
+		}
 		// After the events and the network: both the window's key and a voice join or leave
 		// change what push-to-talk follows.
 		if State_voiceSyncPushToTalk(&state, ui.hasTextFocus(&ctx)) {
 			redraw = true
 		}
-		if ctx.nextDeadlineMS != ui.NO_DEADLINE && u64(SDL.GetTicks()) >= ctx.nextDeadlineMS {
+		if ctx.nextDeadlineMS != ui.NO_DEADLINE && ui.clockMS(&ctx) >= ctx.nextDeadlineMS {
 			redraw = true
 		}
 		if State_voiceRedrawDue(&state, u64(SDL.GetTicks()), &voicePollAtMS) {
@@ -561,6 +568,8 @@ appHandleVoiceEvent :: proc(state: ^State, event: ^SDL.Event, textFocused: bool)
 		}
 	case .WINDOW_FOCUS_LOST:
 		state.voice.pushToTalkWindowHeld = false
+	case .WINDOW_FOCUS_GAINED:
+		return State_voiceRetryMicrophone(state)
 	case .AUDIO_DEVICE_ADDED, .AUDIO_DEVICE_REMOVED:
 		State_voiceAudioDevicesChanged(state)
 		return true

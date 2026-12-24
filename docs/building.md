@@ -111,7 +111,8 @@ while developing, `./dev.sh up` starts PostgreSQL and a server in podman instead
 
 ### Windows Client From Linux
 
-`./build.sh windows` cross-compiles `build/windows/haychat-client.exe`. It needs `lld-link`
+`./build.sh windows` cross-compiles `build/windows/haychat-client.exe` and
+`haychat-link-opener.exe`. It needs `lld-link`
 (`lld`) and `unzip`, and:
 
 - **The Odin release's Windows files.** The script adds the Windows archive to `odin/`.
@@ -152,6 +153,7 @@ install the Visual Studio Build Tools with the "Desktop development with C++" wo
 | File | From |
 | --- | --- |
 | `haychat-client.exe` | The build |
+| `haychat-link-opener.exe` | The build; Windows starts it for `haychat://` links (`link-opener/`) |
 | `SDL3.dll`, `SDL3_ttf.dll`, `libopus-0.dll` | Odin's `vendor` collection |
 | `rnnoise.dll`, `haychat-webrtc-apm.dll`, `haychat-video.dll` | The HayChat release named by `HAYCHAT_DLL_RELEASE` in `dev/toolchain.env` |
 

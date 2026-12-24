@@ -127,6 +127,7 @@ HeaderAction :: struct {
 	text:    string,
 	id:      ui.ID,
 	primary: bool,
+	guard:   ui.ID, // Set when the button got there by itself (ui/guard.odin)
 }
 
 // Draws a panel header with a title and optional muted subtitle, then a divider under it.
@@ -174,9 +175,13 @@ viewHeaderWithActions :: proc(
 			actionOptions.color = ctx.theme.onPrimary
 			actionOptions.background = ctx.theme.primary
 		}
+		if action.guard != 0 {
+			ui.beginGuard(ctx, action.guard)
+		}
 		if ui.button(ctx, action.id, button, action.text, actionOptions) {
 			actionClicked = index
 		}
+		ui.endGuard(ctx)
 	}
 	{
 		// A long title or subtitle must not run under the action button.
@@ -349,6 +354,15 @@ viewConnectionBanner :: proc(
 	row := ui.cutTop(&content, ui.dp(ctx, ROW_HEIGHT))
 	serverID := state.selected_server_id
 	retry, trust, settings := false, false, false
+	connection := State_serverConnection(state, serverID)
+	guardID := ui.idOf(
+		"banner-guard",
+		serverID,
+		int(connection.failureKind),
+		int(banner.showTrustKey),
+		int(ui.hashString(0, connection.offeredServerFingerprint)),
+	)
+	ui.beginGuard(ctx, guardID)
 	if banner.showTrustKey {
 		trustID := ui.idOf("banner-trust", serverID)
 		trust = viewBannerButton(ctx, &row, trustID, "Trust the new key", true)
@@ -363,6 +377,7 @@ viewConnectionBanner :: proc(
 		retryID := ui.idOf("banner-retry", serverID)
 		retry = viewBannerButton(ctx, &row, retryID, "Retry now", retryPrimary)
 	}
+	ui.endGuard(ctx)
 	switch {
 	case trust:
 		State_trustNewServerKey(state, serverID)
@@ -732,6 +747,7 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 				text = voiceText,
 				id = ui.idOf("room-voice", state.selected_server_id, room.id),
 				primary = voiceAction == .Join,
+				guard = voiceAction == .Join ? voiceNoticeGuard(state) : 0,
 			},
 			{text = editText, id = editID},
 		}

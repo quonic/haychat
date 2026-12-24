@@ -8,18 +8,23 @@ package client
 //
 // A flash is a change of the brightness one way and back, by a tenth of the brightest there is or
 // more, where the darker side is not bright itself; or the same to and from a strong red. The
-// picture is looked at in PICTURE_FLASH_SIDE x PICTURE_FLASH_SIDE cells, each by the mean of some
-// of its pixels, so what one costs (a quarter of a millisecond) does not grow with the picture. A
-// pattern that is finer than a cell and changes places with itself is not seen: a cell is at most
-// 15 x 10 points in the chat, and 60 x 32 in the larger view in a window of 1920 x 1080.
+// picture is looked at in cells of PICTURE_FLASH_CELL, each by the mean of its pixels: all of them,
+// because the sender could keep the others still. In smaller cells text that scrolls would flash.
+//
+// A pattern finer than a cell can change places with itself and keep the mean, as a checkerboard
+// does. That counts as a change of the cell's brightness when PICTURE_FLASH_SWAPPED of its pixels
+// get brighter or darker at once, some of them each way. Where fewer do, it is not seen.
 
+import "../common"
 import "core:math"
 import "core:time"
 
-PICTURE_FLASH_SIDE :: 32
-PICTURE_FLASH_CELLS :: PICTURE_FLASH_SIDE * PICTURE_FLASH_SIDE
-// Of a cell's width and height.
-PICTURE_FLASH_SAMPLES :: 8
+// The width and height of a cell, in points.
+PICTURE_FLASH_CELL :: 32
+// Of a cell's pixels, and how many of them have to go each way: when a picture gets brighter as a
+// whole, its pixels do not change places.
+PICTURE_FLASH_SWAPPED :: 0.7
+PICTURE_FLASH_SWAPPED_EACH_WAY :: 0.1
 PICTURE_FLASHES_MAX :: 3
 PICTURE_FLASH_TIME :: time.Second
 // In points: a quarter of the 341 x 256 that WCAG takes for ten degrees of what somebody sees.
@@ -37,6 +42,12 @@ PictureFlashRule :: struct {
 	darker: f32, // what the darker side has to be below
 }
 
+@(private = "file")
+PICTURE_FLASH_RULES :: [PictureFlashSignal]PictureFlashRule {
+	.Brightness = {change = 0.1, darker = 0.8},
+	.Red        = {change = 20, darker = math.F32_MAX},
+}
+
 // One signal of one cell.
 @(private = "file")
 PictureFlashTrack :: struct {
@@ -50,41 +61,57 @@ PictureFlashTrack :: struct {
 }
 
 PictureFlashes :: struct {
-	tracks: [PictureFlashSignal][PICTURE_FLASH_CELLS]PictureFlashTrack,
-	linear: [256]f32, // of a colour's byte
-	began:  bool,
+	columns:    int,
+	rows:       int,
+	tracks:     [][PictureFlashSignal]PictureFlashTrack, // of every cell, row by row
+	brightness: []u8, // of every pixel of the last picture
+	linear:     [256]u32, // of a colour's byte, up to 65535
+}
+
+// Forgets everything, for another GIF.
+PictureFlashes_destroy :: proc(flashes: ^PictureFlashes) {
+	common.wipeAndDeleteBytes(&flashes.brightness)
+	delete(flashes.tracks)
+	flashes^ = {}
 }
 
 // How much of the picture, 0 to 1, would flash too often if these pixels (width * height, RGBA)
-// were shown now. They count as shown from here on.
+// were shown now, drawn as large as this (in points). They count as shown from here on. Every
+// picture of a GIF has the same size, and the cells stay as they were for the first.
 PictureFlashes_add :: proc(
 	flashes: ^PictureFlashes,
 	pixels: []u8,
 	width, height: int,
+	drawn: [2]f32,
 	now: time.Tick,
 ) -> f32 {
-	rules := [PictureFlashSignal]PictureFlashRule {
-		.Brightness = {change = 0.1, darker = 0.8},
-		.Red = {change = 20, darker = math.F32_MAX},
-	}
-	first := !flashes.began
+	first := len(flashes.tracks) == 0
 	if first {
-		flashes.began = true
+		flashes.columns = clamp(int(math.round(drawn.x / PICTURE_FLASH_CELL)), 1, width)
+		flashes.rows = clamp(int(math.round(drawn.y / PICTURE_FLASH_CELL)), 1, height)
+		flashes.tracks = make(
+			[][PictureFlashSignal]PictureFlashTrack,
+			flashes.columns * flashes.rows,
+		)
+		flashes.brightness = make([]u8, width * height)
 		for &value, byte in flashes.linear {
 			// sRGB, as in WCAG's relative luminance.
 			share := f32(byte) / 255
-			value = share <= 0.04045 ? share / 12.92 : math.pow((share + 0.055) / 1.055, 2.4)
+			share = share <= 0.04045 ? share / 12.92 : math.pow((share + 0.055) / 1.055, 2.4)
+			value = u32(share * 65535 + 0.5)
 		}
 	}
+	rules := PICTURE_FLASH_RULES
+	columns, rows := flashes.columns, flashes.rows
 	flashing := 0
-	for cell in 0 ..< PICTURE_FLASH_CELLS {
-		colour := pictureFlashColour(
-			&flashes.linear,
+	for &tracks, cell in flashes.tracks {
+		column, row := cell % columns, cell / columns
+		colour, swapped := PictureFlashes_readCell(
+			flashes,
 			pixels,
 			width,
-			height,
-			cell % PICTURE_FLASH_SIDE,
-			cell / PICTURE_FLASH_SIDE,
+			{column * width / columns, row * height / rows},
+			{(column + 1) * width / columns, (row + 1) * height / rows},
 		)
 		values: [PictureFlashSignal]f32
 		values[.Brightness] = colour.r * 0.2126 + colour.g * 0.7152 + colour.b * 0.0722
@@ -92,26 +119,81 @@ PictureFlashes_add :: proc(
 			values[.Red] = max(colour.r - colour.g - colour.b, 0) * 320
 		}
 		tooMany := false
-		for value, signal in values {
-			track := &flashes.tracks[signal][cell]
+		for &track, signal in tracks {
+			value := values[signal]
 			if first {
 				track.low, track.high = value, value
-			} else if PictureFlashTrack_add(track, value, rules[signal], now) {
-				tooMany = true
+				continue
 			}
+			swaps := swapped && signal == .Brightness
+			tooMany |= PictureFlashTrack_add(&track, value, rules[signal], swaps, now)
 		}
 		flashing += int(tooMany)
 	}
-	return f32(flashing) / PICTURE_FLASH_CELLS
+	return f32(flashing) / f32(len(flashes.tracks))
 }
 
-// Takes the signal's next value. Whether it has now changed more often within PICTURE_FLASH_TIME
-// than three flashes do.
+// The mean colour of a cell in linear light, as it is drawn: what is transparent shows the gray
+// behind every picture (ui.TRANSCRIPT_PICTURE_BACKGROUND). And whether its pixels changed places
+// since the last picture, whose brightness is replaced with this one's.
+@(private = "file")
+PictureFlashes_readCell :: proc(
+	flashes: ^PictureFlashes,
+	pixels: []u8,
+	width: int,
+	from, to: [2]int,
+) -> (
+	mean: [3]f32,
+	swapped: bool,
+) {
+	GRAY :: 0x75
+	rules := PICTURE_FLASH_RULES
+	change := i32(rules[.Brightness].change * 255)
+	darker := i32(rules[.Brightness].darker * 255)
+	sums: [3]u64
+	brighter, dimmer: u32
+	for y in from.y ..< to.y {
+		row := pixels[(y * width + from.x) * 4:(y * width + to.x) * 4]
+		lastRow := flashes.brightness[y * width + from.x:y * width + to.x]
+		for &last, index in lastRow {
+			bytes := row[index * 4:][:4]
+			alpha := u32(bytes[3])
+			colour: [3]u32
+			for &channel, part in colour {
+				byte := u32(bytes[part])
+				if alpha != 255 {
+					byte = (byte * alpha + GRAY * (255 - alpha)) / 255
+				}
+				channel = flashes.linear[byte]
+				sums[part] += u64(channel)
+			}
+			// WCAG's shares of the three colours, in 256ths.
+			now := i32((colour.r * 54 + colour.g * 183 + colour.b * 19) >> 16)
+			before := i32(last)
+			last = u8(now)
+			isDark := min(now, before) < darker
+			brighter += u32(isDark && now - before >= change)
+			dimmer += u32(isDark && before - now >= change)
+		}
+	}
+	count := f32((to.x - from.x) * (to.y - from.y))
+	for sum, index in sums {
+		mean[index] = f32(sum) / (count * 65535)
+	}
+	swapped =
+		f32(brighter + dimmer) >= PICTURE_FLASH_SWAPPED * count &&
+		f32(min(brighter, dimmer)) >= PICTURE_FLASH_SWAPPED_EACH_WAY * count
+	return
+}
+
+// Takes the signal's next value. swapped says that it changed even if its value does not show it.
+// Returns whether it has now changed more often within PICTURE_FLASH_TIME than three flashes do.
 @(private = "file")
 PictureFlashTrack_add :: proc(
 	track: ^PictureFlashTrack,
 	value: f32,
 	rule: PictureFlashRule,
+	swapped: bool,
 	now: time.Tick,
 ) -> bool {
 	rising, changed := track.rising.?
@@ -127,7 +209,9 @@ PictureFlashTrack_add :: proc(
 	case:
 		track.low = min(track.low, value)
 		track.high = max(track.high, value)
-		return PictureFlashTrack_isOver(track, now)
+		if !swapped {
+			return PictureFlashTrack_isOver(track, now)
+		}
 	}
 	track.changes[track.next] = now
 	track.next = (track.next + 1) % len(track.changes)
@@ -142,37 +226,4 @@ PictureFlashTrack_isOver :: proc(track: ^PictureFlashTrack, now: time.Tick) -> b
 		track.count == len(track.changes) &&
 		time.tick_diff(oldest, now) < PICTURE_FLASH_TIME \
 	)
-}
-
-// The mean colour of a cell in linear light, as it is drawn: what is transparent shows the gray
-// behind every picture (ui.TRANSCRIPT_PICTURE_BACKGROUND).
-@(private = "file")
-pictureFlashColour :: proc(
-	linear: ^[256]f32,
-	pixels: []u8,
-	width, height: int,
-	column, row: int,
-) -> (
-	mean: [3]f32,
-) {
-	GRAY :: 0x75
-	left, right := column * width / PICTURE_FLASH_SIDE, (column + 1) * width / PICTURE_FLASH_SIDE
-	top, bottom := row * height / PICTURE_FLASH_SIDE, (row + 1) * height / PICTURE_FLASH_SIDE
-	// A picture may have fewer pixels than there are cells.
-	right, bottom = max(right, left + 1), max(bottom, top + 1)
-	stepX := max((right - left) / PICTURE_FLASH_SAMPLES, 1)
-	stepY := max((bottom - top) / PICTURE_FLASH_SAMPLES, 1)
-	count := 0
-	for y := top; y < bottom; y += stepY {
-		for x := left; x < right; x += stepX {
-			pixel := pixels[(y * width + x) * 4:][:4]
-			alpha := int(pixel[3])
-			for &channel, index in mean {
-				byte := (int(pixel[index]) * alpha + GRAY * (255 - alpha)) / 255
-				channel += linear[byte]
-			}
-			count += 1
-		}
-	}
-	return mean / f32(count)
 }

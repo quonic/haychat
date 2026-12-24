@@ -42,6 +42,7 @@ foreign libc {
 	posix_spawnattr_destroy :: proc(attributes: rawptr) -> c.int ---
 	posix_spawnattr_setflags :: proc(attributes: rawptr, flags: c.short) -> c.int ---
 	posix_spawnattr_setsigmask :: proc(attributes: rawptr, mask: ^posix.sigset_t) -> c.int ---
+	posix_spawnattr_setsigdefault :: proc(attributes: rawptr, set: ^posix.sigset_t) -> c.int ---
 	posix_spawnattr_setpgroup :: proc(attributes: rawptr, group: posix.pid_t) -> c.int ---
 }
 
@@ -53,6 +54,8 @@ SpawnStorage :: struct #align (16) {
 
 @(private = "file")
 POSIX_SPAWN_SETPGROUP :: 0x02
+@(private = "file")
+POSIX_SPAWN_SETSIGDEF :: 0x04
 @(private = "file")
 POSIX_SPAWN_SETSIGMASK :: 0x08
 @(private = "file")
@@ -234,53 +237,76 @@ Process_start :: proc(
 	process.started = started
 	process.deadline = time.tick_add(started, deadline)
 	if job.mode == .Play {
-		Process_limitProcessor(process)
+		if _, err = Process_limitProcessor(process); err != .NONE {
+			Process_end(process, false)
+			return err
+		}
 	}
 	return .NONE
 }
 
 // What a Play job's decoder has used since the last call. From now on it may use
 // PLAY_PROCESSOR_SECONDS more. The limit is on the outside because a decoder in someone's hands
-// cannot change it there: its filter refuses the call.
+// cannot change it there: its filter refuses the call. One without the limit must not go on: the
+// caller ends it when this fails.
 @(private = "file")
-Process_limitProcessor :: proc(process: ^Process) -> (used: time.Duration) {
+Process_limitProcessor :: proc(process: ^Process) -> (used: time.Duration, err: posix.Errno) {
 	// The kernel's number for the clock of a whole process (CPUCLOCK_SCHED), as glibc's
 	// clock_getcpuclockid makes it.
 	clock := linux.Clock_Id(~int(process.pid) << 3 | 2)
-	if now, err := linux.clock_gettime(clock); err == .NONE {
+	if now, clockErr := linux.clock_gettime(clock); clockErr == .NONE {
 		total := time.Duration(now.time_sec) * time.Second + time.Duration(now.time_nsec)
 		used = total - process.processor
 		process.processor = total
 	}
-	RLIMIT_CPU :: 0
-	NO_LIMIT :: ~uint(0)
-	// In whole seconds. At the first number it gets SIGXCPU, which ends it.
-	limit := [2]uint {
-		uint(process.processor / time.Second) + 1 + PLAY_PROCESSOR_SECONDS,
-		NO_LIMIT,
+	// The client may have been started with a hard limit (ulimit -t, systemd's LimitCPU), which the
+	// decoder has from it and which nobody can raise.
+	limit: ProcessorLimit
+	err = exchangeProcessorLimit(process.pid, nil, &limit)
+	if err == .NONE {
+		wanted := uint(process.processor / time.Second) + 1 + PLAY_PROCESSOR_SECONDS
+		limit.soft = min(wanted, limit.hard)
+		err = exchangeProcessorLimit(process.pid, &limit, nil)
 	}
-	// It fails only for a process that has ended.
-	_ = intrinsics.syscall(
+	if err != .NONE {
+		fmt.eprintln("[Error] A picture decoder's processor time could not be limited:", err)
+	}
+	return used, err
+}
+
+// In whole seconds. At the soft limit a process gets SIGXCPU, which ends it.
+@(private = "file")
+ProcessorLimit :: struct {
+	soft, hard: uint,
+}
+
+@(private = "file")
+exchangeProcessorLimit :: proc(pid: linux.Pid, next, before: ^ProcessorLimit) -> posix.Errno {
+	RLIMIT_CPU :: 0
+	result := intrinsics.syscall(
 		linux.SYS_prlimit64,
-		uintptr(process.pid),
+		uintptr(pid),
 		RLIMIT_CPU,
-		uintptr(&limit),
-		0,
+		uintptr(next),
+		uintptr(before),
 	)
-	return used
+	return posix.Errno(-int(result))
 }
 
 // What the new process has instead of the client's: its three files and no other, no blocked
-// signal (the decode thread blocks SIGPIPE, which would be inherited), and a process group of its
-// own, which keeps Ctrl-C and Ctrl-Z in the client's terminal away from it. Every step has to work:
-// without the first two it would read and write the client's own input and output.
+// signal (the decode thread blocks SIGPIPE, which would be inherited), SIGXCPU as usual (ignored,
+// it would let a player go on past its limit), and a process group of its own, which keeps Ctrl-C
+// and Ctrl-Z in the client's terminal away from it. Every step has to work: without the first two
+// it would read and write the client's own input and output.
 @(private = "file")
 prepareSpawn :: proc(
 	actions, attributes: ^SpawnStorage,
 	input, output: linux.Fd,
 ) -> posix.Errno {
-	noSignals: posix.sigset_t
+	noSignals, usualSignals: posix.sigset_t
 	posix.sigemptyset(&noSignals)
+	posix.sigemptyset(&usualSignals)
+	posix.sigaddset(&usualSignals, .SIGXCPU)
 	// Both are initialised first, because destroying them follows whatever happens here.
 	for result in ([?]c.int {
 			posix_spawn_file_actions_init(actions),
@@ -290,10 +316,11 @@ prepareSpawn :: proc(
 			posix_spawn_file_actions_addopen(actions, 2, "/dev/null", O_WRONLY, 0),
 			posix_spawn_file_actions_addclosefrom_np(actions, 3),
 			posix_spawnattr_setsigmask(attributes, &noSignals),
+			posix_spawnattr_setsigdefault(attributes, &usualSignals),
 			posix_spawnattr_setpgroup(attributes, 0),
 			posix_spawnattr_setflags(
 				attributes,
-				POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETPGROUP,
+				POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP,
 			),
 		}) {
 		if result != 0 {
@@ -432,7 +459,11 @@ Process_step :: proc(process: ^Process) -> (event: Event, outcome: Outcome) {
 			if process.mode == .Play {
 				process.reading = .Nothing
 				process.file = nil // no longer ours after the first picture
-				process.pictureTook = Process_limitProcessor(process)
+				err: posix.Errno
+				process.pictureTook, err = Process_limitProcessor(process)
+				if err != .NONE {
+					return .Ended, .Failed // nothing about the picture
+				}
 				return .Picture, .Shown
 			}
 			return .Ended, .Shown

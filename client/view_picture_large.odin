@@ -73,7 +73,7 @@ viewLargePicture :: proc(state: ^State, ctx: ^ui.Context) {
 	space := ui.shrink(area, ui.dp(ctx, LARGE_PICTURE_MARGIN))
 	surface := view.surface
 	if surface.handle == nil {
-		large.area = 0
+		large.drawn = {}
 		ui.label(ctx, space, PICTURE_LOADING_TEXT, ctx.theme.fgMuted, align = .Center)
 	} else {
 		width, height := pictureFitSpace(
@@ -82,7 +82,7 @@ viewLargePicture :: proc(state: ^State, ctx: ^ui.Context) {
 			space.w / ctx.scale,
 			space.h / ctx.scale,
 		)
-		large.area = width * height
+		large.drawn = {width, height}
 		rect := ui.drawPicture(
 			ctx,
 			(^SDL.Texture)(surface.handle),
