@@ -2459,7 +2459,9 @@ camera and one screen stream.
   `ServerVideoKeyframeRequest{roomId, kind}`: at most one per stream every 500 ms (a request in
   between waits for the interval, so the sender gets one, not none), and each viewer session may
   ask 4 times a second; the rest are dropped. A sender should still send a keyframe every 10 s
-  (camera) or 30 s (screen).
+  (camera) or 30 s (screen). A viewer whose first keyframe did not get through, because the sender
+  or the relay dropped it, receives nothing at all, whatever the sender sends after it: a client
+  that gets no keyframe after it started to receive a stream should ask for one (#358).
 - **Lost fragments** (protocol 44, #223). A viewer asks the relay for fragments it is missing
   with a `VideoNack` (`common/video_wire.odin`), a channel 3 datagram of its own kind: it reaches
   the network thread, which holds the fragments, without the router and without waiting behind
@@ -2585,7 +2587,10 @@ camera and one screen stream.
   lost base frame (or one that does not decode or open) stops decoding until a keyframe, which
   it asks for at once and then once a second while it waits and none is arriving, at most four a second in all, but
   never for a picture above the size limit or while the sender's voice key is missing (the voice
-  key request covers that). Once a second it reports every stream that sent or lost anything.
+  key request covers that). When no keyframe arrives at all after the server began to forward a
+  stream (a subscription at Low or Full, also after Paused; a camera's first list; a new run), it
+  asks after 2 s and again 2, 4 and then every 8 s later (#358). It asks for nothing of a stream
+  that is Off or Paused. Once a second it reports every stream that sent or lost anything.
   Cameras are left at the server's Low unless `video_receive_cameras` is off (then Off); screens
   stay Off until the user watches; while the main pane shows another room every subscription is
   sent as Paused (V11), and a placement layer's wish waits 500 ms before it is sent.

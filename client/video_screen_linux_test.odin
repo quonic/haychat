@@ -136,8 +136,13 @@ screenTestStopXvfb :: proc(test: ^ScreenTestDisplay) {
 		_ = dynlib.unload_library(test.x.__handle)
 	}
 	if test.xvfb != {} {
-		_ = os.process_kill(test.xvfb)
-		_, _ = os.process_wait(test.xvfb)
+		// Asked to end, Xvfb takes its lock file and socket in /tmp with it. Killed, it leaves
+		// them, and screenTestStartXvfb never uses that display number again.
+		_ = os.process_terminate(test.xvfb)
+		if _, err := os.process_wait(test.xvfb, 5 * time.Second); err != nil {
+			_ = os.process_kill(test.xvfb)
+			_, _ = os.process_wait(test.xvfb)
+		}
 	}
 	delete(test.name)
 }

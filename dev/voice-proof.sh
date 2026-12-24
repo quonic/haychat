@@ -14,6 +14,8 @@ set -euo pipefail
 #                   tone in B's file, and the counters must show nothing lost on loopback:
 #                   A sent at least 95 % of the frames its time in voice calls for, B received
 #                   at least 95 % of what A sent, and FEC plus PLC stayed under 2 % of that.
+#                   B has no microphone (`voice-source none`, #320): A must see it muted, it
+#                   sends nothing with an open gate, and it cannot unmute.
 #   1b. noise suppression (#170, #171): N sends tone bursts over white noise (voice-check
 #                   --write-noisy-tone: 440 Hz at 0.5 amplitude, 1.5 s on and 1 s off, over
 #                   -34 dBFS of noise) from a file with an open gate, with `voice-noise off`,
@@ -376,7 +378,16 @@ sink_file="$work_dir/b.f32"
 expect_ok a voice-source "tone:$tone_hz:$tone_amplitude"
 expect_ok a voice-gate open
 expect_ok b voice-sink "file:$sink_file"
+expect_ok b voice-source none
+expect_ok b voice-gate open
 talk a b "$user_a" "$user_b"
+listens_only="${participants_acked}.*\"userID\":$user_b,\"nickname\":\"[^\"]*\",\"muted\":true,"
+expect_event a "$listens_only" 0 "never saw B, who has no microphone, muted"
+[[ "$listener_stats" == *'"sent":0,'* ]] || fail "[file] B sent something without a microphone"
+unmuted=$(client_command b voice-mute off) || fail "[file] no answer to voice-mute off"
+[[ "$unmuted" == '{"ok":false,'*'You cannot unmute'* ]] ||
+	fail "[file] B could unmute without a microphone: $unmuted"
+echo "    b< $unmuted"
 expect_ok b voice-flush
 flushed_bytes=$(json_number "$last_result" bytes)
 ((flushed_bytes > 0)) || fail "[file] voice-flush reported an empty file"

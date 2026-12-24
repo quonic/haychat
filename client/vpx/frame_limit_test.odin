@@ -420,6 +420,14 @@ checkSlowFrames :: proc(entry: SlowCase, kbps := 50000, loc := #caller_location)
 			fmt.tprintf("frame %d: %v, %v", index, result, corrupted),
 			loc,
 		)
+		if .Discardable not_in frame.flags {
+			rows := pictureRowsDiffering(encoderLastPicture(test.encoder), decoded)
+			assert(
+				rows == 0,
+				fmt.tprintf("frame %d: %d rows are not what the encoder has", index, rows),
+				loc,
+			)
+		}
 		if index == 0 {
 			firstError = lumaError(test.picture.image, decoded)
 		} else if index == entry.frames - 1 {
@@ -509,6 +517,54 @@ testHalfAPageIsEncodedAgainOnce :: proc(t: ^testing.T) {
 				sharper = 1,
 			},
 		)
+	}
+}
+
+// A viewer asks for a keyframe right after a page that was encoded twice, once in place of a frame
+// that updates nothing and once of one that does: the encoder and a decoder stay in step (#384).
+@(test)
+testKeyframeAfterASecondEncodeStaysInStep :: proc(t: ^testing.T) {
+	if !requireLibrary(t) {
+		return
+	}
+	test := LimitTest_open(3840, 2160, 2, 50000)
+	defer LimitTest_close(&test)
+	errorBuffer: [256]u8
+	decoder, decoderErrorText := decoderCreate(0, errorBuffer[:])
+	assert(decoder != nil, fmt.tprintf("expected a decoder, got %q", decoderErrorText))
+	defer decoderDestroy(decoder)
+	// By then the first page is so sharp that another one is too large.
+	for position in ([?]int{9, 10}) {
+		TestPicture_draw(&test.picture, .Text)
+		for index in 0 ..= position + 3 {
+			if index == position {
+				TestPicture_draw(&test.picture, .Text)
+			}
+			LimitTest_encode(&test, forceKeyframe = index == 0 || index == position + 1)
+			frame := test.frame
+			assert(
+				index != position || frame.encodes == 2,
+				fmt.tprintf("position %d: %d encodes", position, frame.encodes),
+			)
+			decoded, result, corrupted := decoderDecode(decoder, frame.bytes[:frame.size])
+			assert(
+				result == .Picture && !corrupted,
+				fmt.tprintf("position %d, frame %d: %v", position, index, result),
+			)
+			if .Discardable in frame.flags {
+				continue
+			}
+			rows := pictureRowsDiffering(encoderLastPicture(test.encoder), decoded)
+			assert(
+				rows == 0,
+				fmt.tprintf(
+					"position %d, frame %d: %d rows are not what the encoder has",
+					position,
+					index,
+					rows,
+				),
+			)
+		}
 	}
 }
 

@@ -21,6 +21,8 @@ set -euo pipefail
 #      requests (A hears at most two a second per stream), and once the loss stops B's layer
 #      climbs back to the top (the time is printed). Three frames of A that claim a seal in the
 #      plaintext room (video-forge) are dropped by the relay, which tells A (video_drops, #232).
+#      The same happens to the keyframe with which A answers B's video-watch of its screen: the
+#      relay then forwards nothing, and B has to ask for another keyframe by itself (#358).
 #   4. limits (video-settings as an admin, restored on exit, also after a failure): one stream per
 #      room refuses a second start; turning camera video off ends the camera stream; a lower
 #      camera bitrate reaches A as video_bitrate and A's sent bitrate follows; a small total
@@ -426,6 +428,36 @@ drops=${BASH_REMATCH[1]}
 	fail "[3] A's relayDropped is not the sum of its reasons"
 wait_for_top_layer 3 "the dropped frames"
 echo "==> [video] 3. A heard that the relay dropped $drops fragments (UnexpectedSeal)"
+
+# The keyframe B gets for watching never reaches it: the relay holds the rest of the stream back,
+# so B receives nothing until it asks for another one (#358).
+echo "==> [video] 3. B asks for the first keyframe that did not get through"
+before=$(remote_stats b "$user_a" screen)
+frames_before=$(json_number "$before" framesDecoded)
+requests_before=$(json_number "$before" keyframeRequests)
+fragments_before=$(json_number "$before" fragments)
+astart=$(lines a)
+expect_ok a video-forge screen 1
+started=$SECONDS
+expect_ok b video-watch "$user_a" screen
+expect_event a "^\\{\"event\":\"video_drops\",.*\"kind\":\"screen\",.*\"UnexpectedSeal\":" \
+	"$astart" "the relay did not drop the screen's keyframe"
+for _ in $(seq 1 60); do
+	after=$(remote_stats b "$user_a" screen)
+	(($(json_number "$after" framesDecoded) > frames_before)) && break
+	(($(json_number "$after" fragments) == fragments_before ||
+		$(json_number "$after" keyframeRequests) > requests_before)) ||
+		fail "[3] B received something of the screen before it asked for a keyframe: $after"
+	sleep 0.25
+done
+(($(json_number "$after" framesDecoded) > frames_before)) ||
+	fail "[3] B never saw the screen whose first keyframe was dropped: $after"
+requests=$(($(json_number "$after" keyframeRequests) - requests_before))
+((requests >= 1 && requests <= 3)) ||
+	fail "[3] B asked for the first keyframe $requests times"
+echo "==> [video] 3. B saw the screen $((SECONDS - started)) s after video-watch;" \
+	"keyframe requests of its own: $requests"
+expect_ok b video-unwatch "$user_a" screen
 
 # ── 4. limits ───────────────────────────────────────────────────────
 echo "==> [video] 4. limits: streams per room, camera off, bitrate, budget"
