@@ -2,7 +2,8 @@ package testfont
 
 // The smallest TrueType fonts that FreeType and fontconfig take, for tests of what the client does
 // with the fonts of a system (client/systemfont, client/ui): each has the characters asked for,
-// all as the same box, as wide as asked for. No test then depends on which fonts are installed.
+// all but the space as the same box, as wide as asked for. No test then depends on which fonts are
+// installed.
 
 import "core:os"
 import "core:slice"
@@ -23,7 +24,13 @@ build :: proc(
 
 	glyf, loca, hmtx: [dynamic]u8
 	put32(&loca, 0)
-	for _ in 0 ..< glyphs {
+	for glyph in 0 ..< glyphs {
+		put16(&hmtx, advance)
+		put16(&hmtx, 100)
+		if glyph > 0 && characters[glyph - 1] == ' ' {
+			put32(&loca, len(glyf)) // HarfBuzz draws it for characters that are not to be seen.
+			continue
+		}
 		put16(&glyf, 1) // One contour in this box:
 		for bound in ([4]int{100, 0, advance - 100, 700}) {
 			put16(&glyf, bound)
@@ -41,8 +48,6 @@ build :: proc(
 		}
 		append(&glyf, 0, 0) // To a multiple of four
 		put32(&loca, len(glyf))
-		put16(&hmtx, advance)
-		put16(&hmtx, 100)
 	}
 
 	head: [dynamic]u8

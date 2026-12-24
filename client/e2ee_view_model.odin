@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "core:strings"
 
@@ -166,6 +167,8 @@ E2EEKeyBannerView :: struct {
 	showVerify:  bool,
 	showTrust:   bool,
 	showDismiss: bool,
+	// With showTrust: the identity key that trusting would pin.
+	offeredKey:  common.IdentityPublicKeyBytes,
 }
 
 buildE2EEKeyBanner :: proc(
@@ -194,6 +197,7 @@ buildE2EEKeyBanner :: proc(
 		)
 		view.showVerify = true
 		view.showTrust = info.hasOfferedKey
+		view.offeredKey = info.offeredKey
 	case .NotProvided, .InvalidKey:
 		view.visible = true
 		view.tone = .Warning

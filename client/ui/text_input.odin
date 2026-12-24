@@ -3,7 +3,6 @@ package ui
 import "core:math"
 import "core:strings"
 import SDL "vendor:sdl3"
-import ttf "vendor:sdl3/ttf"
 
 // A multiline text input that edits a caller-owned buffer in place. Enter submits and
 // Shift+Enter inserts a newline. The input grows with its content up to TEXT_INPUT_MAX_LINES
@@ -194,7 +193,7 @@ textInput :: proc(
 	if it.pressed || it.held {
 		text := textGet(ctx, key, .Regular, string(buf[:]), wrapW)
 		local := ctx.input.mousePos - Vec2{inner.x, inner.y - scroll.offset}
-		offset := textOffsetAtPoint(text, local)
+		offset := textOffsetAtPoint(ctx, text, local)
 		if it.pressed {
 			takeFocus(ctx, id)
 			focused = true
@@ -451,16 +450,7 @@ textInputLineBounds :: proc(
 	lo, hi: int,
 ) {
 	text := textGet(ctx, textInputKey(id), .Regular, string(buf), wrapW)
-	if text.ptr == nil {
-		return 0, len(buf)
-	}
-	sub, line: ttf.SubString
-	if !ttf.GetTextSubString(text.ptr, i32(offset), &sub) ||
-	   !ttf.GetTextSubStringForLine(text.ptr, sub.line_index, &line) {
-		return 0, len(buf)
-	}
-	lo = int(line.offset)
-	hi = min(int(line.offset + line.length), len(buf))
+	lo, hi = textLineAt(ctx, text, offset)
 	if hi > lo && buf[hi - 1] == '\n' {
 		hi -= 1
 	}
@@ -483,10 +473,10 @@ textInputVerticalTarget :: proc(
 		if caret.y <= 0 {
 			return 0
 		}
-		return textOffsetAtPoint(text, Vec2{caret.x, caret.y - caret.h / 2})
+		return textOffsetAtPoint(ctx, text, Vec2{caret.x, caret.y - caret.h / 2})
 	}
 	if caret.y + caret.h >= textHeight(ctx, text) {
 		return len(buf)
 	}
-	return textOffsetAtPoint(text, Vec2{caret.x, caret.y + caret.h * 1.5})
+	return textOffsetAtPoint(ctx, text, Vec2{caret.x, caret.y + caret.h * 1.5})
 }

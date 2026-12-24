@@ -402,6 +402,12 @@ function Build-Client($Pins) {
 			Stop-Build "odin build failed with exit code $LASTEXITCODE"
 		}
 		Assert-DecoderImports "$OutDir\haychat-picture-decoder.exe"
+		# What a haychat:// link starts, without a console (#311).
+		& $OdinExe build link-opener @flags -subsystem:windows `
+			"-out:$OutDir\haychat-link-opener.exe"
+		if ($LASTEXITCODE -ne 0) {
+			Stop-Build "odin build of the link opener failed with exit code $LASTEXITCODE"
+		}
 	} finally {
 		Pop-Location
 	}

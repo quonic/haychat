@@ -56,6 +56,7 @@ the copy installed on the machine, which comes with its own licence from the dis
 | HayChat's PipeWire wrapper (#210)     | AGPL-3.0 (HayChat)          | -              | -              | `libhaychat-screencast.so` | -                                |
 | PipeWire (libpipewire, SPA headers)   | MIT                         | -              | -              | system, at runtime         | -                                |
 | HayChat's picture decoder (#142)      | AGPL-3.0 (HayChat)          | -              | -              | `haychat-picture-decoder`  | `haychat-picture-decoder.exe`    |
+| HayChat's link opener (#311)          | AGPL-3.0 (HayChat)          | -              | -              | -                          | `haychat-link-opener.exe`        |
 | libwebp 1.6.0 (its decoder)           | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-picture-decoder.exe` |
 | Inter fonts                           | SIL OFL 1.1                 | -              | -              | embedded                   | embedded                         |
 | Twemoji-Mozilla font                  | CC BY 4.0                   | -              | -              | embedded                   | embedded                         |

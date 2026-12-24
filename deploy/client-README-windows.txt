@@ -34,9 +34,12 @@ Run it
 
      .\haychat-client.exe --register-url-handler
 
-A console window opens next to the HayChat window. It shows the client's log: if something
-goes wrong, copy its text into your bug report before you close it. To save the log to a
-file instead, open PowerShell in the folder and run:
+   The program that Windows starts for a link is haychat-link-opener.exe, also in the folder.
+   It passes the link on to HayChat, or starts it.
+
+A console window opens next to the HayChat window, unless a link started HayChat. It shows
+the client's log: if something goes wrong, copy its text into your bug report before you
+close it. To save the log to a file instead, open PowerShell in the folder and run:
 
   .\haychat-client.exe *> haychat.log
 

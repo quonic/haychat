@@ -43,7 +43,7 @@ TEST_FIRST_CHAR :: '\u4e00'
 @(private = "file")
 TEST_FIRST_ADVANCE :: 1000
 
-@(private = "file")
+@(private)
 FontsTest :: struct {
 	surface:   ^SDL.Surface,
 	renderer:  ^SDL.Renderer,
@@ -54,8 +54,15 @@ FontsTest :: struct {
 	asked:     int, // How often a character was looked for
 }
 
-@(private = "file")
-FontsTest_init :: proc(test: ^FontsTest, enable := true, emoji: []u8 = nil) {
+// letters is an embedded font instead of the tests' own, more what that has besides its own.
+@(private)
+FontsTest_init :: proc(
+	test: ^FontsTest,
+	enable := true,
+	emoji: []u8 = nil,
+	letters: []u8 = nil,
+	more: ..rune,
+) {
 	assert(ttf.Init(), "expected SDL_ttf")
 	test.surface = SDL.CreateSurface(2000, 200, .RGBA32)
 	test.renderer = SDL.CreateSoftwareRenderer(test.surface)
@@ -65,7 +72,12 @@ FontsTest_init :: proc(test: ^FontsTest, enable := true, emoji: []u8 = nil) {
 		append(&characters, char)
 	}
 	append(&characters, '©', '…')
-	test.embedded = testfont.build(characters[:], TEST_EMBEDDED_ADVANCE)
+	append(&characters, ..more)
+	if letters != nil {
+		test.embedded = slice.clone(letters)
+	} else {
+		test.embedded = testfont.build(characters[:], TEST_EMBEDDED_ADVANCE)
+	}
 	if emoji != nil {
 		test.emoji = slice.clone(emoji)
 	} else {
@@ -84,7 +96,7 @@ FontsTest_init :: proc(test: ^FontsTest, enable := true, emoji: []u8 = nil) {
 	}
 }
 
-@(private = "file")
+@(private)
 FontsTest_destroy :: proc(test: ^FontsTest) {
 	destroy(&test.ctx)
 	SDL.DestroyRenderer(test.renderer)
@@ -98,7 +110,7 @@ FontsTest_destroy :: proc(test: ^FontsTest) {
 }
 
 // A font for each Chinese character, one for Devanagari and an "a", one for Thai, one for Bengali
-// and Tamil together, and none for Georgian.
+// and Tamil together, one for Telugu and the emoji of emoji_sequences.odin, and none for Georgian.
 @(private = "file")
 fontsTestFind :: proc(
 	data: rawptr,
@@ -120,6 +132,8 @@ fontsTestFind :: proc(
 		characters = {'ก', 'า'}
 	case 'ক', 'க':
 		characters = {'ক', 'க'}
+	case 'త':
+		characters = {'త', '\U0001f9ff'}
 	case 'ა' ..= 'ჰ':
 		return {}, false
 	}
@@ -170,7 +184,7 @@ FontsTest_frame :: proc(test: ^FontsTest, texts: ..string) {
 }
 
 // Draws the texts until nothing more is asked for, as the client's loop does.
-@(private = "file")
+@(private)
 FontsTest_settle :: proc(test: ^FontsTest, texts: ..string) {
 	for _ in 0 ..< 100 {
 		FontsTest_frame(test, ..texts)
@@ -423,10 +437,10 @@ testSystemFontsLeadTextsOfOneScript :: proc(t: ^testing.T) {
 	defer FontsTest_destroy(&test)
 	leads :: proc(test: ^FontsTest, str: string) -> bool {
 		text := textGet(&test.ctx, 7, .Regular, str)
-		return ttf.GetTextFont(text.ptr) != test.ctx.fonts[.Regular]
+		return text.entry.leadFont != test.ctx.fonts[.Regular]
 	}
 	script :: proc(test: ^FontsTest, str: string) -> u32 {
-		return ttf.GetTextScript(textGet(&test.ctx, 7, .Regular, str).ptr)
+		return textGet(&test.ctx, 7, .Regular, str).entry.script
 	}
 
 	FontsTest_settle(&test, "नमे", "กา", fontsTestText(0, 1), "ক")
@@ -452,7 +466,7 @@ testSystemFontsLeadTextsOfOneScript :: proc(t: ^testing.T) {
 }
 
 // The part of the surface that the last frame drew here.
-@(private = "file")
+@(private)
 FontsTest_pixels :: proc(test: ^FontsTest, x, y, w, h: int) -> [][4]u8 {
 	pixels := make([dynamic][4]u8, context.temp_allocator)
 	for line in y ..< y + h {
@@ -463,7 +477,7 @@ FontsTest_pixels :: proc(test: ^FontsTest, x, y, w, h: int) -> [][4]u8 {
 }
 
 // A frame with one text in red, wrapped at this width.
-@(private = "file")
+@(private)
 FontsTest_frameWrapped :: proc(test: ^FontsTest, str: string, wrapW: f32) -> Text {
 	ctx := &test.ctx
 	beginFrame(ctx)
