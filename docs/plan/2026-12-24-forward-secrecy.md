@@ -665,6 +665,12 @@ without asking the server.
   and the key from the chain or the envelope (`State_messageReportDisclose`,
   `client/message_reports.odin`). F3, which drops chain keys, and F4 and F5 have to take both from
   the cache, or messages that are still on screen can no longer be reported.
+- **The file can hold a message that its author deleted.** **Only add the messages this computer
+  lacks** (F1b) puts one back when this computer could not check the author's delete, or forgot it
+  with **Delete messages from this device…**. It is not shown today, only because the server lists a
+  tombstone in its place. A later package that shows messages the server no longer lists or has
+  (F5) must not take "it is in the file" for "it was not deleted": it needs the server's tombstones,
+  or the signed deletes, for the time before the import.
 
 ## 5. What "verified" means once the envelope is gone
 
@@ -1825,7 +1831,12 @@ stream, only if messages = 1     chunks of 64 KiB, the last one shorter, each wi
   (`restored_key_stores` in PR #278). Over the *same* account, the files on the computer stay and
   get the records they lack, by client message ID, after the restore and in the same way as below.
   A message that arrives this way no longer counts as left behind. When this profile's
-  `storage.key` cannot be used, a restore with messages is refused and changes nothing.
+  `storage.key` cannot be used, a restore with messages changes nothing, and the dialog asks whether
+  to restore the rest without them. Whoever has only this backup must not lose the account over it,
+  and **Only add** brings the messages once the file can be used again.
+- **The file is read twice,** for the question and for the restore. If fewer conversations or bytes,
+  or more damage, come out the second time, the restore stops before anything changes: the user
+  agreed to replace an account by what the first reading found.
 - **Importing only the messages.** When the file belongs to the account that is signed in, the
   dialog asks: **Only add the messages this computer lacks** · **Replace everything with the
   backup**. The first one takes the cache files and nothing else: no keys, no settings, no contacts.

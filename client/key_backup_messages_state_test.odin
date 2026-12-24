@@ -142,6 +142,46 @@ messagesStateTestExpectShown :: proc(
 	}
 }
 
+// What the key store says of the file of bob's conversation with alice.
+@(private = "file")
+messagesStateTestCacheFile :: proc(state: ^State, loc := #caller_location) -> KeyStoreCacheFile {
+	serverID := state.config.servers[0].id
+	e2ee, loaded := State_e2eeEnsureStore(state, serverID)
+	assert(loaded, "expected the key store", loc)
+	file, known := KeyStore_cacheFile(&e2ee.store, .Direct, DM_E2EE_TEST_ALICE)
+	assert(known, "expected the key store to name the file", loc)
+	return file^
+}
+
+// Starts bob again from what is on the disk, and expects texts from his own files, which the key
+// store calls the right ones.
+@(private = "file")
+messagesStateTestRestart :: proc(
+	t: ^testing.T,
+	test: ^MessagesStateTest,
+	texts: []string,
+	loc := #caller_location,
+) {
+	State_deinit(&test.bob)
+	config := keyBackupTestLoadConfig(test.root)
+	defer Config_deinit(&config)
+	config.servers[0].id = DM_E2EE_TEST_SERVER
+	test.bob = State_initFromConfig(config)
+	bob := &test.bob
+	bob.keyStoreDir = keyStoreDirForProfile(test.root, config)
+	bob.messageCacheDir = messageCacheDirForProfile(test.root, config)
+	bob.messageCache.unthreaded = true
+	State_messageCacheWorker(bob).clockUS = CACHE_TEST_NOW_US
+	testApplyConnectedAs(bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, false)
+	cacheTestDirectPage(&test.direct, test.rows[:], stripped = true)
+	cacheTestPump(bob)
+	for text, index in texts {
+		cacheTestExpectText(t, bob, 100 + index, text, loc)
+	}
+	conversation := State_messageCacheDirect(bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, true)
+	testing.expect_value(t, conversation.damage, MessageCacheDamage{}, loc = loc)
+}
+
 // A backup with messages, restored on another computer: they are there when the server has lost
 // them, the key store knows their file, and nothing of the import is left.
 @(test)
@@ -206,16 +246,13 @@ testKeyBackupWithoutMessages :: proc(t: ^testing.T) {
 	for store in confirmation.contents.stores {
 		testing.expect_value(t, len(store.cacheFiles), 0)
 	}
-	// Restored over the same account: the messages here stay.
+	// Restored over the same account: the messages here stay, and so does what is known of them.
+	known := messagesStateTestCacheFile(&test.bob)
 	messagesStateTestAccept(&test.bob)
 	testing.expect(t, test.bob.keyBackup.restored, "expected the restore done")
 	testing.expect_value(t, test.bob.keyBackup.phase, KeyBackupPhase.Idle)
-	path := keyBackupTestJoin(
-		test.bob.messageCacheDir,
-		test.bob.config.servers[0].pinned_server_fingerprint,
-		fmt.tprintf("d%d.hcmsgs", DM_E2EE_TEST_ALICE),
-	)
-	testing.expect(t, os.exists(path), "expected the messages of the same account kept")
+	testing.expect_value(t, messagesStateTestCacheFile(&test.bob), known)
+	messagesStateTestRestart(t, &test, {"one", "two", "three"})
 }
 
 // The same account: adding only the messages changes nothing else of the profile, and going back
@@ -239,9 +276,12 @@ testKeyBackupOverTheSameAccount :: proc(t: ^testing.T) {
 
 		messagesStateTestOpen(t, bob, test.path)
 		testing.expect(t, keyBackupCanAdd(bob.keyBackup.confirmation), "expected the choice")
+		known := messagesStateTestCacheFile(bob)
 		if whole {
 			messagesStateTestAccept(bob)
 			testing.expect(t, bob.keyBackup.restored, "expected the restore done")
+			// This computer's file, not the one in the backup, which had the same name.
+			testing.expect_value(t, messagesStateTestCacheFile(bob).fileID, known.fileID)
 			testing.expect(t, bob.config.device_id != deviceID, "expected a new device ID")
 			// The sessions ended, and the job waits for the next one.
 			serverID := bob.config.servers[0].id
@@ -266,6 +306,144 @@ testKeyBackupOverTheSameAccount :: proc(t: ^testing.T) {
 				"expected the profile's config unchanged",
 			)
 		}
+		messagesStateTestRestart(t, &test, {"one", "two", "three", "four"})
+	}
+}
+
+// A backup that is not the one that was confirmed any more: what is left of it does not take the
+// place of the account that is here. One that was damaged before is restored, as was confirmed.
+@(test)
+testKeyBackupChangedAfterTheCheck :: proc(t: ^testing.T) {
+	test: MessagesStateTest
+	messagesStateTestInit(&test, "hc85_backup_changed")
+	defer messagesStateTestDeinit(&test)
+	messagesStateTestExport(t, &test)
+	whole := keyBackupTestReadFile(test.path)
+	for what in ([]string{"cut", "damaged", "damaged before"}) {
+		path := keyBackupTestJoin(test.outside, fmt.tprintf("%s.hckeys", what))
+		assert(os.write_entire_file(path, whole) == nil, "expected a copy of the backup")
+		dir := keyBackupTestJoin(test.outside, fmt.tprintf("fresh %s", what))
+		fresh := messagesStateTestFresh(dir)
+		defer State_deinit(&fresh)
+		configPath := keyBackupTestJoin(dir, "config.json")
+		config := keyBackupTestReadFile(configPath)
+		damaged := slice.clone(whole, context.temp_allocator)
+		damaged[len(damaged) - 1] ~= 1
+		if what == "damaged before" {
+			assert(os.write_entire_file(path, damaged) == nil, "expected it damaged")
+		}
+		messagesStateTestOpen(t, &fresh, path)
+		form := &fresh.keyBackup
+		messages := form.confirmation.contents.messages
+		testing.expect_value(t, messages.summary.damaged, what == "damaged before" ? 1 : 0)
+		switch what {
+		case "cut":
+			// Where the keys end, so that nothing but the messages is missing.
+			assert(os.write_entire_file(path, whole[:messages.offset]) == nil, "expected it cut")
+		case "damaged":
+			assert(os.write_entire_file(path, damaged) == nil, "expected it damaged")
+		}
+		messagesStateTestAccept(&fresh)
+		messagesStateTestWait(&fresh)
+		messagesStateTestExpectClean(t, dir)
+		if what == "damaged before" {
+			testing.expect_value(t, form.importError, "")
+			testing.expect(t, form.restored, "expected the restore done")
+			continue
+		}
+		testing.expect_value(t, form.importError, keyBackupErrorText(.BackupChanged))
+		testing.expectf(t, form.confirmedFailed && !form.restored, "%s: expected no restore", what)
+		same := slice.equal(keyBackupTestReadFile(configPath), config)
+		testing.expectf(t, same, "%s: expected the config unchanged", what)
+	}
+
+	Summary :: KeyBackupMessagesSummary
+	before := Summary{conversations = 3, bytes = 500, damaged = 1}
+	for fewer in ([]Summary {
+			{conversations = 2, bytes = 500, damaged = 1},
+			{conversations = 3, bytes = 499, damaged = 1},
+			{conversations = 3, bytes = 500, damaged = 2},
+			{conversations = 3, bytes = 500, damaged = 1, isCut = true},
+		}) {
+		testing.expectf(t, keyBackupMessagesAreFewer(fewer, before), "%v", fewer)
+	}
+	cut := Summary{isCut = true}
+	testing.expect(t, !keyBackupMessagesAreFewer(before, before), "expected the same accepted")
+	testing.expect(t, !keyBackupMessagesAreFewer(cut, cut), "expected the same cut accepted")
+}
+
+// A profile whose storage.key cannot be used cannot keep the backup's messages. The user is asked
+// again whether to restore the rest, and adds the messages once it can be used.
+@(test)
+testKeyBackupRestoreWithoutItsMessages :: proc(t: ^testing.T) {
+	test: MessagesStateTest
+	messagesStateTestInit(&test, "hc85_storage_key_unusable")
+	defer messagesStateTestDeinit(&test)
+	messagesStateTestExport(t, &test)
+	for what in ([]string{"newer", "unreadable"}) {
+		dir := keyBackupTestJoin(test.outside, what)
+		fresh := messagesStateTestFresh(dir)
+		defer State_deinit(&fresh)
+		configPath := keyBackupTestJoin(dir, "config.json")
+		config := keyBackupTestReadFile(configPath)
+		storageKeyPath := keyBackupTestJoin(dir, STORAGE_KEY_FILE_NAME)
+		if what == "newer" {
+			data := storageKeyEncode(StorageKey(7))
+			data[8] += 1 // Its version
+			assert(os.write_entire_file(storageKeyPath, data[:]) == nil, "expected a file")
+		} else {
+			assert(os.make_directory(storageKeyPath) == nil, "expected a directory")
+		}
+		messagesStateTestOpen(t, &fresh, test.path)
+		form := &fresh.keyBackup
+		testing.expect(t, !form.confirmation.withoutMessages, "expected all of the backup first")
+		messagesStateTestAccept(&fresh)
+		testing.expect_value(t, form.phase, KeyBackupPhase.Staging)
+		messagesStateTestWait(&fresh)
+
+		// Asked again, with the box to tick again. Nothing has changed.
+		testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+		testing.expect(t, form.confirmation.withoutMessages, "expected the rest offered")
+		testing.expect(t, !form.confirmation.accepted, "expected it asked again")
+		testing.expect(t, !form.restored && form.scrollToTop, "expected the page from its start")
+		messagesStateTestExpectClean(t, dir)
+		same := slice.equal(keyBackupTestReadFile(configPath), config)
+		testing.expectf(t, same, "%s: expected the config unchanged", what)
+		State_keyBackupConfirm(&fresh)
+		testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+		messagesStateTestAccept(&fresh)
+		testing.expect_value(t, form.phase, KeyBackupPhase.Idle)
+		testing.expect_value(t, form.importError, "")
+		testing.expect(t, form.restored, "expected the rest restored")
+		testing.expect_value(t, fresh.config.public_key, test.bob.config.public_key)
+		messagesStateTestExpectClean(t, dir)
+
+		// Until then the messages cannot be added either, and it says so.
+		serverID := fresh.config.servers[0].id
+		addMessages :: proc(t: ^testing.T, state: ^State, path: string) -> KeyBackupAdded {
+			messagesStateTestOpen(t, state, path)
+			testing.expect(t, keyBackupCanAdd(state.keyBackup.confirmation), "expected the choice")
+			State_keyBackupAddOnly(state)
+			messagesStateTestWait(state)
+			testing.expect_value(t, state.keyBackup.added.err, KeyBackupError.None)
+			return state.keyBackup.added
+		}
+		testApplyConnectedAs(&fresh, serverID, DM_E2EE_TEST_BOB, false)
+		expected := MessageCacheImportResult{skippedSize = 3}
+		expected.skipped[.Unusable] = 1
+		testing.expect_value(t, addMessages(t, &fresh, test.path).result, expected)
+
+		// As the page says: the file is put right, HayChat started again, the backup opened again.
+		State_deinit(&fresh)
+		assert(os.remove(storageKeyPath) == nil, "expected the storage key put right")
+		restored := keyBackupTestLoadConfig(dir)
+		defer Config_deinit(&restored)
+		fresh = State_initFromConfig(restored)
+		fresh.keyStoreDir = keyStoreDirForProfile(dir, restored)
+		fresh.messageCacheDir = messageCacheDirForProfile(dir, restored)
+		testApplyConnectedAs(&fresh, serverID, DM_E2EE_TEST_BOB, false)
+		added := addMessages(t, &fresh, test.path)
+		testing.expect_value(t, added.result, MessageCacheImportResult{messages = 3})
 	}
 }
 
@@ -278,24 +456,15 @@ testKeyBackupRestoreOfMessagesFails :: proc(t: ^testing.T) {
 	defer messagesStateTestDeinit(&test)
 	messagesStateTestExport(t, &test)
 	defer fileWriteTestHook = nil
-	for what in ([]string{"config.json", "storage.key", "newer", "closed", "stopped", "quit"}) {
+	for what in ([]string{"config.json", "closed", "stopped", "quit"}) {
 		dir := keyBackupTestJoin(test.outside, fmt.tprintf("fresh %s", what))
 		fresh := messagesStateTestFresh(dir)
 		configPath := keyBackupTestJoin(dir, "config.json")
 		config := keyBackupTestReadFile(configPath)
-		storageKeyPath := keyBackupTestJoin(dir, STORAGE_KEY_FILE_NAME)
-		if what == "newer" {
-			data := storageKeyEncode(StorageKey(7))
-			data[8] += 1 // Its version
-			assert(os.write_entire_file(storageKeyPath, data[:]) == nil, "expected a file")
-		}
 		messagesStateTestOpen(t, &fresh, test.path)
 		form := &fresh.keyBackup
 		if what == "config.json" {
 			fileWriteTestHook = keyBackupTestConfigFails
-		} else if what == "storage.key" {
-			// Its file cannot be made: a directory has its name.
-			assert(os.make_directory(storageKeyPath) == nil, "expected a directory")
 		}
 		messagesStateTestAccept(&fresh)
 		testing.expect_value(t, form.phase, KeyBackupPhase.Staging)
@@ -309,8 +478,6 @@ testKeyBackupRestoreOfMessagesFails :: proc(t: ^testing.T) {
 		switch what {
 		case "config.json":
 			expected = .ProfileWriteFailed
-		case "storage.key", "newer":
-			expected = .StorageKeyUnusable
 		case "stopped":
 			expected = .Cancelled
 		}

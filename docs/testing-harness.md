@@ -877,7 +877,8 @@ became of it, also after a `key-import` over the same account:
 not pass the checks, `skipped` conversations were left out, and `text` is what Settings → Keys says.
 
 An import asks nothing here: the window's confirmation (which servers, which accounts are lost)
-is for a person. The old account's sessions end without a
+is for a person. So is its **Restore without the messages**: a `storage.key` that cannot be used
+fails a `key-import` with messages. The old account's sessions end without a
 `disconnected` event, and events that no `wait` had taken yet are forgotten, so follow it with
 `wait connected`. Server IDs start above the ones the profile had, so read them from the next
 events.

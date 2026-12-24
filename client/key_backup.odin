@@ -141,6 +141,7 @@ KeyBackupError :: enum u8 {
 	// Putting one into a profile
 	ProfileWriteFailed,
 	StorageKeyUnusable,
+	BackupChanged,
 	OutOfMemory,
 	NoRandomness,
 	NoThread,
@@ -202,8 +203,13 @@ keyBackupErrorText :: proc(err: KeyBackupError) -> string {
 		return "The restored keys could not be saved. This profile was not changed."
 	case .StorageKeyUnusable:
 		return(
-			"This profile's storage.key could not be read, so the backup's messages cannot be " +
-			"kept here. This profile was not changed." \
+			"This profile's storage.key cannot be used, so the backup's messages cannot be kept " +
+			"here. This profile was not changed." \
+		)
+	case .BackupChanged:
+		return(
+			"The backup file has changed since it was checked, and less of it can be read now. " +
+			"Nothing was restored. Choose the file again." \
 		)
 	case .OutOfMemory:
 		return "There is not enough memory to open this backup."

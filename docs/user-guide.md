@@ -773,7 +773,9 @@ you have no backup, nobody can give the account back, not even the server's admi
   they are yours, tick **I made this backup myself** and click **Restore the backup**. You are
   signed in to the same servers as the same account, the people you verified are still verified,
   and your contacts notice nothing. The backup's messages are there too. Pictures in direct
-  messages wait for a click until you have written to that person from this computer.
+  messages wait for a click until you have written to that person from this computer. While HayChat
+  writes the messages, stay on the page: the account changes only when they are written. If you
+  leave the page or close Settings before, nothing is restored and nothing has changed.
 - **Restore over an account.** Settings → Keys → **Restore a backup** replaces the account this
   copy of HayChat has now. The same page then first shows which accounts are lost that way, with
   their servers, and offers **Export the current keys first**. **Replace the account** works only
@@ -784,8 +786,9 @@ you have no backup, nobody can give the account back, not even the server's admi
   backup is of the same one they stay, and the backup's are added to them. With a replaced account
   they are deleted, which the page says.
 - **Only add the messages.** If the backup is of the account you are signed in with, the page also
-  offers **Only add the messages this computer lacks**. Your keys, servers and contacts stay as they
-  are here. Use it to bring messages from another computer with the same account, or to get back
+  offers **Only add the messages this computer lacks**. Your keys, your servers and the contacts you
+  have stay as they are here. People this computer has not met yet are looked up on the server, as
+  when you meet them in a conversation: they become contacts that you have not verified. Use it to bring messages from another computer with the same account, or to get back
   what you deleted under Settings → Storage. HayChat checks each message as if a server had sent
   it: against the contacts and the member lists of rooms this computer knows. It leaves out what it
   cannot check, what was deleted here, and rooms you are not in any more, and says how much that
@@ -809,6 +812,18 @@ you have no backup, nobody can give the account back, not even the server's admi
   your current account and settings are as they were.
 - **"A part of these messages is damaged."** The keys in the backup are fine, and every message that
   can be read is used.
+- **"The backup file has changed since it was checked, and less of it can be read now."** HayChat
+  reads the messages twice: once before it asks you, and once when it restores them. Something cut,
+  damaged or replaced the file in between, for example a USB stick that is failing. Nothing was
+  restored. Copy the file somewhere else and choose the copy.
+- **"This profile's storage.key cannot be used."** The backup's messages are kept under this
+  computer's own [`storage.key`](client-configuration.md#message-cache), and a newer HayChat wrote
+  the one that is here, or it cannot be read. You can click **Restore without the messages**: you
+  get the account back, and HayChat keeps no encrypted messages on this computer for now. To add
+  them later, update HayChat if a newer one wrote the file, or make the file readable again. If you
+  cannot, move it away: HayChat makes a new one, and only messages it kept here under the old one are
+  lost. Then start HayChat again, open the same backup and choose **Only add the messages this
+  computer lacks**.
 - **"This backup was made by a newer version of HayChat."** Backups with messages have a new format,
   also when the box was unticked. Update HayChat on the computer where you restore. Backups you made
   earlier can still be restored.

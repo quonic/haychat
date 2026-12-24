@@ -563,9 +563,9 @@ keyBackupMakeConfig :: proc(
 
 // What an import does with the profile's message cache.
 KeyBackupCacheChange :: enum u8 {
-	Keep, // The same account's, or there is none
-	Empty, // Another account's: it goes, and a new one begins
-	// The same, but the new one has the backup's messages, which keyBackupStageMessages wrote
+	Keep, // The same account's
+	Empty, // Another account's: it goes, if there is one, and a new one begins
+	// Another account's too, but the new one has the backup's messages, which keyBackupStageMessages wrote
 	Staged,
 }
 
@@ -588,7 +588,8 @@ keyBackupStageStores :: proc(
 		}
 		return .ProfileWriteFailed
 	}
-	if (cacheChange == .Empty && os.make_directory(cache, os.perm(0o700)) != nil) ||
+	replaces := cacheChange == .Empty && profileHasMessageCache(profileDir)
+	if (replaces && os.make_directory(cache, os.perm(0o700)) != nil) ||
 	   !stageStoresInto(contents, staging) ||
 	   syncDirectory(profileDir) != nil {
 		fmt.println("[Error] Failed to write the restored key stores")
@@ -710,11 +711,11 @@ keyBackupInstall :: proc(
 		return {}, .ProfileWriteFailed
 	}
 	made = keyBackupMakeConfig(contents, current, importID) or_return
-	cacheChange := KeyBackupCacheChange.Keep
+	cacheChange := KeyBackupCacheChange.Empty
 	if len(importID) > 0 {
 		cacheChange = .Staged
-	} else if made.public_key != current.public_key && profileHasMessageCache(profileDir) {
-		cacheChange = .Empty
+	} else if keyBackupIsSameAccount(contents, current) {
+		cacheChange = .Keep
 	}
 	keyBackupSettleCacheFiles(contents, profileDir, current, made, cacheChange)
 	keyBackupStageStores(contents, profileDir, made, cacheChange) or_return
@@ -903,7 +904,13 @@ keyBackupUnlistedStores :: proc(keyStoreDir: string, listed: []string) -> (count
 	return
 }
 
-// The backup's identity public key, for telling whether it is this profile's own account.
+// Whether contents is of the account that the profile with config has already.
+keyBackupIsSameAccount :: proc(contents: ^KeyBackupContents, config: Config) -> bool {
+	identity, ok := common.identityPublicKeyFromHex(config.public_key)
+	return ok && identity == keyBackupIdentity(contents)
+}
+
+// The backup's identity public key.
 keyBackupIdentity :: proc(contents: ^KeyBackupContents) -> common.IdentityPublicKeyBytes {
 	key, _ := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
 	return key

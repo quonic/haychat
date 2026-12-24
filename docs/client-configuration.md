@@ -500,6 +500,9 @@ at the top of `client/message_cache_format.odin`.
   which takes the place of `cache` in the same steps as the key stores; the old one becomes
   `cache.old-<random>` and is then deleted. Without messages in the backup the new one is empty.
   Over the same account the cache stays, and the backup's messages are added to it afterwards.
+  The account changes only if at least as much of the messages could be written as was found when the
+  file was opened. When `storage.key` cannot be used, Settings asks whether to restore the rest
+  without them.
 - **Adding messages from a backup** reads them into a `cache.import-<random>` that nothing else
   uses, checks each one, and appends what is lacking to this profile's files. The directory is
   deleted at the end, or at the next start. Nothing is taken from the backup about deleted

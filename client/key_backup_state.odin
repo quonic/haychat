@@ -99,6 +99,9 @@ KeyBackupConfirmation :: struct {
 	unlistedServers: int,
 	// Messages of the account that goes are kept on this device (#85), and go with it.
 	messagesKept:    bool,
+	// The backup's messages cannot be kept here (StorageKeyUnusable): it is asked again whether to
+	// restore the rest.
+	withoutMessages: bool,
 }
 
 // What the last Add job did.
@@ -231,13 +234,17 @@ keyBackupJobStage :: proc(job: ^KeyBackupJob) -> KeyBackupError {
 	if !ok {
 		return .StorageKeyUnusable
 	}
-	_, err := keyBackupStageMessages(
+	staged := keyBackupStageMessages(
 		&job.contents.messages,
 		job.directory,
 		storageKey,
 		&job.progress,
-	)
-	return err
+	) or_return
+	// The user confirmed what was found before, and this takes the place of what is here.
+	if keyBackupMessagesAreFewer(staged, job.contents.messages.summary) {
+		return .BackupChanged
+	}
+	return .None
 }
 
 @(private = "file")
@@ -469,14 +476,29 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 		// the end of the one before.
 		form.scrollToTop = true
 	case .Stage:
-		if job.err != .None {
+		#partial switch job.err {
+		case .None:
+			State_keyBackupFinishStage(state, job)
+		case .StorageKeyUnusable:
+			State_keyBackupAskWithoutMessages(state, &job.contents)
+		case:
 			State_keyBackupConfirmedFailed(state, job.err)
-			return true
 		}
-		State_keyBackupFinishStage(state, job)
 	case .Add:
 	}
 	return true
+}
+
+// The profile refuses the backup's messages, not its keys: whoever has only this backup needs a way
+// to the account. Takes contents.
+@(private = "file")
+State_keyBackupAskWithoutMessages :: proc(state: ^State, contents: ^KeyBackupContents) {
+	form := &state.keyBackup
+	KeyBackupConfirmation_deinit(&form.confirmation)
+	form.confirmation = State_keyBackupConfirmation(state, contents)
+	form.confirmation.withoutMessages = true
+	form.phase = .Confirming
+	form.scrollToTop = true
 }
 
 // Installs what a Stage job wrote. State_applyKeyBackup deletes it itself when it fails, and may
@@ -713,9 +735,7 @@ State_keyBackupConfirmation :: proc(
 		confirmation.fresh = true
 		return
 	}
-	identity, identityOK := common.identityPublicKeyFromHex(state.config.public_key)
-	confirmation.sameAccount =
-		identityOK && identity == keyBackupIdentity(&confirmation.contents)
+	confirmation.sameAccount = keyBackupIsSameAccount(&confirmation.contents, state.config)
 	listed := make([dynamic]string, 0, len(state.config.servers), context.temp_allocator)
 	for server in state.config.servers {
 		if len(server.pinned_server_public_key) == 0 {
@@ -775,6 +795,9 @@ State_keyBackupConfirm :: proc(state: ^State) {
 	contents := form.confirmation.contents
 	form.confirmation.contents = {}
 	defer KeyBackupContents_deinit(&contents)
+	if form.confirmation.withoutMessages {
+		KeyBackupMessages_drop(&contents.messages)
+	}
 	State_keyBackupCancel(state)
 	if !State_keyBackupStages(state, &contents) {
 		State_keyBackupRestore(state, &contents)
@@ -814,11 +837,10 @@ keyBackupCanAdd :: proc(confirmation: KeyBackupConfirmation) -> bool {
 // own account keeps the messages it has, and gets the backup's afterwards, one by one.
 @(private = "file")
 State_keyBackupStages :: proc(state: ^State, contents: ^KeyBackupContents) -> bool {
-	identity, ok := common.identityPublicKeyFromHex(state.config.public_key)
 	return(
 		contents.messages.present &&
 		len(state.messageCacheDir) > 0 &&
-		!(ok && identity == keyBackupIdentity(contents)) \
+		!keyBackupIsSameAccount(contents, state.config) \
 	)
 }
 

@@ -482,6 +482,7 @@ cacheBackupTestDeinit :: proc(test: ^CacheBackupTest) {
 cacheBackupTestExport :: proc(
 	test: ^CacheBackupTest,
 	progress: ^KeyBackupProgress = nil,
+	beforeRead: proc(path: string) = nil,
 ) -> (
 	export: KeyBackupMessageExport,
 	err: KeyBackupError,
@@ -489,6 +490,7 @@ cacheBackupTestExport :: proc(
 	contents := testKeyBackupContents()
 	defer KeyBackupContents_deinit(&contents)
 	export.worker = test.worker
+	export.beforeRead = beforeRead
 	err = keyBackupWriteFile(
 		&contents,
 		KEY_BACKUP_TEST_PASSPHRASE,
@@ -686,6 +688,18 @@ testKeyBackupMessagesInterrupted :: proc(t: ^testing.T) {
 		testing.expect_value(t, err, KeyBackupError.WriteFailed)
 		expectUnchanged(t, &test, first, names)
 	}
+	// A cache file that cannot be read to the end is not passed over: the backup would lack it.
+	server := keyBackupTestNames(test.cacheDir)[0]
+	room := keyBackupTestJoin(test.cacheDir, server, "r5.hcmsgs")
+	records := keyBackupTestReadFile(room)
+	_, err = cacheBackupTestExport(&test, beforeRead = proc(path: string) {
+		if strings.has_suffix(path, "r5.hcmsgs") {
+			assert(os.write_entire_file(path, nil) == nil, "expected it emptied")
+		}
+	})
+	testing.expect_value(t, err, KeyBackupError.ReadFailed)
+	assert(os.write_entire_file(room, records) == nil, "expected the file put right")
+	expectUnchanged(t, &test, first, names)
 	when ODIN_OS == .Linux {
 		full, openErr := os.open("/dev/full", {.Write})
 		assert(openErr == nil, "expected a full device")

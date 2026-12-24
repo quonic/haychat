@@ -292,6 +292,53 @@ testKeyBackupConfirmationShowsAddresses :: proc(t: ^testing.T) {
 	testing.expect(t, len(form.confirmation.contents.servers) == 0, "expected the backup gone")
 }
 
+// While the messages are written the page says what leaving it does. If they cannot be kept here, it
+// opens again with the reason at its start, and restores nothing before it was answered.
+@(test)
+testKeyBackupWithoutMessagesOnThePage :: proc(t: ^testing.T) {
+	state := State_initFromConfig(Config{})
+	defer State_deinit(&state)
+	State_openSettings(&state, .Keys)
+	form := &state.keyBackup
+	test: KeysViewTest
+	KeysViewTest_init(&test, &state)
+	defer KeysViewTest_destroy(&test)
+	form.phase = .Staging
+	KeysViewTest_frame(&test)
+	leaving := "If you leave this page before, nothing is restored."
+	testing.expect(t, KeysViewTest_shows(&test, leaving), "expected what leaving does")
+
+	contents := testKeyBackupContents()
+	contents.messages.present = true
+	contents.messages.path = strings.clone("a.hckeys")
+	contents.messages.summary = {conversations = 1, bytes = 100}
+	form.confirmation = State_keyBackupConfirmation(&state, &contents)
+	form.confirmation.withoutMessages = true
+	form.phase = .Confirming
+	KeysViewTest_frame(&test)
+	KeysViewTest_frame(&test)
+	for text in ([]string {
+			"Restore without the messages?",
+			"This profile's storage.key cannot be used",
+			"Once it can, start HayChat again",
+			"It holds the messages of 1 encrypted conversation",
+			"I made this backup myself",
+		}) {
+		testing.expectf(t, KeysViewTest_shows(&test, text), "expected %q", text)
+	}
+	KeysViewTest_scroll(&test, -100)
+	confirm, confirmShown := KeysViewTest_find(&test, "keys-confirm")
+	assert(confirmShown, "expected the button in view")
+	labelled := false
+	for drawn in test.ctx.automation.texts {
+		text := ui.Automation_text(test.ctx.automation, drawn)
+		labelled ||= text == "Restore without the messages"
+	}
+	testing.expect(t, labelled, "expected the button to say what it does")
+	KeysViewTest_click(&test, ui.rectCentre(confirm))
+	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+}
+
 // A backup with messages (#85) on the page: the box and the size at the export, and at a backup
 // of this account the button that only adds them, which stands out and needs no box ticked.
 @(test)

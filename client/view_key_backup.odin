@@ -33,8 +33,15 @@ KEY_BACKUP_FIRST_RUN_INTRO ::
 	"Puts the account of a backup into this copy of HayChat: its keys, its servers and the " +
 	"contacts you verified."
 KEY_BACKUP_ADD_NOTE ::
-	"Nothing else changes: your keys, servers and contacts stay as they are here. Each message " +
-	"is checked against the contacts this computer knows, and what was deleted here stays deleted."
+	"Nothing else changes: your keys, your servers and the contacts you have stay as they are " +
+	"here. Each message is checked against the contacts this computer knows, and people it has not " +
+	"met yet are looked up on the server. What was deleted here stays deleted."
+KEY_BACKUP_WITHOUT_MESSAGES_NOTE ::
+	"You can restore the rest of the backup. HayChat then keeps no encrypted messages here until " +
+	"storage.key can be used again. Once it can, start HayChat again, open this backup once more " +
+	"and choose \"Only add the messages this computer lacks\"."
+KEY_BACKUP_STAGING_NOTE ::
+	"The account changes when this is done. If you leave this page before, nothing is restored."
 KEY_BACKUP_OLD_INSTALL_WARNING ::
 	"If a copy of HayChat with the same keys is still installed elsewhere, stop using it. Two " +
 	"copies of one account do not know of each other: a contact you verify in one, or whose " +
@@ -191,6 +198,10 @@ viewKeyBackupConfirmed :: proc(
 		}
 		row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
 		action = viewKeyBackupProgress(state, ctx, &row, doing)
+		if form.phase == .Staging {
+			_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+			serverSettingsWrapped(ctx, column, KEY_BACKUP_STAGING_NOTE, ctx.theme.fgMuted)
+		}
 	} else if form.confirmedFailed && len(form.importError) > 0 {
 		serverSettingsWrapped(ctx, column, form.importError, ctx.theme.danger)
 	} else if form.added.isDone {
@@ -399,9 +410,20 @@ viewKeyBackupConfirmation :: proc(
 		acceptText = "I accept that what changed since then is forgotten"
 		confirmText = "Restore the backup"
 	}
+	if confirmation.withoutMessages {
+		title = "Restore without the messages?"
+		confirmText = "Restore without the messages"
+	}
 
 	ui.label(ctx, ui.cutTop(column, ui.lineHeight(ctx, .Bold)), title, theme.fg, .Bold)
 	_ = ui.cutTop(column, sectionGap)
+	if confirmation.withoutMessages {
+		reason := keyBackupErrorText(.StorageKeyUnusable)
+		serverSettingsWrapped(ctx, column, reason, theme.danger)
+		_ = ui.cutTop(column, labelGap)
+		serverSettingsWrapped(ctx, column, KEY_BACKUP_WITHOUT_MESSAGES_NOTE, theme.fg)
+		_ = ui.cutTop(column, sectionGap)
+	}
 	about := fmt.tprintf("The backup was made on %s.", formatUnixTimeUTC(contents.createdAt))
 	if len(contents.displayName) > 0 {
 		about = fmt.tprintf("%s It holds the account %s.", about, contents.displayName)

@@ -31,6 +31,51 @@ importTestExport :: proc(state: ^State, path: string) {
 	assert(err == .None && export.conversations > 0 && export.skipped == 0, "expected a backup")
 }
 
+// Damage in the backup is said, whether it is in the backup's own stream or came with the cache
+// file that was exported, and costs only what it hit.
+@(test)
+testMessageCacheImportSaysWhatIsDamaged :: proc(t: ^testing.T) {
+	for inStream in ([]bool{true, false}) {
+		test: CacheTestDirect
+		cacheTestDirectInit(&test, "hc85_import_damaged")
+		defer cacheTestDirectDeinit(&test)
+		bob := &test.bob
+		path := keyBackupTestJoin(test.root, "bob.hckeys")
+		for text in ([]string{"one", "two", "three"}) {
+			cacheTestDirectSend(&test, text)
+		}
+		cacheTestDirectPage(&test, test.rows[:])
+		cacheTestPump(bob)
+		if inStream {
+			importTestExport(bob, path)
+			backup := keyBackupTestReadFile(path)
+			backup[len(backup) - 1] ~= 1 // Its only chunk
+			assert(os.write_entire_file(path, backup) == nil, "expected the backup damaged")
+		} else {
+			conversation := State_messageCacheDirect(
+				bob,
+				DM_E2EE_TEST_SERVER,
+				DM_E2EE_TEST_ALICE,
+				true,
+			)
+			file := keyBackupTestReadFile(conversation.path)
+			middle := (MESSAGE_CACHE_HEADER_SIZE + len(file)) / 2 // In the second record
+			file[middle] ~= 1
+			assert(os.write_entire_file(conversation.path, file) == nil, "expected it damaged")
+			importTestExport(bob, path)
+		}
+		importTestForget(bob, test.root)
+		expected := MessageCacheImportResult {
+			messages  = inStream ? 0 : 2,
+			isDamaged = true,
+		}
+		importTestAdd(t, bob, path, expected)
+		text := messageCacheImportText(bob.keyBackup.added.result)
+		says := strings.contains(text, "A part of the backup is damaged")
+		testing.expectf(t, says, "got %q", text)
+	}
+}
+
 // Makes state another computer of the same account: its cache and its storage key are gone.
 importTestForget :: proc(state: ^State, root: string) {
 	State_messageCacheStop(state)

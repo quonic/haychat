@@ -70,6 +70,24 @@ keyBackupMessagesAreWhole :: proc(summary: KeyBackupMessagesSummary) -> bool {
 	return summary.damaged == 0 && !summary.isCut
 }
 
+// Whether less of the messages can be read than when before was found. The file is read twice, for
+// the user's confirmation and for the restore, and may have been cut or replaced in between.
+keyBackupMessagesAreFewer :: proc(now, before: KeyBackupMessagesSummary) -> bool {
+	return(
+		now.conversations < before.conversations ||
+		now.bytes < before.bytes ||
+		now.damaged > before.damaged ||
+		(now.isCut && !before.isCut) \
+	)
+}
+
+// Goes on without the messages. What the key stores say of their files goes when they are
+// installed (keyBackupSettleCacheFiles).
+KeyBackupMessages_drop :: proc(messages: ^KeyBackupMessages) {
+	delete(messages.path)
+	crypto.zero_explicit(messages, size_of(messages^))
+}
+
 keyBackupMessagesKey :: proc(fileKey: [KEY_BACKUP_KEY_SIZE]u8) -> (key: KeyBackupMessagesKey) {
 	fileKey := fileKey
 	defer crypto.zero_explicit(&fileKey, size_of(fileKey))
@@ -403,6 +421,7 @@ KeyBackupMessageExport :: struct {
 	bytes:         i64,
 	// Files that are not in the backup: a newer client's, or they did not open.
 	skipped:       int,
+	beforeRead:    proc(path: string), // Tests: before a part of a cache file is read
 }
 
 KeyBackupCacheFile :: struct {
@@ -464,7 +483,14 @@ keyBackupWriteMessages :: proc(
 		sync.guard(&export.worker.filesMutex)
 		copied: i64
 		if hasKey {
-			copied = keyBackupCopyFile(writer, file, storageKey, buffer, progress) or_return
+			copied = keyBackupCopyFile(
+				writer,
+				file,
+				storageKey,
+				buffer,
+				export.beforeRead,
+				progress,
+			) or_return
 		}
 		if copied == 0 {
 			export.skipped += 1
@@ -491,6 +517,7 @@ keyBackupCopyFile :: proc(
 	file: KeyBackupCacheFile,
 	storageKey: StorageKey,
 	buffer: []u8,
+	beforeRead: proc(path: string),
 	progress: ^KeyBackupProgress,
 ) -> (
 	copied: i64,
@@ -513,7 +540,8 @@ keyBackupCopyFile :: proc(
 	   fields.conversation != file.kind ||
 	   fields.conversationID != file.id ||
 	   !serverFingerprintMatches(fields.serverKey, file.fingerprint) {
-		fmt.println("[Warning] A message cache file is not in the backup:", file.path, problem)
+		// Not which: its path says with whom, and on which server.
+		fmt.println("[Warning] A message cache file is not in the backup:", problem)
 		return 0, .None
 	}
 	piece := KeyBackupPiece {
@@ -528,6 +556,9 @@ keyBackupCopyFile :: proc(
 			return 0, .Cancelled
 		}
 		piece.data = buffer[:min(i64(len(buffer)), size - piece.offset)]
+		if beforeRead != nil {
+			beforeRead(file.path)
+		}
 		count, readErr := os.read_full_at(handle, piece.data, piece.offset)
 		if count != len(piece.data) {
 			// Not left out in silence: this backup may be made because the disk is going.
