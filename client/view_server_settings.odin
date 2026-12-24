@@ -729,6 +729,21 @@ viewAdminSection :: proc(
 		adminBadge(ctx, &line, pendingBadgeText(view.pendingCount), ctx.theme.danger)
 		ui.label(ctx, line, "Sign-up requests are waiting below.", ctx.theme.fgMuted)
 	}
+	// #267: drawn at every count, so a report that comes in moves no control under the pointer.
+	if view.reportsLine {
+		line := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT))
+		text := "No reports are waiting."
+		if view.openReports > 0 {
+			adminBadge(
+				ctx,
+				&line,
+				messageReportsBadgeText(view.openReports),
+				ctx.theme.danger,
+			)
+			text = "Reported messages are waiting below."
+		}
+		ui.label(ctx, line, text, ctx.theme.fgMuted)
+	}
 	serverSettingsWrapped(ctx, column, view.note, ctx.theme.fgMuted)
 	statusOnRow := false
 	for member in view.members {
@@ -738,12 +753,6 @@ viewAdminSection :: proc(
 		viewAdminStatus(ctx, column, view)
 	}
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
-
-	// #267: first, because somebody waits for an answer to these.
-	reportsAction := viewMessageReports(state, ctx, column, serverID)
-	if view.showReports {
-		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
-	}
 
 	if view.showMembers {
 		serverSettingsLabel(ctx, column, "Members")
@@ -874,7 +883,8 @@ viewAdminSection :: proc(
 				action = rolesAction
 			}
 			if form.adminConfirm.scrollTo {
-				adminScrollIntoView(ctx, form, scrollID, area, rowTop, column.y)
+				asked := &form.adminConfirm.scrollTo
+				adminScrollIntoView(ctx, form, asked, scrollID, area, rowTop, column.y)
 			}
 		}
 		if statusOnRow && member.userID == view.statusUserID {
@@ -889,7 +899,8 @@ viewAdminSection :: proc(
 			}
 			// Opened from a menu: bring the member and the confirmation into view.
 			if form.adminConfirm.scrollTo {
-				adminScrollIntoView(ctx, form, scrollID, area, rowTop, column.y)
+				asked := &form.adminConfirm.scrollTo
+				adminScrollIntoView(ctx, form, asked, scrollID, area, rowTop, column.y)
 			}
 		}
 		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
@@ -925,6 +936,13 @@ viewAdminSection :: proc(
 	); registrationAction.kind != .None {
 		action = {registration = registrationAction}
 	}
+
+	// #267: the list grows and shrinks while it is on screen, so it comes after the members,
+	// whose controls act at the first click and must not move because of it.
+	if view.reportsLine {
+		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
+	}
+	reportsAction := viewMessageReports(state, ctx, column, serverID, area, scrollID)
 
 	if !view.showRooms {
 		action.reports = reportsAction
@@ -1430,20 +1448,19 @@ viewAdminStatus :: proc(
 	_ = ui.cutTop(column, height)
 }
 
-// Scrolls the screen so the member row starting at rowTop (screen y) and its confirmation,
-// ending at bottom, are in view, and stops asking once they are or the area cannot scroll
-// further.
-@(private = "file")
+// Scrolls the screen so the row starting at rowTop (screen y) and the form open under it, ending
+// at bottom, are in view, and clears asked once they are or the area cannot scroll further.
 adminScrollIntoView :: proc(
 	ctx: ^ui.Context,
 	form: ^ServerSettingsForm,
+	asked: ^bool,
 	scrollID: ui.ID,
 	area: ui.Rect,
 	rowTop, bottom: f32,
 ) {
 	margin := ui.dp(ctx, PANEL_PADDING * 2)
 	if rowTop >= area.y && bottom <= area.y + area.h {
-		form.adminConfirm.scrollTo = false
+		asked^ = false
 		return
 	}
 	scroll := ui.scrollState(ctx, scrollID)
@@ -1456,7 +1473,7 @@ adminScrollIntoView :: proc(
 	}
 	target = clamp(target, 0, ui.scrollMaxOffset(form.contentH, area.h))
 	if abs(target - scroll.offset) < 1 {
-		form.adminConfirm.scrollTo = false
+		asked^ = false
 		return
 	}
 	scroll.pendingDelta = target - scroll.offset

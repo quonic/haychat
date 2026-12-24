@@ -417,6 +417,9 @@ AdminSectionView :: struct {
 	pendingCount: int,
 	// #267 (message_report_ui.odin): this account handles reports.
 	showReports:  bool,
+	// The open reports, on a line at the top of the section when more than the list follows.
+	openReports:  int,
+	reportsLine:  bool,
 }
 
 // The Admin section for serverID; visible only to an admin of it. Strings borrow from State
@@ -436,6 +439,11 @@ buildAdminSectionView :: proc(
 	view.registration = buildRegistrationAdminView(state, serverID, allocator)
 	view.pendingCount = State_pendingRegistrationCount(state, serverID)
 	view.showReports = State_handlesMessageReports(state, serverID)
+	view.openReports = State_openMessageReportCount(state, serverID)
+	// A moderator has nothing above the reports, whose own heading shows the count.
+	view.reportsLine =
+		view.showReports &&
+		(isAdmin || view.registration.showInvites || view.registration.showRequests)
 	view.showMembers = isAdmin
 	view.showRoles = isAdmin
 	view.canManageRooms = State_hasPermission(state, serverID, .ManageRooms)

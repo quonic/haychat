@@ -235,6 +235,8 @@ viewMessageReports :: proc(
 	ctx: ^ui.Context,
 	column: ^ui.Rect,
 	serverID: int,
+	area: ui.Rect,
+	scrollID: ui.ID,
 ) -> (
 	action: MessageReportsAction,
 ) {
@@ -297,10 +299,17 @@ viewMessageReports :: proc(
 		text := view.showClosed ? "No closed reports." : "No open reports."
 		serverSettingsWrapped(ctx, column, text, ctx.theme.fgMuted)
 	}
+	page := &State_messageReports(state, serverID).page
 	for row in view.rows {
+		rowTop := column.y
 		if clicked := viewMessageReportRow(state, ctx, column, serverID, row);
 		   clicked.kind != .None {
 			action = clicked
+		}
+		// Close report… may open its form below the window's edge.
+		if row.closing && page.scrollTo {
+			form := &state.serverSettings
+			adminScrollIntoView(ctx, form, &page.scrollTo, scrollID, area, rowTop, column.y)
 		}
 	}
 	if view.hasMore {
@@ -410,8 +419,11 @@ viewMessageReportRow :: proc(
 	}
 
 	line := ui.cutTop(column, rowH)
-	if len(row.close.label) > 0 && !row.closing {
-		if adminButton(ctx, &line, ui.idOf("admin-report-close", serverID, reportID), row.close) {
+	if len(row.close.label) > 0 {
+		// Kept in place while its form is open, so no other button moves under the pointer.
+		control := row.close
+		control.enabled &&= !row.closing
+		if adminButton(ctx, &line, ui.idOf("admin-report-close", serverID, reportID), control) {
 			action = {kind = .OpenClose, reportID = reportID}
 		}
 	}

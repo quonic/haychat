@@ -411,6 +411,8 @@ MessageReportsPage :: struct {
 	closing:         int,
 	note:            [dynamic]u8,
 	noteFocused:     bool,
+	// The view scrolls the report and the form into view on its next frame.
+	scrollTo:        bool,
 	closeSent:       bool,
 	closeError:      string,
 	// Delete message… was clicked once on this report; the next click deletes.
@@ -474,6 +476,7 @@ State_openMessageReportClose :: proc(state: ^State, serverID, reportID: int) {
 	if reports := State_messageReports(state, serverID); reports != nil {
 		MessageReportsPage_clearForm(&reports.page)
 		reports.page.closing = reportID
+		reports.page.scrollTo = true
 	}
 }
 

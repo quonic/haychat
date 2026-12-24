@@ -109,6 +109,13 @@ set -euo pipefail
 #      13: the entry appears in the menu she has open. She deletes bob's message, which goes from
 #      her transcript (bob prints its tombstone with removedByServer true), sees no entry on an
 #      admin's message, and loses it from an open menu when the role goes.
+#  18. reports (protocol 47, #267): before the windows open, carol wrote a message in #general and
+#      bob reported it with a reason. Between steps 15 and 16 alice reads it on Admin → Reports,
+#      verified, with its reason; she deletes the message from there (two clicks) and the report
+#      still shows its text; she closes the report with a note, which leaves the open list, and
+#      finds it under Closed. At the end carol, whose role is gone again, reports bob's message
+#      from its menu: the dialog shows the message and says what the report sends to whom, and
+#      answers that it was filed. alice's other session must then list it, verified.
 #
 # Under --all the server holds every earlier proof's accounts, so the Admin section is several
 # screens long: the script reaches each control with `scroll-until`, never by a fixed scroll.
@@ -231,6 +238,12 @@ moderated_message="ui smoke bob spams $run_tag"
 kept_message="ui smoke bob stays $run_tag"
 admin_message="ui smoke admin says $run_tag"
 mods_role="ui-mods-$run_tag"
+# Step 18: carol's message, which bob reports and alice handles, and carol's report of
+# kept_message.
+reported_message="ui smoke carol insults $run_tag"
+report_reason="ui smoke insult $run_tag"
+report_note="ui smoke dealt with $run_tag"
+carol_reason="ui smoke unwanted $run_tag"
 # Step 16's streams-per-room limit: the server's, and the one alice saves for a moment.
 video_limit_original=""
 video_limit=""
@@ -300,7 +313,22 @@ if ! carol_connected=$(wait_for_line carol-setup '{"event":"connected",' 0); the
 fi
 [[ "$carol_connected" =~ \"userID\":([0-9]+), ]] || fail "carol's connected event has no userID"
 user_carol=${BASH_REMATCH[1]}
+# Step 18's report, filed before the window opens so that its ID can go into alice's script.
+expect_ok carol-setup wait room_list 5000
+report_start=$(wc -l <"$work_dir/bob.out")
+expect_ok carol-setup send 1 "$reported_message"
+reported_line=$(wait_for_match bob \
+	"^\\{\"event\":\"room_chat\",.*\"content\":\"$reported_message\"\\}$" "$report_start") ||
+	fail "[reports] bob did not receive carol's message"
+[[ "$reported_line" =~ \"messageID\":([0-9]+), ]] || fail "[reports] no ID in $reported_line"
+reported_message_id=${BASH_REMATCH[1]}
 stop_client carol-setup
+expect_ok bob msg-report room 1 "$reported_message_id" "$report_reason"
+wait_for_match bob '^\{"event":"message_report_result",.*"status":"filed",' "$report_start" \
+	>/dev/null || fail "[reports] bob's report of carol's message was not filed"
+report_id=$(run_sql "SELECT id FROM message_reports WHERE chat_message_id = $reported_message_id
+	AND reporter_user_id = $user_bob")
+[[ "$report_id" =~ ^[0-9]+$ ]] || fail "[reports] bob's report has no ID: '$report_id'"
 mods_role_id=$(run_sql "INSERT INTO server_roles (name, permissions) VALUES ('$mods_role', 0)
 	RETURNING id")
 [[ "$mods_role_id" =~ ^[0-9]+$ ]] || fail "the role $mods_role has no ID: '$mods_role_id'"
@@ -312,6 +340,10 @@ original_mode=$(run_sql "SELECT registration_mode FROM server_settings")
 [[ "$original_mode" =~ ^[123]$ ]] || fail "unexpected registration mode '$original_mode'"
 pending_before=$(run_sql "SELECT count(*) FROM registration_requests WHERE status = 1")
 pending_with_erin=$((pending_before + 1))
+# The gear's badge counts what waits for alice: sign-up requests and open reports (#267). Under
+# --all an earlier proof may have left reports open; none is about her.
+gear_badge=$((pending_with_erin + $(run_sql "SELECT count(*) FROM message_reports
+	WHERE closed_at IS NULL")))
 run_sql "UPDATE server_settings SET registration_mode = 3" >/dev/null
 erin_code=$(ui_psql -v uses=1 -v days=1 -v note="ui smoke $run_tag" \
 	-f deploy/sql/create-invite.sql | tail -n 1) || fail "create-invite.sql failed"
@@ -618,7 +650,7 @@ wait-text "$encrypted_room_message" 15000
 wait-text "🔒" 5000
 screenshot $screenshot_dir/37-encrypted-room-message.bmp
 # The approver badge (D18) on the sidebar gear: erin's request waited before the window opened.
-wait-text "⚙ $pending_with_erin" 10000
+wait-text "⚙ $gear_badge" 10000
 screenshot $screenshot_dir/38-approver-badge.bmp
 # The accounts of the Admin section (#70): a search in either case, a role on top of it that
 # leaves nobody, and Clear filter.
@@ -859,6 +891,35 @@ click-id message-delete-confirm 1
 wait-text "Message deleted" 10000
 wait-gone "$dm_edited" 5000
 screenshot $screenshot_dir/64-dm-deleted.bmp
+# Reports (#267): bob's report of carol's message, at the top of the Admin section.
+click-id server-settings 1
+wait-text "Display name on this server" 5000
+scroll-until "$report_reason" 760 400 2 60000
+wait-text "$reported_message" 10000
+wait-text "Verified: $nickname_carol signed this. You have not compared keys with them." 10000
+assert-text "From $nickname_carol · reported by $nickname_bob"
+screenshot $screenshot_dir/64b-report.bmp
+# Delete the message from its report, with a second click: the report keeps its own copy.
+click-id admin-report-delete 1 $report_id
+wait-text "Delete for everyone" 5000
+click-id admin-report-delete 1 $report_id
+wait-gone "Delete for everyone" 10000
+assert-text "$reported_message"
+screenshot $screenshot_dir/64c-reported-message-deleted.bmp
+click-id admin-report-close 1 $report_id
+# The report is at the window's edge: the page scrolls the note and its button into view.
+wait-text "What was done about it" 5000
+type "$report_note"
+wait-text "Close report" 5000
+screenshot $screenshot_dir/64d-report-close.bmp
+key Return
+wait-gone "$reported_message" 10000
+scroll-until "Closed" 760 400 -2 30000
+click-id admin-reports-closed 1
+scroll-until "$report_note" 760 400 2 30000
+assert-text "$reported_message"
+screenshot $screenshot_dir/64e-report-closed.bmp
+click-id server-settings-close 1
 # Video (#208). The camera is a test pattern (video-source), never a real one. bob is still in
 # #general's voice (step 7); alice joins, and bob shares his camera once 65 is taken.
 video-source camera pattern:640x360@15
@@ -971,6 +1032,20 @@ wait-gone "Delete message…" 60000
 assert-text "Copy message"
 screenshot $screenshot_dir/81-role-gone-menu.bmp
 key Escape
+assert-text "$kept_message"
+# She reports it (step 18): the dialog shows what she reports and says who gets what.
+right-click "$kept_message"
+wait-text "Report message…" 5000
+click "Report message…"
+wait-text "Report message" 5000
+wait-count 2 "$kept_message" 5000
+type "$carol_reason"
+screenshot $screenshot_dir/82-report-dialog.bmp
+click-id message-report-send 1
+wait-text "Thank you. The report was filed. You are not told what becomes of it." 10000
+screenshot $screenshot_dir/83-report-filed.bmp
+click-id message-report-cancel 1
+wait-gone "Report message" 5000
 assert-text "$kept_message"
 quit
 EOF
@@ -1375,6 +1450,22 @@ deleted_by=$(run_sql "SELECT count(*) FROM chat_messages
 	WHERE room_id = 1 AND deleted_by_user_id = $user_carol AND delete_signature IS NULL")
 [[ "$deleted_by" == 1 ]] ||
 	fail "[moderation] the server did not store carol's one unsigned delete: '$deleted_by'"
+
+echo "==> [ui] alice deleted carol's reported message and closed the report (#267)"
+report_row=$(run_sql "SELECT r.closed_by_user_id || ':' || r.note || ':' ||
+	(m.deleted_at IS NOT NULL) FROM message_reports r JOIN chat_messages m ON m.id = r.chat_message_id
+	WHERE r.id = $report_id")
+[[ "$report_row" == "$user_alice:$report_note:true" ]] ||
+	fail "[reports] the report is not closed by alice with her note: '$report_row'"
+
+echo "==> [ui] alice's other session reads carol's report of bob's message, verified (#267)"
+reports_start=$(wc -l <"$work_dir/alice-watch.out")
+expect_ok alice-watch reports
+carol_report="^\\{\"event\":\"message_report(s|_checked)\",.*\"senderID\":$user_bob,[^{}]*"
+carol_report+="\"check\":\"verified\",[^{}]*\"content\":\"$kept_message\",[^{}]*"
+carol_report+="\"reporterID\":$user_carol,\"reason\":\"$carol_reason\""
+wait_for_match alice-watch "$carol_report" "$reports_start" >/dev/null ||
+	fail "[reports] alice's other session does not list carol's report verified"
 
 stop_client erin
 stop_client alice-watch

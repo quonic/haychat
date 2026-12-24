@@ -1004,6 +1004,17 @@ testMessageReportsPageControls :: proc(t: ^testing.T) {
 			fmt.tprintf("expected the report with this account's controls, got %v", row),
 		)
 
+		// An admin's members come first, so the count also stands above them; a moderator has
+		// only the list.
+		section := buildAdminSectionView(&state, server)
+		assert(
+			section.visible &&
+			section.showReports &&
+			section.openReports == 1 &&
+			section.reportsLine == isAdmin,
+			fmt.tprintf("expected the count above an admin's members, got %v", section.reportsLine),
+		)
+
 		// Close report… with a note; a refusal stays in the form.
 		State_openMessageReportClose(&state, server, 7)
 		reports := State_messageReports(&state, server)
