@@ -57,10 +57,11 @@ set -euo pipefail
 #                   within 100 ms (K: 140 ms) comes at its end, once, so the jitter buffer waits
 #                   for it, and the period of 50 s after which a frame of delay may be given back
 #                   takes 2 s (HAYCHAT_TEST_VOICE_STALL_MS and HAYCHAT_TEST_VOICE_PERIOD). Both
-#                   must have given back (givenBack) and lost nothing. K's delay (playoutDelayMS
-#                   over a stretch before the stall, after it and at the end) must move by 20 ms
-#                   for each frame waited for (held) and given back, and by what a busy machine
-#                   skipped (playoutSkippedMS, J's captureDropped). voice-check must find
+#                   must have given back (givenBack; one of them three times) and lost nothing. K's
+#                   delay (playoutDelayMS over a stretch before the stall, after it and at the
+#                   end) must move by 20 ms for each frame waited for (held) and given back, and
+#                   by what a busy machine skipped (playoutSkippedMS, J's captureDropped), and
+#                   must not end below what the jitter buffer needs (depth). voice-check must find
 #                   every burst whole (--bursts) and the noise between them as before.
 #   4. one session per user (protocol 13): G and H share one identity key (H's profile is a
 #                   copy of G's) but have different device IDs (the copy's `device_id` is
@@ -297,10 +298,10 @@ check_fault_counters() {
 # delay_counters LISTENER SENDER: everything that has moved the listener's delay so far, in
 # delay_moves, and what it adds up to in milliseconds, in delay_moved: a frame that was waited for
 # adds 20 ms and one given back takes them away. On a machine that is too busy, a sink that skipped
-# time adds it, and a sender that did takes it away: its frames come that much later. The listener's
-# voice-stats are in delay_stats.
+# time adds it, and a sender that did takes it away: its frames come that much later (sent_later).
+# The listener's voice-stats are in delay_stats.
 delay_counters() {
-	local held given_back skipped sent_later
+	local held given_back skipped
 	expect_ok "$2" voice-stats
 	sent_later=$(json_number "$last_result" captureDropped)
 	expect_ok "$1" voice-stats
@@ -662,9 +663,9 @@ if [[ "$run_faults" == 1 ]]; then
 	expect_event k "${speaking_prefix}\"userID\":$user_j,\"speaking\":true,\"self\":false\\}$" \
 		"$start" "never heard j speaking"
 	# The stall comes 3 s after J's first frame, and its period does not count: the delay was
-	# needed in it. After each later one a frame may go, in the next pause. K gives back what it
-	# waited for, at most five frames in 13 s, so no frame should go while the delay at the end is
-	# measured.
+	# needed in it. After each later one a frame may go, in the next pause, so one every 3.2 s. K
+	# has 120 to 160 ms after the stall and gives back two to four frames in 13 s: the rest it
+	# needs. A client that goes on has given six by the time the delay at the end is measured.
 	mean_delay_over k j 1.5
 	delay_before=$mean_delay
 	moved_before=$delay_moved
@@ -672,7 +673,7 @@ if [[ "$run_faults" == 1 ]]; then
 	mean_delay_over k j 1
 	delay_stalled=$mean_delay
 	moved_stalled=$delay_moved
-	sleep 13
+	sleep 16.5
 	mean_delay_over k j 1.5
 	delay_after=$mean_delay
 	moved_after=$delay_moved
@@ -689,6 +690,13 @@ if [[ "$run_faults" == 1 ]]; then
 		"$(json_number "$device_stats" held) and $(json_number "$device_stats" givenBack)"
 	check_given_back "$delay_stats"
 	check_given_back "$device_stats"
+	# A client that does not wait for a pause takes a frame from a word for certain only when it
+	# gives three, so one of the two recordings has to have that many. K has only two when a busy
+	# machine makes it need the third, but I's delay grows by itself.
+	given_most=$(json_number "$delay_stats" givenBack)
+	given_device=$(json_number "$device_stats" givenBack)
+	((given_most >= given_device)) || given_most=$given_device
+	((given_most >= 3)) || fail "[delay] neither gave three frames back: $delay_stats $device_stats"
 	# Only the file sink plays by the engine's own clock, so only there the delay moves by what is
 	# counted and nothing else.
 	awk -v before="$delay_before" -v stalled="$delay_stalled" -v after="$delay_after" \
@@ -698,6 +706,14 @@ if [[ "$run_faults" == 1 ]]; then
 			fallen = (after - stalled) - (moved_after - moved_stalled)
 			exit !(grown > -10 && grown < 10 && fallen > -10 && fallen < 10)
 		}' || fail "[delay] the delay did not move by 20 ms for each frame waited for or given back"
+	# A frame may go only while each one has 20 ms more than the buffer's depth asks for, so that
+	# much always stays, unless J's frames come later. A client that gives back more has to wait
+	# for frames again, but not until several seconds after this: its delay shows it, held does not.
+	delay_needed=$((20 * $(json_number "$delay_stats" depth)))
+	awk -v after="$delay_after" -v needed="$delay_needed" -v later="$sent_later" \
+		'BEGIN { exit !(after + 20 * later > needed - 10) }' ||
+		fail "[delay] $delay_after ms at the end: more was given back than the $delay_needed ms" \
+			"that the jitter buffer needs"
 	for heard in "$device_file 2" "$file_file 1"; do
 		read -r heard_file heard_channels <<<"$heard"
 		"$check_bin" "$heard_file" --channels "$heard_channels" --freq "$tone_hz" \
