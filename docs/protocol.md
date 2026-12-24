@@ -549,9 +549,15 @@ with `ClientAdminListRooms`, also rooms they are not in, and so get no room even
   fetches them (`ClientAdminFetchRoomPermissions`), so each recipient reads only what the server
   lets it read. A client fetches the list once more when a change arrives while a fetch is out,
   takes a deleted room off its lists at once, and closes an Edit form open on an edited room (as
-  `ServerEditRoom` does for members). A Permissions page without unsaved changes takes the new
-  grants; one with unsaved changes keeps them and says "Someone else changed these permissions.
-  Saving replaces their change with yours."
+  `ServerEditRoom` does for members).
+- The event says neither who changed the grants nor what they were, and the requester of a
+  change gets it like everyone, after its `ServerAdminRoomPermissions`. A Permissions page
+  therefore fetches the grants on every event and compares: unchanged ones (its own save, an
+  edit of the room) leave it alone, changed ones replace what it shows, with "Changed by another
+  manager. Reloaded." when that drops unsaved changes. A save waits for a fetch that is out.
+  `ClientAdminSetRoomPermissions` carries no expected version, so a save that crosses another
+  one still replaces it; the event arriving before the save's own answer tells the page, which
+  says so.
 - The events members already get (`ServerEditRoom`, `ServerDeleteRoom`,
   `ServerRoomMembershipChanged`, a fresh `ServerListRooms`) are unchanged; a manager who is a
   member gets both.
