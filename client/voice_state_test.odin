@@ -901,6 +901,7 @@ TestVoiceDevices :: struct {
 	captureName:     string, // the devices last opened, "" for none
 	captureMutex:    sync.Mutex, // for captureName, which the voice thread asks for
 	movesOnAsk:      string, // the default, right after captureName was asked for once
+	leftOnAsk:       i32, // the bytes that the stream still had then
 	nameless:        bool, // the microphone in use has no name
 	playbackName:    string,
 }
@@ -999,6 +1000,7 @@ testVoiceDevices :: proc(t: ^testing.T) -> TestVoiceDevices {
 			name := devices.nameless ? "" : devices.captureName
 			if devices.movesOnAsk != "" {
 				devices.captureName, devices.movesOnAsk = devices.movesOnAsk, ""
+				devices.leftOnAsk = SDL.GetAudioStreamAvailable(stream)
 				testVoicePutTone(stream)
 			}
 			return name
@@ -2072,6 +2074,13 @@ testVoiceHoldsAMicrophoneNobodySaw :: proc(t: ^testing.T) {
 	testVoicePutTone(engine.captureStream, common.VOICE_FRAME_SAMPLES)
 	sent := testVoiceSentAfterTone(t, &state)
 	testing.expectf(t, sent == 1, "expected only the user's own frame to go out, got %d", sent)
+	sync.mutex_guard(&devices.captureMutex)
+	testing.expectf(
+		t,
+		devices.leftOnAsk == 0,
+		"expected the frame read before the question, got %d bytes that were still there",
+		devices.leftOnAsk,
+	)
 }
 
 // SDL connects the stream to another microphone while voice is being opened, after the engine has
