@@ -380,7 +380,9 @@ Every envelope carries an Ed25519 signature, so a recipient can prove to a third
 sender wrote the message. Without a signature, anyone who knows the recipient's public key could
 seal a message "from" anyone. Deniable authentication (the Signal approach) needs interactive
 key agreement and ratchets, which conflict with history that is re-read from the server. Accepted
-for this design; section 11 records it.
+for this design, and confirmed by the maintainer on 2026-12-24 (#87): signatures are also what
+stops the server from forging messages (#82, #90), and what lets a reported message be checked
+(section 11).
 
 ### 4.4 Plaintext and padding
 
@@ -920,20 +922,26 @@ had while they were open; the sections named carry the details.
 
 ## 11. Later steps
 
-- **MLS (RFC 9420)** for large rooms or post-compromise security. The server would act as the
-  Delivery Service that orders commits, which it already does for the member log; the log of 6.2
-  maps onto MLS commits. It needs an Odin implementation of TreeKEM and the MLS key schedule, or a
-  binding to OpenMLS or mlspp.
-- **Forward secrecy:** a local encrypted message cache, then deleting chain and message keys after
-  use, and shorter chains.
-- **Key backup:** the encryption and identity keys exported under a passphrase (`argon2id`), so a
-  lost `config.json` is recoverable.
-- **More than one device per account**, each with its own keys: today a second device is a copy of
-  the profile.
-- **Message franking** for verifiable abuse reports in encrypted rooms.
-- **Deniable authentication** in place of signatures.
-- **Post-quantum key agreement:** ML-KEM (`core:crypto/mlkem`) next to X25519 in the envelope's key
-  wrap.
+Each has its own issue. #87 collected the last four until the maintainer decided them on
+2026-12-24.
+
+- **Forward secrecy (#85):** a local encrypted message cache, then deleting chain and message keys
+  after use, and shorter chains.
+- **Key backup (#84):** the encryption and identity keys exported under a passphrase (`argon2id`),
+  so a lost `config.json` is recoverable.
+- **More than one device per account (#86)**, each with its own keys: today a second device is a
+  copy of the profile.
+- **MLS (RFC 9420, #268)** for post-compromise security and larger rooms, as a native Odin
+  implementation of TreeKEM and the MLS key schedule, not a binding to OpenMLS or mlspp. The server
+  would act as the Delivery Service that orders commits, which it already does for the member log;
+  the log of 6.2 maps onto MLS commits. It waits until after a release: the 100-member cap (Q6) is
+  no real limit for the servers HayChat is for.
+- **Reporting a message (#267)** in place of message franking. Every message is signed by its
+  sender, so a reader who discloses one message's key lets an admin check who wrote it and what it
+  says. That needs a report flow, not new cryptography.
+- **Deniable authentication** in place of signatures: dropped, signatures stay (4.3).
+- **Post-quantum key agreement:** done in round #243 (`docs/plan/2026-12-04-post-quantum.md`), for
+  the transport, the key bundle and the envelope. Hybrid signatures are #255.
 
 ## 12. Test plan
 
