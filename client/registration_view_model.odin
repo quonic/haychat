@@ -3,6 +3,7 @@ package client
 import "../common"
 import "core:fmt"
 import "core:mem"
+import "core:slice"
 import "core:strings"
 
 // View models for registration (protocol 25, #43 G2): the sign-up screen and the Admin
@@ -250,7 +251,9 @@ AdminRequestRow :: struct {
 	requestID:    int,
 	label:        string, // The name it asked for
 	reason:       string,
-	detail:       string, // Code, inviter, when (view allocator)
+	detail:       string, // Code, when (view allocator)
+	// Who decided, when, and the reason given (view allocator), "" while pending.
+	decision:     string,
 	pending:      bool,
 	statusLabel:  string,
 	decisionOpen: bool,
@@ -294,7 +297,19 @@ RegistrationAdminView :: struct {
 	requestsLoaded: bool,
 	requests:      []AdminRequestRow,
 	pendingCount:  int,
+	// Pending or All (#107); id is 1 for All.
+	showDecided:    bool,
+	requestChoices: []AdminInviteChoice,
+	// Instead of rows, and what the list leaves out, under it (view allocator).
+	requestsEmpty:  string,
+	requestNotes:   []string,
 }
+
+// Under All: what the server's list cannot show. It deletes an approved request with the
+// account it became, so its list ends with the approvals nobody has used yet.
+REGISTRATION_APPROVED_DROPPED_NOTE ::
+	"The server drops an approved request once the account exists. The ones approved while " +
+	"HayChat was running stay listed here."
 
 @(private = "file")
 inviteDetail :: proc(
@@ -398,6 +413,91 @@ inviteRoomChoices :: proc(
 	return choices[:]
 }
 
+// "Approved by alice · 2026-12-24 10:05 UTC", with " · Reason: …" when one was given; "" for a
+// pending request.
+@(private = "file")
+registrationDecisionText :: proc(
+	state: ^State,
+	serverID: int,
+	request: common.RegistrationRequestSummary,
+	allocator := context.temp_allocator,
+) -> string {
+	verb := ""
+	switch request.status {
+	case .None, .Pending:
+		return ""
+	case .Approved:
+		verb = "Approved"
+	case .Declined:
+		verb = "Declined"
+	}
+	// Nobody: the server declined it itself, an approved request whose room was gone (#115).
+	decider := "the server"
+	if request.decidedBy > 0 {
+		nickname := ""
+		if index := State_serverDirectCacheIndex(state^, serverID); index >= 0 {
+			nickname = ServerDirectCache_peerNickname(
+				&state.serverDirectCaches[index],
+				request.decidedBy,
+			)
+		}
+		decider = userLabel(nickname, request.decidedBy)
+		if request.decidedBy == State_selfUserID(state, serverID) {
+			decider = "you"
+		}
+	}
+	builder := strings.builder_make(allocator)
+	fmt.sbprintf(&builder, "%s by %s", verb, decider)
+	if len(request.decidedAt) > 0 {
+		fmt.sbprintf(&builder, " · %s", attachmentRemovalTimeText(request.decidedAt))
+	}
+	if len(request.decisionReason) > 0 {
+		fmt.sbprintf(&builder, " · Reason: %s", request.decisionReason)
+	}
+	return strings.to_string(builder)
+}
+
+// What the list of sign-up requests does not show, one sentence each.
+@(private = "file")
+registrationRequestNotes :: proc(
+	cache: ServerRegistrationCache,
+	listedPending: int,
+	allocator := context.temp_allocator,
+) -> []string {
+	notes := make([dynamic]string, 0, 3, allocator)
+	// Today's server lists every pending request; the protocol lets it cut them.
+	if cache.requestsLoaded && listedPending < cache.pendingCount {
+		append(
+			&notes,
+			fmt.aprintf(
+				"Only %d of %d pending requests are listed.",
+				listedPending,
+				cache.pendingCount,
+				allocator = allocator,
+			),
+		)
+	}
+	if !cache.showDecided {
+		return notes[:]
+	}
+	if !cache.decidedLoaded {
+		append(&notes, "The decided requests have not arrived yet.")
+		return notes[:]
+	}
+	if cache.decidedCut {
+		append(
+			&notes,
+			fmt.aprintf(
+				"Only the newest %d decided requests are listed.",
+				common.REGISTRATION_REQUESTS_LIST_MAX,
+				allocator = allocator,
+			),
+		)
+	}
+	append(&notes, REGISTRATION_APPROVED_DROPPED_NOTE)
+	return notes[:]
+}
+
 buildRegistrationAdminView :: proc(
 	state: ^State,
 	serverID: int,
@@ -495,16 +595,26 @@ buildRegistrationAdminView :: proc(
 	}
 	if view.showRequests {
 		view.requestsLoaded = cache.requestsLoaded
+		view.showDecided = cache.showDecided
+		choices := make([]AdminInviteChoice, 2, allocator)
+		choices[0] = {id = 0, label = "Pending", checked = !cache.showDecided, enabled = true}
+		choices[1] = {id = 1, label = "All", checked = cache.showDecided, enabled = true}
+		view.requestChoices = choices
 		rows := make([dynamic]AdminRequestRow, 0, allocator)
+		listedPending := 0
 		for request in cache.requests {
+			pending := request.status == .Pending
+			if pending {
+				listedPending += 1
+			} else if !cache.showDecided &&
+			   !slice.contains(cache.decidedInView[:], request.id) {
+				continue
+			}
 			builder := strings.builder_make(allocator)
 			if len(request.inviteNote) > 0 {
 				fmt.sbprintf(&builder, "Code: %s · ", request.inviteNote)
 			}
-			fmt.sbprintf(&builder, "asked %s", request.createdAt)
-			if request.status == .Declined && len(request.decisionReason) > 0 {
-				fmt.sbprintf(&builder, " · declined: %s", request.decisionReason)
-			}
+			fmt.sbprintf(&builder, "asked %s", attachmentRemovalTimeText(request.createdAt))
 			statusLabel := ""
 			switch request.status {
 			case .None, .Pending:
@@ -521,13 +631,23 @@ buildRegistrationAdminView :: proc(
 					label = len(request.nickname) > 0 ? request.nickname : "(no name)",
 					reason = request.reason,
 					detail = strings.to_string(builder),
-					pending = request.status == .Pending,
+					decision = registrationDecisionText(state, serverID, request, allocator),
+					pending = pending,
 					statusLabel = statusLabel,
-					decisionOpen = state.decisionForm.requestID == request.id,
+					decisionOpen = pending && State_decisionFormIsFor(state, serverID, request.id),
 				},
 			)
 		}
 		view.requests = rows[:]
+		switch {
+		case !cache.requestsLoaded:
+			view.requestsEmpty = "The request list has not arrived yet."
+		case cache.showDecided:
+			view.requestsEmpty = "No sign-up requests."
+		case:
+			view.requestsEmpty = "No pending sign-up requests."
+		}
+		view.requestNotes = registrationRequestNotes(cache^, listedPending, allocator)
 	}
 	return
 }

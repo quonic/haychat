@@ -281,7 +281,7 @@ testRoomPermissionsPageSendsThroughTheBridge :: proc(t: ^testing.T) {
 		&state,
 		2404,
 		2,
-		{.SpeakInVoice},
+		saved.everyone,
 		{{roleId = ROOM_PERMISSIONS_TEST_ROLE, permissions = {.SendMessages, .EditRoom}}},
 		nil,
 		{.SendMessages, .EditRoom},
@@ -290,7 +290,7 @@ testRoomPermissionsPageSendsThroughTheBridge :: proc(t: ^testing.T) {
 		t,
 		state.roomEditor.pending == .None &&
 		state.roomEditor.notice == "Saved the room's permissions." &&
-		state.roomEditor.grantsEveryone == {.SpeakInVoice},
+		state.roomEditor.grantsEveryone == saved.everyone,
 		"expected the answer to finish the save",
 	)
 }
@@ -472,79 +472,712 @@ testHeadlessRoomPermissionCommandsAndEvents :: proc(t: ^testing.T) {
 	)
 }
 
-// Protocol 31 (#73): someone else's change of a room's grants reaches an open Permissions page:
-// without unsaved changes the page takes the new grants, with them it keeps them and says so.
+// ── Following other managers (#112) ───────────────────────────────
+
+// Takes the bridge for one test and gives it back.
+@(private = "file")
+roomPermissionsTestUseBridge :: proc() {
+	sync.mutex_lock(&roomPermissionsBridgeTestMutex)
+	roomPermissionsSendBridge = roomPermissionsBridgeTestStub
+}
+
+@(private = "file")
+roomPermissionsTestRestoreBridge :: proc() {
+	roomPermissionsSendBridge = ClientServerTransport_sendRoomPermissions
+	delete(roomPermissionsBridgeTestRequests)
+	roomPermissionsBridgeTestRequests = nil
+	sync.mutex_unlock(&roomPermissionsBridgeTestMutex)
+}
+
+// ServerAdminRoomChanged for the room #stage (2) of these tests.
+@(private = "file")
+roomPermissionsTestChanged :: proc(
+	state: ^State,
+	serverID: int,
+	change: common.AdminRoomChange = .Permissions,
+) {
+	event := ClientTransportRuntimeEvent {
+		kind            = .AdminRoomChanged,
+		serverID        = serverID,
+		roomID          = 2,
+		adminRoomChange = change,
+	}
+	State_applyRuntimeEvent(state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+// The server's answer with these grants of @everyone in #stage.
+@(private = "file")
+roomPermissionsTestAnswer :: proc(
+	state: ^State,
+	serverID: int,
+	everyone: common.RoomPermissions,
+	roles: []common.RoomRoleGrant = nil,
+) {
+	roomPermissionsTestGrants(state, serverID, 2, everyone, roles, nil, {})
+}
+
+// The Permissions page of #stage, open and loaded with everyone's grants.
+@(private = "file")
+roomPermissionsTestOpenPage :: proc(
+	serverID: int,
+	everyone: common.RoomPermissions,
+) -> State {
+	state := roomPermissionsTestState(serverID, {.ManageRooms})
+	testApplyNamedRooms(&state, serverID, {id = 1, name = "general"}, {id = 2, name = "stage"})
+	State_openRoomPermissions(&state, serverID, 2)
+	roomPermissionsTestAnswer(&state, serverID, everyone)
+	assert(
+		len(roomPermissionsBridgeTestRequests) == 1 &&
+		state.roomEditor.grantsLoaded &&
+		State_roomGrantsUnanswered(&state, serverID, 2) == 0,
+		"expected the page loaded after one fetch",
+	)
+	return state
+}
+
+// A refused request on the server: any request, since the error does not say which.
+@(private = "file")
+roomPermissionsTestError :: proc(state: ^State, serverID: int, message: string) {
+	event := ClientTransportRuntimeEvent {
+		kind     = .ProtocolError,
+		serverID = serverID,
+		message  = strings.clone(message),
+	}
+	State_applyRuntimeEvent(state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+// The page of #stage waits for nothing and has nothing to ask for.
+@(private = "file")
+roomPermissionsTestExpectIdle :: proc(
+	t: ^testing.T,
+	state: ^State,
+	serverID: int,
+	loc := #caller_location,
+) {
+	editor := &state.roomEditor
+	unanswered := State_roomGrantsUnanswered(state, serverID, 2)
+	testing.expect(
+		t,
+		unanswered == 0 &&
+		!editor.grantsStale &&
+		!editor.grantsSaveQueued &&
+		editor.pending == .None,
+		fmt.tprintf("expected an idle page, got %d unanswered and %v", unanswered, editor^),
+		loc = loc,
+	)
+}
+
+@(private = "file")
+roomPermissionsTestExpectSent :: proc(
+	t: ^testing.T,
+	requests, saves: int,
+	loc := #caller_location,
+) {
+	gotRequests, gotSaves := roomPermissionsTestSent()
+	testing.expect(
+		t,
+		gotRequests == requests && gotSaves == saves,
+		fmt.tprintf(
+			"expected %d requests, %d of them saves, got %d and %d",
+			requests,
+			saves,
+			gotRequests,
+			gotSaves,
+		),
+		loc = loc,
+	)
+}
+
+// How many requests went out, how many of them saves.
+@(private = "file")
+roomPermissionsTestSent :: proc() -> (requests: int, saves: int) {
+	for request in roomPermissionsBridgeTestRequests {
+		saves += request.set ? 1 : 0
+	}
+	return len(roomPermissionsBridgeTestRequests), saves
+}
+
+// Someone else's change reaches an open page: without unsaved changes it reloads quietly, with
+// them it reloads and says so, so a save never replaces a change the page has not shown.
 @(test)
 testRoomPermissionsPageFollowsAnotherManagersChange :: proc(t: ^testing.T) {
-	_ = t
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&roomPermissionsBridgeTestMutex)
-	defer sync.mutex_unlock(&roomPermissionsBridgeTestMutex)
-	roomPermissionsSendBridge = roomPermissionsBridgeTestStub
-	defer {
-		roomPermissionsSendBridge = ClientServerTransport_sendRoomPermissions
-		delete(roomPermissionsBridgeTestRequests)
-		roomPermissionsBridgeTestRequests = nil
+	roomPermissionsTestUseBridge()
+	defer roomPermissionsTestRestoreBridge()
+	state := roomPermissionsTestOpenPage(2407, common.ROOM_PERMISSIONS_DEFAULT)
+	defer State_deinit(&state)
+	editor := &state.roomEditor
+
+	// A membership change says nothing about grants.
+	roomPermissionsTestChanged(&state, 2407, .Members)
+	testing.expect_value(t, len(roomPermissionsBridgeTestRequests), 1)
+
+	// Without unsaved changes: fetched, shown, and nothing said.
+	roomPermissionsTestChanged(&state, 2407)
+	testing.expect_value(t, len(roomPermissionsBridgeTestRequests), 2)
+	testing.expect(
+		t,
+		!roomPermissionsBridgeTestRequests[1].set &&
+		roomPermissionsBridgeTestRequests[1].roomID == 2,
+		"expected a fetch of the room's grants",
+	)
+	roomPermissionsTestAnswer(&state, 2407, {.SendMessages})
+	testing.expect_value(t, editor.grantsEveryone, common.RoomPermissions{.SendMessages})
+	testing.expect_value(t, editor.notice, "")
+
+	// With them: the other manager's grants replace the draft, with the note.
+	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
+	State_toggleRoomEditorGrant(&state, ROOM_PERMISSIONS_TEST_ROLE, .AttachFiles)
+	roomPermissionsTestChanged(&state, 2407)
+	roomPermissionsTestAnswer(&state, 2407, {.AttachFiles})
+	testing.expect_value(t, editor.grantsEveryone, common.RoomPermissions{.AttachFiles})
+	testing.expect(
+		t,
+		roomEditorGrantsMatch(editor, State_findRoomGrants(&state, 2407, 2)^),
+		"expected no unsaved change left",
+	)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_RELOADED_NOTE)
+
+	// The note stays through another quiet reload, until the user goes on.
+	roomPermissionsTestChanged(&state, 2407)
+	roomPermissionsTestAnswer(&state, 2407, {.SpeakInVoice})
+	testing.expect_value(t, editor.grantsEveryone, common.RoomPermissions{.SpeakInVoice})
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_RELOADED_NOTE)
+	State_toggleRoomEditorGrant(&state, 0, .SendMessages)
+	testing.expect_value(t, editor.notice, "")
+
+	// The other manager made the very change this page has unsaved: nothing was lost.
+	roomPermissionsTestChanged(&state, 2407)
+	roomPermissionsTestAnswer(&state, 2407, {.SpeakInVoice, .SendMessages})
+	testing.expect_value(t, editor.notice, "")
+
+	// A change that left the grants as they were (an edit of the room) keeps the draft.
+	State_toggleRoomEditorGrant(&state, 0, .AttachFiles)
+	roomPermissionsTestChanged(&state, 2407, .Edited)
+	roomPermissionsTestAnswer(&state, 2407, {.SpeakInVoice, .SendMessages})
+	testing.expect_value(
+		t,
+		editor.grantsEveryone,
+		common.RoomPermissions{.SpeakInVoice, .SendMessages, .AttachFiles},
+	)
+	testing.expect_value(t, editor.notice, "")
+
+	// A deletion closes the page and forgets the grants.
+	roomPermissionsTestChanged(&state, 2407, .Deleted)
+	testing.expect_value(t, editor.mode, RoomEditorMode.Closed)
+	testing.expect(
+		t,
+		State_findRoomGrants(&state, 2407, 2) == nil,
+		"expected the grants forgotten",
+	)
+}
+
+// This client's own save is announced to it like anyone's: the page keeps "Saved" and whatever
+// the user changed since.
+@(test)
+testRoomPermissionsPageKnowsItsOwnSave :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	roomPermissionsTestUseBridge()
+	defer roomPermissionsTestRestoreBridge()
+	state := roomPermissionsTestOpenPage(2404, common.ROOM_PERMISSIONS_DEFAULT)
+	defer State_deinit(&state)
+	editor := &state.roomEditor
+
+	saved := common.ROOM_PERMISSIONS_DEFAULT - {.SendMessages}
+	State_toggleRoomEditorGrant(&state, 0, .SendMessages)
+	State_saveRoomEditorPermissions(&state)
+	testing.expect_value(t, editor.pending, RoomEditorPending.Permissions)
+	// The server's order: the answer, then the notice about the save.
+	roomPermissionsTestAnswer(&state, 2404, saved)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_NOTE)
+	roomPermissionsTestChanged(&state, 2404)
+	requests, saves := roomPermissionsTestSent()
+	testing.expect(
+		t,
+		requests == 3 && saves == 1,
+		fmt.tprintf("expected the grants fetched again, got %d and %d", requests, saves),
+	)
+	roomPermissionsTestAnswer(&state, 2404, saved)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_NOTE)
+
+	// Going on before the notice's answer comes keeps the new changes too.
+	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
+	State_saveRoomEditorPermissions(&state)
+	saved -= {.SpeakInVoice}
+	roomPermissionsTestAnswer(&state, 2404, saved)
+	roomPermissionsTestChanged(&state, 2404)
+	State_toggleRoomEditorGrant(&state, 0, .AttachFiles)
+	roomPermissionsTestAnswer(&state, 2404, saved)
+	testing.expect_value(t, editor.grantsEveryone, saved - {.AttachFiles})
+	testing.expect_value(t, editor.notice, "")
+	roomPermissionsTestExpectIdle(t, &state, 2404)
+}
+
+// A save never overtakes a change the page is still hearing about, and one that crossed it on
+// the way to the server is reported.
+@(test)
+testRoomPermissionsSaveAndAnotherManagersChange :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	roomPermissionsTestUseBridge()
+	defer roomPermissionsTestRestoreBridge()
+	state := roomPermissionsTestOpenPage(2405, common.ROOM_PERMISSIONS_DEFAULT)
+	defer State_deinit(&state)
+	editor := &state.roomEditor
+
+	// Save while the notice's fetch runs: it waits, and goes when the answer drops the draft.
+	State_toggleRoomEditorGrant(&state, 0, .SendMessages)
+	roomPermissionsTestChanged(&state, 2405)
+	State_saveRoomEditorPermissions(&state)
+	_, saves := roomPermissionsTestSent()
+	testing.expect(
+		t,
+		saves == 0 && editor.grantsSaveQueued,
+		"expected the save to wait for the grants",
+	)
+	view := buildRoomPermissionsView(&state)
+	testing.expect(t, view.busy && view.saveLabel == "Saving…", "expected the page busy")
+	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
+	testing.expect(
+		t,
+		.SpeakInVoice in editor.grantsEveryone,
+		"expected no change to the draft being saved",
+	)
+	roomPermissionsTestAnswer(&state, 2405, {.AttachFiles})
+	_, saves = roomPermissionsTestSent()
+	testing.expect(
+		t,
+		saves == 0 && !editor.grantsSaveQueued && editor.pending == .None,
+		"expected the stale save dropped",
+	)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_RELOADED_NOTE)
+	testing.expect_value(t, editor.grantsEveryone, common.RoomPermissions{.AttachFiles})
+
+	// The same with an answer that changes nothing: the save follows it.
+	State_toggleRoomEditorGrant(&state, 0, .SendMessages)
+	roomPermissionsTestChanged(&state, 2405, .Edited)
+	State_saveRoomEditorPermissions(&state)
+	roomPermissionsTestAnswer(&state, 2405, {.AttachFiles})
+	_, saves = roomPermissionsTestSent()
+	testing.expect(
+		t,
+		saves == 1 && editor.pending == .Permissions,
+		"expected the queued save sent after the answer",
+	)
+
+	// Someone else's notice before this save's answer: this save replaced theirs.
+	roomPermissionsTestChanged(&state, 2405)
+	requests, _ := roomPermissionsTestSent()
+	roomPermissionsTestAnswer(&state, 2405, {.AttachFiles, .SendMessages})
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_OVER_NOTE)
+	after, _ := roomPermissionsTestSent()
+	testing.expect_value(t, after, requests + 1)
+	// This save's own notice and both fetches change nothing any more.
+	roomPermissionsTestChanged(&state, 2405)
+	roomPermissionsTestAnswer(&state, 2405, {.AttachFiles, .SendMessages})
+	roomPermissionsTestAnswer(&state, 2405, {.AttachFiles, .SendMessages})
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_OVER_NOTE)
+	roomPermissionsTestExpectIdle(t, &state, 2405)
+
+	// An edit of the room announced meanwhile (its name, say) is nobody's save.
+	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
+	State_saveRoomEditorPermissions(&state)
+	testing.expect_value(t, editor.pending, RoomEditorPending.Permissions)
+	roomPermissionsTestChanged(&state, 2405, .Edited)
+	all := common.RoomPermissions{.AttachFiles, .SendMessages, .SpeakInVoice}
+	roomPermissionsTestAnswer(&state, 2405, all)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_NOTE)
+	roomPermissionsTestAnswer(&state, 2405, all)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_NOTE)
+
+	// Two notices in a row: one fetch at a time, and one more after the first answer, which
+	// may be older than the second change.
+	before, _ := roomPermissionsTestSent()
+	roomPermissionsTestChanged(&state, 2405)
+	roomPermissionsTestChanged(&state, 2405)
+	after, _ = roomPermissionsTestSent()
+	testing.expect_value(t, after, before + 1)
+	roomPermissionsTestAnswer(&state, 2405, {.SendMessages})
+	after, _ = roomPermissionsTestSent()
+	testing.expect_value(t, after, before + 2)
+	roomPermissionsTestAnswer(&state, 2405, {.SpeakInVoice})
+	testing.expect_value(t, editor.grantsEveryone, common.RoomPermissions{.SpeakInVoice})
+}
+
+// The page also follows what no notice tells it: a role deleted under it, a new session, and
+// losing the right to it.
+@(test)
+testRoomPermissionsPageFollowsRolesAndSessions :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	roomPermissionsTestUseBridge()
+	defer roomPermissionsTestRestoreBridge()
+	state := roomPermissionsTestOpenPage(2406, common.ROOM_PERMISSIONS_DEFAULT)
+	defer State_deinit(&state)
+	editor := &state.roomEditor
+
+	State_roleDeleted(&state, 2406, ROOM_PERMISSIONS_TEST_ROLE)
+	testing.expect_value(t, len(roomPermissionsBridgeTestRequests), 2)
+	roomPermissionsTestAnswer(&state, 2406, common.ROOM_PERMISSIONS_DEFAULT)
+
+	// The session drops with a fetch in flight: the next one asks again.
+	State_toggleRoomEditorGrant(&state, 0, .SendMessages)
+	roomPermissionsTestChanged(&state, 2406)
+	State_roomEditorConnectionReset(&state, 2406)
+	testing.expect(
+		t,
+		State_roomGrantsUnanswered(&state, 2406, 2) == 0 && len(editor.error) == 0,
+		"expected the request forgotten without an error",
+	)
+	before := len(roomPermissionsBridgeTestRequests)
+	event := ClientTransportRuntimeEvent {
+		kind        = .Connected,
+		serverID    = 2406,
+		userID      = ROOM_PERMISSIONS_TEST_SELF,
+		nickname    = strings.clone(state.config.display_name),
+		permissions = {.ManageRooms},
 	}
-	changed := proc(state: ^State, change: common.AdminRoomChange) {
+	State_applyRuntimeEvent(&state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+	testing.expect_value(t, len(roomPermissionsBridgeTestRequests), before + 1)
+	roomPermissionsTestAnswer(&state, 2406, {.SpeakInVoice})
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_RELOADED_NOTE)
+
+	// A queued save dies with the session, with an error that says so.
+	State_toggleRoomEditorGrant(&state, 0, .SendMessages)
+	roomPermissionsTestChanged(&state, 2406)
+	State_saveRoomEditorPermissions(&state)
+	State_roomEditorConnectionReset(&state, 2406)
+	testing.expect(
+		t,
+		!editor.grantsSaveQueued && len(editor.error) > 0,
+		"expected the queued save dropped with an error",
+	)
+
+	// ManageRooms taken away: the page is not this account's to use any more.
+	updated := ClientTransportRuntimeEvent {
+		kind     = .AccountUpdated,
+		serverID = 2406,
+		userID   = ROOM_PERMISSIONS_TEST_SELF,
+		nickname = strings.clone(state.config.display_name),
+	}
+	State_applyRuntimeEvent(&state, &updated)
+	ClientTransportRuntimeEvent_deinit(&updated)
+	testing.expect_value(t, editor.mode, RoomEditorMode.Closed)
+}
+
+// A protocol error names no request. One about something else must not let a save out before the
+// page has heard of a change, nor pass a fetch's answer off as the save's.
+@(test)
+testRoomPermissionsSurviveAnUnrelatedError :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	roomPermissionsTestUseBridge()
+	defer roomPermissionsTestRestoreBridge()
+	first := common.RoomPermissions{.SendMessages}
+	state := roomPermissionsTestOpenPage(2408, first)
+	defer State_deinit(&state)
+	editor := &state.roomEditor
+
+	// With nothing asked for, an error is nothing to the page.
+	roomPermissionsTestError(&state, 2408, "You cannot send messages in this room")
+	roomPermissionsTestExpectSent(t, 1, 0)
+	testing.expect_value(t, editor.error, "")
+
+	// Another manager's change is being fetched when a chat message is refused. The page asks
+	// once more, since the error may have been the fetch's, and Save still waits.
+	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
+	roomPermissionsTestChanged(&state, 2408)
+	roomPermissionsTestError(&state, 2408, "You cannot send messages in this room")
+	roomPermissionsTestExpectSent(t, 3, 0)
+	State_saveRoomEditorPermissions(&state)
+	roomPermissionsTestExpectSent(t, 3, 0)
+	testing.expect(t, editor.grantsSaveQueued, "expected the save to wait")
+	testing.expect_value(t, editor.error, "")
+	theirs := common.RoomPermissions{.AttachFiles}
+	roomPermissionsTestAnswer(&state, 2408, theirs)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_RELOADED_NOTE)
+	testing.expect_value(t, editor.grantsEveryone, theirs)
+	roomPermissionsTestExpectSent(t, 3, 0)
+	// The second fetch's answer says the same.
+	roomPermissionsTestAnswer(&state, 2408, theirs)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_RELOADED_NOTE)
+	roomPermissionsTestExpectIdle(t, &state, 2408)
+
+	// The error comes while Save waits: the save follows the first answer, which changed
+	// nothing, and the second fetch's answer is not taken for the save's.
+	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
+	mine := theirs + {.SpeakInVoice}
+	roomPermissionsTestChanged(&state, 2408, .Edited)
+	State_saveRoomEditorPermissions(&state)
+	roomPermissionsTestError(&state, 2408, "Attachment not found")
+	testing.expect(t, editor.grantsSaveQueued, "expected the save to go on waiting")
+	roomPermissionsTestExpectSent(t, 5, 0)
+	roomPermissionsTestAnswer(&state, 2408, theirs)
+	roomPermissionsTestExpectSent(t, 6, 1)
+	roomPermissionsTestAnswer(&state, 2408, theirs)
+	testing.expect_value(t, editor.pending, RoomEditorPending.Permissions)
+	testing.expect_value(t, editor.notice, "")
+	testing.expect_value(t, editor.grantsEveryone, mine)
+	roomPermissionsTestAnswer(&state, 2408, mine)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_NOTE)
+	roomPermissionsTestExpectIdle(t, &state, 2408)
+
+	// The same, but the second fetch found another manager's change, which the save on its way
+	// replaces: that is said.
+	State_toggleRoomEditorGrant(&state, 0, .SendMessages)
+	last := mine + {.SendMessages}
+	roomPermissionsTestChanged(&state, 2408, .Edited)
+	State_saveRoomEditorPermissions(&state)
+	roomPermissionsTestError(&state, 2408, "Attachment not found")
+	roomPermissionsTestAnswer(&state, 2408, mine)
+	testing.expect_value(t, editor.pending, RoomEditorPending.Permissions)
+	roomPermissionsTestAnswer(&state, 2408, {.ShareCamera})
+	testing.expect_value(t, editor.pending, RoomEditorPending.Permissions)
+	testing.expect_value(t, editor.grantsEveryone, last)
+	roomPermissionsTestAnswer(&state, 2408, last)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_OVER_NOTE)
+	testing.expect_value(t, editor.grantsEveryone, last)
+
+	// The error comes while the save is on its way: it shows as the save's, until the save's
+	// answer proves it was not.
+	State_toggleRoomEditorGrant(&state, 0, .ShareCamera)
+	State_saveRoomEditorPermissions(&state)
+	roomPermissionsTestError(&state, 2408, "Attachment not found")
+	testing.expect_value(t, editor.error, "Attachment not found")
+	testing.expect_value(t, editor.pending, RoomEditorPending.None)
+	roomPermissionsTestAnswer(&state, 2408, last + {.ShareCamera})
+	testing.expect_value(t, editor.error, "")
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_NOTE)
+	roomPermissionsTestAnswer(&state, 2408, last + {.ShareCamera})
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_NOTE)
+	roomPermissionsTestExpectIdle(t, &state, 2408)
+}
+
+// Errors that were the page's own: a refused save keeps the unsaved changes and its reason, and
+// a server that refuses every fetch is not asked forever.
+@(test)
+testRoomPermissionsRefusedRequests :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	roomPermissionsTestUseBridge()
+	defer roomPermissionsTestRestoreBridge()
+	saved := common.RoomPermissions{.SendMessages}
+	state := roomPermissionsTestOpenPage(2409, saved)
+	defer State_deinit(&state)
+	editor := &state.roomEditor
+	draft := saved + {.SpeakInVoice}
+
+	// Refused: the page looks at the grants again, which did not change.
+	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
+	State_saveRoomEditorPermissions(&state)
+	roomPermissionsTestError(&state, 2409, "Invalid role request")
+	roomPermissionsTestExpectSent(t, 3, 1)
+	roomPermissionsTestAnswer(&state, 2409, saved)
+	testing.expect_value(t, editor.error, "Invalid role request")
+	testing.expect_value(t, editor.notice, "")
+	testing.expect_value(t, editor.grantsEveryone, draft)
+	roomPermissionsTestExpectIdle(t, &state, 2409)
+
+	// Refused after another manager's change: theirs is what the server has.
+	State_saveRoomEditorPermissions(&state)
+	roomPermissionsTestChanged(&state, 2409)
+	roomPermissionsTestError(&state, 2409, "Invalid role request")
+	saved = {.AttachFiles}
+	roomPermissionsTestAnswer(&state, 2409, saved)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_RELOADED_NOTE)
+	testing.expect_value(t, editor.error, "Invalid role request")
+	testing.expect_value(t, editor.grantsEveryone, saved)
+	roomPermissionsTestExpectIdle(t, &state, 2409)
+
+	// Every fetch is refused while Save waits: after the second error the page gives up and
+	// says why. Save asks again and goes on once there is an answer.
+	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
+	draft = saved + {.SpeakInVoice}
+	roomPermissionsTestChanged(&state, 2409)
+	State_saveRoomEditorPermissions(&state)
+	requests, saves := roomPermissionsTestSent()
+	roomPermissionsTestError(&state, 2409, "Database error")
+	roomPermissionsTestExpectSent(t, requests + 1, saves)
+	testing.expect(t, editor.grantsSaveQueued, "expected the save to wait for the second try")
+	roomPermissionsTestError(&state, 2409, "Database error")
+	roomPermissionsTestExpectSent(t, requests + 1, saves)
+	testing.expect(
+		t,
+		!editor.grantsSaveQueued && editor.error == "Database error",
+		"expected the save dropped with the reason",
+	)
+	State_saveRoomEditorPermissions(&state)
+	roomPermissionsTestExpectSent(t, requests + 2, saves)
+	testing.expect(
+		t,
+		editor.grantsSaveQueued && len(editor.error) == 0,
+		"expected Save to ask for the grants first",
+	)
+	roomPermissionsTestAnswer(&state, 2409, saved)
+	roomPermissionsTestExpectSent(t, requests + 3, saves + 1)
+	roomPermissionsTestAnswer(&state, 2409, draft)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_NOTE)
+	roomPermissionsTestExpectIdle(t, &state, 2409)
+
+	// A page that never got its grants says why, and still takes them if they come.
+	State_forgetRoomGrants(&state, 2409, 2)
+	State_openRoomPermissions(&state, 2409, 2)
+	roomPermissionsTestError(&state, 2409, "Database error")
+	testing.expect_value(t, editor.error, "")
+	roomPermissionsTestError(&state, 2409, "Database error")
+	testing.expect_value(t, editor.error, "Database error")
+	roomPermissionsTestAnswer(&state, 2409, {})
+	testing.expect(t, editor.grantsLoaded, "expected the page filled")
+	testing.expect_value(t, editor.error, "")
+	testing.expect_value(t, editor.notice, "")
+}
+
+// Requests for a room's grants come from more places than its open Permissions page. All of
+// them are answered alike, so a save waits for all of them.
+@(test)
+testRoomPermissionsSaveWaitsForEveryFetch :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	roomPermissionsTestUseBridge()
+	defer roomPermissionsTestRestoreBridge()
+	saved := common.RoomPermissions{.SendMessages}
+	state := roomPermissionsTestOpenPage(2407, saved)
+	defer State_deinit(&state)
+	editor := &state.roomEditor
+
+	// The Edit form asks, and so do two notices with no form open. The page opens on the grants
+	// this client had, before any of the three answers.
+	State_openRoomEditor(&state, 2)
+	State_closeRoomEditor(&state)
+	roomPermissionsTestChanged(&state, 2407)
+	roomPermissionsTestChanged(&state, 2407)
+	roomPermissionsTestExpectSent(t, 4, 0)
+	testing.expect_value(t, State_roomGrantsUnanswered(&state, 2407, 2), 3)
+	State_openRoomPermissions(&state, 2407, 2)
+	testing.expect_value(t, editor.grantsEveryone, saved)
+	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
+	State_saveRoomEditorPermissions(&state)
+	// The first two answers are older than the second change.
+	roomPermissionsTestAnswer(&state, 2407, saved)
+	roomPermissionsTestAnswer(&state, 2407, saved)
+	_, saves := roomPermissionsTestSent()
+	testing.expect(
+		t,
+		saves == 0 && editor.grantsSaveQueued,
+		"expected the save to wait for the third answer",
+	)
+	saved = {.AttachFiles}
+	roomPermissionsTestAnswer(&state, 2407, saved)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_RELOADED_NOTE)
+	testing.expect_value(t, editor.grantsEveryone, saved)
+	testing.expect(t, !editor.grantsSaveQueued, "expected the save dropped")
+	// The page's own fetch followed the ones before it.
+	roomPermissionsTestExpectSent(t, 5, 0)
+	roomPermissionsTestAnswer(&state, 2407, saved)
+	roomPermissionsTestExpectIdle(t, &state, 2407)
+
+	// Closed and opened again with a save on its way: its answer fills the new page and is not
+	// taken for a save of that page.
+	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
+	State_saveRoomEditorPermissions(&state)
+	State_openRoomPermissions(&state, 2407, 2)
+	State_toggleRoomEditorGrant(&state, 0, .ShareScreen)
+	State_saveRoomEditorPermissions(&state)
+	testing.expect(t, editor.grantsSaveQueued, "expected the second save to wait for the first")
+	saved = {.AttachFiles, .SpeakInVoice}
+	roomPermissionsTestAnswer(&state, 2407, saved)
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_RELOADED_NOTE)
+	testing.expect_value(t, editor.grantsEveryone, saved)
+	roomPermissionsTestAnswer(&state, 2407, saved)
+	roomPermissionsTestExpectIdle(t, &state, 2407)
+
+	// Answers about another room are not this one's.
+	State_toggleRoomEditorGrant(&state, 0, .ShareScreen)
+	roomPermissionsTestChanged(&state, 2407, .Edited)
+	State_saveRoomEditorPermissions(&state)
+	roomPermissionsTestGrants(&state, 2407, 1, {}, nil, nil, {})
+	testing.expect(t, editor.grantsSaveQueued, "expected the save to wait for its own room")
+	testing.expect_value(t, State_roomGrantsUnanswered(&state, 2407, 2), 1)
+}
+
+// "Replaced that" is about something that cannot be undone here, so it stays until the user
+// goes on, like the note about dropped changes; a plain "Saved" does not outlive newer grants.
+@(test)
+testRoomPermissionsNotesThroughAQuietReload :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	roomPermissionsTestUseBridge()
+	defer roomPermissionsTestRestoreBridge()
+	state := roomPermissionsTestOpenPage(2404, {.SendMessages})
+	defer State_deinit(&state)
+	editor := &state.roomEditor
+
+	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
+	State_saveRoomEditorPermissions(&state)
+	roomPermissionsTestAnswer(&state, 2404, {.SendMessages, .SpeakInVoice})
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_NOTE)
+	roomPermissionsTestChanged(&state, 2404)
+	roomPermissionsTestAnswer(&state, 2404, {.AttachFiles})
+	testing.expect_value(t, editor.notice, "")
+
+	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
+	State_saveRoomEditorPermissions(&state)
+	roomPermissionsTestChanged(&state, 2404)
+	roomPermissionsTestAnswer(&state, 2404, {.AttachFiles, .SpeakInVoice})
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_OVER_NOTE)
+	// The page's fetch after the save finds a still newer change.
+	roomPermissionsTestAnswer(&state, 2404, {.ShareCamera})
+	testing.expect_value(t, editor.grantsEveryone, common.RoomPermissions{.ShareCamera})
+	testing.expect_value(t, editor.notice, ROOM_PERMISSIONS_SAVED_OVER_NOTE)
+	State_toggleRoomEditorGrant(&state, 0, .ShareScreen)
+	testing.expect_value(t, editor.notice, "")
+}
+
+// EditRoom from a grant goes with the room list, and for a holder of ManageRoomMembers, who
+// lists every room, with that list: the Permissions page closes on whichever says so.
+@(test)
+testRoomPermissionsPageClosesWithTheRoomLists :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	roomPermissionsTestUseBridge()
+	defer roomPermissionsTestRestoreBridge()
+	editor := common.RoomPermissions{.SendMessages, .EditRoom}
+	state := roomPermissionsTestState(2405)
+	defer State_deinit(&state)
+	testApplyNamedRooms(
+		&state,
+		2405,
+		{id = 1, name = "general"},
+		{id = 2, name = "stage", myPermissions = editor},
+	)
+	State_openRoomPermissions(&state, 2405, 2)
+	testing.expect_value(t, state.roomEditor.mode, RoomEditorMode.Permissions)
+	testApplyNamedRooms(&state, 2405, {id = 1, name = "general"}, {id = 2, name = "stage"})
+	testing.expect_value(t, state.roomEditor.mode, RoomEditorMode.Closed)
+
+	adminRooms :: proc(state: ^State, permissions: common.RoomPermissions) {
 		event := ClientTransportRuntimeEvent {
-			kind            = .AdminRoomChanged,
-			serverID        = 2407,
-			roomID          = 2,
-			adminRoomChange = change,
+			kind     = .AdminRoomsReceived,
+			serverID = 2406,
 		}
+		append(
+			&event.adminRooms,
+			common.AdminRoomSummary {
+				room = {id = 2, name = strings.clone("stage"), myPermissions = permissions},
+			},
+		)
 		State_applyRuntimeEvent(state, &event)
 		ClientTransportRuntimeEvent_deinit(&event)
 	}
-
-	state := roomPermissionsTestState(2407, {.ManageRooms})
-	defer State_deinit(&state)
-	testApplyNamedRooms(&state, 2407, {id = 1, name = "general"}, {id = 2, name = "stage"})
-	State_openRoomPermissions(&state, 2407, 2)
-	roomPermissionsTestGrants(&state, 2407, 2, common.ROOM_PERMISSIONS_DEFAULT, nil, nil, {})
-	assert(
-		len(roomPermissionsBridgeTestRequests) == 1 && state.roomEditor.grantsLoaded,
-		"expected the page loaded after one fetch",
+	manager := roomPermissionsTestState(2406, {.ManageRoomMembers})
+	defer State_deinit(&manager)
+	testApplyNamedRooms(
+		&manager,
+		2406,
+		{id = 1, name = "general"},
+		{id = 2, name = "stage", myPermissions = editor},
 	)
-
-	// A membership change says nothing about grants.
-	changed(&state, .Members)
-	assert(len(roomPermissionsBridgeTestRequests) == 1, "expected no fetch for a member change")
-
-	// No unsaved changes: the page fetches and takes the other manager's grants.
-	changed(&state, .Permissions)
-	assert(
-		len(roomPermissionsBridgeTestRequests) == 2 &&
-		!roomPermissionsBridgeTestRequests[1].set &&
-		roomPermissionsBridgeTestRequests[1].roomID == 2,
-		fmt.tprintf("expected a fetch of the grants, got %v", roomPermissionsBridgeTestRequests),
-	)
-	roomPermissionsTestGrants(&state, 2407, 2, {.SendMessages}, nil, nil, {})
-	assert(
-		state.roomEditor.grantsEveryone == {.SendMessages} && len(state.roomEditor.notice) == 0,
-		fmt.tprintf("expected the page to show the new grants, got %v", state.roomEditor),
-	)
-
-	// Unsaved changes stay, with a note, while the cache takes the new grants.
-	State_toggleRoomEditorGrant(&state, 0, .SpeakInVoice)
-	changed(&state, .Permissions)
-	assert(
-		state.roomEditor.notice == ROOM_PERMISSIONS_CHANGED_ELSEWHERE_NOTE,
-		fmt.tprintf("expected the note, got %q", state.roomEditor.notice),
-	)
-	roomPermissionsTestGrants(&state, 2407, 2, {.AttachFiles}, nil, nil, {})
-	assert(
-		state.roomEditor.grantsEveryone == {.SendMessages, .SpeakInVoice},
-		fmt.tprintf("expected the unsaved draft kept, got %v", state.roomEditor.grantsEveryone),
-	)
-	grants := State_findRoomGrants(&state, 2407, 2)
-	assert(
-		grants != nil && grants.everyone == {.AttachFiles},
-		"expected the cached grants replaced",
-	)
-
-	// A deletion closes the page and forgets the grants.
-	changed(&state, .Deleted)
-	assert(state.roomEditor.mode == .Closed, "expected the page closed with its room")
-	assert(State_findRoomGrants(&state, 2407, 2) == nil, "expected the grants forgotten")
+	adminRooms(&manager, editor)
+	State_openRoomPermissions(&manager, 2406, 2)
+	// Out of the room: the list of every room still has the grant until it is fetched again.
+	testApplyNamedRooms(&manager, 2406, {id = 1, name = "general"})
+	testing.expect_value(t, manager.roomEditor.mode, RoomEditorMode.Permissions)
+	adminRooms(&manager, {.SendMessages})
+	testing.expect_value(t, manager.roomEditor.mode, RoomEditorMode.Closed)
 }

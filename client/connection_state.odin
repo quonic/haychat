@@ -295,6 +295,7 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 
 	State_resetPendingRequests(state, event.serverID, true)
 	State_requestRoomList(state, event.serverID)
+	State_refreshRoomEditorGrants(state, event.serverID)
 	State_requestDirectStateAfterConnect(state, event.serverID)
 	State_e2eeConnected(state, event.serverID)
 	// After the key store is loaded: messages queued for a key fetch again (protocol 17).
@@ -393,6 +394,7 @@ State_accountUpdated :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	   (state.roomEditor.mode == .Create || state.roomEditor.mode == .Edit) {
 		State_closeRoomEditorForServer(state, event.serverID)
 	}
+	State_roomEditorPermissionsLost(state, event.serverID)
 	if wasAdmin && !connection.isAdmin {
 		State_rolesAdminLost(state, event.serverID)
 	}
@@ -459,6 +461,7 @@ State_trustNewServerKey :: proc(state: ^State, serverID: int) {
 	ServerConnection_clearOfferedKey(connection)
 	connection.status = .Connecting
 	connection.failureKind = .None
+	State_forgetRegistrationRequests(state, serverID)
 }
 
 ConnectionBannerTone :: enum u8 {
