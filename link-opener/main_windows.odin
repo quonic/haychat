@@ -44,6 +44,9 @@ startClient :: proc(client, commandLine: string) -> win.DWORD {
 		cb = size_of(win.STARTUPINFOW),
 	}
 	process: win.PROCESS_INFORMATION
+	// In its own folder, not in whichever one the program that opened the link was in: Windows
+	// looks in the current folder too for a library that is missing next to the client.
+	folder := win.utf8_to_wstring(folderOf(client), context.allocator)
 	if !win.CreateProcessW(
 		win.utf8_to_wstring(client, context.allocator),
 		win.utf8_to_wstring(commandLine, context.allocator),
@@ -52,7 +55,7 @@ startClient :: proc(client, commandLine: string) -> win.DWORD {
 		false,
 		win.CREATE_NO_WINDOW | win.CREATE_SUSPENDED,
 		nil,
-		nil,
+		folder,
 		&startup,
 		&process,
 	) {

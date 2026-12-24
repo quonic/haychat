@@ -324,7 +324,8 @@ writes 20 ms of silence for every frame nobody speaks, so the file's time base i
   the recording device in use, and the line is printed again when that changes, since the harness
   follows devices that come and go as the window does (#310): without one `microphone` is empty
   and `microphoneError` says why, and `"microphoneFound":true` with `"muted":true` is another
-  microphone than the one before, taken muted until `voice-mute off`.
+  microphone than the one before, taken muted until `voice-mute off`; when the one before comes
+  back first, only `microphoneFound` goes back to false.
 - `voice_speaking` is printed on each edge of a speaker being heard. For another participant
   (`"self":false`, `userID` is the sender) it follows the engine's talk spurt for that speaker:
   it starts with the first frame and ends on the sender's end-of-spurt flag, or 200 ms after

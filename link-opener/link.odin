@@ -44,12 +44,14 @@ linkOfArguments :: proc(args: []string) -> (link: string, ok: bool) {
 	return link, true
 }
 
+// The folder of path, with the separator at its end, borrowed from it.
+folderOf :: proc(path: string) -> string {
+	return path[:strings.last_index_any(path, "\\/") + 1]
+}
+
 // The client next to ownPath, this program's own.
 clientPathNextTo :: proc(ownPath: string, allocator := context.allocator) -> string {
-	return strings.concatenate(
-		{ownPath[:strings.last_index_any(ownPath, "\\/") + 1], CLIENT_NAME},
-		allocator,
-	)
+	return strings.concatenate({folderOf(ownPath), CLIENT_NAME}, allocator)
 }
 
 // The client's command line for a link of linkOfArguments. A Windows path has no quotes.

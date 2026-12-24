@@ -5,16 +5,18 @@ package client
 // Nobody should be heard without having meant to be. When voice was without a microphone and one
 // appears, or when it joins again by itself after a reconnect, the microphone comes back as it
 // was, muted or not, if it is the one used last or the one chosen by name. Any other is taken
-// muted, and the voice bar names it until the user unmutes.
+// muted, and the voice bar names it until the user unmutes or their own comes back. The mute
+// stays then: whoever read that they are muted is heard only after Unmute.
+//
+// Microphones are told apart by name only, so two of one name count as the same.
 //
 // While voice goes on with a microphone nothing here mutes: the system default follows the
 // system, and stands in at once for a chosen one that goes (VOICE_DEVICE_FALLBACK_NOTE).
 
 VoiceMicrophone :: struct {
-	used:        string, // Owned. The one used last, by name; "" before the first
-	missing:     bool, // The last engine ran without one
-	found:       string, // Owned. The other one that was taken muted, until the user unmutes
-	mutedBefore: bool, // The user's own choice when it was found
+	used:    string, // Owned. The one used last, by name; "" before the first
+	missing: bool, // The last engine ran without one
+	found:   string, // Owned. The other one that was taken muted, while the voice bar names it
 }
 
 // Why an engine opens the microphone.
@@ -35,21 +37,25 @@ VoiceMicrophone_deinit :: proc(microphone: ^VoiceMicrophone) {
 }
 
 // Decides whether engine starts muted, and tells the server when that is new. engine is open and
-// its thread does not run yet, so nothing of the microphone has gone out.
+// its thread must not run yet, so that nothing of the microphone has gone out.
 State_voiceMicrophoneOpened :: proc(
 	state: ^State,
 	engine: ^VoiceEngine,
 	opening: VoiceMicrophoneOpening,
 ) {
+	assert(engine.thread == nil, "the mute must be decided before the engine's thread runs")
 	microphone := &state.voice.microphone
 	source := engine.config.source
 	if source.kind != .Device {
 		return
 	}
-	// Whoever joins starts anew, whatever the session before was without.
-	unasked :=
-		(microphone.missing && opening != .Join) ||
-		(opening == .Rejoin && len(microphone.used) > 0)
+	if opening == .Join {
+		// Whoever joins starts anew, however the session before ended: with the microphone there
+		// is, and with the mute that the voice bar shows.
+		microphone.missing = false
+		voiceSetOwnedText(&microphone.found, "")
+	}
+	unasked := microphone.missing || (opening == .Rejoin && len(microphone.used) > 0)
 	microphone.missing = engine.microphoneMissing
 	if microphone.missing {
 		return
@@ -60,12 +66,10 @@ State_voiceMicrophoneOpened :: proc(
 	switch {
 	case unasked && !known:
 		State_voiceMicrophoneFound(state, name)
-	case len(microphone.found) == 0:
-		voiceSetOwnedText(&microphone.used, name)
-	case known && name != microphone.found && (opening == .Rejoin || opening == .Hotplug):
-		State_voiceMicrophoneBack(state, name)
+	case len(microphone.found) == 0 || (known && name != microphone.found):
+		State_voiceMicrophoneOwn(state, name)
 	case:
-		// Still the one that was found, or another one the user picked: only Unmute unmutes.
+		// Still the one that was found, or the system's default is yet another one.
 		voiceSetOwnedText(&microphone.found, name)
 	}
 }
@@ -94,7 +98,7 @@ State_voiceMicrophoneTick :: proc(state: ^State) -> bool {
 		return false
 	}
 	if State_voiceMicrophoneIsUsed(state, name) {
-		State_voiceMicrophoneBack(state, name)
+		State_voiceMicrophoneOwn(state, name)
 	} else {
 		voiceSetOwnedText(&microphone.found, name)
 	}
@@ -119,19 +123,15 @@ State_voiceMicrophoneIsUsed :: proc(state: ^State, name: string) -> bool {
 // Another microphone than the user's: muted until the user says otherwise.
 @(private = "file")
 State_voiceMicrophoneFound :: proc(state: ^State, name: string) {
-	microphone := &state.voice.microphone
-	if len(microphone.found) == 0 {
-		microphone.mutedBefore = state.voice.muted
-	}
-	voiceSetOwnedText(&microphone.found, name)
+	voiceSetOwnedText(&state.voice.microphone.found, name)
 	State_setVoiceMuted(state, true)
 }
 
-// The user's microphone again after another was found, and with it the user's own choice.
+// The user's own microphone. After another one was found the voice bar names none any more, and
+// the mute stays: only the user takes it back.
 @(private = "file")
-State_voiceMicrophoneBack :: proc(state: ^State, name: string) {
+State_voiceMicrophoneOwn :: proc(state: ^State, name: string) {
 	microphone := &state.voice.microphone
 	voiceSetOwnedText(&microphone.used, name)
 	voiceSetOwnedText(&microphone.found, "")
-	State_setVoiceMuted(state, microphone.mutedBefore)
 }

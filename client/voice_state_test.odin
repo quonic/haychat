@@ -1254,7 +1254,8 @@ testVoiceTriesTheMicrophoneWithTheFocus :: proc(t: ^testing.T) {
 }
 
 // Nobody goes live by plugging something in: when voice was without a microphone, one that is
-// not the user's is taken muted and named. Theirs comes back as it was.
+// not the user's is taken muted and named, and from then on only Unmute unmutes. Without another
+// one in between, theirs comes back as it was.
 @(test)
 testVoiceFoundMicrophoneIsMuted :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
@@ -1319,49 +1320,74 @@ testVoiceFoundMicrophoneIsMuted :: proc(t: ^testing.T) {
 	settings.inputDevice = ""
 	State_applyVoiceSettings(&state, settings)
 
-	// The user's own comes back: here the system makes it the default again by itself.
+	// The user's own comes back, and the user has read that they are muted: the note goes, the
+	// mute stays, and the server hears nothing else. Here the system makes it the default again.
 	devices.inputs = {"Webcam C920", "Mic"}
 	State_voiceAudioDevicesChanged(&state)
 	testing.expect(t, !State_voiceMicrophoneTick(&state), "expected nothing new")
+	requests := voiceControlTestCount
 	devices.captureName = "Mic"
 	testing.expect(t, State_voiceMicrophoneTick(&state), "expected the voice bar to change")
-	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
-	testing.expect(
-		t,
-		testVoiceLastRequest().kind == .State && !testVoiceLastRequest().muted,
-		"expected the server told that the user is heard again",
-	)
-
-	// Whoever was muted before stays muted, with or without another one in between.
-	State_setVoiceMuted(&state, true)
-	plug(&state, &devices, {"Mic"})
 	testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, "")
+	testing.expect(t, voiceControlTestCount == requests, "expected the server told nothing")
+	// Here it is plugged in in place of the other one.
+	State_setVoiceMuted(&state, false)
 	plug(&state, &devices, {"Webcam C920"})
 	testVoiceExpectMicrophone(t, &state, &devices, "Webcam C920", true, FOUND)
 	plug(&state, &devices, {"Mic"})
 	testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, "")
+	// And here the user picks it in Settings.
+	State_setVoiceMuted(&state, false)
+	plug(&state, &devices, {"Webcam C920"})
+	devices.inputs = {"Webcam C920", "Mic"}
+	settings.inputDevice = "Mic"
+	State_applyVoiceSettings(&state, settings)
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, "")
+	devices.inputs = {"Mic"}
+	settings.inputDevice = ""
+	State_applyVoiceSettings(&state, settings)
+
+	// Without another one in between it comes back as it was.
+	plug(&state, &devices, {"Mic"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, "")
+	State_setVoiceMuted(&state, false)
+	plug(&state, &devices, {"Mic"})
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
 
 	// Unmute makes the other one the user's: it needs no question the next time.
-	State_setVoiceMuted(&state, false)
 	plug(&state, &devices, {"Webcam C920"})
 	State_setVoiceMuted(&state, false)
 	testVoiceExpectMicrophone(t, &state, &devices, "Webcam C920", false, "")
 	plug(&state, &devices, {"Webcam C920"})
 	testVoiceExpectMicrophone(t, &state, &devices, "Webcam C920", false, "")
 
-	// The mute outlives the session, so its reason does too.
+	// The mute outlives the session, but whoever joins again takes the microphone there is, also
+	// when it was the server that ended the session before.
+	for left in ([]bool{true, false}) {
+		plug(&state, &devices, {"Mic"})
+		testVoiceExpectMicrophone(
+			t,
+			&state,
+			&devices,
+			"Mic",
+			true,
+			"Microphone found: Mic. You are muted.",
+		)
+		if left {
+			State_leaveVoice(&state)
+		} else {
+			reason := strings.clone("removed")
+			State_voiceLeft(&state, 933, 2, &reason)
+		}
+		_ = State_joinVoice(&state, 933, 2)
+		testApplyVoiceParticipants(&state, 933, 2, TEST_VOICE_SELF_USER_ID)
+		testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, "")
+		State_setVoiceMuted(&state, false)
+		// For the next round.
+		plug(&state, &devices, {"Webcam C920"})
+		State_setVoiceMuted(&state, false)
+	}
 	plug(&state, &devices, {"Mic"})
-	State_leaveVoice(&state)
-	_ = State_joinVoice(&state, 933, 2)
-	testApplyVoiceParticipants(&state, 933, 2, TEST_VOICE_SELF_USER_ID)
-	testVoiceExpectMicrophone(
-		t,
-		&state,
-		&devices,
-		"Mic",
-		true,
-		"Microphone found: Mic. You are muted.",
-	)
 	State_setVoiceMuted(&state, false)
 
 	// The one chosen by name is the user's, also when it was never there before.
@@ -1407,7 +1433,8 @@ testVoiceRejoinMutesAnotherMicrophone :: proc(t: ^testing.T) {
 	reconnect(&state, &devices, {"Webcam"})
 	testVoiceExpectMicrophone(t, &state, &devices, "Webcam", true, FOUND)
 	reconnect(&state, &devices, {"Mic"})
-	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", true, "")
+	State_setVoiceMuted(&state, false)
 	reconnect(&state, &devices, {})
 	devices.inputs = {"Mic"}
 	State_voiceAudioDevicesChanged(&state)

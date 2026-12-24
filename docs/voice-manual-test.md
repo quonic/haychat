@@ -399,7 +399,9 @@ for hearing, real devices and games.
     others do not hear you. Holding the push-to-talk key does not light your speaking dot. Plug the
     microphone in: they hear you again. Unplug it once more and plug in another one: the voice bar
     says "Microphone found: …" with its name and that you are muted, and nobody hears you until you
-    press **Unmute**. Do the last part with Settings → Voice open, too.
+    press **Unmute**. Do the last part with Settings → Voice open, too. Once more, but instead of
+    pressing **Unmute** plug the first microphone in again and make it the system's default: the
+    note goes, and you are still muted.
 11. **Bluetooth headset (if you have one):** opening the microphone can switch the headset to
     its hands-free profile, which changes the sound quality. Note what Windows does, and
     whether HayChat keeps playing.

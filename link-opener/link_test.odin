@@ -50,6 +50,8 @@ testClientCommandLine :: proc(t: ^testing.T) {
 		context.temp_allocator,
 	)
 	testing.expectf(t, client == "C:\\Hay Chat\\ü\\haychat-client.exe", "got %q", client)
+	folder := folderOf(client)
+	testing.expectf(t, folder == "C:\\Hay Chat\\ü\\", "got %q", folder)
 	line := clientCommandLine(client, "haychat://a:1/join", context.temp_allocator)
 	testing.expectf(
 		t,
