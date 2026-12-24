@@ -24,6 +24,7 @@ VoiceMicrophone :: struct {
 	used:    string, // Owned. The one used last, by name; "" before the first
 	listed:  [dynamic]string, // Owned. Those that the engine before this one saw last
 	missing: bool, // Voice was without one since the last one was used
+	stoodIn: bool, // The engine before this one had the default in place of the chosen one
 	found:   string, // Owned. The other one that was taken muted, while the voice bar names it
 }
 
@@ -72,7 +73,9 @@ State_voiceMicrophoneOpened :: proc(
 	went := voiceDevicesWent(microphone.listed[:], engine.microphonesSeen[:])
 	unasked := microphone.missing || went
 	if opening != .Join && len(microphone.used) > 0 {
-		unasked ||= opening == .Rejoin || engine.captureFellBack
+		// The default that stood in already follows the system like any other.
+		stoodIn := opening == .Hotplug && microphone.stoodIn
+		unasked ||= opening == .Rejoin || (engine.captureFellBack && !stoodIn)
 	}
 	if engine.microphoneMissing {
 		// While the system is about to name another default, voice still goes on with one.

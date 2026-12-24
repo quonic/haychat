@@ -79,6 +79,8 @@ ClientVoiceState :: struct {
 	rejoining:        bool,
 	// Which microphone it was last, and one that was taken muted (voice_microphone.odin).
 	microphone:       VoiceMicrophone,
+	// Devices that came or went and have not settled yet (voice_devices.odin).
+	devices:          VoiceDeviceWatch,
 	// Non-nil only while Joined. engine's outbound userdata is link.
 	engine:           ^VoiceEngine,
 	link:             ^ClientVoiceLink,
@@ -537,6 +539,7 @@ State_voiceStopEngine :: proc(
 		return
 	}
 	State_voiceMicrophoneNoteUsed(state)
+	state.voice.microphone.stoodIn = engine.captureFellBack && engine.captureStream != nil
 	ClientNetworkWorker_lock(link.worker)
 	if link.transport.voice.engine == engine {
 		link.transport.voice = {}
@@ -548,6 +551,7 @@ State_voiceStopEngine :: proc(
 	// For the next engine to compare with (State_voiceMicrophoneOpened).
 	listed := &state.voice.microphone.listed
 	listed^, engine.microphonesSeen = engine.microphonesSeen, listed^
+	state.voice.devices.reopen = false
 	VoiceEngine_destroy(engine)
 	free(link)
 	state.voice.engine = nil
