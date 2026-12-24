@@ -41,7 +41,6 @@ Attempt :: enum u8 {
 	SparseMapping,
 	AllocateForEver,
 	// These never answer.
-	Call32Bit,
 	BadWrite,
 	IndexOutOfBounds,
 	EndlessRecursion,
@@ -53,7 +52,10 @@ Attempt :: enum u8 {
 	PicturesWithoutTime,
 	NeverReadFile,
 	EndWhileFileIsWritten,
+	Call32Bit,
 }
+// dev/harness-smoke.sh asks for it by its number.
+#assert(int(Attempt.EndlessLoop) == 16)
 
 @(private = "file")
 MAP_SHARED :: 0x01
