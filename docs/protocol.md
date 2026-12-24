@@ -681,7 +681,8 @@ D7-D19). The rules in user terms are in
   The client wipes the sealed packet's CBOR plaintext before freeing it, and the copies
   `cbor.marshal` outgrew while encoding it (#111). The server wipes the opened payload, and
   decodes the code and reason with `common.unmarshalSecretPayload` and wipes them when it frees
-  them (#189); it passes on only the code's hash and the reason.
+  them (#189); it passes on only the code's hash and the reason, whose copy for the database is
+  wiped too (#197) and which the database then keeps in clear.
 - **`ServerRegisterResponse{status, message, auth}`** (sealed): `Created` 0 (the session is
   authenticated now; `auth` holds the `ServerAuthSuccess` fields, and the `NetworkVoiceSession`,
   the new account's `ServerUserUpdated` and its presence follow as after a sign-in, with no

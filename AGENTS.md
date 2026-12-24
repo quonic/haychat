@@ -116,7 +116,7 @@ Making breaking changes to the project is currently allowed, but it is recommend
 - `MessageType` numbers its members automatically. `common/protocol_test.odin` pins the wire value of every member in use; never renumber, add new members at the end of the enum, pin each member you put on the wire, and bump `protocolVersion` for any payload or enum change.
 - The database schema changes only through migrations: append the next version to `DATABASE_MIGRATIONS` in `server/database_migrations.odin` and never edit one that has merged. The server migrates at startup and never drops tables; it refuses a database it cannot migrate. See "Schema Migrations" in `server/AGENTS.md`.
 - Chat history uses message IDs as stable pagination cursors. Fetch the newest page with cursor `0`, request older pages with the oldest loaded message ID, and merge duplicate page boundaries by message ID.
-- CBOR-decoded strings and dynamic arrays are owned allocations. Transfer ownership explicitly between packet/event/message layers, clear the source after transfer, and free ignored payloads. Do not retain borrowed decoded data after its packet or event is deinitialized.
+- CBOR-decoded strings and dynamic arrays are owned allocations. Transfer ownership explicitly between packet/event/message layers, clear the source after transfer, and free ignored payloads. Do not retain borrowed decoded data after its packet or event is deinitialized. Message text, keys and invite codes are wiped when they are freed (#197): `common.wipeAndDeleteString`/`wipeAndDeleteBytes`, and `common.appendWiping`/`orderedRemoveWiping` for arrays that hold keys in place; what is not wiped, and why, is in `client/AGENTS.md` (Registration) and `server/AGENTS.md`.
 
 ## Security
 

@@ -195,7 +195,7 @@ loadConfig :: proc() -> (config: Config) {
 			fmt.println("[Error] Failed to read config file: ", err)
 			return {}
 		}
-		defer delete(data)
+		defer common.wipeAndDeleteBytes(&data)
 		json.unmarshal(data, &config)
 	}
 
@@ -222,12 +222,12 @@ saveConfig :: proc(config: Config) {
 		return
 	}
 
-	jsonData, json_err := json.marshal(config)
+	jsonData, json_err := marshalSecretJSON(config)
 	if json_err != nil {
 		fmt.println("[Error] Failed to marshal config to JSON: ", json_err)
 		return
 	}
-	defer delete(jsonData)
+	defer common.wipeAndDeleteBytes(&jsonData)
 
 	// The config holds the client's private identity and encryption keys, so only the user may
 	// read it.
@@ -239,6 +239,21 @@ saveConfig :: proc(config: Config) {
 		return
 	}
 	fmt.println("[Info] Config saved successfully to: ", configPath)
+}
+
+// json.marshal for a file with keys in it (config.json, a key store): the copies the encoder
+// outgrows are wiped (#197). The caller frees the result with common.wipeAndDeleteBytes.
+marshalSecretJSON :: proc(
+	value: any,
+	options: json.Marshal_Options = {},
+) -> (
+	[]u8,
+	json.Marshal_Error,
+) {
+	wiping := common.WipingAllocator {
+		backing = context.allocator,
+	}
+	return json.marshal(value, options, common.WipingAllocator_allocator(&wiping))
 }
 
 // Writes data to path so that a reader sees either the old file or the new one, never a part:
@@ -378,7 +393,7 @@ ensureIdentityKeys :: proc(config: ^Config) -> bool {
 		return false
 	}
 
-	delete(config.private_key)
+	common.wipeAndDeleteString(&config.private_key)
 	delete(config.public_key)
 	config.private_key = common.identityPrivateKeyToHex(privateKeyBytes)
 	config.public_key = common.identityPublicKeyToHex(publicKeyBytes)
@@ -624,7 +639,7 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	hadKey := len(config.encryption_public_key) > 0
 	hadSeed := len(config.encryption_kem_seed) > 0
 	if !keptKey {
-		delete(config.encryption_private_key)
+		common.wipeAndDeleteString(&config.encryption_private_key)
 		delete(config.encryption_public_key)
 		config.encryption_private_key = common.encodeBytesToHex(keyPair.privateKey[:])
 		config.encryption_public_key = common.encodeBytesToHex(keyPair.publicKey[:])
@@ -865,7 +880,7 @@ Config_registerURLHandler :: proc(config: Config) -> bool {
 }
 
 Config_deinit :: proc(config: ^Config) {
-	delete(config.private_key)
+	common.wipeAndDeleteString(&config.private_key)
 	delete(config.public_key)
 	delete(config.display_name)
 	for index in 0 ..< len(config.servers) {
@@ -880,7 +895,7 @@ Config_deinit :: proc(config: ^Config) {
 	delete(config.video_camera_device)
 	delete(config.video_camera_resolution)
 	delete(config.device_id)
-	delete(config.encryption_private_key)
+	common.wipeAndDeleteString(&config.encryption_private_key)
 	delete(config.encryption_public_key)
 	delete(config.encryption_key_signature)
 	wipeString(config.encryption_kem_seed)

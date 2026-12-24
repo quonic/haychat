@@ -39,7 +39,7 @@ MessageEdit :: struct {
 
 MessageEdit_deinit :: proc(edit: ^MessageEdit) {
 	delete(edit.timestamp)
-	delete(edit.content)
+	wipeAndDeleteString(&edit.content)
 	delete(edit.sealed)
 	edit^ = {}
 }
@@ -117,9 +117,8 @@ ClientEditRoomMessagePayload :: struct {
 }
 
 ClientEditRoomMessagePayload_deinit :: proc(payload: ^ClientEditRoomMessagePayload) {
-	delete(payload.content)
+	wipeAndDeleteString(&payload.content)
 	delete(payload.sealed)
-	payload.content = ""
 	payload.sealed = nil
 }
 
@@ -179,9 +178,8 @@ ClientEditDirectMessagePayload :: struct {
 }
 
 ClientEditDirectMessagePayload_deinit :: proc(payload: ^ClientEditDirectMessagePayload) {
-	delete(payload.content)
+	wipeAndDeleteString(&payload.content)
 	delete(payload.envelope)
-	payload.content = ""
 	payload.envelope = nil
 }
 
@@ -315,9 +313,8 @@ DatabaseMessageChangeRequest :: struct {
 }
 
 DatabaseMessageChangeRequest_deinit :: proc(request: ^DatabaseMessageChangeRequest) {
-	delete(request.content)
+	wipeAndDeleteString(&request.content)
 	delete(request.sealed)
-	request.content = ""
 	request.sealed = nil
 }
 

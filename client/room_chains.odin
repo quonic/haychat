@@ -145,9 +145,6 @@ RoomMessageEntry :: struct {
 }
 
 RoomMessageEntry_deinit :: proc(entry: ^RoomMessageEntry) {
-	if len(entry.sealed) > 0 {
-		wipeString(entry.content)
-	}
 	common.StoredChatMessage_deinit(&entry.message)
 	MessageFiles_deinit(&entry.files)
 	MessageEditView_deinit(&entry.edit)
@@ -382,7 +379,8 @@ State_roomChainRoom :: proc(state: ^State, serverID, roomID: int) -> ^RoomChainR
 	}
 	for &chains in state.roomChains {
 		if chains.serverID == serverID {
-			append(&chains.rooms, RoomChainRoom{roomID = roomID})
+			// A room holds the chain key this session sends with (#197).
+			common.appendWiping(&chains.rooms, RoomChainRoom{roomID = roomID})
 			return &chains.rooms[len(chains.rooms) - 1]
 		}
 	}

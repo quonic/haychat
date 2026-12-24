@@ -535,7 +535,8 @@ ClientServerTransport_handleDisconnect :: proc(transport: ^ClientServerTransport
 ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) {
 	delete(event.senderNickname)
 	delete(event.timestamp)
-	delete(event.message)
+	// The text of a message, among others (#197).
+	common.wipeAndDeleteString(&event.message)
 	for room in event.rooms {
 		delete(room.name)
 		delete(room.description)
@@ -599,12 +600,8 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	common.ServerAdminAttachmentRemovalsPayload_deinit(&event.attachmentRemovals)
 	common.ServerAdminRoomLogStatusPayload_deinit(&event.roomLogStatus)
 	delete(event.videoStreams)
-	wipeString(event.messageEdit.content)
 	common.MessageEdit_deinit(&event.messageEdit)
 	common.MessageDeletion_deinit(&event.messageDeletion)
-	for &edit in event.messageEdits {
-		wipeString(edit.content)
-	}
 	common.MessageEdits_deinit(&event.messageEdits)
 	event^ = {}
 }
@@ -613,7 +610,7 @@ StoredDirectMessage_deinit :: proc(message: ^common.StoredDirectMessage) {
 	delete(message.senderNickname)
 	delete(message.recipientNickname)
 	delete(message.timestamp)
-	delete(message.content)
+	common.wipeAndDeleteString(&message.content)
 	delete(message.envelope)
 	common.AttachmentRefs_deinit(&message.attachments)
 	common.MessageEdit_deinit(&message.lastEdit)
@@ -649,7 +646,7 @@ UserSummaries_deinit :: proc(users: ^[dynamic]common.UserSummary) {
 DirectConversationSummary_deinit :: proc(conversation: ^common.DirectConversationSummary) {
 	delete(conversation.peerNickname)
 	delete(conversation.lastTimestamp)
-	delete(conversation.lastContent)
+	common.wipeAndDeleteString(&conversation.lastContent)
 	delete(conversation.lastEnvelope)
 	common.AttachmentRefs_deinit(&conversation.lastAttachments)
 	common.MessageEdit_deinit(&conversation.lastEdit)
@@ -820,6 +817,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 
 	outerPacket: common.Packet
 	if cbor.unmarshal(packetBytes, &outerPacket) != nil {
+		delete(outerPacket.payload)
 		ClientServerTransport_fail(transport, "invalid outer packet")
 		return result, false
 	}
@@ -2683,6 +2681,7 @@ ClientServerTransport_handleRuntimePacketBytes :: proc(
 ) {
 	outerPacket: common.Packet
 	if cbor.unmarshal(packetBytes, &outerPacket) != nil {
+		delete(outerPacket.payload)
 		ClientServerTransport_fail(transport, "invalid outer packet")
 		return ClientServerTransport_makeRuntimeEvent(
 				transport,

@@ -53,7 +53,7 @@ MessageFile :: struct {
 }
 
 MessageFile_deinit :: proc(file: ^MessageFile) {
-	delete(file.name)
+	common.wipeAndDeleteString(&file.name)
 	delete(file.mediaType)
 	crypto.zero_explicit(&file.key, size_of(file.key))
 	file^ = {}
@@ -412,7 +412,7 @@ State_popTransferEvent :: proc(state: ^State) -> (event: ClientTransferEvent, ok
 		name            = pending.name,
 		mediaType       = pending.mediaType,
 	}
-	append(&state.attachmentUploads, upload)
+	common.appendWiping(&state.attachmentUploads, upload)
 	ordered_remove(&state.attachmentPendingUploads, pendingIndex)
 	if index := State_serverConnectionIndex(state^, event.serverID); index >= 0 {
 		state.serverConnections[index].attachmentLimits.usedBytes += event.total

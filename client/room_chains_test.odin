@@ -2774,3 +2774,41 @@ testRoomChainsUnopenableWrapIsRejectedAndAnswersRepeatLater :: proc(t: ^testing.
 		"expected the answer again after ROOM_CHAIN_REANSWER_MS",
 	)
 }
+
+// #197: the text of encrypted room messages from the draft to the end of the cache.
+@(test)
+testRoomMessageTextIsWipedAtTheEndOfItsLife :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	marker := "for this room only"
+	text := strings.repeat("for this room only. ", 100)
+	defer delete(text)
+	recorder := SecretFreeRecorder {
+		backing = context.allocator,
+		secrets = []string{marker},
+	}
+	{
+		context.allocator = secretFreeRecorderAllocator(&recorder)
+		defer free_all(context.temp_allocator)
+		pair := roomChainTestPair()
+		alice, bob := &pair.alice, &pair.bob
+		// Queued until the chain is distributed, then sent, echoed and opened.
+		roomChainTestSend(alice, text)
+		distribution := roomChainTestLast(.KeyEnvelope)
+		roomChainTestDeliverEnvelope(alice, distribution, 1)
+		roomChainTestDeliverEnvelope(bob, distribution, 1)
+		message := roomChainTestLast(.SealedMessage)
+		for state in ([]^State{alice, bob}) {
+			roomChainTestDeliverMessage(state, message, 100)
+			roomChainTestDeliverMessage(state, message, 101)
+			entry := roomChainTestEntry(state, 100)
+			assert(
+				entry != nil && strings.contains(entry.content, marker),
+				"expected the message opened",
+			)
+		}
+		roomChainTestPairDeinit(&pair)
+	}
+	secretFreeRecorderExpectWiped(recorder, "two clients in an encrypted room")
+}

@@ -116,7 +116,6 @@ ServerDirectCache :: struct {
 }
 
 DirectMessageEntry_deinit :: proc(entry: ^DirectMessageEntry) {
-	wipeString(entry.content)
 	StoredDirectMessage_deinit(&entry.message)
 	MessageFiles_deinit(&entry.files)
 	MessageEditView_deinit(&entry.edit)
@@ -132,7 +131,6 @@ DirectMessageEntries_deinit :: proc(entries: ^[dynamic]DirectMessageEntry) {
 }
 
 DirectConversationEntry_deinit :: proc(entry: ^DirectConversationEntry) {
-	wipeString(entry.lastContent)
 	DirectConversationSummary_deinit(&entry.summary)
 	entry^ = {}
 }

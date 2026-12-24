@@ -1636,3 +1636,58 @@ testDirectSealedEditsOpenWithThePinnedKeys :: proc(t: ^testing.T) {
 		"expected an edit's envelope shown as a message to fail",
 	)
 }
+
+// #197: the text of encrypted direct messages from the draft to the end of the cache that shows
+// it: sent, queued, opened, previewed, edited in the list and evicted with the state.
+@(test)
+testDirectMessageTextIsWipedAtTheEndOfItsLife :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	marker := "for bob's eyes only"
+	text := strings.repeat("for bob's eyes only. ", 100)
+	defer delete(text)
+	recorder := SecretFreeRecorder {
+		backing = context.allocator,
+		secrets = []string{marker},
+	}
+	{
+		context.allocator = secretFreeRecorderAllocator(&recorder)
+		defer free_all(context.temp_allocator)
+		alice, bob, _ := dmTestPair()
+		aliceBundle := [1]common.UserKeyBundle{dmTestBundle(&alice, DM_E2EE_TEST_ALICE)}
+		bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+		dmTestApplyKeys(&bob, aliceBundle[:])
+		// The first message waits for bob's key, the second goes out at once.
+		dmTestSend(&alice, DM_E2EE_TEST_BOB, text)
+		assert(
+			len(testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB).queued) == 1,
+			"expected the first message queued",
+		)
+		dmTestApplyKeys(&alice, bobBundle[:])
+		send, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, text)
+		assert(len(envelope) > 0, "expected the message to go out as an envelope")
+		for state, index in ([]^State{&alice, &bob}) {
+			// The copy under another ID is a replay, whose text is dropped at once.
+			for id in ([]int{100, 101}) {
+				dmTestApplyMessage(
+					state,
+					id,
+					DM_E2EE_TEST_ALICE,
+					DM_E2EE_TEST_BOB,
+					send.clientMessageID,
+					envelope,
+				)
+			}
+			peer := index == 0 ? DM_E2EE_TEST_BOB : DM_E2EE_TEST_ALICE
+			entry := dmTestEntry(state, peer, 100)
+			assert(
+				entry != nil && strings.contains(entry.content, marker),
+				"expected the message opened",
+			)
+		}
+		State_deinit(&alice)
+		State_deinit(&bob)
+	}
+	secretFreeRecorderExpectWiped(recorder, "two clients with an encrypted conversation")
+}

@@ -36,6 +36,7 @@ RoomCache_deinit :: proc(cache: ^RoomCache) {
 		RoomMessageEntry_deinit(&entry)
 	}
 	delete(cache.messages)
+	wipeBytes(cache.draft[:])
 	delete(cache.draft)
 	cache^ = {}
 }
@@ -427,7 +428,7 @@ State_sendChannelChat :: proc(
 			newMessage,
 			attachments,
 		)
-		clear(draft)
+		wipeBuffer(draft)
 		State_clearChatStatus(state)
 	} else if len(sendError) > 0 {
 		State_setChatStatus(state, sendError)

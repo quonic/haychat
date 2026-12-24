@@ -442,7 +442,7 @@ databaseMessageParamsAddHex :: proc(params: ^DatabaseMessageParams, bytes: []u8)
 @(private = "file")
 databaseMessageParamsFree :: proc(params: ^DatabaseMessageParams) {
 	for index in 0 ..< params.count {
-		delete(params.values[index])
+		common.wipeAndDeleteCString(&params.values[index])
 	}
 	params.count = 0
 }

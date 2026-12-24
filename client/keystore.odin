@@ -332,7 +332,7 @@ KeyStore_addRoomChain :: proc(store: ^KeyStore, chain: KeyStoreRoomChain) -> boo
 	); found {
 		return false
 	}
-	append(&store.roomChains, chain)
+	common.appendWiping(&store.roomChains, chain)
 	return true
 }
 
@@ -349,7 +349,7 @@ KeyStore_removeRoomChain :: proc(
 		   chain.senderUserID == senderUserID &&
 		   chain.chainID == chainID {
 			crypto.zero_explicit(&chain, size_of(chain))
-			ordered_remove(&store.roomChains, index)
+			common.orderedRemoveWiping(&store.roomChains, index)
 			return true
 		}
 	}
@@ -642,7 +642,7 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 		crypto.zero_explicit(&chainKey, size_of(chainKey))
 	}
 	append(&file.direct_conversations, ..store.directConversations[:])
-	data, err := json.marshal(file, {pretty = true})
+	data, err := marshalSecretJSON(file, {pretty = true})
 	if err != nil {
 		return nil, false
 	}
