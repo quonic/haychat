@@ -5,13 +5,12 @@ import "core:encoding/cbor"
 
 // Account encryption keys (protocol 16, e2ee-design.md 3.1-3.2):
 //
-// - ClientPublishEncryptionKey: the bundle is verified against the session's own identity key
-//   (checkEncryptionKeyBundle on a bundle whose identity key is the session's), so an account
-//   can only publish a key signed by itself. Protocol 39 (#246): the bundle is version 2, with
-//   an ML-KEM-768 key that passes its encoding check; one without (kemAlgorithm None, a version
-//   1 bundle) is refused like a bad signature. Then it is stored (database_encryption_keys.odin):
-//   an identical bundle changes nothing, and a first or different bundle is sent to every
-//   authenticated session as ServerUserKeyChanged.
+// - ClientPublishEncryptionKey: the bundle is verified against the session's own device key for
+//   its account and this server (common.checkDeviceKeyBundleOf, protocol 50, #86), so a device
+//   can only publish a key signed by itself. It has an ML-KEM-768 key that passes its encoding
+//   check. Then it is stored (database_encryption_keys.odin) unless the database refuses it
+//   (common.EncryptionKeyRefusal): an identical bundle changes nothing, and a first or different
+//   bundle is sent to every authenticated session as ServerUserKeyChanged.
 // - ClientFetchUserKeys: 1..USER_KEYS_FETCH_MAX distinct positive IDs, answered with
 //   ServerUserKeys (the bundles, and the requested IDs that have none). Protocol 25 (D17,
 //   #103): an account the requester may not see is listed in missingUserIds exactly like an
@@ -51,15 +50,24 @@ MainRouterState_handleClientPublishEncryptionKey :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, common.ENCRYPTION_KEY_INVALID_MESSAGE)
 		return
 	}
-	bundle := common.EncryptionKeyBundle {
-		identityPublicKey   = session.clientIdentityPublicKey,
+	bundle := common.DeviceKeyBundle {
 		encryptionPublicKey = req.encryptionPublicKey,
-		kemAlgorithm        = req.kemAlgorithm,
-		kemPublicKey        = req.kemPublicKey,
-		createdAt           = req.createdAt,
-		signature           = req.signature,
+		kemAlgorithm = req.kemAlgorithm,
+		kemPublicKey = req.kemPublicKey,
+		createdAt = req.createdAt,
+		signed = common.DeviceSignature {
+			tag = common.deviceTag(session.clientDeviceKey),
+			lists = req.deviceLists,
+			signature = req.signature,
+		},
 	}
-	if common.checkEncryptionKeyBundle(bundle) != .None {
+	if common.checkDeviceKeyBundleOf(
+		   &bundle,
+		   state.serverIdentityPublicKey,
+		   session.clientIdentityPublicKey,
+		   session.clientDeviceKey,
+	   ) !=
+	   .None {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.ENCRYPTION_KEY_INVALID_MESSAGE)
 		return
 	}
@@ -68,12 +76,12 @@ MainRouterState_handleClientPublishEncryptionKey :: proc(
 		state,
 		peerID,
 		common.DatabasePublishEncryptionKeyRequest {
-			userId = userID,
-			encryptionPublicKey = req.encryptionPublicKey,
-			createdAt = req.createdAt,
-			signature = req.signature,
-			kemAlgorithm = req.kemAlgorithm,
-			kemPublicKey = req.kemPublicKey,
+			deviceKey = session.clientDeviceKey,
+			bundle = common.UserKeyBundle_fromDeviceKeyBundle(
+				bundle,
+				session.clientIdentityPublicKey,
+				userID,
+			),
 		},
 		PendingDBRequest{requestType = .PublishEncryptionKey},
 	)
@@ -167,10 +175,42 @@ MainRouterState_handlePublishEncryptionKeyResult :: proc(
 	if MainRouterState_databaseFailed(pm, state, request.peerID, response, publishedOK) {
 		return
 	}
+	MainRouterState_sendBundleRefusal(pm, state, request.peerID, published.refusal)
+	MainRouterState_sendKeyChanged(pm, state, published)
+}
+
+// Tells the session that its bundle was refused, and why. A device that was removed a moment ago
+// hears of that instead (MainRouterState_devicesChanged).
+MainRouterState_sendBundleRefusal :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	refusal: common.EncryptionKeyRefusal,
+) {
+	message := ""
+	switch refusal {
+	case .None:
+		return
+	case .OtherDevice:
+		message = common.ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE
+	case .Lists:
+		message = common.ENCRYPTION_KEY_LISTS_MESSAGE
+	case .NotADevice:
+		message = common.ENCRYPTION_KEY_INVALID_MESSAGE
+	}
+	MainRouterState_sendProtocolError(pm, state, peerID, message)
+}
+
+// Sends a stored bundle to the sessions that may see the account (protocol 25, D17). Does nothing
+// if none was stored.
+MainRouterState_sendKeyChanged :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	published: common.DatabasePublishEncryptionKeyResult,
+) {
 	if !published.stored {
 		return
 	}
-	// Protocol 25 (D17): only to sessions that may see the account.
 	userID := published.bundle.userId
 	MainRouterState_sendAboutUser(
 		pm,
@@ -201,6 +241,7 @@ MainRouterState_handleFetchUserKeysResult :: proc(
 			keys = fetched.keys,
 			missingUserIds = fetched.missingUserIds,
 			outdatedUserIds = fetched.outdatedUserIds,
+			deviceLists = fetched.deviceLists,
 		},
 	)
 }

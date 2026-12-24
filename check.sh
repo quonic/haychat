@@ -203,6 +203,13 @@ odin test dev/tools/wasapi-probe "${test_flags[@]}" -vet -strict-style
 echo "==> odin test server"
 odin test server "${test_flags[@]}" -define:ODIN_TEST_THREADS=1
 
+# Device lists (#86, DEVICE_LISTS_ENABLED in server/database_devices.odin) are refused by a normal
+# build until an account can have a second device: testDeviceGateIsClosed fails in the run above if
+# they are not. The router's tests of them do something only in this build, so the suite runs again.
+echo "==> odin test server (HAYCHAT_TEST_DEVICE_LISTS)"
+odin test server "${test_flags[@]}" -define:ODIN_TEST_THREADS=1 \
+	-define:HAYCHAT_TEST_DEVICE_LISTS=true
+
 # The sweep trigger (server/attachment_sweep_trigger.odin, #144) exists only in a
 # HAYCHAT_TEST_SWEEP build, so its unit test runs in one; dev/attachment-proof.sh uses it.
 echo "==> odin test server (HAYCHAT_TEST_SWEEP, sweep trigger only)"

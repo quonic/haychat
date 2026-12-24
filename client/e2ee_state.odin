@@ -153,7 +153,7 @@ ServerE2EEState_deinit :: proc(server: ^ServerE2EEState) {
 // Sends go through these; tests swap them under e2eeSendBridgeTestMutex.
 E2EEPublishBridge :: proc(
 	transport: ^ClientServerTransport,
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> bool
 E2EEFetchBridge :: proc(transport: ^ClientServerTransport, userIDs: []int) -> bool
 
@@ -318,7 +318,8 @@ State_e2eeConnectionReset :: proc(state: ^State, serverID: int) {
 	}
 }
 
-// Sends this profile's bundle once per session. Returns whether it went out (now or before).
+// Signs this device's bundle for the server and sends it, once per session. Returns whether it went
+// out (now or before).
 State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
 	if transportIndex < 0 || !State_isServerConnected(state, serverID) {
@@ -328,8 +329,10 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 	if e2ee.published {
 		return true
 	}
-	keyPair, bundle, ok := Config_encryptionKey(state.config)
-	common.EncryptionKeyPair_wipe(&keyPair)
+	if !e2ee.store.loaded {
+		return false
+	}
+	bundle, ok := Config_deviceKeyBundle(state.config, e2ee.store.serverPublicKey)
 	if !ok {
 		State_setChatStatus(state, "This profile has no valid encryption key")
 		return false
@@ -380,8 +383,8 @@ State_e2eeIsFetching :: proc(state: ^State, serverID, userID: int) -> bool {
 
 // What a bundle from the server means against the pin (pure; design 3.4).
 E2EEBundleVerdict :: enum u8 {
-	Invalid, // The signature does not verify against the bundle's own identity key, or the key is
-	         // unusable
+	Invalid, // The signature does not verify for this server and the bundle's own identity key, or
+	         // the key is unusable
 	Rollback, // A different encryption key under the pinned identity key, not newer than the pin
 	Inconsistent, // No pin, and the bundle's identity key is not the directory's
 	FirstUse, // No pin: pin it, unverified
@@ -393,16 +396,22 @@ E2EEBundleVerdict :: enum u8 {
 	KEMKeyAdded,
 }
 
-// directoryIdentity is the directory's identity key for the account, zero when unknown. Only
-// version 2 bundles verify (a bundle without an ML-KEM key is Invalid), so a pin with an ML-KEM
-// digest is never downgraded.
+// directoryIdentity is the directory's identity key for the account, zero when unknown. A bundle
+// without an ML-KEM key is Invalid, so a pin with an ML-KEM digest is never downgraded.
+//
+// Version 3 bundles (protocol 50, #86) are for the server with serverKey only. This client has no
+// device lists yet, so one of any device but the account key itself is Invalid.
 e2eeEvaluateBundle :: proc(
 	pin: ^KeyPin,
-	directoryIdentity: common.IdentityPublicKeyBytes,
+	directoryIdentity, serverKey: common.IdentityPublicKeyBytes,
 	bundle: ^common.UserKeyBundle,
 ) -> E2EEBundleVerdict {
-	if bundle.identityPublicKey == {} ||
-	   !common.verifyEncryptionKeyBundle(common.UserKeyBundle_toEncryptionKeyBundle(bundle^)) {
+	if bundle.identityPublicKey == {} {
+		return .Invalid
+	}
+	known := common.KnownDeviceLists{accountKey = bundle.identityPublicKey}
+	result, _, err := common.checkUserKeyBundle(bundle, serverKey, &known)
+	if err != .None || result != .Valid {
 		return .Invalid
 	}
 	if pin != nil {
@@ -471,6 +480,7 @@ State_e2eeApplyBundle :: proc(
 	verdict := e2eeEvaluateBundle(
 		hasPin ? pinned : nil,
 		State_e2eeDirectoryIdentity(state, serverID, bundle.userId),
+		e2ee.store.serverPublicKey,
 		&bundleCopy,
 	)
 	switch verdict {
@@ -493,6 +503,12 @@ State_e2eeApplyBundle :: proc(
 		// The digest matched: the key may be kept in memory.
 		if !pinned.kemKeyLoaded {
 			keyPinTakeKEMKey(pinned, &bundleCopy)
+		}
+		// Signed again, for instance after a key backup was restored. The digest covers createdAt
+		// (KeyPin_matchesDigest), so with the old one every sign-in would fetch the bundle again.
+		if bundle.createdAt > pinned.createdAt {
+			pinned.createdAt = bundle.createdAt
+			State_e2eeSaveStore(state, e2ee)
 		}
 		user.status = .Matches
 		user.hasOffered = false

@@ -75,7 +75,7 @@ roomChainTestFetchBridge :: proc(transport: ^ClientServerTransport, userIDs: []i
 @(private = "file")
 roomChainTestPublishBridge :: proc(
 	transport: ^ClientServerTransport,
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> bool {
 	return transport.serverID == ROOM_CHAIN_TEST_SERVER
 }

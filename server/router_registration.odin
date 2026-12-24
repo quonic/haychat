@@ -52,15 +52,17 @@ MainRouterVisibilityKind :: enum u8 {
 	Presence,
 	UserUpdated,
 	KeyChanged,
+	DevicesChanged, // protocol 50 (#86): to those who may have the account's keys, as KeyChanged
 }
 
 // One message about an account. Borrowed when passed in; a pending database check holds an
 // owned copy (MainRouterVisibilityPayload_clone).
 MainRouterVisibilityPayload :: struct {
-	kind:      MainRouterVisibilityKind,
-	presence:  common.ServerUserPresencePayload,
-	user:      common.UserSummary,
-	keyBundle: common.UserKeyBundle,
+	kind:          MainRouterVisibilityKind,
+	presence:      common.ServerUserPresencePayload,
+	user:          common.UserSummary,
+	keyBundle:     common.UserKeyBundle,
+	devicesUserID: int,
 }
 
 MainRouterVisibilityPayload_clone :: proc(
@@ -107,6 +109,14 @@ MainRouterState_sendVisibilityPayload :: proc(
 			peerID,
 			.ServerUserKeyChanged,
 			common.ServerUserKeyChangedPayload{bundle = payload.keyBundle},
+		)
+	case .DevicesChanged:
+		MainRouterState_sendPeerMessage(
+			pm,
+			state,
+			peerID,
+			.ServerUserDevicesChanged,
+			common.ServerUserDevicesChangedPayload{userId = payload.devicesUserID},
 		)
 	}
 }
@@ -184,7 +194,7 @@ MainRouterState_sendAboutUser :: proc(
 		common.DatabaseSharedRoomsRequest {
 			userId = subjectUserID,
 			candidateUserIds = candidates,
-			keyRecipients = payload.kind == .KeyChanged,
+			keyRecipients = payload.kind == .KeyChanged || payload.kind == .DevicesChanged,
 		},
 		PendingDBRequest {
 			requestType = .VisibleRecipients,
@@ -546,11 +556,12 @@ MainRouterState_setUserSessionPermissions :: proc(
 	}
 }
 
-// The number of sessions registering now.
+// The number of sessions registering now, or bringing their device lists (protocol 50), which cost
+// the server as much.
 MainRouterState_registeringSessionCount :: proc(state: ^MainRouterState) -> int {
 	count := 0
 	for _, session in state.peerSessions {
-		if session.isRegistering {
+		if session.isRegistering || session.isBringingLists {
 			count += 1
 		}
 	}
@@ -584,6 +595,28 @@ MainRouterState_registrationRequiredMessage :: proc(
 	return strings.clone(common.REGISTRATION_REQUIRED_MESSAGE)
 }
 
+// Whether one more session may wait without being signed in: at most REGISTERING_SESSIONS_MAX, and
+// its address's share of them (#105). A session that may not is refused and disconnected.
+MainRouterState_admitWaitingSession :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+) -> bool {
+	refusal := common.REGISTRATION_BUSY_MESSAGE
+	if MainRouterState_registeringSessionCount(state) < common.REGISTERING_SESSIONS_MAX {
+		refusal = MainRouterState_registrationAddressAdmits(pm, state, peerID, time.tick_now())
+	}
+	if len(refusal) == 0 {
+		return true
+	}
+	MainRouterState_sendAuthFailure(pm, state, peerID, refusal)
+	if session, ok := &state.peerSessions[peerID]; ok {
+		session.transport.phase = .Failed
+	}
+	MainRouterState_disconnectPeer(pm, peerID)
+	return false
+}
+
 // The identity statement said the key must sign up (D12): answer ServerRegistrationRequired and
 // make the session registering. Its transport is already active, so the answer is sealed.
 MainRouterState_beginRegistration :: proc(
@@ -596,17 +629,7 @@ MainRouterState_beginRegistration :: proc(
 	if !ok || session.isAuthenticated || session.isRegistering {
 		return
 	}
-	if MainRouterState_registeringSessionCount(state) >= common.REGISTERING_SESSIONS_MAX {
-		MainRouterState_sendAuthFailure(pm, state, peerID, common.REGISTRATION_BUSY_MESSAGE)
-		session.transport.phase = .Failed
-		MainRouterState_disconnectPeer(pm, peerID)
-		return
-	}
-	if refusal := MainRouterState_registrationAddressAdmits(pm, state, peerID, time.tick_now());
-	   len(refusal) > 0 {
-		MainRouterState_sendAuthFailure(pm, state, peerID, refusal)
-		session.transport.phase = .Failed
-		MainRouterState_disconnectPeer(pm, peerID)
+	if !MainRouterState_admitWaitingSession(pm, state, peerID) {
 		return
 	}
 	message := MainRouterState_registrationRequiredMessage(identity)
@@ -801,6 +824,8 @@ MainRouterState_handleClientRegister :: proc(
 			codeHash = hash,
 			hasCode = hasCode,
 			reason = strings.clone(req.reason),
+			deviceKey = session.clientDeviceKey,
+			deviceLists = common.deviceListsClone(session.deviceLists[:]),
 		},
 		PendingDBRequest {
 			requestType = .Register,
@@ -861,6 +886,7 @@ MainRouterState_completeRegistration :: proc(
 	isRestricted: bool,
 	created: bool,
 	roleIDs: []int,
+	device: common.SignInDevice,
 ) {
 	MainRouterState_setUserRestricted(state, userID, isRestricted)
 	MainRouterState_completeAuthentication(
@@ -876,6 +902,7 @@ MainRouterState_completeRegistration :: proc(
 		isRestricted = isRestricted,
 		created = created,
 		roleIDs = roleIDs,
+		device = device,
 		sendAuthSuccess = MainRouterState_sendRegisterCreated,
 	)
 	if session, ok := &state.peerSessions[peerID]; ok {
@@ -936,6 +963,8 @@ MainRouterState_handleRegisterResult :: proc(
 	created := response.success && registeredOK && registered.outcome == .Created
 	if created {
 		MainRouterState_setUserRestricted(state, registered.userId, registered.isRestricted)
+		// Protocol 50: the lists that the session brought were stored with the account.
+		MainRouterState_devicesChanged(pm, state, registered.device.changed)
 	}
 	// A reused peer ID: the answer belongs to the session that asked, not to a new one, even
 	// of the same key (#188).
@@ -987,6 +1016,7 @@ MainRouterState_handleRegisterResult :: proc(
 			registered.isRestricted,
 			true,
 			registered.roleIds[:],
+			registered.device.signIn,
 		)
 	case .Pending, .AlreadyPending:
 		MainRouterState_sendRegisterResponse(
@@ -1067,6 +1097,7 @@ MainRouterState_handleRegisteringIdentityResult :: proc(
 			identity.isRestricted,
 			identity.created,
 			identity.roleIds[:],
+			identity.device.signIn,
 		)
 		return
 	}
@@ -1607,19 +1638,7 @@ MainRouterState_settleRegisteringApplicants :: proc(
 			continue
 		}
 		session.registerInFlight = true
-		MainRouterState_enqueueChannelDatabaseRequest(
-			pm,
-			state,
-			peerID,
-			common.DatabaseUserIdentityRequest {
-				nickname = strings.clone(session.clientNickname),
-				publicKey = session.clientIdentityPublicKey,
-				adminPublicKey = state.adminPublicKey,
-				hasAdminPublicKey = state.hasAdminPublicKey,
-				registering = true,
-			},
-			MainRouterState_identityPendingRequest(session^),
-		)
+		MainRouterState_askForAccount(pm, state, peerID, true)
 	}
 }
 

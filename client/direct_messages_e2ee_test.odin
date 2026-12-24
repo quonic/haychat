@@ -33,7 +33,7 @@ dmTestFetchBridge :: proc(transport: ^ClientServerTransport, userIDs: []int) -> 
 @(private = "file")
 dmTestPublishBridge :: proc(
 	transport: ^ClientServerTransport,
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> bool {
 	return transport.serverID == DM_E2EE_TEST_SERVER
 }
@@ -878,19 +878,23 @@ dmTestApplyDigest :: proc(state: ^State, bundle: common.UserKeyBundle) {
 }
 
 // Expects state's first message of a run to peer, whose ML-KEM key is not in memory, to wait for
-// one fetch of peerBundle and then to go out encrypted. Returns what went out.
+// one fetch of peerBundle and then to go out encrypted. isFetching says that this fetch is on its
+// way already. Returns what went out.
 @(private = "file")
 dmTestFirstSend :: proc(
 	state: ^State,
 	peerBundle: common.UserKeyBundle,
 	text: string,
+	isFetching := false,
 	loc := #caller_location,
 ) -> (
 	send: DirectMessageSend,
 	envelope: []u8,
 ) {
 	before := directMessageSendBridgeTestCount
-	clear(&dmTestFetches)
+	if !isFetching {
+		clear(&dmTestFetches)
+	}
 	dmTestSend(state, peerBundle.userId, text)
 	assert(directMessageSendBridgeTestCount == before, "expected the message to wait", loc)
 	assert(
@@ -932,10 +936,11 @@ dmTestExpectOpens :: proc(
 }
 
 // #84 and #259: a key backup carries only the digest of a contact's ML-KEM key, and a restore
-// signs the account's bundle again. The restored client loads the key for its first message; the
-// contact, who may have been away, finds the new signature's digest to be the pinned keys, says
-// nothing, and its first message goes out too. Both bundles were signed again here, as if the
-// contact had restored a backup as well.
+// signs the account's bundle again. The restored client loads the key for its first message. For
+// the contact, who may have been away, the account's digest is another one, because it covers when
+// the bundle was signed: one fetch shows the pinned keys, the contact is told nothing, and the
+// contact's first message goes out too. Both bundles were signed again here, as if the contact had
+// restored a backup as well.
 @(test)
 testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 	dmTestBegin()
@@ -974,13 +979,13 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 	dmTestApplyDigest(&alice, bobAgain)
 	info := State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
 	assert(
-		len(dmTestFetches) == 0 &&
+		len(dmTestFetches) == 1 &&
 		info.state == .Verified &&
 		info.blockReason == .Pending &&
 		!info.kemKeyLoaded,
 		fmt.tprintf("expected bob pinned with only the digest of his key, got %v", info),
 	)
-	first, firstEnvelope := dmTestFirstSend(&alice, bobAgain, "from the new computer")
+	first, firstEnvelope := dmTestFirstSend(&alice, bobAgain, "from the new computer", true)
 
 	// bob signs in for the first time since the restore.
 	pin, pinned := KeyStore_pin(&bob.e2ee[0].store, DM_E2EE_TEST_ALICE)
@@ -1002,10 +1007,10 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 	)
 	info = State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
 	assert(
-		len(dmTestFetches) == 0 && info.state == .Verified && info.notice == .None,
+		len(dmTestFetches) == 1 && info.state == .Verified && info.notice == .None,
 		fmt.tprintf("expected bob to notice nothing, got %v", info),
 	)
-	answer, answerEnvelope := dmTestFirstSend(&bob, aliceBundle, "welcome back")
+	answer, answerEnvelope := dmTestFirstSend(&bob, aliceBundle, "welcome back", true)
 	dmTestExpectOpens(
 		&alice,
 		301,
@@ -1017,6 +1022,12 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 	)
 	info = State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
 	assert(info.state == .Verified && info.notice == .None, "expected still nothing to notice")
+
+	// From the next sign-in on, the digests are the pinned ones again.
+	testApplyConnectedAs(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, false)
+	clear(&dmTestFetches)
+	dmTestApplyDigest(&bob, aliceBundle)
+	assert(len(dmTestFetches) == 0, "expected no more fetches for the same bundle")
 }
 
 // The same with a backup from before the account changed its encryption key: the digest of the

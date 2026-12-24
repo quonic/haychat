@@ -211,12 +211,12 @@ testRegistrationPayloadsRoundTrip :: proc(t: ^testing.T) {
 		"expected the mode and status to round trip",
 	)
 
-	authRequest, authErr := cbor.marshal(ClientAuthRequestPayload{registering = true})
+	authRequest, authErr := cbor.marshal(ClientAuthRequestPayload{claims = {registering = true}})
 	assert(authErr == nil, "expected ClientAuthRequestPayload to encode")
 	defer delete(authRequest)
 	decodedAuth: ClientAuthRequestPayload
 	assert(cbor.unmarshal(authRequest, &decodedAuth) == nil, "expected it to decode")
-	assert(decodedAuth.registering, "expected registering to round trip")
+	assert(decodedAuth.claims.registering, "expected registering to round trip")
 
 	register, registerErr := cbor.marshal(
 		ClientRegisterRequest{inviteCode = "ABCD-EFGH", reason = "I know alice"},

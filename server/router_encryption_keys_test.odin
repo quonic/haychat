@@ -49,16 +49,22 @@ routerKeysTestIDs :: proc(ids: ..int) -> [dynamic]int {
 
 @(private = "file")
 routerKeysTestBundle :: proc(
+	h: ^RouterTestHarness,
 	identityPrivateKey: common.IdentityPrivateKeyBytes,
 	createdAt: u64 = 1_700_000_000,
-) -> common.EncryptionKeyBundle {
+) -> common.DeviceKeyBundle {
 	keyPair, keyOK := common.generateEncryptionKeyPair()
 	assert(keyOK, "expected an encryption key pair")
 	defer common.EncryptionKeyPair_wipe(&keyPair)
 	seed, seedOK := common.generateKEMSeed()
 	assert(seedOK, "expected an ML-KEM seed")
-	bundle, signErr := common.signEncryptionKeyBundleFromSeed(
+	accountKey, accountOK := common.identityPublicKeyFromPrivateKey(identityPrivateKey)
+	assert(accountOK, "expected the account key")
+	bundle, signErr := common.signDeviceKeyBundleFromSeed(
 		identityPrivateKey,
+		accountKey,
+		{},
+		h.state.serverIdentityPublicKey,
 		keyPair.publicKey,
 		seed,
 		createdAt,
@@ -69,14 +75,15 @@ routerKeysTestBundle :: proc(
 
 @(private = "file")
 routerKeysTestPublishPayload :: proc(
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> common.ClientPublishEncryptionKeyPayload {
 	return common.ClientPublishEncryptionKeyPayload {
 		encryptionPublicKey = bundle.encryptionPublicKey,
 		createdAt = bundle.createdAt,
-		signature = bundle.signature,
+		signature = bundle.signed.signature,
 		kemAlgorithm = bundle.kemAlgorithm,
 		kemPublicKey = bundle.kemPublicKey,
+		deviceLists = bundle.signed.lists,
 	}
 }
 
@@ -109,7 +116,9 @@ testMainRouterPublishEncryptionKeyStoresAVerifiedBundleAndAnnouncesIt :: proc(t:
 	clients, alicePrivateKey := routerKeysTestConnect(&h)
 	defer routerVoiceTestDisconnectAll(clients[:])
 
-	bundle := routerKeysTestBundle(alicePrivateKey)
+	bundle := routerKeysTestBundle(&h, alicePrivateKey)
+	aliceKey, _ := common.identityPublicKeyFromPrivateKey(alicePrivateKey)
+	stored := common.UserKeyBundle_fromDeviceKeyBundle(bundle, aliceKey, ROUTER_KEYS_TEST_ALICE)
 	routerTestSendSealed(
 		&h,
 		&clients[0].transport,
@@ -122,24 +131,10 @@ testMainRouterPublishEncryptionKeyStoresAVerifiedBundleAndAnnouncesIt :: proc(t:
 	request, ok := query.request.(common.DatabasePublishEncryptionKeyRequest)
 	assert(ok, fmt.tprintf("expected one publish statement, got %v", query))
 	assert(
-		request.userId == ROUTER_KEYS_TEST_ALICE &&
-		request.encryptionPublicKey == bundle.encryptionPublicKey &&
-		request.createdAt == bundle.createdAt &&
-		request.signature == bundle.signature &&
-		request.kemAlgorithm == .MLKEM768 &&
-		request.kemPublicKey == bundle.kemPublicKey,
-		"expected alice's bundle, with its ML-KEM key, under her own account",
+		request.bundle == stored && request.deviceKey == common.DevicePublicKeyBytes(aliceKey),
+		"expected alice's bundle, with its ML-KEM key, under her own account and device",
 	)
 
-	stored := common.UserKeyBundle {
-		userId              = ROUTER_KEYS_TEST_ALICE,
-		identityPublicKey   = bundle.identityPublicKey,
-		encryptionPublicKey = bundle.encryptionPublicKey,
-		createdAt           = bundle.createdAt,
-		signature           = bundle.signature,
-		kemAlgorithm        = bundle.kemAlgorithm,
-		kemPublicKey        = bundle.kemPublicKey,
-	}
 	MainRouterState_handleDatabaseResult(
 		&h.pm,
 		&h.state,
@@ -205,44 +200,76 @@ testMainRouterPublishEncryptionKeyRefusesBundlesTheSessionDidNotSign :: proc(t: 
 
 	otherPrivateKey, _, otherOK := common.generateIdentityKeyPair()
 	assert(otherOK, "expected another identity key")
-	valid := routerKeysTestBundle(alicePrivateKey)
+	valid := routerKeysTestBundle(&h, alicePrivateKey)
 	tampered := valid
 	tampered.createdAt += 1
 	smallOrder := valid
 	smallOrder.encryptionPublicKey = {}
-	tooLate := routerKeysTestBundle(alicePrivateKey, u64(max(i64)) + 1)
-	// Protocol 39: a version 1 bundle (no ML-KEM key), validly signed by alice.
-	keyPair, keyOK := common.generateEncryptionKeyPair()
-	assert(keyOK, "expected an encryption key pair")
-	versionOne, versionOneOK := common.signEncryptionKeyBundleV1(
+	tooLate := routerKeysTestBundle(&h, alicePrivateKey, u64(max(i64)) + 1)
+	aliceKey, _ := common.identityPublicKeyFromPrivateKey(alicePrivateKey)
+	// Protocol 50: a version 2 bundle, which the account key signed for every server.
+	versionTwo := valid
+	accountBundle, accountErr := common.signEncryptionKeyBundle(
 		alicePrivateKey,
-		keyPair.publicKey,
-		1_700_000_000,
+		valid.encryptionPublicKey,
+		valid.kemPublicKey,
+		valid.createdAt,
 	)
-	assert(versionOneOK, "expected a version 1 bundle")
-	// A version 2 bundle whose ML-KEM key fails its encoding check (a coefficient of 0xFFF),
-	// with alice's signature over it: refused for the key, not the signature.
+	assert(accountErr == .None, "expected a version 2 bundle")
+	versionTwo.signed.signature = accountBundle.signature
+	// Signed for another server, and one that names a list, which nothing here says exists: the
+	// database decides about that, so its signature has to be right for it to get there.
+	otherServer, otherServerErr := common.signDeviceKeyBundle(
+		alicePrivateKey,
+		aliceKey,
+		{},
+		aliceKey,
+		valid.encryptionPublicKey,
+		valid.kemPublicKey,
+		valid.createdAt,
+	)
+	assert(otherServerErr == .None, "expected a bundle for another server")
+	withList := valid
+	withList.signed.lists.count = 1
+	badCount := valid
+	badCount.signed.lists.count = common.DEVICE_LISTS_NAMED_MAX + 1
+	// A bundle whose ML-KEM key fails its encoding check (a coefficient of 0xFFF), with alice's
+	// signature over it: refused for the key, not the signature.
 	badKEM := valid
 	badKEM.kemPublicKey[0] = 0xff
 	badKEM.kemPublicKey[1] = 0xff
-	signed: common.EncryptionKeyBundleV2SignedBytes
-	common.makeEncryptionKeyBundleV2SignedBytes(&badKEM, &signed)
-	badSignature, badSignOK := common.signBytes(alicePrivateKey, signed[:])
+	signed := common.makeDeviceKeyBundleSignedBytes(
+		h.state.serverIdentityPublicKey,
+		badKEM.encryptionPublicKey,
+		.MLKEM768,
+		common.kemPublicKeyDigest(badKEM.kemPublicKey),
+		badKEM.createdAt,
+	)
+	badSignature, badSignOK := common.signWithDevice(alicePrivateKey, aliceKey, {}, signed[:])
 	assert(badSignOK, "expected the bad key's bundle to be signed")
-	badKEM.signature = badSignature
+	badKEM.signed = badSignature
 	assert(
-		common.checkEncryptionKeyBundle(badKEM) == .BadKEMPublicKey,
+		common.checkDeviceKeyBundleOf(
+			&badKEM,
+			h.state.serverIdentityPublicKey,
+			aliceKey,
+			common.DevicePublicKeyBytes(aliceKey),
+		) ==
+		.BadKEMPublicKey,
 		"expected the bad ML-KEM key to be the only fault",
 	)
 	unknownAlgorithm := valid
 	unknownAlgorithm.kemAlgorithm = common.KEMAlgorithm(2)
-	cases := [?]common.EncryptionKeyBundle {
+	cases := [?]common.DeviceKeyBundle {
 		// Signed by someone else: valid on its own, but not by this session's identity key.
-		routerKeysTestBundle(otherPrivateKey),
+		routerKeysTestBundle(&h, otherPrivateKey),
 		tampered,
 		smallOrder,
 		tooLate,
-		versionOne,
+		versionTwo,
+		otherServer,
+		withList,
+		badCount,
 		badKEM,
 		unknownAlgorithm,
 	}
@@ -301,11 +328,12 @@ testMainRouterFetchUserKeysAnswersOnlyTheRequester :: proc(t: ^testing.T) {
 		fmt.tprintf("expected bob's fetch of alice and 99, got %v", query),
 	)
 
-	bundle := routerKeysTestBundle(alicePrivateKey)
+	bundle := routerKeysTestBundle(&h, alicePrivateKey)
+	aliceKey, _ := common.identityPublicKeyFromPrivateKey(alicePrivateKey)
 	keys := make([dynamic]common.UserKeyBundle, 0, 1)
 	append(
 		&keys,
-		common.UserKeyBundle_fromEncryptionKeyBundle(bundle, ROUTER_KEYS_TEST_ALICE),
+		common.UserKeyBundle_fromDeviceKeyBundle(bundle, aliceKey, ROUTER_KEYS_TEST_ALICE),
 	)
 	missing := make([dynamic]int, 0, 1)
 	append(&missing, 99)
@@ -374,9 +402,10 @@ testMainRouterFetchUserKeyDigestsAnswersOnlyTheRequester :: proc(t: ^testing.T) 
 		fmt.tprintf("expected bob's digest fetch of the three, got %v", query),
 	)
 
-	bundle := routerKeysTestBundle(alicePrivateKey)
+	bundle := routerKeysTestBundle(&h, alicePrivateKey)
+	aliceKey, _ := common.identityPublicKeyFromPrivateKey(alicePrivateKey)
 	expected := common.UserKeyBundle_digest(
-		common.UserKeyBundle_fromEncryptionKeyBundle(bundle, ROUTER_KEYS_TEST_ALICE),
+		common.UserKeyBundle_fromDeviceKeyBundle(bundle, aliceKey, ROUTER_KEYS_TEST_ALICE),
 	)
 	digests := make([dynamic]common.UserKeyDigest, 0, 1)
 	append(&digests, expected)

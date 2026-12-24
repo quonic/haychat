@@ -198,6 +198,14 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ServerMessageReports, 258},
 	{.ClientCloseMessageReport, 259},
 	{.ServerMessageReportChanged, 260},
+	// Protocol 50 (#86: several devices per account).
+	{.ClientConfirmSignIn, 261},
+	{.ServerDeviceListRequired, 262},
+	{.ServerDeviceRefused, 263},
+	{.ClientStoreDeviceLists, 264},
+	{.ClientFetchDeviceLists, 265},
+	{.ServerDeviceLists, 266},
+	{.ServerUserDevicesChanged, 267},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -746,10 +754,13 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// management, kick, ban and rename permissions for roles, limited by rank (#113:
 	// RoleSummary.position, ClientAdminMoveRole in place of ClientAdminSaveRole.position), and
 	// added the moderation log and the bans; 48 added message reports (#267: ClientReportMessage to
-	// ServerMessageReportChanged, message_reports.odin).
+	// ServerMessageReportChanged, message_reports.odin); 50 added several devices per account (#86:
+	// device_protocol.odin with seven messages, ClientHello's clientDeviceKey in place of the
+	// identity key, ClientAuthRequest.claims under the signature, key bundles version 3 and the
+	// account's key digest without a createdAt).
 	assert(
-		protocolVersion == 48,
-		fmt.tprintf("expected protocol version 48 for message reports, got %d", protocolVersion),
+		protocolVersion == 50,
+		fmt.tprintf("expected protocol version 50 for the devices, got %d", protocolVersion),
 	)
 }
 
@@ -1212,6 +1223,7 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			signature           = bundle.signature,
 			kemAlgorithm        = bundle.kemAlgorithm,
 			kemPublicKey        = bundle.kemPublicKey,
+			deviceLists         = {names = {0 = {0 = 1}, 1 = {0 = 2}}, count = 2},
 		}
 		encoded, err := cbor.marshal(original)
 		assert(err == nil, "expected ClientPublishEncryptionKeyPayload encoding to succeed")
@@ -1223,12 +1235,13 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			decoded.createdAt == original.createdAt &&
 			decoded.signature == original.signature &&
 			decoded.kemAlgorithm == .MLKEM768 &&
-			decoded.kemPublicKey == original.kemPublicKey,
+			decoded.kemPublicKey == original.kemPublicKey &&
+			decoded.deviceLists == original.deviceLists,
 			"expected every publish field to survive",
 		)
-		// 32, 64 and 1184 bytes as byte strings, not arrays of numbers.
+		// 32, 64, 1184 and 4 * 16 bytes as byte strings, not arrays of numbers.
 		assert(
-			len(encoded) < 32 + 64 + KEM_PUBLIC_KEY_SIZE + 96,
+			len(encoded) < 32 + 64 + KEM_PUBLIC_KEY_SIZE + 64 + 128,
 			fmt.tprintf("expected the keys as byte strings, got %d bytes", len(encoded)),
 		)
 	}
@@ -1334,7 +1347,7 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			decoded.outdatedUserIds[0] == 12,
 			"expected every digest and both lists to survive",
 		)
-		// 32 bytes as a byte string plus the names, IDs and times: the point of the message is
+		// 32 bytes as a byte string plus the names and IDs: the point of the message is
 		// its size, against about 1.4 KB for a bundle.
 		assert(
 			len(encoded) / USER_KEYS_FETCH_MAX < 80,

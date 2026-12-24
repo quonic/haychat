@@ -834,16 +834,26 @@ roomKeysTestReject :: proc(conn: pg.Conn, userID, envelopeID: int) -> (rejected,
 // stored in this transaction reads as made before or after the key.
 @(private = "file")
 roomKeysTestKeyChangedAt :: proc(conn: pg.Conn, userID: int, offset: string) {
+	// The account needs an identity key: that is what gives it a device to store the key of.
 	databaseAdminTestValue(
 		conn,
 		fmt.tprintf(
-			"INSERT INTO user_encryption_keys (user_id, encryption_public_key, created_at_unix, " +
-			"signature, updated_at) VALUES (%d, decode(repeat('11', 32), 'hex'), 1, " +
-			"decode(repeat('22', 64), 'hex'), now() + interval '%s') " +
-			"ON CONFLICT (user_id) DO UPDATE SET updated_at = EXCLUDED.updated_at " +
-			"RETURNING user_id::text",
+			"UPDATE users SET public_key = COALESCE(public_key, sha256(nickname::bytea)) " +
+			"WHERE id = %d RETURNING id::text",
 			userID,
+		),
+	)
+	databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"INSERT INTO user_encryption_keys (device_id, user_id, encryption_public_key, " +
+			"created_at_unix, signature, updated_at) SELECT id, user_id, " +
+			"decode(repeat('11', 32), 'hex'), 1, decode(repeat('22', 64), 'hex'), " +
+			"now() + interval '%s' FROM user_devices WHERE user_id = %d " +
+			"ON CONFLICT (device_id) DO UPDATE SET updated_at = EXCLUDED.updated_at " +
+			"RETURNING user_id::text",
 			offset,
+			userID,
 		),
 	)
 }

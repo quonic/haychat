@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 48
+protocolVersion: ProtocolVersion = 50
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -66,10 +66,13 @@ EncryptedPacket :: struct {
 // serverKemCiphertext in ServerHello. Both proofs carry both, so the server's signature, the
 // client's signature and the transcript hash cover them. A hello is at most
 // PRE_AUTH_PACKET_MAX_BYTES as a packet.
+//
+// Protocol 50 (#86): clientDeviceKey is the key of the device that signs in, which also signs
+// ClientAuthRequest. The account is named there (ClientSignInClaims, device_protocol.odin).
 ClientHello :: struct {
 	version:                  ProtocolVersion,
 	nickname:                 string,
-	clientIdentityPublicKey:  IdentityPublicKeyBytes,
+	clientDeviceKey:          DevicePublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
 	clientKemPublicKey:       TransportKemPublicKeyBytes,
 }
@@ -78,7 +81,7 @@ ServerHelloProof :: struct {
 	version:                  ProtocolVersion,
 	sessionID:                SessionID,
 	nickname:                 string,
-	clientIdentityPublicKey:  IdentityPublicKeyBytes,
+	clientDeviceKey:          DevicePublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
 	clientKemPublicKey:       TransportKemPublicKeyBytes,
 	serverIdentityPublicKey:  IdentityPublicKeyBytes,
@@ -136,12 +139,13 @@ ClientAuthProof :: struct {
 	sessionID:                SessionID,
 	challenge:                AuthChallengeBytes,
 	nickname:                 string,
-	clientIdentityPublicKey:  IdentityPublicKeyBytes,
+	clientDeviceKey:          DevicePublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
 	clientKemPublicKey:       TransportKemPublicKeyBytes,
 	serverIdentityPublicKey:  IdentityPublicKeyBytes,
 	serverEphemeralPublicKey: KeyExchangePublicKeyBytes,
 	serverKemCiphertext:      TransportKemCiphertextBytes,
+	claims:                   ClientSignInClaims,
 }
 
 ServerAuthChallengePayload :: struct {
@@ -149,17 +153,14 @@ ServerAuthChallengePayload :: struct {
 	challenge: AuthChallengeBytes,
 }
 
-// registering (protocol 25, plan D12): the client asks to sign up with an invite code even
-// when the server is Open. A key that already owns an account signs in as usual.
-//
-// The packet is readable on the network, registering with it: the server derives its keys only
-// after checking the signature in here, so it could not open a sealed one. The signature covers
-// ClientAuthProof and not registering, so somebody on the way can also change registering
-// without anyone noticing (step 2 of #290).
+// The packet is readable on the network, claims with it: the server derives its keys only after
+// checking the signature in here, so it could not open a sealed one (step 2 of #290). Since
+// protocol 50 (#86) the signature is the device's (ClientHello.clientDeviceKey) and covers
+// claims, so nobody on the way can change them.
 ClientAuthRequestPayload :: struct {
-	sessionID:   SessionID,
-	signature:   SignatureBytes,
-	registering: bool,
+	sessionID: SessionID,
+	signature: SignatureBytes,
+	claims:    ClientSignInClaims,
 }
 
 // isAdmin (protocol 8) tells the client whether the account holds the server's admin role at
@@ -199,6 +200,8 @@ ServerAuthSuccessPayload :: struct {
 	video:            VideoSettings,
 	// Protocol 41 (#231): what the video relay accepts from this session.
 	videoSession:     VideoSessionLimits,
+	// Protocol 50 (#86, device_protocol.odin): the device that signed in. Owned once decoded.
+	device:           SignInDevice,
 }
 
 ServerAuthFailurePayload :: struct {
@@ -558,6 +561,14 @@ MessageType :: enum {
 	ServerMessageReports, // ServerMessageReportsPayload: the page, or the open count alone
 	ClientCloseMessageReport, // ClientCloseMessageReportPayload: a handler closes a report
 	ServerMessageReportChanged, // ServerMessageReportChangedPayload: to the report's handlers
+	// Several devices per account (protocol 50, #86, device_protocol.odin).
+	ClientConfirmSignIn, // ClientConfirmSignInPayload: I stored this sign-in number
+	ServerDeviceListRequired, // ServerDeviceListRequiredPayload: send the account's device lists
+	ServerDeviceRefused, // ServerDeviceRefusedPayload: this device cannot sign in, and why
+	ClientStoreDeviceLists, // ClientStoreDeviceListsPayload: device lists of an account
+	ClientFetchDeviceLists, // ClientFetchDeviceListsPayload: device lists by name
+	ServerDeviceLists, // ServerDeviceListsPayload: the answer to the two before
+	ServerUserDevicesChanged, // ServerUserDevicesChangedPayload: an account has a new device list
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
@@ -2339,12 +2350,19 @@ ServerSessionEndedPayload :: struct {
 // verify is refused with ServerProtocolError ENCRYPTION_KEY_INVALID_MESSAGE, and so (protocol
 // 39) is a bundle whose kemAlgorithm is not MLKEM768 or whose ML-KEM key fails its encoding
 // check.
+//
+// Protocol 50 (#86): the bundle is version 3 (DeviceKeyBundle), signed by the session's device
+// for this server, and deviceLists names the account's newest lists. The server refuses one whose
+// lists it does not know or that do not contain every removal it knows
+// (ENCRYPTION_KEY_LISTS_MESSAGE), and a key that another active device of the account has
+// (ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE; the client makes a new one).
 ClientPublishEncryptionKeyPayload :: struct {
 	encryptionPublicKey: EncryptionPublicKeyBytes,
 	createdAt:           u64, // Unix seconds
 	signature:           SignatureBytes,
 	kemAlgorithm:        KEMAlgorithm, // protocol 39: MLKEM768
 	kemPublicKey:        KEMPublicKeyBytes, // protocol 39: the ML-KEM-768 encapsulation key
+	deviceLists:         DeviceListNames, // protocol 50
 }
 
 // ClientFetchUserKeys: 1..USER_KEYS_FETCH_MAX positive, distinct account IDs. userIds is owned
@@ -2354,9 +2372,13 @@ ClientFetchUserKeysPayload :: struct {
 	userIds: [dynamic]int,
 }
 
-// One account's bundle. identityPublicKey is the account's identity key (users.public_key),
-// which the signature must verify against; the client also compares it with its pin. Always a
-// version 2 bundle since protocol 39 (kemAlgorithm MLKEM768 and its key).
+// One device's bundle. identityPublicKey is the account's key (users.public_key), which the client
+// also compares with its pin. Always with an ML-KEM key since protocol 39 (kemAlgorithm MLKEM768).
+//
+// Protocol 50 (#86): bundleVersion says who signed. KEY_BUNDLE_VERSION_ACCOUNT (2) is the account
+// key alone, from a client before protocol 50; deviceTag and deviceLists are zero then.
+// KEY_BUNDLE_VERSION_DEVICE (3) is the device that deviceTag names, and deviceLists are the lists
+// it knew. checkUserKeyBundle checks both.
 UserKeyBundle :: struct {
 	userId:              int,
 	identityPublicKey:   IdentityPublicKeyBytes,
@@ -2365,6 +2387,9 @@ UserKeyBundle :: struct {
 	signature:           SignatureBytes,
 	kemAlgorithm:        KEMAlgorithm,
 	kemPublicKey:        KEMPublicKeyBytes,
+	bundleVersion:       u8,
+	deviceTag:           DeviceTag,
+	deviceLists:         DeviceListNames,
 }
 
 // ServerUserKeys: the bundles of the requested accounts that have one, and missingUserIds, the
@@ -2375,10 +2400,16 @@ UserKeyBundle :: struct {
 // key: nothing can be encrypted to them until their client publishes a version 2 bundle (PQ1).
 // Every requested ID is in exactly one of the three. All arrays are owned once decoded
 // (ServerUserKeysPayload_deinit).
+//
+// Protocol 50 (#86): an account has a bundle for each device that counts (activeDevices) and has
+// published one. deviceLists holds, for every requested account that the requester may see and
+// that has lists, those that its bundles name and its newest ones, at most
+// DEVICE_LISTS_SERVED_MAX, also for an account without a bundle.
 ServerUserKeysPayload :: struct {
 	keys:            [dynamic]UserKeyBundle,
 	missingUserIds:  [dynamic]int,
 	outdatedUserIds: [dynamic]int,
+	deviceLists:     [dynamic]UserDeviceList,
 }
 
 // ClientFetchUserKeyDigests (protocol 43, #259): the digests of 1..USER_KEYS_FETCH_MAX positive,
@@ -2389,17 +2420,17 @@ ClientFetchUserKeyDigestsPayload :: struct {
 	userIds: [dynamic]int,
 }
 
-// One account's bundle by name: its createdAt and encryptionKeyBundleDigest. Not signed, so it
-// never changes a pin; a client only decides from it whether to fetch the bundle itself.
+// One account's devices and bundles by name: accountKeyDigest over what the server has of it. Not
+// signed, so it never changes a pin; a client only decides from it whether to fetch the bundles
+// and lists themselves. (Before protocol 50 it was the digest of the account's one bundle.)
 UserKeyDigest :: struct {
-	userId:    int,
-	createdAt: u64,
-	digest:    EncryptionKeyBundleDigest,
+	userId: int,
+	digest: EncryptionKeyBundleDigest,
 }
 
 // ServerUserKeyDigests: the answer. digests holds the accounts ServerUserKeys would return a
-// bundle for, and the other two lists are ServerUserKeys' own. All arrays are owned once decoded
-// (ServerUserKeyDigestsPayload_deinit).
+// bundle or (protocol 50) a device list for, and the other two lists the rest. All arrays are
+// owned once decoded (ServerUserKeyDigestsPayload_deinit).
 ServerUserKeyDigestsPayload :: struct {
 	digests:         [dynamic]UserKeyDigest,
 	missingUserIds:  [dynamic]int,
@@ -2413,6 +2444,13 @@ ServerUserKeyChangedPayload :: struct {
 }
 
 ENCRYPTION_KEY_INVALID_MESSAGE :: "Invalid encryption key"
+// Protocol 50 (#86). Two active devices of an account never have the same key, or one wrap would be
+// for both.
+ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE :: "This encryption key belongs to another device"
+// The bundle names no device list although the account has some, one that the server does not have,
+// or only lists from before a removal. The client brings its lists, fetches the account's newest
+// ones and signs again.
+ENCRYPTION_KEY_LISTS_MESSAGE :: "This encryption key does not name the newest device lists"
 USER_KEYS_INVALID_REQUEST_MESSAGE :: "Invalid user key request"
 
 ClientFetchUserKeysPayload_deinit :: proc(payload: ^ClientFetchUserKeysPayload) {
@@ -2421,6 +2459,7 @@ ClientFetchUserKeysPayload_deinit :: proc(payload: ^ClientFetchUserKeysPayload) 
 }
 
 ServerUserKeysPayload_deinit :: proc(payload: ^ServerUserKeysPayload) {
+	userDeviceListsDelete(&payload.deviceLists)
 	delete(payload.keys)
 	delete(payload.missingUserIds)
 	delete(payload.outdatedUserIds)
@@ -2439,17 +2478,23 @@ ServerUserKeyDigestsPayload_deinit :: proc(payload: ^ServerUserKeyDigestsPayload
 	payload^ = {}
 }
 
-// The digest of a bundle as ServerUserKeyDigests carries it.
+// The digest of an account that has no list, only its account key as a device and this bundle, as
+// ServerUserKeyDigests carries it.
 UserKeyBundle_digest :: proc(bundle: UserKeyBundle) -> UserKeyDigest {
+	digest := encryptionKeyBundleDigest(
+		bundle.identityPublicKey,
+		bundle.encryptionPublicKey,
+		bundle.kemAlgorithm,
+		kemPublicKeyDigest(bundle.kemPublicKey),
+		bundle.createdAt,
+	)
+	deviceKey := DevicePublicKeyBytes(bundle.identityPublicKey)
 	return UserKeyDigest {
 		userId = bundle.userId,
-		createdAt = bundle.createdAt,
-		digest = encryptionKeyBundleDigest(
+		digest = accountKeyDigest(
 			bundle.identityPublicKey,
-			bundle.encryptionPublicKey,
-			bundle.kemAlgorithm,
-			kemPublicKeyDigest(bundle.kemPublicKey),
-			bundle.createdAt,
+			nil,
+			{DeviceBundleDigest{deviceKey = deviceKey, digest = digest}},
 		),
 	}
 }
@@ -2479,6 +2524,7 @@ UserKeyBundle_fromEncryptionKeyBundle :: proc(
 		kemPublicKey = bundle.kemPublicKey,
 		createdAt = bundle.createdAt,
 		signature = bundle.signature,
+		bundleVersion = KEY_BUNDLE_VERSION_ACCOUNT,
 	}
 }
 
@@ -2507,6 +2553,8 @@ ServerAuthSuccessPayload_deinit :: proc(payload: ^ServerAuthSuccessPayload) {
 	delete(payload.nickname)
 	payload.message = ""
 	payload.nickname = ""
+	delete(payload.device.listNames)
+	payload.device = {}
 }
 
 ClientAdminRenameUserPayload_deinit :: proc(payload: ^ClientAdminRenameUserPayload) {
@@ -2603,6 +2651,8 @@ DatabaseQueryRequest :: union {
 	// Video settings (protocol 36, common/video_protocol.odin): the startup load and an admin's
 	// change.
 	DatabaseVideoSettingsRequest,
+	// Device lists and sign-in numbers (protocol 50, common/device_protocol.odin).
+	DatabaseDevicesRequest,
 }
 
 DatabaseUserIdentityRequest :: struct {
@@ -2611,8 +2661,14 @@ DatabaseUserIdentityRequest :: struct {
 	// Only this key may claim a keyless account that already holds server roles.
 	adminPublicKey:    IdentityPublicKeyBytes,
 	hasAdminPublicKey: bool,
-	// Protocol 25: the client asked to sign up with a code (ClientAuthRequestPayload).
+	// Protocol 25: the client asked to sign up with a code (ClientSignInClaims).
 	registering:       bool,
+	// Protocol 50 (#86): the device that signs in, whether the account takes nickname
+	// (ClientSignInClaims), and the lists the session has brought (owned), all valid and of
+	// this account.
+	deviceKey:         DevicePublicKeyBytes,
+	renameAccount:     bool,
+	deviceLists:       [dynamic][]u8,
 }
 
 DatabaseRoomListRequest :: struct {
@@ -2855,15 +2911,19 @@ DatabaseAdminUserRequest :: struct {
 	serverIdentityPublicKey: IdentityPublicKeyBytes,
 }
 
-// Stores a bundle the router already verified against the session's identity key (protocol
-// 15). An identical stored bundle is left alone.
+// Stores a bundle of deviceKey, a device of bundle.userId, whose signature the router already
+// verified. An identical stored bundle is left alone.
 DatabasePublishEncryptionKeyRequest :: struct {
-	userId:              int,
-	encryptionPublicKey: EncryptionPublicKeyBytes,
-	createdAt:           u64,
-	signature:           SignatureBytes,
-	kemAlgorithm:        KEMAlgorithm,
-	kemPublicKey:        KEMPublicKeyBytes,
+	deviceKey: DevicePublicKeyBytes,
+	bundle:    UserKeyBundle,
+}
+
+// Why a bundle was not stored (protocol 50, #86).
+EncryptionKeyRefusal :: enum u8 {
+	None,
+	OtherDevice, // ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE
+	Lists, // ENCRYPTION_KEY_LISTS_MESSAGE
+	NotADevice, // The device was removed a moment ago; its session is about to end.
 }
 
 // Reads the bundles of userIds (owned), at most USER_KEYS_FETCH_MAX of them, that
@@ -2945,6 +3005,7 @@ DatabaseQueryResult :: union {
 	DatabaseRoomLogRepairResult,
 	DatabaseModerationResult,
 	DatabaseVideoSettingsResult,
+	DatabaseDevicesResult,
 }
 
 // userId is 0 when the identity could not be resolved, for example when the nickname is bound
@@ -2991,6 +3052,8 @@ DatabaseUserIdentityResult :: struct {
 	// request's id is 0 otherwise.
 	declinedRequest:     RegistrationRequestSummary,
 	pendingCount:        int,
+	// Protocol 50 (#86): the device. Unless its status is Accepted nothing else is set.
+	device:              DatabaseSignInDevice,
 }
 
 DatabaseRoomListResult :: struct {
@@ -3380,6 +3443,7 @@ DatabaseRoomPermissionsResult :: struct {
 // stored bundle was already identical; replaced says it was a replacement. bundle is the stored
 // bundle with the account's identity key, set when stored is true.
 DatabasePublishEncryptionKeyResult :: struct {
+	refusal:  EncryptionKeyRefusal,
 	stored:   bool,
 	replaced: bool,
 	bundle:   UserKeyBundle,
@@ -3393,6 +3457,15 @@ DatabaseFetchUserKeysResult :: struct {
 	digests:         [dynamic]UserKeyDigest,
 	missingUserIds:  [dynamic]int,
 	outdatedUserIds: [dynamic]int,
+	deviceLists:     [dynamic]UserDeviceList, // protocol 50 (ServerUserKeysPayload)
+}
+
+DatabaseFetchUserKeysResult_deinit :: proc(result: ^DatabaseFetchUserKeysResult) {
+	delete(result.keys)
+	delete(result.digests)
+	delete(result.missingUserIds)
+	delete(result.outdatedUserIds)
+	userDeviceListsDelete(&result.deviceLists)
 }
 
 // How a member log append ended (protocol 18). Only Applied stored anything.

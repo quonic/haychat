@@ -89,6 +89,7 @@ ClientConnectFailureKind :: enum u8 {
 	RegistrationDeclined, // An approver declined the request (shown like a ban, D16)
 	RegistrationBusy, // Too many sign-ups at once on the server: retried
 	AccountCheckFailed, // The server's database refused to look the account up
+	DeviceRefused, // Protocol 50 (#86): this device is not one of the account's
 }
 
 ClientConnection :: struct {
@@ -165,6 +166,11 @@ classifyConnectFailure :: proc(message: string) -> ClientConnectFailureKind {
 	if message == common.REGISTRATION_BUSY_MESSAGE {
 		return .RegistrationBusy
 	}
+	for refusal in common.DeviceRefusal {
+		if message == common.deviceRefusalMessage(refusal) {
+			return .DeviceRefused
+		}
+	}
 	if strings.has_prefix(message, "timed out") ||
 	   strings.has_prefix(message, "could not reach") ||
 	   strings.has_prefix(message, "failed to resolve") {
@@ -221,7 +227,8 @@ connectFailureIsRetryable :: proc(kind: ClientConnectFailureKind) -> bool {
 	     .RegistrationRequired,
 	     .RegistrationPending,
 	     .RegistrationDeclined,
-	     .AccountCheckFailed:
+	     .AccountCheckFailed,
+	     .DeviceRefused:
 		// A kick is not undone by the next automatic reconnect a second later (D5): the
 		// client waits until the user asks to connect again.
 		return false

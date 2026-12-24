@@ -511,6 +511,9 @@ DatabaseRegisterRequest :: struct {
 	codeHash:  InviteCodeHash,
 	hasCode:   bool,
 	reason:    string,
+	// Protocol 50 (#86): as in DatabaseUserIdentityRequest. Owned.
+	deviceKey:   DevicePublicKeyBytes,
+	deviceLists: [dynamic][]u8,
 }
 
 // How a register statement ended.
@@ -537,6 +540,7 @@ DatabaseRegisterResult :: struct {
 	inviteId:         int,
 	request:          RegistrationRequestSummary,
 	pendingCount:     int,
+	device:           DatabaseSignInDevice, // Created: protocol 50, owned
 }
 
 DatabaseInviteAction :: enum u8 {

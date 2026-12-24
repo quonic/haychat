@@ -692,8 +692,10 @@ bannedActorTestRows :: proc(
 
 	// Keys.
 	open(&rows, "publish an encryption key", "stored = false",
-		common.DatabasePublishEncryptionKeyRequest{userId = id, createdAt = 1,
-			kemAlgorithm = .MLKEM768})
+		common.DatabasePublishEncryptionKeyRequest{
+			deviceKey = common.DevicePublicKeyBytes(actor.publicKey),
+			bundle = {userId = id, identityPublicKey = actor.publicKey, createdAt = 1,
+				kemAlgorithm = .MLKEM768, bundleVersion = common.KEY_BUNDLE_VERSION_DEVICE}})
 	next := bannedActorTestNext(kind)
 	open(&rows, "send a room key", "NotMember",
 		bannedActorTestEnvelope(w, kind, next, {0 = 0xff}))
