@@ -791,12 +791,12 @@ buildMessageReportsView :: proc(
 				row.deleteWarning = MESSAGE_REPORT_UNVERIFIED_TEXT
 			}
 		}
-		if isAdmin {
-			if controls, known := buildAdminUserControls(state, serverID, entry.senderId); known {
-				row.kick = controls.kick
-				row.ban = controls.ban
-				row.unban = !controls.banning
-			}
+		// As in the Members table: hidden without the permission, disabled with the reason for
+		// somebody who does not rank below this account.
+		if controls, known := buildAdminUserControls(state, serverID, entry.senderId); known {
+			row.kick = controls.kick
+			row.ban = controls.ban
+			row.unban = !controls.banning
 		}
 		rows[index] = row
 	}

@@ -312,7 +312,7 @@ viewMessageReports :: proc(
 		// Close report… may open its form below the window's edge.
 		if row.closing && page.scrollTo {
 			form := &state.serverSettings
-			adminScrollIntoView(ctx, form, &page.scrollTo, scrollID, area, rowTop, column.y)
+			adminScrollIntoView(ctx, form, scrollID, area, rowTop, column.y, &page.scrollTo)
 		}
 	}
 	if view.hasMore {
@@ -441,6 +441,7 @@ viewMessageReportRow :: proc(
 			action = {kind = .DeleteMessage, reportID = reportID}
 		}
 	}
+	// Without labels for an account the directory does not list.
 	if len(row.kick.label) > 0 {
 		if adminButton(
 			ctx,

@@ -11,8 +11,10 @@ import "core:strings"
 // - roles-list: the role list from the cache ({ok, cmd, serverID, loaded, roles}); asks for it
 //   when it has not arrived, and the answer is role_list.
 // - roles-save ROLE_ID PERMISSIONS NAME...: creates (ROLE_ID 0) or edits a role. PERMISSIONS is
-//   a comma list or `none`; an edit keeps the role's position. Answered by admin_result
-//   (action role-save, roleID) and role_updated on every session.
+//   a comma list or `none`; a new role ranks lowest and an edit keeps the role's place. Answered
+//   by admin_result (action role-save, roleID) and role_updated on every session.
+// - roles-move ROLE_ID BELOW_ROLE_ID|top (protocol 47): puts a role just below another one, or
+//   just below admin. Answered by admin_result (role-move) and role_list on every session.
 // - roles-delete ROLE_ID: answered by admin_result (role-delete) and role_deleted.
 // - roles-assign USER_ID ROLE_IDS: makes a comma list (or `none`) every role of the account
 //   other than admin. Answered by admin_result (role-assign) and user_updated, and
@@ -25,9 +27,9 @@ HEADLESS_PERMISSION_NAMES := [common.ServerPermission]string {
 	.ApproveRegistrations = "approve-registrations",
 	.ManageRoles          = "manage-roles",
 	.ManageRegistration   = "manage-registration",
-	.KickUsers            = "kick-users",
-	.BanUsers             = "ban-users",
-	.RenameUsers          = "rename-users",
+	.KickMembers          = "kick-members",
+	.BanMembers           = "ban-members",
+	.RenameMembers        = "rename-members",
 	.ManageMessages       = "manage-messages",
 }
 
@@ -266,18 +268,33 @@ headlessCommandRolesSave :: proc(harness: ^HeadlessHarness, command: ^HeadlessPa
 	}
 	state := &harness.state
 	serverID := state.selected_server_id
-	position := 0
-	if role := State_findRole(state, serverID, roleID); role != nil {
-		position = role.position
-	}
 	errorMessage := State_sendAdminSaveRole(
 		state,
 		serverID,
 		roleID,
 		command.args[2],
 		permissions,
-		position,
 	)
+	headlessWriteRoleRequest(harness, command, errorMessage, roleID, 0)
+}
+
+headlessCommandRolesMove :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	state := &harness.state
+	serverID := state.selected_server_id
+	roleID, roleOK := headlessParseNumber(command.args[0])
+	belowRoleID, belowOK := headlessParseNumber(command.args[1])
+	if command.args[1] == "top" {
+		for role in State_roles(state, serverID) {
+			if role.builtin {
+				belowRoleID, belowOK = role.id, true
+			}
+		}
+	}
+	if !roleOK || roleID <= 0 || !belowOK || belowRoleID <= 0 {
+		headlessRoleUsage(harness, command)
+		return
+	}
+	errorMessage := State_sendAdminMoveRole(state, serverID, roleID, belowRoleID)
 	headlessWriteRoleRequest(harness, command, errorMessage, roleID, 0)
 }
 

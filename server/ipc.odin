@@ -436,6 +436,7 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	     common.DatabaseRegistrationModeRequest,
 	     common.DatabaseRestrictedUsersRequest,
 	     common.DatabaseKnownAccountsRequest,
+	     common.DatabaseModerationRequest,
 	     common.DatabaseVideoSettingsRequest:
 	case common.DatabaseRoomListRequest,
 	     common.DatabaseRoomMemberListRequest,
@@ -621,6 +622,11 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		delete(r.accounts)
 		removals := r.removals
 		common.AttachmentRemovalEntries_deinit(&removals)
+	case common.DatabaseModerationResult:
+		entries := r.entries
+		common.ModerationLogEntries_deinit(&entries)
+		bans := r.bans
+		common.AdminBans_deinit(&bans)
 	case common.DatabaseRegistrationModeResult, common.DatabaseVideoSettingsResult:
 	case common.DatabaseRoleResult:
 		for &role in r.roles {

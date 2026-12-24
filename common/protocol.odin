@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 47
+protocolVersion: ProtocolVersion = 48
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -44,9 +44,10 @@ NICKNAME_MAX_BYTES :: 32
 ADMIN_REASON_MAX_BYTES :: 256
 
 // Packet is the logical application packet format.
-// Handshake packets are encoded directly as Packet values.
-// After authentication succeeds, application packets are encoded as Packet values,
-// encrypted, and carried inside EncryptedPacket.
+// Packets of the handshake are encoded directly as Packet values: ClientHello, ServerHello,
+// ServerAuthChallenge, ClientAuthRequest and a refusal before the session has keys.
+// From the answer to ClientAuthRequest on (protocol 46, #290), packets are encoded as Packet
+// values, encrypted, and carried inside EncryptedPacket.
 Packet :: struct {
 	messageType: MessageType,
 	payload:     []u8,
@@ -150,6 +151,11 @@ ServerAuthChallengePayload :: struct {
 
 // registering (protocol 25, plan D12): the client asks to sign up with an invite code even
 // when the server is Open. A key that already owns an account signs in as usual.
+//
+// The packet is readable on the network, registering with it: the server derives its keys only
+// after checking the signature in here, so it could not open a sealed one. The signature covers
+// ClientAuthProof and not registering, so somebody on the way can also change registering
+// without anyone noticing (step 2 of #290).
 ClientAuthRequestPayload :: struct {
 	sessionID:   SessionID,
 	signature:   SignatureBytes,
@@ -224,9 +230,9 @@ MessageType :: enum {
 	ServerRegisterResponse, // ServerRegisterResponsePayload: the answer to a ClientRegister
 	ServerAuthChallenge, // Signed challenge that the client must answer to authenticate
 	ClientAuthRequest, // Challenge response signed by the client's long-lived identity key
-	ServerAuthSuccess, // Authentication succeeded and encrypted application traffic may begin
-	ServerAuthFailure, // Authentication failed and the session should be closed
-	EncryptedPacket, // Outer encrypted transport envelope for all post-auth application packets
+	ServerAuthSuccess, // Authentication succeeded; sealed, the session's first (protocol 46)
+	ServerAuthFailure, // Authentication failed; sealed once the session has keys (protocol 46)
+	EncryptedPacket, // Outer envelope of every packet once the session has keys
 
 	// User management: all retired. An account's name comes from its sign-in or from
 	// ClientAdminRenameUser, and travels in ServerUserList and ServerUserUpdated. Roles and
@@ -457,7 +463,7 @@ MessageType :: enum {
 	ServerAdminRoomPermissions, // ServerAdminRoomPermissionsPayload: a room's grants
 	// Registration (protocol 25, #43 G1), appended so no existing wire value moves.
 	// ClientRegister and ServerRegisterResponse above carry the sign-up itself.
-	ServerRegistrationRequired, // ServerRegistrationRequiredPayload: plaintext, sign up first
+	ServerRegistrationRequired, // ServerRegistrationRequiredPayload: sign up first (sealed)
 	ClientAdminSetRegistrationMode, // ClientAdminSetRegistrationModePayload: admins
 	ServerRegistrationMode, // ServerRegistrationModePayload: the mode changed, to everyone
 	ClientCreateInvite, // ClientCreateInvitePayload: CreateInvites holders
@@ -539,7 +545,13 @@ MessageType :: enum {
 	ServerUserKeyDigests, // ServerUserKeyDigestsPayload: answer to ClientFetchUserKeyDigests
 	// Protocol 44 (#232): what the relay dropped of a sender's stream.
 	ServerVideoDrops, // ServerVideoDropsPayload: to the sender, only when something was dropped
-	// Protocol 47 (#267, message_reports.odin): reporting a message to those who moderate.
+	// Protocol 47 (#113): the role hierarchy and the moderation log (moderation.odin).
+	ClientAdminMoveRole, // ClientAdminMoveRolePayload: ManageRoles, puts a role below another
+	ClientAdminListModerationLog, // ClientAdminListModerationLogPayload: admins ask for a page
+	ServerAdminModerationLog, // ServerAdminModerationLogPayload: the page, newest first
+	ClientAdminListBans, // ClientAdminListBansPayload: BanMembers, asks for the bans
+	ServerAdminBans, // ServerAdminBansPayload: the answer, to the asking session
+	// Protocol 48 (#267, message_reports.odin): reporting a message to those who moderate.
 	ClientReportMessage, // ClientReportMessagePayload: a reader reports a message
 	ServerMessageReportResult, // ServerMessageReportResultPayload: the answer, to that session
 	ClientListMessageReports, // ClientListMessageReportsPayload: a handler asks for a page
@@ -731,7 +743,8 @@ RoomPermission :: enum u8 {
 	ShareCamera   = 5,
 	ShareScreen   = 6,
 	// Protocol 45 (#154): delete other people's messages in this room, as a member and only the
-	// messages one can read, never an admin's. For roles only (ROOM_PERMISSIONS_EVERYONE).
+	// messages one can read, and since protocol 47 only those of accounts one outranks. For
+	// roles only (ROOM_PERMISSIONS_EVERYONE).
 	ManageMessages = 7,
 }
 
@@ -1941,18 +1954,27 @@ ServerReadMarkerPayload :: struct {
 	unreadCount:       int,
 }
 
-// Admin actions on accounts (protocol 14). Every request needs the admin role, which the
-// server checks in the database in the same statement as the change. Refusals are
-// ServerProtocolError with a sentence for people, and the session stays up:
+// Admin actions on accounts (protocol 14). The server checks the requester's right in the
+// database in the same statement as the change. Granting and revoking admin (and restricting,
+// protocol 25) need the admin role. Since protocol 47 (#113) kick, ban and unban, and rename
+// need KickMembers, BanMembers or RenameMembers, and, for an account that is not an admin, a
+// rank above the target's: an account's rank is its highest role (RoleSummary.position), and an
+// account without roles ranks below every role. Refusals are ServerProtocolError with a sentence
+// for people, and the session stays up:
 //
-// - "Admin permission required": the requester is not an admin.
-// - "Unknown user": no account has userId.
+// - "Admin permission required", or "You do not have permission to ...": the requester lacks the
+//   right.
+// - "Unknown user": no account has userId, or (protocol 47, not for admins) the requester may
+//   not see it (D17).
+// - The target ranks as high as the requester or higher; anyone's own account.
+// - A ban without a reason by an account that is not an admin.
 // - The requester as the target of a kick, a ban, or a role revoke (renaming yourself is
 //   allowed), another admin as the target of a kick or a ban (revoke the role first), a
 //   revoke that would leave the server without an admin, making a banned account an admin,
 //   and a rename to a name another account holds.
 //
-// A success answers the requester with ServerAdminActionResult. A role change, a ban or unban,
+// A success answers the requester with ServerAdminActionResult and is written to the moderation
+// log (moderation.odin). A role change, a ban or unban,
 // and a rename that changed something send ServerUserUpdated (the account's full UserSummary)
 // to every authenticated session, and a role change or rename sends ServerAccountUpdated to
 // every session of the target account.
@@ -1978,6 +2000,8 @@ AdminAction :: enum u8 {
 	TruncateRoomLog     = 12,
 	// Protocol 36 (#89): ClientAdminSetVideoSettings.
 	SetVideoSettings    = 13,
+	// Protocol 47 (#113): ClientAdminMoveRole.
+	MoveRole            = 14,
 }
 
 // ClientAdminSetRole: grant (isAdmin true) or revoke the admin role.
@@ -1998,8 +2022,8 @@ ClientAdminRenameUserPayload :: struct {
 }
 
 // ClientAdminKickUser: ends every session of the account with ServerSessionEnded{Kicked}. It
-// can sign in again at once; its client waits until the user asks. reason is at most
-// ADMIN_REASON_MAX_BYTES and owned once decoded.
+// can sign in again at once; its client waits until the user asks. reason is optional
+// (adminReasonIsValid) and owned once decoded.
 ClientAdminKickUserPayload :: struct {
 	userId: int,
 	reason: string,
@@ -2013,6 +2037,9 @@ ClientAdminKickUserPayload :: struct {
 //
 // Protocol 32 (#72): a ban (also of an account already banned) removes the account from every
 // encrypted room it is a member of, in the ban's transaction; an unban adds it back to none.
+//
+// Protocol 47 (#113): a ban by an account that is not an admin needs a reason that shows
+// something (adminReasonNormalized). An unban's reason is optional and only logged.
 ClientAdminBanUserPayload :: struct {
 	userId: int,
 	banned: bool,
@@ -2020,8 +2047,8 @@ ClientAdminBanUserPayload :: struct {
 }
 
 // ServerAdminActionResult: the requester's action succeeded. message is a sentence for people
-// and owned once decoded. roleId (protocol 23) names the role a SaveRole or DeleteRole acted on
-// (a created role's new ID); userId is 0 for them.
+// and owned once decoded. roleId (protocol 23) names the role a SaveRole, DeleteRole or
+// (protocol 47) MoveRole acted on (a created role's new ID); userId is 0 for them.
 //
 // Protocol 25: inviteId names the code a RevokeInvite revoked and requestId the request a
 // DecideRegistration decided; userId is the target of SetRestricted.
@@ -2077,16 +2104,19 @@ ServerAccountUpdatedPayload :: struct {
 // An account's effective permissions are the union of its roles' permissions; the built-in
 // admin role holds every permission. Only SERVER_PERMISSIONS_ASSIGNABLE may be given to other
 // roles; the rest stay with admin (D2).
+//
+// Kick, ban, rename and role management have had their bits since protocol 23, for admins only.
+// Protocol 47 (#113) made them assignable; what they allow is limited by rank (RoleSummary).
 ServerPermission :: enum u8 {
 	ManageRooms          = 0, // Create, edit and delete rooms
 	ManageRoomMembers    = 1, // Add and remove members of invite rooms, see every room
 	CreateInvites        = 2, // Create invite codes (registration, G1)
 	ApproveRegistrations = 3, // Accept or decline sign-up requests (registration, G1)
-	ManageRoles          = 4, // Admin only: create, edit, delete and assign roles
+	ManageRoles          = 4, // Create, edit, delete, move and give roles below one's own rank
 	ManageRegistration   = 5, // Admin only: change the registration mode (G1)
-	KickUsers            = 6, // Admin only
-	BanUsers             = 7, // Admin only
-	RenameUsers          = 8, // Admin only
+	KickMembers          = 6, // Kick accounts one outranks
+	BanMembers           = 7, // Ban (with a reason) and unban accounts one outranks
+	RenameMembers        = 8, // Rename accounts one outranks and lock their names
 	// Protocol 45 (#154): RoomPermission.ManageMessages in every room the account is a member of.
 	ManageMessages       = 9,
 }
@@ -2100,9 +2130,9 @@ SERVER_PERMISSIONS_ALL :: ServerPermissions {
 	.ApproveRegistrations,
 	.ManageRoles,
 	.ManageRegistration,
-	.KickUsers,
-	.BanUsers,
-	.RenameUsers,
+	.KickMembers,
+	.BanMembers,
+	.RenameMembers,
 	.ManageMessages,
 }
 
@@ -2112,6 +2142,10 @@ SERVER_PERMISSIONS_ASSIGNABLE :: ServerPermissions {
 	.ManageRoomMembers,
 	.CreateInvites,
 	.ApproveRegistrations,
+	.ManageRoles,
+	.KickMembers,
+	.BanMembers,
+	.RenameMembers,
 	.ManageMessages,
 }
 
@@ -2159,8 +2193,12 @@ roleNameIsValid :: proc(name: string) -> bool {
 }
 
 // One role. builtin is true only for admin, whose permissions read as SERVER_PERMISSIONS_ALL.
-// position orders the list (ascending, then by ID) and means nothing else. name is owned once
-// decoded.
+// name is owned once decoded.
+//
+// position orders the list, ascending, and since protocol 47 (#113) it is the role's rank: the
+// smaller, the higher. admin is always 0 and no two roles share a position; the numbers between
+// say nothing. An account ranks by its highest role, ACCOUNT_RANK_NONE without one, and acts
+// only on accounts that rank strictly below it (admins on everyone, with their own guards).
 RoleSummary :: struct {
 	id:          int,
 	name:        string,
@@ -2168,6 +2206,9 @@ RoleSummary :: struct {
 	builtin:     bool,
 	position:    int,
 }
+
+// The rank of an account without roles: below every role.
+ACCOUNT_RANK_NONE :: 2147483647
 
 RoleSummary_deinit :: proc(role: ^RoleSummary) {
 	delete(role.name)
@@ -2181,32 +2222,55 @@ RoleSummary_clone :: proc(role: RoleSummary, allocator := context.allocator) -> 
 }
 
 // ClientAdminListRoles: no fields. Any authenticated account may list the roles (their names
-// show next to accounts); only admins change them.
+// show next to accounts); only admins and holders of ManageRoles change them.
+//
+// Protocol 47 (#113): what a holder of ManageRoles who is not an admin may do. The server decides
+// in the statement that makes the change.
+//
+// - Only roles strictly below its own rank, and only on accounts strictly below it, never its
+//   own.
+// - It adds to a role, or takes from it, only permissions it holds itself, and gives a role
+//   only when it has everything the role gives: its server permissions, its room permissions,
+//   and the Role rooms it opens. What one could not put back, one cannot take apart either, so
+//   deleting a role needs the same.
+// - It changes nothing for anyone who ranks as high as itself or higher: an edit that would
+//   change what such a holder may do, and the deletion of a role such an account holds, are
+//   refused.
 ClientAdminListRolesPayload :: struct {}
 
-// ServerRoleList: every role, ordered by position and ID. Owned once decoded.
+// ServerRoleList: every role, highest first. The answer to ClientAdminListRoles, and since
+// protocol 47 sent to every authenticated session when a role was moved. Owned once decoded.
 ServerRoleListPayload :: struct {
 	roles: [dynamic]RoleSummary,
 }
 
-// ClientAdminSaveRole: admins only. roleId 0 creates a role (position 0 puts it last); another
-// ID edits that role. permissions must be a subset of SERVER_PERMISSIONS_ASSIGNABLE, except for
-// the built-in admin role, whose name and SERVER_PERMISSIONS_ALL must be sent unchanged (only
-// its position can change). name is owned once decoded.
+// ClientAdminSaveRole: ManageRoles. roleId 0 creates a role, which ranks below every other;
+// another ID edits that role, which keeps its place. permissions must be a subset of
+// SERVER_PERMISSIONS_ASSIGNABLE, except for the built-in admin role, whose name and
+// SERVER_PERMISSIONS_ALL must be sent unchanged. name is owned once decoded.
 ClientAdminSaveRolePayload :: struct {
 	roleId:      int,
 	name:        string,
 	permissions: ServerPermissions,
-	position:    int,
 }
 
-// ClientAdminDeleteRole: admins only; the built-in admin role cannot be deleted. The role's
+// ClientAdminMoveRole (protocol 47): ManageRoles. Puts roleId directly below belowRoleId; the
+// admin role's ID puts it at the top. admin itself never moves. Named by a neighbour and not by
+// a number, so that a move means the same when the order changed meanwhile. Answered by
+// ServerAdminActionResult{MoveRole, roleId}, and ServerRoleList to everyone when the order
+// changed.
+ClientAdminMoveRolePayload :: struct {
+	roleId:      int,
+	belowRoleId: int,
+}
+
+// ClientAdminDeleteRole: ManageRoles; the built-in admin role cannot be deleted. The role's
 // holders lose it.
 ClientAdminDeleteRolePayload :: struct {
 	roleId: int,
 }
 
-// ClientAdminSetUserRoles: admins only. roleIds (distinct, at most SERVER_ROLES_MAX, owned once
+// ClientAdminSetUserRoles: ManageRoles. roleIds (distinct, at most SERVER_ROLES_MAX, owned once
 // decoded) becomes every role of the account other than admin, which ClientAdminSetRole grants
 // and revokes.
 ClientAdminSetUserRolesPayload :: struct {
@@ -2525,7 +2589,7 @@ DatabaseQueryRequest :: union {
 	DatabaseAttachmentRequest,
 	// Message edits and deletes (protocol 30, common/message_edits.odin).
 	DatabaseMessageChangeRequest,
-	// Protocol 47 (#267, common/message_reports.odin).
+	// Protocol 48 (#267, common/message_reports.odin).
 	DatabaseReportMessageRequest,
 	DatabaseListMessageReportsRequest,
 	DatabaseCloseMessageReportRequest,
@@ -2534,6 +2598,8 @@ DatabaseQueryRequest :: union {
 	DatabaseRejectRoomKeyEnvelopeRequest,
 	// Member log repair (protocol 35, common/room_log_repair.odin).
 	DatabaseRoomLogRepairRequest,
+	// The moderation log and the bans (protocol 47, common/moderation.odin).
+	DatabaseModerationRequest,
 	// Video settings (protocol 36, common/video_protocol.odin): the startup load and an admin's
 	// change.
 	DatabaseVideoSettingsRequest,
@@ -2768,11 +2834,12 @@ DatabaseMarkReadRequest :: struct {
 	messageId:      int,
 }
 
-// One admin action on an account (protocol 14). The statement checks that actorUserId holds
-// the admin role and applies the guards of the action in the same statement as the change, so
-// a role change between a check and the action cannot slip through. isAdmin is for SetRole,
-// nickname (owned; empty keeps the name) and locked for Rename, banned for Ban, and reason
-// (owned) for Ban.
+// One admin action on an account (protocol 14). The statement checks that actorUserId may take
+// it (the admin role, or since protocol 47 the action's permission and a rank above the
+// target's) and applies the guards of the action in the same statement as the change, so a role
+// change between a check and the action cannot slip through. isAdmin is for SetRole, nickname
+// (owned; empty keeps the name) and locked for Rename, banned for Ban, and reason (owned,
+// normalized) for Kick and Ban.
 DatabaseAdminUserRequest :: struct {
 	action:       AdminAction,
 	actorUserId:  int,
@@ -2869,13 +2936,14 @@ DatabaseQueryResult :: union {
 	DatabaseAccountChangesResult,
 	DatabaseAttachmentResult,
 	DatabaseMessageChangeResult,
-	// Protocol 47 (#267, common/message_reports.odin).
+	// Protocol 48 (#267, common/message_reports.odin).
 	DatabaseReportMessageResult,
 	DatabaseListMessageReportsResult,
 	DatabaseCloseMessageReportResult,
 	DatabaseSweepMessageReportsResult,
 	DatabaseRejectRoomKeyEnvelopeResult,
 	DatabaseRoomLogRepairResult,
+	DatabaseModerationResult,
 	DatabaseVideoSettingsResult,
 }
 
@@ -3110,6 +3178,14 @@ DatabaseAdminOutcome :: enum u8 {
 	RoleNameTaken, // Another role has the name
 	TooManyRoles, // The server already keeps SERVER_ROLES_MAX roles
 	AdminOnlyPermission, // A role other than admin would hold an admin-only permission
+	// Protocol 47 (#113), for requesters who are not admins.
+	NotPermitted, // The requester lacks the action's permission
+	Outranked, // The target ranks as high as the requester or higher
+	ReasonRequired, // A ban without a reason
+	RoleOutranks, // The role is the requester's highest one or above it
+	NotGrantable, // The role would hold, or gives, something the requester does not have
+	HolderOutranks, // The change would reach a holder who ranks as high or higher
+	RestrictedRoom, // The role opens a room to a restricted account, whose members others manage
 }
 
 // user (nickname owned) is the target's directory entry after the action, isOnline false (the
@@ -3155,11 +3231,12 @@ DatabaseRoleAction :: enum u8 {
 	Save,
 	Delete,
 	SetUserRoles,
+	Move, // Protocol 47 (#113)
 }
 
-// One role request. List needs an authenticated account only; Save, Delete and SetUserRoles
-// check that actorUserId is an admin and apply the guards in the same statement as the change.
-// Save uses roleId (0 creates), name (owned), permissions and position; Delete roleId;
+// One role request. List needs an authenticated account only; the others check that actorUserId
+// manages roles and apply the guards in the same statement as the change. Save uses roleId (0
+// creates), name (owned) and permissions; Delete roleId; Move roleId and belowRoleId;
 // SetUserRoles targetUserId and roleIds (owned, distinct, without the built-in role).
 DatabaseRoleRequest :: struct {
 	action:       DatabaseRoleAction,
@@ -3167,7 +3244,7 @@ DatabaseRoleRequest :: struct {
 	roleId:       int,
 	name:         string,
 	permissions:  ServerPermissions,
-	position:     int,
+	belowRoleId:  int,
 	targetUserId: int,
 	roleIds:      [dynamic]int,
 }
@@ -3196,8 +3273,9 @@ DatabaseRoomMembershipChange_deinit :: proc(change: ^DatabaseRoomMembershipChang
 	change.memberUserIDs = nil
 }
 
-// The answer to a DatabaseRoleRequest. Everything is owned. List fills roles. Save fills role
-// (the stored role) and changed; Delete changed. SetUserRoles fills user (the target's directory
+// The answer to a DatabaseRoleRequest. Everything is owned. List fills roles, and so does Move
+// (every role after it) with role the moved one and changed. Save fills role (the stored role)
+// and changed; Delete changed. SetUserRoles fills user (the target's directory
 // entry after it, isOnline false) and changed. affected lists, for every Applied change, the
 // accounts whose effective permissions changed.
 //

@@ -89,13 +89,16 @@ PendingDBRequestType :: enum {
 	// It outlives its peer's disconnect like MessageChange, so an applied truncation is always
 	// fanned out. adminAction is TruncateRoomLog for a truncation.
 	RoomLogRepair,
-	// Message reports (router_message_reports.odin, protocol 47): a report filed, listed or
+	// Message reports (router_message_reports.odin, protocol 48): a report filed, listed or
 	// closed, or the retention pass (no peer). It outlives its peer's disconnect like
 	// MessageChange, so a stored change is always announced to the report's handlers.
 	MessageReport,
 	// Video settings (video.odin, protocol 36): the startup load (no peer) and an admin's change.
 	LoadVideoSettings,
 	VideoSettings,
+	// Protocol 47 (router_moderation.odin): a page of the moderation log, and the bans.
+	ModerationLog,
+	ListBans,
 }
 
 PendingDBRequest :: struct {
@@ -126,9 +129,10 @@ PendingDBRequest :: struct {
 	roomEncrypted:    bool,
 	// RoomMemberAction: which one.
 	roomMemberAction: common.RoomMemberAction,
-	// Admin actions (protocol 14): which one, and its flag (isAdmin, locked, or banned). name
-	// holds a rename's nickname and description a kick or ban reason.
+	// Admin actions (protocol 14): which one, who asked, and its flag (isAdmin, locked, or
+	// banned). name holds a rename's nickname and description a kick or ban reason.
 	adminAction:      common.AdminAction,
+	requesterUserID:  int,
 	adminFlag:        bool,
 	// RoleAction (protocol 23): which role statement, and the role it names (0 for a create).
 	roleAction:       common.DatabaseRoleAction,
@@ -152,6 +156,8 @@ PendingDBRequest :: struct {
 	attachmentOffset:      u64,
 	// Removals (protocol 29): the page's cursor, echoed in ServerAdminAttachmentRemovals.
 	attachmentBeforeID:    int,
+	// ModerationLog (protocol 47): the page's cursor, echoed in ServerAdminModerationLog.
+	moderationBeforeID:    int,
 	// MessageChange (protocol 30): which statement, the message, a DM's peer, and whether a
 	// room delete is moderation (no signature). sessionID and targetUserID (the requester) say
 	// who asked; roomID names the room.
@@ -159,7 +165,7 @@ PendingDBRequest :: struct {
 	messageID:             int,
 	messageChangePeerID:   int,
 	messageModeration:     bool,
-	// MessageReport (protocol 47): which request, and what its answer echoes. messageID,
+	// MessageReport (protocol 48): which request, and what its answer echoes. messageID,
 	// sessionID and targetUserID as for MessageChange.
 	messageReport:         MessageReportPending,
 	// PostChatMessage and PostDirectMessage (protocol 42): the send's own client message ID, for
@@ -219,11 +225,18 @@ RouterPeerSession :: struct {
 	// session was told when it started signing up.
 	peerAddress:               RegistrationAddress,
 	registrationMode:          common.RegistrationMode,
+	// The reason of an unencrypted refusal was logged for this connection already
+	// (MainRouterState_logUnsealedRefusal). Like peerAddress it outlives a new ClientHello.
+	unsealedRefusalLogged:     bool,
 	// Protocol 34 (#78): ClientRejectRoomKeyEnvelope's limit, at most
 	// common.ROOM_KEY_REJECTS_PER_MINUTE in the minute that started at roomKeyRejectWindow.
 	roomKeyRejectWindow:       time.Tick,
 	roomKeyRejects:            int,
-	// Protocol 47 (#267): the requests about message reports this session may still send
+	// Protocol 47 (#113): the same for kicks, bans and unbans, at most
+	// common.ADMIN_REMOVALS_PER_MINUTE.
+	adminRemovalWindow:        time.Tick,
+	adminRemovals:             int,
+	// Protocol 48 (#267): the requests about message reports this session may still send
 	// (MainRouterState_takeMessageReportRequest).
 	messageReportRequests:     MessageReportRequestBucket,
 }
@@ -322,7 +335,7 @@ MainRouterState :: struct {
 	databaseDisconnected:     bool,
 	// Protocol 26 (router_attachments.odin): uploads, downloads and storage steps.
 	attachments:              RouterAttachmentState,
-	// When the next retention pass over closed message reports is due (protocol 47).
+	// When the next retention pass over closed message reports is due (protocol 48).
 	nextMessageReportSweep:   time.Tick,
 	// #105, #258 (router_registration_limits.odin): each address's sign-up and handshake
 	// buckets, in memory only.
@@ -484,9 +497,11 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 	for requestID, request in state.pendingDatabaseRequests {
 		// A ClientRegister stays: its answer still tells the approvers of a new request. So does
 		// an attachment step, which must finish what the storage worker started, (protocol
-		// 30) a message edit or delete, whose readers must hear of it, (protocol 47) a message
-		// report, whose handlers must, and (#165, #166) the identity statement, which may have
-		// created an account or declined a request that others must hear of. Each carries the
+		// 30) a message edit or delete, whose readers must hear of it, (#165, #166) the
+		// identity statement, which may have created an account or declined a request that
+		// others must hear of, (protocol 47, #113) an action on an account: a kick or a ban
+		// that the moderation log lists must also end the account's sessions, and (protocol 48,
+		// #267) a message report, whose handlers must hear of it. Each carries the
 		// asking session's ID and answers only it (MainRouterState_askingSession, #188).
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.
 		if request.peerID == peerID &&
@@ -499,6 +514,7 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .ResolveUserIdentity &&
 		   request.requestType != .Attachment &&
 		   request.requestType != .MessageChange &&
+		   request.requestType != .AdminUserAction &&
 		   request.requestType != .MessageReport &&
 		   request.requestType != .RoomLogRepair {
 			append(&requestIDs, requestID)
@@ -513,17 +529,41 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 	}
 }
 
-MainRouterState_isPlaintextHandshakeResponse :: proc(messageType: common.MessageType) -> bool {
-	#partial switch messageType {
-	case .ServerHello,
-	     .ServerRegistrationRequired,
-	     .ServerAuthChallenge,
-	     .ServerAuthSuccess,
-	     .ServerAuthFailure:
-		return true
-	case:
-		return false
+// How a packet for a peer leaves the router (protocol 46, #290).
+RouterPacketForm :: enum u8 {
+	Plaintext, // the handshake: the session has no keys yet
+	Sealed, // the session has its keys, whether or not it is signed in
+	Unsendable, // the session had keys and has ended, or lacks keys it should have
+}
+
+// The form follows from the session alone, never from the message: from the moment
+// handleClientAuthRequest activates the transport, everything the peer hears is sealed, the
+// sign-in's answer (ServerAuthSuccess, ServerRegistrationRequired, ServerAuthFailure) first. A
+// session that ended keeps its keys until it is removed (phase Failed), and falls back to
+// nothing at all: its peer has had its last words, and anything more could only go out
+// readable. A session marked signed in or registering without keys is a bug, and sends nothing.
+RouterPeerSession_packetForm :: proc(session: ^RouterPeerSession) -> RouterPacketForm {
+	if common.TransportState_canEncrypt(&session.transport) {
+		return .Sealed
 	}
+	if common.TransportState_hasKeys(&session.transport) ||
+	   session.isAuthenticated ||
+	   session.isRegistering {
+		return .Unsendable
+	}
+	return .Plaintext
+}
+
+// What a peer without keys may be told: the handshake's own two messages and a refusal, none of
+// which says anything about an account (the database is asked only once the keys exist). This
+// list can only refuse. It never makes a message readable, so a type missing from it is not
+// sent, and one that carries account data cannot go out readable by a mistake elsewhere.
+MainRouterState_isHandshakeMessage :: proc(messageType: common.MessageType) -> bool {
+	#partial switch messageType {
+	case .ServerHello, .ServerAuthChallenge, .ServerAuthFailure, .ServerProtocolError:
+		return true
+	}
+	return false
 }
 
 MainRouterState_sendPeerPacket :: proc(pm: ^ProcessManager, peerID: u32, packetBytes: []u8) {
@@ -541,11 +581,13 @@ MainRouterState_sendPeerMessage :: proc(
 	messageType: common.MessageType,
 	payload: any,
 ) -> bool {
-	// Registering sessions (protocol 25) have an active transport too.
-	if session, ok := MainRouterState_getPeerSession(state, peerID);
-	   ok &&
-	   (session.isAuthenticated || session.isRegistering) &&
-	   !MainRouterState_isPlaintextHandshakeResponse(messageType) {
+	// A peer without a session has sent nothing the router could read, so it has no keys.
+	session, ok := MainRouterState_getPeerSession(state, peerID)
+	form := ok ? RouterPeerSession_packetForm(&session) : RouterPacketForm.Plaintext
+	switch form {
+	case .Unsendable:
+		return false
+	case .Sealed:
 		sealedPacket, sealOK := common.sealPacketForSession(
 			&session.transport,
 			messageType,
@@ -570,8 +612,13 @@ MainRouterState_sendPeerMessage :: proc(
 		MainRouterState_setPeerSession(state, peerID, session)
 		MainRouterState_sendPeerPacket(pm, peerID, packetBytes)
 		return true
+	case .Plaintext:
 	}
 
+	if !MainRouterState_isHandshakeMessage(messageType) {
+		fmt.printfln("[Main] Not sending %v unencrypted to peer %d", messageType, peerID)
+		return false
+	}
 	payloadBytes, payloadErr := cbor.marshal(payload)
 	if payloadErr != nil {
 		fmt.printfln("[Main] Failed to encode payload for peer %d: %v\n", peerID, payloadErr)
@@ -606,6 +653,7 @@ MainRouterState_sendProtocolError :: proc(
 	message: string,
 	clientMessageID := common.ClientMessageID{},
 ) {
+	MainRouterState_logUnsealedRefusal(state, peerID, message)
 	MainRouterState_sendPeerMessage(
 		pm,
 		state,
@@ -613,6 +661,27 @@ MainRouterState_sendProtocolError :: proc(
 		common.MessageType.ServerProtocolError,
 		common.ProtocolErrorResponse{message = message, clientMessageId = clientMessageID},
 	)
+}
+
+// Logs why a peer without keys is refused (protocol 46, #290). Its client shows a sentence of
+// its own instead of the reason, because it cannot tell who sent an unencrypted packet, so the
+// log is the only place that says it, and says that this server refused at all. message is one
+// of the router's fixed sentences: before the keys exist none carries anything of the client's.
+//
+// Once per connection, however many packets the peer sends before its disconnect is through:
+// the network thread logs each connection too, so this never makes a flood of its own. The
+// handshake rate limit's refusal is not logged here, but with the address and at debug level
+// where it is decided (MainRouterState_handshakeAddressAdmits), and its client shows it.
+MainRouterState_logUnsealedRefusal :: proc(state: ^MainRouterState, peerID: u32, message: string) {
+	session, ok := &state.peerSessions[peerID]
+	if !ok ||
+	   session.unsealedRefusalLogged ||
+	   message == common.HANDSHAKE_ADDRESS_RATE_MESSAGE ||
+	   RouterPeerSession_packetForm(session) != .Plaintext {
+		return
+	}
+	session.unsealedRefusalLogged = true
+	fmt.printfln("[Main] Refused a sign-in on peer %d before it had keys: %s", peerID, message)
 }
 
 MainRouterState_disconnectPeer :: proc(pm: ^ProcessManager, peerID: u32) {
@@ -676,8 +745,8 @@ MainRouterState_sendAuthSuccess :: proc(
 }
 
 // Finishes a handshake whose identity resolved to userID. The session counts as authenticated
-// only once ServerAuthSuccess is out (it is a plaintext handshake response, so it does not need
-// the flag). Marking it first would let a failed send reach MainRouterState_protocolViolation
+// only once ServerAuthSuccess is out (it is sealed because the session has keys, so it does not
+// need the flag). Marking it first would let a failed send reach MainRouterState_protocolViolation
 // as an authenticated session, which announces offline a user nobody heard come online.
 // sendAuthSuccess exists so router tests can make the send fail.
 //
@@ -847,6 +916,7 @@ MainRouterState_sendAuthFailure :: proc(
 	peerID: u32,
 	message: string,
 ) {
+	MainRouterState_logUnsealedRefusal(state, peerID, message)
 	MainRouterState_sendPeerMessage(
 		pm,
 		state,
@@ -946,7 +1016,6 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .ListDirectConversations,
 		     .ListUsers,
 		     .MarkRead,
-		     .AdminUserAction,
 		     .PublishEncryptionKey,
 		     .FetchUserKeys,
 		     .FetchUserKeyDigests,
@@ -957,6 +1026,8 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .InviteAction,
 		     .RegistrationRequests,
 		     .RegistrationMode,
+		     .ModerationLog,
+		     .ListBans,
 		     .VideoSettings:
 			MainRouterState_sendProtocolError(
 				pm,
@@ -994,7 +1065,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			state.video.loadPending = false
 		case .Attachment:
 			MainRouterState_attachmentDatabaseFailed(pm, state, request)
-		case .MessageChange, .RoomLogRepair, .MessageReport:
+		case .MessageChange, .RoomLogRepair, .AdminUserAction, .MessageReport:
 			if _, live := attachmentSession(state, request.peerID, request.sessionID); live {
 				MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			}
@@ -1043,8 +1114,8 @@ MainRouterState_handleClientHello :: proc(
 	payload: []u8,
 ) {
 	// #258: past its address's handshake limit a hello is refused before anything of it is
-	// decoded, parsed or encapsulated. Clients retry a ServerAuthFailure with this sentence on
-	// their own; some of the protocol violations below stop them until the user asks.
+	// decoded, parsed or encapsulated. Clients know this sentence as the first answer to their
+	// hello, show it and retry with their usual back-off (unsealedRefusalText).
 	if !MainRouterState_handshakeAddressAdmits(pm, state, peerID, time.tick_now()) {
 		MainRouterState_sendAuthFailure(
 			pm,
@@ -1082,16 +1153,19 @@ MainRouterState_handleClientHello :: proc(
 	}
 
 	// Reset the stored entry in place, so its keys are wiped and it never keeps a pointer to
-	// the nickname freed here if the handshake stops below. The peer address (#105) belongs
-	// to the connection, not the handshake, and stays.
+	// the nickname freed here if the handshake stops below. The peer address (#105) and whether
+	// a refusal was logged belong to the connection, not the handshake, and stay.
 	peerAddress := session.peerAddress
+	unsealedRefusalLogged := session.unsealedRefusalLogged
 	if stored, storedOK := &state.peerSessions[peerID]; storedOK {
 		RouterPeerSession_deinit(stored)
 		stored^ = RouterPeerSession_init()
 		stored.peerAddress = peerAddress
+		stored.unsealedRefusalLogged = unsealedRefusalLogged
 	}
 	session = RouterPeerSession_init()
 	session.peerAddress = peerAddress
+	session.unsealedRefusalLogged = unsealedRefusalLogged
 	// The map keeps its own copy (MainRouterState_setPeerSession); this one is wiped on return.
 	defer RouterPeerSession_wipeHandshakeSecrets(&session)
 
@@ -1223,6 +1297,8 @@ MainRouterState_handleClientAuthRequest :: proc(
 		clientAuthProof,
 		req,
 	) {
+		// Still readable: the server has no keys before this check. It names nobody, and a
+		// client shows its own sentence for it (#290, MainRouterState_logUnsealedRefusal).
 		MainRouterState_sendAuthFailure(pm, state, peerID, "invalid client auth signature")
 		MainRouterState_disconnectPeer(pm, peerID)
 		return
@@ -1269,6 +1345,8 @@ MainRouterState_handleClientAuthRequest :: proc(
 	common.TransportState_activate(&session.transport, session.sessionID, keys, .Trusted)
 	common.DirectionalTransportKeys_wipe(&keys)
 	RouterPeerSession_wipeHandshakeSecrets(&session)
+	// Stored before anything can be sent: from here on every answer is sealed (protocol 46),
+	// the first of them with sequence 0.
 	MainRouterState_setPeerSession(state, peerID, session)
 	MainRouterState_enqueueChannelDatabaseRequest(
 		pm,
@@ -1784,6 +1862,12 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientAdminSaveRole(pm, state, peerID, packet.payload)
 	case .ClientAdminDeleteRole:
 		MainRouterState_handleClientAdminDeleteRole(pm, state, peerID, packet.payload)
+	case .ClientAdminMoveRole:
+		MainRouterState_handleClientAdminMoveRole(pm, state, peerID, packet.payload)
+	case .ClientAdminListModerationLog:
+		MainRouterState_handleClientAdminListModerationLog(pm, state, peerID, packet.payload)
+	case .ClientAdminListBans:
+		MainRouterState_handleClientAdminListBans(pm, state, peerID, packet.payload)
 	case .ClientAdminSetRoomPermissions:
 		MainRouterState_handleClientAdminSetRoomPermissions(pm, state, peerID, packet.payload)
 	case .ClientAdminFetchRoomPermissions:
@@ -2544,6 +2628,10 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handleRoleListResult(pm, state, request, response)
 	case .RoleAction:
 		MainRouterState_handleRoleActionResult(pm, state, request, response)
+	case .ModerationLog:
+		MainRouterState_handleModerationLogResult(pm, state, request, response)
+	case .ListBans:
+		MainRouterState_handleListBansResult(pm, state, request, response)
 	case .RoomPermissions:
 		MainRouterState_handleRoomPermissionsResult(pm, state, request, response)
 	case .PublishEncryptionKey:

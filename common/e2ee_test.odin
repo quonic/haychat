@@ -4822,7 +4822,7 @@ testDirectMessageEnvelopeV2Vector :: proc(t: ^testing.T) {
 	)
 }
 
-// A direct message as evidence (protocol 47, #267), against the envelope vectors: the message
+// A direct message as evidence (protocol 48, #267), against the envelope vectors: the message
 // key a recipient takes out of an envelope is the one the script sealed with, and the evidence
 // opens with it without either side's own keys. A version 2 envelope's evidence is its core.
 @(test)

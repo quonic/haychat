@@ -7,7 +7,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 
-// Message reports (protocol 47, #267): what a disclosed message key opens and what it does not,
+// Message reports (protocol 48, #267): what a disclosed message key opens and what it does not,
 // and every way a report can fail its handler's check.
 
 @(private = "file")

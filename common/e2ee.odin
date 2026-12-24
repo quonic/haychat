@@ -1971,7 +1971,7 @@ openEnvelope :: proc(
 
 // The second half of openEnvelope, for an envelope whose signature and kind were checked.
 // ownWrap is the recipient's version 2 wrap (ignored for version 1). disclosedKey, when set,
-// receives the envelope's message key once the envelope opened (protocol 47, a message report).
+// receives the envelope's message key once the envelope opened (protocol 48, a message report).
 @(private = "file")
 openVerifiedEnvelope :: proc(
 	envelope: SealedEnvelope,
@@ -2679,7 +2679,7 @@ verifyDirectMessageEnvelope :: proc(
 // the recipient) and decodes its plaintext. aadFields.senderIdentityPublicKey must be the
 // client's pin for the sender: the signature is checked against it. ownKEMKey, this profile's
 // ML-KEM-768 decapsulation key, opens version 2 (protocol 40). disclosedKey, when set, receives
-// the message key of an envelope that opened, for a message report (protocol 47); the caller
+// the message key of an envelope that opened, for a message report (protocol 48); the caller
 // wipes it. Free the result with SealedDirectMessagePlaintext_deinit.
 openDirectMessage :: proc(
 	data: []u8,
@@ -2720,7 +2720,7 @@ openDirectMessage :: proc(
 	return decodeSealedDirectMessagePlaintext(opened, allocator)
 }
 
-// ── A direct message as evidence (protocol 47, #267) ─────────────────────────────────────────
+// ── A direct message as evidence (protocol 48, #267) ─────────────────────────────────────────
 //
 // A message report hands a direct message to somebody without a wrap in its envelope, together
 // with the envelope's message key K. K is random per envelope and used for one thing, the body:

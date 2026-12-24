@@ -1245,22 +1245,18 @@ testClientServerTransportTranslatesProtocolErrorIntoRuntimeEvent :: proc(t: ^tes
 	config := testConfigWithServers({server})
 	defer Config_deinit(&config)
 
-	transport, _, ok := buildEstablishedTransportPair(server, config)
+	transport, serverTransport, ok := buildEstablishedTransportPair(server, config)
 	assert(ok, "expected transport pair setup to succeed")
 	defer ClientServerTransport_deinit(&transport)
 
-	packetBytes, packetOK := common.buildPacketBytes(
+	// Sealed, as every refusal of a signed-in session is since protocol 46; an unencrypted one
+	// ends the session (testUnsealedErrorAfterTheSignInIsNotShown).
+	runtimeEvent := testDeliverServerControl(
+		&transport,
+		&serverTransport,
 		.ServerProtocolError,
 		common.ProtocolErrorResponse{message = "Unsupported roomId"},
 	)
-	assert(packetOK, "expected protocol error packet encoding to succeed")
-	defer delete(packetBytes)
-
-	runtimeEvent, eventOK := ClientServerTransport_handleRuntimePacketBytes(
-		&transport,
-		packetBytes,
-	)
-	assert(eventOK, "expected runtime packet handler to surface protocol error events")
 	defer ClientTransportRuntimeEvent_deinit(&runtimeEvent)
 	assert(
 		runtimeEvent.kind == .ProtocolError,
@@ -1346,18 +1342,22 @@ testStateInitFromConfigQueuesEveryServerToConnect :: proc(t: ^testing.T) {
 	}
 }
 
-// Feeds a server handshake through the transport the way the worker does, using a fresh
-// server identity. Returns that identity's public key.
-testRunHandshake :: proc(
+// Feeds ServerHello and ServerAuthChallenge through the transport the way the worker does, up to
+// the client's ClientAuthRequest, and returns the server's end of the session: active with the
+// same keys, nothing sealed or opened yet, as the real server's is when it answers the sign-in
+// (protocol 46, #290). The caller frees it with TransportState_deinit.
+testHandshakeUntilAuthRequest :: proc(
 	transport: ^ClientServerTransport,
 	serverIdentityPrivateKey: common.IdentityPrivateKeyBytes,
 	serverIdentityPublicKey: common.IdentityPublicKeyBytes,
-	userID: int,
-) -> bool {
+) -> (
+	server: common.TransportState,
+	ok: bool,
+) {
 	helloBytes, helloOK := ClientServerTransport_beginHandshake(transport)
 	delete(helloBytes)
 	if !helloOK {
-		return false
+		return {}, false
 	}
 	_, serverEphemeralPublicKey, ephemeralOK := common.generateKeyExchangeKeyPair()
 	assert(ephemeralOK, "expected server ephemeral key generation to succeed")
@@ -1373,8 +1373,9 @@ testRunHandshake :: proc(
 	)
 	assert(serverHelloOK, "expected ServerHello packet encoding to succeed")
 	defer delete(serverHelloBytes)
-	if _, ok := ClientServerTransport_handleIncomingPacket(transport, serverHelloBytes); !ok {
-		return false
+	if _, handled := ClientServerTransport_handleIncomingPacket(transport, serverHelloBytes);
+	   !handled {
+		return {}, false
 	}
 
 	authChallenge, authChallengeOK := common.generateAuthChallenge()
@@ -1396,14 +1397,55 @@ testRunHandshake :: proc(
 		delete(challengeResult.responsePacketBytes)
 	}
 	if !challengeOK || !challengeResult.hasResponse {
-		return false
+		return {}, false
 	}
 
-	successBytes, successBytesOK := common.buildPacketBytes(
+	// What the client sends with, the server receives with, and the other way round.
+	keys := common.DirectionalTransportKeys {
+		sendKey    = transport.pendingKeys.receiveKey,
+		receiveKey = transport.pendingKeys.sendKey,
+	}
+	server = common.TransportState_init(.Server)
+	common.TransportState_activate(&server, transport.sessionID, keys, .Trusted)
+	common.DirectionalTransportKeys_wipe(&keys)
+	return server, true
+}
+
+// One packet as the server sends it to a session with keys. The caller frees it.
+testSealedServerPacket :: proc(
+	server: ^common.TransportState,
+	messageType: common.MessageType,
+	payload: any,
+) -> []u8 {
+	sealedPacket, sealOK := common.sealPacketForSession(server, messageType, payload)
+	assert(sealOK, fmt.tprintf("expected the server to seal %v", messageType))
+	defer delete(sealedPacket.payload)
+	packetBytes, packetOK := common.marshalPacket(sealedPacket)
+	assert(packetOK, "expected the sealed packet to marshal")
+	return packetBytes
+}
+
+// Runs a whole server handshake through the transport, answered by ServerAuthSuccess for userID.
+testRunHandshake :: proc(
+	transport: ^ClientServerTransport,
+	serverIdentityPrivateKey: common.IdentityPrivateKeyBytes,
+	serverIdentityPublicKey: common.IdentityPublicKeyBytes,
+	userID: int,
+) -> bool {
+	server, ok := testHandshakeUntilAuthRequest(
+		transport,
+		serverIdentityPrivateKey,
+		serverIdentityPublicKey,
+	)
+	if !ok {
+		return false
+	}
+	defer common.TransportState_deinit(&server)
+	successBytes := testSealedServerPacket(
+		&server,
 		.ServerAuthSuccess,
 		common.ServerAuthSuccessPayload{userId = userID, message = "ok"},
 	)
-	assert(successBytesOK, "expected auth success packet encoding to succeed")
 	defer delete(successBytes)
 	_, successOK := ClientServerTransport_handleIncomingPacket(transport, successBytes)
 	return successOK
@@ -1530,8 +1572,8 @@ testAuthFailureThenDisconnectClearsPendingAuthState :: proc(t: ^testing.T) {
 	)
 	testing.expect(
 		t,
-		transport.lastError == "invalid client auth signature",
-		"expected auth failure message to remain visible after disconnect cleanup",
+		transport.lastError == UNSEALED_REFUSAL_MESSAGE,
+		"expected the refusal to remain visible after disconnect cleanup, in the client's words",
 	)
 }
 

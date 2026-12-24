@@ -181,8 +181,17 @@ testRegistrationRequiredActivatesTheTransportAndSendsRegistering :: proc(t: ^tes
 	assert(cbor.unmarshal(outer.payload, &authRequest) == nil, "expected an auth request")
 	testing.expect(t, authRequest.registering, "expected ClientAuthRequest.registering set")
 
-	// The plaintext notice activates the transport exactly as ServerAuthSuccess would.
-	requiredBytes, _ := common.buildPacketBytes(
+	// The sealed notice activates the transport exactly as ServerAuthSuccess would.
+	keys := common.DirectionalTransportKeys {
+		sendKey    = transport.pendingKeys.receiveKey,
+		receiveKey = transport.pendingKeys.sendKey,
+	}
+	serverTransport := common.TransportState_init(.Server)
+	defer common.TransportState_deinit(&serverTransport)
+	common.TransportState_activate(&serverTransport, transport.sessionID, keys, .Trusted)
+	common.DirectionalTransportKeys_wipe(&keys)
+	requiredBytes := testSealedServerPacket(
+		&serverTransport,
 		.ServerRegistrationRequired,
 		common.ServerRegistrationRequiredPayload {
 			mode = .InviteApproval,
@@ -207,7 +216,7 @@ testRegistrationRequiredActivatesTheTransportAndSendsRegistering :: proc(t: ^tes
 	)
 	testing.expect(t, transport.authenticatedUserID == 0, "expected no account yet")
 
-	// A second notice (or a success) after that is out of order.
+	// The same notice again (or any second answer) is out of order.
 	again, againOK := ClientServerTransport_handleIncomingPacket(&transport, requiredBytes)
 	common.ServerRegistrationRequiredPayload_deinit(&again.registration)
 	testing.expect(t, !againOK, "expected a second notice to fail the handshake")
@@ -1334,13 +1343,18 @@ testRegistrationAdminActionsGoThroughTheAdminBridge :: proc(t: ^testing.T) {
 	testing.expect(t, state.decisionForm.requestID == 0, "expected the decline form closed")
 
 	// Lift restriction is offered for a restricted account only.
-	restricted := adminUserControls(common.UserSummary{id = 12, isRestricted = true}, false)
-	plain := adminUserControls(common.UserSummary{id = 13}, false)
+	admin := AdminActor {
+		isAdmin     = true,
+		permissions = common.SERVER_PERMISSIONS_ALL,
+		outranks    = true,
+	}
+	restricted := adminUserControls(common.UserSummary{id = 12, isRestricted = true}, admin)
+	plain := adminUserControls(common.UserSummary{id = 13}, admin)
 	testing.expect(
 		t,
 		restricted.isRestricted && restricted.restriction.enabled &&
 		restricted.restriction.label == "Lift restriction" &&
-		len(plain.restriction.label) == 0,
+		plain.restriction.hidden,
 		"expected Lift restriction only for a restricted account",
 	)
 }

@@ -202,7 +202,21 @@ messageReportTestRooms :: proc(
 	ClientTransportRuntimeEvent_deinit(&event)
 }
 
-// Signed in with #general listed, and the peer and another account known.
+// The roles, highest first: admin 1, seniors 2, mods 3, helpers 4.
+@(private = "file")
+messageReportTestRoles :: proc(state: ^State) {
+	testApplyRoles(
+		state,
+		MESSAGE_REPORT_TEST_SERVER,
+		{"admin", {}},
+		{"seniors", {}},
+		{"mods", {}},
+		{"helpers", {}},
+	)
+}
+
+// Signed in with #general listed, and the peer and another account known. Without the admin role
+// this account holds mods, and the other two rank below it.
 @(private = "file")
 messageReportTestState :: proc(
 	isAdmin: bool,
@@ -213,10 +227,17 @@ messageReportTestState :: proc(
 	testApplyConnectedAs(&state, server, MESSAGE_REPORT_TEST_SELF, isAdmin)
 	testMessageSigner(&state, server, MESSAGE_REPORT_TEST_SELF)
 	messageReportTestRooms(&state, permissions)
+	messageReportTestRoles(&state)
 	testApplyUserList(
 		&state,
 		server,
-		{id = MESSAGE_REPORT_TEST_SELF, nickname = "self", isOnline = true, isAdmin = isAdmin},
+		{
+			id = MESSAGE_REPORT_TEST_SELF,
+			nickname = "self",
+			isOnline = true,
+			isAdmin = isAdmin,
+			roleIds = testRoleIDs(isAdmin ? 1 : 3),
+		},
 		{id = MESSAGE_REPORT_TEST_PEER, nickname = "peer", encryptionKey = .Current},
 		{id = MESSAGE_REPORT_TEST_OTHER, nickname = "other", encryptionKey = .Current},
 	)
@@ -772,8 +793,7 @@ testMessageReportPagesAndCountFollowTheServer :: proc(t: ^testing.T) {
 		"a request without the right",
 	)
 
-	// A moderator of a room asks again, and once more when somebody's admin role changes, which
-	// decides whose reports they get.
+	// A moderator of a room asks again (testMessageReportsFollowRanks has the rest).
 	messageReportTestRooms(&state, common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages})
 	assert(
 		len(messageReportTestSends) == sent + 1 &&
@@ -783,19 +803,6 @@ testMessageReportPagesAndCountFollowTheServer :: proc(t: ^testing.T) {
 	)
 	messageReportTestRooms(&state, common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages})
 	assert(len(messageReportTestSends) == sent + 1, "expected no request for an unchanged scope")
-	promoted := ClientTransportRuntimeEvent {
-		kind = .UserUpdated,
-		serverID = server,
-		user = {
-			id = MESSAGE_REPORT_TEST_PEER,
-			nickname = strings.clone("peer"),
-			isOnline = true,
-			isAdmin = true,
-		},
-	}
-	State_applyRuntimeEvent(&state, &promoted)
-	ClientTransportRuntimeEvent_deinit(&promoted)
-	assert(len(messageReportTestSends) == sent + 2, "expected the count asked for again")
 	messageReportTestPage(&state, server, simple(50), openCount = 1)
 	messageReportTestRooms(&state, common.ROOM_PERMISSIONS_DEFAULT)
 	messageReportTestExpect(messageReportTestIDs(&state), "", "after the grant was taken")
@@ -803,6 +810,180 @@ testMessageReportPagesAndCountFollowTheServer :: proc(t: ^testing.T) {
 		State_openMessageReportCount(&state, server) == 0 &&
 		!State_hasAdminSection(&state, server),
 		"expected no count and no section without the grant",
+	)
+}
+
+// ServerUserUpdated: what the directory says of an account.
+@(private = "file")
+messageReportTestUser :: proc(
+	state: ^State,
+	userID: int,
+	roles: ..int,
+	nickname := "somebody",
+	isAdmin := false,
+) {
+	event := ClientTransportRuntimeEvent {
+		kind = .UserUpdated,
+		serverID = MESSAGE_REPORT_TEST_SERVER,
+		user = {
+			id = userID,
+			nickname = strings.clone(nickname),
+			isOnline = true,
+			isAdmin = isAdmin,
+			roleIds = testCloneIDs(roles),
+		},
+	}
+	State_applyRuntimeEvent(state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+// Whose reports a moderator gets follows everybody's rank (protocol 47): a role that is given,
+// taken away, moved or deleted has the client ask again, whoever held it, and nothing else does.
+// An admin gets everybody's whatever their roles.
+@(test)
+testMessageReportsFollowRanks :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	SELF, PEER :: MESSAGE_REPORT_TEST_SELF, MESSAGE_REPORT_TEST_PEER
+	Step :: struct {
+		what:  string,
+		run:   proc(state: ^State),
+		again: bool,
+	}
+	steps := []Step {
+		{"a role below", proc(s: ^State) {messageReportTestUser(s, PEER, 4)}, false},
+		{"a new name", proc(s: ^State) {
+				messageReportTestUser(s, PEER, 4, nickname = "renamed")
+			}, false},
+		{"the same role", proc(s: ^State) {messageReportTestUser(s, PEER, 4, 3)}, true},
+		{"a role above it too", proc(s: ^State) {messageReportTestUser(s, PEER, 2, 3)}, false},
+		{"no role above", proc(s: ^State) {messageReportTestUser(s, PEER, 4)}, true},
+		{"the admin role", proc(s: ^State) {
+				messageReportTestUser(s, PEER, 1, isAdmin = true)
+			}, true},
+		{"no admin role", proc(s: ^State) {messageReportTestUser(s, PEER, 4)}, true},
+		{"roles with other names", proc(s: ^State) {
+				testApplyRoles(
+					s,
+					MESSAGE_REPORT_TEST_SERVER,
+					{"admin", {}},
+					{"seniors", {}},
+					{"helpers", {}}, // ID 3 now, which this account holds
+					{"mods", {}}, // ID 4, the peer's
+				)
+			}, false},
+		{"a role moved", proc(s: ^State) {
+				moved := ClientTransportRuntimeEvent {
+					kind = .RoleUpdated,
+					serverID = MESSAGE_REPORT_TEST_SERVER,
+					role = {id = 4, name = strings.clone("helpers"), position = 2},
+				}
+				State_applyRuntimeEvent(s, &moved)
+				ClientTransportRuntimeEvent_deinit(&moved)
+			}, true},
+		{"the role list in order again", messageReportTestRoles, true},
+		{"a higher role of its own", proc(s: ^State) {
+				messageReportTestUser(s, SELF, 3, 2)
+			}, false},
+		{"the peer above it", proc(s: ^State) {messageReportTestUser(s, PEER, 2)}, true},
+		{"their role deleted", proc(s: ^State) {
+				deleted := ClientTransportRuntimeEvent {
+					kind     = .RoleDeleted,
+					serverID = MESSAGE_REPORT_TEST_SERVER,
+					roleID   = 2,
+				}
+				State_applyRuntimeEvent(s, &deleted)
+				ClientTransportRuntimeEvent_deinit(&deleted)
+			}, true},
+		{"a user list that says the same", proc(s: ^State) {
+				testApplyUserList(
+					s,
+					MESSAGE_REPORT_TEST_SERVER,
+					{id = MESSAGE_REPORT_TEST_OTHER, nickname = "other"},
+					{id = PEER, nickname = "peer"},
+					{id = SELF, nickname = "self", roleIds = testRoleIDs(3)},
+				)
+			}, false},
+		{"a user list with other roles", proc(s: ^State) {
+				testApplyUserList(
+					s,
+					MESSAGE_REPORT_TEST_SERVER,
+					{id = MESSAGE_REPORT_TEST_OTHER, nickname = "other", roleIds = testRoleIDs(3)},
+					{id = PEER, nickname = "peer"},
+					{id = SELF, nickname = "self", roleIds = testRoleIDs(3)},
+				)
+			}, true},
+		{"another account in its place", proc(s: ^State) {
+				testApplyUserList(
+					s,
+					MESSAGE_REPORT_TEST_SERVER,
+					{id = MESSAGE_REPORT_TEST_OTHER, nickname = "other"},
+					{id = PEER, nickname = "peer", roleIds = testRoleIDs(3)},
+					{id = SELF, nickname = "self", roleIds = testRoleIDs(3)},
+				)
+			}, true},
+	}
+	for isAdmin in ([]bool{false, true}) {
+		state := messageReportTestState(
+			isAdmin,
+			common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages},
+		)
+		defer State_deinit(&state)
+		for step in steps {
+			sent := len(messageReportTestSends)
+			step.run(&state)
+			asked := len(messageReportTestSends) - sent
+			assert(
+				asked == (step.again && !isAdmin ? 1 : 0),
+				fmt.tprintf("%s, admin %v: %d requests", step.what, isAdmin, asked),
+			)
+			assert(
+				asked == 0 ||
+				messageReportTestLast(.ClientListMessageReports).list == {countOnly = true},
+				fmt.tprintf("%s: expected the count alone asked for", step.what),
+			)
+		}
+	}
+}
+
+// With the list on screen a changed rank asks for the list, and what was read goes until the
+// answer is there. A note being written stays with its report, and goes when the server does not
+// name the report any more.
+@(test)
+testMessageReportsKeepTheNoteWhenRanksChange :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	state := messageReportTestState(false, common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages})
+	defer State_deinit(&state)
+	messageReportTestPage(&state, server, messageReportTestSimple(7), openCount = 1)
+	State_openMessageReportClose(&state, server, 7)
+	reports := State_messageReports(&state, server)
+	append(&reports.page.note, "spoke to them")
+	messageReportTestExpect(messageReportTestIDs(&state), "7", "the list before")
+
+	messageReportTestUser(&state, MESSAGE_REPORT_TEST_OTHER, 2)
+	assert(
+		messageReportTestLast(.ClientListMessageReports).list == {} &&
+		messageReportTestIDs(&state) == "" &&
+		!reports.lists[0].loaded &&
+		reports.page.closing == 7 &&
+		string(reports.page.note[:]) == "spoke to them",
+		fmt.tprintf("expected the list asked for and the note kept, got %v", reports^),
+	)
+	messageReportTestPage(&state, server, messageReportTestSimple(7), openCount = 1)
+	view := buildMessageReportsView(&state, server)
+	assert(
+		len(view.rows) == 1 && view.rows[0].closing && len(reports.page.note) > 0,
+		"expected the form under its report again",
+	)
+
+	messageReportTestUser(&state, MESSAGE_REPORT_TEST_PEER, 3)
+	messageReportTestPage(&state, server)
+	assert(
+		reports.page.closing == 0 && len(reports.page.note) == 0 && reports.openCount == 0,
+		fmt.tprintf("expected the form gone with its report, got %v", reports.page),
 	)
 }
 
@@ -1152,6 +1333,99 @@ testMessageReportDialogReportsAndAnswers :: proc(t: ^testing.T) {
 	assert(!buildMessageReportDialogView(&state).visible, "expected the dialog closed")
 }
 
+// Delete, Kick and Ban under a report follow the reader's permissions and rank as everywhere
+// else, and a ban by somebody who is no admin goes out with a reason only.
+@(test)
+testMessageReportButtonsFollowRank :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
+	testAdminUseStub()
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	state := messageReportTestState(false, common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages})
+	defer State_deinit(&state)
+	messageReportTestPage(&state, server, messageReportTestSimple(7), openCount = 1)
+	expect :: proc(state: ^State, expected: string, what: string, loc := #caller_location) {
+		row := buildMessageReportsView(state, MESSAGE_REPORT_TEST_SERVER).rows[0]
+		drawn := make([dynamic]string, context.temp_allocator)
+		for control in ([?]AdminControl{row.deleteMessage, row.kick, row.ban}) {
+			if len(control.label) == 0 || control.hidden {
+				continue
+			}
+			suffix := control.enabled ? "" : fmt.tprintf(" (%s)", control.reason)
+			append(&drawn, fmt.tprintf("%s%s", control.label, suffix))
+		}
+		got := strings.join(drawn[:], " ", context.temp_allocator)
+		assert(got == expected, fmt.tprintf("%s: expected %q, got %q", what, expected, got), loc)
+	}
+	permissions :: proc(state: ^State, permissions: common.ServerPermissions) {
+		event := ClientTransportRuntimeEvent {
+			kind        = .AccountUpdated,
+			serverID    = MESSAGE_REPORT_TEST_SERVER,
+			nickname    = strings.clone("self"),
+			permissions = permissions,
+		}
+		State_applyRuntimeEvent(state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	expect(&state, "Delete message…", "without a permission over accounts")
+	permissions(&state, {.KickMembers})
+	expect(&state, "Delete message… Kick…", "with Kick people")
+	permissions(&state, {.KickMembers, .BanMembers})
+	expect(&state, "Delete message… Kick… Ban…", "with both")
+
+	// The confirmation is the Members table's: a ban needs a reason, a kick does not.
+	ctx: ui.Context
+	action := MessageReportsAction {
+		kind     = .Ban,
+		reportID = 7,
+		userID   = MESSAGE_REPORT_TEST_PEER,
+	}
+	_ = runMessageReportsAction(&state, &ctx, server, action)
+	confirm := buildAdminSectionView(&state, server).confirm
+	assert(
+		confirm.kind == .Ban &&
+		confirm.fieldLabel == "Reason (required)" &&
+		strings.has_prefix(confirm.note, MESSAGE_REPORT_UNVERIFIED_TEXT),
+		fmt.tprintf("expected the ban's confirmation to want a reason, got %v", confirm),
+	)
+	assert(
+		!State_submitAdminConfirm(&state) && adminSendBridgeTestCount == 0,
+		"expected no ban without a reason",
+	)
+	append(&state.serverSettings.adminConfirm.text, "spam in #general")
+	assert(
+		State_submitAdminConfirm(&state) &&
+		adminSendBridgeTestLast.action == .Ban &&
+		adminSendBridgeTestLast.userID == MESSAGE_REPORT_TEST_PEER &&
+		adminSendBridgeTestLast.flag &&
+		adminSendBridgeTestReason == "spam in #general",
+		"expected the ban to go out with its reason",
+	)
+	action.kind = .Kick
+	_ = runMessageReportsAction(&state, &ctx, server, action)
+	assert(
+		State_submitAdminConfirm(&state) &&
+		adminSendBridgeTestLast.action == .Kick &&
+		adminSendBridgeTestReason == "",
+		"expected the kick to go out without one",
+	)
+
+	// Somebody who does not rank below: the server leaves the report out of the next answer.
+	messageReportTestUser(&state, MESSAGE_REPORT_TEST_PEER, 3)
+	messageReportTestPage(&state, server, messageReportTestSimple(7), openCount = 1)
+	expect(
+		&state,
+		fmt.tprintf("Kick… (%s) Ban… (%s)", ADMIN_REASON_OUTRANKED, ADMIN_REASON_OUTRANKED),
+		"an equal",
+	)
+	_ = runMessageReportsAction(&state, &ctx, server, action)
+	assert(
+		buildAdminSectionView(&state, server).confirm.kind == .None,
+		"expected no confirmation for an equal",
+	)
+}
+
 // The Reports page: what a report shows, the controls an admin and a moderator get, closing with
 // a note, deleting in two clicks, and the report that outlives its message and its files.
 @(test)
@@ -1207,8 +1481,9 @@ testMessageReportsPageControls :: proc(t: ^testing.T) {
 			row.close.enabled &&
 			row.deleteMessage.enabled &&
 			row.removeFiles == isAdmin &&
-			(len(row.kick.label) > 0) == isAdmin &&
-			(len(row.ban.label) > 0) == isAdmin,
+			// The moderator's role has neither permission: testMessageReportButtonsFollowRank.
+			row.kick.hidden != isAdmin &&
+			row.ban.hidden != isAdmin,
 			fmt.tprintf("expected the report with this account's controls, got %v", row),
 		)
 

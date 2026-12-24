@@ -210,10 +210,17 @@ testManageMessagesDecidesWhoModeratesARoom :: proc(t: ^testing.T) {
 	testApplyUserList(
 		&state,
 		SERVER,
-		{id = ROOM_PERMISSIONS_TEST_SELF, nickname = "self", isOnline = true},
+		{
+			id = ROOM_PERMISSIONS_TEST_SELF,
+			nickname = "self",
+			isOnline = true,
+			roleIds = testRoleIDs(2),
+		},
 		{id = BOB, nickname = "bob", isOnline = true},
 		{id = CAROL, nickname = "carol", isOnline = true, isAdmin = true},
 	)
+	// ManageMessages comes from a role, and bob, who has none, ranks below it (protocol 47).
+	testApplyRoles(&state, SERVER, {"admin", {}}, {"mods", {}})
 	expect :: proc(
 		t: ^testing.T,
 		state: ^State,
@@ -225,7 +232,15 @@ testManageMessagesDecidesWhoModeratesARoom :: proc(t: ^testing.T) {
 			testing.expectf(
 				t,
 				State_moderatesRoomMessages(state, SERVER, index + 1) == expected &&
-				State_moderatesRoomMessagesOf(state, SERVER, index + 1, BOB) == expected,
+				State_moderatesRoomMessagesOf(state, SERVER, index + 1, BOB) == expected &&
+				// One's own, though nobody outranks themselves.
+				State_moderatesRoomMessagesOf(
+					state,
+					SERVER,
+					index + 1,
+					ROOM_PERMISSIONS_TEST_SELF,
+				) ==
+					expected,
 				"%s: expected room %d to be %v",
 				what,
 				index + 1,

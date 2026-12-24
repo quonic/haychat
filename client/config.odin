@@ -50,6 +50,9 @@ Config :: struct {
 	// Whether the window registers this executable as the haychat:// link handler when it
 	// starts and the handler points elsewhere (#169, mime-handler.odin); on when unset.
 	register_url_handler:    Maybe(bool) `json:"register_url_handler,omitempty"`,
+	// Whether photos are uploaded without their location and camera details (#287,
+	// client/picture; on when unset). Read it through Config_removePhotoDetails.
+	remove_photo_details:    Maybe(bool) `json:"remove_photo_details,omitempty"`,
 	// Camera video (#209, video_camera.odin). Read them through Config_videoCameraSettings,
 	// which validates them and fills in the defaults; Config_setVideoCameraSettings leaves a
 	// default unset. video_camera_device is an SDL camera name, empty for the default camera;
@@ -162,6 +165,24 @@ initConfigHome :: proc() {
 	}
 }
 
+// Says where config.json could not be read, but not the value there, which may be a key. Frees the
+// error.
+@(private = "file")
+configWarnUnreadable :: proc(parseErr: json.Unmarshal_Error) {
+	wrongType, isType := parseErr.(json.Unsupported_Type_Error)
+	if !isType {
+		fmt.println("[Warning] Failed to read the whole config file: ", parseErr)
+		return
+	}
+	fmt.printfln(
+		"[Warning] Config file, line %d: %q has a value of the wrong type. That key and those " +
+		"after it are ignored.",
+		wrongType.token.line,
+		wrongType.field,
+	)
+	delete(wrongType.field)
+}
+
 loadConfig :: proc() -> (config: Config) {
 	initConfigHome()
 
@@ -201,7 +222,12 @@ loadConfig :: proc() -> (config: Config) {
 			return {}
 		}
 		defer common.wipeAndDeleteBytes(&data)
-		json.unmarshal(data, &config)
+		if parseErr := json.unmarshal(data, &config); parseErr != nil {
+			configWarnUnreadable(parseErr)
+			// A value of the wrong type is left at false, and photos must not go out with their
+			// details because of a typing mistake.
+			config.remove_photo_details = nil
+		}
 	}
 
 	Config_validateServers(&config)
@@ -861,6 +887,7 @@ Config_clone :: proc(config: Config) -> Config {
 		video_screen_resolution = strings.clone(config.video_screen_resolution),
 		video_screen_fps = config.video_screen_fps,
 		register_url_handler = config.register_url_handler,
+		remove_photo_details = config.remove_photo_details,
 		video_camera_device = strings.clone(config.video_camera_device),
 		video_camera_resolution = strings.clone(config.video_camera_resolution),
 		video_camera_fps = config.video_camera_fps,
@@ -886,6 +913,20 @@ Config_clone :: proc(config: Config) -> Config {
 // Whether the window registers the haychat:// handler at startup (register_url_handler, #169).
 Config_registerURLHandler :: proc(config: Config) -> bool {
 	return config.register_url_handler.? or_else true
+}
+
+// Whether photos are uploaded without their location and camera details (remove_photo_details,
+// #287).
+Config_removePhotoDetails :: proc(config: Config) -> bool {
+	return config.remove_photo_details.? or_else true
+}
+
+// Only off is stored, so config.json says nothing about a default.
+Config_setRemovePhotoDetails :: proc(config: ^Config, remove: bool) {
+	config.remove_photo_details = nil
+	if !remove {
+		config.remove_photo_details = false
+	}
 }
 
 // Frees the config, wiping its secrets.

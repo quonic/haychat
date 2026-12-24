@@ -295,7 +295,7 @@ testAdminSectionShowsWhatThePermissionsAllow :: proc(t: ^testing.T) {
 	testing.expectf(
 		t,
 		len(bobRow.roleNames) == 1 && bobRow.roleNames[0] == "room keepers" &&
-		bobRow.rolesControl.enabled,
+		bobRow.controls.roles.enabled,
 		"expected bob's roles and Roles…, got %v",
 		bobRow,
 	)
@@ -317,17 +317,19 @@ testRoleFormSendsThroughTheAdminBridge :: proc(t: ^testing.T) {
 	editor := &state.serverSettings.roleEditor
 	append(&editor.name, "  hosts ")
 	State_toggleRoleEditorPermission(&state, .ManageRooms)
-	State_toggleRoleEditorPermission(&state, .KickUsers)
+	State_toggleRoleEditorPermission(&state, .ManageRegistration)
 	State_toggleRoleEditorPermission(&state, .CreateInvites)
 	State_toggleRoleEditorPermission(&state, .CreateInvites)
 	form := buildRoleEditorView(&state)
 	testing.expectf(
 		t,
-		form.open && form.saveLabel == "Create" && !form.canDelete && len(form.permissions) == 5 &&
-		form.permissions[4].permission == .ManageMessages &&
-		form.permissions[4].label == "Manage messages" &&
-		len(form.permissions[4].note) > 0,
-		"expected the five delegable permissions, got %v",
+		form.open && form.saveLabel == "Create" && !form.canDelete && len(form.permissions) == 9 &&
+		form.permissions[4].permission == .ManageRoles &&
+		form.permissions[5].permission == .KickMembers &&
+		form.permissions[8].permission == .ManageMessages &&
+		form.permissions[8].label == "Manage messages" &&
+		len(form.permissions[8].note) > 0,
+		"expected the nine delegable permissions, got %v",
 		form,
 	)
 	testing.expect(t, State_submitRoleEditor(&state), "expected the create to go out")

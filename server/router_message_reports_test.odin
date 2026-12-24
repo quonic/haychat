@@ -7,7 +7,7 @@ import "core:sync"
 import "core:testing"
 import "core:time"
 
-// Router tests for message reports (protocol 47, router_message_reports.odin): what reaches the
+// Router tests for message reports (protocol 48, router_message_reports.odin): what reaches the
 // database, and who is told once the statement decided. Who handles a report is the statement's
 // (database_message_reports_test.odin); here the handlers come from its result.
 

@@ -1,6 +1,6 @@
 package client
 
-// Message reports (protocol 47, #267, common/message_reports.odin): handing one message to the
+// Message reports (protocol 48, #267, common/message_reports.odin): handing one message to the
 // people who moderate, and checking what others handed over. The dialog and the Reports page are
 // message_report_ui.odin's.
 //
@@ -16,9 +16,10 @@ package client
 //
 // Handling:
 // - Who handles reports follows the server's rule closely enough to decide what to show: an
-//   admin, or an account that moderates a room (State_messageReportScope). The server decides
-//   which reports each of them gets. Whenever the scope changes, what this client holds is
-//   dropped and asked for again, so a role taken away takes the reports with it.
+//   admin, or an account that moderates a room (State_messageReportScope), and of the reports in
+//   it only those about accounts it outranks (messageReportRanks). The server decides which
+//   reports each of them gets. Whenever either changes, what this client holds is dropped and
+//   asked for again, so a role taken away takes the reports with it.
 // - ServerConnection.messageReports holds the pages asked for and the open count. The count is
 //   kept for the badge without any page (countOnly); the pages carry other people's words, so
 //   they live only while somebody looks at them (State_messageReportsDrop).
@@ -621,11 +622,13 @@ MessageReportList_setError :: proc(list: ^MessageReportList, message: string) {
 }
 
 // The reports of one server (ServerConnection.messageReports): the open list first, then the
-// closed one. scope is what this account handled when they were asked for, 0 for nothing.
+// closed one. scope is what this account handled when they were asked for, 0 for nothing, and
+// ranks whom it outranked then.
 MessageReports :: struct {
 	lists:     [2]MessageReportList,
 	openCount: int,
 	scope:     u64,
+	ranks:     u64,
 	page:      MessageReportsPage, // message_report_ui.odin
 }
 
@@ -652,8 +655,8 @@ State_messageReports :: proc(state: ^State, serverID: int) -> ^MessageReports {
 }
 
 // Which reports this account handles, as one number that changes when the set does: 0 for none,
-// 1 for an admin, else a hash of the rooms it moderates. The server's rule also leaves out
-// reports about this account and about admins, which only it can say.
+// 1 for an admin, else a hash of the rooms it moderates. Asked for every frame; whose reports
+// it gets in them is messageReportRanks'.
 State_messageReportScope :: proc(state: ^State, serverID: int) -> u64 {
 	if State_isServerAdmin(state, serverID) {
 		return 1
@@ -686,16 +689,40 @@ State_openMessageReportCount :: proc(state: ^State, serverID: int) -> int {
 	return reports.openCount
 }
 
+// The accounts of the directory that this one does not outrank, as one number: a moderator gets
+// no reports about them (protocol 47, #113). It changes with a role that is given, taken away,
+// moved or deleted, this account's own or somebody else's, and with nothing else.
+@(private = "file")
+messageReportRanks :: proc(state: ^State, serverID: int) -> (ranks: u64) {
+	index := State_serverDirectCacheIndex(state^, serverID)
+	if index < 0 {
+		return
+	}
+	roles := State_roles(state, serverID)
+	selfRank := State_selfRank(state, serverID)
+	for user in state.serverDirectCaches[index].users {
+		// As in State_outranks: a role this client was not told of counts as high.
+		if selfRank < accountRank(user, roles, 0) {
+			continue
+		}
+		// Mixed, so that the sum says who they are and not only how many, in any order.
+		mixed := u64(user.id) * 0x9e3779b97f4a7c15
+		ranks += (mixed ~ (mixed >> 29)) * 0xbf58476d1ce4e5b9
+	}
+	return
+}
+
 // After anything that may change what this account handles (sign-in, the room list, its own
-// permissions): a changed scope drops every report held and asks again, for the count alone
-// unless a list was held or the page is open.
+// permissions, anybody's roles and their order): a changed scope or rank drops every report held
+// and asks again, for the count alone unless a list was held or the page is open.
 State_messageReportsSync :: proc(state: ^State, serverID: int) {
 	reports := State_messageReports(state, serverID)
 	if reports == nil {
 		return
 	}
 	scope := State_messageReportScope(state, serverID)
-	if scope == reports.scope {
+	ranks := scope > 1 ? messageReportRanks(state, serverID) : 0
+	if scope == reports.scope && ranks == reports.ranks {
 		return
 	}
 	// The page draws what is held, so with it on screen the list it shows is asked for again,
@@ -705,8 +732,17 @@ State_messageReportsSync :: proc(state: ^State, serverID: int) {
 	showClosed := reports.page.showClosed
 	openWanted := reports.lists[0].loaded || (onScreen && !showClosed)
 	closedWanted := reports.lists[1].loaded || (onScreen && showClosed)
-	MessageReports_deinit(reports)
+	if scope == reports.scope {
+		// Only somebody's rank changed: a note being written stays with its form, which goes if
+		// its report does not come back (State_messageReportsReceived).
+		for &list in reports.lists {
+			MessageReportList_clear(&list)
+		}
+	} else {
+		MessageReports_deinit(reports)
+	}
 	reports.scope = scope
+	reports.ranks = ranks
 	if scope == 0 {
 		return
 	}
@@ -727,17 +763,6 @@ State_messageReportsSync :: proc(state: ^State, serverID: int) {
 			},
 		)
 	}
-}
-
-// Somebody else became an admin or stopped being one: a moderator handles reports about them
-// only while they are none, so the count may have changed without a word from the server.
-State_messageReportsAdminsChanged :: proc(state: ^State, serverID: int) {
-	reports := State_messageReports(state, serverID)
-	if reports == nil || reports.scope <= 1 {
-		return
-	}
-	reports.scope = 0
-	State_messageReportsSync(state, serverID)
 }
 
 // The session ended: what was held may no longer be this account's to see.
@@ -895,6 +920,12 @@ State_messageReportsReceived :: proc(
 	State_messageReportsFetchSenders(state, serverID, senders[:])
 	for &row in list.rows[first:last] {
 		State_messageReportCheckRow(state, serverID, &row)
+	}
+	// A form whose report is not there any more, out of this account's reach now perhaps.
+	if closing := reports.page.closing; !page.closed && closing != 0 {
+		if row, _ := State_messageReportRow(state, serverID, closing); row == nil {
+			MessageReportsPage_closed(&reports.page, closing)
+		}
 	}
 }
 

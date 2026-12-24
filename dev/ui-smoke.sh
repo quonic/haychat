@@ -60,8 +60,11 @@ set -euo pipefail
 #      clears the filter.
 #  12. roles (protocol 23): in Server settings → Admin alice clicks "New role…", names the
 #      role, ticks Create invites and Manage messages (protocol 45, #154) and creates it; SQL
-#      must find the role with those permissions. After step 13 she opens #general's Permissions
-#      page and gives another role Manage messages there; Everyone's cell for it does nothing.
+#      must find the role with those permissions. The new role ranks lowest: she picks the one
+#      above it in the list and moves it below with Alt+Down, then back with its Up button
+#      (protocol 47, #113), and bob must get both orders. After step 13 she opens #general's
+#      Permissions page and gives another role Manage messages there; Everyone's cell for it
+#      does nothing.
 #  13. registration (protocol 25): before the window opens, headless erin asks to sign up with
 #      an operator's code (deploy/sql/create-invite.sql) while the server is briefly in
 #      Invite + approval mode, so her request waits. alice's sidebar gear shows the approver
@@ -88,6 +91,10 @@ set -euo pipefail
 #      Retry (#140): she attaches a file that does not exist yet, whose chip fails and offers
 #      Retry; the script creates it, bob says so in #general, and Retry uploads it. bob must
 #      get it with the right hash.
+#      Photos (#287): she attaches a photo, whose chip says that its details were removed, and
+#      a damaged one, whose chip asks first; she attaches that one as it is and sends both. bob
+#      must get the cleaned photo and the damaged one byte for byte. Then she turns the setting
+#      off in Settings → Files, sees the photo's chip without the note, and turns it on again.
 #      A queued direct message with a file (#136): `hold-keys on` keeps gail's encryption key
 #      from alice, who has never talked to her. alice attaches a file and sends it, and then a
 #      second message: both wait as "Waiting to send: …". `hold-keys off` lets the key in, and
@@ -132,13 +139,17 @@ set -euo pipefail
 #      13: the entry appears in the menu she has open. She deletes bob's message, which goes from
 #      her transcript (bob prints its tombstone with removedByServer true), sees no entry on an
 #      admin's message, and loses it from an open menu when the role goes.
-#  20. reports (protocol 47, #267): before the windows open, carol wrote a message in #general and
+#      Then (protocol 47, #113) the role gets Ban people. She opens Ban… on dave, where nothing
+#      happens until a reason is written, and bans him: dave must get session_ended "banned"
+#      with the reason, and the moderation log must name her. Ban… on the admin does nothing.
+#  20. reports (protocol 48, #267): before the windows open, carol wrote a message in #general and
 #      bob reported it with a reason. Between steps 15 and 16 alice reads it on Admin → Reports,
 #      verified, with its reason; she deletes the message from there (two clicks) and the report
 #      still shows its text; she closes the report with a note, which leaves the open list, and
-#      finds it under Closed. At the end carol, whose role is gone again, reports bob's message
-#      from its menu: the dialog shows the message and says what the report sends to whom, and
-#      answers that it was filed. alice's other session must then list it, verified.
+#      finds it under Closed and kicks carol from there, which the moderation log must have. In
+#      step 19, after her role went and before it returns with Ban people, carol reports bob's
+#      message from its menu: the dialog shows the message and says what the report sends to
+#      whom, and answers that it was filed. alice's other session must then list it, verified.
 #
 # Under --all the server holds every earlier proof's accounts, so the Admin section is several
 # screens long: the script reaches each control with `scroll-until`, never by a fixed scroll.
@@ -225,6 +236,7 @@ dm_message="ui smoke dm from bob $run_tag"
 reply_message="ui smoke reply from alice $run_tag"
 admin_room="ui-room-$run_tag"
 unread_message="ui smoke unread from bob $run_tag"
+moderator_reason="ui smoke moderator $run_tag"
 ban_reason="ui smoke ban $run_tag"
 access_room="ui-invite-$run_tag"
 nickname_dave="ui-dave-$run_tag"
@@ -249,6 +261,11 @@ alice_saved="$work_dir/alice-saved-$run_tag.bin"
 # The file Retry finds (created only once its chip failed), and the one that waits for a key.
 late_file_name="ui-late-$run_tag.bin"
 late_file="$work_dir/$late_file_name"
+photo_dir="$repo_dir/client/picture/testdata"
+photo_file="$photo_dir/photo.jpg"
+photo_message="two photos $run_tag"
+damaged_photo="$work_dir/ui-damaged-$run_tag.jpg"
+head -c 2000 "$photo_file" >"$damaged_photo"
 late_ready="ui smoke the file is there $run_tag"
 late_message="ui smoke retried file $run_tag"
 nickname_gail="ui-gail-$run_tag"
@@ -282,6 +299,7 @@ mods_role="ui-mods-$run_tag"
 reported_message="ui smoke carol insults $run_tag"
 report_reason="ui smoke insult $run_tag"
 report_note="ui smoke dealt with $run_tag"
+report_kick_reason="ui smoke kick $run_tag"
 carol_reason="ui smoke unwanted $run_tag"
 # Step 16's streams-per-room limit: the server's, and the one alice saves for a moment.
 video_limit_original=""
@@ -735,15 +753,28 @@ click-id admin-role-permission 1 0 2
 scroll-until "Manage messages" 760 400 2 10000
 click-id admin-role-permission 1 0 9
 # What the permission lets the role do, under its checkbox.
-scroll-until "Delete other people's messages in their rooms, except an admin's, and handle reports on them." 760 400 2 10000
+scroll-until "Delete messages of people who rank below them, in the rooms they are in, and handle reports on them." 760 400 2 10000
 scroll-until "Create" 760 400 2 10000
+# Its text may be in view while the middle of the button is not: one turn more.
+scroll 760 400 2
 screenshot $screenshot_dir/39-role-form.bmp
 click-id admin-role-save 1 0
 # The form closes on the server's answer and the role takes its place; scrolling before then
-# (a slow runner) moves past where the role appears.
+# (a slow runner) moves past where the role appears. The form was taller than what takes its
+# place, so back up to the list's top first.
 wait-gone "New role" 10000
+scroll-until "New role…" 760 400 -2 10000
 scroll-until "$gui_role" 760 400 2 10000
 screenshot $screenshot_dir/40-role-created.bmp
+# The order of the roles (protocol 47): $mods_role is the one above the new role. Down with the
+# keyboard, then up again with its button.
+click-id admin-role-select 1 $mods_role_id
+key Alt+Down
+wait-text "Moved the role $mods_role" 10000
+screenshot $screenshot_dir/40b-role-moved.bmp
+click-id admin-role-up 1 $mods_role_id
+wait 1000
+screenshot $screenshot_dir/40c-role-moved-back.bmp
 # Registration (protocol 25): the mode picker, there and back.
 scroll-until "Invite + approval" 760 400 2 10000
 click-id admin-registration-mode 1 $other_mode
@@ -837,6 +868,38 @@ click-id room-send 1 1
 wait-text "$late_message" 10000
 wait-text "$late_file_name" 10000
 screenshot $screenshot_dir/47c-retried-file.bmp
+# Photos (#287): one goes without its details and its chip says so; a damaged one waits until
+# she attaches it as it is. The composer sends both. Then the setting, off and on again.
+attach-file $photo_file
+wait-text "1.4 KB · details removed" 30000
+attach-file $damaged_photo
+wait-text "Not cleaned" 30000
+wait-text "Details could not be removed from a photo: attach it as it is, or remove it" 5000
+screenshot $screenshot_dir/47d-photo-chips.bmp
+click-id room-file-chip-retry 1 1 1
+wait-gone "Not cleaned" 5000
+wait-gone "Waiting for 1 upload to finish…" 30000
+click "Message #general (Enter to send, Shift+Enter for newline)"
+type "$photo_message"
+screenshot $screenshot_dir/47e-photos-ready.bmp
+click-id room-send 1 1
+wait-gone "1.4 KB · details removed" 10000
+wait-text "$photo_message" 10000
+click-id rail-settings
+click-id settings-tab 4
+wait-text "Remove location and camera details from photos" 5000
+screenshot $screenshot_dir/47f-files-settings.bmp
+click-id settings-photo-details
+click-id rail-settings
+attach-file $photo_file
+wait-text "3.0 KB" 30000
+screenshot $screenshot_dir/47g-photo-kept-whole.bmp
+click-id room-file-chip-remove 1 1 0
+click-id rail-settings
+click-id settings-tab 4
+click-id settings-photo-details
+screenshot $screenshot_dir/47h-files-settings-on.bmp
+click-id rail-settings
 # bob saves it, then sends alice an encrypted file in their conversation.
 click-id dm-conversation 1 $user_bob
 wait-text "$bob_file_name" 120000
@@ -1057,6 +1120,15 @@ click-id admin-reports-closed 1
 scroll-until "$report_note" 760 400 2 30000
 assert-text "$reported_message"
 screenshot $screenshot_dir/64e-report-closed.bmp
+# Kick who wrote it, from the report: the Members table's confirmation, scrolled into view.
+click-id admin-report-kick 1 $report_id
+wait-text "Kick $nickname_carol" 5000
+wait 500
+click-id admin-confirm-text 1 $user_carol
+type "$report_kick_reason"
+screenshot $screenshot_dir/64f-report-kick.bmp
+click-id admin-confirm 1 $user_carol
+wait-text "Kicked $nickname_carol" 10000
 click-id server-settings-close 1
 # Video (#208). The camera is a test pattern (video-source), never a real one. bob is still in
 # #general's voice (step 7); alice joins, and bob shares his camera once 65 is taken.
@@ -1258,6 +1330,32 @@ screenshot $screenshot_dir/92-report-filed.bmp
 click-id message-report-cancel 1
 wait-gone "Report message" 5000
 assert-text "$kept_message"
+# Ban people (protocol 47): the entry appears in dave's open menu once the role holds it.
+right-click-id dm-member 1 $user_dave
+wait-text "Ban…" 60000
+screenshot $screenshot_dir/93-moderator-member-menu.bmp
+click "Ban…"
+wait-text "Reason (required)" 5000
+wait 500
+screenshot $screenshot_dir/94-moderator-ban-no-reason.bmp
+# Without a reason there is nothing to click, and Return in the empty field sends nothing.
+click-id admin-confirm-text 1 $user_dave
+key Return
+wait 500
+assert-text "Reason (required)"
+type "$moderator_reason"
+screenshot $screenshot_dir/95-moderator-ban-reason.bmp
+click-id admin-confirm 1 $user_dave
+wait-text "Banned $nickname_dave" 10000
+screenshot $screenshot_dir/96-moderator-banned.bmp
+click-id server-settings-close 1
+# An admin outranks her: the entry is there, but does nothing.
+right-click-id dm-member 1 $user_alice_for_dave
+wait-text "Ban…" 5000
+screenshot $screenshot_dir/97-moderator-admin-menu.bmp
+click "Ban…"
+wait 500
+wait-gone "Reason (required)" 1000
 quit
 EOF
 
@@ -1436,6 +1534,17 @@ late_line=$(wait_for_match bob "$late_pattern" "$reconnect_start") ||
 	fail "[files] bob did not receive the file alice retried"
 echo "    bob< $late_line"
 
+echo "==> [ui] alice's photo arrives without its details, the damaged one as it is (#287)"
+wait_for_shot 47h-files-settings-on.bmp
+photo_line=$(wait_for_match bob \
+	"^\\{\"event\":\"room_chat\",.*\"content\":\"$photo_message\"\\}\$" "$reconnect_start") ||
+	fail "[files] bob did not receive alice's photos"
+echo "    bob< $photo_line"
+clean_sha=$(sha256sum "$photo_dir/photo.clean.jpg" | cut -d' ' -f1)
+damaged_sha=$(sha256sum "$damaged_photo" | cut -d' ' -f1)
+[[ "$photo_line" == *"\"sha256\":\"$clean_sha\""*"\"sha256\":\"$damaged_sha\""* ]] ||
+	fail "[files] expected the cleaned photo and the damaged one as it is"
+
 echo "==> [ui] bob sends alice an encrypted file; she saves it through its card"
 upload_start=$(wc -l <"$work_dir/bob.out")
 expect_ok bob attach-upload "@$user_alice" "$bob_file"
@@ -1599,6 +1708,20 @@ role_bits=$(run_sql "SELECT permissions FROM server_roles WHERE name = '$gui_rol
 [[ "$role_bits" == 516 ]] ||
 	fail "[roles] $gui_role does not hold Create invites and Manage messages (516): '$role_bits'"
 
+echo "==> [ui] alice moved a role below the new one and back; bob got both orders (#113)"
+gui_role_id=$(run_sql "SELECT id FROM server_roles WHERE name = '$gui_role'")
+order_pattern="^\\{\"event\":\"role_list\",.*\"id\":"
+moved_line=$(wait_for_match bob "$order_pattern$gui_role_id,.*\"id\":$mods_role_id," \
+	"$admin_start") || fail "[roles] bob never got the order with $mods_role below $gui_role"
+echo "    bob< ${moved_line:0:120}..."
+moved_at=$(grep -nF -m1 -- "$moved_line" "$work_dir/bob.out" | cut -d: -f1)
+wait_for_match bob "$order_pattern$mods_role_id,.*\"id\":$gui_role_id," "$moved_at" >/dev/null ||
+	fail "[roles] bob never got the order with $mods_role above $gui_role again"
+role_order=$(run_sql "SELECT string_agg(id::text, ',' ORDER BY position) FROM server_roles
+	WHERE id IN ($gui_role_id, $mods_role_id)")
+[[ "$role_order" == "$mods_role_id,$gui_role_id" ]] ||
+	fail "[roles] the roles did not end in their old order: '$role_order'"
+
 echo "==> [ui] alice gave a role Manage messages in #general, and not everyone (#154)"
 grant_bits=$(run_sql "SELECT p.permissions || ':' || (r.everyone_permissions & 128)
 	FROM room_role_permissions p JOIN rooms r ON r.id = p.room_id
@@ -1705,7 +1828,6 @@ draft_pattern="^\\{\"event\":\"room_chat\",.*\"content\":\"$kept_draft\"\\}$"
 expect_bob_event "$draft_pattern" "alice's draft did not survive the edit history (#157)"
 
 stop_client erin
-stop_client dave
 stop_client gail
 
 # A plain GUI start, not a script. It is kept off any desktop: no display to fall back to for
@@ -1779,6 +1901,12 @@ wait_for_shot 85-member-menu.bmp
 expect_ok alice-watch roles-assign "$user_carol" "$mods_role_id"
 wait_for_shot 89-moderator-menu-again.bmp
 expect_ok alice-watch roles-assign "$user_carol" none
+wait_for_shot 90-role-gone-menu.bmp
+ban_start=$(wc -l <"$work_dir/dave.out")
+expect_ok alice-watch roles-save "$mods_role_id" ban-members "$mods_role"
+wait_for_line alice-watch '"action":"role-save"' >/dev/null ||
+	fail "[moderation] $mods_role did not get Ban people"
+expect_ok alice-watch roles-assign "$user_carol" "$mods_role_id"
 gui_status=0
 wait "$gui_pid" || gui_status=$?
 gui_pid=""
@@ -1800,6 +1928,10 @@ report_row=$(run_sql "SELECT r.closed_by_user_id || ':' || r.note || ':' ||
 	WHERE r.id = $report_id")
 [[ "$report_row" == "$user_alice:$report_note:true" ]] ||
 	fail "[reports] the report is not closed by alice with her note: '$report_row'"
+logged_kick=$(run_sql "SELECT actor_name || ':' || target_name || ':' || reason
+	FROM moderation_log WHERE target_user_id = $user_carol AND action = 4 ORDER BY id DESC LIMIT 1")
+[[ "$logged_kick" == "$nickname_alice:$nickname_carol:$report_kick_reason" ]] ||
+	fail "[reports] the moderation log does not have alice's kick from the report: '$logged_kick'"
 
 echo "==> [ui] alice's other session reads carol's report of bob's message, verified (#267)"
 reports_start=$(wc -l <"$work_dir/alice-watch.out")
@@ -1809,6 +1941,19 @@ carol_report+="\"check\":\"verified\",[^{}]*\"content\":\"$kept_message\",[^{}]*
 carol_report+="\"reporterID\":$user_carol,\"reason\":\"$carol_reason\""
 wait_for_match alice-watch "$carol_report" "$reports_start" >/dev/null ||
 	fail "[reports] alice's other session does not list carol's report verified"
+
+echo "==> [ui] carol banned dave, with the reason a moderator must give (#113)"
+banned_pattern="^\\{\"event\":\"session_ended\",.*\"kind\":\"banned\","
+banned_pattern+=".*\"reason\":\"$moderator_reason\","
+banned_line=$(wait_for_match dave "$banned_pattern" "$ban_start") ||
+	fail "[moderation] dave's session did not end as banned with carol's reason"
+echo "    dave< $banned_line"
+logged_ban=$(run_sql "SELECT actor_name || ':' || target_name || ':' || reason
+	FROM moderation_log WHERE target_user_id = $user_dave ORDER BY id DESC LIMIT 1")
+[[ "$logged_ban" == "$nickname_carol:$nickname_dave:$moderator_reason" ]] ||
+	fail "[moderation] the log's last entry about dave is not carol's ban: '$logged_ban'"
+
+stop_client dave
 stop_client alice-watch
 stop_client bob
 

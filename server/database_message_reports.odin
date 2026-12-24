@@ -4,7 +4,7 @@ import "../common"
 import "core:strings"
 import "pg"
 
-// Message reports (protocol 47, #267, migration 25; common/message_reports.odin). Every check is
+// Message reports (protocol 48, #267, migration 26; common/message_reports.odin). Every check is
 // in the statement that stores, lists or closes a report.
 //
 // Filing copies the reported version from the server's own rows: the signed bytes, the time and
@@ -23,20 +23,24 @@ import "pg"
 // being told of and downloading from a report:
 //
 // - never the account the report is about, so nobody closes or even sees one about themselves;
+// - never a banned account (DATABASE_ACTING_ACCOUNT_*, which the fragments below bring along);
 // - an admin every other;
 // - an account that moderates the room's messages (DATABASE_MODERATES_ROOM_MESSAGES_*) those it
-//   could delete: the message is past its From join cut, and its sender no admin. So a report
-//   about an admin is for the other admins, and one on a direct message for admins only. It
-//   follows the account's roles and memberships as they are now: whoever loses the role or
-//   leaves the room loses the reports with it.
+//   could delete: the message is past its From join cut, and it outranks the sender
+//   (DATABASE_OUTRANKS_*, #113). So a report about an admin is for the other admins, one about a
+//   moderator for those who rank higher, and one on a direct message for admins only. It follows
+//   the roles, ranks and memberships as they are now: whoever loses the role or leaves the room
+//   loses the reports with it.
 DATABASE_HANDLES_REPORT_SQL ::
 	"(mr.sender_user_id <> h.user_id AND (" + DATABASE_SERVER_PERMISSIONS_OPEN_SQL +
-	"h.user_id" + DATABASE_SERVER_PERMISSIONS_CLOSE_SQL + " = -1 OR (mr.room_id IS NOT NULL AND " +
+	DATABASE_ACTING_ACCOUNT_OPEN_SQL + "h.user_id" + DATABASE_ACTING_ACCOUNT_CLOSE_SQL +
+	DATABASE_SERVER_PERMISSIONS_CLOSE_SQL + " = -1 OR (mr.room_id IS NOT NULL AND " +
 	DATABASE_MODERATES_ROOM_MESSAGES_OPEN_SQL + "h.user_id" +
 	DATABASE_MODERATES_ROOM_MESSAGES_ROOM_SQL + "mr.room_id" +
-	DATABASE_MODERATES_ROOM_MESSAGES_CLOSE_SQL + " AND " + DATABASE_SERVER_PERMISSIONS_OPEN_SQL +
-	"mr.sender_user_id" + DATABASE_SERVER_PERMISSIONS_CLOSE_SQL + " IS DISTINCT FROM -1 AND " +
-	"mr.message_at > COALESCE(" + DATABASE_HISTORY_SINCE_OPEN_SQL + "mr.room_id" +
+	DATABASE_MODERATES_ROOM_MESSAGES_CLOSE_SQL + " AND " + DATABASE_OUTRANKS_OPEN_SQL +
+	"h.user_id" + DATABASE_OUTRANKS_TARGET_SQL + "mr.sender_user_id" +
+	DATABASE_OUTRANKS_CLOSE_SQL + " AND mr.message_at > COALESCE(" +
+	DATABASE_HISTORY_SINCE_OPEN_SQL + "mr.room_id" +
 	DATABASE_HISTORY_SINCE_MIDDLE_SQL + "h.user_id" + DATABASE_HISTORY_SINCE_CLOSE_SQL +
 	", '-infinity'::timestamptz))))"
 
@@ -66,8 +70,9 @@ DATABASE_REPORT_ENVELOPE_CORE_CLOSE_SQL :: " AS bytes) ev)"
 // $10 the signature (hex) or $11 the sealed bytes (hex).
 //
 // The two statements differ in the CTEs target (the message, if $1 may read it: a member past
-// the From join cut, or a side of the conversation) and version (the reported version: the
-// original, an edit, or a removed edit, of which only its ID and chain position are left).
+// the From join cut, or a side of the conversation, and not banned) and version (the reported
+// version: the original, an edit, or a removed edit, of which only its ID and chain position are
+// left).
 // version.stored says whether its bytes are still here.
 @(private = "file")
 DATABASE_REPORT_ROOM_TARGET_SQL ::
@@ -75,7 +80,8 @@ DATABASE_REPORT_ROOM_TARGET_SQL ::
 	"cm.id AS chat_message_id, NULL::bigint AS direct_message_id, cm.created_at AS message_at " +
 	"FROM chat_messages cm WHERE cm.id = $3::bigint AND cm.room_id = $2::bigint " +
 	"AND cm.client_message_id = decode($4::text, 'hex') AND EXISTS (SELECT 1 FROM room_members " +
-	"WHERE room_id = $2::bigint AND user_id = $1::bigint) AND cm.created_at > COALESCE(" +
+	"WHERE room_id = $2::bigint AND user_id = " + DATABASE_ACTOR_ACCOUNT_SQL +
+	") AND cm.created_at > COALESCE(" +
 	DATABASE_HISTORY_SINCE_OPEN_SQL + "$2::bigint" + DATABASE_HISTORY_SINCE_MIDDLE_SQL +
 	"$1::bigint" + DATABASE_HISTORY_SINCE_CLOSE_SQL + ", '-infinity'::timestamptz)), " +
 	"version AS (SELECT v.*, (v.signature IS NOT NULL OR v.sealed IS NOT NULL) AS stored FROM (" +
@@ -95,6 +101,7 @@ DATABASE_REPORT_DIRECT_TARGET_SQL ::
 	"NULL::bigint AS chat_message_id, dm.id AS direct_message_id, dm.created_at AS message_at " +
 	"FROM direct_messages dm WHERE dm.id = $3::bigint " +
 	"AND dm.client_message_id = decode($4::text, 'hex') " +
+	"AND " + DATABASE_ACTOR_ACCOUNT_SQL + " IN (dm.sender_user_id, dm.recipient_user_id) " +
 	"AND ((dm.sender_user_id = $1::bigint AND dm.recipient_user_id = $2::bigint) " +
 	"OR (dm.sender_user_id = $2::bigint AND dm.recipient_user_id = $1::bigint))), " +
 	"version AS (SELECT v.*, (v.signature IS NOT NULL OR v.sealed IS NOT NULL) AS stored FROM (" +

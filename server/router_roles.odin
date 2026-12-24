@@ -7,11 +7,14 @@ import "core:strings"
 
 // Roles and server permissions (protocol 23, #95). Requests are checked for shape here and
 // become one DatabaseRoleRequest, whose statement (database_roles.odin) checks the requester's
-// admin role and the guards in the same statement as the change. The router fans out:
+// right (ManageRoles and its rank, protocol 47) and the guards in the same statement as the
+// change. The router fans out:
 //
-// - ServerRoleList to the requester of ClientAdminListRoles (any authenticated account).
-// - ServerAdminActionResult (SaveRole, DeleteRole, SetUserRoles) to the session that asked; a
-//   refusal is a ServerProtocolError sentence (MainRouterState_adminRefusalMessage).
+// - ServerRoleList to the requester of ClientAdminListRoles (any authenticated account), and
+//   (protocol 47, #113) to every authenticated session when a role was moved: a move changes
+//   the position of every role, and a client must never act on half of it.
+// - ServerAdminActionResult (SaveRole, DeleteRole, MoveRole, SetUserRoles) to the session that
+//   asked; a refusal is a ServerProtocolError sentence (MainRouterState_adminRefusalMessage).
 // - ServerRoleUpdated / ServerRoleDeleted to every authenticated session when a role changed.
 // - ServerUserUpdated (the account's UserSummary with its new roleIds) to every authenticated
 //   session after SetUserRoles changed something.
@@ -19,13 +22,13 @@ import "core:strings"
 
 ROLE_INVALID_REQUEST_MESSAGE :: "Invalid role request"
 
-// Whether a ClientAdminSaveRole is well formed: a valid name, a known role ID or 0, a position
-// of 0 or more, and permissions inside SERVER_PERMISSIONS_ALL. Whether it may hold more than
+// Whether a ClientAdminSaveRole is well formed: a valid name, a known role ID or 0, and
+// permissions inside SERVER_PERMISSIONS_ALL. Whether it may hold more than
 // SERVER_PERMISSIONS_ASSIGNABLE (only the built-in role) is the statement's call, since only the
 // database knows which role is built in; the router refuses it outright for a create and for
 // anything but the whole set.
 roleSaveRequestIsValid :: proc(request: common.ClientAdminSaveRolePayload) -> bool {
-	if request.roleId < 0 || request.position < 0 || request.position > 1_000_000 {
+	if request.roleId < 0 {
 		return false
 	}
 	if !common.roleNameIsValid(request.name) {
@@ -137,9 +140,41 @@ MainRouterState_handleClientAdminSaveRole :: proc(
 			roleId = req.roleId,
 			name = strings.clone(req.name),
 			permissions = req.permissions,
-			position = req.position,
 		},
 		.SaveRole,
+	)
+}
+
+// Protocol 47 (#113): a role directly below another, or below admin (the top).
+MainRouterState_handleClientAdminMoveRole :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	payload: []u8,
+) {
+	req: common.ClientAdminMoveRolePayload
+	if cbor.unmarshal(payload, &req) != nil ||
+	   req.roleId <= 0 ||
+	   req.belowRoleId <= 0 ||
+	   req.roleId == req.belowRoleId {
+		MainRouterState_sendProtocolError(pm, state, peerID, ROLE_INVALID_REQUEST_MESSAGE)
+		return
+	}
+	actorUserID, ok := MainRouterState_authenticatedUserForAdminRequest(pm, state, peerID)
+	if !ok {
+		return
+	}
+	MainRouterState_enqueueRoleRequest(
+		pm,
+		state,
+		peerID,
+		common.DatabaseRoleRequest {
+			action = .Move,
+			actorUserId = actorUserID,
+			roleId = req.roleId,
+			belowRoleId = req.belowRoleId,
+		},
+		.MoveRole,
 	)
 }
 
@@ -311,6 +346,11 @@ MainRouterState_roleSuccessMessage :: proc(
 		return fmt.aprintf("Saved the role %s", result.role.name)
 	case .DeleteRole:
 		return strings.clone("Deleted the role")
+	case .MoveRole:
+		if !result.changed {
+			return fmt.aprintf("The role %s is already there", result.role.name)
+		}
+		return fmt.aprintf("Moved the role %s", result.role.name)
 	case .SetUserRoles:
 		if !result.changed {
 			return fmt.aprintf("The roles of %s are unchanged", result.user.nickname)
@@ -349,7 +389,7 @@ MainRouterState_handleRoleActionResult :: proc(
 	#partial switch request.roleAction {
 	case .Save:
 		answer.roleId = result.role.id
-	case .Delete:
+	case .Delete, .Move:
 		answer.roleId = request.roleID
 	case .SetUserRoles:
 		answer.userId = result.user.id
@@ -364,6 +404,16 @@ MainRouterState_handleRoleActionResult :: proc(
 		MainRouterState_sendRoleUpdated(pm, state, result.role)
 	case .Delete:
 		MainRouterState_sendRoleDeleted(pm, state, request.roleID)
+	case .Move:
+		for role in result.roles {
+			MainRouterState_noteKnownRole(state, role)
+		}
+		MainRouterState_sendToEveryAuthenticatedSession(
+			pm,
+			state,
+			.ServerRoleList,
+			common.ServerRoleListPayload{roles = result.roles},
+		)
 	case .SetUserRoles:
 		MainRouterState_noteKnownRoleIDs(state, result.user.id, result.user.roleIds[:])
 		MainRouterState_broadcastUserUpdated(pm, state, result.user)

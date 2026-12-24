@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Live proof of message reports (protocol 47, #267) with five headless clients
+# Live proof of message reports (protocol 48, #267) with six headless clients
 # (docs/testing-harness.md) against a running server: A owns the rooms (an admin), B writes, C
-# reports, D is an admin who is in #general only, E gets Manage messages in #general.
+# reports, D is an admin who is in #general only, E gets Manage messages in #general, and F is
+# reported, kicked and banned.
 #
 #   1. encrypted:   C reports B's message in an encrypted room D is not in. D is told, lists it
 #                   and reads it verified, with the reason. B deletes the message: the report
@@ -15,7 +16,10 @@ set -euo pipefail
 #   4. moderator:   E is told of a report of B's message in #general, and of nothing else that is
 #                   open. E closes it with a note, which A and D see in the closed list. E sees
 #                   and closes neither a report about E nor one about A, an admin; A does not
-#                   get the one about A. Without the role E's reports are gone.
+#                   get the one about A. While C has E's role, E does not get a report about C;
+#                   once A takes it away, E's client asks again by itself and has it. E's role gets
+#                   Kick and Ban people: E kicks and bans F, whom it reads a report about, and the
+#                   moderation log names both. Without the role E's reports are gone.
 #   5. refusals:    the same version twice, one's own message.
 #   6. forged:      a report with a key that does not open the message, and reports the database
 #                   was made to say something else in: D reads "not verified" and no text.
@@ -172,6 +176,7 @@ nickname_b="report-b-$run_tag"
 nickname_c="report-c-$run_tag"
 nickname_d="report-d-$run_tag"
 nickname_e="report-e-$run_tag"
+nickname_f="report-f-$run_tag"
 
 echo "==> [reports] A and D become admins; the others sign in"
 start_client a "$nickname_a"
@@ -179,7 +184,8 @@ start_client b "$nickname_b"
 start_client c "$nickname_c"
 start_client d "$nickname_d"
 start_client e "$nickname_e"
-for client in a b c d e; do
+start_client f "$nickname_f"
+for client in a b c d e f; do
 	expect_connected "$client"
 	expect_ok "$client" wait room_list 5000
 done
@@ -200,6 +206,7 @@ user_a=$(user_id a "$nickname_a")
 user_b=$(user_id a "$nickname_b")
 user_c=$(user_id a "$nickname_c")
 user_e=$(user_id a "$nickname_e")
+user_f=$(user_id a "$nickname_f")
 for pair in "a $user_b $user_c" "b $user_a $user_c" "c $user_a $user_b"; do
 	read -r client first second <<<"$pair"
 	for user in $first $second; do
@@ -368,6 +375,69 @@ reads d "$spam_report" "$(verified "spam $run_tag"),\"files\":\\[\\],.*\"closedB
 expect_ok e status
 [[ "$last_result" == *"\"openReports\":$earlier_hall}"* ]] ||
 	fail "client e still counts the closed report"
+
+# Rank (protocol 47): two moderators with one role do not handle reports about each other.
+estart=$(lines e)
+cstart=$(lines c)
+expect_ok a roles-assign "$user_c" "$hall_role"
+expect_event c "^\\{\"event\":\"message_report_count\"," "$cstart" \
+	"client c, a moderator now, did not ask for its open reports"
+# E has the list, so it asks for that and not for the count alone.
+expect_event e "^\\{\"event\":\"message_reports\",.*\"openCount\":$earlier_hall[,}]" "$estart" \
+	"client e did not ask again with another moderator beside it"
+said c b 1 "from an equal $run_tag"
+dstart=$(lines d)
+filed b filed room 1 "$message_id" "of one rank"
+told d false "$dstart" "client d was not told of the report about c"
+about_c=$report_id
+listed e open
+start=$(lines e)
+expect_ok e report-close "$about_c"
+expect_event e "^\\{\"event\":\"protocol_error\",\"serverID\":1,\"message\":\"Report not found\"," \
+	"$start" "client e was not refused closing a report about its equal"
+estart=$(lines e)
+expect_ok a roles-assign "$user_c" none
+expect_event e \
+	"^\\{\"event\":\"message_reports\",.*\"openCount\":$((earlier_hall + 1))[,}]" "$estart" \
+	"client e did not ask again once client c ranked below it"
+listed e open "$about_c"
+dstart=$(lines d)
+expect_ok e report-close "$about_c"
+told d true "$dstart" "client d did not hear that e closed the report about c"
+
+# Kick and ban whom a report is about: like any other, they are in the moderation log.
+estart=$(lines e)
+expect_ok a roles-save "$hall_role" kick-members,ban-members "report-hall-$run_tag"
+expect_event e "^\\{\"event\":\"account_updated\",.*\"kick-members\"" "$estart" \
+	"client e's role did not get Kick people"
+said f c 1 "worse $run_tag"
+estart=$(lines e)
+filed c filed room 1 "$message_id"
+told e false "$estart" "client e was not told of the report about f"
+about_f=$report_id
+reads e "$about_f" "\"senderID\":$user_f,.*$(verified "worse $run_tag")" \
+	"client e did not read the report about f"
+for action in kick ban; do
+	start=$(lines f)
+	expect_ok e "admin-$action" "$user_f" "$action after report $about_f"
+	expect_event f \
+		"^\\{\"event\":\"session_ended\",.*\"reason\":\"$action after report $about_f\"" "$start" \
+		"client f's session was not ended by the $action"
+	[[ "$action" == ban ]] || reconnect_client f
+done
+start=$(lines a)
+expect_ok a moderation-log
+expect_event a "^\\{\"event\":\"moderation_log\"," "$start" "client a got no moderation log"
+logged=$(grep -oE '\{"id":[0-9]+,"action"[^}]*\}' <<<"$last_event" | head -n 2 |
+	sed -E 's/.*"action":"([^"]*)".*"actorID":([0-9]+),.*"targetID":([0-9]+),.*"reason":"([^"]*)".*/\1 \2 \3 \4/')
+[[ "$logged" == "ban $user_e $user_f ban after report $about_f
+kick $user_e $user_f kick after report $about_f" ]] ||
+	fail "the moderation log does not end with e's kick and ban of f: $logged"
+# What a banned account said is still reported, and still E's to handle.
+listed e open "$about_f"
+expect_ok e report-close "$about_f" "banned"
+stop_client f
+
 # A closed report does not block a new one, and the one who files may handle it as well.
 estart=$(lines e)
 filed c filed room 1 "$spam" "again"

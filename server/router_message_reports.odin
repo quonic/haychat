@@ -6,7 +6,7 @@ import "core:fmt"
 import "core:strings"
 import "core:time"
 
-// Message reports (protocol 47, #267; common/message_reports.odin, the statements in
+// Message reports (protocol 48, #267; common/message_reports.odin, the statements in
 // database_message_reports.odin). The router checks shapes and carries answers; who may report,
 // read and close what is decided in the statements alone.
 //

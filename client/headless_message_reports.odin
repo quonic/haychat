@@ -3,7 +3,7 @@ package client
 import "../common"
 import "core:strings"
 
-// The harness side of message reports (protocol 47, #267, message_reports.odin): msg-report files
+// The harness side of message reports (protocol 48, #267, message_reports.odin): msg-report files
 // one, reports, report-close, report-delete and report-download are a handler's. Every event is
 // printed after State applied it, so a report's check and content are what this client found out
 // by itself, never the server's word.

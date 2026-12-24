@@ -19,6 +19,11 @@ package client
 // directMessageID); attach-removals [BEFORE_ID] (admins) asks for a page of the removal log,
 // answered by attachment_removals.
 //
+// #287: attach-upload leaves the details out of a photo as the profile's remove_photo_details
+// says, --as-is sends it with them, and attachment_done lists what was left out
+// (detailsRemoved). A photo whose details cannot be found ends in attachment_error with
+// PHOTO_DETAILS_UNREADABLE_MESSAGE.
+//
 // Protocol 42 (#153, #167): attachment_removed carries kind, and a message's removed file
 // removalKind: unknown, admin, operator, missing or message_deleted.
 
@@ -28,6 +33,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import "picture"
 
 HeadlessAttachmentRequestJSON :: struct {
 	ok:              bool,
@@ -67,6 +73,20 @@ HeadlessAttachmentDoneJSON :: struct {
 	elapsedMS: i64,
 	encrypted: bool,
 	fileSize:  u64,
+	// #287, an upload: what a photo was sent without (HEADLESS_DETAIL_NAMES).
+	detailsRemoved: []string,
+}
+
+HEADLESS_DETAIL_NAMES := [picture.Detail]string {
+	.Exif      = "exif",
+	.XMP       = "xmp",
+	.IPTC      = "iptc",
+	.Comment   = "comment",
+	.Text      = "text",
+	.Time      = "time",
+	.Thumbnail = "thumbnail",
+	.Trailer   = "trailer",
+	.Other     = "other",
 }
 
 HeadlessAttachmentErrorJSON :: struct {
@@ -124,6 +144,16 @@ headlessBlobHex :: proc(event: ClientTransferEvent) -> string {
 	return headlessHex(blobId[:], context.temp_allocator)
 }
 
+// The names of details, in the order of picture.Detail (temp).
+@(private = "file")
+headlessDetailNames :: proc(details: picture.Details) -> []string {
+	names := make([dynamic]string, 0, card(details), context.temp_allocator)
+	for detail in details {
+		append(&names, HEADLESS_DETAIL_NAMES[detail])
+	}
+	return names[:]
+}
+
 // Prints the transfer worker's queued events and counts them for `wait`.
 headlessDrainTransferEvents :: proc(harness: ^HeadlessHarness) {
 	for {
@@ -163,6 +193,7 @@ headlessDrainTransferEvents :: proc(harness: ^HeadlessHarness) {
 					elapsedMS = event.elapsedMS,
 					encrypted = event.encrypted,
 					fileSize = event.fileSize,
+					detailsRemoved = headlessDetailNames(event.detailsRemoved),
 				},
 			)
 			headlessRecordEvent(harness, .AttachmentDone)
@@ -215,7 +246,7 @@ headlessParseBlob :: proc(
 	return blobId, ok
 }
 
-// attach-upload ROOM|@USER [--unchecked] FILE...
+// attach-upload ROOM|@USER [--unchecked] [--as-is] FILE...
 headlessCommandAttachUpload :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
 	target := command.args[0]
 	roomID, recipientID := 0, 0
@@ -227,17 +258,25 @@ headlessCommandAttachUpload :: proc(harness: ^HeadlessHarness, command: ^Headles
 	}
 	path := strings.trim_space(command.args[1])
 	// --unchecked skips the client's size and quota checks (D18), so a proof can show the
-	// server refusing the upload itself.
+	// server refusing the upload itself. --as-is is a chip's Attach as is (#287).
 	checkLimits := true
-	if strings.has_prefix(path, "--unchecked ") {
-		checkLimits = false
-		path = strings.trim_space(path[len("--unchecked "):])
+	removeDetails := Config_removePhotoDetails(harness.state.config)
+	for {
+		if strings.has_prefix(path, "--unchecked ") {
+			checkLimits = false
+			path = strings.trim_space(path[len("--unchecked "):])
+		} else if strings.has_prefix(path, "--as-is ") {
+			removeDetails = false
+			path = strings.trim_space(path[len("--as-is "):])
+		} else {
+			break
+		}
 	}
 	if !ok || (roomID == 0 && recipientID == 0) || len(path) == 0 {
 		headlessWriteError(
 			harness,
 			command.name,
-			"usage: attach-upload ROOM_ID|@USER_ID [--unchecked] FILE",
+			"usage: attach-upload ROOM_ID|@USER_ID [--unchecked] [--as-is] FILE",
 		)
 		return
 	}
@@ -252,6 +291,7 @@ headlessCommandAttachUpload :: proc(harness: ^HeadlessHarness, command: ^Headles
 		recipientID,
 		path,
 		checkLimits,
+		removeDetails,
 	)
 	if len(uploadError) > 0 {
 		headlessWriteError(harness, command.name, uploadError)

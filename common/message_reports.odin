@@ -2,7 +2,7 @@ package common
 
 import "core:crypto"
 
-// Message reports (protocol 47, issue #267): a reader hands one message to the people who
+// Message reports (protocol 48, issue #267): a reader hands one message to the people who
 // moderate, in a form they can check themselves.
 //
 // What makes a report worth anything is the sender's signature over the message, which neither
@@ -20,8 +20,8 @@ import "core:crypto"
 //
 // Who handles a report (DATABASE_HANDLES_REPORT_SQL, one rule for listing, closing, downloading
 // and being told): an admin, and for a room's message also an account that could delete it with
-// Manage messages (#154): a member whose role covers the room, that can read the message, and
-// whose sender is no admin. Never the account the report is about, admin or not.
+// Manage messages (#154): a member whose role covers the room, that can read the message and
+// outranks its sender (#113). Never the account the report is about, admin or not.
 
 // Reports one account may file in any 60 minutes, and have open at any time.
 MESSAGE_REPORTS_PER_HOUR :: 10
@@ -107,7 +107,7 @@ MessageReportStatus :: enum u8 {
 
 // ServerMessageReportResult: the answer to ClientReportMessage, to the asking session only.
 // noHandler is set on a filed report nobody can read as things are: its subject is the server's
-// only admin. It is kept, for an admin made later.
+// only admin (a banned one does not count). It is kept, for an admin made later.
 ServerMessageReportResultPayload :: struct {
 	kind:            MessageEditsKind,
 	conversationId:  int,

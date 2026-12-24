@@ -6,21 +6,28 @@ import "core:strings"
 
 // The admin's controls for accounts and rooms (plan P4): the Admin section of Server settings
 // (view_server_settings.odin) and the admin entries of the user context menus
-// (context_menu.odin). The account controls are offered only to admins (State_isServerAdmin)
-// and send through the protocol 14 actions in admin.odin, so the server still checks the role
-// and every guard. Since protocol 23 the section also shows to holders of a delegated
-// permission (State_hasAdminSection): the room list for ManageRooms and ManageRoomMembers,
-// and, for admins, the Roles list and form and each account's roles (roles.odin).
+// (context_menu.odin). They send through the protocol 14 actions in admin.odin, so the server
+// still checks the role, the rank and every guard. Since protocol 23 the section also shows to
+// holders of a delegated permission (State_hasAdminSection), with only the parts it opens: the
+// room list for ManageRooms and ManageRoomMembers; since protocol 47 (#113) the Members table
+// for KickMembers, BanMembers, RenameMembers and ManageRoles, each with its own control, and the
+// Roles list and form and each account's roles (roles.odin) for ManageRoles. The admin role,
+// restrictions, the registration mode, Storage, Removed files, the Moderation log, Member logs
+// and Video stay admins' (AdminSectionView.isAdmin).
 //
-// What the server refuses (plan decision D6) is disabled here with a sentence saying why:
-// kicking, banning or removing the admin role of yourself, kicking or banning another admin
-// (remove the role first), and making a banned account an admin. Renaming yourself is allowed.
-// The last-admin guard needs no rule of its own: an admin who is not you is never the last one.
+// adminUserControls decides the account controls for both places: without the permission a
+// control is hidden, and one the server would refuse is disabled with a sentence saying why:
+// for a role other than admin yourself and whoever does not rank below you (role_rank.odin);
+// for an admin (plan decision D6) kicking, banning or removing the admin role of yourself,
+// kicking or banning another admin (remove the role first), and making a banned account an
+// admin. An admin may rename themselves here. The last-admin guard needs no rule of its own: an
+// admin who is not you is never the last one.
 //
-// Actions that need input (Rename: a new name and the lock; Kick and Ban: an optional reason)
-// open an inline confirmation under the member in the Admin section. A menu cannot hold a text
-// field, so its Rename…, Kick… and Ban… open Server settings → Admin with that confirmation
-// already open (State_openAdminConfirm). Make admin, Remove admin and Unban act at once.
+// Actions that need input (Rename: a new name and the lock; Kick and Ban: a reason, which a ban
+// needs unless an admin makes it) open an inline confirmation under the member in the Admin
+// section. A menu cannot hold a text field, so its Rename…, Kick… and Ban… open Server settings
+// → Admin with that confirmation already open (State_openAdminConfirm). Make admin, Remove
+// admin and Unban act at once.
 
 AdminConfirmKind :: enum u8 {
 	None,
@@ -52,11 +59,13 @@ AdminConfirm_deinit :: proc(confirm: ^AdminConfirm) {
 }
 
 // One admin control for one account: its label and whether it can be used, with the reason
-// when it cannot. Strings are static.
+// when it cannot. A hidden one is not drawn at all: this account lacks the permission for it.
+// Strings are static.
 AdminControl :: struct {
 	label:   string,
 	enabled: bool,
 	reason:  string,
+	hidden:  bool,
 }
 
 // The admin controls for one account, from the server's user directory.
@@ -78,6 +87,8 @@ AdminUserControls :: struct {
 	// drawn only for one.
 	isRestricted: bool,
 	restriction:  AdminControl,
+	// Protocol 23, and 47 for ManageRoles: "Roles…".
+	roles:        AdminControl,
 }
 
 ADMIN_REASON_SELF_REVOKE :: "You cannot remove your own admin role."
@@ -86,6 +97,10 @@ ADMIN_REASON_SELF_BAN :: "You cannot ban yourself."
 ADMIN_REASON_ADMIN_KICK :: "Remove their admin role before kicking them."
 ADMIN_REASON_ADMIN_BAN :: "Remove their admin role before banning them."
 ADMIN_REASON_BANNED_GRANT :: "Unban the account before making it an admin."
+// Protocol 47: for an account that is no admin.
+ADMIN_REASON_SELF_RENAME :: "Change your own name under Profile, further up."
+ADMIN_REASON_SELF_ROLES :: "You cannot change your own roles."
+ADMIN_REASON_OUTRANKED :: "They do not rank below you."
 
 // The controls for userID on serverID, or false when the server's directory does not list the
 // account (the flags come from its UserSummary).
@@ -106,24 +121,50 @@ buildAdminUserControls :: proc(
 		return
 	}
 	user := cache.users[userIndex]
-	return adminUserControls(user, userID == State_selfUserID(state, serverID)), true
+	return adminUserControls(user, State_adminActor(state, serverID, userID)), true
 }
 
-// The controls for one directory entry; isSelf is whether it is the signed-in account. Pure.
-adminUserControls :: proc(user: common.UserSummary, isSelf: bool) -> (controls: AdminUserControls) {
+// The controls the actor (role_rank.odin) has for one directory entry. Pure.
+adminUserControls :: proc(
+	user: common.UserSummary,
+	actor: AdminActor,
+) -> (
+	controls: AdminUserControls,
+) {
 	controls.userID = user.id
-	controls.isSelf = isSelf
+	controls.isSelf = actor.isSelf
 	controls.isAdmin = user.isAdmin
 	controls.isBanned = user.isBanned
 	controls.isOnline = user.isOnline
 	controls.isRestricted = user.isRestricted
+	controls.banning = !user.isBanned
+	controls.grant = !user.isAdmin
+
+	controls.rename = AdminActor_control(
+		actor,
+		"Rename…",
+		.RenameMembers,
+		ADMIN_REASON_SELF_RENAME,
+	)
+	controls.kick = AdminActor_control(actor, "Kick…", .KickMembers, ADMIN_REASON_SELF_KICK)
+	controls.ban = AdminActor_control(
+		actor,
+		controls.banning ? "Ban…" : "Unban",
+		.BanMembers,
+		ADMIN_REASON_SELF_BAN,
+	)
+	controls.roles = AdminActor_control(actor, "Roles…", .ManageRoles, ADMIN_REASON_SELF_ROLES)
+	controls.role = {label = controls.grant ? "Make admin" : "Remove admin", hidden = true}
+	controls.restriction = {label = "Lift restriction", hidden = true}
+	if !actor.isAdmin {
+		return
+	}
+
+	// An admin: everything but what the guards between admins and for oneself refuse.
 	if user.isRestricted {
 		controls.restriction = {label = "Lift restriction", enabled = true}
 	}
 
-	controls.rename = {label = "Rename…", enabled = true}
-
-	controls.grant = !user.isAdmin
 	if controls.grant {
 		controls.role = {label = "Make admin", enabled = !user.isBanned}
 		if user.isBanned {
@@ -136,7 +177,6 @@ adminUserControls :: proc(user: common.UserSummary, isSelf: bool) -> (controls: 
 		}
 	}
 
-	controls.kick = {label = "Kick…", enabled = true}
 	switch {
 	case controls.isSelf:
 		controls.kick = {label = "Kick…", reason = ADMIN_REASON_SELF_KICK}
@@ -144,19 +184,27 @@ adminUserControls :: proc(user: common.UserSummary, isSelf: bool) -> (controls: 
 		controls.kick = {label = "Kick…", reason = ADMIN_REASON_ADMIN_KICK}
 	}
 
-	controls.banning = !user.isBanned
 	if controls.banning {
-		controls.ban = {label = "Ban…", enabled = true}
 		switch {
 		case controls.isSelf:
 			controls.ban = {label = "Ban…", reason = ADMIN_REASON_SELF_BAN}
 		case user.isAdmin:
 			controls.ban = {label = "Ban…", reason = ADMIN_REASON_ADMIN_BAN}
 		}
-	} else {
-		controls.ban = {label = "Unban", enabled = true}
 	}
 	return
+}
+
+// The permission behind a confirmation.
+adminConfirmPermission :: proc(kind: AdminConfirmKind) -> common.ServerPermission {
+	switch kind {
+	case .Kick:
+		return .KickMembers
+	case .Ban:
+		return .BanMembers
+	case .Rename, .None:
+	}
+	return .RenameMembers
 }
 
 @(private = "file")
@@ -188,7 +236,7 @@ adminConfirmAllowed :: proc(controls: AdminUserControls, kind: AdminConfirmKind)
 
 // Opens kind's confirmation for userID in Server settings → Admin, opening the screen on
 // serverID first unless it is already shown there (so fields being edited are kept). Returns
-// false for a non-admin, an account the directory does not list, or a disabled control.
+// false for an account the directory does not list, or a hidden or disabled control.
 State_openAdminConfirm :: proc(
 	state: ^State,
 	serverID: int,
@@ -196,9 +244,6 @@ State_openAdminConfirm :: proc(
 	userID: int,
 	unverifiedReport := false,
 ) -> bool {
-	if !State_isServerAdmin(state, serverID) {
-		return false
-	}
 	controls, known := buildAdminUserControls(state, serverID, userID)
 	if !known || !adminConfirmAllowed(controls, kind) {
 		return false
@@ -248,7 +293,7 @@ State_submitAdminConfirm :: proc(state: ^State) -> bool {
 	}
 	serverID, userID, kind := form.serverID, confirm.userID, confirm.kind
 	controls, known := buildAdminUserControls(state, serverID, userID)
-	if !State_isServerAdmin(state, serverID) || !known || !adminConfirmAllowed(controls, kind) {
+	if !known || !adminConfirmAllowed(controls, kind) {
 		State_adminRequestFailed(
 			state,
 			serverID,
@@ -259,6 +304,10 @@ State_submitAdminConfirm :: proc(state: ^State) -> bool {
 		return false
 	}
 	text := string(confirm.text[:])
+	if adminConfirmReasonMissing(kind, text, State_isServerAdmin(state, serverID)) {
+		State_adminRequestFailed(state, serverID, .Ban, userID, ADMIN_BAN_REASON_REQUIRED)
+		return false
+	}
 	errorMessage: string
 	switch kind {
 	case .Rename:
@@ -277,14 +326,19 @@ State_submitAdminConfirm :: proc(state: ^State) -> bool {
 	return true
 }
 
+ADMIN_BAN_REASON_REQUIRED :: "Write a reason first: a ban needs one."
+
+// Whether the confirmation lacks the reason it needs: the server refuses a ban without one from
+// everyone who is not an admin (#113), and a reason that shows nothing is none.
+adminConfirmReasonMissing :: proc(kind: AdminConfirmKind, reason: string, isAdmin: bool) -> bool {
+	return kind == .Ban && !isAdmin && len(common.adminReasonNormalized(reason)) == 0
+}
+
 // Make admin (isAdmin true) or Remove admin, from the Admin section or a menu. Returns false,
 // with the reason recorded as the Admin section's status, when nothing was sent.
 State_adminSetRole :: proc(state: ^State, serverID, userID: int, isAdmin: bool) -> bool {
 	controls, known := buildAdminUserControls(state, serverID, userID)
-	if !State_isServerAdmin(state, serverID) ||
-	   !known ||
-	   !controls.role.enabled ||
-	   controls.grant != isAdmin {
+	if !known || !controls.role.enabled || controls.grant != isAdmin {
 		return false
 	}
 	State_noteAdminMemberActed(state, serverID, userID)
@@ -299,7 +353,7 @@ State_adminSetRole :: proc(state: ^State, serverID, userID: int, isAdmin: bool) 
 // Unban, from the Admin section or a menu.
 State_adminUnban :: proc(state: ^State, serverID, userID: int) -> bool {
 	controls, known := buildAdminUserControls(state, serverID, userID)
-	if !State_isServerAdmin(state, serverID) || !known || controls.banning {
+	if !known || !controls.ban.enabled || controls.banning {
 		return false
 	}
 	State_noteAdminMemberActed(state, serverID, userID)
@@ -345,12 +399,13 @@ State_roomAllowsVoice :: proc(state: ^State, serverID, roomID: int) -> bool {
 AdminMemberRow :: struct {
 	using controls: AdminUserControls,
 	label:          string, // Borrowed from State, or in the view allocator
-	// Protocol 23: the names of its roles other than admin (borrowed), its Roles… button, and
-	// the picker when it is open under this row.
+	// Protocol 23: the names of its roles other than admin (borrowed), and the picker when it is
+	// open under this row.
 	roleNames:      []string,
-	rolesControl:   AdminControl,
 	rolesOpen:      bool,
-	roles:          []AdminMemberRoleRow,
+	roleRows:       []AdminMemberRoleRow,
+	// Protocol 47: when a banned account was banned, by whom and why (moderation.odin), or "".
+	banNote:        string,
 }
 
 ADMIN_ROLES_NONE_REASON :: "Create a role under Roles first."
@@ -390,14 +445,19 @@ AdminConfirmView :: struct {
 	maxBytes:     int,
 	showLock:     bool,
 	lockLabel:    string,
+	// Protocol 47: why it cannot be confirmed yet (a ban that needs a reason), or "".
+	missing:      string,
 }
 
 AdminSectionView :: struct {
 	visible:    bool,
 	note:       string,
-	// Protocol 23: which parts this account may use. Accounts (and their controls) and Roles
-	// are for admins; the room list for ManageRooms or ManageRoomMembers, with Members… for the
-	// latter and Create, Edit and Delete for the former.
+	// Protocol 23: which parts this account may use. Accounts are for the permissions that act on
+	// them (ADMIN_MEMBERS_PERMISSIONS, protocol 47) and Roles for ManageRoles; the room list for
+	// ManageRooms or ManageRoomMembers, with Members… for the latter and Create, Edit and Delete
+	// for the former. isAdmin: the parts no permission opens (Storage, Removed files, Moderation
+	// log, Member logs, Video).
+	isAdmin:        bool,
 	showMembers:    bool,
 	showRooms:      bool,
 	canManageRooms: bool,
@@ -413,10 +473,13 @@ AdminSectionView :: struct {
 	confirm:    AdminConfirmView,
 	// The last admin request on this server: waiting, the server's sentence, or the refusal.
 	// The view draws it under statusUserID's row, where the admin is looking, or above the
-	// table when that account is not listed.
+	// table when that account is not listed. What came of a role's form or move (statusOnRoles)
+	// is drawn under the open form, else under statusRoleID's row, else above the role list.
 	status:       string,
 	statusTone:   AdminStatusTone,
 	statusUserID: int,
+	statusOnRoles: bool,
+	statusRoleID: int,
 	// Protocol 25 (registration_view_model.odin): the mode picker, invites and sign-up
 	// requests, and the pending count for the badge (D18).
 	registration: RegistrationAdminView,
@@ -428,8 +491,9 @@ AdminSectionView :: struct {
 	reportsLine:  bool,
 }
 
-// The Admin section for serverID; visible only to an admin of it. Strings borrow from State
-// or the view allocator, so the result is valid only until State next changes.
+// The Admin section for serverID; visible only to an admin of it and to holders of a permission
+// that is used there. Strings borrow from State or the view allocator, so the result is valid
+// only until State next changes.
 buildAdminSectionView :: proc(
 	state: ^State,
 	serverID: int,
@@ -444,26 +508,36 @@ buildAdminSectionView :: proc(
 	view.visible = true
 	view.registration = buildRegistrationAdminView(state, serverID, allocator)
 	view.pendingCount = State_pendingRegistrationCount(state, serverID)
+	permissions := State_serverPermissions(state, serverID)
+	view.isAdmin = isAdmin
+	view.showMembers = permissions & ADMIN_MEMBERS_PERMISSIONS != {}
+	view.showRoles = .ManageRoles in permissions
 	view.showReports = State_handlesMessageReports(state, serverID)
 	view.openReports = State_openMessageReportCount(state, serverID)
-	// A moderator has nothing above the reports, whose own heading shows the count.
+	// A moderator may have nothing above the reports, whose own heading shows the count.
 	view.reportsLine =
 		view.showReports &&
-		(isAdmin || view.registration.showInvites || view.registration.showRequests)
-	view.showMembers = isAdmin
-	view.showRoles = isAdmin
+		(view.showMembers || view.registration.showInvites || view.registration.showRequests)
 	view.canManageRooms = State_hasPermission(state, serverID, .ManageRooms)
 	view.canManageRoomMembers = State_hasPermission(state, serverID, .ManageRoomMembers)
 	view.showRooms = view.canManageRooms || view.canManageRoomMembers
 	if isAdmin {
 		view.note =
-			"Only admins and accounts with a role that manages rooms see this section. The " +
+			"Only admins and accounts with a role that opens a part of it see this section. The " +
 			"server checks every change; renaming locks the name so the account cannot " +
 			"change it back."
 	} else {
 		view.note =
-			"A role an admin gave you lets you use the parts below. The server checks every " +
-			"change."
+			"A role you were given lets you use the parts below. The server checks every change."
+		if view.showMembers {
+			view.note = fmt.aprintf(
+				"%s You can act on people and roles that rank below your highest role%s%s.",
+				view.note,
+				len(State_selfHighestRoleName(state, serverID)) > 0 ? ", " : "",
+				State_selfHighestRoleName(state, serverID),
+				allocator = allocator,
+			)
+		}
 	}
 	selfUserID := State_selfUserID(state, serverID)
 	members := make([dynamic]AdminMemberRow, 0, allocator)
@@ -473,11 +547,11 @@ buildAdminSectionView :: proc(
 			assignable += 1
 		}
 	}
-	if isAdmin {
+	if view.showMembers {
 		users: []^common.UserSummary
 		view.membersView, users = buildAdminMembersView(state, serverID, allocator)
 		for user in users {
-			controls := adminUserControls(user^, user.id == selfUserID)
+			controls := adminUserControls(user^, State_adminActor(state, serverID, user.id))
 			label := userLabel(user.nickname, user.id, allocator)
 			if user.id == selfUserID {
 				label = fmt.aprintf("%s (you)", label, allocator = allocator)
@@ -487,19 +561,22 @@ buildAdminSectionView :: proc(
 				label     = label,
 				roleNames = State_userRoleNames(state, serverID, user.id, allocator),
 			}
-			row.rolesControl = {label = "Roles…", enabled = assignable > 0}
-			if assignable == 0 {
-				row.rolesControl.reason = ADMIN_ROLES_NONE_REASON
+			if row.controls.roles.enabled && assignable == 0 {
+				row.controls.roles.enabled = false
+				row.controls.roles.reason = ADMIN_ROLES_NONE_REASON
 			}
 			if state.serverSettings.memberRolesUserID == user.id {
 				row.rolesOpen = true
-				row.roles = buildAdminMemberRoleRows(state, serverID, user.id, allocator)
+				row.roleRows = buildAdminMemberRoleRows(state, serverID, user.id, allocator)
+			}
+			if user.isBanned {
+				row.banNote = adminBanNote(state, serverID, user.id, allocator)
 			}
 			append(&members, row)
 		}
 	}
 	view.members = members[:]
-	if isAdmin {
+	if view.showRoles {
 		view.roles = buildAdminRoleRows(state, serverID, allocator)
 		if form := &state.serverSettings; form.open && form.serverID == serverID {
 			view.roleEditor = buildRoleEditorView(state, allocator)
@@ -560,6 +637,11 @@ buildAdminSectionView :: proc(
 	request := &state.adminRequest
 	if request.serverID == serverID {
 		view.statusUserID = request.userID
+		#partial switch request.action {
+		case .SaveRole, .DeleteRole, .MoveRole:
+			view.statusOnRoles = view.showRoles
+			view.statusRoleID = request.roleID
+		}
 		switch {
 		case request.pending:
 			view.status = "Waiting for the server…"
@@ -693,6 +775,13 @@ buildAdminConfirmView :: proc(
 		view.title = fmt.aprintf("Ban %s", name, allocator = allocator)
 		view.fieldLabel = "Reason (optional)"
 		view.placeholder = "Shown to them"
+		if isAdmin := State_isServerAdmin(state, serverID); !isAdmin {
+			view.fieldLabel = "Reason (required)"
+			view.placeholder = "Shown to them, and kept in the moderation log"
+			if adminConfirmReasonMissing(.Ban, string(confirm.text[:]), isAdmin) {
+				view.missing = ADMIN_BAN_REASON_REQUIRED
+			}
+		}
 		view.maxBytes = common.ADMIN_REASON_MAX_BYTES
 		view.confirmLabel = "Ban"
 		view.danger = true

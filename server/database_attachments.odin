@@ -319,7 +319,7 @@ DATABASE_ATTACHMENT_DELETE_NEW_SQL ::
 // - a Bound blob of a direct message: $2 is its sender or its recipient (a restricted account
 //   keeps its direct message history, D17, so it keeps these files too);
 // - the owner's own Ready blob, before any message binds it;
-// - (protocol 47, #267) a Bound blob that a message report lists, for the accounts that handle
+// - (protocol 48, #267) a Bound blob that a message report lists, for the accounts that handle
 //   the report (DATABASE_HANDLES_REPORT_SQL), as long as the report is kept.
 //
 // Admins get no other bypass, as for history. A Removed blob (state 3) and an Uploading one are never

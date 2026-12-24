@@ -101,7 +101,7 @@ sealed envelope in section 4 is built from the primitives directly.
   ML-KEM-768 and X25519 together, so they stay closed while either holds
   (`docs/plan/2026-12-04-post-quantum.md` section 1, `docs/protocol.md` "Transport Encryption"
   and "Sealed envelope version 2").
-- **Made-up reports (since protocol 47, 2026-12-24).** Someone who reads a reported message as
+- **Made-up reports (since protocol 48, 2026-12-24).** Someone who reads a reported message as
   "verified" knows that its sender signed exactly that text, in that conversation. Neither the
   reporter nor the server can bring this about for a message the sender did not write (section
   6.8).
@@ -120,7 +120,7 @@ sealed envelope in section 4 is built from the primitives directly.
 - **Key theft.** Anyone who gets a `config.json` can read every encrypted message its owner could,
   past and future (no forward secrecy, section 3.3).
 - **The endpoint.** Malware on a member's machine, a screenshot, a member forwarding a message.
-- **A member who reports a message (since protocol 47).** Reporting hands that one message's key to
+- **A member who reports a message (since protocol 48).** Reporting hands that one message's key to
   the server: the server, everyone with its database or a backup, and everyone who handles reports
   can read that message and open its files from then on. The key opens no other message (section
   6.8). Like forwarding, this is up to each member; the client says so before it sends.
@@ -812,7 +812,7 @@ is neither a member nor a manager cannot read the room or add anyone to it. Nobo
 room can read encrypted content to moderate it, unless a member reports a message and so
 discloses its key (#267, section 6.8). Room names and descriptions stay plaintext.
 
-### 6.8 Reported messages (protocol 47)
+### 6.8 Reported messages (protocol 48)
 
 Issue #267, done on 2026-12-24; the messages and rules are in `docs/protocol.md` ("Message
 reports"). A reader hands over one version of one message: the bytes its sender signed and, when
@@ -1014,7 +1014,7 @@ on 2026-12-24.
   would act as the Delivery Service that orders commits, which it already does for the member log;
   the log of 6.2 maps onto MLS commits. It can wait until after a release: the 100-member cap (Q6)
   is no real limit, as few servers will have an encrypted room that large.
-- **Reporting a message (#267)** in place of message franking: done, protocol 47 (6.8). A key
+- **Reporting a message (#267)** in place of message franking: done, protocol 48 (6.8). A key
   commitment in the sealed formats is left for their next version.
 - **Deniable authentication** in place of signatures: dropped, signatures stay (4.3).
 - **Post-quantum key agreement:** done in round #243 (`docs/plan/2026-12-04-post-quantum.md`), for

@@ -13,7 +13,8 @@
 -- database at once, and the account's sessions and everyone's user lists follow it, exactly
 -- as after an admin's change from a client. A plain UPDATE users SET restricted = ... reaches
 -- a running server the same way; this helper also joins the Public rooms while the server is
--- stopped, which a plain UPDATE then does not.
+-- stopped, which a plain UPDATE then does not, and writes the change to the moderation log
+-- (protocol 47, #113), as made by an operator: admins read it in Server settings.
 --
 -- Safe to run again. It fails without changing anything when no account has that name.
 
@@ -47,6 +48,11 @@ BEGIN
 
 	UPDATE users SET restricted = makeRestricted
 	WHERE id = targetID AND restricted <> makeRestricted;
+	IF FOUND THEN
+		-- Restrict and Unrestrict in common.ModerationAction.
+		INSERT INTO moderation_log (action, target_user_id, target_name)
+		VALUES (CASE WHEN makeRestricted THEN 7 ELSE 8 END, targetID, targetNickname);
+	END IF;
 	IF NOT makeRestricted THEN
 		INSERT INTO room_members (room_id, user_id)
 		SELECT r.id, targetID FROM rooms r WHERE r.access = 1

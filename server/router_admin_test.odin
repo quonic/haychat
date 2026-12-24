@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 
 // Router tests for the admin actions (router_admin.odin, protocol 14) and room types. They
 // reuse the harnesses of router_test.odin and router_voice_test.odin, with stubbed database
@@ -476,7 +477,7 @@ testMainRouterAdminBanEndsSessionsAndUnbanUpdatesTheDirectory :: proc(t: ^testin
 		fmt.tprintf("expected the admin to see bob banned and offline, got %v", update.user),
 	)
 
-	// The unban only updates the directory; the reason is dropped before the database.
+	// The unban only updates the directory; its reason goes to the statement for the log.
 	unbanQuery, unbanRequest := routerAdminTestSend(
 		&h,
 		&clients[0],
@@ -484,13 +485,15 @@ testMainRouterAdminBanEndsSessionsAndUnbanUpdatesTheDirectory :: proc(t: ^testin
 		common.ClientAdminBanUserPayload {
 			userId = ROUTER_ADMIN_TEST_TARGET,
 			banned = false,
-			reason = "ignored",
+			reason = " a mistake ",
 		},
 	)
 	defer IPC__database_query_request_deinit(unbanQuery.request)
 	assert(
-		unbanRequest.action == .Ban && !unbanRequest.banned && unbanRequest.reason == "",
-		fmt.tprintf("expected an unban without a reason, got %v", unbanRequest),
+		unbanRequest.action == .Ban &&
+		!unbanRequest.banned &&
+		unbanRequest.reason == "a mistake",
+		fmt.tprintf("expected an unban with its reason trimmed, got %v", unbanRequest),
 	)
 	routerAdminTestAnswer(
 		&h,
@@ -565,6 +568,45 @@ testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
 			.AdminTarget,
 			"Remove the admin role before banning an admin",
 		},
+		// Protocol 47 (#113): the right, the rank and the reason.
+		{
+			.ClientAdminKickUser,
+			kick,
+			.NotPermitted,
+			"You do not have permission to kick people",
+		},
+		{
+			.ClientAdminBanUser,
+			ban,
+			.NotPermitted,
+			"You do not have permission to ban or unban people",
+		},
+		{
+			.ClientAdminRenameUser,
+			rename,
+			.NotPermitted,
+			"You do not have permission to rename people",
+		},
+		{
+			.ClientAdminKickUser,
+			kick,
+			.Outranked,
+			"You can only kick people who rank below you",
+		},
+		{
+			.ClientAdminBanUser,
+			ban,
+			.Outranked,
+			"You can only ban or unban people who rank below you",
+		},
+		{
+			.ClientAdminRenameUser,
+			rename,
+			.Outranked,
+			"You can only rename people who rank below you",
+		},
+		{.ClientAdminRenameUser, rename, .SelfTarget, "You cannot rename yourself here"},
+		{.ClientAdminBanUser, ban, .ReasonRequired, "A ban needs a reason"},
 	}
 	for refusal in refusals {
 		query, _ := routerAdminTestSend(&h, &clients[0], refusal.messageType, refusal.payload)
@@ -603,6 +645,11 @@ testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
 			.ClientAdminBanUser,
 			common.ClientAdminBanUserPayload{userId = 43, banned = true, reason = longReason},
 		},
+		// One line of a log and a dialog.
+		{
+			.ClientAdminBanUser,
+			common.ClientAdminBanUserPayload{userId = 43, banned = true, reason = "a\nb"},
+		},
 	}
 	for request in invalid {
 		routerTestSendSealed(
@@ -617,6 +664,255 @@ testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
 	}
 }
 
+// Protocol 47 (#113): what the statement and the target get as a ban's reason. One that shows
+// nothing is none, so that the statement can refuse it.
+@(test)
+testMainRouterAdminReasonsAreNormalized :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := routerAdminTestClients()
+	routerVoiceTestConnect(&h, clients[:])
+	defer routerVoiceTestDisconnectAll(clients[:])
+
+	reasons := [?][2]string {
+		{"spam", "spam"},
+		{"  much spam ", "much spam"},
+		{"   ", ""},
+		{"\u200b \u2060", ""},
+		{"", ""},
+	}
+	for reason in reasons {
+		for messageType in ([]common.MessageType{.ClientAdminBanUser, .ClientAdminKickUser}) {
+			payload: any = common.ClientAdminBanUserPayload {
+				userId = ROUTER_ADMIN_TEST_TARGET,
+				banned = true,
+				reason = reason[0],
+			}
+			kick := common.ClientAdminKickUserPayload {
+				userId = ROUTER_ADMIN_TEST_TARGET,
+				reason = reason[0],
+			}
+			if messageType == .ClientAdminKickUser {
+				payload = kick
+			}
+			query, request := routerAdminTestSend(&h, &clients[0], messageType, payload)
+			assert(
+				request.reason == reason[1],
+				fmt.tprintf("expected %q as %q, got %q", reason[0], reason[1], request.reason),
+			)
+			IPC__database_query_request_deinit(query.request)
+			routerAdminTestAnswer(&h, query, .ReasonRequired)
+			drain := routerVoiceTestDrain(&h, clients[:])
+			RouterVoiceTestDrain_deinit(&drain)
+		}
+	}
+}
+
+// Protocol 47 (#113): a session may ask for ADMIN_REMOVALS_PER_MINUTE kicks, bans and unbans a
+// minute, all counted together, and the next one never reaches the database. Another session has
+// its own, and what else an admin does is not counted.
+@(test)
+testMainRouterLimitsKicksAndBans :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := routerAdminTestClients()
+	routerVoiceTestConnect(&h, clients[:])
+	defer routerVoiceTestDisconnectAll(clients[:])
+	peers := [1]RouterTestPeer{{peerID = 1, transport = &clients[0].transport}}
+
+	Request :: struct {
+		messageType: common.MessageType,
+		payload:     any,
+	}
+	requests := [3]Request {
+		{
+			.ClientAdminKickUser,
+			common.ClientAdminKickUserPayload{userId = ROUTER_ADMIN_TEST_TARGET},
+		},
+		{
+			.ClientAdminBanUser,
+			common.ClientAdminBanUserPayload{userId = ROUTER_ADMIN_TEST_TARGET, banned = true},
+		},
+		{.ClientAdminBanUser, common.ClientAdminBanUserPayload{userId = ROUTER_ADMIN_TEST_TARGET}},
+	}
+	for index in 0 ..< common.ADMIN_REMOVALS_PER_MINUTE {
+		request := requests[index % len(requests)]
+		query, _ := routerAdminTestSend(&h, &clients[0], request.messageType, request.payload)
+		IPC__database_query_request_deinit(query.request)
+	}
+	for request in requests {
+		routerTestSendSealed(
+			&h,
+			&clients[0].transport,
+			1,
+			request.messageType,
+			request.payload,
+		)
+		routerTestExpectProtocolError(&h, peers[:], common.ADMIN_REMOVALS_LIMIT_MESSAGE)
+		routerTestExpectNoDatabaseQuery(&h, "expected the request over the limit refused")
+	}
+	rename, _ := routerAdminTestSend(
+		&h,
+		&clients[0],
+		.ClientAdminRenameUser,
+		common.ClientAdminRenameUserPayload{userId = ROUTER_ADMIN_TEST_TARGET, nickname = "bobby"},
+	)
+	IPC__database_query_request_deinit(rename.request)
+	other, _ := routerAdminTestSend(&h, &clients[1], .ClientAdminKickUser, requests[0].payload)
+	IPC__database_query_request_deinit(other.request)
+
+	// The minute after starts the count again.
+	session := &h.state.peerSessions[1]
+	session.adminRemovalWindow._nsec -= i64(time.Minute)
+	again, _ := routerAdminTestSend(&h, &clients[0], .ClientAdminKickUser, requests[0].payload)
+	IPC__database_query_request_deinit(again.request)
+	assert(
+		h.state.peerSessions[1].adminRemovals == 1,
+		fmt.tprintf("expected 1 counted, got %d", h.state.peerSessions[1].adminRemovals),
+	)
+}
+
+// Protocol 47 (#113): a moderator's ban. The account that asked hears nothing about the
+// encrypted rooms it may not know of, only that an admin should look when one could not be
+// changed; and the target hears why, but not from whom.
+@(test)
+testMainRouterModeratorBanKeepsTheRoomsToItself :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	Case :: struct {
+		permissions: common.ServerPermissions,
+		failed:      bool,
+		message:     string,
+		rooms:       int,
+	}
+	cases := [?]Case {
+		{{.BanMembers}, false, "Banned voice-user-43", 0},
+		{
+			{.BanMembers},
+			true,
+			"Banned voice-user-43, but not every encrypted room could be changed: tell an admin",
+			0,
+		},
+		{
+			{.BanMembers, .ManageRoomMembers},
+			true,
+			"Banned voice-user-43; 1 encrypted room could not be changed",
+			1,
+		},
+	}
+	for c in cases {
+		h := routerTestHarness_init()
+		defer routerTestHarness_deinit(&h)
+		clients := routerAdminTestClients()
+		routerVoiceTestConnect(&h, clients[:])
+		defer routerVoiceTestDisconnectAll(clients[:])
+		session, sessionOK := &h.state.peerSessions[1]
+		assert(sessionOK, "expected alice's session")
+		session.permissions = c.permissions
+
+		query, _ := routerAdminTestSend(
+			&h,
+			&clients[0],
+			.ClientAdminBanUser,
+			common.ClientAdminBanUserPayload {
+				userId = ROUTER_ADMIN_TEST_TARGET,
+				banned = true,
+				reason = "spam",
+			},
+		)
+		defer IPC__database_query_request_deinit(query.request)
+		result := common.DatabaseAdminUserResult {
+			outcome          = .Applied,
+			changed          = true,
+			user             = {
+				id = ROUTER_ADMIN_TEST_TARGET,
+				nickname = strings.clone("voice-user-43"),
+				isBanned = true,
+			},
+			previousNickname = strings.clone("voice-user-43"),
+		}
+		if c.failed {
+			append(&result.failedRoomIDs, 77)
+		}
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			query.request_id,
+			common.DatabaseQueryResponse{success = true, result = result},
+		)
+		drain := routerVoiceTestDrain(&h, clients[:])
+		defer RouterVoiceTestDrain_deinit(&drain)
+		answer := routerAdminTestDecode(
+			&drain,
+			1,
+			.ServerAdminActionResult,
+			common.ServerAdminActionResultPayload,
+		)
+		defer common.ServerAdminActionResultPayload_deinit(&answer)
+		assert(
+			answer.message == c.message && len(answer.failedRoomIds) == c.rooms,
+			fmt.tprintf("expected %q with %d rooms, got %v", c.message, c.rooms, answer),
+		)
+		ended := routerAdminTestDecode(
+			&drain,
+			2,
+			.ServerSessionEnded,
+			common.ServerSessionEndedPayload,
+		)
+		defer common.ServerSessionEndedPayload_deinit(&ended)
+		assert(
+			ended.kind == .Banned && ended.reason == "spam",
+			fmt.tprintf("expected only the reason for the target, got %v", ended),
+		)
+	}
+}
+
+// Protocol 47 (#113): what the statement decided and logged is carried out even when whoever
+// asked is gone by then: a kick by a moderator who closes the client still ends the sessions.
+@(test)
+testMainRouterAdminKickOutlivesWhoAsked :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := routerAdminTestClients()
+	routerVoiceTestConnect(&h, clients[:])
+	defer routerVoiceTestDisconnectAll(clients[:])
+
+	query, _ := routerAdminTestSend(
+		&h,
+		&clients[0],
+		.ClientAdminKickUser,
+		common.ClientAdminKickUserPayload{userId = ROUTER_ADMIN_TEST_TARGET, reason = "cool off"},
+	)
+	defer IPC__database_query_request_deinit(query.request)
+	MainRouterState_handlePeerDisconnected(&h.pm, &h.state, 1)
+	offline := routerVoiceTestDrain(&h, clients[:])
+	RouterVoiceTestDrain_deinit(&offline)
+	routerAdminTestAnswer(
+		&h,
+		query,
+		.Applied,
+		user = {id = ROUTER_ADMIN_TEST_TARGET, nickname = "voice-user-43"},
+	)
+	drain := routerVoiceTestDrain(&h, clients[:])
+	defer RouterVoiceTestDrain_deinit(&drain)
+	assert(
+		routerVoiceTestSamePeers(drain.disconnects[:], {2, 3}) &&
+		routerAdminTestCount(&drain, 2, .ServerSessionEnded) == 1 &&
+		routerAdminTestCount(&drain, 1, .ServerAdminActionResult) == 0,
+		fmt.tprintf("expected bob's sessions ended and no answer, got %v", drain.packets),
+	)
+}
+
 @(test)
 testMainRouterRefusesABannedSignIn :: proc(t: ^testing.T) {
 	_ = t
@@ -627,11 +923,8 @@ testMainRouterRefusesABannedSignIn :: proc(t: ^testing.T) {
 		h := routerTestHarness_init()
 		defer routerTestHarness_deinit(&h)
 		peerID := u32(1)
-		routerTestSendIdentityRequest(
-			&h,
-			peerID,
-			common.DatabaseUserIdentityRequest{nickname = strings.clone("banned-user")},
-		)
+		signIn := routerTestSignIn(&h, peerID, "banned-user")
+		defer common.TransportState_deinit(&signIn.transport)
 		identityQuery := routerPollDatabaseQuery(&h)
 		defer IPC__database_query_request_deinit(identityQuery.request)
 		MainRouterState_handleDatabaseResult(
@@ -648,9 +941,7 @@ testMainRouterRefusesABannedSignIn :: proc(t: ^testing.T) {
 				},
 			},
 		)
-		failureSend := routerPollNetworkSend(&h)
-		defer delete(failureSend.data)
-		failurePacket := routerDecodePacketBytes(failureSend.data)
+		failurePacket := routerTestOpenInnerPacket(&h, &signIn.transport)
 		defer delete(failurePacket.payload)
 		assert(failurePacket.messageType == .ServerAuthFailure, "expected the sign-in refused")
 		failure: common.ServerAuthFailurePayload

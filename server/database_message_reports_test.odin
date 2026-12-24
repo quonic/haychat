@@ -7,7 +7,7 @@ import "core:strings"
 import "core:testing"
 import "pg"
 
-// Message reports (protocol 47, #267) against a migrated schema of their own
+// Message reports (protocol 48, #267) against a migrated schema of their own
 // (HAYCHAT_DATABASE_SQL_TEST=1): who may report which version, what the report keeps, who lists,
 // closes and downloads, and what the retention pass and deleted accounts take with them.
 
@@ -729,7 +729,7 @@ testMessageReportStatementsUseTheConstants :: proc(t: ^testing.T) {
 			fmt.tprintf("octet_length(reason) <= %d", common.MESSAGE_REPORT_TEXT_MAX_BYTES),
 		}) {
 		assert(
-			strings.contains(DATABASE_MIGRATION_25_MESSAGE_REPORTS_SQL, limit),
+			strings.contains(DATABASE_MIGRATION_26_MESSAGE_REPORTS_SQL, limit),
 			fmt.tprintf("expected %q in the migration's checks", limit),
 		)
 	}
@@ -788,6 +788,18 @@ testMessageReportFilingRulesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	// Whoever left cannot report any more.
 	reportTestLeave(world, room, carol.id)
 	reportTestExpect(world, edited, carol.id, .NotFound, "a former member")
+
+	// A request that waited while its account was banned (#113): in a room and directly.
+	reportTestJoin(world, room, carol.id)
+	banned := reportTestPostRoom(world, room, alice, "before the ban")
+	toCarol := reportTestPostDirect(world, alice, carol, "before the ban")
+	reportTestExec(world, "UPDATE users SET banned_at = now() WHERE id = %d", carol.id)
+	reportTestExpect(world, banned, carol.id, .NotFound, "a banned member")
+	reportTestExpect(world, toCarol, carol.id, .NotFound, "a banned recipient")
+	reportTestExec(world, "UPDATE users SET banned_at = NULL WHERE id = %d", carol.id)
+	reportTestExpect(world, banned, carol.id, .Filed, "the member once unbanned")
+	reportTestExpect(world, toCarol, carol.id, .Filed, "the recipient once unbanned")
+	reportTestLeave(world, room, carol.id)
 
 	// The From join cut: a message from before is not there for a newcomer.
 	old := reportTestPostRoom(world, fromJoin, alice, "before")
@@ -861,6 +873,18 @@ testMessageReportFilingRulesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	adminMessage := reportTestPostDirect(world, admin, carol, "from the admin")
 	alone := reportTestExpect(world, adminMessage, carol.id, .Filed, "about the only admin")
 	assert(alone.handlers == "", fmt.tprintf("expected no handler, got %q", alone.handlers))
+	// Another admin who is banned is none to tell either.
+	other := reportTestAccount(world, "rf-other-admin", admin = true)
+	reportTestExec(world, "UPDATE users SET banned_at = now() WHERE id = %d", other.id)
+	again := reportTestPostDirect(world, admin, carol, "from the admin again")
+	alone = reportTestExpect(world, again, carol.id, .Filed, "with the other admin banned")
+	assert(alone.handlers == "", fmt.tprintf("expected no banned handler, got %q", alone.handlers))
+	reportTestExpectListed(world, other.id, "0:", "a banned admin")
+	outcome, _ = reportTestClose(world, other.id, alone.id)
+	assert(outcome == .NotFound, fmt.tprintf("expected a banned admin refused, got %v", outcome))
+	reportTestExec(world, "UPDATE users SET banned_at = NULL WHERE id = %d", other.id)
+	outcome, _ = reportTestClose(world, other.id, alone.id)
+	assert(outcome == .Applied, fmt.tprintf("expected it closed once unbanned, got %v", outcome))
 }
 
 // The report holds the reported version's signed bytes: copied from the server's rows, and once
@@ -1054,12 +1078,21 @@ testMessageReportHandlersAgainstPostgreSQL :: proc(t: ^testing.T) {
 	moderator := reportTestAccount(world, "rh-moderator", rooms)
 	second := reportTestAccount(world, "rh-second", rooms)
 	outsider := reportTestAccount(world, "rh-outsider", rooms)
+	// Three ranks: the senior's role is made first, so it is above the one the two moderators
+	// share (#113), and the helper's, without a permission, is below that.
+	senior := reportTestAccount(world, "rh-senior", rooms)
+	helper := reportTestAccount(world, "rh-helper", rooms)
+	reportTestModerates(world, room, senior.id)
 	role := reportTestModerates(world, room, moderator.id)
 	reportTestExec(
 		world,
-		"INSERT INTO user_server_roles (user_id, role_id) VALUES (%d, %d)",
+		"INSERT INTO user_server_roles (user_id, role_id) VALUES (%d, %d); " +
+		"INSERT INTO server_roles (name) VALUES ('rh-helpers'); " +
+		"INSERT INTO user_server_roles (user_id, role_id) SELECT %d, id FROM server_roles " +
+		"WHERE name = 'rh-helpers'",
 		second.id,
 		role,
+		helper.id,
 	)
 	admin := reportTestAccount(world, "rh-admin", rooms, admin = true)
 	boss := reportTestAccount(world, "rh-boss", admin = true)
@@ -1075,7 +1108,7 @@ testMessageReportHandlersAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"covered",
 	)
 	assert(
-		covered.handlers == ids(moderator.id, second.id, admin.id, boss.id),
+		covered.handlers == ids(moderator.id, second.id, senior.id, admin.id, boss.id),
 		fmt.tprintf("expected the moderators and the admins told, got %q", covered.handlers),
 	)
 	elsewhere := reportTestExpect(
@@ -1114,15 +1147,38 @@ testMessageReportHandlersAgainstPostgreSQL :: proc(t: ^testing.T) {
 		.Filed,
 		"about an admin",
 	)
+	aboutSenior := reportTestExpect(
+		world,
+		reportTestPostRoom(world, room, senior, "a senior moderator's own"),
+		bob.id,
+		.Filed,
+		"about a senior moderator",
+	)
+	aboutHelper := reportTestExpect(
+		world,
+		reportTestPostRoom(world, room, helper, "a helper's own"),
+		bob.id,
+		.Filed,
+		"about a helper",
+	)
 	for told in ([3]ReportTestFiled{elsewhere, direct, toModerator}) {
 		assert(
 			told.handlers == ids(admin.id, boss.id),
 			fmt.tprintf("expected only the admins told, got %q", told.handlers),
 		)
 	}
+	// By rank: not the other moderator of the same role, but whoever ranks above it.
 	assert(
-		aboutModerator.handlers == ids(second.id, admin.id, boss.id),
-		fmt.tprintf("expected everyone but the reported moderator, got %q", aboutModerator.handlers),
+		aboutModerator.handlers == ids(senior.id, admin.id, boss.id),
+		fmt.tprintf("expected who ranks above the moderator, got %q", aboutModerator.handlers),
+	)
+	assert(
+		aboutSenior.handlers == ids(admin.id, boss.id),
+		fmt.tprintf("expected no moderator below the senior told, got %q", aboutSenior.handlers),
+	)
+	assert(
+		aboutHelper.handlers == ids(moderator.id, second.id, senior.id, admin.id, boss.id),
+		fmt.tprintf("expected everyone above the helper told, got %q", aboutHelper.handlers),
 	)
 	assert(
 		aboutAdmin.handlers == ids(boss.id),
@@ -1132,21 +1188,29 @@ testMessageReportHandlersAgainstPostgreSQL :: proc(t: ^testing.T) {
 	reportTestExpectListed(
 		world,
 		moderator.id,
-		fmt.tprintf("1:%d", covered.id),
+		fmt.tprintf("2:%d,%d", aboutHelper.id, covered.id),
 		"a moderator, about its room and not itself",
 	)
 	reportTestExpectListed(
 		world,
 		second.id,
-		fmt.tprintf("2:%d,%d", aboutModerator.id, covered.id),
-		"the other moderator",
+		fmt.tprintf("2:%d,%d", aboutHelper.id, covered.id),
+		"the other moderator, of the same rank",
+	)
+	reportTestExpectListed(
+		world,
+		senior.id,
+		fmt.tprintf("3:%d,%d,%d", aboutHelper.id, aboutModerator.id, covered.id),
+		"the senior moderator, about those below and not itself",
 	)
 	reportTestExpectListed(
 		world,
 		boss.id,
 		fmt.tprintf(
-			"6:%s",
+			"8:%s",
 			ids(
+				aboutHelper.id,
+				aboutSenior.id,
 				aboutAdmin.id,
 				aboutModerator.id,
 				toModerator.id,
@@ -1161,8 +1225,16 @@ testMessageReportHandlersAgainstPostgreSQL :: proc(t: ^testing.T) {
 		world,
 		admin.id,
 		fmt.tprintf(
-			"5:%s",
-			ids(aboutModerator.id, toModerator.id, direct.id, elsewhere.id, covered.id),
+			"7:%s",
+			ids(
+				aboutHelper.id,
+				aboutSenior.id,
+				aboutModerator.id,
+				toModerator.id,
+				direct.id,
+				elsewhere.id,
+				covered.id,
+			),
 		),
 		"the reported admin",
 	)
@@ -1180,6 +1252,10 @@ testMessageReportHandlersAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 	outcome, _ := reportTestClose(world, moderator.id, aboutModerator.id)
 	assert(outcome == .NotFound, "expected a moderator unable to close a report about itself")
+	outcome, _ = reportTestClose(world, second.id, aboutModerator.id)
+	assert(outcome == .NotFound, "expected a report about an equal out of reach")
+	outcome, _ = reportTestClose(world, moderator.id, aboutSenior.id)
+	assert(outcome == .NotFound, "expected a report about someone above out of reach")
 	outcome, _ = reportTestClose(world, moderator.id, aboutAdmin.id)
 	assert(outcome == .NotFound, "expected a moderator unable to close a report about an admin")
 	outcome, _ = reportTestClose(world, admin.id, aboutAdmin.id)
@@ -1188,23 +1264,26 @@ testMessageReportHandlersAgainstPostgreSQL :: proc(t: ^testing.T) {
 	assert(outcome == .NotFound, "expected a moderator unable to close a direct message's")
 	closed, told := reportTestClose(world, moderator.id, covered.id, "warned")
 	assert(
-		closed == .Applied && told == ids(moderator.id, second.id, admin.id, boss.id),
+		closed == .Applied &&
+		told == ids(moderator.id, second.id, senior.id, admin.id, boss.id),
 		fmt.tprintf("expected it closed and its handlers told, got %v %q", closed, told),
 	)
+	closed, _ = reportTestClose(world, senior.id, aboutHelper.id)
+	assert(closed == .Applied, "expected the senior moderator to close one about the helper")
 	outcome, _ = reportTestClose(world, boss.id, covered.id, "again")
 	assert(outcome == .AlreadyClosed, fmt.tprintf("expected it closed already, got %v", outcome))
 	reportTestExpectListed(world, moderator.id, "0:", "no open report is left")
 	reportTestExpectListed(
 		world,
 		moderator.id,
-		fmt.tprintf("0:%d", covered.id),
-		"the closed report",
+		fmt.tprintf("0:%d,%d", aboutHelper.id, covered.id),
+		"the closed reports",
 		closed = true,
 	)
 	{
 		response, listed := reportTestList(world, boss.id, closed = true)
 		defer IPC__database_query_response_deinit(response)
-		entry := listed.entries[0]
+		entry := listed.entries[1]
 		assert(
 			entry.closedById == moderator.id &&
 			entry.note == "warned" &&
@@ -1235,9 +1314,42 @@ testMessageReportHandlersAgainstPostgreSQL :: proc(t: ^testing.T) {
 	reportTestExpectListed(
 		world,
 		moderator.id,
-		fmt.tprintf("0:%d", covered.id),
+		fmt.tprintf("0:%d,%d", aboutHelper.id, covered.id),
 		"after the cut again",
 		closed = true,
+	)
+	// The ranks of the moment: moved above the senior's role, the moderators handle reports about
+	// the senior and it none about them; moved back, it is as it was.
+	swap :: proc(world: ReportTestWorld, a, b: int) {
+		reportTestExec(
+			world,
+			"DO $$ DECLARE upper integer; lower integer; BEGIN " +
+			"SELECT min(r.position) INTO upper FROM server_roles r JOIN user_server_roles h " +
+			"ON h.role_id = r.id WHERE h.user_id = %d; " +
+			"SELECT min(r.position) INTO lower FROM server_roles r JOIN user_server_roles h " +
+			"ON h.role_id = r.id WHERE h.user_id = %d; " +
+			"UPDATE server_roles SET position = 900 WHERE position = upper; " +
+			"UPDATE server_roles SET position = upper WHERE position = lower; " +
+			"UPDATE server_roles SET position = lower WHERE position = 900; END $$",
+			a,
+			b,
+		)
+	}
+	swap(world, senior.id, moderator.id)
+	reportTestExpectListed(
+		world,
+		second.id,
+		fmt.tprintf("1:%d", aboutSenior.id),
+		"a moderator whose role was moved above the senior's",
+	)
+	reportTestExpectListed(world, senior.id, "0:", "the senior, now below")
+	swap(world, moderator.id, senior.id)
+	reportTestExpectListed(world, second.id, "0:", "a moderator below the senior again")
+	reportTestExpectListed(
+		world,
+		senior.id,
+		fmt.tprintf("1:%d", aboutModerator.id),
+		"the senior above again",
 	)
 	// Leaving the room, and losing the role.
 	reportTestLeave(world, room, moderator.id)
@@ -1309,7 +1421,7 @@ testMessageReportHandlersAgainstPostgreSQL :: proc(t: ^testing.T) {
 	total := listed.openCount
 	last := listed.entries[len(listed.entries) - 1].id
 	assert(
-		total == 5 + common.MESSAGE_REPORTS_PAGE_MAX &&
+		total == 6 + common.MESSAGE_REPORTS_PAGE_MAX &&
 		listed.hasMore &&
 		len(listed.entries) == common.MESSAGE_REPORTS_PAGE_MAX,
 		fmt.tprintf("expected a full page of %d reports", total),
@@ -1319,7 +1431,7 @@ testMessageReportHandlersAgainstPostgreSQL :: proc(t: ^testing.T) {
 	assert(
 		listed.openCount == total &&
 		!listed.hasMore &&
-		len(listed.entries) == 5 &&
+		len(listed.entries) == 6 &&
 		listed.entries[0].id < last,
 		fmt.tprintf("expected the rest on the second page, got %d", len(listed.entries)),
 	)
@@ -1435,6 +1547,18 @@ testMessageReportFilesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		download(world, outsider.id, roomBlob) == .NotFound,
 		"expected nobody else to get them",
 	)
+	assert(
+		download(world, moderator.id, roomBlob) == .Applied,
+		"expected the moderator who handles the report to get its file",
+	)
+	// A handler who is banned while its request waits gets nothing (#113).
+	reportTestExec(world, "UPDATE users SET banned_at = now() WHERE id = %d", admin.id)
+	assert(
+		download(world, admin.id, directBlob) == .NotFound &&
+		download(world, admin.id, roomBlob) == .NotFound,
+		"expected a banned handler to get no reported file",
+	)
+	reportTestExec(world, "UPDATE users SET banned_at = NULL WHERE id = %d", admin.id)
 	assert(
 		download(world, admin.id, unreportedBlob) == .NotFound,
 		"expected a file nobody reported to stay closed",

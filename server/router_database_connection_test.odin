@@ -184,15 +184,11 @@ testSignInWithoutADatabaseIsRefusedAsTemporary :: proc(t: ^testing.T) {
 	for c in cases {
 		h := routerTestHarness_init()
 		defer routerTestHarness_deinit(&h)
-		routerTestSendIdentityRequest(
-			&h,
-			1,
-			common.DatabaseUserIdentityRequest{nickname = strings.clone("alice")},
-		)
+		signIn := routerTestSignIn(&h, 1, "alice")
+		defer common.TransportState_deinit(&signIn.transport)
 		connectionTestRefuse(&h, routerPollDatabaseQuery(&h), c.error)
-		send := routerPollNetworkSend(&h)
-		defer delete(send.data)
-		packet := routerDecodePacketBytes(send.data)
+		// Sealed (protocol 46, #290), or the client would not believe the sentence.
+		packet := routerTestOpenInnerPacket(&h, &signIn.transport)
 		defer delete(packet.payload)
 		failure: common.ServerAuthFailurePayload
 		assert(cbor.unmarshal(packet.payload, &failure) == nil, "expected the refusal's payload")
