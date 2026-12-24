@@ -768,7 +768,7 @@ for both. That is why nothing is ever deleted before N days, whoever has fetched
 
 | Messages | With the cache in the backup | Without |
 | --- | --- | --- |
-| Before the backup | All | Full history rooms only |
+| Before the backup | All | Full history rooms, and what the server still has that was sealed to the key in the backup |
 | Between the backup and the loss, before the next rotation | Those the server still has | The same |
 | Between the backup and the loss, after a rotation | None: that key died with the device. Full history rooms: yes, from other members | The same |
 | After the import | All. It makes a new key at once. | All |
