@@ -318,9 +318,11 @@ DATABASE_ATTACHMENT_DELETE_NEW_SQL ::
 //   created after $2 joined;
 // - a Bound blob of a direct message: $2 is its sender or its recipient (a restricted account
 //   keeps its direct message history, D17, so it keeps these files too);
-// - the owner's own Ready blob, before any message binds it.
+// - the owner's own Ready blob, before any message binds it;
+// - (protocol 47, #267) a Bound blob that a message report lists, for the accounts that handle
+//   the report (DATABASE_HANDLES_REPORT_SQL), as long as the report is kept.
 //
-// Admins get no bypass, as for history. A Removed blob (state 3) and an Uploading one are never
+// Admins get no other bypass, as for history. A Removed blob (state 3) and an Uploading one are never
 // downloadable. One row when allowed: the stored size, the hash as hex, and (protocol 28)
 // whether the file was removed and (protocol 42) why, for a reader of a bound tombstone, so its
 // refusal can say so (common.attachmentRemovedMessage) instead of "not found".
@@ -336,7 +338,10 @@ DATABASE_ATTACHMENT_DOWNLOAD_CHECK_SQL ::
 	"AND cm.created_at > COALESCE(" + DATABASE_HISTORY_SINCE_OPEN_SQL + "cm.room_id" +
 	DATABASE_HISTORY_SINCE_MIDDLE_SQL + "$2::bigint" + DATABASE_HISTORY_SINCE_CLOSE_SQL +
 	", '-infinity'::timestamptz)) OR " +
-	"(dm.id IS NOT NULL AND $2::bigint IN (dm.sender_user_id, dm.recipient_user_id)))))"
+	"(dm.id IS NOT NULL AND $2::bigint IN (dm.sender_user_id, dm.recipient_user_id)) OR " +
+	"EXISTS (SELECT 1 FROM message_report_files rf JOIN message_reports mr " +
+	"ON mr.id = rf.report_id CROSS JOIN (SELECT $2::bigint AS user_id) h " +
+	"WHERE rf.blob_id = a.blob_id AND " + DATABASE_HANDLES_REPORT_SQL + "))))"
 
 // The rows the sweeper may delete (D17), for an alias a of attachments and $1 the pending window
 // in hours: never one younger than an hour, never one bound to a message; an upload with no

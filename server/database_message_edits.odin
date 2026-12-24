@@ -425,27 +425,24 @@ databaseGetMessageEdit :: proc(result: pg.Result, row: i32, first: i32) -> commo
 	return edit
 }
 
-// Owned C strings for one statement's parameters, freed together.
-@(private = "file")
+// Owned C strings for one statement's parameters, freed together. Used by
+// database_message_reports.odin too.
 DatabaseMessageParams :: struct {
 	values: [12]cstring,
 	count:  int,
 }
 
-@(private = "file")
 databaseMessageParamsAdd :: proc(params: ^DatabaseMessageParams, text: string) {
 	value, _ := strings.clone_to_cstring(text)
 	params.values[params.count] = value
 	params.count += 1
 }
 
-@(private = "file")
 databaseMessageParamsAddInt :: proc(params: ^DatabaseMessageParams, value: int) {
 	params.values[params.count] = databaseIntParam(value)
 	params.count += 1
 }
 
-@(private = "file")
 databaseMessageParamsAddHex :: proc(params: ^DatabaseMessageParams, bytes: []u8) {
 	if len(bytes) == 0 {
 		databaseMessageParamsAdd(params, "")
@@ -456,7 +453,6 @@ databaseMessageParamsAddHex :: proc(params: ^DatabaseMessageParams, bytes: []u8)
 	databaseMessageParamsAdd(params, text)
 }
 
-@(private = "file")
 databaseMessageParamsFree :: proc(params: ^DatabaseMessageParams) {
 	for index in 0 ..< params.count {
 		delete(params.values[index])
@@ -464,7 +460,6 @@ databaseMessageParamsFree :: proc(params: ^DatabaseMessageParams) {
 	params.count = 0
 }
 
-@(private = "file")
 databaseMessageParamsRun :: proc(
 	conn: pg.Conn,
 	query: cstring,

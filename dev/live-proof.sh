@@ -203,6 +203,12 @@ SQL_TESTS+=,server.testEnvelopeV2MigrationUpgradesVersion21AgainstPostgreSQL
 SQL_TESTS+=,server.testRemovalKindsMigrationUpgradesVersion23AgainstPostgreSQL
 SQL_TESTS+=,server.testMessageModerationAgainstPostgreSQL
 SQL_TESTS+=,server.testManageMessagesGrantsAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReportsMigrationUpgradesVersion24AgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReportFilingRulesAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReportEvidenceAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReportHandlersAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReportFilesAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReportRetentionAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

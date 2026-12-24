@@ -1933,6 +1933,8 @@ MainRouterState_attachmentsTick :: proc(
 		if attachmentSweepTriggerTake() {
 			attachments.nextSweep = now
 			attachments.nextTombstonePass = now
+			// The third hourly pass (router_message_reports.odin).
+			state.nextMessageReportSweep = now
 		}
 	}
 	if !attachments.sweepInFlight && time.tick_diff(attachments.nextSweep, now) >= 0 {

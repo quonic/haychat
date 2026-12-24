@@ -89,6 +89,10 @@ PendingDBRequestType :: enum {
 	// It outlives its peer's disconnect like MessageChange, so an applied truncation is always
 	// fanned out. adminAction is TruncateRoomLog for a truncation.
 	RoomLogRepair,
+	// Message reports (router_message_reports.odin, protocol 47): a report filed, listed or
+	// closed, or the retention pass (no peer). It outlives its peer's disconnect like
+	// MessageChange, so a stored change is always announced to the report's handlers.
+	MessageReport,
 	// Video settings (video.odin, protocol 36): the startup load (no peer) and an admin's change.
 	LoadVideoSettings,
 	VideoSettings,
@@ -155,6 +159,9 @@ PendingDBRequest :: struct {
 	messageID:             int,
 	messageChangePeerID:   int,
 	messageModeration:     bool,
+	// MessageReport (protocol 47): which request, and what its answer echoes. messageID,
+	// sessionID and targetUserID as for MessageChange.
+	messageReport:         MessageReportPending,
 	// PostChatMessage and PostDirectMessage (protocol 42): the send's own client message ID, for
 	// the refusal that names it. Zero for every other request.
 	clientMessageID:       common.ClientMessageID,
@@ -308,6 +315,8 @@ MainRouterState :: struct {
 	databaseChangesRetry:     DatabaseChangesRetry,
 	// Protocol 26 (router_attachments.odin): uploads, downloads and storage steps.
 	attachments:              RouterAttachmentState,
+	// When the next retention pass over closed message reports is due (protocol 47).
+	nextMessageReportSweep:   time.Tick,
 	// #105, #258 (router_registration_limits.odin): each address's sign-up and handshake
 	// buckets, in memory only.
 	registrationAddresses:    map[RegistrationAddress]RegistrationAddressEntry,
@@ -468,9 +477,9 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 	for requestID, request in state.pendingDatabaseRequests {
 		// A ClientRegister stays: its answer still tells the approvers of a new request. So does
 		// an attachment step, which must finish what the storage worker started, (protocol
-		// 30) a message edit or delete, whose readers must hear of it, and (#165, #166) the
-		// identity statement, which may have created an account or declined a request that
-		// others must hear of. Each carries the asking session's ID and answers only it
+		// 30) a message edit or delete, whose readers must hear of it, (protocol 47) a message
+		// report, whose handlers must, and (#165, #166) the identity statement, which may have
+		// created an account or declined a request that others must hear of. Each carries the asking session's ID and answers only it
 		// (MainRouterState_askingSession, #188).
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.
 		if request.peerID == peerID &&
@@ -483,6 +492,7 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .ResolveUserIdentity &&
 		   request.requestType != .Attachment &&
 		   request.requestType != .MessageChange &&
+		   request.requestType != .MessageReport &&
 		   request.requestType != .RoomLogRepair {
 			append(&requestIDs, requestID)
 		}
@@ -974,7 +984,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			state.video.loadPending = false
 		case .Attachment:
 			MainRouterState_attachmentDatabaseFailed(pm, state, request)
-		case .MessageChange, .RoomLogRepair:
+		case .MessageChange, .RoomLogRepair, .MessageReport:
 			if _, live := attachmentSession(state, request.peerID, request.sessionID); live {
 				MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			}
@@ -1832,6 +1842,12 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientDeleteDirectMessage(pm, state, peerID, packet.payload)
 	case .ClientFetchMessageEdits:
 		MainRouterState_handleClientFetchMessageEdits(pm, state, peerID, packet.payload)
+	case .ClientReportMessage:
+		MainRouterState_handleClientReportMessage(pm, state, peerID, packet.payload)
+	case .ClientListMessageReports:
+		MainRouterState_handleClientListMessageReports(pm, state, peerID, packet.payload)
+	case .ClientCloseMessageReport:
+		MainRouterState_handleClientCloseMessageReport(pm, state, peerID, packet.payload)
 	case .ClientAdminRoomLogStatus:
 		MainRouterState_handleClientAdminRoomLogStatus(pm, state, peerID, packet.payload)
 	case .ClientAdminTruncateRoomLog:
@@ -2531,6 +2547,8 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handleAttachmentResult(pm, state, request, response)
 	case .MessageChange:
 		MainRouterState_handleMessageChangeResult(pm, state, request, response)
+	case .MessageReport:
+		MainRouterState_handleMessageReportResult(pm, state, request, response)
 	case .RoomLogRepair:
 		MainRouterState_handleRoomLogRepairResult(pm, state, request, response)
 	case .LoadVideoSettings:
@@ -2765,6 +2783,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 
 		// Attachments (protocol 26): paced transfers, progress, the sweeper and the startup scan.
 		MainRouterState_attachmentsTick(pm, &routerState, time.tick_now())
+		MainRouterState_messageReportsTick(pm, &routerState, time.tick_now())
 		// Video (protocol 36): the allocator once a second, rate-limited sends in between.
 		MainRouterState_videoTick(pm, &routerState, MainRouterState_videoNow(&routerState))
 		// #75: reads of changes made in the database that failed are asked again.
