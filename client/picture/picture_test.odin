@@ -2,7 +2,8 @@ package picture
 
 // The files in testdata come from real encoders, with every kind of detail added; testdata/make.py
 // says how they were made. NAME.clean.EXT is what cleaning NAME.EXT must give, put together without
-// this package. Odd and broken files are built in the tests.
+// this package. Odd and broken files are built in the tests. What becomes of a colour profile is in
+// profile_test.odin, which shares the procedures that build files.
 
 import "core:bytes"
 import "core:fmt"
@@ -47,7 +48,7 @@ fixtures :: proc() -> [8]Fixture {
 			.JPEG,
 			#load("testdata/photo.jpg"),
 			#load("testdata/photo.clean.jpg"),
-			{.Exif, .XMP, .IPTC, .Comment, .Trailer, .Other},
+			{.Exif, .XMP, .IPTC, .Comment, .Profile, .Trailer, .Other},
 			6,
 			MOTION_VIDEO_BYTES,
 		),
@@ -56,7 +57,7 @@ fixtures :: proc() -> [8]Fixture {
 			.JPEG,
 			#load("testdata/progressive.jpg"),
 			#load("testdata/progressive.clean.jpg"),
-			{.Exif, .XMP, .IPTC, .Comment, .Other},
+			{.Exif, .XMP, .IPTC, .Comment, .Profile, .Other},
 			3,
 			0,
 		),
@@ -65,7 +66,7 @@ fixtures :: proc() -> [8]Fixture {
 			.PNG,
 			#load("testdata/photo.png"),
 			#load("testdata/photo.clean.png"),
-			{.Exif, .XMP, .Text, .Time, .Trailer, .Other},
+			{.Exif, .XMP, .Text, .Time, .Profile, .Trailer, .Other},
 			8,
 			len(TRAILER),
 		),
@@ -83,7 +84,7 @@ fixtures :: proc() -> [8]Fixture {
 			.GIF,
 			#load("testdata/animated.gif"),
 			#load("testdata/animated.clean.gif"),
-			{.XMP, .IPTC, .Comment, .Trailer, .Other},
+			{.XMP, .IPTC, .Comment, .Profile, .Trailer, .Other},
 			0,
 			len(TRAILER),
 		),
@@ -92,7 +93,7 @@ fixtures :: proc() -> [8]Fixture {
 			.WebP,
 			#load("testdata/photo.webp"),
 			#load("testdata/photo.clean.webp"),
-			{.Exif, .XMP, .Trailer, .Other},
+			{.Exif, .XMP, .Profile, .Trailer, .Other},
 			5,
 			len(TRAILER),
 		),
@@ -119,7 +120,7 @@ fixtures :: proc() -> [8]Fixture {
 
 // The cleaned file (temp), and what was removed. Every plan is checked on the way: its pieces
 // follow each other and lie in the file, and cleaning the result again changes nothing.
-@(private = "file")
+@(private)
 cleaned :: proc(
 	file: []u8,
 	maxBytes: u64 = 0,
@@ -175,13 +176,13 @@ cleaned :: proc(
 	return out, plan.removed, .None
 }
 
-@(private = "file")
+@(private)
 expectError :: proc(file: []u8, expected: CleanError, what: string) {
 	_, _, error := cleaned(file)
 	assert(error == expected, fmt.tprintf("expected %v for %s, got %v", expected, what, error))
 }
 
-@(private = "file")
+@(private)
 expectClean :: proc(file, expected: []u8, removed: Details, what: string) {
 	out, outRemoved, error := cleaned(file)
 	assert(error == .None, fmt.tprintf("expected %s to be cleaned, got %v", what, error))
@@ -195,12 +196,12 @@ expectClean :: proc(file, expected: []u8, removed: Details, what: string) {
 	)
 }
 
-@(private = "file")
+@(private)
 join :: proc(parts: ..[]u8) -> []u8 {
 	return bytes.concatenate(parts, context.temp_allocator)
 }
 
-@(private = "file")
+@(private)
 text :: proc(value: string) -> []u8 {
 	return transmute([]u8)value
 }
@@ -231,8 +232,8 @@ testFormatOfLooksAtTheContentOnly :: proc(t: ^testing.T) {
 }
 
 // What the issue asks for: the details are gone, the picture's own bytes are as they were, and
-// the orientation, the colour profile, the animation and the transparency are still there. The
-// expected files were made from what the encoders wrote, so equal bytes show all of it.
+// the orientation, the numbers of the colour profile, the animation and the transparency are still
+// there. The expected files were made from what the encoders wrote, so equal bytes show all of it.
 @(test)
 testCleanedFilesHaveNoDetailsAndTheSamePicture :: proc(t: ^testing.T) {
 	for fixture in fixtures() {
@@ -441,7 +442,7 @@ testReadFailureIsReported :: proc(t: ^testing.T) {
 
 // ── JPEG ─────────────────────────────────────────────────────────
 
-@(private = "file")
+@(private)
 segment :: proc(code: u8, data: []u8) -> []u8 {
 	length := len(data) + 2
 	return join({0xFF, code, u8(length >> 8), u8(length)}, data)
@@ -449,19 +450,19 @@ segment :: proc(code: u8, data: []u8) -> []u8 {
 
 // The parts of a JPEG that has only what it needs. The scan holds an escaped 0xFF, a restart and
 // a filler before the end.
-@(private = "file")
+@(private)
 JPEG_START := []u8{0xFF, 0xD8}
-@(private = "file")
+@(private)
 JPEG_FRAME := []u8{0xFF, 0xC0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0}
-@(private = "file")
+@(private)
 JPEG_SCAN := []u8 {
 	0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0,
 	0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56, 0xFF,
 }
-@(private = "file")
+@(private)
 JPEG_END := []u8{0xFF, 0xD9}
 
-@(private = "file")
+@(private)
 jpegWith :: proc(middle: ..[]u8) -> []u8 {
 	return join(JPEG_START, join(..middle), JPEG_FRAME, JPEG_SCAN, JPEG_END)
 }
@@ -483,7 +484,7 @@ testJPEGSegments :: proc(t: ^testing.T) {
 	jfif := text("JFIF\x00\x01\x02\x01\x00\x48\x00\x48\x00\x00")
 	small := join(jfif[:12], {2, 1}, text("SECRET"))
 	adobe := text("Adobe\x00\x64\x00\x00\x00\x00\x01")
-	profile := segment(0xE2, text("ICC_PROFILE\x00\x01\x01 colours"))
+	profile := segment(0xE2, join(text("ICC_PROFILE\x00\x01\x01"), CLEAN_PROFILE))
 	quantization := segment(0xDB, text("table"))
 	plain := jpegWith()
 	Case :: struct {
@@ -688,7 +689,7 @@ testEXIFOrientationIsReadWithinItsBlock :: proc(t: ^testing.T) {
 
 // ── PNG ──────────────────────────────────────────────────────────
 
-@(private = "file")
+@(private)
 chunk :: proc(kind: string, data: []u8) -> []u8 {
 	length, checksum: [4]u8
 	putBigU32(length[:], u32(len(data)))
@@ -697,7 +698,7 @@ chunk :: proc(kind: string, data: []u8) -> []u8 {
 	return join(length[:], body, checksum[:])
 }
 
-@(private = "file")
+@(private)
 pngWith :: proc(middle: ..[]u8) -> []u8 {
 	header := chunk("IHDR", {0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0})
 	end := chunk("IEND", nil)
@@ -708,8 +709,8 @@ pngWith :: proc(middle: ..[]u8) -> []u8 {
 testPNGChunks :: proc(t: ^testing.T) {
 	plain := pngWith()
 	for kind in ([]string {
-			"PLTE", "tRNS", "cHRM", "gAMA", "iCCP", "sBIT", "sRGB", "cICP", "mDCV", "mDCv", "cLLI",
-			"cLLi", "bKGD", "hIST", "pHYs", "acTL", "fcTL", "fdAT", "IDAT",
+			"PLTE", "tRNS", "cHRM", "gAMA", "sBIT", "sRGB", "cICP", "mDCV", "mDCv", "cLLI", "cLLi",
+			"bKGD", "hIST", "pHYs", "acTL", "fcTL", "fdAT", "IDAT",
 		}) {
 		file := pngWith(chunk(kind, text("value")))
 		expectClean(file, file, {}, kind)
@@ -744,7 +745,7 @@ testPNGChunks :: proc(t: ^testing.T) {
 
 // ── GIF ──────────────────────────────────────────────────────────
 
-@(private = "file")
+@(private)
 gifWith :: proc(middle: ..[]u8) -> []u8 {
 	return join(
 		text("GIF89a\x01\x00\x01\x00\x80\x00\x00\xFF\xFF\xFF\x00\x00\x00"),
@@ -762,7 +763,7 @@ testGIFBlocks :: proc(t: ^testing.T) {
 	control := text("\x21\xF9\x04\x01\x0A\x00\x00\x00")
 	repeat := text("\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00")
 	other := text("\x21\xFF\x0BANIMEXTS1.0\x03\x01\x00\x00\x00")
-	profile := text("\x21\xFF\x0BICCRGBG1012\x07colours\x00")
+	profile := join(text("\x21\xFF\x0BICCRGBG1012"), gifRuns(CLEAN_PROFILE))
 	kept := gifWith(repeat, other, profile, control)
 	expectClean(kept, kept, {}, "what an animation needs")
 	expectClean(
@@ -814,7 +815,7 @@ testTooManyPiecesAreRefused :: proc(t: ^testing.T) {
 
 // ── WebP ─────────────────────────────────────────────────────────
 
-@(private = "file")
+@(private)
 webpChunk :: proc(kind: string, data: []u8, pad := true) -> []u8 {
 	length: [4]u8
 	putLittleU32(length[:], u32(len(data)))
@@ -822,7 +823,7 @@ webpChunk :: proc(kind: string, data: []u8, pad := true) -> []u8 {
 	return join(text(kind), length[:], data, padding)
 }
 
-@(private = "file")
+@(private)
 webpWith :: proc(chunks: ..[]u8) -> []u8 {
 	body := join(text("WEBP"), join(..chunks))
 	length: [4]u8
@@ -830,7 +831,7 @@ webpWith :: proc(chunks: ..[]u8) -> []u8 {
 	return join(text("RIFF"), length[:], body)
 }
 
-@(private = "file")
+@(private)
 webpExtended :: proc(flags: u8) -> []u8 {
 	return webpChunk("VP8X", {flags, 0, 0, 0, 0, 0, 0, 0, 0, 0})
 }
@@ -853,7 +854,7 @@ testWebPChunks :: proc(t: ^testing.T) {
 	)
 	everything := webpWith(
 		webpExtended(0x32),
-		webpChunk("ICCP", text("colours")),
+		webpChunk("ICCP", CLEAN_PROFILE),
 		webpChunk("ANIM", text("six by")),
 		frame,
 		frame,
@@ -888,8 +889,8 @@ testWebPChunks :: proc(t: ^testing.T) {
 
 	expectError(webpWith(still, still), .Damaged, "two pictures")
 	expectError(webpWith(webpExtended(0), still, still), .Damaged, "two pictures after a header")
-	expectError(webpWith(webpChunk("ICCP", text("colours!")), still), .Damaged, "colours first")
-	expectError(webpWith(still, webpChunk("ICCP", text("colours!"))), .Damaged, "late colours")
+	expectError(webpWith(webpChunk("ICCP", CLEAN_PROFILE), still), .Damaged, "colours first")
+	expectError(webpWith(still, webpChunk("ICCP", CLEAN_PROFILE)), .Damaged, "late colours")
 	expectError(webpWith(frame), .Damaged, "a frame in a simple file")
 	expectError(webpWith(webpChunk("SECR", secret), still), .Damaged, "an unknown first chunk")
 	expectError(webpWith(webpChunk("EXIF", tiff(6)), still), .Damaged, "EXIF first")

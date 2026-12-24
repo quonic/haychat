@@ -33,6 +33,7 @@ the copy installed on the machine, which comes with its own licence from the dis
 | ------------------------------------- | --------------------------- | -------------- | -------------- | -------------------------- | --------------------------- |
 | Odin core and base library            | zlib (Odin)                 | compiled in    | compiled in    | compiled in                | compiled in                 |
 | Third-party code in Odin core (below) | various                     | compiled in    | compiled in    | compiled in                | compiled in                 |
+| Unicode character tables              | Unicode License V3          | compiled in    | compiled in    | compiled in                | compiled in                 |
 | odin-postgresql (`pg`)                | MIT                         | compiled in    | compiled in    | -                          | -                           |
 | ENet                                  | MIT                         | system         | Fedora `enet`  | system                     | compiled in                 |
 | libpq (PostgreSQL client)             | PostgreSQL                  | system         | Fedora `libpq` | -                          | -                           |
@@ -105,6 +106,15 @@ notices are kept for all of them.
 | `core:math/big`                              | LibTomMath; BPSW test by Thomas R. Nicely         | public domain                  | nothing                                                              |
 | ChaCha20 SIMD, SHA-1 and SHA-256 (Intel SHA) | Ted Krovetz; Jeffrey Walton                       | public domain                  | nothing                                                              |
 | `core:slice` sorting                         | blitsort, quadsort, fluxsort (Igor van den Hoven) | public domain (Unlicense)      | nothing                                                              |
+
+### Unicode Character Tables
+
+`common/name_text_tables.odin` (server and both clients) and `client/bidi/tables.odin` (both
+clients) hold data from the Unicode Character Database.
+
+- Licence: Unicode License V3
+- Copyright © 1991-2026 Unicode, Inc.
+- Required in binaries: the notice ([Unicode](#unicode-license-v3)).
 
 ### odin-postgresql, `pg` (server)
 
