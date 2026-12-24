@@ -559,15 +559,12 @@ testMessageEditListIsCheckedEditByEdit :: proc(t: ^testing.T) {
 // ones and an admin delete without the role are refused locally.
 @(test)
 testMessageEditsAndDeletesGoOutSigned :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&messageChangeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&messageChangeSendBridgeTestMutex)
-	messageChangeSendBridge = messageEditTestBridge
-	defer {
+	testHoldLock(t, &messageChangeSendBridgeTestMutex, proc() {
 		messageChangeSendBridge = ClientServerTransport_sendMessageChange
 		delete(messageEditTestSends)
 		messageEditTestSends = nil
-	}
+	})
+	messageChangeSendBridge = messageEditTestBridge
 	defer free_all(context.temp_allocator)
 	state := messageEditTestState()
 	defer State_deinit(&state)

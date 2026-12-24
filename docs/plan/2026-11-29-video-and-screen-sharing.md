@@ -607,7 +607,8 @@ numbers move.
 - **Spatial layers or simulcast**, so a small grid tile gets a smaller picture, not only fewer
   frames.
 - **NACK** with a short server-side fragment cache, if 11.3's loss measurements show keyframe
-  requests alone are not enough.
+  requests alone are not enough. (They did; done in protocol 44, #223: `docs/protocol.md`, Lost
+  fragments.)
 - **Hardware encoding** (VA-API, Media Foundation) and **AV1** (dav1d to decode).
 - Per-participant video controls for admins (stop someone's stream), if testers ask for it.
 

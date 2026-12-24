@@ -532,6 +532,8 @@ MessageType :: enum {
 	// fetching every bundle.
 	ClientFetchUserKeyDigests, // ClientFetchUserKeyDigestsPayload: accounts' bundle digests
 	ServerUserKeyDigests, // ServerUserKeyDigestsPayload: answer to ClientFetchUserKeyDigests
+	// Protocol 44 (#232): what the relay dropped of a sender's stream.
+	ServerVideoDrops, // ServerVideoDropsPayload: to the sender, only when something was dropped
 	// Protocol 46 (#113): the role hierarchy and the moderation log (moderation.odin).
 	ClientAdminMoveRole, // ClientAdminMoveRolePayload: ManageRoles, puts a role below another
 	ClientAdminListModerationLog, // ClientAdminListModerationLogPayload: admins ask for a page

@@ -432,7 +432,9 @@ grant or the grant of any of their roles allows. Membership still decides who se
   messages, Speak in voice, Edit room, Attach files, Share camera and Share screen, but not
   Manage members or Manage messages). Only roles other than admin get grants.
 - **Manage messages** is given to roles only. The server refuses it in the Everyone grant, also
-  from an admin: a room whose every member may delete everyone's messages is never meant.
+  from an admin: a room whose every member may delete everyone's messages is never meant. Written
+  into `rooms.everyone_permissions` with SQL it gives nobody anything, and the next save of the
+  room's Permissions page removes it.
 - A grant counts only while its holder is a member: a member who leaves keeps the role but loses
   what the room granted it.
 - The server checks every permission in the same statement as the change (a post, a voice join,

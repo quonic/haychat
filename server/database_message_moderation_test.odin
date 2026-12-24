@@ -203,6 +203,22 @@ moderationTestSetGrants :: proc(
 	return result.outcome, result.myPermissions
 }
 
+// The everyone grant the room's Permissions page gets.
+@(private = "file")
+moderationTestFetchEveryone :: proc(conn: pg.Conn, actor, room: int) -> common.RoomPermissions {
+	response := databaseExecuteRequest(
+		conn,
+		common.DatabaseRoomPermissionsRequest{action = .Fetch, actorUserId = actor, roomId = room},
+	)
+	defer IPC__database_query_response_deinit(response)
+	result, ok := response.result.(common.DatabaseRoomPermissionsResult)
+	assert(
+		response.success && ok && result.outcome == .Applied,
+		fmt.tprintf("expected the grants listed: %s %v", response.message, result),
+	)
+	return result.everyone
+}
+
 // Who may delete whose message without a signature. Every case runs under a savepoint, so each
 // starts from the same rooms, grants and messages.
 @(test)
@@ -570,6 +586,40 @@ testManageMessagesGrantsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	assert(
 		outcome == .NotGrantable,
 		fmt.tprintf("expected the grant kept from an editor without it, got %v", outcome),
+	)
+
+	// Written into the everyone grant with SQL it gives nobody anything, the page does not see
+	// it, and the next save drops it, also one by an editor who may not grant it.
+	outcome, _ = moderationTestSetGrants(conn, admin, room, everyone, {{editors, {.EditRoom}}})
+	assert(outcome == .Applied, fmt.tprintf("expected the helpers' grant gone, got %v", outcome))
+	plain := moderationTestUser(conn, "grants-plain", {}, {room})
+	message := moderationTestPost(conn, room, builder)
+	moderationTestExec(
+		conn,
+		"write Manage messages into the everyone grant",
+		fmt.tprintf(
+			"UPDATE rooms SET everyone_permissions = everyone_permissions | 128 WHERE id = %d",
+			room,
+		),
+	)
+	deleted := moderationTestDelete(conn, plain, room, message)
+	assert(
+		deleted.outcome == .NotModerator,
+		fmt.tprintf("expected no moderation from the everyone grant, got %v", deleted),
+	)
+	listed := moderationTestFetchEveryone(conn, editor, room)
+	assert(
+		listed == everyone,
+		fmt.tprintf("expected the page to get what counts, got %v", listed),
+	)
+	outcome, mine = moderationTestSetGrants(conn, editor, room, listed, {{editors, {.EditRoom}}})
+	assert(
+		outcome == .Applied && mine == everyone + {.EditRoom},
+		fmt.tprintf("expected the save to go through, got %v %v", outcome, mine),
+	)
+	assert(
+		stored(conn, room) == "115/8",
+		fmt.tprintf("expected the save to drop the bit, got %s", stored(conn, room)),
 	)
 
 	// A new room's creator hears of it at once.

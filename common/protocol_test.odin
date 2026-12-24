@@ -183,12 +183,14 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	// Protocol 43 (#259: the digests of the pinned accounts' bundles at sign-in).
 	{.ClientFetchUserKeyDigests, 247},
 	{.ServerUserKeyDigests, 248},
+	// Protocol 44 (#232: the relay's drops, told to the sender).
+	{.ServerVideoDrops, 249},
 	// Protocol 46 (#113: the role hierarchy, the moderation log and the bans).
-	{.ClientAdminMoveRole, 249},
-	{.ClientAdminListModerationLog, 250},
-	{.ServerAdminModerationLog, 251},
-	{.ClientAdminListBans, 252},
-	{.ServerAdminBans, 253},
+	{.ClientAdminMoveRole, 250},
+	{.ClientAdminListModerationLog, 251},
+	{.ServerAdminModerationLog, 252},
+	{.ClientAdminListBans, 253},
+	{.ServerAdminBans, 254},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -250,6 +252,38 @@ testPayloadEnumWireValuesArePinned :: proc(t: ^testing.T) {
 		int(EncryptionKeyStatus.Outdated) == 1 &&
 		int(EncryptionKeyStatus.Current) == 2,
 		"expected EncryptionKeyStatus to stay None 0, Outdated 1, Current 2",
+	)
+	// Protocol 44 (#232): ServerVideoDrops carries drop reasons as numbers. Append new reasons at
+	// the end of the enum.
+	dropReasons := [?]VideoDropReason {
+		.UnknownPeer,
+		.NotInRoom,
+		.RateLimited,
+		.ByteLimited,
+		.Malformed,
+		.Replayed,
+		.TooOld,
+		.BadTag,
+		.Inactive,
+		.MalformedFragment,
+		.UnknownKind,
+		.UnknownCodec,
+		.WrongRoom,
+		.NoStream,
+		.WrongCodec,
+		.NotSealed,
+		.UnexpectedSeal,
+		.StreamRateLimited,
+	}
+	for reason, value in dropReasons {
+		assert(
+			int(reason) == value,
+			fmt.tprintf("expected VideoDropReason %v to stay %d, got %d", reason, value, int(reason)),
+		)
+	}
+	assert(
+		len(VideoDropReason) == len(dropReasons),
+		"expected every VideoDropReason value pinned here",
 	)
 	// Protocol 35 (#196): RoomLogStatus.error carries a RoomLogError as a number. Append new
 	// errors at the end of the enum.
@@ -687,11 +721,13 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// send an error refuses (#137: ProtocolErrorResponse.clientMessageId); 43 added the key
 	// digests of the sign-in (#259: ClientFetchUserKeyDigests, ServerUserKeyDigests) and accounts
 	// with only a version 1 bundle apart from accounts without one (#260: outdatedUserIds, and
-	// UserSummary.encryptionKey in place of hasEncryptionKey); 45 added
-	// ServerPermission.ManageMessages and RoomPermission.ManageMessages (#154), whose holders
-	// delete other people's room messages; 46 made role management, kick, ban and rename
-	// permissions for roles, limited by rank (#113: RoleSummary.position, ClientAdminMoveRole in
-	// place of ClientAdminSaveRole.position), and added the moderation log and the bans.
+	// UserSummary.encryptionKey in place of hasEncryptionKey); 44
+	// added the VideoNack datagram, VideoReceiverReportEntry's fragment counts (#223) and
+	// ServerVideoDrops (#232); 45 added ServerPermission.ManageMessages and
+	// RoomPermission.ManageMessages (#154), whose holders delete other people's room messages; 46
+	// made role management, kick, ban and rename permissions for roles, limited by rank (#113:
+	// RoleSummary.position, ClientAdminMoveRole in place of ClientAdminSaveRole.position), and
+	// added the moderation log and the bans.
 	assert(
 		protocolVersion == 46,
 		fmt.tprintf("expected protocol version 46 for the role hierarchy, got %d", protocolVersion),

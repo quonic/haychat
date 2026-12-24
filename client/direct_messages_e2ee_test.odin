@@ -1227,17 +1227,15 @@ dmTestApplyEdit :: proc(
 testDirectSealedEditsOpenWithThePinnedKeys :: proc(t: ^testing.T) {
 	dmTestBegin()
 	defer dmTestEnd()
-	sync.mutex_lock(&messageChangeSendBridgeTestMutex)
-	defer sync.mutex_unlock(&messageChangeSendBridgeTestMutex)
-	messageChangeSendBridge = dmTestEditBridge
-	defer {
+	testHoldLock(t, &messageChangeSendBridgeTestMutex, proc() {
 		messageChangeSendBridge = ClientServerTransport_sendMessageChange
 		for &send in dmTestEditSends {
 			common.ClientEditDirectMessagePayload_deinit(&send)
 		}
 		delete(dmTestEditSends)
 		dmTestEditSends = nil
-	}
+	})
+	messageChangeSendBridge = dmTestEditBridge
 	defer free_all(context.temp_allocator)
 	alice, bob, serverKey := dmTestPair()
 	defer State_deinit(&alice)

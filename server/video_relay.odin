@@ -22,6 +22,22 @@ import "core:sync"
 //   6. ingress loss accounting (gaps in frameNumber and fragmentIndex)
 //   7. per viewer: the keyframe gate and the layer filter, decided once per frame, then the
 //      ServerVideoFragment sealed with that viewer's video send key; never back to the sender
+//   8. a copy into the stream's cache (video_relay_cache.odin), if any viewer got it
+//
+// A NACK (VideoNack, protocol 44, #223) comes on the same channel as a datagram kind of its own:
+//   1. the peer, its room and its two buckets as above, then its NACK bucket, before any AEAD
+//   2. open with the same key and replay window, decode, the room is the peer's, and the peer is a
+//      viewer of the named stream. Whether the stream does not exist or the peer may not see it,
+//      the NACK is dropped the same way and nobody is told.
+//   3. every fragment it names that the cache still holds, whose frame was forwarded to this
+//      viewer at a layer it still receives, and that it was sent again fewer than
+//      VIDEO_RELAY_REPEATS_MAX times, goes to this viewer alone: the cached plaintext sealed as
+//      a new datagram with the viewer's next sequence number, so a nonce never repeats. The
+//      end-to-end seal of an encrypted room is inside that plaintext and untouched.
+//
+// Repairs never take a viewer or the server over their budgets: each viewer of each stream has a
+// byte bucket at the stream's own cap, and the relay one at the admin's maxTotalKbps. Originals
+// always pass and are charged to both, below zero if need be; a repair needs the tokens.
 //
 // Frame decisions: a viewer's forwarding is decided at the first fragment of each frame the
 // relay sees and kept for the frame's other fragments (a 64-frame history per viewer), so a frame
@@ -51,29 +67,27 @@ VideoRelayConfig :: struct {
 	maxKbpsPerSession:   int, // per-peer byte bucket over whole datagrams; one second's burst
 }
 
-// Why a datagram was dropped. None of them disconnects the peer: ENet does not authenticate
-// datagrams, so a spoofer must not be able to end a session.
-VideoRelayDropReason :: enum u8 {
-	UnknownPeer, // no video session for the sending peer
-	NotInRoom, // the sender is in no room with a video route
-	RateLimited, // the sender's packet bucket was empty
-	ByteLimited, // the sender's byte bucket (HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION) was empty
-	Malformed, // the datagram envelope was too short or of another kind
-	Replayed, // the sequence was already accepted
-	TooOld, // the sequence is behind the replay window
-	BadTag, // authentication failed
-	Inactive, // the peer's video receive state has no key
-	MalformedFragment, // truncated, no payload, oversized payload or a bad fragment index
-	UnknownKind, // a kind other than Camera or Screen
-	UnknownCodec, // a codec other than VP9
-	WrongRoom, // the fragment names a room other than the sender's
-	NoStream, // the sender has no active stream of this kind in the route
-	WrongCodec, // the fragment's codec is not the stream's
-	// In an encrypted room: SEALED is clear, or a first fragment does not start with the sealed
-	// version byte, so plaintext never reaches viewers.
-	NotSealed,
-	UnexpectedSeal, // SEALED in a plaintext room
-	StreamRateLimited, // the stream's byte bucket (1.5 x its target) was empty
+// Why a datagram was dropped (common.VideoDropReason, because the sender is told: #232). None of
+// them disconnects the peer.
+VideoRelayDropReason :: common.VideoDropReason
+
+// Why a whole NACK went unanswered. One that fails a check every datagram gets (the peer's
+// buckets, the replay window, the tag, the room) is counted in drops like a fragment.
+VideoRelayNackDropReason :: enum u8 {
+	RateLimited, // over common.VIDEO_NACKS_PER_SECOND; never opened
+	Malformed,
+	NotWatching, // no such stream, or the peer is not a viewer of it
+}
+
+// Why something a NACK asked for was not sent again. The first three count NACK entries (up to
+// 64 fragments of one frame each), since what is not cached cannot be counted in fragments.
+VideoRelayRepairSkip :: enum u8 {
+	NotForwarded, // the viewer never got this frame: gated, above its layer, or too old
+	AboveLayer, // the viewer's layer has dropped below the frame's since
+	NotCached, // expired, or pushed out by newer fragments
+	Repeated, // sent again VIDEO_RELAY_REPEATS_MAX times already
+	ViewerBudget, // the viewer's bucket for this stream was empty
+	ServerBudget, // the server's bucket (maxTotalKbps) was empty
 }
 
 VideoRelayStats :: struct {
@@ -85,6 +99,12 @@ VideoRelayStats :: struct {
 	gateSkips:         u64, // (viewer, fragment) pairs held back by a keyframe gate
 	layerSkips:        u64, // (viewer, fragment) pairs above the viewer's temporal layer
 	drops:             [VideoRelayDropReason]u64,
+	// NACKs and repairs (#223). datagramsOut and bytesOut include the repairs.
+	nacksIn:           u64, // NACK datagrams from peers in a room, before their checks
+	nackDrops:         [VideoRelayNackDropReason]u64,
+	fragmentsResent:   u64,
+	bytesResent:       u64, // sealed datagram bytes
+	repairSkips:       [VideoRelayRepairSkip]u64,
 }
 
 // One stream's counters since it entered the route, published to the router through
@@ -96,8 +116,12 @@ VideoRelayStreamCounters :: struct {
 	fragmentsIn:   u64,
 	bytesIn:       u64, // payload bytes
 	fragmentsLost: u64, // estimated from gaps (design 4.3 step 2)
-	fragmentsOut:  u64,
-	bytesOut:      u64, // sealed datagram bytes to viewers
+	fragmentsOut:  u64, // repairs included
+	bytesOut:      u64, // sealed datagram bytes to viewers, repairs included
+	// What was dropped since the stream entered the route (#232, ServerVideoDrops): its own
+	// fragments, and the sender's datagrams dropped before their stream was known.
+	streamDrops:   [VideoRelayDropReason]u64,
+	sessionDrops:  [VideoRelayDropReason]u64,
 }
 
 // The router assigns slots below this; it is also the most streams the server tracks at once
@@ -112,13 +136,15 @@ VideoTokenBucket :: struct {
 	initialized: bool,
 }
 
-VideoTokenBucket_take :: proc(
+@(private = "file")
+VideoTokenBucket__refill :: proc(
 	bucket: ^VideoTokenBucket,
 	nowNanos: i64,
 	ratePerSecond: f64,
-	amount: f64,
-) -> bool {
-	rate := max(ratePerSecond, 1)
+) -> (
+	rate: f64,
+) {
+	rate = max(ratePerSecond, 1)
 	if !bucket.initialized {
 		bucket.initialized = true
 		bucket.tokens = rate
@@ -129,11 +155,45 @@ VideoTokenBucket_take :: proc(
 		bucket.tokens = min(rate, bucket.tokens + f64(elapsed) * rate / 1e9)
 		bucket.lastNanos = nowNanos
 	}
+	return rate
+}
+
+// Takes amount tokens, or none and false when the bucket holds fewer.
+VideoTokenBucket_take :: proc(
+	bucket: ^VideoTokenBucket,
+	nowNanos: i64,
+	ratePerSecond: f64,
+	amount: f64,
+) -> bool {
+	VideoTokenBucket__refill(bucket, nowNanos, ratePerSecond)
 	if bucket.tokens < amount {
 		return false
 	}
 	bucket.tokens -= amount
 	return true
+}
+
+// Takes amount tokens whether they are there or not, for traffic that must pass but counts
+// against what may share its budget. At most one second's worth is owed.
+VideoTokenBucket_charge :: proc(
+	bucket: ^VideoTokenBucket,
+	nowNanos: i64,
+	ratePerSecond: f64,
+	amount: f64,
+) {
+	rate := VideoTokenBucket__refill(bucket, nowNanos, ratePerSecond)
+	bucket.tokens = max(bucket.tokens - amount, -rate)
+}
+
+// Whether a take of amount would succeed.
+VideoTokenBucket_has :: proc(
+	bucket: ^VideoTokenBucket,
+	nowNanos: i64,
+	ratePerSecond: f64,
+	amount: f64,
+) -> bool {
+	VideoTokenBucket__refill(bucket, nowNanos, ratePerSecond)
+	return bucket.tokens >= amount
 }
 
 VideoRelayPeer :: struct {
@@ -147,6 +207,9 @@ VideoRelayPeer :: struct {
 	roomId:       int, // the room whose video route lists the peer; 0 for none
 	packetBucket: VideoTokenBucket,
 	byteBucket:   VideoTokenBucket,
+	nackBucket:   VideoTokenBucket,
+	// Its datagrams dropped before the stream was known, since the session opened (#232).
+	drops:        [VideoRelayDropReason]u64,
 }
 
 // One viewer of one stream. Its gate and decisions survive route changes that keep the stream
@@ -159,6 +222,9 @@ VideoRelayViewer :: struct {
 	hasDecision:  bool,
 	decisionTop:  u32, // the newest frame decided
 	decisions:    u64, // bit i: frame decisionTop - i was forwarded
+	// The bytes this viewer gets of this stream, originals and repairs, at the stream's cap.
+	bucket:       VideoTokenBucket,
+	repeats:      VideoRelayRepeatCounts, // by cache slot
 }
 
 VideoRelayStream :: struct {
@@ -182,7 +248,11 @@ VideoRelayStream :: struct {
 	previousCount:     u16,
 	previousReceived:  u16,
 	counters:          VideoRelayStreamCounters,
+	sessionDropsBase:  [VideoRelayDropReason]u64, // the sender's drops when counters started
 	viewers:           [dynamic]VideoRelayViewer,
+	// The last fragments, for repairs; nil without viewers or past VIDEO_RELAY_CACHES_MAX. Owned
+	// (VideoRelay__freeStream).
+	cache:             ^VideoRelayCache,
 }
 
 VideoRelayRoom :: struct {
@@ -198,6 +268,11 @@ VideoRelay :: struct {
 	userData:   rawptr,
 	peers:      map[u32]^VideoRelayPeer,
 	rooms:      map[int]^VideoRelayRoom,
+	// The admin's egress budget, from the last route (0: no limit), and its bucket.
+	maxTotalKbps: int,
+	egressBucket: VideoTokenBucket,
+	// Streams that have a cache now.
+	cacheCount: int,
 	// Scratch buffers, so a fragment costs no allocation. plaintext holds the opened client
 	// fragment and then, rewritten in place, the server fragment.
 	plaintext:  [common.SERVER_VIDEO_FRAGMENT_MAX_SIZE]u8,
@@ -239,10 +314,27 @@ VideoRelay__freePeer :: proc(peer: ^VideoRelayPeer) {
 	free(peer)
 }
 
+// Frees what stream owns. A stream carried over to a new route gives its cache away first.
 @(private = "file")
-VideoRelay__freeRoom :: proc(room: ^VideoRelayRoom) {
+VideoRelay__freeStream :: proc(relay: ^VideoRelay, stream: ^VideoRelayStream) {
+	delete(stream.viewers)
+	stream.viewers = nil
+	VideoRelay__freeCache(relay, stream)
+}
+
+@(private = "file")
+VideoRelay__freeCache :: proc(relay: ^VideoRelay, stream: ^VideoRelayStream) {
+	if stream.cache != nil {
+		VideoRelayCache_destroy(stream.cache)
+		stream.cache = nil
+		relay.cacheCount -= 1
+	}
+}
+
+@(private = "file")
+VideoRelay__freeRoom :: proc(relay: ^VideoRelay, room: ^VideoRelayRoom) {
 	for &stream in room.streams {
-		delete(stream.viewers)
+		VideoRelay__freeStream(relay, &stream)
 	}
 	delete(room.streams)
 	delete(room.members)
@@ -257,9 +349,10 @@ VideoRelay_reset :: proc(relay: ^VideoRelay) {
 	}
 	clear(&relay.peers)
 	for _, room in relay.rooms {
-		VideoRelay__freeRoom(room)
+		VideoRelay__freeRoom(relay, room)
 	}
 	clear(&relay.rooms)
+	relay.egressBucket = {}
 	// The scratch buffers held the last fragment relayed.
 	relay.plaintext = {}
 	relay.sealed = {}
@@ -297,7 +390,7 @@ VideoRelay__removeFromRoom :: proc(relay: ^VideoRelay, roomId: int, peerId: u32)
 	for index := 0; index < len(room.streams); index += 1 {
 		stream := &room.streams[index]
 		if stream.senderPeerId == peerId {
-			delete(stream.viewers)
+			VideoRelay__freeStream(relay, stream)
 			ordered_remove(&room.streams, index)
 			index -= 1
 			continue
@@ -308,9 +401,12 @@ VideoRelay__removeFromRoom :: proc(relay: ^VideoRelay, roomId: int, peerId: u32)
 				viewerIndex -= 1
 			}
 		}
+		if len(stream.viewers) == 0 {
+			VideoRelay__freeCache(relay, stream)
+		}
 	}
 	if len(room.members) == 0 {
-		VideoRelay__freeRoom(room)
+		VideoRelay__freeRoom(relay, room)
 		delete_key(&relay.rooms, roomId)
 	}
 }
@@ -350,13 +446,15 @@ VideoRelay__findStream :: proc(
 // Replaces roomId's video route with msg's. Members without a video session (a peer that
 // disconnected after the router built the route) are skipped, and so are their streams and
 // viewer entries. A member that was in another room's route leaves it. A stream listed again with
-// the same sender, kind and streamSessionId keeps its byte bucket, ingress accounting and
-// counters, and each viewer listed again keeps its keyframe gate and frame decisions with the new
-// layer cap; a new viewer starts gated.
+// the same sender, kind and streamSessionId keeps its byte bucket, ingress accounting, counters
+// and cache, and each viewer listed again keeps its keyframe gate, frame decisions and repair
+// counts with the new layer cap; a new viewer starts gated. A stream has a cache while it has
+// viewers.
 VideoRelay_applyRoute :: proc(relay: ^VideoRelay, msg: NetworkVideoRoute) {
 	if msg.roomId <= 0 {
 		return
 	}
+	relay.maxTotalKbps = msg.maxTotalKbps
 	previous, hadPrevious := relay.rooms[msg.roomId]
 	if hadPrevious {
 		delete_key(&relay.rooms, msg.roomId)
@@ -367,7 +465,7 @@ VideoRelay_applyRoute :: proc(relay: ^VideoRelay, msg: NetworkVideoRoute) {
 		}
 	}
 	defer if hadPrevious {
-		VideoRelay__freeRoom(previous)
+		VideoRelay__freeRoom(relay, previous)
 	}
 
 	// Members still in another room's route leave it first.
@@ -390,7 +488,7 @@ VideoRelay_applyRoute :: proc(relay: ^VideoRelay, msg: NetworkVideoRoute) {
 		append(&room.members, peerId)
 	}
 	if len(room.members) == 0 {
-		VideoRelay__freeRoom(room)
+		VideoRelay__freeRoom(relay, room)
 		return
 	}
 
@@ -425,11 +523,14 @@ VideoRelay_applyRoute :: proc(relay: ^VideoRelay, msg: NetworkVideoRoute) {
 			statsSlot         = source.statsSlot,
 		}
 		stream.counters.generation = source.statsGeneration
+		sender := relay.peers[source.senderPeerId]
+		stream.sessionDropsBase = sender.drops
 		if hadPrevious {
 			if old := VideoRelay__findStream(previous, source.senderPeerId, source.kind);
 			   old != nil && old.streamSessionId == source.streamSessionId {
 				viewers := stream.viewers
 				stream = old^
+				old.cache = nil // moved, not freed with the previous room
 				stream.viewers = viewers
 				stream.senderUserId = source.senderUserId
 				stream.codec = source.codec
@@ -437,6 +538,7 @@ VideoRelay_applyRoute :: proc(relay: ^VideoRelay, msg: NetworkVideoRoute) {
 				stream.statsSlot = source.statsSlot
 				if old.counters.generation != source.statsGeneration {
 					stream.counters = {generation = source.statsGeneration}
+					stream.sessionDropsBase = sender.drops
 				}
 			}
 		}
@@ -483,14 +585,34 @@ VideoRelay_applyRoute :: proc(relay: ^VideoRelay, msg: NetworkVideoRoute) {
 		}
 		append(&stream.viewers, viewer)
 	}
+	for &stream in room.streams {
+		if len(stream.viewers) == 0 {
+			VideoRelay__freeCache(relay, &stream)
+		} else if stream.cache == nil && relay.cacheCount < VIDEO_RELAY_CACHES_MAX {
+			stream.cache = VideoRelayCache_create()
+			relay.cacheCount += 1
+		}
+	}
 	relay.rooms[msg.roomId] = room
 	// So a new stream's generation reaches its slot even before its first fragment.
 	relay.statsDirty = true
 }
 
+// Counts one dropped datagram, also for its sender when the session is known and the stream is
+// not (peer), or for the stream it belongs to (stream).
 @(private = "file")
-VideoRelay__drop :: proc(relay: ^VideoRelay, reason: VideoRelayDropReason) {
+VideoRelay__drop :: proc(
+	relay: ^VideoRelay,
+	reason: VideoRelayDropReason,
+	peer: ^VideoRelayPeer = nil,
+	stream: ^VideoRelayStream = nil,
+) {
 	relay.stats.drops[reason] += 1
+	if stream != nil {
+		stream.counters.streamDrops[reason] += 1
+	} else if peer != nil {
+		peer.drops[reason] += 1
+	}
 }
 
 // Ingress accounting for one fragment of stream (design 4.3 step 2). Returns whether it is the
@@ -626,7 +748,7 @@ VideoRelay_handleDatagram :: proc(relay: ^VideoRelay, peerId: u32, datagram: []u
 	}
 	room, roomOK := relay.rooms[sender.roomId]
 	if sender.roomId == 0 || !roomOK {
-		VideoRelay__drop(relay, .NotInRoom)
+		VideoRelay__drop(relay, .NotInRoom, sender)
 		return
 	}
 	// Both buckets before decryption, so a flood costs the server no AEAD work.
@@ -637,7 +759,7 @@ VideoRelay_handleDatagram :: proc(relay: ^VideoRelay, peerId: u32, datagram: []u
 		f64(relay.config.maxPacketsPerSecond),
 		1,
 	) {
-		VideoRelay__drop(relay, .RateLimited)
+		VideoRelay__drop(relay, .RateLimited, sender)
 		return
 	}
 	if !VideoTokenBucket_take(
@@ -646,7 +768,12 @@ VideoRelay_handleDatagram :: proc(relay: ^VideoRelay, peerId: u32, datagram: []u
 		f64(relay.config.maxKbpsPerSession) * 1000 / 8,
 		f64(len(datagram)),
 	) {
-		VideoRelay__drop(relay, .ByteLimited)
+		VideoRelay__drop(relay, .ByteLimited, sender)
+		return
+	}
+
+	if len(datagram) > 0 && datagram[0] == common.VIDEO_DATAGRAM_KIND_NACK {
+		VideoRelay__handleNack(relay, room, sender, peerId, datagram, now)
 		return
 	}
 
@@ -656,22 +783,7 @@ VideoRelay_handleDatagram :: proc(relay: ^VideoRelay, peerId: u32, datagram: []u
 		datagram,
 		relay.plaintext[:],
 	)
-	switch openResult {
-	case .Ok:
-	case .Malformed:
-		VideoRelay__drop(relay, .Malformed)
-		return
-	case .Replayed:
-		VideoRelay__drop(relay, .Replayed)
-		return
-	case .TooOld:
-		VideoRelay__drop(relay, .TooOld)
-		return
-	case .BadTag:
-		VideoRelay__drop(relay, .BadTag)
-		return
-	case .Inactive:
-		VideoRelay__drop(relay, .Inactive)
+	if !VideoRelay__opened(relay, sender, openResult) {
 		return
 	}
 
@@ -681,38 +793,40 @@ VideoRelay_handleDatagram :: proc(relay: ^VideoRelay, peerId: u32, datagram: []u
 	switch decodeResult {
 	case .Ok:
 	case .Truncated, .EmptyPayload, .PayloadTooLarge, .BadFragmentIndex:
-		VideoRelay__drop(relay, .MalformedFragment)
+		VideoRelay__drop(relay, .MalformedFragment, sender)
 		return
 	case .UnknownKind:
-		VideoRelay__drop(relay, .UnknownKind)
+		VideoRelay__drop(relay, .UnknownKind, sender)
 		return
 	case .UnknownCodec:
-		VideoRelay__drop(relay, .UnknownCodec)
+		VideoRelay__drop(relay, .UnknownCodec, sender)
 		return
 	}
+	// Only the relay says that a fragment is a repair.
+	fragment.flags &~= common.VIDEO_FRAGMENT_FLAG_RESENT
 	// A fragment sent before a room switch must not leak into the new room.
 	if int(fragment.roomId) != sender.roomId {
-		VideoRelay__drop(relay, .WrongRoom)
+		VideoRelay__drop(relay, .WrongRoom, sender)
 		return
 	}
 	stream := VideoRelay__findStream(room, peerId, fragment.kind)
 	if stream == nil {
-		VideoRelay__drop(relay, .NoStream)
+		VideoRelay__drop(relay, .NoStream, sender)
 		return
 	}
 	if fragment.codec != stream.codec {
-		VideoRelay__drop(relay, .WrongCodec)
+		VideoRelay__drop(relay, .WrongCodec, stream = stream)
 		return
 	}
 	sealedFlag := fragment.flags & common.VIDEO_FRAGMENT_FLAG_SEALED != 0
 	if room.encrypted {
 		if !sealedFlag ||
 		   (fragment.fragmentIndex == 0 && !common.videoFragmentLooksSealed(fragment.payload)) {
-			VideoRelay__drop(relay, .NotSealed)
+			VideoRelay__drop(relay, .NotSealed, stream = stream)
 			return
 		}
 	} else if sealedFlag {
-		VideoRelay__drop(relay, .UnexpectedSeal)
+		VideoRelay__drop(relay, .UnexpectedSeal, stream = stream)
 		return
 	}
 	if !VideoTokenBucket_take(
@@ -721,7 +835,7 @@ VideoRelay_handleDatagram :: proc(relay: ^VideoRelay, peerId: u32, datagram: []u
 		f64(stream.maxBytesPerSecond),
 		f64(len(fragment.payload)),
 	) {
-		VideoRelay__drop(relay, .StreamRateLimited)
+		VideoRelay__drop(relay, .StreamRateLimited, stream = stream)
 		return
 	}
 
@@ -738,10 +852,15 @@ VideoRelay_handleDatagram :: proc(relay: ^VideoRelay, peerId: u32, datagram: []u
 	)
 	if !encodeOK {
 		// Unreachable: the fragment decoded, and the buffer fits the largest server fragment.
-		VideoRelay__drop(relay, .MalformedFragment)
+		VideoRelay__drop(relay, .MalformedFragment, stream = stream)
 		return
 	}
 
+	cache := stream.cache
+	if cache != nil && newFrame && fragment.flags & common.VIDEO_FRAGMENT_FLAG_KEYFRAME != 0 {
+		VideoRelayCache_clear(cache)
+	}
+	forwarded := false
 	for &viewer in stream.viewers {
 		if viewer.peerId == peerId {
 			continue // never echo a fragment to its sender
@@ -753,21 +872,233 @@ VideoRelay_handleDatagram :: proc(relay: ^VideoRelay, peerId: u32, datagram: []u
 		if !recipientOK || recipient.roomId != sender.roomId {
 			continue
 		}
-		sealedLength, sealOK := common.sealVideoDatagram(
-			&recipient.send,
-			recipient.sessionID,
+		forwarded = true
+		sealedLength := VideoRelay__sendTo(
+			relay,
+			stream,
+			viewer.peerId,
+			recipient,
 			relay.plaintext[:outgoingLength],
-			relay.sealed[:],
 		)
-		if !sealOK || !relay.send(relay.userData, viewer.peerId, relay.sealed[:sealedLength]) {
-			relay.stats.sendFailures += 1
+		if sealedLength == 0 {
 			continue
 		}
-		relay.stats.datagramsOut += 1
-		relay.stats.bytesOut += u64(sealedLength)
-		stream.counters.fragmentsOut += 1
-		stream.counters.bytesOut += u64(sealedLength)
+		VideoTokenBucket_charge(
+			&viewer.bucket,
+			now,
+			f64(stream.maxBytesPerSecond),
+			f64(sealedLength),
+		)
+		if relay.maxTotalKbps > 0 {
+			VideoTokenBucket_charge(
+				&relay.egressBucket,
+				now,
+				f64(relay.maxTotalKbps) * 1000 / 8,
+				f64(sealedLength),
+			)
+		}
 	}
+	if forwarded && cache != nil {
+		slot := VideoRelayCache_store(cache, fragment, relay.plaintext[:outgoingLength], now)
+		// The repeats counted so far were of the fragment the slot held before. Only now: while
+		// nothing is stored that one can still be asked for.
+		for &viewer in stream.viewers {
+			videoRelayRepeatClear(&viewer.repeats, slot)
+		}
+	}
+}
+
+// Counts the result of opening a datagram of sender's. Returns whether it opened.
+@(private = "file")
+VideoRelay__opened :: proc(
+	relay: ^VideoRelay,
+	sender: ^VideoRelayPeer,
+	result: common.VideoOpenResult,
+) -> bool {
+	switch result {
+	case .Ok:
+		return true
+	case .Malformed:
+		VideoRelay__drop(relay, .Malformed, sender)
+	case .Replayed:
+		VideoRelay__drop(relay, .Replayed, sender)
+	case .TooOld:
+		VideoRelay__drop(relay, .TooOld, sender)
+	case .BadTag:
+		VideoRelay__drop(relay, .BadTag, sender)
+	case .Inactive:
+		VideoRelay__drop(relay, .Inactive, sender)
+	}
+	return false
+}
+
+// Seals plaintext, an encoded ServerVideoFragment of stream, with recipient's next sequence number
+// and sends it. Returns the datagram's size, 0 when it did not go out.
+@(private = "file")
+VideoRelay__sendTo :: proc(
+	relay: ^VideoRelay,
+	stream: ^VideoRelayStream,
+	recipientPeerId: u32,
+	recipient: ^VideoRelayPeer,
+	plaintext: []u8,
+) -> int {
+	sealedLength, sealOK := common.sealVideoDatagram(
+		&recipient.send,
+		recipient.sessionID,
+		plaintext,
+		relay.sealed[:],
+	)
+	if !sealOK || !relay.send(relay.userData, recipientPeerId, relay.sealed[:sealedLength]) {
+		relay.stats.sendFailures += 1
+		return 0
+	}
+	relay.stats.datagramsOut += 1
+	relay.stats.bytesOut += u64(sealedLength)
+	stream.counters.fragmentsOut += 1
+	stream.counters.bytesOut += u64(sealedLength)
+	return sealedLength
+}
+
+// Answers one NACK datagram of viewerPeer's, past the checks every datagram gets.
+@(private = "file")
+VideoRelay__handleNack :: proc(
+	relay: ^VideoRelay,
+	room: ^VideoRelayRoom,
+	viewerPeer: ^VideoRelayPeer,
+	viewerPeerId: u32,
+	datagram: []u8,
+	now: i64,
+) {
+	stats := &relay.stats
+	stats.nacksIn += 1
+	if !VideoTokenBucket_take(
+		&viewerPeer.nackBucket,
+		now,
+		f64(common.VIDEO_NACKS_PER_SECOND),
+		1,
+	) {
+		stats.nackDrops[.RateLimited] += 1
+		return
+	}
+	plaintextLength, openResult := common.openVideoNackDatagram(
+		&viewerPeer.receive,
+		viewerPeer.sessionID,
+		datagram,
+		relay.plaintext[:],
+	)
+	if !VideoRelay__opened(relay, viewerPeer, openResult) {
+		return
+	}
+	nack, decodeOK := common.decodeVideoNack(relay.plaintext[:plaintextLength])
+	if !decodeOK {
+		stats.nackDrops[.Malformed] += 1
+		return
+	}
+	if int(nack.roomId) != viewerPeer.roomId {
+		VideoRelay__drop(relay, .WrongRoom, viewerPeer)
+		return
+	}
+	stream: ^VideoRelayStream
+	viewer: ^VideoRelayViewer
+	for &candidate in room.streams {
+		if candidate.senderUserId != int(nack.senderUserId) || candidate.kind != nack.kind {
+			continue
+		}
+		for &watching in candidate.viewers {
+			if watching.peerId == viewerPeerId {
+				stream = &candidate
+				viewer = &watching
+			}
+		}
+	}
+	if viewer == nil {
+		stats.nackDrops[.NotWatching] += 1
+		return
+	}
+	if stream.cache != nil {
+		VideoRelayCache_expire(stream.cache, now)
+	}
+	for entry in nack.entries[:nack.entryCount] {
+		if !VideoRelay__repair(relay, stream, viewer, viewerPeer, entry, now) {
+			return // out of budget: the rest would be too
+		}
+	}
+}
+
+// Sends viewer the fragments of entry it may have and the cache still holds. Returns false once
+// a budget is empty.
+@(private = "file")
+VideoRelay__repair :: proc(
+	relay: ^VideoRelay,
+	stream: ^VideoRelayStream,
+	viewer: ^VideoRelayViewer,
+	viewerPeer: ^VideoRelayPeer,
+	entry: common.VideoNackEntry,
+	now: i64,
+) -> bool {
+	stats := &relay.stats
+	if !viewer.hasDecision || entry.frameNumber > viewer.decisionTop {
+		stats.repairSkips[.NotForwarded] += 1
+		return true
+	}
+	age := viewer.decisionTop - entry.frameNumber
+	if age >= 64 || (viewer.decisions >> age) & 1 == 0 {
+		stats.repairSkips[.NotForwarded] += 1
+		return true
+	}
+	cache := stream.cache
+	first, end: u64
+	layer: u8
+	found := false
+	if cache != nil {
+		first, end, layer, found = VideoRelayCache_findFrame(cache, entry.frameNumber)
+	}
+	if !found {
+		stats.repairSkips[.NotCached] += 1
+		return true
+	}
+	if layer > viewer.maxLayer {
+		stats.repairSkips[.AboveLayer] += 1
+		return true
+	}
+
+	firstFragment := int(entry.block) * common.VIDEO_NACK_BLOCK_FRAGMENTS
+	for position in first ..< end {
+		fragment, encoded := VideoRelayCache_at(cache, position)
+		offset := int(fragment.fragmentIndex) - firstFragment
+		if fragment.frameNumber != entry.frameNumber ||
+		   offset < 0 ||
+		   offset >= common.VIDEO_NACK_BLOCK_FRAGMENTS ||
+		   (entry.mask >> uint(offset)) & 1 == 0 {
+			continue
+		}
+		slot := int(position % VIDEO_RELAY_CACHE_FRAGMENTS)
+		if videoRelayRepeatCount(&viewer.repeats, slot) >= VIDEO_RELAY_REPEATS_MAX {
+			stats.repairSkips[.Repeated] += 1
+			continue
+		}
+		size := f64(len(encoded) + common.VIDEO_DATAGRAM_OVERHEAD)
+		egressRate := f64(relay.maxTotalKbps) * 1000 / 8
+		if relay.maxTotalKbps > 0 &&
+		   !VideoTokenBucket_has(&relay.egressBucket, now, egressRate, size) {
+			stats.repairSkips[.ServerBudget] += 1
+			return false
+		}
+		if !VideoTokenBucket_take(&viewer.bucket, now, f64(stream.maxBytesPerSecond), size) {
+			stats.repairSkips[.ViewerBudget] += 1
+			return false
+		}
+		if relay.maxTotalKbps > 0 {
+			VideoTokenBucket_charge(&relay.egressBucket, now, egressRate, size)
+		}
+		videoRelayRepeatAdd(&viewer.repeats, slot)
+		sealedLength := VideoRelay__sendTo(relay, stream, viewer.peerId, viewerPeer, encoded)
+		if sealedLength > 0 {
+			stats.fragmentsResent += 1
+			stats.bytesResent += u64(sealedLength)
+		}
+	}
+	return true
 }
 
 // The counters the network thread last published, read by the main thread: the relay's totals
@@ -788,6 +1119,23 @@ VideoRelayStats_publish :: proc(destination: ^VideoRelayStats, stats: VideoRelay
 	for reason in VideoRelayDropReason {
 		sync.atomic_store_explicit(&destination.drops[reason], stats.drops[reason], .Relaxed)
 	}
+	sync.atomic_store_explicit(&destination.nacksIn, stats.nacksIn, .Relaxed)
+	for reason in VideoRelayNackDropReason {
+		sync.atomic_store_explicit(
+			&destination.nackDrops[reason],
+			stats.nackDrops[reason],
+			.Relaxed,
+		)
+	}
+	sync.atomic_store_explicit(&destination.fragmentsResent, stats.fragmentsResent, .Relaxed)
+	sync.atomic_store_explicit(&destination.bytesResent, stats.bytesResent, .Relaxed)
+	for skip in VideoRelayRepairSkip {
+		sync.atomic_store_explicit(
+			&destination.repairSkips[skip],
+			stats.repairSkips[skip],
+			.Relaxed,
+		)
+	}
 }
 
 VideoRelayStats_load :: proc(source: ^VideoRelayStats) -> VideoRelayStats {
@@ -801,6 +1149,15 @@ VideoRelayStats_load :: proc(source: ^VideoRelayStats) -> VideoRelayStats {
 	stats.layerSkips = sync.atomic_load_explicit(&source.layerSkips, .Relaxed)
 	for reason in VideoRelayDropReason {
 		stats.drops[reason] = sync.atomic_load_explicit(&source.drops[reason], .Relaxed)
+	}
+	stats.nacksIn = sync.atomic_load_explicit(&source.nacksIn, .Relaxed)
+	for reason in VideoRelayNackDropReason {
+		stats.nackDrops[reason] = sync.atomic_load_explicit(&source.nackDrops[reason], .Relaxed)
+	}
+	stats.fragmentsResent = sync.atomic_load_explicit(&source.fragmentsResent, .Relaxed)
+	stats.bytesResent = sync.atomic_load_explicit(&source.bytesResent, .Relaxed)
+	for skip in VideoRelayRepairSkip {
+		stats.repairSkips[skip] = sync.atomic_load_explicit(&source.repairSkips[skip], .Relaxed)
 	}
 	return stats
 }
@@ -816,6 +1173,18 @@ VideoRelayStreamCounters_publish :: proc(
 	sync.atomic_store_explicit(&destination.fragmentsLost, counters.fragmentsLost, .Relaxed)
 	sync.atomic_store_explicit(&destination.fragmentsOut, counters.fragmentsOut, .Relaxed)
 	sync.atomic_store_explicit(&destination.bytesOut, counters.bytesOut, .Relaxed)
+	for reason in VideoRelayDropReason {
+		sync.atomic_store_explicit(
+			&destination.streamDrops[reason],
+			counters.streamDrops[reason],
+			.Relaxed,
+		)
+		sync.atomic_store_explicit(
+			&destination.sessionDrops[reason],
+			counters.sessionDrops[reason],
+			.Relaxed,
+		)
+	}
 	sync.atomic_store_explicit(&destination.generation, counters.generation, .Release)
 }
 
@@ -837,6 +1206,16 @@ VideoRelayStreamCounters_load :: proc(
 	counters.fragmentsLost = sync.atomic_load_explicit(&source.fragmentsLost, .Relaxed)
 	counters.fragmentsOut = sync.atomic_load_explicit(&source.fragmentsOut, .Relaxed)
 	counters.bytesOut = sync.atomic_load_explicit(&source.bytesOut, .Relaxed)
+	for reason in VideoRelayDropReason {
+		counters.streamDrops[reason] = sync.atomic_load_explicit(
+			&source.streamDrops[reason],
+			.Relaxed,
+		)
+		counters.sessionDrops[reason] = sync.atomic_load_explicit(
+			&source.sessionDrops[reason],
+			.Relaxed,
+		)
+	}
 	if sync.atomic_load_explicit(&source.generation, .Acquire) != generation {
 		return {}, false
 	}
@@ -856,7 +1235,13 @@ VideoRelay_publishStats :: proc(
 	relay.statsDirty = false
 	VideoRelayStats_publish(destination, relay.stats)
 	for _, room in relay.rooms {
-		for stream in room.streams {
+		for &stream in room.streams {
+			if sender, ok := relay.peers[stream.senderPeerId]; ok {
+				for reason in VideoRelayDropReason {
+					stream.counters.sessionDrops[reason] =
+						sender.drops[reason] - stream.sessionDropsBase[reason]
+				}
+			}
 			VideoRelayStreamCounters_publish(&streams[stream.statsSlot], stream.counters)
 		}
 	}
