@@ -544,12 +544,21 @@ viewRoomPermissions :: proc(
 		labelW := min(column.w * 0.28, ui.dp(ctx, 160))
 		cellW := (column.w - labelW - gap * f32(len(ROOM_PERMISSION_ORDER))) /
 			f32(len(ROOM_PERMISSION_ORDER))
-		header := ui.cutTop(&column, ui.lineHeight(ctx))
+		// The columns are narrower than most labels, so those wrap to a second line.
+		headerH: f32 = 0
+		for permission in ROOM_PERMISSION_ORDER {
+			label := roomPermissionLabel(permission)
+			headerH = max(headerH, ui.wrappedTextHeight(ctx, label, cellW, .Bold))
+		}
+		header := ui.cutTop(&column, headerH)
 		_ = ui.cutLeft(&header, labelW + gap)
 		for permission in ROOM_PERMISSION_ORDER {
 			cell := ui.cutLeft(&header, cellW)
 			_ = ui.cutLeft(&header, gap)
-			ui.label(ctx, cell, roomPermissionLabel(permission), ctx.theme.fgMuted, .Bold)
+			label := roomPermissionLabel(permission)
+			labelH := ui.wrappedTextHeight(ctx, label, cellW, .Bold)
+			_ = ui.cutTop(&cell, headerH - labelH)
+			ui.wrappedLabel(ctx, cell, label, ctx.theme.fgMuted, .Bold)
 		}
 		_ = ui.cutTop(&column, ui.dp(ctx, ROOM_EDITOR_LABEL_GAP))
 		for row in view.rows {

@@ -867,7 +867,7 @@ or start it with `--register` (or on a closed server, with nothing) and send `re
 | `invite-create OPTIONS [NOTE...]` | Create invites: makes a code. `OPTIONS` is `-` (one day, one use) or a comma list of `expires=SECONDS` (0 never, admins only; non-admins at most 604800), `uses=N` (0 no limit, at most 1000), `roles=ID+ID`, `room=ID` (an unencrypted invite room; its accounts are restricted to it) and `skip-approval`; the last three are for admins. The answer is `invite_created`, the only time the code is shown, or a `protocol_error`. |
 | `invite-list` | Create invites: the codes from the cache (`loaded`, `invites`), and asks for them again; the answer is `invite_list` (admins see every code, others their own). |
 | `invite-revoke INVITE_ID` | Revokes a code (admins any, others their own). Answered by `admin_result` `invite-revoke` with `inviteID`. |
-| `registration-list [all]` | Approve registrations: the requests from the cache with `pendingCount` (the badge), and asks again; `all` also lists decided ones. The answer is `registration_requests`. |
+| `registration-list [all]` | Approve registrations: the requests from the cache with `pendingCount` (the badge), and asks again; `all` also asks for the decided ones (the newest 100). The answer is `registration_requests`, exactly what the server sent; the cache also keeps decided requests from earlier answers and events. |
 | `registration-decide REQUEST_ID approve\|decline [REASON...]` | Approve registrations: decides a pending request; the reason is shown to a declined applicant. Answered by `admin_result` `registration-decide` (`requestID`) and `registration_request` to every approver; a still-connected applicant gets `registration_result` (`declined`) or `created` and `connected` at once. |
 | `registration-mode open\|invite\|approval` | Admins: sets the server's mode. Answered by `admin_result` `registration-mode`; every session gets `registration_mode`. |
 | `restrict USER_ID on\|off` | Admins: restricts an account or lifts it (lifting joins it to every Public room). Answered by `admin_result` `restricted`; the account gets `account_updated` with `isRestricted`. |
@@ -883,7 +883,7 @@ or start it with `--register` (or on a closed server, with nothing) and send `re
 | `registration_result` | `{"event":"registration_result","serverID":1,"status":"pending","message":"Your sign-up request is waiting for approval","userID":0}` (`status` `created` (`userID` the new account, followed by `connected` with `"registered":true`), `pending`, `refused` (`message` such as "This invite code is not valid"; fix the code and `register` again in the same session) or `declined` (the session ends; not retried, like a ban)) |
 | `registration_mode` | `{"event":"registration_mode","serverID":1,"mode":"invite"}` (an admin changed the mode) |
 | `invite_created` | `{"event":"invite_created","serverID":1,"invite":{"id":9,"note":"for carol","createdBy":3,"createdByNickname":"alice","createdAt":"...","expiresAt":"...","maxUses":1,"uses":0,"revoked":false,"roleIds":[],"roomId":0,"restricted":false,"skipApproval":false},"code":"0123-4567-…","link":"haychat://127.0.0.1:12345/invite/0123-4567-…?key=<server key hex>"}` (the answer to `invite-create`; `link` carries the server key this profile pinned) |
-| `invite_list` | `{"event":"invite_list","serverID":1,"invites":[…]}` (as in `invite_created`, without codes) |
+| `invite_list` | `{"event":"invite_list","serverID":1,"invites":[…]}` (as in `invite_created`, without codes; the answer to `invite-list`, and unasked when a room was deleted or made Public or Role and that revoked a code this account may list) |
 | `registration_requests` | `{"event":"registration_requests","serverID":1,"pendingCount":1,"requests":[{"id":4,"nickname":"dave","reason":"Bob's sister","status":"pending","identityPublicKey":"<hex>","inviteId":9,"inviteNote":"for carol","inviteCreatedBy":3,"createdAt":"...","decidedBy":0,"decidedAt":"","decisionReason":""}]}` (an approver's client asks for it after every `connected`, for the badge) |
 | `registration_request` | `{"event":"registration_request","serverID":1,"pendingCount":0,"request":{…}}` (a request was made, approved or declined; to every approver session; `pendingCount` is the badge) |
 | `link_pending` | `{"event":"link_pending","open":true,"kind":"invite","server":"127.0.0.1:12345","host":"127.0.0.1","port":12345,"hasKey":true,"hasCode":true,"match":"new_server","serverID":0,"error":""}` (`match` `new_server`, `pinned`, `unpinned` (the link's key will be pinned) or `key_differs` (refused, `error` says why); the code is never printed) |
@@ -1253,21 +1253,31 @@ the encryption proof) with headless clients, through the [Registration](#registr
    erin's `rooms` hold only that room, her `users` show alice but not carol or bob, bob does not
    see her, and SQL finds her restricted. Her direct message to carol is refused ("You no longer
    share a room with this person") until alice adds carol to the room; erin's `user_list` then
-   gains carol and carol receives the next message.
+   gains carol and carol receives the next message. Making the room Public revokes its code:
+   alice gets `invite_list` with it `"revoked":true`, and bob, who did not make it, gets none
+   (#164).
    7a. While erin is connected, `deploy/sql/set-restricted.sql` lifts her restriction with psql:
    erin gets `account_updated` with `isRestricted` false and `room_membership` for `#general`,
    and alice `user_updated`, without a restart (#116); restricting her again the same way
    reaches both too.
+   7b. Two requests through a code for another room: ivy's is approved while she is away, then
+   alice deletes the room. alice's `invite_list` shows the code revoked (#164), approving jack's
+   request is refused, declining it works, and ivy's next sign-in is declined by the server with
+   no account made (#115).
 8. A second server (`HAYCHAT_REGISTRATION_PROOF_PORT`, default 12346) on a database the proof
    creates and drops, in Invite only mode from the start (`set-registration-mode.sql`) and with
    `HAYCHAT_ADMIN_PUBLIC_KEY` set to boss's key: zed is told to register, boss signs in
    unrestricted, an operator code from `create-invite.sql` signs zed up, and `make-admin.sql`
    makes boss an admin.
+9. The second server again with `HAYCHAT_HANDSHAKE_IP_BURST=1` and
+   `HAYCHAT_HANDSHAKE_IP_PER_MINUTE=6` (#258): boss connects, his `reconnect` gets
+   `connect_failed` "Too many connections from your network; try again later" with
+   `"retryable":true`, and `connected` follows without another command.
 
 The proof restores the running server's registration mode when it ends, also after a failure,
-so the proofs after it find the server as it was. Step 8 needs a database role that may create
-databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev/live-proof.sh` passes
-its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
+so the proofs after it find the server as it was. Steps 8 and 9 need a database role that may
+create databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev/live-proof.sh`
+passes its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
 
 `./dev.sh live --all` runs it after the live client tests. Step 2 relies on Public rooms: a new
 account joins every Public room, and the server creates `#general` (room 1) on an empty
@@ -1428,10 +1438,18 @@ admins, below Voice. Its widget IDs take the server ID and then the user or room
 
 | Widget | Meaning |
 | --- | --- |
+| `admin-members-search`, `admin-members-clear` | The accounts' search box, and **Clear filter** while a search or filter is set (server ID only). |
+| `admin-members-role`, `admin-members-state` | The filters: a role (server, role ID; 0 "Any role", 1 "Admins") and a state (server, then 0 "Any state", 1 "Only banned", 2 "Not banned"). |
+| `admin-members-previous`, `admin-members-next` | The pager, drawn when there are more than 20 matches (server, then 0 above the list, 1 below). |
 | `admin-member-rename`, `admin-member-role`, `admin-member-kick`, `admin-member-ban` | A member's Rename…, Make admin / Remove admin, Kick… and Ban… / Unban. A disabled one draws no widget (its tooltip says why), so `click-id` on it fails. |
 | `admin-confirm-text`, `admin-confirm-lock`, `admin-confirm`, `admin-confirm-cancel` | The open confirmation under that member: its field (the new name, or the reason), Lock name (rename only, on by default), and the Rename / Kick / Ban and Cancel buttons. |
-| `admin-room-members`, `admin-room-edit`, `admin-room-delete` | A room's Members… (its Members page), Edit… (the room form) and Delete… (the room form with **Confirm delete** armed). The list holds every room on the server (`ClientAdminListRooms`, protocol 15), also those the admin is not in. |
+| `admin-room-members`, `admin-room-permissions`, `admin-room-edit`, `admin-room-delete` | A room's Members… (its Members page), Permissions… (its Permissions page; only for ManageRooms, or EditRoom in the room), Edit… (the room form) and Delete… (the room form with **Confirm delete** armed). The list holds every room on the server (`ClientAdminListRooms`, protocol 15), also those the admin is not in. |
 | `admin-room-create` | Create room… (server ID only). |
+
+Only one page of the accounts is drawn, 20 of them, so on a server with more an account is
+reached by searching for it, not by scrolling: `click-id admin-members-search 1`, `type "bob"`,
+`wait-text "1 of 40 accounts"`. A confirmation opened from a menu shows its account whatever
+page and filter are set.
 
 The server's answer to the last request ("Waiting for the server…", its sentence, or its
 refusal) is drawn under the row of the account it concerns (for example "Banned bob"), or
@@ -1468,7 +1486,8 @@ form's `admin-invite-note`, `admin-invite-expiry SERVER INDEX` (0 1 hour … 4 N
 `admin-invite-cancel`, then the code shown once with `admin-invite-copy` ("Copy"),
 `admin-invite-copy-link` ("Copy link") and `admin-invite-done`, and `admin-invite-revoke SERVER
 INVITE` per code; under **Sign-up requests** (badge text "N pending", also on the Admin heading;
-the sidebar gear reads "⚙ N"), `admin-request-approve SERVER REQUEST`, `admin-request-decline
+the sidebar gear reads "⚙ N"), `admin-requests-show SERVER N` (0 **Pending**, 1 **All**, which
+adds the decided requests, #107), `admin-request-approve SERVER REQUEST`, `admin-request-decline
 SERVER REQUEST`, then `admin-request-reason`, `admin-request-decline-confirm` and
 `admin-request-decline-cancel` (server, request); on an account row "Restricted" and
 `admin-member-unrestrict SERVER USER` ("Lift restriction"). Server settings has
@@ -1679,8 +1698,9 @@ confirmation that opens in Server settings → Admin and confirms, and bob must 
 which holds the volume slider, and mutes him for herself. Last, she edits her room to voice
 only in the room form ("This room is voice only" replaces the composer) and then to text only:
 **Join voice** disappears from its header and its menu, and bob's `rooms` must list it with
-`"roomType":1`. She opens Server settings from the rail button's menu and scrolls to the
-Admin section's rooms list. Then the access modes (protocol 15): she creates an Admin invite
+`"roomType":1`. She opens Server settings from the rail button's menu, scrolls to the
+Admin section's rooms list and opens the first room's Permissions page with its
+**Permissions…** button (#112). Then the access modes (protocol 15): she creates an Admin invite
 room from the form (`room-access 3`), invites bob from his member menu (**Invite to room…** →
 **Invite to #room**, "Added bob to #room." under the composer), and opens the room's Members
 page from its channel menu, which offers **Leave room**; bob must get `room_membership` for it
@@ -1702,13 +1722,18 @@ must find one sealed row without its text. Then the roles and registration steps
 23 and 25): before the window opens, headless erin asks to sign up with an operator code from
 `create-invite.sql` while SQL holds the server in Invite + approval mode for a moment, so her
 request waits and its ID goes into the script. alice's sidebar gear must show the approver badge
-("⚙ N"); in Server settings → Admin she makes a role with **New role…**, a name and **Create
+("⚙ N"); in Server settings → Admin she searches the accounts for bob's name in upper case
+(#70: "1 of N accounts", then "No account matches." with **Admins** on top, then **Clear
+filter**), makes a role with **New role…**, a name and **Create
 invites** (SQL must find it with that bit only), switches **Registration** to another mode and
 back (bob must print both `registration_mode` events, and the server must end in its old mode),
 makes a code with **New invite…** and **Create code** ("Copy link" is shown, then **Done**; SQL
 must find one code under her account), and, with "N pending" on **Sign-up requests**, clicks
 **Approve** on erin's request: the badge drops, the row reads "Approved", and erin, still
-connected, must print `connected` with `"registered":true` (her request is used up). Then
+connected, must print `connected` with `"registered":true` (her request is used up). She closes
+and opens Server settings again, where only pending requests are listed, and clicks **All**
+(#107): an older request that SQL made her decline must read "Declined by you · … · Reason: not
+today", and erin's must still read "Approved". Then
 the attachments (plan F4, [File Attachments](#file-attachments)): in `#general` she adds an
 8 MiB file with `attach-file` and drops a 2 GiB sparse one on the window with `drop-file`,
 which is refused before its upload and

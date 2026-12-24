@@ -1408,3 +1408,216 @@ testRoomCodeRequestWhoseRoomChangedAgainstPostgreSQL :: proc(t: ^testing.T) {
 		)
 	}
 }
+
+// #164: deleting a room, or an edit that leaves it Public or Role, revokes the room's codes in
+// the same statement and says who made them. Other rooms' codes and codes without a room stay,
+// a code already revoked keeps its time, a refused change revokes nothing, and turning the room
+// back into an invite room does not bring a code back.
+@(test)
+testRoomChangeRevokesItsCodesAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "room_change_revokes_codes")
+	admin := databaseAdminTestUser(conn, "rv-admin")
+	databaseAdminTestGrant(conn, admin)
+	other := databaseAdminTestUser(conn, "rv-other")
+	databaseAdminTestGrant(conn, other)
+	nobody := databaseAdminTestUser(conn, "rv-nobody")
+	role := registrationTestRole(conn, "rv-role", {})
+
+	// A room code made by creator (0: by an operator, with no account).
+	roomCode :: proc(
+		conn: pg.Conn,
+		roomID: int,
+		creator := 0,
+	) -> (
+		code: common.InviteCodeBytes,
+		id: int,
+	) {
+		return registrationTestCode(
+			conn,
+			"room_id, restricted, created_by_user_id",
+			fmt.tprintf("%d, true, NULLIF(%d, 0)", roomID, creator),
+		)
+	}
+	edit :: proc(
+		conn: pg.Conn,
+		actor, roomID: int,
+		access: common.RoomAccess,
+		roleID := 0,
+		encrypted := false,
+	) -> (
+		changed: bool,
+		revokedCreators: []int,
+	) {
+		request := common.DatabaseEditRoomRequest {
+			actorUserId = actor,
+			roomId      = roomID,
+			name        = fmt.tprintf("rv-edited-%d", roomID),
+			roomType    = .Chat,
+			access      = access,
+			encrypted   = encrypted,
+		}
+		defer delete(request.accessRoleIds)
+		if roleID > 0 {
+			append(&request.accessRoleIds, roleID)
+		}
+		response := databaseExecuteRequest(conn, request)
+		defer IPC__database_query_response_deinit(response)
+		result, ok := response.result.(common.DatabaseRoomMutationResult)
+		assert(response.success && ok, fmt.tprintf("expected the edit: %s", response.message))
+		return result.changed, slice.clone(
+			result.revokedInviteCreatorIDs[:],
+			context.temp_allocator,
+		)
+	}
+	remove :: proc(
+		conn: pg.Conn,
+		actor, roomID: int,
+	) -> (
+		changed: bool,
+		revokedCreators: []int,
+	) {
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseDeleteRoomRequest{actorUserId = actor, roomId = roomID},
+		)
+		defer IPC__database_query_response_deinit(response)
+		result, ok := response.result.(common.DatabaseRoomMutationResult)
+		assert(response.success && ok, fmt.tprintf("expected the delete: %s", response.message))
+		return result.changed, slice.clone(
+			result.revokedInviteCreatorIDs[:],
+			context.temp_allocator,
+		)
+	}
+	// "true" or "false" per code, in the order given, as admins see them in the invite list.
+	listed :: proc(conn: pg.Conn, actor: int, ids: ..int) -> string {
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseInviteRequest{action = .List, actorUserId = actor},
+		)
+		defer IPC__database_query_response_deinit(response)
+		result, ok := response.result.(common.DatabaseInviteResult)
+		assert(response.success && ok, fmt.tprintf("expected the list: %s", response.message))
+		revoked := make([dynamic]string, context.temp_allocator)
+		for id in ids {
+			found := false
+			for invite in result.invites {
+				if invite.id == id {
+					found = true
+					append(&revoked, invite.revoked ? "true" : "false")
+				}
+			}
+			assert(found, fmt.tprintf("expected code %d listed", id))
+		}
+		return strings.join(revoked[:], " ", context.temp_allocator)
+	}
+	expectRefused :: proc(conn: pg.Conn, code: common.InviteCodeBytes, name: string) {
+		outcome := registrationTestRegister(conn, databaseIdentityTestKey(), name, code).outcome
+		assert(
+			outcome == .InvalidCode,
+			fmt.tprintf("expected %s refused with the revoked code, got %v", name, outcome),
+		)
+	}
+
+	doomed := registrationTestRoom(conn, "rv-doomed", 2)
+	opened := registrationTestRoom(conn, "rv-opened", 3)
+	staffed := registrationTestRoom(conn, "rv-staffed", 2)
+	kept := registrationTestRoom(conn, "rv-kept", 2)
+	doomedCode, doomedFirst := roomCode(conn, doomed, admin)
+	_, doomedSecond := roomCode(conn, doomed, admin)
+	_, doomedOperator := roomCode(conn, doomed)
+	openedCode, openedID := roomCode(conn, opened, other)
+	_, staffedID := roomCode(conn, staffed, admin)
+	keptCode, keptID := roomCode(conn, kept, other)
+	_, plainID := registrationTestCode(
+		conn,
+		"created_by_user_id",
+		fmt.tprintf("%d", admin),
+	)
+	_, oldID := registrationTestCode(
+		conn,
+		"room_id, restricted, created_by_user_id, revoked_at",
+		fmt.tprintf("%d, true, %d, '2020-01-02 03:04:05+00'", doomed, other),
+	)
+
+	// A change that is refused (no permission, an unknown access role) revokes nothing.
+	changed, creators := remove(conn, nobody, doomed)
+	assert(!changed && len(creators) == 0, "expected the delete refused")
+	changed, creators = edit(conn, nobody, opened, .Public)
+	assert(!changed && len(creators) == 0, "expected the edit refused")
+	changed, creators = edit(conn, admin, staffed, .Role, roleID = 999_999)
+	assert(!changed && len(creators) == 0, "expected the unknown role refused")
+	// So does an edit that leaves the room an invite room.
+	changed, creators = edit(conn, admin, kept, .AdminInvite)
+	assert(changed && len(creators) == 0, "expected the invite room's codes kept")
+	state := listed(conn, admin, doomedFirst, openedID, staffedID, keptID, plainID)
+	assert(
+		state == "false false false false false",
+		fmt.tprintf("expected no code revoked yet, got %s", state),
+	)
+
+	// The delete revokes every code of its room, whoever made it; the foreign key then clears
+	// their room. The code revoked before keeps its time and names nobody.
+	changed, creators = remove(conn, admin, doomed)
+	assert(
+		changed && slice.equal(creators, []int{0, admin}),
+		fmt.tprintf("expected the admin's and the operator's codes revoked, got %v", creators),
+	)
+	state = listed(conn, admin, doomedFirst, doomedSecond, doomedOperator, oldID)
+	assert(state == "true true true true", fmt.tprintf("expected them listed so, got %s", state))
+	stored := databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"SELECT string_agg(COALESCE(room_id::text, 'none') || ' ' || restricted::text || " +
+			"' ' || (revoked_at = CURRENT_TIMESTAMP)::text, ', ' ORDER BY id) " +
+			"FROM invites WHERE id IN (%d, %d)",
+			doomedFirst,
+			oldID,
+		),
+	)
+	assert(
+		stored == "none true true, none true false",
+		fmt.tprintf("expected the room cleared and the old revoke kept, got %s", stored),
+	)
+	expectRefused(conn, doomedCode, "rv-late")
+
+	// Public and Role revoke too, and going back to an invite room brings nothing back.
+	changed, creators = edit(conn, admin, opened, .Public)
+	assert(
+		changed && slice.equal(creators, []int{other}),
+		fmt.tprintf("expected the Public room's code revoked, got %v", creators),
+	)
+	changed, creators = edit(conn, admin, opened, .MemberInvite)
+	assert(changed && len(creators) == 0, "expected nothing left to revoke")
+	expectRefused(conn, openedCode, "rv-reopened")
+	changed, creators = edit(conn, admin, staffed, .Role, roleID = role)
+	assert(
+		changed && slice.equal(creators, []int{admin}),
+		fmt.tprintf("expected the Role room's code revoked, got %v", creators),
+	)
+	state = listed(conn, admin, openedID, staffedID, keptID, plainID)
+	assert(
+		state == "true true false false",
+		fmt.tprintf("expected only the changed rooms' codes revoked, got %s", state),
+	)
+
+	// A code left over from before #164, for a room that was Public already, goes with the
+	// room's next edit.
+	public := registrationTestRoom(conn, "rv-public", 1)
+	_, leftoverID := roomCode(conn, public, admin)
+	changed, creators = edit(conn, admin, public, .Public)
+	assert(
+		changed && slice.equal(creators, []int{admin}) && listed(conn, admin, leftoverID) == "true",
+		fmt.tprintf("expected the leftover code revoked, got %v", creators),
+	)
+
+	// The other room's code still signs someone up, restricted to it.
+	registered := registrationTestRegister(conn, databaseIdentityTestKey(), "rv-kept-user", keptCode)
+	assert(
+		registered.outcome == .Created && registered.isRestricted,
+		fmt.tprintf("expected the kept room's code to work, got %v", registered.outcome),
+	)
+}

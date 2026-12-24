@@ -193,6 +193,7 @@ State_receiveAdminRooms :: proc(
 	rooms^ = nil
 	cache.adminRoomsLoaded = true
 	cache.adminRoomsLoading = false
+	State_roomEditorPermissionsLost(state, serverID)
 	if cache.adminRoomsStale {
 		cache.adminRoomsStale = false
 		State_requestAdminRooms(state, serverID)
@@ -229,9 +230,9 @@ State_adminRoomChanged :: proc(
 		State_forgetRoomGrants(state, serverID, roomID)
 	case .Edited:
 		State_roomEditorRoomChanged(state, serverID, roomID)
-		State_roomGrantsChanged(state, serverID, roomID)
+		State_roomGrantsChanged(state, serverID, roomID, change)
 	case .Permissions:
-		State_roomGrantsChanged(state, serverID, roomID)
+		State_roomGrantsChanged(state, serverID, roomID, change)
 	case .Created, .Members:
 	}
 	if cache.adminRoomsLoaded {

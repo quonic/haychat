@@ -194,6 +194,8 @@ State_roleDeleted :: proc(state: ^State, serverID, roleID: int) {
 	if form.serverID == serverID && form.roleEditor.open && form.roleEditor.roleID == roleID {
 		State_closeRoleEditor(state)
 	}
+	// The role's grants in every room went with it, and naming it in a save would be refused.
+	State_refreshRoomEditorGrants(state, serverID)
 }
 
 // The account stopped being an admin: the role controls go with the role.
@@ -455,6 +457,7 @@ State_openMemberRoles :: proc(state: ^State, serverID, userID: int) -> bool {
 	}
 	state.serverSettings.memberRolesUserID = userID
 	state.serverSettings.adminConfirm.scrollTo = true
+	State_noteAdminMemberActed(state, serverID, userID)
 	return true
 }
 

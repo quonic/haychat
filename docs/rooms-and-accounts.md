@@ -75,7 +75,7 @@ and [Room Permissions](#room-permissions)).
   list (for every room manager) follows other managers' changes at once: the server tells room
   managers of every room created, edited, deleted, joined or left and of every change of grants
   (`ServerAdminRoomChanged`), and the client fetches the list again; an open Permissions page
-  takes the new grants unless it has unsaved changes.
+  takes the new grants, and says so when that dropped unsaved changes.
 - **Changing the mode.** An admin may switch a room between any two modes. Switching to Public
   adds every account in the same statement (each is told it joined); switching away from Public
   keeps every member.
@@ -304,11 +304,16 @@ admins change (from the client, or `deploy/sql/set-registration-mode.sql`):
   for example "Too many sign-up attempts from your network; try again later". Everyone behind
   one NAT or proxy shares an address; operators change the limits with the
   `HAYCHAT_REGISTRATION_IP_*` variables
-  ([server-configuration.md](server-configuration.md#sign-up-limits)).
+  ([server-configuration.md](server-configuration.md#sign-up-limits)). A separate limit covers
+  every connection, signed up or not
+  ([server-configuration.md](server-configuration.md#handshake-limit)).
 - **Invite codes** are 32 symbols (20 random bytes, shown as `XXXX-XXXX-…`; dashes, spaces and
   case do not matter). The server shows a code once, when it is made, and stores only its hash.
   A code has a note, an optional expiry, an optional use limit, and can be revoked. A use counts
-  when a sign-up or a request is accepted; a declined request does not give it back.
+  when a sign-up or a request is accepted; a declined request does not give it back. A code for
+  a room is revoked by itself when the room is deleted, made Public or turned into a Role room
+  (#164): it could no longer sign anyone up. Making the room invite-only again does not bring
+  the code back; make a new one.
 - **Who makes codes:** holders of Create invites. Codes from accounts other than admins are
   plain (no roles, room or Skip approval), expire within 7 days, and at most 25 can be usable at
   once; those accounts list and revoke only their own. Admins list and revoke every code, and
@@ -568,14 +573,24 @@ newest message.
   member list on the database worker, which other requests wait for.
 - The member counts in the Admin section's list of rooms leave out accounts that signed up since
   it was last fetched, until another change to the room or reopening Server settings.
-- The Admin section lists every account of the server at once, with no search or paging.
+- The Admin section's search and pages work on the list of accounts, which the server still
+  sends whole at sign-in; the Voice section of Server settings shows all of it at once.
+- The server replaces a room's permissions as a whole and does not check what they were: of two
+  managers who save at the same moment the later one wins, and its client says so.
+- An approved sign-up request is deleted when the account is made, so **All** under Sign-up
+  requests lists such approvals only in an app that was running when they were made.
 - Bans are per account. On an Open server a banned person can come back with a new key; set the
   server to Invite only or Invite + approval to stop that.
 - A few requests still tell a restricted account that another account exists by its ID (the key
   bundle fetch, a direct conversation's mark-read refusal, voice participant names in a shared
   room).
-- The per-address sign-up limits are kept in memory only, so a restart starts them over, and
-  they see the address ENet reports: clients behind one NAT or a UDP proxy share them.
+- Codes for a room that was deleted, or made Public or a Role room, before the server revoked
+  them by itself (#164) still show as usable in the invite list. Nobody can sign up with them
+  while the room is gone or not an invite room, but they work again if the room is made one
+  before any other edit. Revoke them by hand.
+- The per-address sign-up and handshake limits are kept in memory only, so a restart starts
+  them over, and they see the address ENet reports: clients behind one NAT or a UDP proxy share
+  them.
 - Roles do not rank accounts, so kick, ban and rename cannot be delegated. Room permissions
   only allow, never deny: a room cannot take something from a role another grant gives.
 - Files are never previewed, and there is no download cache: each **Save…** downloads again. A

@@ -20,7 +20,8 @@ import "core:strings"
 //
 // Administering: approvers (ApproveRegistrations) fetch ClientListRegistrationRequests after
 // every Connected for the badge (D18: a count, no pop-up), which every
-// ServerRegistrationRequestUpdated keeps current; inviters (CreateInvites) create, list and
+// ServerRegistrationRequestUpdated keeps current; the Admin section lists the pending ones, or
+// with All (#107) the decided ones too; inviters (CreateInvites) create, list and
 // revoke codes; admins change the mode and lift restrictions. Revoke, decide, mode and
 // restriction are admin actions (admin.odin), so their answers show as the Admin section's
 // status; invite creation is answered by ServerInviteCreated, the only time the code is sent.
@@ -467,9 +468,22 @@ ServerRegistrationCache :: struct {
 	invites:         [dynamic]common.InviteSummary,
 	invitesLoaded:   bool,
 	invitesLoading:  bool,
+	// The pending requests, oldest first, then the decided ones this client knows, newest
+	// first; one decided meanwhile keeps its place until the next list. See
+	// State_receiveRegistrationRequests for what stays.
 	requests:        [dynamic]common.RegistrationRequestSummary,
 	requestsLoaded:  bool,
-	requestsLoading: bool,
+	// Lists asked for in this session and not answered yet.
+	requestsUnanswered: int,
+	// All instead of Pending is chosen (#107): the decided requests are asked for as well.
+	showDecided:      bool,
+	decidedRequested: bool, // This session asked for them
+	decidedLoaded:    bool, // and has them
+	// The server's list held its most decided requests, so older ones may be missing.
+	decidedCut:       bool,
+	// Requests decided while the list was shown: Pending keeps listing them, with what became
+	// of them, until the choice is used or Server settings opens again.
+	decidedInView:    [dynamic]int,
 	// The server's pending count (D18), from ServerRegistrationRequests and every
 	// ServerRegistrationRequestUpdated.
 	pendingCount:    int,
@@ -493,6 +507,10 @@ ServerRegistrationCache_clearRequests :: proc(cache: ^ServerRegistrationCache) {
 		common.RegistrationRequestSummary_deinit(&request)
 	}
 	clear(&cache.requests)
+	clear(&cache.decidedInView)
+	cache.decidedRequested = false
+	cache.decidedLoaded = false
+	cache.decidedCut = false
 }
 
 ServerRegistrationCache_deinit :: proc(cache: ^ServerRegistrationCache) {
@@ -500,6 +518,7 @@ ServerRegistrationCache_deinit :: proc(cache: ^ServerRegistrationCache) {
 	delete(cache.invites)
 	ServerRegistrationCache_clearRequests(cache)
 	delete(cache.requests)
+	delete(cache.decidedInView)
 	CreatedInvite_deinit(&cache.created)
 	delete(cache.createError)
 	cache^ = {}
@@ -571,9 +590,36 @@ State_requestRegistrationRequests :: proc(
 		RegistrationRequest{kind = .ListRequests, includeDecided = includeDecided},
 	)
 	if len(errorMessage) == 0 {
-		State_serverRegistrationCache(state, serverID).requestsLoading = true
+		cache := State_serverRegistrationCache(state, serverID)
+		cache.requestsUnanswered += 1
+		cache.decidedRequested ||= includeDecided
 	}
 	return errorMessage
+}
+
+// Pending or All in the Admin section's sign-up requests (#107). All asks for the decided ones
+// every time: what other approvers decided is announced only while this client is connected.
+State_showDecidedRequests :: proc(state: ^State, serverID: int, show: bool) -> string {
+	if !State_hasPermission(state, serverID, .ApproveRegistrations) {
+		return common.REGISTRATION_APPROVER_REQUIRED_MESSAGE
+	}
+	cache := State_serverRegistrationCache(state, serverID)
+	cache.showDecided = show
+	clear(&cache.decidedInView)
+	if !show {
+		return ""
+	}
+	return State_requestRegistrationRequests(state, serverID, true)
+}
+
+// The transport now signs in as another account or on another server: the requests kept from
+// before are not this one's.
+State_forgetRegistrationRequests :: proc(state: ^State, serverID: int) {
+	if index := State_serverRegistrationCacheIndex(state, serverID); index >= 0 {
+		cache := &state.serverRegistrations[index]
+		ServerRegistrationCache_clearRequests(cache)
+		cache.requestsLoaded = false
+	}
 }
 
 // Asks for the invite codes this account may see (inviters: their own; admins: every one).
@@ -592,16 +638,19 @@ State_requestInvites :: proc(state: ^State, serverID: int) -> string {
 	return errorMessage
 }
 
-// A new session: the badge count is fetched again for approvers (D18), the lists on demand.
+// A new session: the badge count is fetched again for approvers (D18), with the decided
+// requests when the Admin section shows them; the invites on demand.
 State_registrationConnected :: proc(state: ^State, serverID: int) {
 	cache := State_serverRegistrationCache(state, serverID)
 	cache.invitesLoading = false
-	cache.requestsLoading = false
+	cache.requestsUnanswered = 0
 	cache.invitesLoaded = false
 	cache.requestsLoaded = false
+	cache.decidedRequested = false
+	cache.decidedLoaded = false
 	cache.createPending = false
 	if State_hasPermission(state, serverID, .ApproveRegistrations) {
-		State_requestRegistrationRequests(state, serverID)
+		State_requestRegistrationRequests(state, serverID, cache.showDecided)
 	} else {
 		cache.pendingCount = 0
 	}
@@ -615,7 +664,7 @@ State_registrationConnectionReset :: proc(state: ^State, serverID: int) {
 	}
 	cache := &state.serverRegistrations[index]
 	cache.invitesLoading = false
-	cache.requestsLoading = false
+	cache.requestsUnanswered = 0
 	if cache.createPending {
 		cache.createPending = false
 		delete(cache.createError)
@@ -640,6 +689,7 @@ State_registrationAccountUpdated :: proc(
 	if !approves && hadApprove {
 		ServerRegistrationCache_clearRequests(cache)
 		cache.requestsLoaded = false
+		cache.showDecided = false
 		cache.pendingCount = 0
 	}
 	if !invites && hadInvites {
@@ -727,7 +777,11 @@ State_dismissCreatedInvite :: proc(state: ^State, serverID: int) {
 	}
 }
 
-// ServerRegistrationRequests: takes ownership of the requests.
+// ServerRegistrationRequests: takes ownership of the requests. The server's version of each
+// request wins, and its pending ones are all of them. Decided ones it does not list stay when
+// it was not asked for them, and approved ones always: the server deletes an approved request
+// once its account exists, and this client heard of the decision
+// (ServerRegistrationRequestUpdated).
 State_receiveRegistrationRequests :: proc(
 	state: ^State,
 	serverID: int,
@@ -738,16 +792,50 @@ State_receiveRegistrationRequests :: proc(
 		return
 	}
 	cache := State_serverRegistrationCache(state, serverID)
-	ServerRegistrationCache_clearRequests(cache)
-	delete(cache.requests)
-	cache.requests = requests^
+	pending, decided := 0, 0
+	for request in requests {
+		if request.status == .Pending {
+			pending += 1
+		} else {
+			decided += 1
+		}
+	}
+	// Only a list that was asked for with them holds decided requests. Without any it may be the
+	// answer to an earlier request for the pending ones, until nothing else is to come.
+	cache.requestsUnanswered = max(0, cache.requestsUnanswered - 1)
+	if decided > 0 || cache.decidedRequested && cache.requestsUnanswered == 0 {
+		cache.decidedLoaded = true
+	}
+	if decided > 0 {
+		cache.decidedCut = decided >= common.REGISTRATION_REQUESTS_LIST_MAX
+	}
+	listed := requests^
 	requests^ = nil
+	serverCount := len(listed)
+	for &known in cache.requests {
+		keep := known.status == .Approved || known.status == .Declined && decided == 0
+		for request in listed[:serverCount] {
+			keep &&= request.id != known.id
+		}
+		if keep {
+			append(&listed, known)
+			known = {}
+		}
+		common.RegistrationRequestSummary_deinit(&known)
+	}
+	delete(cache.requests)
+	slice.sort_by(listed[pending:], proc(a, b: common.RegistrationRequestSummary) -> bool {
+		return a.id > b.id
+	})
+	cache.requests = listed
 	cache.requestsLoaded = true
-	cache.requestsLoading = false
 	cache.pendingCount = pendingCount
 }
 
-// ServerRegistrationRequestUpdated: a request was made or decided. Takes ownership of it.
+// ServerRegistrationRequestUpdated: a request was made or decided. Takes ownership of it. A
+// decided one keeps its place, so nothing moves under the pointer of the approver who decided;
+// a new one (or one declined before and made again, which keeps its ID) goes after the last
+// pending one.
 State_registrationRequestUpdated :: proc(
 	state: ^State,
 	serverID: int,
@@ -759,16 +847,38 @@ State_registrationRequestUpdated :: proc(
 	}
 	cache := State_serverRegistrationCache(state, serverID)
 	cache.pendingCount = pendingCount
-	for &known in cache.requests {
-		if known.id == request.id {
+	updated := request^
+	request^ = {}
+	viewIndex, inView := slice.linear_search(cache.decidedInView[:], updated.id)
+	switch {
+	case updated.status == .Pending && inView:
+		ordered_remove(&cache.decidedInView, viewIndex)
+	case updated.status != .Pending && !inView:
+		append(&cache.decidedInView, updated.id)
+	}
+	if updated.status != .Pending && State_decisionFormIsFor(state, serverID, updated.id) {
+		// Another approver was faster than the reason being typed.
+		DecisionForm_close(&state.decisionForm)
+	}
+	for &known, index in cache.requests {
+		if known.id == updated.id {
+			stays := updated.status != .Pending || known.status == .Pending
 			common.RegistrationRequestSummary_deinit(&known)
-			known = request^
-			request^ = {}
-			return
+			if stays {
+				known = updated
+				return
+			}
+			ordered_remove(&cache.requests, index)
+			break
 		}
 	}
-	append(&cache.requests, request^)
-	request^ = {}
+	after := 0
+	for known, index in cache.requests {
+		if known.status == .Pending {
+			after = index + 1
+		}
+	}
+	inject_at(&cache.requests, after, updated)
 }
 
 // ServerAdminActionResult for a registration action: a revoked code shows as revoked at once.
@@ -788,7 +898,7 @@ State_registrationAdminResult :: proc(
 			}
 		}
 	case .DecideRegistration:
-		if state.decisionForm.requestID == requestID {
+		if State_decisionFormIsFor(state, serverID, requestID) {
 			DecisionForm_close(&state.decisionForm)
 		}
 	}
@@ -797,6 +907,10 @@ State_registrationAdminResult :: proc(
 // A protocol error while an invite creation is pending is its refusal.
 State_registrationProtocolError :: proc(state: ^State, serverID: int, message: string) {
 	index := State_serverRegistrationCacheIndex(state, serverID)
+	if index >= 0 {
+		// It may have refused a request list, so waiting for one could take forever.
+		state.serverRegistrations[index].requestsUnanswered = 0
+	}
 	if index >= 0 && state.serverRegistrations[index].createPending {
 		cache := &state.serverRegistrations[index]
 		cache.createPending = false
@@ -1051,6 +1165,7 @@ State_submitInviteForm :: proc(state: ^State) -> string {
 
 // The reason field under one sign-up request, for Decline… (and an optional note on Approve).
 DecisionForm :: struct {
+	serverID:  int, // Request IDs are each server's own
 	requestID: int,
 	reason:    [dynamic]u8,
 }
@@ -1062,21 +1177,29 @@ DecisionForm_deinit :: proc(form: ^DecisionForm) {
 
 DecisionForm_close :: proc(form: ^DecisionForm) {
 	clear(&form.reason)
+	form.serverID = 0
 	form.requestID = 0
 }
 
-State_openDecisionForm :: proc(state: ^State, requestID: int) {
+State_openDecisionForm :: proc(state: ^State, serverID, requestID: int) {
 	form := &state.decisionForm
-	if form.requestID != requestID {
+	if !State_decisionFormIsFor(state, serverID, requestID) {
 		clear(&form.reason)
 	}
+	form.serverID = serverID
 	form.requestID = requestID
+}
+
+// Whether the reason field is open for serverID's request requestID.
+State_decisionFormIsFor :: proc(state: ^State, serverID, requestID: int) -> bool {
+	form := &state.decisionForm
+	return form.requestID != 0 && form.serverID == serverID && form.requestID == requestID
 }
 
 // Decline in the open reason field.
 State_submitDecline :: proc(state: ^State, serverID: int) -> string {
 	form := &state.decisionForm
-	if form.requestID == 0 {
+	if form.requestID == 0 || form.serverID != serverID {
 		return "No sign-up request selected."
 	}
 	return State_decideRegistration(
@@ -1120,18 +1243,21 @@ State_registrationSettingsOpened :: proc(state: ^State, serverID: int) {
 		State_requestInvites(state, serverID)
 	}
 	if State_hasPermission(state, serverID, .ApproveRegistrations) {
+		// Every visit starts with the pending requests.
+		State_showDecidedRequests(state, serverID, false)
 		State_requestRegistrationRequests(state, serverID)
 	}
 }
 
 // Server settings closed: the invite form and the decline reason go, and so does a code shown
-// once (D9).
+// once (D9). A reconnect asks only for the pending requests again.
 State_registrationSettingsClosed :: proc(state: ^State) {
 	if state.inviteForm.open {
 		State_dismissCreatedInvite(state, state.inviteForm.serverID)
 	}
 	for &cache in state.serverRegistrations {
 		CreatedInvite_deinit(&cache.created)
+		cache.showDecided = false
 	}
 	State_closeInviteForm(state)
 	DecisionForm_close(&state.decisionForm)

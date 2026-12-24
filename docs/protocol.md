@@ -26,6 +26,12 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   `PRE_AUTH_PACKET_MAX_BYTES` (4096 bytes) and drops the peer with "Handshake packet too
   large". A `ClientHello` is about 1.4 KB (1380 bytes with a 10-byte name), so ENet sends it,
   and the 1.37 KB `ServerHello`, as two fragments.
+- **Handshake rate.** Each `ClientHello` takes a token from its network address's bucket
+  (#258, no protocol change). With none left the server answers `ServerAuthFailure` "Too many
+  connections from your network; try again later" and disconnects, before it decodes the hello
+  or does any key exchange work. Clients retry it by themselves with their usual back-off, as
+  any failure that is not about their key, name or version
+  ([server-configuration.md](server-configuration.md#handshake-limit)).
 - **Channels.** Everything runs over ENet on one UDP port. The control channel (ENet channel 1)
   carries CBOR packets and keeps a strict sequence counter; the voice channel (ENet channel 2)
   carries binary voice datagrams with a 64-packet replay window, and each datagram's kind byte
@@ -508,8 +514,10 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#room-permissions)
   permissions loses its grant), refuses a grant to an unknown or the built-in role ("Invalid
   role request") and any bit added or taken away that the requester may not grant ("You cannot
   grant a room permission you do not hold"; ManageRooms may grant SendMessages, SpeakInVoice,
-  EditRoom, AttachFiles, ShareCamera and ShareScreen). Both are answered by `ServerAdminRoomPermissions{roomId, everyone, roles,
-  accessRoleIds, myPermissions}`.
+  EditRoom, AttachFiles, ShareCamera and ShareScreen). Both are answered by
+  `ServerAdminRoomPermissions{roomId, everyone, roles, accessRoleIds, myPermissions}` with the
+  room's grants after the request, so an applied set is answered with exactly the grants it
+  set. The answers come in the order of the requests; nothing in one says which it answers.
 - Checks: a message (plaintext or sealed) needs SendMessages ("You cannot send messages in this
   room"). A voice join needs only membership; without SpeakInVoice the relay drops the session's
   frames (the `[Status]` counter `voice_drops_no_speak_permission`). Adds and removals need
@@ -549,9 +557,17 @@ with `ClientAdminListRooms`, also rooms they are not in, and so get no room even
   fetches them (`ClientAdminFetchRoomPermissions`), so each recipient reads only what the server
   lets it read. A client fetches the list once more when a change arrives while a fetch is out,
   takes a deleted room off its lists at once, and closes an Edit form open on an edited room (as
-  `ServerEditRoom` does for members). A Permissions page without unsaved changes takes the new
-  grants; one with unsaved changes keeps them and says "Someone else changed these permissions.
-  Saving replaces their change with yours."
+  `ServerEditRoom` does for members).
+- The event says neither who changed the grants nor what they were, and the requester of a
+  change gets it like everyone, after its `ServerAdminRoomPermissions`. A Permissions page
+  therefore fetches the grants on every event and compares: unchanged ones (its own save, an
+  edit of the room) leave it alone, changed ones replace what it shows, with "Changed by another
+  manager. Reloaded." when that drops unsaved changes. A save waits for every fetch of the
+  room's grants that is out, whatever asked for it. A `ServerProtocolError` does not say which
+  request it answers, so a page waiting for grants asks for them once more after one.
+  `ClientAdminSetRoomPermissions` carries no expected version, so a save that crosses another
+  one still replaces it; the event arriving before the save's own answer tells the page, which
+  says so.
 - The events members already get (`ServerEditRoom`, `ServerDeleteRoom`,
   `ServerRoomMembershipChanged`, a fresh `ServerListRooms`) are unchanged; a manager who is a
   member gets both.
@@ -618,6 +634,10 @@ D7-D19). The rules in user terms are in
   `ClientListInvites` (every code for admins, one's own otherwise) → `ServerInviteList{invites}`;
   `ClientRevokeInvite{inviteId}` (admins any, others their own) → `ServerAdminActionResult
   {RevokeInvite 7, inviteId}`. A use is counted when a sign-up or a request is accepted.
+  Deleting a room, or an edit that leaves it Public or Role, revokes the room's codes in the
+  same statement (#164, no protocol change), and turning the room back later does not bring
+  them back. The server then sends `ServerInviteList`, unasked, to every session that may list
+  one of those codes: admins, and the CreateInvites holders who made them.
 - **Requests (D14, D18):** in Invite + approval mode a valid code without skip approval makes a
   request (one per key). `ClientListRegistrationRequests{includeDecided}` (ApproveRegistrations)
   → `ServerRegistrationRequests{requests, pendingCount}`; an approver's client sends it after
