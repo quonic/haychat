@@ -952,8 +952,9 @@ the loss.
 | "Newest chain" by the last envelope instead of the first | 1 in 520 runs |
 
 The last line shows the limits of random tests. That mistake needs its own test case. Three of the
-rules are in this document because the model failed without them: the order of chains (D34), counting
-readers by the recipient list (section 8.1), and marks that name the server's history (6.2).
+rules are in this document because the model failed without them: the order of chains (D34),
+counting readers by the recipient list (section 8.1), and marks that name the server's history
+(6.2).
 
 **Not covered:** a server that lies, voice keys, forwards and Full history rooms, unchecked chain
 keys, a changed identity, a failed room log, two copies of an account, and backups. Those rules are
