@@ -409,10 +409,8 @@ testAccountAndUserUpdatesApplyWithoutReconnecting :: proc(t: ^testing.T) {
 
 @(test)
 testAdminRequestsGoThroughTheBridgeAndTrackTheAnswer :: proc(t: ^testing.T) {
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 
 	server := testRoomAdminServer(954)
 	state := testUpdateStateForServer(server)
@@ -435,8 +433,8 @@ testAdminRequestsGoThroughTheBridgeAndTrackTheAnswer :: proc(t: ^testing.T) {
 	testing.expect(
 		t,
 		strings.has_prefix(
-			State_sendAdminRenameUser(&state, server.id, 9, "ab", true),
-			"Names must have at least 3 characters",
+			State_sendAdminRenameUser(&state, server.id, 9, "a", true),
+			"Names must have at least 2 characters",
 		),
 		"expected a too-short name refused",
 	)
@@ -655,10 +653,8 @@ testAdminTransportBuildsEachRequest :: proc(t: ^testing.T) {
 
 @(test)
 testHeadlessAdminCommandsAndEvents :: proc(t: ^testing.T) {
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 
 	builder := strings.builder_make()
 	harness := testHeadlessHarness(&builder, 955)

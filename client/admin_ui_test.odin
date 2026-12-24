@@ -4,7 +4,6 @@ package client
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // The admin UI (admin_ui.odin): the Admin section of Server settings (shown only to admins,
@@ -168,10 +167,8 @@ testAdminSectionIsShownOnlyToAdmins :: proc(t: ^testing.T) {
 @(test)
 testAdminConfirmationsSendTheRightRequest :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 
 	state := adminUITestState(1103, true)
 	defer State_deinit(&state)
@@ -225,7 +222,7 @@ testAdminConfirmationsSendTheRightRequest :: proc(t: ^testing.T) {
 	// A name the server would refuse is caught here and the confirmation stays open.
 	count := adminSendBridgeTestCount
 	State_openAdminConfirm(&state, 1103, .Rename, ADMIN_UI_TEST_BOB)
-	append(&confirm.text, "ab")
+	append(&confirm.text, "a")
 	testing.expect(t, !State_submitAdminConfirm(&state), "expected a short name refused")
 	testing.expect(
 		t,
@@ -236,7 +233,7 @@ testAdminConfirmationsSendTheRightRequest :: proc(t: ^testing.T) {
 	testing.expect(
 		t,
 		view.admin.statusTone == .Error &&
-		strings.has_prefix(view.admin.status, "Names must have at least 3 characters"),
+		strings.has_prefix(view.admin.status, "Names must have at least 2 characters"),
 		fmt.tprintf("expected the reason as the status, got %q", view.admin.status),
 	)
 	State_cancelAdminConfirm(&state)
@@ -325,10 +322,8 @@ testAdminConfirmationsSendTheRightRequest :: proc(t: ^testing.T) {
 @(test)
 testRoomFormTypeSelectorSendsTheType :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&roomAdminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&roomAdminSendBridgeTestMutex)
+	testHoldLock(t, &roomAdminSendBridgeTestMutex, testRoomAdminRestore)
 	testRoomAdminUseStub()
-	defer testRoomAdminRestore()
 
 	state := adminUITestState(1104, true)
 	defer State_deinit(&state)

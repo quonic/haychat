@@ -477,13 +477,14 @@ testKeysExportMessages :: proc(t: ^testing.T, state: ^State, path: string) {
 // Makes a directory with a backup of another account with a message. Frees everything that is
 // temp-allocated (cacheTestDirectDeinit), so it comes first in a test.
 @(private = "file")
-testKeysExportOthers :: proc(prefix: string) -> (root, path: string) {
+testKeysExportOthers :: proc(t: ^testing.T, prefix: string) -> (root, path: string) {
 	name :: "messages.hckeys"
 	kept := strings.clone(configTestCreateTempDir(prefix))
 	defer delete(kept)
 	{
 		direct: CacheTestDirect
-		cacheTestDirectInit(&direct, "hc85_view_others")
+		cacheTestDirectInit(t, &direct, "hc85_view_others")
+		defer testReleaseLock(t, &directMessageSendBridgeTestMutex)
 		defer cacheTestDirectDeinit(&direct)
 		cacheTestDirectSend(&direct, "one")
 		cacheTestDirectPage(&direct, direct.rows[:])
@@ -508,7 +509,7 @@ testKeysDamaged :: proc(file: string) -> string {
 @(test)
 testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	direct: CacheTestDirect
-	cacheTestDirectInit(&direct, "hc85_view_backup")
+	cacheTestDirectInit(t, &direct, "hc85_view_backup")
 	defer cacheTestDirectDeinit(&direct)
 	outside := configTestCreateTempDir("hc85_view_backup_outside")
 	defer configTestRemovePathIfExists(outside)
@@ -547,6 +548,17 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	KeysViewTest_opened(t, &test)
 	held := "It holds the messages of 1 encrypted conversation ("
 	testing.expect(t, KeysViewTest_shows(&test, held), "expected what the backup holds")
+	// The other button goes back to the backup, but not with what is known of others (#367).
+	for text in ([]string {
+			"servers you added since then are forgotten.",
+			"What this computer knows of your contacts and encrypted rooms stays.",
+		}) {
+		testing.expectf(t, KeysViewTest_shows(&test, text), "expected %q", text)
+	}
+	KeysViewTest_scroll(&test, -100)
+	accept := "I accept that newer names and servers are forgotten"
+	testing.expectf(t, KeysViewTest_shows(&test, accept), "expected %q", accept)
+	KeysViewTest_scroll(&test, 100)
 	state.messageCache.worker.lastReport = time.tick_now()
 	KeysViewTest_clickID(t, &test, "keys-add-messages")
 	KeysViewTest_opened(t, &test)
@@ -633,7 +645,7 @@ testKeyBackupResultIsInView :: proc(t: ^testing.T) {
 @(test)
 testKeyBackupAddedIsInView :: proc(t: ^testing.T) {
 	direct: CacheTestDirect
-	cacheTestDirectInit(&direct, "hc85_view_added")
+	cacheTestDirectInit(t, &direct, "hc85_view_added")
 	defer cacheTestDirectDeinit(&direct)
 	outside := configTestCreateTempDir("hc85_view_added_outside")
 	defer configTestRemovePathIfExists(outside)
@@ -787,7 +799,7 @@ testKeyBackupAddedIsInView :: proc(t: ^testing.T) {
 @(test)
 testKeyBackupConfirmedResultIsInView :: proc(t: ^testing.T) {
 	for what in ([]string{"changed", "storage"}) {
-		root, path := testKeysExportOthers(fmt.tprintf("hc85_view_%s", what))
+		root, path := testKeysExportOthers(t, fmt.tprintf("hc85_view_%s", what))
 		defer configTestRemovePathIfExists(root)
 		state, _ := testKeysState(root, 1)
 		defer State_deinit(&state)
@@ -873,7 +885,7 @@ testKeyBackupConfirmedResultIsInView :: proc(t: ^testing.T) {
 // the first half second, and a page that asks something else holds its buttons back again.
 @(test)
 testKeyBackupHoldsClicksBack :: proc(t: ^testing.T) {
-	root, path := testKeysExportOthers("hc85_view_guard_bob")
+	root, path := testKeysExportOthers(t, "hc85_view_guard_bob")
 	defer configTestRemovePathIfExists(root)
 	state, _ := testKeysState(root, 1)
 	defer State_deinit(&state)
@@ -939,7 +951,7 @@ testKeyBackupHoldsClicksBack :: proc(t: ^testing.T) {
 // other page between the two.
 @(test)
 testKeyBackupHoldsTheNextQuestionBack :: proc(t: ^testing.T) {
-	root, path := testKeysExportOthers("hc85_view_next_bob")
+	root, path := testKeysExportOthers(t, "hc85_view_next_bob")
 	defer configTestRemovePathIfExists(root)
 	state, _ := testKeysState(root, 1)
 	defer State_deinit(&state)
@@ -982,7 +994,7 @@ testKeyBackupHoldsTheNextQuestionBack :: proc(t: ^testing.T) {
 @(test)
 testKeyBackupHoldsOnlyAddBack :: proc(t: ^testing.T) {
 	direct: CacheTestDirect
-	cacheTestDirectInit(&direct, "hc85_view_only_add")
+	cacheTestDirectInit(t, &direct, "hc85_view_only_add")
 	defer cacheTestDirectDeinit(&direct)
 	outside := configTestCreateTempDir("hc85_view_only_add_outside")
 	defer configTestRemovePathIfExists(outside)

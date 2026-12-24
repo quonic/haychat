@@ -58,10 +58,10 @@ roomLogTestPublishBridge :: proc(
 }
 
 @(private = "file")
-roomLogTestBegin :: proc() {
-	sync.mutex_lock(&roomLogSendBridgeTestMutex)
-	sync.mutex_lock(&roomAdminSendBridgeTestMutex)
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
+roomLogTestBegin :: proc(t: ^testing.T) {
+	testHoldLock(t, &roomLogSendBridgeTestMutex)
+	testHoldLock(t, &roomAdminSendBridgeTestMutex)
+	testHoldLock(t, &e2eeSendBridgeTestMutex, roomLogTestEnd)
 	roomLogSendBridge = roomLogTestBridge
 	testRoomAdminUseStub()
 	e2eeFetchBridge = roomLogTestFetchBridge
@@ -81,9 +81,6 @@ roomLogTestEnd :: proc() {
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
-	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
-	sync.mutex_unlock(&roomAdminSendBridgeTestMutex)
-	sync.mutex_unlock(&roomLogSendBridgeTestMutex)
 }
 
 @(private = "file")
@@ -300,8 +297,7 @@ roomLogTestCreateRoom :: proc(alice: ^State) -> []u8 {
 
 @(test)
 testRoomLogCreateAddAndReplay :: proc(t: ^testing.T) {
-	roomLogTestBegin()
-	defer roomLogTestEnd()
+	roomLogTestBegin(t)
 	defer free_all(context.temp_allocator)
 	_, serverKey, _ := common.generateIdentityKeyPair()
 	alice := roomLogTestState(serverKey, ROOM_LOG_TEST_ALICE, true)
@@ -402,8 +398,7 @@ testRoomLogCreateAddAndReplay :: proc(t: ^testing.T) {
 // those fetches (the server's database is away) and goes out once, by itself.
 @(test)
 testRoomLogWaitingAddGoesOutAfterRefusedFetches :: proc(t: ^testing.T) {
-	roomLogTestBegin()
-	defer roomLogTestEnd()
+	roomLogTestBegin(t)
 	defer free_all(context.temp_allocator)
 	_, serverKey, _ := common.generateIdentityKeyPair()
 	alice := roomLogTestState(serverKey, ROOM_LOG_TEST_ALICE, true)
@@ -463,8 +458,7 @@ testRoomLogWaitingAddGoesOutAfterRefusedFetches :: proc(t: ^testing.T) {
 
 @(test)
 testRoomLogRefusesWhatTheServerForges :: proc(t: ^testing.T) {
-	roomLogTestBegin()
-	defer roomLogTestEnd()
+	roomLogTestBegin(t)
 	defer free_all(context.temp_allocator)
 	_, serverKey, _ := common.generateIdentityKeyPair()
 	alice := roomLogTestState(serverKey, ROOM_LOG_TEST_ALICE, true)
@@ -527,8 +521,7 @@ testRoomLogRefusesWhatTheServerForges :: proc(t: ^testing.T) {
 
 @(test)
 testRoomLogDetectsForksRollbacksAndKeySwaps :: proc(t: ^testing.T) {
-	roomLogTestBegin()
-	defer roomLogTestEnd()
+	roomLogTestBegin(t)
 	defer free_all(context.temp_allocator)
 	_, serverKey, _ := common.generateIdentityKeyPair()
 	alice := roomLogTestState(serverKey, ROOM_LOG_TEST_ALICE, true)
@@ -601,6 +594,26 @@ testRoomLogDetectsForksRollbacksAndKeySwaps :: proc(t: ^testing.T) {
 			fmt.tprintf("expected a rollback, got %v %v", room.status, room.failure),
 		)
 	}
+	// A restored key backup knew another version 2 than this computer (keyBackupLaterHead): the
+	// head has no hash, and no log is good any more, neither of the two nor a shorter one.
+	{
+		for &known in bob.e2ee[0].store.rooms {
+			known.head.hash = {}
+		}
+		for entries in ([][][]u8{{create, addBob}, {create}}) {
+			State_removeServerRoomLogs(&bob, ROOM_LOG_TEST_SERVER)
+			roomLogTestListRoom(&bob, len(entries), true)
+			roomLogTestDeliver(&bob, 0, len(entries), ..entries)
+			room := State_findRoomLog(&bob, ROOM_LOG_TEST_SERVER, ROOM_LOG_TEST_ROOM)
+			expected := len(entries) == 2 ? common.RoomLogError.Fork : .Rollback
+			assert(
+				room.status == .Failed && room.failure == expected,
+				fmt.tprintf("expected %v, got %v %v", expected, room.status, room.failure),
+			)
+		}
+		head := KeyStore_roomHead(bob.e2ee[0].store, ROOM_LOG_TEST_ROOM)
+		assert(head == {version = 2}, fmt.tprintf("expected the head to stay, got %v", head))
+	}
 	// carol pinned alice under another key: alice's Create does not verify for her.
 	{
 		_, otherKey, _ := common.generateIdentityKeyPair()
@@ -622,8 +635,7 @@ testRoomLogDetectsForksRollbacksAndKeySwaps :: proc(t: ^testing.T) {
 
 @(test)
 testRoomLogManagersAndTheMembersPage :: proc(t: ^testing.T) {
-	roomLogTestBegin()
-	defer roomLogTestEnd()
+	roomLogTestBegin(t)
 	defer free_all(context.temp_allocator)
 	_, serverKey, _ := common.generateIdentityKeyPair()
 	ERIN :: 34
@@ -800,8 +812,7 @@ roomLogTestServerEntry :: proc(
 // and is told nobody can add.
 @(test)
 testRoomLogServerRemovesTheLastManager :: proc(t: ^testing.T) {
-	roomLogTestBegin()
-	defer roomLogTestEnd()
+	roomLogTestBegin(t)
 	defer free_all(context.temp_allocator)
 	_, serverKey, _ := common.generateIdentityKeyPair()
 	alice := roomLogTestState(serverKey, ROOM_LOG_TEST_ALICE, true)
@@ -917,8 +928,7 @@ testRoomLogServerRemovesTheLastManager :: proc(t: ^testing.T) {
 // page says the head is now lower ends the log there instead of fetching on.
 @(test)
 testRoomLogTruncatedHeadFailsOnlyLaterHeads :: proc(t: ^testing.T) {
-	roomLogTestBegin()
-	defer roomLogTestEnd()
+	roomLogTestBegin(t)
 	defer free_all(context.temp_allocator)
 	_, serverKey, _ := common.generateIdentityKeyPair()
 	alice := roomLogTestState(serverKey, ROOM_LOG_TEST_ALICE, true)

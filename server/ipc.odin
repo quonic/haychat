@@ -474,6 +474,7 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	     common.DatabaseFetchRoomKeysRequest,
 	     common.DatabaseRoomKeyRequestCheckRequest,
 	     common.DatabaseRejectRoomKeyEnvelopeRequest,
+	     common.DatabaseUnknownOutcomeRequest,
 	     common.DatabaseRoomLogRepairRequest:
 	case common.DatabaseSyncMarksRequest:
 		delete(r.marks)
@@ -526,6 +527,7 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		IPC__stored_chat_message_deinit(r.storedMessage)
 		delete(r.recipientUserIDs)
 		delete(r.previousChangeIds)
+		delete(r.previousEditChangeIds)
 	case common.DatabaseRoomHistoryResult:
 		for message in r.messages {
 			IPC__stored_chat_message_deinit(message)

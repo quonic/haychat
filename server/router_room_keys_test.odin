@@ -4,7 +4,6 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -189,9 +188,7 @@ routerRoomKeysTestOldEnvelope :: proc(
 
 @(test)
 testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterRoomKeysTest
 	routerRoomKeysTestInit(&test)
 	defer routerRoomKeysTestDeinit(&test)
@@ -414,9 +411,7 @@ routerRoomKeysTestForward :: proc(
 
 @(test)
 testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterRoomKeysTest
 	routerRoomKeysTestInit(&test)
 	defer routerRoomKeysTestDeinit(&test)
@@ -646,9 +641,7 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 
 @(test)
 testRoomChainsRouterFetchAndKeyRequests :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterRoomKeysTest
 	routerRoomKeysTestInit(&test)
 	defer routerRoomKeysTestDeinit(&test)
@@ -849,9 +842,7 @@ testRoomChainsRouterFetchAndKeyRequests :: proc(t: ^testing.T) {
 // room's key request reaches every member the check names.
 @(test)
 testRoomChainsRouterForwardsAndFullHistoryRequests :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterRoomKeysTest
 	routerRoomKeysTestInit(&test)
 	defer routerRoomKeysTestDeinit(&test)
@@ -1095,9 +1086,7 @@ testRoomChainsRouterForwardsAndFullHistoryRequests :: proc(t: ^testing.T) {
 // and is refused past ROOM_KEY_REJECTS_PER_MINUTE in a minute; a bad ID is refused.
 @(test)
 testRoomChainsRouterRejectEnvelopeIsTheSessionsAndLimited :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: RouterRoomKeysTest
 	routerRoomKeysTestInit(&test)
 	defer routerRoomKeysTestDeinit(&test)

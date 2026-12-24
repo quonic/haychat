@@ -267,7 +267,7 @@ viewMonitorPicker :: proc(state: ^State, ctx: ^ui.Context) {
 		}
 		text := fmt.tprintf(
 			"%s  (%d×%d%s)",
-			name,
+			common.nameInText(name),
 			monitor.width,
 			monitor.height,
 			monitor.primary ? ", primary" : "",

@@ -274,12 +274,12 @@ State_roomLogRepairRoomName :: proc(state: ^State, serverID, roomID: int) -> str
 		cache := &state.server_room_caches[index]
 		for entry in cache.adminRooms {
 			if entry.room.id == roomID {
-				return fmt.tprintf("#%s", entry.room.name)
+				return fmt.tprintf("#%s", common.nameInText(entry.room.name))
 			}
 		}
 		for room in cache.rooms {
 			if room.id == roomID {
-				return fmt.tprintf("#%s", room.name)
+				return fmt.tprintf("#%s", common.nameInText(room.name))
 			}
 		}
 	}

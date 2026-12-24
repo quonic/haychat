@@ -3,7 +3,6 @@ package server
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -109,9 +108,7 @@ routerKeysTestExpectProtocolError :: proc(
 
 @(test)
 testMainRouterPublishEncryptionKeyStoresAVerifiedBundleAndAnnouncesIt :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients, alicePrivateKey := routerKeysTestConnect(&h)
@@ -194,9 +191,7 @@ testMainRouterPublishEncryptionKeyStoresAVerifiedBundleAndAnnouncesIt :: proc(t:
 // goes through.
 @(test)
 testMainRouterPublishEncryptionKeyRefusesTooManyChanges :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients, alicePrivateKey := routerKeysTestConnect(&h)
@@ -248,9 +243,7 @@ testMainRouterPublishEncryptionKeyRefusesTooManyChanges :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterPublishEncryptionKeyRefusesBundlesTheSessionDidNotSign :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients, alicePrivateKey := routerKeysTestConnect(&h)
@@ -452,9 +445,7 @@ testEncryptionKeyChangesGrowBack :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterFetchUserKeysAnswersOnlyTheRequester :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients, alicePrivateKey := routerKeysTestConnect(&h)
@@ -526,9 +517,7 @@ testMainRouterFetchUserKeysAnswersOnlyTheRequester :: proc(t: ^testing.T) {
 // digestsOnly, and only the session that asked gets the digests.
 @(test)
 testMainRouterFetchUserKeyDigestsAnswersOnlyTheRequester :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients, alicePrivateKey := routerKeysTestConnect(&h)
@@ -603,9 +592,7 @@ testMainRouterFetchUserKeyDigestsAnswersOnlyTheRequester :: proc(t: ^testing.T) 
 // A digest request the database could not answer is a protocol error, like the fetch.
 @(test)
 testMainRouterFetchUserKeyDigestsReportsAFailedQuery :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients, _ := routerKeysTestConnect(&h)
@@ -638,9 +625,7 @@ testMainRouterFetchUserKeyDigestsReportsAFailedQuery :: proc(t: ^testing.T) {
 
 @(test)
 testMainRouterFetchUserKeysRefusesInvalidLists :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients, _ := routerKeysTestConnect(&h)

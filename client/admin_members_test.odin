@@ -4,7 +4,6 @@ package client
 import "../common"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // The Members table of Server settings → Admin (#70, admin_members.odin): the search, the role
@@ -268,10 +267,8 @@ testAdminMemberFilterFollowsLiveChanges :: proc(t: ^testing.T) {
 @(test)
 testAdminMemberActionKeepsItsRow :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
 	testAdminUseStub()
-	defer testAdminRestore()
 	state := adminMembersTestState(
 		1152,
 		{id = ADMIN_MEMBERS_TEST_SELF, nickname = "alice", isAdmin = true},

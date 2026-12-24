@@ -540,7 +540,8 @@ ModerationLogView :: struct {
 	sides:      []AdminInviteChoice, // id is the ModerationLogSide
 }
 
-// An account by the name it had then, with today's name when that is another one.
+// An account by the name it had then, with today's name when that is another one, for a sentence
+// (common.nameInText).
 @(private = "file")
 moderationAccountName :: proc(
 	state: ^State,
@@ -548,12 +549,17 @@ moderationAccountName :: proc(
 	name: string,
 	allocator := context.temp_allocator,
 ) -> string {
-	then := userLabel(name, userID, allocator)
+	then := common.nameInText(userLabel(name, userID, allocator), allocator)
 	user, known := State_directoryUser(state, serverID, userID)
 	if !known || len(user.nickname) == 0 || user.nickname == name || len(name) == 0 {
 		return then
 	}
-	return fmt.aprintf("%s (now %s)", then, user.nickname, allocator = allocator)
+	return fmt.aprintf(
+		"%s (now %s)",
+		then,
+		common.nameInText(user.nickname),
+		allocator = allocator,
+	)
 }
 
 // Who did it, at the start of a sentence.
@@ -573,7 +579,7 @@ moderationActorName :: proc(
 	return moderationAccountName(state, serverID, entry.actorUserId, entry.actorName, allocator)
 }
 
-// What happened, in one sentence.
+// What happened, in one sentence. actor and target are ready for it (moderationAccountName).
 moderationLogTitle :: proc(
 	actor, target: string,
 	entry: common.ModerationLogEntry,
@@ -582,6 +588,7 @@ moderationLogTitle :: proc(
 	text :: proc(allocator: mem.Allocator, format: string, args: ..any) -> string {
 		return fmt.aprintf(format, ..args, allocator = allocator)
 	}
+	newName, roleName := common.nameInText(entry.newName), common.nameInText(entry.roleName)
 	switch entry.action {
 	case .GrantAdmin:
 		return text(allocator, "%s made %s an admin", actor, target)
@@ -589,7 +596,7 @@ moderationLogTitle :: proc(
 		return text(allocator, "%s took the admin role from %s", actor, target)
 	case .Rename:
 		if len(entry.newName) > 0 {
-			return text(allocator, "%s renamed %s to %s", actor, target, entry.newName)
+			return text(allocator, "%s renamed %s to %s", actor, target, newName)
 		}
 		verb := entry.nameLocked ? "locked" : "unlocked"
 		return text(allocator, "%s %s the name of %s", actor, verb, target)
@@ -604,17 +611,17 @@ moderationLogTitle :: proc(
 	case .Unrestrict:
 		return text(allocator, "%s lifted the restriction on %s", actor, target)
 	case .CreateRole:
-		return text(allocator, "%s created the role %s", actor, entry.roleName)
+		return text(allocator, "%s created the role %s", actor, roleName)
 	case .EditRole:
-		return text(allocator, "%s edited the role %s", actor, entry.roleName)
+		return text(allocator, "%s edited the role %s", actor, roleName)
 	case .DeleteRole:
-		return text(allocator, "%s deleted the role %s", actor, entry.roleName)
+		return text(allocator, "%s deleted the role %s", actor, roleName)
 	case .MoveRole:
 		return text(
 			allocator,
 			"%s moved the role %s from place %d to place %d",
 			actor,
-			entry.roleName,
+			roleName,
 			entry.placeBefore,
 			entry.placeAfter,
 		)
@@ -659,13 +666,13 @@ moderationLogDetails :: proc(
 		)
 	case .EditRole, .SetRoles, .InviteRoles, .GrantAdmin, .RevokeAdmin:
 		if entry.action == .EditRole && len(entry.newName) > 0 {
-			line(&details, "New name", entry.newName)
+			line(&details, "New name", common.nameInText(entry.newName))
 		}
 		if len(entry.rolesAdded) > 0 {
-			line(&details, "Given", entry.rolesAdded)
+			line(&details, "Given", common.nameInText(entry.rolesAdded))
 		}
 		if len(entry.rolesRemoved) > 0 {
-			line(&details, "Taken away", entry.rolesRemoved)
+			line(&details, "Taken away", common.nameInText(entry.rolesRemoved))
 		}
 		if entry.action == .GrantAdmin || entry.action == .RevokeAdmin {
 			// Every permission, or all but those of its other roles: the title says enough.
@@ -691,7 +698,8 @@ moderationLogDetails :: proc(
 	}
 	if len(entry.roomsFailed) > 0 {
 		// Who banned the account may be no admin, and was told that an admin has to look.
-		line(&details, "Encrypted rooms that still listed them", entry.roomsFailed)
+		rooms := common.nameInText(entry.roomsFailed)
+		line(&details, "Encrypted rooms that still listed them", rooms)
 		append(&details, "Ban them again to take them out of these rooms.")
 	}
 	return details[:]
@@ -709,7 +717,7 @@ buildModerationLogFilterView :: proc(
 ) {
 	nameOf :: proc(state: ^State, serverID, userID: int, allocator: mem.Allocator) -> string {
 		user, _ := State_directoryUser(state, serverID, userID)
-		return userLabel(user.nickname, userID, allocator)
+		return common.nameInText(userLabel(user.nickname, userID, allocator), allocator)
 	}
 	if filter != {} {
 		view.personID = filter.targetUserId > 0 ? filter.targetUserId : filter.actorUserId
@@ -797,7 +805,10 @@ buildModerationLogView :: proc(
 	for entry, entryIndex in connection.moderationLog {
 		target := ""
 		if entry.targetUserId > 0 {
-			target = userLabel(entry.targetName, entry.targetUserId, allocator)
+			target = common.nameInText(
+				userLabel(entry.targetName, entry.targetUserId, allocator),
+				allocator,
+			)
 			// Its new name is in the sentence already.
 			user, known := State_directoryUser(state, serverID, entry.targetUserId)
 			if !(known && entry.action == .Rename && user.nickname == entry.newName) {

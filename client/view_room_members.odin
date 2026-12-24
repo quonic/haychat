@@ -44,11 +44,12 @@ RoomMembersClick :: struct {
 @(private = "file")
 roomMembersEncryptedLabel :: proc(row: RoomMemberRow) -> RoomMemberRow {
 	labelled := row
+	name := common.nameInText(row.label)
 	manager := row.isManager ? " (manager)" : ""
 	if len(row.keyState) > 0 {
-		labelled.label = fmt.tprintf("%s%s · %s", row.label, manager, row.keyState)
+		labelled.label = fmt.tprintf("%s%s · %s", name, manager, row.keyState)
 	} else {
-		labelled.label = fmt.tprintf("%s%s", row.label, manager)
+		labelled.label = fmt.tprintf("%s%s", name, manager)
 	}
 	return labelled
 }

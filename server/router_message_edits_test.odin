@@ -3,7 +3,6 @@ package server
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
-import "core:sync"
 import "core:testing"
 
 // Router tests for editing and deleting messages (protocol 30, router_message_edits.odin): the
@@ -165,9 +164,7 @@ editTestRoomEdit :: proc(
 // ID; the stored edit goes to every session of exactly the readers the statement named.
 @(test)
 testRouterRoomMessageEditChecksTheSignatureAndFansOutToReaders :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	sessions: EditTestSessions
@@ -277,9 +274,7 @@ testRouterRoomMessageEditChecksTheSignatureAndFansOutToReaders :: proc(t: ^testi
 // A refusal names its message, and goes only to the session that asked.
 @(test)
 testRouterMessageChangeRefusalsNameTheirMessage :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	sessions: EditTestSessions
@@ -369,9 +364,7 @@ testRouterMessageChangeRefusalsNameTheirMessage :: proc(t: ^testing.T) {
 // the tombstone, and the admin (no reader) gets the tombstone too.
 @(test)
 testRouterAdminRoomDeleteRemovesFilesAndTellsReaders :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	sessions: EditTestSessions
@@ -503,9 +496,7 @@ testRouterAdminRoomDeleteRemovesFilesAndTellsReaders :: proc(t: ^testing.T) {
 // reaches the database. A signed one does, and both sides hear the tombstone.
 @(test)
 testRouterDirectMessageDeleteNeedsTheAuthorsSignature :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	sessions: EditTestSessions
@@ -598,9 +589,7 @@ testRouterDirectMessageDeleteNeedsTheAuthorsSignature :: proc(t: ^testing.T) {
 // The edit list goes only to the session that asked for it.
 @(test)
 testRouterFetchMessageEditsAnswersTheRequester :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	sessions: EditTestSessions

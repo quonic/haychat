@@ -264,7 +264,7 @@ State_sendRoomAdminRequest :: proc(
 			return errorMessage
 		}
 		if State_roomNameTaken(state, serverID, name, request.roomID) {
-			return fmt.tprintf("A room named #%s already exists.", name)
+			return fmt.tprintf("A room named #%s already exists.", common.nameInText(name))
 		}
 		if !common.roomTypeIsSupported(request.roomType) {
 			return "Choose text, voice, or both for the room."
@@ -339,7 +339,10 @@ State_sendCreateRoom :: proc(
 			return errorMessage
 		}
 		if State_roomNameTaken(state, serverID, cleanName, 0) {
-			return fmt.tprintf("A room named #%s already exists.", cleanName)
+			return fmt.tprintf(
+				"A room named #%s already exists.",
+				common.nameInText(cleanName),
+			)
 		}
 		if !common.roomTypeIsSupported(roomType) {
 			return "Choose text, voice, or both for the room."

@@ -4,7 +4,6 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Router tests for room access modes (router_room_access.odin, protocol 15) with stubbed
@@ -82,9 +81,7 @@ routerRoomAccessTestExpectError :: proc(
 
 @(test)
 testRoomAccessRouterAddFansOutToMembersAndTheTarget :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()
@@ -148,9 +145,7 @@ testRoomAccessRouterAddFansOutToMembersAndTheTarget :: proc(t: ^testing.T) {
 
 @(test)
 testRoomAccessRouterRefusalsNameTheRule :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()
@@ -217,9 +212,7 @@ testRoomAccessRouterRefusalsNameTheRule :: proc(t: ^testing.T) {
 
 @(test)
 testRoomAccessRouterLeaveFetchAndAdminList :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()
@@ -367,9 +360,7 @@ testRoomAccessRouterLeaveFetchAndAdminList :: proc(t: ^testing.T) {
 // isMember false, and nobody is told to refresh a room list.
 @(test)
 testRoomAccessRouterCreateWithoutJoiningNotifiesNobody :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()
@@ -522,9 +513,7 @@ routerRoomAccessTestAdminChanges :: proc(
 // not; nobody else does, but for a change of grants the room's members.
 @(test)
 testRoomAccessRouterTellsRoomManagersOfEveryChange :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()

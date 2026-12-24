@@ -574,10 +574,10 @@ putString16 :: proc(data: ^[dynamic]u8, value: string) -> KeyBackupError {
 // place.
 keyBackupCheckNames :: proc(contents: ^KeyBackupContents) -> (problem: string, ok: bool) {
 	if !keyBackupDisplayNameIsValid(contents.displayName) {
-		return fmt.tprintf("your display name %q", contents.displayName), false
+		return fmt.tprintf("your display name %s", common.quoteName(contents.displayName)), false
 	}
 	for server, index in contents.servers {
-		called := fmt.tprintf("the server %q", server.name)
+		called := fmt.tprintf("the server %s", common.quoteName(server.name))
 		if len(server.name) == 0 {
 			called = fmt.tprintf("server %d in the list", index + 1)
 		}
@@ -585,10 +585,12 @@ keyBackupCheckNames :: proc(contents: ^KeyBackupContents) -> (problem: string, o
 			return fmt.tprintf("the name of %s", called), false
 		}
 		if !keyBackupTextIsPlain(server.shortName) {
-			return fmt.tprintf("the short name %q of %s", server.shortName, called), false
+			short := common.quoteName(server.shortName)
+			return fmt.tprintf("the short name %s of %s", short, called), false
 		}
 		if !keyBackupDisplayNameIsValid(server.displayName) {
-			return fmt.tprintf("your display name %q on %s", server.displayName, called), false
+			name := common.quoteName(server.displayName)
+			return fmt.tprintf("your display name %s on %s", name, called), false
 		}
 		host, _, hasServer, problem := validateServerAddress(server.host, "", true)
 		if !hasServer || len(problem) > 0 || host != server.host || !keyBackupTextIsPlain(host) {
