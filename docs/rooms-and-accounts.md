@@ -65,6 +65,8 @@ is written (#304):
   Letters of two scripts that only look alike are different ones to the server: a Cyrillic `а` in
   place of a Latin `a` makes another name. Compare the account's
   [safety number](user-guide.md#encryption-keys) when it matters who somebody is.
+  Two words from two directions are another such case: `abc אבג` and `אבג abc` are two names, and
+  can stand on the screen in the same way.
 - **Names from before this rule** are not changed in the database. Clients show them without the
   characters in question. An account's name becomes the cleaned one when its client asks for a name,
   so once you change yours or ask for it, unless another account has that. A name from before in

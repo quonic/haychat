@@ -215,6 +215,17 @@ classOf :: proc(char: rune) -> Class {
 	return .L
 }
 
+// Whether a character is drawn as its mirror image in a run from right to left (L4): brackets and
+// the commonest others. A text shaper does it by itself.
+isMirrored :: proc(char: rune) -> bool {
+	switch char {
+	case '<', '>', '«', '»', '‹', '›', '≤', '≥':
+		return true
+	}
+	_, isBracket := bracketOf(char)
+	return isBracket
+}
+
 @(private)
 bracketOf :: proc(char: rune) -> (bracket: Bracket, ok: bool) {
 	compare :: proc(bracket: Bracket, char: rune) -> slice.Ordering {
