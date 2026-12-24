@@ -69,6 +69,13 @@ testConnectFailuresAreClassifiedForRetry :: proc(t: ^testing.T) {
 		{CLIENT_INVALID_IDENTITY_MESSAGE, .InvalidIdentity, false},
 		{"timed out connecting to the server", .Unreachable, true},
 		{common.HANDSHAKE_ADDRESS_RATE_MESSAGE, .Other, true},
+		{common.ACCOUNT_CHECK_FAILED_MESSAGE, .AccountCheckFailed, false},
+		// The server's DATABASE_UNAVAILABLE_MESSAGE (server/database_connection.odin).
+		{
+			"The server cannot reach its database right now; try again in a moment",
+			.Other,
+			true,
+		},
 		{"could not reach the server", .Unreachable, true},
 		{"failed to resolve the server address", .Unreachable, true},
 		{"the server closed the connection during sign-in", .Other, true},

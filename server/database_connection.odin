@@ -29,6 +29,10 @@ import "pg"
 //   went is refused with DATABASE_ANSWER_LOST_MESSAGE: PostgreSQL may or may not have committed
 //   it, and nothing here ever runs it again. The worker runs one request at a time, so that is
 //   one request per outage.
+// - A database host that goes silent has not closed the connection. The statement under way
+//   waits, and every later request behind it, until TCP gives the connection up, about 30 s after
+//   the last sign of life (DATABASE_CONNECTION_OPTIONS). While the host still answers TCP and
+//   only PostgreSQL does not, nothing gives up: there is no limit on a statement's time.
 // - DatabaseReopener opens the next connection on a thread of its own, so a connect that takes
 //   its whole timeout delays no refusal. Before the worker gets the connection it holds the
 //   server lock again and the database is the one from before at this server's schema version
@@ -62,16 +66,20 @@ DATABASE_ANSWER_LOST_MESSAGE ::
 	"The server lost its database connection before it knew whether this worked; " +
 	"check before you try again"
 
+// Whether a request failed because the connection was away or went, and not because of what
+// PostgreSQL said to its statement, which it would say again.
+databaseFailedByOutage :: proc(response: common.DatabaseQueryResponse) -> bool {
+	return(
+		!response.success &&
+		(response.message == DATABASE_UNAVAILABLE_MESSAGE ||
+				response.message == DATABASE_ANSWER_LOST_MESSAGE) \
+	)
+}
+
 // What a refusal that never shows a statement's own error says: the outage when there was one,
-// other otherwise. Not to be freed.
+// other otherwise. Borrowed from response or other.
 databaseOutageMessage :: proc(response: common.DatabaseQueryResponse, other: string) -> string {
-	switch response.message {
-	case DATABASE_UNAVAILABLE_MESSAGE:
-		return DATABASE_UNAVAILABLE_MESSAGE
-	case DATABASE_ANSWER_LOST_MESSAGE:
-		return DATABASE_ANSWER_LOST_MESSAGE
-	}
-	return other
+	return databaseFailedByOutage(response) ? response.message : other
 }
 
 // libpq's side of a connection whose peer went away without a word: given up 30 s after the last
@@ -125,11 +133,13 @@ databaseSleepUnlessStopped :: proc(stop: ^bool, duration: time.Duration) -> bool
 
 DATABASE_SERVER_LOCK_SQL :: "SELECT pg_try_advisory_lock($1::bigint)::text"
 
-// Who holds the lock $1 in this database, for the operator. pg_locks shows a bigint key as its
-// two halves.
+// Who holds the lock $1 in this database, for the operator, and whether it is the session $2 that
+// started at $3 (empty for none). pg_locks shows a bigint key as its two halves.
 DATABASE_SERVER_LOCK_HOLDER_SQL ::
 	"SELECT l.pid::text, COALESCE(host(a.client_addr), 'a local socket'), " +
-	"COALESCE(date_trunc('second', a.backend_start)::text, 'an unknown time') " +
+	"COALESCE(date_trunc('second', a.backend_start)::text, 'an unknown time'), " +
+	"COALESCE(l.pid = $2::integer AND a.backend_start = NULLIF($3, '')::timestamptz, " +
+	"false)::text " +
 	"FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid " +
 	"WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 " +
 	"AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) " +
@@ -153,22 +163,34 @@ databaseServerLockStep :: proc(
 	return waited >= limit ? .GiveUp : .Wait
 }
 
+// The session that holds the server lock.
+DatabaseServerLockHolder :: struct {
+	// "PostgreSQL session 123 from 10.0.0.2 since 2026-12-24 10:00:00+00"; owned. Empty when
+	// nobody holds the lock any more, or PostgreSQL would not say.
+	session: string,
+	// The session this server lost with its connection, which PostgreSQL has not ended yet.
+	own:     bool,
+}
+
 DatabaseServerLockOutcome :: enum {
 	Held,
-	Refused, // another session kept it; detail names it
+	Refused, // another session kept it; holder names it
 	Failed, // the statement or the connection failed; detail says why
 	Stopped, // stop was set while it waited
 }
 
 // Takes the server lock key for conn's session, trying for at most limit while another session
-// holds it. detail is owned.
+// holds it. previous is the session this server lost, if it had one: it may hold the lock a
+// little longer. detail and holder are owned.
 databaseTakeServerLock :: proc(
 	conn: pg.Conn,
 	key: i64,
 	limit: time.Duration,
 	stop: ^bool,
+	previous := DatabaseSession{},
 ) -> (
 	outcome: DatabaseServerLockOutcome,
+	holder: DatabaseServerLockHolder,
 	detail: string,
 ) {
 	keyParam := fmt.caprintf("%d", key)
@@ -181,52 +203,103 @@ databaseTakeServerLock :: proc(
 		if result == nil || pg.result_status(result) != .Tuples_OK {
 			detail = databaseErrorLine(string(pg.error_message(conn)))
 			pg.clear(result)
-			return .Failed, detail
+			return .Failed, {}, detail
 		}
 		taken := databaseGetBool(result, 0, 0)
 		pg.clear(result)
 		switch databaseServerLockStep(taken, time.tick_since(start), limit) {
 		case .Held:
-			return .Held, ""
+			return .Held, {}, ""
 		case .GiveUp:
-			return .Refused, databaseServerLockHolder(conn, params[:])
+			return .Refused, databaseServerLockHolder(conn, keyParam, previous), ""
 		case .Wait:
 		}
 		if !waiting {
-			waiting = true
-			holder := databaseServerLockHolder(conn, params[:])
-			fmt.printfln(
-				"[Database] Another HayChat server uses this database (%s); waiting up to %v " +
-				"for it to stop",
-				holder,
-				limit,
-			)
-			delete(holder)
+			current := databaseServerLockHolder(conn, keyParam, previous)
+			defer delete(current.session)
+			// Without a holder the lock was given back since: the next attempt takes it, and
+			// there is nothing to report.
+			if len(current.session) > 0 {
+				waiting = true
+				line := databaseServerLockWaitLine(current, limit)
+				defer delete(line)
+				fmt.println(line)
+			}
 		}
 		if !databaseSleepUnlessStopped(stop, DATABASE_SERVER_LOCK_RETRY) {
-			return .Stopped, ""
+			return .Stopped, {}, ""
 		}
 	}
 }
 
-// "PostgreSQL session 123 from 10.0.0.2 since 2026-12-24 10:00:00+00". Owned.
-@(private = "file")
-databaseServerLockHolder :: proc(conn: pg.Conn, params: [][^]byte) -> string {
-	result := databaseExecParams(conn, DATABASE_SERVER_LOCK_HOLDER_SQL, params)
+databaseServerLockHolder :: proc(
+	conn: pg.Conn,
+	keyParam: cstring,
+	previous: DatabaseSession,
+) -> (
+	holder: DatabaseServerLockHolder,
+) {
+	pidParam := databaseIntParam(previous.backendPID)
+	defer delete(pidParam)
+	startParam := strings.clone_to_cstring(previous.backendStart)
+	defer delete(startParam)
+	params := [?][^]byte {
+		transmute([^]byte)keyParam,
+		transmute([^]byte)pidParam,
+		transmute([^]byte)startParam,
+	}
+	result := databaseExecParams(conn, DATABASE_SERVER_LOCK_HOLDER_SQL, params[:])
 	defer pg.clear(result)
 	if result == nil || pg.result_status(result) != .Tuples_OK || pg.n_tuples(result) == 0 {
-		return strings.clone("PostgreSQL session unknown")
+		return {}
 	}
-	return fmt.aprintf(
+	holder.session = fmt.aprintf(
 		"PostgreSQL session %s from %s since %s",
 		cstring(pg.get_value(result, 0, 0)),
 		cstring(pg.get_value(result, 0, 1)),
 		cstring(pg.get_value(result, 0, 2)),
 	)
+	holder.own = databaseGetBool(result, 0, 3)
+	return holder
 }
 
-// Why a server that found the lock taken does not start. holder is borrowed; the result is owned.
-databaseServerLockRefusal :: proc(config: ServerConfig, holder: string) -> string {
+// The log line of a server that waits for the lock. Owned.
+databaseServerLockWaitLine :: proc(
+	holder: DatabaseServerLockHolder,
+	limit: time.Duration,
+) -> string {
+	if holder.own {
+		return fmt.aprintf(
+			"[Database] The session this server lost still holds the server lock (%s); waiting " +
+			"up to %v for PostgreSQL to end it",
+			holder.session,
+			limit,
+		)
+	}
+	return fmt.aprintf(
+		"[Database] Another HayChat server uses this database (%s); waiting up to %v for it to " +
+		"stop",
+		holder.session,
+		limit,
+	)
+}
+
+// Why a server that found the lock taken does not start, or go on. Owned.
+databaseServerLockRefusal :: proc(
+	config: ServerConfig,
+	holder: DatabaseServerLockHolder,
+) -> string {
+	if holder.own {
+		return fmt.aprintf(
+			"the session this server lost still holds the server lock on the database " +
+			"%s@%s:%d/%s (%s), and PostgreSQL has not ended it",
+			config.databaseUser,
+			config.databaseURL,
+			config.databasePort,
+			config.databaseName,
+			holder.session,
+		)
+	}
 	return fmt.aprintf(
 		"another HayChat server is running on the database %s@%s:%d/%s (%s); a database serves " +
 		"one server at a time, so stop the other one first",
@@ -234,7 +307,7 @@ databaseServerLockRefusal :: proc(config: ServerConfig, holder: string) -> strin
 		config.databaseURL,
 		config.databasePort,
 		config.databaseName,
-		holder,
+		len(holder.session) > 0 ? holder.session : "PostgreSQL did not name its session",
 	)
 }
 
@@ -432,19 +505,20 @@ databaseReopenCheck :: proc(
 ) {
 	databaseSessionKeepalive(conn)
 	databaseEndSession(conn, reopener.previous)
-	outcome, detail := databaseTakeServerLock(
+	outcome, holder, detail := databaseTakeServerLock(
 		conn,
 		reopener.lockKey,
 		reopener.lockWait,
 		&reopener.stop,
+		reopener.previous,
 	)
+	defer delete(holder.session)
 	switch outcome {
 	case .Held:
 	case .Stopped:
 		return {}, .Retry, ""
 	case .Refused:
-		defer delete(detail)
-		return {}, .Stop, databaseServerLockRefusal(reopener.config^, detail)
+		return {}, .Stop, databaseServerLockRefusal(reopener.config^, holder)
 	case .Failed:
 		return databaseReopenFailed(conn, detail)
 	}
@@ -577,17 +651,18 @@ databaseWorkerStart :: proc(worker: ^DatabaseWorker, stop: ^bool) -> string {
 	}
 	worker.conn = conn
 	databaseSessionKeepalive(conn)
-	lockOutcome, lockDetail := databaseTakeServerLock(
+	lockOutcome, lockHolder, lockDetail := databaseTakeServerLock(
 		conn,
 		worker.lockKey,
 		DATABASE_SERVER_LOCK_START_WAIT,
 		stop,
 	)
+	defer delete(lockHolder.session)
 	defer delete(lockDetail)
 	switch lockOutcome {
 	case .Held:
 	case .Refused:
-		return databaseServerLockRefusal(worker.config^, lockDetail)
+		return databaseServerLockRefusal(worker.config^, lockHolder)
 	case .Failed:
 		return fmt.aprintf("could not take the database's server lock: %s", lockDetail)
 	case .Stopped:

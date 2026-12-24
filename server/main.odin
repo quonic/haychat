@@ -2023,6 +2023,27 @@ MainRouterState_sendAdminRequired :: proc(
 	MainRouterState_sendProtocolError(pm, state, peerID, "Admin permission required")
 }
 
+// Why a sign-in's identity statement let nobody in. Clients retry the outage on their own, which
+// is right for a database that is away (#276), and wait for the user after the others: a name
+// that is taken, and a statement PostgreSQL refused, which it would refuse again.
+MainRouterState_identityFailureMessage :: proc(
+	peerID: u32,
+	response: common.DatabaseQueryResponse,
+) -> string {
+	if response.success {
+		return "user identity is unavailable"
+	}
+	// A sign-in whose answer was lost is as good as refused: the next one finds its account.
+	if databaseFailedByOutage(response) {
+		return DATABASE_UNAVAILABLE_MESSAGE
+	}
+	// The operator is the only one who can do something about it.
+	line := databaseErrorLine(response.message)
+	defer delete(line)
+	fmt.eprintfln("[Main] Could not check the account of peer %d: %s", peerID, line)
+	return common.ACCOUNT_CHECK_FAILED_MESSAGE
+}
+
 MainRouterState_handleDatabaseResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -2074,13 +2095,11 @@ MainRouterState_handleDatabaseResult :: proc(
 			return
 		}
 		if !response.success || !identityOK || identity.userId <= 0 {
-			// Clients take the second sentence as "this name is taken" and wait for the user; the
-			// first they retry on their own, which is right for a database that is away (#276).
 			MainRouterState_sendAuthFailure(
 				pm,
 				state,
 				request.peerID,
-				response.success ? "user identity is unavailable" : DATABASE_UNAVAILABLE_MESSAGE,
+				MainRouterState_identityFailureMessage(request.peerID, response),
 			)
 			if session, sessionOK := MainRouterState_getPeerSession(state, request.peerID);
 			   sessionOK {
@@ -2124,6 +2143,17 @@ MainRouterState_handleDatabaseResult :: proc(
 		if MainRouterState_databaseFailed(pm, state, request.peerID, response, roomListOK) {
 			return
 		}
+		session, sessionOK := MainRouterState_getPeerSession(state, request.peerID)
+		// Voice first, as for an edit or a removal, so clients leave a room's voice before they
+		// see that it is text-only or gone.
+		if sessionOK && session.isAuthenticated {
+			MainRouterState_voiceFollowRoomList(
+				pm,
+				state,
+				session.authenticatedUserID,
+				roomList.rooms[:],
+			)
+		}
 		MainRouterState_sendPeerMessage(
 			pm,
 			state,
@@ -2131,14 +2161,7 @@ MainRouterState_handleDatabaseResult :: proc(
 			.ServerListRooms,
 			common.ServerListRoomsPayload{rooms = roomList.rooms},
 		)
-		if session, sessionOK := MainRouterState_getPeerSession(state, request.peerID);
-		   sessionOK && session.isAuthenticated {
-			MainRouterState_voiceFollowRoomList(
-				pm,
-				state,
-				session.authenticatedUserID,
-				roomList.rooms[:],
-			)
+		if sessionOK && session.isAuthenticated {
 			// Protocol 24: the account's voice sessions follow its SpeakInVoice in each room.
 			MainRouterState_voiceUpdateSpeakPermissions(
 				pm,

@@ -761,12 +761,12 @@ MainRouterState_voiceUpdateSpeakPermissions :: proc(
 	}
 }
 
-// #276: what else of voice userID's room list, which the router just sent, says about rooms with
-// a voice session: one the account is no longer a member of ends its voice there, one it is a member
-// of counts it as one, and an encrypted room's member log version is at least the list's. All of
-// it is known already unless the answer to the request that changed it was lost with the database
-// connection. The database worker answers in order, so a list is never older than a change
-// the router has heard of.
+// #276: what else of voice userID's room list, which the router is about to send, says about rooms
+// with a voice session: one that is text-only now has none, one the account is no longer a member
+// of ends its voice there, one it is a member of counts it as one, and an encrypted room's member
+// log version is at least the list's. All of it is known already unless the answer to the
+// request that changed it was lost with the database connection. The database worker answers in
+// order, so a list is never older than a change the router has heard of.
 MainRouterState_voiceFollowRoomList :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -774,7 +774,12 @@ MainRouterState_voiceFollowRoomList :: proc(
 	rooms: []common.RoomSummary,
 ) {
 	for summary in rooms {
-		if summary.encrypted && summary.id in state.voiceRooms {
+		if summary.id not_in state.voiceRooms {
+			continue
+		}
+		if !common.roomTypeAllowsVoice(summary.roomType) {
+			MainRouterState_voiceDisableRoom(pm, state, summary.id, VOICE_LEFT_TEXT_ONLY)
+		} else if summary.encrypted {
 			MainRouterState_voiceLogAdvanced(state, summary.id, summary.logVersion)
 		}
 	}

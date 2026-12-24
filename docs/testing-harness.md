@@ -227,8 +227,9 @@ the transport or server, and `failure` its kind: `Unreachable` or `Other` (both 
 `Kicked`, `Banned` (protocol 14: a banned account's sign-in), `RegistrationRequired` (a
 sign-up session the server ended, "Sign-up ended: …"), `RegistrationPending` (a session that
 ended while its request waits; `reconnect` is Check again), `RegistrationDeclined`,
-`RegistrationBusy` ("Too many sign-ups are in progress", retried), or the harness's own
-`NoServer` and `Timeout`. `retryable` is true when the worker will try again
+`RegistrationBusy` ("Too many sign-ups are in progress", retried), `AccountCheckFailed` (the
+server's database refused the statement that looks the account up; the error is in the server's
+log), or the harness's own `NoServer` and `Timeout`. `retryable` is true when the worker will try again
 in `retryInMS`; when it is false nothing retries until `reconnect` (or, at startup, the harness
 exits with code 2).
 
@@ -1338,9 +1339,12 @@ connects. If the sender is not a member of room 1 the server answers with
 2. ann and ben are connected. A second server on their database, on another UDP port, exits with
    status 1 and a `[Startup]` line that names the database. While it waits,
    `deploy/sql/make-admin.sql` makes ann an admin and messages go through.
-3. PostgreSQL ends the server's sessions (`pg_terminate_backend`) and takes no new ones. ann's
-   sends get a `protocol_error` with "The server cannot reach its database right now; try again in
-   a moment" and their `clientMessageID`, and are never stored. ben is made an admin in the
+3. While the insert of a message of ann's is under way (a trigger holds it), PostgreSQL ends the
+   server's sessions (`pg_terminate_backend`) and takes no new ones. That message gets a
+   `protocol_error` with "The server lost its database connection before it knew whether this
+   worked; check before you try again" and its `clientMessageID`, and its insert ran once and never
+   again. ann's next sends get "The server cannot reach its database right now; try again in a
+   moment" the same way, and are never stored. ben is made an admin in the
    database meanwhile. When PostgreSQL takes connections again, the same server process sends
    messages, holds the lock again, and ben gets `account_updated`.
 4. PostgreSQL is stopped for a few seconds. A room message, an encrypted direct message and an

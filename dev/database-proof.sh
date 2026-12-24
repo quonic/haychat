@@ -12,9 +12,12 @@ set -euo pipefail
 #                 that names the database. While it waits, deploy/sql/make-admin.sql makes ann an
 #                 admin and messages go through: nothing but the server takes the lock.
 #   3. sessions:  PostgreSQL ends the server's sessions (pg_terminate_backend) and takes no new
-#                 ones. ann's message is refused by its ID and never stored; ben is made an admin
-#                 in the database meanwhile. Once PostgreSQL takes connections again the same
-#                 server process sends messages, holds the lock again, and tells ben of his role.
+#                 ones, while the insert of a message of ann's is under way (a trigger holds it).
+#                 ann is told by its ID that nobody knows whether it worked, and the server never
+#                 runs it again. Her next messages are refused as never sent and are not stored;
+#                 ben is made an admin in the database meanwhile. Once PostgreSQL takes
+#                 connections again the same server process sends messages, holds the lock again,
+#                 and tells ben of his role.
 #   4. outage:    PostgreSQL is stopped for a few seconds. A message, a direct message and an
 #                 upload are refused, cat's sign-in is refused and tried again. PostgreSQL starts:
 #                 cat gets in by herself, and all three work, still without a server restart. The
@@ -64,9 +67,11 @@ declare -A client_pid=()
 declare -A client_fd=()
 declare -A server_pids=()
 
-# DATABASE_UNAVAILABLE_MESSAGE, DATABASE_SERVER_LOCK_KEY and the log lines of
-# server/database_connection.odin.
+# DATABASE_UNAVAILABLE_MESSAGE, DATABASE_ANSWER_LOST_MESSAGE, DATABASE_SERVER_LOCK_KEY and the log
+# lines of server/database_connection.odin.
 UNAVAILABLE="The server cannot reach its database right now; try again in a moment"
+ANSWER_LOST="The server lost its database connection before it knew whether this worked; "
+ANSWER_LOST+="check before you try again"
 LOCK_KEY=$((16#4861794368617402))
 LOST_LINE="[Database] Lost the database connection"
 BACK_LINE="[Database] Connected to the database again"
@@ -244,18 +249,28 @@ expect_delivery() {
 	done
 }
 
-# expect_send_refused CLIENT COMMAND...: a send, dm or dm-plain is refused with the outage's
-# message, which names it.
-expect_send_refused() {
-	local client=$1 start id
+# send_message CLIENT COMMAND...: a send, dm or dm-plain. Sets sent_id to the message's ID and
+# sent_start to the line its answer comes after.
+send_message() {
+	local client=$1
 	shift
-	start=$(lines "$client")
+	sent_start=$(lines "$client")
 	expect_ok "$client" "$@"
-	id=$(json_field "$last_result" clientMessageID)
-	[[ "$id" =~ ^[0-9a-f]{32}$ ]] || fail "\`$*\` did not go out: $last_result"
-	expect_event "$client" \
-		"^\\{\"event\":\"protocol_error\",.*\"message\":\"$UNAVAILABLE\",\"clientMessageID\":\"$id\"" \
-		"$start" "\`$*\` was not refused by its ID while the database was away"
+	sent_id=$(json_field "$last_result" clientMessageID)
+	[[ "$sent_id" =~ ^[0-9a-f]{32}$ ]] || fail "\`$*\` did not go out: $last_result"
+}
+
+# expect_refused CLIENT MESSAGE: the message send_message sent is refused by its ID with MESSAGE.
+expect_refused() {
+	expect_event "$1" \
+		"^\\{\"event\":\"protocol_error\",.*\"message\":\"$2\",\"clientMessageID\":\"$sent_id\"" \
+		"$sent_start" "message $sent_id was not refused by its ID with: $2"
+}
+
+# expect_send_refused CLIENT COMMAND...: a message sent while the database is away.
+expect_send_refused() {
+	send_message "$@"
+	expect_refused "$1" "$UNAVAILABLE"
 }
 
 # user_id CLIENT NICKNAME: the account's ID from the client's users.
@@ -363,6 +378,25 @@ expect_delivery ben "after it was refused" ann ben
 
 echo "==> [database] 3. PostgreSQL ends the server's sessions"
 start_b=$(lines ben)
+waits_before=$(log_lines main "$WAITING_LINE")
+# The insert counts itself in a sequence, which no rollback undoes, and then waits.
+cluster_psql "$proof_db" >/dev/null <<'SQL' || fail "could not make the trigger that waits"
+CREATE SEQUENCE proof_runs;
+CREATE FUNCTION proof_wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+	PERFORM nextval('proof_runs');
+	PERFORM pg_sleep(60);
+	RETURN NEW;
+END $$;
+CREATE TRIGGER proof_wait BEFORE INSERT ON chat_messages FOR EACH ROW
+	WHEN (NEW.content = 'lost message in flight') EXECUTE FUNCTION proof_wait();
+SQL
+runs="SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM proof_runs"
+send_message ann send 1 "lost message in flight"
+deadline=$((SECONDS + command_timeout_secs))
+until [[ $(cluster_psql "$proof_db" -c "$runs") == 1 ]]; do
+	((SECONDS < deadline)) || fail "ann's message did not reach PostgreSQL"
+	sleep 0.1
+done
 # One session does all of it: once the database takes no connections, no other gets in.
 cluster_psql "$proof_db" -c "UPDATE pg_database SET datallowconn = false \
 	WHERE datname = current_database()" -c "SELECT count(pg_terminate_backend(pid)) \
@@ -370,6 +404,7 @@ cluster_psql "$proof_db" -c "UPDATE pg_database SET datallowconn = false \
 	AND application_name = 'haychat-server'" -v owner="db-ben-$run_tag" \
 	-f deploy/sql/make-admin.sql >/dev/null || fail "could not end the server's sessions"
 wait_for_log main "$LOST_LINE" 1
+expect_refused ann "$ANSWER_LOST"
 expect_send_refused ann send 1 "lost message one"
 expect_send_refused ann send 1 "lost message two"
 cluster_psql postgres -c "UPDATE pg_database SET datallowconn = true WHERE datname = '$proof_db'"
@@ -382,6 +417,10 @@ held=$(cluster_psql "$proof_db" -c "SELECT count(*) FROM pg_locks l JOIN pg_stat
 	AND ((l.classid::bigint << 32) | l.objid::bigint) = $LOCK_KEY \
 	AND a.application_name = 'haychat-server'")
 [[ "$held" == 1 ]] || fail "expected the server to hold the lock again, found $held holders"
+ran=$(cluster_psql "$proof_db" -c "$runs")
+[[ "$ran" == 1 ]] || fail "the server ran the lost message's insert $ran times"
+[[ $(log_lines main "$WAITING_LINE") == "$waits_before" ]] ||
+	fail "the server took its own lost session for another server"
 
 echo "==> [database] 4. PostgreSQL stops for a few seconds"
 ben_id=$(user_id ann "db-ben-$run_tag")

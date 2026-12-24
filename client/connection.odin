@@ -81,6 +81,7 @@ ClientConnectFailureKind :: enum u8 {
 	RegistrationPending, // The sign-up request waits for approval; Check again reconnects
 	RegistrationDeclined, // An approver declined the request (shown like a ban, D16)
 	RegistrationBusy, // Too many sign-ups at once on the server: retried
+	AccountCheckFailed, // The server's database refused to look the account up
 }
 
 ClientConnection :: struct {
@@ -136,6 +137,8 @@ classifyConnectFailure :: proc(message: string) -> ClientConnectFailureKind {
 		return .InvalidName
 	case CLIENT_INVALID_IDENTITY_MESSAGE:
 		return .InvalidIdentity
+	case common.ACCOUNT_CHECK_FAILED_MESSAGE:
+		return .AccountCheckFailed
 	}
 	if strings.has_prefix(message, SERVER_BANNED_MESSAGE) {
 		return .Banned
@@ -177,7 +180,8 @@ connectFailureIsRetryable :: proc(kind: ClientConnectFailureKind) -> bool {
 	     .Banned,
 	     .RegistrationRequired,
 	     .RegistrationPending,
-	     .RegistrationDeclined:
+	     .RegistrationDeclined,
+	     .AccountCheckFailed:
 		// A kick is not undone by the next automatic reconnect a second later (D5): the
 		// client waits until the user asks to connect again.
 		return false

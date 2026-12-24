@@ -210,6 +210,9 @@ SQL_TESTS+=,server.testEnvelopeV2MigrationUpgradesVersion21AgainstPostgreSQL
 SQL_TESTS+=,server.testRemovalKindsMigrationUpgradesVersion23AgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseServerLockIsHeldByOneSessionAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerOpensItsConnectionAgainAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerNeverRunsALostStatementAgainAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAChangedSchemaAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAnotherDatabaseAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

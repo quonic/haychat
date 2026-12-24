@@ -1049,7 +1049,7 @@ MainRouterState_handleRegisteringIdentityResult :: proc(
 			state,
 			peerID,
 			.Refused,
-			databaseOutageMessage(response, DATABASE_UNAVAILABLE_MESSAGE),
+			MainRouterState_identityFailureMessage(peerID, response),
 		)
 		return
 	}

@@ -419,6 +419,10 @@ You need to do nothing afterwards. A role, a ban or a restriction you changed wi
 reaches connected clients too. At most one request can have been under way when the connection
 went; its sender is told to check whether it worked, because the server never runs it twice.
 
+A database host that goes silent without closing the connection is noticed after about 30 seconds;
+until then requests wait without an answer. A PostgreSQL that is frozen on a host that still
+answers is not given up at all: restart it.
+
 The server gives up, with `[Main] Shutting down: ...` and exit status 1, only when it must not go
 on: another server took the lock over and kept it for 60 seconds, or the database at the address
 is another one or has another schema version. systemd then starts it again, and the start says

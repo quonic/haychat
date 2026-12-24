@@ -68,19 +68,35 @@ In between:
 
 - Clients stay connected, and voice, video and file transfers in progress go on. Everything that
   needs the database is refused at once with "The server cannot reach its database right now; try
-  again in a moment"; nothing is queued. A refused message goes back to its draft. A client that
-  signs in is refused the same way and tries again by itself.
+  again in a moment". A refused message goes back to its draft. A client that signs in is refused
+  the same way and tries again by itself.
 - One request can be under way when the connection goes. PostgreSQL may or may not have carried it
   out, and the server never runs it a second time: its sender is told "The server lost its
   database connection before it knew whether this worked; check before you try again".
 - The server connects again after a pause that grows from 0.5 to 10 seconds, for as long as it
   takes. The listener does the same on its own.
 
+That holds once the connection is closed. A database host that only **goes silent** (it lost power,
+or a firewall drops its packets) does not close it, and the server does not know yet: the request
+under way waits, and so does everything that needs the database after it, without an answer. TCP
+gives the connection up about 30 seconds after the last sign of life; then the request under way
+is reported as above, the waiting ones are refused, and the server connects again. If the host
+still answers on the network and only PostgreSQL does not (a frozen process or container, a disk
+that hangs), nothing gives up: requests wait until PostgreSQL goes on, and are then carried out in
+order. Restart PostgreSQL to end such a wait. The server sets no limit on a statement's time.
+
+A sign-in that PostgreSQL itself refuses (a missing right, a damaged table) is not an outage. The
+client is told "The server could not check your account because of an error in its database; its
+operator has to look into it" and does not try again by itself, and the server logs PostgreSQL's
+error in a `[Main] Could not check the account of peer ...` line.
+
 With the new session it takes the server lock before anything else, and checks that this is the
 same database at the same schema version. Then it reads again what it keeps in memory (restricted
 accounts, roles, bans, video settings) and sends every client fresh lists, so a change made in
-between reaches them. It **stops with exit status 1** and a `[Main] Shutting down: ...` line when
-it must not go on:
+between reaches them. A line `[Database] The session this server lost still holds the server lock
+(...)` means that PostgreSQL has not ended the server's own old session yet; the server has asked
+it to and waits. It **stops with exit status 1** and a `[Main] Shutting down: ...` line when it
+must not go on:
 
 - another server took the lock and kept it for 60 seconds;
 - another database answers at the address (a restored or recreated one), or its schema version
