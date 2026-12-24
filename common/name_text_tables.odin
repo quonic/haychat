@@ -81,21 +81,25 @@ NAME_ENDING_LETTERS := [?][2]rune {
 }
 
 // The signs of India's scripts and Sinhala that take the vowel from a letter and tie it to the
-// next one (Indic_Syllabic_Category Virama).
+// next one, where a joiner chooses how. This is a choice out of Unicode's
+// Indic_Syllabic_Category Virama, which has more of them: beside those of the scripts that few
+// write today, a joiner is refused.
 @(private, rodata)
 NAME_VIRAMAS := [?]rune {
 	0x094d, 0x09cd, 0x0a4d, 0x0acd, 0x0b4d, 0x0bcd, 0x0c4d, 0x0ccd, 0x0d4d, 0x0dca,
 }
 
 // The signs that put the letter after them under the one before and show nothing themselves
-// (Indic_Syllabic_Category Invisible_Stacker), each with the block of its script's letters.
+// (Indic_Syllabic_Category Invisible_Stacker), each with the block of its script's letters, and
+// once more for a second block. No block may have letters of another script in it.
 @(private, rodata)
 NAME_STACKERS := [?][3]rune {
 	{0x1039, 0x1000, 0x109f}, // Burmese and its relatives
 	{0x17d2, 0x1780, 0x17ff}, // Khmer
 	{0x1a60, 0x1a20, 0x1aaf}, // Tai Tham
 	{0x1bab, 0x1b80, 0x1bbf}, // Sundanese
-	{0xaaf6, 0xaae0, 0xabff}, // Meetei Mayek
+	{0xaaf6, 0xaae0, 0xaaff}, // Meetei Mayek
+	{0xaaf6, 0xabc0, 0xabff},
 	{0x10a3f, 0x10a00, 0x10a5f}, // Kharoshthi
 	{0x11133, 0x11100, 0x1114f}, // Chakma
 	{0x113d0, 0x11380, 0x113ff}, // Tulu-Tigalari

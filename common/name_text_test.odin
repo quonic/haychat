@@ -236,14 +236,18 @@ testNameMarksAndForms :: proc(t: ^testing.T) {
 		"辻\U000e0101",
 		"\u8fbb\ufe00\u3007",
 		// Khmer, one with a mark before the stacker; Burmese, one with a mark before it too; Tai
-		// Tham; Mongolian with a form and with its vowel separator.
+		// Tham; Meetei Mayek with letters of its two blocks; Mongolian with a form, with its vowel
+		// separator and with both.
 		"ខ្មែរ",
 		"ម៉្យាង",
 		"စက္ကူ",
 		"အင်္ဂလိပ်",
 		"\u1a20\u1a60\u1a21",
+		"\uabc0\uaaf6\uabc1",
+		"\uaae2\uaaf6\uabc1",
 		"\u182d\u180b\u1820",
 		"\u182d\u180e\u1820",
+		"\u1828\u180b\u180e\u1820",
 		"a\u0301\u0301\u0301\u0301b\u0301\u0301\u0301\u0301",
 	}
 	for name in taken {
@@ -272,6 +276,12 @@ testNameMarksAndForms :: proc(t: ^testing.T) {
 		{"១្ម", "១ម", `"១\u17d2ម"`},
 		{"ខ្១", "ខ១", `"ខ\u17d2១"`},
 		{"ខ្្ម", "ខម", `"ខ\u17d2\u17d2ម"`},
+		// Cherokee and Ethiopic letters are between the two blocks of Meetei Mayek.
+		{"\uab7a\uaaf6\uab83\uab7a", "\uab7a\uab83\uab7a", ""},
+		{"\uabc0\uaaf6\uab01", "\uabc0\uab01", ""},
+		{"\u1828\u180e\u180e\u1820", "\u1828\u180e\u1820", ""},
+		{"\u1828\u180e\u180b\u1820", "\u1828\u180e\u1820", ""},
+		{"葛\U000e0100\u180e", "葛\U000e0100", ""},
 		{"Al\uf8ff", "Al", `"Al\uf8ff"`},
 		{"\U000e0100葛", "葛", `"\U000e0100葛"`},
 		{"葛\U000e0100\U000e0101", "葛\U000e0100", "\"葛\U000e0100" + `\U000e0101"`},
@@ -311,7 +321,8 @@ testNameCleaned :: proc(t: ^testing.T) {
 	// Whatever comes in, what is left is a name that somebody could have typed.
 	pieces := []string {
 		"a", "1", "葛", "👩", "\U0001f3f4", "\u2764", "\u0646", "\u0915", "\u094d", "\u1781",
-		"\u17d2", "\u1820", "\u180b", " ", "\u3000", "\u0301", "\u20e3", "\u200c", "\u200d",
+		"\u17d2", "\u1820", "\u180b", "\u180e", " ", "\u3000", "\u0301", "\u20e3", "\u200c",
+		"\u200d",
 		"\ufe0f", "\ufe00", "\U000e0100", "\u200b", "\u202e", "\u2066", "\u200f", "\n", "\t",
 		"\xff",
 		"\xe2\x80",

@@ -32,17 +32,19 @@ client says the name is already in use. The old name is then free for anyone.
 
 A display name has at least 3 characters and at most 32 bytes, and reads as it is written (#304):
 
-- **No characters that do not show**, such as a zero-width space, and none that turn the text
-  around them, such as a right-to-left override. The same goes for spaces at an end or two in a
-  row, and for more than four accents on one letter, which would draw over the lines above and
-  below. Some characters show nothing themselves and change how the ones beside them are drawn.
-  They stay where they do that, and are refused everywhere else, as in `Al` and `ice` with a
-  joiner between them: the joiners between emoji and between letters of Arabic, Persian, Hindi and
-  other scripts that are written with them; the selectors of the text or emoji style after a
-  character that has both, and of a form after a Chinese, Japanese or Mongolian character; and what
-  puts one letter under another in Khmer or Burmese. The client refuses such a name where it is
-  typed, and the server refuses it in an admin's rename. At sign-in and sign-up the server takes
-  those characters out instead, so nobody is locked out by a name they had yesterday.
+- **No characters that do not show**, such as a zero-width space, and none that turn the text around
+  them, such as a right-to-left override. The same goes for spaces at an end or two in a row, and
+  for more than four accents on one letter, which would draw over the lines above and below. Some
+  characters show nothing themselves and change how the ones beside them are drawn. They stay where
+  they do that, and are refused everywhere else, as in `Al` and `ice` with a joiner between them:
+  the joiners between emoji and between letters of Arabic, Persian, Hindi and other scripts that are
+  written with them; the selectors of the text or emoji style after a character that has both, and
+  of a form after a Chinese, Japanese or Mongolian character; and what puts one letter under another
+  in Khmer or Burmese. A Persian half-space (a zero-width non-joiner) after a letter that does not
+  join the next one, as in برادر‌زاده, draws nothing and is refused: leave it out when you type the
+  name. The client refuses such a name where it is typed, and the server refuses it in an admin's
+  rename. At sign-in and sign-up the server takes those characters out instead, so nobody is locked
+  out by a name they had yesterday.
 - **Names that look the same** count as the same: the server compares names without what does not
   show, without regard to case, and with characters that Unicode writes in several ways written in
   one (its NFKC form, for example wide Latin letters). Nobody can sign up as `Alice` on a server

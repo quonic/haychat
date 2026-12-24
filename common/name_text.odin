@@ -47,7 +47,8 @@ import "core:unicode/utf8"
 // ties nothing, or a style or form that the character has anyway.
 //
 // Refused though somebody may have it in a name: a joiner at the end of a word (old Malayalam
-// text; today's has letters of their own for that).
+// text; today's has letters of their own for that), and a non-joiner after a letter that joins no
+// letter after it anyway (typed in some Persian words, where it draws nothing).
 
 // Accents and other marks on one character, more than any script stacks in a name. A longer
 // stack draws over the lines above and below.
@@ -191,19 +192,12 @@ joinerIsInPlace :: proc(joiner, base, before, next: rune) -> bool {
 	)
 }
 
-// Whether a stacker is between two letters of its script.
+// Whether letter is one of the script that stacker belongs to.
 @(private = "file")
-stackerIsInPlace :: proc(stacker, base, next: rune) -> bool {
+stackerHasLetter :: proc(stacker, letter: rune) -> bool {
 	for row in NAME_STACKERS {
-		if stacker == row[0] {
-			return(
-				base >= row[1] &&
-				base <= row[2] &&
-				next >= row[1] &&
-				next <= row[2] &&
-				unicode.is_letter(base) &&
-				unicode.is_letter(next) \
-			)
+		if stacker == row[0] && letter >= row[1] && letter <= row[2] {
+			return unicode.is_letter(letter)
 		}
 	}
 	return false
@@ -283,14 +277,20 @@ NameReader_next :: proc(reader: ^NameReader) -> (part: NamePart, ok: bool) {
 	case .FormSelector:
 		inPlace = reader.before == .Shown
 		if character >= 0x180b && character <= 0x180f {
-			inPlace &&= reader.character >= 0x1820 && reader.character <= 0x18aa
+			// The vowel separator (U+180E) also follows the selector of the letter before it.
+			inPlace ||=
+				character == 0x180e &&
+				reader.before == .FormSelector &&
+				reader.character != 0x180e
+			inPlace &&= reader.base >= 0x1820 && reader.base <= 0x18aa
 		} else {
 			inPlace &&= characterIsHan(reader.character)
 		}
 	case .Stacker:
 		inPlace =
 			(reader.before == .Shown || reader.before == .Mark) &&
-			stackerIsInPlace(character, reader.base, next)
+			stackerHasLetter(character, reader.base) &&
+			stackerHasLetter(character, next)
 	}
 	if !inPlace {
 		part.kind = .Hidden
