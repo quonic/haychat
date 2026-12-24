@@ -2091,12 +2091,11 @@ SealedDirectMessagePlaintext_deinit :: proc(
 	plaintext: ^SealedDirectMessagePlaintext,
 	allocator := context.allocator,
 ) {
-	delete(plaintext.content, allocator)
-	plaintext.content = ""
+	wipeAndDeleteString(&plaintext.content, allocator)
 	for &attachment in plaintext.attachments {
 		crypto.zero_explicit(&attachment.key, size_of(attachment.key))
-		delete(attachment.name, allocator)
-		delete(attachment.mediaType, allocator)
+		wipeAndDeleteString(&attachment.name, allocator)
+		wipeAndDeleteString(&attachment.mediaType, allocator)
 	}
 	delete(plaintext.attachments)
 	plaintext.attachments = nil

@@ -11,7 +11,6 @@ import "core:crypto/x25519"
 import "core:encoding/cbor"
 import "core:encoding/endian"
 import encoding_hex "core:encoding/hex"
-import "core:strings"
 
 AUTH_IDENTITY_PRIVATE_KEY_SIZE :: ed25519.PRIVATE_KEY_SIZE
 AUTH_IDENTITY_PUBLIC_KEY_SIZE :: ed25519.PUBLIC_KEY_SIZE
@@ -671,35 +670,33 @@ constantTimeEqual :: proc(a, b: []u8) -> bool {
 	return crypto.compare_constant_time(a, b) == 1
 }
 
+// Lowercase hex. Private keys go through here on their way to config.json, so the text is
+// written straight into the returned string: no second copy goes back to the heap unwiped.
 encodeBytesToHex :: proc(data: []u8) -> string {
-	encoded, err := encoding_hex.encode(data)
-	if err != nil {
-		return ""
+	digits := "0123456789abcdef"
+	encoded := make([]u8, 2 * len(data))
+	for value, index in data {
+		encoded[2 * index] = digits[value >> 4]
+		encoded[2 * index + 1] = digits[value & 0xf]
 	}
-	defer delete(encoded)
-
-	value, cloneErr := strings.clone_from_bytes(encoded)
-	if cloneErr != nil {
-		return ""
-	}
-	return value
+	return string(encoded)
 }
 
+// Decodes hexValue into dst. dst stays untouched unless the whole value is valid hex of exactly
+// its length. Like encodeBytesToHex it makes no copy, since what it decodes may be a private key.
 decodeHexIntoBuffer :: proc(hexValue: string, dst: []u8) -> bool {
-	// decode frees its output itself and returns nil on any error, so the delete is safe.
-	// dst stays untouched unless the whole value is valid hex of exactly its length.
-	decoded, decodeErr := encoding_hex.decode(transmute([]u8)hexValue)
-	defer delete(decoded)
-	if decodeErr != nil {
+	if len(hexValue) != 2 * len(dst) {
 		return false
 	}
-
-	if len(decoded) != len(dst) {
-		return false
+	for character in transmute([]u8)hexValue {
+		switch character {
+		case '0' ..= '9', 'a' ..= 'f', 'A' ..= 'F':
+		case:
+			return false
+		}
 	}
-
-	copy(dst, decoded)
-	return true
+	_, decoded := encoding_hex.decode_into_buffer(transmute([]u8)hexValue, dst)
+	return decoded
 }
 
 identityPrivateKeyToHex :: proc(privateKeyBytes: IdentityPrivateKeyBytes) -> string {
@@ -1758,7 +1755,8 @@ sealPacketForSession :: proc(
 // WipingAllocator, so the copies cbor.unmarshal outgrows while it reads a payload of more than
 // 1 KiB are wiped too (#111). The returned payload is a block of the caller's context
 // allocator; the caller frees it with wipeAndDeleteBytes once its handler is done, and decodes
-// payloads that carry secrets with unmarshalSecretPayload (#189).
+// payloads that carry secrets with unmarshalSecretPayload (#189). An inner packet that does not
+// decode is freed and wiped here, with the part of its payload that did (#197).
 openPacketForSession :: proc(state: ^TransportState, outerPacket: Packet) -> (Packet, bool) {
 	if !TransportState_canEncrypt(state) {
 		return {}, false
@@ -1768,10 +1766,11 @@ openPacketForSession :: proc(state: ^TransportState, outerPacket: Packet) -> (Pa
 	}
 
 	envelope: EncryptedPacket
-	if cbor.unmarshal(outerPacket.payload, &envelope) != nil {
+	envelopeErr := cbor.unmarshal(outerPacket.payload, &envelope)
+	defer delete(envelope.ciphertext)
+	if envelopeErr != nil {
 		return {}, false
 	}
-	defer delete(envelope.ciphertext)
 
 	if !constantTimeEqual(envelope.sessionID[:], state.sessionID[:]) {
 		return {}, false
@@ -1813,6 +1812,7 @@ openPacketForSession :: proc(state: ^TransportState, outerPacket: Packet) -> (Pa
 		temp_allocator = wipingAllocator,
 	)
 	if decodeErr != nil {
+		wipeAndDeleteBytes(&innerPacket.payload)
 		return {}, false
 	}
 

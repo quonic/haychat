@@ -891,9 +891,23 @@ unchanged.
 
 ### 7.4 Losing `config.json`
 
-The encryption key lives only in `config.json`. A user who loses it gets a new identity, so a new
-account (0.1), and loses every encrypted message; the user guide says so next to the existing
-warning about the identity key. Section 11 lists key backup as a later step.
+The encryption key lives only in `config.json`. A user who loses it and has no key backup gets a
+new identity, so a new account (0.1), and loses every encrypted message; the user guide says so
+next to the existing warning about the identity key.
+
+A key backup (#84, client only) is one file sealed under a passphrase (argon2id, then
+XChaCha20-Poly1305; the layout is at the top of `client/key_backup.odin`). It carries the identity
+key, the X25519 and ML-KEM keys, the server list with its pinned server keys, and every server's
+key store without the chain cache: pins, verified flags, no-downgrade flags and verified room log
+heads. A restore therefore never falls back to trust on first use for anyone the backup knows,
+nor for the server itself. An old backup ends in the normal flows: room logs catch up from the
+backup's head (a head the server no longer has is a fork or a rollback as ever), and the bundle
+is signed again with a newer `createdAt`, because contacts refuse one older than their pin (3.4)
+while the server hands out whichever bundle was published last. When the account's encryption
+key changed after the backup, contacts see "set up encryption again". If the install with the
+newer key goes on running next to the restored one, its bundle is now the older of the two: once
+it publishes it, contacts refuse it as a rollback (3.4) and cannot send to the account until the
+restored install publishes again.
 
 ## 8. Voice (later phase)
 
@@ -991,8 +1005,8 @@ on 2026-12-24.
 
 - **Forward secrecy (#85):** a local encrypted message cache, then deleting chain and message keys
   after use, and shorter chains.
-- **Key backup (#84):** the encryption and identity keys exported under a passphrase (`argon2id`),
-  so a lost `config.json` is recoverable.
+- **Key backup (#84):** done, see 7.4. Not built: an admin moving an account to a new identity key
+  for someone who has no backup.
 - **More than one device per account (#86)**, each with its own keys: today a second device is a
   copy of the profile.
 - **MLS (RFC 9420, #268)** for post-compromise security and larger rooms, as a native Odin
@@ -1108,7 +1122,8 @@ and messages (E4b).
   the way a conversation works.
 - **Manager confusion.** Admins, managers and members are three different things in an encrypted
   room. The Members page shows all three, and the client says who to ask when someone may not add.
-- **Key loss.** One file holds everything (7.4). Key backup (section 11) is the fix.
+- **Key loss.** One file holds everything. A key backup (7.4) is the fix, for those who make one:
+  the client does not remind anybody to.
 - **Hand-built envelope.** This is not a standard construction like HPKE. Known-answer vectors,
   tamper tests, and an outside review before release reduce the risk.
 - **Log complexity.** The signed member log is the part that makes room encryption meaningful and

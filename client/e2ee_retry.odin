@@ -1,0 +1,309 @@
+package client
+
+import "../common"
+import "core:fmt"
+import "core:math/rand"
+import "core:time"
+
+// Trying key requests again (#285): the fetches of accounts' bundles and the digest request at
+// sign-in (e2ee_state.odin), encrypted rooms' member logs (room_log.odin), and the distribution
+// of a room's sender chain and the fetch of its envelopes (room_chains.odin). The last three
+// share the pauses below (E2EERetry); how accounts' keys are asked for again is in this file.
+//
+// - Nothing that waits for a key waits for one request. What was asked for stays wanted
+//   (E2EEUser.wanted, digestWanted) until the server answers it, and an answer that says there
+//   is no bundle is an answer: only a request that got none is sent again.
+// - A request failed when the server refused something while it was on its way (a refusal does
+//   not name the request, so an unrelated one counts too, and the answer that still arrives
+//   settles it), or when the transport did not take it. What the refusal says does not matter
+//   here, so the server's sentences about its database (#276) need no list.
+// - Requests for bundles and digests also failed when no answer came for
+//   E2EE_KEY_ANSWER_TIMEOUT_MS. Member logs and a room's envelopes have no such limit: they wait
+//   for the answer, the refusal or the end of the session. The server answers or refuses each,
+//   and one that is only slow would get the envelopes, which are large, a second time.
+// - After a failure no key request goes to that server until a pause passed, whoever asks
+//   (E2EE_RETRY_DELAYS_MS, then its last value for as long as something is wanted). Then
+//   everything wanted goes out together, in batches. The pause gets a random part, so that the
+//   clients of a server that was in trouble do not all come back in the same moment.
+// - A sign that the server works again (the user list, which it also sends once its lost database
+//   connection is back), or the user sending another message, brings the next try forward, but
+//   never closer than the first pause to the last failure (E2EERetry_sooner).
+// - A new session starts with no pause, and asks at once for what is still wanted.
+//
+// Pauses are measured on a clock that never jumps; tests set State.e2eeNowOverrideMS.
+
+E2EE_RETRY_DELAYS_MS := [?]i64{2_000, 5_000, 15_000, 30_000, 60_000}
+// The random part of a pause: at most this share of it, on top.
+E2EE_RETRY_JITTER_FRACTION :: 0.5
+// No answer about a bundle or a digest for this long, counted from the last request or answer.
+E2EE_KEY_ANSWER_TIMEOUT_MS :: 20_000
+// After this many failures in a row, whoever waits is told that it takes longer.
+E2EE_RETRY_NOTE_AFTER :: 3
+
+DIRECT_KEY_RETRY_FORMAT ::
+	"Still waiting for %s's encryption key from the server. HayChat keeps trying."
+DIRECT_KEY_RETRY_QUEUED_FORMAT ::
+	"Still waiting for %s's encryption key from the server. Your message goes out by itself."
+ROOM_KEY_RETRY_TEXT ::
+	"Still waiting for encryption keys from the server. Your message goes out by itself."
+
+// The pause after failures in a row.
+E2EERetry :: struct {
+	failures: int, // since the last time nothing was left to wait for
+	failedMS: i64, // when the last one happened
+	dueMS:    i64, // nothing is tried before this; 0 without a pause
+}
+
+// random is 0 <= random < 1 (tests pass their own).
+E2EERetry_failed :: proc(retry: ^E2EERetry, nowMS: i64, random: f64) {
+	delay := E2EE_RETRY_DELAYS_MS[min(retry.failures, len(E2EE_RETRY_DELAYS_MS) - 1)]
+	retry.failures += 1
+	retry.failedMS = nowMS
+	retry.dueMS = nowMS + delay + i64(f64(delay) * E2EE_RETRY_JITTER_FRACTION * random)
+}
+
+E2EERetry_paused :: proc(retry: E2EERetry, nowMS: i64) -> bool {
+	return nowMS < retry.dueMS
+}
+
+// Brings the next try forward to the first pause after the last failure, or to now when that
+// has passed, plus the random part. Never makes the pause longer.
+E2EERetry_sooner :: proc(retry: ^E2EERetry, nowMS: i64, random: f64) {
+	if !E2EERetry_paused(retry^, nowMS) {
+		return
+	}
+	delay := E2EE_RETRY_DELAYS_MS[0]
+	earliest := max(nowMS, retry.failedMS + delay)
+	retry.dueMS = min(
+		retry.dueMS,
+		earliest + i64(f64(delay) * E2EE_RETRY_JITTER_FRACTION * random),
+	)
+}
+
+State_e2eeNowMS :: proc(state: ^State) -> i64 {
+	if state.e2eeNowOverrideMS != 0 {
+		return state.e2eeNowOverrideMS
+	}
+	return i64(time.tick_diff({}, time.tick_now()) / time.Millisecond)
+}
+
+// Every key request on its way to e2ee's server counts as failed: what it asked for stays
+// wanted, and the pause starts.
+@(private = "file")
+State_e2eeKeyRequestsFailed :: proc(state: ^State, e2ee: ^ServerE2EEState) {
+	for &user in e2ee.users {
+		user.fetching = false
+		user.digestFetching = false
+	}
+	e2ee.keysWaitingSinceMS = 0
+	E2EERetry_failed(&e2ee.keyRetry, State_e2eeNowMS(state), rand.float64())
+}
+
+// Protocol errors do not say which request failed, so the key requests in flight count as failed
+// and are sent again after a pause. The publish is not repeated: a refused bundle ("Invalid
+// encryption key") would be refused again.
+State_e2eeProtocolError :: proc(state: ^State, serverID: int) {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return
+	}
+	for user in state.e2ee[index].users {
+		if user.fetching || user.digestFetching {
+			State_e2eeKeyRequestsFailed(state, &state.e2ee[index])
+			return
+		}
+	}
+}
+
+// After an answer was applied: the pause and the count of failures end once nothing is wanted
+// any more. An answer during a pause (it was on its way when something else was refused) shows
+// that the server works.
+State_e2eeKeysAnswered :: proc(state: ^State, e2ee: ^ServerE2EEState) {
+	nowMS := State_e2eeNowMS(state)
+	inFlight, wanted := false, false
+	for user in e2ee.users {
+		inFlight ||= user.fetching || user.digestFetching
+		wanted ||= user.wanted || user.digestWanted
+	}
+	e2ee.keysWaitingSinceMS = inFlight ? nowMS : 0
+	if !wanted {
+		e2ee.keyRetry = {}
+		return
+	}
+	E2EERetry_sooner(&e2ee.keyRetry, nowMS, rand.float64())
+}
+
+// The user waits for a key now: the next try for the server's bundles and digests comes sooner.
+State_e2eeRetrySooner :: proc(state: ^State, serverID: int) {
+	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
+		E2EERetry_sooner(&state.e2ee[index].keyRetry, State_e2eeNowMS(state), rand.float64())
+	}
+}
+
+// The server sent the user list, which it reads from its database (#276: every session gets one
+// once a lost connection is back): the next try of everything on that server comes sooner.
+State_e2eeRetryAllSooner :: proc(state: ^State, serverID: int) {
+	State_e2eeRetrySooner(state, serverID)
+	nowMS := State_e2eeNowMS(state)
+	for &logs in state.roomLogs {
+		if logs.serverID != serverID {
+			continue
+		}
+		for &room in logs.rooms {
+			E2EERetry_sooner(&room.fetchRetry, nowMS, rand.float64())
+		}
+	}
+	for &chains in state.roomChains {
+		if chains.serverID != serverID {
+			continue
+		}
+		for &room in chains.rooms {
+			E2EERetry_sooner(&room.setupRetry, nowMS, rand.float64())
+		}
+	}
+}
+
+// Whether a wanted bundle waits for the digest instead: the pin's ML-KEM key is still in memory
+// from the last session, so the digest alone can say that it may be used.
+@(private = "file")
+ServerE2EEState_waitsForDigest :: proc(e2ee: ^ServerE2EEState, user: E2EEUser) -> bool {
+	if !user.digestFetching || user.status != .Unknown {
+		return false
+	}
+	pin, hasPin := KeyStore_pin(&e2ee.store, user.userID)
+	return hasPin && pin.kemKeyLoaded
+}
+
+// Sends the requests for what is wanted and not on its way yet, unless a pause holds them back:
+// bundles first, then the digests of the other accounts (a bundle says more than its digest).
+// Returns how many bundles were asked for.
+State_e2eeSendWantedKeys :: proc(state: ^State, serverID: int, forceBundle := false) -> int {
+	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
+	index := State_e2eeServerIndex(state^, serverID)
+	if transportIndex < 0 || index < 0 || !State_isServerConnected(state, serverID) {
+		return 0
+	}
+	e2ee := &state.e2ee[index]
+	nowMS := State_e2eeNowMS(state)
+	if E2EERetry_paused(e2ee.keyRetry, nowMS) {
+		return 0
+	}
+	e2ee.keyRetry.dueMS = 0
+	bundles := make([dynamic]int, 0, 8)
+	defer delete(bundles)
+	digests := make([dynamic]int, 0, 8)
+	defer delete(digests)
+	for user in e2ee.users {
+		if user.wanted {
+			if !user.fetching &&
+			   (forceBundle || !ServerE2EEState_waitsForDigest(e2ee, user)) {
+				append(&bundles, user.userID)
+			}
+		} else if user.digestWanted && !user.digestFetching {
+			append(&digests, user.userID)
+		}
+	}
+	transport := &state.serverTransports[transportIndex]
+	requested, bundlesOK := State_e2eeSendKeyRequests(state, e2ee, transport, bundles[:], false)
+	if !bundlesOK {
+		State_e2eeKeyRequestsFailed(state, e2ee)
+		return requested
+	}
+	State_e2eeSendDigestRequests(state, e2ee, transport, digests[:])
+	return requested
+}
+
+// Asks for the digests of userIDs at sign-in, whether or not a bundle is wanted too.
+State_e2eeSendDigestRequests :: proc(
+	state: ^State,
+	e2ee: ^ServerE2EEState,
+	transport: ^ClientServerTransport,
+	userIDs: []int,
+) {
+	if _, ok := State_e2eeSendKeyRequests(state, e2ee, transport, userIDs, true); !ok {
+		State_e2eeKeyRequestsFailed(state, e2ee)
+	}
+}
+
+// Asks for userIDs' bundles, or their digests, in batches of USER_KEYS_FETCH_MAX. ok is false
+// when the transport did not take one.
+@(private = "file")
+State_e2eeSendKeyRequests :: proc(
+	state: ^State,
+	e2ee: ^ServerE2EEState,
+	transport: ^ClientServerTransport,
+	userIDs: []int,
+	digests: bool,
+) -> (
+	requested: int,
+	ok: bool,
+) {
+	bridge := digests ? e2eeFetchDigestsBridge : e2eeFetchBridge
+	ClientNetworkWorker_lock(state.networkWorker)
+	defer ClientNetworkWorker_unlock(state.networkWorker)
+	for start := 0; start < len(userIDs); start += common.USER_KEYS_FETCH_MAX {
+		batch := userIDs[start:min(start + common.USER_KEYS_FETCH_MAX, len(userIDs))]
+		if !bridge(transport, batch) {
+			return requested, false
+		}
+		for userID in batch {
+			user := ServerE2EEState_user(e2ee, userID)
+			if digests {
+				user.digestFetching = true
+			} else {
+				user.fetching = true
+			}
+		}
+		requested += len(batch)
+		e2ee.keysWaitingSinceMS = State_e2eeNowMS(state)
+	}
+	return requested, true
+}
+
+// Periodic work (the frame loop and the harness call it): requests nobody answered fail, and
+// what is wanted goes out once its pause has passed. Returns whether the window may have to say
+// something else now.
+State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
+	State_roomLogsTick(state)
+	for &e2ee in state.e2ee {
+		waiting := false
+		for user in e2ee.users {
+			waiting ||= user.wanted || user.digestWanted
+		}
+		if !waiting || !State_isServerConnected(state, e2ee.serverID) {
+			continue
+		}
+		nowMS := State_e2eeNowMS(state)
+		if e2ee.keysWaitingSinceMS != 0 &&
+		   nowMS - e2ee.keysWaitingSinceMS >= E2EE_KEY_ANSWER_TIMEOUT_MS {
+			State_e2eeKeyRequestsFailed(state, &e2ee)
+			changed = true
+		}
+		State_e2eeSendWantedKeys(state, e2ee.serverID)
+	}
+	return
+}
+
+// What the composer of the direct conversation with a Pending peer says once the key took a few
+// tries, or "" before that.
+State_directKeyRetryNote :: proc(
+	state: ^State,
+	serverID, peerUserID: int,
+	peerLabel: string,
+	allocator := context.temp_allocator,
+) -> string {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 || state.e2ee[index].keyRetry.failures < E2EE_RETRY_NOTE_AFTER {
+		return ""
+	}
+	queued := false
+	if cacheIndex := State_serverDirectCacheIndex(state^, serverID); cacheIndex >= 0 {
+		cache := &state.serverDirectCaches[cacheIndex]
+		conversationIndex := ServerDirectCache_conversationCacheIndex(cache^, peerUserID)
+		queued = conversationIndex >= 0 && len(cache.caches[conversationIndex].queued) > 0
+	}
+	if queued {
+		return fmt.aprintf(DIRECT_KEY_RETRY_QUEUED_FORMAT, peerLabel, allocator = allocator)
+	}
+	return fmt.aprintf(DIRECT_KEY_RETRY_FORMAT, peerLabel, allocator = allocator)
+}

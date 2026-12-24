@@ -472,7 +472,7 @@ databaseExecuteRegister :: proc(
 	nicknameParam := strings.clone_to_cstring(request.nickname)
 	defer delete(nicknameParam)
 	reasonParam := strings.clone_to_cstring(request.reason)
-	defer delete(reasonParam)
+	defer common.wipeAndDeleteCString(&reasonParam)
 	params := [?][^]byte {
 		transmute([^]byte)codeParam,
 		transmute([^]byte)keyParam,

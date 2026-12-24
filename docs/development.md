@@ -42,8 +42,9 @@ read-write repository mount) run without SELinux confinement. All of them are ro
 | `./dev.sh live --all` | Also the two-client room chat, direct message and voice proofs, and every proof below |
 | `./dev.sh live --harness` | `dev/harness-smoke.sh`: headless clients connect, list rooms, chat, exchange a direct message, rename, manage rooms as an admin, and check read state |
 | `./dev.sh live --admin` | `dev/admin-proof.sh`: two headless clients prove the admin actions: `make-admin.sql` and a ban made in SQL reaching connected clients, a role change pushed live, a locked rename that survives a reconnect, a kick, a ban and its unban, and a room made text-only that ends its voice |
+| `./dev.sh live --key-backup` | `dev/key-backup-proof.sh`: a headless client exports its keys, an empty profile restores them and is the same account with the same verified contacts, room log and old encrypted messages, a contact sees no key change, first messages go out both ways although only key digests were restored (protocol 43), and a backup older than the account's encryption key still works |
 | `./dev.sh live --registration` | `dev/registration-proof.sh`: headless clients sign up in Invite only and Invite + approval mode: no code, an inviter's code, expired, revoked and used-up codes, an invite link, a request approved live and one declined, a room code that makes a restricted account and is revoked with its room, the admin key on a second server with a fresh database, and a client the handshake limit refused getting in by itself |
-| `./dev.sh live --database` | `dev/database-proof.sh`: a second server on the same database is refused, or waits for one that stops; requests are refused while the server's database sessions are ended and while PostgreSQL is stopped, and work again without a server restart; a server whose lock another session took over gives up. Its servers and the PostgreSQL it stops are its own |
+| `./dev.sh live --database` | `dev/database-proof.sh`: a second server on the same database is refused, or waits for one that stops; requests are refused while the server's database sessions are ended and while PostgreSQL is stopped, and work again without a server restart, also a message that waited for its reader's key; a server whose lock another session took over gives up. Its servers and the PostgreSQL it stops are its own |
 | `./dev.sh live --voice` | `dev/voice-proof.sh`: two client processes send a 440 Hz tone through the server, checked by `dev/tools/voice-check`; then through SDL's disk audio driver, through injected loss (5 % dropped, up to 20 ms delay, repaired by FEC and PLC), and one voice session per user |
 | `./dev.sh live --ui` | `dev/ui-smoke.sh`: the real client window on SDL's offscreen driver, driven by `--ui-script`, chats, exchanges a direct message, manages rooms, their permissions, accounts, roles, invite codes and sign-up requests as an admin, uses voice and context menus, and takes screenshots (set `HAYCHAT_DEV_UI_SCREENSHOTS=DIR` to keep them) |
 | `./dev.sh live --measure` | `dev/video-measure.sh` (manual, never in `--all` or CI): video CPU per stream, capture-to-decode latency, loss, bitrate and the relay at the default budget, from synthetic sources between headless clients with the server and clients built `-o:speed`; the numbers and how to read them are in [video-manual-test.md](video-manual-test.md#measurements) |
@@ -194,8 +195,19 @@ collection. No other GUI library is needed.
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
   `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them.
 
+### Bundled Fonts
+
 The UI fonts (Inter, under the SIL Open Font License, and Twemoji, under CC-BY 4.0) are embedded
-into the client binary from `client/assets/fonts/`, where their license files live.
+into the client binary from `client/assets/fonts/`, where their license files live. The Inter
+files are unchanged copies from the family's official release v4.1,
+<https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip> (SHA-256
+`9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`):
+
+| File | In the archive | SHA-256 |
+| --- | --- | --- |
+| `InterVariable.ttf` | `InterVariable.ttf` | `4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf` |
+| `Inter-Bold.ttf` | `extras/ttf/Inter-Bold.ttf` | `288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f` |
+| `Inter-Italic.ttf` | `extras/ttf/Inter-Italic.ttf` | `bbc051dd204b5019a1aa0bc0ae2aa8a05ab13e7a3f979fa357631dc7feb6833a` |
 
 ## Continuous Integration
 

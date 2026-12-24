@@ -18,6 +18,9 @@ RecordingBacking :: struct {
 	freedNonZero:  int,
 	freedUnsized:  int,
 	resizesPassed: int,
+	// Counts the freed blocks that still hold it, for structs whose other fields are not wiped.
+	secret:        string,
+	freedSecret:   int,
 }
 
 @(private = "file")
@@ -62,6 +65,10 @@ recordingBackingProc :: proc(
 				backing.freedNonZero += 1
 				break
 			}
+		}
+		if len(backing.secret) > 0 &&
+		   strings.contains(string(([^]u8)(oldMemory)[:oldSize]), backing.secret) {
+			backing.freedSecret += 1
 		}
 		return nil, nil
 	case .Resize, .Resize_Non_Zeroed:
@@ -409,4 +416,240 @@ testUnmarshalSecretPayloadRebindsDecodedDynamicArrays :: proc(t: ^testing.T) {
 		append(&decoded.invite.roleIds, i)
 	}
 	assert(decoded.code == "ABCD-EFGH", "expected the code to survive")
+}
+
+// #197: a sealed packet whose inner CBOR breaks off after its payload was decoded gives the
+// payload back as zeros, and one whose envelope does not decode leaks nothing.
+@(test)
+testOpenPacketForSessionWipesAnUndecodableInnerPacket :: proc(t: ^testing.T) {
+	_ = t
+	sender := TransportState_init(.Client)
+	receiver := TransportState_init(.Server)
+	defer TransportState_deinit(&sender)
+	defer TransportState_deinit(&receiver)
+	sessionID: SessionID
+	sessionID[0] = 7
+	sharedSecret := SharedSecretBytes {
+		0 = 9,
+	}
+	clientKeys := deriveDirectionalTransportKeys(.Client, sessionID, {}, sharedSecret, {})
+	serverKeys := deriveDirectionalTransportKeys(.Server, sessionID, {}, sharedSecret, {})
+	TransportState_activate(&sender, sessionID, clientKeys, .Trusted)
+	TransportState_activate(&receiver, sessionID, serverKeys, .Trusted)
+
+	// {"payload": bytes, "payload": bytes}: the second one is refused after the first was taken.
+	marker := "decoded before the packet turned out broken"
+	inner: [dynamic]u8
+	defer delete(inner)
+	append(&inner, 0xa2)
+	for _ in 0 ..< 2 {
+		append(&inner, 0x67)
+		append(&inner, "payload")
+		append(&inner, 0x58, u8(len(marker)))
+		append(&inner, marker)
+	}
+	sequence, sequenceOK := TransportState_nextSendSequence(&sender)
+	assert(sequenceOK, "expected a send sequence")
+	nonce, tag, ciphertext, sealOK := sealTransportPayload(
+		sender.controlSend.key,
+		sessionID,
+		.Control,
+		sequence,
+		inner[:],
+	)
+	assert(sealOK, "expected the broken packet to seal")
+	defer delete(ciphertext)
+	envelope, envelopeOK := marshalCborValue(
+		EncryptedPacket {
+			sessionID = sessionID,
+			sequence = sequence,
+			nonce = nonce,
+			tag = tag,
+			ciphertext = ciphertext,
+		},
+	)
+	assert(envelopeOK, "expected the envelope to encode")
+	defer delete(envelope)
+
+	// The test runner's allocator catches what is not freed; the recording one what is not wiped.
+	// An envelope that says it has a sixth field breaks off after its ciphertext was decoded.
+	assert(envelope[0] == 0xa5, "expected an envelope of five fields")
+	envelope[0] = 0xa6
+	_, leakOK := openPacketForSession(&receiver, {.EncryptedPacket, envelope})
+	envelope[0] = 0xa5
+	assert(!leakOK, "expected an envelope that breaks off refused")
+	again := receiver
+	_, openOK := openPacketForSession(&again, {.EncryptedPacket, envelope})
+	assert(!openOK && again.phase == receiver.phase, "expected the broken packet refused")
+
+	buffer := make([]u8, 64 * 1024)
+	defer delete(buffer)
+	backing := RecordingBacking {
+		buffer = buffer,
+		secret = marker,
+	}
+	context.allocator = recordingBackingAllocator(&backing)
+	_, recordedOK := openPacketForSession(&receiver, {.EncryptedPacket, envelope})
+	assert(!recordedOK, "expected the broken packet refused")
+	assert(
+		backing.frees == backing.allocs && backing.freedSecret == 0,
+		fmt.tprintf(
+			"expected every block freed and none with the payload, got %d of %d, %d with it",
+			backing.frees,
+			backing.allocs,
+			backing.freedSecret,
+		),
+	)
+}
+
+// #197: every payload, request and result that owns a message's text gives it back as zeros.
+@(test)
+testMessagePayloadsWipeTheirText :: proc(t: ^testing.T) {
+	_ = t
+	buffer := make([]u8, 64 * 1024)
+	defer delete(buffer)
+	marker := "the text of a message"
+	backing := RecordingBacking {
+		buffer = buffer,
+		secret = marker,
+	}
+	{
+		context.allocator = recordingBackingAllocator(&backing)
+		text :: proc() -> string {
+			return strings.clone("the text of a message")
+		}
+		clientChat := ClientChatMessagePayload {
+			content = text(),
+		}
+		ClientChatMessagePayload_deinit(&clientChat)
+		serverChat := ServerChatMessagePayload {
+			content = text(),
+		}
+		ServerChatMessagePayload_deinit(&serverChat)
+		stored := StoredChatMessage {
+			content = text(),
+			lastEdit = {content = text()},
+		}
+		StoredChatMessage_deinit(&stored)
+		clientDirect := ClientDirectMessagePayload {
+			content = text(),
+		}
+		ClientDirectMessagePayload_deinit(&clientDirect)
+		serverDirect := ServerDirectMessagePayload {
+			content = text(),
+		}
+		ServerDirectMessagePayload_deinit(&serverDirect)
+		roomEdit := ClientEditRoomMessagePayload {
+			content = text(),
+		}
+		ClientEditRoomMessagePayload_deinit(&roomEdit)
+		directEdit := ClientEditDirectMessagePayload {
+			content = text(),
+		}
+		ClientEditDirectMessagePayload_deinit(&directEdit)
+		change := DatabaseMessageChangeRequest {
+			content = text(),
+		}
+		DatabaseMessageChangeRequest_deinit(&change)
+		// What a seal held: the text, and the names of its files.
+		sealed := SealedDirectMessagePlaintext {
+			content = text(),
+		}
+		sealed.attachments = make([dynamic]SealedAttachment, 1)
+		sealed.attachments[0].name = text()
+		SealedDirectMessagePlaintext_deinit(&sealed)
+		parameter, _ := strings.clone_to_cstring(marker)
+		wipeAndDeleteCString(&parameter)
+	}
+	assert(
+		backing.frees >= 12 && backing.freedUnsized <= 1 && backing.freedSecret == 0,
+		fmt.tprintf(
+			"expected every text freed as zeros, got %d frees, %d unsized, %d with it",
+			backing.frees,
+			backing.freedUnsized,
+			backing.freedSecret,
+		),
+	)
+	// The C string is freed without a size, so look where it was.
+	assert(
+		!strings.contains(string(buffer), marker),
+		"expected no copy of the text in anything the payloads used",
+	)
+}
+
+// #197: a private or chain key's way to its hex and back makes no copy but the text it returns,
+// also when the value has the wrong length.
+@(test)
+testHexOfAKeyLeavesNoCopyBehind :: proc(t: ^testing.T) {
+	_ = t
+	buffer := make([]u8, 4096)
+	defer delete(buffer)
+	backing := RecordingBacking {
+		buffer = buffer,
+	}
+	key: IdentityPrivateKeyBytes
+	for &b, index in key {
+		b = u8(0x81 + index)
+	}
+	context.allocator = recordingBackingAllocator(&backing)
+	text := encodeBytesToHex(key[:])
+	assert(
+		len(text) == 2 * len(key) && backing.allocs == 1 && backing.frees == 0,
+		"expected the hex in one block, without a copy",
+	)
+	decoded: IdentityPrivateKeyBytes
+	short: [16]u8
+	assert(
+		decodeHexIntoBuffer(text, decoded[:]) && decoded == key,
+		"expected the key read back",
+	)
+	assert(!decodeHexIntoBuffer(text, short[:]), "expected a key of another length refused")
+	assert(
+		backing.allocs == 1 && backing.frees == 0,
+		fmt.tprintf(
+			"expected the hex decoded in place, got %d blocks more",
+			backing.allocs - 1,
+		),
+	)
+}
+
+// #197: an array that holds secrets in place grows, and loses an element, without leaving a
+// copy of them.
+@(test)
+testAppendWipingLeavesNoOldBlock :: proc(t: ^testing.T) {
+	_ = t
+	buffer := make([]u8, 64 * 1024)
+	defer delete(buffer)
+	backing := RecordingBacking {
+		buffer = buffer,
+	}
+	keys := make([dynamic][32]u8, recordingBackingAllocator(&backing))
+	for index in 0 ..< 50 {
+		key: [32]u8
+		for &b in key {
+			b = u8(index + 1)
+		}
+		appendWiping(&keys, key)
+	}
+	assert(
+		len(keys) == 50 && keys[0][0] == 1 && keys[49][31] == 50,
+		"expected every element kept in order",
+	)
+	assert(
+		backing.frees >= 3 && backing.freedNonZero == 0 && backing.resizesPassed == 0,
+		fmt.tprintf(
+			"expected the outgrown blocks freed as zeros, got %d of %d not zero, %d resizes",
+			backing.freedNonZero,
+			backing.frees,
+			backing.resizesPassed,
+		),
+	)
+	orderedRemoveWiping(&keys, 10)
+	last := raw_data(keys)[49]
+	assert(
+		len(keys) == 49 && keys[10][0] == 12 && keys[48][0] == 50 && last == {},
+		"expected the element gone and nothing left behind the new end",
+	)
+	mem.zero_slice(keys[:])
+	delete(keys)
 }

@@ -36,6 +36,7 @@ RoomCache_deinit :: proc(cache: ^RoomCache) {
 		RoomMessageEntry_deinit(&entry)
 	}
 	delete(cache.messages)
+	wipeBytes(cache.draft[:])
 	delete(cache.draft)
 	cache^ = {}
 }
@@ -427,7 +428,7 @@ State_sendChannelChat :: proc(
 			newMessage,
 			attachments,
 		)
-		clear(draft)
+		wipeBuffer(draft)
 		State_clearChatStatus(state)
 	} else if len(sendError) > 0 {
 		State_setChatStatus(state, sendError)
@@ -796,6 +797,8 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 	case .UserListReceived:
 		State_receiveUserList(state, event.serverID, &event.users)
 		State_e2eeDirectoryReceived(state, event.serverID)
+		// The open conversation's peer may have a key now (#285).
+		State_directFetchOpenPeerKey(state, event.serverID)
 	case .DirectConversationsReceived:
 		State_receiveDirectConversations(state, event.serverID, &event.conversations)
 	case .UserPresenceChanged:
@@ -852,6 +855,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		}
 		if !isNew || summary.encryptionKey != .None {
 			State_e2eeCheckDirectoryEntry(state, event.serverID, summary)
+			State_directFetchOpenPeerKey(state, event.serverID)
 		}
 	case .AccountUpdated:
 		State_accountUpdated(state, event)

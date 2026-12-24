@@ -840,10 +840,9 @@ ClientChatMessagePayload :: struct {
 }
 
 ClientChatMessagePayload_deinit :: proc(payload: ^ClientChatMessagePayload) {
-	delete(payload.content)
+	wipeAndDeleteString(&payload.content)
 	delete(payload.sealed)
 	AttachmentRefs_deinit(&payload.attachments)
-	payload.content = ""
 	payload.sealed = nil
 }
 
@@ -866,7 +865,7 @@ ServerChatMessagePayload :: struct {
 ServerChatMessagePayload_deinit :: proc(payload: ^ServerChatMessagePayload) {
 	delete(payload.senderNickname)
 	delete(payload.timestamp)
-	delete(payload.content)
+	wipeAndDeleteString(&payload.content)
 	delete(payload.sealed)
 	AttachmentRefs_deinit(&payload.attachments)
 	payload^ = {}
@@ -945,7 +944,7 @@ StoredChatMessage :: struct {
 StoredChatMessage_deinit :: proc(message: ^StoredChatMessage) {
 	delete(message.senderNickname)
 	delete(message.timestamp)
-	delete(message.content)
+	wipeAndDeleteString(&message.content)
 	delete(message.sealed)
 	AttachmentRefs_deinit(&message.attachments)
 	MessageEdit_deinit(&message.lastEdit)
@@ -1567,8 +1566,7 @@ ClientDirectMessagePayload :: struct {
 }
 
 ClientDirectMessagePayload_deinit :: proc(payload: ^ClientDirectMessagePayload) {
-	delete(payload.content)
-	payload.content = ""
+	wipeAndDeleteString(&payload.content)
 	AttachmentRefs_deinit(&payload.attachments)
 }
 
@@ -1656,7 +1654,7 @@ ServerDirectMessagePayload_deinit :: proc(payload: ^ServerDirectMessagePayload) 
 	delete(payload.senderNickname)
 	delete(payload.recipientNickname)
 	delete(payload.timestamp)
-	delete(payload.content)
+	wipeAndDeleteString(&payload.content)
 	AttachmentRefs_deinit(&payload.attachments)
 	payload^ = {}
 }

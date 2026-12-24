@@ -114,7 +114,7 @@ State_messageReportDialogPoll :: proc(state: ^State) {
 	}
 	held := &dialog.source
 	kind := messageEditsKindOf(held.kind)
-	_, _, loaded := State_messageEdits(
+	_, _, _, loaded := State_messageEdits(
 		state,
 		held.serverID,
 		kind,

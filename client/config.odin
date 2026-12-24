@@ -67,6 +67,11 @@ Config :: struct {
 	// missing or malformed value with a new one, so deleting the key resets it. A copied profile
 	// directory keeps the same ID; reset it in the copy so the two count as different devices.
 	device_id:              string `json:"device_id,omitempty"`,
+	// The directory next to keys/ that still holds the key stores a key import restored (#84,
+	// key_backup_profile.odin), from the moment the import's config.json is written until the
+	// directory has become keys/. Only an import sets it. While it is set, the stores in keys/
+	// belong to the account the import replaced.
+	restored_key_stores:    string `json:"restored_key_stores,omitempty"`,
 	// This profile's end-to-end encryption key (e2ee-design.md 2.2, 9.3): an X25519 key pair in
 	// hex, the identity key's signature over the bundle, and the bundle's creation time (Unix
 	// seconds). Like private_key, encryption_private_key is a secret and config.json stays 0600.
@@ -195,7 +200,7 @@ loadConfig :: proc() -> (config: Config) {
 			fmt.println("[Error] Failed to read config file: ", err)
 			return {}
 		}
-		defer delete(data)
+		defer common.wipeAndDeleteBytes(&data)
 		json.unmarshal(data, &config)
 	}
 
@@ -210,6 +215,22 @@ loadConfig :: proc() -> (config: Config) {
 		shouldPersist = true
 	}
 
+	configDir := getConfigDir()
+	defer delete(configDir)
+	locked := profileLockHeldByProcess()
+	// A key import that was cut off after its config.json landed still has to bring its key
+	// stores in (#84). Before the config is saved without the field that says so.
+	if keyBackupFinishInstall(configDir, &config) {
+		shouldPersist = true
+	}
+	if locked {
+		keyBackupDropLeftovers(configDir, config)
+		removeLeftoverTemporaryFiles(configDir)
+		keyStoreDir := keyStoreDirForProfile(configDir, config)
+		defer delete(keyStoreDir)
+		removeLeftoverTemporaryFiles(keyStoreDir)
+	}
+
 	if shouldPersist {
 		saveConfig(config)
 	}
@@ -217,48 +238,50 @@ loadConfig :: proc() -> (config: Config) {
 	return config
 }
 
-saveConfig :: proc(config: Config) {
+// Writes config.json. Returns whether it did; a failed write leaves the old file.
+saveConfig :: proc(config: Config) -> bool {
 	if !ensureConfigDirExists() {
-		return
+		return false
 	}
-
-	jsonData, json_err := json.marshal(config)
-	if json_err != nil {
-		fmt.println("[Error] Failed to marshal config to JSON: ", json_err)
-		return
-	}
-	defer delete(jsonData)
-
-	// The config holds the client's private identity and encryption keys, so only the user may
-	// read it.
 	configPath := getConfigPath()
 	defer delete(configPath)
-	write_err := writeFileAtomically(configPath, jsonData)
-	if write_err != nil {
-		fmt.println("[Error] Failed to write config file: ", write_err)
-		return
+	if !writeConfigFile(configPath, config) {
+		return false
 	}
 	fmt.println("[Info] Config saved successfully to: ", configPath)
+	return true
 }
 
-// Writes data to path so that a reader sees either the old file or the new one, never a part:
-// it goes to path + ".tmp" (mode 0600, only the user may read it) and is renamed over path.
-// A failed write leaves path as it was.
-writeFileAtomically :: proc(path: string, data: []u8) -> os.Error {
-	tempPath := strings.concatenate({path, ".tmp"})
-	defer delete(tempPath)
-	err := os.write_entire_file_from_bytes(tempPath, data, os.perm(0o600))
-	if err == nil {
-		// The mode only applies to a new file; an old temporary file keeps its own.
-		err = os.change_mode(tempPath, os.perm(0o600))
+// json.marshal for a file with keys in it (config.json, a key store): the copies the encoder
+// outgrows are wiped (#197). The caller frees the result with common.wipeAndDeleteBytes.
+marshalSecretJSON :: proc(
+	value: any,
+	options: json.Marshal_Options = {},
+) -> (
+	[]u8,
+	json.Marshal_Error,
+) {
+	wiping := common.WipingAllocator {
+		backing = context.allocator,
 	}
-	if err == nil {
-		err = os.rename(tempPath, path)
+	return json.marshal(value, options, common.WipingAllocator_allocator(&wiping))
+}
+
+// Writes config as path's contents, atomically. The file holds the client's private identity
+// and encryption keys, so only the user may read it and the bytes are wiped here, with every
+// copy the encoder outgrew.
+writeConfigFile :: proc(path: string, config: Config, options := FileWriteOptions{}) -> bool {
+	jsonData, jsonErr := marshalSecretJSON(config)
+	if jsonErr != nil {
+		fmt.println("[Error] Failed to marshal config to JSON: ", jsonErr)
+		return false
 	}
-	if err != nil {
-		os.remove(tempPath)
+	defer common.wipeAndDeleteBytes(&jsonData)
+	if writeErr := writeFileAtomically(path, jsonData, options); writeErr != nil {
+		fmt.println("[Error] Failed to write config file: ", writeErr)
+		return false
 	}
-	return err
+	return true
 }
 
 ensureConfigDirExists :: proc() -> bool {
@@ -378,7 +401,7 @@ ensureIdentityKeys :: proc(config: ^Config) -> bool {
 		return false
 	}
 
-	delete(config.private_key)
+	common.wipeAndDeleteString(&config.private_key)
 	delete(config.public_key)
 	config.private_key = common.identityPrivateKeyToHex(privateKeyBytes)
 	config.public_key = common.identityPublicKeyToHex(publicKeyBytes)
@@ -624,7 +647,7 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	hadKey := len(config.encryption_public_key) > 0
 	hadSeed := len(config.encryption_kem_seed) > 0
 	if !keptKey {
-		delete(config.encryption_private_key)
+		common.wipeAndDeleteString(&config.encryption_private_key)
 		delete(config.encryption_public_key)
 		config.encryption_private_key = common.encodeBytesToHex(keyPair.privateKey[:])
 		config.encryption_public_key = common.encodeBytesToHex(keyPair.publicKey[:])
@@ -843,6 +866,7 @@ Config_clone :: proc(config: Config) -> Config {
 		video_camera_fps = config.video_camera_fps,
 		video_receive_cameras = config.video_receive_cameras,
 		device_id = strings.clone(config.device_id),
+		restored_key_stores = strings.clone(config.restored_key_stores),
 		encryption_private_key = strings.clone(config.encryption_private_key),
 		encryption_public_key = strings.clone(config.encryption_public_key),
 		encryption_key_signature = strings.clone(config.encryption_key_signature),
@@ -864,8 +888,9 @@ Config_registerURLHandler :: proc(config: Config) -> bool {
 	return config.register_url_handler.? or_else true
 }
 
+// Frees the config, wiping its secrets.
 Config_deinit :: proc(config: ^Config) {
-	delete(config.private_key)
+	common.wipeAndDeleteString(&config.private_key)
 	delete(config.public_key)
 	delete(config.display_name)
 	for index in 0 ..< len(config.servers) {
@@ -880,7 +905,8 @@ Config_deinit :: proc(config: ^Config) {
 	delete(config.video_camera_device)
 	delete(config.video_camera_resolution)
 	delete(config.device_id)
-	delete(config.encryption_private_key)
+	delete(config.restored_key_stores)
+	common.wipeAndDeleteString(&config.encryption_private_key)
 	delete(config.encryption_public_key)
 	delete(config.encryption_key_signature)
 	wipeString(config.encryption_kem_seed)

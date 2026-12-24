@@ -3,6 +3,7 @@ package client
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -350,6 +351,38 @@ testMessagesNameOnlyTheirConversationsUploads :: proc(t: ^testing.T) {
 		len(state.attachmentUploads) == 1 &&
 		State_findUploadedAttachment(&state, 7, refs[0].blobId) == nil,
 		"expected the bound upload forgotten",
+	)
+}
+
+// #197: when a later file cannot be sent, the caller gets no entries to wipe, so the keys
+// copied for the files before it are wiped here.
+@(test)
+testRefusedFileListLeavesNoKey :: proc(t: ^testing.T) {
+	_ = t
+	state: State
+	defer State_attachmentsDeinit(&state)
+	key: common.AttachmentFileKey
+	for &b, index in key {
+		b = u8(0x81 + index)
+	}
+	append(
+		&state.attachmentUploads,
+		UploadedAttachment{serverID = 7, roomID = 3, blobId = {0 = 1}, encrypted = true, key = key},
+	)
+	buffer: [4096]u8
+	arena: mem.Arena
+	mem.arena_init(&arena, buffer[:])
+	context.temp_allocator = mem.arena_allocator(&arena)
+	_, entries, _ := State_attachmentsForMessage(&state, 7, 3, 0, {{0 = 1}}, true)
+	assert(
+		len(entries) == 1 && strings.contains(string(buffer[:]), string(key[:])),
+		"expected the key in the entries of a list that can be sent",
+	)
+	attachmentEntriesWipe(entries)
+	_, entries, _ = State_attachmentsForMessage(&state, 7, 3, 0, {{0 = 1}, {0 = 2}}, true)
+	assert(
+		entries == nil && !strings.contains(string(buffer[:]), string(key[:])),
+		"expected no entries and no key left for an unknown second file",
 	)
 }
 

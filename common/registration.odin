@@ -351,13 +351,13 @@ ClientAdminSetRestrictedPayload :: struct {
 	restricted: bool,
 }
 
-// Zeroes a string's bytes before freeing it, for invite codes.
-wipeAndDeleteString :: proc(value: ^string) {
+// Zeroes a string's bytes before freeing it: invite codes, and since #197 the text of messages.
+wipeAndDeleteString :: proc(value: ^string, allocator := context.allocator) {
 	if len(value^) > 0 {
 		bytes := transmute([]u8)value^
 		crypto.zero_explicit(raw_data(bytes), len(bytes))
 	}
-	delete(value^)
+	delete(value^, allocator)
 	value^ = ""
 }
 

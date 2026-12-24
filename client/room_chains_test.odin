@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -34,9 +35,13 @@ RoomChainTestSent :: struct {
 @(private = "file")
 roomChainTestSent: [dynamic]RoomChainTestSent
 
+// The transport takes no room request. Guarded by roomChainSendBridgeTestMutex.
+@(private = "file")
+roomChainTestSendFails: bool
+
 @(private = "file")
 roomChainTestBridge :: proc(transport: ^ClientServerTransport, request: RoomChainRequest) -> bool {
-	if transport.serverID != ROOM_CHAIN_TEST_SERVER {
+	if transport.serverID != ROOM_CHAIN_TEST_SERVER || roomChainTestSendFails {
 		return false
 	}
 	copied := request
@@ -79,9 +84,11 @@ roomChainTestBegin :: proc() {
 	sync.mutex_lock(&roomChainSendBridgeTestMutex)
 	sync.mutex_lock(&roomLogSendBridgeTestMutex)
 	sync.mutex_lock(&e2eeSendBridgeTestMutex)
+	roomChainTestSendFails = false
 	roomChainSendBridge = roomChainTestBridge
 	roomLogSendBridge = roomChainTestLogBridge
 	e2eeFetchBridge = roomChainTestFetchBridge
+	e2eeFetchDigestsBridge = testDigestsBridgeTakesAll
 	e2eePublishBridge = roomChainTestPublishBridge
 }
 
@@ -103,6 +110,7 @@ roomChainTestEnd :: proc() {
 	roomChainSendBridge = ClientServerTransport_sendRoomChainRequest
 	roomLogSendBridge = ClientServerTransport_sendRoomLogRequest
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
 	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
 	sync.mutex_unlock(&roomLogSendBridgeTestMutex)
@@ -148,6 +156,7 @@ roomChainTestState :: proc(serverKey: common.IdentityPublicKeyBytes, selfUserID:
 	// The worker's transport carries the account too, for the bridge.
 	state.serverTransports[0].authenticatedUserID = selfUserID
 	state.recordRoomChainNotes = true
+	state.recordMessageEditNotes = true
 	return state
 }
 
@@ -1474,6 +1483,89 @@ testRoomChainsLoadEveryMembersKeyBeforeSealing :: proc(t: ^testing.T) {
 	)
 }
 
+// #84 and #259: a restored profile has no member's ML-KEM key in memory, and it never heard of a
+// member who was added after the backup was made. Its first message in the room waits until all
+// of them are loaded, goes out on a chain of its own with a wrap for everyone, and the others,
+// who pinned the bundle the restore signed again, open it.
+@(test)
+testRoomChainsFirstMessageAfterAKeyRestore :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	dir := configTestCreateTempDir("hc84_room")
+	defer configTestRemovePathIfExists(dir)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	carol := roomChainTestState(pair.serverKey, ROOM_CHAIN_TEST_CAROL)
+	defer State_deinit(&carol)
+	bobBundle := roomChainTestBundle(&pair.bob, ROOM_CHAIN_TEST_BOB)
+	carolBundle := roomChainTestBundle(&carol, ROOM_CHAIN_TEST_CAROL)
+
+	alice := keyBackupTestRestoreElsewhere(&pair.alice, dir)
+	defer State_deinit(&alice)
+	// The same log with one more entry: signing is deterministic, so alice's head is in it.
+	adds := [2]^State{&pair.bob, &carol}
+	log := roomChainTestLog(
+		pair.serverKey,
+		&pair.alice,
+		adds[:],
+		{ROOM_CHAIN_TEST_BOB, ROOM_CHAIN_TEST_CAROL},
+	)
+	testApplyConnectedAs(&alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ALICE, true)
+	alice.serverTransports[0].authenticatedUserID = ROOM_CHAIN_TEST_ALICE
+	aliceBundle := roomChainTestBundle(&alice, ROOM_CHAIN_TEST_ALICE)
+	assert(
+		aliceBundle.signature != roomChainTestBundle(&pair.alice, ROOM_CHAIN_TEST_ALICE).signature,
+		"expected the restored bundle signed again",
+	)
+	// The fetches of every state are recorded together, so only alice has any left to make.
+	roomChainTestPin(&pair.bob, aliceBundle, carolBundle)
+	roomChainTestPin(&carol, aliceBundle, bobBundle)
+	roomChainTestForgetKEMKeys(&alice, bobBundle)
+	for state in ([]^State{&alice, &pair.bob, &carol}) {
+		roomChainTestListRoom(state, 3)
+		roomChainTestDeliverLog(state, 0, 3, ..log)
+		assert(
+			State_roomLogEpoch(state, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM) == 3,
+			"expected the log verified at epoch 3",
+		)
+	}
+
+	roomChainTestSend(&alice, "from the new computer")
+	fetched := roomChainTestFetched[:]
+	assert(
+		len(fetched) == 2 &&
+		slice.contains(fetched, ROOM_CHAIN_TEST_BOB) &&
+		slice.contains(fetched, ROOM_CHAIN_TEST_CAROL),
+		fmt.tprintf("expected each member's bundle fetched once, got %v", fetched),
+	)
+	// Either answer alone seals nothing.
+	roomChainTestPin(&alice, bobBundle)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == 0 &&
+		len(roomChainTestOfKind(.SealedMessage)) == 0,
+		"expected nothing sealed before every member's key is loaded",
+	)
+	roomChainTestPin(&alice, carolBundle)
+	distribution := roomChainTestLast(.KeyEnvelope)
+	decoded, _, decodeErr := common.checkEnvelopeV2Structure(distribution.request.bytes)
+	assert(
+		decodeErr == .None && decoded.wrapCount == 3,
+		fmt.tprintf("expected a wrap for every member, got %d", decoded.wrapCount),
+	)
+	roomChainTestDeliverEnvelope(&alice, distribution, 1)
+	message := roomChainTestLast(.SealedMessage)
+	for state in ([]^State{&pair.bob, &carol}) {
+		roomChainTestDeliverEnvelope(state, distribution, 1)
+		roomChainTestDeliverMessage(state, message, 10)
+		entry := roomChainTestEntry(state, 10)
+		assert(
+			entry != nil && entry.content == "from the new computer",
+			fmt.tprintf("expected the first message opened, got %v", entry),
+		)
+	}
+}
+
 // #259 with protocol 42's refusals (#137): the epoch moved on because carol was added, and her
 // key is not loaded. The refused messages wait for it, whatever else the server refuses
 // meanwhile, and then go again, in order, on one chain that has a wrap for her.
@@ -1536,11 +1628,15 @@ testRoomChainsRefusedMessagesWaitForTheNewMembersKey :: proc(t: ^testing.T) {
 	sentTestRefuse(alice, server, stale, sent[1].request.clientMessageID)
 	roomChainTestSend(alice, "three")
 	expectWaiting(alice, 3, 1, "the second refusal")
-	// One that names no message may be the fetch's: the queue stays, and the next send asks again.
+	// One that names no message may be the fetch's: the queue stays, and the fetch goes out again
+	// after a pause (#285), also when the user sends another message meanwhile.
+	alice.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
 	sentTestRefuse(alice, server, common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE)
 	expectWaiting(alice, 3, 1, "a refusal of something else")
 	roomChainTestSend(alice, "four")
-	expectWaiting(alice, 4, 2, "the next send")
+	expectWaiting(alice, 4, 1, "the next send")
+	e2eeRetryTestAdvance(alice, e2eeRetryTestPauseMS(1))
+	expectWaiting(alice, 4, 2, "the pause")
 
 	roomChainTestPin(alice, carolBundle)
 	distribution := roomChainTestLast(.KeyEnvelope)
@@ -1615,6 +1711,276 @@ testRoomChainsAnswerARequestOnceTheRequestersKeyLoads :: proc(t: ^testing.T) {
 	assert(
 		roomChainTestEntry(bob, 300).content == "asked for later",
 		"expected bob's message to open with the answer",
+	)
+}
+
+// #285, acceptance for rooms: the distribution of the chain is refused (the server's database is
+// away), nothing else happens, and the messages go out once, in order, after a retry succeeds.
+// The same chain is distributed again: nothing was sealed on it, so its indexes start at 0.
+@(test)
+testRoomChainsRefusedDistributionGoesOutAgain :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	alice.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+
+	roomChainTestSend(alice, "one")
+	for failure in 1 ..= E2EE_RETRY_NOTE_AFTER {
+		e2eeRetryTestRefuse(alice, ROOM_CHAIN_TEST_SERVER)
+		e2eeRetryTestRefuse(alice, ROOM_CHAIN_TEST_SERVER)
+		waitsLong := buildRoomView(alice).status == ROOM_KEY_RETRY_TEXT
+		assert(
+			waitsLong == (failure >= E2EE_RETRY_NOTE_AFTER),
+			fmt.tprintf("unexpected status after %d failures: %q", failure,
+				buildRoomView(alice).status),
+		)
+		if failure == 1 {
+			roomChainTestSend(alice, "two")
+		}
+		e2eeRetryTestAdvance(alice, E2EE_RETRY_DELAYS_MS[0] - 1)
+		assert(
+			len(roomChainTestOfKind(.KeyEnvelope)) == failure,
+			"expected nothing sent during the pause, not even for another message",
+		)
+		e2eeRetryTestAdvance(alice, e2eeRetryTestPauseMS(failure))
+		assert(
+			len(roomChainTestOfKind(.KeyEnvelope)) == failure + 1,
+			fmt.tprintf("expected distribution %d by itself", failure + 1),
+		)
+	}
+	envelopes := roomChainTestOfKind(.KeyEnvelope)
+	distribution := envelopes[len(envelopes) - 1]
+	assert(
+		distribution.request.chainID == envelopes[0].request.chainID &&
+		len(roomChainTestOfKind(.SealedMessage)) == 0,
+		"expected the same chain, and no message before it is stored",
+	)
+	// Also when the server had stored an earlier copy and only its answer was lost.
+	roomChainTestDeliverEnvelope(alice, envelopes[0], 1)
+	roomChainTestDeliverEnvelope(alice, distribution, 2)
+	for _ in 0 ..< 60 {
+		e2eeRetryTestAdvance(alice, 60_000)
+	}
+	sent := roomChainTestOfKind(.SealedMessage)
+	room := State_roomChainRoom(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	assert(
+		len(sent) == 2 &&
+		len(room.queued) == 0 &&
+		room.setupRetry == {} &&
+		len(roomChainTestOfKind(.KeyEnvelope)) == len(envelopes) &&
+		buildRoomView(alice).status == "",
+		fmt.tprintf("expected both sent once and nothing after that, got %d", len(sent)),
+	)
+	roomChainTestDeliverEnvelope(bob, distribution, 2)
+	for text, index in ([]string{"one", "two"}) {
+		header, _ := common.decodeSealedRoomMessage(sent[index].request.bytes)
+		assert(int(header.header.index) == index, "expected indexes from 0, each used once")
+		roomChainTestDeliverMessage(bob, sent[index], 400 + index)
+		assert(
+			roomChainTestEntry(bob, 400 + index).content == text,
+			fmt.tprintf("expected bob to read %q", text),
+		)
+	}
+}
+
+// #285: a room message whose members' keys could not be fetched, and one whose member log could
+// not, go out by themselves too.
+@(test)
+testRoomChainsRefusedKeyAndLogFetchesGoOutAgain :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	alice.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	bobBundle := roomChainTestBundle(bob, ROOM_CHAIN_TEST_BOB)
+
+	roomChainTestForgetKEMKeys(alice, bobBundle)
+	roomChainTestSend(alice, "one")
+	assert(len(roomChainTestFetched) == 1, "expected bob's key fetched before sealing")
+	for failure in 1 ..= E2EE_RETRY_NOTE_AFTER {
+		e2eeRetryTestRefuse(alice, ROOM_CHAIN_TEST_SERVER)
+		e2eeRetryTestAdvance(alice, e2eeRetryTestPauseMS(failure))
+		assert(
+			len(roomChainTestFetched) == 1 + failure &&
+			len(roomChainTestOfKind(.KeyEnvelope)) == 0,
+			fmt.tprintf("expected fetch %d and no envelope, got %v", 1 + failure,
+				roomChainTestFetched),
+		)
+	}
+	assert(buildRoomView(alice).status == ROOM_KEY_RETRY_TEXT, "expected the longer text")
+	roomChainTestPin(alice, bobBundle)
+	roomChainTestDeliverEnvelope(alice, roomChainTestLast(.KeyEnvelope), 1)
+	assert(len(roomChainTestOfKind(.SealedMessage)) == 1, "expected the message sent")
+
+	// A new session knows the log only from its answer, which is refused.
+	log := State_findRoomLog(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	log.status = .Unknown
+	roomChainTestSend(alice, "two")
+	assert(log.status == .Loading && log.fetching, "expected the log fetched for the message")
+	e2eeRetryTestRefuse(alice, ROOM_CHAIN_TEST_SERVER)
+	State_roomChainsPump(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	assert(log.status == .Unknown && !log.fetching, "expected no fetch during the pause")
+	e2eeRetryTestAdvance(alice, e2eeRetryTestPauseMS(1))
+	assert(log.fetching, "expected the log fetched again")
+	roomChainTestDeliverLog(alice, 0, 2, ..pair.log)
+	for _ in 0 ..< 60 {
+		e2eeRetryTestAdvance(alice, 60_000)
+	}
+	assert(
+		len(roomChainTestOfKind(.SealedMessage)) == 2 && log.fetchRetry == {},
+		"expected the second message sent once",
+	)
+}
+
+// #285: messages that wait for a room's envelopes ask again when that fetch was refused.
+@(test)
+testRoomChainsRefusedEnvelopeFetchGoesOutAgain :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	bob.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	roomChainTestSend(alice, "read me later")
+	distribution := roomChainTestLast(.KeyEnvelope)
+	roomChainTestDeliverEnvelope(alice, distribution, 1)
+	roomChainTestDeliverMessage(bob, roomChainTestLast(.SealedMessage), 410)
+	assert(len(roomChainTestOfKind(.FetchKeys)) == 1, "expected bob to fetch the room's keys")
+	e2eeRetryTestRefuse(bob, ROOM_CHAIN_TEST_SERVER)
+	e2eeRetryTestAdvance(bob, E2EE_RETRY_DELAYS_MS[0] - 1)
+	assert(len(roomChainTestOfKind(.FetchKeys)) == 1, "expected a pause first")
+	e2eeRetryTestAdvance(bob, e2eeRetryTestPauseMS(1))
+	assert(len(roomChainTestOfKind(.FetchKeys)) == 2, "expected the keys fetched again")
+	room := State_roomChainRoom(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	assert(room.setupRetry.failures == 1, "expected the refusal still counted")
+	roomChainTestDeliverNoKeys(bob)
+	assert(
+		room.keysFetched && room.setupRetry == {},
+		"expected the answer to end the pauses, so a later refusal starts with the first one",
+	)
+	roomChainTestDeliverEnvelope(bob, distribution, 1)
+	assert(
+		roomChainTestEntry(bob, 410).content == "read me later",
+		"expected the message opened",
+	)
+}
+
+// The server's answer to a fetch of the room's envelopes: there are none.
+@(private = "file")
+roomChainTestDeliverNoKeys :: proc(state: ^State) {
+	page := ClientTransportRuntimeEvent {
+		kind     = .RoomKeysReceived,
+		serverID = ROOM_CHAIN_TEST_SERVER,
+		roomID   = ROOM_CHAIN_TEST_ROOM,
+	}
+	roomChainTestApply(state, &page)
+}
+
+// #285: a refusal concerned both the fetch of the room's envelopes and the distribution of this
+// client's chain, and the fetch is answered after all. The message still waits for its chain,
+// which must go out again.
+@(test)
+testRoomChainsFetchAnswerKeepsTheRetryOfTheQueue :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	bob.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	roomChainTestSend(alice, "read me later")
+	roomChainTestDeliverEnvelope(alice, roomChainTestLast(.KeyEnvelope), 1)
+	roomChainTestDeliverMessage(bob, roomChainTestLast(.SealedMessage), 420)
+	roomChainTestSend(bob, "waiting for my chain")
+	assert(
+		len(roomChainTestOfKind(.FetchKeys)) == 1 && len(roomChainTestOfKind(.KeyEnvelope)) == 2,
+		"expected bob's fetch and his distribution on their way",
+	)
+	e2eeRetryTestRefuse(bob, ROOM_CHAIN_TEST_SERVER)
+	roomChainTestDeliverNoKeys(bob)
+	assert(len(roomChainTestOfKind(.KeyEnvelope)) == 2, "expected the pause kept")
+	e2eeRetryTestAdvance(bob, e2eeRetryTestPauseMS(1))
+	assert(len(roomChainTestOfKind(.KeyEnvelope)) == 3, "expected bob's chain distributed again")
+	roomChainTestDeliverEnvelope(bob, roomChainTestLast(.KeyEnvelope), 2)
+	assert(
+		len(roomChainTestOfKind(.SealedMessage)) == 2 &&
+		State_roomChainRoom(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM).setupRetry == {},
+		"expected bob's message sent, and nothing left to wait for",
+	)
+}
+
+// #285: a distribution the transport did not take waits for the pause too, whatever else moves
+// the queue along meanwhile.
+@(test)
+testRoomChainsUnsentDistributionWaitsForThePause :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice := &pair.alice
+	alice.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	roomChainTestSendFails = true
+	roomChainTestSend(alice, "one")
+	roomChainTestSendFails = false
+	State_roomChainsPump(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	roomChainTestSend(alice, "two")
+	assert(len(roomChainTestOfKind(.KeyEnvelope)) == 0, "expected nothing sent during the pause")
+	e2eeRetryTestAdvance(alice, e2eeRetryTestPauseMS(1))
+	assert(len(roomChainTestOfKind(.KeyEnvelope)) == 1, "expected the distribution after it")
+	roomChainTestDeliverEnvelope(alice, roomChainTestLast(.KeyEnvelope), 1)
+	assert(len(roomChainTestOfKind(.SealedMessage)) == 2, "expected both messages sent")
+}
+
+// #276, #285: the user list, which the server sends once its database is back, ends a long pause
+// of a room's requests too, not only of the ones for keys.
+@(test)
+testRoomChainsRetrySoonerOnceTheUserListArrives :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice := &pair.alice
+	alice.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	roomChainTestSend(alice, "one")
+	log := State_findRoomLog(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	for failure in 1 ..= 5 {
+		e2eeRetryTestRefuse(alice, ROOM_CHAIN_TEST_SERVER)
+		E2EERetry_failed(&log.fetchRetry, alice.e2eeNowOverrideMS, 0)
+		if failure < 5 {
+			e2eeRetryTestAdvance(alice, e2eeRetryTestPauseMS(failure))
+		}
+	}
+	distributions := len(roomChainTestOfKind(.KeyEnvelope))
+	e2eeRetryTestAdvance(alice, 5_000)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == distributions,
+		"expected a pause of a minute after five failures",
+	)
+	list := ClientTransportRuntimeEvent {
+		kind     = .UserListReceived,
+		serverID = ROOM_CHAIN_TEST_SERVER,
+	}
+	roomChainTestApply(alice, &list)
+	soon := e2eeRetryTestPauseMS(1) - E2EE_RETRY_DELAYS_MS[0]
+	assert(
+		log.fetchRetry.dueMS <= alice.e2eeNowOverrideMS + soon,
+		"expected the member log's next try soon",
+	)
+	e2eeRetryTestAdvance(alice, soon)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == distributions + 1,
+		"expected the chain distributed again soon",
 	)
 }
 
@@ -1743,6 +2109,10 @@ testServerTimestampsParseToUnixSeconds :: proc(t: ^testing.T) {
 		{"2024-11-14 21:30:00+05:30", 1731600000, true},
 		{"2024-11-14T16:00:00Z", 0, false},
 		{"not a time", 0, false},
+		{"2024-02-29 00:00:00+00", 1709164800, true},
+		{"2023-02-29 00:00:00+00", 0, false},
+		{"2024-13-01 00:00:00+00", 0, false},
+		{"2024-11-14 24:00:00+00", 0, false},
 	}
 	for c in cases {
 		seconds, ok := parseServerTimestampUnix(c.text)
@@ -2475,7 +2845,7 @@ testRoomChainsSealedEditsOpenOnTheSendersChain :: proc(t: ^testing.T) {
 		)
 	}
 	roomChainTestApply(bob, &listEvent)
-	edits, statuses, loaded := State_messageEdits(
+	edits, statuses, _, loaded := State_messageEdits(
 		bob,
 		ROOM_CHAIN_TEST_SERVER,
 		.Room,
@@ -2538,12 +2908,215 @@ testRoomChainsSealedEditWaitsForItsChain :: proc(t: ^testing.T) {
 		len(roomChainTestOfKind(.RequestKey)) > 0,
 		"expected bob to fetch or ask for the chain",
 	)
+	assert(len(bob.messageEditNotes) == 0, "expected no note while the edit waits")
 	roomChainTestDeliverEnvelope(bob, fresh, 2)
 	entry = roomChainTestEntry(bob, 100)
 	assert(
 		entry.edit.status == .Verified && entry.edit.shownContent == "edited on a new chain",
 		fmt.tprintf("expected the edit opened once the key arrived, got %v", entry.edit.status),
 	)
+	roomChainTestExpectEditNotes(bob, 100)
+}
+
+// The edits noted as settled (#156): exactly one for each of messageIDs, in the room. Clears
+// them.
+@(private = "file")
+roomChainTestExpectEditNotes :: proc(state: ^State, messageIDs: ..int) {
+	assert(
+		len(state.messageEditNotes) == len(messageIDs),
+		fmt.tprintf("expected notes for %v, got %v", messageIDs, state.messageEditNotes),
+	)
+	for messageID in messageIDs {
+		expected := MessageEditNote {
+			.Room,
+			ROOM_CHAIN_TEST_SERVER,
+			ROOM_CHAIN_TEST_ROOM,
+			messageID,
+		}
+		assert(
+			slice.contains(state.messageEditNotes[:], expected),
+			fmt.tprintf("expected a note for %d, got %v", messageID, state.messageEditNotes),
+		)
+	}
+	clear(&state.messageEditNotes)
+}
+
+// #156: one key settles several waiting edits at once, verified and failed: one note each, and
+// none again when the room is opened again.
+@(test)
+testRoomChainsEditsSettledTogetherAreNotedOnceEach :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	roomChainTestEditPair(&pair)
+	for text, index in ([]string{"second", "third"}) {
+		roomChainTestSend(alice, text)
+		sent := roomChainTestLast(.SealedMessage)
+		roomChainTestDeliverMessage(alice, sent, 101 + index)
+		roomChainTestDeliverMessage(bob, sent, 101 + index)
+	}
+
+	// Edits of the first two on a chain bob does not hold yet, and the second one's again as if
+	// it were the third message's.
+	room := State_roomChainRoom(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	RoomChainRoom_dropSending(room)
+	for messageID in 100 ..= 101 {
+		failure := State_editRoomMessage(
+			alice,
+			ROOM_CHAIN_TEST_SERVER,
+			ROOM_CHAIN_TEST_ROOM,
+			messageID,
+			fmt.tprintf("%d, edited", messageID),
+		)
+		assert(failure == "", fmt.tprintf("expected the edit queued, got %q", failure))
+	}
+	fresh := roomChainTestLast(.KeyEnvelope)
+	roomChainTestDeliverEnvelope(alice, fresh, 2)
+	edits := roomChainTestOfKind(.SealedEdit)
+	assert(len(edits) == 2, fmt.tprintf("expected two edits sent, got %d", len(edits)))
+	roomChainTestDeliverEdit(bob, edits[0], 1)
+	roomChainTestDeliverEdit(bob, edits[1], 2)
+	roomChainTestDeliverEdit(bob, edits[1], 3, messageID = 102)
+	for messageID in 100 ..= 102 {
+		assert(
+			roomChainTestEntry(bob, messageID).edit.status == .Pending,
+			fmt.tprintf("expected the edit of %d waiting", messageID),
+		)
+	}
+	assert(len(bob.messageEditNotes) == 0, "expected no note while the edits wait")
+
+	roomChainTestDeliverEnvelope(bob, fresh, 2)
+	assert(
+		roomChainTestEntry(bob, 100).edit.shownContent == "100, edited" &&
+		roomChainTestEntry(bob, 101).edit.shownContent == "101, edited" &&
+		roomChainTestEntry(bob, 102).edit.failure == .Moved,
+		"expected two edits opened and the moved one failed",
+	)
+	roomChainTestExpectEditNotes(bob, 100, 101, 102)
+	State_roomChainsReopenPending(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	State_messageEditsKeysChanged(bob, ROOM_CHAIN_TEST_SERVER)
+	roomChainTestExpectEditNotes(bob)
+}
+
+// A member added to a Full history room reads the latest version of a message from before: the
+// message's chain and the edit's, both bob's, reach carol as alice's forwards, in either order.
+@(test)
+testRoomChainsFullHistoryNewcomerOpensAnEditThroughAForward :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	alice, bob, carol := &trio.alice, &trio.bob, &trio.carol
+	roomChainTestDeliverMessage(alice, trio.fromBob, 700)
+	roomChainTestDeliverMessage(bob, trio.fromBob, 700)
+
+	// bob edits it in his next run, on a chain of its own.
+	room := State_roomChainRoom(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	RoomChainRoom_dropSending(room)
+	failure := State_editRoomMessage(
+		bob,
+		ROOM_CHAIN_TEST_SERVER,
+		ROOM_CHAIN_TEST_ROOM,
+		700,
+		"bob before carol, edited",
+	)
+	assert(failure == "", fmt.tprintf("expected the edit queued, got %q", failure))
+	gamma := roomChainTestLast(.KeyEnvelope)
+	assert(
+		gamma.userID == ROOM_CHAIN_TEST_BOB &&
+		gamma.request.chainID != trio.beta.request.chainID,
+		"expected bob's new chain distributed",
+	)
+	roomChainTestDeliverEnvelope(bob, gamma, 3)
+	roomChainTestDeliverEnvelope(alice, gamma, 3)
+	edit := roomChainTestLast(.SealedEdit)
+	roomChainTestDeliverEdit(bob, edit, 1)
+	roomChainTestDeliverEdit(alice, edit, 1)
+
+	// alice adds carol and forwards every chain she holds, bob's two as RoomKeyForwards.
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	roomChainTestDeliverLog(alice, 2, 3, trio.log[2])
+	forwards: [2]RoomChainTestSent
+	for sent in roomChainTestOfKind(.KeyEnvelope)[before:] {
+		if sent.request.senderUserID != ROOM_CHAIN_TEST_BOB {
+			continue
+		}
+		assert(sent.userID == ROOM_CHAIN_TEST_ALICE, "expected alice to forward bob's chains")
+		forwards[sent.request.chainID == gamma.request.chainID ? 1 : 0] = sent
+	}
+	assert(
+		forwards[0].request.chainID == trio.beta.request.chainID &&
+		forwards[1].request.chainID == gamma.request.chainID,
+		"expected bob's message chain and edit chain forwarded",
+	)
+
+	// carol's history page carries the message with its latest edit.
+	roomChainTestCarolJoins(&trio)
+	page := ClientTransportRuntimeEvent {
+		kind     = .RoomHistoryReceived,
+		serverID = ROOM_CHAIN_TEST_SERVER,
+		roomID   = ROOM_CHAIN_TEST_ROOM,
+	}
+	append(
+		&page.messages,
+		common.StoredChatMessage {
+			id = 700,
+			senderId = ROOM_CHAIN_TEST_BOB,
+			senderNickname = strings.clone("bob"),
+			roomId = ROOM_CHAIN_TEST_ROOM,
+			timestamp = strings.clone("2024-11-14 16:00:05+00"),
+			content = strings.clone(""),
+			clientMessageId = trio.fromBob.request.clientMessageID,
+			sealed = slice.clone(trio.fromBob.request.bytes),
+			editCount = 1,
+			lastEdit = {
+				id = 1,
+				clientMessageId = edit.request.clientMessageID,
+				timestamp = strings.clone("2024-11-14 16:01:00+00"),
+				content = strings.clone(""),
+				sealed = slice.clone(edit.request.bytes),
+			},
+		},
+	)
+	roomChainTestApply(carol, &page)
+	assert(
+		roomChainTestEntry(carol, 700).security.protection == .Pending,
+		"expected the message waiting for its chain",
+	)
+	// The message's chain first: the message opens and its edit waits for the other one.
+	roomChainTestDeliverEnvelope(carol, forwards[0], 50)
+	entry := roomChainTestEntry(carol, 700)
+	assert(
+		entry.content == "bob before carol" &&
+		entry.edit.status == .Pending &&
+		entry.edit.shownEditID == 0,
+		fmt.tprintf("expected the original with its edit waiting, got %v", entry.edit.status),
+	)
+	roomChainTestExpectEditNotes(carol)
+	roomChainTestDeliverEnvelope(carol, forwards[1], 51)
+	entry = roomChainTestEntry(carol, 700)
+	assert(
+		entry.edit.status == .Verified && entry.edit.shownContent == "bob before carol, edited",
+		fmt.tprintf(
+			"expected the edit opened with the forward, got %v %v",
+			entry.edit.status,
+			entry.edit.failure,
+		),
+	)
+	roomChainTestExpectEditNotes(carol, 700)
+	// The forward is a checked chain now, as after a message (#78).
+	held, found := KeyStore_roomChain(
+		&carol.e2ee[0].store,
+		ROOM_CHAIN_TEST_ROOM,
+		2,
+		ROOM_CHAIN_TEST_BOB,
+		gamma.request.chainID,
+	)
+	assert(found && !held.unchecked, "expected the edit to check the forwarded chain")
 }
 
 // ── Checking keys (protocol 34, #78) ─────────────────────────────
@@ -2943,4 +3516,53 @@ testRoomChainsReportsOpenOneVersionForAnAdmin :: proc(t: ^testing.T) {
 		State_messageReportFile(&carol, server, 9, 0) == nil,
 		fmt.tprintf("expected the changed file list said, got %v", view.rows[0]),
 	)
+}
+
+// #197: the text of encrypted room messages from the draft to the end of the cache.
+@(test)
+testRoomMessageTextIsWipedAtTheEndOfItsLife :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	marker := "for this room only"
+	text := strings.repeat("for this room only. ", 100)
+	defer delete(text)
+	fileName := "plans for this room.txt"
+	fileKey: common.AttachmentFileKey
+	for &b, index in fileKey {
+		b = u8(0x81 + index)
+	}
+	recorder := SecretFreeRecorder {
+		backing = context.allocator,
+		secrets = []string{marker, fileName, string(fileKey[:])},
+	}
+	{
+		context.allocator = secretFreeRecorderAllocator(&recorder)
+		defer free_all(context.temp_allocator)
+		pair := roomChainTestPair()
+		alice, bob := &pair.alice, &pair.bob
+		server, roomID := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+		file := sentTestUpload(alice, server, roomID, 0, 0x61, fileName, true)
+		State_findUploadedAttachment(alice, server, file).key = fileKey
+		// Queued with its file until the chain is distributed, then sent, echoed and opened.
+		testSetDraft(State_selectedRoomDraft(alice), text)
+		blobIds := [1]common.AttachmentBlobID{file}
+		sent := State_sendChannelChat(alice, attachments = blobIds[:])
+		assert(sent, fmt.tprintf("expected the message queued, got %q", alice.chat_status_message))
+		distribution := roomChainTestLast(.KeyEnvelope)
+		roomChainTestDeliverEnvelope(alice, distribution, 1)
+		roomChainTestDeliverEnvelope(bob, distribution, 1)
+		message := roomChainTestLast(.SealedMessage)
+		for state in ([]^State{alice, bob}) {
+			roomChainTestDeliverMessage(state, message, 100)
+			roomChainTestDeliverMessage(state, message, 101)
+			entry := roomChainTestEntry(state, 100)
+			assert(
+				entry != nil && strings.contains(entry.content, marker),
+				"expected the message opened",
+			)
+		}
+		roomChainTestPairDeinit(&pair)
+	}
+	secretFreeRecorderExpectWiped(recorder, "two clients in an encrypted room")
 }

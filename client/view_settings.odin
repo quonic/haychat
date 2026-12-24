@@ -16,6 +16,7 @@ SETTINGS_INVITE_CODE_LABEL :: "I have an invite code"
 SETTINGS_INVITE_CODE_NOTE ::
 	"The server then shows its sign-up screen, where you enter the code, even if anyone may " +
 	"sign up there."
+SETTINGS_RESTORE_KEYS_LABEL :: "Restore from a key backup…"
 
 @(private = "file")
 settingsLabel :: proc(ctx: ^ui.Context, column: ^ui.Rect, text: string) {
@@ -65,8 +66,8 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 	title := firstRun ? "Welcome to HayChat" : "Settings"
 	ui.label(ctx, ui.cutTop(&column, ui.lineHeight(ctx, .Bold) * 1.5), title, ctx.theme.fg, .Bold)
 	if !firstRun {
-		// Tabs: General (name and servers), Voice and Video. Voice and video settings apply as
-		// they change.
+		// Tabs: General (name and servers), Voice, Video and Keys. Voice and video settings
+		// apply as they change.
 		tabs := ui.cutTop(&column, rowH)
 		tabW := ui.dp(ctx, 112)
 		clickedTab := form.tab
@@ -97,6 +98,11 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 			viewVideoSettings(state, ctx, State_videoMainCache(state), column)
 			return
 		}
+	}
+	// On first run too (#84): a new computer gets its account back before it makes one.
+	if form.tab == .Keys {
+		viewKeyBackup(state, ctx, column)
+		return
 	}
 	intro :=
 		"Changing your name reconnects to every server that has no name of its own. A " +
@@ -213,6 +219,19 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 			cancelOptions,
 		)
 	}
+	restoreClicked := false
+	if firstRun {
+		_ = ui.cutTop(&column, sectionGap)
+		settingsLabel(ctx, &column, "Already have an account?")
+		row := ui.cutTop(&column, ui.dp(ctx, ROW_HEIGHT + 4))
+		restoreClicked = serverSettingsButton(
+			ctx,
+			&row,
+			ui.idOf("settings-restore-keys"),
+			SETTINGS_RESTORE_KEYS_LABEL,
+			.Plain,
+		)
+	}
 
 	// Actions run last: they can reallocate the server list drawn above.
 	switch {
@@ -222,6 +241,8 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 		State_applySettings(state)
 	case closeClicked:
 		State_closeSettings(state)
+	case restoreClicked:
+		State_openKeyRestore(state)
 	case openServerID != 0:
 		State_openServerSettings(state, openServerID)
 	}
