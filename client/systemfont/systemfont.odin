@@ -98,7 +98,14 @@ openFont :: proc(file: FontFile, size: f32) -> ^ttf.Font {
 	_ = SDL.SetNumberProperty(properties, ttf.PROP_FONT_CREATE_FACE_NUMBER, file.face)
 	_ = SDL.SetFloatProperty(properties, ttf.PROP_FONT_CREATE_SIZE_FLOAT, size)
 	sync.guard(&openCloseMutex)
-	return ttf.OpenFontWithProperties(properties)
+	font := ttf.OpenFontWithProperties(properties)
+	if font != nil {
+		// Not for the looks: with it FreeType tells the width of a character without loading it, if
+		// the font is no variable one. HarfBuzz remembers only 256 widths of a font, and SDL3_ttf
+		// asks for all of them again for every line: a long Chinese message took 0.3 s to lay out.
+		ttf.SetFontHinting(font, .LIGHT)
+	}
+	return font
 }
 
 // Asks for fonts, unless an answer is still to come. False also where no thread could be started.

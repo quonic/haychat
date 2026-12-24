@@ -17,7 +17,8 @@ import ttf "vendor:sdl3/ttf"
 // text of the last frame is drawn with it.
 
 SYSTEM_FONTS_MAX :: 64
-// Reached by a text that shows off scripts. More of them stay boxes.
+// A text with so many asks for no more: the rest stays boxes. Only one that shows off scripts gets
+// there. The last answer can take it over the limit, by systemfont.ANSWER_FONTS_MAX less one.
 SYSTEM_FONTS_PER_TEXT_MAX :: 16
 
 SystemFontSet :: bit_set[0 ..< SYSTEM_FONTS_MAX;u64]
@@ -200,6 +201,8 @@ MarkedScript_add :: proc(script: ^MarkedScript, char: rune) {
 // it loses the marks of the last letter of a line: "नमस्ते" would end without its vowel. So a text
 // with one such script has the script's font first and the embedded ones behind it. The script is
 // said, because by itself HarfBuzz goes by the first letter of a line, which may be a Latin one.
+// What the script's font has besides, it draws too: Latin letters and digits, and the symbols that
+// are emoji as well, which are then not in color.
 @(private = "file")
 systemFontLead :: proc(ctx: ^Context, entry: ^TextEntry, marked: MarkedScript) {
 	fonts := &ctx.systemFonts

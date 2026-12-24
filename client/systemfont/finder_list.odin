@@ -45,7 +45,7 @@ WINDOWS_FONTS := [?]ListedFont {
 	{regular = "SansSerifCollection.ttf"}, // Many small scripts, since Windows 11
 	{regular = "seguisym.ttf"},
 	{regular = "seguihis.ttf"},
-	{regular = "cambria.ttc"}, // Mathematics
+	{regular = "cambria.ttc"}, // Its other font, Cambria Math, has the same characters.
 }
 
 @(private = "file")

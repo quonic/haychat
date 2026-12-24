@@ -193,6 +193,7 @@ testLoader :: proc(t: ^testing.T) {
 	testing.expect(t, ttf.FontHasGlyph(answer.fonts[0], '国'), "expected the Chinese font first")
 	testing.expect(t, ttf.FontHasGlyph(answer.fonts[1], 'א'), "expected the Hebrew font")
 	testing.expect_value(t, ttf.GetFontSize(answer.fonts[0]), 20)
+	testing.expect_value(t, ttf.GetFontHinting(answer.fonts[0]), ttf.Hinting.LIGHT) // For its speed
 	testing.expect(t, len(answer.nowhere) == 1 && answer.nowhere[0] == '\u0378', "expected one")
 	closeAnswer(&answer)
 

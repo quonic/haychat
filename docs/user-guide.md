@@ -117,8 +117,16 @@ What does not work yet:
   Such text is never changed: it is sent and copied as it was written.
 - **Accents and vowel signs** can be missing at the end of a line that mixes two of the scripts that
   use them (such as Thai and Hindi), and at the end of a Hebrew or Arabic line.
-- One text uses at most 16 of the system's fonts, and HayChat keeps at most 64 open. A message
-  made to show every script there is keeps some of its boxes.
+- **Latin letters and digits beside Thai, Hindi and the like** come from the font of that script
+  where it has them, so they look different from HayChat's own. So do a few symbols, such as ◼:
+  one that is also an emoji is then not in color.
+- **Chinese characters** that several languages write in their own way have the forms of the
+  language whose font was needed first (Japanese after a message with kana, for example). They keep
+  them until HayChat starts again or the display's scale changes.
+- A text that uses 16 or more of the system's fonts gets no others, and HayChat keeps at most 64
+  open. A message made to show every script there is keeps some of its boxes.
+- **Very long Chinese or Japanese messages** (more than a thousand characters) can make the window
+  stop for a moment when they first show and when its width changes.
 
 ## Connection Status and Reconnecting
 
