@@ -111,7 +111,13 @@ set -euo pipefail
 #               pin proves it published version 2) as a withheld key, and kf, which it never
 #               pinned, as one that needs to update HayChat; none of the three can be sent to.
 #               Once kf signs in again, ka can encrypt to it.
-#  26. secrets: no client ever printed its encryption private key, and no client wrote the
+#  26. retry:   (#285) SQL takes a table away for a moment, so the server refuses what needs it, as
+#               it does while its database is away: qa's first two DMs to qb, whose key it has to
+#               fetch, a room-add of qc, whose key it has to fetch too, and the distribution of
+#               its first chain in an encrypted room. Each time the table comes back and qa gets no
+#               further command: the DMs, the add and the two room messages go out by themselves,
+#               in order, each once and encrypted.
+#  27. secrets: no client ever printed its encryption private key, and no client wrote the
 #               text of an encrypted message to its log (stderr).
 #
 # dev/live-proof.sh --e2ee (and --all) runs it against its throwaway server. It needs bash,
@@ -1423,13 +1429,100 @@ for name in ka3 kb kf2; do
 	stop_client "$name"
 done
 
+echo "==> [e2ee] retry: what waits for a key goes out by itself once the server answers again"
+# The pauses after refusals are 2, 5 and 15 seconds and up to half as much again.
+retry_timeout_secs=30
+retry_dm="e2ee-dm-marker-retry-$run_tag"
+retry_room="e2ee-room-marker-retry-$run_tag"
+# without_table TABLE CLIENT COMMAND...: runs the command with TABLE renamed, waits until the
+# server refused a request of the client's, and gives TABLE back.
+without_table() {
+	local table=$1 client=$2 start
+	shift 2
+	start=$(lines "$client")
+	run_sql "ALTER TABLE $table RENAME TO ${table}_away" >/dev/null
+	expect_ok "$client" "$@"
+	expect_event "$client" '^\{"event":"protocol_error",' "$start" \
+		"client $client got no refusal while $table was away" >/dev/null
+	run_sql "ALTER TABLE ${table}_away RENAME TO $table" >/dev/null
+}
+# expect_once CLIENT TEXT: exactly one direct_message or room message event carries TEXT.
+expect_once() {
+	local count
+	count=$(grep -E '^\{"event":"(direct_message|room_chat)",' "$work_dir/$1.out" |
+		grep -cF -- "\"content\":\"$2\"" || true)
+	[[ "$count" == 1 ]] || fail "client $1 got \"$2\" $count times"
+}
+start_client qa "e2qa-$run_tag"
+expect_connected qa
+make_admin "e2qa-$run_tag"
+for name in qb qc; do
+	start_client "$name" "e2$name-$run_tag"
+	expect_connected "$name"
+	expect_ok "$name" wait room_list 5000
+done
+reconnect_client qa
+expect_ok qa wait room_list 5000
+qa_id=$(user_id qb "e2qa-$run_tag")
+qb_id=$(user_id qa "e2qb-$run_tag")
+qc_id=$(user_id qa "e2qc-$run_tag")
+
+start=$(lines qa)
+without_table user_encryption_keys qa dm "$qb_id" "$retry_dm one"
+[[ "$last_result" == *'"queued":true'* ]] || fail "qa's dm did not wait: $last_result"
+command_timeout_secs=$retry_timeout_secs
+expect_event qa "^\\{\"event\":\"direct_queue\",.*\"peerUserID\":$qb_id,\"state\":\"sent\",\"count\":1" \
+	"$start" "qa's message never went out after the refused fetch" >/dev/null
+expect_event qb "$(encrypted_pattern "$retry_dm one")" 0 "qb did not open qa's message" >/dev/null
+command_timeout_secs=10
+expect_ok qa dm "$qb_id" "$retry_dm two"
+expect_event qb "$(encrypted_pattern "$retry_dm two")" 0 "qb did not open the next one" >/dev/null
+expect_once qb "$retry_dm one"
+rows=$(run_sql "SELECT count(*), count(envelope) FROM direct_messages
+	WHERE sender_user_id = $qa_id AND recipient_user_id = $qb_id")
+[[ "$rows" == "2|2" ]] || fail "expected two encrypted messages stored for qb, got $rows"
+
+start=$(lines qa)
+expect_ok qa room-create "text,admin-invite,encrypted,managers=none" "retry-$run_tag"
+created=$(expect_event qa "^\\{\"event\":\"room_created\",.*\"name\":\"retry-$run_tag\"" \
+	"$start" "qa never got room_created for the retry room")
+retry_id=$(field "$created" roomID)
+room_log_line qa "$retry_id" '"status":"verified","logVersion":1,' "$start" >/dev/null
+expect_ok qa room-add "$retry_id" "$qb_id"
+room_log_line qa "$retry_id" '"status":"verified","logVersion":2,' "$start" >/dev/null
+without_table user_encryption_keys qa room-add "$retry_id" "$qc_id"
+command_timeout_secs=$retry_timeout_secs
+room_log_line qa "$retry_id" '"status":"verified","logVersion":3,' "$start" >/dev/null
+room_log_line qc "$retry_id" '"status":"verified","logVersion":3,' 0 >/dev/null
+
+start=$(lines qa)
+without_table room_key_envelopes qa send "$retry_id" "$retry_room one"
+[[ "$last_result" == *'"encrypted":true,"queued":true}' ]] ||
+	fail "qa's room message did not wait for its chain: $last_result"
+expect_event qa "^\\{\"event\":\"room_queue\",.*\"roomID\":$retry_id,\"state\":\"sent\",\"count\":1" \
+	"$start" "qa's room message never went out after the refused distribution" >/dev/null
+expect_ok qa send "$retry_id" "$retry_room two"
+for name in qb qc; do
+	room_message "$name" "$retry_id" "$retry_room one" 0 >/dev/null
+	room_message "$name" "$retry_id" "$retry_room two" 0 >/dev/null
+	expect_once "$name" "$retry_room one"
+done
+command_timeout_secs=10
+rows=$(run_sql "SELECT count(*), count(sealed), count(DISTINCT chain_id),
+	string_agg(chain_index::text, ',' ORDER BY id) FROM chat_messages WHERE room_id = $retry_id")
+[[ "$rows" == "2|2|1|0,1" ]] ||
+	fail "expected two sealed messages at indexes 0 and 1 of one chain, got $rows"
+for name in qa qb qc; do
+	stop_client "$name"
+done
+
 echo "==> [e2ee] secrets: no client printed its encryption private key or a plaintext log"
-for marker in "$marker_one" "$marker_two" "e2ee-room-marker"; do
+for marker in "$marker_one" "$marker_two" "e2ee-room-marker" "e2ee-dm-marker"; do
 	if grep -rqF -- "$marker" "$work_dir"/*.err; then
 		fail "a client logged the text of an encrypted message"
 	fi
 done
-for profile in a b m c d ra rb rc rf rg ph ka kb kf; do
+for profile in a b m c d ra rb rc rf rg ph ka kb kf qa qb qc; do
 	secret=$(config_value "$profile" encryption_private_key)
 	[[ ${#secret} -eq 64 ]] || fail "profile $profile has no encryption private key"
 	if grep -rqF -- "$secret" "$work_dir"/*.out "$work_dir"/*.err; then
