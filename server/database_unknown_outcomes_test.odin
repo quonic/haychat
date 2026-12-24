@@ -12,11 +12,6 @@ import "pg"
 // (HAYCHAT_DATABASE_SQL_TEST=1). Where something was stored, the answer has to be the one that was
 // lost: the tests keep that one and compare. The readers and the files are named exactly.
 
-@(private = "file")
-outcomeSQLTestEnabled :: proc() -> bool {
-	return os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) == "1"
-}
-
 // Runs request (which it takes) and returns its result as text.
 @(private = "file")
 outcomeSQLTestRun :: proc(conn: pg.Conn, request: common.DatabaseQueryRequest) -> string {
@@ -112,7 +107,7 @@ outcomeSQLTestRefusal :: proc(
 
 @(test)
 testRoomMessageOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if !outcomeSQLTestEnabled() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn := databaseAdminTestOpen(t, "room_outcomes")
@@ -309,7 +304,7 @@ testRoomMessageOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
 // An admin's removal of a file, and the registration mode.
 @(test)
 testAdminOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if !outcomeSQLTestEnabled() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn := databaseAdminTestOpen(t, "admin_outcomes")
@@ -434,7 +429,7 @@ testAdminOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
 
 @(test)
 testDirectMessageOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
-	if !outcomeSQLTestEnabled() {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
 	conn := databaseAdminTestOpen(t, "direct_outcomes")

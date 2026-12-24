@@ -81,7 +81,7 @@ In between:
   out, and the server never runs it a second time. A message's sender is told that the server does
   not know yet, and the text stays out of the draft; for everything else it is "The server lost its
   database connection before it knew whether this worked; check before you try again". As soon as
-  the server has its database back, it looks what became of a message, an edit, a delete, a file
+  the server has its database back, it looks up what became of a message, an edit, a delete, a file
   an admin removed or a new registration mode (#329). If it was stored, everybody hears of it as if
   nothing had happened, and if not, its sender does.
 - The server connects again after a pause that grows from 0.5 to 10 seconds, for as long as it
