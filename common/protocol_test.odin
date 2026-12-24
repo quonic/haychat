@@ -183,6 +183,13 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	// Protocol 43 (#259: the digests of the pinned accounts' bundles at sign-in).
 	{.ClientFetchUserKeyDigests, 247},
 	{.ServerUserKeyDigests, 248},
+	// Protocol 47 (#267: message reports).
+	{.ClientReportMessage, 249},
+	{.ServerMessageReportResult, 250},
+	{.ClientListMessageReports, 251},
+	{.ServerMessageReports, 252},
+	{.ClientCloseMessageReport, 253},
+	{.ServerMessageReportChanged, 254},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -683,10 +690,11 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// with only a version 1 bundle apart from accounts without one (#260: outdatedUserIds, and
 	// UserSummary.encryptionKey in place of hasEncryptionKey); 45 added
 	// ServerPermission.ManageMessages and RoomPermission.ManageMessages (#154), whose holders
-	// delete other people's room messages.
+	// delete other people's room messages; 47 added message reports (#267: ClientReportMessage
+	// to ServerMessageReportChanged, message_reports.odin).
 	assert(
-		protocolVersion == 45,
-		fmt.tprintf("expected protocol version 45 for ManageMessages, got %d", protocolVersion),
+		protocolVersion == 47,
+		fmt.tprintf("expected protocol version 47 for message reports, got %d", protocolVersion),
 	)
 }
 
