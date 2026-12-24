@@ -510,6 +510,12 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
   against what the sender signed or sealed. A file of more than 4 MiB that you saved from an
   encrypted room or an encrypted direct message with an older version of HayChat may have extra
   zeros at its end: save it again.
+- **Opening a saved file.** HayChat never opens it for you. On Windows it is marked as a file from
+  the internet, as a browser marks a download. So Windows warns before it starts a program that it
+  does not know, and Office opens a document in Protected View. The mark does not say which server
+  or person the file came from. A drive that cannot keep it, such as a USB stick with FAT or exFAT
+  and some network drives, gets the file without it. On Linux a saved file cannot be started as a
+  program until you allow that yourself.
 - **When saving fails.** "This attachment was changed on the server" means the bytes the server
   sent are not the ones the sender sent; nothing is kept. "Attachment unavailable" means the
   server has no such file for you (it answered "Attachment not found"), also when the file is

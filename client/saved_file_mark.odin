@@ -1,0 +1,42 @@
+package client
+
+// Windows' mark for a file that came from the internet (#352).
+//
+// A browser writes it next to every download, as a second stream of the file with the name
+// Zone.Identifier. Windows then asks before it starts such a program (SmartScreen), and Office
+// opens such a document in Protected View. A file that somebody else sent is no different, so
+// every file saved from a message or a report gets it: on its part file, complete and checked,
+// before that gets its final name (clientTransferDownloadDone), so there is never a file without
+// it under that name. What the user exports, a key backup or their settings, is their own and
+// gets none.
+//
+// Only the zone is in it. A browser also names the address a file came from, which here would
+// leave the server's address, or whom one talks to, beside the file.
+//
+// Other systems have nothing of the kind that programs heed. There a saved file is only for the
+// user, and not one that can be started.
+
+import "core:os"
+import "core:strings"
+
+SAVED_FILE_MARK_STREAM :: ":Zone.Identifier"
+// Zone 3 is the internet.
+SAVED_FILE_MARK :: "[ZoneTransfer]\r\nZoneId=3\r\n"
+
+// Marks the file at path. The seam that tests replace.
+SavedFileMarkProc :: #type proc(path: string) -> os.Error
+
+savedFileMark :: proc(path: string) -> os.Error {
+	when ODIN_OS == .Windows {
+		return savedFileMarkWrite(path)
+	} else {
+		return nil
+	}
+}
+
+// Writes the mark's stream, which on any other system would be a file with that name. It fails
+// where the file system has no streams (FAT, some network drives).
+savedFileMarkWrite :: proc(path: string) -> os.Error {
+	stream := strings.concatenate({path, SAVED_FILE_MARK_STREAM}, context.temp_allocator)
+	return os.write_entire_file_from_string(stream, SAVED_FILE_MARK)
+}
