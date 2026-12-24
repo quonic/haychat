@@ -740,7 +740,7 @@ databaseExecuteListRoomMemberUserIDs :: proc(
 // Protocol 24: the sender must hold SendMessages in the room (database_room_permissions.odin),
 // plaintext or sealed; the ninth column says whether it does.
 //
-// Protocol 27 (attachments plan D1, D11, D20): $10..$14 list the message's attachments
+// Protocol 27 (attachments plan D1, D11, D20): $10..$16 list the message's attachments
 // (databaseAttachmentBindParams; all '' for none). A message with attachments needs AttachFiles
 // in the room too (tenth column) and every listed blob must qualify (bind_ok, the eleventh
 // column: the sender's, Ready, unbound, uploaded to this room, encrypted exactly when the
@@ -763,7 +763,8 @@ DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	DATABASE_ATTACHMENT_BIND_INPUT_OPEN_SQL + "$10" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL +
 	"$11" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$12" +
 	DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$13" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL +
-	"$14" + DATABASE_ATTACHMENT_BIND_INPUT_CLOSE_SQL +
+	"$14" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$15" +
+	DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$16" + DATABASE_ATTACHMENT_BIND_INPUT_CLOSE_SQL +
 	"may_attach AS (SELECT (NOT EXISTS (SELECT 1 FROM bind_in) OR (mask & " +
 	DATABASE_ROOM_PERMISSION_ATTACH_FILES_SQL + ") <> 0) AS ok FROM perms), " +
 	DATABASE_ATTACHMENT_BIND_CHECK_OPEN_SQL + "$2" + DATABASE_ATTACHMENT_BIND_CHECK_SEALED_SQL +
@@ -856,6 +857,8 @@ databaseExecutePostRoomChatMessage :: proc(
 		transmute([^]byte)bindParams[2],
 		transmute([^]byte)bindParams[3],
 		transmute([^]byte)bindParams[4],
+		transmute([^]byte)bindParams[5],
+		transmute([^]byte)bindParams[6],
 	}
 	result := databaseExecParams(conn, DATABASE_POST_ROOM_CHAT_MESSAGE_SQL, params[:])
 	if result == nil {

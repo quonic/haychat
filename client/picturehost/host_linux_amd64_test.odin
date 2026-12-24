@@ -315,7 +315,9 @@ testDecoderEndsWithTheClient :: proc(t: ^testing.T) {
 	}
 	pid, isNumber := strconv.parse_int(strings.trim_space(string(text)), 10)
 	testing.expectf(t, readErr == nil && isNumber && pid > 1, "%v, %q", readErr, string(text))
-	busy := isNumber && waitForProcessFile(linux.Pid(pid), "status", "Seccomp:\t2\n")
+	// Not by its seccomp filter: in a container every process has one from the start.
+	limit :: "Max open files            3 "
+	busy := isNumber && waitForProcessFile(linux.Pid(pid), "limits", limit)
 	testing.expect(t, busy, "expected a decoder that has locked itself down")
 	_ = os.process_kill(client)
 	_, _ = os.process_wait(client)

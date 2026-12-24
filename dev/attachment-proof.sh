@@ -401,7 +401,7 @@ if [[ -n "$attachment_dir" ]]; then
 	hstart=$(lines b)
 	expect_ok b "history 1"
 	history=$(expect_event b '"event":"room_history","serverID":[0-9]+,"roomID":1,' "$hstart")
-	[[ "$history" == *"{\"blobID\":\"$missing_blob\",\"size\":$missing_size,\"fileSize\":$missing_size,\"sha256\":\"$missing_sha\",\"name\":\"missing.txt\",\"mediaType\":\"text/plain\",\"encrypted\":false,\"removed\":true,\"removalKind\":\"missing\"}"* ]] ||
+	[[ "$history" == *"{\"blobID\":\"$missing_blob\",\"size\":$missing_size,\"fileSize\":$missing_size,\"sha256\":\"$missing_sha\",\"name\":\"missing.txt\",\"mediaType\":\"text/plain\",\"encrypted\":false,\"removed\":true,\"removalKind\":\"missing\",\"width\":0,\"height\":0}"* ]] ||
 		fail "expected B's history to list the missing file removed with its signed fields"
 	start=$(lines b)
 	expect_ok b "attach-download $missing_blob $work_dir/missing-again.bin"
@@ -538,7 +538,7 @@ vault_blob=$(json_field "$done_line" blobID)
 bstart=$(lines b)
 expect_ok a "send $room_id --attach $vault_blob in the vault"
 opened=$(expect_event b "\"event\":\"room_(chat|opened)\",\"serverID\":[0-9]+,\"roomID\":$room_id,.*\"attachments\":\[\{\"blobID\":\"$vault_blob\"" "$bstart")
-[[ "$opened" == *'"encrypted":true,"removed":false,"removalKind":""}],"attachmentsChanged":false,"encrypted":true'*'"protection":"encrypted","content":"in the vault"}' ]] ||
+[[ "$opened" == *'"encrypted":true,"removed":false,"removalKind":"","width":0,"height":0}],"attachmentsChanged":false,"encrypted":true'*'"protection":"encrypted","content":"in the vault"}' ]] ||
 	fail "B did not open the sealed room message with its file: $opened"
 download b "$room_id" "$(json_field "$opened" messageID)" 0 "$work_dir/b-vault.txt" >/dev/null
 same_file "$work_dir/b-vault.txt"
@@ -666,7 +666,7 @@ fi
 hstart=$(lines b)
 expect_ok b "history 1"
 history=$(expect_event b '"event":"room_history","serverID":[0-9]+,"roomID":1,' "$hstart")
-[[ "$history" == *"{\"blobID\":\"$big_blob\",\"size\":$((25 * 1024 * 1024)),\"fileSize\":$((25 * 1024 * 1024)),\"sha256\":\"$big_sha\",\"name\":\"big.bin\",\"mediaType\":\"application/octet-stream\",\"encrypted\":false,\"removed\":true,\"removalKind\":\"admin\"}"* ]] ||
+[[ "$history" == *"{\"blobID\":\"$big_blob\",\"size\":$((25 * 1024 * 1024)),\"fileSize\":$((25 * 1024 * 1024)),\"sha256\":\"$big_sha\",\"name\":\"big.bin\",\"mediaType\":\"application/octet-stream\",\"encrypted\":false,\"removed\":true,\"removalKind\":\"admin\",\"width\":0,\"height\":0}"* ]] ||
 	fail "expected B's history to list the file removed with its signed fields"
 again=$(client_command b "attach-download 1 $big_message 0 $work_dir/b-big-again.bin") ||
 	fail "no answer to a second download"
@@ -721,7 +721,7 @@ fi
 hstart=$(lines b)
 expect_ok b "history 1"
 history=$(expect_event b '"event":"room_history","serverID":[0-9]+,"roomID":1,' "$hstart")
-[[ "$history" == *"{\"blobID\":\"$small_blob\",\"size\":$small_size,\"fileSize\":$small_size,\"sha256\":\"$small_sha\",\"name\":\"notes.txt\",\"mediaType\":\"text/plain\",\"encrypted\":false,\"removed\":true,\"removalKind\":\"operator\"}"* ]] ||
+[[ "$history" == *"{\"blobID\":\"$small_blob\",\"size\":$small_size,\"fileSize\":$small_size,\"sha256\":\"$small_sha\",\"name\":\"notes.txt\",\"mediaType\":\"text/plain\",\"encrypted\":false,\"removed\":true,\"removalKind\":\"operator\",\"width\":0,\"height\":0}"* ]] ||
 	fail "expected B's next history fetch to list the SQL removal"
 start=$(lines b)
 expect_ok b "attach-download $small_blob $work_dir/b-small-raw.bin"

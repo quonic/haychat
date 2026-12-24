@@ -1,11 +1,11 @@
 # HayChat: pictures in the chat (#142) (2026-12-24)
 
 > **Status (2026-12-24).** Design for #142. Packages I1 and I2, the decoder on Linux and on
-> Windows, and I4, loading, are written; what they changed or decided is worked in below. The
-> maintainer's decisions are in section 13. Still open from I1: a run inside Flatpak and on an older
-> kernel (section 14). Package I0, the trial on Windows, is done: the decoder can be locked down
-> there (section 3, What the trial found). I2 waits for a tester's run of the trial on Windows 10
-> and 11.
+> Windows, I3, the size in the message, and I4, loading, are written; what they changed or decided
+> is worked in below. The maintainer's decisions are in section 13. Still open from I1: a run inside
+> Flatpak and on an older kernel (section 14). Package I0, the trial on Windows, is done: the
+> decoder can be locked down there (section 3, What the trial found). I2 waits for a tester's run
+> of the trial on Windows 10 and 11.
 > Protocol and migration numbers are placeholders: each package takes the next free number when
 > it merges.
 
@@ -1012,8 +1012,9 @@ contentLength u32 || content
   that all have 0 and 0 are v2, anything else is v3. So every stored signature stays valid, there
   is only one right form for a message, and a server that adds, changes or removes a size breaks
   the signature.
-- `PLAINTEXT_V2_BODY_MAX_SIZE` grows by 4 bytes per file, and `dev/tools/e2ee-vectors.py` gets v3
-  vectors: one file with a size, one with and one without, and four at their largest.
+- `PLAINTEXT_FILES_BODY_MAX_SIZE` (`PLAINTEXT_V2_BODY_MAX_SIZE` before) grows by 4 bytes per file,
+  and `dev/tools/e2ee-vectors.py` has v3 vectors: one file with a size, one with and one without,
+  and four at their largest.
 
 **Who checks, and where it is stored:**
 
@@ -1028,6 +1029,9 @@ contentLength u32 || content
   are: in the statement that binds the files to the message
   (`DATABASE_ATTACHMENT_BIND_UPDATE_OPEN_SQL`, `server/database_attachments.odin:66`). The history
   text of `DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL` and `databaseParseAttachmentRefs` get two fields.
+- **A report's copy of the files has them too** (`message_report_files`, since protocol 48). An
+  admin's client checks the sender's signature over that copy, so without them no reported message
+  with a photo would verify. This design had missed it.
 - **A tombstone keeps both columns**, as it keeps the name. Without them the signature of a
   message with a removed file would no longer verify. The statements that make tombstones, and
   `deploy/sql/remove-attachment.sql`, must not clear them, and a test says so.
@@ -1308,7 +1312,7 @@ Each package can be reviewed and merged alone.
 | **I0** Windows trial | **Done:** a token without rights, started inside a container, see section 3. A run on Windows 10 and 11 by a tester is still open, and I2 does not merge before it. No product code. | Small | None by itself |
 | **I1** Decoder | `client/picture` and `picture-decoder/`: signatures, header reader, limits, orientation, GIF, libwebp, shrinking; the Linux lock-down and the client's side of the pipe; the check before the first picture; `--picture-check`; test files, fuzzing; the program in the Linux builds. Nothing is visible yet. | Large | High: the untrusted bytes |
 | **I2** Windows | **Written:** the lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1` (without WebP). | Medium | Medium: works in the trial, on one Windows |
-| **I3** Size in the message | Protocol, migration, v3 signatures, sealed keys, vectors, the router's check, tombstones. The header reader comes from I1. | Medium | Low |
+| **I3** Size in the message | Protocol (52), migration (30), v3 signatures, sealed keys, vectors, the router's check, tombstones and reports. The header reader comes from I1. | Medium | Low |
 | **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the first half of the live proof. | Medium | Medium: changes the transfer worker |
 | **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, a file card after the second crash, docs (D19; which Windows shows no pictures), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
 | **I6** GIFs play | The shared beat, the choice of four, the processor budget, focus, the setting. | Small to medium | Low: measured, and all of it exists as a prototype |

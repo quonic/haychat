@@ -8,7 +8,7 @@ import "core:sync"
 import "core:testing"
 
 // Attachments on messages in the router (protocol 27, attachments plan F2): the shape checks
-// and the v2 signature before the database, the binding refusals' sentences, the fanout of
+// and the v2 or v3 signature before the database, the binding refusals' sentences, the fanout of
 // the bound references, and the limits ServerAuthSuccess announces.
 
 @(private = "file")
@@ -23,11 +23,14 @@ routerAttachmentTestRefs :: proc() -> [2]common.AttachmentRef {
 		refs[index].mediaType = "text/plain"
 	}
 	refs[0].name = "a.txt"
-	refs[1].name = "b.txt"
+	refs[1].name = "b.png"
+	refs[1].mediaType = "image/png"
+	refs[1].width = 640 // protocol 52: a list with a size is signed with the v3 label
+	refs[1].height = 480
 	return refs
 }
 
-// A plaintext room message with attachments, signed with the v2 label by identityKey.
+// A plaintext room message with attachments, signed by identityKey.
 @(private = "file")
 routerAttachmentTestChat :: proc(
 	h: ^RouterTestHarness,
@@ -54,7 +57,7 @@ routerAttachmentTestChat :: proc(
 		identityKey,
 		refs,
 	)
-	assert(ok, "expected the v2 room message to sign")
+	assert(ok, "expected the room message with attachments to sign")
 	chat.signature = signature
 	attachments^ = make([dynamic]common.AttachmentRef, context.temp_allocator)
 	append(attachments, ..refs)
@@ -113,7 +116,17 @@ testMainRouterChecksRoomMessageAttachments :: proc(t: ^testing.T) {
 	removed := make([dynamic]common.AttachmentRef, context.temp_allocator)
 	append(&removed, refs[0])
 	removed[0].removed = true
-	for bad in ([][dynamic]common.AttachmentRef{five, repeated, badName, noHash, removed}) {
+	halfSize := make([dynamic]common.AttachmentRef, context.temp_allocator)
+	append(&halfSize, refs[0])
+	halfSize[0].width = 640
+	for bad in ([][dynamic]common.AttachmentRef {
+			five,
+			repeated,
+			badName,
+			noHash,
+			removed,
+			halfSize,
+		}) {
 		message := signed
 		message.attachments = bad
 		routerTestSendSealed(&h, &senderTransport, senderPeerID, .ClientChatMessage, message)
@@ -125,13 +138,20 @@ testMainRouterChecksRoomMessageAttachments :: proc(t: ^testing.T) {
 		)
 		routerTestExpectNoDatabaseQuery(&h, "expected bad attachments to stay local")
 	}
-	// The v2 signature covers the list: a v1 signature, or a dropped attachment, fails.
+	// The signature covers the list: a v1 signature, a dropped attachment and another size fail.
 	v1 := routerTestSignedChat(&h, senderKey, 1, 42, "with files")
 	v1.attachments = list
 	stripped := signed
 	stripped.attachments = make([dynamic]common.AttachmentRef, context.temp_allocator)
 	append(&stripped.attachments, refs[0])
-	for message in ([]common.ClientChatMessagePayload{v1, stripped}) {
+	unsized, turned := signed, signed
+	for changed in ([]^common.ClientChatMessagePayload{&unsized, &turned}) {
+		changed.attachments = make([dynamic]common.AttachmentRef, context.temp_allocator)
+		append(&changed.attachments, ..refs[:])
+	}
+	unsized.attachments[1].width, unsized.attachments[1].height = 0, 0
+	turned.attachments[1].width, turned.attachments[1].height = 480, 640
+	for message in ([]common.ClientChatMessagePayload{v1, stripped, unsized, turned}) {
 		routerTestSendSealed(&h, &senderTransport, senderPeerID, .ClientChatMessage, message)
 		routerTestExpectProtocolError(
 			&h,
@@ -151,20 +171,27 @@ testMainRouterChecksRoomMessageAttachments :: proc(t: ^testing.T) {
 		"Invalid room chat message",
 		empty.clientMessageId,
 	)
-	// A sealed message's outer list carries no hash or name.
-	sealedChat := common.ClientChatMessagePayload {
-		roomId          = 1,
-		clientMessageId = signed.clientMessageId,
-		sealed          = {1, 2, 3},
-		attachments     = list,
-	}
-	routerTestSendSealed(&h, &senderTransport, senderPeerID, .ClientChatMessage, sealedChat)
-	routerTestExpectProtocolError(
-		&h,
-		peers[:],
-		common.ATTACHMENT_REFS_INVALID_MESSAGE,
-		sealedChat.clientMessageId,
+	// A sealed message's outer list carries no hash or name, and no size of a picture.
+	sizeOutside := make([dynamic]common.AttachmentRef, context.temp_allocator)
+	append(
+		&sizeOutside,
+		common.AttachmentRef{blobId = refs[1].blobId, size = 200, width = 640, height = 480},
 	)
+	for outer in ([][dynamic]common.AttachmentRef{list, sizeOutside}) {
+		sealedChat := common.ClientChatMessagePayload {
+			roomId          = 1,
+			clientMessageId = signed.clientMessageId,
+			sealed          = {1, 2, 3},
+			attachments     = outer,
+		}
+		routerTestSendSealed(&h, &senderTransport, senderPeerID, .ClientChatMessage, sealedChat)
+		routerTestExpectProtocolError(
+			&h,
+			peers[:],
+			common.ATTACHMENT_REFS_INVALID_MESSAGE,
+			sealedChat.clientMessageId,
+		)
+	}
 
 	// The signed message reaches the database with its list.
 	refusals := [?]struct {
@@ -181,7 +208,9 @@ testMainRouterChecksRoomMessageAttachments :: proc(t: ^testing.T) {
 		assert(isPost && len(request.attachments) == 2, "expected the list in the request")
 		assert(
 			request.attachments[0].blobId == refs[0].blobId &&
-			request.attachments[1].name == "b.txt" &&
+			request.attachments[1].name == "b.png" &&
+			request.attachments[1].width == 640 &&
+			request.attachments[1].height == 480 &&
 			request.content == "",
 			"expected the references and the empty content passed on",
 		)
@@ -237,7 +266,9 @@ testMainRouterChecksRoomMessageAttachments :: proc(t: ^testing.T) {
 		assert(
 			len(payload.attachments) == 2 &&
 			payload.attachments[0].name == "a.txt" &&
-			payload.attachments[1].size == 200,
+			payload.attachments[1].size == 200 &&
+			payload.attachments[1].width == 640 &&
+			payload.attachments[1].height == 480,
 			fmt.tprintf("expected peer %d to receive the attachments", peerID),
 		)
 	}
@@ -264,8 +295,9 @@ testMainRouterChecksDirectMessageAttachments :: proc(t: ^testing.T) {
 		recipientUserID         = 43,
 		clientMessageID         = clientMessageID,
 	}
+	refs[0].width, refs[0].height = 1, 65_535
 	signature, ok := common.signPlaintextDirectMessage(fields, "", senderKey, refs[:1])
-	assert(ok, "expected the v2 direct message to sign")
+	assert(ok, "expected the direct message with a picture's size to sign")
 	list := make([dynamic]common.AttachmentRef, context.temp_allocator)
 	append(&list, refs[0])
 	direct := common.ClientDirectMessagePayload {
@@ -279,24 +311,34 @@ testMainRouterChecksDirectMessageAttachments :: proc(t: ^testing.T) {
 	bare.attachments = nil
 	routerTestSendSealed(&h, &transport, peerID, .ClientDirectMessage, bare)
 	routerTestExpectProtocolError(&h, peers[:], "Invalid direct message", clientMessageID)
-	other := make([dynamic]common.AttachmentRef, context.temp_allocator)
-	append(&other, refs[1])
-	swapped := direct
-	swapped.attachments = other
-	routerTestSendSealed(&h, &transport, peerID, .ClientDirectMessage, swapped)
-	routerTestExpectProtocolError(
-		&h,
-		peers[:],
-		common.DIRECT_MESSAGE_SIGNATURE_INVALID_MESSAGE,
-		clientMessageID,
-	)
+	unsized, half := refs[0], refs[0]
+	unsized.width, unsized.height = 0, 0
+	half.height = 0
+	others := [?]struct {
+		ref:     common.AttachmentRef,
+		refusal: string,
+	} {
+		{refs[1], common.DIRECT_MESSAGE_SIGNATURE_INVALID_MESSAGE},
+		{unsized, common.DIRECT_MESSAGE_SIGNATURE_INVALID_MESSAGE},
+		{half, common.ATTACHMENT_REFS_INVALID_MESSAGE},
+	}
+	for other in others {
+		swapped := direct
+		swapped.attachments = make([dynamic]common.AttachmentRef, context.temp_allocator)
+		append(&swapped.attachments, other.ref)
+		routerTestSendSealed(&h, &transport, peerID, .ClientDirectMessage, swapped)
+		routerTestExpectProtocolError(&h, peers[:], other.refusal, clientMessageID)
+	}
 	routerTestExpectNoDatabaseQuery(&h, "expected the refused messages to stay local")
 
 	routerTestSendSealed(&h, &transport, peerID, .ClientDirectMessage, direct)
 	query := routerPollDatabaseQuery(&h)
 	request, isPost := query.request.(common.DatabasePostDirectMessageRequest)
 	assert(
-		isPost && len(request.attachments) == 1 && request.attachments[0].name == "a.txt",
+		isPost &&
+		len(request.attachments) == 1 &&
+		request.attachments[0].name == "a.txt" &&
+		request.attachments[0].height == 65_535,
 		"expected the direct message's list in the request",
 	)
 	IPC__database_query_request_deinit(query.request)
@@ -317,21 +359,29 @@ testMainRouterChecksDirectMessageAttachments :: proc(t: ^testing.T) {
 	)
 
 	// A sealed direct message's outer list carries only blob IDs and sizes.
-	full := make([dynamic]common.AttachmentRef, context.temp_allocator)
-	append(&full, refs[0])
-	sealed := common.ClientSealedDirectMessagePayload {
-		recipientUserId = 43,
-		clientMessageId = clientMessageID,
-		envelope        = {1, 2, 3},
-		attachments     = full,
+	sized := common.AttachmentRef {
+		blobId = refs[0].blobId,
+		size   = 100,
+		width  = 640,
+		height = 480,
 	}
-	routerTestSendSealed(&h, &transport, peerID, .ClientSealedDirectMessage, sealed)
-	routerTestExpectProtocolError(
-		&h,
-		peers[:],
-		common.ATTACHMENT_REFS_INVALID_MESSAGE,
-		clientMessageID,
-	)
+	for outer in ([]common.AttachmentRef{refs[0], sized}) {
+		full := make([dynamic]common.AttachmentRef, context.temp_allocator)
+		append(&full, outer)
+		sealed := common.ClientSealedDirectMessagePayload {
+			recipientUserId = 43,
+			clientMessageId = clientMessageID,
+			envelope        = {1, 2, 3},
+			attachments     = full,
+		}
+		routerTestSendSealed(&h, &transport, peerID, .ClientSealedDirectMessage, sealed)
+		routerTestExpectProtocolError(
+			&h,
+			peers[:],
+			common.ATTACHMENT_REFS_INVALID_MESSAGE,
+			clientMessageID,
+		)
+	}
 	routerTestExpectNoDatabaseQuery(&h, "expected the sealed message to stay local")
 }
 
