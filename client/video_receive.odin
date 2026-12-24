@@ -23,6 +23,13 @@ package client
 // until the next frame of layer 1 or below; layer 2 frames are discardable. A frame whose layer
 // is not the one its number says means a keyframe was missed: the stream waits for the next one.
 //
+// What the relay does not forward is not loss either (#376). While the stream is Off or Paused its
+// numbers go on for the other viewers, and once it is wanted again the relay starts this viewer at
+// a keyframe. So both halves start over there (VideoReceiveStream_startOver): what follows that
+// keyframe counts as ever, a keyframe that did not get through as one lost frame, and nothing from
+// before it. What still arrives of a stream that is Off or Paused was on its way, perhaps half a
+// frame, and is not looked at.
+//
 // Keyframe requests (design 3): when a stream needs a keyframe because repair failed (or the
 // frame could not be used), at once and then every VIDEO_KEYFRAME_RETRY_MS while it still needs
 // one and none is arriving, at most VIDEO_KEYFRAME_REQUESTS_PER_SECOND a
@@ -355,6 +362,8 @@ VideoFrameTracker :: struct {
 	hasReal:      [VIDEO_TRACKED_LAYERS]bool,
 	lastReal:     [VIDEO_TRACKED_LAYERS]u32,
 	needKeyframe: bool,
+	// The relay started this viewer over: the next frame it sent is a keyframe.
+	resuming:     bool,
 	// -1: nothing broken; else frames above this layer are skipped until one at or below it.
 	brokenLayer:  int,
 	// Frames counted lost since the last VideoFrameTracker_takeLost.
@@ -370,6 +379,15 @@ VideoFrameTracker_init :: proc(tracker: ^VideoFrameTracker, layers: int) {
 	tracker.layers = clamp(layers, 1, VIDEO_TRACKED_LAYERS)
 	tracker.needKeyframe = true
 	tracker.brokenLayer = -1
+}
+
+// The relay stopped forwarding the stream, or starts again, which it does at a keyframe (#376):
+// forgets which frames to expect. What was counted until now stays.
+VideoFrameTracker_startOver :: proc(tracker: ^VideoFrameTracker) {
+	before := tracker^
+	VideoFrameTracker_init(tracker, before.layers)
+	tracker.complete, tracker.lost, tracker.unseen = before.complete, before.lost, before.unseen
+	tracker.resuming = true
 }
 
 @(private = "file")
@@ -415,6 +433,14 @@ VideoFrameTracker_resolve :: proc(
 		layer = VIDEO_TRACKED_LAYERS - 1
 	}
 	isKeyframe := frame.flags & common.VIDEO_FRAGMENT_FLAG_KEYFRAME != 0
+	if tracker.resuming {
+		tracker.resuming = false
+		if !isKeyframe {
+			// Nothing came of the keyframe the relay started with.
+			tracker.lost += 1
+			tracker.unseen += 1
+		}
+	}
 	if isKeyframe {
 		if tracker.patternKnown && tracker.hasChecked[0] && n > tracker.checked[0] {
 			// Base frames of the old pattern that never came; the keyframe repairs them.
@@ -816,6 +842,16 @@ VideoReceiveStream_setForwarded :: proc(stream: ^VideoReceiveStream, sinceMS: i6
 	stream.firstRetryWaitMS = VIDEO_FIRST_KEYFRAME_WAIT_MS
 }
 
+// The server stopped forwarding the stream, or forwards it again: from a keyframe, which it asks
+// the sender for itself.
+@(private = "file")
+VideoReceiveStream_startOver :: proc(stream: ^VideoReceiveStream) {
+	VideoReassembler_startOver(&stream.assembler)
+	VideoFrameTracker_startOver(&stream.tracker)
+	stream.requestNeeded = false
+	stream.stats.waitingForKeyframe = true
+}
+
 @(private = "file")
 VideoReceiveStream_open :: proc(
 	receiver: ^VideoReceiver,
@@ -889,6 +925,7 @@ VideoReceiver_applyControl :: proc(receiver: ^VideoReceiver) {
 				keep = true
 				if config.forwardedSinceMS != stream.config.forwardedSinceMS {
 					VideoReceiveStream_setForwarded(&stream, config.forwardedSinceMS)
+					VideoReceiveStream_startOver(&stream)
 				}
 				break
 			}
@@ -1294,6 +1331,9 @@ VideoReceiver_handleFragment :: proc(receiver: ^VideoReceiver) {
 		stream.windowMaxLayer,
 		int(common.videoLayerTemporalID(fragment.layer)),
 	)
+	if stream.config.forwardedSinceMS == 0 {
+		return // Off or Paused: it was on its way, and its frame may never get the rest
+	}
 	_ = VideoReassembler_add(&stream.assembler, fragment, nowMS)
 	VideoReceiver_service(receiver, stream, nowMS)
 }

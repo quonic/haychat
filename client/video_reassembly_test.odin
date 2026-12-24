@@ -648,6 +648,68 @@ expectRTT :: proc(assembler: ^VideoReassembler, want: f64, what: string, loc := 
 	assert(got == want, fmt.tprintf("%s: expected %v ms, got %v", what, want, got), loc)
 }
 
+// The relay stopped forwarding, or starts again (#376): unfinished frames go without counting as
+// lost, their late fragments too, and nothing before the next keyframe is missing. What was
+// counted before stays, and what the network loses afterwards counts.
+@(test)
+testVideoReassemblerStartsOver :: proc(t: ^testing.T) {
+	assembler: VideoReassembler
+	defer VideoReassembler_destroy(&assembler)
+	testStarted(&assembler, 8)
+	// 9 comes with one fragment lost; of 10 the first of two; 11 nothing; 12, a base frame, whole.
+	_ = testAdd(&assembler, 10, 9, 0, 3)
+	_ = testAdd(&assembler, 10, 9, 2, 3)
+	_ = testAdd(&assembler, 10, 9, 1, 3, resent = true)
+	expectText(testResolved(&assembler, 10), "+9", "a repaired frame")
+	_ = testAdd(&assembler, 20, 10, 0, 2)
+	_ = testAdd(&assembler, 20, 12, 0, 1)
+	expectText(testResolved(&assembler, 20), "", "12 waits for 10")
+
+	VideoReassembler_startOver(&assembler)
+	assert(!VideoReassembler_isWaiting(&assembler), "expected nothing unfinished")
+	assert(assembler.store.used == 0, fmt.tprintf("%d payloads left", assembler.store.used))
+	expectText(testResolved(&assembler, 1000), "", "nothing to hand out or give up")
+	assert(testAdd(&assembler, 1000, 10, 1, 2) == .Late, "expected the rest of 10 late")
+	assert(testAdd(&assembler, 1000, 11, 0, 1) == .Late, "expected 11 late")
+	received, lost := VideoReassembler_takeLoss(&assembler)
+	assert(
+		received == 2 && lost == 1 && assembler.stats.fragmentsLost == 1,
+		fmt.tprintf("expected frame 9 alone counted, 2 and 1 lost, got %d and %d", received, lost),
+	)
+
+	// The keyframe the relay started with never came: the frames before 20, fewer than are asked
+	// for after a gap, were not sent.
+	_ = testAdd(&assembler, 1000, 20, 0, 1)
+	expectText(testResolved(&assembler, 1000), "+20", "the first frame after the pause")
+	expectText(testAsked(&assembler, 1100), "", "nothing asked for of before it")
+
+	VideoReassembler_startOver(&assembler)
+	fragment := testVideoFragment(30, 0, 2, FULL, flags = KEYFRAME)
+	_ = VideoReassembler_add(&assembler, &fragment, 2000)
+	fragment = testVideoFragment(34, 0, 1, 100)
+	_ = VideoReassembler_add(&assembler, &fragment, 2010)
+	expectText(testAsked(&assembler, 2030), "30/0:2", "the keyframe's lost fragment")
+	expectText(testResolved(&assembler, 3000), "-30+34", "the keyframe given up")
+	received, lost = VideoReassembler_takeLoss(&assembler)
+	assert(
+		received == 3 && lost == 1,
+		fmt.tprintf("expected 3 fragments and 1 lost after the pause, got %d, %d", received, lost),
+	)
+
+	// A pause so short that the last frame of layer 2 is recent: the layers the relay sends now are
+	// not known yet, and only the base layer came.
+	fragment = testVideoFragment(35, 0, 1, 100, layer = 2)
+	_ = VideoReassembler_add(&assembler, &fragment, 3000)
+	expectText(testResolved(&assembler, 3000), "+35", "the last frame before the pause")
+	VideoReassembler_startOver(&assembler)
+	fragment = testVideoFragment(38, 0, 1, 100, flags = KEYFRAME)
+	_ = VideoReassembler_add(&assembler, &fragment, 3100)
+	fragment = testVideoFragment(42, 0, 1, 100)
+	_ = VideoReassembler_add(&assembler, &fragment, 3110)
+	expectText(testResolved(&assembler, 3110), "+38+42", "the base layer")
+	expectText(testAsked(&assembler, 3130), "", "nothing asked for of the layers above")
+}
+
 // The round trip follows its measurements, down slowly and up quickly. An answer to a fragment
 // asked for twice only says the round trip is at least the time since the second try; a second
 // answer shows the first was to the first try, none that it was to the second.

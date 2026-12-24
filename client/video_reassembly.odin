@@ -39,7 +39,8 @@ package client
 // keyframe.
 //
 // Loss (VideoReassembler_takeLoss) is counted per fragment as the network lost it, before any
-// repair: a fragment that came only as a repair counts as lost.
+// repair: a fragment that came only as a repair counts as lost. What the relay never sent, because
+// the viewer had paused the stream, is not lost (VideoReassembler_startOver).
 
 import "../common"
 import "base:runtime"
@@ -390,14 +391,10 @@ VideoReassembler_isWaiting :: proc(assembler: ^VideoReassembler) -> bool {
 	return VideoReassembler_oldest(assembler) != nil
 }
 
-// The slot's frame is done: later fragments of it, and of older frames, are late.
+// Empties the slot, whose frame is done with: later fragments of it, and of older frames, are late.
 @(private = "file")
-VideoReassembler_finish :: proc(assembler: ^VideoReassembler, slot: ^VideoAssemblySlot) {
-	if slot.state != .Unseen {
-		lost := int(slot.fragmentCount) - int(slot.originals)
-		assembler.windowReceived += int(slot.originals)
-		assembler.windowLost += lost
-		assembler.stats.fragmentsLost += u64(lost)
+VideoReassembler_empty :: proc(assembler: ^VideoReassembler, slot: ^VideoAssemblySlot) {
+	if VideoAssemblySlot_holdsFrame(slot) {
 		for index in 0 ..< int(slot.fragmentCount) {
 			if slot.bitmap[index / 64] & (u64(1) << uint(index % 64)) != 0 {
 				VideoFragmentStore_release(&assembler.store, slot.places[index])
@@ -409,6 +406,33 @@ VideoReassembler_finish :: proc(assembler: ^VideoReassembler, slot: ^VideoAssemb
 		assembler.hasDone = true
 		assembler.doneUpTo = slot.frameNumber
 	}
+}
+
+// The slot's frame is complete or given up: counts what the network lost of it and empties the
+// slot.
+@(private = "file")
+VideoReassembler_finish :: proc(assembler: ^VideoReassembler, slot: ^VideoAssemblySlot) {
+	if slot.state != .Unseen {
+		lost := int(slot.fragmentCount) - int(slot.originals)
+		assembler.windowReceived += int(slot.originals)
+		assembler.windowLost += lost
+		assembler.stats.fragmentsLost += u64(lost)
+	}
+	VideoReassembler_empty(assembler, slot)
+}
+
+// The relay stopped forwarding the stream, or starts again, which it does at a keyframe (#376):
+// what is unfinished will never get its rest, and no gap says anything about the network. Counts
+// nothing. What was counted before stays, and so do the measured round trip and the buffers.
+VideoReassembler_startOver :: proc(assembler: ^VideoReassembler) {
+	for &slot in assembler.slots {
+		if slot.state != .Free {
+			VideoReassembler_empty(assembler, &slot)
+		}
+	}
+	assembler.hasNewest = false
+	assembler.patternKnown = false
+	assembler.hasSeen = {}
 }
 
 // ── Noticing ──────────────────────────────────────────────────────
