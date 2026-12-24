@@ -1034,6 +1034,24 @@ testRestrictedVisibilityAgainstPostgreSQL :: proc(t: ^testing.T) {
 		for bundle in fetched.keys {
 			append(&found, bundle.userId)
 		}
+		// Protocol 43 (#259): a digest request reveals exactly what the fetch does.
+		request.digestsOnly = true
+		digestResponse := databaseExecuteRequest(conn, request)
+		defer IPC__database_query_response_deinit(digestResponse)
+		assert(
+			digestResponse.success,
+			fmt.tprintf("expected the digest fetch to run: %s", digestResponse.message),
+		)
+		digests := digestResponse.result.(common.DatabaseFetchUserKeysResult)
+		same :=
+			len(digests.keys) == 0 &&
+			len(digests.digests) == len(fetched.keys) &&
+			slice.equal(digests.missingUserIds[:], fetched.missingUserIds[:]) &&
+			slice.equal(digests.outdatedUserIds[:], fetched.outdatedUserIds[:])
+		for digest, index in digests.digests {
+			same &&= digest == common.UserKeyBundle_digest(fetched.keys[index])
+		}
+		assert(same, fmt.tprintf("expected the digests of the same bundles, got %v", digests))
 		absent := slice.clone(fetched.missingUserIds[:], context.temp_allocator)
 		slice.sort(found[:])
 		slice.sort(absent)
