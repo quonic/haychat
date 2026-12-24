@@ -20,6 +20,10 @@ TextEntry :: struct {
 	wrapW:         i32,
 	mayHaveEmoji:  bool,
 	lastUsedFrame: u64,
+	// system_fonts.odin:
+	systemFonts:     SystemFontSet, // The ones it is drawn with
+	missesFonts:     bool, // Characters that a font may still be found for
+	fontsGeneration: u32, // SystemFonts.generation when the two were found out
 }
 
 EmojiTexture :: struct {
@@ -72,13 +76,13 @@ textGet :: proc(ctx: ^Context, key: u64, font: FontID, str: string, wrapW: f32 =
 			lastUsedFrame = ctx.frame,
 		}
 		entry = &ctx.texts[key]
+		systemFontsScan(ctx, entry)
+		systemFontsUse(ctx, entry.systemFonts)
 		return Text{entry.text, entry.str, font, entry.mayHaveEmoji}
 	}
 	entry.lastUsedFrame = ctx.frame
-	if entry.font != font {
-		_ = ttf.SetTextFont(entry.text, ctx.fonts[font])
-		entry.font = font
-	}
+	changed := entry.font != font || entry.str != str
+	entry.font = font // systemFontsScan sets the text's.
 	if entry.str != str {
 		_ = ttf.SetTextString(entry.text, ttfString(str), uint(len(str)))
 		delete(entry.str)
@@ -89,6 +93,10 @@ textGet :: proc(ctx: ^Context, key: u64, font: FontID, str: string, wrapW: f32 =
 		_ = ttf.SetTextWrapWidth(entry.text, wrap)
 		entry.wrapW = wrap
 	}
+	if changed || systemFontsStale(ctx, entry) {
+		systemFontsScan(ctx, entry)
+	}
+	systemFontsUse(ctx, entry.systemFonts)
 	return Text{entry.text, entry.str, font, entry.mayHaveEmoji}
 }
 
@@ -130,10 +138,11 @@ textHeight :: proc(ctx: ^Context, text: Text) -> f32 {
 textFitted :: proc(ctx: ^Context, font: FontID, str: string, width: f32) -> string {
 	ELLIPSIS :: "…"
 	room := width - textSize(textGet(ctx, 0, font, ELLIPSIS)).x
+	whole := textGet(ctx, 0, font, str)
 	fitted: c.size_t
-	if room > 0 {
+	if room > 0 && whole.ptr != nil {
 		_ = ttf.MeasureString(
-			ctx.fonts[font],
+			ttf.GetTextFont(whole.ptr),
 			ttfString(str),
 			c.size_t(len(str)),
 			c.int(room),

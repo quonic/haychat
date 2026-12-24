@@ -64,6 +64,9 @@ build_packages=(
 	# Pictures (#142): the picture decoder loads libwebp.so.7 at runtime; its tests need it.
 	# Not libwebp-devel: nothing links it.
 	libwebp
+	# The system's fonts (#309): client/systemfont loads libfontconfig.so.1 at runtime; its tests
+	# need it, and make their own fonts.
+	fontconfig
 	# AddressSanitizer for the picture decoder's fuzzing (dev/picture-fuzz.sh).
 	compiler-rt
 	# Global push-to-talk tests (client/hotkey): a private D-Bus daemon for the mock

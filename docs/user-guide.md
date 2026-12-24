@@ -94,6 +94,32 @@ on another computer, or to go back to how it was.
   space at an end, two spaces in a row, or characters that do not show. An export refuses such a
   name too and says which one to change.
 
+### Text in Other Scripts
+
+HayChat brings its own font for Latin, Greek and Cyrillic letters, and one for emoji. For
+everything else (Chinese, Japanese, Korean, Arabic, Hebrew, Thai, Hindi and so on) it uses the
+fonts your system has. The first time a character turns up it can be a box for a moment, until
+HayChat has found a font for it. If it stays a box, the system has none:
+
+- **Linux:** every large desktop installs such fonts. If yours did not, install Noto and start
+  HayChat again: `google-noto-sans-cjk-vf-fonts` on Fedora, `fonts-noto-cjk` and
+  `fonts-noto-core` on Debian and Ubuntu, `noto-fonts-cjk` and `noto-fonts` on Arch. HayChat finds
+  fonts with fontconfig, so the ones you prefer there are the ones it takes.
+- **Windows** has fonts for nearly every script. Windows Server may lack them; the optional
+  features named "Supplemental Fonts" in the system's settings add more.
+
+What does not work yet:
+
+- **Right-to-left text.** A line that begins with a Hebrew or Arabic letter is laid out from right
+  to left as a whole. Its letters are right, and Arabic ones are joined, but **numbers and Latin
+  words in it come out backwards**: `1234` reads `4321`. In a line that begins with a Latin
+  letter, each Hebrew or Arabic word is right and several in a row stand in the wrong order.
+  Such text is never changed: it is sent and copied as it was written.
+- **Accents and vowel signs** can be missing at the end of a line that mixes two of the scripts that
+  use them (such as Thai and Hindi), and at the end of a Hebrew or Arabic line.
+- One text uses at most 16 of the system's fonts, and HayChat keeps at most 64 open. A message
+  made to show every script there is keeps some of its boxes.
+
 ## Connection Status and Reconnecting
 
 - **Status.** The sidebar footer shows the selected server's status ("Connected as alice",

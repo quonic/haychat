@@ -7,6 +7,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import "hotkey"
+import "systemfont"
 import "ui"
 import SDL "vendor:sdl3"
 import ttf "vendor:sdl3/ttf"
@@ -204,6 +205,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		wakeProc = nil
 	}
 
+	// The system's fonts, for characters that the embedded ones do not have (#309).
+	ui.enableSystemFonts(&ctx, systemfont.systemFinder(), wakeProc, &wake)
+
 	// init returns at once: the network worker connects in the background and the first frame
 	// shows the connection status (or the first-run screen).
 	state := init(config, wakeProc, &wake)
@@ -355,6 +359,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			break
 		}
 		if State_drainNetworkEvents(&state) {
+			redraw = true
+		}
+		if ui.updateSystemFonts(&ctx) {
 			redraw = true
 		}
 		// Attachments (F4): transfer progress onto the chips and cards, then the file dialogs'
