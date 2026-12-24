@@ -7,8 +7,7 @@ set -euo pipefail
 #
 #   1. encrypted:   C reports B's message in an encrypted room D is not in. D is told, lists it
 #                   and reads it verified, with the reason. B deletes the message: the report
-#                   keeps its text and says the message is gone, and C can still report the same
-#                   words only from what it holds, which the client no longer does.
+#                   keeps its text and says the message is gone, and C can no longer report it.
 #   2. files:       C reports an encrypted message with a file: D saves the file from the report
 #                   and compares it, until B deletes the message.
 #   3. direct:      C reports B's encrypted direct message, then B edits it: the first report

@@ -262,7 +262,7 @@ The permissions are fixed in code; there are no custom ones.
 | **Manage room members** | Add and remove members of invite rooms, see every room in the Admin section | Any role |
 | **Create invites** | Create invite codes (see [Registration](#registration)) | Any role |
 | **Approve sign-ups** | Accept or decline sign-up requests, and see every account | Any role |
-| **Manage messages** | Delete other people's messages in every room the account is in, except an admin's (protocol 45, see [Deleting other people's messages](#deleting-other-peoples-messages)) | Any role |
+| **Manage messages** | Delete other people's messages in every room the account is in, except an admin's (protocol 45, see [Deleting other people's messages](#deleting-other-peoples-messages)), and handle reports on those (protocol 47, see [Reported messages](#reported-messages)) | Any role |
 | Manage roles, Manage sign-up, Kick, Ban, Rename | Admin actions | The admin role only |
 
 - `admin` is the **built-in role**. It holds every permission and cannot be renamed, deleted or
@@ -420,7 +420,7 @@ grant or the grant of any of their roles allows. Membership still decides who se
 | **Attach files** | Upload files to the room and send them with messages, together with Send messages (protocol 27) | Yes |
 | **Share camera** | Send a camera stream in the room's voice (protocol 36; the server relays video since V-B, the app's video comes later) | Yes |
 | **Share screen** | Share a screen in the room's voice (protocol 36; the server relays video since V-B, the app's video comes later) | Yes |
-| **Manage messages** | Delete other people's messages in the room, except an admin's (protocol 45) | No, and Everyone cannot have it |
+| **Manage messages** | Delete other people's messages in the room, except an admin's (protocol 45), and handle reports on them (protocol 47) | No, and Everyone cannot have it |
 
 - Server permissions count in every room, member or not: **Manage room members** gives Manage
   members, **Manage rooms** gives Edit room, **Manage messages** gives Manage messages (which
@@ -584,8 +584,9 @@ every request in the statement that makes the change
   is refused exactly like one that does not exist, so the refusal says nothing about it.
 - They cannot delete an admin's message. A role gives no power over admins, as with kicks and
   bans.
-- The permission covers nothing else: no editing, no direct messages, and no removing a single
-  file from a message that stays (**Remove attachment…** is for admins only).
+- The permission covers nothing else but the [reports](#reported-messages) on such messages: no
+  editing, no direct messages, and no removing a single file from a message that stays (**Remove
+  attachment…** is for admins only).
 - Everyone who could read the message sees "Removed by the server". Nobody is told who removed
   it, or that it was not an admin; the server's log names the account (`[Admin] Message N of user
   N in room N deleted by user N`), and admins see it in the removal log when the message had
@@ -595,6 +596,47 @@ every request in the statement that makes the change
 - The permission is checked in the statement that deletes, so one taken away a moment earlier
   does not count any more. Clients offer the delete only while they hold it, and follow a change
   at once.
+
+## Reported Messages
+
+Since protocol 47 (#267) anyone can report a message they can read to the people who moderate, in
+rooms and direct conversations, encrypted or not
+([protocol.md](protocol.md#message-reports-protocol-47); how it looks is in the
+[user guide](user-guide.md#reporting-a-message)). A report is one version of one message (the text
+or one edit) with its sender's signature, the key that opens it when it was encrypted, and an
+optional reason.
+
+| Who | Reports they get |
+| --- | --- |
+| An admin | Every report, except about their own messages |
+| A holder of Manage messages in the room, as a server permission or a role's grant there | Reports on that room's messages they could delete: sent after they joined in a From join room, and not an admin's |
+| The reported person | None, also as an admin or a moderator, and nothing tells them of one |
+| The reporter | None as the reporter. A reporter who is an admin or moderator sees and may close their own report |
+
+- **Filing.** The message must be somebody else's, and the reporter must be able to read it. One
+  account has at most one open report per version of a message, files 10 in an hour and has 50
+  open.
+- **The server's only admin.** Nobody can read a report about them. It is stored for an admin made
+  later, and the reporter's client says so.
+- **Losing access.** The rule is applied each time, to the roles and memberships of that moment.
+  Whoever loses the role or leaves the room loses the reports at once, and an account made an
+  admin gets those that were open before. Reports on direct messages, and on a room deleted since,
+  are for admins only.
+- **Closing.** Everyone who handles a report sees who closed it, when, and the note. A closed one
+  stays closed.
+- **What it holds stays.** The report has its own copy, so deleting the message (by its author, by
+  a moderator, or with its room) does not change it. Files are not copied: a handler can download
+  them while they exist, and they go when the message is deleted.
+- **How long.** A report is kept until it is closed and for 90 days after that. Then the server
+  deletes the whole of it, the key included. Deleting the reported account deletes the reports
+  about it at once; those it filed or closed stay, without a name.
+- **What the server can read.** The key of an encrypted message that was reported lies in the
+  database beside the message, so the operator can read that message from then on, also in backups
+  made while the report existed. The reporter is told before they send. No other message can be
+  read with it. The server's log names reports by their number, the accounts and the message,
+  never the text, the reason, the note or the key.
+- **Proof.** What a report proves and what it does not is in
+  [the encryption design](plan/e2ee-design.md#68-reported-messages-protocol-47).
 
 ## Unread Counts
 
@@ -645,6 +687,9 @@ newest message.
   saw the damaged list keeps the room failed until it restarts. A room whose very first entry
   does not verify cannot be repaired, only deleted. Checking every encrypted room replays every
   member list on the database worker, which other requests wait for.
+- A report on a message of a restricted account that has left the room since may read "Cannot be
+  checked" for a moderator who is no admin: the server gives them no key of an account they share
+  no room with. An admin can check it.
 - The member counts in the Admin section's list of rooms leave out accounts that signed up since
   it was last fetched, until another change to the room or reopening Server settings.
 - The Admin section's search and pages work on the list of accounts, which the server still

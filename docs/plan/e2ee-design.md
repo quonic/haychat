@@ -101,6 +101,10 @@ sealed envelope in section 4 is built from the primitives directly.
   ML-KEM-768 and X25519 together, so they stay closed while either holds
   (`docs/plan/2026-12-04-post-quantum.md` section 1, `docs/protocol.md` "Transport Encryption"
   and "Sealed envelope version 2").
+- **Made-up reports (since protocol 47, 2026-12-24).** Someone who reads a reported message as
+  "verified" knows that its sender signed exactly that text, in that conversation. Neither the
+  reporter nor the server can bring this about for a message the sender did not write (section
+  6.8).
 
 ### 1.2 Does not protect against
 
@@ -116,6 +120,10 @@ sealed envelope in section 4 is built from the primitives directly.
 - **Key theft.** Anyone who gets a `config.json` can read every encrypted message its owner could,
   past and future (no forward secrecy, section 3.3).
 - **The endpoint.** Malware on a member's machine, a screenshot, a member forwarding a message.
+- **A member who reports a message (since protocol 47).** Reporting hands that one message's key to
+  the server: the server, everyone with its database or a backup, and everyone who handles reports
+  can read that message and open its files from then on. The key opens no other message (section
+  6.8). Like forwarding, this is up to each member; the client says so before it sends.
 - **Public rooms.** They stay unencrypted. Anyone can sign up and join them, the operator included.
 - **The people who control access.** Whoever may add members may add themselves: a room manager
   who is not a member, or any member of a member-invite room inviting someone. E2EE protects a
@@ -390,7 +398,7 @@ seal a message "from" anyone. Deniable authentication (the Signal approach) need
 key agreement and ratchets, which conflict with history that is re-read from the server. Accepted
 for this design, and confirmed by the maintainer on 2026-12-24 (#87): signatures are also what
 stops the server from forging messages (#82, #90), and what lets a reported message be checked
-(section 11).
+(section 6.8).
 
 ### 4.4 Plaintext and padding
 
@@ -802,7 +810,55 @@ Delete the room or any message, remove members, refuse sends, rename the room, a
 member. An admin who is a manager can also add members, themselves included, visibly. An admin who
 is neither a member nor a manager cannot read the room or add anyone to it. Nobody outside the
 room can read encrypted content to moderate it, unless a member reports a message and so
-discloses its key (#267, section 11). Room names and descriptions stay plaintext.
+discloses its key (#267, section 6.8). Room names and descriptions stay plaintext.
+
+### 6.8 Reported messages (protocol 47)
+
+Issue #267, done on 2026-12-24; the messages and rules are in `docs/protocol.md` ("Message
+reports"). A reader hands over one version of one message: the bytes its sender signed and, when
+it was sealed, the key that opens them. The client of whoever handles the report checks the
+signature with its own pin of the sender and opens the text itself.
+
+**What a verified report proves.** The holder of the pinned identity key signed this text for this
+server, this conversation and this client message ID, and, for an edit, as an edit of the message
+named. As everywhere, who holds that key rests on the pin: for a sender the handler never met it is
+the server's word until they compare safety numbers (3.4). The page says so.
+
+**What it does not prove.** When the message was sent, that anyone but the reporter received it,
+that the sender was still a member then, that every member saw the same text, or what was said
+around it. The times and the reporter's name are the server's word.
+
+**Who could cheat.**
+
+- **The reporter** can make up neither a message nor a different text for a real one. The
+  signature covers the ciphertext, and the handler opens it with the key the reporter gave, with
+  the code that opened it for the reporter. A wrong key opens nothing: the report reads "Not
+  verified" and shows no text. A reporter can leave out what came before, and can report something
+  harmless.
+- **The server** can hold back, drop or repeat reports, name another reporter and change the
+  times. It cannot change the text or the sender: the signature binds both, and the handler's
+  client does not use the server's word for either. It cannot name another account's message as
+  this sender's.
+- **The sender** cannot deny a message that verifies. One thing is left. The formats authenticate a
+  message under its key, but do not commit to that key (XChaCha20-Poly1305 by itself does not).
+  A member who works at it might therefore give different members different keys for one signed
+  message, so that they do not all see the same text. Each reader reports what they saw, with the
+  key they had, and the handler sees the same: whatever comes out was signed by that sender, so
+  nobody else can be blamed for it. What does not follow is that everyone in the room read it. A
+  key commitment inside the signed bytes would close this, and belongs in the next version of
+  the formats; it is not worth a version of its own.
+
+**What reporting costs.** Exactly one key leaves the encrypted conversation, and it lies in the
+report's database row next to the signed bytes until the report is deleted, 90 days after it was
+closed. A sender chain's message key does not give the chain key or another index
+(`deriveSenderMessageKey` is one-way), and a direct message's key is used for that envelope alone,
+version 1 or 2. The message's files open with it, because their keys are part of the text. The
+server log never holds a key or a text.
+
+**Forward secrecy (#85).** The message cache designed in PR #279 keeps the signed bytes and the
+message key, which is all a report needs, and a report already sends both. Once the server drops
+stored content, the reporter's bytes become the normal source instead of the exception; the server
+checks their signature either way.
 
 ## 7. Client
 
@@ -944,9 +1000,8 @@ on 2026-12-24.
   would act as the Delivery Service that orders commits, which it already does for the member log;
   the log of 6.2 maps onto MLS commits. It can wait until after a release: the 100-member cap (Q6)
   is no real limit, as few servers will have an encrypted room that large.
-- **Reporting a message (#267)** in place of message franking. Every message is signed by its
-  sender, so a reader who discloses one message's key lets an admin check who wrote it and what it
-  says. That needs a report flow, not new cryptography.
+- **Reporting a message (#267)** in place of message franking: done, protocol 47 (6.8). A key
+  commitment in the sealed formats is left for their next version.
 - **Deniable authentication** in place of signatures: dropped, signatures stay (4.3).
 - **Post-quantum key agreement:** done in round #243 (`docs/plan/2026-12-04-post-quantum.md`), for
   the transport, the key bundle and the envelope. Hybrid signatures are #255.

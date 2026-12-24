@@ -402,6 +402,12 @@ The storage archive holds the server's private key: store it as privately as the
 dump. The attachments archive holds every file of unencrypted rooms and conversations in the
 clear (files of encrypted ones are ciphertext).
 
+The dump also holds every reported message with the key that opens it, so an encrypted message
+somebody reported can be read from the dump, and its files with the attachments archive. The
+server deletes a report 90 days after it was closed, but not from dumps made before: keep them no
+longer than you need them
+([Reported Messages](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/rooms-and-accounts.md#reported-messages)).
+
 ### Restoring
 
 The order matters: **the database first, then the blob directory**, and the server must not run
@@ -602,6 +608,8 @@ command locks nothing.
   envelope. The exception is a new edit of an old message: it goes with its message, although it
   was sealed the new way. An envelope handed on may begin in the middle of a member's messages,
   which the server cannot see, so a few older messages may be left that nobody can decrypt.
+- **Reported messages** keep their copy: a report of a message deleted here stays, with its text,
+  until 90 days after it is closed.
 - **What the helper cannot reach:** copies. Backups and dumps made before still hold the
   messages; so do WAL archives, replicas and the disk blocks PostgreSQL has not reused yet
   (`VACUUM FULL direct_messages, direct_message_edits, chat_messages, chat_message_edits,

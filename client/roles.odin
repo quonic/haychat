@@ -287,7 +287,8 @@ serverPermissionLabel :: proc(permission: common.ServerPermission) -> (label, no
 		return "Rename", "Admins only."
 	case .ManageMessages:
 		return "Manage messages",
-			"Delete other people's messages in their rooms, except an admin's."
+			"Delete other people's messages in their rooms, except an admin's, and handle " +
+			"reports on them."
 	}
 	return "Unknown", ""
 }

@@ -710,7 +710,7 @@ click-id admin-role-permission 1 0 2
 scroll-until "Manage messages" 760 400 2 10000
 click-id admin-role-permission 1 0 9
 # What the permission lets the role do, under its checkbox.
-scroll-until "Delete other people's messages in their rooms, except an admin's." 760 400 2 10000
+scroll-until "Delete other people's messages in their rooms, except an admin's, and handle reports on them." 760 400 2 10000
 scroll-until "Create" 760 400 2 10000
 screenshot $screenshot_dir/39-role-form.bmp
 click-id admin-role-save 1 0
