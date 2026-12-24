@@ -196,6 +196,14 @@ testPictureRules :: proc(t: ^testing.T) {
 	testing.expect_value(t, rule(&state, 2, 0), PictureRule.Ask)
 	testing.expect_value(t, rule(&state, 2, 1), PictureRule.TooLarge)
 	testing.expect_value(t, rule(&state, 2, 2), PictureRule.TooLarge)
+	// Its sender says how large it is (protocol 52): one that cannot be shown is not fetched.
+	cache := ServerRoomCache_roomCache(State_serverRoomCache(&state, SERVER_ID), ROOM)
+	stated := &cache.messages[0].files[0]
+	stated.width, stated.height = 5000, 5000
+	testing.expect_value(t, rule(&state, 1, 0), PictureRule.Auto)
+	stated.height = 5001
+	testing.expect_value(t, rule(&state, 1, 0), PictureRule.TooLarge)
+	stated.width, stated.height = 0, 0
 	types := [?]struct {
 		name: string,
 		rule: PictureRule,

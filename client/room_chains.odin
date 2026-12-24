@@ -785,7 +785,7 @@ State_roomOpenEntryContent :: proc(
 		if entry.security.protection == .Hidden {
 			roomEntryHide(entry, entry.security)
 		} else if entry.security.protection == .Plain {
-			// Protocol 27: the v2 signature covered every reference.
+			// Protocol 27: the signature covered every reference.
 			MessageFiles_deinit(&entry.files)
 			entry.files = messageFilesFromPlain(entry.attachments[:])
 		}

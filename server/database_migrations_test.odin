@@ -2436,3 +2436,103 @@ testMessageReportsMigrationKeepsItsShape :: proc(t: ^testing.T) {
 		"expected the message reports migration to change no other table",
 	)
 }
+
+// The position of the picture size migration (30 in the end) in DATABASE_MIGRATIONS, and the
+// version its test upgrades to.
+@(private = "file")
+PICTURE_SIZE_VERSION :: 28
+
+// The picture size migration (#142) upgrades a database with files: every file there is has no
+// size, also in a report, and the checks hold what a size must be and that an encrypted file has
+// none.
+@(test)
+testPictureSizeMigrationUpgradesAFilledDatabaseAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "picture_size_before")
+	_ = schema
+
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:PICTURE_SIZE_VERSION - 1])
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill the schema before the picture size",
+		DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL +
+		"; INSERT INTO attachments (blob_id, owner_user_id, room_id, encrypted, state, size, " +
+		"received, sha256, chat_message_id, completed_at, bound_at, position, name, " +
+		"media_type) VALUES (decode(repeat('a1', 16), 'hex'), 1, 1, false, 2, 5, 5, " +
+		"decode(repeat('0b', 32), 'hex'), 1, now(), now(), 0, 'a.png', 'image/png'), " +
+		"(decode(repeat('a2', 16), 'hex'), 2, 2, true, 2, 5, 5, " +
+		"decode(repeat('0b', 32), 'hex'), 2, now(), now(), 0, NULL, NULL); " +
+		"INSERT INTO message_reports (room_id, sender_user_id, chat_message_id, " +
+		"original_client_message_id, client_message_id, message_at, version_at, content, " +
+		"signature, reporter_user_id, reason) VALUES (1, 1, 1, decode(repeat('01', 16), 'hex'), " +
+		"decode(repeat('01', 16), 'hex'), now(), now(), 'text', " +
+		"decode(repeat('ab', 64), 'hex'), 2, ''); " +
+		"INSERT INTO message_report_files (report_id, position, blob_id, size, sha256, name, " +
+		"media_type) VALUES (1, 0, decode(repeat('a1', 16), 'hex'), 5, " +
+		"decode(repeat('0b', 32), 'hex'), 'a.png', 'image/png')",
+	)
+	FILES_SQL ::
+		"SELECT (SELECT string_agg(md5(row(id, blob_id, owner_user_id, room_id, encrypted, " +
+		"state, size, sha256, chat_message_id, position, name, media_type)::text), ',' " +
+		"ORDER BY id) FROM attachments) || '/' || (SELECT string_agg(md5(row(report_id, " +
+		"position, blob_id, size, sha256, name, media_type)::text), ',' ORDER BY position) " +
+		"FROM message_report_files)"
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL)
+	files := databaseMigrationTestValue(conn, FILES_SQL)
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:PICTURE_SIZE_VERSION])
+	assert(
+		outcome ==
+		DatabaseMigrationOutcome {
+				previousVersion = PICTURE_SIZE_VERSION - 1,
+				version = PICTURE_SIZE_VERSION,
+			},
+		fmt.tprintf("expected only the picture size migration to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:PICTURE_SIZE_VERSION])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL) == kept &&
+		databaseMigrationTestValue(conn, FILES_SQL) == files,
+		"expected every message and file intact",
+	)
+	none := databaseMigrationTestValue(
+		conn,
+		"SELECT (SELECT string_agg(width || 'x' || height, ',') FROM attachments) || ',' || " +
+		"(SELECT string_agg(width || 'x' || height, ',') FROM message_report_files)",
+	)
+	assert(none == "0x0,0x0,0x0", fmt.tprintf("expected no sizes, got %s", none))
+
+	Probe :: struct {
+		change:  string,
+		allowed: bool,
+	}
+	for probe in ([]Probe {
+			{"attachments SET width = 65535, height = 1 WHERE NOT encrypted", true},
+			{"attachments SET width = 640, height = 0 WHERE NOT encrypted", false},
+			{"attachments SET width = 0, height = 480 WHERE NOT encrypted", false},
+			{"attachments SET width = 65536, height = 480 WHERE NOT encrypted", false},
+			{"attachments SET width = -1, height = -1 WHERE NOT encrypted", false},
+			{"attachments SET width = 640, height = 480 WHERE encrypted", false},
+			{"message_report_files SET width = 640, height = 65535", true},
+			{"message_report_files SET width = 640, height = 0", false},
+			{"message_report_files SET width = 640, height = 65536", false},
+		}) {
+		answer := databaseMigrationTestValue(
+			conn,
+			fmt.tprintf(
+				"SELECT set_config('haychat.probe', 'false', true); " +
+				"DO $$ BEGIN UPDATE %s; PERFORM set_config('haychat.probe', 'true', true); " +
+				"EXCEPTION WHEN check_violation THEN NULL; END $$; " +
+				"SELECT current_setting('haychat.probe')",
+				probe.change,
+			),
+		)
+		assert(
+			answer == (probe.allowed ? "true" : "false"),
+			fmt.tprintf("expected %q allowed %v, got %s", probe.change, probe.allowed, answer),
+		)
+	}
+}

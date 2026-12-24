@@ -399,7 +399,7 @@ State_sendChannelChat :: proc(
 		return false
 	}
 	// Protocol 22 (#90): every plaintext message is signed by this profile (protocol 27: with
-	// its attachments, under the v2 label).
+	// its attachments, under the v2 or v3 label).
 	send, signError := State_signRoomChat(
 		state,
 		state.selected_server_id,

@@ -1850,6 +1850,32 @@ DATABASE_NAMED_KEYS_CHECKS ::
 	"AND conname IN ('room_key_envelope_wraps_wrap_size', 'room_key_envelope_wraps_position') " +
 	"AND pg_get_constraintdef(oid) LIKE '%1152%'))))"
 
+// Migration 30 (a picture's size, protocol 52, #142): width and height of a plaintext message's
+// file, as its sender stated and signed them (v3 labels), 0 and 0 for a file without a size, which
+// every file from before has. They are on attachments and, since a report keeps its own copy of
+// what the reported signature covers, on message_report_files. An encrypted file's size is inside
+// the seal, so its row can hold none. Never edit it; append a migration instead.
+DATABASE_MIGRATION_30_PICTURE_SIZE_SQL ::
+	"ALTER TABLE attachments ADD COLUMN width INTEGER NOT NULL DEFAULT 0, " +
+	"ADD COLUMN height INTEGER NOT NULL DEFAULT 0, " +
+	"ADD CONSTRAINT attachments_picture_size CHECK ((width = 0 AND height = 0) " +
+	"OR (NOT encrypted AND width BETWEEN 1 AND 65535 AND height BETWEEN 1 AND 65535)); " +
+	"ALTER TABLE message_report_files ADD COLUMN width INTEGER NOT NULL DEFAULT 0, " +
+	"ADD COLUMN height INTEGER NOT NULL DEFAULT 0, " +
+	"ADD CONSTRAINT message_report_files_picture_size CHECK ((width = 0 AND height = 0) " +
+	"OR (width BETWEEN 1 AND 65535 AND height BETWEEN 1 AND 65535));"
+
+// What migration 30 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_PICTURE_SIZE_CHECKS ::
+	"('picture size columns', (SELECT count(*) = 4 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND column_name IN ('width', 'height') " +
+	"AND table_name IN ('attachments', 'message_report_files') AND data_type = 'integer' " +
+	"AND is_nullable = 'NO' AND column_default = '0')), " +
+	"('picture size checks', (SELECT count(*) = 2 FROM pg_constraint WHERE contype = 'c' " +
+	"AND ((conrelid = to_regclass('attachments') AND conname = 'attachments_picture_size') " +
+	"OR (conrelid = to_regclass('message_report_files') " +
+	"AND conname = 'message_report_files_picture_size'))))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -2009,6 +2035,13 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		sql = DATABASE_MIGRATION_27_NAMED_KEYS_SQL,
 		checks = DATABASE_NAMED_KEYS_CHECKS,
 	},
+	{
+		// 30 once #318 (28) and #325 (29) are merged: the list has no gaps.
+		version = 28,
+		name = "picture size",
+		sql = DATABASE_MIGRATION_30_PICTURE_SIZE_SQL,
+		checks = DATABASE_PICTURE_SIZE_CHECKS,
+	},
 }
 
 DATABASE_SCHEMA_VALIDATION_PREFIX :: "WITH checks(name, valid) AS (VALUES "
@@ -2161,6 +2194,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_MESSAGE_REPORTS_CHECKS +
 	", " +
 	DATABASE_NAMED_KEYS_CHECKS +
+	", " +
+	DATABASE_PICTURE_SIZE_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

@@ -126,7 +126,7 @@ MainRouterState_authenticatedUserID :: proc(
 // after the protocol bump anyway.
 //
 // Protocol 27: up to ATTACHMENTS_PER_MESSAGE_MAX complete attachment references (else
-// ATTACHMENT_REFS_INVALID_MESSAGE), signed with the v2 label; the content may then be empty.
+// ATTACHMENT_REFS_INVALID_MESSAGE), signed with the v2 or v3 label; the content may then be empty.
 // The database binds them in the insert.
 //
 // Fixed-size byte fields decode through CBOR's temporary allocator, so it is the heap here.

@@ -751,10 +751,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// ServerMessageReportChanged, message_reports.odin); 49 made every envelope version 3, whose
 	// wraps name the key they are for under one tree root and which commits to its message key, as
 	// sealed room messages do since their version 2 (#85, F0: RoomKeyEnvelope and
-	// ServerVoiceKeyPayload carry wrapPosition and wrapPath), and added ServerSealRefused.
+	// ServerVoiceKeyPayload carry wrapPosition and wrapPath), and added ServerSealRefused; 52
+	// added a picture's size (#142: AttachmentRef.width and height, SealedAttachment's in the seal,
+	// the v3 labels of plaintext messages).
 	assert(
-		protocolVersion == 49,
-		fmt.tprintf("expected protocol version 49 for the named keys, got %d", protocolVersion),
+		protocolVersion == 52,
+		fmt.tprintf("expected protocol version 52 for the picture size, got %d", protocolVersion),
 	)
 }
 
@@ -2305,6 +2307,8 @@ testAttachmentRefsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			sha256 = {0 = 0xAA, 31 = 0xBB},
 			name = "report.pdf",
 			mediaType = "application/pdf",
+			width = 65_535,
+			height = 1,
 		},
 		AttachmentRef{blobId = {0 = 9, 15 = 9}, size = 77, removed = true},
 	)
@@ -2329,6 +2333,8 @@ testAttachmentRefsRoundTripOverCBOR :: proc(t: ^testing.T) {
 		decoded.attachments[0].size == 1234 &&
 		decoded.attachments[0].name == "report.pdf" &&
 		decoded.attachments[0].mediaType == "application/pdf" &&
+		decoded.attachments[0].width == 65_535 &&
+		decoded.attachments[0].height == 1 &&
 		!decoded.attachments[0].removed,
 		"expected the plaintext reference unchanged",
 	)

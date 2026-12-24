@@ -262,6 +262,8 @@ SQL_TESTS+=,server.testOutdatedWrapsAreRefusedByNameAgainstPostgreSQL
 SQL_TESTS+=,server.testStoredDirectMessagesNeedNamedKeysAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomKeyEnvelopeOpensForEveryMemberAgainstPostgreSQL
 SQL_TESTS+=,server.testNamedKeysMigrationUpgradesVersion26AgainstPostgreSQL
+SQL_TESTS+=,server.testPictureSizeStaysSignedAgainstPostgreSQL
+SQL_TESTS+=,server.testPictureSizeMigrationUpgradesAFilledDatabaseAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

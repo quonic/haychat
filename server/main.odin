@@ -1391,8 +1391,8 @@ CHAT_DISABLED_MESSAGE :: "Chat is disabled in this room"
 // CBOR's temporary allocator, so it is the heap here.
 //
 // Protocol 27: attachments are checked for shape here (ATTACHMENT_REFS_INVALID_MESSAGE): up to
-// ATTACHMENTS_PER_MESSAGE_MAX, complete and covered by the v2 signature for plaintext, blob IDs
-// and sizes only for a sealed message; the database binds them in the insert.
+// ATTACHMENTS_PER_MESSAGE_MAX, complete and covered by the signature for plaintext, blob IDs and
+// sizes only for a sealed message; the database binds them in the insert.
 MainRouterState_handleClientChatMessage :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,

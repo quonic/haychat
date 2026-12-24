@@ -131,7 +131,9 @@ State_pictureRule :: proc(state: ^State, ref: AttachmentFileRef) -> PictureRule 
 	switch {
 	case !ok || file.removed || !pictureMediaType(file.mediaType):
 		return .None
-	case file.fileSize == 0 || file.fileSize > picture.FILE_BYTES_MAX:
+	case file.fileSize == 0 || file.fileSize > picture.FILE_BYTES_MAX,
+	     // The sender says so (protocol 52); one who understates it is found out by the decoder.
+	     picture.sizeIsOverLimits(int(file.width), int(file.height)):
 		return .TooLarge
 	case !Config_pictureAutoLoad(state.config),
 	     file.storedSize > PICTURE_AUTO_BYTES_MAX,
