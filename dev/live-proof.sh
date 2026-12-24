@@ -11,14 +11,15 @@ set -euo pipefail
 # storage, and identity key live in a throwaway directory, so every run starts from scratch.
 #
 # Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --registration |
-#                          --attachments | --edits | --voice | --video | --ui | --sql |
-#                          --measure | --e2ee-measure | test_name...]
+#                          --attachments | --edits | --database | --voice | --video | --ui |
+#                          --sql | --measure | --e2ee-measure | test_name...]
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
-#                   key proof, the registration proof, the message edit proof, the two-process
-#                   voice proof, the GUI automation smoke test, the server SQL proofs, and the
-#                   startup failure exit check (what CI and `./dev.sh ci` run)
+#                   key proof, the registration proof, the message edit proof, the database
+#                   connection proof, the two-process voice proof, the GUI automation smoke test,
+#                   the server SQL proofs, and the startup failure exit check (what CI and
+#                   `./dev.sh ci` run)
 #   --harness       only the headless harness smoke test (dev/harness-smoke.sh)
 #   --admin         only the admin proof between two headless clients (dev/admin-proof.sh):
 #                   a role change pushed live, a locked rename that survives a reconnect, a
@@ -56,6 +57,12 @@ set -euo pipefail
 #                   edit history, refusals of someone else's message and of a forged edit, an
 #                   admin's delete shown as removed by the server, a From join newcomer hearing
 #                   nothing of older messages, and a deleted message's file refused
+#   --database      only the database connection proof (dev/database-proof.sh, #74, #276), with
+#                   servers and a second PostgreSQL cluster of its own: a second server on the
+#                   same database is refused, or waits for one that stops; the server's sessions
+#                   ended with pg_terminate_backend, then PostgreSQL stopped for a few seconds,
+#                   with requests refused by name and working again without a server restart; and
+#                   a server whose lock another session took over gives up
 #   --voice         only the voice proof between two headless client processes
 #                   (dev/voice-proof.sh): a tone through the server into a file sink, checked
 #                   with dev/tools/voice-check, then the same through SDL's disk audio driver,
@@ -90,7 +97,7 @@ set -euo pipefail
 # Every step runs under `timeout` (run_step below), so a hung client, proof or test binary fails
 # the run within minutes instead of using up CI's job limit. The limits are generous (several
 # times a normal run, compile included): client tests 20 minutes, the harness, admin, access,
-# edit and registration proofs 10, the voice, video, GUI and attachment proofs 15, the
+# edit, registration and database proofs 10, the voice, video, GUI and attachment proofs 15, the
 # encryption proof 20, the SQL proof 20, its failing run 2, the failed startup check 1, and the
 # video and encryption measurements 30. HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit
 # (for a slow machine, or a short one while debugging). A step that times out prints "[live]
@@ -211,6 +218,11 @@ SQL_TESTS+=,server.testModerationLogAgainstPostgreSQL
 SQL_TESTS+=,server.testOperatorHelpersWriteTheModerationLogAgainstPostgreSQL
 SQL_TESTS+=,server.testBansListAgainstPostgreSQL
 SQL_TESTS+=,server.testModeratorBanRemovesFromEncryptedRoomsAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseServerLockIsHeldByOneSessionAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerOpensItsConnectionAgainAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerNeverRunsALostStatementAgainAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAChangedSchemaAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAnotherDatabaseAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false
@@ -220,6 +232,7 @@ run_e2ee=false
 run_registration=false
 run_attachments=false
 run_edits=false
+run_database=false
 run_voice=false
 run_video=false
 run_measure=false
@@ -238,6 +251,7 @@ if [[ $# -gt 0 ]]; then
 			run_registration=true
 			run_attachments=true
 			run_edits=true
+			run_database=true
 			run_voice=true
 			run_video=true
 			run_ui=true
@@ -271,6 +285,10 @@ if [[ $# -gt 0 ]]; then
 		--edits)
 			tests=()
 			run_edits=true
+			;;
+		--database)
+			tests=()
+			run_database=true
 			;;
 		--voice)
 			tests=()
@@ -507,6 +525,14 @@ fi
 if [[ "$run_edits" == true ]]; then
 	echo "==> [live] running dev/message-edit-proof.sh"
 	run_step 600 "dev/message-edit-proof.sh" dev/message-edit-proof.sh 127.0.0.1:12345
+fi
+
+# It leaves the running server and its database alone: its own servers (UDP ports 12348 to 12350)
+# run on a PostgreSQL cluster it may stop, and on a database it creates and drops.
+if [[ "$run_database" == true ]]; then
+	echo "==> [live] running dev/database-proof.sh"
+	run_step 600 "dev/database-proof.sh" env HAYCHAT_SERVER_BIN="$plain_server_bin" \
+		dev/database-proof.sh
 fi
 
 # After the GUI proof (its rooms stay out of the Admin section it scrolls through). It changes

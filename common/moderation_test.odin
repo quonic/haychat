@@ -29,7 +29,7 @@ testModerationActionsArePinned :: proc(t: ^testing.T) {
 	for value, action in pinned {
 		assert(
 			int(action) == value,
-			fmt.tprintf("expected ModerationAction %v to stay %d, got %d", action, value, int(action)),
+			fmt.tprintf("expected %v to stay %d, got %d", action, value, int(action)),
 		)
 	}
 }
@@ -124,7 +124,9 @@ testModerationPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected the bans to decode")
 		defer ServerAdminBansPayload_deinit(&decoded)
 		assert(
-			len(decoded.bans) == 1 && decoded.bans[0] == bans[0] && adminBanIsValid(decoded.bans[0]),
+			len(decoded.bans) == 1 &&
+			decoded.bans[0] == bans[0] &&
+			adminBanIsValid(decoded.bans[0]),
 			fmt.tprintf("expected mallory's ban, got %v", decoded.bans),
 		)
 	}

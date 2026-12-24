@@ -588,7 +588,7 @@ describeConnectFailure :: proc(
 			"Too many people are signing up on this server right now; HayChat tries again.",
 			allocator,
 		)
-	case .None, .Unreachable, .Other:
+	case .None, .Unreachable, .Other, .AccountCheckFailed:
 	}
 	if len(detail) == 0 {
 		return strings.clone("unknown error", allocator)
@@ -746,7 +746,8 @@ buildConnectionBanner :: proc(
 		     .ProtocolMismatch,
 		     .InvalidName,
 		     .InvalidIdentity,
-		     .RegistrationBusy:
+		     .RegistrationBusy,
+		     .AccountCheckFailed:
 			banner.text = fmt.aprintf(
 				"Could not connect to %s: %s",
 				serverName,

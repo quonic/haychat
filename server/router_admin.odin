@@ -299,7 +299,10 @@ MainRouterState_adminRefusalMessage :: proc(
 		}
 		return "This would change what someone who does not rank below you may do"
 	case .RestrictedRoom:
-		return "This account is restricted, and the role opens a room whose members you do not manage"
+		return(
+			"This account is restricted, and the role opens a room whose members " +
+			"you do not manage"
+		)
 	}
 	return "The server refused the admin request"
 }

@@ -20,7 +20,8 @@ KNOWN_TEST_ADMIN_ROLE :: 1
 @(private = "file")
 KNOWN_TEST_ROLE :: 7
 
-// The accounts routerChangeTestSignIn signs in and two roles, as the first load brings them.
+// The accounts routerChangeTestSignIn signs in and two roles, as the first load brings them before
+// anyone does.
 @(private = "file")
 knownTestLoad :: proc(h: ^RouterTestHarness) {
 	MainRouterState_loadKnownAccounts(&h.pm, &h.state)
@@ -229,8 +230,8 @@ testRoleGrantedInTheDatabaseReachesSessionsOnce :: proc(t: ^testing.T) {
 	defer for &transport in transports {
 		common.TransportState_deinit(&transport)
 	}
-	routerChangeTestSignIn(&h, &transports)
 	knownTestLoad(&h)
+	routerChangeTestSignIn(&h, &transports)
 	peers := knownTestPeers(&transports)
 
 	query, request := knownTestNotify(&h, .Accounts, []int{2})
@@ -299,8 +300,8 @@ testBanInTheDatabaseEndsSessions :: proc(t: ^testing.T) {
 	defer for &transport in transports {
 		common.TransportState_deinit(&transport)
 	}
-	routerChangeTestSignIn(&h, &transports)
 	knownTestLoad(&h)
+	routerChangeTestSignIn(&h, &transports)
 	peers := knownTestPeers(&transports)
 
 	banned := knownTestAccount(5, "erin", {KNOWN_TEST_ROLE}, {.ManageRooms}, isBanned = true)
@@ -419,8 +420,8 @@ testRoleRowsChangedInTheDatabaseReachSessions :: proc(t: ^testing.T) {
 	defer for &transport in transports {
 		common.TransportState_deinit(&transport)
 	}
-	routerChangeTestSignIn(&h, &transports)
 	knownTestLoad(&h)
+	routerChangeTestSignIn(&h, &transports)
 	peers := knownTestPeers(&transports)
 
 	// The role gains CreateInvites; the statement also returns its holder.
@@ -518,8 +519,8 @@ testRoleWithoutPermissionsInTheDatabaseResendsRoomLists :: proc(t: ^testing.T) {
 	defer for &transport in transports {
 		common.TransportState_deinit(&transport)
 	}
-	routerChangeTestSignIn(&h, &transports)
 	knownTestLoad(&h)
+	routerChangeTestSignIn(&h, &transports)
 	SPEAKERS :: 9
 	give :: proc(h: ^RouterTestHarness) {
 		query, _ := knownTestNotify(h, .Roles, []int{SPEAKERS})
@@ -603,8 +604,8 @@ testFailedReadOfADatabaseChangeIsAskedAgain :: proc(t: ^testing.T) {
 	defer for &transport in transports {
 		common.TransportState_deinit(&transport)
 	}
-	routerChangeTestSignIn(&h, &transports)
 	knownTestLoad(&h)
+	routerChangeTestSignIn(&h, &transports)
 	fail :: proc(h: ^RouterTestHarness, query: DatabaseQuery) {
 		IPC__database_query_request_deinit(query.request)
 		MainRouterState_handleDatabaseResult(
@@ -661,21 +662,43 @@ testFailedReadOfADatabaseChangeIsAskedAgain :: proc(t: ^testing.T) {
 	IPC__database_query_request_deinit(query.request)
 	MainRouterState_prepareForProcessStop(&h.pm, &h.state, .Database, "database restarting")
 	due = expectPause(&h, 4 * time.Second)
+	// After DATABASE_CHANGES_SPLIT_AFTER failed rounds each row goes alone, the role first.
 	MainRouterState_databaseChangesTick(&h.pm, &h.state, due)
-	query, request = poll(&h)
+	roleQuery, roleRequest := poll(&h)
+	erinQuery, erinRequest := poll(&h)
+	bobQuery, bobRequest := poll(&h)
 	assert(
-		slice.equal(request.userIds[:], []int{5, 2}),
-		fmt.tprintf("expected the same rows again, got %v", request),
+		len(roleRequest.userIds) == 0 &&
+		slice.equal(roleRequest.roleIds[:], []int{KNOWN_TEST_ROLE}) &&
+		slice.equal(erinRequest.userIds[:], []int{5}) &&
+		slice.equal(bobRequest.userIds[:], []int{2}),
+		fmt.tprintf(
+			"expected the same rows, each alone, got %v, %v, %v",
+			roleRequest,
+			erinRequest,
+			bobRequest,
+		),
 	)
+	fail(&h, roleQuery)
 	knownTestAnswer(
 		&h,
-		query,
+		erinQuery,
 		knownTestChange(
 			knownTestAccount(5, "erin", {KNOWN_TEST_ROLE}, {.ManageRooms}, isBanned = true),
 			"spam",
 		),
 	)
+	knownTestAnswer(&h, bobQuery, knownTestChange(knownTestAccount(2, "bob")))
+	// The role that cannot be read held back nobody, and what worked shortens no pause for it.
 	assert(!MainRouterState_isUserOnline(&h.state, 5), "expected erin's session over at last")
+	due = expectPause(&h, 8 * time.Second)
+	MainRouterState_databaseChangesTick(&h.pm, &h.state, due)
+	query, request = poll(&h)
+	assert(
+		len(request.userIds) == 0 && slice.equal(request.roleIds[:], []int{KNOWN_TEST_ROLE}),
+		fmt.tprintf("expected only the role again, got %v", request),
+	)
+	knownTestAnswer(&h, query, {})
 	assert(
 		!h.state.databaseChangesRetry.waiting && h.state.databaseChangesRetry.failures == 0,
 		"expected nothing left to ask again",
@@ -725,8 +748,8 @@ testAdminActionsFanOutOnceWithTheirNotifications :: proc(t: ^testing.T) {
 	defer for &transport in transports {
 		common.TransportState_deinit(&transport)
 	}
-	routerChangeTestSignIn(&h, &transports)
 	knownTestLoad(&h)
+	routerChangeTestSignIn(&h, &transports)
 	peers := knownTestPeers(&transports)
 	settle :: proc(h: ^RouterTestHarness, peers: []RouterTestPeer, why: string) {
 		messages := routerChangeTestCollect(h, peers)
@@ -899,8 +922,8 @@ testNotificationAnnouncesAnActionWhoseAnswerWasLost :: proc(t: ^testing.T) {
 	defer for &transport in transports {
 		common.TransportState_deinit(&transport)
 	}
-	routerChangeTestSignIn(&h, &transports)
 	knownTestLoad(&h)
+	routerChangeTestSignIn(&h, &transports)
 	peers := knownTestPeers(&transports)
 
 	routerTestSendSealed(
@@ -970,8 +993,8 @@ testRenameInTheDatabaseReachesSessions :: proc(t: ^testing.T) {
 	defer for &transport in transports {
 		common.TransportState_deinit(&transport)
 	}
-	routerChangeTestSignIn(&h, &transports)
 	knownTestLoad(&h)
+	routerChangeTestSignIn(&h, &transports)
 	peers := knownTestPeers(&transports)
 
 	query, _ := knownTestNotify(&h, .Accounts, []int{2})
@@ -1069,8 +1092,8 @@ testSignInsAreNotAnnouncedAgain :: proc(t: ^testing.T) {
 	defer for &transport in transports {
 		common.TransportState_deinit(&transport)
 	}
-	routerChangeTestSignIn(&h, &transports)
 	knownTestLoad(&h)
+	routerChangeTestSignIn(&h, &transports)
 
 	h.state.connectedPeers[4] = true
 	MainRouterState_setPeerSession(&h.state, 4, RouterPeerSession_init())
@@ -1106,4 +1129,193 @@ testSignInsAreNotAnnouncedAgain :: proc(t: ^testing.T) {
 		"a new account announced twice",
 	)
 	knownTestExpectQuiet(&h, knownTestAccount(2, "robert"), "a sign-in rename announced twice")
+}
+
+// The pause doubles to its cap and stays there, and a round is split only after a few failures,
+// into no more than DATABASE_CHANGES_READS_MAX requests however many rows wait.
+@(test)
+testDatabaseChangesRetryPauseIsCappedAndSplits :: proc(t: ^testing.T) {
+	_ = t
+	want := []time.Duration{1, 2, 4, 8, 16, 30, 30, 30}
+	for seconds, failures in want {
+		pause := databaseChangesRetryPause(failures)
+		assert(
+			pause == seconds * time.Second,
+			fmt.tprintf("expected %d s after %d failures, got %v", seconds, failures, pause),
+		)
+	}
+	assert(
+		databaseChangesRetryPause(16) == DATABASE_LISTENER_RETRY_MAX,
+		"expected the pause to stay at its cap",
+	)
+	cases := []struct {
+		failures, count, size: int,
+	} {
+		{0, 1000, 1000},
+		{DATABASE_CHANGES_SPLIT_AFTER - 1, 1000, 1000},
+		{DATABASE_CHANGES_SPLIT_AFTER, 1, 1},
+		{DATABASE_CHANGES_SPLIT_AFTER, DATABASE_CHANGES_READS_MAX, 1},
+		{DATABASE_CHANGES_SPLIT_AFTER, DATABASE_CHANGES_READS_MAX + 1, 2},
+		{16, 1000, 16},
+		{0, 0, 1},
+		{16, 0, 1},
+	}
+	for c in cases {
+		size := databaseChangesReadSize(c.failures, c.count)
+		assert(size == c.size, fmt.tprintf("expected %v, got %d", c, size))
+	}
+}
+
+// The review of #273: when no first load worked and a change's read failed too, the load that
+// works at last must not take the change as announced. A banned account stayed connected.
+@(test)
+testFirstLoadAnnouncesChangesThatStillWait :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	transports: [3]common.TransportState
+	defer for &transport in transports {
+		common.TransportState_deinit(&transport)
+	}
+	SPEAKERS :: 9
+	GONE_ROLE :: 11
+	fail :: proc(h: ^RouterTestHarness, query: DatabaseQuery) {
+		IPC__database_query_request_deinit(query.request)
+		MainRouterState_handleDatabaseResult(
+			&h.pm,
+			&h.state,
+			query.request_id,
+			databaseErrorResponse(strings.clone("out of shared memory")),
+		)
+	}
+
+	MainRouterState_loadKnownAccounts(&h.pm, &h.state)
+	fail(&h, routerPollDatabaseQuery(&h))
+	routerChangeTestSignIn(&h, &transports)
+	// Erin is banned, two roles are made and one of them deleted again, and no read of it works.
+	ban, _ := knownTestNotify(&h, .Accounts, []int{5})
+	fail(&h, ban)
+	roles, _ := knownTestNotify(&h, .Roles, []int{SPEAKERS, GONE_ROLE})
+	fail(&h, roles)
+	due := h.state.databaseChangesRetry.dueAt
+	MainRouterState_databaseChangesTick(&h.pm, &h.state, due)
+	fail(&h, routerPollDatabaseQuery(&h))
+	load := routerPollDatabaseQuery(&h)
+	_, isLoad := load.request.(common.DatabaseKnownAccountsRequest)
+	assert(isLoad, fmt.tprintf("expected the first load again, got %v", load.request))
+
+	result: common.DatabaseKnownAccountsResult
+	append(
+		&result.accounts,
+		knownTestState(1, "admin", {KNOWN_TEST_ADMIN_ROLE}, common.SERVER_PERMISSIONS_ALL),
+		knownTestState(2, "bob"),
+		knownTestState(5, "erin", isBanned = true),
+		knownTestState(6, "frank", isBanned = true),
+	)
+	append(
+		&result.roles,
+		knownTestRole(KNOWN_TEST_ADMIN_ROLE, "admin", common.SERVER_PERMISSIONS_ALL, true),
+		knownTestRole(SPEAKERS, "speakers", {}),
+	)
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		load.request_id,
+		common.DatabaseQueryResponse{success = true, result = result},
+	)
+	assert(h.state.knownAccountsLoaded, "expected the snapshot filled")
+	// The accounts with a session that nothing waits for are read once more: no notification may
+	// have brought their change either.
+	sessions := routerPollDatabaseQuery(&h)
+	request, requestOK := sessions.request.(common.DatabaseAccountChangesRequest)
+	assert(
+		requestOK &&
+		slice.equal(request.userIds[:], []int{1, 2}) &&
+		slice.equal(request.bannedUserIds[:], []int{6}),
+		fmt.tprintf("expected the connected accounts read again, got %v", sessions.request),
+	)
+	fail(&h, sessions)
+	routerTestExpectNoNetworkMessage(&h, "the first load announced something by itself")
+
+	MainRouterState_databaseChangesTick(&h.pm, &h.state, h.state.databaseChangesRetry.dueAt)
+	again := routerPollDatabaseQuery(&h)
+	changes := knownTestChange(knownTestAccount(5, "erin", isBanned = true), "spam")
+	append(&changes.roles, knownTestRole(SPEAKERS, "speakers", {}))
+	append(&changes.deletedRoleIds, GONE_ROLE)
+	knownTestAnswer(&h, again, changes)
+	assert(!MainRouterState_isUserOnline(&h.state, 5), "expected the banned account signed out")
+	peers := knownTestPeers(&transports)
+	messages := routerChangeTestCollect(&h, peers[:])
+	defer RouterChangeTestMessages_deinit(&messages)
+	assert(
+		routerChangeTestCount(messages[:], 3, .ServerSessionEnded) == 1 &&
+		routerChangeTestCount(messages[:], 2, .ServerUserUpdated) == 1 &&
+		routerChangeTestCount(messages[:], 2, .ServerRoleUpdated) == 1 &&
+		routerChangeTestCount(messages[:], 2, .ServerRoleDeleted) == 1,
+		"expected the ban, the new role and the deleted one announced",
+	)
+	routerChangeTestDropQueries(&h)
+	knownTestExpectQuiet(
+		&h,
+		knownTestAccount(5, "erin", isBanned = true),
+		"a ban announced twice",
+	)
+}
+
+// The same for restrictions (#116), whose first load after a sign-in applies what differs.
+@(test)
+testFirstRestrictedLoadAfterSignInsAppliesWhatDiffers :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	transports: [3]common.TransportState
+	defer for &transport in transports {
+		common.TransportState_deinit(&transport)
+	}
+	routerChangeTestSignIn(&h, &transports)
+	MainRouterState_loadRestrictedUsers(&h.pm, &h.state)
+	load := routerPollDatabaseQuery(&h)
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		load.request_id,
+		common.DatabaseQueryResponse {
+			success = true,
+			result = common.DatabaseRestrictedUsersResult {
+				userIds = slice.clone_to_dynamic([]int{5}),
+			},
+		},
+	)
+	query := routerPollDatabaseQuery(&h)
+	defer IPC__database_query_request_deinit(query.request)
+	request, requestOK := query.request.(common.DatabaseRestrictedChangesRequest)
+	assert(
+		requestOK && slice.equal(request.userIds[:], []int{5}),
+		fmt.tprintf("expected erin's restriction read and announced, got %v", query.request),
+	)
+}
+
+// A server that shuts down says nothing of a read it will never ask again.
+@(test)
+testShutdownDropsReadsOfDatabaseChanges :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	knownTestLoad(&h)
+	query, _ := knownTestNotify(&h, .Accounts, []int{5})
+	defer IPC__database_query_request_deinit(query.request)
+	MainRouterState_loadRestrictedUsers(&h.pm, &h.state)
+	assert(!mainLoopHandleMessage(&h.pm, &h.state, ProcessShutdown{}), "expected the loop to end")
+	assert(
+		len(h.state.pendingDatabaseRequests) == 0 &&
+		!h.state.databaseChangesRetry.waiting &&
+		h.pm.exitCode == 0,
+		"expected the reads dropped without a retry, and a clean exit",
+	)
 }
