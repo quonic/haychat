@@ -249,10 +249,8 @@ testVoiceBarShowsEveryState :: proc(t: ^testing.T) {
 	}
 	state := testVoiceUIState(943)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceUIRestore)
 	testVoiceUIUseStub()
-	defer testVoiceUIRestore()
 
 	testing.expect(t, buildVoiceBarView(&state).kind == .Hidden, "expected no bar while idle")
 
@@ -420,10 +418,8 @@ testVoiceSettingsReapplyToTheJoinedEngine :: proc(t: ^testing.T) {
 	}
 	state := testVoiceUIState(944)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceUIRestore)
 	testVoiceUIUseStub()
-	defer testVoiceUIRestore()
 
 	testing.expect(t, State_joinVoice(&state, 944, 1), "expected the join to go out")
 	testVoiceUIApplyParticipants(&state, 944, 1, true, {userID = UI_VOICE_SELF_USER_ID})

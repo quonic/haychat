@@ -5,7 +5,6 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "ui"
 import SDL "vendor:sdl3"
@@ -53,6 +52,20 @@ moderationTestStub :: proc(
 		moderationTestFilter = filter
 	}
 	return true
+}
+
+// Counts what goes to this file's servers until the test ends.
+@(private = "file")
+moderationTestBegin :: proc(t: ^testing.T) {
+	testHoldLock(t, &adminSendBridgeTestMutex, moderationTestRestore)
+	moderationTestSends = {}
+	moderationSendBridge = moderationTestStub
+}
+
+@(private = "file")
+moderationTestRestore :: proc() {
+	moderationSendBridge = ClientServerTransport_sendModerationRequest
+	moderationTestUnsent = 0
 }
 
 // Signed in as MODERATION_TEST_SELF with permissions, bob (now "robert") in the directory.
@@ -138,11 +151,7 @@ moderationTestIDs :: proc(state: ^State) -> string {
 @(test)
 testModerationLogPagesAndRights :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
-	moderationTestSends = {}
-	moderationSendBridge = moderationTestStub
-	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	moderationTestBegin(t)
 	state := moderationTestState({}, true)
 	defer State_deinit(&state)
 
@@ -233,11 +242,7 @@ testModerationLogPagesAndRights :: proc(t: ^testing.T) {
 @(test)
 testModerationLogOfOnePerson :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
-	moderationTestSends = {}
-	moderationSendBridge = moderationTestStub
-	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	moderationTestBegin(t)
 	state := moderationTestState({}, true)
 	defer State_deinit(&state)
 	_ = State_openServerSettings(&state, MODERATION_TEST_SERVER)
@@ -381,11 +386,7 @@ testModerationLogOfOnePerson :: proc(t: ^testing.T) {
 @(test)
 testBansFollowTheRightAndTheDirectory :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
-	moderationTestSends = {}
-	moderationSendBridge = moderationTestStub
-	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	moderationTestBegin(t)
 	state := moderationTestState({.KickMembers}, false)
 	defer State_deinit(&state)
 
@@ -568,11 +569,7 @@ moderationTestBansAsked :: proc(t: ^testing.T, count, beforeID: int, what: strin
 @(test)
 testBansArriveInPages :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
-	moderationTestSends = {}
-	moderationSendBridge = moderationTestStub
-	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	moderationTestBegin(t)
 	state := moderationTestState({.BanMembers}, false)
 	defer State_deinit(&state)
 
@@ -636,11 +633,7 @@ testBansArriveInPages :: proc(t: ^testing.T) {
 @(test)
 testBansPagesNobodyAskedFor :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
-	moderationTestSends = {}
-	moderationSendBridge = moderationTestStub
-	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	moderationTestBegin(t)
 	state := moderationTestState({.BanMembers}, false)
 	defer State_deinit(&state)
 
@@ -668,11 +661,7 @@ testBansPagesNobodyAskedFor :: proc(t: ^testing.T) {
 @(test)
 testBansStopAfterAFixedNumberOfPages :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
-	moderationTestSends = {}
-	moderationSendBridge = moderationTestStub
-	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	moderationTestBegin(t)
 	state := moderationTestState({.BanMembers}, false)
 	defer State_deinit(&state)
 	note :: proc(state: ^State) -> string {
@@ -808,11 +797,7 @@ testBansCutNoteIsDrawn :: proc(t: ^testing.T) {
 @(test)
 testBansAfterARefusal :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
-	moderationTestSends = {}
-	moderationSendBridge = moderationTestStub
-	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	moderationTestBegin(t)
 	state := moderationTestState({.BanMembers}, false)
 	defer State_deinit(&state)
 	refuse :: proc(state: ^State) {
@@ -856,13 +841,7 @@ testBansAfterARefusal :: proc(t: ^testing.T) {
 @(test)
 testBansPageThatCannotBeAskedFor :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
-	moderationTestSends = {}
-	moderationTestUnsent = 0
-	defer moderationTestUnsent = 0
-	moderationSendBridge = moderationTestStub
-	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	moderationTestBegin(t)
 	state := moderationTestState({.BanMembers}, false)
 	defer State_deinit(&state)
 
@@ -1054,13 +1033,13 @@ testModerationLogRowsSayWhatHappened :: proc(t: ^testing.T) {
 @(test)
 testHeadlessRankAndModerationCommands :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	sync.mutex_lock(&adminSendBridgeTestMutex)
-	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testHoldLock(t, &adminSendBridgeTestMutex, proc() {
+		moderationTestRestore()
+		testAdminRestore()
+	})
 	testAdminUseStub()
-	defer testAdminRestore()
 	moderationTestSends = {}
 	moderationSendBridge = moderationTestStub
-	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
 
 	builder := strings.builder_make()
 	harness := testHeadlessHarness(&builder, MODERATION_TEST_HARNESS_SERVER)

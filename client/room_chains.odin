@@ -2702,7 +2702,7 @@ State_roomChainsNoteLeftOut :: proc(state: ^State, serverID: int, room: ^RoomCha
 		return
 	}
 	shown := names[:min(len(names), ROOM_KEY_LEFT_OUT_NAMES_MAX)]
-	who := strings.join(shown, ", ", context.temp_allocator)
+	who := common.namesInText(shown)
 	if len(names) > len(shown) {
 		who = fmt.tprintf("%s and %d more", who, len(names) - len(shown))
 	}
@@ -3362,6 +3362,7 @@ roomMessageDisplay :: proc(
 			if len(name) == 0 {
 				name = State_e2eeUserName(state, serverID, entry.senderId)
 			}
+			name = common.nameInText(name)
 			return fmt.aprintf(ROOM_WAITING_FOR_KEY_FORMAT, name, allocator = allocator), true, ""
 		}
 		return DIRECT_OPENING_TEXT, true, ""

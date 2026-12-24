@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "ui"
 
@@ -448,7 +449,7 @@ viewVoiceSettings :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		}
 		keyText := view.pttKeyLabel
 		if !view.capturingKey {
-			keyText = fmt.tprintf("%s  (change)", view.pttKeyLabel)
+			keyText = fmt.tprintf("%s  (change)", common.nameInText(view.pttKeyLabel))
 		}
 		keyClicked = ui.button(ctx, ui.idOf("voice-ptt-key"), keyRow, keyText, keyOptions)
 		if view.pttGlobalOffered {

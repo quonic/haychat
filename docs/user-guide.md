@@ -637,11 +637,12 @@ the echo of what it plays when WebRTC audio processing is available (see
   however quickly. **System default** follows your system to another microphone without muting you
   when that one was connected already, for example the laptop's own when you unplug a headset, or
   when you plug it in beside the one you have. On Linux with PipeWire HayChat takes about half a
-  second for any such change. If you want to be heard with one microphone only, choose it by name in
-  Settings → Voice: when it goes, any other is taken muted. On Windows HayChat does nothing else
-  while you move or resize its window: a microphone that you plug in meanwhile is not heard until
-  you let go. HayChat tells microphones apart by their names, so two with the same name count as the
-  same one. While you have no microphone the others see you as "muted".
+  second for any such change, and up to three seconds while devices keep coming and going. If you
+  want to be heard with one microphone only, choose it by name in Settings → Voice: when it goes,
+  any other is taken muted. On Windows HayChat does nothing else while you move or resize its
+  window: a microphone that you plug in meanwhile is not heard until you let go. HayChat tells
+  microphones apart by their names, so two with the same name count as the same one. While you have
+  no microphone the others see you as "muted".
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before

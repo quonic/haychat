@@ -107,7 +107,7 @@ videoTileLabel :: proc(
 		return kind == .Screen ? "Your screen" : "You"
 	}
 	if kind == .Screen {
-		return fmt.aprintf("%s's screen", name, allocator = allocator)
+		return fmt.aprintf("%s's screen", common.nameInText(name), allocator = allocator)
 	}
 	return name
 }

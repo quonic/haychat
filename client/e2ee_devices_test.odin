@@ -4,7 +4,6 @@ import "../common"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // What the client makes of other accounts' device lists on one server and on several, and this
@@ -64,8 +63,8 @@ record :: proc(transport: ^ClientServerTransport, send: Send) -> bool {
 }
 
 @(private = "file")
-bridgesBegin :: proc() {
-	sync.mutex_lock(&e2eeSendBridgeTestMutex)
+bridgesBegin :: proc(t: ^testing.T) {
+	testHoldLock(t, &e2eeSendBridgeTestMutex, bridgesEnd)
 	sendsFail = false
 	e2eePublishBridge = proc(
 		transport: ^ClientServerTransport,
@@ -124,7 +123,6 @@ bridgesEnd :: proc() {
 	e2eeFetchListsBridge = ClientServerTransport_fetchDeviceLists
 	e2eeStoreListsBridge = ClientServerTransport_storeDeviceLists
 	e2eeConfirmSignInBridge = ClientServerTransport_confirmSignIn
-	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
 }
 
 // The sends of one kind to one server since the last call of sendsClear. Temporary.
@@ -286,9 +284,7 @@ storeOf :: proc(state: ^State, serverID: int) -> ^KeyStore {
 // restart, and the list is asked for by its name until it is here.
 @(test)
 testAKeptBackDeviceListStopsSealing :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	state := twoServers()
 	defer State_deinit(&state)
 	key := serverKeyOf(&state, SERVER_A)
@@ -374,9 +370,7 @@ testAKeptBackDeviceListStopsSealing :: proc(t: ^testing.T) {
 // An account that is not pinned yet has to come with everything its bundles name.
 @(test)
 testFirstKeysNeedTheirDeviceLists :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	state := twoServers()
 	defer State_deinit(&state)
 	key := serverKeyOf(&state, SERVER_A)
@@ -458,9 +452,7 @@ testFirstKeysNeedTheirDeviceLists :: proc(t: ^testing.T) {
 // server has said everything again.
 @(test)
 testChangedDevicesAskForTheKeysAgain :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	state := twoServers()
 	defer State_deinit(&state)
 	key := serverKeyOf(&state, SERVER_A)
@@ -508,9 +500,7 @@ testChangedDevicesAskForTheKeysAgain :: proc(t: ^testing.T) {
 // A removal learned on one server counts on the others, and a server that does not have it gets it.
 @(test)
 testDeviceListsReachEveryServer :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	state := twoServers()
 	defer State_deinit(&state)
 	keyA, keyB := serverKeyOf(&state, SERVER_A), serverKeyOf(&state, SERVER_B)
@@ -563,9 +553,7 @@ testDeviceListsReachEveryServer :: proc(t: ^testing.T) {
 // refuses is not sent again until it says once more what it has.
 @(test)
 testDeviceListsGoUpOnePacketAtATime :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	state := twoServers()
 	defer State_deinit(&state)
 	key := serverKeyOf(&state, SERVER_A)
@@ -650,9 +638,7 @@ testDeviceListsGoUpOnePacketAtATime :: proc(t: ^testing.T) {
 // one has everything that it says.
 @(test)
 testOlderDeviceListsAreNotSentUp :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	state := twoServers()
 	defer State_deinit(&state)
 	key := serverKeyOf(&state, SERVER_A)
@@ -679,9 +665,7 @@ testOlderDeviceListsAreNotSentUp :: proc(t: ^testing.T) {
 // What the store of a server that is not connected knows counts from the first connection on.
 @(test)
 testStoresOfOtherServersAreLoadedAtTheFirstConnection :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	tempDir := configTestCreateTempDir("hc_client_device_lists")
 	defer configTestRemovePathIfExists(tempDir)
 	state := twoServers(configTestJoinPath({tempDir, "keys"}))
@@ -747,9 +731,7 @@ testStoresOfOtherServersAreLoadedAtTheFirstConnection :: proc(t: ^testing.T) {
 // Sign-in numbers: stored first and then confirmed, and never confirmed by a copy.
 @(test)
 testSignInNumbersAreStoredAndThenConfirmed :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	Case :: struct {
 		label:             string,
 		stored:            u64,
@@ -802,8 +784,7 @@ testSignInNumbersNeedAStoreThatIsWritten :: proc(t: ^testing.T) {
 		_ = t
 		return
 	}
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	state := twoServers()
 	defer State_deinit(&state)
 	State_e2eeEnsureStore(&state, SERVER_A)
@@ -826,9 +807,7 @@ testSignInNumbersNeedAStoreThatIsWritten :: proc(t: ^testing.T) {
 // returned: the number is confirmed only when the file with it is there.
 @(test)
 testSignInNumbersWaitForTheCacheWorker :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	tempDir := configTestCreateTempDir("hc_client_sign_in_numbers")
 	defer configTestRemovePathIfExists(tempDir)
 	state := twoServers(configTestJoinPath({tempDir, "keys"}))
@@ -902,9 +881,7 @@ testSignInNumbersWaitForTheCacheWorker :: proc(t: ^testing.T) {
 // One server under two addresses is one device to it, and one file here.
 @(test)
 testTheSameServerTwiceIsNoCopy :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	tempDir := configTestCreateTempDir("hc_client_same_server_twice")
 	defer configTestRemovePathIfExists(tempDir)
 	_, key, _ := common.generateIdentityKeyPair()
@@ -978,9 +955,7 @@ testTheSameServerTwiceIsNoCopy :: proc(t: ^testing.T) {
 // The account has another name on the server than the one set here, and the user asks for theirs.
 @(test)
 testTheUserCanAskForTheirName :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	tempDir := configTestCreateTempDir("hc_client_ask_for_name")
 	defer configTestRemovePathIfExists(tempDir)
 	state := twoServers(configTestJoinPath({tempDir, "keys"}))
@@ -1094,9 +1069,7 @@ testTheUserCanAskForTheirName :: proc(t: ^testing.T) {
 // The account is only renamed when the name was changed here since the last sign-in.
 @(test)
 testRenamesAreAskedForOnce :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	state := twoServers()
 	defer State_deinit(&state)
 	wants :: proc(state: ^State, serverID: int) -> bool {
@@ -1125,9 +1098,7 @@ testRenamesAreAskedForOnce :: proc(t: ^testing.T) {
 // Keys that the server refuses as older are signed again as of now, once in a session.
 @(test)
 testOlderKeysAreSignedAgain :: proc(t: ^testing.T) {
-	_ = t
-	bridgesBegin()
-	defer bridgesEnd()
+	bridgesBegin(t)
 	state := twoServers()
 	defer State_deinit(&state)
 	assert(ensureIdentityKeys(&state.config) || len(state.config.private_key) > 0, "expected a key")

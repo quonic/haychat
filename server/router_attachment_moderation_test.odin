@@ -4,7 +4,6 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -210,9 +209,7 @@ modTestAnswerRemove :: proc(
 // and answers the admin; a bystander hears nothing.
 @(test)
 testRouterAttachmentRemovalFansOutToReadersAndEndsDownloads :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := modTestHarness()
 	defer routerTestHarness_deinit(&h)
 
@@ -378,9 +375,7 @@ testRouterAttachmentRemovalFansOutToReadersAndEndsDownloads :: proc(t: ^testing.
 // back the file goes and its readers hear of it, or the admin hears that nothing was removed.
 @(test)
 testRouterAttachmentRemovalWhoseAnswerWasLost :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	for applied in ([]bool{false, true}) {
 		h := modTestHarness()
 		defer routerTestHarness_deinit(&h)
@@ -479,9 +474,7 @@ testRouterAttachmentRemovalWhoseAnswerWasLost :: proc(t: ^testing.T) {
 // disk and answer with a protocol error; a bad reason never reaches the database.
 @(test)
 testRouterAttachmentRemovalRefusals :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := modTestHarness()
 	defer routerTestHarness_deinit(&h)
 	peerID := u32(1)
@@ -545,9 +538,7 @@ testRouterAttachmentRemovalRefusals :: proc(t: ^testing.T) {
 // scanning their caches.
 @(test)
 testRouterAttachmentRemovalNamesTheDirectMessage :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := modTestHarness()
 	defer routerTestHarness_deinit(&h)
 	adminPeer, bobPeer := u32(1), u32(2)
@@ -612,9 +603,7 @@ testRouterAttachmentRemovalNamesTheDirectMessage :: proc(t: ^testing.T) {
 // refuses a negative cursor before it, passes the page size, and echoes the cursor.
 @(test)
 testRouterAttachmentRemovalsList :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := modTestHarness()
 	defer routerTestHarness_deinit(&h)
 	peerID := u32(1)
@@ -741,9 +730,7 @@ testRouterAttachmentRemovalsList :: proc(t: ^testing.T) {
 // The usage statement decides who may see it; the storage worker adds the free space.
 @(test)
 testRouterAttachmentUsageAddsTheFreeSpace :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := modTestHarness()
 	defer routerTestHarness_deinit(&h)
 	h.pm.config.attachmentCapacityBytes = 1 << 30
@@ -859,9 +846,7 @@ testRouterAttachmentUsageAddsTheFreeSpace :: proc(t: ^testing.T) {
 // removal made in SQL); a download check of a removed file says so.
 @(test)
 testRouterAttachmentTombstonePassAndRemovedDownloads :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := modTestHarness()
 	defer routerTestHarness_deinit(&h)
 	peerID := u32(1)
@@ -1029,9 +1014,7 @@ modTestExpectMark :: proc(h: ^RouterTestHarness, blobId: common.AttachmentBlobID
 // ServerAttachmentRemoved. No file is deleted (it is gone already).
 @(test)
 testRouterAttachmentMissingFileBecomesATombstone :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := modTestHarness()
 	defer routerTestHarness_deinit(&h)
 
@@ -1153,9 +1136,7 @@ testRouterAttachmentMissingFileBecomesATombstone :: proc(t: ^testing.T) {
 // failed is forgotten, so a later read may try again.
 @(test)
 testRouterAttachmentMissingFileGuards :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := modTestHarness()
 	defer routerTestHarness_deinit(&h)
 	peerID := u32(1)

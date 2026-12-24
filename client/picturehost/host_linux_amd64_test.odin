@@ -1,3 +1,4 @@
+#+build linux amd64
 #+test
 package picturehost
 

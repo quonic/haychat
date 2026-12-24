@@ -751,7 +751,11 @@ contextMenuAppendInviteEntries :: proc(
 			entries,
 			ContextMenuEntry {
 				action = .InviteToRoomPick,
-				label = fmt.aprintf("Invite to #%s", room.name, allocator = allocator),
+				label = fmt.aprintf(
+					"Invite to #%s",
+					common.nameInText(room.name),
+					allocator = allocator,
+				),
 				enabled = true,
 				roomID = room.id,
 			},
@@ -774,7 +778,7 @@ contextMenuAppendAdminEntries :: proc(
 			entries,
 			ContextMenuEntry {
 				action = .RoleNames,
-				label = fmt.tprintf("Roles: %s", strings.join(names, ", ", context.temp_allocator)),
+				label = fmt.tprintf("Roles: %s", common.namesInText(names)),
 				separatorBefore = true,
 			},
 		)

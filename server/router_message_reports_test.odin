@@ -3,7 +3,6 @@ package server
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -141,9 +140,7 @@ reportRouterHandlers :: proc() -> [dynamic]int {
 // account hears nothing at all, and the reporter nothing of what becomes of it.
 @(test)
 testRouterMessageReportTellsOnlyItsHandlers :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: ReportRouterTest
 	reportRouterBegin(&test)
 	defer routerTestHarness_deinit(&test.h)
@@ -256,9 +253,7 @@ testRouterMessageReportTellsOnlyItsHandlers :: proc(t: ^testing.T) {
 // Refusals and lists go to the asking session alone, and a report nobody can read says so.
 @(test)
 testRouterMessageReportAnswersTheAsker :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: ReportRouterTest
 	reportRouterBegin(&test)
 	defer routerTestHarness_deinit(&test.h)
@@ -414,9 +409,7 @@ testRouterMessageReportAnswersTheAsker :: proc(t: ^testing.T) {
 // report, and the peer number's next session gets nothing meant for the last one.
 @(test)
 testRouterMessageReportOutlivesItsReportersSession :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: ReportRouterTest
 	reportRouterBegin(&test)
 	defer routerTestHarness_deinit(&test.h)
@@ -449,9 +442,7 @@ testRouterMessageReportOutlivesItsReportersSession :: proc(t: ^testing.T) {
 // The retention pass runs at startup and then every hour.
 @(test)
 testRouterMessageReportsTickRunsHourly :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -483,9 +474,7 @@ testRouterMessageReportsTickRunsHourly :: proc(t: ^testing.T) {
 // account's own included, go on, and so do the counts the server sends by itself.
 @(test)
 testRouterMessageReportRequestsAreLimited :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	test: ReportRouterTest
 	reportRouterBegin(&test)
 	defer routerTestHarness_deinit(&test.h)

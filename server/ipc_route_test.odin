@@ -26,10 +26,7 @@ ipcRouteTestQueueIsEmpty :: proc(fd: linux.Fd) -> bool {
 
 @(test)
 testIPCClientSendFromMainRoutesEachMessageToItsService :: proc(t: ^testing.T) {
-	_ = t
-
-	networkTestResetIPCState()
-	defer networkTestResetIPCState()
+	routerTestLock(t)
 
 	mainFd := IPC_Main_init()
 	networkFd := ipcRouteTestEndpoint("ipc_route_test_network")
@@ -74,10 +71,7 @@ testIPCClientSendFromMainRoutesEachMessageToItsService :: proc(t: ^testing.T) {
 
 @(test)
 testIPCClientSendFromMainRefusesMessagesWithoutARoute :: proc(t: ^testing.T) {
-	_ = t
-
-	networkTestResetIPCState()
-	defer networkTestResetIPCState()
+	routerTestLock(t)
 
 	mainFd := IPC_Main_init()
 	networkFd := ipcRouteTestEndpoint("ipc_route_test_network")
@@ -98,10 +92,7 @@ testIPCClientSendFromMainRefusesMessagesWithoutARoute :: proc(t: ^testing.T) {
 
 @(test)
 testIPCClientSendFromAServiceRoutesToMain :: proc(t: ^testing.T) {
-	_ = t
-
-	networkTestResetIPCState()
-	defer networkTestResetIPCState()
+	routerTestLock(t)
 
 	mainFd := IPC_Main_init()
 	databaseFd := ipcRouteTestEndpoint("ipc_route_test_database")

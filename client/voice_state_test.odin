@@ -157,10 +157,8 @@ testVoiceJoinMuteDeafenAndLeaveDriveTheState :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(921)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	testing.expect(t, State_joinVoice(&state, 921, 2), "expected the join to go out")
 	join := testVoiceLastRequest()
@@ -285,10 +283,8 @@ testVoiceJoinLeavesTheCurrentRoomFirst :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(922)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	_ = State_joinVoice(&state, 922, 2)
 	testApplyVoiceParticipants(&state, 922, 2, TEST_VOICE_SELF_USER_ID)
@@ -326,10 +322,8 @@ testVoiceRejectionRemovalAndDeletionClearTheWant :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(923)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	_ = State_joinVoice(&state, 923, 2)
 	testApplyVoiceReason(&state, .VoiceJoinRejected, 923, 7, "not for this room")
@@ -394,10 +388,8 @@ testVoiceReconnectRejoinsTheWantedRoom :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(924)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	_ = State_joinVoice(&state, 924, 2)
 	testApplyVoiceParticipants(&state, 924, 2, TEST_VOICE_SELF_USER_ID, 9)
@@ -480,10 +472,8 @@ testVoiceIsUnavailableWhenTheEngineCannotStart :: proc(t: ^testing.T) {
 		&state,
 		{source = {kind = .File, path = "/nonexistent/haychat-voice.f32"}, sink = {kind = .Null}},
 	)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	_ = State_joinVoice(&state, 925, 2)
 	testApplyVoiceParticipants(&state, 925, 2, TEST_VOICE_SELF_USER_ID)
@@ -527,10 +517,8 @@ testVoiceJoinNeedsAConnectionAndARoom :: proc(t: ^testing.T) {
 	}
 	state := testUpdateStateForServer(server)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	testing.expect(t, !State_joinVoice(&state, 926, 1), "expected no join while offline")
 	testing.expect(
@@ -571,10 +559,8 @@ testVoiceJoinWaitsForThisSessionsAcknowledgement :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(925)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	testing.expect(t, State_joinVoice(&state, 925, 2), "expected the join to go out")
 	testApplyVoiceParticipantsFor(&state, 925, 2, false, TEST_VOICE_SELF_USER_ID)
@@ -623,10 +609,8 @@ testVoiceRejectionEndsASessionThatAlreadyCountsAsJoined :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(926)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	testing.expect(t, State_joinVoice(&state, 926, 2), "expected the join to go out")
 	testApplyVoiceParticipants(&state, 926, 2, TEST_VOICE_SELF_USER_ID)
@@ -673,10 +657,8 @@ testVoiceJoinsCarryTheRejoinFlagAndTheDeviceID :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(927)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	deviceID := state.config.device_id
 	testing.expectf(
@@ -732,10 +714,8 @@ testVoiceTakeoverAndOtherDeviceRefusalClearTheWantAndShowInTheBar :: proc(t: ^te
 	}
 	state := testVoiceState(928)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	TAKEOVER :: "joined voice on another device"
 	REFUSAL :: "voice is active on another device"
@@ -821,10 +801,8 @@ testVoiceKickAndBanClearTheRejoinWant :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(929)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	Ending :: struct {
 		kind:        ClientTransportRuntimeEventKind,
@@ -1166,10 +1144,8 @@ testVoiceGoesOnWithoutAMicrophone :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(930)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	devices := testVoiceDevices(t)
 	devices.inputs = {"Mic"}
@@ -1264,10 +1240,8 @@ testVoiceTriesAMicrophoneOncePerChange :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(931)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	devices := testVoiceDevices(t)
 	devices.inputs = {"Mic"}
@@ -1381,10 +1355,8 @@ testVoiceTriesTheMicrophoneWithTheFocus :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(935)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	testing.expect(t, !State_voiceRetryMicrophone(&state), "expected nothing without voice")
 	devices := testVoiceDevices(t)
@@ -1454,10 +1426,8 @@ testVoiceFoundMicrophone :: proc(t: ^testing.T, serverID: int, settling: time.Du
 	}
 	state := testVoiceState(serverID)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 	FOUND :: "Microphone found: Webcam C920. You are muted."
 
 	devices := testVoiceDevices(t)
@@ -1608,10 +1578,8 @@ testVoiceRejoin :: proc(t: ^testing.T, serverID: int, settling: time.Duration) {
 	}
 	state := testVoiceState(serverID)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 	reconnect :: proc(state: ^State, devices: ^TestVoiceDevices, inputs: []string) {
 		serverID := state.voice.serverID
 		testApplyDisconnected(state, serverID)
@@ -1749,10 +1717,8 @@ testVoiceNextMicrophone :: proc(t: ^testing.T, serverID: int, settling: time.Dur
 	}
 	state := testVoiceState(serverID)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	Settings :: enum {
 		Closed,
@@ -1864,10 +1830,8 @@ testVoiceMicrophoneThatWent :: proc(t: ^testing.T, serverID: int, settling: time
 	}
 	state := testVoiceState(serverID)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	devices := testVoiceDevices(t)
 	devices.settling = settling
@@ -2010,10 +1974,8 @@ testVoiceSystemsDefault :: proc(t: ^testing.T, serverID: int, settling: time.Dur
 	}
 	state := testVoiceState(serverID)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	devices := testVoiceDevices(t)
 	devices.settling = settling
@@ -2106,10 +2068,8 @@ testVoiceHoldsAMicrophoneNobodySaw :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(940)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	Change :: enum {
 		Swapped, // the other one is there in place of the user's
@@ -2223,10 +2183,8 @@ testVoiceUsesNoMicrophoneItNeverListed :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(941)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	devices := testVoiceDevices(t)
 	devices.inputs = testVoiceOnlyMic[:]
@@ -2255,10 +2213,8 @@ testVoiceKeepsAMicrophoneWithoutAName :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(942)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	devices := testVoiceDevices(t)
 	devices.inputs = testVoiceOnlyMic[:]
@@ -2298,10 +2254,8 @@ testVoiceMicrophoneTestFollowsAnyMicrophone :: proc(t: ^testing.T) {
 	}
 	state := testVoiceState(939)
 	defer State_deinit(&state)
-	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
-	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
-	defer testVoiceControlRestore()
 
 	devices := testVoiceDevices(t)
 	testVoiceJoinWithMic(t, &state, 939, &devices, "")
@@ -2488,15 +2442,45 @@ testVoiceWaitsForDevicesToSettle :: proc(t: ^testing.T) {
 	devices.refused = "Mic"
 	State_voiceAudioDevicesChanged(&state)
 	_ = testVoiceTickLater(&state)
+	State_voiceAudioDevicesChanged(&state)
+	testing.expect(
+		t,
+		!State_voiceRetryMicrophone(&state) &&
+		testVoiceTickLater(&state) &&
+		state.voice.engine.microphoneMissing &&
+		!testVoiceTickLater(&state),
+		"expected one look, and the voice bar drawn again: the reason may be another one",
+	)
 	devices.refused = ""
 	State_voiceAudioDevicesChanged(&state)
 	testing.expect(
 		t,
-		state.voice.engine.microphoneMissing && !State_voiceRetryMicrophone(&state),
+		state.voice.engine.microphoneMissing &&
+		!State_voiceRetryMicrophone(&state) &&
+		!State_voiceDevicesTick(&state),
 		"expected no microphone opened yet",
 	)
+	// Nor is that lost: nothing else would open this one.
+	testing.expect(
+		t,
+		testVoiceTickLater(&state) && !state.voice.engine.microphoneMissing,
+		"expected it once they have settled",
+	)
+	// Where the engine is opened again anyway that is enough.
+	devices.inputs = {}
+	State_voiceAudioDevicesChanged(&state)
 	_ = testVoiceTickLater(&state)
-	testing.expect(t, State_voiceRetryMicrophone(&state), "expected it once they have settled")
+	devices.inputs = {"Mic"}
+	State_voiceAudioDevicesChanged(&state)
+	opens := devices.captureOpens
+	testing.expect(
+		t,
+		!State_voiceRetryMicrophone(&state) &&
+		testVoiceTickLater(&state) &&
+		!testVoiceTickLater(&state) &&
+		devices.captureOpens == opens + 1,
+		"expected the microphone opened once",
+	)
 
 	// Leaving or opening the engine for something else leaves nothing to be opened again.
 	for leaves in ([]bool{false, true}) {
@@ -2517,6 +2501,190 @@ testVoiceWaitsForDevicesToSettle :: proc(t: ^testing.T) {
 			!testVoiceTickLater(&state) && state.voice.engine == engine,
 			"expected nothing left to open, left %v",
 			leaves,
+		)
+	}
+}
+
+// The clock goes on by step for all that waits for the devices.
+@(private = "file")
+testVoiceClockOn :: proc(state: ^State, step: time.Duration) {
+	watch := &state.voice.devices
+	watch.changedAt = time.tick_add(watch.changedAt, -step)
+	watch.askedAt = time.tick_add(watch.askedAt, -step)
+	if watch.waitsSince != {} {
+		watch.waitsSince = time.tick_add(watch.waitsSince, -step)
+	}
+	if state.voice.engine != nil {
+		triedAt := &state.voice.engine.microphoneTriedAt
+		triedAt^ = time.tick_add(triedAt^, -step)
+	}
+}
+
+// A hub or a headset that connects over and over never leaves the devices alone. Voice waits for
+// them only so long, and from when it needs another device.
+@(test)
+testVoiceWaitsOnlySoLongForDevices :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(955)
+	defer State_deinit(&state)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
+	testVoiceControlUseStub()
+
+	devices := testVoiceDevices(t)
+	devices.settling = TEST_VOICE_SETTLING
+	devices.inputs = {"Mic", "Webcam", "Laptop"}
+	devices.systemDefault = "Mic"
+	devices.outputs = testVoiceTwoOutputs[:]
+	testVoiceJoinWithDevices(&state, 955, &devices, "", "Headset")
+
+	// What comes and goes, one of the two every STEP.
+	STEP :: TEST_VOICE_SETTLING / 3
+	STEPS_MAX :: 3 * VOICE_DEVICES_WAITS_MAX
+	outputs := [2][]string{{"Speakers", "Headset"}, {"Speakers", "Headset", "Hub"}}
+	Round :: struct {
+		inputs:     []string,
+		uses, note: string,
+		reopens:    bool,
+	}
+	rounds := [?]Round {
+		{{"Mic", "Webcam", "Laptop"}, "Mic", "", false}, // nothing that voice uses goes
+		{{"Webcam", "Laptop"}, "Webcam", "", true},
+		{{"Laptop"}, "Laptop", "", true}, // that waits anew
+		{{"Laptop"}, "Laptop", "", false},
+	}
+	for round, index in rounds {
+		opens := devices.captureOpens
+		devices.inputs = round.inputs
+		devices.systemDefault = round.inputs[0]
+		State_voiceAudioDevicesChanged(&state)
+		for step in 1 ..= STEPS_MAX {
+			testVoiceClockOn(&state, STEP)
+			// By the event or by the loop, whichever is first.
+			if (step + index) % 2 == 0 {
+				_ = State_voiceDevicesTick(&state)
+			}
+			devices.outputs = outputs[step % 2]
+			State_voiceAudioDevicesChanged(&state)
+			if round.uses == "Webcam" && step == STEPS_MAX {
+				// The next event that needs a device waits anew, however soon it comes.
+				devices.replaced = true
+				State_voiceAudioDevicesChanged(&state)
+			}
+			_ = State_voiceDevicesTick(&state)
+			expected := opens + (round.reopens && step == STEPS_MAX ? 1 : 0)
+			testing.expectf(
+				t,
+				devices.captureOpens == expected,
+				"round %d, step %d: expected %d microphones opened, got %d",
+				index,
+				step,
+				expected,
+				devices.captureOpens,
+			)
+		}
+		testVoiceExpectMicrophone(t, &state, &devices, round.uses, false, round.note)
+	}
+
+	// So does the look for a microphone after the window got the focus.
+	devices.refused = "Laptop"
+	devices.replaced = true
+	State_voiceAudioDevicesChanged(&state)
+	_ = testVoiceTickLater(&state)
+	testing.expect(t, state.voice.engine.microphoneMissing, "expected none")
+	devices.refused = ""
+	State_voiceAudioDevicesChanged(&state)
+	for step in 0 ..= STEPS_MAX {
+		if step > 0 {
+			testVoiceClockOn(&state, STEP)
+		}
+		devices.outputs = outputs[step % 2]
+		State_voiceAudioDevicesChanged(&state)
+		if step == 0 {
+			_ = State_voiceRetryMicrophone(&state)
+		}
+		_ = State_voiceDevicesTick(&state)
+		testing.expectf(
+			t,
+			state.voice.engine.microphoneMissing == (step < STEPS_MAX),
+			"step %d: expected it opened at the last",
+			step,
+		)
+	}
+	engine := state.voice.engine
+	testing.expect(
+		t,
+		!testVoiceTickLater(&state) && state.voice.engine == engine,
+		"expected nothing left to open",
+	)
+
+	// How long an engine waited that is closed by now does not count for the next one.
+	devices.replaced = true
+	State_voiceAudioDevicesChanged(&state)
+	State_leaveVoice(&state)
+	_ = State_voiceDevicesTick(&state)
+	testVoiceClockOn(&state, STEP * STEPS_MAX)
+	testVoiceJoinWithDevices(&state, 955, &devices, "", "Headset")
+	opens := devices.captureOpens
+	devices.replaced = true
+	State_voiceAudioDevicesChanged(&state)
+	testing.expect(t, devices.captureOpens == opens, "expected it to wait anew")
+}
+
+// The default that stands in for a chosen microphone follows the system without a mute, but not
+// when the user has just chosen another one that is not to be had, and not after a time without
+// any: then it is not the one that they were heard with.
+@(test)
+testVoiceStandInStartsAnew :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(956)
+	defer State_deinit(&state)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
+	testVoiceControlUseStub()
+
+	devices := testVoiceDevices(t)
+	devices.settling = TEST_VOICE_SETTLING
+	devices.outputs = {"Speakers"}
+	for chooses in ([]bool{true, false}) {
+		State_leaveVoice(&state)
+		State_setVoiceMuted(&state, false)
+		devices.inputs = {"Mic", "Webcam", "Laptop"}
+		devices.systemDefault = "Mic"
+		testVoiceJoinWithDevices(&state, 956, &devices, "Studio", "")
+		testVoiceExpectMicrophone(
+			t,
+			&state,
+			&devices,
+			"Mic",
+			false,
+			VOICE_DEVICE_FALLBACK_NOTE,
+		)
+		if chooses {
+			// Webcam goes as it is chosen.
+			devices.inputs = {"Mic", "Laptop"}
+			devices.systemDefault = "Laptop"
+			settings := State_voiceSettings(&state)
+			settings.inputDevice = "Webcam"
+			State_applyVoiceSettings(&state, settings)
+		} else {
+			// The system takes its time to name another default.
+			devices.audioHeld = true
+			devices.inputs = {"Laptop"}
+			testVoiceDevicesChanged(&state, &devices)
+			testing.expect(t, state.voice.engine.microphonePending, "expected none yet")
+			devices.systemDefault = "Laptop"
+			testing.expect(t, testVoiceTickLater(&state), "expected the next one")
+		}
+		testVoiceExpectMicrophone(
+			t,
+			&state,
+			&devices,
+			"Laptop",
+			true,
+			"Microphone found: Laptop. You are muted.",
 		)
 	}
 }
